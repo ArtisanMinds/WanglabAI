@@ -1,9 +1,10 @@
 # WanglabAI Production
 
-- Release: `0.6.12-20260922-165245`
-- DSH worker: `0.6.12-20260922-165245`
-- Frontend build: `0.6.12-20260922-165245`
-- Executor runtime: `0.6.12-20260922-165245`
+- Release: `0.7.0-20260923-005144`
+- DSH worker: `0.7.0-20260923-005144`
+- Frontend build: `0.7.0-20260923-005144`
+- New Executor runtime: `0.7.0-20260923-005144`
+- Application source: `2cc05c6d7b1f25e8bc39b64ebd3b433048ff0e17`
 - URL: `https://seuai.chat`
 - Host port: `3001`
 - Compose project: `wanglabai`
@@ -88,6 +89,37 @@ releases. The WebUI target retains its runtime environment, entrypoint and healt
 check explicitly after that copy.
 The root Dockerfile includes the same Data Charts requirements. Other runtime
 dependency changes use that complete image build.
+
+## 0.7.0
+
+The current release is built from the original checkout. The additional internal
+worktree has been merged and removed. Blank conversations reuse their connection,
+and sidebar resizing uses the existing layout signal to defer timeline measurement.
+
+Long-paste preferences persist per user. Attachment hover previews restore text
+at the caret. DSH and Svelte share Open WebUI's extracted CSV formatter, with
+HTML/TSV clipboard data for spreadsheets. Whole-reply and selected copying share
+semantic HTML with MathML while retaining the message-copy-enhance conversion.
+Native Windows Word versions and document compatibility modes still require
+Office validation; browser clipboard checks do not certify every Office version.
+
+Reasoning-only and interrupted replies keep their text and turn metrics. Confirmed
+New API receipts supply displayed usage; queued requests do not replace settled
+turns. Compact ledger summaries accelerate billing and analytics while preserving
+the original receipts and balances. Migration `b7c8d9e0f1a2` is applied, with
+185,386 billing rows populated and no missing summaries at deployment.
+
+WebUI and all four Workers are healthy. Public and local version endpoints and
+frontend metadata agree on the release above; newly created Executors use its
+matching runtime. Existing user Executors retain their compatible running image.
+No model runs, unfinished jobs or native worker tasks were active at the switch.
+PostgreSQL, Redis and New API were not restarted.
+
+The release manifest, exact image IDs and validation logs are under
+`/home/wanglab/.cache/wanglabai/builds/0.7.0-20260923-005144`.
+Focused browser, client, backend and migration checks passed. Broader test-suite
+failures remain recorded in [the internal verification notes](../INTERNAL_0.7.0.md);
+the release does not claim a passing full suite.
 
 ## 0.6.12
 
