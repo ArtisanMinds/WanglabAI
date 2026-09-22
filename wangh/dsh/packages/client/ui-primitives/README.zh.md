@@ -16,6 +16,8 @@
 
 `HoverCard` 通过指针离开宽限期，使采用 portal 渲染的预览在跨过与锚点之间的间隙时仍可触及。消费方还可传入 `copyText`：此时卡片为指针与键盘激活提供按钮语义，其无障碍名称会在 `copyLabel` 前缀后包含该值，通过包内剪贴板辅助函数原样写入该值，并且只有宿主接受写入后，才会临时将内容替换为 `copiedLabel`。与卡片相交的非折叠文本选区会阻止指针点击激活；成功反馈保持卡片原有高度，并随卡片关闭或在一秒后清除。`copyLabel` 和 `copiedLabel` 采用 label prop，是因为这个 zero-cordis 原子组件无法读取应用 locale；省略 `copyText` 时，卡片维持只读且可选择文本的行为。历史依据见[已归档的悬浮卡片复制 Agent Note](../../../.agents/notes/archived/feature/2026-07-31-hover-card-click-copy.md)。
 
+`side="top"` 将附件预览放在锚点上方，空间不足时移到下方，并限制在视口内。`openOnClick` 还支持聚焦或触屏点击打开交互内容、Tab 进入操作按钮、Escape 返回锚点，以及点击外部关闭。相关监听器仅在卡片打开时存在。
+
 ## Toast
 
 `Toast` 是顶部的短时横幅：滑入后满不透明度停留三秒，再用一秒淡出，随后调用 `onDone` 由持有方卸载。它渲染 `role="alert"`，带可选的前置图标插槽，文案是必填 prop（零 cordis，由持有方本地化）。它经 body portal 渲染且 `pointer-events: none`，距视口顶部 120px，水平中心跟随可选的 `anchor` 元素（窗口尺寸变化时重测）——composer 传入自己的卡片，横幅因此在聊天列而非整个窗口上居中——不传则回退到视口居中。重复展示同一条消息需要重新挂载，持有方用每次展示递增的序号作为 key，让相同文案重新走完停留与淡出，而不是静默复用已淡出的横幅。`prefers-reduced-motion: reduce` 下去掉滑入，只保留延迟淡出。它的层级高于 ui-attachment 的图片灯箱，预览打开时报出的失败仍然可读。
@@ -27,6 +29,10 @@ WangH 原生 `/api/v1/files/<id>/content` 地址及其可选的 `?attachment=tru
 `MarkdownText` 的 `inline` 模式使用同一套安全行内节点渲染且不生成文档块级包装，供紧凑标签与折叠摘要使用。
 
 公式渲染通过每个公式独立的 KaTeX 宏接受被 Markdown 转义的星号与字面公式引用参数，在剪贴板元数据中保留原始 TeX。引用显示传入的标签，不执行全文编号或标签查找。
+
+`clipboardHtml` 在复制时序列化已渲染的 Markdown，保留原生 MathML、TeX 源码、链接和表格单元格，移除主题样式及控件。公式字体与目标文档的正文字体隔离。共享剪贴板函数提供 HTML 和纯文本回退，不增加渲染器，也不处理流式更新。
+
+表格将 Open WebUI 的紧凑悬浮操作和局部横向滚动适配到现有 DSH 控件。复制提供供 Excel 使用的 HTML 和制表符分列文本；CSV 复用 Open WebUI 的带引号单元格转义和 UTF-8 BOM。WangH 的 Svelte 渲染器导入同一套导出函数。导出仅在点击时读取当前表格，保留单元格换行和 Unicode，将公式开头的文本保留为数据。宽表格在对话列内滚动，键盘聚焦和触屏也能使用这些操作。
 
 构建后的字体 URL 相对于其样式文件解析，因此应用位于需要认证的宿主路径前缀下时，KaTeX 仍能使用自己的字形。
 

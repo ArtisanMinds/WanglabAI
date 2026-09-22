@@ -10,7 +10,7 @@ Embedded Details can expand to the complete frame width. Dragging reflows the co
 
 The `/client` exports are the plugin body (`apply`/`inject`), `LayoutController`, and the four owner-share interfaces. AppFrame, the panel store, and the concession solver remain package-internal.
 
-During column and terminal resizing, AppFrame paints geometry through requestAnimationFrame and commits layout state once on pointer release. The tree/preview splitter uses the same approach so pointer movement does not repeatedly publish conversation state.
+During column and terminal resizing, AppFrame paints geometry through requestAnimationFrame and commits layout state once on pointer release. Its drag lifecycle shares the embedding's `data-sidebar-resizing` signal so conversation anchoring and message-rail measurements pause until release. Cleanup removes only a signal owned by this frame. The tree/preview splitter uses the same paint scheduling so pointer movement does not repeatedly publish conversation state.
 
 ## Model Experience
 

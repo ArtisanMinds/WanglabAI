@@ -225,6 +225,24 @@ function terminalLease(value: unknown): TerminalLease | null {
     : null
 }
 
+function billedUsage(value: unknown): BilledTurnUsage {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) throw new Error('Invalid billing response')
+  const usage = value as BilledTurnUsage
+  const counts = [usage.uncachedInputTokens, usage.cacheReadTokens, usage.cacheWriteTokens, usage.outputTokens]
+  if (!counts.every(count => Number.isSafeInteger(count) && count >= 0)
+    || !Number.isSafeInteger(usage.totalTokens)
+    || usage.totalTokens !== counts.reduce((total, count) => total + count, 0)) {
+    throw new Error('Invalid billing response')
+  }
+  return {
+    uncachedInputTokens: usage.uncachedInputTokens,
+    cacheReadTokens: usage.cacheReadTokens,
+    cacheWriteTokens: usage.cacheWriteTokens,
+    outputTokens: usage.outputTokens,
+    totalTokens: usage.totalTokens,
+  }
+}
+
 function billingSummary(value: unknown): BillingSummary {
   if (typeof value !== 'object' || value === null) throw new Error('Invalid billing response')
   const candidate = value as Record<string, unknown>
@@ -240,22 +258,8 @@ function billingSummary(value: unknown): BillingSummary {
     if (typeof candidate.turnUsages !== 'object' || candidate.turnUsages === null
       || Array.isArray(candidate.turnUsages)) throw new Error('Invalid billing response')
     for (const [turn, value] of Object.entries(candidate.turnUsages)) {
-      if (!/^(0|[1-9]\d*)$/u.test(turn) || typeof value !== 'object'
-        || value === null || Array.isArray(value)) throw new Error('Invalid billing response')
-      const usage = value as BilledTurnUsage
-      const counts = [usage.uncachedInputTokens, usage.cacheReadTokens, usage.cacheWriteTokens, usage.outputTokens]
-      if (!counts.every(count => Number.isSafeInteger(count) && count >= 0)
-        || !Number.isSafeInteger(usage.totalTokens)
-        || usage.totalTokens !== counts.reduce((total, count) => total + count, 0)) {
-        throw new Error('Invalid billing response')
-      }
-      turnUsages[turn] = {
-        uncachedInputTokens: usage.uncachedInputTokens,
-        cacheReadTokens: usage.cacheReadTokens,
-        cacheWriteTokens: usage.cacheWriteTokens,
-        outputTokens: usage.outputTokens,
-        totalTokens: usage.totalTokens,
-      }
+      if (!/^(0|[1-9]\d*)$/u.test(turn)) throw new Error('Invalid billing response')
+      turnUsages[turn] = billedUsage(value)
     }
   }
   const turnOptions: Record<string, TurnGenerationOptions> = {}
@@ -270,8 +274,11 @@ function billingSummary(value: unknown): BillingSummary {
       turnOptions[turn] = { model: options.model, ...image === undefined ? {} : { imageGeneration: { resolution: image.resolution, aspectRatio: image.aspectRatio } } }
     }
   }
-  const usageFields = { ...candidate.turnUsages === undefined ? {} : { turnUsages },
-    ...candidate.turnOptions === undefined ? {} : { turnOptions } }
+  const usageFields = {
+    ...candidate.turnUsages === undefined ? {} : { turnUsages },
+    ...candidate.turnOptions === undefined ? {} : { turnOptions },
+    ...candidate.conversationUsage === undefined ? {} : { conversationUsage: billedUsage(candidate.conversationUsage) },
+  }
   if (candidate.state === 'pending') {
     if (!Number.isSafeInteger(candidate.turn) || Number(candidate.turn) < 0
       || typeof candidate.active !== 'boolean'
@@ -335,6 +342,7 @@ export function apply(ctx: Context): void {
   const api = (ctx.get('connection') as ConnectionHandle).api
   const host = hostWindow()
   const ctrlEnterToSend = createSnapshotStore(false)
+  const pastePreferences = createSnapshotStore({ enabled: true, characterLimit: 1000 })
   const transcriptView = createSnapshotStore<'normal' | 'compact'>('normal')
   const submissionPolicy = new ComposerSubmissionPolicy(
     ctx.settingsScope.bind<ConversationSettings>({ namespace: CONVERSATION_SETTINGS_NAMESPACE }),
@@ -619,6 +627,14 @@ export function apply(ctx: Context): void {
         const data = event.data as Record<string, unknown>
         if (data.type !== 'wangh:dsh:preferences') return
         if (typeof data.ctrlEnterToSend === 'boolean') ctrlEnterToSend.set(data.ctrlEnterToSend)
+        if (typeof data.largeTextAsFile === 'boolean') {
+          const characterLimit = typeof data.pastedTextCharacterLimit === 'number' && Number.isFinite(data.pastedTextCharacterLimit)
+            ? Math.min(1_000_000, Math.max(1, Math.trunc(data.pastedTextCharacterLimit))) : 1000
+          const current = pastePreferences.getSnapshot()
+          if (current.enabled !== data.largeTextAsFile || current.characterLimit !== characterLimit) {
+            pastePreferences.set({ enabled: data.largeTextAsFile, characterLimit })
+          }
+        }
         if (data.transcriptView === 'normal' || data.transcriptView === 'compact') transcriptView.set(data.transcriptView)
         if (data.busyEnterBehavior === 'queue' || data.busyEnterBehavior === 'steer') {
           submissionPolicy.setEmbeddedBehavior(data.busyEnterBehavior)
@@ -1050,7 +1066,9 @@ export function apply(ctx: Context): void {
           stop: undefined,
           command: undefined,
           setPermission: undefined,
-          hooks: { notices: ABSENT_NOTICES, lexicon: ABSENT_LEXICON, menuLauncher: ABSENT_MENU_LAUNCHER, ctrlEnterToSend },
+          hooks: {
+            notices: ABSENT_NOTICES, lexicon: ABSENT_LEXICON, menuLauncher: ABSENT_MENU_LAUNCHER, ctrlEnterToSend, pastePreferences,
+          },
         }
       }
       const conversation = concreteConversation(ctx)
@@ -1164,6 +1182,7 @@ export function apply(ctx: Context): void {
           lexicon: shell.lexicon,
           menuLauncher: inputTriggers?.launcher ?? ABSENT_MENU_LAUNCHER,
           ctrlEnterToSend,
+          pastePreferences,
         },
       }
     },

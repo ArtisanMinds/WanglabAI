@@ -1,4 +1,6 @@
 {
+	"Character threshold": "Character threshold",
+	"Pastes longer than this many characters become text files.": "Pastes longer than this many characters become text files.",
   "Upload folder": "Upload folder",
   "Send while running": "Send during a reply",
   "Queue message": "Queue",

@@ -18,7 +18,7 @@ The rail uses one horizontally scrolling row whose scrollbar stays hidden. Circu
 
 `DropOverlay` fills the positioned conversation drop region with its illustration, title, and accepted-drop limits. Composer listeners attach to the nearest `data-conversation-drop-target` and ignore claimed events and Workspace panels. The pointer-inert overlay uses an absolute portal. Returning an OS drag to the desktop clears it without dropping or uploading: document exit, Escape, blur, pointer return, and a one-second expiry without drag events all release state. In-page `dragend` is not required. Workspace uploads remain available beside it and never become composer attachments. The [embedded conversation state decision](../../../.agents/notes/implemented/bug-fix/2026-09-12-embedded-conversation-state.md) owns routing and cancellation.
 
-Pasted-text cards show an excerpt, line count, and Paste as text action supplied by the composer owner. They do not retain the entire text in presentation metadata. Byte progress and individual retries belong to the [conversation upload queue](../ui-conversation/README.md).
+Pasted-text cards retain the standard 64px height. Their shared hover preview shows the excerpt, line count, full-file preview link, and Paste as text action supplied by the composer owner. The preview prefers the space above the card and remains reachable across the pointer gap; focus and touch activation also expose its actions. The remove control stays separate from the preview. Presentation metadata does not retain the entire text, and opening a hover preview makes no file request. Byte progress and individual retries belong to the [conversation upload queue](../ui-conversation/README.md).
 
 ## Model Experience
 

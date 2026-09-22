@@ -38,6 +38,7 @@ export const ChatNodeSeat = memo(function ChatNodeSeat({
   const controller = foldable && routedNode?.kind === 'assistant-step' && routedNode.data.step === tail.processStep
   const member = foldable && (routedNode?.kind === 'tool-call' || (routedNode?.kind === 'assistant-step' && !answer))
   const hideReasoning = foldable && answer && !opened
+    && tail?.closing?.blocks.some(block => block.kind === 'text' && block.text.trim() !== '') === true
   const owner = useMemo<ChatNodeOwnerProps | null>(() => node === undefined
     ? null
     : {

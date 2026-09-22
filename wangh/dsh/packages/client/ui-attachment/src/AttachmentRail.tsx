@@ -4,7 +4,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react
 import clsx from 'clsx'
 import {
   IconChevronLeftOutline14, IconChevronRightOutline14, IconCloseFill14,
-  LinkIcon, classifyLinkPath,
+  LinkIcon, classifyLinkPath, HoverCard, Button,
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import css from './AttachmentRail.module.css'
 
@@ -68,6 +68,7 @@ function pageBehavior(): ScrollBehavior {
  * @param props.labels - rail-level strings (group name, open tooltip, arrows).
  * @param props.onOpen - single-click preview of one attachment.
  * @param props.onRemove - remove one item from the draft.
+ * @param props.onRestoreText - restore a pasted file through its hover-preview action.
  * @param props.locked - whether draft removal is unavailable during admission.
  * @returns the rail group with its paging arrows.
  */
@@ -173,17 +174,17 @@ export function AttachmentRail<T extends AttachmentRailItem>({ items, labels, on
         aria-label={labels.group}
         onScroll={updateEdges}
       >
-        {items.map(item => (
-          <div key={item.id} className={clsx(css.item, item.kind === 'file' && css.fileItem,
-            item.kind === 'file' && item.restoreLabel !== undefined && css.pastedItem)}>
+        {items.map((item) => {
+          const pasted = item.kind === 'file' && item.restoreLabel !== undefined && onRestoreText !== undefined
+          const card = (
             <button
               type="button"
               className={item.kind === 'image' ? css.thumbnail : css.fileCard}
-              title={item.kind === 'file' ? item.alt : labels.open}
+              title={pasted ? undefined : item.kind === 'file' ? item.alt : labels.open}
               aria-label={item.openLabel}
               data-attachment-kind={item.kind}
               data-file-type={item.kind === 'file' ? item.fileType : undefined}
-              onClick={() => { onOpen(item) }}
+              onClick={() => { if (!pasted) onOpen(item) }}
             >
               {item.kind === 'image'
                 ? <img src={item.previewUrl} alt={item.alt} />
@@ -194,25 +195,36 @@ export function AttachmentRail<T extends AttachmentRailItem>({ items, labels, on
                   <span className={css.fileText}>
                     <span className={css.fileName}>{item.alt}</span>
                     <span className={css.fileType}>{item.fileType}</span>
-                    {item.excerpt !== undefined && <span className={css.excerpt}>{item.excerpt}</span>}
                   </span>
                 </>}
             </button>
-            {item.kind === 'file' && item.restoreLabel !== undefined && onRestoreText !== undefined && (
-              <button className={css.restore} type="button" disabled={locked}
-                onClick={() => { onRestoreText(item) }}>{item.restoreLabel}</button>
-            )}
-            <button
-              type="button"
-              className={css.remove}
-              aria-label={item.removeLabel}
-              disabled={locked}
-              onClick={() => { onRemove(item) }}
-            >
-              <IconCloseFill14 size={12} />
-            </button>
-          </div>
-        ))}
+          )
+          return (
+            <div key={item.id} className={clsx(css.item, item.kind === 'file' && css.fileItem)}>
+              {pasted
+                ? <HoverCard anchor={card} side="top" openOnClick content={
+                  <div className={css.pastePreview}>
+                    <button type="button" className={css.previewTitle} aria-label={item.openLabel}
+                      onClick={() => { onOpen(item) }}>{item.alt}</button>
+                    <span className={css.previewType}>{item.fileType}</span>
+                    {item.excerpt !== undefined && <div className={css.excerpt}>{item.excerpt}</div>}
+                    <Button className={css.restore} variant="outline" size="sm" disabled={locked}
+                      onClick={() => { onRestoreText(item) }}>{item.restoreLabel}</Button>
+                  </div>
+                } />
+                : card}
+              <button
+                type="button"
+                className={css.remove}
+                aria-label={item.removeLabel}
+                disabled={locked}
+                onClick={() => { onRemove(item) }}
+              >
+                <IconCloseFill14 size={12} />
+              </button>
+            </div>
+          )
+        })}
       </div>
       {edges.right && (
         <button

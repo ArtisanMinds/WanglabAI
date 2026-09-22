@@ -82,8 +82,14 @@ def _decimal_text(value: Decimal) -> str:
     return rendered.rstrip("0").rstrip(".") or "0"
 
 
-def _settled_turn_token_usage(items: list["AgentUsage"]) -> Optional[dict]:
-    """Sum distinct New API requests, including tools, once all receipts settle."""
+def _settled_token_usage(
+    items: list["AgentUsage"], *, require_complete: bool = True
+) -> Optional[dict]:
+    """Sum distinct confirmed receipts; optionally exclude requests still settling.
+
+    Unknown counters on a confirmed receipt keep the total unavailable. Native
+    mirrors and pending provider estimates never contribute to billed totals.
+    """
 
     receipts: dict[str, tuple[tuple[bool, bool, bool], AgentUsage]] = {}
     for item in items:
@@ -95,7 +101,7 @@ def _settled_turn_token_usage(items: list["AgentUsage"]) -> Optional[dict]:
         )
         request_id = provider_usage.get("new_api_request_id") or cost.get("new_api_request_id")
         if not isinstance(request_id, str) or not request_id.strip():
-            if pending or item.step_key.startswith("relay:"):
+            if require_complete and (pending or item.step_key.startswith("relay:")):
                 return None
             # Native assistant events can mirror a relay without its request id.
             continue
@@ -118,9 +124,12 @@ def _settled_turn_token_usage(items: list["AgentUsage"]) -> Optional[dict]:
         "outputTokens": "output_tokens",
     }
     totals = dict.fromkeys(buckets, 0)
+    counted = False
     for rank, item in receipts.values():
         if not rank[0]:
-            return None
+            if require_complete:
+                return None
+            continue
         if rank[1]:
             # The stored consume log is authoritative even if a native event
             # later enriched the same row with different provider counters.
@@ -135,8 +144,9 @@ def _settled_turn_token_usage(items: list["AgentUsage"]) -> Optional[dict]:
             if not isinstance(value, int) or isinstance(value, bool) or value < 0:
                 return None
             totals[key] += value
+        counted = True
     # This is a displayed sum of disjoint buckets, never a billing estimate.
-    return {**totals, "totalTokens": sum(totals.values())}
+    return {**totals, "totalTokens": sum(totals.values())} if counted else None
 
 
 def _db_context(db: Optional[Session]):
@@ -3456,13 +3466,15 @@ class AgentsTable:
         user_id: str,
         db: Optional[Session] = None,
     ) -> dict:
-        """Return confirmed charges and complete visible-turn token usage.
+        """Return confirmed conversation totals and complete visible-turn usage.
 
         Monetary aliases in a receipt describe the same charge, so each row
         contributes at most one value. Confirmed charges remain visible while
         newer receipts settle; no amount is estimated from tokens. Title
         generation belongs to the conversation bill but not the turn bill.
         Turn tokens include hosted search requests and exclude native mirrors.
+        Conversation tokens use the bill's chat/user scope, including stopped
+        and replaced runs and metadata requests, excluding inherited branches.
         """
 
         with _db_context(db) as session:
@@ -3558,12 +3570,23 @@ class AgentsTable:
                 ):
                     continue
                 rows_by_run.setdefault(item.run_id, []).append(item)
+            # Queued runs still carry create_run's placeholder turn=1. Only
+            # admitted turns can replace visible receipts before output arrives.
+            without_receipts = [run.id for run in runs if run.id not in rows_by_run]
+            admitted_runs = {
+                row[0]
+                for row in session.query(AgentEvent.run_id).filter(
+                    AgentEvent.run_id.in_(without_receipts),
+                    AgentEvent.type.in_(("prompt.accepted", "turn.started")),
+                    AgentEvent.turn > 0,
+                ).distinct()
+            } if without_receipts else set()
             visible_runs: dict[int, AgentRun] = {}
             for run in runs:
+                if run.id not in rows_by_run and run.id not in admitted_runs:
+                    continue
                 turn = int(run.current_turn)
-                if turn <= 0 or (
-                    run.status in ACTIVE_RUN_STATUSES and not rows_by_run.get(run.id)
-                ):
+                if turn <= 0:
                     continue
                 # Editing an earlier turn replaces that suffix, while every
                 # receipt still contributes to the whole conversation bill.
@@ -3592,10 +3615,11 @@ class AgentsTable:
                 if cost is not None:
                     turn_costs[str(turn)] = _decimal_text(cost)
                 if run.status not in ACTIVE_RUN_STATUSES:
-                    usage = _settled_turn_token_usage(turn_rows)
+                    usage = _settled_token_usage(turn_rows)
                     if usage is not None:
                         turn_usages[str(turn)] = usage
             conversation_cost, conversation_pending = total_for(rows)
+            conversation_usage = _settled_token_usage(rows, require_complete=False)
             pending = (
                 active
                 or turn_pending
@@ -3612,6 +3636,7 @@ class AgentsTable:
                 **({"turnUsages": turn_usages} if turn_usages else {}),
                 **({"turnOptions": turn_options} if turn_options else {}),
                 "conversationCost": _decimal_text(conversation_cost or Decimal(0)),
+                **({"conversationUsage": conversation_usage} if conversation_usage is not None else {}),
                 "currency": "CNY",
             }
             return result

@@ -4,7 +4,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { HoverCard } from '@deepseek-ai/dsh-client-ui-primitives'
 import { POINTER_GRACE_MS } from '../src/pointer-grace.ts'
 
-afterEach(cleanup)
+afterEach(() => {
+  cleanup()
+  window.getSelection()?.removeAllRanges()
+})
 beforeEach(() => { vi.useFakeTimers() })
 afterEach(() => { vi.useRealTimers() })
 
@@ -23,7 +26,7 @@ function mount(props: {
   copyText?: string
   copyLabel?: string
   copiedLabel?: string
-  side?: 'left' | 'right'
+  side?: 'left' | 'right' | 'top'
 } = {}) {
   const view = render(
     <HoverCard anchor={<span>row</span>} content={<div>card body</div>} {...props} />,
@@ -47,6 +50,52 @@ function installClipboard(writeText: (text: string) => Promise<void>): () => voi
 }
 
 describe('HoverCard', () => {
+  it('places a top preview above its anchor and falls below when needed', () => {
+    const offsetHeight = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'offsetHeight')
+    Object.defineProperty(HTMLElement.prototype, 'offsetHeight', { configurable: true, get: () => 120 })
+    try {
+      const { anchor, wrapper } = mount({ side: 'top' })
+      stubAnchorRect(anchor, { top: 300, right: 200 })
+      fireEvent.pointerEnter(wrapper)
+      act(() => { vi.advanceTimersByTime(500) })
+      const card = screen.getByText('card body').parentElement as HTMLElement
+      expect(card.style.top).toBe('172px')
+      stubAnchorRect(anchor, { top: 40, right: 200 })
+      fireEvent.scroll(window)
+      expect(card.style.top).toBe('82px')
+    } finally {
+      if (offsetHeight === undefined) Reflect.deleteProperty(HTMLElement.prototype, 'offsetHeight')
+      else Object.defineProperty(HTMLElement.prototype, 'offsetHeight', offsetHeight)
+    }
+  })
+
+  it('supports focus, touch activation and dismissal without reopening from a pending hover', () => {
+    const view = render(<HoverCard openOnClick anchor={<button>Attachment</button>}
+      content={<button>Paste as text</button>} />)
+    const anchor = view.getByRole('button', { name: 'Attachment' })
+    fireEvent.pointerEnter(anchor)
+    act(() => { anchor.focus() })
+    expect(view.getByRole('button', { name: 'Paste as text' })).toBeTruthy()
+    fireEvent.pointerDown(document.body)
+    act(() => { vi.advanceTimersByTime(1000) })
+    expect(view.queryByRole('button', { name: 'Paste as text' })).toBeNull()
+    fireEvent.click(anchor)
+    const action = view.getByRole('button', { name: 'Paste as text' })
+    fireEvent.keyDown(anchor, { key: 'Tab' })
+    act(() => { vi.advanceTimersByTime(POINTER_GRACE_MS) })
+    expect(document.activeElement).toBe(action)
+    fireEvent.keyDown(action, { key: 'Tab', shiftKey: true })
+    expect(document.activeElement).toBe(anchor)
+    fireEvent.keyDown(anchor, { key: 'Tab' })
+    fireEvent.keyDown(action, { key: 'Escape' })
+    expect(view.queryByRole('button', { name: 'Paste as text' })).toBeNull()
+    expect(document.activeElement).toBe(anchor)
+    fireEvent.click(anchor)
+    fireEvent.blur(anchor, { relatedTarget: document.body })
+    act(() => { vi.advanceTimersByTime(POINTER_GRACE_MS) })
+    expect(view.queryByRole('button', { name: 'Paste as text' })).toBeNull()
+  })
+
   it('opens after the dwell delay, positioned right of the anchor', () => {
     const { wrapper } = mount()
     fireEvent.pointerEnter(wrapper)

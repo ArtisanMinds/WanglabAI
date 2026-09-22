@@ -291,6 +291,7 @@
 	export let messageInput = false;
 	export let shiftEnter = false;
 	export let largeTextAsFile = false;
+	export let pastedTextCharacterLimit = PASTED_TEXT_CHARACTER_LIMIT;
 	export let floatingMenuPlacement = 'bottom-start';
 
 	let content = null;
@@ -956,7 +957,7 @@
 						if (event.clipboardData) {
 							const plainText = event.clipboardData.getData('text/plain');
 							if (plainText) {
-								if (largeTextAsFile && plainText.length > PASTED_TEXT_CHARACTER_LIMIT) {
+								if (largeTextAsFile && plainText.length > pastedTextCharacterLimit) {
 									// Delegate handling of large text pastes to the parent component.
 									eventDispatch('paste', { event });
 									event.preventDefault();

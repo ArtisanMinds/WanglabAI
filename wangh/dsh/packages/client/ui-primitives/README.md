@@ -16,6 +16,8 @@ Tooltips render above portaled menus. Menu hints appear beside their row and fli
 
 `HoverCard` keeps its portaled preview reachable across the anchor gap with a pointer-leave grace. A consumer may also pass `copyText`: the card then exposes button semantics for pointer and keyboard activation, includes that value after the `copyLabel` prefix in its accessible name, writes the exact value through the package clipboard helper, and temporarily replaces its content with `copiedLabel` only after the host accepts the write. A non-collapsed text selection intersecting the card suppresses pointer-click activation, while success feedback retains the original card height and clears when the card closes or after one second. `copyLabel` and `copiedLabel` are label props because this zero-cordis atom cannot read the application locale; omitting `copyText` preserves the read/select-only card. Historical rationale: [the archived hover-card copy note](../../../.agents/notes/archived/feature/2026-07-31-hover-card-click-copy.md).
 
+`side="top"` places an attachment preview above its anchor, falling below when needed and clamping it within the viewport. `openOnClick` also opens interactive content on focus or touch activation, supports Tab into its controls and Escape back to the anchor, and dismisses on an outside press. These listeners exist only while the card is open.
+
 ## Toast
 
 `Toast` is the transient top banner: it slides in, holds at full opacity for three seconds, fades over one second, then calls `onDone` so the owner can unmount it. It renders `role="alert"` with an optional leading icon slot and takes its copy as a required prop (zero-cordis: the owner localizes). It body-portals with `pointer-events: none`, sits 120px from the viewport top, and centers horizontally over the optional `anchor` element (re-measured on window resizes) — the composer passes its card so the banner centers over the chat column rather than the whole window — falling back to the viewport center without one. Re-showing the same message requires a remount — owners key the element by a per-show sequence so an identical repeated message restarts the hold-and-fade cycle instead of silently reusing the faded banner. Under `prefers-reduced-motion: reduce` the slide-in is dropped and only the delayed fade remains. It layers above the ui-attachment image lightbox so a failure reported during a preview stays readable.
@@ -27,6 +29,10 @@ WangH's native `/api/v1/files/<id>/content` URL, optionally with `?attachment=tr
 `MarkdownText`'s `inline` mode applies the same safe inline-node renderer without document block wrappers for compact labels and disclosure summaries.
 
 Formula rendering accepts Markdown-escaped stars and literal equation-reference arguments through per-formula KaTeX macros, retaining the original TeX in clipboard metadata. References display their supplied label; no document-wide numbering or label lookup is performed.
+
+`clipboardHtml` serializes already-rendered Markdown on copy, retaining native MathML, source TeX, links, and table cells while removing theme styles and controls. Formula fonts are isolated from destination prose styles. The shared clipboard writer offers HTML with a plain-text fallback; it does not add a renderer or process streaming updates.
+
+Tables adapt Open WebUI's compact hover actions and local horizontal overflow to existing DSH controls. Copy supplies HTML and tab-separated cells for Excel; CSV uses Open WebUI's quoted-cell escaping and UTF-8 BOM. WangH's Svelte renderer imports the same export helpers. Exports read only the selected table when clicked, preserve cell line breaks and Unicode, and keep formula-leading text as data. Wide tables scroll inside the conversation; keyboard focus and touch expose the same actions.
 
 Compiled font URLs resolve relative to their stylesheet, so KaTeX retains its own glyphs when the application is served below an authenticated host prefix.
 

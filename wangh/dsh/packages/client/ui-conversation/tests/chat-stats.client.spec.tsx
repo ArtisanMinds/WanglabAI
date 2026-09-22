@@ -115,13 +115,13 @@ it('updates an open turn popover with search usage without counting native token
   act(() => billing.actions.apply(structuredClone(receipt)))
   expect(billing.getSnapshot().turnUsages['1']).toBe(first)
 
-  // A delayed receipt for an edited turn cannot undercut its native totals.
+  // Authoritative receipts can correct provider estimates downward as well.
   act(() => billing.actions.apply({ ...receipt, turnUsages: { '1': {
     uncachedInputTokens: 100, cacheReadTokens: 0, cacheWriteTokens: 0,
     outputTokens: 10, totalTokens: 110,
   } } }))
   expect(view.getByText('Cache hit').nextElementSibling?.textContent).toBe('0%')
-  expect(view.getByText('Uncached input').nextElementSibling?.textContent).toBe('14,501')
+  expect(view.getByText('Uncached input').nextElementSibling?.textContent).toBe('100')
 
   act(() => billing.actions.apply({ ...receipt, state: 'pending', active: false, turnUsages: {} }))
   expect(view.getByText('Uncached input').nextElementSibling?.textContent).toBe('14,501')
@@ -327,6 +327,50 @@ describe('StatsLine billing lifecycle', () => {
     expect(loadBilling).toHaveBeenCalledOnce()
     expect(view.container.textContent).toContain('0.0002')
     expect(view.container.textContent).not.toContain('$')
+  })
+
+  it('uses weighted billed cache totals without substituting inherited transcript usage', async () => {
+    const { source } = makeSource({ nodes: [assistant(1, 1)] })
+    const summary = { ...receipt('0.02'), conversationUsage: {
+      uncachedInputTokens: 50, cacheReadTokens: 240, cacheWriteTokens: 10,
+      outputTokens: 20, totalTokens: 320,
+    } }
+    const loadBilling = vi.fn().mockResolvedValue(summary)
+    const view = render(<StatsLine {...props(source)} loadBilling={loadBilling} />)
+    await waitFor(() => expect(view.getByText('Input 300 Output 20')).toBeTruthy())
+    fireEvent.focus(view.getByText('Cache hit 80%'))
+    expect(view.getByRole('tooltip').textContent).toBe('Total cache read 240 · write 10')
+    expect(view.getByText('Cost 0.02').querySelector('svg')).not.toBeNull()
+
+    act(() => billingStores.get(source)!.actions.apply({ state: 'empty' }))
+    expect(view.queryByText(/Input/)).toBeNull()
+    expect(view.queryByText(/Cache hit/)).toBeNull()
+    expect(view.queryByText(/Cost/)).toBeNull()
+  })
+
+  it('keeps confirmed charges after a stopped attempt without a completed assistant node', async () => {
+    const { source } = makeSource({ nodes: [], running: false })
+    const loadBilling = vi.fn().mockResolvedValue({ ...receipt('0.1'), conversationUsage: {
+      ...USAGE, totalTokens: 105,
+    } })
+    const view = render(<StatsLine {...props(source)} loadBilling={loadBilling} />)
+    await waitFor(() => expect(view.getByText('Cost 0.10')).toBeTruthy())
+    expect(view.getByText('Input 100 Output 5')).toBeTruthy()
+  })
+
+  it('does not show cache metrics for an image-only conversation or query an idle blank draft', async () => {
+    const { source } = makeSource({ nodes: [assistant(1, 1)] })
+    const loadBilling = vi.fn().mockResolvedValue({ ...receipt('0.1'), conversationUsage: { ...USAGE, totalTokens: 105 },
+      turnOptions: { '1': { model: 'image', imageGeneration: { resolution: '2K', aspectRatio: 'auto' } } },
+    })
+    const view = render(<StatsLine {...props(source)} loadBilling={loadBilling} />)
+    await waitFor(() => expect(view.getByText('Cost 0.10')).toBeTruthy())
+    expect(view.queryByText(/Cache hit/)).toBeNull()
+    view.unmount()
+    const draft = makeSource({ blank: true })
+    loadBilling.mockClear()
+    render(<StatsLine {...props(draft.source)} loadBilling={loadBilling} />)
+    expect(loadBilling).not.toHaveBeenCalled()
   })
 
   it('loads billing before the first active step closes and refreshes on durable usage', async () => {

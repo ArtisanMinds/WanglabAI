@@ -407,7 +407,7 @@ describe('embedded WangH bootstrap', () => {
     expect(historySessions.filter(id => id === 'session-a')).toHaveLength(initialHistoryCount)
   })
 
-  it('hot-retargets an empty draft without history or subagent RPCs', async () => {
+  it('hot-retargets an empty draft without list, history or subagent RPCs', async () => {
     const b = bench()
     await feedList(b, [{ id: 'session-a', cwd: '/workspace/a' }])
     b.svc.open(sid('session-a'))
@@ -426,7 +426,7 @@ describe('embedded WangH bootstrap', () => {
       sessionId: 'draft-b',
     }])
     expect(b.svc.list.getSnapshot().current).toBe('draft-b')
-    expect(b.api.callsOf('session.list')).toHaveLength(lists + 1)
+    expect(b.api.callsOf('session.list')).toHaveLength(lists)
     expect(b.api.callsOf('session.history')).toHaveLength(histories)
     expect(b.api.callsOf('subagent.list')).toHaveLength(catalogs)
   })

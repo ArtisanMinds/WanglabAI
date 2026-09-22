@@ -215,6 +215,13 @@ export function AppFrame({
   // detach the column edge from the pointer (AppFrame.module.css).
   const [dragging, setDragging] = useState(false)
   const pendingSize = useRef<{ side: 'sidebar' | 'details' | 'terminal'; value: number } | null>(null)
+  useLayoutEffect(() => {
+    if (!dragging) return
+    const root = document.documentElement
+    if (root.hasAttribute('data-sidebar-resizing')) return
+    root.setAttribute('data-sidebar-resizing', '')
+    return () => root.removeAttribute('data-sidebar-resizing')
+  }, [dragging])
   const onDragEnd = useCallback(() => {
     const pending = pendingSize.current
     pendingSize.current = null

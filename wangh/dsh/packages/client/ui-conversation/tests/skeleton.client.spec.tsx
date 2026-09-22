@@ -237,6 +237,7 @@ function mount(
           useLexicon={bindSnapshotSelector(wiring.lexicon)}
           useMenuLauncher={bindSnapshotSelector(createSnapshotStore<string | null>(null))}
           useCtrlEnterToSend={bindSnapshotSelector(createSnapshotStore(false))}
+          usePastePreferences={bindSnapshotSelector(createSnapshotStore({ enabled: true, characterLimit: 1000 }))}
           stop={stop}
           command={() => Promise.resolve(true)}
           setPermission={undefined}

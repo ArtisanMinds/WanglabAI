@@ -662,6 +662,8 @@ export interface ComposerBarInjected {
     menuLauncher: ObservableSnapshot<string | null>
     /** OpenWebUI's primary send shortcut, shared across resident sessions. */
     ctrlEnterToSend: ObservableSnapshot<boolean>
+    /** Per-user long-paste conversion, shared across resident sessions. */
+    pastePreferences: ObservableSnapshot<{ enabled: boolean; characterLimit: number }>
   }
 }
 

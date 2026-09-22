@@ -55,6 +55,21 @@ function attachmentFixture(): string {
   ].join('\n')
 }
 
+/** Dispatch the browser's plain-text paste gesture at the current selection. */
+async function paste(page: Page, text: string): Promise<void> {
+  await page.evaluate(value => navigator.clipboard.writeText(value), text)
+  await page.locator('[data-composer-card] textarea').focus()
+  await page.keyboard.press('ControlOrMeta+V')
+}
+
+/** Send the same per-user preference message as the outer General settings panel. */
+async function preferences(page: Page, enabled: boolean, limit: number): Promise<void> {
+  await page.evaluate(async ({ enabled, limit }) => {
+    window.postMessage({ type: 'wangh:dsh:preferences', largeTextAsFile: enabled, pastedTextCharacterLimit: limit }, location.origin)
+    await new Promise<void>((resolve) => { requestAnimationFrame(() => { requestAnimationFrame(() => { resolve() }) }) })
+  }, { enabled, limit })
+}
+
 describe.skipIf(MODE === 'record')('web e2e: uploaded file cards', () => {
   let scaffold: WebScaffold
   let browser: Browser
@@ -67,6 +82,7 @@ describe.skipIf(MODE === 'record')('web e2e: uploaded file cards', () => {
     await seedSession(scaffold, attachmentFixture(), SEED_ID)
     browser = await chromium.launch()
     page = await newEnglishPage(browser)
+    await page.context().grantPermissions(['clipboard-read', 'clipboard-write'])
     tripwire = watchConsole(page)
     await page.addInitScript((workspace) => {
       Object.assign(window, {
@@ -94,6 +110,10 @@ describe.skipIf(MODE === 'record')('web e2e: uploaded file cards', () => {
         if (request.method() === 'DELETE') {
           staged.delete(attachmentId)
           await route.fulfill({ json: { removed: true } })
+          return
+        }
+        if (parts[1] === 'content') {
+          await route.fulfill({ contentType: entry.type, body: Buffer.from(entry.bytes) })
           return
         }
         expect(parts[1]).toBe('preview')
@@ -191,4 +211,55 @@ describe.skipIf(MODE === 'record')('web e2e: uploaded file cards', () => {
     expect(tripwire.pageErrors).toEqual([])
     expect(tripwire.warnings).toEqual([])
   }, 90_000)
+
+  it('applies live preferences and restores pasted text through the compact hover preview', async () => {
+    await page.setViewportSize({ width: 1440, height: 900 })
+    const text = 'First line of notes\nSecond line of notes\nThird line of notes'
+    const initialFiles = staged.size
+    const input = page.locator('[data-composer-card] textarea:enabled')
+    await input.waitFor({ timeout: 30_000 })
+    await input.fill('')
+    await preferences(page, false, 8)
+    await paste(page, text)
+    expect(await input.inputValue()).toBe(text)
+    expect(staged.size).toBe(initialFiles)
+
+    await input.fill('')
+    await preferences(page, true, text.length)
+    await paste(page, text)
+    expect(await input.inputValue()).toBe(text)
+    expect(staged.size).toBe(initialFiles)
+
+    await input.fill('Before after')
+    await input.evaluate((element) => { (element as HTMLTextAreaElement).setSelectionRange(7, 7) })
+    await preferences(page, true, 8)
+    await paste(page, text)
+    const anchor = page.locator(RAIL_SELECTOR).getByRole('button', { name: 'Preview Pasted text', exact: true })
+    await anchor.waitFor()
+    expect(staged.size).toBe(initialFiles + 1)
+    expect(await input.inputValue()).toBe('Before after')
+    const restore = page.getByRole('button', { name: 'Paste as text', exact: true })
+    expect(await restore.count()).toBe(0)
+    await anchor.hover()
+    await restore.waitFor()
+    expect(await anchor.getAttribute('title')).toBeNull()
+    const surface = await restore.evaluate(element => ({
+      cardText: element.parentElement?.textContent,
+      actionInsideRail: element.closest('[role="group"]') !== null,
+    }))
+    expect(surface).toMatchInlineSnapshot(`
+      {
+        "actionInsideRail": false,
+        "cardText": "Pasted text3 linesFirst line of notes
+      Second line of notes
+      Third line of notesPaste as text",
+      }
+    `)
+    await restore.click()
+    await anchor.waitFor({ state: 'detached' })
+    expect(await input.inputValue()).toBe(`Before ${text}after`)
+    await page.waitForFunction(() => document.activeElement?.tagName === 'TEXTAREA')
+    await expect.poll(() => staged.size).toBe(initialFiles)
+    expect(tripwire.pageErrors).toEqual([])
+  }, 60_000)
 })

@@ -1,7 +1,7 @@
 // Shared IconActions chrome for user and assistant messages: copy
 // live, optional branch wiring, and an optional date-aware clock.
 
-import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useId, useRef, useState, type MouseEvent, type ReactNode } from 'react'
 import {
   IconBranchOutline16, IconCheckOutline16, IconCopyOutline16, IconEditOutline16, Tooltip, writeClipboard,
 } from '@deepseek-ai/dsh-client-ui-primitives'
@@ -13,6 +13,8 @@ import css from './MessageIconActions.module.css'
 export interface MessageIconActionsProps {
   /** Plain text the copy action writes. */
   text: string
+  /** Resolve rich content on click; user messages and unmounted replies retain plain text. */
+  copyHtml?: ((anchor: HTMLElement) => string | undefined) | undefined
   /** Unix epoch ms for the clock label; omitted for transient messages. */
   time?: number | undefined
   /** Turn usage and timing dialogs, between branch and timestamp. */
@@ -43,7 +45,7 @@ export interface MessageIconActionsProps {
  * @returns The actions row element.
  */
 export function MessageIconActions({
-  text, time, usageAction, clock, onBranch,
+  text, copyHtml, time, usageAction, clock, onBranch,
   branchUnavailable = false, onEdit, editPending = false, className, extraActions, t,
 }: MessageIconActionsProps) {
   const day = useCalendarDay()
@@ -59,11 +61,11 @@ export function MessageIconActions({
     copyPending.current = false
     if (copyTimer.current !== null) clearTimeout(copyTimer.current)
   }, [])
-  const onCopy = useCallback(() => {
+  const onCopy = useCallback((event: MouseEvent<HTMLButtonElement>) => {
     if (copied || copyPending.current) return
     const epoch = copyEpoch.current
     copyPending.current = true
-    void writeClipboard(text).then((ok) => {
+    void writeClipboard(text, copyHtml?.(event.currentTarget)).then((ok) => {
       if (epoch !== copyEpoch.current) return
       copyPending.current = false
       if (!ok) return
@@ -73,7 +75,7 @@ export function MessageIconActions({
         setCopied(false)
       }, 1000)
     })
-  }, [copied, text])
+  }, [copied, copyHtml, text])
   const timeEl = time === undefined ? null : (
     <span className={clock === 'start' ? css.timeStart : css.timeEnd}>
       {formatMessageClock(time, t, day)}

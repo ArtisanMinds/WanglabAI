@@ -336,6 +336,8 @@
 				type: 'wangh:dsh:preferences', theme: selectedTheme,
 				textScale: normalizeTextScale(preferences?.textScale),
 				ctrlEnterToSend: preferences?.ctrlEnterToSend ?? false,
+				largeTextAsFile: preferences?.largeTextAsFile ?? true,
+				pastedTextCharacterLimit: preferences?.pastedTextCharacterLimit ?? 1000,
 				busyEnterBehavior: preferences?.busyEnterBehavior ?? 'queue',
 				transcriptView: preferences?.transcriptView ?? 'normal',
 				wrapCodeBlocks: preferences?.wrapCodeBlocks ?? false,

@@ -47,7 +47,7 @@ export type InputBarProps = ComposerBarProps
 export function InputBar({
   useSession, useInput, inputActions, keyboard, addImages, uploadFiles, uploadText, readPastedText, removeImage, draftImages, openFile, removeFile,
   resolveSubmitMode, stop, command, setPermission, confirmFullAccess, t,
-  renderSlot, useNotices, useLexicon, useMenuLauncher, useCtrlEnterToSend,
+  renderSlot, useNotices, useLexicon, useMenuLauncher, useCtrlEnterToSend, usePastePreferences,
   useProjection, sessionId, variant, disabled: inert = false, blocked,
   workspacePickerOpen = false, onRequestWorkspace,
   placeholder, accessory, overlay, leftItems, rightItems, footer,
@@ -57,6 +57,7 @@ export function InputBar({
   const lexicon = useLexicon(s => s)
   const commandMenuOpen = useMenuLauncher(source => source === 'command')
   const ctrlEnterToSend = useCtrlEnterToSend(value => value)
+  const pastePreferences = usePastePreferences(value => value)
   const touchInput = navigator.maxTouchPoints > 0 && window.innerWidth < 768
   const promptError = useSession(s => s.promptError) ?? null
   const running = useSession(s => s.running) ?? false
@@ -517,7 +518,7 @@ export function InputBar({
       return
     }
     e.preventDefault()
-    if (files.length === 0 && text.length > 1000 && uploadText !== undefined) {
+    if (files.length === 0 && pastePreferences.enabled && text.length > pastePreferences.characterLimit && uploadText !== undefined) {
       uploads.enqueue([{ name: t('file.pastedText'), run: async (signal, progress) => {
         await uploadText(text, signal, progress)
       } }])

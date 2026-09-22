@@ -2,5 +2,5 @@
 # side as of the last confirmed-consistent state. Both languages carry equal authority;
 # after editing either side, bring the other along and re-record with:
 #   pnpm run verify-translation-pairing --write .agents/notes/implemented/feature/2026-09-09-composer-attachment-staging.md
-2026-09-09-composer-attachment-staging.md: 9da0c892db42260e670f1a41d1ad060b39e27e24
-2026-09-09-composer-attachment-staging.zh.md: 370716a4ca93164fa814a653bafdaa87808e3923
+2026-09-09-composer-attachment-staging.md: 1af36ee35b4b405280eb50481d27d9ac74a31402
+2026-09-09-composer-attachment-staging.zh.md: 4f28a8068b81e6eebb9ce6daabc59f8e0e95bbff

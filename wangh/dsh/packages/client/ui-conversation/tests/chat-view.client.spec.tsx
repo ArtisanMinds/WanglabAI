@@ -876,6 +876,23 @@ describe('ChatView', () => {
     expect(view.getByRole('dialog').textContent).not.toMatch(/[¥$]/u)
   })
 
+  it('expands reasoning-only output and exposes its authoritative cost in compact view', () => {
+    const h = makeHarness({
+      nodes: [user(1, '解释'), { ...assistant(2, ''), blocks: [{ kind: 'reasoning', text: 'Thinking line\n\n中文解释内容' }] }],
+      turnEnds: new Map([[1, 2]]),
+    })
+    h.props.useTranscriptView = selector => selector('compact')
+    const view = render(<h.ChatView {...h.props} />)
+    expect(view.getByText('中文解释内容')).toBeTruthy()
+    expect(view.container.querySelector('[data-reasoning-markdown]')).not.toBeNull()
+    act(() => h.billing.actions.apply({
+      state: 'settled', turn: 1, turnCost: '0.0979', turnCosts: { '1': '0.0979' },
+      conversationCost: '0.0979', currency: 'CNY',
+    }))
+    fireEvent.click(view.getByRole('button', { name: '用量' }))
+    expect(view.getByRole('dialog').textContent).toContain('0.0979')
+  })
+
   it('folds completed process content in compact view and restores it on demand', () => {
     const h = makeHarness({
       nodes: [user(1, 'task'), assistant(2, 'checking files'), toolResult(3, 'a'),

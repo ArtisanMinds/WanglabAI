@@ -99,6 +99,7 @@ interface BenchOptions {
   commandMenuOpen?: boolean
   busyEnter?: 'queue' | 'steer'
   ctrlEnterToSend?: boolean
+  pastePreferences?: { enabled: boolean; characterLimit: number }
   toggleCommandMenu?: (selection: { start: number; end: number }) => void
 }
 
@@ -152,6 +153,7 @@ function bench(over?: BenchOptions) {
   const stop = vi.fn()
   const removeImage = vi.fn((id: DraftAttachmentId) => { shell.removeImage(id) })
   const menuLauncher = createSnapshotStore<string | null>(over?.commandMenuOpen === true ? 'command' : null)
+  const pastePreferences = createSnapshotStore(over?.pastePreferences ?? { enabled: true, characterLimit: 1000 })
   const slotCalls: { key: string; owner: unknown }[] = []
   const renderSlot = ((key: string, owner: object) => {
     slotCalls.push({ key, owner })
@@ -198,6 +200,7 @@ function bench(over?: BenchOptions) {
     useNotices: bindSnapshotSelector(shell.notices),
     useLexicon: bindSnapshotSelector(shell.lexicon),
     useMenuLauncher: bindSnapshotSelector(menuLauncher),
+    usePastePreferences: bindSnapshotSelector(pastePreferences),
     useCtrlEnterToSend: bindSnapshotSelector(createSnapshotStore(over?.ctrlEnterToSend ?? false)),
     stop,
     command: over?.command ?? (() => Promise.resolve(true)),
@@ -225,7 +228,7 @@ function bench(over?: BenchOptions) {
   const interruptButton = view.container.querySelector<HTMLButtonElement>('button[aria-label="停止生成"]')
   return {
     view, textarea, button, interruptButton, props, sink, shell, wiring: shell, session, stop, removeImage, slotCalls,
-    menuLauncher,
+    menuLauncher, pastePreferences,
     steerQueue: over?.steerQueue,
   }
 }
@@ -239,6 +242,34 @@ function attachmentOwner(slotCalls: readonly { key: string; owner: unknown }[]):
 }
 
 describe('composer file intake', () => {
+  it('pastes long text at the selection when conversion is disabled', () => {
+    const text = '长文本'.repeat(400)
+    const uploadText = vi.fn(async () => '/pending/paste.txt')
+    const result = bench({ draft: 'before old after', uploadText, pastePreferences: { enabled: false, characterLimit: 10 } })
+    result.textarea.setSelectionRange(7, 10)
+    fireEvent.paste(result.textarea, { clipboardData: { items: [], getData: () => text } })
+    expect(result.textarea.value).toBe(`before ${text} after`)
+    expect(uploadText).not.toHaveBeenCalled()
+  })
+
+  it('uses the configured threshold and applies preference changes to the current composer', async () => {
+    const text = 'a'.repeat(32)
+    const uploadText = vi.fn(async () => '/pending/paste.txt')
+    const result = bench({ uploadText, pastePreferences: { enabled: true, characterLimit: 32 } })
+    fireEvent.paste(result.textarea, { clipboardData: { items: [], getData: () => text } })
+    expect(result.textarea.value).toBe(text)
+    expect(uploadText).not.toHaveBeenCalled()
+    act(() => { result.pastePreferences.set({ enabled: true, characterLimit: 31 }) })
+    fireEvent.paste(result.textarea, { clipboardData: { items: [], getData: () => text } })
+    await waitFor(() => { expect(uploadText).toHaveBeenCalledOnce() })
+    expect(result.textarea.value).toBe(text)
+    act(() => { result.pastePreferences.set({ enabled: false, characterLimit: 31 }) })
+    result.textarea.setSelectionRange(text.length, text.length)
+    fireEvent.paste(result.textarea, { clipboardData: { items: [], getData: () => text } })
+    expect(result.textarea.value).toBe(text.repeat(2))
+    expect(uploadText).toHaveBeenCalledOnce()
+  })
+
   it('stages long pasted text and restores the owned attachment into the current draft', async () => {
     const text = 'A full line of notes.\n'.repeat(70)
     const path = '/pending/paste.txt'

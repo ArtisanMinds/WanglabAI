@@ -1,4 +1,4 @@
-/** Disjoint token buckets from all settled New API requests in a visible turn. */
+/** Disjoint token buckets from settled New API requests. */
 export interface BilledTurnUsage {
   readonly uncachedInputTokens: number
   readonly cacheReadTokens: number
@@ -27,6 +27,8 @@ export type BillingSummary =
     readonly turnUsages?: Readonly<Record<string, BilledTurnUsage>>
     readonly turnOptions?: Readonly<Record<string, TurnGenerationOptions>>
     readonly conversationCost: string
+    /** Same chat/user receipts as the cost, including replaced runs and metadata. Pending requests are excluded. */
+    readonly conversationUsage?: BilledTurnUsage
     readonly currency: 'CNY'
   }
   | {
@@ -37,5 +39,6 @@ export type BillingSummary =
     readonly turnUsages?: Readonly<Record<string, BilledTurnUsage>>
     readonly turnOptions?: Readonly<Record<string, TurnGenerationOptions>>
     readonly conversationCost: string
+    readonly conversationUsage?: BilledTurnUsage
     readonly currency: 'CNY'
   }

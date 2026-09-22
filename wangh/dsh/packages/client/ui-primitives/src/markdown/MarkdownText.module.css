@@ -212,17 +212,52 @@
   accent-color: var(--dsw-alias-label-secondary);
 }
 
+.tableBlock {
+  position: relative;
+  min-width: 0;
+  width: 100%;
+  max-width: 100%;
+  margin: 12px 0;
+}
+
 .tableScroll {
   min-width: 0;
   max-width: 100%;
-  margin: 12px 0;
   overflow-x: auto;
   overscroll-behavior-x: contain;
+}
+
+.tableActions {
+  position: absolute;
+  top: 4px;
+  right: 6px;
+  z-index: 1;
+  display: flex;
+  justify-content: flex-end;
+  gap: 2px;
+  opacity: 0;
+  transition: opacity 120ms;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.tableBlock:hover .tableActions,
+.tableBlock:focus-within .tableActions {
+  opacity: 1;
+}
+
+.tableAction {
+  padding: 4px;
+  min-width: 28px;
+}
+
+@media (hover: none) {
+  .tableActions { opacity: 1; }
 }
 
 .tableScroll table {
   border-collapse: collapse;
   width: max-content;
+  min-width: 100%;
   max-width: max-content;
 }
 
@@ -241,6 +276,7 @@
   max-width: 320px;
   min-width: 100px;
   vertical-align: top;
+  overflow-wrap: anywhere;
 }
 
 .tableScroll td {
@@ -250,6 +286,7 @@
   max-width: 320px;
   min-width: 100px;
   vertical-align: top;
+  overflow-wrap: anywhere;
 }
 
 .tableScroll th:first-child,
@@ -260,6 +297,10 @@
 .tableScroll th:last-child,
 .tableScroll td:last-child {
   padding-right: 0;
+}
+
+.tableScroll th:last-child {
+  padding-right: 68px;
 }
 
 .tableScroll table code {

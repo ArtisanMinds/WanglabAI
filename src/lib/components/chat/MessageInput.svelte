@@ -14,7 +14,8 @@
 	import { convertHeicToJpeg, compressImage } from '$lib/utils';
 	import { uploadFile } from '$lib/apis/files';
 
-	import { WEBUI_API_BASE_URL, PASTED_TEXT_CHARACTER_LIMIT } from '$lib/constants';
+	import { WEBUI_API_BASE_URL } from '$lib/constants';
+	import { normalizePastedTextLimit } from '$lib/utils/pastedText';
 
 	import InputMenu from './MessageInput/InputMenu.svelte';
 
@@ -792,7 +793,8 @@
 															navigator.msMaxTouchPoints > 0
 														)}
 													placeholder={placeholder ? placeholder : $i18n.t('Send a Message')}
-													largeTextAsFile={($settings?.largeTextAsFile ?? false) && !shiftKey}
+													largeTextAsFile={($settings?.largeTextAsFile ?? true) && !shiftKey}
+													pastedTextCharacterLimit={normalizePastedTextLimit($settings.pastedTextCharacterLimit)}
 													{suggestions}
 													oncompositionstart={() => (isComposing = true)}
 													oncompositionend={(e) => {
@@ -859,10 +861,10 @@
 														if (clipboardData && clipboardData.items) {
 															for (const item of clipboardData.items) {
 																if (item.type === 'text/plain') {
-																	if (($settings?.largeTextAsFile ?? false) && !shiftKey) {
+																	if (($settings?.largeTextAsFile ?? true) && !shiftKey) {
 																		const text = clipboardData.getData('text/plain');
 
-																		if (text.length > PASTED_TEXT_CHARACTER_LIMIT) {
+																		if (text.length > normalizePastedTextLimit($settings.pastedTextCharacterLimit)) {
 																			e.preventDefault();
 																			const blob = new Blob([text], { type: 'text/plain' });
 																			const file = new File(

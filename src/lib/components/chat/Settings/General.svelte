@@ -5,6 +5,7 @@
 	import { config, settings, theme, user } from '$lib/stores';
 	import { compressImage } from '$lib/utils';
 	import { normalizeTextScale, setTextScale } from '$lib/utils/text-scale';
+	import { normalizePastedTextLimit } from '$lib/utils/pastedText';
 	import Switch from '$lib/components/common/Switch.svelte';
 	import IconButton from '$lib/components/common/IconButton.svelte';
 	import SegmentedControl from '$lib/components/common/SegmentedControl.svelte';
@@ -120,6 +121,23 @@
 						{/each}
 					</SegmentedControl>
 				</div>
+				<div class="setting-row">
+					<SettingLabel id="large-text-file-label" label={$i18n.t('Paste Large Text as File')} />
+					<Switch state={$settings.largeTextAsFile ?? true} ariaLabelledbyId="large-text-file-label" on:change={event => saveSettings({ largeTextAsFile: event.detail })} />
+				</div>
+				{#if $settings.largeTextAsFile ?? true}
+					<div class="setting-row">
+						<SettingLabel htmlFor="pasted-text-limit" label={$i18n.t('Character threshold')} description={$i18n.t('Pastes longer than this many characters become text files.')} />
+						<input id="pasted-text-limit" type="number" min="1" max="1000000" step="1" inputmode="numeric"
+							class="w-24 rounded-lg bg-gray-50 px-2 py-1.5 text-right text-xs dark:bg-gray-850"
+							value={normalizePastedTextLimit($settings.pastedTextCharacterLimit)}
+							on:change={event => {
+								const value = normalizePastedTextLimit(event.currentTarget.valueAsNumber);
+								event.currentTarget.value = String(value);
+								void saveSettings({ pastedTextCharacterLimit: value });
+							}} />
+					</div>
+				{/if}
 				<div class="setting-row">
 					<SettingLabel id="transcript-view-label" label={$i18n.t('Conversation display')} description={$i18n.t('Control the process details shown for completed turns.')} />
 					<SegmentedControl labelledby="transcript-view-label">

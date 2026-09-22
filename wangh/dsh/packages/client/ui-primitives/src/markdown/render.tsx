@@ -22,6 +22,7 @@ import type * as Md from 'mdast'
 import type {} from 'mdast-util-math'
 import { normalizeUri } from 'micromark-util-sanitize-uri'
 import { CodeBlock, type CodeBlockProps } from './CodeBlock.tsx'
+import { TableBlock } from './TableBlock.tsx'
 import { LinkIcon, classifyLinkPath } from '../LinkIcon.tsx'
 import { IconDownloadOutline16 } from '../icons/index.tsx'
 import { renderTexToReact } from './katex.tsx'
@@ -435,7 +436,8 @@ function renderTable(node: Md.Table, key: Key, context: MarkdownRenderContext): 
   const align = node.align ?? null
   const [headRow, ...bodyRows] = node.children
   return (
-    <div key={key} className={css.tableScroll}>
+    <TableBlock key={key} copyLabel={context.codeLabels?.copyLabel} copiedLabel={context.codeLabels?.copiedLabel}
+      downloadLabel={context.mediaActions?.downloadLabel}>
       <table>
         {headRow !== undefined && <thead>{renderTableRow(headRow, 'th', align, 0, context)}</thead>}
         {bodyRows.length > 0 && (
@@ -444,7 +446,7 @@ function renderTable(node: Md.Table, key: Key, context: MarkdownRenderContext): 
           </tbody>
         )}
       </table>
-    </div>
+    </TableBlock>
   )
 }
 
@@ -466,7 +468,7 @@ function renderTableRow(
       cellTag,
       // hast-util-to-jsx-runtime's default tableCellAlignToStyle turned the
       // deprecated align attribute into an inline style; keep that DOM.
-      { key: index, style: alignValue == null ? undefined : { textAlign: alignValue } },
+      { key: index, scope: cellTag === 'th' ? 'col' : undefined, style: alignValue == null ? undefined : { textAlign: alignValue } },
       ...(cell === undefined ? [] : renderChildren(cell.children, context)),
     ))
   }

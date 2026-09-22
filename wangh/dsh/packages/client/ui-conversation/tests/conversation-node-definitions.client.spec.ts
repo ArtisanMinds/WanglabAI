@@ -122,6 +122,40 @@ function toolResult(callId: string, text: string) {
 }
 
 describe('built-in conversation node Definitions', () => {
+  it('keeps a reasoning-only final response and its billed usage after earlier tool narration', () => {
+    const thought = 'Explain the uploaded result.\n\n中文解释与公式推导'
+    const value = assembler([
+      at(0, 'turn/start', { turn: 1 }),
+      at(1, 'step/start', { turn: 1, step: 1 }),
+      at(2, 'assistant/message', { turn: 1, step: 1, message: assistantMessage('narration', 'Read the file'),
+        usage: { inputTokens: 10, outputTokens: 2 } }, { surfaceOp: 'append' }),
+      at(3, 'step/end', { turn: 1, step: 1 }),
+      at(4, 'step/start', { turn: 1, step: 2 }),
+      at(5, 'assistant/message', { turn: 1, step: 2,
+        message: { ...assistantMessage('reasoning-only', ''), content: [{ type: 'reasoning', text: thought }] },
+        usage: { inputTokens: 20, outputTokens: 30 } }, { surfaceOp: 'append' }),
+      at(6, 'step/end', { turn: 1, step: 2 }),
+      at(7, 'turn/end', { turn: 1, reason: { kind: 'completed' } }),
+    ])
+    const tail = node(snapshot(value), 'turn-tail')!.data as TurnTailChatData
+    expect(tail.closing?.blocks).toEqual([{ kind: 'reasoning', text: thought }])
+    expect(tail.closing?.finalNode.seq).toBe(5)
+    expect(tail.tokenUsage).toMatchObject({ uncachedInputTokens: 30, outputTokens: 32, totalTokens: 62 })
+    expect(tail.branchUnavailable).toBe(false)
+  })
+
+  it('retains interrupted reasoning chunks without a normal final message', () => {
+    const value = assembler([
+      at(0, 'turn/start', { turn: 1 }),
+      at(1, 'step/start', { turn: 1, step: 1 }),
+      at(2, 'assistant/chunk', { turn: 1, step: 1, chunk: { type: 'reasoning-delta', index: 0, text: 'Partial explanation' } }),
+      at(3, 'step/end', { turn: 1, step: 1 }),
+      at(4, 'turn/end', { turn: 1, reason: { kind: 'cancelled' } }),
+    ])
+    const tail = node(snapshot(value), 'turn-tail')!.data as TurnTailChatData
+    expect(tail.closing?.blocks).toEqual([{ kind: 'reasoning', text: 'Partial explanation' }])
+  })
+
   it('retains the actual reasoning effort for each historical turn', () => {
     const value = assembler(['low', 'high'].flatMap((reasoningEffort, index) => {
       const seq = index * 6

@@ -1,11 +1,12 @@
 from datetime import UTC, datetime
+from decimal import Decimal
 from contextlib import nullcontext
 from types import SimpleNamespace
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine, select
+from sqlalchemy import create_engine, event, select
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
@@ -233,6 +234,36 @@ def test_statistics_query_supports_postgresql_json_fields():
     assert "JSON_EXTRACT" not in statement
     assert "->>" in statement
     assert "credit_log" in statement
+    assert "credit_log.detail" not in statement
+
+
+def test_billing_queries_read_the_projection_and_keep_search_and_receipts(analytics_data, monkeypatch):
+    _, db = analytics_data
+    receipt = db.get(CreditLog, "bill-legacy")
+    receipt.detail = {
+        **receipt.detail,
+        "desc": "partial request",
+        "api_params": {"model": {"id": "legacy", "name": "Legacy model"}, "messages": ["x" * 100000]},
+    }
+    db.commit()
+    monkeypatch.setattr(credit_models, "get_db", lambda: nullcontext(db))
+    statements = []
+
+    def capture(connection, cursor, statement, parameters, context, many):
+        statements.append(statement)
+
+    event.listen(db.bind, "before_cursor_execute", capture)
+    try:
+        logs = CreditLogs.get_credit_log_by_page(text_query="partial", limit=30)
+        assert [row.id for row in logs] == ["bill-legacy"]
+        assert logs[0].detail.usage.total_price == Decimal("0.01")
+        assert CreditLogs.count_credit_log(text_query="Legacy model") == 1
+        assert CreditLogs.count_credit_log_by_time(START, START + 60, text_query="legacy") == 1
+        assert CreditLogs.get_statistics_by_time(START, START + 60)["total_credit"] == pytest.approx(0.01)
+    finally:
+        event.remove(db.bind, "before_cursor_execute", capture)
+    assert all("credit_log.detail" not in statement for statement in statements)
+    assert db.get(CreditLog, "bill-legacy").detail["api_params"]["messages"] == ["x" * 100000]
 
 
 @pytest.mark.parametrize("status", ["completed", "cancelled", "failed"])

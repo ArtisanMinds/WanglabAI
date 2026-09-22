@@ -15,14 +15,17 @@ from sqlalchemy import (
     UniqueConstraint,
     case,
     cast,
+    event,
     func,
     or_,
     select,
     update,
 )
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.dialects.postgresql import JSONB
 
 from open_webui.internal.db import Base, get_db
+from open_webui.utils.credit.summary import credit_log_summary
 
 ####################
 # User Credit DB Schema
@@ -47,6 +50,7 @@ class CreditLog(Base):
     user_id = Column(String, index=True, nullable=False)
     credit = Column(Numeric(precision=24, scale=12))
     detail = Column(JSON, nullable=True)
+    summary = Column(JSON().with_variant(JSONB(), "postgresql"), nullable=True)
     idempotency_key = Column(String, nullable=True)
 
     created_at = Column(BigInteger, index=True)
@@ -60,6 +64,13 @@ class CreditLog(Base):
     )
 
 
+@event.listens_for(CreditLog, "before_insert")
+@event.listens_for(CreditLog, "before_update")
+def _project_credit_log(mapper, connection, log):
+    # The projection commits atomically with its immutable settlement receipt.
+    log.summary = credit_log_summary(log.detail)
+
+
 def billing_records(
     *,
     start_time: Optional[int] = None,
@@ -71,7 +82,7 @@ def billing_records(
     """One row per settled charge, independent of mutable conversation history."""
     from open_webui.models.users import User
 
-    usage = CreditLog.detail["usage"]
+    usage = CreditLog.summary["usage"]
 
     def tokens(key):
         return cast(usage[key].as_string(), BigInteger)
@@ -92,7 +103,7 @@ def billing_records(
         else_=func.coalesce(tokens("total_tokens"), input_tokens + output_tokens),
     )
     cost = cast(usage["total_price"].as_string(), Numeric(precision=24, scale=12))
-    model = CreditLog.detail["api_params"]["model"]
+    model = CreditLog.summary["api_params"]["model"]
     model_id = func.nullif(model["id"].as_string(), "")
     aliases = {key: value for key, value in (model_aliases or {}).items() if key != value}
     canonical_model_id = case(aliases, value=model_id, else_=model_id) if aliases else model_id
@@ -358,31 +369,20 @@ Credits = CreditsTable()
 
 
 class CreditLogTable:
+    def _list_query(self, db):
+        return db.query(
+            CreditLog.id, CreditLog.user_id, CreditLog.credit,
+            CreditLog.summary.label("detail"), CreditLog.idempotency_key, CreditLog.created_at,
+        )
+
     def _build_text_query_filter(self, db, text_query: Optional[str]):
         if not text_query:
             return None
 
         like_query = f"%{text_query}%"
-        dialect = db.bind.dialect.name
-
-        if dialect == "sqlite":
-            desc_expr = cast(func.json_extract(CreditLog.detail, "$.desc"), String)
-            model_id_expr = cast(
-                func.json_extract(CreditLog.detail, "$.api_params.model.id"), String
-            )
-            model_name_expr = cast(
-                func.json_extract(CreditLog.detail, "$.api_params.model.name"), String
-            )
-        elif dialect == "postgresql":
-            desc_expr = func.json_extract_path_text(CreditLog.detail, "desc")
-            model_id_expr = func.json_extract_path_text(
-                CreditLog.detail, "api_params", "model", "id"
-            )
-            model_name_expr = func.json_extract_path_text(
-                CreditLog.detail, "api_params", "model", "name"
-            )
-        else:
-            return None
+        desc_expr = CreditLog.summary["desc"].as_string()
+        model_id_expr = CreditLog.summary["api_params"]["model"]["id"].as_string()
+        model_name_expr = CreditLog.summary["api_params"]["model"]["name"].as_string()
 
         return or_(
             desc_expr.ilike(like_query),
@@ -498,11 +498,11 @@ class CreditLogTable:
         with get_db() as db:
             query = self._apply_log_filters(
                 db,
-                db.query(CreditLog).order_by(CreditLog.created_at.desc()),
+                db.query(func.count(CreditLog.id)),
                 user_ids=user_ids,
                 text_query=text_query,
             )
-            return query.count()
+            return query.scalar()
 
     def get_credit_log_by_page(
         self,
@@ -514,7 +514,7 @@ class CreditLogTable:
         with get_db() as db:
             query = self._apply_log_filters(
                 db,
-                db.query(CreditLog).order_by(CreditLog.created_at.desc()),
+                self._list_query(db).order_by(CreditLog.created_at.desc(), CreditLog.id.desc()),
                 user_ids=user_ids,
                 text_query=text_query,
             )
@@ -535,7 +535,7 @@ class CreditLogTable:
         with get_db() as db:
             logs = self._apply_log_filters(
                 db,
-                db.query(CreditLog)
+                self._list_query(db)
                 .filter(CreditLog.created_at >= start_time)
                 .filter(CreditLog.created_at < end_time),
                 user_ids=user_ids,
@@ -556,13 +556,13 @@ class CreditLogTable:
         with get_db() as db:
             query = self._apply_log_filters(
                 db,
-                db.query(CreditLog)
+                self._list_query(db)
                 .filter(CreditLog.created_at >= start_time)
                 .filter(CreditLog.created_at < end_time),
                 user_ids=user_ids,
                 text_query=text_query,
             )
-            query = query.order_by(CreditLog.created_at.desc())
+            query = query.order_by(CreditLog.created_at.desc(), CreditLog.id.desc())
             if offset:
                 query = query.offset(offset)
             if limit:
@@ -579,13 +579,13 @@ class CreditLogTable:
         with get_db() as db:
             query = self._apply_log_filters(
                 db,
-                db.query(CreditLog)
+                db.query(func.count(CreditLog.id))
                 .filter(CreditLog.created_at >= start_time)
                 .filter(CreditLog.created_at < end_time),
                 user_ids=user_ids,
                 text_query=text_query,
             )
-            return query.count()
+            return query.scalar()
 
     def delete_log_by_timestamp(self, timestamp: int) -> int:
         try:

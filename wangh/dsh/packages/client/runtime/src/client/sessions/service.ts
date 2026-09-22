@@ -546,7 +546,7 @@ export class SessionRuntime implements ISessions {
     const injectedSessionBlank = this.injectedSessionBlank
     const targetGeneration = this.embeddedTargetGeneration
     const operation = (async (): Promise<void> => {
-      if (refreshBaseline || dshReadOnly()) await this.refresh()
+      if ((refreshBaseline && injectedSessionBlank !== true) || dshReadOnly()) await this.refresh()
       if (targetGeneration !== this.embeddedTargetGeneration) return
       // The manager notifier is microtask-batched; project immediately so a
       // just-completed baseline is visible before deciding whether to create.

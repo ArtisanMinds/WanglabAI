@@ -1,0 +1,37 @@
+- text: Render adjacent CJK strong emphasis. {{clock}}
+- button "Copy":
+  - img
+- heading "Spreadsheet export" [level=2]
+- math: Δ x = − ( J T J ) − 1 J T r + ∥ r ( x ) ∥ 2 2 2
+- table:
+  - rowgroup:
+    - row "项目 均值 方差 A B C D E":
+      - columnheader "项目"
+      - columnheader "均值"
+      - columnheader "方差"
+      - columnheader "A"
+      - columnheader "B"
+      - columnheader "C"
+      - columnheader "D"
+      - columnheader "E"
+  - rowgroup:
+    - row "样本, \"一\" -2.5 0.75 1 2 3 4 5":
+      - cell "样本, \"一\""
+      - cell "-2.5"
+      - cell "0.75"
+      - cell "1"
+      - cell "2"
+      - cell "3"
+      - cell "4"
+      - cell "5"
+- button "Copy":
+  - img
+- button "Download CSV":
+  - img
+- button "Copy":
+  - img
+- button "Branch into a new conversation":
+  - img
+- button "Usage"
+- button "Time {{duration}}"
+- text: {{clock}}

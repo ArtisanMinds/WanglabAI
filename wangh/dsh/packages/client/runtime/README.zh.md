@@ -44,7 +44,7 @@ SlotRegistry 分别为 renderer 提供 `useSessions` 与 `useWorkspaces` 的裸 
 
 在 WangH 中，调用方通过 `ctx.serial` 等待 `runtime/rebind-embedded-target`，直到 `SessionRuntime.activateEmbeddedTarget()` 采用 Host 指定的 Session 和工作目录。现有 scoped transport 保持连接。激活失败会拒绝调用方的请求，让工作区选择器保持打开并显示错误；成功选择会等待引起对话界面重新挂载的 Session 切换完成。
 
-激活已有的嵌入式会话时会刷新 Host 摘要及其运行状态，空白草稿则跳过此读取。因此，即使开始运行的事件早于浏览器订阅，已接纳的替代消息仍能显示当前活动。
+激活已有的嵌入式会话时会刷新 Host 摘要及其运行状态。主机声明为空白的草稿在传输目标切换时跳过列表基线、历史和子代理读取。只读检查仍要求权威列表中存在目标；创建失败会重查列表以确认并发创建。因此，即使开始运行的事件早于浏览器订阅，已接纳的替代消息仍能显示当前活动。
 
 嵌入式启动在宿主指定的 Session 可用后发布 `wangh:dsh:runtime-state`，与渲染器挂载通知相互独立。初始化失败向同源父页面报告错误；父页面在两个阶段都成功前保留启动超时。创建失败会重新检查权威列表中是否存在并发创建的结果，否则拒绝，不能在缺少当前 Session 时报告就绪。每条被接纳的 Prompt 都发布当前嵌入对话的活动，草稿则只实体化一次。详见[嵌入式对话状态决策](../../../.agents/notes/implemented/bug-fix/2026-09-12-embedded-conversation-state.md)。
 

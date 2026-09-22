@@ -7,11 +7,13 @@ import type { PropsStore, SnapshotSelectorHook } from '@deepseek-ai/dsh-client-u
 import type {} from '@deepseek-ai/dsh-session-stats/client'
 import type { ContextPressureProjection, TokenUsageProjection } from '@deepseek-ai/dsh-token-meter/client'
 import type { ComposerBarProps } from '../contract/slots.ts'
-import type { BillingSummary } from '../contract/billing.ts'
+import type { BilledTurnUsage, BillingSummary } from '../contract/billing.ts'
 import type { createBillingStore } from '../stores.ts'
 import { assistantStepReading } from './turn-metrics.ts'
 import { formatRunDuration } from './message-chrome.ts'
-import { IconClockOutline16, IconDatabaseOutline16 } from '@deepseek-ai/dsh-client-ui-primitives'
+import {
+  IconClockOutline16, IconDatabaseOutline16, IconReceiptOutline16, IconRefreshOutline16, Tooltip,
+} from '@deepseek-ai/dsh-client-ui-primitives'
 import css from './StatsLine.module.css'
 
 interface WindowStats {
@@ -106,7 +108,7 @@ export function formatDuration(ms: number): string {
  * @param usage - the session's token-usage projection value.
  * @returns rounded integer percent, or null when no input was billed.
  */
-export function cacheHitPercent(usage: TokenUsageProjection): number | null {
+export function cacheHitPercent(usage: TokenUsageProjection | BilledTurnUsage): number | null {
   const denominator = billedInputTokens(usage)
   return denominator === 0
     ? null
@@ -118,7 +120,7 @@ export function cacheHitPercent(usage: TokenUsageProjection): number | null {
  * @param usage - the session's token-usage projection value.
  * @returns billed input tokens.
  */
-export function billedInputTokens(usage: TokenUsageProjection): number {
+export function billedInputTokens(usage: TokenUsageProjection | BilledTurnUsage): number {
   return usage.uncachedInputTokens + usage.cacheReadTokens + usage.cacheWriteTokens
 }
 
@@ -193,6 +195,7 @@ export const StatsLine = memo(function StatsLine({
 }: StatsLineProps) {
   const settledNodes = useSession(s => s.chat.legacy.nodes)
   const running = useSession(s => s.running)
+  const blank = useSession(s => s.blank)
   const usage = useProjection('tokenUsage')
   const billing = useStore(state => state.summary)
   // Every figure rides the durable sessionStats projection, so paging and
@@ -211,7 +214,7 @@ export const StatsLine = memo(function StatsLine({
       usage.reasoningTokens,
     ].join(':')
   useEffect(() => {
-    if (loadBilling === undefined || (!running && stats.steps === 0)) {
+    if (loadBilling === undefined || (blank && !running)) {
       actions.reset()
       return
     }
@@ -236,15 +239,23 @@ export const StatsLine = memo(function StatsLine({
       abort.abort()
       if (timer !== undefined) clearTimeout(timer)
     }
-  }, [actions, billingUsageVersion, loadBilling, running, stats.steps, stats.turns])
-  if (stats.steps === 0) return null
+  }, [actions, billingUsageVersion, blank, loadBilling, running, stats.steps, stats.turns])
   const cost = billing === undefined || billing.state === 'empty' ? null : formatCost(billing.conversationCost)
+  const billedUsage = loadBilling === undefined ? usage
+    : billing?.state === 'empty' ? undefined : billing?.conversationUsage
+  const options = billing === undefined || billing.state === 'empty' ? [] : Object.values(billing.turnOptions ?? {})
+  const imageOnly = options.length > 0 && options.every(option => option.imageGeneration !== undefined)
+  const cacheHit = billedUsage === undefined || imageOnly ? null : cacheHitPercent(billedUsage)
+  if (stats.steps === 0 && cost === null) return null
   return <div className={css.summary} aria-label={t('stats.summary')}>
     <span>{t('stats.counts', { turns: stats.turns, steps: stats.steps })}</span>
-    {usage !== undefined && <span><IconDatabaseOutline16 />{t('stats.tokens', {
-      input: formatTokens(billedInputTokens(usage)), output: formatTokens(usage.outputTokens),
+    {billedUsage !== undefined && <span><IconDatabaseOutline16 />{t('stats.tokens', {
+      input: formatTokens(billedInputTokens(billedUsage)), output: formatTokens(billedUsage.outputTokens),
     })}</span>}
+    {cacheHit !== null && billedUsage !== undefined && <Tooltip label={t('stats.cacheDetail', {
+      read: billedUsage.cacheReadTokens.toLocaleString(), write: billedUsage.cacheWriteTokens.toLocaleString(),
+    })} side="top"><span tabIndex={0}><IconRefreshOutline16 />{t('stats.cacheHit', { percent: cacheHit })}</span></Tooltip>}
     <span><IconClockOutline16 />{t('stats.elapsed', { duration: formatRunDuration(stats.llmMs + stats.toolMs, t) })}</span>
-    {cost !== null && <span>{t('stats.billing', { conversation: cost })}</span>}
+    {cost !== null && <span><IconReceiptOutline16 />{t('stats.billing', { conversation: cost })}</span>}
   </div>
 })

@@ -1,13 +1,87 @@
 // @vitest-environment jsdom
-import { cleanup, render } from '@testing-library/react'
+import { cleanup, fireEvent, render, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { MarkdownText } from '@deepseek-ai/dsh-client-ui-primitives'
-import { copyAssistantSelection } from '../src/client/message-copy.ts'
-import { domToClipboardHtml, domToMarkdown } from '../src/client/message-copy-markdown.ts'
+import { MarkdownText, clipboardHtml as domToClipboardHtml } from '@deepseek-ai/dsh-client-ui-primitives'
+import { assistantClipboardHtml, copyAssistantSelection } from '../src/client/message-copy.ts'
+import { domToMarkdown } from '../src/client/message-copy-markdown.ts'
+import { MessageIconActions } from '../src/client/chat/MessageIconActions.tsx'
+import { makeTranslate } from '@deepseek-ai/dsh-client-test-runtime'
+import { en as commonEn } from '@deepseek-ai/dsh-client-locale/src/locales/en.ts'
+import { en } from '../src/client/locales.ts'
 
-afterEach(() => { cleanup(); document.getSelection()?.removeAllRanges() })
+afterEach(() => { cleanup(); document.getSelection()?.removeAllRanges(); vi.unstubAllGlobals() })
+
+function readBlob(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onload = () => { resolve(String(reader.result)) }
+    reader.onerror = () => { reject(reader.error) }
+    reader.readAsText(blob)
+  })
+}
 
 describe('assistant Markdown copy', () => {
+  it('copies the same semantic Gauss–Newton equations through the full-message action and selection', async () => {
+    const source = String.raw`**Gauss–Newton**
+
+$$
+\Delta x = -(J^{\mathsf T}J)^{-1}J^{\mathsf T}r,\quad
+\frac{\|r(x)\|_2^2}{2},\quad
+J=\begin{bmatrix}1&2\\3&4\end{bmatrix}
+$$`
+    const payloads: Record<string, Blob>[] = []
+    vi.stubGlobal('ClipboardItem', class {
+      constructor(data: Record<string, Blob>) { payloads.push(data) }
+    })
+    const write = vi.fn().mockResolvedValue(undefined)
+    const writeText = vi.fn()
+    vi.stubGlobal('navigator', { clipboard: { write, writeText } })
+    const view = render(<>
+      <div data-chat-flow=""><div data-assistant-seq="5"><div data-assistant-text="">Unrelated conversation</div></div></div>
+      <div data-chat-flow="">
+        <div data-chat-flow-kind="assistant-step" data-assistant-seq="5">
+          <div data-assistant-text=""><MarkdownText text={source} /></div>
+          <div data-reasoning-markdown="">Do not copy hidden process content.</div>
+        </div>
+        <MessageIconActions text={source} copyHtml={anchor => assistantClipboardHtml(anchor, 5)}
+          clock="end" t={makeTranslate(en, commonEn)} />
+      </div>
+    </>)
+    fireEvent.click(view.getByRole('button', { name: 'Copy' }))
+    await waitFor(() => expect(view.getByRole('button', { name: 'Copied' })).toBeTruthy())
+    expect(write).toHaveBeenCalledOnce()
+    expect(writeText).not.toHaveBeenCalled()
+    expect(await readBlob(payloads[0]!['text/plain']!)).toBe(source)
+    const html = await readBlob(payloads[0]!['text/html']!)
+    const doc = new DOMParser().parseFromString(html, 'text/html')
+    expect(doc.querySelectorAll('math')).toHaveLength(1)
+    expect(doc.querySelector('mfrac')).not.toBeNull()
+    expect(doc.querySelectorAll('mtable mtr')).toHaveLength(2)
+    expect(doc.querySelector('math')?.getAttribute('style')).toContain('Cambria Math')
+    expect(doc.querySelector('annotation')?.textContent).toContain(String.raw`\|r(x)\|_2^2`)
+    expect(html).not.toContain('Unrelated conversation')
+    expect(html).not.toContain('hidden process')
+    expect(doc.querySelector('button, .katex-html, svg')).toBeNull()
+
+    const message = view.container.querySelector('[data-chat-flow-kind="assistant-step"]')!
+    const body = message.querySelector('[data-assistant-text]')!
+    const range = document.createRange()
+    range.selectNodeContents(body)
+    document.getSelection()!.addRange(range)
+    const setData = vi.fn()
+    copyAssistantSelection({ target: body, clipboardData: { setData }, preventDefault: vi.fn(), defaultPrevented: false } as unknown as ClipboardEvent)
+    const selected = setData.mock.calls.find(([type]) => type === 'text/html')![1] as string
+    const selectedMath = new DOMParser().parseFromString(selected, 'text/html').querySelector('math')
+    expect(selectedMath?.outerHTML).toBe(doc.querySelector('math')?.outerHTML)
+  })
+
+  it('copies visible reasoning only when the provider returned no answer text', () => {
+    const view = render(<div data-chat-flow=""><div data-assistant-seq="8">
+      <div data-reasoning-markdown=""><MarkdownText text="Only available explanation $x^2$" /></div>
+    </div><button type="button">Copy</button></div>)
+    expect(assistantClipboardHtml(view.getByRole('button'), 8)).toContain('Only available explanation')
+    expect(assistantClipboardHtml(view.getByRole('button'), 999)).toBeUndefined()
+  })
   it('preserves Markdown, formula source and clickable local files without toolbar labels', () => {
     const view = render(<MarkdownText text={'**Strong** and [docs](https://example.com)\n\n$x^2$\n\n[Report](report.md)\n\n`report.md`\n\n```math\nx=1\n```\n\n```js\nconst x = 1\n```'}
       fileMentions={{ resolve: value => value === 'report.md' ? { title: value, label: value, open: () => {} } : undefined }} />)

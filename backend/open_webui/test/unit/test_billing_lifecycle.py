@@ -11,6 +11,7 @@ from sqlalchemy.pool import StaticPool
 from open_webui.models import agents as agent_models, credits as credit_models
 from open_webui.models.agents import AgentRun, AgentUsage, Agents
 from open_webui.models.credits import Credit, CreditLog, billing_records
+from open_webui.models.users import User
 from open_webui.routers import agents as relay
 from open_webui.utils.new_api_billing import NewAPIBillingRecord, merge_new_api_billing_record
 
@@ -18,12 +19,14 @@ from open_webui.utils.new_api_billing import NewAPIBillingRecord, merge_new_api_
 @pytest.fixture
 def billing_runtime(monkeypatch):
     engine = create_engine("sqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False})
-    for model in (AgentRun, AgentUsage, Credit, CreditLog):
+    for model in (AgentRun, AgentUsage, Credit, CreditLog, User):
         model.__table__.create(engine)
     user = SimpleNamespace(id="owner", name="Owner")
     now = int(time.time() * 1000)
     runs = {}
     with Session(engine) as db:
+        db.add(User(id=user.id, name=user.name, email="owner@example.test", role="user",
+                    created_at=1, updated_at=1, last_active_at=1))
         db.add(Credit(id="balance", user_id=user.id, credit=Decimal("10"), created_at=1, updated_at=1))
         for index, status in enumerate(("completed", "cancelled", "failed")):
             run = AgentRun(

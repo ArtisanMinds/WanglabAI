@@ -4,6 +4,7 @@ import type { ChatNodeViewProps, TurnTailOwnerProps } from '../contract/slots.ts
 import { MessageIconActions } from './MessageIconActions.tsx'
 import { TurnTimePanel } from './TurnUsagePanel.tsx'
 import { assistantText } from './turn-assistant.ts'
+import { assistantClipboardHtml } from '../message-copy.ts'
 import css from './TurnTailNodeView.module.css'
 
 type TurnTailNodeViewProps = ChatNodeViewProps<'turn-tail'>
@@ -26,28 +27,31 @@ export const TurnTailNodeView = memo(function TurnTailNodeView({
   const closing = data.closing
   const owner: TurnTailOwnerProps = { turn, seq: closing?.finalNode.seq ?? data.seq, openFile }
   const tail = renderSlotChain('conversation.chat.turnTail', owner)
-  if (closing === null) return tail === null ? null : <div className={css.root}>{tail}</div>
   const runMs = turn.start === undefined || turn.end === undefined
     ? undefined
     : Math.max(0, turn.end.time - turn.start.time)
+  const metrics = <>
+    {renderSlot('conversation.chat.turnUsage', { turn: data.turn, usage: data.tokenUsage })}
+    {runMs !== undefined && <TurnTimePanel runMs={runMs} ttftMs={data.ttftMs}
+      tokensPerSecond={data.tokensPerSecond} toolUsage={data.toolUsage} t={t} />}
+  </>
+  if (closing === null) return <div className={css.root} data-turn-tail={data.turn}>
+    {tail}<div className={css.actions}>{metrics}</div>
+  </div>
   // Interruption-frozen partials carry no messageId, so they address no
   // durable message and contribute no per-message actions.
   const messageId = closing.finalNode.messageId
   const assistantActions = messageId === undefined
     ? null
     : renderSlot('conversation.chat.assistant-actions', { messageId })
-  const usage = renderSlot('conversation.chat.turnUsage', { turn: data.turn, usage: data.tokenUsage })
   return (
     <div className={css.root} data-turn-tail={data.turn} data-actions-reveal={isLatestTurn ? 'always' : 'hover'}>
       {tail}
       <MessageIconActions
         text={assistantText(closing.blocks)}
+        copyHtml={anchor => assistantClipboardHtml(anchor, closing.finalNode.seq)}
         time={closing.time}
-        usageAction={<>
-          {usage}
-          {runMs !== undefined && <TurnTimePanel runMs={runMs} ttftMs={data.ttftMs}
-            tokensPerSecond={data.tokensPerSecond} toolUsage={data.toolUsage} t={t} />}
-        </>}
+        usageAction={metrics}
         clock="end"
         onBranch={forkAt === undefined ? undefined : () => { forkAt(closing.finalNode.seq) }}
         branchUnavailable={data.branchUnavailable || hasLaterChatNode}

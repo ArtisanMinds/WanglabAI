@@ -1424,6 +1424,7 @@ def test_billing_summary_uses_one_settled_price_alias_per_receipt():
             "conversationCost": "0.55",
             "currency": "CNY",
         }
+
         Agents.finish_run(second.id, "completed", db=session)
 
         assert Agents.billing_summary(second.session_id, "user-a", db=session) == {
@@ -1544,6 +1545,12 @@ def test_billing_summary_keeps_previous_turn_total_before_next_receipt():
             "conversationCost": "0.55",
             "currency": "CNY",
         }
+
+        Agents.append_event(second.id, "prompt.accepted", {}, turn=2, db=session)
+        admitted = Agents.billing_summary(second.session_id, "user-a", db=session)
+        assert admitted["turn"] == 2
+        assert admitted["turnCosts"] == {"1": "0.55"}
+        assert admitted["conversationCost"] == "0.55"
 
 
 def test_billing_summary_includes_same_chat_runs_from_other_dsh_sessions():
@@ -1826,6 +1833,10 @@ def test_billing_turn_tokens_include_search_without_native_mirrors_or_titles():
         assert summary["turnUsages"] == {"1": expected}
         assert summary["turnCost"] == "0.06"
         assert summary["conversationCost"] == "0.07"
+        assert summary["conversationUsage"] == {
+            **expected, "uncachedInputTokens": 82277,
+            "outputTokens": 8224, "totalTokens": 105989,
+        }
         assert round(expected["cacheReadTokens"] / (expected["totalTokens"] - expected["outputTokens"]) * 100, 1) == 15.9
 
         # A second row with the same request id cannot replace or add to its receipt.
@@ -1837,6 +1848,7 @@ def test_billing_turn_tokens_include_search_without_native_mirrors_or_titles():
             db=session,
         )
         assert Agents.billing_summary(run.session_id, "user-a", db=session)["turnUsages"] == {"1": expected}
+        assert Agents.billing_summary(run.session_id, "user-a", db=session)["conversationUsage"] == summary["conversationUsage"]
 
 
 def test_billing_turn_tokens_wait_for_receipts_and_use_authoritative_counters():
@@ -1846,10 +1858,14 @@ def test_billing_turn_tokens_wait_for_receipts_and_use_authoritative_counters():
         session.commit()
         run = _run(session, user_id="user-a", chat_id="chat-a", message_id="main")
         _record_token_receipt(session, run, "main", (10, 90, 5))
-        assert "turnUsages" not in Agents.billing_summary(run.session_id, "user-a", db=session)
+        partial = Agents.billing_summary(run.session_id, "user-a", db=session)
+        assert "turnUsages" not in partial
+        assert partial["conversationUsage"]["totalTokens"] == 105
         _record_token_receipt(session, run, "search", (900, 900, 900), pending=True)
         Agents.finish_run(run.id, "completed", db=session)
-        assert "turnUsages" not in Agents.billing_summary(run.session_id, "user-a", db=session)
+        partial = Agents.billing_summary(run.session_id, "user-a", db=session)
+        assert "turnUsages" not in partial
+        assert partial["conversationUsage"]["totalTokens"] == 105
 
         _record_token_receipt(session, run, "search", (20, 80, 10))
         summary = Agents.billing_summary(run.session_id, "user-a", db=session)
@@ -1858,6 +1874,7 @@ def test_billing_turn_tokens_wait_for_receipts_and_use_authoritative_counters():
             "cacheWriteTokens": 0, "outputTokens": 15, "totalTokens": 215,
         }}
         assert summary["state"] == "settled"
+        assert summary["conversationUsage"] == summary["turnUsages"]["1"]
 
 
 def test_billing_turn_tokens_reread_anthropic_cache_buckets_from_stored_json():
@@ -1890,6 +1907,7 @@ def test_billing_turn_tokens_reread_anthropic_cache_buckets_from_stored_json():
             "outputTokens": 72, "totalTokens": 207107,
         }}
         assert summary["turnCost"] == "0.01"
+        assert summary["conversationUsage"] == summary["turnUsages"]["1"]
 
 
 def test_billing_turn_tokens_do_not_include_other_users_or_chats():
@@ -1905,6 +1923,7 @@ def test_billing_turn_tokens_do_not_include_other_users_or_chats():
             _record_token_receipt(session, run, "unrelated", (10000, 90000, 5000))
             Agents.finish_run(run.id, "completed", db=session)
         assert Agents.billing_summary(owner.session_id, "user-a", db=session)["turnUsages"]["1"]["totalTokens"] == 105
+        assert Agents.billing_summary(owner.session_id, "user-a", db=session)["conversationUsage"]["totalTokens"] == 105
         assert Agents.billing_summary(owner.session_id, "user-b", db=session) == {"state": "empty"}
 
 
@@ -1935,7 +1954,73 @@ def test_billing_summary_restores_turns_and_replaces_an_edited_suffix():
         assert summary["turnCosts"] == {"1": "0.1", "2": "0.4"}
         assert {key: value["totalTokens"] for key, value in summary["turnUsages"].items()} == {"1": 2, "2": 5}
         assert summary["conversationCost"] == "1"
+        assert summary["conversationUsage"] == {
+            "uncachedInputTokens": 10, "cacheReadTokens": 0, "cacheWriteTokens": 0,
+            "outputTokens": 4, "totalTokens": 14,
+        }
         assert Agents.billing_summary(run.session_id, "user-b", db=session) == {"state": "empty"}
+
+
+def test_conversation_usage_retains_stopped_requests_across_model_sessions_and_excludes_branch_history():
+    engine = _database()
+    with Session(engine, expire_on_commit=False) as session:
+        session.add_all([_chat("chat-a", "user-a"), _chat("branch", "user-a")])
+        session.commit()
+        first = _run(session, user_id="user-a", chat_id="chat-a", message_id="first")
+        _record_token_receipt(session, first, "stopped", (20, 80, 7), pending=True)
+        Agents.finish_run(first.id, "cancelled", db=session)
+        pending = Agents.billing_summary(first.session_id, "user-a", db=session)
+        assert "conversationUsage" not in pending
+
+        _record_token_receipt(session, first, "stopped", (20, 80, 7))
+        switched_session = Agents.get_or_create_session(
+            user_id="user-a", chat_id="chat-a", model_id="second-model",
+            protocol="anthropic", workspace_id="workspace-user-a", db=session,
+        )
+        second, created = Agents.create_run(
+            session_id=switched_session.id, user_id="user-a", chat_id="chat-a",
+            message_id="second", model_id="second-model", protocol="anthropic",
+            request_payload="encrypted", db=session,
+        )
+        assert created
+        _record_token_receipt(session, second, "after-switch", (40, 160, 13))
+        Agents.finish_run(second.id, "completed", db=session)
+        summary = Agents.billing_summary(second.session_id, "user-a", db=session)
+        assert summary["conversationUsage"] == {
+            "uncachedInputTokens": 60, "cacheReadTokens": 240,
+            "cacheWriteTokens": 0, "outputTokens": 20, "totalTokens": 320,
+        }
+        assert summary["conversationCost"] == "0.02"
+
+        branch = _run(session, user_id="user-a", chat_id="branch", message_id="branch-message")
+        _record_token_receipt(session, branch, "branch-only", (3, 17, 2))
+        Agents.finish_run(branch.id, "completed", db=session)
+        fork_summary = Agents.billing_summary(branch.session_id, "user-a", db=session)
+        assert fork_summary["conversationCost"] == "0.01"
+        assert fork_summary["conversationUsage"]["totalTokens"] == 22
+        assert Agents.billing_summary(first.session_id, "user-a", db=session)["conversationUsage"] == summary["conversationUsage"]
+
+
+def test_billing_edit_removes_stale_turn_receipts_before_new_output_arrives():
+    engine = _database()
+    with Session(engine, expire_on_commit=False) as session:
+        session.add(_chat("chat-a", "user-a"))
+        session.commit()
+        first = _run(session, user_id="user-a", chat_id="chat-a", message_id="first")
+        _record_token_receipt(session, first, "original", (20, 80, 5))
+        Agents.finish_run(first.id, "completed", db=session)
+        edited = _run(session, user_id="user-a", chat_id="chat-a", message_id="edited")
+        row = session.get(AgentRun, edited.id)
+        row.current_turn = 1
+        row.created_at = first.created_at + 1
+        session.commit()
+        Agents.append_event(edited.id, "prompt.accepted", {}, turn=1, db=session)
+        summary = Agents.billing_summary(edited.session_id, "user-a", db=session)
+        assert summary["state"] == "pending"
+        assert summary["turnCosts"] == {}
+        assert "turnUsages" not in summary
+        assert summary["conversationCost"] == "0.01"
+        assert summary["conversationUsage"]["totalTokens"] == 105
 
 
 def test_image_turn_options_restore_actual_settings_and_replace_an_edited_turn():

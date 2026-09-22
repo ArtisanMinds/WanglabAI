@@ -474,6 +474,27 @@ describe('AppFrame — narrow-viewport auto-collapse', () => {
 })
 
 describe('AppFrame — guard branches', () => {
+  it('pauses conversation measurements only while a panel drag is active', () => {
+    const { frame, unmount } = mountFrame()
+    const handle = frame.querySelector<HTMLElement>('[data-side="sidebar"]')!
+    act(() => { handle.dispatchEvent(new PointerEvent('pointerdown', { pointerId: 1, clientX: 280, bubbles: true })) })
+    expect(document.documentElement.hasAttribute('data-sidebar-resizing')).toBe(true)
+    act(() => { handle.dispatchEvent(new PointerEvent('pointerup', { pointerId: 1, clientX: 280, bubbles: true })) })
+    expect(document.documentElement.hasAttribute('data-sidebar-resizing')).toBe(false)
+    act(() => { handle.dispatchEvent(new PointerEvent('pointerdown', { pointerId: 2, clientX: 280, bubbles: true })) })
+    unmount()
+    expect(document.documentElement.hasAttribute('data-sidebar-resizing')).toBe(false)
+  })
+
+  it('preserves a resize pause owned by the embedding', () => {
+    document.documentElement.setAttribute('data-sidebar-resizing', '')
+    const { frame, unmount } = mountFrame()
+    drag(frame.querySelector<HTMLElement>('[data-side="sidebar"]')!, 280, 320)
+    unmount()
+    expect(document.documentElement.hasAttribute('data-sidebar-resizing')).toBe(true)
+    document.documentElement.removeAttribute('data-sidebar-resizing')
+  })
+
   it('pointer moves without capture are ignored (no width write)', () => {
     const { frame, instance } = mountFrame()
     const handle = frame.querySelectorAll('[class*="handle"]')[0]!

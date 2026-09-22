@@ -31,6 +31,7 @@ export const AssistantNodeView = memo(function AssistantNodeView({
     <div
       className={css.root}
       data-assistant-model={provenance?.model}
+      data-assistant-seq={data.finalNode?.seq}
     >
       <AssistantMarkdown
         blocks={data.blocks}

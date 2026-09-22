@@ -511,51 +511,6 @@ export function domToMarkdown(root: Element): string {
 }
 
 /**
- * Copy safely rendered assistant content as semantic HTML with native MathML.
- * @param root - A detached selection from the assistant renderer, not raw model HTML.
- * @returns Rich clipboard HTML without renderer chrome or theme-specific styles.
- */
-export function domToClipboardHtml(root: Element): string {
-  const clone = root.cloneNode(true) as Element
-  for (const formula of clone.querySelectorAll('.katex')) {
-    const math = formula.querySelector('math')
-    if (math === null) continue
-    const wrapper = formula.closest('[data-math-source]') ?? formula.closest('.katex-display') ?? formula
-    // KaTeX's font draws U+2225 upright for norm delimiters. Office fonts
-    // draw that code point as a slanted parallel relation; use U+2016 for fences.
-    for (const delimiter of math.querySelectorAll('mi[mathvariant="normal"], mo[stretchy], mo[fence]')) {
-      if (delimiter.textContent === '\u2225') delimiter.textContent = '\u2016'
-    }
-    wrapper.replaceWith(math)
-  }
-  for (const block of clone.querySelectorAll('.md-code-block')) {
-    const pre = block.querySelector('pre')
-    if (pre !== null) block.replaceWith(pre)
-  }
-  for (const element of clone.querySelectorAll('*')) {
-    if (shouldSkip(element) || element.matches('script, style, iframe, object, input, textarea')) {
-      element.remove()
-      continue
-    }
-    if (element.hasAttribute('data-copy-href')) {
-      const link = clone.ownerDocument.createElement('a')
-      link.setAttribute('href', element.getAttribute('data-copy-href')!)
-      link.append(...element.childNodes)
-      element.replaceWith(link)
-    } else if (element.matches('button, [role="button"]')) {
-      element.replaceWith(...element.childNodes)
-    }
-    for (const attribute of Array.from(element.attributes)) {
-      if (attribute.name === 'class' || attribute.name === 'style' || attribute.name === 'id'
-        || attribute.name.startsWith('data-') || attribute.name.startsWith('on')) {
-        element.removeAttribute(attribute.name)
-      }
-    }
-  }
-  return clone.innerHTML
-}
-
-/**
  * Selector for the DOM signatures of assistant markdown output. Used to
  * decide whether a copy should be intercepted at all: when an assistant
  * message contains any of these, converting the selection to markdown adds

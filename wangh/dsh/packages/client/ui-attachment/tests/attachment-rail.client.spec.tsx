@@ -4,7 +4,7 @@
 // exclusive vertical-wheel pan, and the new-item end reveal.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { act, cleanup, fireEvent, render } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, waitFor, within } from '@testing-library/react'
 import { AttachmentRail } from '../src/AttachmentRail.tsx'
 import type { AttachmentRailItem, AttachmentRailLabels } from '../src/AttachmentRail.tsx'
 
@@ -56,6 +56,57 @@ function stubGeometry(rail: HTMLElement, { scrollWidth, clientWidth }: { scrollW
 }
 
 describe('AttachmentRail', () => {
+  it('keeps the pasted-text action inside the hover preview without overlapping remove', async () => {
+    const pasted: AttachmentRailItem = {
+      kind: 'file', id: 'paste', path: '/pending/paste.txt', alt: 'Pasted text', fileType: '3 lines',
+      openLabel: 'Open pasted text', removeLabel: 'Remove pasted text',
+      excerpt: 'First line\nSecond line\nThird line', restoreLabel: 'Paste as text',
+    }
+    const onOpen = vi.fn()
+    const onRestoreText = vi.fn()
+    const onRemove = vi.fn()
+    const view = render(<AttachmentRail items={[pasted]} labels={labels}
+      onOpen={onOpen} onRemove={onRemove} onRestoreText={onRestoreText} />)
+    const rail = view.getByRole('group', { name: labels.group })
+    const anchor = within(rail).getByRole('button', { name: 'Open pasted text' })
+    expect(anchor.title).toBe('')
+    expect(view.queryByRole('button', { name: 'Paste as text' })).toBeNull()
+    fireEvent.pointerEnter(anchor)
+    const restore = await view.findByRole('button', { name: 'Paste as text' })
+    expect(rail.contains(restore)).toBe(false)
+    expect(view.getByText(/First line/).textContent).toBe(pasted.excerpt)
+    fireEvent.pointerLeave(anchor)
+    fireEvent.pointerEnter(restore)
+    fireEvent.click(restore)
+    expect(onRestoreText).toHaveBeenCalledWith(pasted)
+    expect(onOpen).not.toHaveBeenCalled()
+    fireEvent.pointerDown(document.body)
+    await waitFor(() => { expect(view.queryByRole('button', { name: 'Paste as text' })).toBeNull() })
+    fireEvent.click(within(rail).getByRole('button', { name: 'Remove pasted text' }))
+    expect(onRemove).toHaveBeenCalledWith(pasted)
+  })
+
+  it('opens pasted previews on touch activation and disables changes when locked', () => {
+    const pasted: AttachmentRailItem = {
+      kind: 'file', id: 'paste', path: '/pending/paste.txt', alt: '粘贴的文本', fileType: '2 行',
+      openLabel: '查看粘贴的文本', removeLabel: '移除粘贴的文本', excerpt: '一\n二', restoreLabel: '按文本粘贴',
+    }
+    const onOpen = vi.fn()
+    const onRestoreText = vi.fn()
+    const view = render(<AttachmentRail items={[pasted]} labels={labels} locked
+      onOpen={onOpen} onRemove={vi.fn()} onRestoreText={onRestoreText} />)
+    const rail = view.getByRole('group', { name: labels.group })
+    fireEvent.click(within(rail).getByRole('button', { name: '查看粘贴的文本' }))
+    const restore = view.getByRole('button', { name: '按文本粘贴' }) as HTMLButtonElement
+    expect(restore.disabled).toBe(true)
+    fireEvent.click(restore)
+    expect(onRestoreText).not.toHaveBeenCalled()
+    const previewTitle = view.getAllByRole('button', { name: '查看粘贴的文本' }).find(button => !rail.contains(button))!
+    fireEvent.click(previewTitle)
+    expect(onOpen).toHaveBeenCalledWith(pasted)
+    expect(within(rail).getByRole<HTMLButtonElement>('button', { name: '移除粘贴的文本' }).disabled).toBe(true)
+  })
+
   it('renders thumbnails in order and routes open and remove clicks', () => {
     const onOpen = vi.fn()
     const onRemove = vi.fn()

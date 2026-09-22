@@ -1,6 +1,6 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type {
-  ConversationMatch, ConversationNodeContext, ConversationNodeDefinition, TurnLocation,
+  AssistantBlock, ConversationMatch, ConversationNodeContext, ConversationNodeDefinition, TurnLocation,
 } from '@deepseek-ai/dsh-client-runtime/client'
 import { isAppendSurfaceEvent, toAssistantBlocks } from '@deepseek-ai/dsh-client-runtime/client'
 import type {} from '@deepseek-ai/dsh-llm-retry/types'
@@ -36,20 +36,23 @@ interface StepEvidence {
   readonly finalized: boolean
 }
 
-function hasTextAssistant(event: Parameters<ConversationNodeDefinition['match']>[0]): boolean {
+function hasContent(blocks: readonly AssistantBlock[]): boolean {
+  return blocks.some(block => block.kind === 'image'
+    || (block.kind === 'text' || block.kind === 'reasoning') && block.text.trim() !== '')
+}
+
+function hasContentAssistant(event: Parameters<ConversationNodeDefinition['match']>[0]): boolean {
   return event.type === 'assistant/message'
     && isAppendSurfaceEvent(event)
-    && toAssistantBlocks(event.data.message.content)
-      .some(block => block.kind === 'text' && block.text.trim() !== '')
+    && hasContent(toAssistantBlocks(event.data.message.content))
 }
 
 function chunkHasText(event: Parameters<ConversationNodeDefinition['match']>[0]): boolean {
   if (event.type !== 'assistant/chunk') return false
   const chunk = event.data.chunk
-  if (chunk.type === 'text-delta') return chunk.text.trim() !== ''
+  if (chunk.type === 'text-delta' || chunk.type === 'reasoning-delta') return chunk.text.trim() !== ''
   return chunk.type === 'block-end'
-    && chunk.block.type === 'text'
-    && chunk.block.text.trim() !== ''
+    && hasContent(toAssistantBlocks([chunk.block]))
 }
 
 function turnCoordinates(event: Parameters<ConversationNodeDefinition['match']>[0]): {
@@ -88,7 +91,7 @@ function closingAnchor(context: ConversationNodeContext<TurnTailState>): number 
     }
     if (event.type === 'assistant/message') {
       steps.set(coordinates.step, { streamedText: false, finalized: true })
-      if (hasTextAssistant(event)) {
+      if (hasContentAssistant(event)) {
         anchor = event.seq + CHAT_SYNTHETIC_SEQ_OFFSETS.finalizedFollowup
       }
       continue
@@ -109,9 +112,9 @@ function turnLocation(context: ConversationNodeContext<TurnTailState>): TurnLoca
   return location?.kind === 'turn' || location?.kind === 'step' ? location.turn : undefined
 }
 
-function hasText(data: AssistantChatData): data is FinalAssistantChatData {
+function hasFinalContent(data: AssistantChatData): data is FinalAssistantChatData {
   return data.finalNode !== undefined
-    && data.blocks.some(block => block.kind === 'text' && block.text.trim() !== '')
+    && hasContent(data.blocks)
 }
 
 function tailData(context: ConversationNodeContext<TurnTailState>): TurnTailChatData | null {
@@ -126,7 +129,7 @@ function tailData(context: ConversationNodeContext<TurnTailState>): TurnTailChat
   const finalized = assistants
     .filter((candidate): candidate is Readonly<FinalAssistantChatData> => candidate.finalNode !== undefined)
     .sort((left, right) => left.finalNode.seq - right.finalNode.seq)
-  const closing = finalized.findLast(hasText) ?? null
+  const closing = finalized.findLast(hasFinalContent) ?? null
   let latestTranscriptSeq = finalized.at(-1)?.finalNode.seq
   for (const match of context.matches) {
     const event = match.event

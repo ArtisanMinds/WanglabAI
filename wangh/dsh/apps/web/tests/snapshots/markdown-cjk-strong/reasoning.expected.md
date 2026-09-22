@@ -1,0 +1,15 @@
+- text: Render adjacent CJK strong emphasis. {{clock}}
+- button "Copy":
+  - img
+- button "Think" [expanded]:
+  - img
+  - text: Think
+- paragraph: Thinking line
+- paragraph: 中文解释内容
+- button "Copy":
+  - img
+- button "Branch into a new conversation":
+  - img
+- button "Usage"
+- button "Time {{duration}}"
+- text: {{clock}}

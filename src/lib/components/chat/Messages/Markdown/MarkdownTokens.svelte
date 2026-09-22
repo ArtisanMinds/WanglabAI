@@ -7,7 +7,8 @@
 	const { saveAs } = fileSaver;
 
 	import { marked, type Token } from 'marked';
-	import { copyToClipboard, stripCitationMarkers, unescapeHtml } from '$lib/utils';
+	import { unescapeHtml } from '$lib/utils';
+	import { copyTable, tableCsvBlob } from '$lib/utils/table-export';
 
 	import { WEBUI_BASE_URL } from '$lib/constants';
 	import { settings } from '$lib/stores';
@@ -68,42 +69,13 @@
 		return 'h' + depth;
 	};
 
-	const exportTableToCSVHandler = (token, tokenIdx = 0) => {
-		console.log('Exporting table to CSV');
+	const tableForAction = (event: MouseEvent): HTMLTableElement | null => {
+		return (event.currentTarget as HTMLElement).closest('[data-markdown-table]')?.querySelector('table') ?? null;
+	};
 
-		// Extract header row text, decode HTML entities, and escape for CSV.
-		const header = token.header.map(
-			(headerCell) => `"${decode(headerCell.text).replace(/"/g, '""')}"`
-		);
-
-		// Create an array for rows that will hold the mapped cell text.
-		const rows = token.rows.map((row) =>
-			row.map((cell) => {
-				// Map tokens into a single text
-				const cellContent = cell.tokens.map((token) => token.text).join('');
-				// Decode HTML entities and escape double quotes, wrap in double quotes
-				return `"${decode(cellContent).replace(/"/g, '""')}"`;
-			})
-		);
-
-		// Combine header and rows
-		const csvData = [header, ...rows];
-
-		// Join the rows using commas (,) as the separator and rows using newline (\n).
-		const csvContent = csvData.map((row) => row.join(',')).join('\n');
-
-		// Log rows and CSV content to ensure everything is correct.
-		console.log(csvData);
-		console.log(csvContent);
-
-		// To handle Unicode characters, you need to prefix the data with a BOM:
-		const bom = '\uFEFF'; // BOM for UTF-8
-
-		// Create a new Blob prefixed with the BOM to ensure proper Unicode encoding.
-		const blob = new Blob([bom + csvContent], { type: 'text/csv;charset=UTF-8' });
-
-		// Use FileSaver.js's saveAs function to save the generated CSV file.
-		saveAs(blob, `table-${id}-${tokenIdx}.csv`);
+	const exportTableToCSVHandler = (event: MouseEvent, tokenIdx = 0) => {
+		const table = tableForAction(event);
+		if (table) saveAs(tableCsvBlob(table), `table-${id}-${tokenIdx}.csv`);
 	};
 </script>
 
@@ -149,14 +121,14 @@
 			{token.text}
 		{/if}
 	{:else if token.type === 'table'}
-		<div class="relative w-full group mb-2">
+		<div class="relative w-full group mb-2" data-markdown-table>
 			<div class="scrollbar-hidden relative overflow-x-auto max-w-full">
 				<table
 					class=" w-full text-sm text-start text-gray-500 dark:text-gray-400 max-w-full rounded-xl"
 					dir="auto"
 				>
 					<thead
-						class="text-xs text-gray-700 uppercase bg-white dark:bg-gray-900 dark:text-gray-400 border-none"
+						class="text-xs text-gray-700 uppercase dark:text-gray-400 border-none"
 					>
 						<tr class="">
 							{#each token.header as header, headerIdx}
@@ -182,7 +154,7 @@
 					</thead>
 					<tbody>
 						{#each token.rows as row, rowIdx}
-							<tr class="bg-white dark:bg-gray-900 text-xs">
+							<tr class="text-xs">
 								{#each row ?? [] as cell, cellIdx}
 									<td
 										class="px-3! py-2! text-gray-900 dark:text-white w-max {token.rows.length -
@@ -209,17 +181,15 @@
 				</table>
 			</div>
 
-			<div class=" absolute top-1 right-1.5 z-20 invisible group-hover:visible flex gap-0.5">
+			<div class="table-actions absolute top-1 right-1.5 z-20 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 flex gap-0.5">
 				<Tooltip content={$i18n.t('Copy')}>
 					<button
 						class="p-1 rounded-lg bg-transparent transition"
+						aria-label={$i18n.t('Copy')}
 						on:click={(e) => {
 							e.stopPropagation();
-							copyToClipboard(
-								stripCitationMarkers(token.raw.trim()),
-								null,
-								$settings?.copyFormatted ?? false
-							);
+							const table = tableForAction(e);
+							if (table) void copyTable(table);
 						}}
 					>
 						<Clipboard className=" size-3.5" strokeWidth="1.5" />
@@ -229,9 +199,10 @@
 				<Tooltip content={$i18n.t('Export to CSV')}>
 					<button
 						class="p-1 rounded-lg bg-transparent transition"
+						aria-label={$i18n.t('Export to CSV')}
 						on:click={(e) => {
 							e.stopPropagation();
-							exportTableToCSVHandler(token, tokenIdx);
+							exportTableToCSVHandler(e, tokenIdx);
 						}}
 					>
 						<Download className=" size-3.5" strokeWidth="1.5" />
@@ -501,3 +472,13 @@
 		{console.log('Unknown token', token)}
 	{/if}
 {/each}
+
+<style>
+	[data-markdown-table] th:last-child {
+		padding-right: 3.5rem !important;
+	}
+
+	@media (hover: none) {
+		.table-actions { opacity: 1; }
+	}
+</style>

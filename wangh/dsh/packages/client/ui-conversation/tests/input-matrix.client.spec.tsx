@@ -68,6 +68,7 @@ function mountBar(shell: SessionInputShell, over?: { running?: boolean; disabled
     useLexicon: bindSnapshotSelector(shell.lexicon),
     useMenuLauncher: bindSnapshotSelector(createSnapshotStore<string | null>(null)),
     useCtrlEnterToSend: bindSnapshotSelector(createSnapshotStore(false)),
+    usePastePreferences: bindSnapshotSelector(createSnapshotStore({ enabled: true, characterLimit: 1000 })),
     renderSlot: (() => null) as InputBarProps['renderSlot'],
     stop: vi.fn(),
     command: () => Promise.resolve(true),

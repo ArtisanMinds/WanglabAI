@@ -1,4 +1,6 @@
 {
+	"Character threshold": "字符数阈值",
+	"Pastes longer than this many characters become text files.": "粘贴内容超过此字符数时，转为文本文件。",
   "Normal": "标准",
   "Compact": "紧凑",
   "Upload folder": "上传文件夹",
@@ -1188,7 +1190,7 @@
 	"Parent message not found": "未找到父消息",
 	"Password": "密码",
 	"Passwords do not match.": "两次输入的密码不一致。",
-	"Paste Large Text as File": "粘贴大文本为文件",
+	"Paste Large Text as File": "长文本转为文件",
 	"Pending": "待激活",
 	"Pending User Overlay Content": "待激活用户界面内容",
 	"Pending User Overlay Title": "待激活用户界面标题",

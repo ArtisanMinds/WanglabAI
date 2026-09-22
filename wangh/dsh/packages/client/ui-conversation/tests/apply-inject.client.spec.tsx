@@ -172,11 +172,50 @@ async function bench(embedded = false) {
 }
 
 describe('conversation slot inject API', () => {
+  it('shares authenticated paste preferences across composers and disposes their listener', async () => {
+    const b = await bench(true)
+    const preferences = b.composerApi(ROOT).hooks.pastePreferences
+    const send = (data: object, origin = window.location.origin, source: MessageEventSource = window) => {
+      window.dispatchEvent(new MessageEvent('message', {
+        origin, source, data: { type: 'wangh:dsh:preferences', ...data },
+      }))
+    }
+    try {
+      expect(b.composerApi(undefined).hooks.pastePreferences).toBe(preferences)
+      expect(preferences.getSnapshot()).toEqual({ enabled: true, characterLimit: 1000 })
+      send({ largeTextAsFile: false, pastedTextCharacterLimit: 2048 })
+      expect(preferences.getSnapshot()).toEqual({ enabled: false, characterLimit: 2048 })
+      const snapshot = preferences.getSnapshot()
+      send({ largeTextAsFile: false, pastedTextCharacterLimit: 2048 })
+      expect(preferences.getSnapshot()).toBe(snapshot)
+      send({ largeTextAsFile: true, pastedTextCharacterLimit: 10 }, 'https://untrusted.example')
+      send({ largeTextAsFile: true, pastedTextCharacterLimit: 10 }, window.location.origin, {} as Window)
+      expect(preferences.getSnapshot()).toBe(snapshot)
+      send({ largeTextAsFile: true, pastedTextCharacterLimit: 2048.9 })
+      expect(preferences.getSnapshot()).toEqual({ enabled: true, characterLimit: 2048 })
+      send({ largeTextAsFile: true, pastedTextCharacterLimit: 0 })
+      expect(preferences.getSnapshot().characterLimit).toBe(1)
+      send({ largeTextAsFile: true, pastedTextCharacterLimit: 2_000_000 })
+      expect(preferences.getSnapshot().characterLimit).toBe(1_000_000)
+      send({ largeTextAsFile: false, pastedTextCharacterLimit: Number.NaN })
+      expect(preferences.getSnapshot()).toEqual({ enabled: false, characterLimit: 1000 })
+    } finally {
+      await b.runtime.dispose()
+      vi.unstubAllGlobals()
+    }
+    send({ largeTextAsFile: true, pastedTextCharacterLimit: 2000 })
+    expect(preferences.getSnapshot()).toEqual({ enabled: false, characterLimit: 1000 })
+  })
+
   it('loads complete turn usage through the existing billing request and rejects invalid counters', async () => {
     const b = await bench(true)
     const receipt = {
       state: 'settled', turn: 1, turnCost: '0.06', turnCosts: { '1': '0.06' },
       conversationCost: '0.07', currency: 'CNY',
+      conversationUsage: {
+        uncachedInputTokens: 82277, cacheReadTokens: 15488, cacheWriteTokens: 0,
+        outputTokens: 8224, totalTokens: 105989,
+      },
       turnUsages: { '1': {
         uncachedInputTokens: 82030, cacheReadTokens: 15488, cacheWriteTokens: 0,
         outputTokens: 8214, totalTokens: 105732,
@@ -195,6 +234,10 @@ describe('conversation slot inject API', () => {
       fetchMock.mockResolvedValueOnce(Response.json({ ...receipt, turnUsages: {
         '1': { ...receipt.turnUsages['1'], cacheReadTokens: -1 },
       } }))
+      await expect(loadBilling!(signal)).rejects.toThrow('Invalid billing response')
+      fetchMock.mockResolvedValueOnce(Response.json({ ...receipt,
+        conversationUsage: { ...receipt.conversationUsage, totalTokens: 1 },
+      }))
       await expect(loadBilling!(signal)).rejects.toThrow('Invalid billing response')
       fetchMock.mockResolvedValueOnce(Response.json({ ...receipt, turnUsages: undefined }))
       await expect(loadBilling!(signal)).resolves.toEqual({ ...receipt, turnUsages: undefined })

@@ -22,6 +22,12 @@ Composer and Workspace uploads cap each file at 512 MiB. The browser rejects ove
 
 Cards expose the actual uploaded percentage and remain in the uploading state until the server responds. Success removes the progress card immediately, letting the attachment rail or file tree represent the uploaded file without an intermediate processing stage. Integer percentage changes bound progress-driven React updates, while per-file cancellation and two concurrent transfers retain the existing queue. A progress circle describes transfer completion rather than claiming server persistence before its response.
 
+## Long pasted text
+
+The outer application owns the per-user conversion switch and character threshold through its existing settings service. Its authenticated parent-frame preference message updates the composer’s private observable, shared by blank and resident sessions. Conversion defaults to enabled above 1000 characters; disabling it preserves direct insertion at the selection. The validated threshold is an integer between 1 and 1,000,000. A preference change creates no new session or file request.
+
+The attachment rail reuses HoverCard and Button for the excerpt and Paste as text action. Keeping that action in the preview preserves the standard card height and separates it from removal. Hover uses already-retained metadata; restoration alone fetches the owned bytes, inserts them at the current selection, and removes the staged attachment without converting the text again. Keyboard and touch activation expose the same actions.
+
 ## Alternatives considered
 
 **Keep every composer upload in the project.** This conflates preparing a message with changing project files and makes removing an unsent attachment misleading.

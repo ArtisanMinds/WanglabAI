@@ -51,7 +51,7 @@ export const AssistantMarkdown = memo(function AssistantMarkdown({
     savingLabel: t('code.saving'), saveFailedLabel: t('code.saveFailed'),
   }), [t])
   const mediaActions = useMemo(() => ({
-    downloadLabel: t('file.download'), previewLabel: t('image.preview'), openImage: previewImage, openFile,
+    downloadLabel: t('download'), previewLabel: t('image.preview'), openImage: previewImage, openFile,
   }), [t, previewImage, openFile])
   const codePreferences = useMemo(() => ({
     wrap: displayPreferences?.wrapCodeBlocks,
@@ -59,6 +59,8 @@ export const AssistantMarkdown = memo(function AssistantMarkdown({
     onWrapChange: onCodeWrapChange,
   }), [displayPreferences?.wrapCodeBlocks, displayPreferences?.collapseCodeBlocks, onCodeWrapChange])
   const last = blocks.length - 1
+  const reasoningOnly = !streaming && blocks.some(block => block.kind === 'reasoning' && block.text.trim() !== '')
+    && !blocks.some(block => block.kind === 'image' || block.kind === 'text' && block.text.trim() !== '')
   // Tool-call heads render as tool rows in the chat view's grouping pass, so
   // a node that is only those heads (or empty) would paint an empty root
   // between tool groups — skip the shell unless something visible remains.
@@ -74,8 +76,7 @@ export const AssistantMarkdown = memo(function AssistantMarkdown({
       case 'text': {
         const index = i
         rendered.push(
-          <MarkdownText
-            key={i}
+          <div key={i} data-assistant-text=""><MarkdownText
             text={block.text}
             streaming={streaming}
             codeLabels={codeLabels}
@@ -83,14 +84,14 @@ export const AssistantMarkdown = memo(function AssistantMarkdown({
             onTextChange={onTextChange === undefined || streaming ? undefined : text => onTextChange(index, block.text, text)}
             fileMentions={mentions}
             mediaActions={mediaActions}
-          />,
+          /></div>,
         )
         break
       }
       case 'reasoning':
         if (hideReasoning || block.text.trim() === '') break
         rendered.push(<ReasoningRow key={i} text={block.text} running={streaming && i === last}
-          expandedByDefault={displayPreferences?.expandDetails} codeLabels={codeLabels}
+          expandedByDefault={reasoningOnly || displayPreferences?.expandDetails} codeLabels={codeLabels}
           codePreferences={codePreferences} t={t} />)
         break
       case 'image': {

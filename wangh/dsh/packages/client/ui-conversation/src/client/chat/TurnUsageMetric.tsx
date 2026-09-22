@@ -17,11 +17,7 @@ export const TurnUsageMetric = memo(function TurnUsageMetric({ turn, usage: nati
   const options = useStore(state => state.turnOptions[String(turn)])
   const pending = useStore(state => state.summary?.state === 'pending' && state.summary.turn === turn)
   const cost = raw === undefined ? null : formatCost(raw)
-  const complete = receipt !== undefined && (native === undefined || (
-    receipt.totalTokens - receipt.outputTokens >= native.totalTokens - native.outputTokens
-    && receipt.outputTokens >= native.outputTokens
-  ))
-  const usage = complete ? {
+  const usage = receipt !== undefined ? {
     ...receipt,
     ...(native?.routes === undefined ? {} : { routes: native.routes }),
     // Native reasoning is complete only when no auxiliary output was added.

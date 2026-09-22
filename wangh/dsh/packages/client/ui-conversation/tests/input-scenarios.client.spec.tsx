@@ -177,6 +177,7 @@ async function scopedBench(register?: (inputTriggers: InputTriggerService) => vo
     useLexicon: bindSnapshotSelector(shell.lexicon),
     useMenuLauncher: bindSnapshotSelector(controller.launcher),
     useCtrlEnterToSend: bindSnapshotSelector(createSnapshotStore(false)),
+    usePastePreferences: bindSnapshotSelector(createSnapshotStore({ enabled: true, characterLimit: 1000 })),
     renderSlot: (() => null) as InputBarProps['renderSlot'],
     stop: vi.fn(),
     command: () => Promise.resolve(true),

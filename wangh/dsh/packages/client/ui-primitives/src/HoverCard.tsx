@@ -26,11 +26,13 @@ import css from './HoverCard.module.css'
  * included in the card's accessible name.
  * @param props.copyLabel - accessible activation-label prefix (default "复制").
  * @param props.copiedLabel - visible success label (default "复制成功").
+ * @param props.side - preferred preview side; top falls below when space is limited.
+ * @param props.openOnClick - also expose interactive content through focus and touch activation.
  * @returns anchor wrapper with the conditional portaled card.
  */
 export function HoverCard({
   anchor, content, openDelayMs = 500, disabled = false,
-  copyText, copyLabel = '复制', copiedLabel = '复制成功', side = 'right',
+  copyText, copyLabel = '复制', copiedLabel = '复制成功', side = 'right', openOnClick = false,
 }: {
   anchor: ReactNode
   content: ReactNode
@@ -39,7 +41,8 @@ export function HoverCard({
   copyText?: string | undefined
   copyLabel?: string | undefined
   copiedLabel?: string | undefined
-  side?: 'left' | 'right' | undefined
+  side?: 'left' | 'right' | 'top' | undefined
+  openOnClick?: boolean
 }) {
   const rootRef = useRef<HTMLSpanElement>(null)
   const cardRef = useRef<HTMLDivElement>(null)
@@ -109,8 +112,9 @@ export function HoverCard({
       const r = wrapper.getBoundingClientRect()
       const h = cardRef.current?.offsetHeight ?? 0
       const w = cardRef.current?.offsetWidth ?? 244
-      const top = r.top + h > window.innerHeight - 8 ? window.innerHeight - h - 8 : r.top
-      const desiredLeft = side === 'left' ? r.left - w - 8 : r.right + 8
+      const desiredTop = side === 'top' ? (r.top - h - 8 >= 8 ? r.top - h - 8 : r.bottom + 8) : r.top
+      const top = Math.max(8, Math.min(desiredTop, window.innerHeight - h - 8))
+      const desiredLeft = side === 'top' ? r.left : side === 'left' ? r.left - w - 8 : r.right + 8
       const left = Math.max(8, Math.min(desiredLeft, window.innerWidth - w - 8))
       setPos({ left, top })
     }
@@ -130,10 +134,29 @@ export function HoverCard({
     if (!open || pos === null) return
     /* v8 ignore next -- the card is mounted whenever pos is set, so the ref is attached here. */
     const h = cardRef.current?.offsetHeight ?? 0
-    if (pos.top + h > window.innerHeight - 8) {
-      setPos({ left: pos.left, top: window.innerHeight - h - 8 })
+    const anchor = rootRef.current?.getBoundingClientRect()
+    if (side === 'top' && anchor !== undefined) {
+      const desiredTop = anchor.top - h - 8 >= 8 ? anchor.top - h - 8 : anchor.bottom + 8
+      const top = Math.max(8, Math.min(desiredTop, window.innerHeight - h - 8))
+      if (top !== pos.top) setPos({ left: pos.left, top })
+    } else if (pos.top + h > window.innerHeight - 8) {
+      setPos({ left: pos.left, top: Math.max(8, window.innerHeight - h - 8) })
     }
-  }, [open, pos])
+  }, [open, pos, side])
+
+  useEffect(() => {
+    if (!open || !openOnClick) return
+    const outside = (event: PointerEvent): void => {
+      if (event.target instanceof Node && !rootRef.current?.contains(event.target)
+        && !cardRef.current?.contains(event.target)) {
+        clearTimer()
+        cancelClose()
+        close()
+      }
+    }
+    document.addEventListener('pointerdown', outside, true)
+    return () => { document.removeEventListener('pointerdown', outside, true) }
+  }, [open, openOnClick, cancelClose, close])
 
   const copy = async (text: string): Promise<void> => {
     if (copied || copyingRef.current) return
@@ -185,6 +208,49 @@ export function HoverCard({
     <span
       ref={rootRef}
       className={css.root}
+      onFocus={openOnClick ? () => {
+        if (disabled) return
+        clearTimer()
+        cancelClose()
+        setOpen(true)
+      } : undefined}
+      onBlur={openOnClick ? (event) => {
+        if (event.relatedTarget instanceof Node && (rootRef.current?.contains(event.relatedTarget)
+          || cardRef.current?.contains(event.relatedTarget))) return
+        armClose()
+      } : undefined}
+      onClick={openOnClick ? (event) => {
+        if (disabled || cardRef.current?.contains(event.target as Node)) return
+        clearTimer()
+        cancelClose()
+        setOpen(true)
+      } : undefined}
+      onKeyDown={openOnClick ? (event) => {
+        if (event.key === 'Tab' && open) {
+          const actions = cardRef.current?.querySelectorAll<HTMLElement>(
+            'button:not(:disabled), a[href], [tabindex]:not([tabindex="-1"])',
+          )
+          const first = actions?.[0]
+          const last = actions?.[actions.length - 1]
+          if (!event.shiftKey && !cardRef.current?.contains(event.target as Node) && first !== undefined) {
+            event.preventDefault()
+            first.focus()
+          } else if (event.shiftKey && event.target === first) {
+            event.preventDefault()
+            rootRef.current?.querySelector('button')?.focus()
+          } else if (!event.shiftKey && event.target === last) {
+            rootRef.current?.querySelector('button')?.focus()
+            close()
+          }
+          return
+        }
+        if (event.key !== 'Escape') return
+        event.preventDefault()
+        event.stopPropagation()
+        clearTimer()
+        rootRef.current?.querySelector('button')?.focus()
+        close()
+      } : undefined}
       onPointerEnter={() => {
         if (disabled) return
         // Coming back inside during the grace (the gap, or the card itself)
@@ -207,6 +273,7 @@ export function HoverCard({
       // card must stay mounted under it (and the browser's click with it).
       onPointerDownCapture={(e) => {
         if (cardRef.current?.contains(e.target as Node)) return
+        if (openOnClick) return
         clearTimer()
         cancelClose()
         close()

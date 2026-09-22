@@ -7,6 +7,15 @@ import type { IconProps } from './props.ts'
 
 export type { IconProps } from './props.ts'
 
+/** Receipt glyph for confirmed spending, without a currency symbol. */
+export const IconReceiptOutline16 = ({ size = 16, className }: IconProps) => (
+  <svg width={size} height={size} className={className} viewBox="0 0 16 16" fill="none" aria-hidden>
+    <path d="M3 1.5h10v13l-2-1.25-1.5 1.25L8 13.25 6.5 14.5 5 13.25l-2 1.25z"
+      stroke="currentColor" strokeWidth="1.25" strokeLinejoin="round" />
+    <path d="M5.5 5h5m-5 3h5" stroke="currentColor" strokeWidth="1.25" strokeLinecap="round" />
+  </svg>
+)
+
 /** Desktop turn-usage database glyph. */
 export const IconDatabaseOutline16 = ({ size = 16, className }: IconProps) => (
   <svg width={size} height={size} className={className} viewBox="0 0 16 16" fill="none" aria-hidden>

@@ -1,4 +1,23 @@
-import { domToClipboardHtml, domToMarkdown } from './message-copy-markdown.ts'
+import { clipboardHtml } from '@deepseek-ai/dsh-client-ui-primitives'
+import { domToMarkdown } from './message-copy-markdown.ts'
+
+/**
+ * Read only the selected reply's mounted text blocks when its copy button is pressed.
+ * @param anchor - Copy control inside the current transcript.
+ * @param sequence - Closing assistant event, scoped to that transcript.
+ * @returns Rich HTML, or undefined when the message is not mounted.
+ */
+export function assistantClipboardHtml(anchor: HTMLElement, sequence: number): string | undefined {
+  const message = anchor.closest('[data-chat-flow]')?.querySelector(`[data-assistant-seq="${sequence}"]`)
+  if (message == null) return undefined
+  const container = anchor.ownerDocument.createElement('div')
+  const text = Array.from(message.querySelectorAll('[data-assistant-text]')).filter(block => block.textContent?.trim())
+  const blocks = text.length > 0 ? text : message.querySelectorAll('[data-reasoning-markdown]')
+  for (const block of blocks) {
+    container.appendChild(block.cloneNode(true))
+  }
+  return container.childNodes.length === 0 ? undefined : clipboardHtml(container)
+}
 
 function elementOf(node: Node): Element | null {
   return node.nodeType === 1 ? node as Element : node.parentElement
@@ -40,7 +59,7 @@ export function copyAssistantSelection(event: ClipboardEvent): void {
         container.appendChild(wrapper)
       } else container.appendChild(clone)
       markdown = domToMarkdown(container)
-      html = domToClipboardHtml(container)
+      html = clipboardHtml(container)
     }
     if (markdown === '') return
     event.clipboardData.setData('text/plain', markdown)
