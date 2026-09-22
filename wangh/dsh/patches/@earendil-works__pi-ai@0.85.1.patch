@@ -1,165 +1,61 @@
-diff --git a/dist/utils/event-stream.js b/dist/utils/event-stream.js
---- a/dist/utils/event-stream.js
-+++ b/dist/utils/event-stream.js
-@@ -1,7 +1,25 @@
-+class FifoQueue {
-+    incoming = [];
-+    outgoing = [];
-+    get length() {
-+        return this.incoming.length + this.outgoing.length;
-+    }
-+    enqueue(value) {
-+        this.incoming.push(value);
-+    }
-+    dequeue() {
-+        if (this.outgoing.length === 0) {
-+            while (this.incoming.length > 0) {
-+                this.outgoing.push(this.incoming.pop());
-+            }
-+        }
-+        return this.outgoing.pop();
-+    }
-+}
- // Generic event stream class for async iteration
- export class EventStream {
--    queue = [];
--    waiting = [];
-+    queue = new FifoQueue();
-+    waiting = new FifoQueue();
-     done = false;
-     finalResultPromise;
-     resolveFinalResult;
-@@ -22,12 +40,12 @@
-             this.resolveFinalResult(this.extractResult(event));
-         }
-         // Deliver to waiting consumer or queue it
--        const waiter = this.waiting.shift();
-+        const waiter = this.waiting.dequeue();
-         if (waiter) {
-             waiter({ value: event, done: false });
-         }
-         else {
--            this.queue.push(event);
-+            this.queue.enqueue(event);
-         }
+diff --git a/dist/api/anthropic-messages.js b/dist/api/anthropic-messages.js
+index e1538a5dfcf2225da9dc3ec622576564ee7c8530..76ea3af6fc5fa77a4555cccdd9d260e44daa1a32 100644
+--- a/dist/api/anthropic-messages.js
++++ b/dist/api/anthropic-messages.js
+@@ -399,11 +399,12 @@ export const stream = (model, context, options) => {
+                     const transformations = event.message.input_transformations;
+                     if (Array.isArray(transformations))
+                         inputTransformations = transformations;
+-                    output.model = event.message.model;
+-                    const fallbackCost = output.model === model.id
++                    const responseModel = event.message.model;
++                    if (responseModel !== model.id) output.responseModel = responseModel;
++                    const fallbackCost = responseModel === model.id
+                         ? undefined
+-                        : model.compat?.allowedFallbackModels?.find((fallback) => fallback.provider === model.provider && fallback.model === output.model)?.cost;
+-                    usageModel = fallbackCost ? { ...model, id: output.model, cost: fallbackCost } : model;
++                        : model.compat?.allowedFallbackModels?.find((fallback) => fallback.provider === model.provider && fallback.model === responseModel)?.cost;
++                    usageModel = fallbackCost ? { ...model, id: responseModel, cost: fallbackCost } : model;
+                     // Capture initial token usage from message_start event
+                     // This ensures we have input token counts even if the stream is aborted early
+                     output.usage.input = event.message.usage.input_tokens || 0;
+@@ -500,7 +501,6 @@ export const stream = (model, context, options) => {
+                         const block = blocks[index];
+                         if (block && block.type === "toolCall") {
+                             block.partialJson += event.delta.partial_json;
+-                            block.arguments = parseStreamingJson(block.partialJson);
+                             stream.push({
+                                 type: "toolcall_delta",
+                                 contentIndex: index,
+@@ -1158,4 +1158,3 @@ function mapStopReason(reason, stopDetails) {
+             throw new Error(`Unhandled stop reason: ${reason}`);
      }
-     end(result) {
-@@ -37,20 +55,20 @@
-         }
-         // Notify all waiting consumers that we're done
-         while (this.waiting.length > 0) {
--            const waiter = this.waiting.shift();
-+            const waiter = this.waiting.dequeue();
-             waiter({ value: undefined, done: true });
-         }
-     }
-     async *[Symbol.asyncIterator]() {
-         while (true) {
-             if (this.queue.length > 0) {
--                yield this.queue.shift();
-+                yield this.queue.dequeue();
-             }
-             else if (this.done) {
-                 return;
-             }
-             else {
--                const result = await new Promise((resolve) => this.waiting.push(resolve));
-+                const result = await new Promise((resolve) => this.waiting.enqueue(resolve));
-                 if (result.done)
-                     return;
-                 yield result.value;
-@@ -78,4 +96,3 @@
- export function createAssistantMessageEventStream() {
-     return new AssistantMessageEventStream();
  }
--//# sourceMappingURL=event-stream.js.map
+-//# sourceMappingURL=anthropic-messages.js.map
 \ No newline at end of file
-diff --git a/dist/api/google-shared.js b/dist/api/google-shared.js
---- a/dist/api/google-shared.js
-+++ b/dist/api/google-shared.js
-@@ -1,15 +1,21 @@
- /**
-  * Shared utilities for Google Generative AI and Google Vertex providers.
-  */
--import { FinishReason, FunctionCallingConfigMode } from "@google/genai";
-+import { FinishReason, FunctionCallingConfigMode, ThinkingLevel as GoogleSdkThinkingLevel } from "@google/genai";
-+import { clampThinkingLevel } from "../models.js";
- import { retryProviderRequest } from "../utils/provider-retry.js";
- import { sanitizeSurrogates } from "../utils/sanitize-unicode.js";
- import { getJsonSchemaToolParameters, resolveJsonSchemaStrictSampling } from "./constrained-sampling.js";
- import { transformMessages } from "./transform-messages.js";
-+const GOOGLE_SDK_THINKING_LEVEL_MAP = {
-+    THINKING_LEVEL_UNSPECIFIED: GoogleSdkThinkingLevel.THINKING_LEVEL_UNSPECIFIED,
-+    MINIMAL: GoogleSdkThinkingLevel.MINIMAL,
-+    LOW: GoogleSdkThinkingLevel.LOW,
-+    MEDIUM: GoogleSdkThinkingLevel.MEDIUM,
-+    HIGH: GoogleSdkThinkingLevel.HIGH,
-+};
- /** Resolve a supported pi level or model-specific Google mapping to a standard Google level. */
- export function resolveGoogleThinkingLevel(model, level) {
--    if (level === "off")
--        return "high";
-     const mapped = model.thinkingLevelMap?.[level];
-     const resolvedLevel = typeof mapped === "string" ? mapped.toLowerCase() : level;
-     switch (resolvedLevel) {
-@@ -21,6 +27,47 @@
-         default:
-             throw new Error(`Unsupported Google thinking level mapping for ${model.provider}/${model.id}: ${level} -> ${String(mapped)}`);
+diff --git a/dist/api/bedrock-converse-stream.js b/dist/api/bedrock-converse-stream.js
+index 6bc6312906ec3d75f31d190994d21c87f1d0767d..10675667d4ab0521ea2fa863b778882c0c1bb913 100644
+--- a/dist/api/bedrock-converse-stream.js
++++ b/dist/api/bedrock-converse-stream.js
+@@ -453,7 +453,6 @@ function handleContentBlockDelta(event, blocks, output, stream) {
      }
-+}
-+/**
-+ * Whether this model uses Gemini's discrete `thinkingLevel` control instead of
-+ * the token-based `thinkingBudget` control. Supported levels come from the
-+ * model's `thinkingLevelMap`; this only selects the Google wire format.
-+ */
-+export function usesGoogleThinkingLevel(model) {
-+    const id = model.id.toLowerCase();
-+    return (
-+    // Match Gemini 3 Pro/Flash IDs with or without a minor version, such as
-+    // gemini-3-flash-preview, gemini-3.1-pro-preview, and gemini-3.8-flash.
-+    /gemini-3(?:\.\d+)?-(?:pro|flash)/.test(id) ||
-+        id === "gemini-flash-latest" ||
-+        id === "gemini-flash-lite-latest" ||
-+        // Match both hosted Gemma 4 naming forms: gemma-4-* and gemma4-*.
-+        /gemma-?4/.test(id));
-+}
-+export function toGoogleThinkingLevel(level) {
-+    switch (level) {
-+        case "minimal":
-+            return "MINIMAL";
-+        case "low":
-+            return "LOW";
-+        case "medium":
-+            return "MEDIUM";
-+        case "high":
-+            return "HIGH";
-+    }
-+}
-+export function toGoogleSdkThinkingLevel(level) {
-+    return GOOGLE_SDK_THINKING_LEVEL_MAP[level];
-+}
-+export function getDisabledGoogleThinkingConfig(model) {
-+    if (!usesGoogleThinkingLevel(model))
-+        return { thinkingBudget: 0 };
-+    const fallback = clampThinkingLevel(model, "off");
-+    if (fallback === "off")
-+        return { thinkingBudget: 0 };
-+    const resolvedLevel = resolveGoogleThinkingLevel(model, fallback);
-+    const apiLevel = toGoogleThinkingLevel(resolvedLevel);
-+    return { thinkingLevel: toGoogleSdkThinkingLevel(apiLevel) };
+     else if (delta?.toolUse && block?.type === "toolCall") {
+         block.partialJson = (block.partialJson || "") + (delta.toolUse.input || "");
+-        block.arguments = parseStreamingJson(block.partialJson);
+         stream.push({ type: "toolcall_delta", contentIndex: index, delta: delta.toolUse.input || "", partial: output });
+     }
+     else if (delta?.reasoningContent) {
+@@ -1088,4 +1087,3 @@ function bytesToBase64(chunks) {
+     }
+     return btoa(binary);
  }
- /**
-  * Determines whether a streamed Gemini `Part` should be treated as "thinking".
-@@ -397,4 +444,3 @@
-         signal: options?.signal,
-     });
- }
--//# sourceMappingURL=google-shared.js.map
+-//# sourceMappingURL=bedrock-converse-stream.js.map
 \ No newline at end of file
 diff --git a/dist/api/google-generative-ai.js b/dist/api/google-generative-ai.js
+index e5db9352c61629ab16158b78ee3a6bbd96bf1a9b..17bd184aae6cac8d412dcb301af29e590c36a259 100644
 --- a/dist/api/google-generative-ai.js
 +++ b/dist/api/google-generative-ai.js
-@@ -5,7 +5,7 @@
+@@ -5,7 +5,7 @@ import { AssistantMessageEventStream } from "../utils/event-stream.js";
  import { providerHeadersToRecord } from "../utils/headers.js";
  import { getPiUserAgent } from "../utils/pi-user-agent.js";
  import { sanitizeSurrogates } from "../utils/sanitize-unicode.js";
@@ -168,7 +64,7 @@ diff --git a/dist/api/google-generative-ai.js b/dist/api/google-generative-ai.js
  import { buildBaseOptions } from "./simple-options.js";
  // Counter for generating unique tool call IDs
  let toolCallCounter = 0;
-@@ -242,14 +242,16 @@
+@@ -242,14 +242,16 @@ export const streamSimple = (model, context, options) => {
          return stream(model, context, { ...base, thinking: { enabled: false } });
      }
      const clampedReasoning = clampThinkingLevel(model, options.reasoning);
@@ -188,7 +84,7 @@ diff --git a/dist/api/google-generative-ai.js b/dist/api/google-generative-ai.js
              },
          });
      }
-@@ -257,7 +259,7 @@
+@@ -257,7 +259,7 @@ export const streamSimple = (model, context, options) => {
          ...base,
          thinking: {
              enabled: true,
@@ -197,7 +93,7 @@ diff --git a/dist/api/google-generative-ai.js b/dist/api/google-generative-ai.js
          },
      });
  };
-@@ -304,7 +306,7 @@
+@@ -304,7 +306,7 @@ function buildParams(model, context, options = {}) {
          const thinkingConfig = { includeThoughts: true };
          if (options.thinking.level !== undefined) {
              // Cast to any since our GoogleApiThinkingLevel mirrors Google's ThinkingLevel enum values
@@ -206,7 +102,7 @@ diff --git a/dist/api/google-generative-ai.js b/dist/api/google-generative-ai.js
          }
          else if (options.thinking.budgetTokens !== undefined) {
              thinkingConfig.thinkingBudget = options.thinking.budgetTokens;
-@@ -312,7 +314,7 @@
+@@ -312,7 +314,7 @@ function buildParams(model, context, options = {}) {
          config.thinkingConfig = thinkingConfig;
      }
      else if (model.reasoning && options.thinking && !options.thinking.enabled) {
@@ -215,11 +111,10 @@ diff --git a/dist/api/google-generative-ai.js b/dist/api/google-generative-ai.js
      }
      if (options.signal) {
          if (options.signal.aborted) {
-@@ -326,64 +328,6 @@
-         config,
+@@ -327,64 +329,6 @@ function buildParams(model, context, options = {}) {
      };
      return params;
--}
+ }
 -function isGemma4Model(model) {
 -    return /gemma-?4/.test(model.id.toLowerCase());
 -}
@@ -277,19 +172,104 @@ diff --git a/dist/api/google-generative-ai.js b/dist/api/google-generative-ai.js
 -        case "high":
 -            return "HIGH";
 -    }
- }
+-}
  function getGoogleBudget(model, level, customBudgets) {
      if (customBudgets?.[level] !== undefined) {
-@@ -418,4 +362,3 @@
+         return customBudgets[level];
+@@ -418,4 +362,3 @@ function getGoogleBudget(model, level, customBudgets) {
      }
      return -1;
  }
 -//# sourceMappingURL=google-generative-ai.js.map
 \ No newline at end of file
+diff --git a/dist/api/google-shared.js b/dist/api/google-shared.js
+index 4214c050965c3bdb3564b623d54130d2f8608b1f..ffa9a49e53b9db6b357a7e610c209035c0d6453e 100644
+--- a/dist/api/google-shared.js
++++ b/dist/api/google-shared.js
+@@ -1,15 +1,21 @@
+ /**
+  * Shared utilities for Google Generative AI and Google Vertex providers.
+  */
+-import { FinishReason, FunctionCallingConfigMode } from "@google/genai";
++import { FinishReason, FunctionCallingConfigMode, ThinkingLevel as GoogleSdkThinkingLevel } from "@google/genai";
++import { clampThinkingLevel } from "../models.js";
+ import { retryProviderRequest } from "../utils/provider-retry.js";
+ import { sanitizeSurrogates } from "../utils/sanitize-unicode.js";
+ import { getJsonSchemaToolParameters, resolveJsonSchemaStrictSampling } from "./constrained-sampling.js";
+ import { transformMessages } from "./transform-messages.js";
++const GOOGLE_SDK_THINKING_LEVEL_MAP = {
++    THINKING_LEVEL_UNSPECIFIED: GoogleSdkThinkingLevel.THINKING_LEVEL_UNSPECIFIED,
++    MINIMAL: GoogleSdkThinkingLevel.MINIMAL,
++    LOW: GoogleSdkThinkingLevel.LOW,
++    MEDIUM: GoogleSdkThinkingLevel.MEDIUM,
++    HIGH: GoogleSdkThinkingLevel.HIGH,
++};
+ /** Resolve a supported pi level or model-specific Google mapping to a standard Google level. */
+ export function resolveGoogleThinkingLevel(model, level) {
+-    if (level === "off")
+-        return "high";
+     const mapped = model.thinkingLevelMap?.[level];
+     const resolvedLevel = typeof mapped === "string" ? mapped.toLowerCase() : level;
+     switch (resolvedLevel) {
+@@ -22,6 +28,47 @@ export function resolveGoogleThinkingLevel(model, level) {
+             throw new Error(`Unsupported Google thinking level mapping for ${model.provider}/${model.id}: ${level} -> ${String(mapped)}`);
+     }
+ }
++/**
++ * Whether this model uses Gemini's discrete `thinkingLevel` control instead of
++ * the token-based `thinkingBudget` control. Supported levels come from the
++ * model's `thinkingLevelMap`; this only selects the Google wire format.
++ */
++export function usesGoogleThinkingLevel(model) {
++    const id = model.id.toLowerCase();
++    return (
++    // Match Gemini 3 Pro/Flash IDs with or without a minor version, such as
++    // gemini-3-flash-preview, gemini-3.1-pro-preview, and gemini-3.8-flash.
++    /gemini-3(?:\.\d+)?-(?:pro|flash)/.test(id) ||
++        id === "gemini-flash-latest" ||
++        id === "gemini-flash-lite-latest" ||
++        // Match both hosted Gemma 4 naming forms: gemma-4-* and gemma4-*.
++        /gemma-?4/.test(id));
++}
++export function toGoogleThinkingLevel(level) {
++    switch (level) {
++        case "minimal":
++            return "MINIMAL";
++        case "low":
++            return "LOW";
++        case "medium":
++            return "MEDIUM";
++        case "high":
++            return "HIGH";
++    }
++}
++export function toGoogleSdkThinkingLevel(level) {
++    return GOOGLE_SDK_THINKING_LEVEL_MAP[level];
++}
++export function getDisabledGoogleThinkingConfig(model) {
++    if (!usesGoogleThinkingLevel(model))
++        return { thinkingBudget: 0 };
++    const fallback = clampThinkingLevel(model, "off");
++    if (fallback === "off")
++        return { thinkingBudget: 0 };
++    const resolvedLevel = resolveGoogleThinkingLevel(model, fallback);
++    const apiLevel = toGoogleThinkingLevel(resolvedLevel);
++    return { thinkingLevel: toGoogleSdkThinkingLevel(apiLevel) };
++}
+ /**
+  * Determines whether a streamed Gemini `Part` should be treated as "thinking".
+  *
+@@ -397,4 +444,3 @@ export function retryGoogleRequest(request, options) {
+         signal: options?.signal,
+     });
+ }
+-//# sourceMappingURL=google-shared.js.map
+\ No newline at end of file
 diff --git a/dist/api/google-vertex.js b/dist/api/google-vertex.js
+index 71b489759f10c39842693555019598848fbae141..3e40f5a56c4118252426b403d898d18fe855a0fc 100644
 --- a/dist/api/google-vertex.js
 +++ b/dist/api/google-vertex.js
-@@ -6,17 +6,10 @@
+@@ -6,17 +6,10 @@ import { providerHeadersToRecord } from "../utils/headers.js";
  import { getPiUserAgent } from "../utils/pi-user-agent.js";
  import { getProviderEnvValue } from "../utils/provider-env.js";
  import { sanitizeSurrogates } from "../utils/sanitize-unicode.js";
@@ -308,7 +288,7 @@ diff --git a/dist/api/google-vertex.js b/dist/api/google-vertex.js
  // Counter for generating unique tool call IDs
  let toolCallCounter = 0;
  export const stream = (model, context, options) => {
-@@ -250,14 +243,16 @@
+@@ -250,14 +243,16 @@ export const streamSimple = (model, context, options) => {
          });
      }
      const clampedReasoning = clampThinkingLevel(model, options.reasoning);
@@ -328,7 +308,7 @@ diff --git a/dist/api/google-vertex.js b/dist/api/google-vertex.js
              },
          });
      }
-@@ -265,7 +260,7 @@
+@@ -265,7 +260,7 @@ export const streamSimple = (model, context, options) => {
          ...base,
          thinking: {
              enabled: true,
@@ -337,7 +317,7 @@ diff --git a/dist/api/google-vertex.js b/dist/api/google-vertex.js
          },
      });
  };
-@@ -377,7 +372,7 @@
+@@ -377,7 +372,7 @@ function buildParams(model, context, options = {}) {
      if (options.thinking?.enabled && model.reasoning) {
          const thinkingConfig = { includeThoughts: true };
          if (options.thinking.level !== undefined) {
@@ -346,7 +326,7 @@ diff --git a/dist/api/google-vertex.js b/dist/api/google-vertex.js
          }
          else if (options.thinking.budgetTokens !== undefined) {
              thinkingConfig.thinkingBudget = options.thinking.budgetTokens;
-@@ -385,7 +380,7 @@
+@@ -385,7 +380,7 @@ function buildParams(model, context, options = {}) {
          config.thinkingConfig = thinkingConfig;
      }
      else if (model.reasoning && options.thinking && !options.thinking.enabled) {
@@ -355,11 +335,10 @@ diff --git a/dist/api/google-vertex.js b/dist/api/google-vertex.js
      }
      if (options.signal) {
          if (options.signal.aborted) {
-@@ -399,49 +394,6 @@
-         config,
+@@ -400,49 +395,6 @@ function buildParams(model, context, options = {}) {
      };
      return params;
--}
+ }
 -function isGemini3ProModel(model) {
 -    return /gemini-3(?:\.\d+)?-pro/.test(model.id.toLowerCase());
 -}
@@ -402,19 +381,171 @@ diff --git a/dist/api/google-vertex.js b/dist/api/google-vertex.js
 -        case "high":
 -            return "HIGH";
 -    }
- }
+-}
  function getGoogleBudget(model, level, customBudgets) {
      if (customBudgets?.[level] !== undefined) {
-@@ -467,4 +419,3 @@
+         return customBudgets[level];
+@@ -467,4 +419,3 @@ function getGoogleBudget(model, level, customBudgets) {
      }
      return -1;
  }
 -//# sourceMappingURL=google-vertex.js.map
 \ No newline at end of file
+diff --git a/dist/api/mistral-conversations.js b/dist/api/mistral-conversations.js
+index 67f9341a6f7d855dce25054fd48cd9077e8e04a1..b4896edba647ad39ffb75db77fe097e48ccf6193 100644
+--- a/dist/api/mistral-conversations.js
++++ b/dist/api/mistral-conversations.js
+@@ -543,7 +543,6 @@ async function consumeChatStream(model, output, stream, mistralStream) {
+                 ? toolCall.function.arguments
+                 : JSON.stringify(toolCall.function.arguments || {});
+             block.partialArgs = (block.partialArgs || "") + argsDelta;
+-            block.arguments = parseStreamingJson(block.partialArgs);
+             stream.push({
+                 type: "toolcall_delta",
+                 contentIndex: toolBlocksByKey.get(key),
+@@ -738,4 +737,3 @@ function mapChatStopReason(reason) {
+             return { stopReason: "error", errorMessage: `Provider stopped with: ${reason}` };
+     }
+ }
+-//# sourceMappingURL=mistral-conversations.js.map
+\ No newline at end of file
+diff --git a/dist/api/openai-completions.js b/dist/api/openai-completions.js
+index 48464f2bf56b9369d5c202e4f02fc4f13d35b412..a2d0c64d71f34c0eb69b713ba4c9d12193efcdfd 100644
+--- a/dist/api/openai-completions.js
++++ b/dist/api/openai-completions.js
+@@ -453,7 +453,6 @@ export const stream = (model, context, options) => {
+                             if (toolCall.function?.arguments) {
+                                 delta = toolCall.function.arguments;
+                                 block.partialArgs = (block.partialArgs ?? "") + toolCall.function.arguments;
+-                                block.arguments = parseStreamingJson(block.partialArgs);
+                             }
+                             else if (toolCall.custom?.input) {
+                                 const nextInput = getCustomToolCallInput(block) + toolCall.custom.input;
+@@ -1354,4 +1353,3 @@ function getCompat(model) {
+         vllmPriority: model.compat.vllmPriority,
+     };
+ }
+-//# sourceMappingURL=openai-completions.js.map
+\ No newline at end of file
+diff --git a/dist/api/openai-responses-shared.js b/dist/api/openai-responses-shared.js
+index 43e463dbfd1e6cc437ebc680468036f47678de26..942b8768f0474d8090200721d086cf8f7b67a514 100644
+--- a/dist/api/openai-responses-shared.js
++++ b/dist/api/openai-responses-shared.js
+@@ -546,7 +546,6 @@ export async function processResponsesStream(openaiStream, output, stream, model
+             if (!slot || slot.block.partialJson === undefined)
+                 continue;
+             slot.block.partialJson += event.delta;
+-            slot.block.arguments = parseStreamingJson(slot.block.partialJson);
+             pushToolCallDelta(slot, event.delta);
+         }
+         else if (event.type === "response.function_call_arguments.done") {
+@@ -686,4 +685,3 @@ function mapStopReason(status, incompleteReason) {
+         }
+     }
+ }
+-//# sourceMappingURL=openai-responses-shared.js.map
+\ No newline at end of file
+diff --git a/dist/api/pi-messages.js b/dist/api/pi-messages.js
+index 5b9cb1680c47083a9a36eefa93124c67c750fd42..f3798f58b3a8fabf02b27186a2a3d1e4838aec4c 100644
+--- a/dist/api/pi-messages.js
++++ b/dist/api/pi-messages.js
+@@ -155,8 +155,6 @@ function createEventConverter(model) {
+             case "toolcall_delta": {
+                 const json = `${toolJson.get(event.contentIndex) ?? ""}${event.delta}`;
+                 toolJson.set(event.contentIndex, json);
+-                partial.content[event.contentIndex].arguments =
+-                    parseStreamingJson(json);
+                 break;
+             }
+             case "toolcall_end":
+@@ -310,4 +308,3 @@ export const streamSimple = (model, context, options) => {
+         debug: extra?.debug,
+     });
+ };
+-//# sourceMappingURL=pi-messages.js.map
+\ No newline at end of file
+diff --git a/dist/utils/event-stream.js b/dist/utils/event-stream.js
+index 622c0f0308ad37f2272f46f1ab1e674ebb42656c..83b2dd368e24919fe5c4fb88c8c37ab3e7f3b05a 100644
+--- a/dist/utils/event-stream.js
++++ b/dist/utils/event-stream.js
+@@ -1,7 +1,25 @@
++class FifoQueue {
++    incoming = [];
++    outgoing = [];
++    get length() {
++        return this.incoming.length + this.outgoing.length;
++    }
++    enqueue(value) {
++        this.incoming.push(value);
++    }
++    dequeue() {
++        if (this.outgoing.length === 0) {
++            while (this.incoming.length > 0) {
++                this.outgoing.push(this.incoming.pop());
++            }
++        }
++        return this.outgoing.pop();
++    }
++}
+ // Generic event stream class for async iteration
+ export class EventStream {
+-    queue = [];
+-    waiting = [];
++    queue = new FifoQueue();
++    waiting = new FifoQueue();
+     done = false;
+     finalResultPromise;
+     resolveFinalResult;
+@@ -22,12 +40,12 @@ export class EventStream {
+             this.resolveFinalResult(this.extractResult(event));
+         }
+         // Deliver to waiting consumer or queue it
+-        const waiter = this.waiting.shift();
++        const waiter = this.waiting.dequeue();
+         if (waiter) {
+             waiter({ value: event, done: false });
+         }
+         else {
+-            this.queue.push(event);
++            this.queue.enqueue(event);
+         }
+     }
+     end(result) {
+@@ -37,20 +55,20 @@ export class EventStream {
+         }
+         // Notify all waiting consumers that we're done
+         while (this.waiting.length > 0) {
+-            const waiter = this.waiting.shift();
++            const waiter = this.waiting.dequeue();
+             waiter({ value: undefined, done: true });
+         }
+     }
+     async *[Symbol.asyncIterator]() {
+         while (true) {
+             if (this.queue.length > 0) {
+-                yield this.queue.shift();
++                yield this.queue.dequeue();
+             }
+             else if (this.done) {
+                 return;
+             }
+             else {
+-                const result = await new Promise((resolve) => this.waiting.push(resolve));
++                const result = await new Promise((resolve) => this.waiting.enqueue(resolve));
+                 if (result.done)
+                     return;
+                 yield result.value;
+@@ -78,4 +96,3 @@ export class AssistantMessageEventStream extends EventStream {
+ export function createAssistantMessageEventStream() {
+     return new AssistantMessageEventStream();
+ }
+-//# sourceMappingURL=event-stream.js.map
+\ No newline at end of file
 diff --git a/dist/utils/overflow.js b/dist/utils/overflow.js
+index 1450aa31ef21229cc1ca520f248e7b1594e16aa7..38e7dd2322337fad0b9a01cbc5af93657ebef927 100644
 --- a/dist/utils/overflow.js
 +++ b/dist/utils/overflow.js
-@@ -57,7 +57,6 @@
+@@ -57,7 +57,6 @@ const OVERFLOW_PATTERNS = [
      /context[_ ]length[_ ]exceeded/i, // Generic fallback
      /too many tokens/i, // Generic fallback
      /token limit exceeded/i, // Generic fallback
@@ -422,7 +553,7 @@ diff --git a/dist/utils/overflow.js b/dist/utils/overflow.js
  ];
  /**
   * Patterns that indicate non-overflow errors (e.g. rate limiting, server errors).
-@@ -132,7 +131,8 @@
+@@ -132,7 +131,8 @@ export function isContextOverflow(message, contextWindow) {
      if (message.stopReason === "error" && message.errorMessage) {
          // Skip messages matching known non-overflow patterns (e.g. throttling / rate-limit)
          const isNonOverflow = NON_OVERFLOW_PATTERNS.some((p) => p.test(message.errorMessage));
@@ -432,35 +563,8 @@ diff --git a/dist/utils/overflow.js b/dist/utils/overflow.js
              return true;
          }
      }
-@@ -169,4 +169,3 @@
+@@ -169,4 +169,3 @@ export function isRecoverableLength(message, desiredMaxOutput) {
  export function getOverflowPatterns() {
      return [...OVERFLOW_PATTERNS];
  }
 -//# sourceMappingURL=overflow.js.map
-\ No newline at end of file
-diff --git a/dist/api/anthropic-messages.js b/dist/api/anthropic-messages.js
---- a/dist/api/anthropic-messages.js
-+++ b/dist/api/anthropic-messages.js
-@@ -399,11 +399,12 @@
-                     const transformations = event.message.input_transformations;
-                     if (Array.isArray(transformations))
-                         inputTransformations = transformations;
--                    output.model = event.message.model;
--                    const fallbackCost = output.model === model.id
-+                    const responseModel = event.message.model;
-+                    if (responseModel !== model.id) output.responseModel = responseModel;
-+                    const fallbackCost = responseModel === model.id
-                         ? undefined
--                        : model.compat?.allowedFallbackModels?.find((fallback) => fallback.provider === model.provider && fallback.model === output.model)?.cost;
--                    usageModel = fallbackCost ? { ...model, id: output.model, cost: fallbackCost } : model;
-+                        : model.compat?.allowedFallbackModels?.find((fallback) => fallback.provider === model.provider && fallback.model === responseModel)?.cost;
-+                    usageModel = fallbackCost ? { ...model, id: responseModel, cost: fallbackCost } : model;
-                     // Capture initial token usage from message_start event
-                     // This ensures we have input token counts even if the stream is aborted early
-                     output.usage.input = event.message.usage.input_tokens || 0;
-@@ -1158,4 +1159,3 @@
-             throw new Error(`Unhandled stop reason: ${reason}`);
-     }
- }
--//# sourceMappingURL=anthropic-messages.js.map
-\ No newline at end of file

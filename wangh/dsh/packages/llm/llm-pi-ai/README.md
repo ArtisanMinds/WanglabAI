@@ -10,6 +10,8 @@ The pinned dependency includes a [selective PI patch](../../../patches/README.md
 
 ## Config
 
+Streaming tool arguments retain their raw deltas and are parsed only at the provider's completion point. This avoids repeatedly parsing an increasing argument prefix; final tool execution, cancellation, and session storage continue through the existing adapter.
+
 Configure credentials, the model catalog, and deployment-specific transport settings per provider, keyed by the provider route itself. Each profile may set a `retryPolicy`; omission uses normal mode with five retries. `apiKeyEnv` is a credential *reference* resolved per request, so no secret enters this file. Omitting it leaves the route unauthenticated, which for an installed catalog route means pi-ai's provider-native ambient discovery; a configured reference that resolves to nothing fails the request with `MISSING_CREDENTIAL` instead, because falling through would authenticate with whatever unrelated key the environment happens to hold. One credential serves every model on its route.
 
 ```yaml

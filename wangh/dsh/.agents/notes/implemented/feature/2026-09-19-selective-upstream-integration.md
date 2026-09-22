@@ -10,7 +10,7 @@ The local upstream checkouts contain useful stream, process, cache, and file-rev
 
 ## Decision
 
-WangH retains session format 0 and integrates bounded changes at their existing owners. The [PI dependency patch](../../../../patches/README.md) keeps the pinned catalogue and dependencies while correcting buffered event delivery, provider overflow classification, Gemini thinking capabilities, and Claude model-alias replay. No dependency model catalogue replaces the administrator's visible models.
+WangH retains session format 0 and integrates bounded changes at their existing owners. The [PI dependency patch](../../../../patches/README.md) keeps the pinned catalogue and dependencies while correcting buffered event delivery, provider overflow classification, Gemini thinking capabilities, and Claude model-alias replay. Streamed tool arguments accumulate as raw deltas and are parsed at completion, avoiding repeated parsing of an increasing prefix. No dependency model catalogue replaces the administrator's visible models.
 
 The [conversation UI](../../../../packages/client/ui-conversation/README.md) pauses hidden-page display clocks and extends its existing context panel from already-published projections. The [host Office cache](../../../../../../src/lib/utils/officePreviewCache.ts) reuses converters with content-version keys and bounded retention. Neither path adds a renderer, model call, or billing estimator. New API receipts remain authoritative for charges.
 
