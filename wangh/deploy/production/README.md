@@ -1,10 +1,10 @@
 # WanglabAI Production
 
-- Release: `0.7.0-20260923-005144`
-- DSH worker: `0.7.0-20260923-005144`
-- Frontend build: `0.7.0-20260923-005144`
-- New Executor runtime: `0.7.0-20260923-005144`
-- Application source: `2cc05c6d7b1f25e8bc39b64ebd3b433048ff0e17`
+- Release: `0.7.0-20260923-033641`
+- DSH worker: `0.7.0-20260923-033641`
+- Frontend build: `0.7.0-20260923-033641`
+- New Executor runtime: `0.7.0-20260923-033641`
+- Application source: `6d6ab15714be1fae532cd091064db28bf6b2f844`
 - URL: `https://seuai.chat`
 - Host port: `3001`
 - Compose project: `wanglabai`
@@ -103,11 +103,22 @@ semantic HTML with MathML while retaining the message-copy-enhance conversion.
 Native Windows Word versions and document compatibility modes still require
 Office validation; browser clipboard checks do not certify every Office version.
 
+History search uses the same DSH renderer as conversations over owner-scoped,
+read-only transports. Preview switches reuse one iframe and old conversations
+use the existing history projection without creating sessions or charges.
+The input icon shows search progress, obsolete requests are cancelled, and
+selection survives result reordering. Packaged browser checks cover legacy and
+native previews, formulas, tables, resident switching, and access restrictions.
+
+Tagged-equation copies replace KaTeX spacer cells with a borderless,
+document-width label layout while retaining editable MathML, source TeX,
+ordinary line breaks, mathematical matrices and aligned equations.
+
 Reasoning-only and interrupted replies keep their text and turn metrics. Confirmed
 New API receipts supply displayed usage; queued requests do not replace settled
 turns. Compact ledger summaries accelerate billing and analytics while preserving
 the original receipts and balances. Migration `b7c8d9e0f1a2` is applied, with
-185,386 billing rows populated and no missing summaries at deployment.
+185,394 billing rows populated and no missing summaries at deployment.
 
 WebUI and all four Workers are healthy. Public and local version endpoints and
 frontend metadata agree on the release above; newly created Executors use its
@@ -116,7 +127,7 @@ No model runs, unfinished jobs or native worker tasks were active at the switch.
 PostgreSQL, Redis and New API were not restarted.
 
 The release manifest, exact image IDs and validation logs are under
-`/home/wanglab/.cache/wanglabai/builds/0.7.0-20260923-005144`.
+`/home/wanglab/.cache/wanglabai/builds/0.7.0-20260923-033641`.
 Focused browser, client, backend and migration checks passed. Broader test-suite
 failures remain recorded in [the internal verification notes](../INTERNAL_0.7.0.md);
 the release does not claim a passing full suite.
