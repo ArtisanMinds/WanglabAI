@@ -7,6 +7,19 @@ import pycrdt as Y
 
 
 class RedisLock:
+    _RENEW_SCRIPT = """
+    if redis.call('get', KEYS[1]) == ARGV[1] then
+        return redis.call('expire', KEYS[1], ARGV[2])
+    end
+    return 0
+    """
+    _RELEASE_SCRIPT = """
+    if redis.call('get', KEYS[1]) == ARGV[1] then
+        return redis.call('del', KEYS[1])
+    end
+    return 0
+    """
+
     def __init__(
         self,
         redis_url,
@@ -35,18 +48,57 @@ class RedisLock:
         return self.lock_obtained
 
     def renew_lock(self):
-        # xx=True will only set this key if it _has_ already been set
-        return self.redis.set(
-            self.lock_name, self.lock_id, xx=True, ex=self.timeout_secs
-        )
+        return bool(self.redis.eval(
+            self._RENEW_SCRIPT, 1, self.lock_name, self.lock_id, self.timeout_secs
+        ))
 
     def release_lock(self):
-        lock_value = self.redis.get(self.lock_name)
-        if lock_value and lock_value == self.lock_id:
-            self.redis.delete(self.lock_name)
+        self.redis.eval(self._RELEASE_SCRIPT, 1, self.lock_name, self.lock_id)
 
 
 class RedisDict:
+    _EXPIRE_USAGE_SCRIPT = """
+    local removed = 0
+    for i = 2, #ARGV do
+        local raw = redis.call('hget', KEYS[1], ARGV[i])
+        if raw then
+            local ok, entries = pcall(cjson.decode, raw)
+            if ok and type(entries) == 'table' then
+                local changed = false
+                for sid, entry in pairs(entries) do
+                    if type(entry) == 'table' and tonumber(entry.updated_at) and
+                       tonumber(entry.updated_at) < tonumber(ARGV[1]) then
+                        entries[sid] = nil
+                        removed = removed + 1
+                        changed = true
+                    end
+                end
+                if next(entries) == nil then
+                    redis.call('hdel', KEYS[1], ARGV[i])
+                elseif changed then
+                    redis.call('hset', KEYS[1], ARGV[i], cjson.encode(entries))
+                end
+            end
+        end
+    end
+    return removed
+    """
+    _EXPIRE_SESSIONS_SCRIPT = """
+    local removed = 0
+    for i = 2, #ARGV do
+        local raw = redis.call('hget', KEYS[1], ARGV[i])
+        if raw then
+            local ok, entry = pcall(cjson.decode, raw)
+            if ok and type(entry) == 'table' and
+               tonumber(entry.last_seen_at) and
+               tonumber(entry.last_seen_at) < tonumber(ARGV[1]) then
+                removed = removed + redis.call('hdel', KEYS[1], ARGV[i])
+            end
+        end
+    end
+    return removed
+    """
+
     def __init__(self, name, redis_url, redis_sentinels=[], redis_cluster=False):
         self.name = name
         self.redis = get_redis_connection(
@@ -85,6 +137,32 @@ class RedisDict:
 
     def items(self):
         return [(k, json.loads(v)) for k, v in self.redis.hgetall(self.name).items()]
+
+    def scan_batches(self):
+        """Read bounded HSCAN batches instead of loading the entire hash."""
+        cursor = 0
+        while True:
+            cursor, batch = self.redis.hscan(self.name, cursor, count=200)
+            if batch:
+                yield [(key, json.loads(value)) for key, value in batch.items()]
+            if cursor == 0:
+                break
+
+    def expire_sessions(self, cutoff, *keys):
+        """Recheck heartbeats atomically so a refreshed session survives cleanup."""
+        if keys:
+            return self.redis.eval(
+                self._EXPIRE_SESSIONS_SCRIPT, 1, self.name, cutoff, *keys
+            )
+        return 0
+
+    def expire_usage(self, cutoff, *keys):
+        """Remove expired nested connections without overwriting fresh heartbeats."""
+        if keys:
+            return self.redis.eval(
+                self._EXPIRE_USAGE_SCRIPT, 1, self.name, cutoff, *keys
+            )
+        return 0
 
     def set(self, mapping: dict):
         pipe = self.redis.pipeline()

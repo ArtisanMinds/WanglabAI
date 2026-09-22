@@ -83,6 +83,25 @@ def test_responses_output_text_is_used_for_title_generation():
     }) == "Model selection"
 
 
+@pytest.mark.parametrize("content", [
+    '<think>Return {"title":"example"} for this request.</think>\n{"title":"画猫图片创作"}',
+    'Example: {"title":"example"}\nFinal answer:\n```json\n{"title":"画猫图片创作"}\n```',
+    'Some {unstructured} text before {"title":"画猫图片创作"}',
+])
+def test_generated_title_reads_final_json_without_reasoning_or_example(content):
+    assert parse_generated_title(content) == "画猫图片创作"
+
+
+@pytest.mark.parametrize("content", [
+    '{"title":"New Chat"}', '{"title":"新对话"}',
+    '<think>{"title":"Unfinished reasoning"}',
+    '<think>{"title":"Only reasoning"}</think>',
+    '{"title":"Example"}\n{"title":"25"}',
+])
+def test_title_placeholder_or_reasoning_is_not_a_generated_answer(content):
+    assert parse_generated_title(content) is None
+
+
 def test_title_response_accepts_structured_content_blocks_without_text_fallback():
     response = {
         "output": [{
@@ -160,8 +179,70 @@ def test_invalid_title_retries_once_and_only_persists_the_structured_result():
         ))
     assert title == "Image editing"
     assert generate.await_count == 2
+    assert "title_retry" not in generate.await_args_list[0].args[1]
+    assert generate.await_args_list[1].args[1]["title_retry"] is True
     update.assert_called_once_with("chat-title", "Image editing", tasks.PLACEHOLDER_CHAT_TITLES)
     emit.assert_awaited_once_with({"type": "chat:title", "data": "Image editing"})
+
+
+def test_image_title_retry_uses_text_task_model_and_corrects_output_format():
+    request = _request({
+        "image": {"id": "image", "info": {"meta": {"capabilities": {"is_image_model": True}}}},
+        "title-model": {"id": "title-model", "owned_by": "openai"},
+    })
+    request.app.state.config.TASK_MODEL = "title-model"
+    completion = AsyncMock(return_value={"choices": [{"message": {"content": '{"title":"画猫图片创作"}'}}]})
+    with patch.object(openai, "generate_chat_completion", completion):
+        result = asyncio.run(tasks.generate_title(
+            request,
+            {"model": "image", "messages": [{"role": "user", "content": "画一只猫"}], "title_retry": True},
+            SimpleNamespace(id="owner"),
+        ))
+    payload = completion.await_args.args[1]
+    assert payload["model"] == "title-model"
+    assert payload["stream"] is False
+    assert payload["response_format"] == {"type": "json_object"}
+    assert "name the subject" in payload["messages"][0]["content"]
+    assert "画一只猫" in payload["messages"][1]["content"]
+    assert "previous attempt" in payload["messages"][-1]["content"]
+    assert tasks._title_from_response(result) == "画猫图片创作"
+
+
+def test_image_title_uses_accessible_text_model_when_task_model_is_unset():
+    request = _request({
+        "image": {"id": "image", "info": {"meta": {"capabilities": {"is_image_model": True}}}},
+        "visible-mini": {"id": "visible-mini", "owned_by": "openai"},
+        "hidden-default": {"id": "hidden-default", "owned_by": "openai"},
+    })
+    request.app.state.config.DEFAULT_MODELS = "hidden-default"
+    completion = AsyncMock(return_value={"choices": [{"message": {"content": '{"title":"画猫图片创作"}'}}]})
+    with (
+        patch("open_webui.utils.models.get_filtered_models", return_value=[
+            request.app.state.MODELS["image"], request.app.state.MODELS["visible-mini"],
+        ]),
+        patch.object(openai, "generate_chat_completion", completion),
+    ):
+        result = asyncio.run(tasks.generate_title(
+            request, {"model": "image", "messages": [{"role": "user", "content": "画一只猫"}]},
+            SimpleNamespace(id="owner", role="user"),
+        ))
+    assert completion.await_args.args[1]["model"] == "visible-mini"
+    assert tasks._title_from_response(result) == "画猫图片创作"
+
+
+@pytest.mark.parametrize("failure", [TimeoutError(), HTTPException(status_code=503, detail="unavailable")])
+def test_transient_title_failure_retries_before_persisting(failure):
+    generate = AsyncMock(side_effect=[failure, {"choices": [{"message": {"content": '{"title":"画猫图片创作"}'}}]}])
+    with (
+        patch.object(tasks, "generate_title", generate),
+        patch.object(tasks.Chats, "update_chat_title_if_current_in", return_value=SimpleNamespace(title="画猫图片创作")),
+    ):
+        title = asyncio.run(tasks.generate_and_persist_title(
+            _request({}), SimpleNamespace(id="owner"), chat_id="chat-title", model_id="image",
+            messages=[{"role": "user", "content": "画一只猫"}],
+        ))
+    assert title == "画猫图片创作"
+    assert generate.await_count == 2
 
 
 def test_external_title_uses_external_task_model_and_max_tokens():

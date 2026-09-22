@@ -333,7 +333,7 @@ describe('connection client apply', () => {
     )
   })
 
-  it('closes a WebSocket immediately when its signal was already aborted', async () => {
+  it('does not open a WebSocket when its signal was already aborted', async () => {
     ;(globalThis as Win).location = {
       hostname: 'localhost', search: '', origin: 'http://localhost:3080',
     }
@@ -343,8 +343,31 @@ describe('connection client apply', () => {
     abort.abort()
     const iterator = client.events.mux({}, abort.signal)[Symbol.asyncIterator]()
     await expect(iterator.next()).resolves.toMatchObject({ done: true })
-    expect(sockets).toHaveLength(1)
-    expect(sockets[0]?.readyState).toBe(FakeWebSocket.CLOSED)
+    expect(sockets).toHaveLength(0)
+  })
+
+  it.each(['abort', 'error'] as const)('ends the stream on %s without waiting for a socket close event', async (reason) => {
+    ;(globalThis as Win).location = {
+      hostname: 'localhost', search: '', origin: 'http://localhost:3080',
+    }
+    ;(globalThis as WebSocketGlobal).WebSocket = FakeWebSocket as unknown as typeof WebSocket
+    const client = (await mount()).api
+    const abort = new AbortController()
+    const iterator = client.events.mux({}, abort.signal)[Symbol.asyncIterator]()
+    const pending = iterator.next()
+    const socket = sockets[0]!
+    const close = vi.spyOn(socket, 'close').mockImplementation(() => {
+      socket.readyState = FakeWebSocket.CLOSING
+    })
+    if (reason === 'abort') abort.abort()
+    else socket.dispatchEvent(new Event('error'))
+
+    await expect(pending).resolves.toMatchObject({ done: true })
+    expect(close).toHaveBeenCalledOnce()
+    expect(socket.readyState).toBe(FakeWebSocket.CLOSING)
+    // A delayed duplicate close cannot reopen or retain the old stream.
+    socket.dispatchEvent(new Event('close'))
+    await expect(iterator.next()).resolves.toMatchObject({ done: true })
   })
 
   it('carries RPC calls without requiring secure-context randomUUID', async () => {

@@ -108,6 +108,7 @@ async def test_directory_and_quota_share_one_authorized_scope_and_load_concurren
 
     monkeypatch.setattr(agent_files, "_workspace_scope", authorize)
     monkeypatch.setattr(agent_files, "_proxy_json", proxy_json)
+    monkeypatch.setattr(agent_files, "_stored_file_sources", lambda *_args: {})
     result = await agent_files.list_workspace_files(
         _request("GET"), path="reports", project_id=None, folder_id="owned", user=user,
         include_storage=True,
@@ -125,8 +126,9 @@ async def test_download_only_reads_the_authorized_file(monkeypatch):
     async def proxy(request, owner, path):
         assert owner is user
         assert request.method == "GET"
-        assert path == "files/view"
+        assert path == "files/download"
         assert request.query_params["path"] == f"{scope.root}/report.pdf"
+        assert request.query_params["root"] == scope.root
         return Response(b"original-file")
 
     async def unexpected_write(*args, **kwargs):
@@ -138,6 +140,7 @@ async def test_download_only_reads_the_authorized_file(monkeypatch):
         _request("GET"), path="report.pdf", project_id=None, user=user,
     )
     assert response.body == b"original-file"
+    assert response.headers["content-disposition"] == "attachment; filename*=UTF-8''report.pdf"
 
 
 @pytest.mark.asyncio

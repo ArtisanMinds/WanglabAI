@@ -9,7 +9,7 @@
 	import {
 		chatId, chats, config, models, modelCatalogStatus, settings, showSidebar, WEBUI_NAME, banners, user,
 		socket, showControls, currentChatPage, mobile, chatTitle, chatTitleUpdates, tags, showArtifacts,
-		selectedFolder, folders, pendingSkillDraft, pinnedChats
+		selectedFolder, folders, pendingSkillDraft, pinnedChats, refreshFolderChatLists
 	} from '$lib/stores';
 	import {
 		getChatById, getChatList, getAllTags, openNativeChat
@@ -67,7 +67,9 @@
 	}
 
 	function refreshSidebar(folderId?: string | null) {
-		window.dispatchEvent(new CustomEvent('wangh:sidebar-refresh', { detail: folderId === undefined ? {} : { folderId } }));
+		if (folderId) {
+			window.dispatchEvent(new CustomEvent('wangh:sidebar-refresh', { detail: { folderId } }));
+		}
 		if (sidebarRefresh) {
 			refreshAgain = true;
 			return sidebarRefresh;
@@ -103,7 +105,7 @@
 		const key = `wangh:dsh:home-draft:${$user.id}`;
 		if (sessionStorage.getItem(key) === id) sessionStorage.removeItem(key);
 		void goto(`/c/${encodeURIComponent(id)}`, { replaceState: true, noScroll: true, keepFocus: true });
-		void refreshSidebar();
+		void refreshSidebar(target.folderId);
 		return true;
 	}
 
@@ -116,9 +118,14 @@
 	function workspaceBound(binding: { folderId?: string | null }) {
 		if (!target) return;
 		const folderId = binding.folderId ?? null;
+		const previousFolderId = target.folderId;
 		selectedFolder.set($folders.find(folder => folder.id === folderId) ?? null);
+		if (previousFolderId === folderId) return;
 		target = { ...target, folderId, projectId: wanghProjectIdFromFolder($selectedFolder) };
-		if ($chatId) void refreshSidebar(folderId);
+		if ($chatId) {
+			if (previousFolderId) void refreshFolderChatLists(previousFolderId).catch(error => console.error('Could not refresh folder', error));
+			void refreshSidebar(folderId);
+		}
 	}
 
 	async function chatForked(id: string) {

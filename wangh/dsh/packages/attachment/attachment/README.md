@@ -10,6 +10,8 @@ Unsent composer images remain browser-owned temporary drafts. `validateImage` ru
 
 ## Model Experience
 
+Model adapters use `readImageRequest` to obtain encoded bytes and their actual MIME type through `RequestImageAttachment`. Its `attachment` field remains the original durable reference. The default implementation delegates to `readImage`; the [local provider](../attachment-local/README.md) can return a cached bounded copy. Preview and download consumers continue to use `readImage`.
+
 Indirectly, through the role-neutral core `ImageBlock` and provider adapters that resolve its durable reference.
 
 #### KV Cache effect

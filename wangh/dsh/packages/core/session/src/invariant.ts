@@ -116,7 +116,15 @@ function validateEvent(
       break
     }
     case 'assistant/message': {
+      if (event.data.textEditSeq !== undefined && event.surfaceOp !== 'append') {
+        if (trace.openTurn !== null) fail('assistant text correction requires an idle session')
+        break
+      }
       requireOpenStep(trace, 'assistant/message', event.data.turn, event.data.step, fail)
+      break
+    }
+    case 'assistant/text-edit': {
+      if (trace.openTurn !== null) fail('assistant text correction requires an idle session')
       break
     }
     case 'tool/call': {

@@ -263,11 +263,12 @@ export const listAllSubscriptionEvents = async (
 	return res;
 };
 
-export const getSubscriptionStats = async (token: string, data: object) => {
+export const getSubscriptionStats = async (token: string, data: object, signal?: AbortSignal) => {
 	let error = null;
 
 	const res = await fetch(`${WEBUI_API_BASE_URL}/subscriptions/admin/statistics`, {
 		method: 'POST',
+		signal,
 		headers: {
 			Authorization: `Bearer ${token}`,
 			Accept: 'application/json',
@@ -278,7 +279,7 @@ export const getSubscriptionStats = async (token: string, data: object) => {
 	})
 		.then(parseJSON)
 		.catch((err) => {
-			console.log(err);
+			if (signal?.aborted) throw err;
 			error = err?.detail ?? err;
 			return null;
 		});

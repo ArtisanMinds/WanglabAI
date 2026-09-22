@@ -268,7 +268,13 @@ export class BasicCompactionEngine extends CompactionEngine {
       : loggedTarget
     const policy = resolveTargetPolicy(this.config, target)
     const meter = this.ctx.tokenMeter
-    let measurement = meter.measure(agent.session)
+    const measure = () => {
+      const header = agent.session.requestHeader()
+      return meter.measure(agent.session, header === undefined ? undefined : {
+        ...header, config: { ...header.config, ...target },
+      })
+    }
+    let measurement = measure()
     switch (trigger) {
       case 'context-overflow':
         break
@@ -287,7 +293,7 @@ export class BasicCompactionEngine extends CompactionEngine {
     if (trigger === 'context-overflow') {
       if (prune !== undefined) {
         prune.pruneSession(agent.session)
-        measurement = meter.measure(agent.session)
+        measurement = measure()
       }
       const range = selectCompactableRange(agent.session, measurement, 0)
       if (range === null) return null
@@ -311,7 +317,7 @@ export class BasicCompactionEngine extends CompactionEngine {
     // summary range, then remeasure through the singleton replay fold.
     if (prune !== undefined) {
       prune.pruneSession(agent.session)
-      measurement = meter.measure(agent.session)
+      measurement = measure()
     }
     if (measurement.totalTokens < spec.thresholdTokens) return null
 
@@ -325,7 +331,7 @@ export class BasicCompactionEngine extends CompactionEngine {
         break
       }
       result = await this.compactRegion(range.start, range.end, agent, signal)
-      measurement = meter.measure(agent.session)
+      measurement = measure()
       if (measurement.totalTokens < spec.thresholdTokens) return result
     }
 
@@ -351,7 +357,7 @@ export class BasicCompactionEngine extends CompactionEngine {
     signal?: AbortSignal,
   ): Promise<CompactionResult> {
     return compactSurfaceRegion(
-      this.regionDependencies(),
+      this.regionDependencies(agent),
       agent.session,
       start,
       end,
@@ -387,7 +393,7 @@ export class BasicCompactionEngine extends CompactionEngine {
           )
           if (range === null) return null
           return await compactSurfaceRegion(
-            this.regionDependencies(),
+            this.regionDependencies(agent),
             agent.session,
             range.start,
             range.end,
@@ -424,9 +430,11 @@ export class BasicCompactionEngine extends CompactionEngine {
   }
 
   /** Bind the effective token meter and dynamically dispatched summarizer hook. */
-  private regionDependencies(): { meter: TokenMeter; summarize: RegionSummarize } {
+  private regionDependencies(agent: Agent): { meter: TokenMeter; summarize: RegionSummarize; target?: { provider: string; model: string } } {
+    const target = conversationTarget(agent)
     return {
       meter: this.ctx.tokenMeter,
+      ...target === undefined ? {} : { target },
       summarize: (input, owner, abort) => this.summarize(input, owner, abort),
     }
   }

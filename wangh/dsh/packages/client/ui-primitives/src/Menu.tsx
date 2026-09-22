@@ -155,7 +155,7 @@ export function Menu({ open, anchor, items, selectedId, selectedIds, onSelect, o
       if (lw > 0) x = Math.min(Math.max(x, MARGIN), vw - lw - MARGIN)
       if (lh > 0) y = Math.min(Math.max(y, MARGIN), vh - lh - MARGIN)
 
-      setFixedPos({ left: x, top: y })
+      setFixedPos(previous => previous?.left === x && previous.top === y ? previous : { left: x, top: y })
     }
     // First run measures the hidden pre-render (same commit as `open`), so
     // end/top alignment and clamping use real dimensions before anything
@@ -255,7 +255,7 @@ export function Menu({ open, anchor, items, selectedId, selectedIds, onSelect, o
       >
         {entry.tooltip === undefined
           ? row
-          : <Tooltip label={entry.tooltip} side="top" delayMs={250} maxWidth={320}>{row}</Tooltip>}
+          : <Tooltip label={entry.tooltip} side="right" delayMs={350} maxWidth={220}>{row}</Tooltip>}
         {subOpen && entry.submenu !== undefined && (
           <div className={clsx(css.submenu, compact && css.compactList)} role="menu">
             {entry.submenu.map(sub => (

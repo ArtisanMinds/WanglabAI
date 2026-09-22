@@ -316,7 +316,18 @@ describe('session.create with an agent preset', () => {
     const created = await api.sessions.create(request({ sessionId: SessionId('s1'), agentPreset: 'minimal' }))
 
     expect(created.result.ok).toBe(true)
+    expect(created.result).toMatchObject({ value: { created: true } })
     expect(ctx.sessions.get(SessionId('s1'))?.header.agentPreset).toBe('minimal')
+  })
+
+  it('identifies only the creator when concurrent requests adopt the same session', async () => {
+    const { api } = await harness(['standard'])
+    const results = await Promise.all([
+      api.sessions.create(request({ sessionId: SessionId('shared-create') })),
+      api.sessions.create(request({ sessionId: SessionId('shared-create') })),
+    ])
+    expect(results.map(response => response.result.ok && response.result.value.created).sort())
+      .toEqual([false, true])
   })
 
   it('records the default when the caller names none', async () => {
@@ -384,6 +395,7 @@ describe('session.create with an agent preset', () => {
     const response = await api.sessions.create(request({ sessionId: SessionId('s5') }))
 
     expect(response.result.ok).toBe(true)
+    expect(response.result).toMatchObject({ value: { created: false } })
   })
 
   it('leaves the header preset-less when no roster is composed', async () => {
@@ -769,7 +781,7 @@ describe('Chat and Work native-tool defaults', () => {
   it('keeps Work native tools available despite an old empty selection', async () => {
     const { api, ctx } = await harness(['standard', 'minimal'])
     await installTools(ctx)
-    for (const name of ['todo_write', 'job_list', 'get_goal', 'web_search', 'subagent', 'ask_user_question']) {
+    for (const name of ['todo_write', 'job_list', 'get_goal', 'create_goal', 'web_search', 'subagent', 'ask_user_question']) {
       ctx.tools.register(nativeTool(name))
     }
     const sessionId = SessionId('work-task-controls')
@@ -785,6 +797,7 @@ describe('Chat and Work native-tool defaults', () => {
     expect(listed.result.value.tools.find(tool => tool.name === 'web_search'))
       .toMatchObject({ enabled: true, required: true })
     expect(listed.result.value.tools.find(tool => tool.name === 'subagent')).toMatchObject({ enabled: false, required: false, group: 'subagents' })
+    expect(listed.result.value.tools.find(tool => tool.name === 'create_goal')).toMatchObject({ enabled: false, required: false })
     expect(listed.result.value.tools.find(tool => tool.name === 'ask_user_question')).toMatchObject({ enabled: true, required: true })
 
     await api.agentPresets.select(request({ sessionId, agentPreset: 'minimal' }))
@@ -815,6 +828,7 @@ describe('Chat and Work native-tool defaults', () => {
     const listed = await api.tools.list(request({ sessionId }))
     expect(listed.result.ok).toBe(true)
     if (!listed.result.ok) throw new Error('unreachable')
+    expect(listed.result.value.tools.find(tool => tool.name === 'workflow')).toMatchObject({ group: 'workflow', enabled: false })
     expect(Object.fromEntries(listed.result.value.tools.map(tool => [tool.name, tool.enabled]))).toEqual({
       bash: true,
       read: true,
@@ -1462,7 +1476,8 @@ describe('session creation permissions', () => {
     expect(selected(first)).toEqual(['read-only'])
     expect(selected(second)).toEqual(['danger-full-access'])
     await handles.get(first)!.dispose()
-    expect((await api.sessions.create(request({ sessionId: first, cwd, permissionPreset: 'danger-full-access' }))).result.ok).toBe(true)
+    expect((await api.sessions.create(request({ sessionId: first, cwd, permissionPreset: 'danger-full-access' }))).result)
+      .toMatchObject({ ok: true, value: { created: false } })
     expect(selected(first)).toEqual(['read-only'])
   })
 })

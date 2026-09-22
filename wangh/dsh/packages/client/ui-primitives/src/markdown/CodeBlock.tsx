@@ -2,7 +2,7 @@ import { Fragment, useCallback, useEffect, useMemo, useRef, useState, useSyncExt
 import type { ReactNode } from 'react'
 import clsx from 'clsx'
 import { writeClipboard } from '../clipboard.ts'
-import { IconCheckOutline16, IconCopyOutline16, IconWrapOutline16 } from '../icons/index.tsx'
+import { IconCheckOutline16, IconCloseOutline16, IconCopyOutline16, IconEditOutline16, IconWrapOutline16 } from '../icons/index.tsx'
 import { LinkIcon } from '../LinkIcon.tsx'
 import { Tooltip } from '../Tooltip.tsx'
 import {
@@ -32,13 +32,21 @@ export interface CodeBlockProps {
   copyLabel?: string | undefined
   /** Copy-button label during the post-copy confirmation window. */
   copiedLabel?: string | undefined
-  /** Per-block controls remain available after applying these host defaults. */
+  /** Controlled when onWrapChange is supplied; otherwise a per-block default. */
   wrap?: boolean | undefined
+  onWrapChange?: ((wrap: boolean) => void) | undefined
   collapsed?: boolean | undefined
   wrapLabel?: string | undefined
   unwrapLabel?: string | undefined
   expandLabel?: string | undefined
   collapseLabel?: string | undefined
+  /** Persist edited source; omitted for read-only and generated-in-progress content. */
+  onSave?: ((code: string) => Promise<void>) | undefined
+  editLabel?: string | undefined
+  saveLabel?: string | undefined
+  cancelLabel?: string | undefined
+  savingLabel?: string | undefined
+  saveFailedLabel?: string | undefined
 }
 
 /**
@@ -69,14 +77,59 @@ function renderLine(line: readonly HighlightSpan[], index: number): ReactNode {
 
 export function CodeBlock({
   code, lang, streaming, className, copyLabel = '复制', copiedLabel = '复制成功',
-  wrap = true, collapsed = false, wrapLabel = '启用自动换行', unwrapLabel = '关闭自动换行',
+  wrap = true, onWrapChange, collapsed = false, wrapLabel = '自动换行 - 关闭', unwrapLabel = '自动换行 - 开启',
   expandLabel = '展开代码', collapseLabel = '折叠代码',
+  onSave, editLabel = '编辑代码', saveLabel = '保存', cancelLabel = '取消',
+  savingLabel = '保存中', saveFailedLabel = '保存失败',
 }: CodeBlockProps) {
-  const trimmed = code.endsWith('\n') ? code.slice(0, -1) : code
-  const [wrapped, setWrapped] = useState(wrap)
+  const [savedCode, setSavedCode] = useState<{ source: string; value: string } | null>(null)
+  const displayedCode = savedCode?.source === code ? savedCode.value : code
+  const trimmed = displayedCode.endsWith('\n') ? displayedCode.slice(0, -1) : displayedCode
+  const [editing, setEditing] = useState(false)
+  const [draft, setDraft] = useState('')
+  const [saving, setSaving] = useState(false)
+  const [saveError, setSaveError] = useState<string | null>(null)
+  const editorRef = useRef<HTMLTextAreaElement>(null)
+  const editRequest = useRef<{ source: string; save: (code: string) => Promise<void> } | null>(null)
+  const savingRef = useRef(false)
+  const [localWrap, setWrapped] = useState(wrap)
+  const wrapped = onWrapChange === undefined ? localWrap : wrap
   const [isCollapsed, setCollapsed] = useState(collapsed)
   useEffect(() => { setWrapped(wrap) }, [wrap])
   useEffect(() => { setCollapsed(collapsed) }, [collapsed])
+  useEffect(() => { if (editing) editorRef.current?.focus() }, [editing])
+  const startEdit = (): void => {
+    if (onSave === undefined || streaming === true) return
+    editRequest.current = { source: code, save: onSave }
+    setDraft(trimmed)
+    setSaveError(null)
+    setCollapsed(false)
+    setEditing(true)
+  }
+  const cancelEdit = (): void => {
+    if (savingRef.current) return
+    setEditing(false)
+    setSaveError(null)
+    editRequest.current = null
+  }
+  const save = async (): Promise<void> => {
+    const request = editRequest.current
+    if (request === null || savingRef.current) return
+    savingRef.current = true
+    setSaving(true)
+    setSaveError(null)
+    try {
+      await request.save(draft)
+      setSavedCode({ source: request.source, value: `${draft}\n` })
+      setEditing(false)
+      editRequest.current = null
+    } catch (error) {
+      setSaveError(error instanceof Error ? error.message : saveFailedLabel)
+    } finally {
+      savingRef.current = false
+      setSaving(false)
+    }
+  }
   const rootRef = useRef<HTMLDivElement>(null)
   const highlighting = useViewportHighlighting(rootRef, lang)
   // Re-render when a lazy grammar finishes loading, so a fence that showed plain
@@ -161,12 +214,12 @@ export function CodeBlock({
 
   const onCopy = useCallback(() => {
     if (copied) return
-    void writeClipboard(trimmed).then((ok) => {
+    void writeClipboard(editing ? draft : trimmed).then((ok) => {
       if (!ok) return
       setCopied(true)
       window.setTimeout(() => { setCopied(false) }, 1000)
     })
-  }, [copied, trimmed])
+  }, [copied, draft, editing, trimmed])
 
   // shiki's HTML output is a static span tree it generated from `code` (no
   // user HTML passes through), the sanctioned innerHTML consumption path per
@@ -182,17 +235,32 @@ export function CodeBlock({
       )
 
   return (
-    <div ref={rootRef} className={clsx(css.block, 'md-code-block', className)} data-wrapped={wrapped} data-collapsed={isCollapsed}>
-      <div className={css.bannerWrap}>
+    <div ref={rootRef} className={clsx(css.block, 'md-code-block', className)} data-code-language={lang ?? 'text'} data-wrapped={wrapped} data-collapsed={isCollapsed}>
+      <div className={css.bannerWrap} data-copy-ignore>
         <div className={css.banner}>
-          <button type="button" className={css.infostring} aria-expanded={!isCollapsed}
+          <button type="button" className={css.infostring} aria-expanded={!isCollapsed} disabled={editing}
             aria-label={isCollapsed ? expandLabel : collapseLabel} onClick={() => { setCollapsed(value => !value) }}>
             <LinkIcon kind="code" size={16} /><span>{lang ?? 'text'}</span>
           </button>
           <div className={css.action}>
+            {editing ? <>
+              <Tooltip label={saving ? savingLabel : saveLabel} side="top">
+                <button type="button" className={css.iconButton} aria-label={saving ? savingLabel : saveLabel}
+                  disabled={saving || draft === trimmed} onClick={() => { void save() }}><IconCheckOutline16 /></button>
+              </Tooltip>
+              <Tooltip label={cancelLabel} side="top">
+                <button type="button" className={css.iconButton} aria-label={cancelLabel} disabled={saving}
+                  onClick={cancelEdit}><IconCloseOutline16 /></button>
+              </Tooltip>
+            </> : onSave !== undefined && streaming !== true && <Tooltip label={editLabel} side="top">
+              <button type="button" className={css.iconButton} aria-label={editLabel} onClick={startEdit}><IconEditOutline16 /></button>
+            </Tooltip>}
             <Tooltip label={wrapped ? unwrapLabel : wrapLabel} side="top">
               <button type="button" className={css.iconButton} aria-label={wrapped ? unwrapLabel : wrapLabel}
-                aria-pressed={wrapped} onClick={() => { setWrapped(value => !value) }}><IconWrapOutline16 /></button>
+                aria-pressed={wrapped} onClick={() => {
+                  if (onWrapChange === undefined) setWrapped(value => !value)
+                  else onWrapChange(!wrapped)
+                }}><IconWrapOutline16 /></button>
             </Tooltip>
             <Tooltip label={copied ? copiedLabel : copyLabel} side="top">
               <button type="button" data-copy-code="" className={css.iconButton} aria-label={copied ? copiedLabel : copyLabel} onClick={onCopy}>
@@ -202,7 +270,16 @@ export function CodeBlock({
           </div>
         </div>
       </div>
-      <div hidden={isCollapsed}>{body}</div>
+      {saveError !== null && <div className={css.error} role="alert" data-copy-ignore>{saveFailedLabel}: {saveError}</div>}
+      {editing ? <textarea ref={editorRef} className={css.editor} aria-label={editLabel} value={draft}
+        readOnly={saving} spellCheck={false} wrap={wrapped ? 'soft' : 'off'}
+        rows={Math.min(24, Math.max(4, draft.split('\n').length))}
+        onChange={event => { setDraft(event.target.value) }}
+        onKeyDown={event => {
+          if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') {
+            event.preventDefault(); event.stopPropagation(); void save()
+          } else if (event.key === 'Escape') { event.stopPropagation(); cancelEdit() }
+        }} /> : <div hidden={isCollapsed}>{body}</div>}
     </div>
   )
 }

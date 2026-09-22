@@ -8,7 +8,7 @@
 
 import { Context, Service } from '@deepseek-ai/cordis'
 import { isAbsolute } from 'node:path'
-import { deepFreeze } from '@deepseek-ai/dsh-llm'
+import { deepFreeze, LlmError } from '@deepseek-ai/dsh-llm'
 import { scopeOf, scopeTarget } from '@deepseek-ai/dsh-scope'
 import type { Scoped } from '@deepseek-ai/dsh-scope'
 import type { Message } from '@deepseek-ai/dsh-llm'
@@ -174,6 +174,7 @@ export function adoptSessionEvent<T extends SessionEvent>(event: T): T {
       deepFreeze(event.data)
       break
     case 'assistant/message':
+    case 'assistant/text-edit':
     case 'tool/result':
       deepFreeze(event.data.message)
       break
@@ -243,6 +244,7 @@ function assertSessionEventEnvelope(value: Record<string, unknown>, index: numbe
     case 'request/header':
     case 'user/message':
     case 'assistant/message':
+    case 'assistant/text-edit':
     case 'tool/result':
       assertCurrentLlmShape(event, index)
       break
@@ -271,7 +273,7 @@ function assertCurrentLlmShape(event: Record<string, unknown>, index: number): v
     assertAdapterDefaults(headerRecord?.['adapterDefaults'], configRecord, index)
   }
   const type = event['type']
-  if (type !== 'user/message' && type !== 'assistant/message'
+  if (type !== 'user/message' && type !== 'assistant/message' && type !== 'assistant/text-edit'
     && type !== 'tool/result') return
   assertMessageEventShape(event, `seed ${type} at index ${index}`)
 }
@@ -300,7 +302,7 @@ function assertAdapterDefaults(
 /** Validate only the event-specific invariants needed to safely replay a message. */
 function assertMessageEventShape(event: Record<string, unknown>, subject: string): void {
   const type = event['type']
-  if (type !== 'user/message' && type !== 'assistant/message'
+  if (type !== 'user/message' && type !== 'assistant/message' && type !== 'assistant/text-edit'
     && type !== 'tool/result') return
   const data = event['data']
   const record = typeof data === 'object' && data !== null
@@ -313,7 +315,7 @@ function assertMessageEventShape(event: Record<string, unknown>, subject: string
     throw new Error(`${subject} lacks an identified message`)
   }
   const messageRecord = message as Record<string, unknown>
-  const expectedRole = type === 'assistant/message' ? 'assistant' : 'user'
+  const expectedRole = type === 'assistant/message' || type === 'assistant/text-edit' ? 'assistant' : 'user'
   if (messageRecord['role'] !== expectedRole) {
     throw new Error(`${subject} message must have role "${expectedRole}"`)
   }
@@ -327,7 +329,7 @@ function assertMessageEventShape(event: Record<string, unknown>, subject: string
     throw new Error(`${subject} message has invalid content`)
   }
   const sourceRecord = source as Record<string, unknown>
-  if (type === 'assistant/message') {
+  if (type === 'assistant/message' || type === 'assistant/text-edit') {
     if (sourceRecord['kind'] !== 'model' || !hasProviderModel(sourceRecord)) {
       throw new Error(`${subject} message must have model source`)
     }
@@ -754,6 +756,43 @@ export class Session {
    */
   deriveEventMessage(event: SessionEvent): Message | null {
     return deriveEventMessage(event)
+  }
+
+  private readonly nativeSourceMessages = new WeakMap<Message, Message[]>()
+
+  /**
+   * Recover incompatible native checkpoints from their existing durable source
+   * events. No transcript is duplicated in the checkpoint, and model switching
+   * never sends another provider opaque encrypted state.
+   */
+  resolveNativeContext(
+    messages: Message[], target: { provider: string; model: string }, force: boolean = false,
+  ): Message[] {
+    // Run-scoped provider aliases share a connection identity. The adapter
+    // verifies that identity before sending any encrypted provider state.
+    const compatible = (block: Extract<Message['content'][number], { type: 'native-context' }>): boolean =>
+      block.model === target.model && (block.sessionId === undefined || block.sessionId === this.id)
+      && (block.replayIdentity !== undefined || block.provider === target.provider)
+    if (!messages.some(message => message.content.some(block => block.type === 'native-context'
+      && (force || !compatible(block))))) return messages
+    return messages.flatMap(message => {
+      const native = message.content.find(block => block.type === 'native-context')
+      if (native === undefined || !force && compatible(native)) return [message]
+      let source = this.nativeSourceMessages.get(message)
+      if (source === undefined) {
+        const checkpoint = this.log.findLast(event => event.type === 'user/message' && event.data.id === message.id)
+        const refs = checkpoint?.type === 'user/message' ? checkpoint.sourceEventSeqs ?? [] : []
+        source = refs.flatMap(seq => {
+          if (checkpoint === undefined || seq >= checkpoint.seq) return []
+          const event = this.log[seq]
+          const original = event === undefined ? null : deriveEventMessage(event)
+          return original === null ? [] : [original]
+        })
+        if (source.length === 0) throw new LlmError('The original messages for this native checkpoint are unavailable', 'INVALID_NATIVE_CONTEXT')
+        this.nativeSourceMessages.set(message, source)
+      }
+      return this.resolveNativeContext(source, target, force)
+    })
   }
 }
 

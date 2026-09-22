@@ -10,8 +10,8 @@ export interface ToolEntry {
   readonly enabled: boolean
   /** Built into the selected mode; cannot be disabled through Extensions. */
   readonly required?: boolean
-  /** Capabilities controlled together by the explicit subagent switch. */
-  readonly group?: 'subagents'
+  /** Independently selectable delegation capabilities; both require explicit consent. */
+  readonly group?: 'subagents' | 'workflow'
 }
 
 /** RPC surface for listing and replacing a session's native-tool selection. */

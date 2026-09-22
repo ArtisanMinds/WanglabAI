@@ -17,6 +17,9 @@ function fakeApi(overrides: Partial<{ muxFrames: MuxFrame[]; hostFrames: HostFra
   }
   return {
     sessions: {
+      async editAssistantText(request) {
+        return { rpcId: request.rpcId, result: { ok: true, value: { text: request.payload.text, seq: 0 } } }
+      },
       async importHistory(request) {
         return { rpcId: request.rpcId, result: { ok: true, value: { sessionId: request.payload.sessionId } } }
       },

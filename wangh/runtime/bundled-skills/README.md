@@ -1,6 +1,6 @@
 # Bundled Runtime Skills
 
-These seven Skills reuse upstream workflows and their reference resources.
+These Skills reuse upstream workflows and their reference resources.
 Users choose a task example in market to open a Work draft in the current folder.
 Sending its command loads the workflow. Each entry sets
 `disable-model-invocation: true` and `user-invocable: true`; ordinary document
@@ -10,6 +10,8 @@ tools do not depend on loading one of these workflows.
 
 | Skill | Local upstream repository | Source commit | Imported directory |
 | --- | --- | --- | --- |
+| `drawio-diagram` | `subproject/skill/best-skills` | `9aa4e555950da6e43e7d98c5f0c7b70264204850` | `skills/drawio-diagram` |
+| `excalidraw-diagram` | `subproject/skill/best-skills` | `9aa4e555950da6e43e7d98c5f0c7b70264204850` | `skills/excalidraw-diagram` |
 | `smart-charts` | `subproject/plugin/dsh-smart-charts` | `f6527e51fe36f73cb976040346cdd05f81b5741d` | `skills/smart-charts` (8.0.1) |
 | `paper-write` | `subproject/skill/best-skills` | `88a38bb6443ae29d0b2c6849c80b4d78fbb9b21a` | `skills/paper-write` |
 | `patent-write` | `subproject/skill/best-skills` | `88a38bb6443ae29d0b2c6849c80b4d78fbb9b21a` | `skills/patent-write` |
@@ -26,10 +28,12 @@ English and `PPT 生成` in Chinese; its command is `/ppt-gen`.
 
 ## Runtime Adaptations
 
+- Draw.io and Excalidraw are optional, user-invoked diagram workflows. Both default to 2D diagrams, retain editable native files, and save SVG previews in the current workspace. If no native exporter is installed, the SVG is explicitly a schematic preview. Neither workflow adds an editor server or installs desktop dependencies.
+
 - Resources resolve under `/opt/wangh/bundled-skills/<name>`. Scripts keep the
   current session workspace as the working directory and write deliverables
   there. They do not write into the shared resource directory.
-- The seven entry points require explicit user invocation and specify replies in
+- The entry points require explicit user invocation and specify replies in
   the user's language. The former local `pdf` and `word` wrapper Skills were
   removed; basic PDF and Word operations use the installed document tools.
 - Paper writing reads the references relevant to the current task, preserves

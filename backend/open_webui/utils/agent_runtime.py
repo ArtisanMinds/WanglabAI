@@ -936,6 +936,12 @@ def prepare_agent_run(
             "agent_preset": agent_preset,
             "harness_worker_url": harness_worker_url,
             "harness_session": harness_session,
+            "generation_options": {
+                "model": model_id,
+                **({"imageGeneration": dict(metadata["image_generation"])}
+                   if is_image_model(model) and isinstance(metadata.get("image_generation"), dict)
+                   else {}),
+            },
             **(
                 {"dsh_command": "compact"}
                 if metadata.get("dsh_native") is True

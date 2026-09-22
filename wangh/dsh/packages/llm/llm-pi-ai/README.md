@@ -6,6 +6,8 @@ Generic multi-provider adapter for the harness LLM seam backed by [`@earendil-wo
 
 The package root exposes the Cordis plugin contract, `PiAiAdapter`, and `supportedProtocols()`; profile resolution, catalog materialization, provider construction, replay conversion, and stream conversion remain package-internal.
 
+The pinned dependency includes a [selective PI patch](../../../patches/README.md) for buffered event delivery, Cerebras-specific bodyless overflow detection, Gemini thinking capabilities, and Anthropic response aliases. It preserves the installed catalogue and requested model identity; the upstream alias remains `responseModel`. Signed thinking therefore stays replayable for the requested model. This patch does not change New API billing or the session format.
+
 ## Config
 
 Configure credentials, the model catalog, and deployment-specific transport settings per provider, keyed by the provider route itself. Each profile may set a `retryPolicy`; omission uses normal mode with five retries. `apiKeyEnv` is a credential *reference* resolved per request, so no secret enters this file. Omitting it leaves the route unauthenticated, which for an installed catalog route means pi-ai's provider-native ambient discovery; a configured reference that resolves to nothing fails the request with `MISSING_CREDENTIAL` instead, because falling through would authenticate with whatever unrelated key the environment happens to hold. One credential serves every model on its route.
@@ -170,6 +172,10 @@ Durable content is the authoritative record; replay state only restores native f
 - pi-ai's `off` thinking level crosses the Harness capability seam unchanged and becomes an omitted pi-ai common `reasoning` option at dispatch.
 - `GenerateOptions.stop` is rejected with `UNSUPPORTED_OPTION` because pi-ai's common streaming UI cannot guarantee it across providers.
 
+## Native compaction
+
+GPT 5+ and Codex model IDs on `openai-responses` routes expose standalone `/responses/compact`. The adapter reuses Pi serialization, credentials, attribution and cancellation. It stores the complete returned output as a native context block, then injects that exact window into subsequent Responses input. The model and connection identity must match; per-run provider aliases may change. Forks restore original source history before using their own connection identity. Explicitly unsupported routes are remembered for the current profile snapshot; the compaction owner may then use a same-model text summary. Ordinary HTTP failures do not authorize a second summary request.
+
 ## App attribution
 
 Every request carries the shared attribution header from dsh-llm's `attributionHeaders()`, merged through pi-ai's `headers` stream option. Provider-specific app-attribution headers are not synthesized. See [dsh-llm § App attribution](../llm/README.md#app-attribution-attributionts).
@@ -179,6 +185,8 @@ Every request carries the shared attribution header from dsh-llm's `attributionH
 pi-ai installs several provider SDKs and lazy-loads the one selected by the catalog model. The dependency weight is isolated to this opt-in adapter package.
 
 ## Model Experience
+
+Image conversion uses [`AttachmentStore.readImageRequest`](../../attachment/attachment/README.md), including its prepared MIME type and cancellation signal. Preview and download paths retain original bytes.
 
 ### Provider request through pi-ai
 

@@ -69,6 +69,31 @@ class NormalizeUsageTest(unittest.TestCase):
             reasoning=15,
         )
 
+    def test_openai_nested_cache_write_tokens_are_separate_from_uncached_input(self):
+        for input_key, output_key, details_key in (
+            ("prompt_tokens", "completion_tokens", "prompt_tokens_details"),
+            ("input_tokens", "output_tokens", "input_tokens_details"),
+        ):
+            with self.subTest(details_key=details_key):
+                usage = normalize_usage(
+                    {
+                        input_key: 115,
+                        output_key: 7,
+                        "total_tokens": 122,
+                        details_key: {"cached_tokens": 80, "cache_write_tokens": 10},
+                    }
+                )
+                self.assert_buckets(
+                    usage,
+                    uncached_input=25,
+                    cache_read=80,
+                    cache_write=10,
+                    output=7,
+                    reasoning=0,
+                    total=122,
+                )
+                self.assertEqual(normalize_usage(usage), usage)
+
     def test_anthropic_reported_total_is_not_recomputed(self):
         usage = normalize_usage(
             {

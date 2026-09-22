@@ -119,10 +119,23 @@ export class TokenMeter extends Service {
       ? state.header
       : canonicalHeader(requestHeader)
     const anchor = state.anchor
+    // Most requests keep their incremental fold. Only an incompatible native
+    // checkpoint needs repricing from its durable original messages.
+    let restored = false
+    const nodes = header === undefined ? state.surface : state.surface.map(node => {
+      const event = session.events[node.seq]
+      const message = event === undefined ? null : session.deriveEventMessage(event)
+      if (message === null || !message.content.some(block => block.type === 'native-context')) return node
+      const resolved = session.resolveNativeContext([message], header.config)
+      if (resolved.length === 1 && resolved[0] === message) return node
+      restored = true
+      return { ...node, tokens: resolved.reduce((sum, item) => sum + estimateMessage(item), 0) }
+    })
+    const surfaceTokens = restored ? nodes.reduce((sum, node) => sum + node.tokens, 0) : state.surfaceTokens
 
     let baseline: TokenMeasurementBaseline
     let surfaceDeltaTokens: number
-    if (anchor !== undefined && optionalHeaderEquals(anchor.header, header)) {
+    if (!restored && anchor !== undefined && optionalHeaderEquals(anchor.header, header)) {
       baseline = anchor.baseline
       surfaceDeltaTokens = state.surfaceTokens - anchor.surfaceTokens
     } else if (header === undefined && state.surfaceTokens === 0) {
@@ -131,7 +144,7 @@ export class TokenMeter extends Service {
     } else {
       baseline = {
         kind: 'estimated',
-        tokens: estimateHeader(header) + state.surfaceTokens,
+        tokens: estimateHeader(header) + surfaceTokens,
       }
       surfaceDeltaTokens = 0
     }
@@ -141,8 +154,8 @@ export class TokenMeter extends Service {
       baseline,
       surfaceDeltaTokens,
       totalTokens: Math.max(0, baseline.tokens + surfaceDeltaTokens),
-      surfaceTokens: state.surfaceTokens,
-      nodes: state.surface,
+      surfaceTokens,
+      nodes,
     }))
   }
 

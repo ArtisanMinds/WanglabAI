@@ -3,6 +3,7 @@
 import asyncio
 import fcntl
 import hashlib
+import heapq
 import json
 import logging
 import math
@@ -12,7 +13,10 @@ import re
 import secrets
 import shlex
 import shutil
+import stat
 import subprocess
+import time
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
@@ -165,6 +169,136 @@ def _agent_workspace_path(user_id: str) -> Path:
         )
     )
     return (workspace_root / _agent_user_key(user_id)).resolve()
+
+
+_TRASH_RETENTION_MS = 30 * 24 * 60 * 60 * 1000
+_TRASH_BATCH_SIZE = 32
+
+
+@contextmanager
+def _locked_agent_trash(root: Path):
+    directory = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    try:
+        descriptor = os.open(".lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600, dir_fd=directory)
+        with os.fdopen(descriptor, "a+") as lock:
+            owner = os.fstat(directory)
+            if os.fstat(lock.fileno()).st_uid != owner.st_uid:
+                os.fchown(lock.fileno(), owner.st_uid, owner.st_gid)
+            fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+            yield directory
+    finally:
+        os.close(directory)
+
+
+def _read_trash_metadata(directory: int) -> dict:
+    descriptor = os.open("metadata.json", os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW, dir_fd=directory)
+    with os.fdopen(descriptor, "rb") as source:
+        if not stat.S_ISREG(os.fstat(source.fileno()).st_mode):
+            raise ValueError("Invalid trash metadata file")
+        raw = source.read(65537)
+    if len(raw) > 65536:
+        raise ValueError("Trash metadata is too large")
+    metadata = json.loads(raw)
+    if not isinstance(metadata, dict):
+        raise ValueError("Invalid trash metadata")
+    original = metadata.get("original_path")
+    if not isinstance(original, str) or not original or original.startswith("/") or any(
+        part in {"", ".", ".."} for part in original.split("/")
+    ) or original.split("/")[0] == ".wangh-trash" or "\x00" in original:
+        raise ValueError("Invalid original trash path")
+    if type(metadata.get("deleted_at")) is not int or metadata["deleted_at"] <= 0:
+        raise ValueError("Invalid trash deletion time")
+    return metadata
+
+
+def _write_purge_receipt(directory: int, metadata: dict) -> None:
+    descriptor = os.open(".retention.json.tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600, dir_fd=directory)
+    with os.fdopen(descriptor, "w", encoding="utf-8") as target:
+        owner = os.fstat(directory)
+        if os.fstat(target.fileno()).st_uid != owner.st_uid:
+            os.fchown(target.fileno(), owner.st_uid, owner.st_gid)
+        json.dump(metadata, target, ensure_ascii=True, separators=(",", ":"))
+        target.flush()
+        os.fsync(target.fileno())
+    os.replace(".retention.json.tmp", "metadata.json", src_dir_fd=directory, dst_dir_fd=directory)
+    os.fsync(directory)
+
+
+def _maintain_agent_trash(user_id: str, operation: str, *, after: str = "", entries: list[dict] | None = None) -> dict:
+    """Maintain recycled bytes without starting the owner's executor."""
+    root = _agent_workspace_path(user_id) / ".wangh-trash"
+    cutoff = int(time.time() * 1000) - _TRASH_RETENTION_MS
+    if operation == "list":
+        try:
+            with _locked_agent_trash(root) as directory, os.scandir(directory) as children:
+                names = heapq.nsmallest(_TRASH_BATCH_SIZE + 1, (
+                    entry.name for entry in children
+                    if re.fullmatch(r"[0-9a-f]{32}", entry.name) and entry.name > after
+                    and entry.is_dir(follow_symlinks=False)
+                ))
+                found = []
+                for name in names[:_TRASH_BATCH_SIZE]:
+                    bucket = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=directory)
+                    try:
+                        try:
+                            metadata = _read_trash_metadata(bucket)
+                        except (OSError, ValueError):
+                            log.warning("Skipping invalid trash metadata %s", name)
+                            continue
+                        if metadata["deleted_at"] <= cutoff:
+                            found.append({"trash_id": name, **{key: metadata[key] for key in ("original_path", "deleted_at")},
+                                          "purged": bool(metadata.get("purged_at"))})
+                    finally:
+                        os.close(bucket)
+                return {"entries": found, "cursor": names[_TRASH_BATCH_SIZE - 1] if len(names) > _TRASH_BATCH_SIZE else None}
+        except FileNotFoundError:
+            return {"entries": [], "cursor": None}
+
+    if operation not in {"purge", "ack"} or entries is None or len(entries) > _TRASH_BATCH_SIZE:
+        raise ValueError("Invalid trash maintenance operation")
+    completed = []
+    for entry in entries:
+        name = entry.get("trash_id")
+        if not isinstance(name, str) or not re.fullmatch(r"[0-9a-f]{32}", name):
+            raise ValueError("Invalid trash id")
+        # Lock one entry at a time so restore/upload UI operations can proceed
+        # between background deletions. Directory descriptors prevent link escapes.
+        try:
+            with _locked_agent_trash(root) as directory:
+                bucket = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=directory)
+                try:
+                    metadata = _read_trash_metadata(bucket)
+                    if operation == "ack":
+                        if not metadata.get("purged_at"):
+                            continue
+                        try:
+                            os.stat("payload", dir_fd=bucket, follow_symlinks=False)
+                        except FileNotFoundError:
+                            shutil.rmtree(name, dir_fd=directory)
+                            completed.append(name)
+                        continue
+                    if metadata["deleted_at"] > cutoff or any(
+                        entry.get(key) != metadata[key] for key in ("original_path", "deleted_at")
+                    ):
+                        continue
+                    if not metadata.get("purged_at"):
+                        _write_purge_receipt(bucket, {**metadata, "purged_at": int(time.time() * 1000)})
+                    try:
+                        mode = os.stat("payload", dir_fd=bucket, follow_symlinks=False).st_mode
+                    except FileNotFoundError:
+                        pass
+                    else:
+                        if stat.S_ISDIR(mode):
+                            shutil.rmtree("payload", dir_fd=bucket)
+                        else:
+                            os.unlink("payload", dir_fd=bucket)
+                    completed.append(name)
+                finally:
+                    os.close(bucket)
+        except FileNotFoundError:
+            # Restored entries are absent and must never release ledger quota.
+            continue
+    return {"completed": completed}
 
 
 def _agent_home_path(user_id: str) -> Path:
@@ -1294,6 +1428,9 @@ class DockerBackend(Backend):
 
         removed = await asyncio.to_thread(remove)
         return {"purged": True, "removed_directories": int(removed)}
+
+    async def maintain_agent_trash(self, user_id: str, operation: str, **kwargs) -> dict:
+        return await asyncio.to_thread(_maintain_agent_trash, user_id, operation, **kwargs)
 
     async def purge_agent_workspace(
         self,

@@ -1,19 +1,12 @@
 <script lang="ts">
 	import { onMount, getContext } from 'svelte';
 	import { models } from '$lib/stores';
-	import {
-		getSummary,
-		getModelAnalytics,
-		getUserAnalytics,
-		getDailyStats,
-		getTokenUsage
-	} from '$lib/apis/analytics';
+	import { getSummary, getUserAnalytics, getDailyStats, getTokenUsage } from '$lib/apis/analytics';
 	import { getGroups } from '$lib/apis/groups';
 	import Spinner from '$lib/components/common/Spinner.svelte';
 	import ChevronUp from '$lib/components/icons/ChevronUp.svelte';
 	import ChevronDown from '$lib/components/icons/ChevronDown.svelte';
 	import ChartLine from './ChartLine.svelte';
-	import AnalyticsModelModal from './AnalyticsModelModal.svelte';
 	import { WEBUI_API_BASE_URL } from '$lib/constants';
 	import { formatNumber } from '$lib/utils';
 
@@ -60,22 +53,25 @@
 		email?: string;
 		count: number;
 		total_tokens?: number;
+		total_cost?: number;
 	}> = [];
 	let dailyStats: Array<{ date: string; models: Record<string, number> }> = [];
 	let tokenStats: Record<
 		string,
-		{ input_tokens: number; output_tokens: number; total_tokens: number }
+		{ input_tokens: number; output_tokens: number; total_tokens: number; total_cost: number }
 	> = {};
-	let totalTokens = { input: 0, output: 0, total: 0 };
+	let totalTokens = { input: 0, output: 0, total: 0, cost: 0 };
+	const formatCost = (value: number) =>
+		Number(value || 0).toLocaleString($i18n.language, {
+			minimumFractionDigits: 2,
+			maximumFractionDigits: 6
+		});
 
 	let loading = true;
 	let loadError = false;
 	let mounted = false;
 	let loadGeneration = 0;
-
-	// Selected model for drill-down
-	let selectedModel: { id: string; name: string } | null = null;
-	let showModelModal = false;
+	let loadController: AbortController | null = null;
 
 	// Sorting
 	let modelOrderBy = 'count';
@@ -102,29 +98,32 @@
 	};
 
 	const loadDashboard = async () => {
+		loadController?.abort();
+		const controller = new AbortController();
+		loadController = controller;
 		const generation = ++loadGeneration;
 		loading = true;
 		loadError = false;
 		try {
 			const { start, end } = getDateRange(selectedPeriod);
 			const granularity = selectedPeriod === '24h' ? 'hourly' : 'daily';
-			const [summaryRes, modelsRes, usersRes, dailyRes, tokensRes] = await Promise.all([
-				getSummary(localStorage.token, start, end, selectedGroupId),
-				getModelAnalytics(localStorage.token, start, end, selectedGroupId),
-				getUserAnalytics(localStorage.token, start, end, 50, selectedGroupId),
-				getDailyStats(localStorage.token, start, end, granularity, selectedGroupId),
-				getTokenUsage(localStorage.token, start, end, selectedGroupId)
+			const [summaryRes, usersRes, dailyRes, tokensRes] = await Promise.all([
+				getSummary(localStorage.token, start, end, selectedGroupId, controller.signal),
+				getUserAnalytics(localStorage.token, start, end, 50, selectedGroupId, controller.signal),
+				getDailyStats(localStorage.token, start, end, granularity, selectedGroupId, controller.signal),
+				getTokenUsage(localStorage.token, start, end, selectedGroupId, controller.signal)
 			]);
 			if (!mounted || generation !== loadGeneration) return;
-			if (!summaryRes || !modelsRes || !usersRes || !dailyRes || !tokensRes) {
+			if (!summaryRes || !usersRes || !dailyRes || !tokensRes) {
 				throw new Error('Analytics data is unavailable');
 			}
 
 			summary = summaryRes ?? summary;
 
 			const modelsMap = new Map($models.map((m) => [m.id, m.name || m.id]));
-			modelStats = (modelsRes?.models ?? []).map((entry) => ({
+			modelStats = (tokensRes?.models ?? []).map((entry) => ({
 				...entry,
+				count: entry.message_count,
 				name: entry.name || modelsMap.get(entry.model_id) || entry.model_id
 			}));
 
@@ -138,21 +137,25 @@
 					tokenStats[m.model_id] = {
 						input_tokens: m.input_tokens,
 						output_tokens: m.output_tokens,
-						total_tokens: m.total_tokens
+						total_tokens: m.total_tokens,
+						total_cost: m.total_cost
 					};
 				}
 				totalTokens = {
 					input: tokensRes.total_input_tokens,
 					output: tokensRes.total_output_tokens,
-					total: tokensRes.total_tokens
+					total: tokensRes.total_tokens,
+					cost: tokensRes.total_cost
 				};
 			}
 		} catch (err) {
 			if (!mounted || generation !== loadGeneration) return;
+			controller.abort();
 			loadError = true;
 			console.error('Dashboard load failed:', err);
 		} finally {
 			if (mounted && generation === loadGeneration) loading = false;
+			if (loadController === controller) loadController = null;
 		}
 	};
 
@@ -169,6 +172,7 @@
 			.catch((error) => console.error('Failed to load groups:', error));
 		return () => {
 			mounted = false;
+			loadController?.abort();
 			loadGeneration += 1;
 		};
 	});
@@ -181,6 +185,11 @@
 			const aTokens = tokenStats[a.model_id]?.total_tokens ?? 0;
 			const bTokens = tokenStats[b.model_id]?.total_tokens ?? 0;
 			return modelDirection === 'asc' ? aTokens - bTokens : bTokens - aTokens;
+		}
+		if (modelOrderBy === 'cost') {
+			const difference =
+				(tokenStats[a.model_id]?.total_cost ?? 0) - (tokenStats[b.model_id]?.total_cost ?? 0);
+			return modelDirection === 'asc' ? difference : -difference;
 		}
 		return modelDirection === 'asc' ? a.count - b.count : b.count - a.count;
 	});
@@ -196,10 +205,13 @@
 			const bTokens = b.total_tokens ?? 0;
 			return userDirection === 'asc' ? aTokens - bTokens : bTokens - aTokens;
 		}
+		if (userOrderBy === 'cost') {
+			const difference = (a.total_cost ?? 0) - (b.total_cost ?? 0);
+			return userDirection === 'asc' ? difference : -difference;
+		}
 		return userDirection === 'asc' ? a.count - b.count : b.count - a.count;
 	});
 
-	$: totalModelMessages = modelStats.reduce((sum, m) => sum + m.count, 0);
 	$: metricCards = [
 		{
 			label: $i18n.t('Users with activity'),
@@ -224,6 +236,11 @@
 			label: $i18n.t('Token Usage'),
 			value: formatNumber(totalTokens.total),
 			detail: `${$i18n.t('Input')} ${formatNumber(totalTokens.input)} · ${$i18n.t('Output')} ${formatNumber(totalTokens.output)}`
+		},
+		{
+			label: $i18n.t('Total Cost'),
+			value: formatCost(totalTokens.cost),
+			detail: $i18n.t('Settled charges')
 		}
 	];
 
@@ -265,17 +282,9 @@
 	</div>
 </div>
 
-<!-- Model Details Modal -->
-<AnalyticsModelModal
-	bind:show={showModelModal}
-	model={selectedModel}
-	startDate={getDateRange(selectedPeriod).start}
-	endDate={getDateRange(selectedPeriod).end}
-/>
-
 <!-- Summary stats -->
 {#if !loading && !loadError}
-	<dl class="grid grid-cols-2 xl:grid-cols-4 gap-3 my-3">
+	<dl class="grid grid-cols-2 xl:grid-cols-5 gap-3 my-3">
 		{#each metricCards as metric (metric.label)}
 			<div class="min-w-0 rounded-md border border-gray-200 dark:border-gray-800 p-3">
 				<dt class="text-xs text-gray-500 dark:text-gray-400 break-words">{metric.label}</dt>
@@ -314,7 +323,7 @@
 				data={dailyStats}
 				models={topModels}
 				colors={chartColors}
-				modelNames={Object.fromEntries(modelStats.map(model => [model.model_id, model.name]))}
+				modelNames={Object.fromEntries(modelStats.map((model) => [model.model_id, model.name]))}
 				height={200}
 				period={periodMap[selectedPeriod] || 'week'}
 			/>
@@ -399,11 +408,11 @@
 							<th
 								scope="col"
 								class="px-2.5 py-2 cursor-pointer select-none text-right w-16"
-								on:click={() => toggleModelSort('percentage')}
+								on:click={() => toggleModelSort('cost')}
 							>
 								<div class="flex gap-1.5 items-center justify-end">
-									%
-									{#if modelOrderBy === 'percentage'}
+									{$i18n.t('Cost')}
+									{#if modelOrderBy === 'cost'}
 										<span class="font-normal">
 											{#if modelDirection === 'asc'}<ChevronUp
 													className="size-2"
@@ -418,13 +427,7 @@
 					</thead>
 					<tbody>
 						{#each sortedModels as model, idx (model.model_id)}
-							<tr
-								class="bg-white dark:bg-gray-900 dark:border-gray-850 text-xs cursor-pointer hover:bg-gray-50 dark:hover:bg-gray-800 transition-colors"
-								on:click={() => {
-									selectedModel = { id: model.model_id, name: model.name };
-									showModelModal = true;
-								}}
-							>
+							<tr class="bg-white dark:bg-gray-900 dark:border-gray-850 text-xs">
 								<td class="px-3 py-1 text-gray-400">{idx + 1}</td>
 								<td class="px-3 py-1 font-medium text-gray-900 dark:text-white">
 									<div class="flex items-center gap-2">
@@ -443,10 +446,8 @@
 								<td class="px-3 py-1 text-right"
 									>{formatNumber(tokenStats[model.model_id]?.total_tokens ?? 0)}</td
 								>
-								<td class="px-3 py-1 text-right text-gray-400">
-									{totalModelMessages > 0
-										? ((model.count / totalModelMessages) * 100).toFixed(1)
-										: 0}%
+								<td class="px-3 py-1 text-right tabular-nums">
+									{formatCost(tokenStats[model.model_id]?.total_cost ?? 0)}
 								</td>
 							</tr>
 						{/each}
@@ -526,6 +527,24 @@
 									{/if}
 								</div>
 							</th>
+							<th
+								scope="col"
+								class="px-2.5 py-2 cursor-pointer select-none text-right"
+								on:click={() => toggleUserSort('cost')}
+							>
+								<div class="flex gap-1.5 items-center justify-end">
+									{$i18n.t('Cost')}
+									{#if userOrderBy === 'cost'}
+										<span class="font-normal">
+											{#if userDirection === 'asc'}<ChevronUp
+													className="size-2"
+												/>{:else}<ChevronDown className="size-2" />{/if}
+										</span>
+									{:else}
+										<span class="invisible"><ChevronUp className="size-2" /></span>
+									{/if}
+								</div>
+							</th>
 						</tr>
 					</thead>
 					<tbody>
@@ -549,11 +568,13 @@
 								</td>
 								<td class="px-3 py-1 text-right">{user.count.toLocaleString()}</td>
 								<td class="px-3 py-1 text-right">{formatNumber(user.total_tokens ?? 0)}</td>
+								<td class="px-3 py-1 text-right tabular-nums">{formatCost(user.total_cost ?? 0)}</td
+								>
 							</tr>
 						{/each}
 						{#if sortedUsers.length === 0}
 							<tr
-								><td colspan="4" class="px-3 py-2 text-center text-gray-400"
+								><td colspan="5" class="px-3 py-2 text-center text-gray-400"
 									>{$i18n.t('No data')}</td
 								></tr
 							>

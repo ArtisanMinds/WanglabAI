@@ -30,13 +30,16 @@ export interface AssistantMarkdownProps {
   /** Resolved prose file mentions for this Assistant's closing turn. */
   mentions?: MarkdownFileMentions | undefined
   displayPreferences?: ConversationDisplayPreferences | undefined
+  onCodeWrapChange?: ((wrap: boolean) => void) | undefined
+  onTextChange?: ((blockIndex: number, beforeText: string, text: string) => Promise<void>) | undefined
+  hideReasoning?: boolean | undefined
   /** The owning view's locale seat, passed down as a plain prop. */
   t: ChatViewSlotProps['t']
 }
 
 /** Reasoning block as the Think variant summary row (figma 39:28304). */
 export const AssistantMarkdown = memo(function AssistantMarkdown({
-  blocks, streaming, interrupted, renderMessageImages, previewImage, openFile, mentions, displayPreferences, t,
+  blocks, streaming, interrupted, renderMessageImages, previewImage, openFile, mentions, displayPreferences, onCodeWrapChange, onTextChange, hideReasoning, t,
 }: AssistantMarkdownProps) {
   // Stable per locale revision (t identity changes on switch): a fresh object
   // per render would rebuild MarkdownText's component table every chunk.
@@ -44,6 +47,8 @@ export const AssistantMarkdown = memo(function AssistantMarkdown({
     copyLabel: t('copy'), copiedLabel: t('copied'),
     wrapLabel: t('code.wrap'), unwrapLabel: t('code.unwrap'),
     expandLabel: t('code.expand'), collapseLabel: t('code.collapse'),
+    editLabel: t('code.edit'), saveLabel: t('code.save'), cancelLabel: t('code.cancel'),
+    savingLabel: t('code.saving'), saveFailedLabel: t('code.saveFailed'),
   }), [t])
   const mediaActions = useMemo(() => ({
     downloadLabel: t('file.download'), previewLabel: t('image.preview'), openImage: previewImage, openFile,
@@ -51,13 +56,14 @@ export const AssistantMarkdown = memo(function AssistantMarkdown({
   const codePreferences = useMemo(() => ({
     wrap: displayPreferences?.wrapCodeBlocks,
     collapsed: displayPreferences?.collapseCodeBlocks,
-  }), [displayPreferences?.wrapCodeBlocks, displayPreferences?.collapseCodeBlocks])
+    onWrapChange: onCodeWrapChange,
+  }), [displayPreferences?.wrapCodeBlocks, displayPreferences?.collapseCodeBlocks, onCodeWrapChange])
   const last = blocks.length - 1
   // Tool-call heads render as tool rows in the chat view's grouping pass, so
   // a node that is only those heads (or empty) would paint an empty root
   // between tool groups — skip the shell unless something visible remains.
   const visible = (block: AssistantBlock): boolean => block.kind !== 'tool-call'
-    && (block.kind !== 'reasoning' || block.text.trim() !== '')
+    && (block.kind !== 'reasoning' || !hideReasoning && block.text.trim() !== '')
   const hasVisible = interrupted === true || blocks.some(visible)
   if (!hasVisible) return null
   const rendered: ReactNode[] = []
@@ -65,7 +71,8 @@ export const AssistantMarkdown = memo(function AssistantMarkdown({
     const block = blocks[i]
     if (block === undefined) continue
     switch (block.kind) {
-      case 'text':
+      case 'text': {
+        const index = i
         rendered.push(
           <MarkdownText
             key={i}
@@ -73,13 +80,15 @@ export const AssistantMarkdown = memo(function AssistantMarkdown({
             streaming={streaming}
             codeLabels={codeLabels}
             codePreferences={codePreferences}
+            onTextChange={onTextChange === undefined || streaming ? undefined : text => onTextChange(index, block.text, text)}
             fileMentions={mentions}
             mediaActions={mediaActions}
           />,
         )
         break
+      }
       case 'reasoning':
-        if (block.text.trim() === '') break
+        if (hideReasoning || block.text.trim() === '') break
         rendered.push(<ReasoningRow key={i} text={block.text} running={streaming && i === last}
           expandedByDefault={displayPreferences?.expandDetails} codeLabels={codeLabels}
           codePreferences={codePreferences} t={t} />)

@@ -1,44 +1,88 @@
-/**
- * The markdown renderer's two mdast grammars, one per rendering arm. Each
- * arm is internally consistent — the incremental tail parses, the one-shot
- * parses, and the plain-text projection of a given grammar always agree on
- * where blocks start and end — and the settled grammar is the streaming one
- * plus the math extensions, so the arms differ only where TeX delimiters
- * begin a math construct (a `$$` block is a paragraph while streaming and a
- * math block once settled, by design).
- */
+/** Shared Markdown grammars; streaming and settled messages use the same math nodes. */
 
 import type { Root } from 'mdast'
 import { fromMarkdown } from 'mdast-util-from-markdown'
+import type { Extension, Handle } from 'mdast-util-from-markdown'
 import { gfmFromMarkdown } from 'mdast-util-gfm'
 import { mathFromMarkdown } from 'mdast-util-math'
+import type { InlineMath, Math } from 'mdast-util-math'
 import { gfm } from 'micromark-extension-gfm'
 import { math } from 'micromark-extension-math'
 import { cjkFriendlyStrong } from './cjkFriendlyStrong.ts'
 import { mathCompatibility } from './mathCompatibility.ts'
 
+interface MathPresentationData {
+  mathSource?: string
+  mathDisplay?: boolean
+  mathPending?: boolean
+}
+
+declare module 'mdast-util-math' {
+  interface MathData extends MathPresentationData {}
+  interface InlineMathData extends MathPresentationData {}
+}
+
+const gfmSyntax = [gfm(), cjkFriendlyStrong()]
+const gfmNodes = gfmFromMarkdown()
+const mathNodes = mathFromMarkdown()
+const exitMathFlowFence = mathNodes.exit?.['mathFlowFence'] as Handle
+const exitMathFlow = mathNodes.exit?.['mathFlow'] as Handle
+const exitMathText = mathNodes.exit?.['mathText'] as Handle
+
+// Read completion from the parser's fences, including inside lists/quotes.
+// An unfinished display block must stay one block across streaming chunks.
+const mathPresentation: Extension = {
+  ...mathNodes,
+  exit: {
+    ...mathNodes.exit,
+    mathFlowFence(token) {
+      const node = this.stack.findLast(entry => entry.type === 'math') as Math
+      node.data = { ...node.data, mathPending: this.data.mathFlowInside !== true }
+      exitMathFlowFence.call(this, token)
+    },
+    mathFlow(token) {
+      const node = this.stack.findLast(entry => entry.type === 'math') as Math
+      const source = this.sliceSerialize(token)
+      node.data = { ...node.data, mathSource: source }
+      exitMathFlow.call(this, token)
+      const environment = /^\\begin\{([^}]+)\}/.exec(source)
+      if (environment) node.value = `${environment[0]}\n${node.value}\n\\end{${environment[1]}}`
+    },
+    mathText(token) {
+      const node = this.stack.findLast(entry => entry.type === 'inlineMath') as InlineMath
+      const source = this.sliceSerialize(token)
+      node.data = {
+        ...node.data,
+        mathSource: source,
+        mathDisplay: source.startsWith('\\[') || (source.startsWith('$$') && !source.startsWith('$$$')),
+      }
+      exitMathText.call(this, token)
+    },
+  },
+}
+
+const mathSyntax = [...gfmSyntax, mathCompatibility(), math()]
+
 /**
- * Parse GFM markdown (the streaming arm's grammar: no math, so incomplete
- * TeX never flashes KaTeX errors mid-stream).
+ * Parse GFM without math for plain-text projections that preserve TeX source.
  * @param text - Markdown source.
  * @returns The mdast root.
  */
 export function parseGfm(text: string): Root {
   return fromMarkdown(text, {
-    extensions: [gfm(), cjkFriendlyStrong()],
-    mdastExtensions: [gfmFromMarkdown()],
+    extensions: gfmSyntax,
+    mdastExtensions: [gfmNodes],
   })
 }
 
 /**
- * Parse GFM markdown plus TeX math with the compatibility delimiters
- * (the settled arm's grammar).
+ * Parse GFM and TeX, retaining source and display-fence completion for rendering.
  * @param text - Markdown source.
  * @returns The mdast root.
  */
 export function parseGfmWithMath(text: string): Root {
   return fromMarkdown(text, {
-    extensions: [gfm(), cjkFriendlyStrong(), mathCompatibility(), math()],
-    mdastExtensions: [gfmFromMarkdown(), mathFromMarkdown()],
+    extensions: mathSyntax,
+    mdastExtensions: [gfmNodes, mathPresentation],
   })
 }

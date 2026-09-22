@@ -88,7 +88,7 @@ from open_webui.utils.agent_workspace import (
 )
 from open_webui.utils.auth import get_verified_user, get_verified_user_by_token
 from open_webui.utils.chat_ownership import has_explicit_dsh_binding
-from open_webui.utils.credit.utils import ensure_nonnegative_credit
+from open_webui.utils.credit.utils import ensure_sufficient_credit
 from open_webui.utils.dsh_presets import (
     DSH_PUBLIC_AGENT_PRESETS,
     DSH_WIRE_AGENT_PRESETS,
@@ -186,6 +186,7 @@ _SESSION_SCOPED_RPC_METHODS = frozenset(
         "session.history",
         "session.models",
         "session.selectModel",
+        "session.editAssistantText",
         "session.setTools",
         "session.setPermission",
         "session.rename",
@@ -230,6 +231,7 @@ _SESSION_ID_REQUIRED_RPC_METHODS = frozenset(
         "session.history",
         "session.models",
         "session.selectModel",
+        "session.editAssistantText",
         "session.setTools",
         "session.setPermission",
         "session.rename",
@@ -450,7 +452,7 @@ def _workspace_binding_payload(user, context: DshChatContext) -> dict[str, objec
             (item for item in directories.values() if item.root == root), None
         )
     label = selected.label if selected is not None else ""
-    locked = bool(Agents.list_runs(str(user.id), chat_id=context.chat_id, limit=1))
+    locked = Agents.has_run_for_chat(str(user.id), context.chat_id)
     chat_id = str(context.chat_id)
     # A DSH session can be persisted before its first prompt without creating
     # an OpenWebUI chat row.  It is still the New Chat draft until the session
@@ -2645,6 +2647,25 @@ def _default_terminal_permission(user) -> str:
     return _agent_mode_document(user)["default_permission"]
 
 
+_OPTIONAL_MODE_CAPABILITIES = {
+    "minimal": ("search",),
+    "standard": ("subagents", "workflow", "goal"),
+}
+
+
+def _mode_capability_defaults(document: dict) -> dict[str, dict[str, bool]]:
+    """Return only explicit, user-owned defaults for optional mode capabilities."""
+    raw = document.get("capability_defaults")
+    raw = raw if isinstance(raw, dict) else {}
+    return {
+        mode: {
+            name: isinstance(raw.get(mode), dict) and raw[mode].get(name) is True
+            for name in names
+        }
+        for mode, names in _OPTIONAL_MODE_CAPABILITIES.items()
+    }
+
+
 def _mode_from_document(document: dict, value: object) -> tuple[str, dict]:
     mode_id = str(value or "").strip().lower()
     if mode_id in DSH_WIRE_AGENT_PRESETS:
@@ -2812,6 +2833,21 @@ def _set_default_terminal_permission(user, preset: str) -> str:
         raise ValueError("Invalid permission preset")
     _update_agent_modes(user, lambda document: {**document, "default_permission": preset})
     return preset
+
+
+def _set_default_mode_capability(user, mode: str, capability: str, enabled: bool) -> dict:
+    if capability not in _OPTIONAL_MODE_CAPABILITIES.get(mode, ()):
+        raise ValueError("This mode capability is not configurable")
+
+    def save(document: dict) -> dict:
+        defaults = _mode_capability_defaults(document)
+        defaults[mode][capability] = enabled
+        saved = document.get("capability_defaults")
+        saved = dict(saved) if isinstance(saved, dict) else {}
+        saved[mode] = defaults[mode]
+        return {**document, "capability_defaults": saved}
+
+    return _mode_capability_defaults(_update_agent_modes(user, save))
 
 
 def _agent_mode_error(rpc_id: object, mode_id: object, reason: str) -> Response:
@@ -2992,11 +3028,10 @@ def _save_agent_mode_selection(
 async def _apply_agent_mode_capabilities(
     target: DshProxyTarget,
     user,
-    context: DshChatContext,
+    session_id: str,
     mode_id: str,
 ) -> None:
     _, mode = _agent_mode(user, mode_id)
-    session_id = context.harness_session_id
 
     async def select(domain: str, selected: list[str]) -> None:
         singular = domain[:-1]
@@ -3007,11 +3042,33 @@ async def _apply_agent_mode_capabilities(
             rpc_id=f"wangh-mode:{mode_id}:{domain}:select:{uuid.uuid4().hex}",
         )
 
-    # Native preset selection already applies built-in Skill/tool defaults.
-    # WangH only overlays lists explicitly saved for user-defined modes. An
-    # omitted domain inherits the selected base preset and stays on DSH's
-    # lazy skill catalog path.
+    # Untouched defaults keep native initialization free of extra catalog RPCs.
+    # A saved market choice overlays only optional tools; the native host owns
+    # required tools and records explicit delegation consent in the session.
     if mode_id in DSH_WIRE_AGENT_PRESETS:
+        document = _agent_mode_document(user)
+        saved = document.get("capability_defaults")
+        if not isinstance(saved, dict) or not isinstance(saved.get(mode_id), dict):
+            return
+        defaults = _mode_capability_defaults(document)[mode_id]
+        catalog = await _target_rpc(
+            target, "tool.list", {"sessionId": session_id},
+            rpc_id=f"wangh-mode:{mode_id}:tools:list:{uuid.uuid4().hex}",
+        )
+        selected = []
+        delegation_enabled = False
+        for tool in catalog["tools"]:
+            capability = tool.get("group") or {
+                "web_search": "search", "create_goal": "goal",
+            }.get(tool["name"])
+            if tool.get("required") or defaults.get(capability, tool.get("enabled", False)):
+                selected.append(tool["name"])
+                delegation_enabled = delegation_enabled or capability in {"subagents", "workflow"}
+        await _target_rpc(
+            target, "tool.select",
+            {"sessionId": session_id, "tools": selected, "subagentsEnabled": delegation_enabled},
+            rpc_id=f"wangh-mode:{mode_id}:tools:select:{uuid.uuid4().hex}",
+        )
         return
 
     for domain in ("skills", "tools"):
@@ -3068,6 +3125,7 @@ def _managed_catalog_profile(model_id: str, model: dict) -> dict:
     if protocol == "google-generative-ai":
         relay_base_url = f"{relay_base_url}/v1beta"
 
+    route_overrides, model_overrides = _dsh_profile_overrides(model)
     model_profile = {
         "id": model_id,
         "name": str(model.get("name") or model_id).strip() or model_id,
@@ -3082,13 +3140,14 @@ def _managed_catalog_profile(model_id: str, model: dict) -> dict:
         model_profile["catalogModelId"] = catalog_model_id
     if _has_explicit_context_window(model):
         model_profile["contextWindow"] = _model_context_window(model_id, model)
-    model_profile.update(_dsh_profile_overrides(model)[1])
+    model_profile.update(model_overrides)
     if declared_input is not None:
         model_profile["input"] = declared_input
     if is_image_model(model):
         model_profile["reasoningEfforts"] = False
 
     profile = {
+        **route_overrides,
         "displayName": str(model.get("name") or model_id).strip() or model_id,
         **({"imageGeneration": True} if is_image_model(model) else {}),
         "api": protocol,
@@ -3380,7 +3439,7 @@ def _stable_prompt_ids(user_id: str, chat_id: str, rpc_id: str) -> tuple[str, st
 _DSH_IMAGE_MEDIA_TYPES = frozenset(
     {"image/png", "image/jpeg", "image/webp", "image/gif"}
 )
-_DSH_MAX_IMAGE_BYTES = 5 * 1024 * 1024
+_DSH_MAX_IMAGE_BYTES = 10 * 1024 * 1024
 _DSH_MAX_IMAGES_PER_PROMPT = 20
 _DSH_MAX_PROMPT_IMAGE_BYTES = 100 * 1024 * 1024
 
@@ -4164,6 +4223,20 @@ async def _handoff_scoped_prompt(
             details={},
         )
 
+    # Native prompts, including queue/steer during a live run, bypass the
+    # legacy credit dependency and must be admitted before forwarding.
+    try:
+        await asyncio.to_thread(
+            ensure_sufficient_credit,
+            str(user.id),
+            request=request,
+            metadata={"chat_id": context.chat_id},
+        )
+    except HTTPException as error:
+        return _rpc_error(
+            rpc_id, code="internal", message=str(error.detail), details={}
+        )
+
     # Once a DSH turn is live, queue and steer must go straight to DSH's
     # native session protocol.  Creating a second AgentRun here would either
     # be rejected as a WangH conflict or fork a transcript outside DSH's own
@@ -4214,14 +4287,6 @@ async def _handoff_scoped_prompt(
                 message=f'Model "{model_id}" does not support image input.',
                 details={"reason": "MODEL_DOES_NOT_SUPPORT_IMAGES"},
             )
-        # Native DSH prompts bypass the legacy OpenWebUI credit dependency.
-        # Reject an already-negative wallet before materializing the chat or
-        # enqueueing a worker job; no provider call is allowed past this gate.
-        ensure_nonnegative_credit(
-            str(user.id),
-            request=request,
-            metadata={"chat_id": context.chat_id},
-        )
         rpc_text = str(rpc_id or "")
         user_message_id, assistant_message_id = _stable_prompt_ids(
             str(user.id), context.chat_id, rpc_text or text[:128]
@@ -4477,7 +4542,7 @@ async def _handoff_scoped_compaction(
                 Agents.get_run, previous.id, user_id=user.id
             )
         model_id, model = _model_for_chat(request, user, context)
-        ensure_nonnegative_credit(
+        ensure_sufficient_credit(
             str(user.id), request=request, metadata={"chat_id": context.chat_id}
         )
         mode_id = _session_agent_mode(context)
@@ -4971,6 +5036,7 @@ async def _terminal_http(
     query: dict[str, str] | None = None,
     max_response_bytes: int | None = None,
     sandbox_mode: str | None = None,
+    timeout_seconds: float = 15,
 ) -> tuple[int, bytes]:
     root = _terminal_target(target)
     headers = {**root.headers, "X-Session-Id": terminal_id}
@@ -4988,7 +5054,7 @@ async def _terminal_http(
         _upstream_url(root, path, urlencode(query or {})),
         headers=headers,
         data=data,
-        timeout=aiohttp.ClientTimeout(total=15),
+        timeout=aiohttp.ClientTimeout(total=timeout_seconds),
     ) as response:
         if max_response_bytes is None:
             return response.status, await response.read()
@@ -6214,10 +6280,14 @@ async def _proxy_http(
                         user,
                         context,
                     )
-                    mode_id = _session_agent_mode(context)
-                    if not mode_id:
-                        mode_id, _ = _default_agent_mode(user)
-                    await _apply_agent_mode_capabilities(target, user, context, mode_id)
+                    # Native create also resumes cold sessions. User defaults
+                    # must never replace the choices recorded by an old chat.
+                    value = result.get("value")
+                    if isinstance(value, dict) and value.get("created") is True:
+                        mode_id = _session_agent_mode(context)
+                        if not mode_id:
+                            mode_id, _ = _default_agent_mode(user)
+                        await _apply_agent_mode_capabilities(target, user, context.harness_session_id, mode_id)
                 except Exception as error:
                     log.warning(
                         "Could not select initial DSH model for chat %s: %s",
@@ -6332,7 +6402,7 @@ async def _proxy_http(
                     selected_wire = normalize_dsh_agent_preset(selected)
                     if selected_wire != mode["base"]:
                         raise ValueError("DSH selected a different base composition")
-                    await _apply_agent_mode_capabilities(target, user, context, mode_id)
+                    await _apply_agent_mode_capabilities(target, user, context.harness_session_id, mode_id)
                     session_id = str(_session_value(context.session, "id") or "")
                     if session_id:
                         persisted = Agents.set_session_agent_preset(
@@ -6603,6 +6673,7 @@ async def get_dsh_agent_modes(user=Depends(get_verified_user)) -> dict:
         "items": items,
         "default": document["default"],
         "default_permission": document["default_permission"],
+        "capability_defaults": _mode_capability_defaults(document),
     }
 
 
@@ -6633,6 +6704,25 @@ async def set_dsh_default_terminal_permission(
     return {"default_permission": preset}
 
 
+class DshDefaultCapabilityForm(BaseModel):
+    mode: Literal["minimal", "standard"]
+    capability: Literal["search", "subagents", "workflow", "goal"]
+    enabled: bool = Field(strict=True)
+
+
+@router.put("/modes/capabilities")
+async def set_dsh_default_mode_capability(
+    form: DshDefaultCapabilityForm, user=Depends(get_verified_user)
+) -> dict:
+    try:
+        defaults = await asyncio.to_thread(
+            _set_default_mode_capability, user, form.mode, form.capability, form.enabled
+        )
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
+    return {"capability_defaults": defaults}
+
+
 @router.get("/chats/{chat_id}/_wangh/workspace")
 async def dsh_chat_workspace(
     request: Request,
@@ -6641,7 +6731,7 @@ async def dsh_chat_workspace(
 ) -> dict[str, object]:
     context = await _resolve_scoped_surface_context(request, user, chat_id)
     # A browser draft has no persisted chat or native session until admission.
-    return _workspace_binding_payload(user, context)
+    return await asyncio.to_thread(_workspace_binding_payload, user, context)
 
 
 class DshMessageEdit(BaseModel):
@@ -6774,6 +6864,55 @@ async def _upload_dsh_workspace_file(
     return uploaded
 
 
+class DshFileCompareForm(BaseModel):
+    original: str = Field(min_length=1, max_length=4096)
+    revised: str = Field(min_length=1, max_length=4096)
+    ignore_whitespace: bool = False
+
+
+@router.post("/chats/{chat_id}/_wangh/workspace/compare")
+async def compare_dsh_workspace_files(
+    request: Request,
+    chat_id: str,
+    form: DshFileCompareForm,
+    user=Depends(get_verified_user),
+) -> Response:
+    """Compare only files inside the caller's currently authorized chat workspace."""
+    context = await _resolve_scoped_surface_context(request, user, chat_id)
+    original = _workspace_rpc_path(context, form.original)
+    revised = _workspace_rpc_path(context, form.revised)
+    if original is None or revised is None:
+        raise HTTPException(status_code=400, detail="Invalid workspace file path")
+    target = await _resolve_terminal_target(request, user, context_id=context.terminal_context_id)
+    terminal_id = _terminal_session_id(str(user.id), context.chat_id, context.workspace_root)
+    comparison = asyncio.create_task(_terminal_http(
+        target, "POST", "files/compare", terminal_id,
+        payload={"original": original, "revised": revised, "root": context.workspace_root,
+                 "ignore_whitespace": form.ignore_whitespace},
+        timeout_seconds=65,
+        max_response_bytes=16 * 1024 * 1024,
+    ))
+
+    async def wait_for_disconnect():
+        while (await request.receive())["type"] != "http.disconnect":
+            pass
+
+    disconnected = asyncio.create_task(wait_for_disconnect())
+    try:
+        done, _ = await asyncio.wait({comparison, disconnected}, return_when=asyncio.FIRST_COMPLETED)
+        if disconnected in done:
+            raise HTTPException(status_code=499, detail="File comparison cancelled")
+        code, body = await comparison
+    finally:
+        comparison.cancel()
+        disconnected.cancel()
+        await asyncio.gather(comparison, disconnected, return_exceptions=True)
+    if code >= 400:
+        raise HTTPException(status_code=code if 400 <= code < 500 else 502,
+                            detail=_terminal_failure(body, "File comparison failed"))
+    return Response(body, media_type="application/json")
+
+
 @router.post("/chats/{chat_id}/_wangh/workspace/write")
 async def write_dsh_chat_workspace_file(
     request: Request,
@@ -6838,8 +6977,16 @@ class _WorkspaceDownloadResponse(StreamingResponse):
         self.upstream = upstream
         super().__init__(
             upstream.content.iter_chunked(64 * 1024),
+            status_code=upstream.status,
             media_type="application/octet-stream",
             headers={
+                **{
+                    key: value for key, value in upstream.headers.items()
+                    if key.lower() in {
+                        "content-type", "content-length", "content-range",
+                        "accept-ranges", "etag", "last-modified",
+                    }
+                },
                 "Content-Disposition": f"attachment; filename*=UTF-8''{quote(filename, safe='')}",
                 "Cache-Control": "private, no-store",
                 "X-Content-Type-Options": "nosniff",
@@ -6853,7 +7000,7 @@ class _WorkspaceDownloadResponse(StreamingResponse):
             self.upstream.release()
 
 
-@router.get("/chats/{chat_id}/_wangh/workspace/download")
+@router.api_route("/chats/{chat_id}/_wangh/workspace/download", methods=["GET", "HEAD"])
 async def download_dsh_chat_workspace_file(
     request: Request,
     chat_id: str,
@@ -6879,14 +7026,21 @@ async def download_dsh_chat_workspace_file(
         str(user.id), context.chat_id, context.workspace_root
     )
     session = await _get_proxy_session()
-    upstream = await session.get(
+    upstream = await session.request(
+        request.method,
         _upstream_url(
             target, "files/download", urlencode({"path": path, "root": root})
         ),
-        headers={**target.headers, "X-Session-Id": terminal_id},
+        headers={
+            **target.headers, "X-Session-Id": terminal_id,
+            **{
+                key: value for key, value in request.headers.items()
+                if key.lower() in {"range", "if-range"}
+            },
+        },
         timeout=aiohttp.ClientTimeout(total=None, connect=15, sock_read=60),
     )
-    if upstream.status != 200:
+    if upstream.status not in {200, 206, 400, 416}:
         upstream.release()
         raise HTTPException(
             status_code=upstream.status if upstream.status in {403, 404} else 502,
@@ -7136,7 +7290,7 @@ async def bind_dsh_chat_workspace(
         # waiting. Re-resolve under the lock before allocating another session.
         context = _resolve_chat_context(user, chat_id)
         if requested_directory is not None:
-            if Agents.list_runs(str(user.id), chat_id=context.chat_id, limit=1):
+            if Agents.has_run_for_chat(str(user.id), context.chat_id):
                 raise HTTPException(
                     status_code=409,
                     detail="Workspace is locked after the first message",
@@ -7365,18 +7519,34 @@ async def bind_dsh_chat_workspace(
                     if "session-not-found" not in str(error):
                         raise
 
+            mode_id = _session_agent_mode(context)
+            if not mode_id:
+                mode_id, _ = _default_agent_mode(user)
+            created = None
             try:
                 created = await _target_rpc(
                     target,
                     "session.create",
-                    {"sessionId": next_session_id, "cwd": next_root},
+                    {
+                        "sessionId": next_session_id,
+                        "cwd": next_root,
+                        "agentPreset": _wire_dsh_agent_preset(mode_id, user),
+                        "permissionPreset": _default_terminal_permission(user),
+                    },
                     rpc_id=f"wangh-workspace-create:{chat_id}:{uuid.uuid4().hex}",
                 )
                 if str(created.get("sessionId") or "") != next_session_id:
                     raise RuntimeError(
                         "DSH session.create returned a different session id"
                     )
+                if created.get("created") is True:
+                    await _apply_agent_mode_capabilities(target, user, next_session_id, mode_id)
             except Exception as error:
+                if isinstance(created, dict) and created.get("created") is True and created.get("sessionId") == next_session_id:
+                    try:
+                        await archive(next_session_id)
+                    except Exception:
+                        log.warning("Could not archive uninitialized DSH workspace session %s", next_session_id, exc_info=True)
                 discard_created_project()
                 raise HTTPException(
                     status_code=503,
@@ -7920,6 +8090,7 @@ async def dsh_chat_terminal_websocket(
     try:
         upstream = await session.ws_connect(
             url,
+            headers={**root.headers, "X-Session-Id": terminal_id},
             autoclose=True,
             autoping=True,
             heartbeat=30,

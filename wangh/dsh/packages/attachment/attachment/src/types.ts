@@ -58,3 +58,12 @@ export interface StoredImageAttachment {
   ref: ImageAttachmentRef
   data: Uint8Array
 }
+
+/** Model-request bytes derived from an original without replacing its durable reference. */
+export interface RequestImageAttachment {
+  attachment: ImageAttachmentRef
+  data: Uint8Array
+  mediaType: ImageMediaType
+  width: number
+  height: number
+}

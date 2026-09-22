@@ -109,8 +109,6 @@ def _credit_idempotency_key(request: Request, *identities: object) -> str | None
     prefix = str(
         getattr(request.state, "credit_idempotency_prefix", "") or ""
     ).strip()
-    if not prefix:
-        return None
     for identity in identities:
         value = str(identity or "").strip()
         if value:

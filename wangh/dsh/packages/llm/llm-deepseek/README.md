@@ -88,6 +88,8 @@ Non-2xx responses throw `LlmError` with stable codes: `AUTH` (401/403), `QUOTA` 
 
 ## Model Experience
 
+Image conversion uses [`AttachmentStore.readImageRequest`](../../attachment/attachment/README.md), including its prepared MIME type and cancellation signal. Preview and download paths retain original bytes.
+
 ### DeepSeek request
 
 #### What the model sees

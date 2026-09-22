@@ -52,6 +52,8 @@ interface ImageAttachmentLimits {
 
 ## 提交与经校验读取的数据
 
+`RequestImageAttachment` 在原始 `attachment` 引用之外，提供模型请求的 `data`、`mediaType`、`width` 和 `height`。`readImageRequest()` 返回此载荷；请求准备不会发布替代的持久引用。[本地实现](../../packages/attachment/attachment-local/README.zh.md)负责转换与缓存策略。`StoredImageAttachment` 和 `readImage()` 保留原文件语义，供预览和下载使用。
+
 ```ts type-equiv
 /** Base64-encoded image upload accompanying one wire request. */
 interface EncodedImageAttachment {
@@ -133,7 +135,15 @@ abstract saveImage(input: SaveImageAttachment): Promise<ImageAttachmentRef>
  * @throws the signal reason when aborted, or a storage error when verification fails.
  */
 abstract readImage(ref: ImageAttachmentRef, signal?: AbortSignal): Promise<StoredImageAttachment>
+
+/**
+ * Resolve model-request bytes while keeping previews and downloads on the original.
+ * @param ref - original durable image reference.
+ * @param signal - optional cancellation for request preparation.
+ * @returns original bytes unless the storage provider supplies a bounded request version.
+ */
+async readImageRequest(ref: ImageAttachmentRef, signal?: AbortSignal): Promise<RequestImageAttachment>
 ```
 
-Source: [`packages/attachment/attachment/src/index.ts:33`](../../packages/attachment/attachment/src/index.ts)
+Source: [`packages/attachment/attachment/src/index.ts:35`](../../packages/attachment/attachment/src/index.ts)
 <!-- END GENERATED cordis-surface -->

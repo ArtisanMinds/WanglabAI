@@ -39,7 +39,12 @@
   color: var(--dsw-alias-label-secondary);
 }
 
-.spinner { animation: upload-spin 1s linear infinite; }
+.progress { position: relative; display: grid; place-items: center; width: 36px; height: 36px; }
+.progress svg { position: absolute; inset: 0; width: 36px; height: 36px; transform: rotate(-90deg); }
+.track, .fill { fill: none; stroke-width: 2.5; }
+.track { stroke: var(--dsw-alias-border-l2); }
+.fill { stroke: var(--dsw-alias-state-business-primary); stroke-linecap: round; }
+.percent { font-size: 9px; line-height: 12px; font-variant-numeric: tabular-nums; color: var(--dsw-alias-label-secondary); }
 
 .detail {
   display: grid;
@@ -96,12 +101,4 @@
 .retry:focus-visible {
   outline: 2px solid var(--dsw-alias-state-business-primary);
   outline-offset: 2px;
-}
-
-@keyframes upload-spin {
-  to { transform: rotate(360deg); }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .spinner { animation: none; }
 }

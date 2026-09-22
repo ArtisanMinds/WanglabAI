@@ -30,6 +30,7 @@ from terminals.utils.context import (
     normalize_context_id,
 )
 from terminals.utils.policy_specs import PolicyNotFoundError, resolve_policy_spec
+from terminals.utils.proxy_io import send_with_disconnect
 from terminals.routers.auth import validate_token, verify_api_key, verify_user_id
 
 router = APIRouter()
@@ -185,7 +186,8 @@ async def _proxy_request(
         content_length = int(raw_content_length) if raw_content_length else None
     except ValueError:
         content_length = None
-    stream_body = (
+    comparison = request.method == "POST" and path.strip("/") == "files/compare"
+    stream_body = not comparison and (
         (
             settings.replay_body_limit is not None
             and content_length is not None
@@ -194,6 +196,8 @@ async def _proxy_request(
         or request.headers.get("transfer-encoding") is not None
     )
     body = None if stream_body else await request.body()
+    if comparison and len(body) > 32 * 1024:
+        raise HTTPException(status_code=413, detail="Comparison request is too large")
 
     client = await _get_proxy_client(instance.host, instance.port)
 
@@ -202,14 +206,15 @@ async def _proxy_request(
     for attempt in range(max_retries):
         try:
             content = request.stream() if stream_body else body
-            upstream_resp = await client.send(
-                client.build_request(
-                    method=request.method,
-                    url=target_url,
-                    headers=headers,
-                    content=content,
-                ),
-                stream=True,
+            upstream_request = client.build_request(
+                method=request.method,
+                url=target_url,
+                headers=headers,
+                content=content,
+            )
+            upstream_resp = (
+                await send_with_disconnect(client, upstream_request, request)
+                if comparison else await client.send(upstream_request, stream=True)
             )
             break
         except (httpx.ConnectError, httpx.ConnectTimeout) as e:
@@ -622,6 +627,8 @@ async def _ws_proxy(
         try:
             upstream = await websockets.connect(
                 upstream_url,
+                additional_headers={"X-Session-Id": ws.headers["x-session-id"]}
+                if "x-session-id" in ws.headers else {},
                 compression="deflate" if settings.ws_compression else None,
             )
             break

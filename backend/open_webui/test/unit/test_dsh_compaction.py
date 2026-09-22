@@ -102,7 +102,7 @@ def admission(monkeypatch):
     monkeypatch.setattr(
         dsh_web, "_default_agent_mode", lambda _user: ("code", {"base": "code"})
     )
-    monkeypatch.setattr(dsh_web, "ensure_nonnegative_credit", Mock())
+    monkeypatch.setattr(dsh_web, "ensure_sufficient_credit", Mock())
     monkeypatch.setattr(dsh_web, "_active_dsh_run_for_context", Mock(return_value=None))
     monkeypatch.setattr(dsh_web, "prepare_agent_run", prepare)
     monkeypatch.setattr(dsh_web, "enqueue_local_agent_run", enqueue)
@@ -222,7 +222,7 @@ async def test_compaction_rejects_unavailable_execution_before_enqueuing(
     elif failure == "credit":
         monkeypatch.setattr(
             dsh_web,
-            "ensure_nonnegative_credit",
+            "ensure_sufficient_credit",
             Mock(side_effect=HTTPException(402, "Insufficient credit")),
         )
     else:

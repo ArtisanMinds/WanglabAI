@@ -4,6 +4,7 @@
 
 .markdown {
   min-width: 0;
+  max-width: 100%;
   overflow-wrap: anywhere;
   font: var(--dsw-font-markdown-base);
   color: var(--dsw-alias-label-primary);
@@ -88,7 +89,8 @@
 
 .markdown :where(ul, ol) {
   margin: var(--dsw-markdown-list-margin, 16px 0);
-  padding-left: 18px;
+  padding-inline-start: 1.5em;
+  list-style-position: outside;
 }
 
 .markdown li:not(:first-child) {
@@ -104,14 +106,8 @@
   color: var(--dsw-alias-label-secondary);
 }
 
-/* Nested ol under ul/ol: markers inside (models sometimes emit this shape). */
-.markdown :where(ul, ol) ol {
-  list-style-position: inside;
-  padding-left: 0;
-}
-
-.markdown :where(ul, ol) ol li p {
-  display: inline;
+.markdown :where(ul, ol) :where(ul, ol) {
+  margin-block: 6px;
 }
 
 .markdown li > p {
@@ -136,9 +132,10 @@
 }
 
 .markdown blockquote {
-  border-left: 2px solid var(--dsw-alias-label-caption);
-  margin: 16px 0 0;
-  padding-left: 14px;
+  border-inline-start: 2px solid var(--dsw-alias-border-l3);
+  margin: 12px 0;
+  padding-inline-start: 14px;
+  color: var(--dsw-alias-label-secondary);
 }
 
 .markdown pre {
@@ -148,8 +145,7 @@
 }
 
 .markdown :not(pre) > code {
-  display: inline-flex;
-  align-items: center;
+  display: inline;
   box-sizing: border-box;
   font: var(--dsw-font-markdown-code);
   font-family: var(--ds-font-family-code);
@@ -157,6 +153,8 @@
   background-color: var(--dsw-alias-markdown-inline-code);
   border-radius: 6px;
   padding: 0 5px;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
 }
 
 .markdown :where(h1, h2, h3, h4, h5, h6) code {
@@ -164,10 +162,49 @@
   font-family: var(--ds-font-family-code);
 }
 
-.markdown :global(.katex-display) {
+.mathBlock {
+  display: block;
+  min-width: 0;
+  max-width: 100%;
+  margin: 12px 0;
+}
+
+.mathBlock :global(.katex-display) {
+  margin: 0;
   max-width: 100%;
   overflow-x: auto;
   overflow-y: hidden;
+  padding: 4px 2px 8px;
+  overscroll-behavior-x: contain;
+}
+
+/* The centered expression must retain a scrollable leading edge when wider
+   than the chat column. Extra vertical space keeps roots and subscripts visible. */
+.mathBlock :global(.katex-display > .katex) {
+  display: block;
+  width: max-content;
+  min-width: 100%;
+  text-align: center;
+}
+
+.mathBlock :global(.katex-display > .katex > .katex-html > .tag) {
+  position: static;
+  float: inline-end;
+  margin-inline-start: 2em;
+}
+
+.markdown :global(.katex) {
+  overflow-wrap: normal;
+  word-break: normal;
+  text-indent: 0;
+}
+
+.mathSource {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-family: var(--ds-font-family-code);
+  font-size: 0.875em;
+  color: var(--dsw-alias-label-secondary);
 }
 
 .markdown input[type='checkbox'] {
@@ -176,7 +213,9 @@
 }
 
 .tableScroll {
+  min-width: 0;
   max-width: 100%;
+  margin: 12px 0;
   overflow-x: auto;
   overscroll-behavior-x: contain;
 }
@@ -187,6 +226,12 @@
   max-width: max-content;
 }
 
+/* Reuse the upstream DSH small-table layout without resize observers. */
+.tableScroll:not(:has(th:nth-child(4), td:nth-child(4))) table {
+  width: 100%;
+  max-width: none;
+}
+
 .tableScroll th {
   text-align: start;
   padding: 10px 16px;
@@ -194,8 +239,8 @@
   border-top: none;
   font: var(--dsw-font-markdown-table-head);
   max-width: 320px;
-  max-width: min(30vw, 320px);
   min-width: 100px;
+  vertical-align: top;
 }
 
 .tableScroll td {
@@ -203,8 +248,8 @@
   border-bottom: 1px solid var(--dsw-alias-border-l2);
   font: var(--dsw-font-markdown-table);
   max-width: 320px;
-  max-width: min(30vw, 320px);
   min-width: 100px;
+  vertical-align: top;
 }
 
 .tableScroll th:first-child,
@@ -212,6 +257,7 @@
   padding-left: 0;
 }
 
+.tableScroll th:last-child,
 .tableScroll td:last-child {
   padding-right: 0;
 }
@@ -220,13 +266,15 @@
   font-size: 13px;
 }
 
-.markdown > *:first-child,
-.markdown p:first-child {
+.tableScroll :global(.katex) {
+  white-space: nowrap;
+}
+
+.markdown > *:first-child {
   margin-top: 0 !important;
 }
 
-.markdown > *:last-child,
-.markdown p:last-child {
+.markdown > *:last-child {
   margin-bottom: 0 !important;
 }
 

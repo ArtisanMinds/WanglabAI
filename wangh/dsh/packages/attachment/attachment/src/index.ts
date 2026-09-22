@@ -5,6 +5,7 @@ import { AttachmentError } from './error.ts'
 import type {
   ImageAttachmentLimits,
   ImageAttachmentRef,
+  RequestImageAttachment,
   SaveImageAttachment,
   StoredImageAttachment,
 } from './types.ts'
@@ -19,6 +20,7 @@ export type {
   ImageAttachmentLimits,
   ImageAttachmentRef,
   ImageMediaType,
+  RequestImageAttachment,
   SaveImageAttachment,
   StoredImageAttachment,
 } from './types.ts'
@@ -90,6 +92,20 @@ export abstract class AttachmentStore extends Service {
    * @throws the signal reason when aborted, or a storage error when verification fails.
    */
   abstract readImage(ref: ImageAttachmentRef, signal?: AbortSignal): Promise<StoredImageAttachment>
+
+  /**
+   * Resolve model-request bytes while keeping previews and downloads on the original.
+   * @param ref - original durable image reference.
+   * @param signal - optional cancellation for request preparation.
+   * @returns original bytes unless the storage provider supplies a bounded request version.
+   */
+  async readImageRequest(ref: ImageAttachmentRef, signal?: AbortSignal): Promise<RequestImageAttachment> {
+    const stored = await this.readImage(ref, signal)
+    return {
+      attachment: stored.ref, data: stored.data, mediaType: stored.ref.mediaType,
+      width: stored.ref.width, height: stored.ref.height,
+    }
+  }
 }
 
 export default AttachmentStore

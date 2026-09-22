@@ -15,9 +15,9 @@ This backend owns the compaction policy:
 - **Model-free pruning** — after pressure or canonical overflow qualifies, the optional [`ctx.toolResultPruner`](../compaction-tool-result-pruner/README.md) service rewrites oversized tool results before range selection. Compact-basic remeasures through `ctx.tokenMeter`, skips summarization when pressure becomes safe, and otherwise summarizes the pruned surface. Below-pressure step checks never prune.
 - **Retention** — compact the oldest whole surface units while preserving a recent tail and balanced tool-call/result cuts through the [`dsh-compaction` boundary helpers](../compaction/README.md#tool-pairing-boundaries). Turn boundaries do not protect old steps inside a runaway turn. An open indivisible tail declines until it closes. The optional pruner can repair an oversized closed tool unit when its text-bearing result is the removable bulk; indivisible non-tool units and non-prunable tool remainders remain out of scope.
 - **Convergence** — retry head-checkpoint compaction up to `compactionRetries`; reject a summary that does not shrink its source, and throw if retries cannot return below threshold.
-- **Summarization** - model precedence is the configured provider/model pair, the live selection, the latest logged request, then the agent creation target. Dedicated summary instructions receive one quoted transcript, without tools or the loop-only `agent/request` extension point. Tool calls and results become text using the optional pruner's existing bounds; images become immutable attachment references. The current effort is inherited only for the same provider/model and when still supported; otherwise the summary model's declared default applies. Its configured output cap bounds `maxTokens`. `GenerateOptions.purpose` is `compaction`, retaining normal upstream attribution and usage. Tool-bearing, image-bearing, empty, aborted, or truncated output cannot become a checkpoint; reasoning is excluded from the completed text summary.
+- **Summarization** — use the live model selection, latest logged request, then agent target; a configured summary pair is only the fallback when all three are absent. GPT Responses routes try native compaction through the same authenticated connection. An explicitly unsupported endpoint falls back to that same model for a text checkpoint. Text summaries select Low/Minimal or the lowest active supported effort, with a 16,384-token default cap bounded by the model output capacity and estimated remaining context. They quote history without callable tools and preserve file-operation records. Purpose remains `compaction` for billing. Empty, tool-bearing, image-bearing, aborted, or truncated text output cannot replace history.
 - **Checkpoint format** - the default summarizer requires the requested Markdown sections in order. Missing or repeated sections, refusal prose without those sections, and a fenced copy of the template cannot replace the selected history. Historical checkpoints and custom summarizers retain their own formats.
-- **Framing** — the replacement user message marks established checkpoint context with `<compacted-summary>` tags. The raw summary remains on the `compaction/summary` event, and later automatic cycles merge the prior checkpoint.
+- **Framing** — portable text uses `<compacted-summary>` tags. A native checkpoint keeps the entire canonical output window, including encrypted items, without text wrapping. Original events remain stored. Later compaction merges the existing checkpoint; switching models restores its original source events before deriving the next context.
 - **Lifecycle** — all entry points share one bracket-first region transaction. It validates the range and live lock, appends `compaction/start` synchronously, prepares and awaits the summary, revalidates, appends `compaction/summary` plus the replacement, and makes exactly one closing attempt. Automatic and explicit-region calls require a numeric open-turn owner and whole-surface stability; the serial `agent/pre-step` listener checks pressure before request derivation, while canonical provider overflow enters through `agent/request-error` and authorizes retry only after durable surface progress. `compactNow()` reserves idle admission, uses `turn: null`, accepts append-only context outside its selected span, flushes every closed attempt, and releases admission in `finally`.
 - **Overflow recovery** — provider-confirmed overflow needs no capacity metadata: it bypasses normal pressure and retention, prunes, then attempts one maximal balanced head reduction while leaving the newest indivisible unit. Retry is authorized whenever `surface.replaceGeneration` advances, including when pruning lands before later summary work throws. No replacement, an exhausted target-specific cap, cancellation, or an unknown/noncanonical error preserves the original provider failure.
 - **Failure handling** — a live unmatched `compaction/start` is the durable lock. An unmatched marker before a newer `session/end-seed` is stale evidence from a prior lifecycle and does not block; one after that boundary reports `busy`. Summary and changed-span failures close with an error and leave the conversation surface untouched, though the attempt remains in the log. A failed close deliberately leaves a blocking orphan. Operational pressure failures warn and continue, while overflow-recovery failure preserves the original provider error only when no earlier replacement advanced the surface. Cancellation remains authoritative after cleanup and durability.
@@ -35,9 +35,9 @@ An adapter's explicit `compactionThresholdTokens` replaces the ratio-based trigg
 | `thresholdRatio` | no (default `0.8`) | Compact at `floor(routedContextWindow × ratio)`. |
 | `retainRatio` | no (default `0.16`) | Recent surface budget kept verbatim as a fraction of the routed context window; mutually exclusive with `retainTokens`. |
 | `retainTokens` | no | Absolute recent surface budget kept verbatim; mutually exclusive with `retainRatio` and must be below the resolved threshold. |
-| `summarizationProvider` | no (default `''`) | Set together with `summarizationModel`; an empty pair uses the live selection, latest logged request, then the `AgentOptions` pair. |
-| `summarizationModel` | no (default `''`) | Set together with `summarizationProvider`; an empty pair uses the live selection, latest logged request, then the `AgentOptions` pair. |
-| `maxTokens` | no (default `8192`) | Provider generation cap for the summarization call; may include reasoning tokens. |
+| `summarizationProvider` | no (default `''`) | Set together with `summarizationModel`; used only when the live selection, latest logged request, and `AgentOptions` target are all absent. |
+| `summarizationModel` | no (default `''`) | Set together with `summarizationProvider`; used only when the live selection, latest logged request, and `AgentOptions` target are all absent. |
+| `maxTokens` | no (default `16384`) | Provider generation cap for the summarization call; may include reasoning tokens. |
 | `compactionRetries` | no (default `1`) | Extra attempts after the first when pressure remains above threshold. |
 | `maxOverflowRetries` | no (default `1`) | Maximum retries after canonical context-window overflow; `0` disables recovery only. |
 | `modelPolicies` | no (default `[]`) | Exact `{ provider, model, ...partialPolicy }` overrides; matching uses both fields and does not depend on `listModels()`. |
@@ -152,6 +152,7 @@ Output EXACTLY the Markdown structure below: keep every section, in order. Use t
 
 Rules:
 - Write concise English engineering prose. Preserve exact file paths, commands, error strings, identifiers, numeric values, function signatures, and syntax fragments.
+- Aim for 2,000–4,000 text tokens. Keep essential state and unfinished work; omit repeated tool output and obsolete investigation.
 - Capture user feedback and explicit instructions faithfully, especially corrections.
 - Do NOT mention this summarization request or that the context was compacted.
 - Output only the checkpoint text: do not call any tool or take any other action.
@@ -160,7 +161,7 @@ Rules:
 
 #### Token effect
 
-This is a separate model call with quoted history and fixed instructions. Tool definitions and image bytes are absent; large tool results use the existing pruning policy. Output uses the smaller of `maxTokens` and the summary model's configured cap. Convergence retries can pay this cost more than once.
+This is a separate model call with quoted history and fixed instructions. Tool definitions and image bytes are absent; large tool results use the existing pruning policy. Output fits `maxTokens`, the model output capacity, and estimated remaining context. File-operation references supplement the generated checkpoint. Convergence retries can pay this cost more than once.
 
 #### KV Cache effect
 
@@ -168,7 +169,7 @@ The standalone system prompt changes the request prefix, so this call does not r
 
 ## Known Limitations and Deferred Work
 
-- **Provider-native encrypted compaction is a separate protocol** - this backend produces portable text checkpoints. A Responses `/responses/compact` integration must persist and replay the entire returned window, including opaque compaction items; extracting its text is insufficient.
+- **Native compaction depends on the actual upstream** — an ordinary GPT channel does not establish `/responses/compact` support. Authentication, quota, and transient failures remain errors; only explicit lack of support permits the same-model text fallback. Encrypted checkpoints cannot cross a different connection identity.
 - **Old image content is not reinterpreted** - the summary sees attachment references and surrounding text; recent retained images and original uploads are unaffected.
 
 - **Meter accuracy follows the fixed heuristic** — missing reusable provider usage falls back to character count plus structural overhead rather than exact tokenization.

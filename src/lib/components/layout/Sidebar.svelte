@@ -300,21 +300,14 @@
 
 	const wanghSidebarRefreshHandler = (event: Event) => {
 		const detail = (event as CustomEvent<{ folderId?: unknown }>).detail;
-		const updatesSelection = Object.prototype.hasOwnProperty.call(detail ?? {}, 'folderId');
 		const folderId = typeof detail?.folderId === 'string' ? detail.folderId : null;
+		if (!folderId) return;
 		wanghSidebarRefresh = wanghSidebarRefresh.then(async () => {
-			await initFolders();
-			if (updatesSelection) {
-				selectedFolder.set(folderId ? (folders[folderId] ?? null) : null);
-			}
-			if (folderId) showFolders = true;
+			if (!folders[folderId]) await initFolders();
+			showFolders = true;
 			await tick();
-			if (folderId) {
-				await folderRegistry[folderId]?.reveal?.();
-				return;
-			}
-			await Promise.all(Object.values(folderRegistry).map((folder) => folder?.setFolderItems?.()));
-		});
+			await folderRegistry[folderId]?.reveal?.();
+		}).catch(error => console.error('Could not refresh folder', error));
 	};
 
 	const importChatHandler = async (items, pinned = false, folderId = null) => {

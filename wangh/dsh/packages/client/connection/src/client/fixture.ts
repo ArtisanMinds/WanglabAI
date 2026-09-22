@@ -2290,6 +2290,9 @@ function createFixtureWorld(options: FixtureOptions): FixtureWorld {
 
   const api: ApiProxy = {
     sessions: {
+      editAssistantText: request => err(request, {
+        code: 'internal', message: 'Durable assistant editing requires a connected host.', details: {},
+      }),
       importHistory: request => err(request, {
         code: 'internal',
         message: 'History import is unavailable in the browser fixture.',
@@ -3338,6 +3341,7 @@ export class FixtureApiClient extends AbstractApiClient {
       case 'session.search': return this.api.sessions.search(request, signal)
       case 'session.create': return this.api.sessions.create(request)
       case 'session.importHistory': return this.api.sessions.importHistory(request)
+      case 'session.editAssistantText': return this.api.sessions.editAssistantText(request)
       case 'session.history': return this.api.sessions.history(request)
       case 'session.models': return this.api.sessions.models(request)
       case 'session.selectModel': return this.api.sessions.selectModel(request)

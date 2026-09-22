@@ -26,7 +26,7 @@
       "expose": [
         "8000"
       ],
-      "image": "wanglabai-dsh-worker:0.6.7-20260914-070030",
+      "image": "wanglabai-dsh-worker:0.6.12-20260922-165245",
       "mem_limit": "8589934592",
       "memswap_limit": "8589934592",
       "networks": {
@@ -63,7 +63,7 @@
       "expose": [
         "8000"
       ],
-      "image": "wanglabai-dsh-worker:0.6.7-20260914-070030",
+      "image": "wanglabai-dsh-worker:0.6.12-20260922-165245",
       "mem_limit": "8589934592",
       "memswap_limit": "8589934592",
       "networks": {
@@ -100,7 +100,7 @@
       "expose": [
         "8000"
       ],
-      "image": "wanglabai-dsh-worker:0.6.7-20260914-070030",
+      "image": "wanglabai-dsh-worker:0.6.12-20260922-165245",
       "mem_limit": "8589934592",
       "memswap_limit": "8589934592",
       "networks": {
@@ -137,7 +137,7 @@
       "expose": [
         "8000"
       ],
-      "image": "wanglabai-dsh-worker:0.6.7-20260914-070030",
+      "image": "wanglabai-dsh-worker:0.6.12-20260922-165245",
       "mem_limit": "8589934592",
       "memswap_limit": "8589934592",
       "networks": {
@@ -285,7 +285,7 @@
         "AGENT_RUNTIME_WORKER": "false",
         "AGENT_SHARED_CPU_CORES": "16",
         "AGENT_SHARED_MEMORY_BYTES": "68719476736",
-        "AGENT_TERMINAL_IMAGE": "wanglabai-executor:0.6.7-20260914-070030",
+        "AGENT_TERMINAL_IMAGE": "wanglabai-executor:0.6.12-20260922-165245",
         "AGENT_TERMINAL_POLICY_AUTOCONFIGURE": "true",
         "AGENT_TERMINAL_POLICY_ID": "wanglabai",
         "AGENT_USER_CPU_CORES": "4",
@@ -296,6 +296,8 @@
         "WEBUI_URL": "https://seuai.chat",
         "DATABASE_URL": "${WANGLAB_DATABASE_URL:?required in production .env}",
         "ENABLE_AGENT_RUNTIME": "true",
+        "ENABLE_ADMIN_CHAT_ACCESS": "false",
+        "ENABLE_ADMIN_EXPORT": "false",
         "ENABLE_OPENAI_API": "true",
         "ENABLE_PERSISTENT_CONFIG": "true",
         "ENABLE_SIGNUP": "false",
@@ -321,7 +323,7 @@
         "TERMINALS_ENABLE_UI": "false",
         "TERMINALS_HOST": "127.0.0.1",
         "TERMINALS_IDLE_TIMEOUT_MINUTES": "30",
-        "TERMINALS_IMAGE": "wanglabai-executor:0.6.7-20260914-070030",
+        "TERMINALS_IMAGE": "wanglabai-executor:0.6.12-20260922-165245",
         "TERMINALS_INSTANCE_NAMESPACE": "wanglabai",
         "TERMINALS_MAX_CPU": "4",
         "TERMINALS_MAX_MEMORY": "8G",
@@ -332,7 +334,7 @@
         "UVICORN_WORKERS": "1",
         "WANGLAB_NEW_API_BILLING_RECONCILE_INTERVAL": "5",
         "WANGLAB_ENFORCE_NEW_API_CONFIG": "true",
-        "WANGLAB_MODEL_REASONING_OVERRIDES": "{\"google/gemini-3.8-flash\":{\"low\":\"LOW\",\"medium\":\"MEDIUM\",\"high\":\"HIGH\"}}",
+        "WANGLAB_MODEL_REASONING_OVERRIDES": "{\"google/gemini-3.8-flash\":{\"low\":\"LOW\",\"medium\":\"MEDIUM\",\"high\":\"HIGH\"},\"xai/grok-4.7\":{\"low\":\"low\",\"medium\":\"medium\",\"high\":\"high\",\"xhigh\":\"xhigh\"}}",
         "WANGLAB_ROLE": "control-plane",
         "WEBSOCKET_REDIS_URL": "redis://redis:6379/0",
         "WEBUI_SECRET_KEY": "${WANGLAB_WEBUI_SECRET_KEY:?required in production .env}"
@@ -340,7 +342,7 @@
       "extra_hosts": [
         "host.docker.internal=host-gateway"
       ],
-      "image": "wanglabai:0.6.7-20260914-072143",
+      "image": "wanglabai:0.6.12-20260922-165245",
       "networks": {
         "wanglabai": null
       },

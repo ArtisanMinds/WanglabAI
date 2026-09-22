@@ -413,19 +413,19 @@ describe('HostedSearchProvider request routing', () => {
     expect(body).not.toHaveProperty('text')
   })
 
-  it('puts Grok search instructions into system input and preserves Responses storage and sources options', async () => {
+  it.each(['grok-4.6', 'grok-4.7'])('puts %s search instructions into system input and preserves Responses storage and sources options', async (model) => {
     const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(jsonResponse({
       output: [{ type: 'web_search_call', status: 'completed' }],
     }))
     vi.stubGlobal('fetch', fetchMock)
-    await provider({ protocol: 'openai-responses', family: 'xai', model: 'grok-4.6', usesRunModel: true }).search({
-      query: 'news', maxResults: 3, route: { provider: 'wanglab-run-1', model: 'grok-4.6' },
+    await provider({ protocol: 'openai-responses', family: 'xai', model, usesRunModel: true }).search({
+      query: 'news', maxResults: 3, route: { provider: 'wanglab-run-1', model },
     })
     const [url, init] = fetchMock.mock.calls[0]!
     expect(url).toBe('https://wangh.test/relay/runs/run-1/responses')
     const body: unknown = JSON.parse(init?.body as string)
     expect(body).toMatchObject({
-      model: 'grok-4.6',
+      model,
       input: [
         { role: 'system', content: 'Use web search and return a concise answer with up to 3 citeable sources.' },
         { role: 'user', content: 'news' },

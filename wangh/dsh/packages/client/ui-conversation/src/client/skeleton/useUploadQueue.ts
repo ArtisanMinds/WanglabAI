@@ -4,7 +4,8 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 export interface UploadRow {
   id: string
   name: string
-  phase: 'pending' | 'uploading' | 'processing' | 'done' | 'error'
+  phase: 'pending' | 'uploading' | 'done' | 'error'
+  percent?: number
   error?: string
 }
 
@@ -46,15 +47,15 @@ export function useUploadQueue(scopeKey: string) {
       const job = scope.jobs.get(id)
       if (job === undefined) continue
       scope.active += 1
-      job.row = { ...job.row, phase: 'uploading' }
+      job.row = { ...job.row, phase: 'uploading', percent: 0 }
       publish(scope)
       void Promise.resolve().then(() => {
         job.controller.signal.throwIfAborted()
         return job.task.run(job.controller.signal, (loaded, total) => {
           if (job.controller.signal.aborted) return
-          const phase = total > 0 && loaded >= total ? 'processing' : 'uploading'
-          if (phase === job.row.phase) return
-          job.row = { ...job.row, phase }
+          const percent = total > 0 ? Math.min(100, Math.max(0, Math.floor(loaded / total * 100))) : 0
+          if (percent === job.row.percent) return
+          job.row = { ...job.row, percent }
           publish(scope)
         })
       }).then(() => {
@@ -76,7 +77,7 @@ export function useUploadQueue(scopeKey: string) {
     for (const [id, job] of scope.jobs) if (job.row.phase === 'done') scope.jobs.delete(id)
     for (const task of tasks) {
       const id = crypto.randomUUID()
-      scope.jobs.set(id, { task, row: { id, name: task.name, phase: 'pending' }, controller: new AbortController() })
+      scope.jobs.set(id, { task, row: { id, name: task.name, phase: 'pending', percent: 0 }, controller: new AbortController() })
       scope.pending.push(id)
     }
     publish(scope)
@@ -87,7 +88,7 @@ export function useUploadQueue(scopeKey: string) {
     const job = scope.jobs.get(id)
     if (job?.row.phase !== 'error') return
     job.controller = new AbortController()
-    job.row = { id, name: job.row.name, phase: 'pending' }
+    job.row = { id, name: job.row.name, phase: 'pending', percent: 0 }
     scope.pending.push(id)
     publish(scope)
     pump(scope)
@@ -98,9 +99,9 @@ export function useUploadQueue(scopeKey: string) {
     scope.jobs.delete(id)
     publish(scope)
   }, [publish])
-  const isBusy = useCallback(() => [...scopeRef.current.jobs.values()].some(job => ['pending', 'uploading', 'processing'].includes(job.row.phase)), [])
+  const isBusy = useCallback(() => [...scopeRef.current.jobs.values()].some(job => ['pending', 'uploading'].includes(job.row.phase)), [])
   return { rows, enqueue, retry, remove,
-    busy: rows.some(row => row.phase === 'pending' || row.phase === 'uploading' || row.phase === 'processing'),
+    busy: rows.some(row => row.phase === 'pending' || row.phase === 'uploading'),
     isBusy,
   }
 }

@@ -2,5 +2,5 @@
 # side as of the last confirmed-consistent state. Both languages carry equal authority;
 # after editing either side, bring the other along and re-record with:
 #   pnpm run verify-translation-pairing --write packages/llm/llm-pi-ai/README.md
-README.md: 3ecf73ad28532276fdd8ca81a7ecaac1ba58e6e1
-README.zh.md: c800501bb0714d29f9fae928c2510f9f24746f34
+README.md: 7c7c5b193d2528300819e78c444984b1c1254af7
+README.zh.md: 07d24ebc7247843fc6df0fa6cc5e54a082dd400e

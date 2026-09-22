@@ -13,7 +13,10 @@ def test_market_lists_only_builtin_and_owned_modes():
         "items": {"research": {"name": "Research", "base": "standard"}},
     }}})
     result = asyncio.run(dsh_web.get_dsh_agent_modes(user))
-    assert result == {"default": "research", "default_permission": "workspace-write", "items": [
+    assert result == {"default": "research", "default_permission": "workspace-write", "capability_defaults": {
+        "minimal": {"search": False},
+        "standard": {"subagents": False, "workflow": False, "goal": False},
+    }, "items": [
         {"id": "minimal", "name": "Chat"}, {"id": "standard", "name": "Work"},
         {"id": "research", "name": "Research"},
     ]}
@@ -57,6 +60,84 @@ def test_default_permissions_are_user_scoped_and_preserve_modes(monkeypatch):
     assert user.settings["ui"] == {"textScale": 1.25}
     with pytest.raises(ValueError):
         dsh_web._set_default_terminal_permission(user, "invalid")
+
+
+def test_optional_capability_defaults_are_user_scoped_and_keep_other_preferences(monkeypatch):
+    documents = {
+        "owner": {"default": "minimal", "default_permission": "read-only", "items": {
+            "research": {"base": "standard", "tools": ["read"]},
+        }},
+        "other": {"default": "standard", "items": {}},
+    }
+    user = SimpleNamespace(id="owner", settings={"ui": {"textScale": 1.25}, "wangh": {"agent_modes": documents["owner"]}})
+
+    def update(user_id, mutate):
+        documents[user_id] = mutate(documents[user_id])
+        return documents[user_id]
+
+    monkeypatch.setattr(dsh_web.Users, "update_wangh_agent_modes_by_id", update)
+    for capability in ("subagents", "workflow", "goal"):
+        asyncio.run(dsh_web.set_dsh_default_mode_capability(
+            dsh_web.DshDefaultCapabilityForm(mode="standard", capability=capability, enabled=True), user
+        ))
+    result = asyncio.run(dsh_web.set_dsh_default_mode_capability(
+        dsh_web.DshDefaultCapabilityForm(mode="standard", capability="subagents", enabled=False), user
+    ))
+    assert result["capability_defaults"]["standard"] == {"subagents": False, "workflow": True, "goal": True}
+    reloaded = SimpleNamespace(id="owner", settings={"wangh": {"agent_modes": documents["owner"]}})
+    assert asyncio.run(dsh_web.get_dsh_agent_modes(reloaded))["capability_defaults"] == result["capability_defaults"]
+    assert dsh_web._default_terminal_permission(reloaded) == "read-only"
+    assert dsh_web._default_agent_mode(reloaded)[0] == "minimal"
+    assert documents["owner"]["items"] == {"research": {"base": "standard", "tools": ["read"]}}
+    assert "minimal" not in documents["owner"]["capability_defaults"]
+    assert documents["other"] == {"default": "standard", "items": {}}
+    assert user.settings["ui"] == {"textScale": 1.25}
+
+
+@pytest.mark.parametrize("mode,capability", [("minimal", "workflow"), ("standard", "search"), ("standard", "terminal")])
+def test_market_cannot_change_required_or_unavailable_capabilities(monkeypatch, mode, capability):
+    save = []
+    monkeypatch.setattr(dsh_web.Users, "update_wangh_agent_modes_by_id", lambda *_: save.append(True))
+    with pytest.raises(ValueError, match="not configurable"):
+        dsh_web._set_default_mode_capability(SimpleNamespace(id="owner"), mode, capability, False)
+    assert save == []
+
+
+@pytest.mark.parametrize("mode,chosen,expected,consent", [
+    ("minimal", {"search": True}, ["read", "web_search"], False),
+    ("standard", {"subagents": True}, ["read", "web_search", "subagent"], True),
+    ("standard", {"workflow": True}, ["read", "web_search", "workflow"], True),
+    ("standard", {"goal": True}, ["read", "web_search", "create_goal"], False),
+    ("standard", {"subagents": False, "workflow": False, "goal": False}, ["read", "web_search"], False),
+])
+def test_new_conversation_applies_saved_optional_defaults_with_explicit_consent(monkeypatch, mode, chosen, expected, consent):
+    user = SimpleNamespace(id="owner", settings={"wangh": {"agent_modes": {"capability_defaults": {mode: chosen}}}})
+    calls = []
+
+    async def target_rpc(_target, method, payload, *, rpc_id):
+        calls.append((method, payload))
+        if method == "tool.list":
+            tools = [
+                {"name": "read", "enabled": True, "required": True},
+                {"name": "web_search", "enabled": mode == "standard", "required": mode == "standard"},
+            ]
+            if mode == "standard":
+                tools.extend([
+                    {"name": "subagent", "enabled": True, "group": "subagents"},
+                    {"name": "workflow", "enabled": True, "group": "workflow"},
+                    {"name": "create_goal", "enabled": True},
+                ])
+            return {"tools": tools}
+        return payload
+
+    monkeypatch.setattr(dsh_web, "_target_rpc", target_rpc)
+    asyncio.run(dsh_web._apply_agent_mode_capabilities(
+        SimpleNamespace(), user, "fresh-conversation", mode
+    ))
+    assert calls == [
+        ("tool.list", {"sessionId": "fresh-conversation"}),
+        ("tool.select", {"sessionId": "fresh-conversation", "tools": expected, "subagentsEnabled": consent}),
+    ]
 
 
 def test_chat_default_migration_preserves_unrelated_preferences(monkeypatch):

@@ -269,6 +269,7 @@ export const LINK_MAP: Readonly<Record<string, string>> = {
   ImageAttachmentRef: 'attachment.md',
   SaveImageAttachment: 'attachment.md',
   StoredImageAttachment: 'attachment.md',
+  RequestImageAttachment: 'attachment.md',
   ShellExecRequest: 'shell.md',
   ShellExecSpec: 'shell.md',
   ShellProcess: 'shell.md',

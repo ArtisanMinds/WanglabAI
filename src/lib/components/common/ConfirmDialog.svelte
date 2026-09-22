@@ -19,6 +19,8 @@
 	export let confirmLabel = $i18n.t('Confirm');
 
 	export let onConfirm = () => {};
+	export let acknowledgeLabel = '';
+	let acknowledged = false;
 
 	export let input = false;
 	export let inputPlaceholder = '';
@@ -30,6 +32,7 @@
 	$: if (show) {
 		init();
 	}
+	$: if (!show) acknowledged = false;
 
 	let modalElement = null;
 	let mounted = false;
@@ -60,6 +63,7 @@
 	};
 
 	const confirmHandler = async () => {
+		if (!show || (acknowledgeLabel && !acknowledged)) return;
 		show = false;
 		await tick();
 		await onConfirm();
@@ -169,6 +173,12 @@
 						{/if}
 					</div>
 				</slot>
+				{#if acknowledgeLabel}
+					<label class="mt-5 flex items-start gap-2.5 text-sm text-gray-700 dark:text-gray-200">
+						<input type="checkbox" bind:checked={acknowledged} class="mt-0.5 size-4 shrink-0 rounded-sm" />
+						<span>{acknowledgeLabel}</span>
+					</label>
+				{/if}
 
 				<div class="mt-6 flex justify-between gap-1.5">
 					<button
@@ -181,7 +191,8 @@
 						{cancelLabel}
 					</button>
 					<button
-						class="text-sm bg-gray-900 hover:bg-gray-850 text-gray-100 dark:bg-gray-100 dark:hover:bg-white dark:text-gray-800 font-medium w-full py-2 rounded-3xl transition"
+						class="text-sm bg-gray-900 hover:bg-gray-850 text-gray-100 dark:bg-gray-100 dark:hover:bg-white dark:text-gray-800 font-medium w-full py-2 rounded-3xl transition disabled:opacity-50 disabled:cursor-not-allowed"
+						disabled={!!acknowledgeLabel && !acknowledged}
 						on:click={() => {
 							confirmHandler();
 						}}

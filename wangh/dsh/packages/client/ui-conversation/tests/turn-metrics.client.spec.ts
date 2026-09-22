@@ -3,7 +3,7 @@
 import { describe, expect, it } from 'vitest'
 import type { AssistantMessageNode, ConversationNode, UserMessageNode } from '@deepseek-ai/dsh-client-runtime/client'
 import { assistantStepReading, deriveTurnMetrics } from '../src/client/chat/turn-metrics.ts'
-import { formatLatencySeconds, formatTokensPerSecond } from '../src/client/chat/message-chrome.ts'
+import { formatTokensPerSecond } from '../src/client/chat/message-chrome.ts'
 
 interface StepSpec {
   seq: number
@@ -137,14 +137,6 @@ describe('deriveTurnMetrics', () => {
 })
 
 describe('footer figure formatters', () => {
-  it('formats latency with one decimal under ten seconds and whole seconds beyond', () => {
-    expect(formatLatencySeconds(840)).toBe('0.8')
-    expect(formatLatencySeconds(1_000)).toBe('1')
-    expect(formatLatencySeconds(9_949)).toBe('9.9')
-    expect(formatLatencySeconds(12_400)).toBe('12')
-    expect(formatLatencySeconds(-5)).toBe('0')
-  })
-
   it('formats throughput with whole tokens from ten up and one decimal below', () => {
     expect(formatTokensPerSecond(34.4)).toBe('34')
     expect(formatTokensPerSecond(9.96)).toBe('10')

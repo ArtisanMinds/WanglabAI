@@ -936,25 +936,25 @@ describe('ChatView', () => {
 
   it('the settled footer appends first-step ttft and turn decode throughput', () => {
     const first: AssistantMessageNode = {
-      kind: 'assistant', seq: 2, time: 2_000, turn: 1, step: 1, blocks: [{ kind: 'text', text: 'mid' }],
-      timing: { stepStartTime: 1_000, firstTokenTime: 2_200, completedTime: 5_200 },
+      kind: 'assistant', seq: 2, time: 135_000, turn: 1, step: 1, blocks: [{ kind: 'text', text: 'mid' }],
+      timing: { stepStartTime: 1_000, firstTokenTime: 132_000, completedTime: 135_000 },
       usage: { outputTokens: 40 },
     }
     const second: AssistantMessageNode = {
-      kind: 'assistant', seq: 16, time: 16_000, turn: 1, step: 2, blocks: [{ kind: 'text', text: 'final' }],
-      timing: { stepStartTime: 10_000, firstTokenTime: 10_200, completedTime: 12_200 },
+      kind: 'assistant', seq: 16, time: 139_000, turn: 1, step: 2, blocks: [{ kind: 'text', text: 'final' }],
+      timing: { stepStartTime: 136_000, firstTokenTime: 137_000, completedTime: 139_000 },
       usage: { outputTokens: 60 },
     }
     const h = makeHarness({
       nodes: [user(1, 'hi'), first, second],
-      turnTimings: new Map([[1, { startTime: 1_000, endTime: 20_000 }]]),
+      turnTimings: new Map([[1, { startTime: 1_000, endTime: 140_000 }]]),
       turnEnds: new Map([[1, 20]]),
     })
     const view = render(<h.ChatView {...h.props} />)
-    // First-step ttft (1.2s) plus 100 tokens over 5s of decode.
-    expect(view.getAllByText(/用时 19秒/)).toHaveLength(1)
-    fireEvent.click(view.getByRole('button', { name: '用时 19秒' }))
-    expect(view.getByRole('dialog').textContent).toContain('1.2秒')
+    // First-step TTFT (131s) plus 100 tokens over 5s of decode.
+    expect(view.getAllByText(/用时 2分19秒/)).toHaveLength(1)
+    fireEvent.click(view.getByRole('button', { name: '用时 2分19秒' }))
+    expect(view.getByText('首字用时').nextElementSibling?.textContent).toBe('2分11秒')
     expect(view.getByRole('dialog').textContent).toContain('20 tok/s')
   })
 

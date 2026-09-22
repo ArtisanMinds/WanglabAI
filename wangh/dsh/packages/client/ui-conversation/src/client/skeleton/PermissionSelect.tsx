@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import clsx from 'clsx'
 import type { PermissionSelect as PermissionSelectValue } from '@deepseek-ai/dsh-permission-presets/client'
@@ -60,19 +60,24 @@ export interface PermissionSelectProps {
   value: PermissionSelectValue | undefined
   locked: boolean
   setPermission: NonNullable<ComposerBarProps['setPermission']>
+  confirmFullAccess?: ComposerBarProps['confirmFullAccess']
   /** The owning bar's locale seat, passed down as a plain prop. */
   t: ComposerBarProps['t']
 }
 
-export function PermissionSelect({ value, locked, setPermission, t }: PermissionSelectProps) {
+export function PermissionSelect({ value, locked, setPermission, confirmFullAccess: hostConfirmFullAccess, t }: PermissionSelectProps) {
   const [pending, setPending] = useState(false)
   const [error, setError] = useState('')
   const [open, setOpen] = useState(false)
   const [confirmation, setConfirmation] = useState<string | null>(null)
   const [acknowledged, setAcknowledged] = useState(false)
+  const hostConfirmation = useRef<AbortController | null>(null)
+
+  useEffect(() => () => { hostConfirmation.current?.abort() }, [])
 
   useEffect(() => {
     if (!locked && value !== undefined) return
+    hostConfirmation.current?.abort()
     setOpen(false)
     setAcknowledged(false)
     setConfirmation(null)
@@ -101,7 +106,11 @@ export function PermissionSelect({ value, locked, setPermission, t }: Permission
     setError('')
     try {
       const result = await setPermission(id, closeTerminals)
-      setConfirmation(result.applied ? null : id)
+      if (!result.applied && id === FULL_ACCESS && hostConfirmFullAccess !== undefined) {
+        setError(t('access.changeFailed'))
+      } else {
+        setConfirmation(result.applied ? null : id)
+      }
     } catch (reason: unknown) {
       setConfirmation(null)
       setError(reason instanceof Error ? reason.message : t('access.changeFailed'))
@@ -112,8 +121,25 @@ export function PermissionSelect({ value, locked, setPermission, t }: Permission
 
   const choose = (id: string): void => {
     setOpen(false)
-    if (id === value.currentValue) return
+    if (locked || busy || id === value.currentValue) return
     if (id === FULL_ACCESS) {
+      if (hostConfirmFullAccess !== undefined) {
+        const request = new AbortController()
+        hostConfirmation.current = request
+        setPending(true)
+        setError('')
+        void hostConfirmFullAccess(request.signal).then(async (confirmed) => {
+          if (confirmed && !request.signal.aborted) await submit(id, true)
+        }).catch((reason: unknown) => {
+          if (!request.signal.aborted) setError(reason instanceof Error ? reason.message : t('access.changeFailed'))
+        }).finally(() => {
+          if (hostConfirmation.current === request) {
+            hostConfirmation.current = null
+            setPending(false)
+          }
+        })
+        return
+      }
       setAcknowledged(false)
       setConfirmation(id)
       return
@@ -165,7 +191,7 @@ export function PermissionSelect({ value, locked, setPermission, t }: Permission
         }
       />
       <RiskConfirmation
-        open={confirmation === FULL_ACCESS}
+        open={hostConfirmFullAccess === undefined && confirmation === FULL_ACCESS}
         title={t('access.confirm.title')}
         description={`${t('access.confirm.description')} ${t('access.reset.description')}`}
         acknowledgeLabel={t('access.confirm.acknowledge')}

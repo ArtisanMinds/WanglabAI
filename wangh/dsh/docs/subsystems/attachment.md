@@ -52,6 +52,8 @@ The reference records intrinsic dimensions and encoded length so clients can lay
 
 ## Commit and verified-read payloads
 
+`RequestImageAttachment` holds model-request `data`, `mediaType`, `width` and `height` alongside its original `attachment` reference. `readImageRequest()` returns this payload; request preparation never publishes a replacement durable reference. The [local provider](../../packages/attachment/attachment-local/README.md) owns transformation and cache policy. `StoredImageAttachment` and `readImage()` retain original-file semantics for previews and downloads.
+
 ```ts type-equiv
 /** Base64-encoded image upload accompanying one wire request. */
 interface EncodedImageAttachment {
@@ -133,7 +135,15 @@ abstract saveImage(input: SaveImageAttachment): Promise<ImageAttachmentRef>
  * @throws the signal reason when aborted, or a storage error when verification fails.
  */
 abstract readImage(ref: ImageAttachmentRef, signal?: AbortSignal): Promise<StoredImageAttachment>
+
+/**
+ * Resolve model-request bytes while keeping previews and downloads on the original.
+ * @param ref - original durable image reference.
+ * @param signal - optional cancellation for request preparation.
+ * @returns original bytes unless the storage provider supplies a bounded request version.
+ */
+async readImageRequest(ref: ImageAttachmentRef, signal?: AbortSignal): Promise<RequestImageAttachment>
 ```
 
-Source: [`packages/attachment/attachment/src/index.ts:33`](../../packages/attachment/attachment/src/index.ts)
+Source: [`packages/attachment/attachment/src/index.ts:35`](../../packages/attachment/attachment/src/index.ts)
 <!-- END GENERATED cordis-surface -->

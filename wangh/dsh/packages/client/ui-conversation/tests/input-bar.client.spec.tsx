@@ -61,6 +61,7 @@ interface BenchOptions {
   lexicon?: ReadonlyMap<'/' | '@', readonly string[]>
   permissions?: { options: { value: string; name: string; description?: string }[]; currentValue: string }
   setPermission?: InputBarProps['setPermission']
+  confirmFullAccess?: InputBarProps['confirmFullAccess']
   /** The `imageLimits` projection value (absent = no attachment service). */
   imageLimits?: {
     maxImageBytes: number
@@ -201,6 +202,7 @@ function bench(over?: BenchOptions) {
     stop,
     command: over?.command ?? (() => Promise.resolve(true)),
     setPermission: over?.setPermission ?? ((preset) => Promise.resolve({ applied: true, currentValue: preset })),
+    ...(over?.confirmFullAccess === undefined ? {} : { confirmFullAccess: over.confirmFullAccess }),
     // Mirrors the real lookup chain (conversation namespace, then common).
     t: over?.t ?? makeTranslate(zh, commonZh),
     renderSlot,
@@ -265,36 +267,46 @@ describe('composer file intake', () => {
     const pending = Promise.withResolvers<readonly string[]>()
     const uploadFiles = vi.fn<NonNullable<InputBarProps['uploadFiles']>>()
       .mockImplementationOnce((_files, _signal, progress) => { progress?.(50, 100); return pending.promise })
-      .mockResolvedValueOnce(['/pending/report.pdf'])
+      .mockImplementationOnce(async () => {
+        result.shell.addFiles([{
+          path: '/pending/report.pdf',
+          reference: { source: 'reference', ref: '@/pending/report.pdf', label: 'report.pdf', clipboardText: '@/pending/report.pdf' },
+        }])
+        return ['/pending/report.pdf']
+      })
     const result = bench({ draft: 'Read this', uploadFiles })
     act(() => { attachmentOwner(result.slotCalls).onAddFiles([new File(['report'], 'report.pdf')]) })
     const card = result.view.getByRole('group', { name: 'report.pdf' })
     expect(within(card).getByRole('status').textContent).toBe('正在上传文件…')
     expect((within(card).getByRole('button', { name: '取消上传' }) as HTMLButtonElement).disabled).toBe(false)
-    expect(result.view.queryByRole('progressbar')).toBeNull()
+    expect(within(card).getByRole('progressbar').getAttribute('aria-valuenow')).toBe('0')
     await waitFor(() => expect(uploadFiles).toHaveBeenCalledOnce())
+    expect(within(card).getByRole('progressbar').getAttribute('aria-valuenow')).toBe('50')
     await act(async () => { pending.reject(new Error('Connection closed')) })
     expect((await result.view.findByRole('alert')).textContent).toContain('Connection closed')
     expect((within(card).getByRole('button', { name: '移除上传' }) as HTMLButtonElement).disabled).toBe(false)
     fireEvent.click(result.view.getByRole('button', { name: '重试上传' }))
     await waitFor(() => expect(uploadFiles).toHaveBeenCalledTimes(2))
     await waitFor(() => expect(result.view.queryByRole('group', { name: 'report.pdf' })).toBeNull())
+    expect(result.shell.snapshot.files.map(file => file.path)).toEqual(['/pending/report.pdf'])
     expect(result.textarea.value).toBe('Read this')
   })
 
-  it.each(['uploading', 'processing'] as const)('cancels an upload card during %s and ignores its late completion', async (phase) => {
+  it.each([25, 100])('cancels an upload card at %i%% before server confirmation and ignores its late completion', async (percent) => {
     const pending = Promise.withResolvers<readonly string[]>()
     let signal: AbortSignal | undefined
     const uploadFiles = vi.fn<NonNullable<InputBarProps['uploadFiles']>>((_files, current, progress) => {
       signal = current
-      progress?.(phase === 'processing' ? 100 : 25, 100)
+      progress?.(percent, 100)
       return pending.promise
     })
     const result = bench({ draft: 'Keep this text', uploadFiles })
     act(() => { attachmentOwner(result.slotCalls).onAddFiles([new File(['report'], 'report.pdf')]) })
     await waitFor(() => expect(signal?.aborted).toBe(false))
     const card = result.view.getByRole('group', { name: 'report.pdf' })
-    expect(within(card).getByRole('status').textContent).toBe(phase === 'processing' ? '正在保存' : '正在上传文件…')
+    expect(within(card).getByRole('status').textContent).toBe('正在上传文件…')
+    expect(within(card).getByRole('progressbar').getAttribute('aria-valuenow')).toBe(String(percent))
+    expect(result.button.disabled).toBe(true)
     fireEvent.click(within(card).getByRole('button', { name: '取消上传' }))
     expect(signal?.aborted).toBe(true)
     expect(result.view.queryByRole('group', { name: 'report.pdf' })).toBeNull()
@@ -1724,6 +1736,45 @@ describe('composer control seats', () => {
     expect(setPermission).toHaveBeenCalledWith('workspace-write', false)
     await act(async () => {})
     expect((view.getByLabelText(/^访问模式/) as HTMLButtonElement).disabled).toBe(false)
+  })
+
+  it.each([true, false])('uses the shared host dialog and applies only its confirmed result (%s)', async (confirmed) => {
+    let finish!: (confirmed: boolean) => void
+    const confirmFullAccess = vi.fn(() => new Promise<boolean>(resolve => { finish = resolve }))
+    const setPermission = vi.fn((preset: string) => Promise.resolve({ applied: true, currentValue: preset }))
+    const { view } = bench({
+      permissions: { options: [{ value: 'danger-full-access', name: 'Full access' }], currentValue: 'read-only' },
+      confirmFullAccess, setPermission,
+    })
+    fireEvent.click(view.getByLabelText(/^访问模式/))
+    fireEvent.click(view.getByRole('menuitem', { name: '完全访问' }))
+    expect(confirmFullAccess).toHaveBeenCalledOnce()
+    expect(view.queryByRole('dialog')).toBeNull()
+    expect(setPermission).not.toHaveBeenCalled()
+    await act(async () => { finish(confirmed) })
+    expect(setPermission).toHaveBeenCalledTimes(confirmed ? 1 : 0)
+    if (confirmed) expect(setPermission).toHaveBeenCalledWith('danger-full-access', true)
+    expect((view.getByLabelText(/^访问模式/) as HTMLButtonElement).disabled).toBe(false)
+  })
+
+  it('cancels the host permission confirmation when its conversation unmounts', async () => {
+    let finish!: (confirmed: boolean) => void
+    let signal!: AbortSignal
+    const setPermission = vi.fn()
+    const { view } = bench({
+      permissions: { options: [{ value: 'danger-full-access', name: 'Full access' }], currentValue: 'read-only' },
+      confirmFullAccess: (requestSignal) => {
+        signal = requestSignal
+        return new Promise<boolean>(resolve => { finish = resolve })
+      },
+      setPermission,
+    })
+    fireEvent.click(view.getByLabelText(/^访问模式/))
+    fireEvent.click(view.getByRole('menuitem', { name: '完全访问' }))
+    view.unmount()
+    expect(signal.aborted).toBe(true)
+    await act(async () => { finish(true) })
+    expect(setPermission).not.toHaveBeenCalled()
   })
 
   it('requires explicit risk acknowledgement before submitting Full access', async () => {

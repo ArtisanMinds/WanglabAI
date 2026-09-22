@@ -26,6 +26,8 @@ from open_webui.models.chats import Chat
 from open_webui.models.chats import Chats
 from open_webui.models.chats import ChatFile
 from open_webui.models.chat_messages import ChatMessage
+from open_webui.models.cleanup import CleanupJob
+from open_webui.models.files import File
 from open_webui.models.tags import Tag
 from open_webui.models.users import User, Users
 
@@ -83,8 +85,11 @@ def test_chat_deletion_removes_only_owned_file_links(monkeypatch):
     engine = _database()
     ChatFile.__table__.create(engine)
     ChatMessage.__table__.create(engine)
+    CleanupJob.__table__.create(engine)
+    File.__table__.create(engine)
     with Session(engine) as session:
         session.add_all([_chat("delete-chat", "owner"), _chat("keep-chat", "owner")])
+        session.add(File(id="shared-file", user_id="owner", filename="shared.txt", meta={}))
         session.add_all([
             ChatFile(id="link-delete", user_id="owner", chat_id="delete-chat", file_id="shared-file", created_at=1, updated_at=1),
             ChatFile(id="link-keep", user_id="owner", chat_id="keep-chat", file_id="shared-file", created_at=1, updated_at=1),
@@ -128,6 +133,27 @@ def _run(session: Session, *, user_id: str, chat_id: str, message_id: str):
     )
     assert created
     return run
+
+
+def test_chat_history_check_is_owned_and_does_not_load_run_payloads():
+    engine = _database()
+    with Session(engine) as session:
+        session.add(_chat("chat", "owner"))
+        session.commit()
+        run = _run(session, user_id="owner", chat_id="chat", message_id="message")
+        session.query(AgentRun).filter_by(id=run.id).update({"status": "completed"})
+        session.commit()
+        statements = []
+
+        @event.listens_for(engine, "before_cursor_execute")
+        def record_query(_connection, _cursor, statement, _parameters, _context, _many):
+            statements.append(statement)
+
+        assert Agents.has_run_for_chat("owner", "chat", db=session)
+        assert not Agents.has_run_for_chat("other", "chat", db=session)
+        assert not Agents.has_run_for_chat("owner", "empty-chat", db=session)
+        assert all("request_payload" not in statement.lower() for statement in statements)
+    engine.dispose()
 
 
 def test_selected_directory_survives_draft_materialization_and_model_updates():
@@ -310,6 +336,8 @@ def test_pending_new_api_usage_is_discoverable_after_restart():
         pending = Agents.list_pending_new_api_usage(db=session)
 
         assert len(pending) == 1
+        receipt = pending[0][0]
+        assert Agents.list_pending_new_api_usage(db=session, after=(receipt.created_at, receipt.id)) == []
         usage, recovered_run = pending[0]
         assert usage.idempotency_key == "usage:req-billing"
         assert usage.provider_usage["new_api_request_id"] == "req-billing"
@@ -1832,6 +1860,38 @@ def test_billing_turn_tokens_wait_for_receipts_and_use_authoritative_counters():
         assert summary["state"] == "settled"
 
 
+def test_billing_turn_tokens_reread_anthropic_cache_buckets_from_stored_json():
+    engine = _database()
+    with Session(engine, expire_on_commit=False) as session:
+        session.add(_chat("chat-a", "user-a"))
+        session.commit()
+        run = _run(session, user_id="user-a", chat_id="chat-a", message_id="main")
+        Agents.record_usage(
+            run_id=run.id, user_id="user-a", provider="relay",
+            step_key="relay:anthropic", idempotency_key="receipt:anthropic",
+            usage={"uncached_input_tokens": 0, "cache_read_tokens": 201873, "output_tokens": 72},
+            provider_usage={
+                "new_api_request_id": "req-anthropic",
+                "new_api_billing_source": "new_api",
+                "new_api_log": {
+                    "request_id": "req-anthropic", "prompt_tokens": 2, "completion_tokens": 72,
+                    "other": {
+                        "usage_semantic": "anthropic", "cache_tokens": 201873,
+                        "cache_write_tokens": 5160, "cache_creation_tokens": 5160,
+                    },
+                },
+            },
+            cost={"new_api_quota": 5000}, db=session,
+        )
+        Agents.finish_run(run.id, "completed", db=session)
+        summary = Agents.billing_summary(run.session_id, "user-a", db=session)
+        assert summary["turnUsages"] == {"1": {
+            "uncachedInputTokens": 2, "cacheReadTokens": 201873, "cacheWriteTokens": 5160,
+            "outputTokens": 72, "totalTokens": 207107,
+        }}
+        assert summary["turnCost"] == "0.01"
+
+
 def test_billing_turn_tokens_do_not_include_other_users_or_chats():
     engine = _database()
     with Session(engine, expire_on_commit=False) as session:
@@ -1875,6 +1935,26 @@ def test_billing_summary_restores_turns_and_replaces_an_edited_suffix():
         assert summary["turnCosts"] == {"1": "0.1", "2": "0.4"}
         assert {key: value["totalTokens"] for key, value in summary["turnUsages"].items()} == {"1": 2, "2": 5}
         assert summary["conversationCost"] == "1"
+        assert Agents.billing_summary(run.session_id, "user-b", db=session) == {"state": "empty"}
+
+
+def test_image_turn_options_restore_actual_settings_and_replace_an_edited_turn():
+    engine = _database()
+    with Session(engine, expire_on_commit=False) as session:
+        session.add(_chat("chat-a", "user-a"))
+        session.commit()
+        for index, (turn, resolution, aspect) in enumerate(((1, "2K", "16:9"), (2, "1K", "auto"), (1, "1K", "1:1")), 1):
+            run = _run(session, user_id="user-a", chat_id="chat-a", message_id=f"image-{index}")
+            row = session.get(AgentRun, run.id)
+            row.created_at = index
+            row.current_turn = turn
+            row.config = {**row.config, "generation_options": {"model": "untrusted-alias", "imageGeneration": {"resolution": resolution, "aspectRatio": aspect}}}
+            session.commit()
+            _record_token_receipt(session, run, f"image-receipt-{index}", (10, 0, 5))
+            Agents.finish_run(run.id, "completed", db=session)
+            summary = Agents.billing_summary(run.session_id, "user-a", db=session)
+            assert summary["turnOptions"][str(turn)] == {"model": run.model_id, "imageGeneration": {"resolution": resolution, "aspectRatio": aspect}}
+        assert list(summary["turnOptions"]) == ["1"]
         assert Agents.billing_summary(run.session_id, "user-b", db=session) == {"state": "empty"}
 
 

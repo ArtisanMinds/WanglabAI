@@ -1,4 +1,5 @@
 import asyncio
+import base64
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
@@ -7,6 +8,8 @@ from fastapi import HTTPException
 
 from open_webui.routers import dsh_web
 from open_webui.utils import agent_runtime, harness_runtime
+from open_webui.utils.credit.utils import Credits
+from starlette.requests import Request
 
 
 @pytest.mark.asyncio
@@ -18,7 +21,7 @@ async def test_edit_cannot_bypass_the_credit_guard_or_create_a_run(monkeypatch):
     monkeypatch.setattr(dsh_web, "_model_for_chat", lambda *args: ("image-model", {}))
     guard = Mock(side_effect=HTTPException(status_code=403, detail="Insufficient balance"))
     prepare = Mock(side_effect=AssertionError("An unpaid edit must not create a run"))
-    monkeypatch.setattr(dsh_web, "ensure_nonnegative_credit", guard)
+    monkeypatch.setattr(dsh_web, "ensure_sufficient_credit", guard)
     monkeypatch.setattr(dsh_web, "prepare_agent_run", prepare)
     response = await dsh_web._handoff_scoped_prompt(
         SimpleNamespace(), SimpleNamespace(id="user-a"), context,
@@ -28,6 +31,40 @@ async def test_edit_cannot_bypass_the_credit_guard_or_create_a_run(monkeypatch):
     )
     assert b"Insufficient balance" in response.body
     guard.assert_called_once()
+    prepare.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["queue", "steer"])
+@pytest.mark.parametrize("balance,admitted", [("0.001", False), ("0.002", True)])
+async def test_active_prompts_require_the_same_balance_as_new_runs(monkeypatch, mode, balance, admitted):
+    context = SimpleNamespace(
+        chat_id="saved-chat", session={"model_id": "model-a"}, harness_session_id="session-a"
+    )
+    monkeypatch.setattr(dsh_web, "ENABLE_AGENT_RUNTIME", True)
+    monkeypatch.setattr(dsh_web, "_scoped_session_allowed", lambda *args: True)
+    monkeypatch.setattr(
+        dsh_web, "_active_dsh_run_for_context",
+        lambda *args: SimpleNamespace(id="run-a", model_id="model-a", status="running"),
+    )
+    monkeypatch.setattr(Credits, "get_credit_by_user_id", Mock(return_value=SimpleNamespace(credit=balance)))
+    forward = AsyncMock(return_value=dsh_web._rpc_ok("prompt-a", {"accepted": True}))
+    monkeypatch.setattr(dsh_web, "_forward_active_dsh_prompt", forward)
+    prepare = Mock(side_effect=AssertionError("An active prompt must not create another run"))
+    monkeypatch.setattr(dsh_web, "prepare_agent_run", prepare)
+    response = await dsh_web._handoff_scoped_prompt(
+        Request({"type": "http", "headers": [(b"accept-language", b"en-US")]}),
+        SimpleNamespace(id="user-a"), context,
+        {"type": "client-request", "rpcId": "prompt-a", "method": "session.prompt", "payload": {
+            "sessionId": "session-a", "mode": mode, "content": [{"type": "text", "text": "continue"}],
+        }},
+    )
+    if admitted:
+        forward.assert_awaited_once()
+        assert b'"accepted":true' in response.body
+    else:
+        forward.assert_not_awaited()
+        assert b"Insufficient balance" in response.body
     prepare.assert_not_called()
 
 
@@ -124,6 +161,22 @@ async def test_navigation_during_admission_preserves_the_queued_run(monkeypatch)
 )
 def test_attachment_intake_uses_native_reason_codes(content, reason):
     assert dsh_web._prompt_content(content)[2] == reason
+
+
+@pytest.mark.parametrize(
+    "size,reason",
+    [
+        (4 * 1024 * 1024, None),
+        (10 * 1024 * 1024, None),
+        (10 * 1024 * 1024 + 1, "IMAGE_TOO_LARGE"),
+    ],
+)
+def test_attachment_intake_accepts_up_to_ten_mib(size, reason):
+    encoded = base64.b64encode(bytes(size)).decode("ascii")
+    content = [{"type": "image", "mediaType": "image/png", "data": encoded}]
+    _text, normalized, error = dsh_web._prompt_content(content)
+    assert error == reason
+    assert normalized == (content if reason is None else [])
 
 
 @pytest.mark.asyncio

@@ -12,6 +12,7 @@ import { closeMockServers, mockServer, textEvents } from './mock-server.ts'
 
 const ROUTE = 'wanglab-model-catalog-test'
 const KEY_ENV = 'PI_CATALOG_TEST_KEY'
+const GROK_47_EFFORTS = { low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh' } as const
 const contexts: Context[] = []
 
 beforeEach(() => {
@@ -123,6 +124,75 @@ const cases: ModelCase[] = [
 ]
 
 describe('native catalog reasoning on tenant routes', () => {
+  it('uses declared Grok 4.7 efforts and function tools before the installed catalog includes it', async () => {
+    const efforts = ['low', 'medium', 'high', 'xhigh'] as const
+    const server = await mockServer(Array.from({ length: efforts.length + 1 }, () => ({
+      status: 401, body: JSON.stringify({ error: { message: 'captured' } }),
+    })))
+    const ctx = await mount({
+      catalogProvider: 'xai', api: 'openai-responses', baseURL: `${server.url}/v1`, reasoning: 'high',
+      models: [{
+        id: 'grok-4.7', contextWindow: 256000, compactionThresholdTokens: 220000,
+        input: ['text', 'image'], compat: { supportsLongCacheRetention: false },
+        reasoningEfforts: GROK_47_EFFORTS,
+      }],
+    })
+    const info = await ctx.llm.resolveModelInfo(ROUTE, 'grok-4.7')
+    expect(info.reasoning?.efforts.map(item => item.id)).toEqual(efforts)
+    expect(info.reasoning?.defaultEffort).toBe('high')
+    expect(info.context?.contextWindow).toBe(256000)
+    for (const effort of [undefined, ...efforts]) {
+      await assemble(ctx, {
+        provider: ROUTE, model: 'grok-4.7',
+        ...effort === undefined ? {} : { reasoningEffort: ReasoningEffortId(effort) },
+        messages: [createUserMessage({ content: [{ type: 'text', text: 'Call lookup.' }], source: { kind: 'user' } })],
+        tools: [{ name: 'lookup', description: 'Look up a value', parameters: { type: 'object', properties: {} } }],
+      })
+      expect(server.requests.at(-1)).toMatchObject({
+        model: 'grok-4.7', reasoning: { effort: effort ?? 'high' },
+        tools: [{ type: 'function', name: 'lookup' }],
+      })
+      expect(server.paths.at(-1)).toBe('/v1/responses')
+    }
+    for (const effort of ['off', 'minimal', 'max']) {
+      const rejected = await assemble(ctx, {
+        provider: ROUTE, model: 'grok-4.7', messages: [], reasoningEffort: ReasoningEffortId(effort),
+      })
+      expect(rejected.finish).toMatchObject({ kind: 'error', failure: { code: 'UNSUPPORTED_REASONING_EFFORT' } })
+    }
+    expect(server.requests).toHaveLength(5)
+  })
+
+  it('replays Grok 4.7 encrypted reasoning even when the response has no visible reasoning text', async () => {
+    const reasoning = { type: 'reasoning', id: 'rs-47', summary: [], encrypted_content: 'opaque-grok-reasoning' }
+    const message = { type: 'message', id: 'msg-47', role: 'assistant', content: [{ type: 'output_text', text: 'OK' }] }
+    const events = [
+      { type: 'response.output_item.added', output_index: 0, item: { type: 'reasoning', id: reasoning.id, summary: [] } },
+      { type: 'response.output_item.done', output_index: 0, item: reasoning },
+      { type: 'response.output_item.added', output_index: 1, item: { ...message, content: [] } },
+      { type: 'response.content_part.added', output_index: 1, content_index: 0, part: { type: 'output_text', text: '' } },
+      { type: 'response.output_text.delta', output_index: 1, content_index: 0, delta: 'OK' },
+      { type: 'response.output_item.done', output_index: 1, item: message },
+      { type: 'response.completed', response: { id: 'resp-47', status: 'completed', output: [reasoning, message], usage: { input_tokens: 12, output_tokens: 3 } } },
+    ].map(event => JSON.stringify(event))
+    const server = await mockServer([
+      { events }, { status: 401, body: JSON.stringify({ error: { message: 'captured' } }) },
+    ])
+    const ctx = await mount({
+      catalogProvider: 'xai', api: 'openai-responses', baseURL: `${server.url}/v1`, reasoning: 'high',
+      models: [{ id: 'grok-4.7', reasoningEfforts: GROK_47_EFFORTS }],
+    })
+    const prompt = createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'Say OK.' }] })
+    const first = await assemble(ctx, { provider: ROUTE, model: 'grok-4.7', messages: [prompt] })
+    expect(first.finish.kind).toBe('stop')
+    await assemble(ctx, {
+      provider: ROUTE, model: 'grok-4.7', messages: [prompt, first.message,
+        createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'Continue.' }] }),
+      ],
+    })
+    expect(server.requests[1]).toMatchObject({ input: expect.arrayContaining([reasoning]) })
+  })
+
   it.each(['low', 'high'] as const)('maps the New API Gemini 3.1 Pro id to native %s without Minimal', async (effort) => {
     const server = await mockServer([{ status: 401, body: JSON.stringify({ error: { message: 'captured' } }) }])
     const ctx = await mount({

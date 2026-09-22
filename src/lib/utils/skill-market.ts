@@ -1,6 +1,34 @@
 /** Public tasks and editable examples for the bundled Work Skills. */
 export const MARKET_SKILLS = [
 	{
+		id: 'drawio-diagram',
+		name: 'Draw.io diagrams',
+		icon: 'diagram',
+		description: 'Create editable flowcharts, system diagrams, and research method diagrams.',
+		input: 'A process, system structure, paper, or reference diagram.',
+		output: 'Editable Draw.io source and an SVG preview.',
+		examples: [
+			{
+				title: 'Method diagram',
+				prompt: 'Turn the method in the attached paper into a clear 2D flowchart. Keep the original terminology and relationships. Save editable Draw.io source and an SVG preview in this workspace.'
+			}
+		]
+	},
+	{
+		id: 'excalidraw-diagram',
+		name: 'Excalidraw diagrams',
+		icon: 'sketch',
+		description: 'Organize ideas and system relationships as an editable whiteboard diagram.',
+		input: 'Notes, a process description, or a list of modules and relationships.',
+		output: 'Editable Excalidraw source and an SVG preview.',
+		examples: [
+			{
+				title: 'System whiteboard',
+				prompt: 'Draw a 2D whiteboard diagram of the system in these notes. Group related modules, label the connections, and keep the diagram readable. Save editable Excalidraw source and an SVG preview in this workspace.'
+			}
+		]
+	},
+	{
 		id: 'smart-charts',
 		name: 'Data Charts',
 		icon: 'charts',

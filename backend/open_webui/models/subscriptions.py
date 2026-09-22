@@ -77,11 +77,16 @@ class UserSubscriptionModel(BaseModel):
 
 class UserSubscriptionsTable:
     def get_subscription_by_user_id(self, user_id: str) -> Optional[UserSubscriptionModel]:
+        from open_webui.models.users import User
+
         try:
             with get_db() as db:
                 sub = (
                     db.query(UserSubscription)
-                    .filter(UserSubscription.user_id == user_id)
+                    .filter(
+                        UserSubscription.user_id == user_id,
+                        UserSubscription.user_id.in_(sa.select(User.id)),
+                    )
                     .first()
                 )
                 return UserSubscriptionModel.model_validate(sub) if sub else None
@@ -236,9 +241,14 @@ class UserSubscriptionsTable:
         *,
         active_after: Optional[int] = None,
     ) -> bool:
+        from open_webui.models.users import User
+
         try:
             with get_db() as db:
-                q = db.query(UserSubscription).filter(UserSubscription.user_id == user_id)
+                q = db.query(UserSubscription).filter(
+                    UserSubscription.user_id == user_id,
+                    UserSubscription.user_id.in_(sa.select(User.id)),
+                )
                 if active_after is not None:
                     q = q.filter(UserSubscription.ends_at > int(active_after))
 
@@ -298,6 +308,36 @@ class SubscriptionEventModel(BaseModel):
 
 
 class SubscriptionEventsTable:
+    def _apply_event_filters(
+        self,
+        query,
+        *,
+        user_ids: Optional[list[str]] = None,
+        note_query: Optional[str] = None,
+        action: Optional[str] = None,
+        start_time: Optional[int] = None,
+        end_time: Optional[int] = None,
+    ):
+        from open_webui.models.users import User
+
+        query = query.filter(SubscriptionEvent.user_id.in_(sa.select(User.id)))
+        if user_ids is not None and note_query:
+            query = query.filter(sa.or_(
+                SubscriptionEvent.user_id.in_(user_ids),
+                SubscriptionEvent.note.ilike(f"%{note_query}%"),
+            ))
+        elif user_ids is not None:
+            query = query.filter(SubscriptionEvent.user_id.in_(user_ids))
+        elif note_query:
+            query = query.filter(SubscriptionEvent.note.ilike(f"%{note_query}%"))
+        if action:
+            query = query.filter(SubscriptionEvent.action == action)
+        if start_time is not None:
+            query = query.filter(SubscriptionEvent.created_at >= int(start_time))
+        if end_time is not None:
+            query = query.filter(SubscriptionEvent.created_at <= int(end_time))
+        return query
+
     def create_event(
         self,
         *,
@@ -338,9 +378,8 @@ class SubscriptionEventsTable:
             offset = max(0, int(offset or 0))
             with get_db() as db:
                 rows = (
-                    db.query(SubscriptionEvent)
-                    .filter(SubscriptionEvent.user_id == user_id)
-                    .order_by(SubscriptionEvent.created_at.desc())
+                    self._apply_event_filters(db.query(SubscriptionEvent), user_ids=[user_id])
+                    .order_by(SubscriptionEvent.created_at.desc(), SubscriptionEvent.id.desc())
                     .offset(offset)
                     .limit(limit)
                     .all()
@@ -370,28 +409,13 @@ class SubscriptionEventsTable:
             offset = max(0, int(offset or 0))
 
             with get_db() as db:
-                query = db.query(SubscriptionEvent)
-                if user_ids and note_query:
-                    query = query.filter(
-                        sa.or_(
-                            SubscriptionEvent.user_id.in_(user_ids),
-                            SubscriptionEvent.note.ilike(f"%{note_query}%"),
-                        )
-                    )
-                elif user_ids:
-                    query = query.filter(SubscriptionEvent.user_id.in_(user_ids))
-                elif note_query:
-                    query = query.filter(SubscriptionEvent.note.ilike(f"%{note_query}%"))
-                if action:
-                    query = query.filter(SubscriptionEvent.action == action)
-                if start_time is not None and end_time is not None:
-                    query = query.filter(
-                        SubscriptionEvent.created_at >= int(start_time),
-                        SubscriptionEvent.created_at <= int(end_time),
-                    )
+                query = self._apply_event_filters(
+                    db.query(SubscriptionEvent), user_ids=user_ids, note_query=note_query,
+                    action=action, start_time=start_time, end_time=end_time,
+                )
 
                 rows = (
-                    query.order_by(SubscriptionEvent.created_at.desc())
+                    query.order_by(SubscriptionEvent.created_at.desc(), SubscriptionEvent.id.desc())
                     .offset(offset)
                     .limit(limit)
                     .all()
@@ -416,25 +440,10 @@ class SubscriptionEventsTable:
     ) -> int:
         try:
             with get_db() as db:
-                query = db.query(SubscriptionEvent)
-                if user_ids and note_query:
-                    query = query.filter(
-                        sa.or_(
-                            SubscriptionEvent.user_id.in_(user_ids),
-                            SubscriptionEvent.note.ilike(f"%{note_query}%"),
-                        )
-                    )
-                elif user_ids:
-                    query = query.filter(SubscriptionEvent.user_id.in_(user_ids))
-                elif note_query:
-                    query = query.filter(SubscriptionEvent.note.ilike(f"%{note_query}%"))
-                if action:
-                    query = query.filter(SubscriptionEvent.action == action)
-                if start_time is not None and end_time is not None:
-                    query = query.filter(
-                        SubscriptionEvent.created_at >= int(start_time),
-                        SubscriptionEvent.created_at <= int(end_time),
-                    )
+                query = self._apply_event_filters(
+                    db.query(SubscriptionEvent), user_ids=user_ids, note_query=note_query,
+                    action=action, start_time=start_time, end_time=end_time,
+                )
                 return int(query.count() or 0)
         except Exception as e:
             logger.exception("[subscription_event.count_events] failed: %s", e)
@@ -453,12 +462,10 @@ class SubscriptionEventsTable:
                 return []
 
             with get_db() as db:
-                query = db.query(SubscriptionEvent).filter(
-                    SubscriptionEvent.created_at >= start_time,
-                    SubscriptionEvent.created_at <= end_time,
+                query = self._apply_event_filters(
+                    db.query(SubscriptionEvent), user_ids=user_ids,
+                    start_time=start_time, end_time=end_time,
                 )
-                if user_ids:
-                    query = query.filter(SubscriptionEvent.user_id.in_(user_ids))
 
                 rows = query.order_by(SubscriptionEvent.created_at.desc()).all()
                 return [

@@ -16,9 +16,14 @@ def _claim_jobs() -> list[dict]:
     now = int(time.time())
     token = str(uuid.uuid4())
     with get_db() as db:
-        rows = db.query(CleanupJob).filter(
+        due = db.query(CleanupJob).filter(
             CleanupJob.available_at <= now, CleanupJob.lease_until <= now,
-        ).order_by(CleanupJob.available_at, CleanupJob.id).limit(32).with_for_update(skip_locked=True).all()
+        ).order_by(CleanupJob.available_at, CleanupJob.id)
+        rows = due.filter(CleanupJob.kind != "trash-retention").limit(32).with_for_update(skip_locked=True).all()
+        if len(rows) < 32:
+            rows.extend(due.filter(CleanupJob.kind == "trash-retention").limit(
+                min(4, 32 - len(rows))
+            ).with_for_update(skip_locked=True).all())
         claimed = []
         for row in rows:
             updated = db.query(CleanupJob).filter(
@@ -33,7 +38,10 @@ def _claim_jobs() -> list[dict]:
 def _finish_job(job: dict, success: bool) -> None:
     with get_db() as db:
         query = db.query(CleanupJob).filter_by(id=job["id"], lease_token=job["token"])
-        if success:
+        if success and job.get("repeat_after") is not None:
+            query.update({"payload": job["payload"], "available_at": int(time.time()) + job["repeat_after"],
+                          "lease_until": 0, "lease_token": None, "attempts": 0}, synchronize_session=False)
+        elif success:
             query.delete(synchronize_session=False)
         else:
             query.update({"available_at": int(time.time()) + 60, "lease_until": 0, "lease_token": None}, synchronize_session=False)
@@ -62,6 +70,10 @@ def _workspace_is_referenced(user_id: str, root: str) -> bool:
 
 async def _process_job(app, job: dict) -> None:
     payload = job["payload"]
+    if job["kind"] == "trash-retention":
+        from open_webui.utils.trash_retention import process_trash_retention
+        await asyncio.wait_for(process_trash_retention(app, job), timeout=600)
+        return
     if job["kind"] == "file":
         await asyncio.to_thread(_remove_file, payload["path"])
         return
@@ -87,6 +99,7 @@ async def _process_job(app, job: dict) -> None:
 async def periodic_file_cleanup(app) -> None:
     """Database leases coordinate cleanup across WebUI processes and restarts."""
     semaphore = asyncio.Semaphore(4)
+    next_retention_schedule = 0.0
 
     async def process(job):
         async with semaphore:
@@ -103,6 +116,15 @@ async def periodic_file_cleanup(app) -> None:
 
     while True:
         try:
+            if time.monotonic() >= next_retention_schedule:
+                from open_webui.utils.trash_retention import schedule_trash_retention_jobs
+                try:
+                    await asyncio.to_thread(schedule_trash_retention_jobs)
+                except Exception:
+                    log.exception("Could not schedule recycle bin maintenance")
+                    next_retention_schedule = time.monotonic() + 60
+                else:
+                    next_retention_schedule = time.monotonic() + 3600
             jobs = await asyncio.to_thread(_claim_jobs)
             if jobs:
                 await asyncio.gather(*(process(job) for job in jobs))

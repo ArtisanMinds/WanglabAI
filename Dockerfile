@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 
 ARG OPEN_TERMINAL_BASE_IMAGE=ghcr.io/open-webui/open-terminal@sha256:ee855702c25308da58d036880e6a33f2be630123c44c58dbd874c20425b012f2
-ARG BUILD_HASH=dev-build
+ARG BUILD_HASH
 
 FROM node:22-bookworm-slim AS node-runtime
 
@@ -134,8 +134,8 @@ RUN dsh --version
 EXPOSE 8000
 HEALTHCHECK --interval=15s --timeout=5s --start-period=30s --retries=5 \
     CMD curl --silent --fail http://127.0.0.1:8000/health >/dev/null
-ARG BUILD_HASH=dev-build
-ARG BUILD_VERSION=0.6.7
+ARG BUILD_HASH
+ARG BUILD_VERSION=0.6.12
 LABEL org.opencontainers.image.title="WanglabAI DSH Worker" \
       org.opencontainers.image.description="Shared native DSH worker and WangH gateway" \
       org.opencontainers.image.version=${BUILD_VERSION} \
@@ -195,8 +195,8 @@ WORKDIR /home/user/workspace
 EXPOSE 8000
 HEALTHCHECK --interval=15s --timeout=5s --start-period=20s --retries=5 \
     CMD curl --silent --fail http://127.0.0.1:8000/health >/dev/null
-ARG BUILD_HASH=dev-build
-ARG BUILD_VERSION=0.6.7
+ARG BUILD_HASH
+ARG BUILD_VERSION=0.6.12
 LABEL org.opencontainers.image.title="WanglabAI Executor" \
       org.opencontainers.image.description="Per-user OpenTerminal and WangH execution gateway" \
       org.opencontainers.image.version=${BUILD_VERSION} \
@@ -213,9 +213,9 @@ COPY src ./src
 COPY static ./static
 COPY svelte.config.js vite.config.ts tsconfig.json tailwind.config.js postcss.config.js VERSION_NOTES.md ./
 COPY wangh/dsh/packages/client/ui-primitives/src/file-icons.ts ./wangh/dsh/packages/client/ui-primitives/src/file-icons.ts
-ARG BUILD_HASH=dev-build
+ARG BUILD_HASH
 ENV APP_BUILD_HASH=${BUILD_HASH}
-RUN npm run build
+RUN test -n "$BUILD_HASH" && test "$BUILD_HASH" != dev-build && npm run build
 
 FROM node:22-alpine3.20 AS agent-worker-build
 
@@ -277,8 +277,8 @@ RUN chmod 0755 /app/unified-entrypoint.sh /app/ensure-provider-config.py /app/he
     && chmod -R a+rX /app/backend /app/build /app/agent-runtime \
     && chown -R user:user /app/backend /app/build /app/agent-runtime /app/VERSION_NOTES.md /app/package.json
 
-ARG BUILD_HASH=dev-build
-ARG BUILD_VERSION=0.6.7
+ARG BUILD_HASH
+ARG BUILD_VERSION=0.6.12
 ENV PYTHONPATH=/app/backend \
     HOME=/home/user \
     PORT=8080 \

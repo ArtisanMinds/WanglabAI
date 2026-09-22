@@ -88,6 +88,8 @@ DeepSeek 请求身份独立于应用归因。凭据解析成功后，每个提�
 
 ## 模型体验
 
+图片转换使用 [`AttachmentStore.readImageRequest`](../../attachment/attachment/README.zh.md)，采用副本的实际 MIME 类型并传递取消信号。预览与下载仍读取原始字节。
+
 ### DeepSeek 请求
 
 #### 模型看到的内容

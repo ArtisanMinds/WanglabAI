@@ -360,7 +360,8 @@ export class ReactLoopAgent implements Agent {
               step,
               message: createAssistantMessage({
                 content,
-                source: { provider: request.provider, model: request.model },
+                source: { provider: request.provider, model: request.model,
+                  ...request.reasoningEffort === undefined ? {} : { reasoningEffort: request.reasoningEffort } },
               }),
               interrupted: true,
               ...assembler.usage === undefined ? {} : { usage: assembler.usage },
@@ -394,6 +395,7 @@ export class ReactLoopAgent implements Agent {
         source: {
           provider: request.provider,
           model: request.model,
+          ...request.reasoningEffort === undefined ? {} : { reasoningEffort: request.reasoningEffort },
           ...assembler.replayState !== undefined ? { replayState: assembler.replayState } : {},
         },
       })
@@ -505,7 +507,7 @@ export class ReactLoopAgent implements Agent {
 
     const request = markAgentLoopRequest(deepFreeze({
       ...header.config,
-      messages: boundaryMessages,
+      messages: session.resolveNativeContext(boundaryMessages, header.config),
       ...header.system !== undefined ? { system: header.system } : {},
       ...header.tools !== undefined ? { tools: header.tools } : {},
       sessionId: this.session.id,

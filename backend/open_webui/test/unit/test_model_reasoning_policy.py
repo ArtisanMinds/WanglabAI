@@ -31,6 +31,48 @@ def test_production_channel_efforts_are_shared_by_directory_and_dispatch(monkeyp
     })[1]
 
 
+def test_grok_47_uses_one_reasoning_policy_for_selection_dispatch_and_search(monkeypatch):
+    compose = json.loads((Path(__file__).resolve().parents[4] / "wangh/deploy/production/compose.json").read_text())
+    configured = json.loads(compose["services"]["webui"]["environment"]["WANGLAB_MODEL_REASONING_OVERRIDES"])
+    monkeypatch.setattr(model_reasoning, "MODEL_REASONING_OVERRIDES", configured)
+    model = {
+        "id": "grok-4.7", "api_type": "responses", "catalogProvider": "xai",
+        "catalogModelId": "grok-4.7",
+        "info": {"meta": {
+            "max_context_tokens": 256000,
+            "compaction_threshold_tokens": 220000,
+            "dsh": {"reasoning": "high", "compat": {"supportsLongCacheRetention": False}},
+            "capabilities": {"text": True, "vision": True},
+        }},
+    }
+    directory = dsh_web._managed_catalog_profile(model["id"], model)
+    route, dispatched = harness_runtime._dsh_profile_overrides(model)
+    assert directory["catalogProvider"] == "xai"
+    assert directory["reasoning"] == route["reasoning"] == "high"
+    entry = directory["models"][0]
+    assert entry["requestModelId"] == "grok-4.7"
+    assert entry["contextWindow"] == 256000
+    assert entry["compactionThresholdTokens"] == 220000
+    assert entry["input"] == ["text", "image"]
+    assert entry["reasoningEfforts"] == dispatched["reasoningEfforts"] == {
+        "low": "low", "medium": "medium", "high": "high", "xhigh": "xhigh",
+    }
+    assert entry["compat"] == {"supportsLongCacheRetention": False}
+    assert harness_runtime.harness_search_route_claims(
+        SimpleNamespace(model_id=model["id"], protocol="openai-responses"), model
+    ) == {
+        "search_protocol": "openai-responses", "search_model_id": "grok-4.7",
+        "search_family": "xai", "search_uses_run_model": True,
+    }
+
+
+@pytest.mark.parametrize("reasoning", [True, False, None])
+def test_discovery_reasoning_flags_are_not_profile_defaults(reasoning):
+    assert "reasoning" not in harness_runtime._dsh_profile_overrides({
+        "id": "custom", "reasoning": reasoning,
+    })[0]
+
+
 @pytest.mark.parametrize("model,effort,field,value", [
     ("gemini-3.1-pro-preview", "minimal", "thinkingLevel", "LOW"),
     ("gemini-3.1-pro-preview", "medium", "thinkingLevel", "HIGH"),
@@ -49,7 +91,7 @@ def test_relay_accepts_only_the_bound_model_and_its_authorized_native_id(monkeyp
     monkeypatch.setattr(agents, "_relay_claims", lambda _: {"agent_run_id": run.id})
     monkeypatch.setattr(agents.Agents, "get_run", lambda *_args, **_kwargs: run)
     monkeypatch.setattr(agents, "relay_run_eligible", lambda _: True)
-    monkeypatch.setattr(agents, "ensure_nonnegative_credit", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(agents, "ensure_sufficient_credit", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(agents, "_normalize_relay_run_protocol", lambda actual: actual)
     monkeypatch.setattr(agents, "load_agent_run_payload", lambda _: {"metadata": {}})
     monkeypatch.setattr(agents, "_resolve_authorized_relay_model", AsyncMock(return_value=(run.model_id, model)))

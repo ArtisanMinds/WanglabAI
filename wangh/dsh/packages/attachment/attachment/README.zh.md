@@ -10,6 +10,8 @@
 
 ## 模型体验
 
+模型适配器通过 `readImageRequest` 获取 `RequestImageAttachment` 中的编码字节和实际 MIME 类型，其 `attachment` 字段仍是原始持久引用。默认实现委托给 `readImage`；[本地实现](../attachment-local/README.zh.md)可以返回缓存的受限副本。预览与下载继续使用 `readImage`。
+
 该包通过角色无关的核心 `ImageBlock`，以及解析其持久引用的提供方适配器，间接影响模型。
 
 #### KV 缓存影响

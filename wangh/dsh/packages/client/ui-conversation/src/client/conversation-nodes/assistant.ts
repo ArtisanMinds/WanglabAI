@@ -9,6 +9,7 @@ import {
 import type {} from '@deepseek-ai/dsh-llm-retry/types'
 import type { AssistantChatData } from '../contract/chat-nodes.ts'
 import { CHAT_SYNTHETIC_SEQ_OFFSETS, chatNode } from './common.ts'
+import { registerUsageRequestConfig } from './request-config.ts'
 
 declare module '@deepseek-ai/dsh-client-ui-conversation/client' {
   interface ChatNodeDataMap {
@@ -166,7 +167,7 @@ function finalNode(
       time: event.time,
       turn: state.turn,
       step: state.step,
-      blocks: toAssistantBlocks(event.data.message.content),
+      blocks: compactBlocks(state.blocks),
       usage: event.data.usage,
       provenance: {
         provider: event.data.message.source.provider,
@@ -212,6 +213,10 @@ function fallbackState(context: ConversationNodeContext<AssistantState>): Assist
         final: match,
         usage: match.event.data.usage,
       }
+      continue
+    }
+    if (match.event.type === 'assistant/text-edit' && state?.final?.event.seq === match.event.data.messageSeq) {
+      state = { ...state, blocks: toAssistantBlocks(match.event.data.message.content) }
       continue
     }
     if (match.event.type === 'llm/retry' && state !== undefined) {
@@ -263,6 +268,7 @@ export const assistantDefinition: ConversationNodeDefinition<AssistantState> = {
   match: (event) => {
     if (event.type === 'step/start') return { id: `${event.data.turn}:${event.data.step}`, role: 'start' }
     if (event.type === 'assistant/chunk'
+      || event.type === 'assistant/text-edit'
       || (event.type === 'assistant/message' && isAppendSurfaceEvent(event))) {
       return { id: `${event.data.turn}:${event.data.step}`, role: 'update' }
     }
@@ -277,6 +283,11 @@ export const assistantDefinition: ConversationNodeDefinition<AssistantState> = {
   },
   update: (context, match) => {
     if (match.event.type === 'assistant/chunk') return updateChunk(context.state, match)
+    if (match.event.type === 'assistant/text-edit') {
+      return context.state.final?.event.seq === match.event.data.messageSeq
+        ? { ...context.state, blocks: toAssistantBlocks(match.event.data.message.content) }
+        : context.state
+    }
     if (match.event.type === 'assistant/message') {
       return {
         ...context.state,
@@ -329,5 +340,6 @@ export const assistantDefinition: ConversationNodeDefinition<AssistantState> = {
  * @param ctx - owning UI Conversation context.
  */
 export function registerAssistantConversationNode(ctx: Context): void {
+  registerUsageRequestConfig(ctx)
   ctx.conversationEvents.register(assistantDefinition)
 }

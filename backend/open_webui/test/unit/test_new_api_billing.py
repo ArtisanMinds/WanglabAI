@@ -5,8 +5,10 @@ import pytest
 
 from open_webui.utils.new_api_billing import (
     NewAPIBillingResolver,
+    NewAPIBillingRecord,
     log_matches_request_id,
     mark_new_api_billing_pending,
+    merge_new_api_billing_record,
     new_api_endpoint_identity,
     new_api_log_url,
     new_api_log_usage,
@@ -16,6 +18,19 @@ from open_webui.utils.new_api_billing import (
 )
 from open_webui.utils.credit.models import CompletionUsage
 from open_webui.utils.credit.usage import CreditDeduct
+
+
+def test_settled_buckets_do_not_retain_stale_provider_totals():
+    record = NewAPIBillingRecord.from_log("receipt", {
+        "request_id": "receipt", "quota": 100, "prompt_tokens": 10, "completion_tokens": 2,
+    })
+    merged = merge_new_api_billing_record({
+        "input_tokens": 9000, "output_tokens": 8000, "total_tokens": 17000, "totalTokens": 17000,
+    }, record)
+    assert merged["input_tokens"] == 10
+    assert merged["output_tokens"] == 2
+    assert "total_tokens" not in merged
+    assert "totalTokens" not in merged
 
 
 def test_base_url_removes_only_terminal_v1_segment():
@@ -218,7 +233,7 @@ def test_new_api_log_usage_reads_nested_gemini_usage_metadata():
     assert usage["new_api_quota"] == 900
 
 
-def test_new_api_log_usage_accepts_anthropic_cache_aliases():
+def test_new_api_log_usage_accepts_cache_creation_alias_in_inclusive_logs():
     usage = new_api_log_usage(
         {
             "request_id": "req-anthropic",
@@ -232,9 +247,87 @@ def test_new_api_log_usage_accepts_anthropic_cache_aliases():
 
     assert usage["prompt_tokens"] == 100
     assert usage["completion_tokens"] == 12
-    assert usage["uncached_input_tokens"] == 30
+    assert usage["uncached_input_tokens"] == 20
     assert usage["cache_read_tokens"] == 70
     assert usage["cache_write_tokens"] == 10
+
+
+@pytest.mark.parametrize("semantic", [
+    {"usage_semantic": "anthropic"},
+    {"claude": True},
+])
+def test_new_api_anthropic_log_keeps_prompt_separate_from_both_cache_buckets(semantic):
+    usage = new_api_log_usage({
+        "request_id": "req-anthropic-semantic",
+        "model_name": "deepseek-flash",
+        "prompt_tokens": 2,
+        "completion_tokens": 72,
+        "quota": 5000,
+        "other": {
+            **semantic, "cache_tokens": 201873,
+            "cache_write_tokens": 5160, "cache_creation_tokens": 5160,
+            "cache_creation_tokens_5m": 5160,
+        },
+    })
+    assert usage["uncached_input_tokens"] == 2
+    assert usage["cache_read_tokens"] == 201873
+    assert usage["cache_write_tokens"] == 5160
+    assert usage["input_tokens"] == 207035
+    assert usage["output_tokens"] == 72
+    assert usage["total_cost"] == 0.01
+    assert "total_tokens" not in usage
+
+
+def test_new_api_explicit_openai_semantic_overrides_legacy_claude_flag():
+    usage = new_api_log_usage({
+        "prompt_tokens": 115, "completion_tokens": 7,
+        "other": {
+            "claude": True, "usage_semantic": "openai",
+            "cache_tokens": 80, "cache_write_tokens": 10,
+        },
+    })
+    assert usage["uncached_input_tokens"] == 25
+    assert usage["input_tokens"] == 115
+
+
+@pytest.mark.parametrize("input_key,output_key,details_key", [
+    ("prompt_tokens", "completion_tokens", "prompt_tokens_details"),
+    ("input_tokens", "output_tokens", "input_tokens_details"),
+])
+def test_new_api_log_reads_nested_cache_write_details(input_key, output_key, details_key):
+    usage = new_api_log_usage({
+        "other": {"usage": {
+            input_key: 115, output_key: 7,
+            details_key: {"cached_tokens": 80, "cache_write_tokens": 10},
+        }},
+    })
+    assert usage["uncached_input_tokens"] == 25
+    assert usage["cache_read_tokens"] == 80
+    assert usage["cache_write_tokens"] == 10
+    assert usage["input_tokens"] == 115
+    assert usage["output_tokens"] == 7
+
+
+def test_new_api_log_prefers_reported_total_input_over_legacy_prompt_count():
+    usage = new_api_log_usage({
+        "prompt_tokens": 25, "completion_tokens": 7,
+        "other": {"input_tokens_total": 115, "cache_tokens": 80, "cache_write_tokens": 10},
+    })
+    assert usage["uncached_input_tokens"] == 25
+    assert usage["input_tokens"] == 115
+
+
+def test_new_api_log_sums_split_cache_creation_only_when_total_is_absent():
+    receipt = {
+        "prompt_tokens": 2, "completion_tokens": 7,
+        "other": {
+            "usage_semantic": "anthropic",
+            "cache_creation_tokens_5m": 8, "cache_creation_tokens_1h": 2,
+        },
+    }
+    assert new_api_log_usage(receipt)["cache_write_tokens"] == 10
+    receipt["other"]["cache_write_tokens"] = 0
+    assert new_api_log_usage(receipt)["cache_write_tokens"] == 0
 
 
 def test_pending_new_api_does_not_create_zero_credit_log(monkeypatch):

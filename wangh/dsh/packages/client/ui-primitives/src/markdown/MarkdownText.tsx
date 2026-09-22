@@ -14,7 +14,7 @@
 import { isValidElement, memo, useMemo, useRef } from 'react'
 import type { ReactNode } from 'react'
 import { IncrementalMarkdownParser } from './incremental.ts'
-import { parseGfm, parseGfmWithMath } from './parse.ts'
+import { parseGfmWithMath } from './parse.ts'
 import {
   collectReferenceTargets, createReferenceTargets, renderBlocks, renderFootnoteSection,
   wrapBlockChildren,
@@ -32,6 +32,7 @@ function renderSettled(
   fileMentions: MarkdownFileMentions | undefined,
   codePreferences: MarkdownCodePreferences | undefined,
   mediaActions: MarkdownMediaActions | undefined,
+  onTextChange: ((text: string) => Promise<void>) | undefined,
 ): ReactNode[] {
   const root = parseGfmWithMath(text)
   const targets = createReferenceTargets()
@@ -42,6 +43,8 @@ function renderSettled(
     codePreferences,
     mediaActions,
     fileMentions,
+    source: text,
+    onTextChange,
     targets,
     footnoteOrder: [],
     footnoteCounts: new Map(),
@@ -56,7 +59,7 @@ function renderSettled(
 
 /** Render one compact line through the same safe inline-node projection. */
 function renderInline(text: string, streaming: boolean): ReactNode[] {
-  const root = streaming ? parseGfm(text) : parseGfmWithMath(text)
+  const root = parseGfmWithMath(text)
   const first = root.children[0]
   if (first === undefined || (first.type !== 'paragraph' && first.type !== 'heading')) return [text]
   const targets = createReferenceTargets()
@@ -81,7 +84,7 @@ function renderInline(text: string, streaming: boolean): ReactNode[] {
  * final, so the tail continues from a copy of it each frame).
  */
 class StreamingRenderer {
-  private readonly parser = new IncrementalMarkdownParser(parseGfm)
+  private readonly parser = new IncrementalMarkdownParser(parseGfmWithMath)
   private generation = -1
   private frozenCount = 0
   private frozenElements: ReactNode[] = []
@@ -172,8 +175,8 @@ class StreamingRenderer {
 /**
  * Render untrusted assistant-authored Markdown as semantic React elements.
  * @param props - Markdown source text preserved by the session projection;
- * `streaming` parses and highlights fences incrementally while TeX stays plain
- * until finalization; `codeLabels`
+ * `streaming` parses and highlights fences incrementally; completed TeX renders
+ * immediately while unfinished display fences retain their source. `codeLabels`
  * forwards localized copy-button labels to fence CodeBlocks — pass a
  * reference-stable object (memoized per locale revision), because a new
  * identity discards the streaming render cache mid-message. `fileMentions`
@@ -186,7 +189,7 @@ class StreamingRenderer {
  * host file-content images render directly; media actions open host previews.
  */
 export const MarkdownText = memo(function MarkdownText({
-  text, streaming = false, inline = false, codeLabels, codePreferences, fileMentions, mediaActions,
+  text, streaming = false, inline = false, codeLabels, codePreferences, fileMentions, mediaActions, onTextChange,
 }: {
   text: string
   streaming?: boolean
@@ -196,6 +199,8 @@ export const MarkdownText = memo(function MarkdownText({
   codePreferences?: MarkdownCodePreferences | undefined
   fileMentions?: MarkdownFileMentions | undefined
   mediaActions?: MarkdownMediaActions | undefined
+  /** Save an explicit code edit as updated Markdown; never called while streaming. */
+  onTextChange?: ((text: string) => Promise<void>) | undefined
 }) {
   const streamRef = useRef<StreamingRenderer | null>(null)
   const streamLabelsRef = useRef<MarkdownCodeLabels | undefined>(codeLabels)
@@ -208,16 +213,19 @@ export const MarkdownText = memo(function MarkdownText({
     }
     if (!streaming) {
       streamRef.current = null
-      return renderSettled(text, codeLabels, fileMentions, codePreferences, mediaActions)
+      return renderSettled(text, codeLabels, fileMentions, codePreferences, mediaActions, onTextChange)
     }
-    if (streamRef.current === null || streamLabelsRef.current !== codeLabels || streamPreferencesRef.current !== codePreferences || streamMediaRef.current !== mediaActions) {
+    if (streamRef.current === null
+      || streamLabelsRef.current !== codeLabels
+      || streamPreferencesRef.current !== codePreferences
+      || streamMediaRef.current !== mediaActions) {
       streamRef.current = new StreamingRenderer(codeLabels, codePreferences, mediaActions)
       streamLabelsRef.current = codeLabels
       streamPreferencesRef.current = codePreferences
       streamMediaRef.current = mediaActions
     }
     return streamRef.current.render(text)
-  }, [text, streaming, inline, codeLabels, codePreferences, fileMentions, mediaActions])
+  }, [text, streaming, inline, codeLabels, codePreferences, fileMentions, mediaActions, onTextChange])
   return inline
     ? <span className={css.markdownInline}>{children}</span>
     : <div className={css.markdown}>{children}</div>

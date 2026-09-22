@@ -4,13 +4,15 @@ English | [中文](README.zh.md)
 
 `session.setPermission` delegates to the addressed Agent's permission service and returns `{applied, currentValue}`. `applied: false` requests consent to stop that conversation's execution resources without writing a failed command into its history. A running response rejects with `agent-busy`; deployments without the service return `permission-unavailable`.
 
-`session.create.permissionPreset` initializes only a fresh Session before publication. Resuming an existing Session preserves its recorded permissions, independently of the user's current new-chat default.
+`session.create.permissionPreset` initializes only a fresh Session before publication. Resuming an existing Session preserves its recorded permissions, independently of the user's current new-chat default. The response's `created` flag is true only for the creating request, not a retry, concurrent adopter, or cold resume; embedding hosts use it to apply new-conversation capability defaults without replacing existing choices. Older hosts omit this flag.
+
+`session.editAssistantText` saves one existing assistant text block in an idle conversation. It checks the editor's original text, rejects stale writers, and acknowledges only after persistence flushes. The correction preserves message identity, non-text blocks, original usage, and time; provider replay signatures are discarded for the edited response. Forks inherit visible corrections to their retained messages without rewriting the shared seed. Embedding hosts authorize the addressed session and deny this operation in read-only inspection.
 
 The API gateway shared by every client consists of the TypeScript API contract (`src/api/`, zero Node dependencies, importable from the browser), the fetch carrier pair (`src/fetch/`: `toFetchHandler` on the host side, `AbstractApiClient` plus platform subclasses on the client side), and the host-side implementation (`src/api-proxy.ts`: `createApiProxy` plus the default-exported `ApiProxyService` gateway plugin — config `{nativeOpen?, persistSelectedModelAsDefault?, sessionExportCompressionLevel?, liveAgentIdleTimeoutMinutes?, liveAgentReapIntervalSeconds?}`, provides `ctx.apiProxy`). This package registers no routes; carriers such as HTTP wrap `ctx.apiProxy` themselves. The shipped Web composition lives in [`packages/bundle/web-app/cordis.patch.yml`](../../bundle/web-app/cordis.patch.yml), while its default Agent model selection belongs to [`@deepseek-ai/dsh-agent-default-model`](../../core/agent-default-model/README.md) in the base bundle. `persistSelectedModelAsDefault` defaults to `true` for standalone DSH; an embedding whose host owns the next-chat default can disable it so a per-session model switch does not mutate shared settings.
 
-Chat (`minimal`) enables ordinary file, Shell, document, and Fetch tools; Search requires explicit selection, and Skills and specialized tools are unavailable. Work (`standard`) adds required native tools for Search, tasks, background jobs, and Ask Question. Subagent startup, follow-up, and delegated workflows require explicit consent in every mode that offers them. Goal tools remain available in Work, but starting an ongoing goal requires an explicit user request.
+Chat (`minimal`) enables ordinary file, Shell, document, and Fetch tools; Search requires explicit selection, and Skills and specialized tools are unavailable. Work (`standard`) adds required native tools for Search, tasks, background jobs, and Ask Question. Subagent startup, follow-up, and delegated workflows require explicit consent in every mode that offers them. Work retains goal inspection and updates; model-driven goal creation is opt-in, and starting an ongoing goal still requires an explicit user request.
 
-`tool.list` marks required tools and groups delegation tools under `subagents`. `tool.select` and cold resume retain required tools. Delegation defaults off, including custom modes and legacy selections without `subagentsEnabled: true`. The scoped registry enforces schema availability and execution; the subagent service also checks the root conversation's current consent before startup or follow-up, including descendant calls. Read and interrupt operations remain available. The legacy empty Skill selection immediately paired with automatic tool initialization before the first turn is not a user choice; later or user-marked Skill selections are preserved. The [delegation decision](../../../.agents/notes/implemented/feature/2026-09-13-explicit-subagent-consent.md) owns this permission.
+`tool.list` marks required tools and separates `subagents` from `workflow` tools. `tool.select` and cold resume retain required tools. Selected names control each group independently, while `subagentsEnabled: true` remains the shared explicit delegation authorization. Delegation defaults off, including custom modes and legacy selections without that authorization. The scoped registry enforces schema availability and execution; the subagent service also checks the root conversation's current consent before startup or follow-up, including descendant calls. Read and interrupt operations remain available. The legacy empty Skill selection immediately paired with automatic tool initialization before the first turn is not a user choice; later or user-marked Skill selections are preserved. The [delegation decision](../../../.agents/notes/implemented/feature/2026-09-13-explicit-subagent-consent.md) owns this permission.
 
 `session.list` accepts an optional `sessionIds` selection and passes it into persistence before reading headers. WangH supplies this selection from authenticated chat ownership. Cold history inspection and explicit-id resumption also select only the requested identity.
 
@@ -96,11 +98,11 @@ The image catalog's `imageGeneration` field advertises resolutions and aspect ra
 
 ## Model Experience
 
-None, as the package defines the client↔host wire contract and carriers; nothing here reaches a model request.
+Client actions can persist conversation text through the Session log. Saving a code correction makes its text available to subsequent requests when that response remains in context; the save itself calls no model. The carrier adds no prompt content.
 
 #### KV Cache effect
 
-None; this package neither assembles nor sends a provider request.
+A saved correction changes retained history from its edited message onward. The carrier itself neither assembles nor sends a provider request.
 
 ## Known Limitations and Deferred Work
 

@@ -49,6 +49,17 @@
 	const iconClass =
 		'flex size-8 shrink-0 items-center justify-center rounded-lg text-gray-500 hover:bg-gray-100 disabled:opacity-40 dark:hover:bg-gray-800';
 	const fieldClass = 'flex min-w-0 flex-col gap-1.5 text-xs text-gray-500 dark:text-gray-400';
+	const modelProviders = {
+		openai: 'OpenAI',
+		anthropic: 'Anthropic',
+		deepseek: 'DeepSeek',
+		google: 'Google',
+		xai: 'xAI',
+		moonshotai: 'Moonshot AI',
+		zai: 'Z.AI',
+		mistral: 'Mistral',
+		minimax: 'MiniMax'
+	};
 
 	const parseHeaders = (): Record<string, string> | undefined => {
 		if (!headers.trim()) return undefined;
@@ -123,7 +134,7 @@
 	};
 
 	const addModel = async () => {
-		modelRows = [...modelRows, { id: '', name: '' }];
+		modelRows = [...modelRows, { id: '', name: '', catalogProvider: '' }];
 		await tick();
 		form.querySelector<HTMLInputElement>(`[data-model-id="${modelRows.length - 1}"]`)?.focus();
 	};
@@ -135,6 +146,7 @@
 
 <form
 	class="connection-editor min-w-0"
+	class:direct
 	bind:this={form}
 	on:submit|preventDefault|stopPropagation={submit}
 >
@@ -227,6 +239,7 @@
 						<div class="model-row model-columns text-xs text-gray-500 dark:text-gray-400" aria-hidden="true">
 							<span>{$i18n.t('Upstream model ID')}</span>
 							<span>{$i18n.t('Display name (optional)')}</span>
+							{#if !direct}<span>{$i18n.t('Model provider')}</span>{/if}
 						</div>
 						{#each modelRows as model, index}
 							<div
@@ -254,6 +267,24 @@
 										placeholder={model.id || $i18n.t('Display name (optional)')}
 									/>
 									</label>
+									{#if !direct}
+										<label class="model-provider min-w-0">
+											<span class="model-mobile-label">{$i18n.t('Model provider')}</span>
+											<select
+												class={`${inputClass} dark:bg-gray-900`}
+												bind:value={model.catalogProvider}
+												aria-label={`${$i18n.t('Model provider')} ${index + 1}`}
+											>
+												<option value="">{$i18n.t('Custom')}</option>
+												{#each Object.entries(modelProviders) as [provider, label]}
+													<option value={provider}>{label}</option>
+												{/each}
+												{#if model.catalogProvider && !(model.catalogProvider in modelProviders)}
+													<option value={model.catalogProvider}>{model.catalogProvider}</option>
+												{/if}
+											</select>
+										</label>
+									{/if}
 									<Tooltip content={$i18n.t('Remove model')}>
 										<button
 											type="button"
@@ -342,9 +373,12 @@
 	}
 	.model-row {
 		display: grid;
-		grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr) 2rem;
+		grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr) minmax(5rem, 0.65fr) 2rem;
 		align-items: center;
 		gap: 0.5rem;
+	}
+	.connection-editor.direct .model-row {
+		grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr) 2rem;
 	}
 	.model-mobile-label {
 		display: none;
@@ -359,7 +393,8 @@
 		.model-columns {
 			display: none;
 		}
-		.model-row {
+		.model-row,
+		.connection-editor.direct .model-row {
 			grid-template-columns: minmax(0, 1fr) 2rem;
 		}
 		.model-id {
@@ -369,6 +404,10 @@
 		.model-name {
 			grid-column: 1;
 			grid-row: 2;
+		}
+		.model-provider {
+			grid-column: 1;
+			grid-row: 3;
 		}
 	}
 </style>

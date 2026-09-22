@@ -14,6 +14,7 @@ type TurnUsageMetricProps = Pick<PropsRuntime<'conversation.chat.turnUsage'>, 't
 export const TurnUsageMetric = memo(function TurnUsageMetric({ turn, usage: native, useStore, t }: TurnUsageMetricProps) {
   const raw = useStore(state => state.turnCosts[String(turn)])
   const receipt = useStore(state => state.turnUsages[String(turn)])
+  const options = useStore(state => state.turnOptions[String(turn)])
   const pending = useStore(state => state.summary?.state === 'pending' && state.summary.turn === turn)
   const cost = raw === undefined ? null : formatCost(raw)
   const complete = receipt !== undefined && (native === undefined || (
@@ -27,7 +28,7 @@ export const TurnUsageMetric = memo(function TurnUsageMetric({ turn, usage: nati
     ...(native?.reasoningTokens !== undefined && receipt.outputTokens === native.outputTokens
       ? { reasoningTokens: native.reasoningTokens } : {}),
   } : native
-  return <TurnUsagePanel usage={usage} t={t} cost={<div className={css.cost}>
+  return <TurnUsagePanel usage={usage} options={options} t={t} cost={<div className={css.cost}>
     <span>{t('message.turnUsage.cost')}</span>
     <span>{cost ?? t(pending ? 'message.turnUsage.settling' : 'message.turnUsage.unavailable')}</span>
   </div>} />

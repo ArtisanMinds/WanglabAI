@@ -67,7 +67,7 @@ describe('Tooltip', () => {
     // jsdom rects are all-zero: right placement lands at the +10 gutter, then
     // the zero-width measured rect clamps to the 12px edge margin (10 + 12).
     expect(bubble.style.left).toBe('22px')
-    expect(bubble.style.top).toBe('0px')
+    expect(bubble.style.top).toBe('12px')
     fireEvent.mouseLeave(anchor)
     expect(screen.queryByRole('tooltip')).toBeNull()
   })
@@ -87,6 +87,42 @@ describe('Tooltip', () => {
     expect(bubble.style.top).toBe('8px')
     fireEvent.blur(anchor)
     expect(screen.queryByRole('tooltip')).toBeNull()
+  })
+
+  it('places a menu hint on the left when the right viewport edge has no room', () => {
+    const spy = vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      if (this.getAttribute('role') !== 'tooltip') return new DOMRect(900, 100, 100, 40)
+      const left = Number.parseFloat(this.style.left) - (this.dataset.side === 'left' ? 200 : 0)
+      return new DOMRect(left, Number.parseFloat(this.style.top) - 20, 200, 40)
+    })
+    try {
+      render(<Tooltip label="Menu explanation" side="right"><button type="button">anchor</button></Tooltip>)
+      fireEvent.mouseEnter(screen.getByText('anchor'))
+      expect(screen.getByRole('tooltip').dataset.side).toBe('left')
+      expect(screen.getByRole('tooltip').style.left).toBe('890px')
+    } finally {
+      spy.mockRestore()
+    }
+  })
+
+  it('dismisses stale hints when scrolling, pressing Escape or clicking the control', () => {
+    render(<Tooltip label="Menu explanation"><button type="button">anchor</button></Tooltip>)
+    const anchor = screen.getByText('anchor')
+    for (const dismiss of [
+      () => fireEvent.scroll(window),
+      () => fireEvent.keyDown(window, { key: 'Escape' }),
+      () => fireEvent.pointerDown(anchor),
+    ]) {
+      fireEvent.mouseEnter(anchor)
+      expect(screen.getByRole('tooltip')).toBeTruthy()
+      dismiss()
+      expect(screen.queryByRole('tooltip')).toBeNull()
+    }
+    fireEvent.focus(anchor)
+    expect(screen.queryByRole('tooltip')).toBeNull()
+    fireEvent.blur(anchor)
+    fireEvent.focus(anchor)
+    expect(screen.getByRole('tooltip')).toBeTruthy()
   })
 
   // jsdom's default rects are all-zero, so the clamp tests stub the measured

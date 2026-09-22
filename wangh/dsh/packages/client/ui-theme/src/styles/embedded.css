@@ -2,12 +2,14 @@
 @font-face {
   font-family: Inter;
   src: url('/assets/fonts/Inter-Variable.ttf');
+  font-weight: 100 900;
   font-display: swap;
 }
 
 @font-face {
   font-family: Vazirmatn;
   src: url('/assets/fonts/Vazirmatn-Variable.ttf');
+  font-weight: 100 900;
   font-display: swap;
 }
 
@@ -33,9 +35,9 @@ body {
   --dsw-font-markdown-h1: 600 1.5rem/2rem var(--dsw-font-family);
   --dsw-font-markdown-h2: 600 1.25rem/1.75rem var(--dsw-font-family);
   --dsw-font-markdown-h3: 600 1.125rem/1.75rem var(--dsw-font-family);
-  --dsw-markdown-heading-margin: 8px 0;
-  --dsw-markdown-paragraph-margin: 4px 0;
-  --dsw-markdown-list-margin: 4px 0;
+  --dsw-markdown-heading-margin: 20px 0 8px;
+  --dsw-markdown-paragraph-margin: 12px 0;
+  --dsw-markdown-list-margin: 8px 0;
   --dsw-markdown-rule-margin: 16px 0;
 }
 

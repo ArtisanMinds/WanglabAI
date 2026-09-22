@@ -91,6 +91,7 @@ export function DetailsPanel({
   downloadUrl,
   changeEntry,
   listFileChanges,
+  compareFiles,
   quoteFile,
   conversationHidden,
   toggleConversation,
@@ -156,6 +157,7 @@ export function DetailsPanel({
           {...(downloadUrl === undefined ? {} : { downloadUrl })}
           {...(changeEntry === undefined ? {} : { changeEntry })}
           {...(listFileChanges === undefined ? {} : { listChanges: listFileChanges })}
+          {...(compareFiles === undefined ? {} : { compareFiles })}
           onOpenChange={(change) => {
             actions.setFile(null)
             actions.select(change.target)

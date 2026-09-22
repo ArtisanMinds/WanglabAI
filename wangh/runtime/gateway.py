@@ -1,4 +1,5 @@
 import asyncio
+import fcntl
 import base64
 import errno
 import hashlib
@@ -10,9 +11,11 @@ import shutil
 import signal
 import stat as stat_module
 import subprocess
+import tempfile
 import threading
 import time
 import uuid
+from functools import wraps
 from contextlib import asynccontextmanager, contextmanager, suppress
 from pathlib import Path
 from typing import AsyncIterator, Iterator, NoReturn
@@ -27,7 +30,7 @@ if os.name == "posix":
 import httpx
 from fastapi import (
     FastAPI,
-    File,
+    Depends,
     HTTPException,
     Query,
     Request,
@@ -38,6 +41,9 @@ from fastapi import (
 )
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from starlette.background import BackgroundTask
+from starlette.datastructures import UploadFile as StarletteUploadFile
+from starlette.exceptions import HTTPException as StarletteHTTPException
+from starlette.formparsers import MultiPartException
 from websockets.asyncio.client import connect as websocket_connect
 from websockets.exceptions import ConnectionClosed
 
@@ -79,6 +85,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 app = FastAPI(lifespan=lifespan)
 
 UPLOAD_CHUNK_BYTES = 1024 * 1024
+MAX_UPLOAD_BYTES = 512 * 1024 * 1024
+MAX_MULTIPART_BYTES = MAX_UPLOAD_BYTES + 1024 * 1024
+UPLOAD_TOO_LARGE = "File exceeds the 512 MiB upload limit"
 PROMPT_RECEIPT_LIMIT = 4096
 PROMPT_HISTORY_PAGE_SIZE = 200
 PROMPT_HISTORY_MAX_PAGES = 50
@@ -225,6 +234,19 @@ def _trash_root() -> Path:
     return _workspace_root() / TRASH_DIRECTORY_NAME
 
 
+def _locked_trash_operation(operation):
+    @wraps(operation)
+    def locked(*args, **kwargs):
+        root = _trash_root()
+        root.mkdir(mode=0o700, parents=True, exist_ok=True)
+        # The storage manager uses this same lock for offline retention cleanup.
+        descriptor = os.open(root / ".lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(descriptor, "a+") as lock:
+            fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+            return operation(*args, **kwargs)
+    return locked
+
+
 def _workspace_entry(value: str, workspace_root: str | None = None) -> tuple[Path, str]:
     root = _workspace_root()
     candidate = Path(value)
@@ -271,6 +293,7 @@ def _write_trash_metadata(bucket: Path, metadata: dict[str, object]) -> None:
     os.replace(temporary, target)
 
 
+@_locked_trash_operation
 def _trash_workspace_entry(path: str, trash_id: str, workspace_root: str | None = None) -> dict[str, object]:
     source, relative = _workspace_entry(path, workspace_root)
     if not source.exists() and not source.is_symlink():
@@ -312,6 +335,7 @@ def _trash_workspace_entry(path: str, trash_id: str, workspace_root: str | None 
     }
 
 
+@_locked_trash_operation
 def _restore_workspace_entry(trash_id: str, workspace_root: str | None = None) -> dict[str, object]:
     bucket = _trash_bucket(trash_id)
     try:
@@ -322,6 +346,8 @@ def _restore_workspace_entry(trash_id: str, workspace_root: str | None = None) -
             detail="WangH trash entry not found",
         ) from exc
     original = metadata.get("original_path") if isinstance(metadata, dict) else None
+    if isinstance(metadata, dict) and metadata.get("purged_at"):
+        raise HTTPException(status_code=404, detail="Trash entry has expired")
     if not isinstance(original, str):
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
@@ -356,6 +382,8 @@ def _workspace_trash(workspace_root: str) -> list[dict[str, object]]:
             metadata = json.loads((bucket / "metadata.json").read_text(encoding="utf-8"))
         except FileNotFoundError:
             continue  # A trash operation has not committed its metadata yet.
+        if metadata.get("purged_at"):
+            continue
         original = (_workspace_root() / metadata["original_path"]).resolve(strict=False)
         if not original.is_relative_to(scope) or original == scope:
             continue
@@ -374,6 +402,7 @@ def _workspace_trash(workspace_root: str) -> list[dict[str, object]]:
     return sorted(entries, key=lambda item: item["deleted_at"], reverse=True)
 
 
+@_locked_trash_operation
 def _purge_trash_entries(trash_ids: list[str] | None, workspace_root: str | None = None) -> dict[str, int]:
     root = _trash_root()
     if workspace_root is not None:
@@ -382,7 +411,7 @@ def _purge_trash_entries(trash_ids: list[str] | None, workspace_root: str | None
             raise HTTPException(status_code=403, detail="Trash entry is outside the workspace")
         trash_ids = sorted(eligible) if trash_ids is None else trash_ids
     if trash_ids is None:
-        candidates = list(root.iterdir()) if root.exists() else []
+        candidates = [entry for entry in root.iterdir() if re.fullmatch(r"[0-9a-f]{32}", entry.name)] if root.exists() else []
     else:
         candidates = [_trash_bucket(trash_id) for trash_id in dict.fromkeys(trash_ids)]
     purged = 0
@@ -515,6 +544,7 @@ async def workspace_storage(request: Request, root: str = Query(...), directory:
         "quota_scope": _workspace_quota_scope() if metered else "general",
         "quota_used_bytes": quota_used,
         "quota_bytes": _workspace_quota_bytes() if metered else 0,
+        "disk_available_bytes": (_workspace_pool(scope) or {}).get("available_bytes", 0),
     }
 
 
@@ -2589,14 +2619,25 @@ async def _store_upload(
     )
 
     try:
+        if file.size is not None and file.size > MAX_UPLOAD_BYTES:
+            raise HTTPException(status_code=413, detail=UPLOAD_TOO_LARGE)
         await asyncio.to_thread(
             destination_directory.mkdir,
             mode=0o700,
             parents=True,
             exist_ok=True,
         )
+        disk_available = (await asyncio.to_thread(_workspace_pool, destination_directory) or {}).get("available_bytes", 0)
+        if file.size is not None and file.size > disk_available:
+            raise HTTPException(status_code=507, detail="Insufficient storage space")
+        if soft_quota and file.size is not None and used_bytes + file.size > quota_bytes:
+            raise OSError(errno.EDQUOT, "Harness workspace quota exceeded")
         handle = await asyncio.to_thread(open, temporary, "xb")
         while chunk := await file.read(UPLOAD_CHUNK_BYTES):
+            if written + len(chunk) > MAX_UPLOAD_BYTES:
+                raise HTTPException(status_code=413, detail=UPLOAD_TOO_LARGE)
+            if written + len(chunk) > disk_available:
+                raise HTTPException(status_code=507, detail="Insufficient storage space")
             if soft_quota and used_bytes + written + len(chunk) > quota_bytes:
                 raise OSError(errno.EDQUOT, "Harness workspace quota exceeded")
             await asyncio.to_thread(handle.write, chunk)
@@ -2622,7 +2663,9 @@ async def _store_upload(
         finally:
             await asyncio.to_thread(os.close, directory_fd)
     except OSError as exc:
-        if exc.errno in {errno.EDQUOT, errno.ENOSPC}:
+        if exc.errno == errno.ENOSPC:
+            raise HTTPException(status_code=507, detail="Insufficient storage space") from exc
+        if exc.errno == errno.EDQUOT:
             raise HTTPException(
                 status_code=status.HTTP_413_CONTENT_TOO_LARGE,
                 detail="Harness workspace quota exceeded",
@@ -2643,11 +2686,61 @@ async def _store_upload(
     return {"path": str(destination), "size": written}
 
 
+async def _bounded_workspace_upload(request: Request):
+    _verify_terminal_key(request)
+    declared_size = None
+    for header, maximum in (("x-file-size", MAX_UPLOAD_BYTES), ("content-length", MAX_MULTIPART_BYTES)):
+        raw = request.headers.get(header)
+        if raw is not None:
+            try:
+                declared = int(raw)
+            except ValueError as error:
+                raise HTTPException(status_code=400, detail="Invalid upload size") from error
+            if declared < 0:
+                raise HTTPException(status_code=400, detail="Invalid upload size")
+            if declared > maximum:
+                raise HTTPException(status_code=413, detail=UPLOAD_TOO_LARGE)
+            if header == "x-file-size":
+                declared_size = declared
+    if declared_size is not None:
+        available = await asyncio.to_thread(
+            lambda: min(shutil.disk_usage(_workspace_root()).free, shutil.disk_usage(tempfile.gettempdir()).free)
+        )
+        if declared_size > available:
+            raise HTTPException(status_code=507, detail="Insufficient storage space")
+    received = 0
+
+    async def receive():
+        nonlocal received
+        message = await request.receive()
+        if message["type"] == "http.disconnect":
+            raise MultiPartException("Upload cancelled")
+        received += len(message.get("body", b""))
+        if received > MAX_MULTIPART_BYTES:
+            raise MultiPartException(UPLOAD_TOO_LARGE)
+        return message
+
+    try:
+        async with Request(request.scope, receive).form(max_files=1, max_fields=0) as form:
+            file = form.get("file")
+            if not isinstance(file, StarletteUploadFile):
+                raise HTTPException(status_code=400, detail="A file is required")
+            yield file
+    except (MultiPartException, StarletteHTTPException) as error:
+        if getattr(error, "detail", None) == UPLOAD_TOO_LARGE or getattr(error, "message", None) == UPLOAD_TOO_LARGE:
+            raise HTTPException(status_code=413, detail=UPLOAD_TOO_LARGE) from error
+        raise
+    except OSError as error:
+        if error.errno in {errno.ENOSPC, errno.EDQUOT}:
+            raise HTTPException(status_code=507, detail="Insufficient storage space") from error
+        raise
+
+
 @app.post("/files/upload")
 async def upload_file(
     request: Request,
     directory: str = Query(...),
-    file: UploadFile = File(...),
+    file: UploadFile = Depends(_bounded_workspace_upload),
 ) -> dict[str, str | int]:
     _verify_terminal_key(request)
     # Serialize gateway uploads so two concurrent streams cannot both pass the
@@ -2729,6 +2822,43 @@ async def purge_workspace_trash(request: Request) -> dict[str, int]:
         raise HTTPException(status_code=400, detail="Invalid WangH trash ids")
     async with _workspace_trash_lock:
         return await asyncio.to_thread(_purge_trash_entries, trash_ids, body.get("workspace_root"))
+
+
+@app.post("/files/compare")
+async def compare_workspace_files(request: Request) -> StreamingResponse:
+    """Carry cancellation through the executor proxy while comparison awaits headers."""
+    _verify_terminal_key(request)
+    body = await request.body()
+    if len(body) > 32 * 1024:
+        raise HTTPException(status_code=413, detail="Comparison request is too large")
+    upstream_request = request.app.state.client.build_request(
+        "POST", f"{TERMINAL_ORIGIN}/files/compare",
+        headers=_request_headers(request, False), content=body,
+    )
+    send = asyncio.create_task(request.app.state.client.send(upstream_request, stream=True))
+
+    async def wait_for_disconnect():
+        while (await request.receive())["type"] != "http.disconnect":
+            pass
+
+    disconnected = asyncio.create_task(wait_for_disconnect())
+    forwarded = False
+    try:
+        done, _ = await asyncio.wait({send, disconnected}, return_when=asyncio.FIRST_COMPLETED)
+        if disconnected in done:
+            raise HTTPException(status_code=499, detail="Comparison cancelled")
+        response = await send
+        forwarded = True
+        return StreamingResponse(
+            response.aiter_raw(), status_code=response.status_code,
+            headers=_response_headers(response), background=BackgroundTask(response.aclose),
+        )
+    finally:
+        disconnected.cancel()
+        send.cancel()
+        await asyncio.gather(send, disconnected, return_exceptions=True)
+        if not forwarded and not send.cancelled() and send.exception() is None:
+            await send.result().aclose()
 
 
 @app.api_route(

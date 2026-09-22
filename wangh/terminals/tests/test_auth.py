@@ -1,10 +1,24 @@
 import asyncio
 import json
+import pytest
 
 from fastapi import HTTPException
 
 from terminals.config import settings
 from terminals.routers import auth, proxy
+
+
+@pytest.mark.parametrize("user_id", ["user-a", ""])
+def test_admin_api_rejects_user_scoped_service_key(monkeypatch, user_id):
+    monkeypatch.setattr(settings, "api_key", "service-secret")
+    with pytest.raises(HTTPException) as error:
+        asyncio.run(auth.verify_admin_api_key("Bearer service-secret", user_id))
+    assert error.value.status_code == 403
+
+
+def test_admin_api_accepts_control_plane_service_key(monkeypatch):
+    monkeypatch.setattr(settings, "api_key", "service-secret")
+    asyncio.run(auth.verify_admin_api_key("Bearer service-secret", None))
 
 
 class FakeWebSocket:

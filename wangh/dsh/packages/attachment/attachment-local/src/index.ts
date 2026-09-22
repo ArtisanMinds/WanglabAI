@@ -4,14 +4,16 @@ import { join, resolve } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 import { AttachmentStore } from '@deepseek-ai/dsh-attachment'
-import type { ImageAttachmentLimits, ImageAttachmentRef, SaveImageAttachment, StoredImageAttachment } from '@deepseek-ai/dsh-attachment'
+import type { ImageAttachmentLimits, ImageAttachmentRef, RequestImageAttachment, SaveImageAttachment, StoredImageAttachment } from '@deepseek-ai/dsh-attachment'
 import { resolveDshHome } from '@deepseek-ai/dsh-home-paths'
 import { readImageFile, saveImageFile, validateImageFile } from './store.ts'
+import { readRequestImageFile } from './request-image.ts'
+import type { RequestImagePolicy } from './request-image.ts'
 
 export { readImageFile, saveImageFile, validateImageFile } from './store.ts'
 
 /** Default maximum encoded bytes for one image. */
-export const DEFAULT_MAX_IMAGE_BYTES = 3.5 * 1024 * 1024
+export const DEFAULT_MAX_IMAGE_BYTES = 10 * 1024 * 1024
 /** Default maximum images in one prompt. */
 export const DEFAULT_MAX_IMAGES_PER_MESSAGE = 20
 /** Default maximum aggregate image bytes in one prompt. */
@@ -19,13 +21,14 @@ export const DEFAULT_MAX_MESSAGE_IMAGE_BYTES = 100 * 1024 * 1024
 /** Default maximum intrinsic pixels for one image. */
 export const DEFAULT_MAX_IMAGE_PIXELS = 40_000_000
 /**
- * Default maximum intrinsic width and height for one image. Deployed model
- * routes reject any request whose history carries an image with a side above
- * 2000px once the request holds many images, and an admitted image rides
- * every later request of its session, so admission refuses at the same line
- * to keep the durable history streamable.
+ * Maximum source dimensions. Provider requests use a separate bounded copy,
+ * so ordinary large uploads remain available at their original resolution.
  */
-export const DEFAULT_MAX_IMAGE_DIMENSION = 2000
+export const DEFAULT_MAX_IMAGE_DIMENSION = 8192
+/** Maximum side length sent to deployed model routes. */
+export const DEFAULT_REQUEST_IMAGE_MAX_DIMENSION = 2000
+/** Maximum encoded bytes sent to deployed model routes for one image. */
+export const DEFAULT_REQUEST_IMAGE_MAX_BYTES = 3.5 * 1024 * 1024
 
 /** Local attachment backend configuration. */
 export interface Config {
@@ -41,6 +44,10 @@ export interface Config {
   maxImagePixels?: number
   /** Maximum intrinsic width and maximum intrinsic height accepted for one image. */
   maxImageDimension?: number
+  /** Maximum width and height in the model-request copy. */
+  requestImageMaxDimension?: number
+  /** Encoded-byte bound for the model-request copy. */
+  requestImageMaxBytes?: number
 }
 
 /** Persistent content-addressed local attachment store. */
@@ -52,11 +59,15 @@ export class LocalAttachmentStore extends AttachmentStore {
     maxMessageImageBytes: z.number().step(1).min(1).default(DEFAULT_MAX_MESSAGE_IMAGE_BYTES),
     maxImagePixels: z.number().step(1).min(1).default(DEFAULT_MAX_IMAGE_PIXELS),
     maxImageDimension: z.number().step(1).min(1).default(DEFAULT_MAX_IMAGE_DIMENSION),
+    requestImageMaxDimension: z.number().step(1).min(1).default(DEFAULT_REQUEST_IMAGE_MAX_DIMENSION),
+    requestImageMaxBytes: z.number().step(1).min(1).default(DEFAULT_REQUEST_IMAGE_MAX_BYTES),
   })
 
   /** Absolute versioned storage root. */
   readonly root: string
   readonly imageLimits: ImageAttachmentLimits
+  /** Resolved model-request image limits. */
+  readonly requestImagePolicy: Readonly<RequestImagePolicy>
 
   constructor(ctx: Context, config: Config) {
     super(ctx)
@@ -68,6 +79,10 @@ export class LocalAttachmentStore extends AttachmentStore {
       maxImagePixels: config.maxImagePixels ?? DEFAULT_MAX_IMAGE_PIXELS,
       maxImageDimension: config.maxImageDimension ?? DEFAULT_MAX_IMAGE_DIMENSION,
       mediaTypes: Object.freeze(['image/png', 'image/jpeg', 'image/webp', 'image/gif'] as const),
+    })
+    this.requestImagePolicy = Object.freeze({
+      maxDimension: config.requestImageMaxDimension ?? DEFAULT_REQUEST_IMAGE_MAX_DIMENSION,
+      maxBytes: config.requestImageMaxBytes ?? DEFAULT_REQUEST_IMAGE_MAX_BYTES,
     })
   }
 
@@ -81,6 +96,11 @@ export class LocalAttachmentStore extends AttachmentStore {
 
   async readImage(ref: ImageAttachmentRef, signal?: AbortSignal): Promise<StoredImageAttachment> {
     return readImageFile(this.root, ref, signal)
+  }
+
+  override async readImageRequest(ref: ImageAttachmentRef, signal?: AbortSignal): Promise<RequestImageAttachment> {
+    const original = await this.readImage(ref, signal)
+    return readRequestImageFile(this.root, original, this.requestImagePolicy, signal)
   }
 }
 

@@ -142,6 +142,7 @@ export function mergeManagedConnectionModels<
 type ModelFields = {
 	id: string;
 	name: string;
+	catalogProvider?: string;
 	contextWindow?: number;
 	maxTokens?: number;
 };
@@ -168,6 +169,9 @@ function modelFields(value: unknown, api: string, sourceId?: string): ModelField
 		return {
 			id,
 			name: String(model.name ?? model.display_name ?? ''),
+			catalogProvider: String(
+				model.catalogProvider ?? model.catalog_provider ?? model.provider_family ?? model.family ?? ''
+			).trim(),
 			contextWindow: capacity(model.contextWindow ?? model.context_window ?? model.context_length),
 			maxTokens: capacity(model.maxTokens ?? model.max_tokens ?? model.max_output_tokens)
 		};
@@ -177,7 +181,7 @@ function modelFields(value: unknown, api: string, sourceId?: string): ModelField
 		.map((part) => part.trim());
 	const upstream = api === 'mix_think' && parts.length === 3 ? parts[1] : parts.at(-1);
 	const id = (sourceId ?? upstream ?? '').split(',', 1)[0].trim();
-	return { id, name: parts.length > 1 ? parts[0] : '' };
+	return { id, name: parts.length > 1 ? parts[0] : '', catalogProvider: '' };
 }
 
 /** Edit the fields exposed by the provider form while retaining the original model records. */
@@ -200,6 +204,7 @@ export function connectionModelDrafts(config: ModelConnectionConfig): Connection
 const fieldAliases = {
 	id: ['id', 'model'],
 	name: ['name', 'display_name'],
+	catalogProvider: ['catalogProvider', 'catalog_provider', 'provider_family', 'family'],
 	contextWindow: ['contextWindow', 'context_window', 'context_length'],
 	maxTokens: ['maxTokens', 'max_tokens', 'max_output_tokens']
 } as const;

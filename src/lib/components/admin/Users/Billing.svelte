@@ -8,6 +8,8 @@
 	import { theme } from '$lib/stores';
 	import 'flatpickr/dist/flatpickr.css';
 	import Spinner from '$lib/components/common/Spinner.svelte';
+	import Tooltip from '$lib/components/common/Tooltip.svelte';
+	import ArrowPath from '$lib/components/icons/ArrowPath.svelte';
 
 	const maxDimensions = 20;
 	const echartsTheme = $theme.includes('dark') ? 'dark' : 'light';
@@ -76,12 +78,15 @@
 	let statsData: Data = { ...EMPTY_STATS };
 	let subscriptionStats: any = { ...EMPTY_SUBSCRIPTION_STATS };
 	let loading = true;
+	let subscriptionLoading = true;
+	let queryController: AbortController | null = null;
 	let allUsers: AdminLookupUser[] = [];
 	let searchSuggestions: string[] = [];
 	let usersLoaded = false;
 	let usersLoadingPromise: Promise<void> | null = null;
 
 	let endTime = new Date();
+	let liveRange = true;
 	let startTime = new Date();
 	startTime.setDate(endTime.getDate() - 30);
 
@@ -120,11 +125,9 @@
 	}
 
 	const formatTokensM = (value: number): string => {
-		return (value / 1_000_000).toFixed(2) + ' M';
-	};
-
-	const toMillions = (data: Array<ChartItem>): Array<ChartItem> => {
-		return data.map((item) => ({ ...item, value: +(item.value / 1_000_000).toFixed(2) }));
+		return value < 1_000_000
+			? value.toLocaleString($i18n.language)
+			: (value / 1_000_000).toLocaleString($i18n.language, { maximumFractionDigits: 6 }) + ' M';
 	};
 
 	const hasChartData = (data: Array<ChartItem> | undefined): boolean => {
@@ -201,11 +204,14 @@
 						left: 'center',
 						textStyle: { fontSize: 11, color: textColor }
 					},
-					tooltip: { trigger: 'item', formatter: '{b}: {c} M ({d}%)' },
+					tooltip: {
+						trigger: 'item',
+						valueFormatter: (value: number) => value.toLocaleString($i18n.language)
+					},
 					series: [
 						{
 							type: 'pie',
-							data: mergeData(toMillions(data.model_token_pie)),
+							data: mergeData(data.model_token_pie),
 							radius: ['40%', '65%'],
 							center: ['50%', '45%'],
 							label: { show: false },
@@ -253,7 +259,7 @@
 		}
 
 		if (userTokenPieChart) {
-			const mergedData = mergeData(toMillions(data.user_token_pie));
+			const mergedData = mergeData(data.user_token_pie);
 			userTokenPieChart.setOption(
 				{
 					color: colors,
@@ -265,10 +271,7 @@
 					tooltip: {
 						trigger: 'axis',
 						axisPointer: { type: 'shadow' },
-						formatter: (params: any) => {
-							const p = Array.isArray(params) ? params[0] : params;
-							return `${p.name}: ${p.value} M`;
-						}
+						valueFormatter: (value: number) => value.toLocaleString($i18n.language)
 					},
 					grid: { left: 50, right: 20, bottom: 70, top: 50 },
 					xAxis: {
@@ -287,7 +290,7 @@
 						axisLine: { show: false },
 						axisTick: { show: false },
 						splitLine: { lineStyle: { color: borderColor, type: 'dashed' } },
-						axisLabel: { color: textColor, fontSize: 10, formatter: '{value} M' }
+						axisLabel: { color: textColor, fontSize: 10, formatter: formatTokensM }
 					},
 					series: [
 						{
@@ -350,39 +353,57 @@
 		}
 	};
 
-	const doQuery = async () => {
+	const doQuery = async (silent = false) => {
+		if (silent && queryController) return;
+		queryController?.abort();
+		const controller = new AbortController();
+		queryController = controller;
 		const currentSeq = ++requestSeq;
-		loading = true;
-		const start_time = Math.round(startTime.getTime() / 1000);
-		const end_time = Math.round(endTime.getTime() / 1000);
+		const isCurrent = () => currentSeq === requestSeq && !controller.signal.aborted;
+		if (!silent) {
+			loading = true;
+			subscriptionLoading = true;
+		}
+		if (liveRange) {
+			endTime = new Date();
+			fp?.setDate([startTime, endTime], false);
+		}
+		const start_time = Math.floor(startTime.getTime() / 1000);
+		const end_time = Math.floor(endTime.getTime() / 1000) + 1;
+		const filters = { start_time, end_time, query: query || undefined };
 
-		const [creditData, subData] = await Promise.all([
-			getCreditStats(localStorage.token, {
-				start_time,
-				end_time,
-				query: query || undefined
-			}).catch((error) => {
-				toast.error(`${error}`);
-				return null;
-			}),
-			getSubscriptionStats(localStorage.token, {
-				start_time,
-				end_time,
-				query: query || undefined
-			}).catch(() => null)
+		await Promise.all([
+			getCreditStats(localStorage.token, filters, controller.signal)
+				.then(async (data) => {
+					if (!isCurrent() || !data) return;
+					statsData = data;
+					loading = false;
+					await tick();
+					if (isCurrent()) drawChart(statsData);
+				})
+				.catch((error) => {
+					if (isCurrent() && !silent) toast.error(`${error}`);
+				})
+				.finally(() => {
+					if (isCurrent()) loading = false;
+				}),
+			getSubscriptionStats(localStorage.token, filters, controller.signal)
+				.then((data) => {
+					if (isCurrent() && data) subscriptionStats = data;
+				})
+				.catch((error) => {
+					if (isCurrent() && !silent) toast.error(`${error}`);
+				})
+				.finally(() => {
+					if (isCurrent()) subscriptionLoading = false;
+				})
 		]);
-
-		if (currentSeq !== requestSeq) return;
-
-		statsData = creditData ?? { ...EMPTY_STATS };
-		subscriptionStats = subData ?? { ...EMPTY_SUBSCRIPTION_STATS };
-		loading = false;
-
-		await tick();
-		drawChart(statsData);
+		if (isCurrent()) queryController = null;
 	};
 
 	const queryInputHandler = () => {
+		queryController?.abort();
+		requestSeq += 1;
 		if (queryDebounceTimeout) clearTimeout(queryDebounceTimeout);
 		queryDebounceTimeout = setTimeout(() => {
 			doQuery();
@@ -415,6 +436,11 @@
 	onMount(() => {
 		let destroyed = false;
 		void doQuery();
+		const refresh = () => {
+			if (!document.hidden && !loading && liveRange) void doQuery(true);
+		};
+		const refreshTimer = setInterval(refresh, 30_000);
+		document.addEventListener('visibilitychange', refresh);
 
 		(async () => {
 			const [echartsCore, echartsCharts, echartsComponents, echartsRenderers, flatpickrMod] =
@@ -477,6 +503,7 @@
 						if (selectedDates.length === 2) {
 							startTime = selectedDates[0];
 							endTime = selectedDates[1];
+							liveRange = false;
 							await doQuery();
 						}
 					}
@@ -491,6 +518,10 @@
 
 		return () => {
 			destroyed = true;
+			queryController?.abort();
+			requestSeq += 1;
+			clearInterval(refreshTimer);
+			document.removeEventListener('visibilitychange', refresh);
 			if (queryDebounceTimeout) clearTimeout(queryDebounceTimeout);
 			fp?.destroy();
 			disposeCharts();
@@ -505,6 +536,17 @@
 		<div class="text-xl leading-7 font-medium">{$i18n.t('Billing')}</div>
 	</div>
 	<div class="flex items-center gap-2">
+		<Tooltip content={$i18n.t('Refresh')}>
+			<button
+				type="button"
+				aria-label={$i18n.t('Refresh')}
+				disabled={queryController !== null}
+				class="p-1.5 rounded-md hover:bg-gray-100 dark:hover:bg-gray-800 disabled:opacity-40"
+				on:click={() => doQuery()}
+			>
+				<ArrowPath className="size-4" />
+			</button>
+		</Tooltip>
 		<div class="flex items-center">
 			<svg
 				xmlns="http://www.w3.org/2000/svg"
@@ -545,15 +587,17 @@
 </div>
 
 <div class="relative space-y-3">
-	{#if loading}
-		<div
-			class="absolute inset-0 z-10 flex items-center justify-center rounded-2xl bg-white/70 dark:bg-gray-900/70 backdrop-blur-[1px]"
-		>
-			<Spinner className="size-5" />
-		</div>
-	{/if}
-
-	<div class="bg-gray-50 dark:bg-gray-850 rounded-lg mb-3 px-4 py-3">
+	<div
+		class="relative bg-gray-50 dark:bg-gray-850 rounded-lg mb-3 px-4 py-3"
+		aria-busy={subscriptionLoading}
+	>
+		{#if subscriptionLoading}
+			<div
+				class="absolute inset-0 z-10 flex items-center justify-center rounded-lg bg-white/70 dark:bg-gray-900/70"
+			>
+				<Spinner className="size-5" />
+			</div>
+		{/if}
 		<div class="text-xs text-gray-500 mb-2 text-center">
 			{$i18n.t('Subscription Status Overview')}
 		</div>
@@ -591,61 +635,70 @@
 		</div>
 	</div>
 
-	<div class="flex justify-between items-center bg-gray-50 dark:bg-gray-850 rounded-lg mb-3">
-		<div class="flex flex-col items-center w-full py-3">
-			<span class="text-gray-500 text-xs mb-1">{$i18n.t('Total Credit Cost')}</span>
-			<div class="text-gray-900 dark:text-white font-medium">{statsData.total_credit ?? 0}</div>
-		</div>
-		<div
-			class="flex flex-col items-center border-l border-gray-200 dark:border-gray-700 w-full py-3"
-		>
-			<span class="text-gray-500 text-xs mb-1">{$i18n.t('Total Token Cost')}</span>
-			<div class="text-gray-900 dark:text-white font-medium">
-				{formatTokensM(statsData.total_tokens ?? 0)}
+	<div class="relative space-y-3" aria-busy={loading}>
+		{#if loading}
+			<div
+				class="absolute inset-0 z-10 flex items-center justify-center rounded-lg bg-white/70 dark:bg-gray-900/70"
+			>
+				<Spinner className="size-5" />
+			</div>
+		{/if}
+		<div class="flex justify-between items-center bg-gray-50 dark:bg-gray-850 rounded-lg mb-3">
+			<div class="flex flex-col items-center w-full py-3">
+				<span class="text-gray-500 text-xs mb-1">{$i18n.t('Total Credit Cost')}</span>
+				<div class="text-gray-900 dark:text-white font-medium">{statsData.total_credit ?? 0}</div>
+			</div>
+			<div
+				class="flex flex-col items-center border-l border-gray-200 dark:border-gray-700 w-full py-3"
+			>
+				<span class="text-gray-500 text-xs mb-1">{$i18n.t('Total Token Cost')}</span>
+				<div class="text-gray-900 dark:text-white font-medium">
+					{formatTokensM(statsData.total_tokens ?? 0)}
+				</div>
 			</div>
 		</div>
-	</div>
 
-	<div class="grid grid-cols-1 lg:grid-cols-2 gap-3">
-		<div class="relative bg-gray-50 dark:bg-gray-850 rounded-lg">
-			<div bind:this={modelCostPie} style="width: 100%; height: 300px;"></div>
-			{#if !loading && !hasChartData(statsData.model_cost_pie)}
-				<div
-					class="absolute inset-0 flex items-center justify-center text-xs text-gray-400 pointer-events-none"
-				>
-					{$i18n.t('No data')}
-				</div>
-			{/if}
-		</div>
-		<div class="relative bg-gray-50 dark:bg-gray-850 rounded-lg">
-			<div bind:this={modelTokenPie} style="width: 100%; height: 300px;"></div>
-			{#if !loading && !hasChartData(statsData.model_token_pie)}
-				<div
-					class="absolute inset-0 flex items-center justify-center text-xs text-gray-400 pointer-events-none"
-				>
-					{$i18n.t('No data')}
-				</div>
-			{/if}
-		</div>
-		<div class="relative bg-gray-50 dark:bg-gray-850 rounded-lg">
-			<div bind:this={userCostPie} style="width: 100%; height: 300px;"></div>
-			{#if !loading && !hasChartData(statsData.user_cost_pie)}
-				<div
-					class="absolute inset-0 flex items-center justify-center text-xs text-gray-400 pointer-events-none"
-				>
-					{$i18n.t('No data')}
-				</div>
-			{/if}
-		</div>
-		<div class="relative bg-gray-50 dark:bg-gray-850 rounded-lg">
-			<div bind:this={userTokenPie} style="width: 100%; height: 300px;"></div>
-			{#if !loading && !hasChartData(statsData.user_token_pie)}
-				<div
-					class="absolute inset-0 flex items-center justify-center text-xs text-gray-400 pointer-events-none"
-				>
-					{$i18n.t('No data')}
-				</div>
-			{/if}
+		<div class="grid grid-cols-1 lg:grid-cols-2 gap-3">
+			<div class="relative bg-gray-50 dark:bg-gray-850 rounded-lg">
+				<div bind:this={modelCostPie} style="width: 100%; height: 300px;"></div>
+				{#if !loading && !hasChartData(statsData.model_cost_pie)}
+					<div
+						class="absolute inset-0 flex items-center justify-center text-xs text-gray-400 pointer-events-none"
+					>
+						{$i18n.t('No data')}
+					</div>
+				{/if}
+			</div>
+			<div class="relative bg-gray-50 dark:bg-gray-850 rounded-lg">
+				<div bind:this={modelTokenPie} style="width: 100%; height: 300px;"></div>
+				{#if !loading && !hasChartData(statsData.model_token_pie)}
+					<div
+						class="absolute inset-0 flex items-center justify-center text-xs text-gray-400 pointer-events-none"
+					>
+						{$i18n.t('No data')}
+					</div>
+				{/if}
+			</div>
+			<div class="relative bg-gray-50 dark:bg-gray-850 rounded-lg">
+				<div bind:this={userCostPie} style="width: 100%; height: 300px;"></div>
+				{#if !loading && !hasChartData(statsData.user_cost_pie)}
+					<div
+						class="absolute inset-0 flex items-center justify-center text-xs text-gray-400 pointer-events-none"
+					>
+						{$i18n.t('No data')}
+					</div>
+				{/if}
+			</div>
+			<div class="relative bg-gray-50 dark:bg-gray-850 rounded-lg">
+				<div bind:this={userTokenPie} style="width: 100%; height: 300px;"></div>
+				{#if !loading && !hasChartData(statsData.user_token_pie)}
+					<div
+						class="absolute inset-0 flex items-center justify-center text-xs text-gray-400 pointer-events-none"
+					>
+						{$i18n.t('No data')}
+					</div>
+				{/if}
+			</div>
 		</div>
 	</div>
 </div>

@@ -243,6 +243,7 @@ def test_binding_is_atomic_idempotent_and_retains_complete_original_chat(
         "sessionId": "image-old-image",
         "cwd": "/home/user/workspace/project/src",
         "agentPreset": "minimal",
+        "permissionPreset": "workspace-write",
     }
     listing = dsh_web._normalize_scoped_rpc_envelope(
         context,

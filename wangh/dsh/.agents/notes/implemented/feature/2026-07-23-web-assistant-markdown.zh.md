@@ -14,9 +14,19 @@ Web 对话通过会话事件、历史回放与流式累积保留 assistant Markd
 
 `MarkdownText` 以 `mdast-util-from-markdown` 加 GFM micromark 扩展解析，并经包内自有渲染器渲染 mdast 树，轮次流式输出期间增量解析（[增量 AST 渲染器 Note](../architecture/2026-08-06-web-markdown-incremental-ast-renderer.md) 拥有该机制及其 DOM 一致性约定）。它覆盖 CommonMark 块，以及 GFM 表格、任务列表、删除线与自动链接，且不解析原始 HTML。一个 micromark attention 扩展复用 CommonMark resolver，同时允许至少两个星号组成的连续序列在 Unicode 标点后闭合，前提是其后紧邻 CJK 文本。这一例外涵盖流式输出期间与完成后无空格 CJK 文本中以标点结尾的粗体；单星号强调、紧邻非 CJK 文本的情况、已转义源文本、代码与数学公式仍沿用上游解析行为。围栏代码经共享的 `CodeBlock` 路由；该组件用客户端的 shiki 单例（`--shiki-*` token）高亮已注册语法，否则回退为纯等宽文本。轮次流式输出期间，围栏停留在纯文本分支，以免每收到一个分片就对增长中的围栏重新分词。
 
-视觉间距、表格、链接、引用块、行内代码与代码块外框遵循 deepsuite `@deepseek/md`（`markdown.css` / `code-block.css`），并使用同一套 `--dsw-alias-markdown-*`、`--dsw-font-markdown-*`、`--dsw-alias-border-l*` 与 `--dsw-alias-label-*` token。链接使用 `--dsw-alias-state-business-primary`（deepsuite 的样式表使用 `--dsw-alias-brand-text`，仅在 newDesign 下为蓝色；design-platform 将 brand-text 保持为近黑色，此处不做重新调色）。当单个行内代码 token 完全由绝对 HTTP(S) URL 构成时，其代码外框会包含一个与普通链接相同、可通过键盘聚焦的安全外链锚点；端口、路径与查询文本保持不变，而命令、非完整 URL、其他 scheme 与围栏代码仍不会成为链接。`CodeBlock` 提供语言横幅与复制控件（`复制` / `复制成功`）。已完成的文本通过定稿语法的数学扩展渲染 KaTeX；`mathCompatibility` 将 `\(...\)`、`\[...\]` 和块级同一行 `$$...$$` 映射为同一套标准数学 AST 节点。这是一层小范围的解析器兼容层，不是正则重写，也不修复格式错误的模型输出。流式输出在完成前保持按字面渲染，避免不完整公式闪现错误。引用胶囊、标题锚点、thinking-small markdown 变体，以及自定义 □/☑ 任务标记仍不在范围内；GFM 任务列表继续使用原生复选框。
+视觉间距、表格、链接、引用块、行内代码与代码块外框遵循 deepsuite `@deepseek/md`（`markdown.css` / `code-block.css`），并使用同一套 `--dsw-alias-markdown-*`、`--dsw-font-markdown-*`、`--dsw-alias-border-l*` 与 `--dsw-alias-label-*` token。链接使用 `--dsw-alias-state-business-primary`（deepsuite 的样式表使用 `--dsw-alias-brand-text`，仅在 newDesign 下为蓝色；design-platform 将 brand-text 保持为近黑色，此处不做重新调色）。当单个行内代码 token 完全由绝对 HTTP(S) URL 构成时，其代码外框会包含一个与普通链接相同、可通过键盘聚焦的安全外链锚点；端口、路径与查询文本保持不变，而命令、非完整 URL、其他 scheme 与围栏代码仍不会成为链接。`CodeBlock` 提供语言横幅与复制控件（`复制` / `复制成功`）。完整公式在流式期间和定稿后均通过 KaTeX 排版。`mathCompatibility` 扩展解析器的标准数学节点；未闭合定界符和不受支持的 TeX 保留原始源码。[增量渲染器 Note](../architecture/2026-08-06-web-markdown-incremental-ast-renderer.md) 记录公式闭合、缓存和原生 MathML 渲染机制。引用胶囊、标题锚点、thinking-small markdown 变体，以及自定义 □/☑ 任务标记仍不在范围内；GFM 任务列表继续使用原生复选框。
 
 该依赖在 `ui-primitives` 中显式声明；由于这一纯库由 Web shell 预置，解析器与高亮器会成为初始浏览器 bundle 的一部分。
+
+## 代码保存与划选复制
+
+已完成代码块的编辑通过 [`session.editAssistantText`](../../../../packages/host/apiproxy/README.md)显式修改对话。编辑器保留打开时的原文基线，按解析位置替换围栏，保存失败时保持打开。持久修正引用原回复，使刷新、历史回放和分支保持一致，不制造新的模型回复或重复计费。用户修改后不能重用原提供方签名和响应游标；修正后的消息保留提供方身份，但移除重放元数据。已压缩回复仍可在对话展示中编辑，不会重新加入模型上下文。
+
+划选复制适配采用 MIT 许可的 `dsh-message-copy-enhance` 转换器。一个可释放的复制监听器只转换单条助手消息内的选区。明确的公式源码和文件链接元数据保留 TeX 与引用；完全位于代码内的选区按原文复制。同一选区还为富文本剪贴板提供包含 MathML 的语义化 HTML，去除渲染控件和主题样式。由于 Office 字体对 KaTeX 使用的平行符号码位采用不同字形，MathML 中的范数定界符改用竖直双线，真正的平行算符保留原码位。复制功能不在渲染时扫描对话，也不安装 DOM 变更观察器。
+
+KaTeX 接受被 Markdown 转义的星号，并将 `\eqref{...}` 的字面参数以正体括号显示。每个公式单独定义这些宏，兼容生成的推导，不重写已保存源码，也不解析文档标签。其他不受支持的命令继续显示可读源码。
+
+Vite 将样式文件中的资源 URL 生成为相对于样式文件的地址。嵌入宿主可以在需要认证的路径前缀下提供同一 CSS；根路径绝对字体地址会落到宿主应用的兜底页面，导致数学字形使用不兼容的系统字体。JavaScript 与 HTML 资源地址仍使用既有宿主重写。
 
 ## 不受信任输出策略
 
@@ -25,6 +35,8 @@ assistant 生成的链接目标地址仅限绝对 HTTP、HTTPS 与 mailto URL。
 围栏代码与 GFM 表格各自处理横向溢出，因此较长内容无法撑宽对话栏。
 
 ## 考虑过的替代方案
+
+**仅在浏览器保存代码修改，或改写原始回复事件。** 仅存浏览器的修改无法在其他页面恢复；改写模型回复事件会丢失原始输出，并可能干扰用量和分支历史。追加式修正保留这些记录，并拒绝并发覆盖。
 
 **将现有的 mdast 与 micromark 开发依赖提升为正式依赖，并维护自定义 React walker。**此方案避免引入新的解析器体系，但产品需要自行负责每种节点映射、GFM 扩展和安全敏感的渲染分支。专用 React 渲染器将这套遍历交由上游维护，同时保留 AST 到 React 的处理路径。*后因新证据被推翻——增量流式解析需要纯字符串封装无法提供的 AST 级输入；该决策由[增量 AST 渲染器 Note](../architecture/2026-08-06-web-markdown-incremental-ast-renderer.md) 拥有。*
 

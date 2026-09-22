@@ -22,6 +22,8 @@ WebSocket 只承担 host→browser 下行。所有 client→host unary 调用和
 
 ## Verification
 
+浏览器流取消和 socket 错误会独立于关闭握手结束迭代器。队列中的结束事件具有幂等性，并拒绝后续帧，因此缺失或延迟的 close 事件不会阻塞重连。已经取消的信号不创建 socket。客户端回归测试使用一直处于 `CLOSING` 且不发出 `close` 的 socket，覆盖取消和错误两条路径。
+
 webserver 约定测试钉住 upgrade pathname 分发、重复注册拒绝、资源释放与 teardown；connection 的真实网络测试钉住两条 WebSocket 各自的信任检查、open、schema 信封、frame 顺序、流错误与关闭时取消；客户端测试同时证明下行创建 `ws:`／`wss:` URL，而 unary 与 `respond` 仍调用 HTTP `fetch`。组装后的 keyless 浏览器回放继续覆盖 Chromium、真实 host、HTTP 上行与 WebSocket 下行整链。
 
 ## Alternatives considered

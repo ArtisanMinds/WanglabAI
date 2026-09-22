@@ -16,6 +16,12 @@ The input admission transaction prepares attachments when the user sends. Prepar
 
 Removing a staged card deletes only that user's marked cache entry. An already-open download finishes from its file descriptor; later preview or download requests receive Not Found. Workspace references and copies already produced by Send remain untouched. No automatic cache sweep, conversation cleanup, or migration is introduced. Direct Files-panel uploads retain their explicit Workspace behavior. This supersedes the immediate-upload and detach-retention portion of the [file-card decision](2026-09-08-composer-file-cards.md); its compact presentation, canonical reference, and input ownership rationale remain active.
 
+## Upload admission and progress
+
+Composer and Workspace uploads cap each file at 512 MiB. The browser rejects oversized files before transport; the Host checks declared and actual bytes, multipart body bounds, temporary and destination disk capacity, and the existing Workspace quota. Disconnected multipart streams use the parser's failure cleanup; failed destination copies remove their temporary files. Request cancellation cannot undo a file that the server has already committed.
+
+Cards expose the actual uploaded percentage and remain in the uploading state until the server responds. Success removes the progress card immediately, letting the attachment rail or file tree represent the uploaded file without an intermediate processing stage. Integer percentage changes bound progress-driven React updates, while per-file cancellation and two concurrent transfers retain the existing queue. A progress circle describes transfer completion rather than claiming server persistence before its response.
+
 ## Alternatives considered
 
 **Keep every composer upload in the project.** This conflates preparing a message with changing project files and makes removing an unsent attachment misleading.

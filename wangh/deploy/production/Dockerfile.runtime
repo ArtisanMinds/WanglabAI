@@ -1,10 +1,23 @@
 # syntax=docker/dockerfile:1
 
-ARG WORKER_RUNTIME_IMAGE=wanglabai-dsh-worker:0.6.7-20260914-070030
-ARG EXECUTOR_RUNTIME_IMAGE=wanglabai-executor:0.6.7-20260914-070030
-ARG WEBUI_RUNTIME_IMAGE=wanglabai:0.6.7-20260914-072143
+ARG WORKER_RUNTIME_IMAGE=wanglabai-dsh-worker:0.6.11-20260920-012923
+ARG EXECUTOR_RUNTIME_IMAGE=wanglabai-executor:0.6.11-20260920-004547
+ARG WEBUI_RUNTIME_IMAGE=wanglabai:0.6.11-20260920-012923
 
-FROM ${WORKER_RUNTIME_IMAGE} AS dsh-worker
+FROM ${WORKER_RUNTIME_IMAGE} AS worker-runtime-source
+
+# Repeated release overlays must not exhaust Docker's layer limit.
+FROM scratch AS dsh-worker
+COPY --from=worker-runtime-source / /
+ENV PATH=/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin \
+    LANG=C.UTF-8 \
+    HOME=/home/user \
+    DSH_HOME=/home/user/.wangh \
+    AGENT_WORKSPACE=/home/user/workspace \
+    DSH_BUNDLED_SKILL_DIR=/opt/wangh/bundled-skills \
+    WANGLAB_ROLE=dsh-worker \
+    DSH_PERMISSION_MODE=workspace-write \
+    DSH_TELEMETRY_DISABLED=1
 USER root
 RUN rm -r /opt/dsh-runtime
 COPY --chown=user:user --from=dsh-artifacts / /opt/dsh-runtime/
@@ -26,10 +39,17 @@ COPY --chown=user:user --chmod=0644 wangh/runtime/gateway.py wangh/runtime/wangl
 COPY --chown=user:user wangh/runtime/bundled-skills /opt/wangh/bundled-skills
 COPY --chmod=0755 wangh/runtime/dsh-worker-entrypoint.sh /app/dsh-worker-entrypoint.sh
 USER user
+WORKDIR /home/user/workspace
 RUN dsh --version
-ARG BUILD_HASH=0.6.7-20260914-072143
-ARG BUILD_VERSION=0.6.7
-LABEL org.opencontainers.image.version=${BUILD_VERSION} \
+EXPOSE 8000
+HEALTHCHECK --interval=15s --timeout=5s --start-period=30s --retries=5 \
+    CMD curl --silent --fail http://127.0.0.1:8000/health >/dev/null
+ENTRYPOINT ["/usr/bin/tini", "--", "/app/dsh-worker-entrypoint.sh"]
+ARG BUILD_HASH
+ARG BUILD_VERSION=0.6.12
+LABEL org.opencontainers.image.title="WanglabAI DSH Worker" \
+      org.opencontainers.image.description="Shared native DSH worker and WangH gateway" \
+      org.opencontainers.image.version=${BUILD_VERSION} \
       org.opencontainers.image.revision=${BUILD_HASH}
 
 FROM ${EXECUTOR_RUNTIME_IMAGE} AS executor
@@ -43,15 +63,28 @@ COPY --chmod=0755 wangh/runtime/executor-entrypoint.sh /app/executor-entrypoint.
 COPY --chown=user:user --chmod=0644 wangh/runtime/gateway.py /opt/wangh/gateway.py
 COPY --chown=user:user wangh/runtime/bundled-skills /opt/wangh/bundled-skills
 USER user
-ARG BUILD_HASH=0.6.7-20260914-072143
-ARG BUILD_VERSION=0.6.7
+ARG BUILD_HASH
+ARG BUILD_VERSION=0.6.12
 LABEL org.opencontainers.image.source="https://github.com/ArtisanMinds/WanglabAI" \
       org.opencontainers.image.url="https://github.com/ArtisanMinds/WanglabAI" \
       org.opencontainers.image.version=${BUILD_VERSION} \
       org.opencontainers.image.revision=${BUILD_HASH}
 
-FROM ${WEBUI_RUNTIME_IMAGE} AS webui
+FROM ${WEBUI_RUNTIME_IMAGE} AS webui-runtime-source
+
+FROM scratch AS webui
+COPY --from=webui-runtime-source / /
+ENV PATH=/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin \
+    LANG=C.UTF-8 \
+    PYTHONPATH=/app/backend \
+    HOME=/home/user \
+    PORT=8080 \
+    HOST=0.0.0.0 \
+    WANGLAB_ROLE=webui \
+    TERMINALS_DATABASE_URL=sqlite+aiosqlite:////app/data/terminals.db \
+    AGENT_HARNESS_GATEWAY_URL=http://webui:8080
 USER root
+WORKDIR /app/backend
 RUN rm -r /app/backend /app/build
 COPY --chown=user:user --from=web-artifacts / /app/build/
 COPY --chown=user:user backend /app/backend
@@ -59,13 +92,25 @@ COPY --chown=user:user package.json VERSION_NOTES.md /app/
 COPY --chmod=0755 wangh/runtime/unified-entrypoint.sh /app/unified-entrypoint.sh
 COPY --chmod=0755 wangh/runtime/ensure-provider-config.py /app/ensure-provider-config.py
 COPY --chmod=0755 wangh/runtime/healthcheck.sh /app/healthcheck.sh
+COPY --chmod=0644 wangh/runtime/terminals_backend.py /usr/local/lib/python3.12/site-packages/terminals/backends/docker.py
+COPY --chmod=0644 wangh/runtime/terminals_proxy.py /usr/local/lib/python3.12/site-packages/terminals/routers/proxy.py
+COPY --chmod=0644 wangh/terminals/terminals/routers/auth.py /usr/local/lib/python3.12/site-packages/terminals/routers/auth.py
+COPY --chmod=0644 wangh/terminals/terminals/utils/proxy_io.py /usr/local/lib/python3.12/site-packages/terminals/utils/proxy_io.py
 RUN mkdir -p /app/backend/data \
     && chown user:user /app/backend/data \
     && chmod -R a+rX /app/backend /app/build
-ARG BUILD_HASH=0.6.7-20260914-072143
-ARG BUILD_VERSION=0.6.7
+ARG BUILD_HASH
+ARG BUILD_VERSION=0.6.12
 ENV BUILD_HASH=${BUILD_HASH} \
     WEBUI_BUILD_HASH=${BUILD_HASH}
 RUN python -c 'import json, os; artifact = json.load(open("/app/build/webui-build.json")); expected = {"version": os.environ["BUILD_VERSION"], "build_hash": os.environ["BUILD_HASH"]}; assert artifact == expected and expected["build_hash"] != "dev-build", f"Frontend/backend build mismatch: {artifact!r} != {expected!r}"'
-LABEL org.opencontainers.image.version=${BUILD_VERSION} \
+EXPOSE 3000 8080
+HEALTHCHECK --interval=15s --timeout=5s --start-period=30s --retries=5 \
+    CMD ["/app/healthcheck.sh"]
+ENTRYPOINT ["/usr/bin/tini", "--", "/app/unified-entrypoint.sh"]
+LABEL org.opencontainers.image.title="WanglabAI" \
+      org.opencontainers.image.description="WanglabAI WebUI and Terminals control plane" \
+      org.opencontainers.image.source="https://github.com/ArtisanMinds/WanglabAI" \
+      org.opencontainers.image.url="https://github.com/ArtisanMinds/WanglabAI" \
+      org.opencontainers.image.version=${BUILD_VERSION} \
       org.opencontainers.image.revision=${BUILD_HASH}

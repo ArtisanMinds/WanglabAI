@@ -3,10 +3,15 @@
 	import { goto } from '$app/navigation';
 	import type { i18n as I18n } from 'i18next';
 	import type { Writable } from 'svelte/store';
-	import { pendingSkillDraft, selectedFolder } from '$lib/stores';
+	import { pendingSkillDraft, selectedFolder, user } from '$lib/stores';
 	import { MARKET_SKILLS } from '$lib/utils/skill-market';
+	import {
+		getAgentModes, setDefaultModeCapability,
+		type BuiltinAgentMode, type ModeCapabilityDefaults, type OptionalModeCapability
+	} from '$lib/apis/agent-modes';
 	import Modal from '$lib/components/common/Modal.svelte';
 	import Tooltip from '$lib/components/common/Tooltip.svelte';
+	import Checkbox from '$lib/components/common/Checkbox.svelte';
 	import BookOpen from '$lib/components/icons/BookOpen.svelte';
 	import FileTypeIcon from '$lib/components/common/FileTypeIcon.svelte';
 	import DocumentCheck from '$lib/components/icons/DocumentCheck.svelte';
@@ -19,6 +24,8 @@
 	import ArrowRight from '$lib/components/icons/ArrowRight.svelte';
 	import ArrowLeft from '$lib/components/icons/ArrowLeft.svelte';
 	import Folder from '$lib/components/icons/Folder.svelte';
+	import Share from '$lib/components/icons/Share.svelte';
+	import PencilSquare from '$lib/components/icons/PencilSquare.svelte';
 	import CommandLine from '$lib/components/icons/CommandLine.svelte';
 	import Link from '$lib/components/icons/Link.svelte';
 	import GlobeAlt from '$lib/components/icons/GlobeAlt.svelte';
@@ -34,6 +41,8 @@
 	export let show = true;
 	const i18n: Writable<I18n> = getContext('i18n');
 	const icons = {
+		diagram: Share,
+		sketch: PencilSquare,
 		slides: Computer,
 		paper: BookOpen,
 		patent: DocumentCheck,
@@ -50,6 +59,14 @@
 	let error = '';
 	let query = '';
 	let requestId = '';
+	let capabilityDefaults: ModeCapabilityDefaults | null = null;
+	let capabilityLoading = false;
+	let capabilitySaving = new Set<string>();
+	let capabilitySaved = false;
+	let capabilityOwner: string | undefined;
+	let capabilityError = '';
+	let capabilityController: AbortController | undefined;
+	const capabilityModes: BuiltinAgentMode[] = ['minimal', 'standard'];
 
 	const capabilities = [
 		{ label: 'Workspace files', icon: Folder, chat: 'Built in', work: 'Built in' },
@@ -63,7 +80,7 @@
 		},
 		{ label: 'Terminal', icon: CommandLine, chat: 'Built in', work: 'Built in' },
 		{ label: 'Web fetch', icon: Link, chat: 'Built in', work: 'Enabled by default' },
-		{ label: 'Web search', icon: GlobeAlt, chat: 'Manual', work: 'Enabled by default' },
+		{ label: 'Web search', icon: GlobeAlt, chat: 'Manual', work: 'Enabled by default', option: 'search' as OptionalModeCapability },
 		{ label: 'Task list', icon: QueueList, chat: 'Unavailable', work: 'Enabled by default' },
 		{
 			label: 'Background jobs',
@@ -77,10 +94,80 @@
 			chat: 'Unavailable',
 			work: 'Enabled by default'
 		},
-		{ label: 'Subagents', icon: Users, chat: 'Unavailable', work: 'Manual' },
-		{ label: 'Workflows', icon: Agile, chat: 'Unavailable', work: 'Manual' },
-		{ label: 'Ongoing goal', icon: Goal, chat: 'Unavailable', work: 'Manual' }
+		{ label: 'Subagents', icon: Users, chat: 'Unavailable', work: 'Manual', option: 'subagents' as OptionalModeCapability,
+			hint: 'Run model tasks in parallel; costs can add up quickly.' },
+		{ label: 'Workflows', icon: Agile, chat: 'Unavailable', work: 'Manual', option: 'workflow' as OptionalModeCapability,
+			hint: 'Run tasks in steps or loops, with multiple models when needed.' },
+		{ label: 'Ongoing goal', icon: Goal, chat: 'Unavailable', work: 'Manual', option: 'goal' as OptionalModeCapability }
 	];
+
+	$: if (capabilityOwner !== $user?.id) {
+		capabilityController?.abort();
+		capabilityOwner = $user?.id;
+		capabilityDefaults = null;
+		capabilityLoading = false;
+		capabilitySaving = new Set();
+		capabilitySaved = false;
+		capabilityError = '';
+	}
+
+	$: if (show && tab === 'capabilities' && capabilityDefaults === null && !capabilityLoading && !capabilityError) {
+		void loadCapabilityDefaults();
+	}
+
+	async function loadCapabilityDefaults() {
+		capabilityController?.abort();
+		const controller = new AbortController();
+		capabilityController = controller;
+		capabilityLoading = true;
+		capabilityError = '';
+		try {
+			const modes = await getAgentModes(localStorage.token, controller.signal);
+			if (!controller.signal.aborted) capabilityDefaults = modes.capability_defaults;
+		} catch {
+			if (!controller.signal.aborted) capabilityError = $i18n.t('Failed to load capability defaults');
+		} finally {
+			if (!controller.signal.aborted) capabilityLoading = false;
+		}
+	}
+
+	function capabilityChecked(value: ModeCapabilityDefaults | null, mode: BuiltinAgentMode, capability: OptionalModeCapability): boolean {
+		const defaults: Partial<Record<OptionalModeCapability, boolean>> = value?.[mode] ?? {};
+		return defaults[capability] === true;
+	}
+
+	function setCapabilityChoice(mode: BuiltinAgentMode, capability: OptionalModeCapability, enabled: boolean) {
+		if (capabilityDefaults === null) return;
+		capabilityDefaults = { ...capabilityDefaults, [mode]: { ...capabilityDefaults[mode], [capability]: enabled } };
+	}
+
+	async function toggleCapability(mode: BuiltinAgentMode, capability: OptionalModeCapability) {
+		const key = `${mode}:${capability}`;
+		if (capabilityLoading || capabilitySaving.has(key) || capabilityDefaults === null) return;
+		const owner = capabilityOwner;
+		const controller = capabilityController;
+		const previous = capabilityChecked(capabilityDefaults, mode, capability);
+		setCapabilityChoice(mode, capability, !previous);
+		capabilitySaving = new Set([...capabilitySaving, key]);
+		capabilitySaved = false;
+		capabilityError = '';
+		try {
+			const saved = await setDefaultModeCapability(
+				localStorage.token, mode, capability, !previous, controller?.signal
+			);
+			if (controller?.signal.aborted || capabilityOwner !== owner) return;
+			setCapabilityChoice(mode, capability, capabilityChecked(saved, mode, capability));
+			capabilitySaved = true;
+		} catch {
+			if (controller?.signal.aborted || capabilityOwner !== owner) return;
+			setCapabilityChoice(mode, capability, previous);
+			capabilityError = $i18n.t('Failed to save capability defaults');
+		} finally {
+			if (!controller?.signal.aborted && capabilityOwner === owner) {
+				capabilitySaving = new Set([...capabilitySaving].filter((item) => item !== key));
+			}
+		}
+	}
 
 	$: skills = MARKET_SKILLS.filter((skill) =>
 		[
@@ -132,6 +219,7 @@
 		};
 		window.addEventListener('wangh:skill-market-use-result', onUseResult);
 		return () => {
+			capabilityController?.abort();
 			window.removeEventListener('wangh:skill-market-use-result', onUseResult);
 		};
 	});
@@ -265,6 +353,16 @@
 			<ModelPrices />
 		{:else}
 			<div class="capabilities">
+				<div class="capability-save-state">
+					<span>{$i18n.t('Defaults for your new chats')}</span>
+					<span role="status" aria-live="polite">{capabilitySaving.size > 0 ? $i18n.t('Saving...') : capabilitySaved && !capabilityError ? $i18n.t('Saved') : ''}</span>
+				</div>
+				{#if capabilityError}
+					<div role="alert" class="mb-2 flex items-center justify-between gap-3 text-xs text-red-500">
+						<span>{capabilityError}</span>
+						{#if capabilityDefaults === null}<button type="button" on:click={loadCapabilityDefaults}>{$i18n.t('Retry')}</button>{/if}
+					</div>
+				{/if}
 				<table>
 					<thead
 						><tr
@@ -277,28 +375,42 @@
 						{#each capabilities as capability}
 							<tr>
 								<th scope="row"
-									><span class="capability-name"
+									><Tooltip content={capability.hint ? $i18n.t(capability.hint) : ''} tippyOptions={{ maxWidth: 220 }}><span class="capability-name"
 										><span class="capability-icon"
 											>{#if capability.file}<FileTypeIcon
 													name={capability.file}
 												/>{:else}<svelte:component
 													this={capability.icon}
-													className="size-4 shrink-0 text-gray-500"
+													className="size-4 shrink-0"
 												/>{/if}</span
-										><span>{$i18n.t(capability.label)}</span></span
+										><span>{$i18n.t(capability.label)}</span></span></Tooltip
 									></th
 								>
-								{#each [capability.chat, capability.work] as status}
+								{#each [capability.chat, capability.work] as status, modeIndex}
 									<td
 										><div class="status-cell">
+											{#if status === 'Manual' && capability.option}
+												{@const mode = capabilityModes[modeIndex]}
+												<Tooltip content={$i18n.t('Use by default in new chats')}>
+													<span class="capability-status" aria-busy={capabilitySaving.has(`${mode}:${capability.option}`)}>
+														<Checkbox
+															state={capabilityChecked(capabilityDefaults, mode, capability.option) ? 'checked' : 'unchecked'}
+															ariaLabel={`${modeIndex === 0 ? 'Chat' : 'Work'}: ${$i18n.t(capability.label)}`}
+															disabled={capabilityLoading || capabilitySaving.has(`${mode}:${capability.option}`) || capabilityDefaults === null}
+															disabledClassName="opacity-60 cursor-wait"
+															on:change={() => toggleCapability(mode, capability.option!)}
+														/>
+													</span>
+												</Tooltip>
+											{:else}
 											<Tooltip content={$i18n.t(status === 'Built in' || status === 'Enabled by default' ? 'Automatically enabled' : status)}>
 												<span class="capability-status" aria-label={$i18n.t(status === 'Built in' || status === 'Enabled by default' ? 'Automatically enabled' : status)}>
 													{#if status === 'Unavailable'}<Minus className="size-4" />
-													{:else if status === 'Manual'}<span class="empty-check"></span>
 													{:else}<span class="default-check"><Check className="size-3.5" /></span
 														>{/if}
 												</span>
 											</Tooltip>
+											{/if}
 										</div></td
 									>
 								{/each}
@@ -560,6 +672,16 @@
 		flex-shrink: 0;
 		align-items: center;
 		justify-content: center;
+		color: #8e9297;
+	}
+	.capability-save-state {
+		display: flex;
+		justify-content: space-between;
+		gap: 12px;
+		min-height: 20px;
+		margin-bottom: 8px;
+		color: #888;
+		font-size: 12px;
 	}
 	.capability-status {
 		display: inline-flex;
@@ -576,7 +698,6 @@
 		align-items: center;
 		justify-content: center;
 	}
-	.empty-check,
 	.default-check {
 		display: flex;
 		width: 16px;

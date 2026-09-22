@@ -687,6 +687,8 @@ export class LlmRuntime extends Service {
       ...inputModalities === undefined ? {} : { inputModalities },
       ...context === undefined ? {} : { context: { ...context } },
       ...defaultMaxTokens === undefined ? {} : { defaultMaxTokens },
+      ...resolved.maxOutputTokens === undefined ? {} : { maxOutputTokens: resolved.maxOutputTokens },
+      ...resolved.nativeCompaction === undefined ? {} : { nativeCompaction: resolved.nativeCompaction },
     }
     const reasoning = resolved.reasoning
     if (reasoning === undefined) return info

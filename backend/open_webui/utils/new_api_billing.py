@@ -218,11 +218,15 @@ def _usage_sources(
     """
 
     sources: list[dict[str, Any]] = [log_entry, other]
-    for source in tuple(sources):
-        for key in ("usage", "usageMetadata", "provider_usage", "providerUsage"):
-            nested = source.get(key)
-            if isinstance(nested, dict) and nested not in sources:
-                sources.append(nested)
+    for keys in (
+        ("usage", "usageMetadata", "provider_usage", "providerUsage"),
+        ("prompt_tokens_details", "input_tokens_details", "completion_tokens_details", "output_tokens_details"),
+    ):
+        for source in tuple(sources):
+            for key in keys:
+                nested = source.get(key)
+                if isinstance(nested, dict) and nested not in sources:
+                    sources.append(nested)
     return tuple(sources)
 
 
@@ -341,7 +345,9 @@ def new_api_log_usage(log_entry: dict[str, Any]) -> dict[str, Any]:
     """Project a raw New API log into disjoint Harness usage buckets.
 
     ``quota`` is retained verbatim and converted once to the Wanglab credit
-    unit.  The raw log remains attached for audit/replay.
+    unit. ``usage_semantic`` (or the legacy ``claude`` flag) distinguishes
+    uncached Anthropic input from inclusive OpenAI prompt counts. The raw
+    log remains attached for audit/replay.
     """
 
     other = _parse_other(log_entry.get("other"))
@@ -400,6 +406,11 @@ def new_api_log_usage(log_entry: dict[str, Any]) -> dict[str, Any]:
         "cache_creation_input_tokens",
         "cached_tokens_write",
     )
+    if cache_write_value is None:
+        cache_write_value = sum(
+            _as_int(_first_usage_value(sources, key))
+            for key in ("cache_creation_tokens_5m", "cache_creation_tokens_1h")
+        )
 
     reasoning_value = _first_usage_value(
         sources,
@@ -409,11 +420,22 @@ def new_api_log_usage(log_entry: dict[str, Any]) -> dict[str, Any]:
         "thoughtsTokenCount",
     )
     cache_write_tokens = _as_int(cache_write_value)
+    input_total_value = _first_usage_value(sources, "input_tokens_total")
+    semantic = _first_usage_value(sources, "usage_semantic")
+    anthropic_input = semantic == "anthropic" or (
+        semantic is None and _first_usage_value(sources, "claude") is True
+    )
     if dsh_input_value is not None:
         uncached = prompt
         billed_input = uncached + cache_tokens + cache_write_tokens
+    elif input_total_value is not None:
+        billed_input = _as_int(input_total_value)
+        uncached = max(0, billed_input - cache_tokens - cache_write_tokens)
+    elif anthropic_input:
+        uncached = prompt
+        billed_input = uncached + cache_tokens + cache_write_tokens
     else:
-        uncached = max(0, prompt - cache_tokens)
+        uncached = max(0, prompt - cache_tokens - cache_write_tokens)
         billed_input = prompt
     usage: dict[str, Any] = {
         "input_tokens": billed_input,
@@ -515,6 +537,10 @@ def merge_new_api_billing_record(
 
     original = dict(usage) if isinstance(usage, dict) else {}
     _discard_unverified_cost(original)
+    # New API can replace provider input/output buckets without reporting a
+    # total. Do not retain an incompatible total from the provisional event.
+    for key in ("total_tokens", "totalTokens", "totalTokenCount", "total_token_count"):
+        original.pop(key, None)
     merged = _merge_provider_usage(original, record.usage)
     target = str(request_id or record.request_id).strip()
     merged["new_api_request_id"] = target

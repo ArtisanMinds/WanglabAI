@@ -173,6 +173,14 @@ export function ContextMeter({ useProjection, t, command, disabled = false }: Co
           <div className={css.figures}>
             {`~${formatTokens(context.usedTokens)} / ${formatTokens(context.contextWindow)}`}
           </div>
+          <div className={css.lastCompaction}>
+            <span>{t('context.remaining')}</span>
+            <span>{`~${formatTokens(Math.max(0, context.contextWindow - context.usedTokens))}`}</span>
+          </div>
+          {pressure?.pressureTokens !== undefined && <div className={css.lastCompaction}>
+            <span>{t('context.lastRequest')}</span>
+            <span>{formatTokens(pressure.pressureTokens)}</span>
+          </div>}
           <div className={css.bar}>
             {segments.map(segment => (
               <div
@@ -201,6 +209,10 @@ export function ContextMeter({ useProjection, t, command, disabled = false }: Co
               <span>{`~${formatTokens(pressure.lastCompaction.beforeTokens)} \u2192 ~${formatTokens(pressure.lastCompaction.afterTokens)}`}</span>
             </div>
           )}
+          {pressure?.lastCompaction !== undefined && <div className={css.lastCompaction}>
+            <span>{t('context.released')}</span>
+            <span>{`~${formatTokens(Math.max(0, pressure.lastCompaction.beforeTokens - pressure.lastCompaction.afterTokens))}`}</span>
+          </div>}
         </div>
       )}
       <Modal

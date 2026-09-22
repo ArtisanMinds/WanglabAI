@@ -13,9 +13,12 @@ from sqlalchemy import (
     Numeric,
     String,
     UniqueConstraint,
+    case,
     cast,
     func,
     or_,
+    select,
+    update,
 )
 from sqlalchemy.exc import IntegrityError
 
@@ -55,6 +58,68 @@ class CreditLog(Base):
             name="uq_credit_log_user_idempotency",
         ),
     )
+
+
+def billing_records(
+    *,
+    start_time: Optional[int] = None,
+    end_time: Optional[int] = None,
+    user_ids: Optional[List[str]] = None,
+    group_id: Optional[str] = None,
+    model_aliases: Optional[dict[str, str]] = None,
+):
+    """One row per settled charge, independent of mutable conversation history."""
+    from open_webui.models.users import User
+
+    usage = CreditLog.detail["usage"]
+
+    def tokens(key):
+        return cast(usage[key].as_string(), BigInteger)
+
+    input_tokens = func.coalesce(
+        tokens("uncached_input_tokens")
+        + func.coalesce(tokens("cache_read_tokens"), 0)
+        + func.coalesce(tokens("cache_write_tokens"), 0),
+        tokens("input_tokens"),
+        tokens("prompt_tokens"),
+        0,
+    )
+    output_tokens = func.coalesce(tokens("output_tokens"), tokens("completion_tokens"), 0)
+    # Older merged receipts retained a provider total after New API replaced
+    # its input/output counts. Display the sum of the settled buckets instead.
+    total_tokens = case(
+        (usage["new_api_billing_source"].as_string() == "new_api", input_tokens + output_tokens),
+        else_=func.coalesce(tokens("total_tokens"), input_tokens + output_tokens),
+    )
+    cost = cast(usage["total_price"].as_string(), Numeric(precision=24, scale=12))
+    model = CreditLog.detail["api_params"]["model"]
+    model_id = func.nullif(model["id"].as_string(), "")
+    aliases = {key: value for key, value in (model_aliases or {}).items() if key != value}
+    canonical_model_id = case(aliases, value=model_id, else_=model_id) if aliases else model_id
+    query = select(
+        CreditLog.id,
+        CreditLog.user_id,
+        CreditLog.created_at,
+        canonical_model_id.label("model_id"),
+        func.coalesce(func.nullif(model["name"].as_string(), ""), model_id).label("model_name"),
+        input_tokens.label("input_tokens"),
+        output_tokens.label("output_tokens"),
+        total_tokens.label("total_tokens"),
+        cost.label("total_cost"),
+    ).where(cost >= 0, model_id.isnot(None), CreditLog.user_id.in_(select(User.id)))
+    if start_time is not None:
+        query = query.where(CreditLog.created_at >= start_time)
+    if end_time is not None:
+        query = query.where(CreditLog.created_at < end_time)
+    if user_ids is not None:
+        query = query.where(CreditLog.user_id.in_(user_ids))
+    if group_id is not None:
+        from open_webui.models.groups import GroupMember
+
+        query = query.where(CreditLog.user_id.in_(
+            select(GroupMember.user_id).where(GroupMember.group_id == group_id)
+        ))
+    return query.subquery("billing_records")
 
 
 ####################
@@ -207,19 +272,25 @@ class CreditsTable:
     ) -> tuple[Optional[CreditModel], bool]:
         """Apply one credit mutation, deduplicating a keyed settlement."""
         credit_model = self.init_credit_by_user_id(user_id=form_data.user_id)
-        log = CreditLogModel(
-            user_id=form_data.user_id,
-            credit=credit_model.credit + form_data.amount,
-            detail=form_data.detail.model_dump(),
-            idempotency_key=form_data.idempotency_key,
-        )
+        settlement_key = form_data.idempotency_key
+        compatible_keys = {settlement_key} if settlement_key else set()
+        usage = form_data.detail.usage
+        request_id = str(usage.get("new_api_request_id") or "").strip()
+        if request_id and usage.get("new_api_billing_source") == "new_api":
+            # A receipt identifies a charge across runs, branches and adapters.
+            # Accept the previous run-scoped key during release transitions.
+            settlement_key = f"provider:{request_id}"
+            compatible_keys.add(settlement_key)
+            run_id = form_data.detail.api_params.get("agent_run_id")
+            if run_id:
+                compatible_keys.add(f"agent-relay:{run_id}:{request_id}")
         with get_db() as db:
-            if form_data.idempotency_key:
+            if settlement_key:
                 existing = (
                     db.query(CreditLog)
                     .filter(
                         CreditLog.user_id == form_data.user_id,
-                        CreditLog.idempotency_key == form_data.idempotency_key,
+                        CreditLog.idempotency_key.in_(compatible_keys),
                     )
                     .first()
                 )
@@ -238,21 +309,33 @@ class CreditsTable:
                         False,
                     )
 
-            db.add(CreditLog(**log.model_dump()))
-            db.query(Credit).filter(Credit.user_id == form_data.user_id).update(
-                {
-                    "credit": Credit.credit + form_data.amount,
-                    "updated_at": int(time.time()),
-                },
-                synchronize_session=False,
-            )
             try:
+                # The update serializes concurrent charges on this user's row.
+                # Its returned balance belongs to this exact ledger entry.
+                balance = db.execute(
+                    update(Credit)
+                    .where(Credit.user_id == credit_model.user_id)
+                    .values(credit=Credit.credit + form_data.amount, updated_at=int(time.time()))
+                    .returning(Credit.credit)
+                ).scalar_one()
+                log = CreditLogModel(
+                    user_id=form_data.user_id,
+                    credit=balance,
+                    detail=form_data.detail.model_dump(),
+                    idempotency_key=settlement_key,
+                )
+                db.add(CreditLog(**log.model_dump()))
                 db.commit()
             except IntegrityError:
                 # A concurrent finalizer inserted the same settlement.  The
                 # entire losing transaction, including its balance update, is
                 # rolled back by the unique constraint.
                 db.rollback()
+                if not settlement_key or not db.query(CreditLog.id).filter(
+                    CreditLog.user_id == form_data.user_id,
+                    CreditLog.idempotency_key.in_(compatible_keys),
+                ).first():
+                    raise
                 current = (
                     db.query(Credit)
                     .filter(Credit.user_id == form_data.user_id)
@@ -315,6 +398,9 @@ class CreditLogTable:
         user_ids: Optional[List[str]] = None,
         text_query: Optional[str] = None,
     ):
+        from open_webui.models.users import User
+
+        query = query.filter(CreditLog.user_id.in_(select(User.id)))
         text_filter = self._build_text_query_filter(db, text_query)
 
         if user_ids and text_filter is not None:
@@ -332,158 +418,75 @@ class CreditLogTable:
         end_time: int,
         user_ids: Optional[List[str]] = None,
     ) -> dict:
+        from open_webui.utils.conversation_analytics import analytics_model_catalog
+
         with get_db() as db:
-            dialect = db.bind.dialect.name
-
-            if dialect == "sqlite":
-                total_price_expr = cast(
-                    func.json_extract(CreditLog.detail, "$.usage.total_price"),
-                    Numeric(precision=24, scale=12),
-                )
-                prompt_tokens_expr = cast(
-                    func.json_extract(CreditLog.detail, "$.usage.prompt_tokens"),
-                    Integer,
-                )
-                completion_tokens_expr = cast(
-                    func.json_extract(CreditLog.detail, "$.usage.completion_tokens"),
-                    Integer,
-                )
-                total_tokens_expr = cast(
-                    func.json_extract(CreditLog.detail, "$.usage.total_tokens"),
-                    Integer,
-                )
-                model_id_expr = func.json_extract(
-                    CreditLog.detail, "$.api_params.model.id"
-                )
-                model_name_expr = func.nullif(
-                    func.json_extract(CreditLog.detail, "$.api_params.model.name"),
-                    "",
-                )
-            elif dialect == "postgresql":
-                total_price_expr = cast(
-                    func.json_extract_path_text(
-                        CreditLog.detail, "usage", "total_price"
-                    ),
-                    Numeric(precision=24, scale=12),
-                )
-                prompt_tokens_expr = cast(
-                    func.json_extract_path_text(
-                        CreditLog.detail, "usage", "prompt_tokens"
-                    ),
-                    Integer,
-                )
-                completion_tokens_expr = cast(
-                    func.json_extract_path_text(
-                        CreditLog.detail, "usage", "completion_tokens"
-                    ),
-                    Integer,
-                )
-                total_tokens_expr = cast(
-                    func.json_extract_path_text(
-                        CreditLog.detail, "usage", "total_tokens"
-                    ),
-                    Integer,
-                )
-                model_id_expr = func.json_extract_path_text(
-                    CreditLog.detail, "api_params", "model", "id"
-                )
-                model_name_expr = func.nullif(
-                    func.json_extract_path_text(
-                        CreditLog.detail, "api_params", "model", "name"
-                    ),
-                    "",
-                )
-            else:
-                raise NotImplementedError(f"Unsupported dialect: {dialect}")
-
-            effective_total_tokens_expr = func.coalesce(
-                total_tokens_expr,
-                func.coalesce(prompt_tokens_expr, 0)
-                + func.coalesce(completion_tokens_expr, 0),
-                0,
-            )
-            effective_model_id_expr = func.nullif(model_id_expr, "")
-            effective_model_name_expr = func.coalesce(
-                model_name_expr, effective_model_id_expr
+            aliases, presentation = analytics_model_catalog(db)
+            records = billing_records(
+                start_time=start_time, end_time=end_time, user_ids=user_ids, model_aliases=aliases,
             )
 
-            filters = [
-                CreditLog.created_at >= start_time,
-                CreditLog.created_at < end_time,
-                total_price_expr.isnot(None),
-                effective_model_id_expr.isnot(None),
-            ]
-            if user_ids:
-                filters.append(CreditLog.user_id.in_(user_ids))
-
-            total_row = (
+            rows = (
                 db.query(
-                    func.coalesce(func.sum(effective_total_tokens_expr), 0).label(
-                        "total_tokens"
-                    ),
-                    func.coalesce(func.sum(total_price_expr), 0).label(
+                    records.c.model_id,
+                    records.c.user_id,
+                    func.max(records.c.model_name).label("model_name"),
+                    func.coalesce(func.sum(records.c.total_cost), 0).label(
                         "total_credit"
                     ),
-                )
-                .filter(*filters)
-                .one()
-            )
-
-            model_rows = (
-                db.query(
-                    effective_model_id_expr.label("model_id"),
-                    effective_model_name_expr.label("model_name"),
-                    func.coalesce(func.sum(total_price_expr), 0).label(
-                        "total_credit"
-                    ),
-                    func.coalesce(func.sum(effective_total_tokens_expr), 0).label(
+                    func.coalesce(func.sum(records.c.total_tokens), 0).label(
                         "total_tokens"
                     ),
                 )
-                .filter(*filters)
-                .group_by(effective_model_id_expr, effective_model_name_expr)
+                .group_by(records.c.model_id, records.c.user_id)
                 .all()
             )
 
-            user_rows = (
-                db.query(
-                    CreditLog.user_id.label("user_id"),
-                    func.coalesce(func.sum(total_price_expr), 0).label(
-                        "total_credit"
-                    ),
-                    func.coalesce(func.sum(effective_total_tokens_expr), 0).label(
-                        "total_tokens"
-                    ),
-                )
-                .filter(*filters)
-                .group_by(CreditLog.user_id)
-                .all()
-            )
+            total_tokens = 0
+            total_credit = Decimal("0")
+            model_totals = {}
+            user_totals = {}
+            for row in rows:
+                tokens = int(row.total_tokens or 0)
+                cost = row.total_credit or Decimal("0")
+                total_tokens += tokens
+                total_credit += cost
+                name = presentation.get(row.model_id, {}).get("name") or row.model_name or row.model_id
+                model = model_totals.setdefault(row.model_id, {
+                    "name": name, "total_credit": Decimal("0"), "total_tokens": 0,
+                })
+                model["name"] = max(model["name"], name)
+                model["total_credit"] += cost
+                model["total_tokens"] += tokens
+                user = user_totals.setdefault(row.user_id, {
+                    "user_id": row.user_id, "total_credit": Decimal("0"), "total_tokens": 0,
+                })
+                user["total_credit"] += cost
+                user["total_tokens"] += tokens
 
             return {
-                "total_tokens": int(total_row.total_tokens or 0),
-                "total_credit": float(total_row.total_credit or 0),
+                "total_tokens": total_tokens,
+                "total_credit": float(total_credit),
                 "model_cost_pie": [
                     {
-                        "name": row.model_name or row.model_id,
-                        "value": float(row.total_credit or 0),
+                        "name": model["name"],
+                        "value": float(model["total_credit"]),
                     }
-                    for row in model_rows
+                    for model in model_totals.values()
                 ],
                 "model_token_pie": [
                     {
-                        "name": row.model_name or row.model_id,
-                        "value": int(row.total_tokens or 0),
+                        "name": model["name"],
+                        "value": model["total_tokens"],
                     }
-                    for row in model_rows
+                    for model in model_totals.values()
                 ],
                 "user_rows": [
                     {
-                        "user_id": row.user_id,
-                        "total_credit": float(row.total_credit or 0),
-                        "total_tokens": int(row.total_tokens or 0),
+                        **user,
+                        "total_credit": float(user["total_credit"]),
                     }
-                    for row in user_rows
+                    for user in user_totals.values()
                 ],
             }
 

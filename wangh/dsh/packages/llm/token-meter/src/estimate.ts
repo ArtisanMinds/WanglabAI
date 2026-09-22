@@ -39,6 +39,9 @@ export function estimateContent(blocks: readonly ContentBlock[]): number {
       case 'tool-result':
         tokens += estimateContent(block.content) + BLOCK_OVERHEAD
         break
+      case 'native-context':
+        tokens += block.tokens + BLOCK_OVERHEAD
+        break
       default:
         // ContentBlockMap is merge-extensible; unknown blocks retain a
         // conservative structural JSON price under the fixed heuristic.

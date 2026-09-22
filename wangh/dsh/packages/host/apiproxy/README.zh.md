@@ -4,13 +4,15 @@
 
 `session.setPermission` 调用所指 Agent 的权限服务，返回 `{applied, currentValue}`。`applied: false` 表示需要确认停止该对话的执行资源，不会向历史写入失败命令。回复进行时返回 `agent-busy`，未配置权限服务的部署返回 `permission-unavailable`。
 
-`session.create.permissionPreset` 仅在新 Session 发布前初始化权限。恢复已有 Session 时保留其已记录权限，不受用户当前新对话默认值影响。
+`session.create.permissionPreset` 仅在新 Session 发布前初始化权限。恢复已有 Session 时保留其已记录权限，不受用户当前新对话默认值影响。响应中的 `created` 仅对实际创建的请求为 true，重试、并发复用和冷恢复均为 false；嵌入宿主据此应用新对话默认能力，避免覆盖已有选择。旧宿主不返回此字段。
+
+`session.editAssistantText` 在空闲对话中保存已有助手消息的一个文本块。它校验编辑器原文，拒绝过期写入，并在持久化完成后才确认成功。修正保留消息身份、非文本块、原始用量和时间，并清除被编辑回复的提供方重放签名。分支继承所保留消息的可见修正，不改写共享种子日志。嵌入宿主校验目标会话的访问权限，并在只读查看时拒绝此操作。
 
 所有客户端共用的 API 网关由三部分组成：TypeScript API 约定（`src/api/`，不依赖 Node，可从浏览器导入）、fetch 载体对（`src/fetch/`：宿主侧的 `toFetchHandler`，以及客户端侧的 `AbstractApiClient` 与平台子类）和宿主侧实现（`src/api-proxy.ts`：`createApiProxy` 加上默认导出的 `ApiProxyService` 网关插件，其配置为 `{nativeOpen?, persistSelectedModelAsDefault?, sessionExportCompressionLevel?, liveAgentIdleTimeoutMinutes?, liveAgentReapIntervalSeconds?}`，提供 `ctx.apiProxy`）。该包不注册任何路由；HTTP 等载体自行包装 `ctx.apiProxy`。随发行版交付的 Web 组合位于 [`packages/bundle/web-app/cordis.patch.yml`](../../bundle/web-app/cordis.patch.yml)，其默认 Agent（智能体）模型选择属于 base 组合包中的 [`@deepseek-ai/dsh-agent-default-model`](../../core/agent-default-model/README.md)。独立 DSH 的 `persistSelectedModelAsDefault` 默认为 `true`；若嵌入宿主负责下一次对话的默认模型，则可将其关闭，使单个会话切换模型时不改写共享设置。
 
-Chat（`minimal`）启用普通文件、Shell、文档和 Fetch 工具；Search 需要显式开启，Skill 和专用工具不可用。Work（`standard`）增加 Search、任务、后台任务和 Ask Question 等必需原生工具。所有提供委派能力的模式都要求显式授权，才能启动子代理、发送后续任务或执行委派工作流。Goal 工具在 Work 中可用，但启动持续目标需要用户明确要求。
+Chat（`minimal`）启用普通文件、Shell、文档和 Fetch 工具；Search 需要显式开启，Skill 和专用工具不可用。Work（`standard`）增加 Search、任务、后台任务和 Ask Question 等必需原生工具。所有提供委派能力的模式都要求显式授权，才能启动子代理、发送后续任务或执行委派工作流。Work 保留目标查看和更新能力；模型创建目标需要用户选择启用，启动持续目标仍须用户明确要求。
 
-`tool.list` 标记必需工具，并将委派工具归入 `subagents`。`tool.select` 和冷恢复保留必需工具。委派默认关闭，包括自定义模式以及没有 `subagentsEnabled: true` 的旧选择。限定作用域的注册表同时约束 schema 可用性和执行；子代理服务在启动或投递后续任务前检查根对话当前的授权，后代调用同样受限。查看和中断操作仍可用。旧日志中首轮之前与自动工具初始化紧邻的空 Skill 选择不视为用户选择；较晚或带用户来源标记的 Skill 选择仍会保留。[委派决策](../../../.agents/notes/implemented/feature/2026-09-13-explicit-subagent-consent.md)管理此权限。
+`tool.list` 标记必需工具，并将 `subagents` 与 `workflow` 工具分组。`tool.select` 和冷恢复保留必需工具。所选工具名称独立控制各组，`subagentsEnabled: true` 仍是二者共用的显式委派授权。委派默认关闭，包括自定义模式以及没有该授权的旧选择。限定作用域的注册表同时约束 schema 可用性和执行；子代理服务在启动或投递后续任务前检查根对话当前的授权，后代调用同样受限。查看和中断操作仍可用。旧日志中首轮之前与自动工具初始化紧邻的空 Skill 选择不视为用户选择；较晚或带用户来源标记的 Skill 选择仍会保留。[委派决策](../../../.agents/notes/implemented/feature/2026-09-13-explicit-subagent-consent.md)管理此权限。
 
 `session.list` 接受可选的 `sessionIds`，并在读取文件头之前将选择传入持久化服务。WangH 根据认证用户的对话归属提供该选择。冷历史检查和按 ID 恢复也只选择请求的会话。
 
@@ -96,11 +98,11 @@ Workspace 列表与 Session 列表是相互独立的重连基线。`workspace.cr
 
 ## 模型体验
 
-无。该包定义客户端与宿主间的 wire 约定和载体，其中没有任何内容会进入模型请求。
+客户端操作可通过 Session 日志持久化对话文本。保存代码修正后，如果该回复仍在上下文中，后续请求会读取修改后的文本；保存本身不调用模型。载体不增加提示词内容。
 
 #### KV Cache 影响
 
-无；该包既不组装也不发送提供方请求。
+已保存的修正从被编辑消息开始改变现存历史。载体本身既不组装也不发送提供方请求。
 
 ## 已知限制与暂缓事项
 

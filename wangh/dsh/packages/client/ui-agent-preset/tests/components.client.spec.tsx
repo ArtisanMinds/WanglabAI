@@ -321,12 +321,10 @@ describe('the session-header label', () => {
     expect(screen.getByTitle(en.headerHint).textContent).toBe(`mine · ${en.userTrust}`)
   })
 
-  it('shows the id until the roster resolves it', () => {
+  it('shows the built-in mode name before the roster loads', () => {
     renderLabel({ blank: false, agentPreset: 'standard' }, { options: [] })
 
-    // The session's own summary is the authority on which preset it runs; the
-    // roster only supplies the display name, and its arrival is a later frame.
-    expect(screen.getByTitle(en.headerHint).textContent).toBe('standard')
+    expect(screen.getByTitle(en.headerHint).textContent).toBe(en.presetStandardName)
   })
 
   it('renders nothing, and reads no roster, when the session records no preset', async () => {

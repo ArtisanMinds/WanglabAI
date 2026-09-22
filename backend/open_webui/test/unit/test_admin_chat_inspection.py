@@ -141,7 +141,7 @@ def test_native_inspection_preserves_tool_views_compaction_and_projections(inspe
 
 
 @pytest.mark.parametrize("method", [
-    "session.prompt", "session.create", "session.fork", "session.selectModel", "tool.select",
+    "session.prompt", "session.create", "session.fork", "session.selectModel", "session.editAssistantText", "tool.select",
     "commands/execute", "settings.update", "host.createDirectory", "subagent.prompt",
 ])
 def test_native_inspection_denies_writes_before_worker_access(inspection, method):

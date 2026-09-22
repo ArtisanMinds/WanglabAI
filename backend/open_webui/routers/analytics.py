@@ -1,17 +1,16 @@
 from typing import Optional
-from datetime import UTC, datetime, timedelta
-from collections import defaultdict
+from datetime import UTC, datetime
 from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel
 
 from open_webui.models.chat_messages import ChatMessages, ChatMessageModel
 from open_webui.models.chats import Chat
 from open_webui.models.users import User
-from open_webui.models.feedbacks import Feedback
+from open_webui.models.credits import billing_records
 from open_webui.utils.auth import get_admin_user
 from open_webui.internal.db import get_session
 from open_webui.utils.conversation_analytics import analytics_model_catalog, conversation_records, grouped_usage
-from sqlalchemy import func, or_, select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 router = APIRouter()
@@ -41,6 +40,7 @@ class UserAnalyticsEntry(BaseModel):
     input_tokens: int = 0
     output_tokens: int = 0
     total_tokens: int = 0
+    total_cost: float = 0
 
 
 class UserAnalyticsResponse(BaseModel):
@@ -90,7 +90,11 @@ def get_user_analytics(
     records = conversation_records(
         start_date=start_date, end_date=end_date, group_id=group_id
     )
-    totals = grouped_usage(records, records.c.user_id).subquery()
+    charges = billing_records(
+        start_time=start_date, end_time=end_date + 1 if end_date is not None else None,
+        group_id=group_id,
+    )
+    totals = grouped_usage(records, records.c.user_id, charges).subquery()
     rows = db.execute(
         select(totals, User.name, User.email)
         .select_from(totals)
@@ -109,6 +113,7 @@ def get_user_analytics(
                 input_tokens=row.input_tokens,
                 output_tokens=row.output_tokens,
                 total_tokens=row.total_tokens,
+                total_cost=row.total_cost,
             )
         )
 
@@ -227,10 +232,13 @@ def get_daily_stats(
 
 class TokenUsageEntry(BaseModel):
     model_id: str
+    name: Optional[str] = None
+    icon_url: Optional[str] = None
     input_tokens: int
     output_tokens: int
     total_tokens: int
     message_count: int
+    total_cost: float = 0
 
 
 class TokenUsageResponse(BaseModel):
@@ -238,6 +246,7 @@ class TokenUsageResponse(BaseModel):
     total_input_tokens: int
     total_output_tokens: int
     total_tokens: int
+    total_cost: float = 0
 
 
 @router.get("/tokens", response_model=TokenUsageResponse)
@@ -249,13 +258,17 @@ def get_token_usage(
     db: Session = Depends(get_session),
 ):
     """Get token usage aggregated by model."""
-    aliases, _ = analytics_model_catalog(db)
+    aliases, presentation = analytics_model_catalog(db)
     records = conversation_records(
         start_date=start_date, end_date=end_date, group_id=group_id, model_aliases=aliases,
     )
-    usage = db.execute(grouped_usage(records, records.c.model_id))
+    charges = billing_records(
+        start_time=start_date, end_time=end_date + 1 if end_date is not None else None,
+        group_id=group_id, model_aliases=aliases,
+    )
+    usage = list(db.execute(grouped_usage(records, records.c.model_id, charges)))
     models = [
-        TokenUsageEntry(**row._mapping)
+        TokenUsageEntry(**row._mapping, **presentation.get(row.model_id, {}))
         for row in usage
     ]
     models.sort(key=lambda entry: (-entry.total_tokens, entry.model_id))
@@ -268,6 +281,7 @@ def get_token_usage(
         total_input_tokens=total_input,
         total_output_tokens=total_output,
         total_tokens=sum(model.total_tokens for model in models),
+        total_cost=sum(row.total_cost for row in usage),
     )
 
 
@@ -299,7 +313,7 @@ def get_model_chats(
     user=Depends(get_admin_user),
     db: Session = Depends(get_session),
 ):
-    """Get chats that used a specific model, with preview and feedback info."""
+    """Get chats that used a specific model."""
 
     aliases, _ = analytics_model_catalog(db)
     records = conversation_records(start_date=start_date, end_date=end_date, model_aliases=aliases)
@@ -329,106 +343,3 @@ def get_model_chats(
         chats=[ModelChatEntry(**row._mapping) for row in rows],
         total=total,
     )
-
-
-####################
-# Model Overview
-####################
-
-
-class HistoryEntry(BaseModel):
-    date: str
-    won: int = 0
-    lost: int = 0
-
-
-class TagEntry(BaseModel):
-    tag: str
-    count: int
-
-
-class ModelOverviewResponse(BaseModel):
-    history: list[HistoryEntry]
-    tags: list[TagEntry]
-
-
-@router.get("/models/{model_id:path}/overview", response_model=ModelOverviewResponse)
-def get_model_overview(
-    model_id: str,
-    days: int = Query(30, description="Number of days of history (0 for all)"),
-    user=Depends(get_admin_user),
-    db: Session = Depends(get_session),
-):
-    """Get model overview with feedback history and chat tags."""
-
-    aliases, _ = analytics_model_catalog(db)
-    canonical = aliases.get(model_id, model_id)
-    model_ids = {canonical, *(alias for alias, target in aliases.items() if target == canonical)}
-    records = conversation_records(model_aliases=aliases)
-    chat_ids = select(records.c.chat_id).where(records.c.model_id == canonical).distinct()
-
-    # Get feedback history per day
-    history_counts: dict[str, dict] = defaultdict(lambda: {"won": 0, "lost": 0})
-
-    # Calculate start date for history
-    now = datetime.now()
-    start_dt = None
-    if days > 0:
-        start_dt = now - timedelta(days=days)
-
-    feedback_query = select(Feedback.created_at, Feedback.data).where(
-        Feedback.meta["chat_id"].as_string().in_(chat_ids),
-        or_(
-            Feedback.data["model_id"].as_string().in_(model_ids),
-            Feedback.data["model_id"].as_string().is_(None),
-        ),
-    )
-    if start_dt:
-        feedback_query = feedback_query.where(Feedback.created_at >= start_dt.timestamp())
-    for created_at, data in db.execute(feedback_query):
-        rating = (data or {}).get("rating")
-        date_str = datetime.fromtimestamp(created_at).strftime("%Y-%m-%d")
-        if rating == 1:
-            history_counts[date_str]["won"] += 1
-        elif rating == -1:
-            history_counts[date_str]["lost"] += 1
-
-    # Fill in missing days
-    history = []
-    if history_counts or days > 0:
-        end_dt = now
-        if days > 0:
-            current = start_dt
-        elif history_counts:
-            # Find earliest date
-            min_date = min(history_counts.keys())
-            current = datetime.strptime(min_date, "%Y-%m-%d")
-        else:
-            current = now
-
-        while current <= end_dt:
-            date_str = current.strftime("%Y-%m-%d")
-            counts = history_counts.get(date_str, {"won": 0, "lost": 0})
-            history.append(
-                HistoryEntry(
-                    date=date_str,
-                    won=counts["won"],
-                    lost=counts["lost"],
-                )
-            )
-            current += timedelta(days=1)
-
-    # Get chat tags
-    tag_counts: dict[str, int] = defaultdict(int)
-    for metadata in db.scalars(select(Chat.meta).where(Chat.id.in_(chat_ids))):
-        for tag in (metadata or {}).get("tags", []):
-            if isinstance(tag, str):
-                tag_counts[tag] += 1
-
-    # Sort by count and take top 10
-    tags = [
-        TagEntry(tag=tag, count=count)
-        for tag, count in sorted(tag_counts.items(), key=lambda x: -x[1])[:10]
-    ]
-
-    return ModelOverviewResponse(history=history, tags=tags)

@@ -7,6 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 from fastapi import HTTPException, UploadFile
+from fastapi.testclient import TestClient
 
 from wangh.runtime import gateway
 
@@ -92,6 +93,45 @@ def test_soft_upload_quota_includes_folders_and_excludes_default(workspace, monk
     default = workspace / ".wangh/chats/default"
     stored = asyncio.run(gateway._store_upload(str(default), UploadFile(filename="new.txt", file=BytesIO(b"unmetered"))))
     assert Path(stored["path"]).read_bytes() == b"unmetered"
+
+
+@pytest.mark.parametrize("reported_size", [None, 5])
+def test_upload_rejects_oversize_metadata_and_actual_bytes_without_residue(workspace, monkeypatch, reported_size):
+    monkeypatch.setattr(gateway, "MAX_UPLOAD_BYTES", 4)
+    uploaded = UploadFile(filename="large.txt", file=BytesIO(b"12345"), size=reported_size)
+    with pytest.raises(HTTPException) as error:
+        asyncio.run(gateway._store_upload(str(workspace), uploaded))
+    assert error.value.status_code == 413
+    assert list(workspace.iterdir()) == []
+    assert uploaded.file.closed
+
+
+def test_upload_allows_the_exact_limit_and_rejects_insufficient_disk_space(workspace, monkeypatch):
+    monkeypatch.setattr(gateway, "MAX_UPLOAD_BYTES", 4)
+    uploaded = UploadFile(filename="exact.txt", file=BytesIO(b"1234"), size=4)
+    result = asyncio.run(gateway._store_upload(str(workspace), uploaded))
+    assert Path(result["path"]).read_bytes() == b"1234"
+    monkeypatch.setattr(gateway, "_workspace_pool", lambda root: {"available_bytes": 0})
+    with pytest.raises(HTTPException) as error:
+        asyncio.run(gateway._store_upload(str(workspace), UploadFile(filename="full.txt", file=BytesIO(b"1"), size=1)))
+    assert error.value.status_code == 507
+    assert [entry.name for entry in workspace.iterdir()] == ["exact.txt"]
+
+
+def test_workspace_upload_http_checks_size_and_space_before_commit(workspace, monkeypatch):
+    monkeypatch.delenv("OPEN_TERMINAL_API_KEY", raising=False)
+    monkeypatch.setattr(gateway, "MAX_UPLOAD_BYTES", 4)
+    with TestClient(gateway.app) as client:
+        oversized = client.post("/files/upload?directory=.", files={"file": ("large.txt", b"12345")}, headers={"X-File-Size": "5"})
+        assert oversized.status_code == 413
+        assert list(workspace.iterdir()) == []
+        accepted = client.post("/files/upload?directory=.", files={"file": ("exact.txt", b"1234")}, headers={"X-File-Size": "4"})
+        assert accepted.status_code == 200
+        assert (workspace / "exact.txt").read_bytes() == b"1234"
+        monkeypatch.setattr(gateway.shutil, "disk_usage", lambda path: SimpleNamespace(free=0))
+        full = client.post("/files/upload?directory=.", files={"file": ("full.txt", b"1")}, headers={"X-File-Size": "1"})
+        assert full.status_code == 507
+        assert [entry.name for entry in workspace.iterdir()] == ["exact.txt"]
 
 
 @pytest.mark.parametrize("directory", [False, True])

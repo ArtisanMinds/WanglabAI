@@ -1,9 +1,8 @@
 /**
  * Markdown-to-plain-text projection for compact summaries and labels.
- * Parsing shares the renderer's streaming GFM grammar ({@link parseGfm}), so
- * the projection strips exactly the markup the renderer would draw; raw HTML
- * stays literal, links keep their labels, images keep alt text, and code
- * keeps its source text.
+ * The math-free GFM grammar ({@link parseGfm}) preserves TeX source in compact
+ * labels. Raw HTML stays literal, links keep their labels, images keep alt
+ * text, and code keeps its source text.
  */
 
 import { parseGfm } from './parse.ts'

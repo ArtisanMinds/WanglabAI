@@ -162,16 +162,18 @@ export type StatsLineProps = {
   t: ComposerBarProps['t']
 } & PropsStore<ReturnType<typeof createBillingStore>>
 
+const costFormatter = new Intl.NumberFormat(undefined, {
+  minimumFractionDigits: 2,
+  maximumFractionDigits: 6,
+})
+
 /** Compact an authoritative decimal without turning a small non-zero charge into zero. */
 export function formatCost(raw: string): string | null {
   const value = Number(raw)
   if (!Number.isFinite(value) || value < 0) return null
   if (value === 0) return '0.00'
   if (value < 0.000001) return value.toExponential(2)
-  return new Intl.NumberFormat(undefined, {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 6,
-  }).format(value)
+  return costFormatter.format(value)
 }
 
 /**

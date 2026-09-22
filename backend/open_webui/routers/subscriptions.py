@@ -285,7 +285,7 @@ class SubscriptionEventsListResponse(BaseModel):
 
 
 @router.get("/admin/events", response_model=SubscriptionEventsListResponse)
-async def list_all_subscription_events(
+def list_all_subscription_events(
     query: Optional[str] = None,
     page: Optional[int] = None,
     limit: Optional[int] = None,
@@ -382,7 +382,7 @@ class SubscriptionStatisticRequest(BaseModel):
 
 
 @router.post("/admin/statistics")
-async def get_subscription_statistics(
+def get_subscription_statistics(
     form_data: SubscriptionStatisticRequest, _=Depends(get_admin_user)
 ):
     user_filter = {}
@@ -425,65 +425,30 @@ async def get_subscription_statistics(
     now = _epoch_now()
     soon_expire_7d = now + 7 * 86400
     soon_expire_15d = now + 15 * 86400
-    uid_filter = lambda q: q.filter(UserSubscription.user_id.in_(user_ids)) if user_ids else q
-
     with get_db() as db:
-        user_q = db.query(UserTable)
-        if user_ids:
+        user_q = db.query(UserTable.id)
+        if user_ids is not None:
             user_q = user_q.filter(UserTable.id.in_(user_ids))
-        total_users = int(user_q.count() or 0)
-
-        sub_q = db.query(UserSubscription)
-        if user_ids:
-            sub_q = sub_q.filter(UserSubscription.user_id.in_(user_ids))
-        total_subs = int(sub_q.count() or 0)
-
-        active_count = int(
-            uid_filter(
-                db.query(UserSubscription)
-                .filter(UserSubscription.ends_at > now)
-                .filter(sa.func.lower(UserSubscription.plan) != "trial")
-            ).count()
-            or 0
-        )
-        trial_count = int(
-            uid_filter(
-                db.query(UserSubscription)
-                .filter(UserSubscription.ends_at > now)
-                .filter(sa.func.lower(UserSubscription.plan) == "trial")
-            ).count()
-            or 0
-        )
-        pending_count = 0
-        expired_count = int(
-            uid_filter(
-                db.query(UserSubscription)
-                .filter(UserSubscription.ends_at <= now)
-            ).count()
-            or 0
-        )
-        none_count = max(0, total_users - total_subs)
-
-        soon_expire_7d_count = int(
-            uid_filter(
-                db.query(UserSubscription)
-                .filter(UserSubscription.ends_at > now, UserSubscription.ends_at <= soon_expire_7d)
-            ).count()
-            or 0
-        )
-        soon_expire_15d_count = int(
-            uid_filter(
-                db.query(UserSubscription)
-                .filter(UserSubscription.ends_at > now, UserSubscription.ends_at <= soon_expire_15d)
-            ).count()
-            or 0
+        active = UserSubscription.ends_at > now
+        trial = sa.func.lower(UserSubscription.plan) == "trial"
+        count_subs = sa.func.count(UserSubscription.id)
+        counts = (
+            user_q.outerjoin(UserSubscription, UserSubscription.user_id == UserTable.id)
+            .with_entities(
+                sa.func.count(UserTable.id).label("total_users"),
+                count_subs.label("total_subs"),
+                count_subs.filter(active, ~trial).label("active"),
+                count_subs.filter(active, trial).label("trial"),
+                count_subs.filter(UserSubscription.ends_at <= now).label("expired"),
+                count_subs.filter(active, UserSubscription.ends_at <= soon_expire_7d).label("soon_7d"),
+                count_subs.filter(active, UserSubscription.ends_at <= soon_expire_15d).label("soon_15d"),
+            )
+            .one()
         )
 
         plan_rows = (
-            uid_filter(
-                db.query(UserSubscription.plan, sa.func.count(UserSubscription.id))
-                .filter(UserSubscription.ends_at > now)
-            )
+            db.query(UserSubscription.plan, count_subs)
+            .filter(active, UserSubscription.user_id.in_(user_q.statement))
             .group_by(UserSubscription.plan)
             .all()
         )
@@ -500,15 +465,15 @@ async def get_subscription_statistics(
         ],
         "plan_pie": [{"name": plan, "value": total} for plan, total in plan_counts.items()],
         "status_counts": {
-            "active": active_count,
-            "trial": trial_count,
-            "pending": pending_count,
-            "expired": expired_count,
-            "none": none_count,
+            "active": int(counts.active),
+            "trial": int(counts.trial),
+            "pending": 0,
+            "expired": int(counts.expired),
+            "none": max(0, int(counts.total_users - counts.total_subs)),
         },
         "active_plan_pie": active_plan_pie,
-        "soon_expire_7d_count": soon_expire_7d_count,
-        "soon_expire_15d_count": soon_expire_15d_count,
+        "soon_expire_7d_count": int(counts.soon_7d),
+        "soon_expire_15d_count": int(counts.soon_15d),
     }
 
 

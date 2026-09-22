@@ -52,6 +52,7 @@ import { idleWatchdog, timeoutOf } from '@deepseek-ai/dsh-timeout'
 import type { ResolvedPiAiProviderProfile } from './config.ts'
 import { normalizePiContext, toPiContext } from './context.ts'
 import { toStreamChunks } from './stream.ts'
+import { compactResponses, nativeContextReplay, supportsNativeCompaction } from './native-compaction.ts'
 
 /** One resolution's frozen view: the profiles and the collection built from them. */
 interface PiAiSnapshot {
@@ -210,6 +211,7 @@ function requestHeaders(
  */
 export class PiAiAdapter extends LlmAdapter {
   private snapshot: PiAiSnapshot | undefined
+  private readonly unsupportedCompaction = new WeakMap<PiAiSnapshot, Set<string>>()
 
   constructor(private readonly config: PiAiAdapterOptions) {
     super()
@@ -297,6 +299,11 @@ export class PiAiAdapter extends LlmAdapter {
           ...compactionThresholdTokens === undefined ? {} : { compactionThresholdTokens },
         },
         ...configuredMaxTokens === undefined ? {} : { defaultMaxTokens: configuredMaxTokens },
+        maxOutputTokens: resolvedModel.maxTokens,
+        ...!profile.imageGeneration
+          && supportsNativeCompaction(resolvedModel, profile.requestModelIds.get(model) ?? model)
+          && !this.unsupportedCompaction.get(snapshot)?.has(`${provider}/${model}`)
+          ? { nativeCompaction: 'openai-responses' as const } : {},
         ...reasoningInfo(resolvedModel, defaultLevel),
       }
     })
@@ -346,6 +353,8 @@ export class PiAiAdapter extends LlmAdapter {
           ? defaultReasoningLevel(model, undefined)
           : options.reasoningEffort ?? profile.reasoning ?? defaultReasoningLevel(model, undefined))
     const apiKey = await this.config.resolveApiKey(options.provider, profile)
+    const replay = nativeContextReplay(options, profile.replayIdentity)
+    options = replay.options
 
     const consumer = new AbortController()
     const upstream = options.signal === undefined
@@ -387,7 +396,7 @@ export class PiAiAdapter extends LlmAdapter {
           && message.provider === model.provider && message.model === model.id
           ? { ...message, model: requestModel.id } : message)
       }
-      const events = snapshot.models.streamSimple(requestModel, context, {
+      const streamOptions = {
         ...profileOptions(profile, reasoning, apiKey),
         ...options.purpose === 'compaction' ? { cacheRetention: 'none' as const } : {},
         ...options.temperature === undefined ? {} : { temperature: options.temperature },
@@ -397,8 +406,13 @@ export class PiAiAdapter extends LlmAdapter {
         // Profile headers are deployment-owned; attribution names are
         // Harness-owned and therefore win collisions.
         headers: requestHeaders(profile.headers, options.purpose),
-      })
-      const iterator = toStreamChunks(events, model.contextWindow, profile.replayIdentity, options.signal, model.id)[Symbol.asyncIterator]()
+        onPayload: replay.apply,
+      }
+      const chunks = options.nativeCompaction === true
+        ? compactResponses(requestModel, context, { ...options, signal: watchdog.signal }, apiKey,
+          streamOptions.headers, replay.apply, profile.replayIdentity)
+        : toStreamChunks(snapshot.models.streamSimple(requestModel, context, streamOptions), model.contextWindow, profile.replayIdentity, options.signal, model.id)
+      const iterator = chunks[Symbol.asyncIterator]()
       let exhausted = false
       try {
         while (true) {
@@ -411,6 +425,13 @@ export class PiAiAdapter extends LlmAdapter {
           }
           yield result.value
         }
+      } catch (error: unknown) {
+        if (error instanceof LlmError && error.code === 'NATIVE_COMPACTION_UNSUPPORTED') {
+          const unsupported = this.unsupportedCompaction.get(snapshot) ?? new Set<string>()
+          unsupported.add(`${options.provider}/${options.model}`)
+          this.unsupportedCompaction.set(snapshot, unsupported)
+        }
+        throw error
       } finally {
         if (!exhausted) {
           consumer.abort('pi-ai stream consumer stopped')

@@ -109,6 +109,12 @@ function npmPackageOf(id: string): string | undefined {
 
 export default defineConfig({
   plugins: [rejectStandaloneServe(), clientDocumentTitle(), react()],
+  experimental: {
+    // CSS is served below the host's authenticated prefix, not its /assets root.
+    renderBuiltUrl(_filename, { hostType }) {
+      return hostType === 'css' ? { relative: true } : undefined
+    },
+  },
   build: {
     sourcemap: true,
     rollupOptions: {

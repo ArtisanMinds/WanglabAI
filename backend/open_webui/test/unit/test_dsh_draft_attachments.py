@@ -8,6 +8,8 @@ import pytest
 from fastapi import HTTPException, UploadFile
 from starlette.datastructures import Headers
 from starlette.requests import Request
+from starlette import formparsers
+from starlette.formparsers import MultiPartException
 
 from open_webui.routers import dsh_attachments, dsh_web
 
@@ -124,3 +126,64 @@ async def test_discard_removes_only_the_cache_and_refuses_regular_uploads(monkey
         await dsh_attachments.discard_attachment(record.id, user)
     assert error.value.status_code == 404
     assert workspace_copy.exists()
+
+
+@pytest.mark.asyncio
+async def test_draft_upload_caps_actual_bytes_and_cleans_partial_files(monkeypatch, cache, tmp_path):
+    user, records = cache
+    monkeypatch.setattr(dsh_attachments, "MAX_UPLOAD_BYTES", 4)
+    with pytest.raises(HTTPException) as error:
+        await _stage(user, "too-large.txt", b"12345")
+    assert error.value.status_code == 413
+    assert records == {}
+    assert list((tmp_path / ".composer").iterdir()) == []
+    saved = await _stage(user, "exact.txt", b"1234")
+    assert saved["size"] == 4
+
+
+@pytest.mark.asyncio
+async def test_draft_upload_checks_disk_space_before_committing(monkeypatch, cache, tmp_path):
+    user, records = cache
+    monkeypatch.setattr(dsh_attachments.shutil, "disk_usage", lambda path: SimpleNamespace(free=0))
+    with pytest.raises(HTTPException) as error:
+        await _stage(user, "full.txt", b"1234")
+    assert error.value.status_code == 507
+    assert records == {}
+    assert list((tmp_path / ".composer").iterdir()) == []
+
+
+@pytest.mark.asyncio
+async def test_upload_declared_size_is_rejected_before_multipart_parsing(cache):
+    user, records = cache
+    scope = {"type": "http", "method": "POST", "path": "/", "query_string": b"", "headers": [(b"x-file-size", b"536870913")]}
+    receive = AsyncMock(side_effect=AssertionError("Oversized upload body must not be read"))
+    upload = dsh_attachments._composer_upload(Request(scope, receive), user)
+    with pytest.raises(HTTPException) as error:
+        await anext(upload)
+    assert error.value.status_code == 413
+    receive.assert_not_called()
+    assert records == {}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("interrupted", [True, False])
+async def test_multipart_cancel_and_actual_size_limit_close_temporary_files(monkeypatch, cache, interrupted):
+    from open_webui.utils import upload_limits
+
+    user, records = cache
+    temporary = BytesIO()
+    monkeypatch.setattr(formparsers, "SpooledTemporaryFile", lambda **kwargs: temporary)
+    prefix = b'--upload\r\nContent-Disposition: form-data; name="file"; filename="large.txt"\r\n\r\n123'
+    monkeypatch.setattr(upload_limits, "MAX_MULTIPART_BYTES", len(prefix) + 1)
+    scope = {"type": "http", "method": "POST", "path": "/", "query_string": b"",
+             "headers": [(b"content-type", b"multipart/form-data; boundary=upload")]}
+    receive = AsyncMock(side_effect=[
+        {"type": "http.request", "body": prefix, "more_body": True},
+        {"type": "http.disconnect"} if interrupted else {"type": "http.request", "body": b"45", "more_body": True},
+    ])
+    with pytest.raises((MultiPartException, HTTPException)) as error:
+        await anext(dsh_attachments._composer_upload(Request(scope, receive), user))
+    if not interrupted:
+        assert error.value.status_code == 413
+    assert temporary.closed
+    assert records == {}

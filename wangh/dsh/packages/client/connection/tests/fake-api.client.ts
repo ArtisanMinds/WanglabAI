@@ -121,6 +121,7 @@ export class FakeApiClient implements IApiClient {
   // lint lane runs without built artifacts, where IApiClient's wire types
   // (apiproxy subpath) resolve to any and inferred params trip no-unsafe-argument.
   readonly sessions: IApiClient['sessions'] = {
+    editAssistantText: () => Promise.reject(new Error('Assistant text editing is not stubbed')),
     list: (payload: unknown) => this.record('session.list', payload, this.onList(payload)),
     search: (payload: unknown, signal?: AbortSignal) => {
       this.lastSearchSignal = signal

@@ -56,7 +56,9 @@ function turnCoordinates(event: Parameters<ConversationNodeDefinition['match']>[
   readonly turn: number
   readonly step?: number
 } | undefined {
+  if (event.type === 'assistant/message' && !isAppendSurfaceEvent(event)) return undefined
   if (event.type === 'assistant/message'
+    || event.type === 'assistant/text-edit'
     || event.type === 'assistant/chunk'
     || event.type === 'step/start' || event.type === 'step/end') {
     return { turn: event.data.turn, step: event.data.step }
@@ -140,7 +142,12 @@ function tailData(context: ConversationNodeContext<TurnTailState>): TurnTailChat
   }
   const metrics = deriveTurnMetrics(finalized.map(candidate => candidate.finalNode)).get(end.event.data.turn)
   const complete = context.start?.event.type === 'turn/start'
-  const tokenUsage = complete ? deriveTurnTokenUsage(context.matches.map(match => match.event)) : undefined
+  const configs = new Map(turn.steps.flatMap(step => {
+    const config = step.data.get('assistant-request-config')
+    return config === undefined ? [] : [[step.step, config] as const]
+  }))
+  const tokenUsage = complete ? deriveTurnTokenUsage(context.matches
+    .filter(match => match.event.type !== 'assistant/text-edit').map(match => match.event), configs) : undefined
   return {
     turn: end.event.data.turn,
     seq: end.event.seq,

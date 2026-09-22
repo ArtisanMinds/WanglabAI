@@ -1,0 +1,156 @@
+"""Activate a pinned release after three idle observations; never infer idle on errors."""
+
+import argparse
+import fcntl
+import json
+import subprocess
+import time
+from pathlib import Path
+
+
+DATABASE_ACTIVITY = r'''
+import json, os, time
+from sqlalchemy import create_engine, text
+now = int(time.time())
+engine = create_engine(os.environ['DATABASE_URL'], connect_args={'connect_timeout': 5})
+with engine.connect() as connection:
+    connection.execute(text('SET statement_timeout = 5000'))
+    users = connection.execute(text('SELECT count(*) FROM "user" WHERE last_active_at >= :cutoff'), {'cutoff': now - 180}).scalar_one()
+    runs = connection.execute(text("SELECT count(*) FROM agent_run WHERE status IN ('queued','leased','running','cancelling')")).scalar_one()
+    jobs = connection.execute(text('SELECT count(*) FROM agent_job WHERE finished_at IS NULL')).scalar_one()
+print(json.dumps({'recent_users': users, 'active_runs': runs, 'unfinished_jobs': jobs}))
+engine.dispose()
+'''
+
+NATIVE_ACTIVITY = r'''
+import json, urllib.request
+origin = 'http://127.0.0.1:8765'
+request = urllib.request.Request(origin + '/api/session.list', data=json.dumps({'type': 'client-request', 'rpcId': 'release-idle-check', 'method': 'session.list', 'payload': {}}).encode(), headers={'Content-Type': 'application/json', 'Origin': origin})
+with urllib.request.urlopen(request, timeout=10) as response:
+    body = json.load(response)
+assert body['rpcId'] == 'release-idle-check'
+assert body['result']['ok'] is True
+items = body['result']['value']['items']
+assert isinstance(items, list) and all(isinstance(item.get('running'), bool) for item in items)
+print(json.dumps({'running': sum(item['running'] for item in items)}))
+'''
+
+
+def command_json(command, program=None):
+    result = subprocess.run(command, input=program, text=True, capture_output=True, timeout=30, check=True)
+    return json.loads(result.stdout)
+
+
+def idle(snapshot):
+    """Require every activity counter, including all four native workers, to be zero."""
+    return (
+        all(type(snapshot.get(key)) is int and snapshot[key] == 0
+            for key in ('recent_users', 'active_runs', 'unfinished_jobs'))
+        and isinstance(snapshot.get('workers'), list)
+        and len(snapshot['workers']) == 4
+        and all(type(value) is int and value == 0 for value in snapshot['workers'])
+    )
+
+
+def observe():
+    snapshot = command_json(['docker', 'exec', '-i', 'wanglabai-webui', 'python3', '-'], DATABASE_ACTIVITY)
+    snapshot['workers'] = []
+    # Native enumeration is unnecessary while browser or database activity exists.
+    if any(snapshot[key] != 0 for key in ('recent_users', 'active_runs', 'unfinished_jobs')):
+        return snapshot
+    for index in range(1, 5):
+        result = command_json(['docker', 'exec', '-i', f'wanglabai-dsh-worker-{index}', 'python3', '-'], NATIVE_ACTIVITY)
+        snapshot['workers'].append(result['running'])
+    # A browser may have returned while the native workers were being checked.
+    snapshot.update(command_json(['docker', 'exec', '-i', 'wanglabai-webui', 'python3', '-'], DATABASE_ACTIVITY))
+    return snapshot
+
+
+def write_json(path, value):
+    temporary = path.with_suffix(path.suffix + '.tmp')
+    temporary.write_text(json.dumps(value, ensure_ascii=False, indent=2) + '\n')
+    temporary.replace(path)
+
+
+def verify_images(release):
+    for entry in release['images'].values():
+        info = command_json(['docker', 'image', 'inspect', entry['name']])[0]
+        assert info['Id'] == entry['id'], 'Pinned release image changed'
+        assert info['Config']['Labels']['org.opencontainers.image.version'] == release['version']
+        assert info['Config']['Labels']['org.opencontainers.image.revision'] == release['build_hash']
+
+
+def verify_deployment(release):
+    for name in ['wanglabai-webui'] + [f'wanglabai-dsh-worker-{index}' for index in range(1, 5)]:
+        info = command_json(['docker', 'inspect', name])[0]
+        role = 'webui' if name == 'wanglabai-webui' else 'worker'
+        assert info['Image'] == release['images'][role]['id']
+        assert info['State']['Health']['Status'] == 'healthy'
+    program = "import json,urllib.request; print(json.dumps(json.load(urllib.request.urlopen('http://127.0.0.1:8080/api/version',timeout=5))))"
+    version = command_json(['docker', 'exec', 'wanglabai-webui', 'python3', '-c', program])
+    assert version['version'] == release['version']
+    assert version['build_hash'] == version['deployment_id'] == release['build_hash']
+    return version
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('release_directory', type=Path)
+    parser.add_argument('--env-file', required=True, type=Path)
+    parser.add_argument('--once', action='store_true', help='Read activity without updating services')
+    args = parser.parse_args()
+    if args.once:
+        print(json.dumps(observe()))
+        return
+    directory = args.release_directory.resolve()
+    with (directory / 'idle-update.lock').open('w') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        record = json.loads((directory / 'release.json').read_text())
+        assert record['state'] == 'ready' and record['deployment_authorized'] is True
+        assert record['verification']['image_smokes_passed'] is True
+        verify_images(record)
+        previous = None
+        observations = 0
+        while True:
+            try:
+                snapshot = observe()
+                observations = observations + 1 if idle(snapshot) else 0
+                state = {'state': 'waiting_for_idle', 'activity': snapshot, 'idle_observations': observations}
+            except Exception as error:
+                observations = 0
+                state = {'state': 'waiting_for_idle', 'check_failed': type(error).__name__, 'idle_observations': 0}
+            write_json(directory / 'idle-update-status.json', {**state, 'observed_at': int(time.time())})
+            if state != previous:
+                print(json.dumps(state), flush=True)
+                previous = state
+            if observations >= 3:
+                verify_images(record)
+                # A resumed user resets the wait instead of losing the scheduled release.
+                try:
+                    if idle(observe()):
+                        break
+                except Exception:
+                    # An unavailable activity source cannot authorize deployment.
+                    pass
+                observations = 0
+            time.sleep(30)
+        compose = ['docker', 'compose', '--env-file', str(args.env_file.resolve()), '-f', str(directory / 'compose.release.json')]
+        services = ['dsh-worker-1', 'dsh-worker-2', 'dsh-worker-3', 'dsh-worker-4', 'webui']
+        write_json(directory / 'idle-update-status.json', {'state': 'deploying', 'started_at': int(time.time())})
+        with (directory / 'deploy.log').open('w') as output:
+            try:
+                subprocess.run(compose + ['up', '-d', '--no-deps', '--wait', '--wait-timeout', '180'] + services,
+                               stdout=output, stderr=subprocess.STDOUT, check=True, timeout=240)
+                version = verify_deployment(record)
+            except Exception as error:
+                write_json(directory / 'idle-update-status.json', {'state': 'deployment_failed', 'error': type(error).__name__, 'at': int(time.time())})
+                raise
+        record.update(state='deployed', deployed=True, deployed_at=int(time.time()))
+        record['verification']['production_version'] = version
+        write_json(directory / 'release.json', record)
+        write_json(directory / 'idle-update-status.json', {'state': 'deployed', 'version': version, 'at': int(time.time())})
+        print(json.dumps({'state': 'deployed', 'version': version}), flush=True)
+
+
+if __name__ == '__main__':
+    main()

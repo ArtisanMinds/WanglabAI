@@ -33,6 +33,7 @@ from terminals.utils.context import (
     normalize_context_id,
 )
 from terminals.utils.policy_specs import PolicyNotFoundError, resolve_policy_spec
+from terminals.utils.proxy_io import send_with_disconnect
 from terminals.routers.auth import (
     verify_admin_api_key,
     verify_api_key,
@@ -272,7 +273,8 @@ async def _proxy_request(
     except ValueError:
         content_length = None
     upload_stream = path.strip("/") == "files/upload"
-    stream_body = (
+    comparison = request.method == "POST" and path.strip("/") == "files/compare"
+    stream_body = not comparison and (
         upload_stream
         or (
             settings.replay_body_limit is not None
@@ -282,6 +284,8 @@ async def _proxy_request(
         or request.headers.get("transfer-encoding") is not None
     )
     body = None if stream_body else await request.body()
+    if comparison and len(body) > 32 * 1024:
+        raise HTTPException(status_code=413, detail="Comparison request is too large")
 
     client = await _get_proxy_client(instance.host, instance.port)
     heartbeat_task = asyncio.create_task(
@@ -293,14 +297,15 @@ async def _proxy_request(
     for attempt in range(max_retries):
         try:
             content = request.stream() if stream_body else body
-            upstream_resp = await client.send(
-                client.build_request(
-                    method=request.method,
-                    url=target_url,
-                    headers=headers,
-                    content=content,
-                ),
-                stream=True,
+            upstream_request = client.build_request(
+                method=request.method,
+                url=target_url,
+                headers=headers,
+                content=content,
+            )
+            upstream_resp = (
+                await send_with_disconnect(client, upstream_request, request)
+                if comparison else await client.send(upstream_request, stream=True)
             )
             break
         except (httpx.ConnectError, httpx.ConnectTimeout) as e:
@@ -389,7 +394,7 @@ async def _proxy_request(
                     status_code=502,
                     media_type="application/json",
                 )
-        except Exception:
+        except (Exception, asyncio.CancelledError):
             await _stop_activity_heartbeat(heartbeat_task)
             raise
 
@@ -668,6 +673,34 @@ async def purge_agent_workspace(request: Request, body: dict):
     return await purge(user_id, policy_id=policy_id)
 
 
+@router.post(
+    "/api/v1/agent-workspaces/trash",
+    dependencies=[Depends(verify_admin_api_key)],
+)
+async def maintain_agent_trash(request: Request, body: dict):
+    user_id = body.get("user_id")
+    operation = body.get("operation")
+    after = body.get("after", "")
+    entries = body.get("entries")
+    if not isinstance(user_id, str) or not re.fullmatch(r"[0-9a-f]{64}", user_id):
+        raise HTTPException(status_code=400, detail="Invalid workspace owner")
+    if not isinstance(operation, str) or operation not in {"list", "purge", "ack"} or not isinstance(after, str) or (
+        after and not re.fullmatch(r"[0-9a-f]{32}", after)
+    ):
+        raise HTTPException(status_code=400, detail="Invalid trash maintenance operation")
+    if operation != "list" and (
+        not isinstance(entries, list) or len(entries) > 32
+        or any(not isinstance(entry, dict) for entry in entries)
+    ):
+        raise HTTPException(status_code=400, detail="Invalid trash batch")
+    try:
+        return await request.app.state.backend.maintain_agent_trash(
+            user_id, operation, after=after, entries=entries,
+        )
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
+
+
 # ---------------------------------------------------------------------------
 # Header-based catch-all proxy — default endpoint (backward compat)
 # ---------------------------------------------------------------------------
@@ -807,6 +840,8 @@ async def _ws_proxy(
         try:
             upstream = await websockets.connect(
                 upstream_url,
+                additional_headers={"X-Session-Id": ws.headers["x-session-id"]}
+                if "x-session-id" in ws.headers else {},
                 compression="deflate" if settings.ws_compression else None,
             )
             break

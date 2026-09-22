@@ -3,7 +3,7 @@ import importlib
 import importlib.metadata
 import os
 from pathlib import Path
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
@@ -193,7 +193,7 @@ async def test_download_streams_bounded_original_bytes_from_the_opened_file(
         if message["type"] == "http.response.body":
             chunks.append(message["body"])
 
-    await response({"type": "http", "asgi": {"spec_version": "2.4"}}, _receive, send)
+    await response({"type": "http", "method": "GET", "headers": [], "asgi": {"spec_version": "2.4"}}, _receive, send)
     assert b"".join(chunks) == original
     assert all(len(chunk) <= 64 * 1024 for chunk in chunks)
     assert response.stream.closed
@@ -202,15 +202,12 @@ async def test_download_streams_bounded_original_bytes_from_the_opened_file(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("failure", ["start", "send", "read", "cancel"])
 async def test_download_closes_file_when_streaming_is_interrupted(
-    terminal, filesystem, workspace, failure
+    terminal, filesystem, workspace, failure, monkeypatch
 ):
     stream = filesystem.open_workspace_download("nested/report.bin", str(workspace))
     if failure == "read":
-        source = MagicMock(wraps=stream)
-        source.read.side_effect = OSError("read failed")
-    else:
-        source = stream
-    response = terminal._WorkspaceDownloadResponse(source)
+        monkeypatch.setattr("starlette.responses.anyio.open_file", AsyncMock(side_effect=OSError("read failed")))
+    response = terminal._WorkspaceDownloadResponse(stream)
 
     async def send(message):
         if failure == "start" or message["type"] == "http.response.body":
@@ -221,7 +218,7 @@ async def test_download_closes_file_when_streaming_is_interrupted(
     expected = asyncio.CancelledError if failure == "cancel" else ClientDisconnect
     with pytest.raises(expected):
         await response(
-            {"type": "http", "asgi": {"spec_version": "2.4"}}, _receive, send
+            {"type": "http", "method": "GET", "headers": [], "asgi": {"spec_version": "2.4"}}, _receive, send
         )
     assert stream.closed
 
@@ -238,5 +235,51 @@ async def test_download_closes_file_on_asgi_disconnect(terminal, filesystem, wor
     async def send(_message):
         await asyncio.Event().wait()
 
-    await response({"type": "http", "asgi": {"spec_version": "2.3"}}, disconnect, send)
+    await response({"type": "http", "method": "GET", "headers": [], "asgi": {"spec_version": "2.3"}}, disconnect, send)
     assert response.stream.closed
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("endpoint", ["/files/download", "/files/view", "/files/serve"])
+async def test_original_files_support_resume_if_range_and_head(terminal, filesystem, workspace, endpoint, monkeypatch):
+    source = workspace / "nested/report.bin"
+    original = source.read_bytes()
+    monkeypatch.setattr(filesystem, "read", AsyncMock(side_effect=AssertionError("Whole-file reads are forbidden")))
+    terminal.app.dependency_overrides[terminal.get_filesystem] = lambda: filesystem
+    params = {"path": str(source), "root": str(workspace)}
+    if endpoint == "/files/serve":
+        endpoint += str(source)
+        params = {}
+    try:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=terminal.app), base_url="http://executor.test",
+                                    headers={"Authorization": "Bearer download-test-key"}) as client:
+            full = await client.get(endpoint, params=params)
+            assert full.status_code == 200
+            assert full.content == original
+            assert full.headers["accept-ranges"] == "bytes"
+            assert int(full.headers["content-length"]) == len(original)
+            for range_value, expected in (("bytes=2-5", original[2:6]), ("bytes=5-", original[5:]), ("bytes=-3", original[-3:])):
+                partial = await client.get(endpoint, params=params, headers={"Range": range_value, "If-Range": full.headers["etag"]})
+                assert partial.status_code == 206
+                assert partial.content == expected
+                assert int(partial.headers["content-length"]) == len(expected)
+            changed = await client.get(endpoint, params=params, headers={"Range": "bytes=2-", "If-Range": '"previous-version"'})
+            assert changed.status_code == 200
+            assert changed.content == original
+            invalid = await client.get(endpoint, params=params, headers={"Range": "bytes=99999-"})
+            assert invalid.status_code == 416
+            assert invalid.headers["content-range"] == f"bytes */{len(original)}"
+            multiple = await client.get(endpoint, params=params, headers={"Range": "bytes=0-1,5-6"})
+            assert multiple.status_code == 206
+            assert multiple.headers["content-type"].startswith("multipart/byteranges;")
+            assert b"Content-Range: bytes 0-1/" in multiple.content
+            assert b"Content-Range: bytes 5-6/" in multiple.content
+            head = await client.head(endpoint, params=params)
+            assert head.status_code == 200 and head.content == b""
+            assert head.headers["content-length"] == full.headers["content-length"]
+            empty = workspace / "empty.bin"
+            empty.touch()
+            empty_response = await client.get("/files/download", params={"path": str(empty), "root": str(workspace)})
+            assert empty_response.status_code == 200 and empty_response.content == b""
+    finally:
+        terminal.app.dependency_overrides.clear()

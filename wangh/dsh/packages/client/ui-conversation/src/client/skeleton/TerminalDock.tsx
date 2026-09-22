@@ -26,6 +26,8 @@ export function TerminalDock({
 }: TerminalDockSlotProps) {
   const binding = useWorkspaceBinding(state => state)
   const cwd = useSessions(state => sessionId === undefined ? undefined : state.byId[sessionId]?.cwd)
+  const folderLabel = binding?.folderId == null ? undefined
+    : binding.label ?? binding.folders.find(folder => folder.id === binding.folderId)?.name
   const chatId = binding?.chatId ?? sessionId ?? null
   const workspaceKey = chatId === null ? null : JSON.stringify([chatId, binding?.root ?? cwd ?? ''])
   const [workspaces, setWorkspaces] = useState<readonly WorkspaceTerminals[]>([])
@@ -153,7 +155,7 @@ export function TerminalDock({
           </button>
         </Tooltip>
         <span className={css.spacer} />
-        <span className={css.cwd} title={binding?.root ?? cwd}>{binding?.label ?? cwd}</span>
+        {folderLabel !== undefined && <span className={css.folder} title={folderLabel}>{folderLabel}</span>}
         <Tooltip label={t('terminal.close')} side="top" delayMs={400}>
           <button
             type="button"

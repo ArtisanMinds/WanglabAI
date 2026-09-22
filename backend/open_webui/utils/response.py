@@ -109,7 +109,9 @@ def normalize_usage(usage: dict) -> dict:
         usage.get("cacheWriteTokens"),
         usage.get("cache_creation_input_tokens"),
         usage.get("cacheCreationInputTokens"),
+        prompt_details.get("cache_write_tokens"),
         prompt_details.get("cached_tokens_write"),
+        input_details.get("cache_write_tokens"),
         input_details.get("cached_tokens_write"),
     )
     cache_write_tokens = cache_write_tokens or 0

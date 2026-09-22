@@ -134,9 +134,12 @@ async def test_image_relay_uses_current_input_and_original_downloadable_workspac
         assert set(payload) == {"model", "messages", "stream", "metadata"}
         assert payload["stream"] is False
         assert payload["model"] == "image-alias"
-        assert payload["messages"] == [{"role": "user", "content": "Old prompt"}, {
-            "role": "user", "content": [
+        assert payload["messages"] == [{"role": "user", "content": [{"type": "text", "text": "Old prompt"}]}, {
+            "role": "assistant", "content": [
                 {"type": "image_url", "image_url": {"url": "data:image/png;base64,b2xk"}},
+            ],
+        }, {
+            "role": "user", "content": [
                 {"type": "text", "text": "Use a white background."},
             ],
         }]

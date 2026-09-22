@@ -3,7 +3,7 @@
  * The plugin creates its handle at apply time so identity follows the fiber.
  */
 import { defineStore, dshEmbedded, type EngineStoreHandle } from '@deepseek-ai/dsh-client-runtime/client'
-import type { BilledTurnUsage, BillingSummary } from './contract/billing.ts'
+import type { BilledTurnUsage, BillingSummary, TurnGenerationOptions } from './contract/billing.ts'
 import type { DraftFileAttachment } from './contract/attachments.ts'
 import type { CallId, ChatStoreState, DetailsMode, OpenFileTarget, SelectionTarget } from './contract/views.ts'
 
@@ -68,6 +68,7 @@ export interface BillingStoreState {
   turnCosts: Record<string, string>
   /** Complete request totals for each visible turn, including hosted search. */
   turnUsages: Record<string, BilledTurnUsage>
+  turnOptions: Record<string, TurnGenerationOptions>
 }
 
 /** Declared action shape for the session-local billing store. */
@@ -82,11 +83,18 @@ type BillingActions = {
  */
 export function createBillingStore(): EngineStoreHandle<BillingStoreState, BillingActions> {
   return defineStore({
-    init: (): BillingStoreState => ({ turnCosts: {}, turnUsages: {} }),
+    init: (): BillingStoreState => ({ turnCosts: {}, turnUsages: {}, turnOptions: {} }),
     actions: {
       apply: (draft, summary: BillingSummary) => {
         draft.summary = summary
         draft.turnCosts = summary.state === 'empty' ? {} : { ...summary.turnCosts }
+        const options = summary.state === 'empty' ? {} : summary.turnOptions ?? {}
+        for (const turn of Object.keys(draft.turnOptions)) if (options[turn] === undefined) delete draft.turnOptions[turn]
+        for (const [turn, value] of Object.entries(options)) {
+          const previous = draft.turnOptions[turn]
+          if (previous?.model !== value.model || previous?.imageGeneration?.resolution !== value.imageGeneration?.resolution
+            || previous?.imageGeneration?.aspectRatio !== value.imageGeneration?.aspectRatio) draft.turnOptions[turn] = value
+        }
         const next = summary.state === 'empty' ? {} : summary.turnUsages ?? {}
         for (const turn of Object.keys(draft.turnUsages)) {
           if (next[turn] === undefined) delete draft.turnUsages[turn]
@@ -102,6 +110,7 @@ export function createBillingStore(): EngineStoreHandle<BillingStoreState, Billi
         draft.summary = undefined
         draft.turnCosts = {}
         draft.turnUsages = {}
+        draft.turnOptions = {}
       },
     },
   })

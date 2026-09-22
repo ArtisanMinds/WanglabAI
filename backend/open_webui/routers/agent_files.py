@@ -7,7 +7,7 @@ import time
 import httpx
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
-from urllib.parse import urlencode
+from urllib.parse import quote, urlencode
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from fastapi.responses import Response
@@ -22,6 +22,7 @@ from open_webui.models.storage import StorageLedger
 from open_webui.storage.provider import Storage, LocalStorageProvider
 from open_webui.routers.terminals import proxy_terminal
 from open_webui.utils.auth import get_verified_user
+from open_webui.utils.upload_limits import validate_upload_headers
 from open_webui.utils.agent_terminal import get_agent_terminal_connection
 from open_webui.utils.agent_workspace import (
     AGENT_WORKSPACE_ATTACHMENTS_DIRECTORY,
@@ -617,6 +618,7 @@ async def upload_to_workspace(
     session_id: str | None = None,
 ) -> dict:
     """Stream one multipart file into an already-authorized workspace scope."""
+    validate_upload_headers(request)
     directory = _relative_path(directory, allow_root=True)
     if session_id:
         await _ensure_workspace_root(request, user, scope, session_id=session_id)
@@ -728,7 +730,7 @@ async def read_workspace_file(
     return payload
 
 
-@router.get("/download")
+@router.api_route("/download", methods=["GET", "HEAD"])
 async def download_workspace_file(
     request: Request,
     path: str = Query(..., min_length=1, max_length=4096),
@@ -741,9 +743,14 @@ async def download_workspace_file(
     path = _relative_path(path)
     proxied = _request_with(
         request,
-        query={"path": scope.terminal_path(path)},
+        query={"path": scope.terminal_path(path), "root": scope.root},
     )
-    return await _proxy(proxied, user, "files/view")
+    response = await _proxy(proxied, user, "files/download")
+    if response.status_code in {200, 206}:
+        response.headers["Content-Disposition"] = (
+            f"attachment; filename*=UTF-8''{quote(PurePosixPath(path).name, safe='')}"
+        )
+    return response
 
 
 @router.post("/mkdir")

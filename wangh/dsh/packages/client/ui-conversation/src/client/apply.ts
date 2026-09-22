@@ -14,7 +14,10 @@ import type {} from '@deepseek-ai/dsh-client-ui-layout/client'
 import type {} from '@deepseek-ai/dsh-client-locale/client'
 import type { ViewTab } from './contract/views.ts'
 import type { DraftFileAttachment } from './contract/attachments.ts'
-import { uploadRequest } from './upload-request.ts'
+import { parseFileComparison } from './contract/file-comparison.ts'
+import { MAX_UPLOAD_BYTES, uploadRequest } from './upload-request.ts'
+import { copyAssistantSelection } from './message-copy.ts'
+import { requestFullAccessConfirmation } from './host-permission-confirmation.ts'
 import type { ChatNode } from './contract/chat-nodes.ts'
 import type {
   ApprovalWait, ChatNodeTurnDataInjected, ChatScrollPosition, ChatViewInjected, ComposerBarInjected,
@@ -36,7 +39,7 @@ import type { EnterBehaviorRowInjected } from './settings/EnterBehaviorRow.tsx'
 import { ChatView } from './chat/ChatView.tsx'
 import { StatsLine } from './chat/StatsLine.tsx'
 import { TurnUsageMetric } from './chat/TurnUsageMetric.tsx'
-import type { BilledTurnUsage, BillingSummary } from './contract/billing.ts'
+import type { BilledTurnUsage, BillingSummary, TurnGenerationOptions } from './contract/billing.ts'
 import { ApprovalPanel } from './skeleton/ApprovalPanel.tsx'
 import { todoDockEntry } from './skeleton/TodoPanel.tsx'
 import { queueDockEntry } from './queue/QueueDock.tsx'
@@ -255,7 +258,20 @@ function billingSummary(value: unknown): BillingSummary {
       }
     }
   }
-  const usageFields = candidate.turnUsages === undefined ? {} : { turnUsages }
+  const turnOptions: Record<string, TurnGenerationOptions> = {}
+  if (candidate.turnOptions !== undefined) {
+    if (typeof candidate.turnOptions !== 'object' || candidate.turnOptions === null || Array.isArray(candidate.turnOptions)) throw new Error('Invalid generation options')
+    for (const [turn, raw] of Object.entries(candidate.turnOptions)) {
+      if (!/^(0|[1-9]\d*)$/u.test(turn) || typeof raw !== 'object' || raw === null) throw new Error('Invalid generation options')
+      const options = raw as TurnGenerationOptions
+      const image = options.imageGeneration
+      if (typeof options.model !== 'string' || image !== undefined && (image === null || !['1K', '2K'].includes(image.resolution)
+        || !['auto', '1:1', '3:2', '2:3', '4:3', '3:4', '16:9', '9:16'].includes(image.aspectRatio))) throw new Error('Invalid generation options')
+      turnOptions[turn] = { model: options.model, ...image === undefined ? {} : { imageGeneration: { resolution: image.resolution, aspectRatio: image.aspectRatio } } }
+    }
+  }
+  const usageFields = { ...candidate.turnUsages === undefined ? {} : { turnUsages },
+    ...candidate.turnOptions === undefined ? {} : { turnOptions } }
   if (candidate.state === 'pending') {
     if (!Number.isSafeInteger(candidate.turn) || Number(candidate.turn) < 0
       || typeof candidate.active !== 'boolean'
@@ -308,6 +324,10 @@ function fileReference(path: string) {
  * @param ctx - Client root context.
  */
 export function apply(ctx: Context): void {
+  ctx.effect(() => {
+    document.addEventListener('copy', copyAssistantSelection, true)
+    return () => { document.removeEventListener('copy', copyAssistantSelection, true) }
+  }, 'ui-conversation: copy assistant Markdown')
   const sessions = ctx.sessions
   const workspaces = ctx.workspaces
   const layout = ctx.layout
@@ -323,6 +343,21 @@ export function apply(ctx: Context): void {
     wrapCodeBlocks: false, collapseCodeBlocks: false, expandDetails: false,
   })
   const chatNodeInject: ChatNodeTurnDataInjected = {
+    saveAssistantText: dshReadOnly() ? undefined : async (sessionId, messageSeq, blockIndex, beforeText, text) => {
+      const { result } = await api.sessions.editAssistantText({ sessionId, messageSeq, blockIndex, beforeText, text })
+      if (!result.ok) {
+        throw new Error(result.error.code === 'agent-busy' ? t('message.editBusy')
+          : result.error.code === 'message-conflict' ? t('message.editStale')
+            : t('message.editFailed'))
+      }
+    },
+    setCodeWrap: (wrap) => {
+      displayPreferences.set({ ...displayPreferences.getSnapshot(), wrapCodeBlocks: wrap })
+      if (host?.__DSH_EMBEDDED__ === true) {
+        const parent = host.__DSH_EMBED_HOST__ ?? host.parent
+        parent.postMessage({ type: 'wangh:dsh:code-wrap', wrapCodeBlocks: wrap }, host.location.origin)
+      }
+    },
     hooks: {
       displayPreferences,
       turnData: ({ useSession }, nodeKey) => function useTurnData(key) {
@@ -474,9 +509,10 @@ export function apply(ctx: Context): void {
   }
   const uploadWorkspaceFile = host?.__DSH_EMBEDDED__ === true && !dshReadOnly()
     ? async (directory: string, file: File, signal?: AbortSignal, progress?: (loaded: number, total: number) => void): Promise<string> => {
+      if (file.size > MAX_UPLOAD_BYTES) throw new Error(t('file.tooLarge'))
       const query = new URLSearchParams({ directory })
       const response = await uploadRequest(`${hostBasePath(host)}/_wangh/workspace/upload?${query}`, file, signal, progress)
-      if (!response.ok) throw await responseError(response, 'Workspace upload failed')
+      if (!response.ok) throw await uploadResponseError(response)
       const result = await response.json() as { path?: unknown }
       if (typeof result.path !== 'string' || result.path === '') {
         throw new Error('Invalid workspace upload response')
@@ -520,6 +556,13 @@ export function apply(ctx: Context): void {
   // translate as a thunk, so it follows the active locale without
   // re-registration; components read the standard `t` seat instead.
   const t = ctx.locale.bind(NS)
+  const uploadResponseError = async (response: Response): Promise<Error> => {
+    if (response.status === 507) return new Error(t('file.insufficientSpace'))
+    const error = await responseError(response, t('file.uploadFailed'))
+    if (error.message.includes('512 MiB')) return new Error(t('file.tooLarge'))
+    if (error.message.includes('quota exceeded')) return new Error(t('file.insufficientSpace'))
+    return error
+  }
 
   // Apply-time construction keeps store identity bound to this fiber.
   const chatStore = createChatStore()
@@ -737,9 +780,10 @@ export function apply(ctx: Context): void {
     sessionId: SessionId, file: File, signal: AbortSignal,
     progress?: (loaded: number, total: number) => void, pastedText?: string,
   ): Promise<string> => {
+    if (file.size > MAX_UPLOAD_BYTES) throw new Error(t('file.tooLarge'))
     const shell = inputHub.shell(sessionId)
     const response = await uploadRequest(attachmentBasePath, file, signal, progress)
-    if (!response.ok) throw await responseError(response, t('file.uploadFailed'))
+    if (!response.ok) throw await uploadResponseError(response)
     const result = await response.json() as { id: string; name: string }
     signal.throwIfAborted()
     const path = `attachment:${result.id}/${result.name}`
@@ -1102,6 +1146,9 @@ export function apply(ctx: Context): void {
           }
           return result.value
         },
+        ...(host !== null && dshEmbedded() ? {
+          confirmFullAccess: (signal: AbortSignal) => requestFullAccessConfirmation(host, sessionId, signal),
+        } : {}),
         command: async (line) => {
           const session = sessions.binding(sessionId)?.session
           if (session === undefined) return false
@@ -1336,6 +1383,20 @@ export function apply(ctx: Context): void {
           const session = sessions.binding(sessionId)?.session
           return session === undefined ? [] : collectFileChanges(session.getSnapshot().chat)
         },
+        ...(host?.__DSH_EMBEDDED__ === true && !dshReadOnly() ? {
+          compareFiles: async (original: string, revised: string, ignoreWhitespace: boolean, signal: AbortSignal) => {
+            if (dshInjectedSessionId() !== sessionId) throw new Error(t('file.workspaceChanged'))
+            const response = await fetch(`${hostBasePath(host)}/_wangh/workspace/compare`, {
+              method: 'POST', credentials: 'same-origin', signal,
+              headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+              body: JSON.stringify({ original, revised, ignore_whitespace: ignoreWhitespace }),
+            })
+            if (!response.ok) throw await responseError(response, t('file.compareFailed'))
+            const comparison = parseFileComparison(await response.json())
+            if (comparison === null) throw new Error(t('file.compareFailed'))
+            return comparison
+          },
+        } : {}),
         ...(dshReadOnly() ? {} : { quoteFile: (path: string, text: string, isDirectory = false) => {
           const input = inputHub.shell(sessionId)
           const { draft } = input.snapshot

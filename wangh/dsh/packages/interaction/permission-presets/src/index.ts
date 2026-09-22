@@ -394,7 +394,7 @@ export class PermissionPresetService extends Service {
    * @param signal - request cancellation; cleanup already started still settles.
    * @returns false when stopping live resources needs confirmation.
    */
-  async change(agent: Agent, name: string, confirmed = false, signal?: AbortSignal): Promise<boolean> {
+  async change(agent: Agent, name: string, confirmed: boolean = false, signal?: AbortSignal): Promise<boolean> {
     signal?.throwIfAborted()
     const spec = this.resolve(name)
     if (agent.status !== 'idle') throw new Error('Stop the current response before changing permissions')

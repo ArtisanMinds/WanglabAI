@@ -68,7 +68,7 @@ from open_webui.utils.provider_models import (
     has_configured_connection_models,
     resolve_connection_model,
 )
-from open_webui.utils.credit.utils import ensure_nonnegative_credit
+from open_webui.utils.credit.utils import ensure_sufficient_credit
 from open_webui.utils.response import normalize_usage
 from open_webui.routers.anthropic import (
     _build_anthropic_headers,
@@ -172,6 +172,7 @@ _RELAY_RECONCILE_LOCK = asyncio.Lock()
 _RELAY_RECONCILE_WAKE_EVENTS: dict[asyncio.AbstractEventLoop, asyncio.Event] = {}
 _RELAY_RECONCILE_WAKE_TIMERS: dict[asyncio.AbstractEventLoop, asyncio.TimerHandle] = {}
 _RELAY_RECONCILE_LATEST_DUE: dict[asyncio.AbstractEventLoop, float] = {}
+_RELAY_RECONCILE_CURSORS: dict[asyncio.AbstractEventLoop, tuple[int, str]] = {}
 # Kept as an injection point for tests. The normal path shares one HTTP session
 # across official token-log snapshots in a durable reconciliation batch.
 _DEFAULT_RESOLVE_NEW_API_USAGE = resolve_new_api_usage
@@ -853,10 +854,9 @@ async def _relay_run_and_model(
             status_code=status.HTTP_409_CONFLICT,
             detail="Harness Agent run is not relay-eligible",
         )
-    # DSH/native and compatibility relays share this admission boundary.  It
-    # only rejects an existing negative ledger; authoritative New API pricing
-    # is still resolved after the provider response and is never guessed here.
-    ensure_nonnegative_credit(
+    # Every relay, including subagents, checks the balance before contacting
+    # the provider. New API determines the charge after the response.
+    ensure_sufficient_credit(
         str(user.id),
         request=request,
         metadata={
@@ -989,16 +989,12 @@ def _relay_usage_shape(
 ) -> tuple[dict, str, str]:
     """Return the durable usage payload and dedupe key for one relay call.
 
-    DSH records token buckets from its assistant event.  A relay receipt with
-    the same provider response therefore stores only receipt/cost metadata;
-    otherwise the provider tokens would be counted twice by ``usage_totals``.
-    Calls that expose only New API's request id own their exact token buckets.
+    New API's request id remains stable from response headers through final
+    reconciliation. Native assistant events are presentation mirrors; the
+    settled receipt owns the billing buckets.
     """
     if provider_response_id:
-        # DSH records this response id under the same idempotency key.  The
-        # live relay receipt is cost-only to avoid counting DSH's event twice;
-        # once New API's authoritative log is joined, pass its buckets through
-        # so a provider that omitted usage still enriches that same DSH row.
+        # Keep provisional receipts cost-only when DSH reports usage as well.
         usage = (
             dict(normalized)
             if include_token_buckets
@@ -1011,7 +1007,7 @@ def _relay_usage_shape(
             }
         )
         suffix = provider_response_id
-        idempotency_key = canonical_usage_key(provider_response_id)
+        idempotency_key = canonical_usage_key(provider_request_id or provider_response_id)
     elif provider_request_id:
         usage = normalized
         suffix = provider_request_id
@@ -1118,12 +1114,19 @@ async def reconcile_pending_relay_billing_once(
         else min(_RELAY_RECONCILE_BATCH_SIZE, max(1, int(limit)))
     )
     before_ms = int(time.time() * 1000) - _RELAY_RECONCILE_MIN_AGE_MS
+    loop = asyncio.get_running_loop()
     async with _RELAY_RECONCILE_LOCK:
         rows = await asyncio.to_thread(
             Agents.list_pending_new_api_usage,
             limit=batch_size,
             before_ms=before_ms,
+            after=_RELAY_RECONCILE_CURSORS.get(loop),
         )
+        if len(rows) >= batch_size:
+            last = rows[-1][0]
+            _RELAY_RECONCILE_CURSORS[loop] = (last.created_at, last.id)
+        else:
+            _RELAY_RECONCILE_CURSORS.pop(loop, None)
         # Resolve endpoint/key first. API keys remain in memory and never enter
         # a receipt or log message.
         groups: dict[tuple[str, str], list[tuple[Any, Any, dict, dict, str]]] = {}
@@ -1232,8 +1235,7 @@ async def reconcile_pending_relay_billing_once(
                 if _relay_total_price(cost) is None:
                     continue
                 provider_response_id = usage_row.provider_response_id
-                # A response id means DSH already owns the token buckets. Keep the
-                # relay receipt cost-only, exactly as the live finalizer does.
+                # Replace provisional buckets with New API's settled counters.
                 usage, suffix, _computed_key = _relay_usage_shape(
                     provider_response_id=provider_response_id,
                     provider_request_id=request_id,
@@ -1337,6 +1339,7 @@ async def periodic_pending_relay_billing_reconcile(app: Any) -> None:
         if timer is not None:
             timer.cancel()
         _RELAY_RECONCILE_LATEST_DUE.pop(loop, None)
+        _RELAY_RECONCILE_CURSORS.pop(loop, None)
 
 
 async def _record_relay_usage(
@@ -1486,6 +1489,24 @@ async def _native_relay_stream(
                     credit_api_path=api_path,
                     request_purpose=request_purpose,
                 )
+
+
+async def _remember_relay_request(
+    request, upstream, *, run, user, base_url: str, model_id: str,
+    api_path: str, request_purpose: str | None,
+) -> str | None:
+    """Persist the billing identity before a stream or response body can be lost."""
+    request_id = _header_value(upstream.headers, NEW_API_REQUEST_ID_HEADER)
+    if request_id:
+        request.state.new_api_request_id = request_id
+        with anyio.CancelScope(shield=True):
+            await _record_relay_usage(
+                run=run, user_id=user.id, raw_usage={}, provider_response_id=None,
+                request_hash=request_id, provider_request_id=request_id,
+                billing_base_url=base_url, credit_model_id=model_id,
+                credit_api_path=api_path, request_purpose=request_purpose,
+            )
+    return request_id
 
 
 def _relay_credit_key(run_id: str, receipt_id: str, api_path: str | None) -> str:
@@ -1687,9 +1708,10 @@ async def _native_openai_completions_relay(
             allow_redirects=False,
         )
         response_headers = _relay_headers(upstream.headers)
-        provider_request_id = _header_value(upstream.headers, NEW_API_REQUEST_ID_HEADER)
-        if provider_request_id:
-            request.state.new_api_request_id = provider_request_id
+        provider_request_id = await _remember_relay_request(
+            request, upstream, run=run, user=user, base_url=url, model_id=model_id,
+            api_path="/api/v1/agents/relay/chat/completions", request_purpose=request_purpose,
+        )
         is_sse = "text/event-stream" in upstream.headers.get("Content-Type", "")
         if upstream.status < 400 and is_sse:
             streaming = True
@@ -2147,7 +2169,10 @@ async def harness_gemini_native_relay(
         )
         response_headers = _relay_headers(upstream.headers)
         is_sse = "text/event-stream" in upstream.headers.get("Content-Type", "")
-        provider_request_id = _header_value(upstream.headers, NEW_API_REQUEST_ID_HEADER)
+        provider_request_id = await _remember_relay_request(
+            request, upstream, run=run, user=user, base_url=url, model_id=relay_model_id,
+            api_path="/api/v1/agents/relay/v1beta/models", request_purpose=_relay_request_purpose(request),
+        )
         request.state.credit_idempotency_prefix = f"agent-relay:{run.id}"
         if upstream.status < 400 and is_sse:
             streaming = True
@@ -2315,12 +2340,13 @@ async def harness_anthropic_messages_relay(
         )
         response_headers = _relay_headers(upstream.headers)
         is_sse = "text/event-stream" in upstream.headers.get("Content-Type", "")
+        provider_request_id = await _remember_relay_request(
+            request, upstream, run=run, user=user, base_url=url, model_id=relay_model_id,
+            api_path="/api/v1/agents/relay/messages", request_purpose=request_purpose,
+        )
         if upstream.status < 400 and is_sse:
             streaming = True
             capture = _AnthropicUsageCapture()
-            provider_request_id = _header_value(
-                upstream.headers, NEW_API_REQUEST_ID_HEADER
-            )
 
             return StreamingResponse(
                 _native_relay_stream(
@@ -2429,8 +2455,12 @@ async def _harness_openai_responses_relay(
     x_wanglab_agent_run_id: str | None,
     user,
     run_id: str | None = None,
+    *,
+    compact: bool = False,
 ):
-    request_purpose = _relay_request_purpose(request)
+    request_purpose = "compaction" if compact else _relay_request_purpose(request)
+    resource = "responses/compact" if compact else "responses"
+    api_path = f"/api/v1/agents/relay/{resource}"
     requested_model = form_data.get("model")
     run, model, direct = await _relay_run_and_model(
         request,
@@ -2481,7 +2511,7 @@ async def _harness_openai_responses_relay(
     try:
         session = await _get_relay_http_session()
         upstream = await session.post(
-            _native_resource_url(_normalize_responses_base_url(url), "responses"),
+            _native_resource_url(_normalize_responses_base_url(url), resource),
             json=payload,
             headers=headers,
             cookies=cookies,
@@ -2489,12 +2519,13 @@ async def _harness_openai_responses_relay(
         )
         response_headers = _relay_headers(upstream.headers)
         is_sse = "text/event-stream" in upstream.headers.get("Content-Type", "")
+        provider_request_id = await _remember_relay_request(
+            request, upstream, run=run, user=user, base_url=url, model_id=relay_model_id,
+            api_path=api_path, request_purpose=request_purpose,
+        )
         if upstream.status < 400 and is_sse:
             streaming = True
             capture = _ResponsesUsageCapture()
-            provider_request_id = _header_value(
-                upstream.headers, NEW_API_REQUEST_ID_HEADER
-            )
 
             return StreamingResponse(
                 _native_relay_stream(
@@ -2506,7 +2537,7 @@ async def _harness_openai_responses_relay(
                     provider_request_id=provider_request_id,
                     billing_base_url=url,
                     model_id=relay_model_id,
-                    api_path="/api/v1/agents/relay/responses",
+                    api_path=api_path,
                     request_purpose=request_purpose,
                 ),
                 status_code=upstream.status,
@@ -2533,7 +2564,7 @@ async def _harness_openai_responses_relay(
                 billing_base_url=url,
                 credit_user=user,
                 credit_model_id=relay_model_id,
-                credit_api_path="/api/v1/agents/relay/responses",
+                credit_api_path=api_path,
                 request_purpose=request_purpose,
             )
         return Response(
@@ -2565,6 +2596,25 @@ async def harness_openai_responses_relay(
         x_wanglab_agent_run_id,
         user,
         run_id=_relay_run_identity(run_id, x_wanglab_agent_run_id),
+    )
+
+
+@router.post("/relay/runs/{run_id}/v1/responses/compact", include_in_schema=False)
+@router.post("/relay/runs/{run_id}/responses/compact", include_in_schema=False)
+@router.post("/relay/v1/responses/compact", include_in_schema=False)
+@router.post("/relay/responses/compact", include_in_schema=False)
+async def harness_openai_compaction_relay(
+    request: Request,
+    form_data: dict,
+    x_wanglab_agent_run_id: str | None = Header(default=None),
+    user=Depends(get_verified_user),
+    *,
+    run_id: str | None = None,
+):
+    """Native compaction shares the same model authorization and billing as Responses."""
+    return await _harness_openai_responses_relay(
+        request, form_data, x_wanglab_agent_run_id, user,
+        run_id=_relay_run_identity(run_id, x_wanglab_agent_run_id), compact=True,
     )
 
 

@@ -6,9 +6,9 @@
 	import Modal from '$lib/components/common/Modal.svelte';
 	import SearchInput from './Sidebar/SearchInput.svelte';
 	import { getChatListBySearchText, type ChatSearchMetadata } from '$lib/apis/chats';
-	import { highlightSearchText, mergeSearchResults } from '$lib/utils/chatSearch';
+	import { getSearchSnippet, highlightSearchText, mergeSearchResults } from '$lib/utils/chatSearch';
 	import Spinner from '../common/Spinner.svelte';
-	import { mobile } from '$lib/stores';
+	import { chatId as currentChatId, chatTitleUpdates, mobile } from '$lib/stores';
 
 	import dayjs from '$lib/dayjs';
 	import localizedFormat from 'dayjs/plugin/localizedFormat';
@@ -39,6 +39,7 @@
 
 	let selectedIdx = null;
 	$: selectedChat = selectedIdx === null ? null : chatList?.[selectedIdx];
+	let resultsContainer: HTMLDivElement;
 
 	const cancelSearch = () => {
 		searchGeneration += 1;
@@ -140,7 +141,7 @@
 			show = false;
 			onClose();
 		} else if (e.code === 'Enter') {
-			const item = document.querySelector<HTMLAnchorElement>(`[data-arrow-selected="true"]`);
+			const item = resultsContainer?.querySelector<HTMLAnchorElement>(`[data-arrow-selected="true"]`);
 			if (item) {
 				e.preventDefault();
 				item.click();
@@ -149,6 +150,7 @@
 			return;
 		} else if (e.code === 'ArrowDown') {
 			e.preventDefault();
+			if (!chatList?.length) return;
 			const searchInput = document.getElementById('search-input');
 
 			if (searchInput) {
@@ -163,6 +165,7 @@
 			selectedIdx = Math.min((selectedIdx ?? -1) + 1, (chatList ?? []).length - 1);
 		} else if (e.code === 'ArrowUp') {
 			e.preventDefault();
+			if (!chatList?.length) return;
 			if (selectedIdx === 0) {
 				const searchInput = document.getElementById('search-input');
 
@@ -182,8 +185,8 @@
 		}
 
 		await tick();
-		const item = document.querySelector(`[data-arrow-selected="true"]`);
-		item?.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' });
+		const item = resultsContainer?.querySelector(`[data-arrow-selected="true"]`);
+		item?.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'instant' });
 	};
 
 	onMount(() => {
@@ -221,9 +224,11 @@
 			{/if}
 		</div>
 
-		<div class="flex px-4 pb-1">
+		<div class="flex h-[min(32rem,65dvh)] min-h-0 px-4 pb-1 md:h-[min(40rem,70dvh)]">
 			<div
-				class="flex flex-col overflow-y-auto h-96 md:h-[40rem] max-h-full scrollbar-hidden w-full flex-1 pr-2"
+				bind:this={resultsContainer}
+				class="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto overscroll-contain scrollbar-hidden md:pr-3"
+				aria-busy={chatListLoading}
 			>
 				{#if chatList}
 					{#if chatList.length === 0 && !chatListLoading && !partialResults && !searchFailed}
@@ -233,11 +238,13 @@
 					{/if}
 
 					{#each chatList as chat, idx (chat.id)}
+						{@const displayTitle = $chatTitleUpdates[chat.id] ?? chat.title ?? $i18n.t('New Chat')}
+						{@const updatedAt = chat.updated_at ?? chat.created_at}
 						{#if idx === 0 || (idx > 0 && chat.time_range !== chatList[idx - 1].time_range)}
 							<div
 								class="w-full text-xs text-gray-500 dark:text-gray-500 font-medium {idx === 0
 									? ''
-									: 'pt-5'} pb-2 px-2"
+									: 'pt-4'} pb-1.5 px-[11px]"
 							>
 								{$i18n.t(chat.time_range)}
 								<!-- localisation keys for time_range to be recognized from the i18next parser (so they don't get automatically removed):
@@ -262,13 +269,14 @@
 						{/if}
 
 						<a
-							class=" w-full flex justify-between items-center rounded-xl text-sm py-2 px-3 hover:bg-gray-50 dark:hover:bg-gray-850 {selectedIdx ===
-							idx
-								? 'bg-gray-50 dark:bg-gray-850'
+							class="w-full flex flex-col items-stretch rounded-xl px-[11px] py-2 text-sm font-primary hover:bg-gray-100/80 dark:hover:bg-gray-950/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gray-400/50 {selectedIdx === idx || $currentChatId === chat.id
+								? 'bg-gray-100/80 dark:bg-gray-950/60'
 								: ''}"
 							href="/c/{chat.id}"
 							draggable="false"
 							data-arrow-selected={selectedIdx === idx ? 'true' : undefined}
+							aria-current={$currentChatId === chat.id ? 'page' : undefined}
+							on:focus={() => { selectedIdx = idx; }}
 							on:mouseenter={() => {
 								selectedIdx = idx;
 							}}
@@ -277,35 +285,38 @@
 								onClose();
 							}}
 						>
-							<div class="min-w-0 flex-1">
-								<div class="text-ellipsis line-clamp-1 w-full">
-									{#each highlightSearchText(chat.title ?? '', listQuery) as part}
+							<div class="flex min-w-0 items-center gap-3">
+								<div dir="auto" class="min-w-0 flex-1 truncate text-start leading-5 text-gray-800 dark:text-gray-100" title={displayTitle}>
+									{#each highlightSearchText(displayTitle, listQuery) as part}
 										{#if part.highlight}<mark class="rounded bg-yellow-200/70 text-inherit dark:bg-yellow-500/30">{part.text}</mark>{:else}{part.text}{/if}
 									{/each}
 								</div>
-								{#if chat?.snippet}
-									<div
-										class="mt-1 line-clamp-2 text-xs font-normal text-gray-500 dark:text-gray-400"
+								{#if updatedAt}
+									<time
+										class="shrink-0 text-[10px] font-normal leading-5 tabular-nums text-gray-400 dark:text-gray-500"
+										datetime={dayjs(updatedAt * 1000).toISOString()}
+										title={dayjs(updatedAt * 1000).format('LLL')}
 									>
-										{#each highlightSearchText(chat.snippet, listQuery) as part}
-											{#if part.highlight}<mark class="rounded bg-yellow-200/70 text-inherit dark:bg-yellow-500/30">{part.text}</mark>{:else}{part.text}{/if}
-										{/each}
-									</div>
+										{$i18n.t(
+											dayjs(updatedAt * 1000).calendar(null, {
+												sameDay: '[Today]',
+												nextDay: '[Tomorrow]',
+												nextWeek: 'dddd',
+												lastDay: '[Yesterday]',
+												lastWeek: 'L',
+												sameElse: 'L'
+											})
+										)}
+									</time>
 								{/if}
 							</div>
-
-							<div class=" pl-3 shrink-0 text-gray-500 dark:text-gray-400 text-xs">
-								{$i18n.t(
-									dayjs(chat?.updated_at * 1000).calendar(null, {
-										sameDay: '[Today]',
-										nextDay: '[Tomorrow]',
-										nextWeek: 'dddd',
-										lastDay: '[Yesterday]',
-										lastWeek: '[Last] dddd',
-										sameElse: 'L' // use localized format, otherwise dayjs.calendar() defaults to DD/MM/YYYY
-									})
-								)}
-							</div>
+							{#if chat?.snippet}
+								<div dir="auto" class="mt-0.5 line-clamp-2 break-words text-start text-xs font-normal leading-5 text-gray-500 dark:text-gray-400">
+									{#each highlightSearchText(getSearchSnippet(chat.snippet, listQuery), listQuery) as part}
+										{#if part.highlight}<mark class="rounded bg-yellow-200/70 text-inherit dark:bg-yellow-500/30">{part.text}</mark>{:else}{part.text}{/if}
+									{/each}
+								</div>
+							{/if}
 						</a>
 					{/each}
 
@@ -331,7 +342,7 @@
 			</div>
 			<div
 				id="chat-preview"
-				class="hidden md:flex md:flex-1 min-w-0 w-full flex-col overflow-hidden h-96 md:h-[40rem]"
+				class="hidden min-h-0 min-w-0 flex-1 flex-col overflow-hidden border-l border-gray-100/70 dark:border-gray-800/60 md:flex"
 			>
 				{#if selectedChat}
 					<div class="w-full shrink-0 px-6 pt-5 pb-2">
@@ -343,7 +354,7 @@
 								onClose();
 							}}
 						>
-							{selectedChat.title}
+							{$chatTitleUpdates[selectedChat.id] ?? selectedChat.title ?? $i18n.t('New Chat')}
 						</a>
 					</div>
 					{#if show && !$mobile}

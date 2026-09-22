@@ -4,7 +4,7 @@
 	import type { Writable } from 'svelte/store';
 	import { getAgentModes, setDefaultAgentMode, setDefaultTerminalPermission, type AgentModes, type TerminalPermission } from '$lib/apis/agent-modes';
 	import SegmentedControl from '$lib/components/common/SegmentedControl.svelte';
-	import ConfirmDialog from '$lib/components/common/ConfirmDialog.svelte';
+	import FullAccessConfirmation from '../FullAccessConfirmation.svelte';
 	import IconButton from '$lib/components/common/IconButton.svelte';
 	import ArrowPath from '$lib/components/icons/ArrowPath.svelte';
 	import SettingLabel from './SettingLabel.svelte';
@@ -73,10 +73,9 @@
 	});
 </script>
 
-<ConfirmDialog
+<FullAccessConfirmation
 	bind:show={showPermissionConfirm}
-	title={$i18n.t('Full access')}
-	message={$i18n.t('New conversations will let the model run commands and read or write files in your isolated runtime without asking each time. Existing conversations keep their permissions.')}
+	defaults
 	onConfirm={() => saveDefaultPermission('danger-full-access')}
 />
 

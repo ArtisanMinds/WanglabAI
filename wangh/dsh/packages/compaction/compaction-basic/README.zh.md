@@ -15,9 +15,9 @@
 - **不依赖模型的剪枝**：在压力或规范溢出符合条件后，可选的 [`ctx.toolResultPruner`](../compaction-tool-result-pruner/README.md) 服务会在选择范围之前改写超大工具结果。Compact-basic 通过 `ctx.tokenMeter` 重新测量；如果压力已回到安全范围，就跳过摘要，否则对已剪枝的表层进行摘要。低于压力的步骤检查绝不剪枝。
 - **保留**：压缩最旧的完整表层单元，同时保留近期尾部，并通过 [`dsh-compaction` 边界 helper](../compaction/README.md#tool-pairing-boundaries) 将切分点调整到工具调用／结果配对平衡的位置。轮次边界不会保护失控轮次内的旧步骤。尚未闭合且不可分的尾部会在闭合前拒绝压缩。当闭合的超大工具单元以文本型结果为可移除主体时，可选 pruner 可以修复它；不可分的非工具单元与不可剪枝的工具剩余部分不在范围内。
 - **收敛**：最多按 `compactionRetries` 重试头部检查点压缩；拒绝不能缩小源内容的摘要，如果重试仍无法回到阈值以下，则抛出异常。
-- **摘要**：模型依次选择显式配置的提供方／模型对、实时选择、最近已记录请求、智能体创建目标。独立摘要指令接收一份引用的历史文本，不提供工具，也不运行仅用于智能体循环的 `agent/request` 扩展点。工具调用与结果转为文本，并复用可选裁剪器已有的结果上限；图片转为不可变附件引用。仅在提供方／模型相同且思考等级仍受支持时继承当前选择，否则采用摘要模型声明的默认等级。模型配置的输出上限限制 `maxTokens`。`GenerateOptions.purpose` 为 `compaction`，保留正常上游归因与用量。夹带工具或图片、为空、被中止或被截断的输出不能成为检查点；完整摘要只保留文本，排除思考内容。
+- **摘要**：依次使用当前选择、最新已记录请求、智能体目标；只有三者都缺失时才使用配置的摘要模型对。GPT Responses 路由通过同一鉴权连接尝试原生压缩；端点明确不支持时，回退到同一模型生成文本检查点。文本摘要使用 Low／Minimal 或最低有效思考等级，默认上限 16,384 tokens，同时受模型输出能力和估算剩余上下文限制。摘要引用历史、不提供可调用工具，并保留文件操作记录。计费用途仍为 `compaction`；空内容、工具、图片、中断或截断的文本结果不能替换历史。
 - **检查点格式**：默认摘要器要求按顺序包含指定 Markdown 章节。章节缺失或重复、未包含这些章节的拒绝文字，以及放在代码围栏中的模板副本都不能替换所选历史。历史检查点和自定义摘要器保留各自格式。
-- **框定**：替换 user 消息使用 `<compacted-summary>` 标签标记已建立的检查点上下文。原始摘要保留在 `compaction/summary` 事件上，后续自动周期会合并之前的检查点。
+- **框定**：可移植文本使用 `<compacted-summary>` 标签；原生检查点完整保存包含加密项的标准输出窗口，不添加文字包装。原始事件仍然保存。再次压缩会合并已有检查点；切换模型时，先恢复其引用的原始事件，再派生后续上下文。
 - **生命周期**：所有入口点共享一个先记录标记的区域事务。它会验证范围与活动锁，同步追加 `compaction/start`，准备并等待摘要，重新验证，再追加 `compaction/summary` 和替换，最后恰好进行一次闭合尝试。自动调用和显式范围调用要求数字标识的开放轮次归属，并要求整个表层保持稳定；串行 `agent/pre-step` listener 会在派生请求之前检查压力，而规范提供方溢出则经由 `agent/request-error` 进入，并且只在表层取得持久进展后才允许重试。`compactNow()` 会预留空闲接纳，使用 `turn: null`，允许所选 span 之外追加仅追加上下文，flush 每次已闭合尝试，并在 `finally` 中释放接纳预留。
 - **溢出恢复**：提供方已确认的溢出不需容量元数据。它会绕过常规压力与保留，执行剪枝，再尝试一次最大平衡头部缩减，并留下最新不可分单元。只要 `surface.replaceGeneration` 前进，就允许重试，包括剪枝在后续摘要工作抛出异常前已落地的情况。如果没有替换、目标特定上限已耗尽、已取消，或遇到未知／非规范错误，则保留原始提供方失败。
 - **失败处理**：活动的未匹配 `compaction/start` 是持久锁。位于较新 `session/end-seed` 之前的未匹配标记，是先前生命周期留下的陈旧证据，不会阻塞；位于该边界之后的标记报告 `busy`。摘要和 span 变更失败会以错误闭合，并保持会话表层不变，但日志中仍保留该尝试。闭合失败会有意留下阻塞性的未匹配标记。压力检查中的运行故障会发出警告并继续；只有此前没有替换推进表层时，溢出恢复失败才保留原始提供方错误。完成清理与持久化后，取消仍具有最终决定权。
@@ -35,9 +35,9 @@
 | `thresholdRatio` | 否（默认 `0.8`） | 在 `floor(routedContextWindow × ratio)` 处压缩。 |
 | `retainRatio` | 否（默认 `0.16`） | 以已路由上下文窗口的一部分表示逐字保留的近期表层预算；与 `retainTokens` 互斥。 |
 | `retainTokens` | 否 | 逐字保留的近期表层绝对预算；与 `retainRatio` 互斥，并且必须低于已解析阈值。 |
-| `summarizationProvider` | 否（默认 `''`） | 与 `summarizationModel` 一起设置；空对依次使用实时选择、最新已记录请求、`AgentOptions` 对。 |
-| `summarizationModel` | 否（默认 `''`） | 与 `summarizationProvider` 一起设置；空对依次使用实时选择、最新已记录请求、`AgentOptions` 对。 |
-| `maxTokens` | 否（默认 `8192`） | 摘要调用的提供方生成上限；可包含推理 token。 |
+| `summarizationProvider` | 否（默认 `''`） | 与 `summarizationModel` 一起设置；仅在当前选择、最新已记录请求和 `AgentOptions` 目标均缺失时使用。 |
+| `summarizationModel` | 否（默认 `''`） | 与 `summarizationProvider` 一起设置；仅在当前选择、最新已记录请求和 `AgentOptions` 目标均缺失时使用。 |
+| `maxTokens` | 否（默认 `16384`） | 摘要调用的提供方生成上限；可包含推理 token。 |
 | `compactionRetries` | 否（默认 `1`） | 压力仍高于阈值时，在首次尝试后进行的额外尝试次数。 |
 | `maxOverflowRetries` | 否（默认 `1`） | 规范上下文窗口溢出后的最大重试次数；`0` 只禁用恢复。 |
 | `modelPolicies` | 否（默认 `[]`） | 精确的 `{ provider, model, ...partialPolicy }` 覆盖；匹配使用两个字段，不依赖 `listModels()`。 |
@@ -152,6 +152,7 @@ Output EXACTLY the Markdown structure below: keep every section, in order. Use t
 
 Rules:
 - Write concise English engineering prose. Preserve exact file paths, commands, error strings, identifiers, numeric values, function signatures, and syntax fragments.
+- Aim for 2,000–4,000 text tokens. Keep essential state and unfinished work; omit repeated tool output and obsolete investigation.
 - Capture user feedback and explicit instructions faithfully, especially corrections.
 - Do NOT mention this summarization request or that the context was compacted.
 - Output only the checkpoint text: do not call any tool or take any other action.
@@ -160,7 +161,7 @@ Rules:
 
 #### Token 影响
 
-这是一次独立模型调用，输入为引用历史和固定指令，不包含工具定义与图片字节；超大工具结果使用已有裁剪规则。输出上限取 `maxTokens` 与摘要模型配置上限中较小者。收敛重试可能多次支付这项成本。
+这是一次独立模型调用，输入为引用历史和固定指令，不包含工具定义与图片字节；超大工具结果使用已有裁剪规则。输出预算同时满足 `maxTokens`、模型输出能力和估算剩余上下文；生成的检查点另附文件操作引用。收敛重试可能多次支付这项成本。
 
 #### KV Cache 影响
 
@@ -168,7 +169,7 @@ Rules:
 
 ## 已知限制与暂缓事项
 
-- **提供方原生加密压缩属于独立协议**：本后端生成可跨模型使用的文本检查点。Responses `/responses/compact` 集成必须持久保存并回放完整返回窗口，包括不透明压缩项，不能只提取其文本。
+- **原生压缩取决于实际供应商**：普通 GPT 渠道可用并不代表 `/responses/compact` 可用。鉴权、额度和临时故障仍返回错误；只有明确不支持时才回退到当前模型的文本摘要。加密检查点不能跨不同的连接身份发送。
 - **不重新解释旧图片内容**：摘要接收附件引用与周边文字；保留的近期图片和原始上传文件不受影响。
 
 - **计量准确度取决于固定启发式规则**：可复用提供方用量缺失时，会回退到字符数加结构开销，而非精确的 token 化。

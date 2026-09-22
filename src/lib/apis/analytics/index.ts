@@ -43,7 +43,8 @@ export const getUserAnalytics = async (
 	startDate: number | null = null,
 	endDate: number | null = null,
 	limit: number = 50,
-	groupId: string | null = null
+	groupId: string | null = null,
+	signal?: AbortSignal
 ) => {
 	let error = null;
 
@@ -55,6 +56,7 @@ export const getUserAnalytics = async (
 
 	const res = await fetch(`${WEBUI_API_BASE_URL}/analytics/users?${searchParams.toString()}`, {
 		method: 'GET',
+		signal,
 		headers: {
 			Accept: 'application/json',
 			'Content-Type': 'application/json',
@@ -66,8 +68,8 @@ export const getUserAnalytics = async (
 			return res.json();
 		})
 		.catch((err) => {
-			error = err.detail;
-			console.error(err);
+			if (signal?.aborted) throw err;
+			error = err?.detail ?? err;
 			return null;
 		});
 
@@ -128,7 +130,8 @@ export const getSummary = async (
 	token: string = '',
 	startDate: number | null = null,
 	endDate: number | null = null,
-	groupId: string | null = null
+	groupId: string | null = null,
+	signal?: AbortSignal
 ) => {
 	let error = null;
 
@@ -139,6 +142,7 @@ export const getSummary = async (
 
 	const res = await fetch(`${WEBUI_API_BASE_URL}/analytics/summary?${searchParams.toString()}`, {
 		method: 'GET',
+		signal,
 		headers: {
 			Accept: 'application/json',
 			'Content-Type': 'application/json',
@@ -150,8 +154,8 @@ export const getSummary = async (
 			return res.json();
 		})
 		.catch((err) => {
-			error = err.detail;
-			console.error(err);
+			if (signal?.aborted) throw err;
+			error = err?.detail ?? err;
 			return null;
 		});
 
@@ -167,7 +171,8 @@ export const getDailyStats = async (
 	startDate: number | null = null,
 	endDate: number | null = null,
 	granularity: 'hourly' | 'daily' = 'daily',
-	groupId: string | null = null
+	groupId: string | null = null,
+	signal?: AbortSignal
 ) => {
 	let error = null;
 
@@ -179,6 +184,7 @@ export const getDailyStats = async (
 
 	const res = await fetch(`${WEBUI_API_BASE_URL}/analytics/daily?${searchParams.toString()}`, {
 		method: 'GET',
+		signal,
 		headers: {
 			Accept: 'application/json',
 			'Content-Type': 'application/json',
@@ -190,8 +196,8 @@ export const getDailyStats = async (
 			return res.json();
 		})
 		.catch((err) => {
-			error = err.detail;
-			console.error(err);
+			if (signal?.aborted) throw err;
+			error = err?.detail ?? err;
 			return null;
 		});
 
@@ -206,7 +212,8 @@ export const getTokenUsage = async (
 	token: string = '',
 	startDate: number | null = null,
 	endDate: number | null = null,
-	groupId: string | null = null
+	groupId: string | null = null,
+	signal?: AbortSignal
 ) => {
 	let error = null;
 
@@ -217,6 +224,7 @@ export const getTokenUsage = async (
 
 	const res = await fetch(`${WEBUI_API_BASE_URL}/analytics/tokens?${searchParams.toString()}`, {
 		method: 'GET',
+		signal,
 		headers: {
 			Accept: 'application/json',
 			'Content-Type': 'application/json',
@@ -228,8 +236,8 @@ export const getTokenUsage = async (
 			return res.json();
 		})
 		.catch((err) => {
-			error = err.detail;
-			console.error(err);
+			if (signal?.aborted) throw err;
+			error = err?.detail ?? err;
 			return null;
 		});
 
@@ -258,40 +266,6 @@ export const getModelChats = async (
 
 	const res = await fetch(
 		`${WEBUI_API_BASE_URL}/analytics/models/${encodeURIComponent(modelId)}/chats?${searchParams.toString()}`,
-		{
-			method: 'GET',
-			headers: {
-				Accept: 'application/json',
-				'Content-Type': 'application/json',
-				authorization: `Bearer ${token}`
-			}
-		}
-	)
-		.then(async (res) => {
-			if (!res.ok) throw await res.json();
-			return res.json();
-		})
-		.catch((err) => {
-			error = err.detail;
-			console.error(err);
-			return null;
-		});
-
-	if (error) {
-		throw error;
-	}
-
-	return res;
-};
-
-export const getModelOverview = async (token: string = '', modelId: string, days: number = 30) => {
-	let error = null;
-
-	const searchParams = new URLSearchParams();
-	searchParams.append('days', days.toString());
-
-	const res = await fetch(
-		`${WEBUI_API_BASE_URL}/analytics/models/${encodeURIComponent(modelId)}/overview?${searchParams.toString()}`,
 		{
 			method: 'GET',
 			headers: {

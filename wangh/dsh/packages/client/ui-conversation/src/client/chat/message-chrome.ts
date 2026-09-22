@@ -49,14 +49,16 @@ export function formatRunDuration(ms: number, t: RunDurationTranslate): string {
 }
 
 /**
- * Sub-turn latency figure: one decimal under ten seconds, whole seconds
- * beyond. Unit-less so the locale template owns the second suffix.
+ * First-token latency retains millisecond precision below one minute.
  * @param ms - Latency in milliseconds (negatives clamp to zero).
- * @returns Display number in seconds without unit.
+ * @param t - Translate seat supplying the duration templates.
+ * @returns Localized seconds, or whole minutes and seconds for longer waits.
  */
-export function formatLatencySeconds(ms: number): string {
-  const s = Math.max(0, ms) / 1000
-  return s < 10 ? String(Math.round(s * 10) / 10) : String(Math.round(s))
+export function formatFirstTokenDuration(ms: number, t: RunDurationTranslate): string {
+  const elapsed = Math.max(0, Math.round(ms))
+  return elapsed < 60_000
+    ? t('duration.seconds', { seconds: elapsed / 1000 })
+    : formatRunDuration(elapsed, t)
 }
 
 /**

@@ -8,7 +8,8 @@ import { createPortal } from 'react-dom'
 import { IconClockOutline16, IconDatabaseOutline16 } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { TurnTokenUsage, TurnToolUsage } from '../contract/chat-nodes.ts'
 import type { ChatViewSlotProps } from '../contract/slots.ts'
-import { formatLatencySeconds, formatRunDuration, formatTokensPerSecond } from './message-chrome.ts'
+import type { TurnGenerationOptions } from '../contract/billing.ts'
+import { formatFirstTokenDuration, formatRunDuration, formatTokensPerSecond } from './message-chrome.ts'
 import { formatCacheHitPercent, formatExactTokens, formatTokens } from './token-format.ts'
 import { MEASURE_STYLE, useStatDialog } from './stat-dialog.ts'
 import css from './TurnUsagePanel.module.css'
@@ -17,6 +18,7 @@ import dialogCss from './stat-dialog.module.css'
 export interface TurnUsagePanelProps {
   usage: TurnTokenUsage | undefined
   cost?: ReactNode
+  options?: TurnGenerationOptions | undefined
   /** The owning view's locale seat, passed down as a plain prop. */
   t: ChatViewSlotProps['t']
 }
@@ -60,15 +62,18 @@ function toolLabel(name: string, t: ChatViewSlotProps['t']): string {
  * @param props - Turn usage buckets and locale seat.
  * @returns The trigger and, while open, its portaled dialog anchored above the trigger.
  */
-export function TurnUsagePanel({ usage, cost, t }: TurnUsagePanelProps) {
+export function TurnUsagePanel({ usage, options, cost, t }: TurnUsagePanelProps) {
   const { open, setOpen, rootRef, panelRef, pos } = useStatDialog()
 
   const cacheHit = usage?.cacheReadTokens === undefined
     ? null
     : formatCacheHitPercent(usage.cacheReadTokens, usage.totalTokens - usage.outputTokens, 1)
   const total = usage === undefined ? '' : formatCompactCount(usage.totalTokens, t)
-  const label = usage === undefined ? t('message.turnUsage.label') : t('message.turnUsage.consumed', { total })
-  const routes = [...new Set(usage?.routes?.map(route => route.model))].join(', ')
+  const image = options?.imageGeneration
+  const label = usage === undefined || image !== undefined ? t('message.turnUsage.label') : t('message.turnUsage.consumed', { total })
+  const routes = [...new Set(usage?.routes?.map(route => route.model))].join(', ') || options?.model || ''
+  const efforts = [...new Set(usage?.routes?.flatMap(route => route.reasoningEffort === undefined ? [] : [route.reasoningEffort]))]
+    .map(effort => effort.charAt(0).toUpperCase() + effort.slice(1)).join(', ')
 
   return (
     <span ref={rootRef} className={css.root}>
@@ -96,16 +101,22 @@ export function TurnUsagePanel({ usage, cost, t }: TurnUsagePanelProps) {
               <IconDatabaseOutline16 />
               {t('message.turnUsage.title')}
             </span>
-            {usage !== undefined && <span className={dialogCss.titleValue}>{formatExactCount(usage.totalTokens, t)}</span>}
+            {usage !== undefined && image === undefined && <span className={dialogCss.titleValue}>{formatExactCount(usage.totalTokens, t)}</span>}
           </div>
           <div className={dialogCss.titleRule} aria-hidden />
-          {usage === undefined ? <span>{t('message.turnUsage.unavailable')}</span> : <dl className={dialogCss.details} data-turn-usage-details>
+          {usage === undefined && options === undefined ? <span>{t('message.turnUsage.unavailable')}</span> : <dl className={dialogCss.details} data-turn-usage-details>
             {routes !== '' && (
               <>
                 <dt>{t('message.turnUsage.model')}</dt>
                 <dd className={dialogCss.route}>{routes}</dd>
               </>
             )}
+            {image !== undefined ? <>
+              <dt>{t('message.turnUsage.quality')}</dt><dd>{image.resolution}</dd>
+              <dt>{t('message.turnUsage.aspectRatio')}</dt><dd>{image.aspectRatio === 'auto' ? t('message.turnUsage.auto') : image.aspectRatio}</dd>
+            </> : <>
+            {efforts !== '' && <><dt>{t('message.turnUsage.effort')}</dt><dd>{efforts}</dd></>}
+            {usage !== undefined && <>
             {cacheHit !== null && (
               <>
                 <dt>{t('message.turnUsage.cacheHit')}</dt>
@@ -135,6 +146,8 @@ export function TurnUsagePanel({ usage, cost, t }: TurnUsagePanelProps) {
                 </span>
               )}
             </dd>
+            </>}
+            </>}
           </dl>}
           {cost}
         </div>,
@@ -191,7 +204,7 @@ export function TurnTimePanel({ runMs, tokensPerSecond, ttftMs, toolUsage, t }: 
             {ttftMs !== undefined && (
               <>
                 <dt>{t('message.turnTime.ttft')}</dt>
-                <dd>{t('duration.seconds', { seconds: formatLatencySeconds(ttftMs) })}</dd>
+                <dd>{formatFirstTokenDuration(ttftMs, t)}</dd>
               </>
             )}
             {toolUsage !== undefined && <>

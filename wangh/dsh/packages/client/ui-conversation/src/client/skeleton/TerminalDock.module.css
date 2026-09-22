@@ -116,7 +116,7 @@
   flex: 1;
 }
 
-.cwd {
+.folder {
   min-width: 0;
   max-width: 40%;
   overflow: hidden;

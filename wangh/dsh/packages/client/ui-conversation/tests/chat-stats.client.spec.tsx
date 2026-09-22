@@ -15,9 +15,9 @@ import {
   StatsLine, billingRetryDelay, contextOccupancy, deriveStats,
   formatCost, formatDuration, formatTokens, type StatsLineProps,
 } from '../src/client/chat/StatsLine.tsx'
-import { en } from '../src/client/locales.ts'
+import { en, zh } from '../src/client/locales.ts'
 import { createBillingStore } from '../src/client/stores.ts'
-import { TurnUsagePanel } from '../src/client/chat/TurnUsagePanel.tsx'
+import { TurnTimePanel, TurnUsagePanel } from '../src/client/chat/TurnUsagePanel.tsx'
 import { TurnUsageMetric } from '../src/client/chat/TurnUsageMetric.tsx'
 import type { BillingSummary } from '../src/client/contract/billing.ts'
 import { chatSnapshotFixture } from './chat-snapshot-fixture.client.ts'
@@ -31,8 +31,62 @@ afterEach(() => {
   vi.useRealTimers()
 })
 
+it('shows the recorded reasoning effort and image choices without image cache statistics', () => {
+  const usage = { uncachedInputTokens: 20, outputTokens: 10, totalTokens: 30, cacheReadTokens: 0,
+    routes: [{ provider: 'route', model: 'GPT', reasoningEffort: 'high' }] }
+  const view = render(<TurnUsagePanel usage={usage} t={tEn} />)
+  fireEvent.click(view.getByRole('button'))
+  expect(view.getByText('Effort').nextElementSibling?.textContent).toBe('High')
+  view.rerender(<TurnUsagePanel usage={{ ...usage, routes: [{ provider: 'image', model: 'Image 2.5' }] }}
+    options={{ model: 'Image 2.5', imageGeneration: { resolution: '2K', aspectRatio: 'auto' } }} t={tEn} />)
+  expect(view.getByText('Quality').nextElementSibling?.textContent).toBe('2K')
+  expect(view.getByText('Aspect ratio').nextElementSibling?.textContent).toBe('Auto')
+  expect(view.queryByText('Cache hit')).toBeNull()
+  expect(view.queryByText('Cached input')).toBeNull()
+  expect(view.queryByText('Cache write')).toBeNull()
+  expect(view.queryByText('Effort')).toBeNull()
+})
+
 const SID = 's1' as SessionId
 const billingStores = new WeakMap<object, ReturnType<ReturnType<typeof createBillingStore>['create']>>()
+
+it.each([
+  { locale: en, label: 'Time to first token', short: '0.742s', longer: '23.622s', minutes: '2m 11s' },
+  { locale: zh, label: '首字用时', short: '0.742秒', longer: '23.622秒', minutes: '2分11秒' },
+])('preserves first-token milliseconds in the $label popover', ({ locale, label, short, longer, minutes }) => {
+  const t = makeTranslate(locale, commonEn)
+  const view = render(<TurnTimePanel runMs={59_194} ttftMs={742} t={t} />)
+  fireEvent.click(view.getByRole('button'))
+  expect(view.getByText(label).nextElementSibling?.textContent).toBe(short)
+  view.rerender(<TurnTimePanel runMs={59_194} ttftMs={23_622} t={t} />)
+  expect(view.getByText(label).nextElementSibling?.textContent).toBe(longer)
+  view.rerender(<TurnTimePanel runMs={150_000} ttftMs={131_450} t={t} />)
+  expect(view.getByText(label).nextElementSibling?.textContent).toBe(minutes)
+  view.rerender(<TurnTimePanel runMs={59_194} t={t} />)
+  expect(view.queryByText(label)).toBeNull()
+})
+
+it('shows cache writes from a settled Anthropic receipt in the open turn popover', () => {
+  const billing = createBillingStore().create()
+  const native = { uncachedInputTokens: 2, outputTokens: 72, totalTokens: 207107 }
+  const view = render(<TurnUsageMetric turn={1} usage={native}
+    useStore={bindSnapshotSelector(billing)} actions={billing.actions} t={tEn} />)
+  fireEvent.click(view.getByRole('button'))
+  expect(view.queryByText('Cache write')).toBeNull()
+  act(() => billing.actions.apply({
+    state: 'settled', turn: 1, turnCost: '0.01', turnCosts: { '1': '0.01' },
+    conversationCost: '0.01', currency: 'CNY',
+    turnUsages: { '1': {
+      uncachedInputTokens: 2, cacheReadTokens: 201873, cacheWriteTokens: 5160,
+      outputTokens: 72, totalTokens: 207107,
+    } },
+  }))
+  expect(view.getByText('Uncached input').nextElementSibling?.textContent).toBe('2')
+  expect(view.getByText('Cached input').nextElementSibling?.textContent).toBe('201,873')
+  expect(view.getByText('Cache write').nextElementSibling?.textContent).toBe('5,160')
+  expect(view.getByText('Output').nextElementSibling?.textContent).toBe('72')
+  expect(view.getByRole('dialog').textContent).toContain('207,107')
+})
 
 it('updates an open turn popover with search usage without counting native tokens twice', () => {
   const billing = createBillingStore().create()

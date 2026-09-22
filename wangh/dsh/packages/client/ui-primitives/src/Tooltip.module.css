@@ -7,7 +7,8 @@
 
 .bubble {
   position: fixed;
-  z-index: 100;
+  /* Menu portals use 1100; explanations must stay above their owning menu. */
+  z-index: 1200;
   /* Fixed-position shrink-to-fit measures only the space from `left` to the
      viewport edge, so anchors near the right edge would wrap early;
      max-content sizes by the label alone, capped at half the viewport. */
@@ -28,6 +29,10 @@
 
 .bubble[data-side='right'] {
   transform: translateY(-50%);
+}
+
+.bubble[data-side='left'] {
+  transform: translate(-100%, -50%);
 }
 
 .bubble[data-side='bottom'] {

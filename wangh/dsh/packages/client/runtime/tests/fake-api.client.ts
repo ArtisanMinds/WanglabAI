@@ -153,6 +153,7 @@ export class FakeApiClient implements IApiClient {
   // without built lib/, so IApiClient's indexed-access types collapse to any
   // and inferred parameters would trip no-unsafe-argument.
   readonly sessions: IApiClient['sessions'] = {
+    editAssistantText: () => Promise.reject(new Error('Assistant text editing is not stubbed')),
     list: (payload: unknown) => this.record('session.list', payload, this.onList(payload)),
     search: (payload: unknown, signal?: AbortSignal) => {
       this.lastSearchSignal = signal

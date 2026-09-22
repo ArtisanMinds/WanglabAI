@@ -1,5 +1,5 @@
 import {
-  IconCloseFill14, IconLoadingOutline16, IconRefreshOutline16,
+  IconCloseFill14, IconRefreshOutline16,
   LinkIcon, classifyLinkPath, Tooltip,
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
@@ -23,13 +23,21 @@ export function UploadProgressList({ rows, retry, remove, t }: {
     {rows.map((row) => {
       const failed = row.phase === 'error'
       const status = failed ? row.error ?? t('file.uploadFailed')
-        : row.phase === 'pending' ? t('file.uploadWaiting')
-          : row.phase === 'processing' ? t('file.uploadProcessing') : t('file.uploading')
+        : row.phase === 'pending' ? t('file.uploadWaiting') : t('file.uploading')
+      const percent = row.percent ?? 0
       const removeLabel = t(failed ? 'file.dismissUpload' : 'file.cancelUpload')
       return <div key={row.id} className={css.card} role="group" aria-label={row.name} data-upload-phase={row.phase}>
-        <span className={css.icon} aria-hidden>
+        <span className={css.icon}>
           {failed ? <LinkIcon kind={classifyLinkPath(row.name)} size={26} />
-            : <IconLoadingOutline16 className={css.spinner} size={20} />}
+            : <span className={css.progress} role="progressbar" aria-label={t('file.uploadProgress')}
+                aria-valuemin={0} aria-valuemax={100} aria-valuenow={percent} aria-valuetext={`${percent}%`}>
+                <svg viewBox="0 0 36 36" aria-hidden>
+                  <circle className={css.track} cx="18" cy="18" r="15" />
+                  <circle className={css.fill} cx="18" cy="18" r="15" pathLength="100"
+                    strokeDasharray="100" strokeDashoffset={100 - percent} />
+                </svg>
+                <span className={css.percent} aria-hidden>{percent}%</span>
+              </span>}
         </span>
         <div className={css.detail}>
           <span className={css.name} title={row.name}>{row.name}</span>

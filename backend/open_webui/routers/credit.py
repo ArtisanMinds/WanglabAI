@@ -29,7 +29,7 @@ def _get_user_lookup_map(user_ids: list[str] | set[str]) -> dict[str, dict[str, 
 
 
 @router.get('/logs', response_model=list[CreditLogSimpleModel])
-async def list_credit_logs(
+def list_credit_logs(
 	page: Optional[int] = None,
 	limit: Optional[int] = None,
 	user: UserModel = Depends(get_verified_user),
@@ -60,7 +60,7 @@ async def delete_credit_logs(
 
 
 @router.get('/all_logs')
-async def get_all_logs(
+def get_all_logs(
 	query: Optional[str] = None,
 	page: Optional[int] = None,
 	limit: Optional[int] = None,
@@ -129,7 +129,7 @@ class StatisticRequest(BaseModel):
 
 
 @router.post('/statistics')
-async def get_statistics(
+def get_statistics(
 	form_data: StatisticRequest, _: UserModel = Depends(get_admin_user)
 ):
 	user_filter = {}

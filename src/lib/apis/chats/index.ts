@@ -1,5 +1,5 @@
 import { WEBUI_API_BASE_URL } from '$lib/constants';
-import { getTimeRange } from '$lib/utils';
+import { getTimeRange } from '$lib/utils/chatTime';
 
 const requireChatPathId = (id: string) => {
 	const pathId = String(id ?? '');

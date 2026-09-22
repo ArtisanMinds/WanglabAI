@@ -31,6 +31,7 @@ import {
   sessionGenerateTagsValueSchema,
   sessionRefreshTitleValueSchema,
   sessionRenameValueSchema,
+  sessionEditAssistantTextValueSchema,
   sessionSearchValueSchema,
   sessionSelectModelValueSchema,
   sessionBindModelValueSchema,
@@ -98,6 +99,7 @@ export interface IApiClient {
     search(payload: RequestPayload<'session.search'>, signal?: AbortSignal): Promise<RpcResponse<ResponseValue<'session.search'>>>
     create(payload: RequestPayload<'session.create'>, signal?: AbortSignal): Promise<RpcResponse<ResponseValue<'session.create'>>>
     importHistory(payload: RequestPayload<'session.importHistory'>, signal?: AbortSignal): Promise<RpcResponse<ResponseValue<'session.importHistory'>>>
+    editAssistantText(payload: RequestPayload<'session.editAssistantText'>, signal?: AbortSignal): Promise<RpcResponse<ResponseValue<'session.editAssistantText'>>>
     history(payload: RequestPayload<'session.history'>, signal?: AbortSignal): Promise<RpcResponse<ResponseValue<'session.history'>>>
     models(payload: RequestPayload<'session.models'>, signal?: AbortSignal): Promise<RpcResponse<ResponseValue<'session.models'>>>
     selectModel(payload: RequestPayload<'session.selectModel'>, signal?: AbortSignal): Promise<RpcResponse<ResponseValue<'session.selectModel'>>>
@@ -194,6 +196,7 @@ const UNARY_VALUE_SCHEMAS: { [K in keyof RpcMethodMap]: z.ZodType<Wire<ResponseV
   'session.search': sessionSearchValueSchema,
   'session.create': sessionCreateValueSchema,
   'session.importHistory': sessionImportHistoryValueSchema,
+  'session.editAssistantText': sessionEditAssistantTextValueSchema,
   'session.history': sessionHistoryValueSchema,
   'session.models': sessionModelsValueSchema,
   'session.selectModel': sessionSelectModelValueSchema,
@@ -444,6 +447,7 @@ export abstract class AbstractApiClient implements IApiClient {
     search: (payload, signal) => this.callUnary('session.search', payload, signal),
     create: (payload, signal) => this.callUnary('session.create', payload, signal),
     importHistory: (payload, signal) => this.callUnary('session.importHistory', payload, signal),
+    editAssistantText: (payload, signal) => this.callUnary('session.editAssistantText', payload, signal),
     history: (payload, signal) => this.callUnary('session.history', payload, signal),
     models: (payload, signal) => this.callUnary('session.models', payload, signal),
     selectModel: (payload, signal) => this.callUnary('session.selectModel', payload, signal),

@@ -459,11 +459,11 @@ describe('MarkdownText', () => {
     }
   })
 
-  it('leaves a dollar block with trailing text to upstream inline math', () => {
+  it('keeps double-dollar math in display mode beside trailing prose', () => {
     const { container } = render(<MarkdownText text="$$x$$ trailing" />)
 
     expect(container.querySelectorAll('.katex')).toHaveLength(1)
-    expect(container.querySelector('.katex-display')).toBeNull()
+    expect(container.querySelectorAll('.katex-display')).toHaveLength(1)
     expect(container.querySelector('annotation')?.textContent).toBe('x')
     expect(container.textContent).toContain('trailing')
   })
@@ -507,7 +507,7 @@ describe('MarkdownText', () => {
     expect(mathCompatibility()).toBe(extension)
   })
 
-  it('defers TeX rendering while streaming so incomplete formulas never flash KaTeX errors', () => {
+  it('renders a formula as soon as its closing delimiter arrives without flashing errors', () => {
     const partial = '$$\n\\frac{\\partial \\mathbf{u}}{\\partial'
     const complete = '$$\n\\frac{\\partial \\mathbf{u}}{\\partial t}\n$$'
     const live = render(<MarkdownText text={partial} streaming />)
@@ -516,7 +516,7 @@ describe('MarkdownText', () => {
     expect(live.container.querySelector('.katex-error')).toBeNull()
     expect(live.container.textContent).toContain('\\frac{\\partial \\mathbf{u}}{\\partial')
 
-    live.rerender(<MarkdownText text={complete} />)
+    live.rerender(<MarkdownText text={complete} streaming />)
     expect(live.container.querySelectorAll('.katex')).toHaveLength(1)
     expect(live.container.querySelectorAll('.katex-display')).toHaveLength(1)
     expect(live.container.querySelector('.katex-error')).toBeNull()

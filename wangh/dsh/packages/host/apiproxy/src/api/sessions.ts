@@ -269,6 +269,11 @@ export interface SessionSearchItem {
 
 /** Session-domain unary methods (the map keys session.* of RpcMethodMap). */
 export interface SessionsApi {
+  /** Save an existing response's text while idle, rejecting stale editors and flushing before acknowledgement. */
+  editAssistantText(request: RpcRequest<{
+    sessionId: SessionId; messageSeq: number; blockIndex: number; beforeText: string; text: string
+  }>): Promise<RpcResponse<{ text: string; seq: number }>>
+
   /** Lists persisted sessions newest first, optionally limited to selected identities. Cursor is reserved. */
   list(request: RpcRequest<{ cursor?: string; sessionIds?: SessionId[] }>): Promise<RpcResponse<{ items: SessionSummary[] }>>
 
@@ -299,9 +304,11 @@ export interface SessionsApi {
    * cannot be mounted fails with `agent-preset-invalid`.
    * `permissionPreset` initializes only a fresh session before publication;
    * retries and resumed sessions retain their recorded permissions.
+   * `created` is true only for the request that creates the session. Retries,
+   * concurrent adopters, and cold resumes return false. Older hosts omit it.
    */
   create(request: RpcRequest<{ workspaceId?: WorkspaceId; cwd?: string; sessionId?: SessionId; agentPreset?: string; permissionPreset?: string }>):
-  Promise<RpcResponse<{ sessionId: SessionId; agentPreset?: string; projections?: SessionProjectionsBlock }>>
+  Promise<RpcResponse<{ sessionId: SessionId; created?: boolean; agentPreset?: string; projections?: SessionProjectionsBlock }>>
 
   /**
    * Import trusted historical events into a new session and flush persistence before acknowledgement.

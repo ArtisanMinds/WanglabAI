@@ -107,11 +107,11 @@ async function imagePart(
   signal: AbortSignal,
 ): Promise<WireImageContentPart> {
   try {
-    const stored = await attachments.readImage(block.attachment, signal)
+    const stored = await attachments.readImageRequest(block.attachment, signal)
     return {
       type: 'image_url',
       image_url: {
-        url: `data:${stored.ref.mediaType};base64,${Buffer.from(stored.data).toString('base64')}`,
+        url: `data:${stored.mediaType};base64,${Buffer.from(stored.data).toString('base64')}`,
       },
     }
   } catch (error: unknown) {

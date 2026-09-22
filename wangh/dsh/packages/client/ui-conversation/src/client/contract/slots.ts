@@ -444,6 +444,8 @@ export type UseChatNodeTurnData = <Key extends Extract<keyof ConversationTurnDat
 
 /** Slot-level Hook factory used by renderers reading their Node's Turn data. */
 export interface ChatNodeTurnDataInjected {
+  setCodeWrap?: ((wrap: boolean) => void) | undefined
+  saveAssistantText?: ((sessionId: SessionId, messageSeq: number, blockIndex: number, beforeText: string, text: string) => Promise<void>) | undefined
   hooks: {
     turnData: SlotHookFactory<'conversation.chat.node', UseChatNodeTurnData>
     displayPreferences: ObservableSnapshot<ConversationDisplayPreferences>
@@ -643,6 +645,8 @@ export interface ComposerBarInjected {
   command: ((line: string) => Promise<boolean>) | undefined
   /** Change permissions without adding a command row; false asks for cleanup consent. */
   setPermission: ((preset: string, closeTerminals: boolean) => Promise<{ applied: boolean; currentValue: string }>) | undefined
+  /** Embedded hosts share their Full access confirmation with General Settings. */
+  confirmFullAccess?: (signal: AbortSignal) => Promise<boolean>
   /**
    * Registrant hooks compartment: the renderer binds these to
    * useNotices/useLexicon (static absent sources without a session — hook
@@ -918,6 +922,8 @@ export interface WorkspaceFileChange {
   path: string
   time: number
   target: SelectionTarget
+  /** Existing native tool diff material, borrowed only while reviewing changes. */
+  diffs?: readonly { oldText: string | null; newText: string }[]
 }
 
 /** Browser-local comparison captured after a successful manual file save. */
@@ -953,6 +959,8 @@ export interface DetailsInjected {
   changeEntry?: (path: string, action: 'rename' | 'trash', name?: string) => Promise<void>
   /** Successful file edits in the loaded event window; read only when requested. */
   listFileChanges?: () => WorkspaceFileChange[]
+  /** Read-only comparison within the active conversation's fenced workspace. */
+  compareFiles?: import('./file-comparison.ts').CompareWorkspaceFiles
   /** Insert a reference and optional quote at the composer selection; append when absent, without sending. */
   quoteFile?: (path: string, text: string, isDirectory?: boolean) => boolean
   /** Framework-bound Host workspace state used only to resolve the fenced file root. */

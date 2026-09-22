@@ -9,6 +9,7 @@ def native_conversation_messages(
     attachment_base_url = attachment_base_url or f"/api/v1/chats/admin/{quote(chat_id, safe='')}/attachments"
     messages = []
     steps = {}
+    original_responses = {}
     completed_steps = {
         (entry["event"]["data"].get("turn"), entry["event"]["data"].get("step"))
         for entry in entries
@@ -79,6 +80,7 @@ def native_conversation_messages(
             if event.get("surfaceOp", "append") != "append":
                 continue
             item, _ = assistant(event)
+            original_responses[event["seq"]] = item
             message = data["message"]
             item.update(
                 {
@@ -88,6 +90,10 @@ def native_conversation_messages(
                     **content(message["content"]),
                 }
             )
+        elif kind == "assistant/text-edit":
+            item = original_responses.get(data.get("messageSeq"))
+            if item is not None:
+                item.update(content(data["message"]["content"]))
         elif kind == "assistant/chunk":
             item, blocks = assistant(event)
             if (data.get("turn"), data.get("step")) in completed_steps:

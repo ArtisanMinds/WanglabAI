@@ -1,8 +1,8 @@
 /**
  * Direct mdast→React markdown renderer. Replaces the react-markdown /
  * remark-rehype pipeline with one switch over parsed nodes so streaming can
- * cache frozen blocks as React elements; the rendered DOM is pinned
- * byte-for-byte by `tests/fixtures/markdown-dom` and must not drift.
+ * cache frozen blocks as React elements; representative output is pinned by
+ * `tests/fixtures/markdown-dom`.
  *
  * Untrusted-output policy (unchanged from the replaced pipeline): link and
  * image destinations pass a protocol allowlist or the host's authenticated
@@ -25,15 +25,17 @@ import { CodeBlock, type CodeBlockProps } from './CodeBlock.tsx'
 import { LinkIcon, classifyLinkPath } from '../LinkIcon.tsx'
 import { IconDownloadOutline16 } from '../icons/index.tsx'
 import { renderTexToReact } from './katex.tsx'
+import { replaceMarkdownCode } from './code-edit.ts'
 import type { PositionedBlock } from './incremental.ts'
 import css from './MarkdownText.module.css'
 
 /** Copy-button labels forwarded to fence CodeBlocks (this package is cordis-free, so copy arrives via props). */
 export type MarkdownCodeLabels = Pick<CodeBlockProps,
-  'copyLabel' | 'copiedLabel' | 'wrapLabel' | 'unwrapLabel' | 'expandLabel' | 'collapseLabel'>
+  'copyLabel' | 'copiedLabel' | 'wrapLabel' | 'unwrapLabel' | 'expandLabel' | 'collapseLabel'
+  | 'editLabel' | 'saveLabel' | 'cancelLabel' | 'savingLabel' | 'saveFailedLabel'>
 
-/** Initial fence display state; each block retains its local controls. */
-export type MarkdownCodePreferences = Pick<CodeBlockProps, 'wrap' | 'collapsed'>
+/** Fence display preferences and the host's shared wrap control. */
+export type MarkdownCodePreferences = Pick<CodeBlockProps, 'wrap' | 'collapsed' | 'onWrapChange'>
 
 /** Localized actions for images stored by the embedding application. */
 export interface MarkdownMediaActions {
@@ -134,11 +136,13 @@ export interface MarkdownFileMentions {
  * numbering accumulated in document order while references render.
  */
 export interface MarkdownRenderContext {
-  /** Streaming arm: fences highlight incrementally and TeX stays literal. */
+  /** Streaming arm: fences highlight incrementally; complete TeX renders immediately. */
   readonly streaming: boolean
   /** Localized fence copy-button labels. */
   readonly codeLabels: MarkdownCodeLabels | undefined
   readonly codePreferences?: MarkdownCodePreferences | undefined
+  readonly source?: string | undefined
+  readonly onTextChange?: ((text: string) => Promise<void>) | undefined
   readonly mediaActions?: MarkdownMediaActions | undefined
   /** Inline-code file mentions; absent wherever no opener vocabulary exists. */
   readonly fileMentions: MarkdownFileMentions | undefined
@@ -260,13 +264,14 @@ function renderNode(node: Md.RootContent, key: Key, context: MarkdownRenderConte
       const mention = context.inLink === true ? undefined : context.fileMentions?.resolve(value)
       if (mention !== undefined) {
         return (
-          <code key={key}>
+          <code key={key} data-copy-code-inline={value}>
             <button
               type="button"
               className={css.fileMention}
               title={mention.title}
               aria-label={mention.label}
               onClick={mention.open}
+              data-copy-content
             >
               <LinkIcon kind={classifyLinkPath(mention.title)} />
               {value}
@@ -282,9 +287,13 @@ function renderNode(node: Md.RootContent, key: Key, context: MarkdownRenderConte
     case 'code':
       return renderCode(node, key, context)
     case 'math':
-      return <Fragment key={key}>{renderTexToReact(node.value, true)}</Fragment>
     case 'inlineMath':
-      return <Fragment key={key}>{renderTexToReact(node.value, false)}</Fragment>
+      return <Fragment key={key}>{renderTexToReact(
+        node.value,
+        node.type === 'math' || node.data?.['mathDisplay'] === true,
+        typeof node.data?.['mathSource'] === 'string' ? node.data['mathSource'] : node.value,
+        node.data?.['mathPending'] === true,
+      )}</Fragment>
     case 'list':
       return renderList(node, key, context)
     case 'listItem':
@@ -297,7 +306,7 @@ function renderNode(node: Md.RootContent, key: Key, context: MarkdownRenderConte
       const mention = context.fileMentions?.resolve(node.url)
       if (mention !== undefined) {
         return (
-          <button key={key} type="button" className={css.fileMention} title={mention.title} aria-label={mention.label} onClick={mention.open}>
+          <button key={key} type="button" className={css.fileMention} title={mention.title} aria-label={mention.label} onClick={mention.open} data-copy-href={node.url}>
             <LinkIcon kind={classifyLinkPath(node.url)} />
             {children}
           </button>
@@ -328,7 +337,7 @@ function renderNode(node: Md.RootContent, key: Key, context: MarkdownRenderConte
 
 function renderCode(node: Md.Code, key: Key, context: MarkdownRenderContext): ReactNode {
   const language = node.lang ?? undefined
-  if (node.value === '') {
+  if (node.value === '' && context.onTextChange === undefined) {
     // Parity: the replaced pipeline kept the stock <pre> for an empty fence.
     return (
       <pre key={key}>
@@ -342,7 +351,7 @@ function renderCode(node: Md.Code, key: Key, context: MarkdownRenderContext): Re
   if (!context.streaming && lang === 'math') {
     // ```math fences render as display TeX once settled (rehype-katex parity);
     // its text extraction saw the code block's trailing newline.
-    return <Fragment key={key}>{renderTexToReact(`${node.value}\n`, true)}</Fragment>
+    return <Fragment key={key}>{renderTexToReact(`${node.value}\n`, true, `$$\n${node.value}\n$$`)}</Fragment>
   }
   return (
     <CodeBlock
@@ -355,6 +364,8 @@ function renderCode(node: Md.Code, key: Key, context: MarkdownRenderContext): Re
       streaming={context.streaming}
       {...context.codeLabels}
       {...context.codePreferences}
+      onSave={context.streaming || context.onTextChange === undefined || context.source === undefined ? undefined
+        : code => context.onTextChange!(replaceMarkdownCode(context.source!, node, code))}
     />
   )
 }
@@ -475,7 +486,7 @@ function renderSafeLink(href: string, children: ReactNode[], key: Key, media?: M
       href={safeHref}
       className={download ? css.download : undefined}
       download={download || undefined}
-      onClick={native && !download && media?.openFile ? event => {
+      onClick={native && !download && media?.openFile ? (event) => {
         if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return
         event.preventDefault()
         media.openFile?.(safeHref)
@@ -528,8 +539,8 @@ function renderImage(url: string, alt: string, key: Key, context: MarkdownRender
   return open === undefined ? (
     <a key={key} href={imageSrc} target="_blank" rel="noopener noreferrer">{image}</a>
   ) : (
-    <button key={key} type="button" className={css.imageButton}
-      aria-label={context.mediaActions?.previewLabel} onClick={() => open(imageSrc, alt)}>
+    <button key={key} type="button" className={css.imageButton} data-copy-content
+      aria-label={context.mediaActions?.previewLabel} onClick={() => { open(imageSrc, alt) }}>
       {image}
     </button>
   )

@@ -1,6 +1,6 @@
 /** Message value types, identity, and immutable construction helpers. */
 
-import { MessageId, type CallId } from './brand.ts'
+import { MessageId, type CallId, type ReasoningEffortId } from './brand.ts'
 import { deepFreeze } from './call-config.ts'
 import type { ContentBlock, StreamChunk, ToolResultBlock } from './types.ts'
 
@@ -10,6 +10,8 @@ export interface AssistantProvenance {
   provider: string
   /** Provider model id that produced the message. */
   model: string
+  /** Resolved effort used for this request, never the currently selected UI value. */
+  reasoningEffort?: ReasoningEffortId
   /**
    * Lossless-JSON adapter state needed to replay the provider response.
    * `LlmRuntime` exposes it to a target adapter only when that adapter instance

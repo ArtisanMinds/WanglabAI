@@ -6,14 +6,15 @@
 // attaching a tooltip never changes the anchor's layout context. The bubble is
 // position:fixed and coordinates come from the anchor's rect at show time, so
 // it escapes ancestor overflow clipping (the sidebar rail clips its column)
-// without a portal.
+// through a portal, including inside transformed or frosted toolbars.
 
 import { cloneElement, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import type { FocusEventHandler, MouseEventHandler, MutableRefObject, ReactElement, Ref } from 'react'
+import { createPortal } from 'react-dom'
+import type { FocusEventHandler, MouseEventHandler, MutableRefObject, PointerEventHandler, ReactElement, Ref } from 'react'
 import css from './Tooltip.module.css'
 
 /** Bubble placement relative to the anchor. */
-export type TooltipSide = 'right' | 'bottom' | 'top'
+export type TooltipSide = 'right' | 'left' | 'bottom' | 'top'
 
 /** Props Tooltip injects into its anchor child; the child's own handlers are chained ahead of the tooltip's. */
 interface AnchorProps {
@@ -22,6 +23,7 @@ interface AnchorProps {
   onMouseLeave?: MouseEventHandler | undefined
   onFocus?: FocusEventHandler | undefined
   onBlur?: FocusEventHandler | undefined
+  onPointerDown?: PointerEventHandler | undefined
 }
 
 type TooltipLabel = string | (() => string)
@@ -50,7 +52,7 @@ export function Tooltip({ label, side = 'right', delayMs = 0, disabled = false, 
   }, [childRef])
   // The anchor's edges rather than final coordinates: a vertical flip has to
   // re-derive the bubble's own top from the opposite edge.
-  const [pos, setPos] = useState<{ x: number; top: number; bottom: number } | null>(null)
+  const [pos, setPos] = useState<{ x: number; left: number; right: number; top: number; bottom: number } | null>(null)
   // Where the bubble actually sits, which is the requested side until the
   // viewport refuses it.
   const [placement, setPlacement] = useState<TooltipSide>(side)
@@ -60,9 +62,10 @@ export function Tooltip({ label, side = 'right', delayMs = 0, disabled = false, 
     : typeof label === 'function' ? label() : label
   const y = pos === null
     ? 0
-    : placement === 'right'
+    : placement === 'right' || placement === 'left'
       ? pos.top + (pos.bottom - pos.top) / 2
       : placement === 'top' ? pos.top - 8 : pos.bottom + 8
+  const x = pos === null ? 0 : placement === 'left' ? pos.left - 10 : pos.x
   const EDGE_MARGIN = 12
   // Viewport fit: fixed positioning knows nothing about edges, so a centered
   // bubble near the right edge would clip and a long label under an anchor low
@@ -77,13 +80,25 @@ export function Tooltip({ label, side = 'right', delayMs = 0, disabled = false, 
       const el = bubble.current
       /* v8 ignore next -- pos is set only while the bubble is mounted. */
       if (el === null) return
-      el.style.left = `${pos.x}px`
+      el.style.left = `${x}px`
+      el.style.top = `${y}px`
       const r = el.getBoundingClientRect()
+      if (side === 'right' || side === 'left') {
+        const fitsRight = pos.right + 10 + r.width <= window.innerWidth - EDGE_MARGIN
+        const fitsLeft = pos.left - 10 - r.width >= EDGE_MARGIN
+        if (placement === 'right' && !fitsRight && fitsLeft) { setPlacement('left'); return }
+        if (placement === 'left' && !fitsLeft && fitsRight) { setPlacement('right'); return }
+      }
       let dx = 0
       if (r.right > window.innerWidth - EDGE_MARGIN) dx = window.innerWidth - EDGE_MARGIN - r.right
       if (r.left + dx < EDGE_MARGIN) dx = EDGE_MARGIN - r.left
-      el.style.left = `${pos.x + dx}px`
-      if (side === 'right') return
+      el.style.left = `${x + dx}px`
+      if (placement === 'right' || placement === 'left') {
+        const dy = r.top < EDGE_MARGIN ? EDGE_MARGIN - r.top
+          : r.bottom > window.innerHeight - EDGE_MARGIN ? window.innerHeight - EDGE_MARGIN - r.bottom : 0
+        el.style.top = `${y + dy}px`
+        return
+      }
       // Flip only into a side that genuinely fits, so an anchor with room on
       // neither side keeps the requested placement instead of oscillating.
       const fitsBelow = pos.bottom + 8 + r.height <= window.innerHeight - EDGE_MARGIN
@@ -92,13 +107,24 @@ export function Tooltip({ label, side = 'right', delayMs = 0, disabled = false, 
       if (placement === 'top' && !fitsAbove && fitsBelow) setPlacement('bottom')
     }
     fit()
+    const dismiss = (): void => { setPos(null) }
+    const escape = (event: KeyboardEvent): void => { if (event.key === 'Escape') dismiss() }
     window.addEventListener('resize', fit)
-    return () => { window.removeEventListener('resize', fit) }
-  }, [placement, pos, resolvedLabel, side])
+    window.addEventListener('scroll', dismiss, true)
+    window.addEventListener('pointerdown', dismiss, true)
+    window.addEventListener('keydown', escape)
+    return () => {
+      window.removeEventListener('resize', fit)
+      window.removeEventListener('scroll', dismiss, true)
+      window.removeEventListener('pointerdown', dismiss, true)
+      window.removeEventListener('keydown', escape)
+    }
+  }, [placement, pos, resolvedLabel, side, x, y])
   const showTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   // Hover and focus are independent triggers: the bubble hides only after
   // BOTH clear (hovering away from a focused anchor must not drop it).
   const triggers = useRef({ hover: false, focus: false })
+  const pointerFocus = useRef(false)
 
   // Disabling mid-hover (e.g. clicking a rail control expands the sidebar)
   // must drop an already-visible bubble: no mouseleave fires.
@@ -125,7 +151,8 @@ export function Tooltip({ label, side = 'right', delayMs = 0, disabled = false, 
     // Every show starts from the requested side; the fit pass flips it only
     // where this anchor's position demands it.
     setPlacement(side)
-    setPos({ x: side === 'right' ? r.right + 10 : r.left + r.width / 2, top: r.top, bottom: r.bottom })
+    setPos({ x: side === 'right' || side === 'left' ? r.right + 10 : r.left + r.width / 2,
+      left: r.left, right: r.right, top: r.top, bottom: r.bottom })
   }
   const showAfterHoverDelay = () => {
     cancelShow()
@@ -149,19 +176,32 @@ export function Tooltip({ label, side = 'right', delayMs = 0, disabled = false, 
         ref: mergedRef,
         onMouseEnter: (e) => { children.props.onMouseEnter?.(e); triggers.current.hover = true; showAfterHoverDelay() },
         onMouseLeave: (e) => { children.props.onMouseLeave?.(e); triggers.current.hover = false; cancelShow(); setPos(null) },
-        onFocus: (e) => { children.props.onFocus?.(e); triggers.current.focus = true; cancelShow(); show() },
-        onBlur: (e) => { children.props.onBlur?.(e); triggers.current.focus = false; hide() },
+        onPointerDown: (e) => {
+          children.props.onPointerDown?.(e)
+          pointerFocus.current = true
+          cancelShow()
+          setPos(null)
+        },
+        onFocus: (e) => {
+          children.props.onFocus?.(e)
+          triggers.current.focus = true
+          cancelShow()
+          if (pointerFocus.current) { pointerFocus.current = false; return }
+          show()
+        },
+        onBlur: (e) => { children.props.onBlur?.(e); pointerFocus.current = false; triggers.current.focus = false; hide() },
       })}
-      {pos !== null && (
+      {pos !== null && createPortal(
         <span
           ref={bubble}
           className={css.bubble}
           data-side={placement}
-          style={{ left: pos.x, top: y, ...maxWidth === undefined ? {} : { maxWidth } }}
+          style={{ left: x, top: y, ...maxWidth === undefined ? {} : { maxWidth } }}
           role="tooltip"
         >
           {resolvedLabel}
-        </span>
+        </span>,
+        anchor.current?.ownerDocument.body ?? document.body,
       )}
     </>
   )

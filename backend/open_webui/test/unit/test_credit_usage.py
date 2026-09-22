@@ -1,4 +1,7 @@
 from decimal import Decimal
+from types import SimpleNamespace
+import asyncio
+import pytest
 
 from open_webui.utils.credit.models import CompletionUsage
 from open_webui.utils.credit.usage import CreditDeduct
@@ -100,3 +103,27 @@ def test_missing_total_is_not_synthesized_for_billing():
     assert deduct.usage.total_tokens is None
     assert "total_tokens" not in deduct.usage_with_cost
     assert "total_price" not in deduct.usage_with_cost
+
+
+@pytest.mark.parametrize("error", [asyncio.CancelledError(), RuntimeError("stream disconnected")])
+def test_stop_or_stream_error_still_settles_authoritative_charge(monkeypatch, error):
+    deduct = _deduct({
+        "input_tokens": 10, "output_tokens": 0, "new_api_quota": 500,
+        "new_api_request_id": "stopped", "new_api_billing_source": "new_api",
+    })
+    deduct.user = SimpleNamespace(id="user", name="User")
+    deduct.model = None
+    deduct.model_id = "model"
+    deduct.is_stream = True
+    deduct.is_error = True
+    deduct.idempotency_key = "provider:stopped"
+    calls = []
+
+    def settle(**kwargs):
+        calls.append(kwargs["form_data"])
+        return None, True
+
+    monkeypatch.setattr("open_webui.utils.credit.usage.Credits.add_credit_by_user_id_once", settle)
+    deduct.__exit__(type(error), error, None)
+    assert len(calls) == 1
+    assert calls[0].amount == Decimal("-0.001")

@@ -1,14 +1,15 @@
-"""Read-only analytics over native Harness runs and historical chat messages."""
+"""Conversation activity counts and usage from the settled credit ledger."""
 
 import json
 from collections import defaultdict
 
-from sqlalchemy import BigInteger, and_, case, cast, exists, func, select, union_all
+from sqlalchemy import and_, case, exists, func, literal, select, union_all
 
-from open_webui.models.agents import AgentRun, AgentUsage
+from open_webui.models.agents import AgentRun
 from open_webui.models.chat_messages import ChatMessage
 from open_webui.models.groups import GroupMember
 from open_webui.models.models import Model
+from open_webui.models.users import User
 from open_webui.utils.model_presentation import model_group_icon_url, model_group_name
 
 
@@ -69,7 +70,7 @@ def conversation_records(
     group_id: str | None = None,
     model_aliases: dict[str, str] | None = None,
 ):
-    """Return one row per reply, with provider-reported token buckets."""
+    """Return reply identities only; copied history is never a billing source."""
     group_users = (
         select(GroupMember.user_id).where(GroupMember.group_id == group_id)
         if group_id is not None else None
@@ -84,6 +85,7 @@ def conversation_records(
     ).where(
         AgentRun.chat_id.isnot(None),
         ~AgentRun.user_id.like("shared-%"),
+        AgentRun.user_id.in_(select(User.id)),
     )
     if start_date is not None:
         runs = runs.where(AgentRun.created_at >= start_date * 1000)
@@ -93,51 +95,11 @@ def conversation_records(
         runs = runs.where(AgentRun.user_id.in_(group_users))
     runs = runs.cte("analytics_runs")
 
-    input_tokens = (
-        AgentUsage.uncached_input_tokens
-        + AgentUsage.cache_read_tokens
-        + AgentUsage.cache_write_tokens
-    )
-    usage = (
-        select(
-            AgentUsage.run_id,
-            func.sum(input_tokens).label("input_tokens"),
-            func.sum(AgentUsage.output_tokens).label("output_tokens"),
-            func.sum(
-                func.coalesce(AgentUsage.total_tokens, input_tokens + AgentUsage.output_tokens)
-            ).label("total_tokens"),
-        )
-        .where(AgentUsage.run_id.in_(select(runs.c.id)))
-        .group_by(AgentUsage.run_id)
-        .subquery()
-    )
-    native = (
-        select(
-            runs.c.id,
-            runs.c.chat_id,
-            runs.c.user_id,
-            runs.c.model_id,
-            runs.c.created_at,
-            func.coalesce(usage.c.input_tokens, 0).label("input_tokens"),
-            func.coalesce(usage.c.output_tokens, 0).label("output_tokens"),
-            func.coalesce(usage.c.total_tokens, 0).label("total_tokens"),
-        )
-        .select_from(runs.outerjoin(usage, usage.c.run_id == runs.c.id))
-    )
+    native = select(runs)
 
     legacy_time = case(
         (ChatMessage.created_at > 10_000_000_000, ChatMessage.created_at // 1000),
         else_=ChatMessage.created_at,
-    )
-    legacy_input = func.coalesce(
-        cast(ChatMessage.usage["input_tokens"].as_string(), BigInteger),
-        cast(ChatMessage.usage["prompt_tokens"].as_string(), BigInteger),
-        0,
-    )
-    legacy_output = func.coalesce(
-        cast(ChatMessage.usage["output_tokens"].as_string(), BigInteger),
-        cast(ChatMessage.usage["completion_tokens"].as_string(), BigInteger),
-        0,
     )
     legacy = select(
         ChatMessage.id,
@@ -145,16 +107,11 @@ def conversation_records(
         ChatMessage.user_id,
         ChatMessage.model_id,
         legacy_time.label("created_at"),
-        legacy_input.label("input_tokens"),
-        legacy_output.label("output_tokens"),
-        func.coalesce(
-            cast(ChatMessage.usage["total_tokens"].as_string(), BigInteger),
-            legacy_input + legacy_output,
-        ).label("total_tokens"),
     ).where(
         ChatMessage.role == "assistant",
         ChatMessage.model_id.isnot(None),
         ~ChatMessage.user_id.like("shared-%"),
+        ChatMessage.user_id.in_(select(User.id)),
         # Compatibility runs may have a legacy projection; their native usage owns the reply.
         ~exists().where(and_(
             AgentRun.chat_id == ChatMessage.chat_id,
@@ -180,11 +137,30 @@ def conversation_records(
     )).subquery("canonical_conversation_records")
 
 
-def grouped_usage(records, column):
+def grouped_usage(records, column, charges):
+    """Keep response counts separate from charges, including deleted chats."""
+    key = column.key
+    combined = union_all(
+        select(
+            column.label(key),
+            func.count().label("message_count"),
+            literal(0).label("input_tokens"),
+            literal(0).label("output_tokens"),
+            literal(0).label("total_tokens"),
+            literal(0).label("total_cost"),
+        ).group_by(column),
+        select(
+            charges.c[key],
+            literal(0),
+            func.sum(charges.c.input_tokens),
+            func.sum(charges.c.output_tokens),
+            func.sum(charges.c.total_tokens),
+            func.sum(charges.c.total_cost),
+        ).group_by(charges.c[key]),
+    ).subquery("accounted_usage")
     return select(
-        column,
-        func.count().label("message_count"),
-        func.coalesce(func.sum(records.c.input_tokens), 0).label("input_tokens"),
-        func.coalesce(func.sum(records.c.output_tokens), 0).label("output_tokens"),
-        func.coalesce(func.sum(records.c.total_tokens), 0).label("total_tokens"),
-    ).group_by(column)
+        combined.c[key],
+        *(func.coalesce(func.sum(combined.c[field]), 0).label(field) for field in (
+            "message_count", "input_tokens", "output_tokens", "total_tokens", "total_cost",
+        )),
+    ).group_by(combined.c[key])

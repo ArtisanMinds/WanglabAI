@@ -13,6 +13,7 @@ from open_webui.models.subscriptions import (
     UserSubscriptionModel,
     UserSubscriptions,
 )
+from open_webui.models.users import User
 from open_webui.utils.subscription_schedule import get_balance_reset_info
 
 logger = logging.getLogger(__name__)
@@ -28,13 +29,16 @@ def reconcile_subscription_balance_once(now: int | None = None) -> dict[str, int
     expired_clear_count = 0
 
     with get_db() as db:
+        subscriptions = db.query(UserSubscription).filter(
+            UserSubscription.user_id.in_(sa.select(User.id))
+        )
         active_rows = (
-            db.query(UserSubscription)
+            subscriptions
             .filter(UserSubscription.ends_at > now)
             .all()
         )
         expired_rows = (
-            db.query(UserSubscription)
+            subscriptions
             .filter(UserSubscription.ends_at <= now)
             .filter(
                 sa.or_(
@@ -111,6 +115,9 @@ def reconcile_subscription_balance_once(now: int | None = None) -> dict[str, int
         reset_count += 1
 
     for row in expired_rows:
+        # Recheck after the batch read, just as the active reset claim does.
+        if UserSubscriptions.get_subscription_by_user_id(row.user_id) is None:
+            continue
         try:
             subscription = UserSubscriptionModel.model_validate(row)
         except Exception:
@@ -155,7 +162,7 @@ async def periodic_subscription_balance_reconcile(
 
     while True:
         try:
-            reconcile_subscription_balance_once()
+            await asyncio.to_thread(reconcile_subscription_balance_once)
         except Exception:
             logger.exception("[subscription_balance_worker] reconcile failed")
         await asyncio.sleep(interval_seconds)

@@ -123,6 +123,7 @@
     "@deepseek-ai/dsh-settings": "workspace:^"
   },
   "files": [
+    "MESSAGE_COPY_LICENSE.md",
     "LICENSE.message-rail",
     "SIDEBAR_LICENSE.md",
     "lib/index.js",

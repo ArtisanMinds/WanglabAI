@@ -173,81 +173,92 @@ YDOC_MANAGER = YdocManager(
 )
 
 
-async def periodic_session_pool_cleanup():
-    """Reap orphaned SESSION_POOL entries that missed heartbeats (e.g. crashed instance)."""
-    if not session_aquire_func():
-        log.debug("Session cleanup lock held by another node. Skipping.")
-        return
-
-    try:
-        while True:
-            if not session_renew_func():
-                log.error("Unable to renew session cleanup lock. Exiting.")
-                return
-
-            now = int(time.time())
-            for sid in list(SESSION_POOL.keys()):
-                entry = SESSION_POOL.get(sid)
-                if entry and now - entry.get("last_seen_at", 0) > SESSION_POOL_TIMEOUT:
-                    log.warning(
-                        f"Reaping orphaned session {sid} (user {entry.get('id')})"
-                    )
-                    del SESSION_POOL[sid]
-            await asyncio.sleep(SESSION_POOL_TIMEOUT)
-    finally:
-        session_release_func()
-
-
-async def periodic_usage_pool_cleanup():
-    max_retries = 2
+async def _periodic_pool_cleanup(pool, acquire, renew, release, interval, cleanup):
+    """Retry lock ownership indefinitely and keep Redis scans off the socket loop."""
     retry_delay = random.uniform(
         WEBSOCKET_REDIS_LOCK_TIMEOUT / 2, WEBSOCKET_REDIS_LOCK_TIMEOUT
     )
-    for attempt in range(max_retries + 1):
-        if aquire_func():
-            break
-        else:
-            if attempt < max_retries:
-                log.debug(
-                    f"Cleanup lock already exists. Retry {attempt + 1} after {retry_delay}s..."
-                )
+    renew_interval = max(WEBSOCKET_REDIS_LOCK_TIMEOUT / 2, 0.5)
+    while True:
+        try:
+            if not await asyncio.to_thread(acquire):
                 await asyncio.sleep(retry_delay)
-            else:
-                log.warning(
-                    "Failed to acquire cleanup lock after retries. Skipping cleanup."
-                )
-                return
+                continue
+            try:
+                while await asyncio.to_thread(renew):
+                    cutoff = int(time.time()) - interval
+                    batches = (
+                        pool.scan_batches()
+                        if isinstance(pool, RedisDict)
+                        else iter([list(pool.items())])
+                    )
+                    next_renewal = time.monotonic() + renew_interval
+                    lock_lost = False
+                    while (batch := await asyncio.to_thread(next, batches, None)) is not None:
+                        if time.monotonic() >= next_renewal:
+                            if not await asyncio.to_thread(renew):
+                                lock_lost = True
+                                break
+                            next_renewal = time.monotonic() + renew_interval
+                        await cleanup(batch, cutoff)
+                        await asyncio.sleep(0)
+                    if lock_lost:
+                        break
+                    next_cleanup = time.monotonic() + interval
+                    while (remaining := next_cleanup - time.monotonic()) > 0:
+                        await asyncio.sleep(min(renew_interval, remaining))
+                        if not await asyncio.to_thread(renew):
+                            lock_lost = True
+                            break
+                    if lock_lost:
+                        break
+            finally:
+                await asyncio.to_thread(release)
+        except Exception:
+            log.exception("Socket pool cleanup failed; retrying after Redis recovers")
+            await asyncio.sleep(retry_delay)
 
-    log.debug("Running periodic_cleanup")
-    try:
-        while True:
-            if not renew_func():
-                log.error(f"Unable to renew cleanup lock. Exiting usage pool cleanup.")
-                raise Exception("Unable to renew usage pool cleanup lock.")
 
-            now = int(time.time())
-            send_usage = False
-            for model_id, connections in list(USAGE_POOL.items()):
-                # Creating a list of sids to remove if they have timed out
-                expired_sids = [
-                    sid
-                    for sid, details in connections.items()
-                    if now - details["updated_at"] > TIMEOUT_DURATION
-                ]
+async def periodic_session_pool_cleanup():
+    """Reap orphaned sessions while preserving concurrent heartbeats."""
+    async def cleanup(batch, cutoff):
+        expired = [
+            sid for sid, entry in batch
+            if entry and entry.get("last_seen_at", 0) < cutoff
+        ]
+        if isinstance(SESSION_POOL, RedisDict):
+            await asyncio.to_thread(SESSION_POOL.expire_sessions, cutoff, *expired)
+        else:
+            for sid in expired:
+                entry = SESSION_POOL.get(sid)
+                if entry and entry.get("last_seen_at", 0) < cutoff:
+                    SESSION_POOL.pop(sid, None)
 
-                for sid in expired_sids:
-                    del connections[sid]
+    await _periodic_pool_cleanup(
+        SESSION_POOL, session_aquire_func, session_renew_func, session_release_func,
+        SESSION_POOL_TIMEOUT, cleanup,
+    )
 
+
+async def periodic_usage_pool_cleanup():
+    """Expire stale model activity without dropping new connection updates."""
+    async def cleanup(batch, cutoff):
+        if isinstance(USAGE_POOL, RedisDict):
+            await asyncio.to_thread(USAGE_POOL.expire_usage, cutoff, *(key for key, _ in batch))
+        else:
+            for model_id, _ in batch:
+                connections = USAGE_POOL.get(model_id)
+                if connections is None:
+                    continue
+                for sid, details in list(connections.items()):
+                    if details["updated_at"] < cutoff:
+                        del connections[sid]
                 if not connections:
-                    log.debug(f"Cleaning up model {model_id} from usage pool")
-                    del USAGE_POOL[model_id]
-                else:
-                    USAGE_POOL[model_id] = connections
+                    USAGE_POOL.pop(model_id, None)
 
-                send_usage = True
-            await asyncio.sleep(TIMEOUT_DURATION)
-    finally:
-        release_func()
+    await _periodic_pool_cleanup(
+        USAGE_POOL, aquire_func, renew_func, release_func, TIMEOUT_DURATION, cleanup,
+    )
 
 
 app = socketio.ASGIApp(

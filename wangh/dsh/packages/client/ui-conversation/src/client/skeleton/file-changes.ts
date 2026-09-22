@@ -41,7 +41,10 @@ export function collectFileChanges(snapshot: ChatSnapshot): WorkspaceFileChange[
         ? block.resultView.diffs.map(diff => diff.path)
         : changedPaths(block.call)
       for (const path of new Set(paths)) {
-        changes.push({ path, time: block.time, target: { turnSeq, callId: block.callId } })
+        const diffs = block.resultView?.card === 'diff'
+          ? block.resultView.diffs.filter(diff => diff.path === path) : undefined
+        changes.push({ path, time: block.time, target: { turnSeq, callId: block.callId },
+          ...(diffs === undefined ? {} : { diffs }) })
       }
     }
     for (const child of block.subCalls) collect(child, turnSeq)

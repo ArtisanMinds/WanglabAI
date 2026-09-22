@@ -12,7 +12,7 @@ export const toolEntrySchema = z.object({
   description: z.string(),
   enabled: z.boolean(),
   required: z.boolean().optional(),
-  group: z.literal('subagents').optional(),
+  group: z.enum(['subagents', 'workflow']).optional(),
 }) satisfies z.ZodType<Wire<ToolEntry>>
 
 /** Request schema for reading a session's tool catalog. */

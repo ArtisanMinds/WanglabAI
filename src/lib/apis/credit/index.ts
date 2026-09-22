@@ -69,11 +69,12 @@ export const listAllCreditLog = async (
 	return res;
 };
 
-export const getCreditStats = async (token: string, data: object) => {
+export const getCreditStats = async (token: string, data: object, signal?: AbortSignal) => {
 	let error = null;
 
 	const res = await fetch(`${WEBUI_API_BASE_URL}/credit/statistics`, {
 		method: 'POST',
+		signal,
 		headers: {
 			Authorization: `Bearer ${token}`,
 			Accept: 'application/json',
@@ -86,8 +87,8 @@ export const getCreditStats = async (token: string, data: object) => {
 			return res.json();
 		})
 		.catch((err) => {
-			console.log(err);
-			error = err.detail;
+			if (signal?.aborted) throw err;
+			error = err?.detail ?? err;
 			return null;
 		});
 

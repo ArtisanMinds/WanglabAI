@@ -428,10 +428,7 @@ async def ensure_agent_terminal_policy(connection: dict) -> None:
         _policy_cache[cache_key] = time.monotonic() + _POLICY_CACHE_TTL
 
 
-async def purge_agent_terminal_user(request, user_id: str, *, workspace_root: str | None = None) -> bool:
-    """Purge a deleted account or one private conversation directory."""
-    from open_webui.utils.agent_workspace import workspace_key
-
+def _maintenance_connections(request) -> list[tuple[str, str, str]]:
     connections = request.app.state.config.TERMINAL_SERVER_CONNECTIONS or []
     candidates = []
     seen = set()
@@ -456,6 +453,12 @@ async def purge_agent_terminal_user(request, user_id: str, *, workspace_root: st
             continue
         seen.add(candidate_key)
         candidates.append((base_url, str(key), policy_id))
+    return candidates
+
+
+async def purge_agent_terminal_user(request, user_id: str, *, workspace_root: str | None = None) -> bool:
+    """Purge a deleted account or one private conversation directory."""
+    candidates = _maintenance_connections(request)
 
     if not candidates:
         return False
@@ -480,3 +483,20 @@ async def purge_agent_terminal_user(request, user_id: str, *, workspace_root: st
                 )
     await asyncio.gather(*(purge(*candidate) for candidate in candidates))
     return True
+
+
+async def maintain_agent_terminal_trash(connection, user_id: str, operation: str, **payload) -> dict:
+    base_url, key, policy_id = connection
+    session = await _get_terminal_http_session()
+    async with session.post(
+        f"{base_url}/api/v1/agent-workspaces/trash",
+        headers={"Authorization": f"Bearer {key}"},
+        json={"user_id": workspace_key(user_id), "policy_id": policy_id, "operation": operation, **payload},
+        timeout=aiohttp.ClientTimeout(total=120, connect=5),
+    ) as response:
+        if response.status != 200:
+            raise AgentTerminalPolicyError(f"Workspace trash maintenance failed ({response.status})")
+        result = await response.json()
+        if not isinstance(result, dict):
+            raise AgentTerminalPolicyError("Invalid workspace trash maintenance response")
+        return result

@@ -1,11 +1,26 @@
 const filterPrefixes = ['tag:', 'folder:', 'pinned:', 'archived:', 'shared:'];
 
-export function highlightSearchText(text: string, query: string) {
+const searchPattern = (query: string) => {
 	const terms = [...new Set(query.trim().split(/\s+/).filter(
 		word => word && !filterPrefixes.some(prefix => word.toLowerCase().startsWith(prefix))
 	))].sort((a, b) => b.length - a.length);
-	if (!terms.length) return [{ text, highlight: false }];
-	const pattern = new RegExp(terms.map(term => term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|'), 'gi');
+	return terms.length
+		? new RegExp(terms.map(term => term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|'), 'gi')
+		: null;
+};
+
+/** Keep the matching passage visible in the compact search-result row. */
+export function getSearchSnippet(text: string, query: string): string {
+	const content = text.replace(/\s+/g, ' ').trim();
+	const match = searchPattern(query)?.exec(content);
+	const start = Math.max(0, (match?.index ?? 0) - 24);
+	const end = Math.min(content.length, Math.max(start + 160, (match?.index ?? 0) + (match?.[0].length ?? 0)));
+	return `${start > 0 ? '…' : ''}${content.slice(start, end)}${end < content.length ? '…' : ''}`;
+}
+
+export function highlightSearchText(text: string, query: string) {
+	const pattern = searchPattern(query);
+	if (!pattern) return [{ text, highlight: false }];
 	const parts: { text: string; highlight: boolean }[] = [];
 	let position = 0;
 	for (const match of text.matchAll(pattern)) {

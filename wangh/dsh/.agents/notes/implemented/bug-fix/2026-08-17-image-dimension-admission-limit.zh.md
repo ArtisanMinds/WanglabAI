@@ -10,7 +10,7 @@ Status: implemented
 
 ## Decision
 
-`ImageAttachmentLimits` 增加 `maxImageDimension`，在准入完整解码（`detectImage`）中以 `IMAGE_DIMENSION_TOO_LARGE` 强制执行，因此所有经附件服务提交的来源都会在任何内容进入持久历史之前拒绝超限图片。`LocalAttachmentStore` 将其暴露为 `maxImageDimension` 配置项，默认值 `DEFAULT_MAX_IMAGE_DIMENSION = 2000`，即已部署路由强制执行的最严格单边上限；路由更宽松的部署可在 cordis.yml 中调高。`read_image` 把 `IMAGE_DIMENSION_TOO_LARGE` 与 `IMAGE_TOO_MANY_PIXELS` 映射为面向模型的错误，指明解析后的路径与上限并提示缩图重试，本轮以可恢复的工具错误继续。Web 输入框对 `IMAGE_DIMENSION_TOO_LARGE` 给出指明上限的专用文案。`read-image-dimension` 快照场景通过组装后的应用无 key 回放这次拒绝：2001x1 的工作区 fixture、一条可恢复的工具错误、一个正常完成的轮次。
+`ImageAttachmentLimits` 提供 `maxImageDimension`，在准入完整解码（`detectImage`）中以 `IMAGE_DIMENSION_TOO_LARGE` 强制执行，因此所有经附件服务提交的来源都会在持久化历史之前拒绝超出原图上限的图片。`LocalAttachmentStore` 将其暴露为 `maxImageDimension`，默认值为 8192；独立的[请求副本策略](2026-09-16-image-request-copies.zh.md)在保留原图的同时，使模型请求满足尺寸限制。`read_image` 把 `IMAGE_DIMENSION_TOO_LARGE` 与 `IMAGE_TOO_MANY_PIXELS` 映射为指明路径和上限、提示缩图重试的错误。Web 输入框在拒绝时显示上限。`read-image-dimension` 快照显式配置 2000px 原图上限，无 key 回放 2001x1 图片被拒绝且轮次正常完成的情况。
 
 ## Alternatives considered
 
@@ -26,5 +26,5 @@ Status: implemented
 ## Consequences
 
 - 一次超限的 `read_image` 不再能弄坏会话；模型看到可操作的错误，轮次正常完成。
-- 单边超过 2000px 的图片即使在其路由本可接受（小请求）的组合中也会被拒绝；这类部署必须显式调高 `maxImageDimension`。
-- 已经携带超限图片的会话仍然是坏的；本次改动不修复既有历史。
+- 超出配置原图上限的图片会被拒绝，此限制与模型请求副本策略独立。
+- 原图准入本身不会修复既有历史；请求副本准备会在编码限制内处理已存储图片。

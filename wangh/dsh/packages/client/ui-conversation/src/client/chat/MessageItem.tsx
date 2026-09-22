@@ -14,6 +14,7 @@ import { ReferenceIcon } from '../reference/ReferenceIcon.tsx'
 import { CompactionItem } from './CompactionItem.tsx'
 import { ContextInjectionRow } from './ContextInjectionRow.tsx'
 import { MessageIconActions } from './MessageIconActions.tsx'
+import { startVisibleTimer } from '../visible-timer.ts'
 import css from './MessageItem.module.css'
 
 type UserImage = Extract<UserMessageNode['content'][number], { type: 'image' }>
@@ -75,11 +76,7 @@ function ModelRetryItem({ node, active, t }: {
       ))
       return next
     }
-    if (updateCountdown() === 1) return
-    const timer = window.setInterval(() => {
-      if (updateCountdown() === 1) window.clearInterval(timer)
-    }, 250)
-    return () => { window.clearInterval(timer) }
+    return startVisibleTimer(() => updateCountdown() > 1, 250)
   }, [active, deadline])
 
   const label = active

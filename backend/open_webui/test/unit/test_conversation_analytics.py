@@ -1,4 +1,5 @@
 from datetime import UTC, datetime
+from contextlib import nullcontext
 from types import SimpleNamespace
 
 import pytest
@@ -12,7 +13,8 @@ from sqlalchemy.pool import StaticPool
 from open_webui.models.agents import AgentRun, AgentUsage
 from open_webui.models.chat_messages import ChatMessage
 from open_webui.models.chats import Chat
-from open_webui.models.feedbacks import Feedback
+from open_webui.models.credits import CreditLog, CreditLogs, billing_records
+from open_webui.models import credits as credit_models
 from open_webui.models.groups import GroupMember
 from open_webui.models.models import Model
 from open_webui.models.users import User
@@ -28,7 +30,7 @@ def analytics_data():
     engine = create_engine(
         "sqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False}
     )
-    for model in (Chat, ChatMessage, User, GroupMember, AgentRun, AgentUsage, Feedback, Model):
+    for model in (Chat, ChatMessage, User, GroupMember, AgentRun, AgentUsage, CreditLog, Model):
         model.__table__.create(engine)
 
     with Session(engine) as db:
@@ -52,6 +54,13 @@ def analytics_data():
             model_id="legacy", role="assistant", created_at=START + 10,
             updated_at=START + 10,
             usage={"prompt_tokens": 100, "completion_tokens": 25, "total_tokens": 130},
+        ))
+        db.add(CreditLog(
+            id="bill-legacy", user_id="alice", credit=10, created_at=START + 10,
+            detail={"api_params": {"model": {"id": "legacy"}}, "usage": {
+                "prompt_tokens": 100, "completion_tokens": 25, "total_tokens": 130,
+                "total_price": 0.01,
+            }},
         ))
         db.add(ChatMessage(
             id="old-chat-user", chat_id="old-chat", user_id="alice",
@@ -80,6 +89,16 @@ def analytics_data():
                 uncached_input_tokens=120, cache_read_tokens=40, cache_write_tokens=20,
                 output_tokens=30, total_tokens=215, created_at=(timestamp + 20) * 1000,
             ))
+            if not user_id.startswith("shared-"):
+                db.add(CreditLog(
+                    id=f"bill-{run_id}", user_id=user_id, credit=10, created_at=timestamp + 20,
+                    detail={"api_params": {"model": {"id": model_id}}, "usage": {
+                        "uncached_input_tokens": 120, "cache_read_tokens": 40,
+                        "cache_write_tokens": 20, "output_tokens": 30, "total_tokens": 215,
+                        "total_price": 0.1, "new_api_quota": 50000,
+                        "new_api_request_id": f"receipt-{run_id}", "new_api_billing_source": "new_api",
+                    }},
+                ))
         # A compatibility mirror must not replace or duplicate the native provider usage.
         db.add(ChatMessage(
             id="native-chat-message-native", chat_id="native-chat", user_id="alice",
@@ -91,6 +110,14 @@ def analytics_data():
             step_key="1:2", idempotency_key="usage:native-2",
             uncached_input_tokens=80, output_tokens=10, total_tokens=90,
             created_at=(START + 3620) * 1000,
+        ))
+        db.add(CreditLog(
+            id="bill-native-step-2", user_id="alice", credit=10, created_at=START + 3620,
+            detail={"api_params": {"model": {"id": "gpt"}}, "usage": {
+                "input_tokens": 80, "output_tokens": 10, "total_price": 0.05,
+                "new_api_quota": 25000, "new_api_request_id": "receipt-native-2",
+                "new_api_billing_source": "new_api",
+            }},
         ))
         db.commit()
 
@@ -118,7 +145,8 @@ def test_summary_and_usage_merge_native_and_legacy_without_double_counting(analy
     result = usage.json()
     assert result["total_input_tokens"] == 360
     assert result["total_output_tokens"] == 65
-    assert result["total_tokens"] == 435
+    assert result["total_tokens"] == 430
+    assert result["total_cost"] == pytest.approx(0.16)
     assert {item["model_id"]: item["message_count"] for item in result["models"]} == {
         "gpt": 1, "legacy": 1,
     }
@@ -134,7 +162,8 @@ def test_model_and_user_tables_share_the_same_filtered_counts(analytics_data):
     assert users[0]["user_id"] == "alice"
     assert users[0]["count"] == 2
     assert users[0]["input_tokens"] == 360
-    assert users[0]["total_tokens"] == 435
+    assert users[0]["total_tokens"] == 430
+    assert users[0]["total_cost"] == pytest.approx(0.16)
 
 
 @pytest.mark.parametrize("granularity", ["hourly", "daily"])
@@ -193,29 +222,135 @@ def test_historical_millisecond_timestamps_keep_their_original_date(analytics_da
     assert response.json()["data"] == [{"date": "2026-09-10", "models": {"legacy": 1}}]
 
 
-def test_model_overview_includes_native_chat_metadata_without_other_model_ratings(analytics_data):
-    client, db = analytics_data
-    for model_id, rating in (("gpt", 1), ("claude", -1)):
-        db.add(Feedback(
-            id=f"feedback-{model_id}", user_id="alice", version=0, type="rating",
-            data={"model_id": model_id, "rating": rating},
-            meta={"chat_id": "native-chat"}, created_at=START, updated_at=START,
-        ))
-    db.commit()
-    response = client.get("/models/gpt/overview", params={"days": 0})
-    assert response.status_code == 200
-    result = response.json()
-    assert sum(row["won"] for row in result["history"]) == 1
-    assert sum(row["lost"] for row in result["history"]) == 0
-    assert result["tags"] == [{"tag": "research", "count": 2}]
+def test_removed_rating_overview_is_not_exposed(analytics_data):
+    client, _ = analytics_data
+    assert client.get("/models/gpt/overview").status_code == 404
 
 
 def test_statistics_query_supports_postgresql_json_fields():
-    records = conversation_records(start_date=START, end_date=START + 7200, group_id="lab-a")
+    records = billing_records(start_time=START, end_time=START + 7200, group_id="lab-a")
     statement = str(select(records).compile(dialect=postgresql.dialect()))
     assert "JSON_EXTRACT" not in statement
     assert "->>" in statement
-    assert "agent_usage" in statement
+    assert "credit_log" in statement
+
+
+@pytest.mark.parametrize("status", ["completed", "cancelled", "failed"])
+def test_billing_and_analytics_use_same_settled_receipts_for_every_run_status(
+    analytics_data, monkeypatch, status
+):
+    client, db = analytics_data
+    db.get(AgentRun, "native").status = status
+    db.commit()
+    monkeypatch.setattr(credit_models, "get_db", lambda: nullcontext(db))
+    totals = CreditLogs.get_statistics_by_time(START, START + 7201, ["alice"])
+    usage = client.get("/tokens", params={"start_date": START, "end_date": START + 7200, "group_id": "lab-a"}).json()
+    assert totals["total_tokens"] == usage["total_tokens"] == 430
+    assert totals["total_credit"] == pytest.approx(usage["total_cost"])
+    assert sum(row["value"] for row in totals["model_token_pie"]) == 430
+
+
+def test_fork_edit_resend_and_chat_deletion_do_not_rebill_history(analytics_data):
+    client, db = analytics_data
+    params = {"start_date": START, "end_date": START + 7200, "group_id": "lab-a"}
+    before = client.get("/tokens", params=params).json()
+    db.add(Chat(id="fork", user_id="alice", title="Branch", chat={}, created_at=START + 3700, updated_at=START + 3700))
+    db.add(ChatMessage(
+        id="fork-message", chat_id="fork", user_id="alice", model_id="gpt", role="assistant",
+        usage={"prompt_tokens": 1000000, "completion_tokens": 1000000}, created_at=START + 3700,
+    ))
+    db.get(ChatMessage, "native-chat-message-native").usage = {"total_tokens": 99999999}
+    db.commit()
+    copied = client.get("/tokens", params=params).json()
+    assert copied["total_tokens"] == before["total_tokens"]
+    assert copied["total_cost"] == before["total_cost"]
+
+    db.add(CreditLog(
+        id="edited-request", user_id="alice", credit=1, created_at=START + 3800,
+        detail={"api_params": {"model": {"id": "gpt"}}, "usage": {
+            "input_tokens": 50, "output_tokens": 0, "total_price": 0.012,
+            "new_api_request_id": "resend", "new_api_billing_source": "new_api",
+        }},
+    ))
+    db.delete(db.get(ChatMessage, "native-chat-message-native"))
+    db.delete(db.get(AgentRun, "native"))
+    db.commit()
+    after = client.get("/tokens", params=params).json()
+    assert after["total_tokens"] == before["total_tokens"] + 50
+    assert after["total_cost"] == pytest.approx(before["total_cost"] + 0.012)
+
+
+def test_billing_totals_combine_shared_models_and_multiple_users(analytics_data, monkeypatch):
+    _, db = analytics_data
+    db.add(CreditLog(
+        id="bob-gpt", user_id="bob", credit=1, created_at=START + 3800,
+        detail={"api_params": {"model": {"id": "gpt"}}, "usage": {
+            "input_tokens": 15, "output_tokens": 5, "total_price": "0.000001",
+            "new_api_request_id": "bob-gpt", "new_api_billing_source": "new_api",
+        }},
+    ))
+    db.commit()
+    monkeypatch.setattr(credit_models, "get_db", lambda: nullcontext(db))
+    totals = CreditLogs.get_statistics_by_time(START, START + 7201)
+    assert totals["total_tokens"] == 660
+    assert totals["total_credit"] == pytest.approx(0.260001)
+    assert {row["name"]: row["value"] for row in totals["model_token_pie"]} == {
+        "gpt": 320, "legacy": 130, "claude": 210,
+    }
+    assert {row["name"]: row["value"] for row in totals["model_cost_pie"]} == pytest.approx({
+        "gpt": 0.150001, "legacy": 0.01, "claude": 0.1,
+    })
+    users = {row["user_id"]: row for row in totals["user_rows"]}
+    assert users["alice"]["total_tokens"] == 430
+    assert users["alice"]["total_credit"] == pytest.approx(0.16)
+    assert users["bob"]["total_tokens"] == 230
+    assert users["bob"]["total_credit"] == pytest.approx(0.100001)
+    assert CreditLogs.get_statistics_by_time(START, START + 7201, []) == {
+        "total_tokens": 0, "total_credit": 0,
+        "model_token_pie": [], "model_cost_pie": [], "user_rows": [],
+    }
+
+
+def test_deleted_users_are_excluded_without_erasing_their_ledger(analytics_data, monkeypatch):
+    client, db = analytics_data
+    db.delete(db.get(User, "bob"))
+    db.commit()
+    monkeypatch.setattr(credit_models, "get_db", lambda: nullcontext(db))
+    totals = CreditLogs.get_statistics_by_time(START, START + 7201)
+    usage = client.get("/tokens", params={"start_date": START, "end_date": START + 7200}).json()
+    assert totals["total_tokens"] == usage["total_tokens"] == 430
+    assert totals["total_credit"] == pytest.approx(0.16)
+    assert usage["total_cost"] == pytest.approx(0.16)
+    assert {row["user_id"] for row in totals["user_rows"]} == {"alice"}
+    summary = client.get("/summary", params={"start_date": START, "end_date": START + 7200}).json()
+    assert summary["total_users"] == 1
+    assert summary["total_messages"] == 2
+    assert CreditLogs.count_credit_log(user_ids=["bob"]) == 0
+    assert CreditLogs.get_log_by_time(START, START + 7201, user_ids=["bob"]) == []
+    assert CreditLogs.count_credit_log(text_query="claude") == 0
+    assert CreditLogs.get_credit_log_by_page(text_query="claude", limit=30) == []
+    assert {row.user_id for row in CreditLogs.get_log_by_time_paged(START, START + 7201)} == {"alice"}
+    assert db.get(CreditLog, "bill-other") is not None
+
+
+def test_delayed_settlement_uses_ledger_time_and_keeps_cost_only_models(analytics_data):
+    client, db = analytics_data
+    db.add(CreditLog(
+        id="late-image", user_id="alice", credit=1, created_at=START + 8000,
+        detail={"api_params": {"model": {"id": "deleted-image-model"}}, "usage": {
+            "input_tokens": 0, "output_tokens": 0, "total_price": 0.1,
+            "new_api_request_id": "late-image", "new_api_billing_source": "new_api",
+        }},
+    ))
+    db.commit()
+    params = {"start_date": START + 8000, "end_date": START + 8000, "group_id": "lab-a"}
+    result = client.get("/tokens", params=params).json()
+    assert result["total_cost"] == 0.1
+    assert result["total_tokens"] == 0
+    assert result["models"][0]["message_count"] == 0
+    assert client.get("/users", params=params).json()["users"][0]["total_cost"] == 0.1
+    params["group_id"] = "no-members"
+    assert client.get("/tokens", params=params).json()["total_cost"] == 0
 
 
 @pytest.mark.parametrize("custom_preset", [False, True])
@@ -241,7 +376,7 @@ def test_bound_aliases_share_counts_tokens_charts_and_drilldown_but_distinct_pre
     assert models[0]["icon_url"] == "/api/v1/models/group/profile/image?name=DeepSeek"
     tokens = client.get("/tokens", params=params).json()
     assert len(tokens["models"]) == expected_models
-    assert tokens["total_tokens"] == 435
+    assert tokens["total_tokens"] == 430
     daily = client.get("/daily", params=params).json()["data"]
     assert len(daily[0]["models"]) == expected_models
     result = client.get("/models/legacy/chats", params=params).json()

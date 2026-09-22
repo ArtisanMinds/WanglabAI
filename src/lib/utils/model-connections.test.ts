@@ -76,6 +76,30 @@ describe('connection protocol presentation', () => {
 });
 
 describe('connection model editing', () => {
+	it('records the selected provider for a newly added Responses model', () => {
+		const config = { api_type: 'responses', models: [] };
+		const saved = withConnectionModels(config, [
+			{ id: 'grok-4.7', name: 'Grok 4.7', catalogProvider: 'xai' }
+		]);
+		expect(saved.models).toEqual([
+			{ id: 'grok-4.7', name: 'Grok 4.7', catalogProvider: 'xai' }
+		]);
+		expect(connectionModelDrafts(saved)[0].catalogProvider).toBe('xai');
+	});
+
+	it('changes or clears a provider without retaining a conflicting legacy family', () => {
+		const config = {
+			models: [{ id: 'native', catalog_provider: 'openai', provider_family: 'openai' }]
+		};
+		const rows = connectionModelDrafts(config);
+		rows[0].catalogProvider = 'xai';
+		expect(withConnectionModels(config, rows).models).toEqual([
+			{ id: 'native', catalogProvider: 'xai' }
+		]);
+		rows[0].catalogProvider = '';
+		expect(withConnectionModels(config, rows).models).toEqual([{ id: 'native' }]);
+	});
+
 	it('combines identical routes while saving renamed models back to their original slots', () => {
 		const connections = [
 			{

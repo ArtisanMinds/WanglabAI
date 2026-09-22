@@ -4,6 +4,7 @@
  */
 
 import { randomUUID } from 'node:crypto'
+import { inheritAssistantTextEdits, saveAssistantText } from './assistant-text-edit.ts'
 import { mkdir } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, dirname, extname, join } from 'node:path'
@@ -685,12 +686,13 @@ const CORE_NATIVE_TOOL_NAMES = new Set([
   'bash', 'pwsh', 'read', 'read_image', 'write', 'edit', 'str_replace_editor', 'glob', 'grep', 'web_fetch',
 ])
 const WORK_NATIVE_TOOL_NAMES = new Set([
-  'skill', 'web_search', 'lsp', 'todo_write', 'get_goal', 'create_goal', 'update_goal', 'job_output', 'job_list', 'job_kill',
+  'skill', 'web_search', 'lsp', 'todo_write', 'get_goal', 'update_goal', 'job_output', 'job_list', 'job_kill',
   'interrupt_agent', 'list_agents',
   'ask_user_question',
 ])
 /** Every installed entry point that can start or resume delegated model work. */
 const SUBAGENT_NATIVE_TOOL_NAMES = new Set(['subagent', 'subagent_fork', 'send_message', 'workflow', 'ralph'])
+const WORKFLOW_NATIVE_TOOL_NAMES = new Set(['workflow', 'ralph'])
 
 /** Chat exposes only ordinary tools and its optional search capability. */
 function selectablePresetTool(name: string, preset: string | undefined): boolean {
@@ -1530,7 +1532,7 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
     }
     if (resolveSessionPreset(root) === 'minimal'
       || !sessionToolSelection(root)?.some(name => SUBAGENT_NATIVE_TOOL_NAMES.has(name))) {
-      throw new SubagentError('Subagents are disabled for this conversation. Enable Subagents in Extensions before delegating work.', 'SUBAGENTS_DISABLED')
+      throw new SubagentError('Delegated model tasks are disabled for this conversation. Enable Subagents or Workflows in Extensions before delegating work.', 'SUBAGENTS_DISABLED')
     }
   })
   /** The seed model each create/resume declares; re-read so it never goes stale. */
@@ -2417,15 +2419,16 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
     }
   }
 
-  /** Resolve one requested identity to a live agent, creating or resuming it once. */
+  /** Resolve one identity; only the request that creates it may initialize user defaults. */
   async function ensureSession(
     sessionId: SessionId,
     cwd: string,
     checkPersistedIdentity: boolean,
     presetId?: string,
     permissionPreset?: string,
-  ): Promise<Agent> {
+  ): Promise<{ agent: Agent; created: boolean }> {
     await agentLifecycle.beforeResolve(sessionId)
+    let created = false
     let creation = sessionCreations.get(sessionId)
     if (creation === undefined) {
       creation = (async () => {
@@ -2499,6 +2502,7 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
           },
         })
         agentLifecycle.retain(handle)
+        created = true
         return handle.agent
       })()
         .catch((error: unknown) => {
@@ -2531,7 +2535,7 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
     if (agent.session.header.cwd !== cwd) {
       throw new SessionCwdConflict(sessionId, cwd, agent.session.header.cwd)
     }
-    return agent
+    return { agent, created }
   }
 
   /** Resolve or create one path while holding the Host's workspace-create chain. */
@@ -2831,6 +2835,23 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
 
   return {
     sessions: {
+      async editAssistantText(request) {
+        const found = await agentFor(request.payload.sessionId)
+        if ('error' in found) return err(request, found.error)
+        if (found.agent.status !== 'idle') {
+          return err(request, { code: 'agent-busy', message: 'Wait for this response to finish before editing', details: { reason: 'response-running' } })
+        }
+        const saved = saveAssistantText(found.agent.session, request.payload)
+        if (!saved.ok) {
+          return err(request, {
+            code: saved.code,
+            message: saved.code === 'message-conflict' ? 'This text was changed elsewhere. Reopen the editor.' : 'This response is no longer available.',
+            details: {},
+          })
+        }
+        await ctx.sessions.flush(found.agent.session)
+        return ok(request, { text: saved.text, seq: saved.seq })
+      },
       // Attached sessions summarize from memory; persisted-but-unattached (cold)
       // sessions merge in from the persistence store so history survives restarts.
       // Logs without a cwd are not served; every session records its project
@@ -2988,8 +3009,9 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
         }
         const cwd = workspace?.path ?? request.payload.cwd ?? defaults.cwd
         const requestedPreset = request.payload.agentPreset
+        let resolved: Awaited<ReturnType<typeof ensureSession>>
         try {
-          await ensureSession(sessionId, cwd, request.payload.sessionId !== undefined, requestedPreset, request.payload.permissionPreset)
+          resolved = await ensureSession(sessionId, cwd, request.payload.sessionId !== undefined, requestedPreset, request.payload.permissionPreset)
         } catch (error: unknown) {
           if (error instanceof AgentPresetConflict) {
             return err(request, {
@@ -3048,6 +3070,7 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
         const projections = created === undefined ? undefined : projectionsFor(ctx, created.session)
         return ok(request, {
           sessionId,
+          created: resolved.created,
           ...(createdPreset === undefined ? {} : { agentPreset: createdPreset }),
           ...(projections === undefined ? {} : { projections }),
         })
@@ -3564,6 +3587,8 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
             setup: forkComposition.setup,
           })
           agentLifecycle.retain(handle)
+          inheritAssistantTextEdits(handle.agent.session, events, cut)
+          await ctx.sessions.flush(handle.agent.session)
         } catch (error: unknown) {
           return err(request, {
             code: 'internal',
@@ -5072,7 +5097,9 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
                 enabled: requiredPresetTool(tool.name, preset)
                   || (enabled?.has(tool.name) ?? defaultPresetTool(tool.name, preset)),
                 required: requiredPresetTool(tool.name, preset),
-                ...(SUBAGENT_NATIVE_TOOL_NAMES.has(tool.name) ? { group: 'subagents' as const } : {}),
+                ...(SUBAGENT_NATIVE_TOOL_NAMES.has(tool.name)
+                  ? { group: WORKFLOW_NATIVE_TOOL_NAMES.has(tool.name) ? 'workflow' as const : 'subagents' as const }
+                  : {}),
               }))
               .sort((left, right) => left.name.localeCompare(right.name)),
           })

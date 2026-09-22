@@ -24,10 +24,12 @@ from typing import BinaryIO, Optional
 
 from fastapi import Depends, FastAPI, File, HTTPException, Query, Request, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse, Response, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
+from starlette.datastructures import MutableHeaders
+from starlette.requests import ClientDisconnect
 
 from open_terminal.env import API_KEY, BINARY_FILE_MIME_PREFIXES, CORS_ALLOWED_ORIGINS, ENABLE_NOTEBOOKS, ENABLE_SYSTEM_PROMPT, ENABLE_TERMINAL, EXECUTE_DESCRIPTION, EXECUTE_TIMEOUT, FILE_BROWSER_ROOT, LOG_DIR, MAX_TERMINAL_SESSIONS, MULTI_USER, OPEN_TERMINAL_INFO, PROCESS_LOG_RETENTION, SESSION_CWD_TTL, SYSTEM_PROMPT, TERMINAL_TERM
 from open_terminal.utils.runner import PipeRunner, ProcessRunner, create_runner
@@ -359,6 +361,8 @@ class BackgroundProcess:
     id: str
     command: str
     runner: ProcessRunner
+    user_id: str = ""
+    session_id: str = ""
     status: str = "running"
     exit_code: Optional[int] = None
     log_task: Optional[asyncio.Task] = field(default=None, repr=False)
@@ -435,10 +439,13 @@ def _cleanup_expired():
                 pass
 
 
-def _get_process(process_id: str) -> BackgroundProcess:
+def _get_process(process_id: str, request: Request) -> BackgroundProcess:
     _cleanup_expired()
     background_process = _processes.get(process_id)
-    if not background_process:
+    if not background_process or (
+        background_process.user_id != request.headers.get("x-user-id", "")
+        or background_process.session_id != request.headers.get("x-session-id", "")
+    ):
         raise HTTPException(status_code=404, detail="Process not found")
     return background_process
 
@@ -507,6 +514,25 @@ if OPEN_TERMINAL_INFO:
 # ---------------------------------------------------------------------------
 # Files
 # ---------------------------------------------------------------------------
+
+from open_terminal.utils.file_compare import CompareRequest, run_comparison
+
+_comparison_slots = asyncio.Semaphore(2)
+
+
+@app.post("/files/compare", dependencies=[Depends(verify_api_key)], include_in_schema=False)
+async def compare_files(
+    http_request: Request,
+    request: CompareRequest,
+    fs: UserFS = Depends(get_filesystem),
+):
+    """Compare authorized document text in a bounded, cancellable worker."""
+    session_id = http_request.headers.get("x-session-id")
+    cwd = _get_session_cwd(session_id, fs) if session_id else None
+    if _comparison_slots.locked():
+        raise HTTPException(429, "Two file comparisons are already running")
+    async with _comparison_slots:
+        return await run_comparison(http_request, request, fs, cwd)
 
 @app.get(
     "/files/cwd",
@@ -675,17 +701,15 @@ async def display_file(
     return {"path": target, "exists": exists}
 
 
-class _WorkspaceDownloadResponse(StreamingResponse):
-    def __init__(self, stream: BinaryIO):
+class _WorkspaceDownloadResponse(FileResponse):
+    def __init__(self, stream: BinaryIO, *, media_type: str = "application/octet-stream"):
         self.stream = stream
-
-        async def chunks():
-            while chunk := await run_in_threadpool(stream.read, 64 * 1024):
-                yield chunk
-
+        # Keep the authorized inode open: FileResponse must not reopen a path
+        # that could have been replaced with an out-of-workspace symlink.
         super().__init__(
-            chunks(),
-            media_type="application/octet-stream",
+            f"/proc/self/fd/{stream.fileno()}",
+            stat_result=os.fstat(stream.fileno()),
+            media_type=media_type,
             headers={
                 "Cache-Control": "private, no-store",
                 "X-Content-Type-Options": "nosniff",
@@ -693,15 +717,48 @@ class _WorkspaceDownloadResponse(StreamingResponse):
         )
 
     async def __call__(self, scope, receive, send):
+        # The descriptor must remain owned here until the final chunk is sent.
+        scope = {**scope, "extensions": {
+            key: value for key, value in scope.get("extensions", {}).items()
+            if key != "http.response.pathsend"
+        }}
+        async def send_file(message):
+            if message["type"] == "http.response.start":
+                headers = MutableHeaders(raw=message["headers"])
+                content_range = headers.get("content-range", "")
+                # Normalize range headers emitted by the executor's Starlette 0.52.
+                if content_range.startswith("*/"):
+                    headers["content-range"] = "bytes " + content_range
+                elif content_range.startswith("multipart/byteranges;"):
+                    headers["content-type"] = content_range
+                    del headers["content-range"]
+            await send(message)
+
         try:
-            await super().__call__(scope, receive, send)
+            if tuple(map(int, scope.get("asgi", {}).get("spec_version", "2.0").split("."))) >= (2, 4):
+                try:
+                    await super().__call__(scope, receive, send_file)
+                except OSError as error:
+                    raise ClientDisconnect() from error
+            else:
+                response_task = asyncio.create_task(super().__call__(scope, receive, send_file))
+                disconnect_task = asyncio.create_task(StreamingResponse.listen_for_disconnect(self, receive))
+                tasks = {response_task, disconnect_task}
+                try:
+                    completed, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+                    for task in completed:
+                        await task
+                finally:
+                    for task in tasks:
+                        task.cancel()
+                    await asyncio.gather(*tasks, return_exceptions=True)
         finally:
-            # Background tasks alone do not run after ASGI send/read failures.
             self.stream.close()
 
 
-@app.get(
+@app.api_route(
     "/files/download",
+    methods=["GET", "HEAD"],
     include_in_schema=False,
     dependencies=[Depends(verify_api_key)],
 )
@@ -727,11 +784,16 @@ async def download_file(
                 status_code=403, detail="File path contains a symbolic link"
             )
         raise
-    return _WorkspaceDownloadResponse(stream)
+    try:
+        return _WorkspaceDownloadResponse(stream)
+    except BaseException:
+        stream.close()
+        raise
 
 
-@app.get(
+@app.api_route(
     "/files/view",
+    methods=["GET", "HEAD"],
     include_in_schema=False,
     dependencies=[Depends(verify_api_key)],
 )
@@ -765,12 +827,17 @@ async def view_file(
 
     mime, _ = mimetypes.guess_type(target)
     mime = mime or "application/octet-stream"
-    raw = await fs.read(target)
-    return Response(content=raw, media_type=mime)
+    stream = await run_in_threadpool(fs.open_workspace_download, target, os.path.sep)
+    try:
+        return _WorkspaceDownloadResponse(stream, media_type=mime)
+    except BaseException:
+        stream.close()
+        raise
 
 
-@app.get(
+@app.api_route(
     "/files/serve/{path:path}",
+    methods=["GET", "HEAD"],
     include_in_schema=False,
     dependencies=[Depends(verify_api_key)],
 )
@@ -1618,7 +1685,7 @@ async def archive_paths(
         401: {"description": "Invalid or missing API key."},
     },
 )
-async def list_processes():
+async def list_processes(request: Request):
     _cleanup_expired()
     return [
         {
@@ -1629,6 +1696,8 @@ async def list_processes():
             "log_path": background_process.log_path,
         }
         for background_process in _processes.values()
+        if background_process.user_id == request.headers.get("x-user-id", "")
+        and background_process.session_id == request.headers.get("x-session-id", "")
     ]
 
 
@@ -1670,7 +1739,9 @@ async def execute(
     process_id = time.strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:6]
     log_path = os.path.join(LOG_DIR, "processes", f"{process_id}.jsonl")
     background_process = BackgroundProcess(
-        id=process_id, command=request.command, runner=runner, log_path=log_path
+        id=process_id, command=request.command, runner=runner, log_path=log_path,
+        user_id=http_request.headers.get("x-user-id", ""),
+        session_id=http_request.headers.get("x-session-id", ""),
     )
     background_process.log_task = asyncio.create_task(log_process(background_process))
     _processes[process_id] = background_process
@@ -1714,6 +1785,7 @@ async def execute(
 )
 async def get_status(
     process_id: str,
+    request: Request,
     wait: Optional[float] = Query(
         None,
         description="Seconds to wait for the process to finish before returning. Returns early if the process exits. Null to return immediately.",
@@ -1731,7 +1803,7 @@ async def get_status(
         ge=1,
     ),
 ):
-    background_process = _get_process(process_id)
+    background_process = _get_process(process_id, request)
 
     if wait is None and EXECUTE_TIMEOUT:
         wait = EXECUTE_TIMEOUT
@@ -1771,8 +1843,8 @@ async def get_status(
         401: {"description": "Invalid or missing API key."},
     },
 )
-async def send_input(process_id: str, body: InputRequest):
-    background_process = _get_process(process_id)
+async def send_input(process_id: str, body: InputRequest, request: Request):
+    background_process = _get_process(process_id, request)
     if background_process.status != "running":
         raise HTTPException(status_code=400, detail="Process has already exited")
 
@@ -1803,9 +1875,10 @@ async def send_input(process_id: str, body: InputRequest):
 )
 async def kill_process(
     process_id: str,
+    request: Request,
     force: bool = Query(False, description="Send SIGKILL instead of SIGTERM."),
 ):
-    background_process = _get_process(process_id)
+    background_process = _get_process(process_id, request)
     if not background_process.log_task.done():
         background_process.status = "killed"
         background_process.runner.kill(force=force)
@@ -2036,7 +2109,9 @@ if ENABLE_TERMINAL:
                 status_code=429,
             )
 
-        session_id = str(_uuid.uuid4())[:8]
+        session_id = request.headers.get("x-session-id") or str(_uuid.uuid4())
+        if session_id in _terminal_sessions:
+            return JSONResponse({"error": "Session already exists"}, status_code=409)
 
         if _TERMINAL_BACKEND == "pty":
             try:
@@ -2119,6 +2194,8 @@ if ENABLE_TERMINAL:
 
         session = _terminal_sessions[session_id]
         session.update(
+            user_id=request.headers.get("x-user-id", ""),
+            chat_id=request.headers.get("x-session-id", ""),
             sandbox_mode=sandbox_mode,
             connected=False,
             input_lock=asyncio.Lock(),
@@ -2129,6 +2206,14 @@ if ENABLE_TERMINAL:
             "pid": session["pid"],
             "sandbox_mode": sandbox_mode,
         }
+
+
+    def _owns_terminal(session: dict, request: Request | WebSocket) -> bool:
+        """Match the authenticated proxy's owner on both HTTP and WebSocket routes."""
+        return (
+            session["user_id"] == request.headers.get("x-user-id", "")
+            and session["chat_id"] == request.headers.get("x-session-id", "")
+        )
 
 
     def _session_is_alive(session: dict) -> bool:
@@ -2161,6 +2246,8 @@ if ENABLE_TERMINAL:
         result = []
         to_remove = []
         for sid, session in _terminal_sessions.items():
+            if not _owns_terminal(session, request):
+                continue
             if not _session_is_alive(session):
                 to_remove.append(sid)
                 continue
@@ -2178,7 +2265,7 @@ if ENABLE_TERMINAL:
     async def get_terminal(session_id: str, request: Request):
         """Get info about a terminal session."""
         session = _terminal_sessions.get(session_id)
-        if session is None:
+        if session is None or not _owns_terminal(session, request):
             return JSONResponse({"error": "Session not found"}, status_code=404)
         if not _session_is_alive(session):
             _cleanup_session(session_id)
@@ -2194,7 +2281,8 @@ if ENABLE_TERMINAL:
     @app.delete("/api/terminals/{session_id}", dependencies=[Depends(verify_api_key)], include_in_schema=False)
     async def delete_terminal(session_id: str, request: Request):
         """Kill and remove a terminal session."""
-        if session_id not in _terminal_sessions:
+        session = _terminal_sessions.get(session_id)
+        if session is None or not _owns_terminal(session, request):
             return JSONResponse({"error": "Session not found"}, status_code=404)
         _cleanup_session(session_id)
         return {"status": "deleted"}
@@ -2218,7 +2306,7 @@ if ENABLE_TERMINAL:
             {"type": "resize", "cols": 120, "rows": 40}
         """
         session = _terminal_sessions.get(session_id)
-        if session is None:
+        if session is None or not _owns_terminal(session, ws):
             await ws.close(code=4004, reason="Session not found")
             return
 

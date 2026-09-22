@@ -8,6 +8,10 @@
 
 `RiskConfirmation` 要求调用方提供本地化标题、说明、确认勾选文案、动作名称与 `closeLabel`。关闭图标取消弹窗；勾选确认前，提交按钮保持禁用。
 
+## 悬浮提示
+
+悬浮提示显示在传送到页面根节点的菜单上方。菜单说明位于对应行的侧边，到达视口边缘时切换方向。滚动、点击或按 Escape 会关闭已显示的提示；键盘聚焦可立即显示提示。布局测量和关闭事件监听仅在提示可见时启用。
+
 ## 悬浮卡片
 
 `HoverCard` 通过指针离开宽限期，使采用 portal 渲染的预览在跨过与锚点之间的间隙时仍可触及。消费方还可传入 `copyText`：此时卡片为指针与键盘激活提供按钮语义，其无障碍名称会在 `copyLabel` 前缀后包含该值，通过包内剪贴板辅助函数原样写入该值，并且只有宿主接受写入后，才会临时将内容替换为 `copiedLabel`。与卡片相交的非折叠文本选区会阻止指针点击激活；成功反馈保持卡片原有高度，并随卡片关闭或在一秒后清除。`copyLabel` 和 `copiedLabel` 采用 label prop，是因为这个 zero-cordis 原子组件无法读取应用 locale；省略 `copyText` 时，卡片维持只读且可选择文本的行为。历史依据见[已归档的悬浮卡片复制 Agent Note](../../../.agents/notes/archived/feature/2026-07-31-hover-card-click-copy.md)。
@@ -22,9 +26,19 @@ WangH 原生 `/api/v1/files/<id>/content` 地址及其可选的 `?attachment=tru
 
 `MarkdownText` 的 `inline` 模式使用同一套安全行内节点渲染且不生成文档块级包装，供紧凑标签与折叠摘要使用。
 
-`CodeBlock` 展示语言折叠入口和本地化的换行、复制图标。`wrap` 与 `collapsed` 默认值可在挂载后调整；流式内容更新保留单项手动选择，直到对应默认值再次改变。`MarkdownText.codePreferences` 传递这些默认值，不改变 Markdown 内容。折叠后仍保留原始代码与复制能力。换行图标复用 Lucide 的 ISC 许可 `wrap-text` 路径。
+公式渲染通过每个公式独立的 KaTeX 宏接受被 Markdown 转义的星号与字面公式引用参数，在剪贴板元数据中保留原始 TeX。引用显示传入的标签，不执行全文编号或标签查找。
+
+构建后的字体 URL 相对于其样式文件解析，因此应用位于需要认证的宿主路径前缀下时，KaTeX 仍能使用自己的字形。
+
+`CodeBlock` 展示语言折叠入口和本地化的换行、复制图标。提供 `onWrapChange` 时换行为受控状态，否则 `wrap` 保持为单项默认值。折叠仍由本地管理。`MarkdownText.codePreferences` 传递这些值，不改变 Markdown 内容。悬浮提示通过 portal 挂载到锚点所属文档，避免被磨砂工具栏裁切。换行图标复用 Lucide 的 ISC 许可 `wrap-text` 路径。
+
+可选的 `MarkdownText.onTextChange` 通过 `CodeBlock.onSave` 启用已完成代码块的编辑。保存和取消复用共享图标；保存失败保留草稿，Ctrl/Cmd+S 保存，Escape 取消。编辑器保留打开时的回调，避免后续渲染改变冲突校验基线。围栏修改使用解析器偏移，保留周围 Markdown，并在代码包含反引号时扩展定界符。修改后的文本由所属应用持久化。
 
 代码块在浅色与深色模式下使用半透明主题色、边框和内侧高光。只有未要求减少透明效果时，悬停或聚焦的工具栏才启用背景模糊；代码正文不模糊。拖动侧栏时关闭工具栏模糊，避免反复采样移动中的背景。
+
+完整公式在流式输出期间立即排版。显示公式的闭合状态由解析器 token 确定；未完成或不受支持的公式保留可读源码。独立的 `equation`、`align`、`aligned`、`gather` 等 KaTeX 环境保留自身定界符，共用的 KaTeX `mhchem` 扩展支持公式内的化学式和物理单位。追加文本时，未变化的公式复用已经生成的 DOM，并保留原生 MathML 与 SVG 命名空间；受信任命令保持禁用。
+
+显示公式居中排版，过长时横向滚动，编号占据独立的布局空间。表格保留完整公式，在文档列内滚动。嵌套列表使用外置序号，行内代码支持跨行换行。段落与标题间距由嵌入式主题提供，公式和正文保持透明背景。
 
 `MarkdownText` 通过 React 元素渲染来自不受信任 assistant 输出的 GFM 与 `$…$`、`$$…$$`、`\(…\)` 和 `\[…\]` TeX 公式，公式由 KaTeX 排版并禁用受信任命令；块级同一行 `$$…$$` 是显示公式并支持 `\tag{}`。一个小范围的 micromark 扩展允许由星号标记、以标点结尾的粗体在紧邻的 CJK 文本前闭合，以适应 CJK 文本通常省略 CommonMark 所要求空格的写法；单星号强调、紧邻非 CJK 文本的情况、转义、代码与数学公式仍沿用上游解析行为。它会省略原始 HTML，使相对链接及非 HTTP(S)/mailto 链接失效，以安全的外部链接属性打开 HTTP(S) 链接，并在不发送 referrer 的情况下渲染采用绝对 HTTP(S) URL 的图片；相对路径、绝对本地路径、`file:` URL 与不受支持的 scheme 会保留其 alt 文本。完整内容为绝对 HTTP(S) URL 的行内代码会保留代码样式，并获得同样安全的外部链接；命令、非完整 URL、其他 scheme 与围栏代码仍不会成为链接。可选的 `fileMentions` 解析器让持有该组件的视图为命名真实文件的行内代码添加可点击入口：token 保留代码样式，并获得一个连接到解析所得 opener 的按钮，按钮带有解析器提供的无障碍标签和以完整路径为值的 `title`。渲染器绝不猜测哪些内容像路径：未解析的 token 保持不可交互；文件提及仅应用于已定稿的渲染（流式缓存不得固化可能过期的 handler）；锚点内的 token 也保持不可交互，因为按钮不能嵌套其中。回复流式输出期间，`MarkdownText` 增量解析：除末尾两个块外全部冻结为缓存的 React 元素，每个分片只重新解析其后的源文本尾部，因此每分片的工作量跟随尾部而非整个回复（[机制与 DOM 一致性约定](../../../.agents/notes/implemented/architecture/2026-08-06-web-markdown-incremental-ast-renderer.md)）。`MessageText` 仍是用户创作内容使用的字面文本原语。`extractMarkdownPlainText` 会移除 Markdown 呈现标记以用于紧凑标签，同时将原始 HTML 保留为字面文本。元素间距、响应式图片、表格、链接与行内代码使用与 deepsuite `@deepseek/md` 相同的 `--dsw-alias-markdown-*` / `--dsw-font-markdown-*` token。围栏代码块通过 `CodeBlock` 渲染（语言横幅、复制控件，以及对已注册语法使用 shiki）。
 

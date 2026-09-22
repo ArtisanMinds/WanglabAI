@@ -46,7 +46,7 @@ export type InputBarProps = ComposerBarProps
 
 export function InputBar({
   useSession, useInput, inputActions, keyboard, addImages, uploadFiles, uploadText, readPastedText, removeImage, draftImages, openFile, removeFile,
-  resolveSubmitMode, stop, command, setPermission, t,
+  resolveSubmitMode, stop, command, setPermission, confirmFullAccess, t,
   renderSlot, useNotices, useLexicon, useMenuLauncher, useCtrlEnterToSend,
   useProjection, sessionId, variant, disabled: inert = false, blocked,
   workspacePickerOpen = false, onRequestWorkspace,
@@ -633,7 +633,7 @@ export function InputBar({
   // or while the command face is absent with the session).
   const accessSelect: ReactNode = setPermission === undefined
     ? null
-    : <PermissionSelect key={sessionId} value={permissions} locked={locked || running} setPermission={setPermission} t={t} />
+    : <PermissionSelect key={sessionId} value={permissions} locked={locked || running} setPermission={setPermission} confirmFullAccess={confirmFullAccess} t={t} />
 
   // Mirror-layer decorations: a visible backdrop with transparent textarea
   // text. Claim tokens and references retain the draft's own glyph metrics,

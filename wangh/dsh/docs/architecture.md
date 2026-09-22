@@ -95,6 +95,8 @@ Details: the [sequence diagram](agent-lifecycle.md), the [tool pipeline](tool-ex
 
 The session log is the source of the context the model sees. `deriveMessages()` projects model history from it, and raw `assistant/chunk` events preserve replay and UI fidelity. Fork, resume, transcripts, telemetry, and persistence all derive from this stream.
 
+Before dispatch, the loop resolves native compaction checkpoints against the selected model. The session restores their cited source messages when the model changes; the adapter owns encrypted-window serialization. Original events and role ordering remain intact.
+
 **Model-visible means logged.** Anything that reaches a model request must be reconstructable from the log, and a runtime invariant asserts it. This is why a new model-visible input requires a new session event: extend `SessionEventMap` and render from the log.
 
 ## Capability seams

@@ -159,8 +159,7 @@ class CreditDeduct:
         return self
 
     def __exit__(self, exc_type, exc_val, exc_tb):
-        if exc_val or self.is_error:
-            return
+        # A stopped or failed response can still have an authoritative charge.
         price_key, price = self.authoritative_price
         if price is None:
             logger.info(
@@ -214,8 +213,7 @@ class CreditDeduct:
     def authoritative_price(self) -> tuple[Optional[str], Optional[Decimal]]:
         usage = self.usage.model_dump(exclude_unset=True, exclude_none=True)
         if (
-            self.is_error
-            or self.new_api_billing_pending
+            self.new_api_billing_pending
             or self.new_api_billing_source != "new_api"
             or not self.new_api_request_id
         ):

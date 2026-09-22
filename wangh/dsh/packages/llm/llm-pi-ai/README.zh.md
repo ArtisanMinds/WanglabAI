@@ -6,6 +6,8 @@
 
 包根入口导出 Cordis 插件约定、`PiAiAdapter` 与 `supportedProtocols()`；profile 解析、catalog 物化、提供方构造、回放转换和流转换保留在包内部。
 
+固定版本的依赖包含[选择性 PI 补丁](../../../patches/README.md)，覆盖缓冲事件传递、Cerebras 空响应溢出识别、Gemini 思考能力和 Anthropic 响应别名。补丁保留已安装模型目录和请求模型标识，上游别名记录在 `responseModel`，因此带签名的思考内容仍可按请求模型回放。这些修正不改变 New API 计费或会话格式。
+
 ## 配置
 
 按提供方配置凭据、模型 catalog 与部署特定传输设置，并以提供方路由本身为键。每个 profile 都可以设置 `retryPolicy`；省略时使用 normal 模式并重试五次。`apiKeyEnv` 是按请求解析的凭据*引用*，因此机密不进入该文件。省略它会让该路由处于未认证状态；对已安装 catalog 路由而言，这意味着交给 pi-ai 的提供方原生环境发现。已配置却解析不出任何值的引用则相反，会让请求以 `MISSING_CREDENTIAL` 失败，因为放行下去就会用环境里恰好持有的某个无关密钥完成认证。一条凭据服务该路由下的全部模型。
@@ -171,6 +173,10 @@ OpenAI 风格的 `data` 数组与兼容网关使用的增强 `models` 对象都�
 - pi-ai 的 `off` 思考级别会原样穿过 Harness 能力 seam，并在分派时变为被省略的 pi-ai 通用 `reasoning` 选项。
 - `GenerateOptions.stop` 会以 `UNSUPPORTED_OPTION` 被拒绝，因为 pi-ai 的通用流式输出接口无法保证所有提供方都支持它。
 
+## 原生压缩
+
+`openai-responses` 路由中的 GPT 5+ 与 Codex 模型 ID 提供独立的 `/responses/compact`。适配器复用 Pi 序列化、凭据、归因和取消机制，将完整返回输出保存为原生上下文块，并在后续 Responses 输入中原样续用。模型和连接身份必须一致；每轮的内部路由别名可以变化。分支先恢复原始来源历史，再使用自己的连接身份。当前配置快照会记住明确不支持的路由，随后由压缩组件回退到同一模型的文本摘要；普通 HTTP 故障不会触发第二次摘要请求。
+
 ## 应用归因
 
 每个请求都携带 dsh-llm `attributionHeaders()` 的共享归因标头，并通过 pi-ai `headers` 流选项合并。不会合成提供方特定应用归因标头。详见 [dsh-llm § 应用归因](../llm/README.md#app-attribution-attributionts)。
@@ -180,6 +186,8 @@ OpenAI 风格的 `data` 数组与兼容网关使用的增强 `models` 对象都�
 pi-ai 会安装多个提供方 SDK，并延迟加载 catalog 模型所选的 SDK。该可选适配器包将依赖体量隔离在自身范围内。
 
 ## 模型体验
+
+图片转换使用 [`AttachmentStore.readImageRequest`](../../attachment/attachment/README.md)，采用副本的实际 MIME 类型并传递取消信号。预览与下载仍读取原始字节。
 
 ### 通过 pi-ai 发起的提供方请求
 

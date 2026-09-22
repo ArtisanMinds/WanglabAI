@@ -1,0 +1,153 @@
+import time
+from contextlib import contextmanager
+from decimal import Decimal
+from types import SimpleNamespace
+
+import pytest
+from sqlalchemy import create_engine, func, select
+from sqlalchemy.orm import Session
+from sqlalchemy.pool import StaticPool
+
+from open_webui.models import agents as agent_models, credits as credit_models
+from open_webui.models.agents import AgentRun, AgentUsage, Agents
+from open_webui.models.credits import Credit, CreditLog, billing_records
+from open_webui.routers import agents as relay
+from open_webui.utils.new_api_billing import NewAPIBillingRecord, merge_new_api_billing_record
+
+
+@pytest.fixture
+def billing_runtime(monkeypatch):
+    engine = create_engine("sqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False})
+    for model in (AgentRun, AgentUsage, Credit, CreditLog):
+        model.__table__.create(engine)
+    user = SimpleNamespace(id="owner", name="Owner")
+    now = int(time.time() * 1000)
+    runs = {}
+    with Session(engine) as db:
+        db.add(Credit(id="balance", user_id=user.id, credit=Decimal("10"), created_at=1, updated_at=1))
+        for index, status in enumerate(("completed", "cancelled", "failed")):
+            run = AgentRun(
+                id=f"run-{index}", session_id=f"session-{index}", user_id=user.id,
+                chat_id="original" if index < 2 else "branch", harness_session_id=f"dsh-{index}",
+                message_id=f"message-{index}", model_id="model", protocol="openai-responses",
+                status=status, task_id=f"task-{index}", request_payload="encrypted-unused", config={},
+                created_at=now - 1000, updated_at=now, finished_at=now,
+            )
+            db.add(run)
+            runs[status] = SimpleNamespace(id=run.id, model_id=run.model_id, protocol=run.protocol)
+        db.commit()
+
+    @contextmanager
+    def database():
+        with Session(engine, expire_on_commit=False) as db:
+            yield db
+
+    receipts = {}
+
+    async def resolve(usage, *, request_id, **_kwargs):
+        record = receipts.get(request_id)
+        return (merge_new_api_billing_record(usage, record), record) if record else (usage, None)
+
+    monkeypatch.setattr(agent_models, "get_db_context", database)
+    monkeypatch.setattr(credit_models, "get_db", database)
+    monkeypatch.setattr(relay.Users, "get_user_by_id", lambda _id: user)
+    monkeypatch.setattr(relay.Models, "get_model_by_id", lambda _id: None)
+    monkeypatch.setattr(relay, "resolve_new_api_usage", resolve)
+    monkeypatch.setattr(relay, "_wake_pending_relay_reconcile", lambda: None)
+    monkeypatch.setattr(relay, "_RELAY_RECONCILE_MIN_AGE_MS", 0)
+    monkeypatch.setattr(relay, "_RELAY_RECONCILE_CURSORS", {})
+    app = SimpleNamespace(state=SimpleNamespace(config=SimpleNamespace(
+        OPENAI_API_BASE_URLS=["https://new-api.test/v1"], OPENAI_API_KEYS=["test-key"],
+    )))
+    yield engine, user, runs, receipts, app
+    engine.dispose()
+
+
+async def remember(user, run, request_id):
+    await relay._remember_relay_request(
+        SimpleNamespace(state=SimpleNamespace()),
+        SimpleNamespace(headers={"X-Oneapi-Request-Id": request_id}),
+        run=run, user=user, base_url="https://new-api.test/v1", model_id="model",
+        api_path="/api/v1/agents/relay/responses", request_purpose=None,
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", ["completed", "cancelled", "failed"])
+async def test_issued_request_survives_stop_missing_body_and_repeated_finalization(billing_runtime, status):
+    engine, user, runs, receipts, app = billing_runtime
+    run = runs[status]
+    await remember(user, run, "request")
+    assert await relay.reconcile_pending_relay_billing_once(app) == 0
+    receipts["request"] = NewAPIBillingRecord.from_log("request", {
+        "request_id": "request", "quota": 500, "prompt_tokens": 17, "completion_tokens": 0,
+    })
+    # A restarted reconciler needs only the stored request, including when no
+    # assistant response body or final usage event reached the browser.
+    assert await relay.reconcile_pending_relay_billing_once(app) == 1
+    await relay._record_relay_usage(
+        run=run, user_id=user.id, raw_usage={"input_tokens": 9000, "total_tokens": 9000},
+        provider_response_id="response", provider_request_id="request", request_hash="same-prompt",
+        billing_base_url="https://new-api.test/v1", credit_model_id="model",
+    )
+    assert await relay.reconcile_pending_relay_billing_once(app) == 0
+    with Session(engine) as db:
+        assert db.query(AgentUsage).count() == 1
+        receipt = db.query(AgentUsage).one()
+        assert receipt.uncached_input_tokens == 17
+        assert receipt.total_tokens is None
+        assert not receipt.provider_usage.get("new_api_billing_pending")
+        db.add(AgentUsage(
+            id="native-mirror", run_id=run.id, user_id=user.id, provider="dsh",
+            step_key="1:1", idempotency_key="native-step", uncached_input_tokens=9000,
+            output_tokens=9000, total_tokens=18000, created_at=int(time.time() * 1000),
+        ))
+        db.commit()
+        assert Agents.usage_totals(run.id, db=db)["input_tokens"] == 17
+        assert db.query(CreditLog).count() == 1
+        assert db.query(Credit).one().credit == Decimal("9.999")
+
+
+@pytest.mark.asyncio
+async def test_edit_and_branch_pay_only_for_new_requests_even_with_identical_prompts(billing_runtime):
+    engine, user, runs, receipts, app = billing_runtime
+    for index, run in enumerate(runs.values()):
+        request_id = f"request-{index}"
+        await remember(user, run, request_id)
+        await relay._record_relay_usage(
+            run=run, user_id=user.id, raw_usage={"input_tokens": 999, "output_tokens": 999},
+            provider_response_id=f"response-{index}", provider_request_id=request_id,
+            request_hash="identical-prompt", billing_base_url="https://new-api.test/v1",
+        )
+        receipts[request_id] = NewAPIBillingRecord.from_log(request_id, {
+            "request_id": request_id, "quota": 1000, "prompt_tokens": 10, "completion_tokens": 2,
+        })
+    assert await relay.reconcile_pending_relay_billing_once(app) == 3
+    assert await relay.reconcile_pending_relay_billing_once(app) == 0
+    with Session(engine) as db:
+        assert db.query(AgentUsage).count() == 3
+        assert db.query(CreditLog).count() == 3
+        charges = billing_records(user_ids=[user.id])
+        assert db.scalar(select(func.sum(charges.c.total_tokens))) == 36
+        assert db.scalar(select(func.sum(charges.c.total_cost))) == Decimal("0.006")
+        assert db.query(Credit).one().credit == Decimal("9.994")
+
+
+@pytest.mark.asyncio
+async def test_unavailable_old_receipt_cannot_block_new_settlements(billing_runtime):
+    engine, user, runs, receipts, app = billing_runtime
+    run = runs["completed"]
+    await remember(user, run, "old-missing")
+    await remember(user, run, "new-paid")
+    with Session(engine) as db:
+        old = db.query(AgentUsage).filter(AgentUsage.provider_usage["new_api_request_id"].as_string() == "old-missing").one()
+        old.created_at -= 10000
+        db.commit()
+    receipts["new-paid"] = NewAPIBillingRecord.from_log("new-paid", {
+        "request_id": "new-paid", "quota": 1000, "prompt_tokens": 10, "completion_tokens": 2,
+    })
+    assert await relay.reconcile_pending_relay_billing_once(app, limit=1) == 0
+    assert await relay.reconcile_pending_relay_billing_once(app, limit=1) == 1
+    with Session(engine) as db:
+        assert db.query(CreditLog).count() == 1
+        assert db.query(Credit).one().credit == Decimal("9.998")

@@ -90,7 +90,7 @@ export type SessionEvent<T extends SessionEventType = SessionEventType> = {
 }[T]
 ```
 
-Sources: [`packages/core/session/src/types.ts:340`](../packages/core/session/src/types.ts) · [`packages/core/session/src/types.ts:347`](../packages/core/session/src/types.ts) · [`packages/core/session/src/types.ts:376`](../packages/core/session/src/types.ts) · [`packages/core/session/src/types.ts:408`](../packages/core/session/src/types.ts)
+Sources: [`packages/core/session/src/types.ts:342`](../packages/core/session/src/types.ts) · [`packages/core/session/src/types.ts:349`](../packages/core/session/src/types.ts) · [`packages/core/session/src/types.ts:378`](../packages/core/session/src/types.ts) · [`packages/core/session/src/types.ts:410`](../packages/core/session/src/types.ts)
 
 ## Events
 
@@ -232,12 +232,23 @@ Source: [`packages/core/session/src/types.ts:266`](../packages/core/session/src/
  * marker distinguishes that prefix without re-deriving interruption from turn
  * boundaries. An aborted turn with no such event streamed no visible content.
  */
-'assistant/message': { turn: number; step: number; message: AssistantMessage; usage?: TokenUsage; interrupted?: true }
+'assistant/message': { turn: number; step: number; message: AssistantMessage; usage?: TokenUsage; interrupted?: true; textEditSeq?: number }
 ```
 
 Types: [TokenUsage](subsystems/llm-streaming.md)
 
 Source: [`packages/core/session/src/types.ts:277`](../packages/core/session/src/types.ts)
+
+<a id="assistanttext-edit--log-only"></a>
+
+#### `assistant/text-edit` — log-only
+
+```ts persistence-catalog
+/** A user-saved text correction; references the original response without changing its usage or time. */
+'assistant/text-edit': { turn: number; step: number; messageSeq: number; message: AssistantMessage }
+```
+
+Source: [`packages/core/session/src/types.ts:279`](../packages/core/session/src/types.ts)
 
 ### `command/*`
 
@@ -516,7 +527,7 @@ Source: [`packages/llm/llm-retry/src/types.ts:11`](../packages/llm/llm-retry/src
 'permission/preset': { preset: string }
 ```
 
-Source: [`packages/interaction/permission-presets/src/index.ts:50`](../packages/interaction/permission-presets/src/index.ts)
+Source: [`packages/interaction/permission-presets/src/index.ts:54`](../packages/interaction/permission-presets/src/index.ts)
 
 ### `plan/*`
 
@@ -549,7 +560,7 @@ Source: [`packages/plan/plan-mode/src/index.ts:54`](../packages/plan/plan-mode/s
 'request/context': RequestContext
 ```
 
-Source: [`packages/core/session/src/types.ts:313`](../packages/core/session/src/types.ts)
+Source: [`packages/core/session/src/types.ts:315`](../packages/core/session/src/types.ts)
 
 <a id="requestheader--log-only"></a>
 
@@ -563,7 +574,7 @@ Source: [`packages/core/session/src/types.ts:313`](../packages/core/session/src/
 'request/header': { header: EpochHeader; reason: RequestHeaderReason }
 ```
 
-Source: [`packages/core/session/src/types.ts:308`](../packages/core/session/src/types.ts)
+Source: [`packages/core/session/src/types.ts:310`](../packages/core/session/src/types.ts)
 
 ### `sandbox/*`
 
@@ -617,7 +628,7 @@ Source: [`packages/schedule/schedule/src/types.ts:219`](../packages/schedule/sch
 'session/chat-tags-llm-request': SessionChatTagsLlmRequestEventData
 ```
 
-Source: [`packages/host/apiproxy/src/api-proxy.ts:208`](../packages/host/apiproxy/src/api-proxy.ts)
+Source: [`packages/host/apiproxy/src/api-proxy.ts:213`](../packages/host/apiproxy/src/api-proxy.ts)
 
 <a id="sessionend-seed--log-only"></a>
 
@@ -649,7 +660,7 @@ Source: [`packages/host/apiproxy/src/api-proxy.ts:208`](../packages/host/apiprox
 'session/end-seed': Record<string, never>
 ```
 
-Source: [`packages/core/session/src/types.ts:336`](../packages/core/session/src/types.ts)
+Source: [`packages/core/session/src/types.ts:338`](../packages/core/session/src/types.ts)
 
 <a id="sessiontitle--log-only"></a>
 
@@ -691,7 +702,7 @@ Source: [`packages/session/session-title-llm/src/index.ts:43`](../packages/sessi
 'skill/selection': SessionSkillSelectionEventData
 ```
 
-Source: [`packages/host/apiproxy/src/api-proxy.ts:204`](../packages/host/apiproxy/src/api-proxy.ts)
+Source: [`packages/host/apiproxy/src/api-proxy.ts:209`](../packages/host/apiproxy/src/api-proxy.ts)
 
 ### `step/*`
 
@@ -808,7 +819,7 @@ Source: [`packages/experimental/agent-team/src/types.ts:208`](../packages/experi
 
 Types: [TodoItem](subsystems/session.md)
 
-Source: [`packages/core/session/src/types.ts:303`](../packages/core/session/src/types.ts)
+Source: [`packages/core/session/src/types.ts:305`](../packages/core/session/src/types.ts)
 
 ### `tool/*`
 
@@ -827,7 +838,7 @@ Source: [`packages/core/session/src/types.ts:303`](../packages/core/session/src/
 
 Types: [CallId](subsystems/core.md)
 
-Source: [`packages/core/session/src/types.ts:283`](../packages/core/session/src/types.ts)
+Source: [`packages/core/session/src/types.ts:285`](../packages/core/session/src/types.ts)
 
 <a id="toolcode-dispatch--log-only"></a>
 
@@ -902,7 +913,7 @@ Source: [`packages/core/tools/src/types.ts:40`](../packages/core/tools/src/types
 }
 ```
 
-Source: [`packages/core/session/src/types.ts:295`](../packages/core/session/src/types.ts)
+Source: [`packages/core/session/src/types.ts:297`](../packages/core/session/src/types.ts)
 
 <a id="toolselection--log-only"></a>
 
@@ -913,7 +924,7 @@ Source: [`packages/core/session/src/types.ts:295`](../packages/core/session/src/
 'tool/selection': SessionToolSelectionEventData
 ```
 
-Source: [`packages/host/apiproxy/src/api-proxy.ts:206`](../packages/host/apiproxy/src/api-proxy.ts)
+Source: [`packages/host/apiproxy/src/api-proxy.ts:211`](../packages/host/apiproxy/src/api-proxy.ts)
 
 ### `tool-workflow/*`
 

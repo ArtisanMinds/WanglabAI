@@ -5,6 +5,8 @@
 	import { WEBUI_BUILD_HASH } from '$lib/constants';
 	import { settings, theme } from '$lib/stores';
 	import { normalizeTextScale } from '$lib/utils/text-scale';
+	import { saveUISettings } from '$lib/utils/uiSettings';
+	import { toast } from 'svelte-sonner';
 	import { freezeDuringSidebarResize } from '$lib/utils/iframeResize';
 	import {
 		DSH_DOCX_PREVIEW_RESULT_MESSAGE, DSH_PPTX_PREVIEW_RESULT_MESSAGE,
@@ -76,6 +78,9 @@
 			return;
 		}
 		if (event.data?.type === 'wangh:dsh:preferences-request') {
+			publishPreferences($theme, $settings);
+		} else if (event.data?.type === 'wangh:dsh:code-wrap' && typeof event.data.wrapCodeBlocks === 'boolean') {
+			if (!await saveUISettings({ wrapCodeBlocks: event.data.wrapCodeBlocks })) toast.error($i18n.t('Failed to update settings'));
 			publishPreferences($theme, $settings);
 		} else if (isDshReadyMessage(event, window.location.origin, frame?.contentWindow)) {
 			sessionId = typeof event.data.sessionId === 'string' ? event.data.sessionId : null;

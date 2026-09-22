@@ -755,16 +755,17 @@ class StorageLedgerTable:
         with _db_context(db) as session:
             _begin_sqlite_write(session)
             _lock_quota_scope(session, user_id, workspace_id)
-            items = (
+            query = (
                 session.query(StorageObject)
                 .filter(
                     StorageObject.user_id == user_id,
                     StorageObject.workspace_id == workspace_id,
                     StorageObject.status == STORAGE_DELETED,
                 )
-                .with_for_update()
-                .all()
             )
+            if trash_ids is not None:
+                query = query.filter(StorageObject.metadata_json["trash_id"].as_string().in_(trash_ids))
+            items = query.with_for_update().all()
             count = 0
             now = _now_ms()
             for item in items:

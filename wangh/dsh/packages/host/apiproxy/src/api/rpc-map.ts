@@ -27,6 +27,7 @@ export interface RpcMethodMap {
   'session.search': SessionsApi['search']
   'session.create': SessionsApi['create']
   'session.importHistory': SessionsApi['importHistory']
+  'session.editAssistantText': SessionsApi['editAssistantText']
   'session.history': SessionsApi['history']
   'session.models': SessionsApi['models']
   'session.selectModel': SessionsApi['selectModel']

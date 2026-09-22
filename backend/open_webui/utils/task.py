@@ -44,26 +44,35 @@ def parse_generated_title(value: object) -> str | None:
     if not isinstance(value, str):
         return None
 
-    text = value.strip()
+    # A gateway may retain a reasoning preamble containing an example JSON
+    # object. Only parse the final answer, not a title suggested while thinking.
+    text = re.sub(
+        r"<(think|analysis|reasoning)\b[^>]*>.*?</\1\s*>",
+        "",
+        value,
+        flags=re.IGNORECASE | re.DOTALL,
+    ).strip()
+    if re.search(r"<(?:think|analysis|reasoning)\b", text, re.IGNORECASE):
+        text = re.split(r"<(?:think|analysis|reasoning)\b", text, flags=re.IGNORECASE)[0].strip()
     if text.startswith("```"):
         text = re.sub(
             r"^```(?:json)?\s*|\s*```$", "", text, flags=re.IGNORECASE | re.DOTALL
         ).strip()
-    candidates = [text]
-    start = text.find("{")
-    end = text.rfind("}")
-    if start >= 0 and end >= start and text[start : end + 1] != text:
-        candidates.append(text[start : end + 1])
-    for candidate in candidates:
+    decoder = json.JSONDecoder()
+    title = None
+    offset = 0
+    while (start := text.find("{", offset)) >= 0:
         try:
-            parsed = json.loads(candidate)
+            parsed, length = decoder.raw_decode(text[start:])
         except (TypeError, ValueError):
+            offset = start + 1
             continue
-        if isinstance(parsed, dict):
+        offset = start + length
+        if isinstance(parsed, dict) and "title" in parsed:
+            # Keep the final structured answer when the model precedes it
+            # with an example. Never concatenate unrelated JSON objects.
             title = _normalize_generated_title(parsed.get("title"))
-            if title:
-                return title
-    return None
+    return title
 
 
 def _normalize_generated_title(value: object) -> str | None:
@@ -71,7 +80,11 @@ def _normalize_generated_title(value: object) -> str | None:
     if not isinstance(value, str):
         return None
     title = re.sub(r"\s+", " ", value).strip()
-    if not title or re.fullmatch(r"[\d\s._-]+", title):
+    if (
+        not title
+        or re.fullmatch(r"[\d\s._-]+", title)
+        or title.casefold() in {"new chat", "new conversation", "新对话", "未命名对话"}
+    ):
         return None
     return title[:160]
 

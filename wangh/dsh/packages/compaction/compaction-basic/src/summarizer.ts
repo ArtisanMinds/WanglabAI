@@ -5,13 +5,14 @@
  */
 
 import type { Context } from '@deepseek-ai/cordis'
-import { contentHasImage, createUserMessage, BlockAssembler, LlmError } from '@deepseek-ai/dsh-llm'
+import { contentHasImage, createUserMessage, BlockAssembler, LlmError, CONTEXT_WINDOW_EXCEEDED_CODE } from '@deepseek-ai/dsh-llm'
 import type {
   ContentBlock, FinishReason, GenerateOptions, Message, ReasoningEffortId, TokenUsage, ToolSchema,
 } from '@deepseek-ai/dsh-llm'
 import { currentModelSelection, type Agent } from '@deepseek-ai/dsh-agent'
 import type { ToolResultPruner } from '@deepseek-ai/dsh-compaction-tool-result-pruner'
 import { fromMarkdown } from 'mdast-util-from-markdown'
+import { fileOperations } from './file-operations.ts'
 
 interface SummaryConfig {
   readonly summarizationProvider: string
@@ -58,6 +59,7 @@ const COMPACTION_INSTRUCTION = [
   '',
   'Rules:',
   '- Write concise English engineering prose. Preserve exact file paths, commands, error strings, identifiers, numeric values, function signatures, and syntax fragments.',
+  '- Aim for 2,000–4,000 text tokens. Keep essential state and unfinished work; omit repeated tool output and obsolete investigation.',
   '- Capture user feedback and explicit instructions faithfully, especially corrections.',
   '- Do NOT mention this summarization request or that the context was compacted.',
   '- Output only the checkpoint text: do not call any tool or take any other action.',
@@ -132,7 +134,7 @@ export async function summarizeWithLlm(
     && agent.options.model.length > 0
     ? { provider: agent.options.provider, model: agent.options.model }
     : undefined
-  const target = configured ?? selected ?? latest ?? agentTarget
+  const target = selected ?? latest ?? agentTarget ?? configured
   if (target === undefined) {
     throw new Error(
       'no provider/model available for summarization: set both BasicCompactionConfig summarization fields, route one request, or set both AgentOptions fields',
@@ -140,20 +142,42 @@ export async function summarizeWithLlm(
   }
 
   const info = await ctx.llm.resolveModelInfo(target.provider, target.model, signal)
-  const conversation = selected ?? latest ?? agent.options
-  const inheritedEffort = conversation.provider === target.provider && conversation.model === target.model
-    ? conversation.reasoningEffort
-    : undefined
-  const reasoningEffort = info.reasoning?.efforts.some(effort => effort.id === inheritedEffort)
-    ? inheritedEffort
-    : info.reasoning?.defaultEffort
-  const maxTokens = info.defaultMaxTokens === undefined
-    ? config.maxTokens
-    : Math.min(config.maxTokens, info.defaultMaxTokens)
+  let sourceMessages = agent.session.resolveNativeContext([...input.messages], target)
+  if (info.nativeCompaction !== undefined) {
+    const native = new BlockAssembler()
+    for await (const chunk of ctx.llm.stream({
+      provider: target.provider, model: target.model, messages: sourceMessages,
+      ...input.system === undefined ? {} : { system: input.system },
+      sessionId: agent.session.id, purpose: 'compaction', nativeCompaction: true,
+      ...signal === undefined ? {} : { signal },
+    })) native.push(chunk)
+    const error = finishError(native.finish)
+    if (error === undefined) {
+      const blocks = native.blocks()
+      if (blocks.length !== 1 || blocks[0]?.type !== 'native-context') {
+        throw new LlmError('Native compaction did not return a complete context window', 'UNSUPPORTED_CONTENT')
+      }
+      return { summary: blocks, rawOutput: blocks, llmStreamCall: true,
+        provider: target.provider, model: target.model,
+        ...native.usage === undefined ? {} : { usage: native.usage } }
+    }
+    if (!('code' in error) || (error.code !== 'NATIVE_COMPACTION_UNSUPPORTED' && error.code !== 'NATIVE_CONTEXT_ROUTE_CHANGED')) throw error
+    ctx.logger.info(`Native compaction unavailable for ${target.provider}/${target.model}; using the same model for a text checkpoint`)
+  }
+  // Text checkpoints never quote opaque ciphertext. Switching models, or an
+  // upstream withdrawing compact support, reuses the original durable history.
+  sourceMessages = agent.session.resolveNativeContext(sourceMessages, target, true)
+  // Summarization is a short state-transfer task. A high conversation effort
+  // must not consume the entire output allowance before writing the checkpoint.
+  const efforts = info.reasoning?.efforts
+  const reasoningEffort = efforts?.find(effort => effort.id === 'low')?.id
+    ?? efforts?.find(effort => effort.id === 'minimal')?.id
+    ?? efforts?.find(effort => effort.id !== 'off')?.id
+    ?? info.reasoning?.defaultEffort
   const pruner = ctx.get('toolResultPruner')
   const transcript = [
     ...input.system === undefined ? [] : [`[System]: ${input.system}`],
-    ...input.messages.map(message => `[${message.role}]:\n${summaryBlocksText(message.content, pruner)}`),
+    ...sourceMessages.map(message => `[${message.role}]:\n${summaryBlocksText(message.content, pruner)}`),
   ].join('\n\n')
   const assembler = new BlockAssembler()
   const messages: Message[] = [
@@ -162,6 +186,16 @@ export async function summarizeWithLlm(
       source: { kind: 'plugin', plugin: 'dsh-compaction-basic' },
     }),
   ]
+  const inputTokens = messages.reduce((sum, message) => sum + ctx.tokenMeter.estimateMessage(message), 0)
+    + ctx.tokenMeter.estimateMessage(createUserMessage({
+      content: [{ type: 'text', text: SUMMARIZATION_SYSTEM_PROMPT }],
+      source: { kind: 'plugin', plugin: 'dsh-compaction-basic' },
+    }))
+  const availableOutput = info.context === undefined ? config.maxTokens : info.context.contextWindow - inputTokens
+  if (availableOutput <= 0) {
+    throw new LlmError('The summary input exceeds the current model context window; the original conversation is unchanged.', CONTEXT_WINDOW_EXCEEDED_CODE)
+  }
+  const maxTokens = Math.min(config.maxTokens, info.maxOutputTokens ?? info.defaultMaxTokens ?? config.maxTokens, availableOutput)
   const options: GenerateOptions = {
     provider: target.provider,
     model: target.model,
@@ -187,6 +221,8 @@ export async function summarizeWithLlm(
     || headings.some((heading, index) => heading !== CHECKPOINT_HEADINGS[index])) {
     throw new LlmError('compaction summary does not match the requested section format', 'UNSUPPORTED_CONTENT')
   }
+  const files = fileOperations(sourceMessages)
+  if (files.length > 0) summary.push({ type: 'text', text: `\n\n${files}` })
   return {
     summary,
     rawOutput,
@@ -233,6 +269,7 @@ function summaryBlocksText(blocks: readonly ContentBlock[], pruner: ToolResultPr
  * @returns content for the synthesized replacement user message.
  */
 export function frameSummary(summary: readonly ContentBlock[]): ContentBlock[] {
+  if (summary.length === 1 && summary[0]?.type === 'native-context') return [...summary]
   return [
     { type: 'text', text: `${CHECKPOINT_PREAMBLE}\n\n${SUMMARY_OPEN_TAG}` },
     ...summary,

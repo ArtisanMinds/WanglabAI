@@ -317,6 +317,51 @@ function assertToolResultRewrite(
   }
 }
 
+/** Text corrections retain message identity, non-text blocks, and the original transcript position. */
+function assertAssistantTextEdit(event: SessionEvent, events: readonly SessionEvent[], baseSeq: number): void {
+  if (event.type !== 'assistant/text-edit') return
+  const original = events[event.data.messageSeq - baseSeq]
+  if (!isEventSeq(event.data.messageSeq) || event.data.messageSeq >= event.seq
+    || original?.type !== 'assistant/message' || original.surfaceOp !== 'append'
+    || original.data.turn !== event.data.turn || original.data.step !== event.data.step) {
+    throw new Error('assistant/text-edit must reference an original assistant message in the same step')
+  }
+  const before = original.data.message
+  const after = event.data.message
+  const { replayState: _replayState, ...source } = before.source
+  if (!Array.isArray(after?.content) || before.content.length !== after.content.length
+    || !isDeepEqualJson({ ...before, content: null, source }, { ...after, content: null })
+    || before.content.some((block, index) => {
+      const edited = after.content[index]
+      return block.type === 'text'
+        ? edited?.type !== 'text' || typeof edited.text !== 'string'
+          || !isDeepEqualJson({ ...block, text: null }, { ...edited, text: null })
+        : !isDeepEqualJson(block, edited)
+    })) {
+    throw new Error('assistant/text-edit may change only existing text blocks')
+  }
+}
+
+/** Only an acknowledged text correction may replace a completed assistant step while idle. */
+function assertAssistantTextRewrite(
+  event: SessionEvent, shadowedSeqs: readonly number[], events: readonly SessionEvent[], baseSeq: number,
+): void {
+  if (event.type !== 'assistant/message' || event.data.textEditSeq === undefined) return
+  const edit = events[event.data.textEditSeq - baseSeq]
+  const previous = shadowedSeqs.length === 1 ? events[shadowedSeqs[0]! - baseSeq] : undefined
+  const previousEdit = previous?.type === 'assistant/message' && previous.data.textEditSeq !== undefined
+    ? events[previous.data.textEditSeq - baseSeq] : undefined
+  if (!isEventSeq(event.data.textEditSeq) || event.data.textEditSeq >= event.seq
+    || edit?.type !== 'assistant/text-edit' || previous?.type !== 'assistant/message'
+    || (previous.seq !== edit.data.messageSeq
+      && !(previousEdit?.type === 'assistant/text-edit' && previousEdit.data.messageSeq === edit.data.messageSeq))
+    || event.data.turn !== edit.data.turn || event.data.step !== edit.data.step
+    || event.data.usage !== undefined || event.data.interrupted !== undefined
+    || !isDeepEqualJson(event.data.message, edit.data.message)) {
+    throw new Error('assistant text replacement must apply its saved correction to exactly one current response')
+  }
+}
+
 /** Validate one event at its replay boundary and prepare its atomic fold transition. */
 function planSurfaceEvent(
   state: SurfaceFoldState,
@@ -329,14 +374,19 @@ function planSurfaceEvent(
     throw new Error(`session event seq ${event.seq} is not contiguous; expected ${expectedSeq}`)
   }
   const surfaceOp = surfaceOpOf(event)
+  assertAssistantTextEdit(event, events, baseSeq)
   if (surfaceOp === undefined) return
   if (surfaceOp === 'append') {
+    if (event.type === 'assistant/message' && event.data.textEditSeq !== undefined) {
+      throw new Error('assistant text corrections cannot append a new response')
+    }
     assertProvenance(event, [])
     return { kind: 'append', seq: event.seq }
   }
   const range = replacementRange(state, surfaceOp)
   assertProvenance(event, range.shadowedSeqs)
   assertToolResultRewrite(event, range.shadowedSeqs, events, baseSeq)
+  assertAssistantTextRewrite(event, range.shadowedSeqs, events, baseSeq)
   return {
     kind: 'replace',
     seq: event.seq,

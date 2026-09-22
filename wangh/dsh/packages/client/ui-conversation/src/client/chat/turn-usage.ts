@@ -1,5 +1,5 @@
 // Adapted from subproject/deepseek-harness token-meter for durable chunk events.
-import type { ConversationMatch } from '@deepseek-ai/dsh-client-runtime/client'
+import type { AssistantRequestConfig, ConversationMatch } from '@deepseek-ai/dsh-client-runtime/client'
 import type {} from '@deepseek-ai/dsh-llm-retry/types'
 
 type SessionEvent = ConversationMatch['event']
@@ -10,6 +10,7 @@ type TokenUsage = NonNullable<Extract<SessionEvent, { type: 'assistant/message' 
 export interface TurnTokenUsageRoute {
   readonly provider: string
   readonly model: string
+  readonly reasoningEffort?: string
 }
 
 /** Exact provider-reported token accounting for every attempt in one completed Turn. */
@@ -68,9 +69,12 @@ function safeSum(values: readonly number[]): number | undefined {
   return total
 }
 
-function messageRoute(message: AssistantMessage): TurnTokenUsageRoute | undefined {
+function messageRoute(message: AssistantMessage, config?: AssistantRequestConfig): TurnTokenUsageRoute | undefined {
   const { provider, model } = message.source
-  return provider.length > 0 && model.length > 0 ? { provider, model } : undefined
+  const reasoningEffort = message.source.reasoningEffort
+    ?? (config?.provider === provider && config.model === model ? config.reasoningEffort : undefined)
+  return provider.length > 0 && model.length > 0
+    ? { provider, model, ...reasoningEffort === undefined ? {} : { reasoningEffort } } : undefined
 }
 
 function normalizeUsage(usage: TokenUsage, route?: TurnTokenUsageRoute): NormalizedAttempt | undefined {
@@ -145,7 +149,7 @@ function aggregateAttempts(attempts: readonly NormalizedAttempt[]): TurnTokenUsa
   const attributed = attempts.map(attempt => attempt.route)
   if (attributed.every((route): route is TurnTokenUsageRoute => route !== undefined)) {
     const unique = new Map<string, TurnTokenUsageRoute>()
-    for (const route of attributed) unique.set(`${route.provider}\0${route.model}`, route)
+    for (const route of attributed) unique.set(`${route.provider}\0${route.model}\0${route.reasoningEffort ?? ''}`, route)
     routes = [...unique.values()]
   }
 
@@ -177,7 +181,9 @@ function sameAttempt(
  * @param events - Turn-local durable events from `turn/start` through `turn/end`.
  * @returns exact aggregate usage, or undefined when it cannot be proven.
  */
-export function deriveTurnTokenUsage(events: readonly SessionEvent[]): TurnTokenUsage | undefined {
+export function deriveTurnTokenUsage(
+  events: readonly SessionEvent[], configs?: ReadonlyMap<number, AssistantRequestConfig>,
+): TurnTokenUsage | undefined {
   let state: AttemptState = { kind: 'idle' }
   const attempts: NormalizedAttempt[] = []
   let turn: number | undefined
@@ -239,7 +245,7 @@ export function deriveTurnTokenUsage(events: readonly SessionEvent[]): TurnToken
       }
       const sample = event.data.usage
       if (sample !== undefined) state = { ...state, sample }
-      if (!closeOpen(messageRoute(event.data.message))) invalid = true
+      if (!closeOpen(messageRoute(event.data.message, configs?.get(event.data.step)))) invalid = true
       else state = { kind: 'settled', turn, step: event.data.step, by: 'message' }
       continue
     }

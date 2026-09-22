@@ -16,6 +16,7 @@ from open_webui.models.chats import Chats
 from open_webui.models.credits import Credits
 
 
+MINIMUM_CHAT_BALANCE = Decimal("0.001")
 DEFAULT_NO_CREDIT_MESSAGE_ZH = "余额不足，请联系管理员"
 DEFAULT_NO_CREDIT_MESSAGE_EN = (
     "Insufficient balance. Please contact the administrator."
@@ -71,7 +72,7 @@ def check_credit_by_user_id(
 ) -> None:
     form_data = _coerce_dict(form_data)
 
-    ensure_nonnegative_credit(
+    ensure_sufficient_credit(
         user_id=user_id,
         request=request,
         metadata=_coerce_dict(form_data.get("metadata")) or form_data,
@@ -97,27 +98,25 @@ def check_credit_by_user_id(
                 )
         raise HTTPException(status_code=403, detail=no_credit_message)
 
-def ensure_nonnegative_credit(
+def ensure_sufficient_credit(
     user_id: str,
     *,
     request: Optional[Request] = None,
     metadata: Optional[dict] = None,
 ) -> None:
-    """Reject an already-overdrawn wallet before any provider request.
+    """Require a finite balance strictly above 0.001 before a provider request.
 
-    New API is the only pricing authority, so admission cannot depend on a
-    local model price. A zero balance may issue one request; a negative ledger
-    is rejected before the next provider call.
+    New API remains the pricing authority. Admission uses the recorded balance
+    without estimating the model price; missing or unreadable balances fail closed.
     """
 
     credit = Credits.get_credit_by_user_id(user_id=user_id)
-    if credit is None:
-        return
     try:
-        negative = Decimal(str(credit.credit)) < 0
+        balance = Decimal(str(credit.credit)) if credit is not None else Decimal(0)
+        sufficient = balance.is_finite() and balance > MINIMUM_CHAT_BALANCE
     except (ArithmeticError, TypeError, ValueError):
-        negative = False
-    if not negative:
+        sufficient = False
+    if sufficient:
         return
     metadata = _coerce_dict(metadata)
     message = get_no_credit_message(request=request, metadata=metadata)

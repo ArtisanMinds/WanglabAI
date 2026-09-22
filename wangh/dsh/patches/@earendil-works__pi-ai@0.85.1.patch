@@ -1,0 +1,466 @@
+diff --git a/dist/utils/event-stream.js b/dist/utils/event-stream.js
+--- a/dist/utils/event-stream.js
++++ b/dist/utils/event-stream.js
+@@ -1,7 +1,25 @@
++class FifoQueue {
++    incoming = [];
++    outgoing = [];
++    get length() {
++        return this.incoming.length + this.outgoing.length;
++    }
++    enqueue(value) {
++        this.incoming.push(value);
++    }
++    dequeue() {
++        if (this.outgoing.length === 0) {
++            while (this.incoming.length > 0) {
++                this.outgoing.push(this.incoming.pop());
++            }
++        }
++        return this.outgoing.pop();
++    }
++}
+ // Generic event stream class for async iteration
+ export class EventStream {
+-    queue = [];
+-    waiting = [];
++    queue = new FifoQueue();
++    waiting = new FifoQueue();
+     done = false;
+     finalResultPromise;
+     resolveFinalResult;
+@@ -22,12 +40,12 @@
+             this.resolveFinalResult(this.extractResult(event));
+         }
+         // Deliver to waiting consumer or queue it
+-        const waiter = this.waiting.shift();
++        const waiter = this.waiting.dequeue();
+         if (waiter) {
+             waiter({ value: event, done: false });
+         }
+         else {
+-            this.queue.push(event);
++            this.queue.enqueue(event);
+         }
+     }
+     end(result) {
+@@ -37,20 +55,20 @@
+         }
+         // Notify all waiting consumers that we're done
+         while (this.waiting.length > 0) {
+-            const waiter = this.waiting.shift();
++            const waiter = this.waiting.dequeue();
+             waiter({ value: undefined, done: true });
+         }
+     }
+     async *[Symbol.asyncIterator]() {
+         while (true) {
+             if (this.queue.length > 0) {
+-                yield this.queue.shift();
++                yield this.queue.dequeue();
+             }
+             else if (this.done) {
+                 return;
+             }
+             else {
+-                const result = await new Promise((resolve) => this.waiting.push(resolve));
++                const result = await new Promise((resolve) => this.waiting.enqueue(resolve));
+                 if (result.done)
+                     return;
+                 yield result.value;
+@@ -78,4 +96,3 @@
+ export function createAssistantMessageEventStream() {
+     return new AssistantMessageEventStream();
+ }
+-//# sourceMappingURL=event-stream.js.map
+\ No newline at end of file
+diff --git a/dist/api/google-shared.js b/dist/api/google-shared.js
+--- a/dist/api/google-shared.js
++++ b/dist/api/google-shared.js
+@@ -1,15 +1,21 @@
+ /**
+  * Shared utilities for Google Generative AI and Google Vertex providers.
+  */
+-import { FinishReason, FunctionCallingConfigMode } from "@google/genai";
++import { FinishReason, FunctionCallingConfigMode, ThinkingLevel as GoogleSdkThinkingLevel } from "@google/genai";
++import { clampThinkingLevel } from "../models.js";
+ import { retryProviderRequest } from "../utils/provider-retry.js";
+ import { sanitizeSurrogates } from "../utils/sanitize-unicode.js";
+ import { getJsonSchemaToolParameters, resolveJsonSchemaStrictSampling } from "./constrained-sampling.js";
+ import { transformMessages } from "./transform-messages.js";
++const GOOGLE_SDK_THINKING_LEVEL_MAP = {
++    THINKING_LEVEL_UNSPECIFIED: GoogleSdkThinkingLevel.THINKING_LEVEL_UNSPECIFIED,
++    MINIMAL: GoogleSdkThinkingLevel.MINIMAL,
++    LOW: GoogleSdkThinkingLevel.LOW,
++    MEDIUM: GoogleSdkThinkingLevel.MEDIUM,
++    HIGH: GoogleSdkThinkingLevel.HIGH,
++};
+ /** Resolve a supported pi level or model-specific Google mapping to a standard Google level. */
+ export function resolveGoogleThinkingLevel(model, level) {
+-    if (level === "off")
+-        return "high";
+     const mapped = model.thinkingLevelMap?.[level];
+     const resolvedLevel = typeof mapped === "string" ? mapped.toLowerCase() : level;
+     switch (resolvedLevel) {
+@@ -21,6 +27,47 @@
+         default:
+             throw new Error(`Unsupported Google thinking level mapping for ${model.provider}/${model.id}: ${level} -> ${String(mapped)}`);
+     }
++}
++/**
++ * Whether this model uses Gemini's discrete `thinkingLevel` control instead of
++ * the token-based `thinkingBudget` control. Supported levels come from the
++ * model's `thinkingLevelMap`; this only selects the Google wire format.
++ */
++export function usesGoogleThinkingLevel(model) {
++    const id = model.id.toLowerCase();
++    return (
++    // Match Gemini 3 Pro/Flash IDs with or without a minor version, such as
++    // gemini-3-flash-preview, gemini-3.1-pro-preview, and gemini-3.8-flash.
++    /gemini-3(?:\.\d+)?-(?:pro|flash)/.test(id) ||
++        id === "gemini-flash-latest" ||
++        id === "gemini-flash-lite-latest" ||
++        // Match both hosted Gemma 4 naming forms: gemma-4-* and gemma4-*.
++        /gemma-?4/.test(id));
++}
++export function toGoogleThinkingLevel(level) {
++    switch (level) {
++        case "minimal":
++            return "MINIMAL";
++        case "low":
++            return "LOW";
++        case "medium":
++            return "MEDIUM";
++        case "high":
++            return "HIGH";
++    }
++}
++export function toGoogleSdkThinkingLevel(level) {
++    return GOOGLE_SDK_THINKING_LEVEL_MAP[level];
++}
++export function getDisabledGoogleThinkingConfig(model) {
++    if (!usesGoogleThinkingLevel(model))
++        return { thinkingBudget: 0 };
++    const fallback = clampThinkingLevel(model, "off");
++    if (fallback === "off")
++        return { thinkingBudget: 0 };
++    const resolvedLevel = resolveGoogleThinkingLevel(model, fallback);
++    const apiLevel = toGoogleThinkingLevel(resolvedLevel);
++    return { thinkingLevel: toGoogleSdkThinkingLevel(apiLevel) };
+ }
+ /**
+  * Determines whether a streamed Gemini `Part` should be treated as "thinking".
+@@ -397,4 +444,3 @@
+         signal: options?.signal,
+     });
+ }
+-//# sourceMappingURL=google-shared.js.map
+\ No newline at end of file
+diff --git a/dist/api/google-generative-ai.js b/dist/api/google-generative-ai.js
+--- a/dist/api/google-generative-ai.js
++++ b/dist/api/google-generative-ai.js
+@@ -5,7 +5,7 @@
+ import { providerHeadersToRecord } from "../utils/headers.js";
+ import { getPiUserAgent } from "../utils/pi-user-agent.js";
+ import { sanitizeSurrogates } from "../utils/sanitize-unicode.js";
+-import { convertMessages, convertTools, isThinkingPart, mapStopReason, resolveGoogleFunctionCallingMode, resolveGoogleThinkingLevel, retainThoughtSignature, retryGoogleRequest, supportsGoogleStrictToolSampling, } from "./google-shared.js";
++import { convertMessages, convertTools, isThinkingPart, mapStopReason, resolveGoogleFunctionCallingMode, resolveGoogleThinkingLevel, retainThoughtSignature, retryGoogleRequest, supportsGoogleStrictToolSampling, getDisabledGoogleThinkingConfig, toGoogleThinkingLevel, toGoogleSdkThinkingLevel, usesGoogleThinkingLevel, } from "./google-shared.js";
+ import { buildBaseOptions } from "./simple-options.js";
+ // Counter for generating unique tool call IDs
+ let toolCallCounter = 0;
+@@ -242,14 +242,16 @@
+         return stream(model, context, { ...base, thinking: { enabled: false } });
+     }
+     const clampedReasoning = clampThinkingLevel(model, options.reasoning);
++    if (clampedReasoning === "off") {
++        return stream(model, context, { ...base, thinking: { enabled: false } });
++    }
+     const resolvedLevel = resolveGoogleThinkingLevel(model, clampedReasoning);
+-    const googleModel = model;
+-    if (isGemini3ProModel(googleModel) || isGemini3FlashModel(googleModel) || isGemma4Model(googleModel)) {
++    if (usesGoogleThinkingLevel(model)) {
+         return stream(model, context, {
+             ...base,
+             thinking: {
+                 enabled: true,
+-                level: getThinkingLevel(resolvedLevel, googleModel),
++                level: toGoogleThinkingLevel(resolvedLevel),
+             },
+         });
+     }
+@@ -257,7 +259,7 @@
+         ...base,
+         thinking: {
+             enabled: true,
+-            budgetTokens: getGoogleBudget(googleModel, resolvedLevel, options.thinkingBudgets),
++            budgetTokens: getGoogleBudget(model, resolvedLevel, options.thinkingBudgets),
+         },
+     });
+ };
+@@ -304,7 +306,7 @@
+         const thinkingConfig = { includeThoughts: true };
+         if (options.thinking.level !== undefined) {
+             // Cast to any since our GoogleApiThinkingLevel mirrors Google's ThinkingLevel enum values
+-            thinkingConfig.thinkingLevel = options.thinking.level;
++            thinkingConfig.thinkingLevel = toGoogleSdkThinkingLevel(options.thinking.level);
+         }
+         else if (options.thinking.budgetTokens !== undefined) {
+             thinkingConfig.thinkingBudget = options.thinking.budgetTokens;
+@@ -312,7 +314,7 @@
+         config.thinkingConfig = thinkingConfig;
+     }
+     else if (model.reasoning && options.thinking && !options.thinking.enabled) {
+-        config.thinkingConfig = getDisabledThinkingConfig(model);
++        config.thinkingConfig = getDisabledGoogleThinkingConfig(model);
+     }
+     if (options.signal) {
+         if (options.signal.aborted) {
+@@ -326,64 +328,6 @@
+         config,
+     };
+     return params;
+-}
+-function isGemma4Model(model) {
+-    return /gemma-?4/.test(model.id.toLowerCase());
+-}
+-function isGemini3ProModel(model) {
+-    return /gemini-3(?:\.\d+)?-pro/.test(model.id.toLowerCase());
+-}
+-function isGemini3FlashModel(model) {
+-    const id = model.id.toLowerCase();
+-    return /gemini-3(?:\.\d+)?-flash/.test(id) || id === "gemini-flash-latest" || id === "gemini-flash-lite-latest";
+-}
+-function getDisabledThinkingConfig(model) {
+-    // Google docs: Gemini 3.1 Pro cannot disable thinking, and Gemini 3 Flash / Flash-Lite
+-    // do not support full thinking-off either. For Gemini 3 models, use the lowest supported
+-    // thinkingLevel without includeThoughts so hidden thinking remains invisible to pi.
+-    if (isGemini3ProModel(model)) {
+-        return { thinkingLevel: "LOW" };
+-    }
+-    if (isGemini3FlashModel(model)) {
+-        return { thinkingLevel: "MINIMAL" };
+-    }
+-    if (isGemma4Model(model)) {
+-        return { thinkingLevel: "MINIMAL" };
+-    }
+-    // Gemini 2.x supports disabling via thinkingBudget = 0.
+-    return { thinkingBudget: 0 };
+-}
+-function getThinkingLevel(effort, model) {
+-    if (isGemini3ProModel(model)) {
+-        switch (effort) {
+-            case "minimal":
+-            case "low":
+-                return "LOW";
+-            case "medium":
+-            case "high":
+-                return "HIGH";
+-        }
+-    }
+-    if (isGemma4Model(model)) {
+-        switch (effort) {
+-            case "minimal":
+-            case "low":
+-                return "MINIMAL";
+-            case "medium":
+-            case "high":
+-                return "HIGH";
+-        }
+-    }
+-    switch (effort) {
+-        case "minimal":
+-            return "MINIMAL";
+-        case "low":
+-            return "LOW";
+-        case "medium":
+-            return "MEDIUM";
+-        case "high":
+-            return "HIGH";
+-    }
+ }
+ function getGoogleBudget(model, level, customBudgets) {
+     if (customBudgets?.[level] !== undefined) {
+@@ -418,4 +362,3 @@
+     }
+     return -1;
+ }
+-//# sourceMappingURL=google-generative-ai.js.map
+\ No newline at end of file
+diff --git a/dist/api/google-vertex.js b/dist/api/google-vertex.js
+--- a/dist/api/google-vertex.js
++++ b/dist/api/google-vertex.js
+@@ -6,17 +6,10 @@
+ import { getPiUserAgent } from "../utils/pi-user-agent.js";
+ import { getProviderEnvValue } from "../utils/provider-env.js";
+ import { sanitizeSurrogates } from "../utils/sanitize-unicode.js";
+-import { convertMessages, convertTools, isThinkingPart, mapStopReason, resolveGoogleFunctionCallingMode, resolveGoogleThinkingLevel, retainThoughtSignature, retryGoogleRequest, supportsGoogleStrictToolSampling, } from "./google-shared.js";
++import { convertMessages, convertTools, isThinkingPart, mapStopReason, resolveGoogleFunctionCallingMode, resolveGoogleThinkingLevel, retainThoughtSignature, retryGoogleRequest, supportsGoogleStrictToolSampling, getDisabledGoogleThinkingConfig, toGoogleThinkingLevel, toGoogleSdkThinkingLevel, usesGoogleThinkingLevel, } from "./google-shared.js";
+ import { buildBaseOptions } from "./simple-options.js";
+ const API_VERSION = "v1";
+ const GCP_VERTEX_CREDENTIALS_MARKER = "gcp-vertex-credentials";
+-const THINKING_LEVEL_MAP = {
+-    THINKING_LEVEL_UNSPECIFIED: ThinkingLevel.THINKING_LEVEL_UNSPECIFIED,
+-    MINIMAL: ThinkingLevel.MINIMAL,
+-    LOW: ThinkingLevel.LOW,
+-    MEDIUM: ThinkingLevel.MEDIUM,
+-    HIGH: ThinkingLevel.HIGH,
+-};
+ // Counter for generating unique tool call IDs
+ let toolCallCounter = 0;
+ export const stream = (model, context, options) => {
+@@ -250,14 +243,16 @@
+         });
+     }
+     const clampedReasoning = clampThinkingLevel(model, options.reasoning);
++    if (clampedReasoning === "off") {
++        return stream(model, context, { ...base, thinking: { enabled: false } });
++    }
+     const resolvedLevel = resolveGoogleThinkingLevel(model, clampedReasoning);
+-    const geminiModel = model;
+-    if (isGemini3ProModel(geminiModel) || isGemini3FlashModel(geminiModel)) {
++    if (usesGoogleThinkingLevel(model)) {
+         return stream(model, context, {
+             ...base,
+             thinking: {
+                 enabled: true,
+-                level: getGemini3ThinkingLevel(resolvedLevel, geminiModel),
++                level: toGoogleThinkingLevel(resolvedLevel),
+             },
+         });
+     }
+@@ -265,7 +260,7 @@
+         ...base,
+         thinking: {
+             enabled: true,
+-            budgetTokens: getGoogleBudget(geminiModel, resolvedLevel, options.thinkingBudgets),
++            budgetTokens: getGoogleBudget(model, resolvedLevel, options.thinkingBudgets),
+         },
+     });
+ };
+@@ -377,7 +372,7 @@
+     if (options.thinking?.enabled && model.reasoning) {
+         const thinkingConfig = { includeThoughts: true };
+         if (options.thinking.level !== undefined) {
+-            thinkingConfig.thinkingLevel = THINKING_LEVEL_MAP[options.thinking.level];
++            thinkingConfig.thinkingLevel = toGoogleSdkThinkingLevel(options.thinking.level);
+         }
+         else if (options.thinking.budgetTokens !== undefined) {
+             thinkingConfig.thinkingBudget = options.thinking.budgetTokens;
+@@ -385,7 +380,7 @@
+         config.thinkingConfig = thinkingConfig;
+     }
+     else if (model.reasoning && options.thinking && !options.thinking.enabled) {
+-        config.thinkingConfig = getDisabledThinkingConfig(model);
++        config.thinkingConfig = getDisabledGoogleThinkingConfig(model);
+     }
+     if (options.signal) {
+         if (options.signal.aborted) {
+@@ -399,49 +394,6 @@
+         config,
+     };
+     return params;
+-}
+-function isGemini3ProModel(model) {
+-    return /gemini-3(?:\.\d+)?-pro/.test(model.id.toLowerCase());
+-}
+-function isGemini3FlashModel(model) {
+-    const id = model.id.toLowerCase();
+-    return /gemini-3(?:\.\d+)?-flash/.test(id) || id === "gemini-flash-latest" || id === "gemini-flash-lite-latest";
+-}
+-function getDisabledThinkingConfig(model) {
+-    // Google docs: Gemini 3.1 Pro cannot disable thinking, and Gemini 3 Flash / Flash-Lite
+-    // do not support full thinking-off either. For Gemini 3 models, use the lowest supported
+-    // thinkingLevel without includeThoughts so hidden thinking remains invisible to pi.
+-    const geminiModel = model;
+-    if (isGemini3ProModel(geminiModel)) {
+-        return { thinkingLevel: ThinkingLevel.LOW };
+-    }
+-    if (isGemini3FlashModel(geminiModel)) {
+-        return { thinkingLevel: ThinkingLevel.MINIMAL };
+-    }
+-    // Gemini 2.x supports disabling via thinkingBudget = 0.
+-    return { thinkingBudget: 0 };
+-}
+-function getGemini3ThinkingLevel(effort, model) {
+-    if (isGemini3ProModel(model)) {
+-        switch (effort) {
+-            case "minimal":
+-            case "low":
+-                return "LOW";
+-            case "medium":
+-            case "high":
+-                return "HIGH";
+-        }
+-    }
+-    switch (effort) {
+-        case "minimal":
+-            return "MINIMAL";
+-        case "low":
+-            return "LOW";
+-        case "medium":
+-            return "MEDIUM";
+-        case "high":
+-            return "HIGH";
+-    }
+ }
+ function getGoogleBudget(model, level, customBudgets) {
+     if (customBudgets?.[level] !== undefined) {
+@@ -467,4 +419,3 @@
+     }
+     return -1;
+ }
+-//# sourceMappingURL=google-vertex.js.map
+\ No newline at end of file
+diff --git a/dist/utils/overflow.js b/dist/utils/overflow.js
+--- a/dist/utils/overflow.js
++++ b/dist/utils/overflow.js
+@@ -57,7 +57,6 @@
+     /context[_ ]length[_ ]exceeded/i, // Generic fallback
+     /too many tokens/i, // Generic fallback
+     /token limit exceeded/i, // Generic fallback
+-    /^4(?:00|13)\s*(?:status code)?\s*\(no body\)/i, // Cerebras: 400/413 with no body
+ ];
+ /**
+  * Patterns that indicate non-overflow errors (e.g. rate limiting, server errors).
+@@ -132,7 +131,8 @@
+     if (message.stopReason === "error" && message.errorMessage) {
+         // Skip messages matching known non-overflow patterns (e.g. throttling / rate-limit)
+         const isNonOverflow = NON_OVERFLOW_PATTERNS.some((p) => p.test(message.errorMessage));
+-        if (!isNonOverflow && OVERFLOW_PATTERNS.some((p) => p.test(message.errorMessage))) {
++        if (!isNonOverflow && (OVERFLOW_PATTERNS.some((p) => p.test(message.errorMessage))
++            || (message.provider === "cerebras" && /^4(?:00|13)\s*(?:status code)?\s*\(no body\)/i.test(message.errorMessage)))) {
+             return true;
+         }
+     }
+@@ -169,4 +169,3 @@
+ export function getOverflowPatterns() {
+     return [...OVERFLOW_PATTERNS];
+ }
+-//# sourceMappingURL=overflow.js.map
+\ No newline at end of file
+diff --git a/dist/api/anthropic-messages.js b/dist/api/anthropic-messages.js
+--- a/dist/api/anthropic-messages.js
++++ b/dist/api/anthropic-messages.js
+@@ -399,11 +399,12 @@
+                     const transformations = event.message.input_transformations;
+                     if (Array.isArray(transformations))
+                         inputTransformations = transformations;
+-                    output.model = event.message.model;
+-                    const fallbackCost = output.model === model.id
++                    const responseModel = event.message.model;
++                    if (responseModel !== model.id) output.responseModel = responseModel;
++                    const fallbackCost = responseModel === model.id
+                         ? undefined
+-                        : model.compat?.allowedFallbackModels?.find((fallback) => fallback.provider === model.provider && fallback.model === output.model)?.cost;
+-                    usageModel = fallbackCost ? { ...model, id: output.model, cost: fallbackCost } : model;
++                        : model.compat?.allowedFallbackModels?.find((fallback) => fallback.provider === model.provider && fallback.model === responseModel)?.cost;
++                    usageModel = fallbackCost ? { ...model, id: responseModel, cost: fallbackCost } : model;
+                     // Capture initial token usage from message_start event
+                     // This ensures we have input token counts even if the stream is aborted early
+                     output.usage.input = event.message.usage.input_tokens || 0;
+@@ -1158,4 +1159,3 @@
+             throw new Error(`Unhandled stop reason: ${reason}`);
+     }
+ }
+-//# sourceMappingURL=anthropic-messages.js.map
+\ No newline at end of file

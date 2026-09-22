@@ -468,8 +468,9 @@ def test_project_context_reuses_terminal_and_shares_project_workspace():
     assert context.workspace_root == "/home/user/workspace/.projects/42"
 
 
+@pytest.mark.parametrize("saved_defaults", [False, True])
 def test_workspace_bind_uses_owned_project_and_deterministic_session(
-    monkeypatch, _workspace_project
+    monkeypatch, _workspace_project, saved_defaults
 ):
     context = _model_context()
     context.session.project_id = None
@@ -480,6 +481,9 @@ def test_workspace_bind_uses_owned_project_and_deterministic_session(
     request = SimpleNamespace(json=lambda: asyncio.sleep(0, result={"projectId": 42}))
     calls = []
     rpc_calls = []
+    user = _user()
+    if saved_defaults:
+        user.settings = {"wangh": {"agent_modes": {"capability_defaults": {"minimal": {"search": True}}}}}
 
     monkeypatch.setattr(
         dsh_web,
@@ -497,7 +501,14 @@ def test_workspace_bind_uses_owned_project_and_deterministic_session(
 
     async def target_rpc(_target, method, payload, *, rpc_id):
         rpc_calls.append((method, payload, rpc_id))
-        return {"sessionId": payload["sessionId"]} if method == "session.create" else {}
+        if method == "session.create":
+            return {"sessionId": payload["sessionId"], "created": True}
+        if method == "tool.list":
+            return {"tools": [
+                {"name": "read", "required": True, "enabled": True},
+                {"name": "web_search", "required": False, "enabled": False},
+            ]}
+        return {}
 
     monkeypatch.setattr(dsh_web, "_resolve_target", resolve_target)
     monkeypatch.setattr(dsh_web, "_target_rpc", target_rpc)
@@ -516,7 +527,7 @@ def test_workspace_bind_uses_owned_project_and_deterministic_session(
         },
     )
 
-    result = asyncio.run(dsh_web.bind_dsh_chat_workspace(request, "chat-a", _user()))
+    result = asyncio.run(dsh_web.bind_dsh_chat_workspace(request, "chat-a", user))
 
     assert result["projectId"] == 42
     assert result["reload"] is False
@@ -539,8 +550,17 @@ def test_workspace_bind_uses_owned_project_and_deterministic_session(
     assert [(method, payload) for method, payload, _rpc_id in rpc_calls] == [
         (
             "session.create",
-            {"sessionId": next_id, "cwd": rebound.workspace_root},
+            {
+                "sessionId": next_id,
+                "cwd": rebound.workspace_root,
+                "agentPreset": "minimal",
+                "permissionPreset": "workspace-write",
+            },
         ),
+        *([
+            ("tool.list", {"sessionId": next_id}),
+            ("tool.select", {"sessionId": next_id, "tools": ["read", "web_search"], "subagentsEnabled": False}),
+        ] if saved_defaults else []),
         ("workspace.archiveSession", {"sessionId": "dsh-a"}),
     ]
 
@@ -815,6 +835,8 @@ def test_workspace_database_failure_archives_unpublished_session(
             {
                 "sessionId": next_id,
                 "cwd": "/home/user/workspace/.projects/42",
+                "agentPreset": "minimal",
+                "permissionPreset": "workspace-write",
             },
         ),
         ("workspace.archiveSession", {"sessionId": next_id}),
@@ -897,6 +919,8 @@ def test_workspace_old_archive_failure_does_not_delay_committed_switch(
             {
                 "sessionId": next_id,
                 "cwd": "/home/user/workspace/.projects/42",
+                "agentPreset": "minimal",
+                "permissionPreset": "workspace-write",
             },
         ),
         ("workspace.archiveSession", {"sessionId": "dsh-a"}),
@@ -1086,7 +1110,12 @@ def test_create_native_child_folder_passes_parent_to_folder_table(monkeypatch):
     assert bound[0][1]["workspace_root"] == next_root
     assert rpc_calls[0] == (
         "session.create",
-        {"sessionId": result["sessionId"], "cwd": next_root},
+        {
+            "sessionId": result["sessionId"],
+            "cwd": next_root,
+            "agentPreset": "minimal",
+            "permissionPreset": "workspace-write",
+        },
     )
 
 
@@ -1120,7 +1149,7 @@ def test_prompt_admission_conflict_happens_before_draft_materialization(monkeypa
     monkeypatch.setattr(dsh_web, "_active_dsh_run_for_context", lambda *_args: None)
     monkeypatch.setattr(dsh_web, "_model_for_chat", lambda *_args: ("flash-alias", {}))
     monkeypatch.setattr(
-        dsh_web, "ensure_nonnegative_credit", lambda *_args, **_kwargs: None
+        dsh_web, "ensure_sufficient_credit", lambda *_args, **_kwargs: None
     )
     monkeypatch.setattr(
         dsh_web,
@@ -1176,7 +1205,7 @@ def test_prompt_enqueue_failure_invokes_exact_draft_rollback(monkeypatch):
     monkeypatch.setattr(dsh_web, "_active_dsh_run_for_context", lambda *_args: None)
     monkeypatch.setattr(dsh_web, "_model_for_chat", lambda *_args: ("flash-alias", {}))
     monkeypatch.setattr(
-        dsh_web, "ensure_nonnegative_credit", lambda *_args, **_kwargs: None
+        dsh_web, "ensure_sufficient_credit", lambda *_args, **_kwargs: None
     )
     monkeypatch.setattr(
         dsh_web,
@@ -1259,7 +1288,7 @@ def test_first_prompt_waits_for_native_admission_after_one_enqueue(monkeypatch):
     monkeypatch.setattr(dsh_web, "_active_dsh_run_for_context", lambda *_args: None)
     monkeypatch.setattr(dsh_web, "_model_for_chat", lambda *_args: ("flash-alias", {}))
     monkeypatch.setattr(
-        dsh_web, "ensure_nonnegative_credit", lambda *_args, **_kwargs: None
+        dsh_web, "ensure_sufficient_credit", lambda *_args, **_kwargs: None
     )
     monkeypatch.setattr(
         dsh_web,
@@ -1361,7 +1390,7 @@ def test_workspace_binding_keeps_persisted_blank_draft_on_new_chat(monkeypatch):
         dsh_web.Projects, "get_projects_by_user_id", lambda *_args, **_kwargs: []
     )
     monkeypatch.setattr(dsh_web.Folders, "get_folders_by_user_id", lambda *_args: [])
-    monkeypatch.setattr(dsh_web.Agents, "list_runs", lambda *_args, **_kwargs: [])
+    monkeypatch.setattr(dsh_web.Agents, "has_run_for_chat", lambda *_args, **_kwargs: False)
 
     payload = dsh_web._workspace_binding_payload(_user(), context)
 
@@ -1386,7 +1415,7 @@ def test_workspace_binding_opens_history_after_draft_materializes(monkeypatch):
         dsh_web.Projects, "get_projects_by_user_id", lambda *_args, **_kwargs: []
     )
     monkeypatch.setattr(dsh_web.Folders, "get_folders_by_user_id", lambda *_args: [])
-    monkeypatch.setattr(dsh_web.Agents, "list_runs", lambda *_args, **_kwargs: [])
+    monkeypatch.setattr(dsh_web.Agents, "has_run_for_chat", lambda *_args, **_kwargs: False)
 
     payload = dsh_web._workspace_binding_payload(_user(), context)
 
@@ -1876,7 +1905,8 @@ def test_initial_model_selection_does_not_retry_a_rejected_selection(monkeypatch
     assert "reasoningEffort" not in calls[0][1]
 
 
-def test_session_create_selects_chat_model_before_returning_success(monkeypatch):
+@pytest.mark.parametrize("created", [True, False, None])
+def test_session_create_selects_model_but_applies_defaults_only_to_fresh_chats(monkeypatch, created):
     context = _model_context()
     request_body = json.dumps(
         {
@@ -1904,10 +1934,11 @@ def test_session_create_selects_chat_model_before_returning_success(monkeypatch)
         {
             "type": "server-response",
             "rpcId": "create-1",
-            "result": {"ok": True, "value": {"sessionId": "dsh-a"}},
+            "result": {"ok": True, "value": {"sessionId": "dsh-a", **({"created": created} if created is not None else {})}},
         }
     ).encode()
     selected = []
+    applied = []
 
     class UpstreamResponse:
         status = 200
@@ -1936,16 +1967,21 @@ def test_session_create_selects_chat_model_before_returning_success(monkeypatch)
         selected.append(True)
         return {"provider": "managed", "model": "flash-alias"}
 
+    async def apply_capabilities(_target, _user, session_id, mode_id):
+        applied.append((session_id, mode_id))
+
     monkeypatch.setattr(dsh_web, "_resolve_target", resolve_target)
     monkeypatch.setattr(dsh_web, "_get_proxy_session", get_proxy_session)
     monkeypatch.setattr(dsh_web, "_ensure_model_catalog", ensure_catalog)
     monkeypatch.setattr(dsh_web, "_select_initial_context_model", select_initial)
+    monkeypatch.setattr(dsh_web, "_apply_agent_mode_capabilities", apply_capabilities)
 
     response = asyncio.run(
         dsh_web._proxy_http(request, "api/session.create", _user(), context=context)
     )
 
     assert selected == [True]
+    assert applied == ([("dsh-a", "minimal")] if created else [])
     assert response.status_code == 200
     assert json.loads(response.body) == json.loads(upstream_body)
 
@@ -2198,7 +2234,7 @@ def test_custom_mode_create_default_and_remove_are_user_scoped(monkeypatch):
         },
     )
     assert json.loads(removed.body)["result"] == {"ok": True, "value": {}}
-    assert documents["user-a"] == {"default": "standard", "items": {}}
+    assert documents["user-a"] == {"default": "minimal", "items": {}}
 
 
 def test_custom_mode_saves_and_reapplies_skill_and_tool_selections(monkeypatch):
@@ -2252,7 +2288,7 @@ def test_custom_mode_saves_and_reapplies_skill_and_tool_selections(monkeypatch):
     monkeypatch.setattr(dsh_web, "_target_rpc", target_rpc)
     asyncio.run(
         dsh_web._apply_agent_mode_capabilities(
-            SimpleNamespace(), user, context, "research"
+            SimpleNamespace(), user, context.harness_session_id, "research"
         )
     )
     assert [(method, payload) for method, payload, _rpc_id in calls] == [
@@ -2274,7 +2310,7 @@ def test_fresh_chat_uses_native_preset_defaults_without_extra_rpcs(monkeypatch):
     monkeypatch.setattr(dsh_web, "_target_rpc", target_rpc)
     asyncio.run(
         dsh_web._apply_agent_mode_capabilities(
-            SimpleNamespace(), _user(), _model_context(), "minimal"
+            SimpleNamespace(), _user(), _model_context().harness_session_id, "minimal"
         )
     )
 
@@ -2288,7 +2324,7 @@ def test_fresh_work_uses_the_native_standard_catalog_without_extra_rpcs(monkeypa
     monkeypatch.setattr(dsh_web, "_target_rpc", target_rpc)
     asyncio.run(
         dsh_web._apply_agent_mode_capabilities(
-            SimpleNamespace(), _user(), _model_context(), "standard"
+            SimpleNamespace(), _user(), _model_context().harness_session_id, "standard"
         )
     )
 
@@ -2310,7 +2346,7 @@ def test_builtin_mode_switch_leaves_capability_defaults_to_native_dsh(
     monkeypatch.setattr(dsh_web, "_target_rpc", target_rpc)
     asyncio.run(
         dsh_web._apply_agent_mode_capabilities(
-            SimpleNamespace(), _user(), _model_context(), mode_id
+            SimpleNamespace(), _user(), _model_context().harness_session_id, mode_id
         )
     )
 
@@ -2342,7 +2378,7 @@ def test_new_custom_mode_inherits_native_base_defaults(monkeypatch, mode_id, bas
     monkeypatch.setattr(dsh_web, "_target_rpc", target_rpc)
     asyncio.run(
         dsh_web._apply_agent_mode_capabilities(
-            SimpleNamespace(), user, _model_context(), mode_id
+            SimpleNamespace(), user, _model_context().harness_session_id, mode_id
         )
     )
 

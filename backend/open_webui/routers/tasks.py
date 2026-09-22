@@ -272,10 +272,29 @@ async def generate_title(
     task_model_id = configured_model or model_id
     from open_webui.utils.agent_runtime import is_image_model
 
-    if configured_model and configured_model not in models:
-        raise HTTPException(status_code=503, detail="The configured title model is unavailable")
-    if is_image_model(models[task_model_id]):
-        raise HTTPException(status_code=400, detail="Choose a text model for title generation")
+    if task_model_id not in models or is_image_model(models[task_model_id]):
+        # A drawing model cannot write a title. Prefer the configured text task
+        # model, otherwise choose from this user's visible text models. Never
+        # send the title request to an image-generation endpoint.
+        from open_webui.utils.models import get_filtered_models
+
+        available = await asyncio.to_thread(get_filtered_models, list(models.values()), user)
+        candidates = [candidate for candidate in available if not is_image_model(candidate)]
+        defaults = str(getattr(config, "DEFAULT_MODELS", "") or "").split(";")
+
+        def title_priority(candidate):
+            candidate_id = str(candidate.get("id") or "")
+            native = str(candidate.get("catalogModelId") or candidate_id).lower().replace(" ", "-")
+            return (
+                0 if candidate_id in defaults else 1,
+                0 if "deepseek" in native and "flash" in native else 1,
+                0 if "mini" in native else 1,
+                candidate_id,
+            )
+
+        if not candidates:
+            raise HTTPException(status_code=503, detail="No accessible text model is available for title generation")
+        task_model_id = min(candidates, key=title_priority)["id"]
     template = (
         config.TITLE_GENERATION_PROMPT_TEMPLATE or DEFAULT_TITLE_GENERATION_PROMPT_TEMPLATE
     )
@@ -288,6 +307,8 @@ async def generate_title(
             {
                 "role": "system",
                 "content": "Generate a conversation title, never answer or carry out the conversation. "
+                "For image requests, name the subject of the requested image; do not draw it, "
+                "write an image prompt, or explain image-generation capabilities. "
                 'Return only a JSON object with one string field: "title".',
             },
             {"role": "user", "content": content},
@@ -304,6 +325,13 @@ async def generate_title(
             "chat_id": form_data.get("chat_id"),
         },
     }
+    if form_data.get("title_retry") is True:
+        payload["messages"].append({
+            "role": "user",
+            "content": "The previous attempt did not produce a valid conversation title. "
+            'Return exactly {"title":"a concise, specific title"} in the requested language. '
+            "Do not return New Chat, reasoning, an explanation, or a response to the conversation.",
+        })
 
     from open_webui.routers.openai import generate_chat_completion
 
@@ -345,7 +373,10 @@ async def generate_and_persist_title(
             response = await asyncio.wait_for(
                 generate_title(
                     request,
-                    {"model": model_id, "messages": messages, "chat_id": chat_id},
+                    {
+                        "model": model_id, "messages": messages, "chat_id": chat_id,
+                        **({"title_retry": True} if attempt else {}),
+                    },
                     user,
                 ),
                 timeout=60,
@@ -353,10 +384,19 @@ async def generate_and_persist_title(
             title = _title_from_response(response)
         except Exception as error:
             log.warning("OpenWebUI title generation failed for chat %s: %s", chat_id, error)
+            if attempt == 0 and (isinstance(error, (asyncio.TimeoutError, OSError))
+                or isinstance(error, HTTPException) and (error.status_code == 429 or error.status_code >= 500)):
+                continue
             return None
         if title:
             break
-        log.warning("Title model returned no valid title for chat %s (attempt %s)", chat_id, attempt + 1)
+        data = _response_data(response) or {}
+        usage = data.get("usage") or {}
+        log.warning(
+            "Title model returned no valid title for chat %s (attempt %s, request %s)",
+            chat_id, attempt + 1,
+            usage.get("new_api_request_id") if isinstance(usage, dict) else None,
+        )
     if title is None:
         return None
     updated = await asyncio.to_thread(

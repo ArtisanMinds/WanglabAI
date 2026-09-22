@@ -11,6 +11,69 @@ from starlette.requests import ClientDisconnect, Request
 from open_webui.routers import dsh_web
 
 
+@pytest.mark.asyncio
+async def test_file_comparison_uses_authenticated_chat_root(monkeypatch):
+    context = _context()
+    target = object()
+    monkeypatch.setattr(dsh_web, "_resolve_scoped_surface_context", AsyncMock(return_value=context))
+    monkeypatch.setattr(dsh_web, "_resolve_terminal_target", AsyncMock(return_value=target))
+    upstream = AsyncMock(return_value=(200, b'{"hunks":[]}'))
+    monkeypatch.setattr(dsh_web, "_terminal_http", upstream)
+    async def receive():
+        await asyncio.Event().wait()
+    result = await dsh_web.compare_dsh_workspace_files(
+        SimpleNamespace(receive=receive), context.chat_id,
+        dsh_web.DshFileCompareForm(original="old.docx", revised="new.docx"), _user(),
+    )
+    assert result.status_code == 200
+    assert upstream.call_args.kwargs["payload"] == {
+        "original": context.workspace_root + "/old.docx",
+        "revised": context.workspace_root + "/new.docx",
+        "root": context.workspace_root, "ignore_whitespace": False,
+    }
+
+
+@pytest.mark.asyncio
+async def test_file_comparison_rejects_paths_outside_chat_before_provisioning(monkeypatch):
+    context = _context()
+    monkeypatch.setattr(dsh_web, "_resolve_scoped_surface_context", AsyncMock(return_value=context))
+    resolve = AsyncMock()
+    monkeypatch.setattr(dsh_web, "_resolve_terminal_target", resolve)
+    with pytest.raises(HTTPException) as error:
+        await dsh_web.compare_dsh_workspace_files(
+            SimpleNamespace(), context.chat_id,
+            dsh_web.DshFileCompareForm(original="../../other-user.txt", revised="new.txt"), _user(),
+        )
+    assert error.value.status_code == 400
+    resolve.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_cancelled_comparison_closes_the_upstream_request(monkeypatch):
+    context = _context()
+    started = asyncio.Event()
+    cancelled = asyncio.Event()
+    monkeypatch.setattr(dsh_web, "_resolve_scoped_surface_context", AsyncMock(return_value=context))
+    monkeypatch.setattr(dsh_web, "_resolve_terminal_target", AsyncMock(return_value=object()))
+    async def upstream(*args, **kwargs):
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            cancelled.set()
+    async def receive():
+        await started.wait()
+        return {"type": "http.disconnect"}
+    monkeypatch.setattr(dsh_web, "_terminal_http", upstream)
+    with pytest.raises(HTTPException) as error:
+        await dsh_web.compare_dsh_workspace_files(
+            SimpleNamespace(receive=receive), context.chat_id,
+            dsh_web.DshFileCompareForm(original="a.txt", revised="b.txt"), _user(),
+        )
+    assert error.value.status_code == 499
+    assert cancelled.is_set()
+
+
 def _user():
     return SimpleNamespace(id="user-a", role="user")
 
@@ -293,7 +356,7 @@ async def test_workspace_download_streams_original_bytes_and_releases_executor(
 
     upstream = MagicMock(status=200)
     upstream.content.iter_chunked.return_value = content()
-    session = SimpleNamespace(get=AsyncMock(return_value=upstream))
+    session = SimpleNamespace(request=AsyncMock(return_value=upstream))
     monkeypatch.setattr(dsh_web, "_get_proxy_session", AsyncMock(return_value=session))
     path = context.workspace_root + "/" + filename
     request = Request(
@@ -302,6 +365,7 @@ async def test_workspace_download_streams_original_bytes_and_releases_executor(
             "method": "GET",
             "path": "/",
             "query_string": urlencode({"path": path, "root": "/", "cwd": "/"}).encode(),
+            "headers": [],
         }
     )
     user = _user()
@@ -322,14 +386,15 @@ async def test_workspace_download_streams_original_bytes_and_releases_executor(
         == "attachment; filename*=UTF-8''" + encoded_filename
     )
     assert response.headers["cache-control"] == "private, no-store"
-    upstream_url = urlsplit(session.get.call_args.args[0])
+    assert session.request.call_args.args[0] == "GET"
+    upstream_url = urlsplit(session.request.call_args.args[1])
     assert upstream_url.path == "/files/download"
     assert parse_qs(upstream_url.query) == {
         "path": [path],
         "root": [context.workspace_root],
     }
     assert (
-        session.get.call_args.kwargs["headers"]["Authorization"] == "Bearer route-key"
+        session.request.call_args.kwargs["headers"]["Authorization"] == "Bearer route-key"
     )
     upstream.release.assert_called_once()
 
@@ -379,7 +444,7 @@ async def test_failed_workspace_download_releases_response_and_preserves_access_
         dsh_web, "_resolve_terminal_target", AsyncMock(return_value=_executor_target())
     )
     upstream = MagicMock(status=status)
-    session = SimpleNamespace(get=AsyncMock(return_value=upstream))
+    session = SimpleNamespace(request=AsyncMock(return_value=upstream))
     monkeypatch.setattr(dsh_web, "_get_proxy_session", AsyncMock(return_value=session))
     request = Request(
         {
@@ -387,6 +452,7 @@ async def test_failed_workspace_download_releases_response_and_preserves_access_
             "method": "GET",
             "path": "/",
             "query_string": b"path=missing.pdf",
+            "headers": [],
         }
     )
     with pytest.raises(HTTPException) as error:
@@ -395,6 +461,31 @@ async def test_failed_workspace_download_releases_response_and_preserves_access_
         )
     assert error.value.status_code == (status if status in (403, 404) else 502)
     upstream.release.assert_called_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("method,status", [("GET", 206), ("GET", 416), ("HEAD", 200)])
+async def test_workspace_resume_preserves_range_headers_and_status(monkeypatch, method, status):
+    context = _context()
+    monkeypatch.setattr(dsh_web, "_resolve_scoped_surface_context", AsyncMock(return_value=context))
+    monkeypatch.setattr(dsh_web, "_resolve_terminal_target", AsyncMock(return_value=_executor_target()))
+    upstream = MagicMock(status=status, headers={
+        "Accept-Ranges": "bytes", "Content-Range": "bytes 2-5/10", "Content-Length": "4",
+        "ETag": '"stable"', "Last-Modified": "Tue, 15 Sep 2026 06:00:00 GMT",
+    })
+    session = SimpleNamespace(request=AsyncMock(return_value=upstream))
+    monkeypatch.setattr(dsh_web, "_get_proxy_session", AsyncMock(return_value=session))
+    request = Request({"type": "http", "method": method, "path": "/", "query_string": b"path=report.bin",
+                       "headers": [(b"range", b"bytes=2-5"), (b"if-range", b'"stable"'), (b"authorization", b"untrusted")]})
+    response = await dsh_web.download_dsh_chat_workspace_file(request, context.chat_id, _user())
+    assert response.status_code == status
+    assert response.headers["content-range"] == "bytes 2-5/10"
+    assert response.headers["content-length"] == "4"
+    assert response.headers["etag"] == '"stable"'
+    assert session.request.call_args.args[0] == method
+    headers = session.request.call_args.kwargs["headers"]
+    assert headers["range"] == "bytes=2-5" and headers["if-range"] == '"stable"'
+    assert headers["Authorization"] == "Bearer route-key"
 
 
 @pytest.mark.asyncio

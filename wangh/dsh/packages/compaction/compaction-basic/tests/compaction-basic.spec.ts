@@ -12,7 +12,7 @@ import {
   resolveTargetPolicy,
 } from '@deepseek-ai/dsh-compaction-basic/src/config.ts'
 import type { CompactionResult } from '@deepseek-ai/dsh-compaction'
-import LlmRuntime, { createUserMessage, CallId, CONTEXT_WINDOW_EXCEEDED_CODE, createToolResultMessage, LlmAdapter, createMessage, ReasoningEffortId } from '@deepseek-ai/dsh-llm'
+import LlmRuntime, { createUserMessage, CallId, CONTEXT_WINDOW_EXCEEDED_CODE, createToolResultMessage, LlmAdapter, LlmError, createMessage, ReasoningEffortId } from '@deepseek-ai/dsh-llm'
 import type {
   ContentBlock,
   GenerateOptions,
@@ -294,7 +294,7 @@ describe('compact configuration and defaults', () => {
       retainRatio: 0.16,
       summarizationProvider: '',
       summarizationModel: '',
-      maxTokens: 8192,
+      maxTokens: 16384,
       compactionRetries: 1,
       maxOverflowRetries: 1,
       modelPolicies: [],
@@ -685,7 +685,8 @@ describe('pressure measurement and retention', () => {
     const result = await compactIfNeeded(compact, session, 'pressure', 'fallback')
     expect(result).not.toBeNull()
     expect(session.requestHeader()?.config.model).toBe('actual')
-    expect(measure.mock.calls[0]).toEqual([session])
+    expect(measure.mock.calls[0]?.[0]).toBe(session)
+    expect(measure.mock.calls[0]?.[1]?.config).toMatchObject({ provider: 'actual', model: 'actual' })
   })
 
   it('declines when envelope pressure is high but the surface has no compactable range', async () => {
@@ -1207,6 +1208,76 @@ async function summarizerHarness(
 }
 
 describe('default one-shot summarizer', () => {
+  it('falls back to the same model only when native compaction is explicitly unsupported', async () => {
+    const { adapter, compact } = await summarizerHarness([{ type: 'text', text: checkpoint('same model') }])
+    adapter.modelInfo = { nativeCompaction: 'openai-responses' }
+    const stream = adapter.stream.bind(adapter)
+    const calls: GenerateOptions[] = []
+    vi.spyOn(adapter, 'stream').mockImplementation(async function* (options) {
+      calls.push(options)
+      if (options.nativeCompaction) throw new LlmError('No compact channel', 'NATIVE_COMPACTION_UNSUPPORTED')
+      yield* stream(options)
+    })
+    const output = await compact.runSummarize(promptInput('task history'), agent(conversation(), MODEL))
+    expect(calls).toHaveLength(2)
+    expect(calls[0]).toMatchObject({ nativeCompaction: true, provider: MODEL, model: MODEL })
+    expect(calls[1]).toMatchObject({ provider: MODEL, model: MODEL, purpose: 'compaction', maxTokens: 16384 })
+    expect(calls[1]?.nativeCompaction).toBeUndefined()
+    expect(output.summary).toEqual([{ type: 'text', text: checkpoint('same model') }])
+  })
+
+  it('fits the summary output budget into the remaining model context', async () => {
+    const { adapter, compact } = await summarizerHarness([{ type: 'text', text: checkpoint('bounded') }])
+    adapter.modelInfo = { context: { contextWindow: 2048 }, maxOutputTokens: 8192 }
+    await compact.runSummarize(promptInput('task history'), agent(conversation(), MODEL))
+    expect(adapter.lastOptions?.maxTokens).toBeGreaterThan(0)
+    expect(adapter.lastOptions?.maxTokens).toBeLessThan(2048)
+    const calls = vi.spyOn(adapter, 'stream')
+    adapter.modelInfo = { context: { contextWindow: 32 } }
+    await expect(compact.runSummarize(promptInput('task history'), agent(conversation(), MODEL)))
+      .rejects.toMatchObject({ code: CONTEXT_WINDOW_EXCEEDED_CODE })
+    expect(calls).not.toHaveBeenCalled()
+  })
+
+  it('persists native context across restore and recovers original roles when switching models', async () => {
+    const native: ContentBlock = { type: 'native-context', protocol: 'openai-responses', provider: MODEL, model: MODEL, replayIdentity: 'same-connection',
+      sessionId: 'conversation-3', output: [{ type: 'compaction', encrypted_content: 'opaque-state' }], tokens: 40 }
+    const { ctx, adapter, compact } = await summarizerHarness([native])
+    adapter.modelInfo = { nativeCompaction: 'openai-responses' }
+    const session = conversation(3, 'Keep this original task and its file history. '.repeat(120))
+    const before = session.deriveMessages()
+    const nodes = [...session.surface.nodes]
+    await compact.compactRegion(nodes[0]!, nodes[3]!, agent(session, MODEL), SIGNAL)
+    expect(adapter.lastOptions).toMatchObject({ provider: MODEL, model: MODEL, nativeCompaction: true, purpose: 'compaction' })
+    expect(session.deriveMessages()[0]?.content).toEqual([native])
+    expect(session.resolveNativeContext(session.deriveMessages(), { provider: 'other', model: 'other' })).toEqual(before)
+    const restored = Session.create(session.id, JSON.parse(JSON.stringify(session.events)))
+    expect(restored.deriveMessages()[0]?.content).toEqual([native])
+    expect(restored.resolveNativeContext(restored.deriveMessages(), { provider: MODEL, model: MODEL })).toEqual(session.deriveMessages())
+    expect(restored.resolveNativeContext(restored.deriveMessages(), { provider: 'next-run', model: MODEL })).toEqual(session.deriveMessages())
+    expect(restored.resolveNativeContext(restored.deriveMessages(), { provider: 'other', model: 'other' })).toEqual(before)
+    const nativeSize = ctx.tokenMeter.measure(restored).totalTokens
+    expect(ctx.tokenMeter.measure(restored, { config: { provider: 'next-run', model: MODEL } }).surfaceTokens)
+      .toBe(ctx.tokenMeter.measure(restored).surfaceTokens)
+    const portableSize = ctx.tokenMeter.measure(restored, { config: { provider: 'other', model: 'other' } }).totalTokens
+    expect(portableSize).toBeGreaterThan(nativeSize)
+    const fork = Session.create(SessionId('native-fork'), JSON.parse(JSON.stringify(session.events)))
+    expect(fork.resolveNativeContext(fork.deriveMessages(), { provider: 'child-run', model: MODEL })).toEqual(before)
+  })
+
+  it('keeps exact successful file operations and merges prior file checkpoints', async () => {
+    const { compact } = await summarizerHarness([{ type: 'text', text: checkpoint('files') }])
+    const messages = [
+      createUserMessage({ source: { kind: 'plugin', plugin: 'compact' }, content: [{ type: 'text', text: '<read-files>\n/work/a.ts\n</read-files>' }] }),
+      createMessage({ role: 'assistant', source: { kind: 'model', provider: MODEL, model: MODEL }, content: [
+        { type: 'tool-call', id: CallId('edit'), name: 'str_replace_editor', arguments: '{"command":"str_replace","path":"/work/a.ts"}' },
+        { type: 'tool-call', id: CallId('read'), name: 'read_file', arguments: '{"path":"/work/b.ts"}' },
+      ] }),
+    ]
+    const result = await compact.runSummarize({ messages }, agent(conversation(), MODEL))
+    expect(result.summary.at(-1)).toEqual({ type: 'text', text: '\n\n<read-files>\n/work/b.ts\n</read-files>\n\n<modified-files>\n/work/a.ts\n</modified-files>' })
+  })
+
   it('requires complete raw output when a subclass marks one local LLM stream call', () => {
     expectTypeOf<{
       summary: ContentBlock[]
@@ -1298,9 +1369,9 @@ describe('default one-shot summarizer', () => {
     expect(lastText).toContain('## Primary Request and Intent')
   })
 
-  it('applies the routed model policy to a standalone summary request', async () => {
-    const { ctx, compact } = await summarizerHarness(
-      [{ type: 'text', text: 'unused default summary' }],
+  it('applies the routed budget while keeping the current model for a summary request', async () => {
+    const { ctx, adapter, compact } = await summarizerHarness(
+      [{ type: 'text', text: checkpoint('policy summary') }],
       undefined,
       MODEL,
       {
@@ -1328,24 +1399,25 @@ describe('default one-shot summarizer', () => {
     }, agent(conversation(1), 'fallback'))
 
     expect(output).toMatchObject({
-      provider: 'policy-summary',
-      model: 'policy-summary',
+      provider: MODEL,
+      model: MODEL,
       maxTokens: 222,
     })
-    expect(policyAdapter.lastOptions).toMatchObject({
-      provider: 'policy-summary',
-      model: 'policy-summary',
+    expect(policyAdapter.lastOptions).toBeUndefined()
+    expect(adapter.lastOptions).toMatchObject({
+      provider: MODEL,
+      model: MODEL,
       maxTokens: 222,
     })
-    expect(policyAdapter.lastOptions?.system).toContain('Do NOT continue the conversation.')
-    const content = policyAdapter.lastOptions?.messages[0]?.content
+    expect(adapter.lastOptions?.system).toContain('Do NOT continue the conversation.')
+    const content = adapter.lastOptions?.messages[0]?.content
     expect(content).toHaveLength(1)
     const block = content?.[0]
     expect(block?.type).toBe('text')
     expect(block?.type === 'text' ? block.text : '').toContain('[System]: WARM SYSTEM')
   })
 
-  it('inherits and records a supported current-model effort and respects its configured output cap', async () => {
+  it('uses a lower supported summary effort instead of exhausting the cap with conversation thinking', async () => {
     const { adapter, compact } = await summarizerHarness([{ type: 'text', text: checkpoint('short checkpoint') }])
     adapter.modelInfo = {
       defaultMaxTokens: 1024,
@@ -1361,22 +1433,22 @@ describe('default one-shot summarizer', () => {
     })
     const nodes = [...session.surface.nodes]
     await compact.compactRegion(nodes[0]!, nodes[3]!, agent(session, MODEL), SIGNAL)
-    expect(adapter.lastOptions).toMatchObject({ reasoningEffort: 'high', maxTokens: 1024, purpose: 'compaction' })
+    expect(adapter.lastOptions).toMatchObject({ reasoningEffort: 'medium', maxTokens: 1024, purpose: 'compaction' })
     expect(session.events.findLast(event => event.type === 'compaction/summary')?.data)
-      .toMatchObject({ provider: MODEL, model: MODEL, reasoningEffort: 'high', maxTokens: 1024 })
+      .toMatchObject({ provider: MODEL, model: MODEL, reasoningEffort: 'medium', maxTokens: 1024 })
     expect(session.surface.nodes).toContain(nodes.at(-1))
   })
 
   it.each([
     { efforts: ['medium', 'high'], defaultEffort: 'medium' },
     { efforts: [], defaultEffort: undefined },
-  ])('uses the independent summary model capabilities instead of inheriting low: $efforts', async ({ efforts, defaultEffort }) => {
-    const { ctx, compact } = await summarizerHarness([{ type: 'text', text: 'unused' }], undefined, MODEL, {
+  ])('uses current-model capabilities even when a different summary model is configured: $efforts', async ({ efforts, defaultEffort }) => {
+    const { ctx, adapter, compact } = await summarizerHarness([{ type: 'text', text: checkpoint('summary') }], undefined, MODEL, {
       auto: false, summarizationProvider: 'summary', summarizationModel: 'summary',
     })
     const summaryAdapter = new ScriptedAdapter([{ type: 'text', text: checkpoint('summary') }])
     if (defaultEffort !== undefined) {
-      summaryAdapter.modelInfo = {
+      adapter.modelInfo = {
         reasoning: {
           efforts: efforts.map(id => ({ id: ReasoningEffortId(id), name: id })),
           defaultEffort: ReasoningEffortId(defaultEffort),
@@ -1390,7 +1462,8 @@ describe('default one-shot summarizer', () => {
       reason: 'initial',
     })
     await compact.runSummarize(promptInput('history'), agent(session, MODEL))
-    expect(summaryAdapter.lastOptions?.reasoningEffort).toBe(defaultEffort)
+    expect(summaryAdapter.lastOptions).toBeUndefined()
+    expect(adapter.lastOptions?.reasoningEffort).toBe(defaultEffort)
   })
 
   it('quotes tool calls and bounds their results without changing durable history', async () => {

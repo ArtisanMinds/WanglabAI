@@ -22,6 +22,8 @@ A browser abort or socket close cancels the corresponding host stream; plugin te
 
 ## Verification
 
+Browser stream cancellation and socket errors settle the iterator independently of the closing handshake. The terminal inbox event is idempotent and rejects subsequent frames, so an absent or delayed close event cannot block reconnection. Already-aborted signals create no socket. Client regressions exercise cancellation and errors with a socket that remains in `CLOSING` without emitting `close`.
+
 Webserver contract tests pin upgrade-pathname dispatch, duplicate-registration rejection, disposal, and teardown; connection real-network tests pin each WebSocket's trust check, open, schema envelope, frame order, stream error, and close cancellation; client tests also prove that downlinks create `ws:`/`wss:` URLs while unary calls and `respond` still use HTTP `fetch`. The assembled keyless browser replay continues to cover Chromium, a real host, HTTP uplink, and the full WebSocket downlink chain.
 
 ## Alternatives considered

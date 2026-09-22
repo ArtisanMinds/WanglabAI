@@ -50,6 +50,7 @@ interface WorkspaceFilePanelProps {
   downloadUrl?: (path: string) => string
   changeEntry?: (path: string, action: 'rename' | 'trash', name?: string) => Promise<void>
   listChanges?: () => WorkspaceFileChange[]
+  compareFiles?: import('../contract/file-comparison.ts').CompareWorkspaceFiles
   manualChanges?: readonly WorkspaceManualFileChange[]
   changeVersion?: number | undefined
   onOpenChange?: (change: WorkspaceFileChange) => void
@@ -618,6 +619,7 @@ export function WorkspaceFilePanel({
   changeVersion,
   onOpenChange,
   onReference,
+  compareFiles,
   onOpenFile,
   onCloseFile,
   onDirectoryChange,
@@ -1111,7 +1113,10 @@ export function WorkspaceFilePanel({
           </button>
         </Tooltip>
         {listChanges !== undefined && onOpenChange !== undefined && (
-          <FileChangesMenu listChanges={listChanges} manualChanges={manualChanges} onOpenChange={onOpenChange} revision={changeVersion} t={t} />
+          <FileChangesMenu listChanges={listChanges} manualChanges={manualChanges} onOpenChange={onOpenChange} revision={changeVersion}
+            {...(compareFiles === undefined ? {} : { compareFiles })}
+            files={treeEntries.filter(({ entry }) => entry.kind === 'file').map(({ entry }) => relativePath(workspaceRoot, entry.path))}
+            currentPath={path === undefined ? undefined : relativePath(workspaceRoot, path)} scope={browserKey} t={t} />
         )}
         {uploadFile !== undefined && (
           <Tooltip

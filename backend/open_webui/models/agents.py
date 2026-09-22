@@ -30,6 +30,7 @@ from open_webui.internal.db import Base, get_db_context
 from open_webui.models.projects import Project
 from open_webui.utils.agent_workspace import conversation_workspace_path
 from open_webui.utils.new_api_billing import (
+    authoritative_new_api_cost,
     new_api_log_usage,
     new_api_quota_cost,
 )
@@ -1772,6 +1773,17 @@ class AgentsTable:
             )
             return [AgentRunModel.model_validate(row) for row in rows]
 
+    def has_run_for_chat(
+        self, user_id: str, chat_id: str, db: Optional[Session] = None
+    ) -> bool:
+        with _db_context(db) as session:
+            return (
+                session.query(AgentRun.id)
+                .filter(AgentRun.user_id == user_id, AgentRun.chat_id == chat_id)
+                .first()
+                is not None
+            )
+
     def get_executing_run_for_user(
         self,
         user_id: str,
@@ -3165,6 +3177,10 @@ class AgentsTable:
 
             def merge_existing(existing: AgentUsage) -> AgentUsageModel:
                 changed = False
+                incoming_provider_usage = provider_usage or {}
+                incoming_cost = cost or {}
+                incoming_settled = bool(authoritative_new_api_cost(incoming_cost))
+                already_settled = bool(authoritative_new_api_cost(existing.cost or {}))
                 token_fields = (
                     "uncached_input_tokens",
                     "cache_read_tokens",
@@ -3175,11 +3191,19 @@ class AgentsTable:
                 for field in token_fields:
                     incoming = max(0, int(usage.get(field) or 0))
                     current = max(0, int(getattr(existing, field) or 0))
-                    if incoming > current:
+                    if (incoming_settled and incoming != current) or (
+                        not already_settled and not incoming_settled and incoming > current
+                    ):
                         setattr(existing, field, incoming)
                         changed = True
 
-                if usage.get("total_tokens") is not None:
+                if incoming_settled:
+                    incoming_total = usage.get("total_tokens")
+                    incoming_total = max(0, int(incoming_total)) if incoming_total is not None else None
+                    if existing.total_tokens != incoming_total:
+                        existing.total_tokens = incoming_total
+                        changed = True
+                elif not already_settled and usage.get("total_tokens") is not None:
                     incoming_total = max(0, int(usage["total_tokens"]))
                     if existing.total_tokens is None or incoming_total > int(
                         existing.total_tokens
@@ -3187,16 +3211,16 @@ class AgentsTable:
                         existing.total_tokens = incoming_total
                         changed = True
 
-                incoming_provider_usage = provider_usage or {}
-                merged_provider_usage = {
-                    **(existing.provider_usage or {}),
-                    **incoming_provider_usage,
-                }
+                merged_provider_usage = (
+                    {**incoming_provider_usage, **(existing.provider_usage or {})}
+                    if already_settled and not incoming_settled
+                    else {**(existing.provider_usage or {}), **incoming_provider_usage}
+                )
                 # A late authoritative New API receipt supersedes the
                 # provisional marker written when the response arrived before
                 # the consume log.  Do not leave stale ``pending`` metadata in
                 # the durable receipt after a successful reconciliation.
-                if incoming_provider_usage.get(
+                if already_settled or incoming_provider_usage.get(
                     "new_api_billing_source"
                 ) == "new_api" and not incoming_provider_usage.get(
                     "new_api_billing_pending"
@@ -3210,7 +3234,6 @@ class AgentsTable:
                     existing.provider_response_id = provider_response_id
                     changed = True
 
-                incoming_cost = cost or {}
                 merged_cost = {**(existing.cost or {}), **incoming_cost}
                 if incoming_cost.get(
                     "new_api_billing_source"
@@ -3250,11 +3273,15 @@ class AgentsTable:
                 lease_owner=lease_owner,
                 lease_generation=lease_generation,
             )
+            request_id = (provider_usage or {}).get("new_api_request_id")
+            identities = [AgentUsage.idempotency_key == idempotency_key]
+            if request_id:
+                identities.append(AgentUsage.provider_usage["new_api_request_id"].as_string() == request_id)
             existing = (
                 session.query(AgentUsage)
                 .filter(
                     AgentUsage.run_id == run_id,
-                    AgentUsage.idempotency_key == idempotency_key,
+                    or_(*identities),
                 )
                 .first()
             )
@@ -3304,16 +3331,10 @@ class AgentsTable:
         *,
         limit: int = 100,
         before_ms: Optional[int] = None,
+        after: Optional[tuple[int, str]] = None,
         db: Optional[Session] = None,
     ) -> list[tuple[AgentUsageModel, AgentRunModel]]:
-        """Return durable relay receipts whose New API log is still pending.
-
-        ``provider_usage`` and ``cost`` are JSON columns and older supported
-        databases do not all expose the same JSON operators.  The textual
-        pre-filter keeps the query bounded on PostgreSQL and SQLite alike;
-        the Python check below remains authoritative and avoids treating an
-        unrelated serialized field as a pending marker.
-        """
+        """Page pending receipts so an unavailable old log cannot starve new charges."""
         page_size = min(max(int(limit), 1), 1000)
         with _db_context(db) as session:
             query = (
@@ -3321,16 +3342,24 @@ class AgentsTable:
                 .join(AgentRun, AgentRun.id == AgentUsage.run_id)
                 .filter(
                     or_(
-                        AgentUsage.provider_usage.cast(Text).like(
-                            "%new_api_billing_pending%"
-                        ),
-                        AgentUsage.cost.cast(Text).like("%new_api_billing_pending%"),
+                        AgentUsage.provider_usage["new_api_billing_pending"].as_boolean().is_(True),
+                        AgentUsage.cost["new_api_billing_pending"].as_boolean().is_(True),
                     )
                 )
-                .order_by(AgentUsage.created_at.asc())
+                .filter(func.coalesce(
+                    func.nullif(AgentUsage.provider_usage["new_api_request_id"].as_string(), ""),
+                    func.nullif(AgentUsage.cost["new_api_request_id"].as_string(), ""),
+                    func.nullif(AgentUsage.provider_response_id, ""),
+                ).isnot(None))
+                .order_by(AgentUsage.created_at.asc(), AgentUsage.id.asc())
             )
             if before_ms is not None:
                 query = query.filter(AgentUsage.created_at <= int(before_ms))
+            if after is not None:
+                query = query.filter(or_(
+                    AgentUsage.created_at > after[0],
+                    and_(AgentUsage.created_at == after[0], AgentUsage.id > after[1]),
+                ))
             # A malformed/legacy marker without a request id must not starve
             # valid receipts later in the ordered page.
             rows = query.limit(min(page_size * 4, 4000)).all()
@@ -3372,57 +3401,53 @@ class AgentsTable:
         include_metadata: bool = True,
     ) -> dict:
         with _db_context(db) as session:
-            row = (
-                session.query(
-                    func.coalesce(func.sum(AgentUsage.uncached_input_tokens), 0),
-                    func.coalesce(func.sum(AgentUsage.cache_read_tokens), 0),
-                    func.coalesce(func.sum(AgentUsage.cache_write_tokens), 0),
-                    func.coalesce(func.sum(AgentUsage.output_tokens), 0),
-                    func.coalesce(func.sum(AgentUsage.reasoning_tokens), 0),
-                    func.coalesce(func.sum(AgentUsage.total_tokens), 0),
-                    func.count(AgentUsage.id),
-                    func.count(AgentUsage.total_tokens),
-                )
+            items = (
+                session.query(AgentUsage)
                 .filter(AgentUsage.run_id == run_id)
-                .one()
+                .all()
             )
-            input_tokens = int(row[0]) + int(row[1]) + int(row[2])
-            totals = {
-                "uncached_input_tokens": int(row[0]),
-                "cache_read_tokens": int(row[1]),
-                "cache_write_tokens": int(row[2]),
-                "output_tokens": int(row[3]),
-                "reasoning_tokens": int(row[4]),
-                "input_tokens": input_tokens,
-                "prompt_tokens": input_tokens,
-                "completion_tokens": int(row[3]),
-            }
-            if int(row[6]) > 0 and int(row[6]) == int(row[7]):
-                totals["total_tokens"] = int(row[5])
-            costs = session.query(
-                AgentUsage.cost,
-                AgentUsage.provider_usage,
-            ).filter(AgentUsage.run_id == run_id)
-            for cost, provider_usage in costs:
-                if (
-                    not include_metadata
-                    and isinstance(provider_usage, dict)
-                    and provider_usage.get("wanglab_request_purpose")
-                    in _METADATA_REQUEST_PURPOSES
-                ):
-                    continue
-                if not isinstance(cost, dict):
-                    continue
+            if not include_metadata:
+                items = [item for item in items if (item.provider_usage or {}).get(
+                    "wanglab_request_purpose"
+                ) not in _METADATA_REQUEST_PURPOSES]
+            receipts = {}
+            for item in items:
+                request_id = (item.provider_usage or {}).get("new_api_request_id") or (item.cost or {}).get("new_api_request_id")
+                if request_id:
+                    rank = (
+                        bool(authoritative_new_api_cost(item.cost or {})),
+                        isinstance((item.provider_usage or {}).get("new_api_log"), dict),
+                        item.total_tokens is not None,
+                    )
+                    if request_id not in receipts or rank >= receipts[request_id][0]:
+                        receipts[request_id] = (rank, item)
+            # A relay receipt and its native assistant event represent one call.
+            # Keep the native-only fallback for historical non-relay sessions.
+            items = [item for _, item in receipts.values()] if receipts else items
+            fields = ("uncached_input_tokens", "cache_read_tokens", "cache_write_tokens", "output_tokens", "reasoning_tokens")
+            totals = dict.fromkeys(fields, 0)
+            reported_totals = []
+            for item in items:
+                cost = item.cost or {}
+                log = (item.provider_usage or {}).get("new_api_log")
+                usage = (
+                    new_api_log_usage(log)
+                    if isinstance(log, dict) and authoritative_new_api_cost(cost)
+                    else {field: getattr(item, field) for field in (*fields, "total_tokens")}
+                )
+                for field in fields:
+                    totals[field] += int(usage.get(field) or 0)
+                if usage.get("total_tokens") is not None:
+                    reported_totals.append(int(usage["total_tokens"]))
                 for key, value in cost.items():
-                    # Cost metadata is stored next to monetary values so the
-                    # raw New API receipt can be replayed.  Only aggregate
-                    # actual cost fields; in particular, the quota conversion
-                    # denominator (``new_api_quota_per_unit``) must never be
-                    # reported as a charge for the run.
                     if key not in USAGE_COST_KEYS and key != "new_api_quota":
                         continue
                     if isinstance(value, (int, float)) and not isinstance(value, bool):
                         totals[key] = totals.get(key, 0) + value
+            input_tokens = sum(totals[field] for field in fields[:3])
+            totals.update(input_tokens=input_tokens, prompt_tokens=input_tokens, completion_tokens=totals["output_tokens"])
+            if items and len(reported_totals) == len(items):
+                totals["total_tokens"] = sum(reported_totals)
             return totals
 
     def billing_summary(
@@ -3486,6 +3511,7 @@ class AgentsTable:
                 total = Decimal(0)
                 settled = False
                 pending = False
+                receipts: dict[str, tuple[Optional[Decimal], bool]] = {}
                 for item in items:
                     provider_usage = (
                         item.provider_usage
@@ -3503,13 +3529,21 @@ class AgentsTable:
                         provider_usage.get("new_api_billing_pending") is True
                         or cost.get("new_api_billing_pending") is True
                     ):
-                        pending = True
+                        if request_id:
+                            receipts.setdefault(request_id, (None, True))
+                        else:
+                            pending = True
                         continue
                     if source != "new_api" or not request_id:
                         continue
                     price = _settled_usage_price(cost)
                     if price is None:
-                        pending = True
+                        receipts.setdefault(request_id, (None, True))
+                        continue
+                    receipts[request_id] = (price, False)
+                for price, waiting in receipts.values():
+                    pending = pending or waiting
+                    if price is None:
                         continue
                     total += price
                     settled = True
@@ -3538,8 +3572,21 @@ class AgentsTable:
                 visible_runs[turn] = run
             turn_costs = {}
             turn_usages = {}
+            turn_options = {}
             turn_cost, turn_pending = total_for(rows_by_run.get(latest.id, []))
             for turn, run in visible_runs.items():
+                options = (run.config or {}).get("generation_options")
+                if isinstance(options, dict):
+                    projected = {"model": run.model_id}
+                    image = options.get("imageGeneration")
+                    if isinstance(image, dict):
+                        from open_webui.utils.image_generation import normalize_image_options
+
+                        try:
+                            projected["imageGeneration"] = normalize_image_options(image)
+                        except ValueError:
+                            pass
+                    turn_options[str(turn)] = projected
                 turn_rows = rows_by_run.get(run.id, [])
                 cost, _ = total_for(turn_rows)
                 if cost is not None:
@@ -3563,6 +3610,7 @@ class AgentsTable:
                 "turnCost": _decimal_text(turn_cost or Decimal(0)),
                 "turnCosts": turn_costs,
                 **({"turnUsages": turn_usages} if turn_usages else {}),
+                **({"turnOptions": turn_options} if turn_options else {}),
                 "conversationCost": _decimal_text(conversation_cost or Decimal(0)),
                 "currency": "CNY",
             }

@@ -13,7 +13,7 @@ const TOOLS = [
   { name: 'web_search', description: 'Search the web', enabled: false },
   { name: 'subagent', description: 'Delegate work', enabled: false, group: 'subagents' as const },
   { name: 'subagent_fork', description: 'Fork work', enabled: false, group: 'subagents' as const },
-  { name: 'workflow', description: 'Run workflow', enabled: false, group: 'subagents' as const },
+  { name: 'workflow', description: 'Run workflow', enabled: false, group: 'workflow' as const },
 ]
 
 function props(preset = 'standard') {
@@ -31,26 +31,48 @@ function props(preset = 'standard') {
 afterEach(cleanup)
 
 describe('Extensions', () => {
-  it('places the disabled-by-default subagent switch before Goal and Market', async () => {
+  it('places independent, disabled-by-default delegation switches before Goal and Market', async () => {
     const value = props()
     render(<ExtensionControl {...value} />)
     fireEvent.click(screen.getByRole('button', { name: 'Extensions' }))
-    expect(screen.getAllByRole('menuitem').map(item => item.textContent)).toEqual(['Subagents', 'Goal', 'Market'])
+    expect(screen.getAllByRole('menuitem').map(item => item.textContent)).toEqual(['Subagents', 'Workflows', 'Goal', 'Market'])
     await waitFor(() => { expect(value.listTools).toHaveBeenCalledOnce() })
     expect(screen.getByRole('menuitem', { name: 'Subagents' }).getAttribute('aria-pressed')).toBe('false')
+    expect(screen.getByRole('menuitem', { name: 'Workflows' }).getAttribute('aria-pressed')).toBe('false')
   })
 
-  it('toggles every delegation route together and preserves ordinary tools', async () => {
+  it('toggles subagents without enabling workflows and preserves ordinary tools', async () => {
     const value = props()
     render(<ExtensionControl {...value} />)
     fireEvent.click(screen.getByRole('button', { name: 'Extensions' }))
     const subagents = screen.getByRole('menuitem', { name: 'Subagents' }) as HTMLButtonElement
     await waitFor(() => { expect(subagents.disabled).toBe(false) })
     fireEvent.click(subagents)
-    await waitFor(() => { expect(subagents.getAttribute('aria-pressed')).toBe('true') })
-    expect(value.selectTools).toHaveBeenLastCalledWith(['read', 'subagent', 'subagent_fork', 'workflow'], true)
+    await waitFor(() => { expect(subagents.getAttribute('aria-pressed')).toBe('true'); expect(subagents.disabled).toBe(false) })
+    expect(value.selectTools).toHaveBeenLastCalledWith(['read', 'subagent', 'subagent_fork'], true)
+    expect(screen.getByRole('menuitem', { name: 'Workflows' }).getAttribute('aria-pressed')).toBe('false')
     fireEvent.click(subagents)
-    await waitFor(() => { expect(subagents.getAttribute('aria-pressed')).toBe('false') })
+    await waitFor(() => { expect(subagents.getAttribute('aria-pressed')).toBe('false'); expect(subagents.disabled).toBe(false) })
+    expect(value.selectTools).toHaveBeenLastCalledWith(['read'], false)
+  })
+
+  it('preserves workflow consent when subagents are switched off', async () => {
+    const value = props()
+    render(<ExtensionControl {...value} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Extensions' }))
+    const subagents = screen.getByRole('menuitem', { name: 'Subagents' }) as HTMLButtonElement
+    const workflows = screen.getByRole('menuitem', { name: 'Workflows' }) as HTMLButtonElement
+    await waitFor(() => { expect(subagents.disabled).toBe(false) })
+    fireEvent.click(subagents)
+    await waitFor(() => { expect(subagents.getAttribute('aria-pressed')).toBe('true'); expect(subagents.disabled).toBe(false) })
+    fireEvent.click(workflows)
+    await waitFor(() => { expect(workflows.getAttribute('aria-pressed')).toBe('true'); expect(workflows.disabled).toBe(false) })
+    fireEvent.click(subagents)
+    await waitFor(() => { expect(subagents.getAttribute('aria-pressed')).toBe('false'); expect(subagents.disabled).toBe(false) })
+    expect(workflows.getAttribute('aria-pressed')).toBe('true')
+    expect(value.selectTools).toHaveBeenLastCalledWith(['read', 'workflow'], true)
+    fireEvent.click(workflows)
+    await waitFor(() => { expect(workflows.getAttribute('aria-pressed')).toBe('false'); expect(workflows.disabled).toBe(false) })
     expect(value.selectTools).toHaveBeenLastCalledWith(['read'], false)
   })
 
@@ -63,12 +85,20 @@ describe('Extensions', () => {
     expect(screen.queryByRole('menu')).toBeNull()
   })
 
-  it('opens Market directly from Chat without offering goals or Skills', async () => {
+  it('keeps Chat focused on search without a Market entry', async () => {
     const value = props('minimal')
     render(<ExtensionControl {...value} />)
     expect(value.listTools).not.toHaveBeenCalled()
     fireEvent.click(screen.getByRole('button', { name: 'Extensions' }))
-    expect(screen.getAllByRole('menuitem').map(item => item.textContent)).toEqual(['Search', 'Market'])
+    expect(screen.getAllByRole('menuitem').map(item => item.textContent)).toEqual(['Search'])
+    expect(value.openMarket).not.toHaveBeenCalled()
+    await waitFor(() => { expect(value.listTools).toHaveBeenCalledOnce() })
+  })
+
+  it('opens Market from Work', async () => {
+    const value = props()
+    render(<ExtensionControl {...value} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Extensions' }))
     fireEvent.click(screen.getByRole('menuitem', { name: 'Market' }))
     expect(value.openMarket).toHaveBeenCalledOnce()
     await waitFor(() => { expect(value.listTools).toHaveBeenCalledOnce() })
@@ -83,10 +113,10 @@ describe('Extensions', () => {
     await waitFor(() => { expect(search.disabled).toBe(false) })
     expect(search.getAttribute('aria-pressed')).toBe('false')
     fireEvent.click(search)
-    await waitFor(() => { expect(search.getAttribute('aria-pressed')).toBe('true') })
+    await waitFor(() => { expect(search.getAttribute('aria-pressed')).toBe('true'); expect(search.disabled).toBe(false) })
     expect(value.selectTools).toHaveBeenCalledWith(['read', 'web_search'])
     fireEvent.click(search)
-    await waitFor(() => { expect(search.getAttribute('aria-pressed')).toBe('false') })
+    await waitFor(() => { expect(search.getAttribute('aria-pressed')).toBe('false'); expect(search.disabled).toBe(false) })
     expect(value.selectTools).toHaveBeenLastCalledWith(['read'])
     fireEvent.click(screen.getByRole('button', { name: 'Extensions' }))
     fireEvent.click(screen.getByRole('button', { name: 'Extensions' }))
@@ -100,5 +130,40 @@ describe('Extensions', () => {
     view.rerender(<ExtensionControl {...props()} />)
     fireEvent.click(screen.getByRole('button', { name: 'Extensions' }))
     expect(screen.queryByRole('menuitem', { name: 'Search' })).toBeNull()
+  })
+
+  it('shows a choice immediately and restores it when the host rejects the save', async () => {
+    const value = props()
+    let reject!: (reason: Error) => void
+    value.selectTools = vi.fn(() => new Promise<readonly string[]>((_resolve, fail) => { reject = fail }))
+    render(<ExtensionControl {...value} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Extensions' }))
+    const subagents = screen.getByRole('menuitem', { name: 'Subagents' }) as HTMLButtonElement
+    await waitFor(() => { expect(subagents.disabled).toBe(false) })
+    fireEvent.click(subagents)
+    expect(subagents.getAttribute('aria-pressed')).toBe('true')
+    expect(subagents.disabled).toBe(true)
+    reject(new Error('Could not save this choice'))
+    await waitFor(() => { expect(subagents.disabled).toBe(false) })
+    expect(subagents.getAttribute('aria-pressed')).toBe('false')
+    expect(screen.getByText('Could not save this choice')).toBeTruthy()
+  })
+
+  it('discards a completed save after the conversation mode has changed', async () => {
+    const value = props()
+    let resolve!: (names: readonly string[]) => void
+    value.selectTools = vi.fn(() => new Promise<readonly string[]>(done => { resolve = done }))
+    const view = render(<ExtensionControl {...value} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Extensions' }))
+    const subagents = screen.getByRole('menuitem', { name: 'Subagents' }) as HTMLButtonElement
+    await waitFor(() => { expect(subagents.disabled).toBe(false) })
+    fireEvent.click(subagents)
+    view.rerender(<ExtensionControl {...props('minimal')} />)
+    resolve(['read', 'subagent'])
+    fireEvent.click(screen.getByRole('button', { name: 'Extensions' }))
+    const search = screen.getByRole('menuitem', { name: 'Search' }) as HTMLButtonElement
+    await waitFor(() => { expect(search.disabled).toBe(false) })
+    expect(search.getAttribute('aria-pressed')).toBe('false')
+    expect(screen.queryByRole('menuitem', { name: 'Subagents' })).toBeNull()
   })
 })

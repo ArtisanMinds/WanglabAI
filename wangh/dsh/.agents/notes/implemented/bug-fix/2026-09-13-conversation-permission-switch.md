@@ -18,6 +18,8 @@ WanglabAI browser terminal identities include user, conversation, and workspace.
 
 Market mode and terminal-permission defaults use authenticated per-user settings and the shared segmented control. The one-time initialization sets Chat as every user's default while retaining their custom modes and other preferences. Later selections affect fresh conversations only. Full access uses the existing confirmation dialog; resuming a Session preserves its logged permissions. The existing mode roster refresh accepts only the same-origin parent notification, preserving existing conversations and explicit staged choices. Historical permission results use the current locale's built-in preset labels.
 
+Embedded Full access confirmation belongs to OpenWebUI's shared `FullAccessConfirmation`, which composes the existing `ConfirmDialog`. General Settings and the conversation picker share its acknowledgement, actions, geometry, and translations. Their descriptions distinguish new-conversation defaults from current-conversation terminal cleanup. The iframe callback accepts only a correlated same-origin parent response; navigation, unmounting, or becoming busy cancels the request before permission submission. This uses no polling or server request before consent. Standalone DSH retains the native risk dialog.
+
 ## Alternatives considered
 
 Removing the sandbox guard would let a terminal keep broader access after the UI displays a restricted mode. Automatically closing every quiet shell could discard unobserved background work. Reusing the existing maintenance lifecycle avoids an additional prompt queue or lifecycle controller.

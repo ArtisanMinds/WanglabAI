@@ -124,8 +124,29 @@
   font: inherit;
   background: none;
   padding: 0;
+  white-space: inherit;
+  overflow-wrap: inherit;
 }
 
 .plain {
   color: var(--dsw-alias-label-primary);
 }
+
+.iconButton:disabled { opacity: 0.4; cursor: default; }
+
+.editor {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  padding: 16px;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: var(--dsw-alias-label-primary);
+  font: var(--dsl-code-block-content-font);
+  resize: vertical;
+  tab-size: 2;
+}
+
+.error { padding: 8px 16px; color: var(--dsw-alias-state-error-primary); font: var(--dsw-font-xs-13); }

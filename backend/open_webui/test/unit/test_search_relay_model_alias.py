@@ -360,8 +360,8 @@ async def test_native_relay_rejects_disabled_connection_before_provider_call(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("terminal", [None, "response.completed", "response.incomplete", "response.failed", "error"])
-async def test_responses_relay_forwards_conversation_search_tool_unchanged(monkeypatch, terminal):
+@pytest.mark.parametrize("terminal,compact", [(None, True), *[(kind, False) for kind in (None, "response.completed", "response.incomplete", "response.failed", "error")]])
+async def test_responses_relay_forwards_conversation_search_tool_unchanged(monkeypatch, terminal, compact):
     run = SimpleNamespace(
         id="run-responses",
         model_id="conversation-model",
@@ -373,6 +373,7 @@ async def test_responses_relay_forwards_conversation_search_tool_unchanged(monke
         state=SimpleNamespace(metadata={}),
     )
     observed = {}
+    compact_output = [{"type": "compaction", "encrypted_content": "opaque-state"}]
 
     async def resolve_run(*_args, **kwargs):
         observed["resolve"] = kwargs
@@ -412,7 +413,7 @@ async def test_responses_relay_forwards_conversation_search_tool_unchanged(monke
             return json.dumps(
                 {
                     "id": "response-conversation",
-                    "output": [],
+                    "output": compact_output if compact else [],
                     "usage": {"input_tokens": 1, "output_tokens": 1},
                 }
             ).encode()
@@ -449,13 +450,12 @@ async def test_responses_relay_forwards_conversation_search_tool_unchanged(monke
         request,
         {
             "model": "conversation-model",
-            "input": "query",
-            "store": False,
-            "tools": [{"type": "web_search"}],
-            "max_tool_calls": 5,
+            "input": compact_output if compact else "query",
+            **({} if compact else {"store": False, "tools": [{"type": "web_search"}], "max_tool_calls": 5}),
         },
         "run-responses",
         _user(),
+        compact=compact,
     )
 
     assert response.status_code == 200
@@ -473,10 +473,17 @@ async def test_responses_relay_forwards_conversation_search_tool_unchanged(monke
     }
     assert observed["upstream"] == ("conversation-model", model)
     post_url, post_kwargs = observed["post"]
-    assert post_url == "https://provider.test/v1/responses"
+    assert post_url == "https://provider.test/v1/responses" + ("/compact" if compact else "")
     assert post_kwargs["json"]["model"] == "gpt-5-mini"
-    assert post_kwargs["json"]["tools"] == [{"type": "web_search"}]
-    assert post_kwargs["json"]["max_tool_calls"] == 5
+    if compact:
+        assert post_kwargs["json"]["input"] == compact_output
+        assert "tools" not in post_kwargs["json"]
+        assert json.loads(response.body)["output"] == compact_output
+        assert observed["billing"]["request_purpose"] == "compaction"
+        assert observed["billing"]["credit_api_path"].endswith("/responses/compact")
+    else:
+        assert post_kwargs["json"]["tools"] == [{"type": "web_search"}]
+        assert post_kwargs["json"]["max_tool_calls"] == 5
     assert observed["billing"]["credit_model_id"] == "conversation-model"
     assert observed["closed"] is True
 

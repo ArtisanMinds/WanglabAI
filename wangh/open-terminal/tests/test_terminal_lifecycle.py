@@ -67,11 +67,14 @@ async def test_second_terminal_connection_keeps_first_shell(terminal, monkeypatc
         "backend": "pty",
         "process": SimpleNamespace(poll=lambda: None),
         "connected": True,
+        "user_id": "user-a",
+        "chat_id": "chat-a",
     }
     terminal._terminal_sessions["fixed-terminal-id"] = session
     cleanup = Mock()
     monkeypatch.setattr(terminal, "_cleanup_session", cleanup)
     websocket = SimpleNamespace(
+        headers={"x-user-id": "user-a", "x-session-id": "chat-a"},
         accept=AsyncMock(),
         receive_text=AsyncMock(return_value=json.dumps({
             "type": "auth", "token": "terminal-test-key",
@@ -171,21 +174,81 @@ async def test_killed_process_retains_its_final_output(terminal, tmp_path):
     terminal._processes[process.id] = process
     process.log_task = asyncio.create_task(log.log_process(process))
     await started.wait()
+    request = SimpleNamespace(headers={})
 
-    stopping = asyncio.create_task(terminal.kill_process(process.id, force=False))
+    stopping = asyncio.create_task(terminal.kill_process(process.id, request, force=False))
     try:
         await stop_requested.wait()
-        assert await terminal.kill_process(process.id, force=True) == {"status": "killed"}
+        assert await terminal.kill_process(process.id, request, force=True) == {"status": "killed"}
         assert await asyncio.wait_for(stopping, 1) == {"status": "killed"}
     finally:
         killed.set()
         await process.log_task
 
     assert process.log_task.done()
-    assert terminal._get_process(process.id) is process
+    assert terminal._get_process(process.id, request) is process
     assert process.status == "killed"
     assert process.exit_code == -15
     assert process.finished_at is not None
     output, _, _ = await log.read_log(str(path))
     assert output == [{"type": "output", "data": "last output before exit\n"}]
     runner.close.assert_called_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("user_id,chat_id", [("user-b", "chat-a"), ("user-a", "chat-b"), ("", "")])
+async def test_other_owner_cannot_list_read_or_stop_process(terminal, user_id, chat_id):
+    process = terminal.BackgroundProcess(
+        id="owned-process", command="private command", runner=Mock(),
+        user_id="user-a", session_id="chat-a",
+    )
+    terminal._processes[process.id] = process
+    request = SimpleNamespace(headers={"x-user-id": user_id, "x-session-id": chat_id})
+    assert await terminal.list_processes(request) == []
+    for operation in (
+        lambda: terminal.get_status(process.id, request, wait=None, offset=0, tail=None),
+        lambda: terminal.kill_process(process.id, request, force=True),
+        lambda: terminal.send_input(process.id, terminal.InputRequest(input="exit\n"), request),
+    ):
+        with pytest.raises(terminal.HTTPException) as error:
+            await operation()
+        assert error.value.status_code == 404
+    owner = SimpleNamespace(headers={"x-user-id": "user-a", "x-session-id": "chat-a"})
+    assert terminal._get_process(process.id, owner) is process
+    assert len(await terminal.list_processes(owner)) == 1
+    process.runner.kill.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_other_chat_cannot_attach_or_delete_terminal(terminal, monkeypatch):
+    session = {
+        "user_id": "user-a", "chat_id": "chat-a", "backend": "pty",
+        "process": SimpleNamespace(poll=lambda: None), "connected": False,
+    }
+    terminal._terminal_sessions["chat-a"] = session
+    other = SimpleNamespace(
+        headers={"x-user-id": "user-a", "x-session-id": "chat-b"},
+        close=AsyncMock(), accept=AsyncMock(),
+    )
+    cleanup = Mock()
+    monkeypatch.setattr(terminal, "_cleanup_session", cleanup)
+    assert await terminal.list_terminals(other) == []
+    assert (await terminal.get_terminal("chat-a", other)).status_code == 404
+    assert (await terminal.delete_terminal("chat-a", other)).status_code == 404
+    await terminal.ws_terminal(other, "chat-a")
+    other.close.assert_awaited_once_with(code=4004, reason="Session not found")
+    other.accept.assert_not_awaited()
+    cleanup.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_duplicate_terminal_create_preserves_live_process(terminal, monkeypatch):
+    session = {"backend": "pty", "process": SimpleNamespace(poll=lambda: None)}
+    terminal._terminal_sessions["chat-a"] = session
+    monkeypatch.setattr(terminal, "_TERMINAL_BACKEND", "pty")
+    spawn = Mock()
+    monkeypatch.setattr(terminal.pty, "openpty", spawn)
+    request = SimpleNamespace(headers={"x-session-id": "chat-a"})
+    assert (await terminal.create_terminal(request)).status_code == 409
+    assert terminal._terminal_sessions["chat-a"] is session
+    spawn.assert_not_called()

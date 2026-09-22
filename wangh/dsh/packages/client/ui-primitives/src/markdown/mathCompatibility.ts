@@ -17,6 +17,8 @@ const previousBackslash: Previous = function (code) {
 }
 
 const tokenizeBackslashMathText: Tokenizer = function (effects, ok, nok) {
+  let opening: number = codes.leftParenthesis
+  let closing: number = codes.rightParenthesis
   return start
 
   function start(code: number | null): State | undefined {
@@ -29,7 +31,9 @@ const tokenizeBackslashMathText: Tokenizer = function (effects, ok, nok) {
   }
 
   function open(code: number | null): State | undefined {
-    if (code !== codes.leftParenthesis) return nok(code)
+    if (code !== codes.leftParenthesis && code !== codes.leftSquareBracket) return nok(code)
+    opening = code
+    closing = code === codes.leftParenthesis ? codes.rightParenthesis : codes.rightSquareBracket
     effects.consume(code)
     effects.exit('mathTextSequence')
     return between
@@ -41,6 +45,7 @@ const tokenizeBackslashMathText: Tokenizer = function (effects, ok, nok) {
       return effects.attempt({ partial: true, tokenize: tokenizeClose }, close, afterCloseAttempt)(code)
     }
     if (markdownLineEnding(code)) {
+      if (opening === codes.leftSquareBracket) return nok(code)
       effects.enter(types.lineEnding)
       effects.consume(code)
       effects.exit(types.lineEnding)
@@ -93,7 +98,7 @@ const tokenizeBackslashMathText: Tokenizer = function (effects, ok, nok) {
     }
 
     function parenthesis(code: number | null): State | undefined {
-      if (code !== codes.rightParenthesis) return closeNok(code)
+      if (code !== closing) return closeNok(code)
       closeEffects.consume(code)
       closeEffects.exit('mathTextSequence')
       return closeOk
@@ -112,7 +117,7 @@ const tokenizeBackslashMathText: Tokenizer = function (effects, ok, nok) {
     }
 
     function parenthesis(code: number | null): State | undefined {
-      if (code !== codes.leftParenthesis) return openNok(code)
+      if (code !== opening) return openNok(code)
       openEffects.consume(code)
       openEffects.exit(types.chunkString)
       return openOk
@@ -120,10 +125,12 @@ const tokenizeBackslashMathText: Tokenizer = function (effects, ok, nok) {
   }
 }
 
-function createMathFlow(marker: number, openMarker: number, closeMarker: number, multiline: boolean): Construct {
+function createMathFlow(opening: string, closing: string, multiline: boolean): Construct {
+  const marker = opening.charCodeAt(0)
   const tokenize: Tokenizer = function (effects, ok, nok) {
     const self = this
     let oddBackslashRun = false
+    let openingIndex = 1
     const tail = self.events.at(-1)
     const initialSize = tail?.[1].type === types.linePrefix
       ? tail[2].sliceSerialize(tail[1], true).length
@@ -142,8 +149,10 @@ function createMathFlow(marker: number, openMarker: number, closeMarker: number,
     }
 
     function open(code: number | null): State | undefined {
-      if (code !== openMarker) return nok(code)
+      if (code !== opening.charCodeAt(openingIndex)) return nok(code)
       effects.consume(code)
+      openingIndex += 1
+      if (openingIndex < opening.length) return open
       effects.exit('mathFlowFenceSequence')
       effects.exit('mathFlowFence')
       return marker === codes.dollarSign ? afterDollarOpen : content
@@ -154,7 +163,7 @@ function createMathFlow(marker: number, openMarker: number, closeMarker: number,
     }
 
     function content(code: number | null): State | undefined {
-      if (code === codes.eof) return nok(code)
+      if (code === codes.eof) return multiline ? closed(code) : nok(code)
       if (code === marker && (marker !== codes.dollarSign || !oddBackslashRun)) {
         return effects.attempt(
           { partial: true, tokenize: tokenizeClosingFence },
@@ -228,19 +237,21 @@ function createMathFlow(marker: number, openMarker: number, closeMarker: number,
       closeOk: State,
       closeNok: State,
     ): State {
+      let closingIndex = 0
       return factorySpace(closeEffects, sequenceStart, types.linePrefix, constants.tabSize)
 
       function sequenceStart(code: number | null): State | undefined {
         if (code !== marker) return closeNok(code)
         closeEffects.enter('mathFlowFence')
         closeEffects.enter('mathFlowFenceSequence')
-        closeEffects.consume(code)
-        return sequenceEnd
+        return sequenceEnd(code)
       }
 
       function sequenceEnd(code: number | null): State | undefined {
-        if (code !== closeMarker) return closeNok(code)
+        if (code !== closing.charCodeAt(closingIndex)) return closeNok(code)
         closeEffects.consume(code)
+        closingIndex += 1
+        if (closingIndex < closing.length) return sequenceEnd
         closeEffects.exit('mathFlowFenceSequence')
         return factorySpace(closeEffects, after, types.whitespace)
       }
@@ -257,19 +268,21 @@ function createMathFlow(marker: number, openMarker: number, closeMarker: number,
       openOk: State,
       openNok: State,
     ): State {
+      let sequenceIndex = 0
       return sequenceStart
 
       function sequenceStart(code: number | null): State | undefined {
         /* v8 ignore next -- the opening check follows a failed close attempt at the marker. */
         if (code !== marker) return openNok(code)
         openEffects.enter(types.chunkString)
-        openEffects.consume(code)
-        return sequenceEnd
+        return sequenceEnd(code)
       }
 
       function sequenceEnd(code: number | null): State | undefined {
-        if (code !== openMarker) return openNok(code)
+        if (code !== opening.charCodeAt(sequenceIndex)) return openNok(code)
         openEffects.consume(code)
+        sequenceIndex += 1
+        if (sequenceIndex < opening.length) return sequenceEnd
         openEffects.exit(types.chunkString)
         return openOk
       }
@@ -315,23 +328,16 @@ const backslashMathText: Construct = {
   tokenize: tokenizeBackslashMathText,
 }
 
-const backslashMathFlow = createMathFlow(
-  codes.backslash,
-  codes.leftSquareBracket,
-  codes.rightSquareBracket,
-  true,
-)
-
-const sameLineDollarMathFlow = createMathFlow(
-  codes.dollarSign,
-  codes.dollarSign,
-  codes.dollarSign,
-  false,
-)
+const backslashMathFlow = createMathFlow('\\[', '\\]', true)
+const sameLineDollarMathFlow = createMathFlow('$$', '$$', false)
+const environmentMathFlows = [
+  'equation', 'equation*', 'align', 'align*', 'alignat', 'alignat*',
+  'aligned', 'gather', 'gather*', 'gathered', 'CD',
+].map(environment => createMathFlow(`\\begin{${environment}}`, `\\end{${environment}}`, true))
 
 const backslashMath: Extension = {
   flow: {
-    [codes.backslash]: backslashMathFlow,
+    [codes.backslash]: [backslashMathFlow, ...environmentMathFlows],
     [codes.dollarSign]: sameLineDollarMathFlow,
   },
   text: { [codes.backslash]: backslashMathText },

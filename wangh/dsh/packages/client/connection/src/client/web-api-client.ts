@@ -38,18 +38,23 @@ export class WebApiClient extends AbstractApiClient {
     frameSchema: Parser<F>,
     onOpen?: () => void,
   ): AsyncGenerator<RpcRequest<F>> {
+    if (signal.aborted) return
     const url = browserTransportUrl(path)
     url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:'
     const socket = new WebSocket(url)
     const inbox: SocketItem<F>[] = []
     let wake: (() => void) | undefined
+    let ended = false
     const enqueue = (item: SocketItem<F>): void => {
+      if (ended) return
+      ended = item.kind === 'end'
       inbox.push(item)
       wake?.()
       wake = undefined
     }
-    const handleOpen = (): void => { onOpen?.() }
+    const handleOpen = (): void => { if (!ended) onOpen?.() }
     const handleMessage = (event: MessageEvent): void => {
+      if (ended) return
       let full: ServerRequest
       let frame: F
       try {
@@ -65,11 +70,14 @@ export class WebApiClient extends AbstractApiClient {
     }
     const handleClose = (): void => { enqueue({ kind: 'end' }) }
     const handleAbort = (): void => {
+      // Reconnection must not wait for a closing handshake on a failed socket.
+      handleClose()
       if (socket.readyState === WebSocket.CONNECTING || socket.readyState === WebSocket.OPEN) socket.close()
     }
     socket.addEventListener('open', handleOpen)
     socket.addEventListener('message', handleMessage)
     socket.addEventListener('close', handleClose, { once: true })
+    socket.addEventListener('error', handleAbort, { once: true })
     signal.addEventListener('abort', handleAbort, { once: true })
     if (signal.aborted) handleAbort()
     try {
@@ -86,6 +94,7 @@ export class WebApiClient extends AbstractApiClient {
       socket.removeEventListener('open', handleOpen)
       socket.removeEventListener('message', handleMessage)
       socket.removeEventListener('close', handleClose)
+      socket.removeEventListener('error', handleAbort)
       handleAbort()
     }
   }

@@ -110,6 +110,7 @@ _DSH_PROVIDER_CACHE_RETENTION_ALIASES = {
 # those remain server-owned.  DSH validates the values and provider support at
 # ``settings.mutate`` time.
 _DSH_ROUTE_PROFILE_FIELDS = {
+    "reasoning",
     "transport",
     "timeoutMs",
     "websocketConnectTimeoutMs",
@@ -1373,6 +1374,10 @@ def _dsh_profile_overrides(
     def apply(source: dict, *, model_level: bool) -> None:
         for raw_key, raw_value in source.items():
             key = _DSH_PROFILE_FIELD_ALIASES.get(raw_key, raw_key)
+            # Discovery also uses a boolean reasoning capability; DSH's
+            # route default is a named effort, not that capability flag.
+            if key == "reasoning" and not isinstance(raw_value, str):
+                continue
             if model_level and key in _DSH_MODEL_PROFILE_FIELDS and (
                 raw_value is not None or raw_key == "defaultMaxTokens"
             ):
@@ -3453,7 +3458,11 @@ class HarnessRunExecutor:
                     dedupe_key=f"harness:event:{seq}",
                     ignorable=True,
                 )
-        elif event_type == "assistant/message" and step_number is not None:
+        elif (
+            event_type == "assistant/message"
+            and step_number is not None
+            and event.get("surfaceOp", "append") == "append"
+        ):
             step = self._step(turn, step_number)
             step.completed_ms = event_time
             message = _as_dict(data.get("message"))

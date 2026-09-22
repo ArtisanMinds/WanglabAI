@@ -1,4 +1,6 @@
 <script lang="ts">
+	import { OfficePreviewCache } from '$lib/utils/officePreviewCache';
+	import type { DshDocxPreviewContent } from '$lib/utils/dshSurface';
 	import { getContext, onDestroy, onMount } from 'svelte';
 	import { matchShortcut } from '$lib/shortcuts';
 	import type { i18n as I18n } from 'i18next';
@@ -10,8 +12,10 @@
 	import { folderTree } from '$lib/utils/folderTree';
 	import { toast } from 'svelte-sonner';
 	import Spinner from '$lib/components/common/Spinner.svelte';
+	import FullAccessConfirmation from './FullAccessConfirmation.svelte';
 	import type { SkillDraftRequest } from '$lib/utils/skill-market';
 	import { normalizeTextScale } from '$lib/utils/text-scale';
+	import { saveUISettings } from '$lib/utils/uiSettings';
 	import { freezeDuringSidebarResize } from '$lib/utils/iframeResize';
 	import {
 		DSH_CHAT_REBIND_MESSAGE,
@@ -100,6 +104,12 @@
 	let pendingPanel: DshPanel | null = null;
 	let pendingSkillUse: (SkillDraftRequest & { chatId: string }) | null = null;
 	const activePreviewRequests = new Set<string>();
+	const docxPreviewCache = new OfficePreviewCache<DshDocxPreviewContent>(
+		value => value.html.length * 2 + value.images.reduce((sum, image) => sum + image.buffer.byteLength, 0)
+	);
+	const pptxPreviewCache = new OfficePreviewCache<{ images: string[]; width: number; height: number }>(
+		value => value.images.reduce((sum, image) => sum + image.length * 2, 0)
+	);
 	let ImagePreview: typeof import('$lib/components/common/ImagePreview.svelte').default;
 	let previewImageSource = '';
 	let previewImageAlt = '';
@@ -107,6 +117,25 @@
 	let FileItemModal: typeof import('$lib/components/common/FileItemModal.svelte').default;
 	let previewFileItem: { id: string; type: string; name: string } | null = null;
 	let showFilePreview = false;
+	let showPermissionConfirm = false;
+	let permissionConfirmation: { requestId: string; sessionId: string; chatId: string; target: Window } | null = null;
+
+	const finishPermissionConfirmation = (confirmed: boolean) => {
+		const request = permissionConfirmation;
+		permissionConfirmation = null;
+		showPermissionConfirm = false;
+		if (!request) return;
+		request.target.postMessage({
+			type: 'wangh:dsh:full-access-result', requestId: request.requestId, sessionId: request.sessionId,
+			confirmed: confirmed && !navigationPending && !rebindRequestId && phase === 'ready' &&
+				request.chatId === chatId && request.sessionId === frameSessionId
+		}, window.origin);
+	};
+
+	$: if (permissionConfirmation && (navigationPending || rebindRequestId || phase !== 'ready' ||
+		permissionConfirmation.chatId !== chatId || permissionConfirmation.sessionId !== frameSessionId)) {
+		finishPermissionConfirmation(false);
+	}
 
 	const previewFile = async (id: string) => {
 		try {
@@ -177,7 +206,7 @@
 				return;
 			}
 			if (!auth?.ok || !version?.ok) {
-				failSurface($i18n.t('Conversation runtime is unavailable'));
+				if (phase !== 'ready') failSurface($i18n.t('Conversation runtime is unavailable'));
 				return;
 			}
 			const release = await version.json();
@@ -185,7 +214,9 @@
 				failSurface($i18n.t('The service has been updated. Refresh this page.'), 'refresh');
 			}
 		} catch {
-			if (request === generation) failSurface($i18n.t('Conversation runtime is unavailable'));
+			if (request === generation && phase !== 'ready') {
+				failSurface($i18n.t('Conversation runtime is unavailable'));
+			}
 		} finally {
 			if (runtimeCheckGeneration === request) runtimeCheckGeneration = null;
 		}
@@ -341,6 +372,8 @@
 		rebindController?.abort();
 		rebindController = null;
 		activePreviewRequests.clear();
+		docxPreviewCache.clear();
+		pptxPreviewCache.clear();
 		boundChatId = '';
 		boundTargetKey = '';
 		rebindTarget = '';
@@ -388,6 +421,8 @@
 		rebindWorkspaceRoot = '';
 		rebindFolderId = null;
 		activePreviewRequests.clear();
+		docxPreviewCache.clear();
+		pptxPreviewCache.clear();
 		phase = 'loading';
 		error = '';
 		errorAction = 'retry';
@@ -524,7 +559,7 @@
 		try {
 			const result = await renderDshPptxPreview(request, async (buffer) => {
 				const { pptxToImages } = await import('$lib/utils/pptxToHtml');
-				return pptxToImages(buffer);
+				return pptxPreviewCache.read([request.sessionId, request.workspaceRoot, request.path, request.attachmentId ?? ''], buffer, pptxToImages);
 			});
 			respond(result);
 		} finally {
@@ -548,7 +583,8 @@
 				event.origin !== window.origin
 			)
 				return;
-			target.postMessage(result, event.origin, result.ok ? result.images.map((image) => image.buffer) : []);
+			// Structured clone leaves cached image buffers intact for later previews.
+			target.postMessage(result, event.origin);
 		};
 		if (activePreviewRequests.has(request.requestId)) return true;
 		if (activePreviewRequests.size >= 2) {
@@ -566,7 +602,7 @@
 		try {
 			const result = await renderDshDocxPreview(request, async (buffer) => {
 				const { convertDocxPreview } = await import('$lib/utils/docxPreview');
-				return convertDocxPreview(buffer);
+				return docxPreviewCache.read([request.sessionId, request.workspaceRoot, request.path, request.attachmentId ?? ''], buffer, convertDocxPreview);
 			});
 			respond(result);
 		} finally {
@@ -576,6 +612,31 @@
 	};
 
 	const handleMessage = (event: MessageEvent) => {
+		if (event.origin === window.origin && event.source === frame?.contentWindow &&
+			(event.data?.type === 'wangh:dsh:full-access-request' || event.data?.type === 'wangh:dsh:full-access-cancel')) {
+			const { requestId, sessionId, type } = event.data;
+			if (typeof requestId !== 'string' || requestId.length > 128 || typeof sessionId !== 'string') return;
+			if (type === 'wangh:dsh:full-access-cancel') {
+				if (permissionConfirmation?.requestId === requestId && permissionConfirmation.sessionId === sessionId) {
+					finishPermissionConfirmation(false);
+				}
+				return;
+			}
+			finishPermissionConfirmation(false);
+			permissionConfirmation = { requestId, sessionId, chatId, target: event.source as Window };
+			if (navigationPending || rebindRequestId || phase !== 'ready' || sessionId !== frameSessionId) {
+				finishPermissionConfirmation(false);
+			} else showPermissionConfirm = true;
+			return;
+		}
+		if (event.origin === window.origin && event.source === frame?.contentWindow &&
+			event.data?.type === 'wangh:dsh:code-wrap' && typeof event.data.wrapCodeBlocks === 'boolean') {
+			void saveUISettings({ wrapCodeBlocks: event.data.wrapCodeBlocks }).then(ok => {
+				if (!ok) toast.error($i18n.t('Failed to update settings'));
+				publishPreferences($theme, $settings, backgroundImageUrl);
+			});
+			return;
+		}
 		if (event.data?.type === DSH_CREATE_FOLDER_MESSAGE) {
 			if (!navigationPending && !rebindRequestId && phase === 'ready' &&
 				isDshCreateFolderMessage(event, window.origin, frame?.contentWindow ?? null, boundChatId, frameSessionId)) {
@@ -802,6 +863,7 @@
 	});
 
 	onDestroy(() => {
+		finishPermissionConfirmation(false);
 		window.removeEventListener('wangh:connection-error', handleConnectionError);
 		window.removeEventListener('wangh:default-mode-changed', handleDefaultModeChanged);
 		shortcutDocument?.removeEventListener('keydown', forwardShortcut);
@@ -814,12 +876,20 @@
 		frameFolderId = null;
 		pendingWorkspaceBinding = null;
 		activePreviewRequests.clear();
+		docxPreviewCache.clear();
+		pptxPreviewCache.clear();
 		clearStartupTimers();
 		window.removeEventListener('online', handleOnline);
 		window.removeEventListener('message', handleMessage);
 		window.removeEventListener('wangh:workspace-bound', handleHostWorkspaceBound);
 	});
 </script>
+
+<FullAccessConfirmation
+	bind:show={showPermissionConfirm}
+	onConfirm={() => finishPermissionConfirmation(true)}
+	on:cancel={() => finishPermissionConfirmation(false)}
+/>
 
 {#if ImagePreview && showImagePreview}
 	<svelte:component this={ImagePreview} bind:show={showImagePreview} src={previewImageSource} alt={previewImageAlt} />

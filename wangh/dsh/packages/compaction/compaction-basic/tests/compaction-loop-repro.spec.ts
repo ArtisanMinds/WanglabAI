@@ -92,7 +92,9 @@ class OverflowRecoveryAdapter extends LlmAdapter {
       provider,
       id: model,
       name: model,
-      context: { contextWindow: 512 },
+      // Overflow is injected below; the advertised capacity must still fit
+      // the standalone summary instructions and quoted history.
+      context: { contextWindow: 8192 },
     })
   }
 

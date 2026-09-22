@@ -10,12 +10,20 @@ All libraries used are permissively licensed (MIT / BSD).
 import zipfile
 
 
-def extract_pdf(file_path: str) -> str:
+def extract_pdf(file_path: str, strict: bool = False) -> str:
     """Extract text from a PDF file."""
     from pypdf import PdfReader
 
     reader = PdfReader(file_path)
-    return "\n".join(page.extract_text() or "" for page in reader.pages)
+    if strict and reader.is_encrypted:
+        raise ValueError("Encrypted PDF. Provide an unencrypted copy.")
+    pages = [page.extract_text() or "" for page in reader.pages]
+    missing = [str(i) for i, text in enumerate(pages, 1) if not text.strip()]
+    if strict and missing:
+        raise ValueError(
+            f"No extractable text on PDF pages {', '.join(missing)}. OCR is required before comparison."
+        )
+    return "\n".join(pages)
 
 
 def extract_docx(file_path: str) -> str:
@@ -166,7 +174,7 @@ def extract_odp(file_path: str) -> str:
     return "\n".join(parts)
 
 
-def extract_epub(file_path: str) -> str:
+def extract_epub(file_path: str, strict: bool = False) -> str:
     """Extract text from an EPUB e-book."""
     from lxml import etree
 
@@ -205,6 +213,8 @@ def extract_epub(file_path: str) -> str:
                             text = "".join(body.itertext())
                             parts.append(text.strip())
                 except (KeyError, etree.XMLSyntaxError):
+                    if strict:
+                        raise ValueError(f"Could not extract EPUB chapter: {item_path}")
                     continue
         else:
             for name in zf.namelist():
@@ -217,6 +227,8 @@ def extract_epub(file_path: str) -> str:
                                 text = "".join(body.itertext())
                                 parts.append(text.strip())
                     except etree.XMLSyntaxError:
+                        if strict:
+                            raise ValueError(f"Could not extract EPUB chapter: {name}")
                         continue
     return "\n\n".join(parts)
 

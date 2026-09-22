@@ -1,3 +1,6 @@
+/** Per-file limit, matching the workspace gateway and attachment endpoints. */
+export const MAX_UPLOAD_BYTES = 512 * 1024 * 1024
+
 interface UploadResult {
   kind: 'complete'
   status: number
@@ -18,6 +21,7 @@ function uploadWorker(): void {
     xhr.open('POST', url)
     xhr.withCredentials = true
     xhr.setRequestHeader('Accept', 'application/json')
+    xhr.setRequestHeader('X-File-Size', String(file.size))
     xhr.upload.onprogress = event => {
       if (event.lengthComputable) self.postMessage({ kind: 'progress', loaded: event.loaded, total: event.total })
     }
@@ -84,12 +88,17 @@ function backgroundUpload(
 export function uploadRequest(
   url: string, file: File, signal?: AbortSignal, onProgress?: (loaded: number, total: number) => void,
 ): Promise<Response> {
+  if (file.size > MAX_UPLOAD_BYTES) {
+    return Promise.resolve(new Response(JSON.stringify({ detail: 'File exceeds the 512 MiB upload limit', code: 'file-too-large' }), {
+      status: 413, headers: { 'Content-Type': 'application/json' },
+    }))
+  }
   const background = backgroundUpload(url, file, signal, onProgress)
   if (background !== undefined) return background
   const body = new FormData()
   body.append('file', file)
   if (onProgress === undefined) {
-    return fetch(url, { method: 'POST', credentials: 'same-origin', headers: { Accept: 'application/json' },
+    return fetch(url, { method: 'POST', credentials: 'same-origin', headers: { Accept: 'application/json', 'X-File-Size': String(file.size) },
       body, ...(signal === undefined ? {} : { signal }) })
   }
   return new Promise((resolve, reject) => {
@@ -100,6 +109,7 @@ export function uploadRequest(
     xhr.open('POST', url)
     xhr.withCredentials = true
     xhr.setRequestHeader('Accept', 'application/json')
+    xhr.setRequestHeader('X-File-Size', String(file.size))
     xhr.upload.onprogress = event => {
       if (event.lengthComputable) onProgress(Math.min(file.size, Math.round(event.loaded / event.total * file.size)), file.size)
     }

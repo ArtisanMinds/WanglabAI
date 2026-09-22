@@ -1,8 +1,9 @@
 # WanglabAI Production
 
-- Release: `0.6.7-20260914-072143`
-- DSH worker: `0.6.7-20260914-070030`
-- Executor runtime: `0.6.7-20260914-070030`
+- Release: `0.6.12-20260922-165245`
+- DSH worker: `0.6.12-20260922-165245`
+- Frontend build: `0.6.12-20260922-165245`
+- Executor runtime: `0.6.12-20260922-165245`
 - URL: `https://seuai.chat`
 - Host port: `3001`
 - Compose project: `wanglabai`
@@ -25,20 +26,37 @@ The current source tree and its lockfiles are the build inputs. Development
 dependencies and generated test/build outputs can be reinstalled or rebuilt.
 Do not use Compose `--remove-orphans`; another service shares the project label.
 
-The runtime overlay Dockerfile uses the current release images as its dependency
-bases. Bootstrap a new release with explicit `WORKER_RUNTIME_IMAGE`,
+The runtime overlay Dockerfile uses the deployed 0.6.11 images as its dependency
+bases. Keep all three images, including the Executor image used on demand.
+Bootstrap a new release with explicit `WORKER_RUNTIME_IMAGE`,
 `EXECUTOR_RUNTIME_IMAGE`, and `WEBUI_RUNTIME_IMAGE` build arguments before
 removing obsolete image tags.
 
-Subagents default off, including existing conversations and custom modes.
-The Extensions switch controls startup, follow-up, and delegated workflows;
-ordinary tools and inspection remain available. Conversation Files in the
+Subagents and workflows have separate Extensions switches and default off.
+Saved personal defaults seed new conversations; existing conversations retain
+their own selections. Ordinary tools remain available. Conversation Files in the
 workspace manager does not accept uploads; composer and folder uploads retain
-their existing destinations. This release preserves the user-edited version notes.
+their existing destinations.
+
+Capability choices update immediately, show save status and revert on failure.
+Concurrent saves merge only the changed choice; switching accounts cancels old
+requests and loads the new user's defaults. Extension hints appear beside the
+menu, dismiss on click or scroll, and keep the standard neutral menu styling.
+
+Administrator access to other users' conversations and global conversation
+exports are disabled with `ENABLE_ADMIN_CHAT_ACCESS=false` and
+`ENABLE_ADMIN_EXPORT=false`. Users retain access to their own conversations.
 
 `WANGLAB_MODEL_REASONING_OVERRIDES` declares channel-specific reasoning levels
 by native provider/model ID. The model picker and request adapter share these
 declarations; other models inherit the installed Pi catalog.
+
+Connection model rows expose `catalogProvider` separately from the wire API.
+Responses routes using xAI tools must declare `xai`; sharing the Responses
+protocol with OpenAI does not identify the provider. Model metadata may set
+`dsh.reasoning` to a supported default effort. The selectable directory and
+run-scoped profile preserve that same default, while an explicitly selected
+user effort takes precedence. Boolean discovery flags are not effort defaults.
 
 During maintenance, `python -m open_webui.utils.repair_chat_files` reports
 historical attachment links and orphan candidates. `--apply` backfills the links
@@ -47,8 +65,9 @@ uncertain native-fork attachments are reported for a separate audit.
 
 `Dockerfile.runtime` packages WebUI, Worker and Executor code over the preceding
 production runtime and installs the pinned Data Charts Python dependencies. Build the
-DSH libraries and web bundle, then deploy the CLI with pnpm into a standalone
-directory using the same flags as the root Dockerfile:
+DSH libraries and web bundle with `DSH_CLIENT_TITLE=WanglabAI pnpm run build`,
+then deploy the CLI with pnpm into a standalone directory using the same flags
+as the root Dockerfile:
 
 ```bash
 pnpm --config.inject-workspace-packages=true --config.dangerously-allow-all-builds=true deploy --filter @deepseek-ai/dsh --prod <directory>
@@ -63,5 +82,112 @@ context. The `webui` target uses the root `npm run build` output through
 `BUILD_HASH` to every target and `APP_BUILD_HASH` to the WebUI build.
 The generated `webui-build.json` records that frontend identity; packaging
 rejects missing metadata, `dev-build`, or a different backend identity.
+Worker and WebUI dependency filesystems are copied into a single base layer
+before replacing application code, avoiding Docker's layer limit after repeated
+releases. The WebUI target retains its runtime environment, entrypoint and health
+check explicitly after that copy.
 The root Dockerfile includes the same Data Charts requirements. Other runtime
 dependency changes use that complete image build.
+
+## 0.6.12
+
+Grok 4.7 declares xAI independently of its shared Responses connection. Its
+catalog and dispatch profile use the same four reasoning levels and `high`
+default; an explicit user choice takes precedence. Native search and function
+tools retain xAI routing. The static price table follows New API's input 1.75
+and output 5 per million tokens; the retired Grok 4.5 entry is removed.
+Connection editing exposes the provider per model and clears obsolete aliases
+when it changes. Existing capacity and compaction settings remain authoritative.
+
+Default-workspace terminals omit internal paths and conversation IDs. Project
+terminals display their folder name. Mode, delegation and remaining-capacity
+descriptions use the existing menu styling and concise bilingual text.
+
+All three images share the version and build identity above. Startup checks use
+disposable containers without production mounts. The approved release waits for
+no recently active users, no active requests/jobs and no running native sessions
+before activation. The pinned Compose manifest, image IDs, checks and deployment
+state are recorded in `/home/SATA/WanglabAI/builds/0.6.12-20260922-165245`.
+
+## 0.6.11
+
+GPT Responses routes can use native compaction. Checkpoints retain the complete
+returned input window and validate the model, owning session and connection
+identity before reuse. Switching models or branching restores the original
+history. Explicitly unsupported routes fall back to a text summary using the
+current model. Summary generation uses a lower supported reasoning level and
+a 16,384-token output budget bounded by the model's available capacity; truncated
+summaries are rejected. Recent context, tool call/result pairs, file-operation
+records and the administrator's compaction threshold remain in effect. Original
+conversation logs are preserved.
+
+The release probe for `gpt-5.6-sol` returned upstream HTTP 503 with
+`model_not_found` for its compact route, so that route uses the same-model
+text fallback. Native compaction and state reuse are covered by local protocol
+tests; a live native continuation was not available through this channel.
+
+Turn usage shows the recorded reasoning level. Image turns show their recorded
+model, quality and aspect ratio without token/cache statistics; historical turns
+without those parameters do not borrow the current selection. Image-chat title
+generation selects an available text model visible to the user and retries
+transient failures once.
+
+WebUI and Worker share the release version and build hash. The unchanged Executor
+keeps the compatible 0.6.11 runtime tag listed above.
+The deployment record, focused checks and startup logs are stored in
+`/home/SATA/WanglabAI/builds/0.6.11-20260920-012923`.
+
+## 0.6.9
+
+Workspace downloads and original-file previews use Starlette `FileResponse`,
+as in OpenWebUI. The executor keeps an authorized file descriptor open while
+streaming, and both WebUI download routes forward `Range`, `If-Range`, lengths,
+validators and partial-response status. `HEAD` is supported. Rendered Office
+previews keep their existing conversion behavior.
+
+The existing database-leased cleanup worker schedules one daily recycle-bin
+sweep per user. The storage manager reads at most 32 metadata records per page
+without starting user executors. Only entries deleted at least 30 days earlier
+are eligible. Surviving private conversation/branch workspaces, linked uploads,
+running sessions and references found through the native project-chat search
+index are retained. Incomplete reference checks defer deletion.
+
+The manager and executor share a filesystem lock for restore/purge operations.
+Deletion receipts remain until quota accounting commits, so a restart or a
+failed database write resumes safely. The runtime overlay also replaces the
+installed Terminals backend and proxy; updating only the WebUI API files would
+leave retention unavailable. The worker runtime is copied into one base layer
+before packaging, keeping repeated releases below Docker's filesystem layer limit.
+The worker entrypoint enables Node's module-loader internals for Cordis profile
+settings watchers; browser HMR remains disabled by the production patch.
+
+Billing and analytics aggregate the same settled ledger entries, independently
+of conversation edits, branches and deleted history. New API request IDs deduplicate
+charges across native and relay events; stopped or failed requests still settle
+when their upstream receipts arrive. Billing refreshes visible live periods every
+30 seconds, and analytics shows model/user expenses without the retired ratings
+dialog. All billing lists, counts, totals and analytics require an existing user;
+historical ledger entries for deleted users remain stored but are excluded from
+these views. Active users' deleted chats and branches still retain their actual costs.
+
+Subscription statuses, expiry counts and event history also require an existing
+subscriber, and balance reconciliation skips removed accounts. The unfiltered
+subscription overview uses three database queries, with status counts aggregated
+in one query. Subscription statistics, ledger reads and periodic reconciliation
+run outside the HTTP event loop.
+
+Billing panels display independently as their data arrives. Billing and analytics
+cancel superseded requests, and periodic billing refreshes do not overlap.
+Conversation navigation refreshes only affected folder lists; workspace history
+checks read a run ID without loading the stored request payload.
+
+Model requests use bounded image copies while previews and downloads retain the
+original files. The DSH attachment provider caches resized copies and both model
+adapters use their actual encoded MIME type. Source and request limits are
+documented in the attachment-local package. Image admission failures start no
+model call; local encoding attempts do not retry or charge an entire run.
+
+The image-limit backend update reuses the existing frontend artifacts and their
+build hash. WebUI and DSH use the same single-image admission limit; the browser
+receives it from DSH's image-limits projection. Model-request copies retain their
+separate size limits.

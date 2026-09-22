@@ -3,7 +3,7 @@
 	import { toast } from 'svelte-sonner';
 	import { settings } from '$lib/stores';
 	import type { SettingsModalRequest } from '$lib/stores';
-	import { updateUserSettings } from '$lib/apis/users';
+	import { saveUISettings } from '$lib/utils/uiSettings';
 
 	import Modal from '../common/Modal.svelte';
 	import About from './Settings/About.svelte';
@@ -92,30 +92,10 @@
 		}
 	}
 
-	let settingsSave = Promise.resolve(true);
-	let pendingSettingsSaves = 0;
-	let savedSettings = $settings;
-	const saveSettings = (updated: Record<string, unknown> = {}) => {
-		if (pendingSettingsSaves === 0) savedSettings = $settings;
-		pendingSettingsSaves += 1;
-		const ui = { ...$settings, ...updated };
-		const token = localStorage.token;
-		settings.set(ui);
-		settingsSave = settingsSave.then(async () => {
-			try {
-				const result = await updateUserSettings(token, { ui });
-				if (!result) throw new Error('Settings update failed');
-				savedSettings = ui;
-				return true;
-			} catch {
-				if ($settings === ui) settings.set(savedSettings);
-				toast.error($i18n.t('Failed to update settings'));
-				return false;
-			} finally {
-				pendingSettingsSaves -= 1;
-			}
-		});
-		return settingsSave;
+	const saveSettings = async (updated: Record<string, unknown> = {}) => {
+		const ok = await saveUISettings(updated);
+		if (!ok) toast.error($i18n.t('Failed to update settings'));
+		return ok;
 	};
 
 	let selectedTab = 'general';

@@ -23,6 +23,7 @@ import { PendingSteeringBubble } from './MessageItem.tsx'
 import { ChatNodeSeat } from './ChatNodeSeat.tsx'
 import { MessageRail } from './MessageRail.tsx'
 import { formatRunDuration } from './message-chrome.ts'
+import { startVisibleTimer } from '../visible-timer.ts'
 import css from './ChatView.module.css'
 
 const FOLLOW_THRESHOLD = 24
@@ -131,9 +132,7 @@ function TurnStatus({ startTime, activity, t }: {
     const tick = (): void => {
       setElapsedMs(Math.max(0, Date.now() - anchor))
     }
-    tick()
-    const id = setInterval(tick, 1000)
-    return () => { clearInterval(id) }
+    return startVisibleTimer(tick, 1000)
   }, [anchor])
   // Short turns keep the plain label; the clock only appears once the turn
   // has clearly been running for a while.

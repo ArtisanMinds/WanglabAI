@@ -35,7 +35,7 @@ export const en: Record<AgentPresetSettingsKey, string> = {
   view: 'View',
   presetStandardName: 'Work',
   presetStandardDescription:
-    'Tasks, goals, and background jobs; optional subagents',
+    'Tasks, goals, and background jobs',
   presetStandardTagline: 'Multi-step work',
   presetMinimalName: 'Chat',
   presetMinimalDescription: 'Shell, files, and code',
@@ -88,7 +88,7 @@ export const zh: Record<AgentPresetSettingsKey, string> = {
   view: '查看',
   presetStandardName: 'Work',
   presetStandardDescription:
-    '任务跟踪、目标和后台作业；子代理可选',
+    '任务跟踪、目标和后台作业',
   presetStandardTagline: '多步任务',
   presetMinimalName: 'Chat',
   presetMinimalDescription:

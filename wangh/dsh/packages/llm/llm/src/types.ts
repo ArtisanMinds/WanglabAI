@@ -92,6 +92,22 @@ export interface ToolResultBlock {
   isError?: boolean
 }
 
+/** Canonical, opaque context returned by a provider's native compaction endpoint. */
+export interface NativeContextBlock {
+  type: 'native-context'
+  protocol: 'openai-responses'
+  provider: string
+  model: string
+  /** Stable connection identity; encrypted state must not cross connections. */
+  replayIdentity?: string
+  /** Owning conversation; a fork derives a fresh context from the original events. */
+  sessionId?: string
+  /** The complete returned window, including retained items, in provider order. */
+  output: Record<string, unknown>[]
+  /** Provider output-token count, or a conservative estimate when unavailable. */
+  tokens: number
+}
+
 /**
  * Merge-extensible content blocks keyed by `type`. New core blocks must land
  * with adapter, UI, and compaction support.
@@ -102,6 +118,7 @@ export interface ContentBlockMap {
   'image': ImageBlock
   'tool-call': ToolCallBlock
   'tool-result': ToolResultBlock
+  'native-context': NativeContextBlock
 }
 
 /** The block `type` tag vocabulary; widens as plugins add entries to {@link ContentBlockMap}. */
@@ -316,6 +333,10 @@ export interface LlmResolvedModelInfo extends LlmModelInfo {
   context?: LlmModelContext
   /** Adapter-configured per-request output cap materialized when callers omit one. */
   defaultMaxTokens?: number
+  /** The model's actual output capacity, separate from ordinary request defaults. */
+  maxOutputTokens?: number
+  /** Native compaction protocol offered by this exact route. */
+  nativeCompaction?: 'openai-responses'
   /** Adapter-owned selectable reasoning levels when exposed. */
   reasoning?: LlmModelReasoningInfo
 }
@@ -414,4 +435,6 @@ export interface GenerateOptions {
    * generation policy. Ordinary conversation requests leave it unset.
    */
   purpose?: 'chat-tags' | 'compaction' | 'session-title'
+  /** Request native context compaction through the ordinary attributed LLM seam. */
+  nativeCompaction?: boolean
 }

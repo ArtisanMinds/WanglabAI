@@ -2,5 +2,5 @@
 # side as of the last confirmed-consistent state. Both languages carry equal authority;
 # after editing either side, bring the other along and re-record with:
 #   pnpm run verify-translation-pairing --write .agents/notes/implemented/bug-fix/2026-09-13-conversation-permission-switch.md
-2026-09-13-conversation-permission-switch.md: 14cdb5b5699854f8601a47ee4348b83517c02021
-2026-09-13-conversation-permission-switch.zh.md: 81a92e12dd0566335e75cd82e0a32a70004f119d
+2026-09-13-conversation-permission-switch.md: 7a8cdd1894ffdf27ffe753a80bb09bb35e3dbea0
+2026-09-13-conversation-permission-switch.zh.md: 533fe44d9a52ef05021da8d0f7bddf2568390cdd

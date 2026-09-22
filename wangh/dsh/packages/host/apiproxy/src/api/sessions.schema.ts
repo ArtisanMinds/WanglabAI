@@ -116,6 +116,7 @@ export const sessionCreateRequestSchema = z.object({
 /** session.create response value. */
 export const sessionCreateValueSchema = z.object({
   sessionId: sessionIdSchema,
+  created: z.boolean().optional(),
   agentPreset: z.string().optional(),
   projections: z.lazy(() => sessionProjectionsBlockSchema).optional(),
 }) as unknown as z.ZodType<Wire<ResponseValue<'session.create'>>>
@@ -132,6 +133,20 @@ export const sessionImportHistoryRequestSchema = z.object({
 export const sessionImportHistoryValueSchema = z.object({
   sessionId: sessionIdSchema,
 }) satisfies z.ZodType<Wire<ResponseValue<'session.importHistory'>>>
+
+/** session.editAssistantText request; the text baseline prevents concurrent saves overwriting one another. */
+export const sessionEditAssistantTextRequestSchema = z.object({
+  sessionId: sessionIdSchema,
+  messageSeq: z.number().int().nonnegative(),
+  blockIndex: z.number().int().nonnegative(),
+  beforeText: z.string().max(2 * 1024 * 1024),
+  text: z.string().max(2 * 1024 * 1024),
+}) satisfies z.ZodType<Wire<RequestPayload<'session.editAssistantText'>>>
+
+/** Saved assistant text and its correction sequence. */
+export const sessionEditAssistantTextValueSchema = z.object({
+  text: z.string(), seq: z.number().int().nonnegative(),
+}) satisfies z.ZodType<Wire<ResponseValue<'session.editAssistantText'>>>
 
 /** session.setPermission request; stopping live resources requires explicit consent. */
 export const sessionSetPermissionRequestSchema = z.object({

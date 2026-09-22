@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
-import { AttachmentError, AttachmentId } from '@deepseek-ai/dsh-attachment'
-import type { AttachmentStore, ImageAttachmentRef, ImageMediaType } from '@deepseek-ai/dsh-attachment'
+import { AttachmentError, AttachmentId, AttachmentStore } from '@deepseek-ai/dsh-attachment'
+import type { ImageAttachmentRef, ImageMediaType } from '@deepseek-ai/dsh-attachment'
 import { createUserMessage, CallId, ReasoningEffortId, createMessage } from '@deepseek-ai/dsh-llm'
 import type { ContentBlock, GenerateOptions, Message } from '@deepseek-ai/dsh-llm'
 import {
@@ -30,7 +30,7 @@ function attachmentStore(
     data: Uint8Array.of(1, 2, 3),
   })),
 ): AttachmentStore {
-  return { readImage } as unknown as AttachmentStore
+  return { readImage, readImageRequest: AttachmentStore.prototype.readImageRequest } as unknown as AttachmentStore
 }
 
 describe('serializeMessages', () => {
@@ -301,6 +301,22 @@ describe('serializeRequest', () => {
 })
 
 describe('image serialization', () => {
+  it('serializes the request copy with its actual encoded MIME type', async () => {
+    const ref = imageRef()
+    const signal = new AbortController().signal
+    const readImageRequest = vi.fn(() => Promise.resolve({
+      attachment: ref, data: Uint8Array.of(9), mediaType: 'image/jpeg', width: 1, height: 1,
+    }))
+    const wire = await serializeMessagesWithImages([createUserMessage({
+      content: [{ type: 'image', attachment: ref }],
+      source: { kind: 'plugin', plugin: 'test' },
+    })], { readImageRequest } as unknown as AttachmentStore, signal)
+    expect(wire).toMatchObject([{
+      role: 'user', content: [{ type: 'image_url', image_url: { url: 'data:image/jpeg;base64,CQ==' } }],
+    }])
+    expect(readImageRequest).toHaveBeenCalledWith(ref, signal)
+  })
+
   it.each([
     'image/png',
     'image/jpeg',

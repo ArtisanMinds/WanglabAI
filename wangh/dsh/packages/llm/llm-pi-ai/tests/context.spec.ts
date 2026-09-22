@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
-import { AttachmentId } from '@deepseek-ai/dsh-attachment'
-import type { AttachmentStore, ImageAttachmentRef } from '@deepseek-ai/dsh-attachment'
+import { AttachmentId, AttachmentStore } from '@deepseek-ai/dsh-attachment'
+import type { ImageAttachmentRef } from '@deepseek-ai/dsh-attachment'
 import { CallId, createMessage, createUserMessage, OFFLOADED_IMAGE_TEXT } from '@deepseek-ai/dsh-llm'
 import type { ContentBlock, GenerateOptions, Message } from '@deepseek-ai/dsh-llm'
 import { normalizePiContext, toPiContext } from '../src/context.ts'
@@ -15,6 +15,7 @@ const ref: ImageAttachmentRef = {
 }
 
 const attachments = {
+  readImageRequest: AttachmentStore.prototype.readImageRequest,
   readImage: vi.fn(() => Promise.resolve({ ref, data: Uint8Array.of(1) })),
 } as unknown as AttachmentStore
 
@@ -37,6 +38,26 @@ function history(role: 'system' | 'assistant', content: ContentBlock[]): Message
 }
 
 describe('pi-ai request context conversion', () => {
+  it('uses prepared image bytes and MIME type for user and tool-result images', async () => {
+    const signal = new AbortController().signal
+    const readImageRequest = vi.fn(() => Promise.resolve({
+      attachment: ref, data: Uint8Array.of(9), mediaType: 'image/jpeg', width: 1, height: 1,
+    }))
+    const store = { readImageRequest } as unknown as AttachmentStore
+    const result = await toPiContext({
+      ...request([user([
+        { type: 'image', attachment: ref },
+        { type: 'tool-result', toolCallId: CallId('image'), content: [{ type: 'image', attachment: ref }] },
+      ])]),
+      signal,
+    }, store)
+    expect(result.messages).toMatchObject([
+      { role: 'user', content: [{ type: 'image', data: 'CQ==', mimeType: 'image/jpeg' }] },
+      { role: 'toolResult', content: [{ type: 'image', data: 'CQ==', mimeType: 'image/jpeg' }] },
+    ])
+    expect(readImageRequest.mock.calls).toEqual([[ref, signal], [ref, signal]])
+  })
+
   it('joins adjacent Anthropic user messages into one protocol turn only', () => {
     const context = toPiContext(request([
       user([{ type: 'text', text: 'human task' }]),
@@ -211,7 +232,7 @@ describe('pi-ai request context conversion', () => {
 
   it('replaces the oldest images with placeholders once the request payload bound is exceeded', async () => {
     const readImage = vi.fn(() => Promise.resolve({ ref: { ...ref, bytes: 3 }, data: Uint8Array.of(1, 2, 3) }))
-    const store = { readImage } as unknown as AttachmentStore
+    const store = { readImage, readImageRequest: AttachmentStore.prototype.readImageRequest } as unknown as AttachmentStore
     const sized: ImageAttachmentRef = { ...ref, bytes: 3 }
     const callId = CallId('shot-call')
     // Three 3-byte images cost 4 base64 characters each (12 total); a bound of
@@ -260,7 +281,7 @@ describe('pi-ai request context conversion', () => {
     ])
 
     const readImage = vi.fn()
-    const store = { readImage } as unknown as AttachmentStore
+    const store = { readImage, readImageRequest: AttachmentStore.prototype.readImageRequest } as unknown as AttachmentStore
     const oversized = await toPiContext(request([
       user([{ type: 'image', attachment: { ...ref, bytes: 300 } }]),
     ]), store, undefined, 8)
@@ -275,7 +296,7 @@ describe('pi-ai request context conversion', () => {
     const sized: ImageAttachmentRef = { ...ref, bytes: 3 }
     const shared: ContentBlock = { type: 'image', attachment: sized }
     const readImage = vi.fn(() => Promise.resolve({ ref: sized, data: Uint8Array.of(1, 2, 3) }))
-    const store = { readImage } as unknown as AttachmentStore
+    const store = { readImage, readImageRequest: AttachmentStore.prototype.readImageRequest } as unknown as AttachmentStore
     const aliased = await toPiContext(request([user([shared, shared])]), store, undefined, 4)
     const replayed = await toPiContext(request([user([
       { type: 'image', attachment: { ...sized } },
@@ -320,7 +341,7 @@ describe('pi-ai request context conversion', () => {
   it('handles in-history system and assistant messages explicitly on the image path', async () => {
     for (const role of ['system', 'assistant'] as const) {
       const readImage = vi.fn()
-      const store = { readImage } as unknown as AttachmentStore
+      const store = { readImage, readImageRequest: AttachmentStore.prototype.readImageRequest } as unknown as AttachmentStore
       await expect(toPiContext(request([
         history(role, [{ type: 'image', attachment: ref }]),
       ]), store, undefined, 1)).rejects.toMatchObject({ code: 'UNSUPPORTED_CONTENT' })

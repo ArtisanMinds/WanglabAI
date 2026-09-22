@@ -12,6 +12,7 @@ import { unknownFallbackDefinition } from '../src/client/conversation-nodes/fall
 import { nextStepInboxDefinition, nextTurnInboxDefinition } from '../src/client/conversation-nodes/inbox.ts'
 import { messageDefinition } from '../src/client/conversation-nodes/message.ts'
 import { retryDefinition } from '../src/client/conversation-nodes/retry.ts'
+import { usageRequestConfigDefinition, usageRequestHeaderDefinition } from '../src/client/conversation-nodes/request-config.ts'
 import { toolDefinition } from '../src/client/conversation-nodes/tool.ts'
 import { turnErrorDefinition } from '../src/client/conversation-nodes/turn-error.ts'
 import { turnMaxTokensDefinition } from '../src/client/conversation-nodes/turn-max-tokens.ts'
@@ -25,6 +26,8 @@ const DEFINITIONS: readonly ConversationNodeDefinition[] = [
   nextTurnInboxDefinition,
   nextStepInboxDefinition,
   messageDefinition,
+  usageRequestHeaderDefinition,
+  usageRequestConfigDefinition,
   assistantDefinition,
   toolDefinition,
   commandDefinition,
@@ -119,6 +122,59 @@ function toolResult(callId: string, text: string) {
 }
 
 describe('built-in conversation node Definitions', () => {
+  it('retains the actual reasoning effort for each historical turn', () => {
+    const value = assembler(['low', 'high'].flatMap((reasoningEffort, index) => {
+      const seq = index * 6
+      const turn = index + 1
+      return [
+        at(seq, 'turn/start', { turn }),
+        at(seq + 1, 'step/start', { turn, step: 1 }),
+        at(seq + 2, 'request/header', { header: { config: { provider: 'fake', model: 'fake', reasoningEffort } } }),
+        at(seq + 3, 'assistant/message', { turn, step: 1, message: assistantMessage(`reply-${turn}`, 'done'),
+          usage: { inputTokens: 5, outputTokens: 3 } }, { surfaceOp: 'append' }),
+        at(seq + 4, 'step/end', { turn, step: 1 }),
+        at(seq + 5, 'turn/end', { turn, reason: { kind: 'complete' } }),
+      ]
+    }))
+    const tails = [...snapshot(value).nodes.values()].filter(item => item.kind === 'turn-tail')
+    expect(tails.map(item => (item.data as TurnTailChatData).tokenUsage?.routes)).toEqual([
+      [{ provider: 'fake', model: 'fake', reasoningEffort: 'low' }],
+      [{ provider: 'fake', model: 'fake', reasoningEffort: 'high' }],
+    ])
+  })
+
+  it('applies saved code to the original response and footer without changing time or usage', () => {
+    const entries = [
+      at(0, 'turn/start', { turn: 1 }),
+      at(1, 'user/message', textMessage('prompt', 'code'), { surfaceOp: 'append' }),
+      at(2, 'step/start', { turn: 1, step: 1 }),
+      at(3, 'assistant/message', { turn: 1, step: 1, message: assistantMessage('answer', 'old'),
+        usage: { inputTokens: 20, outputTokens: 10 } }, { surfaceOp: 'append' }),
+      at(4, 'step/end', { turn: 1, step: 1 }),
+      at(5, 'turn/end', { turn: 1, reason: { kind: 'completed' } }),
+    ]
+    const value = assembler(entries)
+    const original = node(snapshot(value), 'assistant-step')!.data as AssistantChatData
+    const originalTail = node(snapshot(value), 'turn-tail')!.data as TurnTailChatData
+    const edit = at(6, 'assistant/text-edit', { turn: 1, step: 1, messageSeq: 3, message: assistantMessage('answer', 'new') })
+    const replacement = at(7, 'assistant/message', { turn: 1, step: 1, textEditSeq: 6, message: assistantMessage('answer', 'new') }, {
+      surfaceOp: { op: 'replace', start: 3, end: 3 }, sourceEventSeqs: [3],
+    })
+    value.append(edit)
+    value.append(replacement)
+    value.flush()
+    const updated = node(snapshot(value), 'assistant-step')!.data as AssistantChatData
+    expect(updated.blocks).toEqual([{ kind: 'text', text: 'new' }])
+    expect(updated.finalNode?.seq).toBe(original.finalNode?.seq)
+    expect(updated.finalNode?.time).toBe(original.finalNode?.time)
+    const tail = node(snapshot(value), 'turn-tail')!.data as TurnTailChatData
+    expect(tail.tokenUsage).toEqual(originalTail.tokenUsage)
+    expect(tail.closing?.blocks).toEqual(updated.blocks)
+    const replayed = assembler([...entries, edit, replacement])
+    expect(node(snapshot(replayed), 'assistant-step')?.data).toEqual(updated)
+    expect(node(snapshot(assembler([edit, replacement], true)), 'assistant-step')).toBeUndefined()
+  })
+
   it('counts final usage once, includes retries, and reports tool outcomes for this turn', () => {
     const usage = { inputTokens: 10, outputTokens: 5, cacheReadTokens: 2, cacheWriteTokens: 0, totalTokens: 17 }
     const value = assembler([
@@ -250,7 +306,10 @@ describe('built-in conversation node Definitions', () => {
     })
     value.flush()
     expect(collectFileChanges(snapshot(value))).toEqual([
-      { path: '/workspace/a.ts', time: 1_700_000_000_004, target: { turnSeq: 1, callId: 'edit' } },
+      { path: '/workspace/a.ts', time: 1_700_000_000_004, target: { turnSeq: 1, callId: 'edit' }, diffs: [
+        { path: '/workspace/a.ts', oldText: 'old', newText: 'new' },
+        { path: '/workspace/a.ts', oldText: 'new', newText: 'updated' },
+      ] },
     ])
   })
 
