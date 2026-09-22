@@ -801,14 +801,60 @@ async def get_admin_chat_attachment(id: str, attachment_id: str, user=Depends(ge
 @router.get("/{id}/preview")
 async def get_owned_chat_preview(
     id: str, response: Response, before_seq: Optional[int] = Query(None, ge=0),
+    native: bool = False,
     user=Depends(get_verified_user),
 ):
     chat, session = await asyncio.to_thread(_owned_chat_context, id, str(user.id))
     response.headers["Cache-Control"] = "no-store"
+    if native:
+        from open_webui.utils.admin_chat_inspection import inspection_binding, inspection_context
+
+        context = inspection_context(chat, session)
+        if not getattr(context.session, "preview_only", False):
+            _conversation_history_target(chat, session)
+        return {
+            "id": chat.id, "title": chat.title, "created_at": chat.created_at,
+            "updated_at": chat.updated_at, "messages": [], "next_cursor": None,
+            "native_surface": f"/api/v1/chats/{quote(id, safe='')}/preview/dsh/",
+            "native_binding": inspection_binding(context),
+        }
     return await _conversation_snapshot(
         chat, session, before_seq,
         attachment_base_url=f"/api/v1/chats/{quote(id, safe='')}/preview/attachments",
     )
+
+
+@router.api_route("/{id}/preview/dsh/", methods=["GET"])
+@router.api_route("/{id}/preview/dsh/{path:path}", methods=["GET", "POST"])
+async def get_owned_native_chat_preview(
+    id: str, request: Request, path: str = "", user=Depends(get_verified_user),
+):
+    from open_webui.utils.admin_chat_inspection import inspection_http
+
+    chat, session = await asyncio.to_thread(_owned_chat_context, id, str(user.id))
+    return await inspection_http(
+        request, chat, session, user, path,
+        base_path=f"/api/v1/chats/{quote(id, safe='')}/preview/dsh",
+    )
+
+
+@router.websocket("/{id}/preview/dsh/{path:path}")
+async def get_owned_native_chat_preview_events(websocket: WebSocket, id: str, path: str):
+    from open_webui.routers.dsh_web import _websocket_user
+    from open_webui.utils.admin_chat_inspection import inspection_context, inspection_events
+
+    user = await _websocket_user(websocket)
+    if user is None or user.role not in {"user", "admin"}:
+        await websocket.close(code=4403, reason="User access required")
+        return
+    try:
+        chat, session = await asyncio.to_thread(_owned_chat_context, id, str(user.id))
+        context = inspection_context(chat, session)
+        target = None if getattr(context.session, "preview_only", False) else _conversation_history_target(chat, session)
+    except HTTPException as error:
+        await websocket.close(code=4404 if error.status_code == 404 else 4403, reason=str(error.detail))
+        return
+    await inspection_events(websocket, target, context.harness_session_id, path)
 
 
 @router.get("/{id}/preview/attachments/{attachment_id:path}")

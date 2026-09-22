@@ -292,7 +292,7 @@ export const getAdminChat = async (
 export const getChatPreview = async (
 	token: string, id: string, signal: AbortSignal, beforeSeq?: number | null
 ) => {
-	const query = new URLSearchParams();
+	const query = new URLSearchParams({ native: 'true' });
 	if (beforeSeq != null) query.set('before_seq', String(beforeSeq));
 	const response = await fetch(`${WEBUI_API_BASE_URL}/chats/${requireChatPathId(id)}/preview?${query}`, {
 		headers: { Authorization: `Bearer ${token}` }, cache: 'no-store', signal

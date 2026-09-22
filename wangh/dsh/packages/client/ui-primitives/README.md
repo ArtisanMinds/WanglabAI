@@ -30,7 +30,7 @@ WangH's native `/api/v1/files/<id>/content` URL, optionally with `?attachment=tr
 
 Formula rendering accepts Markdown-escaped stars and literal equation-reference arguments through per-formula KaTeX macros, retaining the original TeX in clipboard metadata. References display their supplied label; no document-wide numbering or label lookup is performed.
 
-`clipboardHtml` serializes already-rendered Markdown on copy, retaining native MathML, source TeX, links, and table cells while removing theme styles and controls. Formula fonts are isolated from destination prose styles. The shared clipboard writer offers HTML with a plain-text fallback; it does not add a renderer or process streaming updates.
+`clipboardHtml` serializes already-rendered Markdown on copy, retaining native MathML, source TeX, links, and table cells while removing theme styles and controls. Formula fonts are isolated from destination prose styles. Tagged display equations replace KaTeX's spacer matrix with a borderless, document-width table: the formula stays centered and its label aligns right. Mathematical matrices and aligned rows remain intact. The shared clipboard writer offers HTML with a plain-text fallback; it does not add a renderer or process streaming updates.
 
 Tables adapt Open WebUI's compact hover actions and local horizontal overflow to existing DSH controls. Copy supplies HTML and tab-separated cells for Excel; CSV uses Open WebUI's quoted-cell escaping and UTF-8 BOM. WangH's Svelte renderer imports the same export helpers. Exports read only the selected table when clicked, preserve cell line breaks and Unicode, and keep formula-leading text as data. Wide tables scroll inside the conversation; keyboard focus and touch expose the same actions.
 

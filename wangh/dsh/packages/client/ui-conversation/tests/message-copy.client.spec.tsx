@@ -82,6 +82,40 @@ $$`
     expect(assistantClipboardHtml(view.getByRole('button'), 8)).toContain('Only available explanation')
     expect(assistantClipboardHtml(view.getByRole('button'), 999)).toBeUndefined()
   })
+  it('copies numbered equations with document-width labels, without spacer matrices or extra line breaks', () => {
+    const equations = [
+      String.raw`x_{k+1}=x_k-(J_k^T J_k)^{-1}J_k^T r_k\tag{6}`,
+      String.raw`x_{k+1}=x_k-H^{-1}g,\quad H=\nabla^2S=J^TJ+\sum_{i=1}^{m}r_i\nabla^2r_i\tag{7}`,
+      String.raw`H\approx J^T J\Longleftrightarrow\text{丢弃二阶残差项}\sum_{i=1}^{m}r_i\nabla^2r_i\tag{8}`,
+      String.raw`\begin{aligned}a&=1\\b&=2\end{aligned}\tag{9}`,
+    ]
+    const { container } = render(<MarkdownText text={equations.map(eq => `$$\n${eq}\n$$`).join('\n\n')} />)
+    const doc = new DOMParser().parseFromString(domToClipboardHtml(container), 'text/html')
+    const tables = Array.from(doc.querySelectorAll('table'))
+    expect(tables).toHaveLength(4)
+    for (const [index, table] of tables.entries()) {
+      expect(table.getAttribute('width')).toBe('100%')
+      expect(table.getAttribute('border')).toBe('0')
+      const cells = table.rows[0]!.cells
+      expect(cells[1]!.querySelector('math')).not.toBeNull()
+      expect(cells[2]!.getAttribute('align')).toBe('right')
+      expect(cells[2]!.textContent).toBe(`(${index + 6})`)
+      expect(cells[1]!.querySelector('annotation')?.textContent).toBe(equations[index])
+    }
+    expect(doc.querySelector('mtable[width], mtd[width], br, p > table')).toBeNull()
+    expect(doc.querySelectorAll('math')).toHaveLength(4)
+    // The aligned equation is mathematical content and must remain intact.
+    expect(tables[3]!.querySelectorAll('mtable mtr')).toHaveLength(2)
+    expect(container.querySelector('table')).toBeNull()
+  })
+  it('retains explicit prose line breaks beside a numbered equation', () => {
+    const { container } = render(<MarkdownText text={'First line  \nSecond line\n\n$$x=1\\tag{6}$$\n\nAfter the equation'} />)
+    const doc = new DOMParser().parseFromString(domToClipboardHtml(container), 'text/html')
+    expect(doc.querySelectorAll('br')).toHaveLength(1)
+    expect(doc.querySelector('br')?.parentElement?.textContent).toBe('First line\nSecond line')
+    expect(doc.querySelector('table')?.textContent).toContain('(6)')
+    expect(doc.body.textContent).toContain('After the equation')
+  })
   it('preserves Markdown, formula source and clickable local files without toolbar labels', () => {
     const view = render(<MarkdownText text={'**Strong** and [docs](https://example.com)\n\n$x^2$\n\n[Report](report.md)\n\n`report.md`\n\n```math\nx=1\n```\n\n```js\nconst x = 1\n```'}
       fileMentions={{ resolve: value => value === 'report.md' ? { title: value, label: value, open: () => {} } : undefined }} />)

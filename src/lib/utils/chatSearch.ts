@@ -1,3 +1,19 @@
+import { Lexer, type Token } from 'marked';
+
+// Use Open WebUI's installed Markdown lexer for short snippets. Search rows
+// remain plain text instead of mounting another rich-message renderer.
+const snippetText = (tokens: Token[]): string => tokens.map(token => {
+	if (token.type === 'list') return snippetText(token.items) + ' ';
+	if (token.type === 'table') {
+		return [token.header, ...token.rows].flat().map(cell => snippetText(cell.tokens)).join(' ') + ' ';
+	}
+	if (token.type === 'space' || token.type === 'br' || token.type === 'hr') return ' ';
+	if ('tokens' in token && token.tokens) {
+		return snippetText(token.tokens) + (['paragraph', 'heading', 'blockquote', 'list_item'].includes(token.type) ? ' ' : '');
+	}
+	return ('text' in token ? token.text : token.raw) + (token.type === 'code' ? ' ' : '');
+}).join('');
+
 const filterPrefixes = ['tag:', 'folder:', 'pinned:', 'archived:', 'shared:'];
 
 const searchPattern = (query: string) => {
@@ -11,7 +27,7 @@ const searchPattern = (query: string) => {
 
 /** Keep the matching passage visible in the compact search-result row. */
 export function getSearchSnippet(text: string, query: string): string {
-	const content = text.replace(/\s+/g, ' ').trim();
+	const content = snippetText(Lexer.lex(text)).replace(/\s+/g, ' ').trim();
 	const match = searchPattern(query)?.exec(content);
 	const start = Math.max(0, (match?.index ?? 0) - 24);
 	const end = Math.min(content.length, Math.max(start + 160, (match?.index ?? 0) + (match?.[0].length ?? 0)));

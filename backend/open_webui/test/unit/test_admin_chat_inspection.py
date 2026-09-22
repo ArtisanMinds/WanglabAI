@@ -247,8 +247,71 @@ def test_search_preview_reads_owned_native_history_without_admin_access(inspecti
     )
 
 
+def test_search_uses_the_native_viewer_without_loading_or_flattening_history(inspection, monkeypatch):
+    client, identity, rpc, _, _ = inspection
+    identity.id, identity.role = "owner", "user"
+    monkeypatch.setattr(chats, "ENABLE_ADMIN_CHAT_ACCESS", False)
+    result = client.get("/chat/preview?native=true").json()
+    assert result["native_surface"] == "/api/v1/chats/chat/preview/dsh/"
+    assert result["native_binding"]["sessionId"] == "native"
+    assert result["native_binding"]["chatId"] == "chat"
+    assert result["messages"] == []
+    rpc.assert_not_awaited()
+
+
+def test_owner_preview_keeps_native_events_and_disallows_mutations(inspection, monkeypatch):
+    client, identity, rpc, _, _ = inspection
+    identity.id, identity.role = "owner", "user"
+    monkeypatch.setattr(chats, "ENABLE_ADMIN_CHAT_ACCESS", False)
+    value = {"type": "client-request", "rpcId": "preview", "method": "session.history", "payload": {"sessionId": "native", "maxMessages": 500}}
+    response = client.post("/chat/preview/dsh/api/session.history", json=value)
+    assert response.json()["result"]["value"] == rpc.return_value
+    assert rpc.await_args.args[2]["maxMessages"] == 50
+    rpc.reset_mock()
+    value["method"] = "session.prompt"
+    assert client.post("/chat/preview/dsh/api/session.prompt", json=value).status_code == 403
+    value["method"], value["payload"]["sessionId"] = "session.history", "someone-else"
+    assert client.post("/chat/preview/dsh/api/session.history", json=value).status_code == 404
+    rpc.assert_not_awaited()
+
+
+def test_legacy_search_preview_reuses_import_projection_without_persisting_it(inspection, monkeypatch):
+    client, identity, rpc, _, chat = inspection
+    identity.id, identity.role = "owner", "user"
+    chat.chat = {}
+    monkeypatch.setattr(Agents, "get_session_by_chat", lambda *_args: None)
+    saved = chat.model_copy(update={"chat": {"messages": [
+        {"id": str(index), "role": "user" if index % 2 == 0 else "assistant", "content": f"Message {index}"}
+        for index in range(120)
+    ]}})
+    monkeypatch.setattr(Chats, "get_chat_by_id_and_user_id", lambda *_args: saved)
+    model = client.get("/chat/preview?native=true").json()
+    assert model["native_binding"]["sessionId"] == "preview:chat"
+    envelope = {"type": "client-request", "rpcId": "legacy", "method": "session.history", "payload": {"sessionId": "preview:chat", "maxMessages": 20}}
+    seen, contents = set(), []
+    while True:
+        response = client.post("/chat/preview/dsh/api/session.history", json=envelope)
+        assert response.status_code == 200
+        result = response.json()["result"]["value"]
+        page = result["events"]
+        for entry in page:
+            event = entry["event"]
+            assert event["seq"] not in seen
+            seen.add(event["seq"])
+            if event["type"] in {"user/message", "assistant/message"}:
+                message = event["data"].get("message", event["data"])
+                contents.append(message["content"][0]["text"])
+        if not result["hasMore"]:
+            break
+        envelope["payload"]["beforeSeq"] = page[0]["event"]["seq"]
+    assert len(contents) == 120
+    assert set(contents) == {f"Message {index}" for index in range(120)}
+    assert "harness_session_id" not in saved.chat
+    rpc.assert_not_awaited()
+
+
 @pytest.mark.parametrize("role", ["admin", "user"])
-@pytest.mark.parametrize("path", ["/chat/preview", "/chat/preview/attachments/image-id"])
+@pytest.mark.parametrize("path", ["/chat/preview", "/chat/preview?native=true", "/chat/preview/dsh/", "/chat/preview/attachments/image-id"])
 def test_search_preview_rejects_other_owners_before_reading_history(inspection, role, path):
     client, identity, rpc, owner, _ = inspection
     identity.role = role

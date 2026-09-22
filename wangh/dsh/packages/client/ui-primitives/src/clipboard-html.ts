@@ -1,5 +1,53 @@
 /** Semantic clipboard HTML shared by message, selection, and table copying. */
 
+function displayParagraph(math: Element, content: Element): void {
+  const parent = math.parentElement
+  if (parent?.localName === 'p' && Array.from(parent.childNodes).every(
+    node => node === math || node.nodeType === 3 && node.textContent?.trim() === '',
+  )) parent.replaceWith(content)
+  else math.replaceWith(content)
+}
+
+/** Translate only KaTeX's tagged-equation layout, never mathematical matrices. */
+function taggedEquation(math: Element): HTMLTableElement | null {
+  const semantics = Array.from(math.children).find(node => node.localName === 'semantics')
+  const layout = semantics?.firstElementChild
+  const row = layout?.firstElementChild
+  const cells = Array.from(row?.children ?? [])
+  if (layout?.localName !== 'mtable' || layout.getAttribute('width') !== '100%'
+    || layout.children.length !== 1 || row?.localName !== 'mtr' || cells.length !== 4
+    || cells.some(cell => cell.localName !== 'mtd')
+    || cells[0]!.getAttribute('width') !== '50%' || cells[2]!.getAttribute('width') !== '50%'
+    || cells[0]!.textContent?.trim() || cells[2]!.textContent?.trim()) return null
+
+  const label = cells[3]!.textContent ?? ''
+  // Office treats the spacing columns as mathematical matrix cells and does
+  // not honor their percentage widths. Keep the equation in MathML, but put
+  // its label in a document-width, borderless HTML table understood by Word.
+  layout.replaceWith(...cells[1]!.childNodes)
+  const table = math.ownerDocument.createElement('table')
+  table.setAttribute('role', 'presentation')
+  table.setAttribute('width', '100%')
+  table.setAttribute('border', '0')
+  table.setAttribute('cellspacing', '0')
+  table.setAttribute('cellpadding', '0')
+  table.style.cssText = 'width:100%;border-collapse:collapse;border:none;table-layout:fixed'
+  const tableRow = table.insertRow()
+  for (const [index, width] of ['8%', '84%', '8%'].entries()) {
+    const cell = tableRow.insertCell()
+    cell.setAttribute('width', width)
+    cell.setAttribute('valign', 'middle')
+    cell.setAttribute('align', index === 2 ? 'right' : 'center')
+    cell.style.cssText = `border:none;padding:0;vertical-align:middle;text-align:${index === 2 ? 'right' : 'center'}`
+    const paragraph = math.ownerDocument.createElement('p')
+    paragraph.style.margin = '0'
+    if (index === 1) paragraph.appendChild(math.cloneNode(true))
+    if (index === 2) paragraph.textContent = label
+    cell.appendChild(paragraph)
+  }
+  return table
+}
+
 /**
  * Convert safely rendered Markdown to portable HTML without theme or control chrome.
  * @param root - Container of already sanitized renderer elements, never raw model HTML.
@@ -48,6 +96,16 @@ export function clipboardHtml(root: Element): string {
     math.setAttribute('xmlns', 'http://www.w3.org/1998/Math/MathML')
     // Isolate equation fonts from the destination document's prose style.
     math.setAttribute('style', 'font-family: Cambria Math, serif')
+    if (math.getAttribute('display') === 'block') {
+      const table = taggedEquation(math)
+      if (table !== null) displayParagraph(math, table)
+      else {
+        const paragraph = clone.ownerDocument.createElement('p')
+        paragraph.setAttribute('align', 'center')
+        paragraph.appendChild(math.cloneNode(true))
+        displayParagraph(math, paragraph)
+      }
+    }
   }
   return `<html><head><meta charset="utf-8"></head><body>${clone.innerHTML}</body></html>`
 }

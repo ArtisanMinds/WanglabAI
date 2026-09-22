@@ -26,4 +26,9 @@ describe('conversation search presentation', () => {
 		]);
 		expect(merged).toEqual([{ id: 'a', title: 'Old' }, { id: 'b', title: 'Updated' }, { id: 'c', title: 'C' }]);
 	});
+	it('uses the shared Markdown lexer to keep compact results readable', () => {
+		const snippet = getSearchSnippet('## 简历\n\n**熟练**使用 [Excel](https://example.com) 和 `SUM`\n\n- 数据分析', 'excel');
+		expect(snippet).toBe('简历 熟练使用 Excel 和 SUM 数据分析');
+		expect(highlightSearchText(snippet, 'excel').filter(part => part.highlight)).toEqual([{ text: 'Excel', highlight: true }]);
+	});
 });

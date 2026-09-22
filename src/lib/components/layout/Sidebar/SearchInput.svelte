@@ -4,6 +4,7 @@
 	import { getContext, createEventDispatcher, onMount, onDestroy, tick } from 'svelte';
 	import { fade } from 'svelte/transition';
 	import Search from '$lib/components/icons/Search.svelte';
+	import Spinner from '$lib/components/common/Spinner.svelte';
 	import XMark from '$lib/components/icons/XMark.svelte';
 
 	const dispatch = createEventDispatcher();
@@ -12,6 +13,7 @@
 	export let placeholder = '';
 	export let value = '';
 	export let showClearButton = false;
+	export let searching = false;
 
 	export let onFocus = () => {};
 	export let onKeydown = (e) => {};
@@ -46,6 +48,8 @@
 	];
 	let focused = false;
 	let loading = false;
+	let tagsLoaded = false;
+	let tagsRequest: Promise<void> | null = null;
 
 	let hovering = false;
 
@@ -184,11 +188,14 @@
 		loading = false;
 	};
 
-	const initTags = async () => {
-		loading = true;
-
-		await tags.set(await getAllTags(localStorage.token));
-		loading = false;
+	const initTags = () => {
+		if (tagsLoaded || tagsRequest) return;
+		tagsRequest = getAllTags(localStorage.token).then((items) => {
+			tags.set(items);
+			tagsLoaded = true;
+			if (lastWord.startsWith('tag:')) void initItems();
+		}).catch(() => { /* Search still works when tag suggestions are unavailable. */ })
+			.finally(() => { tagsRequest = null; });
 	};
 
 	const clearSearchInput = () => {
@@ -199,8 +206,12 @@
 
 <div class="px-1 mb-1 flex justify-center space-x-2 relative z-10" id="search-container">
 	<div class="flex w-full rounded-xl" id="chat-search">
-		<div class="self-center py-2 rounded-l-xl bg-transparent dark:text-gray-300">
-			<Search />
+		<div class="self-center flex size-4 shrink-0 items-center justify-center bg-transparent dark:text-gray-300">
+			{#if searching}
+				<span role="status" aria-label={$i18n.t('Searching...')}><Spinner className="size-4" /></span>
+			{:else}
+				<Search />
+			{/if}
 		</div>
 
 		<input
@@ -209,6 +220,8 @@
 			placeholder={placeholder ? placeholder : $i18n.t('Search')}
 			autocomplete="off"
 			maxlength="500"
+			aria-label={placeholder || $i18n.t('Search')}
+			aria-busy={searching}
 			bind:value
 			on:compositionstart
 			on:compositionend
@@ -294,7 +307,9 @@
 		{#if showClearButton && value}
 			<div class="self-center pl-1.5 translate-y-[0.5px] rounded-l-xl bg-transparent">
 				<button
+					type="button"
 					class="p-0.5 rounded-full hover:bg-gray-100 dark:hover:bg-gray-900 transition"
+					aria-label={$i18n.t('Clear')}
 					on:click={clearSearchInput}
 				>
 					<XMark className="size-3" strokeWidth="2" />

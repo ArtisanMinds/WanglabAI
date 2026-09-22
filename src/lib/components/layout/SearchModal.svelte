@@ -36,6 +36,7 @@
 	let partialResults = false;
 	let searchFailed = false;
 	let composing = false;
+	let loadingMore = false;
 
 	let selectedIdx = null;
 	$: selectedChat = selectedIdx === null ? null : chatList?.[selectedIdx];
@@ -45,6 +46,18 @@
 		searchGeneration += 1;
 		clearTimeout(searchDebounceTimeout);
 		searchRequest?.abort();
+		searchRequest = null;
+	};
+
+	const replaceResults = (rows) => {
+		// A fast local page and the complete native page may arrive in either order.
+		const selectedId = chatList?.[selectedIdx ?? -1]?.id;
+		chatList = rows.map(chat => ({
+			...chat,
+			snippetParts: chat.snippet ? highlightSearchText(getSearchSnippet(chat.snippet, listQuery), listQuery) : []
+		}));
+		const index = selectedId ? rows.findIndex(chat => chat.id === selectedId) : -1;
+		selectedIdx = index >= 0 ? index : null;
 	};
 
 	const loadChats = async (searchText: string, nextPage: number, generation: number) => {
@@ -57,7 +70,7 @@
 				signal: request.signal, localOnly: true
 			}).then(result => {
 				if (completed || request.signal.aborted || generation !== searchGeneration || !show) return;
-				chatList = mergeSearchResults([], result);
+				replaceResults(mergeSearchResults([], result));
 				listQuery = searchText;
 			}).catch(() => { /* The full search below owns error reporting. */ });
 		}
@@ -69,10 +82,7 @@
 			});
 			if (request.signal.aborted || generation !== searchGeneration || !show) return;
 			if (metadata.reset) nextPage = 1;
-			const selectedId = selectedChat?.id;
-			chatList = mergeSearchResults(nextPage === 1 ? [] : chatList, result);
-			const nextSelectedIdx = selectedId ? chatList.findIndex(chat => chat.id === selectedId) : -1;
-			selectedIdx = nextSelectedIdx >= 0 ? nextSelectedIdx : null;
+			replaceResults(mergeSearchResults(nextPage === 1 ? [] : chatList, result));
 			listQuery = searchText;
 			searchId = metadata.searchId;
 			partialResults = metadata.partial;
@@ -81,13 +91,16 @@
 			allChatsLoaded = metadata.hasMore === undefined ? result.length < 60 : !metadata.hasMore;
 		} catch {
 			if (request.signal.aborted || generation !== searchGeneration || !show) return;
-			if (nextPage === 1) chatList = [];
 			searchFailed = true;
 			toast.error($i18n.t('Failed to search conversations'));
 		} finally {
 			completed = true;
 			request.abort();
-			if (generation === searchGeneration) chatListLoading = false;
+			if (generation === searchGeneration) {
+				chatListLoading = false;
+				loadingMore = false;
+				searchRequest = null;
+			}
 		}
 	};
 
@@ -97,15 +110,19 @@
 		const generation = searchGeneration;
 		page = 1;
 		selectedIdx = null;
+		chatList = [];
+		listQuery = query.trim();
+		if (resultsContainer) resultsContainer.scrollTop = 0;
 		searchId = undefined;
 		partialResults = false;
 		searchFailed = false;
-		chatListLoading = true;
+		chatListLoading = !composing;
+		loadingMore = false;
 		allChatsLoaded = false;
 		if (composing) return;
-		if (query) {
-			const searchText = query;
-			searchDebounceTimeout = setTimeout(() => loadChats(searchText, 1, generation), 250);
+		if (listQuery) {
+			const searchText = listQuery;
+			searchDebounceTimeout = setTimeout(() => loadChats(searchText, 1, generation), 180);
 		} else {
 			void loadChats('', 1, generation);
 		}
@@ -114,7 +131,8 @@
 	const loadMoreChats = async () => {
 		if (chatListLoading || allChatsLoaded || searchFailed) return;
 		chatListLoading = true;
-		await loadChats(query, page + 1, searchGeneration);
+		loadingMore = true;
+		await loadChats(listQuery, page + 1, searchGeneration);
 	};
 
 	$: if (show) {
@@ -123,6 +141,8 @@
 		cancelSearch();
 		chatList = null;
 		selectedIdx = null;
+		chatListLoading = false;
+		loadingMore = false;
 	}
 
 	const onKeyDown = async (e: KeyboardEvent) => {
@@ -204,8 +224,9 @@
 		<div class="px-4 pb-1.5">
 			<SearchInput
 				bind:value={query}
+				searching={chatListLoading && !loadingMore}
 				on:input={searchHandler}
-				on:compositionstart={() => { composing = true; cancelSearch(); }}
+				on:compositionstart={() => { composing = true; searchHandler(); }}
 				on:compositionend={() => { composing = false; searchHandler(); }}
 				placeholder={$i18n.t('Search')}
 				showClearButton={true}
@@ -214,15 +235,12 @@
 				}}
 			/>
 		</div>
-		<div class="h-7 px-5 flex items-center gap-2 text-xs text-gray-500" role="status" aria-live="polite">
-			{#if chatListLoading && chatList}
-				<Spinner className="size-3.5" />
-				<span>{$i18n.t('Searching...')}</span>
-			{:else if partialResults || searchFailed}
+		{#if partialResults || searchFailed}
+			<div class="px-5 pb-2 flex items-center gap-2 text-xs text-gray-500" role="status" aria-live="polite">
 				<span>{partialResults ? $i18n.t('Search results are incomplete') : $i18n.t('Failed to search conversations')}</span>
 				<button type="button" class="shrink-0 underline" on:click={searchHandler}>{$i18n.t('Retry')}</button>
-			{/if}
-		</div>
+			</div>
+		{/if}
 
 		<div class="flex h-[min(32rem,65dvh)] min-h-0 px-4 pb-1 md:h-[min(40rem,70dvh)]">
 			<div
@@ -277,8 +295,8 @@
 							data-arrow-selected={selectedIdx === idx ? 'true' : undefined}
 							aria-current={$currentChatId === chat.id ? 'page' : undefined}
 							on:focus={() => { selectedIdx = idx; }}
-							on:mouseenter={() => {
-								selectedIdx = idx;
+							on:mousemove={() => {
+								if (selectedIdx !== idx) selectedIdx = idx;
 							}}
 							on:click={() => {
 								show = false;
@@ -312,7 +330,7 @@
 							</div>
 							{#if chat?.snippet}
 								<div dir="auto" class="mt-0.5 line-clamp-2 break-words text-start text-xs font-normal leading-5 text-gray-500 dark:text-gray-400">
-									{#each highlightSearchText(getSearchSnippet(chat.snippet, listQuery), listQuery) as part}
+									{#each chat.snippetParts as part}
 										{#if part.highlight}<mark class="rounded bg-yellow-200/70 text-inherit dark:bg-yellow-500/30">{part.text}</mark>{:else}{part.text}{/if}
 									{/each}
 								</div>
@@ -320,7 +338,7 @@
 						</a>
 					{/each}
 
-					{#if !allChatsLoaded && !searchFailed && !chatListLoading}
+					{#if !allChatsLoaded && !searchFailed && chatList.length > 0 && (!chatListLoading || loadingMore)}
 						<Loader
 							on:visible={(e) => {
 								if (!chatListLoading) {
@@ -328,9 +346,8 @@
 								}
 							}}
 						>
-							<div class="w-full flex justify-center py-4 text-xs animate-pulse items-center gap-2">
-								<Spinner className=" size-4" />
-								<div class=" ">{$i18n.t('Loading...')}</div>
+							<div class="w-full flex h-10 justify-center items-center" role="status" aria-label={loadingMore ? $i18n.t('Loading...') : undefined}>
+								{#if loadingMore}<Spinner className="size-4" />{/if}
 							</div>
 						</Loader>
 					{/if}
@@ -361,9 +378,7 @@
 						{#await import('$lib/components/chat/ConversationPreview.svelte')}
 							<div class="flex justify-center p-5" role="status" aria-label={$i18n.t('Loading conversation')}><Spinner className="size-5" /></div>
 						{:then preview}
-							{#key selectedChat.id}
-								<svelte:component this={preview.default} chatId={selectedChat.id} />
-							{/key}
+							<svelte:component this={preview.default} chatId={selectedChat.id} chatTitle={$chatTitleUpdates[selectedChat.id] ?? selectedChat.title} />
 						{:catch}
 							<p class="p-5 text-sm text-gray-500" role="alert">{$i18n.t('Could not open conversation')}</p>
 						{/await}

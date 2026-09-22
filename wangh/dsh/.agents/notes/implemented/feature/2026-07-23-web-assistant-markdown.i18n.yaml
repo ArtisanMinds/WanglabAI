@@ -2,5 +2,5 @@
 # side as of the last confirmed-consistent state. Both languages carry equal authority;
 # after editing either side, bring the other along and re-record with:
 #   pnpm run verify-translation-pairing --write .agents/notes/implemented/feature/2026-07-23-web-assistant-markdown.md
-2026-07-23-web-assistant-markdown.md: 36056bfa68429f1bf3fcc168ff4be63dab95a5ff
-2026-07-23-web-assistant-markdown.zh.md: de8c7a5da50e656d688e4076f880e1e80ef13724
+2026-07-23-web-assistant-markdown.md: ae9211a67e1f816157d09b03029ee5f1b0bd1bcd
+2026-07-23-web-assistant-markdown.zh.md: 30aba05a7e210f458e7dcadccabcc2ea66686a2d
