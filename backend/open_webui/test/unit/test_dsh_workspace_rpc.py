@@ -678,6 +678,46 @@ def test_dsh_title_refresh_is_disabled_for_openwebui_owned_titles():
     assert result["error"]["code"] == "title-host-owned"
 
 
+@pytest.mark.parametrize("method", ["fileReferences/list", "sessionReferenceResolver/candidates"])
+def test_reference_discovery_rejects_other_chats(method):
+    allowed = {
+        "type": "client-request", "rpcId": "references", "method": method,
+        "payload": {"args": {"agentId": "dsh-a", "query": "report"}},
+    }
+    assert dsh_web._validate_scoped_rpc_envelope(_context(), allowed, _user()) is None
+    denied = {**allowed, "payload": {"args": {"agentId": "someone-else", "query": "report"}}}
+    response = dsh_web._validate_scoped_rpc_envelope(_context(), denied, _user())
+    assert _result(response)["error"]["code"] == "session-not-found"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("malformed", [False, True])
+async def test_session_candidates_never_scan_shared_worker_history(monkeypatch, malformed):
+    envelope = {
+        "type": "client-request", "rpcId": "references", "method": "sessionReferenceResolver/candidates",
+        "payload": {"args": {"agentId": "dsh-a", "query": "report"}},
+    }
+    request = SimpleNamespace(method="POST", body=AsyncMock(return_value=b"broken" if malformed else json.dumps(envelope).encode()))
+    target = AsyncMock(side_effect=AssertionError("reference discovery must not contact a shared worker"))
+    monkeypatch.setattr(dsh_web, "_resolve_target", target)
+    response = await dsh_web._proxy_http(
+        request, "api/sessionReferenceResolver/candidates", _user(), context=_context()
+    )
+    result = _result(response)
+    if malformed:
+        assert result["error"]["code"] == "bad-request"
+    else:
+        assert result == {"ok": True, "value": []}
+    target.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_unscoped_session_candidates_are_rejected():
+    with pytest.raises(HTTPException) as error:
+        await dsh_web._proxy_http(SimpleNamespace(), "api/sessionReferenceResolver/candidates", _user())
+    assert error.value.status_code == 403
+
+
 def test_scoped_rpc_client_disconnect_finishes_without_contacting_upstream(
     monkeypatch,
 ):

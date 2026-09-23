@@ -29,7 +29,8 @@ export const getChatLocation = async (token: string, id: string, signal?: AbortS
 
 export const openNativeChat = async (token: string, id: string, signal: AbortSignal) => {
 	const response = await fetch(`${WEBUI_API_BASE_URL}/wanglab/dsh/chats/${requireChatPathId(id)}/_wangh/import-history`, {
-		method: 'POST', headers: { Authorization: `Bearer ${token}` }, signal
+		method: 'POST', headers: { Authorization: `Bearer ${token}` },
+		signal: AbortSignal.any([signal, AbortSignal.timeout(30_000)])
 	});
 	if (!response.ok) throw await response.json();
 	return response.json();

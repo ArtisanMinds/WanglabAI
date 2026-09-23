@@ -9,7 +9,7 @@
 import type {} from '@deepseek-ai/dsh-api-remotes/client'
 // Type-only: pulls the locale plugin's Context merge (ctx.locale).
 import type {} from '@deepseek-ai/dsh-client-locale/client'
-import type { ClientContext } from '@deepseek-ai/dsh-client-runtime/client'
+import { dshEmbedded, type ClientContext } from '@deepseek-ai/dsh-client-runtime/client'
 import type {
   ClientSessionContext, InputTriggerServiceContract, InputTriggerSource,
 } from '@deepseek-ai/dsh-client-ui-input-trigger/client'
@@ -39,7 +39,8 @@ export function apply(ctx: ClientContext): void {
         result => result.ok ? result.value : [],
         () => [],
       )
-      const sessions = quoted === true
+      // Shared WangH workers cannot expose the standalone cross-session catalog.
+      const sessions = quoted === true || dshEmbedded()
         ? Promise.resolve([] as SessionReferenceMentionCandidate[])
         : ctx.remote.sessionReferenceResolver.candidates(session.sessionId, query, signal).then(
           result => result.ok ? result.value : [],

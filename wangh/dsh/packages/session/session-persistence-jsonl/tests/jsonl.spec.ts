@@ -1281,6 +1281,67 @@ describe('JsonlSessionPersistence: edge cases', () => {
     expect(list).toHaveBeenCalledOnce()
   })
 
+  it('reuses discovered ordinary conversation locations for history and selected listings', async () => {
+    const headers = Array.from({ length: 24 }, (_, i) => meta(`root-${i}`, `/project-${i}`))
+    for (const header of headers) {
+      await ctx.sessionPersistence.create(header)
+      await ctx.sessionPersistence.append(header.id, oneTurnLog())
+    }
+    const reopened = new Context()
+    await reopened.plugin(SessionStore)
+    await reopened.plugin(JsonlSessionPersistence, { root, compression: 'none' })
+    try {
+      const persistence = reopened.sessionPersistence as JsonlSessionPersistence
+      const snapshots = await persistence.listSnapshots()
+      const selected = headers[0]!
+      const revision = snapshots.find(snapshot => snapshot.header.id === selected.id)?.revision
+      fileProbes.directories = []
+      fileProbes.paths = []
+      expect(await persistence.readStoredRevision(selected.id)).toBe(revision)
+      expect((await persistence.inspect(selected.id)).events).toEqual(oneTurnLog())
+      expect((await persistence.list(undefined, [selected.id, selected.id])).map(header => header.id))
+        .toEqual([selected.id])
+      expect(fileProbes.directories).toEqual([])
+      expect(fileProbes.paths.every(path => path.startsWith(sessionDir(root, selected.cwd, selected.id))))
+        .toBe(true)
+    } finally {
+      await reopened.fiber.dispose()
+    }
+  })
+
+  it('rediscovers an indexed ordinary conversation after its artifact is moved or removed', async () => {
+    const original = meta('moved-root', '/original')
+    await ctx.sessionPersistence.create(original)
+    await ctx.sessionPersistence.append(original.id, oneTurnLog())
+    const moved = { ...original, cwd: '/restored' }
+    const path = rawLogPath(root, moved.cwd, moved.id)
+    await rm(rawLogPath(root, original.cwd, original.id))
+    await mkdir(dirname(path), { recursive: true })
+    await writeFile(path, JSON.stringify(toHeaderLine(moved)) + '\n' + eventLines(oneTurnLog(), false))
+
+    const persistence = ctx.sessionPersistence as JsonlSessionPersistence
+    expect((await persistence.list(undefined, [moved.id])).map(header => header.cwd)).toEqual(['/restored'])
+    fileProbes.directories = []
+    expect((await persistence.loadStored(moved.id))?.meta.cwd).toBe('/restored')
+    expect(fileProbes.directories).toEqual([])
+    await rm(path)
+    expect(await persistence.list(undefined, [moved.id])).toEqual([])
+    expect(await persistence.readStoredRevision(moved.id)).toBeUndefined()
+  })
+
+  it('invalidates a cached location when full discovery detects a duplicate identity', async () => {
+    const original = meta('duplicated-root', '/original')
+    await ctx.sessionPersistence.create(original)
+    await ctx.sessionPersistence.append(original.id, oneTurnLog())
+    const duplicate = { ...original, cwd: '/duplicate' }
+    const path = rawLogPath(root, duplicate.cwd, duplicate.id)
+    await mkdir(dirname(path), { recursive: true })
+    await writeFile(path, JSON.stringify(toHeaderLine(duplicate)) + '\n' + eventLines(oneTurnLog(), false))
+    await expect(ctx.sessionPersistence.list()).rejects.toThrow(/appears in multiple project directories/)
+    await expect((ctx.sessionPersistence as JsonlSessionPersistence).loadStored(original.id))
+      .rejects.toThrow(/appears in multiple project directories/)
+  })
+
   it('updates the parent index only after materialization and removes deleted children', async () => {
     const parent = SessionId('incremental-parent')
     expect(await ctx.sessionPersistence.listByParent([parent])).toEqual([])

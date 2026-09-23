@@ -3634,7 +3634,10 @@ def _validate_scoped_rpc_envelope(
             details={"issues": []},
         )
     method = envelope.get("method")
-    if method in {"commands/list", "commands/execute"}:
+    if method in {
+        "commands/list", "commands/execute", "fileReferences/list",
+        "sessionReferenceResolver/candidates",
+    }:
         payload = envelope.get("payload")
         args = payload.get("args") if isinstance(payload, dict) else None
         if (
@@ -3646,7 +3649,7 @@ def _validate_scoped_rpc_envelope(
             return _scope_rpc_error(
                 envelope,
                 code="bad-request",
-                message="DSH command request is invalid",
+                message="DSH scoped request is invalid",
                 details={"issues": []},
             )
         if not _scoped_session_allowed(context, args.get("agentId")):
@@ -6012,6 +6015,8 @@ async def _proxy_http(
     *,
     context: Optional[DshChatContext] = None,
 ) -> Response:
+    if context is None and path.strip("/") == "api/sessionReferenceResolver/candidates":
+        raise HTTPException(status_code=403, detail="Conversation references require an owned chat")
     if path.strip("/") in {"api/session.bindModel", "api/session.importHistory"}:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
@@ -6070,6 +6075,19 @@ async def _proxy_http(
             envelope = None
         if path.strip("/") == "api/session.prompt":
             return await _handoff_scoped_prompt(request, user, context, envelope)
+        if path.strip("/") == "api/sessionReferenceResolver/candidates":
+            rejected = _validate_scoped_rpc_envelope(context, envelope, user)
+            if rejected is not None:
+                return rejected
+            if envelope.get("method") != "sessionReferenceResolver/candidates":
+                return _rpc_error(
+                    envelope.get("rpcId"), code="bad-request",
+                    message="DSH reference method does not match its path",
+                    details={"issues": []},
+                )
+            # Older browser bundles still request this standalone catalog.
+            # File references stay available through their scoped RPC.
+            return _rpc_response(envelope.get("rpcId"), {"ok": True, "value": []})
         if envelope is not None:
             local_mode_response = _local_agent_mode_rpc(user, envelope)
             if local_mode_response is not None:

@@ -158,7 +158,7 @@ export class JsonlSessionPersistence extends SessionPersistence implements Persi
   private coordinator: PersistenceCoordinator<JsonlTornMarker>
   private rootEncodingCheck: Promise<void> | undefined
   private parentIndex: Map<SessionId, Map<SessionId, SessionHeader>> | undefined
-  private parentLocations = new Map<SessionId, SessionHeader>()
+  private logLocations = new Map<SessionId, string>()
   private parentIndexRead: Promise<void> | undefined
   private materializationRevision = 0
 
@@ -234,7 +234,7 @@ export class JsonlSessionPersistence extends SessionPersistence implements Persi
 
   /**
    * Read one log's stat-derived revision without loading its event bytes.
-   * Indexed children reuse their location; unknown ids scan the project directories.
+   * Discovered logs reuse their location; unknown ids scan the project directories.
    */
   async readStoredRevision(id: SessionId, signal?: AbortSignal): Promise<PersistenceRevision | undefined> {
     signal?.throwIfAborted()
@@ -443,6 +443,7 @@ export class JsonlSessionPersistence extends SessionPersistence implements Persi
     } else {
       await this.materialize(meta, events)
       this.materializationRevision += 1
+      this.logLocations.set(meta.id, logPath(this.root, meta.cwd, meta.id, this.compression))
       if (this.parentIndex !== undefined) this.indexParent(this.parentIndex, meta)
     }
   }
@@ -468,7 +469,6 @@ export class JsonlSessionPersistence extends SessionPersistence implements Persi
     const headers = (await this.listArtifacts(signal, sessionIds)).map(artifact => artifact.header)
     if (sessionIds === undefined && revision === this.materializationRevision) {
       const index = new Map<SessionId, Map<SessionId, SessionHeader>>()
-      this.parentLocations.clear()
       for (const header of headers) this.indexParent(index, header)
       this.parentIndex = index
     }
@@ -491,6 +491,7 @@ export class JsonlSessionPersistence extends SessionPersistence implements Persi
       const artifact = await this.readArtifact(dir, signal)
       if (artifact === undefined) {
         this.unindexParent(index, header)
+        this.logLocations.delete(header.id)
         return undefined
       }
       if (artifact.header.parentSession !== header.parentSession) {
@@ -512,7 +513,6 @@ export class JsonlSessionPersistence extends SessionPersistence implements Persi
       index.set(header.parentSession, children)
     }
     children.set(header.id, { ...header })
-    this.parentLocations.set(header.id, { ...header })
   }
 
   private unindexParent(index: Map<SessionId, Map<SessionId, SessionHeader>>, header: SessionHeader): void {
@@ -521,7 +521,6 @@ export class JsonlSessionPersistence extends SessionPersistence implements Persi
       children?.delete(header.id)
       if (children?.size === 0) index.delete(header.parentSession)
     }
-    this.parentLocations.delete(header.id)
   }
 
   private async ensureParentIndex(): Promise<Map<SessionId, Map<SessionId, SessionHeader>>> {
@@ -565,23 +564,39 @@ export class JsonlSessionPersistence extends SessionPersistence implements Persi
     signal?.throwIfAborted()
     if (sessionIds?.length === 0) return []
     const selected = sessionIds === undefined ? undefined : new Set(sessionIds.map(encodeSegment))
+    const revision = this.materializationRevision
     await this.ensureRootEncoding()
     signal?.throwIfAborted()
     const artifacts: Array<{ header: SessionHeader; path: string }> = []
     const ids = new Set<SessionId>()
-    const projects = await this.listProjectDirs(signal)
-    const directories = (await mapFiles(projects, project => this.listSessionDirs(project, signal)))
-      .flat().filter(dir => selected === undefined || selected.has(basename(dir)))
+    const selectedPaths = sessionIds?.map(id => this.logLocations.get(id))
+    const allLocated = selectedPaths !== undefined && selectedPaths.every(path => path !== undefined)
+    const directories = allLocated
+      ? [...new Set(selectedPaths.map(path => dirname(path)))]
+      : (await mapFiles(await this.listProjectDirs(signal), project => this.listSessionDirs(project, signal)))
+        .flat().filter(dir => selected === undefined || selected.has(basename(dir)))
     const found = await mapFiles(directories, dir => this.readArtifact(dir, signal))
     for (const artifact of found) {
       if (artifact === undefined) continue
       if (ids.has(artifact.header.id)) {
+        this.logLocations.delete(artifact.header.id)
         throw new Error(`duplicate JSONL session id "${artifact.header.id}" appears in multiple project directories`)
       }
       ids.add(artifact.header.id)
       artifacts.push(artifact)
     }
     signal?.throwIfAborted()
+    if (sessionIds === undefined && revision === this.materializationRevision) this.logLocations.clear()
+    for (const artifact of artifacts) this.logLocations.set(artifact.header.id, artifact.path)
+    if (sessionIds !== undefined) {
+      const missing = sessionIds.filter(id => !ids.has(id))
+      for (const id of missing) this.logLocations.delete(id)
+      // A previously indexed artifact may have moved out of band. Retry discovery
+      // once with its stale location removed; absent ids are never cached.
+      if (allLocated && missing.length > 0) {
+        artifacts.push(...await this.listArtifacts(signal, missing))
+      }
+    }
     return artifacts
   }
 
@@ -872,17 +887,17 @@ export class JsonlSessionPersistence extends SessionPersistence implements Persi
     }
   }
 
-  /** Use indexed child locations; otherwise discover a unique log across projects. */
+  /** Reuse discovered log locations; otherwise discover a unique log across projects. */
   private async findLog(id: SessionId, signal?: AbortSignal): Promise<string | undefined> {
-    const indexed = this.parentLocations.get(id)
+    const indexed = this.logLocations.get(id)
     if (indexed !== undefined) {
       signal?.throwIfAborted()
-      await this.rejectOppositeArtifact(indexed.cwd, id)
-      const path = logPath(this.root, indexed.cwd, id, this.compression)
-      const exists = await this.exists(path)
+      const opposite = join(dirname(indexed), `session${logSuffix(this.oppositeCompression())}`)
+      if (await this.exists(opposite)) throw this.encodingMismatch(opposite)
+      const exists = await this.exists(indexed)
       signal?.throwIfAborted()
-      if (exists) return path
-      this.parentLocations.delete(id)
+      if (exists) return indexed
+      this.logLocations.delete(id)
     }
     const encoded = encodeSegment(id)
     const projects = await this.listProjectDirs(signal)
@@ -910,7 +925,9 @@ export class JsonlSessionPersistence extends SessionPersistence implements Persi
       throw new Error(`duplicate JSONL session id "${id}" appears in multiple project directories`)
     }
     signal?.throwIfAborted()
-    return matches[0]
+    const path = matches[0]
+    if (path !== undefined) this.logLocations.set(id, path)
+    return path
   }
 
   /** Require an existing configured root to be a readable directory. */

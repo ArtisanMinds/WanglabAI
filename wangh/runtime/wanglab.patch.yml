@@ -44,6 +44,11 @@
 - id: session-title-llm
   disabled: true
 
+# Shared workers serve many users; another conversation cannot become prompt
+# context through the standalone session-reference resolver.
+- id: session-reference
+  disabled: true
+
 - id: jobs
   config:
     maxConcurrentJobsPerOwner: !!js Math.max(1, Number(process.env.AGENT_MAX_CONCURRENT_JOBS_PER_USER || 4))

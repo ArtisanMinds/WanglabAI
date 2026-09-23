@@ -4,7 +4,7 @@
  * round-trip, and registration lifecycle.
  */
 import { Context, Service } from '@deepseek-ai/cordis'
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { LocaleRuntime } from '@deepseek-ai/dsh-client-locale/client'
 import type { SessionId } from '@deepseek-ai/dsh-client-runtime/client'
 import type {
@@ -17,6 +17,8 @@ import { apply as nodeApply } from '../src/index.ts'
 
 const sid = (value: string): SessionId => value as SessionId
 const session: ClientSessionContext = { sessionId: sid('target') }
+
+afterEach(() => { vi.unstubAllGlobals() })
 
 type RemoteEnvelope<T> =
   | { ok: true; value: T }
@@ -119,6 +121,25 @@ describe('apply', () => {
 })
 
 describe('candidates', () => {
+  it('returns embedded workspace files without starting shared-worker session discovery', async () => {
+    vi.stubGlobal('__DSH_EMBEDDED__', true)
+    const files = vi.fn(() => Promise.resolve({
+      ok: true as const,
+      value: [{ path: 'report.md', kind: 'file' as const }],
+    }))
+    const sessions = vi.fn(() => new Promise<RemoteEnvelope<SessionReferenceMentionCandidate[]>>(() => {}))
+    const { source, fiber } = await bench(files, sessions)
+    try {
+      await expect(source.candidates(session, request('report'))).resolves.toEqual([
+        expect.objectContaining({ name: 'File · report.md' }),
+      ])
+      expect(files).toHaveBeenCalledOnce()
+      expect(sessions).not.toHaveBeenCalled()
+    } finally {
+      await fiber.dispose()
+    }
+  })
+
   it('starts both Remote lookups together and renders files before sessions with stable labels', async () => {
     let releaseFiles!: () => void
     let releaseSessions!: () => void
