@@ -6,6 +6,8 @@ Generic multi-provider adapter for the harness LLM seam backed by [`@earendil-wo
 
 The package root exposes the Cordis plugin contract, `PiAiAdapter`, and `supportedProtocols()`; profile resolution, catalog materialization, provider construction, replay conversion, and stream conversion remain package-internal.
 
+When the installed catalog omits `gpt-6-sol`, the OpenAI catalog includes its [documented Responses capabilities](https://developers.openai.com/api/docs/models/gpt-6-sol): text/image input, 1,050,000 context tokens, 128,000 output tokens, and Off/Low/Medium/High/XHigh/Max efforts. Explicit administrator capacities still take precedence. Local catalog additions carry no price estimate; Wanglab settlement uses New API receipts.
+
 The pinned dependency includes a [selective PI patch](../../../patches/README.md) for buffered event delivery, Cerebras-specific bodyless overflow detection, Gemini thinking capabilities, and Anthropic response aliases. It preserves the installed catalogue and requested model identity; the upstream alias remains `responseModel`. Signed thinking therefore stays replayable for the requested model. This patch does not change New API billing or the session format.
 
 ## Config

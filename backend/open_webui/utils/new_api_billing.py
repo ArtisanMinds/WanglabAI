@@ -3,9 +3,8 @@
 The response header ``X-Oneapi-Request-Id`` is the stable join key between the
 provider response and New API's official ``GET /api/log/token`` response. New
 API reports quota in ``QuotaPerUnit`` points;
-Wanglab credits use the same unit as the existing credit ledger, so the
-authoritative amount is ``quota / 500000``.  No local model price is used for
-a request that carries a New API request id.
+The original quota is retained with the billing multiplier chosen when the
+receipt is ingested. No local token-price estimate is used for settlement.
 """
 
 from __future__ import annotations
@@ -24,6 +23,7 @@ from urllib.parse import urlsplit, urlunsplit
 import aiohttp
 
 from open_webui.env import AIOHTTP_CLIENT_SESSION_SSL, AIOHTTP_CLIENT_TIMEOUT
+from open_webui.utils.billing_policy import model_cost_multiplier
 from open_webui.utils.response import USAGE_COST_KEYS
 
 log = logging.getLogger(__name__)
@@ -155,6 +155,29 @@ def new_api_quota_cost(value: Any) -> Decimal | None:
     return Decimal(quota) / Decimal(NEW_API_QUOTA_PER_UNIT)
 
 
+def new_api_billed_cost(usage: Any) -> Decimal | None:
+    """Read a receipt's exact charge without repricing historical receipts."""
+    if not isinstance(usage, dict):
+        return None
+    amount = new_api_quota_cost(usage.get("new_api_quota"))
+    multiplier = _as_number(usage.get("new_api_billing_multiplier", 1))
+    if amount is None or multiplier not in {Decimal("1"), Decimal("1.05")}:
+        return None
+    return amount * multiplier
+
+
+def stored_new_api_log(provider_usage: Any) -> dict[str, Any] | None:
+    """Read relay or completion-wrapper receipts, including historical titles."""
+    if not isinstance(provider_usage, dict):
+        return None
+    entry = provider_usage.get("new_api_log")
+    if isinstance(entry, dict):
+        return entry
+    nested = provider_usage.get("provider_usage")
+    entry = nested.get("new_api_log") if isinstance(nested, dict) else None
+    return entry if isinstance(entry, dict) else None
+
+
 def authoritative_new_api_cost(usage: Any) -> dict[str, Any]:
     """Project one settled New API receipt into canonical monetary fields."""
 
@@ -162,7 +185,7 @@ def authoritative_new_api_cost(usage: Any) -> dict[str, Any]:
         return {}
     request_id = str(usage.get("new_api_request_id") or "").strip()
     quota = _as_number(usage.get("new_api_quota"))
-    amount = new_api_quota_cost(quota)
+    amount = new_api_billed_cost(usage)
     if (
         usage.get("new_api_billing_source") != "new_api"
         or usage.get(NEW_API_BILLING_PENDING) is True
@@ -175,6 +198,8 @@ def authoritative_new_api_cost(usage: Any) -> dict[str, Any]:
         "new_api_quota_per_unit": NEW_API_QUOTA_PER_UNIT,
         "new_api_request_id": request_id,
         "new_api_billing_source": "new_api",
+        **({"new_api_billing_multiplier": usage["new_api_billing_multiplier"]}
+           if "new_api_billing_multiplier" in usage else {}),
         "total_cost": float(amount),
         "total_price": float(amount),
     }
@@ -344,8 +369,8 @@ def select_new_api_log(payload: Any, request_id: str) -> Optional[dict[str, Any]
 def new_api_log_usage(log_entry: dict[str, Any]) -> dict[str, Any]:
     """Project a raw New API log into disjoint Harness usage buckets.
 
-    ``quota`` is retained verbatim and converted once to the Wanglab credit
-    unit. ``usage_semantic`` (or the legacy ``claude`` flag) distinguishes
+    ``quota`` is retained with the model's billing multiplier. ``usage_semantic``
+    (or the legacy ``claude`` flag) distinguishes
     uncached Anthropic input from inclusive OpenAI prompt counts. The raw
     log remains attached for audit/replay.
     """
@@ -469,10 +494,14 @@ def new_api_log_usage(log_entry: dict[str, Any]) -> dict[str, Any]:
     # metadata nested in ``other`` is retained for audit but never billed.
     quota_value = log_entry.get("quota")
     quota = _as_number(quota_value)
-    cost = new_api_quota_cost(quota)
+    multiplier = model_cost_multiplier(log_entry.get("model_name"))
+    cost = new_api_billed_cost({
+        "new_api_quota": quota, "new_api_billing_multiplier": multiplier,
+    })
     if cost is not None:
         usage["new_api_quota"] = _json_number(quota)
         usage["new_api_quota_per_unit"] = NEW_API_QUOTA_PER_UNIT
+        usage["new_api_billing_multiplier"] = str(multiplier)
         usage["total_cost"] = float(cost)
         usage["total_price"] = usage["total_cost"]
     usage["new_api_request_id"] = request_id
@@ -493,6 +522,7 @@ def _discard_unverified_cost(usage: dict[str, Any]) -> None:
         "cost_detail",
         "new_api_quota",
         "new_api_quota_per_unit",
+        "new_api_billing_multiplier",
     ):
         usage.pop(key, None)
 

@@ -227,6 +227,19 @@ export function catalogModels(provider: string): Map<string, Model<Api>> {
   if (geminiPro !== undefined && !catalog.has('gemini-3.1-pro')) {
     catalog.set('gemini-3.1-pro', { ...geminiPro, id: 'gemini-3.1-pro', name: 'Gemini 3.1 Pro' })
   }
+  // https://developers.openai.com/api/docs/models/gpt-6-sol
+  // Keep the native OpenAI serializer while this installed catalog predates Sol.
+  if (provider === 'openai' && !catalog.has('gpt-6-sol')) {
+    catalog.set('gpt-6-sol', {
+      id: 'gpt-6-sol', name: 'GPT-6 Sol', provider: 'openai', api: 'openai-responses',
+      baseUrl: 'https://api.openai.com/v1', reasoning: true, input: ['text', 'image'],
+      contextWindow: 1_050_000, maxTokens: 128_000, cost: NO_COST,
+      thinkingLevelMap: {
+        off: 'none', minimal: null, low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh', max: 'max',
+      },
+      compat: { supportsStrictMode: true, supportsAdditionalTools: true, supportsToolSearch: true },
+    })
+  }
   return catalog
 }
 

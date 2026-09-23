@@ -97,6 +97,56 @@ async function loadComposition(): Promise<{ ctx: Context; settingsPath: string }
 }
 
 describe('llm-pi-ai real dormant composition', () => {
+  it('loads the GPT-6 Sol selection and streams its response through a configured gateway', async () => {
+    const message = { type: 'message', id: 'msg-sol', role: 'assistant', content: [{ type: 'output_text', text: 'Connected.' }] }
+    const events = [
+      { type: 'response.output_item.added', output_index: 0, item: { ...message, content: [] } },
+      { type: 'response.content_part.added', output_index: 0, content_index: 0, part: { type: 'output_text', text: '' } },
+      { type: 'response.output_text.delta', output_index: 0, content_index: 0, delta: 'Connected.' },
+      { type: 'response.output_item.done', output_index: 0, item: message },
+      { type: 'response.completed', response: { id: 'resp-sol', status: 'completed', output: [message], usage: { input_tokens: 8, output_tokens: 2 } } },
+    ].map(event => JSON.stringify(event))
+    const server = await mockServer([{ events }])
+    const { ctx, settingsPath } = await loadComposition()
+    await writeFile(settingsPath, JSON.stringify({ 'llm-pi-ai': { providers: { sol: {
+      catalogProvider: 'openai', baseURL: `${server.url}/v1`, apiKeyEnv: 'PI_COMPOSITION_KEY',
+      models: [{ id: 'gpt-6-sol', contextWindow: 256000, compactionThresholdTokens: 220000 }],
+    } } } }))
+    await vi.waitFor(() => expect(ctx.llm.listProviders().map(provider => provider.id)).toEqual(['sol']))
+    const info = await ctx.llm.resolveModelInfo('sol', 'gpt-6-sol')
+    const result = await assemble(ctx, {
+      provider: 'sol', model: 'gpt-6-sol',
+      messages: [createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'Check connection.' }] })],
+    })
+    expect({
+      content: result.message.content, finish: result.finish.kind,
+      model: (server.requests[0] as { model: string }).model, endpoint: server.paths[0],
+      contextWindow: info.context?.contextWindow,
+      efforts: info.reasoning?.efforts.map(effort => effort.id),
+    }).toMatchInlineSnapshot(`
+      {
+        "content": [
+          {
+            "text": "Connected.",
+            "type": "text",
+          },
+        ],
+        "contextWindow": 256000,
+        "efforts": [
+          "off",
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max",
+        ],
+        "endpoint": "/v1/responses",
+        "finish": "stop",
+        "model": "gpt-6-sol",
+      }
+    `)
+  })
+
   it('boots with zero routes and registers one the moment settings supply a profile', async () => {
     vi.stubEnv('PI_COMPOSITION_KEY', '')
     const server = await mockServer([{ events: textEvents }])

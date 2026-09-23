@@ -1927,6 +1927,36 @@ def test_billing_turn_tokens_do_not_include_other_users_or_chats():
         assert Agents.billing_summary(owner.session_id, "user-b", db=session) == {"state": "empty"}
 
 
+def test_conversation_totals_read_nested_historical_title_receipts():
+    from open_webui.utils.new_api_billing import new_api_log_usage
+
+    engine = _database()
+    with Session(engine, expire_on_commit=False) as session:
+        session.add(_chat("chat-a", "user-a"))
+        session.commit()
+        run = _run(session, user_id="user-a", chat_id="chat-a", message_id="main")
+        _record_token_receipt(session, run, "answer", (20, 80, 5))
+        title = new_api_log_usage({
+            "request_id": "title", "model_name": "gpt-6-sol", "quota": 50,
+            "prompt_tokens": 10, "completion_tokens": 2, "other": {"cache_tokens": 4},
+        })
+        Agents.record_usage(
+            run_id=run.id, user_id="user-a", provider="new-api:title", step_key="title:title",
+            idempotency_key="title:title", usage=title,
+            provider_usage={**title, "wanglab_request_purpose": "session-title"},
+            cost={"new_api_request_id": "title", "new_api_billing_source": "new_api", "new_api_quota": 50},
+            db=session,
+        )
+        Agents.finish_run(run.id, "completed", db=session)
+        summary = Agents.billing_summary(run.session_id, "user-a", db=session)
+        assert summary["conversationUsage"] == {
+            "uncachedInputTokens": 26, "cacheReadTokens": 84, "cacheWriteTokens": 0,
+            "outputTokens": 7, "totalTokens": 117,
+        }
+        assert summary["turnUsages"]["1"]["totalTokens"] == 105
+        assert summary["conversationCost"] == "0.0101"
+
+
 def test_billing_summary_restores_turns_and_replaces_an_edited_suffix():
     engine = _database()
     with Session(engine, expire_on_commit=False) as session:

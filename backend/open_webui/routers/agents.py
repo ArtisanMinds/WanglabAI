@@ -58,7 +58,7 @@ from open_webui.utils.new_api_billing import (
     lookup_new_api_billing_batch,
     merge_new_api_billing_record,
     new_api_endpoint_identity,
-    new_api_quota_cost,
+    new_api_billed_cost,
     resolve_new_api_usage,
 )
 from open_webui.utils.models import check_model_access, get_all_models
@@ -902,7 +902,7 @@ async def _relay_run_and_model(
 
 
 def _relay_total_price(cost: dict) -> Decimal | None:
-    return new_api_quota_cost(cost.get("new_api_quota"))
+    return new_api_billed_cost(cost)
 
 
 def _is_authoritative_new_api_cost(cost: dict) -> bool:
@@ -976,6 +976,13 @@ def _settle_relay_credit(
             ),
         )
     )
+    if not created:
+        original = Credits.get_settled_new_api_cost(
+            user.id, str(cost["new_api_request_id"]), settlement_key,
+        )
+        if original:
+            cost.clear()
+            cost.update(original)
     return created
 
 

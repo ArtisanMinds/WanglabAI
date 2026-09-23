@@ -477,13 +477,13 @@ describe('hand-declared providers', () => {
 })
 
 describe('catalog routes with per-model configuration', () => {
-  it('serves the installed catalog untouched when the profile lists no models', async () => {
+  it('serves the installed catalog and deployment aliases when the profile lists no models', async () => {
     const server = await mockServer([])
     const ctx = await harness({ providers: { deepseek: { baseURL: server.url } } })
 
     const listed = await ctx.llm.listModels('deepseek')
     expect(listed.map(model => model.id).sort())
-      .toEqual(PiCatalog.getBuiltinModels('deepseek').map(model => model.id).sort())
+      .toEqual([...new Set([...PiCatalog.getBuiltinModels('deepseek').map(model => model.id), 'deepseek-flash'])].sort())
   })
 
   it('overrides one catalog model field and defaults the rest from the catalog', async () => {
@@ -799,7 +799,7 @@ describe('modelOverrides', () => {
   }
 
   it('reshapes one catalog model while the rest of the catalog keeps serving', () => {
-    const catalogSize = PiCatalog.getBuiltinModels('deepseek').length
+    const catalogSize = new Set([...PiCatalog.getBuiltinModels('deepseek').map(model => model.id), 'deepseek-flash']).size
     const target = deepseekModel()
     const resolved = resolveProfiles({
       deepseek: {

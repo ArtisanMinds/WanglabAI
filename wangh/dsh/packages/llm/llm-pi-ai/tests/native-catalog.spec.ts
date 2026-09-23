@@ -124,6 +124,32 @@ const cases: ModelCase[] = [
 ]
 
 describe('native catalog reasoning on tenant routes', () => {
+  it('routes GPT-6 Sol through Responses with all documented efforts and function tools', async () => {
+    const efforts = ['off', 'low', 'medium', 'high', 'xhigh', 'max'] as const
+    const server = await mockServer(efforts.map(() => ({
+      status: 401, body: JSON.stringify({ error: { message: 'captured' } }),
+    })))
+    const ctx = await mount({
+      catalogProvider: 'openai', baseURL: `${server.url}/v1`,
+      models: [{ id: 'sol-alias', catalogModelId: 'gpt-6-sol', requestModelId: 'gpt-6-sol' }],
+    })
+    const info = await ctx.llm.resolveModelInfo(ROUTE, 'sol-alias')
+    expect(info.reasoning?.efforts.map(item => item.id)).toEqual(efforts)
+    expect(info.context?.contextWindow).toBe(1_050_000)
+    for (const effort of efforts) {
+      await assemble(ctx, {
+        provider: ROUTE, model: 'sol-alias', reasoningEffort: ReasoningEffortId(effort),
+        messages: [createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'Call lookup.' }] })],
+        tools: [{ name: 'lookup', description: 'Look up a value', parameters: { type: 'object', properties: {} } }],
+      })
+      expect(server.requests.at(-1)).toMatchObject({
+        model: 'gpt-6-sol', reasoning: { effort: effort === 'off' ? 'none' : effort },
+        tools: [{ type: 'function', name: 'lookup' }],
+      })
+      expect(server.paths.at(-1)).toBe('/v1/responses')
+    }
+  })
+
   it('uses declared Grok 4.7 efforts and function tools before the installed catalog includes it', async () => {
     const efforts = ['low', 'medium', 'high', 'xhigh'] as const
     const server = await mockServer(Array.from({ length: efforts.length + 1 }, () => ({

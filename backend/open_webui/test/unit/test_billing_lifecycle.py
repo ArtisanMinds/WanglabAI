@@ -108,7 +108,7 @@ async def test_issued_request_survives_stop_missing_body_and_repeated_finalizati
         db.commit()
         assert Agents.usage_totals(run.id, db=db)["input_tokens"] == 17
         assert db.query(CreditLog).count() == 1
-        assert db.query(Credit).one().credit == Decimal("9.999")
+        assert db.query(Credit).one().credit == Decimal("9.99895")
 
 
 @pytest.mark.asyncio
@@ -132,8 +132,53 @@ async def test_edit_and_branch_pay_only_for_new_requests_even_with_identical_pro
         assert db.query(CreditLog).count() == 3
         charges = billing_records(user_ids=[user.id])
         assert db.scalar(select(func.sum(charges.c.total_tokens))) == 36
-        assert db.scalar(select(func.sum(charges.c.total_cost))) == Decimal("0.006")
-        assert db.query(Credit).one().credit == Decimal("9.994")
+        assert db.scalar(select(func.sum(charges.c.total_cost))) == Decimal("0.0063")
+        assert db.query(Credit).one().credit == Decimal("9.9937")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("model", ["gpt-image-2.5", "nano-banana-2", "grok-image"])
+async def test_delayed_image_receipts_keep_upstream_cost(billing_runtime, model):
+    engine, user, runs, receipts, app = billing_runtime
+    run = runs["cancelled"]
+    await remember(user, run, "image-request")
+    receipts["image-request"] = NewAPIBillingRecord.from_log("image-request", {
+        "request_id": "image-request", "model_name": model, "quota": 250000,
+        "prompt_tokens": 10, "completion_tokens": 0,
+    })
+    assert await relay.reconcile_pending_relay_billing_once(app) == 1
+    assert await relay.reconcile_pending_relay_billing_once(app) == 0
+    with Session(engine) as db:
+        assert db.query(Credit).one().credit == Decimal("9.5")
+        assert db.query(CreditLog).count() == 1
+        assert db.query(AgentUsage).one().cost["new_api_billing_multiplier"] == "1"
+        assert Agents.usage_totals(run.id, db=db)["total_price"] == 0.5
+
+
+@pytest.mark.asyncio
+async def test_retry_after_policy_change_keeps_the_previously_charged_amount(billing_runtime):
+    engine, user, runs, receipts, app = billing_runtime
+    run = runs["completed"]
+    legacy_cost = {
+        "new_api_request_id": "before-update", "new_api_billing_source": "new_api",
+        "new_api_quota": 500, "total_price": 0.001,
+    }
+    assert relay._settle_relay_credit(
+        user=user, run=run, model_id="model", usage={}, cost=legacy_cost,
+        settlement_key="provider:before-update", api_path="/api/v1/agents/relay/responses",
+    ) is True
+    # A process can stop after the credit commit, before its usage row is settled.
+    await remember(user, run, "before-update")
+    receipts["before-update"] = NewAPIBillingRecord.from_log("before-update", {
+        "request_id": "before-update", "model_name": "gpt-6-sol", "quota": 500,
+        "prompt_tokens": 10, "completion_tokens": 2,
+    })
+    assert await relay.reconcile_pending_relay_billing_once(app) == 1
+    with Session(engine) as db:
+        assert db.query(CreditLog).count() == 1
+        assert db.query(Credit).one().credit == Decimal("9.999")
+        assert Agents.usage_totals(run.id, db=db)["total_price"] == 0.001
+        assert "new_api_billing_multiplier" not in db.query(AgentUsage).one().cost
 
 
 @pytest.mark.asyncio
@@ -153,4 +198,4 @@ async def test_unavailable_old_receipt_cannot_block_new_settlements(billing_runt
     assert await relay.reconcile_pending_relay_billing_once(app, limit=1) == 1
     with Session(engine) as db:
         assert db.query(CreditLog).count() == 1
-        assert db.query(Credit).one().credit == Decimal("9.998")
+        assert db.query(Credit).one().credit == Decimal("9.9979")

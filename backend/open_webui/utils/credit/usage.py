@@ -19,7 +19,7 @@ from open_webui.utils.credit.models import (
 )
 from open_webui.utils.new_api_billing import (
     NEW_API_BILLING_PENDING,
-    new_api_quota_cost,
+    new_api_billed_cost,
 )
 from open_webui.utils.response import USAGE_COST_KEYS
 
@@ -191,6 +191,13 @@ class CreditDeduct:
             )
         )
         if not created:
+            original = Credits.get_settled_new_api_cost(
+                self.user.id, self.new_api_request_id, self.idempotency_key,
+            )
+            if original:
+                usage = self.usage.model_dump(exclude_unset=True, exclude_none=True)
+                usage.pop("new_api_billing_multiplier", None)
+                self.usage = CompletionUsage.model_validate({**usage, **original})
             logger.info(
                 "[credit_deduct] settlement already applied: %s",
                 self.idempotency_key,
@@ -218,7 +225,7 @@ class CreditDeduct:
             or not self.new_api_request_id
         ):
             return None, None
-        price = new_api_quota_cost(usage.get("new_api_quota"))
+        price = new_api_billed_cost(usage)
         return ("new_api_quota", price) if price is not None else (None, None)
 
     @property

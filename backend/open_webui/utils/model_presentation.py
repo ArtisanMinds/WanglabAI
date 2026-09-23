@@ -1,10 +1,32 @@
-"""Administrator-owned model grouping, independent from provider routing."""
+"""Administrator-owned groups with provider defaults for ungrouped models."""
 
 import unicodedata
 from urllib.parse import quote
 
 
 DEFAULT_MODEL_GROUP_ICON = "/static/favicon.png"
+
+_PROVIDER_GROUP_NAMES = {
+    "openai": ("OpenAI",),
+    "anthropic": ("Anthropic", "Claude"),
+    "deepseek": ("DeepSeek",),
+    "google": ("Google", "Gemini"),
+    "xai": ("xAI", "Grok"),
+    "moonshotai": ("Moonshot AI", "Kimi"),
+    "zai": ("Zhipu", "Z.AI", "GLM"),
+    "mistral": ("Mistral",),
+    "minimax": ("MiniMax",),
+}
+
+
+def provider_group_name(provider: str, groups=()) -> str | None:
+    """Reuse a configured provider group's name, preserving its icon and order."""
+    names = _PROVIDER_GROUP_NAMES.get(provider)
+    if not names:
+        return None
+    aliases = {name.casefold() for name in names}
+    return next((group["name"] for group in groups
+                 if str(group.get("name", "")).casefold() in aliases), names[0])
 
 
 def normalize_model_group(value: str) -> str:

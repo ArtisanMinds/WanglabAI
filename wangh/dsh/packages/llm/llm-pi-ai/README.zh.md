@@ -6,6 +6,8 @@
 
 包根入口导出 Cordis 插件约定、`PiAiAdapter` 与 `supportedProtocols()`；profile 解析、catalog 物化、提供方构造、回放转换和流转换保留在包内部。
 
+已安装目录缺少 `gpt-6-sol` 时，OpenAI 目录补充其[官方 Responses 能力](https://developers.openai.com/api/docs/models/gpt-6-sol)：文本与图片输入、1,050,000 上下文词元、128,000 输出词元，以及 Off/Low/Medium/High/XHigh/Max 思考档位。管理员明确设置的容量仍优先。本地补充项不估算价格，Wanglab 结算使用 New API 回执。
+
 固定版本的依赖包含[选择性 PI 补丁](../../../patches/README.md)，覆盖缓冲事件传递、Cerebras 空响应溢出识别、Gemini 思考能力和 Anthropic 响应别名。补丁保留已安装模型目录和请求模型标识，上游别名记录在 `responseModel`，因此带签名的思考内容仍可按请求模型回放。这些修正不改变 New API 计费或会话格式。
 
 ## 配置

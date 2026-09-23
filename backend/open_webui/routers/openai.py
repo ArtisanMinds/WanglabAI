@@ -322,7 +322,10 @@ async def update_config(
         if key in keys
     }
 
-    sync_connection_model_names(previous_configs, request.app.state.config.OPENAI_API_CONFIGS)
+    sync_connection_model_names(
+        previous_configs, request.app.state.config.OPENAI_API_CONFIGS,
+        groups=getattr(request.app.state.config, "MODEL_GROUPS", ()) or (),
+    )
     await invalidate_model_caches(request)
 
     return {

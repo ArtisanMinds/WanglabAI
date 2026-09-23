@@ -5,6 +5,15 @@ from open_webui.routers import dsh_web, models
 from open_webui.utils import model_prices
 
 
+def test_published_prices_share_billing_policy_and_preserve_upstream_snapshot():
+    assert model_prices.published_price("gpt-6-sol") == {"mode": "tokens", "input": 2.1, "output": 10.5}
+    assert model_prices.published_price("gpt-image-2.5") == {"mode": "request", "request": 0.5}
+    assert model_prices.published_price("nano-banana-2") == {"mode": "request", "request": 0.75}
+    assert model_prices.published_price("grok-image") == {"mode": "request", "request": 0.5}
+    assert model_prices._PUBLISHED_PRICES["gpt-6-sol"]["input"] == 2
+    assert model_prices.published_price("unknown") == {"mode": "unavailable"}
+
+
 def test_prices_show_only_base_input_output_rates():
     assert model_prices.project_price({
         "model_ratio": "0.25", "completion_ratio": "4", "cache_ratio": "0.1",
@@ -38,7 +47,7 @@ def test_market_prices_only_project_authorized_models_in_directory_order(monkeyp
     })
     result = asyncio.run(models.get_model_prices(request, user))
     assert [item["id"] for item in result["items"]] == ["astra", "flash"]
-    assert result["items"][0]["price"] == {"mode": "tokens", "input": 2.0, "output": 6.0}
+    assert result["items"][0]["price"] == {"mode": "tokens", "input": 2.1, "output": 6.3}
     assert result["currency"] == "USD"
     assert result["items"][1]["inputModalities"] == ["text", "image"]
     assert result["items"][1]["outputModalities"] == ["text"]

@@ -32,7 +32,8 @@ from open_webui.utils.agent_workspace import conversation_workspace_path
 from open_webui.utils.new_api_billing import (
     authoritative_new_api_cost,
     new_api_log_usage,
-    new_api_quota_cost,
+    new_api_billed_cost,
+    stored_new_api_log,
 )
 from open_webui.utils.response import USAGE_COST_KEYS
 
@@ -68,11 +69,7 @@ def _now_ms() -> int:
 def _settled_usage_price(cost: object) -> Optional[Decimal]:
     """Return the charge represented by one authoritative New API quota."""
 
-    return (
-        new_api_quota_cost(cost.get("new_api_quota"))
-        if isinstance(cost, dict)
-        else None
-    )
+    return new_api_billed_cost(cost)
 
 
 def _decimal_text(value: Decimal) -> str:
@@ -108,7 +105,7 @@ def _settled_token_usage(
         source = provider_usage.get("new_api_billing_source") or cost.get("new_api_billing_source")
         rank = (
             source == "new_api" and not pending,
-            isinstance(provider_usage.get("new_api_log"), dict),
+            stored_new_api_log(provider_usage) is not None,
             item.total_tokens is not None,
         )
         previous = receipts.get(request_id)
@@ -133,7 +130,7 @@ def _settled_token_usage(
         if rank[1]:
             # The stored consume log is authoritative even if a native event
             # later enriched the same row with different provider counters.
-            usage = new_api_log_usage(item.provider_usage["new_api_log"])
+            usage = new_api_log_usage(stored_new_api_log(item.provider_usage))
         elif rank[2]:
             usage = {field: getattr(item, field) for field in buckets.values()}
         else:
@@ -3244,7 +3241,14 @@ class AgentsTable:
                     existing.provider_response_id = provider_response_id
                     changed = True
 
-                merged_cost = {**(existing.cost or {}), **incoming_cost}
+                # Replayed receipts may enrich counters, but the first settled
+                # monetary record must keep matching the immutable credit log.
+                merged_cost = (
+                    {**incoming_cost, **existing.cost}
+                    if already_settled else {**(existing.cost or {}), **incoming_cost}
+                )
+                if already_settled and "new_api_billing_multiplier" not in existing.cost:
+                    merged_cost.pop("new_api_billing_multiplier", None)
                 if incoming_cost.get(
                     "new_api_billing_source"
                 ) == "new_api" and not incoming_cost.get("new_api_billing_pending"):
@@ -3426,7 +3430,7 @@ class AgentsTable:
                 if request_id:
                     rank = (
                         bool(authoritative_new_api_cost(item.cost or {})),
-                        isinstance((item.provider_usage or {}).get("new_api_log"), dict),
+                        stored_new_api_log(item.provider_usage) is not None,
                         item.total_tokens is not None,
                     )
                     if request_id not in receipts or rank >= receipts[request_id][0]:
@@ -3439,7 +3443,7 @@ class AgentsTable:
             reported_totals = []
             for item in items:
                 cost = item.cost or {}
-                log = (item.provider_usage or {}).get("new_api_log")
+                log = stored_new_api_log(item.provider_usage)
                 usage = (
                     new_api_log_usage(log)
                     if isinstance(log, dict) and authoritative_new_api_cost(cost)

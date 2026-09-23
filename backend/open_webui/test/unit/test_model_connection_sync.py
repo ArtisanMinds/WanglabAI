@@ -73,3 +73,32 @@ def test_connection_rename_preserves_managed_identity_and_overrides(monkeypatch,
         assert db.get(Model, "preset").name == "My assistant"
         assert sync_connection_model_names(after, after, db=db) == 0
     engine.dispose()
+
+
+def test_provider_selection_syncs_group_and_preserves_image_group_and_custom_icons(monkeypatch, tmp_path):
+    monkeypatch.setattr("open_webui.internal.db.DATABASE_ENABLE_SESSION_SHARING", True)
+    engine = create_engine(f"sqlite:///{tmp_path / 'provider-groups.db'}")
+    Model.__table__.create(engine)
+    before = {"0": {"api_type": "responses", "models": {"grok-4.7": {"catalogProvider": "openai"}}}}
+    after = {"0": {"api_type": "responses", "models": {
+        "grok-4.7": {"catalogProvider": "xai"}, "gpt-image-2.5": {"catalogProvider": "openai"},
+    }}}
+    groups = [{"name": "Openai", "icon_url": "/custom/openai.png"}, {"name": "xAI", "icon_url": "/custom/xai.png"}]
+    with Session(engine) as db:
+        for model_id in ("grok-4.7", "gpt-image-2.5"):
+            db.add(Model(id=model_id, name=model_id, user_id="owner", meta={"tags": [{"name": "Openai"}]},
+                         params={"temperature": 0.4}, is_active=True, created_at=1, updated_at=1))
+        db.commit()
+        assert sync_connection_model_names(before, after, groups=groups, db=db) == 2
+        assert db.get(Model, "grok-4.7").meta["tags"] == [{"name": "xAI"}]
+        assert db.get(Model, "grok-4.7").meta["catalogProvider"] == "xai"
+        assert db.get(Model, "gpt-image-2.5").meta["tags"] == [{"name": "Image"}]
+        assert db.get(Model, "gpt-image-2.5").params == {"temperature": 0.4}
+        assert sync_connection_model_names(after, after, groups=groups, db=db) == 0
+        row = db.get(Model, "grok-4.7")
+        row.meta = {**row.meta, "tags": [{"name": "Research"}]}
+        db.commit()
+        assert sync_connection_model_names(after, after, groups=groups, db=db) == 0
+        assert row.meta["tags"] == [{"name": "Research"}]
+    assert groups[1]["icon_url"] == "/custom/xai.png"
+    engine.dispose()

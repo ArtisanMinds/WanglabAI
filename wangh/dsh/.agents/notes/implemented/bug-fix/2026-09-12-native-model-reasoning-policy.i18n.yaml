@@ -2,5 +2,5 @@
 # side as of the last confirmed-consistent state. Both languages carry equal authority;
 # after editing either side, bring the other along and re-record with:
 #   pnpm run verify-translation-pairing --write .agents/notes/implemented/bug-fix/2026-09-12-native-model-reasoning-policy.md
-2026-09-12-native-model-reasoning-policy.md: 57f8eb3304cb1ed41180625e6d6c9b80496b8bca
-2026-09-12-native-model-reasoning-policy.zh.md: cdeb7fbcb045e8658f75a7ccd02d047b79871b9c
+2026-09-12-native-model-reasoning-policy.md: c6e083661f20220efe7cf19801b2b209aa17c576
+2026-09-12-native-model-reasoning-policy.zh.md: dfb88fddd13b9fb0c5affc19231051ad8e2790f5

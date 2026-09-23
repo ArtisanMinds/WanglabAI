@@ -1,11 +1,14 @@
 import asyncio
 from contextlib import suppress
+from decimal import Decimal
 
 import pytest
 
 from open_webui.utils.new_api_billing import (
     NewAPIBillingResolver,
     NewAPIBillingRecord,
+    authoritative_new_api_cost,
+    new_api_billed_cost,
     log_matches_request_id,
     mark_new_api_billing_pending,
     merge_new_api_billing_record,
@@ -18,6 +21,42 @@ from open_webui.utils.new_api_billing import (
 )
 from open_webui.utils.credit.models import CompletionUsage
 from open_webui.utils.credit.usage import CreditDeduct
+
+
+@pytest.mark.parametrize("model,expected", [
+    ("gpt-6-sol", "0.2625"), ("deepseek-flash", "0.2625"),
+    ("gpt-image-2.5", "0.25"), ("gpt-image-2.5-flare", "0.25"),
+    ("gpt-image-2.5-sunburst", "0.25"), ("nano-banana-2", "0.25"),
+    ("nano-banana-pro", "0.25"), ("grok-image", "0.25"),
+    ("openai/gpt-image-2.5", "0.25"),
+])
+def test_new_receipts_bill_once_with_image_exemption(model, expected):
+    record = NewAPIBillingRecord.from_log("receipt", {
+        "request_id": "receipt", "quota": 125000, "model_name": model,
+        "prompt_tokens": 10, "completion_tokens": 1,
+    })
+    merged = merge_new_api_billing_record(record.usage, record)
+    assert record.usage["new_api_quota"] == 125000
+    assert new_api_billed_cost(merged) == Decimal(expected)
+    assert new_api_billed_cost(record.cost) == Decimal(expected)
+    assert merged["total_price"] == float(expected)
+    assert authoritative_new_api_cost(record.cost) == record.cost
+    deduct = object.__new__(CreditDeduct)
+    deduct.usage = CompletionUsage.model_validate(merged)
+    assert deduct.total_price == Decimal(expected)
+
+
+def test_historical_receipts_keep_original_amount_and_invalid_multipliers_are_rejected():
+    receipt = {
+        "new_api_request_id": "original", "new_api_billing_source": "new_api",
+        "new_api_quota": 125000, "total_price": 999,
+    }
+    assert authoritative_new_api_cost(receipt)["total_price"] == 0.25
+    assert new_api_billed_cost(receipt) == Decimal("0.25")
+    for multiplier in (0, -1, True, "nan", 2):
+        assert authoritative_new_api_cost({**receipt, "new_api_billing_multiplier": multiplier}) == {}
+    pending = mark_new_api_billing_pending({**receipt, "new_api_billing_multiplier": "1.05"}, "original")
+    assert "new_api_billing_multiplier" not in pending
 
 
 def test_settled_buckets_do_not_retain_stale_provider_totals():
@@ -95,7 +134,7 @@ def test_select_prefers_consume_log_and_preserves_raw_quota():
     assert usage["uncached_input_tokens"] == 15
     assert usage["cache_read_tokens"] == 5
     assert usage["new_api_quota"] == 123
-    assert usage["total_cost"] == 123 / 500000
+    assert usage["total_cost"] == 0.0002583
     assert "total_tokens" not in usage
 
 
@@ -149,7 +188,7 @@ def test_new_api_log_usage_accepts_camel_case_and_nested_other_fields():
     assert usage["reasoning_tokens"] == 5
     assert usage["total_tokens"] == 65
     assert usage["new_api_quota"] == 1250
-    assert usage["total_cost"] == 1250 / 500000
+    assert usage["total_cost"] == 0.002625
 
 
 def test_new_api_log_usage_accepts_dsh_native_disjoint_buckets():
@@ -205,7 +244,7 @@ def test_new_api_log_usage_reads_nested_dsh_usage_container():
     assert usage["reasoning_tokens"] == 3
     assert usage["total_tokens"] == 30
     # The top-level quota remains the authoritative monetary value.
-    assert usage["total_cost"] == 2100 / 500000
+    assert usage["total_cost"] == 0.00441
 
 
 def test_new_api_log_usage_reads_nested_gemini_usage_metadata():
@@ -274,7 +313,7 @@ def test_new_api_anthropic_log_keeps_prompt_separate_from_both_cache_buckets(sem
     assert usage["cache_write_tokens"] == 5160
     assert usage["input_tokens"] == 207035
     assert usage["output_tokens"] == 72
-    assert usage["total_cost"] == 0.01
+    assert usage["total_cost"] == 0.0105
     assert "total_tokens" not in usage
 
 

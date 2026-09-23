@@ -216,6 +216,21 @@ class SetCreditForm(BaseModel):
 
 
 class CreditsTable:
+    def get_settled_new_api_cost(
+        self, user_id: str, request_id: str, settlement_key: Optional[str] = None
+    ) -> dict:
+        """Read the original charge when a receipt is finalized again."""
+        from open_webui.utils.new_api_billing import authoritative_new_api_cost
+
+        keys = {f"provider:{request_id}"}
+        if settlement_key:
+            keys.add(settlement_key)
+        with get_db() as db:
+            usage = db.query(CreditLog.detail["usage"]).filter(
+                CreditLog.user_id == user_id, CreditLog.idempotency_key.in_(keys),
+            ).order_by(CreditLog.created_at, CreditLog.id).limit(1).scalar()
+        return authoritative_new_api_cost(usage)
+
     def insert_new_credit(self, user_id: str) -> Optional[CreditModel]:
         from open_webui.config import CREDIT_DEFAULT_CREDIT
 

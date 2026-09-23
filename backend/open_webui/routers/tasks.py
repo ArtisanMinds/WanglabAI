@@ -208,10 +208,12 @@ async def _record_title_billing(
     run = runs[0]
     provider_usage = {
         **usage,
+        **(usage.get("provider_usage") if isinstance(usage.get("provider_usage"), dict) else {}),
         "wanglab_request_purpose": "session-title",
         "wanglab_credit_model_id": model_id,
         "wanglab_credit_api_path": "/api/v1/tasks/title/completions",
     }
+    provider_usage.pop("provider_usage", None)
     cost = authoritative_new_api_cost(usage)
     if not cost:
         for key in (
@@ -219,6 +221,7 @@ async def _record_title_billing(
             "cost_detail",
             "new_api_quota",
             "new_api_quota_per_unit",
+            "new_api_billing_multiplier",
         ):
             provider_usage.pop(key, None)
         provider_usage[NEW_API_BILLING_PENDING] = True

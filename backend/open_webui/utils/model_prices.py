@@ -5,11 +5,18 @@ import json
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
+from open_webui.utils.billing_policy import model_cost_multiplier
+
 _PUBLISHED_PRICES = json.loads(Path(__file__).with_suffix(".json").read_text(encoding="utf-8"))
 
 
 def published_price(model_id: str) -> dict:
-    return dict(_PUBLISHED_PRICES.get(model_id, {"mode": "unavailable"}))
+    price = dict(_PUBLISHED_PRICES.get(model_id, {"mode": "unavailable"}))
+    multiplier = model_cost_multiplier(model_id)
+    for field in ("input", "output", "request"):
+        if field in price:
+            price[field] = float(Decimal(str(price[field])) * multiplier)
+    return price
 
 
 def _number(value):
