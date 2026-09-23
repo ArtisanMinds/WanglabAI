@@ -3,4 +3,4 @@
 # after editing either side, bring the other along and re-record with:
 #   pnpm run verify-translation-pairing --write packages/session/session-persistence-jsonl/README.md
 README.md: e2137ac45d7d2096cbca3f3a3dcd7a7e1ace8474
-README.zh.md: 4a59af74d790a5ad72e884614d3a86215de57e68
+README.zh.md: 7cc3f072589be88c2e7bf40b42462098e12c2ed9
