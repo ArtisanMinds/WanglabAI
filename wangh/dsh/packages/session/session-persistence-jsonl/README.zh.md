@@ -12,7 +12,7 @@ JSONL 持久会话存储后端：`SessionPersistence` 的一个具体实现（`d
 
 `listByParent(parentSessionIds, signal?)` 使用内存中的父会话索引。首次读取共享一次完整元数据扫描，后续成功落盘的子会话增量加入。查询只读取目标子会话并校验当前文件头，移除已不存在的产物。返回的文件头不能修改索引。首次读取被取消时，会等待共享扫描结束后拒绝，不影响其他读者；扫描失败后可重试。
 
-索引属于单个后端实例，不改变持久日志格式。完整、无筛选的 `list()` 刷新或重新挂载后端会发现外部新增或移动的文件，包括恢复的备份。不运行文件监视器或周期性全量扫描。[父会话索引决策](../../../.agents/notes/implemented/bug-fix/2026-09-11-parent-indexed-subagent-listing.zh.md) 记录受管 Worker 的写入归属和刷新取舍。
+索引属于单个后端实例，不改变持久日志格式。完整、无筛选的 `list()` 刷新或重新挂载后端会发现外部新增或移动的文件，包括恢复的备份。不运行文件监视器或周期性全量扫描。[父会话索引决策](../../../.agents/notes/implemented/bug-fix/2026-09-11-parent-indexed-subagent-listing.md) 记录受管 Worker 的写入归属和刷新取舍。
 
 ## 磁盘布局
 

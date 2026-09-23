@@ -1,4 +1,6 @@
 import { fileURLToPath } from 'node:url'
+import { mkdir, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
 import type { Browser, Page } from 'playwright'
 import { chromium } from 'playwright'
 import { afterAll, beforeAll, describe, expect, it, onTestFailed } from 'vitest'
@@ -22,6 +24,8 @@ const UI_EXPECTED = fileURLToPath(new URL('./snapshots/markdown-inline-code-link
 const MODE = webSnapshotMode()
 const SEED_ID = 'markdown-inline-code-links-web-e2e'
 const DONE = 'INLINE_CODE_LINK_DONE'
+const REPORT_CONTENT = 'PREVIOUS_TURN_REPORT_CONTENT'
+const REPORT_PATH = 'reports/决算 说明.txt'
 
 /** Build a settled assistant reply with linkable URL code and inert code controls. */
 function markdownFixture(linkUrl: string): string {
@@ -64,6 +68,23 @@ function markdownFixture(linkUrl: string): string {
   }, { surfaceOp: 'append' })
   session.append('step/end', { turn: 1, step: 1 })
   session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
+  session.append('turn/start', { turn: 2 })
+  session.append('user/message', createUserMessage({
+    content: [{ type: 'text', text: 'Give me the link to the existing report.' }],
+    source: { kind: 'user' },
+  }), { surfaceOp: 'append' })
+  session.append('step/start', { turn: 2, step: 1 })
+  session.append('assistant/message', {
+    turn: 2,
+    step: 1,
+    message: createMessage({
+      role: 'assistant',
+      content: [{ type: 'text', text: `File link: [Download generated report](${encodeURI(REPORT_PATH)})` }],
+      source: { kind: 'model', provider: 'fixture', model: 'fixture' },
+    }),
+  }, { surfaceOp: 'append' })
+  session.append('step/end', { turn: 2, step: 1 })
+  session.append('turn/end', { turn: 2, reason: { kind: 'completed' } })
 
   return [
     JSON.stringify({
@@ -91,6 +112,8 @@ describe('web e2e: Markdown inline-code links', () => {
   beforeAll(async () => {
     scaffold = await launchWebScaffold({})
     linkUrl = new URL('/?demo=1', scaffold.baseUrl).toString()
+    await mkdir(join(scaffold.workspaceCwd, 'reports'))
+    await writeFile(join(scaffold.workspaceCwd, REPORT_PATH), REPORT_CONTENT)
     await seedSession(scaffold, markdownFixture(linkUrl), SEED_ID)
     browser = await chromium.launch()
     page = await newEnglishPage(browser)
@@ -135,6 +158,8 @@ describe('web e2e: Markdown inline-code links', () => {
       .split(SEED_ID).join('{{seededId}}')
       .split(linkUrl).join('{{linkUrl}}')
     await compareOrRefreshGolden(UI_EXPECTED, snapshot, MODE)
+    await page.getByRole('button', { name: 'Download generated report' }).click()
+    await expect.poll(() => page.getByText(REPORT_CONTENT, { exact: true }).count(), { timeout: 10_000 }).toBe(1)
     expect(tripwire.pageErrors).toEqual([])
     expect(tripwire.warnings).toEqual([])
     await assertFixtureInventory(SNAPSHOT_DIR, ['ui.expected.md'])

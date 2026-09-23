@@ -12,7 +12,7 @@ import type { createBillingStore } from '../stores.ts'
 import { assistantStepReading } from './turn-metrics.ts'
 import { formatRunDuration } from './message-chrome.ts'
 import {
-  IconClockOutline16, IconDatabaseOutline16, IconReceiptOutline16, IconRefreshOutline16, Tooltip,
+  IconClockOutline16, IconDatabaseOutline16, IconReceiptOutline16, Tooltip,
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import css from './StatsLine.module.css'
 
@@ -254,7 +254,7 @@ export const StatsLine = memo(function StatsLine({
     })}</span>}
     {cacheHit !== null && billedUsage !== undefined && <Tooltip label={t('stats.cacheDetail', {
       read: billedUsage.cacheReadTokens.toLocaleString(), write: billedUsage.cacheWriteTokens.toLocaleString(),
-    })} side="top"><span tabIndex={0}><IconRefreshOutline16 />{t('stats.cacheHit', { percent: cacheHit })}</span></Tooltip>}
+    })} side="top"><span tabIndex={0}><IconDatabaseOutline16 />{t('stats.cacheHit', { percent: cacheHit })}</span></Tooltip>}
     <span><IconClockOutline16 />{t('stats.elapsed', { duration: formatRunDuration(stats.llmMs + stats.toolMs, t) })}</span>
     {cost !== null && <span><IconReceiptOutline16 />{t('stats.billing', { conversation: cost })}</span>}
   </div>

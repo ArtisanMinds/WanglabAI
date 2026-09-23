@@ -185,8 +185,10 @@ class StreamingRenderer {
  * streaming message's vocabulary is not final and frozen cached elements
  * must not bake in handlers that could go stale.
  * @returns A GFM document with TeX math rendered through KaTeX; raw HTML,
- * arbitrary relative links, and unsafe protocols are disabled. HTTP(S) and
- * host file-content images render directly; media actions open host previews.
+ * unsafe protocols, and local links without an owner preview are disabled.
+ * Settled local-file links use `mediaActions.openFile`, independently of the
+ * current turn's produced files. HTTP(S) and host file-content images render
+ * directly; media actions open host previews.
  */
 export const MarkdownText = memo(function MarkdownText({
   text, streaming = false, inline = false, codeLabels, codePreferences, fileMentions, mediaActions, onTextChange,

@@ -6,7 +6,8 @@
  *
  * Untrusted-output policy (unchanged from the replaced pipeline): link and
  * image destinations pass a protocol allowlist or the host's authenticated
- * file-content route. Raw HTML renders as literal text (no HTML enters the
+ * file-content route; settled file links use their owner's scoped preview.
+ * Raw HTML renders as literal text (no HTML enters the
  * DOM), and KaTeX runs without trusted commands. Fragment-anchor URLs fail
  * the allowlist, so footnote references and back-references render as plain
  * text rather than in-page links.
@@ -27,6 +28,7 @@ import { LinkIcon, classifyLinkPath } from '../LinkIcon.tsx'
 import { IconDownloadOutline16 } from '../icons/index.tsx'
 import { renderTexToReact } from './katex.tsx'
 import { replaceMarkdownCode } from './code-edit.ts'
+import { parseFileLink } from './file-link.ts'
 import type { PositionedBlock } from './incremental.ts'
 import css from './MarkdownText.module.css'
 
@@ -38,11 +40,12 @@ export type MarkdownCodeLabels = Pick<CodeBlockProps,
 /** Fence display preferences and the host's shared wrap control. */
 export type MarkdownCodePreferences = Pick<CodeBlockProps, 'wrap' | 'collapsed' | 'onWrapChange'>
 
-/** Localized actions for images stored by the embedding application. */
+/** Localized media actions and the owner's scoped workspace-file preview. */
 export interface MarkdownMediaActions {
   downloadLabel: string
   previewLabel: string
   openImage?: ((src: string, alt: string) => void) | undefined
+  /** Open a native attachment URL or a decoded local path through the current view's access checks. */
   openFile?: ((src: string) => void) | undefined
 }
 
@@ -313,7 +316,7 @@ function renderNode(node: Md.RootContent, key: Key, context: MarkdownRenderConte
           </button>
         )
       }
-      return renderAnchor(node.url, children, key, context.mediaActions)
+      return renderAnchor(node.url, children, key, context.mediaActions, context.streaming)
     }
     case 'linkReference':
       return renderLinkReference(node, key, context)
@@ -500,9 +503,25 @@ function renderSafeLink(href: string, children: ReactNode[], key: Key, media?: M
   )
 }
 
-/** Anchor over a parsed markdown destination, which hast normalized before the allowlist saw it. */
-function renderAnchor(url: string, children: ReactNode[], key: Key, media?: MarkdownMediaActions): ReactNode {
-  return renderSafeLink(normalizeUri(url), children, key, media)
+/** Local destinations use the existing file preview after settlement; network links retain their allowlist. */
+function renderAnchor(
+  url: string, children: ReactNode[], key: Key, media?: MarkdownMediaActions, streaming = false,
+): ReactNode {
+  const href = normalizeUri(url)
+  const openFile = media?.openFile
+  const file = streaming || openFile === undefined || nativeFileUrl(href)
+    ? undefined
+    : parseFileLink(url.replace(/^sandbox:(?=\/(?!\/))/i, ''))
+  if (file !== undefined && openFile !== undefined) {
+    return (
+      <button key={key} type="button" className={css.fileMention} title={file.path}
+        onClick={() => { openFile(file.path) }} data-copy-href={url}>
+        <LinkIcon kind={classifyLinkPath(file.path)} />
+        {children.length === 0 ? file.path : children}
+      </button>
+    )
+  }
+  return renderSafeLink(href, children, key, media)
 }
 
 /**
@@ -568,7 +587,7 @@ function renderLinkReference(
     // not an anchor, so mentions inside it stay live.
     return <Fragment key={key}>{'['}{renderChildren(node.children, context)}{referenceSuffix(node)}</Fragment>
   }
-  return renderAnchor(definition.url, renderChildren(node.children, { ...context, inLink: true }), key, context.mediaActions)
+  return renderAnchor(definition.url, renderChildren(node.children, { ...context, inLink: true }), key, context.mediaActions, context.streaming)
 }
 
 function renderImageReference(
