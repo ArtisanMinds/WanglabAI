@@ -1128,13 +1128,17 @@ DEFAULT_LOCALE = PersistentConfig(
 )
 
 DEFAULT_MODELS = PersistentConfig(
-    "DEFAULT_MODELS", "ui.default_models", os.environ.get("DEFAULT_MODELS", None)
+    "DEFAULT_MODELS",
+    "ui.default_models",
+    os.environ.get("DEFAULT_MODELS", "deepseek-flash"),
 )
 
 DEFAULT_PINNED_MODELS = PersistentConfig(
     "DEFAULT_PINNED_MODELS",
     "ui.default_pinned_models",
-    os.environ.get("DEFAULT_PINNED_MODELS", None),
+    os.environ.get(
+        "DEFAULT_PINNED_MODELS", "deepseek-flash,gpt-6-astra,gpt-6-sol"
+    ),
 )
 
 try:

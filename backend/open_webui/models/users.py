@@ -32,6 +32,31 @@ from sqlalchemy.dialects.postgresql import JSONB
 import datetime
 
 
+MODEL_PREFERENCES_VERSION = "0.7.0-model-defaults-1"
+
+# These exact pairs were assigned by earlier releases. A different model,
+# pin set, or pin order means the user has made a choice and must be preserved.
+LEGACY_DEFAULT_MODEL_PREFERENCES = {
+    (("ChatGPT 5.6 sol",), ("ChatGPT 5.6 sol",)),
+    (("gpt-6-sol",), ("gpt-6-sol",)),
+    (
+        ("deepseek-flash",),
+        ("deepseek-flash", "gpt-6-astra", "ChatGPT 5.6 sol"),
+    ),
+}
+
+
+def _model_preference_pair(ui: dict) -> Optional[tuple[tuple[str, ...], tuple[str, ...]]]:
+    models = ui.get("models")
+    pinned_models = ui.get("pinnedModels")
+    if not isinstance(models, list) or not isinstance(pinned_models, list):
+        return None
+    return (
+        tuple(str(model_id) for model_id in models),
+        tuple(str(model_id) for model_id in pinned_models),
+    )
+
+
 def _begin_sqlite_write(session: Session) -> None:
     """Lock SQLite before reading JSON that this transaction will replace."""
 
@@ -895,7 +920,7 @@ class UsersTable:
         self, id: str, model_ids: list[str], pinned_model_ids: list[str],
         db: Optional[Session] = None,
     ) -> Optional[UserModel]:
-        """Initialize configured model choices once without replacing user preferences."""
+        """Apply new defaults once while preserving every user-customized pair."""
         with get_db_context(db) as db:
             _begin_sqlite_write(db)
             user = db.query(User).filter_by(id=id).with_for_update().first()
@@ -903,11 +928,15 @@ class UsersTable:
                 return None
             settings = dict(user.settings or {})
             ui = dict(settings.get("ui") or {})
-            if ui.get("modelPreferencesVersion") != "0.6.2":
-                ui.setdefault("models", model_ids[:1])
-                ui.setdefault("pinnedModels", pinned_model_ids)
+            if ui.get("modelPreferencesVersion") != MODEL_PREFERENCES_VERSION:
+                if _model_preference_pair(ui) in LEGACY_DEFAULT_MODEL_PREFERENCES:
+                    ui["models"] = model_ids[:1]
+                    ui["pinnedModels"] = pinned_model_ids
+                else:
+                    ui.setdefault("models", model_ids[:1])
+                    ui.setdefault("pinnedModels", pinned_model_ids)
                 ui.setdefault("modelOrder", [])
-                ui["modelPreferencesVersion"] = "0.6.2"
+                ui["modelPreferencesVersion"] = MODEL_PREFERENCES_VERSION
                 settings["ui"] = ui
                 user.settings = settings
                 db.commit()

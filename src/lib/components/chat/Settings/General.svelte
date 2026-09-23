@@ -9,7 +9,7 @@
 	import Switch from '$lib/components/common/Switch.svelte';
 	import IconButton from '$lib/components/common/IconButton.svelte';
 	import SegmentedControl from '$lib/components/common/SegmentedControl.svelte';
-	import SettingLabel from './SettingLabel.svelte';
+	import SettingLabel from '$lib/components/common/SettingLabel.svelte';
 	import ConversationDefaults from './ConversationDefaults.svelte';
 	import Photo from '$lib/components/icons/Photo.svelte';
 	import XMark from '$lib/components/icons/XMark.svelte';

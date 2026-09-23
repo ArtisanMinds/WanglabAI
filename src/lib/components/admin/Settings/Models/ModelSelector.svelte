@@ -2,92 +2,84 @@
 	import { getContext } from 'svelte';
 	const i18n = getContext('i18n');
 
-	import Minus from '$lib/components/icons/Minus.svelte';
-	import Tooltip from '$lib/components/common/Tooltip.svelte';
+	import XMark from '$lib/components/icons/XMark.svelte';
+	import IconButton from '$lib/components/common/IconButton.svelte';
+	import Selector from '$lib/components/common/Selector.svelte';
+	import SettingLabel from '$lib/components/common/SettingLabel.svelte';
+	import SettingRow from '$lib/components/common/SettingRow.svelte';
 
 	export let title = '';
 	export let tooltip = '';
 	export let models = [];
 	export let modelIds = [];
+	export let multiple = true;
+	export let emptyOptionLabel = '';
+	export let onChange: (modelIds: string[]) => void = () => {};
 
 	let selectedModelId = '';
+
+	$: selectorItems = [
+		...(emptyOptionLabel ? [{ value: '', label: emptyOptionLabel }] : []),
+		...models
+			.filter((model) => !multiple || !modelIds.includes(model.id))
+			.map((model) => ({ value: model.id, label: model.name || model.id }))
+	];
+	$: if (!multiple && selectedModelId !== (modelIds[0] ?? '')) {
+		selectedModelId = modelIds[0] ?? '';
+	}
+
+	const selectModel = (modelId: string) => {
+		if (multiple) {
+			if (!modelId) return;
+			if (!modelIds.includes(modelId)) modelIds = [...modelIds, modelId];
+			selectedModelId = '';
+		} else {
+			modelIds = modelId ? [modelId] : [];
+		}
+		onChange(modelIds);
+	};
+
+	const removeModel = (modelIdx: number) => {
+		modelIds = modelIds.filter((_, idx) => idx !== modelIdx);
+		onChange(modelIds);
+	};
 </script>
 
-<div>
-	<div class="flex flex-col w-full">
-		<div class="mb-1 flex justify-between">
-			<div class="text-xs text-gray-500 flex items-center gap-1">
-				{title}
-				{#if tooltip}
-					<Tooltip content={tooltip} className="cursor-help">
-						<svg
-							xmlns="http://www.w3.org/2000/svg"
-							fill="none"
-							viewBox="0 0 24 24"
-							stroke-width="1.5"
-							stroke="currentColor"
-							class="size-3"
-						>
-							<path
-								stroke-linecap="round"
-								stroke-linejoin="round"
-								d="m11.25 11.25.041-.02a.75.75 0 0 1 1.063.852l-.708 2.836a.75.75 0 0 0 1.063.853l.041-.021M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Zm-9-3.75h.008v.008H12V8.25Z"
-							/>
-						</svg>
-					</Tooltip>
-				{/if}
-			</div>
-		</div>
+<SettingRow align={multiple && modelIds.length > 0 ? 'start' : 'center'} className="py-3">
+	<div class="min-w-0 pt-0.5 font-medium sm:max-w-[16rem]">
+		<SettingLabel label={title} description={tooltip || undefined} />
+	</div>
 
-		<div class="flex min-w-0 items-center">
-			<select
-				aria-label={title}
-				class="w-full min-w-0 py-1 pe-8 text-sm rounded-lg bg-transparent {selectedModelId
-					? ''
-					: 'text-gray-500'} placeholder:text-gray-300 dark:placeholder:text-gray-700 outline-hidden"
-				bind:value={selectedModelId}
-				on:change={() => {
-					if (selectedModelId && !modelIds.includes(selectedModelId)) {
-						modelIds = [...modelIds, selectedModelId];
-					}
-					selectedModelId = '';
-				}}
-			>
-				<option value="">{$i18n.t('Select a model')}</option>
-				{#each models as model}
-					{#if !modelIds.includes(model.id)}
-						<option value={model.id} class="bg-gray-50 dark:bg-gray-700">{model.name}</option>
-					{/if}
-				{/each}
-			</select>
-		</div>
+	<div class="w-full min-w-0 sm:w-[min(32rem,65%)]">
+		<Selector
+			items={selectorItems}
+			placeholder={emptyOptionLabel || $i18n.t('Select a model')}
+			searchPlaceholder={$i18n.t('Search a model')}
+			bind:value={selectedModelId}
+			onSelect={selectModel}
+		/>
 
-		<!-- <hr class=" border-gray-100 dark:border-gray-700/10 my-2.5 w-full" /> -->
-
-		{#if modelIds.length > 0}
-			<div class="flex flex-col">
+		{#if multiple && modelIds.length > 0}
+			<div class="mt-1.5 divide-y divide-gray-100 px-1 dark:divide-gray-800">
 				{#each modelIds as modelId, modelIdx}
-					<div class=" flex gap-2 w-full justify-between items-center">
-						<div class="min-w-0 break-words text-sm flex-1 py-1 rounded-lg">
+					<div class="flex min-h-9 w-full items-center justify-between gap-2 px-2 text-sm">
+						<div class="min-w-0 flex-1 truncate">
 							{models.find((model) => model.id === modelId)?.name ?? modelId}
 						</div>
-						<div class="shrink-0">
-							<button
-								type="button"
-								on:click={() => {
-									modelIds = modelIds.filter((_, idx) => idx !== modelIdx);
-								}}
-							>
-								<Minus strokeWidth="2" className="size-3.5" />
-							</button>
-						</div>
+						<IconButton
+							className="!size-7"
+							label={$i18n.t('Remove Model')}
+							on:click={() => removeModel(modelIdx)}
+						>
+							<XMark className="size-3.5" />
+						</IconButton>
 					</div>
 				{/each}
 			</div>
-		{:else}
-			<div class="text-gray-500 text-xs text-center py-2">
+		{:else if multiple}
+			<div class="px-2 pt-2 text-xs text-gray-500">
 				{$i18n.t('No models selected')}
 			</div>
 		{/if}
 	</div>
-</div>
+</SettingRow>

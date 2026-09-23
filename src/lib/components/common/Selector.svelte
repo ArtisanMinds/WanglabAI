@@ -3,17 +3,21 @@
 
 	import { flyAndScale } from '$lib/utils/transitions';
 
-	import { createEventDispatcher } from 'svelte';
+	import { createEventDispatcher, getContext } from 'svelte';
 	import ChevronDown from '../icons/ChevronDown.svelte';
 	import Check from '../icons/Check.svelte';
 	import Search from '../icons/Search.svelte';
 
+	const i18n = getContext('i18n');
 	const dispatch = createEventDispatcher();
 
 	export let value = '';
 	export let placeholder = $i18n.t('Select a model');
 	export let searchEnabled = true;
 	export let searchPlaceholder = $i18n.t('Search a model');
+	export let triggerClassName = '';
+	export let contentClassName = '';
+	export let onSelect: (value: string) => void = () => {};
 
 	export let items = [
 		{ value: 'mango', label: 'Mango' },
@@ -26,7 +30,9 @@
 	let searchValue = '';
 
 	$: filteredItems = searchValue
-		? items.filter((item) => item.value.toLowerCase().includes(searchValue.toLowerCase()))
+		? items.filter((item) =>
+				`${item.label} ${item.value}`.toLowerCase().includes(searchValue.toLowerCase())
+			)
 		: items;
 </script>
 
@@ -37,40 +43,49 @@
 	}}
 	selected={items.find((item) => item.value === value)}
 	onSelectedChange={(selectedItem) => {
+		if (!selectedItem) return;
 		value = selectedItem.value;
+		onSelect(value);
+		dispatch('select', value);
 	}}
 >
-	<Select.Trigger class="relative w-full" aria-label={placeholder}>
+	<Select.Trigger
+		class="relative flex w-full items-center gap-1 rounded-xl bg-gray-50 px-3 py-2 text-left dark:bg-gray-850 {triggerClassName}"
+		aria-label={placeholder}
+	>
 		<Select.Value
-			class="inline-flex h-input px-0.5 w-full outline-hidden bg-transparent truncate text-lg font-semibold placeholder-gray-400  focus:outline-hidden"
+			class="inline-flex h-input min-w-0 flex-1 truncate bg-transparent text-sm outline-hidden placeholder-gray-400 focus:outline-hidden"
 			{placeholder}
 		/>
-		<ChevronDown className="absolute end-2 top-1/2 -translate-y-[45%] size-3.5" strokeWidth="2.5" />
+		<ChevronDown className="size-3.5 shrink-0" strokeWidth="2.5" />
 	</Select.Trigger>
 	<Select.Content
-		class="w-full rounded-lg  bg-white dark:bg-gray-900 dark:text-white shadow-lg border border-gray-300/30 dark:border-gray-700/40  outline-hidden"
+		class="z-50 w-full max-w-[calc(100vw-1rem)] rounded-2xl border border-gray-100 bg-white shadow-lg outline-hidden dark:border-gray-800 dark:bg-gray-850 dark:text-white {contentClassName}"
 		transition={flyAndScale}
 		sideOffset={4}
+		sameWidth={true}
+		align="start"
 	>
 		<slot>
 			{#if searchEnabled}
-				<div class="flex items-center gap-2.5 px-5 mt-3.5 mb-3">
+				<div class="mt-3.5 mb-2 flex items-center gap-2.5 px-4">
 					<Search className="size-4" strokeWidth="2.5" />
 
 					<input
 						bind:value={searchValue}
 						class="w-full text-sm bg-transparent outline-hidden"
 						placeholder={searchPlaceholder}
+						autocomplete="off"
 					/>
 				</div>
 
 				<hr class="border-gray-100/30 dark:border-gray-850/30" />
 			{/if}
 
-			<div class="px-3 my-2 max-h-80 overflow-y-auto">
+			<div class="my-2 max-h-64 overflow-y-auto px-2">
 				{#each filteredItems as item}
 					<Select.Item
-						class="flex w-full font-medium line-clamp-1 select-none items-center rounded-button py-2 pl-3 pr-1.5 text-sm  text-gray-700 dark:text-gray-100  outline-hidden transition-all duration-75 hover:bg-gray-100 dark:hover:bg-gray-850 rounded-lg cursor-pointer data-highlighted:bg-muted"
+						class="flex w-full cursor-pointer select-none items-center rounded-xl px-3 py-2 text-sm text-gray-700 outline-hidden transition-colors hover:bg-gray-100 data-highlighted:bg-gray-100 dark:text-gray-100 dark:hover:bg-gray-800 dark:data-highlighted:bg-gray-800"
 						value={item.value}
 						label={item.label}
 					>

@@ -12,7 +12,11 @@
 	{#if htmlFor}<label {id} for={htmlFor}>{label}</label>{:else}<span {id}>{label}</span>{/if}
 	{#if description}
 		<Tooltip content={description} className="flex shrink-0" allowHTML={false}>
-			<button type="button" class="text-gray-400 hover:text-gray-600 dark:hover:text-gray-300" aria-label={description}>
+			<button
+				type="button"
+				class="text-gray-400 hover:text-gray-600 dark:hover:text-gray-300"
+				aria-label={description}
+			>
 				<InfoCircle className="size-3.5" />
 			</button>
 		</Tooltip>

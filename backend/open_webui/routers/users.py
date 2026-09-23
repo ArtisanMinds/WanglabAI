@@ -36,6 +36,7 @@ from open_webui.models.users import (
     UserSettings,
     UserUpdateForm,
     UserCreditUpdateForm,
+    MODEL_PREFERENCES_VERSION,
 )
 from open_webui.models.subscriptions import (
     UserSubscription,
@@ -79,7 +80,9 @@ def apply_forced_ui_settings(user_settings: Optional[dict]) -> dict:
 
 
 def _initialize_model_preferences(request: Request, user, db: Session):
-    if (dict(user.settings or {}).get("ui") or {}).get("modelPreferencesVersion") == "0.6.2":
+    if (dict(user.settings or {}).get("ui") or {}).get(
+        "modelPreferencesVersion"
+    ) == MODEL_PREFERENCES_VERSION:
         return user
     from open_webui.routers.dsh_web import _authorized_model_catalog, _resolve_authorized_model_id
 
@@ -406,10 +409,10 @@ async def update_user_settings_by_session_user(
     if "ui" in incoming:
         ui = dict(incoming.get("ui") or {})
         # An old open tab cannot overwrite the release reset with stale pins.
-        if ui.get("modelPreferencesVersion") != "0.6.2":
+        if ui.get("modelPreferencesVersion") != MODEL_PREFERENCES_VERSION:
             for key in ("models", "pinnedModels", "modelOrder"):
                 ui.pop(key, None)
-        ui["modelPreferencesVersion"] = "0.6.2"
+        ui["modelPreferencesVersion"] = MODEL_PREFERENCES_VERSION
         incoming["ui"] = {**(dict(current.settings or {}).get("ui") or {}), **ui}
     updated_user_settings = apply_forced_ui_settings({**dict(current.settings or {}), **incoming})
 

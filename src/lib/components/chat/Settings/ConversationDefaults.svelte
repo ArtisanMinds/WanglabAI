@@ -7,7 +7,7 @@
 	import FullAccessConfirmation from '../FullAccessConfirmation.svelte';
 	import IconButton from '$lib/components/common/IconButton.svelte';
 	import ArrowPath from '$lib/components/icons/ArrowPath.svelte';
-	import SettingLabel from './SettingLabel.svelte';
+	import SettingLabel from '$lib/components/common/SettingLabel.svelte';
 
 	const i18n: Writable<I18n> = getContext('i18n');
 	let modes: AgentModes | null = null;

@@ -54,7 +54,9 @@
 		]);
 
 		if (config?.DEFAULT_MODELS) {
-			defaultModelIds = (config?.DEFAULT_MODELS).split(',').filter((id) => id);
+			defaultModelIds = (config?.DEFAULT_MODELS).split(',')
+				.filter((id) => id)
+				.slice(0, 1);
 		} else {
 			defaultModelIds = [];
 		}
@@ -80,13 +82,12 @@
 
 		modelGroups = collectModelGroups(catalog, config.MODEL_GROUPS ?? []);
 		groupRenames = {};
-
 	};
 	const submitHandler = async () => {
 		loading = true;
 		try {
 			const res = await setModelsConfig(localStorage.token, {
-				DEFAULT_MODELS: defaultModelIds.join(','),
+				DEFAULT_MODELS: defaultModelIds.slice(0, 1).join(','),
 				DEFAULT_PINNED_MODELS: defaultPinnedModelIds.join(','),
 				MODEL_ORDER_LIST: modelIds,
 				MODEL_GROUPS: modelGroups,
@@ -194,29 +195,31 @@
 							<div class="flex-1 mt-1 lg:mt-1 lg:h-[30rem] lg:max-h-[30rem] flex flex-col min-w-0">
 								<div class="w-full h-full overflow-y-auto overflow-x-hidden scrollbar-hidden">
 									{#if selectedTab === 'defaults'}
-										<TitleGeneration models={catalog} bind:config={taskConfig} />
-										<hr class="border-gray-100 dark:border-gray-800 my-4 w-full" />
+										<div
+											class="divide-y divide-gray-100 pr-1 dark:divide-gray-800"
+										>
+											<TitleGeneration models={catalog} bind:config={taskConfig} />
 
-										<ModelSelector
-											title={$i18n.t('Default Selected Models for New Users')}
-											tooltip={$i18n.t(
-												'Initial model choices for new users, limited to models they can access.'
-											)}
-											models={$models}
-											bind:modelIds={defaultModelIds}
-										/>
+											<ModelSelector
+												title={$i18n.t('Default Pinned Models for New Users')}
+												tooltip={$i18n.t(
+													'Initial pinned models for new users, limited to models they can access.'
+												)}
+												models={$models}
+												bind:modelIds={defaultPinnedModelIds}
+												multiple={true}
+											/>
 
-										<hr class=" border-gray-50 dark:border-gray-800/10 my-2.5 w-full" />
-
-										<ModelSelector
-											title={$i18n.t('Default Pinned Models for New Users')}
-											tooltip={$i18n.t(
-												'Initial pinned models for new users, limited to models they can access.'
-											)}
-											models={$models}
-											bind:modelIds={defaultPinnedModelIds}
-										/>
-
+											<ModelSelector
+												title={$i18n.t('Default Selected Models for New Users')}
+												tooltip={$i18n.t(
+													'Initial model choices for new users, limited to models they can access.'
+												)}
+												models={$models}
+												bind:modelIds={defaultModelIds}
+												multiple={false}
+											/>
+										</div>
 									{:else if selectedTab === 'display'}
 										<ModelGroups
 											{catalog}

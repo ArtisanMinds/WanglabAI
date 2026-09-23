@@ -4,7 +4,13 @@ from types import SimpleNamespace
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 
-from open_webui.models.users import User, Users, UserModel, UserSettings
+from open_webui.models.users import (
+    MODEL_PREFERENCES_VERSION,
+    User,
+    Users,
+    UserModel,
+    UserSettings,
+)
 from open_webui.routers import dsh_web, users
 
 
@@ -60,7 +66,7 @@ def test_new_user_defaults_follow_admin_configuration_and_permissions(monkeypatc
             SimpleNamespace(), UserSettings(ui={"modelPreferencesVersion": "0.6.1", "models": ["retired"], "pinnedModels": ["retired"]}),
             updated, db,
         ))
-        assert stale.ui["modelPreferencesVersion"] == "0.6.2"
+        assert stale.ui["modelPreferencesVersion"] == MODEL_PREFERENCES_VERSION
         assert stale.ui["models"] == ["ChatGPT 5.6 sol"]
         assert stale.ui["pinnedModels"] == []
     engine.dispose()
@@ -78,6 +84,76 @@ def test_initialization_preserves_existing_choices_without_a_version_marker(monk
         result = Users.initialize_model_preferences_by_id("member", ["admin-choice"], ["admin-pin"], db=db)
         assert result.settings.ui["models"] == ["personal-choice"]
         assert result.settings.ui["pinnedModels"] == []
+    engine.dispose()
+
+
+def test_release_migrates_only_exact_legacy_default_pairs(monkeypatch):
+    engine = create_engine("sqlite:///:memory:")
+    User.__table__.create(engine)
+    monkeypatch.setattr("open_webui.internal.db.DATABASE_ENABLE_SESSION_SHARING", True)
+    base = {
+        "email": "member@example.test",
+        "name": "Member",
+        "role": "user",
+        "created_at": 1,
+        "updated_at": 1,
+        "last_active_at": 1,
+    }
+    with Session(engine) as db:
+        db.add_all(
+            [
+                User(
+                    id="legacy",
+                    **base,
+                    settings={
+                        "ui": {
+                            "modelPreferencesVersion": "0.6.2",
+                            "models": ["deepseek-flash"],
+                            "pinnedModels": [
+                                "deepseek-flash",
+                                "gpt-6-astra",
+                                "ChatGPT 5.6 sol",
+                            ],
+                        }
+                    },
+                ),
+                User(
+                    id="custom",
+                    **{**base, "email": "custom@example.test"},
+                    settings={
+                        "ui": {
+                            "modelPreferencesVersion": "0.6.2",
+                            "models": ["deepseek-flash"],
+                            "pinnedModels": ["gpt-6-astra"],
+                        }
+                    },
+                ),
+            ]
+        )
+        db.commit()
+
+        legacy = Users.initialize_model_preferences_by_id(
+            "legacy",
+            ["deepseek-flash"],
+            ["deepseek-flash", "gpt-6-astra", "gpt-6-sol"],
+            db=db,
+        )
+        custom = Users.initialize_model_preferences_by_id(
+            "custom",
+            ["deepseek-flash"],
+            ["deepseek-flash", "gpt-6-astra", "gpt-6-sol"],
+            db=db,
+        )
+
+        assert legacy.settings.ui["models"] == ["deepseek-flash"]
+        assert legacy.settings.ui["pinnedModels"] == [
+            "deepseek-flash",
+            "gpt-6-astra",
+            "gpt-6-sol",
+        ]
+        assert custom.settings.ui["models"] == ["deepseek-flash"]
+        assert custom.settings.ui["pinnedModels"] == ["gpt-6-astra"]
+        assert custom.settings.ui["modelPreferencesVersion"] == MODEL_PREFERENCES_VERSION
     engine.dispose()
 
 
