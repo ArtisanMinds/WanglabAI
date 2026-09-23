@@ -11,7 +11,7 @@
   - tablist:
     - tab "Chat" [selected]
     - tab "Trajectory"
-- text: Show the local preview URL.
+- text: Show the local preview URL. {{clock}}
 - button "Copy":
   - img
 - heading "Inline code links" [level=2]
@@ -35,18 +35,31 @@
   - img
 - button "Branch into a new conversation":
   - img
+- button "Usage"
+- button "Time {{duration}}"
+- text: {{clock}} Give me the link to the existing report. {{clock}}
+- button "Copy":
+  - img
+- paragraph:
+  - text: "File link:"
+  - button "Download generated report"
+- button "Copy":
+  - img
+- button "Branch into a new conversation":
+  - img
+- button "Usage"
+- button "Time {{duration}}"
+- text: {{clock}}
+- navigation "Message navigation":
+  - 'button "Go to message: Show the local preview URL."'
+  - 'button "Go to message: Give me the link to the existing report."'
+- button "Expand composer"
 - textbox "Message the agent"
 - button "Upload files":
   - img
-- button "Commands":
-  - img
 - 'button "Access mode, current: Workspace Write"': Workspace Write
-- button "Extensions":
-  - img
-  - text: Extensions
-  - img
 - button "Select model, current DeepSeek-V4-Flash":
   - text: DeepSeek-V4-Flash
   - img
 - button "Send message" [disabled]
-- text: 1 turns - 1 steps Elapsed {{duration}}
+- text: 2 turns - 2 steps Elapsed {{duration}}
