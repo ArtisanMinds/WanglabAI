@@ -59,6 +59,7 @@ from open_webui.utils.new_api_billing import (
     merge_new_api_billing_record,
     new_api_endpoint_identity,
     new_api_billed_cost,
+    new_api_quota_cost,
     resolve_new_api_usage,
 )
 from open_webui.utils.models import check_model_access, get_all_models
@@ -951,6 +952,9 @@ def _settle_relay_credit(
     total_price = _relay_total_price(cost)
     if total_price is None:
         return False
+    upstream_price = new_api_quota_cost(cost.get("new_api_quota"))
+    if upstream_price is None:
+        return False
     model = Models.get_model_by_id(model_id)
     model_detail = (
         model.model_dump(exclude_unset=True, exclude_none=True)
@@ -968,7 +972,8 @@ def _settle_relay_credit(
                 usage={
                     **usage,
                     **cost,
-                    "total_price": float(total_price),
+                    "total_cost": float(upstream_price),
+                    "total_price": float(upstream_price),
                     **({"request_purpose": request_purpose} if request_purpose else {}),
                     "price_source": "new_api",
                 },

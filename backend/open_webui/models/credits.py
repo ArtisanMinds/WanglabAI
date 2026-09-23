@@ -4,7 +4,7 @@ from decimal import Decimal
 from typing import List, Optional
 
 from fastapi import HTTPException
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy import (
     JSON,
     BigInteger,
@@ -26,6 +26,10 @@ from sqlalchemy.dialects.postgresql import JSONB
 
 from open_webui.internal.db import Base, get_db
 from open_webui.utils.credit.summary import credit_log_summary
+from open_webui.utils.new_api_billing import (
+    NEW_API_QUOTA_PER_UNIT,
+    new_api_quota_cost,
+)
 
 ####################
 # User Credit DB Schema
@@ -102,7 +106,20 @@ def billing_records(
         (usage["new_api_billing_source"].as_string() == "new_api", input_tokens + output_tokens),
         else_=func.coalesce(tokens("total_tokens"), input_tokens + output_tokens),
     )
-    cost = cast(usage["total_price"].as_string(), Numeric(precision=24, scale=12))
+    reported_cost = cast(
+        usage["total_price"].as_string(), Numeric(precision=24, scale=12)
+    )
+    upstream_cost = (
+        cast(usage["new_api_quota"].as_string(), Numeric(precision=24, scale=12))
+        / NEW_API_QUOTA_PER_UNIT
+    )
+    cost = case(
+        (
+            usage["new_api_billing_source"].as_string() == "new_api",
+            upstream_cost,
+        ),
+        else_=reported_cost,
+    )
     model = CreditLog.summary["api_params"]["model"]
     model_id = func.nullif(model["id"].as_string(), "")
     aliases = {key: value for key, value in (model_aliases or {}).items() if key != value}
@@ -164,6 +181,20 @@ class CreditLogUsage(BaseModel):
     completion_tokens: Optional[int] = None
     prompt_tokens: Optional[int] = None
     total_tokens: Optional[int] = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def show_upstream_new_api_cost(cls, value):
+        if not isinstance(value, dict) or value.get("new_api_billing_source") != "new_api":
+            return value
+        upstream_cost = new_api_quota_cost(value.get("new_api_quota"))
+        if upstream_cost is None:
+            return value
+        normalized = dict(value)
+        normalized["total_price"] = upstream_cost
+        if "total_cost" in normalized:
+            normalized["total_cost"] = upstream_cost
+        return normalized
 
 
 class SimpleModelModel(BaseModel):

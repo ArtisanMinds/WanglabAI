@@ -32,7 +32,7 @@ from open_webui.utils.agent_workspace import conversation_workspace_path
 from open_webui.utils.new_api_billing import (
     authoritative_new_api_cost,
     new_api_log_usage,
-    new_api_billed_cost,
+    new_api_quota_cost,
     stored_new_api_log,
 )
 from open_webui.utils.response import USAGE_COST_KEYS
@@ -67,9 +67,11 @@ def _now_ms() -> int:
 
 
 def _settled_usage_price(cost: object) -> Optional[Decimal]:
-    """Return the charge represented by one authoritative New API quota."""
+    """Return the upstream cost represented by one authoritative receipt."""
 
-    return new_api_billed_cost(cost)
+    if not authoritative_new_api_cost(cost):
+        return None
+    return new_api_quota_cost(cost.get("new_api_quota"))
 
 
 def _decimal_text(value: Decimal) -> str:

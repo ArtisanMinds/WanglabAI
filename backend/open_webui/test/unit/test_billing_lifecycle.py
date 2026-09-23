@@ -10,7 +10,12 @@ from sqlalchemy.pool import StaticPool
 
 from open_webui.models import agents as agent_models, credits as credit_models
 from open_webui.models.agents import AgentRun, AgentUsage, Agents
-from open_webui.models.credits import Credit, CreditLog, billing_records
+from open_webui.models.credits import (
+    Credit,
+    CreditLog,
+    CreditLogSimpleModel,
+    billing_records,
+)
 from open_webui.models.users import User
 from open_webui.routers import agents as relay
 from open_webui.utils.new_api_billing import NewAPIBillingRecord, merge_new_api_billing_record
@@ -132,8 +137,33 @@ async def test_edit_and_branch_pay_only_for_new_requests_even_with_identical_pro
         assert db.query(CreditLog).count() == 3
         charges = billing_records(user_ids=[user.id])
         assert db.scalar(select(func.sum(charges.c.total_tokens))) == 36
-        assert db.scalar(select(func.sum(charges.c.total_cost))) == Decimal("0.0063")
+        assert db.scalar(select(func.sum(charges.c.total_cost))) == Decimal("0.006")
         assert db.query(Credit).one().credit == Decimal("9.9937")
+        assert {
+            Decimal(str(log.summary["usage"]["total_price"]))
+            for log in db.query(CreditLog).all()
+        } == {Decimal("0.002")}
+
+
+def test_historical_billing_log_displays_upstream_cost():
+    log = CreditLogSimpleModel.model_validate(
+        {
+            "user_id": "owner",
+            "detail": {
+                "usage": {
+                    "new_api_billing_source": "new_api",
+                    "new_api_quota": 1000,
+                    "new_api_billing_multiplier": "1.05",
+                    "total_cost": 0.0021,
+                    "total_price": 0.0021,
+                }
+            },
+        }
+    )
+
+    usage = log.detail.usage.model_dump()
+    assert usage["total_cost"] == Decimal("0.002")
+    assert usage["total_price"] == Decimal("0.002")
 
 
 @pytest.mark.asyncio

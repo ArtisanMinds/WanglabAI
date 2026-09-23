@@ -108,6 +108,9 @@
 			cost?: number | string;
 			total_cost?: number | string;
 			total_price?: number | string;
+			new_api_quota?: number | string;
+			new_api_quota_per_unit?: number | string;
+			new_api_billing_source?: string;
 			[key: string]: unknown;
 		};
 		info?: {
@@ -246,7 +249,17 @@
 		const turns = usageNumber(usage, 'agent_turns');
 		const steps = usageNumber(usage, 'agent_steps');
 		const totalTime = usageNumber(usage, 'total_time_ms');
-		const cost = usage.total_cost ?? usage.total_price ?? usage.cost;
+		const newApiQuota = usageNumber(usage, 'new_api_quota');
+		const newApiQuotaPerUnit = usageNumber(usage, 'new_api_quota_per_unit');
+		const upstreamCost =
+			usage.new_api_billing_source === 'new_api' &&
+			newApiQuota !== null &&
+			newApiQuota >= 0 &&
+			newApiQuotaPerUnit !== null &&
+			newApiQuotaPerUnit > 0
+				? newApiQuota / newApiQuotaPerUnit
+				: null;
+		const cost = upstreamCost ?? usage.total_cost ?? usage.total_price ?? usage.cost;
 		const promptBuckets = [uncachedInput, cacheRead, cacheWrite];
 		const billedInput = promptBuckets.every((value) => value !== null)
 			? promptBuckets.reduce<number>((sum, value) => sum + (value ?? 0), 0)

@@ -156,7 +156,7 @@ def new_api_quota_cost(value: Any) -> Decimal | None:
 
 
 def new_api_billed_cost(usage: Any) -> Decimal | None:
-    """Read a receipt's exact charge without repricing historical receipts."""
+    """Read the balance deduction without repricing historical receipts."""
     if not isinstance(usage, dict):
         return None
     amount = new_api_quota_cost(usage.get("new_api_quota"))
@@ -179,18 +179,20 @@ def stored_new_api_log(provider_usage: Any) -> dict[str, Any] | None:
 
 
 def authoritative_new_api_cost(usage: Any) -> dict[str, Any]:
-    """Project one settled New API receipt into canonical monetary fields."""
+    """Project one settled receipt using its upstream cost for display."""
 
     if not isinstance(usage, dict):
         return {}
     request_id = str(usage.get("new_api_request_id") or "").strip()
     quota = _as_number(usage.get("new_api_quota"))
-    amount = new_api_billed_cost(usage)
+    upstream_amount = new_api_quota_cost(quota)
+    billed_amount = new_api_billed_cost(usage)
     if (
         usage.get("new_api_billing_source") != "new_api"
         or usage.get(NEW_API_BILLING_PENDING) is True
         or not request_id
-        or amount is None
+        or upstream_amount is None
+        or billed_amount is None
     ):
         return {}
     return {
@@ -200,8 +202,8 @@ def authoritative_new_api_cost(usage: Any) -> dict[str, Any]:
         "new_api_billing_source": "new_api",
         **({"new_api_billing_multiplier": usage["new_api_billing_multiplier"]}
            if "new_api_billing_multiplier" in usage else {}),
-        "total_cost": float(amount),
-        "total_price": float(amount),
+        "total_cost": float(upstream_amount),
+        "total_price": float(upstream_amount),
     }
 
 
@@ -495,14 +497,15 @@ def new_api_log_usage(log_entry: dict[str, Any]) -> dict[str, Any]:
     quota_value = log_entry.get("quota")
     quota = _as_number(quota_value)
     multiplier = model_cost_multiplier(log_entry.get("model_name"))
-    cost = new_api_billed_cost({
+    billed_cost = new_api_billed_cost({
         "new_api_quota": quota, "new_api_billing_multiplier": multiplier,
     })
-    if cost is not None:
+    upstream_cost = new_api_quota_cost(quota)
+    if billed_cost is not None and upstream_cost is not None:
         usage["new_api_quota"] = _json_number(quota)
         usage["new_api_quota_per_unit"] = NEW_API_QUOTA_PER_UNIT
         usage["new_api_billing_multiplier"] = str(multiplier)
-        usage["total_cost"] = float(cost)
+        usage["total_cost"] = float(upstream_cost)
         usage["total_price"] = usage["total_cost"]
     usage["new_api_request_id"] = request_id
     usage["new_api_billing_source"] = "new_api"
