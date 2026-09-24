@@ -50,13 +50,15 @@ const highlightViewport = new HighlightViewport()
  * IntersectionObserver activate immediately.
  * @param target - Code surface whose plain rendering reserves its geometry.
  * @param lang - Optional language hint.
- * @returns Whether this component may build highlighted output.
+ * @param previewable - Whether a document preview needs activation without a supported grammar.
+ * @returns Whether this component may build highlighted or preview output.
  */
 export function useViewportHighlighting(
   target: RefObject<Element>,
   lang: string | undefined,
+  previewable = false,
 ): boolean {
-  const supported = supportsHighlighting(lang)
+  const supported = supportsHighlighting(lang) || previewable
   const [activated, setActivated] = useState(false)
   const activate = useCallback(() => { setActivated(true) }, [])
 

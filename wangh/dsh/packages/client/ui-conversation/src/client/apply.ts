@@ -90,6 +90,7 @@ const ABSENT_MENU_LAUNCHER = {
   getSnapshot: (): string | null => null,
   subscribe: () => () => {},
 }
+const DEFAULT_PASTED_TEXT_CHARACTER_LIMIT = 1024
 
 /** Resolve the session-scoped conversation face (scope-addressed send/cancel), failing loud. */
 function scopedConversation(sessions: ISessions, id: SessionId): IConversation {
@@ -342,13 +343,16 @@ export function apply(ctx: Context): void {
   const api = (ctx.get('connection') as ConnectionHandle).api
   const host = hostWindow()
   const ctrlEnterToSend = createSnapshotStore(false)
-  const pastePreferences = createSnapshotStore({ enabled: true, characterLimit: 1000 })
+  const pastePreferences = createSnapshotStore({
+    enabled: true,
+    characterLimit: DEFAULT_PASTED_TEXT_CHARACTER_LIMIT,
+  })
   const transcriptView = createSnapshotStore<'normal' | 'compact'>('normal')
   const submissionPolicy = new ComposerSubmissionPolicy(
     ctx.settingsScope.bind<ConversationSettings>({ namespace: CONVERSATION_SETTINGS_NAMESPACE }),
   )
   const displayPreferences = createSnapshotStore({
-    wrapCodeBlocks: false, collapseCodeBlocks: false, expandDetails: false,
+    wrapCodeBlocks: false, collapseCodeBlocks: false, renderCodeBlocks: false, expandDetails: false,
   })
   const chatNodeInject: ChatNodeTurnDataInjected = {
     saveAssistantText: dshReadOnly() ? undefined : async (sessionId, messageSeq, blockIndex, beforeText, text) => {
@@ -629,7 +633,8 @@ export function apply(ctx: Context): void {
         if (typeof data.ctrlEnterToSend === 'boolean') ctrlEnterToSend.set(data.ctrlEnterToSend)
         if (typeof data.largeTextAsFile === 'boolean') {
           const characterLimit = typeof data.pastedTextCharacterLimit === 'number' && Number.isFinite(data.pastedTextCharacterLimit)
-            ? Math.min(1_000_000, Math.max(1, Math.trunc(data.pastedTextCharacterLimit))) : 1000
+            ? Math.min(1_000_000, Math.max(1, Math.trunc(data.pastedTextCharacterLimit)))
+            : DEFAULT_PASTED_TEXT_CHARACTER_LIMIT
           const current = pastePreferences.getSnapshot()
           if (current.enabled !== data.largeTextAsFile || current.characterLimit !== characterLimit) {
             pastePreferences.set({ enabled: data.largeTextAsFile, characterLimit })
@@ -644,11 +649,12 @@ export function apply(ctx: Context): void {
         const next = {
           wrapCodeBlocks: data.wrapCodeBlocks,
           collapseCodeBlocks: data.collapseCodeBlocks,
+          renderCodeBlocks: data.renderCodeBlocks === true,
           expandDetails: data.expandDetails,
         }
         const current = displayPreferences.getSnapshot()
         if (current.wrapCodeBlocks !== next.wrapCodeBlocks || current.collapseCodeBlocks !== next.collapseCodeBlocks
-          || current.expandDetails !== next.expandDetails) displayPreferences.set(next)
+          || current.renderCodeBlocks !== next.renderCodeBlocks || current.expandDetails !== next.expandDetails) displayPreferences.set(next)
       }
       host.addEventListener('message', receivePreferences)
       parent.postMessage({ type: 'wangh:dsh:preferences-request' }, host.location.origin)

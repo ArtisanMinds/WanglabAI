@@ -663,9 +663,9 @@ describe('timeline projection', () => {
 
       fireEvent.mouseEnter(span as HTMLElement)
       act(() => { vi.advanceTimersByTime(499) })
-      expect(view.container.querySelector('[role="tooltip"]')).toBeNull()
+      expect(screen.queryByRole('tooltip')).toBeNull()
       act(() => { vi.advanceTimersByTime(1) })
-      const tooltip = view.container.querySelector<HTMLElement>('[role="tooltip"]')
+      const tooltip = screen.getByRole('tooltip')
       expect(tooltip?.textContent).toContain('Total 2,000 ms')
       expect(tooltip?.textContent).toContain('TTFT 500 ms')
       expect(tooltip?.textContent).toContain('Decoding 1,500 ms')

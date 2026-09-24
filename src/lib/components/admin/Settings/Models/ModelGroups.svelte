@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { getContext } from 'svelte';
-	import Sortable from 'sortablejs';
+	import { sortableList } from '$lib/actions/sortable';
+	import ReorderHandle from '$lib/components/common/ReorderHandle.svelte';
 	import { toast } from 'svelte-sonner';
 	import { compressImage } from '$lib/utils';
 	import {
@@ -12,9 +13,7 @@
 		type ModelGroupConfig
 	} from '$lib/utils/model-groups';
 	import ChevronDown from '$lib/components/icons/ChevronDown.svelte';
-	import EllipsisVertical from '$lib/components/icons/EllipsisVertical.svelte';
 	import ArrowPath from '$lib/components/icons/ArrowPath.svelte';
-	import Plus from '$lib/components/icons/Plus.svelte';
 	import XMark from '$lib/components/icons/XMark.svelte';
 	import Photo from '$lib/components/icons/Photo.svelte';
 	import Pencil from '$lib/components/icons/Pencil.svelte';
@@ -27,7 +26,6 @@
 	export let renames: Record<string, string> = {};
 	export let modelIds: string[] = [];
 	export let uploading = false;
-	let newGroup = '';
 	let expanded = new Set<string>();
 	let uploadInput: HTMLInputElement;
 	let uploadGroup = '';
@@ -78,48 +76,6 @@
 		);
 	};
 
-	const sortableList = (
-		node: HTMLElement,
-		options: { handle: string; move: (from: number, to: number) => void }
-	) => {
-		const sortable = new Sortable(node, {
-			animation: 150,
-			draggable: '> [data-sort-item]',
-			handle: options.handle,
-			forceFallback: true,
-			fallbackOnBody: true,
-			fallbackTolerance: 4,
-			ghostClass: 'model-order-ghost',
-			onEnd: ({ oldIndex, newIndex, item }) => {
-				if (oldIndex == null || newIndex == null || oldIndex === newIndex) return;
-				// Svelte applies the new keyed order after Sortable restores its DOM move.
-				item.remove();
-				node.insertBefore(item, node.children[oldIndex] ?? null);
-				options.move(oldIndex, newIndex);
-			}
-		});
-		return {
-			update(next: typeof options) {
-				options = next;
-			},
-			destroy() {
-				sortable.destroy();
-			}
-		};
-	};
-
-	const reorderWithKeys = (
-		event: KeyboardEvent,
-		index: number,
-		size: number,
-		move: (from: number, to: number) => void
-	) => {
-		if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return;
-		event.preventDefault();
-		const next = index + (event.key === 'ArrowUp' ? -1 : 1);
-		if (next >= 0 && next < size) move(index, next);
-	};
-
 	const setIcon = (name: string, icon: string | null) => {
 		groups = groups.map((group) => (group.name === name ? { ...group, icon_url: icon } : group));
 	};
@@ -153,15 +109,6 @@
 		input.value = '';
 	};
 
-	const addGroup = () => {
-		const name = normalizeModelGroup(newGroup);
-		if (groups.some((group) => modelGroupKey(group.name) === modelGroupKey(name))) {
-			toast.error($i18n.t('Model group already exists'));
-			return;
-		}
-		groups = [...groups, { name }];
-		newGroup = '';
-	};
 </script>
 
 <input
@@ -172,44 +119,11 @@
 	hidden
 />
 
-<div class="flex min-w-0 items-center gap-1 pb-2">
-	<input
-		class="w-48 max-w-full min-w-0 bg-transparent px-1 py-1.5 text-sm outline-hidden"
-		placeholder={$i18n.t('Group name')}
-		aria-label={$i18n.t('Group name')}
-		maxlength="128"
-		bind:value={newGroup}
-		on:keydown={(event) => {
-			if (event.key === 'Enter') {
-				event.preventDefault();
-				if (newGroup.trim()) addGroup();
-			}
-		}}
-	/>
-	<Tooltip content={$i18n.t('Add model group')}>
-		<button
-			type="button"
-			class="size-8 grid place-items-center rounded-lg hover:bg-gray-100 dark:hover:bg-gray-800 disabled:opacity-30"
-			aria-label={$i18n.t('Add model group')}
-			disabled={!newGroup.trim()}
-			on:click={addGroup}
-		>
-			<Plus className="size-4" />
-		</button>
-	</Tooltip>
-</div>
-
-<div class="divide-y divide-gray-100 dark:divide-gray-800" use:sortableList={{ handle: '.group-order-handle', move: moveGroup }}>
+<div class="divide-y divide-gray-100 dark:divide-gray-800" use:sortableList={{ handle: '[data-reorder-handle="group"]', move: moveGroup }}>
 	{#each displayGroups as group, groupIndex (group.name)}
 		<div class="py-1.5 min-w-0" data-sort-item>
 			<div class="flex min-w-0 items-center gap-2">
-				<button type="button"
-					class="group-order-handle grid size-7 shrink-0 cursor-grab touch-none place-items-center rounded-md text-gray-400 hover:bg-gray-100 active:cursor-grabbing dark:hover:bg-gray-800"
-					aria-label={$i18n.t('Drag to reorder') + ': ' + group.name}
-					title={$i18n.t('Drag to reorder')}
-					on:keydown={(event) => reorderWithKeys(event, groupIndex, displayGroups.length, moveGroup)}>
-					<EllipsisVertical className="size-4" />
-				</button>
+				<ReorderHandle scope="group" name={group.name} index={groupIndex} count={displayGroups.length} onMove={moveGroup} />
 				<Tooltip content={$i18n.t('Upload group icon')}>
 					<button
 						type="button"
@@ -278,16 +192,10 @@
 				{/if}
 			</div>
 			{#if expanded.has(group.name)}
-				<div class="pt-1 pl-9" use:sortableList={{ handle: '.model-order-handle', move: (from, to) => moveModel(group, from, to) }}>
+				<div class="pt-1 pl-9" use:sortableList={{ handle: '[data-reorder-handle="model"]', move: (from, to) => moveModel(group, from, to) }}>
 					{#each group.models as model, index (model.id)}
 						<div class="flex min-w-0 items-center gap-2 py-0.5" data-sort-item>
-							<button type="button"
-								class="model-order-handle grid size-7 shrink-0 cursor-grab touch-none place-items-center rounded-md text-gray-400 hover:bg-gray-100 active:cursor-grabbing dark:hover:bg-gray-800"
-								aria-label={$i18n.t('Drag to reorder') + ': ' + (model.name ?? model.id)}
-								title={$i18n.t('Drag to reorder')}
-								on:keydown={(event) => reorderWithKeys(event, index, group.models.length, (from, to) => moveModel(group, from, to))}>
-								<EllipsisVertical className="size-4" />
-							</button>
+							<ReorderHandle scope="model" name={model.name ?? model.id} {index} count={group.models.length} onMove={(from, to) => moveModel(group, from, to)} />
 							<span class="min-w-0 flex-1 truncate text-sm" title={model.id}
 								>{model.name ?? model.id}</span
 							>
@@ -298,9 +206,3 @@
 		</div>
 	{/each}
 </div>
-
-<style>
-	:global(.model-order-ghost) {
-		opacity: 0.2;
-	}
-</style>

@@ -135,11 +135,11 @@ pi-ai 依据提供方 id 与 baseURL 决定每个请求的形状：系统提示�
 
 **没有**这份元数据的模型——条目未声明 `reasoningEfforts` 的手工声明模型，以及 pi-ai 标记为不具备推理能力的 catalog 模型——完全不公开 `reasoning`。pi-ai 会把这类模型报告为只支持 `off` 一档，但 `off` 会被翻译成*省略* reasoning 选项，而那与「不点名任何档位」产出的请求逐字节相同：选它关不掉任何东西，于是自身默认就在思考的提供方，会在界面显示 `off` 被选中的同时继续思考。把该能力报告为不可用，界面就只剩提供方默认这一项，不会再出现自相矛盾的控件。配置 profile 的 `reasoning` 值（包括 `off`）在存在时是部署默认值；省略它会保留提供方默认值。每次请求的 `GenerateOptions.reasoningEffort` 优先；未出现在确切模型能力中的档位会让**请求**在网络 I/O 前以 `UNSUPPORTED_REASONING_EFFORT` 失败，而不会被自动调整。**描述**一个模型则从不这样失败：同一提供方下各模型接受的档位并不一致，因此 `resolveModel` 对该模型拿不下的 profile 档位报告为「没有默认值」，而不是抛错。在那里抛错会让整个提供方从任何基于它构建的模型目录中消失——一个配错的 profile 字段连支持该档位的模型也一并藏起来——所以坏配置暴露在被执行处，而不是被描述处。pi-ai 的通用流选项通过省略 `reasoning` 表示 `off`。
 
-受支持的 profile 字段是 `apiKeyEnv`、`displayName`、`api`、`baseURL`、`models`、`modelOverrides`、`compat`、`defaultContextWindow`、`defaultMaxTokens`、`defaultInput`、`headers`、`reasoning`、`thinkingBudgets`、`cacheRetention`、`transport`、`timeoutMs`、`websocketConnectTimeoutMs`、`streamIdleTimeoutMs`、`maxRequestImageBytes` 和 `retryPolicy`。每条 profile 解析后的重试策略会随该提供方路由一同捕获；省略时使用共享的有界 normal 默认值并重试五次。流空闲间隔必须是正的有限 Node 定时器延迟，默认为五分钟，且只覆盖未完成提供方读取，不包括消费方思考时间。`maxRequestImageBytes` 约束单个请求的 base64 编码图片载荷（默认 20MiB，正整数）：历史中的每张图片都会重新编码进每个请求，累积载荷超过上限时，从最老的图片开始替换为固定文本占位，直到请求装得下，使图片较多的会话保持可用，而不是被网关请求体上限永久拒绝。默认值为系统提示词、历史、工具与 JSON 保留请求容量；网关更严格的部署按路由调低该值。若已配置标头中有同名项，则以 Harness 应用归因为准。
+受支持的 profile 字段是 `apiKeyEnv`、`replayIdentity`、`imageGeneration`、`displayName`、`api`、`baseURL`、`models`、`modelOverrides`、`compat`、`defaultContextWindow`、`defaultMaxTokens`、`defaultInput`、`headers`、`reasoning`、`thinkingBudgets`、`cacheRetention`、`transport`、`timeoutMs`、`websocketConnectTimeoutMs`、`streamIdleTimeoutMs`、`maxRequestImageBytes` 和 `retryPolicy`。每条 profile 解析后的重试策略会随该提供方路由一同捕获；省略时使用共享的有界 normal 默认值并重试五次。流空闲间隔必须是正的有限 Node 定时器延迟，默认为五分钟，且只覆盖未完成提供方读取，不包括消费方思考时间。`maxRequestImageBytes` 约束单个请求的 base64 编码图片载荷（默认 20MiB，正整数）：历史中的每张图片都会重新编码进每个请求，累积载荷超过上限时，从最老的图片开始替换为固定文本占位，直到请求装得下，使图片较多的会话保持可用，而不是被网关请求体上限永久拒绝。默认值为系统提示词、历史、工具与 JSON 保留请求容量；网关更严格的部署按路由调低该值。若已配置标头中有同名项，则以 Harness 应用归因为准。
 
 适配器强制 pi-ai SDK `maxRetries` 为零，因此一次 `stream()` 调用只会发起一次提供方请求。已移除 profile 字段 `maxRetries` 和 `maxRetryDelayMs` 会使加载失败，而不是静默倍增或隐藏单独组合的 agent（智能体）级重试预算。空闲超时会 abort SDK 的稳定请求信号，并以 `TIMEOUT` 呈现；较早的调用方 abort 仍为 `ABORTED`。
 
-`purpose: compaction` 请求将 pi-ai 的 `cacheRetention` 设为 `none`，覆盖路由的普通缓存设置。独立摘要不复用会话请求前缀，因此 Anthropic 压缩不发送提示词缓存写入标记。其他请求保留配置的缓存策略。模型、协议、受支持的推理强度和输出上限仍通过所选路由解析；此适配器尚未实现 OpenAI `/responses/compact` 的不透明返回窗口。
+`purpose: compaction` 请求将 pi-ai 的 `cacheRetention` 设为 `none`，覆盖路由的普通缓存设置。独立文本摘要不复用会话请求前缀，因此 Anthropic 压缩不发送提示词缓存写入标记。其他请求保留配置的缓存策略。受支持的 GPT Responses 路由会把完整序列化窗口连同 `context_management` 发送到普通 `/responses` 端点，保留最新加密压缩项及其后的全部输出，并且只在同一模型连接上重放。只有请求因不支持上下文管理而被明确拒绝时，压缩 provider 才会改用当前同一模型生成可移植文本检查点。鉴权、限流、取消、含糊的网关失败，以及成功响应中缺少压缩项，都不会发起第二次计费请求。
 
 ## 端点询问
 
@@ -179,7 +179,7 @@ OpenAI 风格的 `data` 数组与兼容网关使用的增强 `models` 对象都�
 
 ## 原生压缩
 
-`openai-responses` 路由中的 GPT 5+ 与 Codex 模型 ID 提供独立的 `/responses/compact`。适配器复用 Pi 序列化、凭据、归因和取消机制，将完整返回输出保存为原生上下文块，并在后续 Responses 输入中原样续用。模型和连接身份必须一致；每轮的内部路由别名可以变化。分支先恢复原始来源历史，再使用自己的连接身份。当前配置快照会记住明确不支持的路由，随后由压缩组件回退到同一模型的文本摘要；普通 HTTP 故障不会触发第二次摘要请求。
+`openai-responses` 路由中的 GPT 5+ 与 Codex 模型 ID 可以使用 Responses 服务端压缩。适配器复用 Pi 序列化、凭据、归因和取消机制，通过普通 `/responses` 请求携带 `context_management`，并把最新加密压缩项及其后的全部输出保存为原生上下文块。后续 Responses 输入只有在模型和连接身份一致时才原样续用；每轮的内部路由别名可以变化。分支以及模型或连接变更会先恢复原始来源历史。明确拒绝上下文管理的路由会跨动态 profile 快照保留不可用状态，随后使用当前模型生成可移植文本摘要；普通 HTTP 故障和缺少压缩项的成功响应不会触发第二次摘要请求。
 
 ## 应用归因
 

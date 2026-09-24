@@ -744,7 +744,7 @@ index d8b3dba..dacdd7c 100644
      backend: str = "docker"
  
 diff --git a/terminals/routers/auth.py b/terminals/routers/auth.py
-index 906af67..e9b7dd6 100644
+index 906af67..19c337f 100644
 --- a/terminals/routers/auth.py
 +++ b/terminals/routers/auth.py
 @@ -1,6 +1,7 @@
@@ -785,6 +785,24 @@ index 906af67..e9b7dd6 100644
      if settings.api_key:
          if not authorization:
              raise HTTPException(status_code=401, detail="Missing Authorization header")
+@@ -103,6 +118,7 @@ async def verify_api_key(
+ 
+ async def verify_admin_api_key(
+     authorization: Optional[str] = Header(None),
++    x_user_id: Optional[str] = Header(None, alias="X-User-Id"),
+ ) -> None:
+     """Validate admin control-plane access.
+ 
+@@ -110,6 +126,9 @@ async def verify_admin_api_key(
+     administration. When Open WebUI auth is enabled, callers must still use
+     the Terminals admin API key.
+     """
++    if isinstance(x_user_id, str):
++        raise HTTPException(status_code=403, detail="User-scoped requests cannot access admin APIs")
++
+     if settings.api_key:
+         if not authorization:
+             raise HTTPException(status_code=401, detail="Missing Authorization header")
 diff --git a/terminals/routers/lifecycle.py b/terminals/routers/lifecycle.py
 index 67e46ce..1ea56aa 100644
 --- a/terminals/routers/lifecycle.py
@@ -809,10 +827,61 @@ index 67e46ce..1ea56aa 100644
  
  
 diff --git a/terminals/routers/proxy.py b/terminals/routers/proxy.py
-index 7b2eb55..1b0db73 100644
+index 7b2eb55..99ae2a9 100644
 --- a/terminals/routers/proxy.py
 +++ b/terminals/routers/proxy.py
-@@ -547,15 +547,10 @@ async def _validate_ws_auth(
+@@ -30,6 +30,7 @@ from terminals.utils.context import (
+     normalize_context_id,
+ )
+ from terminals.utils.policy_specs import PolicyNotFoundError, resolve_policy_spec
++from terminals.utils.proxy_io import send_with_disconnect
+ from terminals.routers.auth import validate_token, verify_api_key, verify_user_id
+ 
+ router = APIRouter()
+@@ -185,7 +186,8 @@ async def _proxy_request(
+         content_length = int(raw_content_length) if raw_content_length else None
+     except ValueError:
+         content_length = None
+-    stream_body = (
++    comparison = request.method == "POST" and path.strip("/") == "files/compare"
++    stream_body = not comparison and (
+         (
+             settings.replay_body_limit is not None
+             and content_length is not None
+@@ -194,6 +196,8 @@ async def _proxy_request(
+         or request.headers.get("transfer-encoding") is not None
+     )
+     body = None if stream_body else await request.body()
++    if comparison and len(body) > 32 * 1024:
++        raise HTTPException(status_code=413, detail="Comparison request is too large")
+ 
+     client = await _get_proxy_client(instance.host, instance.port)
+ 
+@@ -202,14 +206,15 @@ async def _proxy_request(
+     for attempt in range(max_retries):
+         try:
+             content = request.stream() if stream_body else body
+-            upstream_resp = await client.send(
+-                client.build_request(
+-                    method=request.method,
+-                    url=target_url,
+-                    headers=headers,
+-                    content=content,
+-                ),
+-                stream=True,
++            upstream_request = client.build_request(
++                method=request.method,
++                url=target_url,
++                headers=headers,
++                content=content,
++            )
++            upstream_resp = (
++                await send_with_disconnect(client, upstream_request, request)
++                if comparison else await client.send(upstream_request, stream=True)
+             )
+             break
+         except (httpx.ConnectError, httpx.ConnectTimeout) as e:
+@@ -547,15 +552,10 @@ async def _validate_ws_auth(
          await ws.close(code=4001, reason="Auth failed")
          return None
  
@@ -832,19 +901,85 @@ index 7b2eb55..1b0db73 100644
          return None
  
      if not user_id:
+@@ -627,6 +627,8 @@ async def _ws_proxy(
+         try:
+             upstream = await websockets.connect(
+                 upstream_url,
++                additional_headers={"X-Session-Id": ws.headers["x-session-id"]}
++                if "x-session-id" in ws.headers else {},
+                 compression="deflate" if settings.ws_compression else None,
+             )
+             break
+diff --git a/terminals/utils/proxy_io.py b/terminals/utils/proxy_io.py
+new file mode 100644
+index 0000000..e06f2d9
+--- /dev/null
++++ b/terminals/utils/proxy_io.py
+@@ -0,0 +1,37 @@
++"""Cancellation for buffered requests whose executor work finishes before headers."""
++
++import asyncio
++
++import httpx
++from fastapi import HTTPException, Request
++
++
++async def send_with_disconnect(
++    client: httpx.AsyncClient, upstream: httpx.Request, request: Request
++) -> httpx.Response:
++    """Send after consuming the incoming body; the caller owns a returned response.
++
++    Disconnect or task cancellation closes the pending upstream request, including
++    a response that arrives concurrently. Streaming uploads must not use this helper.
++    """
++    send = asyncio.create_task(client.send(upstream, stream=True))
++
++    async def wait_for_disconnect():
++        while (await request.receive())["type"] != "http.disconnect":
++            pass
++
++    disconnected = asyncio.create_task(wait_for_disconnect())
++    returned = False
++    try:
++        done, _ = await asyncio.wait({send, disconnected}, return_when=asyncio.FIRST_COMPLETED)
++        if disconnected in done:
++            raise HTTPException(status_code=499, detail="File comparison cancelled")
++        response = await send
++        returned = True
++        return response
++    finally:
++        disconnected.cancel()
++        send.cancel()
++        await asyncio.gather(send, disconnected, return_exceptions=True)
++        if not returned and not send.cancelled() and send.exception() is None:
++            await send.result().aclose()
 diff --git a/tests/test_auth.py b/tests/test_auth.py
 new file mode 100644
-index 0000000..4cb7d8a
+index 0000000..4f54aee
 --- /dev/null
 +++ b/tests/test_auth.py
-@@ -0,0 +1,83 @@
+@@ -0,0 +1,97 @@
 +import asyncio
 +import json
++import pytest
 +
 +from fastapi import HTTPException
 +
 +from terminals.config import settings
 +from terminals.routers import auth, proxy
++
++
++@pytest.mark.parametrize("user_id", ["user-a", ""])
++def test_admin_api_rejects_user_scoped_service_key(monkeypatch, user_id):
++    monkeypatch.setattr(settings, "api_key", "service-secret")
++    with pytest.raises(HTTPException) as error:
++        asyncio.run(auth.verify_admin_api_key("Bearer service-secret", user_id))
++    assert error.value.status_code == 403
++
++
++def test_admin_api_accepts_control_plane_service_key(monkeypatch):
++    monkeypatch.setattr(settings, "api_key", "service-secret")
++    asyncio.run(auth.verify_admin_api_key("Bearer service-secret", None))
 +
 +
 +class FakeWebSocket:

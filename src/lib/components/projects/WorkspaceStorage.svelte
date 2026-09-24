@@ -34,7 +34,7 @@
 	import ArrowPath from '$lib/components/icons/ArrowPath.svelte';
 	import ArrowLeft from '$lib/components/icons/ArrowLeft.svelte';
 	import ArrowDownTray from '$lib/components/icons/ArrowDownTray.svelte';
-	import ArrowUpTray from '$lib/components/icons/ArrowUpTray.svelte';
+	import AttachmentUploadMenu from '$lib/components/common/AttachmentUploadMenu.svelte';
 	import ArrowUturnLeft from '$lib/components/icons/ArrowUturnLeft.svelte';
 	import ChevronRight from '$lib/components/icons/ChevronRight.svelte';
 	import ChevronDown from '$lib/components/icons/ChevronDown.svelte';
@@ -713,13 +713,8 @@
 		</nav>
 		<div class="flex shrink-0 items-center gap-0.5">
 			{#if tab === 'files'}
-				<IconButton
-					label={$i18n.t('Upload files')}
-					disabled={personal || busy || loading}
-					on:click={() => uploadInput.click()}><ArrowUpTray className="size-4" /></IconButton
-				>
-				<IconButton label={$i18n.t('Upload folder')} disabled={personal || busy || loading}
-					on:click={() => folderUploadInput.click()}><FolderIcon className="size-4" /></IconButton>
+				<AttachmentUploadMenu disabled={personal || busy || loading}
+					onFiles={() => uploadInput.click()} onFolder={() => folderUploadInput.click()} />
 			{/if}
 			<IconButton
 				label={$i18n.t('Refresh')}

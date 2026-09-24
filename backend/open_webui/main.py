@@ -1880,7 +1880,8 @@ async def healthcheck():
 
 
 def _sync_db_ping() -> None:
-    ScopedSession.execute(text("SELECT 1;")).all()
+    with engine.connect() as connection:
+        connection.execute(text("SELECT 1;")).all()
 
 
 @app.get("/health/db")

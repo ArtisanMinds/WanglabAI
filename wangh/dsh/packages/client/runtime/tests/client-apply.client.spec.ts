@@ -362,7 +362,8 @@ describe('runtime client apply', () => {
       ])
       expect(bench.api.callsOf('session.history').at(-1)).toEqual({
         sessionId: 'session-b',
-        maxMessages: 50,
+        maxMessages: 500,
+        turnWindow: { minMessages: 50, minTurns: 2 },
       })
       expect(bench.api.callsOf('session.list')).toHaveLength(initialSessionLists + 1)
       expect(bench.api.callsOf('workspace.list')).toHaveLength(initialWorkspaceLists)

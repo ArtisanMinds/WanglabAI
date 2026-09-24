@@ -13,6 +13,7 @@
 	import Refresh from '$lib/components/icons/Refresh.svelte';
 	import {
 		formatCredit,
+		subscriptionDisplayNote,
 		formatSubscriptionDateTime,
 		subscriptionEventLabelShort
 	} from '$lib/utils/subscription';
@@ -726,7 +727,7 @@
 												log
 											)}
 										</div>
-										{#if log.note}<div class="text-gray-400">{log.note}</div>{/if}
+										{#if subscriptionDisplayNote(log.note)}<div class="text-gray-400">{subscriptionDisplayNote(log.note)}</div>{/if}
 									</td>
 								{:else if col.id === 'admin'}
 									<td class="px-3 py-2 text-gray-900 dark:text-white"

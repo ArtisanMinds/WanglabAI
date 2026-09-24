@@ -182,7 +182,7 @@ describe('conversation slot inject API', () => {
     }
     try {
       expect(b.composerApi(undefined).hooks.pastePreferences).toBe(preferences)
-      expect(preferences.getSnapshot()).toEqual({ enabled: true, characterLimit: 1000 })
+      expect(preferences.getSnapshot()).toEqual({ enabled: true, characterLimit: 1024 })
       send({ largeTextAsFile: false, pastedTextCharacterLimit: 2048 })
       expect(preferences.getSnapshot()).toEqual({ enabled: false, characterLimit: 2048 })
       const snapshot = preferences.getSnapshot()
@@ -198,13 +198,13 @@ describe('conversation slot inject API', () => {
       send({ largeTextAsFile: true, pastedTextCharacterLimit: 2_000_000 })
       expect(preferences.getSnapshot().characterLimit).toBe(1_000_000)
       send({ largeTextAsFile: false, pastedTextCharacterLimit: Number.NaN })
-      expect(preferences.getSnapshot()).toEqual({ enabled: false, characterLimit: 1000 })
+      expect(preferences.getSnapshot()).toEqual({ enabled: false, characterLimit: 1024 })
     } finally {
       await b.runtime.dispose()
       vi.unstubAllGlobals()
     }
     send({ largeTextAsFile: true, pastedTextCharacterLimit: 2000 })
-    expect(preferences.getSnapshot()).toEqual({ enabled: false, characterLimit: 1000 })
+    expect(preferences.getSnapshot()).toEqual({ enabled: false, characterLimit: 1024 })
   })
 
   it('loads complete turn usage through the existing billing request and rejects invalid counters', async () => {

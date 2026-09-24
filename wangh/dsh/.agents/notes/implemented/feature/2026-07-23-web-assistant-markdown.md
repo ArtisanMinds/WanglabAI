@@ -32,6 +32,14 @@ KaTeX accepts Markdown-escaped stars and renders literal `\eqref{...}` arguments
 
 Vite emits stylesheet asset URLs relative to the stylesheet. An embedding host may serve the same CSS below its authenticated prefix; root-absolute font URLs instead reach the host application's fallback document, leaving mathematical glyphs to an incompatible system font. JavaScript and HTML asset addressing retain their existing host rewrite.
 
+## Optional document previews
+
+An explicit user preference enables settled document-fence previews; the default remains source. Each supported block also offers a local Preview/Source switch. Source remains the copy and edit authority, including when the whole reply is copied. Preview content is excluded from clipboard extraction, so rendered prose never replaces a fenced source block.
+
+LaTeX prose needs document parsing in addition to mathematical typesetting. The maintained unified-latex parser converts fragments to Markdown, and the existing renderer handles prose and KaTeX formulas. Loading and conversion begin only for a visible completed preview, with a 128,000-character bound; failures expose source. A full TeX compiler would require package execution, filesystem access, and a separate rendering lifecycle, none of which this preview provides.
+
+HTML/SVG fences use a separate opaque sandboxed frame; scripts and remote resources are blocked. This follows the existing file-preview isolation pattern without enabling raw HTML in the Markdown renderer. Component regressions cover source copying, preference updates, conversion failures and frame isolation; the assembled math scenario records LaTeX prose and formulas alongside unchanged Markdown and verifies source copying in Chromium.
+
 ## Untrusted output policy
 
 Assistant-authored link destinations are restricted to absolute HTTP, HTTPS, and mailto URLs. HTTP(S) links open in a new tab with `rel="noopener noreferrer"`; relative destinations and other protocols render as non-navigable text. Markdown images follow the separate [remote-image policy](2026-07-30-web-remote-markdown-images.md). Raw HTML remains inert source text because no HTML parser enters the pipeline. Shiki output is a static span tree generated from the fence text (no scripts or user HTML).

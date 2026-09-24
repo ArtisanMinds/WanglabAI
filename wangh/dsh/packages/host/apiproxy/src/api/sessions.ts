@@ -66,6 +66,19 @@ export interface HistoryEntry {
   view?: ToolEventView
 }
 
+/** Shared history window for ordinary sessions and owned subagent transcripts. */
+export interface SessionHistoryWindow {
+  /** Exclusive sequence boundary; omitted for the latest page. */
+  beforeSeq?: number
+  /** Hard message limit; provenance chunks of the oldest message remain together. */
+  maxMessages?: number
+  /** Prefer a Turn start after both minima, unless the hard limit or history exhaustion wins. */
+  turnWindow?: {
+    minMessages: number
+    minTurns: number
+  }
+}
+
 /**
  * The projection baseline riding the history tail page: one synchronous cut
  * over every registered projection unit, read from the registry's watermark
@@ -326,8 +339,9 @@ export interface SessionsApi {
 
   /**
    * Reads a window of history events; page boundaries align to append-origin message
-   * boundaries: one page = all raw events owned by a whole number of such messages (including
-   * their chunk / tool events), never cut mid-message. Model-only replacement copies consume no
+   * boundaries, preferring Turn starts when turnWindow is supplied unless maxMessages
+   * is reached first. A page includes each selected message's chunk / tool events,
+   * never cutting mid-message. Model-only replacement copies consume no
    * `maxMessages`, so a compaction's `compaction/summary` record stays on the page of its replacement. The tail
    * page (beforeSeq absent) additionally carries the in-flight
    * partial — chunk events already emitted for the last unfinalized message.
@@ -342,7 +356,7 @@ export interface SessionsApi {
    * Reading history uses an attached Session or persistence inspection and
    * never resumes or publishes an Agent.
    */
-  history(request: RpcRequest<{ sessionId: SessionId; beforeSeq?: number; maxMessages?: number }>):
+  history(request: RpcRequest<{ sessionId: SessionId } & SessionHistoryWindow>):
   Promise<RpcResponse<{ events: HistoryEntry[]; hasMore: boolean; projections?: SessionProjectionsBlock }>>
 
   /**

@@ -1,6 +1,7 @@
 export type ShortcutDefinition = {
 	name: string;
 	keys: string[];
+	alternateKeys?: string[][];
 	category: string;
 	tooltip?: string;
 	setting?: {
@@ -43,7 +44,8 @@ export const shortcuts: ShortcutRegistry = {
 	},
 	[Shortcut.DELETE_CHAT]: {
 		name: 'Delete Chat',
-		keys: ['mod', 'shift', 'Backspace', 'Delete'],
+		keys: ['mod', 'shift', 'Backspace'],
+		alternateKeys: [['mod', 'shift', 'Delete']],
 		category: 'Chat'
 	},
 	[Shortcut.OPEN_MODEL_SELECTOR]: {
@@ -97,13 +99,15 @@ export const shortcuts: ShortcutRegistry = {
 };
 
 export function matchShortcut(event: KeyboardEvent): Shortcut | undefined {
-	if (event.isComposing || event.repeat || event.defaultPrevented) return;
+	if (event.isComposing || event.keyCode === 229 || event.repeat || event.defaultPrevented) return;
 	return (Object.entries(shortcuts) as [Shortcut, ShortcutDefinition][]).find(([, shortcut]) => {
-		const keys = shortcut.keys.map(key => key.toLowerCase());
-		if (keys.includes('mod') !== (event.ctrlKey || event.metaKey)
-			|| keys.includes('shift') !== event.shiftKey
-			|| keys.includes('alt') !== event.altKey) return false;
-		const key = event.code === 'Semicolon' ? ';' : event.key.toLowerCase();
-		return keys.includes(key);
+		return [shortcut.keys, ...(shortcut.alternateKeys ?? [])].some(binding => {
+			const keys = binding.map(key => key.toLowerCase());
+			if (keys.includes('mod') !== (event.ctrlKey || event.metaKey)
+				|| keys.includes('shift') !== event.shiftKey
+				|| keys.includes('alt') !== event.altKey) return false;
+			const key = event.code === 'Semicolon' ? ';' : event.key.toLowerCase();
+			return keys.includes(key);
+		});
 	})?.[0];
 }

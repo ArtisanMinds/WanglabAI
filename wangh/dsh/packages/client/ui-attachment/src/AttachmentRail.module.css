@@ -10,6 +10,7 @@
 
 .rail {
   display: flex;
+  align-items: stretch;
   gap: 10px;
   overflow-x: auto;
   overflow-y: hidden;
@@ -41,28 +42,42 @@
 }
 
 .fileCard {
-  display: flex;
-  align-items: center;
+  position: relative;
   box-sizing: border-box;
-  gap: 10px;
   width: 100%;
   height: 64px;
   min-width: 0;
-  padding: 8px 28px 8px 8px;
+  overflow: hidden;
   border: 1px solid var(--dsw-alias-border-l2-darkmode-thin);
   border-radius: 8px;
   background: var(--dsw-specific-input-major);
   color: var(--dsw-alias-label-primary);
   font-family: var(--dsw-font-family);
   text-align: left;
-  cursor: pointer;
 }
 
 .fileCard:hover {
   background: var(--dsw-alias-interactive-bg-hover);
 }
 
-.fileCard:focus-visible,
+.fileOpen {
+  display: flex;
+  align-items: center;
+  box-sizing: border-box;
+  gap: 10px;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  padding: 8px 28px 8px 8px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.fileOpen:focus-visible,
 .thumbnail:focus-visible,
 .remove:focus-visible {
   outline: 2px solid var(--dsw-alias-state-business-primary);
@@ -103,51 +118,48 @@
   gap: 2px;
 }
 
-.pastePreview {
-  display: grid;
-  gap: 6px;
-  font-size: 12px;
-  line-height: 18px;
-}
-
-.previewTitle {
+.restoreInline {
+  position: absolute;
+  bottom: 7px;
+  left: 60px;
+  z-index: 1;
+  max-width: 150px;
   padding: 0;
+  overflow: hidden;
   border: 0;
   background: transparent;
-  color: inherit;
+  color: var(--dsw-alias-state-business-primary);
   font: inherit;
-  font-weight: 500;
-  text-align: left;
-  overflow-wrap: anywhere;
+  font-size: 12px;
+  line-height: 16px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   cursor: pointer;
+  visibility: hidden;
+  opacity: 0;
+  pointer-events: none;
 }
 
-.previewType {
-  opacity: 0.7;
+.pastedCard:hover .restoreInline,
+.pastedCard:focus-within .restoreInline {
+  visibility: visible;
+  opacity: 1;
+  pointer-events: auto;
 }
 
-.excerpt {
-  min-width: 0;
-  max-height: 126px;
-  overflow: hidden;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
+.pastedCard:hover .fileType,
+.pastedCard:focus-within .fileType {
+  opacity: 0;
 }
 
-.restore {
-  justify-self: start;
-  margin-top: 4px;
-  color: inherit;
-}
-
-.previewTitle:hover {
-  text-decoration: underline;
-}
-
-.restore:focus-visible,
-.previewTitle:focus-visible {
-  outline: 2px solid currentColor;
+.restoreInline:focus-visible {
+  outline: 2px solid var(--dsw-alias-state-business-primary);
   outline-offset: 2px;
+}
+
+.restoreInline:disabled {
+  color: var(--dsw-alias-label-tertiary);
+  cursor: default;
 }
 
 .fileName,
@@ -156,6 +168,104 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.uploadCard {
+  position: relative;
+  display: flex;
+  align-items: center;
+  box-sizing: border-box;
+  gap: 10px;
+  width: 100%;
+  height: 64px;
+  min-width: 0;
+  padding: 8px 28px 8px 8px;
+  border: 1px solid var(--dsw-alias-border-l2-darkmode-thin);
+  border-radius: 8px;
+  background: var(--dsw-specific-input-major);
+  color: var(--dsw-alias-label-primary);
+  font-family: var(--dsw-font-family);
+}
+
+.uploadCard[data-upload-phase='error'] {
+  border-color: var(--dsw-alias-state-error-primary);
+}
+
+.progress {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+}
+
+.progress svg {
+  position: absolute;
+  inset: 0;
+  width: 36px;
+  height: 36px;
+  transform: rotate(-90deg);
+}
+
+.track,
+.fill {
+  fill: none;
+  stroke-width: 2.5;
+}
+
+.track {
+  stroke: var(--dsw-alias-border-l2);
+}
+
+.fill {
+  stroke: var(--dsw-alias-state-business-primary);
+  stroke-linecap: round;
+}
+
+.percent {
+  color: var(--dsw-alias-label-secondary);
+  font-size: 9px;
+  font-variant-numeric: tabular-nums;
+  line-height: 12px;
+}
+
+.uploadState {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 12px;
+  line-height: 16px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.uploadCard[data-upload-phase='error'] .uploadState {
+  color: var(--dsw-alias-state-error-primary);
+}
+
+.retry {
+  position: absolute;
+  right: 4px;
+  bottom: 6px;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  cursor: pointer;
+}
+
+.retry:hover {
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+
+.retry:focus-visible {
+  outline: 2px solid var(--dsw-alias-state-business-primary);
+  outline-offset: 2px;
 }
 
 .fileName {
@@ -222,6 +332,16 @@
 @media (pointer: coarse) {
   .remove {
     opacity: 1;
+  }
+
+  .restoreInline {
+    visibility: visible;
+    opacity: 1;
+    pointer-events: auto;
+  }
+
+  .pastedCard .fileType {
+    opacity: 0;
   }
 }
 

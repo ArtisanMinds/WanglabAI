@@ -337,10 +337,14 @@ export interface Config {
   maxImagePixels?: number
   /** Maximum intrinsic width and maximum intrinsic height accepted for one image. */
   maxImageDimension?: number
+  /** Maximum width and height in the model-request copy. */
+  requestImageMaxDimension?: number
+  /** Encoded-byte bound for the model-request copy. */
+  requestImageMaxBytes?: number
 }
 ```
 
-Source: [`packages/attachment/attachment-local/src/index.ts:31`](../packages/attachment/attachment-local/src/index.ts)
+Source: [`packages/attachment/attachment-local/src/index.ts:34`](../packages/attachment/attachment-local/src/index.ts)
 
 <a id="deepseek-aidsh-bash-local"></a>
 
@@ -494,7 +498,7 @@ export interface CompactionPolicyConfig {
   summarizationProvider?: string
   /** Summary model; set together with `summarizationProvider`, or inherit the conversation target. */
   summarizationModel?: string
-  /** Provider generation cap for summarization. Defaults to `8192`. */
+  /** Provider generation cap for summarization. Defaults to `16384`. */
   maxTokens?: number
   /** Extra attempts after the first compaction when pressure remains above threshold. Defaults to `1`. */
   compactionRetries?: number
@@ -989,6 +993,8 @@ export interface PiAiProviderProfile {
   apiKeyEnv?: string
   /** Adapter-private stable identity for replaying native metadata across ephemeral route ids. */
   replayIdentity?: string
+  /** Image generation reads only the previous turn and current input before resolving attachments. */
+  imageGeneration?: boolean
   /** Name shown by configuration surfaces; defaults to the route key. */
   displayName?: string
   /** Installed pi-ai provider whose exact model declarations back this route. */
@@ -1076,17 +1082,19 @@ export interface PiAiProviderProfile {
 
 /** One configured model entry: an id plus the catalog fields it overrides. */
 export interface PiAiModelProfile {
-  /** Model id sent to the provider and accepted by {@link GenerateOptions.model}. */
+  /** Model id accepted by {@link GenerateOptions.model}. */
   id: string
   /** Display name for selectors; defaults to the catalog name, then the id. */
   name?: string
   /**
    * Exact model id in the selected installed catalog whose capabilities should
-   * be inherited. This is useful for an isolated route that exposes a WangH
-   * alias (the wire id remains {@link id}) while still using pi-ai's upstream
-   * protocol, context, modality, and reasoning declaration.
+   * be inherited. A selectable alias keeps pi-ai's upstream protocol, context,
+   * modality, and reasoning declaration. The serializer uses requestModelId
+   * when configured, otherwise id.
    */
   catalogModelId?: string
+  /** Native model id used by the provider serializer; omission sends {@link id}. */
+  requestModelId?: string
   /** Maximum combined request and response context in tokens. */
   contextWindow?: number
   /** Absolute automatic-compaction threshold, strictly below the context capacity. */
@@ -1243,7 +1251,7 @@ export type PiAiThinkingTokenBudgetField = NonNullable<OpenAICompletionsCompat['
 
 Depends on: `Api` (`@earendil-works/pi-ai`) · `CacheRetention` (`@earendil-works/pi-ai`) · `Model` (`@earendil-works/pi-ai`) · `ModelThinkingLevel` (`@earendil-works/pi-ai`) · `OpenAICompletionsCompat` (`@earendil-works/pi-ai`) · [`RetryPolicyConfig`](../packages/llm/llm/src/index.ts) · `ThinkingBudgets` (`@earendil-works/pi-ai`) · `Transport` (`@earendil-works/pi-ai`)
 
-Source: [`packages/llm/llm-pi-ai/src/config.ts:208`](../packages/llm/llm-pi-ai/src/config.ts)
+Source: [`packages/llm/llm-pi-ai/src/config.ts:211`](../packages/llm/llm-pi-ai/src/config.ts)
 
 <a id="deepseek-aidsh-llm-replay"></a>
 
@@ -1461,6 +1469,8 @@ export interface Config {
    * sandbox and approval defaults is used.
    */
   defaultPreset?: string
+  /** Maximum wait for owned background tasks to stop before changing permissions. */
+  cleanupTimeoutMs?: number
 }
 
 /** One preset's sandbox/approval bundle and optional client presentation. */
@@ -1478,7 +1488,7 @@ export interface PresetSpec {
 
 Depends on: [`ApprovalPolicy`](subsystems/approval.md) · [`SandboxMode`](subsystems/sandbox.md)
 
-Source: [`packages/interaction/permission-presets/src/index.ts:140`](../packages/interaction/permission-presets/src/index.ts)
+Source: [`packages/interaction/permission-presets/src/index.ts:144`](../packages/interaction/permission-presets/src/index.ts)
 
 <a id="deepseek-aidsh-persona"></a>
 
@@ -1731,7 +1741,7 @@ export interface Config {
 export type JsonlCompression = 'zstd' | 'none'
 ```
 
-Source: [`packages/session/session-persistence-jsonl/src/index.ts:60`](../packages/session/session-persistence-jsonl/src/index.ts)
+Source: [`packages/session/session-persistence-jsonl/src/index.ts:73`](../packages/session/session-persistence-jsonl/src/index.ts)
 
 <a id="deepseek-aidsh-session-persistence-sqlite"></a>
 

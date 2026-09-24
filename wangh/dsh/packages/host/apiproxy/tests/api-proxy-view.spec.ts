@@ -285,6 +285,73 @@ describe('mux live view computation', () => {
     expect(page.map(event => event.seq)).toEqual(page.map((_event, index) => third.seq + index))
   })
 
+  it('pages at Turn starts without gaps or duplicated events', async () => {
+    const { ctx } = await harness()
+    try {
+      const api = createApiProxy(ctx, { defaultModelSelection: () => ({ provider: 'p', model: 'm' }), cwd: '/tmp' })
+      const session = ctx.sessions.create('turn-pages' as SessionId)
+      const starts: number[] = []
+      for (let turn = 1; turn <= 5; turn++) {
+        starts.push(session.append('turn/start', { turn }).seq)
+        for (let step = 1; step <= 3; step++) {
+          session.append('step/start', { turn, step })
+          appendUserText(session, `question ${turn}/${step}`)
+          session.append('assistant/message', {
+            turn, step, message: createMessage({ role: 'assistant',
+              content: [{ type: 'text', text: `answer ${turn}/${step}` }],
+              source: { kind: 'model', provider: 'p', model: 'm' },
+            }),
+          }, { surfaceOp: 'append' })
+          session.append('step/end', { turn, step })
+        }
+        session.append('turn/end', { turn, reason: { kind: 'completed' } })
+      }
+      const collected: SessionEvent[] = []
+      let beforeSeq: number | undefined
+      for (let index = 0; index < 3; index++) {
+        const response = await api.sessions.history({ rpcId: RpcId(`turn-page-${index}`), payload: {
+          sessionId: session.id, ...(beforeSeq === undefined ? {} : { beforeSeq }),
+          maxMessages: 500, turnWindow: { minMessages: 7, minTurns: 2 },
+        } })
+        if (!response.result.ok) throw new Error('history failed')
+        const page = response.result.value
+        expect(page.events[0]?.event.type).toBe('turn/start')
+        expect(page.events[0]?.event.seq).toBe(starts[Math.max(0, 3 - index * 2)])
+        expect(page.hasMore).toBe(index < 2)
+        beforeSeq = page.events[0]!.event.seq
+        collected.unshift(...page.events.map(entry => entry.event))
+      }
+      expect(collected).toEqual(session.events)
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  })
+
+  it('caps an oversized Turn and includes an unfinished tail without activating an Agent', async () => {
+    const { ctx } = await harness()
+    try {
+      const api = createApiProxy(ctx, { defaultModelSelection: () => ({ provider: 'p', model: 'm' }), cwd: '/tmp' })
+      const session = ctx.sessions.create('long-turn-page' as SessionId)
+      session.append('turn/start', { turn: 1 })
+      session.append('step/start', { turn: 1, step: 1 })
+      for (let index = 0; index < 12; index++) appendUserText(session, `message ${index}`)
+      const tail = session.append('assistant/chunk', {
+        turn: 1, step: 1, chunk: { type: 'text-delta', index: 0, text: 'in progress' },
+      })
+      const response = await api.sessions.history({ rpcId: RpcId('long-turn-page'), payload: {
+        sessionId: session.id, maxMessages: 5, turnWindow: { minMessages: 2, minTurns: 2 },
+      } })
+      if (!response.result.ok) throw new Error('history failed')
+      const page = response.result.value
+      expect(page.events.filter(entry => entry.event.type === 'user/message')).toHaveLength(5)
+      expect(page.events.at(-1)?.event).toEqual(tail)
+      expect(page.hasMore).toBe(true)
+      expect(ctx.agents.get(session.id)).toBeUndefined()
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  })
+
   it('paginates a message with many provenance sources without variadic argument expansion', async () => {
     const { ctx } = await harness()
     const api = createApiProxy(ctx, { defaultModelSelection: () => ({ provider: 'p', model: 'm' }), cwd: '/tmp' })
@@ -321,6 +388,35 @@ describe('mux live view computation', () => {
       expect(response.result.value.hasMore).toBe(true)
     } finally {
       min.mockRestore()
+    }
+  })
+
+  it('discards buffered mux frames immediately on abort and releases the sole listener', async () => {
+    const { ctx } = await harness()
+    const abort = new AbortController()
+    const added = vi.spyOn(abort.signal, 'addEventListener')
+    const removed = vi.spyOn(abort.signal, 'removeEventListener')
+    try {
+      const api = createApiProxy(ctx, { defaultModelSelection: () => ({ provider: 'p', model: 'm' }), cwd: '/tmp' })
+      const session = ctx.sessions.create('cancel-stream' as SessionId)
+      const iterator = api.events.mux({ rpcId: RpcId('cancel-stream'), payload: {} }, abort.signal)[Symbol.asyncIterator]()
+      await iterator.next()
+      session.append('turn/start', { turn: 1 })
+      for (let index = 0; index < 1024; index++) {
+        session.append('assistant/chunk', { turn: 1, step: 1,
+          chunk: { type: 'text-delta', index: 0, text: 'chunk' },
+        })
+      }
+      expect(added.mock.calls.filter(call => call[0] === 'abort')).toHaveLength(1)
+      abort.abort()
+      await expect(iterator.next()).resolves.toMatchObject({ done: true })
+      expect(removed.mock.calls.filter(call => call[0] === 'abort')).toHaveLength(1)
+      expect(session.events).toHaveLength(1025)
+    } finally {
+      abort.abort()
+      added.mockRestore()
+      removed.mockRestore()
+      await ctx.fiber.dispose()
     }
   })
 

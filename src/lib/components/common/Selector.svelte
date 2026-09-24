@@ -17,6 +17,7 @@
 	export let searchPlaceholder = $i18n.t('Search a model');
 	export let triggerClassName = '';
 	export let contentClassName = '';
+	export let ariaLabel = placeholder;
 	export let onSelect: (value: string) => void = () => {};
 
 	export let items = [
@@ -28,6 +29,14 @@
 	];
 
 	let searchValue = '';
+	let triggerElement: HTMLButtonElement | undefined;
+	let portalTarget: HTMLElement | undefined;
+
+	// Keep menus within the modal's focus trap, outside its scrolling content.
+	$: portalTarget = triggerElement?.closest('.modal')?.firstElementChild as
+		| HTMLElement
+		| undefined;
+	$: selectedItem = items.find((item) => item.value === value) ?? { value: '', label: placeholder };
 
 	$: filteredItems = searchValue
 		? items.filter((item) =>
@@ -38,20 +47,23 @@
 
 <Select.Root
 	{items}
+	portal={portalTarget}
+	typeahead={false}
 	onOpenChange={() => {
 		searchValue = '';
 	}}
-	selected={items.find((item) => item.value === value)}
+	selected={selectedItem}
 	onSelectedChange={(selectedItem) => {
-		if (!selectedItem) return;
+		if (!selectedItem || selectedItem.value === value) return;
 		value = selectedItem.value;
 		onSelect(value);
 		dispatch('select', value);
 	}}
 >
 	<Select.Trigger
+		bind:el={triggerElement}
 		class="relative flex w-full items-center gap-1 rounded-xl bg-gray-50 px-3 py-2 text-left dark:bg-gray-850 {triggerClassName}"
-		aria-label={placeholder}
+		aria-label={ariaLabel}
 	>
 		<Select.Value
 			class="inline-flex h-input min-w-0 flex-1 truncate bg-transparent text-sm outline-hidden placeholder-gray-400 focus:outline-hidden"
@@ -65,6 +77,7 @@
 		sideOffset={4}
 		sameWidth={true}
 		align="start"
+		fitViewport={true}
 	>
 		<slot>
 			{#if searchEnabled}
@@ -76,6 +89,11 @@
 						class="w-full text-sm bg-transparent outline-hidden"
 						placeholder={searchPlaceholder}
 						autocomplete="off"
+						on:keydown={(event) => {
+							if (!['Escape', 'Tab', 'ArrowUp', 'ArrowDown'].includes(event.key)) {
+								event.stopPropagation();
+							}
+						}}
 					/>
 				</div>
 

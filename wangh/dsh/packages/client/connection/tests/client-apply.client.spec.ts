@@ -259,6 +259,42 @@ describe('connection client apply', () => {
     fetch.mockRestore()
   })
 
+  it('uses one abort listener across a long stream and drops queued frames on cancellation', async () => {
+    ;(globalThis as Win).location = { hostname: 'localhost', search: '', origin: 'http://localhost:3080' }
+    ;(globalThis as WebSocketGlobal).WebSocket = FakeWebSocket as unknown as typeof WebSocket
+    const client = (await mount()).api
+    const abort = new AbortController()
+    const added = vi.spyOn(abort.signal, 'addEventListener')
+    const removed = vi.spyOn(abort.signal, 'removeEventListener')
+    const iterator = client.events.mux({}, abort.signal)[Symbol.asyncIterator]()
+    const initial = iterator.next()
+    const socket = sockets[0]!
+    const send = (index: number) => {
+      socket.receive(JSON.stringify({
+        type: 'server-request', rpcId: `frame-${index}`, method: 'session/subscribed',
+        payload: { type: 'session/subscribed', sessionId: 'session-stream', lastSeq: index },
+      }))
+    }
+    try {
+      send(0)
+      expect((await initial).done).not.toBe(true)
+      for (let index = 1; index <= 1024; index++) {
+        send(index)
+        expect((await iterator.next()).done).not.toBe(true)
+      }
+      expect(added.mock.calls.filter(call => call[0] === 'abort')).toHaveLength(1)
+      for (let index = 1025; index <= 2048; index++) send(index)
+      abort.abort()
+      await expect(iterator.next()).resolves.toMatchObject({ done: true })
+      expect(socket.readyState).toBe(FakeWebSocket.CLOSED)
+      expect(removed.mock.calls.filter(call => call[0] === 'abort')).toHaveLength(1)
+    } finally {
+      abort.abort()
+      added.mockRestore()
+      removed.mockRestore()
+    }
+  })
+
   it('maps an HTTPS page origin to a secure WebSocket URL', async () => {
     ;(globalThis as Win).location = {
       hostname: 'harness.example', search: '', origin: 'https://harness.example',

@@ -1,0 +1,6 @@
+# Bilingual-pair consistency record (docs/i18n/README.md): the git blob hash of each
+# side as of the last confirmed-consistent state. Both languages carry equal authority;
+# after editing either side, bring the other along and re-record with:
+#   pnpm run verify-translation-pairing --write .agents/notes/implemented/bug-fix/2026-09-24-bounded-client-streaming-and-history.md
+2026-09-24-bounded-client-streaming-and-history.md: dff8f016ca26dd50caa4076bbae93f7ded52f8da
+2026-09-24-bounded-client-streaming-and-history.zh.md: 6f8e388952af2680daa0d5e7b5425585598ac252

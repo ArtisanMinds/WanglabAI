@@ -6,7 +6,12 @@
 	import type { i18n as I18n } from 'i18next';
 	import type { Writable } from 'svelte/store';
 
-	import { WEBUI_API_BASE_URL, WEBUI_BASE_URL, WEBUI_BUILD_HASH } from '$lib/constants';
+	import {
+		PASTED_TEXT_CHARACTER_LIMIT,
+		WEBUI_API_BASE_URL,
+		WEBUI_BASE_URL,
+		WEBUI_BUILD_HASH
+	} from '$lib/constants';
 	import { settings, theme, showSkillMarket, showSettings, folders } from '$lib/stores';
 	import { wanghProjectIdFromFolder } from '$lib/utils/wangh';
 	import { folderTree } from '$lib/utils/folderTree';
@@ -105,11 +110,14 @@
 	let pendingSkillUse: (SkillDraftRequest & { chatId: string }) | null = null;
 	const activePreviewRequests = new Set<string>();
 	const docxPreviewCache = new OfficePreviewCache<DshDocxPreviewContent>(
-		value => value.html.length * 2 + value.images.reduce((sum, image) => sum + image.buffer.byteLength, 0)
+		(value) =>
+			value.html.length * 2 + value.images.reduce((sum, image) => sum + image.buffer.byteLength, 0)
 	);
-	const pptxPreviewCache = new OfficePreviewCache<{ images: string[]; width: number; height: number }>(
-		value => value.images.reduce((sum, image) => sum + image.length * 2, 0)
-	);
+	const pptxPreviewCache = new OfficePreviewCache<{
+		images: string[];
+		width: number;
+		height: number;
+	}>((value) => value.images.reduce((sum, image) => sum + image.length * 2, 0));
 	let ImagePreview: typeof import('$lib/components/common/ImagePreview.svelte').default;
 	let previewImageSource = '';
 	let previewImageAlt = '';
@@ -118,22 +126,43 @@
 	let previewFileItem: { id: string; type: string; name: string } | null = null;
 	let showFilePreview = false;
 	let showPermissionConfirm = false;
-	let permissionConfirmation: { requestId: string; sessionId: string; chatId: string; target: Window } | null = null;
+	let permissionConfirmation: {
+		requestId: string;
+		sessionId: string;
+		chatId: string;
+		target: Window;
+	} | null = null;
 
 	const finishPermissionConfirmation = (confirmed: boolean) => {
 		const request = permissionConfirmation;
 		permissionConfirmation = null;
 		showPermissionConfirm = false;
 		if (!request) return;
-		request.target.postMessage({
-			type: 'wangh:dsh:full-access-result', requestId: request.requestId, sessionId: request.sessionId,
-			confirmed: confirmed && !navigationPending && !rebindRequestId && phase === 'ready' &&
-				request.chatId === chatId && request.sessionId === frameSessionId
-		}, window.origin);
+		request.target.postMessage(
+			{
+				type: 'wangh:dsh:full-access-result',
+				requestId: request.requestId,
+				sessionId: request.sessionId,
+				confirmed:
+					confirmed &&
+					!navigationPending &&
+					!rebindRequestId &&
+					phase === 'ready' &&
+					request.chatId === chatId &&
+					request.sessionId === frameSessionId
+			},
+			window.origin
+		);
 	};
 
-	$: if (permissionConfirmation && (navigationPending || rebindRequestId || phase !== 'ready' ||
-		permissionConfirmation.chatId !== chatId || permissionConfirmation.sessionId !== frameSessionId)) {
+	$: if (
+		permissionConfirmation &&
+		(navigationPending ||
+			rebindRequestId ||
+			phase !== 'ready' ||
+			permissionConfirmation.chatId !== chatId ||
+			permissionConfirmation.sessionId !== frameSessionId)
+	) {
 		finishPermissionConfirmation(false);
 	}
 
@@ -157,7 +186,11 @@
 	$: surfaceLabel = $i18n.t('Conversation');
 	$: normalizedLocale = locale.toLowerCase().startsWith('zh') ? 'zh' : 'en';
 	$: targetKey = chatId;
-	$: transitioning = navigationPending || phase === 'starting' || phase === 'loading' || (phase === 'ready' && boundChatId !== chatId);
+	$: transitioning =
+		navigationPending ||
+		phase === 'starting' ||
+		phase === 'loading' ||
+		(phase === 'ready' && boundChatId !== chatId);
 	// The document is keyed by locale only. A chat or workspace change is a
 	// session retarget and must use the resident runtime below instead of
 	// rebuilding the iframe and its plugin graph.
@@ -193,10 +226,15 @@
 		try {
 			const [authResult, versionResult] = await Promise.allSettled([
 				fetch(`${WEBUI_API_BASE_URL}/auths/`, {
-					credentials: 'same-origin', cache: 'no-store', signal: AbortSignal.timeout(5000),
+					credentials: 'same-origin',
+					cache: 'no-store',
+					signal: AbortSignal.timeout(5000),
 					headers: { Authorization: `Bearer ${localStorage.token}` }
 				}),
-				fetch(`${WEBUI_BASE_URL}/api/version`, { cache: 'no-store', signal: AbortSignal.timeout(5000) })
+				fetch(`${WEBUI_BASE_URL}/api/version`, {
+					cache: 'no-store',
+					signal: AbortSignal.timeout(5000)
+				})
 			]);
 			if (request !== generation) return;
 			const auth = authResult.status === 'fulfilled' ? authResult.value : null;
@@ -264,14 +302,27 @@
 	export const hasError = () => phase === 'error';
 
 	const flushSkillUse = () => {
-		if (!pendingSkillUse || phase !== 'ready' || !frame?.contentWindow ||
-			boundChatId !== pendingSkillUse.chatId || chatId !== pendingSkillUse.chatId) return;
+		if (
+			!pendingSkillUse ||
+			phase !== 'ready' ||
+			!frame?.contentWindow ||
+			boundChatId !== pendingSkillUse.chatId ||
+			chatId !== pendingSkillUse.chatId
+		)
+			return;
 		const { skillId, prompt, requestId } = pendingSkillUse;
 		pendingSkillUse = null;
-		frame.contentWindow.postMessage({
-			type: 'wangh:dsh:market-use', sessionId: frameSessionId,
-			skillId, prompt, requestId, newWorkDraft: true
-		}, window.origin);
+		frame.contentWindow.postMessage(
+			{
+				type: 'wangh:dsh:market-use',
+				sessionId: frameSessionId,
+				skillId,
+				prompt,
+				requestId,
+				newWorkDraft: true
+			},
+			window.origin
+		);
 	};
 
 	export const useSkillInDraft = (request: SkillDraftRequest & { chatId: string }) => {
@@ -281,9 +332,11 @@
 	$: if (phase === 'error' && pendingSkillUse) {
 		const { requestId } = pendingSkillUse;
 		pendingSkillUse = null;
-		window.dispatchEvent(new CustomEvent('wangh:skill-market-use-result', {
-			detail: { requestId, ok: false, error }
-		}));
+		window.dispatchEvent(
+			new CustomEvent('wangh:skill-market-use-result', {
+				detail: { requestId, ok: false, error }
+			})
+		);
 	}
 
 	export const openPanel = (panel: DshPanel) => {
@@ -299,21 +352,33 @@
 		pendingPanel = null;
 		pendingWorkspaceBinding = null;
 		if (frameSessionId === null) return;
-		frame?.contentWindow?.postMessage({
-			type: 'wangh:dsh:reset-workspace', chatId: boundChatId, sessionId: frameSessionId
-		}, window.origin);
+		frame?.contentWindow?.postMessage(
+			{
+				type: 'wangh:dsh:reset-workspace',
+				chatId: boundChatId,
+				sessionId: frameSessionId
+			},
+			window.origin
+		);
 	};
 
 	const publishFolders = (items: typeof $folders) => {
-		frame?.contentWindow?.postMessage({
-			type: 'wangh:dsh:folder-catalog', chatId, sessionId: frameSessionId,
-			folders: folderTree(items, $i18n.language).map(({ folder, path }) => ({
-				id: folder.id, name: folder.name, parentId: folder.parent_id ?? null,
-				projectId: wanghProjectIdFromFolder(folder),
-				root: folder.meta?.workspace_root,
-				label: path.join(' / ')
-			}))
-		}, window.origin);
+		frame?.contentWindow?.postMessage(
+			{
+				type: 'wangh:dsh:folder-catalog',
+				chatId,
+				sessionId: frameSessionId,
+				folders: folderTree(items, $i18n.language).map(({ folder, path }) => ({
+					id: folder.id,
+					name: folder.name,
+					parentId: folder.parent_id ?? null,
+					projectId: wanghProjectIdFromFolder(folder),
+					root: folder.meta?.workspace_root,
+					label: path.join(' / ')
+				}))
+			},
+			window.origin
+		);
 	};
 
 	const publishChatTitle = (title: string) => {
@@ -330,18 +395,25 @@
 		);
 	};
 
-	const publishPreferences = (selectedTheme: string, preferences: typeof $settings, background: string) => {
+	const publishPreferences = (
+		selectedTheme: string,
+		preferences: typeof $settings,
+		background: string
+	) => {
 		frame?.contentWindow?.postMessage(
 			{
-				type: 'wangh:dsh:preferences', theme: selectedTheme,
+				type: 'wangh:dsh:preferences',
+				theme: selectedTheme,
 				textScale: normalizeTextScale(preferences?.textScale),
 				ctrlEnterToSend: preferences?.ctrlEnterToSend ?? false,
 				largeTextAsFile: preferences?.largeTextAsFile ?? true,
-				pastedTextCharacterLimit: preferences?.pastedTextCharacterLimit ?? 1000,
+				pastedTextCharacterLimit:
+					preferences?.pastedTextCharacterLimit ?? PASTED_TEXT_CHARACTER_LIMIT,
 				busyEnterBehavior: preferences?.busyEnterBehavior ?? 'queue',
 				transcriptView: preferences?.transcriptView ?? 'normal',
 				wrapCodeBlocks: preferences?.wrapCodeBlocks ?? false,
 				collapseCodeBlocks: preferences?.collapseCodeBlocks ?? false,
+				renderCodeBlocks: preferences?.renderCodeBlocks ?? false,
 				expandDetails: preferences?.expandDetails ?? false,
 				pinnedModels: preferences?.pinnedModels ?? [],
 				modelOrder: preferences?.modelOrder ?? [],
@@ -353,7 +425,8 @@
 
 	$: if (phase === 'ready' && frameSessionId !== null) publishChatTitle(chatTitle);
 	$: if (phase === 'ready') publishPreferences($theme, $settings, backgroundImageUrl);
-	$: if (phase === 'ready' && frameSessionId !== null && boundChatId === chatId) publishFolders($folders);
+	$: if (phase === 'ready' && frameSessionId !== null && boundChatId === chatId)
+		publishFolders($folders);
 
 	const start = (force = false) => {
 		const location = resolveDshSurfaceLocation(force ? null : frameLocation, {
@@ -436,7 +509,9 @@
 		if (targetFolderId) query.set('folderId', targetFolderId);
 		const workspaceUrl = `${basePath}/_wangh/workspace${query.size > 0 ? `?${query}` : ''}`;
 		try {
-			let workspace = providedWorkspace ?? (workspaceBinding?.chatId === targetChatId ? workspaceBinding : undefined);
+			let workspace =
+				providedWorkspace ??
+				(workspaceBinding?.chatId === targetChatId ? workspaceBinding : undefined);
 			if (workspace === undefined) {
 				const response = await fetch(workspaceUrl, {
 					credentials: 'same-origin',
@@ -482,7 +557,10 @@
 	};
 
 	const retry = () => {
-		if (errorAction === 'refresh') { window.location.reload(); return; }
+		if (errorAction === 'refresh') {
+			window.location.reload();
+			return;
+		}
 		if (errorAction === 'signin') {
 			localStorage.removeItem('token');
 			window.location.assign('/auth');
@@ -561,7 +639,11 @@
 		try {
 			const result = await renderDshPptxPreview(request, async (buffer) => {
 				const { pptxToImages } = await import('$lib/utils/pptxToHtml');
-				return pptxPreviewCache.read([request.sessionId, request.workspaceRoot, request.path, request.attachmentId ?? ''], buffer, pptxToImages);
+				return pptxPreviewCache.read(
+					[request.sessionId, request.workspaceRoot, request.path, request.attachmentId ?? ''],
+					buffer,
+					pptxToImages
+				);
 			});
 			respond(result);
 		} finally {
@@ -604,7 +686,11 @@
 		try {
 			const result = await renderDshDocxPreview(request, async (buffer) => {
 				const { convertDocxPreview } = await import('$lib/utils/docxPreview');
-				return docxPreviewCache.read([request.sessionId, request.workspaceRoot, request.path, request.attachmentId ?? ''], buffer, convertDocxPreview);
+				return docxPreviewCache.read(
+					[request.sessionId, request.workspaceRoot, request.path, request.attachmentId ?? ''],
+					buffer,
+					convertDocxPreview
+				);
 			});
 			respond(result);
 		} finally {
@@ -614,63 +700,111 @@
 	};
 
 	const handleMessage = (event: MessageEvent) => {
-		if (event.origin === window.origin && event.source === frame?.contentWindow &&
-			(event.data?.type === 'wangh:dsh:full-access-request' || event.data?.type === 'wangh:dsh:full-access-cancel')) {
+		if (
+			event.origin === window.origin &&
+			event.source === frame?.contentWindow &&
+			(event.data?.type === 'wangh:dsh:full-access-request' ||
+				event.data?.type === 'wangh:dsh:full-access-cancel')
+		) {
 			const { requestId, sessionId, type } = event.data;
-			if (typeof requestId !== 'string' || requestId.length > 128 || typeof sessionId !== 'string') return;
+			if (typeof requestId !== 'string' || requestId.length > 128 || typeof sessionId !== 'string')
+				return;
 			if (type === 'wangh:dsh:full-access-cancel') {
-				if (permissionConfirmation?.requestId === requestId && permissionConfirmation.sessionId === sessionId) {
+				if (
+					permissionConfirmation?.requestId === requestId &&
+					permissionConfirmation.sessionId === sessionId
+				) {
 					finishPermissionConfirmation(false);
 				}
 				return;
 			}
 			finishPermissionConfirmation(false);
 			permissionConfirmation = { requestId, sessionId, chatId, target: event.source as Window };
-			if (navigationPending || rebindRequestId || phase !== 'ready' || sessionId !== frameSessionId) {
+			if (
+				navigationPending ||
+				rebindRequestId ||
+				phase !== 'ready' ||
+				sessionId !== frameSessionId
+			) {
 				finishPermissionConfirmation(false);
 			} else showPermissionConfirm = true;
 			return;
 		}
-		if (event.origin === window.origin && event.source === frame?.contentWindow &&
-			event.data?.type === 'wangh:dsh:code-wrap' && typeof event.data.wrapCodeBlocks === 'boolean') {
-			void saveUISettings({ wrapCodeBlocks: event.data.wrapCodeBlocks }).then(ok => {
+		if (
+			event.origin === window.origin &&
+			event.source === frame?.contentWindow &&
+			event.data?.type === 'wangh:dsh:code-wrap' &&
+			typeof event.data.wrapCodeBlocks === 'boolean'
+		) {
+			void saveUISettings({ wrapCodeBlocks: event.data.wrapCodeBlocks }).then((ok) => {
 				if (!ok) toast.error($i18n.t('Failed to update settings'));
 				publishPreferences($theme, $settings, backgroundImageUrl);
 			});
 			return;
 		}
 		if (event.data?.type === DSH_CREATE_FOLDER_MESSAGE) {
-			if (!navigationPending && !rebindRequestId && phase === 'ready' &&
-				isDshCreateFolderMessage(event, window.origin, frame?.contentWindow ?? null, boundChatId, frameSessionId)) {
+			if (
+				!navigationPending &&
+				!rebindRequestId &&
+				phase === 'ready' &&
+				isDshCreateFolderMessage(
+					event,
+					window.origin,
+					frame?.contentWindow ?? null,
+					boundChatId,
+					frameSessionId
+				)
+			) {
 				window.dispatchEvent(new CustomEvent('wangh:create-folder'));
 			}
 			return;
 		}
-		if (event.origin === window.origin && event.source === frame?.contentWindow && event.data?.type === 'wangh:dsh:file-preview') {
-			const match = typeof event.data.src === 'string' ? /^\/api\/v1\/files\/([a-zA-Z0-9_-]+)\/content$/.exec(event.data.src) : null;
+		if (
+			event.origin === window.origin &&
+			event.source === frame?.contentWindow &&
+			event.data?.type === 'wangh:dsh:file-preview'
+		) {
+			const match =
+				typeof event.data.src === 'string'
+					? /^\/api\/v1\/files\/([a-zA-Z0-9_-]+)\/content$/.exec(event.data.src)
+					: null;
 			if (match) void previewFile(match[1]);
 			return;
 		}
-		if (event.origin === window.origin && event.source === frame?.contentWindow && event.data?.type === 'wangh:dsh:image-preview') {
+		if (
+			event.origin === window.origin &&
+			event.source === frame?.contentWindow &&
+			event.data?.type === 'wangh:dsh:image-preview'
+		) {
 			const { src, alt } = event.data;
 			if (typeof src === 'string' && /^\/api\/v1\/files\/[a-zA-Z0-9_-]+\/content$/.test(src)) {
 				void previewImage(src, typeof alt === 'string' ? alt : '');
 			}
 			return;
 		}
-		if (event.origin === window.origin && event.source === frame?.contentWindow && event.data?.type === 'wangh:dsh:model-preferences') {
+		if (
+			event.origin === window.origin &&
+			event.source === frame?.contentWindow &&
+			event.data?.type === 'wangh:dsh:model-preferences'
+		) {
 			showSettings.set({ tab: 'models' });
 			return;
 		}
 		if (
-			event.origin === window.origin && event.source === frame?.contentWindow &&
+			event.origin === window.origin &&
+			event.source === frame?.contentWindow &&
 			event.data?.type === 'wangh:dsh:preferences-request'
 		) {
 			publishPreferences($theme, $settings, backgroundImageUrl);
 			return;
 		}
 		if (event.data?.type === DSH_CHAT_FORKED_MESSAGE) {
-			const childId = dshChatForkedMessage(event, window.origin, frame?.contentWindow ?? null, frameSessionId);
+			const childId = dshChatForkedMessage(
+				event,
+				window.origin,
+				frame?.contentWindow ?? null,
+				frameSessionId
+			);
 			if (childId !== null) onChatForked(childId);
 			return;
 		}
@@ -693,7 +827,9 @@
 		if (event.data?.type === DSH_MODEL_SELECTED_MESSAGE) {
 			if (navigationPending || (rebindTargetKey && rebindTargetKey !== chatId)) return;
 			const selected = dshModelSelectedMessage(
-				event, window.origin, frame?.contentWindow ?? null,
+				event,
+				window.origin,
+				frame?.contentWindow ?? null,
 				rebindSessionId && rebindTargetKey ? rebindSessionId : frameSessionId
 			);
 			if (selected !== null) onModelSelected(selected);
@@ -744,9 +880,12 @@
 			frameWorkspaceRoot = data.workspaceRoot;
 			frameFolderId = rebindFolderId;
 			rebindFolderId = null;
-			if (frameFolderId !== folderId) onWorkspaceBound({
-				sessionId: frameSessionId, workspaceRoot: frameWorkspaceRoot, folderId: frameFolderId
-			});
+			if (frameFolderId !== folderId)
+				onWorkspaceBound({
+					sessionId: frameSessionId,
+					workspaceRoot: frameWorkspaceRoot,
+					folderId: frameFolderId
+				});
 			frameLocation = resolveDshSurfaceLocation(frameLocation, {
 				apiBaseUrl: WEBUI_API_BASE_URL,
 				chatId: boundChatId,
@@ -765,7 +904,12 @@
 				window.origin,
 				frame?.contentWindow ?? null
 			);
-			if (binding !== null && phase === 'ready' && boundChatId === chatId && rebindTargetKey === '') {
+			if (
+				binding !== null &&
+				phase === 'ready' &&
+				boundChatId === chatId &&
+				rebindTargetKey === ''
+			) {
 				frameSessionId = binding.sessionId;
 				frameWorkspaceRoot = binding.workspaceRoot;
 				frameFolderId = binding.folderId ?? null;
@@ -800,7 +944,12 @@
 				DSH_PROMPT_ACCEPTED_MESSAGE
 			)
 		) {
-			if (event.data.sessionId !== frameSessionId || rebindTargetKey !== '' || boundChatId !== chatId) return;
+			if (
+				event.data.sessionId !== frameSessionId ||
+				rebindTargetKey !== '' ||
+				boundChatId !== chatId
+			)
+				return;
 			onPromptAccepted(typeof event.data.text === 'string' ? event.data.text : '');
 			// The accepted prompt already promotes this resident native session.
 			// OpenWebUI materializes the same draft id, so no transport rebind is needed.
@@ -808,7 +957,11 @@
 		}
 		const runtime = dshRuntimeStateMessage(event, window.origin, frame?.contentWindow ?? null);
 		if (runtime !== null) {
-			if (rebindTargetKey !== '' || (frameSessionId !== null && runtime.sessionId !== frameSessionId)) return;
+			if (
+				rebindTargetKey !== '' ||
+				(frameSessionId !== null && runtime.sessionId !== frameSessionId)
+			)
+				return;
 			frameRuntime = runtime;
 			finishStartup();
 			return;
@@ -832,7 +985,9 @@
 	const handleOnline = () => {
 		if (phase === 'error' && errorAction === 'retry') retry();
 	};
-	const handleConnectionError = () => { void checkRuntime(generation); };
+	const handleConnectionError = () => {
+		void checkRuntime(generation);
+	};
 	const handleDefaultModeChanged = () => {
 		frame?.contentWindow?.postMessage({ type: 'wangh:default-mode-changed' }, window.origin);
 	};
@@ -841,8 +996,13 @@
 	const forwardShortcut = (event: KeyboardEvent) => {
 		if (!matchShortcut(event)) return;
 		const forwarded = new KeyboardEvent('keydown', {
-			key: event.key, code: event.code, ctrlKey: event.ctrlKey, metaKey: event.metaKey,
-			shiftKey: event.shiftKey, altKey: event.altKey, cancelable: true
+			key: event.key,
+			code: event.code,
+			ctrlKey: event.ctrlKey,
+			metaKey: event.metaKey,
+			shiftKey: event.shiftKey,
+			altKey: event.altKey,
+			cancelable: true
 		});
 		if (!document.dispatchEvent(forwarded)) event.preventDefault();
 	};
@@ -894,14 +1054,24 @@
 />
 
 {#if ImagePreview && showImagePreview}
-	<svelte:component this={ImagePreview} bind:show={showImagePreview} src={previewImageSource} alt={previewImageAlt} />
+	<svelte:component
+		this={ImagePreview}
+		bind:show={showImagePreview}
+		src={previewImageSource}
+		alt={previewImageAlt}
+	/>
 {/if}
 
 {#if FileItemModal && previewFileItem && showFilePreview}
 	<svelte:component this={FileItemModal} bind:show={showFilePreview} item={previewFileItem} />
 {/if}
 
-<section class="dsh-surface" aria-label={surfaceLabel} aria-busy={transitioning} data-dsh-surface="conversation">
+<section
+	class="dsh-surface"
+	aria-label={surfaceLabel}
+	aria-busy={transitioning}
+	data-dsh-surface="conversation"
+>
 	<div class="dsh-frame-seat">
 		{#if frameSource}
 			<iframe
@@ -927,7 +1097,11 @@
 		{:else if phase === 'error'}
 			<div class="surface-state surface-error" role="alert">
 				<p>{error}</p>
-				<button type="button" on:click={retry}>{$i18n.t(errorAction === 'refresh' ? 'Refresh' : errorAction === 'signin' ? 'Sign in' : 'Retry')}</button>
+				<button type="button" on:click={retry}
+					>{$i18n.t(
+						errorAction === 'refresh' ? 'Refresh' : errorAction === 'signin' ? 'Sign in' : 'Retry'
+					)}</button
+				>
 			</div>
 		{/if}
 	</div>

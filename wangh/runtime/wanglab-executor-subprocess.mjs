@@ -218,9 +218,10 @@ class RemoteProcessHandle {
 		this.stdin = spec.stdio.stdin === 'pipe' ? new DeferredInput(this) : undefined;
 		this.ready = Promise.withResolvers();
 		this.ready.promise.catch(() => {});
-		this.done = this.run();
+		const onAbort = () => this.terminate();
+		spec.signal?.addEventListener('abort', onAbort, { once: true });
+		this.done = this.run().finally(() => spec.signal?.removeEventListener('abort', onAbort));
 		this.done.catch(() => {});
-		spec.signal?.addEventListener('abort', () => this.terminate(), { once: true });
 		if (spec.signal?.aborted) this.terminate();
 	}
 

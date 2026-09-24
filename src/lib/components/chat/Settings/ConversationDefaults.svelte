@@ -2,12 +2,19 @@
 	import { getContext, onMount } from 'svelte';
 	import type { i18n as I18n } from 'i18next';
 	import type { Writable } from 'svelte/store';
-	import { getAgentModes, setDefaultAgentMode, setDefaultTerminalPermission, type AgentModes, type TerminalPermission } from '$lib/apis/agent-modes';
+	import {
+		getAgentModes,
+		setDefaultAgentMode,
+		setDefaultTerminalPermission,
+		type AgentModes,
+		type TerminalPermission
+	} from '$lib/apis/agent-modes';
 	import SegmentedControl from '$lib/components/common/SegmentedControl.svelte';
 	import FullAccessConfirmation from '../FullAccessConfirmation.svelte';
 	import IconButton from '$lib/components/common/IconButton.svelte';
 	import ArrowPath from '$lib/components/icons/ArrowPath.svelte';
 	import SettingLabel from '$lib/components/common/SettingLabel.svelte';
+	import SettingRow from '$lib/components/common/SettingRow.svelte';
 
 	const i18n: Writable<I18n> = getContext('i18n');
 	let modes: AgentModes | null = null;
@@ -79,16 +86,21 @@
 	onConfirm={() => saveDefaultPermission('danger-full-access')}
 />
 
-<section>
-	<div class="setting-row">
+<section class="conversation-defaults">
+	<SettingRow hover>
 		<SettingLabel id="general-default-mode" label={$i18n.t('Default mode')} />
 		<SegmentedControl labelledby="general-default-mode" busy={loading || saving}>
 			{#each modes?.items ?? [{ id: 'minimal', name: 'Chat' }, { id: 'standard', name: 'Work' }] as mode (mode.id)}
-				<button type="button" aria-pressed={modes?.default === mode.id} disabled={modes === null || loading || saving} on:click={() => saveDefaultMode(mode.id)}>{mode.name}</button>
+				<button
+					type="button"
+					aria-pressed={modes?.default === mode.id}
+					disabled={modes === null || loading || saving}
+					on:click={() => saveDefaultMode(mode.id)}>{mode.name}</button
+				>
 			{/each}
 		</SegmentedControl>
-	</div>
-	<div class="setting-row">
+	</SettingRow>
+	<SettingRow hover>
 		<SettingLabel id="general-default-permission" label={$i18n.t('Default terminal permissions')} />
 		<SegmentedControl labelledby="general-default-permission" busy={loading || saving}>
 			{#each permissionOptions as option (option.value)}
@@ -96,26 +108,34 @@
 					type="button"
 					aria-pressed={modes?.default_permission === option.value}
 					disabled={modes === null || loading || saving}
-					class:full-access={option.value === 'danger-full-access' && modes?.default_permission === option.value}
+					class:full-access={option.value === 'danger-full-access' &&
+						modes?.default_permission === option.value}
 					on:click={() => {
-						if (option.value === 'danger-full-access' && modes?.default_permission !== option.value) showPermissionConfirm = true;
+						if (option.value === 'danger-full-access' && modes?.default_permission !== option.value)
+							showPermissionConfirm = true;
 						else void saveDefaultPermission(option.value);
-					}}
-				>{$i18n.t(option.label)}</button>
+					}}>{$i18n.t(option.label)}</button
+				>
 			{/each}
 		</SegmentedControl>
-	</div>
+	</SettingRow>
 	{#if error}
 		<div role="alert" class="flex items-center justify-between gap-3 text-xs text-red-500">
 			<span>{error}</span>
-			{#if modes === null}<IconButton label={$i18n.t('Retry')} disabled={loading} on:click={loadModes}><ArrowPath className="size-4" /></IconButton>{/if}
+			{#if modes === null}<IconButton
+					label={$i18n.t('Retry')}
+					disabled={loading}
+					on:click={loadModes}><ArrowPath className="size-4" /></IconButton
+				>{/if}
 		</div>
 	{/if}
 </section>
 
 <style>
-	.setting-row { display: flex; align-items: center; justify-content: space-between; gap: 1rem; min-height: 2.5rem; font-size: 0.8125rem; }
-	.setting-row .full-access[aria-pressed='true'] { color: #c46b08; }
-	:global(.dark) .setting-row .full-access[aria-pressed='true'] { color: #f1a544; }
-	@media (max-width: 480px) { .setting-row { flex-wrap: wrap; gap: 0.5rem; padding-block: 0.375rem; } }
+	.conversation-defaults :global(.full-access[aria-pressed='true']) {
+		color: #c46b08;
+	}
+	:global(.dark) .conversation-defaults :global(.full-access[aria-pressed='true']) {
+		color: #f1a544;
+	}
 </style>

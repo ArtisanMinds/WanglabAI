@@ -10,7 +10,7 @@ Pure React atoms (zero cordis): StateDot, DisclosureRow, ic_ds_* icons, Button/P
 
 ## Tooltips
 
-Tooltips render above portaled menus. Menu hints appear beside their row and flip sides at the viewport edge. Scrolling, clicking or pressing Escape dismisses a visible hint; keyboard focus can show it immediately. Layout measurement and dismissal listeners are active only while the hint is visible.
+Tooltips render above portaled menus. Menu hints appear beside their row and flip sides at the viewport edge. Scrolling, clicking or pressing Escape dismisses a visible hint; keyboard focus can show it immediately. The bubble stays hidden until `ResizeObserver` supplies its border box; fitting never synchronously measures the bubble after writing styles. Nested hints suppress their ancestors. Observation and dismissal listeners are active only while the hint is visible.
 
 ## Hover cards
 
@@ -44,7 +44,7 @@ An optional `MarkdownText.onTextChange` enables settled code editing through `Co
 
 Code blocks use translucent theme colors, a border, and an inset highlight in both light and dark mode. Backdrop blur is restricted to the hovered or focused toolbar when reduced transparency is not requested; the code body never blurs. Sidebar resizing disables toolbar blur to avoid sampling a moving background.
 
-Completed formulas render during streaming. Display-fence completion comes from parser tokens; unfinished or unsupported formulas retain readable source. Standalone `equation`, `align`, `aligned`, `gather`, and related KaTeX environments retain their delimiters, and the shared KaTeX `mhchem` extension renders chemistry and physical units inside math. Each unchanged formula retains its generated DOM across appended text, including native MathML and SVG namespaces; trusted commands remain disabled.
+Completed formulas, including closed `math` code fences, render during streaming. Fence completion comes from parser tokens without rewriting Markdown source offsets; unfinished or unsupported formulas retain readable source. Standalone `equation`, `align`, `aligned`, `gather`, and related KaTeX environments retain their delimiters, and the shared KaTeX `mhchem` extension renders chemistry and physical units inside math. Each unchanged formula retains its generated DOM across appended text, including native MathML and SVG namespaces; trusted commands remain disabled.
 
 Display formulas stay centered and scroll horizontally when necessary, with equation numbers occupying layout space. Tables retain complete formulas and scroll within the document column. Nested lists use outside markers; inline code wraps across lines. Paragraph and heading spacing follows the embedded theme, with transparent formula and prose backgrounds.
 
@@ -53,6 +53,12 @@ Display formulas stay centered and scroll horizontally when necessary, with equa
 `CodeBlock` and `ReadBlock` activate syntax highlighting near the viewport and load grammars on demand. Streaming fences retain grammar state and completed line groups; appended text does not re-tokenize the entire fence, and settling preserves its DOM. Markdown keys use source offsets across streaming and settled renders. Grammars include JSX, TSX, JSONC, Vue, Svelte, PowerShell, Dockerfile, HCL, CSV, R, and diff alongside the existing languages.
 
 `LinkIcon` supplies shared URL, folder, code/data, image, document, and generic-file glyphs. `classifyLinkPath` derives file categories from extensions; unknown types remain generic. Resolved Markdown file links, inline-code mentions, file viewers, and produced-file rows use the same categories without changing path resolution.
+
+## Document code previews
+
+`CodeBlock.preview` and `MarkdownText.codePreferences.preview` opt into previews for completed `latex`/`tex`, `markdown`/`md`, and `html`/`svg` fences. The default is source; each supported block also offers Preview and Source controls. Copy and editing retain the source. Conversion activates only in the viewport and is limited to 128,000 characters; unsupported, oversized, and failed conversions retain source.
+
+LaTeX document fragments use a lazily loaded unified-latex parser and convert to the existing Markdown/KaTeX renderer. This is a document-fragment preview, not a TeX compiler: package execution, external files, and document-wide reference numbering are unavailable. HTML and SVG use an opaque sandboxed frame with scripts and remote resources blocked. Ordinary Markdown raw HTML remains inert.
 
 ## Terminal output
 

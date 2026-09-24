@@ -4,8 +4,6 @@
 	import { toast } from 'svelte-sonner';
 	import Sortable from 'sortablejs';
 
-	import fileSaver from 'file-saver';
-	const { saveAs } = fileSaver;
 
 	import { onMount, getContext, tick } from 'svelte';
 	import { goto } from '$app/navigation';
@@ -14,7 +12,6 @@
 	import { WEBUI_NAME, models as _models, settings, user } from '$lib/stores';
 	import { WEBUI_API_BASE_URL, WEBUI_BASE_URL } from '$lib/constants';
 	import {
-		createNewModel,
 		deleteModelById,
 		getModelItems as getWorkspaceModels,
 		getModelTags,
@@ -47,8 +44,6 @@
 
 	let shiftKey = false;
 
-	let importFiles;
-	let modelsImportInputElement: HTMLInputElement;
 	let tagsContainerElement: HTMLDivElement;
 
 	let loaded = false;
@@ -168,19 +163,7 @@
 		}
 	};
 
-	const downloadModels = async (models) => {
-		let blob = new Blob([JSON.stringify(models)], {
-			type: 'application/json'
-		});
-		saveAs(blob, `models-export-${Date.now()}.json`);
-	};
 
-	const exportModelHandler = async (model) => {
-		let blob = new Blob([JSON.stringify([model])], {
-			type: 'application/json'
-		});
-		saveAs(blob, `${model.id}-${Date.now()}.json`);
-	};
 
 	const pinModelHandler = async (modelId) => {
 		let pinnedModels = $settings?.pinnedModels ?? [];
@@ -248,59 +231,6 @@
 	/>
 
 	<div class="flex flex-col gap-1 px-1 mt-1.5 mb-3">
-		<input
-			id="models-import-input"
-			bind:this={modelsImportInputElement}
-			bind:files={importFiles}
-			type="file"
-			accept=".json"
-			hidden
-			on:change={() => {
-				console.log(importFiles);
-
-				let reader = new FileReader();
-				reader.onload = async (event) => {
-					let savedModels = [];
-					try {
-						savedModels = JSON.parse(event.target.result);
-						console.log(savedModels);
-					} catch (e) {
-						toast.error($i18n.t('Invalid JSON file'));
-						return;
-					}
-
-					for (const model of savedModels) {
-						if (model?.info ?? false) {
-							if ($_models.find((m) => m.id === model.id)) {
-								await updateModelById(localStorage.token, model.id, model.info).catch((error) => {
-									toast.error(`${error}`);
-									return null;
-								});
-							} else {
-								await createNewModel(localStorage.token, model.info).catch((error) => {
-									toast.error(`${error}`);
-									return null;
-								});
-							}
-						} else {
-							if (model?.id && model?.name) {
-								await createNewModel(localStorage.token, model).catch((error) => {
-									toast.error(`${error}`);
-									return null;
-								});
-							}
-						}
-					}
-
-					await _models.set(await getModels(localStorage.token));
-
-					page = 1;
-					getModelList();
-				};
-
-				reader.readAsText(importFiles[0]);
-			}}
-		/>
 		<div class="flex justify-between items-center">
 			<div class="flex items-center md:self-center text-xl font-medium px-0.5 gap-2 shrink-0">
 				<div>
@@ -313,31 +243,6 @@
 			</div>
 
 			<div class="flex w-full justify-end gap-1.5">
-				{#if $user?.role === 'admin' || $user?.permissions?.workspace?.models_import}
-					<button
-						class="flex text-xs items-center space-x-1 px-3 py-1.5 rounded-xl bg-gray-50 hover:bg-gray-100 dark:bg-gray-850 dark:hover:bg-gray-800 dark:text-gray-200 transition"
-						on:click={() => {
-							modelsImportInputElement.click();
-						}}
-					>
-						<div class=" self-center font-medium line-clamp-1">
-							{$i18n.t('Import')}
-						</div>
-					</button>
-				{/if}
-
-				{#if total && ($user?.role === 'admin' || $user?.permissions?.workspace?.models_export)}
-					<button
-						class="flex text-xs items-center space-x-1 px-3 py-1.5 rounded-xl bg-gray-50 hover:bg-gray-100 dark:bg-gray-850 dark:hover:bg-gray-800 dark:text-gray-200 transition"
-						on:click={async () => {
-							downloadModels(models);
-						}}
-					>
-						<div class=" self-center font-medium line-clamp-1">
-							{$i18n.t('Export')}
-						</div>
-					</button>
-				{/if}
 				<a
 					class=" px-2 py-1.5 rounded-xl bg-black text-white dark:bg-white dark:text-black transition font-medium text-sm flex items-center"
 					href="/workspace/models/create"
@@ -525,9 +430,6 @@
 																	}}
 																	cloneHandler={() => {
 																		cloneModelHandler(model);
-																	}}
-																	exportHandler={() => {
-																		exportModelHandler(model);
 																	}}
 																	hideHandler={() => {
 																		hideModelHandler(model);

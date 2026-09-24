@@ -54,6 +54,8 @@ SlotRegistry 分别为 renderer 提供 `useSessions` 与 `useWorkspaces` 的裸 
 
 ## Conversation 组装
 
+历史请求优先保留完整轮次，以 50 条消息和两个轮次为目标，单页最多 500 条消息，历史不足时返回已有内容。末页包含未完成的输出。向前分页保持区间连续及消息来源完整；重连会使未完成的分页请求失效，避免迟到结果覆盖重建窗口。子代理记录采用相同策略。
+
 空白会话转为已保存会话时，历史回填与现有事件窗口的实时渲染同时进行。同一时间只发送一次历史请求；回填失败会保留可见窗口，并允许稍后重试。安装历史时保留序号更新的实时事件；尚未打开或加载中的会话会缓存新事件，直到窗口打开。
 
 每个 `Session` 都把连续事件窗口交给 `ConversationNodeAssembler`。插件注册业务 Definition，把单个事件映射为稳定的 `{kind, id}`，在唯一 start 事件处创建 State，折叠有关联的 update，再为已注册的视图目标构造最终节点。Assembler 负责 Context 索引、只读前序 Context 查询，以及引用稳定的 Turn/Step Location 索引。实时 append 只对每个 Definition 求值一次，并且只更新命中的 Context；加载更早分页时保留已有 Context 与节点身份，只匹配新 prepend 的事件，并重放前序依赖或 Location 事实发生变化的 Context。完整替换仅用于 open、resync 和 gap repair。

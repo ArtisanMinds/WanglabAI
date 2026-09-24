@@ -49,6 +49,8 @@ export const AssistantMarkdown = memo(function AssistantMarkdown({
     expandLabel: t('code.expand'), collapseLabel: t('code.collapse'),
     editLabel: t('code.edit'), saveLabel: t('code.save'), cancelLabel: t('code.cancel'),
     savingLabel: t('code.saving'), saveFailedLabel: t('code.saveFailed'),
+    previewLabel: t('file.preview'), sourceLabel: t('file.source'),
+    previewLoadingLabel: t('code.previewLoading'), previewFailedLabel: t('code.previewFailed'),
   }), [t])
   const mediaActions = useMemo(() => ({
     downloadLabel: t('download'), previewLabel: t('image.preview'), openImage: previewImage, openFile,
@@ -56,8 +58,9 @@ export const AssistantMarkdown = memo(function AssistantMarkdown({
   const codePreferences = useMemo(() => ({
     wrap: displayPreferences?.wrapCodeBlocks,
     collapsed: displayPreferences?.collapseCodeBlocks,
+    preview: displayPreferences?.renderCodeBlocks,
     onWrapChange: onCodeWrapChange,
-  }), [displayPreferences?.wrapCodeBlocks, displayPreferences?.collapseCodeBlocks, onCodeWrapChange])
+  }), [displayPreferences?.wrapCodeBlocks, displayPreferences?.collapseCodeBlocks, displayPreferences?.renderCodeBlocks, onCodeWrapChange])
   const last = blocks.length - 1
   const reasoningOnly = !streaming && blocks.some(block => block.kind === 'reasoning' && block.text.trim() !== '')
     && !blocks.some(block => block.kind === 'image' || block.kind === 'text' && block.text.trim() !== '')

@@ -502,6 +502,28 @@ describe('paging', () => {
     }
   })
 
+  it('drops an earlier page from before a reconnect without clearing a new page load', async () => {
+    const { api, session } = makeSession()
+    api.onHistory = () => histResponse(plainTurn(6, 1, 'current', 'answer'), true)
+    await session.open()
+    const stale = deferred<Awaited<ReturnType<FakeApiClient['onHistory']>>>()
+    api.onHistory = () => stale.promise
+    const oldLoad = session.loadOlder()
+    api.onHistory = () => histResponse(plainTurn(12, 2, 'fresh', 'answer'), true)
+    await session.resync()
+    const fresh = deferred<Awaited<ReturnType<FakeApiClient['onHistory']>>>()
+    api.onHistory = () => fresh.promise
+    const newLoad = session.loadOlder()
+    stale.resolve(await histResponse(plainTurn(0, 0, 'stale', 'answer'), false))
+    await oldLoad
+    expect(session.getSnapshot().nodes.map(n => n.seq)).toEqual([13, 15])
+    expect(session.getSnapshot().loadingOlder).toBe(true)
+    fresh.resolve(await histResponse(plainTurn(6, 1, 'correct', 'answer'), true))
+    await newLoad
+    expect(session.getSnapshot().nodes.map(n => n.seq)).toEqual([7, 9, 13, 15])
+    expect(session.getSnapshot().loadingOlder).toBe(false)
+  })
+
   it('ignores loadOlder while one is in flight (single request)', async () => {
     const { api, session } = makeSession()
     api.onHistory = () => histResponse(plainTurn(6, 1, 'x', 'y'), true)
@@ -534,7 +556,7 @@ describe('prompt and cancel errors', () => {
     expect(prompted).toEqual({ ok: true, value: { accepted: true } })
     expect(cancelled).toEqual({ ok: true, value: { accepted: true } })
     expect(api.callsOf('subagent.history')).toEqual([
-      { parentSessionId: PARENT, childSessionId: SID, mode: 'continuable', maxMessages: 50 },
+      { parentSessionId: PARENT, childSessionId: SID, mode: 'continuable', maxMessages: 500, turnWindow: { minMessages: 50, minTurns: 2 } },
     ])
     expect(api.callsOf('subagent.prompt')).toEqual([
       {
@@ -586,7 +608,7 @@ describe('prompt and cancel errors', () => {
     expect(prompted).toMatchObject({ ok: false, error: { code: 'subagent-not-resumable' } })
     expect(cancelled).toMatchObject({ ok: false, error: { code: 'subagent-delivery-unavailable' } })
     expect(api.callsOf('subagent.history')).toEqual([
-      { parentSessionId: PARENT, childSessionId: SID, mode: 'one-shot', maxMessages: 50 },
+      { parentSessionId: PARENT, childSessionId: SID, mode: 'one-shot', maxMessages: 500, turnWindow: { minMessages: 50, minTurns: 2 } },
     ])
     expect(api.callsOf('subagent.prompt')).toEqual([])
     expect(api.callsOf('subagent.interrupt')).toEqual([])

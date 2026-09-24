@@ -1,9 +1,14 @@
 <script lang="ts">
 	export let align: 'center' | 'start' = 'center';
 	export let className = '';
+	export let hover = false;
 </script>
 
-<div class="setting-row {align === 'start' ? 'items-start' : 'items-center'} {className}">
+<div
+	class="setting-row {align === 'start' ? 'items-start' : 'items-center'} {hover
+		? 'rounded-lg px-2 transition-colors hover:bg-gray-50/70 dark:hover:bg-gray-850/50'
+		: ''} {className}"
+>
 	<slot />
 </div>
 

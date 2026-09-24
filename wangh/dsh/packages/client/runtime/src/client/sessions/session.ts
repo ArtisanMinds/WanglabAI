@@ -10,6 +10,7 @@ import type {
 // Value import from the inline-safe wire layer (not the connection plugin):
 // plugin-to-plugin value imports are a bundle purity error.
 import { transportError } from '@deepseek-ai/dsh-host-apiproxy/api'
+import type { SessionHistoryWindow } from '@deepseek-ai/dsh-host-apiproxy/api/sessions'
 import type { SessionFace } from '../contract/session.ts'
 import { ConversationNodeAssembler } from './conversation-assembler.ts'
 import type { ConversationRuntime } from './conversation-assembler.ts'
@@ -29,8 +30,10 @@ import { resolvedClientTimeZone } from '../time-zone.ts'
 import { SessionQueueMirror } from './queue-mirror.ts'
 import { publishDshEmbeddedPromptAccepted } from '../embed.ts'
 
-/** Messages requested per history page. */
+/** Minimum message count for a Turn-aligned history page. */
 export const PAGE_MESSAGES = 50
+
+const HISTORY_PAGE_OPTIONS = { maxMessages: 500, turnWindow: { minMessages: PAGE_MESSAGES, minTurns: 2 } }
 
 /** Manager-owned observers of a Session object's local state edges. */
 export interface SessionOptions {
@@ -409,7 +412,7 @@ export class Session implements SessionFace {
     }
     if (this.openPromise !== null) return this.openPromise
     const generation = this.openGeneration
-    const promise = this.history({ maxMessages: PAGE_MESSAGES }).then(({ result }) => {
+    const promise = this.history(HISTORY_PAGE_OPTIONS).then(({ result }) => {
       if (generation !== this.openGeneration || this.openState !== 'open') return
       if (!result.ok) return
       this.installWindow(result.value.events, result.value.hasMore, result.value.projections)
@@ -423,13 +426,16 @@ export class Session implements SessionFace {
     await promise
   }
 
-  /** Page up: pull one earlier page with the window's first seq as beforeSeq and prepend. */
+  /** Prepend a Turn-aligned page targeting 50 messages and two Turns, capped at 500 messages or available history. */
   async loadOlder(): Promise<void> {
     if (this.openState !== 'open' || !this.hasMore || this.loadingOlder) return
+    const generation = this.openGeneration
+    const beforeSeq = this.baseSeq
     this.loadingOlder = true
     this.notifier.markDirty()
     try {
-      const { result } = await this.history({ beforeSeq: this.baseSeq, maxMessages: PAGE_MESSAGES })
+      const { result } = await this.history({ beforeSeq, ...HISTORY_PAGE_OPTIONS })
+      if (generation !== this.openGeneration) return
       if (!result.ok) return // keep the window as-is; do not overwrite openError (open already succeeded)
       const older = result.value.events
       if (older.length === 0) {
@@ -452,10 +458,12 @@ export class Session implements SessionFace {
       this.hasMore = result.value.hasMore
       this.conversation.prepend(older.map(conversationInput), this.hasMore)
     } catch (error) {
-      console.error('[web-runtime] loadOlder failed:', error)
+      if (generation === this.openGeneration) console.error('[web-runtime] loadOlder failed:', error)
     } finally {
-      this.loadingOlder = false
-      this.notifier.markDirty()
+      if (generation === this.openGeneration) {
+        this.loadingOlder = false
+        this.notifier.markDirty()
+      }
     }
   }
 
@@ -471,6 +479,7 @@ export class Session implements SessionFace {
     // that follows it, so ordering is guaranteed).
     if (this.openState === 'cold') return // never opened: no window to rebuild (doOpen flips to 'loading' synchronously, so cold implies no in-flight open)
     this.openGeneration++
+    this.loadingOlder = false
     this.openPromise = null
     this.openState = 'cold'
     this.openError = null
@@ -667,7 +676,7 @@ export class Session implements SessionFace {
     this.openError = null
     this.notifier.markDirty()
     try {
-      let { result } = await this.history({ maxMessages: PAGE_MESSAGES })
+      let { result } = await this.history(HISTORY_PAGE_OPTIONS)
       if (generation !== this.openGeneration) return
       if (!result.ok) {
         this.openState = 'error'
@@ -678,7 +687,7 @@ export class Session implements SessionFace {
       // Gap detection: baseline past the window tail and liveBuffer did not cover it -> pull the tail page once more.
       const tailSeq = this.windowTailSeq()
       if (this.subscribedLastSeq !== null && tailSeq !== null && this.subscribedLastSeq > tailSeq) {
-        result = (await this.history({ maxMessages: PAGE_MESSAGES })).result
+        result = (await this.history(HISTORY_PAGE_OPTIONS)).result
         if (generation !== this.openGeneration) return
         if (result.ok) this.installWindow(result.value.events, result.value.hasMore, result.value.projections)
       }
@@ -771,7 +780,7 @@ export class Session implements SessionFace {
     this.stitching = true
     const generation = this.openGeneration
     try {
-      const { result } = await this.history({ maxMessages: PAGE_MESSAGES })
+      const { result } = await this.history(HISTORY_PAGE_OPTIONS)
       // Failure or superseded by a full resync: drop — the resync path rebuilds and clears the buffer itself.
       if (result.ok && generation === this.openGeneration && this.openState === 'open') {
         this.installWindow(result.value.events, result.value.hasMore, result.value.projections)
@@ -828,7 +837,7 @@ export class Session implements SessionFace {
   }
 
   /** Select ordinary or addressed history transport from the stored browser fact. */
-  private history(payload: { beforeSeq?: number; maxMessages?: number }): Promise<RpcResponse<{
+  private history(payload: SessionHistoryWindow): Promise<RpcResponse<{
     events: HistoryEntry[]
     hasMore: boolean
     projections?: ProjectionsBaseline

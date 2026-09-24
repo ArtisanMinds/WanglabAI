@@ -146,7 +146,7 @@ import type { ApprovalOutcome, ApprovalRequestId } from '@deepseek-ai/dsh-user-a
 import type {} from '@deepseek-ai/dsh-user-approval'
 import { approvalResponsePayloadSchema } from './api/approvals.schema.ts'
 import { imageLimitsProjectionSchema, sessionListMetadataProjectionSchema } from './api/sessions.schema.ts'
-import type { ModelSelection as WireModelSelection } from './api/sessions.ts'
+import type { ModelSelection as WireModelSelection, SessionHistoryWindow } from './api/sessions.ts'
 import { questionResponsePayloadSchema } from './api/questions.schema.ts'
 import type { ClientResponse, RpcError, RpcReceipt, RpcRequest, RpcResponse } from './api/rpc.ts'
 import { RpcId } from './api/rpc.ts'
@@ -414,12 +414,32 @@ function paginate(
   events: readonly SessionEvent[],
   beforeSeq: number | undefined,
   maxMessages: number,
+  turnWindow?: SessionHistoryWindow['turnWindow'],
 ): { events: SessionEvent[]; hasMore: boolean } {
-  const window = beforeSeq === undefined ? [...events] : events.filter(event => event.seq < beforeSeq)
+  // Search sorted seqs without copying the whole log for each earlier page.
+  const lowerBound = (seq: number): number => {
+    let lo = 0
+    let hi = events.length
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1
+      if ((events[mid] as SessionEvent).seq < seq) lo = mid + 1
+      else hi = mid
+    }
+    return lo
+  }
+  const end = beforeSeq === undefined ? events.length : lowerBound(beforeSeq)
   let count = 0
+  let turns = 0
   let cut = 0
-  for (let i = window.length - 1; i >= 0; i--) {
-    const event = window[i] as SessionEvent
+  for (let i = end - 1; i >= 0; i--) {
+    const event = events[i] as SessionEvent
+    if (turnWindow !== undefined && event.type === 'turn/start') {
+      turns++
+      if (count >= turnWindow.minMessages && turns >= turnWindow.minTurns) {
+        cut = i
+        break
+      }
+    }
     if (!MESSAGE_TYPES.has(event.type) || !isAppendSurfaceEvent(event)) continue
     count++
     const sources = (event as { sourceEventSeqs?: number[] }).sourceEventSeqs
@@ -430,12 +450,11 @@ function paginate(
       }
     }
     if (count >= maxMessages) {
-      cut = groupStart
+      cut = lowerBound(groupStart)
       break
     }
   }
-  const page = window.filter(event => event.seq >= cut)
-  return { events: page, hasMore: cut > 0 }
+  return { events: events.slice(cut, end), hasMore: cut > 0 }
 }
 
 /** Wrap an ok result echoing the request's rpcId. */
@@ -565,12 +584,13 @@ class FrameQueue<F> {
 
   async *iterate(signal: AbortSignal, cleanup: () => void): AsyncGenerator<F> {
     const onAbort = (): void => {
+      this.buffer.length = 0
       this.end()
     }
     signal.addEventListener('abort', onAbort, { once: true })
     try {
       while (true) {
-        while (this.buffer.length > 0) yield this.buffer.shift() as F
+        while (this.buffer.length > 0 && !signal.aborted) yield this.buffer.shift() as F
         if (this.done || signal.aborted) return
         await new Promise<void>((resolve) => {
           this.waiter = resolve
@@ -578,6 +598,9 @@ class FrameQueue<F> {
         this.waiter = undefined
       }
     } finally {
+      this.end()
+      this.buffer.length = 0
+      this.waiter = undefined
       signal.removeEventListener('abort', onAbort)
       cleanup()
     }
@@ -1062,8 +1085,9 @@ function historyPage(
   beforeSeq: number | undefined,
   maxMessages: number | undefined,
   scope?: ScopeKey,
+  turnWindow?: SessionHistoryWindow['turnWindow'],
 ): { events: HistoryEntry[]; hasMore: boolean } {
-  const page = paginate(events, beforeSeq, maxMessages ?? DEFAULT_MAX_MESSAGES)
+  const page = paginate(events, beforeSeq, maxMessages ?? DEFAULT_MAX_MESSAGES, turnWindow)
   return {
     events: page.events.map((event) => {
       const view = viewFor(ctx, event, callId => backscanArgs(page.events, callId), scope)
@@ -3136,7 +3160,7 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
       },
 
       async history(request) {
-        const { sessionId, beforeSeq, maxMessages } = request.payload
+        const { sessionId, beforeSeq, maxMessages, turnWindow } = request.payload
         try {
           const source = await historySourceFor(sessionId)
           // Both awaits happen BEFORE the cut. Ensuring the recorded
@@ -3147,7 +3171,7 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
           // at N with a baseline folded to N+1.
           const scope = await presenterScopeFor(sessionId, sourceSession(source))
           const cut = historyCutOf(source, beforeSeq === undefined)
-          const page = historyPage(ctx, cut.events, beforeSeq, maxMessages, scope)
+          const page = historyPage(ctx, cut.events, beforeSeq, maxMessages, scope, turnWindow)
           return ok(request, {
             events: page.events,
             hasMore: page.hasMore,
@@ -3835,7 +3859,7 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
       },
 
       async history(request, signal) {
-        const { parentSessionId, childSessionId, mode, beforeSeq, maxMessages } = request.payload
+        const { parentSessionId, childSessionId, mode, beforeSeq, maxMessages, turnWindow } = request.payload
         const verified = await catalogChild(
           ctx,
           {
@@ -3905,7 +3929,7 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
             details: { childSessionId },
           })
         }
-        const page = historyPage(ctx, events, beforeSeq, maxMessages)
+        const page = historyPage(ctx, events, beforeSeq, maxMessages, undefined, turnWindow)
         return ok(request, { ...page, ...(projections === undefined ? {} : { projections }) })
       },
 

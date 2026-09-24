@@ -6,7 +6,6 @@
 	import Dropdown from '$lib/components/common/Dropdown.svelte';
 	import Tooltip from '$lib/components/common/Tooltip.svelte';
 	import DocumentDuplicate from '$lib/components/icons/DocumentDuplicate.svelte';
-	import Download from '$lib/components/icons/Download.svelte';
 	import Pin from '$lib/components/icons/Pin.svelte';
 	import PinSlash from '$lib/components/icons/PinSlash.svelte';
 	import Eye from '$lib/components/icons/Eye.svelte';
@@ -22,7 +21,6 @@
 
 	$: void user;
 
-	export let exportHandler: Function;
 	export let hideHandler: Function;
 	export let pinModelHandler: Function;
 	export let copyLinkHandler: Function;
@@ -119,16 +117,7 @@
 				</DropdownMenu.Item>
 			{/if}
 
-			<DropdownMenu.Item
-				class="select-none flex w-full gap-2 items-center px-3 py-1.5 text-sm font-medium cursor-pointer hover:bg-gray-50 dark:hover:bg-gray-800 rounded-md"
-				on:click={() => {
-					exportHandler();
-				}}
-			>
-				<Download />
 
-				<div class="flex items-center">{$i18n.t('Export')}</div>
-			</DropdownMenu.Item>
 		</DropdownMenu.Content>
 	</div>
 </Dropdown>

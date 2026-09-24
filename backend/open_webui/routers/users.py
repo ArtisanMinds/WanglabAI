@@ -297,8 +297,6 @@ async def get_user_permissisions(
 ############################
 class WorkspacePermissions(BaseModel):
     models: bool = False
-    models_import: bool = False
-    models_export: bool = False
 
 
 class SharingPermissions(BaseModel):

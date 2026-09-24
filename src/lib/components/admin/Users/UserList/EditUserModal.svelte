@@ -22,6 +22,7 @@
 	import UserProfileImage from '$lib/components/chat/Settings/Account/UserProfileImage.svelte';
 	import Spinner from '$lib/components/common/Spinner.svelte';
 	import {
+		formatCredit,
 		formatSubscriptionDate,
 		formatSubscriptionRemainingTime,
 		getSubscriptionNextUpdateAt,
@@ -468,9 +469,9 @@
 											<div class="text-xs space-y-3">
 												<div class="grid grid-cols-2 sm:grid-cols-3 gap-4">
 													<div>
-														<div class="text-gray-500 mb-0.5">{$i18n.t('Credit')}</div>
+														<div class="text-gray-500 mb-0.5">{$i18n.t('Cycle allowance')}</div>
 														<div class="text-gray-700 dark:text-gray-300 font-medium">
-															{_user.credit}
+															{subscriptionStatus.balance_reset?.reset_credit == null ? '-' : formatCredit(subscriptionStatus.balance_reset.reset_credit)}
 														</div>
 													</div>
 													<div>

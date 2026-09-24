@@ -529,6 +529,32 @@ describe('built-in conversation node Definitions', () => {
     })
   })
 
+  it('batches a burst of nested tool updates and immediately publishes the root result', () => {
+    const value = assembler([
+      at(0, 'turn/start', { turn: 1 }),
+      at(1, 'step/start', { turn: 1, step: 1 }),
+      at(2, 'tool/call', { turn: 1, step: 1, callId: 'root', name: 'code', arguments: '{}' }),
+    ])
+    const before = snapshot(value)
+    for (let index = 0; index < 32; index++) {
+      const publication = value.append(at(3 + index, 'tool/code-dispatch-start', {
+        turn: 1, step: 1, rootCallId: 'root', parentCallId: 'root',
+        subCallId: `child-${index}`, name: 'read', arguments: { path: `file-${index}` },
+      }))
+      expect(publication).toBe('animation-frame')
+      expect(snapshot(value)).toBe(before)
+    }
+    value.flush()
+    const running = node(snapshot(value), 'tool-call')
+    expect((running?.data as ToolChatData).root.subCalls).toHaveLength(32)
+    expect(value.append(at(35, 'tool/result', {
+      turn: 1, step: 1, message: toolResult('root', 'done'),
+    }, { surfaceOp: 'append' }))).toBe('immediate')
+    value.flush()
+    expect((node(snapshot(value), 'tool-call')?.data as ToolChatData).root).toMatchObject({ kind: 'tool-result' })
+    expect((node(snapshot(value), 'tool-call')?.data as ToolChatData).root.subCalls).toHaveLength(32)
+  })
+
   it('keeps one keyed Tool node from running through settlement and replays nested dispatch after prepend', () => {
     const value = assembler([
       at(1, 'turn/start', { turn: 1 }),

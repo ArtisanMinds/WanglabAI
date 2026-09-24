@@ -60,28 +60,50 @@ def validate_external_image_url(url: str):
     return True
 
 
+def _download_external_image(url: str, headers=None):
+    """Download an image, allowing bounded same-origin redirects and HTTPS upgrades."""
+    for attempt in range(4):
+        validate_external_image_url(url)
+        response = requests.get(url, headers=headers, allow_redirects=False, timeout=30)
+        try:
+            if response.is_redirect:
+                target = urllib.parse.urljoin(url, response.headers["Location"])
+                validate_external_image_url(target)
+                source = urllib.parse.urlsplit(url)
+                destination = urllib.parse.urlsplit(target)
+                same_origin = (source.scheme, source.netloc) == (
+                    destination.scheme, destination.netloc
+                )
+                https_upgrade = (
+                    source.scheme == "http" and destination.scheme == "https"
+                    and source.hostname == destination.hostname
+                    and source.port in (None, 80) and destination.port in (None, 443)
+                    and destination.username is None and destination.password is None
+                )
+                if not (same_origin or https_upgrade):
+                    raise ValueError("Image redirect changed origin")
+                if attempt == 3:
+                    raise ValueError("Too many image redirects")
+                url = target
+                continue
+
+            response.raise_for_status()
+            if not 200 <= response.status_code < 300 or not response.content:
+                raise ValueError("Image download returned no content")
+            content_type = response.headers.get("Content-Type", "").split(";", 1)[0].strip().lower()
+            if not content_type.startswith("image/"):
+                content_type = _guess_image_content_type(url)
+            if not content_type:
+                raise ValueError("URL does not point to an image")
+            return response.content, content_type
+        finally:
+            response.close()
+
+
 def get_image_data(data: str, headers=None):
     try:
         if data.startswith("http://") or data.startswith("https://"):
-            validate_external_image_url(data)
-            if headers:
-                r = requests.get(data, headers=headers, allow_redirects=False, timeout=30)
-            else:
-                r = requests.get(data, allow_redirects=False, timeout=30)
-
-            r.raise_for_status()
-            content_type = r.headers.get("content-type", "").split(";")[0].strip()
-            if content_type.split("/")[0] == "image":
-                mime_type = content_type
-                return r.content, mime_type
-
-            guessed = _guess_image_content_type(data)
-            if guessed:
-                mime_type = guessed
-                return r.content, mime_type
-
-            log.error("Url does not point to an image.")
-            return None, None
+            return _download_external_image(data, headers=headers)
         else:
             if "," in data:
                 header, encoded = data.split(",", 1)
@@ -232,14 +254,8 @@ async def save_generated_images_to_workspace(request, user):
 def get_image_base64_from_url(url: str, user=None) -> Optional[str]:
     try:
         if url.startswith("http"):
-            validate_external_image_url(url)
-            response = requests.get(url, allow_redirects=False, timeout=30)
-            response.raise_for_status()
-            image_data = response.content
+            image_data, content_type = _download_external_image(url)
             encoded_string = base64.b64encode(image_data).decode("utf-8")
-            content_type = response.headers.get("Content-Type", "image/png").split(
-                ";", 1
-            )[0]
             return f"data:{content_type};base64,{encoded_string}"
         else:
             path = urllib.parse.urlsplit(url).path
@@ -367,28 +383,7 @@ def convert_markdown_external_images_to_local(
             return f"![{alt_text}]({local_url})"
 
         try:
-            validate_external_image_url(url)
-
-            response = requests.get(url, timeout=30, allow_redirects=False)
-            response.raise_for_status()
-
-            content_type = response.headers.get("Content-Type", "image/jpeg")
-            content_type = content_type.split(";")[0].strip()
-
-            # Accept image content-type, or fall back to URL extension
-            if not content_type.startswith("image/"):
-                guessed = _guess_image_content_type(url)
-                if guessed:
-                    content_type = guessed
-                else:
-                    url_cache[url] = None
-                    return match.group(0)
-
-            image_data = response.content
-            if not image_data:
-                url_cache[url] = None
-                return match.group(0)
-
+            image_data, content_type = _download_external_image(url)
             _, local_url = upload_image(
                 request, image_data, content_type, metadata, user
             )

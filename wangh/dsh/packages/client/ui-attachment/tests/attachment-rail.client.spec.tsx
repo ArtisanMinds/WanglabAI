@@ -4,7 +4,7 @@
 // exclusive vertical-wheel pan, and the new-item end reveal.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { act, cleanup, fireEvent, render, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, within } from '@testing-library/react'
 import { AttachmentRail } from '../src/AttachmentRail.tsx'
 import type { AttachmentRailItem, AttachmentRailLabels } from '../src/AttachmentRail.tsx'
 
@@ -56,11 +56,10 @@ function stubGeometry(rail: HTMLElement, { scrollWidth, clientWidth }: { scrollW
 }
 
 describe('AttachmentRail', () => {
-  it('keeps the pasted-text action inside the hover preview without overlapping remove', async () => {
+  it('keeps the pasted-text action inside the card without exposing the pasted excerpt', () => {
     const pasted: AttachmentRailItem = {
       kind: 'file', id: 'paste', path: '/pending/paste.txt', alt: 'Pasted text', fileType: '3 lines',
-      openLabel: 'Open pasted text', removeLabel: 'Remove pasted text',
-      excerpt: 'First line\nSecond line\nThird line', restoreLabel: 'Paste as text',
+      openLabel: 'Open pasted text', removeLabel: 'Remove pasted text', restoreLabel: 'Paste as text',
     }
     const onOpen = vi.fn()
     const onRestoreText = vi.fn()
@@ -69,27 +68,21 @@ describe('AttachmentRail', () => {
       onOpen={onOpen} onRemove={onRemove} onRestoreText={onRestoreText} />)
     const rail = view.getByRole('group', { name: labels.group })
     const anchor = within(rail).getByRole('button', { name: 'Open pasted text' })
-    expect(anchor.title).toBe('')
-    expect(view.queryByRole('button', { name: 'Paste as text' })).toBeNull()
-    fireEvent.pointerEnter(anchor)
-    const restore = await view.findByRole('button', { name: 'Paste as text' })
-    expect(rail.contains(restore)).toBe(false)
-    expect(view.getByText(/First line/).textContent).toBe(pasted.excerpt)
-    fireEvent.pointerLeave(anchor)
-    fireEvent.pointerEnter(restore)
+    const restore = within(rail).getByRole('button', { name: 'Paste as text' })
+    expect(view.queryByText(/First line/)).toBeNull()
     fireEvent.click(restore)
     expect(onRestoreText).toHaveBeenCalledWith(pasted)
     expect(onOpen).not.toHaveBeenCalled()
-    fireEvent.pointerDown(document.body)
-    await waitFor(() => { expect(view.queryByRole('button', { name: 'Paste as text' })).toBeNull() })
+    fireEvent.click(anchor)
+    expect(onOpen).toHaveBeenCalledWith(pasted)
     fireEvent.click(within(rail).getByRole('button', { name: 'Remove pasted text' }))
     expect(onRemove).toHaveBeenCalledWith(pasted)
   })
 
-  it('opens pasted previews on touch activation and disables changes when locked', () => {
+  it('keeps pasted-file preview available and disables draft changes when locked', () => {
     const pasted: AttachmentRailItem = {
       kind: 'file', id: 'paste', path: '/pending/paste.txt', alt: '粘贴的文本', fileType: '2 行',
-      openLabel: '查看粘贴的文本', removeLabel: '移除粘贴的文本', excerpt: '一\n二', restoreLabel: '按文本粘贴',
+      openLabel: '查看粘贴的文本', removeLabel: '移除粘贴的文本', restoreLabel: '按文本粘贴',
     }
     const onOpen = vi.fn()
     const onRestoreText = vi.fn()
@@ -101,10 +94,27 @@ describe('AttachmentRail', () => {
     expect(restore.disabled).toBe(true)
     fireEvent.click(restore)
     expect(onRestoreText).not.toHaveBeenCalled()
-    const previewTitle = view.getAllByRole('button', { name: '查看粘贴的文本' }).find(button => !rail.contains(button))!
-    fireEvent.click(previewTitle)
     expect(onOpen).toHaveBeenCalledWith(pasted)
     expect(within(rail).getByRole<HTMLButtonElement>('button', { name: '移除粘贴的文本' }).disabled).toBe(true)
+  })
+
+  it('keeps completed attachments and byte progress in one horizontal rail', () => {
+    const file: AttachmentRailItem = {
+      kind: 'file', id: 'file', path: '/workspace/report.pdf', alt: 'report.pdf', fileType: 'PDF',
+      openLabel: 'Open report.pdf', removeLabel: 'Remove report.pdf',
+    }
+    const upload: AttachmentRailItem = {
+      kind: 'upload', id: 'upload:deck', uploadId: 'deck', alt: 'deck.pptx', phase: 'uploading',
+      percent: 87, status: 'Uploading', retryLabel: 'Retry upload', removeLabel: 'Cancel upload',
+    }
+    const onRemove = vi.fn()
+    const view = render(<AttachmentRail items={[file, upload]} labels={labels}
+      onOpen={vi.fn()} onRemove={onRemove} onRetryUpload={vi.fn()} />)
+    const rail = view.getByRole('group', { name: labels.group })
+    expect(within(rail).getByRole('button', { name: 'Open report.pdf' })).toBeTruthy()
+    expect(within(rail).getByRole('progressbar', { name: 'Uploading' }).getAttribute('aria-valuenow')).toBe('87')
+    fireEvent.click(within(rail).getByRole('button', { name: 'Cancel upload' }))
+    expect(onRemove).toHaveBeenCalledWith(upload)
   })
 
   it('renders thumbnails in order and routes open and remove clicks', () => {

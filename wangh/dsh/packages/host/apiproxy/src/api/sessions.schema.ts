@@ -208,12 +208,22 @@ export const sessionForkValueSchema = z.object({
   sessionId: sessionIdSchema,
 }) satisfies z.ZodType<Wire<ResponseValue<'session.fork'>>>
 
-/** session.history request payload (beforeSeq/maxMessages page backwards from the window tail). */
-export const sessionHistoryRequestSchema = z.object({
-  sessionId: sessionIdSchema,
+/** Shared backwards history window; Turn minima cannot exceed the message limit. */
+export const sessionHistoryWindowSchema = z.object({
   beforeSeq: z.number().int().nonnegative().optional(),
   maxMessages: z.number().int().positive().optional(),
-}) satisfies z.ZodType<Wire<RequestPayload<'session.history'>>>
+  turnWindow: z.object({
+    minMessages: z.number().int().positive(),
+    minTurns: z.number().int().positive(),
+  }).optional(),
+}).refine(value => value.turnWindow === undefined || value.turnWindow.minMessages <= (value.maxMessages ?? 50), {
+  message: 'turnWindow.minMessages must not exceed maxMessages',
+})
+
+/** session.history request payload. */
+export const sessionHistoryRequestSchema = sessionHistoryWindowSchema.and(z.object({
+  sessionId: sessionIdSchema,
+})) satisfies z.ZodType<Wire<RequestPayload<'session.history'>>>
 
 /** Complete provider/model selection. */
 const imageGenerationOptionsSchema = z.object({

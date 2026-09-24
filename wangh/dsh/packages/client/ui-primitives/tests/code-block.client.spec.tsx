@@ -58,7 +58,7 @@ describe('CodeBlock', () => {
     const block = view.container.querySelector('.md-code-block')!
     expect(block.getAttribute('data-collapsed')).toBe('true')
     fireEvent.click(view.getByRole('button', { name: '展开代码' }))
-    fireEvent.click(view.getByRole('button', { name: '启用自动换行' }))
+    fireEvent.click(view.getByRole('button', { name: '自动换行 - 关闭' }))
     expect(block.getAttribute('data-collapsed')).toBe('false')
     expect(block.getAttribute('data-wrapped')).toBe('true')
     view.rerender(<CodeBlock code="first line\nsecond line\nthird line" lang="text" wrap={false} collapsed />)

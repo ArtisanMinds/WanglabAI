@@ -172,6 +172,7 @@ type Settings = {
 	busyEnterBehavior?: 'queue' | 'steer';
 	transcriptView?: 'normal' | 'compact';
 	renderMarkdownInPreviews?: boolean;
+	renderCodeBlocks?: boolean;
 
 	system?: string;
 	seed?: number;

@@ -33,7 +33,7 @@
 	export let role = '';
 
 	export let profile = false;
-	export let help = false;
+	export let help = true;
 
 	export let className = 'max-w-[240px]';
 	export let align = 'end';
@@ -192,21 +192,14 @@
 			{/if}
 
 			{#if help}
-				<hr class=" border-gray-50/30 dark:border-gray-800/30 my-1 p-0" />
-
-				<!-- {$i18n.t('Help')} -->
-
 					<DropdownMenu.Item
 						class="flex rounded-xl py-1.5 px-3 w-full hover:bg-gray-50 dark:hover:bg-gray-800 transition cursor-pointer select-none"
-						id="chat-share-button"
+						id="view-updates-button"
 						on:click={async () => {
 							show = false;
+							if ($mobile) showSidebar.set(false);
+							await tick();
 							showChangelog.set(true);
-
-							if ($mobile) {
-								await tick();
-								showSidebar.set(false);
-							}
 						}}
 					>
 						<div class=" self-center mr-3">

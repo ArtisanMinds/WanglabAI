@@ -5,8 +5,8 @@ import type {
 } from '@deepseek-ai/dsh-client-runtime/client'
 import { isAppendSurfaceEvent } from '@deepseek-ai/dsh-client-runtime/client'
 import type {} from '@deepseek-ai/dsh-tools/types'
-import type { ToolChatData } from '../contract/chat-nodes.ts'
-import { CHAT_SYNTHETIC_SEQ_OFFSETS, chatNode } from './common.ts'
+import type { ChatNode, ToolChatData } from '../contract/chat-nodes.ts'
+import { CHAT_SYNTHETIC_SEQ_OFFSETS, chatNode, contextLocation } from './common.ts'
 
 declare module '@deepseek-ai/dsh-client-ui-conversation/client' {
   interface ChatNodeDataMap {
@@ -258,13 +258,19 @@ export const toolDefinition: ConversationNodeDefinition<ToolState> = {
     }
     return updateDispatch(context.state, match)
   },
+  publication: match => match.event.type === 'tool/code-dispatch-start' || match.event.type === 'tool/code-dispatch'
+    ? 'animation-frame' : 'immediate',
   buildViewNode: (context) => {
     const state = context.state ?? fallbackState(context)
     if (state === undefined) return null
     const projected = projectBlock(state.root, state, interruption(context))
     const anchor = context.start?.event.seq
       ?? ('kind' in state.root ? state.root.seq : context.matches[0]?.event.seq ?? 0)
-    return chatNode(context, 'tool-call', anchor, { root: projected } satisfies ToolChatData)
+    const current = context.current.get('chat') as ChatNode<'tool-call'> | null | undefined
+    const location = contextLocation(context)
+    const data = current?.data.root === projected ? current.data : { root: projected } satisfies ToolChatData
+    if (current?.data === data && current.anchorSeq === anchor && current.location === location) return current
+    return chatNode(context, 'tool-call', anchor, data, { location })
   },
 }
 

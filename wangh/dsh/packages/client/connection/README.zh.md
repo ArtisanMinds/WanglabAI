@@ -12,7 +12,7 @@ node 半侧在桥接或 upgrade 前守卫 `/api` 下的每个入口（`src/api-r
 
 `/api/events.mux` 与 `/api/events.host` 各接受一条 WebSocket upgrade，并只向浏览器发送对应的 `ServerRequest` 文本消息；客户端不会在这些 socket 上发送业务数据。任一 socket 结束都会使当前 connection generation 失败并重建两条流，连接就绪仍要求两条 socket 均已打开且 `host.describe` HTTP 调用成功。Host teardown 会终止两条 socket、中止各自的 source，并等待 source 清理完成后再返回。普通网络 GET 这些路径会返回 426，不保留 SSE（Server-Sent Events）回退；`toFetchHandler` 的 SSE 编解码只服务进程内同构载体。
 
-浏览器流被取消或收到 socket 错误时立即结束迭代器，不等待关闭握手。迟到的帧被忽略，监听器被释放，既有控制器可以继续重连。已经取消的流不会创建 socket。
+浏览器流被取消或收到 socket 错误时立即结束迭代器，不等待关闭握手。取消会清空已排队的帧并忽略迟到的帧，同时释放唯一等待中的读取方及其监听器，既有控制器可以继续重连。正常关闭 socket 时仍会交付关闭前收到的帧。已经取消的流不会创建 socket。
 
 网络和进程内载体均通过 `session.setPermission` 提交权限选择，只更新目标会话的权限投影，不新增命令记录。进程内测试载体不持有存活终端。
 

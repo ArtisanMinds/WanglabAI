@@ -4,8 +4,8 @@
 	import { getContext } from 'svelte';
 	const i18n = getContext('i18n');
 
-	import { models } from '$lib/stores';
-	import { getModels, invalidateModelsCache } from '$lib/apis';
+	import { models, config as backendConfig } from '$lib/stores';
+	import { getBackendConfig, getModels, invalidateModelsCache } from '$lib/apis';
 	import { deleteAllModels } from '$lib/apis/models';
 	import { getModelsConfig, setModelsConfig } from '$lib/apis/configs';
 	import { getTaskConfig, updateTaskConfig } from '$lib/apis/tasks';
@@ -43,6 +43,11 @@
 	let loading = false;
 	let uploadingIcon = false;
 	let showResetModal = false;
+	$: selectableModels = catalog.filter(
+		(model) =>
+			(model.is_active ?? model.info?.is_active ?? true) &&
+			!(model.meta ?? model.info?.meta)?.hidden
+	);
 
 	$: if (show) {
 		init();
@@ -99,7 +104,10 @@
 			if (res) {
 				await updateTaskConfig(localStorage.token, taskConfig);
 				invalidateModelsCache();
-				models.set(await getModels(localStorage.token));
+				await Promise.all([
+					getModels(localStorage.token).then((value) => models.set(value)),
+					getBackendConfig().then((value) => backendConfig.set(value))
+				]);
 				toast.success($i18n.t('Models configuration saved successfully'));
 				await initHandler();
 				show = false;
@@ -205,7 +213,7 @@
 												tooltip={$i18n.t(
 													'Initial pinned models for new users, limited to models they can access.'
 												)}
-												models={$models}
+												models={selectableModels}
 												bind:modelIds={defaultPinnedModelIds}
 												multiple={true}
 											/>
@@ -215,7 +223,7 @@
 												tooltip={$i18n.t(
 													'Initial model choices for new users, limited to models they can access.'
 												)}
-												models={$models}
+												models={selectableModels}
 												bind:modelIds={defaultModelIds}
 												multiple={false}
 											/>

@@ -12,7 +12,15 @@ describe('administrator model groups', () => {
 	});
 
 	it('creates no company groups without configured groups or models', () => {
-		expect(collectModelGroups([], [])).toEqual([{ name: 'Default' }]);
+		expect(collectModelGroups([], [])).toEqual([]);
+	});
+
+	it('derives groups from current tags while retaining matching order and icons', () => {
+		const models = [{ id: 'flash', tags: [{ name: 'DeepSeek' }] }];
+		expect(collectModelGroups(models, [
+			{ name: 'Old empty group' }, { name: 'DeepSeek', icon_url: '/deepseek.png' },
+			{ name: 'Default' }
+		])).toEqual([{ name: 'DeepSeek', icon_url: '/deepseek.png' }]);
 	});
 
 	it('keeps an explicit unassigned model in Default instead of its connection group', () => {

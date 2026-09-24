@@ -54,6 +54,8 @@ Embedded startup publishes `wangh:dsh:runtime-state` after the host-owned Sessio
 
 ## Conversation assembly
 
+History requests prefer complete Turns with at least 50 messages and two Turns, capped at 500 messages or available history. The tail includes unfinished output. Earlier pages stay contiguous and preserve message provenance; a reconnect invalidates outstanding page responses so they cannot overwrite the rebuilt window. The same policy applies to subagent transcripts.
+
 Blank-session promotion backfills history while the existing event window continues rendering live chunks. Only one history request runs at a time; a failed backfill preserves the visible window and permits a later retry. Installing history retains live events newer than its last sequence, and cold or loading sessions buffer incoming events until their window opens.
 
 Each `Session` gives its contiguous event window to a `ConversationNodeAssembler`. Plugins register business Definitions that map one event to a stable `{kind, id}`, create State at the unique start event, fold correlated updates, and build final nodes for registered view targets. The assembler owns the Context index, read-only predecessor lookup, and a reference-stable Turn/Step Location index. A live append evaluates each Definition once and updates only the matched Context; loading an older page preserves existing Context and node identities, matches only the newly prepended events, and replays Contexts whose predecessor or Location facts changed. Full replacement is reserved for open, resync, and gap repair.

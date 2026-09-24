@@ -49,22 +49,7 @@
 				<Switch bind:state={permissions.workspace.models} />
 			</div>
 
-			{#if permissions.workspace.models}
-				<div class="ml-2 flex flex-col gap-2 pt-0.5 pb-1">
-					<div class="flex w-full justify-between">
-						<div class="self-center text-xs">
-							{$i18n.t('Import Models')}
-						</div>
-						<Switch bind:state={permissions.workspace.models_import} />
-					</div>
-					<div class="flex w-full justify-between">
-						<div class="self-center text-xs">
-							{$i18n.t('Export Models')}
-						</div>
-						<Switch bind:state={permissions.workspace.models_export} />
-					</div>
-				</div>
-			{:else if defaultPermissions?.workspace?.models}
+			{#if !permissions.workspace.models && defaultPermissions?.workspace?.models}
 				<div class="pb-0.5">
 					<div class="text-xs text-gray-500">
 						{$i18n.t('This is a default user permission and will remain enabled.')}

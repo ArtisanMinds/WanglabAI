@@ -114,6 +114,27 @@ c &= \frac{3}{4}
     expect(live.container.querySelector('.katex')).toBe(formula)
   })
 
+  it.each(['```', '~~~~'])('renders a closed %s math fence before the reply finishes', (fence) => {
+    const source = `${fence}math\n\\frac{1}{2}`
+    const live = render(<MarkdownText text={source} streaming />)
+    expect(live.container.querySelector('.katex')).toBeNull()
+    const complete = `${source}\n${fence}`
+    live.rerender(<MarkdownText text={complete} streaming />)
+    expect(live.container.querySelectorAll('.katex-display')).toHaveLength(1)
+    const formula = live.container.querySelector('.katex')
+    live.rerender(<MarkdownText text={`${complete}\n\nMore explanation.\n\nNext.\n\nLast.`} streaming />)
+    expect(live.container.querySelector('.katex')).toBe(formula)
+    expect(live.container.querySelector('annotation')?.textContent).toContain(String.raw`\frac{1}{2}`)
+    expect(live.container.querySelector('pre')).toBeNull()
+  })
+
+  it('handles math fences inside lists without consuming later code blocks', () => {
+    const source = '- Formula\n\n  ```math\n  x^2\n  ```\n\n```ts\nconst x = 1\n```'
+    const live = render(<MarkdownText text={source} streaming />)
+    expect(live.container.querySelector('li .katex-display')).not.toBeNull()
+    expect(live.container.querySelector('pre code')?.textContent).toContain('const x = 1')
+  })
+
   it('preserves native MathML and SVG namespaces for assistive readers and roots', () => {
     const { container } = render(<MarkdownText text={String.raw`$\sqrt{\frac{a}{b}}$`} />)
     expect(container.querySelector('math')?.namespaceURI).toBe('http://www.w3.org/1998/Math/MathML')

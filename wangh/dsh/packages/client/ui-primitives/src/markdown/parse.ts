@@ -1,6 +1,6 @@
 /** Shared Markdown grammars; streaming and settled messages use the same math nodes. */
 
-import type { Root } from 'mdast'
+import type { Code, Root } from 'mdast'
 import { fromMarkdown } from 'mdast-util-from-markdown'
 import type { Extension, Handle } from 'mdast-util-from-markdown'
 import { gfmFromMarkdown } from 'mdast-util-gfm'
@@ -22,6 +22,13 @@ declare module 'mdast-util-math' {
   interface InlineMathData extends MathPresentationData {}
 }
 
+declare module 'mdast' {
+  interface CodeData {
+    /** A parser-confirmed closing fence permits math preview before the reply finishes. */
+    mathFenceClosed?: boolean
+  }
+}
+
 const gfmSyntax = [gfm(), cjkFriendlyStrong()]
 const gfmNodes = gfmFromMarkdown()
 const mathNodes = mathFromMarkdown()
@@ -35,6 +42,17 @@ const mathPresentation: Extension = {
   ...mathNodes,
   exit: {
     ...mathNodes.exit,
+    codeFencedFence() {
+      // Reuse mdast-util-from-markdown's fence handler and record closure in
+      // the same pass; source offsets for code editing remain unchanged.
+      if (this.data.flowCodeInside) {
+        const node = this.stack.findLast(entry => entry.type === 'code') as Code
+        if (node.lang === 'math') node.data = { ...node.data, mathFenceClosed: true }
+        return
+      }
+      this.buffer()
+      this.data.flowCodeInside = true
+    },
     mathFlowFence(token) {
       const node = this.stack.findLast(entry => entry.type === 'math') as Math
       node.data = { ...node.data, mathPending: this.data.mathFlowInside !== true }

@@ -1139,14 +1139,17 @@ describe('WorkspaceFilePanel', () => {
     })
 
     const file = new File(['quarterly'], 'report.txt', { type: 'text/plain' })
-    const uploadButton = screen.getByRole('button', { name: '上传文件' })
+    const uploadButton = screen.getByRole('button', { name: '上传附件' }) as HTMLButtonElement
     await vi.waitFor(() => {
-      expect(uploadButton.getAttribute('aria-disabled')).toBe('false')
+      expect(uploadButton.disabled).toBe(false)
     })
+    const input = document.querySelector<HTMLInputElement>('input[data-workspace-upload]')!
+    const openPicker = vi.spyOn(input, 'click')
     fireEvent.click(uploadButton)
-    const input = document.querySelector<HTMLInputElement>('input[type="file"]')
-    expect(input).not.toBeNull()
-    fireEvent.change(input as HTMLInputElement, { target: { files: [file] } })
+    fireEvent.click(await screen.findByRole('menuitem', { name: '上传文件' }))
+    expect(openPicker).toHaveBeenCalledOnce()
+    expect(screen.queryByRole('menu')).toBeNull()
+    fireEvent.change(input, { target: { files: [file] } })
 
     await vi.waitFor(() => {
       expect(uploadFile).toHaveBeenCalledWith('/workspace/reports', file, expect.any(AbortSignal), expect.any(Function))
@@ -1346,10 +1349,10 @@ describe('WorkspaceFilePanel', () => {
       />,
     )
 
-    const uploadButton = await screen.findByRole('button', { name: '上传文件' })
+    const uploadButton = await screen.findByRole('button', { name: '上传附件' }) as HTMLButtonElement
     await screen.findByText('此文件夹为空')
     await vi.waitFor(() => {
-      expect(uploadButton.getAttribute('aria-disabled')).toBe('false')
+      expect(uploadButton.disabled).toBe(false)
       expect(fs.listDirectory).toHaveBeenCalledWith(undefined, expect.any(AbortSignal), SESSION)
     })
     const file = new File(['draft'], 'draft.txt', { type: 'text/plain' })
@@ -1359,6 +1362,31 @@ describe('WorkspaceFilePanel', () => {
 
     await vi.waitFor(() => {
       expect(uploadFile).toHaveBeenCalledWith(root.path, file, expect.any(AbortSignal), expect.any(Function))
+    })
+  })
+
+  it('opens the folder picker from attachments and preserves nested paths', async () => {
+    const fs = {
+      listDirectory: vi.fn(async () => listing('/workspace')),
+      readFile: vi.fn(),
+    }
+    const uploadFile = vi.fn(async () => 'project/docs/report.txt')
+    render(<WorkspaceFilePanel sessionId={SESSION} cwd="/workspace" workspaces={fs}
+      uploadFile={uploadFile} onOpenFile={noopOpenFile} t={t} />)
+    const button = await screen.findByRole('button', { name: '上传附件' }) as HTMLButtonElement
+    await vi.waitFor(() => { expect(button.disabled).toBe(false) })
+    const input = document.querySelector<HTMLInputElement>('input[webkitdirectory]')!
+    const openPicker = vi.spyOn(input, 'click')
+    fireEvent.click(button)
+    fireEvent.click(await screen.findByRole('menuitem', { name: '上传文件夹' }))
+    expect(openPicker).toHaveBeenCalledOnce()
+    expect(screen.queryByRole('menu')).toBeNull()
+
+    const file = new File(['report'], 'report.txt', { type: 'text/plain' })
+    Object.defineProperty(file, 'webkitRelativePath', { value: 'project/docs/report.txt' })
+    fireEvent.change(input, { target: { files: [file] } })
+    await vi.waitFor(() => {
+      expect(uploadFile).toHaveBeenCalledWith('/workspace/project/docs', file, expect.any(AbortSignal), expect.any(Function))
     })
   })
 

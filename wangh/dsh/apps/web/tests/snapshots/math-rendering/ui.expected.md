@@ -11,7 +11,7 @@
   - tablist:
     - tab "Chat" [selected]
     - tab "Trajectory"
-- text: Render this mathematical proof.
+- text: Render this mathematical proof. {{clock}}
 - button "Copy":
   - img
 - heading "Math rendering" [level=2]
@@ -34,21 +34,38 @@
         - math: θ
       - cell:
         - math: 1 5
+- button "Copy":
+  - img
+- button "Download CSV":
+  - img
+- button "Collapse code" [expanded]: latex
+- button "Source" [pressed]
+- button "Edit code":
+  - img
+- button "Word wrap - Off"
+- button "Copy":
+  - img
+- heading "Topology-Guided Navigation" [level=4]
+- paragraph:
+  - text: The flow rate is
+  - math: 10 m L / m i n
+  - text: .
+- math: x = a b
 - paragraph: MATH_RENDERING_DONE
 - button "Copy":
   - img
 - button "Branch into a new conversation":
   - img
+- button "Usage"
+- button "Time {{duration}}"
+- text: {{clock}}
+- navigation "Message navigation":
+  - 'button "Go to message: Render this mathematical proof."'
+- button "Expand composer"
 - textbox "Message the agent"
 - button "Upload files":
   - img
-- button "Commands":
-  - img
 - 'button "Access mode, current: Workspace Write"': Workspace Write
-- button "Extensions":
-  - img
-  - text: Extensions
-  - img
 - button "Select model, current DeepSeek-V4-Flash":
   - text: DeepSeek-V4-Flash
   - img

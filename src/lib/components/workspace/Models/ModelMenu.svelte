@@ -10,7 +10,6 @@
 	import Tags from '$lib/components/chat/Tags.svelte';
 	import ArchiveBox from '$lib/components/icons/ArchiveBox.svelte';
 	import DocumentDuplicate from '$lib/components/icons/DocumentDuplicate.svelte';
-	import Download from '$lib/components/icons/Download.svelte';
 	import ArrowUpCircle from '$lib/components/icons/ArrowUpCircle.svelte';
 	import Pin from '$lib/components/icons/Pin.svelte';
 	import PinSlash from '$lib/components/icons/PinSlash.svelte';
@@ -27,7 +26,6 @@
 
 	export let editHandler: Function;
 	export let cloneHandler: Function;
-	export let exportHandler: Function;
 	export let copyLinkHandler: Function;
 
 	export let hideHandler: Function;
@@ -182,18 +180,7 @@
 				<div class="flex items-center">{$i18n.t('Copy Link')}</div>
 			</DropdownMenu.Item>
 
-			{#if writeAccess && ($currentUser?.role === 'admin' || $currentUser?.permissions?.workspace?.models_export)}
-				<DropdownMenu.Item
-					class="select-none flex gap-2 items-center px-3 py-1.5 text-sm  cursor-pointer hover:bg-gray-50 dark:hover:bg-gray-800 rounded-xl"
-					on:click={() => {
-						exportHandler();
-					}}
-				>
-					<Download />
 
-					<div class="flex items-center">{$i18n.t('Export')}</div>
-				</DropdownMenu.Item>
-			{/if}
 
 			{#if writeAccess}
 				<hr class="border-gray-50/30 dark:border-gray-800/30 my-1" />

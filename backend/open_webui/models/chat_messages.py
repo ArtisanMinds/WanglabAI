@@ -61,6 +61,7 @@ class ChatMessage(Base):
 
     __table_args__ = (
         Index("chat_message_chat_parent_idx", "chat_id", "parent_id"),
+        Index("chat_message_chat_user_idx", "chat_id", "user_id"),
         Index("chat_message_model_created_idx", "model_id", "created_at"),
         Index("chat_message_user_created_idx", "user_id", "created_at"),
     )
@@ -99,6 +100,72 @@ class ChatMessageModel(BaseModel):
 
 
 class ChatMessageTable:
+    @staticmethod
+    def _usage(data: dict) -> Optional[dict]:
+        usage = data.get("usage")
+        if usage:
+            return usage
+        info = data.get("info")
+        return info.get("usage") if isinstance(info, dict) else None
+
+    def _apply_message_data(self, message: ChatMessage, data: dict, now: int) -> None:
+        if "role" in data:
+            message.role = data["role"]
+        if "parent_id" in data or "parentId" in data:
+            message.parent_id = data.get("parent_id") or data.get("parentId")
+        if "content" in data:
+            message.content = data.get("content")
+        if "output" in data:
+            message.output = data.get("output")
+        if "model_id" in data or "model" in data:
+            message.model_id = data.get("model_id") or data.get("model")
+        if "files" in data:
+            message.files = data.get("files")
+        if "sources" in data:
+            message.sources = data.get("sources")
+        if "embeds" in data:
+            message.embeds = data.get("embeds")
+        if "done" in data:
+            message.done = data.get("done", True)
+        if "status_history" in data or "statusHistory" in data:
+            message.status_history = data.get("status_history") or data.get(
+                "statusHistory"
+            )
+        if "error" in data:
+            message.error = data.get("error")
+        usage = self._usage(data)
+        if usage:
+            message.usage = usage
+        message.updated_at = now
+
+    def _new_message(
+        self,
+        composite_id: str,
+        chat_id: str,
+        user_id: str,
+        data: dict,
+        now: int,
+    ) -> ChatMessage:
+        return ChatMessage(
+            id=composite_id,
+            chat_id=chat_id,
+            user_id=user_id,
+            role=data.get("role", "user"),
+            parent_id=data.get("parent_id") or data.get("parentId"),
+            content=data.get("content"),
+            output=data.get("output"),
+            model_id=data.get("model_id") or data.get("model"),
+            files=data.get("files"),
+            sources=data.get("sources"),
+            embeds=data.get("embeds"),
+            done=data.get("done", True),
+            status_history=data.get("status_history") or data.get("statusHistory"),
+            error=data.get("error"),
+            usage=self._usage(data),
+            created_at=data.get("timestamp", now),
+            updated_at=now,
+        )
+
     def upsert_message(
         self,
         message_id: str,
@@ -112,46 +179,12 @@ class ChatMessageTable:
         db_context = nullcontext(db) if db is not None else get_db_context()
         with db_context as db:
             now = int(time.time())
-            timestamp = data.get("timestamp", now)
-
             # Use composite ID: {chat_id}-{message_id}
             composite_id = f"{chat_id}-{message_id}"
 
             existing = db.get(ChatMessage, composite_id)
             if existing:
-                # Update existing
-                if "role" in data:
-                    existing.role = data["role"]
-                if "parent_id" in data:
-                    existing.parent_id = data.get("parent_id") or data.get("parentId")
-                if "content" in data:
-                    existing.content = data.get("content")
-                if "output" in data:
-                    existing.output = data.get("output")
-                if "model_id" in data or "model" in data:
-                    existing.model_id = data.get("model_id") or data.get("model")
-                if "files" in data:
-                    existing.files = data.get("files")
-                if "sources" in data:
-                    existing.sources = data.get("sources")
-                if "embeds" in data:
-                    existing.embeds = data.get("embeds")
-                if "done" in data:
-                    existing.done = data.get("done", True)
-                if "status_history" in data or "statusHistory" in data:
-                    existing.status_history = data.get("status_history") or data.get(
-                        "statusHistory"
-                    )
-                if "error" in data:
-                    existing.error = data.get("error")
-                # Extract usage - check direct field first, then info.usage
-                usage = data.get("usage")
-                if not usage:
-                    info = data.get("info", {})
-                    usage = info.get("usage") if info else None
-                if usage:
-                    existing.usage = usage
-                existing.updated_at = now
+                self._apply_message_data(existing, data, now)
                 if commit:
                     db.commit()
                     db.refresh(existing)
@@ -159,31 +192,8 @@ class ChatMessageTable:
                     db.flush()
                 return ChatMessageModel.model_validate(existing)
             else:
-                # Insert new
-                # Extract usage - check direct field first, then info.usage
-                usage = data.get("usage")
-                if not usage:
-                    info = data.get("info", {})
-                    usage = info.get("usage") if info else None
-                message = ChatMessage(
-                    id=composite_id,
-                    chat_id=chat_id,
-                    user_id=user_id,
-                    role=data.get("role", "user"),
-                    parent_id=data.get("parent_id") or data.get("parentId"),
-                    content=data.get("content"),
-                    output=data.get("output"),
-                    model_id=data.get("model_id") or data.get("model"),
-                    files=data.get("files"),
-                    sources=data.get("sources"),
-                    embeds=data.get("embeds"),
-                    done=data.get("done", True),
-                    status_history=data.get("status_history")
-                    or data.get("statusHistory"),
-                    error=data.get("error"),
-                    usage=usage,
-                    created_at=timestamp,
-                    updated_at=now,
+                message = self._new_message(
+                    composite_id, chat_id, user_id, data, now
                 )
                 db.add(message)
                 if commit:
@@ -192,6 +202,69 @@ class ChatMessageTable:
                 else:
                     db.flush()
                 return ChatMessageModel.model_validate(message)
+
+    def upsert_messages(
+        self,
+        chat_id: str,
+        user_id: str,
+        messages: dict[str, dict],
+        db: Optional[Session] = None,
+        commit: bool = True,
+        update_existing_ids: Optional[set[str]] = None,
+    ) -> None:
+        """Insert missing messages and update only the requested existing rows."""
+        writable = {
+            message_id: data
+            for message_id, data in messages.items()
+            if isinstance(data, dict)
+            and (data.get("role") or "content" in data)
+        }
+        if not writable:
+            return
+
+        db_context = nullcontext(db) if db is not None else get_db_context()
+        with db_context as db:
+            now = int(time.time())
+            composite_ids = [f"{chat_id}-{message_id}" for message_id in writable]
+            existing_ids = {
+                row_id
+                for (row_id,) in db.query(ChatMessage.id)
+                .filter(ChatMessage.id.in_(composite_ids))
+                .all()
+            }
+            requested_updates = (
+                existing_ids
+                if update_existing_ids is None
+                else {
+                    f"{chat_id}-{message_id}"
+                    for message_id in update_existing_ids
+                }
+                & existing_ids
+            )
+            existing = {}
+            if requested_updates:
+                existing = {
+                    row.id: row
+                    for row in db.query(ChatMessage)
+                    .filter(ChatMessage.id.in_(requested_updates))
+                    .all()
+                }
+            for message_id, data in writable.items():
+                composite_id = f"{chat_id}-{message_id}"
+                message = existing.get(composite_id)
+                if composite_id not in existing_ids:
+                    db.add(
+                        self._new_message(
+                            composite_id, chat_id, user_id, data, now
+                        )
+                    )
+                elif message is not None:
+                    self._apply_message_data(message, data, now)
+
+            if commit:
+                db.commit()
+            else:
+                db.flush()
 
     def get_message_by_id(
         self, id: str, db: Optional[Session] = None

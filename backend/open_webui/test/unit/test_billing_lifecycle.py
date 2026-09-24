@@ -114,6 +114,9 @@ async def test_issued_request_survives_stop_missing_body_and_repeated_finalizati
         assert Agents.usage_totals(run.id, db=db)["input_tokens"] == 17
         assert db.query(CreditLog).count() == 1
         assert db.query(Credit).one().credit == Decimal("9.99895")
+        charges = billing_records(user_ids=[user.id])
+        assert db.scalar(select(func.sum(charges.c.total_cost))) == Decimal("0.00105")
+        assert Agents.usage_totals(run.id, db=db)["total_price"] == 0.00105
 
 
 @pytest.mark.asyncio
@@ -137,15 +140,15 @@ async def test_edit_and_branch_pay_only_for_new_requests_even_with_identical_pro
         assert db.query(CreditLog).count() == 3
         charges = billing_records(user_ids=[user.id])
         assert db.scalar(select(func.sum(charges.c.total_tokens))) == 36
-        assert db.scalar(select(func.sum(charges.c.total_cost))) == Decimal("0.006")
+        assert db.scalar(select(func.sum(charges.c.total_cost))) == Decimal("0.0063")
         assert db.query(Credit).one().credit == Decimal("9.9937")
         assert {
             Decimal(str(log.summary["usage"]["total_price"]))
             for log in db.query(CreditLog).all()
-        } == {Decimal("0.002")}
+        } == {Decimal("0.0021")}
 
 
-def test_historical_billing_log_displays_upstream_cost():
+def test_billing_log_displays_the_original_settled_amount():
     log = CreditLogSimpleModel.model_validate(
         {
             "user_id": "owner",
@@ -162,8 +165,8 @@ def test_historical_billing_log_displays_upstream_cost():
     )
 
     usage = log.detail.usage.model_dump()
-    assert usage["total_cost"] == Decimal("0.002")
-    assert usage["total_price"] == Decimal("0.002")
+    assert usage["total_cost"] == Decimal("0.0021")
+    assert usage["total_price"] == Decimal("0.0021")
 
 
 @pytest.mark.asyncio
@@ -183,6 +186,8 @@ async def test_delayed_image_receipts_keep_upstream_cost(billing_runtime, model)
         assert db.query(CreditLog).count() == 1
         assert db.query(AgentUsage).one().cost["new_api_billing_multiplier"] == "1"
         assert Agents.usage_totals(run.id, db=db)["total_price"] == 0.5
+        charges = billing_records(user_ids=[user.id])
+        assert db.scalar(select(func.sum(charges.c.total_cost))) == Decimal("0.5")
 
 
 @pytest.mark.asyncio

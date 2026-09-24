@@ -1,12 +1,12 @@
 <script lang="ts">
 	import { getContext } from 'svelte';
-	import Sortable from 'sortablejs';
+	import { sortableList } from '$lib/actions/sortable';
+	import ReorderHandle from '$lib/components/common/ReorderHandle.svelte';
 	import { models, settings, config } from '$lib/stores';
 	import { groupModelDirectory, modelGroupName } from '$lib/utils/model-groups';
 	import IconButton from '$lib/components/common/IconButton.svelte';
 	import CheckCircle from '$lib/components/icons/CheckCircle.svelte';
 	import Pin from '$lib/components/icons/Pin.svelte';
-	import MenuLines from '$lib/components/icons/MenuLines.svelte';
 	import ArrowUturnLeft from '$lib/components/icons/ArrowUturnLeft.svelte';
 
 	export let saveSettings: (updated?: Record<string, unknown>) => Promise<boolean>;
@@ -31,13 +31,11 @@
 			modelOrder: [...ids, ...($settings.modelOrder ?? []).filter((id) => !ids.includes(id))]
 		});
 	}
-	function sortable(node: HTMLElement, pinned: boolean) {
-		const instance = new Sortable(node, {
-			animation: 140, handle: '[data-model-drag]', draggable: '[data-model-id]',
-			delay: 120, delayOnTouchOnly: true,
-			onEnd: () => saveOrder(Array.from(node.querySelectorAll<HTMLElement>('[data-model-id]')).map((row) => row.dataset.modelId!), pinned)
-		});
-		return { destroy: () => instance.destroy() };
+	function moveModel(section, from: number, to: number) {
+		const ids = section.items.map((model) => model.id);
+		const [id] = ids.splice(from, 1);
+		ids.splice(to, 0, id);
+		saveOrder(ids, section.pinned);
 	}
 </script>
 
@@ -53,19 +51,10 @@
 					<span class="flex items-center justify-center">{#if section.pinned}<Pin className="size-4" />{:else}<img class="size-4 object-contain" src={`/api/v1/models/group/profile/image?name=${encodeURIComponent(section.name)}`} alt="" loading="lazy" />{/if}</span>
 					<span>{section.name}</span>
 				</h3>
-				<div use:sortable={section.pinned}>
-					{#each section.items as model (model.id)}
-						<div data-model-id={model.id} class="group flex min-h-10 min-w-0 items-center gap-1 rounded-lg px-1 py-1 hover:bg-gray-50 dark:hover:bg-gray-850">
-							<button type="button" data-model-drag class="size-7 shrink-0 cursor-grab text-gray-400 transition-colors hover:text-gray-800 focus-visible:text-gray-800 dark:text-gray-500 dark:hover:text-gray-200 dark:focus-visible:text-gray-200" aria-label={$i18n.t('Reorder {{name}}', { name: model.name })} title={$i18n.t('Reorder {{name}}', { name: model.name })} on:keydown={(event) => {
-								if (!['ArrowUp', 'ArrowDown'].includes(event.key)) return;
-								event.preventDefault();
-								const ids = section.items.map((item) => item.id);
-								const from = ids.indexOf(model.id);
-								const to = from + (event.key === 'ArrowUp' ? -1 : 1);
-								if (to < 0 || to >= ids.length) return;
-								[ids[from], ids[to]] = [ids[to], ids[from]];
-								saveOrder(ids, section.pinned);
-							}}><MenuLines className="size-4 mx-auto" /></button>
+				<div use:sortableList={{ move: (from, to) => moveModel(section, from, to) }}>
+					{#each section.items as model, index (model.id)}
+						<div data-sort-item data-model-id={model.id} class="group flex min-h-10 min-w-0 items-center gap-1 rounded-lg px-1 py-1 hover:bg-gray-50 dark:hover:bg-gray-850">
+							<ReorderHandle name={model.name} {index} count={section.items.length} onMove={(from, to) => moveModel(section, from, to)} />
 							<span class="min-w-0 flex-1 truncate" title={model.name}>{model.name}</span>
 							<IconButton className={defaultModel === model.id ? '!text-emerald-600 dark:!text-emerald-400' : '!text-gray-400 hover:!text-gray-800 dark:!text-gray-500 dark:hover:!text-gray-200'} label={$i18n.t(defaultModel === model.id ? 'Default model' : 'Set as default model')} aria-pressed={defaultModel === model.id} on:click={() => saveSettings({ models: [model.id] })}>
 								<CheckCircle className="size-4" />

@@ -94,23 +94,27 @@ def _search_content_sql(dialect: str, key: str) -> str:
     normalized = _search_message_text_sql(dialect, "message.content")
     if dialect == "sqlite":
         return f"""(
-            EXISTS (SELECT 1 FROM json_each(Chat.chat, '$.messages') AS message
-                WHERE LOWER({legacy}) LIKE :{key} ESCAPE '\\')
-            OR EXISTS (SELECT 1 FROM json_each(Chat.chat, '$.history.messages') AS message
-                WHERE LOWER({legacy}) LIKE :{key} ESCAPE '\\')
-            OR EXISTS (SELECT 1 FROM chat_message AS message
+            EXISTS (SELECT 1 FROM chat_message AS message
                 WHERE message.chat_id = Chat.id AND message.user_id = Chat.user_id
                 AND LOWER({normalized}) LIKE :{key} ESCAPE '\\')
+            OR (NOT EXISTS (SELECT 1 FROM chat_message AS indexed
+                    WHERE indexed.chat_id = Chat.id AND indexed.user_id = Chat.user_id)
+                AND (EXISTS (SELECT 1 FROM json_each(Chat.chat, '$.messages') AS message
+                        WHERE LOWER({legacy}) LIKE :{key} ESCAPE '\\')
+                    OR EXISTS (SELECT 1 FROM json_each(Chat.chat, '$.history.messages') AS message
+                        WHERE LOWER({legacy}) LIKE :{key} ESCAPE '\\')))
         )"""
     if dialect == "postgresql":
         return f"""(
             EXISTS (SELECT 1 FROM chat_message AS message
                 WHERE message.chat_id = Chat.id AND message.user_id = Chat.user_id
                 AND LOWER({normalized}) LIKE :{key} ESCAPE '\\')
-            OR EXISTS (SELECT 1 FROM json_each(Chat.chat#>'{{history,messages}}') AS message
-                WHERE LOWER({legacy}) LIKE :{key} ESCAPE '\\')
-            OR EXISTS (SELECT 1 FROM json_array_elements(Chat.chat->'messages') AS message(value)
-                WHERE LOWER({legacy}) LIKE :{key} ESCAPE '\\')
+            OR (NOT EXISTS (SELECT 1 FROM chat_message AS indexed
+                    WHERE indexed.chat_id = Chat.id AND indexed.user_id = Chat.user_id)
+                AND (EXISTS (SELECT 1 FROM json_each(Chat.chat#>'{{history,messages}}') AS message
+                        WHERE LOWER({legacy}) LIKE :{key} ESCAPE '\\')
+                    OR EXISTS (SELECT 1 FROM json_array_elements(Chat.chat->'messages') AS message(value)
+                        WHERE LOWER({legacy}) LIKE :{key} ESCAPE '\\')))
         )"""
     raise NotImplementedError(f"Unsupported dialect: {dialect}")
 
@@ -473,14 +477,7 @@ class ChatTable:
             try:
                 history = form_data.chat.get("history", {})
                 messages = history.get("messages", {})
-                for message_id, message in messages.items():
-                    if isinstance(message, dict) and message.get("role"):
-                        ChatMessages.upsert_message(
-                            message_id=message_id,
-                            chat_id=id,
-                            user_id=user_id,
-                            data=message,
-                        )
+                ChatMessages.upsert_messages(id, user_id, messages, db=db)
             except Exception as e:
                 log.warning(
                     f"Failed to write initial messages to chat_message table: {e}"
@@ -649,14 +646,9 @@ class ChatTable:
                 for form_data, chat_obj in zip(chat_import_forms, chats):
                     history = form_data.chat.get("history", {})
                     messages = history.get("messages", {})
-                    for message_id, message in messages.items():
-                        if isinstance(message, dict) and message.get("role"):
-                            ChatMessages.upsert_message(
-                                message_id=message_id,
-                                chat_id=chat_obj.id,
-                                user_id=user_id,
-                                data=message,
-                            )
+                    ChatMessages.upsert_messages(
+                        chat_obj.id, user_id, messages, db=db
+                    )
             except Exception as e:
                 log.warning(
                     f"Failed to write imported messages to chat_message table: {e}"
@@ -687,6 +679,7 @@ class ChatTable:
         project_id: Optional[int] = None,
         update_project: bool = False,
         db: Optional[Session] = None,
+        sync_messages: bool = False,
     ) -> Optional[ChatModel]:
         try:
             with get_db_context(db) as db:
@@ -706,11 +699,28 @@ class ChatTable:
                 chat_item.updated_at = int(time.time())
 
                 _retain_composer_images(db, chat_item)
+                if sync_messages:
+                    history = chat_item.chat.get("history") or {}
+                    messages = history.get("messages") or {}
+                    current_id = history.get("currentId")
+                    ChatMessages.upsert_messages(
+                        id,
+                        chat_item.user_id,
+                        messages,
+                        db=db,
+                        commit=False,
+                        update_existing_ids=(
+                            {current_id} if isinstance(current_id, str) else set()
+                        ),
+                    )
                 db.commit()
                 db.refresh(chat_item)
 
                 return ChatModel.model_validate(chat_item)
         except Exception:
+            if db is not None:
+                db.rollback()
+            log.exception("Failed to update chat %s", id)
             return None
 
     def update_chat_title_by_id(self, id: str, title: str) -> Optional[ChatModel]:

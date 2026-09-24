@@ -9,6 +9,12 @@ export const formatCredit = (value: unknown, decimals: number = 6): string => {
 	return num.toFixed(decimals).replace(/\.?0+$/, '');
 };
 
+/** Internal migration provenance stays in the audit record, outside display copy. */
+export const subscriptionDisplayNote = (note: string | null | undefined): string => {
+	const value = (note ?? '').trim();
+	return /^(?:manual\s+)?(?:backfill|migration)\b/i.test(value) ? '' : value;
+};
+
 export const formatTimeOfDay = (seconds: number): string => {
 	const s = Math.max(0, Math.floor(Number(seconds || 0)));
 	const hh = String(Math.floor(s / 3600) % 24).padStart(2, '0');

@@ -26,21 +26,21 @@ export const modelGroupIconUrl = (group: ModelGroupConfig) =>
 		? `/api/v1/models/group/profile/image?name=${encodeURIComponent(group.name)}`
 		: DEFAULT_MODEL_GROUP_ICON;
 
-/** Preserve configured order and collect every administrator group, including Default. */
+/** Model tags determine membership; configuration supplies only ordering and icons. */
 export function collectModelGroups(
 	models: DisplayModel[],
 	configured: ModelGroupConfig[]
 ): ModelGroupConfig[] {
-	const groups = new Map(configured.map((group) => [modelGroupKey(group.name), { ...group }]));
+	const preferences = new Map(configured.map((group) => [modelGroupKey(group.name), group]));
+	const groups = new Map<string, ModelGroupConfig>();
 	const order = new Map(configured.map((group, index) => [modelGroupKey(group.name), index]));
 	for (const model of models) {
 		const name = modelGroupName(model);
 		const key = modelGroupKey(name);
 		if (!groups.has(key)) {
-			groups.set(key, { name });
+			groups.set(key, { ...preferences.get(key), name });
 		}
 	}
-	if (!groups.has('default')) groups.set('default', { name: 'Default' });
 	return [...groups.values()].sort((a, b) => {
 		const aKey = modelGroupKey(a.name);
 		const bKey = modelGroupKey(b.name);

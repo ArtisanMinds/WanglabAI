@@ -7,6 +7,8 @@
 	import Selector from '$lib/components/common/Selector.svelte';
 	import SettingLabel from '$lib/components/common/SettingLabel.svelte';
 	import SettingRow from '$lib/components/common/SettingRow.svelte';
+	import ReorderHandle from '$lib/components/common/ReorderHandle.svelte';
+	import { sortableList } from '$lib/actions/sortable';
 
 	export let title = '';
 	export let tooltip = '';
@@ -43,6 +45,14 @@
 		modelIds = modelIds.filter((_, idx) => idx !== modelIdx);
 		onChange(modelIds);
 	};
+
+	const moveModel = (from: number, to: number) => {
+		const reordered = [...modelIds];
+		const [id] = reordered.splice(from, 1);
+		reordered.splice(to, 0, id);
+		modelIds = reordered;
+		onChange(modelIds);
+	};
 </script>
 
 <SettingRow align={multiple && modelIds.length > 0 ? 'start' : 'center'} className="py-3">
@@ -52,6 +62,7 @@
 
 	<div class="w-full min-w-0 sm:w-[min(32rem,65%)]">
 		<Selector
+			ariaLabel={title}
 			items={selectorItems}
 			placeholder={emptyOptionLabel || $i18n.t('Select a model')}
 			searchPlaceholder={$i18n.t('Search a model')}
@@ -60,11 +71,13 @@
 		/>
 
 		{#if multiple && modelIds.length > 0}
-			<div class="mt-1.5 divide-y divide-gray-100 px-1 dark:divide-gray-800">
-				{#each modelIds as modelId, modelIdx}
-					<div class="flex min-h-9 w-full items-center justify-between gap-2 px-2 text-sm">
+			<div class="mt-1.5 space-y-0.5" use:sortableList={{ move: moveModel }}>
+				{#each modelIds as modelId, modelIdx (modelId)}
+					{@const modelName = models.find((model) => model.id === modelId)?.name ?? modelId}
+					<div data-sort-item class="group flex min-h-10 min-w-0 items-center gap-1 rounded-lg px-1 py-1 text-sm hover:bg-gray-50 dark:hover:bg-gray-850">
+						<ReorderHandle name={modelName} index={modelIdx} count={modelIds.length} onMove={moveModel} />
 						<div class="min-w-0 flex-1 truncate">
-							{models.find((model) => model.id === modelId)?.name ?? modelId}
+							{modelName}
 						</div>
 						<IconButton
 							className="!size-7"

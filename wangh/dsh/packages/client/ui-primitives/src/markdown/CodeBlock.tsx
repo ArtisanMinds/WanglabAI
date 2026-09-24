@@ -10,6 +10,7 @@ import {
 } from './highlight.ts'
 import type { HighlightSpan, StreamingHighlightFrame } from './highlight.ts'
 import { useViewportHighlighting } from './useViewportHighlighting.ts'
+import { CodePreview, codePreviewLanguage } from './CodePreview.tsx'
 import css from './CodeBlock.module.css'
 
 export interface CodeBlockProps {
@@ -47,6 +48,12 @@ export interface CodeBlockProps {
   cancelLabel?: string | undefined
   savingLabel?: string | undefined
   saveFailedLabel?: string | undefined
+  /** Prefer a preview for settled document fences; copying and editing keep the source. */
+  preview?: boolean | undefined
+  previewLabel?: string | undefined
+  sourceLabel?: string | undefined
+  previewLoadingLabel?: string | undefined
+  previewFailedLabel?: string | undefined
 }
 
 /**
@@ -81,6 +88,8 @@ export function CodeBlock({
   expandLabel = '展开代码', collapseLabel = '折叠代码',
   onSave, editLabel = '编辑代码', saveLabel = '保存', cancelLabel = '取消',
   savingLabel = '保存中', saveFailedLabel = '保存失败',
+  preview = false, previewLabel = '预览', sourceLabel = '源码',
+  previewLoadingLabel = '正在加载预览', previewFailedLabel = '无法预览，已显示源码',
 }: CodeBlockProps) {
   const [savedCode, setSavedCode] = useState<{ source: string; value: string } | null>(null)
   const displayedCode = savedCode?.source === code ? savedCode.value : code
@@ -95,6 +104,13 @@ export function CodeBlock({
   const [localWrap, setWrapped] = useState(wrap)
   const wrapped = onWrapChange === undefined ? localWrap : wrap
   const [isCollapsed, setCollapsed] = useState(collapsed)
+  const previewLanguage = codePreviewLanguage(lang)
+  const [showPreview, setShowPreview] = useState(preview)
+  const [previewError, setPreviewError] = useState(false)
+  const previewFailed = useCallback(() => { setShowPreview(false); setPreviewError(true) }, [])
+  useEffect(() => { setShowPreview(preview); setPreviewError(false) }, [preview])
+  // Bound synchronous document conversion; larger fences remain editable/copyable source.
+  const canPreview = previewLanguage !== undefined && trimmed.length <= 128_000 && streaming !== true
   useEffect(() => { setWrapped(wrap) }, [wrap])
   useEffect(() => { setCollapsed(collapsed) }, [collapsed])
   useEffect(() => { if (editing) editorRef.current?.focus() }, [editing])
@@ -131,7 +147,9 @@ export function CodeBlock({
     }
   }
   const rootRef = useRef<HTMLDivElement>(null)
-  const highlighting = useViewportHighlighting(rootRef, lang)
+  const visible = useViewportHighlighting(rootRef, lang, canPreview)
+  const previewVisible = canPreview && showPreview && visible && !editing && !isCollapsed
+  const highlighting = visible && !previewVisible
   // Re-render when a lazy grammar finishes loading, so a fence that showed plain
   // text while its language's grammar imported picks up highlighting. The
   // snapshot value is opaque; only its change across renders drives the memo.
@@ -243,6 +261,12 @@ export function CodeBlock({
             <LinkIcon kind="code" size={16} /><span>{lang ?? 'text'}</span>
           </button>
           <div className={css.action}>
+            {canPreview && !editing && <Tooltip label={showPreview ? sourceLabel : previewLabel} side="top">
+              <button type="button" className={css.previewButton} aria-label={showPreview ? sourceLabel : previewLabel}
+                aria-pressed={showPreview} onClick={() => { setShowPreview(value => !value); setPreviewError(false); setCollapsed(false) }}>
+                {showPreview ? sourceLabel : previewLabel}
+              </button>
+            </Tooltip>}
             {editing ? <>
               <Tooltip label={saving ? savingLabel : saveLabel} side="top">
                 <button type="button" className={css.iconButton} aria-label={saving ? savingLabel : saveLabel}
@@ -271,6 +295,7 @@ export function CodeBlock({
         </div>
       </div>
       {saveError !== null && <div className={css.error} role="alert" data-copy-ignore>{saveFailedLabel}: {saveError}</div>}
+      {previewError && <div className={css.previewStatus} role="status" data-copy-ignore>{previewFailedLabel}</div>}
       {editing ? <textarea ref={editorRef} className={css.editor} aria-label={editLabel} value={draft}
         readOnly={saving} spellCheck={false} wrap={wrapped ? 'soft' : 'off'}
         rows={Math.min(24, Math.max(4, draft.split('\n').length))}
@@ -279,7 +304,13 @@ export function CodeBlock({
           if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') {
             event.preventDefault(); event.stopPropagation(); void save()
           } else if (event.key === 'Escape') { event.stopPropagation(); cancelEdit() }
-        }} /> : <div hidden={isCollapsed}>{body}</div>}
+        }} /> : <>
+          <div hidden={isCollapsed || previewVisible}>{body}</div>
+          {previewVisible && previewLanguage !== undefined && <div data-copy-ignore data-code-preview>
+            <CodePreview code={trimmed} language={previewLanguage} label={previewLabel}
+              loadingLabel={previewLoadingLabel} onFailure={previewFailed} />
+          </div>}
+        </>}
     </div>
   )
 }

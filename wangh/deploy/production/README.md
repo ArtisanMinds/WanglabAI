@@ -1,16 +1,25 @@
 # WanglabAI Production
 
-- Release: `0.7.0-20260923-033641`
-- DSH worker: `0.7.0-20260923-033641`
-- Frontend build: `0.7.0-20260923-033641`
-- New Executor runtime: `0.7.0-20260923-033641`
-- Application source: `6d6ab15714be1fae532cd091064db28bf6b2f844`
+- Release: `0.7.0-20260925-000624`
+- DSH worker: `0.7.0-20260925-000624`
+- Frontend build: `0.7.0-20260925-000624`
+- New Executor runtime: `0.7.0-20260925-000624`
+- Application source: `82b71d4da1443c70ec719f646eca88015b961508`
 - URL: `https://seuai.chat`
 - Host port: `3001`
 - Compose project: `wanglabai`
 - Persistent data: `/home/SATA/WanglabAI/production`
 - Workspace: `/home/SATA/WanglabAI/wanglab-harness`
 - Latest backup: `/home/SATA/WanglabAI/backups/production-0.6.1-20260911`
+
+Production updates wait for user inactivity as well as idle conversations. Use
+`update-when-idle.py` with its default activity checks: no user activity in the
+last 180 seconds, no active runs or unfinished jobs, and no running sessions on
+any Worker. Require three idle observations and the final recheck. Release
+`0.7.0-20260924-185149` used `--conversations-only` after the user explicitly
+requested deployment now; all runs, jobs and Worker sessions were idle. Future
+scheduled updates retain the default user-inactivity check unless explicitly
+overridden by the user.
 
 Run from the repository root:
 
@@ -92,6 +101,30 @@ dependency changes use that complete image build.
 
 ## 0.7.0
 
+Model settings reuse shared sorting controls and derive groups from model tags. Model import/export is removed. User editing separates cycle allowances from available credits; internal migration notes stay out of operation-history copy. Optional code previews reuse Markdown/KaTeX, retain source copying, and load LaTeX conversion on demand. Attachment upload uses one menu, and shortcut labels match the registered actions. Validation includes 233 focused tests, three bilingual/mobile model-settings scenarios, two assembled browser checks, and 55 isolated image checks. The full GUI run retains 18 confirmed baseline failures; static baseline findings are recorded with the release. Release evidence is stored in `/home/wanglab/.cache/wanglabai/builds/0.7.0-20260925-000624`.
+
+Billing totals and credit deductions now use the same settled New API receipt: non-image generation is multiplied by 1.05; image generation and model unit prices remain at upstream rates. Model settings reuse a modal-scoped selector and restore saved title, pinned and default choices. Configuration import/export is removed, and View Updates uses the existing user menu and changelog dialog. This patch passed 145 focused backend tests, three browser scenarios and 51 isolated image checks. Release evidence is stored in `/home/wanglab/.cache/wanglabai/builds/0.7.0-20260924-185149`.
+
+The image-delivery hotfix follows validated same-origin redirects and same-host
+HTTP-to-HTTPS upgrades, rejecting empty downloads. Three affected image replies
+were restored in their original branches from the existing upstream outputs,
+without generating images again or changing billing records. This backend-only
+release reuses the matching frontend and runtime build identity
+`0.7.0-20260924-163121`. The fix passed 36 focused backend tests, 27 WebUI image
+startup checks, and original-image preview, download and native-history checks.
+
+Tooltips observe their size without synchronous bubble measurement. Cancelled
+streams discard queued frames, nested tool updates publish once per animation
+frame, and finished executor commands release cancellation listeners. History
+loads prefer complete recent turns within the existing hard limit; closed math
+fences render while the rest of the reply is streaming.
+
+Conversation search now reads normalized message rows instead of repeatedly
+scanning multi-gigabyte chat JSON. Migration `c8d9e0f1a2b3` backfills lightweight
+search text without duplicating attachments or tool output. Chat saves synchronize
+only missing rows and the current message, and database health probes use
+short-lived connections so history loading does not accumulate transactions.
+
 The current release is built from the original checkout. The additional internal
 worktree has been merged and removed. Blank conversations reuse their connection,
 and sidebar resizing uses the existing layout signal to defer timeline measurement.
@@ -127,10 +160,17 @@ No model runs, unfinished jobs or native worker tasks were active at the switch.
 PostgreSQL, Redis and New API were not restarted.
 
 The release manifest, exact image IDs and validation logs are under
-`/home/wanglab/.cache/wanglabai/builds/0.7.0-20260923-033641`.
+`/home/wanglab/.cache/wanglabai/builds/0.7.0-20260924-175410-imagefix`.
 Focused browser, client, backend and migration checks passed. Broader test-suite
 failures remain recorded in [the internal verification notes](../INTERNAL_0.7.0.md);
 the release does not claim a passing full suite.
+
+This release passed 41 isolated image startup checks and deployed after three
+idle conversation observations. `update-when-idle.py --conversations-only` allows
+users to remain online while requiring zero queued/running requests, unfinished
+jobs and running native sessions across all four Workers. Omitting the flag also
+requires no recently active users. Failed or incomplete activity checks postpone
+deployment. Local port 3001 and the public origin report the same build identity.
 
 ## 0.6.12
 

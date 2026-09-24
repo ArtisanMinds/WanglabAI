@@ -1,8 +1,6 @@
 export const DEFAULT_PERMISSIONS = {
 	workspace: {
-		models: false,
-		models_import: false,
-		models_export: false
+		models: false
 	},
 	sharing: {
 		models: false,

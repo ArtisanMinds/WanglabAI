@@ -1,7 +1,5 @@
 <script lang="ts">
 	import { marked } from 'marked';
-	import fileSaver from 'file-saver';
-	const { saveAs } = fileSaver;
 
 	import { onMount, getContext } from 'svelte';
 	const i18n = getContext('i18n');
@@ -11,8 +9,7 @@
 		createNewModel,
 		getBaseModels,
 		toggleModelById,
-		updateModelById,
-		importModels
+		updateModelById
 	} from '$lib/apis/models';
 	import { copyToClipboard } from '$lib/utils';
 	import { page } from '$app/stores';
@@ -53,9 +50,6 @@
 
 	let shiftKey = false;
 
-	let modelsImportInProgress = false;
-	let importFiles;
-	let modelsImportInputElement: HTMLInputElement;
 
 	let models = null;
 
@@ -183,12 +177,6 @@
 		toast.success($i18n.t('All models are now hidden'));
 	};
 
-	const downloadModels = async (models) => {
-		let blob = new Blob([JSON.stringify(models)], {
-			type: 'application/json'
-		});
-		saveAs(blob, `models-export-${Date.now()}.json`);
-	};
 
 	const init = async () => {
 		models = null;
@@ -302,12 +290,6 @@
 		goto('/workspace/models/create');
 	};
 
-	const exportModelHandler = async (model) => {
-		let blob = new Blob([JSON.stringify([model])], {
-			type: 'application/json'
-		});
-		saveAs(blob, `${model.id}-${Date.now()}.json`);
-	};
 
 	const pinModelHandler = async (modelId) => {
 		let pinnedModels = $settings?.pinnedModels ?? [];
@@ -375,68 +357,7 @@
 				</div>
 
 				<div class="flex w-full justify-end gap-1.5">
-					{#if $user?.role === 'admin'}
-						<input
-							id="models-import-input"
-							bind:this={modelsImportInputElement}
-							bind:files={importFiles}
-							type="file"
-							accept=".json"
-							hidden
-							on:change={() => {
-								if (importFiles.length > 0) {
-									const reader = new FileReader();
-									reader.onload = async (event) => {
-										modelsImportInProgress = true;
 
-										try {
-											const models = JSON.parse(String(event.target.result));
-											const res = await importModels(localStorage.token, models);
-
-											if (res) {
-												toast.success($i18n.t('Models imported successfully'));
-												await init();
-											} else {
-												toast.error($i18n.t('Failed to import models'));
-											}
-										} catch (e) {
-											toast.error(e?.detail ?? $i18n.t('Invalid JSON file'));
-											console.error(e);
-										}
-
-										modelsImportInProgress = false;
-									};
-									reader.readAsText(importFiles[0]);
-								}
-							}}
-						/>
-
-						<button
-							class="flex text-xs items-center space-x-1 px-3 py-1.5 rounded-xl bg-gray-50 hover:bg-gray-100 dark:bg-gray-850 dark:hover:bg-gray-800 dark:text-gray-200 transition"
-							disabled={modelsImportInProgress}
-							on:click={() => {
-								modelsImportInputElement.click();
-							}}
-						>
-							{#if modelsImportInProgress}
-								<Spinner className="size-3" />
-							{/if}
-							<div class=" self-center font-medium line-clamp-1">
-								{$i18n.t('Import')}
-							</div>
-						</button>
-
-						<button
-							class="flex text-xs items-center space-x-1 px-3 py-1.5 rounded-xl bg-gray-50 hover:bg-gray-100 dark:bg-gray-850 dark:hover:bg-gray-800 dark:text-gray-200 transition"
-							on:click={async () => {
-								downloadModels(models);
-							}}
-						>
-							<div class=" self-center font-medium line-clamp-1">
-								{$i18n.t('Export')}
-							</div>
-						</button>
-					{/if}
 
 					<button
 						class="flex text-xs items-center space-x-1 px-3 py-1.5 rounded-xl bg-black hover:bg-gray-900 text-white dark:bg-white dark:hover:bg-gray-100 dark:text-black transition font-medium"
@@ -667,9 +588,6 @@
 									<ModelMenu
 										user={$user}
 										{model}
-										exportHandler={() => {
-											exportModelHandler(model);
-										}}
 										hideHandler={() => {
 											hideModelHandler(model);
 										}}

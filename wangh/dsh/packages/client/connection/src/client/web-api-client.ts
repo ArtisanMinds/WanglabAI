@@ -45,6 +45,7 @@ export class WebApiClient extends AbstractApiClient {
     const inbox: SocketItem<F>[] = []
     let wake: (() => void) | undefined
     let ended = false
+    const isEnded = (): boolean => ended || signal.aborted
     const enqueue = (item: SocketItem<F>): void => {
       if (ended) return
       ended = item.kind === 'end'
@@ -71,7 +72,10 @@ export class WebApiClient extends AbstractApiClient {
     const handleClose = (): void => { enqueue({ kind: 'end' }) }
     const handleAbort = (): void => {
       // Reconnection must not wait for a closing handshake on a failed socket.
-      handleClose()
+      inbox.length = 0
+      ended = true
+      wake?.()
+      wake = undefined
       if (socket.readyState === WebSocket.CONNECTING || socket.readyState === WebSocket.OPEN) socket.close()
     }
     socket.addEventListener('open', handleOpen)
@@ -87,6 +91,7 @@ export class WebApiClient extends AbstractApiClient {
           if (item.kind === 'end') return
           yield item.envelope
         }
+        if (isEnded()) return
         await new Promise<void>((resolve) => { wake = resolve })
       }
     } finally {

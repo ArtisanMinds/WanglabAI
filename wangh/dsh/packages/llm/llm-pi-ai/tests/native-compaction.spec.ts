@@ -7,13 +7,20 @@ import { closeMockServers, mockServer } from './mock-server.ts'
 
 afterEach(closeMockServers)
 
-const model = 'gpt-5.6-sol'
+const model = 'gpt-5.5'
 const provider = 'gpt-route'
-const output = [
+const completeOutput = [
   { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'Keep the file /work/report.md' }] },
   { type: 'compaction', id: 'compact-a', encrypted_content: 'opaque-context' },
+  { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'Intermediate output' }] },
+  { type: 'compaction', id: 'compact-b', encrypted_content: 'latest-opaque-context' },
+  { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'Retained output' }] },
 ]
-const compacted = JSON.stringify({ output, usage: { input_tokens: 1000, output_tokens: 80, input_tokens_details: { cached_tokens: 200 } } })
+const output = completeOutput.slice(3)
+const compacted = JSON.stringify({
+  output: completeOutput,
+  usage: { input_tokens: 1000, output_tokens: 80, input_tokens_details: { cached_tokens: 200 } },
+})
 const assistant = { type: 'message', id: 'msg-next', role: 'assistant', content: [{ type: 'output_text', text: 'Continued' }] }
 const responseEvents = [
   { type: 'response.output_item.added', output_index: 0, item: { ...assistant, content: [] } },
@@ -23,7 +30,11 @@ const responseEvents = [
   { type: 'response.completed', response: { id: 'resp-next', status: 'completed', output: [assistant], usage: { input_tokens: 95, output_tokens: 3, input_tokens_details: { cached_tokens: 0 } } } },
 ].map(event => JSON.stringify(event))
 
-function adapter(baseURL: string, route = provider, replayIdentity = 'same-upstream'): PiAiAdapter {
+function adapter(
+  baseURL: string,
+  route = provider,
+  replayIdentity = 'same-upstream',
+): PiAiAdapter {
   const profiles = resolveProfiles({ [route]: {
     api: 'openai-responses', baseURL, replayIdentity,
     models: [{ id: model, contextWindow: 128000, maxTokens: 32768 }],
@@ -53,9 +64,16 @@ describe('native Responses compaction', () => {
     expect(second.finish.kind).toBe('stop')
     expect(second.blocks()).toEqual([{ type: 'text', text: 'Continued' }])
     await assemble(runtime, { provider, model, purpose: 'compaction', nativeCompaction: true, messages: [checkpoint, next] })
-    expect(server.paths).toEqual(['/responses/compact', '/responses', '/responses/compact'])
+    expect(server.paths).toEqual(['/responses', '/responses', '/responses'])
     expect(server.headers[0]?.['x-deepseek-harness-purpose']).toBe('compaction')
-    expect(server.requests[0]).toMatchObject({ model, instructions: 'Keep working.' })
+    expect(server.requests[0]).toMatchObject({
+      model,
+      instructions: 'Keep working.',
+      store: false,
+      stream: false,
+      max_output_tokens: 16,
+      context_management: [{ type: 'compaction', compact_threshold: 1000 }],
+    })
     for (const request of server.requests.slice(1)) {
       const input = (request as { input: unknown[] }).input
       expect(input.slice(0, output.length)).toEqual(output)
@@ -65,8 +83,8 @@ describe('native Responses compaction', () => {
   })
 
   it.each([
-    { status: 404, body: '{"error":"endpoint not found"}' },
-    { status: 503, body: '{"error":{"code":"model_not_found","message":"No available channel for model gpt-5.6-sol-openai-compact"}}' },
+    { status: 400, body: '{"error":{"message":"Unsupported parameter: context_management"}}' },
+    { status: 422, body: '{"error":{"message":"compact_threshold is not supported by this route"}}' },
   ])('disables native compaction for an explicitly unsupported route: $status', async (failure) => {
     const server = await mockServer([failure])
     const runtime = adapter(server.url)
@@ -74,6 +92,17 @@ describe('native Responses compaction', () => {
     await expect(assemble(runtime, { provider, model, nativeCompaction: true, purpose: 'compaction', messages: [] }))
       .rejects.toMatchObject({ code: 'NATIVE_COMPACTION_UNSUPPORTED' })
     expect((await runtime.resolveModel(provider, model)).nativeCompaction).toBeUndefined()
+    await expect(assemble(runtime, { provider, model, nativeCompaction: true, purpose: 'compaction', messages: [] }))
+      .rejects.toMatchObject({ code: 'NATIVE_COMPACTION_UNSUPPORTED' })
+    expect(server.paths).toEqual(['/responses'])
+  })
+
+  it('does not cache an ambiguous gateway failure as an unsupported endpoint', async () => {
+    const server = await mockServer([{ status: 502, body: '{"error":"bad gateway"}' }])
+    const runtime = adapter(server.url)
+    await expect(assemble(runtime, { provider, model, nativeCompaction: true, purpose: 'compaction', messages: [] }))
+      .rejects.toMatchObject({ code: 'NATIVE_COMPACTION_FAILED' })
+    expect((await runtime.resolveModel(provider, model)).nativeCompaction).toBe('openai-responses')
   })
 
   it('does not turn a rate limit into a second charge through fallback', async () => {
@@ -82,6 +111,15 @@ describe('native Responses compaction', () => {
     await expect(assemble(runtime, { provider, model, nativeCompaction: true, purpose: 'compaction', messages: [] }))
       .rejects.toMatchObject({ code: 'RATE_LIMIT' })
     expect((await runtime.resolveModel(provider, model)).nativeCompaction).toBe('openai-responses')
+  })
+
+  it('does not issue a second charged request when a successful response omits compaction', async () => {
+    const server = await mockServer([{ body: JSON.stringify({ output: [assistant] }) }])
+    const runtime = adapter(server.url)
+    await expect(assemble(runtime, { provider, model, nativeCompaction: true, purpose: 'compaction', messages: [] }))
+      .rejects.toMatchObject({ code: 'NATIVE_COMPACTION_FAILED' })
+    expect((await runtime.resolveModel(provider, model)).nativeCompaction).toBe('openai-responses')
+    expect(server.requests).toHaveLength(1)
   })
 
   it('rejects user-authored encrypted context before contacting the upstream', async () => {

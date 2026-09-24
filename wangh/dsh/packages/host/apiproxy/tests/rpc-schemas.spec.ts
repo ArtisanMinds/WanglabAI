@@ -220,6 +220,14 @@ describe('sessions domain schemas', () => {
     expect(sessionCreateValueSchema.parse({ sessionId: 's1' }).sessionId).toBe('s1')
     expect(sessionHistoryRequestSchema.parse({ sessionId: 's1', beforeSeq: 3, maxMessages: 5 }).beforeSeq).toBe(3)
     expect(() => sessionHistoryRequestSchema.parse({ sessionId: 's1', maxMessages: 0 })).toThrow()
+    const historyWindow = { maxMessages: 500, turnWindow: { minMessages: 50, minTurns: 2 } }
+    expect(sessionHistoryRequestSchema.parse({ sessionId: 's1', ...historyWindow })).toMatchObject(historyWindow)
+    for (const turnWindow of [
+      { minMessages: 501, minTurns: 2 }, { minMessages: 0, minTurns: 2 },
+      { minMessages: 50, minTurns: 0 }, { minMessages: 50.5, minTurns: 2 },
+    ]) {
+      expect(() => sessionHistoryRequestSchema.parse({ sessionId: 's1', maxMessages: 500, turnWindow })).toThrow()
+    }
     expect(sessionHistoryValueSchema.parse({
       events: [],
       hasMore: false,

@@ -41,22 +41,24 @@ def command_json(command, program=None):
     return json.loads(result.stdout)
 
 
-def idle(snapshot):
-    """Require every activity counter, including all four native workers, to be zero."""
+def idle(snapshot, *, conversations_only=False):
+    """Require idle runs, jobs and all four workers; optionally allow browsing users."""
+    counters = ('active_runs', 'unfinished_jobs') if conversations_only else ('recent_users', 'active_runs', 'unfinished_jobs')
     return (
         all(type(snapshot.get(key)) is int and snapshot[key] == 0
-            for key in ('recent_users', 'active_runs', 'unfinished_jobs'))
+            for key in counters)
         and isinstance(snapshot.get('workers'), list)
         and len(snapshot['workers']) == 4
         and all(type(value) is int and value == 0 for value in snapshot['workers'])
     )
 
 
-def observe():
+def observe(*, conversations_only=False):
     snapshot = command_json(['docker', 'exec', '-i', 'wanglabai-webui', 'python3', '-'], DATABASE_ACTIVITY)
     snapshot['workers'] = []
-    # Native enumeration is unnecessary while browser or database activity exists.
-    if any(snapshot[key] != 0 for key in ('recent_users', 'active_runs', 'unfinished_jobs')):
+    # Browsing users only block releases that explicitly require inactive users.
+    counters = ('active_runs', 'unfinished_jobs') if conversations_only else ('recent_users', 'active_runs', 'unfinished_jobs')
+    if any(snapshot[key] != 0 for key in counters):
         return snapshot
     for index in range(1, 5):
         result = command_json(['docker', 'exec', '-i', f'wanglabai-dsh-worker-{index}', 'python3', '-'], NATIVE_ACTIVITY)
@@ -98,9 +100,11 @@ def main():
     parser.add_argument('release_directory', type=Path)
     parser.add_argument('--env-file', required=True, type=Path)
     parser.add_argument('--once', action='store_true', help='Read activity without updating services')
+    parser.add_argument('--conversations-only', action='store_true',
+                        help='Wait for all conversations and jobs to finish; browsing users may remain online')
     args = parser.parse_args()
     if args.once:
-        print(json.dumps(observe()))
+        print(json.dumps(observe(conversations_only=args.conversations_only)))
         return
     directory = args.release_directory.resolve()
     with (directory / 'idle-update.lock').open('w') as lock:
@@ -113,8 +117,8 @@ def main():
         observations = 0
         while True:
             try:
-                snapshot = observe()
-                observations = observations + 1 if idle(snapshot) else 0
+                snapshot = observe(conversations_only=args.conversations_only)
+                observations = observations + 1 if idle(snapshot, conversations_only=args.conversations_only) else 0
                 state = {'state': 'waiting_for_idle', 'activity': snapshot, 'idle_observations': observations}
             except Exception as error:
                 observations = 0
@@ -125,9 +129,9 @@ def main():
                 previous = state
             if observations >= 3:
                 verify_images(record)
-                # A resumed user resets the wait instead of losing the scheduled release.
+                # New activity resets the wait instead of losing the scheduled release.
                 try:
-                    if idle(observe()):
+                    if idle(observe(conversations_only=args.conversations_only), conversations_only=args.conversations_only):
                         break
                 except Exception:
                     # An unavailable activity source cannot authorize deployment.

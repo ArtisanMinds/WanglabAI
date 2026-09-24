@@ -28,7 +28,7 @@ from open_webui.internal.db import Base, get_db
 from open_webui.utils.credit.summary import credit_log_summary
 from open_webui.utils.new_api_billing import (
     NEW_API_QUOTA_PER_UNIT,
-    new_api_quota_cost,
+    new_api_billed_cost,
 )
 
 ####################
@@ -113,10 +113,15 @@ def billing_records(
         cast(usage["new_api_quota"].as_string(), Numeric(precision=24, scale=12))
         / NEW_API_QUOTA_PER_UNIT
     )
+    # Read the multiplier captured at settlement; never reprice old receipts.
+    multiplier = func.coalesce(
+        cast(usage["new_api_billing_multiplier"].as_string(), Numeric(precision=24, scale=12)),
+        1,
+    )
     cost = case(
         (
             usage["new_api_billing_source"].as_string() == "new_api",
-            upstream_cost,
+            upstream_cost * multiplier,
         ),
         else_=reported_cost,
     )
@@ -184,16 +189,16 @@ class CreditLogUsage(BaseModel):
 
     @model_validator(mode="before")
     @classmethod
-    def show_upstream_new_api_cost(cls, value):
+    def show_settled_new_api_cost(cls, value):
         if not isinstance(value, dict) or value.get("new_api_billing_source") != "new_api":
             return value
-        upstream_cost = new_api_quota_cost(value.get("new_api_quota"))
-        if upstream_cost is None:
+        billed_cost = new_api_billed_cost(value)
+        if billed_cost is None:
             return value
         normalized = dict(value)
-        normalized["total_price"] = upstream_cost
+        normalized["total_price"] = billed_cost
         if "total_cost" in normalized:
-            normalized["total_cost"] = upstream_cost
+            normalized["total_cost"] = billed_cost
         return normalized
 
 

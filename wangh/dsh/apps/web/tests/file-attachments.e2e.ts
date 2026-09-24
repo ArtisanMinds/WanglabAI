@@ -76,6 +76,7 @@ describe.skipIf(MODE === 'record')('web e2e: uploaded file cards', () => {
   let page: Page
   let tripwire: ReturnType<typeof watchConsole>
   const staged = new Map<string, { name: string; type: string; bytes: Uint8Array }>()
+  let stagedSerial = 0
 
   beforeAll(async () => {
     scaffold = await launchWebScaffold()
@@ -128,7 +129,7 @@ describe.skipIf(MODE === 'record')('web e2e: uploaded file cards', () => {
       }).formData()
       const file = form.get('file')
       if (!(file instanceof File)) throw new Error('Upload request did not contain a file')
-      const id = `attachment-${staged.size + 1}`
+      const id = `attachment-${String(++stagedSerial)}`
       staged.set(id, { name: file.name, type: file.type, bytes: new Uint8Array(await file.arrayBuffer()) })
       await route.fulfill({ json: { id, name: file.name, size: file.size } })
     })
@@ -184,7 +185,7 @@ describe.skipIf(MODE === 'record')('web e2e: uploaded file cards', () => {
     const files = page.locator('[data-workspace-file-panel]')
     await page.frameLocator('[data-workspace-file-panel] iframe')
       .getByRole('heading', { name: 'Uploaded report preview' }).waitFor()
-    expect(await files.locator('iframe').getAttribute('sandbox')).toBe('allow-scripts')
+    expect(await files.locator('iframe').getAttribute('sandbox')).toBe('allow-scripts allow-downloads')
     expect(await page.locator('[data-attachment-kind="file"]').count()).toBe(3)
     await page.getByRole('button', { name: 'Close details', exact: true }).click()
     await files.waitFor({ state: 'detached' })
@@ -212,7 +213,7 @@ describe.skipIf(MODE === 'record')('web e2e: uploaded file cards', () => {
     expect(tripwire.warnings).toEqual([])
   }, 90_000)
 
-  it('applies live preferences and restores pasted text through the compact hover preview', async () => {
+  it('applies live preferences and restores pasted text through the in-card action', async () => {
     await page.setViewportSize({ width: 1440, height: 900 })
     const text = 'First line of notes\nSecond line of notes\nThird line of notes'
     const initialFiles = staged.size
@@ -238,23 +239,17 @@ describe.skipIf(MODE === 'record')('web e2e: uploaded file cards', () => {
     await anchor.waitFor()
     expect(staged.size).toBe(initialFiles + 1)
     expect(await input.inputValue()).toBe('Before after')
-    const restore = page.getByRole('button', { name: 'Paste as text', exact: true })
-    expect(await restore.count()).toBe(0)
+    const restore = page.getByRole('button', { name: 'Paste as text', exact: true, includeHidden: true })
+    await restore.waitFor({ state: 'attached' })
+    expect(await restore.isVisible()).toBe(false)
     await anchor.hover()
-    await restore.waitFor()
+    await restore.waitFor({ state: 'visible' })
     expect(await anchor.getAttribute('title')).toBeNull()
     const surface = await restore.evaluate(element => ({
-      cardText: element.parentElement?.textContent,
+      cardText: element.parentElement?.textContent?.replace(/\s+/g, ' ').trim(),
       actionInsideRail: element.closest('[role="group"]') !== null,
     }))
-    expect(surface).toMatchInlineSnapshot(`
-      {
-        "actionInsideRail": false,
-        "cardText": "Pasted text3 linesFirst line of notes
-      Second line of notes
-      Third line of notesPaste as text",
-      }
-    `)
+    expect(surface).toEqual({ actionInsideRail: true, cardText: 'Pasted text3 linesPaste as text' })
     await restore.click()
     await anchor.waitFor({ state: 'detached' })
     expect(await input.inputValue()).toBe(`Before ${text}after`)

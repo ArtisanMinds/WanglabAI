@@ -1226,6 +1226,22 @@ describe('default one-shot summarizer', () => {
     expect(output.summary).toEqual([{ type: 'text', text: checkpoint('same model') }])
   })
 
+  it.each(['RATE_LIMIT', 'AUTH', 'ABORTED', 'NATIVE_COMPACTION_FAILED'])(
+    'does not issue a second summarization request after %s',
+    async (code) => {
+      const { adapter, compact } = await summarizerHarness([{ type: 'text', text: checkpoint('unused') }])
+      adapter.modelInfo = { nativeCompaction: 'openai-responses' }
+      const calls: GenerateOptions[] = []
+      vi.spyOn(adapter, 'stream').mockImplementation(async function* (options) {
+        calls.push(options)
+        throw new LlmError('Native compact request failed', code)
+      })
+      await expect(compact.runSummarize(promptInput('task history'), agent(conversation(), MODEL)))
+        .rejects.toMatchObject({ code })
+      expect(calls).toHaveLength(1)
+    },
+  )
+
   it('fits the summary output budget into the remaining model context', async () => {
     const { adapter, compact } = await summarizerHarness([{ type: 'text', text: checkpoint('bounded') }])
     adapter.modelInfo = { context: { contextWindow: 2048 }, maxOutputTokens: 8192 }
@@ -1251,7 +1267,8 @@ describe('default one-shot summarizer', () => {
     expect(adapter.lastOptions).toMatchObject({ provider: MODEL, model: MODEL, nativeCompaction: true, purpose: 'compaction' })
     expect(session.deriveMessages()[0]?.content).toEqual([native])
     expect(session.resolveNativeContext(session.deriveMessages(), { provider: 'other', model: 'other' })).toEqual(before)
-    const restored = Session.create(session.id, JSON.parse(JSON.stringify(session.events)))
+    const persisted = JSON.parse(JSON.stringify(session.events)) as typeof session.events
+    const restored = Session.create(session.id, persisted)
     expect(restored.deriveMessages()[0]?.content).toEqual([native])
     expect(restored.resolveNativeContext(restored.deriveMessages(), { provider: MODEL, model: MODEL })).toEqual(session.deriveMessages())
     expect(restored.resolveNativeContext(restored.deriveMessages(), { provider: 'next-run', model: MODEL })).toEqual(session.deriveMessages())
@@ -1261,7 +1278,7 @@ describe('default one-shot summarizer', () => {
       .toBe(ctx.tokenMeter.measure(restored).surfaceTokens)
     const portableSize = ctx.tokenMeter.measure(restored, { config: { provider: 'other', model: 'other' } }).totalTokens
     expect(portableSize).toBeGreaterThan(nativeSize)
-    const fork = Session.create(SessionId('native-fork'), JSON.parse(JSON.stringify(session.events)))
+    const fork = Session.create(SessionId('native-fork'), persisted)
     expect(fork.resolveNativeContext(fork.deriveMessages(), { provider: 'child-run', model: MODEL })).toEqual(before)
   })
 

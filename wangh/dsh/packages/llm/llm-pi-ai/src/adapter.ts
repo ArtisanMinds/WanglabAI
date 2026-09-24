@@ -211,7 +211,7 @@ function requestHeaders(
  */
 export class PiAiAdapter extends LlmAdapter {
   private snapshot: PiAiSnapshot | undefined
-  private readonly unsupportedCompaction = new WeakMap<PiAiSnapshot, Set<string>>()
+  private readonly unsupportedCompaction = new Set<string>()
 
   constructor(private readonly config: PiAiAdapterOptions) {
     super()
@@ -249,6 +249,12 @@ export class PiAiAdapter extends LlmAdapter {
       throw new LlmError(`pi-ai provider "${provider}" has no configured model "${model}"`, 'UNKNOWN_MODEL')
     }
     return resolved
+  }
+
+  /** Stable negative-capability key across unrelated dynamic profile updates. */
+  private compactionRouteKey(profile: ResolvedPiAiProviderProfile, provider: string, model: string): string {
+    const route = profile.replayIdentity ?? `${provider}/${model}`
+    return `${route}\u0000${profile.requestModelIds.get(model) ?? model}`
   }
 
   override providerInfo(provider: string): LlmProviderInfo {
@@ -289,6 +295,7 @@ export class PiAiAdapter extends LlmAdapter {
       // catalog's `maxTokens` sizes the model and stops there.
       const configuredMaxTokens = profile.configuredMaxTokens.get(model)
       const compactionThresholdTokens = profile.compactionThresholdTokens.get(model)
+      const compactionRouteKey = this.compactionRouteKey(profile, provider, model)
       return {
         provider,
         id: model,
@@ -302,7 +309,7 @@ export class PiAiAdapter extends LlmAdapter {
         maxOutputTokens: resolvedModel.maxTokens,
         ...!profile.imageGeneration
           && supportsNativeCompaction(resolvedModel, profile.requestModelIds.get(model) ?? model)
-          && !this.unsupportedCompaction.get(snapshot)?.has(`${provider}/${model}`)
+          && !this.unsupportedCompaction.has(compactionRouteKey)
           ? { nativeCompaction: 'openai-responses' as const } : {},
         ...reasoningInfo(resolvedModel, defaultLevel),
       }
@@ -334,7 +341,7 @@ export class PiAiAdapter extends LlmAdapter {
       const { system: _system, ...request } = options
       options = {
         ...request,
-        messages: messages.slice(start).flatMap(message => {
+        messages: messages.slice(start).flatMap((message) => {
           const content = message.content.filter(block => block.type === 'text' || block.type === 'image')
           if (content.length === 0) return []
           if (message.source.kind !== 'model') return [{ ...message, content }]
@@ -350,8 +357,8 @@ export class PiAiAdapter extends LlmAdapter {
     const reasoning = metadataCall && model.api !== 'google-generative-ai'
       ? undefined
       : resolveReasoningLevel(model, metadataCall
-          ? defaultReasoningLevel(model, undefined)
-          : options.reasoningEffort ?? profile.reasoning ?? defaultReasoningLevel(model, undefined))
+        ? defaultReasoningLevel(model, undefined)
+        : options.reasoningEffort ?? profile.reasoning ?? defaultReasoningLevel(model, undefined))
     const apiKey = await this.config.resolveApiKey(options.provider, profile)
     const replay = nativeContextReplay(options, profile.replayIdentity)
     options = replay.options
@@ -389,6 +396,7 @@ export class PiAiAdapter extends LlmAdapter {
       const context = normalizePiContext(convertedContext, model.api)
       const nativeId = profile.requestModelIds.get(model.id)
       const requestModel = nativeId === undefined ? model : { ...model, id: nativeId }
+      const compactionRouteKey = this.compactionRouteKey(profile, options.provider, options.model)
       // Rebind only history already admitted for this exact route and model.
       // Native serializers compare these ids before retaining thought signatures.
       if (requestModel.id !== model.id) {
@@ -408,10 +416,17 @@ export class PiAiAdapter extends LlmAdapter {
         headers: requestHeaders(profile.headers, options.purpose),
         onPayload: replay.apply,
       }
-      const chunks = options.nativeCompaction === true
-        ? compactResponses(requestModel, context, { ...options, signal: watchdog.signal }, apiKey,
+      let chunks: AsyncGenerator<StreamChunk>
+      if (options.nativeCompaction === true) {
+        if (this.unsupportedCompaction.has(compactionRouteKey)) {
+          throw new LlmError('This provider route does not support Responses context management', 'NATIVE_COMPACTION_UNSUPPORTED')
+        }
+        chunks = compactResponses(requestModel, context, { ...options, signal: watchdog.signal }, apiKey,
           streamOptions.headers, replay.apply, profile.replayIdentity)
-        : toStreamChunks(snapshot.models.streamSimple(requestModel, context, streamOptions), model.contextWindow, profile.replayIdentity, options.signal, model.id)
+      } else {
+        chunks = toStreamChunks(snapshot.models.streamSimple(requestModel, context, streamOptions), model.contextWindow,
+          profile.replayIdentity, options.signal, model.id)
+      }
       const iterator = chunks[Symbol.asyncIterator]()
       let exhausted = false
       try {
@@ -427,9 +442,7 @@ export class PiAiAdapter extends LlmAdapter {
         }
       } catch (error: unknown) {
         if (error instanceof LlmError && error.code === 'NATIVE_COMPACTION_UNSUPPORTED') {
-          const unsupported = this.unsupportedCompaction.get(snapshot) ?? new Set<string>()
-          unsupported.add(`${options.provider}/${options.model}`)
-          this.unsupportedCompaction.set(snapshot, unsupported)
+          this.unsupportedCompaction.add(compactionRouteKey)
         }
         throw error
       } finally {

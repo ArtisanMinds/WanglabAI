@@ -7,7 +7,7 @@ import type { UploadRow } from './useUploadQueue.ts'
 import css from './UploadProgressList.module.css'
 
 /**
- * File cards shared by the workspace and composer, with cancellable loading states.
+ * File cards used by the workspace panel, with cancellable loading states.
  * @param props - current upload phases and per-file retry/cancellation actions.
  * @returns pending and failed uploads; completed files appear in their destination.
  */

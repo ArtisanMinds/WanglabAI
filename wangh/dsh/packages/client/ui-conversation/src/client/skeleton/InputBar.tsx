@@ -33,7 +33,6 @@ import { ReferenceIcon } from '../reference/ReferenceIcon.tsx'
 import { ContextMeter } from './ContextMeter.tsx'
 import { PermissionSelect } from './PermissionSelect.tsx'
 import { useUploadQueue } from './useUploadQueue.ts'
-import { UploadProgressList } from './UploadProgressList.tsx'
 import { isSafariBrowser, repairSafariTextareaLayout } from './safari.ts'
 import css from './InputBar.module.css'
 
@@ -370,6 +369,9 @@ export function InputBar({
   /* oxlint-enable typescript/no-unnecessary-condition */
 
   const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>): void => {
+    // Leave host shortcuts intact before the composer claims deletion or Escape.
+    if ((e.key === 'Escape' && e.shiftKey)
+      || ((e.ctrlKey || e.metaKey) && e.shiftKey && (e.key === 'Backspace' || e.key === 'Delete'))) return
     if (workspaceTrigger) {
       if (e.key === 'Enter' || e.key === ' ') {
         e.preventDefault()
@@ -778,6 +780,7 @@ export function InputBar({
         {renderSlot('conversation.input.attachments', {
           attachments,
           files,
+          uploads: uploads.rows,
           canAcceptDrop,
           onAddFiles: intakeFiles,
           onRemoveImage: (id) => { removeImage?.(id) },
@@ -786,11 +789,12 @@ export function InputBar({
           onRestoreText: (path) => {
             const file = files.find(file => file.path === path)
             const el = inputRef.current
-            if (file?.pastedText === undefined || keyboard === undefined || readPastedText === undefined || el === null || locked || machineBusy) return
+            if (file?.pastedText === undefined || keyboard === undefined || readPastedText === undefined
+              || el === null || locked || machineBusy) return
             pasteRestore.current?.abort()
             const controller = new AbortController()
             pasteRestore.current = controller
-            void readPastedText(path, controller.signal).then(text => {
+            void readPastedText(path, controller.signal).then((text) => {
               if (controller.signal.aborted || !keyboard.snapshot.files.some(file => file.path === path)
                 || keyboard.snapshot.phase === 'adjudicating' || keyboard.snapshot.phase === 'submitting') return
               const selection = selectionOf(el)
@@ -798,17 +802,18 @@ export function InputBar({
               removeFile?.(path)
               restoreCaret(el, selection.start + text.length)
               el.focus({ preventScroll: true })
-            }).catch(reason => {
+            }).catch((reason: unknown) => {
               if (!controller.signal.aborted) showToast(reason instanceof Error ? reason.message : String(reason))
             }).finally(() => { if (pasteRestore.current === controller) pasteRestore.current = null })
           },
+          onRetryUpload: uploads.retry,
+          onRemoveUpload: uploads.remove,
           locked: locked || machineBusy,
           dropLimits: imageLimits === undefined ? undefined : {
             count: imageLimits.maxImagesPerMessage,
             size: imageSizeText(imageLimits.maxImageBytes),
           },
         })}
-        <UploadProgressList rows={uploads.rows} retry={uploads.retry} remove={uploads.remove} t={t} />
         {/* Decorated drafts share one scrollport for text, highlights, and caret. */}
         <div ref={scrollRef} className={clsx(css.scroll, nativeSizing && css.nativeSizing)} data-input-scroll>
           <div className={css.grow}>

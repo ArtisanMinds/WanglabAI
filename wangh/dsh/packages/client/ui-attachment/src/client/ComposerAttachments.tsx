@@ -14,10 +14,12 @@ import css from './ComposerAttachments.module.css'
 type ComposerRailItem =
   | (Extract<AttachmentRailItem, { kind: 'image' }> & { attachment: ComposerAttachment })
   | Extract<AttachmentRailItem, { kind: 'file' }>
+  | Extract<AttachmentRailItem, { kind: 'upload' }>
 
 /** Conversation-local attachment intake, thumbnails, and preview controls. */
 export function ComposerAttachments({
-  attachments, files, canAcceptDrop, onAddFiles, onRemoveImage, onRemoveFile, onOpenFile, onRestoreText, locked, dropLimits, t,
+  attachments, files, uploads, canAcceptDrop, onAddFiles, onRemoveImage, onRemoveFile, onOpenFile, onRestoreText,
+  onRetryUpload, onRemoveUpload, locked, dropLimits, t,
 }: ComposerAttachmentsProps) {
   const [preview, setPreview] = useState<ComposerAttachment | null>(null)
   const [dragActive, setDragActive] = useState(false)
@@ -147,14 +149,24 @@ export function ComposerAttachments({
       fileType: file.pastedText === undefined
         ? dot > 0 && dot < name.length - 1 ? name.slice(dot + 1).toUpperCase() : t('file.unknownType')
         : t('file.pastedLines', { count: file.pastedText.lines }),
-      ...(file.pastedText === undefined ? {} : {
-        excerpt: file.pastedText.preview, restoreLabel: t('file.pasteAsText'),
-      }),
+      ...(file.pastedText === undefined ? {} : { restoreLabel: t('file.pasteAsText') }),
       alt: name,
       openLabel: t('file.openNamed', { name }),
       removeLabel: t('file.removeAttachment', { name }),
     }
-  })], [attachments, files, t])
+  }), ...uploads.filter(upload => upload.phase !== 'done').map(upload => ({
+    kind: 'upload' as const,
+    id: `upload:${upload.id}`,
+    uploadId: upload.id,
+    phase: upload.phase,
+    ...(upload.percent === undefined ? {} : { percent: upload.percent }),
+    alt: upload.name,
+    status: upload.phase === 'error'
+      ? upload.error ?? t('file.uploadFailed')
+      : upload.phase === 'pending' ? t('file.uploadWaiting') : t('file.uploading'),
+    retryLabel: t('file.retryUpload'),
+    removeLabel: t(upload.phase === 'error' ? 'file.dismissUpload' : 'file.cancelUpload'),
+  }))], [attachments, files, uploads, t])
 
   return (
     <div ref={anchorRef} className={css.host}>
@@ -171,17 +183,19 @@ export function ComposerAttachments({
         <div className={css.rail}>
           <AttachmentRail
             items={railItems}
-            labels={attachmentRailLabels(t, files.length > 0)}
+            labels={attachmentRailLabels(t, files.length > 0 || uploads.length > 0)}
             locked={locked}
             onOpen={(item) => {
               if (item.kind === 'image') setPreview(item.attachment)
-              else onOpenFile(item.path)
+              else if (item.kind === 'file') onOpenFile(item.path)
             }}
             onRemove={(item) => {
               if (item.kind === 'image') onRemoveImage(item.attachment.id)
-              else onRemoveFile(item.path)
+              else if (item.kind === 'file') onRemoveFile(item.path)
+              else onRemoveUpload(item.uploadId)
             }}
             onRestoreText={(item) => { if (item.kind === 'file') onRestoreText?.(item.path) }}
+            onRetryUpload={(item) => { if (item.kind === 'upload') onRetryUpload(item.uploadId) }}
           />
         </div>
       )}

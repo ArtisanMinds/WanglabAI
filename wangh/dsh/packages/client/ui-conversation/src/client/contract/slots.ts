@@ -33,12 +33,28 @@ export interface ComposerAttachment {
   previewUrl: string
 }
 
+/** One browser upload displayed in the shared composer attachment rail. */
+export interface ComposerUploadRow {
+  /** Queue-owned identity. */
+  id: string
+  /** Browser file name or localized pasted-text label. */
+  name: string
+  /** Transfer lifecycle exposed to the presentation plugin. */
+  phase: 'pending' | 'uploading' | 'done' | 'error'
+  /** Whole-number byte progress when the browser reports a total. */
+  percent?: number
+  /** Retained failure detail for retry. */
+  error?: string
+}
+
 /** Input state handed to the optional attachment presentation plugin. */
 export interface ComposerAttachmentsOwnerProps {
   /** Browser-owned draft images in input order. */
   attachments: readonly ComposerAttachment[]
   /** Uploaded workspace files retained independently of the editable draft. */
   files: readonly DraftFileAttachment[]
+  /** Pending and failed browser uploads rendered beside existing attachments. */
+  uploads: readonly ComposerUploadRow[]
   /** Whether a document-level file drop may add files now. */
   canAcceptDrop: boolean
   /** Add one selected, pasted, or dropped batch through the composer intake path. */
@@ -51,6 +67,10 @@ export interface ComposerAttachmentsOwnerProps {
   onOpenFile: (path: string) => void
   /** Restore an automatically attached paste into the editable draft. */
   onRestoreText?: (path: string) => void
+  /** Retry one failed browser upload. */
+  onRetryUpload: (id: string) => void
+  /** Cancel or dismiss one browser upload. */
+  onRemoveUpload: (id: string) => void
   /** Prevent removals while the Host is admitting the captured attachments. */
   locked: boolean
   /** Display-ready limits for the drop invitation. */
@@ -456,6 +476,7 @@ export interface ChatNodeTurnDataInjected {
 export interface ConversationDisplayPreferences {
   wrapCodeBlocks: boolean
   collapseCodeBlocks: boolean
+  renderCodeBlocks?: boolean
   expandDetails: boolean
 }
 

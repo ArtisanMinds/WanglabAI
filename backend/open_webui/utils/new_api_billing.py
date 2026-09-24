@@ -179,19 +179,17 @@ def stored_new_api_log(provider_usage: Any) -> dict[str, Any] | None:
 
 
 def authoritative_new_api_cost(usage: Any) -> dict[str, Any]:
-    """Project one settled receipt using its upstream cost for display."""
+    """Project one settled receipt using the amount deducted from the balance."""
 
     if not isinstance(usage, dict):
         return {}
     request_id = str(usage.get("new_api_request_id") or "").strip()
     quota = _as_number(usage.get("new_api_quota"))
-    upstream_amount = new_api_quota_cost(quota)
     billed_amount = new_api_billed_cost(usage)
     if (
         usage.get("new_api_billing_source") != "new_api"
         or usage.get(NEW_API_BILLING_PENDING) is True
         or not request_id
-        or upstream_amount is None
         or billed_amount is None
     ):
         return {}
@@ -202,8 +200,8 @@ def authoritative_new_api_cost(usage: Any) -> dict[str, Any]:
         "new_api_billing_source": "new_api",
         **({"new_api_billing_multiplier": usage["new_api_billing_multiplier"]}
            if "new_api_billing_multiplier" in usage else {}),
-        "total_cost": float(upstream_amount),
-        "total_price": float(upstream_amount),
+        "total_cost": float(billed_amount),
+        "total_price": float(billed_amount),
     }
 
 
@@ -500,12 +498,11 @@ def new_api_log_usage(log_entry: dict[str, Any]) -> dict[str, Any]:
     billed_cost = new_api_billed_cost({
         "new_api_quota": quota, "new_api_billing_multiplier": multiplier,
     })
-    upstream_cost = new_api_quota_cost(quota)
-    if billed_cost is not None and upstream_cost is not None:
+    if billed_cost is not None:
         usage["new_api_quota"] = _json_number(quota)
         usage["new_api_quota_per_unit"] = NEW_API_QUOTA_PER_UNIT
         usage["new_api_billing_multiplier"] = str(multiplier)
-        usage["total_cost"] = float(upstream_cost)
+        usage["total_cost"] = float(billed_cost)
         usage["total_price"] = usage["total_cost"]
     usage["new_api_request_id"] = request_id
     usage["new_api_billing_source"] = "new_api"

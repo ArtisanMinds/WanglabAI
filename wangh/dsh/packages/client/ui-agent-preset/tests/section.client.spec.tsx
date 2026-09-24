@@ -6,7 +6,7 @@
  */
 
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { bindSnapshotSelector } from '@deepseek-ai/dsh-client-test-runtime'
 import { createSnapshotStore } from '@deepseek-ai/dsh-client-runtime/client'
 import { AgentPresetSection } from '../src/client/AgentPresetSection.tsx'
@@ -374,13 +374,6 @@ describe('deleting a preset', () => {
 })
 
 describe('a long card description', () => {
-  /** jsdom has no ResizeObserver; the description watches its own box through one. */
-  class ResizeObserverStub {
-    observe(): void {}
-    unobserve(): void {}
-    disconnect(): void {}
-  }
-
   const LONG = '始终用简体中文交流的友好通用助手，提供持久 bash 与文件编辑能力。'.repeat(8)
 
   /** Force the clamp to report an overflow: jsdom lays nothing out, so both heights are 0. */
@@ -389,7 +382,6 @@ describe('a long card description', () => {
     vi.spyOn(Element.prototype, 'clientHeight', 'get').mockReturnValue(80)
   }
 
-  beforeEach(() => { vi.stubGlobal('ResizeObserver', ResizeObserverStub) })
   afterEach(() => {
     vi.unstubAllGlobals()
     vi.restoreAllMocks()
@@ -427,7 +419,7 @@ describe('a long card description', () => {
   })
 
   it('renders where the runtime has no ResizeObserver', () => {
-    vi.unstubAllGlobals()
+    vi.stubGlobal('ResizeObserver', undefined)
     clamp(true)
 
     expect(() => {

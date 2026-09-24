@@ -1796,9 +1796,40 @@ def _record_token_receipt(session, run, request_id, counts, *, pending=False, pu
             "output_tokens": output,
         },
         provider_usage=provider_usage,
-        cost={"new_api_quota": 5000} if not pending else {},
+        cost={
+            "new_api_request_id": request_id,
+            "new_api_billing_source": "new_api",
+            "new_api_quota": 5000,
+        } if not pending else {},
         db=session,
     )
+
+
+@pytest.mark.parametrize("model,expected", [("gpt-6-sol", "1.05"), ("gpt-image-2.5", "1")])
+def test_billing_summary_matches_the_settled_receipt(model, expected):
+    from open_webui.utils.new_api_billing import authoritative_new_api_cost, new_api_log_usage
+
+    engine = _database()
+    with Session(engine, expire_on_commit=False) as session:
+        session.add(_chat("chat-a", "user-a"))
+        session.commit()
+        run = _run(session, user_id="user-a", chat_id="chat-a", message_id="main")
+        receipt = new_api_log_usage({
+            "request_id": "settled", "model_name": model, "quota": 500_000,
+            "prompt_tokens": 100, "completion_tokens": 10,
+        })
+        Agents.record_usage(
+            run_id=run.id, user_id="user-a", provider="relay",
+            step_key="relay:settled", idempotency_key="receipt:settled",
+            usage=receipt, provider_usage=receipt, cost=authoritative_new_api_cost(receipt),
+            db=session,
+        )
+        Agents.finish_run(run.id, "completed", db=session)
+
+        summary = Agents.billing_summary(run.session_id, "user-a", db=session)
+        assert summary["state"] == "settled"
+        assert summary["turnCost"] == summary["conversationCost"] == expected
+        assert summary["turnCosts"] == {"1": expected}
 
 
 def test_billing_turn_tokens_include_search_without_native_mirrors_or_titles():
@@ -1898,7 +1929,11 @@ def test_billing_turn_tokens_reread_anthropic_cache_buckets_from_stored_json():
                     },
                 },
             },
-            cost={"new_api_quota": 5000}, db=session,
+            cost={
+                "new_api_request_id": "req-anthropic",
+                "new_api_billing_source": "new_api",
+                "new_api_quota": 5000,
+            }, db=session,
         )
         Agents.finish_run(run.id, "completed", db=session)
         summary = Agents.billing_summary(run.session_id, "user-a", db=session)
@@ -1973,7 +2008,12 @@ def test_billing_summary_restores_turns_and_replaces_an_edited_suffix():
                 step_key=f"relay:{index}", idempotency_key=f"receipt:{index}",
                 usage={"uncached_input_tokens": index, "output_tokens": 1, "total_tokens": index + 1},
                 provider_usage={"new_api_request_id": f"request-{index}", "new_api_billing_source": "new_api"},
-                cost={"total_price": price, "new_api_quota": int(price * 500_000)}, db=session,
+                cost={
+                    "new_api_request_id": f"request-{index}",
+                    "new_api_billing_source": "new_api",
+                    "total_price": price,
+                    "new_api_quota": int(price * 500_000),
+                }, db=session,
             )
             Agents.finish_run(run.id, "completed", db=session)
             if index == 3:

@@ -20,7 +20,6 @@ from open_webui.utils.credit.models import (
 from open_webui.utils.new_api_billing import (
     NEW_API_BILLING_PENDING,
     new_api_billed_cost,
-    new_api_quota_cost,
 )
 from open_webui.utils.response import USAGE_COST_KEYS
 
@@ -274,14 +273,8 @@ class CreditDeduct:
                 "new_api_billing_pending": False,
             }
         )
-        upstream_price = new_api_quota_cost(usage.get("new_api_quota"))
-        if upstream_price is None:
-            for key in USAGE_COST_KEYS:
-                usage.pop(key, None)
-            usage.pop("cost_detail", None)
-            return usage
-        usage["total_cost"] = float(upstream_price)
-        usage["total_price"] = float(upstream_price)
+        usage["total_cost"] = float(price)
+        usage["total_price"] = float(price)
         usage["cost_detail"] = cost_detail
         return usage
 

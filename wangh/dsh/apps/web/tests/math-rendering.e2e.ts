@@ -22,6 +22,11 @@ const UI_EXPECTED = fileURLToPath(new URL('./snapshots/math-rendering/ui.expecte
 const MODE = webSnapshotMode()
 const SEED_ID = 'math-rendering-web-e2e'
 const DONE = 'MATH_RENDERING_DONE'
+const LATEX_SOURCE = String.raw`\subsection{Topology-Guided Navigation}
+
+The flow rate is $10\,\mathrm{mL/min}$.
+
+\[x = \frac{a}{b}\]`
 
 /** Build a settled assistant reply that exercises every supported math delimiter. */
 function mathFixture(): string {
@@ -54,11 +59,17 @@ function mathFixture(): string {
           '',
           '\\[\\frac{\\pi}{4} < \\theta < \\frac{\\pi}{2}\\]',
           '',
-          '$$\\theta \\in \\left(\\frac{\\pi}{4}, \\frac{\\pi}{2}\\right). \\tag{1}$$',
+          '```math',
+          '\\theta \\in \\left(\\frac{\\pi}{4}, \\frac{\\pi}{2}\\right). \\tag{1}',
+          '```',
           '',
           '| Symbol | Value |',
           '| --- | --- |',
           '| $\\theta$ | \\(\\frac{1}{5}\\) |',
+          '',
+          '```latex',
+          LATEX_SOURCE,
+          '```',
           '',
           DONE,
         ].join('\n'),
@@ -124,11 +135,43 @@ describe('web e2e: settled Markdown math rendering', () => {
       { timeout: 10_000 },
     ).toBe(1)
 
+    const documentBlock = page.locator('[data-code-language="latex"]')
+    await documentBlock.getByRole('button', { name: 'Preview', exact: true }).click()
+    await expect.poll(() => documentBlock.getByRole('heading', { name: 'Topology-Guided Navigation' }).count()).toBe(1)
+    await expect.poll(() => documentBlock.locator('[data-code-preview] .katex').count()).toBe(2)
+    await page.context().grantPermissions(['clipboard-read', 'clipboard-write'])
+    await documentBlock.getByRole('button', { name: 'Copy', exact: true }).click()
+    await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(LATEX_SOURCE)
+    await documentBlock.getByRole('button', { name: 'Copy', exact: true }).waitFor()
+
     const snapshot = (await captureStableAria(page, '[class*="centerCol"]', scaffold.workspaceCwd))
       .split(SEED_ID).join('{{seededId}}')
     await compareOrRefreshGolden(UI_EXPECTED, snapshot, MODE)
     expect(tripwire.pageErrors).toEqual([])
     expect(tripwire.warnings).toEqual([])
     await assertFixtureInventory(SNAPSHOT_DIR, ['ui.expected.md'])
+    await documentBlock.getByRole('button', { name: 'Source', exact: true }).click()
+    expect(await documentBlock.locator('pre').innerText()).toBe(LATEX_SOURCE)
+    expect(await documentBlock.locator('[data-code-preview]').count()).toBe(0)
   }, 60_000)
+
+  it('fits the composer tooltip after the browser observes its size', async () => {
+    onTestFailed(() => saveFailureShot(page, 'web-e2e-observed-tooltip'))
+    const upload = page.getByRole('button', { name: 'Upload files', exact: true })
+    await upload.hover()
+    const tooltip = page.getByRole('tooltip')
+    await expect.poll(() => tooltip.isVisible(), { timeout: 5_000 }).toBe(true)
+    expect(await tooltip.textContent()).toBe('Upload files')
+    const bounds = await tooltip.boundingBox()
+    const viewport = page.viewportSize()
+    if (bounds === null || viewport === null) throw new Error('visible tooltip has no browser geometry')
+    expect(bounds.width).toBeGreaterThan(0)
+    expect(bounds.x).toBeGreaterThanOrEqual(0)
+    expect(bounds.x + bounds.width).toBeLessThanOrEqual(viewport.width)
+    expect(bounds.y).toBeGreaterThanOrEqual(0)
+    expect(bounds.y + bounds.height).toBeLessThanOrEqual(viewport.height)
+    await page.keyboard.press('Escape')
+    await expect.poll(() => tooltip.count()).toBe(0)
+    expect(tripwire.pageErrors).toEqual([])
+  })
 })

@@ -1,11 +1,9 @@
 import logging
-import copy
 from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel, Field, field_validator, model_validator
 from typing import Optional
 
 from open_webui.utils.auth import get_admin_user, get_verified_user
-from open_webui.config import get_config, save_config
 from open_webui.config import BannerModel
 from open_webui.utils.model_cache import invalidate_model_directory
 from open_webui.utils.model_presentation import normalize_model_group
@@ -14,62 +12,6 @@ from open_webui.models.models import Models
 router = APIRouter()
 
 log = logging.getLogger(__name__)
-
-
-LEGACY_CONFIG_PATHS = (
-    ("code_execution",),
-    ("code_interpreter",),
-    ("direct",),
-    ("native_web_search",),
-    ("rag",),
-    ("tool_server",),
-    ("tool_servers",),
-    ("terminal_server",),
-    ("terminal_servers",),
-    ("task", "tools"),
-    ("ui", "prompt_suggestions"),
-    ("ui", "directConnections"),
-    ("ui", "terminalServers"),
-    ("ui", "toolServers"),
-)
-
-
-def without_legacy_config(config: dict) -> dict:
-    cleaned = copy.deepcopy(config)
-    for path in LEGACY_CONFIG_PATHS:
-        parent = cleaned
-        for key in path[:-1]:
-            parent = parent.get(key)
-            if not isinstance(parent, dict):
-                break
-        else:
-            parent.pop(path[-1], None)
-    return cleaned
-
-
-############################
-# ImportConfig
-############################
-
-
-class ImportConfigForm(BaseModel):
-    config: dict
-
-
-@router.post("/import", response_model=dict)
-async def import_config(form_data: ImportConfigForm, user=Depends(get_admin_user)):
-    save_config(without_legacy_config(form_data.config))
-    return without_legacy_config(get_config())
-
-
-############################
-# ExportConfig
-############################
-
-
-@router.get("/export", response_model=dict)
-async def export_config(user=Depends(get_admin_user)):
-    return without_legacy_config(get_config())
 
 
 ############################

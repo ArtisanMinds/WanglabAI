@@ -157,31 +157,5 @@ def test_admin_config_router_does_not_expose_terminal_server_management():
     assert not any(route.path == "/terminal_servers" for route in configs.router.routes)
 
 
-def test_config_import_export_projection_removes_legacy_remote_capabilities():
-    source = {
-        "version": 7,
-        "model": {"kept": True},
-        "direct": {"enable": True},
-        "tool_server": {"connections": [{"url": "https://tool.invalid"}]},
-        "tool_servers": [{"url": "https://tool-plural.invalid"}],
-        "terminal_server": {
-            "connections": [{"url": "http://terminal.internal", "key": "secret"}]
-        },
-        "terminal_servers": [{"url": "http://terminal-plural.internal"}],
-        "ui": {
-            "toolServers": [{"url": "https://browser-tool.invalid"}],
-            "terminalServers": [{"url": "http://browser-terminal.invalid"}],
-            "directConnections": [{"url": "https://direct.invalid"}],
-            "theme": "dark",
-        },
-    }
-
-    projected = configs.without_legacy_config(source)
-
-    assert projected == {
-        "version": 7,
-        "model": {"kept": True},
-        "ui": {"theme": "dark"},
-    }
-    # The projection must not mutate the object supplied by the caller.
-    assert source["terminal_server"]["connections"][0]["key"] == "secret"
+def test_config_backup_routes_are_removed():
+    assert not any(route.path in {"/import", "/export"} for route in configs.router.routes)

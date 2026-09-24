@@ -5,7 +5,7 @@ import type { MessageId } from '@deepseek-ai/dsh-llm/brand'
 import type { RequestPayload, ResponseValue } from './rpc-map.ts'
 import type { Wire } from './rpc.schema.ts'
 import {
-  contentBlockSchema, historyEntrySchema, sessionIdSchema, sessionProjectionsBlockSchema,
+  contentBlockSchema, historyEntrySchema, sessionIdSchema, sessionProjectionsBlockSchema, sessionHistoryWindowSchema,
 } from './sessions.schema.ts'
 import type { SubagentListEntry } from './subagents.ts'
 
@@ -46,13 +46,11 @@ export const subagentListValueSchema = z.object({
 }) satisfies z.ZodType<Wire<ResponseValue<'subagent.list'>>>
 
 /** subagent.history request payload. */
-export const subagentHistoryRequestSchema = z.object({
+export const subagentHistoryRequestSchema = sessionHistoryWindowSchema.and(z.object({
   parentSessionId: sessionIdSchema,
   childSessionId: sessionIdSchema,
   mode: z.union([z.literal('one-shot'), z.literal('continuable')]),
-  beforeSeq: z.number().int().nonnegative().optional(),
-  maxMessages: z.number().int().positive().optional(),
-}) satisfies z.ZodType<Wire<RequestPayload<'subagent.history'>>>
+})) satisfies z.ZodType<Wire<RequestPayload<'subagent.history'>>>
 
 /** subagent.history response value. */
 export const subagentHistoryValueSchema = z.object({

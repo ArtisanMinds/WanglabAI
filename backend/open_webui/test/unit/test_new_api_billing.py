@@ -39,12 +39,12 @@ def test_new_receipts_bill_once_with_image_exemption(model, expected):
     assert record.usage["new_api_quota"] == 125000
     assert new_api_billed_cost(merged) == Decimal(expected)
     assert new_api_billed_cost(record.cost) == Decimal(expected)
-    assert merged["total_price"] == 0.25
+    assert merged["total_price"] == float(expected)
     assert authoritative_new_api_cost(record.cost) == record.cost
     deduct = object.__new__(CreditDeduct)
     deduct.usage = CompletionUsage.model_validate(merged)
     assert deduct.total_price == Decimal(expected)
-    assert deduct.usage_with_cost["total_price"] == 0.25
+    assert deduct.usage_with_cost["total_price"] == float(expected)
 
 
 def test_historical_receipts_keep_original_amount_and_invalid_multipliers_are_rejected():

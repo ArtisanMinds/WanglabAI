@@ -1485,6 +1485,9 @@ async def update_chat_by_id(
             updated_chat,
             project_id=form_data.project_id,
             update_project=update_project,
+            sync_messages=(
+                "history" in form_data.chat or "messages" in form_data.chat
+            ),
             db=db,
         )
         if chat and update_project:

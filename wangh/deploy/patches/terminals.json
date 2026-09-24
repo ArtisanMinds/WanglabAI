@@ -5,8 +5,8 @@
   "upstream_commit": "f4105f845e98cc29c56dc46a789ca4c6082eea9f",
   "version": "0.2.1",
   "patch_level": "wanglab-1",
-  "patch_sha256": "73bdd1b660070231b0367bae1bc31d194c45c5ed58aed8f0b509a95bb660bcbe",
-  "source_fingerprint": "2cd8550ad0bf2a2709cad1db662ea5c71f196d0b16ebe87a29c885a3b708e3c4",
+  "patch_sha256": "a1d3514097b8d823dcf6bf12e2ca3bc3a30fe3ca1bf248cdf13dec853ccd3a90",
+  "source_fingerprint": "dc931231bb164d9c68b7ce890b4c9c634b91e45671308f8af2dee2e1ead17af8",
   "files": [
     ".github/pull_request_template.md",
     ".github/workflows/docker-build.yml",
@@ -17,6 +17,7 @@
     "terminals/routers/auth.py",
     "terminals/routers/lifecycle.py",
     "terminals/routers/proxy.py",
+    "terminals/utils/proxy_io.py",
     "tests/test_auth.py",
     "tests/test_idle_reaper.py",
     "tests/test_lifecycle_status.py",

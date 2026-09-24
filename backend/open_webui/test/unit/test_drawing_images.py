@@ -45,6 +45,78 @@ def _request():
     )
 
 
+def _image_response(status, content=b"", headers=None):
+    response = files.requests.Response()
+    response.status_code = status
+    response._content = content
+    response._content_consumed = True
+    response.headers.update(headers or {})
+    return response
+
+
+@pytest.mark.parametrize("status", [301, 302, 303, 307, 308])
+def test_generated_image_saves_original_bytes_after_https_redirect(monkeypatch, status):
+    url = "http://images.provider.test/generated.png"
+    secure = url.replace("http://", "https://", 1)
+    original = b"\x89PNG\r\n\x1a\noriginal-image"
+    get = Mock(side_effect=[
+        _image_response(status, headers={"Location": secure}),
+        _image_response(200, original, {"Content-Type": "image/png"}),
+    ])
+    upload = Mock(return_value=(SimpleNamespace(id="saved"), "/api/v1/files/saved/content"))
+    monkeypatch.setattr(files.requests, "get", get)
+    monkeypatch.setattr(files, "upload_image", upload)
+
+    result = files.convert_markdown_generated_images_to_local(
+        _request(), f"![Generated Image]({url})", {}, _user()
+    )
+
+    assert result == "![Generated Image](/api/v1/files/saved/content)"
+    assert [call.args[0] for call in get.call_args_list] == [url, secure]
+    assert upload.call_args.args[1:3] == (original, "image/png")
+
+
+def test_image_reference_follows_relative_same_origin_redirect(monkeypatch):
+    get = Mock(side_effect=[
+        _image_response(302, headers={"Location": "/download/result.png"}),
+        _image_response(200, b"original", {"Content-Type": "image/png"}),
+    ])
+    monkeypatch.setattr(files.requests, "get", get)
+    assert files.get_image_base64_from_url("https://images.provider.test/image") == (
+        "data:image/png;base64," + base64.b64encode(b"original").decode()
+    )
+    assert get.call_args.args[0] == "https://images.provider.test/download/result.png"
+
+
+@pytest.mark.parametrize("target", [
+    "http://127.0.0.1/private.png", "http://169.254.169.254/private.png",
+    "http://localhost/private.png", "https://other.provider.test/private.png",
+    "http://images.provider.test/downgrade.png",
+])
+def test_image_redirect_does_not_escape_the_original_server(monkeypatch, target):
+    get = Mock(return_value=_image_response(302, headers={"Location": target}))
+    monkeypatch.setattr(files.requests, "get", get)
+    assert files.get_image_data("https://images.provider.test/image.png") == (None, None)
+    get.assert_called_once()
+
+
+def test_image_redirect_loop_is_bounded(monkeypatch):
+    get = Mock(side_effect=lambda *args, **kwargs: _image_response(308, headers={"Location": "/loop.png"}))
+    monkeypatch.setattr(files.requests, "get", get)
+    assert files.get_image_data("https://images.provider.test/loop.png") == (None, None)
+    assert get.call_count == 4
+
+
+@pytest.mark.parametrize("status", [200, 204, 304])
+def test_empty_image_download_is_never_uploaded(monkeypatch, status):
+    monkeypatch.setattr(files.requests, "get", Mock(return_value=_image_response(status)))
+    upload = Mock()
+    monkeypatch.setattr(files, "upload_image", upload)
+    content = "![Generated Image](https://images.provider.test/image.png)"
+    assert files.convert_markdown_generated_images_to_local(_request(), content, {}, _user()) == content
+    upload.assert_not_called()
+
+
 @pytest.mark.asyncio
 async def test_payload_trims_history_before_loading_images(monkeypatch):
     loaded = []

@@ -5,7 +5,7 @@
 // decoration backdrop, error banners, status strips, and the focus-keeping mousedown.
 
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
-import { act, cleanup, fireEvent, render, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react'
 import { bindSnapshotSelector } from '@deepseek-ai/dsh-client-test-runtime'
 import {
   createSnapshotStore, EMPTY_CHAT_SNAPSHOT, EMPTY_CONVERSATION_VIEWS,
@@ -307,18 +307,23 @@ describe('composer file intake', () => {
       })
     const result = bench({ draft: 'Read this', uploadFiles })
     act(() => { attachmentOwner(result.slotCalls).onAddFiles([new File(['report'], 'report.pdf')]) })
-    const card = result.view.getByRole('group', { name: 'report.pdf' })
-    expect(within(card).getByRole('status').textContent).toBe('正在上传文件…')
-    expect((within(card).getByRole('button', { name: '取消上传' }) as HTMLButtonElement).disabled).toBe(false)
-    expect(within(card).getByRole('progressbar').getAttribute('aria-valuenow')).toBe('0')
-    await waitFor(() => expect(uploadFiles).toHaveBeenCalledOnce())
-    expect(within(card).getByRole('progressbar').getAttribute('aria-valuenow')).toBe('50')
+    await waitFor(() => {
+      expect(attachmentOwner(result.slotCalls).uploads).toMatchObject([
+        { name: 'report.pdf', phase: 'uploading', percent: 0 },
+      ])
+    })
+    await waitFor(() => { expect(uploadFiles).toHaveBeenCalledOnce() })
+    await waitFor(() => { expect(attachmentOwner(result.slotCalls).uploads[0]?.percent).toBe(50) })
     await act(async () => { pending.reject(new Error('Connection closed')) })
-    expect((await result.view.findByRole('alert')).textContent).toContain('Connection closed')
-    expect((within(card).getByRole('button', { name: '移除上传' }) as HTMLButtonElement).disabled).toBe(false)
-    fireEvent.click(result.view.getByRole('button', { name: '重试上传' }))
-    await waitFor(() => expect(uploadFiles).toHaveBeenCalledTimes(2))
-    await waitFor(() => expect(result.view.queryByRole('group', { name: 'report.pdf' })).toBeNull())
+    await waitFor(() => {
+      expect(attachmentOwner(result.slotCalls).uploads).toMatchObject([
+        { name: 'report.pdf', phase: 'error', error: 'Connection closed' },
+      ])
+    })
+    const failed = attachmentOwner(result.slotCalls).uploads[0]!
+    act(() => { attachmentOwner(result.slotCalls).onRetryUpload(failed.id) })
+    await waitFor(() => { expect(uploadFiles).toHaveBeenCalledTimes(2) })
+    await waitFor(() => { expect(attachmentOwner(result.slotCalls).uploads).toEqual([]) })
     expect(result.shell.snapshot.files.map(file => file.path)).toEqual(['/pending/report.pdf'])
     expect(result.textarea.value).toBe('Read this')
   })
@@ -334,16 +339,19 @@ describe('composer file intake', () => {
     const result = bench({ draft: 'Keep this text', uploadFiles })
     act(() => { attachmentOwner(result.slotCalls).onAddFiles([new File(['report'], 'report.pdf')]) })
     await waitFor(() => expect(signal?.aborted).toBe(false))
-    const card = result.view.getByRole('group', { name: 'report.pdf' })
-    expect(within(card).getByRole('status').textContent).toBe('正在上传文件…')
-    expect(within(card).getByRole('progressbar').getAttribute('aria-valuenow')).toBe(String(percent))
+    await waitFor(() => {
+      expect(attachmentOwner(result.slotCalls).uploads).toMatchObject([
+        { name: 'report.pdf', phase: 'uploading', percent },
+      ])
+    })
     expect(result.button.disabled).toBe(true)
-    fireEvent.click(within(card).getByRole('button', { name: '取消上传' }))
+    const upload = attachmentOwner(result.slotCalls).uploads[0]!
+    act(() => { attachmentOwner(result.slotCalls).onRemoveUpload(upload.id) })
     expect(signal?.aborted).toBe(true)
-    expect(result.view.queryByRole('group', { name: 'report.pdf' })).toBeNull()
+    expect(attachmentOwner(result.slotCalls).uploads).toEqual([])
     expect(result.button.disabled).toBe(false)
     await act(async () => { pending.resolve(['/workspace/report.pdf']); await pending.promise })
-    expect(result.view.queryByRole('group', { name: 'report.pdf' })).toBeNull()
+    expect(attachmentOwner(result.slotCalls).uploads).toEqual([])
     expect(result.textarea.value).toBe('Keep this text')
   })
 
@@ -353,14 +361,15 @@ describe('composer file intake', () => {
     const result = bench({ draft: 'Read these', uploadFiles })
     const files = ['first.pdf', 'second.pdf', 'waiting.pdf'].map(name => new File(['report'], name))
     act(() => { attachmentOwner(result.slotCalls).onAddFiles(files) })
-    const card = result.view.getByRole('group', { name: 'waiting.pdf' })
-    expect(within(card).getByRole('status').textContent).toBe('等待上传')
-    await waitFor(() => expect(uploadFiles).toHaveBeenCalledTimes(2))
-    fireEvent.click(within(card).getByRole('button', { name: '取消上传' }))
-    expect(result.view.queryByRole('group', { name: 'waiting.pdf' })).toBeNull()
+    await waitFor(() => { expect(attachmentOwner(result.slotCalls).uploads).toHaveLength(3) })
+    const waiting = attachmentOwner(result.slotCalls).uploads.find(row => row.name === 'waiting.pdf')!
+    expect(waiting.phase).toBe('pending')
+    await waitFor(() => { expect(uploadFiles).toHaveBeenCalledTimes(2) })
+    act(() => { attachmentOwner(result.slotCalls).onRemoveUpload(waiting.id) })
+    expect(attachmentOwner(result.slotCalls).uploads.some(row => row.name === 'waiting.pdf')).toBe(false)
     await act(async () => { pending.resolve([]); await pending.promise })
     expect(uploadFiles.mock.calls.map(([files]) => files[0]!.name)).toEqual(['first.pdf', 'second.pdf'])
-    expect(result.view.queryByRole('group', { name: '上传进度' })).toBeNull()
+    expect(attachmentOwner(result.slotCalls).uploads).toEqual([])
   })
 
   it('partitions pasted images and workspace files while preserving text', async () => {
@@ -1597,6 +1606,33 @@ describe('decorations', () => {
     forwardDelete.textarea.setSelectionRange(2, 2)
     fireEvent.keyDown(forwardDelete.textarea, { key: 'Delete' })
     expect(forwardDelete.shell.snapshot).toMatchObject({ draft: '前  后', occurrences: [] })
+  })
+
+  it.each([
+    { key: 'Backspace', ctrlKey: true },
+    { key: 'Delete', ctrlKey: true },
+    { key: 'Backspace', metaKey: true },
+    { key: 'Delete', metaKey: true },
+    { key: 'Escape' },
+  ])('leaves the host Shift+$key shortcut and composer references intact', (binding) => {
+    const { shell, textarea } = bench()
+    act(() => {
+      shell.setDraft('前 @w1 后')
+      shell.insertReference({
+        source: 'reference', ref: 'w1', label: '会话一', appearance: 'session', clipboardText: '@w1',
+      }, { start: 2, end: 5, draftRev: shell.snapshot.draftRev })
+    })
+    textarea.setSelectionRange(binding.key === 'Delete' ? 2 : 6, binding.key === 'Delete' ? 2 : 6)
+    const bubble = vi.fn()
+    document.addEventListener('keydown', bubble)
+    try {
+      expect(fireEvent.keyDown(textarea, { ...binding, shiftKey: true })).toBe(true)
+      expect(bubble).toHaveBeenCalledOnce()
+      expect(shell.snapshot.draft).toBe('前 @会话一 后')
+      expect(shell.snapshot.occurrences).toHaveLength(1)
+    } finally {
+      document.removeEventListener('keydown', bubble)
+    }
   })
 
   it('copy and cut expand a partial reference selection to its structured range', () => {

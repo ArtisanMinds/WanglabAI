@@ -15,6 +15,7 @@ import {
   IconRefreshOutline16,
   IconTrashOutline16,
   LinkIcon,
+  Menu,
   classifyLinkPath,
   Tooltip,
 } from '@deepseek-ai/dsh-client-ui-primitives'
@@ -642,6 +643,7 @@ export function WorkspaceFilePanel({
   const [folderError, setFolderError] = useState<string | null>(null)
   const [folderCreating, setFolderCreating] = useState(false)
   const [uploadError, setUploadError] = useState<string | null>(null)
+  const [uploadMenuOpen, setUploadMenuOpen] = useState(false)
   const [dropActive, setDropActive] = useState(false)
   const [directoryRevision, setDirectoryRevision] = useState(0)
   const [directories, setDirectories] = useState<Record<string, DirectoryListing>>({})
@@ -1118,33 +1120,23 @@ export function WorkspaceFilePanel({
             files={treeEntries.filter(({ entry }) => entry.kind === 'file').map(({ entry }) => relativePath(workspaceRoot, entry.path))}
             currentPath={path === undefined ? undefined : relativePath(workspaceRoot, path)} scope={browserKey} t={t} />
         )}
-        {uploadFile !== undefined && (
-          <Tooltip
-            label={uploading ? t('file.uploading') : t('file.upload')}
-            side="bottom"
-            delayMs={400}
-            disabled={!canUpload}
-          >
-            <label
-              className={css.iconButton}
-              aria-label={uploading ? t('file.uploading') : t('file.upload')}
-              aria-disabled={!canUpload}
-              role="button"
-              tabIndex={canUpload ? 0 : -1}
-              htmlFor={canUpload ? uploadInputId : undefined}
-              onClick={(event) => {
-                if (!canUpload) event.preventDefault()
-              }}
-              onKeyDown={(event) => {
-                if (!canUpload || (event.key !== 'Enter' && event.key !== ' ')) return
-                event.preventDefault()
-                uploadInputRef.current?.click()
-              }}
-            >
-              <IconPaperclipOutline16 />
-            </label>
-          </Tooltip>
-        )}
+        {uploadFile !== undefined && <Menu open={uploadMenuOpen && canUpload} portal compact align="end"
+          onClose={() => { setUploadMenuOpen(false) }}
+          items={[
+            { id: 'files', label: t('file.upload'), icon: <IconPaperclipOutline16 /> },
+            { id: 'folder', label: t('file.uploadFolder'), icon: <IconFolderOpenOutline16 /> },
+          ]}
+          onSelect={(id) => {
+            setUploadMenuOpen(false)
+            if (!canUpload) return
+            if (id === 'folder') folderUploadRef.current?.click()
+            else uploadInputRef.current?.click()
+          }}
+          anchor={<Tooltip label={t('file.uploadAttachments')} side="bottom" delayMs={400}>
+            <button type="button" className={css.iconButton} disabled={!canUpload}
+              aria-label={t('file.uploadAttachments')} aria-haspopup="menu" aria-expanded={uploadMenuOpen && canUpload}
+              onClick={() => { setUploadMenuOpen(value => !value) }}><IconPaperclipOutline16 /></button>
+          </Tooltip>} />}
         {workspaces.createDirectory !== undefined && (
           <Tooltip label={t('file.newFolder')} side="bottom" delayMs={400}>
             <button
@@ -1161,10 +1153,6 @@ export function WorkspaceFilePanel({
             </button>
           </Tooltip>
         )}
-        {uploadFile !== undefined && <Tooltip label={t('file.uploadFolder')} side="bottom">
-          <button type="button" className={css.iconButton} aria-label={t('file.uploadFolder')}
-            disabled={!canUpload} onClick={() => { folderUploadRef.current?.click() }}><IconFolderOpenOutline16 /></button>
-        </Tooltip>}
         {changeEntry !== undefined && activeDirectory !== workspaceRoot && (
           <Tooltip label={t('file.trashFolder')} side="bottom" delayMs={400}>
             <button

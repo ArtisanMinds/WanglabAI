@@ -277,7 +277,8 @@ describe('embedded WangH bootstrap', () => {
     expect(b.svc.list.getSnapshot().byId[sid('wangh-session')]?.blank).toBe(false)
     expect(b.api.callsOf('session.history')).toEqual([{
       sessionId: 'wangh-session',
-      maxMessages: 50,
+      maxMessages: 500,
+      turnWindow: { minMessages: 50, minTurns: 2 },
     }])
   })
 
@@ -639,7 +640,8 @@ describe('cell (render-layer session kit)', () => {
 
     expect(b.api.callsOf('session.history')).toEqual([{
       sessionId: 'command-only',
-      maxMessages: 50,
+      maxMessages: 500,
+      turnWindow: { minMessages: 50, minTurns: 2 },
     }])
     expect(b.svc.binding(sid('command-only'))?.session.getSnapshot()).toMatchObject({
       blank: true,

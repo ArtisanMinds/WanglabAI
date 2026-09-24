@@ -35,10 +35,11 @@ import css from './MarkdownText.module.css'
 /** Copy-button labels forwarded to fence CodeBlocks (this package is cordis-free, so copy arrives via props). */
 export type MarkdownCodeLabels = Pick<CodeBlockProps,
   'copyLabel' | 'copiedLabel' | 'wrapLabel' | 'unwrapLabel' | 'expandLabel' | 'collapseLabel'
-  | 'editLabel' | 'saveLabel' | 'cancelLabel' | 'savingLabel' | 'saveFailedLabel'>
+  | 'editLabel' | 'saveLabel' | 'cancelLabel' | 'savingLabel' | 'saveFailedLabel'
+  | 'previewLabel' | 'sourceLabel' | 'previewLoadingLabel' | 'previewFailedLabel'>
 
 /** Fence display preferences and the host's shared wrap control. */
-export type MarkdownCodePreferences = Pick<CodeBlockProps, 'wrap' | 'collapsed' | 'onWrapChange'>
+export type MarkdownCodePreferences = Pick<CodeBlockProps, 'wrap' | 'collapsed' | 'onWrapChange' | 'preview'>
 
 /** Localized media actions and the owner's scoped workspace-file preview. */
 export interface MarkdownMediaActions {
@@ -352,9 +353,8 @@ function renderCode(node: Md.Code, key: Key, context: MarkdownRenderContext): Re
   // The replaced pipeline recovered the grammar id from the hast class with
   // /language-([\w-]+)/, which truncates at the first non-word character.
   const lang = language === undefined ? undefined : /^[\w-]+/.exec(language)?.[0]
-  if (!context.streaming && lang === 'math') {
-    // ```math fences render as display TeX once settled (rehype-katex parity);
-    // its text extraction saw the code block's trailing newline.
+  if (lang === 'math' && (!context.streaming || node.data?.mathFenceClosed === true)) {
+    // Completed math fences share the formula renderer during streaming.
     return <Fragment key={key}>{renderTexToReact(`${node.value}\n`, true, `$$\n${node.value}\n$$`)}</Fragment>
   }
   return (

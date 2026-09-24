@@ -36,6 +36,8 @@
 
 视图环是一个 slot：严格会话主体注册在 `children` 表中声明会话作用域的 `'conversation.view'` 列表，并通过自身的 renderSlot share 渲染活跃配置项（`only: <active id>`）；视图标签页则从注册选项（`id`／`order`／`label`）投影而来。聊天视图是该包自身的配置项；ui-trajectory 等插件通过 `ctx.slots.register` 贡献标签页，每个视图负责自己的 chrome。
 
+Code Mode 子调用更新每个动画帧最多发布一次；根调用和最终结果立即发布。没有变化的工具投影保留节点与 Location 对象引用。
+
 Chat 业务行是彼此独立的注册表贡献，不是封闭的内建联合。Client 插件通过 declaration merging 增加类型化 `ChatNodeDataMap` key，在 `ctx.conversationEvents` 上注册 `ConversationNodeDefinition`，再向 `conversation.chat.node` 注册匹配的 keyed renderer；它无须修改会话 fold 或中央 renderer switch。稳定事件 id、append/prepend 回放、Location data 与 renderer 约束见 [Conversation Node 实操手册](../../../docs/cookbook/adding-a-conversation-node.md)。
 
 会话页头会在标题旁渲染会话作用域的 `'conversation.session.header.actions'` 列表，并在最右侧渲染独立的 `'conversation.session.header.utilities'` 列表。会话上下文和谱系控件保留在 `actions` 中；可选的会话工具不会改变它们的顺序或位置。编辑器链的 currency 包含当前对话 `session`；ui-subagent 会选取 one-shot 或 parent 不可用的已寻址会话，并按原因显示只读文案，而普通 InputBar 会让所有已寻址 child 仅保留 Send，因为继续执行服务不公开逐 Activation 取消操作，`session.cancel` 也会绕过其所有权。
@@ -50,7 +52,7 @@ Think 行默认保持折叠，并在不展开思维链的情况下暴露实时�
 
 嵌入式 Files 工具栏及其拖放区域直接上传到资源管理器当前显示的目录，不添加输入框附件。Host 经既有 Terminal Workspace 网关流式转发 multipart 内容，校验该 chat 的服务端派生根目录，再刷新同一目录。Composer 上传则先进入用户私有缓存，不创建聊天、Session 或 Executor。持久化草稿元数据包含缓存标识和文件名；预览复用现有查看器，不展示目录树和保存动作。移除只删除所属用户的缓存条目，不删除 Workspace 文件。发送时，缓存附件经普通上传及配额路径复制到当前对话目录，重试复用已提交的目标，再将完整文件引用序列化到草稿之前。Host 成功接纳后清空本次卡片；拒绝时保留。仅含文件的草稿可发送，斜杠命令拒绝普通附件并保留草稿。
 
-Workspace 和输入框上传立即显示按实际字节计算的百分比进度圈。传输达到 100% 时保持上传状态；服务器返回成功后移除进度卡片，显示正常附件或目录文件，不增加单独的处理阶段。取消停止排队或进行中的传输；失败卡片提供重试与移除。同时执行两项传输，各自保留开始时的目标目录。浏览器和宿主都限制单个文件不超过 512 MiB，宿主同时检查物理空间和 Workspace 配额。会话切换取消待处理工作，输入框在传输结束前阻止提交。长文本转换沿用当前登录用户的通用设置：默认开启，字符数阈值可调，默认值为 1000。设置变更立即同步到常驻输入框；关闭转换或未超过阈值时，在当前选区直接粘贴。暂存文件的草稿元数据仅保留行数与摘要；“按文本粘贴”位于附件悬浮预览中，读取所属用户的附件并在当前草稿选区还原，不再触发自动转换。附件卡片不将文件名插入可编辑文本；主动引用文件使用简短标签，提交和复制仍保留准确路径。[暂存决策](../../../.agents/notes/implemented/feature/2026-09-09-composer-attachment-staging.md)负责缓存保留与提交，[文件卡片决策](../../../.agents/notes/implemented/feature/2026-09-08-composer-file-cards.md)负责规范引用。未绑定工作区的对话使用私有 `.wangh/chats/<hash>` 目录，选定 Workspace 后使用既有配额账本。
+Workspace 和输入框上传立即显示按实际字节计算的百分比进度圈。输入框进度卡与已有附件共用附件栏，Workspace 进度仍显示在资源管理器中。传输达到 100% 时保持上传状态；服务器返回成功后移除进度卡片，显示正常附件或目录文件，不增加单独的处理阶段。取消停止排队或进行中的传输；失败卡片提供重试与移除。同时执行两项传输，各自保留开始时的目标目录。浏览器和宿主都限制单个文件不超过 512 MiB，宿主同时检查物理空间和 Workspace 配额。会话切换取消待处理工作，输入框在传输结束前阻止提交。长文本转换沿用当前登录用户的通用设置：默认开启，字符数阈值可调，默认值为 1024。设置变更立即同步到常驻输入框；关闭转换或未超过阈值时，在当前选区直接粘贴。暂存文件的草稿元数据仅保留行数与摘要；“按文本粘贴”在悬浮或聚焦时替换附件卡片内的行数，读取所属用户的附件并在当前草稿选区还原，不再触发自动转换。附件卡片不将文件名插入可编辑文本；主动引用文件使用简短标签，提交和复制仍保留准确路径。[暂存决策](../../../.agents/notes/implemented/feature/2026-09-09-composer-attachment-staging.md)负责缓存保留与提交，[文件卡片决策](../../../.agents/notes/implemented/feature/2026-09-08-composer-file-cards.md)负责规范引用。未绑定工作区的对话使用私有 `.wangh/chats/<hash>` 目录，选定 Workspace 后使用既有配额账本。
 
 同一打开的面板、会话和工作区根目录最多缓存八个文件、32 MiB 原始内容。成功写入、上传批次结束、工具改动和主动刷新会使缓存失效。刷新当前文件保留已挂载的编辑器与未保存文本；目录请求复用进行中的请求和已缓存层级。从桌面拖入后未松手又拖回桌面，会清除上传提示且不创建上传；文档退出、取消和指针返回都释放拖拽状态。
 
@@ -113,6 +115,10 @@ WangH 仅为最近一条普通用户消息提供原位编辑，编辑区只含�
 嵌入界面设置默认使用排队发送和标准对话显示。选择 Ctrl/Cmd+Enter 发送时，Ctrl/Cmd+Shift+Enter 执行另一种繁忙行为；否则 Ctrl/Cmd+Enter 执行另一种行为。偏好通过宿主按用户同步，不写入 Worker 全局设置。
 
 管理员查看器复用原生对话、轮次工具、压缩展示、用量和文件预览。只读嵌入保留“对话”和“检查”标签，可从检查页返回对话。标题由宿主展示；嵌入页面的标题操作、输入框、审批操作、上传区域、消息编辑和分支入口保持隐藏。文件导航只提供读取，不注入写入和引用回调。宿主独立于界面控件执行权限校验。参见[查看器决策](../../../.agents/notes/implemented/bug-fix/2026-09-13-native-admin-inspection.md)。
+
+文档代码预览使用 Host 保存的用户级 `renderCodeBlocks` 偏好，默认关闭。已完成回复将该值传给共用 Markdown 渲染器；单块预览与源码切换始终保留原文用于复制和编辑。支持格式与限制见 [ui-primitives](../ui-primitives/README.md#document-code-previews)。
+
+文件工具栏通过一个“上传附件”菜单分别打开文件和文件夹选择器。选择文件夹保留相对路径和当前目标目录，两种选择共用既有上传准入、进度、取消和权限校验。输入框键盘处理不拦截 Host 的导航与删除对话快捷键，包括 Shift+Escape 和 Ctrl/Cmd+Shift+Backspace/Delete。
 
 ## 模型体验
 

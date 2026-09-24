@@ -6,7 +6,6 @@
 	import { saveUISettings } from '$lib/utils/uiSettings';
 
 	import Modal from '../common/Modal.svelte';
-	import About from './Settings/About.svelte';
 	import Credit from './Settings/Credit.svelte';
 	import General from './Settings/General.svelte';
 	import Account from './Settings/Account.svelte';
@@ -18,7 +17,6 @@
 	import DatabaseSettings from '../icons/DatabaseSettings.svelte';
 	import SettingsAlt from '../icons/SettingsAlt.svelte';
 	import UserCircle from '../icons/UserCircle.svelte';
-	import InfoCircle from '../icons/InfoCircle.svelte';
 
 	const i18n = getContext('i18n');
 
@@ -61,10 +59,9 @@
 		{ id: 'models', title: 'Models', keywords: ['Default model', 'Pinned', 'Model order'] },
 		{ id: 'account', title: 'Account', keywords: ['Your Account', 'Name', 'Bio', 'API keys', 'Change Password'] },
 		{ id: 'data_controls', title: 'Data Controls', keywords: ['Archived Chats', 'Export Chats', 'Import Chats', 'Delete All Chats'] },
-		{ id: 'credit', title: 'Subscription', keywords: ['Credit', 'Subscription'] },
-		{ id: 'about', title: 'About', keywords: ['Version', 'Documentation', 'License'] }
+		{ id: 'credit', title: 'Subscription', keywords: ['Credit', 'Subscription'] }
 	];
-	const tabIcons = { general: SettingsAlt, models: Cube, account: UserCircle, data_controls: DatabaseSettings, credit: UserCircle, about: InfoCircle };
+	const tabIcons = { general: SettingsAlt, models: Cube, account: UserCircle, data_controls: DatabaseSettings, credit: UserCircle };
 
 	let availableSettings: SettingsTab[] = [];
 	let filteredSettings: string[] = [];
@@ -180,8 +177,6 @@
 					<DataControls {saveSettings} />
 				{:else if selectedTab === 'credit'}
 					<Credit />
-				{:else if selectedTab === 'about'}
-					<About />
 				{/if}
 			</div>
 		</div>

@@ -29,6 +29,8 @@
   "dependencies": {
     "@shikijs/langs": "^4.3.1",
     "@types/mdast": "^4.0.4",
+    "@unified-latex/unified-latex-to-mdast": "1.8.4",
+    "@unified-latex/unified-latex-util-parse": "1.8.4",
     "anser": "^2.3.5",
     "clsx": "^2.0.0",
     "katex": "^0.16.47",
@@ -49,20 +51,19 @@
     "shiki": "^4.3.1"
   },
   "devDependencies": {
+    "@deepseek-ai/cordis": "workspace:^",
     "@deepseek-ai/dsh-invariants": "workspace:^",
     "@types/react": "~18.3.1",
-    "@types/react-dom": "~18.3.0",
-    "@deepseek-ai/cordis": "workspace:^"
+    "@types/react-dom": "~18.3.0"
   },
   "files": [
     "FILE_ICONS_LICENSE.md",
-    "lib/index.js",
-    "lib/invariant.js",
+    "lib/*.js",
     "lib/**/*.css",
     "lib/types/**/*.d.ts"
   ],
   "peerDependencies": {
-    "@deepseek-ai/dsh-invariants": "workspace:^",
-    "@deepseek-ai/cordis": "workspace:^"
+    "@deepseek-ai/cordis": "workspace:^",
+    "@deepseek-ai/dsh-invariants": "workspace:^"
   }
 }
