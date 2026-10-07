@@ -12,6 +12,7 @@
 		emptyWorkspaceTrash,
 		getPersonalFiles,
 		getWorkspaceFiles,
+		prepareWorkspaceFolder,
 		getWorkspaceStorage,
 		getWorkspaceSourceChats,
 		recycleWorkspaceEntry,
@@ -21,6 +22,7 @@
 		type WorkspaceScope,
 		type WorkspaceSourceChat,
 		type WorkspaceOverview,
+		type WorkspacePreparation,
 		type WorkspaceStorage as StorageInfo
 	} from '$lib/apis/projects';
 	import Checkbox from '$lib/components/common/Checkbox.svelte';
@@ -69,6 +71,7 @@
 	let error = '';
 	let request: AbortController | null = null;
 	const directoryCache = new Map<string, { time: number; entries: WorkspaceFile[]; storage?: StorageInfo; unavailable_directories?: number }>();
+	const preparedFolders = new Map<string, WorkspacePreparation>();
 	let mounted = false;
 	let loadedScope = '';
 	let listedScope = '';
@@ -243,6 +246,14 @@
 				storage?: StorageInfo;
 				unavailable_directories?: number;
 			};
+			if (target.folderId) {
+				const prepared = await prepareWorkspaceFolder(localStorage.token, target);
+				if (controller.signal.aborted) return;
+				if (prepared && preparedFolders.get(target.folderId) !== prepared) {
+					directoryCache.clear();
+					preparedFolders.set(target.folderId, prepared);
+				}
+			}
 			const cached = directoryCache.get(cacheKey);
 			if (cached && Date.now() - cached.time < 15000) result = cached;
 			else if (library)
@@ -1018,7 +1029,7 @@
 		{#if !visible.length}
 			<div class="flex h-44 flex-col items-center justify-center gap-3 text-sm text-gray-400">
 				{#if loading}<Spinner className="size-5" />
-				{:else}{#if tab === 'trash'}<GarbageBin
+				{:else if !error}{#if tab === 'trash'}<GarbageBin
 							className="size-7 opacity-60"
 						/>{:else if query}<Search className="size-7 opacity-60" />{:else}<FileTypeIcon
 							directory

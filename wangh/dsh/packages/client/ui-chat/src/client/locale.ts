@@ -1,5 +1,7 @@
 /** Chat-owned locale namespace and dictionaries. */
 
+import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
+
 /** Namespace for Chat target, node, statistics, and details copy. */
 export const NS = 'chat'
 
@@ -101,13 +103,13 @@ export const zh = {
   'stats.counts': '{turns} 轮 {steps} 步',
   'stats.cacheHit': '缓存命中 {percent}%',
   'stats.dialog.title': '会话统计',
-  'stats.dialog.usageTitle': 'Token 用量',
+  'stats.dialog.usageTitle': 'tokens 用量',
   'stats.dialog.costTitle': '会话花费',
   'stats.dialog.totalCost': '合计',
   'stats.dialog.llmTime': '模型用时',
   'stats.dialog.toolTime': '工具调用用时',
-  'stats.dialog.ttft': '首 token 平均（TTFT）',
-  'stats.dialog.speed': '输出速度（TPS）',
+  'stats.dialog.ttft': '首 tokens 平均',
+  'stats.dialog.speed': '输出速度',
   'chat.loadingHistory': '载入历史…',
   'chat.loadError': '历史加载失败：{message}（{code}）',
   'chat.loadOlder': '加载更早',
@@ -164,7 +166,15 @@ export const zh = {
   'message.compaction.completed': '已压缩 {items} 条历史记录（约 {tokens} tokens）',
   'message.compaction.expand': '点击查看压缩摘要',
   'message.compaction.unavailable': '压缩摘要不可用',
-  'message.compaction.commandTitle': 'compact',
+  'message.compaction.empty': '暂无可压缩的历史记录。',
+  'message.compaction.usage': '用法：/compact（不接受参数）',
+  'message.compaction.busy': '智能体尚未空闲，或已有压缩正在进行，暂时无法压缩。',
+  'message.compaction.cancelled': '已取消压缩。',
+  'message.compaction.changed': '待压缩的历史发生变化。本次尝试已记录，未替换对话上下文。',
+  'message.compaction.failed': '未能生成有效摘要，原始上下文已保留。本次尝试已记录。',
+  'message.compaction.commitFailed': '压缩未正常完成，部分上下文可能已更新。请先检查当前会话再重试。',
+  'message.compaction.saveFailed': '压缩已完成，但会话未能保存。',
+  'message.compaction.commandTitle': '压缩上下文',
   'message.think': '思考',
   'message.unknownSurface': '未知 surface 事件：{type}',
   'message.unknownBlock': '未知内容块',
@@ -193,7 +203,7 @@ export const zh = {
   'message.failure.accountSignInRequired': '请先登录 DeepSeek，并确认请求地址支持账号认证。',
   'message.failure.quota': '当前请求的额度已用尽',
   'message.turnError': '本轮运行失败',
-  'message.maxTokens': '已达到输出 token 上限',
+  'message.maxTokens': '已达到输出 tokens 上限',
   'message.maxTokens.hint': '回答被截断，已有输出保留在对话中。发送“继续”可让模型接着输出。',
   'message.tokensPerSecond': '{tps} tok/s',
   'message.turnUsage.title': '本轮用量',
@@ -353,8 +363,8 @@ export const en = {
   'stats.dialog.totalCost': 'Total',
   'stats.dialog.llmTime': 'LLM time',
   'stats.dialog.toolTime': 'Tool time',
-  'stats.dialog.ttft': 'Avg time to first token (TTFT)',
-  'stats.dialog.speed': 'Tokens per second (TPS)',
+  'stats.dialog.ttft': 'Avg time to first token',
+  'stats.dialog.speed': 'Output speed',
   'chat.loadingHistory': 'Loading history…',
   'chat.loadError': 'Failed to load history: {message} ({code})',
   'chat.loadOlder': 'Load earlier',
@@ -411,7 +421,15 @@ export const en = {
   'message.compaction.completed': 'Compacted {items} history items (~{tokens} tokens)',
   'message.compaction.expand': 'View compaction summary',
   'message.compaction.unavailable': 'Compaction summary unavailable',
-  'message.compaction.commandTitle': 'compact',
+  'message.compaction.empty': 'No compactable history yet.',
+  'message.compaction.usage': 'Usage: /compact (no arguments)',
+  'message.compaction.busy': 'Compaction is unavailable because this process has an active compaction, or the agent is not idle.',
+  'message.compaction.cancelled': 'Compaction cancelled.',
+  'message.compaction.changed': 'The history selected for compaction changed before it could be replaced. The conversation is unchanged; the attempt is recorded in the session log.',
+  'message.compaction.failed': 'Compaction could not produce a useful summary. The conversation is unchanged; the attempt is recorded in the session log.',
+  'message.compaction.commitFailed': 'Compaction did not finish cleanly; some session history may have changed. Inspect the current session state before retrying.',
+  'message.compaction.saveFailed': 'Compaction finished, but the session could not be saved.',
+  'message.compaction.commandTitle': 'Compact context',
   'message.think': 'Think',
   'message.unknownSurface': 'Unknown surface event: {type}',
   'message.unknownBlock': 'Unknown content block',
@@ -493,3 +511,29 @@ export const en = {
   'message.turnTime.unfinished': 'Unfinished',
   'message.ranFor': 'Time {duration}',
 } satisfies Record<ChatKey, string>
+
+const COMPACT_OUTCOME_KEYS = new Map<string, ChatKey>([
+  [en['message.compaction.empty'], 'message.compaction.empty'],
+  [en['message.compaction.usage'], 'message.compaction.usage'],
+  [en['message.compaction.busy'], 'message.compaction.busy'],
+  [en['message.compaction.cancelled'], 'message.compaction.cancelled'],
+  [en['message.compaction.changed'], 'message.compaction.changed'],
+  [en['message.compaction.failed'], 'message.compaction.failed'],
+  [en['message.compaction.commitFailed'], 'message.compaction.commitFailed'],
+  [en['message.compaction.saveFailed'], 'message.compaction.saveFailed'],
+  ['The history selected for compaction changed before it could be replaced. The attempt is recorded in the session log.', 'message.compaction.changed'],
+  ['Compaction could not produce a useful summary. The attempt is recorded in the session log.', 'message.compaction.failed'],
+])
+
+/**
+ * Localize shipped compact outcomes, including older logs carrying only text.
+ * @param text - original command result.
+ * @param t - current Chat translator.
+ * @returns localized known copy, preserving other command or provider text.
+ */
+export function localizeCompactOutcome(text: string, t: TranslateNS<'chat'>): string {
+  const key = COMPACT_OUTCOME_KEYS.get(text)
+  if (key !== undefined) return t(key)
+  const [, items, tokens] = /^Compacted (\d+) history items \(~(\d+) tokens\)\.$/u.exec(text) ?? []
+  return items === undefined || tokens === undefined ? text : t('message.compaction.completed', { items, tokens })
+}

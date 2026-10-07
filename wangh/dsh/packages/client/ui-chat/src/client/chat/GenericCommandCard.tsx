@@ -1,6 +1,8 @@
 import { memo, useCallback, useMemo, useState } from 'react'
+import type { ReactNode } from 'react'
 import type { ChatViewSlotProps, CommandRowOwnerProps } from '../contract/slots.ts'
 import { DisclosureRow, IconApiOutlineRegular, TextShimmer } from '@deepseek-ai/dsh-client-ui-primitives'
+import { localizeCompactOutcome } from '../locale.ts'
 import a11yCss from './accessibility.module.css'
 import css from './GenericCommandCard.module.css'
 
@@ -19,6 +21,10 @@ export interface GenericCommandCardProps extends CommandRowOwnerProps {
   t: ChatViewSlotProps['t']
   /** Command-specific running copy; absent uses the generic command label. */
   runningSummary?: string | undefined
+  /** Product-facing title for a command with a localized presentation. */
+  title?: string | undefined
+  /** Leading icon for a specialized command presentation. */
+  icon?: ReactNode
 }
 
 /**
@@ -26,15 +32,17 @@ export interface GenericCommandCardProps extends CommandRowOwnerProps {
  * @param props - command, locale, and optional running label.
  * @returns the command disclosure.
  */
-export const GenericCommandCard = memo(function GenericCommandCard({ node, t, runningSummary }: GenericCommandCardProps) {
+export const GenericCommandCard = memo(function GenericCommandCard({
+  node, t, runningSummary, title: titleOverride, icon,
+}: GenericCommandCardProps) {
   const [expanded, setExpanded] = useState(false)
-  const text = node.outcome?.text
+  const text = node.outcome?.text === undefined ? undefined : localizeCompactOutcome(node.outcome.text, t)
   const summary = node.outcome === null
     ? runningSummary ?? t('command.running')
     : text ?? (node.outcome.kind === 'error' ? t('command.failed') : t('command.done'))
   // The summary already carries the settlement text, so the title is the bare
   // command name.
-  const title = node.name ?? t('command.title')
+  const title = titleOverride ?? node.name ?? t('command.title')
   const state = stateOf(node.outcome)
   const running = state === 'running'
   const body = text !== undefined && text.includes('\n') ? text : null
@@ -58,7 +66,7 @@ export const GenericCommandCard = memo(function GenericCommandCard({ node, t, ru
       <DisclosureRow
         leadingClassName={css.leading}
         titleClassName={css.title}
-        icon={COMMAND_ICON}
+        icon={icon ?? COMMAND_ICON}
         title={title}
         running={running}
         open={open}

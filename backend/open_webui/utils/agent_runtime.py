@@ -715,6 +715,7 @@ def _minimal_agent_payload(
             "dsh_native",
             "dsh_unmaterialized_draft",
             "dsh_edit_before_seq",
+            "dsh_retained_file_refs",
             "image_generation",
             "direct",
             "provider_metadata",
@@ -744,6 +745,7 @@ def prepare_agent_run(
     metadata: dict,
     api_request: bool = False,
     workspace_root: Optional[str] = None,
+    execution_workspace_root: Optional[str] = None,
 ) -> tuple[AgentRunModel, bool]:
     requested_agent_preset = requested_dsh_agent_preset(form_data, metadata)
     # Fail before allocating a workspace/session.  An explicit unsupported
@@ -909,6 +911,19 @@ def prepare_agent_run(
             api_request=api_request,
         )
     )
+    native_cwd = conversation_workspace_path(
+        agent_session.project_id,
+        user_id,
+        resolved_chat_id,
+        workspace_root=(agent_session.context_state or {}).get("workspace_root"),
+    )
+    execution_cwd = (
+        conversation_workspace_path(
+            agent_session.project_id, user_id, resolved_chat_id,
+            workspace_root=execution_workspace_root,
+        )
+        if execution_workspace_root is not None else native_cwd
+    )
     run, created = Agents.create_run(
         session_id=agent_session.id,
         user_id=user_id,
@@ -924,14 +939,10 @@ def prepare_agent_run(
             # One provisioned Agent/Terminal is reused per user. Isolation
             # between ordinary chats and shared projects is a cwd concern.
             "terminal_context_id": "default",
-            "cwd": conversation_workspace_path(
-                agent_session.project_id,
-                user_id,
-                resolved_chat_id,
-                workspace_root=(agent_session.context_state or {}).get(
-                    "workspace_root"
-                ),
-            ),
+            "cwd": execution_cwd,
+            # Native history is keyed by its original cwd. Only tool execution
+            # follows a later folder move; session.create must keep that key.
+            **({"native_cwd": native_cwd} if execution_cwd != native_cwd else {}),
             "limits": workspace_limits(),
             "agent_preset": agent_preset,
             "harness_worker_url": harness_worker_url,

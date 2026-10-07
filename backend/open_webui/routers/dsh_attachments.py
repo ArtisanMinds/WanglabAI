@@ -292,12 +292,15 @@ async def commit_attachment(
 ) -> dict:
     """Copy into the send target once; retries reuse the recorded destination."""
     from open_webui.routers.dsh_web import (
+        _current_folder_file_scope,
         _resolve_scoped_surface_context,
         _upload_dsh_workspace_file,
     )
 
     context = await _resolve_scoped_surface_context(request, user, chat_id)
-    target_key = f"{context.chat_id}:{context.workspace_root}"
+    folder = await _current_folder_file_scope(user, context)
+    destination_root = folder.root if folder is not None else context.workspace_root
+    target_key = f"workspace:{destination_root}"
     with get_db() as db:
         try:
             record = db.query(FileRecord).filter_by(id=attachment_id, user_id=str(user.id)).with_for_update(nowait=True).first()
@@ -309,7 +312,33 @@ async def commit_attachment(
         data = dict(metadata["data"])
         destinations = dict(data.get("destinations", {}))
         if target_key in destinations:
+            if "absolute_path" not in destinations[target_key]:
+                destinations[target_key] = {**destinations[target_key], "absolute_path":
+                    str(PurePosixPath(destination_root) / destinations[target_key]["path"])}
+                data["destinations"] = destinations
+                metadata["data"] = data
+                record.meta = metadata
+                db.commit()
             return destinations[target_key]
+        # Older receipts used the chat id even when two branches shared a cwd.
+        # Reuse only a receipt whose physical destination is the same workspace.
+        for key, destination in destinations.items():
+            if not isinstance(destination, dict):
+                continue
+            absolute = destination.get("absolute_path")
+            if (
+                isinstance(absolute, str)
+                and PurePosixPath(absolute).is_relative_to(destination_root)
+            ) or (absolute is None and key.endswith(f":{destination_root}") and folder is None):
+                if absolute is None:
+                    destination = {**destination, "absolute_path":
+                        str(PurePosixPath(destination_root) / destination["path"])}
+                destinations[target_key] = destination
+                data["destinations"] = destinations
+                metadata["data"] = data
+                record.meta = metadata
+                db.commit()
+                return destination
         # Reuse the normal streamed upload and quota accounting. HTTPX only
         # encodes multipart here; no additional network client is opened.
         with open(record.path, "rb") as source:
@@ -327,7 +356,7 @@ async def commit_attachment(
             from open_webui.routers.agent_files import _relative_path
 
             relative = _relative_path(data.get("relative_path") or record.filename)
-            directory = str(PurePosixPath(context.workspace_root) / PurePosixPath(relative).parent)
+            directory = str(PurePosixPath(destination_root) / PurePosixPath(relative).parent)
             scope["query_string"] = urlencode({"directory": directory}).encode()
             scope["headers"] = [
                 (name, value) for name, value in scope.get("headers", [])
@@ -338,6 +367,8 @@ async def commit_attachment(
                 if name in {"content-type", "content-length"}
             ]
             result = await _upload_dsh_workspace_file(Request(scope, receive), user, context)
+        if "absolute_path" not in result:
+            result = {**result, "absolute_path": str(PurePosixPath(destination_root) / result["path"])}
         destinations[target_key] = result
         data["destinations"] = destinations
         data["chat_id"] = context.chat_id

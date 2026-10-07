@@ -2150,7 +2150,7 @@ describe('ChatView', () => {
     const view = render(<h.ChatView {...h.props} />)
     const statuses = view.getAllByRole('status')
     expect(statuses.map(status => status.textContent)).toEqual([
-      '已达到输出 token 上限回答被截断，已有输出保留在对话中。发送“继续”可让模型接着输出。',
+      '已达到输出 tokens 上限回答被截断，已有输出保留在对话中。发送“继续”可让模型接着输出。',
     ])
     expect(view.queryByText('本轮运行失败')).toBeNull()
   })
@@ -4169,7 +4169,7 @@ describe('ChatView', () => {
     expect(view.queryByText('正在压缩…')).toBeNull()
     expect(view.queryByText('上下文已压缩')).toBeNull()
     expect(view.getByText('已压缩 16 条历史记录（约 11309 tokens）')).toBeTruthy()
-    const row = view.getByRole('button', { name: /compact/ })
+    const row = view.getByRole('button', { name: /压缩上下文/ })
     expect(row.getAttribute('aria-expanded')).toBe('false')
     expect(row.querySelector('[data-compaction-icon="context"]')).not.toBeNull()
     expect(row.querySelector('[data-compaction-disclosure="collapsed"]')).not.toBeNull()
@@ -4180,7 +4180,7 @@ describe('ChatView', () => {
     expect(view.getByRole('heading', { name: '压缩摘要' })).toBeTruthy()
   })
 
-  it('keeps /compact no-history and error settlements on the generic command row', () => {
+  it('localizes /compact no-history and error settlements on the shared command row', () => {
     const noHistory = makeHarness({
       nodes: [command({
         name: 'compact',
@@ -4188,7 +4188,7 @@ describe('ChatView', () => {
       })],
     })
     const noHistoryView = render(<noHistory.ChatView {...noHistory.props} />)
-    expect(noHistoryView.getByText('No compactable history yet.')).toBeTruthy()
+    expect(noHistoryView.getByText(zh['message.compaction.empty'])).toBeTruthy()
     expect(noHistoryView.queryByRole('button')).toBeNull()
 
     const failed = makeHarness({
@@ -4199,7 +4199,7 @@ describe('ChatView', () => {
       })],
     })
     const failedView = render(<failed.ChatView {...failed.props} />)
-    expect(failedView.getByText('Compaction cancelled.')).toBeTruthy()
+    expect(failedView.getByText(zh['message.compaction.cancelled'])).toBeTruthy()
     expect(failedView.container.querySelector('[data-state="error"]')).not.toBeNull()
   })
 

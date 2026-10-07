@@ -35,7 +35,7 @@ RUN ln -sf /opt/dsh-runtime/node_modules/@deepseek-ai/dsh/lib/bin.js /usr/local/
            fi; \
          done; \
        done
-COPY --chown=user:user --chmod=0644 wangh/runtime/gateway.py wangh/runtime/wanglab-gateway-auth.mjs wangh/runtime/wanglab-executor-fs.mjs wangh/runtime/wanglab-executor-subprocess.mjs wangh/runtime/wanglab-executor-spill.mjs wangh/runtime/wanglab-attachments.mjs wangh/runtime/wanglab.patch.yml /opt/wangh/
+COPY --chown=user:user --chmod=0644 wangh/runtime/gateway.py wangh/runtime/wanglab-gateway-auth.mjs wangh/runtime/wanglab-executor-fs.mjs wangh/runtime/wanglab-executor-attachments.mjs wangh/runtime/wanglab-executor-workspace.mjs wangh/runtime/wanglab-executor-subprocess.mjs wangh/runtime/wanglab-executor-spill.mjs wangh/runtime/wanglab-attachments.mjs wangh/runtime/wanglab.patch.yml /opt/wangh/
 COPY --chown=user:user wangh/runtime/bundled-skills /opt/wangh/bundled-skills
 COPY --chmod=0755 wangh/runtime/dsh-worker-entrypoint.sh /app/dsh-worker-entrypoint.sh
 USER user

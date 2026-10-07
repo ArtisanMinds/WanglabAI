@@ -11,8 +11,9 @@ from open_webui.utils import agent_runtime, harness_runtime
     "workspace_root", [None, "/home/user/workspace/.projects/7/src"]
 )
 @pytest.mark.parametrize("edit_before_seq", [None, 0, 9])
+@pytest.mark.parametrize("execution_workspace_root", [None, "/home/user/workspace/.folders/shared"])
 def test_native_draft_and_edit_preserve_the_existing_session_owner(
-    monkeypatch, workspace_root, edit_before_seq
+    monkeypatch, workspace_root, edit_before_seq, execution_workspace_root
 ):
     calls = []
     run_calls = []
@@ -75,6 +76,7 @@ def test_native_draft_and_edit_preserve_the_existing_session_owner(
             **({"dsh_edit_before_seq": edit_before_seq} if edit_before_seq is not None else {}),
         },
         workspace_root=workspace_root,
+        execution_workspace_root=execution_workspace_root,
     )
 
     assert result is run
@@ -83,12 +85,17 @@ def test_native_draft_and_edit_preserve_the_existing_session_owner(
     assert calls[0]["harness_session_id"] == "draft-" + "a" * 32
     assert calls[0]["workspace_root"] == workspace_root
     assert run_calls[0]["config"]["cwd"] == (
-        workspace_root
+        execution_workspace_root or workspace_root
         or (
             "/home/user/workspace/.wangh/chats/"
             f"{agent_runtime.workspace_key('user-a:draft-' + 'a' * 32)}"
         )
     )
+    if execution_workspace_root:
+        assert run_calls[0]["config"]["native_cwd"] == (
+            workspace_root or "/home/user/workspace/.wangh/chats/"
+            + agent_runtime.workspace_key('user-a:draft-' + 'a' * 32)
+        )
     if edit_before_seq is not None:
         assert run_calls[0]["config"]["harness_session"] == {
             "mode": "fork", "source_session_id": "draft-" + "a" * 32,
@@ -237,6 +244,7 @@ async def test_relay_cleanup_unsets_model_and_search_credentials(monkeypatch, co
             "run-a", "managed-gpt", "openai-responses"
         ),
         harness_runtime.harness_search_credential_ref("run-a"),
+        harness_runtime.harness_search_credential_ref("run-a-flash"),
     }
     assert sum(method == "settings.mutate" for method, _, _ in calls) == (2 if conflict_code else 1)
 

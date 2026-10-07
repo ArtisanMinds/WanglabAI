@@ -193,7 +193,7 @@ async function bench(locale: 'zh' | 'en' = 'zh') {
       selectionFailure = new RemoteError('session/writer-held', 'writer held', { sessionId: sid('owned') })
     },
     setHostCurrent: (selection: ModelSelection) => { defaultSelection = selection },
-    setProjected: (id: SessionId, value: ModelSelectionProjection) => { projections.get(id)?.set(value) },
+    setProjected: (id: SessionId, value: ModelSelectionProjection | undefined) => { projections.get(id)?.set(value) },
     address: (id: SessionId) => { addressed.add(id) },
     setGroups: (next: typeof GROUPS) => { groups = next },
     setCatalogFailure: (next: boolean) => { catalogFailure = next },
@@ -205,6 +205,91 @@ async function bench(locale: 'zh' | 'en' = 'zh') {
 const projection = (id: string) => ({ sessionId: sid(id) })
 
 describe('ui-model-selection dual entry', () => {
+  it('reuses one loaded authorized catalog across planned embedded chat switches', async () => {
+    vi.stubGlobal('__DSH_EMBEDDED__', true)
+    vi.stubGlobal('__DSH_SESSION_ID__', 'a')
+    vi.stubGlobal('__DSH_MODEL_DIRECTORY_CACHE_KEY__', 'owner-a')
+    vi.stubGlobal('__DSH_MODEL_DIRECTORY_REVISION__', 'authorized-directory-a')
+    const b = await bench()
+    try {
+      b.mint('a')
+      b.setProjected(sid('a'), { lastUsed: null, next: { provider: 'deepseek-official', model: 'deepseek-v4-flash' } })
+      const first = b.ctx.modelDirectories.directoryFor(sid('a'))
+      await first.load()
+      const groups = first.store.getSnapshot().groups
+      vi.stubGlobal('__DSH_SESSION_ID__', 'b')
+      vi.stubGlobal('__DSH_MODEL_IDENTITY__', { model: 'deepseek-v4-pro', name: 'Fresh target' })
+      b.ctx.emit('connection/reset', 'embedded-target')
+      b.mint('b')
+      b.setProjected(sid('b'), undefined)
+      const second = b.ctx.modelDirectories.directoryFor(sid('b'))
+      await second.load()
+      expect(second.store.getSnapshot()).toMatchObject({ status: 'loading', current: null })
+      expect(Reflect.get(globalThis, '__DSH_MODEL_IDENTITY__')).toEqual({ model: 'deepseek-v4-pro', name: 'Fresh target' })
+      b.setProjected(sid('b'), { lastUsed: null, next: { provider: 'deepseek-official', model: 'deepseek-v4-pro' } })
+      expect(first.store.getSnapshot()).toMatchObject({ status: 'ready' })
+      expect(second.store.getSnapshot()).toMatchObject({ status: 'ready' })
+      expect(second.store.getSnapshot().current?.model).toBe('deepseek-v4-pro')
+      expect(first.store.getSnapshot().current?.model).toBe('deepseek-v4-flash')
+      expect(Reflect.get(globalThis, '__DSH_MODEL_IDENTITY__')).toMatchObject({ model: 'deepseek-v4-pro', name: 'DeepSeek-V4-Pro' })
+      expect(second.store.getSnapshot().groups).toBe(groups)
+      expect(b.calls.models).toBe(1)
+    } finally { await b.ctx.fiber.dispose(); vi.unstubAllGlobals() }
+  })
+
+  it.each([undefined, 'connected', 'reconnected'] as const)('clears the embedded catalog for reset reason %s', async (reason) => {
+    vi.stubGlobal('__DSH_EMBEDDED__', true)
+    vi.stubGlobal('__DSH_MODEL_DIRECTORY_CACHE_KEY__', 'owner-a')
+    vi.stubGlobal('__DSH_MODEL_DIRECTORY_REVISION__', 'authorized-directory-a')
+    const b = await bench()
+    try {
+      b.mint('a')
+      const directory = b.ctx.modelDirectories.directoryFor(sid('a'))
+      await directory.load()
+      b.ctx.emit('connection/reset', reason)
+      expect(directory.store.getSnapshot()).toMatchObject({ current: null, groups: [], status: 'loading' })
+      expect(b.calls.models).toBe(2)
+    } finally { await b.ctx.fiber.dispose(); vi.unstubAllGlobals() }
+  })
+
+  it.each([
+    ['owner-b', 'authorized-directory-a'],
+    ['owner-a', 'authorized-directory-b'],
+    [undefined, 'authorized-directory-a'],
+    ['owner-a', undefined],
+  ])('clears a planned switch when owner or authorization scope changes (%s, %s)', async (key, revision) => {
+    vi.stubGlobal('__DSH_EMBEDDED__', true)
+    vi.stubGlobal('__DSH_MODEL_DIRECTORY_CACHE_KEY__', 'owner-a')
+    vi.stubGlobal('__DSH_MODEL_DIRECTORY_REVISION__', 'authorized-directory-a')
+    const b = await bench()
+    try {
+      b.mint('a')
+      const directory = b.ctx.modelDirectories.directoryFor(sid('a'))
+      await directory.load()
+      vi.stubGlobal('__DSH_MODEL_DIRECTORY_CACHE_KEY__', key)
+      vi.stubGlobal('__DSH_MODEL_DIRECTORY_REVISION__', revision)
+      b.ctx.emit('connection/reset', 'embedded-target')
+      expect(directory.store.getSnapshot()).toMatchObject({ current: null, groups: [], status: 'loading' })
+      expect(b.calls.models).toBe(2)
+    } finally { await b.ctx.fiber.dispose(); vi.unstubAllGlobals() }
+  })
+
+  it('invalidates a credential refresh even when a planned target has the same catalog scope', async () => {
+    vi.stubGlobal('__DSH_EMBEDDED__', true)
+    vi.stubGlobal('__DSH_MODEL_DIRECTORY_CACHE_KEY__', 'owner-a')
+    vi.stubGlobal('__DSH_MODEL_DIRECTORY_REVISION__', 'authorized-directory-a')
+    const b = await bench()
+    try {
+      b.mint('a')
+      const directory = b.ctx.modelDirectories.directoryFor(sid('a'))
+      await directory.load()
+      b.remote.emit('credentials/reference-updated', ['credential-a'])
+      b.ctx.emit('connection/reset', 'embedded-target')
+      expect(directory.store.getSnapshot()).toMatchObject({ current: null, groups: [], status: 'loading' })
+      expect(b.calls.models).toBe(3)
+    } finally { await b.ctx.fiber.dispose(); vi.unstubAllGlobals() }
+  })
+
   it('updates embedded model details and the current group icon when switching models', async () => {
     const b = await bench()
     for (const [key, value] of Object.entries({

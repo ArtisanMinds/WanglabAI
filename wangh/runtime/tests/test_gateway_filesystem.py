@@ -1,4 +1,5 @@
 import base64
+import hashlib
 import stat
 import threading
 from concurrent.futures import ThreadPoolExecutor
@@ -9,6 +10,90 @@ import pytest
 from fastapi import HTTPException
 
 from wangh.runtime import gateway
+
+
+def test_native_attachment_batch_verifies_bytes_without_returning_content(executor_files):
+    files = executor_files
+    original = b"attached text"
+    path = files.workspace / "paste (1).txt"
+    path.write_bytes(original)
+    ref = {"attachmentId": "sha256:" + hashlib.sha256(original).hexdigest(),
+           "name": "paste.txt", "bytes": len(original)}
+    body = {"action": "verifyAttachments", "files": [
+        {**ref, "path": str(path), "root": "/untrusted-root"},
+        {**ref, "attachmentId": "sha256:" + "0" * 64, "path": str(path)},
+        {**ref, "bytes": len(original) + 1, "path": str(path)},
+    ]}
+    value = gateway._executor_fs_operation({**files.claims, "sandbox_mode": "read-only"}, body)
+    assert value == {"attachment_paths": [{**ref, "path": str(path), "root": str(files.workspace)}]}
+    assert path.read_bytes() == original
+
+
+def test_attachment_hash_cache_rechecks_the_current_workspace_revision(executor_files, monkeypatch):
+    files = executor_files
+    path = files.workspace / "paste.txt"
+    path.write_bytes(b"original")
+    ref = {"attachmentId": "sha256:" + hashlib.sha256(b"original").hexdigest(),
+           "name": path.name, "bytes": 8, "path": str(path)}
+    body = {"action": "verifyAttachments", "files": [ref]}
+    gateway._executor_attachment_digest.cache_clear()
+    try:
+        # Exercise the established revision cache without sleeping in the test.
+        with monkeypatch.context() as clock:
+            clock.setattr(gateway.time, "time_ns", lambda: 3_000_000_000 + max(
+                path.stat().st_mtime_ns, path.stat().st_ctime_ns
+            ))
+            assert gateway._executor_fs_operation(files.claims, body)["attachment_paths"]
+            cached = gateway._executor_attachment_digest.cache_info()
+            assert gateway._executor_fs_operation(files.claims, body)["attachment_paths"]
+            assert gateway._executor_attachment_digest.cache_info().hits == cached.hits + 1
+        path.write_bytes(b"modified")
+        assert gateway._executor_fs_operation(files.claims, body) == {"attachment_paths": []}
+        path.unlink()
+        assert gateway._executor_fs_operation(files.claims, body) == {"attachment_paths": []}
+    finally:
+        gateway._executor_attachment_digest.cache_clear()
+
+
+def test_recent_attachment_rewrite_with_colliding_timestamps_never_uses_cached_digest(executor_files, monkeypatch):
+    path = executor_files.workspace / "paste.txt"
+    path.write_bytes(b"original")
+    info = path.stat()
+    version = gateway._executor_version(info)
+    ref = {"attachmentId": "sha256:" + hashlib.sha256(b"original").hexdigest(),
+           "name": path.name, "bytes": 8, "path": str(path)}
+    body = {"action": "verifyAttachments", "files": [ref]}
+    gateway._executor_attachment_digest.cache_clear()
+    try:
+        assert gateway._executor_attachment_digest(str(path), version) == ref["attachmentId"]
+        path.write_bytes(b"modified")
+        monkeypatch.setattr(gateway, "_executor_version", lambda _info: version)
+        assert gateway._executor_fs_operation(executor_files.claims, body) == {"attachment_paths": []}
+        assert gateway._executor_attachment_digest.cache_info().hits == 0
+    finally:
+        gateway._executor_attachment_digest.cache_clear()
+
+
+@pytest.mark.parametrize("symlink", [False, True])
+def test_attachment_verification_keeps_the_signed_executor_root(executor_files, symlink):
+    files = executor_files
+    path = files.private
+    if symlink:
+        path = files.workspace / "shortcut.txt"
+        path.symlink_to(files.private)
+    ref = {"attachmentId": "sha256:" + hashlib.sha256(files.private.read_bytes()).hexdigest(),
+           "name": "shortcut.txt", "bytes": files.private.stat().st_size, "path": str(path),
+           "root": str(files.private.parent)}
+    with pytest.raises(HTTPException) as error:
+        gateway._executor_fs_operation(files.claims, {"action": "verifyAttachments", "files": [ref]})
+    assert error.value.status_code == 403
+
+
+@pytest.mark.parametrize("value", [None, [{}], [{"attachmentId": "bad", "name": "file", "bytes": 1}], [{}] * 65])
+def test_attachment_verification_rejects_unbounded_or_invalid_references(executor_files, value):
+    with pytest.raises(HTTPException) as error:
+        gateway._executor_fs_operation(executor_files.claims, {"action": "verifyAttachments", "files": value})
+    assert error.value.detail["code"] == "FS_IO_ERROR"
 
 
 @pytest.fixture

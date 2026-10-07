@@ -74,7 +74,7 @@
   position: fixed;
   z-index: 1100;
   box-sizing: border-box;
-  width: min(264px, calc(100vw - 24px));
+  width: min(248px, calc(100vw - 24px));
   padding: 12px;
   border: 0;
   border-radius: var(--dsw-radius-lg);
@@ -203,7 +203,7 @@
   justify-content: space-between;
   gap: 12px;
   padding-top: 8px;
-  border-top: 1px solid var(--dsw-alias-border-l1);
+  border-top: 0.5px solid var(--dsw-alias-border-l1);
   color: var(--dsw-alias-label-secondary);
   font-variant-numeric: tabular-nums;
 }

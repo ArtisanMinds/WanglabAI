@@ -13,6 +13,7 @@ from pydantic import ValidationError
 
 from open_webui.routers import agent_files, agent_runtime, dsh_web
 from open_webui.utils import agent_workspace
+from open_webui.utils import dsh_file_attachments
 from wangh.runtime import gateway
 
 
@@ -134,6 +135,56 @@ def test_target_hint_cannot_supply_roots_or_replace_internal_authentication(exec
     scope.membership.assert_not_called()
 
 
+@pytest.mark.parametrize("root_name", ["original", "shared", "member"])
+def test_attachment_path_mapping_uses_owned_receipts_and_current_workspace_membership(execution_scope, monkeypatch, root_name):
+    scope = execution_scope
+    ref = {"attachmentId": "sha256:" + "b" * 64, "name": "notes.md", "bytes": 5}
+    root = getattr(scope, root_name)
+    path = root / "notes (1).md"
+    record = SimpleNamespace(meta={"data": {"destinations": {
+        "workspace:" + str(root): {"path": path.name, "absolute_path": str(path)},
+        "workspace:" + str(scope.foreign): {"path": "notes.md", "absolute_path": str(scope.foreign / "notes.md")},
+    }}})
+    lookup = Mock(return_value=[(record, ref)])
+    monkeypatch.setattr(agent_runtime, "lookup_owned_native_attachment_refs", lookup)
+    form = agent_runtime.ExecutorRouteForm(run_id=scope.run.id, attachment_refs=[ref])
+    value = asyncio.run(agent_runtime.resolve_executor_route(
+        scope.request, form, authorization=None, x_agent_runtime_token="trusted-runtime",
+    ))
+    assert value["attachment_paths"] == [{**ref, "path": str(path), "root": str(root)}]
+    assert value["cwd"] == str(scope.original)
+    lookup.assert_called_once_with(scope.user.id, [ref])
+    assert scope.validations == []
+
+
+def test_attachment_refs_do_not_grant_other_conversations_or_trust_inline_paths(execution_scope, monkeypatch):
+    scope = execution_scope
+    ref = {"attachmentId": "sha256:" + "b" * 64, "name": "notes.md", "bytes": 5}
+    record = SimpleNamespace(meta={"data": {"destinations": {
+        "workspace:" + str(scope.foreign): {"path": "notes.md", "absolute_path": str(scope.foreign / "notes.md")},
+    }}})
+    monkeypatch.setattr(agent_runtime, "lookup_owned_native_attachment_refs", lambda *_args: [(record, ref)])
+    value = asyncio.run(agent_runtime.resolve_executor_route(
+        scope.request, agent_runtime.ExecutorRouteForm(run_id=scope.run.id, attachment_refs=[ref]),
+        authorization=None, x_agent_runtime_token="trusted-runtime",
+    ))
+    assert value["attachment_paths"] == []
+    for changed in ({**ref, "path": str(scope.foreign)}, {**ref, "bytes": True}, {**ref, "name": "../notes.md"}):
+        with pytest.raises(ValidationError):
+            agent_runtime.ExecutorRouteForm(run_id=scope.run.id, attachment_refs=[changed])
+    with pytest.raises(ValidationError):
+        agent_runtime.ExecutorRouteForm(run_id=scope.run.id, attachment_refs=[ref] * 65)
+
+
+def test_text_only_executor_routes_do_not_query_attachment_records(execution_scope, monkeypatch):
+    scope = execution_scope
+    lookup = Mock(side_effect=AssertionError("text-only requests must not load attachment records"))
+    monkeypatch.setattr(agent_runtime, "lookup_owned_native_attachment_refs", lookup)
+    value = asyncio.run(scope.route())
+    assert "attachment_paths" not in value
+    lookup.assert_not_called()
+
+
 def test_root_and_file_symlink_escapes_are_denied(execution_scope):
     scope = execution_scope
     alias = scope.workspace / "owned-root-alias"
@@ -190,6 +241,70 @@ def test_original_paths_and_legacy_full_access_skip_folder_lookup(execution_scop
         assert scope.claims(value)["sandbox_mode"] == mode
     scope.membership.assert_not_called()
     assert scope.validations == []
+
+
+def test_default_folder_execution_keeps_native_session_key(execution_scope):
+    scope = execution_scope
+    scope.run.config.update(cwd=str(scope.shared), native_cwd=str(scope.original))
+    scope.session.context_state = {"workspace_root": str(scope.original), "workspace_imported_root": str(scope.shared)}
+    value = asyncio.run(scope.route())
+    assert value["cwd"] == scope.claims(value)["cwd"] == str(scope.shared)
+    assert value["native_cwd"] == str(scope.original)
+    assert value["workspace_imported"] is True
+    assert value["session_id"] == scope.run.harness_session_id == "harness-1"
+    assert scope.session.context_state["workspace_root"] == str(scope.original)
+    assert scope.validations == [(str(scope.shared), "default")]
+
+
+def test_imported_old_absolute_paths_and_cwd_use_receipt_collision_aliases(execution_scope):
+    scope = execution_scope
+    original = scope.workspace / ".wangh/chats/original"
+    (original / "data").mkdir(parents=True)
+    (original / "data/notes.md").write_text("legacy file")
+    (scope.shared / "data").write_text("existing destination file")
+    gateway._import_workspace_files(str(original), str(scope.shared))
+    scope.run.config.update(cwd=str(scope.shared), native_cwd=str(original))
+    scope.session.context_state = {
+        "workspace_root": str(original), "workspace_imported_root": str(scope.shared),
+    }
+    scope.membership.return_value = agent_files.WorkspaceScope(
+        scope.user.id, None, None, str(scope.shared), "folder-1",
+        (agent_files.WorkspaceFileSource(scope.session.chat_id, "Legacy", str(original)),),
+    )
+    value = asyncio.run(scope.route(str(original / "data/notes.md")))
+    assert value["cwd"] == str(scope.shared) and value["workspace_imported"] is True
+    claims = scope.claims(value)
+    resolved = gateway._executor_fs_operation(claims, {
+        "action": "resolve", "path": "notes.md", "cwd": str(original / "data"),
+    })
+    assert resolved["targetKey"] == str(scope.shared / "data (1)/notes.md")
+    gateway._executor_fs_operation(claims, {
+        "action": "writeText", "target": str(original / "data/notes.md"), "content": "canonical edit",
+    })
+    assert (scope.shared / "data (1)/notes.md").read_text() == "canonical edit"
+    assert (original / "data/notes.md").read_text() == "legacy file"
+
+
+def test_default_execution_cannot_select_an_unowned_folder(execution_scope):
+    scope = execution_scope
+    scope.run.config.update(cwd=str(scope.foreign), native_cwd=str(scope.original))
+    scope.session.context_state = {"workspace_root": str(scope.original)}
+    with pytest.raises(HTTPException) as error:
+        asyncio.run(scope.route())
+    assert error.value.status_code == 409
+
+
+def test_folder_move_out_uses_own_private_default_root(execution_scope):
+    scope = execution_scope
+    root = Path(agent_workspace.conversation_workspace_path(None, scope.user.id, scope.session.chat_id))
+    root.mkdir(parents=True)
+    scope.membership.return_value = None
+    scope.run.config.update(cwd=str(root), native_cwd=str(scope.original))
+    scope.session.context_state = {"workspace_root": str(scope.original), "workspace_folder_selected": True}
+    value = asyncio.run(scope.route())
+    assert value["cwd"] == str(root)
+    assert value["native_cwd"] == str(scope.original)
+    assert "workspace_imported" not in value
 
 
 def test_native_file_adapter_roundtrips_scoped_cwd_with_existing_gateway(execution_scope, monkeypatch):

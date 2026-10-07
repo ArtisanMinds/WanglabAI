@@ -228,6 +228,7 @@ async def test_selecting_existing_subdirectory_adds_one_independent_group_and_st
     )
     monkeypatch.setattr(dsh_web.Agents, "list_runs", lambda *_args, **_kwargs: [])
     monkeypatch.setattr(dsh_web.Chats, "get_chat_by_id", lambda _chat_id: None)
+    monkeypatch.setattr(dsh_web.Chats, "get_chat_owner_id", lambda _chat_id: None)
     monkeypatch.setattr(dsh_web.Agents, "has_run_for_chat", lambda *_args: False)
     forbidden = MagicMock(
         side_effect=AssertionError(
@@ -443,6 +444,7 @@ def test_workspace_payload_uses_root_for_unmaterialized_draft(monkeypatch):
     )
     monkeypatch.setattr(dsh_web.Folders, "get_folders_by_user_id", lambda _user_id: [])
     monkeypatch.setattr(dsh_web.Agents, "has_run_for_chat", lambda *_args: False)
+    monkeypatch.setattr(dsh_web.Chats, "get_chat_owner_id", lambda *_args: None)
 
     payload = dsh_web._workspace_binding_payload(SimpleNamespace(id="user-a"), context)
 
@@ -454,7 +456,10 @@ async def test_browser_draft_workspace_read_creates_no_chat_or_native_session(
     monkeypatch,
 ):
     draft_id = f"draft-{'a' * 32}"
-    request = SimpleNamespace(query_params={"model": "model-a"})
+    request = SimpleNamespace(
+        query_params={"model": "model-a"},
+        app=SimpleNamespace(state=SimpleNamespace(config=SimpleNamespace())),
+    )
     user = SimpleNamespace(id="user-a")
     monkeypatch.setattr(dsh_web, "_draft_contexts", {})
     monkeypatch.setattr(dsh_web.Chats, "get_chat_by_id", lambda *_args: None)
@@ -468,7 +473,7 @@ async def test_browser_draft_workspace_read_creates_no_chat_or_native_session(
     monkeypatch.setattr(
         dsh_web,
         "_authorized_model_catalog",
-        lambda *_args: {"model-a": {"id": "model-a", "api_type": "responses"}},
+        lambda *_args, **_kwargs: {"model-a": {"id": "model-a", "api_type": "responses"}},
     )
     monkeypatch.setattr(
         dsh_web,

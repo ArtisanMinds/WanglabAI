@@ -1,10 +1,11 @@
-// Only a structured checkpoint uses the compaction marker; all other outcomes
-// retain the command's complete settlement text.
+// Terminal outcomes retain the command's complete settlement diagnostics.
 
+import { IconCompactOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { ChatViewSlotProps, CommandRowOwnerProps } from '../contract/slots.ts'
 import { CompactionItem } from './CompactionItem.tsx'
 import { GenericCommandCard } from './GenericCommandCard.tsx'
 import { CompactionProgress } from './CompactionProgress.tsx'
+import { localizeCompactOutcome } from '../locale.ts'
 
 interface CompactionCommandCardProps extends CommandRowOwnerProps {
   t: ChatViewSlotProps['t']
@@ -17,11 +18,21 @@ export function CompactionCommandCard({ node, compaction, t }: CompactionCommand
       <CompactionItem
         node={compaction}
         title={t('message.compaction.commandTitle')}
-        fallbackSummary={node.outcome?.text ?? null}
+        fallbackSummary={node.outcome?.text === undefined ? null : localizeCompactOutcome(node.outcome.text, t)}
+        error={node.outcome?.kind === 'error'}
         t={t}
       />
     )
   }
-  if (node.outcome !== null) return <GenericCommandCard node={node} t={t} />
+  if (node.outcome !== null) {
+    return (
+      <GenericCommandCard
+        node={node}
+        t={t}
+        title={t('message.compaction.commandTitle')}
+        icon={<IconCompactOutlineRegular size={14} />}
+      />
+    )
+  }
   return <CompactionProgress t={t} />
 }

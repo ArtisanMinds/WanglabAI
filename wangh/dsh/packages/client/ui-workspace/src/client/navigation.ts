@@ -357,8 +357,8 @@ class UiWorkspaceService extends Service implements UiWorkspace {
       const signal = AbortSignal.any([navigation.signal, this.lifetime.signal])
       void (async () => {
         const createDraft = loadedId !== id && !dshReadOnly() && dshInjectedSessionBlank() !== false
-        // Retain the real follow snapshot off-screen until Host initialization
-        // succeeds; the main reference then reuses its already-open Session.
+        // Draft creation confirms model initialization before display; its
+        // retained native Session still owns history readiness and input safety.
         using draft = createDraft ? await this.prepareEmbeddedDraft(id, cwd, signal) : undefined
         if (!createDraft && this.sessions.list.getSnapshot().byId[id] === undefined
           && this.sessions.binding(id) === undefined) {
@@ -370,13 +370,13 @@ class UiWorkspaceService extends Service implements UiWorkspace {
         if (draft === undefined) this.openSession(id)
         const reference = draft ?? this.mainReference
         if (reference === undefined) throw new Error('Embedded Session reference is unavailable')
-        const binding = await reference.ready
+        const binding = draft === undefined ? await reference.ready : reference.binding
         signal.throwIfAborted()
         if (connection.generation.getSnapshot() !== generation) return
-        // ready settles the opening attempt, including an RPC refusal retained
-        // in Session state. Only a successful history snapshot completes startup.
+        // Existing history and reconnect require a successful follow snapshot.
+        // A confirmed draft can display while native history is still loading.
         const snapshot = binding.session.getSnapshot()
-        if (snapshot.openState !== 'open') {
+        if (snapshot.openState === 'error' || (draft === undefined && snapshot.openState !== 'open')) {
           const failure = snapshot.openError
           throw new Error(failure === null ? 'Embedded Session history did not open'
             : `${failure.code}: ${failure.message}`)
@@ -417,7 +417,7 @@ class UiWorkspaceService extends Service implements UiWorkspace {
         navigation.abort()
         activation = undefined
         this.clearMain()
-        connection.reconnect()
+        connection.reconnect('embedded-target')
       } else activate()
     }
     const unsubscribe = connection.generation.subscribe(activate)
@@ -426,7 +426,7 @@ class UiWorkspaceService extends Service implements UiWorkspace {
     return () => { navigation.abort(); unsubscribe(); window.removeEventListener('message', receive) }
   }
 
-  /** Keep a draft off-screen until both creation and its complete follow snapshot settle. */
+  /** Retain follow early, but keep a draft off-screen until creation confirms model initialization. */
   private async prepareEmbeddedDraft(
     sessionId: SessionId,
     cwd: string,
@@ -450,7 +450,7 @@ class UiWorkspaceService extends Service implements UiWorkspace {
       signal.throwIfAborted()
       const reference = this.sessions.retain(sessionId, { source: 'workspaceOperation' })
       try {
-        await Promise.race([Promise.all([creation, reference.ready]), cancelled.promise])
+        await Promise.race([creation, cancelled.promise])
         signal.throwIfAborted()
         return reference
       } catch (error: unknown) {

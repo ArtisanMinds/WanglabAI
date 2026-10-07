@@ -28,7 +28,6 @@ export function isWorkspaceFileContext(block: unknown, previous: unknown): boole
   try {
     const value = JSON.parse(match[1]!) as { name?: unknown; path?: unknown }
     return value !== null && value.name === file.attachment.name && typeof value.path === 'string'
-      && value.path.split('/').at(-1) === value.name
       && Object.keys(value).length === 2
   } catch { return false }
 }
@@ -362,9 +361,9 @@ export const UserMessageNodeView = memo(function UserMessageNodeView({
   const [editError, setEditError] = useState<string | null>(null)
   const editable = data.kind === 'user' && Number.isInteger(data.seq) && data.seq >= 0
     && (node.location.kind === 'turn' || node.location.kind === 'step') && node.location.turn.turn === latestTurn
-    && data.content.every(block => block.type === 'text' || block.type === 'image') ? data : undefined
+    && data.content.every(block => block.type === 'text' || block.type === 'image' || block.type === 'file') ? data : undefined
   if (editing !== null && editable !== undefined && editMessage !== undefined) {
-    const attachments = data.content.filter(block => block.type === 'image')
+    const attachments = data.content.filter(block => block.type === 'image' || block.type === 'file')
     if (editPending) return (
       <div data-message-replacing>
         <UserStyleBubble

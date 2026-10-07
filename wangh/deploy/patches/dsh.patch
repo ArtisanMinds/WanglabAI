@@ -219,6 +219,42 @@ index 0000000000..562cf64bde
 +    try { await browser.close() } finally { await scaffold.close() }
 +  }
 +}, 70_000)
+diff --git a/apps/web/tests/expected/math-rendering/ui.expected.md b/apps/web/tests/expected/math-rendering/ui.expected.md
+index 3d4b08ccd1..5e7aa7a4d1 100644
+--- a/apps/web/tests/expected/math-rendering/ui.expected.md
++++ b/apps/web/tests/expected/math-rendering/ui.expected.md
+@@ -5,6 +5,8 @@
+   - tablist:
+     - tab "Chat" [selected]
+     - tab "Trajectory"
++- navigation "Turn navigation":
++  - button "Jump to turn 1"
+ - text: Render this mathematical proof. {{clock}}
+ - button "Copy"
+ - status: Completed
+@@ -29,15 +31,19 @@
+         - math: θ
+       - cell:
+         - math: 1 5
++- button "Copy table"
++- button "Download CSV"
+ - paragraph: MATH_RENDERING_DONE
+ - button "Copy"
+ - button "Good response"
+ - button "Bad response"
+ - button "Branch into a new conversation"
++- button "Time {{duration}}"
+ - text: {{clock}}
+-- textbox "Message or run a task, / commands, @ files or sessions"
+-- button "Add files or run commands"
+-- 'button "Access mode, current: Workspace Write"': Workspace Write
++- button "Expand input"
++- textbox "Message or run a task, @ files or sessions"
++- button "Add attachments"
++- 'button "Access mode, current: Workspace"': Workspace
+ - button "Select model, current DeepSeek-V4-Flash": DeepSeek-V4-Flash
+ - button "Send message" [disabled]
+ - button "1 turns 1 steps"
 diff --git a/apps/web/tsconfig.json b/apps/web/tsconfig.json
 index 5b5e00638b..329a44c556 100644
 --- a/apps/web/tsconfig.json
@@ -18873,6 +18909,19 @@ index 16e66327e9..81675b00b1 100644
  test('separate opens of one file contend', nativeOnly, async (t) => {
    const scope = resources(t);
    const owner = scope.open();
+diff --git a/packages/api/gateway/src/client/index.ts b/packages/api/gateway/src/client/index.ts
+index 9a6cb07d16..fcae2633bf 100644
+--- a/packages/api/gateway/src/client/index.ts
++++ b/packages/api/gateway/src/client/index.ts
+@@ -167,7 +167,7 @@ class ClientRemoteService extends Service implements ClientRemote {
+       if (disposed) return
+       if (connection.rpc.open === undefined) this.streams.start()
+       loop = connection.start({
+-        onConnected: () => { this.ownerCtx.emit('connection/reset') },
++        onConnected: (_host, reason) => { this.ownerCtx.emit('connection/reset', reason) },
+         onReconnectRequested: () => {
+           if (connection.rpc.open === undefined) this.streams.reconnect()
+         },
 diff --git a/packages/api/session-controller/README.i18n.yaml b/packages/api/session-controller/README.i18n.yaml
 index 0e8234975a..7d26f5204d 100644
 --- a/packages/api/session-controller/README.i18n.yaml
@@ -22604,9 +22653,20 @@ index 0000000000..6b329dcbee
 +  }).toMatchSnapshot()
 +})
 diff --git a/packages/client/connection/README.i18n.yaml b/packages/client/connection/README.i18n.yaml
-index 7498a796dd..6bd3b500f0 100644
+index 7498a796dd..2c6207c6bf 100644
 --- a/packages/client/connection/README.i18n.yaml
 +++ b/packages/client/connection/README.i18n.yaml
+@@ -21,8 +21,8 @@
+   en: ab52ef146d0b5b42
+   zh: 6314d50cfe5683e1
+ /deepseek-ai-dsh-client-connection/connection-generation:
+-  en: 116f94e44c0d87e7
+-  zh: 59ef48984154d858
++  en: 604ba637a22f34fe
++  zh: 6f148a1422c29f4d
+ /deepseek-ai-dsh-client-connection/model-experience:
+   en: 88bbc33fe9ae9df8
+   zh: bfbab6d51b4abd40
 @@ -35,3 +35,6 @@
  /deepseek-ai-dsh-client-connection/known-limitations-and-deferred-work/dev-note:
    en: e67f633dc6fe7773
@@ -22615,10 +22675,19 @@ index 7498a796dd..6bd3b500f0 100644
 +  en: f891ffc781620f62
 +  zh: c9815f057fb8ae2c
 diff --git a/packages/client/connection/README.md b/packages/client/connection/README.md
-index f973fe1d4e..e37471baa1 100644
+index f973fe1d4e..49a5fd3b56 100644
 --- a/packages/client/connection/README.md
 +++ b/packages/client/connection/README.md
-@@ -85,3 +85,9 @@ None; this package neither assembles nor sends a provider request.
+@@ -49,6 +49,8 @@ Authenticated shared HTTP requests pass through the `connection/request` waterfa
+ <a id="connection-generation"></a>
+ ## Connection generation
+ 
++A validated embedded host retarget calls `reconnect('embedded-target')`. Its next successful readiness callback carries that reason once; a failed attempt, network recovery, stop, or ordinary reconnect uses `reconnected`. Gateway forwards the reason through `connection/reset`; consumers without authority-scoped reuse still invalidate normally.
++
+ API Gateway Client registers the internal `$events` logical stream as the sole generation source, independently of whether any `$on` listener exists. The Host attaches all incremental listeners in the API Remotes source factory, then sends one `{ type: 'ready', clientId, host: { home } }` item before events. `ConnectionController` publishes that generation and calls `onConnected` only after the ready item arrives, so baseline acquisition cannot race ahead of incremental observation.
+ 
+ An ended `$events` stream, a Remote stream error, a non-ready opening item, or a malformed event item invalidates the current generation. A pending handshake logs a slow-Host warning after 3 seconds and logs the readiness timeout and aborts after 15 seconds by default, including time spent waiting for the physical socket. The source must stop delivery, release resources, and settle after cancellation before a replacement starts; late readiness from a cancelled source cannot publish a generation. While the browser reports network availability, the controller publishes `connecting` and retries with 50%–100% jitter under caps of 500ms, 1s, 2s, 4s, 8s, and 10s, continuing at the final cap until recovery. Every retry asks Gateway to replace the physical WebSocket once and reopens `$events`.
+@@ -85,3 +87,9 @@ None; this package neither assembles nor sends a provider request.
  None.
  
  </details>
@@ -22629,10 +22698,19 @@ index f973fe1d4e..e37471baa1 100644
 +
 +Resident retargeting resolves relative RPC URLs beneath the supplied base path, including the origin root `/`; trailing slashes do not change the origin or produce a protocol-relative URL.
 diff --git a/packages/client/connection/README.zh.md b/packages/client/connection/README.zh.md
-index 246d875586..5fe59b8eae 100644
+index 246d875586..20b4634b30 100644
 --- a/packages/client/connection/README.zh.md
 +++ b/packages/client/connection/README.zh.md
-@@ -85,3 +85,9 @@ API Gateway Client 把内部 `$events` 逻辑流注册为唯一 generation sourc
+@@ -49,6 +49,8 @@ cookie 签名密钥是 `ctx.credentials` 中由 `client-connection/browser-sessi
+ <a id="connection-generation"></a>
+ ## Connection generation
+ 
++已验证的嵌入式 Host 切换调用 `reconnect('embedded-target')`。下一次成功就绪回调仅携带一次该原因；尝试失败、网络恢复、停止或普通重连使用 `reconnected`。Gateway 经 `connection/reset` 转发原因；没有授权范围复用规则的消费者仍正常作废数据。
++
+ API Gateway Client 把内部 `$events` 逻辑流注册为唯一 generation source，与有无 `$on` 订阅无关。Host 在 API Remotes source factory 同步挂好所有增量 listener 后，先发送唯一 `{ type: 'ready', clientId, host: { home } }` 项，再发送事件。`ConnectionController` 仅在收到该 ready 项后发布 generation 并调用 `onConnected`，因此 baseline 不会跑在增量 listener 前面。
+ 
+ `$events` 结束、Remote 流报错、收到非 ready 首项或畸形事件项，都会使当前 generation 失效。默认情况下，挂起的握手在 3 秒后记录 Host 响应缓慢告警，在 15 秒后记录就绪超时并中止，包含等待物理 socket 的时间。取消后，source 必须停止投递、释放资源并结束，替换 source 才能启动；已取消 source 迟到的 ready 不能发布 generation。浏览器报告网络可用时，Controller 发布 `connecting`，并在 500ms、1s、2s、4s、8s 与 10s 上限内采用 50%–100% 抖动重试，达到终档后继续尝试直到恢复。每次重试都要求 Gateway 替换一次物理 WebSocket，再重开 `$events`。
+@@ -85,3 +87,9 @@ API Gateway Client 把内部 `$events` 逻辑流注册为唯一 generation sourc
  无。
  
  </details>
@@ -22748,12 +22826,90 @@ index 0000000000..3eab8167ff
 +  url.pathname = `${prefix}${url.pathname}`
 +  return url
 +}
+diff --git a/packages/client/connection/src/client/connection.ts b/packages/client/connection/src/client/connection.ts
+index 115f8fb7da..3af3f27bf6 100644
+--- a/packages/client/connection/src/client/connection.ts
++++ b/packages/client/connection/src/client/connection.ts
+@@ -45,10 +45,13 @@ export type ConnectionState =
+   | 'disconnected'
+   | 'connecting'
+ 
++/** Why a ready generation replaces the previous one. */
++export type ConnectionResetReason = 'connected' | 'reconnected' | 'embedded-target'
++
+ /** Connection-generation callbacks owned by API Gateway. */
+ export interface ConnectionSinks {
+   /** After the generation source reports ready, first connect included. */
+-  onConnected?: (host: ConnectionHostInfo) => void
++  onConnected?: (host: ConnectionHostInfo, reason: ConnectionResetReason) => void
+   /** State transitions after the initial attempt has an outcome. Equivalent states are deduplicated. */
+   onStateChange?: (state: ConnectionState) => void
+   /** Start one fresh physical-carrier attempt before each logical retry. */
+@@ -83,6 +86,7 @@ export class ConnectionController {
+   private immediateRetry = false
+   private networkAvailable = true
+   private lastState: ConnectionState | undefined
++  private nextResetReason: ConnectionResetReason = 'connected'
+   private readonly config: Required<ConnectionRecoveryConfig>
+ 
+   constructor(
+@@ -103,15 +107,22 @@ export class ConnectionController {
+   /** Stop the loop and abort the current generation source. */
+   stop(): void {
+     this.running = false
++    this.nextResetReason = 'reconnected'
+     this.current?.abort()
+     this.current = null
+     this.retryDelay?.abort()
+     this.retryDelay = null
+   }
+ 
+-  /** Reset the retry sequence and replace the current generation or retry delay immediately. */
+-  reconnect(): void {
++  /**
++   * Reset retry progression and replace the active generation.
++   * @param reason - embedded-target only for a validated host retarget; recovery retries discard it.
++   */
++  reconnect(reason: Exclude<ConnectionResetReason, 'connected'> = 'reconnected'): void {
+     if (!this.running) return
++    this.nextResetReason = reason === 'embedded-target'
++      && this.lastState === 'connected' && this.current !== null && !this.current.signal.aborted
++      ? reason : 'reconnected'
+     this.attempt = 0
+     this.immediateRetry = true
+     this.emitState('connecting')
+@@ -126,6 +137,7 @@ export class ConnectionController {
+    */
+   setNetworkAvailable(available: boolean): void {
+     if (this.networkAvailable === available) return
++    this.nextResetReason = 'reconnected'
+     this.networkAvailable = available
+     this.attempt = 0
+     this.immediateRetry = false
+@@ -199,6 +211,8 @@ export class ConnectionController {
+       }
+ 
+       const gen = ++this.generation
++      const resetReason = this.nextResetReason
++      this.nextResetReason = 'reconnected'
+       const ac = new AbortController()
+       this.current = ac
+ 
+@@ -254,7 +268,7 @@ export class ConnectionController {
+         this.emitState('connected')
+         // A state sink may synchronously stop this controller.
+         if (this.isGenerationActive(ac)) {
+-          this.callSink(() => { this.sinks.onConnected?.(host) })
++          this.callSink(() => { this.sinks.onConnected?.(host, resetReason) })
+         }
+       } catch (error) {
+         if (!ac.signal.aborted) ac.abort(error)
 diff --git a/packages/client/connection/src/client/embed.ts b/packages/client/connection/src/client/embed.ts
 new file mode 100644
-index 0000000000..73d773608d
+index 0000000000..3c6a3f15c4
 --- /dev/null
 +++ b/packages/client/connection/src/client/embed.ts
-@@ -0,0 +1,292 @@
+@@ -0,0 +1,334 @@
 +/**
 + * Browser-owned embedding facts shared by the runtime and the shell.
 + *
@@ -22767,6 +22923,8 @@ index 0000000000..73d773608d
 +interface DshEmbedGlobals {
 +  __DSH_BASE_PATH__?: unknown
 +  __DSH_STORAGE_NAMESPACE__?: unknown
++  __DSH_MODEL_DIRECTORY_CACHE_KEY__?: unknown
++  __DSH_MODEL_DIRECTORY_REVISION__?: unknown
 +  __DSH_SESSION_ID__?: unknown
 +  __DSH_WORKSPACE_ROOT__?: unknown
 +  __DSH_EMBEDDED__?: unknown
@@ -22803,6 +22961,30 @@ index 0000000000..73d773608d
 +  /** The host route represents an unmaterialized, empty conversation. */
 +  blank: boolean
 +  workspace: Record<string, unknown>
++  /** Host-authored identity and revision of the permission-filtered model directory. */
++  modelDirectory?: DshModelDirectoryScope
++}
++
++/** Permission-filtered catalog identity supplied by WangH. */
++export interface DshModelDirectoryScope {
++  readonly cacheKey: string
++  readonly revision: string
++}
++
++function modelDirectoryScope(cacheKey: unknown, revision: unknown): DshModelDirectoryScope | undefined {
++  if (typeof cacheKey !== 'string' || cacheKey.trim() === ''
++    || typeof revision !== 'string' || revision.trim() === '') return undefined
++  return { cacheKey, revision }
++}
++
++/**
++ * Read the host-authored model directory authority for the current embedded target.
++ * @returns the current scope, or undefined outside an embed or without both fields.
++ */
++export function dshEmbeddedModelDirectoryScope(): DshModelDirectoryScope | undefined {
++  const host = globals()
++  if (!dshEmbedded()) return undefined
++  return modelDirectoryScope(host.__DSH_MODEL_DIRECTORY_CACHE_KEY__, host.__DSH_MODEL_DIRECTORY_REVISION__)
 +}
 +
 +function globals(): DshEmbedGlobals {
@@ -22860,6 +23042,10 @@ index 0000000000..73d773608d
 +    || (workspace as Record<string, unknown>).sessionId !== data.sessionId
 +    || (workspace as Record<string, unknown>).root !== data.workspaceRoot) return null
 +  const chatTitle = normalizeEmbeddedChatTitle(data.chatTitle)
++  const modelDirectory = modelDirectoryScope(
++    (workspace as Record<string, unknown>).modelDirectoryCacheKey,
++    (workspace as Record<string, unknown>).modelDirectoryRevision,
++  )
 +  return {
 +    requestId: data.requestId,
 +    basePath: data.basePath,
@@ -22870,6 +23056,7 @@ index 0000000000..73d773608d
 +    ...(chatTitle === undefined ? {} : { chatTitle }),
 +    blank: (workspace as Record<string, unknown>).chatPath === '/',
 +    workspace: workspace as Record<string, unknown>,
++    ...(modelDirectory === undefined ? {} : { modelDirectory }),
 +  }
 +}
 +
@@ -22892,6 +23079,8 @@ index 0000000000..73d773608d
 +  host.__DSH_SESSION_ID__ = target.sessionId
 +  host.__DSH_WORKSPACE_ROOT__ = target.workspaceRoot
 +  host.__WANGH_WORKSPACE__ = target.workspace
++  host.__DSH_MODEL_DIRECTORY_CACHE_KEY__ = target.modelDirectory?.cacheKey
++  host.__DSH_MODEL_DIRECTORY_REVISION__ = target.modelDirectory?.revision
 +  setDshEmbeddedChatTitle(target.chatTitle)
 +  updateDshEmbeddedModelMetadata(target.sessionId, { provider: 'wangh', model: target.modelId, isImageModel: target.isImageModel })
 +  return transportChanged
@@ -23036,10 +23225,19 @@ index 0000000000..73d773608d
 +}
 +
 +/** Update the existing embedded model projection for the currently visible session. */
-+export function updateDshEmbeddedModelMetadata(sessionId: string, model: { provider: string; model: string; name?: string | undefined; description?: string | undefined; iconUrl?: string | undefined; isImageModel?: boolean | undefined }): void {
++export function updateDshEmbeddedModelMetadata(sessionId: string, model: {
++  provider: string
++  model: string
++  name?: string | undefined
++  description?: string | undefined
++  iconUrl?: string | undefined
++  isImageModel?: boolean | undefined
++}): void {
 +  const host = globals()
 +  if (!dshEmbedded() || host.__DSH_SESSION_ID__ !== sessionId) return
-+  host.__DSH_MODEL_IDENTITY__ = { provider: model.provider, model: model.model, name: model.name ?? model.model, isImageModel: model.isImageModel === true }
++  host.__DSH_MODEL_IDENTITY__ = {
++    provider: model.provider, model: model.model, name: model.name ?? model.model, isImageModel: model.isImageModel === true,
++  }
 +  host.__DSH_MODEL_DESCRIPTION__ = model.description?.trim() || undefined
 +  const icons = host.__DSH_MODEL_ICON_BY_ID__
 +  host.__DSH_MODEL_ICON_URL__ = model.iconUrl ?? (typeof icons === 'object' && icons !== null
@@ -23047,10 +23245,80 @@ index 0000000000..73d773608d
 +  if (typeof window !== 'undefined') window.dispatchEvent(new Event('wangh:model-metadata'))
 +}
 diff --git a/packages/client/connection/src/client/index.ts b/packages/client/connection/src/client/index.ts
-index e9d80a64f4..521f9904d3 100644
+index e9d80a64f4..3eadabc367 100644
 --- a/packages/client/connection/src/client/index.ts
 +++ b/packages/client/connection/src/client/index.ts
-@@ -324,3 +324,7 @@ export function apply(ctx: Context): void {
+@@ -7,6 +7,7 @@ import {
+   type ConnectionGenerationSource,
+   type ConnectionSinks,
+   type ConnectionState,
++  type ConnectionResetReason,
+ } from './connection.ts'
+ import { createWebConnectionRpc, type RpcFetch, type RpcStreamOpen } from './rpc.ts'
+ import { isLoopbackHostname } from '../loopback-hostname.ts'
+@@ -17,10 +18,12 @@ declare module '@deepseek-ai/cordis' {
+   interface Events {
+     /**
+      * A connection generation was established. Wire-derived caches must
+-     * repull; long-lived streams own their own resume and baseline lifecycle.
++     * repull unless their authority-scoped data permits planned retarget reuse.
++     * Long-lived streams own their own resume and baseline lifecycle.
+      * @mode emit
++     * @param reason - planned retarget or connection recovery; omitted reasons require invalidation.
+      */
+-    'connection/reset'(): void
++    'connection/reset'(reason?: ConnectionResetReason): void
+   }
+ }
+ 
+@@ -45,6 +48,7 @@ export type {
+   ConnectionHostInfo,
+   ConnectionSinks,
+   ConnectionState,
++  ConnectionResetReason,
+ } from './connection.ts'
+ export type {
+   ClientConnectionRpc, ConnectionRpcFailure, ConnectionRpcResult,
+@@ -144,8 +148,11 @@ export interface ConnectionHandle {
+   readonly state: ConnectionStateSource
+   /** Generic logical RPC channels over the same Connection transport. */
+   readonly rpc: ClientConnectionRpc
+-  /** Reset retry progression and replace the current attempt immediately. */
+-  reconnect(): void
++  /**
++   * Reset retry progression and replace the current attempt immediately.
++   * @param reason - embedded-target only after validating a host retarget message.
++   */
++  reconnect(reason?: Exclude<ConnectionResetReason, 'connected'>): void
+   /**
+    * Register the sole source defining Host generations. The source reports
+    * ready only after its incremental listeners are attached.
+@@ -261,8 +268,8 @@ export function installConnection(ctx: Context, options: ConnectionInstallOption
+       },
+     },
+     rpc,
+-    reconnect() {
+-      owner?.controller.reconnect()
++    reconnect(reason) {
++      owner?.controller.reconnect(reason)
+     },
+     registerGenerationSource(source) {
+       if (generationSource !== undefined) {
+@@ -284,11 +291,11 @@ export function installConnection(ctx: Context, options: ConnectionInstallOption
+       const ownsGeneration = (): boolean => owner?.token === token
+       const controller = new ConnectionController(source, {
+         ...sinks,
+-        onConnected: (host) => {
++        onConnected: (host, reason) => {
+           const nextGeneration = { id: ++generationId, host }
+           publishGeneration(nextGeneration)
+           if (!ownsGeneration() || !Object.is(generation, nextGeneration)) return
+-          sinks.onConnected?.(host)
++          sinks.onConnected?.(host, reason)
+         },
+         onStateChange: (state) => {
+           if (state !== 'connected') {
+@@ -324,3 +331,7 @@ export function apply(ctx: Context): void {
      ...(pageLocation === undefined ? {} : { location: pageLocation }),
    })
  }
@@ -23058,22 +23326,116 @@ index e9d80a64f4..521f9904d3 100644
 +
 +
 +export { dshInjectedSessionId, dshInjectedWorkspaceRoot, dshInjectedSessionBlank, dshStorageKey, publishDshEmbeddedPromptAccepted, dshEmbedded, dshReadOnly, dshStorageNamespace, dshEmbeddedChatTitle, setDshEmbeddedChatTitle, dshEmbeddedTargetMessage, dshEmbeddedChatTitleMessage, setDshEmbeddedTarget, DSH_EMBEDDED_REBIND_MESSAGE, DSH_EMBEDDED_REBOUND_MESSAGE, DSH_EMBEDDED_PROMPT_ACCEPTED_MESSAGE } from './embed.ts'
+diff --git a/packages/client/connection/tests/connection.client.spec.ts b/packages/client/connection/tests/connection.client.spec.ts
+index 30d22742c7..f0a08d9500 100644
+--- a/packages/client/connection/tests/connection.client.spec.ts
++++ b/packages/client/connection/tests/connection.client.spec.ts
+@@ -8,6 +8,54 @@ import { FakeGenerationSource } from './fake-generation.client.ts'
+ const FAST = { backoffBaseMs: 10, backoffFactor: 2, backoffMaxMs: 80, generationReadyTimeoutMs: 500 }
+ 
+ describe('connection lifecycle', () => {
++  it('uses planned retarget once and invalidates after subsequent physical loss', async () => {
++    const source = new FakeGenerationSource()
++    const connected = vi.fn()
++    const warning = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
++    const controller = new ConnectionController(source.source, { onConnected: connected }, FAST)
++    controller.start()
++    try {
++      await vi.waitFor(() => { expect(connected).toHaveBeenLastCalledWith({ home: '/h' }, 'connected') })
++      controller.reconnect('embedded-target')
++      await vi.waitFor(() => { expect(connected).toHaveBeenLastCalledWith({ home: '/h' }, 'embedded-target') })
++      source.fail(new Error('physical loss'))
++      await vi.waitFor(() => { expect(connected).toHaveBeenLastCalledWith({ home: '/h' }, 'reconnected') })
++    } finally { controller.stop(); warning.mockRestore() }
++  })
++
++  it('does not carry a failed planned retarget into its retry', async () => {
++    const source = new FakeGenerationSource()
++    const open = vi.fn(source.source)
++    const connected = vi.fn()
++    const warning = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
++    const controller = new ConnectionController(open, { onConnected: connected }, FAST)
++    controller.start()
++    try {
++      await vi.waitFor(() => { expect(connected).toHaveBeenCalledOnce() })
++      source.holdReady = true
++      controller.reconnect('embedded-target')
++      await vi.waitFor(() => { expect(open).toHaveBeenCalledTimes(2); expect(source.activeCount).toBe(1) })
++      source.fail(new Error('target unavailable'))
++      await vi.waitFor(() => { expect(open).toHaveBeenCalledTimes(3); expect(source.activeCount).toBe(1) })
++      source.releaseReady()
++      await vi.waitFor(() => { expect(connected).toHaveBeenLastCalledWith({ home: '/h' }, 'reconnected') })
++    } finally { controller.stop(); warning.mockRestore() }
++  })
++
++  it('does not preserve a retarget superseded by an ordinary reconnect', async () => {
++    const source = new FakeGenerationSource()
++    const connected = vi.fn()
++    const warning = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
++    const controller = new ConnectionController(source.source, { onConnected: connected }, FAST)
++    controller.start()
++    try {
++      await vi.waitFor(() => { expect(connected).toHaveBeenCalledOnce() })
++      controller.reconnect('embedded-target')
++      controller.reconnect()
++      await vi.waitFor(() => { expect(connected).toHaveBeenLastCalledWith({ home: '/h' }, 'reconnected') })
++    } finally { controller.stop(); warning.mockRestore() }
++  })
++
+   it('announces connected with the Host facts from generation readiness', async () => {
+     const source = new FakeGenerationSource()
+     const homes: string[] = []
+@@ -661,7 +709,7 @@ describe('connection lifecycle', () => {
+       expect(signals).toHaveLength(2)
+       report[1]!({ home: '/fresh' })
+       await vi.advanceTimersByTimeAsync(0)
+-      expect(connected).toHaveBeenCalledExactlyOnceWith({ home: '/fresh' })
++      expect(connected).toHaveBeenCalledExactlyOnceWith({ home: '/fresh' }, 'reconnected')
+       expect(states).toEqual(['connecting', 'connected'])
+       expect(vi.getTimerCount()).toBe(0)
+     } finally {
 diff --git a/packages/client/connection/tests/embed.client.spec.ts b/packages/client/connection/tests/embed.client.spec.ts
 new file mode 100644
-index 0000000000..25e128b53b
+index 0000000000..d651f2f0b3
 --- /dev/null
 +++ b/packages/client/connection/tests/embed.client.spec.ts
-@@ -0,0 +1,39 @@
+@@ -0,0 +1,66 @@
 +// @vitest-environment jsdom
 +import { afterEach, expect, it, vi } from 'vitest'
 +import { SessionId } from '@deepseek-ai/dsh-session/types'
-+import { publishDshEmbeddedPromptAccepted, setDshEmbeddedTarget } from '../src/client/embed.ts'
++import { dshEmbeddedModelDirectoryScope, dshEmbeddedTargetMessage, publishDshEmbeddedPromptAccepted, setDshEmbeddedTarget } from '../src/client/embed.ts'
 +
 +afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks() })
 +
++it('replaces the directory authority from a validated target and clears missing legacy fields', () => {
++  vi.stubGlobal('__DSH_EMBEDDED__', true)
++  vi.stubGlobal('__DSH_MODEL_DIRECTORY_CACHE_KEY__', 'old-owner')
++  vi.stubGlobal('__DSH_MODEL_DIRECTORY_REVISION__', 'old-revision')
++  const workspace = {
++    sessionId: 'next', root: '/workspace', chatPath: '/',
++    modelDirectoryCacheKey: 'next-owner', modelDirectoryRevision: 'next-revision',
++  }
++  const data = {
++    type: 'wangh:dsh:chat-rebind', requestId: 'retarget', basePath: '/next', sessionId: 'next',
++    workspaceRoot: '/workspace', modelId: 'model', workspace,
++  }
++  const target = dshEmbeddedTargetMessage(
++    { origin: window.location.origin, source: window.parent, data }, window.parent, window.location.origin,
++  )
++  expect(target).not.toBeNull()
++  setDshEmbeddedTarget(target!)
++  expect(dshEmbeddedModelDirectoryScope()).toEqual({ cacheKey: 'next-owner', revision: 'next-revision' })
++  const legacy = dshEmbeddedTargetMessage({
++    origin: window.location.origin, source: window.parent,
++    data: { ...data, workspace: { sessionId: 'next', root: '/workspace', chatPath: '/' } },
++  }, window.parent, window.location.origin)
++  setDshEmbeddedTarget(legacy!)
++  expect(dshEmbeddedModelDirectoryScope()).toBeUndefined()
++})
++
 +it('materializes the matching draft and notifies the iframe parent without a separate host global', () => {
 +  const postMessage = vi.spyOn(window.parent, 'postMessage')
-+  const bound = vi.fn()
++  const bound = vi.fn<(event: Event) => void>()
 +  window.addEventListener('wangh:workspace-bound', bound, { once: true })
 +  vi.stubGlobal('__DSH_EMBED_HOST__', undefined)
 +  vi.stubGlobal('__DSH_EMBEDDED__', true)
@@ -23082,7 +23444,8 @@ index 0000000000..25e128b53b
 +  expect(postMessage).not.toHaveBeenCalled()
 +  publishDshEmbeddedPromptAccepted(SessionId('current'))
 +  expect(bound).toHaveBeenCalledOnce()
-+  expect(bound.mock.calls[0]?.[0].detail.chatPath).toBe('/c/draft')
++  const event = bound.mock.calls[0]?.[0] as CustomEvent<{ chatPath: string }> | undefined
++  expect(event?.detail.chatPath).toBe('/c/draft')
 +  expect(postMessage).toHaveBeenCalledWith({ type: 'wangh:dsh:prompt-accepted', sessionId: 'current' }, window.location.origin)
 +})
 +
@@ -23535,7 +23898,7 @@ index 386beef230..f7c9bd2d3c 100644
            } else {
              for (const original of output.originalFileNames) inputs.assertInput(original)
 diff --git a/packages/client/ui-agent-preset/src/client/AgentPresetSeat.module.css b/packages/client/ui-agent-preset/src/client/AgentPresetSeat.module.css
-index 04f27d122d..028f0a00a9 100644
+index 04f27d122d..74c2a2e8b1 100644
 --- a/packages/client/ui-agent-preset/src/client/AgentPresetSeat.module.css
 +++ b/packages/client/ui-agent-preset/src/client/AgentPresetSeat.module.css
 @@ -11,7 +11,7 @@
@@ -23607,7 +23970,7 @@ index 04f27d122d..028f0a00a9 100644
  
 +.itemHeading { display: flex; align-items: center; gap: 7px; }
 +
-+.itemMark { width: 7px; height: 7px; flex: none; border-radius: 50%; background: var(--preset-mode-color, var(--dsw-alias-label-tertiary)); }
++.itemMark { width: 7px; height: 7px; flex: none; border-radius: 50%; corner-shape: round; background: var(--preset-mode-color, var(--dsw-alias-label-tertiary)); }
 +.item[data-mode='minimal'], .itemMark[data-mode='minimal'] { --preset-mode-color: var(--dsw-alias-state-business-primary); }
 +.item[data-mode='standard'], .itemMark[data-mode='standard'] { --preset-mode-color: var(--dsw-alias-state-warn-primary); }
 +
@@ -25133,7 +25496,7 @@ index 0000000000..e6bfca0a9f
 +OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 +SOFTWARE.
 diff --git a/packages/client/ui-chat/README.i18n.yaml b/packages/client/ui-chat/README.i18n.yaml
-index b2435fa8ab..c344da54b2 100644
+index b2435fa8ab..2d077ffe20 100644
 --- a/packages/client/ui-chat/README.i18n.yaml
 +++ b/packages/client/ui-chat/README.i18n.yaml
 @@ -9,8 +9,8 @@
@@ -25147,7 +25510,15 @@ index b2435fa8ab..c344da54b2 100644
  /deepseek-ai-dsh-client-ui-chat/table-of-contents:
    en: 41cd21266011d571
    zh: 3172d1a2acbb27b7
-@@ -27,8 +27,8 @@
+@@ -21,14 +21,14 @@
+   en: cbf1f0a2205046a5
+   zh: 2e59d0815351349f
+ /deepseek-ai-dsh-client-ui-chat/command-and-failure-rows:
+-  en: 2157fcd6b0d100b5
+-  zh: 9e865ac3953ebe30
++  en: 6a256770a5be15fd
++  zh: a34b595a80fc2389
+ /deepseek-ai-dsh-client-ui-chat/turn-token-usage:
    en: 14343dd14e493f4b
    zh: 7cc7a25d05ea798f
  /deepseek-ai-dsh-client-ui-chat/completed-turn-footer:
@@ -25181,7 +25552,7 @@ index b2435fa8ab..c344da54b2 100644
    en: e67f633dc6fe7773
    zh: e88aeb617ffb74ea
 diff --git a/packages/client/ui-chat/README.md b/packages/client/ui-chat/README.md
-index b8e1441864..0d1698e904 100644
+index b8e1441864..3c7a3e4c10 100644
 --- a/packages/client/ui-chat/README.md
 +++ b/packages/client/ui-chat/README.md
 @@ -14,6 +14,10 @@ Use this package to render a browser chat from recorded Session conversations, i
@@ -25190,12 +25561,30 @@ index b8e1441864..0d1698e904 100644
  
 +The live response clock reads the latest durable Turn in the timeline, including a Turn without a visible navigation anchor. It advances the follow-opening Host time with the browser's monotonic clock, so local wall-clock changes do not jump the displayed duration. Hidden tabs suspend display refresh and catch up immediately on return; switching Sessions resets the clock, and a durable Turn end removes it before a delayed idle relay. Older Hosts fall back to a browser wall-clock sample taken once per Turn. Completed durations continue to use the recorded start/end difference.
 +
-+An embedded branch asks the host to open the persisted child chat, preserving its independent URL, title and Session binding. Repeated clicks share the pending fork, failures appear on the source composer, and switching away prevents a late fork result from navigating the new view. Message edits also discard submission or rebind work after a Session switch.
++An embedded branch asks the host to open the persisted child chat, preserving its independent URL, title and Session binding. Repeated clicks share the pending fork, failures appear on the source composer, and switching away prevents a late fork result from navigating the new view. Message edits also discard submission or rebind work after a Session switch. Editing the latest user message preserves its stored file cards and text references; cancelling changes no transcript, and the host reuses each owned original when admitting the edited turn.
 +
  ## Table of Contents
  
  - [Reference previews](#reference-previews)
-@@ -73,6 +77,10 @@ Artifact extensions can subscribe to one Turn and Node kind through `ChatNodeSto
+@@ -49,6 +53,8 @@ When an Assistant attempt retires without a visible message, Chat hides its alre
+ <a id="command-and-failure-rows"></a>
+ ## Command and failure rows
+ 
++Manual compaction uses the compaction glyph for progress, expected no-history and failure outcomes, and landed checkpoints. Its title and known outcomes follow the current UI language; durable results and unknown diagnostics retain their original text. Terminal outcomes replace progress. Only a landed checkpoint exposes a summary; a failed save or settlement remains visible.
++
+ Generic command rows retain the ordinary command glyph in every lifecycle state; failure remains explicit through the row state and summary. Every terminal Turn failure renders its inline red-dot row; a quota failure's row states the neutral `message.failure.quota` copy instead of the provider message. The transient notice for a newly appended `QUOTA` or `ACCOUNT_QUOTA` comes from this package's frame-wide entry in `shell.overlay`, which outlives the Chat panel: it offers the one live notice to the `shell.quota-notice` chain and falls back to its own warning Toast, while an entry that claims the code replaces that fallback. Only Sessions this Client has bound and materialized publish; quota failures in Sessions it never opened do not. A newer notice replaces the current one unless a claiming entry retains it with `keepOpen()`: that call returns a release the caller owns and must run on unmount, any live hold keeps the claiming entry mounted and drops later notices, and releasing resumes later notices without replaying the dropped ones. The fallback Toast has no deferral of its own: while the Desktop account's opaque native Platform page covers the document, it still runs underneath and its display timer may elapse unseen, dismissing the notice itself, so only the persistent failure row remains. A release drops only its own hold, so one that runs after a dismissal or a newer hold leaves that newer hold intact. Dismissal and sign-out clear every hold, and dropped notices are not queued while their persistent failure rows still render. History replacement and pagination never publish a notice. Intermediate retries do not create a terminal row; output-token limits use the amber warning dot.
+ 
+ -----
+@@ -60,7 +66,7 @@ A completed Turn shows an expandable usage row only when the loaded window inclu
+ 
+ Settings → General → Performance & usage appears after Send behavior while busy and before Session Log upload, and stores `ui-chat.performanceUsage` as `detailed` (default) or `compact`. Compact shows only available output speed and cache-hit percentage beneath the composer, without interactive statistic dialogs or per-Turn usage. Detailed exposes session statistics and per-Turn token usage. Neither mode shows elapsed time in the completed-turn footer. The preference changes presentation only; accounting and Session events remain intact.
+ 
+-The composer statistics are two `conversation.composer.dock` list entries: `activity` (order 0, turn and step counts and output speed, with LLM time, tool time, and TTFT) and `usage` (order 1, token total and cache hit). Another plugin replaces one pill by registering the same id and the same `order`; the dock orders rows by `order`, while a lower `priority` picks the replacement: a dynamic plugin receives one automatically, and a statically composed plugin passes it explicitly. A new id adds a pill. Each pill carries its id in `data-composer-stat`. An open pill dialog closes on Escape or on a pointerdown or click outside it, so activating another pill by pointer or keyboard swaps dialogs instead of stacking them.
++The composer statistics are three `conversation.composer.dock` list entries: `activity` (order 0, turn and step counts and output speed, with LLM time, tool time, and first-token latency), `usage` (order 1, token total and cache hit), and `cost` (order 2, settled conversation and model charges). Another plugin replaces one pill by registering the same id and the same `order`; the dock orders rows by `order`, while a lower `priority` picks the replacement: a dynamic plugin receives one automatically, and a statically composed plugin passes it explicitly. A new id adds a pill. Each pill carries its id in `data-composer-stat`. The existing shared statistic dialogs adapt to their rows within a compact width and the viewport. An open pill dialog closes on Escape or on a pointerdown or click outside it, so activating another pill by pointer or keyboard swaps dialogs instead of stacking them.
+ 
+ On non-loopback browsers, the preference remains process-local because the settings scope cannot persist writes. Explicit selections update every consumer immediately; accepted Host settings reconcile the live value on loopback browsers.
+ 
+@@ -73,6 +79,10 @@ Artifact extensions can subscribe to one Turn and Node kind through `ChatNodeSto
  
  The completed-turn action footer follows the recorded Turn end. Its action row starts 20px below preceding prose or extension content. Actions remain visible only on the latest Turn when its final visible content is a reply; other endings and historical Turns reveal actions on hover or keyboard focus. Devices without hover keep actions visible.
  
@@ -25206,7 +25595,7 @@ index b8e1441864..0d1698e904 100644
  -----
  
  <a id="turn-process-folding"></a>
-@@ -131,7 +139,7 @@ Outer transcript following and each open capped group's following are independen
+@@ -131,7 +141,7 @@ Outer transcript following and each open capped group's following are independen
  
  The turn rail mounts only visible marks, overscan, and the focused mark's neighbors. Its fixed pitch and observed viewport size determine scroll offsets without reading the DOM scroll extent. Initial placement waits for the body's restored active Turn and the rail's first usable viewport size. The ref controls activate a Turn or scroll the rail independently; the transcript itself remains fully mounted.
  
@@ -25215,7 +25604,7 @@ index b8e1441864..0d1698e904 100644
  
  <details>
  <summary>Scroll implementation — click to expand</summary>
-@@ -170,7 +178,7 @@ None; Chat presentation does not assemble or mutate provider requests.
+@@ -170,7 +180,7 @@ None; Chat presentation does not assemble or mutate provider requests.
  - **Opening echoes predict local order** — several submissions made before the running update can all remain in Chat. Their initial order follows local submission order, not Host queue order; admission can reposition them when the Host receives requests in a different order.
  
  - **The transcript reflects the loaded Session window** — older transcript nodes become available only after Session Controller loads the preceding event page. Turn navigation is wider than the window: the rail merges the loaded Turns with the host `turnOutline` projection, so every started Turn gets a fixed-pitch mark (10px apart; a ladder taller than the frame scrolls inside it with gradient fades), and activating an unloaded mark pages history through the Turn's `turn/start` seq before landing on its row. Without the projection (assemblies not mounting `dsh-session-turn-outline`) the rail falls back to loaded Turns only.
@@ -25225,7 +25614,7 @@ index b8e1441864..0d1698e904 100644
  
  <a id="dev-note"></a>
 diff --git a/packages/client/ui-chat/README.zh.md b/packages/client/ui-chat/README.zh.md
-index 607b3075a4..0a23a8a29e 100644
+index 607b3075a4..4628e40d2b 100644
 --- a/packages/client/ui-chat/README.zh.md
 +++ b/packages/client/ui-chat/README.zh.md
 @@ -14,6 +14,10 @@ kind: "package-reference"
@@ -25234,12 +25623,30 @@ index 607b3075a4..0a23a8a29e 100644
  
 +实时回复计时读取时间线中最新的持久 Turn，包括尚无可见导航锚点的轮次。它用浏览器单调时钟推进 follow 首屏携带的 Host 时间，本地系统时间调整不会使显示用时跳变。后台标签页暂停展示刷新，返回时立即追平；切换 Session 会重置时钟，持久 Turn 结束后不等待迟到的空闲通知即可移除计时。旧 Host 回退为每轮采样一次浏览器系统时间。已完成用时仍取记录中的开始与结束时间之差。
 +
-+嵌入式分支请求宿主打开已保存的子对话，保留其独立 URL、标题与 Session 绑定。重复点击共用进行中的分支操作，失败会在源对话输入框显示，切换会话后迟到的分支结果不会跳转当前页面。编辑消息也会在 Session 切换后停止后续提交或重新绑定。
++嵌入式分支请求宿主打开已保存的子对话，保留其独立 URL、标题与 Session 绑定。重复点击共用进行中的分支操作，失败会在源对话输入框显示，切换会话后迟到的分支结果不会跳转当前页面。编辑消息也会在 Session 切换后停止后续提交或重新绑定。编辑最近的用户消息会保留已存储的文件卡片与文本引用；取消不会修改对话记录，宿主接收编辑后的轮次时复用用户拥有的原始文件。
 +
  ## 目录
  
  - [引用预览](#reference-previews)
-@@ -73,6 +77,10 @@ Assistant 尝试结束且没有可见消息时，Chat 隐藏已发布的 Node，
+@@ -49,6 +53,8 @@ Assistant 尝试结束且没有可见消息时，Chat 隐藏已发布的 Node，
+ <a id="command-and-failure-rows"></a>
+ ## 指令与失败行
+ 
++主动压缩的进行中状态、暂无历史与预期失败结果、已落地检查点均使用压缩图标。标题与已知结果跟随当前界面语言；持久化结果与未知诊断保留原始文本。终态结果替换进行中提示。只有已落地检查点提供摘要展开；保存或结算失败仍明确显示。
++
+ 通用指令行在所有生命周期状态中都保留普通指令图标；失败仍通过行状态与摘要表达。每个终止轮次都渲染自己的红点行；欠费失败的行使用中立的 `message.failure.quota` 文案，而不是提供方消息。新追加的 `QUOTA` 或 `ACCOUNT_QUOTA` 产生的瞬时提示来自本包注册在 `shell.overlay` 的全局条目，它不随 Chat 面板消失：该条目把唯一一条实时提示交给 `shell.quota-notice` 链，并在无人接管时回退到自己的警告 Toast，接管该错误码的条目会替换该回退。只有本 Client 已绑定并已物化的 Session 会发布提示；它从未打开的 Session 中的欠费不会发布。更新的提示会替换当前提示，除非认领条目用 `keepOpen()` 保持住当前提示：该调用返回一个由调用方持有、必须在卸载时调用的释放函数，只要存在保持，认领条目就继续挂载，后续提示被丢弃，释放后恢复后续提示但不重放已丢弃的提示。回退 Toast 自身没有延后策略：当 Desktop 账号的不透明原生 Platform 页盖住本页时，它仍会在下方运行，其显示计时器可能在不可见时走完并自行撤下提示，因此只留下持久化失败行。释放只移除自己的保持，因此它在关闭或更新的保持之后执行时不会影响更新的保持。关闭与退出登录会清空所有保持；被丢弃的提示不排队，其对应的持久化失败行仍会渲染。历史替换和分页不会发布提示。中间重试不会创建终止行；输出 token 上限使用琥珀色警告点。
+ 
+ -----
+@@ -60,7 +66,7 @@ Assistant 尝试结束且没有可见消息时，Chat 隐藏已发布的 Node，
+ 
+ 设置 → 通用设置 → 性能与用量位于繁忙时的发送行为之后、Session Log 上传之前，将 `ui-chat.performanceUsage` 保存为 `detailed`（默认）或 `compact`。简洁模式仅在输入框下方显示可用的输出速度和缓存命中率，不显示统计交互卡片或每轮用量。详细模式提供会话统计和每轮 token 用量。两种模式的已完成轮次页脚均不显示耗时。该偏好仅影响展示，记账和 Session 事件保持完整。
+ 
+-输入框统计信息由两个 `conversation.composer.dock` 列表条目组成：`activity`（order 0，轮次数、步骤数与输出速度，以及 LLM 耗时、工具耗时与 TTFT）和 `usage`（order 1，token 总量与缓存命中）。其他插件以相同的 id 和相同的 `order` 注册即可替换某个胶囊；dock 按 `order` 排列各行，更低的 `priority` 决定由替换者渲染：动态插件会自动获得，静态组合的插件需显式传入。以新 id 注册则新增胶囊。每个胶囊在 `data-composer-stat` 中携带其 id。按下 Escape，或在已打开的对话框之外发生 pointerdown 或点击时，该对话框会关闭，因此用指针或键盘激活另一个胶囊会切换对话框，而不会叠加两个。
++输入框统计信息由三个 `conversation.composer.dock` 列表条目组成：`activity`（order 0，轮次数、步骤数与输出速度，以及模型耗时、工具耗时与首 tokens 用时）、`usage`（order 1，tokens 总量与缓存命中）和 `cost`（order 2，已结算的会话及各模型费用）。其他插件以相同的 id 和相同的 `order` 注册即可替换某个胶囊；dock 按 `order` 排列各行，更低的 `priority` 决定由替换者渲染：动态插件会自动获得，静态组合的插件需显式传入。以新 id 注册则新增胶囊。每个胶囊在 `data-composer-stat` 中携带其 id。已有共享统计浮窗在紧凑宽度与视口范围内适应内容。按下 Escape，或在已打开的对话框之外发生 pointerdown 或点击时，该对话框会关闭，因此用指针或键盘激活另一个胶囊会切换对话框，而不会叠加两个。
+ 
+ 在非回环地址浏览器中，设置作用域无法持久化写入，因此该偏好仅在当前进程内生效。明确选择会立即更新所有使用方；回环地址浏览器收到 Host 已接受的设置后会同步当前值。
+ 
+@@ -73,6 +79,10 @@ Assistant 尝试结束且没有可见消息时，Chat 隐藏已发布的 Node，
  
  已完成轮次的操作页脚位于记录的轮次结束之后。操作行与前方正文或扩展内容相隔 20px。只有最新轮次且最后可见内容为回复时，操作常显；其他结尾及历史轮次在悬停或键盘聚焦时显示操作。不支持悬停的设备始终显示操作。
  
@@ -25250,7 +25657,7 @@ index 607b3075a4..0a23a8a29e 100644
  -----
  
  <a id="turn-process-folding"></a>
-@@ -131,7 +139,7 @@ Chat 会在历史前插与 renderer 重新挂载时恢复语义锚点，并且
+@@ -131,7 +141,7 @@ Chat 会在历史前插与 renderer 重新挂载时恢复语义锚点，并且
  
  轮次轨道只挂载可见刻度、预加载范围及键盘焦点刻度的相邻项。固定间距和观察到的视口尺寸决定滚动偏移，不读取 DOM 滚动总高度。初始定位等待正文恢复活跃轮次，以及轨道首次获得可用视口尺寸。ref 控制接口分别支持激活轮次和仅滚动轨道；正文自身仍完整挂载。
  
@@ -25259,7 +25666,7 @@ index 607b3075a4..0a23a8a29e 100644
  
  <details>
  <summary>滚动实现——点击展开</summary>
-@@ -170,7 +178,7 @@ Chat 会在历史前插与 renderer 重新挂载时恢复语义锚点，并且
+@@ -170,7 +180,7 @@ Chat 会在历史前插与 renderer 重新挂载时恢复语义锚点，并且
  - **开场回显预测本地顺序**——运行状态更新前连续发出的多条消息可能都留在 Chat。初始排列遵循本地提交顺序，而非 Host 队列顺序；Host 按不同顺序接收请求时，入档可能调整它们的位置。
  
  - **transcript 只反映已加载的 Session 窗口**——只有会话控制器加载前一页事件后，更早的 transcript node 才会出现。轮次导航比窗口更宽：轨道把已加载的轮次与宿主 `turnOutline` 投影合并，每个已开始的轮次都有固定间距刻度（相隔 10px；阶梯高于外框时在框内滚动并以渐变淡出标示可滚方向），激活未加载刻度会先把历史分页拉到该轮次的 `turn/start` seq 再落到它的行上。没有该投影时（未挂载 `dsh-session-turn-outline` 的装配），轨道回退到仅显示已加载轮次。
@@ -25973,24 +26380,115 @@ index 460f98b014..dc351d492e 100644
                  (ApprovalPanel) both take over the composer, so a flow card would
                  double-render the same wait. */}
 diff --git a/packages/client/ui-chat/src/client/chat/CompactionCommandCard.tsx b/packages/client/ui-chat/src/client/chat/CompactionCommandCard.tsx
-index bf4305dc5b..10614a3aad 100644
+index bf4305dc5b..5d54e098c6 100644
 --- a/packages/client/ui-chat/src/client/chat/CompactionCommandCard.tsx
 +++ b/packages/client/ui-chat/src/client/chat/CompactionCommandCard.tsx
-@@ -4,6 +4,7 @@
+@@ -1,9 +1,11 @@
+-// Only a structured checkpoint uses the compaction marker; all other outcomes
+-// retain the command's complete settlement text.
++// Terminal outcomes retain the command's complete settlement diagnostics.
+ 
++import { IconCompactOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives'
  import type { ChatViewSlotProps, CommandRowOwnerProps } from '../contract/slots.ts'
  import { CompactionItem } from './CompactionItem.tsx'
  import { GenericCommandCard } from './GenericCommandCard.tsx'
 +import { CompactionProgress } from './CompactionProgress.tsx'
++import { localizeCompactOutcome } from '../locale.ts'
  
  interface CompactionCommandCardProps extends CommandRowOwnerProps {
    t: ChatViewSlotProps['t']
-@@ -22,5 +23,5 @@ export function CompactionCommandCard({ node, compaction, t }: CompactionCommand
+@@ -16,11 +18,21 @@ export function CompactionCommandCard({ node, compaction, t }: CompactionCommand
+       <CompactionItem
+         node={compaction}
+         title={t('message.compaction.commandTitle')}
+-        fallbackSummary={node.outcome?.text ?? null}
++        fallbackSummary={node.outcome?.text === undefined ? null : localizeCompactOutcome(node.outcome.text, t)}
++        error={node.outcome?.kind === 'error'}
+         t={t}
+       />
      )
    }
-   if (node.outcome !== null) return <GenericCommandCard node={node} t={t} />
+-  if (node.outcome !== null) return <GenericCommandCard node={node} t={t} />
 -  return <GenericCommandCard node={node} t={t} runningSummary={t('message.compaction.running')} />
++  if (node.outcome !== null) {
++    return (
++      <GenericCommandCard
++        node={node}
++        t={t}
++        title={t('message.compaction.commandTitle')}
++        icon={<IconCompactOutlineRegular size={14} />}
++      />
++    )
++  }
 +  return <CompactionProgress t={t} />
  }
+diff --git a/packages/client/ui-chat/src/client/chat/CompactionItem.tsx b/packages/client/ui-chat/src/client/chat/CompactionItem.tsx
+index 006b570557..bf1c8e55ce 100644
+--- a/packages/client/ui-chat/src/client/chat/CompactionItem.tsx
++++ b/packages/client/ui-chat/src/client/chat/CompactionItem.tsx
+@@ -3,7 +3,7 @@
+ 
+ import { memo, useMemo, useState } from 'react'
+ import {
+-  IconApiOutlineRegular,
++  IconCompactOutlineRegular,
+   IconChevronDownOutlineRegular,
+   IconChevronRightOutlineRegular,
+   MarkdownText,
+@@ -19,6 +19,8 @@ interface CompactionItemProps {
+   title?: string
+   /** Command settlement text used when structured compaction counts are unavailable. */
+   fallbackSummary?: string | null
++  /** A landed checkpoint can still have a failed command save or settlement. */
++  error?: boolean
+   /** The owning view's locale seat. */
+   t: ChatViewSlotProps['t']
+ }
+@@ -32,13 +34,16 @@ export const CompactionItem = memo(function CompactionItem({
+   node,
+   title,
+   fallbackSummary,
++  error = false,
+   t,
+ }: CompactionItemProps) {
+   const [expanded, setExpanded] = useState(false)
+   const labels = useMemo(() => markdownLabels(t), [t])
+   const expandable = node.summary !== null
+   const open = expandable && expanded
+-  const summary = node.shadowedItemCount !== null && node.shadowedTokenCount !== null
++  const summary = error
++    ? fallbackSummary ?? t('command.failed')
++    : node.shadowedItemCount !== null && node.shadowedTokenCount !== null
+     ? t('message.compaction.completed', {
+       items: node.shadowedItemCount,
+       tokens: node.shadowedTokenCount,
+@@ -46,7 +51,7 @@ export const CompactionItem = memo(function CompactionItem({
+     : fallbackSummary
+       ?? (expandable ? t('message.compaction.expand') : t('message.compaction.unavailable'))
+   return (
+-    <div className={css.compactionRow}>
++    <div className={css.compactionRow} data-state={error ? 'error' : undefined}>
+       <button
+         type="button"
+         className={css.compactionButton}
+@@ -56,7 +61,7 @@ export const CompactionItem = memo(function CompactionItem({
+       >
+         <span className={css.compactionLeading} aria-hidden>
+           <span className={css.compactionContextIcon} data-compaction-icon="context">
+-            <IconApiOutlineRegular />
++            <IconCompactOutlineRegular />
+           </span>
+           <span
+             className={css.compactionDisclosureIcon}
+@@ -67,7 +72,7 @@ export const CompactionItem = memo(function CompactionItem({
+         </span>
+         <span className={css.compactionTitle}>{title ?? t('message.compaction')}</span>
+         <span className={css.compactionSep} aria-hidden />
+-        <span className={css.compactionSummary}>{summary}</span>
++        <span className={css.compactionSummary} data-error={error || undefined}>{summary}</span>
+       </button>
+       {open && node.summary !== null
+         && <div className={css.compactionBody}><MarkdownText text={node.summary} labels={labels} /></div>}
 diff --git a/packages/client/ui-chat/src/client/chat/CompactionProgress.tsx b/packages/client/ui-chat/src/client/chat/CompactionProgress.tsx
 new file mode 100644
 index 0000000000..01bf5bfbae
@@ -26038,6 +26536,60 @@ index 6501ffda8f..a3eab61769 100644
              <dd className={css.sectionText}>{boundedText(section.text, t)}</dd>
            </div>
          ))}
+diff --git a/packages/client/ui-chat/src/client/chat/GenericCommandCard.tsx b/packages/client/ui-chat/src/client/chat/GenericCommandCard.tsx
+index 5a50e12a35..9a829fbf98 100644
+--- a/packages/client/ui-chat/src/client/chat/GenericCommandCard.tsx
++++ b/packages/client/ui-chat/src/client/chat/GenericCommandCard.tsx
+@@ -1,6 +1,8 @@
+ import { memo, useCallback, useMemo, useState } from 'react'
++import type { ReactNode } from 'react'
+ import type { ChatViewSlotProps, CommandRowOwnerProps } from '../contract/slots.ts'
+ import { DisclosureRow, IconApiOutlineRegular, TextShimmer } from '@deepseek-ai/dsh-client-ui-primitives'
++import { localizeCompactOutcome } from '../locale.ts'
+ import a11yCss from './accessibility.module.css'
+ import css from './GenericCommandCard.module.css'
+ 
+@@ -19,6 +21,10 @@ export interface GenericCommandCardProps extends CommandRowOwnerProps {
+   t: ChatViewSlotProps['t']
+   /** Command-specific running copy; absent uses the generic command label. */
+   runningSummary?: string | undefined
++  /** Product-facing title for a command with a localized presentation. */
++  title?: string | undefined
++  /** Leading icon for a specialized command presentation. */
++  icon?: ReactNode
+ }
+ 
+ /**
+@@ -26,15 +32,17 @@ export interface GenericCommandCardProps extends CommandRowOwnerProps {
+  * @param props - command, locale, and optional running label.
+  * @returns the command disclosure.
+  */
+-export const GenericCommandCard = memo(function GenericCommandCard({ node, t, runningSummary }: GenericCommandCardProps) {
++export const GenericCommandCard = memo(function GenericCommandCard({
++  node, t, runningSummary, title: titleOverride, icon,
++}: GenericCommandCardProps) {
+   const [expanded, setExpanded] = useState(false)
+-  const text = node.outcome?.text
++  const text = node.outcome?.text === undefined ? undefined : localizeCompactOutcome(node.outcome.text, t)
+   const summary = node.outcome === null
+     ? runningSummary ?? t('command.running')
+     : text ?? (node.outcome.kind === 'error' ? t('command.failed') : t('command.done'))
+   // The summary already carries the settlement text, so the title is the bare
+   // command name.
+-  const title = node.name ?? t('command.title')
++  const title = titleOverride ?? node.name ?? t('command.title')
+   const state = stateOf(node.outcome)
+   const running = state === 'running'
+   const body = text !== undefined && text.includes('\n') ? text : null
+@@ -58,7 +66,7 @@ export const GenericCommandCard = memo(function GenericCommandCard({ node, t, ru
+       <DisclosureRow
+         leadingClassName={css.leading}
+         titleClassName={css.title}
+-        icon={COMMAND_ICON}
++        icon={icon ?? COMMAND_ICON}
+         title={title}
+         running={running}
+         open={open}
 diff --git a/packages/client/ui-chat/src/client/chat/MessageIconActions.module.css b/packages/client/ui-chat/src/client/chat/MessageIconActions.module.css
 index 29c1c9e713..e1fca9961b 100644
 --- a/packages/client/ui-chat/src/client/chat/MessageIconActions.module.css
@@ -26205,10 +26757,21 @@ index fd2b674edd..0c2d85a68e 100644
    )
  }
 diff --git a/packages/client/ui-chat/src/client/chat/MessageItem.module.css b/packages/client/ui-chat/src/client/chat/MessageItem.module.css
-index 5d19483335..03e990d452 100644
+index 5d19483335..00e8f17e66 100644
 --- a/packages/client/ui-chat/src/client/chat/MessageItem.module.css
 +++ b/packages/client/ui-chat/src/client/chat/MessageItem.module.css
-@@ -362,3 +362,87 @@
+@@ -187,6 +187,10 @@
+   white-space: nowrap;
+ }
+ 
++.compactionSummary[data-error] {
++  color: var(--dsw-alias-state-error-primary);
++}
++
+ .compactionBody {
+   /* Indent under the title, which starts at leading (16 + delta) + gap 6. */
+   padding: 4px 0 4px calc(22px + var(--dsh-content-font-delta, 0px));
+@@ -362,3 +366,87 @@
    font-size: 12px;
    line-height: 15px;
  }
@@ -26297,7 +26860,7 @@ index 5d19483335..03e990d452 100644
 +  font-size: 13px;
 +}
 diff --git a/packages/client/ui-chat/src/client/chat/MessageItem.tsx b/packages/client/ui-chat/src/client/chat/MessageItem.tsx
-index 9005150af0..d4cbfb440a 100644
+index 9005150af0..3eadcc69db 100644
 --- a/packages/client/ui-chat/src/client/chat/MessageItem.tsx
 +++ b/packages/client/ui-chat/src/client/chat/MessageItem.tsx
 @@ -5,6 +5,7 @@ import type { MessageImageSource } from '@deepseek-ai/dsh-client-ui-conversation
@@ -26308,7 +26871,7 @@ index 9005150af0..d4cbfb440a 100644
  import { CompactionItem } from './CompactionItem.tsx'
  import { ContextInjectionRow } from './ContextInjectionRow.tsx'
  import { MessageIconActions } from './MessageIconActions.tsx'
-@@ -16,6 +17,22 @@ type PresentedAttachment =
+@@ -16,6 +17,21 @@ type PresentedAttachment =
    | { readonly type: 'image'; readonly image: MessageImageSource }
    | { readonly type: 'file'; readonly file: UserFile['attachment'] }
  
@@ -26323,7 +26886,6 @@ index 9005150af0..d4cbfb440a 100644
 +  try {
 +    const value = JSON.parse(match[1]!) as { name?: unknown; path?: unknown }
 +    return value !== null && value.name === file.attachment.name && typeof value.path === 'string'
-+      && value.path.split('/').at(-1) === value.name
 +      && Object.keys(value).length === 2
 +  } catch { return false }
 +}
@@ -26331,7 +26893,7 @@ index 9005150af0..d4cbfb440a 100644
  function contentParts(content: readonly unknown[]): {
    text: string
    attachments: PresentedAttachment[]
-@@ -24,7 +41,8 @@ function contentParts(content: readonly unknown[]): {
+@@ -24,7 +40,8 @@ function contentParts(content: readonly unknown[]): {
    const texts: string[] = []
    const attachments: PresentedAttachment[] = []
    const rest: unknown[] = []
@@ -26341,7 +26903,7 @@ index 9005150af0..d4cbfb440a 100644
      const b = block as { type?: string; text?: string; attachment?: unknown }
      if (b.type === 'text' && typeof b.text === 'string') texts.push(b.text)
      else if (b.type === 'image' && b.attachment !== undefined) {
-@@ -316,16 +334,102 @@ export function PendingSubmissionBubble({ submission, renderMessageImages, t }:
+@@ -316,16 +333,102 @@ export function PendingSubmissionBubble({ submission, renderMessageImages, t }:
    )
  }
  
@@ -26374,9 +26936,9 @@ index 9005150af0..d4cbfb440a 100644
 +  const [editError, setEditError] = useState<string | null>(null)
 +  const editable = data.kind === 'user' && Number.isInteger(data.seq) && data.seq >= 0
 +    && (node.location.kind === 'turn' || node.location.kind === 'step') && node.location.turn.turn === latestTurn
-+    && data.content.every(block => block.type === 'text' || block.type === 'image') ? data : undefined
++    && data.content.every(block => block.type === 'text' || block.type === 'image' || block.type === 'file') ? data : undefined
 +  if (editing !== null && editable !== undefined && editMessage !== undefined) {
-+    const attachments = data.content.filter(block => block.type === 'image')
++    const attachments = data.content.filter(block => block.type === 'image' || block.type === 'file')
 +    if (editPending) return (
 +      <div data-message-replacing>
 +        <UserStyleBubble
@@ -26446,7 +27008,7 @@ index 9005150af0..d4cbfb440a 100644
        {...data.referenceLabels === undefined ? {} : { referenceLabels: data.referenceLabels }}
        {...data.skillNames === undefined ? {} : { skillNames: data.skillNames }}
        t={t}
-@@ -335,6 +439,12 @@ export const UserMessageNodeView = memo(function UserMessageNodeView({
+@@ -335,6 +438,12 @@ export const UserMessageNodeView = memo(function UserMessageNodeView({
            time={data.time}
            clock="start"
            className={css.actions}
@@ -26459,7 +27021,7 @@ index 9005150af0..d4cbfb440a 100644
            t={t}
          />
        )}
-@@ -358,7 +468,7 @@ export const ContextMessageNodeView = memo(function ContextMessageNodeView({ nod
+@@ -358,7 +467,7 @@ export const ContextMessageNodeView = memo(function ContextMessageNodeView({ nod
  
  /** Automatic compaction keyed Chat renderer. */
  export const CompactionNodeView = memo(function CompactionNodeView({ node, t }: ChatNodeViewProps<'compaction'>) {
@@ -27434,7 +27996,7 @@ index eec1a124c4..a9a6e0a2fc 100644
    }, TurnTailNodeView))
    ctx.slots.inject('conversation.chat.node', () => ctx.slots.register(
 diff --git a/packages/client/ui-chat/src/client/chat/stat-dialog.module.css b/packages/client/ui-chat/src/client/chat/stat-dialog.module.css
-index 4c5de52c51..7f8f1f6862 100644
+index 4c5de52c51..60f673a863 100644
 --- a/packages/client/ui-chat/src/client/chat/stat-dialog.module.css
 +++ b/packages/client/ui-chat/src/client/chat/stat-dialog.module.css
 @@ -1,5 +1,5 @@
@@ -27444,10 +28006,14 @@ index 4c5de52c51..7f8f1f6862 100644
     — ContextMeter's panel skin. Placement comes from useStatDialog
     (stat-dialog.ts). */
  
-@@ -17,13 +17,16 @@
+@@ -15,15 +15,18 @@
+      Both bounds yield to a viewport narrower than themselves (12px margins),
+      so a fixed floor cannot push the panel past the placement clamp. */
    width: max-content;
-   min-width: min(300px, calc(100vw - 24px));
-   max-width: min(440px, calc(100vw - 24px));
+-  min-width: min(300px, calc(100vw - 24px));
+-  max-width: min(440px, calc(100vw - 24px));
++  min-width: min(264px, calc(100vw - 24px));
++  max-width: min(400px, calc(100vw - 24px));
 +  max-height: calc(100dvh - 24px);
 +  overflow-y: auto;
    padding: 16px;
@@ -28146,10 +28712,10 @@ index c1bfdd0c4d..59105a5a52 100644
      time: end.event.time,
 diff --git a/packages/client/ui-chat/src/client/embedded-message-edit.ts b/packages/client/ui-chat/src/client/embedded-message-edit.ts
 new file mode 100644
-index 0000000000..647f422060
+index 0000000000..8e3329fb9a
 --- /dev/null
 +++ b/packages/client/ui-chat/src/client/embedded-message-edit.ts
-@@ -0,0 +1,64 @@
+@@ -0,0 +1,65 @@
 +/** Reuse WangH's owned message replacement route from the migrated Chat view. */
 +import type { SessionFace } from '@deepseek-ai/dsh-api-session-controller/client'
 +import type { ChatNode } from './contract/chat-nodes.ts'
@@ -28181,7 +28747,7 @@ index 0000000000..647f422060
 +  })
 +}
 +
-+/** Preserve authenticated image attachments and apply the returned conversation binding. */
++/** Preserve stored files, read authenticated images, and apply the returned conversation binding. */
 +export async function editEmbeddedMessage(session: SessionFace, message: ChatNode<'user'>['data'], failed: string): Promise<void> {
 +  const host = window as EmbeddedWindow
 +  if (!canEditEmbeddedMessage() || host.__DSH_SESSION_ID__ !== session.sessionId) throw new Error(failed)
@@ -28189,6 +28755,7 @@ index 0000000000..647f422060
 +  if (basePath === undefined || !basePath.startsWith('/') || basePath.startsWith('//')) throw new Error(failed)
 +  const content = await Promise.all(message.content.map(async block => {
 +    if (block.type === 'text') return block
++    if (block.type === 'file') return block
 +    if (block.type !== 'image') throw new Error(failed)
 +    const result = await session.readAttachment(block.attachment.attachmentId)
 +    if (!result.ok) throw new Error(result.error.message)
@@ -28215,10 +28782,16 @@ index 0000000000..647f422060
 +  parent.dispatchEvent(new CustomEvent('wangh:workspace-bound', { detail: workspace }))
 +}
 diff --git a/packages/client/ui-chat/src/client/locale.ts b/packages/client/ui-chat/src/client/locale.ts
-index 4c4bfa7e12..a2aa4db3ff 100644
+index 4c4bfa7e12..82957ef159 100644
 --- a/packages/client/ui-chat/src/client/locale.ts
 +++ b/packages/client/ui-chat/src/client/locale.ts
-@@ -5,6 +5,30 @@ export const NS = 'chat'
+@@ -1,10 +1,36 @@
+ /** Chat-owned locale namespace and dictionaries. */
+ 
++import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
++
+ /** Namespace for Chat target, node, statistics, and details copy. */
+ export const NS = 'chat'
  
  /** Simplified Chinese dictionary and key-set source of truth. */
  export const zh = {
@@ -28249,16 +28822,21 @@ index 4c4bfa7e12..a2aa4db3ff 100644
    'message.stepProcess.thinking': '正在分析请求',
    'message.stepProcess.read': '正在读取文件',
    'message.stepProcess.readImage': '正在读取图片',
-@@ -78,6 +102,8 @@ export const zh = {
+@@ -77,17 +103,19 @@ export const zh = {
+   'stats.counts': '{turns} 轮 {steps} 步',
    'stats.cacheHit': '缓存命中 {percent}%',
    'stats.dialog.title': '会话统计',
-   'stats.dialog.usageTitle': 'Token 用量',
+-  'stats.dialog.usageTitle': 'Token 用量',
++  'stats.dialog.usageTitle': 'tokens 用量',
 +  'stats.dialog.costTitle': '会话花费',
 +  'stats.dialog.totalCost': '合计',
    'stats.dialog.llmTime': '模型用时',
    'stats.dialog.toolTime': '工具调用用时',
-   'stats.dialog.ttft': '首 token 平均（TTFT）',
-@@ -86,8 +112,8 @@ export const zh = {
+-  'stats.dialog.ttft': '首 token 平均（TTFT）',
+-  'stats.dialog.speed': '输出速度（TPS）',
++  'stats.dialog.ttft': '首 tokens 平均',
++  'stats.dialog.speed': '输出速度',
+   'chat.loadingHistory': '载入历史…',
    'chat.loadError': '历史加载失败：{message}（{code}）',
    'chat.loadOlder': '加载更早',
    'chat.toBottom': '回到底部',
@@ -28269,7 +28847,24 @@ index 4c4bfa7e12..a2aa4db3ff 100644
    'chat.turnNavigation.label': '轮次导航',
    'chat.turnNavigation.jump': '跳转到第 {turn} 轮',
    'chat.turnNavigation.jumpLoad': '加载并跳转到第 {turn} 轮',
-@@ -152,6 +178,7 @@ export const zh = {
+@@ -138,7 +166,15 @@ export const zh = {
+   'message.compaction.completed': '已压缩 {items} 条历史记录（约 {tokens} tokens）',
+   'message.compaction.expand': '点击查看压缩摘要',
+   'message.compaction.unavailable': '压缩摘要不可用',
+-  'message.compaction.commandTitle': 'compact',
++  'message.compaction.empty': '暂无可压缩的历史记录。',
++  'message.compaction.usage': '用法：/compact（不接受参数）',
++  'message.compaction.busy': '智能体尚未空闲，或已有压缩正在进行，暂时无法压缩。',
++  'message.compaction.cancelled': '已取消压缩。',
++  'message.compaction.changed': '待压缩的历史发生变化。本次尝试已记录，未替换对话上下文。',
++  'message.compaction.failed': '未能生成有效摘要，原始上下文已保留。本次尝试已记录。',
++  'message.compaction.commitFailed': '压缩未正常完成，部分上下文可能已更新。请先检查当前会话再重试。',
++  'message.compaction.saveFailed': '压缩已完成，但会话未能保存。',
++  'message.compaction.commandTitle': '压缩上下文',
+   'message.think': '思考',
+   'message.unknownSurface': '未知 surface 事件：{type}',
+   'message.unknownBlock': '未知内容块',
+@@ -152,6 +188,7 @@ export const zh = {
    'message.turnProcess.separator': ' · ',
    'message.stopped': '已停止',
    'message.branch': '在新对话中分支',
@@ -28277,7 +28872,13 @@ index 4c4bfa7e12..a2aa4db3ff 100644
    'message.branchUnavailable': '仅可从已完成轮次的最后一条消息分支',
    'message.retry.active': '正在重试模型请求',
    'message.retry.cancelled': '模型请求重试已取消',
-@@ -171,7 +198,7 @@ export const zh = {
+@@ -166,12 +203,12 @@ export const zh = {
+   'message.failure.accountSignInRequired': '请先登录 DeepSeek，并确认请求地址支持账号认证。',
+   'message.failure.quota': '当前请求的额度已用尽',
+   'message.turnError': '本轮运行失败',
+-  'message.maxTokens': '已达到输出 token 上限',
++  'message.maxTokens': '已达到输出 tokens 上限',
+   'message.maxTokens.hint': '回答被截断，已有输出保留在对话中。发送“继续”可让模型接着输出。',
    'message.tokensPerSecond': '{tps} tok/s',
    'message.turnUsage.title': '本轮用量',
    'message.turnUsage.consumed': '用量 {total}',
@@ -28286,7 +28887,7 @@ index 4c4bfa7e12..a2aa4db3ff 100644
    'message.turnUsage.cacheHit': '缓存命中',
    'message.turnUsage.input': '未缓存输入',
    'message.turnUsage.cacheRead': '缓存读取',
-@@ -191,6 +218,33 @@ export const zh = {
+@@ -191,6 +228,33 @@ export const zh = {
    'json.truncated': '… 已截断，共 {total} 字符',
    'clock.md': '{m}月{d}日',
    'clock.ymd': '{y}年{m}月{d}日',
@@ -28320,7 +28921,7 @@ index 4c4bfa7e12..a2aa4db3ff 100644
  } satisfies Record<string, string>
  
  /** Chat dictionary key union. */
-@@ -198,6 +252,30 @@ export type ChatKey = keyof typeof zh
+@@ -198,6 +262,30 @@ export type ChatKey = keyof typeof zh
  
  /** English dictionary, checked against the Chinese key set. */
  export const en = {
@@ -28351,7 +28952,7 @@ index 4c4bfa7e12..a2aa4db3ff 100644
    'message.stepProcess.thinking': 'Analyzing the request',
    'message.stepProcess.read': 'Reading files',
    'message.stepProcess.readImage': 'Reading images',
-@@ -271,6 +349,8 @@ export const en = {
+@@ -271,16 +359,18 @@ export const en = {
    'stats.cacheHit': 'Cache hit {percent}%',
    'stats.dialog.title': 'Session statistics',
    'stats.dialog.usageTitle': 'Token usage',
@@ -28359,8 +28960,11 @@ index 4c4bfa7e12..a2aa4db3ff 100644
 +  'stats.dialog.totalCost': 'Total',
    'stats.dialog.llmTime': 'LLM time',
    'stats.dialog.toolTime': 'Tool time',
-   'stats.dialog.ttft': 'Avg time to first token (TTFT)',
-@@ -279,8 +359,8 @@ export const en = {
+-  'stats.dialog.ttft': 'Avg time to first token (TTFT)',
+-  'stats.dialog.speed': 'Tokens per second (TPS)',
++  'stats.dialog.ttft': 'Avg time to first token',
++  'stats.dialog.speed': 'Output speed',
+   'chat.loadingHistory': 'Loading history…',
    'chat.loadError': 'Failed to load history: {message} ({code})',
    'chat.loadOlder': 'Load earlier',
    'chat.toBottom': 'Back to bottom',
@@ -28371,7 +28975,24 @@ index 4c4bfa7e12..a2aa4db3ff 100644
    'chat.turnNavigation.label': 'Turn navigation',
    'chat.turnNavigation.jump': 'Jump to turn {turn}',
    'chat.turnNavigation.jumpLoad': 'Load and jump to turn {turn}',
-@@ -345,6 +425,7 @@ export const en = {
+@@ -331,7 +421,15 @@ export const en = {
+   'message.compaction.completed': 'Compacted {items} history items (~{tokens} tokens)',
+   'message.compaction.expand': 'View compaction summary',
+   'message.compaction.unavailable': 'Compaction summary unavailable',
+-  'message.compaction.commandTitle': 'compact',
++  'message.compaction.empty': 'No compactable history yet.',
++  'message.compaction.usage': 'Usage: /compact (no arguments)',
++  'message.compaction.busy': 'Compaction is unavailable because this process has an active compaction, or the agent is not idle.',
++  'message.compaction.cancelled': 'Compaction cancelled.',
++  'message.compaction.changed': 'The history selected for compaction changed before it could be replaced. The conversation is unchanged; the attempt is recorded in the session log.',
++  'message.compaction.failed': 'Compaction could not produce a useful summary. The conversation is unchanged; the attempt is recorded in the session log.',
++  'message.compaction.commitFailed': 'Compaction did not finish cleanly; some session history may have changed. Inspect the current session state before retrying.',
++  'message.compaction.saveFailed': 'Compaction finished, but the session could not be saved.',
++  'message.compaction.commandTitle': 'Compact context',
+   'message.think': 'Think',
+   'message.unknownSurface': 'Unknown surface event: {type}',
+   'message.unknownBlock': 'Unknown content block',
+@@ -345,6 +443,7 @@ export const en = {
    'message.turnProcess.separator': ' · ',
    'message.stopped': 'Stopped',
    'message.branch': 'Branch into a new conversation',
@@ -28379,7 +29000,7 @@ index 4c4bfa7e12..a2aa4db3ff 100644
    'message.branchUnavailable': 'Available only on the last message of a completed turn',
    'message.retry.active': 'Retrying model request',
    'message.retry.cancelled': 'Model request retry cancelled',
-@@ -364,7 +445,7 @@ export const en = {
+@@ -364,7 +463,7 @@ export const en = {
    'message.tokensPerSecond': '{tps} tok/s',
    'message.turnUsage.title': 'Turn usage',
    'message.turnUsage.consumed': 'Usage {total}',
@@ -28388,7 +29009,7 @@ index 4c4bfa7e12..a2aa4db3ff 100644
    'message.turnUsage.cacheHit': 'Cache hit',
    'message.turnUsage.input': 'Uncached input',
    'message.turnUsage.cacheRead': 'Cached input',
-@@ -384,4 +465,31 @@ export const en = {
+@@ -384,4 +483,57 @@ export const en = {
    'json.truncated': '… truncated, {total} characters total',
    'clock.md': '{m}/{d}',
    'clock.ymd': '{y}-{m}-{d}',
@@ -28420,6 +29041,32 @@ index 4c4bfa7e12..a2aa4db3ff 100644
 +  'message.turnTime.unfinished': 'Unfinished',
 +  'message.ranFor': 'Time {duration}',
  } satisfies Record<ChatKey, string>
++
++const COMPACT_OUTCOME_KEYS = new Map<string, ChatKey>([
++  [en['message.compaction.empty'], 'message.compaction.empty'],
++  [en['message.compaction.usage'], 'message.compaction.usage'],
++  [en['message.compaction.busy'], 'message.compaction.busy'],
++  [en['message.compaction.cancelled'], 'message.compaction.cancelled'],
++  [en['message.compaction.changed'], 'message.compaction.changed'],
++  [en['message.compaction.failed'], 'message.compaction.failed'],
++  [en['message.compaction.commitFailed'], 'message.compaction.commitFailed'],
++  [en['message.compaction.saveFailed'], 'message.compaction.saveFailed'],
++  ['The history selected for compaction changed before it could be replaced. The attempt is recorded in the session log.', 'message.compaction.changed'],
++  ['Compaction could not produce a useful summary. The attempt is recorded in the session log.', 'message.compaction.failed'],
++])
++
++/**
++ * Localize shipped compact outcomes, including older logs carrying only text.
++ * @param text - original command result.
++ * @param t - current Chat translator.
++ * @returns localized known copy, preserving other command or provider text.
++ */
++export function localizeCompactOutcome(text: string, t: TranslateNS<'chat'>): string {
++  const key = COMPACT_OUTCOME_KEYS.get(text)
++  if (key !== undefined) return t(key)
++  const [, items, tokens] = /^Compacted (\d+) history items \(~(\d+) tokens\)\.$/u.exec(text) ?? []
++  return items === undefined || tokens === undefined ? text : t('message.compaction.completed', { items, tokens })
++}
 diff --git a/packages/client/ui-chat/src/client/markdown-labels.ts b/packages/client/ui-chat/src/client/markdown-labels.ts
 index 8818ea8f14..20c300d87e 100644
 --- a/packages/client/ui-chat/src/client/markdown-labels.ts
@@ -29411,10 +30058,26 @@ index 7d6befbe02..621ae0bf66 100644
          ? { uncachedInputTokens: 0, outputTokens: 10, cacheReadTokens: 0, cacheWriteTokens: 0 }
          : undefined,
 diff --git a/packages/client/ui-chat/tests/chat-font-axis-styles.client.spec.ts b/packages/client/ui-chat/tests/chat-font-axis-styles.client.spec.ts
-index cf192daa49..b5154b7abb 100644
+index cf192daa49..cbf225c2ac 100644
 --- a/packages/client/ui-chat/tests/chat-font-axis-styles.client.spec.ts
 +++ b/packages/client/ui-chat/tests/chat-font-axis-styles.client.spec.ts
-@@ -91,7 +91,7 @@ describe('chat flow font-size axis', () => {
+@@ -48,13 +48,12 @@ describe('chat flow font-size axis', () => {
+ 
+   it('the message clock and action glyphs scale with the text they serve', () => {
+     const actions = read('MessageIconActions.module.css')
+-    // The user clock reads the secondary tier. The assistant tail is one
+-    // further pixel down, matching its usage trigger and supporting metadata.
++    // Both message clocks share the secondary tier with the stat pills.
+     expect(declarationsFrom(actions, '.timeStart')).toEqual(expect.arrayContaining([
+       'font-size: var(--dsh-content-font-size-secondary, 13px)',
+     ]))
+     expect(declarationsFrom(actions, '.timeEnd')).toEqual(expect.arrayContaining([
+-      'font-size: calc(var(--dsh-content-font-size-secondary, 13px) - 1px)',
++      'font-size: var(--dsh-content-font-size-secondary, 13px)',
+     ]))
+     expect(declarationsFrom(actions, '.action svg')).toEqual(expect.arrayContaining([
+       'width: calc(15px + var(--dsh-content-font-delta, 0px))',
+@@ -91,7 +90,7 @@ describe('chat flow font-size axis', () => {
    it('the usage-details trigger reads the secondary tier like its clock label', () => {
      const css = read('TurnUsagePanel.module.css')
      expect(declarationsFrom(css, '.trigger')).toEqual(expect.arrayContaining([
@@ -29423,7 +30086,7 @@ index cf192daa49..b5154b7abb 100644
        'line-height: calc(24px + var(--dsh-content-font-delta, 0px))',
      ]))
    })
-@@ -133,14 +133,14 @@ describe('chat flow font-size axis', () => {
+@@ -133,14 +132,14 @@ describe('chat flow font-size axis', () => {
      expect(narrow).toMatch(/\.root \+ \.root \{[^}]*margin-left: 0/)
    })
  
@@ -29440,8 +30103,39 @@ index cf192daa49..b5154b7abb 100644
      expect(css).toContain("[data-actions-reveal='hover']:hover .actions,")
      expect(css).toContain("[data-actions-reveal='hover']:focus-within .actions,")
      expect(css).toMatch(/\):focus-within \.actions \{\s*opacity: 1/)
+diff --git a/packages/client/ui-chat/tests/chat-snapshot-fixture.client.ts b/packages/client/ui-chat/tests/chat-snapshot-fixture.client.ts
+index 38322b1772..89fdc6bf4c 100644
+--- a/packages/client/ui-chat/tests/chat-snapshot-fixture.client.ts
++++ b/packages/client/ui-chat/tests/chat-snapshot-fixture.client.ts
+@@ -327,17 +327,15 @@ export function chatSnapshotFixture(input: {
+         : legacy.nodes.filter((candidate): candidate is CompactionSummaryNode =>
+           candidate.kind === 'compaction' && candidate.summaryEventSeq === sourceSeq)
+       const compaction = candidates.length === 1 ? candidates[0] : undefined
+-      if (node.outcome === null || compaction !== undefined) {
+-        if (compaction !== undefined) linkedCompactions.add(compaction)
+-        const base = settledNode(node, turns)
+-        return [{
+-          ...base,
+-          key: `fixture:manual-compaction:${node.commandId}`,
+-          kind: 'manual-compaction',
+-          anchorSeq: compaction?.seq ?? node.seq,
+-          data: { command: node, compaction: compaction ?? null },
+-        }]
+-      }
++      if (compaction !== undefined) linkedCompactions.add(compaction)
++      const base = settledNode(node, turns)
++      return [{
++        ...base,
++        key: `fixture:manual-compaction:${node.commandId}`,
++        kind: 'manual-compaction',
++        anchorSeq: compaction?.seq ?? node.seq,
++        data: { command: node, compaction: compaction ?? null },
++      }]
+     }
+     if (node.kind === 'compaction' && linkedCompactions.has(node)) return []
+     const inferredTurn = node.kind === 'tool-result'
 diff --git a/packages/client/ui-chat/tests/chat-stats.client.spec.tsx b/packages/client/ui-chat/tests/chat-stats.client.spec.tsx
-index 79281d39d1..55351d0f6f 100644
+index 79281d39d1..a152f39b28 100644
 --- a/packages/client/ui-chat/tests/chat-stats.client.spec.tsx
 +++ b/packages/client/ui-chat/tests/chat-stats.client.spec.tsx
 @@ -9,7 +9,7 @@ import { bindSnapshotSelector, makeTranslate } from '@deepseek-ai/dsh-client-tes
@@ -29483,8 +30177,46 @@ index 79281d39d1..55351d0f6f 100644
    /** A step whose timing yields 3.8s LLM, 0.8s TTFT, and 20 tok/s over 60 tokens. */
    const timedStep = (): AssistantMessageNode => ({
      ...assistant(1, 1, { outputTokens: 60 }),
+@@ -274,8 +289,8 @@ describe('composer stats pills', () => {
+     expect(details.textContent).toContain('LLM time3.8s')
+     // No tool call in this session: the row is absent, not zeroed.
+     expect(details.textContent).not.toContain('Tool time')
+-    expect(details.textContent).toContain('Avg time to first token (TTFT)0.8s')
+-    expect(details.textContent).toContain('Tokens per second (TPS)20 tok/s')
++    expect(details.textContent).toContain('Avg time to first token0.8s')
++    expect(details.textContent).toContain('Output speed20 tok/s')
+     // Token accounting lives on the usage pill's own dialog, not here.
+     expect(dialog.textContent).not.toContain('Token usage')
+   })
+@@ -366,12 +381,12 @@ describe('composer stats pills', () => {
+     const timeDialog = view.getByRole('dialog')
+     expect(timeDialog.getAttribute('aria-label')).toBe('会话统计')
+     expect(timeDialog.textContent).toContain('模型用时3.8秒')
+-    expect(timeDialog.textContent).toContain('首 token 平均（TTFT）0.8秒')
+-    expect(timeDialog.textContent).toContain('输出速度（TPS）20 tok/s')
++    expect(timeDialog.textContent).toContain('首 tokens 平均0.8秒')
++    expect(timeDialog.textContent).toContain('输出速度20 tok/s')
+     fireEvent.keyDown(document, { key: 'Escape' })
+     fireEvent.click(usagePill)
+     const usageDialog = view.getByRole('dialog')
+-    expect(usageDialog.getAttribute('aria-label')).toBe('Token 用量')
++    expect(usageDialog.getAttribute('aria-label')).toBe('tokens 用量')
+     expect(usageDialog.textContent).toContain('未缓存输入5 tok')
+   })
+ 
+@@ -458,8 +473,8 @@ describe('composer stats pills', () => {
+     const dialog = view.getByRole('dialog')
+     expect(dialog.textContent).toContain('LLM time1m40s')
+     expect(dialog.textContent).toContain('Tool time1m2s')
+-    expect(dialog.textContent).toContain('Avg time to first token (TTFT)0.8s')
+-    expect(dialog.textContent).toContain('Tokens per second (TPS)20 tok/s')
++    expect(dialog.textContent).toContain('Avg time to first token0.8s')
++    expect(dialog.textContent).toContain('Output speed20 tok/s')
+   })
+ 
+   it('omits the cache-hit segment when nothing was billed on the input side', () => {
 diff --git a/packages/client/ui-chat/tests/chat-view.client.spec.tsx b/packages/client/ui-chat/tests/chat-view.client.spec.tsx
-index 7205405e49..24216484e2 100644
+index 7205405e49..59522ec410 100644
 --- a/packages/client/ui-chat/tests/chat-view.client.spec.tsx
 +++ b/packages/client/ui-chat/tests/chat-view.client.spec.tsx
 @@ -342,7 +342,7 @@ function makeHarness(
@@ -29523,6 +30255,15 @@ index 7205405e49..24216484e2 100644
      expect(view.getByRole('status').compareDocumentPosition(view.getByText('interrupt now'))
        & Node.DOCUMENT_POSITION_PRECEDING).not.toBe(0)
  
+@@ -2148,7 +2150,7 @@ describe('ChatView', () => {
+     const view = render(<h.ChatView {...h.props} />)
+     const statuses = view.getAllByRole('status')
+     expect(statuses.map(status => status.textContent)).toEqual([
+-      '已达到输出 token 上限回答被截断，已有输出保留在对话中。发送“继续”可让模型接着输出。',
++      '已达到输出 tokens 上限回答被截断，已有输出保留在对话中。发送“继续”可让模型接着输出。',
+     ])
+     expect(view.queryByText('本轮运行失败')).toBeNull()
+   })
 @@ -2284,7 +2286,7 @@ describe('ChatView', () => {
      const view = render(<h.ChatView {...h.props} />)
      expect(renderedFlowKinds(view.container)).toEqual(['user', 'turn-process'])
@@ -29750,6 +30491,42 @@ index 7205405e49..24216484e2 100644
    })
  
    it('pinned dynamic-height updates select the latest Turn without reading row geometry', async () => {
+@@ -4092,7 +4169,7 @@ describe('ChatView', () => {
+     expect(view.queryByText('正在压缩…')).toBeNull()
+     expect(view.queryByText('上下文已压缩')).toBeNull()
+     expect(view.getByText('已压缩 16 条历史记录（约 11309 tokens）')).toBeTruthy()
+-    const row = view.getByRole('button', { name: /compact/ })
++    const row = view.getByRole('button', { name: /压缩上下文/ })
+     expect(row.getAttribute('aria-expanded')).toBe('false')
+     expect(row.querySelector('[data-compaction-icon="context"]')).not.toBeNull()
+     expect(row.querySelector('[data-compaction-disclosure="collapsed"]')).not.toBeNull()
+@@ -4103,7 +4180,7 @@ describe('ChatView', () => {
+     expect(view.getByRole('heading', { name: '压缩摘要' })).toBeTruthy()
+   })
+ 
+-  it('keeps /compact no-history and error settlements on the generic command row', () => {
++  it('localizes /compact no-history and error settlements on the shared command row', () => {
+     const noHistory = makeHarness({
+       nodes: [command({
+         name: 'compact',
+@@ -4111,7 +4188,7 @@ describe('ChatView', () => {
+       })],
+     })
+     const noHistoryView = render(<noHistory.ChatView {...noHistory.props} />)
+-    expect(noHistoryView.getByText('No compactable history yet.')).toBeTruthy()
++    expect(noHistoryView.getByText(zh['message.compaction.empty'])).toBeTruthy()
+     expect(noHistoryView.queryByRole('button')).toBeNull()
+ 
+     const failed = makeHarness({
+@@ -4122,7 +4199,7 @@ describe('ChatView', () => {
+       })],
+     })
+     const failedView = render(<failed.ChatView {...failed.props} />)
+-    expect(failedView.getByText('Compaction cancelled.')).toBeTruthy()
++    expect(failedView.getByText(zh['message.compaction.cancelled'])).toBeTruthy()
+     expect(failedView.container.querySelector('[data-state="error"]')).not.toBeNull()
+   })
+ 
 @@ -4132,12 +4209,10 @@ describe('ChatView', () => {
      const column = view.container.querySelector('[data-chat-flow]')!
      const status = column.querySelector('[data-chat-running]')
@@ -29788,6 +30565,109 @@ index 7dd39a8698..b898cd95e1 100644
 +  root.removeAttribute('data-sidebar-resizing')
 +  await Promise.resolve()
 +  expect(resize).toHaveBeenCalledOnce()
++})
+diff --git a/packages/client/ui-chat/tests/compaction-command-card.client.spec.tsx b/packages/client/ui-chat/tests/compaction-command-card.client.spec.tsx
+new file mode 100644
+index 0000000000..d5ce2fb751
+--- /dev/null
++++ b/packages/client/ui-chat/tests/compaction-command-card.client.spec.tsx
+@@ -0,0 +1,97 @@
++// @vitest-environment jsdom
++import { cleanup, fireEvent, render } from '@testing-library/react'
++import { afterEach, describe, expect, it } from 'vitest'
++import { makeTranslate } from '@deepseek-ai/dsh-client-test-runtime'
++import { CommandId } from '@deepseek-ai/dsh-commands/brand'
++import { IconCompactOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives'
++import type { CommandNode } from '@deepseek-ai/dsh-client-ui-conversation/client'
++import { CompactionCommandCard } from '../src/client/chat/CompactionCommandCard.tsx'
++import { en, zh } from '../src/client/locale.ts'
++
++afterEach(cleanup)
++
++function command(outcome: CommandNode['outcome']): CommandNode {
++  return { kind: 'command', seq: 1, time: 1_000, commandId: CommandId('compact-test'), name: 'compact', args: '', outcome }
++}
++
++const expectedResults = [
++  ['Usage: /compact (no arguments)', 'message.compaction.usage', 'error'],
++  ['No compactable history yet.', 'message.compaction.empty', 'success'],
++  ['Compaction cancelled.', 'message.compaction.cancelled', 'error'],
++  ['Compaction is unavailable because this process has an active compaction, or the agent is not idle.', 'message.compaction.busy', 'error'],
++  ['The history selected for compaction changed before it could be replaced. The attempt is recorded in the session log.', 'message.compaction.changed', 'error'],
++  ['Compaction could not produce a useful summary. The attempt is recorded in the session log.', 'message.compaction.failed', 'error'],
++  ['Compaction did not finish cleanly; some session history may have changed. Inspect the current session state before retrying.', 'message.compaction.commitFailed', 'error'],
++  ['Compaction finished, but the session could not be saved.', 'message.compaction.saveFailed', 'error'],
++] as const
++
++describe.each([['zh', zh], ['en', en]] as const)('manual compaction in %s', (_locale, dictionary) => {
++  const t = makeTranslate(dictionary)
++
++  it.each(expectedResults)('localizes the recorded result %s without rewriting it', (text, key, kind) => {
++    const outcome = Object.freeze({ kind, text })
++    const node = Object.freeze(command(outcome))
++    const view = render(<CompactionCommandCard node={node} t={t} />)
++    expect(view.getByText(t(key))).toBeTruthy()
++    expect(view.getByText(t('message.compaction.commandTitle'))).toBeTruthy()
++    expect(view.container.querySelector('[data-state="running"]')).toBeNull()
++    expect(view.container.querySelector(`[data-state="${kind === 'error' ? 'error' : 'ok'}"]`)).not.toBeNull()
++    const expectedIcon = render(<IconCompactOutlineRegular size={14} />)
++    expect(view.container.querySelector('svg path')?.getAttribute('d'))
++      .toBe(expectedIcon.container.querySelector('svg path')?.getAttribute('d'))
++    expect(node.outcome).toBe(outcome)
++    expect(outcome.text).toBe(text)
++  })
++
++  it('settles failed attempts, resumes on retry, and ends with one localized checkpoint', () => {
++    const view = render(<CompactionCommandCard node={command(null)} t={t} />)
++    expect(view.getByRole('status').textContent).toBe(t('message.compaction.running'))
++    view.rerender(<CompactionCommandCard node={command({ kind: 'error', text: 'Compaction could not produce a useful summary. The attempt is recorded in the session log.' })} t={t} />)
++    expect(view.queryByRole('status')).toBeNull()
++    expect(view.getByText(t('message.compaction.failed'))).toBeTruthy()
++    view.rerender(<CompactionCommandCard node={command(null)} t={t} />)
++    expect(view.getByRole('status').textContent).toBe(t('message.compaction.running'))
++    view.rerender(<CompactionCommandCard node={command({ kind: 'success' })} t={t} compaction={{
++      kind: 'compaction', seq: 2, time: 2_000, summary: 'Retained source', summaryEventSeq: 2,
++      shadowedItemCount: 16, shadowedTokenCount: 11_309,
++    }} />)
++    expect(view.queryByRole('status')).toBeNull()
++    expect(view.getAllByText(t('message.compaction.commandTitle'))).toHaveLength(1)
++    expect(view.getByText(t('message.compaction.completed', { items: 16, tokens: 11_309 }))).toBeTruthy()
++  })
++
++  it('retains an unrecognized multiline diagnostic in the shared disclosure', () => {
++    const text = 'Custom compaction diagnostic\nprovider returned an unexpected response'
++    const view = render(<CompactionCommandCard node={command({ kind: 'error', text })} t={t} />)
++    expect(view.getByRole('button').textContent).toContain(text)
++    expect(view.getByRole('button').getAttribute('aria-expanded')).toBe('false')
++    fireEvent.click(view.getByRole('button'))
++    expect(view.container.querySelector('pre')?.textContent).toBe(text)
++  })
++
++  it('keeps a save failure visible beside a landed checkpoint without claiming success', () => {
++    const view = render(<CompactionCommandCard node={command({
++      kind: 'error', text: 'Compaction finished, but the session could not be saved.',
++    })} t={t} compaction={{
++      kind: 'compaction', seq: 2, time: 2_000, summary: 'Retained source', summaryEventSeq: 2,
++      shadowedItemCount: 16, shadowedTokenCount: 11_309,
++    }} />)
++    expect(view.getByText(t('message.compaction.saveFailed'))).toBeTruthy()
++    expect(view.queryByText(t('message.compaction.completed', { items: 16, tokens: 11_309 }))).toBeNull()
++    expect(view.container.querySelector('[data-state="error"]')).not.toBeNull()
++    fireEvent.click(view.getByRole('button'))
++    expect(view.getByText('Retained source')).toBeTruthy()
++    expect(view.queryByRole('status')).toBeNull()
++  })
++})
++
++it('updates a text-only recorded outcome when the UI language changes', () => {
++  const outcome = Object.freeze({ kind: 'error' as const, text: 'Compaction cancelled.' })
++  const node = Object.freeze(command(outcome))
++  const view = render(<CompactionCommandCard node={node} t={makeTranslate(zh)} />)
++  expect(view.getByText(zh['message.compaction.cancelled'])).toBeTruthy()
++  view.rerender(<CompactionCommandCard node={node} t={makeTranslate(en)} />)
++  expect(view.getByText(en['message.compaction.cancelled'])).toBeTruthy()
++  expect(view.queryByText(zh['message.compaction.cancelled'])).toBeNull()
++  expect(outcome.text).toBe('Compaction cancelled.')
 +})
 diff --git a/packages/client/ui-chat/tests/conversation-node-definitions.client.spec.ts b/packages/client/ui-chat/tests/conversation-node-definitions.client.spec.ts
 index 310228f678..23895a54b4 100644
@@ -29907,14 +30787,16 @@ index 310228f678..23895a54b4 100644
        at(20, 'turn/start', { turn: 2 }),
 diff --git a/packages/client/ui-chat/tests/embedded-message-edit.client.spec.ts b/packages/client/ui-chat/tests/embedded-message-edit.client.spec.ts
 new file mode 100644
-index 0000000000..15a8dc5354
+index 0000000000..3265f37d0f
 --- /dev/null
 +++ b/packages/client/ui-chat/tests/embedded-message-edit.client.spec.ts
-@@ -0,0 +1,44 @@
+@@ -0,0 +1,57 @@
 +// @vitest-environment jsdom
 +import { afterEach, describe, expect, it, vi } from 'vitest'
 +import type { SessionFace } from '@deepseek-ai/dsh-api-session-controller/client'
 +import type { ChatNode } from '../src/client/contract/chat-nodes.ts'
++import { brandString } from '@deepseek-ai/dsh-brand'
++import type { AttachmentIdType } from '@deepseek-ai/dsh-attachment'
 +import { editEmbeddedMessage } from '../src/client/embedded-message-edit.ts'
 +afterEach(() => { vi.unstubAllGlobals(); for (const key of ['__DSH_EMBEDDED__', '__DSH_READ_ONLY__', '__DSH_BASE_PATH__', '__DSH_SESSION_ID__', '__WANGH_WORKSPACE__']) delete (window as unknown as Record<string, unknown>)[key] })
 +const message = { seq: 7, content: [{ type: 'image', attachment: { attachmentId: 'image-1' } }, { type: 'text', text: 'Revised' }] } as unknown as ChatNode<'user'>['data']
@@ -29923,6 +30805,17 @@ index 0000000000..15a8dc5354
 + return { sessionId: 'session-1', readAttachment: vi.fn(async () => ({ ok: true, value: { data: new Uint8Array([1, 2, 3]), attachment: { mediaType: 'image/png', name: 'test.png' } } })) } as unknown as SessionFace
 +}
 +describe('embedded message edit route', () => {
++ it('keeps durable files without reading or uploading their bytes in the browser', async () => {
++  const session = setup()
++  const file = { type: 'file', attachment: { attachmentId: brandString<AttachmentIdType>('sha256:' + 'a'.repeat(64)), name: 'paste.txt', bytes: 33_000 } } as const
++  const revised = { ...message, content: [file, { type: 'text', text: 'Revised' } as const] }
++  const fetch = vi.fn<typeof globalThis.fetch>(async () => new Response(JSON.stringify({ result: { ok: true }, workspace: { chatId: 'chat-1', sessionId: 'session-2', root: '/workspace' } })))
++  vi.stubGlobal('fetch', fetch)
++  await editEmbeddedMessage(session, revised, 'Failed')
++  expect(session.readAttachment).not.toHaveBeenCalled()
++  expect(fetch).toHaveBeenCalledTimes(1)
++  expect(JSON.parse(String(fetch.mock.calls[0]![1]?.body))).toMatchObject({ content: [file, { type: 'text', text: 'Revised' }] })
++ })
 + it('does not submit after navigating away while image attachments are being read', async () => {
 +  const session = setup()
 +  vi.mocked(session.readAttachment).mockImplementation(async () => {
@@ -30299,15 +31192,18 @@ index c58cdbfbba..ee739f6ac7 100644
        const { expanded, setExpanded } = useDisclosure()
 diff --git a/packages/client/ui-chat/tests/user-message-edit.client.spec.tsx b/packages/client/ui-chat/tests/user-message-edit.client.spec.tsx
 new file mode 100644
-index 0000000000..4cc4c30495
+index 0000000000..b27673b8ff
 --- /dev/null
 +++ b/packages/client/ui-chat/tests/user-message-edit.client.spec.tsx
-@@ -0,0 +1,88 @@
+@@ -0,0 +1,116 @@
 +// @vitest-environment jsdom
 +import type { ComponentProps } from 'react'
 +import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 +import { afterEach, describe, expect, it, vi } from 'vitest'
 +import { makeTranslate } from '@deepseek-ai/dsh-client-test-runtime'
++import { brandString } from '@deepseek-ai/dsh-brand'
++import type { AttachmentIdType } from '@deepseek-ai/dsh-attachment'
++import type { UserMessageNode } from '../src/client/contract/snapshot.ts'
 +import { UserMessageNodeView, isWorkspaceFileContext } from '../src/client/chat/MessageItem.tsx'
 +import { en } from '../src/client/locale.ts'
 +
@@ -30316,13 +31212,14 @@ index 0000000000..4cc4c30495
 +  const file = { type: 'file', attachment: { name: 'paste.txt' } }
 +  const context = { type: 'text', text: '\n<wangh-workspace-file>{"name":"paste.txt","path":"/workspace/paste.txt"}</wangh-workspace-file>\n' }
 +  expect(isWorkspaceFileContext(context, file)).toBe(true)
++  expect(isWorkspaceFileContext({ type: 'text', text: '\n<wangh-workspace-file>{"name":"paste.txt","path":"/workspace/paste (1).txt"}</wangh-workspace-file>\n' }, file)).toBe(true)
 +  expect(isWorkspaceFileContext(context, undefined)).toBe(false)
 +  expect(isWorkspaceFileContext(context, { type: 'file', attachment: { name: 'other.txt' } })).toBe(false)
 +  expect(isWorkspaceFileContext({ type: 'text', text: '\nWorkspace file: /workspace/paste.txt\n' }, file)).toBe(false)
 +  expect(isWorkspaceFileContext({ type: 'text', text: 'User text' + context.text }, file)).toBe(false)
 +})
-+function mount({ latest = 1, running = false, edit = vi.fn(async () => {}) } = {}) {
-+  const props = { node: { data: { kind: 'user', seq: 2, content: [{ type: 'text', text: '@notes.txt\nOriginal' }], time: 0 }, location: { kind: 'turn', turn: { turn: 1 } } },
++function mount({ latest = 1, running = false, edit = vi.fn(async () => {}), content = [{ type: 'text', text: '@notes.txt\nOriginal' }] as UserMessageNode['content'] } = {}) {
++  const props = { node: { data: { kind: 'user', seq: 2, content, time: 0 }, location: { kind: 'turn', turn: { turn: 1 } } },
 +    useSession: (selector: (s: unknown) => unknown) => selector({ running }),
 +    useChat: (selector: (s: unknown) => unknown) => selector({ timeline: { turnOrder: [latest] } }),
 +    editMessage: edit, renderMessageImages: () => null, openFile: vi.fn(), openSkill: vi.fn(), t: makeTranslate(en),
@@ -30330,6 +31227,30 @@ index 0000000000..4cc4c30495
 +  return { ...render(<UserMessageNodeView {...props} />), edit }
 +}
 +describe('restored user message editing', () => {
++  const file = { type: 'file', attachment: { attachmentId: brandString<AttachmentIdType>('sha256:' + 'a'.repeat(64)), name: 'paste.txt', bytes: 33_000 } } satisfies UserMessageNode['content'][number]
++  const workspace = { type: 'text', text: '\n<wangh-workspace-file>{"name":"paste.txt","path":"/workspace/paste.txt"}</wangh-workspace-file>\n' } satisfies UserMessageNode['content'][number]
++  it('edits the latest uploaded-file message and keeps its original file card', async () => {
++    const { edit } = mount({ content: [file, workspace, { type: 'text', text: 'Translate' }] })
++    fireEvent.click(screen.getByRole('button', { name: 'Edit message' }))
++    const editor = screen.getByRole('textbox', { name: 'Edit message' })
++    expect((editor as HTMLTextAreaElement).value).toBe('Translate')
++    expect(screen.getByText('paste.txt')).toBeTruthy()
++    fireEvent.change(editor, { target: { value: 'Translate into Chinese' } })
++    fireEvent.keyDown(editor, { key: 'Enter', ctrlKey: true })
++    await waitFor(() => expect(edit).toHaveBeenCalledWith(expect.objectContaining({
++      content: [file, { type: 'text', text: 'Translate into Chinese' }],
++    })))
++  })
++  it('cancels an attachment edit without changing the message or sending its file', () => {
++    const { edit } = mount({ content: [file, workspace, { type: 'text', text: 'Translate' }] })
++    fireEvent.click(screen.getByRole('button', { name: 'Edit message' }))
++    fireEvent.change(screen.getByRole('textbox', { name: 'Edit message' }), { target: { value: 'Abandoned' } })
++    fireEvent.keyDown(screen.getByRole('textbox', { name: 'Edit message' }), { key: 'Escape' })
++    expect(screen.queryByRole('textbox', { name: 'Edit message' })).toBeNull()
++    expect(screen.getByText('paste.txt')).toBeTruthy()
++    expect(screen.getByText('Translate')).toBeTruthy()
++    expect(edit).not.toHaveBeenCalled()
++  })
 +  it('keeps file references and submits revised text with Ctrl+Enter', async () => {
 +    const { edit } = mount()
 +    fireEvent.click(screen.getByRole('button', { name: 'Edit message' }))
@@ -30620,7 +31541,7 @@ index 444a85d6bd..c76f1d2b09 100644
    en: e0a05b73ba3e4318
    zh: dc85ab8433bb4456
 diff --git a/packages/client/ui-conversation/README.md b/packages/client/ui-conversation/README.md
-index b557262cf4..8957610ea6 100644
+index b557262cf4..6bb109b376 100644
 --- a/packages/client/ui-conversation/README.md
 +++ b/packages/client/ui-conversation/README.md
 @@ -11,6 +11,8 @@ Desktop product events use the optional [product analytics service](../product-a
@@ -30645,7 +31566,7 @@ index b557262cf4..8957610ea6 100644
  The composer measures its expanded control groups after size, content, visibility, or font-loading changes. If they cannot share a line, the row sets `--dsh-composer-model-text-display: none` and `--dsh-composer-model-icon-display: block` for the model seat; their defaults are `block` and `none`. Wrapping remains available if even the icon cannot fit.
  
 -The context-occupancy button shows a ring and percentage below the input card, after the Session statistics. Clicking it opens the token breakdown in a panel kept inside the viewport, including when no statistics are shown; the button stays hidden until context usage and capacity are available.
-+The context-occupancy button shows a ring beside the model selector inside the input card. Clicking it opens the percentage and token breakdown in a panel kept inside the viewport; the button stays hidden until context usage and capacity are available. Session statistics remain below the input card.
++The context-occupancy button shows a ring beside the model selector inside the input card. Clicking it opens the percentage and token breakdown in a compact panel kept inside the viewport; the button stays hidden until context usage and capacity are available. Session statistics remain below the input card, where the dock reserves one line before statistics load so the input card keeps its position.
  
  With Coding Tools off, the shell hides only Trajectory; other plugin-contributed Views remain available. The View tab bar is hidden when fewer than two Views are available. Turning Coding Tools off while Trajectory is active returns to Chat; stored View preferences and recorded Session data remain intact. Turning it on makes Trajectory available again. View owners receive the available roster so their navigation actions can follow the same visibility.
  
@@ -30670,7 +31591,7 @@ index b557262cf4..8957610ea6 100644
  
  <a id="model-experience"></a>
 diff --git a/packages/client/ui-conversation/README.zh.md b/packages/client/ui-conversation/README.zh.md
-index a441b15f7d..17a18c31b2 100644
+index a441b15f7d..49437e4e04 100644
 --- a/packages/client/ui-conversation/README.zh.md
 +++ b/packages/client/ui-conversation/README.zh.md
 @@ -13,6 +13,8 @@ kind: "package-reference"
@@ -30695,7 +31616,7 @@ index a441b15f7d..17a18c31b2 100644
  控件组的尺寸、内容、可见性或字体加载状态变化后，composer 测量展开状态下的控件组。若无法排在同一行，控制栏为模型位设置 `--dsh-composer-model-text-display: none` 和 `--dsh-composer-model-icon-display: block`；两者默认值分别为 `block` 和 `none`。若连图标也放不下，仍允许换行。
  
 -上下文占用按钮在输入卡片下方、会话统计右侧显示圆环和百分比。点击按钮可在视口内的面板查看 token 构成，没有统计项时面板也不会越界；上下文用量和容量尚不可用时，按钮保持隐藏。
-+上下文占用按钮在输入卡片内、模型选择器旁显示圆环。点击按钮可在视口内的面板查看百分比和 token 构成；上下文用量和容量尚不可用时，按钮保持隐藏。会话统计保留在输入卡片下方。
++上下文占用按钮在输入卡片内、模型选择器旁显示圆环。点击按钮可在视口内的紧凑面板查看百分比和 tokens 构成；上下文用量和容量尚不可用时，按钮保持隐藏。会话统计保留在输入卡片下方，统计加载前预留一行高度，使输入卡片保持原位。
  
  关闭代码工作工具时，外壳仅隐藏 Trajectory；其他插件贡献的 View 仍然可用。可用 View 少于两个时隐藏 View 标签栏。在 Trajectory 激活时关闭代码工作工具会返回 Chat；已保存的 View 偏好和 Session 记录保持不变。开启后，Trajectory 恢复可用。View 所有者接收可用列表，使导航操作跟随相同的可见性。
  
@@ -31675,7 +32596,7 @@ index 2ef2309ccf..2df3e1ca02 100644
          this.draftAttachments.set(attachment.id, attachment)
          probeDimensions(attachment)
 diff --git a/packages/client/ui-conversation/src/client/skeleton/ContextMeter.module.css b/packages/client/ui-conversation/src/client/skeleton/ContextMeter.module.css
-index 7952f18006..65f49632f4 100644
+index 7952f18006..cacb0445dc 100644
 --- a/packages/client/ui-conversation/src/client/skeleton/ContextMeter.module.css
 +++ b/packages/client/ui-conversation/src/client/skeleton/ContextMeter.module.css
 @@ -1,4 +1,4 @@
@@ -31734,6 +32655,15 @@ index 7952f18006..65f49632f4 100644
    stroke-width: 2;
    stroke-linecap: round;
  }
+@@ -47,7 +74,7 @@
+   position: fixed;
+   z-index: 1100;
+   box-sizing: border-box;
+-  width: min(264px, calc(100vw - 24px));
++  width: min(248px, calc(100vw - 24px));
+   padding: 12px;
+   border: 0;
+   border-radius: var(--dsw-radius-lg);
 @@ -65,8 +92,43 @@
    display: flex;
    align-items: center;
@@ -31797,7 +32727,7 @@ index 7952f18006..65f49632f4 100644
 +  justify-content: space-between;
 +  gap: 12px;
 +  padding-top: 8px;
-+  border-top: 1px solid var(--dsw-alias-border-l1);
++  border-top: 0.5px solid var(--dsw-alias-border-l1);
 +  color: var(--dsw-alias-label-secondary);
 +  font-variant-numeric: tabular-nums;
 +}
@@ -32978,10 +33908,19 @@ index aac6a5cf61..aef0d7d148 100644
 +  -webkit-line-clamp: 2;
 +}
 diff --git a/packages/client/ui-conversation/src/client/skeleton/InputBar.module.css b/packages/client/ui-conversation/src/client/skeleton/InputBar.module.css
-index 4676f4cd7d..05b9a7b2af 100644
+index 4676f4cd7d..1e27a4b586 100644
 --- a/packages/client/ui-conversation/src/client/skeleton/InputBar.module.css
 +++ b/packages/client/ui-conversation/src/client/skeleton/InputBar.module.css
-@@ -123,16 +123,94 @@
+@@ -16,6 +16,8 @@
+   justify-content: center;
+   gap: 12px;
+   max-width: 100%;
++  box-sizing: border-box;
++  min-height: calc(26px + var(--dsh-content-font-delta-secondary, 0px));
+   padding-top: 4px;
+ }
+ 
+@@ -123,16 +125,94 @@
  }
  
  /* The draft's scrollport, and the ONLY scrolling box in the composer. The
@@ -33079,7 +34018,7 @@ index 4676f4cd7d..05b9a7b2af 100644
  /* The card's corner arc still overlaps the scrollport's top (8px top
     pad reaches only y=8): start the thumb's travel below the arc so it never
     pokes outside the capsule. WebKit-path only; Firefox's thin bar has no
-@@ -250,10 +328,10 @@
+@@ -250,10 +330,10 @@
     (figma Input_Bottom chrome). */
  .row {
    display: flex;
@@ -33092,7 +34031,7 @@ index 4676f4cd7d..05b9a7b2af 100644
    /* 2px moved from the bottom pad to the top: the whole control row sits 2px
       lower in the card (it read too high against the textarea) while the
       controls' own centering stays untouched. */
-@@ -266,6 +344,13 @@
+@@ -266,6 +346,13 @@
    container-type: inline-size;
  }
  
@@ -33106,7 +34045,7 @@ index 4676f4cd7d..05b9a7b2af 100644
  .row[data-model-compact] {
    --dsh-composer-model-text-display: none;
    --dsh-composer-model-icon-display: block;
-@@ -280,34 +365,21 @@
+@@ -280,34 +367,21 @@
  }
  
  /* figma 75:8208 drew 16 between + and the mode chips and 4 between Plan /
@@ -33147,7 +34086,7 @@ index 4676f4cd7d..05b9a7b2af 100644
  }
  
  /* Attach circle (figma + control): 28px, selector fill, primary glyph. */
-@@ -320,7 +392,7 @@
+@@ -320,7 +394,7 @@
    border: none;
    border-radius: 999px;
    corner-shape: round;
@@ -33156,7 +34095,7 @@ index 4676f4cd7d..05b9a7b2af 100644
    color: var(--dsw-alias-label-primary);
    cursor: pointer;
  }
-@@ -410,7 +482,7 @@
+@@ -410,7 +484,7 @@
    cursor: pointer;
  }
  
@@ -34060,7 +34999,7 @@ index 0000000000..1bdfdcefe1
 +  })
 +})
 diff --git a/packages/client/ui-conversation/tests/input-bar.client.spec.tsx b/packages/client/ui-conversation/tests/input-bar.client.spec.tsx
-index 3b025155eb..920ae20e13 100644
+index 3b025155eb..735f76740c 100644
 --- a/packages/client/ui-conversation/tests/input-bar.client.spec.tsx
 +++ b/packages/client/ui-conversation/tests/input-bar.client.spec.tsx
 @@ -13,7 +13,7 @@ import type { InboxState } from '@deepseek-ai/dsh-agent/types'
@@ -34153,7 +35092,7 @@ index 3b025155eb..920ae20e13 100644
      // The steer hint intentionally outranks the plan placeholder: while it
      // shows, the whole-queue gesture is genuinely available in plan mode.
      expect(bench({
-@@ -654,6 +672,77 @@ describe('Enter semantics', () => {
+@@ -654,6 +672,83 @@ describe('Enter semantics', () => {
      expect(sink).not.toHaveBeenCalled()
    })
  
@@ -34202,7 +35141,7 @@ index 3b025155eb..920ae20e13 100644
 +    expect(sink).not.toHaveBeenCalled()
 +  })
 +
-+  it('confirms manual compaction, shows progress, and preserves the resident draft', async () => {
++  it.each(['success', 'failure'])('settles %s manual compaction and preserves the resident draft', async outcome => {
 +    const pending = Promise.withResolvers<boolean>()
 +    const compact = vi.fn(() => pending.promise)
 +    const { view, textarea, shell, sink } = bench({ draft: 'Keep this draft', compact,
@@ -34223,15 +35162,21 @@ index 3b025155eb..920ae20e13 100644
 +    expect((view.getByRole('button', { name: '压缩对话历史' }) as HTMLButtonElement).disabled).toBe(true)
 +    expect(shell.snapshot.draft).toBe('Keep this draft')
 +    expect(view.container.querySelector('[data-composer-input]')).toBe(textarea)
-+    await act(async () => { pending.resolve(true); await pending.promise })
++    await act(async () => {
++      if (outcome === 'success') pending.resolve(true)
++      else pending.reject(new Error('Compaction request failed'))
++      await Promise.allSettled([pending.promise])
++    })
 +    expect(trigger.getAttribute('aria-busy')).toBe('false')
++    expect((view.getByRole('button', { name: '压缩对话历史' }) as HTMLButtonElement).disabled).toBe(false)
++    if (outcome === 'failure') expect(view.getByText('Compaction request failed')).toBeTruthy()
 +    expect(sink).not.toHaveBeenCalled()
 +  })
 +
    it('Shift+Enter newline wins even inside IME composition (unconditional precedence)', () => {
      const { textarea, sink } = bench({ draft: 'hello' })
      fireEvent.compositionStart(textarea)
-@@ -1124,7 +1213,7 @@ describe('running and lock semantics', () => {
+@@ -1124,7 +1219,7 @@ describe('running and lock semantics', () => {
      })
      expect(textarea.getAttribute('aria-disabled')).toBe('true')
      expect(placeholderOf(view.container)).toBe('父会话已离线，无法继续发送；仍可停止当前运行')
@@ -34240,7 +35185,7 @@ index 3b025155eb..920ae20e13 100644
      expect(button.getAttribute('aria-label')).toBe('发送消息')
      expect(button.disabled).toBe(true)
      expect(interruptButton?.disabled).toBe(false)
-@@ -1176,7 +1265,7 @@ describe('running and lock semantics', () => {
+@@ -1176,7 +1271,7 @@ describe('running and lock semantics', () => {
      const { textarea, view } = bench({ disabled: true })
      expect(textarea.getAttribute('aria-disabled')).toBe('true')
      expect(placeholderOf(view.container)).toBe('会话不可用')
@@ -34249,7 +35194,7 @@ index 3b025155eb..920ae20e13 100644
    })
  
    it('idle primary sends and disables on empty draft', () => {
-@@ -1292,7 +1381,7 @@ describe('running and lock semantics', () => {
+@@ -1292,7 +1387,7 @@ describe('running and lock semantics', () => {
    it('disabled state shows the unavailable placeholder; custom placeholder wins', () => {
      expect(bench({ disabled: true }).placeholder).toBe('会话不可用')
      const live = bench()
@@ -34258,7 +35203,7 @@ index 3b025155eb..920ae20e13 100644
      const custom = bench({ placeholder: 'Custom placeholder' })
      expect(custom.placeholder).toBe('Custom placeholder')
    })
-@@ -1309,7 +1398,7 @@ describe('running and lock semantics', () => {
+@@ -1309,7 +1404,7 @@ describe('running and lock semantics', () => {
      expect(editableOf(textarea)).toBe(false)
      expect(textarea.getAttribute('aria-haspopup')).toBe('menu')
      expect(textarea.getAttribute('aria-expanded')).toBe('false')
@@ -34267,7 +35212,7 @@ index 3b025155eb..920ae20e13 100644
  
      fireEvent.click(textarea)
      fireEvent.keyDown(textarea, { key: 'Enter' })
-@@ -1339,7 +1428,7 @@ describe('running and lock semantics', () => {
+@@ -1339,7 +1434,7 @@ describe('running and lock semantics', () => {
      expect(entering.placeholder).toBe('描述你的任务以生成计划')
      // Pending exit: target is default again.
      const leaving = bench({ plan: { active: true, pending: true } })
@@ -34276,7 +35221,7 @@ index 3b025155eb..920ae20e13 100644
      // Owner placeholder outranks the plan swap.
      const custom = bench({ plan: { active: true, pending: false }, placeholder: 'Custom placeholder' })
      expect(custom.placeholder).toBe('Custom placeholder')
-@@ -1664,10 +1753,10 @@ describe('strips and variants', () => {
+@@ -1664,10 +1759,10 @@ describe('strips and variants', () => {
    })
  })
  
@@ -34290,7 +35235,7 @@ index 3b025155eb..920ae20e13 100644
      // Capability absent (no permission slot entry): the chip renders nothing.
      expect(view.queryByLabelText(/^访问模式/)).toBeNull()
      // Every seat dispatched, nothing rendered (render passes may repeat; the
-@@ -1682,28 +1771,40 @@ describe('command launcher chrome and control seats', () => {
+@@ -1682,28 +1777,40 @@ describe('command launcher chrome and control seats', () => {
      expect(view.queryByLabelText('Model')).toBeNull()
    })
  
@@ -34349,7 +35294,7 @@ index 3b025155eb..920ae20e13 100644
    })
  
    it('a registered entry fills its seat and receives the locked owner prop', () => {
-@@ -1730,12 +1831,12 @@ describe('command launcher chrome and control seats', () => {
+@@ -1730,12 +1837,12 @@ describe('command launcher chrome and control seats', () => {
      expect(attachmentOwner(live.slotCalls).canAcceptDrop).toBe(true)
    })
  
@@ -34366,7 +35311,7 @@ index 3b025155eb..920ae20e13 100644
    })
  })
  
-@@ -1756,7 +1857,7 @@ it('lets a toolbar activity replace accessories without replacing the draft edit
+@@ -1756,7 +1863,7 @@ it('lets a toolbar activity replace accessories without replacing the draft edit
    expect(view.getByRole('button', { name: 'model choice' })).toBeTruthy()
  })
  
@@ -34375,7 +35320,7 @@ index 3b025155eb..920ae20e13 100644
    const { view } = bench({ draft: 'draft', contextPressure: { pressureTokens: 32_000, contextWindow: 128_000 },
      activityEntry: owner => <>
        <button onClick={() => { owner.onActiveChange(true) }}>microphone</button>
-@@ -1765,7 +1866,8 @@ it('places context usage below the composer and hides it until the activity clos
+@@ -1765,7 +1872,8 @@ it('places context usage below the composer and hides it until the activity clos
    })
    const meter = view.getByRole('button', { name: '上下文已用 25%' })
    const microphone = view.getByRole('button', { name: 'microphone' })
@@ -34385,7 +35330,7 @@ index 3b025155eb..920ae20e13 100644
    fireEvent.click(meter)
    expect(view.getByRole('dialog', { name: '上下文已用' })).toBeTruthy()
    fireEvent.click(microphone)
-@@ -1777,3 +1879,17 @@ it('places context usage below the composer and hides it until the activity clos
+@@ -1777,3 +1885,17 @@ it('places context usage below the composer and hides it until the activity clos
    expect(view.getByRole('dialog', { name: '上下文已用' })).toBeTruthy()
    expect(view.getByRole('button', { name: '发送消息' })).toBeTruthy()
  })
@@ -34847,6 +35792,56 @@ index 7f0225ff33..e384837996 100644
    })
  
    it('hero phase renders no width handles (no transcript to size)', () => {
+diff --git a/packages/client/ui-conversation/tests/width-handle-styles.client.spec.ts b/packages/client/ui-conversation/tests/width-handle-styles.client.spec.ts
+index ad304d423f..48d27454ee 100644
+--- a/packages/client/ui-conversation/tests/width-handle-styles.client.spec.ts
++++ b/packages/client/ui-conversation/tests/width-handle-styles.client.spec.ts
+@@ -6,6 +6,10 @@ const conversationCss = readFileSync(fileURLToPath(new URL(
+   '../src/client/skeleton/ConversationRoot.module.css',
+   import.meta.url,
+ )), 'utf8')
++const conversationSource = readFileSync(fileURLToPath(new URL(
++  '../src/client/skeleton/ConversationRoot.tsx',
++  import.meta.url,
++)), 'utf8')
+ 
+ /** Return one stylesheet rule body for an exact class selector. */
+ function rule(css: string, selector: string): string {
+@@ -14,22 +18,21 @@ function rule(css: string, selector: string): string {
+   return match?.[1] ?? ''
+ }
+ 
+-describe('conversation width handle styles', () => {
+-  it('keeps the gutter hit target narrow', () => {
+-    const handle = rule(conversationCss, '.widthHandle')
+-    expect(handle).toMatch(/width:\s*min\(\s*10px/)
++describe('conversation preference-controlled width styles', () => {
++  it('keeps width drag targets out of the conversation', () => {
++    expect(conversationCss).not.toMatch(/\.widthHandle\b/)
++    expect(conversationSource).not.toContain('widthHandle')
+   })
+ 
+-  it('keeps the hover indicator compact', () => {
+-    const indicator = rule(conversationCss, '.widthHandle::after')
+-    expect(indicator).toMatch(/width:\s*2px/)
+-    expect(indicator).toContain('var(--dsw-alias-scrollbar-bg-l1)')
+-    expect(indicator).not.toContain('var(--dsw-alias-scrollbar-hover-l1)')
+-    expect(indicator).toContain('var(--dsh-width-handle-pointer-y, 50%) - 36px')
+-    expect(indicator).toContain('var(--dsh-width-handle-pointer-y, 50%) + 36px')
++  it('shares the preference width axis with the composer', () => {
++    const body = rule(conversationCss, '.body')
++    expect(body).toMatch(/--dsh-chat-content-width:\s*var\(\s*--dsh-chat-user-width,/)
++    expect(body).toContain('--dsh-composer-card-max-width: calc(var(--dsh-chat-content-width) + 32px)')
+   })
+ 
+-  it('keeps the indicator above the composer after drag capture begins', () => {
+-    expect(conversationCss).toMatch(/\.widthHandle\[data-dragging\]\s*\{[^}]*z-index:\s*8/s)
++  it('keeps embedded preference widths inside the viewport', () => {
++    const body = rule(conversationCss, '.embeddedBody')
++    expect(body).toContain('--dsh-chat-content-width: min(calc(100% - 32px), var(--dsh-chat-user-width, 748px))')
++    expect(body).toContain('--dsh-composer-card-max-width: min(calc(100% - 16px), calc(var(--dsh-chat-content-width) + 32px))')
+   })
+ })
 diff --git a/packages/client/ui-conversation/tsconfig.client.json b/packages/client/ui-conversation/tsconfig.client.json
 index 0339eebbe6..e97681a34d 100644
 --- a/packages/client/ui-conversation/tsconfig.client.json
@@ -35552,10 +36547,10 @@ index 471e7c023f..e1a9fb3ffb 100644
      const presenter = new ThemePresenter()
      presenter.apply(snapshot('dark', {}, 14, 'system'))
 diff --git a/packages/client/ui-model-selection/README.i18n.yaml b/packages/client/ui-model-selection/README.i18n.yaml
-index 4d2f30c8c5..0ea091baff 100644
+index 4d2f30c8c5..20c04085c1 100644
 --- a/packages/client/ui-model-selection/README.i18n.yaml
 +++ b/packages/client/ui-model-selection/README.i18n.yaml
-@@ -9,14 +9,14 @@
+@@ -9,26 +9,26 @@
    en: 4cb6feb12e46f3a0
    zh: eea39dd76fe1fa8b
  /deepseek-ai-dsh-client-ui-model-selection/summary:
@@ -35574,8 +36569,24 @@ index 4d2f30c8c5..0ea091baff 100644
  /deepseek-ai-dsh-client-ui-model-selection/use-this-package/model-and-effort:
    en: 48f8157ffdfe6e69
    zh: 64ec9a533e2aa8f4
+ /deepseek-ai-dsh-client-ui-model-selection/use-this-package/unroutable-sessions:
+-  en: 7f20428c747ff052
+-  zh: 975e6de728e02fa0
++  en: 2691fa294059b84e
++  zh: 874e2da8b826355e
+ /deepseek-ai-dsh-client-ui-model-selection/use-this-package/selection-failures:
+   en: 261bbf42296243af
+   zh: 72779fb7b8fbc473
+ /deepseek-ai-dsh-client-ui-model-selection/understand-the-implementation:
+-  en: f3d38594439eab3d
+-  zh: f255974e61696dca
++  en: 9ed4cfbab5857f2e
++  zh: d1e74de5518e375a
+ /deepseek-ai-dsh-client-ui-model-selection/further-exploration:
+   en: 14acd4692e923480
+   zh: ff89aed852aa0da8
 diff --git a/packages/client/ui-model-selection/README.md b/packages/client/ui-model-selection/README.md
-index a073d9ec27..8933abb49b 100644
+index a073d9ec27..64b79dda11 100644
 --- a/packages/client/ui-model-selection/README.md
 +++ b/packages/client/ui-model-selection/README.md
 @@ -11,6 +11,10 @@ Desktop product events use the optional [product analytics service](../product-a
@@ -35598,8 +36609,26 @@ index a073d9ec27..8933abb49b 100644
  
  Mouse selection uses native browser clicks, including their cancellation behavior; a press alone never selects. Opening the root menu focuses its trigger, and clicking the trigger again closes the menu and returns focus there. Root rows and the search-clear button show the same fill for keyboard focus and hover, without a native outline. Selecting a model or effort returns focus to the trigger without a focus ring; leaving the trigger or reopening the menu restores its normal focus indication. While a selection from either entry is pending, focus stays on the trigger, the trigger shows a spinner in place of its chevron, and each row whose value the selection carries shows one in place of its check; a rejected selection leaves the menu open. Tab returns to model search with the current model highlighted when search is shown, otherwise to the current row.
  
+@@ -47,7 +51,7 @@ The composer replaces the model and effort text with the Models icon when the ex
+ 
+ ### Unroutable sessions
+ 
+-Catalog availability does not block sending with a saved selection; request execution reports missing credentials or unavailable models. Refreshes and refresh failures retain the last displayed selection and groups. A Host reset clears that display. Sign-out hides the account provider from the picker while preserving the saved provider/model ID and reasoning effort. Signing in restores the catalog name when that model is available again. Existing session logs remain unchanged.
++Catalog availability does not block sending with a saved selection; request execution reports missing credentials or unavailable models. Refreshes and refresh failures retain the last displayed selection and groups. A Host reset clears that display. A planned embedded chat switch retains the loaded catalog only when the host-provided user cache key and authorized-directory revision both match; missing metadata, a pending refresh, or connection recovery clears it. Sign-out hides the account provider from the picker while preserving the saved provider/model ID and reasoning effort. Signing in restores the catalog name when that model is available again. Existing session logs remain unchanged.
+ 
+ ### Selection failures
+ 
+@@ -65,7 +69,7 @@ Menus use the shared `MenuSurface` material, including the macOS backing for bac
+ 
+ The composer `ModelSelect` and `/model` option builder share [provider ordering](src/client/provider-order.ts), while both searches use `rankByName` within each provider. The command supplies optional groups and `searchMode: 'fuzzy-label'` through the [popupSelect API](../ui-commands/README.md#use-this-package); both entries use `MenuGroup` and rebuild its sticky observer when the rendered groups change. The command popup fills the composer overlay, while the button retains its compact menu.
+ 
+-Two entries over ONE per-session directory owned by `ModelDirectoryResolver` (`ctx.modelDirectories`): the `/model` popupSelect contribution (registered through `ctx.commandUi`) and the composer's named `conversation.input.model` seat both load the session's available directory through `session.models` and submit through `session.selectModel` via the same `ModelDirectory` instance, so a switch made in either entry is what the other shows next. Directory loads and selections share a generation counter so an older response never overwrites a newer one. The directory publishes the latest submitted selection as `pending` until it settles or a connection reset invalidates it; a connection reset drops every resident projection and repulls the Host-restored selection before display. Directories are per-session, resolved lazily, and disposed with the session scope; addressed subagent sessions expose neither entry. Every resident directory refetches directly on forwarded `llm/adapters-updated`, `settings/document-updated`, and credential update events.
++Both entries use one `ModelDirectory` per Session, owned by `ModelDirectoryResolver` (`ctx.modelDirectories`), and one shared `ModelCatalogDirectory`: the `/model` popupSelect contribution (registered through `ctx.commandUi`) and the composer's named `conversation.input.model` seat both load the shared catalog through `session.modelCatalog` and submit through `session.selectModel` via the same `ModelDirectory` instance, so a switch made in either entry is what the other shows next. Catalog loads and Session selections invalidate stale responses independently. The directory publishes the latest submitted selection as `pending` until it settles or a connection reset invalidates it; a connection reset invalidates pending selections while Session projections retain their own generation lifecycle. Directories are per-session, resolved lazily, and disposed with the session scope; addressed subagent sessions expose neither entry. Forwarded adapter, provider-setting, and credential updates refresh the shared catalog; presentation and permission-preset settings do not.
+ 
+ </details>
+ 
 diff --git a/packages/client/ui-model-selection/README.zh.md b/packages/client/ui-model-selection/README.zh.md
-index bf719d839d..2eeb0c4bfc 100644
+index bf719d839d..0be78b97b4 100644
 --- a/packages/client/ui-model-selection/README.zh.md
 +++ b/packages/client/ui-model-selection/README.zh.md
 @@ -13,6 +13,10 @@ kind: "package-reference"
@@ -35621,6 +36650,24 @@ index bf719d839d..2eeb0c4bfc 100644
 +与 `ui-conversation` 及命令包一起挂载本插件；composer 随即在待处理指示器旁显示模型位，`/model` 则以弹窗打开同一份目录。模型位菜单打开期间，`↑`／`↓` 在根菜单和推理等级行间移动焦点，或在模型列表中移动高亮并让焦点保留在搜索框。Enter 和 Tab 选定高亮模型或聚焦行；Escape 与 `Shift+Tab` 先退出已下钻的面板，否则关闭并回到触发器。下钻时若显示模型搜索框则聚焦搜索框，否则聚焦当前模型或推理强度行，返回则落在打开该面板的格子上。所选模型可用时，composer 显示目录中的模型名称；模型或提供方被删除时（包括账号退登），改为显示当前语言的选择模型提示。保存的提供方、模型和推理强度均保持不变。
  
  鼠标选择沿用浏览器原生点击及其取消行为；仅按下按钮不会选定。打开根菜单时聚焦触发按钮，再次点击触发按钮会关闭菜单并把焦点还给它。根菜单行和搜索清除按钮的键盘焦点与悬停使用相同底色，不显示原生焦点轮廓。选定模型或推理等级后，焦点返回触发按钮但不显示焦点环；焦点离开按钮或重新打开菜单后恢复正常焦点提示。等待任一入口发起的选择结果时，焦点停在触发按钮，触发按钮以加载图标代替下拉箭头，该选择包含的值所在行以加载图标代替勾选标记；选择被拒绝后菜单保持打开。显示模型搜索框时，Tab 返回搜索框并高亮当前模型，否则返回当前选中行。
+ 
+@@ -47,7 +51,7 @@ composer 菜单中的模型名称和推理等级均使用 400（regular）字重
+ 
+ ### 不可路由的会话
+ 
+-目录可用性不会阻止使用已保存选择发送消息；请求执行负责报告凭据缺失或模型不可用。刷新及刷新失败期间保留上次显示的选择和分组。Host 重置时清空这些显示。退登后选择器隐藏账号提供方，同时保留已保存的提供方／模型 ID 和推理强度。再次登录且该模型可用时恢复目录名称。既有会话日志保持不变。
++目录可用性不会阻止使用已保存选择发送消息；请求执行负责报告凭据缺失或模型不可用。刷新及刷新失败期间保留上次显示的选择和分组。Host 重置时清空这些显示。计划内嵌入式会话切换仅在 Host 提供的用户缓存键与授权目录版本都一致时复用已加载目录；缺少元数据、刷新尚未完成或连接恢复都会清空目录。退登后选择器隐藏账号提供方，同时保留已保存的提供方／模型 ID 和推理强度。再次登录且该模型可用时恢复目录名称。既有会话日志保持不变。
+ 
+ ### 选择失败
+ 
+@@ -65,7 +69,7 @@ composer 菜单中的模型名称和推理等级均使用 400（regular）字重
+ 
+ composer 的 `ModelSelect` 与 `/model` 选项构建器共用[提供方排序](src/client/provider-order.ts)，两个搜索框均在每个提供方内使用 `rankByName`。命令通过 [popupSelect API](../ui-commands/README.zh.md#use-this-package) 提供可选分组与 `searchMode: 'fuzzy-label'`；两个入口均使用 `MenuGroup`，并在渲染分组变化时重建其吸顶观察器。命令弹窗撑满 composer 浮层，按钮则保留紧凑菜单。
+ 
+-两个入口共用一份由 `ModelDirectoryResolver`（`ctx.modelDirectories`）持有的会话级目录：`/model` popupSelect 贡献项（经 `ctx.commandUi` 注册）与 composer 的具名 `conversation.input.model` 位都经 `session.models` 加载会话的可用目录、经 `session.selectModel` 通过同一个 `ModelDirectory` 实例提交，因此任一入口所做的切换正是另一个入口接下来显示的。目录加载与选择共享一个代次计数器，旧响应不会覆盖新结果。目录把最近一次提交的选择发布为 `pending`，直到它完成或被连接重置作废；连接重置丢弃所有常驻投影，并在显示前重新拉取 Host 恢复的选择。目录按会话惰性解析，随会话作用域一并 dispose（资源释放）；已寻址 subagent 会话不公开任一入口。每份常驻目录都会直接在转发的 `llm/adapters-updated`、`settings/document-updated` 与凭据更新事件上重拉。
++两个入口共用 `ModelDirectoryResolver`（`ctx.modelDirectories`）持有的每个 Session 一份 `ModelDirectory`，以及一份共享 `ModelCatalogDirectory`：`/model` popupSelect 贡献项（经 `ctx.commandUi` 注册）与 composer 的具名 `conversation.input.model` 位都经 `session.modelCatalog` 加载共享目录、经 `session.selectModel` 通过同一个 `ModelDirectory` 实例提交，因此任一入口所做的切换正是另一个入口接下来显示的。目录加载与 Session 选择分别作废过期响应。目录把最近一次提交的选择发布为 `pending`，直到它完成或被连接重置作废；连接重置作废待完成的选择，Session 投影仍遵循自己的代次生命周期。目录按会话惰性解析，随会话作用域一并 dispose（资源释放）；已寻址 subagent 会话不公开任一入口。转发的适配器、提供方设置及凭据更新刷新共享目录；展示与权限预设设置不触发目录刷新。
+ 
+ </details>
  
 diff --git a/packages/client/ui-model-selection/package.json b/packages/client/ui-model-selection/package.json
 index 90a4f1dbcb..526ca76f73 100644
@@ -36621,10 +37668,10 @@ index a522b55da1..008fe22fa6 100644
 +  'effort.providerDefault': 'Default',
  } satisfies Record<ModelKey, string>
 diff --git a/packages/client/ui-model-selection/src/client/service.ts b/packages/client/ui-model-selection/src/client/service.ts
-index 18fa88cc86..cb749e3007 100644
+index 18fa88cc86..9dc4622127 100644
 --- a/packages/client/ui-model-selection/src/client/service.ts
 +++ b/packages/client/ui-model-selection/src/client/service.ts
-@@ -13,6 +13,7 @@
+@@ -13,11 +13,13 @@
   * per-session singleton with no global layer to merge.
   */
  import type {} from '@deepseek-ai/dsh-client-product-analytics/client'
@@ -36632,7 +37679,13 @@ index 18fa88cc86..cb749e3007 100644
  import { Service } from '@deepseek-ai/cordis'
  import type { Context } from '@deepseek-ai/cordis'
  import type { SessionBinding } from '@deepseek-ai/dsh-api-session-controller/client'
-@@ -35,7 +36,7 @@ interface LiveState {
+ import type { SessionId } from '@deepseek-ai/dsh-session/types'
+ import { WeakMapWithValues } from '@deepseek-ai/dsh-util-values'
++import { dshEmbeddedModelDirectoryScope } from '@deepseek-ai/dsh-client-connection/embed'
+ import { ModelCatalogDirectory } from './catalog.ts'
+ import { ModelDirectory } from './directory.ts'
+ 
+@@ -35,7 +37,7 @@ interface LiveState {
  
  /** The `ctx.modelDirectories` session model-selection service. */
  export class ModelDirectoryResolver extends Service {
@@ -36641,14 +37694,22 @@ index 18fa88cc86..cb749e3007 100644
  
    private readonly live: LiveState = { directories: new WeakMapWithValues() }
    private readonly catalog: ModelCatalogDirectory
-@@ -46,13 +47,19 @@ export class ModelDirectoryResolver extends Service {
+@@ -46,13 +48,25 @@ export class ModelDirectoryResolver extends Service {
    constructor(ctx: Context) {
      super(ctx, 'modelDirectories')
      this.catalog = new ModelCatalogDirectory(ctx)
++    let catalogScope = dshEmbeddedModelDirectoryScope()
 +    ctx.effect(() => () => { this.catalog.dispose() }, 'ui-model-selection: catalog lifecycle')
      void this.catalog.load().catch(() => { /* selectors expose the shared error */ })
-     ctx.on('connection/reset', () => {
-       this.catalog.resetGeneration()
+-    ctx.on('connection/reset', () => {
+-      this.catalog.resetGeneration()
++    ctx.on('connection/reset', (reason) => {
++      const scope = dshEmbeddedModelDirectoryScope()
++      const reuse = reason === 'embedded-target' && this.catalog.store.getSnapshot().status === 'ready'
++        && scope !== undefined && catalogScope !== undefined
++        && scope.cacheKey === catalogScope.cacheKey && scope.revision === catalogScope.revision
++      catalogScope = scope
++      if (!reuse) this.catalog.resetGeneration()
        for (const directory of this.live.directories.values) directory.resetConnected()
      })
      ctx.remote.$on('llm/adapters-updated', () => { this.catalog.refresh() })
@@ -36662,7 +37723,7 @@ index 18fa88cc86..cb749e3007 100644
      ctx.remote.$on('credentials/record-updated', () => { this.catalog.refresh() })
      ctx.remote.$on('credentials/reference-updated', () => { this.catalog.refresh() })
    }
-@@ -82,7 +89,15 @@ export class ModelDirectoryResolver extends Service {
+@@ -82,7 +96,15 @@ export class ModelDirectoryResolver extends Service {
        (name, attributes) => this.ctx.get('productAnalytics')?.track(name, attributes),
      )
      live.directories.set(binding, directory)
@@ -36692,7 +37753,7 @@ index c3350214fc..c9fd1ff298 100644
     * Select a complete provider/model/reasoning selection.
     * @param selection - model selection and optional adapter-owned effort.
 diff --git a/packages/client/ui-model-selection/tests/browser-plugin.client.spec.ts b/packages/client/ui-model-selection/tests/browser-plugin.client.spec.ts
-index b27163fb16..aaa7903bd2 100644
+index b27163fb16..7f376d1bef 100644
 --- a/packages/client/ui-model-selection/tests/browser-plugin.client.spec.ts
 +++ b/packages/client/ui-model-selection/tests/browser-plugin.client.spec.ts
 @@ -154,6 +154,7 @@ async function bench(locale: 'zh' | 'en' = 'zh') {
@@ -36703,10 +37764,104 @@ index b27163fb16..aaa7903bd2 100644
    ctx.provide('productAnalytics', { enabled: true, track } as never)
    const fiber = ctx.plugin({ inject: [...inject], apply })
    await fiber.await()
-@@ -204,6 +205,31 @@ async function bench(locale: 'zh' | 'en' = 'zh') {
+@@ -192,7 +193,7 @@ async function bench(locale: 'zh' | 'en' = 'zh') {
+       selectionFailure = new RemoteError('session/writer-held', 'writer held', { sessionId: sid('owned') })
+     },
+     setHostCurrent: (selection: ModelSelection) => { defaultSelection = selection },
+-    setProjected: (id: SessionId, value: ModelSelectionProjection) => { projections.get(id)?.set(value) },
++    setProjected: (id: SessionId, value: ModelSelectionProjection | undefined) => { projections.get(id)?.set(value) },
+     address: (id: SessionId) => { addressed.add(id) },
+     setGroups: (next: typeof GROUPS) => { groups = next },
+     setCatalogFailure: (next: boolean) => { catalogFailure = next },
+@@ -204,6 +205,116 @@ async function bench(locale: 'zh' | 'en' = 'zh') {
  const projection = (id: string) => ({ sessionId: sid(id) })
  
  describe('ui-model-selection dual entry', () => {
++  it('reuses one loaded authorized catalog across planned embedded chat switches', async () => {
++    vi.stubGlobal('__DSH_EMBEDDED__', true)
++    vi.stubGlobal('__DSH_SESSION_ID__', 'a')
++    vi.stubGlobal('__DSH_MODEL_DIRECTORY_CACHE_KEY__', 'owner-a')
++    vi.stubGlobal('__DSH_MODEL_DIRECTORY_REVISION__', 'authorized-directory-a')
++    const b = await bench()
++    try {
++      b.mint('a')
++      b.setProjected(sid('a'), { lastUsed: null, next: { provider: 'deepseek-official', model: 'deepseek-v4-flash' } })
++      const first = b.ctx.modelDirectories.directoryFor(sid('a'))
++      await first.load()
++      const groups = first.store.getSnapshot().groups
++      vi.stubGlobal('__DSH_SESSION_ID__', 'b')
++      vi.stubGlobal('__DSH_MODEL_IDENTITY__', { model: 'deepseek-v4-pro', name: 'Fresh target' })
++      b.ctx.emit('connection/reset', 'embedded-target')
++      b.mint('b')
++      b.setProjected(sid('b'), undefined)
++      const second = b.ctx.modelDirectories.directoryFor(sid('b'))
++      await second.load()
++      expect(second.store.getSnapshot()).toMatchObject({ status: 'loading', current: null })
++      expect(Reflect.get(globalThis, '__DSH_MODEL_IDENTITY__')).toEqual({ model: 'deepseek-v4-pro', name: 'Fresh target' })
++      b.setProjected(sid('b'), { lastUsed: null, next: { provider: 'deepseek-official', model: 'deepseek-v4-pro' } })
++      expect(first.store.getSnapshot()).toMatchObject({ status: 'ready' })
++      expect(second.store.getSnapshot()).toMatchObject({ status: 'ready' })
++      expect(second.store.getSnapshot().current?.model).toBe('deepseek-v4-pro')
++      expect(first.store.getSnapshot().current?.model).toBe('deepseek-v4-flash')
++      expect(Reflect.get(globalThis, '__DSH_MODEL_IDENTITY__')).toMatchObject({ model: 'deepseek-v4-pro', name: 'DeepSeek-V4-Pro' })
++      expect(second.store.getSnapshot().groups).toBe(groups)
++      expect(b.calls.models).toBe(1)
++    } finally { await b.ctx.fiber.dispose(); vi.unstubAllGlobals() }
++  })
++
++  it.each([undefined, 'connected', 'reconnected'] as const)('clears the embedded catalog for reset reason %s', async (reason) => {
++    vi.stubGlobal('__DSH_EMBEDDED__', true)
++    vi.stubGlobal('__DSH_MODEL_DIRECTORY_CACHE_KEY__', 'owner-a')
++    vi.stubGlobal('__DSH_MODEL_DIRECTORY_REVISION__', 'authorized-directory-a')
++    const b = await bench()
++    try {
++      b.mint('a')
++      const directory = b.ctx.modelDirectories.directoryFor(sid('a'))
++      await directory.load()
++      b.ctx.emit('connection/reset', reason)
++      expect(directory.store.getSnapshot()).toMatchObject({ current: null, groups: [], status: 'loading' })
++      expect(b.calls.models).toBe(2)
++    } finally { await b.ctx.fiber.dispose(); vi.unstubAllGlobals() }
++  })
++
++  it.each([
++    ['owner-b', 'authorized-directory-a'],
++    ['owner-a', 'authorized-directory-b'],
++    [undefined, 'authorized-directory-a'],
++    ['owner-a', undefined],
++  ])('clears a planned switch when owner or authorization scope changes (%s, %s)', async (key, revision) => {
++    vi.stubGlobal('__DSH_EMBEDDED__', true)
++    vi.stubGlobal('__DSH_MODEL_DIRECTORY_CACHE_KEY__', 'owner-a')
++    vi.stubGlobal('__DSH_MODEL_DIRECTORY_REVISION__', 'authorized-directory-a')
++    const b = await bench()
++    try {
++      b.mint('a')
++      const directory = b.ctx.modelDirectories.directoryFor(sid('a'))
++      await directory.load()
++      vi.stubGlobal('__DSH_MODEL_DIRECTORY_CACHE_KEY__', key)
++      vi.stubGlobal('__DSH_MODEL_DIRECTORY_REVISION__', revision)
++      b.ctx.emit('connection/reset', 'embedded-target')
++      expect(directory.store.getSnapshot()).toMatchObject({ current: null, groups: [], status: 'loading' })
++      expect(b.calls.models).toBe(2)
++    } finally { await b.ctx.fiber.dispose(); vi.unstubAllGlobals() }
++  })
++
++  it('invalidates a credential refresh even when a planned target has the same catalog scope', async () => {
++    vi.stubGlobal('__DSH_EMBEDDED__', true)
++    vi.stubGlobal('__DSH_MODEL_DIRECTORY_CACHE_KEY__', 'owner-a')
++    vi.stubGlobal('__DSH_MODEL_DIRECTORY_REVISION__', 'authorized-directory-a')
++    const b = await bench()
++    try {
++      b.mint('a')
++      const directory = b.ctx.modelDirectories.directoryFor(sid('a'))
++      await directory.load()
++      b.remote.emit('credentials/reference-updated', ['credential-a'])
++      b.ctx.emit('connection/reset', 'embedded-target')
++      expect(directory.store.getSnapshot()).toMatchObject({ current: null, groups: [], status: 'loading' })
++      expect(b.calls.models).toBe(3)
++    } finally { await b.ctx.fiber.dispose(); vi.unstubAllGlobals() }
++  })
++
 +  it('updates embedded model details and the current group icon when switching models', async () => {
 +    const b = await bench()
 +    for (const [key, value] of Object.entries({
@@ -36735,7 +37890,7 @@ index b27163fb16..aaa7903bd2 100644
    it('carries writer contention to the model seat and localizes the command failure', async () => {
      const b = await bench()
      b.mint('owned')
-@@ -382,6 +408,19 @@ describe('ui-model-selection dual entry', () => {
+@@ -382,6 +493,19 @@ describe('ui-model-selection dual entry', () => {
      })
    })
  
@@ -36755,7 +37910,7 @@ index b27163fb16..aaa7903bd2 100644
    it('retains the selected model while refreshing its catalog', async () => {
      const b = await bench()
      b.mint('s1')
-@@ -491,7 +530,7 @@ describe('ui-model-selection dual entry', () => {
+@@ -491,7 +615,7 @@ describe('ui-model-selection dual entry', () => {
      await Promise.resolve()
      await Promise.resolve()
      expect(b.blockOf('s1')).toBeUndefined()
@@ -37390,28 +38545,29 @@ index 77c22c7b76..b8aa005813 100644
  
  /** Host plugin body — no host-side behavior for this surface plugin. */
 diff --git a/packages/client/ui-permission-presets/tests/browser-plugin.client.spec.ts b/packages/client/ui-permission-presets/tests/browser-plugin.client.spec.ts
-index 00f3fa5bf4..62493a5c2c 100644
+index 00f3fa5bf4..30fb46ade4 100644
 --- a/packages/client/ui-permission-presets/tests/browser-plugin.client.spec.ts
 +++ b/packages/client/ui-permission-presets/tests/browser-plugin.client.spec.ts
-@@ -225,13 +225,13 @@ describe('ui-permission browser plugin', () => {
+@@ -205,7 +205,7 @@ describe('ui-permission browser plugin', () => {
+     expect(again.find(option => option.id === 'auto')?.detail)
+       .toBe('Run without a sandbox after an experimental same-model review of every native tool call and PTC inner call.')
+     // English built-ins use product labels; other kebab-case names title-case.
+-    expect(again.map(option => option.label)).toEqual(['Read Only', 'Workspace Write', 'Full access', 'Auto review'])
++    expect(again.map(option => option.label)).toEqual(['Read only', 'Workspace', 'Full access', 'Auto review'])
+     expect(again.find(option => option.id === 'danger-full-access')?.confirmation).toEqual({
+       title: 'Enable Full access?',
+       description: accessEn['confirm.description'],
+@@ -225,7 +225,7 @@ describe('ui-permission browser plugin', () => {
      })
      b.locale.setLocale('zh')
      const localized = await b.popup().options(proj, new AbortController().signal)
 -    expect(localized.map(option => option.label)).toEqual(['仅可查看', '工作区内修改', '完全权限', 'Auto review'])
 +    expect(localized.map(option => option.label)).toEqual(['只读', '工作区', '完全访问', 'Auto review'])
      expect(localized.find(option => option.id === 'danger-full-access')?.confirmation).toEqual({
--      title: '确认启用完全权限？',
-+      title: '确认启用完全访问？',
+       title: '确认启用完全权限？',
        description: accessZh['confirm.description'],
-       acknowledgeLabel: '我已了解风险，并愿意继续',
-       cancelLabel: '取消',
--      confirmLabel: '启用完全权限',
-+      confirmLabel: '启用完全访问',
-     })
-     b.setCatalog({ ...CATALOG, options: [
-       { value: 'workspace-write', name: 'Project Files' },
 diff --git a/packages/client/ui-permission-presets/tests/permission-presets-row.client.spec.tsx b/packages/client/ui-permission-presets/tests/permission-presets-row.client.spec.tsx
-index aec73b8415..8fb46d1a0f 100644
+index aec73b8415..a177bbcad6 100644
 --- a/packages/client/ui-permission-presets/tests/permission-presets-row.client.spec.tsx
 +++ b/packages/client/ui-permission-presets/tests/permission-presets-row.client.spec.tsx
 @@ -87,7 +87,7 @@ describe('PermissionRow', () => {
@@ -37438,7 +38594,7 @@ index aec73b8415..8fb46d1a0f 100644
      expect(mutate).toHaveBeenCalledOnce()
    })
  
-@@ -114,15 +114,15 @@ describe('PermissionRow', () => {
+@@ -114,13 +114,13 @@ describe('PermissionRow', () => {
        },
      })
      mount(controller)
@@ -37448,19 +38604,14 @@ index aec73b8415..8fb46d1a0f 100644
 +    fireEvent.click(screen.getByRole('menuitem', { name: '完全访问' }))
      expect(mutate).not.toHaveBeenCalled()
      fireEvent.click(screen.getByRole('button', { name: '取消' }))
--    expect(screen.queryByRole('dialog', { name: '确认启用完全权限？' })).toBeNull()
+     expect(screen.queryByRole('dialog', { name: '确认启用完全权限？' })).toBeNull()
 -    fireEvent.click(screen.getByRole('button', { name: '仅可查看' }))
 -    fireEvent.click(screen.getByRole('menuitem', { name: '完全权限' }))
--    const dialog = screen.getByRole('dialog', { name: '确认启用完全权限？' })
--    const enable = screen.getByRole('button', { name: '启用完全权限' })
-+    expect(screen.queryByRole('dialog', { name: '确认启用完全访问？' })).toBeNull()
 +    fireEvent.click(screen.getByRole('button', { name: '只读' }))
 +    fireEvent.click(screen.getByRole('menuitem', { name: '完全访问' }))
-+    const dialog = screen.getByRole('dialog', { name: '确认启用完全访问？' })
-+    const enable = screen.getByRole('button', { name: '启用完全访问' })
+     const dialog = screen.getByRole('dialog', { name: '确认启用完全权限？' })
+     const enable = screen.getByRole('button', { name: '启用完全权限' })
      expect((enable as HTMLButtonElement).disabled).toBe(true)
-     fireEvent.click(screen.getByRole('checkbox'))
-     fireEvent.click(enable)
 @@ -148,7 +148,7 @@ describe('PermissionRow', () => {
        },
      })
@@ -37571,6 +38722,19 @@ index 7ea8cfe28c..910a885fdf 100644
 +    expect(trigger().textContent).toBe('工作区')
    })
  })
+diff --git a/packages/client/ui-permission-presets/tests/settings-store.client.spec.ts b/packages/client/ui-permission-presets/tests/settings-store.client.spec.ts
+index 3092ac5a55..5d19f43419 100644
+--- a/packages/client/ui-permission-presets/tests/settings-store.client.spec.ts
++++ b/packages/client/ui-permission-presets/tests/settings-store.client.spec.ts
+@@ -51,7 +51,7 @@ function permissionController(api: object) {
+ describe('permission settings store', () => {
+   it('derives configured options from the permission catalog and preserves the inferred default', () => {
+     expect(resolveDefault(view('read-only'))).toEqual({ currentValue: 'read-only', options: [
+-      { id: 'read-only', label: 'Read Only' }, { id: 'workspace-write', label: 'Workspace' },
++      { id: 'read-only', label: 'Read only' }, { id: 'workspace-write', label: 'Workspace' },
+     ] })
+     expect(resolveDefault({ ...view('read-only'), value: {} }).currentValue).toBe('read-only')
+     expect(() => resolveDefault(view('missing'))).toThrow('does not advertise')
 diff --git a/packages/client/ui-plan/src/client/PlanModeControl.module.css b/packages/client/ui-plan/src/client/PlanModeControl.module.css
 index 96cf8e96e9..ad2e26aaab 100644
 --- a/packages/client/ui-plan/src/client/PlanModeControl.module.css
@@ -37620,7 +38784,7 @@ index 30bb1a2972..e29dad3c1c 100644
        {error !== null && <span className={css.error} role="status" title={error}>{t('chip.exitFailed')}</span>}
      </span>
 diff --git a/packages/client/ui-primitives/README.i18n.yaml b/packages/client/ui-primitives/README.i18n.yaml
-index 2a527cf249..22f0ee2309 100644
+index 2a527cf249..1c64a6a5d9 100644
 --- a/packages/client/ui-primitives/README.i18n.yaml
 +++ b/packages/client/ui-primitives/README.i18n.yaml
 @@ -18,20 +18,20 @@
@@ -37658,13 +38822,13 @@ index 2a527cf249..22f0ee2309 100644
  /deepseek-ai-dsh-client-ui-primitives/understand-the-implementation/streaming-markdown:
 -  en: 8bbfa14c27f3bfd7
 -  zh: 88f7548ac3a114e1
-+  en: 84601e9ca3171c73
-+  zh: 6acff6200d19388e
++  en: dca5e72b32b860b7
++  zh: b1bc2bb4f4cf350e
  /deepseek-ai-dsh-client-ui-primitives/understand-the-implementation/geometry-and-overflow:
    en: 49f6341d81ded00e
    zh: cab87dc54a42ba69
 diff --git a/packages/client/ui-primitives/README.md b/packages/client/ui-primitives/README.md
-index 9ce34c7095..97084c7994 100644
+index 9ce34c7095..b852319846 100644
 --- a/packages/client/ui-primitives/README.md
 +++ b/packages/client/ui-primitives/README.md
 @@ -74,6 +74,8 @@ Check this table before writing a control in a feature package. A plugin cannot
@@ -37718,12 +38882,12 @@ index 9ce34c7095..97084c7994 100644
  ### Streaming markdown
  
 -While a reply streams, `MarkdownText` parses incrementally: all but the trailing two blocks freeze as cached React elements and only the source tail re-parses per chunk, so per-chunk work tracks the tail instead of the whole reply. A final unclosed top-level fence keeps its parsed code node and sends only the last completed line plus the current partial line through the same GFM grammar; a closing fence or ambiguous parse returns to the ordinary tail path. Highlighting likewise resumes from saved Shiki grammar state and publishes only newly completed lines plus the mutable tail. `CodeBlock` seals completed lines into fixed-size React groups, reuses earlier groups, and retains the whole highlighted tree across settlement when code and language are unchanged. The settled full parse still resolves references that crossed the freeze boundary.
-+While a reply streams, `MarkdownText` parses incrementally: all but the trailing two blocks freeze as cached React elements and only the source tail re-parses per chunk, so per-chunk work tracks the tail instead of the whole reply. A final unclosed top-level fence keeps its parsed code node and sends only the last completed line plus the current partial line through the same GFM grammar; a closing fence or ambiguous parse returns to the ordinary tail path. Highlighting likewise resumes from saved Shiki grammar state and publishes only newly completed lines plus the mutable tail. `CodeBlock` seals completed lines into fixed-size React groups, reuses earlier groups, and retains the whole highlighted tree across settlement when code and language are unchanged. Closed inline, display, and math code fences render through the shared KaTeX component during streaming; incomplete display blocks remain one block with their original source until closed. Equation labels are ignored for typesetting but retained in the original source and MathML annotation for copying. Invalid TeX remains readable source. The settled full parse still resolves references that crossed the freeze boundary.
++While a reply streams, `MarkdownText` parses incrementally: all but the trailing two blocks freeze as cached React elements and only the source tail re-parses per chunk, so per-chunk work tracks the tail instead of the whole reply. A final unclosed top-level fence keeps its parsed code node and sends only the last completed line plus the current partial line through the same GFM grammar; a closing fence or ambiguous parse returns to the ordinary tail path. Highlighting likewise resumes from saved Shiki grammar state and publishes only newly completed lines plus the mutable tail. `CodeBlock` seals completed lines into fixed-size React groups, reuses earlier groups, and retains the whole highlighted tree across settlement when code and language are unchanged. Closed inline, display, and math code fences render through the shared KaTeX component during streaming; incomplete display blocks remain one block with their original source until closed. Equation labels are ignored for typesetting but retained in the original source and MathML annotation for copying. Display formulas scroll only when wider than their container; automatically generated equation numbers are hidden while authored tags remain visible. Invalid TeX remains readable source. The settled full parse still resolves references that crossed the freeze boundary.
  
  ### Geometry and overflow
  
 diff --git a/packages/client/ui-primitives/README.zh.md b/packages/client/ui-primitives/README.zh.md
-index 92a8de27b0..f751c762f1 100644
+index 92a8de27b0..7832e1674f 100644
 --- a/packages/client/ui-primitives/README.zh.md
 +++ b/packages/client/ui-primitives/README.zh.md
 @@ -74,6 +74,8 @@ kind: "package-library"
@@ -37775,7 +38939,7 @@ index 92a8de27b0..f751c762f1 100644
  ### 流式 Markdown
  
 -回复流式输出期间，`MarkdownText` 增量解析：除末尾两个块外全部冻结为缓存的 React 元素，每个分片只重新解析其后的源文本尾部，因此每分片的工作量跟随尾部而非整个回复。末尾的顶层未闭合 fence 会保留已解析的 code node，只把最后一个已完成行与当前未完成行交给同一套 GFM grammar；闭合 fence 或有歧义的解析会回到普通尾部路径。高亮同样从保存的 Shiki grammar state 续接，并只发布新完成行与可变尾部。`CodeBlock` 把已完成行封入固定大小的 React 分组、复用更早的分组，并在代码与语言未变化时跨定稿保留整棵高亮树。定稿时的全量解析仍会解析跨过冻结边界的引用。
-+回复流式输出期间，`MarkdownText` 增量解析：除末尾两个块外全部冻结为缓存的 React 元素，每个分片只重新解析其后的源文本尾部，因此每分片的工作量跟随尾部而非整个回复。末尾的顶层未闭合 fence 会保留已解析的 code node，只把最后一个已完成行与当前未完成行交给同一套 GFM grammar；闭合 fence 或有歧义的解析会回到普通尾部路径。高亮同样从保存的 Shiki grammar state 续接，并只发布新完成行与可变尾部。`CodeBlock` 把已完成行封入固定大小的 React 分组、复用更早的分组，并在代码与语言未变化时跨定稿保留整棵高亮树。已闭合的行内公式、显示公式和 math 代码围栏在流式期间通过共享 KaTeX 组件排版；未闭合的显示公式保持为单个块并保留原文，直到闭合。公式标签不参与排版，但复制用的原文与 MathML annotation 保留标签。无效 TeX 仍显示为可读原文。定稿时的全量解析仍会解析跨过冻结边界的引用。
++回复流式输出期间，`MarkdownText` 增量解析：除末尾两个块外全部冻结为缓存的 React 元素，每个分片只重新解析其后的源文本尾部，因此每分片的工作量跟随尾部而非整个回复。末尾的顶层未闭合 fence 会保留已解析的 code node，只把最后一个已完成行与当前未完成行交给同一套 GFM grammar；闭合 fence 或有歧义的解析会回到普通尾部路径。高亮同样从保存的 Shiki grammar state 续接，并只发布新完成行与可变尾部。`CodeBlock` 把已完成行封入固定大小的 React 分组、复用更早的分组，并在代码与语言未变化时跨定稿保留整棵高亮树。已闭合的行内公式、显示公式和 math 代码围栏在流式期间通过共享 KaTeX 组件排版；未闭合的显示公式保持为单个块并保留原文，直到闭合。公式标签不参与排版，但复制用的原文与 MathML annotation 保留标签。显示公式仅在超出容器宽度时横向滚动；自动生成的公式编号不显示，源码中明确指定的编号仍保留。无效 TeX 仍显示为可读原文。定稿时的全量解析仍会解析跨过冻结边界的引用。
  
  ### 几何与溢出
  
@@ -37906,16 +39070,19 @@ index 0000000000..7b51acccdb
 +  opacity: 1;
 +}
 diff --git a/packages/client/ui-primitives/src/BrandWordmark.tsx b/packages/client/ui-primitives/src/BrandWordmark.tsx
-index a9df992179..ad664442ee 100644
+index a9df992179..a8d267ad58 100644
 --- a/packages/client/ui-primitives/src/BrandWordmark.tsx
 +++ b/packages/client/ui-primitives/src/BrandWordmark.tsx
-@@ -1,59 +1,160 @@
+@@ -1,59 +1,163 @@
 +/** WangH product mark and wordmark for the embedded DSH shell. */
 +
 +import { useEffect, useState } from 'react'
 +import clsx from 'clsx'
  import type { IconProps } from './icons/props.ts'
 +import css from './BrandWordmark.module.css'
++
++// The decorative product wordmark keeps the same spelling in every locale.
++const BRAND_NAME = 'WangH'
 +
 +interface WangHWindow extends Window {
 +  __DSH_EMBEDDED__?: unknown
@@ -37925,13 +39092,13 @@ index a9df992179..ad664442ee 100644
 +  __DSH_MODEL_ICON_BY_ID__?: unknown
 +  __DSH_MODEL_IDENTITY__?: unknown
 +}
- 
--/** Display options for the official brand wordmark. */
++
 +interface ModelIdentity {
 +  provider: string
 +  model: string
 +}
-+
+ 
+-/** Display options for the official brand wordmark. */
 +/** Display options for the WangH wordmark. */
  export interface BrandWordmarkProps extends IconProps {
 -  /** Whether to include the leading whale mark; defaults to true. */
@@ -38111,7 +39278,7 @@ index a9df992179..ad664442ee 100644
 -      </defs>
 -    </svg>
 +      {includeMark && <WangHMark size={size} />}
-+      <span className={css.name} style={{ fontSize: size * (16 / 24), lineHeight: `${size}px` }}>WangH</span>
++      <span className={css.name} style={{ fontSize: size * (16 / 24), lineHeight: `${size}px` }}>{BRAND_NAME}</span>
 +    </span>
    )
  }
@@ -40159,10 +41326,71 @@ index 681e8f5608..8c07849a9a 100644
      <MarkdownDelegateContext.Provider value={delegate}>
        {children}
 diff --git a/packages/client/ui-primitives/src/markdown/MarkdownText.module.css b/packages/client/ui-primitives/src/markdown/MarkdownText.module.css
-index d54374106a..c479860dff 100644
+index d54374106a..bf53c931fb 100644
 --- a/packages/client/ui-primitives/src/markdown/MarkdownText.module.css
 +++ b/packages/client/ui-primitives/src/markdown/MarkdownText.module.css
-@@ -189,89 +189,77 @@
+@@ -178,10 +178,59 @@
+   font-family: var(--ds-font-family-code);
+ }
+ 
+-.markdown :global(.katex-display) {
++.mathBlock {
++  display: block;
++  min-width: 0;
++  max-width: 100%;
++  margin: 12px 0;
++}
++
++.mathBlock :global(.katex-display) {
++  margin: 0;
+   max-width: 100%;
+   overflow-x: auto;
+   overflow-y: hidden;
++  padding: 4px 2px 8px;
++  overscroll-behavior-x: contain;
++}
++
++/* Keep a wide expression's leading edge reachable within the existing scrollport. */
++.mathBlock :global(.katex-display > .katex) {
++  display: block;
++  width: max-content;
++  min-width: 100%;
++  text-align: center;
++}
++
++.mathBlock :global(.katex-display > .katex > .katex-html > .tag) {
++  position: static;
++  float: inline-end;
++}
++
++/* A hidden automatic number must not leave the authored label's spacing behind. */
++.mathBlock :global(.katex-display > .katex > .katex-html > .tag:has(.mord)) {
++  margin-inline-start: 2em;
++}
++
++/* Isolated equations do not own a document-wide numbering sequence.
++   Authored tags and the untouched TeX annotation remain available. */
++.markdown :global(.katex .eqn-num),
++.markdown :global(.katex .mml-eqn-num) {
++  display: none;
++}
++
++.markdown :global(.katex) {
++  overflow-wrap: normal;
++  word-break: normal;
++  text-indent: 0;
++}
++
++.mathSource {
++  white-space: pre-wrap;
++  overflow-wrap: anywhere;
++  font-family: var(--ds-font-family-code);
++  font-size: 0.875em;
++  color: var(--dsw-alias-label-secondary);
+ }
+ 
+ .markdown input[type='checkbox'] {
+@@ -189,89 +238,77 @@
    accent-color: var(--dsw-alias-label-secondary);
  }
  
@@ -40297,6 +41525,15 @@ index d54374106a..c479860dff 100644
  }
  
  .markdown > *:first-child,
+@@ -439,7 +476,7 @@
+   padding-bottom: 1px;
+ }
+ 
+-.compact :global(.katex-display) {
++.compact .mathBlock {
+   margin: 4px 0;
+ }
+ 
 diff --git a/packages/client/ui-primitives/src/markdown/MarkdownText.tsx b/packages/client/ui-primitives/src/markdown/MarkdownText.tsx
 index ab2c0b380a..f0c2d6d422 100644
 --- a/packages/client/ui-primitives/src/markdown/MarkdownText.tsx
@@ -44255,28 +45492,77 @@ index d0d7a8a205..74bfd2a914 100644
      const live = render(<MarkdownText text={doc} streaming />)
 diff --git a/packages/client/ui-primitives/tests/markdown-math-copy-regression.client.spec.tsx b/packages/client/ui-primitives/tests/markdown-math-copy-regression.client.spec.tsx
 new file mode 100644
-index 0000000000..9e5fa64c0a
+index 0000000000..53b85597cd
 --- /dev/null
 +++ b/packages/client/ui-primitives/tests/markdown-math-copy-regression.client.spec.tsx
-@@ -0,0 +1,76 @@
+@@ -0,0 +1,134 @@
 +// @vitest-environment jsdom
 +import { cleanup, render } from '@testing-library/react'
 +import { afterEach, expect, it } from 'vitest'
++import { readFileSync } from 'node:fs'
++import { dirname, resolve } from 'node:path'
++import { fileURLToPath } from 'node:url'
 +import { MarkdownText } from './markdown-test-components.tsx'
 +import { clipboardHtml } from '../src/clipboard-html.ts'
 +import { latexPreviewMarkdown } from '../src/markdown/latex-preview.ts'
 +import { MarkdownDelegateProvider } from '../src/markdown/MarkdownDelegate.tsx'
++import css from '../src/markdown/MarkdownText.module.css'
++
++const formulaStyles = readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), '../src/markdown/MarkdownText.module.css'), 'utf8')
++  .replace(/:global\(([^)]+)\)/g, '$1')
++  .replace(/\.(markdown|mathBlock|mathSource|compact)\b/g, (_, name: string) => `.${css[name]}`)
 +
 +afterEach(cleanup)
 +
-+it.each([false, true])('renders labeled display equations and preserves their original copy source (streaming: %s)', streaming => {
++it.each([false, true])('suppresses only generated equation numbers and retains authored tags and copy source (streaming: %s)', (streaming) => {
++  const formulas = [
++    String.raw`\begin{equation}a=b\label{eq:first}\end{equation}`,
++    String.raw`\begin{equation}c=d\label{eq:second}\end{equation}`,
++    String.raw`\begin{equation}e=f\tag{1}\label{eq:authored}\end{equation}`,
++    String.raw`g=h\tag{A}`,
++    String.raw`\begin{align}i&=j\\k&=l\tag{B}\end{align}`,
++  ]
++  const style = document.createElement('style')
++  style.textContent = formulaStyles
++  document.head.appendChild(style)
++  try {
++    const { container } = render(<MarkdownText text={formulas.map(value => `$$\n${value}\n$$`).join('\n\n')} streaming={streaming} />)
++    const blocks = [...container.querySelectorAll('.katex-display')]
++    expect(blocks).toHaveLength(formulas.length)
++    expect(blocks.every(block => block.parentElement?.classList.contains(css.mathBlock!))).toBe(true)
++    expect([...container.querySelectorAll('annotation')].map(node => node.textContent)).toEqual(formulas)
++    expect([...container.querySelectorAll('[data-math-source]')].map(node => node.getAttribute('data-math-source')))
++      .toEqual(formulas.map(value => `$$\n${value}\n$$`))
++    for (const block of blocks.slice(0, 2)) {
++      const automatic = block.querySelector('.eqn-num')!
++      expect(automatic).not.toBeNull()
++      expect(getComputedStyle(automatic).display).toBe('none')
++      expect(getComputedStyle(block.querySelector('.tag')!).marginInlineStart).not.toBe('2em')
++    }
++    for (const [index, label] of [[2, '(1)'], [3, '(A)'], [4, '(B)']] as const) {
++      const tag = blocks[index]!.querySelector('.tag')!
++      expect(tag.textContent).toContain(label)
++      expect(getComputedStyle(tag).display).not.toBe('none')
++      expect(getComputedStyle(tag).marginInlineStart).toBe('2em')
++    }
++    const copied = new DOMParser().parseFromString(clipboardHtml(container), 'text/html')
++    expect([...copied.querySelectorAll('math annotation')].map(node => node.textContent)).toEqual(formulas)
++    expect(copied.querySelector('.katex-html')).toBeNull()
++    expect(copied.querySelector('math')?.getAttribute('xmlns')).toBe('http://www.w3.org/1998/Math/MathML')
++  } finally {
++    style.remove()
++  }
++})
++
++it.each([false, true])('renders labeled display equations and preserves their original copy source (streaming: %s)', (streaming) => {
 +  const formulas = [
 +    String.raw`\begin{equation}C_{t} = \frac{I_{\mathrm{bg},t}-I_{\mathrm{ell},t}}{255}, \label{eq:ellipse_darkness}\end{equation}`,
 +    String.raw`\begin{equation}\mathrm{CV}_{A}(\mathcal{W}) = 100\,\frac{\operatorname{SD}_{t\in\mathcal{W}}(A_t)}{\langle A\rangle_{\mathcal{W}}}, \label{eq:area_cv}\end{equation}`,
 +  ]
 +  const source = `$$ ${formulas[0]} $$\n\n$$${formulas[1]} $$`
 +  const annotationSources = [` ${formulas[0]} `, `${formulas[1]} `]
-+  const block = (automatic: boolean) => <MarkdownDelegateProvider codePreferences={{ wrap: true, render: automatic, collapse: false, setWrap: () => {} }}>
++  const block = (automatic: boolean) => <MarkdownDelegateProvider
++    codePreferences={{ wrap: true, render: automatic, collapse: false, setWrap: () => {} }}>
 +    <MarkdownText text={source} streaming={streaming} />
 +  </MarkdownDelegateProvider>
 +  const view = render(block(false))
@@ -44296,7 +45582,7 @@ index 0000000000..9e5fa64c0a
 +  expect([...view.container.querySelectorAll('.katex-display')]).toEqual(displays)
 +})
 +
-+it.each([false, true])('keeps authored code distinct from delimited mathematics (streaming: %s)', streaming => {
++it.each([false, true])('keeps authored code distinct from delimited mathematics (streaming: %s)', (streaming) => {
 +  const source = [
 +    '从 `A`、`W` 和 `B = -2λWb` 解出 `b`。',
 +    '',
@@ -44315,6 +45601,15 @@ index 0000000000..9e5fa64c0a
 +  expect(container.querySelectorAll('.katex-display')).toHaveLength(1)
 +  expect(container.querySelector('code .katex, .katex code')).toBeNull()
 +  expect(container.querySelectorAll('.katex-error')).toHaveLength(0)
++})
++
++it('retains unsupported citations as readable TeX rather than stripping the authored reference', () => {
++  const source = String.raw`$$\begin{equation}a=b\label{eq:original}\cite{method}\end{equation}$$`
++  const { container } = render(<MarkdownText text={source} />)
++  expect(container.querySelector('[data-math-source]')?.getAttribute('data-math-source')).toBe(source)
++  expect(container.textContent).toBe(source)
++  const copied = new DOMParser().parseFromString(clipboardHtml(container), 'text/html')
++  expect(copied.body.textContent).toBe(source)
 +})
 +
 +it('preserves LaTeX preview formulas as native MathML in rich clipboard content', () => {
@@ -45283,6 +46578,22 @@ index 0000000000..aba6f35f90
 +    expect(forms.acceptEmbedded).not.toHaveBeenCalled()
 +  })
 +})
+diff --git a/packages/client/ui-shortcuts/tests/commands.client.spec.ts b/packages/client/ui-shortcuts/tests/commands.client.spec.ts
+index 5b1401a75a..55841aee38 100644
+--- a/packages/client/ui-shortcuts/tests/commands.client.spec.ts
++++ b/packages/client/ui-shortcuts/tests/commands.client.spec.ts
+@@ -36,9 +36,10 @@ describe('assembled shortcut command owners', () => {
+     const ownedRows = () => shortcuts.catalog.getSnapshot().filter(row => ownerIds.includes(row.id))
+     expect(ownedRows().map(row => row.id).sort()).toEqual(ownerIds)
+     expect(ownedRows().filter(row => row.keys.length > 0).map(row => row.id)).toEqual(['shortcuts.open'])
+-    const conversationIds = ['fixed.send', 'fixed.newline', 'fixed.complementary', 'fixed.slash', 'fixed.mention', 'response.stop']
++    const conversationIds = ['fixed.send', 'fixed.newline', 'fixed.complementary', 'fixed.mention', 'response.stop']
+     const fixedIds = () => shortcuts.fixedCatalog.getSnapshot().map(row => row.id)
+     expect(fixedIds()).toEqual(expect.arrayContaining(conversationIds))
++    expect(fixedIds()).not.toContain('fixed.slash')
+     expect(shortcuts.fixedCatalog.getSnapshot().find(row => row.id === 'response.stop'))
+       .toMatchObject({ group: 'input', keys: ['Esc', 'Esc'] })
+     await client.unload('@deepseek-ai/dsh-client-ui-shortcuts')
 diff --git a/packages/client/ui-sidebar-documentpreview/README.i18n.yaml b/packages/client/ui-sidebar-documentpreview/README.i18n.yaml
 index 6a35e6a8d7..a40ae411b5 100644
 --- a/packages/client/ui-sidebar-documentpreview/README.i18n.yaml
@@ -45749,6 +47060,17 @@ index ce8e6b548f..cb46d7f9ba 100644
    it('rejects a malformed file address without starting the highlighter', () => {
      expect(() => CodeBody(props(contents(['plain'], true), { resourceAddress: 'not-a-file-address' }))).toThrow('not a file address')
    })
+diff --git a/packages/client/ui-sidebar-documentpreview/tests/document-preview-license-bundle.client.spec.ts b/packages/client/ui-sidebar-documentpreview/tests/document-preview-license-bundle.client.spec.ts
+index d42317f4b8..1630ffd113 100644
+--- a/packages/client/ui-sidebar-documentpreview/tests/document-preview-license-bundle.client.spec.ts
++++ b/packages/client/ui-sidebar-documentpreview/tests/document-preview-license-bundle.client.spec.ts
+@@ -113,5 +113,5 @@ describe('published document preview licenses', () => {
+     } finally {
+       rmSync(output, { recursive: true, force: true })
+     }
+-  })
++  }, 20_000)
+ })
 diff --git a/packages/client/ui-sidebar-documentpreview/tests/document-seat.client.spec.tsx b/packages/client/ui-sidebar-documentpreview/tests/document-seat.client.spec.tsx
 index da67649ce5..149a65858f 100644
 --- a/packages/client/ui-sidebar-documentpreview/tests/document-seat.client.spec.tsx
@@ -49942,6 +51264,85 @@ index a50f7ca835..bbda153109 100644
    usePanelInfo: unused, useSessions: unused, useSessionStatus: unused,
    useSessionRetainInfo: unused, useResource: unused, useWorkspaces: unused,
    inputActions: { captureInsertion: unused, insertText: unused, setDraft: unused, persistDraft: unused,
+diff --git a/packages/client/ui-sidebar/tests/__snapshots__/sidebar-snapshot.client.spec.tsx.snap b/packages/client/ui-sidebar/tests/__snapshots__/sidebar-snapshot.client.spec.tsx.snap
+index 652e9f6b39..aa5b97d5be 100644
+--- a/packages/client/ui-sidebar/tests/__snapshots__/sidebar-snapshot.client.spec.tsx.snap
++++ b/packages/client/ui-sidebar/tests/__snapshots__/sidebar-snapshot.client.spec.tsx.snap
+@@ -21,11 +21,11 @@ exports[`sidebar shell snapshots > renders Windows caption controls in expanded
+         <svg
+           aria-hidden="true"
+           class="panelIcon"
+-          data-content="88020f34"
++          data-content="97d1d03f"
+           fill="none"
+           height="16"
+-          stroke-width="1"
+-          viewBox="0 0 16 16"
++          stroke-width="1.5"
++          viewBox="0 0 24 24"
+           width="16"
+           xmlns="http://www.w3.org/2000/svg"
+         />
+@@ -163,11 +163,11 @@ exports[`sidebar shell snapshots > renders Windows caption controls in expanded
+         <svg
+           aria-hidden="true"
+           class="panelIcon"
+-          data-content="88020f34"
++          data-content="97d1d03f"
+           fill="none"
+           height="16"
+-          stroke-width="1"
+-          viewBox="0 0 16 16"
++          stroke-width="1.5"
++          viewBox="0 0 24 24"
+           width="16"
+           xmlns="http://www.w3.org/2000/svg"
+         />
+@@ -273,11 +273,11 @@ exports[`sidebar shell snapshots > renders the collapsed rail after the crossfad
+         <svg
+           aria-hidden="true"
+           class="panelIcon"
+-          data-content="88020f34"
++          data-content="97d1d03f"
+           fill="none"
+           height="18"
+-          stroke-width="1"
+-          viewBox="0 0 16 16"
++          stroke-width="1.5"
++          viewBox="0 0 24 24"
+           width="18"
+           xmlns="http://www.w3.org/2000/svg"
+         />
+@@ -415,11 +415,11 @@ exports[`sidebar shell snapshots > renders the expanded column (wordmark, capsul
+         <svg
+           aria-hidden="true"
+           class="panelIcon"
+-          data-content="88020f34"
++          data-content="97d1d03f"
+           fill="none"
+           height="16"
+-          stroke-width="1"
+-          viewBox="0 0 16 16"
++          stroke-width="1.5"
++          viewBox="0 0 24 24"
+           width="16"
+           xmlns="http://www.w3.org/2000/svg"
+         />
+@@ -558,11 +558,11 @@ exports[`sidebar shell snapshots > renders the expanded column in the default lo
+         <svg
+           aria-hidden="true"
+           class="panelIcon"
+-          data-content="88020f34"
++          data-content="97d1d03f"
+           fill="none"
+           height="16"
+-          stroke-width="1"
+-          viewBox="0 0 16 16"
++          stroke-width="1.5"
++          viewBox="0 0 24 24"
+           width="16"
+           xmlns="http://www.w3.org/2000/svg"
+         />
 diff --git a/packages/client/ui-subagent/tests/browser-plugin.client.spec.ts b/packages/client/ui-subagent/tests/browser-plugin.client.spec.ts
 index 23aa61b015..4edea62d1d 100644
 --- a/packages/client/ui-subagent/tests/browser-plugin.client.spec.ts
@@ -50545,7 +51946,7 @@ index 91245c1b51..32c4a753e9 100644
    runtime.ctx.provide('sidebarRight', { openResource: vi.fn() } as never)
    runtime.ctx.provide('uiWorkspace', {
 diff --git a/packages/client/ui-tool/tests/chat-ptc-subcalls.client.spec.tsx b/packages/client/ui-tool/tests/chat-ptc-subcalls.client.spec.tsx
-index 9a69938fff..6db24cb33f 100644
+index 9a69938fff..0ad9373679 100644
 --- a/packages/client/ui-tool/tests/chat-ptc-subcalls.client.spec.tsx
 +++ b/packages/client/ui-tool/tests/chat-ptc-subcalls.client.spec.tsx
 @@ -1,4 +1,5 @@
@@ -50554,7 +51955,17 @@ index 9a69938fff..6db24cb33f 100644
  
  import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
  import { cleanup, fireEvent } from '@testing-library/react'
-@@ -108,7 +109,7 @@ async function bench(snapshot: ChatSnapshot) {
+@@ -14,6 +15,9 @@ import {
+   ConversationEventRegistry, ConversationViewRegistry, EMPTY_CONVERSATION_SNAPSHOT, type ConvViewOwnerProps,
+ } from '@deepseek-ai/dsh-client-ui-conversation/client'
+ import { en as conversationEn, NS as CONVERSATION_NS, zh as conversationZh } from '@deepseek-ai/dsh-client-ui-conversation/src/client/locales.ts'
++import { ComposerBlockRegistry } from '@deepseek-ai/dsh-client-ui-conversation/src/client/input/blocks.ts'
++import { InputHub } from '@deepseek-ai/dsh-client-ui-conversation/src/client/input/hub.ts'
++import { ConversationController } from '@deepseek-ai/dsh-client-ui-conversation/src/client/service.ts'
+ import { apply as applyChat, inject as injectChat } from '@deepseek-ai/dsh-client-ui-chat/client'
+ import { PartialArguments } from '@deepseek-ai/dsh-util-values'
+ import { apply as applyTool, inject as injectTool } from '../src/client/apply.ts'
+@@ -108,7 +112,7 @@ async function bench(snapshot: ChatSnapshot) {
    const conversation = createSnapshotStore(EMPTY_CONVERSATION_SNAPSHOT)
    const events = new ConversationEventRegistry(ctx)
    const views = new ConversationViewRegistry(ctx)
@@ -50563,6 +51974,18 @@ index 9a69938fff..6db24cb33f 100644
    ctx.provide('uiConversation', {
      events,
      views,
+@@ -137,6 +141,11 @@ async function bench(snapshot: ChatSnapshot) {
+   ctx.provide('locale', locale)
+   locale.register(CONVERSATION_NS, { zh: conversationZh, en: conversationEn })
+   runtime.slots.installLocale(locale)
++  await ctx.plugin(ConversationController, {
++    input: new InputHub(ctx, locale.bind(CONVERSATION_NS)),
++    blocks: new ComposerBlockRegistry(),
++    maxConcurrentFileUploads: 2,
++  }).await()
+ 
+   await runtime.root.declare(ROOT_CHILDREN, AppRoot)
+   await runtime.mount({ inject: [...injectChat], apply: applyChat })
 diff --git a/packages/client/ui-tool/tests/details-row.client.spec.tsx b/packages/client/ui-tool/tests/details-row.client.spec.tsx
 index ec054fc78c..50561b024d 100644
 --- a/packages/client/ui-tool/tests/details-row.client.spec.tsx
@@ -50734,7 +52157,7 @@ index f5c428b842..f17cec865e 100644
      ctx.provide('sessions', sessions)
      const openSession = vi.fn(async () => {})
 diff --git a/packages/client/ui-workspace/README.i18n.yaml b/packages/client/ui-workspace/README.i18n.yaml
-index 4e07b343fb..b00ac7a482 100644
+index 4e07b343fb..ad6d802d7e 100644
 --- a/packages/client/ui-workspace/README.i18n.yaml
 +++ b/packages/client/ui-workspace/README.i18n.yaml
 @@ -33,11 +33,11 @@
@@ -50743,8 +52166,8 @@ index 4e07b343fb..b00ac7a482 100644
  /deepseek-ai-dsh-client-ui-workspace/use-this-package/active-schedule-markers:
 -  en: dd0a7799c76c0f94
 -  zh: 48d1cdacc9168aa2
-+  en: 7a6e3b0d06b66fbf
-+  zh: 5aa6fcbfcb22f89d
++  en: 7d28aaca4e568b48
++  zh: 72f253e8b19dcfdc
  /deepseek-ai-dsh-client-ui-workspace/understand-the-implementation:
 -  en: 0cc718002a249cc9
 -  zh: 969b2a034331ab56
@@ -50754,14 +52177,14 @@ index 4e07b343fb..b00ac7a482 100644
    en: 978415ec6b2e0cc0
    zh: 0d5c705ff34fb1da
 diff --git a/packages/client/ui-workspace/README.md b/packages/client/ui-workspace/README.md
-index b4f3ba4052..5c0e506426 100644
+index b4f3ba4052..9b0743a9da 100644
 --- a/packages/client/ui-workspace/README.md
 +++ b/packages/client/ui-workspace/README.md
 @@ -73,6 +73,8 @@ Grouped and flat Session rows show a clock mark when the Session has active sche
  
  Navigation and startup restoration obtain the selected Session's projections from its `follow`; neither issues a separate projection refresh for that Session or its parent.
  
-+Embedded history waits for native catalog discovery when its durable Session is not yet known, then opens it directly; Session Controller activates the Agent in the background after the first snapshot. For an unmaterialized draft, Host catalog publication starts a temporary `workspaceOperation` reference while the original create request finishes model initialization. Its complete `follow` snapshot and creation must both succeed before the main view acquires the same Session; supersession or disposal releases the temporary reference. Without early catalog publication, opening follows creation. Reference readiness settles the opening attempt, including failures; the host receives successful readiness only when the selected Session is open, and receives the RPC error code and message when history opening fails.
++Embedded history waits for native catalog discovery when its durable Session is not yet known, then opens it directly; Session Controller activates the Agent in the background after the first snapshot. For an unmaterialized draft, Host catalog publication starts a temporary `workspaceOperation` reference while the original create request finishes model initialization. Confirmed creation lets the main view acquire that same Session and acknowledge display without waiting for its first `follow` snapshot; native history state and composer admission checks remain unchanged. A known follow failure prevents this acknowledgment, and supersession or disposal releases the temporary reference. Without early catalog publication, opening follows creation. Existing history and reconnect acknowledge only after a successful native snapshot; opening failures report their RPC code and message.
 +
  New Session tries to acquire the first eligible blank in catalog order; startup restoration tries the saved blank. If that writer is held, navigation creates a new Session without trying other blanks. Other acquisition failures abort the request: an explicit New Session or hero Workspace pick shows the failure as a transient notice quoting the Host's code and message (for example a preset that fails to mount) or, for a failure that is not a Host refusal, that failure's own message; a request a later navigation or owner disposal superseded raises no notice, and startup restoration reports only to the console. Released blanks retain their slash-command state when reused. Later navigation cancels a pending startup selection.
  
@@ -50776,14 +52199,14 @@ index b4f3ba4052..5c0e506426 100644
  
  Each registration declares a **directory-flow child hole** (`single` kind: `conversation.hero.workspace.directoryFlow` / `sidebar.workspaces.directoryFlow`) that the composed picker package's client half fills with its picking interaction — the `-native` backend's renderless OS-chooser driver, an in-app browsing dialog under a `-browse` composition. The flat **Add workspace...** action renders only while the surface's hole is occupied; an empty hole means the composition has no picking affordance. This package owns the trigger and the adoption: the occupant reports one picked path per open through the hole's owner conversation (`open`/`busy`/`onPicked`/`onCancel`/`onError`), and the owner adopts it through the object layer, selecting the committed Workspace only after its list projection has refreshed.
 diff --git a/packages/client/ui-workspace/README.zh.md b/packages/client/ui-workspace/README.zh.md
-index def7a0129a..3050ff72af 100644
+index def7a0129a..d466bb7f22 100644
 --- a/packages/client/ui-workspace/README.zh.md
 +++ b/packages/client/ui-workspace/README.zh.md
 @@ -73,6 +73,8 @@ Session 行渲染运行时的实时 `pendingInteraction` 分类：审批显示**
  
  导航和启动恢复通过所选 Session 的 `follow` 获取投影，不会另行刷新该 Session 或其父会话的投影。
  
-+嵌入式历史页面在持久化 Session 尚未被发现时等待原生目录加载，再直接打开；Session Controller 在首个快照之后后台激活 Agent。对于尚未创建的草稿，Host 目录发布后会先获取临时 `workspaceOperation` 引用，与原有创建请求中的模型初始化并行加载完整 `follow` 快照；两者均成功后，主视图才获取同一个 Session。请求被替代或所属上下文销毁时会释放临时引用。目录未提前发布时，仍在创建完成后打开。Reference 就绪表示打开尝试已结束，也包括失败；仅在所选 Session 成功打开后向宿主报告就绪，历史打开失败时则报告 RPC 错误码和消息。
++嵌入式历史页面在持久化 Session 尚未被发现时等待原生目录加载，再直接打开；Session Controller 在首个快照之后后台激活 Agent。对于尚未创建的草稿，Host 目录发布后会先获取临时 `workspaceOperation` 引用，同时等待原有创建请求完成模型初始化。确认创建成功后，主视图获取同一个 Session 并向宿主确认可展示，无需等待首个 `follow` 快照；原生历史状态与 composer 的提交检查保持不变。已知的 follow 失败会阻止确认，请求被替代或所属上下文销毁时会释放临时引用。目录未提前发布时，仍在创建完成后打开。已有历史与重连仅在成功取得原生快照后确认，打开失败时报告 RPC 错误码和消息。
 +
  新建会话尝试获取列表中第一个符合条件的空白会话；启动恢复尝试已保存的空白会话。若该写锁被占用，导航直接新建 Session，不再尝试其他空白会话。其他获取错误会中止请求：显式新建会话或在 hero 中选择工作区时，失败以短暂提示展示，引用 Host 的错误码和消息（例如 preset 挂载失败），非 Host 拒绝的失败则显示其自身消息；已被后续导航或 owner 销毁取代的请求不弹提示，启动恢复仍只报告到控制台。已释放的空白会话被复用时保留 slash 命令状态。后续导航会取消尚未完成的启动选择。
  
@@ -50847,7 +52270,7 @@ index cdf3214954..f2b0d3e4a4 100644
        name: 'conversation.hero.workspace',
        children: { 'conversation.hero.workspace.directoryFlow': { kind: 'single', scope: 'root' } },
 diff --git a/packages/client/ui-workspace/src/client/navigation.ts b/packages/client/ui-workspace/src/client/navigation.ts
-index 61084b7f79..708c600c0b 100644
+index 61084b7f79..9974496692 100644
 --- a/packages/client/ui-workspace/src/client/navigation.ts
 +++ b/packages/client/ui-workspace/src/client/navigation.ts
 @@ -1,6 +1,12 @@
@@ -50917,8 +52340,8 @@ index 61084b7f79..708c600c0b 100644
 +      const signal = AbortSignal.any([navigation.signal, this.lifetime.signal])
 +      void (async () => {
 +        const createDraft = loadedId !== id && !dshReadOnly() && dshInjectedSessionBlank() !== false
-+        // Retain the real follow snapshot off-screen until Host initialization
-+        // succeeds; the main reference then reuses its already-open Session.
++        // Draft creation confirms model initialization before display; its
++        // retained native Session still owns history readiness and input safety.
 +        using draft = createDraft ? await this.prepareEmbeddedDraft(id, cwd, signal) : undefined
 +        if (!createDraft && this.sessions.list.getSnapshot().byId[id] === undefined
 +          && this.sessions.binding(id) === undefined) {
@@ -50930,13 +52353,13 @@ index 61084b7f79..708c600c0b 100644
 +        if (draft === undefined) this.openSession(id)
 +        const reference = draft ?? this.mainReference
 +        if (reference === undefined) throw new Error('Embedded Session reference is unavailable')
-+        const binding = await reference.ready
++        const binding = draft === undefined ? await reference.ready : reference.binding
 +        signal.throwIfAborted()
 +        if (connection.generation.getSnapshot() !== generation) return
-+        // ready settles the opening attempt, including an RPC refusal retained
-+        // in Session state. Only a successful history snapshot completes startup.
++        // Existing history and reconnect require a successful follow snapshot.
++        // A confirmed draft can display while native history is still loading.
 +        const snapshot = binding.session.getSnapshot()
-+        if (snapshot.openState !== 'open') {
++        if (snapshot.openState === 'error' || (draft === undefined && snapshot.openState !== 'open')) {
 +          const failure = snapshot.openError
 +          throw new Error(failure === null ? 'Embedded Session history did not open'
 +            : `${failure.code}: ${failure.message}`)
@@ -50977,7 +52400,7 @@ index 61084b7f79..708c600c0b 100644
 +        navigation.abort()
 +        activation = undefined
 +        this.clearMain()
-+        connection.reconnect()
++        connection.reconnect('embedded-target')
 +      } else activate()
 +    }
 +    const unsubscribe = connection.generation.subscribe(activate)
@@ -50986,7 +52409,7 @@ index 61084b7f79..708c600c0b 100644
 +    return () => { navigation.abort(); unsubscribe(); window.removeEventListener('message', receive) }
 +  }
 +
-+  /** Keep a draft off-screen until both creation and its complete follow snapshot settle. */
++  /** Retain follow early, but keep a draft off-screen until creation confirms model initialization. */
 +  private async prepareEmbeddedDraft(
 +    sessionId: SessionId,
 +    cwd: string,
@@ -51010,7 +52433,7 @@ index 61084b7f79..708c600c0b 100644
 +      signal.throwIfAborted()
 +      const reference = this.sessions.retain(sessionId, { source: 'workspaceOperation' })
 +      try {
-+        await Promise.race([Promise.all([creation, reference.ready]), cancelled.promise])
++        await Promise.race([creation, cancelled.promise])
 +        signal.throwIfAborted()
 +        return reference
 +      } catch (error: unknown) {
@@ -51027,7 +52450,7 @@ index 61084b7f79..708c600c0b 100644
      let initial: 'waiting' | 'connecting' | 'done' = 'waiting'
      const reconcile = (): void => {
 diff --git a/packages/client/ui-workspace/tests/workspaces-service.client.spec.ts b/packages/client/ui-workspace/tests/workspaces-service.client.spec.ts
-index ef041c51b2..d757e2029a 100644
+index ef041c51b2..895f198020 100644
 --- a/packages/client/ui-workspace/tests/workspaces-service.client.spec.ts
 +++ b/packages/client/ui-workspace/tests/workspaces-service.client.spec.ts
 @@ -1,4 +1,5 @@
@@ -51036,24 +52459,25 @@ index ef041c51b2..d757e2029a 100644
  import { Context } from '@deepseek-ai/cordis'
  import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
  import { afterEach, describe, expect, it, vi, type MockInstance } from 'vitest'
-@@ -141,10 +142,15 @@ class FakeSessions implements ISessions {
+@@ -141,10 +142,16 @@ class FakeSessions implements ISessions {
    readonly fork = vi.fn<ISessions['fork']>(async () => sid('forked'))
    readonly retained: RetainedSession[] = []
    readonly refreshProjections = vi.fn<ISessions['refreshProjections']>(() => Promise.resolve())
 +  readonly refresh = vi.fn<ISessions['refresh']>(() => Promise.resolve())
 +  openingError: RemoteError | null = null
++  openingState: ReturnType<SessionReference['binding']['session']['getSnapshot']>['openState'] = 'open'
    readonly retain = vi.fn<ISessions['retain']>((target) => {
      const release = vi.fn<() => void>()
      const sessionId = typeof target === 'string' ? target : target.childSessionId
 -    const binding = { sessionId } as SessionReference['binding']
 +    const binding = {
 +      sessionId,
-+      session: { getSnapshot: () => ({ openState: this.openingError === null ? 'open' : 'error', openError: this.openingError }) },
++      session: { getSnapshot: () => ({ openState: this.openingError === null ? this.openingState : 'error', openError: this.openingError }) },
 +    } as SessionReference['binding']
      const reference: SessionReference = {
        sessionId,
        binding,
-@@ -162,7 +168,6 @@ class FakeSessions implements ISessions {
+@@ -162,7 +169,6 @@ class FakeSessions implements ISessions {
    declare readonly using: ISessions['using']
    declare readonly retainInfo: ISessions['retainInfo']
    declare readonly searchResultLimit: ISessions['searchResultLimit']
@@ -51061,7 +52485,7 @@ index ef041c51b2..d757e2029a 100644
    declare readonly search: ISessions['search']
    declare readonly scope: ISessions['scope']
    declare readonly scopeOf: ISessions['scopeOf']
-@@ -272,6 +277,7 @@ class FakeDirectoryPicker {
+@@ -272,6 +278,7 @@ class FakeDirectoryPicker {
  
  interface BenchOptions {
    readonly conversation?: boolean
@@ -51069,7 +52493,7 @@ index ef041c51b2..d757e2029a 100644
    readonly configureWorkspaces?: (workspaces: FakeWorkspaces) => void
    readonly workspaces?: WorkspaceSnapshot
    readonly sessions?: SessionListState
-@@ -302,6 +308,7 @@ function bench(options: BenchOptions = {}) {
+@@ -302,6 +309,7 @@ function bench(options: BenchOptions = {}) {
    options.configureSessions?.(sessions)
    const view = createWorkspaceViewStore().create()
    const notify = vi.fn<(toast: RowToast) => void>()
@@ -51077,7 +52501,7 @@ index ef041c51b2..d757e2029a 100644
    const uiWorkspace = new UiWorkspaceService(
      ctx,
      directoryPicker.remote,
-@@ -1320,3 +1327,343 @@ describe('UiWorkspaceService', () => {
+@@ -1320,3 +1328,394 @@ describe('UiWorkspaceService', () => {
      })
    })
  })
@@ -51085,7 +52509,7 @@ index ef041c51b2..d757e2029a 100644
 +
 +describe('embedded conversation handshake', () => {
 +  it.each([false, true])('shares pending initialization for repeated host targets and acknowledges the latest request (failure=%s)', async (failure) => {
-+    const parent = { postMessage: vi.fn() }
++    const parent = { postMessage: vi.fn<(message: { requestId?: string }, origin: string) => void>() }
 +    const browser = Object.assign(new EventTarget(), { parent, location: { origin: 'http://candidate.test' } })
 +    vi.stubGlobal('window', browser)
 +    vi.stubGlobal('__DSH_EMBEDDED__', true)
@@ -51096,8 +52520,8 @@ index ef041c51b2..d757e2029a 100644
 +    const generation = new MutableSource({ id: 1 })
 +    const created = Promise.withResolvers<SessionId>()
 +    const b = bench({
-+      configureContext: ctx => { ctx.provide('connection', { generation } as never) },
-+      configureSessions: sessions => { sessions.create.mockReturnValue(created.promise) },
++      configureContext: (ctx) => { ctx.provide('connection', { generation } as never) },
++      configureSessions: (sessions) => { sessions.create.mockReturnValue(created.promise) },
 +    })
 +    const receive = (requestId: string): void => {
 +      const message = new Event('message')
@@ -51143,8 +52567,8 @@ index ef041c51b2..d757e2029a 100644
 +    const generation = new MutableSource<{ id: number } | undefined>({ id: 1 })
 +    const created = Promise.withResolvers<SessionId>()
 +    const b = bench({
-+      configureContext: ctx => { ctx.provide('connection', { generation } as never) },
-+      configureSessions: sessions => { sessions.create.mockReturnValue(created.promise) },
++      configureContext: (ctx) => { ctx.provide('connection', { generation } as never) },
++      configureSessions: (sessions) => { sessions.create.mockReturnValue(created.promise) },
 +    })
 +    b.sessions.list.set(sessionState([summary('disconnected-draft', { blank: true })]))
 +    await setImmediate()
@@ -51257,7 +52681,7 @@ index ef041c51b2..d757e2029a 100644
 +    vi.stubGlobal('__WANGH_WORKSPACE__', { chatId: 'same-chat', chatPath: '/c/history' })
 +    const generation = new MutableSource({ id: 1 })
 +    const reconnect = vi.fn()
-+    bench({ configureContext: ctx => { ctx.provide('connection', { generation, reconnect } as never) } })
++    bench({ configureContext: (ctx) => { ctx.provide('connection', { generation, reconnect } as never) } })
 +    const content = { draft: { text: 'unsent sidebar draft', references: [] }, files: [new File(['draft'], 'draft.txt')] }
 +    const capture = vi.fn(() => content)
 +    const restore = vi.fn()
@@ -51273,7 +52697,7 @@ index ef041c51b2..d757e2029a 100644
 +    expect(capture).toHaveBeenCalledExactlyOnceWith('embedded-history')
 +    carry.restore(sid('folder-session'))
 +    expect(restore).toHaveBeenCalledExactlyOnceWith('folder-session', content)
-+    expect(reconnect).toHaveBeenCalledOnce()
++    expect(reconnect).toHaveBeenCalledExactlyOnceWith('embedded-target')
 +    carry.dispose()
 +  })
 +
@@ -51301,7 +52725,7 @@ index ef041c51b2..d757e2029a 100644
 +    expect(b.sessions.retain).toHaveBeenCalledWith(sid('embedded-history'), { source: 'mainView' })
 +  })
 +
-+  it.each(['create', 'snapshot'] as const)('overlaps draft creation and follow while waiting for %s before selecting the composer', async (last) => {
++  it.each(['create', 'snapshot'] as const)('displays a confirmed draft without requiring its follow snapshot when %s settles last', async (last) => {
 +    const postMessage = vi.fn<(message: { type: string; sessionId: string; ready?: boolean }, origin: string) => void>()
 +    vi.stubGlobal('window', Object.assign(new EventTarget(), {
 +      parent: { postMessage }, location: { origin: 'http://candidate.test' },
@@ -51317,6 +52741,7 @@ index ef041c51b2..d757e2029a 100644
 +      configureContext: (ctx) => { ctx.provide('connection', { generation } as never) },
 +      configureSessions: (sessions) => {
 +        sessions.create.mockReturnValue(created.promise)
++        sessions.openingState = 'loading'
 +        const retain = sessions.retain.getMockImplementation()!
 +        sessions.retain.mockImplementation((target, options) => {
 +          const reference = retain(target, options)
@@ -51331,12 +52756,20 @@ index ef041c51b2..d757e2029a 100644
 +    expect(b.selectPanel).not.toHaveBeenCalled()
 +    expect(postMessage).not.toHaveBeenCalled()
 +
-+    if (last === 'create') opened.resolve(undefined)
-+    else created.resolve(sid('embedded-draft'))
-+    await setImmediate()
-+    expect(b.selectPanel).not.toHaveBeenCalled()
-+    expect(postMessage).not.toHaveBeenCalled()
++    if (last === 'create') {
++      b.sessions.openingState = 'open'
++      opened.resolve(undefined)
++      await setImmediate()
++      expect(b.selectPanel).not.toHaveBeenCalled()
++      expect(postMessage).not.toHaveBeenCalled()
++    } else {
++      created.resolve(sid('embedded-draft'))
++      await vi.waitFor(() => { expect(postMessage).toHaveBeenCalled() })
++      expect(b.selectPanel).toHaveBeenCalledOnce()
++      expect(b.sessions.retained[1]!.reference.binding.session.getSnapshot().openState).toBe('loading')
++    }
 +
++    b.sessions.openingState = 'open'
 +    opened.resolve(undefined)
 +    created.resolve(sid('embedded-draft'))
 +    await vi.waitFor(() => { expect(postMessage).toHaveBeenCalled() })
@@ -51348,6 +52781,48 @@ index ef041c51b2..d757e2029a 100644
 +      'http://candidate.test',
 +    )
 +    expect(b.sessions.list.listenersSnapshot()).toHaveLength(0)
++  })
++
++  it('waits for native history readiness after reconnecting an already displayed blank Session', async () => {
++    const postMessage = vi.fn()
++    vi.stubGlobal('window', Object.assign(new EventTarget(), {
++      parent: { postMessage }, location: { origin: 'http://candidate.test' },
++    }))
++    vi.stubGlobal('__DSH_EMBEDDED__', true)
++    vi.stubGlobal('__DSH_SESSION_ID__', 'reconnected-draft')
++    vi.stubGlobal('__DSH_WORKSPACE_ROOT__', '/workspace/chat')
++    vi.stubGlobal('__WANGH_WORKSPACE__', { chatPath: '/' })
++    const generation = new MutableSource({ id: 1 })
++    const opened = Promise.withResolvers<undefined>()
++    const b = bench({
++      sessions: sessionState([summary('reconnected-draft', { blank: true })]),
++      configureContext: (ctx) => { ctx.provide('connection', { generation } as never) },
++      configureSessions: (sessions) => {
++        sessions.openingState = 'loading'
++        const retain = sessions.retain.getMockImplementation()!
++        sessions.retain.mockImplementation((target, options) => {
++          const reference = retain(target, options)
++          return { ...reference, ready: opened.promise.then(() => reference.binding) }
++        })
++      },
++    })
++    await vi.waitFor(() => { expect(postMessage).toHaveBeenCalled() })
++    expect(b.sessions.retained[1]!.reference.binding.session.getSnapshot().openState).toBe('loading')
++    expect(b.sessions.create).toHaveBeenCalledOnce()
++    postMessage.mockClear()
++
++    generation.set({ id: 2 })
++    await setImmediate()
++    expect(postMessage).not.toHaveBeenCalled()
++    expect(b.sessions.create).toHaveBeenCalledOnce()
++    expect(b.sessions.retained[1]!.release).toHaveBeenCalledOnce()
++    b.sessions.openingState = 'open'
++    opened.resolve(undefined)
++    await vi.waitFor(() => { expect(postMessage).toHaveBeenCalled() })
++    expect(postMessage).toHaveBeenCalledWith(
++      { type: 'wangh:dsh:runtime-state', sessionId: 'reconnected-draft', ready: true },
++      'http://candidate.test',
++    )
 +  })
 +
 +  it.each(['create', 'snapshot', 'dispose', 'generation'] as const)('releases draft observation after %s failure or cancellation without selecting it', async (cause) => {

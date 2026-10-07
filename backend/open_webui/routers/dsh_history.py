@@ -625,8 +625,12 @@ async def import_history(
         if metadata is None:
             raise HTTPException(status_code=404, detail="WanglabAI chat not found")
         if has_explicit_dsh_binding(metadata.chat):
-            context = await asyncio.to_thread(_resolve_chat_context, user, chat_id)
-            return await _opened_chat(user, context)
+            context = await asyncio.to_thread(
+                _resolve_chat_context, user, chat_id, metadata=metadata
+            )
+            # Opening history is a metadata read. Folder file preparation stays
+            # on send and actual Files access, outside the navigation chain.
+            return await _opened_chat(request, user, context)
         source = await asyncio.to_thread(
             Chats.get_chat_by_id_and_user_id, chat_id, str(user.id)
         )
@@ -639,7 +643,9 @@ async def import_history(
             preferred = (_user_settings_dict(user).get("ui") or {}).get("models") or []
             model_id = next((item for item in preferred if item in catalog), "") or _initial_authorized_model_id(request, catalog)
         files, images = await asyncio.to_thread(_historical_assets, source, user)
-        events = history_events(source, original_model_id, files=files, images=images)
+        events = await asyncio.to_thread(
+            history_events, source, original_model_id, files=files, images=images
+        )
         workspace, directory = await asyncio.to_thread(
             get_conversation_workspace_target,
             {"chat_id": chat_id, "project_id": source.project_id},
@@ -673,16 +679,29 @@ async def import_history(
             protocol=protocol_for_model(catalog[model_id]) if model_id else "openai-completions",
             files=files,
         )
-        return await _opened_chat(user, context)
+        return await _opened_chat(request, user, context)
 
 
-async def _opened_chat(user, context) -> dict:
+async def _opened_chat(request: Request, user, context) -> dict:
+    """Return the chat binding with the host-authored model directory scope."""
     from open_webui.routers.chats import _chat_response_payload
-    from open_webui.routers.dsh_web import _session_value, _workspace_binding_payload
+    from open_webui.routers.dsh_web import (
+        _embedded_model_metadata,
+        _session_value,
+        _workspace_binding_payload,
+    )
 
     result = _chat_response_payload(context.chat, user_id=str(user.id))
     result["chat"]["models"] = [_session_value(context.session, "model_id")]
-    result["workspace"] = await asyncio.to_thread(_workspace_binding_payload, user, context)
+    workspace, model_metadata = await asyncio.gather(
+        asyncio.to_thread(_workspace_binding_payload, user, context),
+        asyncio.to_thread(_embedded_model_metadata, request, user, context),
+    )
+    result["workspace"] = {
+        **workspace,
+        "modelDirectoryCacheKey": model_metadata.get("cache_key"),
+        "modelDirectoryRevision": model_metadata.get("cache_revision"),
+    }
     return result
 
 

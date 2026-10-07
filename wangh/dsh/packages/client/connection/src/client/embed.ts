@@ -11,6 +11,8 @@ import type { SessionId } from '@deepseek-ai/dsh-session/types'
 interface DshEmbedGlobals {
   __DSH_BASE_PATH__?: unknown
   __DSH_STORAGE_NAMESPACE__?: unknown
+  __DSH_MODEL_DIRECTORY_CACHE_KEY__?: unknown
+  __DSH_MODEL_DIRECTORY_REVISION__?: unknown
   __DSH_SESSION_ID__?: unknown
   __DSH_WORKSPACE_ROOT__?: unknown
   __DSH_EMBEDDED__?: unknown
@@ -47,6 +49,30 @@ export interface DshEmbeddedTarget {
   /** The host route represents an unmaterialized, empty conversation. */
   blank: boolean
   workspace: Record<string, unknown>
+  /** Host-authored identity and revision of the permission-filtered model directory. */
+  modelDirectory?: DshModelDirectoryScope
+}
+
+/** Permission-filtered catalog identity supplied by WangH. */
+export interface DshModelDirectoryScope {
+  readonly cacheKey: string
+  readonly revision: string
+}
+
+function modelDirectoryScope(cacheKey: unknown, revision: unknown): DshModelDirectoryScope | undefined {
+  if (typeof cacheKey !== 'string' || cacheKey.trim() === ''
+    || typeof revision !== 'string' || revision.trim() === '') return undefined
+  return { cacheKey, revision }
+}
+
+/**
+ * Read the host-authored model directory authority for the current embedded target.
+ * @returns the current scope, or undefined outside an embed or without both fields.
+ */
+export function dshEmbeddedModelDirectoryScope(): DshModelDirectoryScope | undefined {
+  const host = globals()
+  if (!dshEmbedded()) return undefined
+  return modelDirectoryScope(host.__DSH_MODEL_DIRECTORY_CACHE_KEY__, host.__DSH_MODEL_DIRECTORY_REVISION__)
 }
 
 function globals(): DshEmbedGlobals {
@@ -104,6 +130,10 @@ export function dshEmbeddedTargetMessage(
     || (workspace as Record<string, unknown>).sessionId !== data.sessionId
     || (workspace as Record<string, unknown>).root !== data.workspaceRoot) return null
   const chatTitle = normalizeEmbeddedChatTitle(data.chatTitle)
+  const modelDirectory = modelDirectoryScope(
+    (workspace as Record<string, unknown>).modelDirectoryCacheKey,
+    (workspace as Record<string, unknown>).modelDirectoryRevision,
+  )
   return {
     requestId: data.requestId,
     basePath: data.basePath,
@@ -114,6 +144,7 @@ export function dshEmbeddedTargetMessage(
     ...(chatTitle === undefined ? {} : { chatTitle }),
     blank: (workspace as Record<string, unknown>).chatPath === '/',
     workspace: workspace as Record<string, unknown>,
+    ...(modelDirectory === undefined ? {} : { modelDirectory }),
   }
 }
 
@@ -136,6 +167,8 @@ export function setDshEmbeddedTarget(target: DshEmbeddedTarget): boolean {
   host.__DSH_SESSION_ID__ = target.sessionId
   host.__DSH_WORKSPACE_ROOT__ = target.workspaceRoot
   host.__WANGH_WORKSPACE__ = target.workspace
+  host.__DSH_MODEL_DIRECTORY_CACHE_KEY__ = target.modelDirectory?.cacheKey
+  host.__DSH_MODEL_DIRECTORY_REVISION__ = target.modelDirectory?.revision
   setDshEmbeddedChatTitle(target.chatTitle)
   updateDshEmbeddedModelMetadata(target.sessionId, { provider: 'wangh', model: target.modelId, isImageModel: target.isImageModel })
   return transportChanged
@@ -280,10 +313,19 @@ export function dshEmbedded(): boolean {
 }
 
 /** Update the existing embedded model projection for the currently visible session. */
-export function updateDshEmbeddedModelMetadata(sessionId: string, model: { provider: string; model: string; name?: string | undefined; description?: string | undefined; iconUrl?: string | undefined; isImageModel?: boolean | undefined }): void {
+export function updateDshEmbeddedModelMetadata(sessionId: string, model: {
+  provider: string
+  model: string
+  name?: string | undefined
+  description?: string | undefined
+  iconUrl?: string | undefined
+  isImageModel?: boolean | undefined
+}): void {
   const host = globals()
   if (!dshEmbedded() || host.__DSH_SESSION_ID__ !== sessionId) return
-  host.__DSH_MODEL_IDENTITY__ = { provider: model.provider, model: model.model, name: model.name ?? model.model, isImageModel: model.isImageModel === true }
+  host.__DSH_MODEL_IDENTITY__ = {
+    provider: model.provider, model: model.model, name: model.name ?? model.model, isImageModel: model.isImageModel === true,
+  }
   host.__DSH_MODEL_DESCRIPTION__ = model.description?.trim() || undefined
   const icons = host.__DSH_MODEL_ICON_BY_ID__
   host.__DSH_MODEL_ICON_URL__ = model.iconUrl ?? (typeof icons === 'object' && icons !== null

@@ -241,6 +241,7 @@ async def test_send_promotes_bytes_once_and_retry_reuses_the_same_path(monkeypat
     monkeypatch.setattr(dsh_attachments, "get_db", lambda: nullcontext(db))
     context = SimpleNamespace(chat_id="chat-a", workspace_root="/workspace/project/src")
     monkeypatch.setattr(dsh_web, "_resolve_scoped_surface_context", AsyncMock(return_value=context))
+    monkeypatch.setattr(dsh_web, "_current_folder_file_scope", AsyncMock(return_value=None))
     uploads = []
 
     async def upload(request, owner, selected):
@@ -252,10 +253,62 @@ async def test_send_promotes_bytes_once_and_retry_reuses_the_same_path(monkeypat
     monkeypatch.setattr(dsh_web, "_upload_dsh_workspace_file", upload)
     first = await dsh_attachments.commit_attachment(_request(), "chat-a", record.id, user)
     second = await dsh_attachments.commit_attachment(_request(), "chat-a", record.id, user)
-    assert first == second == {"path": "invoice copy.pdf", "size": 12}
+    assert first == second == {"path": "invoice copy.pdf", "size": 12,
+        "absolute_path": "/workspace/project/src/invoice copy.pdf"}
     assert uploads == [("invoice copy.pdf", b"%PDF-fixture", "owner", str(Path(context.workspace_root) / Path(relative).parent))]
     assert Path(record.path).exists()
     db.commit.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_moved_chat_and_branch_commit_one_shared_folder_file(monkeypatch, cache):
+    user, records = cache
+    staged = await _stage(user, "notes.txt", b"shared", b"relative_path=research/notes.txt")
+    record = records[staged["id"]]
+    db = MagicMock()
+    db.query.return_value.filter_by.return_value.with_for_update.return_value.first.return_value = record
+    monkeypatch.setattr(dsh_attachments, "get_db", lambda: nullcontext(db))
+    contexts = [SimpleNamespace(chat_id=chat, workspace_root=f"/workspace/chats/{chat}") for chat in ("parent", "branch")]
+    monkeypatch.setattr(dsh_web, "_resolve_scoped_surface_context", AsyncMock(side_effect=contexts))
+    monkeypatch.setattr(dsh_web, "_current_folder_file_scope", AsyncMock(return_value=SimpleNamespace(root="/workspace/folders/ral")))
+    uploads = []
+
+    async def upload(request, owner, selected):
+        async with request.form() as form:
+            uploads.append((request.query_params["directory"], await form["file"].read()))
+        return {"path": ".folder-files/research/notes.txt", "absolute_path": "/workspace/folders/ral/research/notes.txt"}
+
+    monkeypatch.setattr(dsh_web, "_upload_dsh_workspace_file", upload)
+    first = await dsh_attachments.commit_attachment(_request(), "parent", record.id, user)
+    second = await dsh_attachments.commit_attachment(_request(), "branch", record.id, user)
+    assert first == second
+    assert uploads == [("/workspace/folders/ral/research", b"shared")]
+    assert Path(record.path).read_bytes() == b"shared"
+    db.commit.assert_called_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("same_root", [True, False])
+async def test_legacy_attachment_receipt_reuses_only_its_actual_destination(monkeypatch, cache, same_root):
+    user, records = cache
+    staged = await _stage(user, "notes.txt", b"shared")
+    record = records[staged["id"]]
+    previous = "/workspace/folders/ral" if same_root else "/workspace/chats/old"
+    receipt = {"path": "notes.txt", "absolute_path": f"{previous}/notes.txt"}
+    record.meta["data"]["destinations"] = {"parent:/workspace/chats/old": receipt}
+    db = MagicMock()
+    db.query.return_value.filter_by.return_value.with_for_update.return_value.first.return_value = record
+    monkeypatch.setattr(dsh_attachments, "get_db", lambda: nullcontext(db))
+    context = SimpleNamespace(chat_id="branch", workspace_root="/workspace/chats/old")
+    monkeypatch.setattr(dsh_web, "_resolve_scoped_surface_context", AsyncMock(return_value=context))
+    monkeypatch.setattr(dsh_web, "_current_folder_file_scope", AsyncMock(return_value=SimpleNamespace(root="/workspace/folders/ral")))
+    uploaded = {"path": ".folder-files/notes.txt", "absolute_path": "/workspace/folders/ral/notes.txt"}
+    upload = AsyncMock(return_value=uploaded)
+    monkeypatch.setattr(dsh_web, "_upload_dsh_workspace_file", upload)
+    result = await dsh_attachments.commit_attachment(_request(), "branch", record.id, user)
+    assert result == (receipt if same_root else uploaded)
+    assert upload.await_count == (0 if same_root else 1)
+    assert record.meta["data"]["destinations"]["parent:/workspace/chats/old"] == receipt
 
 
 @pytest.mark.asyncio

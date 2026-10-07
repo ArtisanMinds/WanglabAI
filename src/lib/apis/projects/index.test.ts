@@ -1,15 +1,107 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { updateFolderParentIdById, updateFolderIsExpandedById } from '$lib/apis/folders';
 
 import {
 	createWanglabProject,
 	deleteWanglabProject,
+	getWorkspaceFiles,
+	invalidateWorkspacePreparation,
 	listWanglabProjectChats,
 	listWanglabProjects,
+	prepareWorkspaceFolder,
 	updateWanglabProject
 } from './index';
 
 afterEach(() => {
+	invalidateWorkspacePreparation();
 	vi.unstubAllGlobals();
+});
+
+describe('standalone shared folder preparation', () => {
+	const folder = { projectId: null, folderId: 'work' };
+	const prepared = { root: '/home/user/workspace/.folders/work', supported: true };
+	const response = (payload: unknown) => ({ ok: true, status: 200, json: async () => payload });
+
+	it('prepares before listing and shares the pending request with a folder chooser', async () => {
+		let complete!: (value: ReturnType<typeof response>) => void;
+		const fetchMock = vi.fn((url: string) => url.includes('/prepare?')
+			? new Promise<ReturnType<typeof response>>((resolve) => { complete = resolve; })
+			: Promise.resolve(response({ entries: [{ name: 'same (1).md', path: 'same (1).md' }] })));
+		vi.stubGlobal('fetch', fetchMock);
+
+		const browser = getWorkspaceFiles('token', folder, '.');
+		const chooser = getWorkspaceFiles('token', folder, 'nested');
+		expect(fetchMock).toHaveBeenCalledTimes(1);
+		expect(fetchMock).toHaveBeenCalledWith(expect.stringMatching(/\/workspace\/prepare\?folder_id=work$/),
+			expect.objectContaining({ method: 'POST' }));
+		complete(response(prepared));
+		await Promise.all([browser, chooser]);
+		await getWorkspaceFiles('token', folder, '.');
+		expect(fetchMock.mock.calls.filter(([url]) => url.includes('/prepare?'))).toHaveLength(1);
+		expect(fetchMock.mock.calls.filter(([url]) => url.includes('/list?'))).toHaveLength(3);
+	});
+
+	it('reuses the same completed result so a view invalidates its query cache once', async () => {
+		const fetchMock = vi.fn().mockResolvedValue(response(prepared));
+		vi.stubGlobal('fetch', fetchMock);
+		const first = await prepareWorkspaceFolder('token', folder);
+		expect(await prepareWorkspaceFolder('token', folder)).toBe(first);
+		expect(fetchMock).toHaveBeenCalledTimes(1);
+		invalidateWorkspacePreparation('work');
+		await prepareWorkspaceFolder('token', folder);
+		expect(fetchMock).toHaveBeenCalledTimes(2);
+	});
+
+	it('does not list an empty root or cache a failed preparation', async () => {
+		const fetchMock = vi.fn()
+			.mockResolvedValueOnce({ ok: false, status: 503, text: async () => JSON.stringify({ detail: 'Please try again.' }) })
+			.mockResolvedValueOnce(response(prepared))
+			.mockResolvedValueOnce(response({ entries: [{ name: 'old-file.md' }] }));
+		vi.stubGlobal('fetch', fetchMock);
+		await expect(getWorkspaceFiles('token', folder, '.')).rejects.toThrow('Please try again.');
+		expect(fetchMock).toHaveBeenCalledTimes(1);
+		await expect(getWorkspaceFiles('token', folder, '.')).resolves.toEqual({ entries: [{ name: 'old-file.md' }] });
+		expect(fetchMock.mock.calls.filter(([url]) => String(url).includes('/prepare?'))).toHaveLength(2);
+	});
+
+	it('an aborted directory view does not cancel another view preparing the same folder', async () => {
+		let complete!: (value: ReturnType<typeof response>) => void;
+		const fetchMock = vi.fn((url: string) => url.includes('/prepare?')
+			? new Promise<ReturnType<typeof response>>((resolve) => { complete = resolve; })
+			: Promise.resolve(response({ entries: [] })));
+		vi.stubGlobal('fetch', fetchMock);
+		const controller = new AbortController();
+		const stopped = expect(getWorkspaceFiles('token', folder, '.', controller.signal)).rejects.toThrow();
+		const active = getWorkspaceFiles('token', folder, 'nested');
+		controller.abort();
+		complete(response(prepared));
+		await stopped;
+		await active;
+		expect(fetchMock).toHaveBeenCalledTimes(2);
+		expect(fetchMock.mock.calls[0][1]).not.toHaveProperty('signal');
+	});
+
+	it('isolates preparation between accounts and never prepares a private no-folder chat', async () => {
+		const fetchMock = vi.fn().mockResolvedValue(response(prepared));
+		vi.stubGlobal('fetch', fetchMock);
+		await prepareWorkspaceFolder('owner-token', folder);
+		await prepareWorkspaceFolder('other-token', folder);
+		await getWorkspaceFiles('other-token', { projectId: null, chatId: 'private' }, '.');
+		expect(fetchMock.mock.calls.filter(([url]) => String(url).includes('/prepare?'))).toHaveLength(2);
+		expect(fetchMock.mock.calls[2][0]).toContain('chat_id=private');
+	});
+
+	it('reprepares after a folder binding changes but keeps readiness when only expansion changes', async () => {
+		const fetchMock = vi.fn().mockResolvedValue(response(prepared));
+		vi.stubGlobal('fetch', fetchMock);
+		await prepareWorkspaceFolder('token', folder);
+		await updateFolderIsExpandedById('token', 'work', true);
+		await prepareWorkspaceFolder('token', folder);
+		expect(fetchMock.mock.calls.filter(([url]) => String(url).includes('/prepare?'))).toHaveLength(1);
+		await updateFolderParentIdById('token', 'work', 'parent');
+		await prepareWorkspaceFolder('token', folder);
+		expect(fetchMock.mock.calls.filter(([url]) => String(url).includes('/prepare?'))).toHaveLength(2);
+	});
 });
 
 describe('Wanglab project API', () => {

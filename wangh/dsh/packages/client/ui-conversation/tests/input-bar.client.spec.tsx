@@ -717,7 +717,7 @@ describe('Enter semantics', () => {
     expect(sink).not.toHaveBeenCalled()
   })
 
-  it('confirms manual compaction, shows progress, and preserves the resident draft', async () => {
+  it.each(['success', 'failure'])('settles %s manual compaction and preserves the resident draft', async outcome => {
     const pending = Promise.withResolvers<boolean>()
     const compact = vi.fn(() => pending.promise)
     const { view, textarea, shell, sink } = bench({ draft: 'Keep this draft', compact,
@@ -738,8 +738,14 @@ describe('Enter semantics', () => {
     expect((view.getByRole('button', { name: '压缩对话历史' }) as HTMLButtonElement).disabled).toBe(true)
     expect(shell.snapshot.draft).toBe('Keep this draft')
     expect(view.container.querySelector('[data-composer-input]')).toBe(textarea)
-    await act(async () => { pending.resolve(true); await pending.promise })
+    await act(async () => {
+      if (outcome === 'success') pending.resolve(true)
+      else pending.reject(new Error('Compaction request failed'))
+      await Promise.allSettled([pending.promise])
+    })
     expect(trigger.getAttribute('aria-busy')).toBe('false')
+    expect((view.getByRole('button', { name: '压缩对话历史' }) as HTMLButtonElement).disabled).toBe(false)
+    if (outcome === 'failure') expect(view.getByText('Compaction request failed')).toBeTruthy()
     expect(sink).not.toHaveBeenCalled()
   })
 

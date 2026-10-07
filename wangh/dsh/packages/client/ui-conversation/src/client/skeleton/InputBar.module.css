@@ -16,6 +16,8 @@
   justify-content: center;
   gap: 12px;
   max-width: 100%;
+  box-sizing: border-box;
+  min-height: calc(26px + var(--dsh-content-font-delta-secondary, 0px));
   padding-top: 4px;
 }
 

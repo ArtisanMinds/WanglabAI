@@ -8,6 +8,54 @@ import { FakeGenerationSource } from './fake-generation.client.ts'
 const FAST = { backoffBaseMs: 10, backoffFactor: 2, backoffMaxMs: 80, generationReadyTimeoutMs: 500 }
 
 describe('connection lifecycle', () => {
+  it('uses planned retarget once and invalidates after subsequent physical loss', async () => {
+    const source = new FakeGenerationSource()
+    const connected = vi.fn()
+    const warning = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    const controller = new ConnectionController(source.source, { onConnected: connected }, FAST)
+    controller.start()
+    try {
+      await vi.waitFor(() => { expect(connected).toHaveBeenLastCalledWith({ home: '/h' }, 'connected') })
+      controller.reconnect('embedded-target')
+      await vi.waitFor(() => { expect(connected).toHaveBeenLastCalledWith({ home: '/h' }, 'embedded-target') })
+      source.fail(new Error('physical loss'))
+      await vi.waitFor(() => { expect(connected).toHaveBeenLastCalledWith({ home: '/h' }, 'reconnected') })
+    } finally { controller.stop(); warning.mockRestore() }
+  })
+
+  it('does not carry a failed planned retarget into its retry', async () => {
+    const source = new FakeGenerationSource()
+    const open = vi.fn(source.source)
+    const connected = vi.fn()
+    const warning = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    const controller = new ConnectionController(open, { onConnected: connected }, FAST)
+    controller.start()
+    try {
+      await vi.waitFor(() => { expect(connected).toHaveBeenCalledOnce() })
+      source.holdReady = true
+      controller.reconnect('embedded-target')
+      await vi.waitFor(() => { expect(open).toHaveBeenCalledTimes(2); expect(source.activeCount).toBe(1) })
+      source.fail(new Error('target unavailable'))
+      await vi.waitFor(() => { expect(open).toHaveBeenCalledTimes(3); expect(source.activeCount).toBe(1) })
+      source.releaseReady()
+      await vi.waitFor(() => { expect(connected).toHaveBeenLastCalledWith({ home: '/h' }, 'reconnected') })
+    } finally { controller.stop(); warning.mockRestore() }
+  })
+
+  it('does not preserve a retarget superseded by an ordinary reconnect', async () => {
+    const source = new FakeGenerationSource()
+    const connected = vi.fn()
+    const warning = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    const controller = new ConnectionController(source.source, { onConnected: connected }, FAST)
+    controller.start()
+    try {
+      await vi.waitFor(() => { expect(connected).toHaveBeenCalledOnce() })
+      controller.reconnect('embedded-target')
+      controller.reconnect()
+      await vi.waitFor(() => { expect(connected).toHaveBeenLastCalledWith({ home: '/h' }, 'reconnected') })
+    } finally { controller.stop(); warning.mockRestore() }
+  })
+
   it('announces connected with the Host facts from generation readiness', async () => {
     const source = new FakeGenerationSource()
     const homes: string[] = []
@@ -661,7 +709,7 @@ describe('connection lifecycle', () => {
       expect(signals).toHaveLength(2)
       report[1]!({ home: '/fresh' })
       await vi.advanceTimersByTimeAsync(0)
-      expect(connected).toHaveBeenCalledExactlyOnceWith({ home: '/fresh' })
+      expect(connected).toHaveBeenCalledExactlyOnceWith({ home: '/fresh' }, 'reconnected')
       expect(states).toEqual(['connecting', 'connected'])
       expect(vi.getTimerCount()).toBe(0)
     } finally {

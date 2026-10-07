@@ -6,6 +6,10 @@ const conversationCss = readFileSync(fileURLToPath(new URL(
   '../src/client/skeleton/ConversationRoot.module.css',
   import.meta.url,
 )), 'utf8')
+const conversationSource = readFileSync(fileURLToPath(new URL(
+  '../src/client/skeleton/ConversationRoot.tsx',
+  import.meta.url,
+)), 'utf8')
 
 /** Return one stylesheet rule body for an exact class selector. */
 function rule(css: string, selector: string): string {
@@ -14,22 +18,21 @@ function rule(css: string, selector: string): string {
   return match?.[1] ?? ''
 }
 
-describe('conversation width handle styles', () => {
-  it('keeps the gutter hit target narrow', () => {
-    const handle = rule(conversationCss, '.widthHandle')
-    expect(handle).toMatch(/width:\s*min\(\s*10px/)
+describe('conversation preference-controlled width styles', () => {
+  it('keeps width drag targets out of the conversation', () => {
+    expect(conversationCss).not.toMatch(/\.widthHandle\b/)
+    expect(conversationSource).not.toContain('widthHandle')
   })
 
-  it('keeps the hover indicator compact', () => {
-    const indicator = rule(conversationCss, '.widthHandle::after')
-    expect(indicator).toMatch(/width:\s*2px/)
-    expect(indicator).toContain('var(--dsw-alias-scrollbar-bg-l1)')
-    expect(indicator).not.toContain('var(--dsw-alias-scrollbar-hover-l1)')
-    expect(indicator).toContain('var(--dsh-width-handle-pointer-y, 50%) - 36px')
-    expect(indicator).toContain('var(--dsh-width-handle-pointer-y, 50%) + 36px')
+  it('shares the preference width axis with the composer', () => {
+    const body = rule(conversationCss, '.body')
+    expect(body).toMatch(/--dsh-chat-content-width:\s*var\(\s*--dsh-chat-user-width,/)
+    expect(body).toContain('--dsh-composer-card-max-width: calc(var(--dsh-chat-content-width) + 32px)')
   })
 
-  it('keeps the indicator above the composer after drag capture begins', () => {
-    expect(conversationCss).toMatch(/\.widthHandle\[data-dragging\]\s*\{[^}]*z-index:\s*8/s)
+  it('keeps embedded preference widths inside the viewport', () => {
+    const body = rule(conversationCss, '.embeddedBody')
+    expect(body).toContain('--dsh-chat-content-width: min(calc(100% - 32px), var(--dsh-chat-user-width, 748px))')
+    expect(body).toContain('--dsh-composer-card-max-width: min(calc(100% - 16px), calc(var(--dsh-chat-content-width) + 32px))')
   })
 })

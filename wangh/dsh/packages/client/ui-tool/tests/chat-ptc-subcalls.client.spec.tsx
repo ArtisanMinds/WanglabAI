@@ -15,6 +15,9 @@ import {
   ConversationEventRegistry, ConversationViewRegistry, EMPTY_CONVERSATION_SNAPSHOT, type ConvViewOwnerProps,
 } from '@deepseek-ai/dsh-client-ui-conversation/client'
 import { en as conversationEn, NS as CONVERSATION_NS, zh as conversationZh } from '@deepseek-ai/dsh-client-ui-conversation/src/client/locales.ts'
+import { ComposerBlockRegistry } from '@deepseek-ai/dsh-client-ui-conversation/src/client/input/blocks.ts'
+import { InputHub } from '@deepseek-ai/dsh-client-ui-conversation/src/client/input/hub.ts'
+import { ConversationController } from '@deepseek-ai/dsh-client-ui-conversation/src/client/service.ts'
 import { apply as applyChat, inject as injectChat } from '@deepseek-ai/dsh-client-ui-chat/client'
 import { PartialArguments } from '@deepseek-ai/dsh-util-values'
 import { apply as applyTool, inject as injectTool } from '../src/client/apply.ts'
@@ -138,6 +141,11 @@ async function bench(snapshot: ChatSnapshot) {
   ctx.provide('locale', locale)
   locale.register(CONVERSATION_NS, { zh: conversationZh, en: conversationEn })
   runtime.slots.installLocale(locale)
+  await ctx.plugin(ConversationController, {
+    input: new InputHub(ctx, locale.bind(CONVERSATION_NS)),
+    blocks: new ComposerBlockRegistry(),
+    maxConcurrentFileUploads: 2,
+  }).await()
 
   await runtime.root.declare(ROOT_CHILDREN, AppRoot)
   await runtime.mount({ inject: [...injectChat], apply: applyChat })

@@ -302,6 +302,8 @@ def route(monkeypatch, source):
     monkeypatch.setattr(dsh_web, "_resolve_target", AsyncMock(return_value=target))
     monkeypatch.setattr(dsh_web, "_target_rpc", rpc)
     monkeypatch.setattr(history, "_bind_history", binding)
+    prepare = AsyncMock()
+    monkeypatch.setattr(dsh_web, "_prepare_execution_workspace", prepare)
     monkeypatch.setattr(
         history,
         "get_conversation_workspace_target",
@@ -317,7 +319,14 @@ def route(monkeypatch, source):
         "_workspace_binding_payload",
         Mock(return_value={"chatId": source.id, "sessionId": "history-060-old-image"}),
     )
-    return SimpleNamespace(read=read, metadata=metadata, catalog=catalog, rpc=rpc, binding=binding)
+    model_metadata = Mock(return_value={
+        "cache_key": "existing-owner-key", "cache_revision": "existing-authorized-revision",
+    })
+    monkeypatch.setattr(dsh_web, "_embedded_model_metadata", model_metadata)
+    return SimpleNamespace(
+        read=read, metadata=metadata, catalog=catalog, rpc=rpc, binding=binding,
+        prepare=prepare, model_metadata=model_metadata,
+    )
 
 
 def invoke(user=None):
@@ -335,7 +344,11 @@ def test_service_import_finishes_before_binding_and_uses_saved_workspace(route):
 
     route.rpc.side_effect = rpc
     opened = invoke()
-    assert opened["workspace"] == {"chatId": "old-image", "sessionId": "history-060-old-image"}
+    assert opened["workspace"] == {
+        "chatId": "old-image", "sessionId": "history-060-old-image",
+        "modelDirectoryCacheKey": "existing-owner-key",
+        "modelDirectoryRevision": "existing-authorized-revision",
+    }
     assert opened["id"] == "old-image"
     assert opened["chat"]["history"] == {"messages": {}, "currentId": None}
     route.read.assert_called_once_with("old-image", "owner")
@@ -344,6 +357,7 @@ def test_service_import_finishes_before_binding_and_uses_saved_workspace(route):
     assert payload["cwd"] == "/workspace/project/src"
     assert payload["agentPreset"] == "minimal"
     assert route.binding.call_args.kwargs["root"] == payload["cwd"]
+    route.prepare.assert_not_called()
 
 
 def test_import_failure_keeps_original_chat_unbound(route):
@@ -351,6 +365,7 @@ def test_import_failure_keeps_original_chat_unbound(route):
     with pytest.raises(RuntimeError, match="flush failed"):
         invoke()
     route.binding.assert_not_called()
+    route.prepare.assert_not_called()
 
 
 def test_import_requires_owned_chat_before_loading_history_or_model_catalog(route):
@@ -361,17 +376,63 @@ def test_import_requires_owned_chat_before_loading_history_or_model_catalog(rout
     route.read.assert_not_called()
     route.catalog.assert_not_called()
     route.rpc.assert_not_called()
+    route.prepare.assert_not_called()
     route.binding.assert_not_called()
+    route.model_metadata.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("already_bound", [True, False])
+async def test_history_binding_keeps_authorized_catalog_scope_for_resident_retarget(route, monkeypatch, already_bound):
+    context = route.binding.return_value
+    if already_bound:
+        route.metadata.return_value = context.chat
+        monkeypatch.setattr(dsh_web, "_resolve_chat_context", Mock(return_value=context))
+    request = SimpleNamespace()
+    user = SimpleNamespace(id="owner", role="user")
+    opened = await history.import_history(request, "old-image", user)
+    assert opened["workspace"]["modelDirectoryCacheKey"] == "existing-owner-key"
+    assert opened["workspace"]["modelDirectoryRevision"] == "existing-authorized-revision"
+    route.model_metadata.assert_called_once_with(request, user, context)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("already_bound", [True, False])
+async def test_history_navigation_finishes_while_folder_preparation_is_blocked(route, monkeypatch, already_bound):
+    gate = asyncio.Event()
+
+    async def blocked_prepare(*_args, **_kwargs):
+        await gate.wait()
+
+    prepare = AsyncMock(side_effect=blocked_prepare)
+    monkeypatch.setattr(dsh_web, "_prepare_execution_workspace", prepare)
+    if already_bound:
+        context = route.binding.return_value
+        route.metadata.return_value = context.chat
+        monkeypatch.setattr(dsh_web, "_resolve_chat_context", Mock(return_value=context))
+    # The event remains unset: awaiting or scheduling the folder import would
+    # either stall this request or make prepare.call_count nonzero.
+    opened = await asyncio.wait_for(history.import_history(
+        SimpleNamespace(), "old-image", SimpleNamespace(id="owner", role="user")), timeout=0.5)
+    assert opened["id"] == "old-image" and not gate.is_set()
+    prepare.assert_not_called()
+    if not already_bound:
+        payload = route.rpc.call_args.args[2]
+        assert payload["cwd"] == route.binding.call_args.kwargs["root"] == "/workspace/project/src"
 
 
 def test_already_bound_chat_uses_metadata_without_reading_historical_json(route, monkeypatch):
     context = route.binding.return_value
     route.metadata.return_value = context.chat
-    monkeypatch.setattr(dsh_web, "_resolve_chat_context", Mock(return_value=context))
+    resolve = Mock(return_value=context)
+    monkeypatch.setattr(dsh_web, "_resolve_chat_context", resolve)
     assert invoke()["id"] == "old-image"
+    route.metadata.assert_called_once_with("old-image", "owner")
+    assert resolve.call_args.kwargs == {"metadata": context.chat}
     route.read.assert_not_called()
     route.catalog.assert_not_called()
     route.rpc.assert_not_called()
+    route.prepare.assert_not_called()
 
 
 def test_non_image_history_uses_the_same_import_route(route):

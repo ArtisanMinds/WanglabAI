@@ -1,4 +1,5 @@
 import asyncio
+import hashlib
 import json
 import logging
 import mimetypes
@@ -30,6 +31,7 @@ from open_webui.utils.agent_workspace import (
     AGENT_CONVERSATION_WORKSPACE_DIRECTORY,
     general_workspace_path,
     conversation_workspace_path,
+    normalize_workspace_root,
     project_workspace_path,
     workspace_key,
 )
@@ -41,6 +43,7 @@ DEFAULT_UPLOAD_DIRECTORY = AGENT_WORKSPACE_ATTACHMENTS_DIRECTORY
 Projects = ProjectsTable()
 _workspace_roots_ready: set[tuple[str, str]] = set()
 CONVERSATION_FILES_DIRECTORY = ".conversation-files"
+PRIVATE_WORKSPACE_DIRECTORIES = frozenset({".wangh", ".wangh-runtime", ".wangh-trash", ".dsh", ".cache", ".composer", "__pycache__"})
 
 
 def _agent_terminal_id(request: Request, user) -> str:
@@ -79,6 +82,7 @@ class WorkspaceFileSource:
     title: str
     root: str
     project_id: int | None = None
+    shared: bool = False
 
     @property
     def path(self) -> str:
@@ -132,6 +136,8 @@ class WorkspaceScope:
             for source in self.sources:
                 if path == source.path or path.startswith(f"{source.path}/"):
                     relative = path[len(source.path):].lstrip("/") or "."
+                    if any(part in PRIVATE_WORKSPACE_DIRECTORIES for part in PurePosixPath(relative).parts):
+                        raise HTTPException(status_code=404, detail="Private conversation files are unavailable")
                     return WorkspaceScope(self.user_id, source.project_id, None, source.root), relative
             raise HTTPException(status_code=404, detail="Conversation files are no longer in this folder")
         return self, path
@@ -140,7 +146,8 @@ class WorkspaceScope:
 def _folder_workspace_scope(user, folder_id: str) -> WorkspaceScope:
     user_id = str(user.id)
     folders = Folders.get_folders_by_user_id(user_id) or []
-    binding = folder_workspace_bindings(folders).get(folder_id)
+    bindings = folder_workspace_bindings(folders)
+    binding = bindings.get(folder_id)
     if binding is None:
         raise HTTPException(status_code=404, detail="Workspace folder not found")
     project = None
@@ -154,6 +161,7 @@ def _folder_workspace_scope(user, folder_id: str) -> WorkspaceScope:
         rows = db.query(
             Chat.id, Chat.title, Chat.project_id,
             AgentSession.context_state["workspace_root"].as_string().label("workspace_root"),
+            AgentSession.context_state["workspace_roots"].label("workspace_roots"),
         ).outerjoin(
             AgentSession, and_(AgentSession.chat_id == Chat.id, AgentSession.user_id == user_id),
         ).filter(Chat.user_id == user_id, Chat.folder_id == folder_id).order_by(
@@ -161,15 +169,39 @@ def _folder_workspace_scope(user, folder_id: str) -> WorkspaceScope:
         ).all()
     sources = []
     seen = {binding.root}
+    shared_roots = {
+        item.root for item in bindings.values()
+    }
+    shared_roots.update(
+        project_workspace_path(item.project_id)
+        for item in bindings.values()
+        if item.project_id is not None
+    )
     for row in rows:
         try:
             root = conversation_workspace_path(row.project_id, user_id, row.id, workspace_root=row.workspace_root)
         except ValueError:
             continue
-        if root in seen or PurePosixPath(root).is_relative_to(binding.root):
-            continue
-        seen.add(root)
-        sources.append(WorkspaceFileSource(row.id, row.title or "New Chat", root, row.project_id))
+        previous = row.workspace_roots
+        if isinstance(previous, str):
+            try:
+                previous = json.loads(previous)
+            except (TypeError, ValueError):
+                previous = []
+        previous = previous if isinstance(previous, list) else []
+        for candidate in [root, *previous]:
+            try:
+                candidate = normalize_workspace_root(candidate)
+            except ValueError:
+                continue
+            if candidate in seen or PurePosixPath(candidate).is_relative_to(binding.root):
+                continue
+            seen.add(candidate)
+            source_id = row.id if candidate == root else "legacy-" + hashlib.sha256(candidate.encode()).hexdigest()[:16]
+            is_shared = any(PurePosixPath(candidate).is_relative_to(shared_root)
+                for shared_root in {*shared_roots, f"{AGENT_WORKSPACE_ROOT}/.projects", f"{AGENT_WORKSPACE_ROOT}/.folders"})
+            sources.append(WorkspaceFileSource(source_id, row.title or "New Chat", candidate,
+                row.project_id, is_shared))
     return WorkspaceScope(user_id, binding.project_id, project, binding.root, folder_id, tuple(sources))
 
 
@@ -398,6 +430,64 @@ async def _ensure_workspace_root(
     _workspace_roots_ready.add(cache_key)
 
 
+async def ensure_shared_folder_workspace(request: Request, user, scope: WorkspaceScope) -> dict:
+    """Import legacy files only during an explicit binding mutation."""
+    if str(user.id) != scope.user_id or scope.folder_id is None:
+        raise HTTPException(status_code=403, detail="Shared workspace ownership is required")
+    await _ensure_workspace_root(request, user, scope)
+    imports = []
+    for source in sorted(scope.sources, key=lambda value: value.root):
+        private_root = PurePosixPath(AGENT_WORKSPACE_ROOT, AGENT_CONVERSATION_WORKSPACE_DIRECTORY)
+        if source.root == scope.root or source.shared or not PurePosixPath(source.root).is_relative_to(private_root):
+            continue
+        proxied = _request_with(request, method="POST", body=json.dumps({
+            "source": source.root, "destination": scope.root,
+        }).encode())
+        try:
+            result, _ = await _proxy_json(proxied, user, "files/import")
+        except HTTPException as error:
+            if error.status_code not in {404, 405}:
+                raise
+            # Live executors outlast WebUI releases. Preserve conversation
+            # access until the executor supports the same physical import.
+            return {"root": scope.root, "supported": False, "imports": imports}
+        if result.get("source") != source.root or result.get("destination") != scope.root:
+            raise HTTPException(status_code=502, detail="Invalid workspace import response")
+        imports.append(result)
+    return {"root": scope.root, "supported": True, "imports": imports}
+
+
+async def resolve_imported_workspace_path(request: Request, user, scope: WorkspaceScope, path: str) -> str:
+    """Resolve retained historical addresses without mutating either root."""
+    if path == scope.root or path.startswith(f"{scope.root}/"):
+        return path
+    if not any(path == source.root or path.startswith(f"{source.root}/") for source in scope.sources):
+        return path
+    proxied = _request_with(request, method="GET", query={"root": scope.root, "path": path})
+    try:
+        value, _ = await _proxy_json(proxied, user, "files/import/resolve")
+    except HTTPException as error:
+        if error.status_code in {404, 405}:
+            return path
+        raise
+    candidate = value.get("path")
+    if candidate == path:
+        return path
+    if not isinstance(candidate, str) or not candidate.startswith(f"{scope.root}/") and candidate != scope.root:
+        raise HTTPException(502, "Invalid workspace import address")
+    scope.relative_path(candidate)
+    return candidate
+
+
+async def _resolved_workspace_path(request, user, scope, path):
+    physical, relative = scope.resolve_path(path)
+    if physical is not scope:
+        resolved = await resolve_imported_workspace_path(request, user, scope, physical.terminal_path(relative))
+        if resolved == scope.root or resolved.startswith(f"{scope.root}/"):
+            return scope, scope.relative_path(resolved)
+    return physical, relative
+
+
 async def _list(request: Request, user, directory: str, scope: WorkspaceScope) -> dict:
     proxied = _request_with(
         request,
@@ -422,7 +512,7 @@ def _directory_listing(directory: str, payload: dict) -> dict:
     projected = [
         _entry(directory, item)
         for item in entries
-        if isinstance(item, dict) and item.get("name") not in {".wangh", ".wangh-runtime", ".wangh-trash", ".dsh"}
+        if isinstance(item, dict) and item.get("name") not in PRIVATE_WORKSPACE_DIRECTORIES
     ]
     return {"path": directory, "entries": projected}
 
@@ -460,29 +550,21 @@ async def _list_many(request: Request, user, directories: list[tuple[WorkspaceSc
 async def list_workspace_directory(
     request: Request, user, path: str, scope: WorkspaceScope, *, include_storage: bool = False,
 ) -> dict:
-    """One folder inventory for REST and native Files, with original addresses."""
+    """List the physical folder root; retain older file addresses for history."""
     if path == CONVERSATION_FILES_DIRECTORY and scope.folder_id is not None:
-        return {"path": path, "entries": [
-            {"name": source.title, "path": source.path, "type": "directory",
-             "absolute_path": source.root, "source_chat_id": source.chat_id, "shared": True}
-            for source in scope.sources
-        ]}
-    physical, relative = scope.resolve_path(path)
+        return {"path": path, "entries": []}
+    physical, relative = await _resolved_workspace_path(request, user, scope, path)
     requests = [
         asyncio.to_thread(_stored_file_sources, physical.user_id, physical.root),
     ]
-    if path == "." and scope.sources:
-        directories = [(scope, "."), *[
-            (WorkspaceScope(scope.user_id, source.project_id, None, source.root), ".")
-            for source in scope.sources
-        ]]
-        requests.insert(0, _list_many(request, user, directories))
-    else:
-        requests.insert(0, _list(request, user, relative, physical))
+    # Folder Files is backed by the folder's physical root. Legacy execution
+    # roots remain authorized through ``resolve_path`` for existing history
+    # references, but are never rendered as chat-title directories here.
+    requests.insert(0, _list(request, user, relative, physical))
     if include_storage:
         requests.append(_storage(request, user, physical, directory=relative))
     result, stored_sources, *storage_results = await asyncio.gather(*requests)
-    listing = result[scope.root] if path == "." and scope.sources else result
+    listing = result
     entries = []
     for item in listing["entries"]:
         physical_path = item["path"]
@@ -492,12 +574,6 @@ async def list_workspace_directory(
         if physical_path in stored_sources:
             entry["source_file_id"] = stored_sources[physical_path]
         entries.append(entry)
-    if path == "." and scope.sources:
-        entries.extend(
-            {"name": source.title, "path": source.path, "type": "directory",
-             "absolute_path": source.root, "source_chat_id": source.chat_id, "shared": True}
-            for source in scope.sources if result[source.root]["entries"]
-        )
     projected = {"path": path, "entries": entries}
     if include_storage:
         storage = storage_results[0]
@@ -510,6 +586,8 @@ async def list_workspace_directory(
 
 def _mutable_workspace_path(scope: WorkspaceScope, path: str) -> tuple[WorkspaceScope, str]:
     physical, relative = scope.resolve_path(path)
+    if physical is not scope:
+        raise HTTPException(status_code=409, detail="Legacy workspace paths are read-only; use the shared folder root")
     if relative == ".":
         raise HTTPException(status_code=400, detail="Conversation file directories cannot be renamed or deleted")
     return physical, relative
@@ -692,7 +770,7 @@ async def workspace_source_chats(
 ):
     scope = await asyncio.to_thread(_workspace_scope, user, project_id, folder_id=folder_id, chat_id=chat_id)
     path = _relative_path(path)
-    scope, path = scope.resolve_path(path)
+    scope, path = await _resolved_workspace_path(request, user, scope, path)
     related = await asyncio.to_thread(_source_chats, user, scope, path, file_id, set())
     if not related and not file_id and scope.metered:
         from open_webui.routers.chats import _search_harness_chats
@@ -800,7 +878,12 @@ async def upload_workspace_file(
     chat_id: str | None = None,
 ):
     scope = _workspace_scope(user, project_id, folder_id=folder_id, chat_id=chat_id)
-    scope, directory = scope.resolve_path(_relative_path(directory, allow_root=True))
+    directory = _relative_path(directory, allow_root=True)
+    if scope.folder_id is not None and directory == DEFAULT_UPLOAD_DIRECTORY:
+        directory = "."
+    physical, directory = await _resolved_workspace_path(request, user, scope, directory)
+    if physical is not scope:
+        raise HTTPException(409, "Upload files to the shared folder root")
     return await upload_to_workspace(request, user, directory, scope)
 
 
@@ -849,6 +932,20 @@ async def upload_to_workspace(
     return entry
 
 
+@router.post("/prepare")
+async def prepare_folder_workspace(
+    request: Request,
+    folder_id: str = Query(..., min_length=1, max_length=255),
+    user=Depends(get_verified_user),
+):
+    """Explicitly materialize folder files before its first standalone view."""
+    scope = await asyncio.to_thread(_workspace_scope, user, None, folder_id=folder_id)
+    prepared = await ensure_shared_folder_workspace(request, user, scope)
+    if prepared.get("supported") is False:
+        raise HTTPException(status_code=503, detail="Folder files are temporarily unavailable. Please try again.")
+    return prepared
+
+
 @router.get("/list")
 async def list_workspace_files(
     request: Request,
@@ -877,6 +974,7 @@ async def stat_workspace_file(
 ):
     scope = _workspace_scope(user, project_id, folder_id=folder_id, chat_id=chat_id)
     path = _relative_path(path)
+    scope, path = await _resolved_workspace_path(request, user, scope, path)
     parsed = PurePosixPath(path)
     listing = await list_workspace_directory(request, user, str(parsed.parent), scope)
     entry = next(
@@ -900,7 +998,7 @@ async def read_workspace_file(
 ):
     scope = _workspace_scope(user, project_id, folder_id=folder_id, chat_id=chat_id)
     path = _relative_path(path)
-    scope, path = scope.resolve_path(path)
+    scope, path = await _resolved_workspace_path(request, user, scope, path)
     proxied = _request_with(
         request,
         query={
@@ -926,7 +1024,7 @@ async def download_workspace_file(
 ):
     scope = _workspace_scope(user, project_id, chat_id=chat_id, folder_id=folder_id)
     path = _relative_path(path)
-    scope, path = scope.resolve_path(path)
+    scope, path = await _resolved_workspace_path(request, user, scope, path)
     if trash_id is not None:
         proxied = _request_with(request, query={"trash_id": trash_id, "workspace_root": scope.root})
         return await _proxy(proxied, user, "files/trash/download")
@@ -952,7 +1050,7 @@ async def create_workspace_directory(
         raise HTTPException(status_code=400, detail="Choose a folder before creating a subfolder")
     scope = _workspace_scope(user, payload.get("project_id"), folder_id=payload.get("folder_id"), chat_id=payload.get("chat_id"))
     path = _relative_path(str(payload.get("path") or ""))
-    scope, path = scope.resolve_path(path)
+    scope, path = _mutable_workspace_path(scope, path)
     await _ensure_workspace_root(request, user, scope)
     proxied = _request_with(
         request,

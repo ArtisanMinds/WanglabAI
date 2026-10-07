@@ -178,10 +178,59 @@
   font-family: var(--ds-font-family-code);
 }
 
-.markdown :global(.katex-display) {
+.mathBlock {
+  display: block;
+  min-width: 0;
+  max-width: 100%;
+  margin: 12px 0;
+}
+
+.mathBlock :global(.katex-display) {
+  margin: 0;
   max-width: 100%;
   overflow-x: auto;
   overflow-y: hidden;
+  padding: 4px 2px 8px;
+  overscroll-behavior-x: contain;
+}
+
+/* Keep a wide expression's leading edge reachable within the existing scrollport. */
+.mathBlock :global(.katex-display > .katex) {
+  display: block;
+  width: max-content;
+  min-width: 100%;
+  text-align: center;
+}
+
+.mathBlock :global(.katex-display > .katex > .katex-html > .tag) {
+  position: static;
+  float: inline-end;
+}
+
+/* A hidden automatic number must not leave the authored label's spacing behind. */
+.mathBlock :global(.katex-display > .katex > .katex-html > .tag:has(.mord)) {
+  margin-inline-start: 2em;
+}
+
+/* Isolated equations do not own a document-wide numbering sequence.
+   Authored tags and the untouched TeX annotation remain available. */
+.markdown :global(.katex .eqn-num),
+.markdown :global(.katex .mml-eqn-num) {
+  display: none;
+}
+
+.markdown :global(.katex) {
+  overflow-wrap: normal;
+  word-break: normal;
+  text-indent: 0;
+}
+
+.mathSource {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-family: var(--ds-font-family-code);
+  font-size: 0.875em;
+  color: var(--dsw-alias-label-secondary);
 }
 
 .markdown input[type='checkbox'] {
@@ -427,7 +476,7 @@
   padding-bottom: 1px;
 }
 
-.compact :global(.katex-display) {
+.compact .mathBlock {
   margin: 4px 0;
 }
 

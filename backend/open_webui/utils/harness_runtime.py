@@ -1626,6 +1626,40 @@ class HarnessClient:
             raise RuntimeError("HarnessClient is not open")
         return self.session
 
+    async def stage_retained_file(self, session_id: str, record, ref: dict) -> dict:
+        """Stage an owned original for a fork through DSH's streamed upload route."""
+        digest, size = hashlib.sha256(), 0
+        source = await asyncio.to_thread(open, record.path, "rb")
+        try:
+            async def chunks():
+                nonlocal size
+                while chunk := await asyncio.to_thread(source.read, 64 * 1024):
+                    size += len(chunk)
+                    digest.update(chunk)
+                    yield chunk
+
+            async with self._active_session().post(
+                self._url("session/uploadFileBinary"),
+                params={"sessionId": session_id, "name": ref["name"]},
+                headers={**self.headers, "Content-Type": "application/octet-stream",
+                         "Content-Length": str(ref["bytes"]), "Accept-Encoding": "identity"},
+                data=chunks(),
+            ) as response:
+                result = await response.json()
+                if response.status != 200 or not isinstance(result, dict) or result.get("ok") is not True:
+                    raise HarnessRuntimeError("The edited attachment could not be staged")
+        finally:
+            source.close()
+        value = _as_dict(result.get("value"))
+        receipt_id = value.get("receiptId")
+        if (
+            not isinstance(receipt_id, str) or not receipt_id
+            or value.get("file") != ref
+            or size != ref["bytes"] or "sha256:" + digest.hexdigest() != ref["attachmentId"]
+        ):
+            raise HarnessRuntimeError("The edited attachment changed during staging")
+        return {"type": "file", "receiptId": receipt_id}
+
     async def health(self) -> dict:
         async with self._active_session().get(
             f"{self.base_url}/health",
@@ -4305,7 +4339,8 @@ class HarnessRunExecutor:
         agent_preset = configured.strip() if isinstance(configured, str) else ""
         if getattr(self, "_session_ready", False):
             return
-        configured_cwd = _as_dict(self.run.config).get("cwd")
+        run_config = _as_dict(self.run.config)
+        configured_cwd = run_config.get("native_cwd") or run_config.get("cwd")
         cwd = str(configured_cwd).strip() if configured_cwd else AGENT_WORKSPACE_ROOT
         payload = {"sessionId": self.run.harness_session_id, "cwd": cwd}
         if agent_preset:
@@ -4393,6 +4428,40 @@ class HarnessRunExecutor:
                 await self._bind_harness_session(planned_session_id)
 
         await self._create_or_select_harness_session()
+
+    async def _native_prompt_payload(self) -> dict:
+        """Restore retained file receipts only after the edited Session is forked."""
+        payload = self.prompt.rpc_payload(self.run.harness_session_id, self.prompt_rpc_id)
+        retained = _as_dict(self.metadata.get("dsh_retained_file_refs"))
+        if not retained:
+            return payload
+        if "dsh_edit_before_seq" not in self.metadata:
+            raise HarnessRuntimeError("Retained attachments require message editing")
+        file_parts = [part for part in payload["content"] if part["type"] == "file"]
+        if len(file_parts) != len(retained) or {part["receiptId"] for part in file_parts} != set(retained):
+            raise HarnessRuntimeError("The edited attachment references are invalid")
+        from open_webui.utils.dsh_file_attachments import lookup_owned_native_attachment_refs
+
+        resolved = await asyncio.to_thread(
+            lookup_owned_native_attachment_refs, str(self.user.id),
+            [_as_dict(retained[part["receiptId"]]).get("attachment") for part in file_parts],
+        )
+        replacements = {}
+        for part in file_parts:
+            original = _as_dict(retained[part["receiptId"]])
+            match = next(((record, ref) for record, ref in resolved
+                          if record.id == original.get("file_id") and ref == original.get("attachment")), None)
+            if match is None:
+                raise HarnessRuntimeError("The edited attachment is unavailable")
+            record, ref = match
+            replacements[part["receiptId"]] = await self.client.stage_retained_file(
+                self.run.harness_session_id, record, ref
+            )
+        payload["content"] = [
+            replacements[part["receiptId"]] if part["type"] == "file" else part
+            for part in payload["content"]
+        ]
+        return payload
 
     async def _execute_compaction(self, relay_token: str) -> dict:
         """Execute an idle command with this run's fresh, authorized model route."""
@@ -4540,7 +4609,7 @@ class HarnessRunExecutor:
                 if not already_accepted:
                     await self.client.rpc(
                         "session.prompt",
-                        self.prompt.rpc_payload(self.run.harness_session_id, self.prompt_rpc_id),
+                        await self._native_prompt_payload(),
                         rpc_id=self.prompt_rpc_id,
                         attempts=3,
                     )

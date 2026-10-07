@@ -144,12 +144,13 @@ class FakeSessions implements ISessions {
   readonly refreshProjections = vi.fn<ISessions['refreshProjections']>(() => Promise.resolve())
   readonly refresh = vi.fn<ISessions['refresh']>(() => Promise.resolve())
   openingError: RemoteError | null = null
+  openingState: ReturnType<SessionReference['binding']['session']['getSnapshot']>['openState'] = 'open'
   readonly retain = vi.fn<ISessions['retain']>((target) => {
     const release = vi.fn<() => void>()
     const sessionId = typeof target === 'string' ? target : target.childSessionId
     const binding = {
       sessionId,
-      session: { getSnapshot: () => ({ openState: this.openingError === null ? 'open' : 'error', openError: this.openingError }) },
+      session: { getSnapshot: () => ({ openState: this.openingError === null ? this.openingState : 'error', openError: this.openingError }) },
     } as SessionReference['binding']
     const reference: SessionReference = {
       sessionId,
@@ -1331,7 +1332,7 @@ describe('UiWorkspaceService', () => {
 
 describe('embedded conversation handshake', () => {
   it.each([false, true])('shares pending initialization for repeated host targets and acknowledges the latest request (failure=%s)', async (failure) => {
-    const parent = { postMessage: vi.fn() }
+    const parent = { postMessage: vi.fn<(message: { requestId?: string }, origin: string) => void>() }
     const browser = Object.assign(new EventTarget(), { parent, location: { origin: 'http://candidate.test' } })
     vi.stubGlobal('window', browser)
     vi.stubGlobal('__DSH_EMBEDDED__', true)
@@ -1342,8 +1343,8 @@ describe('embedded conversation handshake', () => {
     const generation = new MutableSource({ id: 1 })
     const created = Promise.withResolvers<SessionId>()
     const b = bench({
-      configureContext: ctx => { ctx.provide('connection', { generation } as never) },
-      configureSessions: sessions => { sessions.create.mockReturnValue(created.promise) },
+      configureContext: (ctx) => { ctx.provide('connection', { generation } as never) },
+      configureSessions: (sessions) => { sessions.create.mockReturnValue(created.promise) },
     })
     const receive = (requestId: string): void => {
       const message = new Event('message')
@@ -1389,8 +1390,8 @@ describe('embedded conversation handshake', () => {
     const generation = new MutableSource<{ id: number } | undefined>({ id: 1 })
     const created = Promise.withResolvers<SessionId>()
     const b = bench({
-      configureContext: ctx => { ctx.provide('connection', { generation } as never) },
-      configureSessions: sessions => { sessions.create.mockReturnValue(created.promise) },
+      configureContext: (ctx) => { ctx.provide('connection', { generation } as never) },
+      configureSessions: (sessions) => { sessions.create.mockReturnValue(created.promise) },
     })
     b.sessions.list.set(sessionState([summary('disconnected-draft', { blank: true })]))
     await setImmediate()
@@ -1503,7 +1504,7 @@ describe('embedded conversation handshake', () => {
     vi.stubGlobal('__WANGH_WORKSPACE__', { chatId: 'same-chat', chatPath: '/c/history' })
     const generation = new MutableSource({ id: 1 })
     const reconnect = vi.fn()
-    bench({ configureContext: ctx => { ctx.provide('connection', { generation, reconnect } as never) } })
+    bench({ configureContext: (ctx) => { ctx.provide('connection', { generation, reconnect } as never) } })
     const content = { draft: { text: 'unsent sidebar draft', references: [] }, files: [new File(['draft'], 'draft.txt')] }
     const capture = vi.fn(() => content)
     const restore = vi.fn()
@@ -1519,7 +1520,7 @@ describe('embedded conversation handshake', () => {
     expect(capture).toHaveBeenCalledExactlyOnceWith('embedded-history')
     carry.restore(sid('folder-session'))
     expect(restore).toHaveBeenCalledExactlyOnceWith('folder-session', content)
-    expect(reconnect).toHaveBeenCalledOnce()
+    expect(reconnect).toHaveBeenCalledExactlyOnceWith('embedded-target')
     carry.dispose()
   })
 
@@ -1547,7 +1548,7 @@ describe('embedded conversation handshake', () => {
     expect(b.sessions.retain).toHaveBeenCalledWith(sid('embedded-history'), { source: 'mainView' })
   })
 
-  it.each(['create', 'snapshot'] as const)('overlaps draft creation and follow while waiting for %s before selecting the composer', async (last) => {
+  it.each(['create', 'snapshot'] as const)('displays a confirmed draft without requiring its follow snapshot when %s settles last', async (last) => {
     const postMessage = vi.fn<(message: { type: string; sessionId: string; ready?: boolean }, origin: string) => void>()
     vi.stubGlobal('window', Object.assign(new EventTarget(), {
       parent: { postMessage }, location: { origin: 'http://candidate.test' },
@@ -1563,6 +1564,7 @@ describe('embedded conversation handshake', () => {
       configureContext: (ctx) => { ctx.provide('connection', { generation } as never) },
       configureSessions: (sessions) => {
         sessions.create.mockReturnValue(created.promise)
+        sessions.openingState = 'loading'
         const retain = sessions.retain.getMockImplementation()!
         sessions.retain.mockImplementation((target, options) => {
           const reference = retain(target, options)
@@ -1577,12 +1579,20 @@ describe('embedded conversation handshake', () => {
     expect(b.selectPanel).not.toHaveBeenCalled()
     expect(postMessage).not.toHaveBeenCalled()
 
-    if (last === 'create') opened.resolve(undefined)
-    else created.resolve(sid('embedded-draft'))
-    await setImmediate()
-    expect(b.selectPanel).not.toHaveBeenCalled()
-    expect(postMessage).not.toHaveBeenCalled()
+    if (last === 'create') {
+      b.sessions.openingState = 'open'
+      opened.resolve(undefined)
+      await setImmediate()
+      expect(b.selectPanel).not.toHaveBeenCalled()
+      expect(postMessage).not.toHaveBeenCalled()
+    } else {
+      created.resolve(sid('embedded-draft'))
+      await vi.waitFor(() => { expect(postMessage).toHaveBeenCalled() })
+      expect(b.selectPanel).toHaveBeenCalledOnce()
+      expect(b.sessions.retained[1]!.reference.binding.session.getSnapshot().openState).toBe('loading')
+    }
 
+    b.sessions.openingState = 'open'
     opened.resolve(undefined)
     created.resolve(sid('embedded-draft'))
     await vi.waitFor(() => { expect(postMessage).toHaveBeenCalled() })
@@ -1594,6 +1604,48 @@ describe('embedded conversation handshake', () => {
       'http://candidate.test',
     )
     expect(b.sessions.list.listenersSnapshot()).toHaveLength(0)
+  })
+
+  it('waits for native history readiness after reconnecting an already displayed blank Session', async () => {
+    const postMessage = vi.fn()
+    vi.stubGlobal('window', Object.assign(new EventTarget(), {
+      parent: { postMessage }, location: { origin: 'http://candidate.test' },
+    }))
+    vi.stubGlobal('__DSH_EMBEDDED__', true)
+    vi.stubGlobal('__DSH_SESSION_ID__', 'reconnected-draft')
+    vi.stubGlobal('__DSH_WORKSPACE_ROOT__', '/workspace/chat')
+    vi.stubGlobal('__WANGH_WORKSPACE__', { chatPath: '/' })
+    const generation = new MutableSource({ id: 1 })
+    const opened = Promise.withResolvers<undefined>()
+    const b = bench({
+      sessions: sessionState([summary('reconnected-draft', { blank: true })]),
+      configureContext: (ctx) => { ctx.provide('connection', { generation } as never) },
+      configureSessions: (sessions) => {
+        sessions.openingState = 'loading'
+        const retain = sessions.retain.getMockImplementation()!
+        sessions.retain.mockImplementation((target, options) => {
+          const reference = retain(target, options)
+          return { ...reference, ready: opened.promise.then(() => reference.binding) }
+        })
+      },
+    })
+    await vi.waitFor(() => { expect(postMessage).toHaveBeenCalled() })
+    expect(b.sessions.retained[1]!.reference.binding.session.getSnapshot().openState).toBe('loading')
+    expect(b.sessions.create).toHaveBeenCalledOnce()
+    postMessage.mockClear()
+
+    generation.set({ id: 2 })
+    await setImmediate()
+    expect(postMessage).not.toHaveBeenCalled()
+    expect(b.sessions.create).toHaveBeenCalledOnce()
+    expect(b.sessions.retained[1]!.release).toHaveBeenCalledOnce()
+    b.sessions.openingState = 'open'
+    opened.resolve(undefined)
+    await vi.waitFor(() => { expect(postMessage).toHaveBeenCalled() })
+    expect(postMessage).toHaveBeenCalledWith(
+      { type: 'wangh:dsh:runtime-state', sessionId: 'reconnected-draft', ready: true },
+      'http://candidate.test',
+    )
   })
 
   it.each(['create', 'snapshot', 'dispose', 'generation'] as const)('releases draft observation after %s failure or cancellation without selecting it', async (cause) => {

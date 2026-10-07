@@ -157,7 +157,7 @@
 							/>
 						</button>
 					{:else}
-						{#if !listing}<div class="py-8 text-center text-gray-400">
+						{#if !listing && !error}<div class="py-8 text-center text-gray-400">
 								{$i18n.t('No subfolders')}
 							</div>{/if}
 					{/each}

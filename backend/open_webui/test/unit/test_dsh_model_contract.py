@@ -10,6 +10,33 @@ from open_webui.routers import dsh_web
 _persisted_catalog_rows = []
 
 
+@pytest.mark.asyncio
+async def test_workspace_retarget_carries_existing_catalog_scope_off_event_loop(monkeypatch):
+    import threading
+
+    owner_thread = threading.get_ident()
+    user = SimpleNamespace(id="owner-a")
+    context = SimpleNamespace(chat_id="chat-a")
+    request = SimpleNamespace()
+
+    async def resolve(*_args):
+        return context
+
+    def metadata(given_request, given_user, given_context):
+        assert threading.get_ident() != owner_thread
+        assert (given_request, given_user, given_context) == (request, user, context)
+        return {"cache_key": "existing-owner-key", "cache_revision": "existing-authorized-revision"}
+
+    monkeypatch.setattr(dsh_web, "_resolve_scoped_surface_context", resolve)
+    monkeypatch.setattr(dsh_web, "_workspace_binding_payload", lambda *_args: {"chatId": "chat-a"})
+    monkeypatch.setattr(dsh_web, "_embedded_model_metadata", metadata)
+    assert await dsh_web.dsh_chat_workspace(request, "chat-a", user) == {
+        "chatId": "chat-a",
+        "modelDirectoryCacheKey": "existing-owner-key",
+        "modelDirectoryRevision": "existing-authorized-revision",
+    }
+
+
 @pytest.fixture(autouse=True)
 def _allow_test_catalog_models(monkeypatch):
     """Keep catalog-shape tests independent from the application database."""
@@ -1370,6 +1397,11 @@ def test_workspace_open_keeps_a_browser_draft_ephemeral(monkeypatch):
     monkeypatch.setattr(dsh_web, "_materialize_dsh_draft", materialize)
     monkeypatch.setattr(
         dsh_web,
+        "_embedded_model_metadata",
+        lambda *_args: {"cache_key": "owner-a", "cache_revision": "authorized-a"},
+    )
+    monkeypatch.setattr(
+        dsh_web,
         "_workspace_binding_payload",
         lambda _user, value: {
             "projectId": None,
@@ -1406,6 +1438,7 @@ def test_workspace_binding_keeps_persisted_blank_draft_on_new_chat(monkeypatch):
     )
     monkeypatch.setattr(dsh_web.Folders, "get_folders_by_user_id", lambda *_args: [])
     monkeypatch.setattr(dsh_web.Agents, "has_run_for_chat", lambda *_args, **_kwargs: False)
+    monkeypatch.setattr(dsh_web.Chats, "get_chat_owner_id", lambda *_args: None)
 
     payload = dsh_web._workspace_binding_payload(_user(), context)
 
@@ -3225,6 +3258,45 @@ def test_model_directory_parses_each_connection_once(monkeypatch):
     assert len(calls) == 1
 
 
+def test_model_directory_coalesces_threaded_fills_and_serializes_invalidation(monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    import threading
+
+    request = _request({"model-a": {"id": "model-a", "api_type": "responses"}})
+    requests = [SimpleNamespace(app=request.app, state=SimpleNamespace()) for _ in range(4)]
+    monkeypatch.setattr(dsh_web, "_managed_model_catalog_cache", None)
+    entered, release = threading.Event(), threading.Event()
+    reads = []
+
+    def model_rows():
+        reads.append(True)
+        entered.set()
+        assert release.wait(2)
+        return list(_persisted_catalog_rows)
+
+    monkeypatch.setattr(dsh_web.Models, "get_all_models", model_rows)
+    with ThreadPoolExecutor(max_workers=4) as workers:
+        catalogs = [workers.submit(dsh_web._managed_model_catalog, current) for current in requests]
+        assert entered.wait(2)
+        release.set()
+        results = [future.result(timeout=2) for future in catalogs]
+        assert len(reads) == 1
+        assert all(catalog is results[0] for catalog in results)
+
+        # Invalidation and a refill use this same short-lived catalog boundary.
+        release.clear()
+        entered.clear()
+        dsh_web.invalidate_managed_model_catalog_cache()
+        fresh = SimpleNamespace(app=request.app, state=SimpleNamespace())
+        filling = workers.submit(dsh_web._managed_model_catalog, fresh)
+        assert entered.wait(2)
+        invalidating = workers.submit(dsh_web.invalidate_managed_model_catalog_cache)
+        release.set()
+        filling.result(timeout=2)
+        invalidating.result(timeout=2)
+    assert dsh_web._managed_model_catalog_cache is None
+
+
 def test_model_directory_excludes_upstream_rows_without_an_admin_record(monkeypatch):
     models = {
         "managed": {
@@ -3936,6 +4008,17 @@ def test_shared_catalog_sync_coalesces_concurrent_startups_and_survives_navigati
 
     async def scenario():
         entered, release = asyncio.Event(), asyncio.Event()
+        joined = asyncio.Event()
+        waiters = []
+        shield = asyncio.shield
+
+        def retain_reconciliation(task):
+            waiters.append(task)
+            if len(waiters) == 5:
+                joined.set()
+            return shield(task)
+
+        monkeypatch.setattr(dsh_web.asyncio, "shield", retain_reconciliation)
 
         async def target_rpc(_target, method, payload, *, rpc_id):
             calls.append(method)
@@ -3956,7 +4039,10 @@ def test_shared_catalog_sync_coalesces_concurrent_startups_and_survives_navigati
         cancelled = asyncio.create_task(synchronize("first"))
         await entered.wait()
         others = [asyncio.create_task(synchronize(str(index))) for index in range(4)]
-        await asyncio.sleep(0)
+        # Catalog reads now use worker threads. Wait for the actual shared
+        # reconciliation boundary, not one arbitrary event-loop scheduling tick.
+        await asyncio.wait_for(joined.wait(), 2)
+        assert all(task is waiters[0] for task in waiters)
         cancelled.cancel()
         with pytest.raises(asyncio.CancelledError):
             await cancelled
@@ -4227,6 +4313,7 @@ def test_draft_folder_switch_carries_native_settings(monkeypatch, _workspace_pro
     }
     monkeypatch.setattr(dsh_web, "_draft_contexts", {(user.id, draft_id): state})
     monkeypatch.setattr(dsh_web.Chats, "get_chat_by_id", lambda *_: None)
+    monkeypatch.setattr(dsh_web.Chats, "get_chat_owner_id", lambda *_: None)
     monkeypatch.setattr(dsh_web.Agents, "list_runs", lambda *_a, **_k: [])
     monkeypatch.setattr(dsh_web.Agents, "has_run_for_chat", lambda *_a: False)
     monkeypatch.setattr(dsh_web, "_resolve_target", lambda *_a, **_k: asyncio.sleep(0, result=None))
@@ -4272,6 +4359,7 @@ def test_concurrent_draft_folder_selection_reuses_the_committed_binding(monkeypa
     monkeypatch.setattr(dsh_web, "_workspace_rebind_locks", {})
     monkeypatch.setattr(dsh_web, "_workspace_archive_tasks", set())
     monkeypatch.setattr(dsh_web.Chats, "get_chat_by_id", lambda *_a: None)
+    monkeypatch.setattr(dsh_web.Chats, "get_chat_owner_id", lambda *_a: None)
     monkeypatch.setattr(dsh_web.Agents, "has_run_for_chat", lambda *_a: False)
     monkeypatch.setattr(dsh_web, "_resolve_target", lambda *_a, **_k: asyncio.sleep(0, result=None))
     request = SimpleNamespace(json=lambda: asyncio.sleep(0, result={"folderId": "folder-project", "projectId": None}))
@@ -4334,6 +4422,7 @@ def test_first_prompt_and_folder_binding_cannot_replace_an_admitted_root(monkeyp
     monkeypatch.setattr(dsh_web, "_draft_materialization_locks", {})
     monkeypatch.setattr(dsh_web, "_workspace_archive_tasks", set())
     monkeypatch.setattr(dsh_web.Chats, "get_chat_by_id", lambda *_: None)
+    monkeypatch.setattr(dsh_web.Chats, "get_chat_owner_id", lambda *_: None)
     monkeypatch.setattr(dsh_web.Agents, "list_runs", lambda *_a, **_k: [])
     admitted = []
     monkeypatch.setattr(dsh_web.Agents, "has_run_for_chat", lambda *_a: bool(admitted))

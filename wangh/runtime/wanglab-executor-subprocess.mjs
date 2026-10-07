@@ -1,9 +1,11 @@
 import { createHmac } from 'node:crypto';
 import { PassThrough, Writable } from 'node:stream';
 import { posix } from 'node:path';
+import { executionSpec } from './wanglab-executor-workspace.mjs';
 import z from '@deepseek-ai/schemastery';
 import { SubprocessRuntime } from '@deepseek-ai/dsh-subprocess';
 import { currentModelSelection } from '@deepseek-ai/dsh-agent';
+import { executorRunId } from './wanglab-executor-attachments.mjs';
 
 const RUN_PROVIDER_PREFIX = 'wanglab-run-';
 const ROUTE_REFRESH_SKEW_SECONDS = 15;
@@ -38,7 +40,7 @@ function initiatingRunId(ctx) {
 	if (typeof provider !== 'string' || !provider.startsWith(RUN_PROVIDER_PREFIX)) {
 		throw new Error('wanglab-executor-subprocess: no active Wanglab AgentRun route');
 	}
-	const runId = provider.slice(RUN_PROVIDER_PREFIX.length);
+	const runId = executorRunId(provider);
 	if (!runId) throw new Error('wanglab-executor-subprocess: AgentRun route is empty');
 	return runId;
 }
@@ -260,6 +262,7 @@ class RemoteProcessHandle {
 
 	async run() {
 		try {
+			this.spec = executionSpec(this.spec, await this.router.route(this.runId));
 			const created = await this.router.request(this.runId, '/executor/v1/processes', {
 				body: {
 					argv: executorArgv(this.spec.argv),
@@ -383,6 +386,7 @@ class RemoteTerminalHandle {
 	}
 
 	static async create(router, runId, spec) {
+		spec = executionSpec(spec, await router.route(runId, false, true));
 		const created = await router.request(runId, '/executor/v1/terminals', {
 			body: {
 					argv: executorArgv(spec.argv),

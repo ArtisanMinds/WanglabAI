@@ -327,17 +327,15 @@ export function chatSnapshotFixture(input: {
         : legacy.nodes.filter((candidate): candidate is CompactionSummaryNode =>
           candidate.kind === 'compaction' && candidate.summaryEventSeq === sourceSeq)
       const compaction = candidates.length === 1 ? candidates[0] : undefined
-      if (node.outcome === null || compaction !== undefined) {
-        if (compaction !== undefined) linkedCompactions.add(compaction)
-        const base = settledNode(node, turns)
-        return [{
-          ...base,
-          key: `fixture:manual-compaction:${node.commandId}`,
-          kind: 'manual-compaction',
-          anchorSeq: compaction?.seq ?? node.seq,
-          data: { command: node, compaction: compaction ?? null },
-        }]
-      }
+      if (compaction !== undefined) linkedCompactions.add(compaction)
+      const base = settledNode(node, turns)
+      return [{
+        ...base,
+        key: `fixture:manual-compaction:${node.commandId}`,
+        kind: 'manual-compaction',
+        anchorSeq: compaction?.seq ?? node.seq,
+        data: { command: node, compaction: compaction ?? null },
+      }]
     }
     if (node.kind === 'compaction' && linkedCompactions.has(node)) return []
     const inferredTurn = node.kind === 'tool-result'

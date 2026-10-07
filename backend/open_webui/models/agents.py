@@ -2799,6 +2799,32 @@ class AgentsTable:
             session.commit()
             return True
 
+    def mark_workspace_imported(
+        self, session_id: str, *, user_id: str, folder_id: str, root: str,
+        db: Optional[Session] = None,
+    ) -> Optional[AgentSessionModel]:
+        """Record a completed file import without changing native history cwd."""
+        from open_webui.models.chats import Chat
+        from open_webui.utils.agent_workspace import normalize_workspace_root
+
+        root = normalize_workspace_root(root)
+        with _db_context(db) as session:
+            item = session.query(AgentSession).filter_by(id=session_id, user_id=user_id).with_for_update().first()
+            if item is None:
+                return None
+            current = session.query(Chat.folder_id).filter_by(id=item.chat_id, user_id=user_id).first()
+            if current is None or current.folder_id != folder_id:
+                return None
+            state = dict(item.context_state or {})
+            if state.get("workspace_imported_root") != root:
+                state["workspace_imported_root"] = root
+                item.context_state = state
+                item.context_version += 1
+                item.updated_at = _now_ms()
+                session.commit()
+                session.refresh(item)
+            return AgentSessionModel.model_validate(item)
+
     def update_context(
         self,
         session_id: str,

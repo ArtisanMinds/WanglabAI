@@ -90,6 +90,10 @@ UPLOAD_CHUNK_BYTES = 1024 * 1024
 MAX_UPLOAD_BYTES = 512 * 1024 * 1024
 MAX_MULTIPART_BYTES = MAX_UPLOAD_BYTES + 1024 * 1024
 UPLOAD_TOO_LARGE = "File exceeds the 512 MiB upload limit"
+SHARED_IMPORT_RECEIPT_NAME = "shared-folder-imports"
+SHARED_IMPORT_EXCLUDED_DIRECTORIES = frozenset(
+    {".wangh", ".wangh-runtime", ".wangh-trash", ".dsh", ".cache", ".composer", "__pycache__"}
+)
 PROMPT_RECEIPT_LIMIT = 4096
 PROMPT_HISTORY_PAGE_SIZE = 200
 PROMPT_HISTORY_MAX_PAGES = 50
@@ -823,11 +827,11 @@ def _executor_path(
         if not isinstance(cwd, (str, os.PathLike)):
             _executor_fs_error("FS_SANDBOX_DENIED", "cwd must be a path", 400)
         requested_cwd = Path(str(cwd))
-        base = (
+        base = _resolve_imported_workspace_path(root, (
             requested_cwd
             if requested_cwd.is_absolute()
             else root / requested_cwd
-        ).resolve(strict=False)
+        )).resolve(strict=False)
         if not any(base.is_relative_to(allowed) for allowed in allowed_roots) and not (
             read_bundled_skills and base.is_relative_to(BUNDLED_SKILLS_ROOT)
         ):
@@ -837,7 +841,7 @@ def _executor_path(
     path = Path(str(value or ""))
     if not str(path) or "\x00" in str(path):
         _executor_fs_error("FS_NOT_FOUND", "file path must be non-empty")
-    candidate = path if path.is_absolute() else base / path
+    candidate = _resolve_imported_workspace_path(root, path if path.is_absolute() else base / path)
     if follow_final:
         resolved = candidate.resolve(strict=False)
     else:
@@ -862,6 +866,67 @@ def _executor_version(info: os.stat_result) -> str:
         )
     )
     return hashlib.sha256(identity.encode("ascii")).hexdigest()
+
+
+@lru_cache(maxsize=512)
+def _executor_attachment_digest(path: str, version: str) -> str | None:
+    """Hash an unchanged retained upload without retaining its content in memory."""
+    try:
+        descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(descriptor, "rb") as source:
+            info = os.fstat(source.fileno())
+            if (not stat_module.S_ISREG(info.st_mode) or info.st_size > MAX_UPLOAD_BYTES
+                    or _executor_version(info) != version):
+                return None
+            digest = hashlib.sha256()
+            size = 0
+            while chunk := source.read(UPLOAD_CHUNK_BYTES):
+                size += len(chunk)
+                if size > info.st_size:
+                    return None
+                digest.update(chunk)
+            if size != info.st_size or _executor_version(os.fstat(source.fileno())) != version:
+                return None
+            return "sha256:" + digest.hexdigest()
+    except OSError:
+        return None
+
+
+def _executor_verified_attachments(claims: dict[str, object], values: object) -> list[dict]:
+    """Publish only committed bytes matching the immutable native file reference."""
+    if not isinstance(values, list) or len(values) > 64:
+        _executor_fs_error("FS_IO_ERROR", "Invalid attachment batch")
+    verified = []
+    for value in values:
+        if not isinstance(value, dict):
+            _executor_fs_error("FS_IO_ERROR", "Invalid attachment reference")
+        attachment_id, name, size = (value.get(key) for key in ("attachmentId", "name", "bytes"))
+        if (not isinstance(attachment_id, str) or re.fullmatch(r"sha256:[0-9a-f]{64}", attachment_id) is None
+                or not isinstance(name, str) or not name or len(name) > 255
+                or any(character in name for character in ("/", "\\", "\x00"))
+                or isinstance(size, bool) or not isinstance(size, int) or not 0 <= size <= MAX_UPLOAD_BYTES):
+            _executor_fs_error("FS_IO_ERROR", "Invalid attachment reference")
+        path = _executor_path(claims, value.get("path"))
+        try:
+            info = path.stat()
+            version = _executor_version(info)
+            # Rapid equal-size writes can share an inode timestamp on coarse clocks.
+            # Cache only revisions older than that clock's conservative uncertainty window.
+            digest_for_revision = (
+                _executor_attachment_digest
+                if max(info.st_mtime_ns, info.st_ctime_ns) < time.time_ns() - 2_000_000_000
+                else _executor_attachment_digest.__wrapped__
+            )
+            if (not stat_module.S_ISREG(info.st_mode) or info.st_size != size
+                    or digest_for_revision(str(path), version) != attachment_id
+                    or _executor_version(path.stat()) != version):
+                continue
+        except OSError:
+            continue
+        root = Path(str(claims["cwd"])).resolve(strict=True)
+        verified.append({"attachmentId": attachment_id, "name": name, "bytes": size,
+                         "path": str(path), "root": str(root if path.is_relative_to(root) else path.parent)})
+    return verified
 
 
 def _executor_file_type(mode: int, *, include_symlink: bool = False) -> str:
@@ -952,6 +1017,8 @@ def _executor_fs_operation(
     claims: dict[str, object], body: dict[str, object]
 ) -> dict[str, object]:
     action = body.get("action")
+    if action == "verifyAttachments":
+        return {"attachment_paths": _executor_verified_attachments(claims, body.get("files"))}
     if action == "spillText":
         content = body.get("content")
         owner = body.get("ownerSessionId")
@@ -2667,6 +2734,279 @@ def _commit_upload(temporary: Path, destination: Path) -> Path:
         except FileExistsError:
             continue
     raise OSError(errno.EEXIST, "Too many files with the same name", str(destination))
+
+
+def _write_import_receipt(path: Path, value: dict) -> None:
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    temporary = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
+    try:
+        with temporary.open("x", encoding="utf-8") as handle:
+            json.dump(value, handle, ensure_ascii=True, separators=(",", ":"))
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporary, path)
+        descriptor = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(descriptor)
+        finally:
+            os.close(descriptor)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def _read_import_receipt(path: Path) -> dict | None:
+    try:
+        descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(descriptor, encoding="utf-8") as handle:
+            if not stat_module.S_ISREG(os.fstat(handle.fileno()).st_mode):
+                raise HTTPException(409, "Workspace import receipt is invalid")
+            value = json.load(handle)
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError) as error:
+        raise HTTPException(409, "Workspace import receipt is invalid") from error
+    if not isinstance(value, dict):
+        raise HTTPException(409, "Workspace import receipt is invalid")
+    return value
+
+
+def _import_receipt_directory(root: Path, source: Path) -> Path:
+    return root / ".wangh" / SHARED_IMPORT_RECEIPT_NAME / hashlib.sha256(str(source).encode()).hexdigest()
+
+
+def _import_entry_receipt(directory: Path, relative: str) -> Path:
+    return directory / f"{hashlib.sha256(relative.encode()).hexdigest()}.json"
+
+
+def _import_receipt_target(root: Path, value: object) -> Path:
+    if not isinstance(value, str) or not value or "\x00" in value or "\\" in value:
+        raise HTTPException(409, "Workspace import receipt destination is invalid")
+    relative = Path(value)
+    if relative.is_absolute() or any(part in {"", ".", ".."} for part in value.split("/")):
+        raise HTTPException(409, "Workspace import receipt escapes its destination")
+    if any(part in SHARED_IMPORT_EXCLUDED_DIRECTORIES for part in relative.parts):
+        raise HTTPException(409, "Workspace import receipt points into private metadata")
+    return root / relative
+
+
+def _validate_import_source_receipt(value: dict, source: Path) -> None:
+    if value.get("source") != str(source) or not isinstance(value.get("completed"), bool):
+        raise HTTPException(409, "Workspace import source receipt is invalid")
+    if value["completed"] and (type(value.get("files")) is not int or value["files"] < 0):
+        raise HTTPException(409, "Workspace import source receipt is invalid")
+
+
+def _resolve_imported_workspace_path(root: Path, candidate: Path) -> Path:
+    """Resolve an old file address through this destination's import receipts."""
+    if candidate.is_relative_to(root):
+        return candidate
+    directory = root / ".wangh" / SHARED_IMPORT_RECEIPT_NAME
+    if (root / ".wangh").is_symlink() or directory.is_symlink():
+        raise HTTPException(409, "Workspace import metadata must not be a symlink")
+    if not directory.is_dir():
+        return candidate
+    for source_receipt in directory.glob("*/source.json"):
+        if source_receipt.parent.is_symlink():
+            raise HTTPException(409, "Workspace import metadata must not be a symlink")
+        source = _read_import_receipt(source_receipt)
+        if source is None or not isinstance(source.get("source"), str):
+            continue
+        previous = Path(source["source"])
+        if not previous.is_absolute() or ".." in previous.parts or _import_receipt_directory(root, previous) != source_receipt.parent:
+            raise HTTPException(409, "Workspace import source receipt is invalid")
+        _validate_import_source_receipt(source, previous)
+        if not candidate.is_relative_to(previous):
+            continue
+        relative = candidate.relative_to(previous)
+        if any(part in SHARED_IMPORT_EXCLUDED_DIRECTORIES for part in relative.parts):
+            return candidate
+        parts = [relative, *relative.parents]
+        for part in parts:
+            receipt = _read_import_receipt(_import_entry_receipt(source_receipt.parent, part.as_posix()))
+            if receipt is None or receipt.get("state") != "completed":
+                continue
+            if part != relative and receipt.get("type") != "directory":
+                continue
+            destination = _import_receipt_target(root, receipt.get("destination"))
+            return destination / relative.relative_to(part)
+        if source.get("completed") is True:
+            return root / relative
+    return candidate
+
+
+def _shared_import_directory(value: str) -> Path:
+    root, _ = _workspace_entry(value)
+    raw = Path(value)
+    candidate = raw if raw.is_absolute() else _workspace_root() / raw
+    if candidate.absolute() != root or root.resolve(strict=False) != root:
+        raise HTTPException(403, "Workspace import root must not be a symlink")
+    return root
+
+
+def _import_workspace_files(source_value: str, destination_value: str) -> dict:
+    """Copy normal files once; retain original bytes and each chosen address."""
+    source = _shared_import_directory(source_value)
+    destination = _shared_import_directory(destination_value)
+    result = {"source": str(source), "destination": str(destination), "copied": 0, "reused": 0, "skipped": 0}
+    if source == destination:
+        return result
+    if source.is_relative_to(destination) or destination.is_relative_to(source):
+        raise HTTPException(400, "Workspace import roots must not overlap")
+    if source.exists() and not source.is_dir():
+        raise HTTPException(400, "Workspace import source must be a directory")
+    destination.mkdir(mode=0o700, parents=True, exist_ok=True)
+    private = destination / ".wangh"
+    if private.is_symlink():
+        raise HTTPException(403, "Workspace import metadata must not be a symlink")
+    private.mkdir(mode=0o700, exist_ok=True)
+    receipts = _import_receipt_directory(destination, source)
+    if receipts.parent.is_symlink() or receipts.is_symlink():
+        raise HTTPException(403, "Workspace import metadata must not be a symlink")
+    lock_fd = os.open(private / ".shared-import.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(lock_fd, "a+") as lock:
+        fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+        source_record = receipts / "source.json"
+        completed = _read_import_receipt(source_record)
+        if completed is not None:
+            _validate_import_source_receipt(completed, source)
+        if completed is not None and completed.get("completed") is True:
+            return {**result, "reused": completed["files"]}
+        _write_import_receipt(source_record, {"source": str(source), "completed": False})
+        quota = _workspace_quota_bytes()
+        metered = any(destination.is_relative_to(root) for root in _quota_accounting_roots())
+        used = _quota_used_bytes() if quota > 0 and metered else 0
+        pending = [(source, destination)] if source.exists() else []
+        while pending:
+            origin, target = pending.pop()
+            for child in sorted(origin.iterdir(), key=lambda path: path.name):
+                relative = child.relative_to(source).as_posix()
+                info = child.lstat()
+                if child.name in SHARED_IMPORT_EXCLUDED_DIRECTORIES or stat_module.S_ISLNK(info.st_mode):
+                    result["skipped"] += 1
+                    continue
+                receipt_path = _import_entry_receipt(receipts, relative)
+                receipt = _read_import_receipt(receipt_path)
+                if receipt is not None and (receipt.get("state") not in {"pending", "completed"}
+                        or receipt.get("type") not in {"directory", "file"}):
+                    raise HTTPException(409, "Workspace import receipt is invalid")
+                if target.resolve(strict=False) != target:
+                    raise HTTPException(403, "Workspace import destination changed")
+                if receipt is not None and receipt.get("state") == "completed":
+                    imported = _import_receipt_target(destination, receipt.get("destination"))
+                    if imported.resolve(strict=False) != imported:
+                        raise HTTPException(403, "Workspace import destination changed")
+                    result["reused"] += 1
+                    if receipt.get("type") == "directory":
+                        if imported.is_dir() and not imported.is_symlink():
+                            pending.append((child, imported))
+                    continue
+                candidate = target / child.name
+                if stat_module.S_ISDIR(info.st_mode):
+                    if receipt is not None:
+                        if receipt.get("type") != "directory":
+                            raise HTTPException(409, "Workspace import source changed")
+                        candidate = _import_receipt_target(destination, receipt.get("destination"))
+                        if candidate.parent != target:
+                            raise HTTPException(409, "Workspace import directory receipt is invalid")
+                    index = 0
+                    while candidate.is_symlink() or candidate.exists() and not candidate.is_dir():
+                        index += 1
+                        candidate = target / f"{child.name} ({index})"
+                    data = {"state": "pending", "type": "directory", "destination": candidate.relative_to(destination).as_posix()}
+                    _write_import_receipt(receipt_path, data)
+                    candidate.mkdir(mode=stat_module.S_IMODE(info.st_mode) | 0o700, exist_ok=True)
+                    _write_import_receipt(receipt_path, {**data, "state": "completed"})
+                    pending.append((child, candidate))
+                    continue
+                if not stat_module.S_ISREG(info.st_mode):
+                    result["skipped"] += 1
+                    continue
+                if target.resolve() != target:
+                    raise HTTPException(403, "Workspace import destination changed")
+                temporary = target / f".{child.name}.{uuid.uuid4().hex}.import"
+                if receipt is not None:
+                    if receipt.get("type") != "file":
+                        raise HTTPException(409, "Workspace import source changed")
+                    temporary = _import_receipt_target(destination, receipt.get("temporary"))
+                    temporary_id = temporary.name.removeprefix(f".{child.name}.").removesuffix(".import")
+                    if (temporary.parent != target or len(temporary_id) != 32
+                            or any(character not in "0123456789abcdef" for character in temporary_id)
+                            or temporary.name != f".{child.name}.{temporary_id}.import"):
+                        raise HTTPException(409, "Workspace import temporary receipt is invalid")
+                    # A process may stop after linking the file but before its
+                    # completed receipt. The retained inode identifies that link.
+                    if temporary.is_file() and not temporary.is_symlink():
+                        published = next((item for item in target.iterdir()
+                            if item != temporary and not item.is_symlink() and item.is_file()
+                            and os.path.samefile(item, temporary)), None)
+                        if published is not None:
+                            _write_import_receipt(receipt_path, {"state": "completed", "type": "file",
+                                "destination": published.relative_to(destination).as_posix(), "size": published.stat().st_size})
+                            temporary.unlink()
+                            result["reused"] += 1
+                            continue
+                    temporary.unlink(missing_ok=True)
+                if quota > 0 and metered and used + info.st_size > quota:
+                    raise HTTPException(413, "Harness workspace quota exceeded")
+                if info.st_size > (_workspace_pool(destination) or {}).get("available_bytes", 0):
+                    raise HTTPException(507, "Insufficient storage space")
+                try:
+                    source_fd = os.open(child, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+                    with os.fdopen(source_fd, "rb") as original, temporary.open("xb") as copied:
+                        if not stat_module.S_ISREG(os.fstat(original.fileno()).st_mode):
+                            raise HTTPException(409, "Workspace import source changed")
+                        shutil.copyfileobj(original, copied, length=UPLOAD_CHUNK_BYTES)
+                        copied.flush()
+                        os.fsync(copied.fileno())
+                    size = temporary.stat().st_size
+                    if quota > 0 and metered and used + size > quota:
+                        raise HTTPException(413, "Harness workspace quota exceeded")
+                    _write_import_receipt(receipt_path, {"state": "pending", "type": "file",
+                        "temporary": temporary.relative_to(destination).as_posix()})
+                    published = _commit_upload(temporary, candidate)
+                    target_fd = os.open(target, os.O_RDONLY | os.O_DIRECTORY)
+                    try:
+                        os.fsync(target_fd)
+                    finally:
+                        os.close(target_fd)
+                    _write_import_receipt(receipt_path, {"state": "completed", "type": "file",
+                        "destination": published.relative_to(destination).as_posix(), "size": size})
+                    temporary.unlink()
+                    used += size
+                    result["copied"] += 1
+                except BaseException:
+                    # A pending receipt owns its temporary inode until retry;
+                    # without one there is no published file to recover.
+                    if _read_import_receipt(receipt_path) is None:
+                        temporary.unlink(missing_ok=True)
+                    raise
+        _write_import_receipt(source_record, {"source": str(source), "completed": True,
+            "files": result["copied"] + result["reused"]})
+    return result
+
+
+@app.post("/files/import")
+async def import_workspace_files(request: Request) -> dict:
+    _verify_terminal_key(request)
+    body = await request.json()
+    if not isinstance(body, dict) or not all(isinstance(body.get(key), str) for key in ("source", "destination")):
+        raise HTTPException(400, "Workspace import source and destination are required")
+    async with _workspace_upload_lock, _workspace_trash_lock:
+        try:
+            return await asyncio.to_thread(_import_workspace_files, body["source"], body["destination"])
+        except OSError as error:
+            if error.errno in {errno.ENOSPC, errno.EDQUOT}:
+                raise HTTPException(507 if error.errno == errno.ENOSPC else 413, "Insufficient workspace storage") from error
+            raise HTTPException(409, "Workspace files could not be imported") from error
+
+
+@app.get("/files/import/resolve")
+async def resolve_imported_workspace_file(request: Request, root: str, path: str) -> dict:
+    _verify_terminal_key(request)
+    destination = _shared_import_directory(root)
+    candidate, _ = _workspace_entry(path)
+    resolved = await asyncio.to_thread(_resolve_imported_workspace_path, destination, candidate)
+    return {"path": str(resolved), "imported": resolved != candidate}
 
 
 async def _store_upload(

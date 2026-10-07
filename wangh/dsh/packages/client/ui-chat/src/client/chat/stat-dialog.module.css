@@ -15,8 +15,8 @@
      Both bounds yield to a viewport narrower than themselves (12px margins),
      so a fixed floor cannot push the panel past the placement clamp. */
   width: max-content;
-  min-width: min(300px, calc(100vw - 24px));
-  max-width: min(440px, calc(100vw - 24px));
+  min-width: min(264px, calc(100vw - 24px));
+  max-width: min(400px, calc(100vw - 24px));
   max-height: calc(100dvh - 24px);
   overflow-y: auto;
   padding: 16px;

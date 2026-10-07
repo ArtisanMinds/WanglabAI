@@ -3,7 +3,10 @@
 import copy
 import importlib.util
 import sys
+import time
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -78,3 +81,139 @@ def test_executor_with_changed_security_settings_is_not_reused(
     assert backend._agent_container_matches(actual, expected) == (True, "")
     actual[section][field] = value
     assert backend._agent_container_matches(actual, expected) == (False, reason)
+
+
+def test_rolling_image_adoption_still_checks_full_private_spec(configured):
+    expected = configured("first-user")
+    old = copy.deepcopy(expected)
+    old["Image"] = "wanglabai-executor:previous-release"
+    old["Labels"]["openwebui.com/agent-spec"] = backend._agent_config_fingerprint(old)
+    actual = {
+        "Config": {key: value for key, value in old.items() if key != "HostConfig"},
+        "HostConfig": old["HostConfig"],
+        "Image": "old-image-id",
+    }
+    assert not backend._agent_container_matches(actual, expected)[0]
+    assert backend._agent_container_matches(
+        actual, expected, expected_image_id="new-image-id", allow_image_mismatch=True
+    ) == (True, "")
+    actual["HostConfig"]["Binds"][0] = "/another-user:/home/user"
+    assert backend._agent_container_matches(
+        actual, expected, allow_image_mismatch=True
+    ) == (False, "private mounts differ")
+
+
+class ExistingExecutor:
+    def __init__(self, name, config, store):
+        self.name = name
+        self.store = store
+        self.deleted = False
+        self.info = {
+            "Id": name + "-id",
+            "Name": "/" + name,
+            "Config": {key: copy.deepcopy(value) for key, value in config.items() if key != "HostConfig"},
+            "HostConfig": copy.deepcopy(config["HostConfig"]),
+            "Image": config["Image"] + "-id",
+            "State": {"Running": True},
+        }
+
+    async def show(self):
+        return copy.deepcopy(self.info)
+
+    async def start(self):
+        self.info["State"]["Running"] = True
+
+    async def stop(self, **_kwargs):
+        self.info["State"]["Running"] = False
+
+    async def delete(self, **_kwargs):
+        self.deleted = True
+        self.store.pop(self.name, None)
+
+
+@pytest.fixture
+def rolling_executor(configured, monkeypatch):
+    spec = {
+        "storage_mode": "workspace", "image": "wanglabai-executor:next-release",
+        "idle_timeout_minutes": 1,
+    }
+    service = backend.DockerBackend()
+    name = service._container_name("wanglabai-rc13", "first-user")
+    config = backend._agent_container_config(
+        "first-user", "wanglabai-rc13", "default",
+        {**spec, "image": "wanglabai-executor:previous-release"},
+        "original-key",
+        backend._WorkspaceQuotaState(None, 0, False, scope=backend._agent_quota_scope()),
+    )
+    store = {}
+    old = ExistingExecutor(name, config, store)
+    store[name] = old
+
+    async def create(config, name):
+        if name in store:
+            raise backend.aiodocker.exceptions.DockerError(409, {"message": "name exists"})
+        container = ExistingExecutor(name, config, store)
+        store[name] = container
+        return container
+
+    async def get(identifier):
+        return next(item for item in store.values() if identifier in (item.name, item.info["Id"]))
+
+    async def inspect(image):
+        return {"Id": image + "-id"}
+
+    service._docker = SimpleNamespace(
+        containers=SimpleNamespace(
+            create=create, get=get,
+            list=AsyncMock(side_effect=lambda **_kwargs: list(store.values())),
+        ),
+        images=SimpleNamespace(inspect=inspect),
+    )
+    monkeypatch.setattr(backend, "_prepare_agent_directory", lambda *_args: None)
+    monkeypatch.setattr(service, "_wait_until_ready", AsyncMock())
+    monkeypatch.setattr(service, "_adopted_spec", AsyncMock(return_value=spec))
+    monkeypatch.setattr(service, "_seed_adopted_activity", AsyncMock(side_effect=lambda key, *_args: service._record_activity(key)))
+    return service, spec, old, store
+
+
+@pytest.mark.asyncio
+async def test_first_access_adopts_running_old_image_without_deleting(rolling_executor):
+    service, spec, old, _ = rolling_executor
+    info = await service.provision("first-user", policy_id="wanglabai-rc13", spec=spec)
+    assert info["api_key"] == "original-key"
+    assert info["instance_id"] == old.info["Id"]
+    assert not old.deleted
+
+
+@pytest.mark.asyncio
+async def test_reconcile_adopts_old_image_and_idle_refresh_preserves_data(rolling_executor):
+    service, spec, old, store = rolling_executor
+    workspace = backend._agent_workspace_path("first-user")
+    workspace.mkdir(parents=True)
+    (workspace / "keep.txt").write_text("persistent user work")
+    await service.reconcile()
+    key = service._key("first-user", "wanglabai-rc13")
+    assert key in service._instances
+    assert (await service.refresh(only_idle=True)).skipped_active == 1
+    assert not old.deleted
+
+    service._activity[key] = time.monotonic() - 61
+    refreshed = await service.refresh(only_idle=True)
+    assert refreshed.refreshed == 1 and old.deleted
+    assert (workspace / "keep.txt").read_text() == "persistent user work"
+    await service.provision("first-user", policy_id="wanglabai-rc13", spec=spec)
+    replacement = next(iter(store.values()))
+    assert replacement.info["Config"]["Image"] == spec["image"]
+    assert replacement.info["HostConfig"]["Binds"] == old.info["HostConfig"]["Binds"]
+    assert (workspace / "keep.txt").read_text() == "persistent user work"
+
+
+@pytest.mark.asyncio
+async def test_running_container_with_wrong_mounts_is_preserved_but_not_adopted(rolling_executor):
+    service, spec, old, _ = rolling_executor
+    old.info["HostConfig"]["Binds"][0] = "/another-user:/home/user"
+    with pytest.raises(RuntimeError, match="private mounts differ"):
+        await service.provision("first-user", policy_id="wanglabai-rc13", spec=spec)
+    assert not old.deleted
+    await service.reconcile()
+    assert not service._instances and not old.deleted

@@ -289,8 +289,8 @@ describe('composer stats pills', () => {
     expect(details.textContent).toContain('LLM time3.8s')
     // No tool call in this session: the row is absent, not zeroed.
     expect(details.textContent).not.toContain('Tool time')
-    expect(details.textContent).toContain('Avg time to first token (TTFT)0.8s')
-    expect(details.textContent).toContain('Tokens per second (TPS)20 tok/s')
+    expect(details.textContent).toContain('Avg time to first token0.8s')
+    expect(details.textContent).toContain('Output speed20 tok/s')
     // Token accounting lives on the usage pill's own dialog, not here.
     expect(dialog.textContent).not.toContain('Token usage')
   })
@@ -381,12 +381,12 @@ describe('composer stats pills', () => {
     const timeDialog = view.getByRole('dialog')
     expect(timeDialog.getAttribute('aria-label')).toBe('会话统计')
     expect(timeDialog.textContent).toContain('模型用时3.8秒')
-    expect(timeDialog.textContent).toContain('首 token 平均（TTFT）0.8秒')
-    expect(timeDialog.textContent).toContain('输出速度（TPS）20 tok/s')
+    expect(timeDialog.textContent).toContain('首 tokens 平均0.8秒')
+    expect(timeDialog.textContent).toContain('输出速度20 tok/s')
     fireEvent.keyDown(document, { key: 'Escape' })
     fireEvent.click(usagePill)
     const usageDialog = view.getByRole('dialog')
-    expect(usageDialog.getAttribute('aria-label')).toBe('Token 用量')
+    expect(usageDialog.getAttribute('aria-label')).toBe('tokens 用量')
     expect(usageDialog.textContent).toContain('未缓存输入5 tok')
   })
 
@@ -473,8 +473,8 @@ describe('composer stats pills', () => {
     const dialog = view.getByRole('dialog')
     expect(dialog.textContent).toContain('LLM time1m40s')
     expect(dialog.textContent).toContain('Tool time1m2s')
-    expect(dialog.textContent).toContain('Avg time to first token (TTFT)0.8s')
-    expect(dialog.textContent).toContain('Tokens per second (TPS)20 tok/s')
+    expect(dialog.textContent).toContain('Avg time to first token0.8s')
+    expect(dialog.textContent).toContain('Output speed20 tok/s')
   })
 
   it('omits the cache-hit segment when nothing was billed on the input side', () => {

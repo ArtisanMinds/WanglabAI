@@ -1,13 +1,39 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from 'vitest'
 import { SessionId } from '@deepseek-ai/dsh-session/types'
-import { publishDshEmbeddedPromptAccepted, setDshEmbeddedTarget } from '../src/client/embed.ts'
+import { dshEmbeddedModelDirectoryScope, dshEmbeddedTargetMessage, publishDshEmbeddedPromptAccepted, setDshEmbeddedTarget } from '../src/client/embed.ts'
 
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks() })
 
+it('replaces the directory authority from a validated target and clears missing legacy fields', () => {
+  vi.stubGlobal('__DSH_EMBEDDED__', true)
+  vi.stubGlobal('__DSH_MODEL_DIRECTORY_CACHE_KEY__', 'old-owner')
+  vi.stubGlobal('__DSH_MODEL_DIRECTORY_REVISION__', 'old-revision')
+  const workspace = {
+    sessionId: 'next', root: '/workspace', chatPath: '/',
+    modelDirectoryCacheKey: 'next-owner', modelDirectoryRevision: 'next-revision',
+  }
+  const data = {
+    type: 'wangh:dsh:chat-rebind', requestId: 'retarget', basePath: '/next', sessionId: 'next',
+    workspaceRoot: '/workspace', modelId: 'model', workspace,
+  }
+  const target = dshEmbeddedTargetMessage(
+    { origin: window.location.origin, source: window.parent, data }, window.parent, window.location.origin,
+  )
+  expect(target).not.toBeNull()
+  setDshEmbeddedTarget(target!)
+  expect(dshEmbeddedModelDirectoryScope()).toEqual({ cacheKey: 'next-owner', revision: 'next-revision' })
+  const legacy = dshEmbeddedTargetMessage({
+    origin: window.location.origin, source: window.parent,
+    data: { ...data, workspace: { sessionId: 'next', root: '/workspace', chatPath: '/' } },
+  }, window.parent, window.location.origin)
+  setDshEmbeddedTarget(legacy!)
+  expect(dshEmbeddedModelDirectoryScope()).toBeUndefined()
+})
+
 it('materializes the matching draft and notifies the iframe parent without a separate host global', () => {
   const postMessage = vi.spyOn(window.parent, 'postMessage')
-  const bound = vi.fn()
+  const bound = vi.fn<(event: Event) => void>()
   window.addEventListener('wangh:workspace-bound', bound, { once: true })
   vi.stubGlobal('__DSH_EMBED_HOST__', undefined)
   vi.stubGlobal('__DSH_EMBEDDED__', true)
@@ -16,7 +42,8 @@ it('materializes the matching draft and notifies the iframe parent without a sep
   expect(postMessage).not.toHaveBeenCalled()
   publishDshEmbeddedPromptAccepted(SessionId('current'))
   expect(bound).toHaveBeenCalledOnce()
-  expect(bound.mock.calls[0]?.[0].detail.chatPath).toBe('/c/draft')
+  const event = bound.mock.calls[0]?.[0] as CustomEvent<{ chatPath: string }> | undefined
+  expect(event?.detail.chatPath).toBe('/c/draft')
   expect(postMessage).toHaveBeenCalledWith({ type: 'wangh:dsh:prompt-accepted', sessionId: 'current' }, window.location.origin)
 })
 

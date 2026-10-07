@@ -21,11 +21,11 @@ exports[`sidebar shell snapshots > renders Windows caption controls in expanded 
         <svg
           aria-hidden="true"
           class="panelIcon"
-          data-content="88020f34"
+          data-content="97d1d03f"
           fill="none"
           height="16"
-          stroke-width="1"
-          viewBox="0 0 16 16"
+          stroke-width="1.5"
+          viewBox="0 0 24 24"
           width="16"
           xmlns="http://www.w3.org/2000/svg"
         />
@@ -163,11 +163,11 @@ exports[`sidebar shell snapshots > renders Windows caption controls in expanded 
         <svg
           aria-hidden="true"
           class="panelIcon"
-          data-content="88020f34"
+          data-content="97d1d03f"
           fill="none"
           height="16"
-          stroke-width="1"
-          viewBox="0 0 16 16"
+          stroke-width="1.5"
+          viewBox="0 0 24 24"
           width="16"
           xmlns="http://www.w3.org/2000/svg"
         />
@@ -273,11 +273,11 @@ exports[`sidebar shell snapshots > renders the collapsed rail after the crossfad
         <svg
           aria-hidden="true"
           class="panelIcon"
-          data-content="88020f34"
+          data-content="97d1d03f"
           fill="none"
           height="18"
-          stroke-width="1"
-          viewBox="0 0 16 16"
+          stroke-width="1.5"
+          viewBox="0 0 24 24"
           width="18"
           xmlns="http://www.w3.org/2000/svg"
         />
@@ -415,11 +415,11 @@ exports[`sidebar shell snapshots > renders the expanded column (wordmark, capsul
         <svg
           aria-hidden="true"
           class="panelIcon"
-          data-content="88020f34"
+          data-content="97d1d03f"
           fill="none"
           height="16"
-          stroke-width="1"
-          viewBox="0 0 16 16"
+          stroke-width="1.5"
+          viewBox="0 0 24 24"
           width="16"
           xmlns="http://www.w3.org/2000/svg"
         />
@@ -558,11 +558,11 @@ exports[`sidebar shell snapshots > renders the expanded column in the default lo
         <svg
           aria-hidden="true"
           class="panelIcon"
-          data-content="88020f34"
+          data-content="97d1d03f"
           fill="none"
           height="16"
-          stroke-width="1"
-          viewBox="0 0 16 16"
+          stroke-width="1.5"
+          viewBox="0 0 24 24"
           width="16"
           xmlns="http://www.w3.org/2000/svg"
         />

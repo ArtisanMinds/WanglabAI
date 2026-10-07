@@ -1,16 +1,21 @@
 import hashlib
 import json
+from contextlib import nullcontext
+import threading
 from email.parser import BytesParser
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock, Mock, MagicMock
 
+import aiohttp
 import pytest
 from fastapi import HTTPException
 from starlette.requests import Request
 from starlette.websockets import WebSocket
 
 from open_webui.routers import dsh_web
-from open_webui.utils.dsh_scope_wire import internal_request
+from open_webui.routers import dsh_attachments
+from open_webui.internal import db as internal_db
+from open_webui.utils.dsh_scope_wire import ScopedStreams, internal_request
 from open_webui.utils.dsh_workspace_wire import binary_response, file_metadata, text_page
 
 
@@ -22,6 +27,25 @@ def non_folder_native_scope(monkeypatch):
 async def chunks(*values):
     for value in values:
         yield value
+
+
+@pytest.mark.asyncio
+async def test_prompt_file_marker_uses_exact_native_name_and_actual_committed_path(monkeypatch):
+    record = SimpleNamespace(id="original", filename="paste.txt", meta={"data": {
+        "native_receipt_id": "receipt", "native_session_id": "session",
+        "native_file_ref": {"attachmentId": "sha256:" + "a" * 64, "name": "paste.txt", "bytes": 8},
+    }})
+    db = MagicMock()
+    db.query.return_value.filter.return_value.all.return_value = [record]
+    monkeypatch.setattr(internal_db, "get_db", lambda: nullcontext(db))
+    commit = AsyncMock(return_value={"path": "paste (1).txt", "absolute_path": "/workspace/ral/paste (1).txt"})
+    monkeypatch.setattr(dsh_attachments, "commit_attachment", commit)
+    content = [{"type": "file", "receiptId": "receipt"}, {"type": "text", "text": "translate"}]
+    user, context = SimpleNamespace(id="owner"), SimpleNamespace(chat_id="chat")
+    output = await dsh_web._commit_native_prompt_files(None, user, context, "session", content)
+    assert output[0] == content[0] and output[-1] == content[-1]
+    assert output[1] == {"type": "text", "text": '\n<wangh-workspace-file>{"name":"paste.txt","path":"/workspace/ral/paste (1).txt"}</wangh-workspace-file>\n'}
+    commit.assert_awaited_once_with(None, "chat", "original", user)
 
 
 @pytest.mark.asyncio
@@ -52,7 +76,12 @@ async def test_session_reads_project_models_and_presets_in_one_decoded_response(
     monkeypatch.setattr(dsh_web, '_get_proxy_session', AsyncMock(return_value=transport))
     sync = AsyncMock(side_effect=AssertionError('History reads must not synchronize settings'))
     monkeypatch.setattr(dsh_web, '_ensure_model_catalog', sync)
-    catalog = Mock(return_value={'public': {'id': 'public'}})
+    request_thread = threading.get_ident()
+    lookup_threads = []
+    def lookup(*_a, **_kw):
+        lookup_threads.append(threading.get_ident())
+        return {'public': {'id': 'public'}}
+    catalog = Mock(side_effect=lookup)
     monkeypatch.setattr(dsh_web, '_authorized_model_catalog', catalog)
     monkeypatch.setattr(dsh_web, '_find_authorized_dsh_model', lambda *_args: ('public', {'id': 'public'}))
     monkeypatch.setattr(dsh_web, '_public_dsh_group_name', lambda *_args: 'group')
@@ -73,6 +102,7 @@ async def test_session_reads_project_models_and_presets_in_one_decoded_response(
     # No serialized projected response is decoded a second time for presets.
     assert all(body in (incoming, native) for body in decoded_bodies)
     catalog.assert_called_once()
+    assert lookup_threads == [lookup_threads[0]] and lookup_threads[0] != request_thread
     sync.assert_not_awaited()
     source.release.assert_called_once()
 
@@ -99,6 +129,41 @@ def test_native_model_incremental_projection_matches_the_catalog(monkeypatch):
     missing = {'type': 'model/selection', 'data': {'provider': 'missing', 'model': 'removed'}}
     dsh_web._project_native_model_wire(missing, None, None, None)
     assert missing['data'] == {'provider': 'missing', 'model': 'removed'}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('wire_provider', ['wanglab-run-restored', dsh_web.managed_dsh_provider_name('deepseek-flash')])
+async def test_resumed_session_announcement_projects_its_durable_model_before_delivery(monkeypatch, wire_provider):
+    model = {'id': 'deepseek-flash', 'name': 'DeepSeek Flash', 'catalogProvider': 'deepseek',
+        'catalogModelId': 'deepseek-flash', 'info': {'meta': {'tags': [{'name': 'DeepSeek'}]}}}
+    request_thread = threading.get_ident()
+    lookup_threads = []
+    def catalog(*_a, **_kw):
+        lookup_threads.append(threading.get_ident())
+        return {'deepseek-flash': model}
+    lookup = Mock(side_effect=catalog)
+    monkeypatch.setattr(dsh_web, '_authorized_model_catalog', lookup)
+    selected = {'provider': wire_provider, 'model': 'deepseek-flash', 'reasoningEffort': 'low'}
+    summary = {'sessionId': 'mine', 'updatedAt': 1, 'agentAvailable': True, 'running': False, 'blank': False,
+        'projections': {'kind': 'sequenced', 'asOfSeq': 23,
+            'values': {'modelSelection': {'next': selected, 'lastUsed': selected}}}}
+    frame = {'type': 'item', 'streamId': 'events', 'value': {
+        'type': 'emit', 'event': 'api-session/added', 'args': [summary]}}
+    streams = ScopedStreams(lambda identity: identity == 'mine', '/workspace')
+    streams.streams['events'] = '$events'
+    socket = SimpleNamespace(send_text=AsyncMock(), close=AsyncMock())
+    await dsh_web._upstream_to_client(socket,
+        chunks(SimpleNamespace(type=aiohttp.WSMsgType.TEXT, data=json.dumps(frame))),
+        streams=streams, context=SimpleNamespace(chat_id='chat'), user=SimpleNamespace(id='owner'))
+    delivered = json.loads(socket.send_text.call_args.args[0])['value']['args'][0]
+    expected = {'provider': 'wanglab-group-deepseek', 'model': 'deepseek-flash', 'reasoningEffort': 'low'}
+    assert delivered['projections']['values']['modelSelection'] == {'next': expected, 'lastUsed': expected}
+    assert delivered['projections']['asOfSeq'] == 23
+    assert delivered['sessionId'] == 'mine'
+    assert summary['projections']['values']['modelSelection']['next'] == selected
+    lookup.assert_called_once()
+    assert lookup_threads == [lookup_threads[0]] and lookup_threads[0] != request_thread
+    socket.close.assert_not_awaited()
 
 
 @pytest.mark.parametrize('carrier', ['baseline', 'projection', 'http'])

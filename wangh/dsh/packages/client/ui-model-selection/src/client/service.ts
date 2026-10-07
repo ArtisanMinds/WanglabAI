@@ -19,6 +19,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { SessionBinding } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import { WeakMapWithValues } from '@deepseek-ai/dsh-util-values'
+import { dshEmbeddedModelDirectoryScope } from '@deepseek-ai/dsh-client-connection/embed'
 import { ModelCatalogDirectory } from './catalog.ts'
 import { ModelDirectory } from './directory.ts'
 
@@ -47,10 +48,16 @@ export class ModelDirectoryResolver extends Service {
   constructor(ctx: Context) {
     super(ctx, 'modelDirectories')
     this.catalog = new ModelCatalogDirectory(ctx)
+    let catalogScope = dshEmbeddedModelDirectoryScope()
     ctx.effect(() => () => { this.catalog.dispose() }, 'ui-model-selection: catalog lifecycle')
     void this.catalog.load().catch(() => { /* selectors expose the shared error */ })
-    ctx.on('connection/reset', () => {
-      this.catalog.resetGeneration()
+    ctx.on('connection/reset', (reason) => {
+      const scope = dshEmbeddedModelDirectoryScope()
+      const reuse = reason === 'embedded-target' && this.catalog.store.getSnapshot().status === 'ready'
+        && scope !== undefined && catalogScope !== undefined
+        && scope.cacheKey === catalogScope.cacheKey && scope.revision === catalogScope.revision
+      catalogScope = scope
+      if (!reuse) this.catalog.resetGeneration()
       for (const directory of this.live.directories.values) directory.resetConnected()
     })
     ctx.remote.$on('llm/adapters-updated', () => { this.catalog.refresh() })

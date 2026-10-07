@@ -4,6 +4,23 @@ import { LocalAttachmentStore } from '@deepseek-ai/dsh-attachment-local';
 
 // OpenWebUI owns imported originals; native uploads retain DSH's local store.
 export default class WanglabAttachmentStore extends LocalAttachmentStore {
+	/**
+	 * Imported OpenWebUI images are fetched through the authenticated gateway.
+	 * They are not objects in DSH's local ``sha256:`` store, so the optional
+	 * host-path contract must report no path instead of letting the upstream
+	 * LocalAttachmentStore parse the foreign reference as a local object.
+	 */
+	imageHostPath(ref) {
+		const attachmentId = String(ref?.attachmentId ?? '');
+		if (!attachmentId.startsWith('openwebui:')) {
+			return super.imageHostPath(ref);
+		}
+		if (!/^openwebui:[a-zA-Z0-9_-]+:[a-zA-Z0-9_-]+$/.test(attachmentId)) {
+			throw new AttachmentError('Invalid historical image reference.', 'INVALID_ATTACHMENT_REF');
+		}
+		return undefined;
+	}
+
 	async readImage(ref, signal) {
 		if (!String(ref.attachmentId).startsWith('openwebui:')) {
 			return super.readImage(ref, signal);

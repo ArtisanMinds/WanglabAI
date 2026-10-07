@@ -1,9 +1,11 @@
-import { createHmac } from 'node:crypto';
+import { createHash, createHmac } from 'node:crypto';
 import { posix } from 'node:path';
+import { executionCwd } from './wanglab-executor-workspace.mjs';
 import { pathToFileURL } from 'node:url';
 import z from '@deepseek-ai/schemastery';
 import { FileSystem, FsError } from '@deepseek-ai/dsh-fs';
 import { currentModelSelection } from '@deepseek-ai/dsh-agent';
+import { ExecutorAttachmentPaths, executorRunId } from './wanglab-executor-attachments.mjs';
 
 const RUN_PROVIDER_PREFIX = 'wanglab-run-';
 const ROUTE_REFRESH_SKEW_SECONDS = 15;
@@ -34,7 +36,7 @@ function currentRunId(ctx) {
 	if (typeof provider !== 'string' || !provider.startsWith(RUN_PROVIDER_PREFIX)) {
 		throw new Error('wanglab-executor-fs: no active Wanglab AgentRun route');
 	}
-	const runId = provider.slice(RUN_PROVIDER_PREFIX.length);
+	const runId = executorRunId(provider);
 	if (!runId) throw new Error('wanglab-executor-fs: AgentRun route is empty');
 	return runId;
 }
@@ -62,6 +64,15 @@ export class WanglabExecutorFileSystem extends FileSystem {
 		this.config = config;
 		this.routes = new Map();
 		this.defaultMode = ctx.sandboxPolicy.defaultMode;
+		this.attachmentPaths = new ExecutorAttachmentPaths(ctx,
+			async (runId, mode, refs, signal) => {
+				const route = await this.fetchRoute(runId, mode, undefined, refs, signal);
+				signal?.throwIfAborted();
+				const { attachment_paths: _attachmentPaths, ...capability } = route;
+				this.routes.set(`${runId}:${mode}:default`, { value: capability });
+				return route;
+			},
+			(runId, mode, files, signal) => this.verifyAttachmentPaths(runId, mode, files, signal));
 	}
 
 	get sandboxMode() {
@@ -106,7 +117,7 @@ export class WanglabExecutorFileSystem extends FileSystem {
 		}
 	}
 
-	async fetchRoute(runId, mode, targetPath) {
+	async fetchRoute(runId, mode, targetPath, attachmentRefs, signal) {
 		const endpoint = new URL('/internal/v1/executor/route', this.config.gatewayURL);
 		const response = await fetch(endpoint, {
 			method: 'POST',
@@ -115,7 +126,9 @@ export class WanglabExecutorFileSystem extends FileSystem {
 				'content-type': 'application/json'
 			},
 			body: JSON.stringify({ run_id: runId, sandbox_mode: mode,
-				...(targetPath === undefined ? {} : { target_path: targetPath }) })
+				...(targetPath === undefined ? {} : { target_path: targetPath }),
+				...(attachmentRefs === undefined ? {} : { attachment_refs: attachmentRefs }) }),
+			signal,
 		});
 		const payload = await response.json().catch(() => undefined);
 		if (!response.ok || typeof payload?.url !== 'string' || typeof payload?.token !== 'string') {
@@ -125,11 +138,102 @@ export class WanglabExecutorFileSystem extends FileSystem {
 		return payload;
 	}
 
+	async verifyAttachmentPaths(runId, mode, files, signal) {
+		const groups = new Map();
+		for (const file of files) {
+			signal?.throwIfAborted();
+			const route = await this.route(runId, mode, false, file.path);
+			signal?.throwIfAborted();
+			const key = JSON.stringify([route.url, route.cwd]);
+			if (!groups.has(key)) groups.set(key, { route, files: [] });
+			groups.get(key).files.push(file);
+		}
+		const verified = [];
+		for (const group of groups.values()) {
+			for (let offset = 0; offset < group.files.length; offset += 64) {
+				const batch = group.files.slice(offset, offset + 64);
+				try {
+					const { value, route } = await this.attachmentRequest(runId, mode, group.route,
+						{ action: 'verifyAttachments', files: batch, target: batch[0].path }, signal);
+					group.route = route;
+					if (!Array.isArray(value?.attachment_paths)) throw new FsError('Executor returned invalid attachment bindings.', 'FS_IO_ERROR');
+					verified.push(...value.attachment_paths);
+				} catch (error) {
+					if (error?.code !== 'FS_IO_ERROR' || error.message !== 'Unknown executor filesystem action') throw error;
+					verified.push(...await this.legacyVerifiedAttachmentPaths(runId, mode, group.route, batch, signal));
+				}
+			}
+		}
+		return verified;
+	}
+
+	async attachmentRequest(runId, mode, route, payload, signal) {
+		for (let attempt = 0; attempt < 2; attempt++) {
+			if (attempt > 0) route = await this.route(runId, mode, true, payload.target ?? payload.path);
+			signal?.throwIfAborted();
+			const response = await fetch(new URL('/executor/v1/fs', route.url), {
+				method: 'POST',
+				headers: { authorization: `Bearer ${route.token}`, 'content-type': 'application/json' },
+				body: JSON.stringify(payload), signal,
+			});
+			const value = await response.json().catch(() => undefined);
+			signal?.throwIfAborted();
+			if (response.status === 401 && attempt === 0) continue;
+			if (!response.ok) throw fsError(value, 'Executor attachment verification failed');
+			if (!value || typeof value !== 'object') throw new FsError('Executor returned invalid attachment bindings.', 'FS_IO_ERROR');
+			return { value, route };
+		}
+		throw new FsError('Executor filesystem capability expired', 'FS_PERMISSION_DENIED');
+	}
+
+	async legacyVerifiedAttachmentPaths(runId, mode, route, files, signal) {
+		const call = async payload => {
+			const result = await this.attachmentRequest(runId, mode, route, payload, signal);
+			route = result.route;
+			return result.value;
+		};
+		const verified = [];
+		for (const file of files) {
+			try {
+				const resolved = await call({ action: 'resolve', path: file.path });
+				const path = resolved.targetKey;
+				if (typeof path !== 'string' || !posix.isAbsolute(path) || posix.normalize(path) !== path
+					|| path.includes('\0') || path.includes('\\') || (mode !== 'danger-full-access' && !routeContains(route, path))) {
+					throw new FsError('Executor returned invalid attachment bindings.', 'FS_IO_ERROR');
+				}
+				const before = (await call({ action: 'stat', target: path })).info;
+				if (before?.type !== 'file' || before.size !== file.bytes || typeof before.version !== 'string' || !before.version) continue;
+				const hash = createHash('sha256');
+				for (let offset = 0; offset < file.bytes; offset += 1024 * 1024) {
+					const length = Math.min(1024 * 1024, file.bytes - offset);
+					const chunk = await call({ action: 'readByteRange', target: path, range: { offset, length } });
+					if (typeof chunk.content !== 'string' || chunk.content.length > 4 * Math.ceil(length / 3)) {
+						throw new FsError('Executor returned invalid attachment bytes.', 'FS_IO_ERROR');
+					}
+					const bytes = Buffer.from(chunk.content, 'base64');
+					if (bytes.length !== length || bytes.toString('base64') !== chunk.content) {
+						throw new FsError('Executor returned invalid attachment bytes.', 'FS_IO_ERROR');
+					}
+					hash.update(bytes);
+				}
+				const digest = `sha256:${hash.digest('hex')}`;
+				const after = (await call({ action: 'stat', target: path })).info;
+				if (after?.type !== 'file' || after.size !== before.size || after.version !== before.version) continue;
+				if (digest === file.attachmentId) verified.push({ ...file, path,
+					root: routeContains(route, path) ? route.cwd : posix.dirname(path) });
+			} catch (error) {
+				if (error?.code !== 'FS_NOT_FOUND') throw error;
+			}
+		}
+		return verified;
+	}
+
 	async request(action, payload, signal, sandboxPolicy) {
 		const runId = currentRunId(this.ctx);
 		const session = this.ctx.get('agents')?.currentInitiator()?.session;
 		const policy = sandboxPolicy ?? this.ctx.sandboxPolicy.resolve({ session });
 		const original = await this.route(runId, policy.mode);
+		if (payload.cwd !== undefined) payload = { ...payload, cwd: executionCwd(payload.cwd, original) };
 		const path = payload.target ?? payload.path;
 		const base = payload.cwd ?? original.cwd;
 		const targetPath = typeof path === 'string' && posix.isAbsolute(path) ? path
@@ -166,6 +270,10 @@ export class WanglabExecutorFileSystem extends FileSystem {
 
 	processPath(target) {
 		return String(target.targetKey);
+	}
+
+	processPathFromHostPath(hostPath) {
+		return this.attachmentPaths.path(hostPath);
 	}
 
 	fileUrl(target) {

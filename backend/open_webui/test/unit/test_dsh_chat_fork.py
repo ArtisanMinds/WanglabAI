@@ -192,6 +192,25 @@ async def test_edit_keeps_the_current_binding_when_admission_fails(edit_route, m
 
 
 @pytest.mark.asyncio
+async def test_edit_routes_retained_file_cards_into_the_same_chat(edit_route, monkeypatch):
+    context, _active, handoff = edit_route
+    ref = {"attachmentId": "sha256:" + "a" * 64, "name": "paste.txt", "bytes": 33_000}
+    retained = {"wangh-edit:0:file-a": {"file_id": "file-a", "attachment": ref}}
+    content = [{"type": "file", "receiptId": "wangh-edit:0:file-a"}, {"type": "text", "text": "Edited"}]
+    resolve = AsyncMock(return_value=(content, retained))
+    monkeypatch.setattr(dsh_web, "_retained_edit_content", resolve)
+    monkeypatch.setattr(dsh_web, "_resolve_chat_context", Mock(return_value=context))
+    monkeypatch.setattr(dsh_web, "_workspace_binding_payload", Mock(return_value={"chatId": "source"}))
+    monkeypatch.setattr(dsh_web, "_remember_dsh_session", Mock())
+    form = dsh_web.DshMessageEdit(sessionId="parent", beforeSeq=3, requestId="edit-request",
+                                  content=[{"type": "file", "attachment": ref}, {"type": "text", "text": "Edited"}])
+    result = await dsh_web.edit_dsh_chat_message(SimpleNamespace(), "source", form, SimpleNamespace(id="owner"))
+    assert result["workspace"]["chatId"] == "source"
+    assert handoff.call_args.kwargs == {"edit_before_seq": 3, "retained_files": retained}
+    assert handoff.call_args.args[3]["payload"]["content"] == content
+
+
+@pytest.mark.asyncio
 async def test_edit_waits_for_stop_cleanup_then_resends_in_the_same_chat(edit_route, monkeypatch):
     context, active, handoff = edit_route
     active.side_effect = [

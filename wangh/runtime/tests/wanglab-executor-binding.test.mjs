@@ -6,7 +6,7 @@ import { WanglabExecutorFileSystem } from '../wanglab-executor-fs.mjs';
 import WanglabExecutorSubprocessRuntime from '../wanglab-executor-subprocess.mjs';
 
 for (const historical of [undefined, 'wanglab-run-retired']) {
-	test(`executor routing follows the live binding with ${historical ? 'old history' : 'no request header'}`, async t => {
+	test(`executor routing follows root and Flash bindings with ${historical ? 'old history' : 'no request header'}`, async t => {
 		const previous = process.env.AGENT_RUNTIME_SECRET;
 		process.env.AGENT_RUNTIME_SECRET = 'binding-fixture-secret';
 		t.after(() => {
@@ -40,7 +40,7 @@ for (const historical of [undefined, 'wanglab-run-retired']) {
 		await ctx.plugin(WanglabExecutorFileSystem, { gatewayURL: 'http://gateway.test' });
 		await ctx.plugin(WanglabExecutorSubprocessRuntime, { gatewayURL: 'http://gateway.test' });
 		for (const runId of ['current', 'next']) {
-			selection.current = { provider: `wanglab-run-${runId}`, model: 'fixture' };
+			selection.current = { provider: `wanglab-run-${runId}${runId === 'next' ? '-flash' : ''}`, model: 'fixture' };
 			assert.equal(await ctx.fs.readText({ targetKey: '/workspace/file' }), 'fixture');
 			const handle = ctx.subprocess.spawn({ argv: ['true'], cwd: '/workspace', env: {}, signal: new AbortController().signal, graceMs: 100,
 				stdio: { stdin: 'ignore', stdout: { maxBytes: 1024 }, stderr: { maxBytes: 1024 } } });

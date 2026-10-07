@@ -51,7 +51,7 @@ function permissionController(api: object) {
 describe('permission settings store', () => {
   it('derives configured options from the permission catalog and preserves the inferred default', () => {
     expect(resolveDefault(view('read-only'))).toEqual({ currentValue: 'read-only', options: [
-      { id: 'read-only', label: 'Read Only' }, { id: 'workspace-write', label: 'Workspace' },
+      { id: 'read-only', label: 'Read only' }, { id: 'workspace-write', label: 'Workspace' },
     ] })
     expect(resolveDefault({ ...view('read-only'), value: {} }).currentValue).toBe('read-only')
     expect(() => resolveDefault(view('missing'))).toThrow('does not advertise')

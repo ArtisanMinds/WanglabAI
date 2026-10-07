@@ -64,6 +64,8 @@ ALLOWED_WORKSPACE_PATHS = frozenset(
         "workspace/storage/batch",
         "files/delete",
         "files/download",
+        "files/import",
+        "files/import/resolve",
         "files/list",
         "files/mkdir",
         "files/move",

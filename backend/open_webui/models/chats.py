@@ -534,7 +534,8 @@ class ChatTable:
             state = {
                 key: deepcopy(value)
                 for key, value in (parent.context_state or {}).items()
-                if key in {"workspace_root", "workspace_folder_id", "project", "agent_preset", "agent_mode"}
+                if key in {"workspace_root", "workspace_folder_id", "workspace_folder_selected",
+                           "workspace_roots", "workspace_imported_root", "project", "agent_preset", "agent_mode"}
             }
             state["harness"] = {"worker_url": harness_worker_url}
             state["workspace_root"] = workspace_root
@@ -1847,6 +1848,9 @@ class ChatTable:
         user_id: str,
         folder_id: Optional[str],
         db: Optional[Session] = None,
+        *,
+        workspace_roots: Optional[list[str]] = None,
+        workspace_imported_root: Optional[str] = None,
     ) -> Optional[ChatModel]:
         try:
             with get_db_context(db) as db:
@@ -1865,6 +1869,18 @@ class ChatTable:
                 ).with_for_update().first()
                 if session is not None:
                     state = dict(session.context_state or {})
+                    if workspace_roots is not None:
+                        from open_webui.utils.agent_workspace import normalize_workspace_root
+
+                        state["workspace_roots"] = list(dict.fromkeys(
+                            normalize_workspace_root(root) for root in workspace_roots
+                        ))
+                    if workspace_imported_root is not None:
+                        from open_webui.utils.agent_workspace import normalize_workspace_root
+
+                        state["workspace_imported_root"] = normalize_workspace_root(workspace_imported_root)
+                    elif folder_id != state.get("workspace_folder_id"):
+                        state.pop("workspace_imported_root", None)
                     state["workspace_folder_selected"] = True
                     if folder_id is None:
                         state.pop("workspace_folder_id", None)

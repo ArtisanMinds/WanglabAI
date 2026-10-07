@@ -5,6 +5,8 @@
   - tablist:
     - tab "Chat" [selected]
     - tab "Trajectory"
+- navigation "Turn navigation":
+  - button "Jump to turn 1"
 - text: Render this mathematical proof. {{clock}}
 - button "Copy"
 - status: Completed
@@ -29,15 +31,19 @@
         - math: θ
       - cell:
         - math: 1 5
+- button "Copy table"
+- button "Download CSV"
 - paragraph: MATH_RENDERING_DONE
 - button "Copy"
 - button "Good response"
 - button "Bad response"
 - button "Branch into a new conversation"
+- button "Time {{duration}}"
 - text: {{clock}}
-- textbox "Message or run a task, / commands, @ files or sessions"
-- button "Add files or run commands"
-- 'button "Access mode, current: Workspace Write"': Workspace Write
+- button "Expand input"
+- textbox "Message or run a task, @ files or sessions"
+- button "Add attachments"
+- 'button "Access mode, current: Workspace"': Workspace
 - button "Select model, current DeepSeek-V4-Flash": DeepSeek-V4-Flash
 - button "Send message" [disabled]
 - button "1 turns 1 steps"

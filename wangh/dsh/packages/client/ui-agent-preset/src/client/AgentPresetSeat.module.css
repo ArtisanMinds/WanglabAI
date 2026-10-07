@@ -134,7 +134,7 @@
 
 .itemHeading { display: flex; align-items: center; gap: 7px; }
 
-.itemMark { width: 7px; height: 7px; flex: none; border-radius: 50%; background: var(--preset-mode-color, var(--dsw-alias-label-tertiary)); }
+.itemMark { width: 7px; height: 7px; flex: none; border-radius: 50%; corner-shape: round; background: var(--preset-mode-color, var(--dsw-alias-label-tertiary)); }
 .item[data-mode='minimal'], .itemMark[data-mode='minimal'] { --preset-mode-color: var(--dsw-alias-state-business-primary); }
 .item[data-mode='standard'], .itemMark[data-mode='standard'] { --preset-mode-color: var(--dsw-alias-state-warn-primary); }
 

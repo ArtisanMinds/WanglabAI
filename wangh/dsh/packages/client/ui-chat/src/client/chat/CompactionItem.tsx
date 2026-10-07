@@ -3,7 +3,7 @@
 
 import { memo, useMemo, useState } from 'react'
 import {
-  IconApiOutlineRegular,
+  IconCompactOutlineRegular,
   IconChevronDownOutlineRegular,
   IconChevronRightOutlineRegular,
   MarkdownText,
@@ -19,6 +19,8 @@ interface CompactionItemProps {
   title?: string
   /** Command settlement text used when structured compaction counts are unavailable. */
   fallbackSummary?: string | null
+  /** A landed checkpoint can still have a failed command save or settlement. */
+  error?: boolean
   /** The owning view's locale seat. */
   t: ChatViewSlotProps['t']
 }
@@ -32,13 +34,16 @@ export const CompactionItem = memo(function CompactionItem({
   node,
   title,
   fallbackSummary,
+  error = false,
   t,
 }: CompactionItemProps) {
   const [expanded, setExpanded] = useState(false)
   const labels = useMemo(() => markdownLabels(t), [t])
   const expandable = node.summary !== null
   const open = expandable && expanded
-  const summary = node.shadowedItemCount !== null && node.shadowedTokenCount !== null
+  const summary = error
+    ? fallbackSummary ?? t('command.failed')
+    : node.shadowedItemCount !== null && node.shadowedTokenCount !== null
     ? t('message.compaction.completed', {
       items: node.shadowedItemCount,
       tokens: node.shadowedTokenCount,
@@ -46,7 +51,7 @@ export const CompactionItem = memo(function CompactionItem({
     : fallbackSummary
       ?? (expandable ? t('message.compaction.expand') : t('message.compaction.unavailable'))
   return (
-    <div className={css.compactionRow}>
+    <div className={css.compactionRow} data-state={error ? 'error' : undefined}>
       <button
         type="button"
         className={css.compactionButton}
@@ -56,7 +61,7 @@ export const CompactionItem = memo(function CompactionItem({
       >
         <span className={css.compactionLeading} aria-hidden>
           <span className={css.compactionContextIcon} data-compaction-icon="context">
-            <IconApiOutlineRegular />
+            <IconCompactOutlineRegular />
           </span>
           <span
             className={css.compactionDisclosureIcon}
@@ -67,7 +72,7 @@ export const CompactionItem = memo(function CompactionItem({
         </span>
         <span className={css.compactionTitle}>{title ?? t('message.compaction')}</span>
         <span className={css.compactionSep} aria-hidden />
-        <span className={css.compactionSummary}>{summary}</span>
+        <span className={css.compactionSummary} data-error={error || undefined}>{summary}</span>
       </button>
       {open && node.summary !== null
         && <div className={css.compactionBody}><MarkdownText text={node.summary} labels={labels} /></div>}

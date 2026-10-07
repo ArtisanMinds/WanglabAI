@@ -29,6 +29,13 @@ import {
 } from './dshSurface';
 
 describe('draft workspace selection', () => {
+  it('retains the existing model directory scope only when both metadata fields are present', () => {
+    const workspace = { projectId: null, root: '/workspace', locked: false, chatId: 'chat-a', sessionId: 'session-a', chatPath: '/', folders: [] };
+    expect(parseDshWorkspaceBinding({ ...workspace, modelDirectoryCacheKey: 'owner-a', modelDirectoryRevision: 'revision-a' }))
+      .toMatchObject({ modelDirectoryCacheKey: 'owner-a', modelDirectoryRevision: 'revision-a' });
+    expect(parseDshWorkspaceBinding({ ...workspace, modelDirectoryCacheKey: 'owner-a' })).toEqual(workspace);
+    expect(parseDshWorkspaceBinding({ ...workspace, modelDirectoryCacheKey: 'owner-a', modelDirectoryRevision: 42 })).toEqual(workspace);
+  });
 	const binding = (folderId: string | null): DshWorkspaceBinding => ({
 		chatId: 'draft-a', sessionId: `native-${folderId ?? 'default'}`, root: `/${folderId ?? 'default'}`,
 		chatPath: '/', locked: false, projectId: null, folderId, folders: []

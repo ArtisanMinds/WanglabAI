@@ -167,7 +167,7 @@ class ClientRemoteService extends Service implements ClientRemote {
       if (disposed) return
       if (connection.rpc.open === undefined) this.streams.start()
       loop = connection.start({
-        onConnected: () => { this.ownerCtx.emit('connection/reset') },
+        onConnected: (_host, reason) => { this.ownerCtx.emit('connection/reset', reason) },
         onReconnectRequested: () => {
           if (connection.rpc.open === undefined) this.streams.reconnect()
         },

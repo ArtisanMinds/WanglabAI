@@ -127,6 +127,8 @@ export interface DshDocxPreviewRequest {
 }
 
 export interface DshWorkspaceBinding {
+  modelDirectoryCacheKey?: string;
+  modelDirectoryRevision?: string;
 	projectId: number | null;
 	/** Native OpenWebUI folder containing this conversation, when a project owns one. */
 	folderId?: string | null;
@@ -289,6 +291,10 @@ export function parseDshWorkspaceBinding(value: unknown): DshWorkspaceBinding | 
 		sessionId: binding.sessionId,
 		chatPath: binding.chatPath,
 		folders,
+		...(typeof binding.modelDirectoryCacheKey === 'string' && binding.modelDirectoryCacheKey.trim() !== ''
+			&& typeof binding.modelDirectoryRevision === 'string' && binding.modelDirectoryRevision.trim() !== ''
+			? { modelDirectoryCacheKey: binding.modelDirectoryCacheKey, modelDirectoryRevision: binding.modelDirectoryRevision }
+			: {}),
 		...(typeof binding.label === 'string' && binding.label.trim() !== ''
 			? { label: binding.label }
 			: {})

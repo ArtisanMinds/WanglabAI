@@ -165,6 +165,7 @@ async def test_remote_carrier_reclaims_both_pumps_when_stopped(monkeypatch, fini
 
 @pytest.mark.asyncio
 async def test_main_html_decodes_forced_gzip_and_assets_keep_original_bytes(monkeypatch):
+    import threading
     from unittest.mock import AsyncMock
     html = '<html><head></head><body>主对话</body></html>'
     asset = gzip.compress(b'window.bundleLoaded = true;')
@@ -185,8 +186,13 @@ async def test_main_html_decodes_forced_gzip_and_assets_keep_original_bytes(monk
         monkeypatch.setattr(dsh_web, "_resolve_target", AsyncMock(return_value=target))
         rewrite = Mock(return_value=html)
         monkeypatch.setattr(dsh_web, "rewrite_dsh_html", rewrite)
-        monkeypatch.setattr(dsh_web, "_embedded_model_metadata", lambda *_: {})
-        monkeypatch.setattr(dsh_web, "_workspace_binding_payload", lambda *_: {})
+        request_thread = threading.get_ident()
+        metadata_threads = []
+        def metadata(*_):
+            metadata_threads.append(threading.get_ident())
+            return {}
+        monkeypatch.setattr(dsh_web, "_embedded_model_metadata", metadata)
+        monkeypatch.setattr(dsh_web, "_workspace_binding_payload", metadata)
         context = SimpleNamespace(terminal_context_id="chat", harness_session_id="native", session=SimpleNamespace(),
             workspace_root="/workspace", storage_namespace="test", chat_id="chat", chat=SimpleNamespace(title="Test"))
         def request(path):
@@ -197,6 +203,8 @@ async def test_main_html_decodes_forced_gzip_and_assets_keep_original_bytes(monk
         assert "content-encoding" not in response.headers
         assert "content-length" not in response.headers or int(response.headers["content-length"]) == len(response.body)
         assert rewrite.call_args.args[0] == html
+        assert len(metadata_threads) == 2
+        assert request_thread not in metadata_threads
         response = await dsh_web._proxy_http(request("/assets/app.js"), "assets/app.js", SimpleNamespace(id="owner"))
         assert response.headers["content-encoding"] == "gzip"
         assert b"".join([chunk async for chunk in response.body_iterator]) == asset

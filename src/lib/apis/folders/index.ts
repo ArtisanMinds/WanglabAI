@@ -1,4 +1,5 @@
 import { WEBUI_API_BASE_URL } from '$lib/constants';
+import { invalidateWorkspacePreparation } from '$lib/apis/projects';
 
 type FolderForm = {
 	name?: string;
@@ -126,6 +127,8 @@ export const updateFolderById = async (token: string, id: string, folderForm: Fo
 		throw error;
 	}
 
+	if (res && (folderForm.meta !== undefined || folderForm.parent_id !== undefined))
+		invalidateWorkspacePreparation();
 	return res;
 };
 
@@ -198,6 +201,7 @@ export const updateFolderParentIdById = async (token: string, id: string, parent
 		throw error;
 	}
 
+	if (res) invalidateWorkspacePreparation();
 	return res;
 };
 
@@ -271,5 +275,6 @@ export const deleteFolderById = async (token: string, id: string, deleteContents
 		throw error;
 	}
 
+	if (res) invalidateWorkspacePreparation();
 	return res;
 };

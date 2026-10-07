@@ -7,6 +7,7 @@ import {
   type ConnectionGenerationSource,
   type ConnectionSinks,
   type ConnectionState,
+  type ConnectionResetReason,
 } from './connection.ts'
 import { createWebConnectionRpc, type RpcFetch, type RpcStreamOpen } from './rpc.ts'
 import { isLoopbackHostname } from '../loopback-hostname.ts'
@@ -17,10 +18,12 @@ declare module '@deepseek-ai/cordis' {
   interface Events {
     /**
      * A connection generation was established. Wire-derived caches must
-     * repull; long-lived streams own their own resume and baseline lifecycle.
+     * repull unless their authority-scoped data permits planned retarget reuse.
+     * Long-lived streams own their own resume and baseline lifecycle.
      * @mode emit
+     * @param reason - planned retarget or connection recovery; omitted reasons require invalidation.
      */
-    'connection/reset'(): void
+    'connection/reset'(reason?: ConnectionResetReason): void
   }
 }
 
@@ -45,6 +48,7 @@ export type {
   ConnectionHostInfo,
   ConnectionSinks,
   ConnectionState,
+  ConnectionResetReason,
 } from './connection.ts'
 export type {
   ClientConnectionRpc, ConnectionRpcFailure, ConnectionRpcResult,
@@ -144,8 +148,11 @@ export interface ConnectionHandle {
   readonly state: ConnectionStateSource
   /** Generic logical RPC channels over the same Connection transport. */
   readonly rpc: ClientConnectionRpc
-  /** Reset retry progression and replace the current attempt immediately. */
-  reconnect(): void
+  /**
+   * Reset retry progression and replace the current attempt immediately.
+   * @param reason - embedded-target only after validating a host retarget message.
+   */
+  reconnect(reason?: Exclude<ConnectionResetReason, 'connected'>): void
   /**
    * Register the sole source defining Host generations. The source reports
    * ready only after its incremental listeners are attached.
@@ -261,8 +268,8 @@ export function installConnection(ctx: Context, options: ConnectionInstallOption
       },
     },
     rpc,
-    reconnect() {
-      owner?.controller.reconnect()
+    reconnect(reason) {
+      owner?.controller.reconnect(reason)
     },
     registerGenerationSource(source) {
       if (generationSource !== undefined) {
@@ -284,11 +291,11 @@ export function installConnection(ctx: Context, options: ConnectionInstallOption
       const ownsGeneration = (): boolean => owner?.token === token
       const controller = new ConnectionController(source, {
         ...sinks,
-        onConnected: (host) => {
+        onConnected: (host, reason) => {
           const nextGeneration = { id: ++generationId, host }
           publishGeneration(nextGeneration)
           if (!ownsGeneration() || !Object.is(generation, nextGeneration)) return
-          sinks.onConnected?.(host)
+          sinks.onConnected?.(host, reason)
         },
         onStateChange: (state) => {
           if (state !== 'connected') {

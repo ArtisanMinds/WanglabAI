@@ -13,7 +13,7 @@ from typing import Any, AsyncIterator, Literal, Optional
 
 from fastapi import APIRouter, Header, HTTPException, Query, Request, status
 from fastapi.encoders import jsonable_encoder
-from pydantic import BaseModel, ConfigDict, Field, StrictStr
+from pydantic import BaseModel, ConfigDict, Field, StrictInt, StrictStr, model_validator
 
 from open_webui.env import (
     AGENT_MAX_CONCURRENT_RUNS_PER_USER,
@@ -41,6 +41,12 @@ from open_webui.utils.agent_terminal import (
 from open_webui.utils.agent_workspace import AGENT_WORKSPACE_ROOT
 from open_webui.env import AGENT_TERMINAL_POLICY_ID
 from open_webui.utils.tools import get_tools
+from open_webui.utils.dsh_file_attachments import (
+    committed_attachment_path,
+    lookup_owned_native_attachment_refs,
+    native_file_reference,
+)
+from open_webui.utils.upload_limits import MAX_UPLOAD_BYTES
 
 router = APIRouter()
 log = logging.getLogger(__name__)
@@ -80,6 +86,20 @@ class ToolExecuteForm(BaseModel):
     arguments: dict[str, Any] = Field(default_factory=dict)
 
 
+class ExecutorAttachmentRefForm(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    attachmentId: StrictStr = Field(pattern=r"^sha256:[0-9a-f]{64}$")
+    name: StrictStr = Field(min_length=1, max_length=255)
+    bytes: StrictInt = Field(ge=0, le=MAX_UPLOAD_BYTES)
+
+    @model_validator(mode="after")
+    def valid_native_reference(self):
+        if native_file_reference(self.model_dump()) is None:
+            raise ValueError("Invalid native file reference")
+        return self
+
+
 class ExecutorRouteForm(BaseModel):
     """Resolve a run capability, optionally for a session-persistent PTY."""
 
@@ -89,6 +109,40 @@ class ExecutorRouteForm(BaseModel):
     persistent_terminal: bool = False
     sandbox_mode: Literal["read-only", "workspace-write", "danger-full-access"] = "workspace-write"
     target_path: Optional[StrictStr] = Field(default=None, min_length=1, max_length=4096)
+    attachment_refs: list[ExecutorAttachmentRefForm] = Field(default_factory=list, max_length=64)
+
+
+def _executor_attachment_paths(user, session, cwd: str, native_cwd: str, refs: list[dict]) -> list[dict]:
+    """Resolve retained uploads only inside this run's currently owned file roots."""
+    records = lookup_owned_native_attachment_refs(str(user.id), refs)
+    if not records:
+        return []
+    from open_webui.routers.agent_files import shared_folder_workspace_scope
+
+    folder = shared_folder_workspace_scope(user, session.chat_id)
+    roots = [cwd, native_cwd]
+    if folder is not None:
+        roots.extend((folder.root, *(source.root for source in folder.sources)))
+    roots = [root for root in dict.fromkeys(roots)
+             if root != AGENT_WORKSPACE_ROOT and PurePosixPath(root).is_relative_to(AGENT_WORKSPACE_ROOT)]
+    mapped = {}
+    for record, ref in records:
+        destinations = ((record.meta or {}).get("data") or {}).get("destinations")
+        if not isinstance(destinations, dict):
+            continue
+        for key, destination in destinations.items():
+            path = committed_attachment_path(key, destination)
+            if path is None:
+                continue
+            root = next((root for root in roots
+                         if path != root and PurePosixPath(path).is_relative_to(root)), None)
+            if root is not None:
+                identity = ref["attachmentId"], ref["name"], ref["bytes"]
+                candidate = {**ref, "path": path, "root": root}
+                existing = mapped.get(identity)
+                if existing is None or (root == cwd and existing["root"] != cwd):
+                    mapped[identity] = candidate
+    return list(mapped.values())
 
 
 def _executor_cwd(run) -> str:
@@ -134,7 +188,43 @@ def _executor_target_cwd(user, session, cwd: str, target: str | None, mode: str)
         return cwd
     roots = (scope.root, *(source.root for source in scope.sources))
     approved = [root for root in roots if root != AGENT_WORKSPACE_ROOT and path.is_relative_to(root)]
+    state = getattr(session, "context_state", None) or {}
+    if state.get("workspace_imported_root") == scope.root and any(
+        not source.shared
+        and PurePosixPath(source.root).is_relative_to(f"{AGENT_WORKSPACE_ROOT}/.wangh/chats")
+        and path.is_relative_to(source.root) for source in scope.sources
+    ):
+        return scope.root
     return max(approved, key=len) if approved else cwd
+
+
+def _executor_native_cwd(user, session, run, cwd: str) -> str:
+    """Validate a run's folder override while preserving native session identity."""
+    from open_webui.routers.agent_files import shared_folder_workspace_scope
+    from open_webui.utils.agent_workspace import normalize_workspace_root, conversation_workspace_path
+
+    config = run.config if isinstance(run.config, dict) else {}
+    native = config.get("native_cwd")
+    if native is None or native == cwd:
+        return cwd
+    try:
+        native = normalize_workspace_root(native)
+    except ValueError as error:
+        raise HTTPException(status_code=409, detail="Invalid native workspace binding") from error
+    state = getattr(session, "context_state", None) or {}
+    if state.get("workspace_root") != native:
+        raise HTTPException(status_code=409, detail="Native workspace binding changed")
+    chat_id = session.chat_id or getattr(run, "chat_id", None)
+    scope = shared_folder_workspace_scope(user, chat_id)
+    approved = {scope.root, *(source.root for source in scope.sources)} if scope else set()
+    if scope is None and state.get("workspace_folder_selected") is True and chat_id:
+        approved.add(conversation_workspace_path(None, str(user.id), chat_id))
+    # Moving a conversation while its last turn settles does not retarget that
+    # already admitted run. Previous roots are recorded by the owned move API.
+    approved.update(state.get("workspace_roots") or [])
+    if cwd not in approved:
+        raise HTTPException(status_code=409, detail="Execution workspace binding changed")
+    return native
 
 
 @asynccontextmanager
@@ -288,14 +378,21 @@ async def resolve_executor_route(
         )
     route_url, route_key = direct_route
     cwd = _executor_cwd(run)
+    native_cwd = await asyncio.to_thread(_executor_native_cwd, user, session, run, cwd)
     approved_cwd = await asyncio.to_thread(
         _executor_target_cwd, user, session, cwd, form_data.target_path, form_data.sandbox_mode,
     )
-    if approved_cwd != cwd:
+    if approved_cwd != cwd or native_cwd != cwd:
         from open_webui.routers.agent_files import validate_executor_workspace_root
 
         await validate_executor_workspace_root(request, user, approved_cwd, terminal_context_id=context_id)
     cwd = approved_cwd
+    attachment_paths = (
+        await asyncio.to_thread(
+            _executor_attachment_paths, user, session, cwd, native_cwd,
+            [ref.model_dump() for ref in form_data.attachment_refs],
+        ) if form_data.attachment_refs else None
+    )
     expires_at = int(time.time()) + 120
     return {
         "url": route_url,
@@ -309,9 +406,12 @@ async def resolve_executor_route(
             sandbox_mode=form_data.sandbox_mode,
         ),
         "cwd": cwd,
+        **({"native_cwd": native_cwd} if native_cwd != cwd else {}),
+        **({"workspace_imported": True} if (getattr(session, "context_state", None) or {}).get("workspace_imported_root") == cwd else {}),
         "session_id": run.harness_session_id,
         "expires_at": expires_at,
         "persistent_terminal": form_data.persistent_terminal,
+        **({"attachment_paths": attachment_paths} if attachment_paths is not None else {}),
     }
 
 

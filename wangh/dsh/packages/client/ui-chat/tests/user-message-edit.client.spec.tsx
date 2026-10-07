@@ -3,6 +3,9 @@ import type { ComponentProps } from 'react'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { makeTranslate } from '@deepseek-ai/dsh-client-test-runtime'
+import { brandString } from '@deepseek-ai/dsh-brand'
+import type { AttachmentIdType } from '@deepseek-ai/dsh-attachment'
+import type { UserMessageNode } from '../src/client/contract/snapshot.ts'
 import { UserMessageNodeView, isWorkspaceFileContext } from '../src/client/chat/MessageItem.tsx'
 import { en } from '../src/client/locale.ts'
 
@@ -11,13 +14,14 @@ it('recognizes only exact host context adjacent to its matching native file', ()
   const file = { type: 'file', attachment: { name: 'paste.txt' } }
   const context = { type: 'text', text: '\n<wangh-workspace-file>{"name":"paste.txt","path":"/workspace/paste.txt"}</wangh-workspace-file>\n' }
   expect(isWorkspaceFileContext(context, file)).toBe(true)
+  expect(isWorkspaceFileContext({ type: 'text', text: '\n<wangh-workspace-file>{"name":"paste.txt","path":"/workspace/paste (1).txt"}</wangh-workspace-file>\n' }, file)).toBe(true)
   expect(isWorkspaceFileContext(context, undefined)).toBe(false)
   expect(isWorkspaceFileContext(context, { type: 'file', attachment: { name: 'other.txt' } })).toBe(false)
   expect(isWorkspaceFileContext({ type: 'text', text: '\nWorkspace file: /workspace/paste.txt\n' }, file)).toBe(false)
   expect(isWorkspaceFileContext({ type: 'text', text: 'User text' + context.text }, file)).toBe(false)
 })
-function mount({ latest = 1, running = false, edit = vi.fn(async () => {}) } = {}) {
-  const props = { node: { data: { kind: 'user', seq: 2, content: [{ type: 'text', text: '@notes.txt\nOriginal' }], time: 0 }, location: { kind: 'turn', turn: { turn: 1 } } },
+function mount({ latest = 1, running = false, edit = vi.fn(async () => {}), content = [{ type: 'text', text: '@notes.txt\nOriginal' }] as UserMessageNode['content'] } = {}) {
+  const props = { node: { data: { kind: 'user', seq: 2, content, time: 0 }, location: { kind: 'turn', turn: { turn: 1 } } },
     useSession: (selector: (s: unknown) => unknown) => selector({ running }),
     useChat: (selector: (s: unknown) => unknown) => selector({ timeline: { turnOrder: [latest] } }),
     editMessage: edit, renderMessageImages: () => null, openFile: vi.fn(), openSkill: vi.fn(), t: makeTranslate(en),
@@ -25,6 +29,30 @@ function mount({ latest = 1, running = false, edit = vi.fn(async () => {}) } = {
   return { ...render(<UserMessageNodeView {...props} />), edit }
 }
 describe('restored user message editing', () => {
+  const file = { type: 'file', attachment: { attachmentId: brandString<AttachmentIdType>('sha256:' + 'a'.repeat(64)), name: 'paste.txt', bytes: 33_000 } } satisfies UserMessageNode['content'][number]
+  const workspace = { type: 'text', text: '\n<wangh-workspace-file>{"name":"paste.txt","path":"/workspace/paste.txt"}</wangh-workspace-file>\n' } satisfies UserMessageNode['content'][number]
+  it('edits the latest uploaded-file message and keeps its original file card', async () => {
+    const { edit } = mount({ content: [file, workspace, { type: 'text', text: 'Translate' }] })
+    fireEvent.click(screen.getByRole('button', { name: 'Edit message' }))
+    const editor = screen.getByRole('textbox', { name: 'Edit message' })
+    expect((editor as HTMLTextAreaElement).value).toBe('Translate')
+    expect(screen.getByText('paste.txt')).toBeTruthy()
+    fireEvent.change(editor, { target: { value: 'Translate into Chinese' } })
+    fireEvent.keyDown(editor, { key: 'Enter', ctrlKey: true })
+    await waitFor(() => expect(edit).toHaveBeenCalledWith(expect.objectContaining({
+      content: [file, { type: 'text', text: 'Translate into Chinese' }],
+    })))
+  })
+  it('cancels an attachment edit without changing the message or sending its file', () => {
+    const { edit } = mount({ content: [file, workspace, { type: 'text', text: 'Translate' }] })
+    fireEvent.click(screen.getByRole('button', { name: 'Edit message' }))
+    fireEvent.change(screen.getByRole('textbox', { name: 'Edit message' }), { target: { value: 'Abandoned' } })
+    fireEvent.keyDown(screen.getByRole('textbox', { name: 'Edit message' }), { key: 'Escape' })
+    expect(screen.queryByRole('textbox', { name: 'Edit message' })).toBeNull()
+    expect(screen.getByText('paste.txt')).toBeTruthy()
+    expect(screen.getByText('Translate')).toBeTruthy()
+    expect(edit).not.toHaveBeenCalled()
+  })
   it('keeps file references and submits revised text with Ctrl+Enter', async () => {
     const { edit } = mount()
     fireEvent.click(screen.getByRole('button', { name: 'Edit message' }))

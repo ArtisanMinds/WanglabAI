@@ -183,19 +183,63 @@ const workspacePath = (action: string, scope: WorkspaceScope, path?: string) => 
 	return `/${action}?${query}`;
 };
 
-export const getWorkspaceFiles = (
+export type WorkspacePreparation = { root: string; supported: boolean };
+let preparationToken = '';
+const folderPreparations = new Map<string, Promise<WorkspacePreparation>>();
+
+export const invalidateWorkspacePreparation = (folderId?: string) => {
+	if (folderId) folderPreparations.delete(folderId);
+	else folderPreparations.clear();
+};
+
+export const prepareWorkspaceFolder = (
+	token: string,
+	scope: WorkspaceScope
+): Promise<WorkspacePreparation | null> => {
+	if (!scope.folderId) return Promise.resolve(null);
+	if (preparationToken !== token) {
+		preparationToken = token;
+		folderPreparations.clear();
+	}
+	const folderId = scope.folderId;
+	const cached = folderPreparations.get(folderId);
+	if (cached) return cached;
+	// A directory navigation can stop waiting, but cannot cancel a preparation
+	// shared with another view or a folder chooser.
+	const preparation = request<WorkspacePreparation>(
+		token,
+		workspacePath('prepare', { projectId: null, folderId }),
+		{ method: 'POST' },
+		WORKSPACE_API
+	).then((value) => {
+		if (!value.supported || typeof value.root !== 'string')
+			throw new Error('Folder files are temporarily unavailable. Please try again.');
+		return value;
+	}).catch((error) => {
+		if (folderPreparations.get(folderId) === preparation) folderPreparations.delete(folderId);
+		throw error;
+	});
+	folderPreparations.set(folderId, preparation);
+	return preparation;
+};
+
+export const getWorkspaceFiles = async (
 	token: string,
 	scope: WorkspaceScope,
 	path: string,
 	signal?: AbortSignal,
 	includeStorage = false
-) =>
-	request<{ entries: WorkspaceFile[]; storage?: WorkspaceStorage }>(
+) => {
+	signal?.throwIfAborted();
+	await prepareWorkspaceFolder(token, scope);
+	signal?.throwIfAborted();
+	return request<{ entries: WorkspaceFile[]; storage?: WorkspaceStorage }>(
 		token,
 		`${workspacePath('list', scope, path)}&include_storage=${includeStorage}`,
 		{ signal },
 		WORKSPACE_API
 	);
+};
 
 export const getWorkspaceStorage = (token: string, scope: WorkspaceScope, signal?: AbortSignal) =>
 	request<WorkspaceStorage>(token, workspacePath('storage', scope), { signal }, WORKSPACE_API);

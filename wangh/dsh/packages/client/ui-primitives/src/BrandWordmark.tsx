@@ -5,6 +5,9 @@ import clsx from 'clsx'
 import type { IconProps } from './icons/props.ts'
 import css from './BrandWordmark.module.css'
 
+// The decorative product wordmark keeps the same spelling in every locale.
+const BRAND_NAME = 'WangH'
+
 interface WangHWindow extends Window {
   __DSH_EMBEDDED__?: unknown
   __DSH_SESSION_ID__?: unknown
@@ -154,7 +157,7 @@ export function BrandWordmark({ size = 24, className, includeMark = true }: Bran
       data-wangh-wordmark=""
     >
       {includeMark && <WangHMark size={size} />}
-      <span className={css.name} style={{ fontSize: size * (16 / 24), lineHeight: `${size}px` }}>WangH</span>
+      <span className={css.name} style={{ fontSize: size * (16 / 24), lineHeight: `${size}px` }}>{BRAND_NAME}</span>
     </span>
   )
 }

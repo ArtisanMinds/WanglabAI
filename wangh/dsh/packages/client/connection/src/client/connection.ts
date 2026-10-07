@@ -45,10 +45,13 @@ export type ConnectionState =
   | 'disconnected'
   | 'connecting'
 
+/** Why a ready generation replaces the previous one. */
+export type ConnectionResetReason = 'connected' | 'reconnected' | 'embedded-target'
+
 /** Connection-generation callbacks owned by API Gateway. */
 export interface ConnectionSinks {
   /** After the generation source reports ready, first connect included. */
-  onConnected?: (host: ConnectionHostInfo) => void
+  onConnected?: (host: ConnectionHostInfo, reason: ConnectionResetReason) => void
   /** State transitions after the initial attempt has an outcome. Equivalent states are deduplicated. */
   onStateChange?: (state: ConnectionState) => void
   /** Start one fresh physical-carrier attempt before each logical retry. */
@@ -83,6 +86,7 @@ export class ConnectionController {
   private immediateRetry = false
   private networkAvailable = true
   private lastState: ConnectionState | undefined
+  private nextResetReason: ConnectionResetReason = 'connected'
   private readonly config: Required<ConnectionRecoveryConfig>
 
   constructor(
@@ -103,15 +107,22 @@ export class ConnectionController {
   /** Stop the loop and abort the current generation source. */
   stop(): void {
     this.running = false
+    this.nextResetReason = 'reconnected'
     this.current?.abort()
     this.current = null
     this.retryDelay?.abort()
     this.retryDelay = null
   }
 
-  /** Reset the retry sequence and replace the current generation or retry delay immediately. */
-  reconnect(): void {
+  /**
+   * Reset retry progression and replace the active generation.
+   * @param reason - embedded-target only for a validated host retarget; recovery retries discard it.
+   */
+  reconnect(reason: Exclude<ConnectionResetReason, 'connected'> = 'reconnected'): void {
     if (!this.running) return
+    this.nextResetReason = reason === 'embedded-target'
+      && this.lastState === 'connected' && this.current !== null && !this.current.signal.aborted
+      ? reason : 'reconnected'
     this.attempt = 0
     this.immediateRetry = true
     this.emitState('connecting')
@@ -126,6 +137,7 @@ export class ConnectionController {
    */
   setNetworkAvailable(available: boolean): void {
     if (this.networkAvailable === available) return
+    this.nextResetReason = 'reconnected'
     this.networkAvailable = available
     this.attempt = 0
     this.immediateRetry = false
@@ -199,6 +211,8 @@ export class ConnectionController {
       }
 
       const gen = ++this.generation
+      const resetReason = this.nextResetReason
+      this.nextResetReason = 'reconnected'
       const ac = new AbortController()
       this.current = ac
 
@@ -254,7 +268,7 @@ export class ConnectionController {
         this.emitState('connected')
         // A state sink may synchronously stop this controller.
         if (this.isGenerationActive(ac)) {
-          this.callSink(() => { this.sinks.onConnected?.(host) })
+          this.callSink(() => { this.sinks.onConnected?.(host, resetReason) })
         }
       } catch (error) {
         if (!ac.signal.aborted) ac.abort(error)

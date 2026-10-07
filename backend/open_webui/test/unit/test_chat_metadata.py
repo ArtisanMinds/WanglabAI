@@ -167,6 +167,62 @@ def test_native_context_uses_owned_metadata_and_retains_the_existing_binding(cha
     assert lookup.call_count == 1
 
 
+def test_native_context_reuses_only_matching_owned_metadata(chat_database, monkeypatch):
+    _insert_chat(chat_database, {
+        "models": ["model-a"], "wangh_surface": "dsh", "harness_session_id": "history-chat-a",
+    })
+    metadata = Chats.get_chat_metadata_by_id_and_user_id("chat-a", "owner")
+    read = Mock(side_effect=AssertionError("owned metadata must not be loaded twice"))
+    monkeypatch.setattr(Chats, "get_chat_metadata_by_id_and_user_id", read)
+    binding = SimpleNamespace(
+        id="binding-a", chat_id="chat-a", user_id="owner", harness_session_id="history-chat-a",
+        project_id=7, model_id="model-a", context_state={},
+    )
+    lookup = Mock(return_value=binding)
+    monkeypatch.setattr(dsh_web.Agents, "get_session_by_chat", lookup)
+    context = dsh_web._resolve_chat_context(SimpleNamespace(id="owner"), "chat-a", metadata=metadata)
+    assert context.chat is metadata and context.session is binding
+    for owner, chat_id in (("other", "chat-a"), ("owner", "other-chat")):
+        with pytest.raises(HTTPException) as rejected:
+            dsh_web._resolve_chat_context(SimpleNamespace(id=owner), chat_id, metadata=metadata)
+        assert rejected.value.status_code == 404
+    read.assert_not_called()
+    lookup.assert_called_once_with("chat-a", "owner")
+
+
+@pytest.mark.parametrize("materialized", [False, True])
+def test_draft_workspace_navigation_does_not_parse_materialized_history(
+    chat_database, monkeypatch, materialized
+):
+    draft_id = "draft-" + "e" * 32
+    if materialized:
+        chat_database.add(Chat(
+            id=draft_id, user_id="owner", title="Original title", chat={},
+            created_at=10, updated_at=20,
+        ))
+        chat_database.commit()
+        chat_database.execute(
+            text("UPDATE chat SET chat = 'invalid JSON sentinel' WHERE id = :id"),
+            {"id": draft_id},
+        )
+        chat_database.commit()
+    monkeypatch.setattr(dsh_web.Folders, "get_folders_by_user_id", lambda *_: [])
+    monkeypatch.setattr(dsh_web.Agents, "has_run_for_chat", lambda *_: False)
+    transcript = Mock(side_effect=AssertionError("workspace navigation must not read history"))
+    monkeypatch.setattr(Chats, "get_chat_by_id", transcript)
+    context = dsh_web.DshChatContext(
+        chat_id=draft_id,
+        chat=SimpleNamespace(user_id="owner", folder_id=None, chat={}),
+        session=SimpleNamespace(
+            id="persisted-draft-session", user_id="owner", chat_id=None,
+            harness_session_id=draft_id, project_id=None, context_state={},
+        ),
+    )
+    payload = dsh_web._workspace_binding_payload(SimpleNamespace(id="owner"), context)
+    assert payload["chatPath"] == (f"/c/{draft_id}" if materialized else "/")
+    transcript.assert_not_called()
+
+
 def test_admin_title_list_defaults_to_latest_even_with_a_search_filter(chat_database):
     _insert_chat(chat_database, {})
     chat_database.add(Chat(

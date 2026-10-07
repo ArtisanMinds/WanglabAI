@@ -119,6 +119,8 @@ RUN ln -s /opt/dsh-runtime/node_modules/@deepseek-ai/dsh/lib/bin.js /usr/local/b
 COPY --chown=user:user --chmod=0644 wangh/runtime/gateway.py ./gateway.py
 COPY --chown=user:user --chmod=0644 wangh/runtime/wanglab-gateway-auth.mjs ./wanglab-gateway-auth.mjs
 COPY --chown=user:user --chmod=0644 wangh/runtime/wanglab-executor-fs.mjs ./wanglab-executor-fs.mjs
+COPY --chown=user:user --chmod=0644 wangh/runtime/wanglab-executor-attachments.mjs ./wanglab-executor-attachments.mjs
+COPY --chown=user:user --chmod=0644 wangh/runtime/wanglab-executor-workspace.mjs ./wanglab-executor-workspace.mjs
 COPY --chown=user:user --chmod=0644 wangh/runtime/wanglab-executor-subprocess.mjs ./wanglab-executor-subprocess.mjs
 COPY --chown=user:user --chmod=0644 wangh/runtime/wanglab-executor-spill.mjs ./wanglab-executor-spill.mjs
 COPY --chown=user:user --chmod=0644 wangh/runtime/wanglab-attachments.mjs ./wanglab-attachments.mjs

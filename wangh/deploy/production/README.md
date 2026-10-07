@@ -1,10 +1,10 @@
 # WanglabAI Production
 
-- Release: `0.8.0-20261007-070535`
-- DSH worker: `0.8.0-20261007-070535`
-- Frontend build: `0.8.0-20261007-070535`
-- New Executor runtime: `0.8.0-20261006-233410`
-- Application source: `dc220976f49acdf647c114df285264585ccbc503`
+- Release: `0.8.0-20261007-225000`
+- DSH worker: `0.8.0-20261007-225000`
+- Frontend build: `0.8.0-20261007-225000`
+- Executor runtime: `0.8.0-20261007-203800`
+- Application source: release `source-integrity.json` and packaged-file evidence
 - URL: `https://seuai.chat`
 - Host port: `3001`
 - Compose project: `wanglabai`
@@ -13,11 +13,33 @@
 - Latest repair backup: `/home/SATA/WanglabAI/backups/reupgrade-0.8.0-20261006-233410`
 - Full migration backup: `/home/SATA/WanglabAI/backups/pre-0.8.0-20261005-002005`
 
-The current repair was deployed on 2026-10-07 at 09:25 Asia/Shanghai under the
-user's explicit immediate-update instruction, without an inactivity gate. WebUI
-and all four workers are healthy; all native Worker ports are ready, and the
-main port and public API report the release above. Existing V4 volumes and
-the Executor runtime were retained without a data migration.
+The repair is deployed under the user's explicit immediate-update instruction.
+WebUI and all four workers are healthy; the main port and public API report the
+release above. Database, uploads and existing V4 volumes were retained without
+a release-wide data migration. Compatible active Executors retain their old
+image until the existing idle lifecycle replaces them; they are not force-deleted.
+
+The previous 203800 repair restored owned attachment read paths, file-bearing
+message editing, compaction localization, public model identity and canonical
+folder files. See `../audits/2026-10-07-attachment-edit-compaction.md`.
+225000 restores confirmed-blank display and scoped model catalog reuse, keeps
+folder preparation outside history display, and corrects statistics, formula
+layout and billing wording through their existing owners. Offline overlay
+replay, both builds and actual packaged-file comparisons passed.
+
+Final GUI checks: 10,132 passed and one skipped; 434 related backend checks passed.
+The single formula browser replay passed after manually reviewing its precise
+non-math UI golden differences. An inadvertently broader browser invocation was
+interrupted with independent failures preserved; it is not a fully passed browser
+lane. The same isolated fixture passed nine primary and nine auxiliary retry
+samples with no paid provider calls. All seven warm switches avoided their previous
+model catalog RPC. The first auxiliary run had one intermittent draft-clear timeout;
+it remains unlocalized and recorded, even though the retry and four native/input
+clear diagnostics passed. Small synthetic timings are not a full-site speed claim.
+
+Evidence: `/home/wanglab/.cache/wanglabai/builds/0.8.0-20261007-225000`.
+See `../audits/2026-10-07-chat-loading-reuse.md` for the complete failure and
+measurement boundaries. `VERSION_NOTES.md` was not changed.
 
 The earlier 2026-10-07 00:06 upgrade reconciled live 0.7.3 histories and retained
 0.8.0 histories. All 23,658 candidate sessions, attachment unions and credentials
@@ -26,7 +48,7 @@ the application's fork writer. No additional history delta appeared after
 writers stopped. Original worker volumes and migration backups remain available.
 Database, uploads and workspace data were not restored from backup.
 
-Release evidence is in
+Evidence for the preceding repair is in
 `/home/wanglab/.cache/wanglabai/builds/0.8.0-20261007-070535`. Packaged-file
 integrity and four actual assembled scopes passed: readonly native/legacy
 search, shared-folder files and resident moves, idle retirement recovery, and

@@ -29,7 +29,7 @@ function imageBase64(data: Uint8Array): Promise<string> {
   })
 }
 
-/** Preserve authenticated image attachments and apply the returned conversation binding. */
+/** Preserve stored files, read authenticated images, and apply the returned conversation binding. */
 export async function editEmbeddedMessage(session: SessionFace, message: ChatNode<'user'>['data'], failed: string): Promise<void> {
   const host = window as EmbeddedWindow
   if (!canEditEmbeddedMessage() || host.__DSH_SESSION_ID__ !== session.sessionId) throw new Error(failed)
@@ -37,6 +37,7 @@ export async function editEmbeddedMessage(session: SessionFace, message: ChatNod
   if (basePath === undefined || !basePath.startsWith('/') || basePath.startsWith('//')) throw new Error(failed)
   const content = await Promise.all(message.content.map(async block => {
     if (block.type === 'text') return block
+    if (block.type === 'file') return block
     if (block.type !== 'image') throw new Error(failed)
     const result = await session.readAttachment(block.attachment.attachmentId)
     if (!result.ok) throw new Error(result.error.message)

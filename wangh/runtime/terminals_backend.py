@@ -689,21 +689,30 @@ def _agent_container_matches(
     expected: dict,
     *,
     expected_image_id: str | None = None,
+    allow_image_mismatch: bool = False,
 ) -> tuple[bool, str]:
     actual_config = info.get("Config") or {}
     actual_host = info.get("HostConfig") or {}
     expected_host = expected.get("HostConfig") or {}
-    expected_labels = expected.get("Labels") or {}
+    expected_labels = dict(expected.get("Labels") or {})
     actual_labels = actual_config.get("Labels") or {}
+
+    if allow_image_mismatch:
+        # A release changes only the image. Recompute the full expected spec
+        # with the existing image so ownership, mounts and sandbox settings
+        # still have to match before a running Executor can be adopted.
+        expected_labels["openwebui.com/agent-spec"] = _agent_config_fingerprint(
+            {**expected, "Image": actual_config.get("Image")}
+        )
 
     for key, value in expected_labels.items():
         if actual_labels.get(key) != value:
             return False, f"label {key} differs"
-    if actual_config.get("Image") != expected.get("Image"):
+    if not allow_image_mismatch and actual_config.get("Image") != expected.get("Image"):
         return False, "image reference differs"
     if actual_config.get("User") != expected.get("User"):
         return False, "container user differs"
-    if expected_image_id and info.get("Image") != expected_image_id:
+    if not allow_image_mismatch and expected_image_id and info.get("Image") != expected_image_id:
         return False, "image ID differs"
 
     expected_binds = sorted(
@@ -1119,16 +1128,17 @@ class DockerBackend(Backend):
                                     old_info,
                                     config,
                                     expected_image_id=expected_image_id,
+                                    allow_image_mismatch=True,
                                 )
                                 if not matches:
                                     log.warning(
-                                        "Replacing incompatible Agent container %s: %s",
+                                        "Preserving incompatible running Agent container %s: %s",
                                         instance_name,
                                         reason,
                                     )
-                                    await old.delete(force=True)
-                                    await asyncio.sleep(0)
-                                    continue
+                                    raise RuntimeError(
+                                        f"Running Agent container {instance_name} cannot be safely adopted: {reason}"
+                                    )
                             for entry in old_info.get("Config", {}).get("Env", []):
                                 if entry.startswith("OPEN_TERMINAL_API_KEY="):
                                     api_key = entry.split("=", 1)[1]
@@ -1366,6 +1376,7 @@ class DockerBackend(Backend):
                     info,
                     expected,
                     expected_image_id=expected_image_id,
+                    allow_image_mismatch=True,
                 )
                 if name != expected_name:
                     matches, reason = False, "container name differs"
