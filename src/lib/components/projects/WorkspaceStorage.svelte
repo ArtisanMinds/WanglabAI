@@ -191,9 +191,9 @@
 		page = 1;
 	}
 	function fileUrl(entry: Entry) {
-		return entry.file_id
+		return entry.file_id && !entry.trash_id
 			? `${WEBUI_API_BASE_URL}/files/${entry.file_id}/content`
-			: workspaceDownloadUrl(entry.scope, entry.path);
+			: workspaceDownloadUrl(entry.scope, entry.path, entry.trash_id);
 	}
 	function timestamp(value: number | string | undefined) {
 		return typeof value === 'number'
@@ -286,7 +286,7 @@
 		} else {
 			const item = {
 				id: entry.file_id,
-				type: entry.file_id ? 'file' : 'workspace_file',
+				type: entry.file_id && !entry.trash_id ? 'file' : 'workspace_file',
 				name: entry.name,
 				size: entry.size,
 				url: fileUrl(entry),
@@ -714,6 +714,7 @@
 		<div class="flex shrink-0 items-center gap-0.5">
 			{#if tab === 'files'}
 				<AttachmentUploadMenu disabled={personal || busy || loading}
+					disabledReason={personal ? $i18n.t('Conversation files collects files from your chats. Upload in a chat or open a folder to add files.') : ''}
 					onFiles={() => uploadInput.click()} onFolder={() => folderUploadInput.click()} />
 			{/if}
 			<IconButton
@@ -963,7 +964,7 @@
 								title={/\.(png|jpe?g|webp|gif)$/i.test(entry.name) ? undefined : entry.name}
 								disabled={loading || busy}
 								on:click={(event) => {
-									if (event.ctrlKey || event.metaKey || event.shiftKey || tab === 'trash')
+									if (event.ctrlKey || event.metaKey || event.shiftKey || (tab === 'trash' && entry.type === 'directory'))
 										toggleSelection(entry, event.shiftKey);
 									else void open(entry);
 								}}

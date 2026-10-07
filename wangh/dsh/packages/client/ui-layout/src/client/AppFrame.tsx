@@ -1,109 +1,124 @@
 /**
- * Three-column, two-row shell frame, registered into the built-in 'root' slot (the web
+ * Three-column shell frame, registered into the built-in 'root' slot (the web
  * shell renders only 'root'). Owns the grid tracks (sidebar | center |
- * details), the drag handles (pointer capture + rAF throttle), the concession
- * chain (columns.ts), and the child-slot render decisions: the sidebar slot
- * renders HERE with live parameters from the concession solve, and the
- * session-aware occupants render in fixed column positions; strict entries
- * gate themselves on current-session availability while session-maybe
- * entries retain identity. Pure component: everything arrives
- * through the three framework shares — zero cordis or framework imports,
- * zero self-made hooks.
+ * rightbar), the drag handles (pointer capture + rAF throttle), the column
+ * solve (columns.ts), and the child-slot render decisions: the sidebar slot
+ * receives live parameters from that solve. The root-scoped main slot selects
+ * the Conversation or a global panel. Each column occupant owns its Session
+ * binding and reports the geometry it needs.
+ *
+ * The right column is a track, not a box: its occupant draws its panel anchored
+ * to the frame's right edge at the resolved normal width, and the
+ * track only decides whether the centre makes room for it. The occupant reports
+ * shown/track/fullscreen through `ctx.layout`; fullscreen keeps the reported
+ * track but hides the outer resize handle. Everything arrives through the framework
+ * shares — zero cordis or framework imports, zero self-made hooks.
  */
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
-import type { PropsRenderSlots, PropsRuntime, PropsStore } from '@deepseek-ai/dsh-client-ui-slots'
-import { dshEmbedded } from '@deepseek-ai/dsh-client-runtime/client'
-import {
-  clampWidth, computeColumns, CENTER_MIN, DETAILS_DEFAULT, DETAILS_MAX, DETAILS_MIN,
-  SIDEBAR_AUTO_COLLAPSE, SIDEBAR_DEFAULT, SIDEBAR_MIN, SIDEBAR_MAX,
-} from './columns.ts'
-import {
-  TERMINAL_MIN_HEIGHT, type createLayoutStore,
-} from './stores.ts'
+import type {
+  InjectFace, PropsLocale, PropsRenderSlots, PropsRuntime, PropsStore,
+} from '@deepseek-ai/dsh-client-ui-slots'
+import { CENTER_MIN, clampWidth, computeColumns, RIGHTBAR_DEFAULT_RATIO, RIGHTBAR_MAX_RATIO, RIGHTBAR_MIN, SIDEBAR_AUTO_COLLAPSE, SIDEBAR_COLLAPSED, SIDEBAR_DEFAULT } from './columns.ts'
+import { DocumentTitle } from './DocumentTitle.tsx'
+import type { createLayoutStore } from './stores.ts'
 import css from './AppFrame.module.css'
-
-const TERMINAL_CENTER_MIN_HEIGHT = 180
 
 /** Full composed props: runtime share + child-slot render share + store share. */
 export type AppFrameProps =
   & PropsRuntime<'root'>
-  & PropsRenderSlots<'sidebar' | 'conversation' | 'details' | 'shell.bottom' | 'shell.overlay'>
+  & PropsRenderSlots<'sidebar' | 'main' | 'rightbar' | 'shell.bottom' | 'shell.overlay' | 'shell.leading'>
   & PropsStore<ReturnType<typeof createLayoutStore>>
+  & PropsLocale<'common'>
+  & InjectFace<AppFrameInjected>
 
-/** Center column grid item (session-body building block). */
-function CenterColumn(props: { children?: ReactNode; hidden: boolean }) {
-  return <div className={css.centerCol} data-center-column hidden={props.hidden}>{props.children}</div>
+/** Fixed presentation ownership supplied by the host before the page boots. */
+export interface AppFrameInjected {
+  embedded: boolean
 }
 
-/** Details column grid item. */
-function DetailsColumn(props: { children?: ReactNode; overlayWidth?: number }) {
-  return <div className={css.detailsCol} data-details-column style={{ width: props.overlayWidth }}>{props.children}</div>
+/** Center column grid item (session-body building block). */
+function CenterColumn(props: { children?: ReactNode }) {
+  return <div className={css.centerCol}>{props.children}</div>
+}
+
+/** Subscribe to the main key without subscribing the column frame to each panel id. */
+function MainPanel({ usePanelInfo, renderSlot }: Pick<PropsRuntime<'root'>, 'usePanelInfo'> & PropsRenderSlots<'main'>) {
+  const panelId = usePanelInfo(info => info.activePanelId)
+  return renderSlot('main', {}, { entryKey: panelId ?? 'conversation' })
 }
 
 /**
- * One axis-aware drag handle with pointer capture and rAF-throttled deltas.
- * `side` keys the cursor and hover affordance for the owned panel edge.
+ * Right column grid item. Zero-width unless the occupant asked for a track; the
+ * occupant's panel is positioned against the column's right edge, which never
+ * moves, so it can hang over the centre when there is no track.
  */
-function DragHandle(props: {
-  side: 'sidebar' | 'details' | 'terminal'
-  position: number
-  onStart: () => void
-  onDrag: (delta: number) => void
-  onEnd: () => void
-}) {
+function RightbarColumn(props: { children?: ReactNode }) {
+  return <div className={css.rightbarCol} data-rightbar-col>{props.children}</div>
+}
+
+/**
+ * One drag handle: pointer capture, rAF-throttled dx reports against the drag-start origin.
+ * `side` keys the hover-reveal CSS to the owning column.
+ */
+function DragHandle(props: { side: 'sidebar' | 'rightbar'; left: number; onStart: () => void; onDrag: (dx: number) => void; onEnd: () => void }) {
   const [dragging, setDragging] = useState(false)
   const origin = useRef(0)
   const latest = useRef(0)
   const frame = useRef<number | null>(null)
-  const active = useRef(false)
+  const capture = useRef<{ element: HTMLDivElement; id: number } | null>(null)
   const callbacks = useRef({ onStart: props.onStart, onDrag: props.onDrag, onEnd: props.onEnd })
   callbacks.current = { onStart: props.onStart, onDrag: props.onDrag, onEnd: props.onEnd }
 
+  const endDrag = useCallback(() => {
+    const active = capture.current
+    if (active === null) return
+    capture.current = null
+    if (frame.current !== null) { cancelAnimationFrame(frame.current); frame.current = null }
+    if (active.element.hasPointerCapture(active.id)) active.element.releasePointerCapture(active.id)
+    setDragging(false)
+    callbacks.current.onEnd()
+  }, [])
+  useEffect(() => endDrag, [endDrag])
+
   const onPointerDown = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0 || capture.current !== null) return
     e.preventDefault()
     e.currentTarget.setPointerCapture(e.pointerId)
-    const point = props.side === 'terminal' ? e.clientY : e.clientX
-    origin.current = point
-    active.current = true
-    latest.current = point
+    capture.current = { element: e.currentTarget, id: e.pointerId }
+    origin.current = e.clientX
+    latest.current = e.clientX
     callbacks.current.onStart()
     setDragging(true)
-  }, [props.side])
+  }, [])
   const onPointerMove = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
-    if (!active.current || !e.currentTarget.hasPointerCapture(e.pointerId)) return
-    latest.current = props.side === 'terminal' ? e.clientY : e.clientX
+    if (capture.current?.id !== e.pointerId) return
+    latest.current = e.clientX
     frame.current ??= requestAnimationFrame(() => {
       frame.current = null
       callbacks.current.onDrag(latest.current - origin.current)
     })
-  }, [props.side])
+  }, [])
   const onPointerUp = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
-    if (!active.current) return
-    active.current = false
-    if (e.currentTarget.hasPointerCapture(e.pointerId)) e.currentTarget.releasePointerCapture(e.pointerId)
-    if (frame.current !== null) { cancelAnimationFrame(frame.current); frame.current = null }
-    callbacks.current.onDrag(latest.current - origin.current)
-    setDragging(false)
-    callbacks.current.onEnd()
-  }, [])
-
-  useEffect(() => () => {
-    if (frame.current !== null) cancelAnimationFrame(frame.current)
-  }, [])
+    if (capture.current?.id !== e.pointerId) return
+    callbacks.current.onDrag(e.clientX - origin.current)
+    endDrag()
+  }, [endDrag])
+  const onPointerCancel = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
+    if (capture.current?.id === e.pointerId) endDrag()
+  }, [endDrag])
 
   return (
     <div
       className={css.handle}
-      style={props.side === 'terminal' ? { top: props.position } : { left: props.position }}
+      style={{ left: props.left }}
       data-side={props.side}
-      data-axis={props.side === 'terminal' ? 'y' : 'x'}
       data-dragging={dragging || undefined}
       onPointerDown={onPointerDown}
       onPointerMove={onPointerMove}
       onPointerUp={onPointerUp}
-      onPointerCancel={onPointerUp}
-      onLostPointerCapture={onPointerUp}
+      onPointerCancel={onPointerCancel}
+      onLostPointerCapture={onPointerCancel}
     />
   )
 }
@@ -112,229 +127,190 @@ function DragHandle(props: {
 export function AppFrame({
   useStore,
   useSessions,
+  usePanelInfo,
   actions,
   renderSlot,
+  t,
+  embedded,
 }: AppFrameProps) {
-  const panels = useStore(s => s)
-  // WangH owns the outer navigation column.  Read this once per render so a
-  // host can enable embedded mode before boot (the normal path) and tests or
-  // a shell transition can still rerender deterministically.
-  const embedded = dshEmbedded()
-  const currentSession = useSessions(s => s.current)
-  const detailsSession = useSessions((s) => {
-    const current = s.current
-    return current !== undefined && (embedded || s.byId[current]?.blank === false)
-      ? current
-      : undefined
-  })
+  const layoutInfo = useStore(state => state.layoutInfo)
   const frameRef = useRef<HTMLDivElement | null>(null)
-  const [viewport, setViewport] = useState(() => ({
-    width: window.innerWidth,
-    height: window.innerHeight,
-  }))
-
-  const lastSession = useRef(detailsSession)
-  useLayoutEffect(() => {
-    if (detailsSession === undefined) return
-    if (!embedded && lastSession.current !== undefined && lastSession.current !== detailsSession) {
-      actions.closeDetails()
-    }
-    lastSession.current = detailsSession
-  }, [actions, detailsSession, embedded])
+  const viewport = layoutInfo.viewportWidth
 
   // Track the frame's own box (not the window): rAF-throttled ResizeObserver.
-  useEffect(() => {
+  useLayoutEffect(() => {
     const el = frameRef.current
     /* v8 ignore next -- the ref is always attached by effect time: the frame div renders unconditionally. */
     if (el === null) return
     let raf: number | null = null
+    let disposed = false
+    const measure = () => {
+      const width = el.getBoundingClientRect().width
+      if (width > 0) actions.setViewportWidth(width)
+    }
+    measure()
     const observer = new ResizeObserver(() => {
+      if (disposed) return
       raf ??= requestAnimationFrame(() => {
         raf = null
-        const { width, height } = el.getBoundingClientRect()
-        if (width > 0 && height > 0) {
-          setViewport(current => current.width === width && current.height === height
-            ? current
-            : { width, height })
-        }
+        measure()
       })
     })
     observer.observe(el)
     return () => {
+      disposed = true
       observer.disconnect()
       if (raf !== null) cancelAnimationFrame(raf)
     }
-  }, [])
+  }, [actions])
 
-  // Narrow viewports auto-collapse the sidebar; the store mirror keeps
-  // toggleSidebar's semantics right (narrow toggles flip the manual
-  // re-expand override, stores.ts). Collapsed is decided here, so the
-  // solver stays breakpoint-free: a narrow re-expand passes the preference
-  // (or the default when the wide preference is closed) and the center
-  // absorbs the squeeze.
-  const narrow = viewport.width < SIDEBAR_AUTO_COLLAPSE
-  useEffect(() => { actions.setNarrow(narrow) }, [actions, narrow])
-  const sidebarCollapsed = embedded || (narrow ? !panels.narrowExpanded : panels.sidebar === 0)
+  const narrow = viewport < SIDEBAR_AUTO_COLLAPSE
+  const sidebarCollapsed = embedded || (narrow ? !layoutInfo.narrowExpanded : layoutInfo.sidebar === 0)
   const sidebarPreference = sidebarCollapsed
     ? 0
-    : panels.sidebar === 0 ? SIDEBAR_DEFAULT : panels.sidebar
-  const cols = computeColumns(
-    viewport.width,
-    sidebarPreference,
-    detailsSession === undefined ? 0 : panels.details,
-    { sidebarHidden: embedded, preferDetails: embedded },
-  )
-  const conversationHidden = embedded && cols.details > 0 && cols.center === 0
+    : layoutInfo.sidebar === 0 ? SIDEBAR_DEFAULT : layoutInfo.sidebar
+  const rightbarPreference = layoutInfo.rightbar ?? viewport * RIGHTBAR_DEFAULT_RATIO
+  // Desktop reopen controls occupy the frame's shell.leading seat (macOS) or
+  // the Windows caption row; neither platform keeps an icon rail.
+  const darwin = document.documentElement.dataset.platform === 'darwin'
+  const collapsedWidth = embedded || darwin
+    || document.documentElement.hasAttribute('data-windows-titlebar') ? 0 : SIDEBAR_COLLAPSED
+  // Opening on a narrow frame collapses the left sidebar. Eligibility must
+  // include that space before the occupant's first shown report arrives.
+  const normal = computeColumns(viewport, !layoutInfo.rightbarShown && narrow ? 0 : sidebarPreference, rightbarPreference, collapsedWidth, embedded)
+  const cols = computeColumns(viewport, sidebarPreference, layoutInfo.rightbarTrack ? rightbarPreference : 0, collapsedWidth, embedded)
   const colsRef = useRef(cols)
   colsRef.current = cols
-  // A narrow shell can leave less than CENTER_MIN + DETAILS_MIN. Keep the
-  // concession chain for normal columns, but never turn an explicitly opened
-  // panel into an invisible zero-width column: use a right-side overlay.
-  const detailsOverlay = detailsSession !== undefined
-    && panels.details !== 0
-    && cols.details === 0
-  const displayedDetails = detailsOverlay
-    ? Math.min(viewport.width, clampWidth(panels.details, DETAILS_MIN, DETAILS_MAX))
-    : cols.details
-  const displayedDetailsRef = useRef(displayedDetails)
-  displayedDetailsRef.current = displayedDetails
-  const terminalOpen = currentSession !== undefined && panels.terminalOpen
-  const terminalMaxHeight = Math.max(
-    TERMINAL_MIN_HEIGHT,
-    viewport.height - TERMINAL_CENTER_MIN_HEIGHT,
-  )
-  const terminalHeight = Math.min(panels.terminalHeight, terminalMaxHeight)
+  const rightbarWidth = useRef(normal.rightbar)
+  rightbarWidth.current = normal.rightbar
 
   // The drag base is the rendered width captured at drag start (grabbing a
   // concession-clamped panel must not jump back to the stored preference);
   // it stays frozen for the whole gesture so dx deltas do not compound.
   const sidebarBase = useRef(0)
-  const detailsBase = useRef(0)
-  const terminalBase = useRef(0)
+  const rightbarBase = useRef(0)
   // Track-level transitions pause for the whole gesture: eased tracks would
   // detach the column edge from the pointer (AppFrame.module.css).
   const [dragging, setDragging] = useState(false)
-  const pendingSize = useRef<{ side: 'sidebar' | 'details' | 'terminal'; value: number } | null>(null)
+  // Track easing is scoped to a discrete open/close toggle: data-animating
+  // goes up when the collapse state or the rightbar track flips and comes down
+  // at transition end (timeout as the reduced-motion/covered-frame fallback).
+  // Steady-state viewport updates stay instant (AppFrame.module.css), and so
+  // does a toggle arriving together with a viewport change — that is the
+  // responsive auto-collapse firing mid window-resize, where easing would
+  // chase the live window edge. The counter restarts the settle window when a
+  // re-toggle interrupts a running transition.
+  const [animating, setAnimating] = useState(0)
+  const trackToggle = `${sidebarCollapsed}:${layoutInfo.rightbarTrack}`
+  const previousToggle = useRef(trackToggle)
+  const previousViewport = useRef(viewport)
   useLayoutEffect(() => {
-    if (!dragging) return
-    const root = document.documentElement
-    if (root.hasAttribute('data-sidebar-resizing')) return
-    root.setAttribute('data-sidebar-resizing', '')
-    return () => root.removeAttribute('data-sidebar-resizing')
-  }, [dragging])
-  const onDragEnd = useCallback(() => {
-    const pending = pendingSize.current
-    pendingSize.current = null
-    if (pending?.side === 'sidebar') actions.setSidebar(pending.value)
-    else if (pending?.side === 'details') actions.setDetails(pending.value, embedded ? viewport.width : DETAILS_MAX)
-    else if (pending?.side === 'terminal') actions.setTerminalHeight(pending.value)
-    setDragging(false)
-  }, [actions, embedded, viewport.width])
-  const onSidebarStart = useCallback(() => { sidebarBase.current = colsRef.current.sidebar; setDragging(true) }, [])
-  const onDetailsStart = useCallback(() => { detailsBase.current = displayedDetailsRef.current; setDragging(true) }, [])
-  const onTerminalStart = useCallback(() => { terminalBase.current = terminalHeight; setDragging(true) }, [terminalHeight])
-  // DSH-better-sidebar's drag approach: paint geometry per frame, commit once on release.
-  const paintColumns = useCallback((sidebar: number, details: number) => {
-    const element = frameRef.current
-    if (element === null) return
-    const next = computeColumns(viewport.width, sidebar, details, { sidebarHidden: embedded, preferDetails: embedded })
-    element.style.gridTemplateColumns = embedded ? `minmax(0, 1fr) ${next.details}px` : `${next.sidebar}px minmax(0, 1fr) ${next.details}px`
-    const overlay = detailsOverlay ? Math.min(viewport.width, details) : next.details
-    const detailsColumn = element.querySelector<HTMLElement>('[data-details-column]')
-    if (detailsOverlay && detailsColumn !== null) detailsColumn.style.width = `${overlay}px`
-    const center = element.querySelector<HTMLElement>('[data-center-column]')
-    if (center !== null) center.hidden = embedded && next.center === 0
-    const sidebarHandle = element.querySelector<HTMLElement>('[data-side="sidebar"]')
-    const detailsHandle = element.querySelector<HTMLElement>('[data-side="details"]')
-    if (sidebarHandle !== null) sidebarHandle.style.left = `${next.sidebar}px`
-    if (detailsHandle !== null) detailsHandle.style.left = `${viewport.width - overlay}px`
-  }, [detailsOverlay, embedded, viewport.width])
-  const onSidebarDrag = useCallback((dx: number) => {
-    const value = clampWidth(sidebarBase.current + dx, SIDEBAR_MIN, SIDEBAR_MAX)
-    pendingSize.current = { side: 'sidebar', value }
-    paintColumns(value, panels.details)
-  }, [paintColumns, panels.details])
-  const onDetailsDrag = useCallback((dx: number) => {
-    const value = clampWidth(detailsBase.current - dx, DETAILS_MIN, embedded ? viewport.width : DETAILS_MAX)
-    pendingSize.current = { side: 'details', value }
-    paintColumns(sidebarPreference, value)
-  }, [paintColumns, sidebarPreference, embedded, viewport.width])
-  const toggleConversation = (): void => {
-    if (!conversationHidden) {
-      actions.setDetails(viewport.width, viewport.width)
-    } else if (viewport.width < CENTER_MIN + DETAILS_MIN) {
-      actions.closeDetails()
-    } else {
-      actions.setDetails(Math.min(DETAILS_DEFAULT, Math.floor(viewport.width / 2), viewport.width - CENTER_MIN), viewport.width)
+    const viewportChanged = previousViewport.current !== viewport
+    previousViewport.current = viewport
+    if (previousToggle.current === trackToggle) return
+    previousToggle.current = trackToggle
+    if (viewportChanged) return
+    setAnimating(token => token + 1)
+  }, [trackToggle, viewport])
+  useEffect(() => {
+    if (animating === 0) return
+    const frame = frameRef.current
+    /* v8 ignore next -- the ref is always attached by effect time: the frame div renders unconditionally. */
+    if (frame === null) return
+    const settle = () => { setAnimating(0) }
+    const onTransitionEnd = (event: TransitionEvent) => {
+      if (event.target === frame && event.propertyName === 'grid-template-columns') settle()
     }
-  }
-  const onTerminalDrag = useCallback((dy: number) => {
-    const value = Math.max(TERMINAL_MIN_HEIGHT, Math.min(terminalMaxHeight, terminalBase.current - dy))
-    pendingSize.current = { side: 'terminal', value }
-    if (frameRef.current !== null) frameRef.current.style.gridTemplateRows = `minmax(0, 1fr) ${value}px`
-    const handle = frameRef.current?.querySelector<HTMLElement>('[data-side="terminal"]')
-    if (handle != null) handle.style.top = `${viewport.height - value}px`
-  }, [terminalMaxHeight, viewport.height])
+    frame.addEventListener('transitionend', onTransitionEnd)
+    const timer = setTimeout(settle, 600)
+    return () => {
+      frame.removeEventListener('transitionend', onTransitionEnd)
+      clearTimeout(timer)
+    }
+  }, [animating])
+  const onDragEnd = useCallback(() => { setDragging(false) }, [])
+  const onSidebarStart = useCallback(() => { sidebarBase.current = colsRef.current.sidebar; setDragging(true) }, [])
+  const onSidebarDrag = useCallback((dx: number) => {
+    actions.setSidebar(sidebarBase.current + dx)
+  }, [actions])
+  const onRightbarStart = useCallback(() => { rightbarBase.current = rightbarWidth.current; setDragging(true) }, [])
+  const onRightbarDrag = useCallback((dx: number) => {
+    actions.setRightbar(rightbarBase.current - dx)
+  }, [actions])
+  const productTitle = process.env.DSH_CLIENT_TITLE ?? t('brand.localBuild')
+  // The rendered template lets the grid solve the squeeze natively: the centre
+  // declares its protected minimum and the right column bids up to the clamped
+  // preference, so a window resize lands in the same layout pass as the frame
+  // edge. The JS solve lags the viewport by a ResizeObserver + rAF frame; when
+  // it priced the squeeze itself, the centre column absorbed each width change
+  // whole and was corrected two frames later — visible jitter. cols keeps only
+  // the discrete decisions (track present, collapse state) and the drag base.
+  const rightbarMax = embedded ? cols.rightbar : cols.rightbar === 0 ? 0 : clampWidth(rightbarPreference, RIGHTBAR_MIN, viewport * RIGHTBAR_MAX_RATIO)
+  const sidebar = useMemo(() => embedded ? null : renderSlot('sidebar', {
+    collapsed: sidebarCollapsed,
+    width: cols.sidebar,
+  }), [embedded, renderSlot, sidebarCollapsed, cols.sidebar])
+  const main = useMemo(() => (
+    <MainPanel usePanelInfo={usePanelInfo} renderSlot={renderSlot} />
+  ), [usePanelInfo, renderSlot])
+  const overlays = useMemo(() => renderSlot('shell.overlay', {}), [renderSlot])
+  // Window-chrome seat over the main panels' top-left corner: only a fully
+  // hidden sidebar column on macOS desktop leaves window chrome without a
+  // home — the Windows zero-width collapse keeps its controls in the caption
+  // row (ui-sidebar). AppFrame.module.css publishes the matching
+  // --dsh-frame-leading-clearance under the same collapsed condition.
+  const leading = useMemo(() => embedded ? null : renderSlot('shell.leading', {}), [embedded, renderSlot])
+  const leadingMounted = !embedded && darwin && sidebarCollapsed
 
   return (
     <div
       ref={frameRef}
       className={css.frame}
-      style={{
-        gridTemplateColumns: embedded
-          ? `minmax(0, 1fr) ${cols.details}px`
-          : `${cols.sidebar}px minmax(0, 1fr) ${cols.details}px`,
-        ...(terminalOpen
-          ? { gridTemplateRows: `minmax(0, 1fr) ${String(terminalHeight)}px` }
-          : {}),
-      }}
       data-embedded={embedded || undefined}
+      style={{
+        ...(document.documentElement.hasAttribute('data-windows-titlebar')
+          ? { '--dsh-windows-sidebar-width': `${cols.sidebar}px` } : {}),
+        gridTemplateColumns:
+          embedded ? `${cols.sidebar}px minmax(0px, 1fr) ${rightbarMax}px`
+            : `${cols.sidebar}px minmax(${cols.rightbar === 0 ? 0 : CENTER_MIN}px, 1fr) minmax(0px, ${rightbarMax}px)`,
+      }}
       data-sidebar-collapsed={sidebarCollapsed || undefined}
-      data-details-collapsed={displayedDetails === 0 || undefined}
-      data-details-overlay={detailsOverlay || undefined}
-      data-conversation-hidden={conversationHidden || undefined}
-      data-terminal-open={terminalOpen || undefined}
+      data-rightbar-collapsed={cols.rightbar === 0 || undefined}
+      data-rightbar-fullscreen={layoutInfo.rightbarFullscreen || undefined}
+      data-rightbar-instant={layoutInfo.rightbarInstant || undefined}
       data-dragging={dragging || undefined}
+      data-animating={animating > 0 || undefined}
     >
-      {!embedded && <div className={css.sidebarCol}>
-        {/* Render-site slot call with live concession output: a closed
-            sidebar keeps the mounted slot at the compact-rail width, and the
-            component sees its rendered state as owner params decided here
-            (collapsed follows the resolved rail, so a derived auto-collapse
-            renders the rail UI too). */}
-        {renderSlot('sidebar', {
-          collapsed: sidebarCollapsed,
-          width: cols.sidebar,
-        })}
-      </div>}
+      {!embedded && <DocumentTitle
+        productTitle={productTitle}
+        useSessions={useSessions}
+        usePanelInfo={usePanelInfo}
+      />}
+      <div className={css.sidebarCol}>
+        {sidebar}
+      </div>
       <>
-        {/* Both column occupants stay at fixed tree positions from first
-            paint — no loading gate: a bare status line reads worse than
-            the shell's own pending rendering. The conversation
-            is session-maybe; the strict details entry naturally renders
-            empty while no session is current. */}
-        <CenterColumn hidden={conversationHidden}>{renderSlot('conversation', {})}</CenterColumn>
-        {displayedDetails > 0 && (
-          <DetailsColumn {...(detailsOverlay ? { overlayWidth: displayedDetails } : {})}>
-            {renderSlot('details', embedded ? { conversationHidden, toggleConversation } : {})}
-          </DetailsColumn>
-        )}
+        <CenterColumn>{main}</CenterColumn>
+        <RightbarColumn>
+          {renderSlot('rightbar', { width: normal.rightbar, viewportWidth: viewport, canShow: normal.rightbar > 0 })}
+        </RightbarColumn>
       </>
-      <div
-        className={css.bottomRow}
-        data-shell-bottom=""
-        hidden={!terminalOpen}
-        aria-hidden={!terminalOpen}
-      >
-        {renderSlot('shell.bottom', { open: terminalOpen })}
+      <div className={css.bottomRow} data-shell-bottom>
+        {renderSlot('shell.bottom', {})}
       </div>
       <div className={css.overlayLayer} data-shell-overlay>
-        {renderSlot('shell.overlay', {})}
+        {overlays}
       </div>
+      {leadingMounted && (
+        <div className={css.leadingSeat} data-shell-leading>
+          {leading}
+        </div>
+      )}
       {/* The collapsed rail is fixed-width: no resize handle while closed. */}
-      {!embedded && !sidebarCollapsed && <DragHandle side="sidebar" position={cols.sidebar} onStart={onSidebarStart} onDrag={onSidebarDrag} onEnd={onDragEnd} />}
-      {displayedDetails > 0 && <DragHandle side="details" position={viewport.width - displayedDetails} onStart={onDetailsStart} onDrag={onDetailsDrag} onEnd={onDragEnd} />}
-      {terminalOpen && <DragHandle side="terminal" position={viewport.height - terminalHeight} onStart={onTerminalStart} onDrag={onTerminalDrag} onEnd={onDragEnd} />}
+      {!sidebarCollapsed && <DragHandle side="sidebar" left={cols.sidebar} onStart={onSidebarStart} onDrag={onSidebarDrag} onEnd={onDragEnd} />}
+      {layoutInfo.rightbarShown && !layoutInfo.rightbarFullscreen && normal.rightbar > 0 && (
+        <DragHandle side="rightbar" left={viewport - normal.rightbar} onStart={onRightbarStart} onDrag={onRightbarDrag} onEnd={onDragEnd} />
+      )}
     </div>
   )
 }

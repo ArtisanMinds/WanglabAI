@@ -227,8 +227,8 @@ export const getWorkspaceSourceChats = (
 		WORKSPACE_API
 	);
 
-export const workspaceDownloadUrl = (scope: WorkspaceScope, path: string) =>
-	`${WORKSPACE_API}${workspacePath('download', scope, path)}`;
+export const workspaceDownloadUrl = (scope: WorkspaceScope, path: string, trashId?: string) =>
+	`${WORKSPACE_API}${workspacePath('download', scope, path)}${trashId ? `&trash_id=${encodeURIComponent(trashId)}` : ''}`;
 
 export const recycleWorkspaceEntry = (token: string, scope: WorkspaceScope, path: string) =>
 	request(token, workspacePath('delete', scope, path), { method: 'DELETE' }, WORKSPACE_API);

@@ -10,7 +10,6 @@ import type {
   ContentBlock, FinishReason, GenerateOptions, Message, ReasoningEffortId, TokenUsage, ToolSchema,
 } from '@deepseek-ai/dsh-llm'
 import { currentModelSelection, type Agent } from '@deepseek-ai/dsh-agent'
-import type { ToolResultPruner } from '@deepseek-ai/dsh-compaction-tool-result-pruner'
 import { fromMarkdown } from 'mdast-util-from-markdown'
 import { fileOperations } from './file-operations.ts'
 
@@ -134,13 +133,14 @@ export async function summarizeWithLlm(
     && agent.options.model.length > 0
     ? { provider: agent.options.provider, model: agent.options.model }
     : undefined
-  const target = selected ?? latest ?? agentTarget ?? configured
-  if (target === undefined) {
+  const chosen = selected ?? latest ?? agentTarget ?? configured
+  if (chosen === undefined) {
     throw new Error(
       'no provider/model available for summarization: set both BasicCompactionConfig summarization fields, route one request, or set both AgentOptions fields',
     )
   }
 
+  const target = { ...chosen, replayIdentity: ctx.llm.nativeReplayIdentity(chosen.provider, chosen.model) }
   const info = await ctx.llm.resolveModelInfo(target.provider, target.model, signal)
   let sourceMessages = agent.session.resolveNativeContext([...input.messages], target)
   if (info.nativeCompaction !== undefined) {
@@ -177,19 +177,20 @@ export async function summarizeWithLlm(
   const pruner = ctx.get('toolResultPruner')
   const transcript = [
     ...input.system === undefined ? [] : [`[System]: ${input.system}`],
-    ...sourceMessages.map(message => `[${message.role}]:\n${summaryBlocksText(message.content, pruner)}`),
+    ...sourceMessages.map(message => `[${message.role}${message.role === 'tool' ? ` ${message.isError === true ? 'error' : 'result'} ${message.toolCallId}` : ''}]:\n${summaryBlocksText(message.role === 'tool' ? pruner?.pruneContent(message.content) ?? message.content : message.content)}`),
   ].join('\n\n')
   const assembler = new BlockAssembler()
   const messages: Message[] = [
     createUserMessage({
-      content: [{ type: 'text', text: `<conversation>\n${transcript}\n</conversation>\n\n${COMPACTION_INSTRUCTION}` }],
-      source: { kind: 'plugin', plugin: 'dsh-compaction-basic' },
+      content: [{ type: 'text', text: `<conversation>\n${transcript}\n</conversation>\n\n${COMPACTION_INSTRUCTION}` },
+        ...sourceMessages.flatMap(message => message.content.filter(block => block.type === 'image' || block.type === 'file'))],
+      source: { kind: 'user' },
     }),
   ]
   const inputTokens = messages.reduce((sum, message) => sum + ctx.tokenMeter.estimateMessage(message), 0)
     + ctx.tokenMeter.estimateMessage(createUserMessage({
       content: [{ type: 'text', text: SUMMARIZATION_SYSTEM_PROMPT }],
-      source: { kind: 'plugin', plugin: 'dsh-compaction-basic' },
+      source: { kind: 'user' },
     }))
   const availableOutput = info.context === undefined ? config.maxTokens : info.context.contextWindow - inputTokens
   if (availableOutput <= 0) {
@@ -245,17 +246,16 @@ function checkpointHeadings(text: string): Array<string | undefined> {
 }
 
 /** Quote provider-neutral history as data, using the existing tool-output bound. */
-function summaryBlocksText(blocks: readonly ContentBlock[], pruner: ToolResultPruner | undefined): string {
+function summaryBlocksText(blocks: readonly ContentBlock[]): string {
   return blocks.map((block): string => {
     switch (block.type) {
       case 'text': return block.text
       case 'reasoning': return `[Assistant thinking]: ${block.text}`
       case 'image': return `[Attached image: ${block.attachment.mediaType}, ${block.attachment.attachmentId}; image contents are not included]`
       case 'tool-call': return `[Assistant tool call ${block.id}]: ${block.name}(${block.arguments})`
-      case 'tool-result': {
-        const content = pruner?.pruneContent(block.content) ?? block.content
-        return `[Tool ${block.isError === true ? 'error' : 'result'} ${block.toolCallId}]:\n${summaryBlocksText(content, pruner)}`
-      }
+      case 'file': return `[Attached file: ${block.attachment.name}, ${block.attachment.attachmentId}; file contents are not included]`
+      case 'tool-addition': return `[Tool added: ${block.toolName}]`
+      case 'tool-removal': return `[Tool removed: ${block.toolName}]`
       default:
         // ContentBlockMap is extensible; a summary provider must understand new blocks.
         throw new LlmError('compaction cannot serialize this content type', 'UNSUPPORTED_CONTENT')
@@ -282,9 +282,7 @@ function finishError(finish: FinishReason): Error | undefined {
   switch (finish.kind) {
     case 'error':
     case 'aborted': {
-      const error = new Error(finish.failure.message) as Error & { code?: string }
-      error.code = finish.failure.code
-      return error
+      return new LlmError(finish.failure.message, finish.failure.code, finish.failure)
     }
     case 'max-tokens': {
       const error = new Error('summarization truncated at the token cap (incomplete checkpoint)') as Error & { code?: string }
@@ -305,7 +303,7 @@ function summaryText(
   if (contentHasImage(blocks)) {
     throw new LlmError('compaction summary cannot contain image output', 'UNSUPPORTED_CONTENT')
   }
-  if (blocks.some(block => block.type === 'tool-call' || block.type === 'tool-result')) {
+  if (blocks.some(block => block.type === 'tool-call')) {
     throw new LlmError('compaction summary cannot contain tool output', 'UNSUPPORTED_CONTENT')
   }
   return blocks.filter((block): block is Extract<ContentBlock, { type: 'text' }> => block.type === 'text')

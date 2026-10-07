@@ -1,84 +1,174 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { MarkdownText } from '../src/markdown/MarkdownText.tsx'
+import { MarkdownDelegateProvider } from '../src/index.ts'
+import { MarkdownText } from './markdown-test-components.tsx'
 
 afterEach(cleanup)
 
-describe('Markdown workspace file links', () => {
+describe('Markdown file links', () => {
   it.each([
-    ['reports/budget.docx', 'reports/budget.docx'],
-    ['/workspace/reports/budget.docx', '/workspace/reports/budget.docx'],
-    ['sandbox:/workspace/reports/budget.docx', '/workspace/reports/budget.docx'],
-    ['reports/%E5%86%B3%E7%AE%97%20%E8%AF%B4%E6%98%8E.docx', 'reports/决算 说明.docx'],
-    ['src/main.ts#L24-L30', 'src/main.ts'],
-    ['C:%5Cwork%5Cbudget.docx', 'C:\\work\\budget.docx'],
-  ])('opens %s without requiring files produced in this turn', (target, path) => {
+    ['src/index.ts', 'src/index.ts', undefined],
+    ['/workspace/src/index.ts#L24', '/workspace/src/index.ts', { line: 24 }],
+    ['../docs/My%20Notes.md#L24-L30', '../docs/My Notes.md', { line: 24 }],
+    ['C:/work/file.ts#L2', 'C:/work/file.ts', { line: 2 }],
+    ['C:%5Cwork%5Cfile.ts', 'C:\\work\\file.ts', undefined],
+    ['docs/%E4%B8%AD%E6%96%87.md', 'docs/中文.md', undefined],
+    ['file%23name%3F.txt', 'file#name?.txt', undefined],
+  ])('opens %s through the preview callback', (target, path, options) => {
     const openFile = vi.fn()
-    const view = render(<MarkdownText text={`[下载生成的文件](${target})`}
-      mediaActions={{ downloadLabel: '下载', previewLabel: '预览', openFile }} />)
-    const link = view.getByRole('button', { name: '下载生成的文件' })
+    const view = render(
+      <MarkdownDelegateProvider openFile={openFile}>
+        <MarkdownText text={`[source](${target})`} />
+      </MarkdownDelegateProvider>,
+    )
+    const link = view.getByRole('button', { name: 'source' })
     expect(link.getAttribute('title')).toBe(path)
     fireEvent.click(link)
-    expect(openFile).toHaveBeenCalledExactlyOnceWith(path)
-    expect(link.getAttribute('data-copy-href')).toBe(target)
+    expect(openFile).toHaveBeenCalledWith(path, options)
+    expect(view.container.querySelector('a')).toBeNull()
   })
 
-  it('uses the same opener for reference links and keeps code labels free of nested controls', () => {
+  it.each(['/workspace/chart.png', 'C:/work/chart.png'])('keeps %s accessible when inline images are unavailable', (path) => {
+    const openFile = vi.fn()
+    const view = render(
+      <MarkdownDelegateProvider openFile={openFile}>
+        <MarkdownText
+          text={`![Preview](${path}) [Open image](${path})`}
+          pathImages={{ resolve: () => undefined }}
+        />
+      </MarkdownDelegateProvider>,
+    )
+    expect(view.container.querySelector('img')).toBeNull()
+    fireEvent.click(view.getByRole('button', { name: 'Open image' }))
+    expect(openFile).toHaveBeenCalledExactlyOnceWith(path, undefined)
+  })
+
+  it.each(['', '![](https://example.com/image.png)'])('names an empty label %s with the decoded path', (label) => {
+    const view = render(
+      <MarkdownDelegateProvider openFile={vi.fn()}>
+        <MarkdownText text={`[${label}](docs/My%20Notes.md)`} />
+      </MarkdownDelegateProvider>,
+    )
+    expect(view.getByRole('button', { name: 'docs/My Notes.md' })).toBeTruthy()
+  })
+
+  it('preserves an image label’s alternative text as the accessible name', () => {
+    const view = render(
+      <MarkdownDelegateProvider openFile={vi.fn()}>
+        <MarkdownText text={'[![diagram](https://example.com/image.png)](src/a.ts)'} />
+      </MarkdownDelegateProvider>,
+    )
+    expect(view.getByRole('button', { name: 'diagram' })).toBeTruthy()
+  })
+
+  it('handles reference links and code labels without nesting file-mention buttons', () => {
     const openFile = vi.fn()
     const resolve = vi.fn()
-    const view = render(<MarkdownText
-      text={'[下载 `决算说明.docx`][report]\n\n[report]: reports/决算说明.docx'}
-      fileMentions={{ resolve }} mediaActions={{ downloadLabel: '下载', previewLabel: '预览', openFile }} />)
-    fireEvent.click(view.getByRole('button', { name: '下载 决算说明.docx' }))
-    expect(openFile).toHaveBeenCalledExactlyOnceWith('reports/决算说明.docx')
+    const view = render(
+      <MarkdownDelegateProvider openFile={openFile}>
+        <MarkdownText
+          text={'[see `index.ts`][source]\n\n[source]: src/index.ts#L3-L3'}
+          fileMentions={{ resolve }}
+        />
+      </MarkdownDelegateProvider>,
+    )
+    fireEvent.click(view.getByRole('button', { name: 'see index.ts' }))
+    expect(openFile).toHaveBeenCalledWith('src/index.ts', { line: 3 })
     expect(resolve).not.toHaveBeenCalled()
     expect(view.container.querySelector('button button')).toBeNull()
   })
 
   it.each([
-    'javascript:alert', '%6Aavascript:alert', 'data:text/plain,hi',
-    'file:///etc/passwd', 'vscode:open', '//other.example/file.docx',
-    '%2F%2Fother.example/file.docx', '%5C%5Cserver%5Cfile', 'sandbox://other/file.docx',
-    'file%00.docx', 'file%ZZ.docx', '#L2', 'file.ts?raw=1', 'file.ts#heading',
-    'file.ts#L0', 'file.ts#L3-L2', 'file.ts#L9007199254740992',
-  ])('does not pass unsupported destination %s to the workspace', (target) => {
+    '//example.com/file', '%2F%2Fexample.com/file', '%5C%5Cserver%5Cfile',
+    'javascript:alert', 'data:text/plain,hi', 'file:///etc/passwd', 'vscode:open',
+    '%6Aavascript:alert', '#L2', 'file.ts?raw=1', 'file%ZZ.ts', 'file%00.ts',
+    'file.ts#heading', 'file.ts#L0', 'file.ts#L3-L2',
+    'file.ts#L9007199254740992', 'file.ts#L1-L9007199254740992',
+  ])('keeps unsupported destination %s inert', (target) => {
     const openFile = vi.fn()
-    const view = render(<MarkdownText text={`[file](${target})`}
-      mediaActions={{ downloadLabel: 'Download', previewLabel: 'Preview', openFile }} />)
-    expect(view.getByText('file')).toBeTruthy()
-    expect(view.container.querySelector('a, button')).toBeNull()
+    const view = render(
+      <MarkdownDelegateProvider openFile={openFile}>
+        <MarkdownText text={`[source](${target})`} />
+      </MarkdownDelegateProvider>,
+    )
+    expect(view.getByText('source')).toBeTruthy()
+    expect(view.container.querySelector('button, a')).toBeNull()
     expect(openFile).not.toHaveBeenCalled()
   })
 
-  it('preserves authenticated file downloads and external links', () => {
-    const openFile = vi.fn()
-    const src = '/api/v1/files/file-123/content'
-    const view = render(<MarkdownText
-      text={`[document](${src}) [Download](${src}?attachment=true) [web](https://example.com) [mail](mailto:a@example.com)`}
-      mediaActions={{ downloadLabel: 'Download', previewLabel: 'Preview', openFile }} />)
-    fireEvent.click(view.getByRole('link', { name: 'document' }))
-    expect(openFile).toHaveBeenCalledExactlyOnceWith(src)
-    expect(view.getByRole('link', { name: 'Download' }).hasAttribute('download')).toBe(true)
-    expect(view.getByRole('link', { name: 'web' }).getAttribute('rel')).toBe('noopener noreferrer')
+  it('preserves external links and leaves local links inert without an opener', () => {
+    const view = render(<MarkdownText text={'[web](https://example.com/a#L1) [mail](mailto:a@example.com) [file](src/a.ts)'} />)
+    expect(view.getByRole('link', { name: 'web' }).getAttribute('target')).toBe('_blank')
     expect(view.getByRole('link', { name: 'mail' }).getAttribute('href')).toBe('mailto:a@example.com')
+    expect(view.queryByRole('button')).toBeNull()
   })
 
-  it('waits for settlement, uses the current conversation opener, and stays inert without one', () => {
+  it('enables links after streaming and uses a replaced opener', () => {
     const first = vi.fn()
     const second = vi.fn()
-    const text = '[report](reports/budget.docx)\n\nmore\n\n'
-    const media = { downloadLabel: 'Download', previewLabel: 'Preview', openFile: first }
-    const view = render(<MarkdownText text={text} streaming mediaActions={media} />)
+    const text = '[source](src/a.ts)\n\nmore\n\n'
+    const view = render(
+      <MarkdownDelegateProvider openFile={first}>
+        <MarkdownText text={text} streaming />
+      </MarkdownDelegateProvider>,
+    )
     expect(view.queryByRole('button')).toBeNull()
-    view.rerender(<MarkdownText text={text} mediaActions={media} />)
-    fireEvent.click(view.getByRole('button', { name: 'report' }))
+    view.rerender(
+      <MarkdownDelegateProvider openFile={first}>
+        <MarkdownText text={text} />
+      </MarkdownDelegateProvider>,
+    )
+    fireEvent.click(view.getByRole('button', { name: 'source' }))
     expect(first).toHaveBeenCalledOnce()
-    view.rerender(<MarkdownText text={text} mediaActions={{ ...media, openFile: second }} />)
-    fireEvent.click(view.getByRole('button', { name: 'report' }))
+    view.rerender(
+      <MarkdownDelegateProvider openFile={second}>
+        <MarkdownText text={text} />
+      </MarkdownDelegateProvider>,
+    )
+    fireEvent.click(view.getByRole('button', { name: 'source' }))
     expect(second).toHaveBeenCalledOnce()
     expect(first).toHaveBeenCalledOnce()
-    view.rerender(<MarkdownText text={text} />)
+  })
+
+  it('routes file and HTTP(S) links through the same provider', () => {
+    const openFile = vi.fn()
+    const openExternalLink = vi.fn()
+    const view = render(
+      <MarkdownDelegateProvider openFile={openFile} openExternalLink={openExternalLink}>
+        <MarkdownText text={'[source](src/a.ts#L4) [web](https://example.com)'} />
+      </MarkdownDelegateProvider>,
+    )
+    fireEvent.click(view.getByRole('button', { name: 'source' }))
+    expect(openFile).toHaveBeenCalledExactlyOnceWith('src/a.ts', { line: 4 })
+    expect(openExternalLink).not.toHaveBeenCalled()
+    fireEvent.click(view.getByRole('link', { name: 'web' }))
+    expect(openExternalLink).toHaveBeenCalledExactlyOnceWith('https://example.com')
+    expect(openFile).toHaveBeenCalledOnce()
+  })
+
+  it('updates cached links when the nearest provider gains, replaces, or removes its file handler', () => {
+    const outer = vi.fn()
+    const first = vi.fn()
+    const second = vi.fn()
+    const markdown = <MarkdownText text="[source](src/a.ts)" />
+    const scope = (openFile?: (path: string) => void) => (
+      <MarkdownDelegateProvider openFile={outer}>
+        <MarkdownDelegateProvider openFile={openFile}>{markdown}</MarkdownDelegateProvider>
+      </MarkdownDelegateProvider>
+    )
+    const view = render(scope())
     expect(view.queryByRole('button')).toBeNull()
+    view.rerender(scope(first))
+    fireEvent.click(view.getByRole('button', { name: 'source' }))
+    expect(first).toHaveBeenCalledExactlyOnceWith('src/a.ts', undefined)
+    view.rerender(scope(second))
+    fireEvent.click(view.getByRole('button', { name: 'source' }))
+    expect(second).toHaveBeenCalledExactlyOnceWith('src/a.ts', undefined)
+    expect(first).toHaveBeenCalledOnce()
+    view.rerender(scope())
+    expect(view.queryByRole('button')).toBeNull()
+    expect(view.getByText('source')).toBeTruthy()
+    expect(outer).not.toHaveBeenCalled()
   })
 })

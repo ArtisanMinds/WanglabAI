@@ -126,7 +126,7 @@ def test_workspace_payload_lists_native_folders_and_legacy_ownership(monkeypatch
             project_id=7,
         ),
     )
-    monkeypatch.setattr(dsh_web.Agents, "list_runs", lambda *_args, **_kwargs: [])
+    monkeypatch.setattr(dsh_web.Agents, "has_run_for_chat", lambda *_args: False)
     monkeypatch.setattr(
         dsh_web.Folders, "get_folders_by_user_id", lambda _user_id: [root, child]
     )
@@ -134,8 +134,9 @@ def test_workspace_payload_lists_native_folders_and_legacy_ownership(monkeypatch
     payload = dsh_web._workspace_binding_payload(SimpleNamespace(id="user-a"), context)
 
     assert payload["folderId"] == child.id
-    # The old session retains its actual project root even when filed in API.
-    assert payload["label"] == "Research"
+    # Filing updates the selected folder label, never the native execution cwd.
+    assert payload["label"] == "API"
+    assert payload["root"] == "/home/user/workspace/.projects/7"
     assert "projects" not in payload
     assert payload["folders"] == [
         {
@@ -227,6 +228,7 @@ async def test_selecting_existing_subdirectory_adds_one_independent_group_and_st
     )
     monkeypatch.setattr(dsh_web.Agents, "list_runs", lambda *_args, **_kwargs: [])
     monkeypatch.setattr(dsh_web.Chats, "get_chat_by_id", lambda _chat_id: None)
+    monkeypatch.setattr(dsh_web.Agents, "has_run_for_chat", lambda *_args: False)
     forbidden = MagicMock(
         side_effect=AssertionError(
             "Directory selection must not create a chat or contact DSH"
@@ -237,6 +239,8 @@ async def test_selecting_existing_subdirectory_adds_one_independent_group_and_st
     release_archive = asyncio.Event()
 
     async def archive(_target, method, payload, *, rpc_id):
+        if method == "session.projections":
+            return {"asOfSeq": 3, "values": {"permissions": {"currentValue": "read-only"}}}
         assert method == "workspace.archiveSession"
         assert payload == {"sessionId": draft_id}
         archive_started.set()
@@ -293,8 +297,8 @@ async def test_selecting_existing_subdirectory_adds_one_independent_group_and_st
         assert not tasks[0].done()
         release_archive.set()
         await asyncio.wait_for(asyncio.gather(*tasks), timeout=1)
-        target_rpc.assert_awaited_once()
-        resolve_target.assert_awaited_once()
+        assert target_rpc.await_count == 2
+        assert resolve_target.await_count == 2
         assert ("archive unavailable" in caplog.text) == (
             native_state == "archive-error"
         )
@@ -372,7 +376,7 @@ async def test_directory_registration_rejects_an_active_conversation_before_file
     )
     monkeypatch.setattr(dsh_web, "_resolve_chat_context", lambda *_args: context)
     monkeypatch.setattr(
-        dsh_web.Agents, "list_runs", lambda *_args, **_kwargs: [object()]
+        dsh_web.Agents, "has_run_for_chat", lambda *_args: True
     )
     resolver = AsyncMock(
         side_effect=AssertionError("Locked chats must not inspect another directory")
@@ -410,7 +414,7 @@ def test_workspace_payload_distinguishes_materialized_draft_route(monkeypatch):
         dsh_web.Projects, "get_projects_by_user_id", lambda *_args, **_kwargs: []
     )
     monkeypatch.setattr(dsh_web.Folders, "get_folders_by_user_id", lambda _user_id: [])
-    monkeypatch.setattr(dsh_web.Agents, "list_runs", lambda *_args, **_kwargs: [])
+    monkeypatch.setattr(dsh_web.Agents, "has_run_for_chat", lambda *_args: False)
     monkeypatch.setattr(
         dsh_web.Chats,
         "get_chat_by_id",
@@ -438,7 +442,7 @@ def test_workspace_payload_uses_root_for_unmaterialized_draft(monkeypatch):
         dsh_web.Projects, "get_projects_by_user_id", lambda *_args, **_kwargs: []
     )
     monkeypatch.setattr(dsh_web.Folders, "get_folders_by_user_id", lambda _user_id: [])
-    monkeypatch.setattr(dsh_web.Agents, "list_runs", lambda *_args, **_kwargs: [])
+    monkeypatch.setattr(dsh_web.Agents, "has_run_for_chat", lambda *_args: False)
 
     payload = dsh_web._workspace_binding_payload(SimpleNamespace(id="user-a"), context)
 
@@ -459,7 +463,7 @@ async def test_browser_draft_workspace_read_creates_no_chat_or_native_session(
     monkeypatch.setattr(
         dsh_web.Agents, "get_draft_session_by_route_id", lambda *_args: None
     )
-    monkeypatch.setattr(dsh_web.Agents, "list_runs", lambda *_args, **_kwargs: [])
+    monkeypatch.setattr(dsh_web.Agents, "has_run_for_chat", lambda *_args: False)
     monkeypatch.setattr(dsh_web.Folders, "get_folders_by_user_id", lambda *_args: [])
     monkeypatch.setattr(
         dsh_web,
@@ -654,17 +658,17 @@ async def test_draft_model_reads_wait_for_initial_selection(monkeypatch):
 
     async def proxy(request, path, user, **kwargs):
         paths.append(path)
-        if path == "api/session.create":
+        if path == "api/session/create":
             creating.set()
             await selected.wait()
         return path
 
     monkeypatch.setattr(dsh_web, "_proxy_http", proxy)
-    create = asyncio.create_task(dsh_web.dsh_web_chat_proxy(None, context.chat_id, "api/session.create", user))
+    create = asyncio.create_task(dsh_web.dsh_web_chat_proxy(None, context.chat_id, "api/session/create", user))
     await creating.wait()
-    models = asyncio.create_task(dsh_web.dsh_web_chat_proxy(None, context.chat_id, "api/session.models", user))
+    models = asyncio.create_task(dsh_web.dsh_web_chat_proxy(None, context.chat_id, "api/session/modelCatalog", user))
     await asyncio.sleep(0)
-    assert paths == ["api/session.create"]
+    assert paths == ["api/session/create"]
     selected.set()
     await asyncio.gather(create, models)
-    assert paths == ["api/session.create", "api/session.models"]
+    assert paths == ["api/session/create", "api/session/modelCatalog"]

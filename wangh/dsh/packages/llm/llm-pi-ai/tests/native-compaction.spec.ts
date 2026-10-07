@@ -1,7 +1,9 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import { BlockAssembler, createUserMessage } from '@deepseek-ai/dsh-llm'
 import type { GenerateOptions } from '@deepseek-ai/dsh-llm'
+import type {} from '@deepseek-ai/dsh-compaction'
 import { PiAiAdapter } from '../src/adapter.ts'
+import { memoryAuth } from './auth-double.ts'
 import { resolveProfiles } from '../src/config.ts'
 import { closeMockServers, mockServer } from './mock-server.ts'
 
@@ -39,7 +41,7 @@ function adapter(
     api: 'openai-responses', baseURL, replayIdentity,
     models: [{ id: model, contextWindow: 128000, maxTokens: 32768 }],
   } })
-  return new PiAiAdapter({ profiles: () => profiles, resolveApiKey: async () => 'test-key' })
+  return new PiAiAdapter({ profiles: () => profiles, resolveApiKey: async () => 'test-key', auth: memoryAuth() })
 }
 
 async function assemble(adapter: PiAiAdapter, options: GenerateOptions): Promise<BlockAssembler> {
@@ -49,6 +51,47 @@ async function assemble(adapter: PiAiAdapter, options: GenerateOptions): Promise
 }
 
 describe('native Responses compaction', () => {
+  it('accepts a streaming-only route and commits at the terminal event without waiting for EOF', async () => {
+    const server = await mockServer([{ events: [
+      JSON.stringify({ type: 'response.output_item.done', output_index: 0, item: output[0] }),
+      JSON.stringify({ type: 'response.completed', response: JSON.parse(compacted) }),
+    ], holdOpen: true }])
+    const result = await assemble(adapter(server.url), { provider, model, nativeCompaction: true, messages: [] })
+    expect(server.requests[0]).toMatchObject({ stream: true, model })
+    expect(result.finish.kind).toBe('stop')
+    expect(result.blocks()[0]).toMatchObject({ type: 'native-context', output })
+    expect(result.usage).toEqual({ inputTokens: 800, cacheReadTokens: 200, outputTokens: 80 })
+    await server.responseClosed
+    expect(server.requests).toHaveLength(1)
+  })
+
+  it('accepts a terminal checkpoint sent in completed output-item frames', async () => {
+    const server = await mockServer([{ events: [
+      JSON.stringify({ type: 'response.output_item.done', output_index: 0, item: output[0] }),
+      JSON.stringify({ type: 'response.completed', response: { status: 'completed', output: [] } }),
+    ] }])
+    const result = await assemble(adapter(server.url), { provider, model, nativeCompaction: true, messages: [] })
+    expect(result.blocks()[0]).toMatchObject({ type: 'native-context', output: [output[0]] })
+  })
+
+  it.each([
+    [JSON.stringify({ type: 'response.output_item.done', output_index: 0, item: output[0] }), '[DONE]'],
+    [JSON.stringify({ type: 'response.failed', response: { error: { message: 'Upstream timeout' } } })],
+    ['{unfinished'],
+  ])('keeps the original context when the compaction stream fails: %j', async (...events) => {
+    const server = await mockServer([{ events }])
+    await expect(assemble(adapter(server.url), { provider, model, nativeCompaction: true, messages: [] }))
+      .rejects.toMatchObject({ code: 'NATIVE_COMPACTION_FAILED' })
+    expect(server.requests).toHaveLength(1)
+  })
+
+  it('prices the checkpoint itself when completion usage only describes a short generated answer', async () => {
+    const window = [{ type: 'compaction', encrypted_content: 'x'.repeat(6000) }]
+    const server = await mockServer([{ body: JSON.stringify({ output: window, usage: { input_tokens: 9000, output_tokens: 16 } }) }])
+    const result = await assemble(adapter(server.url), { provider, model, nativeCompaction: true, messages: [] })
+    expect(result.blocks()[0]).toMatchObject({ tokens: Math.ceil(JSON.stringify(window).length / 3) })
+  })
+
   it('keeps the complete window through continuation and a second compaction', async () => {
     const server = await mockServer([{ body: compacted }, { events: responseEvents }, { body: compacted }])
     const runtime = adapter(server.url)
@@ -58,7 +101,7 @@ describe('native Responses compaction', () => {
     expect(first.finish.kind).toBe('stop')
     expect(first.usage).toEqual({ inputTokens: 800, cacheReadTokens: 200, outputTokens: 80 })
     expect(first.blocks()).toEqual([{ type: 'native-context', protocol: 'openai-responses', provider, model, replayIdentity: 'same-upstream', output, tokens: 80 }])
-    const checkpoint = createUserMessage({ source: { kind: 'plugin', plugin: 'compact' }, content: first.blocks() })
+    const checkpoint = createUserMessage({ source: { kind: 'compact-checkpoint', compactionId: 'test-compact' as import('@deepseek-ai/dsh-compaction/types').CompactionId }, content: first.blocks() })
     const next = createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'Continue with a blue heading' }] })
     const second = await assemble(runtime, { provider, model, messages: [checkpoint, next] })
     expect(second.finish.kind).toBe('stop')
@@ -70,7 +113,7 @@ describe('native Responses compaction', () => {
       model,
       instructions: 'Keep working.',
       store: false,
-      stream: false,
+      stream: true,
       max_output_tokens: 16,
       context_management: [{ type: 'compaction', compact_threshold: 1000 }],
     })
@@ -133,7 +176,7 @@ describe('native Responses compaction', () => {
 
   it('continues across per-run route aliases only when the durable connection identity matches', async () => {
     const server = await mockServer([{ events: responseEvents }])
-    const checkpoint = createUserMessage({ source: { kind: 'plugin', plugin: 'compact' }, content: [{
+    const checkpoint = createUserMessage({ source: { kind: 'compact-checkpoint', compactionId: 'test-compact' as import('@deepseek-ai/dsh-compaction/types').CompactionId }, content: [{
       type: 'native-context', protocol: 'openai-responses', provider, model,
       replayIdentity: 'same-upstream', output, tokens: 80,
     }] })

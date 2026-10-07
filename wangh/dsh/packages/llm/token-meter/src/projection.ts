@@ -40,6 +40,8 @@ export interface TokenUsageProjection {
  * the token-meter README for the full rationale.
  */
 export interface ContextPressureProjection {
+  /** A metered compaction has started and has not yet reported its matching end. */
+  compacting?: true
   /**
    * Provider-reported prompt size of the most recent request: uncached input
    * plus cache reads and writes. Response output is excluded, so this does not
@@ -71,11 +73,11 @@ export interface ContextPressureProjection {
  * figure. Present these as approximations of composition, never as a total.
  */
 export interface ContextBreakdownProjection {
-  /** Heuristic tokens of the newest request envelope's system prompt; 0 before any request. */
+  /** Heuristic tokens of the last nonempty surviving system prompt in surface order; 0 when none exists. */
   systemTokens: number
   /** Heuristic tokens of the newest request envelope's tool schemas; 0 before any request. */
   toolsTokens: number
-  /** Heuristic tokens of the current model-visible conversation surface. */
+  /** Heuristic tokens of every other visible surface node, including superseded system prompts. */
   messageTokens: number
 }
 

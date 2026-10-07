@@ -8,6 +8,7 @@
 	export let size = 'md';
 	export let containerClassName = 'p-3';
 	export let className = 'bg-white/95 dark:bg-gray-900/95 backdrop-blur-sm rounded-4xl';
+	export let initialFocus: string | undefined = undefined;
 
 	let modalElement = null;
 	let mounted = false;
@@ -78,6 +79,8 @@
 	$: if (show && modalElement) {
 		document.body.appendChild(modalElement);
 		focusTrap = FocusTrap.createFocusTrap(modalElement, {
+			initialFocus,
+			fallbackFocus: () => modalElement,
 			allowOutsideClick: (e) => {
 				return (
 					e.target.closest('[data-sonner-toast]') !== null ||
@@ -91,19 +94,20 @@
 	} else if (modalElement) {
 		focusTrap.deactivate();
 		window.removeEventListener('keydown', handleKeyDown);
-		document.body.removeChild(modalElement);
+		modalElement.remove();
 		document.body.style.overflow = 'unset';
 	}
 
 	onDestroy(() => {
-		show = false;
+		// Teardown must not write through the binding and close a replacement modal.
 		window.removeEventListener('keydown', handleKeyDown);
 		if (focusTrap) {
 			focusTrap.deactivate();
 		}
 		if (modalElement) {
-			document.body.removeChild(modalElement);
+			modalElement.remove();
 		}
+		if (!document.querySelector('.modal')) document.body.style.overflow = 'unset';
 	});
 </script>
 

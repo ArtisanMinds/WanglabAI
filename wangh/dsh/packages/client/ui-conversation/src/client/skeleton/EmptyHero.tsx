@@ -7,14 +7,15 @@
 import { useEffect, useId, useState } from 'react'
 import type { ReactNode, RefObject } from 'react'
 import {
-  IconChevronDownOutline14, IconFolderClose16, IconFolderOpen16, WangHMark,
+  IconChevronDownOutlineRegular, IconFolderCloseRegular, WangHMark,
 } from '@deepseek-ai/dsh-client-ui-primitives'
-import { dshEmbedded, workspaceTitleOf } from '@deepseek-ai/dsh-client-runtime/client'
-import type { ConversationSlotProps } from '../contract/slots.ts'
+import { dshEmbedded } from '@deepseek-ai/dsh-client-connection/embed'
+import { workspaceTitleOf } from '@deepseek-ai/dsh-util-workspace-path'
+import type { ConversationContentProps } from '../contract/slots.ts'
 import css from './HeroShell.module.css'
 
 /** The owner's locale seat type, passed to hero chrome as a plain prop. */
-type HeroTranslate = ConversationSlotProps['t']
+type HeroTranslate = ConversationContentProps['t']
 
 interface EmbeddedHeroWindow extends Window {
   __DSH_EMBEDDED__?: unknown
@@ -70,11 +71,9 @@ export function WorkspaceChip({ buttonRef, label, menuOpen = false, disabled = f
       disabled={disabled}
       onClick={onClick}
     >
-      {label === undefined
-        ? <IconFolderClose16 className={css.folder} size={16} />
-        : <IconFolderOpen16 className={css.folder} size={16} />}
+      <IconFolderCloseRegular className={css.folder} size={16} />
       <span className={css.workspaceLabel}>{label ?? t('hero.chooseWorkspace')}</span>
-      <IconChevronDownOutline14 className={css.chevron} size={12} />
+      <IconChevronDownOutlineRegular className={css.chevron} size={12} />
     </button>
   )
 }
@@ -118,7 +117,7 @@ export interface HeroShellProps {
   /** The owner's locale seat, passed down as a plain prop. */
   t: HeroTranslate
   /** Authorized renderer for the hero brand-mark slot. */
-  renderSlot: ConversationSlotProps['renderSlot']
+  renderSlot: ConversationContentProps['renderSlot']
   /** Overlay content after the stack (modals). */
   children?: ReactNode
 }

@@ -58,7 +58,6 @@
 	export let deleteFolderContents = false;
 
 	export let onDelete = (e) => {};
-	export let onItemMove = (e) => {};
 
 	let folderElement;
 
@@ -121,6 +120,7 @@
 	const onDrop = async (e) => {
 		e.preventDefault();
 		e.stopPropagation();
+		let droppedChat = false;
 
 		if (folderElement.contains(e.target)) {
 			console.log('Dropped on the Button');
@@ -167,6 +167,7 @@
 							const { type, id, item } = data;
 
 							if (type === 'chat') {
+								droppedChat = true;
 								open = true;
 
 								let chat = await getChatById(localStorage.token, id).catch((error) => {
@@ -190,7 +191,7 @@
 
 								if (chat) {
 									// Move the chat
-									const res = await updateChatFolderIdById(
+									await updateChatFolderIdById(
 										localStorage.token,
 										chat.id,
 										folderId
@@ -198,16 +199,6 @@
 										toast.error(`${error}`);
 										return null;
 									});
-
-									onItemMove({
-										originFolderId: chat.folder_id,
-										targetFolderId: folderId,
-										e
-									});
-
-									if (res) {
-										dispatch('update');
-									}
 								}
 							}
 						} catch (error) {
@@ -217,7 +208,7 @@
 				}
 			}
 
-			setFolderItems();
+			if (!droppedChat) setFolderItems();
 			draggedOver = false;
 		}
 	};
@@ -245,6 +236,7 @@
 				if (chat.folder_id && chat.folder_id !== folderId) {
 					return;
 				}
+				removedDuringLoad.delete(chat.id);
 
 				if (chatsLoading) {
 					pendingUpsertChats = mergeFolderChats(pendingUpsertChats, [chat]);
@@ -615,7 +607,7 @@
 		<div slot="content" class="w-full">
 			{#if open}
 				{#each childFolders as child (child.id)}
-					<svelte:self className="ml-3 min-w-0" bind:folderRegistry {folders} folderId={child.id} {shiftKey} {locatedChat} {onDelete} {onItemMove}
+					<svelte:self className="ml-3 min-w-0" bind:folderRegistry {folders} folderId={child.id} {shiftKey} {locatedChat} {onDelete}
 						on:import={(event) => dispatch('import', event.detail)}
 						on:update={(event) => dispatch('update', event.detail)}
 						on:change={(event) => dispatch('change', event.detail)} />

@@ -258,21 +258,23 @@ class UserFS:
         self._check_path(path)
         def _list_sync():
             entries = []
-            for name in sorted(os.listdir(path)):
-                full = os.path.join(path, name)
-                if not self.is_path_allowed(full):
-                    continue
-                try:
-                    s = os.stat(full)
-                    entries.append({
-                        "name": name,
-                        "type": "directory" if os.path.isdir(full) else "file",
-                        "size": s.st_size,
-                        "modified": s.st_mtime,
-                        "writable": self._is_writable_sync(full),
-                    })
-                except OSError:
-                    continue
+            with os.scandir(path) as children:
+                for child in children:
+                    full = child.path
+                    if not self.is_path_allowed(full) or not self.is_path_allowed(os.path.realpath(full)):
+                        continue
+                    try:
+                        info = child.stat()
+                        entries.append({
+                            "name": child.name,
+                            "type": "directory" if stat.S_ISDIR(info.st_mode) else "file",
+                            "size": info.st_size,
+                            "modified": info.st_mtime,
+                            "writable": self._is_writable_sync(full),
+                        })
+                    except OSError:
+                        continue
+            entries.sort(key=lambda entry: entry["name"])
             return entries
         return await asyncio.to_thread(_list_sync)
 

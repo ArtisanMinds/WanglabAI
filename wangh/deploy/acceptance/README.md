@@ -1,0 +1,161 @@
+# Complete host acceptance
+
+For the host components' startup/navigation regression, run
+`node wangh/deploy/acceptance/surface-lifecycle.mjs` from the repository root.
+It compiles the actual main-conversation and search-inspection Svelte components
+and reuses the existing Playwright/Chromium below. Unrelated host services and
+frame documents are inert: it opens no server, container, provider connection,
+or production data. It checks interrupted startup, stale window messages,
+corrected initial models, resident model/locale/history changes, and the search
+preview's ready/rebind handshake. This check does not measure full-page latency
+or replace the complete host acceptance described below.
+
+This fixture runs the built Svelte OpenWebUI host, its real DSH Worker, the local
+Agent dispatcher and an on-demand Executor. Only the model provider is mocked.
+The native iframe test harness alone does not cover this path. Prior full-host
+evidence lives in `~/.cache/wanglabai/builds/0.8.0-20261005-024210/ui-smoke`;
+that run's setup scripts were deleted during cleanup. The earlier `002005`
+browser scripts retain useful selectors but did not include the dispatcher.
+
+The fixture uses the existing `0.8.0-20261005-070020` images for dependencies,
+read-only current source snapshots/build mounts, fresh SQLite databases and Worker state,
+a random `whaccept-…` container namespace, ephemeral Redis and one internal Docker network.
+No host ports, production environment files, production data or production
+volumes are used. The control plane has the Docker socket for its existing
+Executor orchestrator; the new Terminals database contains only the fixture
+user. Its Executor namespace, network and host data paths all belong to this
+fixture. Executors receive only their own temporary HOME/workspace mounts.
+Fixture workspace quotas are disabled because `/tmp` is not the production XFS
+quota mount; this fixture does not validate production quota enforcement.
+
+Build the two actual frontend surfaces and deploy the DSH runtime closure first.
+Run the DSH commands from `wangh/dsh`; run the WebUI command from the repository
+root. Keep the same build identity for a comparison pair; do not edit VERSION.
+
+```bash
+DSH_CLIENT_TITLE=WanglabAI pnpm run build
+pnpm --config.inject-workspace-packages=true --config.dangerously-allow-all-builds=true deploy --filter dsh-python-runtime-closure --prod /tmp/wanglabai-080-acceptance-20261006/dsh-runtime
+APP_BUILD_HASH=host-acceptance-20261006 npm run build
+```
+
+`prepare` writes a reviewable `compose.json` and copies the deployed closure into a separate readable snapshot before adding the same peer links as `Dockerfile.runtime`. Do not
+change the input build while a fixture is running. Preparation starts no service;
+its Docker calls only verify that the three dependency images exist.
+
+```bash
+.venv/bin/python wangh/deploy/acceptance/fixture.py prepare --state /tmp/wanglabai-host-acceptance-20261006 --dsh-artifacts /tmp/wanglabai-080-acceptance-20261006/dsh-runtime
+.venv/bin/python wangh/deploy/acceptance/fixture.py up --state /tmp/wanglabai-host-acceptance-20261006
+.venv/bin/python wangh/deploy/acceptance/fixture.py seed --state /tmp/wanglabai-host-acceptance-20261006
+```
+
+Review the prepared Compose file privately: it contains fixture-only random
+secrets. `seed` creates a random test account with test credit and one managed
+model named **Acceptance Chat** whose provider URL is `http://mock:8000/v1`.
+It writes the browser's `origin` and `token` to `private/identity.json` with mode
+0600. Do not print that file. Browser evidence should not store cookies, request
+bodies or authorization headers. The model streams fixed Markdown, math and code
+in 32-character chunks every 150 ms so streaming formula behavior is observable.
+`prepare --mock-chunk-delay-ms` changes that delay; keep it equal before/after.
+The host's non-streaming JSON title request receives the fixed structured title
+`Host acceptance conversation` only when its title system prompt also matches.
+Ordinary non-streaming requests retain the Markdown reply. This supports checking
+title persistence and UI refresh; it does not evaluate real-model title quality.
+
+The browser reaches the WebUI container's internal IPv4 address directly. The
+existing Playwright library is `/tmp/wanglab020-browser/node_modules/playwright-core/index.mjs`
+and Chromium is `/home/wanglab/.cache/ms-playwright/chromium-1228/chrome-linux64/chrome`.
+The browser runner uses real clicks in the Svelte host and its resident iframe.
+
+Use the same seeded messages, viewport (1440×1000), locale, Chromium version,
+mock delay, images and resource limits for before/after. A **cold browser** run
+uses a new browser context with only fixture login injected. A **warm** run
+reuses that context and iframe, then clicks New Chat or a visible history link.
+A separate **cold Worker** measurement restarts only this fixture's Worker;
+label it separately from browser-cache cold measurements. Historical timestamps
+in the retained 024210 reports are evidence of prior coverage, not this task's
+performance baseline. Seed long histories through the fixture's normal send
+path or a separate disposable seed, never copy production histories.
+
+For new-chat latency, start immediately before `page.goto` (cold) or the visible
+New Chat click (warm), and stop only when the parent surface has
+`aria-busy="false"`, its iframe is visible and not inert, and the actual composer
+is editable. For history, also require a known persisted reply marker to be
+visible. Record individual phase times for the first backend response, frame
+document load, successful native follow snapshot/host ready, first visible
+message and interactive composer; do not use `networkidle`, fixed sleeps or an
+HTTP 200 alone as readiness. For first reply, separately measure click → prompt
+RPC `result.ok`, first visible assistant text and finished response. Mock reply
+timings do not measure a real provider or production load.
+
+Stable selectors inherited from prior full-host checks:
+
+- Parent: `[data-dsh-surface="conversation"]`, `iframe[data-dsh-conversation]`,
+  `.surface-progress`, `.surface-error`, visible New Chat / Search controls,
+  visible `a[href="/c/<id>"]` history links.
+- Frame: `[data-composer-input][contenteditable="true"]`, `[data-composer-card]`,
+  Send message, Chat / Work, Extensions, Image generation, and
+  `[data-turn-tail]` with Branch into a new conversation.
+- Preserve the same iframe element, `contentWindow` and `src` during history
+  switching; ensure the new target session and reply are visible before stopping
+  the timer. Exact mode-menu accessible names may include their descriptions.
+
+`browser.mjs --suite followup` runs only the current assembled regressions: a
+long deterministic emoji reply followed by at least 30 seconds without repeated
+catalogue loads, WebSocket failure, document replacement or a disabled composer;
+then default-workspace file upload and `@` reference, Markdown/source preview,
+download, terminal light/dark colors and physical sidebar drag hit testing.
+The existing mock recognizes `host-acceptance-emoji-regression` and places an
+emoji across the former 119-code-unit response-preview boundary. This suite is
+an addition to retained full-suite evidence, never a replacement claim that all
+full-suite checks were rerun. Use only a frozen artifact and a fixture-only
+identity. The report records WebSocket close events; Playwright does not expose
+their close codes or reasons here.
+
+`browser.mjs --suite assembled-repair` checks only cold draft/model selection,
+one mock reply, history reload and resident switching, and folder draft rebinding
+with one pending file. Its browser wall clock starts seven days ahead and moves
+to thirty days ahead during the reply; the live duration must still advance
+normally. Reports retain opening snapshot `serverTime` metadata without event
+content. Run it only after both host build and deployed runtime closure are frozen.
+
+`browser.mjs --suite assembled-current` checks only native and legacy search
+inspection, shared original files after moving the current conversation into a
+folder, and live Markdown preview preferences. Its search and file checks send no
+prompts or file writes.
+Its private fixture identity needs `assembledCases`: `searchQuery`, two
+`nativeChats` with `id`, `sessionId`, `title` and distinct `marker`, a `legacyChat`
+with `id`, `title` and `marker`, and `sharedFile` with `name`, `absolutePath`,
+`text`, `heading` and `marker`. The first native chat owns that seeded Markdown
+file and starts outside the fixture folder. Use fresh fixture-only histories and
+files; never import production data. `fixture.py seed --case assembled-current`
+creates these cases through the existing chat/history-import APIs, without a
+provider prompt, and writes only the two fixture files through that test account's
+workspace API. Run only after the assembled artifacts freeze.
+
+For actual idle retirement, prepare the same fixture with
+`--live-agent-idle-minutes 1 --live-agent-reap-seconds 1`. The native duration
+schema and production defaults stay unchanged. This records an initial live
+Agent, runs search and folder checks during its idle interval, observes the same
+durable Session becoming unavailable through the read-only list API, and checks
+the resident iframe, model, draft, attachment and history before sending exactly
+one explicit mock-provider prompt. No polling read resumes the Agent; the prompt
+must restore the same Session and add exactly one user turn. This optional idle
+case is the suite's only provider prompt; browser file actions remain read-only.
+`prepare --executor-image <existing-image>` can explicitly reuse the approved
+Executor dependency while WebUI and Worker use `--image-version`; omitting it
+retains the existing same-version default. This fixture never builds an Executor.
+
+Retain screenshots of initial/warm drafts, completed and streaming replies,
+history reload, edit/replacement, Chat/Work menus, settings/theme/width,
+attachments and parent preview, workspace tree, and ruler dragging. Native
+Windows Word/PowerPoint clipboard behavior is outside this Linux fixture.
+
+Cleanup stops the fixture WebUI first, deletes only Executors whose exact
+`openwebui.com/terminal-namespace` label matches the manifest, then removes only
+this Compose project. It deliberately retains private files and evidence for
+inspection; after exporting evidence, remove the verified temporary state
+directory separately. No image cleanup or global Docker prune is performed.
+
+```bash
+.venv/bin/python wangh/deploy/acceptance/fixture.py down --state /tmp/wanglabai-host-acceptance-20261006
+```

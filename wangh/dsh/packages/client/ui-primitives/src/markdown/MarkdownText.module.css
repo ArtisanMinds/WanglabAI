@@ -1,17 +1,12 @@
 /* Visual baseline: deepsuite `@deepseek/md` markdown.css, adapted to CSS
-   Modules. Cite pills, header anchors, and thinking-small variants are
-   intentionally absent (no matching DOM). Token names match that sheet. */
+   Modules. Cite pills and header anchors are absent (no matching DOM).
+   Token names match that sheet. */
 
 .markdown {
   min-width: 0;
-  max-width: 100%;
   overflow-wrap: anywhere;
   font: var(--dsw-font-markdown-base);
   color: var(--dsw-alias-label-primary);
-}
-
-.markdownInline {
-  display: inline;
 }
 
 .markdown strong {
@@ -20,17 +15,17 @@
 
 .markdown h1 {
   font: var(--dsw-font-markdown-h1);
-  margin: var(--dsw-markdown-heading-margin, 32px 0 16px);
+  margin: 32px 0 16px;
 }
 
 .markdown h2 {
   font: var(--dsw-font-markdown-h2);
-  margin: var(--dsw-markdown-heading-margin, 32px 0 16px);
+  margin: 32px 0 16px;
 }
 
 .markdown h3 {
   font: var(--dsw-font-markdown-h3);
-  margin: var(--dsw-markdown-heading-margin, 32px 0 16px);
+  margin: 32px 0 16px;
 }
 
 .markdown h4 {
@@ -48,7 +43,7 @@
 }
 
 .markdown p {
-  margin: var(--dsw-markdown-paragraph-margin, 16px 0);
+  margin: 16px 0;
 }
 
 /* Tighten h4–h6 against a following list (design: 8px gap). */
@@ -60,11 +55,13 @@
   margin-bottom: 8px;
 }
 
-.markdown a {
+.markdown a,
+.markdown .fileLink {
   /* deepsuite markdown.css uses brand-text (blue in newDesign); this sheet
-     keeps design-platform brand-text as near-black, so links use the blue
-     business-primary alias instead. */
-  color: var(--dsw-alias-state-business-primary);
+     keeps design-platform brand-text as near-black, so links use the
+     dedicated link alias instead. */
+  color: var(--dsw-alias-link);
+  font-weight: 500;
   transition: box-shadow var(--ds-transition-duration) var(--ds-ease-in-out);
   position: relative;
   text-decoration: none;
@@ -80,17 +77,31 @@
 .markdown a:hover,
 .markdown a:focus {
   outline: none;
-  text-decoration: underline var(--dsw-alias-state-business-primary);
+  text-decoration: underline dotted var(--dsw-alias-link);
+  text-underline-offset: 3px;
 }
 
-.markdown a:focus-visible {
-  box-shadow: 0 0 0 2px var(--dsw-alias-state-business-primary);
+.markdown a:focus-visible,
+.fileMention:focus-visible {
+  box-shadow: 0 0 0 2px var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+}
+
+/* Leading link-category glyph inside anchors, file mentions, and
+   URL-promoted inline code: outline glyphs ride the link's currentColor.
+   1.1em keeps the glyph proportional to the surrounding text's size (it
+   shrinks with the code chip's 0.875em); the small negative offset seats
+   its optical center on the cap height. */
+.linkIcon {
+  flex: none;
+  width: 1.1em;
+  height: 1.1em;
+  vertical-align: -0.25em;
+  margin-right: 5px;
 }
 
 .markdown :where(ul, ol) {
-  margin: var(--dsw-markdown-list-margin, 16px 0);
-  padding-inline-start: 1.5em;
-  list-style-position: outside;
+  margin: 16px 0;
+  padding-left: 18px;
 }
 
 .markdown li:not(:first-child) {
@@ -102,12 +113,18 @@
 }
 
 .markdown li::marker {
-  line-height: 28px;
+  line-height: 24px;
   color: var(--dsw-alias-label-secondary);
 }
 
-.markdown :where(ul, ol) :where(ul, ol) {
-  margin-block: 6px;
+/* Nested ol under ul/ol: markers inside (models sometimes emit this shape). */
+.markdown :where(ul, ol) ol {
+  list-style-position: inside;
+  padding-left: 0;
+}
+
+.markdown :where(ul, ol) ol li p {
+  display: inline;
 }
 
 .markdown li > p {
@@ -126,16 +143,15 @@
 .markdown hr {
   display: block;
   border: none;
-  height: 1px;
-  margin: var(--dsw-markdown-rule-margin, 32px 0);
+  height: 0.5px;
+  margin: 32px 0;
   background: var(--dsw-alias-border-l2);
 }
 
 .markdown blockquote {
-  border-inline-start: 2px solid var(--dsw-alias-border-l3);
-  margin: 12px 0;
-  padding-inline-start: 14px;
-  color: var(--dsw-alias-label-secondary);
+  border-left: 2px solid var(--dsw-alias-label-caption);
+  margin: 16px 0 0;
+  padding-left: 14px;
 }
 
 .markdown pre {
@@ -145,16 +161,16 @@
 }
 
 .markdown :not(pre) > code {
-  display: inline;
+  display: inline-flex;
+  align-items: center;
   box-sizing: border-box;
   font: var(--dsw-font-markdown-code);
   font-family: var(--ds-font-family-code);
   font-size: 0.875em !important;
   background-color: var(--dsw-alias-markdown-inline-code);
-  border-radius: 6px;
+  border: 0.5px solid var(--dsw-alias-border-l1);
+  border-radius: var(--dsw-radius-sm);
   padding: 0 5px;
-  box-decoration-break: clone;
-  -webkit-box-decoration-break: clone;
 }
 
 .markdown :where(h1, h2, h3, h4, h5, h6) code {
@@ -162,49 +178,10 @@
   font-family: var(--ds-font-family-code);
 }
 
-.mathBlock {
-  display: block;
-  min-width: 0;
-  max-width: 100%;
-  margin: 12px 0;
-}
-
-.mathBlock :global(.katex-display) {
-  margin: 0;
+.markdown :global(.katex-display) {
   max-width: 100%;
   overflow-x: auto;
   overflow-y: hidden;
-  padding: 4px 2px 8px;
-  overscroll-behavior-x: contain;
-}
-
-/* The centered expression must retain a scrollable leading edge when wider
-   than the chat column. Extra vertical space keeps roots and subscripts visible. */
-.mathBlock :global(.katex-display > .katex) {
-  display: block;
-  width: max-content;
-  min-width: 100%;
-  text-align: center;
-}
-
-.mathBlock :global(.katex-display > .katex > .katex-html > .tag) {
-  position: static;
-  float: inline-end;
-  margin-inline-start: 2em;
-}
-
-.markdown :global(.katex) {
-  overflow-wrap: normal;
-  word-break: normal;
-  text-indent: 0;
-}
-
-.mathSource {
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  font-family: var(--ds-font-family-code);
-  font-size: 0.875em;
-  color: var(--dsw-alias-label-secondary);
 }
 
 .markdown input[type='checkbox'] {
@@ -212,12 +189,12 @@
   accent-color: var(--dsw-alias-label-secondary);
 }
 
+/* Reuse Open WebUI's single local table viewport and overlay actions. */
 .tableBlock {
   position: relative;
   min-width: 0;
-  width: 100%;
   max-width: 100%;
-  margin: 12px 0;
+  margin-bottom: 8px;
 }
 
 .tableScroll {
@@ -227,17 +204,46 @@
   overscroll-behavior-x: contain;
 }
 
+.tableScroll:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+}
+
+.tableScroll table {
+  border-collapse: collapse;
+  width: 100%;
+  font: inherit;
+}
+
+.tableScroll :is(th, td) {
+  padding: 8px 10px;
+  border-bottom: 0.5px solid var(--dsw-alias-border-l2);
+  font: inherit;
+  text-align: start;
+  overflow-wrap: normal;
+  word-break: normal;
+}
+
+.tableScroll th {
+  font-weight: 600;
+  border-bottom-color: var(--dsw-alias-border-l3);
+}
+
+.tableScroll tr:last-child td {
+  border-bottom: none;
+}
+
+.tableBlock th:last-child {
+  padding-right: 56px;
+}
+
 .tableActions {
   position: absolute;
   top: 4px;
   right: 6px;
-  z-index: 1;
   display: flex;
-  justify-content: flex-end;
   gap: 2px;
   opacity: 0;
-  transition: opacity 120ms;
-  color: var(--dsw-alias-label-tertiary);
 }
 
 .tableBlock:hover .tableActions,
@@ -245,77 +251,24 @@
   opacity: 1;
 }
 
-.tableAction {
+.tableActions .tableAction {
+  min-width: 24px;
+  min-height: 24px;
   padding: 4px;
-  min-width: 28px;
+  background: var(--dsw-alias-bg-base);
 }
 
 @media (hover: none) {
   .tableActions { opacity: 1; }
 }
 
-.tableScroll table {
-  border-collapse: collapse;
-  width: max-content;
-  min-width: 100%;
-  max-width: max-content;
-}
-
-/* Reuse the upstream DSH small-table layout without resize observers. */
-.tableScroll:not(:has(th:nth-child(4), td:nth-child(4))) table {
-  width: 100%;
-  max-width: none;
-}
-
-.tableScroll th {
-  text-align: start;
-  padding: 10px 16px;
-  border-bottom: 1px solid var(--dsw-alias-border-l3);
-  border-top: none;
-  font: var(--dsw-font-markdown-table-head);
-  max-width: 320px;
-  min-width: 100px;
-  vertical-align: top;
-  overflow-wrap: anywhere;
-}
-
-.tableScroll td {
-  padding: 10px 16px;
-  border-bottom: 1px solid var(--dsw-alias-border-l2);
-  font: var(--dsw-font-markdown-table);
-  max-width: 320px;
-  min-width: 100px;
-  vertical-align: top;
-  overflow-wrap: anywhere;
-}
-
-.tableScroll th:first-child,
-.tableScroll td:first-child {
-  padding-left: 0;
-}
-
-.tableScroll th:last-child,
-.tableScroll td:last-child {
-  padding-right: 0;
-}
-
-.tableScroll th:last-child {
-  padding-right: 68px;
-}
-
-.tableScroll table code {
-  font-size: 13px;
-}
-
-.tableScroll :global(.katex) {
-  white-space: nowrap;
-}
-
-.markdown > *:first-child {
+.markdown > *:first-child,
+.markdown p:first-child {
   margin-top: 0 !important;
 }
 
-.markdown > *:last-child {
+.markdown > *:last-child,
+.markdown p:last-child {
   margin-bottom: 0 !important;
 }
 
@@ -330,35 +283,14 @@
   max-width: 100%;
   height: auto;
   margin: 0;
-  border-radius: 8px;
+  border-radius: var(--dsw-radius-md);
   background: var(--dsw-alias-bg-base);
   object-fit: contain;
 }
 
-.imageButton {
-  display: block;
-  max-width: 100%;
-  padding: 0;
-  border: 0;
-  border-radius: 8px;
-  background: none;
-  cursor: zoom-in;
-}
-
-.imageButton:focus-visible {
-  outline: 2px solid var(--dsw-alias-state-business-primary);
-  outline-offset: 3px;
-}
-
-.download {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-}
-
 /* Inline file mention: the same link language this sheet gives anchors (and
-   thereby URL-promoted inline code) — link-blue at rest, underline only on
-   hover/focus. An underline at rest reads badly inside the code chip, where
+   thereby URL-promoted inline code) — link-blue at rest, dotted underline only
+   on hover/focus. An underline at rest reads badly inside the code chip, where
    it collides with monospace descenders and the pill background. */
 .fileMention {
   margin: 0;
@@ -366,20 +298,158 @@
   border: none;
   background: none;
   font: inherit;
-  color: var(--dsw-alias-state-business-primary);
+  font-weight: 500;
+  color: var(--dsw-alias-link);
   text-decoration: none;
   cursor: pointer;
+}
+
+.fileLink {
+  max-width: 100%;
+  text-align: inherit;
 }
 
 .fileMention:hover,
 .fileMention:focus {
   outline: none;
-  text-decoration: underline var(--dsw-alias-state-business-primary);
+  text-decoration: underline dotted var(--dsw-alias-link);
   text-underline-offset: 3px;
 }
 
-.fileMention svg {
+.compact {
+  max-width: 100%;
+  font-size: var(--dsh-content-font-size-secondary, 13px);
+  line-height: calc(20px + var(--dsh-content-font-delta-secondary, 0px));
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.compact :is(h1, h2, h3, h4, h5, h6) {
+  margin: 8px 0 4px;
+  font: inherit;
+  font-weight: 600;
+  color: inherit;
+}
+
+.compact :is(p, ul, ol, blockquote) {
+  margin: 4px 0;
+}
+
+.compact li:not(:first-child) {
+  margin-top: 2px;
+}
+
+.compact li > p {
+  margin: 4px 0;
+}
+
+.compact li::marker {
+  line-height: inherit;
+  color: inherit;
+}
+
+.compact blockquote {
+  padding-left: 8px;
+}
+
+.compact hr {
+  margin: 8px 0;
+}
+
+.compact a,
+.compact .fileMention {
+  font-weight: inherit;
+  color: inherit;
+  text-decoration: underline dotted;
+}
+
+.compact a:hover,
+.compact a:focus,
+.compact .fileMention:hover,
+.compact .fileMention:focus {
+  text-decoration-color: currentColor;
+}
+
+.compact :not(pre) > code {
+  display: inline;
+  font: inherit;
+  font-family: var(--ds-font-family-code);
+  font-size: 1em !important;
+  border-radius: var(--dsw-radius-xs);
+  padding: 0 3px;
+  box-decoration-break: clone;
+}
+
+.markdown.compact :global(.md-code-block) {
+  margin: 4px 0;
+  color: inherit;
+}
+
+.compact :global(.md-code-block) > :has(> [data-code-block-banner]) {
+  position: static;
+  z-index: auto;
+}
+
+/* Shiki writes token colors inline; compact code uses the surrounding text color. */
+.compact pre,
+.compact pre :is(code, span) {
+  color: inherit !important;
+}
+
+.markdown.compact .tableScroll {
+  width: 100%;
+  max-width: 100%;
+  margin: 4px 0;
+  padding-left: 0;
+}
+
+.markdown.compact .tableScroll > table {
+  z-index: auto;
+}
+
+.compact :is(th, td) {
+  padding: 4px 8px;
+  font: inherit;
+}
+
+.compact th {
+  font-weight: 600;
+}
+
+.compact :global(.katex) {
+  font-size: 1em;
+}
+
+/* Keep KaTeX's inline baseline and scroll the containing block only when needed. */
+.compact :is(p, h1, h2, h3, h4, h5, h6, ul, ol):has(:global(.katex)) {
+  overflow-x: auto;
+  overflow-y: hidden;
+  /* KaTeX descenders can paint one pixel below a fractional line-box edge. */
+  padding-bottom: 1px;
+}
+
+.compact :global(.katex-display) {
+  margin: 4px 0;
+}
+
+.imageButton {
   display: inline-block;
-  margin-inline-end: 4px;
-  vertical-align: -2px;
+  max-width: 100%;
+  padding: 0;
+  border: 0;
+  border-radius: var(--dsw-radius-sm);
+  background: transparent;
+  vertical-align: middle;
+  cursor: zoom-in;
+}
+.imageButton .image { max-width: min(100%, 640px); max-height: 360px; }
+.imageButton:focus-visible { outline: var(--dsw-focus-ring-width) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary)); outline-offset: 3px; }
+.previewName {
+  display: block;
+  margin-top: 8px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 12px;
+  line-height: 18px;
 }

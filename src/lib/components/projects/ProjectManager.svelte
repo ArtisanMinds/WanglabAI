@@ -11,7 +11,7 @@
 		type WanglabProject,
 		type WorkspaceScope
 	} from '$lib/apis/projects';
-	import FolderOpen from '$lib/components/icons/FolderOpen.svelte';
+	import Folder from '$lib/components/icons/Folder.svelte';
 	import Document from '$lib/components/icons/Document.svelte';
 	import Search from '$lib/components/icons/Search.svelte';
 	import Spinner from '$lib/components/common/Spinner.svelte';
@@ -186,7 +186,7 @@
 					aria-current={selected === directory.key ? 'page' : undefined}
 					on:click={() => select(directory.key, directory.name, directory.scope)}
 				>
-					<FolderOpen className="size-4 shrink-0" /><span class="flex-1">{directory.name}</span>
+					<Folder className="size-4 shrink-0" /><span class="flex-1">{directory.name}</span>
 					{#if usageByKey.has(directory.key)}<small class="shrink-0 tabular-nums text-gray-500"
 							>{formatFileSize(usageByKey.get(directory.key)!.used_bytes)}</small
 						>{/if}

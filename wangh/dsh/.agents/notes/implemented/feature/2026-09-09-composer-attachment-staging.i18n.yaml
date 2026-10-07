@@ -1,6 +1,0 @@
-# Bilingual-pair consistency record (docs/i18n/README.md): the git blob hash of each
-# side as of the last confirmed-consistent state. Both languages carry equal authority;
-# after editing either side, bring the other along and re-record with:
-#   pnpm run verify-translation-pairing --write .agents/notes/implemented/feature/2026-09-09-composer-attachment-staging.md
-2026-09-09-composer-attachment-staging.md: f06d2c50eaeab444a1f01de393426cd188ab5d0d
-2026-09-09-composer-attachment-staging.zh.md: baa8dd5edc00ed30cbd031ea63a1681aa77e8a26

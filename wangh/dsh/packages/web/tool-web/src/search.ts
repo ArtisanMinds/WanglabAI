@@ -7,15 +7,14 @@
 
 import type { Context } from '@deepseek-ai/cordis'
 import { defineTool } from '@deepseek-ai/dsh-tools'
-import type { GenericCallView, JsonValue, ToolResult, WebSearchResultView, WebSource } from '@deepseek-ai/dsh-tools'
+import type { GenericCallView, ToolResult, WebSearchResultView, WebSource } from '@deepseek-ai/dsh-tools'
+import type { JsonValue } from '@deepseek-ai/dsh-util-values'
 import type { WebSearchResult, WebSearchSource } from '@deepseek-ai/dsh-web'
-import type {} from '@wanglab-ai/wangh-system-prompt'
+import { EXTERNAL_WEB_CONTENT_NOTICE } from './trust.ts'
 
 /**
  * Default upper bound on returned sources (the `searchMaxResults` config).
- * Owned by the consumer (not the provider or model), mirroring `dsh-tool-fs`'s
- * `READ_LIMIT`. The model just asks a question; the product controls how much
- * context returns. The default `8` aligns with OpenCode's Exa default.
+ * The consumer owns the returned-context limit; providers and models do not.
  */
 export const WEB_SEARCH_MAX_RESULTS = 8
 
@@ -72,7 +71,7 @@ function sourceLabel(url: string, title: string | undefined): string {
  *   truncated, and a standing cite-your-sources instruction.
  */
 export function formatSearchOutput(result: WebSearchResult): string {
-  const parts: string[] = []
+  const parts: string[] = [EXTERNAL_WEB_CONTENT_NOTICE]
   if (result.content !== undefined && result.content.length > 0) parts.push(result.content)
 
   if (result.sources.length > 0) {
@@ -310,7 +309,7 @@ function mergeSearchResults(
  * @param timeoutMs - the cooperative tool-call budget (ms) attached as the tool's
  *   `ToolDefinition.timeoutMs` for `@deepseek-ai/dsh-tool-call-timeout-policy` to enforce.
  * @param fetchEnabled - whether the same composition exposes `web_fetch`, which
- *   controls whether search guidance may recommend that follow-up tool.
+ *   permits recommending that follow-up tool when it is also visible at assembly.
  */
 export function applyWebSearchTool(
   ctx: Context,
@@ -321,7 +320,7 @@ export function applyWebSearchTool(
 ): void {
   ctx.systemPrompt.section({
     name: 'tool:web_search',
-    order: 110,
+    order: ctx.systemPrompt.getSectionOrder('TOOL_WEB_SEARCH'),
     text: (context) => {
       if (ctx.tools.get('web_search', context.scope) === undefined) return ''
       return fetchEnabled && ctx.tools.get('web_fetch', context.scope) !== undefined
@@ -332,13 +331,13 @@ export function applyWebSearchTool(
 
   ctx.tools.register(defineTool({
     name: 'web_search',
-    description: `Search the web for current information. Provide 1–${maxQueries} queries in the required queries array. Returns an optional summary answer and a list of source URLs.`,
+    description: 'Search the web for current information. Returns an optional summary answer and a list of source URLs.',
     parameters: {
       queries: {
         type: 'array',
         required: true,
         items: { type: 'string' },
-        description: `Required search queries; accepts 1–${maxQueries} items and merges their results.`,
+        description: `1–${maxQueries} search queries; their results are merged.`,
       },
     },
     output: {

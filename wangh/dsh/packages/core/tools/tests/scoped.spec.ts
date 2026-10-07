@@ -3,12 +3,12 @@ import { Context } from '@deepseek-ai/cordis'
 import type { Events } from '@deepseek-ai/cordis'
 import { bindScopeParent, createScope } from '@deepseek-ai/dsh-scope'
 import type { Scope } from '@deepseek-ai/dsh-scope'
-import SystemPrompt from '@wanglab-ai/wangh-system-prompt'
+import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import ToolRuntime from '@deepseek-ai/dsh-tools'
 import type { PreToolDecision, ToolDefinition, ToolExecution, ToolExecutionInput, ToolExecutionToken } from '@deepseek-ai/dsh-tools'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 
-import { CallId } from '@deepseek-ai/dsh-llm'
+import { ToolCallId } from '@deepseek-ai/dsh-llm'
 import type { SessionId } from '@deepseek-ai/dsh-session'
 
 const testToolSignal = new AbortController().signal
@@ -49,7 +49,7 @@ function tool(name: string, reply = `ran:${name}`): ToolDefinition {
 async function run(ctx: Context, name: string, agent?: Agent): Promise<string> {
   const result = await ctx.tools.execute({
     signal: testToolSignal,
-    callId: CallId('c1'),
+    callId: ToolCallId('c1'),
     name,
     arguments: {},
     ...agent ? { agent } : {},
@@ -198,55 +198,6 @@ describe('restrict()', () => {
     const { scope: emptyScope } = await mintAgentScope(emptyCtx, 'empty')
     expect(() => emptyScope.ctx.tools.restrict({ deny: ['ghost'] }))
       .toThrow(/known global tools: \(none\)/)
-  })
-})
-
-describe('select()', () => {
-  it('selects both inherited and scope-owned model tools while retaining the full catalog', async () => {
-    const ctx = await mount()
-    const { scope, key } = await mintAgentScope(ctx, 'selected')
-    ctx.tools.register(tool('read'))
-    scope.ctx.tools.register(tool('bash'))
-    scope.ctx.systemPrompt.section({
-      name: 'tool:read-guidance',
-      order: 100,
-      text: context => ctx.tools.get('read', context.scope) === undefined ? '' : 'use read',
-    })
-    scope.ctx.systemPrompt.section({
-      name: 'tool:bash-guidance',
-      order: 101,
-      text: context => ctx.tools.get('bash', context.scope) === undefined ? '' : 'use bash',
-    })
-
-    scope.ctx.tools.select(['bash'])
-
-    expect(ctx.tools.selectableSchemas(key).map(item => item.name).sort()).toEqual(['bash', 'read'])
-    expect(ctx.tools.schemas(key).map(item => item.name)).toEqual(['bash'])
-    expect(await run(ctx, 'read', key)).toBe('Error: unknown tool "read"')
-    expect(await run(ctx, 'bash', key)).toBe('ran:bash')
-    const sections = (await ctx.systemPrompt.assemble({ scope: key })).sections
-    expect(sections.find(section => section.name === 'tool:bash-guidance')?.text).toBe('use bash')
-    expect(sections.find(section => section.name === 'tool:read-guidance')?.text).toBe('')
-    expect(ctx.tools.schemas().map(item => item.name)).toEqual(['read'])
-    expect(() => scope.ctx.tools.select(['missing'])).toThrow(/unknown tool "missing"/)
-  })
-
-  it('does not remove control tools registered by a descendant scope', async () => {
-    const ctx = await mount()
-    const parent = await mintAgentScope(ctx, 'parent-selection')
-    parent.scope.ctx.tools.register(tool('read'))
-    parent.scope.ctx.tools.register(tool('bash'))
-    parent.scope.ctx.tools.select(['read'])
-
-    const childKey = { id: 'child-selection' as SessionId } as Agent
-    let childScope!: Scope
-    await ctx.plugin(Object.assign((inner: Context) => {
-      childScope = createScope(inner, childKey, { parent: parent.key })
-    }, { inject: ['tools', 'systemPrompt'] }))
-    childScope.ctx.tools.register(tool('report'))
-
-    expect(ctx.tools.schemas(parent.key).map(item => item.name)).toEqual(['read'])
-    expect(ctx.tools.schemas(childKey).map(item => item.name).sort()).toEqual(['read', 'report'])
   })
 })
 
@@ -467,7 +418,7 @@ describe('scoped execution dispatch', () => {
     const callerArguments = { source: true }
     const safeResult = await ctx.tools.execute({
       signal: testToolSignal,
-      callId: CallId('safe-call'),
+      callId: ToolCallId('safe-call'),
       name: 'safe',
       arguments: callerArguments,
       agent: key,
@@ -510,7 +461,7 @@ describe('scoped execution dispatch', () => {
       if (exec.name === 'parent') parent = exec.token
       return next()
     })
-    await ctx.tools.execute({ signal: testToolSignal, callId: CallId('parent'), name: 'parent', arguments: {} })
+    await ctx.tools.execute({ signal: testToolSignal, callId: ToolCallId('parent'), name: 'parent', arguments: {} })
     stopCapture()
     policyCalls = 0
     const signal = new AbortController().signal
@@ -526,7 +477,7 @@ describe('scoped execution dispatch', () => {
     const callerArguments = { invalid: () => undefined }
 
     const scopedResult = await ctx.tools.execute({
-      callId: CallId('non-cloneable'),
+      callId: ToolCallId('non-cloneable'),
       name: 't',
       arguments: callerArguments,
       agent: key,
@@ -535,7 +486,7 @@ describe('scoped execution dispatch', () => {
     })
     const subjectlessResult = await ctx.tools.execute({
       signal: testToolSignal,
-      callId: CallId('non-cloneable-subjectless'),
+      callId: ToolCallId('non-cloneable-subjectless'),
       name: 't',
       arguments: { invalid: () => undefined },
     })
@@ -574,7 +525,7 @@ describe('scoped execution dispatch', () => {
     const forged = { fake: true } as unknown as ToolExecutionToken
     let parentReads = 0
     const input = {
-      callId: CallId('stateful-parent'),
+      callId: ToolCallId('stateful-parent'),
       name: 't',
       arguments: {},
       signal: testToolSignal,
@@ -602,14 +553,14 @@ describe('scoped execution dispatch', () => {
       if (exec.name === 'parent') parent = exec.token
       return next()
     })
-    await ctx.tools.execute({ signal: testToolSignal, callId: CallId('parent'), name: 'parent', arguments: {} })
+    await ctx.tools.execute({ signal: testToolSignal, callId: ToolCallId('parent'), name: 'parent', arguments: {} })
     stopCapture()
     const acceptedSignal = new AbortController().signal
     const driftSignal = new AbortController().signal
     const forged = { fake: true } as unknown as ToolExecutionToken
     const reads = { callId: 0, name: 0, arguments: 0, agent: 0, parent: 0, signal: 0 }
     const input = {
-      get callId() { reads.callId += 1; return CallId('unstable-error') },
+      get callId() { reads.callId += 1; return ToolCallId('unstable-error') },
       get name() { reads.name += 1; return 't' },
       get arguments(): unknown { reads.arguments += 1; return { invalid: () => undefined } },
       get agent() { reads.agent += 1; return reads.agent === 1 ? key : driftAgent },
@@ -627,7 +578,7 @@ describe('scoped execution dispatch', () => {
     expect(reads).toEqual({ callId: 1, name: 1, arguments: 1, agent: 1, parent: 1, signal: 1 })
     expect(scopedObserved).toBe(1)
     expect(observed).toMatchObject({
-      callId: CallId('unstable-error'),
+      callId: ToolCallId('unstable-error'),
       name: 't',
       agent: key,
       parent,
@@ -647,7 +598,7 @@ describe('scoped execution dispatch', () => {
       expect(result.isError).toBe(true)
     })
     const input = {
-      callId: CallId('throwing-arguments'),
+      callId: ToolCallId('throwing-arguments'),
       name: 't',
       signal: testToolSignal,
       get arguments(): unknown {
@@ -691,7 +642,7 @@ describe('scoped execution dispatch', () => {
 
     const result = await ctx.tools.execute({
       signal: testToolSignal,
-      callId: CallId('bad-arguments'), name: 't', arguments: argumentsValue,
+      callId: ToolCallId('bad-arguments'), name: 't', arguments: argumentsValue,
     })
 
     expect(result.isError).toBe(true)
@@ -712,7 +663,7 @@ describe('scoped execution dispatch', () => {
 
     const result = await ctx.tools.execute({
       signal: testToolSignal,
-      callId: CallId('unstable-arguments'), name: 't', arguments: argumentsValue,
+      callId: ToolCallId('unstable-arguments'), name: 't', arguments: argumentsValue,
     })
 
     expect(reads).toBe(1)
@@ -754,7 +705,7 @@ describe('scoped execution dispatch', () => {
     ctx.on('tools/result', () => Promise.reject(new Error('async observer failure')) as never)
     ctx.on('tools/result', (_exec, result) => { seen.push(result.isError) })
 
-    const result = await ctx.tools.execute({ signal: testToolSignal, callId: CallId('final'), name: 't', arguments: {}, agent: key })
+    const result = await ctx.tools.execute({ signal: testToolSignal, callId: ToolCallId('final'), name: 't', arguments: {}, agent: key })
     await Promise.resolve()
     expect(result).toMatchObject({ isError: true, content: [{ type: 'text', text: 'outer failure' }] })
     expect(seen).toEqual([true, true])

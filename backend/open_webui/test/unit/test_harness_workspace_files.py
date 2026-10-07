@@ -3,6 +3,8 @@ import os
 import inspect
 import json
 from types import SimpleNamespace
+from contextlib import contextmanager
+from unittest.mock import MagicMock
 
 from fastapi import HTTPException
 import pytest
@@ -137,7 +139,7 @@ async def test_download_only_reads_the_authorized_file(monkeypatch):
     monkeypatch.setattr(agent_files, "_proxy", proxy)
     monkeypatch.setattr(agent_files, "_ensure_workspace_root", unexpected_write)
     response = await agent_files.download_workspace_file(
-        _request("GET"), path="report.pdf", project_id=None, user=user,
+        _request("GET"), path="report.pdf", project_id=None, user=user, trash_id=None,
     )
     assert response.body == b"original-file"
     assert response.headers["content-disposition"] == "attachment; filename*=UTF-8''report.pdf"
@@ -158,14 +160,21 @@ async def test_file_library_lists_files_without_creating_chat_directories(monkey
         }
 
     async def proxy_json(request, owner, terminal_path):
-        assert owner is user and request.method == "GET" and terminal_path == "files/list"
-        directory = request.query_params["directory"]
-        calls.append(directory)
+        assert owner is user
         listings = {
             chats_root: [{"name": "owned", "type": "directory"}, {"name": "unrelated", "type": "directory"}],
             general: [{"name": "notes.txt", "type": "file", "size": 10}],
             root: [{"name": ".wangh", "type": "directory"}, {"name": ".wangh-runtime", "type": "directory"}, {"name": "report.pdf", "type": "file", "size": 20}],
         }
+        if terminal_path == "files/list/batch":
+            assert request.method == "POST"
+            paths = (await request.json())["directories"]
+            assert paths == [general, root]
+            calls.extend(paths)
+            return {"directories": {path: {"entries": listings[path]} for path in paths}}, 200
+        assert request.method == "GET" and terminal_path == "files/list"
+        directory = request.query_params["directory"]
+        calls.append(directory)
         return {"entries": listings[directory]}, 200
 
     monkeypatch.setattr(agent_files, "_personal_file_sources", sources)
@@ -393,6 +402,15 @@ def test_storage_resolves_owned_sidebar_directories_and_project_subfolders(monke
     ]
     monkeypatch.setattr(agent_files.Folders, "get_folders_by_user_id", lambda owner: folders if owner == user.id else [])
     monkeypatch.setattr(agent_files.Projects, "get_project_by_id", lambda project_id, owner: SimpleNamespace(id=project_id))
+    @contextmanager
+    def empty_membership():
+        query = MagicMock()
+        query.outerjoin.return_value = query
+        query.filter.return_value = query
+        query.order_by.return_value = query
+        query.all.return_value = []
+        yield SimpleNamespace(query=lambda *_args: query)
+    monkeypatch.setattr(agent_files, "get_db", empty_membership)
     scope = agent_files._workspace_scope(user, None, folder_id="folder-a")
     assert scope.root == "/home/user/workspace/.folders/folder-a"
     assert scope.metered is True

@@ -6,7 +6,7 @@
 	import Spinner from '$lib/components/common/Spinner.svelte';
 	import Modal from '$lib/components/common/Modal.svelte';
 	import IconButton from '$lib/components/common/IconButton.svelte';
-	import FolderOpen from '$lib/components/icons/FolderOpen.svelte';
+	import Folder from '$lib/components/icons/Folder.svelte';
 	import ChevronRight from '$lib/components/icons/ChevronRight.svelte';
 	import XMark from '$lib/components/icons/XMark.svelte';
 
@@ -110,7 +110,7 @@
 			<div class="mb-4 h-40 overflow-y-auto border-y border-gray-100 py-1 dark:border-gray-800" aria-label={$i18n.t('Subfolders')}>
 				{#each children as row (row.folder.id)}
 					<button type="button" class="flex w-full items-center gap-2 rounded-md p-2 text-left hover:bg-gray-100 dark:hover:bg-gray-800" disabled={loading} on:click={() => (targetParent = row.folder.id)}>
-						<FolderOpen className="size-4 shrink-0 text-gray-500" /><span class="min-w-0 flex-1 truncate">{row.folder.name}</span><ChevronRight className="size-3.5 shrink-0 text-gray-400" />
+						<Folder className="size-4 shrink-0 text-gray-500" /><span class="min-w-0 flex-1 truncate">{row.folder.name}</span><ChevronRight className="size-3.5 shrink-0 text-gray-400" />
 					</button>
 				{:else}
 					<div class="flex h-full items-center justify-center text-xs text-gray-500">{$i18n.t(targetParent ? 'This folder is empty' : 'Main directory is empty')}</div>

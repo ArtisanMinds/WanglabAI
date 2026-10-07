@@ -538,8 +538,11 @@ def test_browser_cannot_supply_native_history_over_rpc():
     with pytest.raises(HTTPException) as error:
         asyncio.run(
             dsh_web._proxy_http(
-                SimpleNamespace(),
-                "api/session.importHistory",
+                SimpleNamespace(method="POST", body=AsyncMock(return_value=json.dumps({
+                    "type": "client-request", "rpcId": "import-history", "method": "session/importHistory",
+                    "payload": {"args": {"request": {"sessionId": "owned", "events": []}}},
+                }).encode())),
+                "api/session/importHistory",
                 SimpleNamespace(id="owner"),
             )
         )

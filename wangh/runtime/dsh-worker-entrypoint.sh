@@ -26,7 +26,7 @@ trap shutdown TERM INT EXIT
 (
     cd "$AGENT_WORKSPACE"
     # Cordis watches profile settings through Node's module-loader internals.
-    exec node --expose-internals /opt/dsh-runtime/lib/bin.js \
+    exec node --expose-internals /opt/dsh-runtime/node_modules/@deepseek-ai/dsh/lib/bin.js \
         --profile web --patch /opt/wangh/wanglab.patch.yml \
         --host 127.0.0.1 \
         --port 8765 \

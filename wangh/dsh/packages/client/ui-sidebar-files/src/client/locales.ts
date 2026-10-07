@@ -1,0 +1,178 @@
+/**
+ * `sidebarFiles` namespace dictionaries, and the namespace's declaration.
+ *
+ * The failure lines name what the tree could not list, one code each, because a
+ * directory that is gone, one outside the workspace, and a path that is not a
+ * directory each suggest a different next step.
+ *
+ * The namespace merge lives with its key set so that any module naming
+ * `TranslateNS<'sidebarFiles'>` or `PropsLocale<'sidebarFiles'>` needs only this
+ * file, whichever entry a program loads first.
+ */
+import type {} from '@deepseek-ai/dsh-client-ui-slots'
+
+declare module '@deepseek-ai/dsh-client-ui-slots' {
+  interface LocaleNamespaceMap {
+    /** File-tree type name, guide entry, row states, and failure lines. */
+    sidebarFiles: SidebarFilesKey
+  }
+}
+
+/** Simplified Chinese dictionary and key-set source of truth. */
+export const zh = {
+  'file.compareDisplayLimit': '为保持流畅，仅展示前 5000 行；增删统计包含全部差异。',
+  'file.unwrap': '关闭自动换行',
+  'file.wrap': '自动换行',
+  'file.compareTextOnly': '仅比较提取的正文或单元格值，不包含格式、图片、批注等。',
+  'file.changeHistory': '改动记录',
+  'file.compare': '比较文件',
+  'file.changedFiles': '改动的文件',
+  'file.openChanged': '打开当前文件',
+  'file.manualEdit': '手动编辑',
+  'file.modelEdit': '模型修改',
+  'file.moreLines': '另 {hidden} 行',
+  'file.compareFailed': '文件比较失败',
+  'file.comparing': '正在比较…',
+  'file.original': '原文件',
+  'file.revised': '新文件',
+  'file.changes': '文件改动',
+  'file.collapse': '收起',
+  'file.code': '代码',
+  'file.compareIdentical': '内容一致',
+  'file.ignoreWhitespace': '忽略空白',
+  'file.copy': '复制',
+  'file.copied': '已复制',
+  'file.noChanges': '当前已加载对话中没有文件改动',
+  'file.diffTooLarge': '差异内容超出预览大小限制',
+  'file.diffComparisonLimit': '差异计算超出预览限制',
+  'file.diffUnavailable': '此历史记录未保留差异内容',
+
+  'file.uploadProgress': '上传进度',
+  'file.uploadFailed': '上传失败',
+  'file.uploadWaiting': '等待上传',
+  'file.uploading': '正在上传',
+  'file.dismissUpload': '移除',
+  'file.cancelUpload': '取消上传',
+  'file.retryUpload': '重试',
+  'file.upload': '上传文件',
+  'file.uploadFolder': '上传文件夹',
+  'file.uploadAttachments': '上传附件',
+  'file.newFolder': '新建文件夹',
+  'file.rename': '重命名',
+  'file.trash': '移入回收站',
+  'file.download': '下载',
+  'file.actions': '文件操作',
+  'file.confirm': '确定',
+  'file.cancel': '取消',
+  'file.name': '名称',
+  'file.invalidName': '请输入有效的相对路径',
+  'file.trashConfirm': '将 {name} 移入回收站？',
+  'file.remaining': '剩余容量：{size}',
+  'file.workspaceTooLarge': '单个文件不能超过 512 MB',
+  'file.workspaceChanged': '工作区已变更，请重新选择',
+  'file.failed': '文件操作失败',
+
+  'shortcut.noSession': '请先选择会话',
+  'workspace.default': '默认工作区',
+  'file.checkingWorkspace': '正在检查工作区…',
+  'file.uploadUnavailable': '当前工作区不允许上传文件',
+  'file.reference': '引用到对话',
+  'file.referenceUnavailable': '无法引用：文件路径或对话输入不可用',
+  'type.label': '文件',
+  'guide.title': '工作区文件',
+  'guide.description': '浏览会话工作区的文件',
+  loading: '正在读取…',
+  empty: '空目录',
+  truncated: '条目太多，只显示了一部分。',
+  noWorkspace: '这个会话没有工作区目录。',
+  reload: '重新读取',
+  autoRefresh: '自动刷新',
+  'autoRefresh.enable': '开启自动刷新',
+  'autoRefresh.disable': '关闭自动刷新',
+  'entry.other': '这不是文件或目录，没法打开。',
+  'error.notFound': '这个目录不在了。可能已被移动或删除。',
+  'error.outsideWorkspace': '这个目录在工作区之外，侧栏不会读取它。',
+  'error.notDirectory': '这不是一个目录。',
+  'error.unavailable': '读取失败：{message}',
+} satisfies Record<string, string>
+
+/** Files dictionary key union. */
+export type SidebarFilesKey = keyof typeof zh
+
+/** English dictionary, checked against the Chinese key set. */
+export const en = {
+  'file.compareDisplayLimit': 'Showing the first 5,000 lines to keep the view responsive. Counts include all differences.',
+  'file.unwrap': 'Unwrap lines',
+  'file.wrap': 'Wrap lines',
+  'file.compareTextOnly': 'Compares extracted body text or cell values, excluding formatting, images, comments, and other objects.',
+  'file.changeHistory': 'Change history',
+  'file.compare': 'Compare files',
+  'file.changedFiles': 'Changed files',
+  'file.openChanged': 'Open current file',
+  'file.manualEdit': 'Manual edit',
+  'file.modelEdit': 'Model edit',
+  'file.moreLines': '{hidden} more lines',
+  'file.compareFailed': 'File comparison failed',
+  'file.comparing': 'Comparing…',
+  'file.original': 'Original file',
+  'file.revised': 'Revised file',
+  'file.changes': 'File changes',
+  'file.collapse': 'Collapse',
+  'file.code': 'Code',
+  'file.compareIdentical': 'Contents are identical',
+  'file.ignoreWhitespace': 'Ignore whitespace',
+  'file.copy': 'Copy',
+  'file.copied': 'Copied',
+  'file.noChanges': 'No file changes in the loaded conversation',
+  'file.diffTooLarge': 'The diff exceeds the preview size limit',
+  'file.diffComparisonLimit': 'The diff exceeds the preview computation limit',
+  'file.diffUnavailable': 'This history entry did not retain its diff',
+
+  'file.uploadProgress': 'Upload progress',
+  'file.uploadFailed': 'Upload failed',
+  'file.uploadWaiting': 'Waiting to upload',
+  'file.uploading': 'Uploading',
+  'file.dismissUpload': 'Dismiss',
+  'file.cancelUpload': 'Cancel upload',
+  'file.retryUpload': 'Retry',
+  'file.upload': 'Upload files',
+  'file.uploadFolder': 'Upload folder',
+  'file.uploadAttachments': 'Upload attachments',
+  'file.newFolder': 'New folder',
+  'file.rename': 'Rename',
+  'file.trash': 'Move to trash',
+  'file.download': 'Download',
+  'file.actions': 'File actions',
+  'file.confirm': 'Confirm',
+  'file.cancel': 'Cancel',
+  'file.name': 'Name',
+  'file.invalidName': 'Enter a valid relative path',
+  'file.trashConfirm': 'Move {name} to trash?',
+  'file.remaining': 'Available storage: {size}',
+  'file.workspaceTooLarge': 'Each file must be 512 MB or smaller',
+  'file.workspaceChanged': 'Workspace changed. Select the destination again',
+  'file.failed': 'File operation failed',
+
+  'shortcut.noSession': 'Select a session first',
+  'workspace.default': 'Default workspace',
+  'file.checkingWorkspace': 'Checking workspace…',
+  'file.uploadUnavailable': 'File uploads are unavailable in this workspace',
+  'file.reference': 'Reference in conversation',
+  'file.referenceUnavailable': 'Cannot reference: the file path or conversation input is unavailable',
+  'type.label': 'Files',
+  'guide.title': 'Workspace files',
+  'guide.description': 'Browse files in this session\'s workspace',
+  loading: 'Reading…',
+  empty: 'Empty directory',
+  truncated: 'Too many entries, showing only some of them.',
+  noWorkspace: 'This session has no workspace directory.',
+  reload: 'Reload',
+  autoRefresh: 'Auto refresh',
+  'autoRefresh.enable': 'Enable auto refresh',
+  'autoRefresh.disable': 'Disable auto refresh',
+  'entry.other': 'Not a file or a directory, so it cannot be opened.',
+  'error.notFound': 'That directory is gone. It may have been moved or deleted.',
+  'error.outsideWorkspace': 'That directory is outside the workspace, so the sidebar will not read it.',
+  'error.notDirectory': 'That is not a directory.',
+  'error.unavailable': 'Read failed: {message}',
+} satisfies Record<SidebarFilesKey, string>

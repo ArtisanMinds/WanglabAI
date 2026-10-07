@@ -1,12 +1,13 @@
 /**
  * CommandDirectory unit tests over the session-key axis: per-key status
- * transitions and single-flight refresh, key isolation across sessions, soft
+ * transitions and epoch guard, key isolation across sessions, soft
  * invalidation (invalidateAll), the reconnect hard reset (resetConnected:
  * every entry drops its snapshot and prewarms), the warm hook's cold/failed
  * gate, and the per-key ensureReady strong-wait policy.
  */
 import { describe, expect, it } from 'vitest'
 import type { SessionId } from '@deepseek-ai/dsh-api-remotes/client'
+import { CommandDefinitionId } from '@deepseek-ai/dsh-commands/brand'
 import type { CommandDescriptor } from '../src/client/directory.ts'
 import { CommandDirectory } from '../src/client/directory.ts'
 
@@ -52,6 +53,28 @@ function bench() {
 }
 
 describe('status and resolve (per key)', () => {
+  it('resolves bilingual aliases by definition identity and retains exact-name priority', async () => {
+    const goal = {
+      definitionId: CommandDefinitionId('@deepseek-ai/dsh-command-goal'),
+      name: 'objective',
+      description: 'Reworded description.',
+    }
+    const exact = { name: 'goal', description: 'independent exact-name entry' }
+    const { dir, pull } = bench()
+    const refreshed = dir.refresh(S1)
+    pull(S1, 0).resolve([goal])
+    await refreshed
+    expect(dir.resolve(S1, '目标')).toEqual(goal)
+    expect(dir.resolve(S1, 'goal')).toEqual(goal)
+    expect(dir.resolve(S1, '计划')).toBeUndefined()
+    expect(dir.resolve(S1, 'unregistered')).toBeUndefined()
+    const next = dir.refresh(S1)
+    pull(S1, 1).resolve([goal, exact])
+    await next
+    expect(dir.resolve(S1, 'goal')).toEqual(exact)
+    expect(dir.resolve(S1, '目标')).toEqual(goal)
+  })
+
   it('starts cold and resolves nothing', () => {
     const { dir } = bench()
     expect(dir.status(S1)).toBe('cold')
@@ -94,47 +117,39 @@ describe('status and resolve (per key)', () => {
   })
 })
 
-describe('single-flight refresh (per key)', () => {
-  it('coalesces concurrent refreshes into one request and one trailing pull', async () => {
+describe('coalesced refresh per key', () => {
+  it('folds repeated invalidations into one trailing pull, rejecting stale success', async () => {
     const { dir, pull, countOf } = bench()
     const first = dir.refresh(S1)
     const second = dir.refresh(S1)
-    const third = dir.refresh(S1)
-    expect(second).toBe(first)
-    expect(third).toBe(first)
+    void dir.refresh(S1)
     expect(countOf(S1)).toBe(1)
-
+    expect(second).toBe(first)
     pull(S1, 0).resolve([{ name: 'stale', description: 'old world' }])
     await Promise.resolve()
     expect(countOf(S1)).toBe(2)
-    expect(dir.status(S1)).toBe('pending')
+    expect(dir.resolve(S1, 'stale')).toBeUndefined()
     pull(S1, 1).resolve(CMDS)
     await first
     expect(dir.resolve(S1, 'plan')).toBeDefined()
-    expect(dir.resolve(S1, 'stale')).toBeUndefined()
   })
 
-  it('retries after an invalidated failing pull without publishing the stale failure', async () => {
-    const { dir, pull, countOf } = bench()
+  it('does not demote the trailing success when the old fetch fails', async () => {
+    const { dir, pull } = bench()
     const first = dir.refresh(S1)
     void dir.refresh(S1)
-    pull(S1, 0).reject(new Error('stale failure'))
+    pull(S1, 0).reject(new Error('obsolete failure'))
     await Promise.resolve()
-    expect(countOf(S1)).toBe(2)
-    expect(dir.status(S1)).toBe('pending')
     pull(S1, 1).resolve(CMDS)
     await first
     expect(dir.status(S1)).toBe('ready')
-    expect(dir.resolve(S1, 'plan')).toBeDefined()
   })
 
-  it('serializes each session independently', async () => {
-    const { dir, pull, countOf } = bench()
+  it('isolates refreshes across sessions', async () => {
+    const { dir, pull } = bench()
     const one = dir.refresh(S1)
     void dir.refresh(S2)
     void dir.refresh(S2)
-    expect(countOf(S1)).toBe(1)
-    expect(countOf(S2)).toBe(1)
     pull(S1, 0).resolve(CMDS)
     await one
     expect(dir.status(S1)).toBe('ready')
@@ -168,22 +183,6 @@ describe('invalidateAll (commands-changed soft)', () => {
     dir.invalidateAll()
     expect(calls).toEqual([])
   })
-
-  it('folds repeated invalidations during warmup into one trailing pull', async () => {
-    const { dir, pull, countOf } = bench()
-    const warm = dir.refresh(S1)
-    dir.invalidateAll()
-    dir.invalidateAll()
-    dir.invalidateAll()
-    expect(countOf(S1)).toBe(1)
-
-    pull(S1, 0).resolve(CMDS)
-    await Promise.resolve()
-    expect(countOf(S1)).toBe(2)
-    pull(S1, 1).resolve(CMDS)
-    await warm
-    expect(countOf(S1)).toBe(2)
-  })
 })
 
 describe('resetConnected (reconnect hard)', () => {
@@ -210,6 +209,30 @@ describe('resetConnected (reconnect hard)', () => {
     await Promise.resolve()
     expect(dir.status(S1)).toBe('ready')
     expect(dir.resolve(S2, 'attach')).toBeDefined()
+  })
+})
+
+describe('resetSession (preset-change hard)', () => {
+  it('drops and prewarms only the changed Session', async () => {
+    const { dir, pull, countOf } = bench()
+    const first = dir.refresh(S1)
+    const second = dir.refresh(S2)
+    pull(S1, 0).resolve(CMDS)
+    pull(S2, 0).resolve(S2_CMDS)
+    await Promise.all([first, second])
+
+    dir.resetSession(S1)
+    expect(dir.status(S1)).toBe('pending')
+    expect(dir.resolve(S1, 'plan')).toBeUndefined()
+    expect(dir.status(S2)).toBe('ready')
+    expect(dir.resolve(S2, 'attach')).toBeDefined()
+    expect(countOf(S1)).toBe(2)
+    expect(countOf(S2)).toBe(1)
+
+    pull(S1, 1).resolve([{ name: 'fresh', description: 'new composition' }])
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(dir.resolve(S1, 'fresh')).toBeDefined()
   })
 })
 
@@ -308,10 +331,10 @@ describe('ensureReady (per key)', () => {
     await expect(dir.ensureReady(S1, ac.signal)).rejects.toThrow(/aborted/)
   })
 
-  it('keeps waiting across a coalesced trailing pull and settles on its result', async () => {
+  it('keeps waiting across a superseded pull and settles on the winner', async () => {
     const { dir, pull } = bench()
     const wait = dir.ensureReady(S1, signal())
-    void dir.refresh(S1)
+    void dir.refresh(S1) // schedules a trailing pull after #0
     pull(S1, 0).resolve([{ name: 'stale', description: 'loser' }])
     await Promise.resolve()
     pull(S1, 1).resolve(CMDS)

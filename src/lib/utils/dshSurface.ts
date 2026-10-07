@@ -1,3 +1,41 @@
+import type { Readable } from 'svelte/store';
+import type { settings } from '$lib/stores';
+import { normalizePastedTextLimit } from './pastedText';
+import { normalizeTextScale } from './text-scale';
+
+type DshUserSettings = typeof settings extends Readable<infer Value> ? Value : never;
+
+/** Both live conversations and read-only inspections receive the same user preferences. */
+export function createDshPreferencesMessage(
+	selectedTheme: string,
+	preferences: DshUserSettings,
+	background: string,
+	locale: string
+) {
+	return {
+		type: 'wangh:dsh:preferences' as const,
+		locale: locale.toLowerCase().startsWith('zh') ? 'zh' as const : 'en' as const,
+		theme: selectedTheme,
+		textScale: normalizeTextScale(preferences?.textScale),
+		highContrastMode: preferences?.highContrastMode ?? false,
+		widescreenMode: preferences?.widescreenMode ?? false,
+		chatWidth: preferences?.chatWidth ?? (preferences?.widescreenMode ? 'full' : 'standard'),
+		ctrlEnterToSend: preferences?.ctrlEnterToSend ?? false,
+		largeTextAsFile: preferences?.largeTextAsFile ?? true,
+		pastedTextCharacterLimit: normalizePastedTextLimit(preferences?.pastedTextCharacterLimit),
+		busyEnterBehavior: preferences?.busyEnterBehavior ?? 'queue',
+		transcriptView: preferences?.transcriptView ?? 'normal',
+		wrapCodeBlocks: preferences?.wrapCodeBlocks ?? false,
+		collapseCodeBlocks: preferences?.collapseCodeBlocks ?? false,
+		renderCodeBlocks: preferences?.renderCodeBlocks ?? false,
+		expandDetails: preferences?.expandDetails ?? false,
+		renderMarkdownInPreviews: preferences?.renderMarkdownInPreviews ?? true,
+		pinnedModels: preferences?.pinnedModels ?? [],
+		modelOrder: preferences?.modelOrder ?? [],
+		backgroundImageUrl: background
+	};
+}
+
 /**
  * The native DSH web entry emits this message only after its plugin graph and
  * renderer have mounted.  A document `load` event is intentionally not
@@ -20,7 +58,7 @@ export const DSH_DOCX_PREVIEW_RESULT_MESSAGE = 'wangh:dsh:docx-preview-result';
 export const DSH_WORKSPACE_BOUND_MESSAGE = 'wangh:dsh:workspace-bound';
 export const DSH_CREATE_FOLDER_MESSAGE = 'wangh:dsh:create-folder';
 
-export type DshPanel = 'workspace' | 'terminal';
+export type DshPanel = 'workspace' | 'terminal' | 'sidebar';
 
 /** Open the host folder dialog only for the active conversation frame. */
 export function isDshCreateFolderMessage(
@@ -35,10 +73,10 @@ export function isDshCreateFolderMessage(
 		event.data.chatId === chatId && event.data.sessionId === sessionId;
 }
 
-const DSH_PPTX_MAX_BYTES = 20 * 1024 * 1024;
+const DSH_PPTX_MAX_BYTES = 50 * 1024 * 1024;
 const DSH_PPTX_MAX_SLIDES = 500;
-const DSH_DOCX_MAX_BYTES = 20 * 1024 * 1024;
-const DSH_DOCX_MAX_HTML = 20 * 1024 * 1024;
+const DSH_DOCX_MAX_BYTES = 50 * 1024 * 1024;
+const DSH_DOCX_MAX_HTML = 50 * 1024 * 1024;
 const DSH_BRIDGE_ID = /^[A-Za-z0-9._:-]{1,128}$/;
 
 /** Accept runtime initialization state only from the mounted conversation frame. */
@@ -106,6 +144,92 @@ export interface DshWorkspaceBinding {
 		label?: string;
 	}>;
 	label?: string;
+}
+
+export interface DshDraftWorkspaceTarget {
+	chatId: string;
+	modelId: string;
+	projectId: number | null;
+	folderId: string | null;
+}
+
+export interface DshWorkspaceSelection {
+	projectId: number | null;
+	folderId: string | null;
+}
+
+/** Serialize draft workspace changes and apply only the latest selected folder. */
+export class DshDraftWorkspaceSelection {
+	private pending: { chatId: string; selection: DshWorkspaceSelection } | null = null;
+	private running: Promise<void> | null = null;
+	private controller: AbortController | null = null;
+	private binding: DshWorkspaceBinding | null = null;
+	private generation = 0;
+	private uncertain = false;
+
+	constructor(private readonly options: {
+		current: () => DshDraftWorkspaceTarget | null;
+		bind: (target: DshDraftWorkspaceTarget, selection: DshWorkspaceSelection, signal: AbortSignal) => Promise<DshWorkspaceBinding>;
+		bound: (binding: DshWorkspaceBinding) => void;
+		failed: () => void;
+	}) {}
+
+	/** Queue the latest folder without replacing the current draft. */
+	select(selection: DshWorkspaceSelection): Promise<void> {
+		const target = this.options.current();
+		if (target === null) return Promise.resolve();
+		this.pending = { chatId: target.chatId, selection };
+		if (this.running !== null) return this.running;
+		const generation = this.generation;
+		this.running = Promise.resolve().then(() => this.drain(generation)).finally(() => {
+			if (generation !== this.generation) return;
+			this.running = null;
+			if (this.pending !== null) return this.select(this.pending.selection);
+		});
+		return this.running;
+	}
+
+	/** Retire work when navigation or the first accepted prompt changes its owner. */
+	reset(): void {
+		this.generation++;
+		this.controller?.abort();
+		this.controller = null;
+		this.pending = null;
+		this.running = null;
+		this.binding = null;
+		this.uncertain = false;
+	}
+
+	private async drain(generation: number): Promise<void> {
+		while (generation === this.generation && this.pending !== null) {
+			const next = this.pending;
+			this.pending = null;
+			const target = this.options.current();
+			if (target === null || target.chatId !== next.chatId) return;
+			const current = this.binding?.chatId === target.chatId ? this.binding : target;
+			if (!this.uncertain && (current.folderId ?? null) === next.selection.folderId && current.projectId === next.selection.projectId) continue;
+			const controller = new AbortController();
+			this.controller = controller;
+			try {
+				const binding = await this.options.bind(target, next.selection, controller.signal);
+				if (generation !== this.generation || controller.signal.aborted || this.options.current()?.chatId !== target.chatId) return;
+				if (binding.chatId !== target.chatId) throw new Error('Invalid workspace binding');
+				this.binding = binding;
+				this.uncertain = false;
+				const pending = this.pending as { chatId: string; selection: DshWorkspaceSelection } | null;
+				if (pending === null || (pending.selection.folderId === next.selection.folderId && pending.selection.projectId === next.selection.projectId)) {
+					this.options.bound(binding);
+					this.binding = null;
+				}
+			} catch {
+				if (generation !== this.generation || controller.signal.aborted || this.options.current()?.chatId !== target.chatId) return;
+				this.uncertain = true;
+				if (this.pending === null) this.options.failed();
+			} finally {
+				if (this.controller === controller) this.controller = null;
+			}
+		}
+	}
 }
 
 export interface DshChatRebindRequest {
@@ -440,8 +564,8 @@ export interface DshSurfaceLocation {
 
 /**
  * Resolve the resident iframe document. Chat and Workspace changes retarget
- * the loaded runtime; model selection stays inside DSH. Only a language
- * change rebuilds the document.
+ * the loaded runtime; model selection stays inside DSH and language changes
+ * arrive through the existing preference message. A null location starts a fresh document.
  */
 export function resolveDshSurfaceLocation(
 	current: Readonly<DshSurfaceLocation> | null,
@@ -455,8 +579,10 @@ export function resolveDshSurfaceLocation(
 	}>
 ): DshSurfaceLocation {
 	const locale = request.locale.toLowerCase().startsWith('zh') ? 'zh' : 'en';
-	if (current?.locale === locale) {
-		return current.chatId === request.chatId ? current : { ...current, chatId: request.chatId };
+	if (current !== null) {
+		return current.chatId === request.chatId && current.locale === locale
+			? current
+			: { ...current, chatId: request.chatId, locale };
 	}
 	const query = `locale=${locale}${
 		request.modelId ? `&model=${encodeURIComponent(request.modelId)}` : ''

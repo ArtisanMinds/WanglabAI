@@ -15,7 +15,7 @@ import tempfile
 import threading
 import time
 import uuid
-from functools import wraps
+from functools import lru_cache, wraps
 from contextlib import asynccontextmanager, contextmanager, suppress
 from pathlib import Path
 from typing import AsyncIterator, Iterator, NoReturn
@@ -39,17 +39,19 @@ from fastapi import (
     WebSocketDisconnect,
     status,
 )
-from fastapi.responses import JSONResponse, Response, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from starlette.background import BackgroundTask
 from starlette.datastructures import UploadFile as StarletteUploadFile
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.formparsers import MultiPartException
 from websockets.asyncio.client import connect as websocket_connect
-from websockets.exceptions import ConnectionClosed
+from websockets.exceptions import ConnectionClosed, InvalidHandshake
 
 
 TERMINAL_ORIGIN = "http://127.0.0.1:8001"
 HARNESS_ORIGIN = "http://127.0.0.1:8765"
+# Match the existing ASGI WebSocket transport limit for native history snapshots.
+WEBSOCKET_MAX_MESSAGE_BYTES = 16 * 1024 * 1024
 HARNESS_EPOCH = str(uuid.uuid4())
 GATEWAY_MODE = os.environ.get("AGENT_GATEWAY_MODE", "executor").strip().lower()
 if GATEWAY_MODE not in {"executor", "dsh-worker"}:
@@ -103,7 +105,7 @@ _workspace_trash_lock = asyncio.Lock()
 _executor_file_lock_guard = threading.Lock()
 _executor_file_locks: dict[Path, tuple[threading.Lock, int]] = {}
 _prompt_receipts: dict[str, dict[str, object]] | None = None
-_RECEIPT_METHODS = {"session.prompt", "session.fork"}
+_RECEIPT_METHODS = {"session/prompt", "session/fork"}
 
 
 @asynccontextmanager
@@ -139,6 +141,26 @@ def _upstream(path: str) -> tuple[str, str, bool]:
     return TERMINAL_ORIGIN, path, False
 
 
+@lru_cache(maxsize=2)
+def _read_harness_cookie(path: Path, generation: tuple[int, int, int]) -> str:
+    """Read an atomically published private cookie once per file generation."""
+    value = json.loads(path.read_text(encoding="utf-8"))
+    cookie = value.get("cookie") if isinstance(value, dict) else None
+    if not isinstance(cookie, str) or not re.fullmatch(r"dsh-auth-[A-Za-z0-9_-]+=[A-Za-z0-9_.-]+", cookie):
+        raise ValueError("Invalid internal DSH session")
+    return cookie
+
+
+def _harness_auth_headers() -> dict[str, str]:
+    path = Path(os.environ.get("DSH_HOME", "/home/user/.wangh")) / "gateway-auth.json"
+    try:
+        info = path.stat()
+        cookie = _read_harness_cookie(path, (info.st_ino, info.st_mtime_ns, info.st_size))
+    except (OSError, ValueError, TypeError) as error:
+        raise HTTPException(status_code=503, detail="DSH is starting") from error
+    return {"host": "127.0.0.1:8765", "origin": HARNESS_ORIGIN, "cookie": cookie}
+
+
 def _request_headers(request: Request, harness: bool) -> dict[str, str]:
     headers = {
         key: value
@@ -146,40 +168,48 @@ def _request_headers(request: Request, harness: bool) -> dict[str, str]:
         if key.lower() not in HOP_HEADERS and key.lower() != "host"
     }
     if harness:
-        headers["host"] = "127.0.0.1:8765"
-        if "origin" in headers:
-            headers["origin"] = HARNESS_ORIGIN
+        headers.pop("authorization", None)
+        headers.update(_harness_auth_headers())
     else:
         headers["host"] = "127.0.0.1:8001"
     return headers
 
 
-def _response_headers(response: httpx.Response) -> dict[str, str]:
+def _response_headers(
+    response: httpx.Response,
+    *,
+    body_rewritten: bool = False,
+) -> dict[str, str]:
+    omitted = set(HOP_HEADERS)
+    if body_rewritten:
+        # httpx transparently decodes buffered responses returned by
+        # mutation forwarding.  Do not advertise the upstream encoding or
+        # compressed length for the decoded bytes sent to the browser.
+        omitted.update({"content-encoding", "content-length"})
     return {
         key: value
         for key, value in response.headers.items()
-        if key.lower() not in HOP_HEADERS
+        if key.lower() not in omitted
     }
 
 
 async def _harness_ready(client: httpx.AsyncClient) -> bool:
     try:
         response = await client.post(
-            f"{HARNESS_ORIGIN}/api/host.describe",
-            headers={
-                "host": "127.0.0.1:8765",
-                "origin": HARNESS_ORIGIN,
-            },
+            f"{HARNESS_ORIGIN}/api/session/modelCatalog",
+            headers=_harness_auth_headers(),
             json={
                 "type": "client-request",
                 "rpcId": "wangh-health",
-                "method": "host.describe",
-                "payload": {},
+                "method": "session/modelCatalog",
+                "payload": {"args": {}},
             },
             timeout=2,
         )
-        return response.status_code == 200
-    except httpx.HTTPError:
+        decoded = response.json()
+        result = decoded.get("result") if isinstance(decoded, dict) else None
+        return response.status_code == 200 and isinstance(result, dict) and result.get("ok") is True
+    except (httpx.HTTPError, HTTPException, ValueError, TypeError):
         return False
 
 
@@ -947,11 +977,30 @@ def _executor_fs_operation(
         )
         return {"info": _executor_info(path, follow=False)}
 
-    path = _executor_path(claims, body.get("target"), read_bundled_skills=action in {"stat", "readText", "readBytes", "listDir"})
+    path = _executor_path(claims, body.get("target"), read_bundled_skills=action in {"stat", "readText", "readBytes", "readByteRange", "listDir"})
     if action == "stat":
         return {"info": _executor_info(path)}
     if action == "readText":
         return {"content": _executor_read_text(path)}
+    if action == "readByteRange":
+        window = body.get("range")
+        if not isinstance(window, dict):
+            _executor_fs_error("FS_IO_ERROR", "Byte range is required")
+        offset, length = window.get("offset"), window.get("length")
+        if (isinstance(offset, bool) or not isinstance(offset, int) or offset < 0
+                or isinstance(length, bool) or not isinstance(length, int) or not 1 <= length <= 8 * 1024 * 1024):
+            _executor_fs_error("FS_IO_ERROR", "Invalid byte range")
+        try:
+            descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            if not stat_module.S_ISREG(os.fstat(descriptor).st_mode):
+                os.close(descriptor)
+                _executor_fs_error("FS_IO_ERROR", "Byte range requires a regular file")
+            with os.fdopen(descriptor, "rb") as source:
+                source.seek(offset)
+                content = source.read(length)
+        except FileNotFoundError:
+            _executor_fs_error("FS_NOT_FOUND", f'file not found: "{path}"', 404)
+        return {"content": base64.b64encode(content).decode("ascii")}
     if action == "readBytes":
         try:
             maximum = int(body.get("maxBytes") or 0)
@@ -1336,6 +1385,13 @@ async def executor_resolve_executable(request: Request) -> dict[str, str]:
     if not resolved:
         raise HTTPException(status_code=404, detail=f"Executable not found: {command}")
     return {"path": resolved}
+
+
+@app.post("/executor/v1/terminal-environment")
+async def executor_terminal_environment(request: Request) -> dict[str, str]:
+    _executor_claims(request.headers)
+    shell = os.environ.get("SHELL") or shutil.which("bash") or "/bin/sh"
+    return {"platform": "posix", "defaultShell": shell}
 
 
 @app.post("/executor/v1/processes")
@@ -2077,10 +2133,14 @@ def _trim_prompt_receipts(receipts: dict[str, dict[str, object]]) -> None:
             break
 
 
-def _completed_receipt_response(receipt: dict[str, object]) -> Response:
+def _completed_receipt_response(receipt: dict[str, object], rpc_id: str | None = None) -> Response:
     try:
         content = base64.b64decode(str(receipt["body_b64"]))
         status_code = int(receipt["status"])
+        if rpc_id is not None and status_code == 200:
+            envelope = json.loads(content)
+            envelope["rpcId"] = rpc_id
+            content = json.dumps(envelope, ensure_ascii=True, separators=(",", ":")).encode()
     except (KeyError, TypeError, ValueError) as exc:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
@@ -2115,7 +2175,7 @@ async def _harness_history_page(
 ) -> dict:
     rpc_id = f"gateway-receipt-history:{uuid.uuid4()}"
     payload: dict[str, object] = {
-        "sessionId": session_id,
+        "address": {"kind": "session", "sessionId": session_id},
         "maxMessages": PROMPT_HISTORY_PAGE_SIZE,
     }
     if before_seq is not None:
@@ -2124,8 +2184,8 @@ async def _harness_history_page(
         {
             "type": "client-request",
             "rpcId": rpc_id,
-            "method": "session.history",
-            "payload": payload,
+            "method": "session/history",
+            "payload": {"args": {"request": payload}},
         },
         ensure_ascii=True,
         separators=(",", ":"),
@@ -2138,7 +2198,7 @@ async def _harness_history_page(
     headers["content-type"] = "application/json"
     upstream_request = request.app.state.client.build_request(
         "POST",
-        f"{HARNESS_ORIGIN}/api/session.history",
+        f"{HARNESS_ORIGIN}/api/session/history",
         headers=headers,
         content=body,
     )
@@ -2267,8 +2327,8 @@ async def _harness_child_sessions(request: Request, parent_session_id: str) -> s
         {
             "type": "client-request",
             "rpcId": rpc_id,
-            "method": "session.list",
-            "payload": {},
+            "method": "session/list",
+            "payload": {"args": {"request": {}}},
         },
         ensure_ascii=True,
         separators=(",", ":"),
@@ -2281,7 +2341,7 @@ async def _harness_child_sessions(request: Request, parent_session_id: str) -> s
     headers["content-type"] = "application/json"
     upstream_request = request.app.state.client.build_request(
         "POST",
-        f"{HARNESS_ORIGIN}/api/session.list",
+        f"{HARNESS_ORIGIN}/api/session/list",
         headers=headers,
         content=body,
     )
@@ -2366,13 +2426,27 @@ async def _proxy_harness_mutation(request: Request, method: str) -> Response:
             detail="Harness mutation rpcId is required",
         )
 
-    request_hash = hashlib.sha256(body).hexdigest()
-    method_lock = _fork_receipt_lock if method == "session.fork" else asyncio.Lock()
-    async with method_lock, _prompt_receipt_rpc_lock(rpc_id):
+    receipt_id = rpc_id
+    request_id = rpc_id
+    hash_body = body
+    if method == "session/prompt":
+        payload = envelope.get("payload", {}).get("args", {}).get("request")
+        if not isinstance(payload, dict):
+            raise HTTPException(status_code=400, detail="Harness prompt request is required")
+        request_id = payload.get("requestId")
+        session_id = payload.get("sessionId")
+        if (not isinstance(request_id, str) or not request_id or len(request_id) > 256
+            or not isinstance(session_id, str) or not session_id):
+            raise HTTPException(status_code=400, detail="Harness prompt requestId and sessionId are required")
+        receipt_id = "prompt:" + hashlib.sha256(f"{session_id}\x00{request_id}".encode()).hexdigest()
+        hash_body = json.dumps(payload, ensure_ascii=True, sort_keys=True, separators=(",", ":")).encode()
+    request_hash = hashlib.sha256(hash_body).hexdigest()
+    method_lock = _fork_receipt_lock if method == "session/fork" else asyncio.Lock()
+    async with method_lock, _prompt_receipt_rpc_lock(receipt_id):
         async with _prompt_receipt_lock:
             if _prompt_receipts is None:
                 _prompt_receipts = await asyncio.to_thread(_read_prompt_receipts)
-            cached = _prompt_receipts.get(rpc_id)
+            cached = _prompt_receipts.get(receipt_id)
 
         if cached is not None:
             if cached.get("request_hash") != request_hash:
@@ -2381,9 +2455,9 @@ async def _proxy_harness_mutation(request: Request, method: str) -> Response:
                     detail="Harness mutation rpcId was reused with a different request",
                 )
             if cached.get("state") == "completed":
-                return _completed_receipt_response(cached)
-            if method == "session.prompt":
-                payload = envelope.get("payload")
+                return _completed_receipt_response(cached, rpc_id)
+            if method == "session/prompt":
+                payload = envelope.get("payload", {}).get("args", {}).get("request")
                 session_id = (
                     payload.get("sessionId") if isinstance(payload, dict) else None
                 )
@@ -2395,11 +2469,11 @@ async def _proxy_harness_mutation(request: Request, method: str) -> Response:
                 try:
                     if cached.get("gateway_epoch") == HARNESS_EPOCH:
                         accepted = await _wait_for_prompt_receipt(
-                            request, session_id, rpc_id
+                            request, session_id, request_id
                         )
                     else:
                         accepted = await _prompt_exists_in_history(
-                            request, session_id, rpc_id
+                            request, session_id, request_id
                         )
                 except (
                     httpx.HTTPError,
@@ -2413,13 +2487,13 @@ async def _proxy_harness_mutation(request: Request, method: str) -> Response:
                     )
                 if accepted:
                     return await _complete_recovered_mutation(
-                        rpc_id,
+                        receipt_id,
                         method,
                         request_hash,
                         _accepted_prompt_response(rpc_id),
                     )
             else:
-                payload = envelope.get("payload")
+                payload = envelope.get("payload", {}).get("args", {}).get("request")
                 parent_session_id = (
                     payload.get("sessionId") if isinstance(payload, dict) else None
                 )
@@ -2470,11 +2544,11 @@ async def _proxy_harness_mutation(request: Request, method: str) -> Response:
             "request_hash": request_hash,
             "gateway_epoch": HARNESS_EPOCH,
         }
-        if method == "session.fork":
+        if method == "session/fork":
             if cached is not None and isinstance(cached.get("fork_children"), list):
                 pending_receipt["fork_children"] = cached["fork_children"]
             else:
-                payload = envelope.get("payload")
+                payload = envelope.get("payload", {}).get("args", {}).get("request")
                 parent_session_id = (
                     payload.get("sessionId") if isinstance(payload, dict) else None
                 )
@@ -2491,7 +2565,7 @@ async def _proxy_harness_mutation(request: Request, method: str) -> Response:
                         detail="Harness fork baseline is unavailable",
                     ) from exc
                 pending_receipt["fork_children"] = sorted(baseline)
-        await _persist_prompt_receipt(rpc_id, pending_receipt)
+        await _persist_prompt_receipt(receipt_id, pending_receipt)
         upstream_request = request.app.state.client.build_request(
             "POST",
             f"{HARNESS_ORIGIN}/api/{method}",
@@ -2526,7 +2600,7 @@ async def _proxy_harness_mutation(request: Request, method: str) -> Response:
                 )
 
         await _persist_prompt_receipt(
-            rpc_id,
+            receipt_id,
             {
                 "state": "completed",
                 "method": method,
@@ -2538,7 +2612,7 @@ async def _proxy_harness_mutation(request: Request, method: str) -> Response:
         return Response(
             content=response_body,
             status_code=response.status_code,
-            headers=_response_headers(response),
+            headers=_response_headers(response, body_rewritten=True),
         )
 
 
@@ -2810,6 +2884,26 @@ async def restore_workspace_entry(request: Request) -> dict[str, object]:
         return await asyncio.to_thread(_restore_workspace_entry, trash_id, body.get("workspace_root"))
 
 
+@app.api_route("/files/trash/download", methods=["GET", "HEAD"])
+async def download_trash_entry(request: Request, trash_id: str, workspace_root: str):
+    _verify_terminal_key(request)
+    bucket = _trash_bucket(trash_id)
+    try:
+        metadata = json.loads((bucket / "metadata.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise HTTPException(status_code=404, detail="Trash entry not found") from exc
+    if not isinstance(metadata, dict) or metadata.get("purged_at"):
+        raise HTTPException(status_code=404, detail="Trash entry not found")
+    original = metadata.get("original_path")
+    if not isinstance(original, str):
+        raise HTTPException(status_code=404, detail="Trash entry not found")
+    source, _ = _workspace_entry(original, workspace_root)
+    payload = bucket / "payload"
+    if bucket.is_symlink() or payload.is_symlink() or not payload.is_file():
+        raise HTTPException(status_code=404, detail="Trash file not found")
+    return FileResponse(payload, filename=source.name)
+
+
 @app.post("/files/trash/purge")
 async def purge_workspace_trash(request: Request) -> dict[str, int]:
     _verify_terminal_key(request)
@@ -2918,7 +3012,10 @@ def _websocket_headers(websocket: WebSocket, harness: bool) -> dict[str, str]:
         for key, value in websocket.scope.get("headers", [])
         if key.decode("latin-1").lower() not in omitted
     }
-    if not harness:
+    if harness:
+        headers.pop("authorization", None)
+        headers.update({key: value for key, value in _harness_auth_headers().items() if key not in {"host", "origin"}})
+    else:
         origin = websocket.headers.get("origin")
         if origin:
             headers["origin"] = origin
@@ -2974,6 +3071,7 @@ async def proxy_websocket(websocket: WebSocket, path: str) -> None:
             additional_headers=_websocket_headers(websocket, harness),
             subprotocols=subprotocols or None,
             compression=None,
+            max_size=WEBSOCKET_MAX_MESSAGE_BYTES,
             open_timeout=10,
         ) as upstream:
             await websocket.accept(subprotocol=upstream.subprotocol)
@@ -2981,16 +3079,21 @@ async def proxy_websocket(websocket: WebSocket, path: str) -> None:
                 asyncio.create_task(_client_to_upstream(websocket, upstream)),
                 asyncio.create_task(_upstream_to_client(websocket, upstream)),
             }
-            done, pending = await asyncio.wait(
-                tasks, return_when=asyncio.FIRST_COMPLETED
-            )
-            for task in pending:
-                task.cancel()
-            for task in pending:
-                with suppress(asyncio.CancelledError):
-                    await task
-            for task in done:
-                task.result()
+            try:
+                await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+            finally:
+                for task in tasks:
+                    if not task.done():
+                        task.cancel()
+                # Drain every result before propagating a transport failure;
+                # both directions can fail during the same disconnect.
+                results = await asyncio.gather(*tasks, return_exceptions=True)
+            for result in results:
+                if isinstance(result, BaseException) and not isinstance(result, asyncio.CancelledError):
+                    raise result
+    except InvalidHandshake:
+        with suppress(RuntimeError):
+            await websocket.close(code=1013, reason="Conversation runtime is starting")
     except (ConnectionClosed, OSError, TimeoutError, WebSocketDisconnect):
         with suppress(RuntimeError):
             await websocket.close()

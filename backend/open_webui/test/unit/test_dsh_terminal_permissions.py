@@ -38,7 +38,7 @@ def envelope(mode):
 def test_terminal_reads_session_permission_projection(monkeypatch, mode):
     target = object()
     resolve = AsyncMock(return_value=target)
-    rpc = AsyncMock(return_value={"projections": {"values": {"permissions": {"currentValue": mode}}}})
+    rpc = AsyncMock(return_value={"asOfSeq": 3, "values": {"permissions": {"currentValue": mode}}})
     monkeypatch.setattr(dsh_web, "_resolve_target", resolve)
     monkeypatch.setattr(dsh_web, "_target_rpc", rpc)
     result = asyncio.run(dsh_web._terminal_sandbox_mode(
@@ -46,7 +46,7 @@ def test_terminal_reads_session_permission_projection(monkeypatch, mode):
     ))
     assert result == mode
     assert rpc.call_args.args == (
-        target, "session.history", {"sessionId": "permission-native-session", "maxMessages": 1}
+        target, "session.projections", {"sessionId": "permission-native-session"}
     )
 
 
@@ -70,7 +70,7 @@ def test_prepared_draft_terminal_uses_selected_permission(monkeypatch):
     })
     monkeypatch.setattr(dsh_web, "_resolve_target", AsyncMock(return_value=object()))
     monkeypatch.setattr(dsh_web, "_target_rpc", AsyncMock(return_value={
-        "projections": {"values": {"permissions": {"currentValue": "read-only"}}}
+        "asOfSeq": 3, "values": {"permissions": {"currentValue": "read-only"}}
     }))
     assert asyncio.run(dsh_web._terminal_sandbox_mode(
         SimpleNamespace(), SimpleNamespace(id="permission-user"), current

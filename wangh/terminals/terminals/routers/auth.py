@@ -126,6 +126,8 @@ async def verify_admin_api_key(
     administration. When Open WebUI auth is enabled, callers must still use
     the Terminals admin API key.
     """
+    # Trusted proxies set X-User-Id themselves when delegating user requests
+    # with the shared key. User-scoped requests never inherit admin privileges.
     if isinstance(x_user_id, str):
         raise HTTPException(status_code=403, detail="User-scoped requests cannot access admin APIs")
 

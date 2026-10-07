@@ -698,6 +698,7 @@ async def _generate_native_image(
     image_api: str,
     metadata: Optional[dict] = None,
 ):
+    from open_webui.utils.image_generation import IMAGE_GENERATION_TIMEOUT_SECONDS
     from open_webui.utils.middleware import trim_image_model_messages
 
     try:
@@ -748,7 +749,7 @@ async def _generate_native_image(
     try:
         session = aiohttp.ClientSession(
             trust_env=True,
-            timeout=aiohttp.ClientTimeout(total=AIOHTTP_CLIENT_TIMEOUT),
+            timeout=aiohttp.ClientTimeout(total=IMAGE_GENERATION_TIMEOUT_SECONDS, connect=15),
             read_bufsize=AIOHTTP_CLIENT_READ_BUFFER_SIZE,
         )
         response = await session.post(
@@ -958,6 +959,11 @@ async def generate_chat_completion(
 
     image_model = {**(model or {}), **({"info": model_info.model_dump()} if model_info else {})}
     image_api = image_generation_protocol(image_model, upstream_model) if is_image_model(image_model) else None
+    if image_api is not None:
+        try:
+            payload["image_generation"] = normalize_image_options(payload.get("image_generation"), model=image_model)
+        except ValueError as error:
+            raise HTTPException(status_code=400, detail=str(error)) from error
     if image_api in {"openai", "xai"}:
         return await _generate_native_image(
             request,

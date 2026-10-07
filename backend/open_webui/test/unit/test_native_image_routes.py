@@ -14,8 +14,10 @@ from PIL import Image
 from open_webui.routers import agents, gemini, openai
 from open_webui.utils import agent_runtime
 from open_webui.utils.image_generation import (
+    IMAGE_ASPECT_RATIOS,
     image_api_url,
     image_generation_protocol,
+    image_generation_catalog,
     normalize_image_options,
     openai_image_size,
     resolve_image_aspect_ratio,
@@ -39,7 +41,8 @@ def transport(monkeypatch):
         close=MagicMock(),
     )
     session = SimpleNamespace(post=AsyncMock(return_value=response), close=AsyncMock())
-    monkeypatch.setattr(openai.aiohttp, "ClientSession", lambda **_kwargs: session)
+    session_factory = MagicMock(return_value=session)
+    monkeypatch.setattr(openai.aiohttp, "ClientSession", session_factory)
     monkeypatch.setattr(openai, "get_headers_and_cookies", AsyncMock(return_value=(
         {"Authorization": "Bearer fixture-key", "Content-Type": "application/json"}, {},
     )))
@@ -55,7 +58,7 @@ def transport(monkeypatch):
     return SimpleNamespace(
         request=SimpleNamespace(state=SimpleNamespace()),
         user=SimpleNamespace(id="user-image", role="user"),
-        response=response, session=session, billing=billing, cleanup=cleanup,
+        response=response, session=session, session_factory=session_factory, billing=billing, cleanup=cleanup,
     )
 
 
@@ -79,9 +82,23 @@ async def _generate(transport, family, *, options=None, references=(), config=No
 @pytest.mark.parametrize("model,family", [
     ("gpt-image-2.5-flare", "openai"), ("nano-banana-pro", "gemini"),
     ("nano-banana-2", "gemini"), ("grok-image", "xai"),
+    ("Seedream-5-Pro", "openai"), ("gemini-3.1-flash-image", "gemini"),
 ])
 def test_model_id_selects_native_image_api(model, family):
     assert image_generation_protocol({"info": {"meta": {"catalogModelId": model}}}) == family
+
+
+@pytest.mark.asyncio
+async def test_image_request_waits_for_a_complete_image_and_retains_connect_deadline(transport):
+    from open_webui.utils.image_generation import IMAGE_GENERATION_TIMEOUT_SECONDS, IMAGE_RELAY_TIMEOUT_MS
+
+    await _generate(transport, "openai")
+    timeout = transport.session_factory.call_args.kwargs["timeout"]
+    assert timeout.total == IMAGE_GENERATION_TIMEOUT_SECONDS
+    assert timeout.connect == 15
+    assert timeout.total * 1000 < IMAGE_RELAY_TIMEOUT_MS
+    transport.session.post.assert_awaited_once()
+    transport.cleanup.assert_awaited_once()
 
 
 def test_native_google_url_replaces_gateway_version_and_retains_prefix():
@@ -146,18 +163,61 @@ def test_image_route_migration_preserves_other_models_and_access(monkeypatch):
         assert json.loads(rows["text-model"]["params"]) == {"temperature": 0.2}
 
 
+@pytest.mark.parametrize("quality,size", [("2K", "2048x2048"), ("4K", "4096x4096")])
 @pytest.mark.asyncio
-async def test_smaller_successful_image_is_accepted_once_and_billed_once(transport):
-    result = await _generate(transport, "openai", options={"resolution": "2K", "aspectRatio": "1:1"})
+async def test_smaller_successful_image_is_accepted_once_and_billed_once(transport, quality, size):
+    result = await _generate(transport, "openai", options={"resolution": quality, "aspectRatio": "1:1"})
     call = transport.session.post.call_args
     assert call.args[0] == "https://new-api.test/v1/images/generations"
     payload = json.loads(call.kwargs["data"])
-    assert payload == {"model": "gpt-image-2.5", "prompt": "Draw a square", "n": 1, "size": "2048x2048"}
+    assert payload == {"model": "gpt-image-2.5", "prompt": "Draw a square", "n": 1, "size": size}
     assert "data:image/png;base64," in result["choices"][0]["message"]["content"]
     assert result["usage"]["total_cost"] == 0.5
     transport.session.post.assert_awaited_once()
     transport.billing.run.assert_called_once()
     transport.cleanup.assert_awaited_once_with(transport.response, transport.session)
+
+
+@pytest.mark.parametrize("qualities,remembered,selected", [
+    (["1K", "4K"], "4K", "4K"),
+    (["1K", "4K"], "2K", "1K"),
+    (["4K"], "1K", "4K"),
+    (["1K", "2K"], "4K", "1K"),
+])
+def test_model_quality_checkboxes_control_catalog_and_selection(qualities, remembered, selected):
+    model = {"info": {"meta": {"capabilities": {"is_image_model": True, "image_quality_selection": True, "image_resolutions": qualities}}}}
+    assert image_generation_catalog(model)["resolutions"] == qualities
+    assert normalize_image_options({"resolution": remembered, "aspectRatio": "auto"}, model=model) == {
+        "resolution": selected, "aspectRatio": "auto",
+    }
+
+
+@pytest.mark.parametrize("image_model,quality_enabled,aspect_enabled", [
+    (True, False, False), (True, True, False), (True, False, True), (True, True, True),
+    (False, True, True),
+])
+def test_image_controls_require_their_capability_and_image_output(image_model, quality_enabled, aspect_enabled):
+    model = {"info": {"meta": {"capabilities": {
+        "is_image_model": image_model,
+        "image_quality_selection": quality_enabled,
+        "image_aspect_ratio_selection": aspect_enabled,
+        "image_resolutions": ["2K", "4K"],
+    }}}}
+    catalog = image_generation_catalog(model)
+    assert catalog["resolutions"] == (["2K", "4K"] if image_model and quality_enabled else [])
+    assert bool(catalog["aspectRatios"]) is (image_model and aspect_enabled)
+    assert normalize_image_options({"resolution": "4K", "aspectRatio": "16:9"}, model=model) == {
+        "resolution": "4K" if image_model and quality_enabled else "1K",
+        "aspectRatio": "16:9" if image_model and aspect_enabled else "auto",
+    }
+
+
+def test_unconfigured_image_controls_use_safe_defaults():
+    model = {"capabilities": {"is_image_model": True}}
+    assert image_generation_catalog(model) == {"resolutions": ["1K"], "aspectRatios": list(IMAGE_ASPECT_RATIOS)}
+    assert normalize_image_options({"resolution": "4K", "aspectRatio": "16:9"}, model=model) == {
+        "resolution": "1K", "aspectRatio": "16:9",
+    }
 
 
 @pytest.mark.asyncio
@@ -271,9 +331,9 @@ async def test_gpt_edit_uploads_multipart_reference_and_single_count(transport):
 
 
 @pytest.mark.asyncio
-async def test_four_k_is_rejected_before_any_upstream_call(transport):
+async def test_unsupported_quality_is_rejected_before_any_upstream_call(transport):
     with pytest.raises(HTTPException) as error:
-        await _generate(transport, "xai", options={"resolution": "4K"})
+        await _generate(transport, "xai", options={"resolution": "8K"})
     assert error.value.status_code == 400
     transport.session.post.assert_not_awaited()
 

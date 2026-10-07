@@ -283,3 +283,51 @@ async def test_original_files_support_resume_if_range_and_head(terminal, filesys
             assert empty_response.status_code == 200 and empty_response.content == b""
     finally:
         terminal.app.dependency_overrides.clear()
+
+
+@pytest.mark.asyncio
+async def test_preview_limit_checks_open_file_before_any_range(terminal, filesystem, workspace):
+    source = workspace / "nested/report.bin"
+    terminal.app.dependency_overrides[terminal.get_filesystem] = lambda: filesystem
+    params = {"path": str(source), "root": str(workspace), "max_bytes": 5}
+    try:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=terminal.app), base_url="http://executor.test",
+                                    headers={"Authorization": "Bearer download-test-key"}) as client:
+            for method in ("GET", "HEAD"):
+                oversized = await client.request(method, "/files/download", params=params, headers={"Range": "bytes=0-1"})
+                assert oversized.status_code == 413
+            params["max_bytes"] = source.stat().st_size
+            partial = await client.get("/files/download", params=params, headers={"Range": "bytes=0-1"})
+            assert partial.status_code == 206 and partial.content == source.read_bytes()[:2]
+            params.pop("max_bytes")
+            download = await client.get("/files/download", params=params)
+            assert download.status_code == 200 and download.content == source.read_bytes()
+    finally:
+        terminal.app.dependency_overrides.clear()
+
+
+@pytest.mark.asyncio
+async def test_office_draft_cache_supports_authorized_head_and_ranges(terminal, monkeypatch, tmp_path):
+    pdf = tmp_path / "preview.pdf"
+    pdf.write_bytes(b"%PDF-1.7\nconverted office preview")
+    key = "a" * 64
+
+    async def convert(source, filename, cache_key):
+        source.seek(0)
+        assert source.read() == b"office source"
+        assert filename == "report.docx" and cache_key == key
+        return pdf.open("rb")
+
+    monkeypatch.setattr(terminal, "render_office_preview", convert)
+    monkeypatch.setattr(terminal, "cached_office_preview", lambda value: pdf.open("rb") if value == key else None)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=terminal.app), base_url="http://executor.test") as client:
+        assert (await client.get("/files/preview", params={"key": key})).status_code == 401
+        client.headers["Authorization"] = "Bearer download-test-key"
+        posted = await client.post("/files/preview", params={"key": key, "filename": "report.docx"}, content=b"office source")
+        assert posted.status_code == 200 and posted.content == pdf.read_bytes()
+        head = await client.head("/files/preview", params={"key": key})
+        assert head.content == b"" and int(head.headers["content-length"]) == pdf.stat().st_size
+        part = await client.get("/files/preview", params={"key": key}, headers={"Range": "bytes=0-7"})
+        assert part.status_code == 206 and part.content == pdf.read_bytes()[:8]
+        assert part.headers["content-type"] == "application/pdf"
+        assert (await client.get("/files/preview", params={"key": "b" * 64})).status_code == 404

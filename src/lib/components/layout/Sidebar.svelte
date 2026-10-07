@@ -38,6 +38,8 @@
 		getChatById,
 		getChatLocation,
 		type ChatLocation,
+		CHAT_FOLDER_MOVED_EVENT,
+		type ChatFolderMoveResponse,
 		updateChatFolderIdById,
 		importChats
 	} from '$lib/apis/chats';
@@ -111,6 +113,17 @@
 
 	let newFolderId = null;
 	let folderLoadGeneration = 0;
+	let folderMoveRevision = 0;
+	const confirmedFolderMoves = new Map<string, { revision: number; chat: ChatLocation }>();
+	const inChatList = (chat: ChatLocation) => !chat.folder_id && !chat.pinned && !chat.archived;
+	const inPinnedList = (chat: ChatLocation) => chat.pinned && !chat.archived;
+	const withConfirmedFolderMoves = (items: ChatLocation[], revision: number, includes: (chat: ChatLocation) => boolean) => {
+		for (const move of confirmedFolderMoves.values()) {
+			if (move.revision <= revision) continue;
+			items = withLocatedChat(items.filter(chat => chat.id !== move.chat.id), includes(move.chat) ? move.chat : null);
+		}
+		return items;
+	};
 
 	const initFolders = async () => {
 		if ($config?.features?.enable_folders === false) {
@@ -201,13 +214,15 @@
 			})(),
 			(async () => {
 				console.log('Init pinned chats');
+				const revision = folderMoveRevision;
 				const _pinnedChats = await getPinnedChatList(localStorage.token);
-				pinnedChats.set(_pinnedChats.filter(chat => !removedChatIds.has(chat.id)));
+				pinnedChats.set(withConfirmedFolderMoves(_pinnedChats.filter(chat => !removedChatIds.has(chat.id)), revision, inPinnedList));
 			})(),
 			(async () => {
 				console.log('Init chat list');
+				const revision = folderMoveRevision;
 				const _chats = await getChatList(localStorage.token, $currentChatPage);
-				chats.set(_chats.filter(chat => !removedChatIds.has(chat.id)));
+				chats.set(withConfirmedFolderMoves(_chats.filter(chat => !removedChatIds.has(chat.id)), revision, inChatList));
 			})()
 		]);
 
@@ -293,9 +308,37 @@
 
 	const chatRemovedHandler = (event: Event) => {
 		const id = (event as CustomEvent<{ chatId: string }>).detail.chatId;
+		confirmedFolderMoves.delete(id);
 		removedChatIds.add(id);
 		for (const folder of Object.values(folderRegistry)) folder.removeChat?.(id);
 		if (selectedChatId === id) selectedChatId = null;
+	};
+
+	const chatFolderMovedHandler = async (event: Event) => {
+		const moved = (event as CustomEvent<{ chat?: ChatFolderMoveResponse }>).detail?.chat;
+		if (!moved?.id) return;
+		const chat: ChatLocation = {
+			id: moved.id, title: moved.title, created_at: moved.created_at, updated_at: moved.updated_at,
+			folder_id: moved.folder_id, pinned: moved.pinned, archived: moved.archived
+		};
+		const revision = ++folderMoveRevision;
+		confirmedFolderMoves.set(chat.id, { revision, chat });
+		const inChats = inChatList(chat);
+		if (inChats) removedChatIds.delete(chat.id);
+		else removedChatIds.add(chat.id);
+		chats.update(list => withLocatedChat((list ?? []).filter(item => item.id !== chat.id), inChats ? chat : null));
+		pinnedChats.update(list => withLocatedChat(list.filter(item => item.id !== chat.id), inPinnedList(chat) ? chat : null));
+		if (locatedChat?.id === chat.id) locatedChat = { ...locatedChat, ...chat };
+		for (const [id, folder] of Object.entries(folderRegistry)) {
+			if (id !== chat.folder_id) folder.removeChat?.(chat.id);
+		}
+		if (chat.folder_id && !chat.pinned && !chat.archived) {
+			showFolders = true;
+			await tick();
+			if (confirmedFolderMoves.get(chat.id)?.revision === revision) {
+				folderRegistry[chat.folder_id]?.upsertChat?.(chat);
+			}
+		}
 	};
 
 	const wanghSidebarRefreshHandler = (event: Event) => {
@@ -540,6 +583,7 @@
 		window.addEventListener('wangh:folders-changed', initFolders);
 		window.addEventListener('wangh:create-folder', openCreateFolderModal);
 		window.addEventListener('wangh:chat-removed', chatRemovedHandler);
+		window.addEventListener(CHAT_FOLDER_MOVED_EVENT, chatFolderMovedHandler);
 
 		const dropZone = document.getElementById('sidebar');
 		if (dropZone) {
@@ -577,6 +621,7 @@
 			window.removeEventListener('wangh:folders-changed', initFolders);
 			window.removeEventListener('wangh:create-folder', openCreateFolderModal);
 			window.removeEventListener('wangh:chat-removed', chatRemovedHandler);
+			window.removeEventListener(CHAT_FOLDER_MOVED_EVENT, chatFolderMovedHandler);
 
 			if (dropZone) {
 				dropZone.removeEventListener('dragover', onDragOver);
@@ -816,10 +861,10 @@
 					/>
 				</a>
 
-				<a href="/" class="flex flex-1 px-1.5" on:click={newChatHandler}>
+				<a href="/" class="flex min-w-0 flex-1 px-1.5" on:click={newChatHandler}>
 					<div
 						id="sidebar-webui-name"
-						class=" self-center font-medium text-gray-850 dark:text-white font-primary"
+						class="truncate self-center font-medium text-gray-850 dark:text-white font-primary"
 					>
 						{$WEBUI_NAME}
 					</div>
@@ -848,24 +893,24 @@
 				></div>
 			</div>
 
-			<div class="shrink-0 pt-3 pb-1.5">
+			<div class="sidebar-actions shrink-0 pt-3 pb-1.5">
 				<div class="px-[0.4375rem] flex justify-center text-gray-800 dark:text-gray-200">
 					<button
 						type="button"
-						class="group grow flex items-center space-x-3 rounded-2xl px-2.5 py-2 hover:bg-gray-100 dark:hover:bg-gray-900 transition outline-none"
+						class="group min-w-0 grow flex items-center gap-3 rounded-2xl px-2.5 py-2 hover:bg-gray-100 dark:hover:bg-gray-900 transition outline-none"
 						draggable="false"
 						on:click={newChatHandler}
 						aria-label={$i18n.t('New Chat')}
 					>
-						<div class="self-center">
+						<div class="self-center shrink-0">
 							<PencilSquare className=" size-4.5" strokeWidth="2" />
 						</div>
 
-						<div class="flex flex-1 self-center translate-y-[0.5px]">
-							<div class=" self-center text-sm font-primary">{$i18n.t('New Chat')}</div>
+						<div class="min-w-0 flex-1 text-start self-center translate-y-[0.5px]">
+							<div class="truncate self-center text-sm font-primary">{$i18n.t('New Chat')}</div>
 						</div>
 
-						<HotkeyHint name="newChat" className=" group-hover:visible invisible" />
+						<HotkeyHint name="newChat" className="sidebar-action-shortcut shrink-0 whitespace-nowrap group-hover:visible group-focus-visible:visible invisible" />
 					</button>
 				</div>
 
@@ -887,7 +932,7 @@
 						<div class="min-w-0 flex-1 text-start self-center translate-y-[0.5px]">
 							<div class="truncate self-center text-sm font-primary">{$i18n.t('Search')}</div>
 						</div>
-						<HotkeyHint name="search" className="shrink-0 whitespace-nowrap group-hover:visible group-focus-visible:visible invisible" />
+						<HotkeyHint name="search" className="sidebar-action-shortcut shrink-0 whitespace-nowrap group-hover:visible group-focus-visible:visible invisible" />
 					</button>
 					<div class="absolute z-10 right-1 self-center">
 						<Tooltip content={$i18n.t('Locate current conversation')}>
@@ -1058,6 +1103,7 @@
 							}
 
 							if (chat) {
+								let moved = false;
 								if (chat.folder_id) {
 									const res = await updateChatFolderIdById(localStorage.token, chat.id, null).catch(
 										(error) => {
@@ -1066,16 +1112,15 @@
 										}
 									);
 
-									if (res) {
-										folderRegistry[chat.folder_id]?.setFolderItems();
-									}
+									if (!res) return;
+									moved = true;
 								}
 
-								if (chat.pinned) {
+								if (!moved && chat.pinned) {
 									await toggleChatPinnedStatusById(localStorage.token, chat.id);
 								}
 
-								initChatList();
+								if (!moved) initChatList();
 							}
 						}
 					}}
@@ -1224,10 +1269,20 @@
 {/if}
 
 <style>
+	.sidebar-actions {
+		container-type: inline-size;
+	}
+
+	@container (max-width: 14rem) {
+		.sidebar-actions :global(.sidebar-action-shortcut) {
+			display: none;
+		}
+	}
+
 	.sidebar-resizer {
 		position: fixed;
 		inset-block: 0;
-		left: calc(var(--sidebar-width) - 8px);
+		left: calc(var(--sidebar-width) - 16px);
 		z-index: 40;
 		width: 16px;
 		padding: 0;

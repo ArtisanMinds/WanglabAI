@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { WEBUI_BASE_URL } from '$lib/constants';
 	import i18n from '$lib/i18n';
+	import { chatTitleUpdates } from '$lib/stores';
 
 	import { createEventDispatcher } from 'svelte';
 	import XMark from '$lib/components/icons/XMark.svelte';
@@ -9,7 +10,9 @@
 
 	export let onClick: Function = () => {};
 	export let title: string = 'HI';
+	export let chatId = '';
 	export let content: string;
+	$: displayTitle = $chatTitleUpdates[chatId] || title;
 
 	let startX = 0,
 		startY = 0;
@@ -94,8 +97,8 @@
 	</div>
 
 	<div class="min-w-0 flex-1">
-		{#if title}
-			<div class=" text-[13px] font-medium mb-0.5 line-clamp-1">{title}</div>
+		{#if displayTitle}
+			<div class=" text-[13px] font-medium mb-0.5 line-clamp-1">{displayTitle}</div>
 		{/if}
 
 		<div class=" line-clamp-2 text-xs self-center dark:text-gray-300 font-normal">

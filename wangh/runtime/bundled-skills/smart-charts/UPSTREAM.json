@@ -1,0 +1,30 @@
+{
+  "repository": "https://github.com/hherosoul/dsh-smart-charts",
+  "commit": "0595787f346e53c81d617ce3f86888ebbd58b5d8",
+  "version": "8.4.1",
+  "source_directory": "skills/smart-charts",
+  "adaptations": "Original scripts, references and assets are unchanged. SKILL.md keeps explicit market invocation and current-workspace output. requirements.txt pins compatible image-installed dependencies.",
+  "sha256": {
+    "assets/china.json": "99adfeded5223848bbe37a0a12f8023e11ee12161c7800521c27db42fdeac275",
+    "assets/echarts-liquidfill.min.js": "7925141a342a2e92fb6223d94a47d8d39534cb40d70f1b28410e9933a8ac840b",
+    "assets/echarts-wordcloud.min.js": "7b6f0d55971d9de5913120c7ce6342f3551efd00b4a1df8a50f08385bb25f155",
+    "assets/echarts.min.js": "1156429a16a38cb8604dcc6518c19406d4226142d908f8edd2e3531443c54d19",
+    "assets/world.json": "049b334579e5a42d5d16c72d014d380e048e39fc1504049f212acb589484d2fa",
+    "references/REFERENCE.md": "decd5988f674700645a3bd2ec12f326eba3fd293eee613068dee9b092e867e70",
+    "scripts/__init__.py": "e339d3565ac4ba2df064f29b1b3c5f742d25690afed1275dd03a085d2cfba039",
+    "scripts/_bootstrap.py": "5f45ef72b4fec30a200af9580b8ce9ec28cd9090ec468b070b8647f09400d258",
+    "scripts/chart_generator.py": "cabebff20bbeb34ffee92e411cac7b33fd954d031d2620d51534cda21cd9cbf2",
+    "scripts/cli.py": "a97608b6393aecb61f6e0caa95b20d811b25d3114608aea69bd5d2d514979ca4",
+    "scripts/data_parser.py": "c3f36627ceb7dc2b96de424ef8db98ff924103844b5c8a80e2a9a54a66d8b9ad",
+    "scripts/data_transformer.py": "ab6ad7ea8b5c0f33720a452f8df383e511ab254913acb34ddfcd5e5fb2774de6",
+    "scripts/exceptions.py": "efcb8a380de5e88d1a229c3ef4bf5f638417bc1e3df23f7c89d625c2756d263e",
+    "scripts/plot_stats.py": "63f970e2f37eb0284127e1f18c1d7593c0a2909c3b379514ed7871195f7a30a6",
+    "scripts/profile.py": "ec65b093e1bdf14fb8f5eb3c9fc7e39af4d91ca36ce9293784a4ce93d976794f",
+    "scripts/regression_check.py": "0277f1cf63cf34dae18794bb54541b3368e7045c3a06039858c8408e0cf1d3a2",
+    "scripts/renderers.py": "c66f89d979fe40dc2ce2fefb78b2fec7c9dad5f0e34a58a02ef4c5c0c8d028c4",
+    "scripts/stats_kernels.py": "0b76a52cf5046916415d88936506cafe4103a4c028b95438c11312a637badadd",
+    "scripts/template.py": "82f5e42e435079e5e7b12b46f9add1b11816e51e16135ebefb10d059a85a1b7f",
+    "scripts/texts.py": "ff6d7b9f8475c2a658f1fd441e3bc2de22aa796a35f330910133c9d40815093b",
+    "scripts/themes.py": "66fe880a99387c20fd294d542a4b6244fcf34a0aa6790af4e387359872924b75"
+  }
+}

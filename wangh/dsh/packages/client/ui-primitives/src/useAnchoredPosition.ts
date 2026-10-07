@@ -3,14 +3,15 @@
  *
  * A portaled panel is positioned from its anchor's viewport rect, which stops
  * being true the moment anything scrolls or the window resizes. This owns that
- * one concern: measure the anchor, offset the panel below it, clamp the result
- * inside the viewport, and re-run on scroll (capture phase, so scrollers nested
- * inside the page are caught too), on resize, and on the panel's own size
- * changes while the element is open.
+ * one concern: measure the anchor, offset the panel beside its requested edge, clamp
+ * the result inside the viewport, and re-run on scroll (capture phase, so
+ * scrollers nested inside the page are caught too), on resize, and on the
+ * panel's and anchor's size changes while the element is open.
  * @module @deepseek-ai/dsh-client-ui-primitives/useAnchoredPosition
  */
 
 import { useLayoutEffect, useState, type CSSProperties, type RefObject } from 'react'
+import { overlayTopMargin } from './overlay-top-margin.ts'
 
 /** Inputs for {@link useAnchoredPosition}. */
 export interface AnchoredPositionOptions {
@@ -20,21 +21,25 @@ export interface AnchoredPositionOptions {
   anchorRef: RefObject<HTMLElement | null>
   /** The floating element, measured so the clamp uses real dimensions. */
   panelRef: RefObject<HTMLElement | null>
-  /** Distance kept between the anchor's bottom edge and the panel's top. */
+  /** Re-measure when a virtual list changes the element stored in its anchor ref. */
+  anchorKey?: string | number | null
+  /** Which anchor edge the panel hangs from; defaults to `bottom`. */
+  side?: 'top' | 'bottom' | 'left' | 'right'
+  /** Alignment along the anchor edge; defaults to `start`. */
+  align?: 'start' | 'end' | 'center'
+  /** Distance kept between the anchor edge named by `side` and the panel. */
   gap: number
-  /** Distance kept between the panel and each viewport edge. */
+  /** Distance kept between the panel and each viewport edge; the frame's overlay inset widens the top margin. */
   margin: number
-  /** Place above the trigger for turn statistics; menus default below. */
-  side?: 'top' | 'bottom'
 }
 
 /**
  * Track an anchor and return the panel's fixed coordinates.
- * @param options - the open state, the two refs, and the gap/margin distances.
+ * @param options - open state, refs, optional changing anchor key, placement side and alignment, and gap/margin distances.
  * @returns `left`/`top` for the panel, or `null` before the first measurement.
  */
 export function useAnchoredPosition(options: AnchoredPositionOptions): CSSProperties | null {
-  const { open, anchorRef, panelRef, gap, margin, side = 'bottom' } = options
+  const { open, anchorRef, panelRef, anchorKey, side = 'bottom', align = 'start', gap, margin } = options
   const [position, setPosition] = useState<CSSProperties | null>(null)
   useLayoutEffect(() => {
     if (!open) {
@@ -46,14 +51,19 @@ export function useAnchoredPosition(options: AnchoredPositionOptions): CSSProper
          offset sizes, so the positive-size clamp arms are exercised by browser
          scenarios rather than unit tests. */
       const rect = anchorRef.current?.getBoundingClientRect()
-      if (rect === undefined) return
+      if (rect === undefined) { setPosition(null); return }
       const panel = panelRef.current
       const width = panel?.offsetWidth ?? 0
       const height = panel?.offsetHeight ?? 0
-      let left = rect.left
-      let top = side === 'top' ? rect.top - height - gap : rect.bottom + gap
-      if (width > 0) left = Math.min(Math.max(left, margin), window.innerWidth - width - margin)
-      if (height > 0) top = Math.min(Math.max(top, margin), window.innerHeight - height - margin)
+      const horizontal = side === 'left' || side === 'right'
+      let left = horizontal
+        ? side === 'left' ? rect.left - gap - width : rect.right + gap
+        : align === 'end' ? rect.right - width : align === 'center' ? rect.left + (rect.width - width) / 2 : rect.left
+      let top = horizontal
+        ? align === 'end' ? rect.bottom - height : align === 'center' ? rect.top + (rect.height - height) / 2 : rect.top
+        : side === 'top' ? rect.top - gap - height : rect.bottom + gap
+      if (width > 0) left = Math.max(margin, Math.min(left, window.innerWidth - width - margin))
+      if (height > 0) top = Math.max(overlayTopMargin(margin), Math.min(top, window.innerHeight - height - margin))
       /* v8 ignore stop */
       setPosition({ left, top })
     }
@@ -72,12 +82,13 @@ export function useAnchoredPosition(options: AnchoredPositionOptions): CSSProper
     if (typeof ResizeObserver !== 'undefined' && panel !== null) {
       observer = new ResizeObserver(place)
       observer.observe(panel)
+      if (anchorRef.current !== null) observer.observe(anchorRef.current)
     }
     return () => {
       observer?.disconnect()
       window.removeEventListener('scroll', place, true)
       window.removeEventListener('resize', place)
     }
-  }, [open, anchorRef, panelRef, gap, margin, side])
+  }, [open, anchorRef, panelRef, anchorKey, side, align, gap, margin])
   return position
 }

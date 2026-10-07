@@ -34,6 +34,7 @@ def workspace_terminal_command(
         "/usr/bin/bwrap",
         "--ro-bind", "/", "/",
         "--dev", "/dev",
+        "--unshare-pid",
         "--proc", "/proc",
         "--die-with-parent",
     ]

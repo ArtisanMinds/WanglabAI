@@ -28,6 +28,7 @@ from open_webui.env import (
 from open_webui.models.agents import ACTIVE_RUN_STATUSES, Agents
 from open_webui.models.chats import ChatResponse, Chats
 from open_webui.models.credits import AddCreditForm, Credits, SetCreditFormDetail
+from open_webui.models.files import Files
 from open_webui.models.models import Models
 from open_webui.models.projects import (
     ProjectForm,
@@ -48,6 +49,8 @@ from open_webui.utils.agent_runtime import (
 )
 from open_webui.utils.auth import decode_token, get_verified_user
 from open_webui.utils.harness_runtime import (
+    _catalog_model_id,
+    authorized_flash_child_model,
     canonical_usage_key,
     harness_provider_name,
     respond_harness_interaction,
@@ -873,12 +876,34 @@ async def _relay_run_and_model(
             status_code=status.HTTP_409_CONFLICT,
             detail="Direct Connections are not supported by Wanglab Harness",
         )
-    relay_model_id, model = await _resolve_authorized_relay_model(
-        request, user, str(relay_model_id)
-    )
-    if not isinstance(requested_model, str) or requested_model not in {
-        run.model_id, _relay_catalog_model_id(model, relay_model_id)
-    }:
+    child_model_id = getattr(request, "headers", {}).get("x-wanglab-child-model-id")
+    search_child_model_id = claims.get("search_child_model_id")
+    if search_child_model_id is not None:
+        if child_model_id is not None and child_model_id != search_child_model_id:
+            raise HTTPException(status_code=403, detail="Harness child model identities do not match")
+        child_model_id = search_child_model_id
+    if child_model_id is not None:
+        flash_route = authorized_flash_child_model(request, user)
+        if flash_route is None or child_model_id != flash_route[0]:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Harness Flash child model is not authorized",
+            )
+        relay_model_id, model = flash_route
+        run = run.model_copy(
+            update={
+                "model_id": relay_model_id,
+                "protocol": protocol_for_model(model),
+            }
+        )
+    else:
+        relay_model_id, model = await _resolve_authorized_relay_model(
+            request, user, str(relay_model_id)
+        )
+    allowed_model_ids = {relay_model_id, _relay_catalog_model_id(model, relay_model_id)}
+    if child_model_id is not None:
+        allowed_model_ids.add("deepseek-flash")
+    if not isinstance(requested_model, str) or requested_model not in allowed_model_ids:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Harness relay model does not match the Agent run",
@@ -1507,6 +1532,10 @@ async def _remember_relay_request(
     request_id = _header_value(upstream.headers, NEW_API_REQUEST_ID_HEADER)
     if request_id:
         request.state.new_api_request_id = request_id
+        # Rejected HTTP requests have no New API consume receipt. Keep the
+        # upstream error intact instead of creating an unresolvable charge.
+        if upstream.status >= 400:
+            return request_id
         with anyio.CancelScope(shield=True):
             await _record_relay_usage(
                 run=run, user_id=user.id, raw_usage={}, provider_response_id=None,
@@ -1602,15 +1631,7 @@ def _openai_relay_payload(form_data: dict, upstream_model: str) -> dict:
 def _relay_catalog_model_id(model: dict, model_id: str) -> str:
     """Return the provider id attached to an authorized model-page alias."""
 
-    info = model.get("info") if isinstance(model.get("info"), dict) else {}
-    meta = info.get("meta") if isinstance(info.get("meta"), dict) else {}
-    openai = model.get("openai") if isinstance(model.get("openai"), dict) else {}
-    for source in (model, info, meta, openai):
-        for key in ("catalogModelId", "catalog_model_id", "base_model_id"):
-            value = source.get(key)
-            if isinstance(value, str) and value.strip():
-                return value.strip()
-    return model_id
+    return _catalog_model_id(model, model_id)
 
 
 def _native_openai_provider_model(
@@ -1833,7 +1854,10 @@ async def _collect_image_completion(response, result: dict) -> dict:
 
 
 def _image_completion_content(request, data: dict, metadata: dict, user) -> str:
-    from open_webui.utils.files import MARKDOWN_IMAGE_URL_PATTERN
+    from open_webui.utils.files import (
+        MARKDOWN_IMAGE_URL_PATTERN,
+        normalize_generated_image_text,
+    )
     from open_webui.utils.middleware import (
         process_assistant_output_images,
         serialize_output,
@@ -1858,6 +1882,17 @@ def _image_completion_content(request, data: dict, metadata: dict, user) -> str:
     if parts and not output:
         output.append({"type": "message", "role": "assistant", "content": parts})
     output.extend(data.get("data") or [])
+    for item in output:
+        if not isinstance(item, dict) or item.get("type") != "message":
+            continue
+        for part in item.get("content", []):
+            if (
+                isinstance(part, dict)
+                and part.get("type") in {"text", "output_text"}
+                and isinstance(part.get("text"), str)
+            ):
+                part["type"] = "output_text"
+                part["text"] = normalize_generated_image_text(part["text"])
     process_assistant_output_images(
         request, output, metadata, user, localize_external=True, add_download_links=True
     )
@@ -1871,8 +1906,11 @@ def _image_completion_content(request, data: dict, metadata: dict, user) -> str:
     return content
 
 
-def _image_chat_completion_relay(request, form_data: dict, run, user):
-    """Run native image generation inside DSH's cancellable message stream."""
+async def _execute_image_generation_payload(
+    request, form_data: dict, run, user, *, model_id: str | None = None,
+    request_hash: str | None = None,
+) -> tuple[dict, str]:
+    """Share generation, localization, storage and receipts across image callers."""
     from open_webui.utils.files import (
         get_conversation_workspace_target,
         save_generated_images_to_workspace,
@@ -1882,60 +1920,67 @@ def _image_chat_completion_relay(request, form_data: dict, run, user):
         trim_image_model_messages,
     )
 
+    model_id = model_id or run.model_id
+    data = {}
+    metadata = request.state.metadata
+    payload = {
+        "model": model_id,
+        "stream": False,
+        "metadata": metadata,
+        **({"image_generation": metadata["image_generation"]} if "image_generation" in metadata else {}),
+        "messages": trim_image_model_messages([
+            message for message in form_data.get("messages", [])
+            if message.get("role") in {"user", "assistant"}
+        ]),
+    }
+    payload = await convert_url_images_to_base64(payload, user)
+    request.state.image_workspace_target = await asyncio.to_thread(
+        get_conversation_workspace_target, metadata, user
+    )
+    request.state.generated_image_files = []
+    request.state.credit_idempotency_prefix = "provider"
+    try:
+        response = await generate_image_completion(request, payload, user)
+        await _collect_image_completion(response, data)
+        if data.get("error"):
+            raise HTTPException(502, detail=data["error"])
+    finally:
+        raw_usage, response_id = _capture_json_response(data)
+        request_id = getattr(
+            request.state, "new_api_request_id", None
+        ) or raw_usage.get("new_api_request_id")
+        # Persist issued requests even on cancellation. Native image adapters
+        # and reconciliation share the provider settlement key.
+        with anyio.CancelScope(shield=True):
+            await _record_relay_usage(
+                run=run,
+                user_id=user.id,
+                raw_usage=raw_usage,
+                provider_response_id=response_id,
+                provider_request_id=request_id,
+                request_hash=request_hash or run.id,
+                billing_base_url=getattr(request.state, "provider_base_url", ""),
+                credit_user=user,
+                credit_model_id=model_id,
+                credit_api_path="/api/v1/agents/relay/images",
+            )
+    content = await asyncio.to_thread(
+        _image_completion_content, request, data, metadata, user
+    )
+    if not content:
+        raise HTTPException(502, detail="Image provider returned no content")
+    await save_generated_images_to_workspace(request, user)
+    return data, content
+
+
+def _image_chat_completion_relay(request, form_data: dict, run, user):
+    """Run native image generation inside DSH's cancellable message stream."""
+
     async def stream():
-        data = {}
         try:
-            metadata = request.state.metadata
-            payload = {
-                "model": run.model_id,
-                "stream": False,
-                "metadata": metadata,
-                **({"image_generation": metadata["image_generation"]} if "image_generation" in metadata else {}),
-                "messages": trim_image_model_messages(
-                    [
-                        message
-                        for message in form_data.get("messages", [])
-                        if message.get("role") in {"user", "assistant"}
-                    ]
-                ),
-            }
-            payload = await convert_url_images_to_base64(payload, user)
-            request.state.image_workspace_target = await asyncio.to_thread(
-                get_conversation_workspace_target, metadata, user
+            data, content = await _execute_image_generation_payload(
+                request, form_data, run, user
             )
-            request.state.generated_image_files = []
-            request.state.credit_idempotency_prefix = "provider"
-            try:
-                response = await generate_image_completion(request, payload, user)
-                await _collect_image_completion(response, data)
-                if data.get("error"):
-                    raise HTTPException(502, detail=data["error"])
-            finally:
-                raw_usage, response_id = _capture_json_response(data)
-                request_id = getattr(
-                    request.state, "new_api_request_id", None
-                ) or raw_usage.get("new_api_request_id")
-                # Persist an issued request even when the browser stops generation.
-                # Native image adapters and reconciliation share the provider key.
-                with anyio.CancelScope(shield=True):
-                    await _record_relay_usage(
-                        run=run,
-                        user_id=user.id,
-                        raw_usage=raw_usage,
-                        provider_response_id=response_id,
-                        provider_request_id=request_id,
-                        request_hash=run.id,
-                        billing_base_url=getattr(request.state, "provider_base_url", ""),
-                        credit_user=user,
-                        credit_model_id=run.model_id,
-                        credit_api_path="/api/v1/agents/relay/images",
-                    )
-            content = await asyncio.to_thread(
-                _image_completion_content, request, data, metadata, user
-            )
-            if not content:
-                raise HTTPException(502, detail="Image provider returned no content")
-            await save_generated_images_to_workspace(request, user)
             result = {
                 **{
                     key: data[key]
@@ -1981,6 +2026,88 @@ def _image_chat_completion_relay(request, form_data: dict, run, user):
         media_type="text/event-stream",
         headers={"X-Accel-Buffering": "no", "Cache-Control": "no-cache"},
     )
+
+
+async def execute_image_generation_tool(
+    request: Request, run, user, arguments: dict, *, call_id: str
+) -> dict:
+    """Generate an image for the native Harness image tool.
+
+    References are deliberately file ids, resolved through the ownership-aware
+    Files table. Provider URLs and arbitrary paths never enter the tool payload.
+    """
+    from open_webui.utils.files import MARKDOWN_IMAGE_URL_PATTERN
+
+    if not isinstance(arguments, dict) or set(arguments) - {"prompt", "reference_image_ids"}:
+        raise HTTPException(400, detail="Image tool accepts only prompt and reference_image_ids")
+    prompt = arguments.get("prompt")
+    if not isinstance(prompt, str) or not prompt.strip():
+        raise HTTPException(400, detail="Image prompt is required")
+    # The shared adapter expands Markdown images into references; require
+    # every reference to pass the ownership check below instead.
+    if MARKDOWN_IMAGE_URL_PATTERN.search(prompt):
+        raise HTTPException(400, detail="Use reference_image_ids for image references")
+    reference_ids = arguments.get("reference_image_ids", [])
+    if not isinstance(reference_ids, list) or any(
+        not isinstance(item, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,200}", item)
+        for item in reference_ids
+    ):
+        raise HTTPException(400, detail="reference_image_ids must be a list of file ids")
+    if len(reference_ids) > 16 or len(set(reference_ids)) != len(reference_ids):
+        raise HTTPException(400, detail="Too many or duplicate reference images")
+
+    model_id = "gpt-image-2.5-flare"
+    _, model = await _resolve_authorized_relay_model(request, user, model_id)
+    if not is_image_model(model):
+        raise HTTPException(409, detail="Image tool model is not configured for images")
+    if not BYPASS_MODEL_ACCESS_CONTROL and (
+        user.role != "admin" or not BYPASS_ADMIN_ACCESS_CONTROL
+    ):
+        try:
+            check_model_access(user, model, model_info=Models.get_model_by_id(model_id))
+        except Exception as error:
+            raise HTTPException(404, detail="Harness relay model was not found") from error
+    ensure_sufficient_credit(
+        str(user.id), request=request,
+        metadata={"chat_id": run.chat_id, "message_id": run.message_id},
+    )
+
+    image_parts = []
+    for file_id in reference_ids:
+        file = await asyncio.to_thread(
+            Files.get_file_by_id_and_user_id, file_id, str(user.id)
+        )
+        if file is None:
+            raise HTTPException(404, detail="Reference image was not found")
+        content_type = str((file.meta or {}).get("content_type") or "")
+        if not content_type.startswith("image/"):
+            raise HTTPException(400, detail="Reference files must be images")
+        image_parts.append({
+            "type": "image_url",
+            "image_url": {"url": f"/api/v1/files/{file_id}/content"},
+        })
+
+    payload = load_agent_run_payload(run.id)
+    run_metadata = payload.get("metadata") or {}
+    request.state.metadata = _relay_metadata(run, run_metadata, str(user.id))
+    request.state.metadata["image_generation"] = {"resolution": "1K", "aspectRatio": "auto"}
+    message_parts = [{"type": "text", "text": prompt.strip()}, *image_parts]
+    _, content = await _execute_image_generation_payload(
+        request,
+        {"messages": [{"role": "user", "content": message_parts}]},
+        run,
+        user,
+        model_id=model_id,
+        request_hash=f"{run.id}:image-tool:{call_id}",
+    )
+    images = []
+    for match in MARKDOWN_IMAGE_URL_PATTERN.finditer(content):
+        file_id = urlsplit(match.group(2)).path.split("/")[4]
+        if not any(item.get("id") == file_id for item in images):
+            images.append({"id": file_id, "url": f"/api/v1/files/{file_id}/content"})
+    if not images:
+        raise HTTPException(502, detail="Image provider returned no image")
+    return {"model": model_id, "content": content, "images": images}
 
 
 @router.post("/relay/runs/{run_id}/v1/chat/completions", include_in_schema=False)
@@ -2273,7 +2400,10 @@ async def harness_anthropic_messages_relay(
         deepseek_search = (
             claims.get("search_protocol") == "anthropic-messages"
             and claims.get("search_family") == "deepseek"
-            and claims.get("search_model_id") == run.model_id
+            and claims.get("search_model_id") == (
+                "deepseek-flash" if claims.get("search_child_model_id") == run.model_id
+                else run.model_id
+            )
             and claims.get("search_uses_run_model") is True
             and isinstance(form_data.get("tools"), list)
             and any(

@@ -14,7 +14,7 @@ async function runtime(t, respond) {
 	t.mock.method(globalThis, 'fetch', async (input, init) => {
 		const url = new URL(input);
 		if (url.pathname === '/internal/v1/executor/route') {
-			return Response.json({ url: 'http://executor.test', token: 'test-token', expires_at: 9_999_999_999 });
+			return Response.json({ url: 'http://executor.test', token: 'test-token', cwd: '/workspace', expires_at: 9_999_999_999 });
 		}
 		return respond(url, init);
 	});
@@ -66,6 +66,23 @@ test('a failed spawn releases its cancellation listener', async t => {
 	const controller = new AbortController();
 	await assert.rejects(service.spawn(spec(controller.signal)).done, /spawn refused/);
 	assert.equal(getEventListeners(controller.signal, 'abort').length, 0);
+});
+
+test('executor preserves the native private PID and filesystem sandbox profile', async t => {
+	let received;
+	const service = await runtime(t, (url, init) => {
+		if (url.pathname === '/executor/v1/processes') {
+			received = JSON.parse(init.body).argv;
+			return Response.json({ id: 'sandbox', pid: 20 });
+		}
+		return completed();
+	});
+	const command = spec(new AbortController().signal);
+	command.argv = ['/usr/bin/bwrap', '--ro-bind', '/', '/', '--dev', '/dev', '--unshare-pid', '--proc', '/proc',
+		'--die-with-parent', '--tmpfs', '/tmp', '--bind', '/workspace', '/workspace', '--unshare-net', '--',
+		'/bin/bash', '-c', 'printf %s "$1"', 'bash', '--unshare-pid', '--proc', '/proc'];
+	assert.equal((await service.spawn(command).done).exitCode, 0);
+	assert.deepEqual(received, command.argv);
 });
 
 test('aborting an active command terminates it before reporting completion', async t => {

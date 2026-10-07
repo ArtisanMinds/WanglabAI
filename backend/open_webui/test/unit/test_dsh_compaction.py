@@ -31,7 +31,7 @@ def command_request(agent_id="chat-a", method="commands/execute"):
         "type": "client-request",
         "rpcId": "compact-rpc",
         "method": method,
-        "payload": {"args": {"agentId": agent_id, "line": "/compact", "images": []}},
+        "payload": {"args": {"agentId": agent_id, "line": "/compact", "submittedAttachments": []}},
     }
 
 
@@ -51,10 +51,10 @@ def test_generated_commands_enforce_the_bound_conversation(method, agent_id):
 
 @pytest.mark.asyncio
 async def test_unscoped_command_cannot_start_model_execution():
-    response = await dsh_web._proxy_http(
-        SimpleNamespace(), "api/commands/execute", SimpleNamespace(id="user-a")
-    )
-    assert json.loads(response.body)["result"]["ok"] is False
+    request = SimpleNamespace(method="POST", body=AsyncMock(return_value=json.dumps(command_request()).encode()))
+    with pytest.raises(HTTPException) as error:
+        await dsh_web._proxy_http(request, "api/commands/execute", SimpleNamespace(id="user-a"))
+    assert error.value.status_code == 403
 
 
 @pytest.mark.asyncio
@@ -80,7 +80,7 @@ async def test_generated_compaction_enters_durable_admission_before_proxying(
         request, "api/commands/execute", user, context=chat
     )
     assert response is result
-    handoff.assert_awaited_once_with(request, user, chat, envelope)
+    handoff.assert_awaited_once_with(request, user, chat, dsh_web.internal_request(envelope))
 
 
 @pytest.fixture
@@ -388,7 +388,7 @@ async def test_idle_compaction_uses_a_fresh_route_without_sending_a_prompt(execu
         assert executor._append_event.call_args.args[0] == "command.dispatched"
         assert method == "commands/execute"
         assert payload == {
-            "args": {"agentId": "chat-a", "line": "/compact", "images": []}
+            "args": {"agentId": "chat-a", "line": "/compact", "submittedAttachments": []}
         }
         assert kwargs == {"rpc_id": "compact-rpc", "attempts": 1}
         return execution

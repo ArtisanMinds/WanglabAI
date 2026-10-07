@@ -60,16 +60,18 @@
 	export let topPadding = false;
 	export let bottomPadding = false;
 	export let autoScroll;
+	export let messagesContainerId = 'messages-container';
 
 	export let onSelect = (e) => {};
 
 	export let messagesCount: number | null = 20;
 	export let visibleMessages: ChatMessage[] = [];
 	let messagesLoading = false;
+	const getMessagesContainer = () => document.getElementById(messagesContainerId);
 
 	const loadMoreMessages = async () => {
 		// scroll slightly down to disable continuous loading
-		const element = document.getElementById('messages-container');
+		const element = getMessagesContainer();
 		element.scrollTop = element.scrollTop + 100;
 
 		messagesLoading = true;
@@ -196,17 +198,17 @@
 	}
 
 	const scrollToBottom = () => {
-		const element = document.getElementById('messages-container');
+		const element = getMessagesContainer();
 		if (!element) {
 			return;
 		}
 		element.scrollTop = element.scrollHeight;
 		requestAnimationFrame(() => {
-			const element = document.getElementById('messages-container');
+			const element = getMessagesContainer();
 			if (element) {
 				element.scrollTop = element.scrollHeight;
 				requestAnimationFrame(() => {
-					const element = document.getElementById('messages-container');
+					const element = getMessagesContainer();
 					if (element) {
 						element.scrollTop = element.scrollHeight;
 					}
@@ -267,7 +269,7 @@
 
 		// Optional auto-scroll
 		if ($settings?.scrollOnBranchChange ?? true) {
-			const element = document.getElementById('messages-container');
+			const element = getMessagesContainer();
 			autoScroll = element.scrollHeight - element.scrollTop <= element.clientHeight + 50;
 
 			setTimeout(() => {
@@ -314,7 +316,7 @@
 		await tick();
 
 		if ($settings?.scrollOnBranchChange ?? true) {
-			const element = document.getElementById('messages-container');
+			const element = getMessagesContainer();
 			autoScroll = element.scrollHeight - element.scrollTop <= element.clientHeight + 50;
 
 			setTimeout(() => {
@@ -365,7 +367,7 @@
 		await tick();
 
 		if ($settings?.scrollOnBranchChange ?? true) {
-			const element = document.getElementById('messages-container');
+			const element = getMessagesContainer();
 			autoScroll = element.scrollHeight - element.scrollTop <= element.clientHeight + 50;
 
 			setTimeout(() => {
@@ -516,7 +518,7 @@
 
 	const triggerScroll = () => {
 		if (autoScroll) {
-			const element = document.getElementById('messages-container');
+			const element = getMessagesContainer();
 			autoScroll = element.scrollHeight - element.scrollTop <= element.clientHeight + 50;
 			setTimeout(() => {
 				scrollToBottom();

@@ -1,4 +1,4 @@
-- id: api-gateway
+- id: session-controller
   config:
     # OpenWebUI owns the next-chat default. A conversation model switch must
     # not rewrite DSH's shared settings or invalidate every worker catalog.
@@ -7,9 +7,10 @@
     liveAgentIdleTimeoutMinutes: !!js Number(process.env.WANGLAB_DSH_AGENT_IDLE_TIMEOUT_MINUTES || 10)
     liveAgentReapIntervalSeconds: !!js Number(process.env.WANGLAB_DSH_AGENT_REAP_INTERVAL_SECONDS || 30)
 
-- id: agent-presets
+- id: agent-preset-registry
   config:
-    default: standard
+    default: minimal
+    allowIdleSelection: true
 
 - id: session-query-sqlite
   config:
@@ -31,12 +32,30 @@
   disabled: true
 
 - id: ui-workspace
-  disabled: true
+  disabled: false
 
 - id: session-log-download
-  disabled: true
+  config:
+    # OpenWebUI keeps the authenticated route for Sidebar downloads while
+    # removing the standalone /export human command from native Commands.
+    registerCommand: false
+  # The scoped OpenWebUI proxy forwards this native GET/HEAD route after
+  # checking the requested session belongs to the chat. Keep the host export
+  # service mounted so Sidebar > Download can use DSH's streaming archive.
+  disabled: false
 
 - id: command-feedback
+  disabled: true
+
+# These standalone services have no WangH per-user proxy contract. Do not mount
+# their controls or issue their background catalog requests in shared Workers.
+- id: ui-message-feedback
+  disabled: true
+
+- id: ui-schedule
+  disabled: true
+
+- id: ui-open-in-app
   disabled: true
 
 # OpenWebUI owns sidebar title generation and starts it after the first prompt
@@ -58,6 +77,9 @@
   disabled: true
 
 - insert:
+    - id: wanglab-gateway-auth
+      name: '/opt/wangh/wanglab-gateway-auth.mjs'
+
     - id: wanglab-executor-fs
       name: '/opt/wangh/wanglab-executor-fs.mjs'
 
@@ -114,3 +136,9 @@
     printUrl: false
     surfaceContext: false
     trustedHosts: !!js ctx.webStartup.trustedHosts
+
+# Retain current upstream tool guidance and schema; only replace harness identity.
+- id: system-prompt
+  config:
+    includeHarnessIdentity: false
+    personaPrefix: You are WanglabAI, the AI assistant in WangH.

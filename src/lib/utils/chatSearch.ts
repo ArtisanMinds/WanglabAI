@@ -2,7 +2,7 @@ import { Lexer, type Token } from 'marked';
 
 // Use Open WebUI's installed Markdown lexer for short snippets. Search rows
 // remain plain text instead of mounting another rich-message renderer.
-const snippetText = (tokens: Token[]): string => tokens.map(token => {
+export const snippetText = (tokens: Token[]): string => tokens.map(token => {
 	if (token.type === 'list') return snippetText(token.items) + ' ';
 	if (token.type === 'table') {
 		return [token.header, ...token.rows].flat().map(cell => snippetText(cell.tokens)).join(' ') + ' ';

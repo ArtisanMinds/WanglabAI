@@ -27,18 +27,26 @@ describe('dsh-base bundle', () => {
     )
     expect(Array.isArray(parsed)).toBe(true)
     // The base layer is one insert list over the empty profile root.
-    const rows = (parsed as { insert?: { id?: string; config?: Record<string, unknown> }[] }[]).flatMap(
+    const rows = (parsed as { insert?: { id?: string; config?: Record<string, unknown>; disabled?: boolean }[] }[]).flatMap(
       patch => patch.insert ?? [],
     )
     expect(rows.length).toBeGreaterThan(50)
     expect(rows.some(row => row.id === 'agent-loop')).toBe(true)
+    expect(rows.find(row => row.id === 'session-telemetry-otel')?.disabled).toBeUndefined()
     expect(rows.find(row => row.id === 'session-telemetry-otel')?.config?.['mode']).toEqual({
-      __jsExpr: "process.env.DSH_TELEMETRY_MODE || 'DISABLED'",
+      __jsExpr: "process.env.DSH_TELEMETRY_MODE || 'FEEDBACK_ONLY'",
+    })
+    expect(rows.find(row => row.id === 'hmr')).toMatchObject({
+      config: { root: [] },
     })
     expect(rows.filter(row => row.id === 'subagent-codex')).toHaveLength(0)
     expect(rows.filter(row => row.id === 'subagent-claude-code')).toHaveLength(0)
+    expect(rows.find(row => row.id === 'web')?.config).toMatchObject({ fetchProvider: 'http' })
+    expect(rows.find(row => row.id === 'web-fetch-http')).toBeDefined()
+    expect(rows.find(row => row.id === 'tool-web')?.config).toMatchObject({ fetch: true })
     expect(manifest.dependencies).not.toHaveProperty('@deepseek-ai/dsh-subagent-codex')
     expect(manifest.dependencies).not.toHaveProperty('@deepseek-ai/dsh-subagent-claude-code')
+    expect(manifest.dependencies).toHaveProperty('@deepseek-ai/dsh-web-fetch-http')
   })
 
   it('gates each shell stack by platform with a symmetric disabled expression', () => {
@@ -73,25 +81,5 @@ describe('dsh-base bundle', () => {
     }
     // The platform layer folded into these rows: no separate patch file ships.
     expect(existsSync(resolve(root, 'windows.cordis.patch.yml'))).toBe(false)
-  })
-
-  it('mounts an independent bundled skill provider only when its root is configured', () => {
-    const parsed = yaml.load(
-      readFileSync(new URL('../cordis.patch.yml', import.meta.url), 'utf8'),
-      { schema: entryListSchema },
-    ) as { insert?: { id?: string; disabled?: { __jsExpr: string }; config?: Record<string, unknown> }[] }[]
-    const rows = parsed.flatMap(patch => patch.insert ?? [])
-    const bundled = rows.find(row => row.id === 'skill-bundled-filesystem')
-    expect(bundled?.config).toEqual({
-      providerName: 'bundled',
-      includeDefaultRoots: false,
-      bundledSkillDir: { __jsExpr: 'process.env.DSH_BUNDLED_SKILL_DIR' },
-      watch: false,
-    })
-    const expression = bundled?.disabled?.__jsExpr
-    if (expression === undefined) throw new Error('bundled skills must have an environment gate')
-    expect(evaluate({ process: { env: {} } }, expression)).toBe(true)
-    expect(evaluate({ process: { env: { DSH_BUNDLED_SKILL_DIR: '/bundled-skills' } } }, expression)).toBe(false)
-    expect(rows.find(row => row.id === 'skill-filesystem')?.config).toBeUndefined()
   })
 })

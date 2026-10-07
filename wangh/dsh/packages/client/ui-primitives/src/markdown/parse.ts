@@ -1,6 +1,7 @@
 /** Shared Markdown grammars; streaming and settled messages use the same math nodes. */
 
 import type { Code, Root } from 'mdast'
+import { recoverLocalImages } from './local-image-syntax.ts'
 import { fromMarkdown } from 'mdast-util-from-markdown'
 import type { Extension, Handle } from 'mdast-util-from-markdown'
 import { gfmFromMarkdown } from 'mdast-util-gfm'
@@ -29,7 +30,7 @@ declare module 'mdast' {
   }
 }
 
-const gfmSyntax = [gfm(), cjkFriendlyStrong()]
+const gfmSyntax = [gfm({ singleTilde: false }), cjkFriendlyStrong()]
 const gfmNodes = gfmFromMarkdown()
 const mathNodes = mathFromMarkdown()
 const exitMathFlowFence = mathNodes.exit?.['mathFlowFence'] as Handle
@@ -87,10 +88,10 @@ const mathSyntax = [...gfmSyntax, mathCompatibility(), math()]
  * @returns The mdast root.
  */
 export function parseGfm(text: string): Root {
-  return fromMarkdown(text, {
+  return recoverLocalImages(fromMarkdown(text, {
     extensions: gfmSyntax,
     mdastExtensions: [gfmNodes],
-  })
+  }), text)
 }
 
 /**
@@ -99,8 +100,8 @@ export function parseGfm(text: string): Root {
  * @returns The mdast root.
  */
 export function parseGfmWithMath(text: string): Root {
-  return fromMarkdown(text, {
+  return recoverLocalImages(fromMarkdown(text, {
     extensions: mathSyntax,
     mdastExtensions: [gfmNodes, mathPresentation],
-  })
+  }), text)
 }

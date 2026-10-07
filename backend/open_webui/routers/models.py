@@ -231,7 +231,8 @@ async def create_new_model(
 
     else:
         connection_update = prepare_model_connection_name(
-            getattr(request.app.state.config, "OPENAI_API_CONFIGS", {}) or {}, form_data
+            getattr(request.app.state.config, "OPENAI_API_CONFIGS", {}) or {}, form_data,
+            groups=getattr(request.app.state.config, "MODEL_GROUPS", ()) or (),
         ) if user.role == "admin" else None
         model = Models.insert_new_model(form_data, user.id, db=db)
         if model:
@@ -477,6 +478,7 @@ async def update_model_by_id(
     connection_update = prepare_model_connection_name(
         getattr(request.app.state.config, "OPENAI_API_CONFIGS", {}) or {},
         form_data, previous=model,
+        groups=getattr(request.app.state.config, "MODEL_GROUPS", ()) or (),
     )
     model = Models.update_model_by_id(
         form_data.id, ModelForm(**form_data.model_dump()), db=db

@@ -1,4 +1,4 @@
-"""Published New API base prices, including native image routes on 2026-09-14."""
+"""Published New API base prices; image prices synchronized on 2026-10-04."""
 
 import ast
 import json

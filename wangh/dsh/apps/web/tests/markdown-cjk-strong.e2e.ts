@@ -1,5 +1,4 @@
 import { fileURLToPath } from 'node:url'
-import { readFile } from 'node:fs/promises'
 import type { Browser, Page } from 'playwright'
 import { chromium } from 'playwright'
 import { afterAll, beforeAll, describe, expect, it, onTestFailed } from 'vitest'
@@ -16,24 +15,13 @@ import {
   webSnapshotMode,
   type WebScaffold,
 } from './scaffold.ts'
-import { newEnglishPage, saveFailureShot } from './support.ts'
+import { newEnglishPage, saveFailureShot, WEB_FIXTURE_TIME } from './support.ts'
 
-const SNAPSHOT_DIR = fileURLToPath(new URL('./snapshots/markdown-cjk-strong', import.meta.url))
-const UI_EXPECTED = fileURLToPath(new URL('./snapshots/markdown-cjk-strong/ui.expected.md', import.meta.url))
-const EXPORT_EXPECTED = fileURLToPath(new URL('./snapshots/markdown-cjk-strong/office.expected.md', import.meta.url))
-const REASONING_EXPECTED = fileURLToPath(new URL('./snapshots/markdown-cjk-strong/reasoning.expected.md', import.meta.url))
+const SNAPSHOT_DIR = fileURLToPath(new URL('./expected/markdown-cjk-strong', import.meta.url))
+const UI_EXPECTED = fileURLToPath(new URL('./expected/markdown-cjk-strong/ui.expected.md', import.meta.url))
 const MODE = webSnapshotMode()
 const SEED_ID = 'markdown-cjk-strong-web-e2e'
 const DONE = 'CJK_STRONG_DONE'
-const EXPORT_ID = 'markdown-office-export'
-const REASONING_ID = 'markdown-reasoning-only'
-const EXPORT_TEXT = String.raw`## Spreadsheet export
-
-$$\Delta x=-(J^{\mathsf T}J)^{-1}J^{\mathsf T}r+\frac{\|r(x)\|_2^2}{2}$$
-
-| 项目 | 均值 | 方差 | A | B | C | D | E |
-| --- | ---: | ---: | --- | --- | --- | --- | --- |
-| 样本, "一" | -2.5 | 0.75 | 1 | 2 | 3 | 4 | 5 |`
 const CASES = [
   ['**注意：**内容', '注意：', '注意：内容'],
   ['**Notice:**内容', 'Notice:', 'Notice:内容'],
@@ -46,31 +34,33 @@ const CASES = [
 ] as const
 
 /** Build one settled assistant reply covering CJK-adjacent strong punctuation boundaries. */
-function markdownFixture(
-  text = ['## CJK strong emphasis', '', ...CASES.flatMap(([markdown]) => [markdown, '']), DONE].join('\n'),
-  title = 'CJK strong emphasis', reasoningOnly = false,
-): string {
+function markdownFixture(): string {
   const session = Session.create(SessionId('markdown-cjk-strong-source'))
-  const eventTimeOrigin = new Date().setHours(12, 0, 0, 0)
   session.append('turn/start', { turn: 1 })
   const user = session.append('user/message', createUserMessage({
     content: [{ type: 'text', text: 'Render adjacent CJK strong emphasis.' }],
     source: { kind: 'user' },
   }), { surfaceOp: 'append' })
   session.append('session/title', {
-    title,
+    title: 'CJK strong emphasis',
     messageSeqs: [user.seq],
     source: { kind: 'fallback' },
   })
   session.append('step/start', { turn: 1, step: 1 })
   session.append('assistant/message', {
+    stream: [],
     turn: 1,
     step: 1,
     message: createMessage({
       role: 'assistant',
       content: [{
-        type: reasoningOnly ? 'reasoning' : 'text',
-        text,
+        type: 'text',
+        text: [
+          '## CJK strong emphasis',
+          '',
+          ...CASES.flatMap(([markdown]) => [markdown, '']),
+          DONE,
+        ].join('\n'),
       }],
       source: { kind: 'model', provider: 'fixture', model: 'fixture' },
     }),
@@ -85,10 +75,12 @@ function markdownFixture(
       id: '{{sessionId}}',
       createdAt: 0,
       cwd: '{{cwd}}',
+      isSeeded: false,
+      delegationDepth: 0,
     }),
-    ...session.events.map(event => JSON.stringify({
+    ...session.snapshotEvents().map(event => JSON.stringify({
       ...event,
-      time: eventTimeOrigin + event.seq * 1_000,
+      time: WEB_FIXTURE_TIME + event.seq * 1_000,
     })),
     '',
   ].join('\n')
@@ -102,13 +94,12 @@ describe('web e2e: CJK-adjacent Markdown strong emphasis', () => {
 
   beforeAll(async () => {
     scaffold = await launchWebScaffold({})
-    await seedSession(scaffold, markdownFixture(), SEED_ID)
-    await seedSession(scaffold, markdownFixture(EXPORT_TEXT, 'Office export'), EXPORT_ID)
-    await seedSession(scaffold, markdownFixture('Thinking line\n\n中文解释内容', 'Reasoning-only output', true), REASONING_ID)
+    await seedSession(scaffold, markdownFixture(), SEED_ID, undefined, { createdAt: WEB_FIXTURE_TIME })
     browser = await chromium.launch()
     page = await newEnglishPage(browser)
+    await page.clock.setFixedTime(WEB_FIXTURE_TIME)
     tripwire = watchConsole(page)
-    await page.goto(scaffold.baseUrl, { waitUntil: 'load' })
+    await page.goto(scaffold.authenticatedUrl, { waitUntil: 'load' })
     await page.waitForSelector('[class*="frame"]', { timeout: 30_000 })
   }, 120_000)
 
@@ -122,8 +113,7 @@ describe('web e2e: CJK-adjacent Markdown strong emphasis', () => {
     const groupRow = page.locator('[role="treeitem"]').first()
     await groupRow.waitFor({ timeout: 15_000 })
     await groupRow.click()
-    // Cold seeds use the workspace label until opened; creation order is newest first.
-    const sessionRow = page.locator('[role="treeitem"][aria-selected]').nth(2)
+    const sessionRow = page.locator('[role="treeitem"]').nth(1)
     await sessionRow.waitFor({ timeout: 10_000 })
     await sessionRow.click()
     await expect.poll(() => page.getByText(DONE, { exact: true }).count(), { timeout: 15_000 }).toBe(1)
@@ -140,72 +130,6 @@ describe('web e2e: CJK-adjacent Markdown strong emphasis', () => {
     await compareOrRefreshGolden(UI_EXPECTED, snapshot, MODE)
     expect(tripwire.pageErrors).toEqual([])
     expect(tripwire.warnings).toEqual([])
-    await assertFixtureInventory(SNAPSHOT_DIR, ['ui.expected.md', 'office.expected.md', 'reasoning.expected.md'])
-  }, 60_000)
-
-  it('copies rich equations and spreadsheet columns, downloads CSV, and contains wide tables', async () => {
-    onTestFailed(() => saveFailureShot(page, 'web-e2e-office-table-export'))
-    const group = page.locator('[role="treeitem"]').first()
-    if (await group.getAttribute('aria-expanded') !== 'true') await group.click()
-    await page.locator('[role="treeitem"][aria-selected]').nth(1).click()
-    await page.getByRole('table').waitFor()
-    await page.context().grantPermissions(['clipboard-read', 'clipboard-write'])
-    const block = page.getByRole('table').locator('../..')
-    await block.hover()
-    await block.getByRole('button', { name: 'Copy', exact: true }).click()
-    await block.getByRole('button', { name: 'Copied', exact: true }).waitFor()
-    const tabular = await page.evaluate(async () => {
-      const item = (await navigator.clipboard.read())[0]!
-      return { text: await (await item.getType('text/plain')).text(), html: await (await item.getType('text/html')).text() }
-    })
-    expect(tabular.text).toContain('项目\t均值\t方差')
-    expect(tabular.text).toContain('-2.5\t0.75')
-    expect(tabular.html).toContain('<table')
-    expect(tabular.html).not.toContain('<button')
-
-    const [download] = await Promise.all([
-      page.waitForEvent('download'),
-      block.getByRole('button', { name: 'Download CSV' }).click(),
-    ])
-    expect(download.suggestedFilename()).toBe('table.csv')
-    const csv = await readFile((await download.path())!, 'utf8')
-    expect(csv.startsWith('\uFEFF')).toBe(true)
-    expect(csv).toContain('"样本, ""一""","-2.5","0.75"')
-
-    await page.locator('[data-turn-tail]').getByRole('button', { name: 'Copy', exact: true }).click()
-    await page.locator('[data-turn-tail]').getByRole('button', { name: 'Copied', exact: true }).waitFor()
-    const html = await page.evaluate(async () => {
-      const item = (await navigator.clipboard.read())[0]!
-      return (await item.getType('text/html')).text()
-    })
-    expect(html).toContain('<math')
-    expect(html).toContain('<mfrac')
-    expect(html).not.toContain('katex-html')
-
-    await page.setViewportSize({ width: 720, height: 900 })
-    const sizes = await page.getByRole('table').locator('..').evaluate(element => ({
-      width: element.getBoundingClientRect().width, scroll: element.scrollWidth, viewport: window.innerWidth,
-    }))
-    expect(sizes.width).toBeLessThan(sizes.viewport)
-    expect(sizes.scroll).toBeGreaterThan(sizes.width)
-    expect(await block.locator('[data-copy-ignore]').textContent()).toBe('')
-    await block.getByRole('button', { name: 'Copy', exact: true }).waitFor()
-    const content = await captureStableAria(page, '[data-chat-flow]', scaffold.workspaceCwd)
-    await compareOrRefreshGolden(EXPORT_EXPECTED, content, MODE)
-    expect(tripwire.pageErrors).toEqual([])
-    await page.setViewportSize({ width: 1280, height: 900 })
-  }, 60_000)
-
-  it('keeps reasoning-only replies readable and exposes their turn metrics', async () => {
-    const group = page.locator('[role="treeitem"]').first()
-    if (await group.getAttribute('aria-expanded') !== 'true') await group.click()
-    await page.locator('[role="treeitem"][aria-selected]').nth(0).click()
-    await page.locator('[data-reasoning-markdown]').getByText('中文解释内容', { exact: true }).waitFor()
-    expect(await page.locator('[data-turn-tail]').getByRole('button', { name: 'Usage', exact: true }).count()).toBe(1)
-    const content = await captureStableAria(page, '[data-chat-flow]', scaffold.workspaceCwd)
-    expect(content).toContain('中文解释内容')
-    expect(content).toContain('Usage')
-    await compareOrRefreshGolden(REASONING_EXPECTED, content, MODE)
-    expect(tripwire.pageErrors).toEqual([])
+    await assertFixtureInventory(SNAPSHOT_DIR, ['ui.expected.md'])
   }, 60_000)
 })

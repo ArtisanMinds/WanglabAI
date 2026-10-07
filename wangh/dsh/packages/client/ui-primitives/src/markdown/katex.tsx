@@ -22,8 +22,8 @@ const MathFormula = memo(function MathFormula({ value, displayMode, source, pend
         strict: 'ignore',
         trust: false,
         output: 'htmlAndMathml',
-        // Generated derivations may retain Markdown escapes and literal equation references.
-        macros: { '\\*': '*', '\\eqref': '\\textup{(#1)}' },
+        // Equation labels are metadata; KaTeX retains the untouched source in its MathML annotation.
+        macros: { '\\*': '*', '\\eqref': '\\textup{(#1)}', '\\label': { numArgs: 1, tokens: [] } },
       })
     } catch {
       // Incomplete or unsupported TeX stays readable without a mid-stream error flash.

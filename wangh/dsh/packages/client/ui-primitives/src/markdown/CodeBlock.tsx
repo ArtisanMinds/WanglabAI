@@ -1,19 +1,24 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
-import type { ReactNode } from 'react'
+import type { CSSProperties, ReactNode, Ref } from 'react'
 import clsx from 'clsx'
 import { writeClipboard } from '../clipboard.ts'
-import { IconCheckOutline16, IconCloseOutline16, IconCopyOutline16, IconEditOutline16, IconWrapOutline16 } from '../icons/index.tsx'
-import { LinkIcon } from '../LinkIcon.tsx'
-import { Tooltip } from '../Tooltip.tsx'
+import { CodeToolbar, type CodeToolbarLabels } from '../CodeToolbar.tsx'
 import {
   StreamingHighlightSession, grammarLoadCount, highlightToHtml, subscribeGrammarLoaded,
 } from './highlight.ts'
 import type { HighlightSpan, StreamingHighlightFrame } from './highlight.ts'
 import { useViewportHighlighting } from './useViewportHighlighting.ts'
-import { CodePreview, codePreviewLanguage } from './CodePreview.tsx'
 import css from './CodeBlock.module.css'
+import { useMarkdownDelegate } from './MarkdownDelegate.tsx'
+import { CodePreview, codePreviewLanguage } from './CodePreview.tsx'
+import type { MarkdownLabels } from './MarkdownText.tsx'
+import { Tooltip } from '../Tooltip.tsx'
+import { IconEditOutlineRegular, IconCheckOutlineRegular, IconCloseOutlineRegular, IconBrowseOutlineRegular, IconCodeOutlineRegular } from '../icons/index.tsx'
+import cardCss from '../CodeCard.module.css'
 
 export interface CodeBlockProps {
+  editing?: { labels: { edit: string; save: string; cancel: string; saving: string; failed: string }; save: (code: string) => Promise<void> } | undefined
+  renderPreview?: { label: string; loading: string; source?: string; failed?: string; expand?: string; collapse?: string; labels: MarkdownLabels } | undefined
   /** The source text, rendered verbatim (trailing newline trimmed for display). */
   code: string
   /** Grammar hint (markdown fence info string or a fixed caller id); unknown = plain. */
@@ -29,31 +34,20 @@ export interface CodeBlockProps {
   streaming?: boolean | undefined
   /** Extra class merged onto the wrapper (callers position; this component draws). */
   className?: string | undefined
+  /** Ref for the stable source-content wrapper, for owners that use it as a scrollport. */
+  contentRef?: Ref<HTMLDivElement> | undefined
+  /** Show a numbered gutter without adding numbers to copied source. Defaults to false. */
+  lineNumbers?: boolean | undefined
+  /** Show the language and copy header; false when the caller supplies a toolbar. Defaults to true. */
+  showHeader?: boolean | undefined
   /** Copy-button idle label; the owner passes localized copy (this package is cordis-free, so copy arrives via props). */
-  copyLabel?: string | undefined
+  copyLabel: string
   /** Copy-button label during the post-copy confirmation window. */
-  copiedLabel?: string | undefined
-  /** Controlled when onWrapChange is supplied; otherwise a per-block default. */
+  copiedLabel: string
+  /** Enable the shared card toolbar and spacing; omit for custom toolbar layouts. */
+  toolbarLabels?: CodeToolbarLabels | undefined
+  /** With toolbarLabels, use the owner's wrapping preference and omit the toolbar's local wrap action. */
   wrap?: boolean | undefined
-  onWrapChange?: ((wrap: boolean) => void) | undefined
-  collapsed?: boolean | undefined
-  wrapLabel?: string | undefined
-  unwrapLabel?: string | undefined
-  expandLabel?: string | undefined
-  collapseLabel?: string | undefined
-  /** Persist edited source; omitted for read-only and generated-in-progress content. */
-  onSave?: ((code: string) => Promise<void>) | undefined
-  editLabel?: string | undefined
-  saveLabel?: string | undefined
-  cancelLabel?: string | undefined
-  savingLabel?: string | undefined
-  saveFailedLabel?: string | undefined
-  /** Prefer a preview for settled document fences; copying and editing keep the source. */
-  preview?: boolean | undefined
-  previewLabel?: string | undefined
-  sourceLabel?: string | undefined
-  previewLoadingLabel?: string | undefined
-  previewFailedLabel?: string | undefined
 }
 
 /**
@@ -83,73 +77,34 @@ function renderLine(line: readonly HighlightSpan[], index: number): ReactNode {
 }
 
 export function CodeBlock({
-  code, lang, streaming, className, copyLabel = '复制', copiedLabel = '复制成功',
-  wrap = true, onWrapChange, collapsed = false, wrapLabel = '自动换行 - 关闭', unwrapLabel = '自动换行 - 开启',
-  expandLabel = '展开代码', collapseLabel = '折叠代码',
-  onSave, editLabel = '编辑代码', saveLabel = '保存', cancelLabel = '取消',
-  savingLabel = '保存中', saveFailedLabel = '保存失败',
-  preview = false, previewLabel = '预览', sourceLabel = '源码',
-  previewLoadingLabel = '正在加载预览', previewFailedLabel = '无法预览，已显示源码',
+  code, lang, streaming, className, contentRef, lineNumbers = false, showHeader = true, copyLabel, copiedLabel, toolbarLabels, wrap, editing, renderPreview,
 }: CodeBlockProps) {
+  const preferences = useMarkdownDelegate().codePreferences
   const [savedCode, setSavedCode] = useState<{ source: string; value: string } | null>(null)
   const displayedCode = savedCode?.source === code ? savedCode.value : code
-  const trimmed = displayedCode.endsWith('\n') ? displayedCode.slice(0, -1) : displayedCode
-  const [editing, setEditing] = useState(false)
-  const [draft, setDraft] = useState('')
-  const [saving, setSaving] = useState(false)
-  const [saveError, setSaveError] = useState<string | null>(null)
   const editorRef = useRef<HTMLTextAreaElement>(null)
   const editRequest = useRef<{ source: string; save: (code: string) => Promise<void> } | null>(null)
   const savingRef = useRef(false)
-  const [localWrap, setWrapped] = useState(wrap)
-  const wrapped = onWrapChange === undefined ? localWrap : wrap
-  const [isCollapsed, setCollapsed] = useState(collapsed)
+  const [previewOverride, setPreviewOverride] = useState<boolean | null>(null)
+  const [collapsed, setCollapsed] = useState(preferences?.collapse ?? false)
+  const [draft, setDraft] = useState<string | null>(null)
+  const [saving, setSaving] = useState(false)
+  const [saveError, setSaveError] = useState<string | null>(null)
+  const [previewFailed, setPreviewFailed] = useState(false)
+  const previewFailure = useCallback(() => { setPreviewFailed(true) }, [])
+  const trimmed = displayedCode.endsWith('\n') ? displayedCode.slice(0, -1) : displayedCode
   const previewLanguage = codePreviewLanguage(lang)
-  const [showPreview, setShowPreview] = useState(preview)
-  const [previewError, setPreviewError] = useState(false)
-  const previewFailed = useCallback(() => { setShowPreview(false); setPreviewError(true) }, [])
-  useEffect(() => { setShowPreview(preview); setPreviewError(false) }, [preview])
-  // Bound synchronous document conversion; larger fences remain editable/copyable source.
-  const canPreview = previewLanguage !== undefined && trimmed.length <= 128_000 && streaming !== true
-  useEffect(() => { setWrapped(wrap) }, [wrap])
-  useEffect(() => { setCollapsed(collapsed) }, [collapsed])
-  useEffect(() => { if (editing) editorRef.current?.focus() }, [editing])
-  const startEdit = (): void => {
-    if (onSave === undefined || streaming === true) return
-    editRequest.current = { source: code, save: onSave }
-    setDraft(trimmed)
-    setSaveError(null)
-    setCollapsed(false)
-    setEditing(true)
-  }
-  const cancelEdit = (): void => {
-    if (savingRef.current) return
-    setEditing(false)
-    setSaveError(null)
-    editRequest.current = null
-  }
-  const save = async (): Promise<void> => {
-    const request = editRequest.current
-    if (request === null || savingRef.current) return
-    savingRef.current = true
-    setSaving(true)
-    setSaveError(null)
-    try {
-      await request.save(draft)
-      setSavedCode({ source: request.source, value: `${draft}\n` })
-      setEditing(false)
-      editRequest.current = null
-    } catch (error) {
-      setSaveError(error instanceof Error ? error.message : saveFailedLabel)
-    } finally {
-      savingRef.current = false
-      setSaving(false)
-    }
-  }
+  const canPreview = streaming !== true && previewLanguage !== undefined && renderPreview !== undefined && trimmed.length <= 128_000
+  const showPreview = (previewOverride ?? preferences?.render ?? false) && canPreview && !previewFailed
+  useEffect(() => { setPreviewOverride(null); setPreviewFailed(false) }, [preferences?.render])
+  useEffect(() => { setCollapsed(preferences?.collapse ?? false) }, [preferences?.collapse])
+  useEffect(() => { setPreviewFailed(false) }, [code, lang])
+  useEffect(() => { if (draft !== null) editorRef.current?.focus() }, [draft === null])
+  const sourceLines = lineNumbers ? trimmed.split('\n') : undefined
   const rootRef = useRef<HTMLDivElement>(null)
-  const visible = useViewportHighlighting(rootRef, lang, canPreview)
-  const previewVisible = canPreview && showPreview && visible && !editing && !isCollapsed
-  const highlighting = visible && !previewVisible
+  const activated = useViewportHighlighting(rootRef, lang, canPreview)
+  // Preview and source share one visible surface; hidden source needs no grammar work.
+  const highlighting = activated && !collapsed && draft === null && !showPreview
   // Re-render when a lazy grammar finishes loading, so a fence that showed plain
   // text while its language's grammar imported picks up highlighting. The
   // snapshot value is opaque; only its change across renders drives the memo.
@@ -229,15 +184,42 @@ export function CodeBlock({
     [streaming, highlighting, streamedBody, trimmed, lang, loaded],
   )
   const [copied, setCopied] = useState(false)
+  const [localWrapped, setWrapped] = useState(true)
+  const wrapped = wrap ?? preferences?.wrap ?? localWrapped
+  const startEdit = (): void => {
+    if (editing === undefined || streaming === true) return
+    editRequest.current = { source: code, save: editing.save }
+    setDraft(displayedCode); setSaveError(null); setCollapsed(false)
+  }
+  const cancelEdit = (): void => {
+    if (savingRef.current) return
+    setDraft(null); setSaveError(null); editRequest.current = null
+  }
+  const save = async (): Promise<void> => {
+    const request = editRequest.current
+    if (draft === null || request === null || savingRef.current) return
+    savingRef.current = true
+    setSaving(true); setSaveError(null)
+    try {
+      await request.save(draft)
+      setSavedCode({ source: request.source, value: draft })
+      setDraft(null); setPreviewFailed(false); editRequest.current = null
+    } catch (error: unknown) {
+      setSaveError(error instanceof Error ? error.message : editing?.labels.failed ?? '')
+    } finally { savingRef.current = false; setSaving(false) }
+  }
 
   const onCopy = useCallback(() => {
     if (copied) return
-    void writeClipboard(editing ? draft : trimmed).then((ok) => {
+    /* v8 ignore next -- both arms always mount a <pre>; trimmed is the
+       typed fallback if the DOM shape ever diverges. */
+    const text = draft ?? trimmed
+    void writeClipboard(text).then((ok) => {
       if (!ok) return
       setCopied(true)
       window.setTimeout(() => { setCopied(false) }, 1000)
     })
-  }, [copied, draft, editing, trimmed])
+  }, [copied, trimmed, draft])
 
   // shiki's HTML output is a static span tree it generated from `code` (no
   // user HTML passes through), the sanctioned innerHTML consumption path per
@@ -246,71 +228,69 @@ export function CodeBlock({
     ? streamedBody
     : html === undefined
       ? (
-        <pre className={css.plain}><code>{trimmed}</code></pre>
+        <pre className={css.plain}><code>{sourceLines === undefined ? trimmed : sourceLines.map((line, index) => (
+          <Fragment key={index}>{index > 0 && '\n'}<span className="line">{line}</span></Fragment>
+        ))}</code></pre>
       )
+
       : (
         <div dangerouslySetInnerHTML={{ __html: html }} />
       )
 
+  const editorActions = editing === undefined || streaming === true ? undefined : draft === null
+    ? <Tooltip label={editing.labels.edit} side="top" portal><button type="button" className={cardCss.action}
+        aria-label={editing.labels.edit} onClick={startEdit}><IconEditOutlineRegular size={14} /></button></Tooltip>
+    : <><Tooltip label={editing.labels.save} side="top" portal><button type="button" className={cardCss.action}
+        aria-label={editing.labels.save} disabled={saving} onClick={() => { void save() }}><IconCheckOutlineRegular size={14} /></button></Tooltip>
+      <Tooltip label={editing.labels.cancel} side="top" portal><button type="button" className={cardCss.action}
+        aria-label={editing.labels.cancel} disabled={saving} onClick={cancelEdit}><IconCloseOutlineRegular size={14} /></button></Tooltip></>
+  const previewLabel = showPreview ? renderPreview?.source ?? renderPreview?.label : renderPreview?.label
+  const previewActions = canPreview && draft === null ? <Tooltip label={previewLabel ?? ''} side="top" portal>
+    <button type="button" className={cardCss.action} aria-pressed={showPreview}
+      aria-label={previewLabel}
+      onClick={() => { setPreviewOverride(!showPreview); setPreviewFailed(false); setCollapsed(false) }}>
+      {showPreview ? <IconCodeOutlineRegular size={14} /> : <IconBrowseOutlineRegular size={14} />}
+    </button>
+  </Tooltip> : null
+
   return (
-    <div ref={rootRef} className={clsx(css.block, 'md-code-block', className)} data-code-language={lang ?? 'text'} data-wrapped={wrapped} data-collapsed={isCollapsed}>
-      <div className={css.bannerWrap} data-copy-ignore>
-        <div className={css.banner}>
-          <button type="button" className={css.infostring} aria-expanded={!isCollapsed} disabled={editing}
-            aria-label={isCollapsed ? expandLabel : collapseLabel} onClick={() => { setCollapsed(value => !value) }}>
-            <LinkIcon kind="code" size={16} /><span>{lang ?? 'text'}</span>
-          </button>
+    <div ref={rootRef} className={clsx(css.block, 'md-code-block', lineNumbers && css.numbered, toolbarLabels !== undefined && css.card, className)}
+      data-code-language={lang ?? 'text'} data-wrapped={wrapped} data-collapsed={collapsed}
+      data-line-numbers={lineNumbers || undefined}
+      data-code-wrap={toolbarLabels === undefined ? undefined : wrapped}
+      style={sourceLines === undefined ? undefined : {
+        '--dsl-code-block-line-number-width': `${Math.max(2, String(sourceLines.length).length)}ch`,
+      } as CSSProperties}>
+      {/* These paired attributes are stable semantic hooks for owner styling and DOM tests. */}
+      {showHeader && <div className={css.bannerWrap}>
+        {toolbarLabels !== undefined ? <CodeToolbar
+          headingAction={renderPreview === undefined ? undefined : { expanded: !collapsed, label: (collapsed ? renderPreview.expand : renderPreview.collapse) ?? lang ?? '', disabled: draft !== null, toggle: () => { setCollapsed(value => !value) } }}
+          lang={lang} labels={toolbarLabels} copyLabel={copyLabel} copiedLabel={copiedLabel}
+          copied={copied} wrapped={wrapped} onCopy={onCopy}
+          onWrap={wrap !== undefined ? undefined : preferences === undefined ? () => { setWrapped(value => !value) } : () => { preferences.setWrap(!wrapped) }}
+          extraActions={<>{previewActions}{editorActions}</>} status={saving ? editing?.labels.saving : undefined}
+        /> : <div className={css.banner} data-code-block-banner>
+          <div className={css.infostring}>{lang ?? ''}</div>
           <div className={css.action}>
-            {canPreview && !editing && <Tooltip label={showPreview ? sourceLabel : previewLabel} side="top">
-              <button type="button" className={css.previewButton} aria-label={showPreview ? sourceLabel : previewLabel}
-                aria-pressed={showPreview} onClick={() => { setShowPreview(value => !value); setPreviewError(false); setCollapsed(false) }}>
-                {showPreview ? sourceLabel : previewLabel}
-              </button>
-            </Tooltip>}
-            {editing ? <>
-              <Tooltip label={saving ? savingLabel : saveLabel} side="top">
-                <button type="button" className={css.iconButton} aria-label={saving ? savingLabel : saveLabel}
-                  disabled={saving || draft === trimmed} onClick={() => { void save() }}><IconCheckOutline16 /></button>
-              </Tooltip>
-              <Tooltip label={cancelLabel} side="top">
-                <button type="button" className={css.iconButton} aria-label={cancelLabel} disabled={saving}
-                  onClick={cancelEdit}><IconCloseOutline16 /></button>
-              </Tooltip>
-            </> : onSave !== undefined && streaming !== true && <Tooltip label={editLabel} side="top">
-              <button type="button" className={css.iconButton} aria-label={editLabel} onClick={startEdit}><IconEditOutline16 /></button>
-            </Tooltip>}
-            <Tooltip label={wrapped ? unwrapLabel : wrapLabel} side="top">
-              <button type="button" className={css.iconButton} aria-label={wrapped ? unwrapLabel : wrapLabel}
-                aria-pressed={wrapped} onClick={() => {
-                  if (onWrapChange === undefined) setWrapped(value => !value)
-                  else onWrapChange(!wrapped)
-                }}><IconWrapOutline16 /></button>
-            </Tooltip>
-            <Tooltip label={copied ? copiedLabel : copyLabel} side="top">
-              <button type="button" data-copy-code="" className={css.iconButton} aria-label={copied ? copiedLabel : copyLabel} onClick={onCopy}>
-                {copied ? <IconCheckOutline16 /> : <IconCopyOutline16 />}
-              </button>
-            </Tooltip>
+            <button type="button" className={css.copyButton} onClick={onCopy}>
+              {copied ? copiedLabel : copyLabel}
+            </button>
           </div>
-        </div>
+        </div>}
+      </div>}
+      {saveError !== null && <div role="alert" className={css.previewStatus}>{saveError}</div>}
+      {previewFailed && <div className={css.previewStatus} role="status">{renderPreview?.failed}</div>}
+      <div hidden={collapsed && draft === null} ref={contentRef} className={css.content} data-code-block-content>
+        {draft !== null ? <textarea ref={editorRef} className={css.editor} aria-label={editing?.labels.edit}
+          value={draft} disabled={saving} onChange={event => { setDraft(event.target.value) }} wrap={wrapped ? 'soft' : 'off'} spellCheck={false}
+          rows={Math.min(24, Math.max(4, draft.split('\n').length))}
+          onKeyDown={event => {
+            if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') { event.preventDefault(); event.stopPropagation(); void save() }
+            else if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); cancelEdit() }
+          }} />
+          : showPreview && activated && !collapsed && previewLanguage !== undefined && renderPreview !== undefined ? <CodePreview code={trimmed} language={previewLanguage} label={renderPreview.label}
+              loadingLabel={renderPreview.loading} wrap={wrapped} labels={renderPreview.labels} onFailure={previewFailure} /> : body}
       </div>
-      {saveError !== null && <div className={css.error} role="alert" data-copy-ignore>{saveFailedLabel}: {saveError}</div>}
-      {previewError && <div className={css.previewStatus} role="status" data-copy-ignore>{previewFailedLabel}</div>}
-      {editing ? <textarea ref={editorRef} className={css.editor} aria-label={editLabel} value={draft}
-        readOnly={saving} spellCheck={false} wrap={wrapped ? 'soft' : 'off'}
-        rows={Math.min(24, Math.max(4, draft.split('\n').length))}
-        onChange={event => { setDraft(event.target.value) }}
-        onKeyDown={event => {
-          if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') {
-            event.preventDefault(); event.stopPropagation(); void save()
-          } else if (event.key === 'Escape') { event.stopPropagation(); cancelEdit() }
-        }} /> : <>
-          <div hidden={isCollapsed || previewVisible}>{body}</div>
-          {previewVisible && previewLanguage !== undefined && <div data-copy-ignore data-code-preview>
-            <CodePreview code={trimmed} language={previewLanguage} label={previewLabel}
-              loadingLabel={previewLoadingLabel} onFailure={previewFailed} />
-          </div>}
-        </>}
     </div>
   )
 }

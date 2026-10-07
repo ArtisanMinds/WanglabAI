@@ -3,7 +3,7 @@
  * must gate a sensitive action behind an explicit checkbox.
  */
 import { Button } from './Button.tsx'
-import { IconWarningOutline16 } from './icons/index.tsx'
+import { IconWarningOutlineRegular } from './icons/index.tsx'
 import { Modal } from './Modal.tsx'
 import css from './RiskConfirmation.module.css'
 
@@ -13,8 +13,8 @@ export interface RiskConfirmationProps {
   description: string
   acknowledgeLabel: string
   cancelLabel: string
-  confirmLabel: string
   closeLabel: string
+  confirmLabel: string
   acknowledged: boolean
   disabled?: boolean
   onAcknowledgedChange: (acknowledged: boolean) => void
@@ -32,8 +32,8 @@ export function RiskConfirmation({
   description,
   acknowledgeLabel,
   cancelLabel,
-  confirmLabel,
   closeLabel,
+  confirmLabel,
   acknowledged,
   disabled = false,
   onAcknowledgedChange,
@@ -65,7 +65,7 @@ export function RiskConfirmation({
       )}
     >
       <div className={css.warning}>
-        <IconWarningOutline16 size={18} className={css.warningIcon} />
+        <IconWarningOutlineRegular size={18} className={css.warningIcon} />
         <p>{description}</p>
       </div>
       <label className={css.acknowledgement}>
@@ -73,7 +73,7 @@ export function RiskConfirmation({
           type="checkbox"
           checked={acknowledged}
           disabled={disabled}
-          autoFocus
+          data-modal-autofocus
           onChange={(event) => { onAcknowledgedChange(event.currentTarget.checked) }}
         />
         <span>{acknowledgeLabel}</span>

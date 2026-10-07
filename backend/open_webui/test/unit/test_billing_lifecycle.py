@@ -74,10 +74,28 @@ def billing_runtime(monkeypatch):
 async def remember(user, run, request_id):
     await relay._remember_relay_request(
         SimpleNamespace(state=SimpleNamespace()),
-        SimpleNamespace(headers={"X-Oneapi-Request-Id": request_id}),
+        SimpleNamespace(status=200, headers={"X-Oneapi-Request-Id": request_id}),
         run=run, user=user, base_url="https://new-api.test/v1", model_id="model",
         api_path="/api/v1/agents/relay/responses", request_purpose=None,
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [400, 401, 429, 502])
+async def test_rejected_request_does_not_create_a_pending_charge(billing_runtime, status):
+    engine, user, runs, receipts, app = billing_runtime
+    request = SimpleNamespace(state=SimpleNamespace())
+    request_id = await relay._remember_relay_request(
+        request, SimpleNamespace(status=status, headers={"X-Oneapi-Request-Id": "rejected"}),
+        run=runs["failed"], user=user, base_url="https://new-api.test/v1", model_id="model",
+        api_path="/api/v1/agents/relay/responses", request_purpose=None,
+    )
+    assert request_id == request.state.new_api_request_id == "rejected"
+    assert await relay.reconcile_pending_relay_billing_once(app) == 0
+    with Session(engine) as db:
+        assert db.query(AgentUsage).count() == 0
+        assert db.query(CreditLog).count() == 0
+        assert db.query(Credit).one().credit == Decimal("10")
 
 
 @pytest.mark.asyncio

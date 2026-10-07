@@ -23,7 +23,7 @@ from sqlalchemy import (
     update,
 )
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, load_only
 
 from open_webui.env import AGENT_MAX_CONCURRENT_RUNS_PER_USER
 from open_webui.internal.db import Base, get_db_context
@@ -1385,9 +1385,15 @@ class AgentsTable:
             )
             if item is None:
                 return False
-            # Drafts are not admitted to the AgentRun queue.  Clean any
-            # defensive residual rows before deleting the session so this
-            # helper remains correct on databases without FK cascades.
+            # An admitted run can still be waiting for upstream headers or
+            # billing. Compensation must not remove its receipt owner.
+            if (
+                session.query(AgentRun.id)
+                .filter(AgentRun.session_id == item.id)
+                .first()
+                is not None
+            ):
+                return False
             session.query(AgentProjection).filter(
                 AgentProjection.session_id == item.id
             ).delete(synchronize_session=False)
@@ -1395,9 +1401,6 @@ class AgentsTable:
                 synchronize_session=False
             )
             session.query(AgentEvent).filter(AgentEvent.session_id == item.id).delete(
-                synchronize_session=False
-            )
-            session.query(AgentRun).filter(AgentRun.session_id == item.id).delete(
                 synchronize_session=False
             )
             session.delete(item)
@@ -1428,7 +1431,19 @@ class AgentsTable:
                 .with_for_update()
                 .first()
             )
-            if run is None or run.chat_id != chat_id or run.status != "queued":
+            if (
+                run is None
+                or run.chat_id != chat_id
+                or run.status != "queued"
+                or run.started_at is not None
+            ):
+                return False
+            if (
+                session.query(AgentUsage.id)
+                .filter(AgentUsage.run_id == run.id)
+                .first()
+                is not None
+            ):
                 return False
             item = (
                 session.query(AgentSession)
@@ -2634,6 +2649,24 @@ class AgentsTable:
             event = query.first()
             return _event_model(event) if event else None
 
+    def current_turn_has_ended(
+        self,
+        run_id: str,
+        *,
+        user_id: str,
+        db: Optional[Session] = None,
+    ) -> bool:
+        """Check durable turn/end evidence without treating it as run completion."""
+        with _db_context(db) as session:
+            return session.query(AgentEvent.id).join(
+                AgentRun, AgentRun.id == AgentEvent.run_id
+            ).filter(
+                AgentRun.id == run_id,
+                AgentRun.user_id == user_id,
+                AgentEvent.turn == AgentRun.current_turn,
+                AgentEvent.type == "turn.completed",
+            ).first() is not None
+
     def get_resume_cursor(
         self, run_id: str, db: Optional[Session] = None
     ) -> Optional[dict]:
@@ -3481,11 +3514,14 @@ class AgentsTable:
         Turn tokens include hosted search requests and exclude native mirrors.
         Conversation tokens use the bill's chat/user scope, including stopped
         and replaced runs and metadata requests, excluding inherited branches.
+        Model rows reuse those receipts; no charge is reconstructed from the
+        visible history, and amounts below display precision are omitted.
         """
 
         with _db_context(db) as session:
             anchor = (
                 session.query(AgentRun)
+                .options(load_only(AgentRun.id, AgentRun.chat_id))
                 .filter(
                     AgentRun.session_id == session_id,
                     AgentRun.user_id == user_id,
@@ -3496,7 +3532,13 @@ class AgentsTable:
             if anchor is None:
                 return {"state": "empty"}
 
-            scope = session.query(AgentRun).filter(AgentRun.user_id == user_id)
+            # Billing only needs the selected options, not each run's full
+            # prompt/tool configuration. Project the JSON member in the DB.
+            scope = session.query(
+                AgentRun.id, AgentRun.model_id, AgentRun.status,
+                AgentRun.current_turn,
+                AgentRun.config["generation_options"].label("generation_options"),
+            ).filter(AgentRun.user_id == user_id)
             scope = (
                 scope.filter(AgentRun.chat_id == anchor.chat_id)
                 if anchor.chat_id is not None
@@ -3507,6 +3549,13 @@ class AgentsTable:
             run_ids = [run.id for run in runs]
             rows = (
                 session.query(AgentUsage)
+                .options(load_only(
+                    AgentUsage.id, AgentUsage.run_id, AgentUsage.step_key,
+                    AgentUsage.provider_usage, AgentUsage.cost,
+                    AgentUsage.uncached_input_tokens, AgentUsage.cache_read_tokens,
+                    AgentUsage.cache_write_tokens, AgentUsage.output_tokens,
+                    AgentUsage.total_tokens,
+                ))
                 .filter(AgentUsage.run_id.in_(run_ids), AgentUsage.user_id == user_id)
                 .order_by(AgentUsage.created_at.asc(), AgentUsage.id.asc())
                 .all()
@@ -3525,11 +3574,16 @@ class AgentsTable:
                     "currency": "CNY",
                 }
 
-            def total_for(items: list[AgentUsage]) -> tuple[Optional[Decimal], bool]:
+            run_models = {run.id: run.model_id for run in runs}
+
+            def total_for(
+                items: list[AgentUsage],
+                model_totals: Optional[dict[str, Decimal]] = None,
+            ) -> tuple[Optional[Decimal], bool]:
                 total = Decimal(0)
                 settled = False
                 pending = False
-                receipts: dict[str, tuple[Optional[Decimal], bool]] = {}
+                receipts: dict[str, tuple[Optional[Decimal], bool, str]] = {}
                 for item in items:
                     provider_usage = (
                         item.provider_usage
@@ -3543,12 +3597,18 @@ class AgentsTable:
                     source = provider_usage.get("new_api_billing_source") or cost.get(
                         "new_api_billing_source"
                     )
+                    model = (
+                        provider_usage.get("wanglab_credit_model_id")
+                        or (stored_new_api_log(provider_usage) or {}).get("model_name")
+                        or (receipts[request_id][2] if request_id in receipts else None)
+                        or run_models[item.run_id]
+                    )
                     if (
                         provider_usage.get("new_api_billing_pending") is True
                         or cost.get("new_api_billing_pending") is True
                     ):
                         if request_id:
-                            receipts.setdefault(request_id, (None, True))
+                            receipts.setdefault(request_id, (None, True, model))
                         else:
                             pending = True
                         continue
@@ -3556,15 +3616,17 @@ class AgentsTable:
                         continue
                     price = _settled_usage_price(cost)
                     if price is None:
-                        receipts.setdefault(request_id, (None, True))
+                        receipts.setdefault(request_id, (None, True, model))
                         continue
-                    receipts[request_id] = (price, False)
-                for price, waiting in receipts.values():
+                    receipts[request_id] = (price, False, model)
+                for price, waiting, model in receipts.values():
                     pending = pending or waiting
                     if price is None:
                         continue
                     total += price
                     settled = True
+                    if model_totals is not None:
+                        model_totals[model] = model_totals.get(model, Decimal(0)) + price
                 return (total if settled else None), pending
 
             rows_by_run: dict[str, list[AgentUsage]] = {}
@@ -3587,7 +3649,7 @@ class AgentsTable:
                     AgentEvent.turn > 0,
                 ).distinct()
             } if without_receipts else set()
-            visible_runs: dict[int, AgentRun] = {}
+            visible_runs = {}
             for run in runs:
                 if run.id not in rows_by_run and run.id not in admitted_runs:
                     continue
@@ -3604,9 +3666,12 @@ class AgentsTable:
             turn_options = {}
             turn_cost, turn_pending = total_for(rows_by_run.get(latest.id, []))
             for turn, run in visible_runs.items():
-                options = (run.config or {}).get("generation_options")
+                options = run.generation_options
                 if isinstance(options, dict):
                     projected = {"model": run.model_id}
+                    effort = options.get("reasoningEffort")
+                    if isinstance(effort, str) and effort:
+                        projected["reasoningEffort"] = effort
                     image = options.get("imageGeneration")
                     if isinstance(image, dict):
                         from open_webui.utils.image_generation import normalize_image_options
@@ -3624,7 +3689,13 @@ class AgentsTable:
                     usage = _settled_token_usage(turn_rows)
                     if usage is not None:
                         turn_usages[str(turn)] = usage
-            conversation_cost, conversation_pending = total_for(rows)
+            model_totals: dict[str, Decimal] = {}
+            conversation_cost, conversation_pending = total_for(rows, model_totals)
+            model_costs = {
+                model: _decimal_text(cost)
+                for model, cost in model_totals.items()
+                if cost >= Decimal("0.000001")
+            }
             conversation_usage = _settled_token_usage(rows, require_complete=False)
             pending = (
                 active
@@ -3642,6 +3713,7 @@ class AgentsTable:
                 **({"turnUsages": turn_usages} if turn_usages else {}),
                 **({"turnOptions": turn_options} if turn_options else {}),
                 "conversationCost": _decimal_text(conversation_cost or Decimal(0)),
+                **({"modelCosts": model_costs} if model_costs else {}),
                 **({"conversationUsage": conversation_usage} if conversation_usage is not None else {}),
                 "currency": "CNY",
             }

@@ -1475,12 +1475,23 @@ class ChatTable:
             return None
 
     def get_chat_by_id_and_user_id(
-        self, id: str, user_id: str, db: Optional[Session] = None
+        self, id: str, user_id: str, db: Optional[Session] = None, *, max_payload_chars: Optional[int] = None
     ) -> Optional[ChatModel]:
         try:
             with get_db_context(db) as db:
+                if max_payload_chars is not None:
+                    # Inspect size in SQL before the ORM deserializes an old transcript.
+                    size = db.query(func.length(Chat.chat.cast(Text))).filter(Chat.id == id, Chat.user_id == user_id).scalar()
+                    if size is not None and size > max_payload_chars:
+                        raise ValueError("Conversation is too large to preview")
                 chat = db.query(Chat).filter_by(id=id, user_id=user_id).first()
+                if chat is None:
+                    return None
                 return ChatModel.model_validate(chat)
+        except ValueError:
+            if max_payload_chars is not None:
+                raise
+            return None
         except Exception:
             return None
 
@@ -1839,12 +1850,29 @@ class ChatTable:
     ) -> Optional[ChatModel]:
         try:
             with get_db_context(db) as db:
-                chat = db.get(Chat, id)
+                chat = db.query(Chat).filter(Chat.id == id, Chat.user_id == user_id).with_for_update().first()
+                if chat is None:
+                    return None
                 chat.folder_id = folder_id
                 chat.updated_at = int(time.time())
                 chat.pinned = False
                 if folder_id is not None:
                     chat.archived = False
+                from open_webui.models.agents import AgentSession
+
+                session = db.query(AgentSession).filter(
+                    AgentSession.chat_id == id, AgentSession.user_id == user_id,
+                ).with_for_update().first()
+                if session is not None:
+                    state = dict(session.context_state or {})
+                    state["workspace_folder_selected"] = True
+                    if folder_id is None:
+                        state.pop("workspace_folder_id", None)
+                    else:
+                        state["workspace_folder_id"] = folder_id
+                    session.context_state = state
+                    session.context_version += 1
+                    session.updated_at = int(time.time() * 1000)
                 db.commit()
                 db.refresh(chat)
                 return ChatModel.model_validate(chat)

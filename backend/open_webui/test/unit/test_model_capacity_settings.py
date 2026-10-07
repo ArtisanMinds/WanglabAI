@@ -29,17 +29,36 @@ def test_model_capacity_and_compaction_threshold_are_independent():
 
 def test_capacity_only_override_does_not_become_recommended_output():
     assert _dsh_profile_overrides({"meta": {"max_output_tokens": 32_000}})[1] == {
-        "maxTokens": 32_000, "defaultMaxTokens": None, "compactionThresholdTokens": 220_000,
+        "maxTokens": 32_000, "defaultMaxTokens": None,
     }
 
 
 def test_default_context_and_compaction_respect_a_smaller_model_capacity():
     assert get_context_limits("managed") == (256_000, 220_000)
-    assert _dsh_profile_overrides({})[1]["compactionThresholdTokens"] == 220_000
+    assert "compactionThresholdTokens" not in _dsh_profile_overrides({})[1]
     model = {"meta": {"max_context_tokens": 128_000, "recommended_context_tokens": 256_000}}
     assert _model_context_window("legacy", model) == 128_000
     assert _dsh_profile_overrides(model)[1]["compactionThresholdTokens"] == 110_000
     assert get_context_limits("legacy", model["meta"]) == (128_000, 110_000)
+
+
+@pytest.mark.parametrize("model_id", ["gpt-4o-mini", "custom-model"])
+def test_unconfigured_capacity_preserves_native_catalog_compaction(model_id):
+    from open_webui.routers.dsh_web import _managed_catalog_profile
+
+    model = {"id": model_id, "api_type": "openai", "catalogProvider": "openai"}
+    profile = _managed_catalog_profile(model_id, model)["models"][0]
+    assert "contextWindow" not in profile
+    assert "compactionThresholdTokens" not in profile
+    assert "compactionThresholdTokens" not in _dsh_profile_overrides(model)[1]
+
+    model["meta"] = {"max_context_tokens": 128_000}
+    profile = _managed_catalog_profile(model_id, model)["models"][0]
+    assert profile["contextWindow"] == 128_000
+    assert profile["compactionThresholdTokens"] == 110_000
+
+    model["meta"]["compaction_threshold_tokens"] = 90_000
+    assert _managed_catalog_profile(model_id, model)["models"][0]["compactionThresholdTokens"] == 90_000
 
 
 def test_context_lookup_uses_the_saved_compaction_threshold():

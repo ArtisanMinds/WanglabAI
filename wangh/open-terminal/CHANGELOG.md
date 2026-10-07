@@ -4,6 +4,54 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.14.0] - 2026-09-23
+
+### Fixed
+
+- Apps connecting to the MCP server over the network must now provide your Open Terminal API key. Previously, they could run commands and access files without providing the key. Connections with a missing or incorrect key are now rejected. If you had the MCP server enabled for network connections, update to the latest release.
+
+## [0.13.0] - 2026-09-13
+
+### Added
+
+- Assistants in Open WebUI can now use skills installed in your terminal's home folder. Requires Open WebUI 0.11.4.
+- Skills are loaded from the `.agents/skills`, `.cptr/skills`, `.claude/skills`, and `.codex/skills` folders. Skills with the same name appear only once.
+- Assistants can read each skill's instructions and see a list of its supporting files, including scripts and reference documents.
+
+## [0.12.5] - 2026-09-08
+
+### Added
+
+- Connected apps can now compare two files without changing either original. Results include added and removed lines, line numbers, nearby text, and highlights of changed words.
+- File comparison supports plain text, PDF, Word, Excel, PowerPoint, OpenDocument, RTF, EPUB books, and saved email messages. It compares readable text and cell values, with notices explaining which content is left out, such as formatting, images, formulas, and attachments.
+- Comparisons can ignore differences in spaces and tabs. Relative file names are resolved from the current terminal session's folder.
+- Comparisons report encrypted PDFs, PDF pages with no readable text, and EPUB chapters that cannot be read. Files over 50 MiB or text over 2 million characters or 50,000 lines are rejected instead of returning a partial comparison. Comparisons stop after 60 seconds or when the connection closes.
+
+### Fixed
+
+- Reading Word files now keeps paragraphs and tables in their original order instead of moving all tables to the end.
+- Reading Word files now includes tracked insertions and excludes tracked deletions, including deleted table rows and cells. Moved text appears in its new location, and deleting a paragraph break joins the surrounding text. The original file is unchanged.
+
+### Changed
+
+- Added automatic publishing to PyPI when a new version reaches the main branch. Versions already available on PyPI are skipped.
+
+## [0.12.4] - 2026-09-06
+
+### Added
+
+- Assistants can now read recent output and send text to your connected terminal in the current chat, including answering prompts from a running program. Requires Open WebUI 0.11.4.
+
+### Fixed
+
+- Terminal and background command lists now show only entries belonging to the current user and chat. Other users and chats cannot read their output, send them input, or stop them through these controls.
+- Opening another terminal in the same chat no longer replaces the first terminal's saved entry.
+- A second connection to an already connected terminal is now rejected, preventing the two connections from splitting its output.
+- Sending a large amount of text to a busy terminal no longer drops the unwritten portion. Text sent at the same time is handled in order without mixing the requests together.
+- Stopped background commands remain available for five minutes so you can check their output and exit code. They stay marked as killed instead of changing to done.
+- Checking for new command output after reading only the latest lines no longer repeats older output. Checks also keep their place when an oversized log has its oldest output removed, and report when output was discarded.
+- Reading command output while an oversized log is being shortened no longer returns a partially rewritten log. Commands are marked done only after their final output has been saved, including when the log was shortened during the run.
+
 ## [0.12.3] - 2026-08-27
 
 ### Added

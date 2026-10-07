@@ -1,7 +1,7 @@
 <div class="_markdown_404681">
   <p>
     #text "Trusted commands stay off: "
-    <span>
+    <span data-math-source="$\\href{javascript:alert(1)}{unsafe}$">
       <span class="katex">
         <span class="katex-mathml">
           <math xmlns="http://www.w3.org/1998/Math/MathML">
@@ -21,9 +21,9 @@
     #text "."
   <p>
     #text "Unbalanced errors render the error arm: "
-    <span class="_mathSource_404681">
+    <span class="_mathSource_404681" data-math-source="$\\frac{$">
       #text "$\\frac{$"
-  <div class="_tableScroll_404681">
+  <div class="_tableScroll_404681" tabindex="0">
     <table>
       <thead>
         <tr>
@@ -34,7 +34,7 @@
       <tbody>
         <tr>
           <td>
-            <span>
+            <span data-math-source="$\\theta$">
               <span class="katex">
                 <span class="katex-mathml">
                   <math xmlns="http://www.w3.org/1998/Math/MathML">
@@ -50,7 +50,7 @@
                     <span class="mord mathnormal" style="margin-right:0.0278em;">
                       #text "θ"
           <td>
-            <span>
+            <span data-math-source="\\(\\frac{1}{5}\\)">
               <span class="katex">
                 <span class="katex-mathml">
                   <math xmlns="http://www.w3.org/1998/Math/MathML">
@@ -93,7 +93,7 @@
                             <span class="vlist" style="height:0.345em;">
                               <span>
                       <span class="mclose nulldelimiter">
-  <span class="_mathBlock_404681">
+  <span class="_mathBlock_404681" data-math-source="$$\n\\sqrt{2}\n$$">
     <span class="katex-display">
       <span class="katex">
         <span class="katex-mathml">

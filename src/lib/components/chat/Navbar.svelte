@@ -8,8 +8,6 @@
 	import UserMenu from '$lib/components/layout/Sidebar/UserMenu.svelte';
 	import Banner from '../common/Banner.svelte';
 	import Sidebar from '../icons/Sidebar.svelte';
-	import FolderOpen from '../icons/FolderOpen.svelte';
-	import Terminal from '../icons/Terminal.svelte';
 
 	import ChatPlus from '../icons/ChatPlus.svelte';
 	import { WEBUI_API_BASE_URL } from '$lib/constants';
@@ -20,7 +18,7 @@
 	export let chat;
 	export let showDshUtilities = false;
 	export let overlay = true;
-	export let onOpenDshPanel: (panel: 'workspace' | 'terminal') => void = () => {};
+	export let onOpenDshPanel: (panel: 'sidebar') => void = () => {};
 
 	let closedBannerIds = [];
 </script>
@@ -95,24 +93,14 @@
 					{/if}
 
 					{#if showDshUtilities}
-						<Tooltip content={$i18n.t('Files')}>
+						<Tooltip content={$i18n.t('Toggle Sidebar')}>
 							<button
 								type="button"
 								class="flex size-9 shrink-0 items-center justify-center rounded-lg transition hover:bg-gray-50 dark:hover:bg-gray-850"
-								on:click={() => onOpenDshPanel('workspace')}
-								aria-label={$i18n.t('Files')}
+								on:click={() => onOpenDshPanel('sidebar')}
+								aria-label={$i18n.t('Toggle Sidebar')}
 							>
-								<FolderOpen className="size-[18px]" />
-							</button>
-						</Tooltip>
-						<Tooltip content={$i18n.t('Open terminal')}>
-							<button
-								type="button"
-								class="flex size-9 shrink-0 items-center justify-center rounded-lg transition hover:bg-gray-50 dark:hover:bg-gray-850"
-								on:click={() => onOpenDshPanel('terminal')}
-								aria-label={$i18n.t('Open terminal')}
-							>
-								<Terminal className="size-[18px]" />
+								<Sidebar className="size-5 -scale-x-100" />
 							</button>
 						</Tooltip>
 					{/if}

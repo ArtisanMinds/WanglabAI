@@ -4,8 +4,8 @@
     "dsh": {
       "upstream_url": "https://github.com/deepseek-ai/deepseek-harness.git",
       "tracking_ref": "refs/heads/master",
-      "commit": "141eb6fef83422698aef7a981029e843e8161534",
-      "version": "0.1.0-rc.10",
+      "commit": "5badb15009ae1756c3afe0ae0cef1faafc290ccc",
+      "version": "0.2.1-alpha.1",
       "version_file": "apps/cli/package.json",
       "version_format": "json",
       "destination": "wangh/dsh",
@@ -31,14 +31,15 @@
         "**/*contract-probe-*",
         ".dsh-build/",
         "scripts/staged-lint-probe-*.ts",
-        "*.tsbuildinfo"
+        "*.tsbuildinfo",
+        "native/system/packages/*/bin/**"
       ]
     },
     "terminals": {
       "upstream_url": "https://github.com/open-webui/terminals.git",
       "tracking_ref": "refs/heads/main",
-      "commit": "f4105f845e98cc29c56dc46a789ca4c6082eea9f",
-      "version": "0.2.1",
+      "commit": "80c6cc8958439c0b10f260b83527e29e8a51d916",
+      "version": "0.2.4",
       "version_file": "pyproject.toml",
       "version_format": "toml",
       "destination": "wangh/terminals",
@@ -59,8 +60,8 @@
     "open-terminal": {
       "upstream_url": "https://github.com/open-webui/open-terminal.git",
       "tracking_ref": "refs/heads/main",
-      "commit": "c0273cc39ef337dd5f05f245addd9e739f1866a8",
-      "version": "0.12.3",
+      "commit": "b58442aa8599755525878f917b621e0145b0e8f7",
+      "version": "0.14.0",
       "version_file": "pyproject.toml",
       "version_format": "toml",
       "destination": "wangh/open-terminal",

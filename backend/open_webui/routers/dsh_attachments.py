@@ -3,19 +3,20 @@
 import asyncio
 import base64
 import errno
+import hashlib
 import os
 import shutil
 import tempfile
 import time
 import uuid
-from pathlib import Path
-from urllib.parse import quote
+from pathlib import Path, PurePosixPath
+from urllib.parse import urlencode
 
 import httpx
+import aiohttp
 from fastapi import APIRouter, Depends, HTTPException, Request, UploadFile
-from fastapi.responses import StreamingResponse
+from fastapi.responses import Response
 from sqlalchemy.exc import OperationalError
-from starlette.background import BackgroundTask
 from starlette.datastructures import UploadFile as StarletteUploadFile
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.formparsers import MultiPartException
@@ -24,6 +25,7 @@ from open_webui.config import UPLOAD_DIR
 from open_webui.internal.db import get_db
 from open_webui.models.files import File as FileRecord, FileForm, Files
 from open_webui.utils.auth import get_verified_user
+from open_webui.utils.opened_file_response import OpenedFileResponse
 from open_webui.utils.upload_limits import (
     MAX_UPLOAD_BYTES, UPLOAD_TOO_LARGE, bounded_upload_request, validate_upload_headers,
 )
@@ -75,6 +77,11 @@ async def stage_attachment(
     filename = os.path.basename((file.filename or "").replace("\\", "/"))
     if filename in {"", ".", ".."} or "\x00" in filename:
         raise HTTPException(status_code=400, detail="Invalid filename")
+    from open_webui.routers.agent_files import _relative_path
+
+    relative_path = _relative_path(request.query_params.get("relative_path") or filename)
+    if PurePosixPath(relative_path).name != filename:
+        raise HTTPException(status_code=400, detail="Invalid attachment path")
     def store():
         attachment_id = str(uuid.uuid4())
         directory = Path(UPLOAD_DIR) / ".composer"
@@ -100,7 +107,8 @@ async def stage_attachment(
                 id=attachment_id,
                 filename=filename,
                 path=str(path),
-                meta={"name": filename, "content_type": file.content_type, "size": size, "data": {_DRAFT_MARKER: True}},
+                meta={"name": filename, "content_type": file.content_type, "size": size,
+                      "data": {_DRAFT_MARKER: True, "relative_path": relative_path}},
             ))
             if saved is None:
                 raise HTTPException(status_code=500, detail="Attachment could not be saved")
@@ -112,10 +120,10 @@ async def stage_attachment(
             raise
 
     saved = await asyncio.to_thread(store)
-    return {"id": saved.id, "name": saved.filename, "size": saved.meta["size"]}
+    return {"id": saved.id, "name": saved.filename, "size": saved.meta["size"], "relative_path": relative_path}
 
 
-@router.get("/attachments/{attachment_id}/content")
+@router.api_route("/attachments/{attachment_id}/content", methods=["GET", "HEAD"])
 async def download_attachment(attachment_id: str, user=Depends(get_verified_user)):
     file = await asyncio.to_thread(_owned_attachment, attachment_id, user)
     try:
@@ -123,25 +131,100 @@ async def download_attachment(attachment_id: str, user=Depends(get_verified_user
     except FileNotFoundError as error:
         raise HTTPException(status_code=404, detail="Attachment not found") from error
 
-    async def stream():
-        try:
-            while chunk := await asyncio.to_thread(source.read, 1024 * 1024):
-                yield chunk
-        finally:
-            source.close()
-
-    # An opened download can finish even when the composer removes its cache.
-    return StreamingResponse(
-        stream(),
+    return OpenedFileResponse(
+        source,
         media_type="application/octet-stream",
-        background=BackgroundTask(source.close),
+        filename=file.filename,
+        content_disposition_type="attachment",
         headers={
-            "Content-Length": str(os.fstat(source.fileno()).st_size),
-            "Content-Disposition": f"attachment; filename*=UTF-8''{quote(file.filename, safe='')}",
             "Cache-Control": "private, no-store",
             "X-Content-Type-Options": "nosniff",
         },
     )
+
+
+@router.api_route("/attachments/{attachment_id}/office", methods=["GET", "HEAD"])
+async def preview_office_attachment(request: Request, attachment_id: str, user=Depends(get_verified_user)):
+    """Convert a draft in its owner's Executor; original bytes never enter chat history."""
+    from open_webui.routers.dsh_web import (
+        _get_proxy_session, _resolve_terminal_target, _terminal_target,
+        _upstream_url, _WorkspaceDownloadResponse, _WORKSPACE_FILE_MAX_BYTES,
+    )
+
+    file = await asyncio.to_thread(_owned_attachment, attachment_id, user)
+    if Path(file.filename).suffix.lower() not in {".doc", ".docx", ".ppt", ".pptx"}:
+        raise HTTPException(415, "Unsupported Office document")
+    try:
+        source = await asyncio.to_thread(open, file.path, "rb")
+    except FileNotFoundError as error:
+        raise HTTPException(404, "Attachment not found") from error
+    try:
+        stat = os.fstat(source.fileno())
+        size = stat.st_size
+        if size > _WORKSPACE_FILE_MAX_BYTES:
+            raise HTTPException(413, "File is too large to preview")
+        target = _terminal_target(await _resolve_terminal_target(request, user))
+        session = await _get_proxy_session()
+        key = hashlib.sha256(repr((file.id, file.filename, stat.st_dev, stat.st_ino, size,
+                                  stat.st_mtime_ns, stat.st_ctime_ns)).encode()).hexdigest()
+        headers = {**target.headers,
+                   **{key: value for key, value in request.headers.items() if key.lower() in {"range", "if-range"}}}
+        timeout = aiohttp.ClientTimeout(total=None, connect=15, sock_read=90)
+        upstream = await session.request(
+            request.method, _upstream_url(target, "files/preview", urlencode({"key": key})),
+            headers=headers, timeout=timeout,
+        )
+
+        async def original():
+            while chunk := await asyncio.to_thread(source.read, 1024 * 1024):
+                yield chunk
+
+        if upstream.status == 404:
+            upstream.release()
+            upstream = await session.request(
+                "POST", _upstream_url(target, "files/preview", urlencode({"filename": file.filename, "key": key})),
+                data=original(),
+                headers={**headers, "Content-Type": "application/octet-stream", "Content-Length": str(size)},
+                timeout=timeout,
+            )
+    finally:
+        source.close()
+    if upstream.status not in {200, 206, 400, 416}:
+        upstream.release()
+        raise HTTPException(upstream.status if upstream.status in {413, 422, 429, 503, 504} else 502,
+                            "Office document could not be previewed")
+    response = _WorkspaceDownloadResponse(upstream, file.filename, inline_pdf=True)
+    if request.method == "HEAD":
+        upstream.release()
+        return Response(status_code=upstream.status, headers=dict(response.headers))
+    return response
+
+
+@router.api_route("/attachments/{attachment_id}/pdf", methods=["GET", "HEAD"])
+async def preview_pdf_attachment(attachment_id: str, user=Depends(get_verified_user)):
+    """Let the native reader request PDF byte ranges without Base64 or an Executor."""
+    from open_webui.routers.dsh_web import _WORKSPACE_FILE_MAX_BYTES
+
+    file = await asyncio.to_thread(_owned_attachment, attachment_id, user)
+    if Path(file.filename).suffix.lower() != ".pdf":
+        raise HTTPException(status_code=415, detail="Only PDF files support inline preview")
+    try:
+        source = await asyncio.to_thread(open, file.path, "rb")
+    except FileNotFoundError as error:
+        raise HTTPException(status_code=404, detail="Attachment not found") from error
+    try:
+        if os.fstat(source.fileno()).st_size > _WORKSPACE_FILE_MAX_BYTES:
+            raise HTTPException(status_code=413, detail="File is too large to preview")
+        return OpenedFileResponse(
+            source,
+            media_type="application/pdf",
+            filename=file.filename,
+            content_disposition_type="inline",
+            headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"},
+        )
+    except BaseException:
+        source.close()
+        raise
 
 
 @router.get("/attachments/{attachment_id}/preview")
@@ -241,7 +324,11 @@ async def commit_attachment(
                 return {"type": "http.request", "body": chunk or b"", "more_body": chunk is not None}
 
             scope = dict(request.scope)
-            scope["query_string"] = b""
+            from open_webui.routers.agent_files import _relative_path
+
+            relative = _relative_path(data.get("relative_path") or record.filename)
+            directory = str(PurePosixPath(context.workspace_root) / PurePosixPath(relative).parent)
+            scope["query_string"] = urlencode({"directory": directory}).encode()
             scope["headers"] = [
                 (name, value) for name, value in scope.get("headers", [])
                 if name.lower() not in {b"content-type", b"content-length"}

@@ -165,6 +165,32 @@ export const MARKET_SKILLS = [
 		]
 	},
 	{
+		id: 'short-drama',
+		name: 'Drama Skills',
+		icon: 'drama',
+		description: 'Develop an idea or source material into episode scripts, visual references, storyboards, and image or video prompts.',
+		input: 'An idea, source story, existing script, or drama project with your audience and style.',
+		output: 'Editable scripts, visual plans, storyboards, prompts, and review notes in this workspace.',
+		examples: [
+			{
+				title: 'Start a short drama',
+				prompt: 'Develop my idea into a short drama for a vertical screen. Identify the audience, main conflict, characters, and episode outline, then write the first episode. Save the project and editable documents in this workspace.'
+			},
+			{
+				title: 'Adapt source material',
+				prompt: 'Analyze the attached story for a short drama adaptation. Preserve its key facts and character motivations, propose an episode outline, and write the first episode. Read the source in manageable sections and keep source references in the project.'
+			},
+			{
+				title: 'Plan shots and prompts',
+				prompt: 'Create visual references, a storyboard, and image and video prompts from this script. Keep characters, costumes, props, shot timing, and reference images consistent. Deliver editable documents in this workspace; this task only prepares the prompts.'
+			},
+			{
+				title: 'Review a drama project',
+				prompt: 'Review this drama project for story clarity, character continuity, shot timing, and agreement between the script, storyboard, and prompts. Identify concrete locations and propose revisions while preserving the original documents.'
+			}
+		]
+	},
+	{
 		id: 'wechat-article-writer',
 		name: 'WeChat articles',
 		icon: 'article',

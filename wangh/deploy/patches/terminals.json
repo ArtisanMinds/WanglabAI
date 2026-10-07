@@ -2,11 +2,11 @@
   "schema": 1,
   "source": "terminals",
   "repository": "https://github.com/open-webui/terminals.git",
-  "upstream_commit": "f4105f845e98cc29c56dc46a789ca4c6082eea9f",
-  "version": "0.2.1",
+  "upstream_commit": "80c6cc8958439c0b10f260b83527e29e8a51d916",
+  "version": "0.2.4",
   "patch_level": "wanglab-1",
-  "patch_sha256": "a1d3514097b8d823dcf6bf12e2ca3bc3a30fe3ca1bf248cdf13dec853ccd3a90",
-  "source_fingerprint": "dc931231bb164d9c68b7ce890b4c9c634b91e45671308f8af2dee2e1ead17af8",
+  "patch_sha256": "7ab5168756a03a7cfdfe4908ed0dfdf7432ee19fdfc7e1b933bd5e3a754598be",
+  "source_fingerprint": "267c8739323a808e833eef40ec3015912df33603c370904a653f6635da7f1f2a",
   "files": [
     ".github/pull_request_template.md",
     ".github/workflows/docker-build.yml",
@@ -21,7 +21,6 @@
     "tests/test_auth.py",
     "tests/test_idle_reaper.py",
     "tests/test_lifecycle_status.py",
-    "tests/test_wanglab_quota.py",
-    "uv.lock"
+    "tests/test_wanglab_quota.py"
   ]
 }

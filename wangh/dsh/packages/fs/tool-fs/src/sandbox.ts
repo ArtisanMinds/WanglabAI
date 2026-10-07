@@ -13,7 +13,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { ToolExecution } from '@deepseek-ai/dsh-tools'
 import type { SandboxExecutionPolicy, SandboxMode } from '@deepseek-ai/dsh-sandbox'
-import { ESCALATION_TARGETS, approveEscalation, escalationHintMarker, resolveEscalationArgs, sandboxDenialMarker } from '@deepseek-ai/dsh-sandbox'
+import { ESCALATION_TARGETS, approveEscalation, escalationHintMarker, sandboxDenialMarker, sandboxPermissionsDescription, resolveEscalationArgs } from '@deepseek-ai/dsh-sandbox'
 import type { SandboxPolicyService } from '@deepseek-ai/dsh-sandbox-policy'
 import { FsError } from '@deepseek-ai/dsh-fs'
 
@@ -25,7 +25,7 @@ export interface FsEscalationArgs {
 
 /** The schema fields for the escalation arguments, spread into a tool's `parameters` when a confining backend is mounted. */
 export interface EscalationSchemaFields {
-  sandbox_permissions: { type: 'string'; enum: string[]; default: 'use_default'; description: string }
+  sandbox_permissions: { type: 'string'; enum: string[]; description: string }
   justification: { type: 'string'; description: string }
 }
 
@@ -52,23 +52,21 @@ export class FsSandboxController {
   /**
    * The escalation schema fields for a mutating tool's `parameters`. Call it
    * only under a confining backend (guard on {@link escalationModes}); the
-   * enum includes `use_default` and the closed escalation targets. Widening is
-   * checked against the resolved policy at execution.
+   * enum pins the closed target vocabulary, the strict-wider check happens per
+   * call at execution.
    * @returns the two escalation parameter specs.
    */
   schemaFields(): EscalationSchemaFields {
     return {
       sandbox_permissions: {
         type: 'string',
-        enum: ['use_default', ...this.escalationModes],
-        default: 'use_default',
-        description: 'Omit or use "use_default" to keep the current sandbox policy. Request a wider mode '
-          + 'only to retry a file operation the sandbox just denied; requires justification and user approval.',
+        enum: [...this.escalationModes],
+        description: sandboxPermissionsDescription('operation'),
       },
       justification: {
         type: 'string',
-        description: 'Required only for a wider sandbox mode: one sentence for the user explaining '
-          + 'why this exact file operation needs the wider access. Omit or leave empty for use_default.',
+        description: 'Required with sandbox_permissions: one sentence for the user explaining '
+          + 'why this exact file operation needs the wider access. Use the language of the user’s current request.',
       },
     }
   }
@@ -76,9 +74,10 @@ export class FsSandboxController {
   /**
    * The policy to stamp onto this mutation: an approved escalation grant (a
    * strictly wider retry resolved through `ctx.approval` before anything
-   * executes), else the session's standing mode. The calling session's cwd is
-   * always carried as the workspace root. Omitted permissions, `use_default`,
-   * and the current mode preserve the standing policy without an approval ask.
+   * executes), else the session's standing mode. Repeating the standing mode
+   * requires no approval. The calling session's cwd is
+   * always carried as the workspace root. Validates the escalation argument
+   * pairing first.
    * @param toolName - the mutating tool's name, for the approval audit trail.
    * @param args - the call's escalation arguments.
    * @param exec - the tool-execution context (agent, callId, signal).
@@ -96,7 +95,7 @@ export class FsSandboxController {
     }
     const policy = standingPolicy as SandboxExecutionPolicy
     const approvedMode = await approveEscalation(
-      { ...escalation, effectiveMode: policy.mode, subject: 'operation' },
+      { requestedMode: escalation.requestedMode, justification: escalation.justification, effectiveMode: policy.mode, subject: 'operation' },
       {
         approver: this.ctx.get('approval'),
         agent: exec.agent,

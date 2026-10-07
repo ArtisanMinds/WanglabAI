@@ -161,17 +161,6 @@
 			);
 
 			if (res) {
-				currentChatPage.set(1);
-				await chats.set(await getChatList(localStorage.token, $currentChatPage));
-				await pinnedChats.set(await getPinnedChatList(localStorage.token));
-
-				dispatch('change', {
-					action: 'move',
-					chatId,
-					targetFolderId: folderId,
-					chat: res
-				});
-
 				toast.success($i18n.t('Chat moved successfully'));
 			}
 		} else {

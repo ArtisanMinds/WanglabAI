@@ -9,13 +9,14 @@
  */
 
 import { useEffect } from 'react'
-import type { SnapshotStore } from '@deepseek-ai/dsh-client-runtime/client'
+import type { SnapshotStore } from '@deepseek-ai/dsh-client-store'
 import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
-import { IconAgentPresetOutline16 } from '@deepseek-ai/dsh-client-ui-primitives'
+import { IconAgentPresetOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives'
 // Type-only: pulls the ui-conversation SlotMap merge (the header actions).
 import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
+import type {} from '@deepseek-ai/dsh-agent-preset-registry/types'
 import type { AgentPresetSettingsState } from './settings-store.ts'
-import { presetDisplayText, wanghPresetMode } from './locales.ts'
+import { presetDisplayText } from './locales.ts'
 import css from './AgentPresetLabel.module.css'
 
 /** Registration-side business face for the header label. */
@@ -42,7 +43,10 @@ export type AgentPresetLabelProps =
 export function AgentPresetLabel({
   sessionId, useSessions, useAgentPresets, load, t,
 }: AgentPresetLabelProps) {
-  const preset = useSessions(state => state.byId[sessionId]?.agentPreset)
+  const preset = useSessions((state) => {
+    const value = state.byId[sessionId]?.projectionValues?.agentPreset
+    return typeof value === 'string' ? value : undefined
+  })
   const options = useAgentPresets(state => state.options)
 
   useEffect(() => {
@@ -54,29 +58,11 @@ export function AgentPresetLabel({
   if (preset === undefined) return null
 
   const option = options.find(entry => entry.id === preset)
-  // `code` is a legacy system composition kept on the host for compatibility,
-  // but it is intentionally absent from WangH's visible roster.  Do not leak
-  // its internal/PTC name in the session header when an old session replays.
-  if (option === undefined && preset === 'code') return null
   const text = option === undefined ? undefined : presetDisplayText(option, t)
-  const mode = option?.trust !== 'user' ? wanghPresetMode(preset) : undefined
-  const label = option?.trust === 'user'
-    ? `${text?.name ?? preset} · ${t('userTrust')}`
-    : text?.name ?? (mode === 'minimal' ? t('presetMinimalName')
-      : mode === 'standard' ? t('presetStandardName') : preset)
-  const modeClass = mode === 'minimal'
-    ? css.modeMinimal
-    : mode === 'standard'
-      ? css.modeStandard
-      : undefined
   return (
-    <span
-      className={`${css.label}${modeClass === undefined ? '' : ` ${modeClass}`}`}
-      data-mode={mode}
-      title={text?.description ?? t('headerHint')}
-    >
-      <IconAgentPresetOutline16 size={14} className={css.icon} />
-      {label}
+    <span className={css.label} title={text?.description ?? t('headerHint')}>
+      <IconAgentPresetOutlineRegular size={14} className={css.icon} />
+      {text?.name ?? preset}
     </span>
   )
 }

@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import {
 	DSH_DOCX_PREVIEW_REQUEST_MESSAGE,
@@ -10,6 +10,9 @@ import {
 	DSH_MODEL_SELECTED_MESSAGE,
 	DSH_CHAT_FORKED_MESSAGE,
 	DSH_CREATE_FOLDER_MESSAGE,
+	DshDraftWorkspaceSelection,
+	type DshDraftWorkspaceTarget,
+	type DshWorkspaceBinding,
 	dshChatForkedMessage,
 	dshDocxPreviewRequest,
 	dshModelSelectedMessage,
@@ -21,8 +24,132 @@ import {
 	parseDshWorkspaceBinding,
 	renderDshDocxPreview,
 	renderDshPptxPreview,
-	resolveDshSurfaceLocation
+	resolveDshSurfaceLocation,
+	createDshPreferencesMessage
 } from './dshSurface';
+
+describe('draft workspace selection', () => {
+	const binding = (folderId: string | null): DshWorkspaceBinding => ({
+		chatId: 'draft-a', sessionId: `native-${folderId ?? 'default'}`, root: `/${folderId ?? 'default'}`,
+		chatPath: '/', locked: false, projectId: null, folderId, folders: []
+	});
+	function bench() {
+		let current: DshDraftWorkspaceTarget | null = { chatId: 'draft-a', modelId: 'chosen-model', folderId: null, projectId: null };
+		const requests: Array<{ folderId: string | null; signal: AbortSignal; resolve: (binding: DshWorkspaceBinding) => void; reject: (error: Error) => void }> = [];
+		const bind = vi.fn((target: DshDraftWorkspaceTarget, selection: { folderId: string | null }, signal: AbortSignal) => {
+			expect(target.chatId).toBe('draft-a');
+			expect(target.modelId).toBe('chosen-model');
+			return new Promise<DshWorkspaceBinding>((resolve, reject) => requests.push({ ...selection, signal, resolve, reject }));
+		});
+		const bound = vi.fn((next: DshWorkspaceBinding) => { current = { ...current!, folderId: next.folderId ?? null, projectId: next.projectId }; });
+		const failed = vi.fn();
+		const selection = new DshDraftWorkspaceSelection({ current: () => current, bind, bound, failed });
+		return { selection, requests, bind, bound, failed, admit: () => { current = null; selection.reset(); } };
+	}
+	it('does not request the active folder or repeat the same in-flight selection', async () => {
+		const b = bench();
+		await b.selection.select({ folderId: null, projectId: null });
+		expect(b.bind).not.toHaveBeenCalled();
+		const settled = b.selection.select({ folderId: 'folder-a', projectId: null });
+		await vi.waitFor(() => { expect(b.requests).toHaveLength(1); });
+		void b.selection.select({ folderId: 'folder-a', projectId: null });
+		b.requests[0].resolve(binding('folder-a'));
+		await settled;
+		await b.selection.select({ folderId: 'folder-a', projectId: null });
+		expect(b.bind).toHaveBeenCalledOnce();
+		expect(b.bound).toHaveBeenCalledOnce();
+		expect(b.bound).toHaveBeenCalledWith(binding('folder-a'));
+	});
+	it('serializes rapid selections and applies only the latest, including a return to the original folder', async () => {
+		const b = bench();
+		const settled = b.selection.select({ folderId: 'folder-a', projectId: null });
+		await vi.waitFor(() => { expect(b.requests).toHaveLength(1); });
+		void b.selection.select({ folderId: 'folder-b', projectId: null });
+		void b.selection.select({ folderId: null, projectId: null });
+		expect(b.requests).toHaveLength(1);
+		b.requests[0].resolve(binding('folder-a'));
+		await vi.waitFor(() => { expect(b.requests).toHaveLength(2); });
+		expect(b.requests.map(request => request.folderId)).toEqual(['folder-a', null]);
+		expect(b.requests[0].signal.aborted).toBe(false);
+		expect(b.bound).not.toHaveBeenCalled();
+		b.requests[1].resolve(binding(null));
+		await settled;
+		expect(b.bound).toHaveBeenCalledOnce();
+		expect(b.bound).toHaveBeenCalledWith(binding(null));
+	});
+	it('retires late workspace responses after the first prompt and ignores history selection', async () => {
+		const b = bench();
+		const settled = b.selection.select({ folderId: 'folder-a', projectId: null });
+		await vi.waitFor(() => { expect(b.requests).toHaveLength(1); });
+		b.admit();
+		expect(b.requests[0].signal.aborted).toBe(true);
+		b.requests[0].resolve(binding('folder-a'));
+		await settled;
+		await b.selection.select({ folderId: 'folder-b', projectId: null });
+		expect(b.bind).toHaveBeenCalledOnce();
+		expect(b.bound).not.toHaveBeenCalled();
+		expect(b.failed).not.toHaveBeenCalled();
+	});
+	it('keeps the draft after a failed bind and allows a retry', async () => {
+		const b = bench();
+		const first = b.selection.select({ folderId: 'folder-a', projectId: null });
+		await vi.waitFor(() => { expect(b.requests).toHaveLength(1); });
+		b.requests[0].reject(new Error('Unavailable'));
+		await first;
+		expect(b.failed).toHaveBeenCalledOnce();
+		const retry = b.selection.select({ folderId: 'folder-a', projectId: null });
+		await vi.waitFor(() => { expect(b.requests).toHaveLength(2); });
+		b.requests[1].resolve(binding('folder-a'));
+		await retry;
+		expect(b.bound).toHaveBeenCalledOnce();
+		expect(b.bound).toHaveBeenCalledWith(binding('folder-a'));
+	});
+	it('does not lose a different folder queued immediately after the current folder', async () => {
+		const b = bench();
+		void b.selection.select({ folderId: null, projectId: null });
+		const settled = b.selection.select({ folderId: 'folder-a', projectId: null });
+		await vi.waitFor(() => { expect(b.requests).toHaveLength(1); });
+		expect(b.requests[0].folderId).toBe('folder-a');
+		b.requests[0].resolve(binding('folder-a'));
+		await settled;
+		expect(b.bind).toHaveBeenCalledOnce();
+		expect(b.bound).toHaveBeenCalledWith(binding('folder-a'));
+	});
+});
+
+it('builds one complete preference payload for live and inspection frames', () => {
+	const payload = createDshPreferencesMessage('dark', {
+		textScale: 1.3, highContrastMode: true, widescreenMode: false, chatWidth: 'wide',
+		ctrlEnterToSend: true, largeTextAsFile: true, pastedTextCharacterLimit: 1500,
+		busyEnterBehavior: 'steer', transcriptView: 'compact', wrapCodeBlocks: true,
+		collapseCodeBlocks: true, renderCodeBlocks: true, expandDetails: true,
+		renderMarkdownInPreviews: false,
+		pinnedModels: ['a'], modelOrder: ['b']
+	}, '/bg.png', 'zh-CN');
+	expect(payload).toEqual({
+		type: 'wangh:dsh:preferences', locale: 'zh', theme: 'dark', textScale: 1.25,
+		highContrastMode: true, widescreenMode: false, chatWidth: 'wide',
+		ctrlEnterToSend: true, largeTextAsFile: true, pastedTextCharacterLimit: 1024,
+		busyEnterBehavior: 'steer', transcriptView: 'compact', wrapCodeBlocks: true,
+		collapseCodeBlocks: true, renderCodeBlocks: true, expandDetails: true,
+		renderMarkdownInPreviews: false,
+		pinnedModels: ['a'], modelOrder: ['b'], backgroundImageUrl: '/bg.png'
+	});
+});
+
+it('uses the same defaults and legacy width fallback for every frame', () => {
+	expect(createDshPreferencesMessage('system', {}, '', 'en-GB')).toEqual({
+		type: 'wangh:dsh:preferences', locale: 'en', theme: 'system', textScale: 1,
+		highContrastMode: false, widescreenMode: false, chatWidth: 'standard',
+		ctrlEnterToSend: false, largeTextAsFile: true, pastedTextCharacterLimit: 512,
+		busyEnterBehavior: 'queue', transcriptView: 'normal', wrapCodeBlocks: false,
+		collapseCodeBlocks: false, renderCodeBlocks: false, expandDetails: false,
+		renderMarkdownInPreviews: true,
+		pinnedModels: [], modelOrder: [], backgroundImageUrl: ''
+	});
+	expect(createDshPreferencesMessage('light', { widescreenMode: true }, '', 'en').chatWidth).toBe('full');
+	expect(createDshPreferencesMessage('light', { widescreenMode: true, chatWidth: 'wide' }, '', 'en').chatWidth).toBe('wide');
+});
 
 it('opens folder creation only from the currently bound same-origin frame', () => {
 	const frame = {} as Window;
@@ -129,7 +256,7 @@ describe('resolveDshSurfaceLocation', () => {
 		expect(rebound.url).toBe(initial.url);
 	});
 
-	it('creates a new document when the embedding language changes', () => {
+	it('preserves the resident document when the embedding language changes', () => {
 		const initial = resolveDshSurfaceLocation(null, {
 			apiBaseUrl: '/api/v1',
 			chatId: 'chat-a',
@@ -147,11 +274,11 @@ describe('resolveDshSurfaceLocation', () => {
 		expect(localized).toEqual({
 			chatId: 'chat-a',
 			locale: 'zh',
-			url: '/api/v1/wanglab/dsh/chats/chat-a/?locale=zh&model=claude-sonnet-4'
+			url: initial.url
 		});
 	});
 
-	it('uses the current chat target when a language change rebuilds the document', () => {
+	it('updates the target and locale without reloading the resident document', () => {
 		const initial = resolveDshSurfaceLocation(null, {
 			apiBaseUrl: '/api/v1',
 			chatId: 'chat-a',
@@ -169,9 +296,20 @@ describe('resolveDshSurfaceLocation', () => {
 		expect(next).toEqual({
 			chatId: 'chat-b',
 			locale: 'zh',
-			url: '/api/v1/wanglab/dsh/chats/chat-b/?locale=zh&model=claude-sonnet-4'
+			url: initial.url
 		});
 	});
+	it('bootstraps a forced replacement with the current target and language', () => {
+		const fresh = resolveDshSurfaceLocation(null, {
+			apiBaseUrl: '/api/v1',
+			chatId: 'chat-b',
+			modelId: 'claude-sonnet-4',
+			locale: 'zh-CN'
+		});
+		expect(fresh.url).toBe('/api/v1/wanglab/dsh/chats/chat-b/?locale=zh&model=claude-sonnet-4');
+		expect(fresh.locale).toBe('zh');
+	});
+
 });
 
 describe('isDshReadyMessage', () => {
@@ -382,7 +520,7 @@ describe('PPTX preview bridge', () => {
 				{
 					origin,
 					source: frameWindow,
-					data: { ...request, buffer: new ArrayBuffer(20 * 1024 * 1024 + 1) }
+					data: { ...request, buffer: new ArrayBuffer(50 * 1024 * 1024 + 1) }
 				},
 				origin,
 				frameWindow

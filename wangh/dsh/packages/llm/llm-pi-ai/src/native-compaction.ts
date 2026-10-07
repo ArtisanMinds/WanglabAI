@@ -1,6 +1,8 @@
 /** OpenAI Responses server-side compaction, reusing pi-ai's message serializer. */
 import { convertResponsesMessages } from '@earendil-works/pi-ai/api/openai-responses-shared'
+import { getCurrentSystemPrompt, normalizeContext } from '@earendil-works/pi-ai/utils/transcript'
 import type { Api, Context as PiContext, Model } from '@earendil-works/pi-ai'
+import { EventSourceParserStream } from 'eventsource-parser/stream'
 import { LlmError } from '@deepseek-ai/dsh-llm'
 import type { GenerateOptions, NativeContextBlock, StreamChunk, TokenUsage } from '@deepseek-ai/dsh-llm'
 
@@ -25,7 +27,7 @@ export function nativeContextReplay(options: GenerateOptions, replayIdentity?: s
   const messages = options.messages.map((message) => {
     const native = message.content.find(block => block.type === 'native-context')
     if (native === undefined) return message
-    if (message.source.kind !== 'plugin' || message.source.plugin !== 'compact') {
+    if (String(message.source?.kind) !== 'compact-checkpoint') {
       throw new LlmError('Native context must come from a saved compaction checkpoint', 'UNSUPPORTED_CONTENT')
     }
     const sameConnection = native.replayIdentity === undefined
@@ -81,6 +83,40 @@ function serverCompactionUnsupported(status: number, text: string): boolean {
   return serverCompactionUnsupportedPatterns.some(pattern => pattern.test(text))
 }
 
+/** Read a terminal Responses event; a disconnected stream cannot commit a checkpoint. */
+async function readCompactionResponse(response: Response): Promise<unknown> {
+  if (!response.headers.get('content-type')?.includes('text/event-stream')) {
+    try { return await response.json() } catch (_invalidJson) {
+      throw new LlmError('The Responses endpoint returned invalid compaction JSON', 'NATIVE_COMPACTION_FAILED')
+    }
+  }
+  if (response.body === null) throw new LlmError('The compaction stream is empty', 'NATIVE_COMPACTION_FAILED')
+  const events = response.body.pipeThrough(new TextDecoderStream()).pipeThrough(new EventSourceParserStream())
+  const items = new Map<number, Record<string, unknown>>()
+  for await (const frame of events) {
+    if (frame.data === '[DONE]') break
+    let event: unknown
+    try { event = JSON.parse(frame.data) } catch (_invalidEvent) {
+      throw new LlmError('The compaction stream contains invalid JSON', 'NATIVE_COMPACTION_FAILED')
+    }
+    if (!record(event)) throw new LlmError('The compaction stream contains an invalid event', 'NATIVE_COMPACTION_FAILED')
+    if (event.type === 'response.output_item.done' && Number.isSafeInteger(event.output_index) && record(event.item)) {
+      items.set(event.output_index as number, event.item)
+    }
+    if (event.type === 'error' || event.type === 'response.failed') {
+      throw new LlmError(`The compaction stream failed: ${JSON.stringify(event).slice(0, 1200)}`, 'NATIVE_COMPACTION_FAILED')
+    }
+    if ((event.type === 'response.completed' || event.type === 'response.incomplete') && record(event.response)) {
+      const data = event.response
+      // Some compatible routes only include the native item in output_item.done.
+      const output = Array.isArray(data.output) && data.output.length > 0
+        ? data.output : [...items.entries()].sort(([a], [b]) => a - b).map(([, item]) => item)
+      return { ...data, output }
+    }
+  }
+  throw new LlmError('The compaction stream ended before a terminal response', 'NATIVE_COMPACTION_FAILED')
+}
+
 /**
  * Force one server-side checkpoint through the ordinary Responses endpoint.
  * DSH decides when to compact using the model's configured pressure threshold;
@@ -92,12 +128,14 @@ export async function* compactResponses(
   apply: (payload: unknown) => unknown, replayIdentity?: string,
 ): AsyncGenerator<StreamChunk> {
   if (!supportsNativeCompaction(model, model.id)) throw new LlmError('This model route does not support native compaction', 'NATIVE_COMPACTION_UNSUPPORTED')
+  const transcript = normalizeContext(context)
+  const instructions = getCurrentSystemPrompt(transcript.messages)
   const payload = apply({
     model: model.id,
-    input: convertResponsesMessages(model, context, new Set(['openai', 'openai-codex', model.provider]), { includeSystemPrompt: false }),
-    ...context.systemPrompt === undefined ? {} : { instructions: context.systemPrompt },
+    input: convertResponsesMessages(model, transcript, new Set(['openai', 'openai-codex', model.provider]), { includeSystemPrompt: false }),
+    ...instructions.length === 0 ? {} : { instructions },
     store: false,
-    stream: false,
+    stream: true,
     max_output_tokens: 16,
     context_management: [{ type: 'compaction', compact_threshold: 1000 }],
   })
@@ -110,14 +148,13 @@ export async function* compactResponses(
     body: JSON.stringify(payload),
     ...options.signal === undefined ? {} : { signal: options.signal },
   })
-  const text = await response.text()
   if (!response.ok) {
+    const text = await response.text()
     const unsupported = serverCompactionUnsupported(response.status, text)
     throw new LlmError(`Server-side compaction returned HTTP ${response.status}: ${text.slice(0,1200)}`,
       unsupported ? 'NATIVE_COMPACTION_UNSUPPORTED' : response.status === 429 ? 'RATE_LIMIT' : response.status === 401 || response.status === 403 ? 'AUTH' : 'NATIVE_COMPACTION_FAILED')
   }
-  let data: unknown
-  try { data = JSON.parse(text) } catch { throw new LlmError('The Responses endpoint returned invalid compaction JSON', 'NATIVE_COMPACTION_FAILED') }
+  const data = await readCompactionResponse(response)
   if (!record(data) || !Array.isArray(data.output) || data.output.length === 0
     || !data.output.every((item: unknown) => record(item) && typeof item.type === 'string')) {
     throw new LlmError('The Responses route returned an invalid native compaction window', 'NATIVE_COMPACTION_FAILED')
@@ -151,7 +188,8 @@ export async function* compactResponses(
     ...replayIdentity === undefined ? {} : { replayIdentity },
     ...options.sessionId === undefined ? {} : { sessionId: String(options.sessionId) },
     output,
-    tokens: outputTokens && outputTokens > 0 ? outputTokens : Math.ceil(JSON.stringify(output).length / 3),
+    // The output allowance prices generated text, not necessarily the opaque window.
+    tokens: Math.max(outputTokens ?? 0, Math.ceil(JSON.stringify(output).length / 3)),
   }
   yield { type: 'block-start', index: 0, blockType: block.type }
   yield { type: 'block-end', index: 0, block }

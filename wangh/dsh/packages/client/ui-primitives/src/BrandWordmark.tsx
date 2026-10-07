@@ -114,9 +114,9 @@ function MarkImage({ iconUrl, size, className, alt, fallback = 'W', identity }: 
 /** Fixed-geometry WangH mark with an authenticated model-avatar transition. */
 export function WangHMark({ size = 24, className, alt, provider, model }: IconProps & {
   alt?: string | undefined
-  /** Exact output provenance; omitted means the current composer model. */
+  /** Exact output identity; omitted means the current composer model. */
   provider?: string | undefined
-  /** Exact output provenance; omitted means the current composer model. */
+  /** Exact output identity; omitted means the current composer model. */
   model?: string | undefined
 }) {
   const requested = provider !== undefined && model !== undefined ? { provider, model } : undefined

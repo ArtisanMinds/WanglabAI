@@ -53,9 +53,33 @@ body[data-ds-dark-theme] {
   --dsw-specific-message-rail-body: rgba(209, 209, 214, 0.82);
 }
 
+/* The host may provide a wallpaper. Keep the palette readable over it and
+   leave the normal solid background untouched when no image is configured. */
+:root[data-wangh-background] body {
+  background-image: linear-gradient(rgba(255, 255, 255, 0.78), rgba(255, 255, 255, 0.78)), var(--wangh-background-image);
+  background-position: center;
+  background-size: cover;
+  background-attachment: fixed;
+}
+
+:root[data-wangh-background][data-wangh-oled] body,
+:root[data-wangh-background] body[data-ds-dark-theme] {
+  background-image: linear-gradient(rgba(0, 0, 0, 0.62), rgba(0, 0, 0, 0.62)), var(--wangh-background-image);
+}
+
 :root[data-wangh-oled] body {
   --dsw-alias-bg-base: #000;
   --dsw-alias-bg-layer-1: #050505;
   --dsw-alias-bg-layer-2: #101010;
   --dsw-specific-sidebar-fill: #000;
+}
+
+/* Reuse the active palette's readable labels and strongest border tier. */
+:root[data-wangh-high-contrast] body {
+  --dsw-alias-label-secondary: var(--dsw-alias-label-primary);
+  --dsw-alias-label-tertiary: var(--dsw-alias-label-primary);
+  --dsw-alias-label-caption: var(--dsw-alias-label-primary);
+  --dsw-alias-border-l1: var(--dsw-alias-border-l4);
+  --dsw-alias-border-l2: var(--dsw-alias-border-l4);
+  --dsh-message-actions-resting-opacity: 1;
 }

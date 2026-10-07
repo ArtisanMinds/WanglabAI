@@ -1,0 +1,290 @@
+import asyncio
+import hashlib
+import hmac
+import json
+import os
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
+
+import pytest
+from fastapi import HTTPException
+from pydantic import ValidationError
+
+from open_webui.routers import agent_files, agent_runtime, dsh_web
+from open_webui.utils import agent_workspace
+from wangh.runtime import gateway
+
+
+@pytest.fixture
+def execution_scope(tmp_path, monkeypatch):
+    workspace = tmp_path / "workspace"
+    original = workspace / "original"
+    shared = workspace / "folder"
+    member = workspace / "member-old-root"
+    foreign = workspace / "other-folder"
+    for directory in (original, shared, member, foreign):
+        directory.mkdir(parents=True)
+        (directory / "notes.md").write_text(f"source:{directory.name}")
+    run = SimpleNamespace(id="run-1", session_id="session-1", user_id="owner-1",
+                          harness_session_id="harness-1", status="running", config={"cwd": str(original)})
+    session = SimpleNamespace(chat_id="chat-1", harness_session_id="harness-1")
+    user = SimpleNamespace(id="owner-1")
+    folder = agent_files.WorkspaceScope(user.id, None, None, str(shared), "folder-1", (
+        agent_files.WorkspaceFileSource("member-chat", "Member", str(member)),
+    ))
+    membership = Mock(return_value=folder)
+    monkeypatch.setattr(agent_runtime, "AGENT_WORKSPACE_ROOT", str(workspace))
+    monkeypatch.setattr(agent_files, "AGENT_WORKSPACE_ROOT", str(workspace))
+    monkeypatch.setattr(agent_workspace, "AGENT_WORKSPACE_ROOT", str(workspace))
+    monkeypatch.setenv("AGENT_WORKSPACE", str(workspace))
+    monkeypatch.setenv("OPEN_TERMINAL_API_KEY", "scope-fixture-key")
+    monkeypatch.setattr(agent_runtime, "verify_internal_runtime_token", lambda value: value == "trusted-runtime")
+    monkeypatch.setattr(agent_runtime.Agents, "get_run", lambda _id: run)
+    monkeypatch.setattr(agent_runtime.Agents, "get_session", lambda *_args, **_kwargs: session)
+    monkeypatch.setattr(agent_runtime.Users, "get_user_by_id", lambda _id: user)
+    monkeypatch.setattr(agent_runtime, "connection_for_run", lambda *_args: {"config": {}})
+    monkeypatch.setattr(agent_runtime, "ensure_agent_terminal_policy", AsyncMock())
+    direct = AsyncMock(return_value=("http://executor.test", "scope-fixture-key"))
+    monkeypatch.setattr(agent_runtime, "resolve_agent_runtime_route", direct)
+    monkeypatch.setattr(agent_files, "shared_folder_workspace_scope", membership)
+    validations = []
+
+    async def real_directory(_request, _user, context, target):
+        validations.append((target, context.terminal_context_id))
+        claims = {"cwd": context.workspace_root, "sandbox_mode": "read-only"}
+        path = gateway._executor_fs_operation(claims, {"action": "resolve", "path": target})["targetKey"]
+        info = gateway._executor_fs_operation(claims, {"action": "stat", "target": path})["info"]
+        if info is None or info["type"] != "directory":
+            raise HTTPException(404, detail="Workspace directory not found")
+        return path
+
+    monkeypatch.setattr(dsh_web, "_resolve_workspace_directory", real_directory)
+    request = SimpleNamespace()
+
+    async def route(target=None, mode="workspace-write"):
+        return await agent_runtime.resolve_executor_route(
+            request, agent_runtime.ExecutorRouteForm(run_id=run.id, target_path=target, sandbox_mode=mode),
+            authorization=None, x_agent_runtime_token="trusted-runtime",
+        )
+
+    def claims(value):
+        return gateway._executor_claims({"authorization": f"Bearer {value['token']}"})
+
+    return SimpleNamespace(workspace=workspace, original=original, shared=shared, member=member,
+                           foreign=foreign, run=run, session=session, user=user, folder=folder,
+                           membership=membership, validations=validations, direct=direct,
+                           route=route, claims=claims, request=request)
+
+
+@pytest.mark.parametrize("root_name", ["shared", "member"])
+@pytest.mark.parametrize("mode", ["read-only", "workspace-write"])
+def test_owned_folder_route_uses_existing_token_for_real_files(execution_scope, root_name, mode):
+    scope = execution_scope
+    root = getattr(scope, root_name)
+    path = root / "notes.md"
+    value = asyncio.run(scope.route(str(path), mode))
+    claims = scope.claims(value)
+    assert value["cwd"] == claims["cwd"] == str(root)
+    assert claims["sandbox_mode"] == mode
+    assert "workspace_roots" not in claims
+    assert scope.run.config["cwd"] == str(scope.original)
+    assert value["expires_at"] == claims["exp"]
+    assert scope.validations == [(str(root), "default")]
+    scope.membership.assert_called_once_with(scope.user, scope.session.chat_id)
+    resolved = gateway._executor_fs_operation(claims, {"action": "resolve", "path": str(path), "cwd": str(root)})
+    assert gateway._executor_fs_operation(claims, {"action": "readText", "target": resolved["targetKey"]})["content"] == f"source:{root.name}"
+    mutation = {"action": "editText", "target": resolved["targetKey"],
+                "edit": {"oldString": "source", "newString": "shared"}}
+    if mode == "read-only":
+        with pytest.raises(HTTPException) as error:
+            gateway._executor_fs_operation(claims, mutation)
+        assert error.value.status_code == 403
+        assert path.read_text() == f"source:{root.name}"
+    else:
+        gateway._executor_fs_operation(claims, mutation)
+        assert path.read_text() == f"shared:{root.name}"
+
+
+@pytest.mark.parametrize("missing_folder", [False, True])
+def test_unowned_or_unbound_targets_retain_original_authority(execution_scope, missing_folder):
+    scope = execution_scope
+    if missing_folder:
+        scope.membership.return_value = None
+    path = (scope.shared if missing_folder else scope.foreign) / "notes.md"
+    value = asyncio.run(scope.route(str(path)))
+    assert value["cwd"] == str(scope.original)
+    assert scope.validations == []
+    with pytest.raises(HTTPException) as error:
+        gateway._executor_fs_operation(scope.claims(value), {"action": "readText", "target": str(path)})
+    assert error.value.status_code == 403
+
+
+def test_target_hint_cannot_supply_roots_or_replace_internal_authentication(execution_scope):
+    scope = execution_scope
+    for field in ("workspace_roots", "cwd", "user_id", "folder_id"):
+        with pytest.raises(ValidationError):
+            agent_runtime.ExecutorRouteForm(run_id=scope.run.id, **{field: str(scope.shared)})
+    with pytest.raises(HTTPException) as error:
+        asyncio.run(agent_runtime.resolve_executor_route(
+            scope.request, agent_runtime.ExecutorRouteForm(run_id=scope.run.id, target_path=str(scope.shared)),
+            authorization="Bearer browser-token", x_agent_runtime_token=None,
+        ))
+    assert error.value.status_code == 401
+    scope.membership.assert_not_called()
+
+
+def test_root_and_file_symlink_escapes_are_denied(execution_scope):
+    scope = execution_scope
+    alias = scope.workspace / "owned-root-alias"
+    alias.symlink_to(scope.foreign, target_is_directory=True)
+    scope.membership.return_value = agent_files.WorkspaceScope(scope.user.id, None, None, str(alias), "folder-1")
+    with pytest.raises(HTTPException) as error:
+        asyncio.run(scope.route(str(alias / "notes.md")))
+    assert error.value.status_code == 403
+    scope.membership.return_value = scope.folder
+    link = scope.shared / "escape.md"
+    link.symlink_to(scope.foreign / "notes.md")
+    value = asyncio.run(scope.route(str(link)))
+    with pytest.raises(HTTPException) as error:
+        gateway._executor_fs_operation(scope.claims(value), {"action": "resolve", "path": str(link)})
+    assert error.value.status_code == 403
+
+
+def test_folder_root_validation_retains_terminal_context_and_rejects_missing_roots(execution_scope):
+    scope = execution_scope
+    scope.run.config["terminal_context_id"] = "existing-context"
+    value = asyncio.run(scope.route(str(scope.shared / "notes.md")))
+    assert value["cwd"] == str(scope.shared)
+    assert scope.validations == [(str(scope.shared), "existing-context")]
+
+    missing = scope.workspace / "missing-owned-folder"
+    scope.membership.return_value = agent_files.WorkspaceScope(scope.user.id, None, None, str(missing), "folder-1")
+    with pytest.raises(HTTPException) as error:
+        asyncio.run(scope.route(str(missing / "notes.md")))
+    assert error.value.status_code == 404
+    assert not missing.exists()
+    assert scope.run.config["cwd"] == str(scope.original)
+
+
+def test_folder_root_validation_rejects_redirected_ancestors(execution_scope):
+    scope = execution_scope
+    directory = scope.foreign / "nested"
+    directory.mkdir()
+    alias = scope.workspace / "owned-parent-alias"
+    alias.symlink_to(scope.foreign, target_is_directory=True)
+    root = alias / "nested"
+    scope.membership.return_value = agent_files.WorkspaceScope(scope.user.id, None, None, str(root), "folder-1")
+    with pytest.raises(HTTPException) as error:
+        asyncio.run(scope.route(str(root / "notes.md")))
+    assert error.value.status_code == 403
+
+
+def test_original_paths_and_legacy_full_access_skip_folder_lookup(execution_scope):
+    scope = execution_scope
+    for target, mode in ((None, "workspace-write"), (str(scope.original / "notes.md"), "workspace-write"),
+                         ("/opt/wangh/skills/pdf/reference.md", "read-only"), ("/tmp/result.txt", "danger-full-access"),
+                         (str(scope.shared / ".." / "other-folder" / "notes.md"), "workspace-write")):
+        value = asyncio.run(scope.route(target, mode))
+        assert value["cwd"] == str(scope.original)
+        assert scope.claims(value)["sandbox_mode"] == mode
+    scope.membership.assert_not_called()
+    assert scope.validations == []
+
+
+def test_native_file_adapter_roundtrips_scoped_cwd_with_existing_gateway(execution_scope, monkeypatch):
+    """Exercise actual adapter HTTP payloads against the unchanged signed gateway."""
+    from aiohttp import web
+
+    scope = execution_scope
+    secret = "scope-fixture-runtime-secret"
+    internal = hmac.new(secret.encode(), b"wanglab-agent-runtime-v1", hashlib.sha256).hexdigest()
+    monkeypatch.setattr(agent_runtime, "verify_internal_runtime_token", lambda value: value == internal)
+    link = scope.shared / "escape.md"
+    link.symlink_to(scope.foreign / "notes.md")
+    repository = Path(__file__).resolve().parents[4]
+    captured = []
+
+    async def roundtrip():
+        base = ""
+
+        async def route(request):
+            try:
+                value = await agent_runtime.resolve_executor_route(
+                    scope.request, agent_runtime.ExecutorRouteForm.model_validate(await request.json()),
+                    authorization=request.headers.get("authorization"), x_agent_runtime_token=None,
+                )
+                return web.json_response({**value, "url": base})
+            except HTTPException as error:
+                return web.json_response({"detail": error.detail}, status=error.status_code)
+
+        async def filesystem(request):
+            body = await request.json()
+            try:
+                claims = gateway._executor_claims(request.headers)
+                captured.append((claims["cwd"], body))
+                return web.json_response(gateway._executor_fs_operation(claims, body))
+            except HTTPException as error:
+                return web.json_response({"detail": error.detail}, status=error.status_code)
+
+        app = web.Application()
+        app.router.add_post("/internal/v1/executor/route", route)
+        app.router.add_post("/executor/v1/fs", filesystem)
+        runner = web.AppRunner(app)
+        await runner.setup()
+        site = web.TCPSite(runner, "127.0.0.1", 0)
+        await site.start()
+        port = runner.addresses[0][1]
+        base = f"http://127.0.0.1:{port}"
+        script = f"""import assert from 'node:assert/strict';
+import {{ Context }} from '@deepseek-ai/cordis';
+import FileSystem from {json.dumps((repository / 'wangh/runtime/wanglab-executor-fs.mjs').as_uri())};
+const original = {json.dumps(str(scope.original))};
+const shared = {json.dumps(str(scope.shared))};
+const member = {json.dumps(str(scope.member))};
+const foreign = {json.dumps(str(scope.foreign))};
+let mode = 'workspace-write';
+const ctx = new Context();
+ctx.provide('agents', {{ currentInitiator: () => ({{ session: {{ requestContext: () => ({{ provider: 'wanglab-run-run-1' }}) }} }}) }});
+ctx.provide('sandboxPolicy', {{ defaultMode: mode, resolve: () => ({{ mode, workspaceRoot: original }}) }});
+await ctx.plugin(FileSystem, {{ gatewayURL: {json.dumps(base)} }});
+try {{
+  for (const [root, text] of [[shared, 'source:folder'], [member, 'source:member-old-root']]) {{
+    const target = await ctx.fs.resolve(`${{root}}/notes.md`, {{ cwd: original }});
+    assert.equal(await ctx.fs.readText(target), text);
+    assert.equal((await ctx.fs.lstat(`${{root}}/notes.md`, {{ cwd: original }})).type, 'file');
+  }}
+  const relative = await ctx.fs.resolve('notes.md', {{ cwd: member }});
+  await ctx.fs.writeText(relative, 'edited through shared root');
+  assert.equal(await ctx.fs.readText(relative), 'edited through shared root');
+  mode = 'read-only';
+  const readOnly = await ctx.fs.resolve(`${{shared}}/notes.md`, {{ cwd: original }});
+  assert.equal(await ctx.fs.readText(readOnly), 'source:folder');
+  await assert.rejects(ctx.fs.writeText(readOnly, 'forbidden'), error => error.code === 'FS_SANDBOX_DENIED');
+  await assert.rejects(ctx.fs.resolve(`${{foreign}}/notes.md`, {{ cwd: original }}), error => error.code === 'FS_SANDBOX_DENIED');
+  await assert.rejects(ctx.fs.resolve(`${{shared}}/../other-folder/notes.md`, {{ cwd: original }}), error => error.code === 'FS_SANDBOX_DENIED');
+  await assert.rejects(ctx.fs.resolve(`${{original}}/../folder/notes.md`, {{ cwd: original }}), error => error.code === 'FS_SANDBOX_DENIED');
+  await assert.rejects(ctx.fs.resolve(`${{shared}}/escape.md`, {{ cwd: original }}), error => error.code === 'FS_SANDBOX_DENIED');
+}} finally {{ await ctx.fiber.dispose(); }}
+"""
+        environment = {**os.environ, "AGENT_RUNTIME_SECRET": secret,
+                       "TSX_TSCONFIG_PATH": str(repository / "wangh/dsh/tsconfig.base.json")}
+        try:
+            process = await asyncio.create_subprocess_exec(
+                "node", "--import", str(repository / "wangh/dsh/node_modules/tsx/dist/esm/index.mjs"),
+                "--input-type=module", "--eval", script, cwd=repository, env=environment,
+                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+            )
+            stdout, stderr = await asyncio.wait_for(process.communicate(), timeout=30)
+            assert process.returncode == 0, (stdout + stderr).decode()
+        finally:
+            await runner.cleanup()
+
+    asyncio.run(roundtrip())
+    assert (scope.member / "notes.md").read_text() == "edited through shared root"
+    assert (scope.shared / "notes.md").read_text() == "source:folder"
+    assert scope.membership.call_count == 4
+    for root, body in captured:
+        if root in {str(scope.shared), str(scope.member)} and body["action"] in {"resolve", "lstat"}:
+            assert body["cwd"] == root
+            assert Path(body["path"]).is_absolute()

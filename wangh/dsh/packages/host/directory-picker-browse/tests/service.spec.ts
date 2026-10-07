@@ -13,6 +13,7 @@ import type { ListingCandidate } from '../src/index.ts'
 let root: string
 let capability: DirectoryPickerBrowseCapability
 let dispose: () => Promise<void>
+let fileLink = false
 
 beforeAll(async () => {
   root = await mkdtemp(join(tmpdir(), 'dsh-browse-'))
@@ -24,10 +25,11 @@ beforeAll(async () => {
   await symlink(join(root, 'gone'), join(root, 'broken'), 'junction')
   try {
     await symlink(join(root, 'notes.txt'), join(root, 'file-link'))
+    fileLink = true
   } catch {
     // Windows denies unprivileged file symlinks; the file-link row only
     // feeds the POSIX lanes' coverage of the symlink-to-file arm, and every
-    // assertion below expects it to be filtered out anyway.
+    // file-row assertions below adapt to its availability.
   }
 
   const ctx = new Context()
@@ -45,15 +47,17 @@ afterAll(async () => {
 })
 
 describe('BrowseDirectoryPicker', () => {
-  it('lists directories and files, flags hidden rows, follows symlinks, skips broken links, sorts by name', async () => {
+  it('lists directories and non-enterable files, flags hidden rows, follows symlinks, skips broken links, sorts by name', async () => {
     const listing = await capability.list(root)
     expect(listing.path).toBe(root)
     expect(listing.home).toBe(homedir())
-    expect(listing.entries.map(entry => entry.name)).toEqual(['.hidden-dir', 'file-link', 'linked', 'notes.txt', 'projects'])
-    expect(listing.entries.map(entry => entry.hidden)).toEqual([true, false, false, false, false])
-    expect(listing.entries.map(entry => entry.kind)).toEqual(['directory', 'file', 'directory', 'file', 'directory'])
-    expect(listing.entries.find(entry => entry.name === 'notes.txt')?.size).toBe(15)
-    expect(listing.entries.find(entry => entry.name === 'file-link')?.size).toBe(15)
+    expect(listing.entries.map(entry => entry.name)).toEqual([
+      '.hidden-dir', ...fileLink ? ['file-link'] : [], 'linked', 'notes.txt', 'projects',
+    ])
+    expect(listing.entries.filter(entry => entry.hidden).map(entry => entry.name)).toEqual(['.hidden-dir'])
+    const files = listing.entries.filter(entry => entry.kind === 'file')
+    expect(files.map(entry => entry.name)).toEqual([...fileLink ? ['file-link'] : [], 'notes.txt'])
+    expect(files.every(entry => entry.size === 15)).toBe(true)
     // Every entry path is absolute and host-joined — clients never join segments.
     expect(listing.entries.every(entry => entry.path === join(root, entry.name))).toBe(true)
     // Well under the default bound: the complete level, not a cut one.

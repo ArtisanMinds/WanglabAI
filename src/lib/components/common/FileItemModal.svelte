@@ -1,15 +1,14 @@
 <script lang="ts">
 	import type { WorkBook } from 'xlsx';
-	import DOMPurify from 'dompurify';
 
 	import { getContext, onDestroy, tick } from 'svelte';
 
-	import { formatFileSize, getLineCount } from '$lib/utils';
+	import { copyToClipboard, formatFileSize, getLineCount } from '$lib/utils';
 	import { WEBUI_API_BASE_URL } from '$lib/constants';
 	import { settings } from '$lib/stores';
 	import { getFileById } from '$lib/apis/files';
 
-	import CodeBlock from '$lib/components/chat/Messages/CodeBlock.svelte';
+	import LazyCodeEditor from './LazyCodeEditor.svelte';
 	import Markdown from '$lib/components/chat/Messages/Markdown.svelte';
 
 	const i18n = getContext('i18n');
@@ -20,6 +19,7 @@
 	import Modal from './Modal.svelte';
 	import XMark from '../icons/XMark.svelte';
 	import Tooltip from './Tooltip.svelte';
+	import FileTypeIcon from './FileTypeIcon.svelte';
 	import dayjs from 'dayjs';
 	import Spinner from './Spinner.svelte';
 	import PDFViewer from './PDFViewer.svelte';
@@ -30,6 +30,8 @@
 	export let item;
 	export let show = false;
 	export let edit = false;
+	export let renderDocx: typeof import('$lib/utils/docxPreview').convertDocxPreview | undefined = undefined;
+	export let renderPptx: typeof import('$lib/utils/pptxToHtml').pptxToImages | undefined = undefined;
 
 	$: void edit;
 
@@ -58,6 +60,13 @@
 	let isPptx = false;
 
 	let selectedTab = '';
+	let copied = false;
+	let copyReset: ReturnType<typeof setTimeout> | undefined;
+	const copySource = async () => {
+		copied = await copyToClipboard(item?.file?.data?.content ?? '');
+		clearTimeout(copyReset);
+		copyReset = setTimeout(() => (copied = false), 1500);
+	};
 	let excelWorkbook: WorkBook | null = null;
 	let excelSheetNames: string[] = [];
 	let selectedSheet = '';
@@ -67,6 +76,11 @@
 
 	let docxHtml = '';
 	let docxError = '';
+	let docxImageUrls: string[] = [];
+	const releaseDocxImages = () => {
+		for (const url of docxImageUrls) URL.revokeObjectURL(url);
+		docxImageUrls = [];
+	};
 
 	let pptxSlides: string[] = [];
 	let pptxCurrentSlide = 0;
@@ -91,8 +105,8 @@
 
 	const resetImageView = () => {
 		if (pzInstance) {
-			pzInstance.moveTo(0, 0);
 			pzInstance.zoomAbs(0, 0, 1);
+			pzInstance.moveTo(0, 0);
 		}
 	};
 
@@ -126,6 +140,10 @@
 			item.name.toLowerCase().endsWith('.rs') ||
 			item.name.toLowerCase().endsWith('.php') ||
 			item.name.toLowerCase().endsWith('.rb'));
+	$: isPlainText = !isCode && !isHTML && !isMarkdown &&
+		(item?.meta?.content_type === 'text/plain' || /\.(txt|log)$/i.test(item?.name ?? ''));
+	$: isSourceDocument = isHTML || isMarkdown || isCode || isPlainText;
+	$: sourceLanguage = isMarkdown ? 'markdown' : isPlainText ? 'text' : item?.name?.split('.').pop() ?? 'text';
 
 	$: isAudio =
 		(item?.meta?.content_type ?? '').startsWith('audio/') ||
@@ -204,14 +222,24 @@
 
 	const loadDocxContent = async (url: string, signal: AbortSignal) => {
 		try {
-			const [arrayBuffer, mammoth] = await Promise.all([
+			const [arrayBuffer, convert] = await Promise.all([
 				readContent(url, signal),
-				import('mammoth')
+				renderDocx ?? import('$lib/utils/docxPreview').then((module) => module.convertDocxPreview)
 			]);
 			signal.throwIfAborted();
-			const result = await mammoth.convertToHtml({ arrayBuffer });
+			const result = await convert(arrayBuffer);
 			signal.throwIfAborted();
-			docxHtml = DOMPurify.sanitize(result.value);
+			const document = new DOMParser().parseFromString(result.html, 'text/html');
+			for (const image of document.querySelectorAll('img')) {
+				const match = /^#wangh-docx-image-(\d+)$/.exec(image.getAttribute('src') ?? '');
+				if (!match) continue;
+				const asset = result.images[Number(match[1])];
+				if (!asset) { image.remove(); continue; }
+				const imageUrl = URL.createObjectURL(new Blob([asset.buffer], { type: asset.mediaType }));
+				docxImageUrls.push(imageUrl);
+				image.src = imageUrl;
+			}
+			docxHtml = document.body.innerHTML;
 		} catch (error) {
 			if (signal.aborted) return;
 			console.error('Error loading DOCX file:', error);
@@ -221,12 +249,12 @@
 
 	const loadPptxContent = async (url: string, signal: AbortSignal) => {
 		try {
-			const [arrayBuffer, { pptxToImages }] = await Promise.all([
+			const [arrayBuffer, convert] = await Promise.all([
 				readContent(url, signal),
-				import('$lib/utils/pptxToHtml')
+				renderPptx ?? import('$lib/utils/pptxToHtml').then((module) => module.pptxToImages)
 			]);
 			signal.throwIfAborted();
-			const result = await pptxToImages(arrayBuffer);
+			const result = await convert(arrayBuffer);
 			signal.throwIfAborted();
 			pptxSlides = result.images;
 			pptxCurrentSlide = 0;
@@ -254,7 +282,14 @@
 				await tick();
 				signal.throwIfAborted();
 				selectedTab =
-					isPDF || isAudio || isImage || isExcel || isCode || isHTML || isMarkdown || isDocx || isPptx
+					isPDF ||
+					isAudio ||
+					isImage ||
+					isExcel ||
+					isHTML ||
+					isMarkdown ||
+					isDocx ||
+					isPptx
 						? 'preview'
 						: '';
 				originalMissing = file.meta?.content_available === false;
@@ -269,7 +304,7 @@
 					!isExcel &&
 					!isDocx &&
 					!isPptx &&
-					(isHTML || !file.data?.content)
+					(isSourceDocument || !file.data?.content)
 				) {
 					const bytes = await readContent(url, signal);
 					signal.throwIfAborted();
@@ -292,8 +327,11 @@
 	const openPreview = (key: string | null) => {
 		previewRequest?.abort();
 		previewRequest = null;
+		releaseDocxImages();
 		loading = false;
 		selectedTab = '';
+		copied = false;
+		clearTimeout(copyReset);
 		expandedContent = false;
 		contentError = '';
 		originalMissing = false;
@@ -321,7 +359,11 @@
 			: null;
 	$: openPreview(previewKey);
 
-	onDestroy(() => previewRequest?.abort());
+	onDestroy(() => {
+		clearTimeout(copyReset);
+		previewRequest?.abort();
+		releaseDocxImages();
+	});
 </script>
 
 <Modal bind:show size="lg">
@@ -348,7 +390,12 @@
 								}
 							}}
 						>
-							{item?.name ?? 'File'}
+							<span class="flex items-center gap-2 min-w-0">
+								{#if item?.type === 'file' || item?.type === 'workspace_file'}
+									<FileTypeIcon name={item?.name ?? ''} />
+								{/if}
+								<span class="truncate">{item?.name ?? 'File'}</span>
+							</span>
 						</button>
 					</div>
 				</div>
@@ -368,16 +415,14 @@
 
 			<div>
 				<div class="flex flex-col items-center md:flex-row gap-1 justify-between w-full">
-					<div class=" flex flex-wrap text-xs gap-1 text-gray-500">
+					<div class="file-metadata flex flex-wrap text-xs gap-1 text-gray-500">
 						{#if item?.type === 'collection'}
 							{#if item?.type}
 								<div class="capitalize shrink-0">{item.type}</div>
-								•
 							{/if}
 
 							{#if item?.description}
 								<div class="line-clamp-1">{item.description}</div>
-								•
 							{/if}
 
 							{#if item?.created_at}
@@ -389,10 +434,9 @@
 
 						{#if item.size}
 							<div class="capitalize shrink-0">{formatFileSize(item.size)}</div>
-							•
 						{/if}
 
-						{#if item?.file?.data?.content}
+						{#if item?.file?.data?.content && !isPDF && !isSourceDocument}
 							<div class="capitalize shrink-0">
 								{#if isExcel && rowCount > 0 && selectedTab === 'preview'}
 									{$i18n.t('{{COUNT}} Rows', {
@@ -406,7 +450,7 @@
 							</div>
 
 							<div class="flex items-center gap-1 shrink-0">
-								• {$i18n.t('Formatting may be inconsistent from source.')}
+								{$i18n.t('Formatting may be inconsistent from source.')}
 							</div>
 						{/if}
 					</div>
@@ -438,34 +482,45 @@
 					</div>
 				{/if}
 
-				{#if !originalMissing && (isAudio || isPDF || isExcel || isCode || isMarkdown || isDocx || isPptx)}
+				{#if !originalMissing && (isSourceDocument || isAudio || isExcel || isDocx || isPptx)}
 					<div
-						class="flex mb-2.5 scrollbar-none overflow-x-auto w-full border-b border-gray-50 dark:border-gray-850/30 text-center text-sm font-medium bg-transparent dark:text-gray-200"
+						class="flex items-center gap-1 mb-3 scrollbar-none overflow-x-auto w-full text-center text-sm font-medium text-gray-700 dark:text-gray-200"
 					>
+						{#if (isCode && !isHTML) || isPlainText}
+							<span class="py-1.5 px-2 text-gray-500 dark:text-gray-400">{$i18n.t(isCode ? 'Source code' : 'Content')}</span>
+						{:else}
 						<button
-							class="min-w-fit py-1.5 px-4 border-b {selectedTab === ''
-								? ' '
-								: ' border-transparent text-gray-300 dark:text-gray-600 hover:text-gray-700 dark:hover:text-white'} transition"
+							class="min-w-fit rounded-lg py-1.5 px-3 {selectedTab === ''
+								? 'bg-gray-100 text-gray-900 dark:bg-gray-800 dark:text-white'
+								: 'text-gray-600 dark:text-gray-400 hover:bg-gray-50 dark:hover:bg-gray-850'} transition"
 							type="button"
+							aria-pressed={selectedTab === ''}
 							on:click={() => {
 								selectedTab = '';
-							}}>{$i18n.t('Content')}</button
+							}}>{$i18n.t(isSourceDocument ? 'Source code' : 'Content')}</button
 						>
 
 						<button
-							class="min-w-fit py-1.5 px-4 border-b {selectedTab === 'preview'
-								? ' '
-								: ' border-transparent text-gray-300 dark:text-gray-600 hover:text-gray-700 dark:hover:text-white'} transition"
+							class="min-w-fit rounded-lg py-1.5 px-3 {selectedTab === 'preview'
+								? 'bg-gray-100 text-gray-900 dark:bg-gray-800 dark:text-white'
+								: 'text-gray-600 dark:text-gray-400 hover:bg-gray-50 dark:hover:bg-gray-850'} transition"
 							type="button"
+							aria-pressed={selectedTab === 'preview'}
 							on:click={() => {
 								selectedTab = 'preview';
 							}}>{$i18n.t('Preview')}</button
 						>
+						{/if}
+						{#if isSourceDocument && selectedTab === ''}
+							<button type="button" class="ml-auto shrink-0 rounded-lg px-3 py-1.5 hover:bg-gray-100 dark:hover:bg-gray-800" on:click={copySource}>
+								{$i18n.t(copied ? 'Copied' : 'Copy')}
+							</button>
+						{/if}
 					</div>
 				{/if}
 
 				{#if isImage && !originalMissing}
-					<div class="relative w-full max-h-[70vh] overflow-hidden">
+					<div class="relative w-full h-[65vh] overflow-hidden">
 						<div class="absolute top-2 right-2 z-10">
 							<Tooltip content={$i18n.t('Reset view')}>
 								<button
@@ -476,11 +531,11 @@
 								</button>
 							</Tooltip>
 						</div>
-						<div use:initImagePanzoom>
+						<div use:initImagePanzoom class="flex h-full w-full items-center justify-center">
 							<img
 								src={contentUrl}
 								alt={item?.name ?? 'Image'}
-								class="w-full object-contain rounded-lg"
+								class="max-h-full max-w-full w-auto h-auto object-contain rounded-lg"
 								loading="lazy"
 								draggable="false"
 							/>
@@ -489,35 +544,44 @@
 				{:else if selectedTab === ''}
 					{#if item?.file?.data}
 						{@const rawContent = (item?.file?.data?.content ?? '').trim() || $i18n.t('No content')}
-						{@const isTruncated =
-							($settings?.renderMarkdownInPreviews ?? true) &&
-							rawContent.length > CONTENT_PREVIEW_LIMIT &&
-							!expandedContent}
-						{#if $settings?.renderMarkdownInPreviews ?? true}
-							<div
-								class="max-h-96 overflow-scroll scrollbar-hidden text-sm prose dark:prose-invert max-w-full"
-							>
-								<Markdown
-									content={isTruncated ? rawContent.slice(0, CONTENT_PREVIEW_LIMIT) : rawContent}
-									id="file-preview"
-								/>
+						{#if isSourceDocument}
+							<div class="file-source-view h-[60vh] max-h-[calc(100dvh-10rem)] min-h-0 overflow-hidden">
+								{#key previewKey}
+									<LazyCodeEditor id="file-preview-source" value={item.file.data.content ?? ''} lang={sourceLanguage} readOnly={true} wrapCode={isPlainText} />
+								{/key}
 							</div>
-							{#if isTruncated}
-								<button
-									class="mt-1 text-xs text-gray-500 hover:text-gray-700 dark:hover:text-gray-300 transition"
-									on:click={() => {
-										expandedContent = true;
-									}}
-								>
-									{$i18n.t('Show all ({{COUNT}} characters)', {
-										COUNT: rawContent.length.toLocaleString()
-									})}
-								</button>
-							{/if}
 						{:else}
-							<div class="max-h-96 overflow-scroll scrollbar-hidden text-xs whitespace-pre-wrap">
-								{rawContent}
-							</div>
+							{@const isTruncated =
+								($settings?.renderMarkdownInPreviews ?? true) &&
+								rawContent.length > CONTENT_PREVIEW_LIMIT &&
+								!expandedContent}
+							{#if $settings?.renderMarkdownInPreviews ?? true}
+								<div
+									class="max-h-96 overflow-scroll scrollbar-hidden text-sm prose dark:prose-invert max-w-full"
+								>
+									<Markdown
+										content={isTruncated ? rawContent.slice(0, CONTENT_PREVIEW_LIMIT) : rawContent}
+										id="file-preview"
+										editCodeBlock={false}
+									/>
+								</div>
+								{#if isTruncated}
+									<button
+										class="mt-1 text-xs text-gray-500 hover:text-gray-700 dark:hover:text-gray-300 transition"
+										on:click={() => {
+											expandedContent = true;
+										}}
+									>
+										{$i18n.t('Show all ({{COUNT}} characters)', {
+											COUNT: rawContent.length.toLocaleString()
+										})}
+									</button>
+								{/if}
+							{:else}
+								<div class="max-h-96 overflow-scroll scrollbar-hidden text-xs whitespace-pre-wrap">
+									{rawContent}
+								</div>
+							{/if}
 						{/if}
 					{:else if item?.content}
 						{@const rawContent = (item?.content ?? '').trim() || 'No content'}
@@ -532,6 +596,7 @@
 								<Markdown
 									content={isTruncated ? rawContent.slice(0, CONTENT_PREVIEW_LIMIT) : rawContent}
 									id="file-preview-content"
+									editCodeBlock={false}
 								/>
 							</div>
 							{#if isTruncated}
@@ -557,7 +622,7 @@
 						<audio src={contentUrl} class="w-full border-0 rounded-lg mb-2" controls playsinline
 						></audio>
 					{:else if isPDF}
-						<PDFViewer url={contentUrl} className="w-full h-[70vh] border-0 rounded-lg" />
+						<PDFViewer url={contentUrl} className="w-full h-[60vh] max-h-[calc(100dvh-10rem)] border-0 rounded-lg" />
 					{:else if isExcel}
 						{#if excelError}
 							<div class="text-red-500 text-sm p-4">
@@ -601,22 +666,19 @@
 							allowfullscreen
 							srcdoc={item.file?.data?.content ?? ''}
 						></iframe>
-					{:else if isCode}
-						<div class="max-h-[60vh] overflow-scroll scrollbar-hidden text-sm relative">
-							<CodeBlock
-								code={item.file.data.content}
-								lang={item.name.split('.').pop()}
-								token={null}
-								edit={false}
-								save={false}
-							/>
-						</div>
 					{:else if isMarkdown}
+						{@const markdownContent = item.file.data.content ?? ''}
+						{@const markdownTruncated = markdownContent.length > CONTENT_PREVIEW_LIMIT && !expandedContent}
 						<div
-							class="max-h-[60vh] overflow-scroll scrollbar-hidden text-sm prose dark:prose-invert max-w-full"
+							class="max-h-[60vh] overflow-auto text-sm prose dark:prose-invert max-w-full"
 						>
-							<Markdown content={item.file.data.content} id="markdown-viewer" />
+							<Markdown content={markdownTruncated ? markdownContent.slice(0, CONTENT_PREVIEW_LIMIT) : markdownContent} id="markdown-viewer" editCodeBlock={false} />
 						</div>
+						{#if markdownTruncated}
+							<button type="button" class="mt-1 text-xs text-gray-500 hover:text-gray-700 dark:hover:text-gray-300 transition" on:click={() => (expandedContent = true)}>
+								{$i18n.t('Show all ({{COUNT}} characters)', { COUNT: markdownContent.length.toLocaleString() })}
+							</button>
+						{/if}
 					{:else if isDocx}
 						{#if docxError}
 							<div class="text-red-500 text-sm p-4">{docxError}</div>
@@ -708,6 +770,11 @@
 </Modal>
 
 <style>
+	.file-metadata > div + div::before {
+		content: '·';
+		margin-inline-end: 0.25rem;
+	}
+
 	:global(.excel-table-container table) {
 		width: 100%;
 		border-collapse: collapse;

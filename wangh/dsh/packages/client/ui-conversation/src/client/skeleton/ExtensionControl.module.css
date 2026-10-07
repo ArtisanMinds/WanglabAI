@@ -7,29 +7,37 @@
 
 .trigger {
   display: flex;
+  justify-content: center;
   min-width: 0;
   max-width: 120px;
   height: 28px;
   align-items: center;
   gap: 4px;
-  padding: 0 6px;
+  padding: var(--dsh-composer-tool-padding, 0 6px);
   border: 0;
-  border-radius: 6px;
+  border-radius: var(--dsw-radius-sm);
   background: transparent;
   color: var(--dsw-alias-label-secondary);
   font: inherit;
-  font-size: 12px;
+  font-size: 13px;
   line-height: 20px;
   cursor: pointer;
 }
 
 .trigger:hover,
+.trigger:focus-visible,
 .trigger[aria-expanded='true'] {
   background: var(--dsw-alias-interactive-bg-hover);
   color: var(--dsw-alias-label-primary);
 }
 
+.trigger:focus-visible {
+  outline: var(--dsw-focus-ring-width) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: 2px;
+}
+
 .triggerLabel {
+  display: var(--dsh-composer-tool-text-display, block);
   overflow: hidden;
   min-width: 0;
   text-overflow: ellipsis;
@@ -37,16 +45,16 @@
 }
 
 .chevron {
+  width: 12px;
+  height: 12px;
+  display: var(--dsh-composer-tool-chevron-display, inline-flex);
   flex: none;
   transition: transform 150ms ease;
 }
 
 .trigger[aria-expanded='true'] .chevron {
+  width: 12px;
+  height: 12px;
+  display: var(--dsh-composer-tool-chevron-display, inline-flex);
   transform: rotate(180deg);
-}
-
-@container (max-width: 440px) {
-  .triggerLabel {
-    display: none;
-  }
 }

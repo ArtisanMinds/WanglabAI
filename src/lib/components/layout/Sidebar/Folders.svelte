@@ -25,12 +25,6 @@
 			}
 		)
 	);
-
-	const onItemMove = (e) => {
-		if (e.originFolderId) {
-			folderRegistry[e.originFolderId]?.setFolderItems();
-		}
-	};
 </script>
 
 {#each folderList as folderId (folderId)}
@@ -42,7 +36,6 @@
 		{shiftKey}
 		{locatedChat}
 		{onDelete}
-		{onItemMove}
 		on:import={(e) => {
 			dispatch('import', e.detail);
 		}}

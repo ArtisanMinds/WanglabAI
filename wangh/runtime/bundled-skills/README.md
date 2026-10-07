@@ -12,7 +12,8 @@ tools do not depend on loading one of these workflows.
 | --- | --- | --- | --- |
 | `drawio-diagram` | `subproject/skill/best-skills` | `9aa4e555950da6e43e7d98c5f0c7b70264204850` | `skills/drawio-diagram` |
 | `excalidraw-diagram` | `subproject/skill/best-skills` | `9aa4e555950da6e43e7d98c5f0c7b70264204850` | `skills/excalidraw-diagram` |
-| `smart-charts` | `subproject/plugin/dsh-smart-charts` | `f6527e51fe36f73cb976040346cdd05f81b5741d` | `skills/smart-charts` (8.0.1) |
+| `smart-charts` | `subproject/plugin/dsh-smart-charts` | `fdb5dcba78ae650b572a347160176d1f9491870e` | `skills/smart-charts` (8.4.0) |
+| `short-drama` | `subproject/plugin/drama-skills` | `4e48ccbf0f77da757d7cacc6937b1cc59c124845` | `skills` (0.8.1, eleven stages) |
 | `paper-write` | `subproject/skill/best-skills` | `88a38bb6443ae29d0b2c6849c80b4d78fbb9b21a` | `skills/paper-write` |
 | `patent-write` | `subproject/skill/best-skills` | `88a38bb6443ae29d0b2c6849c80b4d78fbb9b21a` | `skills/patent-write` |
 | `wechat-article-writer` | `subproject/skill/best-skills` | `88a38bb6443ae29d0b2c6849c80b4d78fbb9b21a` | `skills/wechat-article-writer` |
@@ -27,6 +28,8 @@ The presentation workflow is named `PPT_Gen`, displayed as `PPT Generator` in
 English and `PPT 生成` in Chinese; its command is `/ppt-gen`.
 
 ## Runtime Adaptations
+
+- Drama Skills uses one optional market entry and the existing Work draft, editor, preview, and download controls. Its eleven upstream stages remain unchanged under `short-drama/skills`; the entry loads only the stage needed for the request. Script invocations use absolute resource paths and keep output in the current user's workspace. Project status replaces the standalone desktop Dashboard. Python, ffmpeg, ffprobe, and CJK fonts are already installed. External production adapters require the current user's configuration; the optional Remotion renderer is not installed. The bundle does not add a video generation service or enable subagents.
 
 - Draw.io and Excalidraw are optional, user-invoked diagram workflows. Both default to 2D diagrams, retain editable native files, and save SVG previews in the current workspace. If no native exporter is installed, the SVG is explicitly a schematic preview. Neither workflow adds an editor server or installs desktop dependencies.
 

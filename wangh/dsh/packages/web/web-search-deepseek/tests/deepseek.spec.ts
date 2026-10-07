@@ -4,19 +4,20 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
 import Loader from '@deepseek-ai/cordis-plugin-loader'
+import AgentRegistry from '@deepseek-ai/dsh-agent'
+import type { Agent } from '@deepseek-ai/dsh-agent'
 import { credentialRef } from '@deepseek-ai/dsh-credentials'
 import LocalCredentialProvider from '@deepseek-ai/dsh-credentials-local'
-import WebRuntime from '@deepseek-ai/dsh-web'
+import type { DeepSeekAccount } from '@deepseek-ai/dsh-deepseek-account'
+import SessionStore, { SessionId } from '@deepseek-ai/dsh-session'
+import WebRuntime, { WebError } from '@deepseek-ai/dsh-web'
 import {
   DeepSeekSearchProvider,
   DEEPSEEK_PROVIDER_ID,
 } from '@deepseek-ai/dsh-web-search-deepseek'
 import * as deepseekPlugin from '@deepseek-ai/dsh-web-search-deepseek'
-import { citationSnippets, mapAnthropicResponse, mapResponsesResponse } from '../src/provider.ts'
-import type {
-  AnthropicResponse,
-  ResponsesSearchResponse,
-} from '@deepseek-ai/dsh-web-search-deepseek/src/types.ts'
+import { citationSnippets, mapAnthropicResponse } from '../src/provider.ts'
+import type { AnthropicResponse } from '@deepseek-ai/dsh-web-search-deepseek/src/types.ts'
 
 /** Construct the provider over a fixed options value; production passes a live thunk. */
 import type { DeepSeekSearchProviderOptions } from '@deepseek-ai/dsh-web-search-deepseek'
@@ -24,9 +25,19 @@ import type { DeepSeekSearchProviderOptions } from '@deepseek-ai/dsh-web-search-
 const searchProvider = (options: DeepSeekSearchProviderOptions): DeepSeekSearchProvider =>
   new DeepSeekSearchProvider(() => options)
 
+/** Return the provider's rejected WebError, or propagate an unexpected outcome. */
+async function rejectedWebError(operation: Promise<unknown>): Promise<WebError> {
+  try {
+    await operation
+  } catch (error: unknown) {
+    if (error instanceof WebError) return error
+    throw error
+  }
+  throw new Error('expected search operation to reject')
+}
+
 const options = {
   apiKey: 'ds-key',
-  protocol: 'anthropic-messages' as const,
   baseURL: 'https://api.deepseek.test/anthropic/v1',
   model: 'deepseek-chat',
   apiVersion: '2023-06-01',
@@ -49,39 +60,6 @@ function searchResponse(): AnthropicResponse {
           { type: 'web_search_result', url: 'https://a.test', title: 'A', page_age: '2026-02-02' },
           { type: 'web_search_result', url: 'https://b.test', title: 'B' },
         ],
-      },
-    ],
-  }
-}
-
-/** A completed Responses search with schema-constrained source output. */
-function responsesSearchResponse(): ResponsesSearchResponse {
-  return {
-    status: 'completed',
-    output: [
-      { type: 'web_search_call', status: 'completed' },
-      {
-        type: 'message',
-        status: 'completed',
-        content: [{
-          type: 'output_text',
-          text: JSON.stringify({
-            results: [
-              {
-                url: 'https://a.test/news',
-                title: 'A',
-                snippet: 'excerpt A',
-                publishedAt: '2026-08-22',
-              },
-              {
-                url: 'https://b.test/news',
-                title: '',
-                snippet: '',
-                publishedAt: '',
-              },
-            ],
-          }),
-        }],
       },
     ],
   }
@@ -183,111 +161,6 @@ describe('mapAnthropicResponse', () => {
   })
 })
 
-describe('mapResponsesResponse', () => {
-  it('requires a completed search and maps the final structured document', () => {
-    expect(mapResponsesResponse(responsesSearchResponse())).toEqual({
-      sources: [
-        {
-          url: 'https://a.test/news',
-          title: 'A',
-          snippet: 'excerpt A',
-          publishedAt: '2026-08-22',
-        },
-        { url: 'https://b.test/news' },
-      ],
-      truncated: false,
-    })
-  })
-
-  it('rejects schema output when no native search completed', () => {
-    const response = responsesSearchResponse()
-    response.output = (response.output ?? []).filter(item => item.type !== 'web_search_call')
-    expect(() => mapResponsesResponse(response))
-      .toThrow(expect.objectContaining({ code: 'WEB_PROVIDER_ERROR' }))
-  })
-
-  it('rejects prose and malformed source documents', () => {
-    expect(() => mapResponsesResponse({
-      output: [
-        { type: 'web_search_call', status: 'completed' },
-        { type: 'message', content: [{ type: 'output_text', text: 'https://prose.test' }] },
-      ],
-    })).toThrow('no valid web_search_results document')
-    expect(() => mapResponsesResponse({
-      output: [
-        { type: 'web_search_call', status: 'completed' },
-        {
-          type: 'message',
-          content: [{
-            type: 'output_text',
-            text: JSON.stringify({
-              results: [{ url: 'file:///etc/passwd', title: '', snippet: '', publishedAt: '' }],
-            }),
-          }],
-        },
-      ],
-    })).toThrow('no valid HTTP search sources')
-  })
-
-  it('accepts the Responses top-level output_text JSON form', () => {
-    expect(mapResponsesResponse({
-      status: 'completed',
-      output: [{ type: 'web_search_call', status: 'completed' }],
-      output_text: JSON.stringify({
-        results: [{ url: 'https://top.test', title: 'Top result' }],
-      }),
-    })).toEqual({
-      sources: [{ url: 'https://top.test', title: 'Top result' }],
-      truncated: false,
-    })
-  })
-
-  it('accepts URL citations when DeepSeek ignores the JSON schema', () => {
-    const text = 'A current result from the provider.'
-    expect(mapResponsesResponse({
-      output: [
-        { type: 'web_search_call', status: 'completed' },
-        {
-          type: 'message',
-          content: [{
-            type: 'output_text',
-            text,
-            annotations: [{
-              type: 'url_citation',
-              url: 'https://citation.test/news',
-              title: 'Citation result',
-              start_index: 2,
-              end_index: 15,
-            }],
-          }],
-        },
-      ],
-    })).toEqual({
-      sources: [{
-        url: 'https://citation.test/news',
-        title: 'Citation result',
-        snippet: 'current resul',
-      }],
-      truncated: false,
-    })
-  })
-
-  it('accepts direct structured sources on the completed search call', () => {
-    expect(mapResponsesResponse({
-      output: [{
-        type: 'web_search_call',
-        status: 'completed',
-        action: {
-          results: [{ url: 'https://action.test', title: 'Action result', snippet: 'excerpt' }],
-        },
-      }],
-    })).toEqual({
-      sources: [{ url: 'https://action.test', title: 'Action result', snippet: 'excerpt' }],
-      truncated: false,
-    })
-  })
-})
-
 describe('DeepSeekSearchProvider availability', () => {
   it('is unavailable without a key', () => {
     expect(searchProvider({ ...options, apiKey: '' }).available()).toBe(false)
@@ -295,6 +168,10 @@ describe('DeepSeekSearchProvider availability', () => {
 
   it('is available with a key', () => {
     expect(searchProvider(options).available()).toBe(true)
+  })
+
+  it('is available with only an account token resolver', () => {
+    expect(searchProvider({ ...options, apiKey: '', resolveAccountToken: async () => 'account-token' }).available()).toBe(true)
   })
 
   it('is misconfigured when the base URL is unparseable', () => {
@@ -337,66 +214,6 @@ describe('DeepSeekSearchProvider request mapping', () => {
     expect(recordRequest.mock.invocationCallOrder[0]).toBeLessThan(fetchMock.mock.invocationCallOrder[0] ?? 0)
   })
 
-  it('records and posts the same Responses request with native search and structured output', async () => {
-    const fetchMock = vi.fn(async () => jsonResponse(responsesSearchResponse()))
-    const recordRequest = vi.fn()
-    vi.stubGlobal('fetch', fetchMock)
-    await searchProvider({
-      ...options,
-      protocol: 'openai-responses',
-      baseURL: 'https://api.deepseek.test/v1',
-      recordRequest,
-    }).search({ query: 'latest news', maxResults: 2 })
-    const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit]
-    expect(url).toBe('https://api.deepseek.test/v1/responses')
-    expect(init).toMatchObject({ method: 'POST', redirect: 'error' })
-    const headers = init.headers as Record<string, string>
-    expect(headers['x-api-key']).toBe('ds-key')
-    expect(headers['authorization']).toBe('Bearer ds-key')
-    expect(headers['anthropic-version']).toBeUndefined()
-    const body = {
-      model: 'deepseek-chat',
-      instructions: 'Call web_search exactly once, then return only compact JSON matching the schema. Do not explain the search or use Markdown fences.',
-      input: 'Find current web sources for this query: latest news\nReturn up to 2 sources.',
-      tools: [{ type: 'web_search' }],
-      max_tool_calls: 5,
-      max_output_tokens: 4096,
-      text: {
-        format: {
-          type: 'json_schema',
-          name: 'web_search_results',
-          strict: true,
-          schema: {
-            type: 'object',
-            additionalProperties: false,
-            properties: {
-              results: {
-                type: 'array',
-                items: {
-                  type: 'object',
-                  additionalProperties: false,
-                  properties: {
-                    url: { type: 'string' },
-                    title: { type: 'string' },
-                    snippet: { type: 'string' },
-                    publishedAt: { type: 'string' },
-                  },
-                  required: ['url', 'title', 'snippet', 'publishedAt'],
-                },
-              },
-            },
-            required: ['results'],
-          },
-        },
-      },
-      store: false,
-    }
-    expect(JSON.parse(init.body as string)).toEqual(body)
-    expect(recordRequest).toHaveBeenCalledOnce()
-    expect(recordRequest).toHaveBeenCalledWith({ endpoint: url, body })
-    expect(recordRequest.mock.invocationCallOrder[0]).toBeLessThan(fetchMock.mock.invocationCallOrder[0] ?? 0)
-  })
-
   it('forwards the abort signal', async () => {
     const fetchMock = vi.fn(async () => jsonResponse(searchResponse()))
     vi.stubGlobal('fetch', fetchMock)
@@ -404,6 +221,132 @@ describe('DeepSeekSearchProvider request mapping', () => {
     await searchProvider(options).search({ query: 'q' }, controller.signal)
     const [, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit]
     expect(init.signal).toBe(controller.signal)
+  })
+})
+
+describe('DeepSeekSearchProvider account authentication', () => {
+  /** Stub fetch and read back the endpoint and headers of its first call. */
+  function captureFetch() {
+    // The provider always passes the endpoint as a string.
+    const fetchMock = vi.fn(async (_input: string, _init?: RequestInit) => jsonResponse(searchResponse()))
+    vi.stubGlobal('fetch', fetchMock)
+    return {
+      fetchMock,
+      first: () => {
+        const [url, init] = fetchMock.mock.calls[0] ?? []
+        return { url: url ?? '', headers: (init?.headers ?? {}) as Record<string, string> }
+      },
+    }
+  }
+
+  it('sends only the account token for the dispatched endpoint, ahead of a configured key', async () => {
+    const { first } = captureFetch()
+    const resolveAccountToken = vi.fn(async (_endpoint: string) => 'account-token')
+    const resolveApiKey = vi.fn(async () => 'resolved-key')
+    await searchProvider({ ...options, resolveAccountToken, resolveApiKey }).search({ query: 'q' })
+    const { url, headers } = first()
+    expect(resolveAccountToken).toHaveBeenCalledWith(url)
+    expect(resolveApiKey).not.toHaveBeenCalled()
+    expect(headers['x-dsh-auth-token']).toBe('account-token')
+    expect(headers).not.toHaveProperty('x-api-key')
+    expect(headers).not.toHaveProperty('authorization')
+  })
+
+  it.each([undefined, ''])('falls back to the API key when the account resolves %j', async (token) => {
+    const { first } = captureFetch()
+    await searchProvider({ ...options, resolveAccountToken: async () => token }).search({ query: 'q' })
+    const { headers } = first()
+    expect(headers['x-api-key']).toBe('ds-key')
+    expect(headers).not.toHaveProperty('x-dsh-auth-token')
+  })
+
+  it('maps an account resolver rejection to WEB_PROVIDER_ERROR without dispatching', async () => {
+    const { fetchMock } = captureFetch()
+    await expect(searchProvider({
+      ...options,
+      resolveAccountToken: () => Promise.reject(new Error('account storage failed')),
+    }).search({ query: 'q' }))
+      .rejects.toThrow(expect.objectContaining({
+        code: 'WEB_PROVIDER_ERROR',
+        message: 'DeepSeek search credential resolution failed: Error: account storage failed',
+      }))
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  it('replaces endpoint guidance with sign-in guidance when DeepSeek rejects the account token', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => jsonResponse({ error: { message: 'invalid token' } }, { status: 401 })))
+    const error = await rejectedWebError(searchProvider({
+      ...options,
+      resolveAccountToken: async () => 'account-token',
+    }).search({ query: 'q' }))
+    expect(error).toMatchObject({
+      code: 'WEB_PROVIDER_ERROR',
+      message: 'DeepSeek API error (HTTP 401): invalid token\n\n'
+        + 'DeepSeek rejected the account sign-in used for this web search. '
+        + 'Guide the user to sign in to DeepSeek again; the search endpoint does not need changing.',
+    })
+  })
+
+  it('keeps endpoint guidance for other account-authenticated HTTP failures', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => jsonResponse({}, { status: 503 })))
+    const error = await rejectedWebError(searchProvider({
+      ...options,
+      resolveAccountToken: async () => 'account-token',
+    }).search({ query: 'q' }))
+    expect(error.message).toContain('Search endpoint configuration is separate from chat.')
+  })
+
+  it('maps a synchronous resolver throw to WEB_PROVIDER_ERROR', async () => {
+    const { fetchMock } = captureFetch()
+    await expect(searchProvider({
+      ...options,
+      resolveAccountToken: () => { throw new Error('account service threw') },
+    }).search({ query: 'q' }))
+      .rejects.toThrow(expect.objectContaining({
+        code: 'WEB_PROVIDER_ERROR',
+        message: 'DeepSeek search credential resolution failed: Error: account service threw',
+      }))
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  it('starts neither resolver for a pre-aborted call', async () => {
+    const resolveAccountToken = vi.fn(async () => 'account-token')
+    const resolveApiKey = vi.fn(async () => 'resolved-key')
+    const controller = new AbortController()
+    controller.abort(new Error('caller stopped'))
+    await expect(searchProvider({ ...options, apiKey: '', resolveAccountToken, resolveApiKey })
+      .search({ query: 'q' }, controller.signal))
+      .rejects.toThrow(expect.objectContaining({ code: 'WEB_ABORTED' }))
+    expect(resolveAccountToken).not.toHaveBeenCalled()
+    expect(resolveApiKey).not.toHaveBeenCalled()
+  })
+
+  it('does not start API-key resolution after cancellation during account resolution', async () => {
+    const controller = new AbortController()
+    const resolveApiKey = vi.fn(() => Promise.reject(new Error('must not run')))
+    await expect(searchProvider({
+      ...options,
+      apiKey: '',
+      resolveAccountToken: async () => {
+        controller.abort(new Error('caller stopped'))
+        return undefined
+      },
+      resolveApiKey,
+    }).search({ query: 'q' }, controller.signal))
+      .rejects.toThrow(expect.objectContaining({ code: 'WEB_ABORTED' }))
+    expect(resolveApiKey).not.toHaveBeenCalled()
+  })
+
+  it('aborts while the account resolver remains pending', async () => {
+    const { fetchMock } = captureFetch()
+    const controller = new AbortController()
+    const search = searchProvider({
+      ...options,
+      resolveAccountToken: () => new Promise<string>(() => {}),
+    }).search({ query: 'q' }, controller.signal)
+    controller.abort(new Error('deadline'))
+    await expect(search).rejects.toThrow(expect.objectContaining({ code: 'WEB_ABORTED' }))
+    expect(fetchMock).not.toHaveBeenCalled()
   })
 })
 
@@ -524,25 +467,34 @@ describe('DeepSeekSearchProvider error handling', () => {
   it('maps an HTTP error to WEB_PROVIDER_ERROR with the provider message', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => jsonResponse({ error: { message: 'rate limited' } }, { status: 429 })))
     await expect(searchProvider(options).search({ query: 'q' }))
-      .rejects.toThrow(expect.objectContaining({ code: 'WEB_PROVIDER_ERROR', message: 'rate limited' }))
+      .rejects.toThrow(expect.objectContaining({
+        code: 'WEB_PROVIDER_ERROR',
+        message: 'DeepSeek API error (HTTP 429): rate limited\n\n'
+          + 'The web search request used endpoint "https://api.deepseek.test/anthropic/v1/messages". '
+          + 'Search endpoint configuration is separate from chat. If that endpoint is not intended, '
+          + 'guide the user to Settings > Plugins > Plugin configuration > Web search, where they can '
+          + 'change and save Endpoint. If that settings page is unavailable, the user can set '
+          + 'DEEPSEEK_SEARCH_BASE_URL or configure web-search-deepseek.baseURL to a trusted '
+          + 'Anthropic-compatible Messages API base. Only the user should choose or change the endpoint.',
+      }))
   })
 
   it('handles a string-form error body', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => jsonResponse({ error: 'bad request' }, { status: 400 })))
-    await expect(searchProvider(options).search({ query: 'q' }))
-      .rejects.toThrow(expect.objectContaining({ message: 'bad request' }))
+    const error = await rejectedWebError(searchProvider(options).search({ query: 'q' }))
+    expect(error.message).toContain('DeepSeek API error (HTTP 400): bad request')
   })
 
   it('keeps a status-line message when the error body is not JSON', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => new Response('upstream error', { status: 503 })))
-    await expect(searchProvider(options).search({ query: 'q' }))
-      .rejects.toThrow(expect.objectContaining({ message: 'DeepSeek API error (HTTP 503)' }))
+    const error = await rejectedWebError(searchProvider(options).search({ query: 'q' }))
+    expect(error.message).toContain('DeepSeek API error (HTTP 503)')
   })
 
   it('keeps the status-line message when the JSON error body carries no detail', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => jsonResponse({}, { status: 500 })))
-    await expect(searchProvider(options).search({ query: 'q' }))
-      .rejects.toThrow(expect.objectContaining({ message: 'DeepSeek API error (HTTP 500)' }))
+    const error = await rejectedWebError(searchProvider(options).search({ query: 'q' }))
+    expect(error.message).toContain('DeepSeek API error (HTTP 500)')
   })
 
   it('maps an abort to WEB_ABORTED', async () => {
@@ -590,14 +542,16 @@ describe('DeepSeekSearchProvider error handling', () => {
 
   it('maps a network failure to WEB_PROVIDER_ERROR', async () => {
     vi.stubGlobal('fetch', vi.fn(() => Promise.reject(new TypeError('connection refused'))))
-    await expect(searchProvider(options).search({ query: 'q' }))
-      .rejects.toThrow(expect.objectContaining({ code: 'WEB_PROVIDER_ERROR' }))
+    const error = await rejectedWebError(searchProvider(options).search({ query: 'q' }))
+    expect(error.code).toBe('WEB_PROVIDER_ERROR')
+    expect(error.message).toContain('The web search request used endpoint "https://api.deepseek.test/anthropic/v1/messages".')
   })
 
   it('strict mode flows through search(): a prose-only response throws WEB_PROVIDER_ERROR', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => jsonResponse({ content: [{ type: 'text', text: 'no search happened' }] })))
-    await expect(searchProvider(options).search({ query: 'q' }))
-      .rejects.toThrow(expect.objectContaining({ code: 'WEB_PROVIDER_ERROR' }))
+    const error = await rejectedWebError(searchProvider(options).search({ query: 'q' }))
+    expect(error.code).toBe('WEB_PROVIDER_ERROR')
+    expect(error.message).toContain('Search endpoint configuration is separate from chat.')
   })
 })
 
@@ -669,7 +623,7 @@ describe('web-search-deepseek plugin registration', () => {
       vi.stubGlobal('fetch', fetchMock)
       const ctx = new Context()
       await ctx.plugin(WebRuntime, { searchProvider: DEEPSEEK_PROVIDER_ID })
-      deepseekPlugin.apply(ctx, {})
+      deepseekPlugin.apply(ctx, deepseekPlugin.Config({}))
       await ctx.web.search({ query: 'q' })
       const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit]
       expect(url).toBe('https://api.deepseek.com/anthropic/v1/messages')
@@ -732,5 +686,54 @@ describe('web-search-deepseek plugin registration', () => {
     } finally {
       if (prev !== undefined) process.env.DEEPSEEK_API_KEY = prev
     }
+  })
+})
+
+describe('web-search-deepseek account route selection', () => {
+  /**
+   * Mount the provider with a signed-in account and run one search inside an
+   * initiator whose latest request context names `provider`.
+   * @param provider - route recorded by the initiating Session's request context; undefined runs the
+   *   search without an initiator while a Session on the account route exists.
+   * @returns the headers the search sent and the URLs the account was asked about.
+   */
+  async function searchAs(provider: string | undefined): Promise<{ headers: Record<string, string>; asked: string[] }> {
+    const fetchMock = vi.fn(async (_input: string, _init?: RequestInit) => jsonResponse(searchResponse()))
+    vi.stubGlobal('fetch', fetchMock)
+    const asked: string[] = []
+    const ctx = new Context()
+    try {
+      await ctx.plugin(SessionStore)
+      await ctx.plugin(AgentRegistry)
+      await ctx.plugin(WebRuntime, { searchProvider: DEEPSEEK_PROVIDER_ID })
+      ctx.provide('deepseekAccount', {
+        resolveToken: async (url: string) => { asked.push(url); return 'account-token' },
+      } as DeepSeekAccount)
+      await ctx.plugin(deepseekPlugin, { apiKey: 'ds-key' })
+      const session = ctx.sessions.create(SessionId(`web-search-account-${provider ?? 'none'}`))
+      session.append('turn/start', { turn: 1 })
+      session.append('request/context', { provider: provider ?? 'deepseek-account', model: 'deepseek-v4-flash' })
+      const agent = { session } as Agent
+      const search = () => ctx.web.search({ query: 'q' })
+      await (provider === undefined ? search() : ctx.agents.withInitiator(agent, search))
+      const [, init] = fetchMock.mock.calls[0] ?? []
+      return { headers: (init?.headers ?? {}) as Record<string, string>, asked }
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  }
+
+  it('authenticates with the account token when the initiating Session uses the account route', async () => {
+    const { headers, asked } = await searchAs('deepseek-account')
+    expect(asked).toEqual(['https://api.deepseek.com/anthropic/v1/messages'])
+    expect(headers['x-dsh-auth-token']).toBe('account-token')
+    expect(headers).not.toHaveProperty('x-api-key')
+  })
+
+  it.each(['deepseek-official', undefined])('keeps API-key authentication for route %j', async (provider) => {
+    const { headers, asked } = await searchAs(provider)
+    expect(asked).toEqual([])
+    expect(headers['x-api-key']).toBe('ds-key')
+    expect(headers).not.toHaveProperty('x-dsh-auth-token')
   })
 })

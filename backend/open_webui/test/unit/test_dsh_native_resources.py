@@ -1,0 +1,280 @@
+import hashlib
+import json
+from email.parser import BytesParser
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
+
+import pytest
+from fastapi import HTTPException
+from starlette.requests import Request
+from starlette.websockets import WebSocket
+
+from open_webui.routers import dsh_web
+from open_webui.utils.dsh_scope_wire import internal_request
+from open_webui.utils.dsh_workspace_wire import binary_response, file_metadata, text_page
+
+
+@pytest.fixture(autouse=True)
+def non_folder_native_scope(monkeypatch):
+    monkeypatch.setattr(dsh_web, '_current_folder_file_scope', AsyncMock(return_value=None))
+
+
+async def chunks(*values):
+    for value in values:
+        yield value
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('method', ['history', 'projections'])
+async def test_session_reads_project_models_and_presets_in_one_decoded_response(monkeypatch, method):
+    context = dsh_web.DshChatContext('chat', {}, {
+        'harness_session_id': 'mine', 'user_id': 'owner',
+        'context_state': {'agent_preset': 'standard', 'agent_mode': 'custom-mode'},
+    })
+    payload = ({'address': {'kind': 'session', 'sessionId': 'mine'}}
+        if method == 'history' else {'sessionId': 'mine'})
+    incoming = json.dumps({'type': 'client-request', 'rpcId': 'read',
+        'method': f'session/{method}', 'payload': {'args': {'request': payload}}}).encode()
+    async def receive():
+        return {'type': 'http.request', 'body': incoming}
+    request = Request({'type': 'http', 'method': 'POST', 'scheme': 'http',
+        'path': f'/api/session/{method}', 'query_string': b'', 'headers': []}, receive)
+    native = json.dumps({'rpcId': 'read', 'result': {'ok': True, 'value': {
+        'agentPreset': 'standard', 'nested': [{'agent_preset': 'private-native-mode'}],
+        'modelSelection': {'next': {'provider': 'wanglab-run-example', 'model': 'native', 'reasoningEffort': 'low'}},
+        'events': [{'type': 'assistant/message', 'data': {'text': '中文' * 1000}}],
+    }}}).encode()
+    source = SimpleNamespace(status=200, headers={'content-type': 'application/json'},
+        read=AsyncMock(return_value=native), release=Mock())
+    transport = SimpleNamespace(request=AsyncMock(return_value=source))
+    target = dsh_web.DshProxyTarget('http://worker/agent', {}, {}, 'shared-dsh', 'default', False)
+    monkeypatch.setattr(dsh_web, '_resolve_target', AsyncMock(return_value=target))
+    monkeypatch.setattr(dsh_web, '_get_proxy_session', AsyncMock(return_value=transport))
+    sync = AsyncMock(side_effect=AssertionError('History reads must not synchronize settings'))
+    monkeypatch.setattr(dsh_web, '_ensure_model_catalog', sync)
+    catalog = Mock(return_value={'public': {'id': 'public'}})
+    monkeypatch.setattr(dsh_web, '_authorized_model_catalog', catalog)
+    monkeypatch.setattr(dsh_web, '_find_authorized_dsh_model', lambda *_args: ('public', {'id': 'public'}))
+    monkeypatch.setattr(dsh_web, '_public_dsh_group_name', lambda *_args: 'group')
+    monkeypatch.setattr(dsh_web, 'is_image_model', lambda _: False)
+    original_loads = json.loads
+    decoded_bodies = []
+    def loads(value, *args, **kwargs):
+        decoded_bodies.append(value)
+        return original_loads(value, *args, **kwargs)
+    monkeypatch.setattr(dsh_web.json, 'loads', loads)
+    response = await dsh_web._proxy_http(request, f'api/session/{method}', SimpleNamespace(id='owner'), context=context)
+    value = original_loads(response.body)['result']['value']
+    assert value['agentPreset'] == 'custom-mode'
+    assert value['nested'] == [{}]
+    assert value['modelSelection']['next'] == {'provider': 'group', 'model': 'public', 'reasoningEffort': 'low'}
+    assert value['events'][0]['data']['text'] == '中文' * 1000
+    assert decoded_bodies.count(native) == 1
+    # No serialized projected response is decoded a second time for presets.
+    assert all(body in (incoming, native) for body in decoded_bodies)
+    catalog.assert_called_once()
+    sync.assert_not_awaited()
+    source.release.assert_called_once()
+
+
+def upstream(body=b'', status=200, etag='"source"'):
+    return SimpleNamespace(status=status, headers={'content-length': str(len(body)), 'etag': etag},
+        content=SimpleNamespace(iter_chunked=lambda _: chunks(body)), release=Mock())
+
+
+def test_native_model_incremental_projection_matches_the_catalog(monkeypatch):
+    catalog = {'public': {'id': 'public'}}
+    lookup = Mock(return_value=catalog)
+    monkeypatch.setattr(dsh_web, '_authorized_model_catalog', lookup)
+    monkeypatch.setattr(dsh_web, '_find_authorized_dsh_model', lambda provider, model, authorized: ('public', catalog['public']) if model == 'internal' else None)
+    monkeypatch.setattr(dsh_web, '_public_dsh_group_name', lambda *args: 'group')
+    monkeypatch.setattr(dsh_web, 'is_image_model', lambda _: False)
+    value = {'type': 'item', 'value': {'type': 'projection', 'key': 'modelSelection', 'value': {
+        'lastUsed': {'provider': 'managed', 'model': 'internal'},
+        'next': {'provider': 'managed', 'model': 'internal', 'reasoningEffort': 'high'}}}}
+    dsh_web._project_native_model_wire(value, None, None, None)
+    assert value['value']['value']['next'] == {'provider': 'group', 'model': 'public', 'reasoningEffort': 'high'}
+    assert value['value']['value']['lastUsed']['model'] == 'public'
+    lookup.assert_called_once()
+    missing = {'type': 'model/selection', 'data': {'provider': 'missing', 'model': 'removed'}}
+    dsh_web._project_native_model_wire(missing, None, None, None)
+    assert missing['data'] == {'provider': 'missing', 'model': 'removed'}
+
+
+@pytest.mark.parametrize('carrier', ['baseline', 'projection', 'http'])
+@pytest.mark.parametrize('wire_model', ['public-flash', 'deepseek-v4-flash'])
+def test_native_run_model_projects_to_the_authorized_public_catalog(monkeypatch, carrier, wire_model):
+    model = {'id': 'public-flash', 'name': 'DeepSeek Flash',
+        'catalogProvider': 'deepseek', 'catalogModelId': 'deepseek-v4-flash',
+        'info': {'meta': {'tags': [{'name': 'DeepSeek'}]}}}
+    monkeypatch.setattr(dsh_web, '_authorized_model_catalog', lambda *_a, **_kw: {'public-flash': model})
+    selected = {'provider': 'wanglab-run-4fc28cf-test', 'model': wire_model, 'reasoningEffort': 'high'}
+    projection = {'next': dict(selected), 'lastUsed': dict(selected)}
+    if carrier == 'baseline':
+        frame = {'type': 'item', 'value': {'type': 'baseline', 'value': {'projections': {
+            'session': {'asOfSeq': 1, 'values': {'modelSelection': projection}},
+        }}}}
+    elif carrier == 'projection':
+        frame = {'type': 'item', 'value': {'type': 'projection', 'sessionId': 'session',
+            'key': 'modelSelection', 'value': projection, 'seq': 2}}
+    else:
+        frame = {'rpcId': 'projection', 'result': {'ok': True, 'value': {
+            'asOfSeq': 1, 'values': {'modelSelection': projection}}}}
+    dsh_web._project_native_model_wire(frame, None, None, None)
+    expected = {'provider': 'wanglab-group-deepseek', 'model': 'public-flash', 'reasoningEffort': 'high'}
+    assert projection == {'next': expected, 'lastUsed': expected}
+
+
+@pytest.mark.parametrize('provider', ['wanglab-run-test', dsh_web.managed_dsh_provider_name('Deepseek v4 flash')])
+def test_restored_model_alias_projects_to_its_authorized_canonical_row(monkeypatch, provider):
+    model = {'id': 'deepseek-flash', 'name': 'DeepSeek Flash', 'catalogProvider': 'deepseek',
+        'catalogModelId': 'deepseek-flash', '_wangh_alias_ids': ('Deepseek v4 flash', 'deepseek-flash')}
+    monkeypatch.setattr(dsh_web, '_authorized_model_catalog', lambda *_a, **_kw: {'deepseek-flash': model})
+    selection = {'provider': provider, 'model': 'Deepseek v4 flash', 'reasoningEffort': 'low'}
+    dsh_web._project_native_model_selection(selection, None, None)
+    assert selection == {'provider': 'wanglab-group-default', 'model': 'deepseek-flash', 'reasoningEffort': 'low'}
+    assert not dsh_web._dsh_model_matches(provider, 'different-model', 'deepseek-flash', model)
+    assert not dsh_web._dsh_model_matches('unrelated-provider', 'Deepseek v4 flash', 'deepseek-flash', model)
+
+
+def test_live_model_projection_uses_the_current_catalog_on_one_websocket(monkeypatch):
+    model = {'id': 'deepseek-flash', 'catalogProvider': 'deepseek', 'catalogModelId': 'deepseek-flash',
+        'info': {'meta': {'tags': [{'name': 'Old group'}]}}}
+    monkeypatch.setattr(dsh_web, '_managed_model_catalog', lambda *_a: {'deepseek-flash': model})
+    monkeypatch.setattr(dsh_web, 'get_filtered_models', lambda models, user: models)
+    monkeypatch.setattr(dsh_web, 'is_image_model', lambda model: False)
+    socket = WebSocket({'type': 'websocket', 'app': SimpleNamespace(state=SimpleNamespace())}, AsyncMock(), AsyncMock())
+    user = SimpleNamespace(id='owner')
+    def projected_frame():
+        selection = {'provider': dsh_web.managed_dsh_provider_name('deepseek-flash'),
+            'model': 'deepseek-flash', 'reasoningEffort': 'low'}
+        frame = {'type': 'item', 'value': {'type': 'projection', 'key': 'modelSelection',
+            'value': {'next': selection, 'lastUsed': None}}}
+        dsh_web._project_native_model_wire(frame, socket, user, None)
+        return selection
+    assert projected_frame()['provider'] == 'wanglab-group-old%20group'
+    model = {**model, 'info': {'meta': {'tags': [{'name': 'DeepSeek'}]}}}
+    assert projected_frame() == {'provider': 'wanglab-group-deepseek',
+        'model': 'deepseek-flash', 'reasoningEffort': 'low'}
+
+
+def test_websocket_managed_catalog_observes_shared_cache_expiry(monkeypatch):
+    model = {'id': 'deepseek-flash', 'info': {'id': 'deepseek-flash'},
+        'catalogProvider': 'deepseek', 'catalogModelId': 'deepseek-flash'}
+    socket = WebSocket({'type': 'websocket', 'app': SimpleNamespace(state=SimpleNamespace(config=SimpleNamespace()))}, AsyncMock(), AsyncMock())
+    monkeypatch.setattr(dsh_web, '_managed_model_catalog_cache', None)
+    monkeypatch.setattr(dsh_web, 'time', SimpleNamespace(monotonic=Mock(side_effect=[0, dsh_web._MANAGED_MODEL_CATALOG_CACHE_SECONDS + 1])))
+    monkeypatch.setattr(dsh_web, '_model_connection_directory', lambda request: None)
+    monkeypatch.setattr(dsh_web, '_managed_model_state_candidates', lambda *_a: [('deepseek-flash', model)])
+    monkeypatch.setattr(dsh_web, '_enabled_model_connection', lambda *_a, **_kw: {'urlIdx': 0, 'api_type': 'responses'})
+    monkeypatch.setattr(dsh_web, 'protocol_for_model', lambda model: 'responses')
+    from open_webui.utils import model_cache
+    monkeypatch.setattr(model_cache, 'model_connection_cache_key', lambda request: 'connection')
+    assert dsh_web._managed_model_catalog(socket)['deepseek-flash'].get('name') is None
+    model = {**model, 'name': 'DeepSeek Flash'}
+    assert dsh_web._managed_model_catalog(socket)['deepseek-flash']['name'] == 'DeepSeek Flash'
+
+
+def test_model_wire_looks_up_authorization_once_and_skips_text_streams(monkeypatch):
+    model = {'id': 'deepseek-flash', 'catalogProvider': 'deepseek', 'catalogModelId': 'deepseek-flash'}
+    lookup = Mock(return_value={'deepseek-flash': model})
+    monkeypatch.setattr(dsh_web, '_authorized_model_catalog', lookup)
+    monkeypatch.setattr(dsh_web, 'is_image_model', lambda model: False)
+    selection = {'provider': dsh_web.managed_dsh_provider_name('deepseek-flash'), 'model': 'deepseek-flash'}
+    projection = {key: dict(selection) for key in ['next', 'lastUsed', 'pending']}
+    frame = {'type': 'item', 'value': {'type': 'projection', 'key': 'modelSelection', 'value': projection}}
+    dsh_web._project_native_model_wire(frame, None, None, None)
+    lookup.assert_called_once()
+    for value in projection.values():
+        assert value == {'provider': 'wanglab-group-default', 'model': 'deepseek-flash'}
+    lookup.reset_mock()
+    for value in [{'type': 'assistant-stream', 'frame': {'type': 'text', 'text': 'fixture'}},
+                  {'type': 'projection', 'key': 'title', 'value': 'Fixture title'}]:
+        dsh_web._project_native_model_wire({'type': 'item', 'value': value}, None, None, None)
+    lookup.assert_not_called()
+
+
+def test_live_model_projection_keeps_user_permissions_and_public_route_roundtrips(monkeypatch):
+    model = {'id': 'deepseek-flash', 'catalogProvider': 'deepseek', 'catalogModelId': 'deepseek-flash'}
+    permission = {'allowed': True}
+    monkeypatch.setattr(dsh_web, '_managed_model_catalog', lambda *_a: {'deepseek-flash': model})
+    monkeypatch.setattr(dsh_web, 'get_filtered_models', lambda models, user: models if user.id == 'allowed' and permission['allowed'] else [])
+    monkeypatch.setattr(dsh_web, 'is_image_model', lambda model: False)
+    socket = WebSocket({'type': 'websocket', 'app': SimpleNamespace(state=SimpleNamespace())}, AsyncMock(), AsyncMock())
+    selected = {'provider': dsh_web.managed_dsh_provider_name('deepseek-flash'),
+        'model': 'deepseek-flash', 'reasoningEffort': 'low'}
+    allowed = dict(selected)
+    dsh_web._project_native_model_selection(allowed, socket, SimpleNamespace(id='allowed'))
+    assert allowed == {'provider': 'wanglab-group-default', 'model': 'deepseek-flash', 'reasoningEffort': 'low'}
+    authorized = dsh_web._authorized_model_catalog(socket, SimpleNamespace(id='allowed'))
+    assert dsh_web._find_authorized_dsh_model(allowed['provider'], allowed['model'], authorized) == ('deepseek-flash', model)
+    denied = dict(selected)
+    dsh_web._project_native_model_selection(denied, socket, SimpleNamespace(id='denied'))
+    assert denied == selected
+    permission['allowed'] = False
+    revoked = dict(selected)
+    dsh_web._project_native_model_selection(revoked, socket, SimpleNamespace(id='allowed'))
+    assert revoked == selected
+
+
+def test_office_uses_scoped_named_arguments():
+    assert internal_request({'method': 'officeToPdf/render', 'payload': {'args': {
+        'workspaceFileScopeId': 'mine', 'path': '/workspace/mine/test.docx', 'priority': 'foreground'}}})['payload']['sessionId'] == 'mine'
+    with pytest.raises(ValueError):
+        internal_request({'method': 'officeToPdf/render', 'payload': {'args': {
+            'workspaceFileScopeId': 'mine', 'path': 'file.docx', 'priority': 'foreground', 'root': '/'}}})
+
+
+@pytest.mark.asyncio
+async def test_byte_ranges_and_line_windows_preserve_utf8_without_empty_final_rows():
+    assert file_metadata('/a', {'content-range': 'bytes 2-3/20', 'content-length': '2', 'etag': '"v"'})['bytes'] == 20
+    data = 'discard\n中文\nlast\n'.encode()
+    assert await text_page(chunks(*[data[i:i + 1] for i in range(len(data))]), 2, 2) == {
+        'offset': 2, 'text': '中文\nlast', 'lines': 2, 'eof': True}
+    assert await text_page(chunks(b'a\nb\nc'), 1, 1) == {'offset': 1, 'text': 'a', 'lines': 1, 'eof': False}
+    with pytest.raises(ValueError, match='binary'):
+        await text_page(chunks(b'abc\x00def'), 1, 1)
+    with pytest.raises(HTTPException) as error:
+        await text_page(chunks(b'x' * (2 * 1024 * 1024 + 1)), 1, 1)
+    assert error.value.status_code == 413
+
+
+@pytest.mark.asyncio
+async def test_native_multipart_keeps_binary_bytes_and_releases_the_stream():
+    source = upstream(b'\x00\xffbinary\r\n')
+    response = binary_response('rpc', {'absolutePath': '/a', 'version': '"v"', 'bytes': 10, 'offset': 0, 'eof': True}, source)
+    encoded = b''.join([part async for part in response.body_iterator])
+    message = BytesParser().parsebytes(('Content-Type: ' + response.headers['content-type'] + '\r\nMIME-Version: 1.0\r\n\r\n').encode() + encoded)
+    metadata, byte_part = message.get_payload()
+    value = json.loads(metadata.get_payload(decode=True))
+    assert value['attachments'] == [{'codec': 'bytes', 'part': 'bytes0', 'path': ['data']}]
+    assert value['result']['value']['data'] is None
+    assert byte_part.get_payload(decode=True) == b'\x00\xffbinary\r\n'
+    source.release.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_conversion_preserves_original_source_identity_and_rechecks_changes(monkeypatch):
+    context = SimpleNamespace(terminal_context_id='executor', workspace_root='/workspace')
+    monkeypatch.setattr(dsh_web, '_resolve_terminal_target', AsyncMock(return_value=SimpleNamespace(base_url='http://executor', context_id='executor')))
+    monkeypatch.setattr(dsh_web, '_workspace_rpc_path', lambda context, path: path)
+    original, pdf, check = upstream(b'document'), upstream(b'%PDF-converted', etag='"pdf"'), upstream(b'document')
+    opening = AsyncMock(side_effect=[original, pdf, check])
+    monkeypatch.setattr(dsh_web, '_open_scoped_workspace_download', opening)
+    envelope = {'rpcId': 'rpc', 'method': 'officeToPdf.render', 'payload': {'path': '/workspace/doc.docx', 'priority': 'foreground'}}
+    response = await dsh_web._proxy_office_resource(None, None, context, envelope)
+    body = b''.join([part async for part in response.body_iterator])
+    assert b'"version":"\\"source\\""' in body
+    assert b'"bytes":8' in body
+    assert b'%PDF-converted' in body
+    assert opening.await_args_list[1].kwargs['preview'] is True
+    for source in [original, pdf, check]:
+        source.release.assert_called_once()
+
+    changed = upstream(b'changed', etag='"changed"')
+    pdf = upstream(b'%PDF', etag='"pdf"')
+    opening.side_effect = [upstream(b'document'), pdf, changed]
+    response = await dsh_web._proxy_office_resource(None, None, context, envelope)
+    assert json.loads(response.body)['result']['error']['details']['reason'] == 'source-changed'
+    pdf.release.assert_called_once()
+    changed.release.assert_called_once()

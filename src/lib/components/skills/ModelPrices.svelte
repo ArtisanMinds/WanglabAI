@@ -127,11 +127,11 @@
 										{:else}
 											<div class="model-rate">
 												<span class="rate"
-													><span class="direction-rate"
+													>{#if !model.outputModalities.includes('image') || (model.price.mode === 'tokens' && model.price.input !== 0)}<span class="direction-rate"
 														>{$i18n.t('Input')}
 														{amount(model.price.mode === 'request' ? 0 : model.price.input)}</span
 													>
-													/
+													/{/if}
 													<span class="direction-rate"
 														>{$i18n.t('Output')}
 														{amount(

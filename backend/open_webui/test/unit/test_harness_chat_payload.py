@@ -120,7 +120,8 @@ def test_native_dsh_prompt_keeps_block_order_mode_and_time_zone():
 
     assert prompt.text == "first second"
     assert prompt.content() == content
-    assert prompt.rpc_payload("session-a") == {
+    assert prompt.rpc_payload("session-a", "request-a") == {
+        "requestId": "request-a",
         "sessionId": "session-a",
         "mode": "steer",
         "content": content,

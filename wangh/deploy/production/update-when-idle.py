@@ -23,11 +23,25 @@ engine.dispose()
 '''
 
 NATIVE_ACTIVITY = r'''
-import json, urllib.request
+import json, os, urllib.request, urllib.error
+from pathlib import Path
 origin = 'http://127.0.0.1:8765'
-request = urllib.request.Request(origin + '/api/session.list', data=json.dumps({'type': 'client-request', 'rpcId': 'release-idle-check', 'method': 'session.list', 'payload': {}}).encode(), headers={'Content-Type': 'application/json', 'Origin': origin})
-with urllib.request.urlopen(request, timeout=10) as response:
-    body = json.load(response)
+auth_path = Path(os.environ.get('DSH_HOME', '/home/user/.wangh')) / 'gateway-auth.json'
+headers = {'Content-Type': 'application/json', 'Origin': origin}
+if auth_path.exists():
+    headers['Cookie'] = json.loads(auth_path.read_text())['cookie']
+def query(method, payload):
+    request = urllib.request.Request(origin + '/api/' + method, data=json.dumps({'type': 'client-request', 'rpcId': 'release-idle-check', 'method': method, 'payload': payload}).encode(), headers=headers)
+    with urllib.request.urlopen(request, timeout=10) as response:
+        return json.load(response)
+try:
+    body = query('session/list', {'args': {'request': {}}})
+except urllib.error.HTTPError as error:
+    # Old runtimes may retain a gateway auth file from a previous cutover.
+    # Only a missing endpoint permits the legacy probe; failures never mean idle.
+    if error.code != 404:
+        raise
+    body = query('session.list', {})
 assert body['rpcId'] == 'release-idle-check'
 assert body['result']['ok'] is True
 items = body['result']['value']['items']
@@ -102,6 +116,8 @@ def main():
     parser.add_argument('--once', action='store_true', help='Read activity without updating services')
     parser.add_argument('--conversations-only', action='store_true',
                         help='Wait for all conversations and jobs to finish; browsing users may remain online')
+    parser.add_argument('--idle-observations', type=int, choices=range(1, 11), default=3,
+                        help='Idle observations before the final recheck; use 1 for an explicitly requested immediate update')
     args = parser.parse_args()
     if args.once:
         print(json.dumps(observe(conversations_only=args.conversations_only)))
@@ -112,6 +128,13 @@ def main():
         record = json.loads((directory / 'release.json').read_text())
         assert record['state'] == 'ready' and record['deployment_authorized'] is True
         assert record['verification']['image_smokes_passed'] is True
+        migration = record.get('migration')
+        if migration:
+            assert Path(migration['backup_complete']).is_file(), 'Migration backup is incomplete'
+            assert Path(migration['pre_deploy_script']).is_file(), 'Migration cutover script is missing'
+            assert (directory / 'compose.previous.json').is_file(), 'Rollback Compose is missing'
+            migration_timeout = migration.get('timeout_seconds', 600)
+            assert type(migration_timeout) is int and 1 <= migration_timeout <= 1800, 'Invalid migration timeout'
         verify_images(record)
         previous = None
         observations = 0
@@ -127,7 +150,7 @@ def main():
             if state != previous:
                 print(json.dumps(state), flush=True)
                 previous = state
-            if observations >= 3:
+            if observations >= args.idle_observations:
                 verify_images(record)
                 # New activity resets the wait instead of losing the scheduled release.
                 try:
@@ -143,11 +166,25 @@ def main():
         write_json(directory / 'idle-update-status.json', {'state': 'deploying', 'started_at': int(time.time())})
         with (directory / 'deploy.log').open('w') as output:
             try:
+                if migration:
+                    subprocess.run(['python3', migration['pre_deploy_script']],
+                                   stdout=output, stderr=subprocess.STDOUT, check=True, timeout=migration_timeout)
                 subprocess.run(compose + ['up', '-d', '--no-deps', '--wait', '--wait-timeout', '180'] + services,
                                stdout=output, stderr=subprocess.STDOUT, check=True, timeout=240)
                 version = verify_deployment(record)
             except Exception as error:
-                write_json(directory / 'idle-update-status.json', {'state': 'deployment_failed', 'error': type(error).__name__, 'at': int(time.time())})
+                rollback = 'not_requested'
+                if migration:
+                    previous_compose = ['docker', 'compose', '--env-file', str(args.env_file.resolve()),
+                                        '-f', str(directory / 'compose.previous.json')]
+                    try:
+                        subprocess.run(previous_compose + ['up', '-d', '--no-deps', '--wait', '--wait-timeout', '180'] + services,
+                                       stdout=output, stderr=subprocess.STDOUT, check=True, timeout=240)
+                        rollback = 'healthy'
+                    except Exception as rollback_error:
+                        rollback = type(rollback_error).__name__
+                write_json(directory / 'idle-update-status.json', {'state': 'deployment_failed', 'error': type(error).__name__,
+                                                                  'rollback': rollback, 'at': int(time.time())})
                 raise
         record.update(state='deployed', deployed=True, deployed_at=int(time.time()))
         record['verification']['production_version'] = version

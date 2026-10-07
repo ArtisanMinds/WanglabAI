@@ -22,7 +22,7 @@ from open_webui.env import BYPASS_MODEL_ACCESS_CONTROL, GLOBAL_LOG_LEVEL
 from open_webui.models.users import UserModel
 from open_webui.utils.provider_models import build_connection_model_entries
 from open_webui.utils.image_generation import image_model_family
-from open_webui.utils.model_presentation import provider_group_name
+from open_webui.utils.model_presentation import with_default_model_group
 
 logging.basicConfig(stream=sys.stdout, level=GLOBAL_LOG_LEVEL)
 log = logging.getLogger(__name__)
@@ -41,7 +41,14 @@ async def get_all_base_models(
 
     if not request.app.state.config.ENABLE_OPENAI_API:
         return []
-    return await fetch_openai_models(request, user)
+    models = await fetch_openai_models(request, user)
+    groups = getattr(request.app.state.config, "MODEL_GROUPS", ()) or ()
+    return [{**model, "meta": with_default_model_group(
+        {"tags": model.get("tags") or [], **(model.get("meta") or {})},
+        model_id=model.get("catalogModelId") or model["id"],
+        provider=model.get("catalogProvider") or model.get("provider_family") or "",
+        groups=groups,
+    )} for model in models]
 
 
 async def get_all_models(request, refresh: bool = False, user: UserModel = None):
@@ -265,16 +272,11 @@ async def get_all_models(request, refresh: bool = False, user: UserModel = None)
             for key, value in {"text": True, "vision": True, "is_image_model": True, "output_text": False}.items():
                 capabilities.setdefault(key, value)
         meta = model.setdefault("info", {}).setdefault("meta", {})
-        if not meta.get("tags"):
-            group = (
-                "Image" if (meta.get("capabilities") or {}).get("is_image_model") is True
-                else provider_group_name(
-                    model.get("catalogProvider") or model.get("provider_family") or "",
-                    getattr(config, "MODEL_GROUPS", ()) or (),
-                )
-            )
-            if group:
-                meta["tags"] = [{"name": group}]
+        model["info"]["meta"] = with_default_model_group(
+            meta, model_id=model.get("catalogModelId") or meta.get("catalogModelId") or model["id"],
+            provider=model.get("catalogProvider") or model.get("provider_family") or meta.get("catalogProvider") or "",
+            groups=getattr(config, "MODEL_GROUPS", ()) or (),
+        )
 
     # Apply global model defaults to all models
     # Per-model overrides take precedence over global defaults

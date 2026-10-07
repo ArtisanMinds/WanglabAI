@@ -1,6 +1,7 @@
 /** Optional document previews, with source-only copying owned by CodeBlock. */
 import { useEffect, useMemo, useState } from 'react'
-import { MarkdownText } from './MarkdownText.tsx'
+import { MarkdownText, type MarkdownLabels } from './MarkdownText.tsx'
+import { cachedDocumentPreview, documentPreview } from './document-preview.ts'
 import css from './CodeBlock.module.css'
 
 type PreviewLanguage = 'latex' | 'markdown' | 'html'
@@ -24,35 +25,39 @@ export function codePreviewLanguage(lang: string | undefined): PreviewLanguage |
  * @param props - Completed source, renderer, localized labels and failure callback.
  * @returns Preview content; conversion failures request the source view.
  */
-export function CodePreview({ code, language, label, loadingLabel, onFailure }: {
+export function CodePreview({ code, language, label, loadingLabel, wrap, labels, onFailure }: {
   code: string
   language: PreviewLanguage
   label: string
   loadingLabel: string
+  wrap: boolean
+  labels: MarkdownLabels
   onFailure: () => void
 }) {
-  const [converted, setConverted] = useState<{ source: string; markdown: string } | null>(null)
+  const [converted, setConverted] = useState<{ source: string; markdown: string } | null>(() => {
+    const markdown = language === 'latex' ? cachedDocumentPreview(code) : undefined
+    return markdown === undefined ? null : { source: code, markdown }
+  })
   useEffect(() => {
     if (language !== 'latex') return
-    let disposed = false
-    void import('./latex-preview.ts').then(({ latexPreviewMarkdown }) => {
-      if (disposed) return
-      setConverted({ source: code, markdown: latexPreviewMarkdown(code) })
-    }).catch(() => { if (!disposed) onFailure() })
-    return () => { disposed = true }
+    const controller = new AbortController()
+    void documentPreview(code, controller.signal).then(markdown => {
+      if (!controller.signal.aborted) setConverted({ source: code, markdown })
+    }).catch(() => { if (!controller.signal.aborted) onFailure() })
+    return () => { controller.abort() }
   }, [code, language, onFailure])
 
   // Like file previews, assistant HTML lives in an opaque frame. Static code previews
   // additionally block scripts and remote resources; opening a fence performs no requests.
   const html = useMemo(() => language === 'html'
-    ? `<meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data: blob:; style-src 'unsafe-inline'; font-src data:"><style>:root{color-scheme:light dark}body{font-family:system-ui;margin:16px;overflow-wrap:anywhere}img,svg{max-width:100%;height:auto}</style>${code}`
-    : '', [code, language])
+    ? `<meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data: blob:; style-src 'unsafe-inline'; font-src data:"><style>:root{color-scheme:light dark}body{font-family:system-ui;margin:16px;overflow-wrap:anywhere}pre{white-space:${wrap ? 'pre-wrap' : 'pre'};overflow-x:auto}img,svg{max-width:100%;height:auto}</style>${code}`
+    : '', [code, language, wrap])
   if (language === 'html') return <iframe className={css.previewFrame} title={label}
     sandbox="" referrerPolicy="no-referrer" srcDoc={html} />
   let text = code
   if (language === 'latex') {
-    if (converted === null || converted.source !== code) return <div className={css.previewStatus} role="status">{loadingLabel}</div>
+    if (converted === null || converted.source !== code) return <div className={css.previewStatus} role="status" data-code-preview-loading>{loadingLabel}</div>
     text = converted.markdown
   }
-  return <div className={css.previewBody}><MarkdownText text={text} /></div>
+  return <div className={css.previewBody}><MarkdownText text={text} labels={labels} /></div>
 }

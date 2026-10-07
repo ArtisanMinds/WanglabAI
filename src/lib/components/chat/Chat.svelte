@@ -12,11 +12,11 @@
 		selectedFolder, folders, pendingSkillDraft, pinnedChats, refreshFolderChatLists
 	} from '$lib/stores';
 	import {
-		getChatById, getChatList, getAllTags, openNativeChat
+		getChatById, getChatList, getAllTags, openNativeChat, CHAT_FOLDER_MOVED_EVENT, type ChatFolderMoveResponse
 	} from '$lib/apis/chats';
 	import { getBanners } from '$lib/apis/configs';
 	import { resolveNewChatModelSelection, wanghFolderIdFromFolder, wanghProjectIdFromFolder } from '$lib/utils/wangh';
-	import { parseDshWorkspaceBinding, type DshWorkspaceBinding } from '$lib/utils/dshSurface';
+	import { DshDraftWorkspaceSelection, parseDshWorkspaceBinding, type DshPanel, type DshWorkspaceBinding } from '$lib/utils/dshSurface';
 	import type { SkillDraftRequest } from '$lib/utils/skill-market';
 	import { applyChatUpdatedAt, watchChatState } from '$lib/utils/chatState';
 	import Navbar from './Navbar.svelte';
@@ -41,12 +41,35 @@
 	let destroyed = false;
 	let navigationId: string | undefined;
 	let chatLoad: AbortController | null = null;
-	let workspaceUpdate: AbortController | null = null;
+	let pendingMovedWorkspace: DshWorkspaceBinding | null = null;
+	const workspaceSelection = new DshDraftWorkspaceSelection({
+		current: () => target && !$chatId && !destroyed ? {
+			chatId: target.id, modelId: target.modelId, projectId: target.projectId, folderId: target.folderId
+		} : null,
+		bind: async (draft, selection, signal) => {
+			const query = new URLSearchParams({ model: draft.modelId });
+			const response = await fetch(`${WEBUI_API_BASE_URL}/wanglab/dsh/chats/${encodeURIComponent(draft.chatId)}/_wangh/workspace?${query}`, {
+				method: 'PUT', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify(selection), signal
+			});
+			if (!response.ok) throw new Error(`HTTP ${response.status}`);
+			const binding = parseDshWorkspaceBinding(await response.json());
+			if (!binding || binding.chatId !== draft.chatId) throw new Error('Invalid workspace binding');
+			return binding;
+		},
+		bound: binding => {
+			if (!target || target.id !== binding.chatId || $chatId) return;
+			target = { ...target, folderId: binding.folderId ?? null, projectId: binding.projectId, workspace: binding };
+			selectedFolder.set($folders.find(folder => folder.id === binding.folderId) ?? null);
+			window.dispatchEvent(new CustomEvent('wangh:workspace-bound', { detail: binding }));
+		},
+		failed: () => { toast.error($i18n.t('Failed to change workspace')); }
+	});
 	let restoreHomeDraft = false;
 	let startingSkillDraft = false;
 	let sidebarRefresh: Promise<void> | null = null;
 	let refreshAgain = false;
-	let pendingPanel: 'workspace' | 'terminal' | null = null;
+	let pendingPanel: DshPanel | null = null;
 	let requestedDraftModels: string[] = [];
 	let draftWork = false;
 	$: backgroundImageUrl = $settings.backgroundImageUrl ?? $config?.license_metadata?.background_image_url ?? '';
@@ -54,11 +77,14 @@
 		sessionStorage.setItem(`wangh:dsh:home-draft:${$user.id}:model`, target.modelId);
 	}
 	$: if (mounted) void navigate(chatIdProp.trim(), $page.url.search);
-	$: if (mounted && target && !$chatId && $models.length && !target.modelId) {
+	$: if (mounted && target && !$chatId && $models.length) {
 		const defaults = $config?.default_models?.split(',') ?? [];
 		const available = draftWork ? $models.filter(model => !isImageModel(model.id)) : $models;
-		const modelId = resolveNewChatModelSelection(requestedDraftModels, available, defaults)[0] ?? '';
-		if (modelId) target = { ...target, modelId, isImageModel: isImageModel(modelId) };
+		// A saved preference may name a retired model before discovery completes.
+		// Reuse the normal selection resolver when the live catalog arrives.
+		const preferred = target.modelId ? [target.modelId] : requestedDraftModels;
+		const modelId = resolveNewChatModelSelection(preferred, available, defaults)[0] ?? '';
+		if (modelId !== target.modelId) target = { ...target, modelId, isImageModel: isImageModel(modelId) };
 	}
 
 	function isImageModel(id: string) {
@@ -87,6 +113,7 @@
 	}
 
 	function promptAccepted() {
+		workspaceSelection.reset();
 		if (target) {
 			const id = target.id;
 			applyChatUpdatedAt(id, Math.floor(Date.now() / 1000));
@@ -115,17 +142,44 @@
 		sessionStorage.selectedModels = JSON.stringify([modelId]);
 	}
 
-	function workspaceBound(binding: { folderId?: string | null }) {
+	function workspaceBound(binding: { folderId?: string | null; sessionId?: string; workspaceRoot?: string }) {
 		if (!target) return;
 		const folderId = binding.folderId ?? null;
 		const previousFolderId = target.folderId;
 		selectedFolder.set($folders.find(folder => folder.id === folderId) ?? null);
-		if (previousFolderId === folderId) return;
-		target = { ...target, folderId, projectId: wanghProjectIdFromFolder($selectedFolder) };
-		if ($chatId) {
+		const projectId = wanghProjectIdFromFolder($selectedFolder);
+		target = { ...target, folderId, projectId, workspace: target.workspace && binding.sessionId && binding.workspaceRoot
+			? { ...target.workspace, folderId, projectId, sessionId: binding.sessionId, root: binding.workspaceRoot }
+			: target.workspace };
+		if ($chatId && previousFolderId !== folderId) {
 			if (previousFolderId) void refreshFolderChatLists(previousFolderId).catch(error => console.error('Could not refresh folder', error));
 			void refreshSidebar(folderId);
 		}
+	}
+
+	function chatFolderMoved(event: Event) {
+		const chat = (event as CustomEvent<{ chat?: ChatFolderMoveResponse }>).detail?.chat;
+		if (!chat || chat.id !== $chatId) return;
+		const workspace = parseDshWorkspaceBinding(chat.workspace);
+		if (!workspace || workspace.chatId !== chat.id || (workspace.folderId ?? null) !== chat.folder_id) return;
+		if (loading) {
+			pendingMovedWorkspace = workspace;
+			return;
+		}
+		applyMovedWorkspace(workspace);
+	}
+
+	function applyMovedWorkspace(workspace: DshWorkspaceBinding) {
+		if (target?.id !== workspace.chatId) return;
+		selectedFolder.set($folders.find(folder => folder.id === workspace.folderId) ?? null);
+		target = { ...target, folderId: workspace.folderId ?? null, projectId: workspace.projectId, workspace };
+		window.dispatchEvent(new CustomEvent('wangh:workspace-bound', { detail: workspace }));
+	}
+
+	function takePendingMovedWorkspace(): DshWorkspaceBinding | null {
+		const workspace = pendingMovedWorkspace;
+		pendingMovedWorkspace = null;
+		return workspace;
 	}
 
 	async function chatForked(id: string) {
@@ -142,7 +196,7 @@
 		}
 	}
 
-	function openPanel(panel: 'workspace' | 'terminal') {
+	function openPanel(panel: DshPanel) {
 		if (surface) surface.openPanel(panel);
 		else pendingPanel = panel;
 	}
@@ -155,32 +209,12 @@
 	async function selectFolder(event: Event) {
 		const folder = (event as CustomEvent).detail?.folder ?? $selectedFolder;
 		if (!wanghFolderIdFromFolder(folder)) return;
-		if ($chatId || loadError || surface?.hasError()) {
+		if ($chatId) {
 			await initNewChat({ fresh: true });
 			return;
 		}
 		if (!target) { await initNewChat(); return; }
-		workspaceUpdate?.abort();
-		const controller = new AbortController();
-		workspaceUpdate = controller;
-		const id = target.id;
-		try {
-			const query = new URLSearchParams({ model: target.modelId });
-			const response = await fetch(`${WEBUI_API_BASE_URL}/wanglab/dsh/chats/${encodeURIComponent(id)}/_wangh/workspace?${query}`, {
-				method: 'PUT', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' },
-				body: JSON.stringify({ projectId: wanghProjectIdFromFolder(folder), folderId: wanghFolderIdFromFolder(folder) }),
-				signal: controller.signal
-			});
-			if (!response.ok) throw new Error(`HTTP ${response.status}`);
-			const binding = parseDshWorkspaceBinding(await response.json());
-			if (controller.signal.aborted || target?.id !== id) return;
-			if (!binding || binding.chatId !== id) throw new Error('Invalid workspace binding');
-			window.dispatchEvent(new CustomEvent('wangh:workspace-bound', { detail: binding }));
-		} catch (error) {
-			if (!controller.signal.aborted) toast.error($i18n.t('Failed to change workspace'));
-		} finally {
-			if (workspaceUpdate === controller) workspaceUpdate = null;
-		}
+		await workspaceSelection.select({ projectId: wanghProjectIdFromFolder(folder), folderId: wanghFolderIdFromFolder(folder) });
 	}
 
 	function blankDraft() {
@@ -238,7 +272,8 @@
 		if (!options.fresh && blankDraft()) return;
 		chatLoad?.abort();
 		chatLoad = null;
-		workspaceUpdate?.abort();
+		pendingMovedWorkspace = null;
+		workspaceSelection.reset();
 		const defaults = $config?.default_models?.split(',') ?? [];
 		const requested = $page.url.searchParams.get('models') || $page.url.searchParams.get('model');
 		const key = `wangh:dsh:home-draft:${$user.id}`;
@@ -267,7 +302,8 @@
 
 	async function loadChat(id: string) {
 		chatLoad?.abort();
-		workspaceUpdate?.abort();
+		pendingMovedWorkspace = null;
+		workspaceSelection.reset();
 		const controller = new AbortController();
 		chatLoad = controller;
 		loading = true;
@@ -288,7 +324,14 @@
 			console.error('Could not open conversation', error);
 			loadError = $i18n.t('Could not open conversation');
 		} finally {
-			if (chatLoad === controller) { loading = false; chatLoad = null; }
+			if (chatLoad === controller) {
+				loading = false;
+				chatLoad = null;
+				const moved = takePendingMovedWorkspace();
+				if (moved?.chatId === id && !controller.signal.aborted && !destroyed && !loadError) {
+					applyMovedWorkspace(moved);
+				}
+			}
 		}
 	}
 
@@ -304,6 +347,7 @@
 		window.addEventListener('wangh:new-chat', newChat);
 		window.addEventListener('wangh:folder-selected', selectFolder);
 		window.addEventListener('wangh:folder-deleted', folderDeleted);
+		window.addEventListener(CHAT_FOLDER_MOVED_EVENT, chatFolderMoved);
 		window.addEventListener('wangh:skill-draft', skillDraft);
 		const connection = $socket;
 		connection?.on('events', chatEvent);
@@ -317,6 +361,7 @@
 			window.removeEventListener('wangh:new-chat', newChat);
 			window.removeEventListener('wangh:folder-selected', selectFolder);
 			window.removeEventListener('wangh:folder-deleted', folderDeleted);
+			window.removeEventListener(CHAT_FOLDER_MOVED_EVENT, chatFolderMoved);
 			window.removeEventListener('wangh:skill-draft', skillDraft);
 			connection?.off('events', chatEvent);
 		};
@@ -324,7 +369,7 @@
 	onDestroy(() => {
 		destroyed = true;
 		chatLoad?.abort();
-		workspaceUpdate?.abort();
+		workspaceSelection.reset();
 	});
 </script>
 

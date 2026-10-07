@@ -20,7 +20,8 @@ import sys
 import time
 import uuid
 from dataclasses import dataclass, field
-from typing import BinaryIO, Optional
+from typing import Annotated, BinaryIO, Optional
+from urllib.parse import quote as url_quote
 
 from fastapi import Depends, FastAPI, File, HTTPException, Query, Request, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
@@ -36,6 +37,8 @@ from open_terminal.utils.runner import PipeRunner, ProcessRunner, create_runner
 from open_terminal.utils.runner import subprocess_environment, workspace_terminal_command
 from open_terminal.env import WORKSPACE_TERMINAL
 from open_terminal.utils.fs import UserFS
+from open_terminal.utils.office_preview import OFFICE_EXTENSIONS, MAX_PREVIEW_BYTES, cached_office_preview, render_office_preview
+from open_terminal.utils.skills import join_skill_path, list_skill_resources, parse_skill_frontmatter
 
 MATCH_PAGE_SIZE = 100
 MAX_CONTENT_MATCHES_PER_FILE = 3
@@ -195,37 +198,6 @@ def get_file_browser_root(fs: UserFS) -> dict[str, str] | None:
     return {"path": root_path, "label": label}
 
 
-def _preview_pdf(target: str) -> bytes | None:
-    libreoffice = shutil.which("soffice") or shutil.which("libreoffice")
-    if not libreoffice:
-        return None
-
-    with tempfile.TemporaryDirectory() as tmpdir:
-        command = [
-            libreoffice,
-            "--headless",
-            "--nologo",
-            "--nofirststartwizard",
-            "--nodefault",
-            "--nolockcheck",
-            "--convert-to",
-            "pdf",
-            "--outdir",
-            tmpdir,
-            target,
-        ]
-        subprocess.run(command, check=True, capture_output=True, timeout=60)
-        pdf_path = os.path.join(tmpdir, f"{os.path.splitext(os.path.basename(target))[0]}.pdf")
-        if not os.path.isfile(pdf_path):
-            matches = [name for name in os.listdir(tmpdir) if name.lower().endswith(".pdf")]
-            if not matches:
-                return None
-            pdf_path = os.path.join(tmpdir, sorted(matches)[0])
-
-        with open(pdf_path, "rb") as f:
-            return f.read()
-
-
 app = FastAPI(
     title="Open Terminal",
     description="A remote terminal API.",
@@ -349,6 +321,19 @@ class ReplaceRequest(BaseModel):
         description="List of find-and-replace operations to apply sequentially.",
     )
 
+
+class SkillSummary(BaseModel):
+    id: str
+    name: str
+    description: str
+    location: str
+    scope: str
+    source: str = "terminal"
+
+
+class SkillReadResponse(SkillSummary):
+    content: str
+    resources: list[str]
 
 
 # ---------------------------------------------------------------------------
@@ -511,6 +496,41 @@ if OPEN_TERMINAL_INFO:
         return {"info": OPEN_TERMINAL_INFO}
 
 
+GLOBAL_SKILL_DIRS = (".agents/skills", ".cptr/skills", ".claude/skills", ".codex/skills")
+
+
+async def _list_skills_in_dir(fs: UserFS, root: str, scope: str) -> list[SkillSummary]:
+    if not await fs.isdir(root):
+        return []
+
+    skills: list[SkillSummary] = []
+    for entry in await fs.listdir(root):
+        dirname = str(entry.get("name") or "")
+        if entry.get("type") != "directory" or not dirname or dirname.startswith("."):
+            continue
+        skill_dir = join_skill_path(root, dirname)
+        skill_path = join_skill_path(skill_dir, "SKILL.md")
+        if not await fs.isfile(skill_path):
+            continue
+        frontmatter, _ = parse_skill_frontmatter(await fs.read_text(skill_path))
+        description = (frontmatter.get("description") or "").strip()
+        if not description:
+            continue
+        name = (frontmatter.get("name") or dirname).strip()
+        if not name:
+            continue
+        skills.append(
+            SkillSummary(
+                id=f"terminal:{url_quote(name, safe='')}",
+                name=name,
+                description=description[:1024],
+                location=skill_path,
+                scope=scope,
+            )
+        )
+    return skills
+
+
 # ---------------------------------------------------------------------------
 # Files
 # ---------------------------------------------------------------------------
@@ -573,6 +593,62 @@ async def set_cwd(
 
 
 @app.get(
+    "/skills",
+    response_model=list[SkillSummary],
+    include_in_schema=False,
+    dependencies=[Depends(verify_api_key)],
+)
+async def list_skills(
+    http_request: Request,
+    fs: UserFS = Depends(get_filesystem),
+):
+    roots = [("global", join_skill_path(fs.home, path)) for path in GLOBAL_SKILL_DIRS]
+    seen_names: set[str] = set()
+    seen_roots: set[str] = set()
+    skills: list[SkillSummary] = []
+
+    for scope, root in roots:
+        root = os.path.normpath(root)
+        if root in seen_roots:
+            continue
+        seen_roots.add(root)
+        for skill in await _list_skills_in_dir(fs, root, scope):
+            if skill.name in seen_names:
+                continue
+            seen_names.add(skill.name)
+            skills.append(skill)
+
+    return skills
+
+
+@app.get(
+    "/skills/read",
+    response_model=SkillReadResponse,
+    include_in_schema=False,
+    dependencies=[Depends(verify_api_key)],
+)
+async def read_skill(
+    http_request: Request,
+    name: str = Query(..., description="Skill name from /skills."),
+    fs: UserFS = Depends(get_filesystem),
+):
+    for skill in await list_skills(http_request, fs):
+        if skill.name != name:
+            continue
+
+        text = await fs.read_text(skill.location)
+        _frontmatter, body = parse_skill_frontmatter(text)
+        resources = await list_skill_resources(fs, os.path.dirname(skill.location))
+        return SkillReadResponse(
+            **skill.model_dump(),
+            resources=resources,
+            content=body,
+        )
+
+    raise HTTPException(status_code=404, detail="Skill not found")
+
+
+@app.get(
     "/files/list",
     operation_id="list_files",
     summary="List directory contents",
@@ -595,6 +671,31 @@ async def list_files(
         raise HTTPException(status_code=404, detail="Directory not found")
     entries = await fs.listdir(target)
     return {"dir": target, "writable": await fs.is_writable(target), "entries": entries}
+
+
+class ListDirectoriesRequest(BaseModel):
+    directories: list[str] = Field(min_length=1, max_length=256)
+
+
+@app.post("/files/list/batch", include_in_schema=False, dependencies=[Depends(verify_api_key)])
+async def list_directories(
+    body: ListDirectoriesRequest,
+    http_request: Request,
+    fs: UserFS = Depends(get_filesystem),
+):
+    """Reuse the authorized directory reader in one bounded request."""
+    limit = asyncio.Semaphore(8)
+
+    async def read(directory: str):
+        async with limit:
+            try:
+                return directory, await list_files(http_request, directory, fs)
+            except HTTPException as error:
+                if error.status_code != 404:
+                    raise
+                return directory, {"entries": []}
+
+    return {"directories": dict(await asyncio.gather(*(read(path) for path in dict.fromkeys(body.directories))))}
 
 
 @app.get(
@@ -768,6 +869,8 @@ async def download_file(
         ..., description="Executor-resolved workspace root supplied by the host."
     ),
     fs: UserFS = Depends(get_filesystem),
+    max_bytes: Annotated[int | None, Query(gt=0)] = None,
+    preview: bool = False,
 ):
     """Stream original bytes, confined to the host's bound workspace."""
     try:
@@ -785,6 +888,14 @@ async def download_file(
             )
         raise
     try:
+        # Check the opened file, including Range requests, before sending bytes.
+        if max_bytes is not None and os.fstat(stream.fileno()).st_size > max_bytes:
+            raise HTTPException(status_code=413, detail="File is too large to preview")
+        if preview:
+            converted = await render_office_preview(stream, path)
+            stream.close()
+            stream = converted
+            return _WorkspaceDownloadResponse(stream, media_type="application/pdf")
         return _WorkspaceDownloadResponse(stream)
     except BaseException:
         stream.close()
@@ -813,15 +924,13 @@ async def view_file(
 
     if preview:
         ext = os.path.splitext(target)[1].lower()
-        if ext in (".docx", ".pptx"):
+        if ext in OFFICE_EXTENSIONS:
+            source = await run_in_threadpool(fs.open_workspace_download, target, os.path.sep)
             try:
-                pdf = await asyncio.to_thread(_preview_pdf, target)
-            except Exception:
-                log.exception("Rendered preview failed for %s", target)
-                pdf = None
-
-            if pdf:
-                return Response(content=pdf, media_type="application/pdf")
+                converted = await render_office_preview(source, target)
+            finally:
+                source.close()
+            return _WorkspaceDownloadResponse(converted, media_type="application/pdf")
 
     import mimetypes
 
@@ -833,6 +942,36 @@ async def view_file(
     except BaseException:
         stream.close()
         raise
+
+
+@app.post("/files/preview", include_in_schema=False, dependencies=[Depends(verify_api_key)])
+async def preview_document_upload(
+    request: Request,
+    filename: str = Query(..., max_length=512),
+    key: str = Query(..., pattern=r"^[a-f0-9]{64}$"),
+):
+    """Preview an owned draft without adding it to the user's workspace."""
+    if os.path.splitext(filename)[1].lower() not in OFFICE_EXTENSIONS:
+        raise HTTPException(415, "Unsupported Office document")
+    with tempfile.TemporaryFile() as source:
+        size = 0
+        async for chunk in request.stream():
+            size += len(chunk)
+            if size > MAX_PREVIEW_BYTES:
+                raise HTTPException(413, "File is too large to preview")
+            await run_in_threadpool(source.write, chunk)
+        source.flush()
+        converted = await render_office_preview(source, filename, key)
+    return _WorkspaceDownloadResponse(converted, media_type="application/pdf")
+
+
+@app.api_route("/files/preview", methods=["GET", "HEAD"], include_in_schema=False, dependencies=[Depends(verify_api_key)])
+async def get_document_preview(key: str = Query(..., pattern=r"^[a-f0-9]{64}$")):
+    """Serve cached PDF ranges for a host-authorized attachment revision."""
+    converted = await run_in_threadpool(cached_office_preview, key)
+    if converted is None:
+        raise HTTPException(404, "Document preview is not cached")
+    return _WorkspaceDownloadResponse(converted, media_type="application/pdf")
 
 
 @app.api_route(
@@ -1679,7 +1818,7 @@ async def archive_paths(
     "/execute",
     operation_id="list_processes",
     summary="List running commands",
-    description="Returns a list of all tracked background processes, including running, done, and killed.",
+    description="Returns tracked processes for the current user and chat, including running, done, and killed.",
     dependencies=[Depends(verify_api_key)],
     responses={
         401: {"description": "Invalid or missing API key."},
@@ -1776,7 +1915,7 @@ async def execute(
     "/execute/{process_id}/status",
     operation_id="get_process_status",
     summary="Get command status and output",
-    description="Returns new output since the last poll, process status, and exit code. Output is drained on read to keep memory bounded.",
+    description="Returns new output since the given offset, process status, and exit code. Reads do not consume output; each reader keeps its own offset.",
     dependencies=[Depends(verify_api_key)],
     responses={
         404: {"description": "Process not found."},
@@ -2128,8 +2267,8 @@ if ENABLE_TERMINAL:
                 fs = get_filesystem(request)
 
                 # Use per-session cwd if available, else fall back to home
-                session_id = request.headers.get("x-session-id", session_id)
-                session_cwd = _get_session_cwd(session_id, fs) if session_id else None
+                chat_id = request.headers.get("x-session-id")
+                session_cwd = _get_session_cwd(chat_id, fs) if chat_id else None
 
                 if fs.username:
                     shell_cmd = [
@@ -2197,6 +2336,7 @@ if ENABLE_TERMINAL:
             user_id=request.headers.get("x-user-id", ""),
             chat_id=request.headers.get("x-session-id", ""),
             sandbox_mode=sandbox_mode,
+            output=bytearray(),
             connected=False,
             input_lock=asyncio.Lock(),
         )
@@ -2224,6 +2364,13 @@ if ENABLE_TERMINAL:
             return session["pty_process"].isalive()
 
 
+    def _user_terminal(request: Request) -> dict:
+        for session in reversed(_terminal_sessions.values()):
+            if _owns_terminal(session, request) and session["connected"] and _session_is_alive(session):
+                return session
+        raise HTTPException(status_code=404, detail="No connected user shell")
+
+
     async def _write_terminal(session: dict, data: bytes):
         async with session["input_lock"]:
             if session["backend"] == "pty":
@@ -2238,6 +2385,27 @@ if ENABLE_TERMINAL:
                 await asyncio.to_thread(
                     session["pty_process"].write, data.decode(errors="replace")
                 )
+
+
+    @app.get("/api/terminals/user/output", operation_id="read_user_terminal", dependencies=[Depends(verify_api_key)])
+    async def read_user_terminal(request: Request):
+        """Read recent output from the user's connected shell. Inspect before sending input:
+        a foreground program may already be running. Does not create a shell."""
+        session = _user_terminal(request)
+        return {"output": bytes(session["output"]).decode(errors="replace")}
+
+
+    @app.post("/api/terminals/user/input", operation_id="send_user_terminal_input", dependencies=[Depends(verify_api_key)])
+    async def send_user_terminal_input(request: Request, body: InputRequest):
+        """Send literal text to the user's connected shell or its foreground program.
+        Include actual newlines to submit input. Read the shell first. Sending input
+        does not wait for command completion and does not create a shell."""
+        session = _user_terminal(request)
+        try:
+            await _write_terminal(session, body.input.encode())
+        except (OSError, EOFError):
+            raise HTTPException(status_code=409, detail="User shell has disconnected")
+        return {"status": "ok"}
 
 
     @app.get("/api/terminals", dependencies=[Depends(verify_api_key)], include_in_schema=False)
@@ -2318,17 +2486,15 @@ if ENABLE_TERMINAL:
         await ws.accept()
 
         # First-message authentication
-        if API_KEY:
-            try:
-                msg = await asyncio.wait_for(ws.receive_text(), timeout=10.0)
-                payload = json.loads(msg)
-                if payload.get("type") != "auth" or not hmac.compare_digest(payload.get("token", ""), API_KEY):
-                    await ws.close(code=4001, reason="Invalid API key")
-                    return
-            except (asyncio.TimeoutError, json.JSONDecodeError, Exception):
-                await ws.close(code=4001, reason="Auth timeout or invalid payload")
+        try:
+            msg = await asyncio.wait_for(ws.receive_text(), timeout=10.0)
+            payload = json.loads(msg)
+            if payload.get("type") != "auth" or (API_KEY and not hmac.compare_digest(payload.get("token", ""), API_KEY)):
+                await ws.close(code=4001, reason="Invalid API key")
                 return
-
+        except (asyncio.TimeoutError, ValueError, AttributeError, WebSocketDisconnect):
+            await ws.close(code=4001, reason="Auth timeout or invalid payload")
+            return
         backend = session["backend"]
         if session["connected"]:
             await ws.close(code=4009, reason="Session already connected")
@@ -2397,6 +2563,8 @@ if ENABLE_TERMINAL:
                             break
                         continue
                     try:
+                        session["output"].extend(data)
+                        del session["output"][:-65536]
                         await ws.send_bytes(data)
                     except Exception:
                         break

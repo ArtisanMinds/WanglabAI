@@ -6,7 +6,7 @@
 import { cleanup, render } from '@testing-library/react'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { Root, RootContent } from 'mdast'
-import { MarkdownText } from '../src/markdown/MarkdownText.tsx'
+import { MarkdownText } from './markdown-test-components.tsx'
 import { IncrementalMarkdownParser } from '../src/markdown/incremental.ts'
 import { parseGfm } from '../src/markdown/parse.ts'
 
@@ -98,25 +98,65 @@ describe('incremental streaming rendering', () => {
     const live = render(
       <MarkdownText text={doc} streaming codeLabels={{ copyLabel: 'Copy', copiedLabel: 'Copied' }} />,
     )
-    expect(live.getByRole('button', { name: 'Copy' })).toBeTruthy()
+    expect([...live.container.querySelectorAll('button')].map(b => b.textContent)).toEqual(['Copy'])
     live.rerender(
       <MarkdownText text={doc} streaming codeLabels={{ copyLabel: 'Kopieren', copiedLabel: 'Kopiert' }} />,
     )
-    expect(live.getByRole('button', { name: 'Kopieren' })).toBeTruthy()
+    expect([...live.container.querySelectorAll('button')].map(b => b.textContent)).toEqual(['Kopieren'])
     live.unmount()
   })
 
-  it('keeps typeset math mounted when the streamed reply settles', () => {
+  it('retains rendered formulas through the final full-document parse', () => {
     const doc = 'Value $E = mc^2$ inline.\n\nSecond.\n\nThird.\n\nFourth.'
     const live = render(<MarkdownText text={doc} streaming />)
     const formula = live.container.querySelector('.katex')
     expect(formula).not.toBeNull()
     live.rerender(<MarkdownText text={doc} />)
+    expect(live.container.querySelector('.katex')).toBe(formula)
     const settled = render(<MarkdownText text={doc} />)
     expect(live.container.innerHTML).toBe(settled.container.innerHTML)
-    expect(live.container.querySelector('.katex')).toBe(formula)
+    expect(live.container.querySelector('.katex')).not.toBeNull()
     live.unmount()
     settled.unmount()
+  })
+
+  it.each([
+    ['$$\nx\n\n+ y\n\n+ z', '\n$$'],
+    ['\\[\nx\n\n+ y\n\n+ z', '\n\\]'],
+    ['\\begin{align}\nx &= y\n\n+ z', '\n\\end{align}'],
+    ['```math\nx\n\n+ y\n\n+ z', '\n```'],
+  ])('keeps an unclosed formula intact until its closing fence: %s', (partial, closing) => {
+    const live = render(<MarkdownText text="" streaming />)
+    for (let end = 1; end <= partial.length; end++) {
+      const prefix = partial.slice(0, end)
+      live.rerender(<MarkdownText text={prefix} streaming />)
+      expect(live.container.querySelector('.katex')).toBeNull()
+      const fresh = render(<MarkdownText text={prefix} streaming />)
+      expect(live.container.innerHTML).toBe(fresh.container.innerHTML)
+      fresh.unmount()
+    }
+    const complete = partial + closing
+    live.rerender(<MarkdownText text={complete} streaming />)
+    const formula = live.container.querySelector('.katex')
+    expect(formula).not.toBeNull()
+    const withTail = `${complete}\n\nFirst tail.\n\nSecond tail.\n\nThird tail.`
+    live.rerender(<MarkdownText text={withTail} streaming />)
+    expect(live.container.querySelector('.katex')).toBe(formula)
+    live.rerender(<MarkdownText text={withTail} />)
+    expect(live.container.querySelector('.katex')).toBe(formula)
+    expect(live.container.querySelector('.katex-error')).toBeNull()
+  })
+
+  it('renders a closed inline formula beside an unfinished formula and preserves invalid TeX source', () => {
+    const live = render(<MarkdownText text={'First $x$ then $y'} streaming />)
+    const formula = live.container.querySelector('.katex')
+    expect(live.container.querySelectorAll('.katex')).toHaveLength(1)
+    expect(live.container.textContent).toContain('then $y')
+    live.rerender(<MarkdownText text={'First $x$ then $y$ and $\\frac{$'} streaming />)
+    expect(live.container.querySelectorAll('.katex')).toHaveLength(2)
+    expect(live.container.querySelector('.katex')).toBe(formula)
+    expect(live.container.textContent).toContain('$\\frac{$')
+    expect(live.container.querySelector('.katex-error')).toBeNull()
   })
 
   it('keeps a highlighted fence mounted across the final full-document parse', () => {

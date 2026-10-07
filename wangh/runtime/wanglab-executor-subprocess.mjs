@@ -1,7 +1,9 @@
 import { createHmac } from 'node:crypto';
 import { PassThrough, Writable } from 'node:stream';
+import { posix } from 'node:path';
 import z from '@deepseek-ai/schemastery';
 import { SubprocessRuntime } from '@deepseek-ai/dsh-subprocess';
+import { currentModelSelection } from '@deepseek-ai/dsh-agent';
 
 const RUN_PROVIDER_PREFIX = 'wanglab-run-';
 const ROUTE_REFRESH_SKEW_SECONDS = 15;
@@ -29,6 +31,7 @@ function internalRuntimeToken() {
 function initiatingRunId(ctx) {
 	const agent = ctx.get('agents')?.currentInitiator();
 	const provider =
+		(agent?.ctx ? currentModelSelection(agent.ctx)?.provider : undefined) ??
 		agent?.session.requestContext()?.provider ??
 		agent?.session.requestHeader()?.config?.provider ??
 		agent?.options?.provider;
@@ -46,6 +49,13 @@ function errorDetail(payload, fallback) {
 	return fallback;
 }
 
+function routeContains(route, path) {
+	if (typeof route?.cwd !== 'string' || typeof path !== 'string') return false;
+	if (!posix.isAbsolute(path) || path.includes('\0') || path.includes('\\') || path.split('/').includes('..')) return false;
+	const relative = posix.relative(route.cwd, path);
+	return relative === '' || (relative !== '..' && !relative.startsWith('../') && !posix.isAbsolute(relative));
+}
+
 class ExecutorRouter {
 	constructor(gatewayURL) {
 		this.gatewayURL = gatewayURL;
@@ -56,27 +66,45 @@ class ExecutorRouter {
 		return `${runId}:${persistentTerminal ? 'terminal' : 'run'}`;
 	}
 
-	async route(runId, refresh = false, persistentTerminal = false) {
-		const key = this.cacheKey(runId, persistentTerminal);
+	async route(runId, refresh = false, persistentTerminal = false, targetPath) {
+		const prefix = `${this.cacheKey(runId, persistentTerminal)}:`;
+		const key = `${prefix}${targetPath === undefined ? 'default' : `target:${targetPath}`}`;
 		const current = this.routes.get(key);
 		const now = Math.floor(Date.now() / 1000);
 		if (!refresh && current?.value?.expires_at > now + ROUTE_REFRESH_SKEW_SECONDS) {
 			return current.value;
 		}
 		if (!refresh && current?.pending) return current.pending;
-		const pending = this.fetchRoute(runId, persistentTerminal);
+		if (targetPath !== undefined && !refresh) {
+			const original = await this.route(runId, false, persistentTerminal);
+			if (routeContains(original, targetPath)) return original;
+			for (const [cachedKey, cached] of this.routes) {
+				if (cachedKey.startsWith(prefix) && cached.value?.expires_at > now + ROUTE_REFRESH_SKEW_SECONDS
+					&& routeContains(cached.value, targetPath)) return cached.value;
+			}
+			const discovery = this.routes.get(`${prefix}discover`)?.pending;
+			if (discovery) {
+				await discovery.catch(() => {});
+				return this.route(runId, false, persistentTerminal, targetPath);
+			}
+		}
+		const pending = this.fetchRoute(runId, persistentTerminal, targetPath);
 		this.routes.set(key, { pending });
+		if (targetPath !== undefined) this.routes.set(`${prefix}discover`, { pending });
 		try {
 			const value = await pending;
-			this.routes.set(key, { value });
+			this.routes.set(targetPath === undefined || !routeContains(value, targetPath) ? key : `${prefix}root:${value.cwd}`, { value });
+			if (targetPath !== undefined && routeContains(value, targetPath)) this.routes.delete(key);
 			return value;
 		} catch (error) {
 			if (this.routes.get(key)?.pending === pending) this.routes.delete(key);
 			throw error;
+		} finally {
+			if (this.routes.get(`${prefix}discover`)?.pending === pending) this.routes.delete(`${prefix}discover`);
 		}
 	}
 
-	async fetchRoute(runId, persistentTerminal = false) {
+	async fetchRoute(runId, persistentTerminal = false, targetPath) {
 		const response = await fetch(
 			new URL('/internal/v1/executor/route', this.gatewayURL),
 			{
@@ -85,7 +113,8 @@ class ExecutorRouter {
 					authorization: `Bearer ${internalRuntimeToken()}`,
 					'content-type': 'application/json'
 				},
-				body: JSON.stringify({ run_id: runId, persistent_terminal: persistentTerminal })
+				body: JSON.stringify({ run_id: runId, persistent_terminal: persistentTerminal,
+					...(targetPath === undefined ? {} : { target_path: targetPath }) })
 			}
 		);
 		const payload = await response.json().catch(() => undefined);
@@ -97,9 +126,9 @@ class ExecutorRouter {
 		return payload;
 	}
 
-	async request(runId, path, { method = 'POST', body, signal, persistentTerminal = false } = {}) {
+	async request(runId, path, { method = 'POST', body, signal, persistentTerminal = false, targetPath } = {}) {
 		for (let attempt = 0; attempt < 2; attempt++) {
-			const route = await this.route(runId, attempt > 0, persistentTerminal);
+			const route = await this.route(runId, attempt > 0, persistentTerminal, targetPath);
 			const response = await fetch(new URL(path, route.url), {
 				method,
 				headers: {
@@ -243,7 +272,8 @@ class RemoteProcessHandle {
 						stderr: outputMode(this.spec.stdio.stderr)
 					}
 				},
-				signal: this.spec.signal
+				signal: this.spec.signal,
+				targetPath: this.spec.cwd
 			});
 			this.remoteId = created.id;
 			this.remotePid = created.pid;
@@ -257,7 +287,7 @@ class RemoteProcessHandle {
 						stdoutOffset: this.stdoutOffset,
 						stderrOffset: this.stderrOffset,
 						waitMs: 250
-					} }
+					}, targetPath: this.spec.cwd }
 				);
 				this.consume('stdout', status.stdout, this.spec.stdio.stdout);
 				this.consume('stderr', status.stderr, this.spec.stdio.stderr);
@@ -296,7 +326,7 @@ class RemoteProcessHandle {
 		return this.router.request(
 			this.runId,
 			`/executor/v1/processes/${encodeURIComponent(this.remoteId)}/input`,
-			{ body: { data, close } }
+			{ body: { data, close }, targetPath: this.spec.cwd }
 		);
 	}
 
@@ -311,7 +341,7 @@ class RemoteProcessHandle {
 		await this.router.request(
 			this.runId,
 			`/executor/v1/processes/${encodeURIComponent(this.remoteId)}`,
-			{ method: 'DELETE' }
+			{ method: 'DELETE', targetPath: this.spec.cwd }
 		);
 	}
 
@@ -363,7 +393,8 @@ class RemoteTerminalHandle {
 				graceMs: spec.graceMs
 			},
 			signal: spec.signal,
-			persistentTerminal: true
+			persistentTerminal: true,
+			targetPath: spec.cwd
 		});
 		if (typeof created?.id !== 'string' || !Number.isSafeInteger(created?.pid)) {
 			throw new Error('executor terminal returned an invalid allocation');
@@ -383,7 +414,7 @@ class RemoteTerminalHandle {
 				const status = await this.tracked(this.router.request(
 					this.runId,
 					`/executor/v1/terminals/${encodeURIComponent(this.remoteId)}/poll`,
-					{ body: { offset: this.offset, waitMs: 250 }, persistentTerminal: true }
+					{ body: { offset: this.offset, waitMs: 250 }, persistentTerminal: true, targetPath: this.spec.cwd }
 				));
 				const frame = status?.output;
 				if (frame?.lossy) throw new Error('executor terminal transport lost output');
@@ -411,7 +442,7 @@ class RemoteTerminalHandle {
 		await this.tracked(this.router.request(
 			this.runId,
 			`/executor/v1/terminals/${encodeURIComponent(this.remoteId)}/input`,
-			{ body: { data }, persistentTerminal: true }
+			{ body: { data }, persistentTerminal: true, targetPath: this.spec.cwd }
 		));
 	}
 
@@ -420,7 +451,7 @@ class RemoteTerminalHandle {
 		const value = await this.tracked(this.router.request(
 			this.runId,
 			`/executor/v1/terminals/${encodeURIComponent(this.remoteId)}/foreground`,
-			{ body: {}, persistentTerminal: true }
+			{ body: {}, persistentTerminal: true, targetPath: this.spec.cwd }
 		));
 		const foreground = value?.foreground;
 		if (!foreground || !Number.isSafeInteger(foreground.process_group_id)) return undefined;
@@ -435,7 +466,7 @@ class RemoteTerminalHandle {
 		const value = await this.tracked(this.router.request(
 			this.runId,
 			`/executor/v1/terminals/${encodeURIComponent(this.remoteId)}/signal`,
-			{ body: { signal }, persistentTerminal: true }
+			{ body: { signal }, persistentTerminal: true, targetPath: this.spec.cwd }
 		));
 		if (!Number.isSafeInteger(value?.process_group_id)) {
 			throw new Error('executor terminal returned an invalid foreground process group');
@@ -451,7 +482,7 @@ class RemoteTerminalHandle {
 			await this.router.request(
 				this.runId,
 				`/executor/v1/terminals/${encodeURIComponent(this.remoteId)}`,
-				{ method: 'DELETE', persistentTerminal: true }
+				{ method: 'DELETE', persistentTerminal: true, targetPath: this.spec.cwd }
 			);
 			await this.polling;
 			await Promise.allSettled([...this.inflight]);
@@ -481,6 +512,10 @@ export class WanglabExecutorSubprocessRuntime extends SubprocessRuntime {
 			signal
 		});
 		return value.path;
+	}
+
+	async terminalEnvironment(signal) {
+		return this.router.request(initiatingRunId(this.ctx), '/executor/v1/terminal-environment', { signal });
 	}
 
 	spawn(spec) {

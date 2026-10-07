@@ -4,6 +4,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
+from starlette.requests import Request
 
 os.environ.setdefault("ENABLE_DB_MIGRATIONS", "False")
 
@@ -566,7 +567,7 @@ async def test_non_streaming_handler_does_not_emit_private_replay_fields():
         emitted.append(json.loads(json.dumps(event)))
 
     ctx = {
-        "request": SimpleNamespace(),
+        "request": Request({"type": "http", "method": "POST", "path": "/api/chat/completions", "headers": []}),
         "form_data": {"model": "claude-test", "messages": []},
         "user": SimpleNamespace(id="user-1"),
         "metadata": {"chat_id": "", "message_id": "message-1"},
@@ -597,6 +598,13 @@ async def test_non_streaming_handler_does_not_emit_private_replay_fields():
     assert "_anthropic_stream_event" not in returned_message
 
     final_completion = emitted[-1]["data"]
+    assert final_completion["done"] is True
+    assert final_completion["content"] == "answer"
+    assert any(
+        item.get("type") == "message"
+        and item.get("content") == [{"type": "output_text", "text": "answer"}]
+        for item in final_completion["output"]
+    )
     assert any(
         item.get("type") == ANTHROPIC_REPLAY_OUTPUT_TYPE
         for item in final_completion["output"]

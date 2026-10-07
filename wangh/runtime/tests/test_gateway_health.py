@@ -8,26 +8,34 @@ from wangh.runtime import gateway
 
 
 @pytest.mark.asyncio
-async def test_harness_probe_uses_constant_cost_host_description():
+async def test_harness_probe_checks_authenticated_session_controller(monkeypatch):
     client = AsyncMock()
-    client.post.return_value = httpx.Response(200)
+    client.post.return_value = httpx.Response(200, json={"result": {"ok": True}})
+    headers = {"host": "127.0.0.1:8765", "origin": gateway.HARNESS_ORIGIN, "cookie": "dsh-auth-worker=session"}
+    monkeypatch.setattr(gateway, "_harness_auth_headers", lambda: headers)
 
     assert await gateway._harness_ready(client) is True
 
     client.post.assert_awaited_once_with(
-        f"{gateway.HARNESS_ORIGIN}/api/host.describe",
-        headers={
-            "host": "127.0.0.1:8765",
-            "origin": gateway.HARNESS_ORIGIN,
-        },
+        f"{gateway.HARNESS_ORIGIN}/api/session/modelCatalog",
+        headers=headers,
         json={
             "type": "client-request",
             "rpcId": "wangh-health",
-            "method": "host.describe",
-            "payload": {},
+            "method": "session/modelCatalog",
+            "payload": {"args": {}},
         },
         timeout=2,
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("body", [{"result": {"ok": False}}, {}, {"result": {"ok": True}}])
+async def test_harness_probe_requires_successful_rpc(monkeypatch, body):
+    monkeypatch.setattr(gateway, "_harness_auth_headers", lambda: {})
+    client = AsyncMock()
+    client.post.return_value = httpx.Response(401 if body.get("result", {}).get("ok") else 200, json=body)
+    assert await gateway._harness_ready(client) is False
 
 
 @pytest.mark.asyncio

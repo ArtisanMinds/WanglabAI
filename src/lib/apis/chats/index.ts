@@ -19,6 +19,9 @@ export type ChatLocation = {
 	archived: boolean;
 };
 
+export const CHAT_FOLDER_MOVED_EVENT = 'wangh:chat-folder-moved';
+export type ChatFolderMoveResponse = ChatLocation & { workspace?: unknown };
+
 export const getChatLocation = async (token: string, id: string, signal?: AbortSignal): Promise<ChatLocation> => {
 	const response = await fetch(`${WEBUI_API_BASE_URL}/chats/${requireChatPathId(id)}/location`, {
 		headers: { Authorization: `Bearer ${token}` }, signal
@@ -290,12 +293,27 @@ export const getAdminChat = async (
 	return response.json();
 };
 
+type PreviewMessage = { model?: string; [key: string]: unknown };
+type PreviewMetadata = { id: string; title: string; messages: PreviewMessage[]; next_cursor: number | null };
+export type ChatPreview = PreviewMetadata & ({
+	preview_kind: 'native'; native_surface: string;
+	native_binding: { sessionId: string; root: string; modelId: string; chatId: string; [key: string]: unknown };
+} | { preview_kind: 'legacy' | 'snapshot' });
+
 export const getChatPreview = async (
 	token: string, id: string, signal: AbortSignal, beforeSeq?: number | null
-) => {
+): Promise<ChatPreview> => {
 	const query = new URLSearchParams({ native: 'true' });
 	if (beforeSeq != null) query.set('before_seq', String(beforeSeq));
 	const response = await fetch(`${WEBUI_API_BASE_URL}/chats/${requireChatPathId(id)}/preview?${query}`, {
+		headers: { Authorization: `Bearer ${token}` }, cache: 'no-store', signal
+	});
+	if (!response.ok) throw await response.json();
+	return response.json();
+};
+
+export const getChatExport = async (token: string, id: string, signal: AbortSignal) => {
+	const response = await fetch(`${WEBUI_API_BASE_URL}/chats/${requireChatPathId(id)}/export`, {
 		headers: { Authorization: `Bearer ${token}` }, cache: 'no-store', signal
 	});
 	if (!response.ok) throw await response.json();
@@ -1016,10 +1034,10 @@ export const shareChatById = async (token: string, id: string) => {
 	return res;
 };
 
-export const updateChatFolderIdById = async (token: string, id: string, folderId?: string) => {
+export const updateChatFolderIdById = async (token: string, id: string, folderId: string | null = null) => {
 	let error = null;
 
-	const res = await fetch(`${WEBUI_API_BASE_URL}/chats/${id}/folder`, {
+	const res: ChatFolderMoveResponse | null = await fetch(`${WEBUI_API_BASE_URL}/chats/${requireChatPathId(id)}/folder`, {
 		method: 'POST',
 		headers: {
 			Accept: 'application/json',
@@ -1048,6 +1066,9 @@ export const updateChatFolderIdById = async (token: string, id: string, folderId
 		throw error;
 	}
 
+	if (res && typeof window !== 'undefined') {
+		window.dispatchEvent(new CustomEvent(CHAT_FOLDER_MOVED_EVENT, { detail: { chat: res } }));
+	}
 	return res;
 };
 

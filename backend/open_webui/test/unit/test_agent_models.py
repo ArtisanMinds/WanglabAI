@@ -461,6 +461,26 @@ def test_recovery_requeues_before_tools_but_interrupts_unfinished_tool_calls():
         assert [event.type for event in events] == ["run.recovered", "run.interrupted"]
 
 
+def test_current_turn_end_evidence_is_scoped_to_owner_run_and_current_turn():
+    engine = _database()
+    with Session(engine) as session:
+        session.add(_chat("chat-a", "user-a"))
+        session.commit()
+        first = _run(session, user_id="user-a", chat_id="chat-a", message_id="msg-a")
+        Agents.append_event(first.id, "turn.completed", {}, turn=1, db=session)
+        assert Agents.current_turn_has_ended(first.id, user_id="user-a", db=session)
+        assert not Agents.current_turn_has_ended(first.id, user_id="other", db=session)
+        Agents.append_event(first.id, "turn.started", {}, turn=2, db=session)
+        assert not Agents.current_turn_has_ended(first.id, user_id="user-a", db=session)
+        Agents.append_event(first.id, "step.completed", {}, turn=2, db=session)
+        assert not Agents.current_turn_has_ended(first.id, user_id="user-a", db=session)
+        Agents.append_event(first.id, "turn.completed", {}, turn=2, db=session)
+        assert Agents.current_turn_has_ended(first.id, user_id="user-a", db=session)
+        Agents.finish_run(first.id, "completed", db=session)
+        second = _run(session, user_id="user-a", chat_id="chat-a", message_id="msg-b")
+        assert not Agents.current_turn_has_ended(second.id, user_id="user-a", db=session)
+
+
 def test_usage_is_idempotent_and_events_are_owner_scoped():
     engine = _database()
     with Session(engine, expire_on_commit=False) as session:
@@ -679,7 +699,8 @@ def test_draft_workspace_rotation_keeps_route_lookup_and_cleanup():
         assert session.get(AgentSession, draft.id) is None
 
 
-def test_draft_session_compensation_is_tenant_scoped_and_only_unbound():
+@pytest.mark.parametrize("run_status", [None, "queued", "running", "completed", "failed"])
+def test_draft_session_compensation_is_tenant_scoped_and_only_unadmitted(run_status):
     engine = _database()
     with Session(engine, expire_on_commit=False) as session:
         workspace = Agents.get_or_create_workspace(
@@ -701,6 +722,26 @@ def test_draft_session_compensation_is_tenant_scoped_and_only_unbound():
             workspace_id=workspace.id,
             db=session,
         )
+        if run_status is not None:
+            session.add(
+                AgentRun(
+                    id="retained-run",
+                    session_id=draft.id,
+                    harness_session_id=draft.harness_session_id,
+                    user_id="user-compensation",
+                    chat_id=None,
+                    message_id="message",
+                    model_id="model",
+                    protocol="openai-completions",
+                    status=run_status,
+                    task_id="retained-task",
+                    request_payload="encrypted",
+                    config={},
+                    created_at=1,
+                    updated_at=1,
+                )
+            )
+            session.commit()
         assert (
             Agents.delete_draft_session(
                 draft.harness_session_id,
@@ -715,12 +756,15 @@ def test_draft_session_compensation_is_tenant_scoped_and_only_unbound():
                 user_id="user-compensation",
                 db=session,
             )
-            is True
+            is (run_status is None)
         )
-        assert session.get(AgentSession, draft.id) is None
+        assert (session.get(AgentSession, draft.id) is None) is (run_status is None)
+        if run_status is not None:
+            assert session.get(AgentRun, "retained-run") is not None
 
 
-def test_failed_first_prompt_admission_restores_draft_and_removes_chat():
+@pytest.mark.parametrize("issued", [None, "started", "receipt"])
+def test_first_prompt_rollback_removes_only_unissued_work(issued):
     engine = _database()
     ChatMessage.__table__.create(engine)
     route_id = "draft-" + "e" * 32
@@ -763,6 +807,24 @@ def test_failed_first_prompt_admission_restores_draft_and_removes_chat():
             db=session,
         )
         assert created is True
+
+        if issued == "started":
+            session.get(AgentRun, run.id).started_at = 1
+            session.commit()
+        elif issued == "receipt":
+            Agents.record_usage(
+                run_id=run.id, user_id="user-admission", provider="new-api", step_key="relay:request",
+                idempotency_key="request", usage={},
+                provider_usage={"new_api_request_id": "request", "new_api_billing_pending": True}, db=session,
+            )
+
+        if issued is not None:
+            assert not Agents.rollback_draft_admission(
+                run.id, user_id="user-admission", chat_id=route_id, db=session,
+            )
+            assert session.get(AgentRun, run.id) is not None
+            assert session.get(Chat, route_id) is not None
+            return
 
         assert (
             Agents.rollback_draft_admission(
@@ -1374,6 +1436,7 @@ def test_billing_summary_uses_one_settled_price_alias_per_receipt():
                 "wanglab_request_purpose": "session-title",
                 "new_api_request_id": "req-first-title",
                 "new_api_billing_source": "new_api",
+                "wanglab_credit_model_id": "title-model",
             },
             cost={
                 "total_price": 0.05,
@@ -1422,6 +1485,7 @@ def test_billing_summary_uses_one_settled_price_alias_per_receipt():
             "turnCost": "0.3",
             "turnCosts": {"1": "0.3"},
             "conversationCost": "0.55",
+            "modelCosts": {"model": "0.5", "title-model": "0.05"},
             "currency": "CNY",
         }
 
@@ -1433,6 +1497,7 @@ def test_billing_summary_uses_one_settled_price_alias_per_receipt():
             "turnCost": "0.3",
             "turnCosts": {"1": "0.3"},
             "conversationCost": "0.55",
+            "modelCosts": {"model": "0.5", "title-model": "0.05"},
             "currency": "CNY",
         }
 
@@ -1543,6 +1608,7 @@ def test_billing_summary_keeps_previous_turn_total_before_next_receipt():
             "turnCost": "0",
             "turnCosts": {"1": "0.55"},
             "conversationCost": "0.55",
+            "modelCosts": {"model": "0.55"},
             "currency": "CNY",
         }
 
@@ -1620,6 +1686,7 @@ def test_billing_summary_includes_same_chat_runs_from_other_dsh_sessions():
             "turnCost": "0.2",
             "turnCosts": {"1": "0.2"},
             "conversationCost": "0.3",
+            "modelCosts": {"model": "0.3"},
             "currency": "CNY",
         }
 
@@ -1696,6 +1763,7 @@ def test_billing_summary_ignores_dsh_token_mirrors_without_hiding_new_api_cost()
             "turnCost": "0.04373",
             "turnCosts": {"1": "0.04373"},
             "conversationCost": "0.043818",
+            "modelCosts": {"model": "0.043818"},
             "currency": "CNY",
         }
 
@@ -1805,7 +1873,7 @@ def _record_token_receipt(session, run, request_id, counts, *, pending=False, pu
     )
 
 
-@pytest.mark.parametrize("model,expected", [("gpt-6-sol", "1.05"), ("gpt-image-2.5", "1")])
+@pytest.mark.parametrize("model,expected", [("gpt-6-sol", "1.05"), ("gpt-6.1-sol", "1.05"), ("gpt-image-2.5", "1")])
 def test_billing_summary_matches_the_settled_receipt(model, expected):
     from open_webui.utils.new_api_billing import authoritative_new_api_cost, new_api_log_usage
 
@@ -2024,6 +2092,7 @@ def test_billing_summary_restores_turns_and_replaces_an_edited_suffix():
         assert summary["turnCosts"] == {"1": "0.1", "2": "0.4"}
         assert {key: value["totalTokens"] for key, value in summary["turnUsages"].items()} == {"1": 2, "2": 5}
         assert summary["conversationCost"] == "1"
+        assert summary["modelCosts"] == {"model": "1"}
         assert summary["conversationUsage"] == {
             "uncachedInputTokens": 10, "cacheReadTokens": 0, "cacheWriteTokens": 0,
             "outputTokens": 4, "totalTokens": 14,
@@ -2061,12 +2130,14 @@ def test_conversation_usage_retains_stopped_requests_across_model_sessions_and_e
             "cacheWriteTokens": 0, "outputTokens": 20, "totalTokens": 320,
         }
         assert summary["conversationCost"] == "0.02"
+        assert summary["modelCosts"] == {"model": "0.01", "second-model": "0.01"}
 
         branch = _run(session, user_id="user-a", chat_id="branch", message_id="branch-message")
         _record_token_receipt(session, branch, "branch-only", (3, 17, 2))
         Agents.finish_run(branch.id, "completed", db=session)
         fork_summary = Agents.billing_summary(branch.session_id, "user-a", db=session)
         assert fork_summary["conversationCost"] == "0.01"
+        assert fork_summary["modelCosts"] == {"model": "0.01"}
         assert fork_summary["conversationUsage"]["totalTokens"] == 22
         assert Agents.billing_summary(first.session_id, "user-a", db=session)["conversationUsage"] == summary["conversationUsage"]
 

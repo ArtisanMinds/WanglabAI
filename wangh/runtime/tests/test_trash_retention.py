@@ -157,8 +157,12 @@ def test_retention_management_route_requires_the_admin_key(monkeypatch):
     app.state.backend = SimpleNamespace(maintain_agent_trash=maintain)
     body = {"user_id": "a" * 64, "operation": "list"}
     with TestClient(app) as client:
-        for headers in ({}, {"Authorization": "Bearer user-jwt", "X-User-Id": "a" * 64}):
-            assert client.post("/api/v1/agent-workspaces/trash", json=body, headers=headers).status_code == 401
+        for headers, expected in (
+            ({}, 401),
+            ({"Authorization": "Bearer user-jwt", "X-User-Id": "a" * 64}, 403),
+            ({"Authorization": "Bearer admin-test-key", "X-User-Id": "a" * 64}, 403),
+        ):
+            assert client.post("/api/v1/agent-workspaces/trash", json=body, headers=headers).status_code == expected
         maintain.assert_not_awaited()
         headers = {"Authorization": "Bearer admin-test-key"}
         assert client.post("/api/v1/agent-workspaces/trash", json=body, headers=headers).status_code == 200

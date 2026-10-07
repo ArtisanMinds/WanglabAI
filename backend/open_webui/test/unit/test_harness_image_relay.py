@@ -12,7 +12,7 @@ from starlette.applications import Starlette
 from starlette.requests import Request
 from starlette.routing import Route
 
-from open_webui.routers import agents
+from open_webui.routers import agents, gemini
 from open_webui.utils import files, middleware
 
 
@@ -109,6 +109,74 @@ def test_image_result_requires_durable_storage(relay, monkeypatch, structured):
             relay.request.state.metadata, relay.user,
         )
     assert error.value.status_code == 502
+
+
+@pytest.mark.parametrize("wrapped", ["{url}", "<{url}>", "[Image]({url})"])
+@pytest.mark.asyncio
+async def test_gemini_image_url_becomes_a_preview_and_original_download(relay, monkeypatch, wrapped):
+    url = "https://images.provider.test/result.png?signature=fixture&expires=123"
+    native_file = SimpleNamespace(id="generated-a", filename="generated-image.png")
+    original = b"original-image-bytes"
+    downloaded = files.requests.Response()
+    downloaded.status_code = 200
+    downloaded.headers["Content-Type"] = "image/png"
+    downloaded._content = original
+    downloaded._content_consumed = True
+    get = Mock(return_value=downloaded)
+    upload = Mock(return_value=native_file)
+    monkeypatch.setattr(files.requests, "get", get)
+    monkeypatch.setattr(files, "upload_file_handler", upload)
+    monkeypatch.setattr(files.Chats, "insert_chat_files", Mock())
+    monkeypatch.setattr(files, "save_generated_images_to_workspace", AsyncMock())
+    monkeypatch.setattr(agents, "generate_image_completion", AsyncMock(return_value=(
+        gemini._gemini_response_to_openai({
+            "candidates": [{"content": {"parts": [{"text": wrapped.format(url=url)}]}, "finishReason": "STOP"}],
+        }, "nano-banana-pro")
+    )))
+    monkeypatch.setattr(agents, "_relay_run_and_model", AsyncMock(return_value=(
+        relay.run, {"info": {"meta": {"capabilities": {"is_image_model": True}}}}, False,
+    )))
+
+    response = await agents.harness_chat_completion_relay(
+        relay.request, {"model": "image-alias", "messages": [{"role": "user", "content": "Draw a cup"}]},
+        x_wanglab_agent_run_id=relay.run.id, user=relay.user,
+    )
+    chunks = [chunk async for chunk in response.body_iterator]
+    event = json.loads(chunks[0].removeprefix("data: "))
+    content = event["choices"][0]["delta"]["content"]
+    assert "![Generated Image](/api/v1/files/generated-a/content)" in content
+    assert "[Download](/api/v1/files/generated-a/content?attachment=true)" in content
+    assert url not in content
+    get.assert_called_once_with(
+        url, headers={"Accept-Encoding": "identity"},
+        allow_redirects=False, timeout=30, stream=True,
+    )
+    assert upload.call_args.kwargs["file"].file.getvalue() == original
+    relay.receipt.assert_awaited_once()
+
+
+@pytest.mark.parametrize("content", [
+    "https://provider.test/help",
+    "https://provider.test/report.pdf",
+    "[Documentation](https://provider.test/help)",
+    "See https://provider.test/help for details.",
+    "![Image](https://provider.test/result.png)\n\n[Download](https://provider.test/result.png)",
+])
+def test_image_text_normalization_preserves_other_links_and_existing_images(content):
+    assert files.normalize_generated_image_text(content) == content
+
+
+def test_bare_base64_image_uses_existing_upload_and_download_path(relay, monkeypatch):
+    upload = Mock(return_value=SimpleNamespace(id="generated-a", filename="generated-image.png"))
+    monkeypatch.setattr(files, "upload_file_handler", upload)
+    monkeypatch.setattr(files.Chats, "insert_chat_files", Mock())
+    content = agents._image_completion_content(
+        relay.request, {"choices": [{"message": {"content": "data:image/png;base64,aW1hZ2U="}}]},
+        relay.request.state.metadata, relay.user,
+    )
+    assert "![Generated Image](/api/v1/files/generated-a/content)" in content
+    assert "/api/v1/files/generated-a/content?attachment=true" in content
+    upload.assert_called_once()
 
 
 @pytest.mark.asyncio

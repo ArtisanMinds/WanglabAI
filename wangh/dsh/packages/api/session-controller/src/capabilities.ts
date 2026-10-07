@@ -1,0 +1,215 @@
+/** Session-owned tool and skill choices restored into the official Agent composition. */
+import type { Context } from '@deepseek-ai/cordis'
+import type { Agent } from '@deepseek-ai/dsh-agent'
+import type { SessionEventMap } from '@deepseek-ai/dsh-session'
+import type {} from '@deepseek-ai/dsh-tools'
+import type {} from '@deepseek-ai/dsh-skill'
+import type {} from '@deepseek-ai/dsh-agent-preset-registry'
+import type { ProjectionDefinition } from '@deepseek-ai/dsh-session-projection'
+import { RemoteError } from '@deepseek-ai/dsh-typert-protocol'
+import { z } from 'zod'
+import type { SessionToolChoice, SessionSelectToolsRequest } from './types.ts'
+
+const CORE = new Set(['bash', 'pwsh', 'read', 'read_image', 'write', 'edit', 'str_replace_editor', 'glob', 'grep', 'web_fetch'])
+const WORK = new Set(['skill', 'web_search', 'lsp', 'todo_write', 'get_goal', 'update_goal', 'job_output', 'job_list', 'job_kill', 'interrupt_agent', 'list_agents', 'ask_user_question', 'exit_plan_mode'])
+const DELEGATION = new Set(['subagent', 'subagent_fork', 'send_message', 'workflow', 'ralph'])
+const WORKFLOW = new Set(['workflow', 'ralph'])
+
+function selectable(name: string, preset: string | undefined): boolean {
+  return preset !== 'minimal' || CORE.has(name) || name === 'web_search' || name === 'generate_image'
+}
+function required(name: string, preset: string | undefined): boolean {
+  return (preset === 'minimal' || preset === 'standard') && (CORE.has(name) || preset === 'standard' && WORK.has(name))
+}
+function enabledByDefault(name: string, preset: string | undefined): boolean {
+  return name !== 'generate_image' && !DELEGATION.has(name) && ((preset !== 'minimal' && preset !== 'standard') || required(name, preset))
+}
+
+type ToolSelection = SessionEventMap['tool/selection'] | null
+type SkillSelection = SessionEventMap['skill/selection'] | null
+
+declare module '@deepseek-ai/dsh-session-projection/types' {
+  interface SessionProjectionStateMap {
+    enabledTools: ToolSelection
+    enabledSkills: SkillSelection
+  }
+  interface SessionProjectionMap {
+    enabledTools: ToolSelection
+    enabledSkills: SkillSelection
+  }
+}
+
+const toolSelectionSchema = z.object({
+  tools: z.array(z.string()), source: z.literal('user').optional(), subagentsEnabled: z.boolean().optional(),
+}).strict().transform(({ tools, source, subagentsEnabled }) => ({
+  tools, ...source === undefined ? {} : { source },
+  ...subagentsEnabled === undefined ? {} : { subagentsEnabled },
+})).nullable()
+const skillSelectionSchema = z.object({ skills: z.array(z.string()), source: z.literal('user').optional() })
+  .strict().transform(({ skills, source }) => ({ skills, ...source === undefined ? {} : { source } })).nullable()
+
+/** Owns volatile restriction disposers; authoritative choices live in Session projections. */
+export class SessionCapabilities {
+  private readonly owned = new WeakSet<Agent>()
+  private readonly toolRestrictions = new WeakMap<Agent, () => void>()
+  private readonly skillRestrictions = new WeakMap<Agent, () => void>()
+
+  /** @param ctx - official Session Controller context. */
+  constructor(private readonly ctx: Context) {
+    ctx.sessionProjections.register({
+      key: 'enabledTools', stateVersion: 1, stateSchema: toolSelectionSchema, init: () => null,
+      apply: (state, event) => event.type !== 'tool/selection' ? state
+        : event.data.source === undefined && event.data.subagentsEnabled !== true
+          ? { ...event.data, tools: event.data.tools.filter(name => !DELEGATION.has(name)) }
+          : event.data,
+      wire: { viewSchema: toolSelectionSchema, view: state => state },
+    } satisfies ProjectionDefinition<'enabledTools', ToolSelection>)
+    ctx.sessionProjections.register({
+      key: 'enabledSkills', stateVersion: 1, stateSchema: skillSelectionSchema, init: () => null,
+      apply: (state, event) => event.type !== 'skill/selection' ? state
+        : event.data.source === undefined && event.data.skills.length === 0 ? null : event.data,
+      wire: { viewSchema: skillSelectionSchema, view: state => state },
+    } satisfies ProjectionDefinition<'enabledSkills', SkillSelection>)
+    ctx.on('session/event', (session, event) => {
+      if (event.type !== 'agent-preset/selected') return
+      const agent = ctx.agents.get(session.id)
+      if (agent?.session === session) this.restore(agent, event.data.agentPreset)
+    })
+    ctx.on('subagent/authorize', (parent) => {
+      let session = parent.session
+      while (session.header.origin === 'subagent') {
+        const ancestor = session.header.parentSession === undefined ? undefined : ctx.sessions.get(session.header.parentSession)
+        if (ancestor === undefined) throw new RemoteError('session/delegation-disabled', 'The parent conversation is unavailable.', {})
+        session = ancestor
+      }
+      const preset = ctx.sessionProjections.stateOf(session, 'agentPreset') ?? undefined
+      const selected = ctx.sessionProjections.stateOf(session, 'enabledTools')
+      if (preset === 'minimal' || !selected?.tools.some(name => DELEGATION.has(name))) {
+        throw new RemoteError('session/delegation-disabled', 'Enable Subagents or Workflows before delegating work.', {})
+      }
+    })
+  }
+
+  /**
+   * Restore choices after initial composition or a committed idle preset change.
+   * @param agent - official Agent whose capability scope has been composed.
+   * @param preset - composed preset identity.
+   */
+  restore(agent: Agent, preset: string | undefined): void {
+    if (!this.owned.has(agent)) {
+      this.owned.add(agent)
+      agent.ctx.effect(() => () => {
+        this.toolRestrictions.get(agent)?.()
+        this.skillRestrictions.get(agent)?.()
+        this.toolRestrictions.delete(agent)
+        this.skillRestrictions.delete(agent)
+      }, 'session-controller: capability choices')
+    }
+    const tools = agent.ctx.get('tools')
+    const selection = this.ctx.sessionProjections.stateOf(agent.session, 'enabledTools')
+    if (tools === undefined) {
+      if (selection !== null && selection !== undefined) throw new Error('Session tool selection has no tool registry')
+    } else {
+      const catalog = tools.selectableSchemas(agent).filter(tool => selectable(tool.name, preset))
+      const requested = selection === null || selection === undefined
+        ? new Set(catalog.filter(tool => enabledByDefault(tool.name, preset)).map(tool => tool.name))
+        : new Set(selection.tools)
+      const selected = catalog.filter(tool => requested.has(tool.name) || required(tool.name, preset)).map(tool => tool.name)
+      this.replaceTools(agent, selected, false)
+    }
+    const skills = this.skillRegistry(agent)
+    const skillSelection = this.ctx.sessionProjections.stateOf(agent.session, 'enabledSkills')
+    if (skillSelection !== null && skillSelection !== undefined) {
+      if (skills === undefined) throw new Error('Session skill selection has no skill registry')
+      this.replaceSkills(agent, skillSelection.skills, false)
+    }
+  }
+
+  /**
+   * List the catalog before the current selection filters it.
+   * @param agent - authorized ordinary Agent.
+   * @returns installed choices with required tools and delegation groups.
+   */
+  listTools(agent: Agent): SessionToolChoice[] {
+    const preset = this.ctx.sessionProjections.stateOf(agent.session, 'agentPreset') ?? undefined
+    const selection = this.ctx.sessionProjections.stateOf(agent.session, 'enabledTools')
+    const enabled = selection === null || selection === undefined ? undefined : new Set(selection.tools)
+    return (agent.ctx.get('tools')?.selectableSchemas(agent) ?? [])
+      .filter(tool => selectable(tool.name, preset)).map(tool => ({
+        name: tool.name, description: tool.description,
+        enabled: required(tool.name, preset) || (enabled?.has(tool.name) ?? enabledByDefault(tool.name, preset)),
+        required: required(tool.name, preset),
+        ...DELEGATION.has(tool.name) ? { group: WORKFLOW.has(tool.name) ? 'workflow' as const : 'subagents' as const } : {},
+      })).sort((left, right) => left.name.localeCompare(right.name))
+  }
+
+  /**
+   * Commit one idle Session's choices without changing another Agent's registry.
+   * @param agent - live authorized Agent.
+   * @param request - requested complete enabled names and optional delegation consent.
+   * @returns normalized enabled names including required tools.
+   */
+  selectTools(agent: Agent, request: SessionSelectToolsRequest): Promise<string[]> {
+    if ([...agent.inbox.nextTurn, ...agent.inbox.nextStep].some(message => message.source.kind === 'user')) throw new RemoteError('session/agent-busy', 'Finish queued messages before changing tools.', { reason: 'queued-messages' })
+    return agent.runMaintenance(async () => {
+      const catalog = this.listTools(agent)
+      const known = new Set(catalog.map(tool => tool.name))
+      const unknown = request.tools.find(name => !known.has(name))
+      if (unknown !== undefined) throw new RemoteError('session/tool-not-found', `Tool "${unknown}" is not installed.`, {})
+      const requested = new Set(request.tools)
+      const previous = this.ctx.sessionProjections.stateOf(agent.session, 'enabledTools')
+      const consent = request.subagentsEnabled ?? previous?.tools.some(name => DELEGATION.has(name)) ?? false
+      const selected = catalog.filter(tool => (tool.required || requested.has(tool.name))
+        && (!DELEGATION.has(tool.name) || consent)).map(tool => tool.name)
+      this.replaceTools(agent, selected, true)
+      await this.ctx.sessions.flush(agent.session)
+      return selected
+    })
+  }
+
+  /**
+   * Commit skill selection while preserving the installed catalog.
+   * @param agent - live authorized Agent.
+   * @param selected - installed skill names to enable.
+   * @returns committed enabled names.
+   */
+  selectSkills(agent: Agent, selected: string[]): Promise<string[]> {
+    if ([...agent.inbox.nextTurn, ...agent.inbox.nextStep].some(message => message.source.kind === 'user')) throw new RemoteError('session/agent-busy', 'Finish queued messages before changing skills.', { reason: 'queued-messages' })
+    return agent.runMaintenance(async () => {
+      const registry = this.skillRegistry(agent)
+      if (registry === undefined) throw new RemoteError('session/skills-unavailable', 'Skills are unavailable.', {})
+      const known = new Set((await registry.list({ ...agent.session.header.cwd === undefined ? {} : { cwd: agent.session.header.cwd }, scope: agent, includeRestricted: true })).map(skill => skill.name))
+      const unknown = selected.find(name => !known.has(name))
+      if (unknown !== undefined) throw new RemoteError('session/skill-not-found', `Skill "${unknown}" is not installed.`, {})
+      this.replaceSkills(agent, selected, true)
+      await this.ctx.sessions.flush(agent.session)
+      return [...selected]
+    })
+  }
+
+  private replaceTools(agent: Agent, selected: string[], record: boolean): void {
+    const tools = agent.ctx.get('tools')
+    if (tools === undefined) throw new Error('Session has no tools registry')
+    const dispose = tools.select(selected)
+    try {
+      if (record) agent.session.append('tool/selection', {
+        tools: selected, source: 'user', subagentsEnabled: selected.some(name => DELEGATION.has(name)),
+      })
+    } catch (error) { dispose(); throw error }
+    this.toolRestrictions.get(agent)?.()
+    this.toolRestrictions.set(agent, dispose)
+  }
+
+  private skillRegistry(agent: Agent): Context['skills'] | undefined {
+    return this.ctx.get('agentPresets')?.serviceFor(agent, 'skills') ?? agent.ctx.get('skills')
+  }
+  private replaceSkills(agent: Agent, selected: string[], record: boolean): void {
+    const registry = this.skillRegistry(agent)
+    if (registry === undefined) throw new Error('Session has no skill registry')
+    const dispose = registry.restrict({ allow: selected }, agent.ctx)
+    try { if (record) agent.session.append('skill/selection', { skills: selected, source: 'user' }) }
+    catch (error) { dispose(); throw error }
+    this.skillRestrictions.get(agent)?.()
+    this.skillRestrictions.set(agent, dispose)
+  }
+}

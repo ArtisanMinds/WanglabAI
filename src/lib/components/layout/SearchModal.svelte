@@ -1,5 +1,4 @@
 <script lang="ts">
-	import { toast } from 'svelte-sonner';
 	import { getContext, onDestroy, onMount, tick } from 'svelte';
 	const i18n = getContext('i18n');
 
@@ -92,7 +91,6 @@
 		} catch {
 			if (request.signal.aborted || generation !== searchGeneration || !show) return;
 			searchFailed = true;
-			toast.error($i18n.t('Failed to search conversations'));
 		} finally {
 			completed = true;
 			request.abort();

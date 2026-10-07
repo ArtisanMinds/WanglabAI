@@ -46,6 +46,7 @@ def test_terminal_uses_dsh_workspace_write_mounts(runner, tmp_path):
         "/",
         "--dev",
         "/dev",
+        "--unshare-pid",
         "--proc",
         "/proc",
         "--die-with-parent",

@@ -27,20 +27,7 @@ export interface HostedSearchRoute {
 }
 
 /** Secret-free native request appended to the initiating session before dispatch. */
-export interface HostedSearchRequestRecord {
-  readonly protocol: HostedSearchProtocol
-  readonly family: HostedSearchFamily
-  readonly model: string
-  readonly endpoint: string
-  readonly body: object
-}
-
-declare module '@deepseek-ai/dsh-session/types' {
-  interface SessionEventMap {
-    /** Secret-free auxiliary request sent through the exact run model's hosted search. */
-    'web/hosted-search-request': HostedSearchRequestRecord
-  }
-}
+export type HostedSearchRequestRecord = import('@deepseek-ai/dsh-session/types').SessionEventMap['web/hosted-search-request']
 
 /** Operation-scoped credentials, route resolver, endpoint, and request limits. */
 export interface HostedSearchProviderOptions {

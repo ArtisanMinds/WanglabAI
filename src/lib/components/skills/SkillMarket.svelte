@@ -6,8 +6,11 @@
 	import { pendingSkillDraft, selectedFolder, user } from '$lib/stores';
 	import { MARKET_SKILLS } from '$lib/utils/skill-market';
 	import {
-		getAgentModes, setDefaultModeCapability,
-		type BuiltinAgentMode, type ModeCapabilityDefaults, type OptionalModeCapability
+		getAgentModes,
+		setDefaultModeCapability,
+		type BuiltinAgentMode,
+		type ModeCapabilityDefaults,
+		type OptionalModeCapability
 	} from '$lib/apis/agent-modes';
 	import Modal from '$lib/components/common/Modal.svelte';
 	import Tooltip from '$lib/components/common/Tooltip.svelte';
@@ -20,6 +23,7 @@
 	import Computer from '$lib/components/icons/Computer.svelte';
 	import ChatBubbleOval from '$lib/components/icons/ChatBubbleOval.svelte';
 	import ChartBar from '$lib/components/icons/ChartBar.svelte';
+	import Camera from '$lib/components/icons/Camera.svelte';
 	import XMark from '$lib/components/icons/XMark.svelte';
 	import ArrowRight from '$lib/components/icons/ArrowRight.svelte';
 	import ArrowLeft from '$lib/components/icons/ArrowLeft.svelte';
@@ -28,7 +32,8 @@
 	import PencilSquare from '$lib/components/icons/PencilSquare.svelte';
 	import CommandLine from '$lib/components/icons/CommandLine.svelte';
 	import Link from '$lib/components/icons/Link.svelte';
-	import GlobeAlt from '$lib/components/icons/GlobeAlt.svelte';
+	import Search from '$lib/components/icons/Search.svelte';
+	import Photo from '$lib/components/icons/Photo.svelte';
 	import Users from '$lib/components/icons/Users.svelte';
 	import QueueList from '$lib/components/icons/QueueList.svelte';
 	import ClockRotateRight from '$lib/components/icons/ClockRotateRight.svelte';
@@ -49,6 +54,7 @@
 		official: DocumentPage,
 		article: ChatBubbleOval,
 		charts: ChartBar,
+		drama: Camera,
 		report: DocumentChartBar
 	};
 	let tab: 'skills' | 'capabilities' | 'prices' = 'skills';
@@ -80,7 +86,20 @@
 		},
 		{ label: 'Terminal', icon: CommandLine, chat: 'Built in', work: 'Built in' },
 		{ label: 'Web fetch', icon: Link, chat: 'Built in', work: 'Enabled by default' },
-		{ label: 'Web search', icon: GlobeAlt, chat: 'Manual', work: 'Enabled by default', option: 'search' as OptionalModeCapability },
+		{
+			label: 'Web search',
+			icon: Search,
+			chat: 'Manual',
+			work: 'Enabled by default',
+			option: 'search' as OptionalModeCapability
+		},
+		{
+			label: 'Image generation',
+			icon: Photo,
+			chat: 'Manual',
+			work: 'Manual',
+			option: 'image' as OptionalModeCapability
+		},
 		{ label: 'Task list', icon: QueueList, chat: 'Unavailable', work: 'Enabled by default' },
 		{
 			label: 'Background jobs',
@@ -94,11 +113,29 @@
 			chat: 'Unavailable',
 			work: 'Enabled by default'
 		},
-		{ label: 'Subagents', icon: Users, chat: 'Unavailable', work: 'Manual', option: 'subagents' as OptionalModeCapability,
-			hint: 'Run model tasks in parallel; costs can add up quickly.' },
-		{ label: 'Workflows', icon: Agile, chat: 'Unavailable', work: 'Manual', option: 'workflow' as OptionalModeCapability,
-			hint: 'Run tasks in steps or loops, with multiple models when needed.' },
-		{ label: 'Ongoing goal', icon: Goal, chat: 'Unavailable', work: 'Manual', option: 'goal' as OptionalModeCapability }
+		{
+			label: 'Subagents',
+			icon: Users,
+			chat: 'Unavailable',
+			work: 'Manual',
+			option: 'subagents' as OptionalModeCapability,
+			hint: 'Run model tasks in parallel; costs can add up quickly.'
+		},
+		{
+			label: 'Workflows',
+			icon: Agile,
+			chat: 'Unavailable',
+			work: 'Manual',
+			option: 'workflow' as OptionalModeCapability,
+			hint: 'Run tasks in steps or loops, with multiple models when needed.'
+		},
+		{
+			label: 'Ongoing goal',
+			icon: Goal,
+			chat: 'Unavailable',
+			work: 'Manual',
+			option: 'goal' as OptionalModeCapability
+		}
 	];
 
 	$: if (capabilityOwner !== $user?.id) {
@@ -111,7 +148,13 @@
 		capabilityError = '';
 	}
 
-	$: if (show && tab === 'capabilities' && capabilityDefaults === null && !capabilityLoading && !capabilityError) {
+	$: if (
+		show &&
+		tab === 'capabilities' &&
+		capabilityDefaults === null &&
+		!capabilityLoading &&
+		!capabilityError
+	) {
 		void loadCapabilityDefaults();
 	}
 
@@ -125,20 +168,32 @@
 			const modes = await getAgentModes(localStorage.token, controller.signal);
 			if (!controller.signal.aborted) capabilityDefaults = modes.capability_defaults;
 		} catch {
-			if (!controller.signal.aborted) capabilityError = $i18n.t('Failed to load capability defaults');
+			if (!controller.signal.aborted)
+				capabilityError = $i18n.t('Failed to load capability defaults');
 		} finally {
 			if (!controller.signal.aborted) capabilityLoading = false;
 		}
 	}
 
-	function capabilityChecked(value: ModeCapabilityDefaults | null, mode: BuiltinAgentMode, capability: OptionalModeCapability): boolean {
+	function capabilityChecked(
+		value: ModeCapabilityDefaults | null,
+		mode: BuiltinAgentMode,
+		capability: OptionalModeCapability
+	): boolean {
 		const defaults: Partial<Record<OptionalModeCapability, boolean>> = value?.[mode] ?? {};
 		return defaults[capability] === true;
 	}
 
-	function setCapabilityChoice(mode: BuiltinAgentMode, capability: OptionalModeCapability, enabled: boolean) {
+	function setCapabilityChoice(
+		mode: BuiltinAgentMode,
+		capability: OptionalModeCapability,
+		enabled: boolean
+	) {
 		if (capabilityDefaults === null) return;
-		capabilityDefaults = { ...capabilityDefaults, [mode]: { ...capabilityDefaults[mode], [capability]: enabled } };
+		capabilityDefaults = {
+			...capabilityDefaults,
+			[mode]: { ...capabilityDefaults[mode], [capability]: enabled }
+		};
 	}
 
 	async function toggleCapability(mode: BuiltinAgentMode, capability: OptionalModeCapability) {
@@ -153,7 +208,11 @@
 		capabilityError = '';
 		try {
 			const saved = await setDefaultModeCapability(
-				localStorage.token, mode, capability, !previous, controller?.signal
+				localStorage.token,
+				mode,
+				capability,
+				!previous,
+				controller?.signal
 			);
 			if (controller?.signal.aborted || capabilityOwner !== owner) return;
 			setCapabilityChoice(mode, capability, capabilityChecked(saved, mode, capability));
@@ -228,12 +287,15 @@
 <Modal
 	bind:show
 	size="lg"
+	initialFocus="#skill-market-heading"
 	containerClassName="p-0"
 	className="bg-white dark:bg-gray-900 rounded-lg"
 >
 	<section class="market" aria-label={$i18n.t('market')}>
 		<header class="market-header">
-			<h2 class="text-lg font-semibold">{$i18n.t('market')}</h2>
+			<h2 id="skill-market-heading" tabindex="-1" class="text-lg font-semibold focus:outline-none">
+				{$i18n.t('market')}
+			</h2>
 			<Tooltip content={$i18n.t('Close')}>
 				<button
 					type="button"
@@ -254,7 +316,13 @@
 						tab = item as typeof tab;
 					}}
 				>
-					{$i18n.t(item === 'skills' ? 'Skills' : item === 'prices' ? 'Model information' : 'Mode capabilities')}
+					{$i18n.t(
+						item === 'skills'
+							? 'Skills'
+							: item === 'prices'
+								? 'Model information'
+								: 'Mode capabilities'
+					)}
 				</button>
 			{/each}
 		</div>
@@ -353,14 +421,20 @@
 			<ModelPrices />
 		{:else}
 			<div class="capabilities">
-				<div class="capability-save-state">
-					<span>{$i18n.t('Defaults for your new chats')}</span>
-					<span role="status" aria-live="polite">{capabilitySaving.size > 0 ? $i18n.t('Saving...') : capabilitySaved && !capabilityError ? $i18n.t('Saved') : ''}</span>
-				</div>
+				{#if capabilitySaving.size > 0 || (capabilitySaved && !capabilityError)}
+					<div class="capability-save-state" role="status" aria-live="polite">
+						{capabilitySaving.size > 0 ? $i18n.t('Saving...') : $i18n.t('Saved')}
+					</div>
+				{/if}
 				{#if capabilityError}
-					<div role="alert" class="mb-2 flex items-center justify-between gap-3 text-xs text-red-500">
+					<div
+						role="alert"
+						class="mb-2 flex items-center justify-between gap-3 text-xs text-red-500"
+					>
 						<span>{capabilityError}</span>
-						{#if capabilityDefaults === null}<button type="button" on:click={loadCapabilityDefaults}>{$i18n.t('Retry')}</button>{/if}
+						{#if capabilityDefaults === null}<button type="button" on:click={loadCapabilityDefaults}
+								>{$i18n.t('Retry')}</button
+							>{/if}
 					</div>
 				{/if}
 				<table>
@@ -375,15 +449,19 @@
 						{#each capabilities as capability}
 							<tr>
 								<th scope="row"
-									><Tooltip content={capability.hint ? $i18n.t(capability.hint) : ''} tippyOptions={{ maxWidth: 220 }}><span class="capability-name"
-										><span class="capability-icon"
-											>{#if capability.file}<FileTypeIcon
-													name={capability.file}
-												/>{:else}<svelte:component
-													this={capability.icon}
-													className="size-4 shrink-0"
-												/>{/if}</span
-										><span>{$i18n.t(capability.label)}</span></span></Tooltip
+									><Tooltip
+										content={capability.hint ? $i18n.t(capability.hint) : ''}
+										tippyOptions={{ maxWidth: 220 }}
+										><span class="capability-name"
+											><span class="capability-icon"
+												>{#if capability.file}<FileTypeIcon
+														name={capability.file}
+													/>{:else}<svelte:component
+														this={capability.icon}
+														className="size-4 shrink-0"
+													/>{/if}</span
+											><span>{$i18n.t(capability.label)}</span></span
+										></Tooltip
 									></th
 								>
 								{#each [capability.chat, capability.work] as status, modeIndex}
@@ -392,24 +470,44 @@
 											{#if status === 'Manual' && capability.option}
 												{@const mode = capabilityModes[modeIndex]}
 												<Tooltip content={$i18n.t('Use by default in new chats')}>
-													<span class="capability-status" aria-busy={capabilitySaving.has(`${mode}:${capability.option}`)}>
+													<span
+														class="capability-status"
+														aria-busy={capabilitySaving.has(`${mode}:${capability.option}`)}
+													>
 														<Checkbox
-															state={capabilityChecked(capabilityDefaults, mode, capability.option) ? 'checked' : 'unchecked'}
+															state={capabilityChecked(capabilityDefaults, mode, capability.option)
+																? 'checked'
+																: 'unchecked'}
 															ariaLabel={`${modeIndex === 0 ? 'Chat' : 'Work'}: ${$i18n.t(capability.label)}`}
-															disabled={capabilityLoading || capabilitySaving.has(`${mode}:${capability.option}`) || capabilityDefaults === null}
+															disabled={capabilityLoading ||
+																capabilitySaving.has(`${mode}:${capability.option}`) ||
+																capabilityDefaults === null}
 															disabledClassName="opacity-60 cursor-wait"
 															on:change={() => toggleCapability(mode, capability.option!)}
 														/>
 													</span>
 												</Tooltip>
 											{:else}
-											<Tooltip content={$i18n.t(status === 'Built in' || status === 'Enabled by default' ? 'Automatically enabled' : status)}>
-												<span class="capability-status" aria-label={$i18n.t(status === 'Built in' || status === 'Enabled by default' ? 'Automatically enabled' : status)}>
-													{#if status === 'Unavailable'}<Minus className="size-4" />
-													{:else}<span class="default-check"><Check className="size-3.5" /></span
-														>{/if}
-												</span>
-											</Tooltip>
+												<Tooltip
+													content={$i18n.t(
+														status === 'Built in' || status === 'Enabled by default'
+															? 'Automatically enabled'
+															: status
+													)}
+												>
+													<span
+														class="capability-status"
+														aria-label={$i18n.t(
+															status === 'Built in' || status === 'Enabled by default'
+																? 'Automatically enabled'
+																: status
+														)}
+													>
+														{#if status === 'Unavailable'}<Minus className="size-4" />
+														{:else}<span class="default-check"><Check className="size-3.5" /></span
+															>{/if}
+													</span>
+												</Tooltip>
 											{/if}
 										</div></td
 									>
@@ -676,8 +774,7 @@
 	}
 	.capability-save-state {
 		display: flex;
-		justify-content: space-between;
-		gap: 12px;
+		justify-content: flex-end;
 		min-height: 20px;
 		margin-bottom: 8px;
 		color: #888;

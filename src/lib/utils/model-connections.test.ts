@@ -10,6 +10,22 @@ import {
 } from './model-connections';
 
 describe('managed connection models', () => {
+	it.each([undefined, [], [{ name: 'Default' }]])('initializes the provider group over an unassigned saved group: %j', (tags) => {
+		const [model] = mergeManagedConnectionModels(
+			[{ id: 'claude-opus-5-5', name: 'Claude Opus 5.5', meta: { tags: [{ name: 'Anthropic' }] } }],
+			[{ id: 'claude-opus-5-5', name: 'Claude Opus 5.5', meta: { tags, max_context_tokens: 256000 } }]
+		);
+		expect(model.meta).toEqual({ tags: [{ name: 'Anthropic' }], max_context_tokens: 256000 });
+	});
+
+	it('keeps a manually selected group while merging connection defaults', () => {
+		const [model] = mergeManagedConnectionModels(
+			[{ id: 'model', name: 'Model', meta: { tags: [{ name: 'Anthropic' }] } }],
+			[{ id: 'model', name: 'Model', meta: { tags: [{ name: 'Research' }] } }]
+		);
+		expect(model.meta.tags).toEqual([{ name: 'Research' }]);
+	});
+
 	it('keeps saved icons and edit IDs when a connection uses the native route ID', () => {
 		const saved = {
 			id: 'ChatGPT 5.5',

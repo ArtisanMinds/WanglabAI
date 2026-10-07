@@ -9,7 +9,7 @@
   width: 7px;
   height: 7px;
   flex: none;
-  border-radius: 50%;
+  border-radius: 50%; corner-shape: round;
   background: var(--preset-mode-color);
 }
 

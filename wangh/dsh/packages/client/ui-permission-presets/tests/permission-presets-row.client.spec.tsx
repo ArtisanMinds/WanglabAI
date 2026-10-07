@@ -1,23 +1,26 @@
 // @vitest-environment jsdom
-import { Context } from '@deepseek-ai/cordis'
+import type { GlobalStandardProps } from '@deepseek-ai/dsh-client-ui-slots'
+import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { bindSnapshotSelector } from '@deepseek-ai/dsh-client-test-runtime'
-import { en as commonEn } from '@deepseek-ai/dsh-client-locale/src/locales/en.ts'
-import { zh as commonZh } from '@deepseek-ai/dsh-client-locale/src/locales/zh.ts'
+import { bindSnapshotSelector, RemoteError } from '@deepseek-ai/dsh-client-test-runtime'
 import type { SettingsNamespaceView } from '@deepseek-ai/dsh-api-remotes/client'
-import { SettingsSchemaService } from '@deepseek-ai/dsh-client-ui-settings/src/client/schema.ts'
 import { PermissionRow, type PermissionRowProps } from '../src/client/PermissionRow.tsx'
-import { en, zh } from '../src/client/locales.ts'
+import { zh } from '../src/client/locales.ts'
 import { SettingsDescribeMirror } from '@deepseek-ai/dsh-client-ui-settings/src/client/settings-mirror.ts'
 import { PermissionPresetSettingsController } from '../src/client/settings-store.ts'
 
-const schema = new SettingsSchemaService(new Context())
+// Every fixture carries the resource hook the resources plugin merges into GlobalStandardProps.
+const useResource = (() => ({ status: 'none' as const, value: undefined, failure: undefined, reload: () => {} })) as GlobalStandardProps['useResource']
+const usePanelInfo: GlobalStandardProps['usePanelInfo'] = selector => selector({ activePanelId: null })
 
-/** Controller over a real mirror derived from the same fake wire. */
-function derivedController(api: { settings: object }) {
-  const wire = api as never
-  return new PermissionPresetSettingsController(new SettingsDescribeMirror(wire), wire, schema)
+const catalog = { options: [], defaultPreset: 'read-only', defaultOptions: ['read-only', 'workspace-write', 'danger-full-access'].map(value => ({ value, name: value })) }
+const directory = { store: createSnapshotStore({ value: catalog }), load: () => Promise.resolve(catalog) }
+
+/** Controller over a real mirror derived from the same scripted context. */
+function derivedController(remote: { settings: object }) {
+  const ctx = { remote } as never
+  return new PermissionPresetSettingsController(new SettingsDescribeMirror(ctx), ctx, directory)
 }
 
 afterEach(cleanup)
@@ -39,22 +42,26 @@ function view(defaultPreset: string, revision = 0): SettingsNamespaceView {
     schema: SCHEMA,
     value: { defaultPreset },
     base: { defaultPreset: 'read-only' },
-    applies: 'live',
+    autoGenerate: true, applies: 'live',
     secrets: [],
     revision,
   }
 }
 
+/** The settings namespace answers over the Remote carrier, which has no envelope. */
 function ok<T>(value: T) {
-  return { rpcId: 'test', result: { ok: true as const, value } }
+  return { ok: true as const, value }
 }
 
-const dictionary: Record<string, string> = { ...commonEn, ...en }
+const dictionary: Record<string, string> = zh
 const t: PermissionRowProps['t'] = key => dictionary[key] ?? key
-const chineseDictionary: Record<string, string> = { ...commonZh, ...zh }
-const tZh: PermissionRowProps['t'] = key => chineseDictionary[key] ?? key
+type AttentionSnapshot = Parameters<Parameters<PermissionRowProps['useSessionStatus']>[0]>[0]
+const noAttention: AttentionSnapshot = new Map()
+const useSessionStatus: PermissionRowProps['useSessionStatus'] = selector => selector(noAttention)
 const runtime = {
   useSessions: (() => { throw new Error('unused') }) as never,
+  useSessionStatus,
+  usePanelInfo, useSessionRetainInfo: () => undefined, useResource,
   useWorkspaces: (() => { throw new Error('unused') }) as never,
 }
 
@@ -71,34 +78,6 @@ function mount(controller: PermissionPresetSettingsController) {
 }
 
 describe('PermissionRow', () => {
-  it('localizes loaded options and the confirmation without changing the saved preset', async () => {
-    const mutate = vi.fn()
-    const controller = derivedController({
-      settings: {
-        describe: () => Promise.resolve(ok({ writable: true, hasDocument: false, namespaces: [view('workspace-write')] })),
-        mutate,
-      },
-    })
-    const props = {
-      ...runtime,
-      load: () => controller.load(),
-      select: (preset: string) => controller.select(preset),
-      usePermission: bindSnapshotSelector(controller.store),
-      t,
-    }
-    const rendered = render(<PermissionRow {...props} />)
-    await screen.findByRole('button', { name: 'Workspace Write' })
-    rendered.rerender(<PermissionRow {...props} t={tZh} />)
-    fireEvent.click(screen.getByRole('button', { name: '工作区写入' }))
-    expect(screen.getByRole('menuitem', { name: '只读' })).toBeTruthy()
-    fireEvent.click(screen.getByRole('menuitem', { name: '完全访问' }))
-    expect(screen.getByRole('dialog', { name: '确认启用完全访问？' })).toBeTruthy()
-    expect(screen.getByRole('button', { name: '启用完全访问' }).hasAttribute('disabled')).toBe(true)
-    fireEvent.click(screen.getByRole('button', { name: '取消' }))
-    expect(controller.store.getSnapshot().currentValue).toBe('workspace-write')
-    expect(mutate).not.toHaveBeenCalled()
-  })
-
   it('loads the descriptor, opens the menu, and selects a new default', async () => {
     const mutate = vi.fn(() => Promise.resolve(ok(view('workspace-write', 1))))
     const controller = derivedController({
@@ -108,7 +87,7 @@ describe('PermissionRow', () => {
       },
     })
     mount(controller)
-    const button = await screen.findByRole('button', { name: 'Read Only' })
+    const button = await screen.findByRole('button', { name: '只读' })
     expect(button.getAttribute('aria-expanded')).toBe('false')
     fireEvent.click(button)
     expect(button.getAttribute('aria-expanded')).toBe('true')
@@ -118,15 +97,15 @@ describe('PermissionRow', () => {
     fireEvent.click(button)
     expect(button.getAttribute('aria-expanded')).toBe('false')
     fireEvent.click(button)
-    fireEvent.click(screen.getByRole('menuitem', { name: 'Read Only' }))
+    fireEvent.click(screen.getByRole('menuitem', { name: '只读' }))
     expect(mutate).not.toHaveBeenCalled()
     fireEvent.click(button)
-    fireEvent.click(screen.getByRole('menuitem', { name: 'Workspace Write' }))
-    await screen.findByRole('button', { name: 'Workspace Write' })
+    fireEvent.click(screen.getByRole('menuitem', { name: '工作区' }))
+    await screen.findByRole('button', { name: '工作区' })
     expect(mutate).toHaveBeenCalledOnce()
   })
 
-  it('requires explicit acknowledgement before saving Full access', async () => {
+  it('requires explicit acknowledgement before saving full access', async () => {
     const mutate = vi.fn(() => Promise.resolve(ok(view('danger-full-access', 1))))
     const controller = derivedController({
       settings: {
@@ -135,15 +114,15 @@ describe('PermissionRow', () => {
       },
     })
     mount(controller)
-    fireEvent.click(await screen.findByRole('button', { name: 'Read Only' }))
-    fireEvent.click(screen.getByRole('menuitem', { name: 'Full access' }))
+    fireEvent.click(await screen.findByRole('button', { name: '只读' }))
+    fireEvent.click(screen.getByRole('menuitem', { name: '完全访问' }))
     expect(mutate).not.toHaveBeenCalled()
-    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
-    expect(screen.queryByRole('dialog', { name: 'Enable Full access?' })).toBeNull()
-    fireEvent.click(screen.getByRole('button', { name: 'Read Only' }))
-    fireEvent.click(screen.getByRole('menuitem', { name: 'Full access' }))
-    const dialog = screen.getByRole('dialog', { name: 'Enable Full access?' })
-    const enable = screen.getByRole('button', { name: 'Enable Full access' })
+    fireEvent.click(screen.getByRole('button', { name: '取消' }))
+    expect(screen.queryByRole('dialog', { name: '确认启用完全访问？' })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: '只读' }))
+    fireEvent.click(screen.getByRole('menuitem', { name: '完全访问' }))
+    const dialog = screen.getByRole('dialog', { name: '确认启用完全访问？' })
+    const enable = screen.getByRole('button', { name: '启用完全访问' })
     expect((enable as HTMLButtonElement).disabled).toBe(true)
     fireEvent.click(screen.getByRole('checkbox'))
     fireEvent.click(enable)
@@ -169,7 +148,7 @@ describe('PermissionRow', () => {
       },
     })
     mount(readonly)
-    expect((await screen.findByRole('button', { name: 'Read Only' })).hasAttribute('disabled')).toBe(true)
+    expect((await screen.findByRole('button', { name: '只读' })).hasAttribute('disabled')).toBe(true)
   })
 
   it('shows loading and a contained write error', async () => {
@@ -181,20 +160,19 @@ describe('PermissionRow', () => {
       settings: {
         describe: () => describe.promise,
         mutate: () => Promise.resolve({
-          rpcId: 'test',
-          result: {
-            ok: false as const,
-            error: { code: 'settings-conflict', message: 'changed elsewhere', details: {} },
-          },
+          ok: false as const,
+          error: new RemoteError('settings/conflict', 'changed elsewhere', {
+            ns: 'permission', expected: 1, actual: 2,
+          }),
         }),
       },
     })
     mount(controller)
-    expect((await screen.findByRole('button', { name: 'Loading' })).hasAttribute('disabled')).toBe(true)
+    expect((await screen.findByRole('button', { name: '加载中' })).hasAttribute('disabled')).toBe(true)
     describe.resolve(ok({ writable: true, hasDocument: false, namespaces: [view('read-only')] }))
-    const button = await screen.findByRole('button', { name: 'Read Only' })
+    const button = await screen.findByRole('button', { name: '只读' })
     fireEvent.click(button)
-    fireEvent.click(screen.getByRole('menuitem', { name: 'Workspace Write' }))
+    fireEvent.click(screen.getByRole('menuitem', { name: '工作区' }))
     expect((await screen.findByRole('alert')).textContent).toBe('changed elsewhere')
   })
 })

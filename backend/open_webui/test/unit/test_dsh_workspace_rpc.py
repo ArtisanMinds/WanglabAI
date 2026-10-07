@@ -9,6 +9,13 @@ from fastapi import HTTPException
 from starlette.requests import ClientDisconnect, Request
 
 from open_webui.routers import dsh_web
+from open_webui.utils.dsh_workspace_cache import WorkspaceListingCache
+
+
+@pytest.fixture(autouse=True)
+def isolated_directory_cache(monkeypatch):
+    monkeypatch.setattr(dsh_web, "_workspace_listing_cache", WorkspaceListingCache())
+    monkeypatch.setattr(dsh_web, "_current_folder_file_scope", AsyncMock(return_value=None))
 
 
 @pytest.mark.asyncio
@@ -221,7 +228,7 @@ def _rpc_request(method: str, payload: dict, rpc_id: str = "rpc-a"):
             "type": "client-request",
             "rpcId": rpc_id,
             "method": method,
-            "payload": payload,
+            "payload": {"args": payload} if method.startswith(("directoryPicker/", "workspaceFiles/")) else payload,
         }
     ).encode()
     return SimpleNamespace(
@@ -432,7 +439,7 @@ async def test_workspace_download_releases_executor_when_streaming_is_interrupte
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("status", [403, 404, 500])
+@pytest.mark.parametrize("status", [403, 404, 413, 500])
 async def test_failed_workspace_download_releases_response_and_preserves_access_errors(
     monkeypatch, status
 ):
@@ -459,7 +466,7 @@ async def test_failed_workspace_download_releases_response_and_preserves_access_
         await dsh_web.download_dsh_chat_workspace_file(
             request, context.chat_id, _user()
         )
-    assert error.value.status_code == (status if status in (403, 404) else 502)
+    assert error.value.status_code == (status if status in (403, 404, 413) else 502)
     upstream.release.assert_called_once()
 
 
@@ -486,6 +493,46 @@ async def test_workspace_resume_preserves_range_headers_and_status(monkeypatch, 
     headers = session.request.call_args.kwargs["headers"]
     assert headers["range"] == "bytes=2-5" and headers["if-range"] == '"stable"'
     assert headers["Authorization"] == "Bearer route-key"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("method,status", [("HEAD", 200), ("GET", 206), ("GET", 416)])
+async def test_pdf_preview_reuses_bounded_workspace_stream_and_keeps_ranges(monkeypatch, method, status):
+    context = _context()
+    monkeypatch.setattr(dsh_web, "_resolve_scoped_surface_context", AsyncMock(return_value=context))
+    monkeypatch.setattr(dsh_web, "_resolve_terminal_target", AsyncMock(return_value=_executor_target()))
+    upstream = MagicMock(status=status, headers={
+        "Content-Type": "application/octet-stream", "Content-Length": "4",
+        "Content-Range": "bytes 2-5/10", "Accept-Ranges": "bytes", "ETag": '"same-file"',
+    })
+    session = SimpleNamespace(request=AsyncMock(return_value=upstream))
+    monkeypatch.setattr(dsh_web, "_get_proxy_session", AsyncMock(return_value=session))
+    request = Request({"type": "http", "method": method, "path": "/", "query_string": b"path=report.pdf&preview=pdf",
+                       "headers": [(b"range", b"bytes=2-5")]})
+    response = await dsh_web.download_dsh_chat_workspace_file(request, context.chat_id, _user())
+    assert response.status_code == status
+    assert response.headers["content-type"] == "application/pdf"
+    assert response.headers["content-disposition"].startswith("inline;")
+    assert response.headers["content-range"] == "bytes 2-5/10"
+    assert response.headers["etag"] == '"same-file"'
+    params = parse_qs(urlsplit(session.request.call_args.args[1]).query)
+    assert params == {"path": [context.workspace_root + "/report.pdf"], "root": [context.workspace_root],
+                      "max_bytes": [str(dsh_web._WORKSPACE_FILE_MAX_BYTES)]}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path,code", [("report.html", 415), ("../../private.pdf", 400)])
+async def test_inline_pdf_never_opens_other_formats_or_unscoped_paths(monkeypatch, path, code):
+    context = _context()
+    monkeypatch.setattr(dsh_web, "_resolve_scoped_surface_context", AsyncMock(return_value=context))
+    target = AsyncMock(side_effect=AssertionError("Rejected preview must not open an executor"))
+    monkeypatch.setattr(dsh_web, "_resolve_terminal_target", target)
+    request = Request({"type": "http", "method": "GET", "path": "/", "headers": [],
+                       "query_string": urlencode({"path": path, "preview": "pdf"}).encode()})
+    with pytest.raises(HTTPException) as error:
+        await dsh_web.download_dsh_chat_workspace_file(request, context.chat_id, _user())
+    assert error.value.status_code == code
+    target.assert_not_called()
 
 
 @pytest.mark.asyncio
@@ -700,21 +747,109 @@ async def test_session_candidates_never_scan_shared_worker_history(monkeypatch, 
     request = SimpleNamespace(method="POST", body=AsyncMock(return_value=b"broken" if malformed else json.dumps(envelope).encode()))
     target = AsyncMock(side_effect=AssertionError("reference discovery must not contact a shared worker"))
     monkeypatch.setattr(dsh_web, "_resolve_target", target)
-    response = await dsh_web._proxy_http(
-        request, "api/sessionReferenceResolver/candidates", _user(), context=_context()
-    )
-    result = _result(response)
     if malformed:
-        assert result["error"]["code"] == "bad-request"
+        with pytest.raises(HTTPException) as error:
+            await dsh_web._proxy_http(request, "api/sessionReferenceResolver/candidates", _user(), context=_context())
+        assert error.value.status_code == 403
     else:
-        assert result == {"ok": True, "value": []}
+        response = await dsh_web._proxy_http(request, "api/sessionReferenceResolver/candidates", _user(), context=_context())
+        assert _result(response) == {"ok": True, "value": []}
     target.assert_not_awaited()
+
+
+def _file_reference_request(query, agent_id="dsh-a"):
+    request = _rpc_request("fileReferences/list", {"args": {"agentId": agent_id, "query": query}})
+
+    async def receive():
+        await asyncio.Event().wait()
+
+    request.receive = receive
+    return request
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("query", ["notes", "", "docs/no"])
+async def test_file_references_use_bound_executor_and_native_candidate_contract(monkeypatch, query):
+    context = _context()
+    context.session.context_state = {"workspace_root": "/home/user/workspace/.projects/7"}
+    root = context.workspace_root
+    target = SimpleNamespace(direct=False, base_url="http://executor.test", context_id=context.terminal_context_id)
+    resolve = AsyncMock(return_value=target)
+    monkeypatch.setattr(dsh_web, "_resolve_terminal_target", resolve)
+    worker = AsyncMock(side_effect=AssertionError("file references must not use Worker FS"))
+    monkeypatch.setattr(dsh_web, "_resolve_target", worker)
+    list_directory = query != "notes"
+    parent = root + "/docs" if query == "docs/no" else root
+    entries = [
+        {"path": parent + "/notes.txt", "name": "notes.txt", "type": "file"},
+        {"path": parent + "/notes.txt", "name": "notes.txt", "type": "file"},
+        {"path": parent + "/notes", "name": "notes", "type": "directory"},
+        {"path": "/outside/leak.txt", "name": "../leak.txt", "type": "file"},
+        {"path": root + "/.wangh-runtime/secret", "name": ".wangh-runtime", "type": "directory"},
+        {"path": root + "/.hidden", "name": ".hidden", "type": "file"},
+    ]
+    upstream = AsyncMock(return_value=(200, json.dumps({"entries" if list_directory else "results": entries}).encode()))
+    monkeypatch.setattr(dsh_web, "_terminal_http", upstream)
+    result = await dsh_web._proxy_http(_file_reference_request(query), "api/fileReferences/list", _user(), context=context)
+    candidates = _result(result)["value"]
+    prefix = "docs/" if query == "docs/no" else ""
+    assert sorted(candidates, key=lambda item: item["path"]) == [
+        {"path": prefix + "notes", "kind": "directory"},
+        {"path": prefix + "notes.txt", "kind": "file"},
+    ]
+    assert upstream.call_args.args[:3] == (target, "GET", "files/list" if list_directory else "files/search")
+    assert upstream.call_args.kwargs["query"]["directory" if list_directory else "path"] == parent
+    assert resolve.await_count == 1
+    assert resolve.call_args.kwargs == {"context_id": context.terminal_context_id}
+    worker.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("query,agent_id", [("../../", "dsh-a"), ("/etc/", "dsh-a"), (None, "dsh-a"), ("x\x00", "dsh-a"), ("notes", "other-chat")])
+async def test_file_reference_invalid_scope_never_contacts_executor(monkeypatch, query, agent_id):
+    resolve = AsyncMock(side_effect=AssertionError("invalid scope must not provision an executor"))
+    monkeypatch.setattr(dsh_web, "_resolve_terminal_target", resolve)
+    response = await dsh_web._proxy_http(_file_reference_request(query, agent_id), "api/fileReferences/list", _user(), context=_context())
+    result = _result(response)
+    assert not result["ok"] or result["value"] == []
+    resolve.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_file_reference_limit_and_disconnect_cancel_upstream(monkeypatch):
+    context = _context()
+    monkeypatch.setattr(dsh_web, "_resolve_terminal_target", AsyncMock(return_value=SimpleNamespace(direct=False)))
+    started, cancelled = asyncio.Event(), asyncio.Event()
+
+    async def upstream(*args, **kwargs):
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            cancelled.set()
+
+    monkeypatch.setattr(dsh_web, "_terminal_http", upstream)
+    request = _file_reference_request("notes")
+
+    async def receive():
+        await started.wait()
+        return {"type": "http.disconnect"}
+
+    request.receive = receive
+    result = await dsh_web._proxy_http(request, "api/fileReferences/list", _user(), context=context)
+    assert result.status_code == 499
+    assert cancelled.is_set()
+    monkeypatch.setattr(dsh_web, "_terminal_http", AsyncMock(return_value=(200, json.dumps({"results": [
+        {"path": context.workspace_root + f"/notes-{index}.txt", "type": "file"} for index in range(30)
+    ]}).encode())))
+    result = await dsh_web._proxy_http(_file_reference_request("notes"), "api/fileReferences/list", _user(), context=context)
+    assert len(_result(result)["value"]) == 20
 
 
 @pytest.mark.asyncio
 async def test_unscoped_session_candidates_are_rejected():
     with pytest.raises(HTTPException) as error:
-        await dsh_web._proxy_http(SimpleNamespace(), "api/sessionReferenceResolver/candidates", _user())
+        await dsh_web._proxy_http(_rpc_request("sessionReferenceResolver/candidates", {"args": {"agentId": "dsh-a", "query": ""}}), "api/sessionReferenceResolver/candidates", _user())
     assert error.value.status_code == 403
 
 
@@ -805,8 +940,8 @@ def test_directory_rpc_uses_executor_and_caps_the_dsh_listing(monkeypatch):
 
     response = asyncio.run(
         dsh_web._proxy_http(
-            _rpc_request("host.listDirectory", {}),
-            "api/host.listDirectory",
+            _rpc_request("directoryPicker/list", {}),
+            "api/directoryPicker/list",
             _user(),
             context=context,
         )
@@ -934,8 +1069,8 @@ def test_directory_rpc_refreshes_one_stale_executor_route(monkeypatch, first_res
 
     response = asyncio.run(
         dsh_web._proxy_http(
-            _rpc_request("host.listDirectory", {}),
-            "api/host.listDirectory",
+            _rpc_request("directoryPicker/list", {}),
+            "api/directoryPicker/list",
             _user(),
             context=context,
         )
@@ -990,8 +1125,8 @@ def test_directory_rpc_retries_a_stale_executor_route_only_once(monkeypatch):
 
     response = asyncio.run(
         dsh_web._proxy_http(
-            _rpc_request("host.listDirectory", {}),
-            "api/host.listDirectory",
+            _rpc_request("directoryPicker/list", {}),
+            "api/directoryPicker/list",
             _user(),
             context=context,
         )
@@ -1036,10 +1171,10 @@ def test_create_directory_probes_parent_then_creates_in_executor(monkeypatch):
     response = asyncio.run(
         dsh_web._proxy_http(
             _rpc_request(
-                "host.createDirectory",
-                {"sessionId": "dsh-a", "path": ".", "name": "notes"},
+                "directoryPicker/createDirectory",
+                {"path": ".", "name": "notes"},
             ),
-            "api/host.createDirectory",
+            "api/directoryPicker/createDirectory",
             _user(),
             context=context,
         )
@@ -1067,62 +1202,24 @@ def test_create_directory_probes_parent_then_creates_in_executor(monkeypatch):
     ]
 
 
-def test_read_file_returns_the_dsh_file_view_from_executor(monkeypatch):
+@pytest.mark.asyncio
+async def test_read_file_returns_a_bounded_native_page_from_executor(monkeypatch):
     context = _context()
-    target = _executor_target()
-    calls = []
-
-    async def resolve_terminal(*_args, **_kwargs):
-        return target
-
-    async def terminal_http(
-        _target,
-        method,
-        path,
-        _terminal_id,
-        *,
-        payload=None,
-        query=None,
-        max_response_bytes=None,
-    ):
-        calls.append((method, path, payload, query, max_response_bytes))
-        if path == "files/view":
-            return 200, b"# Executor file\n"
-        return 200, b"{}"
-
-    monkeypatch.setattr(dsh_web, "_resolve_terminal_target", resolve_terminal)
-    monkeypatch.setattr(dsh_web, "_terminal_http", terminal_http)
-
-    response = asyncio.run(
-        dsh_web._proxy_http(
-            _rpc_request(
-                "host.readFile",
-                {"sessionId": "dsh-a", "path": "notes/readme.md"},
-            ),
-            "api/host.readFile",
-            _user(),
-            context=context,
-        )
-    )
-
     path = f"{context.workspace_root}/notes/readme.md"
-    assert _result(response) == {
-        "ok": True,
-        "value": {
-            "path": path,
-            "mediaType": "text/markdown",
-            "encoding": "utf8",
-            "content": "# Executor file\n",
-            "size": 16,
-        },
-    }
-    assert calls[-1] == (
-        "GET",
-        "files/view",
-        None,
-        {"path": path},
-        dsh_web._WORKSPACE_FILE_MAX_BYTES,
-    )
+    async def chunks(_size):
+        yield b"# Executor file\n"
+    source = SimpleNamespace(status=200, headers={"content-length": "16", "etag": '\"source\"'},
+        content=SimpleNamespace(iter_chunked=chunks), release=MagicMock())
+    opening = AsyncMock(return_value=source)
+    monkeypatch.setattr(dsh_web, "_open_scoped_workspace_download", opening)
+    response = await dsh_web._proxy_http(
+        _rpc_request("workspaceFiles/read", {"workspaceFileScopeId": "dsh-a", "path": "notes/readme.md", "range": {}}),
+        "api/workspaceFiles/read", _user(), context=context)
+    assert _result(response) == {"ok": True, "value": {
+        "absolutePath": path, "version": '\"source\"', "bytes": 16,
+        "offset": 1, "text": "# Executor file", "lines": 1, "eof": True}}
+    assert opening.await_args.args[3] == path
+    source.release.assert_called_once()
 
 
 def test_chat_workspace_write_uses_the_existing_executor(monkeypatch):
@@ -1213,19 +1310,19 @@ def test_chat_workspace_write_rejects_a_path_outside_the_binding(monkeypatch):
     ("method", "payload", "error_code"),
     (
         (
-            "host.listDirectory",
+            "directoryPicker/list",
             {"path": "/etc"},
             "directory-outside-workspace",
         ),
         (
-            "host.createDirectory",
+            "directoryPicker/createDirectory",
             {"path": "/etc", "name": "notes"},
             "directory-outside-workspace",
         ),
         (
-            "host.readFile",
-            {"sessionId": "dsh-a", "path": "/etc"},
-            "file-outside-workspace",
+            "workspaceFiles/read",
+            {"workspaceFileScopeId": "dsh-a", "path": "/etc", "range": {}},
+            "workspace-file/outside-workspace",
         ),
     ),
 )
@@ -1248,7 +1345,7 @@ def test_workspace_rpc_rejects_paths_outside_the_fixed_chat_root(
     result = _result(response)
     assert result["ok"] is False
     assert result["error"]["code"] == error_code
-    assert result["error"]["details"] == {"sessionId": "dsh-a", "path": "/etc"}
+    assert result["error"]["details"] == ({"path": "/etc"} if method == "workspaceFiles/read" else {"sessionId": "dsh-a", "path": "/etc"})
 
 
 def test_terminal_http_encodes_query_and_stops_oversized_responses(monkeypatch):
@@ -1297,3 +1394,198 @@ def test_terminal_http_encodes_query_and_stops_oversized_responses(monkeypatch):
         == "http://executor.test/files/view?path=%2Fhome%2Fuser%2Fworkspace%2Fa+b.txt"
     )
     assert observed["headers"]["X-Session-Id"] == "terminal-a"
+
+
+@pytest.mark.asyncio
+async def test_nested_directory_creation_records_the_owned_project_and_invalidates_listing(monkeypatch):
+    context = _context()
+    request = SimpleNamespace(json=AsyncMock(return_value={"path": ".", "name": "docs/drafts"}))
+    monkeypatch.setattr(dsh_web, "_resolve_scoped_surface_context", AsyncMock(return_value=context))
+    monkeypatch.setattr(dsh_web, "_resolve_terminal_target", AsyncMock(return_value=_executor_target()))
+    upstream = AsyncMock(return_value=(200, b"{}"))
+    monkeypatch.setattr(dsh_web, "_terminal_http", upstream)
+    scope = SimpleNamespace(project_id="project-a", user_id="user-a", storage_id="storage-a",
+        relative_path=lambda path: path.removeprefix(context.workspace_root + "/"),
+        ledger_path=lambda path: "chat-a/" + path)
+    monkeypatch.setattr(dsh_web, "_dsh_file_scope", lambda owner, chat: scope)
+    record, invalidate = MagicMock(), MagicMock()
+    monkeypatch.setattr(dsh_web.StorageLedger, "record_file", record)
+    monkeypatch.setattr(dsh_web, "_invalidate_workspace_listing", invalidate)
+    result = await dsh_web.dsh_workspace_mkdir(request, "chat-a", _user())
+    assert result == {"path": context.workspace_root + "/docs/drafts"}
+    assert upstream.await_args.kwargs["payload"] == result
+    assert record.call_args.kwargs == {"user_id": "user-a", "workspace_id": "storage-a",
+        "path": "chat-a/docs/drafts", "size_bytes": 0, "object_type": "directory",
+        "metadata": {"source": "web.mkdir"}}
+    invalidate.assert_called_once_with(_user(), context)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", ["../outside", "/outside", "docs/../../outside", "docs//drafts"])
+async def test_nested_directory_creation_rejects_escaping_or_empty_segments_before_provisioning(monkeypatch, name):
+    monkeypatch.setattr(dsh_web, "_resolve_scoped_surface_context", AsyncMock(return_value=_context()))
+    target = AsyncMock()
+    monkeypatch.setattr(dsh_web, "_resolve_terminal_target", target)
+    with pytest.raises(HTTPException) as error:
+        await dsh_web.dsh_workspace_mkdir(SimpleNamespace(json=AsyncMock(return_value={"path": ".", "name": name})), "chat-a", _user())
+    assert error.value.status_code == 400
+    target.assert_not_awaited()
+
+
+def _watch_fixture(context):
+    streams = SimpleNamespace(streams={"watch-a": {}}, close_stream=MagicMock())
+    websocket = SimpleNamespace(send_json=AsyncMock())
+    frame = {"streamId": "watch-a", "payload": {"args": {
+        "workspaceFileScopeId": context.harness_session_id,
+        "path": context.workspace_root + "/watched",
+    }}}
+    return streams, websocket, frame
+
+
+def _watch_timeout_ticks(monkeypatch, streams, count):
+    intervals = []
+
+    async def tick(awaitable, *, timeout):
+        awaitable.close()
+        intervals.append(timeout)
+        if len(intervals) == count:
+            streams.streams.clear()
+        raise asyncio.TimeoutError()
+
+    monkeypatch.setattr(dsh_web.asyncio, "wait_for", tick)
+    return intervals
+
+
+@pytest.mark.asyncio
+async def test_workspace_watch_file_reuses_stat_and_detects_type_and_absence_changes(monkeypatch):
+    context = _context()
+    streams, websocket, frame = _watch_fixture(context)
+    intervals = _watch_timeout_ticks(monkeypatch, streams, 6)
+    outcomes = [
+        ("list", None), ("stat", {"version": "v1"}),
+        ("stat", {"version": "v2"}),
+        ("stat", None), ("list", {"entries": []}),
+        ("list", None), ("stat", None),
+        ("list", None), ("stat", {"version": "v3"}),
+        ("stat", {"version": "v3"}),
+    ]
+    calls = []
+
+    async def read(_request, _user, _context, envelope):
+        method, value = outcomes[len(calls)]
+        calls.append(envelope["method"])
+        assert envelope["method"] == "workspaceFiles." + method
+        if value is None:
+            return dsh_web._rpc_error("watch-a", code="workspace-file/not-found", message="gone")
+        return dsh_web._rpc_ok("watch-a", value)
+
+    monkeypatch.setattr(dsh_web, "_proxy_workspace_resource", read)
+    await dsh_web._watch_executor_workspace(websocket, _user(), context, streams, frame)
+    assert len(calls) == len(outcomes)
+    assert intervals == [1.5] * 6
+    values = [call.args[0]["value"] for call in websocket.send_json.call_args_list]
+    assert [value["kind"] for value in values] == ["ready"] + ["change"] * 4
+    assert values[1]["change"]["version"] == "v2"
+    assert values[3]["change"]["absent"] is True
+    assert values[4]["change"]["version"] == "v3"
+    assert not dsh_web._workspace_listing_cache.observers
+
+
+@pytest.mark.asyncio
+async def test_workspace_watch_directory_backoff_is_bounded_and_resets_on_change(monkeypatch):
+    context = _context()
+    streams, websocket, frame = _watch_fixture(context)
+    intervals = _watch_timeout_ticks(monkeypatch, streams, 6)
+    read = AsyncMock(side_effect=[
+        dsh_web._rpc_ok("watch-a", {"entries": entries})
+        for entries in [[], [], [], [], [{"name": "new"}], [{"name": "new"}]]
+    ])
+    monkeypatch.setattr(dsh_web, "_proxy_workspace_resource", read)
+    await dsh_web._watch_executor_workspace(websocket, _user(), context, streams, frame)
+    assert intervals == [1.5, 3.0, 6.0, 6.0, 1.5, 3.0]
+    assert read.await_count == 6
+    assert all(call.args[3]["method"] == "workspaceFiles.list" for call in read.call_args_list)
+    assert [call.args[0]["value"]["kind"] for call in websocket.send_json.call_args_list] == ["ready", "change"]
+
+
+@pytest.mark.asyncio
+async def test_workspace_watch_invalidation_wakes_idle_wait_and_cancel_removes_observer(monkeypatch):
+    context = _context()
+    streams, websocket, frame = _watch_fixture(context)
+    waiting = asyncio.Queue()
+    intervals = []
+
+    async def wait(awaitable, *, timeout):
+        intervals.append(timeout)
+        if len(intervals) < 3:
+            awaitable.close()
+            raise asyncio.TimeoutError()
+        waiting.put_nowait(timeout)
+        await awaitable
+
+    monkeypatch.setattr(dsh_web.asyncio, "wait_for", wait)
+    read = AsyncMock(return_value=dsh_web._rpc_ok("watch-a", {"entries": []}))
+    monkeypatch.setattr(dsh_web, "_proxy_workspace_resource", read)
+    task = asyncio.create_task(dsh_web._watch_executor_workspace(websocket, _user(), context, streams, frame))
+    try:
+        assert await waiting.get() == 6.0
+        dsh_web._invalidate_workspace_listing(_user(), context)
+        assert await waiting.get() == 1.5
+        assert read.await_count == 4
+    finally:
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    assert not dsh_web._workspace_listing_cache.observers
+    assert websocket.send_json.await_count == 1
+    streams.close_stream.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["rpc", "exception"])
+async def test_workspace_watch_initial_failure_reports_error_without_ready(monkeypatch, failure):
+    context = _context()
+    streams, websocket, frame = _watch_fixture(context)
+    read = AsyncMock(side_effect=RuntimeError("offline")) if failure == "exception" else AsyncMock(
+        return_value=dsh_web._rpc_error("watch-a", code="gateway/internal", message="offline"))
+    monkeypatch.setattr(dsh_web, "_proxy_workspace_resource", read)
+    await dsh_web._watch_executor_workspace(websocket, _user(), context, streams, frame)
+    websocket.send_json.assert_awaited_once()
+    assert websocket.send_json.call_args.args[0]["type"] == "error"
+    streams.close_stream.assert_called_once_with("watch-a")
+    assert not dsh_web._workspace_listing_cache.observers
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("event_type,retained,woken", [
+    ("step/end", True, True), ("turn/end", True, True),
+    ("workspace/changes", True, True), ("text/delta", True, False),
+    ("step/end", False, False),
+])
+async def test_workspace_watch_tool_completion_wakes_only_authorized_retained_streams(
+    monkeypatch, event_type, retained, woken,
+):
+    context = _context()
+    streams = dsh_web.ScopedStreams(lambda sid: sid == context.harness_session_id, context.workspace_root)
+    if retained:
+        assert streams.admit({"type": "open", "streamId": "follow-a", "endpoint": "session/follow", "payload": {"args": {
+            "request": {"address": {"kind": "session", "sessionId": context.harness_session_id}},
+        }}})
+    wakeup = asyncio.Event()
+    namespace = dsh_web._terminal_session_id(str(_user().id), context.chat_id, context.workspace_root)
+    dispose = dsh_web._workspace_listing_cache.observe(namespace, wakeup)
+    monkeypatch.setattr(dsh_web, "_project_native_model_wire", MagicMock())
+    frame = {"type": "item", "streamId": "follow-a", "value": {
+        "type": "event", "event": {"type": event_type},
+    }}
+
+    async def incoming():
+        yield SimpleNamespace(type=dsh_web.aiohttp.WSMsgType.TEXT, data=json.dumps(frame))
+
+    websocket = SimpleNamespace(send_text=AsyncMock())
+    try:
+        await dsh_web._upstream_to_client(websocket, incoming(), context=context, streams=streams, user=_user())
+        assert wakeup.is_set() is woken
+        assert websocket.send_text.await_count == int(retained)
+    finally:
+        dispose()

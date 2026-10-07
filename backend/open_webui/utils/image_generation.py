@@ -9,17 +9,23 @@ from typing import Optional
 from urllib.parse import urlsplit, urlunsplit
 
 from PIL import Image, UnidentifiedImageError
+from open_webui.env import AIOHTTP_CLIENT_TIMEOUT
 
 
-IMAGE_RESOLUTIONS = ("1K", "2K")
+IMAGE_RESOLUTIONS = ("1K", "2K", "4K")
+DEFAULT_IMAGE_RESOLUTIONS = IMAGE_RESOLUTIONS[:1]
 IMAGE_ASPECT_RATIOS = ("auto", "1:1", "3:2", "2:3", "4:3", "3:4", "16:9", "9:16")
 DEFAULT_IMAGE_OPTIONS = {"resolution": "1K", "aspectRatio": "auto"}
+# Image APIs return a completed image, with no text deltas while it is rendering.
+# Preserve an operator's HTTP deadline; bound otherwise-unlimited generation.
+IMAGE_GENERATION_TIMEOUT_SECONDS = AIOHTTP_CLIENT_TIMEOUT or 15 * 60
+IMAGE_RELAY_TIMEOUT_MS = (IMAGE_GENERATION_TIMEOUT_SECONDS + 60) * 1000
 
 
 def image_model_family(model_id: object) -> Optional[str]:
     name = re.sub(r"\s+", "-", str(model_id or "").strip().lower())
     name = name.rsplit("/", 1)[-1]
-    if name.startswith("gpt-image-"):
+    if name.startswith(("gpt-image-", "seedream-")):
         return "openai"
     if name.startswith("nano-banana-") or (name.startswith("gemini-") and "image" in name):
         return "gemini"
@@ -42,17 +48,41 @@ def image_generation_protocol(model: dict, upstream_model: str = "") -> Optional
     return None
 
 
-def normalize_image_options(value: object = None) -> dict[str, str]:
+def image_generation_catalog(model: Optional[dict] = None) -> dict:
+    """Default image models to 1K and aspect selection, preserving explicit settings."""
+    model = model or {}
+    meta = (model.get("info") or {}).get("meta") or model.get("meta") or {}
+    capabilities = {**(model.get("capabilities") or {}), **(meta.get("capabilities") or {})}
+    image_model = capabilities.get("is_image_model") is True
+    configured = capabilities.get("image_resolutions")
+    if not isinstance(configured, list):
+        configured = DEFAULT_IMAGE_RESOLUTIONS
+    qualities = [value for value in IMAGE_RESOLUTIONS if value in configured] or list(DEFAULT_IMAGE_RESOLUTIONS)
+    quality_enabled = capabilities.get("image_quality_selection", True) is not False
+    aspect_enabled = capabilities.get("image_aspect_ratio_selection", True) is not False
+    return {
+        "resolutions": qualities if image_model and quality_enabled else [],
+        "aspectRatios": list(IMAGE_ASPECT_RATIOS) if image_model and aspect_enabled else [],
+    }
+
+
+def normalize_image_options(value: object = None, *, model: Optional[dict] = None) -> dict[str, str]:
     if value is None:
-        return dict(DEFAULT_IMAGE_OPTIONS)
+        value = DEFAULT_IMAGE_OPTIONS
     if not isinstance(value, dict):
         raise ValueError("Image options must be an object")
     resolution = str(value.get("resolution", "1K")).upper()
     aspect_ratio = str(value.get("aspectRatio", "auto"))
     if resolution not in IMAGE_RESOLUTIONS:
-        raise ValueError("Image resolution must be 1K or 2K")
+        raise ValueError("Image quality must be 1K, 2K or 4K")
     if aspect_ratio not in IMAGE_ASPECT_RATIOS:
         raise ValueError("Unsupported image aspect ratio")
+    if model is not None:
+        choices = image_generation_catalog(model)
+        if resolution not in choices["resolutions"]:
+            resolution = next(iter(choices["resolutions"]), DEFAULT_IMAGE_OPTIONS["resolution"])
+        if aspect_ratio not in choices["aspectRatios"]:
+            aspect_ratio = DEFAULT_IMAGE_OPTIONS["aspectRatio"]
     return {"resolution": resolution, "aspectRatio": aspect_ratio}
 
 
@@ -144,11 +174,7 @@ def resolve_image_aspect_ratio(options: dict, references: list[str]) -> str:
 
 def openai_image_size(options: dict, ratio: str) -> str:
     # GPT Image uses explicit pixels, not a resolution field. Keep roughly
-    # 1 or 4 megapixels and both edges divisible by its required 16 pixels.
+    # the selected pixel budget and both edges divisible by 16 pixels.
     width, height = map(int, ratio.split(":"))
-    scale = 1024 if options["resolution"] == "1K" else 2048
+    scale = {"1K": 1024, "2K": 2048, "4K": 4096}[options["resolution"]]
     return f"{round(scale * math.sqrt(width / height) / 16) * 16}x{round(scale * math.sqrt(height / width) / 16) * 16}"
-
-
-def image_generation_catalog() -> dict:
-    return {"resolutions": list(IMAGE_RESOLUTIONS), "aspectRatios": list(IMAGE_ASPECT_RATIOS)}

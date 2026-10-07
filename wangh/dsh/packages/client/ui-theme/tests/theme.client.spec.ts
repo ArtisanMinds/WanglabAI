@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
-import { stubSettingsScope, type StubSettingsScope } from '@deepseek-ai/dsh-client-test-runtime'
+import { stubConfigForm, type StubConfigForm } from '@deepseek-ai/dsh-client-test-runtime'
 import type {
   ThemeSettings,
   ThemeSnapshot,
@@ -9,11 +9,11 @@ import type {
 } from '@deepseek-ai/dsh-client-ui-theme/client'
 import { ThemeRuntime } from '@deepseek-ai/dsh-client-ui-theme/client'
 
-const make = (host = stubSettingsScope<ThemeSettings>()): {
+const make = (host = stubConfigForm<ThemeSettings>()): {
   ctx: Context
   theme: ThemeRuntime
   events: ThemeSnapshot[]
-  host: StubSettingsScope<ThemeSettings>
+  host: StubConfigForm<ThemeSettings>
 } => {
   const ctx = new Context()
   const events: ThemeSnapshot[] = []
@@ -26,10 +26,63 @@ describe('ThemeRuntime', () => {
     const { theme } = make()
     const snapshot = theme.getTheme()
     expect(snapshot.preference).toBe('system')
+    expect(snapshot.fontSize).toBe(14)
     // jsdom matchMedia is absent; system resolves to light.
     expect(snapshot.active.id).toBe('light')
     expect(snapshot.active.colorScheme).toBe('light')
     expect(snapshot.themes.map(t => t.id)).toEqual(['light', 'dark'])
+  })
+
+  it('seeds the initial font size from the boot-script body variable, ignoring junk', () => {
+    // The Host boot script writes the durable size on body before any plugin
+    // runs; the first snapshot must match it so activation never flashes 14.
+    document.body.style.setProperty('--dsh-content-font-size', '22px')
+    try {
+      expect(make().theme.getTheme().fontSize).toBe(22)
+      document.body.style.setProperty('--dsh-content-font-size', '23px')
+      expect(make().theme.getTheme().fontSize).toBe(14)
+    } finally {
+      document.body.style.removeProperty('--dsh-content-font-size')
+    }
+  })
+
+  it.each([10, 22])('setFontSize(%i) switches, writes through the scope, and republishes; same value is a no-op', (fontSize) => {
+    const { theme, events, host } = make()
+    theme.setFontSize(fontSize)
+    expect(theme.getTheme().fontSize).toBe(fontSize)
+    expect(host.set).toHaveBeenCalledWith('fontSize', fontSize)
+    expect(events).toHaveLength(1)
+    theme.setFontSize(fontSize)
+    expect(events).toHaveLength(1)
+    expect(host.set).toHaveBeenCalledOnce()
+  })
+
+  it('rejects out-of-range and fractional font sizes', () => {
+    const { theme, events, host } = make()
+    for (const px of [9, 23, 14.5, Number.NaN]) {
+      expect(() => { theme.setFontSize(px) }).toThrow('outside 10..22')
+    }
+    expect(events).toHaveLength(0)
+    expect(host.set).not.toHaveBeenCalled()
+  })
+
+  it('keeps the embedding theme when late Host settings arrive', () => {
+    const { theme, host } = make()
+    theme.setEmbeddedPreference('dark')
+    host.publish({ status: 'ready', value: { preference: 'light', fontSize: 16 }, revision: 1, writable: true })
+    expect(theme.getTheme().active.colorScheme).toBe('dark')
+    expect(theme.getTheme().fontSize).toBe(16)
+    expect(host.set).not.toHaveBeenCalled()
+    theme.setEmbeddedPreference('light')
+    expect(theme.getTheme().active.colorScheme).toBe('light')
+  })
+
+  it('adopts a published Host font size without writing it back', () => {
+    const { theme, events, host } = make()
+    host.publish({ status: 'ready', value: { preference: 'system', fontSize: 12 }, revision: 1, writable: true })
+    expect(theme.getTheme().fontSize).toBe(12)
+    expect(events).toHaveLength(1)
+    expect(host.set).not.toHaveBeenCalled()
   })
 
   it('setTheme switches, writes through the scope, republishes, and keeps DOM untouched', () => {
@@ -50,17 +103,17 @@ describe('ThemeRuntime', () => {
 
   it('adopts a published Host section without writing it back', () => {
     const { theme, events, host } = make()
-    host.publish({ status: 'ready', value: { preference: 'dark' }, revision: 1, writable: true })
+    host.publish({ status: 'ready', value: { preference: 'dark', fontSize: 14 }, revision: 1, writable: true })
     expect(theme.getTheme().preference).toBe('dark')
     expect(events).toHaveLength(1)
     expect(host.set).not.toHaveBeenCalled()
-    host.publish({ value: { preference: 'dark' }, revision: 2 })
+    host.publish({ value: { preference: 'dark', fontSize: 14 }, revision: 2 })
     expect(events).toHaveLength(1)
   })
 
   it('adopts a section already standing at construction', () => {
-    const host = stubSettingsScope<ThemeSettings>()
-    host.publish({ status: 'ready', value: { preference: 'dark' }, revision: 1, writable: true })
+    const host = stubConfigForm<ThemeSettings>()
+    host.publish({ status: 'ready', value: { preference: 'dark', fontSize: 14 }, revision: 1, writable: true })
     const { theme } = make(host)
     expect(theme.getTheme().preference).toBe('dark')
   })
@@ -237,17 +290,6 @@ describe('ThemeRuntime', () => {
       media.flip()
       expect(events).toHaveLength(1)
       expect(theme.getTheme().active.id).toBe('light')
-    })
-
-    it('resolves the embedding host system preference even when the durable DSH preference is dark', () => {
-      const media = stubMedia(false)
-      const { theme, host } = make()
-      host.publish({ value: { preference: 'dark' }, revision: 1 })
-      theme.setEmbeddedPreference('system')
-      expect(theme.getTheme().active.id).toBe('light')
-      media.flip()
-      expect(theme.getTheme().active.id).toBe('dark')
-      expect(host.set).not.toHaveBeenCalled()
     })
 
     it('context dispose releases the media listener', async () => {

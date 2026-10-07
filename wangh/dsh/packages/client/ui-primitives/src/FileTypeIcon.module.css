@@ -1,0 +1,50 @@
+.icon {
+  /* The design platform has no violet token matching the supplied image/video artwork. */
+  --dsh-file-type-violet: rgb(139, 118, 246);
+
+  color: var(--dsh-file-type-icon-color, var(--dsh-file-type-default-color));
+}
+
+.code {
+  --dsh-file-type-default-color: var(--dsw-static-deepseek-500, rgb(65, 118, 230));
+}
+
+.excel {
+  --dsh-file-type-default-color: var(--dsw-static-green-500, rgb(34, 197, 94));
+}
+
+.folder {
+  --dsh-file-type-default-color: var(--dsw-static-amber-400, rgb(247, 173, 49));
+}
+
+.html {
+  --dsh-file-type-default-color: var(--dsw-static-deepseek-500, rgb(65, 118, 230));
+}
+
+.image {
+  --dsh-file-type-default-color: var(--dsh-file-type-violet);
+}
+
+.markdown {
+  --dsh-file-type-default-color: var(--dsw-static-deepseek-500, rgb(65, 118, 230));
+}
+
+.other {
+  --dsh-file-type-default-color: var(--dsw-static-neutral-bluish-300, rgb(207, 211, 214));
+}
+
+.pdf {
+  --dsh-file-type-default-color: var(--dsw-static-red-600, rgb(236, 19, 19));
+}
+
+.ppt {
+  --dsh-file-type-default-color: var(--dsw-static-amber-500, rgb(245, 158, 11));
+}
+
+.video {
+  --dsh-file-type-default-color: var(--dsh-file-type-violet);
+}
+
+.word {
+  --dsh-file-type-default-color: var(--dsw-static-deepseek-450, rgb(86, 134, 254));
+}

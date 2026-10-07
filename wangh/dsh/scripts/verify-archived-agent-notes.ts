@@ -2,7 +2,7 @@
 
 import { spawnSync } from 'node:child_process'
 import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
-import { relative, resolve } from 'node:path'
+import { resolve } from 'node:path'
 import { AGENT_NOTE_CLASSES, agentNoteRoot } from './agent-note-tree.ts'
 import {
   extendArchiveManifest,
@@ -22,17 +22,8 @@ if (args.length > 0 && !writeMode) {
 
 const archiveRoot = resolve(agentNoteRoot, 'archived')
 const manifestPath = resolve(archiveRoot, 'manifest.json')
-// The DSH tree is embedded under WanglabAI in the product checkout, while
-// upstream contributors may run this script from a standalone DSH clone.
-// Resolve the actual git root instead of assuming the package directory is
-// also the repository root.
-const gitRootResult = spawnSync('git', ['rev-parse', '--show-toplevel'], {
-  cwd: process.cwd(), encoding: 'utf8',
-})
-const repoRoot = gitRootResult.status === 0 && gitRootResult.stdout.trim() !== ''
-  ? gitRootResult.stdout.trim()
-  : resolve(agentNoteRoot, '../..')
-const manifestRepoPath = relative(repoRoot, manifestPath)
+const repoRoot = resolve(agentNoteRoot, '../..')
+const manifestRepoPath = '.agents/notes/archived/manifest.json'
 const errors: string[] = []
 const allowedRootFiles = new Set(['AGENTS.md', 'manifest.json'])
 const kinds = new Set<string>()

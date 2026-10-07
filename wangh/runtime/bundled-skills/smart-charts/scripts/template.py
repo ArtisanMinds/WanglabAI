@@ -31,12 +31,20 @@ DATAZOOM_THRESHOLD = 15
 # 单个数据点占用的最小宽度（px），用于计算 .chart 容器的 min-width 兜底
 MIN_PX_PER_POINT = 18
 
-# 无"系列"概念的图表类型：这些图的 series name 仅为图表类型名或数据项，
+# 无"系列"概念的图表类型：这些图的 series name 仅为写死的图表类型名（如「热力图」「桑基图」），
 # 重命名面板不渲染"系列"分组（仍渲染有意义的"轴"分组，若有）。
+# 判定标准：series name 是否 = 数据列名（可经 --series-name 改、且在图/tooltip 中对用户可见）。
+#   是 → 必须可编辑，移出本集合；否（写死类型名）→ 留在本集合。
+# 注：liquid / gauge / pie 均不在此列——它们的 series name = 数值列名（可经 --series-name 改）：
+#   liquid label 第二行跟随系列名；gauge/pie 的 data[0].name 或 tooltip {a} 显示系列名。
+#   三者都需渲染"系列"分组，供用户把英文列名（如 achievement / value）改成业务名。
+#   histogram 虽以列名作 series name，但该名字不在图中显示（tooltip 只用 {b}{c}），
+#   列名已由"轴"分组（y 轴 graphic）承担编辑，故仍留在本集合。
 NO_SERIES_CHART_TYPES = {
-    'pie', 'heatmap', 'treemap', 'graph', 'gauge', 'sankey',
+    'heatmap', 'treemap', 'graph', 'sankey',
     'funnel', 'sunburst', 'wordcloud', 'histogram', 'boxplot', 'bubble',
-    'venn', 'mindmap', 'orgchart', 'liquid', 'spreadsheet',
+    'venn', 'mindmap', 'orgchart', 'spreadsheet',
+    'map', 'lines', 'calendar', 'theme_river',
 }
 
 # tooltip formatter 占位符：json.dumps 会将其序列化为字符串，
@@ -46,6 +54,11 @@ TOOLTIP_FORMATTER_AXIS = '__TOOLTIP_FORMATTER_AXIS__'
 # bubble symbolSize 占位符：同上，json.dumps 会把 JS 函数序列化为字符串，
 # 需在 _save_html 中替换为真正的 JS 函数，否则 ECharts 无法执行导致气泡不渲染。
 BUBBLE_SYMBOLSIZE_PLACEHOLDER = '__BUBBLE_SYMBOLSIZE__'
+
+# liquid（水波图）label formatter 占位符：label 第二行需跟随系列名（--series-name /
+# 前端重命名面板实时可改），故用函数 formatter 在运行时读 chartOption.series[0].name，
+# 而非写死列名。占位符由 _liquid 收集进 ctx.js，_save_html 统一替换为 JS 函数。
+LIQUID_LABEL_PLACEHOLDER = '__LIQUID_LABEL__'
 
 # bubble tooltip formatter 占位符：ECharts 字符串模板不支持 {c[0]} 数组索引，
 # 必须使用函数 formatter 才能正确显示数组数据的各字段值。
@@ -96,6 +109,18 @@ def _load_liquidfill_js() -> str:
     return _LIQUIDFILL_JS_CACHE
 
 
+# 缓存中国省级 GeoJSON（map/lines 内联 registerMap 用，离线自包含）
+_GEO_JSON_CACHE = None
+
+
+def _load_china_geojson() -> Dict:
+    """读取并缓存 assets/china.json，供 map/lines 图表内联 registerMap。"""
+    global _GEO_JSON_CACHE
+    if _GEO_JSON_CACHE is None:
+        _GEO_JSON_CACHE = json.loads((_STATIC_DIR / 'china.json').read_text(encoding='utf-8'))
+    return _GEO_JSON_CACHE
+
+
 def tooltip_formatter_axis_js(texts: Dict[str, str]) -> str:
     """axis tooltip 的 JS formatter（千分位 + HTML 转义 + 无数据占位）。"""
     no_data = texts['tooltip_no_data']
@@ -138,12 +163,17 @@ class HTMLTemplateMixin:
         texts = ctx.texts
         content_str = json.dumps(option, ensure_ascii=False, sort_keys=True)
         suffix = hashlib.md5(content_str.encode()).hexdigest()[:6]
-        safe_title = re.sub(r'[\\/:*?"<>|]', '_', ctx.title)[:30]
+        raw_safe = re.sub(r'[\\/:*?"<>|]', '_', ctx.title)
+        safe_title = raw_safe[:30]
+        # 文件名截断可观测性：截断发生时登记，供生成器挂 advisory（完整标题见 title 字段）
+        self._title_truncated = len(raw_safe) > 30
         filename = f"{safe_title}_{suffix}.html"
         path = self.output_dir / filename
 
         # XSS 防护：转义所有用户输入插入 HTML 的部分
         esc_title = html_module.escape(ctx.title)
+        # 副标题：用户提供时置于生成时间之前（保留品牌与时间戳信息）
+        subtitle_prefix = (html_module.escape(ctx.subtitle) + ' &middot; ') if ctx.subtitle else ''
 
         # 主题注入：画布背景 + 深色主题的全局文字颜色（浅色主题 echarts_text=None 走默认）
         option.setdefault('backgroundColor', th['chart_bg'])
@@ -196,6 +226,16 @@ class HTMLTemplateMixin:
             liquidfill_js = _load_liquidfill_js()
             liquidfill_script = f'<script>{liquidfill_js}</script>'
 
+        # map/lines 图表：内联 GeoJSON 并 registerMap，再 setOption 才能渲染。
+        # GeoJSON 与 map 名取自 ctx（chart_generator 已解析 --geo/--geo-path）；
+        # ctx.geo_json 为空时回退到内置中国省级地图（兜底，正常不会触发）。
+        map_register_js = ''
+        if chart_type in ('map', 'lines'):
+            geo_json = ctx.geo_json if ctx.geo_json is not None else _load_china_geojson()
+            geo_map_name = ctx.geo_map_name or 'china'
+            geo_json_str = json.dumps(geo_json, ensure_ascii=False).replace('</', '<\\/')
+            map_register_js = f'echarts.registerMap("{geo_map_name}", {geo_json_str});'
+
         # 宽高比，用于响应式高度计算
         aspect_ratio = width / height if height > 0 else 16 / 9
 
@@ -224,7 +264,8 @@ class HTMLTemplateMixin:
         title_updated_msg = html_module.escape(texts['title_updated'])
         # lang 显式来自 ctx（texts.get_texts 返回实际生效语言），不再做字典身份比较
         html_lang = 'zh-CN' if ctx.lang == 'zh' else 'en'
-        # 无系列概念的图表不渲染"系列"重命名分组（如 pie/heatmap/gauge 等，series name 仅为图表类型名）
+        # 无系列概念的图表不渲染"系列"重命名分组（series name 仅为写死的图表类型名，如 heatmap/sankey）；
+        # series name = 数值列名的图（gauge/pie/liquid 等）不在 NO_SERIES_CHART_TYPES 内，仍渲染"系列"分组供改名
         show_series_js = 'false' if chart_type in NO_SERIES_CHART_TYPES else 'true'
 
         html = f"""<!DOCTYPE html>
@@ -278,7 +319,7 @@ body {{ font-family: 'Microsoft YaHei', 'PingFang SC', 'Hiragino Sans GB', 'Noto
   <div class="header">
     <h1 class="title" contenteditable="true" title="{edit_hint}">{esc_title}</h1>
     <div class="edit-hint">{edit_hint}</div>
-    <div class="subtitle">Smart Charts &middot; {datetime.now().strftime('%Y-%m-%d %H:%M')}</div>
+    <div class="subtitle">{subtitle_prefix}Smart Charts &middot; {datetime.now().strftime('%Y-%m-%d %H:%M')}</div>
   </div>
   <div class="controls">
     <button class="btn" onclick="saveAsImage()">{btn_save}</button>
@@ -295,6 +336,7 @@ body {{ font-family: 'Microsoft YaHei', 'PingFang SC', 'Hiragino Sans GB', 'Noto
 <script>
 var chartDom = document.getElementById('chart');
 var chart = echarts.init(chartDom);
+{map_register_js}
 var chartOption = {option_json};
 chart.setOption(chartOption);
 // 系列名/轴名重命名面板：按"系列/轴"分组展示名称芯片，单击即可编辑，Enter 确认，Escape 取消。
@@ -451,11 +493,15 @@ titleEl.addEventListener('blur', function() {{
         th = ctx.theme
         texts = ctx.texts
         suffix = _content_suffix(df)
-        safe_title = re.sub(r'[\\/:*?"<>|]', '_', title)[:30]
+        raw_safe = re.sub(r'[\\/:*?"<>|]', '_', title)
+        safe_title = raw_safe[:30]
+        self._title_truncated = len(raw_safe) > 30
         filename = f"{safe_title}_{suffix}.html"
         path = self.output_dir / filename
 
         esc_title = html_module.escape(title)
+        # 副标题：用户提供时置于生成时间之前（保留品牌与时间戳信息）
+        subtitle_prefix = (html_module.escape(ctx.subtitle) + ' &middot; ') if ctx.subtitle else ''
         numeric_cols = {str(c) for c in df.columns if pd.api.types.is_numeric_dtype(df[c])}
 
         def _cell_text(v) -> str:
@@ -524,7 +570,7 @@ tbody tr:hover {{ background: {th['chip_bg']}; }}
   <div class="header">
     <h1 class="title">{esc_title}</h1>
     <div class="edit-hint">{edit_hint}</div>
-    <div class="subtitle">Smart Charts &middot; {datetime.now().strftime('%Y-%m-%d %H:%M')}</div>
+    <div class="subtitle">{subtitle_prefix}Smart Charts &middot; {datetime.now().strftime('%Y-%m-%d %H:%M')}</div>
   </div>
   <div class="controls">
     <button class="btn" onclick="var b=document.querySelector('.table-box'); if (!document.fullscreenElement) b.requestFullscreen(); else document.exitFullscreen();">{btn_fullscreen}</button>

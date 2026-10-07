@@ -1,13 +1,12 @@
 /**
  * Direct mdast→React markdown renderer. Replaces the react-markdown /
  * remark-rehype pipeline with one switch over parsed nodes so streaming can
- * cache frozen blocks as React elements; representative output is pinned by
- * `tests/fixtures/markdown-dom`.
+ * cache frozen blocks as React elements; the rendered DOM is pinned
+ * byte-for-byte by `tests/fixtures/markdown-dom` and must not drift.
  *
- * Untrusted-output policy (unchanged from the replaced pipeline): link and
- * image destinations pass a protocol allowlist or the host's authenticated
- * file-content route; settled file links use their owner's scoped preview.
- * Raw HTML renders as literal text (no HTML enters the
+ * External link and image destinations pass a protocol allowlist; settled
+ * local file links use an explicit owner callback. Images additionally require
+ * absolute HTTP(S), raw HTML renders as literal text (no HTML enters the
  * DOM), and KaTeX runs without trusted commands. Fragment-anchor URLs fail
  * the allowlist, so footnote references and back-references render as plain
  * text rather than in-page links.
@@ -17,45 +16,53 @@
  * may add node types this renderer has no mapping for.
  */
 
-import { Fragment, createElement } from 'react'
+import { Fragment, createElement, useCallback, useState } from 'react'
 import type { Key, ReactNode } from 'react'
+import clsx from 'clsx'
 import type * as Md from 'mdast'
 import type {} from 'mdast-util-math'
 import { normalizeUri } from 'micromark-util-sanitize-uri'
-import { CodeBlock, type CodeBlockProps } from './CodeBlock.tsx'
+import type { CodeToolbarLabels } from '../CodeToolbar.tsx'
+import { CodeBlock } from './CodeBlock.tsx'
 import { TableBlock } from './TableBlock.tsx'
-import { LinkIcon, classifyLinkPath } from '../LinkIcon.tsx'
-import { IconDownloadOutline16 } from '../icons/index.tsx'
-import { renderTexToReact } from './katex.tsx'
 import { replaceMarkdownCode } from './code-edit.ts'
 import { parseFileLink } from './file-link.ts'
+import { renderTexToReact } from './katex.tsx'
+import { LinkIconMedium, classifyLinkPath } from '../LinkIcon.tsx'
+import { useMarkdownDelegate } from './MarkdownDelegate.tsx'
+import { HoverCard } from '../HoverCard.tsx'
+import { ImageLightbox } from '../ImageLightbox.tsx'
+import { ImagePreview } from '../ImagePreview.tsx'
 import type { PositionedBlock } from './incremental.ts'
 import css from './MarkdownText.module.css'
 
 /** Copy-button labels forwarded to fence CodeBlocks (this package is cordis-free, so copy arrives via props). */
-export type MarkdownCodeLabels = Pick<CodeBlockProps,
-  'copyLabel' | 'copiedLabel' | 'wrapLabel' | 'unwrapLabel' | 'expandLabel' | 'collapseLabel'
-  | 'editLabel' | 'saveLabel' | 'cancelLabel' | 'savingLabel' | 'saveFailedLabel'
-  | 'previewLabel' | 'sourceLabel' | 'previewLoadingLabel' | 'previewFailedLabel'>
-
-/** Fence display preferences and the host's shared wrap control. */
-export type MarkdownCodePreferences = Pick<CodeBlockProps, 'wrap' | 'collapsed' | 'onWrapChange' | 'preview'>
-
-/** Localized media actions and the owner's scoped workspace-file preview. */
-export interface MarkdownMediaActions {
-  downloadLabel: string
-  previewLabel: string
-  openImage?: ((src: string, alt: string) => void) | undefined
-  /** Open a native attachment URL or a decoded local path through the current view's access checks. */
-  openFile?: ((src: string) => void) | undefined
+export interface MarkdownCodeLabels {
+  editor?: { edit: string; save: string; cancel: string; saving: string; failed: string } | undefined
+  preview?: { label: string; loading: string; source?: string; failed?: string; expand?: string; collapse?: string } | undefined
+  /** Copy-button idle label. */
+  copyLabel: string
+  /** Copy-button label during the post-copy confirmation window. */
+  copiedLabel: string
+  /** Shared card controls; omitted for custom toolbar layouts. */
+  toolbarLabels?: CodeToolbarLabels | undefined
 }
 
-function nativeFileUrl(url: string): boolean {
-  return /^\/api\/v1\/files\/[a-zA-Z0-9_-]+\/content(?:\?attachment=true)?$/.test(url)
+/** Localized chrome for a Markdown document. */
+export interface MarkdownLabels {
+  /** Localized action for owned generated-image download links. */
+  download?: string | undefined
+  code: MarkdownCodeLabels
+  footnotes: string
+  table?: { copy: string; copied: string; download: string } | undefined
+}
+
+/** Embedded WebUI files stay on the authenticated browser origin. */
+function isWebFileContent(url: string): boolean {
+  return /^\/api\/v1\/files\/[a-zA-Z0-9_-]+\/content(?:\?attachment=true)?$/u.test(url)
 }
 
 function sanitizeUrl(url: string): string {
-  if (nativeFileUrl(url)) return url
   try {
     switch (new URL(url).protocol) {
       case 'http:':
@@ -73,7 +80,6 @@ function sanitizeUrl(url: string): string {
 }
 
 function remoteImageUrl(url: string): string | undefined {
-  if (nativeFileUrl(url)) return url
   try {
     const protocol = new URL(url).protocol
     return protocol === 'http:' || protocol === 'https:' ? url : undefined
@@ -81,6 +87,37 @@ function remoteImageUrl(url: string): string | undefined {
     // Same single failure mode as above: not an absolute URL.
     return undefined
   }
+}
+
+/** Rewritten images may use Web media protocols or the Desktop application's file route. */
+function vocabularyImageUrl(url: string): string | undefined {
+  try {
+    const protocol = new URL(url).protocol
+    return protocol === 'http:' || protocol === 'https:' || protocol === 'blob:' || protocol === 'data:'
+      || url.startsWith('dsh-app://app/api/file?')
+      ? url
+      : undefined
+  } catch {
+    // A vocabulary result must be an absolute URL; anything else stays a miss.
+    return undefined
+  }
+}
+
+/**
+ * The displayable source for one image destination: owned WebUI file-content
+ * routes or absolute HTTP(S), otherwise the local-path vocabulary when it vouches for
+ * the destination. Either miss leaves the authored fallback (alt text) to the
+ * caller.
+ * @param url - The authored markdown destination.
+ * @param pathImages - Rewriting vocabulary, when the render pass has one.
+ * @returns The displayable image URL, or undefined.
+ */
+function imageSource(url: string, pathImages: MarkdownPathImages | undefined): string | undefined {
+  if (isWebFileContent(url)) return url
+  const remote = remoteImageUrl(sanitizeUrl(normalizeUri(url)))
+  if (remote !== undefined) return remote
+  const rewritten = pathImages?.resolve(url)
+  return rewritten === undefined ? undefined : vocabularyImageUrl(rewritten)
 }
 
 /** Link/image reference targets collected from a document (first definition per identifier wins, as in CommonMark). */
@@ -122,13 +159,31 @@ export function collectReferenceTargets(
 }
 
 /**
- * File-mention affordance for inline code and links: the owner resolves an authored
+ * Local-path image vocabulary for image destinations: the owner maps an
+ * authored destination that fails the remote-URL allowlist (an absolute local
+ * file path, for example) to a displayable URL it can vouch for. Absent
+ * wherever no such vocabulary exists, authored local destinations keep their
+ * documented fallback (the image's alt text). Rewritten destinations must be
+ * absolute; the renderer re-checks their protocol before emitting them.
+ */
+export interface MarkdownPathImages {
+  /**
+   * Resolve one authored image destination.
+   * @param value - The destination exactly as the markdown author wrote it.
+   * @returns A displayable absolute URL, or undefined when the destination
+   * names no displayable image — it then stays inert alt text.
+   */
+  resolve(value: string): string | undefined
+}
+
+/**
+ * File-mention affordance for inline code: the owner resolves an authored
  * token to the file it names, using its own vocabulary of real files — the
  * renderer never guesses at what looks like a path.
  */
 export interface MarkdownFileMentions {
   /**
-   * Resolve one inline-code token or Markdown link destination.
+   * Resolve one inline-code token.
    * @param value - The authored token, exactly as written.
    * @returns The opener with its accessible label and full-path title, or
    * undefined when the token names no known file — it then stays inert code.
@@ -141,16 +196,17 @@ export interface MarkdownFileMentions {
  * numbering accumulated in document order while references render.
  */
 export interface MarkdownRenderContext {
-  /** Streaming arm: fences highlight incrementally; complete TeX renders immediately. */
+  readonly edit?: { source: string; save: (before: string, text: string) => Promise<void> } | undefined
+  /** Streaming arm: fences highlight incrementally; closed TeX renders while incomplete formulae retain their source. */
   readonly streaming: boolean
   /** Localized fence copy-button labels. */
-  readonly codeLabels: MarkdownCodeLabels | undefined
-  readonly codePreferences?: MarkdownCodePreferences | undefined
-  readonly source?: string | undefined
-  readonly onTextChange?: ((text: string) => Promise<void>) | undefined
-  readonly mediaActions?: MarkdownMediaActions | undefined
+  readonly labels: MarkdownLabels
+  /** Inside a blockquote's children: tables there always fill the quote's width. */
+  readonly inBlockquote?: boolean
   /** Inline-code file mentions; absent wherever no opener vocabulary exists. */
   readonly fileMentions: MarkdownFileMentions | undefined
+  /** Local-path image vocabulary; absent wherever no rewriting owner exists. */
+  readonly pathImages: MarkdownPathImages | undefined
   /** Inside an anchor's children: interactive mentions must not nest there. */
   readonly inLink?: boolean
   /** Reference targets visible to this pass. */
@@ -239,7 +295,10 @@ function renderNode(node: Md.RootContent, key: Key, context: MarkdownRenderConte
     case 'blockquote':
       return (
         <blockquote key={key}>
-          {wrapBlockChildren(renderChildren(node.children, context).filter(child => child !== null), true)}
+          {wrapBlockChildren(
+            renderChildren(node.children, { ...context, inBlockquote: true }).filter(child => child !== null),
+            true,
+          )}
         </blockquote>
       )
     case 'thematicBreak':
@@ -269,16 +328,15 @@ function renderNode(node: Md.RootContent, key: Key, context: MarkdownRenderConte
       const mention = context.inLink === true ? undefined : context.fileMentions?.resolve(value)
       if (mention !== undefined) {
         return (
-          <code key={key} data-copy-code-inline={value}>
+          <code key={key}>
             <button
               type="button"
               className={css.fileMention}
               title={mention.title}
               aria-label={mention.label}
               onClick={mention.open}
-              data-copy-content
             >
-              <LinkIcon kind={classifyLinkPath(mention.title)} />
+              <LinkIconMedium kind={classifyLinkPath(value)} className={css.linkIcon} />
               {value}
             </button>
           </code>
@@ -295,9 +353,9 @@ function renderNode(node: Md.RootContent, key: Key, context: MarkdownRenderConte
     case 'inlineMath':
       return <Fragment key={key}>{renderTexToReact(
         node.value,
-        node.type === 'math' || node.data?.['mathDisplay'] === true,
-        typeof node.data?.['mathSource'] === 'string' ? node.data['mathSource'] : node.value,
-        node.data?.['mathPending'] === true,
+        node.type === 'math' || node.data?.mathDisplay === true,
+        node.data?.mathSource ?? node.value,
+        node.data?.mathPending === true,
       )}</Fragment>
     case 'list':
       return renderList(node, key, context)
@@ -306,19 +364,13 @@ function renderNode(node: Md.RootContent, key: Key, context: MarkdownRenderConte
       return renderListItem(node, listItemLoose(node), key, context)
     case 'table':
       return renderTable(node, key, context)
-    case 'link': {
-      const children = renderChildren(node.children, { ...context, inLink: true })
-      const mention = context.fileMentions?.resolve(node.url)
-      if (mention !== undefined) {
-        return (
-          <button key={key} type="button" className={css.fileMention} title={mention.title} aria-label={mention.label} onClick={mention.open} data-copy-href={node.url}>
-            <LinkIcon kind={classifyLinkPath(node.url)} />
-            {children}
-          </button>
-        )
-      }
-      return renderAnchor(node.url, children, key, context.mediaActions, context.streaming)
-    }
+    case 'link':
+      return renderAnchor(
+        node.url, isWebFileContent(node.url) && node.url.endsWith('?attachment=true') && context.labels.download !== undefined
+          && node.children.length === 1 && node.children[0]?.type === 'text' && node.children[0].value === 'Download'
+          ? [context.labels.download] : renderChildren(node.children, { ...context, inLink: true }), key,
+        !anchorWrapsOnlyImages(node.children), context.streaming,
+      )
     case 'linkReference':
       return renderLinkReference(node, key, context)
     case 'image':
@@ -342,7 +394,7 @@ function renderNode(node: Md.RootContent, key: Key, context: MarkdownRenderConte
 
 function renderCode(node: Md.Code, key: Key, context: MarkdownRenderContext): ReactNode {
   const language = node.lang ?? undefined
-  if (node.value === '' && context.onTextChange === undefined) {
+  if (node.value === '') {
     // Parity: the replaced pipeline kept the stock <pre> for an empty fence.
     return (
       <pre key={key}>
@@ -365,11 +417,22 @@ function renderCode(node: Md.Code, key: Key, context: MarkdownRenderContext): Re
       // that trim eat a REAL trailing blank line inside the fence instead.
       code={`${node.value}\n`}
       lang={lang}
+      // Streaming keys are source offsets, stable while the fence grows, so
+      // the CodeBlock instance (and its incremental highlight session)
+      // survives every chunk. A fence whose info string is still mid-chunk
+      // has no content yet and took the empty-fence arm above, so `lang`
+      // here is final: it can never re-resolve to a different grammar.
       streaming={context.streaming}
-      {...context.codeLabels}
-      {...context.codePreferences}
-      onSave={context.streaming || context.onTextChange === undefined || context.source === undefined ? undefined
-        : code => context.onTextChange!(replaceMarkdownCode(context.source!, node, code))}
+      copyLabel={context.labels.code.copyLabel}
+      copiedLabel={context.labels.code.copiedLabel}
+      toolbarLabels={context.labels.code.toolbarLabels}
+      editing={context.edit === undefined || context.labels.code.editor === undefined ? undefined : {
+        labels: context.labels.code.editor,
+        save: code => context.edit!.save(context.edit!.source, replaceMarkdownCode(context.edit!.source, node, code)),
+      }}
+      renderPreview={context.labels.code.preview === undefined ? undefined : {
+        ...context.labels.code.preview, labels: context.labels,
+      }}
     />
   )
 }
@@ -438,9 +501,8 @@ function renderListItem(
 function renderTable(node: Md.Table, key: Key, context: MarkdownRenderContext): ReactNode {
   const align = node.align ?? null
   const [headRow, ...bodyRows] = node.children
-  return (
-    <TableBlock key={key} copyLabel={context.codeLabels?.copyLabel} copiedLabel={context.codeLabels?.copiedLabel}
-      downloadLabel={context.mediaActions?.downloadLabel}>
+  const table = (
+    <div key={key} className={css.tableScroll} tabIndex={0}>
       <table>
         {headRow !== undefined && <thead>{renderTableRow(headRow, 'th', align, 0, context)}</thead>}
         {bodyRows.length > 0 && (
@@ -449,8 +511,11 @@ function renderTable(node: Md.Table, key: Key, context: MarkdownRenderContext): 
           </tbody>
         )}
       </table>
-    </TableBlock>
+    </div>
   )
+  const labels = context.labels.table
+  return labels === undefined ? table : <TableBlock key={key} copyLabel={labels.copy}
+    copiedLabel={labels.copied} downloadLabel={labels.download}>{table}</TableBlock>
 }
 
 function renderTableRow(
@@ -471,57 +536,90 @@ function renderTableRow(
       cellTag,
       // hast-util-to-jsx-runtime's default tableCellAlignToStyle turned the
       // deprecated align attribute into an inline style; keep that DOM.
-      { key: index, scope: cellTag === 'th' ? 'col' : undefined, style: alignValue == null ? undefined : { textAlign: alignValue } },
+      { key: index, style: alignValue == null ? undefined : { textAlign: alignValue } },
       ...(cell === undefined ? [] : renderChildren(cell.children, context)),
     ))
   }
   return <tr key={key}>{cells}</tr>
 }
 
-/** Anchor over an already-authored href: allowlisted or unwrapped, external links get the safe attributes. */
-function renderSafeLink(href: string, children: ReactNode[], key: Key, media?: MarkdownMediaActions): ReactNode {
+/**
+ * True when an anchor's markdown children are all images, so the anchor is a
+ * clickable picture (badge, thumbnail): the leading URL glyph would dangle
+ * beside the image instead of leading link text, so those anchors skip it.
+ */
+function anchorWrapsOnlyImages(children: Md.PhrasingContent[]): boolean {
+  return children.length > 0 && children.every(child => child.type === 'image' || child.type === 'imageReference')
+}
+
+/** Anchor over an already-authored href: allowlisted or unwrapped, with optional owner navigation for HTTP(S). */
+function renderSafeLink(href: string, children: ReactNode[], key: Key, glyph = true): ReactNode {
   const safeHref = sanitizeUrl(href)
   if (safeHref === '') return <Fragment key={key}>{children}</Fragment>
-  const native = nativeFileUrl(safeHref)
-  const download = native && safeHref.endsWith('?attachment=true')
-  const external = !native && ['http:', 'https:'].includes(new URL(safeHref).protocol)
+  return <MarkdownAnchor key={key} href={safeHref} glyph={glyph}>{children}</MarkdownAnchor>
+}
+
+function MarkdownAnchor({ href, glyph, children }: {
+  readonly href: string
+  readonly glyph: boolean
+  readonly children: ReactNode[]
+}): ReactNode {
+  const { openExternalLink } = useMarkdownDelegate()
+  const external = ['http:', 'https:'].includes(new URL(href).protocol)
+  const open = external ? openExternalLink : undefined
   return (
     <a
-      key={key}
-      href={safeHref}
-      className={download ? css.download : undefined}
-      download={download || undefined}
-      onClick={native && !download && media?.openFile ? (event) => {
-        if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return
-        event.preventDefault()
-        media.openFile?.(safeHref)
-      } : undefined}
+      href={href}
       {...(external ? { target: '_blank', rel: 'noopener noreferrer' } : {})}
+      onClick={open === undefined ? undefined : (event) => {
+        if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
+        event.preventDefault()
+        open(href)
+      }}
     >
-      {download && media ? <><IconDownloadOutline16 />{media.downloadLabel}</> : children}
+      {glyph && <LinkIconMedium kind="url" href={href} className={css.linkIcon} />}
+      {children}
     </a>
   )
 }
 
-/** Local destinations use the existing file preview after settlement; network links retain their allowlist. */
-function renderAnchor(
-  url: string, children: ReactNode[], key: Key, media?: MarkdownMediaActions, streaming = false,
-): ReactNode {
-  const href = normalizeUri(url)
-  const openFile = media?.openFile
-  const file = streaming || openFile === undefined || nativeFileUrl(href)
-    ? undefined
-    : parseFileLink(url.replace(/^sandbox:(?=\/(?!\/))/i, ''))
-  if (file !== undefined && openFile !== undefined) {
-    return (
-      <button key={key} type="button" className={css.fileMention} title={file.path}
-        onClick={() => { openFile(file.path) }} data-copy-href={url}>
-        <LinkIcon kind={classifyLinkPath(file.path)} />
-        {children.length === 0 ? file.path : children}
-      </button>
-    )
+/** Local destinations use the scoped file delegate after settlement. */
+function renderAnchor(url: string, children: ReactNode[], key: Key, glyph = true, streaming = false): ReactNode {
+  if (isWebFileContent(url)) return <a key={key} href={url}>{children}</a>
+  const file = streaming ? undefined : parseFileLink(url)
+  if (file !== undefined) {
+    return <MarkdownFileLink key={key} file={file} glyph={glyph}>{children}</MarkdownFileLink>
   }
-  return renderSafeLink(href, children, key, media)
+  return renderSafeLink(normalizeUri(url), children, key, glyph)
+}
+
+function MarkdownFileLink({ file, glyph, children }: {
+  readonly file: { path: string; line?: number }
+  readonly glyph: boolean
+  readonly children: ReactNode[]
+}): ReactNode {
+  const { openFile, fileImages } = useMarkdownDelegate()
+  if (openFile === undefined) return <>{children}</>
+  // Pure-image anchors already contain their preview and keep one navigation target.
+  const preview = glyph && classifyLinkPath(file.path) === 'image' ? fileImages : undefined
+  const src = preview?.resolve(file.path)
+  const anchor = (
+    <button
+      type="button"
+      className={clsx(css.fileMention, css.fileLink)}
+      title={src === undefined ? file.path : undefined}
+      onClick={() => { openFile(file.path, file.line === undefined ? undefined : { line: file.line }) }}
+    >
+      {glyph && <LinkIconMedium kind={classifyLinkPath(file.path)} className={css.linkIcon} />}
+      {children}
+    </button>
+  )
+  if (src === undefined || preview === undefined) return anchor
+  return <HoverCard inline anchor={anchor}
+    content={<>
+      <ImagePreview src={src} alt={file.path} loadingLabel={preview.labels.loading} failedLabel={preview.labels.failed} />
+      <span className={css.previewName}>{file.path.split(/[\\/]/u).pop()}</span>
+    </>} />
 }
 
 /**
@@ -540,31 +638,43 @@ function inlineCodeHttpUrl(value: string): string | undefined {
 }
 
 function renderImage(url: string, alt: string, key: Key, context: MarkdownRenderContext): ReactNode {
-  const imageSrc = remoteImageUrl(sanitizeUrl(normalizeUri(url)))
-  if (imageSrc === undefined) {
-    return <span key={key} className={css.imageAlt}>{alt}</span>
-  }
-  const image = (
-    <img
-      key={key}
-      className={css.image}
-      src={imageSrc}
-      alt={alt}
-      loading="lazy"
-      decoding="async"
-      referrerPolicy="no-referrer"
-    />
-  )
-  if (!nativeFileUrl(imageSrc) || context.inLink) return image
-  const open = context.mediaActions?.openImage
-  return open === undefined ? (
-    <a key={key} href={imageSrc} target="_blank" rel="noopener noreferrer">{image}</a>
-  ) : (
-    <button key={key} type="button" className={css.imageButton} data-copy-content
-      aria-label={context.mediaActions?.previewLabel} onClick={() => { open(imageSrc, alt) }}>
-      {image}
-    </button>
-  )
+  return <MarkdownImage key={`${key}:${url}`} destination={url} alt={alt}
+    pathImages={context.pathImages} streaming={context.streaming} inLink={context.inLink === true} />
+}
+
+function MarkdownImage({ destination, alt, pathImages, streaming, inLink }: {
+  destination: string
+  alt: string
+  pathImages: MarkdownPathImages | undefined
+  streaming: boolean
+  inLink: boolean
+}): ReactNode {
+  const { fileImages } = useMarkdownDelegate()
+  const file = streaming ? undefined : parseFileLink(destination)
+  const src = (isWebFileContent(destination) || file === undefined ? undefined : fileImages?.resolve(file.path)) ?? imageSource(destination, pathImages)
+  if (src === undefined) return <span className={css.imageAlt}>{alt}</span>
+  return <LoadedMarkdownImage key={src} src={src} alt={alt} destination={destination} preview={inLink ? undefined : fileImages} />
+}
+
+function LoadedMarkdownImage({ src, alt, destination, preview }: {
+  src: string
+  alt: string
+  destination: string
+  preview: ReturnType<typeof useMarkdownDelegate>['fileImages']
+}): ReactNode {
+  const [failed, setFailed] = useState(false)
+  const [open, setOpen] = useState(false)
+  const close = useCallback(() => { setOpen(false) }, [])
+  if (failed) return <span className={css.imageAlt}>{preview === undefined ? '' : `${preview.labels.failed} · `}{alt || destination}</span>
+  const img = <img className={css.image} src={src} alt={alt}
+    onError={() => { setFailed(true) }} loading="lazy" decoding="async" referrerPolicy="no-referrer" />
+  if (preview === undefined) return img
+  return <>
+    <button type="button" className={css.imageButton} title={preview.labels.open}
+      aria-label={alt ? `${preview.labels.open}: ${alt}` : preview.labels.open}
+      onClick={() => { setOpen(true) }}>{img}</button>
+    {open && <ImageLightbox src={src} alt={alt} labels={preview.labels} onClose={close} />}
+  </>
 }
 
 /** The bracketed source text a reference reverts to when its definition is missing. */
@@ -587,7 +697,8 @@ function renderLinkReference(
     // not an anchor, so mentions inside it stay live.
     return <Fragment key={key}>{'['}{renderChildren(node.children, context)}{referenceSuffix(node)}</Fragment>
   }
-  return renderAnchor(definition.url, renderChildren(node.children, { ...context, inLink: true }), key, context.mediaActions, context.streaming)
+  const rendered = renderChildren(node.children, { ...context, inLink: true })
+  return renderAnchor(definition.url, rendered, key, !anchorWrapsOnlyImages(node.children), context.streaming)
 }
 
 function renderImageReference(
@@ -657,7 +768,7 @@ export function renderFootnoteSection(context: MarkdownRenderContext): ReactNode
   if (items.length === 0) return null
   return (
     <section key="footnotes" data-footnotes className="footnotes">
-      <h2 id="footnote-label" className="sr-only">Footnotes</h2>
+      <h2 id="footnote-label" className="sr-only">{context.labels.footnotes}</h2>
       <ol>{items}</ol>
     </section>
   )

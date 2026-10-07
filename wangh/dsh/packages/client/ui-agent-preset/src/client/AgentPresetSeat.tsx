@@ -12,26 +12,59 @@
  * Picking stages; the choice reaches a session when one becomes current.
  */
 
-import { useEffect, useState } from 'react'
-import type { SnapshotStore } from '@deepseek-ai/dsh-client-runtime/client'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import type { ObservableSnapshot, SnapshotStore } from '@deepseek-ai/dsh-client-store'
 import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
-import { IconAgentPresetOutline16, IconChevronDownOutline14, Menu } from '@deepseek-ai/dsh-client-ui-primitives'
+import {
+  IconAgentPresetOutlineRegular, IconChevronDownOutlineRegular, IconWarningOutlineRegular, Menu, Toast, Tooltip,
+} from '@deepseek-ai/dsh-client-ui-primitives'
 // Type-only: pulls the ui-conversation SlotMap merge (the hero seat).
 import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type { AgentPresetSeatState } from './seat-store.ts'
-import { presetDisplayText, wanghPresetMode } from './locales.ts'
+import { presetDisplayText } from './locales.ts'
+import { requiresCodingTools } from './settings-store.ts'
 import css from './AgentPresetSeat.module.css'
 
 /** Registration-side business face for the hero chip. */
 export interface AgentPresetSeatInjected {
   hooks: {
+    /** Shared Developer tools preference; off hides the PTC and Minimal menu choices. */
+    developerTools: ObservableSnapshot<boolean>
     /** Seat snapshot bound by the renderer as useAgentPresetSeat. */
     agentPresetSeat: SnapshotStore<AgentPresetSeatState>
   }
   /** Read the roster when the chip first renders. */
   load: () => Promise<void>
-  /** Stage one preset for the next session. */
-  select: (id: string) => Promise<void>
+  /** Stage one preset for the next session; resolves to a refusal, or undefined. */
+  select: (id: string) => Promise<string | undefined>
+  /** Acknowledge the refusal whose Toast finished. */
+  dismissRefusal: (error: AgentPresetSeatState['error']) => void
+  /** Clear the one-shot introduce cue once the chip has played it. */
+  introduced: () => void
+}
+
+/* Introduce timeline: the icon eases in first (the CSS animation shares this
+   duration); the name's characters start fading up the moment it lands, each
+   taking the fade duration to settle. The cue clears after the last one. The
+   stagger is capped twice: per tick for short CJK names, and by one shared
+   reveal window so a long Latin name finishes in the same time as its CJK
+   counterpart instead of dragging the run out per character. */
+const INTRO_TEXT_DELAY_MS = 150
+const INTRO_CHAR_STAGGER_MS = 40
+const INTRO_TEXT_REVEAL_MS = 200
+const INTRO_CHAR_FADE_MS = 400
+
+/** Duration of a selection-refusal banner, including a revision becoming unavailable during a pick. */
+const REFUSAL_HOLD_MS = 8000
+
+/**
+ * Per-character start offset for the introduce reveal.
+ * @param count - character count of the shown preset name.
+ * @returns milliseconds between successive character starts.
+ */
+function introStaggerMs(count: number): number {
+  if (count <= 1) return 0
+  return Math.min(INTRO_CHAR_STAGGER_MS, INTRO_TEXT_REVEAL_MS / (count - 1))
 }
 
 /** Full component props. */
@@ -43,81 +76,152 @@ export type AgentPresetSeatProps =
 /**
  * Render the new-session agent-preset chip.
  * @param props - composed slot props.
- * @returns the chip, or null when the deployment composes no presets.
+ * @returns The chip and any pending selection refusal, or null outside the main view.
  */
-export function AgentPresetSeat({ load, select, useAgentPresetSeat, t }: AgentPresetSeatProps) {
+export function AgentPresetSeat({
+  sessionId, useSessionRetainInfo, load, select, dismissRefusal, introduced, useAgentPresetSeat, useDeveloperTools, t,
+}: AgentPresetSeatProps) {
+  const developerTools = useDeveloperTools(value => value)
   const state = useAgentPresetSeat(snapshot => snapshot)
+  const main = useSessionRetainInfo(info => sessionId === undefined
+    || (info?.retainedBy.mainView ?? 0) > 0)
   const [open, setOpen] = useState(false)
+  // The seq keys the banner, so picking the same broken preset twice replays
+  // it rather than leaving the first one silently in place.
+  const toastSeq = useRef(0)
+  const [toast, setToast] = useState<{ seq: number; error: Exclude<AgentPresetSeatState['error'], string | null> } | null>(null)
+
+  useEffect(() => {
+    if (state.error !== null && typeof state.error === 'object') {
+      toastSeq.current += 1
+      setToast({ seq: toastSeq.current, error: state.error })
+    } else setToast(null)
+  }, [state.error])
 
   useEffect(() => {
     void load()
   }, [load])
 
+  const options = useMemo(
+    () => state.options.filter(option => developerTools || !requiresCodingTools(option)),
+    [state.options, developerTools],
+  )
+
+  useEffect(() => {
+    setOpen(false)
+  }, [developerTools, options.length])
+
   const chosen = state.options.find(option => option.id === state.current)
   const chosenText = chosen === undefined ? undefined : presetDisplayText(chosen, t)
-  const label = chosenText?.name ?? state.current
-  const selectedLabel = chosen?.trust === 'user' ? `${label} · ${t('userTrust')}` : label
-  const mode = chosen?.trust === 'system' ? wanghPresetMode(chosen.id) : undefined
-  const modeClass = mode === 'minimal'
-    ? css.modeMinimal
-    : mode === 'standard'
-      ? css.modeStandard
-      : undefined
+  const label = chosenText?.name ?? (state.current === 'minimal' ? t('presetMinimalName')
+    : state.current === 'standard' ? t('presetStandardName') : state.current)
   const ready = state.options.length > 0 && state.current !== ''
 
-  if (!ready || state.options.length < 2) return null
+  // The introduce cue: the pick was staged from another screen (the settings
+  // creator entry), so the chip announces it — the icon eases in and each
+  // character of the name fades up on a stagger (CSS owns the motion; this
+  // effect only arms it and acknowledges the cue once the run is over).
+  const [introducing, setIntroducing] = useState(false)
+  useEffect(() => {
+    if (!state.introduce || !ready) return
+    const characters = Array.from(label)
+    if (characters.length === 0 || window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      introduced()
+      return
+    }
+    setIntroducing(true)
+    const done = window.setTimeout(() => {
+      setIntroducing(false)
+      introduced()
+    }, INTRO_TEXT_DELAY_MS + (characters.length - 1) * introStaggerMs(characters.length) + INTRO_CHAR_FADE_MS)
+    return () => { window.clearTimeout(done) }
+  }, [state.introduce, ready, label, introduced])
+
+  // A refused initial composition still needs its Toast when there is no chip to show.
+  if (!main) return null
+
+  // One wrapper span: the chip is a flex row with a gap, so loose character
+  // spans would each pick up the gap between them.
+  const characters = Array.from(label)
+  const stagger = introStaggerMs(characters.length)
+  const shownLabel = introducing
+    ? (
+      <span className={css.introText}>
+        {characters.map((character, index) => (
+          <span
+            key={index}
+            className={css.introChar}
+            style={{ animationDelay: `${INTRO_TEXT_DELAY_MS + index * stagger}ms` }}
+          >
+            {character}
+          </span>
+        ))}
+      </span>
+    )
+    : label
 
   return (
-    <Menu
-      open={open}
-      onClose={() => { setOpen(false) }}
-      items={state.options.map((option) => {
-        const text = presetDisplayText(option, t)
-        const optionMode = option.trust === 'system' ? wanghPresetMode(option.id) : undefined
-        return {
-          id: option.id,
-          // Name and description together: the id alone never says what a
-          // preset does, which is why the roster carries display copy.
-          label: (
-            <span className={css.item} data-mode={optionMode}>
-              <span className={css.itemHeading}>
-                {optionMode !== undefined && <span className={css.itemMark} aria-hidden="true" />}
-                <span className={css.itemName}>
-                  {option.trust === 'user' ? `${text.name} · ${t('userTrust')}` : text.name}
+    <>
+      {<Menu
+        open={open && options.length > 0}
+        onClose={() => { setOpen(false) }}
+        items={options.map((option) => {
+          const text = presetDisplayText(option, t)
+          return {
+            id: option.id,
+            label: (
+              <span className={css.item} data-mode={option.id}>
+                <span className={css.itemHeading}>
+                  <span className={css.itemMark} data-mode={option.id} aria-hidden="true" />
+                  <span className={css.itemName}>{text.name}</span>
                 </span>
+                <span className={css.itemDescription}>{text.description ?? t('noDescription')}</span>
               </span>
-              {option.trust === 'user' && <span className={css.itemTagline}>{t('customCapability')}</span>}
-              {option.trust !== 'user' && text.tagline !== undefined && (
-                <span className={css.itemTagline}>{text.tagline}</span>
-              )}
-              <span className={css.itemDesc}>{text.description ?? t('noDescription')}</span>
-            </span>
-          ),
-        }
-      })}
-      selectedId={state.current}
-      onSelect={(id) => {
-        setOpen(false)
-        void select(id)
-      }}
-      align="start"
-      portal
-      anchor={(
-        <button
-          type="button"
-          className={`${css.seat}${modeClass === undefined ? '' : ` ${modeClass}`}`}
-          data-mode={mode}
-          aria-haspopup="menu"
-          aria-expanded={open}
-          title={state.error ?? t('seatHint')}
-          aria-busy={state.busy}
-          onClick={() => { setOpen(value => !value) }}
-        >
-          <IconAgentPresetOutline16 className={css.seatIcon} />
-          {selectedLabel}
-          <IconChevronDownOutline14 className={css.chevron} />
-        </button>
+            ),
+          }
+        })}
+        selectedId={state.current}
+        onSelect={(id) => {
+          setOpen(false)
+          void select(id)
+        }}
+        align="start"
+        side="top"
+        portal
+        className={css.menuAnchor}
+        anchor={(
+          <Tooltip label={(typeof state.error === 'object' ? state.error?.reason : state.error) ?? chosenText?.description ?? t('seatHint')} side="top" portal delayMs={250}>
+          <button
+            type="button"
+            className={css.seat}
+            data-mode={state.current}
+            aria-label={label || t('seatHint')}
+            aria-haspopup="menu"
+            aria-expanded={open && options.length > 0}
+            disabled={!ready || state.busy || options.length === 0}
+            onClick={() => { setOpen(value => !value) }}
+          >
+            <IconAgentPresetOutlineRegular className={introducing ? `${css.seatIcon} ${css.introIcon}` : css.seatIcon} />
+            <span className={css.seatLabel}>{shownLabel}</span>
+            <IconChevronDownOutlineRegular className={css.chevron} />
+          </button>
+          </Tooltip>
+        )}
+      />}
+      {toast !== null && (
+        <Toast
+          key={toast.seq}
+          text={t('switchRefused', { name: presetDisplayText(toast.error.preset, t).name, reason: toast.error.reason })}
+          icon={<IconWarningOutlineRegular />}
+          holdMs={REFUSAL_HOLD_MS}
+          // The composer card, which is the content column this chip sits
+          // above rather than inside — hence a page query, not `closest`.
+          // Absent, the banner centers on the window, which is off-center
+          // whenever the sidebar is open.
+          anchor={document.querySelector<HTMLElement>('[data-composer-card]')}
+          onDone={() => { dismissRefusal(toast.error) }}
+        />
       )}
-    />
+    </>
   )
 }

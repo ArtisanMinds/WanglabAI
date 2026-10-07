@@ -5,10 +5,10 @@ import type { Message } from '@deepseek-ai/dsh-llm'
 export function fileOperations(messages: readonly Message[]): string {
   const read = new Set<string>()
   const modified = new Set<string>()
-  const failed = new Set(messages.flatMap(message => message.content.flatMap(block =>
-    block.type === 'tool-result' && block.isError === true ? [block.toolCallId] : [])))
+  const failed = new Set(messages.flatMap(message =>
+    message.role === 'tool' && message.isError === true ? [message.toolCallId] : []))
   for (const message of messages) for (const block of message.content) {
-    if (block.type === 'text' && message.source.kind === 'plugin' && message.source.plugin === 'compact') {
+    if (block.type === 'text' && String(message.source.kind) === 'compact-checkpoint') {
       for (const [tag, paths] of [['read-files', read], ['modified-files', modified]] as const) {
         const value = new RegExp(`<${tag}>\\n([\\s\\S]*?)\\n</${tag}>`).exec(block.text)?.[1]
         if (value !== undefined) for (const path of value.split('\n').filter(Boolean)) paths.add(path)

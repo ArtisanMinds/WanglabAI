@@ -3,18 +3,16 @@
 	export let strokeWidth = '1.5';
 </script>
 
+<!-- Matches the native IconSearchOutline artwork. -->
 <svg
+	aria-hidden="true"
 	xmlns="http://www.w3.org/2000/svg"
 	fill="none"
-	viewBox="0 0 24 24"
-	stroke-width={strokeWidth}
+	viewBox="0 0 16 16"
+	stroke-width={Number(strokeWidth) / 1.5}
 	stroke="currentColor"
-	aria-hidden="true"
 	class={className}
 >
-	<path
-		stroke-linecap="round"
-		stroke-linejoin="round"
-		d="m21 21-5.197-5.197m0 0A7.5 7.5 0 1 0 5.196 5.196a7.5 7.5 0 0 0 10.607 10.607Z"
-	/>
+	<path d="M6.58727 11.8586C9.55061 11.8586 11.9529 9.45637 11.9529 6.49304C11.9529 3.5297 9.55061 1.12744 6.58727 1.12744C3.62394 1.12744 1.22168 3.5297 1.22168 6.49304C1.22168 9.45637 3.62394 11.8586 6.58727 11.8586Z" stroke="currentColor" />
+	<path d="M10.2991 10.3933L14.7783 14.8725" stroke="currentColor" />
 </svg>

@@ -947,7 +947,7 @@ class UsersTable:
         self, id: str, resolution: str, db: Optional[Session] = None,
     ) -> Optional[UserModel]:
         """Save image clarity under the user row lock, preserving other preferences."""
-        if resolution not in {"1K", "2K"}:
+        if resolution not in {"1K", "2K", "4K"}:
             raise ValueError("Unsupported image resolution")
         with get_db_context(db) as db:
             _begin_sqlite_write(db)

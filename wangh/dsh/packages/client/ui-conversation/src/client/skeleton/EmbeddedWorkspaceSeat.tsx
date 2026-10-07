@@ -1,0 +1,50 @@
+/** The host Folder selector is separate from the permission preset control. */
+import { useState } from 'react'
+import { IconFolderCloseRegular, IconPlusOutlineRegular, Menu, Tooltip } from '@deepseek-ai/dsh-client-ui-primitives'
+import type { PropsRuntime, PropsLocale, InjectFace } from '@deepseek-ai/dsh-client-ui-slots'
+import type { installEmbeddedWorkspace } from '../embedded-workspace.ts'
+import { WorkspaceChip } from './EmptyHero.tsx'
+
+export interface EmbeddedWorkspaceInjected {
+  hooks: { folderBinding: ReturnType<typeof installEmbeddedWorkspace>['state'] }
+  selectFolder: (folderId: string | null) => Promise<void>
+  createFolder: () => void
+}
+type Props = PropsRuntime<'conversation.hero.workspace'> & PropsLocale<'conversation'> & InjectFace<EmbeddedWorkspaceInjected>
+
+/** Render host-owned folder choices before the first admitted prompt.
+ * @param props - binding, Session state, selection callback, and locale.
+ * @returns the composer folder selector and any selection failure.
+ */
+export function EmbeddedWorkspaceSeat({ useFolderBinding, selectFolder, createFolder, disabled = false, t }: Props) {
+  const { binding, pending } = useFolderBinding(state => state)
+  const [open, setOpen] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  if (binding === null) return null
+  const selected = binding.folders.find(folder => folder.id === binding.folderId)
+  const label = selected?.label ?? selected?.name ?? t('workspace.conversationScope')
+  const locked = binding.locked
+  const unavailable = disabled || locked || pending
+  const menuOpen = open && !unavailable
+  const selectedId = binding.folderId === null ? 'none' : `folder:${binding.folderId}`
+  return <>
+    <Menu open={menuOpen} onClose={() => { setOpen(false) }} side="top" portal selectedId={selectedId}
+      anchor={<Tooltip label={locked ? t('workspace.bindingLocked') : label} side="top">
+        <WorkspaceChip label={label} disabled={unavailable} menuOpen={menuOpen}
+          onClick={() => { setError(null); setOpen(value => !value) }} t={t} />
+      </Tooltip>}
+      items={[
+        { id: 'none', label: t('workspace.conversationScope'), icon: <IconFolderCloseRegular /> },
+        ...binding.folders.map(folder => ({ id: `folder:${folder.id}`, label: folder.label ?? folder.name, icon: <IconFolderCloseRegular /> })),
+        { id: 'create', label: t('workspace.createFolder'), icon: <IconPlusOutlineRegular /> },
+      ]}
+      onSelect={id => {
+        if (unavailable) return
+        setOpen(false)
+        if (id === 'create') { createFolder(); return }
+        void selectFolder(id === 'none' ? null : id.slice('folder:'.length))
+          .catch((reason: unknown) => { setError(reason instanceof Error ? reason.message : String(reason)) })
+      }} />
+    {error !== null && <span role="alert">{error}</span>}
+  </>
+}

@@ -1,0 +1,26 @@
+/* Align with the shared compact Button used by the adjacent More action. */
+.button {
+  flex: none;
+  width: 28px;
+  padding: 0;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.button svg {
+  width: 15px;
+  height: 15px;
+}
+
+.button:hover,
+.button:focus-visible {
+  color: var(--dsw-alias-label-primary);
+}
+
+:global([data-wangh-high-contrast]) .button:not(:hover):not(:focus-visible) {
+  color: color-mix(in srgb, var(--dsw-alias-label-primary) 50%, var(--dsw-alias-bg-base));
+}
+
+/* The left sidebar's panel icon, mirrored: the divider moves to the right side. */
+.icon {
+  transform: scaleX(-1);
+}

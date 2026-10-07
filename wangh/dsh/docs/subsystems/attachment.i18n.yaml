@@ -1,6 +1,13 @@
-# Bilingual-pair consistency record (docs/i18n/README.md): the git blob hash of each
-# side as of the last confirmed-consistent state. Both languages carry equal authority;
-# after editing either side, bring the other along and re-record with:
+# Bilingual-pair consistency record for attachment.md (docs/i18n/README.md): per heading
+# section, a hash of its English and Chinese blocks outside code blocks and generated regions.
+# After editing either side, bring the other along and re-record with:
 #   pnpm run verify-translation-pairing --write docs/subsystems/attachment.md
-attachment.md: 6110367e79c273228d0a8892e0f7c6876061405a
-attachment.zh.md: c39dc2330093f39cd8474e19dd01d8528364d63c
+/durable-attachments:
+  en: 564dfcaaca384e23
+  zh: 5d215635919b5bc4
+/durable-attachments/identity-and-verified-metadata:
+  en: 3ddfd5100061dc6a
+  zh: 3eedb90c8813d015
+/durable-attachments/commit-and-verified-read-payloads:
+  en: 01c9eb5d67e3c7c3
+  zh: abf32dddcca5fce1

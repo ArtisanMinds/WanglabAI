@@ -1,7 +1,7 @@
 {
   "name": "@deepseek-ai/dsh-client-ui-primitives",
   "description": "Pure React atoms for the dsh web UI: controls, icons, markdown, and JSON inspectors (zero cordis)",
-  "version": "0.1.0-rc.10",
+  "version": "0.2.1-alpha.1",
   "publishConfig": {
     "access": "public"
   },
@@ -18,25 +18,31 @@
       "types": "./lib/types/index.d.ts",
       "default": "./lib/index.js"
     },
-    "./invariant": {
-      "types": "./lib/types/invariant.d.ts",
-      "default": "./lib/invariant.js"
-    },
     "./src/*": "./src/*",
     "./package.json": "./package.json"
   },
   "license": "MIT",
-  "dependencies": {
+  "devDependencies": {
+    "@deepseek-ai/cordis": "workspace:~",
+    "@deepseek-ai/dsh-client-store": "workspace:*",
+    "@deepseek-ai/dsh-util-code-language": "workspace:*",
+    "@deepseek-ai/dsh-util-workspace-path": "workspace:*",
     "@shikijs/langs": "^4.3.1",
     "@types/mdast": "^4.0.4",
+    "@types/react": "~18.3.1",
+    "@types/react-dom": "~18.3.0",
     "@unified-latex/unified-latex-to-mdast": "1.8.4",
+    "@unified-latex/unified-latex-util-html-like": "1.8.4",
     "@unified-latex/unified-latex-util-parse": "1.8.4",
     "anser": "^2.3.5",
     "clsx": "^2.0.0",
+    "diff": "^9.0.0",
+    "hast-util-to-string": "3.0.1",
     "katex": "^0.16.47",
     "mdast-util-from-markdown": "^2.0.3",
     "mdast-util-gfm": "^3.1.0",
     "mdast-util-math": "^3.0.0",
+    "mdast-util-to-markdown": "2.1.2",
     "micromark-core-commonmark": "^2.0.3",
     "micromark-extension-gfm": "^3.0.0",
     "micromark-extension-math": "^3.1.0",
@@ -48,22 +54,17 @@
     "micromark-util-types": "^2.0.2",
     "react": "^18.2.0",
     "react-dom": "^18.2.0",
-    "shiki": "^4.3.1"
-  },
-  "devDependencies": {
-    "@deepseek-ai/cordis": "workspace:^",
-    "@deepseek-ai/dsh-invariants": "workspace:^",
-    "@types/react": "~18.3.1",
-    "@types/react-dom": "~18.3.0"
+    "shiki": "^4.3.1",
+    "simple-icons": "16.31.0",
+    "unified": "10.1.2"
   },
   "files": [
-    "FILE_ICONS_LICENSE.md",
-    "lib/*.js",
+    "lib/index.js",
     "lib/**/*.css",
-    "lib/types/**/*.d.ts"
+    "lib/types/**/*.d.ts",
+    "lib/document-preview-worker.js"
   ],
   "peerDependencies": {
-    "@deepseek-ai/cordis": "workspace:^",
-    "@deepseek-ai/dsh-invariants": "workspace:^"
+    "@deepseek-ai/cordis": "workspace:~"
   }
 }

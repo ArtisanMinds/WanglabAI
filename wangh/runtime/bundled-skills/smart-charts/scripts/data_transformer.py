@@ -13,7 +13,7 @@ import signal
 import sys
 import pandas as pd
 import numpy as np
-from typing import Dict, List, Optional, Set
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 from .exceptions import TransformError, ErrorCode
 
@@ -36,6 +36,11 @@ KEYWORD_BLACKLIST: List[str] = [
     # 反射与内部属性
     '__class__', '__bases__', '__subclasses__', '__globals__',
     '__code__', '__closure__', '__dict__', '__mro__',
+    # P2-sandbox 止血：补齐逃逸相关 dunder。注意 getattr( 子串拦不住
+    # __getattribute__/__getattr__（后缀不同须独立列出）；pd/np 模块对象
+    # 上天然存在 __builtins__，是取回真实 builtins 的逃逸路径，必须封堵
+    '__builtins__', '__getattribute__', '__getattr__', '__loader__',
+    '__spec__', '__self__', '__func__', '__reduce__',
     'getattr(', 'setattr(', 'delattr(',
     # 危险内置函数
     'breakpoint(', 'exit(', 'quit(',
@@ -51,6 +56,9 @@ KEYWORD_BLACKLIST: List[str] = [
 DANGEROUS_ATTRIBUTES: Set[str] = {
     # pandas 文件 I/O（读）
     'read_csv', 'read_excel', 'read_json', 'read_pickle', 'read_hdf', 'read_html',
+    # P1-1 补漏：嵌套模块路径上的文件/网络句柄工厂。此前 open_memmap / get_handle
+    # 不在名单内，可绕过「裸 open 被拦」的防线真实落盘与发起网络请求。
+    'get_handle', 'open_memmap', 'urlopen', 'urlretrieve',
     'read_sql', 'read_sql_query', 'read_sql_table', 'read_table', 'read_fwf',
     'read_clipboard', 'read_feather', 'read_parquet', 'read_orc', 'read_sas',
     'read_spss', 'read_stata', 'read_gbq',
@@ -65,9 +73,29 @@ DANGEROUS_ATTRIBUTES: Set[str] = {
     'memmap',
 }
 
+# ── 危险模块路径前缀 ──────────────────────────────────────────
+# 属性名黑名单只能逐个点名，永远追不上 pandas/numpy 的模块树。这里按点分路径
+# 整体封禁已知的 I/O 子树：pd.io.* 与 np.lib.* 下全是文件/网络句柄实现
+# （pd.io.common.get_handle、np.lib.format.open_memmap 等），数据转换场景无需访问。
+DANGEROUS_MODULE_PREFIXES: Tuple[str, ...] = ('pd.io', 'np.lib')
+
+
+def _dotted_name(node) -> str:
+    """把属性链 a.b.c 还原为点分路径（用于模块前缀封禁）。非纯名字链返回能还原的部分。"""
+    parts: List[str] = []
+    while isinstance(node, ast.Attribute):
+        parts.append(node.attr)
+        node = node.value
+    if isinstance(node, ast.Name):
+        parts.append(node.id)
+    return '.'.join(reversed(parts))
+
 
 class _DangerousAttributeVisitor(ast.NodeVisitor):
-    """遍历 AST，命中 DANGEROUS_ATTRIBUTES 中的属性访问即记录违规。"""
+    """遍历 AST，命中 DANGEROUS_ATTRIBUTES 中的属性访问即记录违规。
+
+    同时按点分路径封禁 DANGEROUS_MODULE_PREFIXES 下的整棵子树。
+    """
 
     def __init__(self):
         self.violations: List[str] = []
@@ -75,6 +103,12 @@ class _DangerousAttributeVisitor(ast.NodeVisitor):
     def visit_Attribute(self, node):
         if node.attr.lower() in DANGEROUS_ATTRIBUTES:
             self.violations.append(f"不允许的属性访问: .{node.attr}")
+        else:
+            path = _dotted_name(node).lower()
+            for prefix in DANGEROUS_MODULE_PREFIXES:
+                if path == prefix or path.startswith(prefix + '.'):
+                    self.violations.append(f"不允许的模块路径访问: {_dotted_name(node)}")
+                    break
         self.generic_visit(node)
 
 
@@ -107,6 +141,10 @@ AST_WHITELIST: Set[type] = {
     # 推导式
     ast.ListComp, ast.DictComp, ast.SetComp, ast.GeneratorExp,
     ast.comprehension,
+    # f-string（P0-6）：JoinedStr 是 f-string 本体，FormattedValue 是其中的插值槽。
+    # 二者无执行能力、只做字符串插值；内嵌表达式仍由 ast.walk 逐个走白名单校验，
+    # 与 SKILL.md/REFERENCE.md 推荐的列重命名模板一致（此前该写法被自身校验器拒绝）。
+    ast.JoinedStr, ast.FormattedValue,
     # 函数定义（允许 lambda 和 def）
     ast.Lambda, ast.FunctionDef, ast.Return,
     ast.arguments, ast.arg,
@@ -283,7 +321,12 @@ class DataTransformer:
         - 设置递归深度上限，防止栈溢出
         - 设置执行超时，防止无限循环（仅 Unix：signal SIGALRM；Windows 无 SIGALRM 时无超时）
         """
-        local_vars = {'df': df.copy(), 'pd': pd, 'np': np}
+        # P0-2 修复：exec 必须使用**单一**命名空间。
+        # 此前用 exec(code, globals, locals) 双命名空间：顶层赋值写进 locals，但
+        # lambda / 生成器 / 嵌套函数的自由变量按 Python 闭包规则只在 globals 里查，
+        # 于是「先算中间变量、再在 lambda 里引用」这类主流写法必然 NameError。
+        # 单一命名空间下 globals is locals，闭包查找与顶层赋值落在同一个 dict。
+        ns: Dict[str, Any] = {'df': df.copy(), 'pd': pd, 'np': np}
         # 安全沙箱：仅暴露安全的内置函数，禁止 open/exec/eval/__import__ 等
         safe_builtins = {
             'len': len, 'range': range, 'list': list, 'dict': dict,
@@ -294,7 +337,7 @@ class DataTransformer:
             'isinstance': isinstance, 'hasattr': hasattr, 'print': print,
             'True': True, 'False': False, 'None': None,
         }
-        global_vars = {'__builtins__': safe_builtins}
+        ns['__builtins__'] = safe_builtins
 
         # 限制递归深度，防止递归攻击导致栈溢出
         original_recursion_limit = sys.getrecursionlimit()
@@ -322,7 +365,7 @@ class DataTransformer:
             # P2-print 修复：把 transform 代码里的 print 重定向到 stderr，
             # 避免污染 cli.py 末尾输出到 stdout 的 JSON 契约。
             with contextlib.redirect_stdout(sys.stderr):
-                exec(code, global_vars, local_vars)
+                exec(code, ns)
         except TimeoutError:
             raise TransformError(
                 f"转换代码执行超时（超过 {self.timeout} 秒），可能存在无限循环",
@@ -346,14 +389,14 @@ class DataTransformer:
                 if old_handler is not None:
                     signal.signal(signal.SIGALRM, old_handler)
 
-        if 'result' not in local_vars:
+        if 'result' not in ns:
             raise TransformError(
                 "转换代码必须产出 result 变量",
                 ErrorCode.TRANSFORM_NO_RESULT,
                 details={'code': code},
             )
 
-        result = local_vars['result']
+        result = ns['result']
         if not isinstance(result, pd.DataFrame):
             raise TransformError(
                 f"result 必须是 DataFrame，实际类型: {type(result).__name__}",

@@ -13,17 +13,23 @@
  * way down: switching models mid-reply takes effect on the next step, never
  * inside the one in flight.
  *
- * Credentials stay outside that collection. The harness resolves a route's key
- * through its own seam and passes it as the request's `apiKey` option, which
- * pi-ai treats as the highest-priority auth override — so `Models` never holds
- * a credential store and the harness keeps its fail-loud reference semantics.
+ * A route naming a credential reference still resolves it through the harness
+ * seam and passes it as the request's `apiKey` option, which pi-ai treats as
+ * the highest-priority auth override — that is what keeps the fail-loud
+ * reference semantics. Everything that override does not cover reaches pi-ai
+ * through the collection's own auth: the credential store holds the records a
+ * login wrote and a refresh rotates, and the auth context answers the ambient
+ * questions a provider asks while resolving. Both are stable across snapshots,
+ * so a configuration change rebuilds the collection without forgetting who is
+ * signed in.
  *
  * @module dsh-llm-pi-ai/adapter
  */
 
-import { createModels, getSupportedThinkingLevels } from '@earendil-works/pi-ai'
 import type {
   Api,
+  AuthContext,
+  CredentialStore,
   Model,
   Models,
   ModelThinkingLevel,
@@ -40,17 +46,21 @@ import {
 } from '@deepseek-ai/dsh-llm'
 import type {
   GenerateOptions,
+  ImageAttachmentAccess,
   LlmModelInfo,
   LlmProviderInfo,
   LlmResolvedModelInfo,
+  PreparedAdapterCall,
+  RequestMessage,
   ReasoningEffortId as ReasoningEffortIdType,
   ResolvedRetryPolicy,
   StreamChunk,
 } from '@deepseek-ai/dsh-llm'
-import type { AttachmentStore } from '@deepseek-ai/dsh-attachment'
+import type { AttachmentStore, ImageAttachmentRef } from '@deepseek-ai/dsh-attachment'
 import { idleWatchdog, timeoutOf } from '@deepseek-ai/dsh-timeout'
 import type { ResolvedPiAiProviderProfile } from './config.ts'
 import { normalizePiContext, toPiContext } from './context.ts'
+import { createModels, getSupportedThinkingLevels } from './models.ts'
 import { toStreamChunks } from './stream.ts'
 import { compactResponses, nativeContextReplay, supportsNativeCompaction } from './native-compaction.ts'
 
@@ -75,13 +85,32 @@ export interface PiAiAdapterOptions {
    * `MISSING_CREDENTIAL` rather than falling back.
    */
   resolveApiKey: (provider: string, profile: ResolvedPiAiProviderProfile) => Promise<string | undefined>
+  /**
+   * How every collection this adapter builds resolves auth the request-level
+   * `apiKey` override does not cover. Required rather than optional: a
+   * collection built without them gets pi-ai's in-memory default store, which
+   * is empty at every boot and discarded on every configuration change, so a
+   * route whose only method is a login would report itself unconfigured on
+   * every request no matter how often the human signed in.
+   */
+  auth: PiAiAuthInjection
   /** Resolve the optional durable attachment service at request time. */
   resolveAttachments?: () => AttachmentStore | undefined
+  /** Bridge one attachment reference into the current model-tool execution world. */
+  resolveImageAccess?: (attachments: AttachmentStore, ref: ImageAttachmentRef) => ImageAttachmentAccess | undefined
   /**
    * Observe one assistant history message degrading to provider-neutral
    * conversion because its stored replay state is unusable by this build.
    */
   onReplayDegrade?: (detail: { provider: string; model: string; reason: string }) => void
+}
+
+/** The two auth injectables a pi-ai collection is built with. */
+export interface PiAiAuthInjection {
+  /** Durable storage for credentials pi-ai itself writes: logins, and the refreshes it runs under its own lock. */
+  credentials: CredentialStore
+  /** Ambient lookups a provider performs while resolving its own auth. */
+  authContext: AuthContext
 }
 
 /** Copy profile stream knobs into pi-ai's common option vocabulary. */
@@ -226,8 +255,10 @@ export class PiAiAdapter extends LlmAdapter {
   private current(): PiAiSnapshot {
     const profiles = this.config.profiles()
     if (this.snapshot?.profiles === profiles) return this.snapshot
-    const models: MutableModels = createModels()
-    for (const profile of profiles.values()) models.setProvider(profile.piProvider)
+    const models: MutableModels = createModels(this.config.auth)
+    for (const profile of profiles.values()) {
+      if (profile.piProvider !== undefined) models.setProvider(profile.piProvider)
+    }
     this.snapshot = { profiles, models }
     return this.snapshot
   }
@@ -243,7 +274,10 @@ export class PiAiAdapter extends LlmAdapter {
 
   /** The configured descriptor for one exact route/model pair within one snapshot. */
   private modelOf(snapshot: PiAiSnapshot, provider: string, model: string): Model<Api> {
-    this.profileOf(snapshot, provider)
+    const profile = this.profileOf(snapshot, provider)
+    const failure = profile.modelErrors.get(model)
+      ?? (profile.piProvider === undefined ? profile.catalogError : undefined)
+    if (failure !== undefined) throw new LlmError(failure, 'INVALID_CONFIG')
     const resolved = snapshot.models.getModel(provider, model)
     if (resolved === undefined) {
       throw new LlmError(`pi-ai provider "${provider}" has no configured model "${model}"`, 'UNKNOWN_MODEL')
@@ -262,6 +296,10 @@ export class PiAiAdapter extends LlmAdapter {
     // deployment can label a route, and a label only the configuration surface
     // reads would leave every selector showing the raw key.
     return { id: provider, name: this.current().profiles.get(provider)?.displayName ?? provider }
+  }
+
+  override nativeReplayIdentity(provider: string, _model: string): string | undefined {
+    return this.current().profiles.get(provider)?.replayIdentity
   }
 
   override providerRetryPolicy(provider: string): ResolvedRetryPolicy | undefined {
@@ -288,35 +326,51 @@ export class PiAiAdapter extends LlmAdapter {
   ): Promise<LlmResolvedModelInfo> {
     return Promise.resolve().then(() => {
       const snapshot = this.current()
-      const profile = this.profileOf(snapshot, provider)
-      const resolvedModel = this.modelOf(snapshot, provider, model)
-      const defaultLevel = defaultReasoningLevel(resolvedModel, profile.reasoning)
-      // Only a cap the deployment configured is a request default; the
-      // catalog's `maxTokens` sizes the model and stops there.
-      const configuredMaxTokens = profile.configuredMaxTokens.get(model)
-      const compactionThresholdTokens = profile.compactionThresholdTokens.get(model)
-      const compactionRouteKey = this.compactionRouteKey(profile, provider, model)
-      return {
-        provider,
-        id: model,
-        name: resolvedModel.name,
-        inputModalities: [...resolvedModel.input],
-        context: {
-          contextWindow: resolvedModel.contextWindow,
-          ...compactionThresholdTokens === undefined ? {} : { compactionThresholdTokens },
-        },
-        ...configuredMaxTokens === undefined ? {} : { defaultMaxTokens: configuredMaxTokens },
-        maxOutputTokens: resolvedModel.maxTokens,
-        ...!profile.imageGeneration
-          && supportsNativeCompaction(resolvedModel, profile.requestModelIds.get(model) ?? model)
-          && !this.unsupportedCompaction.has(compactionRouteKey)
-          ? { nativeCompaction: 'openai-responses' as const } : {},
-        ...reasoningInfo(resolvedModel, defaultLevel),
-      }
+      return this.modelInfo(snapshot, provider, model)
     })
   }
 
-  async * stream(options: GenerateOptions): AsyncIterable<StreamChunk> {
+  private modelInfo(snapshot: PiAiSnapshot, provider: string, model: string): LlmResolvedModelInfo {
+    const profile = this.profileOf(snapshot, provider)
+    const resolvedModel = this.modelOf(snapshot, provider, model)
+    const defaultLevel = defaultReasoningLevel(resolvedModel, profile.reasoning)
+    // Only a cap the deployment configured is a request default; the
+    // catalog's `maxTokens` sizes the model and stops there.
+    const configuredMaxTokens = profile.configuredMaxTokens.get(model)
+    return {
+      provider,
+      id: model,
+      name: resolvedModel.name,
+      inputModalities: [...resolvedModel.input],
+      context: {
+        contextWindow: resolvedModel.contextWindow,
+        ...profile.compactionThresholdTokens.has(model) ? { compactionThresholdTokens: profile.compactionThresholdTokens.get(model)! } : {},
+      },
+      maxOutputTokens: resolvedModel.maxTokens,
+      ...!profile.imageGeneration && supportsNativeCompaction(resolvedModel, profile.requestModelIds.get(model) ?? model)
+        && !this.unsupportedCompaction.has(this.compactionRouteKey(profile, provider, model))
+        ? { nativeCompaction: 'openai-responses' as const } : {},
+      ...configuredMaxTokens === undefined ? {} : { defaultMaxTokens: configuredMaxTokens },
+      ...reasoningInfo(resolvedModel, defaultLevel),
+    }
+  }
+
+  override prepareCall(provider: string, model: string, _signal?: AbortSignal): Promise<PreparedAdapterCall> {
+    const snapshot = this.current()
+    return Promise.resolve({
+      model: this.modelInfo(snapshot, provider, model),
+      stream: options => this.streamWithSnapshot(options, snapshot),
+    })
+  }
+
+  stream(options: GenerateOptions): AsyncIterable<StreamChunk> {
+    return this.streamWithSnapshot(options, this.current())
+  }
+
+  private async * streamWithSnapshot(
+    options: GenerateOptions,
+    snapshot: PiAiSnapshot,
+  ): AsyncIterable<StreamChunk> {
     if (options.stop !== undefined) {
       throw new LlmError('llm-pi-ai does not support GenerateOptions.stop', 'UNSUPPORTED_OPTION')
     }
@@ -325,12 +379,11 @@ export class PiAiAdapter extends LlmAdapter {
     // snapshot, and the credential freezes with them. A configuration change
     // mid-request builds a separate snapshot, so this request finishes under
     // the one it started with and the next call picks up the new one.
-    const snapshot = this.current()
     const profile = this.profileOf(snapshot, options.provider)
     const model = this.modelOf(snapshot, options.provider, options.model)
     if (profile.imageGeneration) {
       const messages = options.messages.filter(message =>
-        message.role === 'assistant' || (message.role === 'user' && message.source.kind === 'user'))
+        message.role === 'assistant' || (message.role === 'user' && message.source?.kind === 'user'))
       let users = 0
       let start = messages.length
       for (let index = messages.length - 1; index >= 0; index -= 1) {
@@ -341,10 +394,10 @@ export class PiAiAdapter extends LlmAdapter {
       const { system: _system, ...request } = options
       options = {
         ...request,
-        messages: messages.slice(start).flatMap((message) => {
+        messages: messages.slice(start).flatMap((message): RequestMessage[] => {
           const content = message.content.filter(block => block.type === 'text' || block.type === 'image')
           if (content.length === 0) return []
-          if (message.source.kind !== 'model') return [{ ...message, content }]
+          if (message.role !== 'assistant') return [{ ...message, content }]
           const { replayState: _replayState, ...source } = message.source
           return [{ ...message, content, source }]
         }),
@@ -360,9 +413,6 @@ export class PiAiAdapter extends LlmAdapter {
         ? defaultReasoningLevel(model, undefined)
         : options.reasoningEffort ?? profile.reasoning ?? defaultReasoningLevel(model, undefined))
     const apiKey = await this.config.resolveApiKey(options.provider, profile)
-    const replay = nativeContextReplay(options, profile.replayIdentity)
-    options = replay.options
-
     const consumer = new AbortController()
     const upstream = options.signal === undefined
       ? consumer.signal
@@ -371,6 +421,8 @@ export class PiAiAdapter extends LlmAdapter {
     using watchdog = idleWatchdog(upstream, streamIdleTimeoutMs, 'LLM_STREAM_IDLE_TIMEOUT')
 
     try {
+      const replay = nativeContextReplay(options, profile.replayIdentity)
+      options = replay.options
       const containsImage = options.messages.some(message => contentHasImage(message.content))
       if (containsImage && !model.input.includes('image')) {
         throw new LlmError(`pi-ai model "${model.id}" does not support image input`, 'UNSUPPORTED_CONTENT')
@@ -382,23 +434,21 @@ export class PiAiAdapter extends LlmAdapter {
       const onReplayDegrade = (reason: string): void => {
         this.config.onReplayDegrade?.({ provider: options.provider, model: options.model, reason })
       }
-      const replayTarget = profile.replayIdentity === undefined
-        ? undefined
-        : {
-          replayIdentity: profile.replayIdentity,
-          api: model.api,
-          provider: options.provider,
-          model: options.model,
-        }
+      const replayTarget = profile.replayIdentity === undefined ? undefined : {
+        replayIdentity: profile.replayIdentity, api: model.api, provider: options.provider, model: options.model,
+      }
       const convertedContext = attachments === undefined
-        ? toPiContext(options, undefined, onReplayDegrade, undefined, replayTarget)
-        : await toPiContext(options, attachments, onReplayDegrade, profile.maxRequestImageBytes, replayTarget)
+        ? toPiContext(options, undefined, onReplayDegrade, replayTarget)
+        : await toPiContext({ ...options, signal: watchdog.signal }, {
+          attachments,
+          resolveImageAccess: ref => this.config.resolveImageAccess?.(attachments, ref),
+          maxRequestImageBytes: profile.maxRequestImageBytes,
+          requestImagePolicy: { maxPixels: profile.requestImagePixelBudget, maxBytes: profile.requestImageMaxBytes },
+        }, onReplayDegrade, replayTarget)
       const context = normalizePiContext(convertedContext, model.api)
       const nativeId = profile.requestModelIds.get(model.id)
       const requestModel = nativeId === undefined ? model : { ...model, id: nativeId }
       const compactionRouteKey = this.compactionRouteKey(profile, options.provider, options.model)
-      // Rebind only history already admitted for this exact route and model.
-      // Native serializers compare these ids before retaining thought signatures.
       if (requestModel.id !== model.id) {
         context.messages = context.messages.map(message => message.role === 'assistant'
           && message.provider === model.provider && message.model === model.id
@@ -425,7 +475,7 @@ export class PiAiAdapter extends LlmAdapter {
           streamOptions.headers, replay.apply, profile.replayIdentity)
       } else {
         chunks = toStreamChunks(snapshot.models.streamSimple(requestModel, context, streamOptions), model.contextWindow,
-          profile.replayIdentity, options.signal, model.id)
+          options.signal, model.id, profile.replayIdentity)
       }
       const iterator = chunks[Symbol.asyncIterator]()
       let exhausted = false

@@ -34,6 +34,7 @@ from open_webui.utils.provider_models import (
 )
 from open_webui.utils.model_reasoning import REASONING_LEVELS, model_reasoning_efforts
 from open_webui.utils.image_generation import (
+    IMAGE_GENERATION_TIMEOUT_SECONDS,
     image_api_base, image_api_url, image_prompt_and_references,
     normalize_image_options, resolve_image_aspect_ratio,
 )
@@ -839,7 +840,10 @@ async def generate_chat_completion(
     try:
         session = aiohttp.ClientSession(
             trust_env=True,
-            timeout=aiohttp.ClientTimeout(total=AIOHTTP_CLIENT_TIMEOUT),
+            timeout=aiohttp.ClientTimeout(
+                total=IMAGE_GENERATION_TIMEOUT_SECONDS if image_output else AIOHTTP_CLIENT_TIMEOUT,
+                connect=15 if image_output else None,
+            ),
             read_bufsize=AIOHTTP_CLIENT_READ_BUFFER_SIZE,
         )
         response = await session.post(

@@ -88,8 +88,8 @@ export type FileIconKind = keyof typeof fileGlyphs
 
 const extensions: Record<string, FileIconKind> = {}
 for (const [kind, values] of Object.entries({
-  pdf: 'pdf', word: 'doc docx docm dot dotx odt rtf',
-  presentation: 'ppt pptx pptm pptd odp', spreadsheet: 'xls xlsx xlsm csv tsv ods numbers',
+  pdf: 'pdf', word: 'doc docx docm dot dotx odt rtf pages',
+  presentation: 'ppt pptx pptm pptd odp key', spreadsheet: 'xls xlsx xlsm xlsb xlt xltx xltm csv tsv ods ots numbers',
   markdown: 'md mdx markdown', image: 'png jpg jpeg gif webp svg bmp avif heic heif tif tiff ico',
   audio: 'mp3 m4a aac wav ogg flac opus', video: 'mp4 mov webm mkv avi m4v',
   archive: 'zip 7z gz tar rar bz2 xz', javascript: 'js jsx mjs cjs', typescript: 'ts tsx mts cts',

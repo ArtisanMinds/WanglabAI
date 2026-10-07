@@ -145,7 +145,8 @@ type Settings = {
 	imageCompression?: boolean;
 	imageCompressionSize?: any;
 	textScale?: number;
-	widescreenMode?: null;
+	widescreenMode?: boolean;
+	chatWidth?: 'standard' | 'wide' | 'full';
 	largeTextAsFile?: boolean;
 	pastedTextCharacterLimit?: number;
 	hapticFeedback?: boolean;

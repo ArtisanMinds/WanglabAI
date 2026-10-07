@@ -48,6 +48,8 @@ def test_executor_users_have_disjoint_private_mounts(configured):
     assert first["User"] == "1000:1000"
     assert first["HostConfig"]["CapDrop"] == ["ALL"]
     assert "no-new-privileges" in first["HostConfig"]["SecurityOpt"]
+    assert first["HostConfig"]["ReadonlyPaths"] == []
+    assert all(path.startswith("/sys/") for path in first["HostConfig"]["MaskedPaths"])
 
 
 @pytest.mark.parametrize(
@@ -57,6 +59,8 @@ def test_executor_users_have_disjoint_private_mounts(configured):
         ("HostConfig", "CapAdd", ["SYS_ADMIN"], "CapAdd differs"),
         ("HostConfig", "CapDrop", [], "CapDrop differs"),
         ("HostConfig", "SecurityOpt", ["seccomp=unconfined"], "SecurityOpt differs"),
+        ("HostConfig", "MaskedPaths", ["/proc/keys"], "MaskedPaths differs"),
+        ("HostConfig", "ReadonlyPaths", ["/proc/sys"], "ReadonlyPaths differs"),
     ],
 )
 def test_executor_with_changed_security_settings_is_not_reused(

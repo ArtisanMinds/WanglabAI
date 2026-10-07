@@ -11,12 +11,12 @@
  */
 
 import { Context, Service } from '@deepseek-ai/cordis'
-import { assertNever } from '@deepseek-ai/dsh-llm'
+import type {} from '@deepseek-ai/dsh-llm'
+import { assertNever } from '@deepseek-ai/dsh-util-values'
 import { AnonymousEntries, NamedEntries, ScopedLayers, scopeChainOf, scopeOf } from '@deepseek-ai/dsh-scope'
 import type { ScopeKey, ScopeLayer } from '@deepseek-ai/dsh-scope'
 import z from '@deepseek-ai/schemastery'
 import type Schema from '@deepseek-ai/schemastery'
-import type {} from './types.ts'
 
 const SKILL_NAME = /^[a-z0-9]+(?:-[a-z0-9]+)*$/
 const DEFAULT_COLLECT_CACHE_ENTRIES = 128
@@ -55,6 +55,8 @@ export interface SkillInvocationPolicy {
 
 /** Invocation-neutral skill metadata returned by `ctx.skills.list()`. */
 export interface SkillSummary {
+  /** Absolute instruction file path when supplied by the provider; absent for virtual skills. */
+  readonly path?: string
   /** Kebab-case identifier used to address the skill. */
   readonly name: string
   /** Short routing description shown by discovery consumers. */
@@ -77,8 +79,6 @@ export interface SkillCandidate extends SkillSummary {
   readonly rank: number
   /** Opaque provider-owned handle passed back to `provider.get()`. */
   readonly locator: unknown
-  /** Absolute file path when the provider has one. */
-  readonly path?: string
   /** Parsed optional metadata object from provider-specific skill frontmatter. */
   readonly metadata?: Readonly<Record<string, unknown>>
 }
@@ -87,8 +87,6 @@ export interface SkillCandidate extends SkillSummary {
 export interface SkillDefinition extends SkillSummary {
   /** Markdown instruction body after any provider-specific metadata removal. */
   readonly content: string
-  /** Absolute file path when the skill came from disk. */
-  readonly path?: string
   /** Parsed optional metadata object from frontmatter. */
   readonly metadata?: Readonly<Record<string, unknown>>
 }
@@ -118,7 +116,7 @@ export interface SkillLookupOptions {
 export interface SkillViewOptions extends SkillLookupOptions {
   /** Viewing scope (the calling agent); omitted reads the global layer alone. */
   readonly scope?: ScopeKey | undefined
-  /** Trusted management read that includes skills hidden by scoped restrictions. */
+  /** Trusted management read before Session choice filtering. */
   readonly includeRestricted?: boolean | undefined
 }
 
@@ -347,7 +345,6 @@ class SkillLayer implements ScopeLayer {
   readonly providers: NamedEntries<RegisteredProvider>
   /** Runtime skills registered through contexts carrying this scope. */
   readonly runtime = new Map<string, SkillDefinition>()
-  /** Catalog filters registered through contexts carrying this scope. */
   readonly restrictions = new AnonymousEntries<CompiledSkillRestriction>()
 
   constructor(scope: ScopeKey | undefined) {
@@ -360,7 +357,6 @@ class SkillLayer implements ScopeLayer {
   isEmpty(): boolean {
     return this.providers.isEmpty() && this.runtime.size === 0 && this.restrictions.isEmpty()
   }
-
   /** Whether every restriction in this layer admits one merged skill name. */
   admits(name: string): boolean {
     for (const filter of this.restrictions.values()) {
@@ -509,11 +505,9 @@ export class SkillRegistry extends Service {
    */
   async snapshot(options: SkillViewOptions = {}): Promise<SkillCatalogSnapshot> {
     const collected = await this.collect(options)
-    const entries = options.includeRestricted === true
-      ? [...collected.entries.values()]
-      : [...collected.entries.values()].filter(entry => this.admits(entry.candidate.name, options.scope))
     return {
-      skills: entries
+      skills: [...collected.entries.values()]
+        .filter(entry => options.includeRestricted === true || this.admits(entry.candidate.name, options.scope))
         .map(entry => toSummary(entry.candidate))
         .sort(compareSkillSummary),
       complete: collected.cacheable,
@@ -534,8 +528,7 @@ export class SkillRegistry extends Service {
     const collected = await this.collect(options)
     throwIfAborted(options.signal)
     const match = collected.entries.get(name)
-    if (match === undefined) return undefined
-    if (options.includeRestricted !== true && !this.admits(name, options.scope)) return undefined
+    if (match === undefined || options.includeRestricted !== true && !this.admits(name, options.scope)) return undefined
     const definition = await waitWithAbort(
       match.provider.get(match.candidate, options),
       options.signal,
@@ -553,10 +546,11 @@ export class SkillRegistry extends Service {
    * Restrict skill discovery and loading for the calling agent scope. Empty
    * filters and invalid names fail; multiple restrictions intersect.
    * @param filter - skill allow/deny mask.
+   * @param owner - effect context carrying the exact viewing Agent scope.
    * @returns the exact disposer that lifts this restriction.
    */
-  restrict(filter: SkillRestriction): () => void {
-    if (scopeOf(this.ctx) === undefined) {
+  restrict(filter: SkillRestriction, owner: Context = this.ctx): () => void {
+    if (scopeOf(owner) === undefined) {
       throw new Error('skills.restrict() requires a scoped context (agent.ctx)')
     }
     const { allow, deny } = filter
@@ -571,7 +565,7 @@ export class SkillRegistry extends Service {
       ...deny === undefined ? {} : { deny: new Set(deny) },
     }
     return this.layers.effect(
-      this.ctx,
+      owner,
       layer => layer.restrictions.append(compiled),
       { label: 'skills.restrict()' },
     )
@@ -836,6 +830,7 @@ function toSummary(skill: SkillDefinition | SkillCandidate): SkillSummary {
   const { name, description, whenToUse, invocation, source, provider, resourceBase } = skill
   return {
     name,
+    ...skill.path === undefined ? {} : { path: skill.path },
     description,
     ...whenToUse !== undefined ? { whenToUse } : {},
     invocation,

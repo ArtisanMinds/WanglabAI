@@ -6,6 +6,12 @@ export AGENT_WORKSPACE="${AGENT_WORKSPACE:-$HOME/workspace}"
 export OPEN_TERMINAL_FILE_BROWSER_ROOT="${OPEN_TERMINAL_FILE_BROWSER_ROOT:-$AGENT_WORKSPACE}"
 export OPEN_TERMINAL_WORKSPACE_TERMINAL=true
 
+# Confined commands can write /tmp, while the account HOME remains read-only.
+# Chromium's crash database and application caches must use those writable roots.
+export XDG_CONFIG_HOME="${XDG_CONFIG_HOME:-/tmp/wanglab-runtime/config}"
+export XDG_CACHE_HOME="${XDG_CACHE_HOME:-/tmp/wanglab-runtime/cache}"
+mkdir -p -m 0700 "$XDG_CONFIG_HOME" "$XDG_CACHE_HOME"
+
 mkdir -p "$AGENT_WORKSPACE"
 pids=()
 

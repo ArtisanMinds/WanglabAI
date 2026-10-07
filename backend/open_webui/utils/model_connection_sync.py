@@ -5,8 +5,7 @@ import time
 
 from open_webui.internal.db import get_db_context
 from open_webui.models.models import Model
-from open_webui.utils.image_generation import image_model_family
-from open_webui.utils.model_presentation import provider_group_name
+from open_webui.utils.model_presentation import with_default_model_group
 from open_webui.utils.provider_models import (
     build_connection_model_entries,
     connection_model_source,
@@ -61,22 +60,11 @@ def sync_connection_model_names(previous_configs, configs, *, groups=(), db=None
             provider = entry.get("catalogProvider") or entry.get("provider_family")
             if provider:
                 metadata["catalogProvider"] = provider
-                group = (
-                    "Image" if image_model_family(entry["model"])
-                    or (metadata.get("capabilities") or {}).get("is_image_model") is True
-                    else provider_group_name(provider, groups)
-                )
-                tags = list(metadata.get("tags") or [])
-                first_tag = tags[0] if tags else None
-                first_group = first_tag.get("name") if isinstance(first_tag, dict) else first_tag
                 previous_provider = (previous[1].get("catalogProvider") or previous[1].get("provider_family")) if previous else None
-                if group and (previous_provider != provider or first_group in {None, "", "Default"}):
-                    # The connection owns provider selection; the group record
-                    # continues to own its icon, label spelling and order.
-                    metadata["tags"] = [{"name": group}, *[
-                        tag for tag in tags[1:]
-                        if (tag.get("name") if isinstance(tag, dict) else tag) != group
-                    ]]
+                metadata = with_default_model_group(
+                    metadata, model_id=entry["model"], provider=provider, groups=groups,
+                    reset=previous_provider != provider,
+                )
             elif previous and (previous[1].get("catalogProvider") or previous[1].get("provider_family")):
                 metadata.pop("catalogProvider", None)
             if row.name != entry["name"] or row.meta != metadata:
@@ -89,7 +77,7 @@ def sync_connection_model_names(previous_configs, configs, *, groups=(), db=None
     return changed
 
 
-def prepare_model_connection_name(configs, form, *, previous=None):
+def prepare_model_connection_name(configs, form, *, previous=None, groups=()):
     """Bind a direct model edit and return a connection update only for a rename."""
     if form.base_model_id is not None:
         return None
@@ -98,10 +86,11 @@ def prepare_model_connection_name(configs, form, *, previous=None):
         return None
     index, entry = binding
     provider = entry.get("catalogProvider") or entry.get("provider_family")
-    form.meta = form.meta.model_copy(update={
-        "catalogModelId": entry["model"],
-        **({"catalogProvider": provider} if provider else {}),
-    })
+    form.meta = form.meta.model_copy(update=with_default_model_group(
+        {**form.meta.model_dump(), "catalogModelId": entry["model"],
+         **({"catalogProvider": provider} if provider else {})},
+        model_id=entry["model"], provider=provider or "", groups=groups,
+    ))
     old_name = previous.name if previous is not None else entry["name"]
     if form.name == old_name:
         form.name = entry["name"]

@@ -284,9 +284,12 @@ def test_legacy_search_preview_reuses_import_projection_without_persisting_it(in
         {"id": str(index), "role": "user" if index % 2 == 0 else "assistant", "content": f"Message {index}"}
         for index in range(120)
     ]}})
-    monkeypatch.setattr(Chats, "get_chat_by_id_and_user_id", lambda *_args: saved)
+    monkeypatch.setattr(Chats, "get_chat_by_id_and_user_id", lambda *_args, **_kwargs: saved)
     model = client.get("/chat/preview?native=true").json()
-    assert model["native_binding"]["sessionId"] == "preview:chat"
+    assert model["preview_kind"] == "legacy"
+    assert len(model["messages"]) == 30
+    assert model["next_cursor"] == 90
+    assert "native_binding" not in model
     envelope = {"type": "client-request", "rpcId": "legacy", "method": "session.history", "payload": {"sessionId": "preview:chat", "maxMessages": 20}}
     seen, contents = set(), []
     while True:
@@ -407,7 +410,7 @@ def test_legacy_chat_keeps_the_saved_active_branch_and_latest_page(
         for index in range(45)
     ]
     saved = chat.model_copy(update={"chat": {"messages": messages}})
-    monkeypatch.setattr(Chats, "get_chat_by_id_and_user_id", lambda *_args: saved)
+    monkeypatch.setattr(Chats, "get_chat_by_id_and_user_id", lambda *_args, **_kwargs: saved)
     result = client.get(path).json()
     assert [message["id"] for message in result["messages"]] == [
         str(index) for index in range(15, 45)
@@ -619,3 +622,212 @@ def test_snapshot_uses_completed_message_and_folds_unfinished_deltas_once():
         "New attempt\n\nSecond block",
     ]
     assert [message["done"] for message in messages] == [True, False]
+
+
+def test_download_reads_all_pages_then_projects_edits_and_omits_protocol(inspection):
+    client, identity, rpc, _, chat = inspection
+    identity.id = 'owner'
+    rpc.side_effect = [
+        {'events': [entry(2, 'assistant/text-edit', {'messageSeq': 1, 'message': {'content': [{'type': 'text', 'text': 'Updated **answer**'}]}}), entry(3, 'turn/end', {'turn': 1, 'reason': {'kind': 'completed'}})], 'hasMore': True},
+        {'events': [entry(0, 'user/message', {'id': 'u', 'source': {'kind': 'user'}, 'content': [{'type': 'text', 'text': 'Question'}]}), entry(1, 'assistant/message', {'turn': 1, 'step': 1, 'message': {'id': 'a', 'content': [{'type': 'text', 'text': 'Old answer'}]}})], 'hasMore': False},
+    ]
+    response = client.get('/chat/export')
+    assert response.status_code == 200
+    assert [message['content'] for message in response.json()['messages']] == ['Question', 'Updated **answer**']
+    assert rpc.await_args_list[1].args[2] == {'sessionId': 'native', 'maxMessages': 100, 'beforeSeq': 2}
+    assert 'private, no-store' == response.headers['cache-control']
+    assert 'assistant/text-edit' not in response.text
+    assert 'surfaceOp' not in response.text
+
+
+def test_download_rejects_stalled_pagination_instead_of_truncating(inspection):
+    client, identity, rpc, _, _ = inspection
+    identity.id = 'owner'
+    response = client.get('/chat/export')
+    assert response.status_code == 503
+    assert rpc.await_count == 2
+    assert 'fully read' in response.json()['detail']
+
+
+def test_download_rejects_other_owner_before_reading(inspection):
+    client, _, rpc, _, _ = inspection
+    assert client.get('/chat/export').status_code == 404
+    rpc.assert_not_awaited()
+
+
+def test_download_preserves_legacy_active_branch(inspection, monkeypatch):
+    client, identity, rpc, _, chat = inspection
+    identity.id = 'owner'
+    chat.chat = {'messages': [{'id': 'u', 'role': 'user', 'content': 'Original question'}, {'id': 'a', 'role': 'assistant', 'content': '```py\nprint(1)\n```', 'reasoning_content': 'Check once'}]}
+    monkeypatch.setattr(Agents, 'get_session_by_chat', Mock(return_value=None))
+    monkeypatch.setattr(Chats, 'get_chat_by_id_and_user_id', Mock(return_value=chat))
+    response = client.get('/chat/export')
+    assert response.status_code == 200
+    assert response.json()['messages'][1]['reasoning'] == 'Check once'
+    assert response.json()['messages'][1]['content'] == '```py\nprint(1)\n```'
+    rpc.assert_not_awaited()
+
+
+def test_download_enforces_export_permission(inspection, monkeypatch):
+    client, identity, rpc, _, _ = inspection
+    identity.id, identity.role = 'owner', 'user'
+    client.app.state.config = SimpleNamespace(USER_PERMISSIONS={})
+    monkeypatch.setattr(chats, 'has_permission', lambda *args: False)
+    assert client.get('/chat/export').status_code == 403
+    rpc.assert_not_awaited()
+
+
+def test_download_refuses_oversized_history_without_partial_content(inspection):
+    client, identity, rpc, _, _ = inspection
+    identity.id = 'owner'
+    rpc.return_value = {'events': [entry(0, 'user/message', {'id': 'u', 'source': {'kind': 'user'}, 'content': [{'type': 'text', 'text': 'x' * (32 * 1024 * 1024)}]})], 'hasMore': False}
+    response = client.get('/chat/export')
+    assert response.status_code == 413
+    assert 'messages' not in response.json()
+
+
+def test_download_refuses_excess_pages_without_partial_content(inspection):
+    client, identity, rpc, _, _ = inspection
+    identity.id = 'owner'
+    rpc.side_effect = [{'events': [entry(seq, 'ignored/event', {})], 'hasMore': True} for seq in range(201, 0, -1)]
+    response = client.get('/chat/export')
+    assert response.status_code == 413
+    assert rpc.await_count == 200
+
+
+def test_download_total_deadline_cancels_current_page(inspection, monkeypatch):
+    import asyncio
+    client, identity, _, _, _ = inspection
+    identity.id = 'owner'
+    ticks = iter([100, 100, 159.99])
+    monkeypatch.setattr(chats, 'time', SimpleNamespace(monotonic=lambda: next(ticks)))
+    calls, cancelled = [], []
+
+    async def read_page(*args):
+        calls.append(args)
+        if len(calls) == 1:
+            return {'events': [entry(2, 'ignored/event', {})], 'hasMore': True}
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            cancelled.append(True)
+            raise
+
+    monkeypatch.setattr(chats, '_conversation_history_rpc', read_page)
+    response = client.get('/chat/export')
+    assert response.status_code == 413
+    assert len(calls) == 2
+    assert cancelled == [True]
+    assert 'messages' not in response.json()
+
+
+def remote(method, request=None, **args):
+    return {"type": "client-request", "rpcId": "readonly", "method": method,
+        "payload": {"args": {"request": request} if request is not None else args}}
+
+
+@pytest.mark.parametrize("method,params,expected", [
+    ("session/history", {"address": {"kind": "session", "sessionId": "native"}, "maxMessages": 500},
+        {"address": {"kind": "session", "sessionId": "native"}, "maxMessages": 50}),
+    ("session/page", {"address": {"kind": "session", "sessionId": "native"}, "throughSeq": 42,
+        "maxMessages": 500, "turnWindow": {"minMessages": 200, "minTurns": 2}},
+        {"address": {"kind": "session", "sessionId": "native"}, "throughSeq": 42,
+        "maxMessages": 50, "turnWindow": {"minMessages": 50, "minTurns": 2}}),
+    ("session/projections", {"sessionId": "native"}, {"sessionId": "native"}),
+])
+def test_current_remote_reads_reuse_assigned_worker_and_bound_history(inspection, method, params, expected):
+    client, identity, rpc, _, _ = inspection
+    identity.id = "owner"
+    response = client.post(f"/chat/preview/dsh/api/{method}", json=remote(method, params))
+    assert response.status_code == 200
+    assert rpc.await_args.args[0].base_url == "http://assigned/agent"
+    assert rpc.await_args.args[1:] == (method.replace("/", "."), expected)
+    assert response.headers["cache-control"] == "private, no-store"
+
+
+@pytest.mark.parametrize("method", ["session/prompt", "session/create", "session/fork", "session/selectModel",
+    "session/editAssistantText", "settings/update", "workspaceFiles/write", "subagents/prompt", "$events/result"])
+def test_current_remote_inspection_denies_mutations_before_transport(inspection, method):
+    client, identity, rpc, _, _ = inspection
+    identity.id = "owner"
+    response = client.post(f"/chat/preview/dsh/api/{method}", json=remote(method, {"sessionId": "native"}))
+    assert response.status_code == 403
+    rpc.assert_not_awaited()
+
+
+@pytest.mark.parametrize("address", [
+    {"kind": "session", "sessionId": "foreign"},
+    {"kind": "subagent", "parentSessionId": "foreign", "childSessionId": "child", "mode": "one-shot"},
+    {"kind": "subagent", "parentSessionId": "native", "childSessionId": "child", "mode": "invalid"},
+])
+def test_current_remote_inspection_excludes_cross_chat_addresses(inspection, address):
+    client, identity, rpc, _, _ = inspection
+    identity.id = "owner"
+    response = client.post("/chat/preview/dsh/api/session/history", json=remote("session/history", {"address": address}))
+    assert response.status_code == 404
+    rpc.assert_not_awaited()
+
+
+def test_current_remote_list_is_exact_local_and_has_no_agent_capability(inspection, monkeypatch):
+    client, identity, rpc, _, _ = inspection
+    identity.id = "owner"
+    monkeypatch.setattr(Agents, "has_active_run_for_chat", lambda *_: False)
+    response = client.post("/chat/preview/dsh/api/session/list", json=remote("session/list", {}))
+    assert response.status_code == 200
+    result = response.json()["result"]["value"]
+    assert len(result["items"]) == 1
+    assert result["items"][0]["sessionId"] == "native"
+    assert result["items"][0]["agentAvailable"] is False
+    rpc.assert_not_awaited()
+
+
+def test_inspection_remote_streams_reuse_native_follow_without_claiming_decisions():
+    from open_webui.utils.admin_chat_inspection import InspectionStreams
+    streams = InspectionStreams("native", "/workspace")
+    def opening(identity, endpoint, args):
+        return {"type": "open", "streamId": identity, "endpoint": endpoint, "payload": {"args": args}}
+    assert streams.admit(opening("follow", "session/follow", {"request": {
+        "address": {"kind": "session", "sessionId": "native"}, "assistantStream": True,
+        "maxMessages": 500, "turnWindow": {"minMessages": 50, "minTurns": 2}}}))
+    assert not streams.admit(opening("foreign", "session/follow", {"request": {
+        "address": {"kind": "session", "sessionId": "other"}}}))
+    assert not streams.admit(opening("unbounded", "session/follow", {"request": {
+        "address": {"kind": "session", "sessionId": "native"}, "maxMessages": 501}}))
+    assert not streams.admit(opening("job", "job/follow", {"request": {"sessionId": "native"}}))
+    assert not streams.admit(opening("mutate", "session/prompt", {"request": {"sessionId": "native"}}))
+    assert not streams.admit(opening("malformed", "session/follow", []))
+    assert streams.admit(opening("events", "$events", {}))
+    assert streams.filter({"type": "item", "streamId": "events", "value": {"type": "ready", "clientId": "reader"}})
+    frame = {"type": "item", "streamId": "events", "value": {
+        "type": "waterfall", "event": "approval/request", "agentId": "native", "eventId": "decision"}}
+    assert streams.bypassed_waterfall(frame) == {"clientId": "reader", "eventId": "decision", "outcome": {"kind": "next"}}
+    assert streams.filter(frame) is None
+    assert streams.pending == {}
+    assert streams.admit({"type": "cancel", "streamId": "follow"})
+    assert streams.filter({"type": "item", "streamId": "follow", "value": {"type": "snapshot"}}) is None
+
+
+@pytest.mark.asyncio
+async def test_native_inspection_revoked_access_closes_and_reclaims_carrier(monkeypatch):
+    import asyncio
+    from fastapi import HTTPException
+    from open_webui.utils import admin_chat_inspection
+    cancelled = asyncio.Event()
+    started = asyncio.Event()
+    async def carrier(*args, **kwargs):
+        assert isinstance(kwargs["streams"], admin_chat_inspection.InspectionStreams)
+        assert kwargs["target"] == "assigned"
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            cancelled.set()
+    monkeypatch.setattr(dsh_web, "_proxy_websocket", carrier)
+    monkeypatch.setattr(admin_chat_inspection, "_INSPECTION_ACCESS_CHECK_INTERVAL_SECONDS", 0.001)
+    def revoke():
+        raise HTTPException(404, "Conversation not found")
+    websocket = SimpleNamespace(close=AsyncMock())
+    await asyncio.wait_for(admin_chat_inspection.inspection_events(websocket, "assigned", "native", "api/remote.mux",
+        context=SimpleNamespace(workspace_root="/workspace"), user=SimpleNamespace(id="owner"), authorize=revoke), 1)
+    assert started.is_set() and cancelled.is_set()
+    websocket.close.assert_awaited_once_with(code=4403, reason="Conversation access revoked")

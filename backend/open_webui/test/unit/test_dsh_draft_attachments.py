@@ -3,9 +3,11 @@ from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
+from urllib.parse import urlencode
 
 import pytest
-from fastapi import HTTPException, UploadFile
+from fastapi import FastAPI, HTTPException, UploadFile
+import httpx
 from starlette.datastructures import Headers
 from starlette.requests import Request
 from starlette import formparsers
@@ -14,8 +16,8 @@ from starlette.formparsers import MultiPartException
 from open_webui.routers import dsh_attachments, dsh_web
 
 
-def _request():
-    return Request({"type": "http", "method": "POST", "path": "/", "headers": [], "query_string": b""})
+def _request(query=b""):
+    return Request({"type": "http", "method": "POST", "path": "/", "headers": [], "query_string": query})
 
 
 @pytest.fixture
@@ -38,9 +40,9 @@ def cache(monkeypatch, tmp_path):
     return user, records
 
 
-async def _stage(user, filename="report.html", content=b"<h1>Draft</h1>"):
+async def _stage(user, filename="report.html", content=b"<h1>Draft</h1>", query=b""):
     upload = UploadFile(file=BytesIO(content), filename=filename, headers=Headers({"content-type": "text/html"}))
-    return await dsh_attachments.stage_attachment(_request(), upload, user)
+    return await dsh_attachments.stage_attachment(_request(query), upload, user)
 
 
 @pytest.mark.asyncio
@@ -72,8 +74,11 @@ async def test_open_download_survives_removal_and_later_reads_are_not_found(cach
     staged = await _stage(user)
     response = await dsh_attachments.download_attachment(staged["id"], user)
     Path(records[staged["id"]].path).unlink()
-    assert b"".join([chunk async for chunk in response.body_iterator]) == b"<h1>Draft</h1>"
-    await response.background()
+    app = FastAPI()
+    app.get("/opened")(lambda: response)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://preview.test") as client:
+        downloaded = await client.get("/opened")
+    assert downloaded.content == b"<h1>Draft</h1>"
     for read in (dsh_attachments.download_attachment, dsh_attachments.preview_attachment):
         with pytest.raises(HTTPException) as error:
             await read(staged["id"], user)
@@ -81,9 +86,155 @@ async def test_open_download_survives_removal_and_later_reads_are_not_found(cach
 
 
 @pytest.mark.asyncio
-async def test_send_promotes_bytes_once_and_retry_reuses_the_same_path(monkeypatch, cache):
+async def test_pdf_reader_uses_owned_ranges_and_head_without_a_chat(monkeypatch, cache):
+    user, _ = cache
+    original = b"%PDF-1.7\n" + b"0123456789" * 200
+    staged = await _stage(user, "report.pdf", original)
+    resolve = AsyncMock(side_effect=AssertionError("Draft PDF must not create a chat or executor"))
+    monkeypatch.setattr(dsh_web, "_resolve_scoped_surface_context", resolve)
+    app = FastAPI()
+    app.include_router(dsh_attachments.router)
+    app.dependency_overrides[dsh_attachments.get_verified_user] = lambda: user
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://preview.test") as client:
+        url = f"/attachments/{staged['id']}/pdf"
+        head = await client.head(url)
+        assert head.status_code == 200 and head.content == b""
+        assert head.headers["content-length"] == str(len(original))
+        assert head.headers["content-type"] == "application/pdf"
+        assert head.headers["accept-ranges"] == "bytes"
+        assert head.headers["content-disposition"].startswith("inline;")
+        assert head.headers["cache-control"] == "private, no-store"
+        for value, expected in (("bytes=0-15", original[:16]), ("bytes=-10", original[-10:])):
+            response = await client.get(url, headers={"Range": value, "If-Range": head.headers["etag"]})
+            assert response.status_code == 206 and response.content == expected
+            assert response.headers["content-length"] == str(len(expected))
+        changed = await client.get(url, headers={"Range": "bytes=0-15", "If-Range": '"old-version"'})
+        assert changed.status_code == 200 and changed.content == original
+        invalid = await client.get(url, headers={"Range": "bytes=99999-"})
+        assert invalid.status_code == 416
+        assert invalid.headers["content-range"] == f"bytes */{len(original)}"
+        multiple = await client.get(url, headers={"Range": "bytes=0-4,9-15"})
+        assert multiple.status_code == 206
+        assert multiple.headers["content-type"].startswith("multipart/byteranges;")
+        app.dependency_overrides[dsh_attachments.get_verified_user] = lambda: SimpleNamespace(id="other", role="admin")
+        assert (await client.get(url)).status_code == 404
+        assert (await client.head(url)).status_code == 404
+    resolve.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_office_preview_authenticates_before_provisioning_an_executor(monkeypatch, cache):
+    user, _ = cache
+    staged = await _stage(user, "report.docx")
+    resolve = AsyncMock(side_effect=AssertionError("Unauthorized preview must not provision an executor"))
+    monkeypatch.setattr(dsh_web, "_resolve_terminal_target", resolve)
+    with pytest.raises(HTTPException) as error:
+        await dsh_attachments.preview_office_attachment(_request(), staged["id"], SimpleNamespace(id="other", role="admin"))
+    assert error.value.status_code == 404
+    resolve.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cached,method", [(False, "HEAD"), (True, "HEAD"), (True, "GET")])
+async def test_office_preview_reuses_cached_revision_without_reupload(monkeypatch, cache, cached, method):
+    user, _ = cache
+    staged = await _stage(user, "report.docx", b"office source")
+    target = dsh_web.DshProxyTarget(base_url="http://executor.test/agent", headers={"Authorization": "Bearer route-key"},
+                                    connection={}, policy_id="p", context_id="default", direct=True)
+    monkeypatch.setattr(dsh_web, "_resolve_terminal_target", AsyncMock(return_value=target))
+    upstream = MagicMock(status=200, headers={"Content-Type": "application/pdf", "Content-Length": "4", "ETag": '"pdf"'})
+    missing = MagicMock(status=404)
+    calls = []
+
+    async def proxy(method, url, **kwargs):
+        calls.append((method, url, kwargs))
+        if method == "POST":
+            assert b"".join([chunk async for chunk in kwargs["data"]]) == b"office source"
+            return upstream
+        return upstream if cached else missing
+
+    monkeypatch.setattr(dsh_web, "_get_proxy_session", AsyncMock(return_value=SimpleNamespace(request=proxy)))
+    request = Request({"type": "http", "method": method, "path": "/", "query_string": b"",
+                       "headers": [(b"range", b"bytes=0-3"), (b"authorization", b"untrusted")]})
+    response = await dsh_attachments.preview_office_attachment(request, staged["id"], user)
+    assert response.headers["content-type"] == "application/pdf"
+    assert response.headers["content-length"] == "4"
+    assert len(calls) == (1 if cached else 2)
+    for _, url, kwargs in calls:
+        assert "/files/preview?" in url and "key=" in url
+        assert kwargs["headers"]["range"] == "bytes=0-3"
+        assert kwargs["headers"]["Authorization"] == "Bearer route-key"
+    if not cached:
+        missing.release.assert_called_once()
+    if method == "HEAD":
+        upstream.release.assert_called_once()
+    else:
+        upstream.release()
+
+
+@pytest.mark.asyncio
+async def test_pdf_preview_checks_whole_file_size_even_for_small_ranges(cache):
     user, records = cache
-    staged = await _stage(user, "invoice copy.pdf", b"%PDF-fixture")
+    staged = await _stage(user, "large.pdf", b"%PDF-1.7")
+    with open(records[staged["id"]].path, "r+b") as source:
+        source.truncate(dsh_web._WORKSPACE_FILE_MAX_BYTES + 1)
+    app = FastAPI()
+    app.include_router(dsh_attachments.router)
+    app.dependency_overrides[dsh_attachments.get_verified_user] = lambda: user
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://preview.test") as client:
+        url = f"/attachments/{staged['id']}/pdf"
+        for method in ("GET", "HEAD"):
+            response = await client.request(method, url, headers={"Range": "bytes=0-7"})
+            assert response.status_code == 413
+    html = await _stage(user)
+    with pytest.raises(HTTPException) as error:
+        await dsh_attachments.preview_pdf_attachment(html["id"], user)
+    assert error.value.status_code == 415
+
+
+@pytest.mark.asyncio
+async def test_open_pdf_range_survives_attachment_removal_and_closes_descriptor(cache):
+    user, records = cache
+    original = b"%PDF-1.7\noriginal"
+    staged = await _stage(user, "report.pdf", original)
+    response = await dsh_attachments.preview_pdf_attachment(staged["id"], user)
+    Path(records[staged["id"]].path).unlink()
+    sent = []
+
+    async def send(message):
+        sent.append(message)
+
+    await response({"type": "http", "method": "GET", "headers": [(b"range", b"bytes=0-7")],
+                    "asgi": {"spec_version": "2.4"}}, AsyncMock(), send)
+    assert sent[0]["status"] == 206
+    assert b"".join(message.get("body", b"") for message in sent) == original[:8]
+    assert response.stream.closed
+    with pytest.raises(HTTPException) as error:
+        await dsh_attachments.preview_pdf_attachment(staged["id"], user)
+    assert error.value.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_pdf_disconnect_closes_descriptor(cache):
+    from starlette.requests import ClientDisconnect
+
+    user, _ = cache
+    staged = await _stage(user, "report.pdf", b"%PDF-1.7\noriginal")
+    response = await dsh_attachments.preview_pdf_attachment(staged["id"], user)
+
+    async def send(_message):
+        raise BrokenPipeError("reader closed")
+
+    with pytest.raises(ClientDisconnect):
+        await response({"type": "http", "method": "GET", "headers": [], "asgi": {"spec_version": "2.4"}}, AsyncMock(), send)
+    assert response.stream.closed
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("relative", ["invoice copy.pdf", "folder/nested/invoice copy.pdf"])
+async def test_send_promotes_bytes_once_and_retry_reuses_the_same_path(monkeypatch, cache, relative):
+    user, records = cache
+    staged = await _stage(user, "invoice copy.pdf", b"%PDF-fixture", urlencode({"relative_path": relative}).encode())
     record = records[staged["id"]]
     db = MagicMock()
     db.query.return_value.filter_by.return_value.with_for_update.return_value.first.return_value = record
@@ -95,14 +246,14 @@ async def test_send_promotes_bytes_once_and_retry_reuses_the_same_path(monkeypat
     async def upload(request, owner, selected):
         async with request.form() as form:
             file = form["file"]
-            uploads.append((file.filename, await file.read(), owner.id, selected.workspace_root))
+            uploads.append((file.filename, await file.read(), owner.id, request.query_params["directory"]))
         return {"path": "invoice copy.pdf", "size": 12}
 
     monkeypatch.setattr(dsh_web, "_upload_dsh_workspace_file", upload)
     first = await dsh_attachments.commit_attachment(_request(), "chat-a", record.id, user)
     second = await dsh_attachments.commit_attachment(_request(), "chat-a", record.id, user)
     assert first == second == {"path": "invoice copy.pdf", "size": 12}
-    assert uploads == [("invoice copy.pdf", b"%PDF-fixture", "owner", "/workspace/project/src")]
+    assert uploads == [("invoice copy.pdf", b"%PDF-fixture", "owner", str(Path(context.workspace_root) / Path(relative).parent))]
     assert Path(record.path).exists()
     db.commit.assert_called_once()
 
@@ -155,7 +306,7 @@ async def test_draft_upload_checks_disk_space_before_committing(monkeypatch, cac
 @pytest.mark.asyncio
 async def test_upload_declared_size_is_rejected_before_multipart_parsing(cache):
     user, records = cache
-    scope = {"type": "http", "method": "POST", "path": "/", "query_string": b"", "headers": [(b"x-file-size", b"536870913")]}
+    scope = {"type": "http", "method": "POST", "path": "/", "query_string": b"", "headers": [(b"x-file-size", b"52428801")]}
     receive = AsyncMock(side_effect=AssertionError("Oversized upload body must not be read"))
     upload = dsh_attachments._composer_upload(Request(scope, receive), user)
     with pytest.raises(HTTPException) as error:
@@ -186,4 +337,24 @@ async def test_multipart_cancel_and_actual_size_limit_close_temporary_files(monk
     if not interrupted:
         assert error.value.status_code == 413
     assert temporary.closed
+    assert records == {}
+
+
+@pytest.mark.asyncio
+async def test_folder_staging_keeps_duplicate_basenames_in_distinct_subfolders(cache):
+    user, records = cache
+    for relative in ("folder/a/data.csv", "folder/b/data.csv"):
+        result = await _stage(user, "data.csv", b"x,y", urlencode({"relative_path": relative}).encode())
+        assert result["relative_path"] == relative
+        assert records[result["id"]].meta["data"]["relative_path"] == relative
+    assert len(records) == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("relative", ["../data.csv", "/data.csv", "folder/../../data.csv", "folder/other.csv"])
+async def test_folder_staging_rejects_escaping_or_mismatched_paths(cache, relative):
+    user, records = cache
+    with pytest.raises(HTTPException) as error:
+        await _stage(user, "data.csv", b"x,y", urlencode({"relative_path": relative}).encode())
+    assert error.value.status_code == 400
     assert records == {}

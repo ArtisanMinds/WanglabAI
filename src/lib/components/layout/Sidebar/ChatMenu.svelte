@@ -1,11 +1,12 @@
 <script lang="ts">
 	import { DropdownMenu } from 'bits-ui';
-	import { createEventDispatcher, getContext } from 'svelte';
+	import { createEventDispatcher, getContext, onDestroy } from 'svelte';
 	import { toast } from 'svelte-sonner';
 	import { flyAndScale } from '$lib/utils/transitions';
 	import { isDshBoundChat } from '$lib/utils/wangh';
-	import { getChatById, openNativeChat, toggleChatPinnedStatusById } from '$lib/apis/chats';
-	import { WEBUI_API_BASE_URL } from '$lib/constants';
+	import { getChatById, getChatExport, toggleChatPinnedStatusById } from '$lib/apis/chats';
+	import { conversationDownloadFilename, formatConversationAsMarkdown } from '$lib/utils/chatExport';
+	import fileSaver from 'file-saver';
 	import { folders, user } from '$lib/stores';
 	import Dropdown from '$lib/components/common/Dropdown.svelte';
 	import Tooltip from '$lib/components/common/Tooltip.svelte';
@@ -36,6 +37,8 @@
 	let chat = null;
 	let chatLoadGeneration = 0;
 	let exporting = false;
+	let exportRequest: AbortController | null = null;
+	onDestroy(() => exportRequest?.abort());
 
 	$: canShareSnapshot = chat !== null && !isDshBoundChat(chat.chat);
 
@@ -57,30 +60,21 @@
 		pinned = Boolean(loaded?.pinned);
 	};
 
-	const downloadArchive = async () => {
+	const downloadConversation = async () => {
 		if (exporting) return;
 		exporting = true;
 		const id = chatId;
+		const request = new AbortController();
+		exportRequest = request;
 		try {
-			const opened = await openNativeChat(localStorage.token, id, new AbortController().signal);
-			const url = new URL(
-				`${WEBUI_API_BASE_URL}/wanglab/dsh/chats/${encodeURIComponent(id)}/api/session.export`,
-				location.origin
-			);
-			url.search = new URLSearchParams({
-				sessionId: opened.workspace.sessionId,
-				includeDescendants: 'true'
-			}).toString();
-			// Match DSH's streamed download and authenticate both requests with the same cookie.
-			const response = await fetch(url, { method: 'HEAD', credentials: 'same-origin' });
-			if (!response.ok) throw new Error(`HTTP ${response.status}`);
-			const anchor = document.createElement('a');
-			anchor.href = url.toString();
-			anchor.download = `dsh-session-${opened.workspace.sessionId}.zip`;
-			anchor.click();
+			const { title, messages } = await getChatExport(localStorage.token, id, request.signal);
+			request.signal.throwIfAborted();
+			const blob = new Blob([formatConversationAsMarkdown(title, messages, location.origin)], { type: 'text/markdown;charset=utf-8' });
+			fileSaver.saveAs(blob, conversationDownloadFilename(title));
 		} catch (error) {
-			toast.error(String(error));
+			if (!request.signal.aborted) toast.error(typeof error?.detail === 'string' ? error.detail : $i18n.t('Failed to download file'));
 		} finally {
+			if (exportRequest === request) exportRequest = null;
 			exporting = false;
 		}
 	};
@@ -128,7 +122,7 @@
 					draggable="false"
 					disabled={exporting}
 					class="flex gap-2 items-center px-3 py-1.5 text-sm cursor-pointer hover:bg-gray-50 dark:hover:bg-gray-800 rounded-xl data-disabled:opacity-50"
-					on:click={downloadArchive}
+					on:click={downloadConversation}
 				>
 					<Download strokeWidth="1.5" />
 					<div class="flex items-center">{$i18n.t('Download')}</div>

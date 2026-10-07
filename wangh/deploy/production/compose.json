@@ -26,7 +26,7 @@
       "expose": [
         "8000"
       ],
-      "image": "wanglabai-dsh-worker:0.7.0-20260925-000624",
+      "image": "wanglabai-dsh-worker:0.8.0-20261007-070535",
       "mem_limit": "8589934592",
       "memswap_limit": "8589934592",
       "networks": {
@@ -39,7 +39,7 @@
       "volumes": [
         {
           "type": "volume",
-          "source": "wanglabai-dsh-worker-1-state",
+          "source": "wanglabai-dsh-worker-1-state-0.8.0-20261006-233410",
           "target": "/home/user/.wangh",
           "volume": {}
         }
@@ -63,7 +63,7 @@
       "expose": [
         "8000"
       ],
-      "image": "wanglabai-dsh-worker:0.7.0-20260925-000624",
+      "image": "wanglabai-dsh-worker:0.8.0-20261007-070535",
       "mem_limit": "8589934592",
       "memswap_limit": "8589934592",
       "networks": {
@@ -76,7 +76,7 @@
       "volumes": [
         {
           "type": "volume",
-          "source": "wanglabai-dsh-worker-2-state",
+          "source": "wanglabai-dsh-worker-2-state-0.8.0-20261006-233410",
           "target": "/home/user/.wangh",
           "volume": {}
         }
@@ -100,7 +100,7 @@
       "expose": [
         "8000"
       ],
-      "image": "wanglabai-dsh-worker:0.7.0-20260925-000624",
+      "image": "wanglabai-dsh-worker:0.8.0-20261007-070535",
       "mem_limit": "8589934592",
       "memswap_limit": "8589934592",
       "networks": {
@@ -113,7 +113,7 @@
       "volumes": [
         {
           "type": "volume",
-          "source": "wanglabai-dsh-worker-3-state",
+          "source": "wanglabai-dsh-worker-3-state-0.8.0-20261006-233410",
           "target": "/home/user/.wangh",
           "volume": {}
         }
@@ -137,7 +137,7 @@
       "expose": [
         "8000"
       ],
-      "image": "wanglabai-dsh-worker:0.7.0-20260925-000624",
+      "image": "wanglabai-dsh-worker:0.8.0-20261007-070535",
       "mem_limit": "8589934592",
       "memswap_limit": "8589934592",
       "networks": {
@@ -150,7 +150,7 @@
       "volumes": [
         {
           "type": "volume",
-          "source": "wanglabai-dsh-worker-4-state",
+          "source": "wanglabai-dsh-worker-4-state-0.8.0-20261006-233410",
           "target": "/home/user/.wangh",
           "volume": {}
         }
@@ -285,14 +285,14 @@
         "AGENT_RUNTIME_WORKER": "false",
         "AGENT_SHARED_CPU_CORES": "16",
         "AGENT_SHARED_MEMORY_BYTES": "68719476736",
-        "AGENT_TERMINAL_IMAGE": "wanglabai-executor:0.7.0-20260925-000624",
+        "AGENT_TERMINAL_IMAGE": "wanglabai-executor:0.8.0-20261006-233410",
         "AGENT_TERMINAL_POLICY_AUTOCONFIGURE": "true",
         "AGENT_TERMINAL_POLICY_ID": "wanglabai",
         "AGENT_USER_CPU_CORES": "4",
         "AGENT_USER_MEMORY_BYTES": "8589934592",
         "AGENT_WORKSPACE_HARD_QUOTA": "1",
         "AGENT_WORKSPACE_QUOTA_BYTES": "2147483648",
-        "CORS_ALLOW_ORIGIN": "https://seuai.chat;http://127.0.0.1:3001;http://localhost:3001",
+        "CORS_ALLOW_ORIGIN": "https://seuai.chat;http://127.0.0.1:3001;http://localhost:3001;https://10.201.2.89:3000",
         "WEBUI_URL": "https://seuai.chat",
         "DATABASE_URL": "${WANGLAB_DATABASE_URL:?required in production .env}",
         "ENABLE_AGENT_RUNTIME": "true",
@@ -323,7 +323,7 @@
         "TERMINALS_ENABLE_UI": "false",
         "TERMINALS_HOST": "127.0.0.1",
         "TERMINALS_IDLE_TIMEOUT_MINUTES": "30",
-        "TERMINALS_IMAGE": "wanglabai-executor:0.7.0-20260925-000624",
+        "TERMINALS_IMAGE": "wanglabai-executor:0.8.0-20261006-233410",
         "TERMINALS_INSTANCE_NAMESPACE": "wanglabai",
         "TERMINALS_MAX_CPU": "4",
         "TERMINALS_MAX_MEMORY": "8G",
@@ -342,7 +342,7 @@
       "extra_hosts": [
         "host.docker.internal=host-gateway"
       ],
-      "image": "wanglabai:0.7.0-20260925-000624",
+      "image": "wanglabai:0.8.0-20261007-070535",
       "networks": {
         "wanglabai": null
       },
@@ -460,6 +460,22 @@
         "o": "bind",
         "device": "/home/SATA/WanglabAI/production/webui-data"
       }
+    },
+    "wanglabai-dsh-worker-1-state-0.8.0-20261006-233410": {
+      "name": "wanglabai-dsh-worker-1-state-0.8.0-20261006-233410",
+      "external": true
+    },
+    "wanglabai-dsh-worker-2-state-0.8.0-20261006-233410": {
+      "name": "wanglabai-dsh-worker-2-state-0.8.0-20261006-233410",
+      "external": true
+    },
+    "wanglabai-dsh-worker-3-state-0.8.0-20261006-233410": {
+      "name": "wanglabai-dsh-worker-3-state-0.8.0-20261006-233410",
+      "external": true
+    },
+    "wanglabai-dsh-worker-4-state-0.8.0-20261006-233410": {
+      "name": "wanglabai-dsh-worker-4-state-0.8.0-20261006-233410",
+      "external": true
     }
   }
 }

@@ -100,6 +100,83 @@ def _patch_runtime(*, tools):
     )
 
 
+@pytest.fixture
+def image_executor(monkeypatch):
+    from open_webui.routers import agents
+
+    receipts = {
+        "tools:authorization": SimpleNamespace(data={
+            "session_id": "harness-1", "tools": ["generate_image"],
+        })
+    }
+    run = _run()
+    execute = AsyncMock(return_value={
+        "model": "gpt-image-2.5-flare",
+        "content": "![Image](/api/v1/files/image-a/content)\n\n[Download](/api/v1/files/image-a/content?download=true)",
+    })
+    monkeypatch.setattr(agent_runtime, "verify_internal_runtime_token", lambda _: True)
+    monkeypatch.setattr(agent_runtime.Agents, "get_run", lambda *_a, **_k: run)
+    monkeypatch.setattr(agent_runtime.Agents, "get_session", lambda *_a, **_k: _session())
+    monkeypatch.setattr(agent_runtime.Users, "get_user_by_id", lambda _: _user())
+    monkeypatch.setattr(agent_runtime, "load_agent_run_payload", lambda _: _payload([]))
+    monkeypatch.setattr(agent_runtime, "create_token", lambda *_a, **_k: "user-token")
+    monkeypatch.setattr(agent_runtime.Agents, "get_event_by_dedupe_key", lambda _run, key, **_k: receipts.get(key))
+
+    def append(_run, _type, data, **kwargs):
+        event = SimpleNamespace(data=dict(data))
+        receipts[kwargs["dedupe_key"]] = event
+        return event
+
+    monkeypatch.setattr(agent_runtime.Agents, "append_event", append)
+    monkeypatch.setattr(agents, "execute_image_generation_tool", execute)
+    return SimpleNamespace(receipts=receipts, run=run, execute=execute)
+
+
+@pytest.mark.parametrize("authorization", [None, {"session_id": "other", "tools": ["generate_image"]}, {"session_id": "harness-1", "tools": []}])
+def test_image_tool_requires_native_run_authorization(image_executor, authorization):
+    image_executor.receipts["tools:authorization"] = SimpleNamespace(data=authorization)
+    with pytest.raises(HTTPException) as denied:
+        asyncio.run(agent_runtime.execute_harness_tool(
+            _request(), _form(name="generate_image", tool_id="builtin:generate_image", arguments={"prompt": "A tree"}),
+            authorization="Bearer runtime-token",
+        ))
+    assert denied.value.status_code == 403
+    image_executor.execute.assert_not_awaited()
+
+
+def test_image_tool_retry_reuses_image_and_download_without_a_second_generation(image_executor):
+    form = _form(name="generate_image", tool_id="builtin:generate_image", arguments={"prompt": "A tree"})
+    first = asyncio.run(agent_runtime.execute_harness_tool(_request(), form, authorization="Bearer runtime-token"))
+    second = asyncio.run(agent_runtime.execute_harness_tool(_request(), form, authorization="Bearer runtime-token"))
+    assert first == second
+    assert "![Image]" in first["result"]["content"]
+    assert "?download=true" in first["result"]["content"]
+    image_executor.execute.assert_awaited_once()
+    assert image_executor.run.model_id == "model-1"
+
+
+def test_image_tool_does_not_resubmit_after_losing_an_inflight_result(image_executor):
+    image_executor.receipts["tool-executor:call-1:started"] = SimpleNamespace(data={})
+    with pytest.raises(HTTPException) as denied:
+        asyncio.run(agent_runtime.execute_harness_tool(
+            _request(), _form(name="generate_image", tool_id="builtin:generate_image", arguments={"prompt": "A tree"}),
+            authorization="Bearer runtime-token",
+        ))
+    assert denied.value.status_code == 409
+    image_executor.execute.assert_not_awaited()
+
+
+def test_cancelled_run_cannot_start_a_paid_image_call(image_executor):
+    image_executor.run.cancel_requested = True
+    with pytest.raises(HTTPException) as denied:
+        asyncio.run(agent_runtime.execute_harness_tool(
+            _request(), _form(name="generate_image", tool_id="builtin:generate_image", arguments={"prompt": "A tree"}),
+            authorization="Bearer runtime-token",
+        ))
+    assert denied.value.status_code == 409
+    image_executor.execute.assert_not_awaited()
+
+
 def test_tool_execute_form_is_strict_and_requires_capability_identity():
     with pytest.raises(ValidationError):
         _form(run_id=123)

@@ -13,9 +13,15 @@
 		usage?: boolean;
 		citations?: boolean;
 		status_updates?: boolean;
+		image_quality_selection?: boolean;
+		image_aspect_ratio_selection?: boolean;
+		image_resolutions?: string[];
 	} = {};
 
 	$: {
+		capabilities.image_quality_selection ??= true;
+		capabilities.image_aspect_ratio_selection ??= true;
+		capabilities.image_resolutions ??= ['1K'];
 		if (capabilities.output_text === undefined) {
 			capabilities.output_text = capabilities.is_image_model !== true;
 		}
@@ -25,6 +31,15 @@
 			capabilities.file_upload = true;
 		}
 	}
+
+	const imageResolutions = ['1K', '2K', '4K'];
+	$: selectedImageResolutions = capabilities.image_resolutions ?? ['1K'];
+
+	const setImageResolution = (resolution: string, checked: boolean) => {
+		capabilities.image_resolutions = imageResolutions.filter((value) =>
+			value === resolution ? checked : selectedImageResolutions.includes(value)
+		);
+	};
 </script>
 
 <div class="space-y-4 text-sm">
@@ -54,6 +69,37 @@
 						on:change={(event) => (capabilities[key] = event.detail === 'checked')}
 					/>
 					<span>{$i18n.t(label)}</span>
+				</label>
+			{/each}
+		</div>
+	</fieldset>
+	<fieldset class="min-w-0">
+		<legend class="mb-2 text-xs font-medium text-gray-500">{$i18n.t('Image Options')}</legend>
+		<div class="flex flex-wrap items-center gap-4">
+			{#each [['image_quality_selection', 'Selectable Quality'], ['image_aspect_ratio_selection', 'Selectable Aspect Ratio']] as [key, label]}
+				<label class="flex items-center gap-2" class:opacity-50={!capabilities.is_image_model}>
+					<Checkbox
+						state={capabilities[key] ? 'checked' : 'unchecked'}
+						disabled={!capabilities.is_image_model}
+						disabledClassName="cursor-not-allowed"
+						ariaLabel={$i18n.t(label)}
+						on:change={(event) => (capabilities[key] = event.detail === 'checked')}
+					/>
+					<span>{$i18n.t(label)}</span>
+				</label>
+			{/each}
+		</div>
+		<div class="mt-3 flex flex-wrap items-center gap-4" class:opacity-50={!capabilities.is_image_model || !capabilities.image_quality_selection}>
+			{#each imageResolutions as resolution}
+				<label class="flex items-center gap-2">
+					<Checkbox
+						state={selectedImageResolutions.includes(resolution) ? 'checked' : 'unchecked'}
+						disabled={!capabilities.is_image_model || !capabilities.image_quality_selection}
+						disabledClassName="cursor-not-allowed"
+						ariaLabel={$i18n.t('Image Quality') + ': ' + resolution}
+						on:change={(event) => setImageResolution(resolution, event.detail === 'checked')}
+					/>
+					<span>{resolution}</span>
 				</label>
 			{/each}
 		</div>

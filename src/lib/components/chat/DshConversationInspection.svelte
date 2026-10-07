@@ -4,15 +4,13 @@
 	import type { Writable } from 'svelte/store';
 	import { WEBUI_BUILD_HASH } from '$lib/constants';
 	import { settings, theme } from '$lib/stores';
-	import { normalizeTextScale } from '$lib/utils/text-scale';
 	import { saveUISettings } from '$lib/utils/uiSettings';
 	import { toast } from 'svelte-sonner';
 	import { freezeDuringSidebarResize } from '$lib/utils/iframeResize';
+	import { createDshOfficePreviewBridge } from '$lib/utils/dshOfficePreviewBridge';
 	import {
-		DSH_DOCX_PREVIEW_RESULT_MESSAGE, DSH_PPTX_PREVIEW_RESULT_MESSAGE,
 		DSH_CHAT_REBIND_MESSAGE, DSH_CHAT_REBOUND_MESSAGE,
-		dshDocxPreviewRequest, dshPptxPreviewRequest, dshRuntimeStateMessage,
-		isDshReadyMessage, renderDshDocxPreview, renderDshPptxPreview
+		createDshPreferencesMessage, dshRuntimeStateMessage, isDshReadyMessage
 	} from '$lib/utils/dshSurface';
 	import Spinner from '$lib/components/common/Spinner.svelte';
 
@@ -25,8 +23,8 @@
 	let ready = false;
 	let failed = false;
 	let timer: ReturnType<typeof setTimeout> | null = null;
-	let generation = 0;
 	let frameSource = '';
+	let frameDocumentId = 0;
 	let documentKey = '';
 	let requestedSource = '';
 	let documentReady = false;
@@ -34,7 +32,7 @@
 	let sessionId: string | null = null;
 	let workspaceRoot: string | null = null;
 	let runtime: ReturnType<typeof dshRuntimeStateMessage> = null;
-	const previewRequests = new Set<string>();
+	const officePreview = createDshOfficePreviewBridge();
 	let ImagePreview: typeof import('$lib/components/common/ImagePreview.svelte').default;
 	let imageSource = '';
 	let imageAlt = '';
@@ -42,28 +40,34 @@
 	let FileItemModal: typeof import('$lib/components/common/FileItemModal.svelte').default;
 	let previewFile: { id: string; type: string; name: string } | null = null;
 	let showFile = false;
+	let previewOwner = 0;
 
 	$: locale = $i18n.language.toLowerCase().startsWith('zh') ? 'zh' : 'en';
 	const resetFrame = () => {
-		generation += 1;
+		previewOwner += 1;
 		ready = false;
 		failed = false;
 		sessionId = null;
 		workspaceRoot = null;
 		runtime = null;
 		rebindRequestId = '';
-		previewRequests.clear();
+		officePreview.clear();
+		showImage = false;
+		showFile = false;
 		if (timer) clearTimeout(timer);
 		timer = setTimeout(() => { if (!ready) failed = true; }, 20000);
 	};
 
 	const selectSource = (nextSource: string, nextLocale: string, nextRevision: number, nextBinding: typeof binding) => {
-		const key = `${nextLocale}:${nextRevision}`;
-		if (!frameSource || key !== documentKey || (!nextBinding && requestedSource !== nextSource)) {
+		const key = String(nextRevision);
+		if (!frameSource || key !== documentKey ||
+			(requestedSource !== nextSource && (!documentReady || failed || !nextBinding))) {
 			resetFrame();
 			documentReady = false;
 			documentKey = key;
 			requestedSource = nextSource;
+			// Abandoned startups need a new WindowProxy; resident rebinds keep theirs.
+			frameDocumentId += 1;
 			frameSource = `${nextSource}?${new URLSearchParams({ locale: nextLocale, v: WEBUI_BUILD_HASH, revision: String(nextRevision) })}`;
 		} else if (nextSource !== requestedSource && documentReady && nextBinding) {
 			resetFrame();
@@ -81,25 +85,25 @@
 
 	const finishStartup = () => {
 		if (source !== requestedSource || rebindRequestId || sessionId === null || runtime?.sessionId !== sessionId) return;
-		ready = runtime.ready;
-		failed = !runtime.ready;
-		if (timer) clearTimeout(timer);
+		// ready:false is an intermediate runtime state, not a load failure.
+		if (runtime.ready || runtime.error !== undefined) {
+			ready = runtime.ready;
+			failed = !runtime.ready;
+			if (timer) clearTimeout(timer);
+		}
 	};
 
-	const publishPreferences = (selectedTheme: string, preferences: typeof $settings) => {
-		frame?.contentWindow?.postMessage({
-			type: 'wangh:dsh:preferences', theme: selectedTheme,
-			textScale: normalizeTextScale(preferences?.textScale),
-			transcriptView: preferences?.transcriptView ?? 'normal',
-			wrapCodeBlocks: preferences?.wrapCodeBlocks ?? false,
-			collapseCodeBlocks: preferences?.collapseCodeBlocks ?? false,
-			expandDetails: preferences?.expandDetails ?? false,
-		}, window.location.origin);
+	const publishPreferences = (selectedTheme: string, preferences: typeof $settings, selectedLocale: string) => {
+		frame?.contentWindow?.postMessage(
+			createDshPreferencesMessage(selectedTheme, preferences, preferences.backgroundImageUrl ?? '', selectedLocale),
+			window.location.origin
+		);
 	};
-	$: if (ready) publishPreferences($theme, $settings);
+	$: if (ready) publishPreferences($theme, $settings, locale);
 
 	const onMessage = async (event: MessageEvent) => {
-		if (event.origin !== window.location.origin || event.source !== frame?.contentWindow) return;
+		if (event.origin !== window.location.origin || event.source !== frame?.contentWindow ||
+			frame?.getAttribute('src') !== frameSource || source !== requestedSource) return;
 		if (event.data?.type === DSH_CHAT_REBOUND_MESSAGE) {
 			if (!rebindRequestId || event.data.requestId !== rebindRequestId || source !== requestedSource) return;
 			if (typeof event.data.error === 'string') {
@@ -121,10 +125,13 @@
 			return;
 		}
 		if (event.data?.type === 'wangh:dsh:preferences-request') {
-			publishPreferences($theme, $settings);
+			publishPreferences($theme, $settings, locale);
 		} else if (event.data?.type === 'wangh:dsh:code-wrap' && typeof event.data.wrapCodeBlocks === 'boolean') {
 			if (!await saveUISettings({ wrapCodeBlocks: event.data.wrapCodeBlocks })) toast.error($i18n.t('Failed to update settings'));
-			publishPreferences($theme, $settings);
+			publishPreferences($theme, $settings, locale);
+		} else if (event.data?.type === 'wangh:dsh:code-render' && typeof event.data.renderCodeBlocks === 'boolean') {
+			if (!await saveUISettings({ renderCodeBlocks: event.data.renderCodeBlocks })) toast.error($i18n.t('Failed to update settings'));
+			publishPreferences($theme, $settings, locale);
 		} else if (isDshReadyMessage(event, window.location.origin, frame?.contentWindow)) {
 			documentReady = true;
 			sessionId = typeof event.data.sessionId === 'string' ? event.data.sessionId : null;
@@ -132,49 +139,30 @@
 			selectSource(source, locale, revision, binding);
 			finishStartup();
 		} else if (event.data?.type === 'wangh:dsh:image-preview' && typeof event.data.src === 'string') {
+			if (!ready) return;
+			const owner = previewOwner;
+			const previewSession = sessionId;
 			ImagePreview ??= (await import('$lib/components/common/ImagePreview.svelte')).default;
+			if (owner !== previewOwner || event.source !== frame?.contentWindow ||
+				previewSession !== sessionId || source !== requestedSource || !ready) return;
 			imageSource = event.data.src;
 			imageAlt = typeof event.data.alt === 'string' ? event.data.alt : '';
 			showImage = true;
 		} else if (event.data?.type === 'wangh:dsh:file-preview' && typeof event.data.src === 'string') {
+			if (!ready) return;
 			const match = /^\/api\/v1\/files\/([a-zA-Z0-9_-]+)\/content$/.exec(event.data.src);
 			if (!match) return;
+			const owner = previewOwner;
+			const previewSession = sessionId;
 			FileItemModal ??= (await import('$lib/components/common/FileItemModal.svelte')).default;
+			if (owner !== previewOwner || event.source !== frame?.contentWindow ||
+				previewSession !== sessionId || source !== requestedSource || !ready) return;
 			previewFile = { id: match[1], type: 'file', name: $i18n.t('File') };
 			showFile = true;
 		} else if (sessionId !== null && workspaceRoot !== null) {
-			const target = frame.contentWindow;
-			const expected = { sessionId, workspaceRoot };
-			const docx = dshDocxPreviewRequest(event, window.location.origin, target, expected);
-			const pptx = docx ? null : dshPptxPreviewRequest(event, window.location.origin, target, expected);
-			const request = docx ?? pptx;
-			if (!request || !target || previewRequests.has(request.requestId)) return;
-			const requestGeneration = generation;
-			if (previewRequests.size >= 2) {
-				target.postMessage({
-					type: docx ? DSH_DOCX_PREVIEW_RESULT_MESSAGE : DSH_PPTX_PREVIEW_RESULT_MESSAGE,
-					requestId: request.requestId, sessionId, path: request.path, ok: false, code: 'busy'
-				}, event.origin);
-				return;
-			}
-			previewRequests.add(request.requestId);
-			try {
-				const result = docx
-					? await renderDshDocxPreview(docx, async (buffer) => {
-						const { convertDocxPreview } = await import('$lib/utils/docxPreview');
-						return convertDocxPreview(buffer);
-					})
-					: await renderDshPptxPreview(pptx!, async (buffer) => {
-						const { pptxToImages } = await import('$lib/utils/pptxToHtml');
-						return pptxToImages(buffer);
-					});
-				if (requestGeneration !== generation || frame?.contentWindow !== target) return;
-				target.postMessage(result, event.origin,
-					result.type === DSH_DOCX_PREVIEW_RESULT_MESSAGE && result.ok
-						? result.images.map((image) => image.buffer) : []);
-			} finally {
-				if (requestGeneration === generation) previewRequests.delete(request.requestId);
-			}
+			await officePreview.handle(event, window.location.origin, frame.contentWindow, {
+				sessionId, workspaceRoot
+			});
 		}
 	};
 
@@ -183,14 +171,14 @@
 		return () => window.removeEventListener('message', onMessage);
 	});
 	onDestroy(() => {
-		generation += 1;
-		previewRequests.clear();
+		previewOwner += 1;
+		officePreview.clear();
 		if (timer) clearTimeout(timer);
 	});
 </script>
 
 <div class="relative h-full min-h-0 w-full">
-	{#key frameSource}
+	{#key frameDocumentId}
 		<iframe use:freezeDuringSidebarResize bind:this={frame} src={frameSource} title={$i18n.t('Read-only')}
 			class="h-full w-full border-0" class:invisible={!ready} allow="clipboard-write"></iframe>
 	{/key}

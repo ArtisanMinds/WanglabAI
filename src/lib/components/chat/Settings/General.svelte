@@ -5,7 +5,7 @@
 	import { config, settings, theme, user } from '$lib/stores';
 	import { compressImage } from '$lib/utils';
 	import { normalizeTextScale, setTextScale } from '$lib/utils/text-scale';
-	import { normalizePastedTextLimit } from '$lib/utils/pastedText';
+	import { normalizePastedTextLimit, PASTED_TEXT_LIMIT_OPTIONS } from '$lib/utils/pastedText';
 	import Switch from '$lib/components/common/Switch.svelte';
 	import IconButton from '$lib/components/common/IconButton.svelte';
 	import SegmentedControl from '$lib/components/common/SegmentedControl.svelte';
@@ -114,30 +114,22 @@
 		<section class="space-y-0.5">
 			<h2 class="mb-2 px-2 font-medium">{$i18n.t('Interface')}</h2>
 			<SettingRow hover>
-				<SettingLabel htmlFor="theme-setting" label={$i18n.t('Theme')} />
-				<select
-					id="theme-setting"
-					class="bg-transparent py-2 pl-2 pr-7 text-right text-xs"
-					bind:value={selectedTheme}
-					on:change={() => changeTheme(selectedTheme)}
-				>
-					<option value="system">{$i18n.t('System')}</option>
-					<option value="dark">{$i18n.t('Dark')}</option>
-					<option value="oled-dark">{$i18n.t('OLED Dark')}</option>
-					<option value="light">{$i18n.t('Light')}</option>
-				</select>
+				<SettingLabel id="theme-setting" label={$i18n.t('Theme')} />
+				<SegmentedControl labelledby="theme-setting">
+					{#each ['system', 'light', 'dark', 'oled-dark'] as themeOption}
+						<button type="button" aria-pressed={selectedTheme === themeOption} on:click={() => { selectedTheme = themeOption; changeTheme(themeOption); }}>
+							{$i18n.t(themeOption === 'system' ? 'System' : themeOption === 'light' ? 'Light' : themeOption === 'dark' ? 'Dark' : 'OLED Dark')}
+						</button>
+					{/each}
+				</SegmentedControl>
 			</SettingRow>
 			<SettingRow hover>
-				<SettingLabel htmlFor="language-setting" label={$i18n.t('Language')} />
-				<select
-					id="language-setting"
-					class="bg-transparent py-2 pl-2 pr-7 text-right text-xs"
-					bind:value={lang}
-					on:change={() => changeLanguage(lang)}
-				>
-					{#each languages as language}<option value={language.code}>{language.title}</option
-						>{/each}
-				</select>
+				<SettingLabel id="language-setting" label={$i18n.t('Language')} />
+				<SegmentedControl labelledby="language-setting">
+					{#each languages as language}
+						<button type="button" aria-pressed={lang === language.code} on:click={() => { lang = language.code; void changeLanguage(language.code); }}>{language.title}</button>
+					{/each}
+				</SegmentedControl>
 			</SettingRow>
 			{#if canEditInterface}
 				<SettingRow hover>
@@ -152,6 +144,15 @@
 									void saveSettings({ textScale: scale });
 								}}>{Math.round(scale * 100)}%</button
 							>
+						{/each}
+					</SegmentedControl>
+				</SettingRow>
+				<SettingRow hover>
+					<SettingLabel id="conversation-width" label={$i18n.t('Conversation width')} />
+					<SegmentedControl labelledby="conversation-width">
+						{#each [{ value: 'standard', label: 'Standard' }, { value: 'wide', label: 'Wider' }, { value: 'full', label: 'Full width' }] as option}
+							<button type="button" aria-pressed={($settings.chatWidth ?? ($settings.widescreenMode ? 'full' : 'standard')) === option.value}
+								on:click={() => saveSettings({ chatWidth: option.value, widescreenMode: option.value === 'full' })}>{$i18n.t(option.label)}</button>
 						{/each}
 					</SegmentedControl>
 				</SettingRow>
@@ -239,23 +240,18 @@
 					/>
 				</SettingRow>
 				<SettingRow hover>
-					<SettingLabel htmlFor="pasted-text-limit" label={$i18n.t('Character threshold')} />
-					<input
-						id="pasted-text-limit"
-						type="number"
-						min="1"
-						max="1000000"
-						step="1"
-						inputmode="numeric"
-						disabled={!($settings.largeTextAsFile ?? true)}
-						class="threshold-input h-8 w-24 rounded-lg border border-gray-200/80 bg-white px-2.5 text-right text-xs tabular-nums text-gray-700 outline-none transition-colors focus:border-gray-300 focus:ring-2 focus:ring-gray-100 disabled:cursor-not-allowed disabled:border-transparent disabled:bg-gray-50 disabled:text-gray-400 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-200 dark:focus:border-gray-600 dark:focus:ring-gray-800 dark:disabled:border-transparent dark:disabled:bg-gray-850 dark:disabled:text-gray-600"
-						value={normalizePastedTextLimit($settings.pastedTextCharacterLimit)}
-						on:change={(event) => {
-							const value = normalizePastedTextLimit(event.currentTarget.valueAsNumber);
-							event.currentTarget.value = String(value);
-							void saveSettings({ pastedTextCharacterLimit: value });
-						}}
-					/>
+					<SettingLabel id="pasted-text-limit" label={$i18n.t('Character threshold')} />
+					<SegmentedControl labelledby="pasted-text-limit">
+						{#each PASTED_TEXT_LIMIT_OPTIONS as limit}
+							<button
+								type="button"
+								disabled={!($settings.largeTextAsFile ?? true)}
+								aria-pressed={normalizePastedTextLimit($settings.pastedTextCharacterLimit) === limit}
+								on:click={() => saveSettings({ pastedTextCharacterLimit: limit })}
+								>{limit}</button
+							>
+						{/each}
+					</SegmentedControl>
 				</SettingRow>
 			</section>
 			<section class="space-y-0.5">
@@ -340,14 +336,3 @@
 		</section>
 	</div>
 </div>
-
-<style>
-	.threshold-input {
-		appearance: textfield;
-	}
-	.threshold-input::-webkit-inner-spin-button,
-	.threshold-input::-webkit-outer-spin-button {
-		appearance: none;
-		margin: 0;
-	}
-</style>

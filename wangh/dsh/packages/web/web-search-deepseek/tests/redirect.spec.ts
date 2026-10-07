@@ -54,7 +54,6 @@ describe('DeepSeekSearchProvider redirect policy', () => {
     targetRequests.length = 0
     const provider = searchProvider({
       apiKey: TEST_API_KEY,
-      protocol: 'anthropic-messages',
       baseURL: `${redirectOrigin}/${status}`,
       model: 'deepseek-chat',
       apiVersion: '2023-06-01',

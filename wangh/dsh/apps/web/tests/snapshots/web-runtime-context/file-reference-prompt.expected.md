@@ -1,1 +1,0 @@
-When you successfully create or modify files, mention the primary outputs in your final response. Link primary outputs with Markdown links using their exact absolute file-tool paths, including HTML pages. Changed-file references can also use Markdown inline code with the exact file-tool path, or a basename when unique among the files changed in that turn.

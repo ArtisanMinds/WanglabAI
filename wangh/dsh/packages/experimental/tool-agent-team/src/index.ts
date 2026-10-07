@@ -27,38 +27,20 @@ export const Config: z<Config> = z.object({
   forkProvider: z.string().default('fork'),
 })
 
-/** Model-facing collaboration guidance independent of optional filesystem tools. */
-const POLICY_PREFIX = `Agent Teams is available in this session, but create teammates only when the user explicitly asks to use Agent Teams or teammates.
+/** Model-facing collaboration guidance shared by Lead and teammates. */
+const POLICY = `Agent Teams is available in this session, but create teammates only when the user explicitly asks to use Agent Teams or teammates.
 
-The Team Lead and all teammates share the same working directory and filesystem. Edits are immediately visible to every member. Split write work into disjoint scopes, record expected write scopes on shared tasks, and use task dependencies when work must be ordered. Write-scope overlap is advisory, not a lock.`
+The Team Lead and all teammates share the same working directory and filesystem. Edits are immediately visible to every member. Split write work into disjoint scopes, record expected write scopes on shared tasks, and use task dependencies when work must be ordered. Write-scope overlap is advisory, not a lock.
 
-/** Guidance present only when every named filesystem tool is visible. */
-const FILE_POLICY = 'Prefer read/edit/write for file changes. If a file operation returns FS_STALE_VERSION, read the current file, rebase your intended change onto the new content, and retry.'
+Prefer read/edit/write for file changes. If a file operation returns FS_STALE_VERSION, read the current file, rebase your intended change onto the new content, and retry. Bash, formatters, code generators, and scripts are not fully protected by the filesystem version guard; coordinate them explicitly and have the Lead review the final diff and run tests.
 
-/** Guidance present only when bash is visible. */
-const BASH_POLICY = 'Bash, formatters, code generators, and scripts are not fully protected by the filesystem version guard; coordinate them explicitly and have the Lead review the final diff and run tests.'
-
-/** Guidance for the Team tool set itself. */
-const TEAM_POLICY = 'Use send_message for quiet information that must not start an idle teammate. Use followup_task when the target should run another turn. A delivered peer item starts with its stable message id and sender name. A successful send is already durable even when its result says queued; do not resend it. Shared-task workflow is list, get, claim with the current revision, perform the work, then complete. Task readiness never starts an owner. Before wait_agent, use list_agents and make sure another required member is running or provisioning; use followup_task first when the required member is inactive. wait_agent observes only changes after that call starts, never wakes a member, and returns noProgress immediately when no other member can produce a change. Re-list after wakeup or timeout. The Lead must wait for required teammates before giving the final answer.'
-
-const TEAM_POLICY_TOOLS = [
-  'spawn_teammate',
-  'send_message',
-  'followup_task',
-  'list_agents',
-  'wait_agent',
-  'interrupt_agent',
-  'team_task_create',
-  'team_task_list',
-  'team_task_get',
-  'team_task_update',
-] as const
+Use the target returned by spawn_teammate or list_agents for send_message and interrupt_agent, or as owner when assigning or filtering shared tasks. send_message steers a running target at its nearest step boundary and starts or resumes an inactive target. inactive means no turn is executing; it does not describe task completion, success, failure, or waiting for other agents. provisioning means member creation is in progress; failed means member creation failed. A delivered peer item starts with its stable message id and sender name. A successful send is already durable even when its result says queued; do not resend it. Shared-task workflow is list, get, claim with the current revision, perform the work, then complete. Task readiness never starts an owner. Before wait_agent, use list_agents and make sure another required member is running or provisioning; use send_message first when the required member is inactive. wait_agent observes only changes after that call starts, never wakes a member, and returns noProgress immediately when no other member can produce a change. Re-list after wakeup or timeout. The Lead must wait for required teammates before giving the final answer.`
 
 const ACTIVE_WAIT_STATUSES: ReadonlySet<TeamMemberView['status']> = new Set(['running', 'provisioning'])
-const NO_ACTIVE_PEER_MESSAGE = 'No other Team member is running or provisioning. wait_agent cannot make progress or wake inactive teammates. Re-list with list_agents and team_task_list, then use followup_task to wake each required inactive teammate before waiting again.'
+const NO_ACTIVE_PEER_MESSAGE = 'No other Team member is running or provisioning. wait_agent cannot make progress or wake inactive teammates. Re-list with list_agents and team_task_list, then use send_message to wake each required inactive teammate before waiting again.'
 
 /**
- * One roster row, matching `TeamMemberView`. The Lead pseudo-row omits the
+ * One model-facing roster row. The Lead pseudo-row omits the
  * teammate-only provisioning fields, so only identity, role, status, and
  * diagnostics are required.
  */
@@ -66,10 +48,9 @@ const MEMBER_VIEW_SCHEMA = {
   type: 'object',
   additionalProperties: false,
   properties: {
-    id: { type: 'string', required: true },
-    name: { type: 'string', required: true },
+    target: { type: 'string', required: true },
     role: { type: 'string', required: true, enum: ['lead', 'teammate'] },
-    status: { type: 'string', required: true, enum: ['running', 'idle', 'inactive', 'provisioning', 'failed'] },
+    status: { type: 'string', required: true, enum: ['running', 'inactive', 'provisioning', 'failed'] },
     description: { type: 'string' },
     provider: { type: 'string' },
     context: { type: 'string', enum: ['fresh', 'fork'] },
@@ -77,6 +58,12 @@ const MEMBER_VIEW_SCHEMA = {
     diagnostics: { type: 'array', required: true, items: { type: 'string' } },
   },
 } as const
+
+/** Expose the member name as its model-facing target. */
+function modelMember(member: TeamMemberView): InferValue<typeof MEMBER_VIEW_SCHEMA> {
+  const { id: _id, name, ...details } = member
+  return { target: name, ...details }
+}
 
 /** One shared task, matching the public `TeamTaskView`. */
 const TASK_VIEW_SCHEMA = {
@@ -136,7 +123,7 @@ const INTERRUPT_VALUE_SCHEMA = {
   type: 'object',
   additionalProperties: false,
   properties: {
-    previousStatus: { type: 'string', required: true, enum: ['running', 'idle', 'inactive'] },
+    previousStatus: { type: 'string', required: true, enum: ['running', 'inactive'] },
   },
 } as const
 
@@ -181,19 +168,8 @@ function install(agent: Agent, ctx: Context, config: Required<Config>): () => vo
   try {
     register(scoped.systemPrompt.section({
       name: 'team:policy',
-      order: 60,
-      text: (context) => {
-        if (!TEAM_POLICY_TOOLS.every(tool => scoped.tools.get(tool, context.scope) !== undefined)) return ''
-        const membership = ctx.agentTeams.membership(agent)
-        const policies = [POLICY_PREFIX]
-        if (['read', 'edit', 'write'].every(tool => scoped.tools.get(tool, context.scope) !== undefined)) {
-          policies.push(FILE_POLICY)
-        }
-        if (scoped.tools.get('bash', context.scope) !== undefined) policies.push(BASH_POLICY)
-        policies.push(TEAM_POLICY)
-        policies.push(`Your Team role is ${membership.role}; your Team name is ${membership.name}; Team id is ${membership.id}.`)
-        return policies.join('\n\n')
-      },
+      order: scoped.systemPrompt.getSectionOrder('TEAM_POLICY'),
+      text: POLICY,
     }))
 
     register(scoped.tools.register(defineTool({
@@ -213,48 +189,53 @@ function install(agent: Agent, ctx: Context, config: Required<Config>): () => vo
       async execute(args, exec) {
         const agent = callingAgent(exec.agent, 'spawn_teammate')
         const context = args.context ?? 'fresh'
-        return await ctx.agentTeams.spawnTeammate(agent, {
+        const result = await ctx.agentTeams.spawnTeammate(agent, {
           name: args.name,
           description: args.description,
-          prompt: [{ type: 'text', text: args.prompt }],
+          prompt: [
+            { type: 'text', text: `<system-reminder>
+You are teammate "${args.name.trim()}".
+Your Team Lead is named "lead".
+Use list_agents({}) to find your teammates and their names.
+To message your Team Lead, use send_message({ target: "lead", message: "..." }).
+To message another teammate, use send_message({ target: "<teammate name>", message: "..." }).
+</system-reminder>
+
+` },
+            { type: 'text', text: args.prompt },
+          ],
           context,
           provider: context === 'fork' ? config.forkProvider : config.freshProvider,
+          signal: exec.signal,
+        })
+        return { member: modelMember(result.member) }
+      },
+    })))
+
+    register(scoped.tools.register(defineTool({
+      name: 'send_message',
+      description: 'Send one durable message to another Team member. A running target receives it at the nearest step boundary; an inactive target starts or resumes a turn.',
+      parameters: {
+        target: { type: 'string', required: true, description: 'Member target returned by spawn_teammate or list_agents, including lead.' },
+        message: { type: 'string', required: true, description: 'Self-contained message for the target.' },
+      },
+      output: jsonOutput(SEND_VALUE_SCHEMA),
+      execute(args, exec) {
+        return ctx.agentTeams.sendMessage(callingAgent(exec.agent, 'send_message'), {
+          target: args.target,
+          content: [{ type: 'text', text: args.message }],
           signal: exec.signal,
         })
       },
     })))
 
-    const messageTool = (toolName: 'send_message' | 'followup_task', delivery: 'quiet' | 'wakeup'): void => {
-      register(scoped.tools.register(defineTool({
-        name: toolName,
-        description: delivery === 'quiet'
-          ? 'Send durable information to another Team member without starting an idle member.'
-          : 'Send a durable follow-up task to another Team member and start a turn when needed.',
-        parameters: {
-          target: { type: 'string', required: true, description: 'Team member name, or lead.' },
-          message: { type: 'string', required: true, description: 'Self-contained message for the target.' },
-        },
-        output: jsonOutput(SEND_VALUE_SCHEMA),
-        execute(args, exec) {
-          return ctx.agentTeams.sendMessage(callingAgent(exec.agent, toolName), {
-            target: args.target,
-            content: [{ type: 'text', text: args.message }],
-            delivery,
-            signal: exec.signal,
-          })
-        },
-      })))
-    }
-    messageTool('send_message', 'quiet')
-    messageTool('followup_task', 'wakeup')
-
     register(scoped.tools.register(defineTool({
       name: 'list_agents',
-      description: 'List the Lead and every durable teammate with current runtime status.',
+      description: 'List the Lead and every durable teammate with an addressable target and current availability. inactive means no turn is executing, not a task result. provisioning and failed describe member creation.',
       parameters: {},
       output: jsonOutput(MEMBER_LIST_VALUE_SCHEMA),
-      async execute(_args, exec) {
-        return Promise.resolve(ctx.agentTeams.listMembers(callingAgent(exec.agent, 'list_agents')))
+      execute(_args, exec) {
+        return Promise.resolve(ctx.agentTeams.listMembers(callingAgent(exec.agent, 'list_agents')).map(modelMember))
       },
     })))
 
@@ -297,14 +278,11 @@ function install(agent: Agent, ctx: Context, config: Required<Config>): () => vo
       name: 'interrupt_agent',
       description: 'Interrupt one teammate\'s current turn while preserving its pending inbox. Team Lead only.',
       parameters: {
-        target: { type: 'string', required: true, description: 'Teammate name.' },
+        target: { type: 'string', required: true, description: 'Teammate target returned by spawn_teammate or list_agents.' },
       },
       output: jsonOutput(INTERRUPT_VALUE_SCHEMA),
-      async execute(args, exec) {
-        return Promise.resolve(ctx.agentTeams.interrupt(
-          callingAgent(exec.agent, 'interrupt_agent'),
-          args.target,
-        ))
+      execute(args, exec) {
+        return Promise.resolve(ctx.agentTeams.interrupt(callingAgent(exec.agent, 'interrupt_agent'), args.target))
       },
     })))
 
@@ -341,7 +319,7 @@ function install(agent: Agent, ctx: Context, config: Required<Config>): () => vo
           enum: ['pending', 'in_progress', 'completed'],
           description: 'Optional exact status filter.',
         },
-        owner: { type: 'string', description: 'Optional member-name filter; use unowned for tasks without an owner.' },
+        owner: { type: 'string', description: 'Optional member target from spawn_teammate or list_agents, matching ownerName; use unowned for tasks without an owner.' },
         ready: { type: 'boolean', description: 'Optional readiness filter.' },
         cursor: { type: 'integer', description: 'Zero-based result offset. Defaults to 0.' },
         limit: { type: 'integer', description: 'Number of rows, 1 through 100. Defaults to 50.' },
@@ -395,7 +373,7 @@ function install(agent: Agent, ctx: Context, config: Required<Config>): () => vo
         description: { type: 'string', description: 'Replacement details for edit.' },
         blocked_by: { type: 'array', items: { type: 'string' }, description: 'Complete blocker list for set_dependencies.' },
         write_scopes: { type: 'array', items: { type: 'string' }, description: 'Replacement advisory write scopes for edit.' },
-        owner: { type: 'string', description: 'Member name for Lead-only reassign; omit to unassign.' },
+        owner: { type: 'string', description: 'Member target from spawn_teammate or list_agents for Lead-only reassign; omit to unassign.' },
       },
       output: jsonOutput(TASK_VIEW_SCHEMA),
       async execute(args, exec) {

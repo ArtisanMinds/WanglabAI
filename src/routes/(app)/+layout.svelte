@@ -61,6 +61,12 @@
 		}
 	}
 
+	let settingsModule: Promise<typeof import('$lib/components/chat/SettingsModal.svelte') | null> | null = null;
+	const loadSettings = () => settingsModule ??= loadOverlay(
+		() => import('$lib/components/chat/SettingsModal.svelte'),
+		() => { settingsModule = null; showSettings.set(false); }
+	);
+
 	const clearChatInputStorage = () => {
 		const chatInputKeys = Object.keys(localStorage).filter((key) => key.startsWith('chat-input'));
 		if (chatInputKeys.length > 0) {
@@ -245,7 +251,7 @@
 </script>
 
 {#if $showSettings}
-	{#await loadOverlay(() => import('$lib/components/chat/SettingsModal.svelte'), () => showSettings.set(false)) then module}
+	{#await loadSettings() then module}
 		{#if module}<svelte:component this={module.default} bind:show={$showSettings} />{/if}
 	{/await}
 {/if}

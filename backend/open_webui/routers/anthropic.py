@@ -86,10 +86,6 @@ def _model_name(value: Any) -> str:
     return re.sub(r"[^a-z0-9]+", "-", str(value or "").strip().lower()).strip("-")
 
 
-def _is_claude_opus_4_8(model: Any) -> bool:
-    return "claude-opus-4-8" in _model_name(model)
-
-
 def _is_claude_opus_4_7(model: Any) -> bool:
     return "claude-opus-4-7" in _model_name(model)
 
@@ -107,8 +103,7 @@ def _is_claude_adaptive_model(model: Any) -> bool:
     return any(
         marker in name
         for marker in (
-            "claude-fable-5",
-            "claude-opus-4-8",
+            "claude-opus-5",
             "claude-opus-4-7",
             "claude-opus-4-6",
             "claude-sonnet-4-6",
@@ -117,7 +112,7 @@ def _is_claude_adaptive_model(model: Any) -> bool:
 
 
 def _claude_effort_for_api(model: Any, effort: str) -> str:
-    if (_is_claude_opus_4_8(model) or _is_claude_opus_4_7(model)) and effort == "max":
+    if _is_claude_opus_4_7(model) and effort == "max":
         return "xhigh"
     return effort
 

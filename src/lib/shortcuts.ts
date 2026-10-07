@@ -107,7 +107,7 @@ export function matchShortcut(event: KeyboardEvent): Shortcut | undefined {
 				|| keys.includes('shift') !== event.shiftKey
 				|| keys.includes('alt') !== event.altKey) return false;
 			const key = event.code === 'Semicolon' ? ';' : event.key.toLowerCase();
-			return keys.includes(key);
+			return keys.find(value => !['mod', 'shift', 'alt'].includes(value)) === key;
 		});
 	})?.[0];
 }

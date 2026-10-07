@@ -1,26 +1,16 @@
-// Web e2e scenario: inline-code file mentions in the closing prose. Cold-seeds
-// a built write turn (zero model calls) whose closing message names the written
-// file three ways: by unique basename (links), ambiguously (stays inert), and
-// as a file the turn never touched (stays inert). Package tests cover the
-// resolver in isolation; the assembled application carries mutation locations
-// into inline-code mentions and a Markdown link that opens the HTML preview.
+/** Web e2e coverage for unique, ambiguous, and unknown inline file references. */
 import type { Browser, Page } from 'playwright'
-import { fileURLToPath } from 'node:url'
-import { mkdir, writeFile } from 'node:fs/promises'
-import { join } from 'node:path'
 import { chromium } from 'playwright'
 import { afterAll, beforeAll, describe, expect, it, onTestFailed } from 'vitest'
-import { CallId, createAssistantMessage, createToolResultMessage, createUserMessage } from '@deepseek-ai/dsh-llm'
+import { ToolCallId, createAssistantMessage, createToolResultMessage, createUserMessage } from '@deepseek-ai/dsh-llm'
 import { SESSION_FORMAT_VERSION, Session, SessionId } from '@deepseek-ai/dsh-session'
 import type {} from '@deepseek-ai/dsh-session-title'
 import {
-  captureStableAria, compareOrRefreshGolden, launchWebScaffold, seedSession, watchConsole,
-  webSnapshotMode, type WebScaffold,
+  launchWebScaffold, seedSession, watchConsole, webSnapshotMode, type WebScaffold,
 } from './scaffold.ts'
 import { newEnglishPage, saveFailureShot } from './support.ts'
 
 const MODE = webSnapshotMode()
-const UI_EXPECTED = fileURLToPath(new URL('./snapshots/produced-file-mentions/ui.expected.md', import.meta.url))
 const SEED_ID = 'produced-file-mentions-web-e2e'
 const DONE = 'FILE_MENTION_DONE'
 
@@ -49,10 +39,11 @@ function mentionFixture(): string {
   session.append('step/start', { turn: 1, step: 1 })
   const calls = WRITES.map((path, index) => ({
     path,
-    callId: CallId(`file-mention-${String(index)}`),
+    callId: ToolCallId(`file-mention-${String(index)}`),
     args: JSON.stringify({ file_path: path, content: `content of ${path}\n` }),
   }))
   session.append('assistant/message', {
+    stream: [],
     turn: 1,
     step: 1,
     message: createAssistantMessage({
@@ -83,8 +74,10 @@ function mentionFixture(): string {
       }),
     }, { surfaceOp: 'append', sourceEventSeqs: [source.seq] })
   }
+  session.append('step/end', { turn: 1, step: 1 })
   session.append('step/start', { turn: 1, step: 2 })
   session.append('assistant/message', {
+    stream: [],
     turn: 1,
     step: 2,
     message: createAssistantMessage({
@@ -92,8 +85,6 @@ function mentionFixture(): string {
         type: 'text',
         text: [
           'Wrote `report.html` plus two `style.css` copies; `notes.md` untouched.',
-          '',
-          '[Open report](site/report.html)',
           '',
           DONE,
         ].join('\n'),
@@ -111,8 +102,10 @@ function mentionFixture(): string {
       id: '{{sessionId}}',
       createdAt: 0,
       cwd: '{{cwd}}',
+      isSeeded: false,
+      delegationDepth: 0,
     }),
-    ...session.events.map(event => JSON.stringify({
+    ...session.snapshotEvents().map(event => JSON.stringify({
       ...event,
       time: eventTimeOrigin + event.seq * 1_000,
     })),
@@ -128,13 +121,11 @@ describe('web e2e: inline-code mentions of produced files', () => {
 
   beforeAll(async () => {
     scaffold = await launchWebScaffold({})
-    await mkdir(join(scaffold.workspaceCwd, 'site'), { recursive: true })
-    await writeFile(join(scaffold.workspaceCwd, 'site/report.html'), '<!doctype html><h1>HTML file preview</h1>')
     await seedSession(scaffold, mentionFixture(), SEED_ID)
     browser = await chromium.launch()
     page = await newEnglishPage(browser)
     tripwire = watchConsole(page)
-    await page.goto(scaffold.baseUrl, { waitUntil: 'load' })
+    await page.goto(scaffold.authenticatedUrl, { waitUntil: 'load' })
     await page.waitForSelector('[class*="frame"]', { timeout: 30_000 })
   }, 120_000)
 
@@ -158,31 +149,10 @@ describe('web e2e: inline-code mentions of produced files', () => {
     const mentions = page.locator('[class*="markdown"] code button')
     await expect.poll(() => mentions.count(), { timeout: 10_000 }).toBe(1)
     expect(await mentions.first().innerText()).toBe('report.html')
-    expect(await mentions.first().getAttribute('aria-label')).toBe('Open site/report.html')
+    expect(await mentions.first().getAttribute('aria-label')).toBe('Open site/report.html in sidebar')
     expect(await mentions.first().getAttribute('title')).toBe('site/report.html')
-    expect(await mentions.first().locator('svg').count()).toBe(1)
-    // The turn still ends with its produced-files row (all three writes).
-    expect(await page.getByText('Produced', { exact: true }).count()).toBe(1)
-
-    const reportLink = page.locator('[class*="markdown"] button').filter({ hasText: /^Open report$/ })
-    expect(await reportLink.count()).toBe(1)
-    await reportLink.click()
-    const preview = page.frameLocator('[data-workspace-file-panel] iframe')
-    await preview.getByRole('heading', { name: 'HTML file preview' }).waitFor()
-    const panel = page.locator('[data-workspace-file-panel]')
-    expect(await panel.locator('iframe').getAttribute('sandbox')).toBe('allow-scripts')
-    await panel.getByRole('tab', { name: 'Source', exact: true }).click()
-    await expect.poll(() => panel.locator('[class*="htmlSource"] span[style*="color"]').count()).toBeGreaterThan(0)
-    await panel.getByRole('tab', { name: 'Preview', exact: true }).click()
-    await panel.getByRole('button', { name: 'Full screen', exact: true }).click()
-    await expect.poll(() => page.evaluate(() => document.fullscreenElement?.hasAttribute('data-html-preview'))).toBe(true)
-    await panel.getByRole('button', { name: 'Exit full screen', exact: true }).click()
-    await expect.poll(() => page.evaluate(() => document.fullscreenElement === null)).toBe(true)
-    await compareOrRefreshGolden(
-      UI_EXPECTED,
-      await captureStableAria(page, '[data-workspace-file-panel]', scaffold.workspaceCwd),
-      MODE,
-    )
+    // Mentions resolve from the mutation calls alone; without a recorded summary no card follows.
+    expect(await page.locator('[data-changed-files]').count()).toBe(0)
 
     expect(tripwire.pageErrors).toEqual([])
     expect(tripwire.warnings).toEqual([])

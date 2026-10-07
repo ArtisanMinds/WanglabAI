@@ -1,40 +1,96 @@
+---
+description: "Model selection for the Web GUI: the /model popup and the composer model seat over one per-session provider-grouped directory; for users and maintainers of model routing."
+kind: "package-reference"
+---
+
 # @deepseek-ai/dsh-client-ui-model-selection
 
 English | [中文](README.zh.md)
 
-The model menu is capped at 352px with compact row spacing. Price previews separate input and output with `|` in both languages.
+Desktop product events use the optional [product analytics service](../product-analytics/README.md); ordinary Web interactions are excluded.
 
-Native image models replace Effort with the existing menu's Quality and Aspect ratio controls. The Host advertises 1K/2K and supported ratios. New chats and image model selections use the user's last accepted quality, defaulting to 1K, with Auto ratio. Explicit ratios persist only for the selected Session and model; image selections omit reasoning effort. Auto follows the reference dimensions for GPT Image and Gemini, otherwise a square; Grok receives its native Auto value. Returned dimensions remain provider-controlled. See the [image routing decision](../../../.agents/notes/implemented/feature/2026-08-21-wangh-embedded-conversation-controls.md#native-image-routes).
+## Summary
 
-Accepted model, effort, quality, and ratio selections return to the root menu while updating the selected model projection. The trigger or an outside click closes the menu. A selection completing after dismissal keeps the menu closed and leaves focus outside it.
+Image models show quality choices (1K, 2K, or 4K) and aspect ratios only when each control is enabled in the model capability settings. Both controls default to disabled; disabled controls use 1K quality and automatic aspect ratio (`auto`, shown as Auto). Image models do not display reasoning effort. The hover card shows high-resolution output and adjustable size beside pricing in the card's text color. Text models show input and output prices; image models omit zero input prices. The model menu retains its 352px desktop width and fits narrow viewports. Provider icons appear only in group headings; ordinary and pinned model rows show text/image input and output modality icons.
 
-The model list opens with the current model centered in its own viewport, including when the first directory arrives after opening. Catalog refreshes preserve manual scrolling until the list reopens. Keyboard navigation starts from the checked row, and scrolling at the menu's edges does not move the conversation.
+Embedded model switches publish the selected catalog name, description, and model or group icon together, including models added after the page opened.
 
-Embedded model-selection messages identify their Session. The embedding accepts them only for its current Session outside navigation, preserving the active draft's model when an older directory finishes loading. The Host serializes blank-session creation and initial model selection before returning its model directory.
+The Web GUI lets users switch the model and reasoning effort for an existing session through either the `/model` popup or the composer's model control. Both surfaces present the same provider-grouped choices, and the selected model determines the available effort names and default. A complete selection applies to the next request; a running step keeps the model and effort it started with. If the selected model is unavailable, the composer stays disabled until the user selects an available model or that exact model becomes available again.
 
-WangH's embedded directory uses administrator display groups, with unassigned models under `Default`. The host supplies group order, group icons, model order, and visibility. Each row shows configured text/image inputs followed by text/image outputs; supported glyphs use the primary label color and unsupported glyphs use the dimmed color. Tooltips identify the direction and modality, adding a status only for unsupported modalities. Image-output runs share the Harness composer and transcript, disable tools in the backend, and offer no reasoning levels. The top-right header icon opens Manage models.
+## Table of Contents
 
-Hover previews show the model description and published base input/output rates from the same static table as the host's market. Request-priced models show zero input and their per-request output amount. The selector neither retrieves New API prices nor calculates charges. The user-scoped directory revision includes input/output declarations and published prices, invalidating cached rows when administrators change them. Video is omitted until native video input is supported; image-generation routes always accept text prompts. [Decision](../../../.agents/notes/implemented/bug-fix/2026-09-12-embedded-conversation-state.md).
+- [Use this package](#use-this-package)
+- [Understand the implementation](#understand-the-implementation)
+- [Further Exploration](#further-exploration)
+- [Model Experience](#model-experience)
+- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Dev Note](#dev-note)
 
-Model selection plugin, browser half: the composer's named `conversation.input.model` seat reads one per-session directory owned by `ModelDirectoryResolver` (`ctx.modelDirectories`). It loads the session's advisory directory through `session.models` and submits through `session.selectModel`. The compact composer trigger opens a two-level Model/Effort menu: models stay provider-grouped, while the selected exact model supplies its adapter-owned effort names, descriptions, and default. Model selection is intentionally absent from the Command menu because the composer owns that control.
+-----
 
-A cold directory loads on mount so the trigger can resolve its model. An embedded WangH session with a matching cached model row renders its directory and model identity immediately, then refreshes from the Host to restore that user's latest reasoning preference. Creating a new chat does not wait on `session.models` before showing the selected model. Remounts and menu opens reuse that Session's successful result for 60 seconds; retries bypass this window. Selection still reaches the Host for authorization and validation.
+<a id="use-this-package"></a>
+## Use this package
 
-A mounted selector reloads when its resident directory resets to idle, so returning to a new chat resolves the default model without a pointer gesture. Loads wait for pending selections before querying or reusing the directory. Transport failures end both loading and selecting states, preserve the prior selection, and permit retry. Image-option changes and unchanged reasoning preferences retain the catalog objects and avoid rewriting the directory cache.
+DeepSeek account and API-key routes appear as separate provider groups, each exposing the same configured model catalog.
 
-The Host-reported provider/model/reasoning `ModelSelection` is the single selection fact, but it is echoed only when the exact provider/model pair remains in the advertised groups; an absent catalog row leaves the routable selection intact while the trigger prompts `Select model`, no stale row is synthesized, and no Effort row is shown until the user picks an advertised model. Directory loads and selections share a generation counter so an older response never overwrites a newer one; a connection reset preserves the visible projection while refetching the Host-restored selection. Provider-local metadata failures list inline while usable groups stay selectable, and selection failures retain the prior selection and directory.
+The unselected model label uses the same regular weight as an available model name and retains the saved reasoning effort caption for existing and new sessions; effort editing requires an available model. Clicking the unselected trigger opens the model list directly; Escape closes it.
 
-When the Host reports that no adapter serves the session's route (`session.models.routable`), this plugin raises a composer block through `ctx.conversation.blocks` and the input goes inert with this plugin's own copy; recovering clears it without a reload. It follows `routable` and nothing else: a `null` — before the first load, or after one failed — never blocks, or a slow Host would lock a working composer, and catalog membership never blocks either, because a route serving a model it stopped advertising is missing from the groups yet perfectly usable. The trigger's own `Select model` fallback still covers that case, which is display, not a gate.
+Mount this plugin alongside `ui-conversation` and the commands package; the composer then shows the model seat next to the pending indicator, and `/model` opens the same directory as a popup. While the seat's menu is open, `↑`/`↓` move focus through root and effort rows, or move the model-list highlight without leaving search. Enter and Tab settle the highlighted model or focused row; Escape and `Shift+Tab` leave a drilled pane first and otherwise close back to the trigger. Drilling focuses model search when shown, otherwise the current model or effort row, and going back lands on the cell that opened the pane left. The composer shows the catalog name while the selected model is available, and the localized selection prompt when the model or provider is removed, including account sign-out. The stored provider, model, and reasoning effort remain unchanged.
 
-Directories are per-session, resolved lazily through `ctx.modelDirectories.directoryFor(sessionId, context)`, and disposed with the supplied session context. Session contributions pass their binding context directly, including during initial construction. Addressed subagent sessions do not expose the selector, and their directory rejects loads, selections, and reconnect refreshes, because ordinary Agent-bound model RPCs would activate persisted child history outside the direct-parent continuation path.
+Mouse selection uses native browser clicks, including their cancellation behavior; a press alone never selects. Opening the root menu focuses its trigger, and clicking the trigger again closes the menu and returns focus there. Root rows and the search-clear button show the same fill for keyboard focus and hover, without a native outline. Selecting a model or effort returns focus to the trigger without a focus ring; leaving the trigger or reopening the menu restores its normal focus indication. While a selection from either entry is pending, focus stays on the trigger, the trigger shows a spinner in place of its chevron, and each row whose value the selection carries shows one in place of its check; a rejected selection leaves the menu open. Tab returns to model search with the current model highlighted when search is shown, otherwise to the current row.
 
-Every resident directory refetches directly on forwarded `llm/adapters-updated` and `settings/document-updated` owner events. Provider topology, provider catalogs, and the default selection therefore converge without the Host or client runtime deriving a separate model-change alias.
+### Model and effort
 
-The `/client` exports are the plugin body (`apply`/`inject`), `ModelDirectoryResolver`, `ModelDirectory` with its state fields, and the seat's injected face type.
+The button's model menu shows search only when its full catalog contains more than four models; smaller catalogs focus the current model or first row and support keyboard navigation directly. The `/model` command always keeps its search field. Both search fields match model names case-insensitively, including nonconsecutive characters in order; leading and trailing spaces are ignored. Within each provider, prefix matches come first, followed by alignment score and then catalog order. Empty groups are hidden. Empty catalogs and queries without matches are announced through a status region. Search keeps focus while arrow keys cycle the highlighted result across provider groups; Enter or Tab selects it. Left and right arrows keep their native caret behavior. Opening highlights the current model or the first available row, and editing the query resets the highlight to the first result. Reopening the model pane clears the query.
 
+Model and reasoning-effort names use weight 400 (regular) in the composer menu, including the selected item. The search field follows the command popup's compact treatment with transparent background and border in both palettes, with no leading icon and a caption-tone placeholder. The clear button appears for a nonempty query and restores the full list with focus in the search field.
+
+Both entries group models by provider, with DeepSeek Account first and DeepSeek second; third-party providers retain their catalog order. Both use the shared, asynchronously observed sticky headings from [ui-primitives](../ui-primitives/README.md#understand-the-implementation): transparent at rest, with the theme's 94%-opaque fill only while pinned, and `md` corners outside macOS Desktop. The composer menu shows model and effort names only. Navigation chevrons use `--dsw-alias-menu-icon`. The `/model` popup shows provider names as group headings and model names as rows, without repeating the provider on each row or showing catalog descriptions. Its search placeholder, no-match text, and empty-catalog text use the same localized labels as the composer model menu. The popup applies the selected model's default effort; the composer can then choose any advertised effort. An adapter without reasoning metadata leaves the Effort row absent; there is no arbitrary effort input.
+
+The composer replaces the model and effort text with the Models icon when the expanded controls cannot share one line, and restores the text when space permits. The full selection remains available in the trigger's accessible name, tooltip, and menu.
+
+### Unroutable sessions
+
+Catalog availability does not block sending with a saved selection; request execution reports missing credentials or unavailable models. Refreshes and refresh failures retain the last displayed selection and groups. A Host reset clears that display. Sign-out hides the account provider from the picker while preserving the saved provider/model ID and reasoning effort. Signing in restores the catalog name when that model is available again. Existing session logs remain unchanged.
+
+### Selection failures
+
+When another writer owns the Session, model-selection failures tell the user to quit other running DSH instances and retry.
+
+-----
+
+<a id="understand-the-implementation"></a>
+## Understand the implementation
+
+Menus use the shared `MenuSurface` material, including the macOS backing for background blur; custom content follows the [menu rules](../../../docs/web-styling.md#component-rules).
+
+<details>
+<summary>Implementation internals — click to expand</summary>
+
+The composer `ModelSelect` and `/model` option builder share [provider ordering](src/client/provider-order.ts), while both searches use `rankByName` within each provider. The command supplies optional groups and `searchMode: 'fuzzy-label'` through the [popupSelect API](../ui-commands/README.md#use-this-package); both entries use `MenuGroup` and rebuild its sticky observer when the rendered groups change. The command popup fills the composer overlay, while the button retains its compact menu.
+
+Two entries over ONE per-session directory owned by `ModelDirectoryResolver` (`ctx.modelDirectories`): the `/model` popupSelect contribution (registered through `ctx.commandUi`) and the composer's named `conversation.input.model` seat both load the session's available directory through `session.models` and submit through `session.selectModel` via the same `ModelDirectory` instance, so a switch made in either entry is what the other shows next. Directory loads and selections share a generation counter so an older response never overwrites a newer one. The directory publishes the latest submitted selection as `pending` until it settles or a connection reset invalidates it; a connection reset drops every resident projection and repulls the Host-restored selection before display. Directories are per-session, resolved lazily, and disposed with the session scope; addressed subagent sessions expose neither entry. Every resident directory refetches directly on forwarded `llm/adapters-updated`, `settings/document-updated`, and credential update events.
+
+</details>
+
+-----
+
+<a id="further-exploration"></a>
+## Further Exploration
+
+Read these pages when the model surface is not enough. They move from the browser surfaces to the command popup shell and the selection contract.
+
+- [ui-commands](../ui-commands/README.md) — the popupSelect shell the `/model` contribution registers into.
+- [ui-conversation](../ui-conversation/README.md) — declares the composer's `conversation.input.model` seat.
+- [dsh-agent-default-model](../../core/agent-default-model/README.md) — the default-model service for sessions that never choose.
+- [Client package map](../README.md) — adjacent browser UI packages.
+
+-----
+
+<a id="model-experience"></a>
 ## Model Experience
 
-Indirectly, through the `session.selectModel` RPC available to ordinary sessions, the composer submits the complete `ModelSelection` that the Host snapshots at the next prompt-assembly boundary, so the following request uses the selected provider, model, and effort while a running step keeps its assembled selection; the selection becomes durable only when the existing request header records a request that consumes it, and menu interaction adds no prompt content.
+Indirectly, through the `session.selectModel` selection both entries submit: the Host snapshots the complete `ModelSelection` at the next prompt-assembly boundary and owns the model-visible effect, while a running step keeps its assembled selection.
 
 #### KV Cache effect
 
@@ -42,6 +98,20 @@ Switching the route can reduce or invalidate provider-side cache reuse for subse
 
 ## Known Limitations and Deferred Work
 
-- **No create-time or addressed-subagent selection** — the selector requires an existing ordinary session's Agent; there is no draft-phase model choice to fold into session creation, and subagent continuation deliberately exposes no independent model-selection contract.
+<a id="known-limitations-and-deferred-work"></a>
+
+These limits define the current model surface. They are current package constraints, not a general model-router comparison or a task backlog.
+
+- **No create-time or addressed-subagent selection** — both entries require an existing ordinary session's Agent; there is no draft-phase model choice to fold into session creation, and subagent continuation deliberately exposes no independent model-selection contract.
 - **Directory names are presentation-only** — selection and persistence use provider/model/effort ids; a provider whose catalog or exact-model metadata lookup fails lists as an unselectable failure row until reload.
 - **No arbitrary effort input** — the composer offers only the exact model's adapter-advertised levels; an adapter without reasoning metadata leaves the Effort row absent.
+
+<a id="dev-note"></a>
+### Dev Note
+
+<details>
+<summary>Working context for maintainers — click to expand</summary>
+
+None.
+
+</details>

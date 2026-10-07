@@ -44,6 +44,7 @@
 	import { WEBUI_BASE_URL, WEBUI_BUILD_HASH } from '$lib/constants';
 	import { bestMatchingLanguage, removeDetails } from '$lib/utils';
 	import { setTextScale } from '$lib/utils/text-scale';
+	import { completionNotificationContent } from '$lib/utils/chatNotification';
 	import { applyChatActivity, applyChatTitle, applyChatUpdatedAt, reconcileChatStates, resetChatState } from '$lib/utils/chatState';
 
 	import NotificationToast from '$lib/components/NotificationToast.svelte';
@@ -228,13 +229,14 @@
 		}
 		const displayTitle =
 			data.title || $chats.find((chat) => chat.id === event.chat_id)?.title || $i18n.t('New Chat');
-		const displayContent = removeDetails(data.content ?? '', [
+		const displayContent = completionNotificationContent(removeDetails(data.content ?? '', [
 			'reasoning',
 			'code_interpreter',
 			'tool_calls'
-		]).trim().slice(0, 280) || $i18n.t(failed ? 'Response failed' : 'Response complete');
+		]), $i18n.t(failed ? 'Response failed' : 'Response complete'), $i18n.t('Image generated'));
 		toast.custom(NotificationToast, {
 			componentProps: {
+				chatId: event.chat_id,
 				onClick: () => goto(`/c/${event.chat_id}`),
 				content: displayContent,
 				title: displayTitle

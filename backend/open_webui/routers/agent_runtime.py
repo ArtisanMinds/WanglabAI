@@ -8,6 +8,7 @@ import time
 from contextlib import asynccontextmanager
 from datetime import timedelta
 from types import SimpleNamespace
+from pathlib import PurePosixPath
 from typing import Any, AsyncIterator, Literal, Optional
 
 from fastapi import APIRouter, Header, HTTPException, Query, Request, status
@@ -87,6 +88,7 @@ class ExecutorRouteForm(BaseModel):
     run_id: StrictStr = Field(min_length=1, max_length=200)
     persistent_terminal: bool = False
     sandbox_mode: Literal["read-only", "workspace-write", "danger-full-access"] = "workspace-write"
+    target_path: Optional[StrictStr] = Field(default=None, min_length=1, max_length=4096)
 
 
 def _executor_cwd(run) -> str:
@@ -111,6 +113,28 @@ def _executor_cwd(run) -> str:
             detail="Agent run executor workspace is outside its private root",
         )
     return normalized
+
+
+def _executor_target_cwd(user, session, cwd: str, target: str | None, mode: str) -> str:
+    """Select an owned current-folder root for one explicit execution target."""
+    if target is None or mode == "danger-full-access":
+        return cwd
+    path = PurePosixPath(target)
+    if (
+        not path.is_absolute() or "\x00" in target or "\\" in target
+        or ".." in target.split("/")
+        or not path.is_relative_to(AGENT_WORKSPACE_ROOT)
+        or path.is_relative_to(cwd)
+    ):
+        return cwd
+    from open_webui.routers.agent_files import shared_folder_workspace_scope
+
+    scope = shared_folder_workspace_scope(user, session.chat_id)
+    if scope is None:
+        return cwd
+    roots = (scope.root, *(source.root for source in scope.sources))
+    approved = [root for root in roots if root != AGENT_WORKSPACE_ROOT and path.is_relative_to(root)]
+    return max(approved, key=len) if approved else cwd
 
 
 @asynccontextmanager
@@ -264,6 +288,14 @@ async def resolve_executor_route(
         )
     route_url, route_key = direct_route
     cwd = _executor_cwd(run)
+    approved_cwd = await asyncio.to_thread(
+        _executor_target_cwd, user, session, cwd, form_data.target_path, form_data.sandbox_mode,
+    )
+    if approved_cwd != cwd:
+        from open_webui.routers.agent_files import validate_executor_workspace_root
+
+        await validate_executor_workspace_root(request, user, approved_cwd, terminal_context_id=context_id)
+    cwd = approved_cwd
     expires_at = int(time.time()) + 120
     return {
         "url": route_url,
@@ -309,7 +341,7 @@ async def execute_harness_tool(
             status_code=status.HTTP_409_CONFLICT,
             detail="Tool session does not match the Agent run",
         )
-    if run.status not in ACTIVE_RUN_STATUSES:
+    if run.status not in ACTIVE_RUN_STATUSES or getattr(run, "cancel_requested", False):
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="Agent run is no longer accepting tool calls",
@@ -337,7 +369,22 @@ async def execute_harness_tool(
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT, detail="Invalid Agent run payload"
         )
-    raw_tool_ids = form_payload.get("tool_ids")
+    image_tool = form_data.tool_id == "builtin:generate_image"
+    if image_tool:
+        authorization_event = await asyncio.to_thread(
+            Agents.get_event_by_dedupe_key, run.id, "tools:authorization", user_id=user.id
+        )
+        authorization_data = getattr(authorization_event, "data", None)
+        if (
+            form_data.name != "generate_image"
+            or not isinstance(authorization_data, dict)
+            or authorization_data.get("session_id") != run.harness_session_id
+            or "generate_image" not in authorization_data.get("tools", [])
+        ):
+            raise HTTPException(403, detail="Image generation is not enabled for this run")
+    elif form_data.name == "generate_image":
+        raise HTTPException(403, detail="Image generation requires its session capability")
+    raw_tool_ids = [form_data.tool_id] if image_tool else form_payload.get("tool_ids")
     if not isinstance(raw_tool_ids, list) or any(
         not isinstance(value, str) or not value for value in raw_tool_ids
     ):
@@ -420,14 +467,24 @@ async def execute_harness_tool(
                 receipt, form_data, arguments_digest, run.harness_session_id
             )
 
-        try:
-            loaded = await get_tools(request, tool_ids, user, extra_params)
-        except Exception as error:
-            log.warning("Could not resolve WangH tools for run %s: %s", run.id, error)
-            raise HTTPException(
-                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                detail="WangH tool registry is unavailable",
-            ) from error
+        if image_tool:
+            from open_webui.routers.agents import execute_image_generation_tool
+
+            async def generate_image(**arguments):
+                return await execute_image_generation_tool(
+                    request, run, user, arguments, call_id=form_data.call_id
+                )
+
+            loaded = {form_data.name: {"tool_id": form_data.tool_id, "callable": generate_image}}
+        else:
+            try:
+                loaded = await get_tools(request, tool_ids, user, extra_params)
+            except Exception as error:
+                log.warning("Could not resolve WangH tools for run %s: %s", run.id, error)
+                raise HTTPException(
+                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                    detail="WangH tool registry is unavailable",
+                ) from error
 
         selected = loaded.get(form_data.name)
         if selected is None:
@@ -460,6 +517,19 @@ async def execute_harness_tool(
             "session_id": run.harness_session_id,
             "arguments_digest": arguments_digest,
         }
+        if image_tool:
+            started_key = f"tool-executor:{form_data.call_id}:started"
+            started = await asyncio.to_thread(
+                Agents.get_event_by_dedupe_key, run.id, started_key, user_id=user.id
+            )
+            if started is not None:
+                raise HTTPException(409, detail="Image generation was already submitted; retrying this call cannot create another charge")
+            await asyncio.to_thread(
+                Agents.append_event, run.id, "tool.executor.started", receipt_data,
+                dedupe_key=started_key, ignorable=True,
+                lease_owner=getattr(run, "lease_owner", None),
+                lease_generation=getattr(run, "lease_generation", None),
+            )
         try:
             result = callable_tool(**form_data.arguments)
             if inspect.isawaitable(result):

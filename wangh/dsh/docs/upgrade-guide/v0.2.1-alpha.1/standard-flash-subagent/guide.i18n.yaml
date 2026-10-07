@@ -1,0 +1,16 @@
+# Bilingual-pair consistency record for guide.md (docs/i18n/README.md): per heading
+# section, a hash of its English and Chinese blocks outside code blocks and generated regions.
+# After editing either side, bring the other along and re-record with:
+#   pnpm run verify-translation-pairing --write docs/upgrade-guide/v0.2.1-alpha.1/standard-flash-subagent/guide.md
+/:
+  en: 52ecdb612f562112
+  zh: 8f4679132d8158cb
+/standard-subagents-default-to-deepseek-flash:
+  en: 4a660e9ba13f0451
+  zh: 89362e88302c7f42
+/standard-subagents-default-to-deepseek-flash/change:
+  en: 0d9da9552865bcf1
+  zh: 0a93f0435498d172
+/standard-subagents-default-to-deepseek-flash/migration:
+  en: 7aebf50c9c060366
+  zh: 2fe98c70ac8d6985

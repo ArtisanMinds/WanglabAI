@@ -24,6 +24,8 @@ export interface LlmCallConfig {
   provider: string
   model: string
   reasoningEffort?: ReasoningEffortId
+  /** Native image choices recorded with the request header. */
+  imageGeneration?: { resolution: '1K' | '2K' | '4K'; aspectRatio: string }
   temperature?: number
   maxTokens?: number
   stop?: string[]
@@ -51,6 +53,8 @@ export function callConfigEquals(a: LlmCallConfig, b: LlmCallConfig): boolean {
     a.provider !== b.provider
     || a.model !== b.model
     || a.reasoningEffort !== b.reasoningEffort
+    || a.imageGeneration?.resolution !== b.imageGeneration?.resolution
+    || a.imageGeneration?.aspectRatio !== b.imageGeneration?.aspectRatio
     || a.temperature !== b.temperature
     || a.maxTokens !== b.maxTokens
   ) return false
@@ -75,43 +79,4 @@ export function markAgentLoopRequest<T extends GenerateOptions>(request: T): T {
  */
 export function isAgentLoopRequest(request: GenerateOptions): boolean {
   return AGENT_LOOP_REQUESTS.has(request)
-}
-
-/**
- * Deep-freeze a value in place with an iterative traversal, guarding cycles,
- * so later mutation throws without imposing a JavaScript call-stack depth cap.
- * {@link AbortSignal} objects are deliberately skipped because they are the
- * request's live cancellation channel and freezing them breaks abort.
- * @param value - the value to freeze in place.
- * @returns the same value, frozen.
- */
-export function deepFreeze<T>(value: T): T {
-  const seen = new WeakSet<object>()
-  const pending: (
-    | { kind: 'visit'; node: unknown }
-    | { kind: 'property'; source: Record<string, unknown>; key: string }
-  )[] = [{ kind: 'visit', node: value }]
-  while (pending.length > 0) {
-    const task = pending.pop()
-    /* v8 ignore next -- the loop condition guarantees one pending task. */
-    if (task === undefined) continue
-    if (task.kind === 'property') {
-      pending.push({ kind: 'visit', node: task.source[task.key] })
-      continue
-    }
-    const node = task.node
-    if (node === null || typeof node !== 'object') continue
-    if (node instanceof AbortSignal) continue
-    if (seen.has(node)) continue
-    seen.add(node)
-    Object.freeze(node)
-    const keys = Object.keys(node)
-    for (let index = keys.length - 1; index >= 0; index--) {
-      const key = keys[index]
-      /* v8 ignore next -- the loop is bounded by the captured key count. */
-      if (key === undefined) continue
-      pending.push({ kind: 'property', source: node as Record<string, unknown>, key })
-    }
-  }
-  return value
 }

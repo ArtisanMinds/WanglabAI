@@ -2,8 +2,8 @@
 import { Context } from '@deepseek-ai/cordis'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { SlotRegistry } from '@deepseek-ai/dsh-client-runtime/client'
-import type { DirectoryListing } from '@deepseek-ai/dsh-client-runtime/client'
+import type { DirectoryListing } from '@deepseek-ai/dsh-api-remotes/client'
+import { SlotRegistry } from '@deepseek-ai/dsh-client-ui-renderer/client'
 import { LocaleRuntime } from '@deepseek-ai/dsh-client-locale/client'
 import { usePinnedBrowserLanguages } from '@deepseek-ai/dsh-client-test-runtime'
 import type { DirectoryFlowOwnerProps } from '@deepseek-ai/dsh-client-ui-workspace/client'
@@ -24,10 +24,7 @@ const homeListing: DirectoryListing = {
   path: HOME,
   home: HOME,
   crumbs: [{ name: '/', path: '/', hidden: false }, { name: 'u', path: HOME, hidden: false }],
-  entries: [
-    { name: 'Documents', path: `${HOME}/Documents`, hidden: false, kind: 'directory' },
-    { name: 'notes.txt', path: `${HOME}/notes.txt`, hidden: false, kind: 'file', size: 12 },
-  ],
+  entries: [{ name: 'Documents', path: `${HOME}/Documents`, hidden: false }],
   truncated: false,
 }
 
@@ -37,7 +34,7 @@ async function bench() {
   ctx.provide('locale', new LocaleRuntime(ctx))
   const listDirectory = vi.fn(async (): Promise<DirectoryListing> => homeListing)
   const createDirectory = vi.fn(async (path: string, name: string) => `${path}/${name}`)
-  ctx.provide('workspaces', { listDirectory, createDirectory } as never)
+  ctx.provide('uiWorkspace', { listDirectory, createDirectory } as never)
   const slots = ctx.get('slots') as SlotRegistry
   const declare = () => slots.register({
     name: 'root',
@@ -56,7 +53,7 @@ function owner(overrides: Partial<DirectoryFlowOwnerProps> = {}): DirectoryFlowO
 
 describe('directory-picker-browse client half', () => {
   it('declares the services it drives', () => {
-    expect(inject).toEqual(['slots', 'workspaces', 'locale'])
+    expect(inject).toEqual(['slots', 'uiWorkspace', 'locale'])
   })
 
   it('fills both directory-flow holes for declarations before or after apply, and leaves with its fiber', async () => {
@@ -213,19 +210,6 @@ describe('directory-picker-browse client half', () => {
     expect(props.onError).not.toHaveBeenCalled()
   })
 
-  it('keeps regular files out of the directory-only workspace picker', async () => {
-    const view = render(
-      <BrowseDirectoryFlow
-        {...owner()}
-        listDirectory={vi.fn(async () => homeListing)}
-        createDirectory={vi.fn(async () => '')}
-        t={key => key}
-      />,
-    )
-    await waitFor(() => { expect(view.getByRole('button', { name: 'Documents' })).toBeTruthy() })
-    expect(view.queryByRole('button', { name: 'notes.txt' })).toBeNull()
-  })
-
   it('renders nothing while the flow is closed', () => {
     const view = render(
       <BrowseDirectoryFlow
@@ -240,8 +224,6 @@ describe('directory-picker-browse client half', () => {
 })
 
 describe('directory-picker-browse node half', () => {
-  // The invariant companion is mounted by the vitest-wide invariant host on
-  // every Context this suite creates; its registration is covered there.
   it('the node apply is an inert loader seat', () => {
     expect(() => { nodeApply() }).not.toThrow()
   })

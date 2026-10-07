@@ -47,6 +47,41 @@ def test_restore_reverses_a_soft_delete(workspace: Path):
     assert not (workspace / ".wangh-trash" / ("b" * 32)).exists()
 
 
+def test_trashed_file_preview_retains_bytes_and_enforces_workspace(workspace, monkeypatch):
+    monkeypatch.delenv("OPEN_TERMINAL_API_KEY", raising=False)
+    scope = workspace / ".folders/notes"
+    scope.mkdir(parents=True)
+    source = scope / "report.md"
+    source.write_bytes(b"# Original source\n")
+    trash_id = "d" * 32
+    gateway._trash_workspace_entry(str(source), trash_id, str(scope))
+    request = SimpleNamespace(headers={})
+    response = asyncio.run(gateway.download_trash_entry(request, trash_id, str(scope)))
+    assert Path(response.path).read_bytes() == b"# Original source\n"
+    assert response.filename == "report.md"
+    with pytest.raises(HTTPException) as error:
+        asyncio.run(gateway.download_trash_entry(request, trash_id, str(workspace / ".folders/other")))
+    assert error.value.status_code == 403
+    gateway._purge_trash_entries([trash_id], str(scope))
+    with pytest.raises(HTTPException) as error:
+        asyncio.run(gateway.download_trash_entry(request, trash_id, str(scope)))
+    assert error.value.status_code == 404
+
+
+def test_trashed_file_preview_rejects_symlink_payload(workspace, monkeypatch):
+    monkeypatch.delenv("OPEN_TERMINAL_API_KEY", raising=False)
+    scope = workspace / ".folders/notes"
+    scope.mkdir(parents=True)
+    (scope / "target.txt").write_text("private")
+    source = scope / "link.txt"
+    source.symlink_to(scope / "target.txt")
+    trash_id = "e" * 32
+    gateway._trash_workspace_entry(str(source), trash_id, str(scope))
+    with pytest.raises(HTTPException) as error:
+        asyncio.run(gateway.download_trash_entry(SimpleNamespace(headers={}), trash_id, str(scope)))
+    assert error.value.status_code == 404
+
+
 def test_storage_counts_named_workspaces_and_their_trash_but_excludes_default(workspace, monkeypatch):
     monkeypatch.setenv("AGENT_WORKSPACE_QUOTA_SCOPE", "projects")
     monkeypatch.setenv("AGENT_WORKSPACE_QUOTA_BYTES", "1024")

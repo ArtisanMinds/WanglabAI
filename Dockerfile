@@ -9,7 +9,10 @@ FROM ${OPEN_TERMINAL_BASE_IMAGE} AS open-terminal-source
 
 USER root
 RUN rm -r /app/open_terminal /usr/local/lib/python3.12/site-packages/open_terminal
-COPY wangh/open-terminal/open_terminal /usr/local/lib/python3.12/site-packages/open_terminal
+COPY wangh/open-terminal/pyproject.toml wangh/open-terminal/README.md /tmp/wangh-open-terminal/
+COPY wangh/open-terminal/open_terminal /tmp/wangh-open-terminal/open_terminal/
+RUN python3 -m pip install --no-cache-dir --no-deps /tmp/wangh-open-terminal \
+    && rm -r /tmp/wangh-open-terminal
 COPY wangh/open-terminal/entrypoint.sh /app/entrypoint.sh
 RUN chmod 0755 /app/entrypoint.sh \
     && chmod -R a+rX /usr/local/lib/python3.12/site-packages/open_terminal \
@@ -44,22 +47,25 @@ COPY wangh/dsh/vendor ./vendor
 COPY wangh/dsh/packages ./packages
 COPY wangh/dsh/apps ./apps
 COPY wangh/dsh/native ./native
+COPY wangh/dsh/python/sdk-runtime ./python/sdk-runtime
+COPY wangh/dsh/benchmarks ./benchmarks
 COPY wangh/dsh/patches ./patches
 COPY wangh/dsh/scripts ./scripts
 COPY wangh/dsh/website ./website
 
 RUN --mount=type=cache,id=wanglab-dsh-pnpm,target=/root/.local/share/pnpm/store \
     pnpm install --frozen-lockfile
-RUN pnpm --dir native/landlock-run build:native \
-    && launcher="$(find native/landlock-run/packages -path '*/bin/landlock-run' -type f -print -quit)" \
+RUN pnpm --dir native/system build:native \
+    && launcher="native/system/packages/$(node -p 'process.platform + "-" + process.arch')/bin/landlock-run" \
     && test -n "$launcher" \
     && install -m 0755 "$launcher" /opt/landlock-run
-RUN pnpm build:lib:host
-RUN pnpm build:lib:client
-RUN pnpm build:web
+COPY wangh/deploy/upstreams.json /opt/wangh-upstreams.json
+COPY wangh/dsh/snapshots ./snapshots
+RUN DSH_CLIENT_COMMIT_HASH="$(node -p 'require("/opt/wangh-upstreams.json").sources.dsh.commit')" \
+    DSH_CLIENT_TITLE=WanglabAI pnpm run build
 RUN pnpm --config.inject-workspace-packages=true \
     --config.dangerously-allow-all-builds=true \
-    deploy --filter @deepseek-ai/dsh --prod /opt/dsh-runtime
+    deploy --filter dsh-python-runtime-closure --prod /opt/dsh-runtime
 RUN test -n "$(find /opt/dsh-runtime/node_modules/.pnpm \
     -path '*/node_modules/@deepseek-ai/dsh-web-frontend/dist/index.html' \
     -print -quit)"
@@ -94,8 +100,8 @@ COPY --chown=user:user --from=dsh-build /opt/dsh-runtime /opt/dsh-runtime
 COPY --chown=user:user --from=dsh-build /opt/deepseek-harness/vendor/cosmokit /opt/deepseek-harness/vendor/cosmokit
 COPY --chown=user:user --from=dsh-build /opt/deepseek-harness/vendor/schemastery /opt/deepseek-harness/vendor/schemastery
 COPY --from=dsh-build /opt/landlock-run /opt/landlock-run
-RUN ln -s /opt/dsh-runtime/lib/bin.js /usr/local/bin/dsh \
-    && chmod 0755 /opt/dsh-runtime/lib/bin.js \
+RUN ln -s /opt/dsh-runtime/node_modules/@deepseek-ai/dsh/lib/bin.js /usr/local/bin/dsh \
+    && chmod 0755 /opt/dsh-runtime/node_modules/@deepseek-ai/dsh/lib/bin.js \
     && for package_scope in deepseek-ai vscode wanglab-ai; do \
          mkdir -p "/opt/dsh-runtime/node_modules/@$package_scope"; \
          for package_dir in /opt/dsh-runtime/node_modules/.pnpm/@${package_scope}+*/node_modules/@${package_scope}/*; do \
@@ -111,6 +117,7 @@ RUN ln -s /opt/dsh-runtime/lib/bin.js /usr/local/bin/dsh \
     && ln -s /opt/dsh-runtime/node_modules /opt/wangh/node_modules
 
 COPY --chown=user:user --chmod=0644 wangh/runtime/gateway.py ./gateway.py
+COPY --chown=user:user --chmod=0644 wangh/runtime/wanglab-gateway-auth.mjs ./wanglab-gateway-auth.mjs
 COPY --chown=user:user --chmod=0644 wangh/runtime/wanglab-executor-fs.mjs ./wanglab-executor-fs.mjs
 COPY --chown=user:user --chmod=0644 wangh/runtime/wanglab-executor-subprocess.mjs ./wanglab-executor-subprocess.mjs
 COPY --chown=user:user --chmod=0644 wangh/runtime/wanglab-executor-spill.mjs ./wanglab-executor-spill.mjs
@@ -135,7 +142,7 @@ EXPOSE 8000
 HEALTHCHECK --interval=15s --timeout=5s --start-period=30s --retries=5 \
     CMD curl --silent --fail http://127.0.0.1:8000/health >/dev/null
 ARG BUILD_HASH
-ARG BUILD_VERSION=0.7.0
+ARG BUILD_VERSION=0.8.0
 LABEL org.opencontainers.image.title="WanglabAI DSH Worker" \
       org.opencontainers.image.description="Shared native DSH worker and WangH gateway" \
       org.opencontainers.image.version=${BUILD_VERSION} \
@@ -162,6 +169,10 @@ RUN cp /app/entrypoint.sh /app/open-terminal-entrypoint.sh \
         chromium \
         fonts-noto-cjk \
         libreoffice-impress \
+        libreoffice-writer \
+        libreoffice-calc \
+        fonts-crosextra-caladea \
+        fonts-crosextra-carlito \
         poppler-utils \
         tesseract-ocr \
         tesseract-ocr-chi-sim \
@@ -196,7 +207,7 @@ EXPOSE 8000
 HEALTHCHECK --interval=15s --timeout=5s --start-period=20s --retries=5 \
     CMD curl --silent --fail http://127.0.0.1:8000/health >/dev/null
 ARG BUILD_HASH
-ARG BUILD_VERSION=0.7.0
+ARG BUILD_VERSION=0.8.0
 LABEL org.opencontainers.image.title="WanglabAI Executor" \
       org.opencontainers.image.description="Per-user OpenTerminal and WangH execution gateway" \
       org.opencontainers.image.version=${BUILD_VERSION} \
@@ -278,7 +289,7 @@ RUN chmod 0755 /app/unified-entrypoint.sh /app/ensure-provider-config.py /app/he
     && chown -R user:user /app/backend /app/build /app/agent-runtime /app/VERSION_NOTES.md /app/package.json
 
 ARG BUILD_HASH
-ARG BUILD_VERSION=0.7.0
+ARG BUILD_VERSION=0.8.0
 ENV PYTHONPATH=/app/backend \
     HOME=/home/user \
     PORT=8080 \

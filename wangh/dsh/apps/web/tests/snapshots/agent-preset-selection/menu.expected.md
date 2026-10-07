@@ -1,5 +1,0 @@
-- menu:
-  - menuitem "Work Multi-step work Tasks, goals, and background jobs":
-    - text: Work Multi-step work Tasks, goals, and background jobs
-    - img
-  - menuitem "Chat Quick Development Shell, files, and code"

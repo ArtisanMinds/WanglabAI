@@ -120,7 +120,7 @@ describe('SQLite search predicate compilation', () => {
     })
     expect(buildSessionWhere([{ kind: 'id', values: [SessionId('a'), SessionId('b')] }])).toEqual({
       sql: 'session_id IN (SELECT value FROM json_each(?))',
-      params: ['["a","b"]'],
+      params: [JSON.stringify([SessionId('a'), SessionId('b')])],
       predicateCount: 1,
     })
     expect(buildSessionWhere([{ kind: 'cwd', values: [] }])).toEqual({

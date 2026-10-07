@@ -8,13 +8,11 @@
 import type { Context } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 import type { ContentBlock } from '@deepseek-ai/dsh-llm'
-import type { JsonValue } from '@deepseek-ai/dsh-session'
+import type { JsonValue } from '@deepseek-ai/dsh-util-values'
 import type { SubagentProvider } from '@deepseek-ai/dsh-subagent'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import type { ToolCallView, ToolResultView } from '@deepseek-ai/dsh-tools'
 import type { WorkflowResult, WorkflowRun } from '@deepseek-ai/dsh-workflow'
-// Declaration merge only: makes ctx.systemPrompt visible for section registration.
-import type {} from '@wanglab-ai/wangh-system-prompt'
 
 export const name = 'tool-ralph'
 export const inject = ['tools', 'workflowEngine', 'subagents', 'systemPrompt']
@@ -406,7 +404,7 @@ export function apply(ctx: Context, config: Config): void {
   const resolved = resolveConfig(config)
   ctx.systemPrompt.section({
     name: 'tool:ralph',
-    order: 116,
+    order: ctx.systemPrompt.getSectionOrder('TOOL_RALPH'),
     text: context => ctx.tools.get('ralph', context.scope) === undefined
       ? ''
       : ['get_goal', 'create_goal', 'update_goal', 'subagent', 'workflow']

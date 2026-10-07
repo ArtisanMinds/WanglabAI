@@ -1,6 +1,7 @@
-/* The owner positions this pointer-inert invitation within its drop region. */
+/* Drag events must keep reaching the page so the owner's enter/leave count
+   stays balanced. */
 .mask {
-  position: absolute;
+  position: fixed;
   inset: 0;
   z-index: 1000;
   display: flex;

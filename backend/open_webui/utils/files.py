@@ -15,6 +15,7 @@ from open_webui.models.files import Files
 from open_webui.routers.files import upload_file_handler
 from open_webui.utils.access_control.files import has_access_to_file
 from open_webui.utils.chat_id import is_saved_chat_id
+from open_webui.utils.upload_limits import MAX_UPLOAD_BYTES
 import asyncio
 import logging
 import mimetypes
@@ -61,10 +62,14 @@ def validate_external_image_url(url: str):
 
 
 def _download_external_image(url: str, headers=None):
-    """Download an image, allowing bounded same-origin redirects and HTTPS upgrades."""
+    """Download at most the upload limit, allowing same-origin redirects and HTTPS upgrades."""
+    request_headers = requests.structures.CaseInsensitiveDict(headers or {})
+    request_headers["Accept-Encoding"] = "identity"
     for attempt in range(4):
         validate_external_image_url(url)
-        response = requests.get(url, headers=headers, allow_redirects=False, timeout=30)
+        response = requests.get(
+            url, headers=request_headers, allow_redirects=False, timeout=30, stream=True
+        )
         try:
             if response.is_redirect:
                 target = urllib.parse.urljoin(url, response.headers["Location"])
@@ -88,14 +93,27 @@ def _download_external_image(url: str, headers=None):
                 continue
 
             response.raise_for_status()
-            if not 200 <= response.status_code < 300 or not response.content:
+            if not 200 <= response.status_code < 300:
                 raise ValueError("Image download returned no content")
+            encodings = response.headers.get("Content-Encoding", "").split(",")
+            if any(encoding.strip().lower() not in ("", "identity") for encoding in encodings):
+                raise ValueError("Compressed image responses are not supported")
+            declared_length = response.headers.get("Content-Length", "")
+            if declared_length.isdecimal() and int(declared_length) > MAX_UPLOAD_BYTES:
+                raise ValueError("Image download exceeds upload size limit")
             content_type = response.headers.get("Content-Type", "").split(";", 1)[0].strip().lower()
             if not content_type.startswith("image/"):
                 content_type = _guess_image_content_type(url)
             if not content_type:
                 raise ValueError("URL does not point to an image")
-            return response.content, content_type
+            image_data = bytearray()
+            for chunk in response.iter_content(chunk_size=64 * 1024):
+                if len(image_data) + len(chunk) > MAX_UPLOAD_BYTES:
+                    raise ValueError("Image download exceeds upload size limit")
+                image_data.extend(chunk)
+            if not image_data:
+                raise ValueError("Image download returned no content")
+            return bytes(image_data), content_type
         finally:
             response.close()
 
@@ -326,6 +344,29 @@ def _guess_image_content_type(url: str) -> Optional[str]:
     if ext in IMAGE_EXTENSIONS:
         return mimetypes.types_map.get(ext, "image/png")
     return None
+
+
+def normalize_generated_image_text(content: str) -> str:
+    """Recognize image-only provider replies before the shared file conversion.
+
+    Called only for image generation results, never for ordinary chat links.
+    Existing Markdown images and surrounding prose retain their original form.
+    """
+    existing_images = {match.group(2) for match in MARKDOWN_IMAGE_URL_PATTERN.finditer(content)}
+
+    def replace(match):
+        line = match.group(0).strip()
+        link = re.fullmatch(r"\[([^\]\n]*)\]\(([^\s]+)\)", line)
+        url = link.group(2) if link else line.removeprefix("<").removesuffix(">")
+        if not re.fullmatch(r"(?:https?://[^\s<>]+|data:image/[\w.+-]+;base64,[A-Za-z0-9+/=]+)", url):
+            return match.group(0)
+        if url in existing_images or (not url.startswith("data:image/") and not _guess_image_content_type(url)):
+            return match.group(0)
+        # Escaped parentheses retain the URL without closing the Markdown image early.
+        url = url.replace("(", "%28").replace(")", "%29")
+        return f"![Generated Image]({url})"
+
+    return re.sub(r"^[^\n]+$", replace, content, flags=re.MULTILINE)
 
 
 def _image_download_url(url: str) -> str:

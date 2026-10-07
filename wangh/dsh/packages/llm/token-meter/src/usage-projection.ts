@@ -3,23 +3,14 @@
  */
 
 import { z } from 'zod'
-import type { ProviderCost, TokenUsage } from '@deepseek-ai/dsh-llm'
+import { lastAssistantStreamChunk, type ProviderCost, type TokenUsage } from '@deepseek-ai/dsh-llm'
+import type {} from '@deepseek-ai/dsh-llm-retry/types'
+import type {} from '@deepseek-ai/dsh-compaction/types'
+import { SessionSeq } from '@deepseek-ai/dsh-session'
 import type { SessionEvent } from '@deepseek-ai/dsh-session'
 import type { ProjectionDefinition } from '@deepseek-ai/dsh-session-projection'
 import type { ContextPressureProjection, TokenUsageProjection } from './projection.ts'
 import { foldSurfaceProjection } from './surface-projection.ts'
-import type { ShadowPriceClaim } from './surface-projection.ts'
-
-interface UsageSample {
-  turn: number
-  step: number
-  buckets: TokenUsageProjection
-}
-
-interface TokenUsageState {
-  totals: TokenUsageProjection
-  last: UsageSample | null
-}
 
 const zeroBuckets = (): TokenUsageProjection => ({
   uncachedInputTokens: 0,
@@ -37,11 +28,6 @@ const bucketsFrom = (usage: TokenUsage): TokenUsageProjection => ({
   reasoningTokens: usage.reasoningTokens ?? 0,
 })
 
-/**
- * Select the provider's most authoritative reported charge without changing
- * its representation. New API/provider adapters may expose more than one
- * compatible field; the precedence is intentional and mirrors settlement.
- */
 const providerCostFrom = (usage: TokenUsage): ProviderCost | undefined =>
   usage.totalCost ?? usage.totalPrice ?? usage.cost
 
@@ -65,126 +51,145 @@ const addReplacing = (
   reasoningTokens: totals.reasoningTokens - (previous?.reasoningTokens ?? 0) + next.reasoningTokens,
 })
 
-// Old DSH gateways/checkpoints did not carry reasoningTokens. Accept that
-// legacy wire value at the boundary and normalize it to the complete current
-// projection so every consumer can rely on a five-bucket payload.
 const projectionSchema = z.object({
   uncachedInputTokens: z.number().int().nonnegative(),
   outputTokens: z.number().int().nonnegative(),
   cacheReadTokens: z.number().int().nonnegative(),
   cacheWriteTokens: z.number().int().nonnegative(),
-  reasoningTokens: z.number().int().nonnegative().optional(),
+  reasoningTokens: z.number().int().nonnegative(),
   latestProviderCost: z.union([z.number(), z.string()]).optional(),
-}).strict().transform(value => ({
-  ...value,
-  reasoningTokens: value.reasoningTokens ?? 0,
-})) as unknown as z.ZodType<TokenUsageProjection>
+}).strict().transform(({ latestProviderCost, ...buckets }) => ({
+  ...buckets,
+  ...latestProviderCost === undefined ? {} : { latestProviderCost },
+}))
 
-// Cast for the optional values: under exactOptionalPropertyTypes zod infers
-// `number | undefined` where the interface declares absent-or-number fields.
-const pressureSchema = z.object({
-  pressureTokens: z.number().int().nonnegative().optional(),
-  projectedTokens: z.number().int().nonnegative().optional(),
-  contextWindow: z.number().int().positive().optional(),
+/**
+ * The token-usage unit's state schema — the one definition of the state
+ * shape; the state type is inferred from it.
+ */
+const tokenUsageStateSchema = z.object({
+  totals: projectionSchema,
+  last: z.object({
+    turn: z.number().int().nonnegative(),
+    step: z.number().int().nonnegative(),
+    buckets: projectionSchema,
+  }).nullable(),
+}).strict()
+
+type TokenUsageState = z.infer<typeof tokenUsageStateSchema>
+
+const pressureSchema: z.ZodType<ContextPressureProjection> = z.object({
+  compacting: z.literal(true).optional(),
   lastCompaction: z.object({
     beforeTokens: z.number().int().nonnegative(),
     afterTokens: z.number().int().nonnegative(),
   }).strict().optional(),
-}).strict() as unknown as z.ZodType<ContextPressureProjection>
+
+  pressureTokens: z.number().int().nonnegative().optional(),
+  projectedTokens: z.number().int().nonnegative().optional(),
+  contextWindow: z.number().int().positive().optional(),
+}).strict().transform(({ pressureTokens, projectedTokens, contextWindow, lastCompaction, compacting }) => ({
+  ...compacting === undefined ? {} : { compacting },
+  ...lastCompaction === undefined ? {} : { lastCompaction },
+  ...pressureTokens === undefined ? {} : { pressureTokens },
+  ...projectedTokens === undefined ? {} : { projectedTokens },
+  ...contextWindow === undefined ? {} : { contextWindow },
+}))
 
 /** Prompt-side pressure of one request: input plus cache traffic, no output. */
 const pressureFrom = (usage: TokenUsage): number =>
   usage.inputTokens + (usage.cacheReadTokens ?? 0) + (usage.cacheWriteTokens ?? 0)
 
-/** The usage a chunk or finalized message reports for its step, if any. */
-const usageOf = (event: SessionEvent): TokenUsage | undefined =>
-  event.type === 'assistant/chunk' && event.data.chunk.type === 'usage'
-    ? event.data.chunk.usage
-    : event.type === 'assistant/message'
-      ? event.data.usage
-      : undefined
-
-/**
- * Context-occupancy state: the two independent last-wins records plus the
- * O(1) running surface total needed to carry the newest sample forward.
- */
-interface ContextPressureState {
-  contextWindow?: number
-  pressureTokens?: number
-  /** Running heuristic total over the current surface ({@link foldSurfaceProjection}). */
-  surfaceTokens: number
-  /** {@link surfaceTokens} at the newest usage sample; absent until one lands. */
-  sampledSurfaceTokens?: number
-  /** Shadow price armed by the immediately preceding metering event. */
-  claim?: ShadowPriceClaim
-  compaction?: { id: SessionEvent<'compaction/start'>['data']['compactionId']; beforeTokens: number }
-  lastCompaction?: { beforeTokens: number; afterTokens: number }
+/** The usage one durable Assistant settlement reports for its attempt, if any. */
+function usageOf(event: SessionEvent): TokenUsage | undefined {
+  if (event.type === 'assistant/message' && event.data.usage !== undefined) return event.data.usage
+  if (event.type !== 'assistant/message' && event.type !== 'assistant/attempt') return undefined
+  return lastAssistantStreamChunk(event.data.stream, 'usage')?.usage
 }
 
+declare module '@deepseek-ai/dsh-session-projection/types' {
+  interface SessionProjectionStateMap {
+    tokenUsage: TokenUsageState
+    contextPressure: ContextPressureState
+  }
+}
+
+/** The context-pressure state schema and source of its inferred type. */
+const contextPressureStateSchema = z.object({
+  lastCompaction: z.object({
+    beforeTokens: z.number().int().nonnegative(),
+    afterTokens: z.number().int().nonnegative(),
+  }).strict().optional(),
+  compaction: z.object({
+    id: z.string(),
+    beforeTokens: z.number().int().nonnegative(),
+  }).strict().optional(),
+
+  contextWindow: z.number().int().positive().optional(),
+  pressureTokens: z.number().int().nonnegative().optional(),
+  surfaceTokens: z.number().int().nonnegative(),
+  sampledSurfaceTokens: z.number().int().nonnegative().optional(),
+  claim: z.object({
+    start: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).transform(SessionSeq),
+    end: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).transform(SessionSeq),
+    tokens: z.number().int().nonnegative(),
+  }).optional(),
+}).strict()
+
+type ContextPressureState = z.infer<typeof contextPressureStateSchema>
+
+/** Occupancy after the signed surface movement since the last provider sample. */
 function projectedPressure(state: ContextPressureState): number | undefined {
-  if (state.pressureTokens === undefined || state.sampledSurfaceTokens === undefined) return undefined
-  return Math.max(0, state.pressureTokens + state.surfaceTokens - state.sampledSurfaceTokens)
+  return state.pressureTokens === undefined || state.sampledSurfaceTokens === undefined
+    ? undefined
+    : Math.max(0, state.pressureTokens + state.surfaceTokens - state.sampledSurfaceTokens)
 }
 
 /**
  * Token-meter's session projection unit.
  *
- * Usage chunks provide an early sample that survives a later request failure;
- * an assistant message provides the final sample for the same turn/step. A
- * repeated sample replaces that step's earlier value instead of double
- * counting it. The single `last` slot relies on the session-log invariant
- * that usage reports for one turn/step are adjacent: once a later step begins,
- * a legal log never reports usage for an earlier step again.
+ * Each v2 Assistant settlement contributes the last usage sample embedded in
+ * its stream. `llm/retry-started` closes the replacement slot so the retried
+ * attempt adds to the total.
  */
-export const tokenUsageProjectionDefinition:
-ProjectionDefinition<'tokenUsage', TokenUsageState> = {
+export const tokenUsageProjectionDefinition = {
   key: 'tokenUsage',
-  schema: projectionSchema,
+  stateVersion: 3,
+  stateSchema: tokenUsageStateSchema,
   init: () => ({ totals: zeroBuckets(), last: null }),
   apply: (state, event) => {
-    let turn: number
-    let step: number
-    let usage: TokenUsage
-    if (event.type === 'assistant/chunk' && event.data.chunk.type === 'usage') {
-      ;({ turn, step } = event.data)
-      usage = event.data.chunk.usage
-    } else if (event.type === 'assistant/message' && event.data.usage !== undefined) {
-      ;({ turn, step, usage } = event.data)
-    } else {
+    if (event.type === 'llm/retry-started') {
+      return state.last?.turn === event.data.turn && state.last.step === event.data.step
+        ? { ...state, last: null }
+        : state
+    }
+    if (event.type !== 'assistant/message' && event.type !== 'assistant/attempt') {
       return state
     }
+    const sample = usageOf(event)
+    if (sample === undefined) return state
+    const { turn, step } = event.data
+    const usage: TokenUsage = sample
 
     const buckets = bucketsFrom(usage)
-    const providerCost = providerCostFrom(usage)
     const previous = state.last !== null
       && state.last.turn === turn
       && state.last.step === step
       ? state.last.buckets
       : undefined
-    // A duplicate token sample is normally a no-op, but a provider may attach
-    // its final charge only to the trailing assistant/message. Preserve that
-    // explicit value even when the token buckets are unchanged.
+    const providerCost = providerCostFrom(usage)
     if (previous !== undefined && bucketsEqual(previous, buckets)) {
       if (providerCost === undefined || providerCost === state.totals.latestProviderCost) return state
-      return {
-        ...state,
-        totals: { ...state.totals, latestProviderCost: providerCost },
-      }
+      return { ...state, totals: { ...state.totals, latestProviderCost: providerCost } }
     }
-
-    const nextTotals = addReplacing(state.totals, previous, buckets)
-    if (providerCost !== undefined) nextTotals.latestProviderCost = providerCost
-
+    const totals = addReplacing(state.totals, previous, buckets)
     return {
-      totals: nextTotals,
+      totals: providerCost === undefined ? totals : { ...totals, latestProviderCost: providerCost },
       last: { turn, step, buckets },
     }
   },
-  view: state => state.totals,
-  // The internal state now carries the latest provider cost. Invalidating old
-  // cache rows makes replay rebuild the complete cost-aware projection safely.
-  stateVersion: 3,
-}
+  wire: { viewSchema: projectionSchema, view: state => state.totals },
+} satisfies ProjectionDefinition<'tokenUsage', TokenUsageState>
 
 /**
  * Token-meter's context-occupancy projection unit.
@@ -207,10 +212,10 @@ ProjectionDefinition<'tokenUsage', TokenUsageState> = {
  * BEFORE the same event joins the surface, so an `assistant/message` anchors
  * against the surface its own request saw.
  */
-export const contextPressureProjectionDefinition:
-ProjectionDefinition<'contextPressure', ContextPressureState> = {
+export const contextPressureProjectionDefinition = {
   key: 'contextPressure',
-  schema: pressureSchema,
+  stateVersion: 6,
+  stateSchema: contextPressureStateSchema,
   init: () => ({ surfaceTokens: 0 }),
   apply: (state, event) => {
     const fold = foldSurfaceProjection(state.claim, event)
@@ -238,9 +243,7 @@ ProjectionDefinition<'contextPressure', ContextPressureState> = {
     }
     if (event.type === 'compaction/start') {
       const beforeTokens = projectedPressure(next)
-      if (beforeTokens !== undefined) {
-        next = { ...next, compaction: { id: event.data.compactionId, beforeTokens } }
-      }
+      if (beforeTokens !== undefined) next = { ...next, compaction: { id: event.data.compactionId, beforeTokens } }
     } else if (event.type === 'compaction/end' && next.compaction?.id === event.data.compactionId) {
       const { compaction, ...settled } = next
       const afterTokens = projectedPressure(next)
@@ -254,15 +257,16 @@ ProjectionDefinition<'contextPressure', ContextPressureState> = {
     const { claim: _expired, ...withoutClaim } = next
     return fold.claim === undefined ? withoutClaim : { ...withoutClaim, claim: fold.claim }
   },
-  view: (state) => {
-    const { contextWindow, pressureTokens, lastCompaction } = state
-    const projectedTokens = projectedPressure(state)
-    return {
+  wire: {
+    viewSchema: pressureSchema,
+    view: ({ contextWindow, pressureTokens, surfaceTokens, sampledSurfaceTokens, lastCompaction, compaction }) => ({
+      ...compaction === undefined ? {} : { compacting: true as const },
+      ...lastCompaction === undefined ? {} : { lastCompaction },
       ...contextWindow === undefined ? {} : { contextWindow },
       ...pressureTokens === undefined ? {} : { pressureTokens },
-      ...projectedTokens === undefined ? {} : { projectedTokens },
-      ...lastCompaction === undefined ? {} : { lastCompaction },
-    }
+      ...pressureTokens === undefined || sampledSurfaceTokens === undefined
+        ? {}
+        : { projectedTokens: Math.max(0, pressureTokens + surfaceTokens - sampledSurfaceTokens) },
+    }),
   },
-  stateVersion: 5,
-}
+} satisfies ProjectionDefinition<'contextPressure', ContextPressureState>

@@ -12,7 +12,6 @@
 		mobile,
 		showSidebar,
 		showShortcuts,
-		showChangelog,
 		user,
 		config
 	} from '$lib/stores';
@@ -21,7 +20,6 @@
 
 	import Tooltip from '$lib/components/common/Tooltip.svelte';
 	import ArchiveBox from '$lib/components/icons/ArchiveBox.svelte';
-	import Map from '$lib/components/icons/Map.svelte';
 	import Keyboard from '$lib/components/icons/Keyboard.svelte';
 	import Settings from '$lib/components/icons/Settings.svelte';
 	import UserGroup from '$lib/components/icons/UserGroup.svelte';
@@ -189,25 +187,6 @@
 					</div>
 					<div class=" self-center truncate">{$i18n.t('Admin Panel')}</div>
 				</DropdownMenu.Item>
-			{/if}
-
-			{#if help}
-					<DropdownMenu.Item
-						class="flex rounded-xl py-1.5 px-3 w-full hover:bg-gray-50 dark:hover:bg-gray-800 transition cursor-pointer select-none"
-						id="view-updates-button"
-						on:click={async () => {
-							show = false;
-							if ($mobile) showSidebar.set(false);
-							await tick();
-							showChangelog.set(true);
-						}}
-					>
-						<div class=" self-center mr-3">
-							<Map className="size-5" />
-						</div>
-						<div class=" self-center truncate">{$i18n.t('View Updates')}</div>
-					</DropdownMenu.Item>
-
 			{/if}
 
 			<hr class=" border-gray-50/30 dark:border-gray-800/30 my-1 p-0" />

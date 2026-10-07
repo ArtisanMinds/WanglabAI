@@ -1,19 +1,19 @@
 /** Session capability switches and Work actions in the composer. */
 import { useEffect, useRef, useState } from 'react'
-import type { ToolEntry } from '@deepseek-ai/dsh-api-remotes/client'
-import { dshInjectedSessionId } from '@deepseek-ai/dsh-client-runtime/client'
+import type { SessionToolChoice } from '@deepseek-ai/dsh-api-remotes/client'
 import {
-  IconChevronDownOutline14, IconGoalOutline16, IconIntegrationsOutline16,
-  IconSearchOutline16, IconMarketOutline16, IconAgentPresetOutline16, IconRefreshOutline16, Menu,
+  IconChevronDownOutlineRegular, IconGoalOutlineRegular, IconPluginPinwheelOutlineRegular,
+  IconSearchOutlineRegular, IconImageOutlineRegular, IconMarketOutlineRegular,
+  IconUsersOutlineRegular, IconWorkflowOutlineRegular, IconRefreshOutlineRegular, Menu, Tooltip,
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { MenuEntry } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
 import css from './ExtensionControl.module.css'
 
-interface ExtensionControlInjected {
+export interface ExtensionControlInjected {
   openMarket?: () => void
   insertGoal: () => boolean
-  listTools: (signal: AbortSignal) => Promise<readonly ToolEntry[]>
+  listTools: (signal: AbortSignal) => Promise<readonly SessionToolChoice[]>
   selectTools: (tools: readonly string[], subagentsEnabled?: boolean) => Promise<readonly string[]>
 }
 
@@ -21,28 +21,28 @@ type ExtensionControlProps = PropsRuntime<'conversation.input.left'> &
   PropsLocale<'conversation'> & InjectFace<ExtensionControlInjected>
 
 /**
- * Independent delegation switches, Work actions, and Chat's search selection.
+ * Image generation, independent delegation switches, Work actions, and Chat's search selection.
  * @param props - session, actions, and localized labels from the composer slot.
  * @returns the extension menu.
  */
 export function ExtensionControl({
-  sessionId, useSessions, listTools, selectTools, insertGoal, openMarket, t,
+  sessionId, useSession, useSessions, useInput, listTools, selectTools, insertGoal, openMarket, t,
 }: ExtensionControlProps) {
-  const [hostSessionId, setHostSessionId] = useState(dshInjectedSessionId)
-  const target = sessionId ?? hostSessionId
-  const preset = useSessions(state => target === undefined ? undefined : state.byId[target]?.agentPreset)
+  const target = sessionId
+  const sessionBusy = useSession(state => state?.running === true || (state?.pendingSubmissions.length ?? 0) > 0)
+  const inputBusy = useInput(state => state !== undefined &&
+    (state.phase === 'adjudicating' || state.phase === 'submitting' || state.queue.length > 0))
+  const mutationBlocked = sessionBusy || inputBusy
+  const preset = useSessions(state => {
+    const value = state.byId[target]?.projectionValues?.agentPreset
+    return typeof value === 'string' ? value : undefined
+  })
   const chat = preset === 'minimal'
   const [open, setOpen] = useState(false)
-  const [tools, setTools] = useState<readonly ToolEntry[] | null>(null)
+  const [tools, setTools] = useState<readonly SessionToolChoice[] | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const request = useRef<AbortController | null>(null)
-
-  useEffect(() => {
-    const update = (): void => { setHostSessionId(dshInjectedSessionId()) }
-    window.addEventListener('wangh:workspace-bound', update)
-    return () => { window.removeEventListener('wangh:workspace-bound', update) }
-  }, [])
 
   useEffect(() => {
     const controller = new AbortController()
@@ -54,10 +54,9 @@ export function ExtensionControl({
     return () => { controller.abort() }
   }, [target, preset, listTools])
 
-  const toggleMenu = (): void => {
-    setOpen(!open)
+  const loadTools = (): void => {
     const controller = request.current
-    if (open || target === undefined || tools !== null || busy || controller === null) return
+    if (target === undefined || busy || controller === null) return
     setBusy(true)
     setError(null)
     void listTools(controller.signal).then((value) => {
@@ -69,23 +68,32 @@ export function ExtensionControl({
     })
   }
 
+  const toggleMenu = (): void => {
+    setOpen(!open)
+    if (!open && tools === null) loadTools()
+  }
+
   const searchEnabled = tools?.some(tool => tool.name === 'web_search' && tool.enabled) ?? false
+  const imageEnabled = tools?.some(tool => tool.name === 'generate_image' && tool.enabled) ?? false
   const subagentsEnabled = tools?.some(tool => tool.group === 'subagents' && tool.enabled) ?? false
   const workflowEnabled = tools?.some(tool => tool.group === 'workflow' && tool.enabled) ?? false
-  const toggleTools = async (group: 'search' | 'subagents' | 'workflow'): Promise<void> => {
-    if (busy || tools === null) return
+  const toggleTools = async (group: 'search' | 'image' | 'subagents' | 'workflow'): Promise<void> => {
+    if (mutationBlocked || busy || tools === null) return
     const controller = request.current
-    const wasEnabled = group === 'search' ? searchEnabled : group === 'workflow' ? workflowEnabled : subagentsEnabled
+    const toolName = group === 'search' ? 'web_search' : group === 'image' ? 'generate_image' : undefined
+    const matches = (tool: SessionToolChoice): boolean => toolName === undefined ? tool.group === group : tool.name === toolName
+    if (!tools.some(matches)) return
+    const wasEnabled = tools.some(tool => matches(tool) && tool.enabled)
     const previous = tools
     const nextTools = tools.map(tool => ({ ...tool,
-      enabled: (group === 'search' ? tool.name === 'web_search' : tool.group === group) ? !wasEnabled : tool.enabled,
+      enabled: matches(tool) ? !wasEnabled : tool.enabled,
     }))
     setTools(nextTools)
     setBusy(true)
     try {
       const enabledTools = nextTools.filter(tool => tool.enabled)
       const names = enabledTools.map(tool => tool.name)
-      const selected = await (group === 'search' ? selectTools(names) : selectTools(names,
+      const selected = await (toolName !== undefined ? selectTools(names) : selectTools(names,
         enabledTools.some(tool => tool.group === 'subagents' || tool.group === 'workflow')))
       if (controller?.signal.aborted) return
       const enabled = new Set(selected)
@@ -101,40 +109,56 @@ export function ExtensionControl({
     }
   }
 
+  const hint = (description: string, available: boolean): string => {
+    if (mutationBlocked) return t('capabilities.busy')
+    if (busy) return t(tools === null ? 'capabilities.loading' : 'capabilities.saving')
+    if (tools === null) return error ?? t('capabilities.loading')
+    return available ? description : t('capabilities.unavailable')
+  }
+  const hasSearch = tools?.some(tool => tool.name === 'web_search') ?? false
+  const hasImage = tools?.some(tool => tool.name === 'generate_image') ?? false
+  const hasSubagents = tools?.some(tool => tool.group === 'subagents') ?? false
+  const hasWorkflow = tools?.some(tool => tool.group === 'workflow') ?? false
+  const disabled = mutationBlocked || busy || tools === null
+
   const entries: MenuEntry[] = [
-    ...(chat ? [{ id: 'search', label: t('capabilities.group.search'), icon: <IconSearchOutline16 size={14} />,
-      toggle: true, disabled: busy || tools === null }] : []),
-    ...(preset !== undefined && !chat ? [{ id: 'subagents', label: t('capabilities.group.agents'),
-      icon: <IconAgentPresetOutline16 size={14} />, toggle: true,
-      tooltip: t('capabilities.group.agents.hint'),
-      disabled: busy || tools === null || !tools.some(tool => tool.group === 'subagents') }] : []),
-    ...(preset !== undefined && !chat ? [{ id: 'workflow', label: t('capabilities.group.workflow'),
-      icon: <IconRefreshOutline16 size={14} />, toggle: true,
-      tooltip: t('capabilities.group.workflow.hint'),
-      disabled: busy || tools === null || !tools.some(tool => tool.group === 'workflow') }] : []),
-    ...(preset !== undefined && !chat ? [{ id: 'goal', label: t('capabilities.goal'), icon: <IconGoalOutline16 size={14} /> }] : []),
-    ...(openMarket === undefined || chat || preset === undefined ? [] : [{ id: 'market', label: t('capabilities.market'), icon: <IconMarketOutline16 size={14} /> }]),
-    ...(error === null ? [] : [{ id: 'error', label: error, disabled: true }]),
+    ...(chat ? [{ id: 'search', toggle: true, label: t('capabilities.group.search'), icon: <IconSearchOutlineRegular size={14} />,
+      hint: hint(t('capabilities.group.search.hint'), hasSearch), disabled: disabled || !hasSearch }] : []),
+    ...(preset !== undefined ? [{ id: 'image', toggle: true, label: t('capabilities.group.image'), icon: <IconImageOutlineRegular size={14} />,
+      hint: hint(t('capabilities.group.image.hint'), hasImage), disabled: disabled || !hasImage }] : []),
+    ...(preset !== undefined && !chat ? [{ id: 'subagents', toggle: true, label: t('capabilities.group.agents'),
+      icon: <IconUsersOutlineRegular size={14} />,
+      hint: hint(t('capabilities.group.agents.hint'), hasSubagents), disabled: disabled || !hasSubagents }] : []),
+    ...(preset !== undefined && !chat ? [{ id: 'workflow', toggle: true, label: t('capabilities.group.workflow'),
+      icon: <IconWorkflowOutlineRegular size={14} />,
+      hint: hint(t('capabilities.group.workflow.hint'), hasWorkflow), disabled: disabled || !hasWorkflow }] : []),
+    ...(preset !== undefined && !chat ? [{ id: 'goal', label: t('capabilities.goal'), hint: t('capabilities.goal.hint'), icon: <IconGoalOutlineRegular size={14} /> }] : []),
+    ...(openMarket === undefined || chat || preset === undefined ? [] : [{ id: 'market', label: t('capabilities.market'), icon: <IconMarketOutlineRegular size={14} /> }]),
+    ...(error === null ? [] : [{ id: 'error', label: error, hint: error, disabled: true }]),
+    ...(error === null || tools !== null ? [] : [{ id: 'retry', label: t('capabilities.retry'), disabled: busy, icon: <IconRefreshOutlineRegular size={14} /> }]),
   ]
 
   return (
     <div className={css.controls}>
       {entries.length > 0 && <Menu open={open} onClose={() => { setOpen(false) }} items={entries}
-        selectedIds={[...(searchEnabled && chat ? ['search'] : []), ...(subagentsEnabled ? ['subagents'] : []), ...(workflowEnabled ? ['workflow'] : [])]}
+        selectedIds={[...(searchEnabled && chat ? ['search'] : []), ...(imageEnabled ? ['image'] : []), ...(subagentsEnabled ? ['subagents'] : []), ...(workflowEnabled ? ['workflow'] : [])]}
         onSelect={(id) => {
-          if (id === 'search' || id === 'subagents' || id === 'workflow') void toggleTools(id)
+          if (id === 'retry') loadTools()
+          if (id === 'search' || id === 'image' || id === 'subagents' || id === 'workflow') void toggleTools(id)
           if (id === 'market') { setOpen(false); openMarket?.() }
           if (id === 'goal') {
             if (insertGoal()) setOpen(false)
             else setError(t('capabilities.skill.notReady'))
           }
         }} side="top" align="start" portal anchor={
-          <button type="button" className={css.trigger} aria-label={t('capabilities.open')}
+          <Tooltip label={t('capabilities.hint')} disabled={open} portal side="top" maxWidth={260} delayMs={400}>
+          <button type="button" className={css.trigger} aria-label={t('capabilities.open')} aria-busy={busy}
             aria-haspopup="menu" aria-expanded={open} onClick={toggleMenu}>
-            <IconIntegrationsOutline16 />
+            <IconPluginPinwheelOutlineRegular />
             <span className={css.triggerLabel}>{t('capabilities.open')}</span>
-            <IconChevronDownOutline14 className={css.chevron} />
+            <IconChevronDownOutlineRegular className={css.chevron} />
           </button>
+          </Tooltip>
         } />}
     </div>
   )

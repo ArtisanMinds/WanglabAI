@@ -14,8 +14,8 @@ export async function convertDocxPreview(buffer: ArrayBuffer): Promise<DshDocxPr
 				? new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength).slice().buffer
 				: raw;
 			imageBytes += data.byteLength;
-			if (imageBytes > 20 * 1024 * 1024 || images.length >= 512) {
-				throw new Error('DOCX preview images exceed 20 MB');
+			if (imageBytes > 50 * 1024 * 1024 || images.length >= 512) {
+				throw new Error('DOCX preview images exceed 50 MB');
 			}
 			const index = images.length;
 			images.push({ mediaType: image.contentType, buffer: data });

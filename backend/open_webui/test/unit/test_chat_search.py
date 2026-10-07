@@ -274,6 +274,23 @@ async def test_worker_failure_keeps_local_results_and_marks_search_incomplete(se
 
 
 @pytest.mark.asyncio
+async def test_retired_worker_does_not_fail_the_whole_search(search_database, monkeypatch):
+    with Session(search_database) as db:
+        add_chat(db, "local", "needle")
+        add_chat(db, "retired", native=True)
+        db.commit()
+
+    def unavailable(*_args, **_kwargs):
+        raise chats.HarnessPoolConfigurationError("Retired worker")
+
+    monkeypatch.setattr(chats, "select_harness_worker", unavailable)
+    response = Response()
+    rows = await chats.search_user_chats(request_stub(), response, "needle", page=1, search_id=None, user=SimpleNamespace(id="owner"))
+    assert [row.id for row in rows] == ["local"]
+    assert response.headers["X-Search-Partial"] == "true"
+
+
+@pytest.mark.asyncio
 async def test_disconnecting_cancels_native_search(search_database, monkeypatch):
     with Session(search_database) as db:
         add_chat(db, "native", native=True)
@@ -304,3 +321,22 @@ async def test_unfiltered_search_includes_pinned_and_folder_chats_without_native
     rows = await chats.search_user_chats(request_stub(), Response(), "", page=1, search_id=None, user=SimpleNamespace(id="owner"))
     assert {row.id for row in rows} == {"pinned", "folder"}
     rpc.assert_not_called()
+
+
+def test_legacy_preview_size_is_checked_in_sql_before_deserializing(monkeypatch):
+    engine = create_engine("sqlite://")
+    Chat.__table__.create(engine)
+    with Session(engine) as db:
+        db.add_all([
+            Chat(id="small", user_id="owner", title="Small", chat={"messages": []}, created_at=1, updated_at=1),
+            Chat(id="large", user_id="owner", title="Large", chat={"messages": ["x" * 1000]}, created_at=1, updated_at=1),
+            Chat(id="foreign-large", user_id="other", title="Private", chat={"messages": ["x" * 1000]}, created_at=1, updated_at=1),
+        ])
+        db.commit()
+        monkeypatch.setattr(chat_models, "get_db_context", lambda _: nullcontext(db))
+        assert Chats.get_chat_by_id_and_user_id("small", "owner", db=db, max_payload_chars=100).id == "small"
+        with pytest.raises(ValueError, match="too large to preview"):
+            Chats.get_chat_by_id_and_user_id("large", "owner", db=db, max_payload_chars=100)
+        assert Chats.get_chat_by_id_and_user_id("foreign-large", "owner", db=db, max_payload_chars=100) is None
+        assert Chats.get_chat_by_id_and_user_id("large", "owner", db=db).id == "large"
+    engine.dispose()

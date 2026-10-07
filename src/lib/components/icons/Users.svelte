@@ -3,18 +3,18 @@
 	export let strokeWidth = '1.5';
 </script>
 
+<!-- Matches the native IconUsersOutline artwork. -->
 <svg
 	aria-hidden="true"
 	xmlns="http://www.w3.org/2000/svg"
 	fill="none"
-	viewBox="0 0 24 24"
-	stroke-width={strokeWidth}
+	viewBox="0 0 16 16"
+	stroke-width={Number(strokeWidth) / 1.5}
 	stroke="currentColor"
 	class={className}
 >
-	<path
-		stroke-linecap="round"
-		stroke-linejoin="round"
-		d="M15 19.128a9.38 9.38 0 0 0 2.625.372 9.337 9.337 0 0 0 4.121-.952 4.125 4.125 0 0 0-7.533-2.493M15 19.128v-.003c0-1.113-.285-2.16-.786-3.07M15 19.128v.106A12.318 12.318 0 0 1 8.624 21c-2.331 0-4.512-.645-6.374-1.766l-.001-.109a6.375 6.375 0 0 1 11.964-3.07M12 6.375a3.375 3.375 0 1 1-6.75 0 3.375 3.375 0 0 1 6.75 0Zm8.25 2.25a2.625 2.625 0 1 1-5.25 0 2.625 2.625 0 0 1 5.25 0Z"
-	/>
+	<path d="M6 8.25C7.51878 8.25 8.75 7.01878 8.75 5.5C8.75 3.98122 7.51878 2.75 6 2.75C4.48122 2.75 3.25 3.98122 3.25 5.5C3.25 7.01878 4.48122 8.25 6 8.25Z" stroke="currentColor" />
+	<path d="M1 14.5C1 11.5 3.5 10.25 6 10.25C8.5 10.25 11 11.5 11 14.5" stroke="currentColor" />
+	<path d="M10.5 2.9C11.65 3.35 12.45 4.35 12.45 5.5C12.45 6.65 11.65 7.65 10.5 8.1" stroke="currentColor" />
+	<path d="M12.4 10.6C13.9 11.3 15 12.6 15 14.5" stroke="currentColor" />
 </svg>

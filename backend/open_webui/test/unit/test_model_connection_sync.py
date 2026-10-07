@@ -1,4 +1,5 @@
 from copy import deepcopy
+from types import SimpleNamespace
 
 import pytest
 from sqlalchemy import create_engine
@@ -7,6 +8,50 @@ from sqlalchemy.orm import Session
 from open_webui.models.models import Model, ModelForm
 from open_webui.utils.model_connection_sync import prepare_model_connection_name, sync_connection_model_names
 from open_webui.utils.provider_models import build_connection_model_entries
+
+
+@pytest.mark.parametrize("tags", [None, [], [{"name": "Default"}]])
+def test_new_model_edit_initializes_group_from_connection(tags):
+    configs = {"0": {"api_type": "anthropic", "models": [{
+        "id": "claude-opus-5-5", "catalogProvider": "anthropic",
+    }]}}
+    edited = ModelForm(id="claude-opus-5-5", name="claude-opus-5-5", meta={"tags": tags}, params={})
+    assert prepare_model_connection_name(configs, edited, groups=[{"name": "Claude"}]) is None
+    assert edited.meta.model_dump()["tags"] == [{"name": "Claude"}]
+    assert edited.meta.model_dump()["catalogProvider"] == "anthropic"
+
+
+def test_model_edit_preserves_custom_group_and_keeps_image_default():
+    configs = {"0": {"models": [
+        {"id": "claude-opus-5-5", "catalogProvider": "anthropic"},
+        {"id": "gpt-image-2.5", "catalogProvider": "openai"},
+    ]}}
+    for model_id, tags, expected in [
+        ("claude-opus-5-5", [{"name": "Research"}], "Research"),
+        ("gpt-image-2.5", [], "Image"),
+    ]:
+        edited = ModelForm(id=model_id, name=model_id, meta={"tags": tags}, params={})
+        prepare_model_connection_name(configs, edited)
+        assert edited.meta.model_dump()["tags"] == [{"name": expected}]
+
+
+@pytest.mark.asyncio
+async def test_unmanaged_catalog_models_already_have_the_provider_group(monkeypatch):
+    from open_webui.utils import models as model_utils
+
+    source = [{"id": "claude-opus-5-5", "catalogProvider": "anthropic"},
+              {"id": "gpt-image-2.5", "catalogProvider": "openai"}]
+
+    async def fetch(*args):
+        return source
+
+    monkeypatch.setattr(model_utils, "fetch_openai_models", fetch)
+    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(config=SimpleNamespace(
+        ENABLE_OPENAI_API=True, MODEL_GROUPS=[{"name": "Claude"}],
+    ))))
+    models = await model_utils.get_all_base_models(request)
+    assert [model["meta"]["tags"] for model in models] == [[{"name": "Claude"}], [{"name": "Image"}]]
+    assert all("meta" not in model for model in source)
 
 
 def form(name="Original", **kwargs):

@@ -14,8 +14,8 @@ def test_market_lists_only_builtin_and_owned_modes():
     }}})
     result = asyncio.run(dsh_web.get_dsh_agent_modes(user))
     assert result == {"default": "research", "default_permission": "workspace-write", "capability_defaults": {
-        "minimal": {"search": False},
-        "standard": {"subagents": False, "workflow": False, "goal": False},
+        "minimal": {"search": False, "image": False},
+        "standard": {"image": False, "subagents": False, "workflow": False, "goal": False},
     }, "items": [
         {"id": "minimal", "name": "Chat"}, {"id": "standard", "name": "Work"},
         {"id": "research", "name": "Research"},
@@ -83,7 +83,7 @@ def test_optional_capability_defaults_are_user_scoped_and_keep_other_preferences
     result = asyncio.run(dsh_web.set_dsh_default_mode_capability(
         dsh_web.DshDefaultCapabilityForm(mode="standard", capability="subagents", enabled=False), user
     ))
-    assert result["capability_defaults"]["standard"] == {"subagents": False, "workflow": True, "goal": True}
+    assert result["capability_defaults"]["standard"] == {"image": False, "subagents": False, "workflow": True, "goal": True}
     reloaded = SimpleNamespace(id="owner", settings={"wangh": {"agent_modes": documents["owner"]}})
     assert asyncio.run(dsh_web.get_dsh_agent_modes(reloaded))["capability_defaults"] == result["capability_defaults"]
     assert dsh_web._default_terminal_permission(reloaded) == "read-only"
@@ -105,6 +105,8 @@ def test_market_cannot_change_required_or_unavailable_capabilities(monkeypatch, 
 
 @pytest.mark.parametrize("mode,chosen,expected,consent", [
     ("minimal", {"search": True}, ["read", "web_search"], False),
+    ("minimal", {"image": True}, ["read", "generate_image"], False),
+    ("standard", {"image": True}, ["read", "web_search", "generate_image"], False),
     ("standard", {"subagents": True}, ["read", "web_search", "subagent"], True),
     ("standard", {"workflow": True}, ["read", "web_search", "workflow"], True),
     ("standard", {"goal": True}, ["read", "web_search", "create_goal"], False),
@@ -120,6 +122,7 @@ def test_new_conversation_applies_saved_optional_defaults_with_explicit_consent(
             tools = [
                 {"name": "read", "enabled": True, "required": True},
                 {"name": "web_search", "enabled": mode == "standard", "required": mode == "standard"},
+                {"name": "generate_image", "enabled": False, "required": False},
             ]
             if mode == "standard":
                 tools.extend([

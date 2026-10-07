@@ -3,16 +3,17 @@
 
 .block {
   --dsl-code-block-banner-background-color: var(--dsw-alias-markdown-code-block-banner);
-  --dsl-code-block-border-radius: 8px;
-  --dsl-code-block-banner-font: var(--dsw-font-xs-13);
+  --dsl-code-block-border-radius: var(--dsw-radius-lg);
+  /* Local 11/18 instead of the shared --dsw-font-xs-13: the banner scales
+     with the markdown 0.875 ladder without shrinking every other xs-13 use. */
+  --dsl-code-block-banner-font: 11px/18px var(--dsw-font-family);
   --dsl-code-block-content-font: var(--dsw-font-markdown-code-block);
+  --dsl-code-block-background: var(--dsw-alias-markdown-code-block);
 
   position: relative;
   margin: 16px 0;
   color: var(--dsw-alias-label-primary);
-  background: var(--dsw-alias-markdown-code-block);
-  border: 1px solid var(--dsw-alias-border-l2);
-  box-shadow: inset 0 1px var(--dsw-alias-markdown-code-highlight);
+  background: var(--dsl-code-block-background);
   border-radius: var(--dsl-code-block-border-radius);
 }
 
@@ -24,14 +25,14 @@
   position: sticky;
   top: 0;
   z-index: 6;
-  background: var(--dsl-code-block-banner-background-color);
+  background-color: var(--dsw-alias-bg-base);
   border-top-left-radius: var(--dsl-code-block-border-radius);
   border-top-right-radius: var(--dsl-code-block-border-radius);
 }
 
 .banner {
-  background: transparent;
-  padding: 6px 10px;
+  background: var(--dsl-code-block-banner-background-color);
+  padding: 9px 14px;
   display: flex;
   justify-content: space-between;
   align-items: center;
@@ -41,6 +42,122 @@
   border-top-right-radius: var(--dsl-code-block-border-radius);
 }
 
+.infostring {
+  color: var(--dsw-alias-label-primary);
+  font-family: var(--ds-font-family-code);
+  font-size: 11px;
+  line-height: 18px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.action {
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+
+.copyButton {
+  background-color: rgb(255 255 255 / 0);
+  border: none;
+  padding: 0;
+  margin: 0;
+  color: inherit;
+  cursor: pointer;
+  font: inherit;
+}
+
+/* Consumers may turn the stable content node into a viewport without changing
+   the default CodeBlock layout. */
+.content {
+  display: contents;
+}
+
+.block :where(pre) {
+  font: var(--dsl-code-block-content-font);
+  padding: 16px;
+  margin: 0 !important;
+  overflow-x: auto;
+  white-space: pre-wrap;
+  word-break: break-all;
+  background: var(--dsl-code-block-background);
+  /* Bottom radii live on <pre>: overflow:hidden on .block would kill the
+     sticky banner, and this opaque fill otherwise squares off the wrapper. */
+  border-bottom-left-radius: var(--dsl-code-block-border-radius);
+  border-bottom-right-radius: var(--dsl-code-block-border-radius);
+}
+
+/* Shiki inlines its theme background var; route it to the repo token. */
+.block :where(pre.shiki) {
+  background: var(--dsl-code-block-background) !important;
+}
+
+.block :where(pre) code {
+  font: inherit;
+  background: none;
+  padding: 0;
+}
+
+.plain {
+  color: var(--dsw-alias-label-primary);
+}
+
+.card :where(pre) {
+  padding: 6px 22px 20px;
+  word-break: normal;
+  overflow-wrap: anywhere;
+}
+
+.card[data-code-wrap='false'] {
+  --dsl-code-block-line-white-space: pre;
+}
+
+.card[data-code-wrap='false'] :where(pre) {
+  white-space: pre;
+  overflow-wrap: normal;
+}
+
+.numbered :where(pre) code {
+  display: block;
+  counter-reset: source-line;
+  white-space: normal;
+}
+
+.numbered :where(pre) code > :global(.line) {
+  position: relative;
+  display: block;
+  min-height: 1lh;
+  padding-inline-start: calc(var(--dsl-code-block-line-number-width) + 12px);
+  counter-increment: source-line;
+  white-space: var(--dsl-code-block-line-white-space, pre-wrap);
+}
+
+.numbered :where(pre) code > :global(.line)::before {
+  position: absolute;
+  inset-inline-start: 0;
+  width: var(--dsl-code-block-line-number-width);
+  color: var(--dsw-alias-label-tertiary);
+  text-align: end;
+  content: counter(source-line);
+  user-select: none;
+}
+
+.editor { display: block; width: 100%; min-height: 180px; padding: 12px 16px;
+  box-sizing: border-box; resize: vertical; border: 0; outline: none;
+  background: transparent; color: var(--dsw-alias-label-primary);
+  font: var(--dsl-code-block-content-font); }
+
+.error { padding: 8px 16px; color: var(--dsw-alias-state-error-primary); font: var(--dsw-font-xs-13); }
+.previewBody { padding: 4px 16px 16px; }
+.previewStatus { padding: 12px 16px; color: var(--dsw-alias-label-secondary); font: var(--dsw-font-xs-13); }
+.previewFrame { display: block; width: 100%; height: 28rem; border: 0; background: transparent; }
+
+/* Preserve the customized translucent code surface. */
+.block { --dsl-code-block-border-radius: var(--dsw-radius-sm); border: 0.5px solid var(--dsw-alias-border-l2); box-shadow: inset 0 1px var(--dsw-alias-markdown-code-highlight); }
+.bannerWrap { background: var(--dsl-code-block-banner-background-color); }
+.bannerWrap > div { background: transparent; }
 /* Keep backdrop sampling on one small interactive toolbar, never the code body. */
 @media (hover: hover) and (prefers-reduced-transparency: no-preference) {
   .block:is(:hover, :focus-within) .bannerWrap {
@@ -54,109 +171,7 @@
   -webkit-backdrop-filter: none;
 }
 
-.infostring {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  border: 0;
-  background: none;
-  padding: 4px;
-  cursor: pointer;
-  color: var(--dsw-alias-label-primary);
-  font-family: var(--ds-font-family-code);
-  font-size: 12px;
-  line-height: 18px;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.action {
-  display: flex;
-  align-items: center;
-  flex-shrink: 0;
-  gap: 2px;
-}
-
-.iconButton {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 30px;
-  height: 30px;
-  border-radius: 6px;
-  background-color: rgb(255 255 255 / 0);
-  border: none;
-  padding: 0;
-  margin: 0;
-  color: inherit;
-  cursor: pointer;
-  font: inherit;
-}
-
-.iconButton:hover,
-.infostring:hover { background: var(--dsw-alias-interactive-bg-hover); }
-.iconButton:focus-visible,
-.infostring:focus-visible { outline: 2px solid var(--dsw-alias-label-primary); outline-offset: 2px; }
-
-.block :where(pre) {
-  font: var(--dsl-code-block-content-font);
-  padding: 16px;
-  margin: 0 !important;
-  overflow-x: auto;
-  white-space: pre;
-  word-break: normal;
-  background: transparent;
-  /* Keep overflow clipping off the block so the toolbar remains sticky. */
-  border-bottom-left-radius: var(--dsl-code-block-border-radius);
-  border-bottom-right-radius: var(--dsl-code-block-border-radius);
-}
-
-.block[data-wrapped='true'] :where(pre) { white-space: pre-wrap; overflow-wrap: anywhere; }
-
-/* Let the translucent wrapper own Shiki's background. */
-.block :where(pre.shiki) {
-  background: transparent !important;
-}
-
-.block :where(pre) code {
-  font: inherit;
-  background: none;
-  padding: 0;
-  white-space: inherit;
-  overflow-wrap: inherit;
-}
-
-.plain {
-  color: var(--dsw-alias-label-primary);
-}
-
-.iconButton:disabled { opacity: 0.4; cursor: default; }
-
-.editor {
-  display: block;
-  width: 100%;
-  min-width: 0;
-  box-sizing: border-box;
-  padding: 16px;
-  border: 0;
-  outline: none;
-  background: transparent;
-  color: var(--dsw-alias-label-primary);
-  font: var(--dsl-code-block-content-font);
-  resize: vertical;
-  tab-size: 2;
-}
-
-.error { padding: 8px 16px; color: var(--dsw-alias-state-error-primary); font: var(--dsw-font-xs-13); }
-
-.previewButton {
-  composes: iconButton;
-  width: auto;
-  padding: 0 8px;
-}
-
-.previewBody { padding: 4px 16px 16px; }
-.previewStatus { padding: 12px 16px; color: var(--dsw-alias-label-secondary); font: var(--dsw-font-xs-13); }
-.previewFrame { display: block; width: 100%; height: 28rem; border: 0; background: transparent; }
+.block :where(pre), .block :where(pre.shiki) { background: transparent !important; word-break: normal; }
+.block[data-wrapped="true"] :where(pre) { white-space: pre-wrap; overflow-wrap: anywhere; }
+.block[data-wrapped="false"] :where(pre) { white-space: pre; overflow-wrap: normal; }
+.content[hidden] { display: none; }

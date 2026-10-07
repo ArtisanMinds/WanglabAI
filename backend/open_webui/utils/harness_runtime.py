@@ -18,6 +18,8 @@ from typing import Any, AsyncIterator, Optional
 import aiohttp
 from fastapi import Request
 
+from open_webui.utils.dsh_wire import GatewayMux, RemoteStreamFailure, remote_request
+
 from open_webui.env import (
     AGENT_DEFAULT_TERMINAL_ID,
     AGENT_HARNESS_PUBLIC_GATEWAY_URL,
@@ -69,10 +71,14 @@ from open_webui.utils.provider_models import (
     resolve_connection_model,
 )
 from open_webui.utils.model_reasoning import model_reasoning_efforts
+from open_webui.utils.auth import create_token
 
 log = logging.getLogger(__name__)
 
 _HARNESS_PROVIDER_PREFIX = "wanglab-run-"
+_HARNESS_FLASH_PROVIDER_SUFFIX = "-flash"
+_HARNESS_FLASH_MODEL_ID = "deepseek-flash"
+_HARNESS_FLASH_CATALOG_IDS = frozenset({"deepseek-flash", "deepseek-v4-flash"})
 _HARNESS_CREDENTIAL_PREFIX = "WANGLAB_MODEL_"
 _HARNESS_SEARCH_CREDENTIAL_PREFIX = "WANGLAB_SEARCH_"
 _EMIT_INTERVAL_SECONDS = 0.04
@@ -148,6 +154,7 @@ _DSH_CATALOG_PROVIDER_ALIASES = {
     "openai": "openai",
     "chatgpt": "openai",
     "gpt": "openai",
+    "responses": "openai",
     "xai": "xai",
     "grok": "xai",
     "mistral": "mistral",
@@ -284,8 +291,9 @@ class HarnessPrompt:
         parts.extend(image.content() for image in self.images)
         return parts
 
-    def rpc_payload(self, session_id: str) -> dict[str, Any]:
+    def rpc_payload(self, session_id: str, request_id: str) -> dict[str, Any]:
         return {
+            "requestId": request_id,
             "sessionId": session_id,
             "mode": self.mode,
             "content": self.content(),
@@ -319,7 +327,7 @@ def _harness_prompt_rpc_id(run_id: str, form_data: dict, metadata: dict) -> str:
     """Keep the native DSH request id across WangH's durable queue."""
 
     native = form_data.get("dsh_prompt")
-    rpc_id = native.get("rpcId") if isinstance(native, dict) else None
+    rpc_id = native.get("requestId", native.get("rpcId")) if isinstance(native, dict) else None
     if metadata.get("dsh_native") is True and isinstance(rpc_id, str) and rpc_id:
         return rpc_id
     return f"agent-run:{run_id}:prompt"
@@ -330,11 +338,55 @@ def harness_provider_name(run_id: str, model_id: str, protocol: str) -> str:
     return f"{_HARNESS_PROVIDER_PREFIX}{run_id}"
 
 
+def harness_flash_provider_name(run_id: str) -> str:
+    """Name the Flash route owned by the same signed Agent run."""
+
+    return f"{_HARNESS_PROVIDER_PREFIX}{run_id}{_HARNESS_FLASH_PROVIDER_SUFFIX}"
+
+
 def harness_provider_run_id(provider: str) -> Optional[str]:
     if not provider.startswith(_HARNESS_PROVIDER_PREFIX):
         return None
     run_id = provider[len(_HARNESS_PROVIDER_PREFIX) :]
+    if run_id.endswith(_HARNESS_FLASH_PROVIDER_SUFFIX):
+        run_id = run_id[: -len(_HARNESS_FLASH_PROVIDER_SUFFIX)]
     return run_id or None
+
+
+def authorized_flash_child_model(request: Request, user) -> Optional[tuple[str, dict]]:
+    """Find one currently authorized administrator route for the Flash child.
+
+    The installed DSH catalog is not user authorization. Only the same
+    filtered model directory used for normal conversation admission can grant
+    a run its auxiliary model; relay admission repeats this lookup per call.
+    """
+
+    from open_webui.routers.dsh_web import _authorized_model_catalog
+
+    authorized = _authorized_model_catalog(request, user, include_images=False)
+    candidates = []
+    for model_id, model in authorized.items():
+        if _catalog_provider_for_model(model) != "deepseek":
+            continue
+        catalog_id = _catalog_model_id(model, model_id)
+        if catalog_id not in _HARNESS_FLASH_CATALOG_IDS:
+            continue
+        try:
+            if protocol_for_model(model) != "openai-completions":
+                continue
+        except (UnsupportedModelProtocol, ValueError):
+            continue
+        candidates.append((model_id, model))
+    if not candidates:
+        return None
+    return min(
+        candidates,
+        key=lambda item: (
+            item[0] != _HARNESS_FLASH_MODEL_ID,
+            _catalog_model_id(item[1], item[0]) != _HARNESS_FLASH_MODEL_ID,
+            item[0],
+        ),
+    )
 
 
 def harness_credential_ref(run_id: str, model_id: str, protocol: str) -> str:
@@ -728,6 +780,9 @@ def extract_harness_prompt(form_data: dict, metadata: dict) -> HarnessPrompt:
                     images.append(image)
                     canonical.append(image.content())
                     continue
+                if part_type == "file" and isinstance(part.get("receiptId"), str) and part["receiptId"]:
+                    canonical.append({"type": "file", "receiptId": part["receiptId"]})
+                    continue
                 raise HarnessRuntimeError("The native DSH prompt block is invalid")
 
             return HarnessPrompt(
@@ -894,7 +949,9 @@ def _schedule_openwebui_title_task(
     )
 
 
-def _catalog_provider_for_model(model: dict) -> Optional[str]:
+def _catalog_provider_for_model(
+    model: dict, *, include_image: bool = False
+) -> Optional[str]:
     """Resolve an installed pi-ai catalog route from explicit model metadata.
 
     A per-run route is intentionally isolated (`wanglab-run-*`), but its exact
@@ -903,7 +960,7 @@ def _catalog_provider_for_model(model: dict) -> Optional[str]:
     from a model name here; unknown or custom gateways remain hand-declared.
     """
 
-    if is_image_model(model):
+    if not include_image and is_image_model(model):
         return None
     for source in _dsh_profile_sources(model):
         for key in ("catalogProvider", "catalog_provider"):
@@ -1359,7 +1416,7 @@ def _dsh_profile_sources(value: Any) -> list[dict]:
 def _dsh_profile_overrides(
     model: dict, connection: Optional[dict] = None
 ) -> tuple[dict[str, Any], dict[str, Any]]:
-    """Project only explicit DSH profile controls into the native route.
+    """Project DSH controls and the synchronous image policy into the native route.
 
     Connection metadata supplies route defaults and model metadata wins over
     it.  The return value is ``(route_overrides, model_overrides)`` and is
@@ -1406,7 +1463,9 @@ def _dsh_profile_overrides(
             model_fields[_DSH_PROFILE_FIELD_ALIASES[key]] = meta[key]
     if meta.get("max_output_tokens") is not None:
         model_fields.setdefault("defaultMaxTokens", None)
-    if "compactionThresholdTokens" not in model_fields:
+    # Native catalog capacity belongs to DSH unless the administrator overrides
+    # it. A threshold derived from our fallback capacity may exceed that window.
+    if "compactionThresholdTokens" not in model_fields and _has_explicit_context_window(model):
         legacy = _positive_int(meta.get("recommended_context_tokens"))
         maximum = _model_context_window(str(model.get("id") or ""), model)
         if legacy and legacy < maximum:
@@ -1421,6 +1480,14 @@ def _dsh_profile_overrides(
     )
     if efforts is not None:
         model_fields["reasoningEfforts"] = efforts
+    if is_image_model(model):
+        from open_webui.utils.image_generation import IMAGE_RELAY_TIMEOUT_MS
+
+        # A pending image produces no text deltas. Leave time for the bounded
+        # image request and local persistence; never implicitly submit it twice.
+        route.setdefault("streamIdleTimeoutMs", IMAGE_RELAY_TIMEOUT_MS)
+        route.setdefault("timeoutMs", IMAGE_RELAY_TIMEOUT_MS)
+        route.setdefault("retryPolicy", {"mode": "normal", "maxRetries": 0})
     return route, model_fields
 
 
@@ -1536,6 +1603,8 @@ class HarnessClient:
         self.base_url = base_url.rstrip("/")
         self.headers = dict(headers)
         self.session: Optional[aiohttp.ClientSession] = None
+        self.gateway_mux = None
+        self.follow_address = None
 
     async def __aenter__(self) -> "HarnessClient":
         self.session = await _get_harness_http_session()
@@ -1544,6 +1613,9 @@ class HarnessClient:
     async def __aexit__(self, *_args) -> None:
         # The session belongs to the process-level connection pool. Closing it
         # here would turn every DSH request into a new TCP connection.
+        if self.gateway_mux is not None:
+            await self.gateway_mux.close()
+            self.gateway_mux = None
         self.session = None
 
     def _url(self, suffix: str) -> str:
@@ -1642,14 +1714,9 @@ class HarnessClient:
         *,
         rpc_id: Optional[str] = None,
         attempts: int = 2,
-    ) -> dict:
+    ) -> Any:
         rpc_id = rpc_id or str(__import__("uuid").uuid4())
-        envelope = {
-            "type": "client-request",
-            "rpcId": rpc_id,
-            "method": method,
-            "payload": payload,
-        }
+        envelope = remote_request(method, payload, rpc_id)
         body = json.dumps(
             envelope, ensure_ascii=False, sort_keys=True, separators=(",", ":")
         ).encode("utf-8")
@@ -1658,7 +1725,7 @@ class HarnessClient:
         for attempt in range(max(1, attempts)):
             try:
                 async with self._active_session().post(
-                    self._url(method), headers=headers, data=body
+                    self._url(envelope["method"]), headers=headers, data=body
                 ) as response:
                     raw = await response.read()
                     if response.status != 200:
@@ -1674,7 +1741,7 @@ class HarnessClient:
                     result = _as_dict(decoded.get("result"))
                     if result.get("ok") is not True:
                         raise HarnessRpcError(method, _as_dict(result.get("error")))
-                    return _as_dict(result.get("value"))
+                    return result.get("value")
             except HarnessRpcError:
                 raise
             except (
@@ -1688,98 +1755,41 @@ class HarnessClient:
                 await asyncio.sleep(0.15 * (attempt + 1))
         raise HarnessRuntimeError(f"{method} transport failed: {last_error}")
 
-    async def respond(self, rpc_id: str, value: dict) -> dict:
-        envelope = {
-            "type": "client-response",
-            "rpcId": rpc_id,
-            "result": {"ok": True, "value": value},
-        }
-        body = json.dumps(
-            envelope, ensure_ascii=False, sort_keys=True, separators=(",", ":")
-        ).encode("utf-8")
-        headers = {**self.headers, "Content-Type": "application/json"}
-        async with self._active_session().post(
-            self._url("respond"), headers=headers, data=body
-        ) as response:
-            raw = await response.read()
-            if response.status != 200:
-                raise HarnessRuntimeError(
-                    f"Harness response failed with HTTP {response.status}"
-                )
-            receipt = json.loads(raw)
-            if receipt.get("accepted") is not True:
-                raise HarnessRuntimeError(
-                    f"Harness response was not accepted: {receipt.get('reason') or 'unknown'}"
-                )
-            return receipt
+    async def respond(self, rpc_id: str, value: Any) -> dict:
+        client_id, separator, event_id = rpc_id.partition(":")
+        if not separator or not client_id or not event_id:
+            raise HarnessRuntimeError("Harness interaction correlation is invalid")
+        await self.rpc("$events/result", {
+            "clientId": client_id, "eventId": event_id,
+            "outcome": {"kind": "result", "value": value},
+        }, attempts=1)
+        return {"accepted": True}
 
-    @staticmethod
-    def _frame(raw: str | bytes) -> dict:
-        decoded = json.loads(raw)
-        if not isinstance(decoded, dict) or decoded.get("type") != "server-request":
-            raise ValueError("invalid Harness event envelope")
-        payload = decoded.get("payload")
-        if not isinstance(payload, dict):
-            raise ValueError("invalid Harness event payload")
-        return {"rpcId": decoded.get("rpcId"), **payload}
-
-    async def _websocket_frames(self, stream: str) -> AsyncIterator[dict]:
-        url = self._url(f"events.{stream}")
-        if url.startswith("https://"):
-            url = f"wss://{url[8:]}"
-        elif url.startswith("http://"):
-            url = f"ws://{url[7:]}"
-        async with self._active_session().ws_connect(
-            url,
-            headers=self.headers,
-            heartbeat=25,
-            autoclose=True,
-            autoping=True,
-        ) as websocket:
-            async for message in websocket:
-                if message.type == aiohttp.WSMsgType.TEXT:
-                    yield self._frame(message.data)
-                elif message.type == aiohttp.WSMsgType.BINARY:
-                    yield self._frame(message.data)
-                elif message.type == aiohttp.WSMsgType.ERROR:
-                    raise HarnessRuntimeError(
-                        f"Harness {stream} WebSocket failed: {websocket.exception()}"
-                    )
-
-    async def _sse_frames(self, stream: str) -> AsyncIterator[dict]:
-        async with self._active_session().get(
-            self._url(f"events.{stream}"), headers=self.headers
-        ) as response:
-            if response.status != 200:
-                detail = (await response.text())[:500]
-                raise HarnessRuntimeError(
-                    f"Harness {stream} stream failed with HTTP {response.status}: {detail}"
-                )
-            data_lines: list[str] = []
-            async for raw_line in response.content:
-                line = raw_line.decode("utf-8", errors="strict").rstrip("\r\n")
-                if line == "":
-                    if data_lines:
-                        yield self._frame("".join(data_lines))
-                        data_lines.clear()
-                    continue
-                if line.startswith("data:"):
-                    data_lines.append(line[5:].lstrip())
+    async def reset_streams(self) -> None:
+        if self.gateway_mux is not None:
+            await self.gateway_mux.close()
+            self.gateway_mux = None
 
     async def frames(self, stream: str) -> AsyncIterator[dict]:
+        if self.gateway_mux is None:
+            url = self._url("remote.mux")
+            if url.startswith("https://"):
+                url = "wss://" + url[8:]
+            elif url.startswith("http://"):
+                url = "ws://" + url[7:]
+            self.gateway_mux = GatewayMux(self._active_session(), url, self.headers)
+        endpoint, args = {
+            "mux": ("session/follow", {"request": {"address": self.follow_address, "assistantStream": True, "maxMessages": _HISTORY_PAGE_SIZE}}),
+            "control": ("session/control", {}),
+            "host": ("$events", {}),
+            "jobs": ("job/list", {"request": {"sessionId": self.follow_address["sessionId"]}}),
+        }[stream]
         try:
-            async for frame in self._websocket_frames(stream):
+            async for frame in self.gateway_mux.open(endpoint, args):
                 yield frame
-            return
-        except (
-            aiohttp.ClientError,
-            asyncio.TimeoutError,
-            HarnessRuntimeError,
-            ValueError,
-        ):
-            log.debug("Harness %s WebSocket unavailable; using SSE", stream)
-        async for frame in self._sse_frames(stream):
-            yield frame
+        except RemoteStreamFailure as error:
+            raise HarnessRpcError(endpoint, error.error) from error
+
 
 
 async def _harness_settings_namespace(
@@ -1822,6 +1832,7 @@ async def _unset_harness_run_relay_resources(
             harness_credential_ref(run.id, run.model_id, run.protocol),
         ),
         ("search", harness_search_credential_ref(run.id)),
+        ("flash-search", harness_search_credential_ref(f"{run.id}{_HARNESS_FLASH_PROVIDER_SUFFIX}")),
     ]
     for purpose, ref in refs:
         try:
@@ -1856,7 +1867,11 @@ async def _unset_harness_run_relay_resources(
                                     run.protocol,
                                 ),
                             ],
-                        }
+                        },
+                        {
+                            "op": "unset",
+                            "path": ["providers", harness_flash_provider_name(run.id)],
+                        },
                     ],
                     "expectedRevision": namespace.get("revision"),
                 },
@@ -1865,7 +1880,7 @@ async def _unset_harness_run_relay_resources(
             )
             break
         except HarnessRpcError as error:
-            if error.error.get("code") == "settings-conflict" and attempt < 4:
+            if error.error.get("code") in {"settings/conflict", "settings-conflict"} and attempt < 4:
                 continue
             errors.append(error)
             break
@@ -2059,6 +2074,8 @@ class HarnessRunExecutor:
         self.subagents: dict[str, Any] = {}
         self.compaction: dict[str, Any] = {}
         self.interactions: dict[str, dict] = {}
+        self._active_attempts: dict[str, dict] = {}
+        self._host_client_id: Optional[str] = None
         self.last_emit = 0.0
         self.last_persist = 0.0
         self.last_response_event = 0.0
@@ -2116,6 +2133,10 @@ class HarnessRunExecutor:
         ) -> None:
             name_text = str(name or "").strip()
             if not name_text:
+                return
+            if name_text == "generate_image":
+                # This built-in is selected in DSH and cannot be replaced by
+                # a caller schema or a persisted Python tool with the same name.
                 return
             if (
                 len(name_text) > 64
@@ -2470,7 +2491,7 @@ class HarnessRunExecutor:
         # adapter settings as a newly-created run.
         protocol = _harness_protocol(self.run.protocol)
 
-        async def set_credential(ref: str, purpose: str) -> None:
+        async def set_credential(ref: str, purpose: str, token: str = relay_token) -> None:
             rpc_id = (
                 f"agent-run:{self.run.id}:credential"
                 if purpose == "model"
@@ -2478,7 +2499,7 @@ class HarnessRunExecutor:
             )
             await self.client.rpc(
                 "credentials.set",
-                {"ref": ref, "value": relay_token},
+                {"ref": ref, "value": token},
                 rpc_id=rpc_id,
             )
 
@@ -2600,6 +2621,76 @@ class HarnessRunExecutor:
         # no WangH default is synthesized for these fields.
         profile.update(dsh_route_overrides)
 
+        flash_route = authorized_flash_child_model(self.request, self.user)
+        flash_profile: dict[str, Any] | None = None
+        if flash_route is not None:
+            flash_id, flash_model = flash_route
+            flash_run = self.run.model_copy(update={
+                "model_id": flash_id,
+                "protocol": protocol_for_model(flash_model),
+            })
+            flash_search_token = create_token(data={
+                "id": self.user.id,
+                "harness_relay": True,
+                "agent_run_id": self.run.id,
+                **harness_search_route_claims(flash_run, flash_model),
+                "search_model_id": _HARNESS_FLASH_MODEL_ID,
+                "search_child_model_id": flash_id,
+            })
+            await set_credential(
+                harness_search_credential_ref(f"{self.run.id}{_HARNESS_FLASH_PROVIDER_SUFFIX}"),
+                "flash-search",
+                flash_search_token,
+            )
+            flash_catalog_id = _catalog_model_id(flash_model, flash_id)
+            flash_input = _declared_input_modalities(flash_model)
+            flash_route_overrides, flash_model_overrides = _dsh_profile_overrides(
+                flash_model
+            )
+            flash_entry: dict[str, Any] = {
+                "id": _HARNESS_FLASH_MODEL_ID,
+                "name": str(flash_model.get("name") or flash_id),
+                "catalogModelId": flash_catalog_id,
+                "requestModelId": flash_catalog_id,
+                **({"input": flash_input} if flash_input is not None else {}),
+                **(
+                    {"contextWindow": _model_context_window(flash_id, flash_model)}
+                    if _has_explicit_context_window(flash_model)
+                    else {}
+                ),
+                **flash_model_overrides,
+            }
+            flash_upstream_identity = _model_upstream_route_identity(
+                self.request, flash_model, flash_id, flash_catalog_id
+            )
+            flash_profile = {
+                **flash_route_overrides,
+                "displayName": f"Wanglab Gateway: {flash_entry['name']}",
+                "api": "openai-completions",
+                "catalogProvider": "deepseek",
+                "baseURL": (
+                    f"{AGENT_HARNESS_PUBLIC_GATEWAY_URL.rstrip('/')}"
+                    "/api/v1/wanglab/agents/relay"
+                ),
+                "apiKeyEnv": self.credential_ref,
+                "replayIdentity": harness_replay_identity(
+                    self.run.session_id,
+                    "openai-completions",
+                    flash_id,
+                    "deepseek",
+                    flash_catalog_id,
+                    flash_upstream_identity,
+                ),
+                "models": [flash_entry],
+                "headers": {
+                    "X-Wanglab-Agent-Run-Id": self.run.id,
+                    "X-Wanglab-Child-Model-Id": flash_id,
+                },
+            }
+            flash_retention = _cache_retention_setting(flash_model)
+            if flash_retention is not None:
+                flash_profile["cacheRetention"] = flash_retention
+
         async def write_model_settings() -> None:
             for attempt in range(5):
                 namespace = await self._settings_namespace(f"configure-read-{attempt}")
@@ -2614,6 +2705,15 @@ class HarnessRunExecutor:
                                     "path": ["providers", self.provider],
                                     "value": profile,
                                 },
+                                {
+                                    "op": "set" if flash_profile is not None else "unset",
+                                    "path": ["providers", harness_flash_provider_name(self.run.id)],
+                                    **(
+                                        {"value": flash_profile}
+                                        if flash_profile is not None
+                                        else {}
+                                    ),
+                                },
                             ],
                             "expectedRevision": namespace.get("revision"),
                         },
@@ -2622,7 +2722,7 @@ class HarnessRunExecutor:
                     )
                     break
                 except HarnessRpcError as error:
-                    if error.error.get("code") != "settings-conflict" or attempt == 4:
+                    if error.error.get("code") not in {"settings/conflict", "settings-conflict"} or attempt == 4:
                         raise
 
         # Search route selection lives in the signed run credential. Mutating
@@ -2654,7 +2754,7 @@ class HarnessRunExecutor:
             if (
                 self.metadata.get("api_request") is True
                 or not effort
-                or error.error.get("code") != "model-unavailable"
+                or error.error.get("code") not in {"session/model-unavailable", "model-unavailable"}
             ):
                 raise
             # An administrator may have changed the model adapter after this
@@ -2804,6 +2904,12 @@ class HarnessRunExecutor:
     ) -> dict:
         step = self._step(turn, step_number)
         raw_usage = _as_dict(event.get("data")).get("usage")
+        if not isinstance(raw_usage, dict):
+            for record in reversed(_as_list(_as_dict(event.get("data")).get("stream"))):
+                chunk = _as_dict(_as_dict(record).get("chunk"))
+                if chunk.get("type") == "usage":
+                    raw_usage = chunk.get("usage")
+                    break
         if not isinstance(raw_usage, dict) and step.usage is not None:
             normalized = copy.deepcopy(step.usage)
         else:
@@ -2827,7 +2933,7 @@ class HarnessRunExecutor:
             "provider_response_id"
         )
         idempotency_key = canonical_usage_key(response_id) or (
-            f"usage:{turn}:{step_number}"
+            f"usage:{turn}:{step_number}:event:{event.get('seq')}"
         )
         lease_kwargs = self.lease_kwargs if usage_run.id == self.run.id else {}
         usage_row, _ = await asyncio.to_thread(
@@ -3133,6 +3239,12 @@ class HarnessRunExecutor:
         done: bool = False,
         finish_reason: Optional[str] = None,
     ) -> None:
+        if self.metadata.get("dsh_native") is True and not done:
+            # Native replies stream directly from DSH. Rebuilding and storing
+            # the legacy reply per chunk queues turn/end behind database I/O.
+            # Keep recovery checkpoints and publish the final receipt below.
+            await self._persist(force=force, done=False)
+            return
         now = time.monotonic()
         if not force and now - self.last_emit < _EMIT_INTERVAL_SECONDS:
             return
@@ -3283,7 +3395,16 @@ class HarnessRunExecutor:
             return
         self.seen_dsh_seqs.add(seq)
         self.last_dsh_seq = max(self.last_dsh_seq, seq)
-        self.dsh_event_provenance[f"harness:event:{seq}"] = copy.deepcopy(event)
+        # Events are projected serially. Only this event's envelope is needed
+        # by _append_event; retaining all payloads duplicates the entire stream
+        # (including text and tool results) for the lifetime of a run.
+        self.dsh_event_provenance = {
+            f"harness:event:{seq}": {
+                key: copy.deepcopy(event[key])
+                for key in ("seq", "time", "sourceEventSeqs", "surfaceOp", "ignorable")
+                if key in event
+            }
+        }
 
         event_type = str(event.get("type") or "")
         data = _as_dict(event.get("data"))
@@ -3464,6 +3585,7 @@ class HarnessRunExecutor:
             and event.get("surfaceOp", "append") == "append"
         ):
             step = self._step(turn, step_number)
+            self._embedded_stream_stats(step, data.get("stream"))
             step.completed_ms = event_time
             message = _as_dict(data.get("message"))
             blocks = [
@@ -3492,6 +3614,12 @@ class HarnessRunExecutor:
                 surface_op="append",
             )
             await self._emit(force=True)
+        elif event_type == "assistant/attempt" and step_number is not None:
+            step = self._step(turn, step_number)
+            self._embedded_stream_stats(step, data.get("stream"))
+            usage = await self._record_usage(event, turn, step_number, {})
+            await self._append_event("provider.attempt.completed", {"usage": usage},
+                turn=turn, step=step_number, dedupe_key=f"harness:event:{seq}", ignorable=True)
         elif event_type == "tool/call" and step_number is not None:
             call_id = str(data.get("callId") or _stable_id("call", self.run.id, seq))
             name = str(data.get("name") or "")
@@ -3534,8 +3662,9 @@ class HarnessRunExecutor:
         elif event_type == "tool/result" and step_number is not None:
             message = _as_dict(data.get("message"))
             source = _as_dict(message.get("source"))
-            call_id = str(source.get("callId") or "")
-            result_blocks: list[dict] = []
+            call_id = str(message.get("toolCallId") or source.get("callId") or "")
+            result_blocks: list[dict] = [block for block in _as_list(message.get("content"))
+                if isinstance(block, dict)] if message.get("role") == "tool" else []
             for block in _as_list(message.get("content")):
                 block = _as_dict(block)
                 if block.get("type") == "tool-result":
@@ -3817,18 +3946,8 @@ class HarnessRunExecutor:
         return row
 
     async def _refresh_subagent_catalog(self) -> None:
-        try:
-            catalog = await asyncio.wait_for(
-                self.client.rpc(
-                    "subagent.list",
-                    {"parentSessionId": self.run.harness_session_id},
-                    rpc_id=f"agent-run:{self.run.id}:subagent-list:{time.time_ns()}",
-                    attempts=1,
-                ),
-                timeout=_SUBAGENT_LIST_TIMEOUT_SECONDS,
-            )
-        except (HarnessRuntimeError, asyncio.TimeoutError) as error:
-            log.debug("Wanglab Harness subagent catalog read failed: %s", error)
+        catalog = _as_dict(self.projections.get("subagentCatalog"))
+        if not catalog:
             return
 
         entries = [
@@ -3890,111 +4009,157 @@ class HarnessRunExecutor:
             "refreshed_at": int(time.time() * 1000),
         }
 
-    async def _frame(self, stream: str, frame: dict) -> None:
-        frame_type = frame.get("type")
-        session_id = frame.get("sessionId")
-        if session_id is not None and session_id != self.run.harness_session_id:
+    @staticmethod
+    def _embedded_stream_stats(step: HarnessStep, records: Any) -> None:
+        for record in _as_list(records):
+            record = _as_dict(record)
+            if record.get("type") in {"text-chunks", "reasoning-chunks"}:
+                if step.first_token_ms is None:
+                    timestamp = float(record.get("time0") or 0)
+                    deltas = _as_list(record.get("dt"))
+                    for index, text in enumerate(_as_list(record.get("texts"))):
+                        if index:
+                            timestamp += float(deltas[index - 1])
+                        if text:
+                            step.first_token_ms = timestamp
+                            break
+            elif record.get("type") == "chunk":
+                chunk = _as_dict(record.get("chunk"))
+                if chunk.get("type") == "usage":
+                    step.usage = normalize_harness_usage(chunk.get("usage"))
+
+    async def _assistant_stream(self, frame: dict) -> None:
+        attempt_id = str(frame.get("attemptId") or "")
+        if frame.get("type") == "start":
+            self._active_attempts.clear()
+            self._active_attempts[attempt_id] = {**frame, "nextIndex": 0}
+            step = self._step(frame["turn"], frame["step"])
+            step.blocks.clear()
+            step.usage = None
             return
+        active = self._active_attempts.get(attempt_id)
+        if active is None:
+            return
+        if frame.get("type") == "end":
+            self._active_attempts.pop(attempt_id, None)
+            return
+        if frame.get("type") != "chunk":
+            return
+        index = frame.get("index")
+        if index != active["nextIndex"]:
+            raise HarnessRuntimeError("DSH assistant stream lost its ordered chunk prefix")
+        active["nextIndex"] += 1
+        await self._assistant_chunk(active["turn"], active["step"], frame["time"], _as_dict(frame.get("chunk")))
+
+    async def _assistant_chunk(self, turn: int, number: int, timestamp: float, chunk: dict) -> None:
+        if turn != self.target_turn:
+            return
+        step = self._step(turn, number)
+        kind = chunk.get("type")
+        index = _positive_int(chunk.get("index"))
+        if kind == "block-start":
+            step.blocks[index] = {"type": chunk.get("blockType"), "text": ""}
+        elif kind in {"text-delta", "reasoning-delta"}:
+            block_type = "text" if kind == "text-delta" else "reasoning"
+            block = step.blocks.setdefault(index, {"type": block_type, "text": ""})
+            block["text"] = str(block.get("text") or "") + str(chunk.get("text") or "")
+            if chunk.get("text") and step.first_token_ms is None:
+                step.first_token_ms = timestamp
+            await self._emit()
+        elif kind == "block-end" and isinstance(chunk.get("block"), dict):
+            step.blocks[index] = copy.deepcopy(chunk["block"])
+        elif kind == "usage":
+            step.usage = normalize_harness_usage(chunk.get("usage"))
+
+    def _projection(self, key: str, value: Any, seq: int) -> None:
+        if seq < self.projection_seqs.get(key, -2):
+            return
+        self.projections[key] = copy.deepcopy(value)
+        self.projection_seqs[key] = seq
+        if key == "inbox":
+            inbox = _as_dict(value)
+            self.queue_items = [{"placement": placement, "message": message}
+                for bucket, placement in (("next-turn", "queued"), ("next-step", "steer"))
+                for message in _as_list(inbox.get(bucket)) if isinstance(message, dict)]
+            self._queued_prompt_rpc_ids.update(rpc_id for item in self.queue_items
+                if item["placement"] == "queued" for rpc_id in [_source_rpc_id(item["message"])] if rpc_id)
+            if self._late_prompt_grace_deadline is not None and any(item["placement"] == "queued" for item in self.queue_items):
+                self._followup_turn_pending = True
+                self.turn_finished = False
+                self._late_prompt_grace_deadline = None
+
+    async def _frame(self, stream: str, frame: dict) -> None:
+        kind = frame.get("type")
         if stream == "mux":
-            if frame_type == "session/subscribed":
+            if kind == "snapshot":
+                events = [_as_dict(record.get("event")) for record in _as_list(frame.get("records"))
+                    if isinstance(record, dict) and isinstance(record.get("event"), dict)]
+                if self.target_turn is None:
+                    self.target_turn = self._history_prompt_turn(events)
+                for event in events:
+                    await self._session_event(event)
+                baseline = _as_dict(frame.get("projections"))
+                for key, value in _as_dict(baseline.get("values")).items():
+                    self._projection(key, value, int(baseline.get("asOfSeq", -1)))
+                active = _as_dict(_as_dict(frame.get("assistantStream")).get("activeAttempt"))
+                self._active_attempts.clear()
+                if active:
+                    self._active_attempts[active["attemptId"]] = dict(active)
+                    step = self._step(active["turn"], active["step"])
+                    step.blocks.clear()
+                    self._embedded_stream_stats(step, active.get("stream"))
+                    for record in _as_list(active.get("stream")):
+                        record = _as_dict(record)
+                        if record.get("type") in {"text-chunks", "reasoning-chunks"}:
+                            await self._assistant_chunk(active["turn"], active["step"], record["time0"], {
+                                "type": "text-delta" if record["type"] == "text-chunks" else "reasoning-delta",
+                                "index": record["index"], "text": "".join(record["texts"])})
+                        elif record.get("type") == "chunk":
+                            await self._assistant_chunk(active["turn"], active["step"], record["time"], _as_dict(record.get("chunk")))
                 self._subscribed.set()
-            elif frame_type == "session/event":
+            elif kind == "event":
                 await self._session_event(_as_dict(frame.get("event")))
-            elif frame_type == "session/queue":
-                self.queue_items = [
-                    item
-                    for item in _as_list(frame.get("items"))
-                    if isinstance(item, dict)
-                ]
-                self._queued_prompt_rpc_ids.update(
-                    rpc_id
-                    for item in self.queue_items
-                    if item.get("placement") == "queued"
-                    for rpc_id in [_source_rpc_id(item.get("message"))]
-                    if rpc_id
-                )
-                if (
-                    getattr(self, "_late_prompt_grace_deadline", None) is not None
-                    and any(item.get("placement") == "queued" for item in self.queue_items)
-                ):
-                    self._followup_turn_pending = True
-                    self.turn_finished = False
-                    self._late_prompt_grace_deadline = None
-            elif frame_type == "session/jobs":
-                await self._sync_jobs(
-                    [
-                        item
-                        for item in _as_list(frame.get("jobs"))
-                        if isinstance(item, dict)
-                    ]
-                )
-                self._jobs_snapshot_ready.set()
-            elif frame_type == "session/projection":
-                key = frame.get("key")
-                if isinstance(key, str):
-                    try:
-                        projection_seq = int(frame.get("seq"))
-                    except (TypeError, ValueError):
-                        projection_seq = -1
-                    if projection_seq >= self.projection_seqs.get(key, -2):
-                        self.projections[key] = copy.deepcopy(frame.get("value"))
-                        self.projection_seqs[key] = projection_seq
-            elif frame_type in {"approval/requested", "question/requested"}:
-                rpc_id = str(frame.get("rpcId") or "")
-                if rpc_id:
-                    kind = (
-                        "approval" if frame_type.startswith("approval/") else "question"
-                    )
-                    correlation_id = (
-                        str(frame.get("approvalId") or rpc_id)
-                        if kind == "approval"
-                        else rpc_id
-                    )
-                    self.interactions[correlation_id] = {
-                        "kind": kind,
-                        "status": "pending",
-                        "rpc_id": rpc_id,
-                        **{
-                            key: copy.deepcopy(value)
-                            for key, value in frame.items()
-                            if key != "rpcId"
-                        },
-                    }
-                    await self._append_event(
-                        f"interaction.{kind}.requested",
-                        {
-                            "rpc_id": rpc_id,
-                            "correlation_id": correlation_id,
-                            **self.interactions[correlation_id],
-                        },
-                        turn=self.target_turn,
-                        dedupe_key=f"harness:interaction:{correlation_id}:requested",
-                    )
-            elif frame_type in {"approval/resolved", "question/resolved"}:
-                correlation_id = str(
-                    frame.get("approvalId")
-                    if frame_type.startswith("approval/")
-                    else frame.get("questionRpcId") or ""
-                )
-                if correlation_id:
-                    interaction = self.interactions.setdefault(correlation_id, {})
-                    interaction.update({"status": "resolved", **copy.deepcopy(frame)})
-                    await self._append_event(
-                        "interaction.resolved",
-                        {"correlation_id": correlation_id, **interaction},
-                        turn=self.target_turn,
-                        dedupe_key=f"harness:interaction:{correlation_id}:resolved",
-                        ignorable=True,
-                    )
-        elif stream == "host" and frame_type == "host/agent-error":
-            message = str(frame.get("message") or "Wanglab Harness agent failed")
-            await self._append_event(
-                "host.agent.failed",
-                {"message": message},
-                turn=self.target_turn,
-                dedupe_key=f"harness:host-error:{hashlib.sha256(message.encode()).hexdigest()[:16]}",
-            )
-            raise HarnessRuntimeError(message)
+            elif kind == "assistant-stream":
+                await self._assistant_stream(_as_dict(frame.get("frame")))
+        elif stream == "control":
+            if kind == "baseline":
+                baseline = _as_dict(_as_dict(_as_dict(frame.get("value")).get("projections")).get(self.run.harness_session_id))
+                for key, value in _as_dict(baseline.get("values")).items():
+                    self._projection(key, value, int(baseline.get("asOfSeq", -1)))
+            elif kind == "projection" and frame.get("sessionId") == self.run.harness_session_id:
+                self._projection(frame["key"], frame.get("value"), int(frame.get("seq", -1)))
+        elif stream == "jobs" and kind == "rows":
+            await self._sync_jobs([job for job in _as_list(frame.get("jobs")) if isinstance(job, dict)])
+            self._jobs_snapshot_ready.set()
+        elif stream == "host":
+            if kind == "ready":
+                self._host_client_id = frame.get("clientId")
+            elif kind == "emit" and frame.get("event") == "api-session/error":
+                args = _as_list(frame.get("args"))
+                if len(args) >= 2 and args[0] == self.run.harness_session_id:
+                    raise HarnessRuntimeError(str(args[1]))
+            elif kind == "waterfall":
+                event_id = str(frame.get("eventId") or "")
+                if frame.get("agentId") != self.run.harness_session_id or frame.get("event") not in {"approval/request", "user-questions/request"}:
+                    await self.client.rpc("$events/result", {"clientId": self._host_client_id,
+                        "eventId": event_id, "outcome": {"kind": "next"}}, attempts=1)
+                    return
+                request = _as_dict(frame.get("request"))
+                rpc_id = f"{self._host_client_id}:{event_id}"
+                interaction_kind = "approval" if frame["event"] == "approval/request" else "question"
+                self.interactions[event_id] = {"kind": interaction_kind, "status": "pending",
+                    "rpc_id": rpc_id, **copy.deepcopy(request)}
+                await self._append_event(f"interaction.{interaction_kind}.requested", {
+                    "rpc_id": rpc_id, "correlation_id": event_id, **self.interactions[event_id]},
+                    turn=self.target_turn, dedupe_key=f"harness:interaction:{event_id}:requested")
+            elif kind == "cancel":
+                interaction = self.interactions.get(str(frame.get("eventId")))
+                if interaction is not None:
+                    interaction["status"] = "resolved"
+                    await self._append_event("interaction.resolved", {
+                        "rpc_id": interaction["rpc_id"], "correlation_id": frame["eventId"],
+                    }, turn=self.target_turn,
+                        dedupe_key=f"harness:interaction:{frame['eventId']}:resolved")
 
     async def _pump(self, stream: str) -> None:
         try:
@@ -4011,12 +4176,16 @@ class HarnessRunExecutor:
 
     async def _start_streams(self) -> None:
         await self._stop_streams()
+        await self.client.reset_streams()
         self._subscribed.clear()
         self._jobs_snapshot_ready.clear()
         self._stream_queue = asyncio.Queue()
+        self.client.follow_address = {"kind": "session", "sessionId": self.run.harness_session_id}
         self._stream_tasks = [
             asyncio.create_task(self._pump("mux")),
+            asyncio.create_task(self._pump("control")),
             asyncio.create_task(self._pump("host")),
+            asyncio.create_task(self._pump("jobs")),
         ]
 
     async def _stop_streams(self) -> None:
@@ -4045,9 +4214,9 @@ class HarnessRunExecutor:
         if not (self._subscribed.is_set() and self._jobs_snapshot_ready.is_set()):
             missing = []
             if not self._subscribed.is_set():
-                missing.append("session/subscribed")
+                missing.append("session/follow snapshot")
             if not self._jobs_snapshot_ready.is_set():
-                missing.append("session/jobs")
+                missing.append("job/list rows")
             raise HarnessRuntimeError(
                 "Wanglab Harness subscription baseline timed out; missing "
                 + ", ".join(missing)
@@ -4152,11 +4321,10 @@ class HarnessRunExecutor:
                 rpc_id=f"agent-run:{self.run.id}:session-create",
             )
         except HarnessRpcError as error:
-            if not agent_preset or error.error.get("code") != "agent-preset-conflict":
+            if not agent_preset or error.error.get("code") not in {"agent-preset/conflict", "agent-preset-conflict"}:
                 raise
-            # DSH permits a preset change only while the session is blank. Its
-            # native selector owns that decision and returns agent-preset-locked
-            # once any history depends on the old tool composition.
+            # The native selector owns mode-change admission for the current
+            # Session and preserves its existing history and capabilities.
             created_session = False
             created = await self.client.rpc(
                 "agentPreset.select",
@@ -4167,11 +4335,11 @@ class HarnessRunExecutor:
                 rpc_id=f"agent-run:{self.run.id}:agent-preset-select",
             )
 
-        if created_session and created.get("sessionId") != self.run.harness_session_id:
+        if created_session and (not isinstance(created, dict) or created.get("sessionId") != self.run.harness_session_id):
             raise HarnessRuntimeError(
                 "DSH session.create returned a different session identity"
             )
-        actual = created.get("agentPreset")
+        actual = created.get("agentPreset") if isinstance(created, dict) else created if isinstance(created, str) else None
         if agent_preset and actual != agent_preset:
             raise HarnessRuntimeError(
                 "DSH did not commit the requested agent preset " f"{agent_preset!r}"
@@ -4197,13 +4365,19 @@ class HarnessRunExecutor:
                 raise HarnessRuntimeError(
                     "Harness fork checkpoint is invalid"
                 ) from error
+            # DSH 0.8 forks an inclusive atSeq prefix. The editor identifies
+            # the user event to replace, so omit that event and its response.
+            # Sending the former beforeSeq field silently selects the default
+            # completed-turn boundary and retains the message being edited.
+            if checkpoint_key == "before_seq":
+                checkpoint -= 1
             if checkpoint < 0:
                 raise HarnessRuntimeError("Harness fork checkpoint is invalid")
             forked = await self.client.rpc(
                 "session.fork",
                 {
                     "sessionId": source_session_id,
-                    "beforeSeq" if checkpoint_key == "before_seq" else "atSeq": checkpoint,
+                    "atSeq": checkpoint,
                 },
                 rpc_id=f"agent-run:{self.run.id}:session-fork",
             )
@@ -4246,7 +4420,7 @@ class HarnessRunExecutor:
                     "args": {
                         "agentId": self.run.harness_session_id,
                         "line": "/compact",
-                        "images": [],
+                        "submittedAttachments": [],
                     }
                 },
                 rpc_id=self.prompt_rpc_id,
@@ -4327,7 +4501,7 @@ class HarnessRunExecutor:
             # Register request-scoped function tools in DSH before admitting
             # the prompt.  The registration is idempotent per retry and keeps
             # all tool calls/results inside DSH's own agent loop.
-            await self.client.rpc(
+            registered_tools = await self.client.rpc(
                 "session.setTools",
                 {
                     "sessionId": self.run.harness_session_id,
@@ -4335,10 +4509,28 @@ class HarnessRunExecutor:
                         [] if is_image_model(self.model)
                         else await self._session_tool_definitions()
                     ),
+                    **({
+                        "imageExecutor": {
+                            "token": internal_runtime_token(),
+                            "runId": self.run.id,
+                            "toolId": "builtin:generate_image",
+                            "endpoint": f"{AGENT_HARNESS_PUBLIC_GATEWAY_URL.rstrip('/')}/internal/v1/tools/execute",
+                        }
+                    } if not is_image_model(self.model) and self.metadata.get("dsh_native") is True else {}),
                 },
                 rpc_id=f"agent-run:{self.run.id}:session-tools",
                 attempts=3,
             )
+            if "generate_image" in _as_list(_as_dict(registered_tools).get("builtinTools")):
+                # The native registry owns the user's selection. Save its
+                # admission result before a model can issue a paid tool call.
+                await self._append_event(
+                    "tool.executor.authorization",
+                    {"session_id": self.run.harness_session_id, "tools": ["generate_image"]},
+                    dedupe_key="tools:authorization",
+                    ignorable=True,
+                )
+                self.server_tool_names.add("generate_image")
 
             if not self.turn_finished:
                 already_accepted = (
@@ -4348,7 +4540,7 @@ class HarnessRunExecutor:
                 if not already_accepted:
                     await self.client.rpc(
                         "session.prompt",
-                        self.prompt.rpc_payload(self.run.harness_session_id),
+                        self.prompt.rpc_payload(self.run.harness_session_id, self.prompt_rpc_id),
                         rpc_id=self.prompt_rpc_id,
                         attempts=3,
                     )
@@ -4573,6 +4765,23 @@ async def respond_harness_interaction(
     """Send a user-approved response to one pending Harness interaction."""
     if run.user_id != user.id:
         raise HarnessRuntimeError("Harness interaction was not found")
+    client_id, separator, event_id = rpc_id.partition(":")
+    if not separator or not client_id or not event_id or run.status not in {"leased", "running"}:
+        raise HarnessRuntimeError("Harness interaction is no longer pending")
+    requested = await asyncio.to_thread(Agents.get_event_by_dedupe_key,
+        run.id, f"harness:interaction:{event_id}:requested", user_id=user.id)
+    resolved = await asyncio.to_thread(Agents.get_event_by_dedupe_key,
+        run.id, f"harness:interaction:{event_id}:resolved", user_id=user.id)
+    if requested is None or resolved is not None or _as_dict(requested.data).get("rpc_id") != rpc_id:
+        raise HarnessRuntimeError("Harness interaction does not belong to this run")
+    kind = _as_dict(requested.data).get("kind")
+    response_value = value
+    if kind == "approval":
+        response_value = value.get("outcome")
+        if response_value not in {"allowed-once", "rejected", "cancelled"}:
+            raise HarnessRuntimeError("Invalid Harness approval outcome")
+    elif kind != "question":
+        raise HarnessRuntimeError("Invalid Harness interaction kind")
     connection = connection_for_run(request, user, run)
     shared_worker = await _harness_worker_for_run(run)
     if shared_worker:
@@ -4602,4 +4811,4 @@ async def respond_harness_interaction(
             base_url = agent_terminal_base_url(connection)
             headers = _connection_headers(request, user, run, connection)
     async with HarnessClient(base_url, headers) as client:
-        return await client.respond(rpc_id, value)
+        return await client.respond(rpc_id, response_value)

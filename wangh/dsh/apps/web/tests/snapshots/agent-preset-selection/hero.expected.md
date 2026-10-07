@@ -1,8 +1,0 @@
-- button "Switch workspace":
-  - img
-  - text: workspace
-  - img
-- button "Work":
-  - img
-  - text: Work
-  - img

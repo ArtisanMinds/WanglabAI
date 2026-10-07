@@ -24,7 +24,7 @@ from open_webui.utils.credit.usage import CreditDeduct
 
 
 @pytest.mark.parametrize("model,expected", [
-    ("gpt-6-sol", "0.2625"), ("deepseek-flash", "0.2625"),
+    ("gpt-6-sol", "0.2625"), ("gpt-6.1-sol", "0.2625"), ("deepseek-flash", "0.2625"),
     ("gpt-image-2.5", "0.25"), ("gpt-image-2.5-flare", "0.25"),
     ("gpt-image-2.5-sunburst", "0.25"), ("nano-banana-2", "0.25"),
     ("nano-banana-pro", "0.25"), ("grok-image", "0.25"),

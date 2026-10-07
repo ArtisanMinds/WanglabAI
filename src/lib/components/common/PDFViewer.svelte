@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { onMount, onDestroy } from 'svelte';
+	import { getContext, onMount, onDestroy } from 'svelte';
 	import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.mjs?url';
 	import type { PDFDocumentProxy } from 'pdfjs-dist/types/src/display/api';
 	import panzoom, { type PanZoom } from 'panzoom';
@@ -14,6 +14,7 @@
 	export let url: string | null = null;
 	export let data: ArrayBuffer | Uint8Array | null = null;
 	export let className = 'w-full h-[70vh]';
+	const i18n = getContext('i18n');
 
 	let outerContainer: HTMLDivElement;
 	let sceneElement: HTMLDivElement;
@@ -23,10 +24,33 @@
 	let pzInstance: PanZoom | null = null;
 	let zoomLevel = 1;
 	let rerenderTimer: ReturnType<typeof setTimeout> | null = null;
-	let lastRenderedZoom = 1;
+	type PageView = { canvas: HTMLCanvasElement; rendered: string };
+	let pages: PageView[] = [];
+	const nearby = new Set<number>();
+	let pageObserver: IntersectionObserver | null = null;
+	let renderRevision = 0;
+	let renderController: AbortController | null = null;
+	let renderingView: PageView | null = null;
+	let rendering = false;
+	let renderFrame: number | null = null;
+	let observedWidth = 0;
+	const MAX_CANVAS_PIXELS = 16_777_216;
+
+	const cancelRender = () => {
+		renderRevision++;
+		renderController?.abort();
+	};
+	const queueRender = () => {
+		if (renderFrame !== null) return;
+		renderFrame = requestAnimationFrame(() => {
+			renderFrame = null;
+			void renderNearbyPages();
+		});
+	};
 	let pageCount = 0;
 	let activePage = 1;
 	let loadGeneration = 0;
+	let loadRequest: AbortController | null = null;
 	let resizeObserver: ResizeObserver | null = null;
 	let mounted = false;
 	let previousUrl: string | null = null;
@@ -71,12 +95,12 @@
 			});
 			pzInstance.on('zoom', () => {
 				zoomLevel = pzInstance?.getTransform()?.scale ?? 1;
+				cancelRender();
 				// Debounced re-render at new resolution so text stays crisp
 				if (rerenderTimer) clearTimeout(rerenderTimer);
 				rerenderTimer = setTimeout(() => {
-					if (Math.abs(zoomLevel - lastRenderedZoom) > 0.05) {
-						void rerenderPages(zoomLevel, loadGeneration);
-					}
+					rerenderTimer = null;
+					queueRender();
 				}, 300);
 			});
 		}
@@ -116,14 +140,16 @@
 	const updateActivePage = () => {
 		if (!outerContainer || !sceneElement || pageCount === 0) return;
 		const viewport = outerContainer.getBoundingClientRect();
-		let closest = 1;
+		let closest = activePage;
 		let distance = Number.POSITIVE_INFINITY;
-		for (const canvas of sceneElement.querySelectorAll<HTMLCanvasElement>('canvas[data-page]')) {
+		for (const number of nearby) {
+			const canvas = pages[number - 1]?.canvas;
+			if (!canvas) continue;
 			const rect = canvas.getBoundingClientRect();
 			const nextDistance = Math.abs(rect.top - viewport.top - 12);
 			if (nextDistance < distance) {
 				distance = nextDistance;
-				closest = Number(canvas.dataset.page) || closest;
+				closest = number;
 			}
 		}
 		activePage = closest;
@@ -134,95 +160,144 @@
 			pzInstance.moveTo(0, 0);
 			pzInstance.zoomAbs(0, 0, 1);
 			zoomLevel = 1;
-			void rerenderPages(1, loadGeneration);
+			if (rerenderTimer) clearTimeout(rerenderTimer);
+			rerenderTimer = null;
+			cancelRender();
+			queueRender();
 		}
 	};
 
-	// Re-render existing canvases at a new zoom level (preserves panzoom transform)
-	const rerenderPages = async (forZoom: number, generation = loadGeneration) => {
-		if (!pdfDoc || !sceneElement) return;
-		const dpr = window.devicePixelRatio || 1;
-		const containerWidth = outerContainer?.clientWidth || 800;
-
-		const canvases = sceneElement.querySelectorAll('canvas');
-
-		for (let i = 0; i < canvases.length; i++) {
-			if (generation !== loadGeneration) return;
-			const page = await pdfDoc.getPage(i + 1);
-			if (generation !== loadGeneration) return;
-			const viewport = page.getViewport({ scale: 1 });
-			const cssScale = containerWidth / viewport.width;
-			const renderScale = cssScale * forZoom * dpr;
-			const scaledViewport = page.getViewport({ scale: renderScale });
-
-			const canvas = canvases[i];
-			canvas.width = scaledViewport.width;
-			canvas.height = scaledViewport.height;
-			canvas.style.width = `${Math.round(cssScale * viewport.width)}px`;
-			canvas.style.height = `${Math.round(cssScale * viewport.height)}px`;
-
-			const ctx = canvas.getContext('2d');
-			if (ctx) {
-				await page.render({ canvas, canvasContext: ctx, viewport: scaledViewport }).promise;
+	// Preserve page geometry while only rasterizing the viewport and near pages.
+	// The native sidebar uses the same observer/lookahead and 16 MP budget.
+	const renderNearbyPages = async () => {
+		if (rendering || rerenderTimer !== null || !pdfDoc || nearby.size === 0) return;
+		rendering = true;
+		const document = pdfDoc;
+		const generation = loadGeneration;
+		let interrupted = false;
+		try {
+			while (generation === loadGeneration && document === pdfDoc) {
+				const width = Math.max(1, outerContainer.clientWidth);
+				const zoom = zoomLevel;
+				const dpr = window.devicePixelRatio || 1;
+				const key = `${width}:${zoom}:${dpr}`;
+				const bounds = outerContainer.getBoundingClientRect();
+				const candidates = [...nearby].filter(number => pages[number - 1]?.rendered !== key);
+				const distance = (number: number) => {
+					const rect = pages[number - 1].canvas.getBoundingClientRect();
+					if (rect.bottom > bounds.top && rect.top < bounds.bottom) return -1;
+					return Math.max(bounds.top - rect.bottom, rect.top - bounds.bottom, 0);
+				};
+				candidates.sort((a, b) => distance(a) - distance(b));
+				const number = candidates[0];
+				if (number === undefined) break;
+				const view = pages[number - 1];
+				const revision = renderRevision;
+				const controller = new AbortController();
+				renderController = controller;
+				renderingView = view;
+				let page: Awaited<ReturnType<PDFDocumentProxy['getPage']>> | undefined;
+				try {
+					page = await document.getPage(number);
+					controller.signal.throwIfAborted();
+					if (generation !== loadGeneration || !nearby.has(number)) continue;
+					const original = page.getViewport({ scale: 1 });
+					const aspect = original.width / original.height;
+					view.canvas.style.aspectRatio = String(aspect);
+					const ratio = Math.min(zoom * dpr, Math.sqrt(MAX_CANVAS_PIXELS / (width * width / aspect)));
+					const viewport = page.getViewport({ scale: width / original.width * ratio });
+					// Resizing a canvas clears its bitmap. Clear the cache marker before
+					// starting so an aborted render cannot leave a blank canvas marked as
+					// complete when a later zoom/resize returns to this key.
+					view.rendered = '';
+					view.canvas.width = Math.max(1, Math.floor(viewport.width));
+					view.canvas.height = Math.max(1, Math.floor(viewport.height));
+					const context = view.canvas.getContext('2d');
+					if (!context) throw new Error('PDF canvas has no 2D context');
+					const task = page.render({ canvas: view.canvas, canvasContext: context, viewport });
+					const cancel = () => task.cancel();
+					controller.signal.addEventListener('abort', cancel, { once: true });
+					try { await task.promise; } finally { controller.signal.removeEventListener('abort', cancel); }
+					controller.signal.throwIfAborted();
+					view.rendered = key;
+				} catch {
+					if (!controller.signal.aborted && generation === loadGeneration) {
+						view.rendered = key; // Do not spin on a malformed page.
+						error = $i18n.t('Failed to load file');
+					}
+				} finally {
+					page?.cleanup();
+					if (generation !== loadGeneration || !nearby.has(number)) {
+						view.canvas.width = view.canvas.height = 0;
+						view.rendered = '';
+					}
+					if (renderController === controller) renderController = null;
+					if (renderingView === view) renderingView = null;
+				}
+				if (revision !== renderRevision) { interrupted = true; break; }
 			}
+		} finally {
+			rendering = false;
+			if (pdfDoc && (interrupted || generation !== loadGeneration)) queueRender();
 		}
-		lastRenderedZoom = forZoom;
 	};
 
-	const renderAllPages = async (generation = loadGeneration) => {
-		if (!pdfDoc || !sceneElement) return;
-
-		// Clear previous canvases
-		sceneElement.innerHTML = '';
-		pageCount = pdfDoc.numPages;
-		activePage = 1;
-
-		const dpr = window.devicePixelRatio || 1;
-
-		for (let i = 1; i <= pdfDoc.numPages; i++) {
-			if (generation !== loadGeneration) return;
-			const page = await pdfDoc.getPage(i);
-			if (generation !== loadGeneration) return;
-			const viewport = page.getViewport({ scale: 1 });
-
-			// Scale to fit container width
-			const containerWidth = outerContainer?.clientWidth || 800;
-			const cssScale = containerWidth / viewport.width;
-			const renderScale = cssScale * dpr;
-			const scaledViewport = page.getViewport({ scale: renderScale });
-
-			const canvas = document.createElement('canvas');
-			canvas.dataset.page = String(i);
-			canvas.width = scaledViewport.width;
-			canvas.height = scaledViewport.height;
-			// CSS size stays at the CSS-pixel dimensions for layout
-			canvas.style.width = `${Math.round(cssScale * viewport.width)}px`;
-			canvas.style.height = `${Math.round(cssScale * viewport.height)}px`;
-			canvas.style.display = 'block';
-
-			if (i > 1) {
-				canvas.style.marginTop = '4px';
-			}
-
-			sceneElement.appendChild(canvas);
-
-			const ctx = canvas.getContext('2d');
-			if (ctx) {
-				await page.render({
-					canvas,
-					canvasContext: ctx,
-					viewport: scaledViewport
-				}).promise;
-			}
-		}
-
+	const preparePages = async (generation: number) => {
+		const document = pdfDoc;
+		if (!document || !sceneElement) return;
+		const first = await document.getPage(1);
+		const viewport = first.getViewport({ scale: 1 });
+		first.cleanup();
 		if (generation !== loadGeneration) return;
-		lastRenderedZoom = 1;
+		pageCount = document.numPages;
+		activePage = 1;
+		const fragment = window.document.createDocumentFragment();
+		pages = Array.from({ length: pageCount }, (_, index) => {
+			const canvas = window.document.createElement('canvas');
+			canvas.dataset.page = String(index + 1);
+			canvas.width = canvas.height = 0;
+			canvas.style.cssText = `display:block;width:100%;height:auto;aspect-ratio:${viewport.width / viewport.height};margin-top:${index ? 4 : 0}px`;
+			fragment.appendChild(canvas);
+			return { canvas, rendered: '' };
+		});
+		sceneElement.appendChild(fragment);
+		pageObserver = new IntersectionObserver(entries => {
+			if (generation !== loadGeneration) return;
+			cancelRender();
+			for (const entry of entries) {
+				const canvas = entry.target as HTMLCanvasElement;
+				const number = Number(canvas.dataset.page);
+				if (entry.isIntersecting) nearby.add(number);
+				else {
+					nearby.delete(number);
+					// The active PDF.js task releases this bitmap after cancellation.
+					if (renderingView?.canvas !== canvas) canvas.width = canvas.height = 0;
+					pages[number - 1].rendered = '';
+				}
+			}
+			queueRender();
+			updateActivePage();
+		}, { root: outerContainer, rootMargin: '100% 0px' });
+		for (const { canvas } of pages) pageObserver.observe(canvas);
+		nearby.add(1);
+		zoomLevel = 1;
 		initPanzoom();
+		queueRender();
 	};
 
 	const loadPdf = async () => {
 		const request = ++loadGeneration;
+		cancelRender();
+		pageObserver?.disconnect();
+		nearby.clear();
+		pages = [];
+		if (rerenderTimer) clearTimeout(rerenderTimer);
+		rerenderTimer = null;
+		loadRequest?.abort();
+		const controller = new AbortController();
+		loadRequest = controller;
+		const sourceUrl = url;
+		const sourceData = data;
 		loading = true;
 		error = '';
 		pageCount = 0;
@@ -233,36 +308,47 @@
 		const oldDocument = pdfDoc;
 		pdfDoc = null;
 		await disposeDocument(oldDocument);
+		if (controller.signal.aborted) return;
 
-		if (!url && !data) {
+		if (!sourceUrl && !sourceData) {
 			loading = false;
 			return;
 		}
 
 		try {
 			const pdfjs = await import('pdfjs-dist');
+			controller.signal.throwIfAborted();
 			pdfjs.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 
 			let pdfData: ArrayBuffer | Uint8Array;
-			if (data) {
-				pdfData = data;
+			if (sourceData) {
+				pdfData = sourceData;
 			} else {
 				// Fetch with credentials so auth cookies are sent
-				const res = await fetch(url!, { credentials: 'include' });
+				const res = await fetch(sourceUrl!, { credentials: 'include', signal: controller.signal });
 				if (!res.ok) throw new Error(`HTTP ${res.status}`);
 				pdfData = await res.arrayBuffer();
 			}
-			const nextDoc = await pdfjs.getDocument({ data: pdfData }).promise;
+			controller.signal.throwIfAborted();
+			const task = pdfjs.getDocument({ data: pdfData });
+			const cancel = () => { void task.destroy().catch(() => {}); };
+			controller.signal.addEventListener('abort', cancel, { once: true });
+			let nextDoc: PDFDocumentProxy;
+			try {
+				nextDoc = await task.promise;
+			} finally {
+				controller.signal.removeEventListener('abort', cancel);
+			}
 			if (request !== loadGeneration) {
 				await disposeDocument(nextDoc);
 				return;
 			}
 			pdfDoc = nextDoc;
-			await renderAllPages(request);
+			await preparePages(request);
 		} catch {
 			if (request !== loadGeneration) return;
 			console.error('PDF render error');
-			error = 'Failed to load PDF.';
+			error = $i18n.t('Failed to load file');
 		} finally {
 			if (request === loadGeneration) loading = false;
 		}
@@ -282,18 +368,22 @@
 		previousData = data;
 		void loadPdf();
 		resizeObserver = new ResizeObserver(() => {
-			if (!pdfDoc || loading) return;
+			if (!pdfDoc || loading || outerContainer.clientWidth === observedWidth) return;
+			observedWidth = outerContainer.clientWidth;
+			cancelRender();
 			if (rerenderTimer) clearTimeout(rerenderTimer);
-			const generation = loadGeneration;
-			rerenderTimer = setTimeout(() => {
-				void rerenderPages(zoomLevel, generation);
-			}, 120);
+			rerenderTimer = setTimeout(() => { rerenderTimer = null; queueRender(); }, 120);
 		});
 		if (outerContainer) resizeObserver.observe(outerContainer);
 	});
 
 	onDestroy(() => {
 		loadGeneration += 1;
+		cancelRender();
+		pageObserver?.disconnect();
+		nearby.clear();
+		if (renderFrame !== null) cancelAnimationFrame(renderFrame);
+		loadRequest?.abort();
 		if (rerenderTimer) clearTimeout(rerenderTimer);
 		resizeObserver?.disconnect();
 		pzInstance?.dispose();

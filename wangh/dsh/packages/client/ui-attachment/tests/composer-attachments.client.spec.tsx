@@ -1,10 +1,11 @@
 // @vitest-environment jsdom
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { act, cleanup, fireEvent, render } from '@testing-library/react'
+import { cleanup, fireEvent, render } from '@testing-library/react'
 import type {
   ComposerAttachment, ComposerAttachmentsOwnerProps, ComposerAttachmentsProps,
 } from '@deepseek-ai/dsh-client-ui-conversation/client'
+import { pastedTextFile } from '@deepseek-ai/dsh-client-ui-primitives'
 import { ComposerAttachments } from '../src/client/ComposerAttachments.tsx'
 
 beforeEach(() => {
@@ -22,29 +23,37 @@ afterEach(() => {
 
 const t = ((key: string, params?: Readonly<Record<string, unknown>>): string => {
   const messages: Record<string, string> = {
+    'attachment.pending': '待发送附件',
+    'attachment.scrollLeft': '向左滚动附件',
+    'attachment.scrollRight': '向右滚动附件',
+    'file.pending': '待发送文件',
+    'file.uploading': '上传中…',
+    'file.uploadFailed': '上传失败，点击重试',
+    'file.label': '文件',
     'image.pending': '待发送图片',
     'image.original': '原图',
     'image.preview': '原图预览',
     'image.closePreview': '关闭原图预览',
     'image.openOriginal': '查看原图',
-    'image.scrollLeft': '向左滚动图片',
-    'image.scrollRight': '向右滚动图片',
-    'file.dropBlocked': '当前无法上传文件',
-    'file.dropTitle': '拖动文件到此处上传',
-    'file.pendingAttachments': '待发送附件',
-    'file.unknownType': '文件',
+    'attachment.dropBlocked': '当前无法添加文件或图片',
+    'attachment.dropTitle': '文件或图片拖动到此处即可添加',
+  }
+  if (key === 'file.remove') {
+    const name = params?.name
+    return `移除文件 ${typeof name === 'string' ? name : ''}`
+  }
+  if (key === 'file.retry') {
+    const name = params?.name
+    return `重试上传 ${typeof name === 'string' ? name : ''}`
   }
   if (key === 'image.remove') {
     const name = params?.name
     return `移除图片 ${typeof name === 'string' ? name : ''}`
   }
-  if (key === 'file.openNamed' || key === 'file.removeAttachment') {
-    return `${key === 'file.openNamed' ? '预览' : '移除'} ${String(params?.name)}`
-  }
-  if (key === 'file.dropDesc') {
+  if (key === 'attachment.dropDesc') {
     const count = params?.count
     const size = params?.size
-    return `最多 ${typeof count === 'number' ? String(count) : ''} 张，每张 ${typeof size === 'string' ? size : ''}`
+    return `图片限制：最多 ${typeof count === 'number' ? String(count) : ''} 张，每张 ${typeof size === 'string' ? size : ''}`
   }
   return messages[key] ?? key
 }) as ComposerAttachmentsProps['t']
@@ -58,231 +67,147 @@ function attachment(id: string, name = `${id}.png`): ComposerAttachment {
   }
 }
 
+function fileDraft(id: string, name = `${id}.pdf`): ComposerAttachment {
+  return {
+    kind: 'file',
+    id: id as ComposerAttachment['id'],
+    file: new File([Uint8Array.of(1, 2, 3)], name, { type: 'application/pdf' }),
+  }
+}
+
 function props(overrides: Partial<ComposerAttachmentsOwnerProps> = {}): ComposerAttachmentsProps {
   return {
     attachments: [],
-    files: [],
-    uploads: [],
     canAcceptDrop: true,
     onAddFiles: () => {},
-    onRemoveImage: () => {},
-    onOpenFile: () => {},
-    onRemoveFile: () => {},
-    onRetryUpload: () => {},
-    onRemoveUpload: () => {},
-    locked: false,
+    onRemoveAttachment: () => {},
+    uploads: {},
+    onRetryFile: () => {},
     t,
     ...overrides,
   } as unknown as ComposerAttachmentsProps
 }
 
 describe('ComposerAttachments', () => {
-  it('releases an external drag when the frame stops receiving drag events', () => {
-    vi.useFakeTimers()
-    try {
-      const onAddFiles = vi.fn()
-      const view = render(<div data-conversation-drop-target=""><ComposerAttachments {...props({ onAddFiles })} /></div>)
-      const target = view.container.firstElementChild!
-      const dataTransfer = { types: ['Files'], files: [], dropEffect: 'none' }
-      fireEvent.dragEnter(target, { dataTransfer })
-      act(() => { vi.advanceTimersByTime(800) })
-      fireEvent.dragOver(target, { dataTransfer })
-      act(() => { vi.advanceTimersByTime(800) })
-      expect(view.queryByRole('status')).not.toBeNull()
-      act(() => { vi.advanceTimersByTime(300) })
-      expect(view.queryByRole('status')).toBeNull()
-      expect(onAddFiles).not.toHaveBeenCalled()
-    } finally { vi.useRealTimers() }
-  })
-
-  it('presents file names and types with independent preview and detach controls alongside images', () => {
-    const name = 'Phase-Aware_Switching_Control_for_Magnetically_Actuated_Microrobots_in_Narrow_Vessels.pdf'
-    const file = {
-      path: `/workspace/${name}`,
-      reference: { source: 'reference', ref: `@/workspace/${name}`, label: name, clipboardText: `@/workspace/${name}` },
-    }
-    const onOpenFile = vi.fn()
-    const onRemoveFile = vi.fn()
-    const image = attachment('picture')
-    const initial = props({ attachments: [image], files: [file], onOpenFile, onRemoveFile })
-    const view = render(<ComposerAttachments {...initial} />)
-    expect(view.getByRole('group', { name: '待发送附件' })).toBeTruthy()
-    const preview = view.getByRole('button', { name: `预览 ${name}` })
-    expect(preview.title).toBe(name)
-    expect(preview.textContent?.trim()).toBe(`${name}PDF`)
-    expect(preview.querySelector('svg')).not.toBeNull()
-    expect(view.getByAltText('picture.png')).toBeTruthy()
-    fireEvent.click(preview)
-    expect(onOpenFile).toHaveBeenCalledWith(file.path)
-    expect(view.queryByRole('dialog')).toBeNull()
-    fireEvent.click(view.getByRole('button', { name: `移除 ${name}` }))
-    expect(onRemoveFile).toHaveBeenCalledWith(file.path)
-    expect(onOpenFile).toHaveBeenCalledTimes(1)
-
-    view.rerender(<ComposerAttachments {...initial} locked />)
-    fireEvent.click(view.getByRole('button', { name: `移除 ${name}` }))
-    expect(onRemoveFile).toHaveBeenCalledTimes(1)
-    fireEvent.click(view.getByRole('button', { name: `预览 ${name}` }))
-    expect(onOpenFile).toHaveBeenCalledTimes(2)
-  })
-
-  it('labels extensionless files without inventing a format', () => {
-    const view = render(<ComposerAttachments {...props({
-      files: [{
-        path: '/workspace/VERSION',
-        reference: { source: 'reference', ref: '@/workspace/VERSION', label: 'VERSION', clipboardText: '@/workspace/VERSION' },
-      }],
-    })} />)
-    expect(view.getByRole('button', { name: '预览 VERSION' }).textContent?.trim()).toBe('VERSION文件')
+  it('opens the picked file through the existing host preview without restoring or removing it', () => {
+    const parent = { postMessage: vi.fn() }
+    vi.stubGlobal('parent', parent)
+    const file = fileDraft('preview', 'paste.txt')
+    const onRemoveAttachment = vi.fn()
+    const onPasteAsText = vi.fn()
+    const view = render(<ComposerAttachments {...props({ attachments: [file], onRemoveAttachment, onPasteAsText })} />)
+    fireEvent.click(view.getByText('paste.txt'))
+    expect(parent.postMessage).toHaveBeenCalledWith({ type: 'wangh:dsh:file-preview', file: file.file }, window.location.origin)
+    expect(onRemoveAttachment).not.toHaveBeenCalled()
+    expect(onPasteAsText).not.toHaveBeenCalled()
   })
 
   it('accepts file drops anywhere on the document and keeps non-file drags native', () => {
     const onAddFiles = vi.fn()
-    const view = render(<div data-conversation-drop-target=""><ComposerAttachments {...props({
+    const view = render(<ComposerAttachments {...props({
       onAddFiles,
       dropLimits: { count: 20, size: '5MB' },
-    })} /></div>)
-    const dropTarget = view.container.firstElementChild as HTMLElement
+    })} />)
 
-    expect(fireEvent.dragEnter(dropTarget, { dataTransfer: null })).toBe(true)
+    expect(fireEvent.dragEnter(document.body, { dataTransfer: null })).toBe(true)
     const textTransfer = { types: ['text/plain'], files: [], dropEffect: 'none' }
-    expect(fireEvent.dragEnter(dropTarget, { dataTransfer: textTransfer })).toBe(true)
-    expect(fireEvent.dragOver(dropTarget, { dataTransfer: textTransfer })).toBe(true)
-    expect(fireEvent.drop(dropTarget, { dataTransfer: textTransfer })).toBe(true)
+    expect(fireEvent.dragEnter(document.body, { dataTransfer: textTransfer })).toBe(true)
+    expect(fireEvent.dragOver(document.body, { dataTransfer: textTransfer })).toBe(true)
+    expect(fireEvent.drop(document.body, { dataTransfer: textTransfer })).toBe(true)
     expect(view.queryByRole('status')).toBeNull()
 
-    const pdf = new File(['report'], 'report.pdf', { type: 'application/pdf' })
-    const dataTransfer = { types: ['Files'], files: [pdf], dropEffect: 'none' }
-    expect(fireEvent.dragEnter(dropTarget, { dataTransfer })).toBe(false)
-    expect(view.getByRole('status').textContent).toContain('拖动文件到此处上传')
-    expect(view.getByRole('status').textContent).toContain('最多 20 张，每张 5MB')
-    expect(fireEvent.dragOver(dropTarget, { dataTransfer })).toBe(false)
+    const image = attachment('dropped').file
+    const dataTransfer = { types: ['Files'], files: [image], items: [], dropEffect: 'none' }
+    expect(fireEvent.dragEnter(document.body, { dataTransfer })).toBe(false)
+    expect(view.getByRole('status').textContent).toContain('文件或图片拖动到此处即可添加')
+    expect(view.getByRole('status').textContent).toContain('图片限制：最多 20 张，每张 5MB')
+    expect(fireEvent.dragOver(document.body, { dataTransfer })).toBe(false)
     expect(dataTransfer.dropEffect).toBe('copy')
-    expect(fireEvent.drop(dropTarget, { dataTransfer })).toBe(false)
-    expect(onAddFiles).toHaveBeenCalledWith([pdf])
-    expect(onAddFiles).toHaveBeenCalledOnce()
+    expect(fireEvent.drop(document.body, { dataTransfer })).toBe(false)
+    expect(onAddFiles).toHaveBeenCalledWith([image], new Set())
     expect(view.queryByRole('status')).toBeNull()
   })
 
+  it('reports dropped directories from the entry API beside the dropped files', () => {
+    const onAddFiles = vi.fn()
+    render(<ComposerAttachments {...props({ onAddFiles })} />)
+    const folder = new File([], 'project')
+    const note = new File([Uint8Array.of(1)], 'notes.md', { type: 'text/markdown' })
+    const entry = (isDirectory: boolean | null, file: File) => ({
+      kind: 'file', getAsFile: () => new File([], file.name), webkitGetAsEntry: () => (isDirectory === null ? null : { isDirectory }),
+    })
+    fireEvent.drop(document.body, {
+      dataTransfer: {
+        types: ['Files'],
+        files: [folder, note],
+        items: [entry(true, folder), entry(false, note), { kind: 'string', getAsFile: () => null }],
+        dropEffect: 'none',
+      },
+    })
+    expect(onAddFiles).toHaveBeenCalledWith([folder, note], new Set([folder]))
+    // An entry API that answers nothing, or a browser without it, reports no directories.
+    fireEvent.drop(document.body, {
+      dataTransfer: {
+        types: ['Files'],
+        files: [note],
+        items: [entry(null, note), { kind: 'file', getAsFile: () => note }, entry(true, folder)],
+        dropEffect: 'none',
+      },
+    })
+    expect(onAddFiles).toHaveBeenLastCalledWith([note], new Set())
+  })
+
   it('tracks nested file drags and clears an aborted drag', () => {
-    const view = render(<div data-conversation-drop-target=""><ComposerAttachments {...props()} /></div>)
-    const dropTarget = view.container.firstElementChild as HTMLElement
-    const dataTransfer = { types: ['Files'], files: [], dropEffect: 'none' }
-    fireEvent.dragLeave(dropTarget, {
+    const view = render(<ComposerAttachments {...props()} />)
+    const dataTransfer = { types: ['Files'], files: [], items: [], dropEffect: 'none' }
+    fireEvent.dragLeave(document.body, {
       dataTransfer: { types: ['text/plain'], files: [], dropEffect: 'none' },
     })
-    fireEvent.dragEnter(dropTarget, { dataTransfer })
-    fireEvent.dragEnter(dropTarget, { dataTransfer })
-    fireEvent.dragLeave(dropTarget, { dataTransfer, clientX: 5, clientY: 5 })
+    fireEvent.dragEnter(document.body, { dataTransfer })
+    fireEvent.dragEnter(document.body, { dataTransfer })
+    fireEvent.dragLeave(document.body, { dataTransfer, clientX: 5, clientY: 5 })
     expect(view.getByRole('status')).toBeTruthy()
-    fireEvent.dragLeave(dropTarget, { dataTransfer, clientX: 5, clientY: 5 })
+    fireEvent.dragLeave(document.body, { dataTransfer, clientX: 5, clientY: 5 })
     expect(view.queryByRole('status')).toBeNull()
-    fireEvent.dragEnter(dropTarget, { dataTransfer })
+    fireEvent.dragEnter(document.documentElement, { dataTransfer })
     const leftViewport = new Event('dragleave', { bubbles: true, cancelable: true })
     Object.defineProperties(leftViewport, {
       dataTransfer: { value: dataTransfer },
       clientX: { value: -1 },
       clientY: { value: 5 },
     })
-    fireEvent(dropTarget, leftViewport)
+    fireEvent(document.documentElement, leftViewport)
     expect(view.queryByRole('status')).toBeNull()
-    fireEvent.dragEnter(dropTarget, { dataTransfer })
+    fireEvent.dragEnter(document.body, { dataTransfer })
     fireEvent.dragEnd(window, { dataTransfer })
     expect(view.queryByRole('status')).toBeNull()
   })
 
-  it('clears an OS drag returned to the desktop without dropping or firing dragend', () => {
-    const onAddFiles = vi.fn()
-    const view = render(<div data-conversation-drop-target=""><ComposerAttachments {...props({ onAddFiles })} /></div>)
-    const target = view.container.firstElementChild as HTMLElement
-    const dataTransfer = { types: ['Files'], files: [], dropEffect: 'none' }
-    fireEvent.dragEnter(target, { dataTransfer })
-    fireEvent.dragEnter(target, { dataTransfer })
-    expect(view.getByRole('status')).toBeTruthy()
-    const leave = new Event('dragleave', { bubbles: true })
-    Object.defineProperties(leave, {
-      relatedTarget: { value: null },
-      dataTransfer: { value: { types: [], files: [] } },
-      clientX: { value: 320 }, clientY: { value: 200 },
-    })
-    fireEvent(document.documentElement, leave)
-    expect(view.queryByRole('status')).toBeNull()
-    expect(onAddFiles).not.toHaveBeenCalled()
-    fireEvent.dragEnter(target, { dataTransfer })
-    expect(view.getByRole('status')).toBeTruthy()
-    fireEvent.pointerMove(window)
-    expect(view.queryByRole('status')).toBeNull()
-    expect(onAddFiles).not.toHaveBeenCalled()
-  })
-
   it('shows a blocked drop without forwarding its files', () => {
     const onAddFiles = vi.fn()
-    const view = render(<div data-conversation-drop-target=""><ComposerAttachments {...props({ canAcceptDrop: false, onAddFiles })} /></div>)
-    const dropTarget = view.container.firstElementChild as HTMLElement
+    const view = render(<ComposerAttachments {...props({ canAcceptDrop: false, onAddFiles })} />)
     const image = attachment('blocked').file
-    const dataTransfer = { types: ['Files'], files: [image], dropEffect: 'copy' }
-    fireEvent.dragEnter(dropTarget, { dataTransfer })
-    expect(view.getByRole('status').textContent).toBe('当前无法上传文件')
-    fireEvent.dragOver(dropTarget, { dataTransfer })
+    const dataTransfer = { types: ['Files'], files: [image], items: [], dropEffect: 'copy' }
+    fireEvent.dragEnter(document.body, { dataTransfer })
+    expect(view.getByRole('status').textContent).toBe('当前无法添加文件或图片')
+    fireEvent.dragOver(document.body, { dataTransfer })
     expect(dataTransfer.dropEffect).toBe('none')
-    fireEvent.drop(dropTarget, { dataTransfer })
+    fireEvent.drop(document.body, { dataTransfer })
     expect(onAddFiles).not.toHaveBeenCalled()
     expect(view.queryByRole('status')).toBeNull()
-  })
-
-  it('isolates workspace drops, other conversations, and already claimed drops', () => {
-    const first = vi.fn()
-    const second = vi.fn()
-    const view = render(<>
-      <div data-conversation-drop-target="" data-testid="first">
-        <ComposerAttachments {...props({ onAddFiles: first })} />
-        <div data-workspace-file-panel="" data-testid="workspace" />
-        <div data-testid="claimed" />
-      </div>
-      <div data-conversation-drop-target="" data-testid="second">
-        <ComposerAttachments {...props({ onAddFiles: second })} />
-      </div>
-    </>)
-    const file = new File(['report'], 'report.pdf', { type: 'application/pdf' })
-    const dataTransfer = { types: ['Files'], files: [file], dropEffect: 'copy' }
-    const workspace = view.getByTestId('workspace')
-    fireEvent.dragEnter(workspace, { dataTransfer })
-    fireEvent.drop(workspace, { dataTransfer })
-    fireEvent.drop(document.body, { dataTransfer })
-    expect(first).not.toHaveBeenCalled()
-    expect(second).not.toHaveBeenCalled()
-    expect(view.queryByRole('status')).toBeNull()
-
-    const firstTarget = view.getByTestId('first')
-    fireEvent.dragEnter(firstTarget, { dataTransfer })
-    expect(firstTarget.contains(view.getByRole('status'))).toBe(true)
-    const leave = new Event('dragleave', { bubbles: true, cancelable: true })
-    Object.defineProperties(leave, {
-      dataTransfer: { value: dataTransfer },
-      relatedTarget: { value: view.getByTestId('second') },
-    })
-    fireEvent(firstTarget, leave)
-    expect(view.queryByRole('status')).toBeNull()
-
-    view.getByTestId('claimed').addEventListener('drop', event => { event.preventDefault() })
-    fireEvent.drop(view.getByTestId('claimed'), { dataTransfer })
-    expect(first).not.toHaveBeenCalled()
-    fireEvent.drop(view.getByTestId('second'), { dataTransfer })
-    expect(first).not.toHaveBeenCalled()
-    expect(second).toHaveBeenCalledExactlyOnceWith([file])
   })
 
   it('routes rail removal and closes previews on Escape or attachment removal', () => {
-    const onRemoveImage = vi.fn()
+    const onRemoveAttachment = vi.fn()
     const image = attachment('draft-1', 'pixel.png')
-    const initial = props({ attachments: [image], onRemoveImage })
+    const initial = props({ attachments: [image], onRemoveAttachment })
     const view = render(<ComposerAttachments {...initial} />)
 
     fireEvent.click(view.getByRole('button', { name: '移除图片 pixel.png' }))
-    expect(onRemoveImage).toHaveBeenCalledWith(image.id)
+    expect(onRemoveAttachment).toHaveBeenCalledWith(image.id)
     fireEvent.click(view.getByTitle('查看原图'))
     expect(view.getByRole('dialog', { name: '原图预览' })).toBeTruthy()
-    view.rerender(<ComposerAttachments {...props({ attachments: [], onRemoveImage })} />)
+    view.rerender(<ComposerAttachments {...props({ attachments: [], onRemoveAttachment })} />)
     expect(view.queryByRole('dialog', { name: '原图预览' })).toBeNull()
 
     view.rerender(<ComposerAttachments {...initial} />)
@@ -291,11 +216,128 @@ describe('ComposerAttachments', () => {
     expect(view.queryByRole('dialog', { name: '原图预览' })).toBeNull()
   })
 
+  it('keeps images and files in pick order inside one attachment rail', () => {
+    const view = render(<ComposerAttachments {...props({
+      attachments: [attachment('first'), fileDraft('middle'), attachment('last')],
+      uploads: {
+        middle: {
+          status: 'ready', receiptId: 'receipt-middle' as never,
+          file: { attachmentId: 'file-middle' as never, name: 'middle.pdf', bytes: 3 },
+        },
+      },
+    })} />)
+    const rail = view.getByRole('group', { name: '待发送附件' })
+    expect([...rail.children].map((child) => {
+      const image = child.querySelector('img')
+      return image?.getAttribute('alt') ?? child.querySelector('[title]')?.getAttribute('title')
+    })).toEqual(['first.png', 'middle.pdf', 'last.png'])
+    expect(view.queryByRole('group', { name: '待发送文件' })).toBeNull()
+  })
+
   it('labels an unnamed attachment and its original-image preview', () => {
     const image = attachment('unnamed', '')
     const view = render(<ComposerAttachments {...props({ attachments: [image] })} />)
     expect(view.getByAltText('待发送图片')).toBeTruthy()
     fireEvent.click(view.getByTitle('查看原图'))
     expect(view.getByAltText('原图')).toBeTruthy()
+  })
+})
+
+describe('ComposerAttachments file drafts', () => {
+  it('keeps one file card through upload and failure, then exposes pasted text restoration when ready', () => {
+    const onPasteAsText = vi.fn()
+    const file = { ...fileDraft('paste'), file: pastedTextFile('draft text', 'paste.txt') }
+    const base = props({ attachments: [file], onPasteAsText })
+    const view = render(<ComposerAttachments {...base} />)
+    expect(view.getAllByTitle('paste.txt')).toHaveLength(1)
+    expect(view.queryByRole('button', { name: 'file.pasteAsText' })).toBeNull()
+    view.rerender(<ComposerAttachments {...base} uploads={{ paste: { status: 'error', message: 'failed' } }} />)
+    expect(view.getAllByTitle('paste.txt')).toHaveLength(1)
+    expect(view.getByRole('button', { name: '重试上传 paste.txt' })).toBeTruthy()
+    expect(view.queryByRole('button', { name: 'file.pasteAsText' })).toBeNull()
+    const uploads = { paste: { status: 'ready' as const, receiptId: 'receipt' as never,
+      file: { attachmentId: 'file' as never, name: 'paste.txt', bytes: 10 } } }
+    view.rerender(<ComposerAttachments {...base} uploads={uploads} />)
+    expect(view.getAllByTitle('paste.txt')).toHaveLength(1)
+    fireEvent.click(view.getByRole('button', { name: 'file.pasteAsText' }))
+    expect(onPasteAsText).toHaveBeenCalledWith(file.id)
+    view.rerender(<ComposerAttachments {...base} uploads={uploads} canAcceptDrop={false} />)
+    expect(view.queryByRole('button', { name: 'file.pasteAsText' })).toBeNull()
+  })
+
+  it('renders uploading, ready, and failed cards with remove and retry affordances', () => {
+    const onRemoveAttachment = vi.fn()
+    const onRetryFile = vi.fn()
+    const view = render(<ComposerAttachments {...props({
+      attachments: [fileDraft('up'), fileDraft('ok'), fileDraft('bad')],
+      uploads: {
+        up: { status: 'uploading', loaded: 1, total: 4 },
+        ok: {
+          status: 'ready', receiptId: 'receipt-ok' as never,
+          file: { attachmentId: 'file-ok' as never, name: 'ok.pdf', bytes: 3 },
+        },
+        bad: { status: 'error', message: 'boom' },
+      },
+      onRemoveAttachment,
+      onRetryFile,
+    })} />)
+    const group = view.getByRole('group', { name: '待发送附件' })
+    expect(group.textContent).toContain('上传中…')
+    expect(view.getByRole('progressbar').getAttribute('aria-valuenow')).toBe('25')
+    expect(group.textContent).toContain('ok.pdf')
+    expect(group.textContent).toContain('PDF 3B')
+    expect(group.textContent).toContain('上传失败，点击重试')
+    fireEvent.click(view.getByRole('button', { name: '重试上传 bad.pdf' }))
+    expect(onRetryFile).toHaveBeenCalledWith('bad')
+    fireEvent.click(view.getByRole('button', { name: '移除文件 ok.pdf' }))
+    expect(onRemoveAttachment).toHaveBeenCalledWith('ok')
+  })
+
+  it('treats a draft without upload state as uploading and keeps retry separate from remove', () => {
+    const onRetryFile = vi.fn()
+    const onRemoveAttachment = vi.fn()
+    const view = render(<ComposerAttachments {...props({
+      attachments: [fileDraft('pending'), fileDraft('bad')],
+      uploads: { bad: { status: 'error', message: 'boom' } },
+      onRetryFile,
+      onRemoveAttachment,
+    })} />)
+    expect(view.getByRole('group', { name: '待发送附件' }).textContent).toContain('上传中…')
+    const retry = view.getByRole('button', { name: '重试上传 bad.pdf' })
+    const remove = view.getByRole('button', { name: '移除文件 bad.pdf' })
+    expect(retry.contains(remove)).toBe(false)
+    fireEvent.click(remove)
+    expect(onRemoveAttachment).toHaveBeenCalledWith('bad')
+    expect(onRetryFile).not.toHaveBeenCalled()
+    fireEvent.click(retry)
+    expect(onRetryFile).toHaveBeenCalledWith('bad')
+  })
+
+  it('uses the localized file label when the browser supplies no name', () => {
+    const view = render(<ComposerAttachments {...props({
+      attachments: [fileDraft('unnamed', '')],
+      uploads: {
+        unnamed: {
+          status: 'ready', receiptId: 'receipt-unnamed' as never,
+          file: { attachmentId: 'file-unnamed' as never, name: 'file', bytes: 3 },
+        },
+      },
+    })} />)
+    const group = view.getByRole('group', { name: '待发送附件' })
+    expect(group.textContent).toContain('文件')
+    expect(group.textContent).toContain('3B')
+  })
+
+  it('uses the shared leading-dot suffix in ready-file metadata', () => {
+    const view = render(<ComposerAttachments {...props({
+      attachments: [fileDraft('env', '.env')],
+      uploads: {
+        env: {
+          status: 'ready', receiptId: 'receipt-env' as never,
+          file: { attachmentId: 'file-env' as never, name: '.env', bytes: 3 },
+        },
+      },
+    })} />)
+    expect(view.getByTitle('.env').textContent).toContain('ENV 3B')
   })
 })

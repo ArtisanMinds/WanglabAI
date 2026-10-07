@@ -107,6 +107,50 @@ def test_image_redirect_loop_is_bounded(monkeypatch):
     assert get.call_count == 4
 
 
+@pytest.mark.parametrize("encoding", ["gzip", "BR", "identity, gzip"])
+def test_remote_image_rejects_compressed_response_before_reading(monkeypatch, encoding):
+    response = _image_response(200, headers={
+        "Content-Type": "image/png", "Content-Encoding": encoding,
+    })
+    response.iter_content = Mock(side_effect=AssertionError("response body was read"))
+    get = Mock(return_value=response)
+    monkeypatch.setattr(files.requests, "get", get)
+
+    with pytest.raises(ValueError, match="Compressed image"):
+        files._download_external_image(
+            "https://images.provider.test/image.png",
+            headers={"Authorization": "Bearer image-token", "accept-encoding": "gzip"},
+        )
+
+    response.iter_content.assert_not_called()
+    assert get.call_args.kwargs["stream"] is True
+    assert get.call_args.kwargs["headers"]["Accept-Encoding"] == "identity"
+    assert get.call_args.kwargs["headers"]["Authorization"] == "Bearer image-token"
+
+
+def test_remote_image_rejects_declared_oversize_before_reading(monkeypatch):
+    response = _image_response(200, headers={
+        "Content-Type": "image/png", "Content-Length": str(files.MAX_UPLOAD_BYTES + 1),
+    })
+    response.iter_content = Mock(side_effect=AssertionError("response body was read"))
+    monkeypatch.setattr(files.requests, "get", Mock(return_value=response))
+
+    with pytest.raises(ValueError, match="upload size limit"):
+        files._download_external_image("https://images.provider.test/image.png")
+    response.iter_content.assert_not_called()
+
+
+def test_remote_image_enforces_limit_while_streaming(monkeypatch):
+    response = _image_response(200, headers={"Content-Type": "image/png"})
+    response.iter_content = Mock(return_value=iter([b"abc", b"de"]))
+    monkeypatch.setattr(files.requests, "get", Mock(return_value=response))
+    monkeypatch.setattr(files, "MAX_UPLOAD_BYTES", 4)
+
+    with pytest.raises(ValueError, match="upload size limit"):
+        files._download_external_image("https://images.provider.test/image.png")
+    response.iter_content.assert_called_once_with(chunk_size=64 * 1024)
+
+
 @pytest.mark.parametrize("status", [200, 204, 304])
 def test_empty_image_download_is_never_uploaded(monkeypatch, status):
     monkeypatch.setattr(files.requests, "get", Mock(return_value=_image_response(status)))

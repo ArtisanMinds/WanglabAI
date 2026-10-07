@@ -601,15 +601,20 @@
 										if (messagesContainer) messagesContainer.scrollTop = savedScrollTop;
 									}}
 									on:keydown={(e) => {
+										// Keep native text editing shortcuts inside this editor.
+										e.stopPropagation();
+										if (e.isComposing || e.keyCode === 229 || e.repeat) return;
 										if (e.key === 'Escape') {
-											document.getElementById('close-edit-message-button')?.click();
+											e.preventDefault();
+											cancelEditMessage();
 										}
 
 										const isCmdOrCtrlPressed = e.metaKey || e.ctrlKey;
 										const isEnterPressed = e.key === 'Enter';
 
 										if (isCmdOrCtrlPressed && isEnterPressed) {
-											document.getElementById('confirm-edit-message-button')?.click();
+											e.preventDefault();
+											editMessageConfirmHandler();
 										}
 									}}
 								></textarea>

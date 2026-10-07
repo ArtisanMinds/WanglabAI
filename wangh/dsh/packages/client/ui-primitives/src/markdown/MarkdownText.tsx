@@ -11,70 +11,52 @@
  * full parse self-heals it.
  */
 
-import { isValidElement, memo, useMemo, useRef } from 'react'
+import { memo, useMemo, useRef } from 'react'
 import type { ReactNode } from 'react'
+import clsx from 'clsx'
 import { IncrementalMarkdownParser } from './incremental.ts'
 import { parseGfmWithMath } from './parse.ts'
 import {
   collectReferenceTargets, createReferenceTargets, renderBlocks, renderFootnoteSection,
   wrapBlockChildren,
 } from './render.tsx'
-import type { MarkdownCodeLabels, MarkdownCodePreferences, MarkdownFileMentions, MarkdownMediaActions, MarkdownRenderContext, ReferenceTargets } from './render.tsx'
+import type { MarkdownFileMentions, MarkdownLabels, MarkdownPathImages, MarkdownRenderContext, ReferenceTargets } from './render.tsx'
 import 'katex/dist/katex.min.css'
 import css from './MarkdownText.module.css'
 
-export type { MarkdownCodeLabels, MarkdownFileMentions } from './render.tsx'
+export type { MarkdownCodeLabels, MarkdownFileMentions, MarkdownLabels, MarkdownPathImages } from './render.tsx'
 
 /** One settled full render: parse with math, resolve references, append the footnote section. */
 function renderSettled(
   text: string,
-  codeLabels: MarkdownCodeLabels | undefined,
+  labels: MarkdownLabels,
   fileMentions: MarkdownFileMentions | undefined,
-  codePreferences: MarkdownCodePreferences | undefined,
-  mediaActions: MarkdownMediaActions | undefined,
-  onTextChange: ((text: string) => Promise<void>) | undefined,
+  pathImages: MarkdownPathImages | undefined,
+  save: ((before: string, text: string) => Promise<void>) | undefined,
 ): ReactNode[] {
   const root = parseGfmWithMath(text)
   const targets = createReferenceTargets()
   collectReferenceTargets(root.children, targets)
   const context: MarkdownRenderContext = {
     streaming: false,
-    codeLabels,
-    codePreferences,
-    mediaActions,
+    labels,
     fileMentions,
-    source: text,
-    onTextChange,
+    pathImages,
     targets,
     footnoteOrder: [],
     footnoteCounts: new Map(),
+    edit: save === undefined ? undefined : { source: text, save },
   }
   const blocks = wrapBlockChildren(
-    renderBlocks(root.children.map((node, index) => ({ node, key: node.position?.start.offset ?? -(index + 1) })), context),
+    renderBlocks(root.children.map((node, index) => ({
+      node,
+      /* v8 ignore next -- parseGfmWithMath stamps every top-level node. */
+      key: node.position?.start.offset ?? -(index + 1),
+    })), context),
     false,
   )
   const section = renderFootnoteSection(context)
   return section === null ? blocks : [...blocks, '\n', section]
-}
-
-/** Render one compact line through the same safe inline-node projection. */
-function renderInline(text: string, streaming: boolean): ReactNode[] {
-  const root = parseGfmWithMath(text)
-  const first = root.children[0]
-  if (first === undefined || (first.type !== 'paragraph' && first.type !== 'heading')) return [text]
-  const targets = createReferenceTargets()
-  collectReferenceTargets(root.children, targets)
-  const rendered = renderBlocks([{ node: first, key: 0 }], {
-    streaming,
-    codeLabels: undefined,
-    fileMentions: undefined,
-    targets,
-    footnoteOrder: [],
-    footnoteCounts: new Map(),
-  })[0]
-  return isValidElement<{ children?: ReactNode }>(rendered)
-    ? [rendered.props.children]
-    : [text]
 }
 
 /**
@@ -94,12 +76,8 @@ class StreamingRenderer {
   private lastText: string | null = null
   private lastRendered: ReactNode[] = []
 
-  /** @param codeLabels - Fence copy labels baked into cached elements; the owner replaces the renderer when they change. */
-  constructor(
-    private readonly codeLabels: MarkdownCodeLabels | undefined,
-    private readonly codePreferences: MarkdownCodePreferences | undefined,
-    private readonly mediaActions: MarkdownMediaActions | undefined,
-  ) {}
+  /** @param labels - Localized Markdown chrome baked into cached elements; the owner replaces the renderer when it changes. */
+  constructor(private readonly labels: MarkdownLabels) {}
 
   /**
    * Render the current accumulated text. Idempotent per text value, so React
@@ -131,10 +109,9 @@ class StreamingRenderer {
     if (newlyFrozen.length > 0) {
       const frozenContext: MarkdownRenderContext = {
         streaming: true,
-        codeLabels: this.codeLabels,
-        codePreferences: this.codePreferences,
-        mediaActions: this.mediaActions,
+        labels: this.labels,
         fileMentions: undefined,
+        pathImages: undefined,
         targets: frameTargets,
         footnoteOrder: this.frozenFootnoteOrder,
         footnoteCounts: this.frozenFootnoteCounts,
@@ -151,10 +128,9 @@ class StreamingRenderer {
     }
     const tailContext: MarkdownRenderContext = {
       streaming: true,
-      codeLabels: this.codeLabels,
-      codePreferences: this.codePreferences,
-      mediaActions: this.mediaActions,
+      labels: this.labels,
       fileMentions: undefined,
+      pathImages: undefined,
       targets: frameTargets,
       footnoteOrder: [...this.frozenFootnoteOrder],
       footnoteCounts: new Map(this.frozenFootnoteCounts),
@@ -175,60 +151,52 @@ class StreamingRenderer {
 /**
  * Render untrusted assistant-authored Markdown as semantic React elements.
  * @param props - Markdown source text preserved by the session projection;
- * `streaming` parses and highlights fences incrementally; completed TeX renders
- * immediately while unfinished display fences retain their source. `codeLabels`
- * forwards localized copy-button labels to fence CodeBlocks — pass a
+ * `streaming` parses incrementally across chunks and highlights fences as
+ * they grow (each fence re-tokenizes only appended text); closed TeX
+ * formulae render immediately, while incomplete formulae retain their source;
+ * `labels` forwards localized fence and footnote chrome — pass a
  * reference-stable object (memoized per locale revision), because a new
  * identity discards the streaming render cache mid-message. `fileMentions`
- * links inline-code tokens its resolver recognizes as real files; this is
- * the single streaming gate — it applies to settled renders only, because a
+ * links inline-code tokens its resolver recognizes as real files, and
+ * `pathImages` rewrites image destinations that are local file paths into
+ * displayable URLs its resolver vouches for. Those two vocabularies are the
+ * single streaming gate — they apply to settled renders only, because a
  * streaming message's vocabulary is not final and frozen cached elements
- * must not bake in handlers that could go stale.
- * @returns A GFM document with TeX math rendered through KaTeX; raw HTML,
- * unsafe protocols, and local links without an owner preview are disabled.
- * Settled local-file links use `mediaActions.openFile`, independently of the
- * current turn's produced files. HTTP(S) and host file-content images render
- * directly; media actions open host previews.
+ * must not bake in handlers that could go stale. A surrounding
+ * `MarkdownDelegateProvider` can delegate ordinary HTTP(S) activation while
+ * modified clicks retain native behavior. `variant="compact"` uses secondary
+ * text sizing, uniform bold headings, and tight block spacing; the default
+ * `body` variant uses the full document typography.
+ * The provider's `openFile` enables local Markdown links in settled messages,
+ * including `#L24` and `#L24-L30` destinations (ranges open at their first line).
+ * @returns A GFM document with TeX math rendered through KaTeX; raw HTML and
+ * unsafe protocols are disabled. Local links without an opener remain text;
+ * absolute HTTP(S) images and embedded WebUI file-content routes render directly.
  */
 export const MarkdownText = memo(function MarkdownText({
-  text, streaming = false, inline = false, codeLabels, codePreferences, fileMentions, mediaActions, onTextChange,
+  text, streaming = false, labels, fileMentions, pathImages, variant = 'body', save,
 }: {
   text: string
   streaming?: boolean
-  /** Render one compact line without block wrappers, for disclosure summaries. */
-  inline?: boolean
-  codeLabels?: MarkdownCodeLabels | undefined
-  codePreferences?: MarkdownCodePreferences | undefined
+  labels: MarkdownLabels
   fileMentions?: MarkdownFileMentions | undefined
-  mediaActions?: MarkdownMediaActions | undefined
-  /** Save an explicit code edit as updated Markdown; never called while streaming. */
-  onTextChange?: ((text: string) => Promise<void>) | undefined
+  pathImages?: MarkdownPathImages | undefined
+  variant?: 'body' | 'compact'
+  save?: ((before: string, text: string) => Promise<void>) | undefined
 }) {
   const streamRef = useRef<StreamingRenderer | null>(null)
-  const streamLabelsRef = useRef<MarkdownCodeLabels | undefined>(codeLabels)
-  const streamPreferencesRef = useRef<MarkdownCodePreferences | undefined>(codePreferences)
-  const streamMediaRef = useRef(mediaActions)
+  const streamLabelsRef = useRef<MarkdownLabels>(labels)
   const children = useMemo(() => {
-    if (inline) {
-      streamRef.current = null
-      return renderInline(text, streaming)
-    }
     if (!streaming) {
       streamRef.current = null
-      return renderSettled(text, codeLabels, fileMentions, codePreferences, mediaActions, onTextChange)
+      return renderSettled(text, labels, fileMentions, pathImages, save)
     }
-    if (streamRef.current === null
-      || streamLabelsRef.current !== codeLabels
-      || streamPreferencesRef.current !== codePreferences
-      || streamMediaRef.current !== mediaActions) {
-      streamRef.current = new StreamingRenderer(codeLabels, codePreferences, mediaActions)
-      streamLabelsRef.current = codeLabels
-      streamPreferencesRef.current = codePreferences
-      streamMediaRef.current = mediaActions
+    if (streamRef.current === null || streamLabelsRef.current !== labels) {
+      streamRef.current = new StreamingRenderer(labels)
+      streamLabelsRef.current = labels
     }
     return streamRef.current.render(text)
-  }, [text, streaming, inline, codeLabels, codePreferences, fileMentions, mediaActions, onTextChange])
-  return inline
-    ? <span className={css.markdownInline}>{children}</span>
-    : <div className={css.markdown}>{children}</div>
+  }, [text, streaming, labels, fileMentions, pathImages, save])
+  return <div className={clsx(css.markdown, variant === 'compact' && css.compact)}
+    data-markdown-variant={variant === 'compact' ? variant : undefined}>{children}</div>
 })

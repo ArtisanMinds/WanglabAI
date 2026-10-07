@@ -1,0 +1,44 @@
+// @vitest-environment jsdom
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import type { SessionFace } from '@deepseek-ai/dsh-api-session-controller/client'
+import type { ChatNode } from '../src/client/contract/chat-nodes.ts'
+import { editEmbeddedMessage } from '../src/client/embedded-message-edit.ts'
+afterEach(() => { vi.unstubAllGlobals(); for (const key of ['__DSH_EMBEDDED__', '__DSH_READ_ONLY__', '__DSH_BASE_PATH__', '__DSH_SESSION_ID__', '__WANGH_WORKSPACE__']) delete (window as unknown as Record<string, unknown>)[key] })
+const message = { seq: 7, content: [{ type: 'image', attachment: { attachmentId: 'image-1' } }, { type: 'text', text: 'Revised' }] } as unknown as ChatNode<'user'>['data']
+function setup() {
+ Object.assign(window, { __DSH_EMBEDDED__: true, __DSH_BASE_PATH__: '/api/v1/wanglab/dsh/chats/chat-1', __DSH_SESSION_ID__: 'session-1', __WANGH_WORKSPACE__: { chatId: 'chat-1' } })
+ return { sessionId: 'session-1', readAttachment: vi.fn(async () => ({ ok: true, value: { data: new Uint8Array([1, 2, 3]), attachment: { mediaType: 'image/png', name: 'test.png' } } })) } as unknown as SessionFace
+}
+describe('embedded message edit route', () => {
+ it('does not submit after navigating away while image attachments are being read', async () => {
+  const session = setup()
+  vi.mocked(session.readAttachment).mockImplementation(async () => {
+   Object.assign(window, { __DSH_SESSION_ID__: 'another', __DSH_BASE_PATH__: '/api/v1/wanglab/dsh/chats/another' })
+   return { ok: true, value: { data: new Uint8Array([1]), attachment: { attachmentId: 'image-1', bytes: 1, width: 1, height: 1, mediaType: 'image/png' } } } as Awaited<ReturnType<SessionFace['readAttachment']>>
+  })
+  const fetch = vi.fn()
+  vi.stubGlobal('fetch', fetch)
+  await editEmbeddedMessage(session, message, 'Failed')
+  expect(fetch).not.toHaveBeenCalled()
+ })
+ it('resubmits authorized image bytes and applies the returned host binding', async () => {
+  const session=setup(), bound=vi.fn()
+  window.addEventListener('wangh:workspace-bound',bound,{once:true})
+  const workspace={chatId:'chat-1',sessionId:'session-2',root:'/workspace'}
+  const fetch=vi.fn(async()=>new Response(JSON.stringify({result:{ok:true},workspace}),{status:200}))
+  vi.stubGlobal('fetch',fetch)
+  await editEmbeddedMessage(session,message,'Failed')
+  const [url,options]=fetch.mock.calls[0] as unknown as [string,RequestInit]
+  expect(url).toBe('/api/v1/wanglab/dsh/chats/chat-1/_wangh/edit')
+  expect(JSON.parse(String(options.body))).toMatchObject({beforeSeq:7,sessionId:'session-1',content:[{type:'image',data:'AQID',mediaType:'image/png'},{type:'text',text:'Revised'}]})
+  expect(bound).toHaveBeenCalled()
+ })
+ it('does not rebind when the session changed while the edit was in flight', async () => {
+  const session=setup(), bound=vi.fn()
+  window.addEventListener('wangh:workspace-bound',bound)
+  vi.stubGlobal('fetch',vi.fn(async()=>{Object.assign(window,{__DSH_SESSION_ID__:'another'});return new Response(JSON.stringify({result:{ok:true},workspace:{chatId:'chat-1',sessionId:'session-2',root:'/workspace'}}))}))
+  await editEmbeddedMessage(session,message,'Failed')
+  expect(bound).not.toHaveBeenCalled()
+  window.removeEventListener('wangh:workspace-bound',bound)
+ })
+})

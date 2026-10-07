@@ -39,11 +39,12 @@
 	let showMenu = false;
 	let contextMax = 0;
 
-	const getModelCapabilities = (model: any) => model?.info?.meta?.capabilities ?? {};
+	const getModelCapabilities = (model: any) => model?.info?.meta?.capabilities ?? model?.meta?.capabilities ?? model?.capabilities ?? {};
 	const isImageGenerationModel = (model: any) => {
 		const capabilities = getModelCapabilities(model);
 		return Boolean(
 			capabilities?.is_image_model === true ||
+				model?.isImageModel === true ||
 				['image', 'image_generation'].includes(String(model?.type ?? ''))
 		);
 	};
@@ -142,6 +143,17 @@
 	$: supportsVision = supportsCapability(item.model, 'vision');
 	$: supportsFile = supportsCapability(item.model, 'file');
 	$: supportsImageGen = isImageGenerationModel(item.model);
+	$: imageCapabilities = getModelCapabilities(item.model);
+	$: imageCatalog = item.model?.imageGeneration;
+	$: imageQualityEnabled = imageCapabilities.image_quality_selection
+		?? (Array.isArray(imageCatalog?.resolutions) ? imageCatalog.resolutions.length > 0 : true);
+	$: imageAspectEnabled = imageCapabilities.image_aspect_ratio_selection
+		?? (Array.isArray(imageCatalog?.aspectRatios) ? imageCatalog.aspectRatios.length > 0 : true);
+	$: imageResolutions = supportsImageGen && imageQualityEnabled
+		? ['1K', '2K', '4K'].filter((resolution) =>
+			(imageCapabilities.image_resolutions ?? imageCatalog?.resolutions ?? ['1K']).includes(resolution))
+		: [];
+	$: supportsAspectRatio = supportsImageGen && imageAspectEnabled;
 	$: textCapabilityTooltip = getCapabilityTooltip(
 		supportsText,
 		'Supports text conversation',
@@ -234,6 +246,16 @@
 							<Palette className="size-3.5" strokeWidth={supportsImageGen ? '1.75' : '1.5'} />
 						</div>
 					</Tooltip>
+					{#if imageResolutions.length > 0}
+						<Tooltip content={`${$i18n.t('Selectable Quality')}: ${imageResolutions.join(' / ')}`}>
+							<span class="text-[10px] font-medium text-gray-500 dark:text-gray-400">{imageResolutions.join('/')}</span>
+						</Tooltip>
+					{/if}
+					{#if supportsAspectRatio}
+						<Tooltip content={$i18n.t('Selectable Aspect Ratio')}>
+							<span class="text-[10px] font-medium text-gray-500 dark:text-gray-400">{$i18n.t('Selectable Aspect Ratio')}</span>
+						</Tooltip>
+					{/if}
 				</div>
 
 				{#if item.model?.direct}

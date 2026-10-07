@@ -1,18 +1,60 @@
 # WanglabAI Production
 
-- Release: `0.7.0-20260925-000624`
-- DSH worker: `0.7.0-20260925-000624`
-- Frontend build: `0.7.0-20260925-000624`
-- New Executor runtime: `0.7.0-20260925-000624`
-- Application source: `82b71d4da1443c70ec719f646eca88015b961508`
+- Release: `0.8.0-20261007-070535`
+- DSH worker: `0.8.0-20261007-070535`
+- Frontend build: `0.8.0-20261007-070535`
+- New Executor runtime: `0.8.0-20261006-233410`
+- Application source: `dc220976f49acdf647c114df285264585ccbc503`
 - URL: `https://seuai.chat`
 - Host port: `3001`
 - Compose project: `wanglabai`
 - Persistent data: `/home/SATA/WanglabAI/production`
 - Workspace: `/home/SATA/WanglabAI/wanglab-harness`
-- Latest backup: `/home/SATA/WanglabAI/backups/production-0.6.1-20260911`
+- Latest repair backup: `/home/SATA/WanglabAI/backups/reupgrade-0.8.0-20261006-233410`
+- Full migration backup: `/home/SATA/WanglabAI/backups/pre-0.8.0-20261005-002005`
 
-Production updates wait for user inactivity as well as idle conversations. Use
+The current repair was deployed on 2026-10-07 at 09:25 Asia/Shanghai under the
+user's explicit immediate-update instruction, without an inactivity gate. WebUI
+and all four workers are healthy; all native Worker ports are ready, and the
+main port and public API report the release above. Existing V4 volumes and
+the Executor runtime were retained without a data migration.
+
+The earlier 2026-10-07 00:06 upgrade reconciled live 0.7.3 histories and retained
+0.8.0 histories. All 23,658 candidate sessions, attachment unions and credentials
+were verified; one divergent history was preserved as a recovered branch using
+the application's fork writer. No additional history delta appeared after
+writers stopped. Original worker volumes and migration backups remain available.
+Database, uploads and workspace data were not restored from backup.
+
+Release evidence is in
+`/home/wanglab/.cache/wanglabai/builds/0.8.0-20261007-070535`. Packaged-file
+integrity and four actual assembled scopes passed: readonly native/legacy
+search, shared-folder files and resident moves, idle retirement recovery, and
+live Markdown settings. These are combined reports, not one complete replay;
+the unchanged final Worker reused its actual one-prompt idle recovery evidence.
+Prior failed reports remain preserved. Main/public release identities and all
+five production service images were verified. No paid provider requests were
+made, and production model latency or native Windows Office clipboard behavior
+were not tested.
+
+The startup log scan identified one preexisting malformed Unicode JSON record
+blocking a workspace cleanup reference check. The cleanup source is unchanged
+from 055404. Cleanup safely deferred and released its leases before deletion;
+user files and the original data remain untouched. This issue is separately
+recorded in `known-preexisting-cleanup-issue.json`. The isolated namespace and
+private fixture state were removed, together with four unused candidate images;
+production and rollback images and migration backups were preserved. A later
+user-authorized cleanup removed the three unused 0.7.3 images and nine obsolete
+0.8 candidate images, 27 temporary artifact/backup directories and 297 test
+files. Production conversations, workspaces, database volumes and migration
+backups were not cleanup targets. Current release artifacts and the 055404
+rollback images remain available.
+
+The exact CORS origin list includes the public site and the existing intranet
+entry `https://10.201.2.89:3000`. Socket.IO validates browser WebSocket origins
+against this list; an omitted entry can serve pages but cannot connect events.
+
+Scheduled idle deployments wait for user inactivity and idle conversations. Use
 `update-when-idle.py` with its default activity checks: no user activity in the
 last 180 seconds, no active runs or unfinished jobs, and no running sessions on
 any Worker. Require three idle observations and the final recheck. Release
@@ -36,11 +78,25 @@ The current source tree and its lockfiles are the build inputs. Development
 dependencies and generated test/build outputs can be reinstalled or rebuilt.
 Do not use Compose `--remove-orphans`; another service shares the project label.
 
-The runtime overlay Dockerfile uses the deployed 0.6.11 images as its dependency
-bases. Keep all three images, including the Executor image used on demand.
-Bootstrap a new release with explicit `WORKER_RUNTIME_IMAGE`,
-`EXECUTOR_RUNTIME_IMAGE`, and `WEBUI_RUNTIME_IMAGE` build arguments before
-removing obsolete image tags.
+The runtime overlay Dockerfile defaults to the retained current WebUI and Worker
+images and the compatible 233410 Executor image. Keep these images, including
+the Executor used on demand, and the 055404 WebUI/Worker rollback pair. Supply
+explicit `WORKER_RUNTIME_IMAGE`, `EXECUTOR_RUNTIME_IMAGE` and
+`WEBUI_RUNTIME_IMAGE` build arguments when using different dependency bases.
+
+User execution quotas cover DSH and Terminal. WebUI is the shared control plane
+and is not charged against a user's memory allocation or placed in the Terminal
+parent cgroup. Separate service or host memory limits remain operator controls.
+`AGENT_USER_MEMORY_BYTES` supplies each private executor's ceiling;
+`AGENT_SHARED_MEMORY_BYTES` is the configured execution budget, not host memory
+telemetry. The four DSH workers have their own Compose service limits.
+
+In deployments using the separate legacy Agent dispatcher, its memory
+reservation ratio is active workspace leases multiplied by the per-user ceiling,
+divided by the configured shared budget. It does not read or subtract WebUI's
+process memory. Production uses local dispatch, so an absent legacy Redis status
+is unavailable data, not a report of zero memory usage. Actual usage and parent
+cgroup enforcement require independent host/container measurements.
 
 Subagents and workflows have separate Extensions switches and default off.
 Saved personal defaults seed new conversations; existing conversations retain
@@ -76,15 +132,21 @@ uncertain native-fork attachments are reported for a separate audit.
 `Dockerfile.runtime` packages WebUI, Worker and Executor code over the preceding
 production runtime and installs the pinned Data Charts Python dependencies. Build the
 DSH libraries and web bundle with `DSH_CLIENT_TITLE=WanglabAI pnpm run build`,
-then deploy the CLI with pnpm into a standalone directory using the same flags
+then deploy the upstream runtime closure with pnpm into a standalone directory using the same flags
 as the root Dockerfile:
 
 ```bash
-pnpm --config.inject-workspace-packages=true --config.dangerously-allow-all-builds=true deploy --filter @deepseek-ai/dsh --prod <directory>
+pnpm --config.inject-workspace-packages=true --config.dangerously-allow-all-builds=true deploy --filter dsh-python-runtime-closure --prod <directory>
 ```
 
 Run this command from `wangh/dsh`. The injected deployment includes the vendored
 dependencies inside the output; legacy deployment leaves links to the checkout.
+The runtime closure supplies the Host capability peers used by dynamically
+loaded plugins. Deploying only the CLI omits these peers even when `dsh --version`
+succeeds. Its executable is `node_modules/@deepseek-ai/dsh/lib/bin.js`.
+The full build uses `native/system` for the Landlock launcher and the stable
+Node-API lock binding. Validate the packaged Web profile and a SessionController
+RPC inside the image before marking a build releasable.
 Pass that directory as `--build-context dsh-artifacts=<directory>`
 when building the `dsh-worker` target. The `executor` target needs no extra
 context. The `webui` target uses the root `npm run build` output through
@@ -93,13 +155,103 @@ context. The `webui` target uses the root `npm run build` output through
 The generated `webui-build.json` records that frontend identity; packaging
 rejects missing metadata, `dev-build`, or a different backend identity.
 Worker and WebUI dependency filesystems are copied into a single base layer
-before replacing application code, avoiding Docker's layer limit after repeated
-releases. The WebUI target retains its runtime environment, entrypoint and health
-check explicitly after that copy.
+before replacing application code; the Executor flattens its completed installation.
+Both approaches avoid Docker's layer limit after repeated releases. The WebUI target retains its runtime environment, entrypoint and health
+check explicitly after that copy. The Executor also restores its workspace,
+browser executable, entrypoint and health check. Open Terminal is installed
+from the local source package so its wheel metadata and HTTP version agree.
 The root Dockerfile includes the same Data Charts requirements. Other runtime
 dependency changes use that complete image build.
 
+## 0.8.0 repair
+
+Release `0.8.0-20261005-070020` restores Chat tool and compaction registration,
+uses the current Work run for executor routing, and restores native conversation
+exports. It retains the current Worker data volumes and performs no session
+format conversion. Settings, preview controls, image controls and the composer
+reuse their existing components. Preset surfaces share concurrent catalog
+requests; billing reads avoid fetching stored encrypted request payloads and
+show receipt-deduplicated costs by model.
+
+WebUI, all four Workers and new Executors use the same build identity. Packaged
+startup checks cover client bootstrap/preload assets, session create/history,
+stream transport and Executor Chromium. Deployment waited for zero active runs,
+jobs and Worker sessions, followed by a final recheck. Evidence is stored in
+`/home/wanglab/.cache/wanglabai/builds/0.8.0-20261005-070020`.
+
+The new repair backup includes PostgreSQL, all current Worker state, terminal
+databases and deployment configuration. User uploads and workspace files remain
+on the same volumes; the full pre-migration backup is also retained. Current,
+preceding 0.8.0 and 0.7.3 images are kept for recovery. Standalone code-block
+execution still needs a safe handoff to the existing terminal; no nonfunctional
+Run control is exposed. Native Windows Office clipboard behavior has not been
+validated on this Linux host.
+
+## 0.8.0
+
+Release `0.8.0-20261005-024210` uses DSH 0.2.1-alpha.1 with the OpenWebUI
+management shell and native embedded conversations. Optional image generation
+uses Flare while retaining the selected conversation model. Image model quality
+and aspect controls follow the model capability configuration.
+
+Worker state was migrated into separate release volumes, preserving the original
+0.7.3 volumes and images for rollback. The complete backup includes PostgreSQL,
+uploads, workspaces, terminals and all four worker states. Final V0 changes were
+backed up and converted after stopping writers; source hashes and migrated
+histories were verified before activation.
+
+The user explicitly requested immediate deployment while browsing. Activation
+used `--conversations-only --idle-observations 1` plus a final idle recheck.
+The default scheduled policy remains three observations. A migration hook failure
+restores the previous Compose configuration automatically.
+
+The final migration converted 23,495 sessions into fresh release volumes while
+preserving the 0.7.3 and previous 0.8.0 source volumes. Final source and output
+hashes passed before activation. Original migration backups and 0.7.3 rollback
+images remain available.
+
+The isolated browser check used the final WebUI and Worker images with an Agent
+dispatcher and Executor, and a mocked model provider. It verified first reply,
+immediate edit, replacement-only history after reload, native editing shortcuts,
+draft retention, Chat/Work switching, the workspace tree and the original left
+ruler hover width. Earlier checks covered attachments, extensions, search and
+LaTeX automatic rendering. This does not measure paid-provider latency or
+multi-user production load.
+
+All four production Workers and WebUI are healthy and report the release above.
+Evidence is stored in `/home/wanglab/.cache/wanglabai/builds/0.8.0-20261005-024210`.
+Related rendering and performance decisions are in
+[the upstream review](../UPSTREAM_REVIEW_0.8.0.md).
+
+## 0.7.3
+
+This release backports DSH tool-failure recovery, model-selection acknowledgement
+feedback and expanded-directory refresh while keeping session format 0 and the
+existing WangH integration. Open Terminal is 0.14.0, Drama Skills is 0.8.1 and
+Smart Charts is 8.4.0. Source decisions and compatible adaptations are recorded
+in [the upstream review](../UPSTREAM_REVIEW_0.7.3.md).
+
+The Executor installation is flattened to two filesystem layers, with matching
+Open Terminal package metadata and HTTP API version. Existing Executors retain
+their running image until their normal lifecycle replaces them. Release evidence
+is stored in `/home/wanglab/.cache/wanglabai/builds/0.7.3-20260929-141116`.
+All three release images and frontend/backend build identities are aligned.
+
+## 0.7.2
+
+Native DSH conversations receive live replies directly from the Worker. The management relay checkpoints recovery state during streaming and publishes the final response and usage once; it does not mirror partial replies into legacy completion snapshots. This keeps turn completion and sidebar activity from waiting behind duplicate response writes. Public API callers retain streaming response events.
+
+The market includes the optional Drama Skills workflow as one bilingual entry, using the existing skill card, examples, workspace editor and downloads. Its 11 stages and 246 resource files are copied unchanged from upstream v0.8.0; `UPSTREAM.json` records their hashes and source commit. Stages load on demand. Scripts run in the current user's Executor workspace with the existing Python, ffmpeg and ffprobe dependencies. Desktop Dashboard ports and automatic package installation are not used. External media adapters require that user's explicit configuration; Remotion is optional and not installed. Release evidence is stored in `/home/wanglab/.cache/wanglabai/builds/0.7.2-20260928-173135`.
+
+This release retains the 0.7.1 attachment limits, cached Office previews, authenticated spreadsheet Worker URLs, single preview toolbar and image-generation timeout fixes. Deployment is authorized once all conversations and jobs are idle, verified three times and once immediately before service replacement.
+
+## 0.7.1
+
+Composer uploads use the shared attachments menu for files and folders, with nested paths retained on Send. A message accepts at most 20 files including images, at 50 MiB each. Workspace uploads keep the 512 MiB per-file cap and storage quota checks. No personal limit settings are added. Release evidence is stored in `/home/wanglab/.cache/wanglabai/builds/0.7.1-20260928-162559`.
+
 ## 0.7.0
+
+LaTeX document previews reuse the initialized upstream conversion pipeline. Successive blocks, switching between source and preview, and saved edits retain rendering and source copying. Validation covers the reported paragraphs in component tests and the assembled browser snapshot; isolated image checks verify version alignment. Release evidence is stored in `/home/wanglab/.cache/wanglabai/builds/0.7.0-20260925-011138`.
 
 Model settings reuse shared sorting controls and derive groups from model tags. Model import/export is removed. User editing separates cycle allowances from available credits; internal migration notes stay out of operation-history copy. Optional code previews reuse Markdown/KaTeX, retain source copying, and load LaTeX conversion on demand. Attachment upload uses one menu, and shortcut labels match the registered actions. Validation includes 233 focused tests, three bilingual/mobile model-settings scenarios, two assembled browser checks, and 55 isolated image checks. The full GUI run retains 18 confirmed baseline failures; static baseline findings are recorded with the release. Release evidence is stored in `/home/wanglab/.cache/wanglabai/builds/0.7.0-20260925-000624`.
 

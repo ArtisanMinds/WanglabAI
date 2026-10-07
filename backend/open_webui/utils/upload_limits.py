@@ -1,17 +1,19 @@
-"""Fixed upload admission limits, including multipart framing overhead."""
+"""Upload admission limits, including multipart framing overhead."""
 
 from fastapi import HTTPException, Request
 from starlette.formparsers import MultiPartException
 
-MAX_UPLOAD_BYTES = 512 * 1024 * 1024
+MAX_UPLOAD_BYTES = 50 * 1024 * 1024
+MAX_COMPOSER_FILES = 20
+MAX_WORKSPACE_UPLOAD_BYTES = 512 * 1024 * 1024
 MAX_MULTIPART_BYTES = MAX_UPLOAD_BYTES + 1024 * 1024
-UPLOAD_TOO_LARGE = "File exceeds the 512 MiB upload limit"
+UPLOAD_TOO_LARGE = "File exceeds the 50 MiB upload limit"
 
 
-def validate_upload_headers(request: Request) -> int | None:
+def validate_upload_headers(request: Request, *, max_bytes: int = MAX_UPLOAD_BYTES) -> int | None:
     """Reject declared oversized uploads before reading the request body."""
     declared = None
-    for name, maximum in (("x-file-size", MAX_UPLOAD_BYTES), ("content-length", MAX_MULTIPART_BYTES)):
+    for name, maximum in (("x-file-size", max_bytes), ("content-length", max_bytes + 1024 * 1024)):
         raw = request.headers.get(name)
         if raw is None:
             continue
@@ -22,7 +24,7 @@ def validate_upload_headers(request: Request) -> int | None:
         if value < 0:
             raise HTTPException(status_code=400, detail="Invalid upload size")
         if value > maximum:
-            raise HTTPException(status_code=413, detail=UPLOAD_TOO_LARGE)
+            raise HTTPException(status_code=413, detail=f"File exceeds the {max_bytes // (1024 * 1024)} MiB upload limit")
         if name == "x-file-size":
             declared = value
     return declared

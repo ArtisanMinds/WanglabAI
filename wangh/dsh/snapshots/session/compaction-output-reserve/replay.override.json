@@ -1,0 +1,38 @@
+{
+  "patches": [
+    {
+      "at": 1,
+      "entry": {
+        "kind": "chunks",
+        "chunks": [
+          {
+            "type": "block-start",
+            "index": 0,
+            "blockType": "text"
+          },
+          {
+            "type": "block-end",
+            "index": 0,
+            "block": {
+              "type": "text",
+              "text": "## Primary Request and Intent\n- Continue after context recovery.\n## Key Technical Concepts\n- Keyless replay and durable JSONL.\n## Files and Code\n- None.\n## Errors and Fixes\n- Context overflow requires compression.\n## Pending Jobs\n- None.\n## Current Work\n- The alpha tool result remains available.\n## Next Step\n- Complete the same turn.\n## Critical Context\n- Keep tool calls paired with results."
+            }
+          },
+          {
+            "type": "usage",
+            "usage": {
+              "inputTokens": 200,
+              "outputTokens": 110
+            }
+          },
+          {
+            "type": "finish",
+            "reason": {
+              "kind": "stop"
+            }
+          }
+        ]
+      }
+    }
+  ]
+}

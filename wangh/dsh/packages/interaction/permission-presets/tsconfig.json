@@ -9,18 +9,6 @@
   ],
   "references": [
     {
-      "path": "../../core/agent"
-    },
-    {
-      "path": "../../jobs/jobs"
-    },
-    {
-      "path": "../../llm/llm"
-    },
-    {
-      "path": "../../terminal/terminal"
-    },
-    {
       "path": "../../../vendor/cosmokit"
     },
     {
@@ -45,16 +33,28 @@
       "path": "../user-approval"
     },
     {
-      "path": "../../runtime-diagnostics/invariants"
+      "path": "../../session/session-projection"
     },
     {
-      "path": "../../session/session-projection"
+      "path": "../commands"
+    },
+    {
+      "path": "../../typert/protocol"
     },
     {
       "path": "../../settings/settings"
     },
     {
-      "path": "../commands"
+      "path": "../../core/agent"
+    },
+    {
+      "path": "../../terminal/terminal"
+    },
+    {
+      "path": "../../jobs/jobs"
+    },
+    {
+      "path": "../../llm/llm"
     }
   ]
 }

@@ -11,13 +11,15 @@ import { chromium } from 'playwright'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import type { StreamChunk } from '@deepseek-ai/dsh-llm'
 import {
-  CallId,
+  ToolCallId,
   createAssistantMessage,
+  createSystemMessage,
   createToolResultMessage,
   createUserMessage,
+  expandAssistantStream,
 } from '@deepseek-ai/dsh-llm'
 import type { ReplayEntry, ReplayOverrideDoc } from '@deepseek-ai/dsh-llm-replay'
-import type { SessionEvent } from '@deepseek-ai/dsh-session'
+import type { SessionEvent, SessionSeq } from '@deepseek-ai/dsh-session'
 import {
   SESSION_FORMAT_VERSION,
   Session,
@@ -187,7 +189,7 @@ function text(value: string): { type: 'text'; text: string }[] {
   return [{ type: 'text', text: value }]
 }
 
-function appendTitle(session: Session, title: string, messageSeq: number): void {
+function appendTitle(session: Session, title: string, messageSeq: SessionSeq): void {
   session.append('session/title', {
     title,
     messageSeqs: [messageSeq],
@@ -195,11 +197,18 @@ function appendTitle(session: Session, title: string, messageSeq: number): void 
   })
 }
 
+function appendSystemPrompt(session: Session, turn: number, step: number): void {
+  session.append('system/message', {
+    turn,
+    step,
+    message: createSystemMessage('Synthetic performance system prompt.'),
+  }, { surfaceOp: 'append' })
+}
+
 function appendRequestHeader(session: Session, turn: number, step: number): void {
   session.append('request/header', {
     header: {
       config: { provider: 'deepseek-official', model: 'deepseek-v4-flash' },
-      system: `Synthetic performance system prompt for turn ${String(turn)}, step ${String(step)}.`,
     },
     reason: turn === 1 && step === 1 ? 'initial' : 'change',
   })
@@ -212,6 +221,7 @@ function appendAssistant(
   body: string,
 ): void {
   session.append('assistant/message', {
+    stream: [],
     turn,
     step,
     message: createAssistantMessage({
@@ -233,7 +243,7 @@ function appendToolStep(
   toolCount: number,
 ): void {
   const calls = Array.from({ length: toolCount }, (_, index) => {
-    const callId = CallId(`perf-call-${String(turn)}-${String(index)}`)
+    const callId = ToolCallId(`perf-call-${String(turn)}-${String(index)}`)
     const args = JSON.stringify({
       turn,
       index,
@@ -243,6 +253,7 @@ function appendToolStep(
   })
 
   session.append('assistant/message', {
+    stream: [],
     turn,
     step,
     message: createAssistantMessage({
@@ -310,10 +321,12 @@ function fixtureLog(session: Session): string {
     id: '{{sessionId}}',
     createdAt: Date.now() - 60_000,
     cwd: '{{cwd}}',
+    isSeeded: false,
+    delegationDepth: 0,
   }
   return [
     JSON.stringify(header),
-    ...session.events.map(event => JSON.stringify(event)),
+    ...session.snapshotEvents().map(event => JSON.stringify(event)),
     '',
   ].join('\n')
 }
@@ -329,6 +342,7 @@ function smallSidebarFixture(): string {
   }), { surfaceOp: 'append' })
   appendTitle(session, 'Synthetic sidebar session', user.seq)
   session.append('step/start', { turn: 1, step: 1 })
+  appendSystemPrompt(session, 1, 1)
   appendRequestHeader(session, 1, 1)
   appendToolStep(session, 1, 1, 2)
   session.append('step/end', { turn: 1, step: 1 })
@@ -355,6 +369,7 @@ function longHistoryFixture(): string {
     if (turn === 1) appendTitle(session, LONG_SESSION_TITLE, user.seq)
 
     session.append('step/start', { turn, step: 1 })
+    if (turn === 1) appendSystemPrompt(session, turn, 1)
     appendRequestHeader(session, turn, 1)
     if (turn % TOOL_TURN_INTERVAL === 0) {
       appendToolStep(session, turn, 1, TOOLS_PER_TOOL_TURN)
@@ -467,7 +482,7 @@ function soakTurn(index: number): ConversationTurnSpec {
 }
 
 function toolStream(index: number, marker: string): StreamChunk[] {
-  const callId = CallId(`performance-tool-${marker.toLowerCase()}-${String(index)}`)
+  const callId = ToolCallId(`performance-tool-${marker.toLowerCase()}-${String(index)}`)
   const args = JSON.stringify({
     command: `printf '${marker}\\n'`,
     description: `Emit performance marker ${String(index)}`,
@@ -804,14 +819,6 @@ async function conversationTurns(page: Page): Promise<number> {
   return stableCount(page.locator('[data-chat-flow-key^="9:turn-tail"]'), count => count > 0)
 }
 
-async function trajectoryRowCounts(page: Page): Promise<{ logical: number; mounted: number }> {
-  return {
-    logical: Number(await page.locator('[data-trajectory-scroll] table').getAttribute('aria-rowcount'))
-      - await page.locator('[data-trajectory-scroll] tr[data-history-load]').count(),
-    mounted: await page.locator('[data-trajectory-scroll] tr[data-trajectory-row-key]').count(),
-  }
-}
-
 function retainedDelta(
   before: RetainedBrowserState,
   after: RetainedBrowserState,
@@ -915,24 +922,16 @@ async function openPerformancePage(
   world: PerformanceWorld,
   expectedSessions: number,
 ): Promise<Locator> {
-  const baselineResponse = world.page.waitForResponse(response =>
-    new URL(response.url()).pathname === '/api/session.list',
-  )
-  await world.page.goto(world.scaffold.baseUrl, { waitUntil: 'load' })
+  await world.page.goto(world.scaffold.authenticatedUrl, { waitUntil: 'load' })
   await world.page.waitForSelector('[class*="frame"]', { timeout: 30_000 })
-  const baseline = await (await baselineResponse).json() as {
-    result: { ok: boolean; value?: { items: unknown[] } }
-  }
-  expect(baseline.result.ok).toBe(true)
-  expect(baseline.result.value?.items).toHaveLength(expectedSessions)
-  const group = world.page.getByRole('treeitem', { name: 'Ungrouped', exact: true })
-  await group.waitFor({ timeout: 30_000 })
+  const group = world.page.getByRole('treeitem').first()
+  await expect.poll(() => group.textContent(), { timeout: 30_000 })
+    .toContain(`${String(expectedSessions)} ${expectedSessions === 1 ? 'session' : 'sessions'}`)
   return group
 }
 
 async function openLongHistory(page: Page): Promise<number> {
-  await page.getByRole('button', { name: 'Search sessions', exact: true }).click()
-  await page.getByRole('textbox', { name: 'Search sessions...', exact: true })
+  await page.getByRole('textbox', { name: 'Search name, keywords...', exact: true })
     .fill('LONG_PERF_SENTINEL')
   const results = page.getByRole('tree', { name: 'Search results' }).getByRole('treeitem')
   await expect.poll(() => results.count(), { timeout: 60_000 }).toBe(1)
@@ -952,7 +951,7 @@ async function continueConversation(
     readonly checkpointInterval?: number
   },
 ): Promise<ConversationReport> {
-  const composer = world.page.locator('textarea:enabled').last()
+  const composer = world.page.locator('[data-composer-input][contenteditable="true"]').last()
   await composer.waitFor({ timeout: 15_000 })
   const retainedBefore = await retainedBrowserState(cdp, world.page)
   const checkpoints: RetainedCheckpoint[] = [{ turns: options.startingTurns, state: retainedBefore }]
@@ -963,8 +962,8 @@ async function continueConversation(
     const spec = options.turnSpec(index)
     const composerFill = await measure(cdp, async () => {
       await composer.fill(spec.prompt)
-      await expect.poll(() => composer.inputValue()).toBe(spec.prompt)
-      return (await composer.inputValue()).length
+      await expect.poll(() => composer.textContent()).toBe(spec.prompt)
+      return ((await composer.textContent()) ?? '').length
     })
     expect(composerFill.value).toBe(spec.prompt.length)
 
@@ -993,7 +992,11 @@ async function continueConversation(
     const streamAfter = await chromiumMetrics(cdp)
     const mutations = await stopMutationProbe(world.page)
     const turnEvents = world.sessionEvents.slice(eventStart)
-    const chunks = turnEvents.filter(event => event.type === 'assistant/chunk')
+    const chunks = turnEvents.flatMap(event => (
+      event.type === 'assistant/message' || event.type === 'assistant/attempt'
+        ? expandAssistantStream(event.data.stream)
+        : []
+    ))
     const toolCalls = turnEvents.filter(event => event.type === 'tool/call')
     const toolResults = turnEvents.filter(event => event.type === 'tool/result')
     const toolTurn = spec.toolResultMarker !== undefined
@@ -1006,9 +1009,9 @@ async function continueConversation(
       if (toolResult?.type !== 'tool/result') {
         throw new Error(`continued turn ${String(index)} did not log its tool result`)
       }
-      const resultBlock = toolResult.data.message.content.find(block => block.type === 'tool-result')
-      expect(resultBlock?.isError).toBe(false)
-      expect(resultBlock?.content
+      const message = toolResult.data.message
+      expect(message.isError).toBe(false)
+      expect(message.content
         .filter(block => block.type === 'text')
         .map(block => block.text)
         .join('')).toContain(spec.toolResultMarker)
@@ -1080,11 +1083,11 @@ async function measurePostSoakUserRender(
   if (spec.toolResultMarker !== undefined) {
     throw new Error('post-soak render probe must remain a text-only turn')
   }
-  const composer = world.page.locator('textarea:enabled').last()
+  const composer = world.page.locator('[data-composer-input][contenteditable="true"]').last()
   const composerFill = await measure(cdp, async () => {
     await composer.fill(spec.prompt)
-    await expect.poll(() => composer.inputValue()).toBe(spec.prompt)
-    return (await composer.inputValue()).length
+    await expect.poll(() => composer.textContent()).toBe(spec.prompt)
+    return ((await composer.textContent()) ?? '').length
   })
   expect(composerFill.value).toBe(spec.prompt.length)
 
@@ -1111,7 +1114,11 @@ async function measurePostSoakUserRender(
   const fullTurnMs = performance.now() - fullTurnStarted
 
   const turnEvents = world.sessionEvents.slice(eventStart)
-  const chunks = turnEvents.filter(event => event.type === 'assistant/chunk')
+  const chunks = turnEvents.flatMap(event => (
+    event.type === 'assistant/message' || event.type === 'assistant/attempt'
+      ? expandAssistantStream(event.data.stream)
+      : []
+  ))
   const user = turnEvents.find(
     event => event.type === 'user/message' && event.data.source.kind === 'user',
   )
@@ -1218,7 +1225,6 @@ describe('manual web performance: complex workspace and history', () => {
 
       const sidebar = await measure(cdp, async () => {
         await group.click()
-        await page.getByRole('button', { name: /^Show \d+ more sessions$/ }).click()
         return stableCount(
           page.getByRole('treeitem'),
           count => count === SIDEBAR_SESSION_COUNT + 2,
@@ -1229,8 +1235,7 @@ describe('manual web performance: complex workspace and history', () => {
       await expect.poll(() => page.getByRole('treeitem').count()).toBe(1)
 
       const contentSearch = await measure(cdp, async () => {
-        await page.getByRole('button', { name: 'Search sessions', exact: true }).click()
-        await page.getByRole('textbox', { name: 'Search sessions...', exact: true })
+        await page.getByRole('textbox', { name: 'Search name, keywords...', exact: true })
           .fill('LONG_PERF_SENTINEL')
         const results = page.getByRole('tree', { name: 'Search results' }).getByRole('treeitem')
         await expect.poll(() => results.count(), { timeout: 60_000 }).toBe(1)
@@ -1244,28 +1249,23 @@ describe('manual web performance: complex workspace and history', () => {
       })
       expect(opened.value).toBe(DEFAULT_HISTORY_TURNS)
 
+      const trajectoryRows = page.getByRole('row')
       const coldTrajectory = await measure(cdp, async () => {
         await page.getByRole('tab', { name: 'Trajectory', exact: true }).click()
-        await page.locator('[data-trajectory-scroll] table[data-scroll-ready="true"]').waitFor()
-        return trajectoryRowCounts(page)
+        return stableCount(trajectoryRows, count => count === EXPECTED_TRAJECTORY_ROWS)
       })
-      expect(coldTrajectory.value.logical).toBeGreaterThan(0)
-      expect(coldTrajectory.value.logical).toBeLessThan(EXPECTED_TRAJECTORY_ROWS)
-      expect(coldTrajectory.value.mounted).toBeLessThanOrEqual(coldTrajectory.value.logical)
+      expect(coldTrajectory.value).toBe(EXPECTED_TRAJECTORY_ROWS)
 
       const collapseTurns = await measure(cdp, async () => {
         await page.getByRole('button', { name: 'Collapse turns', exact: true }).click()
-        await expect.poll(async () => (await trajectoryRowCounts(page)).logical)
-          .toBeLessThan(coldTrajectory.value.logical)
-        return trajectoryRowCounts(page)
+        return stableCount(trajectoryRows, count => count > 0 && count < EXPECTED_TRAJECTORY_ROWS)
       })
-      expect(collapseTurns.value.logical).toBeGreaterThan(0)
+      expect(collapseTurns.value).toBeLessThan(EXPECTED_TRAJECTORY_ROWS)
       const trajectorySearch = await measure(cdp, async () => {
         await page.getByRole('searchbox', { name: 'Search trajectory', exact: true }).fill('turn 499')
-        await expect.poll(async () => (await trajectoryRowCounts(page)).logical).toBeLessThan(20)
-        return trajectoryRowCounts(page)
+        return stableCount(trajectoryRows, count => count > 0 && count < 20)
       })
-      expect(trajectorySearch.value.logical).toBeGreaterThan(0)
+      expect(trajectorySearch.value).toBeLessThan(20)
 
       await page.getByRole('tab', { name: 'Chat', exact: true }).click()
       const historyPages: { turns: number; measurement: Measurement }[] = []
@@ -1284,14 +1284,9 @@ describe('manual web performance: complex workspace and history', () => {
 
       const warmTrajectory = await measure(cdp, async () => {
         await page.getByRole('tab', { name: 'Trajectory', exact: true }).click()
-        await page.getByRole('searchbox', { name: 'Search trajectory', exact: true }).fill('')
-        const expand = page.getByRole('button', { name: 'Expand turns', exact: true })
-        if (await expand.count() > 0) await expand.click()
-        await expect.poll(async () => (await trajectoryRowCounts(page)).logical)
-          .toBe(EXPECTED_TRAJECTORY_ROWS)
-        return trajectoryRowCounts(page)
+        return stableCount(trajectoryRows, count => count === EXPECTED_TRAJECTORY_ROWS)
       })
-      expect(warmTrajectory.value.mounted).toBeLessThan(EXPECTED_TRAJECTORY_ROWS)
+      expect(warmTrajectory.value).toBe(EXPECTED_TRAJECTORY_ROWS)
       const warmConversation = await measure(cdp, async () => {
         await page.getByRole('tab', { name: 'Chat', exact: true }).click()
         return conversationTurns(page)
@@ -1417,7 +1412,7 @@ describe('manual web performance: complex workspace and history', () => {
     })
     let testFailure: unknown
     try {
-      await world.page.goto(world.scaffold.baseUrl, { waitUntil: 'load' })
+      await world.page.goto(world.scaffold.authenticatedUrl, { waitUntil: 'load' })
       await world.page.waitForSelector('[class*="frame"]', { timeout: 30_000 })
       await connectFreshWorkspace(world.page, world.scaffold.workspaceCwd, 'continuous-conversation-perf')
       const cdp = await world.page.context().newCDPSession(world.page)

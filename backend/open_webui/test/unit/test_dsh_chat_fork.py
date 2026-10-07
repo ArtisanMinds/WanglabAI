@@ -133,6 +133,8 @@ def edit_route(monkeypatch):
     ))
     active = Mock(return_value=None)
     monkeypatch.setattr(dsh_web.Agents, "get_run", active)
+    monkeypatch.setattr(dsh_web.Agents, "get_event_by_dedupe_key", Mock(return_value=None))
+    monkeypatch.setattr(dsh_web.Agents, "current_turn_has_ended", Mock(return_value=False))
     handoff = AsyncMock(return_value=dsh_web._rpc_ok("edit-request", {"accepted": True}))
     monkeypatch.setattr(dsh_web, "_handoff_scoped_prompt", handoff)
     return context, active, handoff
@@ -165,7 +167,7 @@ async def test_edit_returns_the_same_chat_with_its_admitted_native_history(edit_
 @pytest.mark.parametrize("stale", [False, True])
 async def test_edit_refuses_running_or_stale_messages_before_handoff(edit_route, stale):
     _context, active, handoff = edit_route
-    active.return_value = SimpleNamespace(status="running", cancel_requested=False)
+    active.return_value = SimpleNamespace(id="run-a", status="running", cancel_requested=False)
     form = dsh_web.DshMessageEdit(
         sessionId="old" if stale else "parent", beforeSeq=0,
         requestId="edit-request", content=[{"type": "text", "text": "Edited"}],
@@ -215,9 +217,11 @@ async def test_edit_waits_for_stop_cleanup_then_resends_in_the_same_chat(edit_ro
 
 
 @pytest.mark.asyncio
-async def test_disconnected_edit_does_not_resend_during_stop_cleanup(edit_route):
+@pytest.mark.parametrize("cancelled", [False, True])
+async def test_disconnected_edit_does_not_resend_during_cleanup(edit_route, monkeypatch, cancelled):
     _context, active, handoff = edit_route
-    active.return_value = SimpleNamespace(id="run-a", status="cancelling", cancel_requested=True)
+    active.return_value = SimpleNamespace(id="run-a", status="cancelling" if cancelled else "running", cancel_requested=cancelled)
+    monkeypatch.setattr(dsh_web.Agents, "current_turn_has_ended", Mock(return_value=True))
     form = dsh_web.DshMessageEdit(
         sessionId="parent", beforeSeq=3, requestId="edit-request",
         content=[{"type": "text", "text": "Edited after stop"}],
@@ -225,4 +229,59 @@ async def test_disconnected_edit_does_not_resend_during_stop_cleanup(edit_route)
     request = SimpleNamespace(is_disconnected=AsyncMock(return_value=True))
     result = await dsh_web.edit_dsh_chat_message(request, "source", form, SimpleNamespace(id="owner"))
     assert result.status_code == 499
+    handoff.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("evidence", [None, "response", "turn"])
+async def test_edit_refreshes_completed_run_and_waits_only_for_terminal_evidence(
+    edit_route, monkeypatch, evidence,
+):
+    context, active, handoff = edit_route
+    running = SimpleNamespace(id="run-a", status="running", cancel_requested=False)
+    completed = SimpleNamespace(id="run-a", status="completed", cancel_requested=False)
+    active.side_effect = [running, *([running] if evidence else []), completed]
+    receipt = Mock(return_value=SimpleNamespace(type="response.completed") if evidence == "response" else None)
+    monkeypatch.setattr(dsh_web.Agents, "get_event_by_dedupe_key", receipt)
+    ended = Mock(return_value=evidence == "turn")
+    monkeypatch.setattr(dsh_web.Agents, "current_turn_has_ended", ended)
+    wait = AsyncMock()
+    monkeypatch.setattr(dsh_web, "wait_for_agent_event", wait)
+    monkeypatch.setattr(dsh_web, "_resolve_chat_context", Mock(return_value=context))
+    monkeypatch.setattr(dsh_web, "_workspace_binding_payload", Mock(return_value={"chatId": "source"}))
+    monkeypatch.setattr(dsh_web, "_remember_dsh_session", Mock())
+    request = SimpleNamespace(is_disconnected=AsyncMock(return_value=False))
+    form = dsh_web.DshMessageEdit(
+        sessionId="parent", beforeSeq=3, requestId="edit-request",
+        content=[{"type": "text", "text": "Edited after completion"}],
+    )
+    result = await dsh_web.edit_dsh_chat_message(request, "source", form, SimpleNamespace(id="owner"))
+    assert result["workspace"]["chatId"] == "source"
+    receipt.assert_called_once_with("run-a", "response:completed", user_id="owner")
+    assert wait.await_count == int(evidence is not None)
+    if evidence == "turn":
+        ended.assert_called_once_with("run-a", user_id="owner")
+    handoff.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("evidence", ["response", "turn"])
+async def test_edit_does_not_admit_while_ended_turn_run_is_still_active(edit_route, monkeypatch, evidence):
+    _context, active, handoff = edit_route
+    active.return_value = SimpleNamespace(id="run-a", status="running", cancel_requested=False)
+    monkeypatch.setattr(dsh_web.Agents, "get_event_by_dedupe_key", Mock(
+        return_value=SimpleNamespace(type="response.completed") if evidence == "response" else None,
+    ))
+    monkeypatch.setattr(dsh_web.Agents, "current_turn_has_ended", Mock(return_value=evidence == "turn"))
+    clock = SimpleNamespace(time=Mock(side_effect=[0.0, 6.0]))
+    monkeypatch.setattr(dsh_web.asyncio, "get_running_loop", Mock(return_value=clock))
+    wait = AsyncMock()
+    monkeypatch.setattr(dsh_web, "wait_for_agent_event", wait)
+    request = SimpleNamespace(is_disconnected=AsyncMock(return_value=False))
+    form = dsh_web.DshMessageEdit(
+        sessionId="parent", beforeSeq=3, requestId="edit-request", content=[],
+    )
+    result = await dsh_web.edit_dsh_chat_message(request, "source", form, SimpleNamespace(id="owner"))
+    assert json.loads(result.body)["result"]["error"]["code"] == "agent-busy"
+    wait.assert_not_awaited()
     handoff.assert_not_awaited()

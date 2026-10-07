@@ -42,7 +42,7 @@ from open_webui.utils.chat_ownership import has_explicit_dsh_binding
 from open_webui.utils.chat_titles import next_branch_title
 from open_webui.utils.chat_search import parse_chat_search, chat_search_snippet
 from open_webui.utils.chat_search_cache import load_search_snapshot, save_search_snapshot
-from open_webui.utils.harness_pool import assigned_harness_worker, select_harness_worker, harness_worker_headers
+from open_webui.utils.harness_pool import HarnessPoolConfigurationError, assigned_harness_worker, select_harness_worker, harness_worker_headers
 
 log = logging.getLogger(__name__)
 Projects = ProjectsTable()
@@ -717,7 +717,11 @@ async def _conversation_snapshot(
         first_seq = min((entry["event"]["seq"] for entry in events), default=0)
         next_cursor = first_seq if history["hasMore"] and first_seq > 0 else None
     else:
-        saved = await asyncio.to_thread(Chats.get_chat_by_id_and_user_id, chat.id, chat.user_id)
+        try:
+            saved = await asyncio.to_thread(Chats.get_chat_by_id_and_user_id, chat.id, chat.user_id,
+                max_payload_chars=8 * 1024 * 1024)
+        except ValueError as error:
+            raise HTTPException(status_code=413, detail="Conversation is too large to preview") from error
         if saved is None:
             raise HTTPException(status_code=404, detail="Conversation not found")
         branch = _active_messages(saved.chat)
@@ -777,7 +781,7 @@ async def get_admin_native_chat(
 @router.websocket("/admin/{id}/dsh/{path:path}")
 async def get_admin_native_chat_events(websocket: WebSocket, id: str, path: str):
     from open_webui.routers.dsh_web import _websocket_user
-    from open_webui.utils.admin_chat_inspection import inspection_events
+    from open_webui.utils.admin_chat_inspection import inspection_context, inspection_events
 
     user = await _websocket_user(websocket)
     if user is None or user.role != "admin":
@@ -789,7 +793,8 @@ async def get_admin_native_chat_events(websocket: WebSocket, id: str, path: str)
     except HTTPException as error:
         await websocket.close(code=4404 if error.status_code == 404 else 4403, reason=str(error.detail))
         return
-    await inspection_events(websocket, target, session.harness_session_id, path)
+    await inspection_events(websocket, target, session.harness_session_id, path,
+        context=inspection_context(chat, session), user=user, authorize=lambda: _admin_chat_context(id))
 
 
 @router.get("/admin/{id}/attachments/{attachment_id:path}")
@@ -806,7 +811,7 @@ async def get_owned_chat_preview(
 ):
     chat, session = await asyncio.to_thread(_owned_chat_context, id, str(user.id))
     response.headers["Cache-Control"] = "no-store"
-    if native:
+    if native and (_is_dsh_native_chat(chat) or getattr(session, "harness_session_id", None)):
         from open_webui.utils.admin_chat_inspection import inspection_binding, inspection_context
 
         context = inspection_context(chat, session)
@@ -815,13 +820,75 @@ async def get_owned_chat_preview(
         return {
             "id": chat.id, "title": chat.title, "created_at": chat.created_at,
             "updated_at": chat.updated_at, "messages": [], "next_cursor": None,
-            "native_surface": f"/api/v1/chats/{quote(id, safe='')}/preview/dsh/",
+            "preview_kind": "native", "native_surface": f"/api/v1/chats/{quote(id, safe='')}/preview/dsh/",
             "native_binding": inspection_binding(context),
         }
-    return await _conversation_snapshot(
+    snapshot = await _conversation_snapshot(
         chat, session, before_seq,
         attachment_base_url=f"/api/v1/chats/{quote(id, safe='')}/preview/attachments",
     )
+    return {**snapshot, "preview_kind": "legacy" if not (_is_dsh_native_chat(chat) or getattr(session, "harness_session_id", None)) else "snapshot"}
+
+
+@router.get("/{id}/export")
+async def get_owned_chat_export(id: str, request: Request, response: Response, user=Depends(get_verified_user)):
+    """Read a complete, user-facing conversation on demand without starting an agent."""
+    from open_webui.routers.dsh_history import history_events
+    from open_webui.utils.conversation_snapshot import native_conversation_messages
+
+    if user.role != "admin" and not has_permission(
+        user.id, "chat.export", request.app.state.config.USER_PERMISSIONS
+    ):
+        raise HTTPException(status_code=403, detail=ERROR_MESSAGES.ACCESS_PROHIBITED)
+    chat, session = await asyncio.to_thread(_owned_chat_context, id, str(user.id))
+    response.headers["Cache-Control"] = "private, no-store"
+    if _is_dsh_native_chat(chat) or getattr(session, "harness_session_id", None):
+        pages = []
+        before_seq = None
+        total_bytes = 0
+        started = time.monotonic()
+        while True:
+            remaining = 60 - (time.monotonic() - started)
+            if len(pages) >= 200 or remaining <= 0:
+                raise HTTPException(status_code=413, detail="Conversation is too large to download")
+            if await request.is_disconnected():
+                raise HTTPException(status_code=499, detail="Download cancelled")
+            params = {"maxMessages": 100}
+            if before_seq is not None:
+                params["beforeSeq"] = before_seq
+            try:
+                history = await asyncio.wait_for(
+                    _conversation_history_rpc(chat, session, "session.history", params),
+                    timeout=remaining,
+                )
+            except asyncio.TimeoutError as error:
+                raise HTTPException(status_code=413, detail="Conversation is too large to download") from error
+            events = history["events"]
+            total_bytes += len(json.dumps(events, ensure_ascii=True).encode("utf-8"))
+            if total_bytes > 32 * 1024 * 1024:
+                raise HTTPException(status_code=413, detail="Conversation is too large to download")
+            pages.append(events)
+            if not history["hasMore"]:
+                break
+            first_seq = min((entry["event"]["seq"] for entry in events), default=-1)
+            if first_seq < 0 or (before_seq is not None and first_seq >= before_seq):
+                raise HTTPException(status_code=503, detail="Conversation history could not be fully read")
+            before_seq = first_seq
+        # Resolve edits, retries and tool results once across all page boundaries.
+        entries = [entry for page in reversed(pages) for entry in page]
+    else:
+        saved = await asyncio.to_thread(Chats.get_chat_by_id_and_user_id, id, str(user.id))
+        if saved is None:
+            raise HTTPException(status_code=404, detail="Conversation not found")
+        if len(json.dumps(saved.chat, ensure_ascii=True).encode("utf-8")) > 32 * 1024 * 1024:
+            raise HTTPException(status_code=413, detail="Conversation is too large to download")
+        events = await asyncio.to_thread(history_events, saved, "history")
+        entries = [{"event": event} for event in events]
+    messages = await asyncio.to_thread(
+        native_conversation_messages, id, entries,
+        attachment_base_url=f"/api/v1/chats/{quote(id, safe='')}/preview/attachments",
+    )
+    return {"title": chat.title, "messages": messages}
 
 
 @router.api_route("/{id}/preview/dsh/", methods=["GET"])
@@ -854,7 +921,8 @@ async def get_owned_native_chat_preview_events(websocket: WebSocket, id: str, pa
     except HTTPException as error:
         await websocket.close(code=4404 if error.status_code == 404 else 4403, reason=str(error.detail))
         return
-    await inspection_events(websocket, target, context.harness_session_id, path)
+    await inspection_events(websocket, target, context.harness_session_id, path,
+        context=context, user=user, authorize=lambda: _owned_chat_context(id, str(user.id)))
 
 
 @router.get("/{id}/preview/attachments/{attachment_id:path}")
@@ -960,10 +1028,16 @@ async def _search_harness_chats(
             if not root or not PurePosixPath(workspace_path).is_relative_to(root):
                 continue
             session_query = str(PurePosixPath(workspace_path).relative_to(root))
-        worker = select_harness_worker(
-            session["session_id"],
-            assigned_worker=assigned_harness_worker(session["context_state"]),
-        )
+        try:
+            worker = select_harness_worker(
+                session["session_id"],
+                assigned_worker=assigned_harness_worker(session["context_state"]),
+            )
+        except HarnessPoolConfigurationError:
+            if partial is None:
+                raise
+            partial.add("unassigned")
+            continue
         if worker:
             groups.setdefault((worker, session_query), {})[session["session_id"]] = session["chat_id"]
         elif partial is not None:
@@ -2069,7 +2143,11 @@ class ChatFolderIdForm(BaseModel):
     folder_id: Optional[str] = None
 
 
-@router.post("/{id}/folder", response_model=Optional[ChatResponse])
+class ChatFolderResponse(ChatResponse):
+    workspace: Optional[dict] = None
+
+
+@router.post("/{id}/folder", response_model=Optional[ChatFolderResponse])
 async def update_chat_folder_id_by_id(
     id: str,
     form_data: ChatFolderIdForm,
@@ -2078,12 +2156,23 @@ async def update_chat_folder_id_by_id(
 ):
     chat = Chats.get_chat_by_id_and_user_id(id, user.id, db=db)
     if chat:
+        if form_data.folder_id is not None and Folders.get_folder_by_id_and_user_id(
+            form_data.folder_id, user.id, db=db
+        ) is None:
+            raise HTTPException(status_code=404, detail="Workspace folder not found")
         chat = Chats.update_chat_folder_id_by_id_and_user_id(
             id, user.id, form_data.folder_id, db=db
         )
         if chat:
             await _sync_chat_project_session(chat.id, user.id, chat.project_id, db)
-        return ChatResponse(**chat.model_dump())
+            from open_webui.models.agents import Agents
+            from open_webui.routers.dsh_web import DshChatContext, _workspace_binding_payload
+
+            session = Agents.get_session_by_chat(chat.id, user.id, db=db)
+            workspace = (await asyncio.to_thread(_workspace_binding_payload, user,
+                DshChatContext(chat_id=chat.id, chat=chat, session=session)) if session is not None else None)
+            return ChatFolderResponse(**chat.model_dump(), workspace=workspace)
+        raise HTTPException(status_code=404, detail="Conversation not found")
     else:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED, detail=ERROR_MESSAGES.DEFAULT()

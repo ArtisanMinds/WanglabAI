@@ -7,9 +7,20 @@ from open_webui.utils import model_prices
 
 def test_published_prices_preserve_upstream_snapshot():
     assert model_prices.published_price("gpt-6-sol") == {"mode": "tokens", "input": 2, "output": 10}
-    assert model_prices.published_price("gpt-image-2.5") == {"mode": "request", "request": 0.5}
-    assert model_prices.published_price("nano-banana-2") == {"mode": "request", "request": 0.75}
-    assert model_prices.published_price("grok-image") == {"mode": "request", "request": 0.5}
+    assert model_prices.published_price("gpt-6.1-sol") == {"mode": "tokens", "input": 2, "output": 10}
+    assert model_prices.published_price("nano-banana-2") == {"mode": "request", "request": 0.25}
+    assert model_prices.published_price("nano-banana-pro") == {"mode": "request", "request": 0.75}
+    assert model_prices.published_price("seedream-5-pro") == {"mode": "request", "request": 0.75}
+    assert model_prices.published_price("gpt-image-2.5-flare") == {"mode": "request", "request": 0.25}
+    assert model_prices.published_price("gpt-image-2.5-sunburst") == {"mode": "request", "request": 0.5}
+    assert model_prices.published_price("claude-opus-5-5") == {"mode": "tokens", "input": 4, "output": 20}
+    assert model_prices.published_price("claude-sonnet-5-5") == {"mode": "tokens", "input": 2, "output": 10}
+    assert model_prices.published_price("ChatGPT 4o mini") == {"mode": "tokens", "input": 0.15, "output": 0.6}
+    assert model_prices.published_price("claude-opus-4-8") == {"mode": "unavailable"}
+    assert model_prices.published_price("claude-fable-5") == {"mode": "unavailable"}
+    assert model_prices.published_price("grok-image") == {"mode": "request", "request": 0.1}
+    assert model_prices.published_price("gpt-5.5") == {"mode": "unavailable"}
+    assert model_prices.published_price("grok-4.5") == {"mode": "unavailable"}
     assert model_prices._PUBLISHED_PRICES["gpt-6-sol"]["input"] == 2
     assert model_prices.published_price("unknown") == {"mode": "unavailable"}
 

@@ -1,15 +1,13 @@
 /** Strict per-session header/body content inserted into the resident conversation layout. */
 
-import { useEffect, useSyncExternalStore } from 'react'
 import clsx from 'clsx'
-import {
-  dshEmbedded, dshReadOnly,
-  type SessionId, type SessionListState, type SessionSummary,
-} from '@deepseek-ai/dsh-client-runtime/client'
+import type { SessionListState, SessionSummary } from '@deepseek-ai/dsh-api-session-controller/client'
+import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type {
   ConversationSessionHeaderSlotProps, ConversationSessionSlotProps,
 } from '../contract/slots.ts'
-import type { ViewTab } from '../contract/views.ts'
+import { resolveActiveView } from '../view-selection.ts'
+import { DefaultConversationViews } from './DefaultConversationViews.tsx'
 import css from './ConversationRoot.module.css'
 
 /** Full props composed from the strict session body contract. */
@@ -21,28 +19,10 @@ export type ConversationSessionHeaderProps = ConversationSessionHeaderSlotProps
 interface Breadcrumb {
   readonly id: SessionId
   readonly displayTitle: string
+  readonly subagent: boolean
 }
 
-const DEFAULT_VIEW_ID = 'chat'
-
-/** Resolve by id and keep stale persisted selections on the stable Chat fallback. */
-function resolveActiveView(
-  tabs: readonly ViewTab[],
-  selectedId: string | null,
-  initialView?: string,
-): ViewTab | undefined {
-  const requestedId = selectedId ?? initialView ?? DEFAULT_VIEW_ID
-  return tabs.find(view => view.id === requestedId)
-    ?? tabs.find(view => view.id === DEFAULT_VIEW_ID)
-}
-
-function deriveAncestry(
-  list: SessionListState,
-  id: SessionId,
-  embedded: boolean,
-  hostTitle: string | undefined,
-  untitled: string,
-): readonly Breadcrumb[] {
+function deriveAncestry(list: SessionListState, id: SessionId): readonly Breadcrumb[] {
   const chain: Breadcrumb[] = []
   const seen = new Set<SessionId>()
   let cursor: SessionId | undefined = id
@@ -53,9 +33,8 @@ function deriveAncestry(
     if (summary === undefined) break
     chain.unshift({
       id: summary.id,
-      displayTitle: embedded && summary.origin !== 'subagent'
-        ? hostTitle ?? untitled
-        : summary.displayTitle,
+      displayTitle: summary.displayTitle,
+      subagent: summary.origin === 'subagent',
     })
     if (summary.origin !== 'subagent') break
     cursor = summary.parentId
@@ -74,95 +53,109 @@ function equalBreadcrumbs(left: readonly Breadcrumb[], right: readonly Breadcrum
 /**
  * Renders Session header chrome above the resident conversation scrollport.
  * @param props - Strict Session store, view ledger, navigation, render, and locale shares.
- * @returns the hidden blank-session header or visible title and tabs.
+ * @returns Session navigation controls, with title and tabs after conversation starts.
  */
 export function ConversationSessionHeader({
-  sessionId, useSession, useSessions, useStore, actions,
-  renderSlot, views, open, useEmbeddedChatTitle, hostDraft = false,
-  initialView, onViewChange, t,
+  sessionId, hideChrome, useSessions, useConversationViews, useStore,
+  renderSlot, open, selectView, t,
 }: ConversationSessionHeaderProps) {
-  useSyncExternalStore(views.subscribe, views.version)
-  const tabs = views.list()
+  const tabs = useConversationViews(value => value)
   const selectedId = useStore(s => s.view)
-  const active = resolveActiveView(tabs, selectedId, initialView)
-  const embedded = dshEmbedded()
-  const readOnly = dshReadOnly()
-  const hostTitle = useEmbeddedChatTitle(title => title)
-  const ancestry = useSessions(
-    s => deriveAncestry(s, sessionId, embedded, hostTitle, t('session.untitled')),
-    equalBreadcrumbs,
-  )
-  const composerPhase = useSession(s => s.composerPhase)
-  const blank = useSession(s => s.blank)
-  const hideChrome = !readOnly && active?.id === DEFAULT_VIEW_ID
-    && (hostDraft || (blank && composerPhase === 'blank'))
-
+  const active = resolveActiveView(tabs, selectedId)
+  const ancestry = useSessions(s => deriveAncestry(s, sessionId), equalBreadcrumbs)
+  const showTabs = !hideChrome && tabs.length > 1
   return (
-    <header
-      className={clsx(
-        css.header,
-        hideChrome && !embedded && css.headerHidden,
-        hideChrome && embedded && css.headerUtilitiesOnly,
-      )}
-      aria-hidden={hideChrome && !embedded || undefined}
-    >
-      {(!hideChrome || embedded) && (
-        <>
-          {!readOnly && <div className={css.titleRow}>
-            {!hideChrome && (
-              <div className={css.titleCluster}>
-                <nav className={css.crumbs} aria-label={t('session.hierarchy')}>
-                  {ancestry.map((summary, index) => {
-                    const last = index === ancestry.length - 1
-                    return (
-                      <span key={summary.id} className={css.crumbSeg}>
-                        {index > 0 && <span className={css.crumbSep}>/</span>}
-                        <button
-                          type="button"
-                          className={clsx(css.crumb, last && css.crumbCurrent)}
-                          disabled={last}
-                          onClick={() => { open(summary.id) }}
-                        >
-                          {summary.displayTitle}
-                        </button>
+    <>
+      <div className={css.titleRow}>
+        {!hideChrome && (
+          <>
+            <div className={css.titleCluster}>
+              <nav className={css.crumbs} aria-label={t('session.hierarchy')}>
+                {ancestry.map((summary, index) => {
+                  const last = index === ancestry.length - 1
+                  // The current crumb has no navigation, so it is plain text
+                  // rather than a disabled button: on darwin desktop a button
+                  // would subtract itself from the header's drag row (ui-web
+                  // base.css) and leave the title inert for dragging too.
+                  const title = last
+                    ? (
+                      <span className={clsx(css.crumb, summary.subagent && css.crumbSubagent, css.crumbCurrent)}>
+                        {summary.displayTitle}
                       </span>
                     )
-                  })}
-                  {ancestry.length === 0 && <span className={css.crumbCurrent}>
-                    {embedded ? hostTitle ?? t('session.untitled') : sessionId}
-                  </span>}
-                </nav>
-                <div className={css.headerActions}>
-                  {renderSlot('conversation.session.header.actions', {})}
-                </div>
+                    : (
+                      <button
+                        type="button"
+                        className={clsx(css.crumb, summary.subagent && css.crumbSubagent)}
+                        onClick={() => { open(summary.id) }}
+                      >
+                        {summary.displayTitle}
+                      </button>
+                    )
+                  const lineage = last || summary.subagent
+                  const lineageOwner = {
+                    lineageSessionId: summary.id,
+                    displayTitle: summary.displayTitle,
+                    ...last ? {} : { openTitle: () => { open(summary.id) } },
+                  }
+                  return (
+                    <span key={summary.id} className={css.crumbSeg}>
+                      {index > 0 && <span className={css.crumbSep}>/</span>}
+                      {lineage
+                        ? summary.subagent
+                          ? renderSlot(
+                            'conversation.session.header.lineage',
+                            lineageOwner,
+                            { fallback: title },
+                          )
+                          : (
+                            <>
+                              {title}
+                              {renderSlot(
+                                'conversation.session.header.lineage',
+                                lineageOwner,
+                                { fallback: null },
+                              )}
+                            </>
+                          )
+                        : title}
+                    </span>
+                  )
+                })}
+                {ancestry.length === 0 && <span className={css.crumbCurrent}>{sessionId}</span>}
+              </nav>
+              <div className={css.headerActions}>
+                {renderSlot('conversation.session.header.actions', {})}
               </div>
-            )}
+            </div>
             <div className={css.headerUtilities}>
               {renderSlot('conversation.session.header.utilities', {})}
             </div>
-          </div>}
-          {!hideChrome && tabs.length > 1 && (
-            <div className={css.tabs} role="tablist">
-              {tabs.map(viewTab => (
-                <button
-                  key={viewTab.id}
-                  type="button"
-                  role="tab"
-                  aria-selected={viewTab.id === active?.id}
-                  className={clsx(css.tab, viewTab.id === active?.id && css.tabActive)}
-                  onClick={() => {
-                    actions.setView(viewTab.id)
-                    onViewChange?.(viewTab.id)
-                  }}
-                >
-                  {viewTab.label}
-                </button>
-              ))}
-            </div>
-          )}
-        </>
+          </>
+        )}
+        <div className={css.headerCorner} data-conversation-header-corner="">
+          {renderSlot('conversation.session.header.corner', {})}
+        </div>
+      </div>
+      {showTabs && (
+        // data-conversation-tabs: marks the tab strip, which the window-chrome
+        // geometry and the browser coverage lane anchor on.
+        <div className={css.tabs} role="tablist" data-conversation-tabs="">
+          {tabs.map(viewTab => (
+            <button
+              key={viewTab.id}
+              type="button"
+              role="tab"
+              aria-selected={viewTab.id === active?.id}
+              className={clsx(css.tab, viewTab.id === active?.id && css.tabActive)}
+              onClick={() => { selectView(viewTab.id) }}
+            >
+              {viewTab.label}
+            </button>
+          ))}
+        </div>
       )}
-    </header>
+    </>
   )
 }
 
@@ -172,54 +165,6 @@ export function ConversationSessionHeader({
  * @param props - Strict Session input/store, view ledger, and render shares.
  * @returns the active view area, or null while the Session remains blank.
  */
-export function ConversationSession({
-  sessionId, useSession, useInput, inputActions, useStore, actions,
-  renderSlot, views, bindDraftMirror, restoreFiles, releaseSessionImages,
-  hostDraft = false, initialView, onViewChange,
-}: ConversationSessionProps) {
-  useSyncExternalStore(views.subscribe, views.version)
-  const tabs = views.list()
-  const selectedId = useStore(s => s.view)
-  const active = resolveActiveView(tabs, selectedId, initialView)
-  const composerPhase = useSession(s => s.composerPhase)
-  const blank = useSession(s => s.blank)
-  const inputState = useInput(s => s)
-  const storedDraft = useStore(s => s.draft)
-  const storedFiles = useStore(s => s.draftFiles)
-  // `?? null`: persisted snapshots from before the inspect field rehydrate without it.
-  const inspect = useStore(s => s.inspect ?? null)
-
-  useEffect(() => {
-    if (inputState.draft === '' && storedDraft !== '') inputActions.setDraft(storedDraft)
-    if (inputState.files.length === 0 && storedFiles !== undefined) restoreFiles(storedFiles)
-    const unmirror = bindDraftMirror(actions.setDraft, actions.setDraftFiles)
-    return () => { unmirror() }
-    // Mount-only (deps pinned to inputActions): later store writes come from
-    // the machine mirror, not this seed effect.
-  }, [inputActions])
-
-  useEffect(() => () => {
-    releaseSessionImages(sessionId)
-  }, [releaseSessionImages, sessionId])
-
-  useEffect(() => {
-    if (selectedId === null && initialView !== undefined && active?.id === initialView) {
-      actions.setView(initialView)
-    }
-  }, [actions, active?.id, initialView, selectedId])
-
-  useEffect(() => {
-    if (active !== undefined) onViewChange?.(active.id)
-  }, [active?.id, onViewChange])
-
-  if (active?.id === DEFAULT_VIEW_ID
-    && (hostDraft || (blank && composerPhase === 'blank'))) return null
-  return (
-    <div className={css.viewArea}>
-      {active !== undefined && renderSlot('conversation.view', {
-        inspect,
-        onInspectDone: () => { actions.setInspect(null) },
-      }, { only: active.id })}
-    </div>
-  )
+export function ConversationSession(props: ConversationSessionProps) {
+  return <DefaultConversationViews {...props} />
 }

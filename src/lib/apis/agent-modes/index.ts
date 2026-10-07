@@ -2,10 +2,10 @@ import { WEBUI_API_BASE_URL } from '$lib/constants';
 
 export type TerminalPermission = 'read-only' | 'workspace-write' | 'danger-full-access';
 export type BuiltinAgentMode = 'minimal' | 'standard';
-export type OptionalModeCapability = 'search' | 'subagents' | 'workflow' | 'goal';
+export type OptionalModeCapability = 'search' | 'image' | 'subagents' | 'workflow' | 'goal';
 export type ModeCapabilityDefaults = {
-	minimal: { search: boolean };
-	standard: { subagents: boolean; workflow: boolean; goal: boolean };
+	minimal: { search: boolean; image: boolean };
+	standard: { image: boolean; subagents: boolean; workflow: boolean; goal: boolean };
 };
 
 export type AgentModes = {

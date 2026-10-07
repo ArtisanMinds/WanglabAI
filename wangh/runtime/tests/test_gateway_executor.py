@@ -4,6 +4,7 @@ import hashlib
 import hmac
 import json
 import re
+import sys
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -193,7 +194,7 @@ async def test_executor_terminal_delivers_sigint(tmp_path: Path, monkeypatch):
     created = await gateway.executor_spawn_terminal(
         JsonRequest(
             {
-                "argv": ["/usr/bin/python3", "-u", "-c", program],
+                "argv": [sys.executable, "-u", "-c", program],
                 "cwd": str(cwd),
                 "env": {"TERM": "dumb"},
                 "rows": 24,
@@ -204,13 +205,11 @@ async def test_executor_terminal_delivers_sigint(tmp_path: Path, monkeypatch):
     )
     terminal_id = str(created["id"])
     try:
-        for _ in range(40):
-            foreground = await gateway.executor_terminal_foreground(
-                JsonRequest({}), terminal_id
-            )
-            if foreground["foreground"] is not None:
+        for _ in range(50):
+            text, outcome = await _poll_terminal(terminal_id, attempts=1)
+            if "sigint-ready" in text or outcome is not None:
                 break
-            await asyncio.sleep(0.025)
+        assert "sigint-ready" in text
         await gateway.executor_terminal_signal(
             JsonRequest({"signal": "SIGINT"}), terminal_id
         )

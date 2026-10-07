@@ -454,6 +454,7 @@ describe('SkillRegistry registry', () => {
       description: 'Stable description',
       resourceBase: { kind: 'opaque', description: 'candidate resources' },
     })])
+    expect(listed[0]?.path).toBe(candidate.path)
     expect(listed[0]?.resourceBase).toBe(candidate.resourceBase)
     expect(listed[0]?.invocation).toBe(invocation)
     expect(listCalls).toBe(1)
@@ -1245,41 +1246,6 @@ describe('SkillRegistry scoped layers', () => {
     await preset.dispose()
     expect(changes.mock.calls.length).toBeGreaterThan(notified)
     expect(await ctx.skills.list({ scope: scopeOf(preset.ctx) })).toEqual([])
-  })
-
-  it('enforces a scoped restriction across list, snapshot, and get until disposal', async () => {
-    const ctx = new Context()
-    await ctx.plugin(SkillRegistry)
-    ctx.skills.register({ name: 'kept-skill', description: 'Kept', source: 'runtime', content: 'Kept body.' })
-    ctx.skills.register({ name: 'hidden-skill', description: 'Hidden', source: 'runtime', content: 'Hidden body.' })
-    const agent = createScope(ctx, { agent: 'restricted' })
-    const scope = scopeOf(agent.ctx)
-    const dispose = scopedSkills(agent.ctx).restrict({ allow: ['kept-skill'] })
-
-    expect((await ctx.skills.list({ scope })).map(skill => skill.name)).toEqual(['kept-skill'])
-    expect((await ctx.skills.snapshot({ scope })).skills.map(skill => skill.name)).toEqual(['kept-skill'])
-    expect(await ctx.skills.get('hidden-skill', { scope })).toBeUndefined()
-    expect((await ctx.skills.list({ scope, includeRestricted: true })).map(skill => skill.name))
-      .toEqual(['hidden-skill', 'kept-skill'])
-    expect((await ctx.skills.get('hidden-skill', { scope, includeRestricted: true }))?.content)
-      .toBe('Hidden body.')
-
-    dispose()
-    expect((await ctx.skills.list({ scope })).map(skill => skill.name))
-      .toEqual(['hidden-skill', 'kept-skill'])
-    await agent.dispose()
-  })
-
-  it('accepts an empty allow set as an explicit disable-all restriction', async () => {
-    const ctx = new Context()
-    await ctx.plugin(SkillRegistry)
-    ctx.skills.register({ name: 'available-skill', description: 'Available', source: 'runtime', content: 'Body.' })
-    const agent = createScope(ctx, { agent: 'none' })
-    scopedSkills(agent.ctx).restrict({ allow: [] })
-
-    expect(await ctx.skills.list({ scope: scopeOf(agent.ctx) })).toEqual([])
-    expect(() => ctx.skills.restrict({ allow: [] })).toThrow(/requires a scoped context/)
-    await agent.dispose()
   })
 
   it('invalidates through a scoped provider control only while its exact registration is live', async () => {

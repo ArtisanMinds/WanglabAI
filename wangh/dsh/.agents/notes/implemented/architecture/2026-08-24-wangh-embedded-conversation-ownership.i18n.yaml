@@ -1,6 +1,0 @@
-# Bilingual-pair consistency record (docs/i18n/README.md): the git blob hash of each
-# side as of the last confirmed-consistent state. Both languages carry equal authority;
-# after editing either side, bring the other along and re-record with:
-#   pnpm run verify-translation-pairing --write .agents/notes/implemented/architecture/2026-08-24-wangh-embedded-conversation-ownership.md
-2026-08-24-wangh-embedded-conversation-ownership.md: e9ff73f84dc4c9032baa2ab96691bdbe3a0da1ce
-2026-08-24-wangh-embedded-conversation-ownership.zh.md: 1705acbd9c8ef70c92f5156b019eb8f0d32b036f

@@ -26,7 +26,7 @@ async def test_edit_cannot_bypass_the_credit_guard_or_create_a_run(monkeypatch):
     response = await dsh_web._handoff_scoped_prompt(
         SimpleNamespace(), SimpleNamespace(id="user-a"), context,
         {"type": "client-request", "rpcId": "edit-a", "method": "session.prompt", "payload": {
-            "sessionId": "session-a", "mode": "queue", "content": [{"type": "text", "text": "edited prompt"}],
+            "requestId": "edit-a", "sessionId": "session-a", "mode": "queue", "content": [{"type": "text", "text": "edited prompt"}],
         }}, edit_before_seq=0,
     )
     assert b"Insufficient balance" in response.body
@@ -56,7 +56,7 @@ async def test_active_prompts_require_the_same_balance_as_new_runs(monkeypatch, 
         Request({"type": "http", "headers": [(b"accept-language", b"en-US")]}),
         SimpleNamespace(id="user-a"), context,
         {"type": "client-request", "rpcId": "prompt-a", "method": "session.prompt", "payload": {
-            "sessionId": "session-a", "mode": mode, "content": [{"type": "text", "text": "continue"}],
+            "requestId": "prompt-a", "sessionId": "session-a", "mode": mode, "content": [{"type": "text", "text": "continue"}],
         }},
     )
     if admitted:
@@ -167,11 +167,11 @@ def test_attachment_intake_uses_native_reason_codes(content, reason):
     "size,reason",
     [
         (4 * 1024 * 1024, None),
-        (10 * 1024 * 1024, None),
-        (10 * 1024 * 1024 + 1, "IMAGE_TOO_LARGE"),
+        (50 * 1024 * 1024, None),
+        (50 * 1024 * 1024 + 1, "IMAGE_TOO_LARGE"),
     ],
 )
-def test_attachment_intake_accepts_up_to_ten_mib(size, reason):
+def test_attachment_intake_accepts_up_to_twenty_mib(size, reason):
     encoded = base64.b64encode(bytes(size)).decode("ascii")
     content = [{"type": "image", "mediaType": "image/png", "data": encoded}]
     _text, normalized, error = dsh_web._prompt_content(content)
@@ -184,7 +184,7 @@ def test_attachment_intake_accepts_up_to_ten_mib(size, reason):
 async def test_browser_cannot_bind_an_execution_model(context):
     with pytest.raises(HTTPException) as refused:
         await dsh_web._proxy_http(
-            SimpleNamespace(), "api/session.bindModel", SimpleNamespace(), context=context
+            SimpleNamespace(method="POST", body=AsyncMock(return_value=b'{}')), "api/session.bindModel", SimpleNamespace(), context=context
         )
     assert refused.value.status_code == 403
 
@@ -247,6 +247,29 @@ async def test_image_run_skips_tool_loading_and_subagent_scan(executor):
     ]
     assert len(tool_calls) == 1
     assert tool_calls[0].args[1]["tools"] == []
+    assert "imageExecutor" not in tool_calls[0].args[1]
+
+
+@pytest.mark.asyncio
+async def test_native_image_tool_authorization_is_saved_before_prompt(executor):
+    instance, _title = executor
+
+    async def rpc(method, payload, **_kwargs):
+        if method == "session.setTools":
+            assert payload["imageExecutor"]["runId"] == "run-a"
+            assert payload["imageExecutor"]["toolId"] == "builtin:generate_image"
+            return {"count": 0, "builtinTools": ["generate_image"]}
+        if method == "session.prompt":
+            instance._append_event.assert_awaited_once_with(
+                "tool.executor.authorization",
+                {"session_id": "chat-a", "tools": ["generate_image"]},
+                dedupe_key="tools:authorization", ignorable=True,
+            )
+        return {}
+
+    instance.client.rpc.side_effect = rpc
+    await instance.execute("run-token")
+    assert "generate_image" in instance.server_tool_names
 
 
 @pytest.mark.asyncio
@@ -317,11 +340,12 @@ async def test_edit_publishes_the_new_history_after_admission(executor, monkeypa
 
 
 @pytest.mark.asyncio
-async def test_edit_prepares_native_history_without_publishing_it(executor, monkeypatch):
+@pytest.mark.parametrize("before_seq", [1, 9, 25])
+async def test_edit_prepares_native_history_without_publishing_it(executor, monkeypatch, before_seq):
     instance, _title = executor
-    instance.metadata.update(dsh_unmaterialized_draft=False, dsh_edit_before_seq=0)
+    instance.metadata.update(dsh_unmaterialized_draft=False, dsh_edit_before_seq=before_seq)
     instance.run.config = {
-        "harness_session": {"mode": "fork", "source_session_id": "chat-a", "before_seq": 0}
+        "harness_session": {"mode": "fork", "source_session_id": "chat-a", "before_seq": before_seq}
     }
     instance.client.headers = {}
     instance.client.rpc.return_value = {"sessionId": "edited-session"}
@@ -335,7 +359,7 @@ async def test_edit_prepares_native_history_without_publishing_it(executor, monk
     monkeypatch.setattr(harness_runtime.Agents, "bind_harness_session", binding)
     await harness_runtime.HarnessRunExecutor._prepare_harness_session(instance)
     instance.client.rpc.assert_awaited_once_with(
-        "session.fork", {"sessionId": "chat-a", "beforeSeq": 0},
+        "session.fork", {"sessionId": "chat-a", "atSeq": before_seq - 1},
         rpc_id="agent-run:run-a:session-fork",
     )
     binding.assert_called_once_with("run-a", "edited-session", publish_session=False)
@@ -343,6 +367,17 @@ async def test_edit_prepares_native_history_without_publishing_it(executor, monk
     monkeypatch.setattr(harness_runtime.Agents, "get_session", lookup)
     await harness_runtime.HarnessRunExecutor._checkpoint_context(instance)
     lookup.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_edit_with_no_preceding_event_does_not_fork_the_full_history(executor):
+    instance, _title = executor
+    instance.run.config = {
+        "harness_session": {"mode": "fork", "source_session_id": "chat-a", "before_seq": 0}
+    }
+    with pytest.raises(harness_runtime.HarnessRuntimeError, match="checkpoint is invalid"):
+        await harness_runtime.HarnessRunExecutor._prepare_harness_session(instance)
+    instance.client.rpc.assert_not_awaited()
 
 
 @pytest.mark.asyncio

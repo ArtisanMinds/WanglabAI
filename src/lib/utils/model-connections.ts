@@ -120,8 +120,8 @@ export function splitModelConnectionGroup(
 
 /** Resolve saved settings by exact route ID or the connection's explicit display alias. */
 export function mergeManagedConnectionModels<
-	Base extends { id: string; name: string; catalogModelId?: string },
-	Managed extends { id: string; name: string; meta?: { catalogModelId?: string } }
+	Base extends { id: string; name: string; catalogModelId?: string; meta?: { tags?: { name: string }[] } },
+	Managed extends { id: string; name: string; meta?: { catalogModelId?: string; tags?: { name: string }[] } }
 >(baseModels: Base[], managedModels: Managed[]) {
 	const byId = new Map(managedModels.map((model) => [model.id, model]));
 	const byNativeId = new Map(
@@ -129,14 +129,14 @@ export function mergeManagedConnectionModels<
 			.filter((model) => model.meta?.catalogModelId)
 			.map((model) => [model.meta!.catalogModelId, model])
 	);
-	return baseModels.map((model) => ({
-		...model,
-		is_active: true,
-		...(byId.get(model.id) ??
-			byNativeId.get(model.catalogModelId ?? model.id) ??
-			byId.get(model.name)),
-		name: model.name
-	}));
+	return baseModels.map((model) => {
+		const managed = byId.get(model.id) ?? byNativeId.get(model.catalogModelId ?? model.id) ?? byId.get(model.name);
+		const meta = model.meta || managed?.meta ? { ...model.meta, ...managed?.meta } : undefined;
+		if (meta && model.meta?.tags?.length && (!meta.tags?.length || meta.tags[0].name === 'Default')) {
+			meta.tags = model.meta.tags;
+		}
+		return { ...model, is_active: true, ...managed, ...(meta ? { meta } : {}), name: model.name };
+	});
 }
 
 type ModelFields = {

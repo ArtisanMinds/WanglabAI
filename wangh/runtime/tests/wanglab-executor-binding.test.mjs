@@ -1,0 +1,51 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { Context } from '@deepseek-ai/cordis';
+import { installModelSelection } from '@deepseek-ai/dsh-agent';
+import { WanglabExecutorFileSystem } from '../wanglab-executor-fs.mjs';
+import WanglabExecutorSubprocessRuntime from '../wanglab-executor-subprocess.mjs';
+
+for (const historical of [undefined, 'wanglab-run-retired']) {
+	test(`executor routing follows the live binding with ${historical ? 'old history' : 'no request header'}`, async t => {
+		const previous = process.env.AGENT_RUNTIME_SECRET;
+		process.env.AGENT_RUNTIME_SECRET = 'binding-fixture-secret';
+		t.after(() => {
+			if (previous === undefined) delete process.env.AGENT_RUNTIME_SECRET;
+			else process.env.AGENT_RUNTIME_SECRET = previous;
+		});
+		const routes = [];
+		t.mock.method(globalThis, 'fetch', async (input, init) => {
+			const url = new URL(input);
+			if (url.pathname === '/internal/v1/executor/route') {
+				routes.push(JSON.parse(init.body).run_id);
+				return Response.json({ url: 'http://executor.test', token: 'test-token', cwd: '/workspace', expires_at: 9_999_999_999 });
+			}
+			if (url.pathname === '/executor/v1/processes') return Response.json({ id: 'process', pid: 1 });
+			if (url.pathname === '/executor/v1/fs') return Response.json({ content: 'fixture' });
+			return Response.json({ stdout: { data: '', next_offset: 0 }, stderr: { data: '', next_offset: 0 }, outcome: { exit_code: 0, signal: null } });
+		});
+		const ctx = new Context();
+		const selection = { current: { provider: 'wanglab-run-current', model: 'fixture' }, assembled: undefined };
+		const dispose = installModelSelection(ctx, selection);
+		t.after(async () => { dispose(); await ctx.fiber.dispose(); });
+		ctx.provide('agents', { currentInitiator: () => ({
+			ctx,
+			session: {
+				requestContext: () => historical ? { provider: historical } : undefined,
+				requestHeader: () => historical ? { config: { provider: historical } } : undefined
+			},
+			options: { provider: 'wanglab-run-original' }
+		}) });
+		ctx.provide('sandboxPolicy', { defaultMode: 'workspace-write', resolve: () => ({ mode: 'workspace-write' }) });
+		await ctx.plugin(WanglabExecutorFileSystem, { gatewayURL: 'http://gateway.test' });
+		await ctx.plugin(WanglabExecutorSubprocessRuntime, { gatewayURL: 'http://gateway.test' });
+		for (const runId of ['current', 'next']) {
+			selection.current = { provider: `wanglab-run-${runId}`, model: 'fixture' };
+			assert.equal(await ctx.fs.readText({ targetKey: '/workspace/file' }), 'fixture');
+			const handle = ctx.subprocess.spawn({ argv: ['true'], cwd: '/workspace', env: {}, signal: new AbortController().signal, graceMs: 100,
+				stdio: { stdin: 'ignore', stdout: { maxBytes: 1024 }, stderr: { maxBytes: 1024 } } });
+			assert.equal((await handle.done).exitCode, 0);
+		}
+		assert.deepEqual(routes, ['current', 'current', 'next', 'next']);
+	});
+}

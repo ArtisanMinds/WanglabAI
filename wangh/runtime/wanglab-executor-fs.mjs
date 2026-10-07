@@ -3,6 +3,7 @@ import { posix } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import z from '@deepseek-ai/schemastery';
 import { FileSystem, FsError } from '@deepseek-ai/dsh-fs';
+import { currentModelSelection } from '@deepseek-ai/dsh-agent';
 
 const RUN_PROVIDER_PREFIX = 'wanglab-run-';
 const ROUTE_REFRESH_SKEW_SECONDS = 15;
@@ -26,6 +27,7 @@ function runtimeToken() {
 function currentRunId(ctx) {
 	const agent = ctx.get('agents')?.currentInitiator();
 	const provider =
+		(agent?.ctx ? currentModelSelection(agent.ctx)?.provider : undefined) ??
 		agent?.session.requestContext()?.provider ??
 		agent?.session.requestHeader()?.config?.provider ??
 		agent?.options?.provider;
@@ -44,6 +46,13 @@ function fsError(payload, fallback) {
 	return new FsError(message, code);
 }
 
+function routeContains(route, path) {
+	if (typeof route?.cwd !== 'string' || typeof path !== 'string') return false;
+	if (!posix.isAbsolute(path) || path.includes('\0') || path.includes('\\') || path.split('/').includes('..')) return false;
+	const relative = posix.relative(route.cwd, path);
+	return relative === '' || (relative !== '..' && !relative.startsWith('../') && !posix.isAbsolute(relative));
+}
+
 export class WanglabExecutorFileSystem extends FileSystem {
 	static Config = Config;
 	static inject = ['sandboxPolicy'];
@@ -59,27 +68,45 @@ export class WanglabExecutorFileSystem extends FileSystem {
 		return this.defaultMode;
 	}
 
-	async route(runId, mode, refresh = false) {
-		const key = `${runId}:${mode}`;
+	async route(runId, mode, refresh = false, targetPath) {
+		const prefix = `${runId}:${mode}:`;
+		const key = `${prefix}${targetPath === undefined ? 'default' : `target:${targetPath}`}`;
 		const current = this.routes.get(key);
 		const now = Math.floor(Date.now() / 1000);
 		if (!refresh && current?.value && current.value.expires_at > now + ROUTE_REFRESH_SKEW_SECONDS) {
 			return current.value;
 		}
 		if (!refresh && current?.pending) return current.pending;
-		const pending = this.fetchRoute(runId, mode);
+		if (targetPath !== undefined && !refresh) {
+			const original = await this.route(runId, mode);
+			if (mode === 'danger-full-access' || routeContains(original, targetPath)) return original;
+			for (const [cachedKey, cached] of this.routes) {
+				if (cachedKey.startsWith(prefix) && cached.value?.expires_at > now + ROUTE_REFRESH_SKEW_SECONDS
+					&& routeContains(cached.value, targetPath)) return cached.value;
+			}
+			const discovery = this.routes.get(`${prefix}discover`)?.pending;
+			if (discovery) {
+				await discovery.catch(() => {});
+				return this.route(runId, mode, false, targetPath);
+			}
+		}
+		const pending = this.fetchRoute(runId, mode, targetPath);
 		this.routes.set(key, { pending });
+		if (targetPath !== undefined) this.routes.set(`${prefix}discover`, { pending });
 		try {
 			const value = await pending;
-			this.routes.set(key, { value });
+			this.routes.set(targetPath === undefined || !routeContains(value, targetPath) ? key : `${prefix}root:${value.cwd}`, { value });
+			if (targetPath !== undefined && routeContains(value, targetPath)) this.routes.delete(key);
 			return value;
 		} catch (error) {
 			if (this.routes.get(key)?.pending === pending) this.routes.delete(key);
 			throw error;
+		} finally {
+			if (this.routes.get(`${prefix}discover`)?.pending === pending) this.routes.delete(`${prefix}discover`);
 		}
 	}
 
-	async fetchRoute(runId, mode) {
+	async fetchRoute(runId, mode, targetPath) {
 		const endpoint = new URL('/internal/v1/executor/route', this.config.gatewayURL);
 		const response = await fetch(endpoint, {
 			method: 'POST',
@@ -87,7 +114,8 @@ export class WanglabExecutorFileSystem extends FileSystem {
 			authorization: `Bearer ${runtimeToken()}`,
 				'content-type': 'application/json'
 			},
-			body: JSON.stringify({ run_id: runId, sandbox_mode: mode })
+			body: JSON.stringify({ run_id: runId, sandbox_mode: mode,
+				...(targetPath === undefined ? {} : { target_path: targetPath }) })
 		});
 		const payload = await response.json().catch(() => undefined);
 		if (!response.ok || typeof payload?.url !== 'string' || typeof payload?.token !== 'string') {
@@ -101,8 +129,16 @@ export class WanglabExecutorFileSystem extends FileSystem {
 		const runId = currentRunId(this.ctx);
 		const session = this.ctx.get('agents')?.currentInitiator()?.session;
 		const policy = sandboxPolicy ?? this.ctx.sandboxPolicy.resolve({ session });
+		const original = await this.route(runId, policy.mode);
+		const path = payload.target ?? payload.path;
+		const base = payload.cwd ?? original.cwd;
+		const targetPath = typeof path === 'string' && posix.isAbsolute(path) ? path
+			: typeof path === 'string' && typeof base === 'string'
+				? `${posix.isAbsolute(base) ? base : `${original.cwd}/${base}`}/${path}` : undefined;
 		for (let attempt = 0; attempt < 2; attempt++) {
-			const route = await this.route(runId, policy.mode, attempt > 0);
+			const route = await this.route(runId, policy.mode, attempt > 0, targetPath);
+			const scopedPath = route.cwd !== original.cwd && typeof payload.path === 'string' && targetPath !== undefined
+				? { path: targetPath, cwd: route.cwd } : {};
 			const endpoint = new URL('/executor/v1/fs', route.url);
 			const response = await fetch(endpoint, {
 				method: 'POST',
@@ -110,7 +146,7 @@ export class WanglabExecutorFileSystem extends FileSystem {
 					authorization: `Bearer ${route.token}`,
 					'content-type': 'application/json'
 				},
-				body: JSON.stringify({ action, ...payload }),
+				body: JSON.stringify({ action, ...payload, ...scopedPath }),
 				signal
 			});
 			const value = await response.json().catch(() => undefined);
@@ -171,6 +207,13 @@ export class WanglabExecutorFileSystem extends FileSystem {
 		return Uint8Array.from(Buffer.from(value.content, 'base64'));
 	}
 
+	async readByteRange(target, range, signal) {
+		const value = await this.request('readByteRange', {
+			target: this.processPath(target), range
+		}, signal);
+		return Uint8Array.from(Buffer.from(value.content, 'base64'));
+	}
+
 	async listDir(target, signal) {
 		return (await this.request('listDir', { target: this.processPath(target) }, signal)).entries;
 	}
@@ -184,11 +227,9 @@ export class WanglabExecutorFileSystem extends FileSystem {
 				'FS_SANDBOX_DENIED'
 			);
 		}
-		const [fresh, root] = await Promise.all([
-			this.resolve(target.displayPath),
-			this.resolve(policy.workspaceRoot)
-		]);
-		if (!this.contains(root, fresh)) {
+		const fresh = await this.request('resolve', { path: target.displayPath }, undefined, policy);
+		const route = await this.route(currentRunId(this.ctx), policy.mode, false, this.processPath(fresh));
+		if (!routeContains(route, this.processPath(fresh))) {
 			throw new FsError(
 				`cannot write "${target.displayPath}": file access denied under workspace-write mode`,
 				'FS_SANDBOX_DENIED'

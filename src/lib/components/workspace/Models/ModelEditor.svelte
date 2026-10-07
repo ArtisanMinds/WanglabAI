@@ -68,7 +68,12 @@
 
 	let params: any = {};
 
-	let capabilities: typeof DEFAULT_CAPABILITIES & { output_text?: boolean } = { ...DEFAULT_CAPABILITIES };
+	let capabilities: typeof DEFAULT_CAPABILITIES & {
+		output_text?: boolean;
+		image_quality_selection?: boolean;
+		image_aspect_ratio_selection?: boolean;
+		image_resolutions?: string[];
+	} = { ...DEFAULT_CAPABILITIES };
 	let accessGrants = [];
 	const submitHandler = async () => {
 		loading = true;
@@ -79,6 +84,11 @@
 		}
 		if (capabilities.output_text === false && !capabilities.is_image_model) {
 			toast.error($i18n.t('Select at least one output modality'));
+			loading = false;
+			return;
+		}
+		if (capabilities.is_image_model && capabilities.image_quality_selection && capabilities.image_resolutions?.length === 0) {
+			toast.error($i18n.t('Select at least one image quality'));
 			loading = false;
 			return;
 		}

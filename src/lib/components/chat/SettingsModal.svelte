@@ -6,6 +6,7 @@
 	import { saveUISettings } from '$lib/utils/uiSettings';
 
 	import Modal from '../common/Modal.svelte';
+	import ChangelogContent from '../ChangelogContent.svelte';
 	import Credit from './Settings/Credit.svelte';
 	import General from './Settings/General.svelte';
 	import Account from './Settings/Account.svelte';
@@ -17,6 +18,7 @@
 	import DatabaseSettings from '../icons/DatabaseSettings.svelte';
 	import SettingsAlt from '../icons/SettingsAlt.svelte';
 	import UserCircle from '../icons/UserCircle.svelte';
+	import Map from '../icons/Map.svelte';
 
 	const i18n = getContext('i18n');
 
@@ -55,13 +57,54 @@
 	}
 
 	const allSettings: SettingsTab[] = [
-		{ id: 'general', title: 'General', keywords: ['Default mode', 'Default terminal permissions', 'Theme', 'Language', 'Notifications', 'UI Scale', 'Send message', 'Background Image', 'High Contrast Mode', 'Message display', 'Code wrapping', 'Code blocks', 'Tool details'] },
+		{
+			id: 'general',
+			title: 'General',
+			keywords: [
+				'Default mode',
+				'Default terminal permissions',
+				'Theme',
+				'Language',
+				'Notifications',
+				'UI Scale',
+				'Conversation width',
+				'Send message',
+				'Send while running',
+				'Paste Large Text as File',
+				'Character threshold',
+				'Background Image',
+				'High Contrast Mode',
+				'Message display',
+				'Conversation display',
+				'Code wrapping',
+				'Code block previews',
+				'Code blocks',
+				'Tool details',
+				'Render Markdown in Previews'
+			]
+		},
 		{ id: 'models', title: 'Models', keywords: ['Default model', 'Pinned', 'Model order'] },
-		{ id: 'account', title: 'Account', keywords: ['Your Account', 'Name', 'Bio', 'API keys', 'Change Password'] },
-		{ id: 'data_controls', title: 'Data Controls', keywords: ['Archived Chats', 'Export Chats', 'Import Chats', 'Delete All Chats'] },
-		{ id: 'credit', title: 'Subscription', keywords: ['Credit', 'Subscription'] }
+		{
+			id: 'account',
+			title: 'Account',
+			keywords: ['Your Account', 'Name', 'Bio', 'API keys', 'Change Password']
+		},
+		{
+			id: 'data_controls',
+			title: 'Data Controls',
+			keywords: ['Archived Chats', 'Export Chats', 'Import Chats', 'Delete All Chats']
+		},
+		{ id: 'credit', title: 'Subscription', keywords: ['Credit', 'Subscription'] },
+		{ id: 'updates', title: 'View Updates', keywords: ['Release Notes'] }
 	];
-	const tabIcons = { general: SettingsAlt, models: Cube, account: UserCircle, data_controls: DatabaseSettings, credit: UserCircle };
+	const tabIcons = {
+		general: SettingsAlt,
+		models: Cube,
+		account: UserCircle,
+		data_controls: DatabaseSettings,
+		credit: UserCircle,
+		updates: Map
+	};
 
 	let availableSettings: SettingsTab[] = [];
 	let filteredSettings: string[] = [];
@@ -149,9 +192,17 @@
 				</div>
 				{#each filteredSettings as tabId (tabId)}
 					{@const tab = allSettings.find((item) => item.id === tabId)}
-					<button type="button" role="tab" aria-controls={`tab-${tabId}`} aria-selected={selectedTab === tabId}
-						class="flex min-w-fit items-center gap-2 rounded-lg px-2.5 py-2 text-left transition-colors {selectedTab === tabId ? 'bg-gray-100 text-gray-900 dark:bg-gray-800 dark:text-white' : 'text-gray-600 hover:bg-gray-50 dark:text-gray-300 dark:hover:bg-gray-850'}"
-						on:click={() => (selectedTab = tabId)}>
+					<button
+						type="button"
+						role="tab"
+						aria-controls={`tab-${tabId}`}
+						aria-selected={selectedTab === tabId}
+						class="flex min-w-fit items-center gap-2 rounded-lg px-2.5 py-2 text-left transition-colors {selectedTab ===
+						tabId
+							? 'bg-gray-100 text-gray-900 dark:bg-gray-800 dark:text-white'
+							: 'text-gray-600 hover:bg-gray-50 dark:text-gray-300 dark:hover:bg-gray-850'}"
+						on:click={() => (selectedTab = tabId)}
+					>
 						<svelte:component this={tabIcons[tabId]} className="size-4 shrink-0" />
 						<span>{$i18n.t(tab.title)}</span>
 					</button>
@@ -160,9 +211,13 @@
 				{/each}
 			</div>
 			<div
-				class="flex-1 min-w-0 px-3.5 md:pl-0 md:pr-4.5 md:min-h-[42rem] max-h-[42rem] overflow-hidden"
+				class="flex-1 min-w-0 px-3.5 md:pl-0 md:pr-4.5 md:min-h-[42rem] max-h-[42rem] {selectedTab === 'updates' ? 'overflow-visible' : 'overflow-hidden'}"
 			>
-				{#if selectedTab === 'models'}
+				{#if selectedTab === 'updates'}
+					<div id="tab-updates">
+						<ChangelogContent embedded />
+					</div>
+				{:else if selectedTab === 'models'}
 					<PersonalModels {saveSettings} />
 				{:else if selectedTab === 'general'}
 					<General {saveSettings} />

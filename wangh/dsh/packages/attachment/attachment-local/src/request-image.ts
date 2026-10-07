@@ -1,112 +1,210 @@
-/** Cached request-image adaptation, based on the upstream attachment-local request-image encoder. */
+/** Deterministic cached image versions for model requests. */
 
 import { createHash, randomUUID } from 'node:crypto'
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
-import sharp from 'sharp'
-import { AttachmentError } from '@deepseek-ai/dsh-attachment'
-import type { RequestImageAttachment, StoredImageAttachment } from '@deepseek-ai/dsh-attachment'
-import { probeImage } from './image.ts'
+import type { Sharp } from 'sharp'
+import { AttachmentError, ImageVariantId } from '@deepseek-ai/dsh-attachment'
+import type {
+  ImageMediaType,
+  ImageAttachmentRef,
+  ImageRequestTarget,
+  RequestImageAttachment,
+  StoredImageAttachment,
+} from '@deepseek-ai/dsh-attachment'
+import {
+  IMAGE_ENCODING_QUALITIES,
+  WEBP_ENCODING_EFFORT,
+  encodeFirstWithinLimit,
+  encodingLadder,
+  isExhaustedEncoding,
+} from './encoding.ts'
+import { detectImage, encodedAlphaIsCompatible, probeImage } from './image.ts'
+import { requireSharp } from './sharp.ts'
 
-/** Model-request bounds; the stored original has separate admission limits. */
-export interface RequestImagePolicy {
-  maxDimension: number
-  maxBytes: number
-}
+/** Transform version included in every cache and upload-index identity. */
+export const REQUEST_IMAGE_TRANSFORM_VERSION = 'request-image-v6'
 
-const TRANSFORM_VERSION = 'wanglab-request-image-v1'
-const ENCODING_QUALITIES = [85, 75, 60] as const
-
-function requestImage(attachment: StoredImageAttachment, data: Uint8Array, image: {
-  mediaType: RequestImageAttachment['mediaType']
+interface EncodedRequestImage {
+  data: Uint8Array
+  mediaType: ImageMediaType
   width: number
   height: number
-}): RequestImageAttachment {
-  return { attachment: attachment.ref, data, ...image }
 }
 
-async function cachedImage(
-  path: string,
+interface VerifiedRequestImage extends EncodedRequestImage {
+  hasAlpha: boolean
+}
+
+function digest(value: string | Uint8Array): string {
+  return createHash('sha256').update(value).digest('hex')
+}
+
+function checkedInteger(value: number, name: string): number {
+  if (!Number.isSafeInteger(value) || value <= 0) {
+    throw new AttachmentError(`${name} must be a positive integer.`, 'INVALID_ATTACHMENT_REF')
+  }
+  return value
+}
+
+function validateTarget(target: ImageRequestTarget): void {
+  checkedInteger(target.width, 'Image request width')
+  checkedInteger(target.height, 'Image request height')
+  checkedInteger(target.maxBytes, 'Image request maxBytes')
+}
+
+function descriptor(attachment: ImageAttachmentRef, target: ImageRequestTarget): string {
+  return JSON.stringify({
+    transformVersion: REQUEST_IMAGE_TRANSFORM_VERSION,
+    attachmentId: attachment.attachmentId,
+    targetWidth: target.width,
+    targetHeight: target.height,
+    encodedByteBudget: target.maxBytes,
+    encoding: {
+      webpQualities: IMAGE_ENCODING_QUALITIES,
+      webpEffort: WEBP_ENCODING_EFFORT,
+      jpegQualities: IMAGE_ENCODING_QUALITIES,
+      order: ['alpha:webp', 'opaque:jpeg'],
+      colourspace: 'srgb',
+    },
+  })
+}
+
+/**
+ * Complete deterministic identity for one attachment and route-chosen request target.
+ * @param attachment - provider-independent durable normalized attachment reference.
+ * @param target - route-chosen dimensions and byte target.
+ * @returns branded digest over every request transform input.
+ */
+export function requestImageVariantId(
+  attachment: ImageAttachmentRef,
+  target: ImageRequestTarget,
+): ReturnType<typeof ImageVariantId> {
+  return ImageVariantId(`sha256:${digest(descriptor(attachment, target))}`)
+}
+
+/** Resize by the source long edge only, so the encoder derives the short edge as the route predicts. */
+function pipeline(attachment: StoredImageAttachment, target: ImageRequestTarget): Sharp {
+  const byWidth = attachment.ref.width >= attachment.ref.height
+  return sourcePipeline(attachment)
+    .resize({ ...byWidth ? { width: target.width } : { height: target.height }, withoutEnlargement: true })
+}
+
+function sourcePipeline(attachment: StoredImageAttachment): Sharp {
+  const sharp = requireSharp()
+  return sharp(attachment.data, { failOn: 'error', limitInputPixels: false }).toColourspace('srgb')
+}
+
+async function createRequestImage(
   attachment: StoredImageAttachment,
-  policy: RequestImagePolicy,
+  target: ImageRequestTarget,
+  hasAlpha: boolean,
+): Promise<EncodedRequestImage> {
+  if (target.width >= attachment.ref.width
+    && target.height >= attachment.ref.height
+    && attachment.data.byteLength <= target.maxBytes) {
+    return {
+      data: attachment.data,
+      mediaType: attachment.ref.mediaType,
+      width: attachment.ref.width,
+      height: attachment.ref.height,
+    }
+  }
+  const encodedVersion = await encodeFirstWithinLimit(
+    encodingLadder(pipeline(attachment, target), hasAlpha),
+    target.maxBytes,
+  )
+  return isExhaustedEncoding(encodedVersion) ? encodedVersion.smallest : encodedVersion
+}
+
+function cachePath(root: string, hash: string): string {
+  return join(root, 'request-images', hash.slice(0, 2), hash)
+}
+
+async function readCached(
+  path: string,
+  target: ImageRequestTarget,
+  expectedAlpha: boolean,
   signal?: AbortSignal,
-): Promise<RequestImageAttachment | undefined> {
+): Promise<VerifiedRequestImage | undefined> {
   try {
     const data = new Uint8Array(await readFile(path, { signal }))
-    if (data.byteLength > policy.maxBytes) return undefined
-    const metadata = await probeImage(data)
-    if (Math.max(metadata.width, metadata.height) > policy.maxDimension) return undefined
-    return requestImage(attachment, data, metadata)
+    const detected = await probeImage(data)
+    if (detected.depth !== 'uchar' || detected.space !== 'srgb'
+      || detected.width > target.width || detected.height > target.height
+      || !encodedAlphaIsCompatible(expectedAlpha, detected)) return undefined
+    return { data, mediaType: detected.mediaType, width: detected.width, height: detected.height, hasAlpha: detected.hasAlpha }
   } catch (error: unknown) {
+    if ((error as NodeJS.ErrnoException | null)?.code === 'ENOENT') return undefined
     signal?.throwIfAborted()
-    if ((error as NodeJS.ErrnoException | null)?.code === 'ENOENT' || error instanceof AttachmentError) {
-      return undefined
-    }
-    throw error
+    return undefined
+  }
+}
+
+async function verifyRequestImage(
+  image: EncodedRequestImage,
+  expectedAlpha: boolean,
+): Promise<VerifiedRequestImage> {
+  const detected = await detectImage(image.data)
+  if (detected.depth !== 'uchar' || detected.space !== 'srgb'
+    || detected.width !== image.width || detected.height !== image.height
+    || detected.mediaType !== image.mediaType || !encodedAlphaIsCompatible(expectedAlpha, detected)) {
+    throw new AttachmentError(
+      'Encoded model-request image does not match its verified 8-bit sRGB metadata.',
+      'ATTACHMENT_WRITE_FAILED',
+    )
+  }
+  return { ...image, hasAlpha: detected.hasAlpha }
+}
+
+async function writeCached(path: string, data: Uint8Array): Promise<void> {
+  await mkdir(dirname(path), { recursive: true, mode: 0o700 })
+  const temporary = `${path}.${randomUUID()}.tmp`
+  try {
+    await writeFile(temporary, data, { mode: 0o600, flag: 'wx' })
+    await rename(temporary, path)
+  } finally {
+    await rm(temporary, { force: true })
   }
 }
 
 /**
- * Reuse or generate a bounded model-request image without changing the original object.
- * @param root - attachment storage root containing the regenerable request-images cache.
- * @param attachment - digest-verified original bytes and metadata.
- * @param policy - resolved per-side and encoded-byte limits.
- * @param signal - optional cancellation before and after native image processing.
- * @returns request image with its unchanged original reference.
+ * Generate or reuse one request image below the local attachment cache root.
+ * @param root - absolute attachment cache root; variants use its `request-images` child.
+ * @param attachment - verified normalized attachment bytes and reference.
+ * @param target - exact route-chosen dimensions and byte target; a target above the source keeps the source size.
+ * @param signal - optional cancellation for cache I/O and image transformation.
+ * @returns verified request bytes and deterministic variant identity.
  */
 export async function readRequestImageFile(
   root: string,
   attachment: StoredImageAttachment,
-  policy: RequestImagePolicy,
+  target: ImageRequestTarget,
   signal?: AbortSignal,
 ): Promise<RequestImageAttachment> {
   signal?.throwIfAborted()
-  for (const limit of [policy.maxDimension, policy.maxBytes]) {
-    if (!Number.isSafeInteger(limit) || limit <= 0) throw new Error('Invalid request-image limit')
+  validateTarget(target)
+  const source = await probeImage(attachment.data)
+  const variantId = requestImageVariantId(attachment.ref, target)
+  const hash = String(variantId).slice('sha256:'.length)
+  const path = cachePath(root, hash)
+  const cached = await readCached(path, target, source.hasAlpha, signal)
+  const created = cached ?? await createRequestImage(attachment, target, source.hasAlpha)
+  const version = cached ?? (created.data === attachment.data
+    ? { ...created, hasAlpha: source.hasAlpha }
+    : await verifyRequestImage(created, source.hasAlpha))
+  signal?.throwIfAborted()
+  if (cached === undefined && version.data !== attachment.data) await writeCached(path, version.data)
+  return {
+    variantId,
+    attachment: attachment.ref,
+    data: version.data,
+    mediaType: version.mediaType,
+    bytes: version.data.byteLength,
+    width: version.width,
+    height: version.height,
+    depth: 'uchar',
+    space: 'srgb',
+    hasAlpha: version.hasAlpha,
   }
-  const { width, height, mediaType } = attachment.ref
-  if (Math.max(width, height) <= policy.maxDimension && attachment.data.byteLength <= policy.maxBytes) {
-    return requestImage(attachment, attachment.data, { width, height, mediaType })
-  }
-  // Request-wide offloading counts original sizes, so a prepared copy cannot grow.
-  const requestPolicy = { ...policy, maxBytes: Math.min(policy.maxBytes, attachment.data.byteLength) }
-  const hash = createHash('sha256').update(JSON.stringify({
-    version: TRANSFORM_VERSION, attachment: attachment.ref.attachmentId, ...requestPolicy,
-  })).digest('hex')
-  const path = join(root, 'request-images', hash.slice(0, 2), hash)
-  const cached = await cachedImage(path, attachment, requestPolicy, signal)
-  if (cached !== undefined) return cached
-
-  const original = sharp(attachment.data, { failOn: 'error', limitInputPixels: false })
-  const metadata = await original.metadata()
-  const prepared = original.rotate().toColourspace('srgb').resize({
-    width: policy.maxDimension, height: policy.maxDimension, fit: 'inside', withoutEnlargement: true,
-  })
-  // Preserve lossless line art when it fits, then use the upstream quality ladder.
-  const encoders = [
-    () => prepared.clone().png(),
-    ...ENCODING_QUALITIES.map(quality => () => metadata.hasAlpha
-      ? prepared.clone().webp({ quality, effort: 0 })
-      : prepared.clone().jpeg({ quality })),
-  ]
-  for (const encode of encoders) {
-    signal?.throwIfAborted()
-    const { data, info } = await encode().toBuffer({ resolveWithObject: true })
-    signal?.throwIfAborted()
-    if (data.byteLength > requestPolicy.maxBytes) continue
-    const result = requestImage(attachment, new Uint8Array(data), {
-      mediaType: info.format === 'png' ? 'image/png' : info.format === 'webp' ? 'image/webp' : 'image/jpeg',
-      width: info.width, height: info.height,
-    })
-    await mkdir(dirname(path), { recursive: true, mode: 0o700 })
-    const temporary = `${path}.${randomUUID()}.tmp`
-    try {
-      await writeFile(temporary, result.data, { mode: 0o600, flag: 'wx', signal })
-      await rename(temporary, path)
-    } finally {
-      await rm(temporary, { force: true })
-    }
-    return result
-  }
-  throw new AttachmentError('Image could not fit the model request byte limit.', 'IMAGE_TOO_LARGE')
 }

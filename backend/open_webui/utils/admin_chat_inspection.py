@@ -12,6 +12,7 @@ from open_webui.models.agents import Agents
 from open_webui.models.chats import Chats
 from open_webui.models.users import Users
 from open_webui.routers import dsh_web
+from open_webui.utils.dsh_scope_wire import ScopedStreams, internal_request, session_address_allowed
 
 
 _READ_METHODS = frozenset({
@@ -20,11 +21,19 @@ _READ_METHODS = frozenset({
     "host.listDirectory", "host.readFile",
 })
 _EVENT_PATHS = frozenset({"api/events.mux", "api/events.host"})
+_REMOTE_READ_METHODS = frozenset({
+    "session/list", "session/history", "session/page", "session/projections",
+    "session/attachment", "session/modelCatalog", "session/toolCatalog", "skills/list",
+    "agentPresets/list", "permissionPresets/catalog", "settings/describe", "commands/list",
+    "workspaceFiles/list", "workspaceFiles/read", "workspaceFiles/readBytes", "workspaceFiles/stat",
+    "officeToPdf/generation", "officeToPdf/render",
+})
 _LOCAL_BOOTSTRAP = {
     "credentials.describe": {"credentials": {}},
     "dynamicCordisRunner/inventory": [],
     "dynamicCordisRunner/syncInspectManifest": None,
 }
+_INSPECTION_ACCESS_CHECK_INTERVAL_SECONDS = 30
 
 
 def inspection_context(chat, session):
@@ -57,7 +66,10 @@ def legacy_preview_history(chat, payload: dict) -> dict:
     # persistence, inline-image migration, or session.importHistory operations.
     from open_webui.routers.dsh_history import history_events
 
-    saved = Chats.get_chat_by_id_and_user_id(chat.id, chat.user_id)
+    try:
+        saved = Chats.get_chat_by_id_and_user_id(chat.id, chat.user_id, max_payload_chars=8 * 1024 * 1024)
+    except ValueError as error:
+        raise HTTPException(413, "Conversation is too large to preview") from error
     if saved is None:
         raise HTTPException(404, "Conversation not found")
     events = history_events(saved, dsh_web._chat_model_id(chat) or "history")
@@ -112,6 +124,85 @@ async def _rpc(target, method: str, payload: dict, rpc_id: str) -> dict:
         raise HTTPException(503, "Conversation history is unavailable") from error
 
 
+def _read_remote_envelope(path: str, value: object, context) -> dict:
+    if (not isinstance(value, dict) or value.get("method") not in _REMOTE_READ_METHODS
+            or path != f"api/{value.get('method')}"):
+        raise HTTPException(403, "Conversation inspection is read-only")
+    if value.get("type") != "client-request" or not isinstance(value.get("rpcId"), str) or not value["rpcId"]:
+        raise HTTPException(400, "Invalid inspection request")
+    try:
+        envelope = internal_request(value)
+    except (TypeError, ValueError) as error:
+        raise HTTPException(400, "Invalid inspection request") from error
+    payload, method = envelope["payload"], envelope["method"]
+    exact = lambda item: item == context.harness_session_id
+    if method in {"session.history", "session.page"}:
+        if not session_address_allowed(payload.get("address"), exact):
+            raise HTTPException(404, "Conversation not found")
+    elif method in {"session.projections", "session.attachment", "tool.list", "skill.list"}:
+        if not exact(payload.get("sessionId")):
+            raise HTTPException(404, "Conversation not found")
+    elif method == "commands/list":
+        if not exact(payload["args"].get("agentId")):
+            raise HTTPException(404, "Conversation not found")
+    elif method.startswith("workspaceFiles.") or method == "officeToPdf.render":
+        if not exact(payload.get("sessionId")):
+            raise HTTPException(404, "Conversation not found")
+    if method in {"session.history", "session.page"}:
+        for key in ("beforeSeq", "maxMessages"):
+            if key in payload and (type(payload[key]) is not int or payload[key] < 0):
+                raise HTTPException(400, "Invalid history cursor")
+        payload = {**payload, "maxMessages": min(50, max(1, payload.get("maxMessages", 50)))}
+        window = payload.get("turnWindow")
+        if isinstance(window, dict) and type(window.get("minMessages")) is int:
+            payload["turnWindow"] = {**window, "minMessages": min(window["minMessages"], payload["maxMessages"])}
+    return {**envelope, "payload": payload}
+
+
+async def _inspection_remote_http(request, chat, admin, context, path, value):
+    from open_webui.routers.chats import _conversation_history_target
+
+    if getattr(context.session, "preview_only", False):
+        raise HTTPException(409, "Legacy conversations use the saved message viewer")
+    envelope = _read_remote_envelope(path, value, context)
+    owner = admin if str(admin.id) == str(chat.user_id) else await asyncio.to_thread(Users.get_user_by_id, chat.user_id)
+    if owner is None:
+        raise HTTPException(404, "Conversation owner not found")
+    rejected = dsh_web._validate_scoped_rpc_envelope(context, envelope, owner)
+    if rejected is not None:
+        return rejected
+    method, rpc_id = envelope["method"], envelope["rpcId"]
+    if method == "session.list":
+        result = {"items": [{
+            "sessionId": context.harness_session_id, "updatedAt": chat.updated_at * 1000,
+            "running": await asyncio.to_thread(Agents.has_active_run_for_chat, chat.id),
+            "blank": False, "agentAvailable": False, "cwd": context.workspace_root,
+            **({"agentPreset": context.session.agent_preset} if getattr(context.session, "agent_preset", None) else {}),
+        }]}
+    elif method == "settings.describe":
+        result = {"namespaces": [], "writable": False, "hasDocument": False}
+    elif method.startswith("workspaceFiles."):
+        return await dsh_web._proxy_workspace_resource(request, owner, context, envelope)
+    elif method.startswith("officeToPdf."):
+        return await dsh_web._proxy_office_resource(request, owner, context, envelope)
+    elif method in {"session.models", "agentPreset.list"}:
+        # Keep the production catalog's account filtering and public mode names.
+        if method == "agentPreset.list":
+            local = dsh_web._local_agent_mode_rpc(owner, envelope)
+            if local is not None:
+                return local
+        result = await _rpc(_conversation_history_target(chat, context.session), method, envelope["payload"], rpc_id)
+        response = dsh_web._rpc_ok(rpc_id, result)
+        if method == "session.models":
+            return Response(dsh_web._project_llm_models_response(response.body, request, owner, context),
+                media_type="application/json", headers={"Cache-Control": "private, no-store"})
+    else:
+        result = await _rpc(_conversation_history_target(chat, context.session), method, envelope["payload"], rpc_id)
+    response = dsh_web._rpc_ok(rpc_id, result)
+    response.headers["Cache-Control"] = "private, no-store"
+    return response
+
+
 async def inspection_http(
     request: Request, chat, session, admin, path: str, *, base_path: str | None = None,
 ) -> Response:
@@ -125,13 +216,15 @@ async def inspection_http(
         client = await dsh_web._get_proxy_session()
         try:
             async with client.get(
-                dsh_web._upstream_url(target, "", ""), headers=target.headers,
+                dsh_web._upstream_url(target, "", ""),
+                headers={**target.headers, "Accept-Encoding": "identity"},
+                auto_decompress=True,
                 timeout=aiohttp.ClientTimeout(total=15), allow_redirects=False,
             ) as upstream:
                 if upstream.status != 200 or not dsh_web._is_html(upstream.headers.get("content-type", "")):
                     raise HTTPException(503, "Conversation viewer is unavailable")
                 html = await upstream.text()
-        except (aiohttp.ClientError, asyncio.TimeoutError) as error:
+        except (aiohttp.ClientError, asyncio.TimeoutError, UnicodeDecodeError, LookupError) as error:
             raise HTTPException(503, "Conversation viewer is unavailable") from error
         metadata = await asyncio.to_thread(dsh_web._embedded_model_metadata, request, admin, context)
         return Response(
@@ -150,6 +243,11 @@ async def inspection_http(
     if request.method == "GET" and path == "_wangh/billing":
         billing = None if legacy else await asyncio.to_thread(Agents.billing_summary, session.id, chat.user_id)
         return Response(json.dumps(billing), media_type="application/json", headers={"Cache-Control": "private, no-store"})
+    if request.method == "GET" and path == "api/file" and not legacy:
+        owner = admin if str(admin.id) == str(chat.user_id) else await asyncio.to_thread(Users.get_user_by_id, chat.user_id)
+        if owner is None:
+            raise HTTPException(404, "Conversation owner not found")
+        return await dsh_web._scoped_workspace_media(request, owner, context)
     if request.method == "GET" and path == "_wangh/workspace/download":
         if legacy:
             raise HTTPException(404, "Workspace file not found")
@@ -163,6 +261,8 @@ async def inspection_http(
         value = await request.json()
     except (ValueError, UnicodeDecodeError) as error:
         raise HTTPException(400, "Invalid inspection request") from error
+    if isinstance(value, dict) and value.get("method") in _REMOTE_READ_METHODS:
+        return await _inspection_remote_http(request, chat, admin, context, path, value)
     envelope = _read_envelope(path, value, context.harness_session_id)
     method, payload, rpc_id = envelope["method"], envelope["payload"], envelope["rpcId"]
     if method in _LOCAL_BOOTSTRAP:
@@ -208,7 +308,79 @@ def inspection_event_allowed(text: str, session_id: str) -> bool:
     return isinstance(payload, dict) and payload.get("sessionId") == session_id
 
 
-async def inspection_events(websocket: WebSocket, target, session_id: str, path: str) -> None:
+class InspectionStreams(ScopedStreams):
+    """Use the live Remote carrier, without claiming its interactive decisions."""
+
+    def __init__(self, session_id: str, workspace_root: str):
+        super().__init__(lambda item: item == session_id, workspace_root)
+
+    def admit(self, frame: object) -> bool:
+        if not isinstance(frame, dict):
+            return False
+        if frame.get("type") == "open":
+            if frame.get("endpoint") not in {"session/follow", "session/control", "workspace/follow", "$events"}:
+                return False
+            payload = frame.get("payload")
+            args = payload.get("args") if isinstance(payload, dict) else None
+            request = args.get("request") if isinstance(args, dict) else None
+            if frame.get("endpoint") == "session/follow" and isinstance(request, dict):
+                limit = request.get("maxMessages", 50)
+                if type(limit) is not int or not 1 <= limit <= 500:
+                    return False
+        return super().admit(frame)
+
+    def bypassed_waterfall(self, frame: object) -> dict | None:
+        if (not isinstance(frame, dict) or frame.get("type") != "item"
+                or self.streams.get(frame.get("streamId")) != "$events"):
+            return None
+        value = frame.get("value")
+        if not isinstance(value, dict) or value.get("type") != "waterfall":
+            return None
+        client_id, event_id = self.event_streams.get(frame["streamId"]), value.get("eventId")
+        if client_id is None or not isinstance(event_id, str) or not event_id:
+            raise ValueError("Invalid inspection interaction correlation")
+        return {"clientId": client_id, "eventId": event_id, "outcome": {"kind": "next"}}
+
+    def filter(self, frame: object) -> dict | None:
+        if isinstance(frame, dict) and isinstance(frame.get("value"), dict) and frame["value"].get("type") == "waterfall":
+            return None
+        return super().filter(frame)
+
+
+async def inspection_events(
+    websocket: WebSocket, target, session_id: str, path: str, *, context=None, user=None, authorize=None,
+) -> None:
+    if path == "api/remote.mux":
+        if target is None or context is None or user is None or authorize is None:
+            await websocket.close(code=4403, reason="Conversation inspection is read-only")
+            return
+
+        async def check_access():
+            while True:
+                await asyncio.sleep(_INSPECTION_ACCESS_CHECK_INTERVAL_SECONDS)
+                try:
+                    chat, session = await asyncio.to_thread(authorize)
+                    account = await asyncio.to_thread(Users.get_user_by_id, str(user.id))
+                    if (account is None or (chat.user_id != str(user.id) and account.role != "admin")
+                            or getattr(session, "harness_session_id", None) != session_id):
+                        raise HTTPException(403, "Conversation access revoked")
+                except HTTPException:
+                    await websocket.close(code=4403, reason="Conversation access revoked")
+                    return
+
+        tasks = {
+            asyncio.create_task(dsh_web._proxy_websocket(websocket, path, user, context=context,
+                streams=InspectionStreams(session_id, context.workspace_root), target=target)),
+            asyncio.create_task(check_access()),
+        }
+        try:
+            await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            for task in tasks:
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+        return
     if path not in _EVENT_PATHS:
         await websocket.close(code=4403, reason="Conversation inspection is read-only")
         return

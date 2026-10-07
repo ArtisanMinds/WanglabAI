@@ -45,14 +45,14 @@ function alignmentScore(name: string, query: string): number | undefined {
  * @param rawQuery - query to match against each name.
  * @returns matching entries by prefix and score, or the original entries for an empty query.
  */
-export function rankByName<T extends { readonly name: string }>(items: readonly T[], rawQuery: string): readonly T[] {
+export function rankByName<T extends { readonly name: string; readonly label?: string }>(items: readonly T[], rawQuery: string): readonly T[] {
   const query = rawQuery.toLowerCase()
   if (query === '') return items
   const ranked: Ranked<T>[] = []
   items.forEach((item, index) => {
-    const name = item.name.toLowerCase()
-    const score = alignmentScore(name, query)
-    if (score !== undefined) ranked.push({ item, index, prefix: name.startsWith(query), score })
+    const names = [item.name, ...item.label === undefined ? [] : [item.label]].map(name => name.toLowerCase())
+    const scores = names.map(name => alignmentScore(name, query)).filter((score): score is number => score !== undefined)
+    if (scores.length > 0) ranked.push({ item, index, prefix: names.some(name => name.startsWith(query)), score: Math.max(...scores) })
   })
   ranked.sort((left, right) =>
     Number(right.prefix) - Number(left.prefix) || right.score - left.score || left.index - right.index)

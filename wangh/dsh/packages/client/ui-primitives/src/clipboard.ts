@@ -7,19 +7,22 @@
  * that omit it.
  * @param text - the exact text to place on the clipboard.
  * @param html - optional rich content; hosts without rich clipboard support retain the plain text.
+ * @param image - optional PNG or pending PNG encoding from a mounted preview.
  * @returns true only when the host accepted the write.
  */
-export async function writeClipboard(text: string, html?: string): Promise<boolean> {
+export async function writeClipboard(text: string, html?: string, image?: Blob | Promise<Blob>): Promise<boolean> {
   /* oxlint-disable-next-line typescript/no-unnecessary-condition */
   if (html !== undefined && typeof ClipboardItem !== 'undefined' && navigator.clipboard?.write) {
     try {
       await navigator.clipboard.write([new ClipboardItem({
         'text/plain': new Blob([text], { type: 'text/plain' }),
         'text/html': new Blob([html], { type: 'text/html' }),
+        ...(image === undefined ? {} : { 'image/png': image }),
       })])
       return true
     } catch {
       // Some embedded hosts permit plain text but reject rich clipboard data.
+      if (image !== undefined) return writeClipboard(text, html, undefined)
     }
   }
   // lib.dom types clipboard non-optional, but insecure contexts omit it —

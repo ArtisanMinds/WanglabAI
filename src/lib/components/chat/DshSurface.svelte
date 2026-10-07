@@ -1,25 +1,22 @@
 <script lang="ts">
-	import { OfficePreviewCache } from '$lib/utils/officePreviewCache';
-	import type { DshDocxPreviewContent } from '$lib/utils/dshSurface';
+	import { createDshOfficePreviewBridge } from '$lib/utils/dshOfficePreviewBridge';
 	import { getContext, onDestroy, onMount } from 'svelte';
 	import { matchShortcut } from '$lib/shortcuts';
 	import type { i18n as I18n } from 'i18next';
 	import type { Writable } from 'svelte/store';
 
 	import {
-		PASTED_TEXT_CHARACTER_LIMIT,
 		WEBUI_API_BASE_URL,
 		WEBUI_BASE_URL,
 		WEBUI_BUILD_HASH
 	} from '$lib/constants';
-	import { settings, theme, showSkillMarket, showSettings, folders } from '$lib/stores';
+	import { settings, theme, showSkillMarket, showSettings, folders, user } from '$lib/stores';
 	import { wanghProjectIdFromFolder } from '$lib/utils/wangh';
 	import { folderTree } from '$lib/utils/folderTree';
 	import { toast } from 'svelte-sonner';
 	import Spinner from '$lib/components/common/Spinner.svelte';
 	import FullAccessConfirmation from './FullAccessConfirmation.svelte';
 	import type { SkillDraftRequest } from '$lib/utils/skill-market';
-	import { normalizeTextScale } from '$lib/utils/text-scale';
 	import { saveUISettings } from '$lib/utils/uiSettings';
 	import { freezeDuringSidebarResize } from '$lib/utils/iframeResize';
 	import {
@@ -29,29 +26,22 @@
 		DSH_CHAT_FORKED_MESSAGE,
 		DSH_CREATE_FOLDER_MESSAGE,
 		DSH_DOCX_PREVIEW_REQUEST_MESSAGE,
-		DSH_DOCX_PREVIEW_RESULT_MESSAGE,
 		DSH_MODEL_SELECTED_MESSAGE,
 		DSH_OPEN_PANEL_MESSAGE,
 		DSH_PROMPT_ACCEPTED_MESSAGE,
 		DSH_PPTX_PREVIEW_REQUEST_MESSAGE,
-		DSH_PPTX_PREVIEW_RESULT_MESSAGE,
 		DSH_WORKSPACE_BOUND_MESSAGE,
-		dshDocxPreviewRequest,
+		createDshPreferencesMessage,
 		dshChatForkedMessage,
-		dshPptxPreviewRequest,
 		dshModelSelectedMessage,
 		dshWorkspaceBindingMessage,
 		dshRuntimeStateMessage,
 		isDshFrameMessage,
 		isDshCreateFolderMessage,
 		isDshReadyMessage,
-		renderDshPptxPreview,
 		resolveDshSurfaceLocation,
 		parseDshWorkspaceBinding,
-		renderDshDocxPreview,
 		type DshChatRebindRequest,
-		type DshDocxPreviewResult,
-		type DshPptxPreviewResult,
 		type DshPanel,
 		type DshSurfaceLocation,
 		type DshWorkspaceBinding
@@ -82,6 +72,7 @@
 
 	const i18n: Writable<I18n> = getContext('i18n');
 	let frameSource = '';
+	let frameDocumentId = 0;
 	let phase: Phase = 'starting';
 	let error = '';
 	let errorAction: 'retry' | 'refresh' | 'signin' = 'retry';
@@ -97,34 +88,46 @@
 	let frameRuntime: ReturnType<typeof dshRuntimeStateMessage> = null;
 	let boundChatId = '';
 	let boundTargetKey = '';
+	let frameStartModelId = '';
 	let rebindTarget = '';
 	let rebindTargetKey = '';
 	let rebindRequestId = '';
 	let rebindSessionId = '';
 	let rebindWorkspaceRoot = '';
 	let rebindFolderId: string | null = null;
+	let workspaceRebinding = false;
 	let pendingWorkspaceBinding: DshWorkspaceBinding | null = null;
 	let rebindController: AbortController | null = null;
 	let frameStartTargetKey = '';
 	let pendingPanel: DshPanel | null = null;
 	let pendingSkillUse: (SkillDraftRequest & { chatId: string }) | null = null;
-	const activePreviewRequests = new Set<string>();
-	const docxPreviewCache = new OfficePreviewCache<DshDocxPreviewContent>(
-		(value) =>
-			value.html.length * 2 + value.images.reduce((sum, image) => sum + image.buffer.byteLength, 0)
-	);
-	const pptxPreviewCache = new OfficePreviewCache<{
-		images: string[];
-		width: number;
-		height: number;
-	}>((value) => value.images.reduce((sum, image) => sum + image.length * 2, 0));
+	const officePreview = createDshOfficePreviewBridge();
 	let ImagePreview: typeof import('$lib/components/common/ImagePreview.svelte').default;
 	let previewImageSource = '';
 	let previewImageAlt = '';
 	let showImagePreview = false;
 	let FileItemModal: typeof import('$lib/components/common/FileItemModal.svelte').default;
-	let previewFileItem: { id: string; type: string; name: string } | null = null;
+	let previewFileItem: { id: string; type: string; name: string; url?: string; meta?: { content_type: string }; size?: number } | null = null;
+	let localPreviewUrl: string | null = null;
+	$: if (!showFilePreview && localPreviewUrl) {
+		URL.revokeObjectURL(localPreviewUrl);
+		localPreviewUrl = null;
+	}
 	let showFilePreview = false;
+	let previewOwner = '';
+	const clearPreviews = () => {
+		officePreview.clear();
+		showFilePreview = false;
+		previewFileItem = null;
+		showImagePreview = false;
+		if (localPreviewUrl) URL.revokeObjectURL(localPreviewUrl);
+		localPreviewUrl = null;
+	};
+	$: if (previewOwner !== JSON.stringify([$user?.id, chatId])) {
+		previewOwner = JSON.stringify([$user?.id, chatId]);
+		clearPreviews();
+	}
+	$: officePreviewScope = [previewOwner, frameSessionId ?? '', frameWorkspaceRoot ?? '', previewFileItem?.name ?? ''];
 	let showPermissionConfirm = false;
 	let permissionConfirmation: {
 		requestId: string;
@@ -167,8 +170,10 @@
 	}
 
 	const previewFile = async (id: string) => {
+		const owner = previewOwner;
 		try {
 			FileItemModal ??= (await import('$lib/components/common/FileItemModal.svelte')).default;
+			if (owner !== previewOwner || transitioning) return;
 			previewFileItem = { id, type: 'file', name: $i18n.t('File') };
 			showFilePreview = true;
 		} catch {
@@ -177,9 +182,11 @@
 	};
 
 	const previewImage = async (src: string, alt: string) => {
+		const owner = previewOwner;
 		previewImageSource = src;
 		previewImageAlt = alt;
 		ImagePreview ??= (await import('$lib/components/common/ImagePreview.svelte')).default;
+		if (owner !== previewOwner || transitioning) return;
 		showImagePreview = true;
 	};
 
@@ -189,19 +196,22 @@
 	$: transitioning =
 		navigationPending ||
 		phase === 'starting' ||
-		phase === 'loading' ||
+		(phase === 'loading' && !workspaceRebinding) ||
 		(phase === 'ready' && boundChatId !== chatId);
-	// The document is keyed by locale only. A chat or workspace change is a
-	// session retarget and must use the resident runtime below instead of
-	// rebuilding the iframe and its plugin graph.
-	$: if (frameSource && frameLocation?.locale !== normalizedLocale) start();
 	$: if (
 		frameSource &&
-		(phase === 'ready' || phase === 'error' || rebindTargetKey !== '') &&
 		targetKey !== (rebindTargetKey || boundTargetKey || frameStartTargetKey)
 	) {
 		if (frameSessionId !== null) void rebind();
-		else if (phase === 'error') start(true);
+		else if (errorAction === 'retry') start(true);
+	}
+	$: if (
+		frameSource && frameSessionId === null &&
+		(phase === 'loading' || phase === 'error') && errorAction === 'retry' &&
+		frameStartTargetKey === targetKey && modelId && modelId !== frameStartModelId
+	) {
+		// Repair a stale initial model without replacing an initialized editor.
+		start(true);
 	}
 
 	const clearStartupTimers = () => {
@@ -213,6 +223,8 @@
 	const hasFatalError = () => phase === 'error' && errorAction !== 'retry';
 	const failSurface = (message: string, action: typeof errorAction = 'retry') => {
 		if (action === 'retry' && hasFatalError()) return;
+		workspaceRebinding = false;
+		if (boundChatId === chatId) rebindTargetKey = '';
 		error = message;
 		errorAction = action;
 		phase = 'error';
@@ -275,6 +287,7 @@
 
 	const markReady = () => {
 		if (hasFatalError()) return;
+		workspaceRebinding = false;
 		phase = 'ready';
 		clearStartupTimers();
 		flushSkillUse();
@@ -398,33 +411,19 @@
 	const publishPreferences = (
 		selectedTheme: string,
 		preferences: typeof $settings,
-		background: string
+		background: string,
+		selectedLocale: 'en' | 'zh'
 	) => {
 		frame?.contentWindow?.postMessage(
-			{
-				type: 'wangh:dsh:preferences',
-				theme: selectedTheme,
-				textScale: normalizeTextScale(preferences?.textScale),
-				ctrlEnterToSend: preferences?.ctrlEnterToSend ?? false,
-				largeTextAsFile: preferences?.largeTextAsFile ?? true,
-				pastedTextCharacterLimit:
-					preferences?.pastedTextCharacterLimit ?? PASTED_TEXT_CHARACTER_LIMIT,
-				busyEnterBehavior: preferences?.busyEnterBehavior ?? 'queue',
-				transcriptView: preferences?.transcriptView ?? 'normal',
-				wrapCodeBlocks: preferences?.wrapCodeBlocks ?? false,
-				collapseCodeBlocks: preferences?.collapseCodeBlocks ?? false,
-				renderCodeBlocks: preferences?.renderCodeBlocks ?? false,
-				expandDetails: preferences?.expandDetails ?? false,
-				pinnedModels: preferences?.pinnedModels ?? [],
-				modelOrder: preferences?.modelOrder ?? [],
-				backgroundImageUrl: background
-			},
+			createDshPreferencesMessage(selectedTheme, preferences, background, selectedLocale),
 			window.origin
 		);
 	};
 
 	$: if (phase === 'ready' && frameSessionId !== null) publishChatTitle(chatTitle);
-	$: if (phase === 'ready') publishPreferences($theme, $settings, backgroundImageUrl);
+	// Language changes update the resident runtime's preferences so unsent
+	// composer content and attachments keep their current owners.
+	$: if (phase === 'ready') publishPreferences($theme, $settings, backgroundImageUrl, normalizedLocale);
 	$: if (phase === 'ready' && frameSessionId !== null && boundChatId === chatId)
 		publishFolders($folders);
 
@@ -446,9 +445,7 @@
 		const request = ++generation;
 		rebindController?.abort();
 		rebindController = null;
-		activePreviewRequests.clear();
-		docxPreviewCache.clear();
-		pptxPreviewCache.clear();
+		clearPreviews();
 		boundChatId = '';
 		boundTargetKey = '';
 		rebindTarget = '';
@@ -457,9 +454,11 @@
 		rebindSessionId = '';
 		rebindWorkspaceRoot = '';
 		rebindFolderId = null;
+		workspaceRebinding = false;
 		pendingWorkspaceBinding = null;
 		pendingPanel = null;
 		frameStartTargetKey = targetKey;
+		frameStartModelId = modelId;
 		frameLocation = location;
 		phase = 'starting';
 		errorAction = 'retry';
@@ -468,11 +467,10 @@
 		frameWorkspaceRoot = null;
 		frameFolderId = null;
 		error = '';
-		if (force && frame !== null && frameSource === surfaceUrl) {
-			frame.src = surfaceUrl;
-		} else {
-			frameSource = surfaceUrl;
-		}
+		// A new document gets a new WindowProxy, so queued messages from an
+		// abandoned startup cannot mark its replacement ready. Rebinds keep it.
+		frameDocumentId += 1;
+		frameSource = surfaceUrl;
 		phase = 'loading';
 		armStartupTimers(request);
 	};
@@ -489,15 +487,14 @@
 		const targetProjectId = projectId;
 		const targetFolderId = folderId;
 		const targetKey = targetChatId;
+		workspaceRebinding = providedWorkspace !== undefined && boundChatId === targetChatId && frameSessionId !== null;
 		rebindTarget = targetChatId;
 		rebindTargetKey = targetKey;
 		rebindRequestId = '';
 		rebindSessionId = '';
 		rebindWorkspaceRoot = '';
 		rebindFolderId = null;
-		activePreviewRequests.clear();
-		docxPreviewCache.clear();
-		pptxPreviewCache.clear();
+		clearPreviews();
 		phase = 'loading';
 		error = '';
 		errorAction = 'retry';
@@ -582,11 +579,13 @@
 			binding.sessionId === frameSessionId &&
 			binding.root === frameWorkspaceRoot &&
 			(binding.folderId ?? null) === frameFolderId;
-		if (sameFrameBinding) return;
+		if (sameFrameBinding && rebindTargetKey === '') return;
+		if (rebindTarget === binding.chatId && rebindSessionId === binding.sessionId &&
+			rebindWorkspaceRoot === binding.root && rebindFolderId === (binding.folderId ?? null)) return;
 		// A host binding can arrive while the resident document is still loading
 		// or while an older rebind is waiting for its ACK. Keep the newest binding
 		// and apply it after the current lifecycle point instead of losing it.
-		if (phase !== 'ready' || rebindTargetKey !== '') {
+		if ((phase !== 'ready' && phase !== 'error') || rebindTargetKey !== '') {
 			pendingWorkspaceBinding = binding;
 			return;
 		}
@@ -606,100 +605,7 @@
 		void rebind(pending);
 	};
 
-	const handlePptxPreviewRequest = async (event: MessageEvent): Promise<boolean> => {
-		const target = frame?.contentWindow ?? null;
-		const request = dshPptxPreviewRequest(event, window.origin, target, {
-			...(frameSessionId === null ? {} : { sessionId: frameSessionId }),
-			...(frameWorkspaceRoot === null ? {} : { workspaceRoot: frameWorkspaceRoot })
-		});
-		if (request === null || target === null) return false;
-		const requestGeneration = generation;
-		const respond = (result: DshPptxPreviewResult) => {
-			if (
-				requestGeneration !== generation ||
-				frame?.contentWindow !== target ||
-				event.origin !== window.origin
-			)
-				return;
-			target.postMessage(result, event.origin);
-		};
-		if (activePreviewRequests.has(request.requestId)) return true;
-		if (activePreviewRequests.size >= 2) {
-			respond({
-				type: DSH_PPTX_PREVIEW_RESULT_MESSAGE,
-				requestId: request.requestId,
-				sessionId: request.sessionId,
-				path: request.path,
-				ok: false,
-				code: 'busy'
-			});
-			return true;
-		}
-		activePreviewRequests.add(request.requestId);
-		try {
-			const result = await renderDshPptxPreview(request, async (buffer) => {
-				const { pptxToImages } = await import('$lib/utils/pptxToHtml');
-				return pptxPreviewCache.read(
-					[request.sessionId, request.workspaceRoot, request.path, request.attachmentId ?? ''],
-					buffer,
-					pptxToImages
-				);
-			});
-			respond(result);
-		} finally {
-			activePreviewRequests.delete(request.requestId);
-		}
-		return true;
-	};
-
-	const handleDocxPreviewRequest = async (event: MessageEvent): Promise<boolean> => {
-		const target = frame?.contentWindow ?? null;
-		const request = dshDocxPreviewRequest(event, window.origin, target, {
-			...(frameSessionId === null ? {} : { sessionId: frameSessionId }),
-			...(frameWorkspaceRoot === null ? {} : { workspaceRoot: frameWorkspaceRoot })
-		});
-		if (request === null || target === null) return false;
-		const requestGeneration = generation;
-		const respond = (result: DshDocxPreviewResult) => {
-			if (
-				requestGeneration !== generation ||
-				frame?.contentWindow !== target ||
-				event.origin !== window.origin
-			)
-				return;
-			// Structured clone leaves cached image buffers intact for later previews.
-			target.postMessage(result, event.origin);
-		};
-		if (activePreviewRequests.has(request.requestId)) return true;
-		if (activePreviewRequests.size >= 2) {
-			respond({
-				type: DSH_DOCX_PREVIEW_RESULT_MESSAGE,
-				requestId: request.requestId,
-				sessionId: request.sessionId,
-				path: request.path,
-				ok: false,
-				code: 'busy'
-			});
-			return true;
-		}
-		activePreviewRequests.add(request.requestId);
-		try {
-			const result = await renderDshDocxPreview(request, async (buffer) => {
-				const { convertDocxPreview } = await import('$lib/utils/docxPreview');
-				return docxPreviewCache.read(
-					[request.sessionId, request.workspaceRoot, request.path, request.attachmentId ?? ''],
-					buffer,
-					convertDocxPreview
-				);
-			});
-			respond(result);
-		} finally {
-			activePreviewRequests.delete(request.requestId);
-		}
-		return true;
-	};
-
-	const handleMessage = (event: MessageEvent) => {
+	const handleMessage = async (event: MessageEvent) => {
 		if (
 			event.origin === window.origin &&
 			event.source === frame?.contentWindow &&
@@ -738,7 +644,17 @@
 		) {
 			void saveUISettings({ wrapCodeBlocks: event.data.wrapCodeBlocks }).then((ok) => {
 				if (!ok) toast.error($i18n.t('Failed to update settings'));
-				publishPreferences($theme, $settings, backgroundImageUrl);
+				publishPreferences($theme, $settings, backgroundImageUrl, normalizedLocale);
+			});
+			return;
+		}
+		if (
+			event.origin === window.origin && event.source === frame?.contentWindow &&
+			event.data?.type === 'wangh:dsh:code-render' && typeof event.data.renderCodeBlocks === 'boolean'
+		) {
+			void saveUISettings({ renderCodeBlocks: event.data.renderCodeBlocks }).then((ok) => {
+				if (!ok) toast.error($i18n.t('Failed to update settings'));
+				publishPreferences($theme, $settings, backgroundImageUrl, normalizedLocale);
 			});
 			return;
 		}
@@ -764,6 +680,18 @@
 			event.source === frame?.contentWindow &&
 			event.data?.type === 'wangh:dsh:file-preview'
 		) {
+			if (event.data.file instanceof File) {
+				const file = event.data.file;
+				const owner = previewOwner;
+				const previewSession = frameSessionId;
+				FileItemModal ??= (await import('$lib/components/common/FileItemModal.svelte')).default;
+				if (owner !== previewOwner || event.source !== frame?.contentWindow || previewSession !== frameSessionId || transitioning) return;
+				if (localPreviewUrl) URL.revokeObjectURL(localPreviewUrl);
+				localPreviewUrl = URL.createObjectURL(file);
+				previewFileItem = { id: localPreviewUrl, type: 'workspace_file', name: file.name, url: localPreviewUrl, meta: { content_type: file.type }, size: file.size };
+				showFilePreview = true;
+				return;
+			}
 			const match =
 				typeof event.data.src === 'string'
 					? /^\/api\/v1\/files\/([a-zA-Z0-9_-]+)\/content$/.exec(event.data.src)
@@ -795,10 +723,11 @@
 			event.source === frame?.contentWindow &&
 			event.data?.type === 'wangh:dsh:preferences-request'
 		) {
-			publishPreferences($theme, $settings, backgroundImageUrl);
+			publishPreferences($theme, $settings, backgroundImageUrl, normalizedLocale);
 			return;
 		}
 		if (event.data?.type === DSH_CHAT_FORKED_MESSAGE) {
+			if (navigationPending || rebindTargetKey !== '' || phase !== 'ready' || boundChatId !== chatId) return;
 			const childId = dshChatForkedMessage(
 				event,
 				window.origin,
@@ -850,6 +779,8 @@
 				error?: unknown;
 			};
 			if (data.requestId === rebindRequestId && typeof data.error === 'string') {
+				workspaceRebinding = false;
+				if (boundChatId === chatId) rebindTargetKey = '';
 				rebindTarget = '';
 				rebindRequestId = '';
 				rebindFolderId = null;
@@ -880,7 +811,7 @@
 			frameWorkspaceRoot = data.workspaceRoot;
 			frameFolderId = rebindFolderId;
 			rebindFolderId = null;
-			if (frameFolderId !== folderId)
+			if (frameFolderId !== folderId && pendingWorkspaceBinding === null)
 				onWorkspaceBound({
 					sessionId: frameSessionId,
 					workspaceRoot: frameWorkspaceRoot,
@@ -910,6 +841,9 @@
 				boundChatId === chatId &&
 				rebindTargetKey === ''
 			) {
+				if (frameSessionId !== binding.sessionId || frameWorkspaceRoot !== binding.workspaceRoot) {
+					clearPreviews();
+				}
 				frameSessionId = binding.sessionId;
 				frameWorkspaceRoot = binding.workspaceRoot;
 				frameFolderId = binding.folderId ?? null;
@@ -918,19 +852,14 @@
 			return;
 		}
 		if (
-			event.data?.type === DSH_PPTX_PREVIEW_REQUEST_MESSAGE &&
+			(event.data?.type === DSH_PPTX_PREVIEW_REQUEST_MESSAGE ||
+				event.data?.type === DSH_DOCX_PREVIEW_REQUEST_MESSAGE) &&
 			event.origin === window.origin &&
 			event.source === (frame?.contentWindow ?? null)
 		) {
-			void handlePptxPreviewRequest(event);
-			return;
-		}
-		if (
-			event.data?.type === DSH_DOCX_PREVIEW_REQUEST_MESSAGE &&
-			event.origin === window.origin &&
-			event.source === (frame?.contentWindow ?? null)
-		) {
-			void handleDocxPreviewRequest(event);
+			void officePreview.handle(event, window.origin, frame?.contentWindow ?? null, {
+				sessionId: frameSessionId, workspaceRoot: frameWorkspaceRoot
+			});
 			return;
 		}
 		// The native DSH service emits this only after WangH has admitted the
@@ -963,6 +892,11 @@
 			)
 				return;
 			frameRuntime = runtime;
+			if (!runtime.ready) {
+				console.error('DSH conversation initialization failed:', runtime.error);
+				failSurface($i18n.t('Conversation runtime is unavailable'));
+				return;
+			}
 			finishStartup();
 			return;
 		}
@@ -1025,6 +959,7 @@
 	});
 
 	onDestroy(() => {
+		clearPreviews();
 		finishPermissionConfirmation(false);
 		window.removeEventListener('wangh:connection-error', handleConnectionError);
 		window.removeEventListener('wangh:default-mode-changed', handleDefaultModeChanged);
@@ -1037,9 +972,6 @@
 		frameWorkspaceRoot = null;
 		frameFolderId = null;
 		pendingWorkspaceBinding = null;
-		activePreviewRequests.clear();
-		docxPreviewCache.clear();
-		pptxPreviewCache.clear();
 		clearStartupTimers();
 		window.removeEventListener('online', handleOnline);
 		window.removeEventListener('message', handleMessage);
@@ -1063,30 +995,38 @@
 {/if}
 
 {#if FileItemModal && previewFileItem && showFilePreview}
-	<svelte:component this={FileItemModal} bind:show={showFilePreview} item={previewFileItem} />
+	<svelte:component
+		this={FileItemModal}
+		bind:show={showFilePreview}
+		item={previewFileItem}
+		renderDocx={(buffer) => officePreview.readDocx(officePreviewScope, buffer)}
+		renderPptx={(buffer) => officePreview.readPptx(officePreviewScope, buffer)}
+	/>
 {/if}
 
 <section
 	class="dsh-surface"
 	aria-label={surfaceLabel}
-	aria-busy={transitioning}
+	aria-busy={transitioning || workspaceRebinding}
 	data-dsh-surface="conversation"
 >
 	<div class="dsh-frame-seat">
 		{#if frameSource}
-			<iframe
-				use:freezeDuringSidebarResize
-				src={frameSource}
-				title={surfaceLabel}
-				data-dsh-conversation
-				class:invisible={transitioning}
-				inert={transitioning}
-				bind:this={frame}
-				allow="clipboard-read; clipboard-write"
-				referrerpolicy="same-origin"
-				on:error={handleFrameError}
-				on:load={bindFrameShortcuts}
-			></iframe>
+			{#key frameDocumentId}
+				<iframe
+					use:freezeDuringSidebarResize
+					src={frameSource}
+					title={surfaceLabel}
+					data-dsh-conversation
+					class:invisible={transitioning}
+					inert={transitioning || workspaceRebinding}
+					bind:this={frame}
+					allow="clipboard-read; clipboard-write"
+					referrerpolicy="same-origin"
+					on:error={handleFrameError}
+					on:load={bindFrameShortcuts}
+				></iframe>
+			{/key}
 		{/if}
 
 		{#if transitioning}

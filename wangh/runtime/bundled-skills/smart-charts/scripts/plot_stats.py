@@ -1,18 +1,20 @@
 """plot_stats 统计摘要层：基于绘图数据（transform 后、x/y 选列后）计算统计摘要。
 
-覆盖全部 26 类图表，归入 7 个家族：
-A 类别×数值: line / bar / area / stacked_bar / combo / pareto
+覆盖全部 32 类图表，归入 7 个家族：
+A 类别×数值: line / bar / area / stacked_bar / combo / pareto / pictorial_bar / theme_river
 B name×value: pie / treemap / funnel / sunburst / wordcloud / venn
-C 关系流:    graph / sankey / mindmap / orgchart
+C 关系流:    graph / sankey / mindmap / orgchart / lines
 D 分布:      histogram / boxplot
-E 相关:      scatter / bubble
-F 专项:      radar / heatmap / waterfall / gauge / liquid
+E 相关:      scatter / bubble / effect_scatter
+F 专项:      radar / heatmap / waterfall / gauge / liquid / map / calendar
 G 表格:      spreadsheet
 
 所有共享算法（分箱/IQR/瀑布/帕累托/量程）一律引用 stats_kernels，
 与 renderers 渲染侧同源——报告的事实必须与图形呈现的事实一致，任何一侧不得私改公式。
 """
 
+import re
+import warnings
 import numpy as np
 import pandas as pd
 from typing import Any, Dict, List, Optional
@@ -21,7 +23,7 @@ from .stats_kernels import (
     pt, box_stats, sturges_bins, bin_labels, waterfall_walk, pareto_stats, gauge_scale,
     safe_str_list, safe_str_series,
 )
-from .renderers import detect_relation_cols
+from .renderers import resolve_region_name, china_region_names
 
 
 def compute_plot_stats(
@@ -30,26 +32,36 @@ def compute_plot_stats(
     x_axis: Optional[str],
     y_axis: Optional[List[str]],
     label_col: Optional[str] = None,
+    target: Optional[float] = None,
+    geo_names: Optional[set] = None,
+    geo_aliases: Optional[Dict[str, str]] = None,
 ) -> Optional[Dict[str, Any]]:
-    """统计摘要入口。chart_type 不在已知家族时返回 None。"""
+    """统计摘要入口。chart_type 不在已知家族时返回 None。
+
+    target: gauge/liquid 的目标值（业务口径）。不传时"达成率"不可计算，
+    对应字段置 null（见 P1-7）——自动推断的量程不是业务目标。
+    geo_names/geo_aliases: map 图表的地图区域名集合与简称别名（由 chart_generator
+    解析 --geo/--geo-path 后传入）；None 时回退到中国省级地图（向后兼容）。
+    """
     if chart_type == 'spreadsheet':
         return stats_spreadsheet(df)
     try:
         df = df.reset_index(drop=True)
     except Exception:
         pass
-    if chart_type in ('line', 'bar', 'area', 'stacked_bar', 'combo', 'pareto'):
+    if chart_type in ('line', 'bar', 'area', 'stacked_bar', 'combo', 'pareto', 'pictorial_bar', 'theme_river'):
         return _stats_family_a(df, chart_type, x_axis, y_axis)
     if chart_type in ('pie', 'treemap', 'funnel', 'sunburst', 'wordcloud', 'venn'):
         return _stats_family_b(df, chart_type, x_axis, y_axis)
-    if chart_type in ('graph', 'sankey', 'mindmap', 'orgchart'):
+    if chart_type in ('graph', 'sankey', 'mindmap', 'orgchart', 'lines'):
         return _stats_family_c(df, chart_type, x_axis, y_axis)
     if chart_type in ('histogram', 'boxplot'):
         return _stats_family_d(df, chart_type, x_axis, y_axis)
-    if chart_type in ('scatter', 'bubble'):
+    if chart_type in ('scatter', 'bubble', 'effect_scatter'):
         return _stats_family_e(df, chart_type, x_axis, y_axis, label_col)
-    if chart_type in ('radar', 'heatmap', 'waterfall', 'gauge', 'liquid'):
-        return _stats_family_f(df, chart_type, x_axis, y_axis)
+    if chart_type in ('radar', 'heatmap', 'waterfall', 'gauge', 'liquid', 'map', 'calendar'):
+        return _stats_family_f(df, chart_type, x_axis, y_axis, target=target,
+                               geo_names=geo_names, geo_aliases=geo_aliases)
     return None
 
 
@@ -74,14 +86,79 @@ def _series_stat(df: pd.DataFrame, x_col: str, y_col: str) -> Dict[str, Any]:
     return out
 
 
-def _trend_stat(df: pd.DataFrame, y_col: str) -> Optional[Dict[str, Any]]:
-    """时间序趋势：首值、末值、方向、涨跌幅。"""
+# x 列可解析为时间/数值的比例下限：达到该比例才认为"这是一条有序轴"
+_ORDER_PARSE_MIN_RATIO = 0.8
+# 中文月份标签（1月 … 12月）：to_datetime 解析不了，但显然是有序轴
+_MONTH_LABEL_RE = re.compile(r'^(\d{1,2})\s*月$')
+
+
+def _natural_order(df: pd.DataFrame, x_col: Optional[str]):
+    """按 x 列的自然序（时间/数值/中文月份）返回位置索引数组。
+
+    无法判定为有序轴时返回 None —— 此时调用方保持数据原序，绝不臆测排序。
+    """
+    if x_col is None or x_col not in df.columns:
+        return None
+    x = df[x_col]
+    key = None
+    if pd.api.types.is_datetime64_any_dtype(x) or pd.api.types.is_numeric_dtype(x):
+        key = x
+    else:
+        s = x.astype(str).str.strip()
+        # ① 中文月份标签 1月…12月（最常见，且 to_datetime 解析不了）
+        month = s.str.extract(_MONTH_LABEL_RE, expand=False)
+        if month.notna().mean() >= _ORDER_PARSE_MIN_RATIO:
+            key = pd.to_numeric(month, errors='coerce')
+        else:
+            # ② 纯数值字符串（'1'…'12'，避免按字典序把 10 排在 2 前面）
+            num = pd.to_numeric(s, errors='coerce')
+            if num.notna().mean() >= _ORDER_PARSE_MIN_RATIO:
+                key = num
+            else:
+                # ③ 可解析日期（2024-01 / 2024/01/01 …）。dateutil 逐元素解析较慢，
+                # 放最后；且必须静音其格式推断告警，否则会污染 CLI 的 stderr 契约
+                try:
+                    with warnings.catch_warnings():
+                        warnings.simplefilter('ignore')
+                        parsed = pd.to_datetime(s, errors='coerce')
+                    if parsed.notna().mean() >= _ORDER_PARSE_MIN_RATIO:
+                        key = parsed
+                except Exception:
+                    key = None
+    if key is None:
+        return None
+    try:
+        return np.argsort(key.to_numpy(), kind='stable')
+    except Exception:
+        return None
+
+
+def _trend_stat(df: pd.DataFrame, x_col: Optional[str], y_col: str) -> Optional[Dict[str, Any]]:
+    """趋势：首值、末值、方向、涨跌幅。
+
+    P0-4：首末值按 x 列的**自然序**取，不再按数据行序取。此前同一份数据只要
+    行序不同（升序/倒序/乱序）就会给出三种互相矛盾的结论；x 为字符串月份时
+    还会按字典序而非时间序取点。
+
+    P0-4：首值为 0 时涨跌幅在数学上不可计算，显式标记 direction='undefined' /
+    delta_pct=None，不再静默报成 direction='flat' / delta_pct=0.0。
+    """
     s = df[y_col]
     if not pd.api.types.is_numeric_dtype(s) or len(s) < 2:
         return None
+    order = _natural_order(df, x_col)
+    if order is not None:
+        s = s.iloc[order]
+    s = s.dropna()
+    if len(s) < 2:
+        return None
     first, last = float(s.iloc[0]), float(s.iloc[-1])
     if abs(first) < 1e-9:
-        return {'first': round(first, 2), 'last': round(last, 2), 'direction': 'flat', 'delta_pct': 0.0}
+        return {
+            'first': round(first, 2), 'last': round(last, 2),
+            'direction': 'undefined', 'delta_pct': None,
+            'note': '首值为 0，涨跌幅（相对变化率）不可计算，请勿据此表述趋势方向',
+        }
     delta = (last - first) / abs(first) * 100
     direction = 'up' if delta > 0.5 else ('down' if delta < -0.5 else 'flat')
     return {'first': round(first, 2), 'last': round(last, 2), 'direction': direction, 'delta_pct': round(delta, 2)}
@@ -101,9 +178,9 @@ def _stats_family_a(df: pd.DataFrame, chart_type: str, x_axis: str, y_axis: List
         if chart_type == 'combo':
             s['role'] = 'bar' if idx == 0 else 'line'
         if chart_type in ('line', 'area'):
-            s['trend'] = _trend_stat(df, col)
+            s['trend'] = _trend_stat(df, x_axis, col)
         if chart_type == 'combo' and idx > 0:
-            s['trend'] = _trend_stat(df, col)
+            s['trend'] = _trend_stat(df, x_axis, col)
         stats['series'].append(s)
     if chart_type == 'stacked_bar':
         sums = {}
@@ -208,8 +285,12 @@ def _stats_tree(df: pd.DataFrame, x_axis: str, y_axis: List[str]) -> Dict[str, A
 def _stats_family_c(df: pd.DataFrame, chart_type: str, x_axis: str, y_axis: List[str]) -> Dict[str, Any]:
     if chart_type in ('mindmap', 'orgchart'):
         return _stats_tree(df, x_axis, y_axis)
-    source_col, target_col, value_col = detect_relation_cols(df)
-    if source_col and target_col:
+    # source/target 由 x_axis/y_axis 显式指定（x=source，y[0]=target，y[1]=可选值列）。
+    # 未显式指定时渲染器已报错，这里 source/target 缺失则退化为空（防御性）。
+    source_col = x_axis
+    target_col = y_axis[0] if y_axis else None
+    value_col = y_axis[1] if y_axis and len(y_axis) > 1 else None
+    if source_col and target_col and source_col in df.columns and target_col in df.columns:
         src = safe_str_list(df[source_col])
         tgt = safe_str_list(df[target_col])
         nodes = set(src) | set(tgt)
@@ -219,19 +300,8 @@ def _stats_family_c(df: pd.DataFrame, chart_type: str, x_axis: str, y_axis: List
         else:
             vals = [1.0] * len(edges)
     else:
-        # 链式降级（与 _graph/_sankey 无 source/target 时的行为一致）
-        xc = x_axis if x_axis in df.columns else df.columns[0]
-        names = safe_str_list(df[xc])
-        nodes = set(names)
-        edges = [(names[i - 1], names[i]) for i in range(1, len(names))]
-        if chart_type == 'sankey':
-            y_col = y_axis[0] if (y_axis and y_axis[0] in df.columns) else df.columns[-1]
-            if pd.api.types.is_numeric_dtype(df[y_col]):
-                vals = [pt(v) if pt(v) is not None else 1.0 for v in df[y_col].tolist()[1:]]
-            else:
-                vals = [1.0] * len(edges)
-        else:
-            vals = [1.0] * len(edges)
+        nodes, edges = set(), []
+        vals = []
     num_vals = [v if v is not None else 0.0 for v in vals]
     total_weight = sum(num_vals)
     extra: Dict[str, Any] = {
@@ -323,7 +393,56 @@ def _stats_family_e(df: pd.DataFrame, chart_type: str, x_axis: str, y_axis: List
 
 # ---- F 家族：专项 ----
 
-def _stats_family_f(df: pd.DataFrame, chart_type: str, x_axis: str, y_axis: List[str]) -> Dict[str, Any]:
+def _stats_family_f(df: pd.DataFrame, chart_type: str, x_axis: str, y_axis: List[str],
+                    target: Optional[float] = None,
+                    geo_names: Optional[set] = None,
+                    geo_aliases: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
+    if chart_type == 'map':
+        y_col = y_axis[0] if (y_axis and y_axis[0] in df.columns) else df.columns[-1]
+        xc = x_axis if x_axis in df.columns else df.columns[0]
+        if geo_names is None:
+            geo_names = china_region_names()
+        # geo_aliases 保持 None 时，resolve_region_name 内部回退中国省级简称表（向后兼容）；
+        # 自备地图由 chart_generator 显式传入空 dict，不会误用中国简称表。
+        agg: Dict[str, float] = {}
+        unmatched: List[str] = []
+        for n, v in zip(safe_str_list(df[xc]), df[y_col].tolist()):
+            fv = pt(v)
+            if fv is None:
+                continue
+            full = resolve_region_name(n, geo_names, geo_aliases)
+            if full is None:
+                if n and n not in unmatched:
+                    unmatched.append(n)
+                continue
+            agg[full] = agg.get(full, 0.0) + fv
+        items = [{'name': k, 'value': round(v, 2)} for k, v in agg.items()]
+        items.sort(key=lambda x: -x['value'])
+        extra: Dict[str, Any] = {'region_count': len(items), 'unmatched': unmatched, 'items': items}
+        if items:
+            extra['total'] = round(sum(i['value'] for i in items), 2)
+            extra['max_region'] = items[0]
+            extra['min_region'] = items[-1]
+        return {'family': 'F', 'x_col': xc, 'extra': extra}
+    if chart_type == 'calendar':
+        y_col = y_axis[0] if (y_axis and y_axis[0] in df.columns) else df.columns[-1]
+        xc = x_axis if x_axis in df.columns else df.columns[0]
+        dates = pd.to_datetime(df[xc], errors='coerce')
+        mask = dates.notna() & df[y_col].notna()
+        vals = df[y_col][mask]
+        if vals.empty:
+            return {'family': 'F', 'x_col': xc, 'extra': {}}
+        peak_i = vals.idxmax()
+        extra = {
+            'days': int(len(vals)),
+            'min': round(float(vals.min()), 2),
+            'max': round(float(vals.max()), 2),
+            'sum': round(float(vals.sum()), 2),
+            'mean': round(float(vals.mean()), 2),
+            'peak_day': {'date': dates.loc[peak_i].strftime('%Y-%m-%d'),
+                         'value': round(float(vals.loc[peak_i]), 2)},
+        }
+        return {'family': 'F', 'x_col': xc, 'extra': extra}
     if chart_type in ('gauge', 'liquid'):
         num_cols = df.select_dtypes(include=[np.number]).columns
         y_col = y_axis[0] if (y_axis and y_axis[0] in df.columns) else (num_cols[0] if len(num_cols) else None)
@@ -333,10 +452,21 @@ def _stats_family_f(df: pd.DataFrame, chart_type: str, x_axis: str, y_axis: List
         data_max = float(df[y_col].max())
         # 与 _gauge/_liquid 渲染同源：同一 gauge_scale 三段量程（≤1→1.0，≤100→100，其余 ×1.05）
         max_val = gauge_scale(data_max)
-        return {'family': 'F', 'x_col': x_axis, 'extra': {
+        # P1-7：达成率 = 均值 / 业务目标值。没有 --target 时量程只是自动推断的
+        # 刻度（max 取整档），拿它当分母得到的比值没有业务含义，此前却以
+        # "achievement/达成率" 之名进入 plot_stats 并被硬边界要求写进解读。
+        extra: Dict[str, Any] = {
             'mean': round(mean, 2), 'max': round(data_max, 2),
-            'achievement': round(mean / max_val, 4) if max_val else None,
-        }}
+            'achievement': round(mean / target, 4) if target else None,
+        }
+        if target:
+            extra['target'] = round(float(target), 2)
+        else:
+            extra['achievement_note'] = (
+                '未提供 --target：达成率 = 均值 / 业务目标值，缺少目标值时不可计算，已置 null；'
+                '如需该指标请传 --target <目标值>'
+            )
+        return {'family': 'F', 'x_col': x_axis, 'extra': extra}
     if chart_type == 'waterfall':
         y_col = y_axis[0] if (y_axis and y_axis[0] in df.columns) else df.columns[-1]
         xc = x_axis if x_axis in df.columns else df.columns[0]

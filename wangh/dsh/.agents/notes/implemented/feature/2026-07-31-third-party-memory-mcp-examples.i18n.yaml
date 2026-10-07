@@ -1,6 +1,0 @@
-# Bilingual-pair consistency record (docs/i18n/README.md): the git blob hash of each
-# side as of the last confirmed-consistent state. Both languages carry equal authority;
-# after editing either side, bring the other along and re-record with:
-#   pnpm run verify-translation-pairing --write .agents/notes/implemented/feature/2026-07-31-third-party-memory-mcp-examples.md
-2026-07-31-third-party-memory-mcp-examples.md: 94a9c1d526cf58f69c08e97e158b3836150142ba
-2026-07-31-third-party-memory-mcp-examples.zh.md: c17d4e4e7b9f5fa7d1416d6c29d88feef66be3cc

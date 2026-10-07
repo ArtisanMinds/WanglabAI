@@ -159,6 +159,15 @@ class ModelForm(BaseModel):
             raise ValueError("Select at least one input modality")
         if capabilities.get("output_text") is False and capabilities.get("is_image_model") is not True:
             raise ValueError("Select at least one output modality")
+        if "image_resolutions" in capabilities:
+            from open_webui.utils.image_generation import IMAGE_RESOLUTIONS
+
+            qualities = capabilities["image_resolutions"]
+            if not isinstance(qualities, list) or any(value not in IMAGE_RESOLUTIONS for value in qualities):
+                raise ValueError("Image quality must be 1K, 2K or 4K")
+            if (capabilities.get("is_image_model") is True
+                    and capabilities.get("image_quality_selection") is True and not qualities):
+                raise ValueError("Select at least one image quality")
         if (
             meta.compaction_threshold_tokens is not None
             and meta.max_context_tokens is not None

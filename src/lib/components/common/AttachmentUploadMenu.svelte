@@ -8,12 +8,13 @@
 
 	const i18n = getContext('i18n');
 	export let disabled = false;
+	export let disabledReason = '';
 	export let onFiles: () => void;
 	export let onFolder: () => void;
 </script>
 
 <DropdownMenu.Root closeFocus={false}>
-	<Tooltip content={$i18n.t('Upload attachments')}>
+	<Tooltip content={disabled && disabledReason ? disabledReason : $i18n.t('Upload attachments')}>
 		<DropdownMenu.Trigger {disabled} aria-label={$i18n.t('Upload attachments')}
 			class="inline-flex size-8 shrink-0 items-center justify-center rounded-md text-gray-500 hover:bg-gray-100 hover:text-gray-900 data-[state=open]:bg-gray-100 disabled:opacity-40 dark:text-gray-400 dark:hover:bg-gray-800 dark:hover:text-gray-100 dark:data-[state=open]:bg-gray-800">
 			<Paperclip className="size-4" />

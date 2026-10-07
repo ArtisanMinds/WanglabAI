@@ -5,12 +5,13 @@
  * capacity. */
 
 import { useEffect, useRef, useState } from 'react'
-import type { UseProjection } from '@deepseek-ai/dsh-client-runtime/client'
+import { createPortal } from 'react-dom'
+import type { UseProjection } from '@deepseek-ai/dsh-api-session-controller/client'
 // Type-only: the `contextPressure` / `contextBreakdown` projection key merges.
 import type {} from '@deepseek-ai/dsh-token-meter/client'
-import { Button, IconContextCompact16, IconLoadingOutline16, Modal, Tooltip } from '@deepseek-ai/dsh-client-ui-primitives'
+import { IconCompactOutlineRegular, StateDot, Tooltip, useAnchoredPosition, useDismissOnOutsidePointer } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { ComposerBarProps } from '../contract/slots.ts'
-import { contextOccupancy, formatTokens } from '../chat/StatsLine.tsx'
+import { contextOccupancy } from '../context-occupancy.ts'
 import css from './ContextMeter.module.css'
 
 /** Ring geometry: 14px viewBox, 2px stroke. */
@@ -31,56 +32,68 @@ const ROWS = [
   { key: 'messageTokens', label: 'context.messages', color: css.colorMessages },
 ] as const
 
+/**
+ * Format a token count for the compact context panel.
+ * @param value - token count.
+ * @param t - Conversation locale seat with shared compact-number templates.
+ * @returns Compact localized count using K or M when needed.
+ */
+function formatTokens(value: number, t: ComposerBarProps['t']): string {
+  const scaled = (candidate: number): string => candidate >= 100
+    ? String(Math.round(candidate))
+    : String(Math.round(candidate * 10) / 10)
+  if (value < 1_000) return String(value)
+  if (value < 1_000_000) return t('number.thousand', { value: scaled(value / 1_000) })
+  return t('number.million', { value: scaled(value / 1_000_000) })
+}
+
 export interface ContextMeterProps {
   useProjection: UseProjection
   /** The owning bar's locale seat, passed down as a plain prop. */
   t: ComposerBarProps['t']
-  command?: ComposerBarProps['command']
-  disabled?: boolean
+  onCompact?: (() => void) | undefined
+  compactDisabled?: boolean
+  compacting?: boolean
 }
 
-export function ContextMeter({ useProjection, t, command, disabled = false }: ContextMeterProps) {
+export function ContextMeter({ useProjection, t, onCompact, compactDisabled = false, compacting = false }: ContextMeterProps) {
   const pressure = useProjection('contextPressure')
   const breakdown = useProjection('contextBreakdown')
+  const compactBusy = compacting || pressure?.compacting === true
   const [open, setOpen] = useState(false)
-  const [confirming, setConfirming] = useState(false)
-  const [compacting, setCompacting] = useState(false)
-  const [error, setError] = useState(false)
   const rootRef = useRef<HTMLSpanElement | null>(null)
-  const triggerRef = useRef<HTMLButtonElement | null>(null)
+  const panelRef = useRef<HTMLDivElement | null>(null)
   const context = contextOccupancy(pressure)
   const available = context !== null
+  const position = useAnchoredPosition({
+    open: open && available,
+    anchorRef: rootRef,
+    panelRef,
+    side: 'top',
+    gap: 8,
+    margin: 12,
+  })
+  useDismissOnOutsidePointer(rootRef, open && available, setOpen, panelRef)
 
   // A model switch can temporarily remove capacity while this component stays
   // mounted. Close the now-unavailable panel instead of preserving stale UI.
   useEffect(() => {
-    if (!available) setOpen(false)
-    if (!available || command === undefined) {
-      setConfirming(false)
-      setError(false)
-    }
-  }, [available, command])
+    if (!available && open) setOpen(false)
+  }, [available, open])
 
-  // Outside click / Escape close, one document listener while open (Menu's pattern).
   useEffect(() => {
     if (!open || !available) return
-    const onPointerDown = (e: PointerEvent): void => {
-      if (e.target instanceof Node && rootRef.current?.contains(e.target) === true) return
-      setOpen(false)
-    }
     const onKeyDown = (e: KeyboardEvent): void => {
       if (e.key === 'Escape') setOpen(false)
     }
-    document.addEventListener('pointerdown', onPointerDown)
     document.addEventListener('keydown', onKeyDown)
-    return () => {
-      document.removeEventListener('pointerdown', onPointerDown)
-      document.removeEventListener('keydown', onKeyDown)
-    }
+    return () => { document.removeEventListener('keydown', onKeyDown) }
   }, [available, open])
 
   if (context === null) return null
   const percent = context.percent
+  // Preserve the established visual warning bands without changing the meter's
+  // numerator or capacity. Smaller routes scale the 200K/220K bands to 256K.
   const tone = context.usedTokens >= Math.min(220_000, context.contextWindow * 220 / 256)
     ? 'critical'
     : context.usedTokens >= Math.min(200_000, context.contextWindow * 200 / 256) ? 'warning' : 'normal'
@@ -89,7 +102,7 @@ export function ContextMeter({ useProjection, t, command, disabled = false }: Co
     .split(READING_SLOT)
     .map(part => part.trim())
 
-  // The bar's overall length stays the provider-exact percent; the heuristic
+  // The bar's overall length stays the provider-anchored percent; the heuristic
   // breakdown only proportions its colored parts. A zero-width part is dropped
   // instead of rendered: `.segment`'s min-width keeps a hairline part visible,
   // which at 0% occupancy would draw a filled bar over an empty context.
@@ -101,40 +114,19 @@ export function ContextMeter({ useProjection, t, command, disabled = false }: Co
     : ROWS.map(row => ({ key: row.key, color: row.color, width: percent * breakdown[row.key] / breakdownTotal }))
   const segments = parts.filter(part => part.width > 0)
 
-  const closeConfirmation = (): void => {
-    setConfirming(false)
-    setError(false)
-    triggerRef.current?.focus()
-  }
-
-  const compact = async (): Promise<void> => {
-    if (command === undefined || !confirming || compacting || disabled) return
-    setCompacting(true)
-    setError(false)
-    try {
-      const accepted = await command('/compact')
-      if (accepted) closeConfirmation()
-      else setError(true)
-    } catch {
-      setError(true)
-    } finally {
-      setCompacting(false)
-    }
-  }
-
   return (
     <span ref={rootRef} className={css.root} data-tone={tone}>
-      <Tooltip label={t('context.aria', { percent: reading })} side="top" delayMs={200} disabled={open}>
+      <Tooltip label={compactBusy ? t('input.compacting') : t('context.aria', { percent: reading })} side="top" delayMs={200} disabled={open}>
         <button
-          ref={triggerRef}
           type="button"
           className={css.trigger}
           aria-label={t('context.aria', { percent: reading })}
           aria-haspopup="dialog"
           aria-expanded={open}
+          aria-busy={compactBusy}
           onClick={() => { setOpen(!open) }}
         >
-          <svg viewBox="0 0 14 14" width="14" height="14" aria-hidden>
+          {compactBusy ? <StateDot state="ongoing" /> : <svg viewBox="0 0 14 14" width="14" height="14" aria-hidden>
             <circle className={css.track} cx="7" cy="7" r={RADIUS} />
             <circle
               className={css.fill}
@@ -144,43 +136,42 @@ export function ContextMeter({ useProjection, t, command, disabled = false }: Co
               strokeDasharray={`${CIRCUMFERENCE * percent / 100} ${CIRCUMFERENCE}`}
               transform="rotate(-90 7 7)"
             />
-          </svg>
+          </svg>}
         </button>
       </Tooltip>
-      {open && (
-        <div className={css.panel} role="dialog" aria-label={t('context.used')}>
+      <span className={css.announcer} role="status">{compactBusy && !open ? t('input.compacting') : ''}</span>
+      {open && createPortal(
+        <div
+          ref={panelRef}
+          className={css.panel}
+          data-tone={tone}
+          style={position ?? { visibility: 'hidden', left: 0, top: 0 }}
+          role="dialog"
+          aria-label={t('context.used')}
+        >
           <div className={css.header}>
-            <span className={css.heading}>
-              <span className={css.headline}>{headBefore}</span>
-              <span className={css.percent}>{reading}</span>
-              <span className={css.headline}>{headAfter}</span>
+            {/* Empty sides collapse through `.headline:empty` so the locale that
+                needs no leading (or trailing) text spends no header gap. */}
+            <span className={css.headline}>{headBefore}</span>
+            <span className={css.percent}>{reading}</span>
+            <span className={css.headline}>{headAfter}</span>
+            {/* `~`: usedTokens prefers projectedTokens, whose surface delta is
+                heuristically repriced on top of the provider-anchored sample. */}
+            <span className={css.figures}>
+              {`~${formatTokens(context.usedTokens, t)} / ${formatTokens(context.contextWindow, t)}`}
             </span>
-            {command !== undefined && (
-              <Tooltip label={t('context.compact')} side="top">
-                <button
-                  type="button"
-                  className={css.compact}
-                  aria-label={t('context.compact')}
-                  aria-haspopup="dialog"
-                  disabled={disabled || compacting}
-                  onClick={() => { setOpen(false); setError(false); setConfirming(true) }}
-                >
-                  <IconContextCompact16 size={16} />
-                </button>
+            {onCompact === undefined ? null : (
+              <Tooltip label={compactBusy ? t('input.compacting') : t('input.compact')} side="top" portal>
+                <span className={css.compactAnchor}>
+                  <button type="button" className={css.compact} aria-label={t('input.compact')}
+                    disabled={compactDisabled || compactBusy} aria-busy={compactBusy}
+                    onClick={() => { setOpen(false); onCompact() }}>
+                    {compactBusy ? <StateDot state="ongoing" /> : <IconCompactOutlineRegular />}
+                  </button>
+                </span>
               </Tooltip>
             )}
           </div>
-          <div className={css.figures}>
-            {`~${formatTokens(context.usedTokens)} / ${formatTokens(context.contextWindow)}`}
-          </div>
-          <div className={css.lastCompaction}>
-            <span>{t('context.remaining')}</span>
-            <span>{`~${formatTokens(Math.max(0, context.contextWindow - context.usedTokens))}`}</span>
-          </div>
-          {pressure?.pressureTokens !== undefined && <div className={css.lastCompaction}>
-            <span>{t('context.lastRequest')}</span>
-            <span>{formatTokens(pressure.pressureTokens)}</span>
-          </div>}
           <div className={css.bar}>
             {segments.map(segment => (
               <div
@@ -191,57 +182,27 @@ export function ContextMeter({ useProjection, t, command, disabled = false }: Co
             ))}
           </div>
           {breakdown !== undefined && (
-            <dl className={css.rows}>
-              {ROWS.map(row => (
-                <div key={row.key} className={css.row}>
-                  <dt>
-                    <span className={`${css.swatch} ${row.color}`} aria-hidden />
-                    {t(row.label)}
-                  </dt>
-                  <dd>{`~${formatTokens(breakdown[row.key])}`}</dd>
-                </div>
-              ))}
-            </dl>
+            <>
+              <div className={css.composition}>
+                <span>{t('context.composition')}</span>
+              </div>
+              <dl className={css.rows}>
+                {ROWS.map(row => (
+                  <div key={row.key} className={css.row}>
+                    <dt>
+                      <span className={`${css.swatch} ${row.color}`} aria-hidden />
+                      {t(row.label)}
+                    </dt>
+                    <dd>{`~${formatTokens(breakdown[row.key], t)}`}</dd>
+                  </div>
+                ))}
+              </dl>
+            </>
           )}
-          {pressure?.lastCompaction !== undefined && (
-            <div className={css.lastCompaction}>
-              <span>{t('context.lastCompaction')}</span>
-              <span>{`~${formatTokens(pressure.lastCompaction.beforeTokens)} \u2192 ~${formatTokens(pressure.lastCompaction.afterTokens)}`}</span>
-            </div>
-          )}
-          {pressure?.lastCompaction !== undefined && <div className={css.lastCompaction}>
-            <span>{t('context.released')}</span>
-            <span>{`~${formatTokens(Math.max(0, pressure.lastCompaction.beforeTokens - pressure.lastCompaction.afterTokens))}`}</span>
-          </div>}
-        </div>
+          {compactBusy && <div className={css.progress} role="status">{t('input.compacting')}</div>}
+        </div>,
+        document.body,
       )}
-      <Modal
-        open={confirming}
-        onClose={() => { if (!compacting) closeConfirmation() }}
-        title={t('context.compact')}
-        closeLabel={t('close')}
-        description={t('context.confirm')}
-        className={css.confirmationDialog ?? ''}
-        contentClassName={css.confirmationContent ?? ''}
-        footer={(
-          <>
-            <Button variant="outline" className={css.cancelButton} disabled={compacting} autoFocus onClick={closeConfirmation}>
-              {t('context.cancel')}
-            </Button>
-            <Button
-              variant="primary"
-              className={css.confirmButton}
-              disabled={disabled || compacting}
-              icon={compacting ? <IconLoadingOutline16 size={16} /> : undefined}
-              onClick={() => { void compact() }}
-            >
-              {t(compacting ? 'context.compacting' : 'context.confirmAction')}
-            </Button>
-          </>
-        )}
-      >
-        {error ? <p className={css.error} role="alert">{t('context.failed')}</p> : undefined}
-      </Modal>
     </span>
   )
 }

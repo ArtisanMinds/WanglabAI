@@ -1,8 +1,8 @@
 # syntax=docker/dockerfile:1
 
-ARG WORKER_RUNTIME_IMAGE=wanglabai-dsh-worker:0.6.11-20260920-012923
-ARG EXECUTOR_RUNTIME_IMAGE=wanglabai-executor:0.6.11-20260920-004547
-ARG WEBUI_RUNTIME_IMAGE=wanglabai:0.6.11-20260920-012923
+ARG WORKER_RUNTIME_IMAGE=wanglabai-dsh-worker:0.8.0-20261007-070535
+ARG EXECUTOR_RUNTIME_IMAGE=wanglabai-executor:0.8.0-20261006-233410
+ARG WEBUI_RUNTIME_IMAGE=wanglabai:0.8.0-20261007-070535
 
 FROM ${WORKER_RUNTIME_IMAGE} AS worker-runtime-source
 
@@ -21,8 +21,8 @@ ENV PATH=/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin \
 USER root
 RUN rm -r /opt/dsh-runtime
 COPY --chown=user:user --from=dsh-artifacts / /opt/dsh-runtime/
-RUN ln -sf /opt/dsh-runtime/lib/bin.js /usr/local/bin/dsh \
-    && chmod 0755 /opt/dsh-runtime/lib/bin.js \
+RUN ln -sf /opt/dsh-runtime/node_modules/@deepseek-ai/dsh/lib/bin.js /usr/local/bin/dsh \
+    && chmod 0755 /opt/dsh-runtime/node_modules/@deepseek-ai/dsh/lib/bin.js \
     && for package_scope in deepseek-ai vscode wanglab-ai; do \
          mkdir -p "/opt/dsh-runtime/node_modules/@$package_scope"; \
          for package_dir in /opt/dsh-runtime/node_modules/.pnpm/@${package_scope}+*/node_modules/@${package_scope}/*; do \
@@ -35,7 +35,7 @@ RUN ln -sf /opt/dsh-runtime/lib/bin.js /usr/local/bin/dsh \
            fi; \
          done; \
        done
-COPY --chown=user:user --chmod=0644 wangh/runtime/gateway.py wangh/runtime/wanglab-executor-fs.mjs wangh/runtime/wanglab-executor-subprocess.mjs wangh/runtime/wanglab-executor-spill.mjs wangh/runtime/wanglab-attachments.mjs wangh/runtime/wanglab.patch.yml /opt/wangh/
+COPY --chown=user:user --chmod=0644 wangh/runtime/gateway.py wangh/runtime/wanglab-gateway-auth.mjs wangh/runtime/wanglab-executor-fs.mjs wangh/runtime/wanglab-executor-subprocess.mjs wangh/runtime/wanglab-executor-spill.mjs wangh/runtime/wanglab-attachments.mjs wangh/runtime/wanglab.patch.yml /opt/wangh/
 COPY --chown=user:user wangh/runtime/bundled-skills /opt/wangh/bundled-skills
 COPY --chmod=0755 wangh/runtime/dsh-worker-entrypoint.sh /app/dsh-worker-entrypoint.sh
 USER user
@@ -46,26 +46,52 @@ HEALTHCHECK --interval=15s --timeout=5s --start-period=30s --retries=5 \
     CMD curl --silent --fail http://127.0.0.1:8000/health >/dev/null
 ENTRYPOINT ["/usr/bin/tini", "--", "/app/dsh-worker-entrypoint.sh"]
 ARG BUILD_HASH
-ARG BUILD_VERSION=0.7.0
+ARG BUILD_VERSION=0.8.0
 LABEL org.opencontainers.image.title="WanglabAI DSH Worker" \
       org.opencontainers.image.description="Shared native DSH worker and WangH gateway" \
       org.opencontainers.image.version=${BUILD_VERSION} \
       org.opencontainers.image.revision=${BUILD_HASH}
 
-FROM ${EXECUTOR_RUNTIME_IMAGE} AS executor
+FROM ${EXECUTOR_RUNTIME_IMAGE} AS executor-runtime-source
 USER root
+ARG DEBIAN_MIRROR=https://deb.debian.org
+RUN cp /etc/apt/sources.list.d/debian.sources /tmp/debian.sources \
+    && sed -i "s|http://deb.debian.org|${DEBIAN_MIRROR}|g" /etc/apt/sources.list.d/debian.sources \
+    && apt-get update \
+    && apt-get install -y --no-install-recommends libreoffice-writer libreoffice-calc fonts-crosextra-caladea fonts-crosextra-carlito \
+    && mv /tmp/debian.sources /etc/apt/sources.list.d/debian.sources \
+    && rm -rf /var/lib/apt/lists/*
 COPY wangh/runtime/bundled-skills/smart-charts/requirements.txt /opt/wangh/smart-charts-requirements.txt
 RUN python3 -m pip install --no-cache-dir -r /opt/wangh/smart-charts-requirements.txt
-RUN rm -r /usr/local/lib/python3.12/site-packages/open_terminal
-COPY --chown=root:root --chmod=0755 wangh/open-terminal/open_terminal /usr/local/lib/python3.12/site-packages/open_terminal
+COPY wangh/open-terminal/pyproject.toml wangh/open-terminal/README.md /tmp/wangh-open-terminal/
+COPY wangh/open-terminal/open_terminal /tmp/wangh-open-terminal/open_terminal/
+RUN rm -r /usr/local/lib/python3.12/site-packages/open_terminal \
+    && python3 -m pip install --no-cache-dir --no-deps /tmp/wangh-open-terminal \
+    && rm -r /tmp/wangh-open-terminal
 COPY --chmod=0755 wangh/open-terminal/entrypoint.sh /app/open-terminal-entrypoint.sh
 COPY --chmod=0755 wangh/runtime/executor-entrypoint.sh /app/executor-entrypoint.sh
 COPY --chown=user:user --chmod=0644 wangh/runtime/gateway.py /opt/wangh/gateway.py
 COPY --chown=user:user wangh/runtime/bundled-skills /opt/wangh/bundled-skills
+
+FROM scratch AS executor
+COPY --from=executor-runtime-source / /
+ENV PATH=/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin \
+    LANG=C.UTF-8 \
+    HOME=/home/user \
+    AGENT_WORKSPACE=/home/user/workspace \
+    AGENT_BROWSER_EXECUTABLE_PATH=/usr/bin/chromium \
+    OPEN_TERMINAL_FILE_BROWSER_ROOT=/home/user/workspace
 USER user
+WORKDIR /home/user/workspace
+EXPOSE 8000
+HEALTHCHECK --interval=15s --timeout=5s --start-period=20s --retries=5 \
+    CMD curl --silent --fail http://127.0.0.1:8000/health >/dev/null
+ENTRYPOINT ["/usr/bin/tini", "--", "/app/executor-entrypoint.sh"]
 ARG BUILD_HASH
-ARG BUILD_VERSION=0.7.0
-LABEL org.opencontainers.image.source="https://github.com/ArtisanMinds/WanglabAI" \
+ARG BUILD_VERSION=0.8.0
+LABEL org.opencontainers.image.title="WanglabAI Executor" \
+      org.opencontainers.image.description="Per-user OpenTerminal and WangH execution gateway" \
+      org.opencontainers.image.source="https://github.com/ArtisanMinds/WanglabAI" \
       org.opencontainers.image.url="https://github.com/ArtisanMinds/WanglabAI" \
       org.opencontainers.image.version=${BUILD_VERSION} \
       org.opencontainers.image.revision=${BUILD_HASH}
@@ -92,15 +118,17 @@ COPY --chown=user:user package.json VERSION_NOTES.md /app/
 COPY --chmod=0755 wangh/runtime/unified-entrypoint.sh /app/unified-entrypoint.sh
 COPY --chmod=0755 wangh/runtime/ensure-provider-config.py /app/ensure-provider-config.py
 COPY --chmod=0755 wangh/runtime/healthcheck.sh /app/healthcheck.sh
-COPY --chmod=0644 wangh/runtime/terminals_backend.py /usr/local/lib/python3.12/site-packages/terminals/backends/docker.py
-COPY --chmod=0644 wangh/runtime/terminals_proxy.py /usr/local/lib/python3.12/site-packages/terminals/routers/proxy.py
-COPY --chmod=0644 wangh/terminals/terminals/routers/auth.py /usr/local/lib/python3.12/site-packages/terminals/routers/auth.py
-COPY --chmod=0644 wangh/terminals/terminals/utils/proxy_io.py /usr/local/lib/python3.12/site-packages/terminals/utils/proxy_io.py
+COPY wangh/terminals/pyproject.toml wangh/terminals/README.md /tmp/wangh-terminals/
+COPY wangh/terminals/terminals /tmp/wangh-terminals/terminals/
+COPY --chmod=0644 wangh/runtime/terminals_backend.py /tmp/wangh-terminals/terminals/backends/docker.py
+COPY --chmod=0644 wangh/runtime/terminals_proxy.py /tmp/wangh-terminals/terminals/routers/proxy.py
+RUN python3 -m pip install --no-cache-dir /tmp/wangh-terminals \
+    && rm -r /tmp/wangh-terminals
 RUN mkdir -p /app/backend/data \
     && chown user:user /app/backend/data \
     && chmod -R a+rX /app/backend /app/build
 ARG BUILD_HASH
-ARG BUILD_VERSION=0.7.0
+ARG BUILD_VERSION=0.8.0
 ENV BUILD_HASH=${BUILD_HASH} \
     WEBUI_BUILD_HASH=${BUILD_HASH}
 RUN python -c 'import json, os; artifact = json.load(open("/app/build/webui-build.json")); expected = {"version": os.environ["BUILD_VERSION"], "build_hash": os.environ["BUILD_HASH"]}; assert artifact == expected and expected["build_hash"] != "dev-build", f"Frontend/backend build mismatch: {artifact!r} != {expected!r}"'

@@ -9,7 +9,7 @@
  * @module @deepseek-ai/dsh-skill-filesystem
  */
 
-import { access, lstat, readdir, readFile, stat } from 'node:fs/promises'
+import { access, lstat, readdir, readFile, realpath, stat } from 'node:fs/promises'
 import { unwatchFile, watchFile, type Stats } from 'node:fs'
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { homedir } from 'node:os'
@@ -47,10 +47,12 @@ export const inject = ['skills']
 
 /** Local filesystem skill provider configuration. */
 export interface Config {
-  /** Unique provider name. Defaults to `local`. */
+  /** Unique provider name. Defaults to `filesystem`. */
   providerName?: string
   /** Whether project and user roots are included around custom roots. */
   includeDefaultRoots?: boolean
+  /** Include shared home roots; isolated workspaces keep only their project roots. */
+  includeUserRoots?: boolean
   /** Project root policy. Web workspaces use `cwd` to keep discovery inside the selected folder. */
   projectRootMode?: 'git' | 'cwd'
   /** DeepSeek Harness config root. Defaults to `$DSH_HOME` or `~/.dsh`. */
@@ -78,6 +80,7 @@ export interface Config {
 export const Config: Schema<Config> = z.object({
   providerName: z.string().min(1).default('filesystem'),
   includeDefaultRoots: z.boolean().default(true),
+  includeUserRoots: z.boolean().default(true),
   projectRootMode: z.union(['git', 'cwd'] as const).default('git'),
   dshHome: z.string(),
   agentsHome: z.string(),
@@ -106,13 +109,17 @@ interface SkillRootEntry {
   path: string
 }
 
-interface ParsedSkill {
+interface SkillText {
+  path: string
+  content: string
+}
+
+interface ParsedSkill extends SkillText {
   name: string
   description: string
   whenToUse?: string
   invocation: SkillInvocationPolicy
   metadata?: Record<string, unknown>
-  content: string
 }
 
 interface LocalLocator {
@@ -149,6 +156,7 @@ export function apply(ctx: Context, config: Config = {}): void {
 export class FileSystemSkillProvider implements SkillProvider {
   readonly name: string
   private readonly includeDefaultRoots: boolean
+  private readonly includeUserRoots: boolean
   private readonly projectRootMode: 'git' | 'cwd'
   private readonly dshHome: string
   private readonly agentsHome: string
@@ -164,13 +172,15 @@ export class FileSystemSkillProvider implements SkillProvider {
   ) {
     this.name = config.providerName ?? 'filesystem'
     this.includeDefaultRoots = config.includeDefaultRoots ?? true
+    this.includeUserRoots = config.includeUserRoots ?? true
     this.projectRootMode = config.projectRootMode ?? 'git'
     this.dshHome = resolveDshHome(config.dshHome)
     this.agentsHome = resolve(config.agentsHome ?? process.env.DSH_AGENTS_HOME ?? join(homedir(), '.agents'))
     this.customSkillDirs = (config.customSkillDirs ?? []).map(root => resolve(root))
     this.watchManager = new SkillWatchManager(ctx, control.invalidate, resolveWatchConfig(config))
     control.signal.addEventListener('abort', () => { void this.dispose() }, { once: true })
-    this.bundledSkillDir = config.bundledSkillDir === undefined ? undefined : resolve(config.bundledSkillDir)
+    const bundledSkillDir = config.bundledSkillDir ?? (this.includeDefaultRoots ? process.env.DSH_BUNDLED_SKILL_DIR : undefined)
+    this.bundledSkillDir = bundledSkillDir === undefined ? undefined : resolve(bundledSkillDir)
   }
 
   /**
@@ -190,8 +200,15 @@ export class FileSystemSkillProvider implements SkillProvider {
     }
     const candidates: SkillCandidate[] = []
     for (const root of roots) {
-      for (const skill of await discoverRoot(root, this.ctx, this.name)) {
-        candidates.push(skill)
+      try {
+        candidates.push(...await discoverRoot(root, this.ctx, this.name))
+      } catch (error) {
+        if (this.disposal !== undefined) throw error
+        // A cold remote workspace may be unavailable while host-owned bundled
+        // skills are ready. Preserve those independent roots and retry discovery
+        // on the next lookup instead of caching an incomplete catalog.
+        complete = false
+        this.ctx.logger.warn(`skill root "${root.path}" unavailable: ${String(error)}`)
       }
     }
     return complete ? candidates : { candidates, complete }
@@ -215,7 +232,7 @@ export class FileSystemSkillProvider implements SkillProvider {
       source: candidate.source,
       provider: this.name,
       resourceBase: { kind: 'directory', path: locator.directory },
-      path: locator.path,
+      path: parsed.path,
       ...parsed.metadata !== undefined ? { metadata: parsed.metadata } : {},
       content: parsed.content,
     }
@@ -250,7 +267,7 @@ export class FileSystemSkillProvider implements SkillProvider {
       )
     }
     roots.push(...this.customSkillDirs.map(path => ({ path, source: 'custom' as const, rank: CUSTOM_RANK })))
-    if (this.includeDefaultRoots) {
+    if (this.includeDefaultRoots && this.includeUserRoots) {
       roots.push(
         { path: join(this.dshHome, 'skills'), source: 'user-dsh', rank: USER_DSH_RANK, skipSystem: true },
         { path: join(this.agentsHome, 'skills'), source: 'user-agents', rank: USER_AGENTS_RANK },
@@ -741,7 +758,7 @@ async function discoverRoot(root: SkillRoot, ctx: Context, provider: string): Pr
       rank: root.rank,
       locator,
       resourceBase: { kind: 'directory', path: locator.directory },
-      path: locator.path,
+      path: parsed.path,
       ...parsed.metadata !== undefined ? { metadata: parsed.metadata } : {},
     })
   }
@@ -800,7 +817,7 @@ async function parseSkillFile(path: string, ctx: Context, signal?: AbortSignal, 
   }
   let parsed
   try {
-    parsed = parseFrontmatter(raw)
+    parsed = parseFrontmatter(raw.content)
   } catch (error) {
     ctx.logger.warn(`skill file ${path} ignored: invalid YAML frontmatter: ${errorMessage(error)}`)
     return undefined
@@ -832,6 +849,7 @@ async function parseSkillFile(path: string, ctx: Context, signal?: AbortSignal, 
     ...optionalString(parsed.data, 'whenToUse'),
     invocation,
     ...optionalMetadata(parsed.data),
+    path: raw.path,
     content: parsed.body.trim(),
   }
 }
@@ -840,14 +858,15 @@ function optionalFileSystem(ctx: Context): FileSystem | undefined {
   return ctx.get('fs')
 }
 
-async function readSkillText(ctx: Context, path: string, signal?: AbortSignal, trustedHost = false): Promise<string | undefined> {
+async function readSkillText(ctx: Context, path: string, signal?: AbortSignal, trustedHost = false): Promise<SkillText | undefined> {
   signal?.throwIfAborted()
   const fs = optionalFileSystem(ctx)
   if (fs !== undefined && !trustedHost) {
     return await readSkillTextFromFileSystem(ctx, fs, path, signal)
   }
   try {
-    return await readFile(path, { encoding: 'utf8', signal })
+    const resolvedPath = await realpath(path)
+    return { path: resolvedPath, content: await readFile(resolvedPath, { encoding: 'utf8', signal }) }
   } catch (error) {
     signal?.throwIfAborted()
     if (isAbsentSkillPathError(error)) return undefined
@@ -855,7 +874,9 @@ async function readSkillText(ctx: Context, path: string, signal?: AbortSignal, t
   }
 }
 
-async function readSkillTextFromFileSystem(ctx: Context, fs: FileSystem, path: string, signal?: AbortSignal): Promise<string | undefined> {
+async function readSkillTextFromFileSystem(
+  ctx: Context, fs: FileSystem, path: string, signal?: AbortSignal,
+): Promise<SkillText | undefined> {
   // A missing or temporarily inaccessible skill file is not fatal to discovery.
   signal?.throwIfAborted()
   let target
@@ -876,7 +897,7 @@ async function readSkillTextFromFileSystem(ctx: Context, fs: FileSystem, path: s
   }
   if (info === undefined || info.type !== 'file') return undefined
   try {
-    return await fs.readText(target, signal)
+    return { path: fs.processPath(target), content: await fs.readText(target, signal) }
   } catch (error) {
     signal?.throwIfAborted()
     if (isAbsentSkillPathError(error)) return undefined
@@ -917,7 +938,7 @@ function parseFrontmatter(raw: string): { data: Record<string, unknown>; body: s
   const closing = findClosingFrontmatter(raw, start)
   if (closing === undefined) return undefined
   const yaml = raw.slice(start, closing.start)
-  const parsed = parseYaml(yaml) as unknown
+  const parsed: unknown = parseYaml(yaml)
   if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return undefined
   return { data: parsed as Record<string, unknown>, body: raw.slice(closing.bodyStart) }
 }

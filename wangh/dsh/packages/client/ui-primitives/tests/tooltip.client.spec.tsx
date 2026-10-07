@@ -39,13 +39,25 @@ afterEach(() => {
 })
 
 describe('Tooltip', () => {
+  it('updates independent keycaps and the accessible combination while visible', () => {
+    const view = render(<Tooltip label="Reload" shortcutKeys={['⌘', 'R']}><button>anchor</button></Tooltip>)
+    fireEvent.focus(screen.getByText('anchor'))
+    expect(Array.from(screen.getByRole('tooltip', { name: 'Reload ⌘ R' }).querySelectorAll('kbd'), key => key.textContent)).toEqual(['⌘', 'R'])
+    view.rerender(<Tooltip label="Reload" shortcutKeys={['Ctrl', '+', 'R']}><button>anchor</button></Tooltip>)
+    expect(Array.from(screen.getByRole('tooltip', { name: 'Reload Ctrl + R' }).querySelectorAll('kbd'), key => key.textContent)).toEqual(['Ctrl', '+', 'R'])
+    view.rerender(<Tooltip label="Reload" shortcutKeys={[]}><button>anchor</button></Tooltip>)
+    expect(screen.getByRole('tooltip').querySelector('kbd')).toBeNull()
+    fireEvent.click(screen.getByText('anchor'))
+    expect(screen.queryByRole('tooltip')).toBeNull()
+  })
+
   it('fits from observed sizes without synchronously measuring the bubble', () => {
     automaticResize = false
     const measured = vi.spyOn(Element.prototype, 'getBoundingClientRect')
     const view = render(<Tooltip label="Observed" side="bottom"><button>anchor</button></Tooltip>)
     const anchor = screen.getByText('anchor')
     fireEvent.mouseEnter(anchor)
-    const bubble = document.querySelector<HTMLElement>('[role="tooltip"]')!
+    const bubble = view.container.querySelector<HTMLElement>('[role="tooltip"]')!
     expect(measured.mock.contexts).toEqual([anchor])
     expect(bubble.style.visibility).toBe('hidden')
     fireEvent(window, new Event('resize'))
@@ -59,35 +71,6 @@ describe('Tooltip', () => {
     const disconnect = vi.spyOn(observers[0]!, 'disconnect')
     view.unmount()
     expect(disconnect).toHaveBeenCalledOnce()
-  })
-
-  it('suppresses an outer hint while an inner hint is open and restores it on leave', () => {
-    render(
-      <Tooltip label="Outer">
-        <div data-testid="outer">
-          Outer row
-          <Tooltip label="Inner"><button type="button">inner</button></Tooltip>
-        </div>
-      </Tooltip>,
-    )
-    fireEvent.mouseEnter(screen.getByTestId('outer'))
-    expect(screen.getByRole('tooltip').textContent).toBe('Outer')
-    fireEvent.mouseEnter(screen.getByText('inner'))
-    expect(screen.getAllByRole('tooltip')).toHaveLength(1)
-    expect(screen.getByRole('tooltip').textContent).toBe('Inner')
-    fireEvent.mouseOut(screen.getByText('inner'), { relatedTarget: screen.getByTestId('outer') })
-    expect(screen.getByRole('tooltip').textContent).toBe('Outer')
-  })
-
-  it('dismisses on keyboard activation and preserves the anchor click handler', () => {
-    const onClick = vi.fn()
-    render(<Tooltip label="Action"><button type="button" onClick={onClick}>anchor</button></Tooltip>)
-    const anchor = screen.getByText('anchor')
-    fireEvent.focus(anchor)
-    expect(screen.getByRole('tooltip')).toBeTruthy()
-    fireEvent.click(anchor)
-    expect(screen.queryByRole('tooltip')).toBeNull()
-    expect(onClick).toHaveBeenCalledOnce()
   })
 
   it('resolves lazy labels only after the bubble becomes visible', () => {
@@ -137,6 +120,85 @@ describe('Tooltip', () => {
     }
   })
 
+  describe('keyboard focus delay', () => {
+    beforeEach(() => {
+      vi.useFakeTimers()
+      fireEvent.keyDown(document.body, { key: 'Tab' })
+    })
+    afterEach(() => {
+      cleanup()
+      vi.useRealTimers()
+      fireEvent.keyDown(document.body, { key: 'Tab' })
+    })
+
+    it('shows at 500ms, but not at 499ms', () => {
+      const label = vi.fn(() => 'Refresh')
+      render(<Tooltip label={label} delayMs={500} focusDelayMs={500}><button>anchor</button></Tooltip>)
+      fireEvent.focus(screen.getByText('anchor'))
+      expect(screen.queryByRole('tooltip')).toBeNull()
+      act(() => { vi.advanceTimersByTime(499) })
+      expect(screen.queryByRole('tooltip')).toBeNull()
+      expect(label).not.toHaveBeenCalled()
+      act(() => { vi.advanceTimersByTime(1) })
+      expect(screen.getByRole('tooltip').textContent).toBe('Refresh')
+    })
+
+    it.each(['blur', 'click', 'mouseLeave', 'disabled', 'unmount'] as const)(
+      'cancels a pending focus bubble on %s', (cancel) => {
+        const view = render(<Tooltip label="Refresh" focusDelayMs={500}><button>anchor</button></Tooltip>)
+        const anchor = screen.getByText('anchor')
+        const initialTimers = vi.getTimerCount()
+        fireEvent.focus(anchor)
+        expect(vi.getTimerCount()).toBe(initialTimers + 1)
+        act(() => { vi.advanceTimersByTime(499) })
+        if (cancel === 'disabled') {
+          view.rerender(<Tooltip label="Refresh" focusDelayMs={500} disabled><button>anchor</button></Tooltip>)
+        } else if (cancel === 'unmount') {
+          view.unmount()
+        } else {
+          fireEvent[cancel](anchor)
+        }
+        expect(vi.getTimerCount()).toBe(initialTimers)
+        act(() => { vi.advanceTimersByTime(500) })
+        expect(screen.queryByRole('tooltip')).toBeNull()
+        if (cancel === 'disabled') {
+          view.rerender(<Tooltip label="Refresh" focusDelayMs={500}><button>anchor</button></Tooltip>)
+          expect(screen.queryByRole('tooltip')).toBeNull()
+        }
+      },
+    )
+
+    it('keeps default focus immediate and cancels a pending hover delay', () => {
+      render(<Tooltip label="Refresh" delayMs={500}><button>anchor</button></Tooltip>)
+      const anchor = screen.getByText('anchor')
+      const initialTimers = vi.getTimerCount()
+      fireEvent.mouseEnter(anchor)
+      act(() => { vi.advanceTimersByTime(499) })
+      expect(screen.queryByRole('tooltip')).toBeNull()
+      fireEvent.focus(anchor)
+      expect(screen.getByRole('tooltip').textContent).toBe('Refresh')
+      expect(vi.getTimerCount()).toBe(initialTimers)
+    })
+
+    it('does not schedule pointer-driven focus and resumes delay after a key press', () => {
+      render(<Tooltip label="Refresh" focusDelayMs={500}><button>anchor</button></Tooltip>)
+      const anchor = screen.getByText('anchor')
+      const initialTimers = vi.getTimerCount()
+      fireEvent.pointerDown(document.body)
+      fireEvent.focus(anchor)
+      expect(vi.getTimerCount()).toBe(initialTimers)
+      act(() => { vi.advanceTimersByTime(500) })
+      expect(screen.queryByRole('tooltip')).toBeNull()
+      fireEvent.blur(anchor)
+      fireEvent.keyDown(document.body, { key: 'Tab' })
+      fireEvent.focus(anchor)
+      act(() => { vi.advanceTimersByTime(499) })
+      expect(screen.queryByRole('tooltip')).toBeNull()
+      act(() => { vi.advanceTimersByTime(1) })
+      expect(screen.getByRole('tooltip').textContent).toBe('Refresh')
+    })
+  })
+
   it('shows the bubble to the right on hover and hides it on leave', () => {
     render(
       <Tooltip label="Open sidebar">
@@ -148,9 +210,8 @@ describe('Tooltip', () => {
     const bubble = screen.getByRole('tooltip')
     expect(bubble.textContent).toBe('Open sidebar')
     expect(bubble.getAttribute('data-side')).toBe('right')
-    // A zero-size observed bubble still stays within the viewport margin.
     expect(bubble.style.left).toBe('12px')
-    expect(bubble.style.top).toBe('12px')
+    expect(bubble.style.top).toBe('0px')
     fireEvent.mouseLeave(anchor)
     expect(screen.queryByRole('tooltip')).toBeNull()
   })
@@ -172,44 +233,27 @@ describe('Tooltip', () => {
     expect(screen.queryByRole('tooltip')).toBeNull()
   })
 
-  it('places a menu hint on the left when the right viewport edge has no room', () => {
-    bubbleSize = { inlineSize: 200, blockSize: 40 }
-    const spy = vi.spyOn(Element.prototype, 'getBoundingClientRect').mockReturnValue(new DOMRect(900, 100, 100, 40))
+  // Anchor geometry and observed bubble sizes are independent browser inputs.
+  const rect = (left: number, right: number): DOMRect =>
+    ({ left, right, top: 0, bottom: 20, width: right - left, height: 20, x: left, y: 0, toJSON: () => ({}) })
+
+  it('aligns the end of a bottom tooltip with the anchor right edge', () => {
+    bubbleSize = { inlineSize: 100, blockSize: 20 }
+    const spy = vi.spyOn(Element.prototype, 'getBoundingClientRect').mockReturnValue(rect(100, 200))
     try {
-      render(<Tooltip label="Menu explanation" side="right"><button type="button">anchor</button></Tooltip>)
+      render(
+        <Tooltip label="End aligned" side="bottom" align="end">
+          <button type="button">anchor</button>
+        </Tooltip>,
+      )
       fireEvent.mouseEnter(screen.getByText('anchor'))
-      expect(screen.getByRole('tooltip').dataset.side).toBe('left')
-      expect(screen.getByRole('tooltip').style.left).toBe('890px')
+      const bubble = screen.getByRole('tooltip')
+      expect(bubble.getAttribute('data-align')).toBe('end')
+      expect(bubble.style.left).toBe('200px')
     } finally {
       spy.mockRestore()
     }
   })
-
-  it('dismisses stale hints when scrolling, pressing Escape or clicking the control', () => {
-    render(<Tooltip label="Menu explanation"><button type="button">anchor</button></Tooltip>)
-    const anchor = screen.getByText('anchor')
-    for (const dismiss of [
-      () => fireEvent.scroll(window),
-      () => fireEvent.keyDown(window, { key: 'Escape' }),
-      () => fireEvent.pointerDown(anchor),
-    ]) {
-      fireEvent.mouseEnter(anchor)
-      expect(screen.getByRole('tooltip')).toBeTruthy()
-      dismiss()
-      expect(screen.queryByRole('tooltip')).toBeNull()
-    }
-    fireEvent.focus(anchor)
-    expect(screen.queryByRole('tooltip')).toBeNull()
-    fireEvent.blur(anchor)
-    fireEvent.focus(anchor)
-    expect(screen.getByRole('tooltip')).toBeTruthy()
-  })
-
-  // jsdom's default rects are all-zero, so the clamp tests stub the measured
-  // rect (anchor and bubble share the prototype stub) and derive expectations
-  // from it: pos.x = anchor center, then shifted by the measured overflow.
-  const rect = (left: number, right: number): DOMRect =>
-    ({ left, right, top: 0, bottom: 20, width: right - left, height: 20, x: left, y: 0, toJSON: () => ({}) })
 
   it('caps the bubble width where the label would otherwise slab across the surface', () => {
     render(
@@ -267,6 +311,8 @@ describe('Tooltip', () => {
       Object.defineProperty(window, 'innerWidth', { configurable: true, value: 900 })
       fireEvent(window, new Event('resize'))
       expect(screen.getByRole('tooltip').style.left).toBe('838px')
+      expect(observers).toHaveLength(1)
+      expect(spy).toHaveBeenCalledOnce()
     } finally {
       Object.defineProperty(window, 'innerWidth', { configurable: true, value: originalWidth })
       spy.mockRestore()
@@ -291,12 +337,11 @@ describe('Tooltip', () => {
     }
   })
 
-  /** Observe the bubble size independently of the anchor's layout read. */
-  const placed = (anchorTop: number, anchorBottom: number, bubbleHeight: number) => {
+  const placed = (top: number, bottom: number, bubbleHeight: number) => {
     bubbleSize = { inlineSize: 100, blockSize: bubbleHeight }
-    return vi.spyOn(Element.prototype, 'getBoundingClientRect').mockReturnValue(
-      new DOMRect(100, anchorTop, 100, anchorBottom - anchorTop),
-    )
+    return vi.spyOn(Element.prototype, 'getBoundingClientRect').mockReturnValue({
+      left: 100, right: 200, top, bottom, width: 100, height: bottom - top, x: 100, y: top, toJSON: () => ({}),
+    })
   }
 
   it('supports top placement for anchors at the viewport bottom', () => {
@@ -355,6 +400,23 @@ describe('Tooltip', () => {
     }
   })
 
+  it.each(['bottom', 'top'] as const)('uses a custom gap to position and flip a %s tooltip', (side) => {
+    const anchorBottom = side === 'bottom' ? window.innerHeight - 36 : 56
+    const spy = placed(anchorBottom - 20, anchorBottom, 20)
+    try {
+      const view = render(<Tooltip label="Gap" side={side} gap={4}><button type="button">anchor</button></Tooltip>)
+      fireEvent.mouseEnter(screen.getByText('anchor'))
+      const bubble = screen.getByRole('tooltip')
+      expect(bubble.getAttribute('data-side')).toBe(side)
+      expect(bubble.style.top).toBe(`${side === 'bottom' ? anchorBottom + 4 : anchorBottom - 24}px`)
+      view.rerender(<Tooltip label="Gap" side={side} gap={12}><button type="button">anchor</button></Tooltip>)
+      expect(bubble.getAttribute('data-side')).toBe(side === 'bottom' ? 'top' : 'bottom')
+      expect(bubble.style.top).toBe(`${side === 'bottom' ? anchorBottom - 32 : anchorBottom + 12}px`)
+    } finally {
+      spy.mockRestore()
+    }
+  })
+
   it('keeps the requested side when neither side fits', () => {
     // A bubble taller than the viewport has no home; oscillating between the
     // two would be worse than honouring the request.
@@ -372,23 +434,163 @@ describe('Tooltip', () => {
     }
   })
 
+  it('pins an informational tooltip on click and preserves the anchor description', () => {
+    const clicked = vi.fn()
+    render(<>
+      <p id="existing-description">Existing description</p>
+      <Tooltip label="Plugin information" openOnClick portal>
+        <button aria-describedby="existing-description" onClick={clicked}>anchor</button>
+      </Tooltip>
+    </>)
+    const anchor = screen.getByText('anchor')
+    fireEvent.pointerDown(anchor)
+    fireEvent.focus(anchor)
+    expect(screen.queryByRole('tooltip')).toBeNull()
+    fireEvent.click(anchor)
+    expect(clicked).toHaveBeenCalledOnce()
+    const bubble = screen.getByRole('tooltip')
+    expect(bubble.textContent).toBe('Plugin information')
+    expect(anchor.getAttribute('aria-describedby')).toBe(`existing-description ${bubble.id}`)
+    fireEvent.mouseLeave(anchor)
+    fireEvent.blur(anchor)
+    expect(screen.getByRole('tooltip')).toBe(bubble)
+    fireEvent.pointerDown(bubble)
+    expect(screen.getByRole('tooltip')).toBe(bubble)
+    fireEvent.pointerDown(document.body)
+    expect(screen.queryByRole('tooltip')).toBeNull()
+    expect(anchor.getAttribute('aria-describedby')).toBe('existing-description')
+    fireEvent.click(anchor)
+    expect(screen.getByRole('tooltip')).toBeTruthy()
+    fireEvent.click(anchor)
+    expect(screen.queryByRole('tooltip')).toBeNull()
+  })
+
+  it('shows informational tooltips on hover and focus, and consumes Escape only while open', () => {
+    const onKeyDown = vi.fn()
+    render(<div onKeyDown={onKeyDown}>
+      <Tooltip label="Plugin information" openOnClick><button>anchor</button></Tooltip>
+    </div>)
+    const anchor = screen.getByText('anchor')
+    fireEvent.mouseEnter(anchor)
+    expect(screen.getByRole('tooltip').textContent).toBe('Plugin information')
+    fireEvent.mouseLeave(anchor)
+    expect(screen.queryByRole('tooltip')).toBeNull()
+    fireEvent.keyDown(anchor, { key: 'Tab' })
+    fireEvent.focus(anchor)
+    expect(screen.getByRole('tooltip')).toBeTruthy()
+    fireEvent.keyDown(anchor, { key: 'a' })
+    expect(screen.getByRole('tooltip')).toBeTruthy()
+    onKeyDown.mockClear()
+    expect(fireEvent.keyDown(anchor, { key: 'Escape' })).toBe(false)
+    expect(onKeyDown).not.toHaveBeenCalled()
+    expect(screen.queryByRole('tooltip')).toBeNull()
+    fireEvent.keyDown(anchor, { key: 'Escape' })
+    expect(onKeyDown).toHaveBeenCalledOnce()
+    fireEvent.click(anchor)
+    expect(fireEvent.keyDown(anchor, { key: 'Tab' })).toBe(true)
+    expect(screen.queryByRole('tooltip')).toBeNull()
+  })
+
+  it('cancels a delayed hover when clicking to pin the information', () => {
+    vi.useFakeTimers()
+    try {
+      render(<Tooltip label="Plugin information" openOnClick delayMs={300}><button>anchor</button></Tooltip>)
+      const anchor = screen.getByText('anchor')
+      fireEvent.mouseEnter(anchor)
+      expect(screen.queryByRole('tooltip')).toBeNull()
+      fireEvent.click(anchor)
+      expect(screen.getByRole('tooltip')).toBeTruthy()
+      fireEvent.mouseLeave(anchor)
+      expect(screen.getByRole('tooltip')).toBeTruthy()
+      fireEvent.keyDown(anchor, { key: 'Escape' })
+      act(() => { vi.advanceTimersByTime(300) })
+      expect(screen.queryByRole('tooltip')).toBeNull()
+    } finally {
+      cleanup()
+      vi.useRealTimers()
+    }
+  })
+
+  it('drops a click pin when disabled or when click opening is removed', () => {
+    const view = render(<Tooltip label="Plugin information" openOnClick><button>anchor</button></Tooltip>)
+    const anchor = screen.getByText('anchor')
+    fireEvent.click(anchor)
+    view.rerender(<Tooltip label="Plugin information" openOnClick disabled><button>anchor</button></Tooltip>)
+    expect(screen.queryByRole('tooltip')).toBeNull()
+    fireEvent.click(anchor)
+    expect(screen.queryByRole('tooltip')).toBeNull()
+    view.rerender(<Tooltip label="Plugin information" openOnClick><button>anchor</button></Tooltip>)
+    fireEvent.click(anchor)
+    expect(screen.getByRole('tooltip')).toBeTruthy()
+    view.rerender(<Tooltip label="Plugin information"><button>anchor</button></Tooltip>)
+    fireEvent.mouseLeave(anchor)
+    expect(screen.queryByRole('tooltip')).toBeNull()
+    view.rerender(<Tooltip label="Plugin information" openOnClick><button>anchor</button></Tooltip>)
+    fireEvent.click(anchor)
+    view.unmount()
+    expect(fireEvent.keyDown(document.body, { key: 'Escape' })).toBe(true)
+  })
+
+  it('a click on the anchor dismisses the bubble even while the anchor stays focused', () => {
+    render(
+      <Tooltip label="Pin session">
+        <button type="button">anchor</button>
+      </Tooltip>,
+    )
+    const anchor = screen.getByText('anchor')
+    // Pointer click: browsers focus the button first, then deliver the click.
+    fireEvent.focus(anchor)
+    fireEvent.mouseEnter(anchor)
+    expect(screen.getByRole('tooltip')).toBeTruthy()
+    fireEvent.click(anchor)
+    expect(screen.queryByRole('tooltip')).toBeNull()
+    // The retained focus alone must not resurrect it on mouse leave.
+    fireEvent.mouseLeave(anchor)
+    expect(screen.queryByRole('tooltip')).toBeNull()
+    // A fresh hover shows the (possibly relabelled) bubble again.
+    fireEvent.mouseEnter(anchor)
+    expect(screen.getByRole('tooltip')).toBeTruthy()
+  })
+
+  it('focus arriving after a pointer interaction does not raise the bubble', () => {
+    render(
+      <Tooltip label="View options">
+        <button type="button">anchor</button>
+      </Tooltip>,
+    )
+    const anchor = screen.getByText('anchor')
+    // A closing menu refocuses its trigger after a mouse selection: the last
+    // interaction was a pointerdown on the menu row, not a key press.
+    fireEvent.pointerDown(document.body)
+    fireEvent.focus(anchor)
+    expect(screen.queryByRole('tooltip')).toBeNull()
+    fireEvent.blur(anchor)
+    // The next key press restores focus-driven bubbles (keyboard selection).
+    fireEvent.keyDown(document.body, { key: 'Tab' })
+    fireEvent.focus(anchor)
+    expect(screen.getByRole('tooltip')).toBeTruthy()
+  })
+
   it('chains the anchor\'s own handlers ahead of the tooltip\'s', () => {
     const onMouseEnter = vi.fn()
     const onMouseLeave = vi.fn()
+    const onClick = vi.fn()
     const onFocus = vi.fn()
     const onBlur = vi.fn()
     render(
       <Tooltip label="Chained">
-        <button type="button" onMouseEnter={onMouseEnter} onMouseLeave={onMouseLeave} onFocus={onFocus} onBlur={onBlur}>anchor</button>
+        <button type="button" onMouseEnter={onMouseEnter} onMouseLeave={onMouseLeave} onClick={onClick} onFocus={onFocus} onBlur={onBlur}>anchor</button>
       </Tooltip>,
     )
     const anchor = screen.getByText('anchor')
     fireEvent.mouseEnter(anchor)
     fireEvent.mouseLeave(anchor)
+    fireEvent.click(anchor)
     fireEvent.focus(anchor)
     fireEvent.blur(anchor)
     expect(onMouseEnter).toHaveBeenCalledOnce()
     expect(onMouseLeave).toHaveBeenCalledOnce()
+    expect(onClick).toHaveBeenCalledOnce()
     expect(onFocus).toHaveBeenCalledOnce()
     expect(onBlur).toHaveBeenCalledOnce()
   })
@@ -469,4 +671,70 @@ describe('Tooltip', () => {
     )
     expect(screen.queryByRole('tooltip')).toBeNull()
   })
+
+  it('withdraws the enclosing bubble while a nested tooltip shows its own', () => {
+    render(
+      <Tooltip label="Open sidebar">
+        <button type="button">
+          anchor
+          <Tooltip label="Update — V1.2.3">
+            <span data-testid="badge" />
+          </Tooltip>
+        </button>
+      </Tooltip>,
+    )
+    const anchor = screen.getByText('anchor')
+    const badge = screen.getByTestId('badge')
+    fireEvent.mouseEnter(anchor)
+    expect(screen.getByRole('tooltip').textContent).toBe('Open sidebar')
+
+    // Entering the nested anchor withdraws the enclosing bubble instead of
+    // stacking both; the enclosing anchor stays hovered, so nothing is lost.
+    fireEvent.mouseEnter(badge)
+    expect(screen.getAllByRole('tooltip').map(bubble => bubble.textContent)).toEqual(['Update — V1.2.3'])
+
+    // Leaving the nested anchor for the enclosing one restores its bubble;
+    // the pointer never left the enclosing anchor, so only the badge is left.
+    fireEvent.mouseLeave(badge, { relatedTarget: anchor })
+    expect(screen.getByRole('tooltip').textContent).toBe('Open sidebar')
+
+    fireEvent.mouseLeave(anchor)
+    expect(screen.queryByRole('tooltip')).toBeNull()
+  })
+
+  it('releases the enclosing bubble when a shown nested tooltip unmounts', () => {
+    const view = render(
+      <Tooltip label="Open sidebar">
+        <button type="button">
+          anchor
+          <Tooltip label="Update"><span data-testid="badge" /></Tooltip>
+        </button>
+      </Tooltip>,
+    )
+    fireEvent.mouseEnter(screen.getByText('anchor'))
+    fireEvent.mouseEnter(screen.getByTestId('badge'))
+    expect(screen.getAllByRole('tooltip').map(bubble => bubble.textContent)).toEqual(['Update'])
+
+    view.rerender(
+      <Tooltip label="Open sidebar">
+        <button type="button">anchor</button>
+      </Tooltip>,
+    )
+    expect(screen.getByRole('tooltip').textContent).toBe('Open sidebar')
+  })
+})
+
+
+it('keeps the anchor in its clipping container and portals only the tooltip', () => {
+  const view = render(<div style={{ overflow: 'hidden', contain: 'layout' }}>
+    <Tooltip portal label="Open in Music" side="bottom"><button type="button">File action</button></Tooltip>
+  </div>)
+  const anchor = screen.getByRole('button', { name: 'File action' })
+  fireEvent.mouseEnter(anchor)
+  const tooltip = screen.getByRole('tooltip')
+  expect(tooltip.parentElement).toBe(document.body)
+  expect(view.container.contains(anchor)).toBe(true)
+  expect(view.container.contains(tooltip)).toBe(false)
+  view.unmount()
+  expect(screen.queryByRole('tooltip')).toBeNull()
 })

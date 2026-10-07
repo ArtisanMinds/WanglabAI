@@ -1,10 +1,39 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { openNativeChat } from './index';
+import { CHAT_FOLDER_MOVED_EVENT, openNativeChat, updateChatFolderIdById } from './index';
 
 afterEach(() => {
 	vi.restoreAllMocks();
 	vi.unstubAllGlobals();
+});
+
+describe('moving conversations between folders', () => {
+	it.each(['folder-ral', null])('publishes the confirmed move to %s without reopening history', async folderId => {
+		const workspace = { chatId: 'chat-1', sessionId: 'native-existing', root: '/existing', folderId };
+		const chat = { id: 'chat-1', folder_id: folderId, workspace };
+		const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify(chat)));
+		const dispatchEvent = vi.fn();
+		vi.stubGlobal('fetch', fetchMock);
+		vi.stubGlobal('window', { dispatchEvent });
+		vi.stubGlobal('CustomEvent', class {
+			constructor(readonly type: string, readonly options: CustomEventInit) {}
+		});
+		await expect(updateChatFolderIdById('token', 'chat-1', folderId)).resolves.toEqual(chat);
+		expect(fetchMock).toHaveBeenCalledTimes(1);
+		expect(fetchMock.mock.calls[0][0]).toMatch(/\/chats\/chat-1\/folder$/);
+		expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({ folder_id: folderId });
+		expect(dispatchEvent).toHaveBeenCalledTimes(1);
+		expect(dispatchEvent.mock.calls[0][0]).toMatchObject({ type: CHAT_FOLDER_MOVED_EVENT, options: { detail: { chat } } });
+	});
+
+	it('does not notify the host or sidebar when the move fails', async () => {
+		vi.spyOn(console, 'error').mockImplementation(() => {});
+		vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({ detail: 'Rejected' }), { status: 409 })));
+		const dispatchEvent = vi.fn();
+		vi.stubGlobal('window', { dispatchEvent });
+		await expect(updateChatFolderIdById('token', 'chat-1', 'folder-ral')).rejects.toEqual({ detail: 'Rejected' });
+		expect(dispatchEvent).not.toHaveBeenCalled();
+	});
 });
 
 describe('opening historical conversations', () => {

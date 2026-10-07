@@ -3,18 +3,16 @@
 	export let strokeWidth = '1.5';
 </script>
 
+<!-- Matches the native FolderClose artwork. -->
 <svg
 	aria-hidden="true"
 	xmlns="http://www.w3.org/2000/svg"
 	fill="none"
-	viewBox="0 0 24 24"
-	stroke-width={strokeWidth}
+	viewBox="0 0 16 16"
+	stroke-width={Number(strokeWidth) / 1.5}
 	stroke="currentColor"
 	class={className}
 >
-	<path
-		stroke-linecap="round"
-		stroke-linejoin="round"
-		d="M2.25 12.75V12A2.25 2.25 0 0 1 4.5 9.75h15A2.25 2.25 0 0 1 21.75 12v.75m-8.69-6.44-2.12-2.12a1.5 1.5 0 0 0-1.061-.44H4.5A2.25 2.25 0 0 0 2.25 6v12a2.25 2.25 0 0 0 2.25 2.25h15A2.25 2.25 0 0 0 21.75 18V9a2.25 2.25 0 0 0-2.25-2.25h-5.379a1.5 1.5 0 0 1-1.06-.44Z"
-	/>
+	<path d="M1.50439 3.11059C1.50439 2.55831 1.95211 2.1106 2.50439 2.1106H5.43389C5.67773 2.1106 5.91318 2.19969 6.09593 2.36113L7.71649 3.79265C7.89924 3.95409 8.1347 4.04319 8.3785 4.04319H13.4958C14.0481 4.04319 14.4958 4.4909 14.4958 5.04319V12.8894C14.4958 13.4417 14.0481 13.8894 13.4958 13.8894H2.50439C1.95211 13.8894 1.50439 13.4417 1.50439 12.8894V4.04319V3.11059Z" stroke="currentColor" />
+	<path d="M3.63501 7.66614H12.3647" stroke="currentColor" />
 </svg>

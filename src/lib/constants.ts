@@ -35,7 +35,7 @@ export const LEGACY_REASONING_FIELDS = [
 	'thinkingBudgets'
 ] as const;
 
-export const PASTED_TEXT_CHARACTER_LIMIT = 1024;
+export const PASTED_TEXT_CHARACTER_LIMIT = 512;
 
 // Source: https://kit.svelte.dev/docs/modules#$env-static-public
 // This feature, akin to $env/static/private, exclusively incorporates environment variables

@@ -1,3 +1,0 @@
-name: Chat
-description: 面向直接任务，内置搜索、网页抓取、文件、代码运行与 Shell，可按需启用 Skill；不加载计划、委派和工作流。
-order: 3

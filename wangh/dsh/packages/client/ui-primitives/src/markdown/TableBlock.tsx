@@ -2,7 +2,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { Button } from '../Button.tsx'
 import { Tooltip } from '../Tooltip.tsx'
-import { IconCheckOutline16, IconCopyOutline16, IconDownloadOutline16 } from '../icons/index.tsx'
+import { IconCheckOutlineRegular, IconCopyOutlineRegular, IconDownloadOutlineRegular } from '../icons/index.tsx'
 import { copyTable, tableCsvBlob } from './table-export.ts'
 import css from './MarkdownText.module.css'
 
@@ -11,12 +11,13 @@ import css from './MarkdownText.module.css'
  * @param props - The already-rendered table and its owner's localized action labels.
  * @returns A table viewport and compact action row; export work runs only on click.
  */
-export function TableBlock({ children, copyLabel = '复制', copiedLabel = '复制成功', downloadLabel = '下载' }: {
+export function TableBlock({ children, copyLabel, copiedLabel, downloadLabel }: {
   children: ReactNode
-  copyLabel?: string | undefined
-  copiedLabel?: string | undefined
-  downloadLabel?: string | undefined
+  copyLabel: string
+  copiedLabel: string
+  downloadLabel: string
 }) {
+  const csvFormat = 'CSV'
   const viewport = useRef<HTMLDivElement>(null)
   const pending = useRef(false)
   const generation = useRef(0)
@@ -50,17 +51,17 @@ export function TableBlock({ children, copyLabel = '复制', copiedLabel = '复�
     // Allow the browser to acquire the download before releasing its object URL.
     setTimeout(() => { URL.revokeObjectURL(url) }, 1000)
   }
-  return <div className={css.tableBlock}>
-    <div ref={viewport} className={css.tableScroll} tabIndex={0}>{children}</div>
+  return <div ref={viewport} className={css.tableBlock} data-markdown-table>
+    {children}
     <div className={css.tableActions} data-copy-ignore="">
       <Tooltip label={copied ? copiedLabel : copyLabel} side="top"><span>
         <Button size="sm" className={css.tableAction} aria-label={copied ? copiedLabel : copyLabel} onClick={copy}>
-          {copied ? <IconCheckOutline16 /> : <IconCopyOutline16 />}
+          {copied ? <IconCheckOutlineRegular /> : <IconCopyOutlineRegular />}
         </Button>
       </span></Tooltip>
-      <Tooltip label={`${downloadLabel} CSV`} side="top"><span>
-        <Button size="sm" className={css.tableAction} aria-label={`${downloadLabel} CSV`} onClick={download}>
-          <IconDownloadOutline16 />
+      <Tooltip label={`${downloadLabel} ${csvFormat}`} side="top"><span>
+        <Button size="sm" className={css.tableAction} aria-label={`${downloadLabel} ${csvFormat}`} onClick={download}>
+          <IconDownloadOutlineRegular />
         </Button>
       </span></Tooltip>
     </div>

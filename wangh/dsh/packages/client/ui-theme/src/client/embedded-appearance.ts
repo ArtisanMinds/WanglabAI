@@ -1,6 +1,6 @@
 /** OpenWebUI appearance preferences for the resident same-origin frame. */
 import type { Context } from '@deepseek-ai/cordis'
-import { dshEmbedded } from '@deepseek-ai/dsh-client-runtime/client'
+import { dshEmbedded } from '@deepseek-ai/dsh-client-connection/embed'
 import type { ThemeRuntime } from './index.ts'
 
 /**
@@ -15,13 +15,14 @@ export function installEmbeddedAppearance(ctx: Context, theme: ThemeRuntime): vo
     const receive = (event: MessageEvent): void => {
       if (event.origin !== window.location.origin || event.source !== window.parent
         || typeof event.data !== 'object' || event.data === null) return
-      const { type, theme: preference, textScale, backgroundImageUrl } = event.data as Record<string, unknown>
+      const { type, theme: preference, textScale, highContrastMode, backgroundImageUrl } = event.data as Record<string, unknown>
       if (type !== 'wangh:dsh:preferences'
         || (preference !== 'system' && preference !== 'light'
           && preference !== 'dark' && preference !== 'oled-dark')
         || typeof textScale !== 'number' || !Number.isFinite(textScale)
         || textScale < 1 || textScale > 1.5) return
       root.toggleAttribute('data-wangh-oled', preference === 'oled-dark')
+      root.toggleAttribute('data-wangh-high-contrast', highContrastMode === true)
       root.style.setProperty('--app-text-scale', String(textScale))
       if (typeof backgroundImageUrl === 'string' && backgroundImageUrl !== '') {
         root.style.setProperty('--wangh-background-image', `url(${JSON.stringify(backgroundImageUrl)})`)
@@ -30,7 +31,7 @@ export function installEmbeddedAppearance(ctx: Context, theme: ThemeRuntime): vo
         root.style.removeProperty('--wangh-background-image')
         root.removeAttribute('data-wangh-background')
       }
-      theme.setEmbeddedPreference(preference === 'system' || preference === 'light' ? preference : 'dark')
+      theme.setEmbeddedPreference(preference === 'system' || preference === 'light' ? preference : 'dark', textScale)
     }
     window.addEventListener('message', receive)
     window.parent.postMessage({ type: 'wangh:dsh:preferences-request' }, window.location.origin)
@@ -38,6 +39,7 @@ export function installEmbeddedAppearance(ctx: Context, theme: ThemeRuntime): vo
       window.removeEventListener('message', receive)
       root.style.removeProperty('--app-text-scale')
       root.removeAttribute('data-wangh-oled')
+      root.removeAttribute('data-wangh-high-contrast')
       root.style.removeProperty('--wangh-background-image')
       root.removeAttribute('data-wangh-background')
     }

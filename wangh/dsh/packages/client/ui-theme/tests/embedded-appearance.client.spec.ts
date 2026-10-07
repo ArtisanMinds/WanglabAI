@@ -1,72 +1,65 @@
 // @vitest-environment jsdom
-import { afterEach, expect, it, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
-import { stubSettingsScope } from '@deepseek-ai/dsh-client-test-runtime'
+import { afterEach, expect, it, vi } from 'vitest'
+import { stubConfigForm } from '@deepseek-ai/dsh-client-test-runtime'
 import { ThemeRuntime } from '../src/client/index.ts'
-import { installEmbeddedAppearance } from '../src/client/embedded-appearance.ts'
 import type { ThemeSettings } from '../src/theme-settings.ts'
+import { installEmbeddedAppearance } from '../src/client/embedded-appearance.ts'
 
-const originalParent = Object.getOwnPropertyDescriptor(window, 'parent')!
+afterEach(() => { vi.unstubAllGlobals() })
 
-afterEach(() => {
-  vi.unstubAllGlobals()
-  Object.defineProperty(window, 'parent', originalParent)
-})
-
-it('follows trusted host appearance updates without persisting or allowing late DSH settings to override them', async () => {
-  vi.stubGlobal('__DSH_EMBEDDED__', true)
+it('requests and applies the embedding appearance throughout the owning lifetime', async () => {
   const parent = { postMessage: vi.fn() }
-  Object.defineProperty(window, 'parent', { configurable: true, value: parent })
-  const host = stubSettingsScope<ThemeSettings>()
+  vi.stubGlobal('__DSH_EMBEDDED__', true)
+  vi.stubGlobal('parent', parent)
   const ctx = new Context()
+  const host = stubConfigForm<ThemeSettings>()
   const theme = new ThemeRuntime(ctx, host.scope)
   installEmbeddedAppearance(ctx, theme)
-  const root = document.documentElement
-  const send = (theme: string, textScale: number, source: unknown = parent, origin = window.location.origin): void => {
+  expect(parent.postMessage).toHaveBeenCalledWith({ type: 'wangh:dsh:preferences-request' }, window.location.origin)
+  const deliver = (preference: string, highContrastMode = false): void => {
     window.dispatchEvent(new MessageEvent('message', {
-      source: source as MessageEventSource,
-      origin,
-      data: { type: 'wangh:dsh:preferences', theme, textScale },
+      origin: window.location.origin,
+      source: window.parent,
+      data: { type: 'wangh:dsh:preferences', theme: preference, textScale: 1.2, highContrastMode },
     }))
   }
-
-  expect(parent.postMessage).toHaveBeenCalledWith({ type: 'wangh:dsh:preferences-request' }, window.location.origin)
-  send('dark', 1.25, window)
-  send('dark', 1.25, parent, 'https://unrelated.example')
-  send('invalid', 1.25)
-  send('dark', Number.NaN)
-  send('dark', 0)
-  expect(theme.getTheme().preference).toBe('system')
-  expect(root.style.getPropertyValue('--app-text-scale')).toBe('')
-
-  send('oled-dark', 1.25)
+  deliver('oled-dark', true)
   expect(theme.getTheme().active.colorScheme).toBe('dark')
-  expect(root.hasAttribute('data-wangh-oled')).toBe(true)
-  expect(root.style.getPropertyValue('--app-text-scale')).toBe('1.25')
-  expect(host.set).not.toHaveBeenCalled()
-  host.publish({ status: 'ready', value: { preference: 'light' }, revision: 1, writable: true })
-  expect(theme.getTheme().preference).toBe('dark')
-
-  send('light', 1.5)
+  expect(theme.getTheme().revision).toBeGreaterThan(0)
+  expect(document.documentElement.style.getPropertyValue('--app-text-scale')).toBe('1.2')
+  expect(document.documentElement.hasAttribute('data-wangh-oled')).toBe(true)
+  expect(document.documentElement.hasAttribute('data-wangh-high-contrast')).toBe(true)
+  deliver('light')
   expect(theme.getTheme().active.colorScheme).toBe('light')
-  expect(root.hasAttribute('data-wangh-oled')).toBe(false)
-  expect(root.style.getPropertyValue('--app-text-scale')).toBe('1.5')
+  expect(document.documentElement.hasAttribute('data-wangh-oled')).toBe(false)
+  expect(document.documentElement.hasAttribute('data-wangh-high-contrast')).toBe(false)
   expect(host.set).not.toHaveBeenCalled()
-
-  window.dispatchEvent(new MessageEvent('message', {
-    source: parent as unknown as MessageEventSource,
-    origin: window.location.origin,
-    data: { type: 'wangh:dsh:preferences', theme: 'light', textScale: 1, backgroundImageUrl: '/wallpaper.jpg' },
-  }))
-  expect(root.hasAttribute('data-wangh-background')).toBe(true)
-  expect(root.style.getPropertyValue('--wangh-background-image')).toContain('/wallpaper.jpg')
-  send('light', 1)
-  expect(root.hasAttribute('data-wangh-background')).toBe(false)
-  expect(root.style.getPropertyValue('--wangh-background-image')).toBe('')
-
+  deliver('light', true)
   await ctx.fiber.dispose()
-  expect(root.style.getPropertyValue('--app-text-scale')).toBe('')
-  send('dark', 1)
-  expect(theme.getTheme().preference).toBe('light')
-  expect(root.style.getPropertyValue('--app-text-scale')).toBe('')
+  expect(document.documentElement.hasAttribute('data-wangh-high-contrast')).toBe(false)
+  deliver('dark')
+  expect(theme.getTheme().active.colorScheme).toBe('light')
+  expect(document.documentElement.style.getPropertyValue('--app-text-scale')).toBe('')
+})
+
+it('publishes an embedded scale change even when the color preference is unchanged', async () => {
+  const parent = { postMessage: vi.fn() }
+  vi.stubGlobal('__DSH_EMBEDDED__', true)
+  vi.stubGlobal('parent', parent)
+  const ctx = new Context()
+  const host = stubConfigForm<ThemeSettings>()
+  const theme = new ThemeRuntime(ctx, host.scope)
+  installEmbeddedAppearance(ctx, theme)
+  const send = (textScale: number): void => { window.dispatchEvent(new MessageEvent('message', {
+    origin: window.location.origin,
+    source: window.parent,
+    data: { type: 'wangh:dsh:preferences', theme: 'light', textScale },
+  })) }
+  send(1)
+  const revision = theme.getTheme().revision
+  send(1.25)
+  expect(theme.getTheme().revision).toBeGreaterThan(revision)
+  expect(document.documentElement.style.getPropertyValue('--app-text-scale')).toBe('1.25')
+  await ctx.fiber.dispose()
 })

@@ -137,7 +137,7 @@ def test_model_page_reasoning_fields_are_not_written_to_dsh_profile():
     )
 
     assert route == {}
-    assert model == {"compactionThresholdTokens": 220_000}
+    assert model == {}
 
 
 def test_deepseek_catalog_route_is_explicit_and_not_name_inferred():
@@ -201,12 +201,17 @@ def test_search_credential_ref_is_stable_and_distinct_from_model_ref():
 
 
 @pytest.mark.asyncio
-async def test_relay_cleanup_unsets_model_and_search_credentials(monkeypatch):
+@pytest.mark.parametrize("conflict_code", [None, "settings-conflict", "settings/conflict"])
+async def test_relay_cleanup_unsets_model_and_search_credentials(monkeypatch, conflict_code):
     calls = []
 
     class Client:
         async def rpc(self, method, payload, **kwargs):
             calls.append((method, payload, kwargs))
+            if method == "settings.mutate" and conflict_code and sum(
+                name == method for name, _payload, _kwargs in calls
+            ) == 1:
+                raise harness_runtime.HarnessRpcError(method, {"code": conflict_code})
             return (
                 {"namespaces": [{"ns": "llm-pi-ai"}]}
                 if method == "settings.describe"
@@ -233,6 +238,7 @@ async def test_relay_cleanup_unsets_model_and_search_credentials(monkeypatch):
         ),
         harness_runtime.harness_search_credential_ref("run-a"),
     }
+    assert sum(method == "settings.mutate" for method, _, _ in calls) == (2 if conflict_code else 1)
 
 
 def test_replay_identity_is_stable_per_session_model_and_native_route():
@@ -390,12 +396,15 @@ def test_upstream_route_identity_recovers_a_legacy_alias_from_model_mapping():
 def _provider_setup_executor(client):
     executor = object.__new__(harness_runtime.HarnessRunExecutor)
     executor.request = SimpleNamespace(
+        state=SimpleNamespace(_wangh_authorized_model_catalogs={("user-a", False): {}}),
         app=SimpleNamespace(
             state=SimpleNamespace(
                 config=SimpleNamespace(
-                    OPENAI_API_BASE_URLS=["https://new-api.example/v1"]
+                    OPENAI_API_BASE_URLS=["https://new-api.example/v1"],
+                    OPENAI_API_CONFIGS={},
                 ),
                 OPENAI_MODELS={},
+                MODELS={},
             )
         )
     )
@@ -517,10 +526,43 @@ async def test_image_provider_binding_suppresses_tools_and_runtime_context(monke
     profile = next(payload for method, payload in calls if method == "settings.mutate")["ops"][0]["value"]
     assert profile["imageGeneration"] is True
     assert profile["models"][0]["reasoningEfforts"] is False
+    from open_webui.utils.image_generation import IMAGE_RELAY_TIMEOUT_MS
+
+    assert profile["streamIdleTimeoutMs"] == IMAGE_RELAY_TIMEOUT_MS
+    assert profile["timeoutMs"] == IMAGE_RELAY_TIMEOUT_MS
+    assert profile["retryPolicy"] == {"mode": "normal", "maxRetries": 0}
+
+
+def test_image_catalog_and_dispatch_share_deadline_and_do_not_retry_by_default():
+    from open_webui.routers import dsh_web
+    from open_webui.utils.image_generation import IMAGE_GENERATION_TIMEOUT_SECONDS, IMAGE_RELAY_TIMEOUT_MS
+
+    model = {"id": "gpt-image-2.5-flare", "is_image_model": True, "api_type": "openai"}
+    route, _ = harness_runtime._dsh_profile_overrides(model)
+    catalog = dsh_web._managed_catalog_profile(model["id"], model)
+    assert IMAGE_RELAY_TIMEOUT_MS > IMAGE_GENERATION_TIMEOUT_SECONDS * 1000
+    for field in ("streamIdleTimeoutMs", "timeoutMs", "retryPolicy"):
+        assert catalog[field] == route[field]
+    assert route["retryPolicy"]["maxRetries"] == 0
+
+
+def test_text_deadline_is_unchanged_and_explicit_image_controls_are_preserved():
+    route, _ = harness_runtime._dsh_profile_overrides({"id": "gpt-6-sol"})
+    assert "streamIdleTimeoutMs" not in route
+    assert "timeoutMs" not in route
+    assert "retryPolicy" not in route
+    policy = {"mode": "normal", "maxRetries": 1, "retryableCodes": ["RATE_LIMIT"]}
+    model = {"id": "gpt-image-2.5-flare", "is_image_model": True,
+             "info": {"meta": {"dsh": {"streamIdleTimeoutMs": 1_200_000,
+                                       "timeoutMs": 1_200_000, "retryPolicy": policy}}}}
+    route, _ = harness_runtime._dsh_profile_overrides(model)
+    assert route["streamIdleTimeoutMs"] == route["timeoutMs"] == 1_200_000
+    assert route["retryPolicy"] == policy
 
 
 @pytest.mark.asyncio
-async def test_native_provider_setup_drops_a_stale_exact_model_effort(monkeypatch):
+@pytest.mark.parametrize("unavailable_code", ["model-unavailable", "session/model-unavailable"])
+async def test_native_provider_setup_drops_a_stale_exact_model_effort(monkeypatch, unavailable_code):
     calls = []
 
     class Client:
@@ -530,7 +572,7 @@ async def test_native_provider_setup_drops_a_stale_exact_model_effort(monkeypatc
                 raise harness_runtime.HarnessRpcError(
                     method,
                     {
-                        "code": "model-unavailable",
+                        "code": unavailable_code,
                         "message": 'model does not support reasoning effort "high"',
                     },
                 )
@@ -571,6 +613,54 @@ async def test_native_provider_setup_drops_a_stale_exact_model_effort(monkeypatc
         },
     ]
     assert cleared == [("user-a", "managed-gpt")]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("conflict_code", ["settings-conflict", "settings/conflict"])
+async def test_native_provider_setup_reloads_revision_after_concurrent_settings_write(monkeypatch, conflict_code):
+    revisions = []
+
+    class Client:
+        async def rpc(self, method, payload, **kwargs):
+            if method == "settings.mutate":
+                revisions.append(payload["expectedRevision"])
+                if len(revisions) == 1:
+                    raise harness_runtime.HarnessRpcError(method, {"code": conflict_code})
+            return {}
+
+    executor = _provider_setup_executor(Client())
+    monkeypatch.setattr(harness_runtime.Users, "get_user_by_id", lambda _user_id: executor.user)
+
+    async def namespace(_purpose):
+        return {"revision": len(revisions) + 1}
+
+    executor._settings_namespace = namespace
+    await executor._configure_provider("relay-token")
+    assert revisions == [1, 2]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("conflict_code", ["agent-preset-conflict", "agent-preset/conflict"])
+async def test_native_session_creation_recovers_the_committed_work_mode(monkeypatch, conflict_code):
+    calls = []
+
+    class Client:
+        async def rpc(self, method, payload, **kwargs):
+            calls.append((method, payload))
+            if method == "session.create":
+                raise harness_runtime.HarnessRpcError(method, {"code": conflict_code})
+            assert method == "agentPreset.select"
+            return "standard"
+
+    executor = _provider_setup_executor(Client())
+    executor.run.config = {"agent_preset": "standard", "cwd": "/workspace"}
+    monkeypatch.setattr(harness_runtime.Agents, "set_session_agent_preset", lambda *_args, **_kwargs: object())
+    await executor._create_or_select_harness_session()
+    assert calls == [
+        ("session.create", {"sessionId": "session-a", "cwd": "/workspace", "agentPreset": "standard"}),
+        ("agentPreset.select", {"sessionId": "session-a", "agentPreset": "standard"}),
+    ]
+    assert executor._session_ready_preset == "standard"
 
 
 @pytest.mark.asyncio
@@ -692,6 +782,9 @@ async def test_queued_native_turn_keeps_provider_live_until_queue_drains():
     executor._queued_prompt_rpc_ids = set()
     executor._followup_turn_pending = False
     executor._replaying_history = False
+    executor.projections = {}
+    executor.projection_seqs = {}
+    executor._late_prompt_grace_deadline = None
     executor.seen_dsh_seqs = set()
     executor.last_dsh_seq = -1
     executor.dsh_event_provenance = {}
@@ -700,14 +793,12 @@ async def test_queued_native_turn_keeps_provider_live_until_queue_drains():
         appended.append((event_type, data, kwargs))
 
     executor._append_event = append_event
-    queued = {
-        "placement": "queued",
-        "message": {"source": {"kind": "user", "rpcId": "prompt-b"}},
-    }
+    queued = {"source": {"kind": "user", "rpcId": "prompt-b"}}
 
     await executor._frame(
-        "mux",
-        {"type": "session/queue", "sessionId": "dsh-a", "items": [queued]},
+        "control",
+        {"type": "projection", "sessionId": "dsh-a", "key": "inbox", "seq": 0,
+         "value": {"next-turn": [queued], "next-step": []}},
     )
     await executor._session_event(
         {

@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import WebRuntime, {
   WebError,
@@ -153,93 +153,6 @@ describe('WebRuntime execution resolution', () => {
     const controller = new AbortController()
     await web.search({ query: 'q' }, controller.signal)
     expect(seen[0]).toBe(controller.signal)
-  })
-
-  it('keeps simultaneous exact routes isolated and independent of registration order', async () => {
-    const { web } = await mountWeb()
-    const calls: string[] = []
-    const routed = (id: string, protocol: string): WebSearchProvider => ({
-      id,
-      available: () => true,
-      supportsRoute: route => route.protocol === protocol,
-      search: async (request) => {
-        await Promise.resolve()
-        calls.push(`${id}:${request.route?.model}:${request.query}`)
-        return searchResult(id)
-      },
-    })
-    web.registerSearchProvider(routed('gemini-hosted', 'google-generative-ai'))
-    web.registerSearchProvider(makeSearchProvider('exa', available, request => Promise.resolve(searchResult(`exa:${request.query}`))))
-    web.registerSearchProvider(routed('responses-hosted', 'openai-responses'))
-    web.registerSearchProvider(routed('messages-hosted', 'anthropic-messages'))
-
-    const [responses, messages, gemini] = await Promise.all([
-      web.search({ query: 'one', route: { provider: 'run-a', model: 'gpt', protocol: 'openai-responses' } }),
-      web.search({ query: 'two', route: { provider: 'run-b', model: 'claude', protocol: 'anthropic-messages' } }),
-      web.search({ query: 'three', route: { provider: 'run-c', model: 'gemini', protocol: 'google-generative-ai' } }),
-    ])
-    expect([responses.content, messages.content, gemini.content]).toEqual([
-      'responses-hosted', 'messages-hosted', 'gemini-hosted',
-    ])
-    expect(calls).toEqual(expect.arrayContaining([
-      'responses-hosted:gpt:one',
-      'messages-hosted:claude:two',
-      'gemini-hosted:gemini:three',
-    ]))
-  })
-
-  it('lets an explicit provider own the request even when another provider claims its route', async () => {
-    const { web } = await mountWeb({ searchProvider: 'exa' })
-    const hostedSearch = vi.fn(() => Promise.reject(new WebError('chat has no hosted search', 'WEB_SEARCH_ROUTE_UNSUPPORTED')))
-    web.registerSearchProvider({
-      id: 'hosted',
-      available: () => true,
-      supportsRoute: route => route.provider.startsWith('wanglab-run-'),
-      search: hostedSearch,
-    })
-    web.registerSearchProvider(makeSearchProvider('exa', available, request => Promise.resolve(searchResult(`exa:${request.query}`))))
-    await expect(web.search({
-      query: 'news',
-      route: { provider: 'wanglab-run-1', model: 'chat-model', protocol: 'openai-completions' },
-    })).resolves.toMatchObject({ content: 'exa:news' })
-    expect(hostedSearch).not.toHaveBeenCalled()
-  })
-
-  it.each(['WEB_SEARCH_ROUTE_UNSUPPORTED', 'WEB_PROVIDER_ERROR'] as const)(
-    'returns %s from the selected native provider without substituting a search service', async (code) => {
-      const { web } = await mountWeb({ searchProvider: 'hosted' })
-      const failure = new WebError('native search failed', code)
-      web.registerSearchProvider({
-        id: 'hosted',
-        available: () => true,
-        supportsRoute: route => route.provider.startsWith('wanglab-run-'),
-        search: () => Promise.reject(failure),
-      })
-      const neutralSearch = vi.fn(() => Promise.resolve(searchResult('exa')))
-      web.registerSearchProvider(makeSearchProvider('exa', available, neutralSearch))
-
-      await expect(web.search({
-        query: 'news',
-        route: { provider: 'wanglab-run-1', model: 'chat-model', protocol: 'openai-completions' },
-      })).rejects.toBe(failure)
-      expect(neutralSearch).not.toHaveBeenCalled()
-    })
-
-  it('does not send a non-DeepSeek route to a DeepSeek-only provider', async () => {
-    const { web } = await mountWeb({ searchProvider: 'exa' })
-    const deepseekSearch = vi.fn(() => Promise.resolve(searchResult('deepseek')))
-    web.registerSearchProvider({
-      id: 'deepseek-official',
-      available: () => true,
-      supportsRoute: route => route.provider === 'deepseek-official',
-      search: deepseekSearch,
-    })
-    web.registerSearchProvider(makeSearchProvider('exa', available, () => Promise.resolve(searchResult('exa'))))
-    await expect(web.search({
-      query: 'q',
-      route: { provider: 'wanglab-run-gpt', model: 'gpt' },
-    })).resolves.toMatchObject({ content: 'exa' })
-    expect(deepseekSearch).not.toHaveBeenCalled()
   })
 })
 

@@ -11,6 +11,8 @@ from typing import Dict, Any
 # primary       单系列主色（waterfall/histogram/pareto/combo 的 bar、liquid 波浪）
 # secondary     对比强调色（pareto 累计折线）
 # gauge_stops   gauge 轴线三段渐变色
+# sequential    顺序数据单色渐变（浅→深；heatmap 等全非负数据用）
+# diverging     发散数据双色渐变 + 中性中点（heatmap 等含负值数据用，中点≈页面底色）
 # echarts_text  ECharts 内部文字颜色（浅色主题用 None 走默认；深色主题必须给亮色）
 # 其余为 HTML 页面配色（背景/卡片/标题/按钮/注释块/表格等）
 THEMES: Dict[str, Dict[str, Any]] = {
@@ -20,6 +22,8 @@ THEMES: Dict[str, Dict[str, Any]] = {
         'primary': '#0072B2',
         'secondary': '#D55E00',
         'gauge_stops': ['#67e0e3', '#37a2da', '#fd666d'],
+        'sequential': ['#dceefb', '#0072B2'],
+        'diverging': ['#0072B2', '#f2f2f2', '#E69F00'],
         'echarts_text': None,
         'graphic_text': '#666666',
         'page_bg': '#f8f9fa',
@@ -46,6 +50,8 @@ THEMES: Dict[str, Dict[str, Any]] = {
         'primary': '#5470c6',
         'secondary': '#ee6666',
         'gauge_stops': ['#73c0de', '#5470c6', '#ee6666'],
+        'sequential': ['#e2e8f7', '#5470c6'],
+        'diverging': ['#5470c6', '#f5f5f5', '#ee6666'],
         'echarts_text': None,
         'graphic_text': '#666666',
         'page_bg': '#f8f9fa',
@@ -72,6 +78,8 @@ THEMES: Dict[str, Dict[str, Any]] = {
         'primary': '#5B8FF9',
         'secondary': '#F6BD16',
         'gauge_stops': ['#78D3F8', '#5B8FF9', '#F08BB4'],
+        'sequential': ['#2d2d4a', '#78D3F8'],
+        'diverging': ['#5B8FF9', '#2d2d4a', '#F6BD16'],
         'echarts_text': '#c8c8dc',
         'graphic_text': '#c8c8dc',
         'page_bg': '#16162a',

@@ -3,6 +3,16 @@ import resourcesToBackend from 'i18next-resources-to-backend';
 import LanguageDetector from 'i18next-browser-languagedetector';
 import type { i18n as i18nType } from 'i18next';
 import { writable } from 'svelte/store';
+import languages from './locales/languages.json';
+
+const supportedLanguage = (language?: string) => {
+	const code = language?.toLowerCase().replaceAll('_', '-');
+	return (
+		languages.find((item) => item.code.toLowerCase() === code)?.code ??
+		languages.find((item) => item.code.split('-')[0] === code?.split('-')[0])?.code ??
+		'en-US'
+	);
+};
 
 const createI18nStore = (i18n: i18nType) => {
 	const i18nWritable = writable(i18n);
@@ -41,7 +51,7 @@ export const initI18n = (defaultLocale?: string | undefined) => {
 	const detectionOrder = defaultLocale
 		? ['querystring', 'localStorage']
 		: ['querystring', 'localStorage', 'navigator'];
-	const fallbackDefaultLocale = defaultLocale ? [defaultLocale] : ['en-US'];
+	const fallbackDefaultLocale = [supportedLanguage(defaultLocale)];
 
 	const loadResource = (language: string, namespace: string) =>
 		import(`./locales/${language}/${namespace}.json`);
@@ -51,14 +61,16 @@ export const initI18n = (defaultLocale?: string | undefined) => {
 		.use(LanguageDetector)
 		.init({
 			debug: false,
+			supportedLngs: languages.map((language) => language.code),
 			detection: {
 				order: detectionOrder,
 				caches: ['localStorage'],
+				convertDetectedLanguage: supportedLanguage,
 				lookupQuerystring: 'lang',
 				lookupLocalStorage: 'locale'
 			},
 			fallbackLng: {
-				fr: ['fr-FR'],
+				zh: ['zh-CN'],
 				default: fallbackDefaultLocale
 			},
 			ns: 'translation',
@@ -68,7 +80,7 @@ export const initI18n = (defaultLocale?: string | undefined) => {
 			}
 		});
 
-	const lang = i18next?.language || defaultLocale || 'en-US';
+	const lang = supportedLanguage(i18next?.language || defaultLocale);
 	document.documentElement.setAttribute('lang', lang);
 };
 
@@ -76,12 +88,12 @@ const i18n = createI18nStore(i18next);
 const isLoadingStore = createIsLoadingStore(i18next);
 
 export const getLanguages = async () => {
-	const languages = (await import(`./locales/languages.json`)).default;
 	return languages;
 };
 export const changeLanguage = (lang: string) => {
-	document.documentElement.setAttribute('lang', lang);
-	i18next.changeLanguage(lang);
+	const selectedLanguage = supportedLanguage(lang);
+	document.documentElement.setAttribute('lang', selectedLanguage);
+	return i18next.changeLanguage(selectedLanguage);
 };
 
 export default i18n;

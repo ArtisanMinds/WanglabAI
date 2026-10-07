@@ -655,6 +655,8 @@ async def import_history(
                 "sessionId": session_id,
                 "cwd": root,
                 "agentPreset": "minimal",
+                "formatVersion": 0,
+                "createdAt": int(events[0]["time"]) if events else int(time.time() * 1000),
                 "events": events,
             },
             rpc_id=f"import-history-{chat_id}",

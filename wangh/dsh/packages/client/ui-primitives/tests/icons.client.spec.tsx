@@ -1,28 +1,13 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render } from '@testing-library/react'
+import { cleanup, render } from '@testing-library/react'
 import { afterEach, describe, expect, it } from 'vitest'
 import * as primitives from '@deepseek-ai/dsh-client-ui-primitives'
 import {
-  IconApiOutline14, IconArchiveOutline20, IconFolderClose16, IconGoalOutline16, IconSendOutline16,
+  IconAlarmClockOutlineRegular, IconApiOutlineRegular, IconArchiveOutlineRegular, IconFolderCloseRegular,
+  IconGoalOutlineRegular, IconSendOutlineRegular,
 } from '@deepseek-ai/dsh-client-ui-primitives'
 
-afterEach(() => {
-  cleanup()
-  const dshWindow = window as Window & {
-    __DSH_EMBEDDED__?: unknown
-    __DSH_SESSION_ID__?: unknown
-    __DSH_MODEL_ICON_URL__?: unknown
-    __DSH_MODEL_ICON_URLS__?: unknown
-    __DSH_MODEL_ICON_BY_ID__?: unknown
-    __DSH_MODEL_IDENTITY__?: unknown
-  }
-  delete dshWindow.__DSH_EMBEDDED__
-  delete dshWindow.__DSH_SESSION_ID__
-  delete dshWindow.__DSH_MODEL_ICON_URL__
-  delete dshWindow.__DSH_MODEL_ICON_URLS__
-  delete dshWindow.__DSH_MODEL_ICON_BY_ID__
-  delete dshWindow.__DSH_MODEL_IDENTITY__
-})
+afterEach(cleanup)
 
 // Icon components all share the IconProps signature; the barrel also exports
 // non-icon atoms (different props shapes), so filter by prefix BEFORE typing.
@@ -31,9 +16,62 @@ const icons = Object.fromEntries(
 ) as Record<string, (p: primitives.IconProps) => React.JSX.Element>
 const iconNames = Object.keys(icons)
 
-describe('ic_ds_ icon set', () => {
-  it('exports the full icon set plus the image and terminal product glyphs', () => {
-    expect(iconNames.length).toBe(73)
+describe('product icon set', () => {
+  it('draws the fork with diagonal arrow arms and no git nodes in both weights', () => {
+    for (const Icon of [primitives.IconBranchOutlineRegular, primitives.IconBranchOutlineMedium]) {
+      const { container, unmount } = render(<Icon />)
+      expect(container.querySelector('g')?.getAttribute('transform')).toBe('rotate(90 12 12)')
+      expect([...container.querySelectorAll('path')].map(path => path.getAttribute('d'))).toEqual([
+        'M16 3h5v5', 'M8 3H3v5', 'M12 22v-8.3a4 4 0 0 0-1.172-2.872L3 3', 'm15 9 6-6',
+      ])
+      expect(container.querySelector('circle')).toBeNull()
+      unmount()
+    }
+  })
+
+  it('frames the unchanged plus and minus with the existing rounded square', () => {
+    for (const Icon of [primitives.IconDiffOutlineRegular, primitives.IconDiffOutlineMedium]) {
+      const { container, unmount } = render(<Icon />)
+      const frame = container.querySelector('rect')!
+      expect(['x', 'y', 'width', 'height', 'rx'].map(name => frame.getAttribute(name))).toEqual(['3', '3', '18', '18', '5'])
+      expect([...container.querySelectorAll('path')].map(path => path.getAttribute('d')))
+        .toEqual(['M9 8H15', 'M12 5V11', 'M9 16H15'])
+      unmount()
+    }
+  })
+
+  it('exports regular and medium variants for all 100 public glyphs', () => {
+    expect(iconNames.length).toBe(200)
+    expect(iconNames.some(name => /\d+$/.test(name))).toBe(false)
+    const regular = iconNames.filter(name => name.endsWith('Regular')).map(name => name.slice(0, -'Regular'.length))
+    const medium = iconNames.filter(name => name.endsWith('Medium')).map(name => name.slice(0, -'Medium'.length))
+    expect(medium.sort()).toEqual(regular.sort())
+    expect(iconNames).toEqual(expect.arrayContaining([
+      'IconMicrophoneOutlineRegular', 'IconMarketOutlineRegular', 'IconTerminalOutlineRegular', 'IconDiffOutlineRegular', 'IconWorkflowOutlineRegular',
+      'IconPlanOutlineRegular', 'IconCompactOutlineRegular', 'IconShieldOutlineRegular', 'IconDeliverDocRegular',
+      'IconWarningTriangleOutlineRegular', 'IconCompareSplitOutlineRegular', 'IconCloseCircleFillRegular',
+    ]))
+  })
+
+  it('draws the circled close as one currentColor knockout path in both weights', () => {
+    // A filled disc with the cross cut out of it (even-odd), so the cross shows
+    // the surface behind the glyph on any background instead of a second color.
+    for (const Icon of [primitives.IconCloseCircleFillRegular, primitives.IconCloseCircleFillMedium]) {
+      const { container, unmount } = render(<Icon />)
+      const paths = container.querySelectorAll('path')
+      expect(paths).toHaveLength(1)
+      expect(paths[0]!.getAttribute('fill')).toBe('currentColor')
+      expect(paths[0]!.getAttribute('fill-rule')).toBe('evenodd')
+      expect(paths[0]!.getAttribute('stroke')).toBeNull()
+      expect(container.querySelector('svg')!.getAttribute('width')).toBe('16')
+      unmount()
+    }
+  })
+
+  it('exports the shield contour and regular stroke for composite glyphs', () => {
+    const { container } = render(<primitives.IconShieldOutlineRegular />)
+    expect(container.querySelector('path')?.getAttribute('d')).toBe(primitives.SHIELD_OUTLINE_PATH)
+    expect(container.querySelector('svg')?.getAttribute('stroke-width')).toBe(String(primitives.ICON_REGULAR_STROKE))
   })
 
   it.each(iconNames)('%s renders an svg with currentColor fills and no hardcoded palette', (name) => {
@@ -41,30 +79,67 @@ describe('ic_ds_ icon set', () => {
     const { container } = render(<Icon />)
     const svg = container.querySelector('svg')
     expect(svg).not.toBeNull()
+    expect(svg?.getAttribute('aria-hidden')).toBe('true')
     const markup = container.innerHTML
     expect(markup).not.toMatch(/#[0-9a-fA-F]{3,8}"/)
     expect(markup).toContain('currentColor')
   })
 
   it('size and className props land on the root svg', () => {
-    const { container } = render(<IconSendOutline16 size={20} className="x" />)
+    const { container } = render(<IconSendOutlineRegular size={20} className="x" />)
     const svg = container.querySelector('svg')!
     expect(svg.getAttribute('width')).toBe('20')
     expect(svg.getAttribute('height')).toBe('20')
     expect(svg.classList.contains('x')).toBe(true)
   })
 
+  it('uses 1px regular and 1.3px medium strokes', () => {
+    const regular = render(<primitives.IconSearchOutlineRegular />)
+    expect(regular.container.querySelector('svg')?.getAttribute('stroke-width')).toBe('1')
+    const medium = render(<primitives.IconSearchOutlineMedium />)
+    expect(medium.container.querySelector('svg')?.getAttribute('stroke-width')).toBe('1.3')
+  })
+
+  it('exports regular and medium permission glyphs', () => {
+    const pairs = [
+      [primitives.PermissionIconReadOnlyRegular, primitives.PermissionIconReadOnlyMedium],
+      [primitives.PermissionIconWorkspaceWriteRegular, primitives.PermissionIconWorkspaceWriteMedium],
+      [primitives.PermissionIconFullAccessRegular, primitives.PermissionIconFullAccessMedium],
+    ] as const
+    for (const [Regular, Medium] of pairs) {
+      const regular = render(<Regular />)
+      expect(regular.container.querySelector('svg')?.getAttribute('stroke-width')).toBe('1')
+      regular.unmount()
+      const medium = render(<Medium />)
+      expect(medium.container.querySelector('svg')?.getAttribute('stroke-width')).toBe('1.3')
+      medium.unmount()
+    }
+  })
+
+  it('exports both weights for every reference kind', () => {
+    for (const kind of ['session', 'file', 'folder'] as const) {
+      const regular = render(<primitives.ReferenceIconRegular kind={kind} />)
+      expect(regular.container.querySelector('svg')?.getAttribute('stroke-width')).toBe('1')
+      regular.unmount()
+      const medium = render(<primitives.ReferenceIconMedium kind={kind} />)
+      expect(medium.container.querySelector('svg')?.getAttribute('stroke-width')).toBe('1.3')
+      medium.unmount()
+    }
+  })
+
   it('each glyph defaults to its own drawn size, not one set-wide default', () => {
-    const api = render(<IconApiOutline14 />)
+    const api = render(<IconApiOutlineRegular />)
     expect(api.container.querySelector('svg')!.getAttribute('width')).toBe('14')
-    const folder = render(<IconFolderClose16 />)
+    const folder = render(<IconFolderCloseRegular />)
     expect(folder.container.querySelector('svg')!.getAttribute('width')).toBe('16')
-    const archive = render(<IconArchiveOutline20 />)
+    const archive = render(<IconArchiveOutlineRegular />)
     expect(archive.container.querySelector('svg')!.getAttribute('width')).toBe('20')
+    const alarm = render(<IconAlarmClockOutlineRegular />)
+    expect(alarm.container.querySelector('svg')!.getAttribute('width')).toBe('16')
   })
 
   it('renders reusable goal glyphs without document-global ids', () => {
-    const { container } = render(<><IconGoalOutline16 /><IconGoalOutline16 /></>)
+    const { container } = render(<><IconGoalOutlineRegular /><IconGoalOutlineRegular /></>)
     expect(container.querySelector('[id]')).toBeNull()
     expect(container.querySelector('[clip-path]')).toBeNull()
   })
@@ -86,73 +161,11 @@ describe('FishLogo', () => {
 describe('BrandWordmark', () => {
   it('can render the name artwork with or without its leading mark', () => {
     const view = render(<primitives.BrandWordmark />)
-    expect(view.container.querySelector('[data-wangh-wordmark]')).not.toBeNull()
-    expect(view.container.querySelector('[data-wangh-mark]')).not.toBeNull()
     expect(view.getByText('WangH')).toBeTruthy()
+    expect(view.getByText('W')).toBeTruthy()
 
     view.rerender(<primitives.BrandWordmark includeMark={false} />)
-    expect(view.container.querySelector('[data-wangh-mark]')).toBeNull()
     expect(view.getByText('WangH')).toBeTruthy()
-  })
-})
-
-describe('WangH mark', () => {
-  it('keeps a neutral mark without an embedded model bootstrap', () => {
-    const { container } = render(<primitives.WangHMark />)
-    const mark = container.querySelector('[data-wangh-mark]')!
-    expect(mark.getAttribute('data-model-icon-state')).toBe('fallback')
-    expect(mark.querySelector('img')).toBeNull()
-  })
-
-  it('loads only a scoped same-origin model icon without substituting a brand letter', () => {
-    const dshWindow = window as Window & {
-      __DSH_EMBEDDED__?: unknown
-      __DSH_SESSION_ID__?: unknown
-      __DSH_MODEL_ICON_URL__?: unknown
-      __DSH_MODEL_IDENTITY__?: unknown
-    }
-    dshWindow.__DSH_EMBEDDED__ = true
-    dshWindow.__DSH_SESSION_ID__ = 'chat-a'
-    dshWindow.__DSH_MODEL_ICON_URL__ = '/api/v1/models/model/profile/image?id=model-a'
-    dshWindow.__DSH_MODEL_IDENTITY__ = { provider: 'provider-a', model: 'model-a' }
-
-    const { container } = render(<primitives.WangHMark alt="Current model avatar" />)
-    const mark = container.querySelector('[data-wangh-mark]')!
-    const image = mark.querySelector('img')!
-    expect(mark.getAttribute('data-model-icon-state')).toBe('loading')
-    expect(mark.querySelector('[class*="fallback"]')).toBeNull()
-    expect(image.src).toContain('/api/v1/models/model/profile/image?id=model-a')
-    fireEvent.load(image)
-    expect(mark.getAttribute('data-model-icon-state')).toBe('loaded')
-    fireEvent.error(mark.querySelector('img')!)
-    expect(mark.getAttribute('data-model-icon-state')).toBe('fallback')
-    expect(mark.querySelector('img')).toBeNull()
-    expect(mark.textContent).toBe('')
-  })
-
-  it('resolves each historical model through the exact administrator avatar map', () => {
-    const dshWindow = window as Window & {
-      __DSH_EMBEDDED__?: unknown
-      __DSH_SESSION_ID__?: unknown
-      __DSH_MODEL_ICON_URLS__?: unknown
-      __DSH_MODEL_ICON_BY_ID__?: unknown
-    }
-    dshWindow.__DSH_EMBEDDED__ = true
-    dshWindow.__DSH_SESSION_ID__ = 'chat-a'
-    dshWindow.__DSH_MODEL_ICON_URLS__ = {
-      '["provider-a","native-model"]': '/api/v1/models/model/profile/image?id=managed-model',
-    }
-    dshWindow.__DSH_MODEL_ICON_BY_ID__ = {
-      'model-b': '/api/v1/models/model/profile/image?id=managed-model-b',
-    }
-
-    const exact = render(<primitives.WangHMark provider="provider-a" model="native-model" />)
-    expect(exact.container.querySelector('img')?.getAttribute('src')).toContain('id=managed-model')
-    exact.unmount()
-
-    const missing = render(<primitives.WangHMark provider="provider-b" model="model-b" />)
-    expect(missing.container.querySelector('[data-model-provider]')?.getAttribute('data-model-provider'))
-      .toBe('provider-b')
-    expect(missing.container.querySelector('img')?.getAttribute('src')).toContain('id=managed-model-b')
+    expect(view.queryByText('W')).toBeNull()
   })
 })

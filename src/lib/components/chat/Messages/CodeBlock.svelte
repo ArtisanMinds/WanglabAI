@@ -1,14 +1,16 @@
 <script lang="ts">
-	import hljs from 'highlight.js';
 	import { getContext, onMount } from 'svelte';
+	import { settings } from '$lib/stores';
+	import {
+		DEFAULT_HIGHLIGHTER_THEME,
+		renderCodeToHtml
+	} from '$lib/utils/lobehub-chat-appearance';
 	import {
 		copyToClipboard,
 		initMermaid,
 		renderMermaidDiagram,
 		renderVegaVisualization
 	} from '$lib/utils';
-
-	import 'highlight.js/styles/github-dark.min.css';
 
 	import LazyCodeEditor from '$lib/components/common/LazyCodeEditor.svelte';
 	import SvgPanZoom from '$lib/components/common/SVGPanZoom.svelte';
@@ -60,6 +62,25 @@
 
 	let copied = false;
 	let saved = false;
+	let mounted = false;
+	let isDark = false;
+	let highlightedCode = '';
+	let highlightRequest = 0;
+
+	const highlight = async (source: string, language: string, themeId: string, dark: boolean) => {
+		const request = ++highlightRequest;
+		highlightedCode = '';
+		try {
+			const html = await renderCodeToHtml({ code: source, language, themeId, isDark: dark });
+			if (mounted && request === highlightRequest) highlightedCode = html;
+		} catch {
+			// Keep the original code readable when a grammar or theme cannot load.
+		}
+	};
+
+	$: if (mounted && !edit) {
+		void highlight(code, lang, ($settings as { highlighterTheme?: string })?.highlighterTheme ?? DEFAULT_HIGHLIGHTER_THEME, isDark);
+	}
 
 	const collapseCodeBlock = () => {
 		collapsed = !collapsed;
@@ -165,10 +186,21 @@
 		}
 	};
 
-	onMount(async () => {
+	onMount(() => {
+		mounted = true;
+		isDark = document.documentElement.classList.contains('dark');
+		const observer = new MutationObserver(() => {
+			isDark = document.documentElement.classList.contains('dark');
+		});
+		observer.observe(document.documentElement, { attributes: true, attributeFilter: ['class'] });
 		if (token) {
 			onUpdate(token, id);
 		}
+		return () => {
+			mounted = false;
+			highlightRequest++;
+			observer.disconnect();
+		};
 	});
 </script>
 
@@ -273,18 +305,13 @@
 							}}
 						/>
 					{:else}
-						<pre
-							class=" hljs p-4 px-5 {wrapCode ? 'wrap-code' : 'overflow-x-auto'}"
-							style="border-top-left-radius: 0px; border-top-right-radius: 0px; {(stdout ||
-								stderr ||
-								result) &&
-								'border-bottom-left-radius: 0px; border-bottom-right-radius: 0px;'}"><code
-								class="language-{lang} rounded-t-none whitespace-pre text-sm"
-								>{#if lang && hljs.getLanguage(lang)}{@html hljs.highlight(code, {
-										language: lang,
-										ignoreIllegals: true
-									}).value}{:else}{code}{/if}</code
-							></pre>
+						<div class="code-highlight bg-white text-gray-900 dark:bg-black dark:text-gray-100" class:wrap-code={wrapCode}>
+							{#if highlightedCode}
+								{@html highlightedCode}
+							{:else}
+								<pre><code class="language-{lang}">{code}</code></pre>
+							{/if}
+						</div>
 					{/if}
 				{:else}
 					<div
@@ -346,16 +373,20 @@
 </div>
 
 <style>
-	:global(pre.wrap-code) {
-		white-space: pre-wrap !important;
-		overflow-x: hidden !important;
+	.code-highlight :global(pre) {
+		margin: 0;
+		padding: 1rem 1.25rem;
+		border-radius: 0;
+		white-space: pre;
+		overflow-x: auto;
+		font-size: 0.875rem;
 	}
-	:global(pre.wrap-code code) {
-		white-space: pre-wrap !important;
-		overflow-wrap: break-word !important;
-		word-break: break-all !important;
-		max-width: 100% !important;
-		display: block !important;
-		overflow-x: hidden !important;
+	.code-highlight :global(code) {
+		font-family: monospace;
+	}
+	.code-highlight.wrap-code :global(pre),
+	.code-highlight.wrap-code :global(code) {
+		white-space: pre-wrap;
+		overflow-wrap: anywhere;
 	}
 </style>

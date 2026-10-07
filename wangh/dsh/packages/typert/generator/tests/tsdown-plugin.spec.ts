@@ -103,6 +103,7 @@ describe('typertPlugin', () => {
       exports: { './client/typert': './lib/typert.client.js' },
     })
 
+    writeFileSync(join(output, '..', '..', 'tsconfig.host.json'), '{}\n')
     const plugin = typertPlugin()
     plugin.writeBundle({ dir: output })
     plugin.writeBundle({ dir: clientOutput })
@@ -208,6 +209,7 @@ async function workspace(): Promise<string> {
   const root = mkdtempSync(join(tmpdir(), 'dsh-typert-tsdown-'))
   roots.push(root)
   writeFileSync(join(root, 'tsconfig.host.json'), '{}\n')
+  writeFileSync(join(root, 'pnpm-workspace.yaml'), 'packages: [packages/*]\n')
   return root
 }
 

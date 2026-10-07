@@ -669,6 +669,10 @@ def _agent_config_fingerprint(config: dict) -> str:
         "cgroup_parent": str(host_config.get("CgroupParent") or ""),
         "network_mode": str(host_config.get("NetworkMode") or "default"),
         "cap_add": sorted(host_config.get("CapAdd") or []),
+        "cap_drop": sorted(host_config.get("CapDrop") or []),
+        "security_opt": sorted(host_config.get("SecurityOpt") or []),
+        "masked_paths": sorted(host_config.get("MaskedPaths") or []),
+        "readonly_paths": sorted(host_config.get("ReadonlyPaths") or []),
         "labels": {
             str(key): str(value)
             for key, value in labels.items()
@@ -712,7 +716,7 @@ def _agent_container_matches(
         return False, "private mounts differ"
     if actual_host.get("Mounts"):
         return False, "unexpected global mounts are present"
-    for key in ("CapAdd", "CapDrop", "SecurityOpt"):
+    for key in ("CapAdd", "CapDrop", "SecurityOpt", "MaskedPaths", "ReadonlyPaths"):
         if sorted(actual_host.get(key) or []) != sorted(expected_host.get(key) or []):
             return False, f"{key} differs"
 
@@ -783,6 +787,14 @@ def _agent_container_config(
             "apparmor=unconfined",
             "no-new-privileges",
         ],
+        # Proc submounts prevent an unprivileged child PID namespace from
+        # mounting its own procfs. Keep sysfs masked/read-only; each bwrap
+        # command retains its private PID/proc and read-only root mounts.
+        "MaskedPaths": [
+            "/sys/firmware", "/sys/devices/virtual/powercap",
+            *sorted(str(path) for path in Path("/sys/devices/system/cpu").glob("cpu*/thermal_throttle")),
+        ],
+        "ReadonlyPaths": [],
     }
     network_name = _network_name(policy_id, user_id, context_id)
     if network_name:

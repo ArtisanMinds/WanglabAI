@@ -21,7 +21,7 @@ def terminal(monkeypatch, tmp_path):
     monkeypatch.setattr(
         importlib.metadata,
         "version",
-        lambda name: "0.12.3" if name == "open-terminal" else version(name),
+        lambda name: "0.14.0" if name == "open-terminal" else version(name),
     )
     module = importlib.import_module("open_terminal.main")
     monkeypatch.setattr(module, "API_KEY", "terminal-test-key")
@@ -252,3 +252,52 @@ async def test_duplicate_terminal_create_preserves_live_process(terminal, monkey
     assert (await terminal.create_terminal(request)).status_code == 409
     assert terminal._terminal_sessions["chat-a"] is session
     spawn.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_user_shell_io_stays_with_the_connected_chat(terminal, monkeypatch):
+    own = {
+        "user_id": "user-a", "chat_id": "chat-a", "connected": True,
+        "backend": "pty", "process": SimpleNamespace(poll=lambda: None),
+        "sandbox_mode": "read-only", "output": bytearray(b"ready\r\n"),
+    }
+    other = {**own, "chat_id": "chat-b", "output": bytearray(b"private\r\n")}
+    terminal._terminal_sessions.update(own=own, other=other)
+    write = AsyncMock()
+    monkeypatch.setattr(terminal, "_write_terminal", write)
+    request = SimpleNamespace(headers={"x-user-id": "user-a", "x-session-id": "chat-a"})
+    assert await terminal.read_user_terminal(request) == {"output": "ready\r\n"}
+    assert await terminal.send_user_terminal_input(request, terminal.InputRequest(input="pwd\n")) == {"status": "ok"}
+    write.assert_awaited_once_with(own, b"pwd\n")
+    assert own["sandbox_mode"] == "read-only"
+    for headers in ({"x-user-id": "user-b", "x-session-id": "chat-a"}, {}):
+        with pytest.raises(terminal.HTTPException) as failure:
+            await terminal.read_user_terminal(SimpleNamespace(headers=headers))
+        assert failure.value.status_code == 404
+    own["connected"] = False
+    with pytest.raises(terminal.HTTPException) as failure:
+        await terminal.send_user_terminal_input(request, terminal.InputRequest(input="pwd\n"))
+    assert failure.value.status_code == 404
+    assert write.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_process_tail_cursor_does_not_repeat_output_after_rotation(terminal, tmp_path):
+    from open_terminal.utils.log import read_log
+
+    path = tmp_path / "cursor.jsonl"
+    path.write_text("".join(json.dumps(record) + "\n" for record in [
+        {"type": "log_rotated", "offset": 8},
+        {"type": "output", "data": "eight"},
+        {"type": "output", "data": "nine"},
+        {"type": "output", "data": "ten"},
+    ]))
+    entries, cursor, truncated = await read_log(str(path), tail=2)
+    assert [entry["data"] for entry in entries] == ["nine", "ten"]
+    assert (cursor, truncated) == (11, True)
+    assert await read_log(str(path), offset=cursor) == ([], 11, False)
+    with path.open("a") as output:
+        output.write(json.dumps({"type": "output", "data": "eleven"}) + "\n")
+    entries, cursor, truncated = await read_log(str(path), offset=cursor)
+    assert entries == [{"type": "output", "data": "eleven"}]
+    assert (cursor, truncated) == (12, False)

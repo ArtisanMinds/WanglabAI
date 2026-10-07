@@ -92,6 +92,11 @@ def agent_terminal_base_url(connection: dict) -> str:
 
 
 def workspace_limits() -> dict:
+    """Return DSH/Terminal execution quotas, excluding the shared WebUI service.
+
+    Shared values describe the configured runtime budget, not measured host
+    memory or a subtraction of control-plane usage from a user's allocation.
+    """
     return {
         "workspace_quota_bytes": AGENT_WORKSPACE_QUOTA_BYTES,
         "cpu_cores": AGENT_USER_CPU_CORES,

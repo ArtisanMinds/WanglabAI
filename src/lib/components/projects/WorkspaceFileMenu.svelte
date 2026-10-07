@@ -5,7 +5,7 @@
 	import Tooltip from '$lib/components/common/Tooltip.svelte';
 	import EllipsisHorizontal from '$lib/components/icons/EllipsisHorizontal.svelte';
 	import ArrowUturnLeft from '$lib/components/icons/ArrowUturnLeft.svelte';
-	import FolderOpen from '$lib/components/icons/FolderOpen.svelte';
+	import Folder from '$lib/components/icons/Folder.svelte';
 	import Pencil from '$lib/components/icons/Pencil.svelte';
 	import GarbageBin from '$lib/components/icons/GarbageBin.svelte';
 	import Eye from '$lib/components/icons/Eye.svelte';
@@ -24,13 +24,13 @@
 				{ id: 'delete', label: 'Delete', icon: GarbageBin }
 			]
 		: [
-				{ id: 'open', label: directory ? 'Open' : 'Preview', icon: directory ? FolderOpen : Eye },
+				{ id: 'open', label: directory ? 'Open' : 'Preview', icon: directory ? Folder : Eye },
 				...(!native
 					? [
 							{ id: 'rename', label: 'Rename', icon: Pencil }
 						]
 					: []),
-				{ id: 'move', label: 'Move to folder', icon: FolderOpen },
+				{ id: 'move', label: 'Move to folder', icon: Folder },
 				{ id: 'delete', label: 'Delete', icon: GarbageBin }
 			];
 </script>
