@@ -88,8 +88,20 @@ production and rollback images and migration backups were preserved. A later
 user-authorized cleanup removed the three unused 0.7.3 images and nine obsolete
 0.8 candidate images, 27 temporary artifact/backup directories and 297 test
 files. Production conversations, workspaces, database volumes and migration
-backups were not cleanup targets. Current release artifacts and the 055404
-rollback images remain available.
+backups were not cleanup targets. That cleanup retained the then-current
+release artifacts and 055404 rollback images.
+
+The final 0.8.0 cleanup removed five unused 055404/070535 WebUI/Worker and
+233410 Executor images, plus 1,822 confirmed temporary directories, duplicate
+build closures and a synthetic GUI snapshot backup. Docker reported 50.37 GB
+reclaimed from unused build cache older than one hour. Current service image
+IDs and container IDs remained unchanged, all five services remained healthy,
+and the main/public APIs still reported 233652. Current and 225000/203800
+recovery images, all volumes, original conversation data, uploads, workspaces,
+formal migration backups and the old native recovery backup were retained.
+No service was rebuilt or redeployed for this cleanup. See
+`../audits/2026-10-07-0.8.0-final-cleanup.md` and
+`/home/wanglab/.cache/wanglabai/cleanup-commit-0.8.0-20261007-final`.
 
 The exact CORS origin list includes the public site and the existing intranet
 entry `https://10.201.2.89:3000`. Socket.IO validates browser WebSocket origins
@@ -119,9 +131,11 @@ The current source tree and its lockfiles are the build inputs. Development
 dependencies and generated test/build outputs can be reinstalled or rebuilt.
 Do not use Compose `--remove-orphans`; another service shares the project label.
 
-The runtime overlay Dockerfile defaults to the retained current WebUI and Worker
-images and the compatible 233410 Executor image. Keep these images, including
-the Executor used on demand, and the 055404 WebUI/Worker rollback pair. Supply
+The runtime overlay Dockerfile defaults to the retained 233652 WebUI, 225000
+Worker and compatible 203800 Executor images. Keep these images, including the
+Executor used on demand, the preceding 225000 WebUI and the 203800 WebUI/Worker
+rollback pair. Obsolete 055404/070535 WebUI/Worker and 233410 Executor images
+were removed after checking all container image references. Supply
 explicit `WORKER_RUNTIME_IMAGE`, `EXECUTOR_RUNTIME_IMAGE` and
 `WEBUI_RUNTIME_IMAGE` build arguments when using different dependency bases.
 
