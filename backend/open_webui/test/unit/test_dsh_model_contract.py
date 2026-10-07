@@ -59,6 +59,9 @@ def _terminal_policy(monkeypatch):
 @pytest.fixture
 def _workspace_project(monkeypatch):
     project = SimpleNamespace(id=42, user_id="user-a", name="Research")
+    monkeypatch.setattr(dsh_web, "_embedded_model_metadata", lambda *_args: {
+        "cache_key": "existing-owner-key", "cache_revision": "existing-authorized-revision",
+    })
     monkeypatch.setattr(
         dsh_web.Projects,
         "get_project_by_id",
@@ -663,6 +666,8 @@ def test_draft_workspace_bind_defers_native_session_creation(
     result = asyncio.run(dsh_web.bind_dsh_chat_workspace(request, draft_id, _user()))
 
     assert result["sessionId"] == next_id
+    assert result["modelDirectoryCacheKey"] == "existing-owner-key"
+    assert result["modelDirectoryRevision"] == "existing-authorized-revision"
     assert result["reload"] is False
     assert calls == [
         (
@@ -1042,6 +1047,8 @@ def test_same_directory_group_change_skips_all_dsh_rpc(monkeypatch, _workspace_p
 
     assert result["sessionId"] == "dsh-a"
     assert result["folderId"] == "folder-child"
+    assert result["modelDirectoryCacheKey"] == "existing-owner-key"
+    assert result["modelDirectoryRevision"] == "existing-authorized-revision"
     assert binds == [
         (
             "chat-a",
@@ -1058,6 +1065,9 @@ def test_same_directory_group_change_skips_all_dsh_rpc(monkeypatch, _workspace_p
 
 
 def test_create_native_child_folder_passes_parent_to_folder_table(monkeypatch):
+    monkeypatch.setattr(dsh_web, "_embedded_model_metadata", lambda *_args: {
+        "cache_key": "existing-owner-key", "cache_revision": "existing-authorized-revision",
+    })
     context = _model_context()
     context.session.project_id = None
     context.session.chat_id = "chat-a"
@@ -4395,6 +4405,8 @@ def test_concurrent_draft_folder_selection_reuses_the_committed_binding(monkeypa
 
     first, repeated = asyncio.run(exercise())
     assert first == repeated
+    assert first["modelDirectoryCacheKey"] == "existing-owner-key"
+    assert first["modelDirectoryRevision"] == "existing-authorized-revision"
     assert first["reload"] is False
     assert first["chatId"] == draft_id and first["chatPath"] == "/"
     assert first["sessionId"] != "old-native"

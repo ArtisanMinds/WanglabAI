@@ -7782,14 +7782,11 @@ async def set_dsh_default_mode_capability(
     return {"capability_defaults": defaults}
 
 
-@router.get("/chats/{chat_id}/_wangh/workspace")
-async def dsh_chat_workspace(
+async def _embedded_workspace_binding(
     request: Request,
-    chat_id: str,
-    user=Depends(get_verified_user),
+    user,
+    context: DshChatContext,
 ) -> dict[str, object]:
-    context = await _resolve_scoped_surface_context(request, user, chat_id)
-    # A browser draft has no persisted chat or native session until admission.
     workspace, model_metadata = await asyncio.gather(
         asyncio.to_thread(_workspace_binding_payload, user, context),
         asyncio.to_thread(_embedded_model_metadata, request, user, context),
@@ -7799,6 +7796,17 @@ async def dsh_chat_workspace(
         "modelDirectoryCacheKey": model_metadata.get("cache_key"),
         "modelDirectoryRevision": model_metadata.get("cache_revision"),
     }
+
+
+@router.get("/chats/{chat_id}/_wangh/workspace")
+async def dsh_chat_workspace(
+    request: Request,
+    chat_id: str,
+    user=Depends(get_verified_user),
+) -> dict[str, object]:
+    context = await _resolve_scoped_surface_context(request, user, chat_id)
+    # A browser draft has no persisted chat or native session until admission.
+    return await _embedded_workspace_binding(request, user, context)
 
 
 class DshMessageEdit(BaseModel):
@@ -8669,7 +8677,7 @@ async def bind_dsh_chat_workspace(
         if current_id == project_id and context.workspace_root == next_root:
             if current_folder_id == folder_id:
                 rebound = _resolve_chat_context(user, chat_id, request)
-                return {**_workspace_binding_payload(user, rebound), "reload": False}
+                return {**(await _embedded_workspace_binding(request, user, rebound)), "reload": False}
             require_unadmitted_draft()
             try:
                 if ephemeral:
@@ -8708,7 +8716,7 @@ async def bind_dsh_chat_workspace(
             except ValueError as error:
                 raise HTTPException(status_code=404, detail=str(error)) from error
             rebound = _resolve_chat_context(user, chat_id, request)
-            return {**_workspace_binding_payload(user, rebound), "reload": False}
+            return {**(await _embedded_workspace_binding(request, user, rebound)), "reload": False}
 
         previous_session_id = context.harness_session_id
         previous_native_created = (
@@ -8881,7 +8889,7 @@ async def bind_dsh_chat_workspace(
             _save_workspace_initialization(user, rebound, pending_initialization)
         if not previous_native_created:
             rebound = _resolve_chat_context(user, chat_id, request)
-            return {**_workspace_binding_payload(user, rebound), "reload": False}
+            return {**(await _embedded_workspace_binding(request, user, rebound)), "reload": False}
         if defer_native_create:
             # The resident embedded runtime creates the new native session
             # after it receives this committed binding. Keep old-session
@@ -8915,7 +8923,7 @@ async def bind_dsh_chat_workspace(
         archive_task.add_done_callback(_workspace_archive_tasks.discard)
 
         rebound = _resolve_chat_context(user, chat_id, request)
-        return {**_workspace_binding_payload(user, rebound), "reload": False}
+        return {**(await _embedded_workspace_binding(request, user, rebound)), "reload": False}
 
 
 @router.get("/chats/{chat_id}/_wangh/billing")

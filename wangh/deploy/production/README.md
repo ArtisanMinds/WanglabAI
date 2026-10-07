@@ -1,8 +1,8 @@
 # WanglabAI Production
 
-- Release: `0.8.0-20261007-225000`
+- Release: `0.8.0-20261007-233652`
 - DSH worker: `0.8.0-20261007-225000`
-- Frontend build: `0.8.0-20261007-225000`
+- Frontend build: `0.8.0-20261007-233652`
 - Executor runtime: `0.8.0-20261007-203800`
 - Application source: release `source-integrity.json` and packaged-file evidence
 - URL: `https://seuai.chat`
@@ -15,7 +15,9 @@
 
 The repair is deployed under the user's explicit immediate-update instruction.
 WebUI and all four workers are healthy; the main port and public API report the
-release above. Database, uploads and existing V4 volumes were retained without
+release above. This follow-up updated only WebUI; all four 225000 Worker
+containers, images and health states remained unchanged. Database, uploads and
+existing V4 volumes were retained without
 a release-wide data migration. Compatible active Executors retain their old
 image until the existing idle lifecycle replaces them; they are not force-deleted.
 
@@ -27,7 +29,24 @@ folder preparation outside history display, and corrects statistics, formula
 layout and billing wording through their existing owners. Offline overlay
 replay, both builds and actual packaged-file comparisons passed.
 
-Final GUI checks: 10,132 passed and one skipped; 434 related backend checks passed.
+233652 reuses the existing workspace binding response for GET, history open and
+all four successful folder PUT paths, including its authorized model-directory
+scope. This prevents a folder switch from unnecessarily reloading the model
+catalog. The shared file preview title now truncates long names, exposes the
+full name on hover and retains room for its close button.
+
+Focused follow-up checks: 188 backend and 37 frontend checks, 20 Chromium title
+geometry cases, WebUI build and 4,897 packaged-file comparisons passed. Two
+assembled folder switches retained the iframe, conversation, draft and model,
+made zero model-catalog RPCs and showed no outer loading overlay. Actual editing
+became available after 221.6 and 205.1 ms; sending was checked without submitting
+a prompt. Necessary binding and native initialization remain, so this is not a
+zero-latency or full-site speed claim. The private fixture and its credentials
+were removed without touching production data or backups.
+Latest evidence: `/home/wanglab/.cache/wanglabai/builds/0.8.0-20261007-233652`.
+
+The preceding 225000 GUI checks: 10,132 passed and one skipped; 434 related
+backend checks passed.
 The single formula browser replay passed after manually reviewing its precise
 non-math UI golden differences. An inadvertently broader browser invocation was
 interrupted with independent failures preserved; it is not a fully passed browser

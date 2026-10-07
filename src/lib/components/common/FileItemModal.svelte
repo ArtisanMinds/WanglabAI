@@ -371,12 +371,12 @@
 		class="font-primary px-4.5 py-3.5 w-full min-w-0 flex flex-col justify-center dark:text-gray-400"
 	>
 		<div class=" pb-2">
-			<div class="flex items-start justify-between">
+			<div class="flex items-start justify-between gap-3">
 				<div class="min-w-0 flex-1">
 					<div class=" font-medium text-lg dark:text-gray-100">
 						<button
 							type="button"
-							class="hover:underline line-clamp-1 text-left"
+							class="w-full min-w-0 hover:underline line-clamp-1 text-left"
 							on:click={() => {
 								if (!originalMissing && !isPDF && item.url) {
 									window.open(
@@ -394,13 +394,13 @@
 								{#if item?.type === 'file' || item?.type === 'workspace_file'}
 									<FileTypeIcon name={item?.name ?? ''} />
 								{/if}
-								<span class="truncate">{item?.name ?? 'File'}</span>
+								<span class="min-w-0 flex-1 truncate" title={item?.name ?? 'File'}>{item?.name ?? 'File'}</span>
 							</span>
 						</button>
 					</div>
 				</div>
 
-				<div>
+				<div class="shrink-0">
 					<button
 						type="button"
 						aria-label={$i18n.t('Close file preview')}

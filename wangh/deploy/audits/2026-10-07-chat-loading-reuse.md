@@ -88,3 +88,15 @@ file_cleanup 的持续重试是另一条已知数据问题：`agent_session.cont
 同一 fixture 的最终主验收 **9/9 passed**，公开模型、历史 marker、常驻 iframe、实际可编辑输入均保持；模型目录 RPC 总数 **12→4**，7 次 warm 切换均由 **1→0**。原 203800 runner、身份、合成历史及顺序保持，证据在 `225000/acceptance/latency`。辅助首次 clear 在 warm-new-2 超时，截图仍有完整合成草稿；原失败未定位且保留。未经改动的同 SHA 辅助重试 **9/9 passed**，不发送；额外有界诊断的 4 次 `.fill('')`／真实 Ctrl+A+Backspace 清空均通过，250ms 后 DOM 与 Lexical 内容仍为空，无额外 retarget。不能据此抹去首次失败或认定其根因，不增加猜测性的编辑器恢复状态。
 
 已按即刻更新授权部署 **0.8.0-20261007-225000**。WebUI 与四个 Worker 镜像/health 校验通过，主端口 3001 和 public API 的 build_hash/deployment_id 一致。保持 203800 Executor 与兼容活动用户容器；无发布级 DB 迁移、恢复或历史重写。正式备份、uploads、工作区原件与原生卷保留。生产验证记录在 `production-verification.json`。
+
+## 233652：文件夹切换范围与预览长标题
+
+文件夹切换仍有重复目录加载的原因是四条 workspace PUT 成功响应漏掉既有 `modelDirectoryCacheKey`／`modelDirectoryRevision`。真实 retarget 收到缺字段的绑定后按原契约作废目录；不是 PUT 在等待旧文件导入。现将 GET 已有组装逻辑提取为 `_embedded_workspace_binding`，GET、history-open 和四条 PUT 分支统一复用。保留授权、native cwd、绑定锁、初始化与发送准备屏障、后台 archive 语义；未新增缓存、loader 或设置。
+
+文件预览复用 `FileItemModal`，仅补齐标题栏可收缩宽度、名称省略与完整名称提示、间距及关闭按钮不收缩。未更换 PDF／Office／Markdown renderer，也未改变文件名或下载。
+
+相关后端 **188 passed**、前端 **37 passed**；20 个 Chromium 长标题几何用例覆盖 320／375／768／1440px、中英文及无空格名称，横向溢出为 0，关闭按钮可点击。组件编译无新增警告，WebUI 构建与实际镜像 **4,897** 文件比对通过。
+
+同一组装验收仅执行 cold blank → Folder A → Folder B，没有重复整套导航检查。两次 warm 切换可编辑耗时分别 **221.6／205.1ms**，Send 可用观察值 **238.1／220.0ms**，workspace PUT 为 **35.9／26.2ms**；两次目录 RPC 均为 **0**。scope 有效且同用户 key／revision 不变，原 iframe／document／window／src、chat／path、草稿和模型保留；native session／root 确实随文件夹更新，准备期间仍保持 inert 门禁。两次 warm 未观察到外层整页加载遮罩或 iframe 隐藏。零 page／console errors、零提示词发送和付费模型请求，最后实际清空并确认空草稿 Send disabled。约 205–222ms 包括选择、绑定与 native 初始化，不能宣称零加载或全站超过 0.7。RAF／Send 观测为上界，cold 为新浏览器上下文而非服务／磁盘冷启动。
+
+已部署 **0.8.0-20261007-233652**，仅替换 WebUI。四个 225000 Worker 的 container ID、image 与 health 均未改变，Executor 保持 203800；主端口与 public API 版本一致，五个服务健康。无数据迁移、恢复或历史重写，`VERSION_NOTES.md` 未修改。证据在 `233652/acceptance/folder/summary.json`、`production-verification.json` 与 `build-source-integrity.json`。仅本次隔离 namespace 的容器、网络、匿名卷和私有状态已清理，最终凭据扫描通过；未使用 global prune，未触碰生产 DB、uploads、工作区原件或正式备份。

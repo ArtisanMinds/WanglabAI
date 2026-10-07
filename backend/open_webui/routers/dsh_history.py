@@ -686,22 +686,13 @@ async def _opened_chat(request: Request, user, context) -> dict:
     """Return the chat binding with the host-authored model directory scope."""
     from open_webui.routers.chats import _chat_response_payload
     from open_webui.routers.dsh_web import (
-        _embedded_model_metadata,
+        _embedded_workspace_binding,
         _session_value,
-        _workspace_binding_payload,
     )
 
     result = _chat_response_payload(context.chat, user_id=str(user.id))
     result["chat"]["models"] = [_session_value(context.session, "model_id")]
-    workspace, model_metadata = await asyncio.gather(
-        asyncio.to_thread(_workspace_binding_payload, user, context),
-        asyncio.to_thread(_embedded_model_metadata, request, user, context),
-    )
-    result["workspace"] = {
-        **workspace,
-        "modelDirectoryCacheKey": model_metadata.get("cache_key"),
-        "modelDirectoryRevision": model_metadata.get("cache_revision"),
-    }
+    result["workspace"] = await _embedded_workspace_binding(request, user, context)
     return result
 
 

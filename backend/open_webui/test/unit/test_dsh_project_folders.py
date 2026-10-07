@@ -193,6 +193,9 @@ async def test_selecting_existing_subdirectory_adds_one_independent_group_and_st
     caplog,
 ):
     draft_id = "draft-" + "9" * 32
+    monkeypatch.setattr(dsh_web, "_embedded_model_metadata", lambda *_args: {
+        "cache_key": "existing-owner-key", "cache_revision": "existing-authorized-revision",
+    })
     root = "/home/user/workspace/.projects/7"
     user = SimpleNamespace(id="user-a", role="user")
     folders = [_folder("app", "app", 7)]
@@ -284,6 +287,8 @@ async def test_selecting_existing_subdirectory_adds_one_independent_group_and_st
     assert result["chatPath"] == "/"
     assert result["folderId"] == "src"
     assert repeated["sessionId"] == result["sessionId"]
+    assert result["modelDirectoryCacheKey"] == repeated["modelDirectoryCacheKey"] == "existing-owner-key"
+    assert result["modelDirectoryRevision"] == repeated["modelDirectoryRevision"] == "existing-authorized-revision"
     assert all(item["parentId"] is None for item in result["folders"])
     assert len(inserted) == 1
     assert inserted[0].parent_id is None
