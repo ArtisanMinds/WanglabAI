@@ -12,7 +12,7 @@
             name: '@deepseek-ai/dsh-persona'
             config:
               prefix: You are WanglabAI, a helpful software engineer assistant in WangH.
-              includeRuntimeContext: false
+              includeRuntimeContext: true
           - id: tool-fs
             name: '@deepseek-ai/dsh-tool-fs'
           - id: tool-fs-search

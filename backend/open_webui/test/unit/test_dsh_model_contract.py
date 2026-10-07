@@ -22,14 +22,15 @@ async def test_workspace_retarget_carries_existing_catalog_scope_off_event_loop(
     async def resolve(*_args):
         return context
 
-    def metadata(given_request, given_user, given_context):
+    def metadata(given_request, given_user):
         assert threading.get_ident() != owner_thread
-        assert (given_request, given_user, given_context) == (request, user, context)
+        assert (given_request, given_user) == (request, user)
         return {"cache_key": "existing-owner-key", "cache_revision": "existing-authorized-revision"}
 
     monkeypatch.setattr(dsh_web, "_resolve_scoped_surface_context", resolve)
     monkeypatch.setattr(dsh_web, "_workspace_binding_payload", lambda *_args: {"chatId": "chat-a"})
-    monkeypatch.setattr(dsh_web, "_embedded_model_metadata", metadata)
+    monkeypatch.setattr(dsh_web, "_embedded_model_directory_scope", metadata)
+    monkeypatch.setattr(dsh_web, "_embedded_model_metadata", lambda *_args: pytest.fail("Workspace binding must not construct display metadata"))
     assert await dsh_web.dsh_chat_workspace(request, "chat-a", user) == {
         "chatId": "chat-a",
         "modelDirectoryCacheKey": "existing-owner-key",
@@ -59,7 +60,7 @@ def _terminal_policy(monkeypatch):
 @pytest.fixture
 def _workspace_project(monkeypatch):
     project = SimpleNamespace(id=42, user_id="user-a", name="Research")
-    monkeypatch.setattr(dsh_web, "_embedded_model_metadata", lambda *_args: {
+    monkeypatch.setattr(dsh_web, "_embedded_model_directory_scope", lambda *_args: {
         "cache_key": "existing-owner-key", "cache_revision": "existing-authorized-revision",
     })
     monkeypatch.setattr(
@@ -755,6 +756,50 @@ def test_ephemeral_draft_workspace_bind_stays_on_hero(monkeypatch, _workspace_pr
     assert calls
 
 
+def test_persisted_blank_draft_folder_binding_keeps_native_root_and_settings(monkeypatch, _workspace_project):
+    draft_id = "draft-" + "a" * 32
+    base = _model_context()
+    context = dsh_web.DshChatContext(draft_id, base.chat, base.session)
+    context.session.chat_id = None
+    context.session.context_version = 7
+    context.session.context_state = {
+        "workspace_root": "/home/user/workspace/.wangh/chats/original",
+        "agent_mode": "standard", "agent_preset": "standard",
+        "private_history": {"messages": ["keep"]},
+        "workspace_initialization": {"session_id": "dsh-a", "values": {"permissions": {"currentValue": "read-only"}}},
+    }
+    original = dict(context.session.context_state)
+    calls = []
+    monkeypatch.setattr(dsh_web, "_resolve_chat_context", lambda *_a, **_k: context)
+    monkeypatch.setattr(dsh_web.Chats, "get_chat_by_id", lambda *_a: None)
+    monkeypatch.setattr(dsh_web.Chats, "get_chat_owner_id", lambda *_a: None)
+    monkeypatch.setattr(dsh_web.Agents, "has_run_for_chat", lambda *_a: False)
+    monkeypatch.setattr(dsh_web, "_resolve_target", lambda *_a, **_k: pytest.fail("filing must not replace native state"))
+    monkeypatch.setattr(dsh_web, "_draft_materialization_locks", {})
+    monkeypatch.setattr(dsh_web, "_workspace_rebind_locks", {})
+
+    def bind(session_id, **values):
+        calls.append((session_id, values))
+        context.session.project_id = values["project_id"]
+        context.session.context_state = {**context.session.context_state,
+            "workspace_folder_id": values["folder_id"], "workspace_folder_selected": True}
+        return context.session
+
+    monkeypatch.setattr(dsh_web.Agents, "bind_draft_session_to_project", bind)
+    request = SimpleNamespace(json=lambda: asyncio.sleep(0, result={"folderId": "folder-project"}))
+    result = asyncio.run(dsh_web.bind_dsh_chat_workspace(request, draft_id, _user()))
+    assert result["sessionId"] == "dsh-a"
+    assert result["root"] == original["workspace_root"]
+    assert result["folderId"] == "folder-project" and result["chatPath"] == "/"
+    assert calls == [("dsh-a", {
+        "user_id": "user-a", "project_id": 42, "folder_id": "folder-project",
+        "draft_route_id": draft_id, "next_harness_session_id": "dsh-a",
+        "workspace_root": original["workspace_root"], "workspace_folder_selected": True,
+        "expected_context_version": 7,
+    })]
+    assert all(context.session.context_state[key] == value for key, value in original.items())
+
+
 def test_workspace_create_failure_does_not_change_database_binding(
     monkeypatch, _workspace_project
 ):
@@ -1065,7 +1110,7 @@ def test_same_directory_group_change_skips_all_dsh_rpc(monkeypatch, _workspace_p
 
 
 def test_create_native_child_folder_passes_parent_to_folder_table(monkeypatch):
-    monkeypatch.setattr(dsh_web, "_embedded_model_metadata", lambda *_args: {
+    monkeypatch.setattr(dsh_web, "_embedded_model_directory_scope", lambda *_args: {
         "cache_key": "existing-owner-key", "cache_revision": "existing-authorized-revision",
     })
     context = _model_context()
@@ -1194,6 +1239,7 @@ def test_prompt_admission_conflict_happens_before_draft_materialization(monkeypa
 
     monkeypatch.setattr(dsh_web, "ENABLE_AGENT_RUNTIME", True)
     monkeypatch.setattr(dsh_web, "_resolve_chat_context", lambda *_args: context)
+    monkeypatch.setattr(dsh_web.Agents, "get_draft_session_by_route_id", lambda *_args: context.session)
     monkeypatch.setattr(dsh_web, "_active_dsh_run_for_context", lambda *_args: None)
     monkeypatch.setattr(dsh_web, "_model_for_chat", lambda *_args: ("flash-alias", {}))
     monkeypatch.setattr(
@@ -1252,6 +1298,7 @@ def test_prompt_enqueue_failure_invokes_exact_draft_rollback(monkeypatch):
 
     monkeypatch.setattr(dsh_web, "ENABLE_AGENT_RUNTIME", True)
     monkeypatch.setattr(dsh_web, "_resolve_chat_context", lambda *_args: context)
+    monkeypatch.setattr(dsh_web.Agents, "get_draft_session_by_route_id", lambda *_args: context.session)
     monkeypatch.setattr(dsh_web, "_active_dsh_run_for_context", lambda *_args: None)
     monkeypatch.setattr(dsh_web, "_model_for_chat", lambda *_args: ("flash-alias", {}))
     monkeypatch.setattr(
@@ -1337,6 +1384,7 @@ def test_first_prompt_waits_for_native_admission_after_one_enqueue(monkeypatch):
 
     monkeypatch.setattr(dsh_web, "ENABLE_AGENT_RUNTIME", True)
     monkeypatch.setattr(dsh_web, "_resolve_chat_context", lambda *_args: context)
+    monkeypatch.setattr(dsh_web.Agents, "get_draft_session_by_route_id", lambda *_args: context.session)
     monkeypatch.setattr(dsh_web, "_active_dsh_run_for_context", lambda *_args: None)
     monkeypatch.setattr(dsh_web, "_model_for_chat", lambda *_args: ("flash-alias", {}))
     monkeypatch.setattr(
@@ -1407,7 +1455,7 @@ def test_workspace_open_keeps_a_browser_draft_ephemeral(monkeypatch):
     monkeypatch.setattr(dsh_web, "_materialize_dsh_draft", materialize)
     monkeypatch.setattr(
         dsh_web,
-        "_embedded_model_metadata",
+        "_embedded_model_directory_scope",
         lambda *_args: {"cache_key": "owner-a", "cache_revision": "authorized-a"},
     )
     monkeypatch.setattr(
@@ -1845,6 +1893,39 @@ def test_embedded_model_metadata_is_ready_before_directory_rpc(monkeypatch):
     assert "wanghEmbeddedFetch" not in html
     assert "wangh:dsh:prompt-accepted" not in html
     assert html.index("window.__DSH_MODEL_IDENTITY__") < html.index("</head>")
+
+
+def test_directory_scope_preserves_authorized_revision_without_display_work(monkeypatch):
+    models = {
+        "flash-alias": {"id": "flash-alias", "name": "Flash", "urlIdx": 1, "api_type": "responses"},
+        "pro-alias": {"id": "pro-alias", "name": "Pro", "urlIdx": 1, "api_type": "responses"},
+    }
+    request = _request(models)
+    user = _user()
+    authorized = dict(models)
+    calls = []
+
+    def catalog(given_request, given_user, *, include_images):
+        assert (given_request, given_user, include_images) == (request, user, True)
+        calls.append(given_user.id)
+        return authorized
+
+    monkeypatch.setattr(dsh_web, "_authorized_model_catalog", catalog)
+    metadata = dsh_web._embedded_model_metadata(request, user, _model_context())
+    assert calls == [user.id]
+    expected = {key: metadata[key] for key in ("cache_key", "cache_revision")}
+    monkeypatch.setattr(dsh_web, "_model_icon_url", lambda *_args: pytest.fail("Directory scope must not construct icons"))
+    assert dsh_web._embedded_model_directory_scope(request, user) == expected
+
+    authorized.pop("pro-alias")
+    reduced = dsh_web._embedded_model_directory_scope(request, user)
+    assert reduced["cache_key"] == expected["cache_key"]
+    assert reduced["cache_revision"] != expected["cache_revision"]
+
+    user.id = "user-b"
+    other_owner = dsh_web._embedded_model_directory_scope(request, user)
+    assert other_owner["cache_key"] != reduced["cache_key"]
+    assert other_owner["cache_revision"] == reduced["cache_revision"]
 
 
 def test_initial_model_selection_uses_managed_route_without_unvalidated_user_effort(
@@ -4308,7 +4389,8 @@ def test_workspace_replacement_restores_choices_and_keeps_retry_state(monkeypatc
 
 @pytest.mark.parametrize("folder_id", [None, "folder-project"])
 @pytest.mark.parametrize("mode", ["minimal", "standard"])
-def test_draft_folder_switch_carries_native_settings(monkeypatch, _workspace_project, folder_id, mode):
+@pytest.mark.parametrize("native_created", [False, True])
+def test_draft_folder_switch_preserves_native_settings(monkeypatch, _workspace_project, folder_id, mode, native_created):
     import time
     draft_id = "draft-" + "f" * 32
     user = _user()
@@ -4317,10 +4399,13 @@ def test_draft_folder_switch_carries_native_settings(monkeypatch, _workspace_pro
         "model_id": "flash-alias", "protocol": "responses", "project_id": prior_project,
         "workspace_folder_id": "folder-project" if prior_project else None,
         "workspace_root": dsh_web.conversation_workspace_path(prior_project, user.id, draft_id),
-        "harness_session_id": "old-native", "native_harness_session_id": "old-native",
+        "harness_session_id": "old-native",
         "agent_mode": mode, "agent_preset": mode,
         "updated_at": time.time(),
     }
+    if native_created:
+        state["native_harness_session_id"] = "old-native"
+    native_root = state["workspace_root"]
     monkeypatch.setattr(dsh_web, "_draft_contexts", {(user.id, draft_id): state})
     monkeypatch.setattr(dsh_web.Chats, "get_chat_by_id", lambda *_: None)
     monkeypatch.setattr(dsh_web.Chats, "get_chat_owner_id", lambda *_: None)
@@ -4345,14 +4430,20 @@ def test_draft_folder_switch_carries_native_settings(monkeypatch, _workspace_pro
 
     result = asyncio.run(exercise())
     assert result["folderId"] == folder_id
-    assert result["sessionId"] != "old-native"
+    assert result["sessionId"] == "old-native"
+    assert result["root"] == native_root
+    assert result["chatId"] == draft_id and result["chatPath"] == "/"
     assert state["agent_mode"] == mode
-    assert state["workspace_initialization"] == {"session_id": result["sessionId"], "values": values}
-    assert calls == ["session.projections", "workspace.archiveSession"]
+    assert state["model_id"] == "flash-alias"
+    assert state["workspace_folder_selected"] is True
+    assert state.get("native_harness_session_id") == ("old-native" if native_created else None)
+    assert "workspace_initialization" not in state
+    assert calls == []
+    assert dsh_web._ephemeral_draft_context(user, draft_id, None).session["context_state"]["workspace_folder_selected"] is True
 
 
 def test_concurrent_draft_folder_selection_reuses_the_committed_binding(monkeypatch, _workspace_project):
-    """Repeated selection waits for the first commit and preserves its settings."""
+    """Repeated selection waits for materialization and keeps the native identity."""
     import time
 
     draft_id = "draft-" + "b" * 32
@@ -4378,27 +4469,22 @@ def test_concurrent_draft_folder_selection_reuses_the_committed_binding(monkeypa
         "modelSelection": {"next": {"provider": "managed", "model": "flash-alias", "reasoningEffort": "high"}},
         "enabledTools": {"tools": ["read"], "subagentsEnabled": False},
     }
+    pending = {"session_id": "old-native", "values": values}
+    state["workspace_initialization"] = pending
     calls = []
 
     async def exercise():
-        entered = asyncio.Event()
-        release = asyncio.Event()
-
         async def rpc(_target, method, payload, *, rpc_id):
-            calls.append((method, payload))
-            if method == "session.projections":
-                entered.set()
-                await release.wait()
-                return {"asOfSeq": 3, "values": values}
-            assert method == "workspace.archiveSession"
-            return {}
+            pytest.fail("folder filing must not contact native DSH")
 
         monkeypatch.setattr(dsh_web, "_target_rpc", rpc)
+        lock = dsh_web._draft_materialization_locks.setdefault((user.id, draft_id), asyncio.Lock())
+        await lock.acquire()
         first = asyncio.create_task(dsh_web.bind_dsh_chat_workspace(request, draft_id, user))
-        await entered.wait()
         repeated = asyncio.create_task(dsh_web.bind_dsh_chat_workspace(request, draft_id, user))
         await asyncio.sleep(0)
-        release.set()
+        assert not first.done() and not repeated.done()
+        lock.release()
         results = await asyncio.gather(first, repeated)
         await asyncio.gather(*dsh_web._workspace_archive_tasks)
         return results
@@ -4409,16 +4495,14 @@ def test_concurrent_draft_folder_selection_reuses_the_committed_binding(monkeypa
     assert first["modelDirectoryRevision"] == "existing-authorized-revision"
     assert first["reload"] is False
     assert first["chatId"] == draft_id and first["chatPath"] == "/"
-    assert first["sessionId"] != "old-native"
-    assert state["workspace_initialization"] == {"session_id": first["sessionId"], "values": values}
-    assert calls == [
-        ("session.projections", {"sessionId": "old-native"}),
-        ("workspace.archiveSession", {"sessionId": "old-native"}),
-    ]
+    assert first["sessionId"] == "old-native"
+    assert state["workspace_initialization"] == pending
+    assert calls == []
 
 
 @pytest.mark.parametrize("winner", ["prompt", "binding"])
-def test_first_prompt_and_folder_binding_cannot_replace_an_admitted_root(monkeypatch, _workspace_project, winner):
+@pytest.mark.parametrize("folder_id", ["folder-project", "folder-owned"])
+def test_first_prompt_and_folder_binding_cannot_replace_an_admitted_root(monkeypatch, _workspace_project, winner, folder_id):
     import time
 
     draft_id = "draft-" + "c" * 32
@@ -4444,23 +4528,16 @@ def test_first_prompt_and_folder_binding_cannot_replace_an_admitted_root(monkeyp
     monkeypatch.setattr(dsh_web, "_model_for_chat", lambda *_a: ("flash-alias", {}))
     monkeypatch.setattr(dsh_web, "_resolve_target", lambda *_a, **_k: asyncio.sleep(0, result=None))
     old_context = dsh_web._ephemeral_draft_context(user, draft_id, None)
-    binding_request = SimpleNamespace(json=lambda: asyncio.sleep(0, result={"folderId": "folder-project", "projectId": None}))
+    folders = dsh_web.Folders.get_folders_by_user_id(user.id)
+    folders.append(SimpleNamespace(id="folder-owned", name="Owned", parent_id=None, meta={}))
+    monkeypatch.setattr(dsh_web.Folders, "get_folders_by_user_id", lambda *_a: folders)
+    binding_request = SimpleNamespace(json=lambda: asyncio.sleep(0, result={"folderId": folder_id, "projectId": None}))
 
     async def exercise():
-        history_entered = asyncio.Event()
         files_entered = asyncio.Event()
-        release_history = asyncio.Event()
         release_files = asyncio.Event()
         materializing = asyncio.Event()
-
-        async def rpc(_target, method, payload, *, rpc_id):
-            if method == "session.projections":
-                history_entered.set()
-                if winner == "prompt":
-                    await release_history.wait()
-                return {"asOfSeq": 3, "values": {}}
-            assert method == "workspace.archiveSession"
-            return {}
+        release_materialization = asyncio.Event()
 
         async def commit(_request, _user, _context, _session_id, content):
             files_entered.set()
@@ -4473,38 +4550,47 @@ def test_first_prompt_and_folder_binding_cannot_replace_an_admitted_root(monkeyp
             return SimpleNamespace(id="admitted-run"), False
 
         async def materialize(context, _user, _model_id):
-            materializing.set()
             async with dsh_web._draft_materialization_locks.setdefault((user.id, draft_id), asyncio.Lock()):
+                materializing.set()
+                await release_materialization.wait()
                 return context
 
         async def accepted(*_args):
             return dsh_web._rpc_ok("prompt", {"accepted": True})
 
-        monkeypatch.setattr(dsh_web, "_target_rpc", rpc)
+        async def prepare_workspace(_request, _user, context):
+            # Successful file preparation can refresh a retained receipt
+            # context. It must not erase the prompt's original folder snapshot.
+            latest = dsh_web._ephemeral_draft_context(user, draft_id, None)
+            context.session["context_state"] = dict(latest.session["context_state"])
+            return latest.workspace_root
+
         monkeypatch.setattr(dsh_web, "_commit_native_prompt_files", commit)
+        monkeypatch.setattr(dsh_web, "_prepare_execution_workspace", prepare_workspace)
         monkeypatch.setattr(dsh_web, "prepare_agent_run", prepare)
         monkeypatch.setattr(dsh_web, "_materialize_dsh_draft", materialize)
         monkeypatch.setattr(dsh_web, "_wait_for_prompt_admission", accepted)
         envelope = {"type": "client-request", "rpcId": "prompt", "method": "session.prompt", "payload": {
             "sessionId": "old-native", "requestId": "prompt", "mode": "queue", "content": [{"type": "text", "text": "hello"}],
         }}
+        prompt = asyncio.create_task(dsh_web._handoff_scoped_prompt(SimpleNamespace(), user, old_context, envelope))
         if winner == "prompt":
-            binding = asyncio.create_task(dsh_web.bind_dsh_chat_workspace(binding_request, draft_id, user))
-            await history_entered.wait()
-            prompt = asyncio.create_task(dsh_web._handoff_scoped_prompt(SimpleNamespace(), user, old_context, envelope))
-            await materializing.wait()
+            await asyncio.wait_for(materializing.wait(), 1)
             assert admitted == ["old-native"]
-            release_history.set()
+            binding = asyncio.create_task(dsh_web.bind_dsh_chat_workspace(binding_request, draft_id, user))
+            await asyncio.sleep(0)
+            release_materialization.set()
             with pytest.raises(HTTPException) as refused:
                 await binding
             assert refused.value.status_code == 409
             assert state["harness_session_id"] == "old-native"
+            assert state["workspace_folder_id"] is None
             assert json.loads((await prompt).body)["result"]["ok"] is True
         else:
-            prompt = asyncio.create_task(dsh_web._handoff_scoped_prompt(SimpleNamespace(), user, old_context, envelope))
-            await files_entered.wait()
+            await asyncio.wait_for(files_entered.wait(), 1)
             result = await dsh_web.bind_dsh_chat_workspace(binding_request, draft_id, user)
-            assert result["sessionId"] != "old-native"
+            assert result["sessionId"] == "old-native"
+            assert result["folderId"] == folder_id
             release_files.set()
             assert json.loads((await prompt).body)["result"]["ok"] is False
             assert admitted == []

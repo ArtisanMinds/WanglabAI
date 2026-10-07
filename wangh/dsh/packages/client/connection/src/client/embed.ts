@@ -45,6 +45,7 @@ export interface DshEmbeddedTarget {
   workspaceRoot: string
   modelId: string
   isImageModel?: boolean
+  /** Host title when supplied; omission preserves an unchanged Session's title. */
   chatTitle?: string
   /** The host route represents an unmaterialized, empty conversation. */
   blank: boolean
@@ -157,6 +158,10 @@ export function setDshEmbeddedTarget(target: DshEmbeddedTarget): boolean {
   const host = globals()
   const transportChanged = host.__DSH_BASE_PATH__ !== target.basePath
     || host.__DSH_SESSION_ID__ !== target.sessionId
+  const identity = host.__DSH_MODEL_IDENTITY__
+  const model = typeof identity === 'object' && identity !== null ? identity as Record<string, unknown> : undefined
+  const modelChanged = transportChanged || model?.model !== target.modelId
+    || (target.isImageModel !== undefined && (model?.isImageModel === true) !== target.isImageModel)
   host.__DSH_BASE_PATH__ = target.basePath
   // All upstream Remote and file transports use the document-relative API.
   // Retarget that one base rather than wrapping Fetch in each UI plugin.
@@ -169,8 +174,10 @@ export function setDshEmbeddedTarget(target: DshEmbeddedTarget): boolean {
   host.__WANGH_WORKSPACE__ = target.workspace
   host.__DSH_MODEL_DIRECTORY_CACHE_KEY__ = target.modelDirectory?.cacheKey
   host.__DSH_MODEL_DIRECTORY_REVISION__ = target.modelDirectory?.revision
-  setDshEmbeddedChatTitle(target.chatTitle)
-  updateDshEmbeddedModelMetadata(target.sessionId, { provider: 'wangh', model: target.modelId, isImageModel: target.isImageModel })
+  if (transportChanged || target.chatTitle !== undefined) setDshEmbeddedChatTitle(target.chatTitle)
+  if (modelChanged) {
+    updateDshEmbeddedModelMetadata(target.sessionId, { provider: 'wangh', model: target.modelId, isImageModel: target.isImageModel })
+  }
   return transportChanged
 }
 

@@ -345,8 +345,8 @@ class UiWorkspaceService extends Service implements UiWorkspace {
         activation = undefined
         return
       }
-      if (activation?.generation === generation && activation.id === id && activation.cwd === cwd
-        && !navigation.signal.aborted) {
+      if (activation?.generation === generation && activation.id === id && !navigation.signal.aborted) {
+        activation.cwd = cwd
         if (activation.ready) acknowledge(id, cwd)
         return
       }
@@ -384,14 +384,14 @@ class UiWorkspaceService extends Service implements UiWorkspace {
         if (draft !== undefined) this.openSession(id)
         loadedId = id
         current.ready = true
-        acknowledge(id, cwd)
+        acknowledge(id, current.cwd)
       })().catch((error: unknown) => {
         if (signal.aborted) return
         if (activation === current) activation = undefined
         const message = error instanceof Error ? error.message : String(error)
         publish('wangh:dsh:runtime-state', { sessionId: id, ready: false, error: message })
         if (requestId !== undefined) publish(DSH_EMBEDDED_REBOUND_MESSAGE, {
-          requestId, sessionId: id, workspaceRoot: cwd, error: message,
+          requestId, sessionId: id, workspaceRoot: current.cwd, error: message,
         })
       })
     }

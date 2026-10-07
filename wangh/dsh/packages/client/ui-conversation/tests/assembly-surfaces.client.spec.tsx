@@ -13,7 +13,7 @@ import {
   RemoteError, SlotTestRuntime, usePinnedBrowserLanguages, stubConfigForm,
 } from '@deepseek-ai/dsh-client-test-runtime'
 import { InputHub } from '../src/client/input/hub.ts'
-import { apply, inject, type EmptyWorkspaceOwnerProps } from '@deepseek-ai/dsh-client-ui-conversation/client'
+import { apply, inject, type ConvViewProps, type EmptyWorkspaceOwnerProps } from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { WorkspaceId } from '@deepseek-ai/dsh-workspace/types'
 
@@ -80,7 +80,7 @@ function WorkspaceProbe({ open }: EmptyWorkspaceOwnerProps) {
   )
 }
 
-async function bench(opts?: { blank?: boolean }) {
+async function bench(opts?: { blank?: boolean; loadOlder?: ISession['loadOlder'] }) {
   const runtime = await SlotTestRuntime.create()
   const openSession = provideWorkspaceNavigation(runtime)
   runtime.remote.provideNamespaces({ session: {} })
@@ -93,7 +93,7 @@ async function bench(opts?: { blank?: boolean }) {
     summary: { title: 'S', displayTitle: 'S', cwd: '/proj' },
     ...(opts?.blank === true ? { snapshot: { blank: true } } : {}),
     session: {
-      loadOlder: vi.fn<ISession['loadOlder']>(),
+      loadOlder: opts?.loadOlder ?? vi.fn<ISession['loadOlder']>(),
       prompt: vi.fn<ISession['prompt']>(async () => ({ ok: true, value: { accepted: true } })),
     },
   })
@@ -103,12 +103,72 @@ async function bench(opts?: { blank?: boolean }) {
   return runtime
 }
 
+function ChatInspectionProbe({ inspectCall }: ConvViewProps) {
+  return <button onClick={() => { inspectCall?.('call-1') }}>Inspect</button>
+}
+
+function TrajectoryInspectionProbe({ viewRequest }: ConvViewProps) {
+  return <div data-testid="trajectory-view">{viewRequest?.focus}</div>
+}
+
+describe('embedded inspection navigation', () => {
+  it.each([false, true])('returns from tool inspection to Chat without rebinding or reading history (readonly=%s)', async (readOnly) => {
+    vi.stubGlobal('__DSH_EMBEDDED__', true)
+    vi.stubGlobal('__DSH_READ_ONLY__', readOnly)
+    vi.stubGlobal('__DSH_WORKSPACE_ROOT__', '/proj')
+    const loadOlder = vi.fn<ISession['loadOlder']>()
+    const runtime = await bench({ loadOlder })
+    runtime.ctx.uiConversation.views.register({
+      target: 'trajectory',
+      toolCallFocus: callId => `tool:${callId}`,
+      create: () => ({ empty: null, replace: () => null, apply: () => null }),
+    })
+    runtime.slots.register({ name: 'conversation.view', id: 'chat', order: 0, label: '对话' }, ChatInspectionProbe)
+    const removeTrajectory = runtime.slots.register(
+      { name: 'conversation.view', id: 'trajectory', order: 10, label: '轨迹' }, TrajectoryInspectionProbe,
+    )
+    await runtime.flush()
+    const view = runtime.renderRoot()
+    const binding = runtime.ctx.uiConversation.binding(SID)
+    const conversation = runtime.sessions.scope(SID)!.get('conversation')!
+    const shell = (conversation.input as InputHub).shell(SID)
+    const editor = view.container.querySelector('[data-composer-input]')
+    const body = view.container.querySelector('[data-conversation-scroll]')
+    act(() => { shell.setDraft('retained draft') })
+
+    expect(view.getByRole('tab', { name: '对话' }).getAttribute('aria-selected')).toBe('true')
+    expect(view.queryByRole('navigation', { name: '会话层级' })).toBeNull()
+    expect(view.container.querySelector('[data-conversation-header-leading]')).toBeNull()
+    expect(view.container.querySelector('[data-conversation-header-corner]')).toBeNull()
+    fireEvent.click(view.getByRole('button', { name: 'Inspect' }))
+    expect(view.getByTestId('trajectory-view').textContent).toBe('tool:call-1')
+    expect(view.getByRole('tab', { name: '轨迹' }).getAttribute('aria-selected')).toBe('true')
+
+    fireEvent.click(view.getByRole('tab', { name: '对话' }))
+    expect(view.getByRole('button', { name: 'Inspect' })).toBeTruthy()
+    expect(view.queryByTestId('trajectory-view')).toBeNull()
+    expect(view.getByRole('tab', { name: '对话' }).getAttribute('aria-selected')).toBe('true')
+    expect(runtime.ctx.uiConversation.binding(SID)).toBe(binding)
+    expect((conversation.input as InputHub).shell(SID)).toBe(shell)
+    expect(shell.snapshot.draft).toBe('retained draft')
+    expect(view.container.querySelector('[data-composer-input]')).toBe(editor)
+    expect(view.container.querySelector('[data-conversation-scroll]')).toBe(body)
+    expect(loadOlder).not.toHaveBeenCalled()
+
+    act(() => { removeTrajectory() })
+    await runtime.flush()
+    expect(view.queryByRole('tablist')).toBeNull()
+    expect(view.queryByRole('navigation', { name: '会话层级' })).toBeNull()
+    await runtime.dispose()
+  })
+})
+
 describe('resident composer', () => {
   it('renders the locked view state while no session exists at all', async () => {
     const runtime = await SlotTestRuntime.create()
     provideWorkspaceNavigation(runtime)
     runtime.remote.provideNamespaces({ session: {} })
-  runtime.ctx.provide('configForms', { embeddedPreferences: createEmbeddedPreferences(), developerTools: { enabled: createSnapshotStore(true) }, get: () => stubConfigForm().scope } as never)
+    runtime.ctx.provide('configForms', { embeddedPreferences: createEmbeddedPreferences(), developerTools: { enabled: createSnapshotStore(true) }, get: () => stubConfigForm().scope } as never)
     const locale = new LocaleRuntime(runtime.ctx)
     runtime.ctx.provide('locale', locale)
     runtime.slots.installLocale(locale)
@@ -136,7 +196,7 @@ describe('resident composer', () => {
     const runtime = await SlotTestRuntime.create()
     const openSession = provideWorkspaceNavigation(runtime)
     runtime.remote.provideNamespaces({ session: {} })
-  runtime.ctx.provide('configForms', { embeddedPreferences: createEmbeddedPreferences(), developerTools: { enabled: createSnapshotStore(true) }, get: () => stubConfigForm().scope } as never)
+    runtime.ctx.provide('configForms', { embeddedPreferences: createEmbeddedPreferences(), developerTools: { enabled: createSnapshotStore(true) }, get: () => stubConfigForm().scope } as never)
     const locale = new LocaleRuntime(runtime.ctx)
     runtime.ctx.provide('locale', locale)
     runtime.slots.installLocale(locale)
@@ -204,7 +264,7 @@ describe('prompt rejection through the assembled composer', () => {
     const runtime = await SlotTestRuntime.create()
     const openSession = provideWorkspaceNavigation(runtime)
     runtime.remote.provideNamespaces({ session: {} })
-  runtime.ctx.provide('configForms', { embeddedPreferences: createEmbeddedPreferences(), developerTools: { enabled: createSnapshotStore(true) }, get: () => stubConfigForm().scope } as never)
+    runtime.ctx.provide('configForms', { embeddedPreferences: createEmbeddedPreferences(), developerTools: { enabled: createSnapshotStore(true) }, get: () => stubConfigForm().scope } as never)
     const locale = new LocaleRuntime(runtime.ctx)
     runtime.ctx.provide('locale', locale)
     runtime.slots.installLocale(locale)

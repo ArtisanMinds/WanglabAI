@@ -403,7 +403,38 @@ describe('Hero chrome', () => {
 })
 
 describe('ConversationRoot resident composer', () => {
-  it.each([false, true])('keeps history visible and mounts the whole composer only for editable embedded documents (readonly=%s)', readOnly => {
+  it('keeps only the existing view switch in an embedded started Session', () => {
+    vi.stubGlobal('__DSH_EMBEDDED__', true)
+    const b = mount(sessionSnapshotOf())
+    expect(b.view.getByRole('tablist')).toBeTruthy()
+    expect(b.slotCalls).not.toContain('conversation.header.leading')
+    expect(b.slotCalls).not.toContain('conversation.session.header.lineage')
+    expect(b.slotCalls).not.toContain('conversation.session.header.actions')
+    expect(b.slotCalls).not.toContain('conversation.session.header.utilities')
+    expect(b.slotCalls).not.toContain('conversation.session.header.corner')
+    expect(b.view.container.querySelector('header')?.hasAttribute('data-window-drag')).toBe(false)
+  })
+
+  it('omits embedded tabs while blank or only Chat is available', () => {
+    vi.stubGlobal('__DSH_EMBEDDED__', true)
+    const blank = mount(sessionSnapshotOf({ blank: true }))
+    expect(blank.view.container.querySelector('header')).toBeNull()
+    expect(blank.view.queryByRole('tablist')).toBeNull()
+    blank.view.unmount()
+    const chat = mount(sessionSnapshotOf(), undefined, undefined, { viewTabs: [{ id: 'chat', label: 'Chat' }] })
+    expect(chat.view.queryByRole('tablist')).toBeNull()
+    expect(chat.view.container.querySelector('header')?.children).toHaveLength(0)
+  })
+
+  it('keeps the embedded switch visible while Trajectory is the active sole View', () => {
+    vi.stubGlobal('__DSH_EMBEDDED__', true)
+    const b = mount(sessionSnapshotOf(), undefined, undefined, { viewTabs: [{ id: 'trajectory', label: 'Trajectory' }] })
+    expect(b.view.queryByRole('tablist')).toBeNull()
+    act(() => { b.store.actions.setView('trajectory') })
+    expect(b.view.getByRole('tab', { name: 'Trajectory' }).getAttribute('aria-selected')).toBe('true')
+  })
+
+  it.each([false, true])('keeps history visible and mounts the whole composer only for editable embedded documents (readonly=%s)', (readOnly) => {
     vi.stubGlobal('__DSH_EMBEDDED__', true)
     vi.stubGlobal('__DSH_READ_ONLY__', readOnly)
     vi.stubGlobal('__DSH_WORKSPACE_ROOT__', '/home/user/workspace/current-chat')
@@ -453,7 +484,7 @@ describe('ConversationRoot resident composer', () => {
     expect(b.view.getByRole('textbox').getAttribute('contenteditable')).toBe('false')
   })
 
-  it.each(['adjudicating', 'submitting'] as const)('disables the embedded folder picker while the first prompt is %s', phase => {
+  it.each(['adjudicating', 'submitting'] as const)('disables the embedded folder picker while the first prompt is %s', (phase) => {
     vi.stubGlobal('__DSH_EMBEDDED__', true)
     vi.stubGlobal('__DSH_WORKSPACE_ROOT__', '/home/user/workspace/current-chat')
     const b = mount(sessionSnapshotOf({ blank: true }), [])

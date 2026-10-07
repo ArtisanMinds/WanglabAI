@@ -455,6 +455,18 @@ describe('composer stats pills', () => {
     expect(view.getByText('7 turns 44 steps')).toBeTruthy()
   })
 
+  it('shows settled reasoning as part of output without adding it to the conversation total', () => {
+    const { source } = makeSource()
+    const useBilling: StatPillProps['useBilling'] = selector => selector({ state: 'settled', turn: 1,
+      turnCost: '0.01', turnCosts: { '1': '0.01' }, conversationCost: '0.01', currency: 'CNY',
+      conversationUsage: { uncachedInputTokens: 120, cacheReadTokens: 30, cacheWriteTokens: 0,
+        outputTokens: 16, reasoningTokens: 6, totalTokens: 166 } })
+    const view = render(<UsagePill {...props(source, { tokenUsage: USAGE })} useBilling={useBilling} />)
+    expect(view.getByRole('button').textContent).toBe('166 tok·Cache hit 20%')
+    fireEvent.click(view.getByRole('button'))
+    expect(view.getByRole('dialog').textContent).toContain('Output16 tok (6 tok reasoning)')
+  })
+
   it('renders whole-log speed and dialog figures from the projection, not the loaded window', () => {
     // The 加载更早 hazard beyond counts: the pill's speed segment and the
     // dialog's time split, TTFT, and throughput must not grow per loaded page

@@ -630,6 +630,19 @@ export class Session implements SessionFace {
         if (generation !== this.openGeneration || this.events !== events) return
         this.acceptEventChange(change)
       },
+      carrierFailed: () => {
+        if (generation !== this.openGeneration || this.events !== events) return
+        this.openState = 'loading'
+        this.notifier.markDirty()
+        // Gateway keeps this logical stream and reopens its physical source.
+        // Reacquisition must wait for that replacement, not start another follow.
+        if (this.openPromise !== null) return
+        const promise = this.waitForStreamOpening(events).finally(() => {
+          if (this.openPromise === promise) this.openPromise = null
+        })
+        this.openPromise = promise
+        void promise.catch(() => {})
+      },
       failed: (error) => {
         this.failEventStream(events, generation, error)
       },
@@ -650,6 +663,31 @@ export class Session implements SessionFace {
     }
   }
 
+  /** Await the existing stream's replacement or terminal result through its published state. */
+  private waitForStreamOpening(events: SessionEventStream): Promise<void> {
+    return new Promise<void>((resolve, reject) => {
+      let unsubscribe: (() => void) | undefined
+      const finish = (error?: Error): void => {
+        unsubscribe?.()
+        events.signal.removeEventListener('abort', aborted)
+        if (error === undefined) resolve()
+        else reject(error)
+      }
+      const inspect = (): void => {
+        if (this.openState === 'error') finish()
+        else if (this.events !== events) finish(new Error('Session history stream was replaced', { cause: events.signal.reason }))
+        else if (this.openState === 'open') finish()
+      }
+      // Gateway closes the iterator before its terminal domain error is published.
+      // An aborted owned stream still loading waits for that existing error sink.
+      const aborted = (): void => { inspect() }
+      unsubscribe = this.subscribe(inspect)
+      events.signal.addEventListener('abort', aborted, { once: true })
+      if (events.signal.aborted) aborted()
+      else inspect()
+    })
+  }
+
   /** Apply one contiguous journal update already reconciled by the Remote stream. */
   private acceptEventChange(change: SessionJournalChange): void {
     switch (change.type) {
@@ -661,6 +699,9 @@ export class Session implements SessionFace {
           change.page.projections === undefined ? undefined : projectionsBaseline(change.page.projections),
           change.page.assistantStream,
         )
+        this.openState = 'open'
+        this.openError = null
+        this.notifier.markDirty()
         return
       case 'prepend':
         this.prependWindow(change.entries, change.hasMore)

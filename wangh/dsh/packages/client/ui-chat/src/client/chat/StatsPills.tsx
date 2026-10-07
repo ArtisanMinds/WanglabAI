@@ -331,7 +331,14 @@ export const UsagePill = memo(function UsagePill({ useProjection, useBilling, us
           </>
         )}
         <dt>{t('message.turnUsage.output')}</dt>
-        <dd>{exactCount(usage.outputTokens, t)}</dd>
+        <dd>
+          {exactCount(usage.outputTokens, t)}
+          {usage.reasoningTokens !== undefined && (
+            <span className={dialogCss.reasoning}>
+              {t('message.turnUsage.reasoning', { tokens: exactCount(usage.reasoningTokens, t) })}
+            </span>
+          )}
+        </dd>
       </dl>
       {/* jscpd:ignore-end */}
     </DialogPill>

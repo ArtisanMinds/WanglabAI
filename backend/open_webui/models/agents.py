@@ -123,6 +123,8 @@ def _settled_token_usage(
         "outputTokens": "output_tokens",
     }
     totals = dict.fromkeys(buckets, 0)
+    reasoning_total = 0
+    reasoning_complete = True
     counted = False
     for rank, item in receipts.values():
         if not rank[0]:
@@ -143,9 +145,24 @@ def _settled_token_usage(
             if not isinstance(value, int) or isinstance(value, bool) or value < 0:
                 return None
             totals[key] += value
+        reasoning = usage.get("reasoning_tokens")
+        if (
+            isinstance(reasoning, int)
+            and not isinstance(reasoning, bool)
+            and 0 <= reasoning <= usage["output_tokens"]
+        ):
+            reasoning_total += reasoning
+        else:
+            reasoning_complete = False
         counted = True
     # This is a displayed sum of disjoint buckets, never a billing estimate.
-    return {**totals, "totalTokens": sum(totals.values())} if counted else None
+    if not counted:
+        return None
+    return {
+        **totals,
+        "totalTokens": sum(totals.values()),
+        **({"reasoningTokens": reasoning_total} if reasoning_complete else {}),
+    }
 
 
 def _db_context(db: Optional[Session]):
@@ -1178,10 +1195,9 @@ class AgentsTable:
     ) -> Optional[AgentSessionModel]:
         """Resolve the one unmaterialized session owned by a browser draft route.
 
-        Workspace changes rotate the native DSH session id because its cwd is
-        immutable.  The route id remains stable so the OpenWebUI URL and local
-        draft state do not change while the browser opens the replacement
-        session in place.
+        Legacy native cwd changes can leave the session id different from the
+        browser route. Folder filing preserves the native identity/cwd; either
+        binding must still resolve through the stable draft route.
         """
 
         with _db_context(db) as session:
@@ -1208,6 +1224,7 @@ class AgentsTable:
         chat_id: str,
         user_id: str,
         project_id: Optional[int] = None,
+        workspace_folder_selected: bool = False,
         db: Optional[Session] = None,
     ) -> Optional[AgentSessionModel]:
         """Attach one runtime-only draft session to its first durable chat row.
@@ -1248,6 +1265,8 @@ class AgentsTable:
             state = copy.deepcopy(item.context_state or {})
             state.pop("draft_route_id", None)
             state.pop("workspace_folder_id", None)
+            if workspace_folder_selected:
+                state["workspace_folder_selected"] = True
             if state != (item.context_state or {}):
                 item.context_state = state
                 item.context_version += 1
@@ -1266,6 +1285,8 @@ class AgentsTable:
         draft_route_id: str,
         next_harness_session_id: str,
         workspace_root: Optional[str] = None,
+        workspace_folder_selected: bool = False,
+        expected_context_version: Optional[int] = None,
         db: Optional[Session] = None,
     ) -> Optional[AgentSessionModel]:
         """Bind an unmaterialized browser draft to an owned project.
@@ -1328,6 +1349,14 @@ class AgentsTable:
                     )
             if item is None:
                 return None
+            if workspace_folder_selected:
+                if (
+                    session.query(AgentRun.id).filter(AgentRun.session_id == item.id).first()
+                    is not None
+                ):
+                    raise AgentRunConflict("Workspace is locked after the first message", code="workspace-locked")
+                if expected_context_version is not None and item.context_version != expected_context_version:
+                    raise AgentRunConflict("Workspace changed in another browser session", code="workspace-changed")
             project = self._assert_project_access(
                 session, user_id=user_id, project_id=project_id
             )
@@ -1336,6 +1365,10 @@ class AgentsTable:
             item.project_id = project_id
             state = copy.deepcopy(item.context_state or {})
             state["draft_route_id"] = draft_route_id
+            if workspace_folder_selected:
+                state["workspace_folder_selected"] = True
+                if state.get("workspace_folder_id") != folder_id:
+                    state.pop("workspace_imported_root", None)
             state["workspace_root"] = conversation_workspace_path(
                 project_id, user_id, draft_route_id, workspace_root=workspace_root
             )

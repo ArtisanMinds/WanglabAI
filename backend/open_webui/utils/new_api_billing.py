@@ -405,11 +405,13 @@ def new_api_log_usage(log_entry: dict[str, Any]) -> dict[str, Any]:
         "outputTokens",
         "completion_tokens",
         "output_tokens",
-        "candidatesTokenCount",
-        "candidates_token_count",
         "completionTokenCount",
     )
-    completion = _as_int(completion_value)
+    candidates_value = (
+        _first_usage_value(sources, "candidatesTokenCount", "candidates_token_count")
+        if completion_value is None else None
+    )
+    completion = _as_int(completion_value if completion_value is not None else candidates_value)
 
     cache_value = _first_usage_value(
         sources,
@@ -444,6 +446,15 @@ def new_api_log_usage(log_entry: dict[str, Any]) -> dict[str, Any]:
         "reasoning_token_count",
         "thoughtsTokenCount",
     )
+    reasoning = _as_number(reasoning_value)
+    reasoning_tokens = (
+        int(reasoning)
+        if reasoning is not None and reasoning >= 0 and reasoning == reasoning.to_integral_value()
+        else None
+    )
+    # Raw Gemini candidates exclude thoughts; native/OpenAI output already includes them.
+    if candidates_value is not None and reasoning_tokens is not None:
+        completion += reasoning_tokens
     cache_write_tokens = _as_int(cache_write_value)
     input_total_value = _first_usage_value(sources, "input_tokens_total")
     semantic = _first_usage_value(sources, "usage_semantic")
@@ -470,9 +481,10 @@ def new_api_log_usage(log_entry: dict[str, Any]) -> dict[str, Any]:
         "cache_write_tokens": cache_write_tokens,
         "output_tokens": completion,
         "completion_tokens": completion,
-        "reasoning_tokens": _as_int(reasoning_value),
         "provider_usage": {"new_api_log": copy.deepcopy(log_entry)},
     }
+    if reasoning_tokens is not None:
+        usage["reasoning_tokens"] = reasoning_tokens
     # Preserve an explicitly reported total only.  New API logs commonly omit
     # it, and the migration contract forbids synthesizing it from buckets.
     total = _first_usage_value(

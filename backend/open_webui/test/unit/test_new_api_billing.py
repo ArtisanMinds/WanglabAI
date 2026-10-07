@@ -23,6 +23,23 @@ from open_webui.utils.credit.models import CompletionUsage
 from open_webui.utils.credit.usage import CreditDeduct
 
 
+def test_new_api_missing_reasoning_is_not_a_reported_zero():
+    usage = new_api_log_usage({"prompt_tokens": 20, "completion_tokens": 4, "total_tokens": 24})
+    assert "reasoning_tokens" not in usage
+    assert usage["total_tokens"] == 24
+    reported = new_api_log_usage({"prompt_tokens": 20, "completion_tokens": 4,
+                                  "completion_tokens_details": {"reasoning_tokens": 0}})
+    assert reported["reasoning_tokens"] == 0
+
+
+@pytest.mark.parametrize("reasoning", [None, -1, 1.5, True, "invalid"])
+def test_new_api_invalid_reasoning_does_not_invent_zero(reasoning):
+    usage = new_api_log_usage({"prompt_tokens": 20, "completion_tokens": 4,
+                               "completion_tokens_details": {"reasoning_tokens": reasoning}})
+    assert "reasoning_tokens" not in usage
+    assert usage["output_tokens"] == 4
+
+
 @pytest.mark.parametrize("model,expected", [
     ("gpt-6-sol", "0.2625"), ("gpt-6.1-sol", "0.2625"), ("deepseek-flash", "0.2625"),
     ("gpt-image-2.5", "0.25"), ("gpt-image-2.5-flare", "0.25"),
@@ -183,11 +200,12 @@ def test_new_api_log_usage_accepts_camel_case_and_nested_other_fields():
     )
 
     assert usage["prompt_tokens"] == 50
-    assert usage["completion_tokens"] == 10
+    assert usage["completion_tokens"] == 15
     assert usage["uncached_input_tokens"] == 20
     assert usage["cache_read_tokens"] == 30
     assert usage["reasoning_tokens"] == 5
     assert usage["total_tokens"] == 65
+    assert sum(usage[key] for key in ("uncached_input_tokens", "cache_read_tokens", "cache_write_tokens", "output_tokens")) == 65
     assert usage["new_api_quota"] == 1250
     assert usage["total_cost"] == 0.002625
 
@@ -267,10 +285,18 @@ def test_new_api_log_usage_reads_nested_gemini_usage_metadata():
 
     assert usage["uncached_input_tokens"] == 28
     assert usage["cache_read_tokens"] == 12
-    assert usage["output_tokens"] == 9
+    assert usage["output_tokens"] == 13
     assert usage["reasoning_tokens"] == 4
     assert usage["total_tokens"] == 53
+    assert sum(usage[key] for key in ("uncached_input_tokens", "cache_read_tokens", "cache_write_tokens", "output_tokens")) == 53
     assert usage["new_api_quota"] == 900
+
+
+def test_new_api_gemini_inclusive_completion_does_not_add_thoughts_again():
+    usage = new_api_log_usage({"prompt_tokens": 40, "completion_tokens": 13, "other": {
+        "usageMetadata": {"candidatesTokenCount": 9, "thoughtsTokenCount": 4}}})
+    assert usage["output_tokens"] == 13
+    assert usage["reasoning_tokens"] == 4
 
 
 def test_new_api_log_usage_accepts_cache_creation_alias_in_inclusive_logs():

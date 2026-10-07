@@ -27,6 +27,15 @@
   padding-bottom: 10px;
 }
 
+.headerEmbedded {
+  min-height: 0;
+  padding-top: 0;
+}
+
+.headerEmbedded:where(:not(:has(.tabs))) {
+  display: none;
+}
+
 /* Blank Sessions retain navigation controls without conversation title or tabs. */
 .headerBlank {
   min-height: 0;

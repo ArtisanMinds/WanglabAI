@@ -1,10 +1,13 @@
 """Retry physical deletion after the owning database transaction commits."""
 
 import asyncio
+import json
 import logging
 import time
 import uuid
 from types import SimpleNamespace
+
+from sqlalchemy import Text
 
 from open_webui.internal.db import get_db
 from open_webui.models.cleanup import CleanupJob
@@ -62,10 +65,31 @@ def _workspace_is_referenced(user_id: str, root: str) -> bool:
     from open_webui.models.agents import AgentSession
 
     with get_db() as db:
-        return db.query(AgentSession.id).filter(
+        # PostgreSQL JSON extraction validates unrelated escaped strings too.
+        # Restrict by the ordinary owner column and use the existing Python
+        # JSON decoder on raw text instead of evaluating JSON in SQL.
+        rows = db.query(AgentSession.context_state.cast(Text)).filter(
             AgentSession.user_id == user_id,
-            AgentSession.context_state["workspace_root"].as_string() == root,
-        ).first() is not None
+        )
+        for (raw_state,) in rows:
+            try:
+                state = json.loads(raw_state)
+            except (TypeError, ValueError, RecursionError):
+                return True  # An unreadable owned row may still reference it.
+            if not isinstance(state, dict):
+                return True
+            workspace_root = state.get("workspace_root")
+            if workspace_root is None:
+                continue
+            if not isinstance(workspace_root, str):
+                return True
+            try:
+                workspace_root.encode("utf-8")
+            except UnicodeEncodeError:
+                return True
+            if workspace_root == root:
+                return True
+        return False
 
 
 async def _process_job(app, job: dict) -> None:

@@ -19841,7 +19841,7 @@ index 50af09df13..cb42189d86 100644
      if (summary.projections !== undefined) this.applyListBlock(summary.sessionId, summary.projections)
    }
 diff --git a/packages/api/session-controller/src/client/sessions/session.ts b/packages/api/session-controller/src/client/sessions/session.ts
-index 284abc5656..765b74bf6a 100644
+index 284abc5656..b7d215d65d 100644
 --- a/packages/api/session-controller/src/client/sessions/session.ts
 +++ b/packages/api/session-controller/src/client/sessions/session.ts
 @@ -112,6 +112,7 @@ export class Session implements SessionFace {
@@ -19866,7 +19866,56 @@ index 284abc5656..765b74bf6a 100644
    /**
     * `api-session/error` relay: the outlet for live failures with no turn position.
     * @param message - the stringified error.
-@@ -646,6 +654,7 @@ export class Session implements SessionFace {
+@@ -622,6 +630,19 @@ export class Session implements SessionFace {
+         if (generation !== this.openGeneration || this.events !== events) return
+         this.acceptEventChange(change)
+       },
++      carrierFailed: () => {
++        if (generation !== this.openGeneration || this.events !== events) return
++        this.openState = 'loading'
++        this.notifier.markDirty()
++        // Gateway keeps this logical stream and reopens its physical source.
++        // Reacquisition must wait for that replacement, not start another follow.
++        if (this.openPromise !== null) return
++        const promise = this.waitForStreamOpening(events).finally(() => {
++          if (this.openPromise === promise) this.openPromise = null
++        })
++        this.openPromise = promise
++        void promise.catch(() => {})
++      },
+       failed: (error) => {
+         this.failEventStream(events, generation, error)
+       },
+@@ -642,16 +663,45 @@ export class Session implements SessionFace {
+     }
+   }
+ 
++  /** Await the existing stream's replacement or terminal result through its published state. */
++  private waitForStreamOpening(events: SessionEventStream): Promise<void> {
++    return new Promise<void>((resolve, reject) => {
++      let unsubscribe: (() => void) | undefined
++      const finish = (error?: Error): void => {
++        unsubscribe?.()
++        events.signal.removeEventListener('abort', aborted)
++        if (error === undefined) resolve()
++        else reject(error)
++      }
++      const inspect = (): void => {
++        if (this.openState === 'error') finish()
++        else if (this.events !== events) finish(new Error('Session history stream was replaced', { cause: events.signal.reason }))
++        else if (this.openState === 'open') finish()
++      }
++      // Gateway closes the iterator before its terminal domain error is published.
++      // An aborted owned stream still loading waits for that existing error sink.
++      const aborted = (): void => { inspect() }
++      unsubscribe = this.subscribe(inspect)
++      events.signal.addEventListener('abort', aborted, { once: true })
++      if (events.signal.aborted) aborted()
++      else inspect()
++    })
++  }
++
+   /** Apply one contiguous journal update already reconciled by the Remote stream. */
    private acceptEventChange(change: SessionJournalChange): void {
      switch (change.type) {
        case 'replace':
@@ -19874,7 +19923,16 @@ index 284abc5656..765b74bf6a 100644
          this.installWindow(
            change.entries,
            change.hasMore,
-@@ -891,6 +900,7 @@ export class Session implements SessionFace {
+           change.page.projections === undefined ? undefined : projectionsBaseline(change.page.projections),
+           change.page.assistantStream,
+         )
++        this.openState = 'open'
++        this.openError = null
++        this.notifier.markDirty()
+         return
+       case 'prepend':
+         this.prependWindow(change.entries, change.hasMore)
+@@ -891,6 +941,7 @@ export class Session implements SessionFace {
        sessionId: this.sessionId,
        pendingSubmissions: this.pendingSubmissions,
        running: this.running,
@@ -22287,7 +22345,7 @@ index 750407dd0f..16339e8716 100644
  
  <a id="understand-the-implementation"></a>
 diff --git a/packages/bundle/web-app/presets/minimal.patch.yml b/packages/bundle/web-app/presets/minimal.patch.yml
-index ee36823e27..24d592f456 100644
+index ee36823e27..b93344b063 100644
 --- a/packages/bundle/web-app/presets/minimal.patch.yml
 +++ b/packages/bundle/web-app/presets/minimal.patch.yml
 @@ -11,9 +11,40 @@
@@ -22296,8 +22354,9 @@ index ee36823e27..24d592f456 100644
              config:
 -              prefix: You are a helpful software engineer assistant.
 -              complete: true
+-              includeRuntimeContext: false
 +              prefix: You are WanglabAI, a helpful software engineer assistant in WangH.
-               includeRuntimeContext: false
++              includeRuntimeContext: true
 +          - id: tool-fs
 +            name: '@deepseek-ai/dsh-tool-fs'
 +          - id: tool-fs-search
@@ -22531,10 +22590,10 @@ index 0000000000..907d454069
 +`;
 diff --git a/packages/bundle/web-app/tests/minimal-capabilities.spec.ts b/packages/bundle/web-app/tests/minimal-capabilities.spec.ts
 new file mode 100644
-index 0000000000..6b329dcbee
+index 0000000000..64d644a91c
 --- /dev/null
 +++ b/packages/bundle/web-app/tests/minimal-capabilities.spec.ts
-@@ -0,0 +1,117 @@
+@@ -0,0 +1,141 @@
 +/** Shipped Chat composition through the Loader and the Session capability selector. */
 +import { fileURLToPath } from 'node:url'
 +import type { EntryOptions } from '@deepseek-ai/cordis-plugin-loader'
@@ -22558,9 +22617,10 @@ index 0000000000..6b329dcbee
 +import Compaction from '@deepseek-ai/dsh-compaction-basic'
 +import Pruner from '@deepseek-ai/dsh-compaction-tool-result-pruner'
 +import * as CommandCompact from '@deepseek-ai/dsh-command-compact'
-+import { renderPrompt } from '@deepseek-ai/dsh-system-prompt'
++import { SessionId } from '@deepseek-ai/dsh-session'
++import { renderContextSnapshot, renderPrompt } from '@deepseek-ai/dsh-system-prompt'
 +import { expect, it, onTestFinished } from 'vitest'
-+import { harness, agentOn } from '../../../preset/agent-preset-registry/tests/harness.ts'
++import { harness } from '../../../preset/agent-preset-registry/tests/harness.ts'
 +import { SessionCapabilities } from '../../../api/session-controller/src/capabilities.ts'
 +
 +it('loads native Chat schemas and guidance, filters optional search, and keeps one scoped identity', async () => {
@@ -22568,7 +22628,7 @@ index 0000000000..6b329dcbee
 +  onTestFinished(() => ctx.fiber.dispose())
 +  await ctx.plugin(FileSystem)
 +  await ctx.plugin(Subprocess)
-+  await ctx.plugin(SandboxPolicy)
++  await ctx.plugin(SandboxPolicy, { mode: 'workspace-write', workspaceRoot: '/fallback' })
 +  await ctx.plugin(Web)
 +  await ctx.plugin(Commands)
 +  await ctx.plugin(TokenMeter)
@@ -22588,27 +22648,41 @@ index 0000000000..6b329dcbee
 +  }
 +  for (const [name, plugin] of Object.entries(modules)) ctx.loader.builtins[name] = plugin
 +  // Resolve the shipped rows to their real source modules in this source-plane test.
-+  const sourceRows = (rows: EntryOptions[]): EntryOptions[] => rows.map(row => ({
-+    ...row,
-+    name: row.name !== undefined && row.name in modules ? `cordis:${row.name}` : row.name,
-+    config: row.group ? sourceRows(row.config as EntryOptions[])
-+      : row.name === '@deepseek-ai/dsh-agent-preset'
-+        ? { ...row.config, plugins: sourceRows(row.config.plugins) }
-+        : row.config,
-+  }))
++  const sourceRows = <T extends Preset.Config['plugins'][number]>(rows: readonly T[]): T[] => rows.map((row) => {
++    const source = {
++      ...row,
++      name: row.name !== undefined && row.name in modules ? `cordis:${row.name}` : row.name,
++    }
++    if (row.group) return { ...source, config: sourceRows(row.config as EntryOptions[]) }
++    if (row.name !== '@deepseek-ai/dsh-agent-preset') return source
++    const config = row.config as Preset.Config
++    return { ...source, config: { ...config, plugins: sourceRows(config.plugins) } }
++  })
 +  const rows = loadOverlayPatches('chat-capabilities', fileURLToPath(new URL('../presets/minimal.patch.yml', import.meta.url)))
 +    .flatMap(patch => patch.insert ?? [])
 +  const standard = loadOverlayPatches('chat-capabilities', fileURLToPath(new URL('../presets/standard.patch.yml', import.meta.url)))
 +    .flatMap(patch => patch.insert ?? [])[0]!
-+  // Mount Work's real compaction group beside the complete Chat preset to check realm isolation.
-+  const workCompaction = (standard.config.plugins as EntryOptions[]).filter(row => row.id === 'compaction')
++  // Mount Work's real persona and compaction beside Chat to check their policy and realm isolation.
++  const standardConfig = standard.config as Preset.Config
++  const chatConfig = rows[0]!.config as Preset.Config
++  const workCompaction = standardConfig.plugins.filter(row => row.id === 'compaction')
++  const workPlugins = standardConfig.plugins.filter(row => row.id === 'persona' || row.id === 'compaction')
 +  expect(workCompaction).toHaveLength(1)
-+  expect((rows[0]!.config.plugins as EntryOptions[]).filter(row => row.id === 'compaction')).toEqual(workCompaction)
-+  await ctx.loader.root.update(sourceRows([...rows, { ...standard, config: { ...standard.config, plugins: workCompaction } }]))
++  expect(chatConfig.plugins.filter(row => row.id === 'compaction')).toEqual(workCompaction)
++  await ctx.loader.root.update(sourceRows([...rows, { ...standard, config: { ...standardConfig, plugins: workPlugins } }]))
 +  await ctx.loader.await()
 +  expect(await ctx.agentPresets.resolve('minimal')).toEqual({ id: 'minimal' })
-+  const agent = await agentOn(ctx, 'chat-capabilities', 'minimal')
-+  const work = await agentOn(ctx, 'work-compaction', 'standard')
++  const agent = (await ctx.agents.create({
++    sessionId: SessionId('chat-capabilities'),
++    meta: { cwd: '/workspace/chat-private' },
++    setup: async (agentCtx) => { await ctx.agentPresets.mount(agentCtx, 'minimal') },
++  })).agent
++  const work = (await ctx.agents.create({
++    sessionId: SessionId('work-compaction'),
++    meta: { cwd: '/workspace/work-private' },
++    agentOptions: { provider: 'fixture', model: 'fixture' },
++    setup: async (agentCtx) => { await ctx.agentPresets.mount(agentCtx, 'standard') },
++  })).agent
 +  const chatCompaction = ctx.agentPresets.serviceFor(agent, 'compaction')
 +  const workEngine = ctx.agentPresets.serviceFor(work, 'compaction')
 +  expect(chatCompaction).toMatchObject({ config: { auto: true } })
@@ -22627,6 +22701,15 @@ index 0000000000..6b329dcbee
 +  const capabilities = new SessionCapabilities(ctx)
 +  capabilities.restore(agent, 'minimal')
 +  const disabled = await ctx.systemPrompt.assemble(assembleContextFor(agent))
++  for (const owner of [agent, work]) {
++    const assembly = await ctx.systemPrompt.assemble(assembleContextFor(owner))
++    expect(assembly.contexts.filter(context => context.name === 'sandbox:policy')).toHaveLength(1)
++    expect(renderContextSnapshot(assembly)).toContain(JSON.stringify(owner.session.header.cwd))
++    expect(renderContextSnapshot(assembly)).not.toContain('/fallback')
++  }
++  expect(renderContextSnapshot(disabled)).not.toContain(work.session.header.cwd)
++  expect(renderPrompt(await ctx.systemPrompt.assemble(assembleContextFor(work))))
++    .toContain(`Your working directory is ${work.session.header.cwd}.`)
 +  expect(disabled.tools.map(tool => tool.name)).toEqual(expect.arrayContaining(['read', 'write', 'edit', 'glob', 'grep', 'web_fetch']))
 +  expect(disabled.tools.map(tool => tool.name)).not.toContain('web_search')
 +  expect(disabled.tools.map(tool => tool.name)).not.toContain('skill')
@@ -22675,14 +22758,14 @@ index 7498a796dd..2c6207c6bf 100644
 +  en: f891ffc781620f62
 +  zh: c9815f057fb8ae2c
 diff --git a/packages/client/connection/README.md b/packages/client/connection/README.md
-index f973fe1d4e..49a5fd3b56 100644
+index f973fe1d4e..9758e7491e 100644
 --- a/packages/client/connection/README.md
 +++ b/packages/client/connection/README.md
 @@ -49,6 +49,8 @@ Authenticated shared HTTP requests pass through the `connection/request` waterfa
  <a id="connection-generation"></a>
  ## Connection generation
  
-+A validated embedded host retarget calls `reconnect('embedded-target')`. Its next successful readiness callback carries that reason once; a failed attempt, network recovery, stop, or ordinary reconnect uses `reconnected`. Gateway forwards the reason through `connection/reset`; consumers without authority-scoped reuse still invalidate normally.
++A validated embedded host retarget calls `reconnect('embedded-target')` when its base path or Session identity changes. A same-target workspace update preserves resolved metadata for an unchanged model and leaves the title intact when omitted; the host title message can explicitly clear it. The next successful reconnect readiness callback carries that reason once; a failed attempt, network recovery, stop, or ordinary reconnect uses `reconnected`. Gateway forwards the reason through `connection/reset`; consumers without authority-scoped reuse still invalidate normally.
 +
  API Gateway Client registers the internal `$events` logical stream as the sole generation source, independently of whether any `$on` listener exists. The Host attaches all incremental listeners in the API Remotes source factory, then sends one `{ type: 'ready', clientId, host: { home } }` item before events. `ConnectionController` publishes that generation and calls `onConnected` only after the ready item arrives, so baseline acquisition cannot race ahead of incremental observation.
  
@@ -22698,14 +22781,14 @@ index f973fe1d4e..49a5fd3b56 100644
 +
 +Resident retargeting resolves relative RPC URLs beneath the supplied base path, including the origin root `/`; trailing slashes do not change the origin or produce a protocol-relative URL.
 diff --git a/packages/client/connection/README.zh.md b/packages/client/connection/README.zh.md
-index 246d875586..20b4634b30 100644
+index 246d875586..98bfebb114 100644
 --- a/packages/client/connection/README.zh.md
 +++ b/packages/client/connection/README.zh.md
 @@ -49,6 +49,8 @@ cookie 签名密钥是 `ctx.credentials` 中由 `client-connection/browser-sessi
  <a id="connection-generation"></a>
  ## Connection generation
  
-+已验证的嵌入式 Host 切换调用 `reconnect('embedded-target')`。下一次成功就绪回调仅携带一次该原因；尝试失败、网络恢复、停止或普通重连使用 `reconnected`。Gateway 经 `connection/reset` 转发原因；没有授权范围复用规则的消费者仍正常作废数据。
++已验证的嵌入式 Host 切换仅在 base path 或 Session 身份变化时调用 `reconnect('embedded-target')`。同一目标的工作区更新保留未变化模型的已解析元数据，省略标题时保留原值；宿主标题消息可以明确清除标题。下一次成功重连的就绪回调仅携带一次该原因；尝试失败、网络恢复、停止或普通重连使用 `reconnected`。Gateway 经 `connection/reset` 转发原因；没有授权范围复用规则的消费者仍正常作废数据。
 +
  API Gateway Client 把内部 `$events` 逻辑流注册为唯一 generation source，与有无 `$on` 订阅无关。Host 在 API Remotes source factory 同步挂好所有增量 listener 后，先发送唯一 `{ type: 'ready', clientId, host: { home } }` 项，再发送事件。`ConnectionController` 仅在收到该 ready 项后发布 generation 并调用 `onConnected`，因此 baseline 不会跑在增量 listener 前面。
  
@@ -22906,10 +22989,10 @@ index 115f8fb7da..3af3f27bf6 100644
          if (!ac.signal.aborted) ac.abort(error)
 diff --git a/packages/client/connection/src/client/embed.ts b/packages/client/connection/src/client/embed.ts
 new file mode 100644
-index 0000000000..3c6a3f15c4
+index 0000000000..3a146c3f48
 --- /dev/null
 +++ b/packages/client/connection/src/client/embed.ts
-@@ -0,0 +1,334 @@
+@@ -0,0 +1,341 @@
 +/**
 + * Browser-owned embedding facts shared by the runtime and the shell.
 + *
@@ -22957,6 +23040,7 @@ index 0000000000..3c6a3f15c4
 +  workspaceRoot: string
 +  modelId: string
 +  isImageModel?: boolean
++  /** Host title when supplied; omission preserves an unchanged Session's title. */
 +  chatTitle?: string
 +  /** The host route represents an unmaterialized, empty conversation. */
 +  blank: boolean
@@ -23069,6 +23153,10 @@ index 0000000000..3c6a3f15c4
 +  const host = globals()
 +  const transportChanged = host.__DSH_BASE_PATH__ !== target.basePath
 +    || host.__DSH_SESSION_ID__ !== target.sessionId
++  const identity = host.__DSH_MODEL_IDENTITY__
++  const model = typeof identity === 'object' && identity !== null ? identity as Record<string, unknown> : undefined
++  const modelChanged = transportChanged || model?.model !== target.modelId
++    || (target.isImageModel !== undefined && (model?.isImageModel === true) !== target.isImageModel)
 +  host.__DSH_BASE_PATH__ = target.basePath
 +  // All upstream Remote and file transports use the document-relative API.
 +  // Retarget that one base rather than wrapping Fetch in each UI plugin.
@@ -23081,8 +23169,10 @@ index 0000000000..3c6a3f15c4
 +  host.__WANGH_WORKSPACE__ = target.workspace
 +  host.__DSH_MODEL_DIRECTORY_CACHE_KEY__ = target.modelDirectory?.cacheKey
 +  host.__DSH_MODEL_DIRECTORY_REVISION__ = target.modelDirectory?.revision
-+  setDshEmbeddedChatTitle(target.chatTitle)
-+  updateDshEmbeddedModelMetadata(target.sessionId, { provider: 'wangh', model: target.modelId, isImageModel: target.isImageModel })
++  if (transportChanged || target.chatTitle !== undefined) setDshEmbeddedChatTitle(target.chatTitle)
++  if (modelChanged) {
++    updateDshEmbeddedModelMetadata(target.sessionId, { provider: 'wangh', model: target.modelId, isImageModel: target.isImageModel })
++  }
 +  return transportChanged
 +}
 +
@@ -23396,16 +23486,51 @@ index 30d22742c7..f0a08d9500 100644
      } finally {
 diff --git a/packages/client/connection/tests/embed.client.spec.ts b/packages/client/connection/tests/embed.client.spec.ts
 new file mode 100644
-index 0000000000..d651f2f0b3
+index 0000000000..aea7536177
 --- /dev/null
 +++ b/packages/client/connection/tests/embed.client.spec.ts
-@@ -0,0 +1,66 @@
+@@ -0,0 +1,101 @@
 +// @vitest-environment jsdom
 +import { afterEach, expect, it, vi } from 'vitest'
 +import { SessionId } from '@deepseek-ai/dsh-session/types'
 +import { dshEmbeddedModelDirectoryScope, dshEmbeddedTargetMessage, publishDshEmbeddedPromptAccepted, setDshEmbeddedTarget } from '../src/client/embed.ts'
 +
 +afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks() })
++
++it.each([
++  [undefined, undefined], [undefined, false], [false, undefined], [false, false],
++] as const)('preserves same-session resolved metadata and an omitted title for nonimage flags %s/%s', (identityFlag, targetFlag) => {
++  const identity = { provider: 'wangh', model: 'test-model', name: 'Resolved model name',
++    ...(identityFlag === undefined ? {} : { isImageModel: identityFlag }) }
++  const host = globalThis as typeof globalThis & {
++    __DSH_MODEL_IDENTITY__?: typeof identity
++    __DSH_MODEL_DESCRIPTION__?: string
++    __DSH_MODEL_ICON_URL__?: string
++    __WANGH_CHAT_TITLE__?: string
++  }
++  vi.stubGlobal('__DSH_EMBEDDED__', true)
++  vi.stubGlobal('__DSH_BASE_PATH__', '/same-chat')
++  vi.stubGlobal('__DSH_SESSION_ID__', 'same-session')
++  vi.stubGlobal('__DSH_MODEL_IDENTITY__', identity)
++  vi.stubGlobal('__DSH_MODEL_DESCRIPTION__', 'Resolved model description')
++  vi.stubGlobal('__DSH_MODEL_ICON_URL__', '/resolved-icon.svg')
++  vi.stubGlobal('__WANGH_CHAT_TITLE__', 'Existing history title')
++  const target = { requestId: 'folder-metadata', basePath: '/same-chat', sessionId: SessionId('same-session'),
++    workspaceRoot: '/workspace/folder', modelId: 'test-model', blank: false, workspace: {},
++    ...(targetFlag === undefined ? {} : { isImageModel: targetFlag }) }
++  expect(setDshEmbeddedTarget(target)).toBe(false)
++  expect(host.__DSH_MODEL_IDENTITY__).toBe(identity)
++  expect(host.__DSH_MODEL_DESCRIPTION__).toBe('Resolved model description')
++  expect(host.__DSH_MODEL_ICON_URL__).toBe('/resolved-icon.svg')
++  expect(host.__WANGH_CHAT_TITLE__).toBe('Existing history title')
++  setDshEmbeddedTarget({ ...target, modelId: 'new-model', chatTitle: 'Updated title' })
++  expect(host.__DSH_MODEL_IDENTITY__).toMatchObject({ provider: 'wangh', model: 'new-model', name: 'new-model' })
++  expect(host.__DSH_MODEL_DESCRIPTION__).toBeUndefined()
++  expect(host.__WANGH_CHAT_TITLE__).toBe('Updated title')
++  setDshEmbeddedTarget({ ...target, basePath: '/another-chat', sessionId: SessionId('another-session') })
++  expect(host.__DSH_MODEL_IDENTITY__).not.toBe(identity)
++  expect(host.__WANGH_CHAT_TITLE__).toBeUndefined()
++})
 +
 +it('replaces the directory authority from a validated target and clears missing legacy fields', () => {
 +  vi.stubGlobal('__DSH_EMBEDDED__', true)
@@ -25865,10 +25990,10 @@ index e83c851c3b..74d7354477 100644
    ctx.slots.inject('conversation.approval.detail', () =>
 diff --git a/packages/client/ui-chat/src/client/billing.ts b/packages/client/ui-chat/src/client/billing.ts
 new file mode 100644
-index 0000000000..d07a723d96
+index 0000000000..65602e80a8
 --- /dev/null
 +++ b/packages/client/ui-chat/src/client/billing.ts
-@@ -0,0 +1,235 @@
+@@ -0,0 +1,247 @@
 +/** New API receipt reader shared by one retained Session and all of its statistics. */
 +import { createSnapshotStore, type ObservableSnapshot } from '@deepseek-ai/dsh-client-store'
 +import type { SessionBinding } from '@deepseek-ai/dsh-api-session-controller/client'
@@ -25880,7 +26005,9 @@ index 0000000000..d07a723d96
 +  const counts = [usage.uncachedInputTokens, usage.cacheReadTokens, usage.cacheWriteTokens, usage.outputTokens]
 +  if (!counts.every(count => Number.isSafeInteger(count) && count >= 0)
 +    || !Number.isSafeInteger(usage.totalTokens)
-+    || usage.totalTokens !== counts.reduce((total, count) => total + count, 0)) {
++    || usage.totalTokens !== counts.reduce((total, count) => total + count, 0)
++    || usage.reasoningTokens !== undefined && (!Number.isSafeInteger(usage.reasoningTokens)
++      || usage.reasoningTokens < 0 || usage.reasoningTokens > usage.outputTokens)) {
 +    throw new Error('Invalid billing response')
 +  }
 +  return {
@@ -25888,6 +26015,7 @@ index 0000000000..d07a723d96
 +    cacheReadTokens: usage.cacheReadTokens,
 +    cacheWriteTokens: usage.cacheWriteTokens,
 +    outputTokens: usage.outputTokens,
++    ...usage.reasoningTokens === undefined ? {} : { reasoningTokens: usage.reasoningTokens },
 +    totalTokens: usage.totalTokens,
 +  }
 +}
@@ -25980,7 +26108,8 @@ index 0000000000..d07a723d96
 +  }
 +  const usage = (a: BilledTurnUsage, b: BilledTurnUsage | undefined): BilledTurnUsage => b !== undefined
 +    && a.uncachedInputTokens === b.uncachedInputTokens && a.cacheReadTokens === b.cacheReadTokens
-+    && a.cacheWriteTokens === b.cacheWriteTokens && a.outputTokens === b.outputTokens ? b : a
++    && a.cacheWriteTokens === b.cacheWriteTokens && a.outputTokens === b.outputTokens
++    && a.reasoningTokens === b.reasoningTokens ? b : a
 +  const options = (a: TurnGenerationOptions, b: TurnGenerationOptions | undefined): TurnGenerationOptions => b !== undefined
 +    && a.model === b.model && a.reasoningEffort === b.reasoningEffort
 +    && a.imageGeneration?.resolution === b.imageGeneration?.resolution
@@ -26022,6 +26151,7 @@ index 0000000000..d07a723d96
 +  private active = false
 +  private failures = 0
 +  private pendingReads = 0
++  private settlementReads = 0
 +  private dormant = false
 +  private readonly unsubscribe: () => void
 +
@@ -26031,8 +26161,8 @@ index 0000000000..d07a723d96
 +      if (change.kind !== 'append') return
 +      let changed = false
 +      for (const { event } of change.entries) {
-+        if (event.type === 'turn/start') { this.active = true; changed = true }
-+        if (event.type === 'turn/end') { this.active = false; changed = true }
++        if (event.type === 'turn/start') { this.active = true; this.settlementReads = 0; changed = true }
++        if (event.type === 'turn/end') { this.active = false; this.settlementReads = 6; changed = true }
 +        if (event.type === 'step/end') changed = true
 +      }
 +      if (changed) this.wake()
@@ -26081,6 +26211,7 @@ index 0000000000..d07a723d96
 +        const next = stableBillingSummary(summary, previous)
 +        this.store.set(next)
 +        this.pendingReads = next === previous || summary.state === 'pending' && !summary.active ? this.pendingReads + 1 : 0
++        if (!this.dirty && summary.state !== 'pending') this.settlementReads = 0
 +      }
 +      this.failures = 0
 +    } catch (error: unknown) {
@@ -26091,7 +26222,13 @@ index 0000000000..d07a723d96
 +      this.inFlight = false
 +      const value = this.store.getSnapshot()
 +      if (!this.abort.signal.aborted && (this.dirty || this.failures < 4 && (this.active || value?.state === 'pending' || this.failures > 0))) {
-+        this.timer = setTimeout(() => { this.timer = undefined; void this.refresh() }, this.dirty ? 0 : this.failures > 0 ? 3000 * 2 ** Math.min(this.failures - 1, 2)
++        // A terminal event can precede the authoritative ledger commit. Reuse
++        // this scoped reader briefly; old history and unresolved receipts keep
++        // their bounded-failure/backoff policy instead of continuously polling.
++        const followSettlement = !this.dirty && this.failures === 0 && !this.active
++          && value?.state === 'pending' && this.settlementReads > 0
++        if (followSettlement) this.settlementReads -= 1
++        this.timer = setTimeout(() => { this.timer = undefined; void this.refresh() }, this.dirty ? 0 : followSettlement ? 1000 : this.failures > 0 ? 3000 * 2 ** Math.min(this.failures - 1, 2)
 +          : Math.min(30000, 3000 * 2 ** Math.min(this.pendingReads, 4)))
 +      }
 +    }
@@ -27110,7 +27247,7 @@ index fd145b6324..0ae83df1c0 100644
        </span>
      </div>
 diff --git a/packages/client/ui-chat/src/client/chat/StatsPills.tsx b/packages/client/ui-chat/src/client/chat/StatsPills.tsx
-index 838effb768..bbf093ed59 100644
+index 838effb768..3a2c1764ed 100644
 --- a/packages/client/ui-chat/src/client/chat/StatsPills.tsx
 +++ b/packages/client/ui-chat/src/client/chat/StatsPills.tsx
 @@ -4,15 +4,17 @@
@@ -27181,7 +27318,21 @@ index 838effb768..bbf093ed59 100644
    // Gated on actual token activity: a session whose steps all settled without
    // billing (e.g. every request failed) shows no usage pill.
    if (usage === undefined || (billedInputTokens(usage) === 0 && usage.outputTokens === 0)) return null
-@@ -332,3 +337,37 @@ export const UsagePill = memo(function UsagePill({ useProjection, usePerformance
+@@ -326,9 +331,50 @@ export const UsagePill = memo(function UsagePill({ useProjection, usePerformance
+           </>
+         )}
+         <dt>{t('message.turnUsage.output')}</dt>
+-        <dd>{exactCount(usage.outputTokens, t)}</dd>
++        <dd>
++          {exactCount(usage.outputTokens, t)}
++          {usage.reasoningTokens !== undefined && (
++            <span className={dialogCss.reasoning}>
++              {t('message.turnUsage.reasoning', { tokens: exactCount(usage.reasoningTokens, t) })}
++            </span>
++          )}
++        </dd>
+       </dl>
+       {/* jscpd:ignore-end */}
      </DialogPill>
    )
  })
@@ -27683,10 +27834,10 @@ index a3d58a8cfe..7ed7c3af2b 100644
      </div>
 diff --git a/packages/client/ui-chat/src/client/chat/TurnUsageMetric.tsx b/packages/client/ui-chat/src/client/chat/TurnUsageMetric.tsx
 new file mode 100644
-index 0000000000..f6a2024ff9
+index 0000000000..e60723e7db
 --- /dev/null
 +++ b/packages/client/ui-chat/src/client/chat/TurnUsageMetric.tsx
-@@ -0,0 +1,31 @@
+@@ -0,0 +1,29 @@
 +import { memo } from 'react'
 +import type { UseBilling, ChatViewSlotProps } from '../contract/slots.ts'
 +import type { TurnTokenUsage } from '../contract/chat-nodes.ts'
@@ -27710,8 +27861,6 @@ index 0000000000..f6a2024ff9
 +  const usage = receipt !== undefined ? {
 +    ...receipt,
 +    ...(native?.routes === undefined ? {} : { routes: native.routes }),
-+    ...(native?.reasoningTokens !== undefined && receipt.outputTokens === native.outputTokens
-+      ? { reasoningTokens: native.reasoningTokens } : {}),
 +  } : native
 +  return <TurnUsagePanel usage={usage} options={options} t={t} cost={<div className={css.cost}>
 +    <span>{t('message.turnUsage.cost')}</span>
@@ -29862,10 +30011,10 @@ index ad948ff2ff..edab925031 100644
        method: 'fork', args: [{ sessionId: ROOT, atSeq: 17, increaseTitle: true, onCreated: expect.any(Function) as (childId: SessionId) => void }],
 diff --git a/packages/client/ui-chat/tests/billing.client.spec.ts b/packages/client/ui-chat/tests/billing.client.spec.ts
 new file mode 100644
-index 0000000000..b361949eda
+index 0000000000..e25e6e79a9
 --- /dev/null
 +++ b/packages/client/ui-chat/tests/billing.client.spec.ts
-@@ -0,0 +1,94 @@
+@@ -0,0 +1,212 @@
 +// @vitest-environment jsdom
 +import { afterEach, describe, expect, it, vi } from 'vitest'
 +import { MutableSessionEventSource, type SessionBinding } from '@deepseek-ai/dsh-api-session-controller/client'
@@ -29885,6 +30034,30 @@ index 0000000000..b361949eda
 +  return base
 +}
 +describe('receipt statistics', () => {
++  it.each([undefined, 0, 2])('preserves optional settled reasoning %s without adding it to total', (reasoningTokens) => {
++    const turn = { ...receipt().turnUsages['0'], ...(reasoningTokens === undefined ? {} : { reasoningTokens }) }
++    const value = billingSummary({ ...receipt(), turnUsages: { '0': turn }, conversationUsage: turn })
++    if (value.state === 'empty') throw new Error('missing receipt')
++    expect(value.turnUsages?.['0']).toEqual(turn)
++    expect(value.conversationUsage).toEqual(turn)
++    expect(value.conversationUsage?.totalTokens).toBe(15)
++  })
++  it.each([-1, 1.5, 4, NaN])('refuses an invalid receipt reasoning subset %s', (reasoningTokens) => {
++    expect(() => billingSummary({ ...receipt(), turnUsages: {
++      '0': { ...receipt().turnUsages['0'], reasoningTokens },
++    } })).toThrow('Invalid billing response')
++  })
++  it('publishes changed reasoning detail while reusing unchanged receipt leaves', () => {
++    const summary = (reasoningTokens: number) => billingSummary({ ...receipt(), turnUsages: {
++      '0': { ...receipt().turnUsages['0'], reasoningTokens },
++    } })
++    const before = summary(1)
++    const after = stableBillingSummary(summary(2), before)
++    expect(after).not.toBe(before)
++    if (after.state === 'empty' || before.state === 'empty') throw new Error('missing receipt')
++    expect(after.turnUsages?.['0']).not.toBe(before.turnUsages?.['0'])
++    expect(stableBillingSummary(summary(2), after)).toBe(after)
++  })
 +  it('uses upstream totals and reuses unaffected turn leaves across settlement', () => {
 +    const before = billingSummary(receipt())
 +    const after = stableBillingSummary(billingSummary({ ...receipt('2.10'), state: 'settled' }), before)
@@ -29930,6 +30103,100 @@ index 0000000000..b361949eda
 +      expect(source.getSnapshot()).toMatchObject({ turnCost: '2.10' })
 +      await vi.advanceTimersByTimeAsync(3000)
 +      expect(fetch).toHaveBeenCalledTimes(before + 2)
++    } finally { source.dispose() }
++  })
++  it('briefly follows pending settlement after a turn ends and stops once the receipt settles', async () => {
++    vi.useFakeTimers(); embedded()
++    const started = Date.now()
++    const fetch = vi.fn(async () => new Response(JSON.stringify(Date.now() - started >= 2500
++      ? { ...receipt('2.10'), state: 'settled' } : receipt())))
++    vi.stubGlobal('fetch', fetch)
++    const eventSource = new MutableSessionEventSource()
++    const source = new BillingSource({ eventSource })
++    try {
++      await vi.advanceTimersByTimeAsync(0)
++      eventSource.append({ type: 'event', event: { type: 'turn/end', seq: SessionSeq(1), time: 1,
++        data: { turn: 1, reason: { kind: 'completed' } } } })
++      await vi.advanceTimersByTimeAsync(0)
++      expect(fetch).toHaveBeenCalledTimes(2)
++      await vi.advanceTimersByTimeAsync(2000)
++      expect(source.getSnapshot()).toMatchObject({ state: 'pending', turnCost: '1.05' })
++      await vi.advanceTimersByTimeAsync(1000)
++      expect(fetch).toHaveBeenCalledTimes(5)
++      expect(source.getSnapshot()).toMatchObject({ state: 'settled', turnCost: '2.10' })
++      await vi.advanceTimersByTimeAsync(60_000)
++      expect(fetch).toHaveBeenCalledTimes(5)
++      expect(vi.getTimerCount()).toBe(0)
++    } finally { source.dispose() }
++  })
++  it('bounds post-turn settlement reads and does not restart the short window for late step events', async () => {
++    vi.useFakeTimers(); embedded()
++    const fetch = vi.fn(async () => new Response(JSON.stringify(receipt())))
++    vi.stubGlobal('fetch', fetch)
++    const eventSource = new MutableSessionEventSource()
++    const source = new BillingSource({ eventSource })
++    try {
++      await vi.advanceTimersByTimeAsync(0)
++      eventSource.append({ type: 'event', event: { type: 'turn/end', seq: SessionSeq(1), time: 1,
++        data: { turn: 1, reason: { kind: 'completed' } } } })
++      await vi.advanceTimersByTimeAsync(6000)
++      expect(fetch).toHaveBeenCalledTimes(8)
++      await vi.advanceTimersByTimeAsync(1000)
++      expect(fetch).toHaveBeenCalledTimes(8)
++      eventSource.append({ type: 'event', event: { type: 'step/end', seq: SessionSeq(2), time: 2,
++        data: { turn: 1, step: 1 } } })
++      await vi.advanceTimersByTimeAsync(0)
++      expect(fetch).toHaveBeenCalledTimes(9)
++      await vi.advanceTimersByTimeAsync(5999)
++      expect(fetch).toHaveBeenCalledTimes(9)
++      await vi.advanceTimersByTimeAsync(1)
++      expect(fetch).toHaveBeenCalledTimes(10)
++    } finally { source.dispose() }
++  })
++  it('keeps one receipt request in flight when a terminal event arrives during a slow read', async () => {
++    vi.useFakeTimers(); embedded()
++    const responses: Array<(response: Response) => void> = []
++    const fetch = vi.fn(() => new Promise<Response>(resolve => { responses.push(resolve) }))
++    vi.stubGlobal('fetch', fetch)
++    const eventSource = new MutableSessionEventSource()
++    const source = new BillingSource({ eventSource })
++    try {
++      eventSource.append({ type: 'event', event: { type: 'turn/end', seq: SessionSeq(1), time: 1,
++        data: { turn: 1, reason: { kind: 'completed' } } } })
++      await vi.advanceTimersByTimeAsync(10_000)
++      expect(fetch).toHaveBeenCalledTimes(1)
++      const resolvePending = responses[0]
++      if (resolvePending === undefined) throw new Error('Missing pending receipt request')
++      resolvePending(new Response(JSON.stringify(receipt())))
++      await vi.advanceTimersByTimeAsync(0)
++      expect(fetch).toHaveBeenCalledTimes(2)
++      await vi.advanceTimersByTimeAsync(60_000)
++      expect(fetch).toHaveBeenCalledTimes(2)
++      const resolveSettled = responses[1]
++      if (resolveSettled === undefined) throw new Error('Missing settled receipt request')
++      resolveSettled(new Response(JSON.stringify({ ...receipt('2.10'), state: 'settled' })))
++      await vi.advanceTimersByTimeAsync(0)
++      expect(source.getSnapshot()).toMatchObject({ state: 'settled', turnCost: '2.10' })
++      expect(vi.getTimerCount()).toBe(0)
++    } finally { source.dispose() }
++  })
++  it.each(['conversation', 'account'])('does not follow the previous turn after switching %s', async (change) => {
++    vi.useFakeTimers(); const base = embedded()
++    const fetch = vi.fn(async () => new Response(JSON.stringify(receipt())))
++    vi.stubGlobal('fetch', fetch)
++    const eventSource = new MutableSessionEventSource()
++    const source = new BillingSource({ eventSource })
++    try {
++      await vi.advanceTimersByTimeAsync(0)
++      eventSource.append({ type: 'event', event: { type: 'turn/end', seq: SessionSeq(1), time: 1,
++        data: { turn: 1, reason: { kind: 'completed' } } } })
++      await vi.advanceTimersByTimeAsync(1000)
++      expect(fetch).toHaveBeenCalledTimes(3)
++      if (change === 'conversation') base.href = 'http://localhost/chats/b/'
++      else vi.stubGlobal('__DSH_STORAGE_NAMESPACE__', 'account-b')
++      await vi.advanceTimersByTimeAsync(60_000)
++      expect(fetch).toHaveBeenCalledTimes(3)
++      expect(vi.getTimerCount()).toBe(0)
 +    } finally { source.dispose() }
 +  })
 +  it.each(['conversation', 'account'])('ignores a late receipt after switching %s and cancels on disposal', async (change) => {
@@ -30135,7 +30402,7 @@ index 38322b1772..89fdc6bf4c 100644
      if (node.kind === 'compaction' && linkedCompactions.has(node)) return []
      const inferredTurn = node.kind === 'tool-result'
 diff --git a/packages/client/ui-chat/tests/chat-stats.client.spec.tsx b/packages/client/ui-chat/tests/chat-stats.client.spec.tsx
-index 79281d39d1..a152f39b28 100644
+index 79281d39d1..48d45329c1 100644
 --- a/packages/client/ui-chat/tests/chat-stats.client.spec.tsx
 +++ b/packages/client/ui-chat/tests/chat-stats.client.spec.tsx
 @@ -9,7 +9,7 @@ import { bindSnapshotSelector, makeTranslate } from '@deepseek-ai/dsh-client-tes
@@ -30204,7 +30471,26 @@ index 79281d39d1..a152f39b28 100644
      expect(usageDialog.textContent).toContain('未缓存输入5 tok')
    })
  
-@@ -458,8 +473,8 @@ describe('composer stats pills', () => {
+@@ -440,6 +455,18 @@ describe('composer stats pills', () => {
+     expect(view.getByText('7 turns 44 steps')).toBeTruthy()
+   })
+ 
++  it('shows settled reasoning as part of output without adding it to the conversation total', () => {
++    const { source } = makeSource()
++    const useBilling: StatPillProps['useBilling'] = selector => selector({ state: 'settled', turn: 1,
++      turnCost: '0.01', turnCosts: { '1': '0.01' }, conversationCost: '0.01', currency: 'CNY',
++      conversationUsage: { uncachedInputTokens: 120, cacheReadTokens: 30, cacheWriteTokens: 0,
++        outputTokens: 16, reasoningTokens: 6, totalTokens: 166 } })
++    const view = render(<UsagePill {...props(source, { tokenUsage: USAGE })} useBilling={useBilling} />)
++    expect(view.getByRole('button').textContent).toBe('166 tok·Cache hit 20%')
++    fireEvent.click(view.getByRole('button'))
++    expect(view.getByRole('dialog').textContent).toContain('Output16 tok (6 tok reasoning)')
++  })
++
+   it('renders whole-log speed and dialog figures from the projection, not the loaded window', () => {
+     // The 加载更早 hazard beyond counts: the pill's speed segment and the
+     // dialog's time split, TTFT, and throughput must not grow per loaded page
+@@ -458,8 +485,8 @@ describe('composer stats pills', () => {
      const dialog = view.getByRole('dialog')
      expect(dialog.textContent).toContain('LLM time1m40s')
      expect(dialog.textContent).toContain('Tool time1m2s')
@@ -31139,10 +31425,39 @@ index c21672c8aa..e9cd8a0d99 100644
      const observer = installTurnNavigatorObserver(null)
      const onNavigate = vi.fn()
 diff --git a/packages/client/ui-chat/tests/turn-usage-panel.client.spec.tsx b/packages/client/ui-chat/tests/turn-usage-panel.client.spec.tsx
-index 31d11413b7..e25d86a1b5 100644
+index 31d11413b7..b0f503dca2 100644
 --- a/packages/client/ui-chat/tests/turn-usage-panel.client.spec.tsx
 +++ b/packages/client/ui-chat/tests/turn-usage-panel.client.spec.tsx
-@@ -41,7 +41,7 @@ describe('TurnUsagePanel', () => {
+@@ -5,6 +5,8 @@ import { cleanup, fireEvent, render } from '@testing-library/react'
+ import { makeTranslate } from '@deepseek-ai/dsh-client-test-runtime'
+ import { en as commonEn } from '@deepseek-ai/dsh-client-locale/src/locales/en.ts'
+ import { TurnUsagePanel } from '../src/client/chat/TurnUsagePanel.tsx'
++import { TurnUsageMetric } from '../src/client/chat/TurnUsageMetric.tsx'
++import type { UseBilling } from '../src/client/contract/slots.ts'
+ import type { TurnTokenUsage } from '../src/client/contract/chat-nodes.ts'
+ import { en } from '../src/client/locale.ts'
+ 
+@@ -13,6 +15,19 @@ const t = makeTranslate(en, commonEn)
+ afterEach(cleanup)
+ 
+ describe('TurnUsagePanel', () => {
++  it.each([undefined, 0, 2])('uses settled receipt reasoning %s instead of coincident native output detail', (reasoningTokens) => {
++    const receipt = { uncachedInputTokens: 5, cacheReadTokens: 5, cacheWriteTokens: 0, outputTokens: 4,
++      totalTokens: 14, ...(reasoningTokens === undefined ? {} : { reasoningTokens }) }
++    const useBilling: UseBilling = selector => selector({ state: 'settled', turn: 1, turnCost: '0.01',
++      turnCosts: { '1': '0.01' }, turnUsages: { '1': receipt }, conversationCost: '0.01', currency: 'CNY' })
++    const view = render(<TurnUsageMetric turn={1} usage={{ uncachedInputTokens: 7, outputTokens: 4,
++      reasoningTokens: 3, totalTokens: 11 }} useBilling={useBilling} t={t} />)
++    expect(view.getByRole('button').textContent).toBe('Usage 14 tok')
++    fireEvent.click(view.getByRole('button'))
++    const output = view.getByRole('dialog').textContent
++    if (reasoningTokens === undefined) expect(output).not.toContain('reasoning')
++    else expect(output).toContain(`Output4 tok (${reasoningTokens} tok reasoning)`)
++  })
+   it('shows an icon-and-total pill and opens the usage dialog on click', () => {
+     const usage: TurnTokenUsage = {
+       uncachedInputTokens: 5_060,
+@@ -41,7 +56,7 @@ describe('TurnUsagePanel', () => {
      expect(dialog.firstChild?.textContent).toBe('Turn usage15,800 tok')
      const details = dialog.querySelector('[data-turn-usage-details]') as HTMLElement
      expect(details).toBeTruthy()
@@ -31151,7 +31466,7 @@ index 31d11413b7..e25d86a1b5 100644
      expect(details.textContent).toContain('Cache hit49.4%')
      expect(details.textContent).toContain('Uncached input5,060 tok')
      expect(details.textContent).toContain('Cached input4,940 tok')
-@@ -61,7 +61,7 @@ describe('TurnUsagePanel', () => {
+@@ -61,7 +76,7 @@ describe('TurnUsagePanel', () => {
      const trigger = view.getByRole('button')
      expect(trigger.textContent).toBe('Usage 150 tok')
      fireEvent.click(trigger)
@@ -31510,7 +31825,7 @@ index 85c0d55967..3ebf129f41 100644
      await expect(wait).resolves.toEqual(CMDS)
    })
 diff --git a/packages/client/ui-conversation/README.i18n.yaml b/packages/client/ui-conversation/README.i18n.yaml
-index 444a85d6bd..c76f1d2b09 100644
+index 444a85d6bd..06a82f3525 100644
 --- a/packages/client/ui-conversation/README.i18n.yaml
 +++ b/packages/client/ui-conversation/README.i18n.yaml
 @@ -9,8 +9,8 @@
@@ -31530,8 +31845,8 @@ index 444a85d6bd..c76f1d2b09 100644
  /deepseek-ai-dsh-client-ui-conversation/shell-and-standard-props:
 -  en: 8fddd7e838da57d8
 -  zh: 98748142be2e61d4
-+  en: 573f78af183028ae
-+  zh: 30a0a3f0935628f3
++  en: ac54611861fd4c64
++  zh: 09cf0d79b47b7125
  /deepseek-ai-dsh-client-ui-conversation/temporary-composer-entries:
 -  en: bb1244310f5c0382
 -  zh: 824b84077432b559
@@ -31541,7 +31856,7 @@ index 444a85d6bd..c76f1d2b09 100644
    en: e0a05b73ba3e4318
    zh: dc85ab8433bb4456
 diff --git a/packages/client/ui-conversation/README.md b/packages/client/ui-conversation/README.md
-index b557262cf4..6bb109b376 100644
+index b557262cf4..5f751026c3 100644
 --- a/packages/client/ui-conversation/README.md
 +++ b/packages/client/ui-conversation/README.md
 @@ -11,6 +11,8 @@ Desktop product events use the optional [product analytics service](../product-a
@@ -31553,7 +31868,7 @@ index b557262cf4..6bb109b376 100644
  `ui-conversation` owns target-neutral Conversation assembly and the shared browser shell. It consumes Session Controller `SessionEventLikeEntry` feeds, exposes React-free registries and per-Session bindings through `ctx.uiConversation`, and contributes the `useConversation`, `useInput`, and `inputActions` standard props through `ctx.uiSession`. It also owns the per-session durable image URL cache: `ctx.uiConversation.imageUrl(sessionId, attachment)` resolves one session-authorized browser URL per attachment and revokes it with the Session binding, so every Conversation target shares one `session.attachment` read. Concrete targets such as Chat are separate packages that register their own Definitions, snapshot builders, Views, and renderers.
  
  ## Table of Contents
-@@ -52,11 +54,15 @@ Target packages declaration-merge their snapshot and Location data maps, then re
+@@ -52,13 +54,17 @@ Target packages declaration-merge their snapshot and Location data maps, then re
  <a id="shell-and-standard-props"></a>
  ## Shell and standard props
  
@@ -31568,9 +31883,23 @@ index b557262cf4..6bb109b376 100644
 -The context-occupancy button shows a ring and percentage below the input card, after the Session statistics. Clicking it opens the token breakdown in a panel kept inside the viewport, including when no statistics are shown; the button stays hidden until context usage and capacity are available.
 +The context-occupancy button shows a ring beside the model selector inside the input card. Clicking it opens the percentage and token breakdown in a compact panel kept inside the viewport; the button stays hidden until context usage and capacity are available. Session statistics remain below the input card, where the dock reserves one line before statistics load so the input card keeps its position.
  
- With Coding Tools off, the shell hides only Trajectory; other plugin-contributed Views remain available. The View tab bar is hidden when fewer than two Views are available. Turning Coding Tools off while Trajectory is active returns to Chat; stored View preferences and recorded Session data remain intact. Turning it on makes Trajectory available again. View owners receive the available roster so their navigation actions can follow the same visibility.
+-With Coding Tools off, the shell hides only Trajectory; other plugin-contributed Views remain available. The View tab bar is hidden when fewer than two Views are available. Turning Coding Tools off while Trajectory is active returns to Chat; stored View preferences and recorded Session data remain intact. Turning it on makes Trajectory available again. View owners receive the available roster so their navigation actions can follow the same visibility.
++With Coding Tools off, the shell hides only Trajectory; other plugin-contributed Views remain available. The standalone View tab bar is hidden when fewer than two Views are available. Turning Coding Tools off while Trajectory is active returns to Chat; stored View preferences and recorded Session data remain intact. Turning it on makes Trajectory available again. View owners receive the available roster so their navigation actions can follow the same visibility.
  
-@@ -82,7 +88,9 @@ Active transcripts in the main occurrence expose content-width drag handles in t
+ The composer registers the File command action and owns its label, availability, and native file-dialog callback. Menu availability and invocation both consult the mounted composer's current attachment-intake policy. Unmounting or locking the composer disables that action; disposing the plugin removes its registration. The callback binding stays inside the input module.
+ 
+@@ -72,7 +78,9 @@ Workspace selection uses `uiWorkspace.openWorkspace` to prepare the target and c
+ 
+ The package occupies the root-scoped `main` key `conversation`. Its `main.conversation` shell keeps the resident `conversation.header` outside the optional-Session `conversation.content` Component Factory. The header hosts root-scoped navigation without a selected Session; titles, actions, and View tabs remain in its strict Session child. The Factory owns the shared body and Composer, reads the current Session through its standard Hook, and exposes strict-Session `views` plus root-scoped `widthControls` local positions. Its default adapter renders the existing `conversation.session` entry, while the main occurrence selects the width handles; an embedded occurrence can replace `views` and omit those handles without rendering the main Header. The shared body and Composer register the queue and Todo docks. The Todo dock uses the shared panel elevation above the composer; its rows use the shared idle, ongoing, and done markers for pending, in-progress, and completed items. `ctx.uiSession.provide()` materializes the Conversation and input sources from the same Session binding and supplies `inputActions` as a stable standard prop.
+ 
+-A blank Session retains the header's leading and corner controls, including the right-sidebar opener, while hiding its title, actions, utilities, and View tabs. Selecting a Workspace creates the Session needed by these controls; the first message is not required. Without a selected Session, the strict header is absent; the resident header keeps a 40px window strip on macOS desktop that it owns as its drag row, and no empty vertical space on Web, Windows, or Linux. Sidebar entries retain their own data and execution prerequisites. A started Session header uses one row when fewer than two Views are available; the tab row reserves space only while rendered.
++A blank standalone Session retains the header's leading and corner controls, including the right-sidebar opener, while hiding its title, actions, utilities, and View tabs. Selecting a Workspace creates the Session needed by these controls; the first message is not required. Without a selected Session, the strict header is absent; the resident header keeps a 40px window strip on macOS desktop that it owns as its drag row, and no empty vertical space on Web, Windows, or Linux. Sidebar entries retain their own data and execution prerequisites. A started standalone Session header uses one row when fewer than two Views are available; the tab row reserves space only while rendered.
++
++In a host-embedded document, the main header renders only the existing View tabs for a started Session with multiple available Views or active Trajectory. It omits its title and global navigation. Selecting Chat retains the Session binding, draft, and View store without reloading history. Blank Sessions and a sole Chat View reserve no header space.
+ 
+ View selection is deterministic: a registered persisted selection wins, otherwise registered `chat` wins, otherwise no View renders. It never chooses the first registered View. Shell phase combines Session lifecycle with the active-target set; no target-specific snapshot is read by the shell.
+ 
+@@ -82,7 +90,9 @@ Active transcripts in the main occurrence expose content-width drag handles in t
  
  The width-handle indicator follows the pointer only during a captured drag; ordinary hover leaves its position unchanged.
  
@@ -31581,7 +31910,7 @@ index b557262cf4..6bb109b376 100644
  
  Plain Enter uses the configured delivery mode, exactly Ctrl+Enter or Cmd+Enter uses its complement, and Shift+Enter inserts a line break. Enter with Alt, AltGraph, both Ctrl and Cmd, or Shift plus Ctrl/Cmd leaves the draft and command menu unchanged and keeps the DOM event available to application shortcuts. The Conversation plugin registers the fixed send, newline, complementary-delivery, command-menu, and reference-menu rows and reserves their bindings until it unloads.
  
-@@ -150,6 +158,8 @@ The selector must be a pure function of the owner currency. Its non-null return
+@@ -150,6 +160,8 @@ The selector must be a pure function of the owner currency. Its non-null return
  
  `InputActions.captureInsertion()` captures the draft selection and revision; `insertText(text, span)` inserts one undoable plain-text edit only while that revision is current and the editor permits editing. Asynchronous consumers retain rejected results for user action.
  
@@ -31591,7 +31920,7 @@ index b557262cf4..6bb109b376 100644
  
  <a id="model-experience"></a>
 diff --git a/packages/client/ui-conversation/README.zh.md b/packages/client/ui-conversation/README.zh.md
-index a441b15f7d..49437e4e04 100644
+index a441b15f7d..23d115db27 100644
 --- a/packages/client/ui-conversation/README.zh.md
 +++ b/packages/client/ui-conversation/README.zh.md
 @@ -13,6 +13,8 @@ kind: "package-reference"
@@ -31603,7 +31932,7 @@ index a441b15f7d..49437e4e04 100644
  ## 目录
  
  - [Conversation 组装](#conversation-assembly)
-@@ -52,11 +54,15 @@ target package 通过 declaration merge 扩展 snapshot 与 Location data map，
+@@ -52,13 +54,17 @@ target package 通过 declaration merge 扩展 snapshot 与 Location data map，
  <a id="shell-and-standard-props"></a>
  ## Shell 与标准 props
  
@@ -31618,9 +31947,23 @@ index a441b15f7d..49437e4e04 100644
 -上下文占用按钮在输入卡片下方、会话统计右侧显示圆环和百分比。点击按钮可在视口内的面板查看 token 构成，没有统计项时面板也不会越界；上下文用量和容量尚不可用时，按钮保持隐藏。
 +上下文占用按钮在输入卡片内、模型选择器旁显示圆环。点击按钮可在视口内的紧凑面板查看百分比和 tokens 构成；上下文用量和容量尚不可用时，按钮保持隐藏。会话统计保留在输入卡片下方，统计加载前预留一行高度，使输入卡片保持原位。
  
- 关闭代码工作工具时，外壳仅隐藏 Trajectory；其他插件贡献的 View 仍然可用。可用 View 少于两个时隐藏 View 标签栏。在 Trajectory 激活时关闭代码工作工具会返回 Chat；已保存的 View 偏好和 Session 记录保持不变。开启后，Trajectory 恢复可用。View 所有者接收可用列表，使导航操作跟随相同的可见性。
+-关闭代码工作工具时，外壳仅隐藏 Trajectory；其他插件贡献的 View 仍然可用。可用 View 少于两个时隐藏 View 标签栏。在 Trajectory 激活时关闭代码工作工具会返回 Chat；已保存的 View 偏好和 Session 记录保持不变。开启后，Trajectory 恢复可用。View 所有者接收可用列表，使导航操作跟随相同的可见性。
++关闭代码工作工具时，外壳仅隐藏 Trajectory；其他插件贡献的 View 仍然可用。独立运行时，可用 View 少于两个时隐藏 View 标签栏。在 Trajectory 激活时关闭代码工作工具会返回 Chat；已保存的 View 偏好和 Session 记录保持不变。开启后，Trajectory 恢复可用。View 所有者接收可用列表，使导航操作跟随相同的可见性。
  
-@@ -82,7 +88,9 @@ Session 首次绑定或缓存的 Session 成为 current 时，shell 会在渲染
+ 输入框注册「文件」命令动作，负责其标题、可用性和原生文件选择器回调。菜单可用性与实际调用都读取已挂载输入框当前的附件接收策略。输入框卸载或锁定后该动作不可用，插件 dispose（资源释放）时移除注册。回调绑定留在输入模块内部。
+ 
+@@ -72,7 +78,9 @@ target package 通过 declaration merge 扩展 snapshot 与 Location data map，
+ 
+ 本包占据 root 作用域 `main` 中的 `conversation` key。其 `main.conversation` 外壳将常驻的 `conversation.header` 放在可选 Session 的 `conversation.content` Component Factory 外。未选中 Session 时，头部仍承载根作用域导航；标题、操作和 View 标签保留在严格 Session 子组件中。Factory 拥有共享正文与 Composer，通过其标准 Hook 读取当前 Session，并公开 strict-Session `views` 与 root-scoped `widthControls` 两个局部位置。默认 adapter 渲染现有 `conversation.session` entry，主 occurrence 选择宽度拖拽条；嵌入式 occurrence 可以替换 `views`、省略拖拽条，且不渲染主 Header。共享正文与 Composer 注册 queue dock 和 Todo dock。Todo dock 在 composer 上方使用共享面板 elevation；其中的行分别以共享 idle、ongoing 与 done 标记表示待处理、进行中与已完成。`ctx.uiSession.provide()` 从同一个 Session binding 物化 Conversation 与 input source，并将 `inputActions` 作为稳定标准 prop 提供。
+ 
+-blank Session 保留 header 的 leading 与 corner 控件，包括右侧栏展开入口，同时隐藏标题、actions、utilities 和 View tabs。选择 Workspace 会创建这些控件所需的 Session，无需先发送消息。没有选中 Session 时，strict header 不挂载；常驻 header 在 macOS 桌面保留 40px 的窗口顶条，由它自己作为拖拽行持有，在 Web、Windows 或 Linux 上不预留空白高度。侧栏各入口仍遵循自身的数据与执行环境要求。 已开始的 Session 在可用 View 少于两个时使用单行标题栏，仅在渲染标签行时保留其高度。
++独立运行的 blank Session 保留 header 的 leading 与 corner 控件，包括右侧栏展开入口，同时隐藏标题、actions、utilities 和 View tabs。选择 Workspace 会创建这些控件所需的 Session，无需先发送消息。没有选中 Session 时，strict header 不挂载；常驻 header 在 macOS 桌面保留 40px 的窗口顶条，由它自己作为拖拽行持有，在 Web、Windows 或 Linux 上不预留空白高度。侧栏各入口仍遵循自身的数据与执行环境要求。已开始的独立 Session 在可用 View 少于两个时使用单行标题栏，仅在渲染标签行时保留其高度。
++
++宿主嵌入的文档中，主 header 仅为已开始且具有多个可用 View、或当前激活 Trajectory 的 Session 渲染原有 View 标签，不显示标题与全局导航。选择 Chat 保留同一个 Session binding、草稿和 View store，不重新读取历史。blank Session 与仅有 Chat 的 View 不预留 header 空间。
+ 
+ View 选择规则固定：有效且已注册的持久化选择优先，其次是已注册的 `chat`，否则不渲染 View；绝不选择第一个已注册 View。Shell phase 只组合 Session lifecycle 与 active-target set，不读取任何 target-specific 快照。
+ 
+@@ -82,7 +90,9 @@ Session 首次绑定或缓存的 Session 成为 current 时，shell 会在渲染
  
  宽度拖拽条的指示线只在已捕获指针的拖拽期间跟随指针，普通悬停不改变其位置。
  
@@ -31631,7 +31974,7 @@ index a441b15f7d..49437e4e04 100644
  
  普通 Enter 使用已配置的投递模式，严格的 Ctrl+Enter 或 Cmd+Enter 使用互补模式，Shift+Enter 插入换行。带 Alt、AltGraph、同时带 Ctrl 与 Cmd，或 Shift 与 Ctrl/Cmd 的 Enter 保持草稿和指令菜单不变，并将 DOM 事件留给应用快捷键。Conversation 插件注册发送、换行、互补投递、命令菜单和引用菜单的固定条目，并在卸载前保留这些键位。
  
-@@ -150,6 +158,8 @@ selector 必须是 owner currency 的纯函数。非 null 返回值作为 `match
+@@ -150,6 +160,8 @@ selector 必须是 owner currency 的纯函数。非 null 返回值作为 `match
  
  `InputActions.captureInsertion()` 捕获草稿选区与版本；`insertText(text, span)` 仅在版本未变且编辑器允许编辑时，插入一次可撤销的纯文本编辑。异步消费者在插入被拒绝后负责保留结果，等待用户操作。
  
@@ -31864,16 +32207,18 @@ index 9994c4e9ae..d151333f18 100644
        name: 'main',
 diff --git a/packages/client/ui-conversation/src/client/contract/billing.ts b/packages/client/ui-conversation/src/client/contract/billing.ts
 new file mode 100644
-index 0000000000..a73718fa14
+index 0000000000..ec39ad823b
 --- /dev/null
 +++ b/packages/client/ui-conversation/src/client/contract/billing.ts
-@@ -0,0 +1,48 @@
+@@ -0,0 +1,50 @@
 +/** Disjoint token buckets from settled New API requests. */
 +export interface BilledTurnUsage {
 +  readonly uncachedInputTokens: number
 +  readonly cacheReadTokens: number
 +  readonly cacheWriteTokens: number
 +  readonly outputTokens: number
++  /** Provider-reported subset of output, omitted without complete receipt detail. */
++  readonly reasoningTokens?: number
 +  /** Display total; never used to estimate a charge. */
 +  readonly totalTokens: number
 +}
@@ -32977,29 +33322,72 @@ index 15bfdd8732..d9d6f6c332 100644
        <WidthControls container={body} phase={phase} />
      </div>
 diff --git a/packages/client/ui-conversation/src/client/skeleton/ConversationHeader.tsx b/packages/client/ui-conversation/src/client/skeleton/ConversationHeader.tsx
-index b3b07c2b6b..5974f159e6 100644
+index b3b07c2b6b..bd0a871422 100644
 --- a/packages/client/ui-conversation/src/client/skeleton/ConversationHeader.tsx
 +++ b/packages/client/ui-conversation/src/client/skeleton/ConversationHeader.tsx
-@@ -1,5 +1,6 @@
+@@ -1,24 +1,35 @@
  /** Resident conversation navigation and Session-specific header content. */
  import clsx from 'clsx'
 +import { dshEmbedded } from '@deepseek-ai/dsh-client-connection/embed'
  import type { ConversationHeaderProps } from '../contract/slots.ts'
  import { conversationPhase } from '../contract/snapshot.ts'
  import css from './ConversationRoot.module.css'
-@@ -14,6 +15,7 @@ export function ConversationHeader({ sessionId, useSession, useConversation, ren
+ 
+ /**
+- * Keeps global navigation available before a Session exists.
++ * Keeps standalone navigation available and embedded Session view tabs reachable.
+  * @param props - Optional Session sources and authorized header slots.
+- * @returns The persistent header with any selected Session's title and views.
++ * @returns Standalone header chrome or the embedded Session's compact view switch.
+  */
+ export function ConversationHeader({ sessionId, useSession, useConversation, renderSlot }: ConversationHeaderProps) {
+   const session = useSession(s => s)
    const conversation = useConversation(s => s)
    const blank = session === undefined || conversation === undefined
      || (session.blank && conversationPhase(session, conversation) === 'blank')
-+  if (dshEmbedded()) return null
++  const embedded = dshEmbedded()
++  if (embedded && blank) return null
    return (
-     <header className={clsx(css.header, blank && css.headerBlank, sessionId === undefined && css.headerSessionless)} data-window-drag>
-       <div className={css.headerLeading} data-conversation-header-leading="">
+-    <header className={clsx(css.header, blank && css.headerBlank, sessionId === undefined && css.headerSessionless)} data-window-drag>
+-      <div className={css.headerLeading} data-conversation-header-leading="">
+-        {renderSlot('conversation.header.leading', {})}
+-      </div>
++    <header
++      className={clsx(
++        css.header, embedded && css.headerEmbedded, blank && css.headerBlank,
++        sessionId === undefined && css.headerSessionless,
++      )}
++      data-window-drag={embedded ? undefined : ''}
++    >
++      {!embedded && (
++        <div className={css.headerLeading} data-conversation-header-leading="">
++          {renderSlot('conversation.header.leading', {})}
++        </div>
++      )}
+       {sessionId === undefined
+         ? <div className={css.titleRow} />
+         : renderSlot('conversation.session.header', { hideChrome: blank })}
 diff --git a/packages/client/ui-conversation/src/client/skeleton/ConversationRoot.module.css b/packages/client/ui-conversation/src/client/skeleton/ConversationRoot.module.css
-index 3aa0a9d1f9..fd122fb1e0 100644
+index 3aa0a9d1f9..c979c89e5e 100644
 --- a/packages/client/ui-conversation/src/client/skeleton/ConversationRoot.module.css
 +++ b/packages/client/ui-conversation/src/client/skeleton/ConversationRoot.module.css
-@@ -244,92 +244,6 @@ button.crumb:hover {
+@@ -27,6 +27,15 @@
+   padding-bottom: 10px;
+ }
+ 
++.headerEmbedded {
++  min-height: 0;
++  padding-top: 0;
++}
++
++.headerEmbedded:where(:not(:has(.tabs))) {
++  display: none;
++}
++
+ /* Blank Sessions retain navigation controls without conversation title or tabs. */
+ .headerBlank {
+   min-height: 0;
+@@ -244,92 +253,6 @@ button.crumb:hover {
    min-height: 0;
  }
  
@@ -33092,7 +33480,7 @@ index 3aa0a9d1f9..fd122fb1e0 100644
  /* Composer context stack (Figma 9:937): standalone dock cards share one
     rhythm above the input card. */
  .composerStack {
-@@ -392,8 +306,8 @@ button.crumb:hover {
+@@ -392,8 +315,8 @@ button.crumb:hover {
  
  .embeddedBody {
    overflow: hidden;
@@ -33103,7 +33491,7 @@ index 3aa0a9d1f9..fd122fb1e0 100644
    --dsh-composer-side-clearance: 8px;
    --dsh-composer-dock-inset: 8px;
  }
-@@ -519,14 +433,22 @@ button.crumb:hover {
+@@ -519,14 +442,22 @@ button.crumb:hover {
  
  .heroWorkspaceRow {
    display: flex;
@@ -33131,6 +33519,186 @@ index 3aa0a9d1f9..fd122fb1e0 100644
  }
  
  /* Hero: the composer sits inside the session scroll body; center there so
+diff --git a/packages/client/ui-conversation/src/client/skeleton/ConversationSession.tsx b/packages/client/ui-conversation/src/client/skeleton/ConversationSession.tsx
+index f1179cf32b..fb1153646e 100644
+--- a/packages/client/ui-conversation/src/client/skeleton/ConversationSession.tsx
++++ b/packages/client/ui-conversation/src/client/skeleton/ConversationSession.tsx
+@@ -1,12 +1,13 @@
+ /** Strict per-session header/body content inserted into the resident conversation layout. */
+ 
+ import clsx from 'clsx'
++import { dshEmbedded } from '@deepseek-ai/dsh-client-connection/embed'
+ import type { SessionListState, SessionSummary } from '@deepseek-ai/dsh-api-session-controller/client'
+ import type { SessionId } from '@deepseek-ai/dsh-session/types'
+ import type {
+   ConversationSessionHeaderSlotProps, ConversationSessionSlotProps,
+ } from '../contract/slots.ts'
+-import { resolveActiveView } from '../view-selection.ts'
++import { resolveActiveView, TRAJECTORY_VIEW_ID } from '../view-selection.ts'
+ import { DefaultConversationViews } from './DefaultConversationViews.tsx'
+ import css from './ConversationRoot.module.css'
+ 
+@@ -53,7 +54,7 @@ function equalBreadcrumbs(left: readonly Breadcrumb[], right: readonly Breadcrum
+ /**
+  * Renders Session header chrome above the resident conversation scrollport.
+  * @param props - Strict Session store, view ledger, navigation, render, and locale shares.
+- * @returns Session navigation controls, with title and tabs after conversation starts.
++ * @returns Session navigation chrome, or only the needed view tabs when embedded.
+  */
+ export function ConversationSessionHeader({
+   sessionId, hideChrome, useSessions, useConversationViews, useStore,
+@@ -63,80 +64,83 @@ export function ConversationSessionHeader({
+   const selectedId = useStore(s => s.view)
+   const active = resolveActiveView(tabs, selectedId)
+   const ancestry = useSessions(s => deriveAncestry(s, sessionId), equalBreadcrumbs)
+-  const showTabs = !hideChrome && tabs.length > 1
++  const embedded = dshEmbedded()
++  const showTabs = !hideChrome && (tabs.length > 1 || (embedded && active?.id === TRAJECTORY_VIEW_ID))
+   return (
+     <>
+-      <div className={css.titleRow}>
+-        {!hideChrome && (
+-          <>
+-            <div className={css.titleCluster}>
+-              <nav className={css.crumbs} aria-label={t('session.hierarchy')}>
+-                {ancestry.map((summary, index) => {
+-                  const last = index === ancestry.length - 1
+-                  // The current crumb has no navigation, so it is plain text
+-                  // rather than a disabled button: on darwin desktop a button
+-                  // would subtract itself from the header's drag row (ui-web
+-                  // base.css) and leave the title inert for dragging too.
+-                  const title = last
+-                    ? (
+-                      <span className={clsx(css.crumb, summary.subagent && css.crumbSubagent, css.crumbCurrent)}>
+-                        {summary.displayTitle}
++      {!embedded && (
++        <div className={css.titleRow}>
++          {!hideChrome && (
++            <>
++              <div className={css.titleCluster}>
++                <nav className={css.crumbs} aria-label={t('session.hierarchy')}>
++                  {ancestry.map((summary, index) => {
++                    const last = index === ancestry.length - 1
++                    // The current crumb has no navigation, so it is plain text
++                    // rather than a disabled button: on darwin desktop a button
++                    // would subtract itself from the header's drag row (ui-web
++                    // base.css) and leave the title inert for dragging too.
++                    const title = last
++                      ? (
++                        <span className={clsx(css.crumb, summary.subagent && css.crumbSubagent, css.crumbCurrent)}>
++                          {summary.displayTitle}
++                        </span>
++                      )
++                      : (
++                        <button
++                          type="button"
++                          className={clsx(css.crumb, summary.subagent && css.crumbSubagent)}
++                          onClick={() => { open(summary.id) }}
++                        >
++                          {summary.displayTitle}
++                        </button>
++                      )
++                    const lineage = last || summary.subagent
++                    const lineageOwner = {
++                      lineageSessionId: summary.id,
++                      displayTitle: summary.displayTitle,
++                      ...last ? {} : { openTitle: () => { open(summary.id) } },
++                    }
++                    return (
++                      <span key={summary.id} className={css.crumbSeg}>
++                        {index > 0 && <span className={css.crumbSep}>/</span>}
++                        {lineage
++                          ? summary.subagent
++                            ? renderSlot(
++                              'conversation.session.header.lineage',
++                              lineageOwner,
++                              { fallback: title },
++                            )
++                            : (
++                              <>
++                                {title}
++                                {renderSlot(
++                                  'conversation.session.header.lineage',
++                                  lineageOwner,
++                                  { fallback: null },
++                                )}
++                              </>
++                            )
++                          : title}
+                       </span>
+                     )
+-                    : (
+-                      <button
+-                        type="button"
+-                        className={clsx(css.crumb, summary.subagent && css.crumbSubagent)}
+-                        onClick={() => { open(summary.id) }}
+-                      >
+-                        {summary.displayTitle}
+-                      </button>
+-                    )
+-                  const lineage = last || summary.subagent
+-                  const lineageOwner = {
+-                    lineageSessionId: summary.id,
+-                    displayTitle: summary.displayTitle,
+-                    ...last ? {} : { openTitle: () => { open(summary.id) } },
+-                  }
+-                  return (
+-                    <span key={summary.id} className={css.crumbSeg}>
+-                      {index > 0 && <span className={css.crumbSep}>/</span>}
+-                      {lineage
+-                        ? summary.subagent
+-                          ? renderSlot(
+-                            'conversation.session.header.lineage',
+-                            lineageOwner,
+-                            { fallback: title },
+-                          )
+-                          : (
+-                            <>
+-                              {title}
+-                              {renderSlot(
+-                                'conversation.session.header.lineage',
+-                                lineageOwner,
+-                                { fallback: null },
+-                              )}
+-                            </>
+-                          )
+-                        : title}
+-                    </span>
+-                  )
+-                })}
+-                {ancestry.length === 0 && <span className={css.crumbCurrent}>{sessionId}</span>}
+-              </nav>
+-              <div className={css.headerActions}>
+-                {renderSlot('conversation.session.header.actions', {})}
++                  })}
++                  {ancestry.length === 0 && <span className={css.crumbCurrent}>{sessionId}</span>}
++                </nav>
++                <div className={css.headerActions}>
++                  {renderSlot('conversation.session.header.actions', {})}
++                </div>
++              </div>
++              <div className={css.headerUtilities}>
++                {renderSlot('conversation.session.header.utilities', {})}
+               </div>
+-            </div>
+-            <div className={css.headerUtilities}>
+-              {renderSlot('conversation.session.header.utilities', {})}
+-            </div>
+-          </>
+-        )}
+-        <div className={css.headerCorner} data-conversation-header-corner="">
+-          {renderSlot('conversation.session.header.corner', {})}
++            </>
++          )}
++          <div className={css.headerCorner} data-conversation-header-corner="">
++            {renderSlot('conversation.session.header.corner', {})}
++          </div>
+         </div>
+-      </div>
++      )}
+       {showTabs && (
+         // data-conversation-tabs: marks the tab strip, which the window-chrome
+         // geometry and the browser coverage lane anchor on.
 diff --git a/packages/client/ui-conversation/src/client/skeleton/ConversationWidthControls.tsx b/packages/client/ui-conversation/src/client/skeleton/ConversationWidthControls.tsx
 index 782aacfe0a..44aad58935 100644
 --- a/packages/client/ui-conversation/src/client/skeleton/ConversationWidthControls.tsx
@@ -34474,7 +35042,7 @@ index 138436b764..e4906a3fdd 100644
    runtime.ctx.provide('locale', locale)
    runtime.slots.installLocale(locale)
 diff --git a/packages/client/ui-conversation/tests/assembly-surfaces.client.spec.tsx b/packages/client/ui-conversation/tests/assembly-surfaces.client.spec.tsx
-index e4c2a2c037..cb3828b9fc 100644
+index e4c2a2c037..9d2e148d7c 100644
 --- a/packages/client/ui-conversation/tests/assembly-surfaces.client.spec.tsx
 +++ b/packages/client/ui-conversation/tests/assembly-surfaces.client.spec.tsx
 @@ -1,4 +1,5 @@
@@ -34483,8 +35051,21 @@ index e4c2a2c037..cb3828b9fc 100644
  /** Conversation assembly acceptance independent of Tool presentation. */
  import './control-row-dom.ts'
  import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
-@@ -82,7 +83,8 @@ function WorkspaceProbe({ open }: EmptyWorkspaceOwnerProps) {
- async function bench(opts?: { blank?: boolean }) {
+@@ -12,7 +13,7 @@ import {
+   RemoteError, SlotTestRuntime, usePinnedBrowserLanguages, stubConfigForm,
+ } from '@deepseek-ai/dsh-client-test-runtime'
+ import { InputHub } from '../src/client/input/hub.ts'
+-import { apply, inject, type EmptyWorkspaceOwnerProps } from '@deepseek-ai/dsh-client-ui-conversation/client'
++import { apply, inject, type ConvViewProps, type EmptyWorkspaceOwnerProps } from '@deepseek-ai/dsh-client-ui-conversation/client'
+ import type { SessionId } from '@deepseek-ai/dsh-session/types'
+ import type { WorkspaceId } from '@deepseek-ai/dsh-workspace/types'
+ 
+@@ -79,10 +80,11 @@ function WorkspaceProbe({ open }: EmptyWorkspaceOwnerProps) {
+   )
+ }
+ 
+-async function bench(opts?: { blank?: boolean }) {
++async function bench(opts?: { blank?: boolean; loadOlder?: ISession['loadOlder'] }) {
    const runtime = await SlotTestRuntime.create()
    const openSession = provideWorkspaceNavigation(runtime)
 -  runtime.ctx.provide('configForms', { developerTools: { enabled: createSnapshotStore(true) }, get: () => stubConfigForm().scope } as never)
@@ -34493,33 +35074,106 @@ index e4c2a2c037..cb3828b9fc 100644
    const locale = new LocaleRuntime(runtime.ctx)
    runtime.ctx.provide('locale', locale)
    runtime.slots.installLocale(locale)
-@@ -105,7 +107,8 @@ describe('resident composer', () => {
+@@ -91,7 +93,7 @@ async function bench(opts?: { blank?: boolean }) {
+     summary: { title: 'S', displayTitle: 'S', cwd: '/proj' },
+     ...(opts?.blank === true ? { snapshot: { blank: true } } : {}),
+     session: {
+-      loadOlder: vi.fn<ISession['loadOlder']>(),
++      loadOlder: opts?.loadOlder ?? vi.fn<ISession['loadOlder']>(),
+       prompt: vi.fn<ISession['prompt']>(async () => ({ ok: true, value: { accepted: true } })),
+     },
+   })
+@@ -101,11 +103,72 @@ async function bench(opts?: { blank?: boolean }) {
+   return runtime
+ }
+ 
++function ChatInspectionProbe({ inspectCall }: ConvViewProps) {
++  return <button onClick={() => { inspectCall?.('call-1') }}>Inspect</button>
++}
++
++function TrajectoryInspectionProbe({ viewRequest }: ConvViewProps) {
++  return <div data-testid="trajectory-view">{viewRequest?.focus}</div>
++}
++
++describe('embedded inspection navigation', () => {
++  it.each([false, true])('returns from tool inspection to Chat without rebinding or reading history (readonly=%s)', async (readOnly) => {
++    vi.stubGlobal('__DSH_EMBEDDED__', true)
++    vi.stubGlobal('__DSH_READ_ONLY__', readOnly)
++    vi.stubGlobal('__DSH_WORKSPACE_ROOT__', '/proj')
++    const loadOlder = vi.fn<ISession['loadOlder']>()
++    const runtime = await bench({ loadOlder })
++    runtime.ctx.uiConversation.views.register({
++      target: 'trajectory',
++      toolCallFocus: callId => `tool:${callId}`,
++      create: () => ({ empty: null, replace: () => null, apply: () => null }),
++    })
++    runtime.slots.register({ name: 'conversation.view', id: 'chat', order: 0, label: '对话' }, ChatInspectionProbe)
++    const removeTrajectory = runtime.slots.register(
++      { name: 'conversation.view', id: 'trajectory', order: 10, label: '轨迹' }, TrajectoryInspectionProbe,
++    )
++    await runtime.flush()
++    const view = runtime.renderRoot()
++    const binding = runtime.ctx.uiConversation.binding(SID)
++    const conversation = runtime.sessions.scope(SID)!.get('conversation')!
++    const shell = (conversation.input as InputHub).shell(SID)
++    const editor = view.container.querySelector('[data-composer-input]')
++    const body = view.container.querySelector('[data-conversation-scroll]')
++    act(() => { shell.setDraft('retained draft') })
++
++    expect(view.getByRole('tab', { name: '对话' }).getAttribute('aria-selected')).toBe('true')
++    expect(view.queryByRole('navigation', { name: '会话层级' })).toBeNull()
++    expect(view.container.querySelector('[data-conversation-header-leading]')).toBeNull()
++    expect(view.container.querySelector('[data-conversation-header-corner]')).toBeNull()
++    fireEvent.click(view.getByRole('button', { name: 'Inspect' }))
++    expect(view.getByTestId('trajectory-view').textContent).toBe('tool:call-1')
++    expect(view.getByRole('tab', { name: '轨迹' }).getAttribute('aria-selected')).toBe('true')
++
++    fireEvent.click(view.getByRole('tab', { name: '对话' }))
++    expect(view.getByRole('button', { name: 'Inspect' })).toBeTruthy()
++    expect(view.queryByTestId('trajectory-view')).toBeNull()
++    expect(view.getByRole('tab', { name: '对话' }).getAttribute('aria-selected')).toBe('true')
++    expect(runtime.ctx.uiConversation.binding(SID)).toBe(binding)
++    expect((conversation.input as InputHub).shell(SID)).toBe(shell)
++    expect(shell.snapshot.draft).toBe('retained draft')
++    expect(view.container.querySelector('[data-composer-input]')).toBe(editor)
++    expect(view.container.querySelector('[data-conversation-scroll]')).toBe(body)
++    expect(loadOlder).not.toHaveBeenCalled()
++
++    act(() => { removeTrajectory() })
++    await runtime.flush()
++    expect(view.queryByRole('tablist')).toBeNull()
++    expect(view.queryByRole('navigation', { name: '会话层级' })).toBeNull()
++    await runtime.dispose()
++  })
++})
++
+ describe('resident composer', () => {
    it('renders the locked view state while no session exists at all', async () => {
      const runtime = await SlotTestRuntime.create()
      provideWorkspaceNavigation(runtime)
 -    runtime.ctx.provide('configForms', { developerTools: { enabled: createSnapshotStore(true) }, get: () => stubConfigForm().scope } as never)
 +    runtime.remote.provideNamespaces({ session: {} })
-+  runtime.ctx.provide('configForms', { embeddedPreferences: createEmbeddedPreferences(), developerTools: { enabled: createSnapshotStore(true) }, get: () => stubConfigForm().scope } as never)
++    runtime.ctx.provide('configForms', { embeddedPreferences: createEmbeddedPreferences(), developerTools: { enabled: createSnapshotStore(true) }, get: () => stubConfigForm().scope } as never)
      const locale = new LocaleRuntime(runtime.ctx)
      runtime.ctx.provide('locale', locale)
      runtime.slots.installLocale(locale)
-@@ -132,7 +135,8 @@ describe('resident composer', () => {
+@@ -132,7 +195,8 @@ describe('resident composer', () => {
    it('keeps the complete Hero tree mounted when the first Workspace session appears', async () => {
      const runtime = await SlotTestRuntime.create()
      const openSession = provideWorkspaceNavigation(runtime)
 -    runtime.ctx.provide('configForms', { developerTools: { enabled: createSnapshotStore(true) }, get: () => stubConfigForm().scope } as never)
 +    runtime.remote.provideNamespaces({ session: {} })
-+  runtime.ctx.provide('configForms', { embeddedPreferences: createEmbeddedPreferences(), developerTools: { enabled: createSnapshotStore(true) }, get: () => stubConfigForm().scope } as never)
++    runtime.ctx.provide('configForms', { embeddedPreferences: createEmbeddedPreferences(), developerTools: { enabled: createSnapshotStore(true) }, get: () => stubConfigForm().scope } as never)
      const locale = new LocaleRuntime(runtime.ctx)
      runtime.ctx.provide('locale', locale)
      runtime.slots.installLocale(locale)
-@@ -199,7 +203,8 @@ describe('prompt rejection through the assembled composer', () => {
+@@ -199,7 +263,8 @@ describe('prompt rejection through the assembled composer', () => {
    it('renders the promptError alert strip and keeps the draft in the machine', async () => {
      const runtime = await SlotTestRuntime.create()
      const openSession = provideWorkspaceNavigation(runtime)
 -    runtime.ctx.provide('configForms', { developerTools: { enabled: createSnapshotStore(true) }, get: () => stubConfigForm().scope } as never)
 +    runtime.remote.provideNamespaces({ session: {} })
-+  runtime.ctx.provide('configForms', { embeddedPreferences: createEmbeddedPreferences(), developerTools: { enabled: createSnapshotStore(true) }, get: () => stubConfigForm().scope } as never)
++    runtime.ctx.provide('configForms', { embeddedPreferences: createEmbeddedPreferences(), developerTools: { enabled: createSnapshotStore(true) }, get: () => stubConfigForm().scope } as never)
      const locale = new LocaleRuntime(runtime.ctx)
      runtime.ctx.provide('locale', locale)
      runtime.slots.installLocale(locale)
@@ -35480,7 +36134,7 @@ index 6665284ae4..89fd98c939 100644
      const b = await bench()
      const session = b.runtime.sessions.binding('s1')!.session
 diff --git a/packages/client/ui-conversation/tests/skeleton.client.spec.tsx b/packages/client/ui-conversation/tests/skeleton.client.spec.tsx
-index 7f0225ff33..e384837996 100644
+index 7f0225ff33..0c8f7c858b 100644
 --- a/packages/client/ui-conversation/tests/skeleton.client.spec.tsx
 +++ b/packages/client/ui-conversation/tests/skeleton.client.spec.tsx
 @@ -23,6 +23,7 @@ import { en, zh } from '../src/client/locales.ts'
@@ -35557,11 +36211,42 @@ index 7f0225ff33..e384837996 100644
      expect(renderSlot).toHaveBeenCalledOnce()
      expect(renderSlot.mock.calls[0]?.[0]).toBe('conversation.hero.brand.mark')
      const brandMarkOwner = renderSlot.mock.calls[0]?.[1]
-@@ -399,6 +403,64 @@ describe('Hero chrome', () => {
+@@ -399,6 +403,95 @@ describe('Hero chrome', () => {
  })
  
  describe('ConversationRoot resident composer', () => {
-+  it.each([false, true])('keeps history visible and mounts the whole composer only for editable embedded documents (readonly=%s)', readOnly => {
++  it('keeps only the existing view switch in an embedded started Session', () => {
++    vi.stubGlobal('__DSH_EMBEDDED__', true)
++    const b = mount(sessionSnapshotOf())
++    expect(b.view.getByRole('tablist')).toBeTruthy()
++    expect(b.slotCalls).not.toContain('conversation.header.leading')
++    expect(b.slotCalls).not.toContain('conversation.session.header.lineage')
++    expect(b.slotCalls).not.toContain('conversation.session.header.actions')
++    expect(b.slotCalls).not.toContain('conversation.session.header.utilities')
++    expect(b.slotCalls).not.toContain('conversation.session.header.corner')
++    expect(b.view.container.querySelector('header')?.hasAttribute('data-window-drag')).toBe(false)
++  })
++
++  it('omits embedded tabs while blank or only Chat is available', () => {
++    vi.stubGlobal('__DSH_EMBEDDED__', true)
++    const blank = mount(sessionSnapshotOf({ blank: true }))
++    expect(blank.view.container.querySelector('header')).toBeNull()
++    expect(blank.view.queryByRole('tablist')).toBeNull()
++    blank.view.unmount()
++    const chat = mount(sessionSnapshotOf(), undefined, undefined, { viewTabs: [{ id: 'chat', label: 'Chat' }] })
++    expect(chat.view.queryByRole('tablist')).toBeNull()
++    expect(chat.view.container.querySelector('header')?.children).toHaveLength(0)
++  })
++
++  it('keeps the embedded switch visible while Trajectory is the active sole View', () => {
++    vi.stubGlobal('__DSH_EMBEDDED__', true)
++    const b = mount(sessionSnapshotOf(), undefined, undefined, { viewTabs: [{ id: 'trajectory', label: 'Trajectory' }] })
++    expect(b.view.queryByRole('tablist')).toBeNull()
++    act(() => { b.store.actions.setView('trajectory') })
++    expect(b.view.getByRole('tab', { name: 'Trajectory' }).getAttribute('aria-selected')).toBe('true')
++  })
++
++  it.each([false, true])('keeps history visible and mounts the whole composer only for editable embedded documents (readonly=%s)', (readOnly) => {
 +    vi.stubGlobal('__DSH_EMBEDDED__', true)
 +    vi.stubGlobal('__DSH_READ_ONLY__', readOnly)
 +    vi.stubGlobal('__DSH_WORKSPACE_ROOT__', '/home/user/workspace/current-chat')
@@ -35611,7 +36296,7 @@ index 7f0225ff33..e384837996 100644
 +    expect(b.view.getByRole('textbox').getAttribute('contenteditable')).toBe('false')
 +  })
 +
-+  it.each(['adjudicating', 'submitting'] as const)('disables the embedded folder picker while the first prompt is %s', phase => {
++  it.each(['adjudicating', 'submitting'] as const)('disables the embedded folder picker while the first prompt is %s', (phase) => {
 +    vi.stubGlobal('__DSH_EMBEDDED__', true)
 +    vi.stubGlobal('__DSH_WORKSPACE_ROOT__', '/home/user/workspace/current-chat')
 +    const b = mount(sessionSnapshotOf({ blank: true }), [])
@@ -35622,7 +36307,7 @@ index 7f0225ff33..e384837996 100644
    it('keeps global header navigation without selecting a Session', () => {
      const b = mount(sessionSnapshotOf(), [], undefined, { sessionId: undefined })
      expect(b.view.container.querySelector('header')).not.toBeNull()
-@@ -548,8 +610,8 @@ describe('ConversationRoot resident composer', () => {
+@@ -548,8 +641,8 @@ describe('ConversationRoot resident composer', () => {
      expect(b.view.queryByRole('tablist')).toBeNull()
      expect(b.slotCalls).not.toContain('conversation.session.header.utilities')
      expect(b.slotCalls).not.toContain('conversation.session.header.actions')
@@ -35633,7 +36318,7 @@ index 7f0225ff33..e384837996 100644
      expect(b.view.queryByTestId('view-chat')).toBeNull()
      // The same machine-backed textarea is live in the hero, and the
      // persistence mirror stays bound (ConversationSession mounts chrome-hidden
-@@ -582,7 +644,7 @@ describe('ConversationRoot resident composer', () => {
+@@ -582,7 +675,7 @@ describe('ConversationRoot resident composer', () => {
      expect(conversationPhase(failed, EMPTY_CONVERSATION_SNAPSHOT)).toBe('engaging')
      const b = mount(failed, undefined, undefined, { summaryBlank: true })
      expect(b.view.container.querySelector('[data-phase]')?.getAttribute('data-phase')).toBe('active')
@@ -35642,7 +36327,7 @@ index 7f0225ff33..e384837996 100644
    })
  
    it('settling phase: a summary that does not prove the session blank hides the composer while it opens', () => {
-@@ -614,7 +676,7 @@ describe('ConversationRoot resident composer', () => {
+@@ -614,7 +707,7 @@ describe('ConversationRoot resident composer', () => {
      // blank the column for the history round-trip.
      const root = b.view.container.querySelector('[data-phase]')
      expect(root?.getAttribute('data-phase')).toBe('hero')
@@ -35651,7 +36336,7 @@ index 7f0225ff33..e384837996 100644
      expect(b.view.getByRole('textbox')).toBeTruthy()
    })
  
-@@ -708,133 +770,17 @@ describe('ConversationRoot resident composer', () => {
+@@ -708,133 +801,17 @@ describe('ConversationRoot resident composer', () => {
      expect(root.style.getPropertyValue('--dsh-chat-user-width')).toBe('')
    })
  
@@ -41885,10 +42570,10 @@ index 0000000000..6d64e0914b
 +  })
 +}
 diff --git a/packages/client/ui-primitives/src/markdown/katex.tsx b/packages/client/ui-primitives/src/markdown/katex.tsx
-index 45c1226b83..b266227fab 100644
+index 45c1226b83..bf940ca24d 100644
 --- a/packages/client/ui-primitives/src/markdown/katex.tsx
 +++ b/packages/client/ui-primitives/src/markdown/katex.tsx
-@@ -1,90 +1,57 @@
+@@ -1,90 +1,86 @@
 -/**
 - * TeX-to-React via KaTeX, replicating the rehype-katex pipeline this renderer
 - * replaced: the same three-arm error chain (strict render, `strict: 'ignore'`
@@ -41932,29 +42617,12 @@ index 45c1226b83..b266227fab 100644
 -  }
 -  return style
 -}
-+const MathFormula = memo(function MathFormula({ value, displayMode, source, pending }: {
-+  value: string
-+  displayMode: boolean
-+  source: string
-+  pending: boolean
-+}) {
-+  const html = useMemo(() => {
-+    if (pending) return null
-+    try {
-+      return katex.renderToString(value, {
-+        displayMode,
-+        throwOnError: true,
-+        strict: 'ignore',
-+        trust: false,
-+        output: 'htmlAndMathml',
-+        // Equation labels are metadata; KaTeX retains the untouched source in its MathML annotation.
-+        macros: { '\\*': '*', '\\eqref': '\\textup{(#1)}', '\\label': { numArgs: 1, tokens: [] } },
-+      })
-+    } catch {
-+      // Incomplete or unsupported TeX stays readable without a mid-stream error flash.
-+      return null
-+    }
-+  }, [value, displayMode, pending])
++// Reuse the document-preview/OpenCode cache's bounded, touch-on-read ownership.
++// Only generated HTML is shared: every miss still gets its own mutable macros.
++const formulaCache = new Map<string, string>()
++let cachedCharacters = 0
++const MAX_CACHED_FORMULAS = 64
++const MAX_CACHED_CHARACTERS = 2_000_000
  
 -/** Map one parsed DOM node onto a React element (text nodes pass through). */
 -function domToReact(node: ChildNode, key: number): ReactNode {
@@ -41968,42 +42636,65 @@ index 45c1226b83..b266227fab 100644
 -    if (attribute.name === 'class') props['className'] = attribute.value
 -    else if (attribute.name === 'style') props['style'] = styleObject(attribute.value)
 -    else props[attribute.name] = attribute.value
--  }
++function formulaHtml(value: string, displayMode: boolean): string {
++  // All other rendering options below are fixed; inline and display output differ.
++  const key = `${displayMode ? 'display' : 'inline'}:${value}`
++  const cached = formulaCache.get(key)
++  if (cached !== undefined) {
++    formulaCache.delete(key)
++    formulaCache.set(key, cached)
++    return cached
+   }
 -  const children = [...element.childNodes].map(domToReact)
 -  return children.length === 0
 -    ? createElement(element.localName, props)
 -    : createElement(element.localName, props, ...children)
--}
-+  const className = clsx(displayMode && css.mathBlock, html === null && css.mathSource)
-+  if (html === null) return <span className={className} data-math-source={source}>{source}</span>
-+
-+  // Only KaTeX-generated, untrusted-mode markup enters here. Native parsing
-+  // preserves MathML/SVG namespaces and avoids a second React tree per glyph.
-+  return <span className={className || undefined} data-math-source={source} dangerouslySetInnerHTML={{ __html: html }} />
-+})
++  const html = katex.renderToString(value, {
++    displayMode,
++    throwOnError: true,
++    strict: 'ignore',
++    trust: false,
++    output: 'htmlAndMathml',
++    // Equation labels are metadata; KaTeX retains the untouched source in its MathML annotation.
++    macros: { '\\*': '*', '\\eqref': '\\textup{(#1)}', '\\label': { numArgs: 1, tokens: [] } },
++  })
++  const characters = key.length + html.length
++  if (characters > MAX_CACHED_CHARACTERS) return html
++  formulaCache.set(key, html)
++  cachedCharacters += characters
++  while (formulaCache.size > MAX_CACHED_FORMULAS || cachedCharacters > MAX_CACHED_CHARACTERS) {
++    const oldest = formulaCache.entries().next().value!
++    formulaCache.delete(oldest[0])
++    cachedCharacters -= oldest[0].length + oldest[1].length
++  }
++  return html
+ }
  
- /**
+-/**
 - * Render TeX source to React elements through KaTeX.
 - * @param value - The TeX source (math node value; fenced `math` blocks append
 - * their trailing newline to match the replaced pipeline's text extraction).
 - * @param displayMode - Display (block) versus inline rendering.
 - * @returns KaTeX's element tree, or the error span when the source does not
 - * parse (colored with KaTeX's stock `errorColor`, matching rehype-katex).
-+ * Render TeX with chemistry support and no trusted commands.
-+ * @param value - Formula source without Markdown delimiters.
-+ * @param displayMode - Whether the formula occupies its own line.
-+ * @param source - Original source retained when parsing fails or a fence is incomplete.
-+ * @param pending - Whether the parser is still waiting for a closing display fence.
-+ * @returns A memoized formula with native MathML, or readable source.
-  */
+- */
 -export function renderTexToReact(value: string, displayMode: boolean): ReactNode {
 -  let html: string
 -  try {
 -    html = katex.renderToString(value, { displayMode, throwOnError: true })
 -  } catch (error) {
--    try {
++const MathFormula = memo(function MathFormula({ value, displayMode, source, pending }: {
++  value: string
++  displayMode: boolean
++  source: string
++  pending: boolean
++}) {
++  const html = useMemo(() => {
++    if (pending) return null
+     try {
 -      html = katex.renderToString(value, { displayMode, strict: 'ignore', throwOnError: false })
--    } catch {
++      return formulaHtml(value, displayMode)
+     } catch {
 -      // KaTeX renders ParseErrors itself under throwOnError: false; only its
 -      // internal errors reach here, so mirror rehype-katex's manual span.
 -      /* v8 ignore next 8 */
@@ -42016,10 +42707,30 @@ index 45c1226b83..b266227fab 100644
 -          {value}
 -        </span>
 -      )
--    }
++      // Incomplete or unsupported TeX stays readable without a mid-stream error flash.
++      return null
+     }
 -  }
 -  const parsed = new DOMParser().parseFromString(html, 'text/html')
 -  return [...parsed.body.childNodes].map(domToReact)
++  }, [value, displayMode, pending])
++
++  const className = clsx(displayMode && css.mathBlock, html === null && css.mathSource)
++  if (html === null) return <span className={className} data-math-source={source}>{source}</span>
++
++  // Only KaTeX-generated, untrusted-mode markup enters here. Native parsing
++  // preserves MathML/SVG namespaces and avoids a second React tree per glyph.
++  return <span className={className || undefined} data-math-source={source} dangerouslySetInnerHTML={{ __html: html }} />
++})
++
++/**
++ * Render TeX with chemistry support and no trusted commands.
++ * @param value - Formula source without Markdown delimiters.
++ * @param displayMode - Whether the formula occupies its own line.
++ * @param source - Original source retained when parsing fails or a fence is incomplete.
++ * @param pending - Whether the parser is still waiting for a closing display fence.
++ * @returns A memoized formula with native MathML, or readable source.
++ */
 +export function renderTexToReact(
 +  value: string,
 +  displayMode: boolean,
@@ -45310,6 +46021,90 @@ index 5c59ff3593..65072ff0b5 100644
 +    expect(view.queryByText('W')).toBeNull()
    })
  })
+diff --git a/packages/client/ui-primitives/tests/katex-cache.client.spec.tsx b/packages/client/ui-primitives/tests/katex-cache.client.spec.tsx
+new file mode 100644
+index 0000000000..ead757d553
+--- /dev/null
++++ b/packages/client/ui-primitives/tests/katex-cache.client.spec.tsx
+@@ -0,0 +1,78 @@
++// @vitest-environment jsdom
++import { cleanup, render } from '@testing-library/react'
++import { afterEach, expect, it, vi } from 'vitest'
++import katex from 'katex'
++import { renderTexToReact } from '../src/markdown/katex.tsx'
++import { clipboardHtml } from '../src/clipboard-html.ts'
++
++afterEach(() => { cleanup(); vi.restoreAllMocks() })
++
++it('reuses identical formula output across mounts while retaining each authored source and MathML copy', () => {
++  const generate = vi.spyOn(katex, 'renderToString')
++  const expression = String.raw`E_{cache}=mc^2`
++  const source = `$${expression}$`
++  const first = render(<>{renderTexToReact(expression, false, source)}</>)
++  const second = render(<>{renderTexToReact(expression, false, `\\(${expression}\\)`)}</>)
++
++  expect(generate).toHaveBeenCalledTimes(1)
++  expect(first.container.querySelector('[data-math-source]')?.getAttribute('data-math-source')).toBe(source)
++  expect(second.container.querySelector('[data-math-source]')?.getAttribute('data-math-source')).toBe(`\\(${expression}\\)`)
++  expect(first.container.querySelector('math')).not.toBeNull()
++  expect(second.container.querySelector('math')).not.toBeNull()
++  const copied = new DOMParser().parseFromString(clipboardHtml(second.container), 'text/html')
++  expect(copied.querySelector('math annotation')?.textContent).toBe(expression)
++  expect(copied.querySelector('.katex-html')).toBeNull()
++})
++
++it('separates inline and display caches and preserves explicit equation tags', () => {
++  const generate = vi.spyOn(katex, 'renderToString')
++  const expression = String.raw`a_{cache}=b`
++  const inline = render(<>{renderTexToReact(expression, false)}</>)
++  const display = render(<>{renderTexToReact(expression, true)}</>)
++  expect(generate).toHaveBeenCalledTimes(2)
++  expect(inline.container.querySelector('.katex-display')).toBeNull()
++  expect(display.container.querySelector('.katex-display')).not.toBeNull()
++  const tagged = String.raw`c_{cache}=d\tag{R}\label{eq:cache}`
++  const first = render(<>{renderTexToReact(tagged, true)}</>)
++  const second = render(<>{renderTexToReact(tagged, true)}</>)
++  expect(generate).toHaveBeenCalledTimes(3)
++  expect(first.container.querySelector('.tag')?.textContent).toContain('(R)')
++  expect(second.container.querySelector('.tag')?.textContent).toContain('(R)')
++  expect(second.container.querySelector('annotation')?.textContent).toBe(tagged)
++})
++
++it('keeps mutable macro definitions local to each miss and unsupported formulas readable', () => {
++  const generate = vi.spyOn(katex, 'renderToString')
++  const defining = String.raw`\gdef\cachedformula{x}\cachedformula`
++  render(<>{renderTexToReact(defining, false)}</>)
++  const unsupported = String.raw`\cachedformula`
++  const firstError = render(<>{renderTexToReact(unsupported, false, `$${unsupported}$`)}</>)
++  const secondError = render(<>{renderTexToReact(unsupported, false, `$${unsupported}$`)}</>)
++  render(<>{renderTexToReact(defining, false)}</>)
++
++  expect(generate).toHaveBeenCalledTimes(3)
++  expect(generate.mock.calls[0]?.[1]?.macros).not.toBe(generate.mock.calls[1]?.[1]?.macros)
++  expect(firstError.container.textContent).toBe(`$${unsupported}$`)
++  expect(secondError.container.querySelector('.katex')).toBeNull()
++})
++
++it('evicts old generated output rather than accumulating every visited formula', () => {
++  const generate = vi.spyOn(katex, 'renderToString')
++  const expressions = Array.from({ length: 65 }, (_, index) => `x_{cacheEviction${index}}`)
++  for (const expression of expressions) {
++    const view = render(<>{renderTexToReact(expression, false)}</>)
++    view.unmount()
++  }
++  expect(generate).toHaveBeenCalledTimes(65)
++  render(<>{renderTexToReact(expressions[0]!, false)}</>)
++  expect(generate).toHaveBeenCalledTimes(66)
++})
++
++it('does not retain a generated output larger than the shared character budget', () => {
++  const generate = vi.spyOn(katex, 'renderToString').mockReturnValue(' '.repeat(2_000_001))
++  const expression = 'x_{cacheOversize}'
++  const first = render(<>{renderTexToReact(expression, false)}</>)
++  first.unmount()
++  render(<>{renderTexToReact(expression, false)}</>)
++  expect(generate).toHaveBeenCalledTimes(2)
++})
 diff --git a/packages/client/ui-primitives/tests/link-icon.client.spec.tsx b/packages/client/ui-primitives/tests/link-icon.client.spec.tsx
 index 0a8c9f389d..744742120c 100644
 --- a/packages/client/ui-primitives/tests/link-icon.client.spec.tsx
@@ -52177,7 +52972,7 @@ index 4e07b343fb..ad6d802d7e 100644
    en: 978415ec6b2e0cc0
    zh: 0d5c705ff34fb1da
 diff --git a/packages/client/ui-workspace/README.md b/packages/client/ui-workspace/README.md
-index b4f3ba4052..9b0743a9da 100644
+index b4f3ba4052..0be5e940bb 100644
 --- a/packages/client/ui-workspace/README.md
 +++ b/packages/client/ui-workspace/README.md
 @@ -73,6 +73,8 @@ Grouped and flat Session rows show a clock mark when the Session has active sche
@@ -52193,13 +52988,13 @@ index b4f3ba4052..9b0743a9da 100644
  
  Client callers can pass `prompt` and `clearPreviousDraft` in the second argument to `uiWorkspace.startSession`. A prompt is plain text; structured drafts are handled internally during restoration and Workspace transfer. Without clearing, existing text or attachments are preserved; explicit clearing replaces only the target Session's text and inline references, leaving attachments intact. Option values are captured before asynchronous creation and applied to the exact retained binding before navigation commits. Superseded navigation does not write content; a submission-blocked input refuses preparation and keeps the previous selection. Calls without options retain the normal New Session flow. The [draft initialization decision](../../../.agents/notes/implemented/architecture/2026-09-30-structured-draft-initialization.md) describes the input owner's data flow.
  
-+Embedded navigation shares initialization for repeated requests targeting the same Session, working directory, and connection generation. The completed opening acknowledges the latest host request; losing the generation releases its pending draft reference without selecting the interrupted target.
++Embedded navigation shares initialization for repeated requests targeting the same Session and connection generation. Workspace metadata updates preserve the main reference and selected panel; a ready Session acknowledges them immediately, while pending native creation still completes before acknowledging the latest workspace root. A changed transport or Session identity retains the full retarget path. Losing the generation releases its pending draft reference without selecting the interrupted target.
 +
  ### The directory-flow hole
  
  Each registration declares a **directory-flow child hole** (`single` kind: `conversation.hero.workspace.directoryFlow` / `sidebar.workspaces.directoryFlow`) that the composed picker package's client half fills with its picking interaction — the `-native` backend's renderless OS-chooser driver, an in-app browsing dialog under a `-browse` composition. The flat **Add workspace...** action renders only while the surface's hole is occupied; an empty hole means the composition has no picking affordance. This package owns the trigger and the adoption: the occupant reports one picked path per open through the hole's owner conversation (`open`/`busy`/`onPicked`/`onCancel`/`onError`), and the owner adopts it through the object layer, selecting the committed Workspace only after its list projection has refreshed.
 diff --git a/packages/client/ui-workspace/README.zh.md b/packages/client/ui-workspace/README.zh.md
-index def7a0129a..d466bb7f22 100644
+index def7a0129a..79e39f4951 100644
 --- a/packages/client/ui-workspace/README.zh.md
 +++ b/packages/client/ui-workspace/README.zh.md
 @@ -73,6 +73,8 @@ Session 行渲染运行时的实时 `pendingInteraction` 分类：审批显示**
@@ -52215,7 +53010,7 @@ index def7a0129a..d466bb7f22 100644
  
  客户端调用方可以在 `uiWorkspace.startSession` 的第二参数中传入 `prompt` 与 `clearPreviousDraft`。提示词仅接受普通文字；结构化草稿由内部恢复和工作区携带流程处理。不清空时保留已有文字或附件；显式清空只替换目标 Session 的文字和内联引用，不删除附件。在异步创建前捕获选项值，在导航提交前应用到准确保留的 binding。已被后续操作取代的导航不写内容；输入处于提交阻塞状态时拒绝准备并保留原选择。不传选项时保持正常新会话流程。[草稿初始化决策](../../../.agents/notes/implemented/architecture/2026-09-30-structured-draft-initialization.zh.md)说明输入 owner 的数据流。
  
-+嵌入式导航对同一 Session、工作目录与连接代次的重复请求复用一次初始化。打开完成后确认最新的宿主请求；连接代次失效时释放待完成的草稿引用，不选择已中断的目标。
++嵌入式导航对同一 Session 和连接代次的重复请求复用一次初始化。Workspace 元数据更新保留主引用及已选面板；已就绪的 Session 立即确认，尚未完成的原生创建仍须完成后再确认最新工作区根目录。传输目标或 Session 身份变化仍执行完整切换。连接代次失效时释放待完成的草稿引用，不选择已中断的目标。
 +
  ### 目录流子 slot
  
@@ -52270,7 +53065,7 @@ index cdf3214954..f2b0d3e4a4 100644
        name: 'conversation.hero.workspace',
        children: { 'conversation.hero.workspace.directoryFlow': { kind: 'single', scope: 'root' } },
 diff --git a/packages/client/ui-workspace/src/client/navigation.ts b/packages/client/ui-workspace/src/client/navigation.ts
-index 61084b7f79..9974496692 100644
+index 61084b7f79..3370791025 100644
 --- a/packages/client/ui-workspace/src/client/navigation.ts
 +++ b/packages/client/ui-workspace/src/client/navigation.ts
 @@ -1,6 +1,12 @@
@@ -52328,8 +53123,8 @@ index 61084b7f79..9974496692 100644
 +        activation = undefined
 +        return
 +      }
-+      if (activation?.generation === generation && activation.id === id && activation.cwd === cwd
-+        && !navigation.signal.aborted) {
++      if (activation?.generation === generation && activation.id === id && !navigation.signal.aborted) {
++        activation.cwd = cwd
 +        if (activation.ready) acknowledge(id, cwd)
 +        return
 +      }
@@ -52367,14 +53162,14 @@ index 61084b7f79..9974496692 100644
 +        if (draft !== undefined) this.openSession(id)
 +        loadedId = id
 +        current.ready = true
-+        acknowledge(id, cwd)
++        acknowledge(id, current.cwd)
 +      })().catch((error: unknown) => {
 +        if (signal.aborted) return
 +        if (activation === current) activation = undefined
 +        const message = error instanceof Error ? error.message : String(error)
 +        publish('wangh:dsh:runtime-state', { sessionId: id, ready: false, error: message })
 +        if (requestId !== undefined) publish(DSH_EMBEDDED_REBOUND_MESSAGE, {
-+          requestId, sessionId: id, workspaceRoot: cwd, error: message,
++          requestId, sessionId: id, workspaceRoot: current.cwd, error: message,
 +        })
 +      })
 +    }
@@ -52449,8 +53244,164 @@ index 61084b7f79..9974496692 100644
    private watchNavigation(): () => void {
      let initial: 'waiting' | 'connecting' | 'done' = 'waiting'
      const reconcile = (): void => {
+diff --git a/packages/client/ui-workspace/tests/resident-follow-readiness.client.spec.ts b/packages/client/ui-workspace/tests/resident-follow-readiness.client.spec.ts
+new file mode 100644
+index 0000000000..210d6aafd0
+--- /dev/null
++++ b/packages/client/ui-workspace/tests/resident-follow-readiness.client.spec.ts
+@@ -0,0 +1,150 @@
++// @vitest-environment jsdom
++/** Native readiness through the real Controller, Gateway, Connection and Workspace navigation. */
++import { afterEach, expect, vi } from 'vitest'
++import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
++import { createClientTest, webApp, type TestClient } from '@deepseek-ai/dsh-client-test-runtime/src/assembly/index.ts'
++import { ok, type RemoteMock } from '@deepseek-ai/dsh-remote-mock'
++import { RemoteStreamCarrierError } from '@deepseek-ai/dsh-api-gateway/client'
++import { RemoteError } from '@deepseek-ai/dsh-typert-protocol'
++import { SESSION_FORMAT_VERSION, SessionId } from '@deepseek-ai/dsh-session/types'
++import type { IWorkspaces } from '@deepseek-ai/dsh-api-workspace-controller/client'
++import type { ClientRemote } from '@deepseek-ai/dsh-api-remotes/client'
++import type { SessionFollowFrame } from '@deepseek-ai/dsh-api-session-controller/types'
++import { UiWorkspaceService } from '../src/client/navigation.ts'
++
++const it = createClientTest({ roster: webApp.closure(['@deepseek-ai/dsh-api-session-controller']) })
++const ID = SessionId('held-history')
++afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks() })
++
++function embeddedHistory(mock: RemoteMock) {
++  vi.stubGlobal('__DSH_EMBEDDED__', true)
++  vi.stubGlobal('__DSH_BASE_PATH__', '/same-chat')
++  vi.stubGlobal('__DSH_SESSION_ID__', ID)
++  vi.stubGlobal('__DSH_WORKSPACE_ROOT__', '/workspace/chat')
++  vi.stubGlobal('__WANGH_WORKSPACE__', { chatId: 'same-chat', chatPath: '/c/same-chat' })
++  mock.remote.session.list.mockResolvedValue(ok({ items: [{
++    sessionId: ID, updatedAt: 1, running: true, blank: false, agentAvailable: true,
++  }] }))
++  return vi.spyOn(window.parent, 'postMessage').mockImplementation(() => {})
++}
++
++function snapshot(): SessionFollowFrame {
++  return { type: 'snapshot', header: { version: SESSION_FORMAT_VERSION, id: ID, createdAt: 0, isSeeded: false },
++    cursor: -1, records: [], hasMore: false, projections: { asOfSeq: -1, values: {} },
++    assistantStream: { revision: 0 } }
++}
++
++function navigate(client: TestClient): void {
++  client.ctx.provide('layout', { selectPanel: vi.fn() } as never)
++  const workspaces = { list: createSnapshotStore({ items: [], archivedSessionIds: [], pinnedSessionIds: [],
++    phase: 'ready', state: 'idle', error: null }) } as unknown as IWorkspaces
++  new UiWorkspaceService(client.ctx, {} as ClientRemote['directoryPicker'], workspaces, client.ctx.sessions,
++    { pinSessionOrder: vi.fn() }, vi.fn())
++}
++
++function metadata(requestId: string, root = '/workspace/chat'): void {
++  window.dispatchEvent(new MessageEvent('message', { source: window.parent, origin: window.location.origin,
++    data: { type: 'wangh:dsh:chat-rebind', requestId, basePath: '/same-chat', sessionId: ID,
++      workspaceRoot: root, modelId: 'same-model', workspace: { chatId: 'same-chat', sessionId: ID, chatPath: '/c/same-chat', root } } }))
++}
++
++it('awaits the existing resident follow replacement before reference readiness and reconnect ACK', async ({ mock, start }) => {
++  const postMessage = embeddedHistory(mock)
++  let openings = 0
++  let publishReplacement: (() => void) | undefined
++  mock.stream('session/follow', (_args, stream) => {
++    openings++
++    if (openings === 1) stream.push(snapshot())
++    else publishReplacement = () => { stream.push(snapshot()) }
++  })
++  const client = await start()
++  navigate(client)
++  await vi.waitFor(() => { expect(postMessage).toHaveBeenCalledWith({ type: 'wangh:dsh:ready', sessionId: ID,
++    workspaceRoot: '/workspace/chat' }, window.location.origin) })
++  const binding = client.ctx.sessions.binding(ID)!
++  const initialRevision = binding.eventSource.getSnapshot().revision
++  postMessage.mockClear()
++  client.connection.reconnect()
++  // $events and follow have separate carriers; both are lost in this case.
++  mock.streams.fail('session/follow', new RemoteStreamCarrierError('native follow generation lost'))
++  await vi.waitFor(() => {
++    expect(client.connection.generation.getSnapshot()?.id).toBe(2)
++    expect(openings).toBe(2)
++  })
++  using acquisition = client.ctx.sessions.retain(ID, { source: 'workspaceOperation' })
++  let settled = false
++  void acquisition.ready.then(() => { settled = true })
++  await client.flush()
++  expect(binding.session.getSnapshot().openState).toBe('loading')
++  expect(binding.eventSource.getSnapshot().revision).toBe(initialRevision)
++  expect(settled).toBe(false)
++  expect(openings).toBe(2)
++  expect(postMessage).not.toHaveBeenCalled()
++  publishReplacement?.()
++  await acquisition.ready
++  await vi.waitFor(() => { expect(postMessage).toHaveBeenCalledWith({ type: 'wangh:dsh:ready', sessionId: ID,
++    workspaceRoot: '/workspace/chat' }, window.location.origin) })
++  expect(acquisition.binding).toBe(binding)
++  expect(binding.eventSource.getSnapshot().revision).toBeGreaterThan(initialRevision)
++  expect(binding.session.getSnapshot().openState).toBe('open')
++  expect(openings).toBe(2)
++}, 60_000)
++
++it('keeps a healthy follow ready across events-only recovery and ACKs same-generation folder metadata immediately', async ({ mock, start }) => {
++  const postMessage = embeddedHistory(mock)
++  mock.stream('session/follow', (_args, stream) => { stream.push(snapshot()) })
++  const client = await start()
++  navigate(client)
++  await vi.waitFor(() => { expect(postMessage).toHaveBeenCalled() })
++  const binding = client.ctx.sessions.binding(ID)
++  postMessage.mockClear()
++  client.connection.reconnect()
++  await vi.waitFor(() => {
++    expect(client.connection.generation.getSnapshot()?.id).toBe(2)
++    expect(postMessage).toHaveBeenCalledWith({ type: 'wangh:dsh:ready', sessionId: ID,
++      workspaceRoot: '/workspace/chat' }, window.location.origin)
++  })
++  expect(client.ctx.sessions.binding(ID)).toBe(binding)
++  expect(mock.log.streams('session/follow')).toHaveLength(1)
++  postMessage.mockClear()
++  metadata('folder-metadata', '/workspace/folder')
++  expect(postMessage).toHaveBeenLastCalledWith({ type: 'wangh:dsh:chat-rebound', requestId: 'folder-metadata',
++    sessionId: ID, workspaceRoot: '/workspace/folder' }, window.location.origin)
++  expect(mock.log.streams('session/follow')).toHaveLength(1)
++  expect(mock.remote.session.create).not.toHaveBeenCalled()
++})
++
++it('settles a failed replacement as native error and allows the existing target to recover', async ({ mock, start }) => {
++  const postMessage = embeddedHistory(mock)
++  let openings = 0
++  let rejectReplacement: (() => void) | undefined
++  mock.stream('session/follow', (_args, stream) => {
++    openings++
++    if (openings === 2) rejectReplacement = () => {
++      stream.fail(new RemoteError('session/not-found', 'replacement unavailable', { sessionId: ID }))
++    }
++    else stream.push(snapshot())
++  })
++  const client = await start()
++  navigate(client)
++  await vi.waitFor(() => { expect(postMessage).toHaveBeenCalled() })
++  const binding = client.ctx.sessions.binding(ID)!
++  postMessage.mockClear()
++  client.connection.reconnect()
++  mock.streams.fail('session/follow', new RemoteStreamCarrierError('native follow generation lost'))
++  await vi.waitFor(() => { expect(openings).toBe(2) })
++  using acquisition = client.ctx.sessions.retain(ID, { source: 'workspaceOperation' })
++  await client.flush()
++  expect(postMessage).not.toHaveBeenCalled()
++  rejectReplacement?.()
++  await expect(acquisition.ready).resolves.toBe(binding)
++  await vi.waitFor(() => { expect(postMessage).toHaveBeenCalledWith({ type: 'wangh:dsh:runtime-state',
++    sessionId: ID, ready: false, error: 'session/not-found: replacement unavailable' }, window.location.origin) })
++  expect(binding.session.getSnapshot().openState).toBe('error')
++  metadata('retry-existing-history')
++  await vi.waitFor(() => { expect(postMessage).toHaveBeenLastCalledWith({ type: 'wangh:dsh:chat-rebound',
++    requestId: 'retry-existing-history', sessionId: ID, workspaceRoot: '/workspace/chat' }, window.location.origin) })
++  expect(binding.session.getSnapshot().openState).toBe('open')
++  expect(openings).toBe(3)
++  expect(mock.remote.session.create).not.toHaveBeenCalled()
++})
 diff --git a/packages/client/ui-workspace/tests/workspaces-service.client.spec.ts b/packages/client/ui-workspace/tests/workspaces-service.client.spec.ts
-index ef041c51b2..895f198020 100644
+index ef041c51b2..04242f055a 100644
 --- a/packages/client/ui-workspace/tests/workspaces-service.client.spec.ts
 +++ b/packages/client/ui-workspace/tests/workspaces-service.client.spec.ts
 @@ -1,4 +1,5 @@
@@ -52501,13 +53452,94 @@ index ef041c51b2..895f198020 100644
    const uiWorkspace = new UiWorkspaceService(
      ctx,
      directoryPicker.remote,
-@@ -1320,3 +1328,394 @@ describe('UiWorkspaceService', () => {
+@@ -1320,3 +1328,475 @@ describe('UiWorkspaceService', () => {
      })
    })
  })
 +
 +
 +describe('embedded conversation handshake', () => {
++  it.each([false, true])('acknowledges same-session workspace metadata without replacing the main binding (blank=%s)', async (blank) => {
++    const parent = { postMessage: vi.fn() }
++    const browser = Object.assign(new EventTarget(), { parent, location: { origin: 'http://candidate.test' } })
++    vi.stubGlobal('window', browser)
++    vi.stubGlobal('__DSH_EMBEDDED__', true)
++    vi.stubGlobal('__DSH_BASE_PATH__', '/api/v1/wanglab/dsh/chats/same-chat')
++    vi.stubGlobal('__DSH_SESSION_ID__', 'same-session')
++    vi.stubGlobal('__DSH_WORKSPACE_ROOT__', '/workspace/chat')
++    vi.stubGlobal('__WANGH_WORKSPACE__', { chatId: 'same-chat', chatPath: blank ? '/' : '/c/same-chat' })
++    const generation = new MutableSource({ id: 1 })
++    const reconnect = vi.fn()
++    const b = bench({
++      sessions: sessionState([summary('same-session', { blank })]),
++      configureContext: (ctx) => { ctx.provide('connection', { generation, reconnect } as never) },
++    })
++    await vi.waitFor(() => { expect(parent.postMessage).toHaveBeenCalled() })
++    const main = b.sessions.retained.at(-1)!
++    b.sessions.retain.mockClear()
++    b.sessions.create.mockClear()
++    b.selectPanel.mockClear()
++    parent.postMessage.mockClear()
++    const message = new Event('message')
++    Object.assign(message, { source: parent, origin: 'http://candidate.test', data: {
++      type: 'wangh:dsh:chat-rebind', requestId: 'folder-metadata',
++      basePath: '/api/v1/wanglab/dsh/chats/same-chat', sessionId: 'same-session',
++      workspaceRoot: '/workspace/folder', modelId: 'test-model',
++      workspace: { chatId: 'same-chat', sessionId: 'same-session', root: '/workspace/folder',
++        chatPath: blank ? '/' : '/c/same-chat', folderId: 'selected-folder' },
++    } })
++    browser.dispatchEvent(message)
++    await setImmediate()
++    expect(b.sessions.retain).not.toHaveBeenCalled()
++    expect(main.release).not.toHaveBeenCalled()
++    expect(b.sessions.create).not.toHaveBeenCalled()
++    expect(b.sessions.refresh).not.toHaveBeenCalled()
++    expect(b.selectPanel).not.toHaveBeenCalled()
++    expect(reconnect).not.toHaveBeenCalled()
++    expect(parent.postMessage).toHaveBeenLastCalledWith({
++      type: 'wangh:dsh:chat-rebound', requestId: 'folder-metadata',
++      sessionId: 'same-session', workspaceRoot: '/workspace/folder',
++    }, 'http://candidate.test')
++  })
++
++  it('keeps pending native initialization and acknowledges the latest workspace metadata only after creation', async () => {
++    const parent = { postMessage: vi.fn() }
++    const browser = Object.assign(new EventTarget(), { parent, location: { origin: 'http://candidate.test' } })
++    vi.stubGlobal('window', browser)
++    vi.stubGlobal('__DSH_EMBEDDED__', true)
++    vi.stubGlobal('__DSH_BASE_PATH__', '/api/v1/wanglab/dsh/chats/same-chat')
++    vi.stubGlobal('__DSH_SESSION_ID__', 'same-draft')
++    vi.stubGlobal('__DSH_WORKSPACE_ROOT__', '/workspace/chat')
++    vi.stubGlobal('__WANGH_WORKSPACE__', { chatId: 'same-chat', chatPath: '/' })
++    const generation = new MutableSource({ id: 1 })
++    const creation = Promise.withResolvers<SessionId>()
++    const reconnect = vi.fn()
++    const b = bench({
++      configureContext: (ctx) => { ctx.provide('connection', { generation, reconnect } as never) },
++      configureSessions: (sessions) => { sessions.create.mockReturnValue(creation.promise) },
++    })
++    const message = new Event('message')
++    Object.assign(message, { source: parent, origin: 'http://candidate.test', data: {
++      type: 'wangh:dsh:chat-rebind', requestId: 'pending-metadata',
++      basePath: '/api/v1/wanglab/dsh/chats/same-chat', sessionId: 'same-draft',
++      workspaceRoot: '/workspace/folder', modelId: 'test-model',
++      workspace: { chatId: 'same-chat', sessionId: 'same-draft', root: '/workspace/folder', chatPath: '/' },
++    } })
++    browser.dispatchEvent(message)
++    await setImmediate()
++    expect(b.sessions.create).toHaveBeenCalledExactlyOnceWith({ sessionId: sid('same-draft'), cwd: '/workspace/chat' })
++    expect(parent.postMessage).not.toHaveBeenCalled()
++    expect(b.selectPanel).not.toHaveBeenCalled()
++    expect(reconnect).not.toHaveBeenCalled()
++    creation.resolve(sid('same-draft'))
++    await vi.waitFor(() => { expect(parent.postMessage).toHaveBeenCalled() })
++    expect(parent.postMessage).toHaveBeenLastCalledWith({
++      type: 'wangh:dsh:chat-rebound', requestId: 'pending-metadata',
++      sessionId: 'same-draft', workspaceRoot: '/workspace/folder',
++    }, 'http://candidate.test')
++    expect(b.selectPanel).toHaveBeenCalledOnce()
++  })
++
 +  it.each([false, true])('shares pending initialization for repeated host targets and acknowledges the latest request (failure=%s)', async (failure) => {
 +    const parent = { postMessage: vi.fn<(message: { requestId?: string }, origin: string) => void>() }
 +    const browser = Object.assign(new EventTarget(), { parent, location: { origin: 'http://candidate.test' } })

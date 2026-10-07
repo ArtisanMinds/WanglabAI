@@ -632,6 +632,55 @@ def test_unmaterialized_dsh_drafts_are_reaped_but_api_sessions_are_preserved():
         assert session.get(AgentSession, api_session.id) is not None
 
 
+@pytest.mark.parametrize("run_status", [None, "queued", "running", "completed"])
+def test_draft_folder_selection_preserves_native_state_and_rejects_admitted_runs(run_status):
+    engine = _database()
+    route_id = "draft-" + "a" * 32
+    native_root = "/home/user/workspace/.folders/original"
+    with Session(engine, expire_on_commit=False) as session:
+        row = AgentSession(id="folder-draft", user_id="owner", chat_id=None,
+            harness_session_id="native-draft", created_at=1, updated_at=2,
+            context_version=4, context_state={"workspace_root": native_root,
+                "workspace_folder_id": "folder-a", "workspace_imported_root": native_root,
+                "private_history": {"messages": ["keep"]}, "agent_mode": "standard"})
+        session.add(row)
+        if run_status:
+            session.add(AgentRun(id="admitted", session_id=row.id,
+                harness_session_id=row.harness_session_id, user_id="owner", chat_id=None,
+                message_id="message", model_id="model", protocol="responses", status=run_status,
+                task_id="task", request_payload="encrypted", config={}, created_at=1, updated_at=2))
+        session.commit()
+        original = dict(row.context_state)
+        values = dict(user_id="owner", project_id=None, folder_id="folder-b",
+            draft_route_id=route_id, next_harness_session_id="native-draft",
+            workspace_root=native_root, workspace_folder_selected=True,
+            expected_context_version=4, db=session)
+        assert Agents.bind_draft_session_to_project("native-draft", **{**values, "user_id": "other"}) is None
+        if run_status:
+            with pytest.raises(AgentRunConflict, match="first message"):
+                Agents.bind_draft_session_to_project("native-draft", **values)
+            assert row.context_state == original and row.context_version == 4
+            return
+        with pytest.raises(AgentRunConflict, match="another browser"):
+            Agents.bind_draft_session_to_project("native-draft", **{**values, "expected_context_version": 3})
+        bound = Agents.bind_draft_session_to_project("native-draft", **values)
+        assert bound.harness_session_id == "native-draft"
+        assert bound.context_state["workspace_root"] == native_root
+        assert bound.context_state["workspace_folder_id"] == "folder-b"
+        assert bound.context_state["workspace_folder_selected"] is True
+        assert "workspace_imported_root" not in bound.context_state
+        assert bound.context_state["private_history"] == original["private_history"]
+        assert bound.context_state["agent_mode"] == "standard"
+        bound = Agents.bind_draft_session_to_project("native-draft", **{**values,
+            "folder_id": None, "expected_context_version": bound.context_version})
+        assert "workspace_folder_id" not in bound.context_state
+        materialized = Agents.bind_draft_session_to_chat("native-draft", chat_id=route_id,
+            user_id="owner", workspace_folder_selected=True, db=session)
+        assert materialized.context_state["workspace_folder_selected"] is True
+        assert materialized.context_state["workspace_root"] == native_root
+        assert materialized.harness_session_id == "native-draft"
+
+
 def test_draft_workspace_rotation_keeps_route_lookup_and_cleanup():
     engine = _database()
     route_id = "draft-" + "c" * 32
@@ -1898,6 +1947,35 @@ def test_billing_summary_matches_the_settled_receipt(model, expected):
         assert summary["state"] == "settled"
         assert summary["turnCost"] == summary["conversationCost"] == expected
         assert summary["turnCosts"] == {"1": expected}
+
+
+@pytest.mark.parametrize("second_reasoning", [None, 0, 2, 20])
+def test_billing_turn_tokens_preserve_complete_receipt_reasoning_without_double_count(second_reasoning):
+    from open_webui.utils.new_api_billing import authoritative_new_api_cost, new_api_log_usage
+
+    engine = _database()
+    with Session(engine, expire_on_commit=False) as session:
+        session.add(_chat("chat-a", "user-a"))
+        session.commit()
+        run = _run(session, user_id="user-a", chat_id="chat-a", message_id="main")
+        for index, (prompt, cached, output, reasoning) in enumerate([(100, 20, 10, 4), (50, 10, 6, second_reasoning)]):
+            log = {"request_id": f"reasoning-{index}", "prompt_tokens": prompt,
+                   "completion_tokens": output, "total_tokens": prompt + output, "quota": 5000,
+                   "prompt_tokens_details": {"cached_tokens": cached}}
+            if reasoning is not None:
+                log["completion_tokens_details"] = {"reasoning_tokens": reasoning}
+            usage = new_api_log_usage(log)
+            Agents.record_usage(run_id=run.id, user_id="user-a", provider="relay",
+                                step_key=f"relay:reasoning-{index}", idempotency_key=f"receipt:reasoning-{index}",
+                                usage=usage, provider_usage=usage, cost=authoritative_new_api_cost(usage), db=session)
+        Agents.finish_run(run.id, "completed", db=session)
+        expected = {"uncachedInputTokens": 120, "cacheReadTokens": 30, "cacheWriteTokens": 0,
+                    "outputTokens": 16, "totalTokens": 166}
+        if second_reasoning is not None and second_reasoning <= 6:
+            expected["reasoningTokens"] = 4 + second_reasoning
+        summary = Agents.billing_summary(run.session_id, "user-a", db=session)
+        assert summary["turnUsages"] == {"1": expected}
+        assert summary["conversationUsage"] == expected
 
 
 def test_billing_turn_tokens_include_search_without_native_mirrors_or_titles():

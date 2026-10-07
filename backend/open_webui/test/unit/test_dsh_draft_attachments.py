@@ -312,6 +312,41 @@ async def test_legacy_attachment_receipt_reuses_only_its_actual_destination(monk
 
 
 @pytest.mark.asyncio
+async def test_attachment_move_out_uses_owned_original_and_distinct_physical_receipt(monkeypatch, cache):
+    user, records = cache
+    original_bytes = b"original shared attachment"
+    staged = await _stage(user, "notes.txt", original_bytes)
+    record = records[staged["id"]]
+    shared = "/home/user/workspace/.folders/project-a"
+    original_receipt = {"path": ".folder-files/notes.txt", "absolute_path": shared + "/notes.txt"}
+    record.meta["data"]["destinations"] = {f"workspace:{shared}": original_receipt}
+    db = MagicMock()
+    db.query.return_value.filter_by.return_value.with_for_update.return_value.first.return_value = record
+    monkeypatch.setattr(dsh_attachments, "get_db", lambda: nullcontext(db))
+    context = dsh_web.DshChatContext("chat-a", {"folder_id": None},
+        {"id": "session", "user_id": user.id, "chat_id": "chat-a", "harness_session_id": "native-a",
+            "context_state": {"workspace_root": shared, "workspace_folder_selected": True}})
+    private = dsh_web.conversation_workspace_path(None, user.id, context.chat_id)
+    monkeypatch.setattr(dsh_web, "_resolve_scoped_surface_context", AsyncMock(return_value=context))
+    monkeypatch.setattr(dsh_web, "_current_folder_file_scope", AsyncMock(side_effect=[None, SimpleNamespace(root=shared)]))
+    uploads = []
+    async def upload(request, owner, selected):
+        async with request.form() as form:
+            uploads.append((request.query_params["directory"], await form["file"].read()))
+        return {"path": "notes (1).txt", "absolute_path": private + "/notes (1).txt"}
+    monkeypatch.setattr(dsh_web, "_upload_dsh_workspace_file", upload)
+    moved = await dsh_attachments.commit_attachment(_request(), context.chat_id, record.id, user)
+    restored = await dsh_attachments.commit_attachment(_request(), context.chat_id, record.id, user)
+    assert uploads == [(private, original_bytes)]
+    assert moved["absolute_path"] == private + "/notes (1).txt"
+    assert restored == original_receipt
+    assert record.meta["data"]["destinations"][f"workspace:{shared}"] == original_receipt
+    assert record.meta["data"]["destinations"][f"workspace:{private}"] == moved
+    assert Path(record.path).read_bytes() == original_bytes
+    assert context.workspace_root == shared and context.harness_session_id == "native-a"
+
+
+@pytest.mark.asyncio
 async def test_discard_removes_only_the_cache_and_refuses_regular_uploads(monkeypatch, cache, tmp_path):
     user, records = cache
     staged = await _stage(user)

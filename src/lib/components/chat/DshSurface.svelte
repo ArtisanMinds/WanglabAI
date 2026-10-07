@@ -280,7 +280,7 @@
 			}
 		}, 700);
 		startupTimer = setTimeout(() => {
-			if (request !== generation || phase !== 'loading') return;
+			if (request !== generation || (phase !== 'loading' && !workspaceRebinding)) return;
 			failSurface($i18n.t('Conversation runtime is unavailable'));
 		}, 30_000);
 	};
@@ -318,6 +318,7 @@
 		if (
 			!pendingSkillUse ||
 			phase !== 'ready' ||
+			workspaceRebinding ||
 			!frame?.contentWindow ||
 			boundChatId !== pendingSkillUse.chatId ||
 			chatId !== pendingSkillUse.chatId
@@ -354,7 +355,7 @@
 
 	export const openPanel = (panel: DshPanel) => {
 		const target = frame?.contentWindow;
-		if (phase !== 'ready' || target === null || target === undefined) {
+		if (phase !== 'ready' || workspaceRebinding || target === null || target === undefined) {
 			pendingPanel = panel;
 			return;
 		}
@@ -487,6 +488,9 @@
 		const targetProjectId = projectId;
 		const targetFolderId = folderId;
 		const targetKey = targetChatId;
+		const metadataOnly = phase === 'ready' && boundChatId === targetChatId &&
+			providedWorkspace?.sessionId === frameSessionId &&
+			providedWorkspace?.root === frameWorkspaceRoot;
 		workspaceRebinding = providedWorkspace !== undefined && boundChatId === targetChatId && frameSessionId !== null;
 		rebindTarget = targetChatId;
 		rebindTargetKey = targetKey;
@@ -495,7 +499,7 @@
 		rebindWorkspaceRoot = '';
 		rebindFolderId = null;
 		clearPreviews();
-		phase = 'loading';
+		if (!metadataOnly) phase = 'loading';
 		error = '';
 		errorAction = 'retry';
 		armStartupTimers(request);

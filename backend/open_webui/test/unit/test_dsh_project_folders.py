@@ -193,7 +193,7 @@ async def test_selecting_existing_subdirectory_adds_one_independent_group_and_st
     caplog,
 ):
     draft_id = "draft-" + "9" * 32
-    monkeypatch.setattr(dsh_web, "_embedded_model_metadata", lambda *_args: {
+    monkeypatch.setattr(dsh_web, "_embedded_model_directory_scope", lambda *_args: {
         "cache_key": "existing-owner-key", "cache_revision": "existing-authorized-revision",
     })
     root = "/home/user/workspace/.projects/7"
@@ -400,6 +400,54 @@ async def test_directory_registration_rejects_an_active_conversation_before_file
         )
     assert error.value.status_code == 409
     resolver.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("body", [{"folderId": "foreign"}, {"createFolder": {"name": "New"}}])
+async def test_draft_folder_selection_rejects_admitted_runs_before_folder_writes(monkeypatch, body):
+    draft_id = "draft-" + "e" * 32
+    context = dsh_web.DshChatContext(draft_id, {}, {
+        "id": None, "user_id": "owner", "chat_id": None,
+        "harness_session_id": "native-draft", "context_state": {},
+    })
+    monkeypatch.setattr(dsh_web, "_resolve_scoped_surface_context", AsyncMock(return_value=context))
+    monkeypatch.setattr(dsh_web, "_resolve_chat_context", lambda *_a: context)
+    monkeypatch.setattr(dsh_web.Chats, "get_chat_by_id", lambda *_a: None)
+    monkeypatch.setattr(dsh_web.Agents, "has_run_for_chat", lambda *_a: True)
+    folder_write = MagicMock(side_effect=AssertionError("an admitted draft must not create a folder"))
+    monkeypatch.setattr(dsh_web.Folders, "insert_new_folder", folder_write)
+    with pytest.raises(dsh_web.HTTPException) as refused:
+        await dsh_web.bind_dsh_chat_workspace(SimpleNamespace(json=AsyncMock(return_value=body)),
+            draft_id, SimpleNamespace(id="owner"))
+    assert refused.value.status_code == 409
+    folder_write.assert_not_called()
+    assert context.harness_session_id == "native-draft"
+
+
+@pytest.mark.asyncio
+async def test_draft_folder_selection_rejects_foreign_folder_without_changing_native_binding(monkeypatch):
+    draft_id = "draft-" + "f" * 32
+    context = dsh_web.DshChatContext(draft_id, {}, {
+        "id": None, "user_id": "owner", "chat_id": None,
+        "harness_session_id": "native-draft", "context_state": {},
+    })
+    monkeypatch.setattr(dsh_web, "_resolve_scoped_surface_context", AsyncMock(return_value=context))
+    monkeypatch.setattr(dsh_web, "_resolve_chat_context", lambda *_a: context)
+    monkeypatch.setattr(dsh_web.Chats, "get_chat_by_id", lambda *_a: None)
+    monkeypatch.setattr(dsh_web.Agents, "has_run_for_chat", lambda *_a: False)
+    monkeypatch.setattr(dsh_web.Folders, "get_folders_by_user_id", lambda *_a: [])
+    native = AsyncMock(side_effect=AssertionError("unauthorized selection must not contact DSH"))
+    update = MagicMock(side_effect=AssertionError("unauthorized selection must not update a draft"))
+    monkeypatch.setattr(dsh_web, "_resolve_target", native)
+    monkeypatch.setattr(dsh_web, "_update_ephemeral_draft", update)
+    with pytest.raises(dsh_web.HTTPException) as refused:
+        await dsh_web.bind_dsh_chat_workspace(
+            SimpleNamespace(json=AsyncMock(return_value={"folderId": "foreign"})),
+            draft_id, SimpleNamespace(id="owner"))
+    assert refused.value.status_code == 400
+    assert "owned" in refused.value.detail
+    native.assert_not_called()
+    update.assert_not_called()
 
 
 def test_workspace_payload_distinguishes_materialized_draft_route(monkeypatch):

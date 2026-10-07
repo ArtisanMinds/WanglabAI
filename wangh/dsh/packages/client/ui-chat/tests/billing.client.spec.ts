@@ -17,6 +17,30 @@ function embedded() {
   return base
 }
 describe('receipt statistics', () => {
+  it.each([undefined, 0, 2])('preserves optional settled reasoning %s without adding it to total', (reasoningTokens) => {
+    const turn = { ...receipt().turnUsages['0'], ...(reasoningTokens === undefined ? {} : { reasoningTokens }) }
+    const value = billingSummary({ ...receipt(), turnUsages: { '0': turn }, conversationUsage: turn })
+    if (value.state === 'empty') throw new Error('missing receipt')
+    expect(value.turnUsages?.['0']).toEqual(turn)
+    expect(value.conversationUsage).toEqual(turn)
+    expect(value.conversationUsage?.totalTokens).toBe(15)
+  })
+  it.each([-1, 1.5, 4, NaN])('refuses an invalid receipt reasoning subset %s', (reasoningTokens) => {
+    expect(() => billingSummary({ ...receipt(), turnUsages: {
+      '0': { ...receipt().turnUsages['0'], reasoningTokens },
+    } })).toThrow('Invalid billing response')
+  })
+  it('publishes changed reasoning detail while reusing unchanged receipt leaves', () => {
+    const summary = (reasoningTokens: number) => billingSummary({ ...receipt(), turnUsages: {
+      '0': { ...receipt().turnUsages['0'], reasoningTokens },
+    } })
+    const before = summary(1)
+    const after = stableBillingSummary(summary(2), before)
+    expect(after).not.toBe(before)
+    if (after.state === 'empty' || before.state === 'empty') throw new Error('missing receipt')
+    expect(after.turnUsages?.['0']).not.toBe(before.turnUsages?.['0'])
+    expect(stableBillingSummary(summary(2), after)).toBe(after)
+  })
   it('uses upstream totals and reuses unaffected turn leaves across settlement', () => {
     const before = billingSummary(receipt())
     const after = stableBillingSummary(billingSummary({ ...receipt('2.10'), state: 'settled' }), before)
@@ -62,6 +86,100 @@ describe('receipt statistics', () => {
       expect(source.getSnapshot()).toMatchObject({ turnCost: '2.10' })
       await vi.advanceTimersByTimeAsync(3000)
       expect(fetch).toHaveBeenCalledTimes(before + 2)
+    } finally { source.dispose() }
+  })
+  it('briefly follows pending settlement after a turn ends and stops once the receipt settles', async () => {
+    vi.useFakeTimers(); embedded()
+    const started = Date.now()
+    const fetch = vi.fn(async () => new Response(JSON.stringify(Date.now() - started >= 2500
+      ? { ...receipt('2.10'), state: 'settled' } : receipt())))
+    vi.stubGlobal('fetch', fetch)
+    const eventSource = new MutableSessionEventSource()
+    const source = new BillingSource({ eventSource })
+    try {
+      await vi.advanceTimersByTimeAsync(0)
+      eventSource.append({ type: 'event', event: { type: 'turn/end', seq: SessionSeq(1), time: 1,
+        data: { turn: 1, reason: { kind: 'completed' } } } })
+      await vi.advanceTimersByTimeAsync(0)
+      expect(fetch).toHaveBeenCalledTimes(2)
+      await vi.advanceTimersByTimeAsync(2000)
+      expect(source.getSnapshot()).toMatchObject({ state: 'pending', turnCost: '1.05' })
+      await vi.advanceTimersByTimeAsync(1000)
+      expect(fetch).toHaveBeenCalledTimes(5)
+      expect(source.getSnapshot()).toMatchObject({ state: 'settled', turnCost: '2.10' })
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(fetch).toHaveBeenCalledTimes(5)
+      expect(vi.getTimerCount()).toBe(0)
+    } finally { source.dispose() }
+  })
+  it('bounds post-turn settlement reads and does not restart the short window for late step events', async () => {
+    vi.useFakeTimers(); embedded()
+    const fetch = vi.fn(async () => new Response(JSON.stringify(receipt())))
+    vi.stubGlobal('fetch', fetch)
+    const eventSource = new MutableSessionEventSource()
+    const source = new BillingSource({ eventSource })
+    try {
+      await vi.advanceTimersByTimeAsync(0)
+      eventSource.append({ type: 'event', event: { type: 'turn/end', seq: SessionSeq(1), time: 1,
+        data: { turn: 1, reason: { kind: 'completed' } } } })
+      await vi.advanceTimersByTimeAsync(6000)
+      expect(fetch).toHaveBeenCalledTimes(8)
+      await vi.advanceTimersByTimeAsync(1000)
+      expect(fetch).toHaveBeenCalledTimes(8)
+      eventSource.append({ type: 'event', event: { type: 'step/end', seq: SessionSeq(2), time: 2,
+        data: { turn: 1, step: 1 } } })
+      await vi.advanceTimersByTimeAsync(0)
+      expect(fetch).toHaveBeenCalledTimes(9)
+      await vi.advanceTimersByTimeAsync(5999)
+      expect(fetch).toHaveBeenCalledTimes(9)
+      await vi.advanceTimersByTimeAsync(1)
+      expect(fetch).toHaveBeenCalledTimes(10)
+    } finally { source.dispose() }
+  })
+  it('keeps one receipt request in flight when a terminal event arrives during a slow read', async () => {
+    vi.useFakeTimers(); embedded()
+    const responses: Array<(response: Response) => void> = []
+    const fetch = vi.fn(() => new Promise<Response>(resolve => { responses.push(resolve) }))
+    vi.stubGlobal('fetch', fetch)
+    const eventSource = new MutableSessionEventSource()
+    const source = new BillingSource({ eventSource })
+    try {
+      eventSource.append({ type: 'event', event: { type: 'turn/end', seq: SessionSeq(1), time: 1,
+        data: { turn: 1, reason: { kind: 'completed' } } } })
+      await vi.advanceTimersByTimeAsync(10_000)
+      expect(fetch).toHaveBeenCalledTimes(1)
+      const resolvePending = responses[0]
+      if (resolvePending === undefined) throw new Error('Missing pending receipt request')
+      resolvePending(new Response(JSON.stringify(receipt())))
+      await vi.advanceTimersByTimeAsync(0)
+      expect(fetch).toHaveBeenCalledTimes(2)
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(fetch).toHaveBeenCalledTimes(2)
+      const resolveSettled = responses[1]
+      if (resolveSettled === undefined) throw new Error('Missing settled receipt request')
+      resolveSettled(new Response(JSON.stringify({ ...receipt('2.10'), state: 'settled' })))
+      await vi.advanceTimersByTimeAsync(0)
+      expect(source.getSnapshot()).toMatchObject({ state: 'settled', turnCost: '2.10' })
+      expect(vi.getTimerCount()).toBe(0)
+    } finally { source.dispose() }
+  })
+  it.each(['conversation', 'account'])('does not follow the previous turn after switching %s', async (change) => {
+    vi.useFakeTimers(); const base = embedded()
+    const fetch = vi.fn(async () => new Response(JSON.stringify(receipt())))
+    vi.stubGlobal('fetch', fetch)
+    const eventSource = new MutableSessionEventSource()
+    const source = new BillingSource({ eventSource })
+    try {
+      await vi.advanceTimersByTimeAsync(0)
+      eventSource.append({ type: 'event', event: { type: 'turn/end', seq: SessionSeq(1), time: 1,
+        data: { turn: 1, reason: { kind: 'completed' } } } })
+      await vi.advanceTimersByTimeAsync(1000)
+      expect(fetch).toHaveBeenCalledTimes(3)
+      if (change === 'conversation') base.href = 'http://localhost/chats/b/'
+      else vi.stubGlobal('__DSH_STORAGE_NAMESPACE__', 'account-b')
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(fetch).toHaveBeenCalledTimes(3)
+      expect(vi.getTimerCount()).toBe(0)
     } finally { source.dispose() }
   })
   it.each(['conversation', 'account'])('ignores a late receipt after switching %s and cancels on disposal', async (change) => {

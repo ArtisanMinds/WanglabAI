@@ -21,8 +21,6 @@ export const TurnUsageMetric = memo(function TurnUsageMetric({ turn, usage: nati
   const usage = receipt !== undefined ? {
     ...receipt,
     ...(native?.routes === undefined ? {} : { routes: native.routes }),
-    ...(native?.reasoningTokens !== undefined && receipt.outputTokens === native.outputTokens
-      ? { reasoningTokens: native.reasoningTokens } : {}),
   } : native
   return <TurnUsagePanel usage={usage} options={options} t={t} cost={<div className={css.cost}>
     <span>{t('message.turnUsage.cost')}</span>

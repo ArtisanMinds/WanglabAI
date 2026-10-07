@@ -2,7 +2,8 @@ from contextlib import contextmanager
 from types import SimpleNamespace
 
 import pytest
-from sqlalchemy import create_engine, event
+from sqlalchemy import create_engine, event, text
+from sqlalchemy.dialects import postgresql
 from sqlalchemy.orm import Session
 
 from open_webui.models.agents import AgentRun, AgentSession, AgentWorkspace
@@ -136,6 +137,122 @@ def test_cleanup_claims_are_exclusive_and_failed_work_is_retried(database, monke
     assert len(retry) == 1
     file_cleanup._finish_job(retry[0], True)
     assert file_cleanup._claim_jobs() == []
+
+
+def _insert_workspace_context(database, *, id, user_id, raw_state):
+    database.add(AgentSession(
+        id=id, user_id=user_id, harness_session_id=id,
+        context_state={}, created_at=1, updated_at=1,
+    ))
+    database.flush()
+    database.execute(text(
+        "UPDATE agent_session SET context_state = :raw_state WHERE id = :id"
+    ), {"id": id, "raw_state": raw_state})
+    database.commit()
+
+
+def test_workspace_reference_reads_owned_raw_json_without_sql_extraction(database):
+    root = "/home/user/workspace/.wangh/chats/retained"
+    raw_state = '{"workspace_root": "' + root + '", "preview": "\\ud800"}'
+    _insert_workspace_context(database, id="retained", user_id="owner", raw_state=raw_state)
+    # Another owner's unreadable JSON must never block this owner's cleanup.
+    _insert_workspace_context(database, id="foreign", user_id="other", raw_state="{")
+    statements = []
+
+    def capture(connection, statement, multiparams, params, execution_options):
+        statements.append(str(statement.compile(dialect=postgresql.dialect())))
+
+    event.listen(database.bind, "before_execute", capture)
+    try:
+        assert file_cleanup._workspace_is_referenced("owner", root)
+        assert not file_cleanup._workspace_is_referenced("owner", root + "-unused")
+        assert not file_cleanup._workspace_is_referenced("empty-owner", root)
+    finally:
+        event.remove(database.bind, "before_execute", capture)
+    assert len(statements) == 3
+    for statement in statements:
+        assert "CAST(agent_session.context_state AS TEXT)" in statement
+        assert "WHERE agent_session.user_id = " in statement
+        assert "->" not in statement
+        assert "JSON_EXTRACT" not in statement
+    # The query does not sanitize or rewrite either historic context.
+    assert database.execute(text(
+        "SELECT context_state FROM agent_session WHERE id = 'retained'"
+    )).scalar_one() == raw_state
+    assert database.execute(text(
+        "SELECT context_state FROM agent_session WHERE id = 'foreign'"
+    )).scalar_one() == "{"
+
+
+@pytest.mark.parametrize("raw_state", [
+    "{", "null", "[]", '"not an object"',
+    '{"workspace_root": ["unknown"]}',
+    '{"workspace_root": "\\ud800"}',
+])
+def test_uncertain_owned_workspace_reference_is_retained(database, raw_state):
+    _insert_workspace_context(database, id="uncertain", user_id="owner", raw_state=raw_state)
+    assert file_cleanup._workspace_is_referenced("owner", "/workspace/candidate")
+    assert database.execute(text(
+        "SELECT context_state FROM agent_session WHERE id = 'uncertain'"
+    )).scalar_one() == raw_state
+
+
+@pytest.mark.parametrize("raw_state", ["{}", '{"workspace_root": null}'])
+def test_workspace_context_without_a_root_does_not_block_cleanup(database, raw_state):
+    _insert_workspace_context(database, id="empty", user_id="owner", raw_state=raw_state)
+    assert not file_cleanup._workspace_is_referenced("owner", "/workspace/candidate")
+
+
+@pytest.mark.asyncio
+async def test_workspace_reference_query_failure_cannot_purge(monkeypatch):
+    @contextmanager
+    def unavailable_db():
+        raise ConnectionError("database unavailable")
+        yield
+
+    async def purge(*args, **kwargs):
+        pytest.fail("An unsuccessful reference query must not purge a workspace")
+
+    monkeypatch.setattr(file_cleanup, "get_db", unavailable_db)
+    monkeypatch.setattr("open_webui.utils.agent_terminal.purge_agent_terminal_user", purge)
+    with pytest.raises(ConnectionError, match="database unavailable"):
+        await file_cleanup._process_job(SimpleNamespace(), {
+            "kind": "workspace", "payload": {"user_id": "owner", "root": "/workspace/candidate"},
+        })
+
+
+@pytest.mark.asyncio
+async def test_workspace_cleanup_skips_uncertainty_and_completes_other_jobs(database, monkeypatch):
+    root = "/home/user/workspace/.wangh/chats/retained"
+    _insert_workspace_context(
+        database, id="retained", user_id="owner",
+        raw_state='{"workspace_root": "' + root + '", "preview": "\\udc00"}',
+    )
+    _insert_workspace_context(database, id="uncertain", user_id="unknown-owner", raw_state="{")
+    jobs = [
+        ("owner", root),
+        ("owner", root + "-unused"),
+        ("unknown-owner", root + "-uncertain"),
+        ("other-owner", root + "-other"),
+    ]
+    for user_id, candidate in jobs:
+        enqueue_cleanup(database, "workspace", {"user_id": user_id, "root": candidate})
+    database.commit()
+    purged = []
+
+    async def purge(_, user_id, *, workspace_root):
+        purged.append((user_id, workspace_root))
+        return True
+
+    monkeypatch.setattr("open_webui.utils.agent_terminal.purge_agent_terminal_user", purge)
+    claimed = file_cleanup._claim_jobs()
+    assert len(claimed) == len(jobs)
+    for job in claimed:
+        await file_cleanup._process_job(SimpleNamespace(), job)
+        file_cleanup._finish_job(job, True)
+    assert set(purged) == {jobs[1], jobs[3]}
+    assert file_cleanup._claim_jobs() == []
+    assert database.query(CleanupJob).count() == 0
 
 
 def test_cleanup_removes_nested_composer_file_and_rejects_outside_paths(tmp_path, monkeypatch):

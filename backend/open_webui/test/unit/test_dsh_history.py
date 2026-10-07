@@ -322,7 +322,7 @@ def route(monkeypatch, source):
     model_metadata = Mock(return_value={
         "cache_key": "existing-owner-key", "cache_revision": "existing-authorized-revision",
     })
-    monkeypatch.setattr(dsh_web, "_embedded_model_metadata", model_metadata)
+    monkeypatch.setattr(dsh_web, "_embedded_model_directory_scope", model_metadata)
     return SimpleNamespace(
         read=read, metadata=metadata, catalog=catalog, rpc=rpc, binding=binding,
         prepare=prepare, model_metadata=model_metadata,
@@ -393,7 +393,7 @@ async def test_history_binding_keeps_authorized_catalog_scope_for_resident_retar
     opened = await history.import_history(request, "old-image", user)
     assert opened["workspace"]["modelDirectoryCacheKey"] == "existing-owner-key"
     assert opened["workspace"]["modelDirectoryRevision"] == "existing-authorized-revision"
-    route.model_metadata.assert_called_once_with(request, user, context)
+    route.model_metadata.assert_called_once_with(request, user)
 
 
 @pytest.mark.asyncio

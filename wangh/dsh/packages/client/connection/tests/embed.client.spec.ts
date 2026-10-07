@@ -5,6 +5,41 @@ import { dshEmbeddedModelDirectoryScope, dshEmbeddedTargetMessage, publishDshEmb
 
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks() })
 
+it.each([
+  [undefined, undefined], [undefined, false], [false, undefined], [false, false],
+] as const)('preserves same-session resolved metadata and an omitted title for nonimage flags %s/%s', (identityFlag, targetFlag) => {
+  const identity = { provider: 'wangh', model: 'test-model', name: 'Resolved model name',
+    ...(identityFlag === undefined ? {} : { isImageModel: identityFlag }) }
+  const host = globalThis as typeof globalThis & {
+    __DSH_MODEL_IDENTITY__?: typeof identity
+    __DSH_MODEL_DESCRIPTION__?: string
+    __DSH_MODEL_ICON_URL__?: string
+    __WANGH_CHAT_TITLE__?: string
+  }
+  vi.stubGlobal('__DSH_EMBEDDED__', true)
+  vi.stubGlobal('__DSH_BASE_PATH__', '/same-chat')
+  vi.stubGlobal('__DSH_SESSION_ID__', 'same-session')
+  vi.stubGlobal('__DSH_MODEL_IDENTITY__', identity)
+  vi.stubGlobal('__DSH_MODEL_DESCRIPTION__', 'Resolved model description')
+  vi.stubGlobal('__DSH_MODEL_ICON_URL__', '/resolved-icon.svg')
+  vi.stubGlobal('__WANGH_CHAT_TITLE__', 'Existing history title')
+  const target = { requestId: 'folder-metadata', basePath: '/same-chat', sessionId: SessionId('same-session'),
+    workspaceRoot: '/workspace/folder', modelId: 'test-model', blank: false, workspace: {},
+    ...(targetFlag === undefined ? {} : { isImageModel: targetFlag }) }
+  expect(setDshEmbeddedTarget(target)).toBe(false)
+  expect(host.__DSH_MODEL_IDENTITY__).toBe(identity)
+  expect(host.__DSH_MODEL_DESCRIPTION__).toBe('Resolved model description')
+  expect(host.__DSH_MODEL_ICON_URL__).toBe('/resolved-icon.svg')
+  expect(host.__WANGH_CHAT_TITLE__).toBe('Existing history title')
+  setDshEmbeddedTarget({ ...target, modelId: 'new-model', chatTitle: 'Updated title' })
+  expect(host.__DSH_MODEL_IDENTITY__).toMatchObject({ provider: 'wangh', model: 'new-model', name: 'new-model' })
+  expect(host.__DSH_MODEL_DESCRIPTION__).toBeUndefined()
+  expect(host.__WANGH_CHAT_TITLE__).toBe('Updated title')
+  setDshEmbeddedTarget({ ...target, basePath: '/another-chat', sessionId: SessionId('another-session') })
+  expect(host.__DSH_MODEL_IDENTITY__).not.toBe(identity)
+  expect(host.__WANGH_CHAT_TITLE__).toBeUndefined()
+})
+
 it('replaces the directory authority from a validated target and clears missing legacy fields', () => {
   vi.stubGlobal('__DSH_EMBEDDED__', true)
   vi.stubGlobal('__DSH_MODEL_DIRECTORY_CACHE_KEY__', 'old-owner')

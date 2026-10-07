@@ -338,6 +338,117 @@ async def test_unmaterialized_folder_draft_sees_existing_sources_without_creatin
     assert agent_files.shared_folder_workspace_scope(f.user, "new", draft_folder_id="work") is None
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("native_created", [False, True])
+async def test_draft_folder_changes_keep_native_identity_and_route_files_uploads_and_tools(folder_database, monkeypatch, native_created):
+    import time
+
+    f = folder_database
+    folders = agent_files.Folders.get_folders_by_user_id(f.user.id)
+    second_root = "/home/user/workspace/.folders/second-folder"
+    folders.append(SimpleNamespace(id="second-folder", name="Second", parent_id=None,
+        meta={"workspace_root": second_root}))
+    monkeypatch.setattr(dsh_web.Folders, "get_folder_by_id_and_user_id",
+        lambda folder_id, owner: next((folder for folder in folders if folder.id == folder_id), None)
+        if owner == f.user.id else None)
+    def create_folder(owner, form, *, parent_id=None):
+        assert owner == f.user.id and parent_id == "second-folder"
+        created = SimpleNamespace(id="created-folder", name=form.name, parent_id=parent_id, meta={})
+        folders.append(created)
+        return created
+    monkeypatch.setattr(dsh_web.Folders, "insert_new_folder", create_folder)
+    draft_id = "draft-" + "d" * 32
+    settings = {"session_id": "native-draft", "values": {
+        "permissions": {"currentValue": "read-only"},
+        "modelSelection": {"next": {"model": "chosen-model", "reasoningEffort": "high"}},
+        "enabledTools": {"tools": ["read"]}, "plan": {"active": True},
+    }}
+    state = {"model_id": "chosen-model", "protocol": "responses", "project_id": None,
+        "workspace_folder_id": "work", "workspace_root": f.root,
+        "harness_session_id": "native-draft", "agent_mode": "standard", "agent_preset": "standard",
+        "workspace_initialization": settings, "updated_at": time.time()}
+    if native_created:
+        state["native_harness_session_id"] = "native-draft"
+    monkeypatch.setattr(dsh_web, "_draft_contexts", {(f.user.id, draft_id): state})
+    monkeypatch.setattr(dsh_web, "_draft_materialization_locks", {})
+    monkeypatch.setattr(dsh_web, "_workspace_rebind_locks", {})
+    retained = dsh_web._ephemeral_draft_context(f.user, draft_id, None)
+    monkeypatch.setattr(dsh_web.Chats, "get_chat_by_id", lambda *_a: None)
+    monkeypatch.setattr(dsh_web.Chats, "get_chat_owner_id", lambda *_a: None)
+    monkeypatch.setattr(dsh_web.Agents, "has_run_for_chat", lambda *_a: False)
+    monkeypatch.setattr(dsh_web, "_embedded_model_directory_scope", lambda *_a: {"cache_key": "owner", "cache_revision": "models"})
+    monkeypatch.setattr(dsh_web, "_resolve_target", AsyncMock(side_effect=AssertionError("folder filing must not contact native DSH")))
+    monkeypatch.setattr(dsh_web, "ENABLE_AGENT_RUNTIME", True)
+    monkeypatch.setattr(dsh_web, "ensure_sufficient_credit", lambda *_a, **_k: None)
+    monkeypatch.setattr(dsh_web, "_active_dsh_run_for_context", lambda *_a: None)
+    monkeypatch.setattr(dsh_web, "_model_for_chat", lambda *_a: ("chosen-model", {}))
+    monkeypatch.setattr(dsh_web, "_commit_native_prompt_files", AsyncMock(side_effect=lambda _r, _u, _c, _s, content: content))
+    monkeypatch.setattr(dsh_web, "_materialize_dsh_draft", AsyncMock(side_effect=lambda context, *_a: context))
+    monkeypatch.setattr(dsh_web, "_wait_for_prompt_admission", AsyncMock(return_value=dsh_web._rpc_ok("prompt", {})))
+    admitted = Mock(return_value=(SimpleNamespace(id="run"), False))
+    monkeypatch.setattr(dsh_web, "prepare_agent_run", admitted)
+
+    async def prepare(_request, _owner, current, *, scope=None):
+        scope = scope or await dsh_web._current_folder_file_scope(f.user, current)
+        return scope.root if scope else conversation_workspace_path(None, f.user.id, draft_id)
+
+    monkeypatch.setattr(dsh_web, "_prepare_execution_workspace", prepare)
+    async def listing(_request, _owner, path, scope):
+        return {"entries": [{"name": "same.md", "type": "workspace_file", "path": "same.md",
+            "absolute_path": scope.root + "/same.md"}]}
+
+    monkeypatch.setattr(dsh_web, "list_workspace_directory", listing)
+    private_listing = AsyncMock(return_value=dsh_web._rpc_ok("list", {
+        "entries": [{"name": "same.md", "kind": "file"}], "truncated": False}))
+    monkeypatch.setattr(dsh_web, "_proxy_executor_host_rpc", private_listing)
+    opening = AsyncMock(return_value=SimpleNamespace(status=200,
+        headers={"content-length": "10", "etag": '"version"'}, release=Mock()))
+    monkeypatch.setattr(dsh_web, "_open_scoped_workspace_download", opening)
+    upload = AsyncMock(side_effect=lambda *_a, **_k: {"path": "new.md", "size": 10})
+    monkeypatch.setattr(dsh_web, "upload_to_workspace", upload)
+
+    for body, root in [({"createFolder": {"name": "Created", "parentId": "second-folder"}}, second_root + "/Created"),
+        ({"folderId": "second-folder"}, second_root), ({"folderId": "work"}, f.root),
+        ({"folderId": None}, conversation_workspace_path(None, f.user.id, draft_id))]:
+        binding = await dsh_web.bind_dsh_chat_workspace(
+            SimpleNamespace(json=AsyncMock(return_value=body)), draft_id, f.user)
+        current = dsh_web._ephemeral_draft_context(f.user, draft_id, None)
+        tree = result(await dsh_web._proxy_workspace_resource(request(), f.user, retained,
+            envelope("list", f.root)))
+        assert tree["ok"] is True
+        assert tree["value"]["entries"][0]["absolute_path"] == root + "/same.md"
+        reading = result(await dsh_web._proxy_workspace_resource(request(), f.user, retained,
+            envelope("stat", f.root + "/.folder-files/same.md")))
+        assert reading["ok"] is True
+        assert opening.call_args.args[3] == root + "/same.md"
+        assert opening.call_args.kwargs["workspace_root"] == root
+        if body.get("folderId", "selected") is None:
+            count = opening.await_count
+            original = result(await dsh_web._proxy_workspace_resource(request(), f.user, retained,
+                envelope("stat", f.root + "/same.md")))
+            assert original["ok"] is False
+            assert original["error"]["code"] == "workspace-file/outside-workspace"
+            assert opening.await_count == count
+        uploaded = await dsh_web._upload_dsh_workspace_file(
+            SimpleNamespace(query_params={}), f.user, retained)
+        assert upload.call_args.args[3].root == root
+        assert uploaded["absolute_path"] == root + "/new.md"
+        assert (await dsh_web._terminal_execution_context(f.user, retained)).workspace_root == root
+        prompt = {"type": "client-request", "rpcId": "prompt", "method": "session.prompt", "payload": {
+            "sessionId": "native-draft", "requestId": "prompt", "mode": "queue", "content": [{"type": "text", "text": "hello"}]}}
+        assert result(await dsh_web._handoff_scoped_prompt(SimpleNamespace(), f.user, retained, prompt))["ok"] is True
+        assert admitted.call_args.kwargs["workspace_root"] == f.root
+        assert admitted.call_args.kwargs["execution_workspace_root"] == root
+        assert binding["sessionId"] == "native-draft" and binding["root"] == f.root
+        assert state["workspace_initialization"] == settings
+        assert state["model_id"] == "chosen-model" and state["agent_mode"] == "standard"
+        assert state.get("native_harness_session_id") == ("native-draft" if native_created else None)
+    assert private_listing.await_count == 1
+    assert retained.session["context_state"].get("workspace_folder_id") == "work"
+    assert retained.workspace_root == f.root and retained.harness_session_id == "native-draft"
+    assert private_listing.call_args.args[2].workspace_root == conversation_workspace_path(None, f.user.id, draft_id)
+
+
 def test_chat_move_updates_only_folder_metadata_atomically_and_preserves_native_history(folder_database):
     f = folder_database
     with f.db() as db:

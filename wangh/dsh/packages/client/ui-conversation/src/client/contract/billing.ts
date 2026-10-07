@@ -4,6 +4,8 @@ export interface BilledTurnUsage {
   readonly cacheReadTokens: number
   readonly cacheWriteTokens: number
   readonly outputTokens: number
+  /** Provider-reported subset of output, omitted without complete receipt detail. */
+  readonly reasoningTokens?: number
   /** Display total; never used to estimate a charge. */
   readonly totalTokens: number
 }

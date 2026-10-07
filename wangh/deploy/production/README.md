@@ -1,8 +1,8 @@
 # WanglabAI Production
 
-- Release: `0.8.0-20261007-233652`
-- DSH worker: `0.8.0-20261007-225000`
-- Frontend build: `0.8.0-20261007-233652`
+- Release: `0.8.0-20261008-023643`
+- DSH worker: `0.8.0-20261008-023643`
+- Frontend build: `0.8.0-20261008-023643`
 - Executor runtime: `0.8.0-20261007-203800`
 - Application source: release `source-integrity.json` and packaged-file evidence
 - URL: `https://seuai.chat`
@@ -15,11 +15,55 @@
 
 The repair is deployed under the user's explicit immediate-update instruction.
 WebUI and all four workers are healthy; the main port and public API report the
-release above. This follow-up updated only WebUI; all four 225000 Worker
-containers, images and health states remained unchanged. Database, uploads and
+release above. The 013113 repair and 023643 follow-up update WebUI and all four Workers. Database, uploads and
 existing V4 volumes were retained without
 a release-wide data migration. Compatible active Executors retain their old
 image until the existing idle lifecycle replaces them; they are not force-deleted.
+
+023643 preserves the loading repair below and corrects authoritative New API
+reasoning and raw Gemini output counters. Context remains on the same native
+projections used by the Context plugin. Unknown receipt reasoning is omitted,
+not shown as a fabricated zero; reasoning is not a fifth billing bucket.
+The existing receipt reader now makes at most six one-second pending follow-ups
+after turn/end, then retains the original backoff. Actual quota settlement and
+the final-byte drain remain unchanged. Owner-scoped raw JSON reads also stop
+the existing surrogate-related cleanup query failure while retaining uncertain
+references and the original context rows.
+
+Focused follow-up checks passed: receipt/backend 131, billing reader 20, usage
+panels 48, native Context 55 and cleanup 22. Both builds, offline overlay replay,
+actual packaged bytes and the final assembled inspection check passed. Its first
+attempt used the fixture's old container IP after recreation and failed before
+loading; the original report is retained alongside the corrected-origin result.
+The real GPT-6-Astra compaction and continuation both succeeded on the shipped
+013113 artifact, adopted the checkpoint and retained three test facts. Upstream
+compaction usage was zero, so there is no measured token-saving percentage.
+See `../audits/2026-10-08-context-receipts-and-settlement.md` and
+`/home/wanglab/.cache/wanglabai/builds/0.8.0-20261008-023643`.
+
+013113 keeps ordinary draft folder changes in the current native Session and
+preserves the composer, draft and resolved model. Files, uploads and tool
+execution use the newly bound directory; the first Send freezes the binding
+before asynchronous billing or file preparation. Resident native reconnects
+wait for the replacement snapshot, and the existing Trajectory/Chat tabs are
+available in the embedded interface. Runtime prompt context reports the actual
+execution directory without starting an Executor just to read that metadata.
+Repeated KaTeX results use a bounded cache without changing the formula DOM,
+MathML or copy behavior.
+
+The same isolated loading fixture passed the candidate run and the separate
+Trajectory-to-Chat check with zero provider POSTs and no page/console errors.
+Folder A/B editing became available after 126.2/125.4 ms, compared with
+227/217 ms in the original bounded sample; the Session, model and draft stayed
+present without a native follow snapshot. Short history was 241.2 ms and the
+synthetic long history was 637.6 ms to editing, 908.3 ms to the content checkpoint.
+Fresh-browser loading was 1409.9 ms. These observations include probe overhead
+and are not production latency statistics or a full browser-lane pass.
+The final source GUI check passed 10,152 tests with one skipped. Packaged-file
+checks matched 4,897 WebUI, 881 Worker and one reused Executor file. Main/public
+version identities and five healthy production services were verified.
+See `../audits/2026-10-08-loading-binding-and-inspector.md` and
+`/home/wanglab/.cache/wanglabai/builds/0.8.0-20261008-013113`.
 
 The previous 203800 repair restored owned attachment read paths, file-bearing
 message editing, compaction localization, public model identity and canonical

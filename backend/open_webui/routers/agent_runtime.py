@@ -107,6 +107,7 @@ class ExecutorRouteForm(BaseModel):
 
     run_id: StrictStr = Field(min_length=1, max_length=200)
     persistent_terminal: bool = False
+    context_only: bool = False
     sandbox_mode: Literal["read-only", "workspace-write", "danger-full-access"] = "workspace-write"
     target_path: Optional[StrictStr] = Field(default=None, min_length=1, max_length=4096)
     attachment_refs: list[ExecutorAttachmentRefForm] = Field(default_factory=list, max_length=64)
@@ -354,6 +355,18 @@ async def resolve_executor_route(
             status_code=status.HTTP_409_CONFLICT,
             detail="Agent run has no matching Harness session",
         )
+
+    if form_data.context_only:
+        if form_data.persistent_terminal or form_data.target_path or form_data.attachment_refs:
+            raise HTTPException(status_code=400, detail="Workspace context does not issue executor capabilities")
+        cwd = _executor_cwd(run)
+        native_cwd = await asyncio.to_thread(_executor_native_cwd, user, session, run, cwd)
+        return {
+            "cwd": cwd,
+            **({"native_cwd": native_cwd} if native_cwd != cwd else {}),
+            "session_id": run.harness_session_id,
+            "expires_at": int(time.time()) + 120,
+        }
 
     connection = connection_for_run(request, user, run)
     await ensure_agent_terminal_policy(connection)

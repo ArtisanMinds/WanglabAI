@@ -21,9 +21,10 @@ import TokenMeter from '@deepseek-ai/dsh-token-meter'
 import Compaction from '@deepseek-ai/dsh-compaction-basic'
 import Pruner from '@deepseek-ai/dsh-compaction-tool-result-pruner'
 import * as CommandCompact from '@deepseek-ai/dsh-command-compact'
-import { renderPrompt } from '@deepseek-ai/dsh-system-prompt'
+import { SessionId } from '@deepseek-ai/dsh-session'
+import { renderContextSnapshot, renderPrompt } from '@deepseek-ai/dsh-system-prompt'
 import { expect, it, onTestFinished } from 'vitest'
-import { harness, agentOn } from '../../../preset/agent-preset-registry/tests/harness.ts'
+import { harness } from '../../../preset/agent-preset-registry/tests/harness.ts'
 import { SessionCapabilities } from '../../../api/session-controller/src/capabilities.ts'
 
 it('loads native Chat schemas and guidance, filters optional search, and keeps one scoped identity', async () => {
@@ -31,7 +32,7 @@ it('loads native Chat schemas and guidance, filters optional search, and keeps o
   onTestFinished(() => ctx.fiber.dispose())
   await ctx.plugin(FileSystem)
   await ctx.plugin(Subprocess)
-  await ctx.plugin(SandboxPolicy)
+  await ctx.plugin(SandboxPolicy, { mode: 'workspace-write', workspaceRoot: '/fallback' })
   await ctx.plugin(Web)
   await ctx.plugin(Commands)
   await ctx.plugin(TokenMeter)
@@ -51,27 +52,41 @@ it('loads native Chat schemas and guidance, filters optional search, and keeps o
   }
   for (const [name, plugin] of Object.entries(modules)) ctx.loader.builtins[name] = plugin
   // Resolve the shipped rows to their real source modules in this source-plane test.
-  const sourceRows = (rows: EntryOptions[]): EntryOptions[] => rows.map(row => ({
-    ...row,
-    name: row.name !== undefined && row.name in modules ? `cordis:${row.name}` : row.name,
-    config: row.group ? sourceRows(row.config as EntryOptions[])
-      : row.name === '@deepseek-ai/dsh-agent-preset'
-        ? { ...row.config, plugins: sourceRows(row.config.plugins) }
-        : row.config,
-  }))
+  const sourceRows = <T extends Preset.Config['plugins'][number]>(rows: readonly T[]): T[] => rows.map((row) => {
+    const source = {
+      ...row,
+      name: row.name !== undefined && row.name in modules ? `cordis:${row.name}` : row.name,
+    }
+    if (row.group) return { ...source, config: sourceRows(row.config as EntryOptions[]) }
+    if (row.name !== '@deepseek-ai/dsh-agent-preset') return source
+    const config = row.config as Preset.Config
+    return { ...source, config: { ...config, plugins: sourceRows(config.plugins) } }
+  })
   const rows = loadOverlayPatches('chat-capabilities', fileURLToPath(new URL('../presets/minimal.patch.yml', import.meta.url)))
     .flatMap(patch => patch.insert ?? [])
   const standard = loadOverlayPatches('chat-capabilities', fileURLToPath(new URL('../presets/standard.patch.yml', import.meta.url)))
     .flatMap(patch => patch.insert ?? [])[0]!
-  // Mount Work's real compaction group beside the complete Chat preset to check realm isolation.
-  const workCompaction = (standard.config.plugins as EntryOptions[]).filter(row => row.id === 'compaction')
+  // Mount Work's real persona and compaction beside Chat to check their policy and realm isolation.
+  const standardConfig = standard.config as Preset.Config
+  const chatConfig = rows[0]!.config as Preset.Config
+  const workCompaction = standardConfig.plugins.filter(row => row.id === 'compaction')
+  const workPlugins = standardConfig.plugins.filter(row => row.id === 'persona' || row.id === 'compaction')
   expect(workCompaction).toHaveLength(1)
-  expect((rows[0]!.config.plugins as EntryOptions[]).filter(row => row.id === 'compaction')).toEqual(workCompaction)
-  await ctx.loader.root.update(sourceRows([...rows, { ...standard, config: { ...standard.config, plugins: workCompaction } }]))
+  expect(chatConfig.plugins.filter(row => row.id === 'compaction')).toEqual(workCompaction)
+  await ctx.loader.root.update(sourceRows([...rows, { ...standard, config: { ...standardConfig, plugins: workPlugins } }]))
   await ctx.loader.await()
   expect(await ctx.agentPresets.resolve('minimal')).toEqual({ id: 'minimal' })
-  const agent = await agentOn(ctx, 'chat-capabilities', 'minimal')
-  const work = await agentOn(ctx, 'work-compaction', 'standard')
+  const agent = (await ctx.agents.create({
+    sessionId: SessionId('chat-capabilities'),
+    meta: { cwd: '/workspace/chat-private' },
+    setup: async (agentCtx) => { await ctx.agentPresets.mount(agentCtx, 'minimal') },
+  })).agent
+  const work = (await ctx.agents.create({
+    sessionId: SessionId('work-compaction'),
+    meta: { cwd: '/workspace/work-private' },
+    agentOptions: { provider: 'fixture', model: 'fixture' },
+    setup: async (agentCtx) => { await ctx.agentPresets.mount(agentCtx, 'standard') },
+  })).agent
   const chatCompaction = ctx.agentPresets.serviceFor(agent, 'compaction')
   const workEngine = ctx.agentPresets.serviceFor(work, 'compaction')
   expect(chatCompaction).toMatchObject({ config: { auto: true } })
@@ -90,6 +105,15 @@ it('loads native Chat schemas and guidance, filters optional search, and keeps o
   const capabilities = new SessionCapabilities(ctx)
   capabilities.restore(agent, 'minimal')
   const disabled = await ctx.systemPrompt.assemble(assembleContextFor(agent))
+  for (const owner of [agent, work]) {
+    const assembly = await ctx.systemPrompt.assemble(assembleContextFor(owner))
+    expect(assembly.contexts.filter(context => context.name === 'sandbox:policy')).toHaveLength(1)
+    expect(renderContextSnapshot(assembly)).toContain(JSON.stringify(owner.session.header.cwd))
+    expect(renderContextSnapshot(assembly)).not.toContain('/fallback')
+  }
+  expect(renderContextSnapshot(disabled)).not.toContain(work.session.header.cwd)
+  expect(renderPrompt(await ctx.systemPrompt.assemble(assembleContextFor(work))))
+    .toContain(`Your working directory is ${work.session.header.cwd}.`)
   expect(disabled.tools.map(tool => tool.name)).toEqual(expect.arrayContaining(['read', 'write', 'edit', 'glob', 'grep', 'web_fetch']))
   expect(disabled.tools.map(tool => tool.name)).not.toContain('web_search')
   expect(disabled.tools.map(tool => tool.name)).not.toContain('skill')

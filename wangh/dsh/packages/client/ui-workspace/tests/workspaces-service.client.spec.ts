@@ -1331,6 +1331,87 @@ describe('UiWorkspaceService', () => {
 
 
 describe('embedded conversation handshake', () => {
+  it.each([false, true])('acknowledges same-session workspace metadata without replacing the main binding (blank=%s)', async (blank) => {
+    const parent = { postMessage: vi.fn() }
+    const browser = Object.assign(new EventTarget(), { parent, location: { origin: 'http://candidate.test' } })
+    vi.stubGlobal('window', browser)
+    vi.stubGlobal('__DSH_EMBEDDED__', true)
+    vi.stubGlobal('__DSH_BASE_PATH__', '/api/v1/wanglab/dsh/chats/same-chat')
+    vi.stubGlobal('__DSH_SESSION_ID__', 'same-session')
+    vi.stubGlobal('__DSH_WORKSPACE_ROOT__', '/workspace/chat')
+    vi.stubGlobal('__WANGH_WORKSPACE__', { chatId: 'same-chat', chatPath: blank ? '/' : '/c/same-chat' })
+    const generation = new MutableSource({ id: 1 })
+    const reconnect = vi.fn()
+    const b = bench({
+      sessions: sessionState([summary('same-session', { blank })]),
+      configureContext: (ctx) => { ctx.provide('connection', { generation, reconnect } as never) },
+    })
+    await vi.waitFor(() => { expect(parent.postMessage).toHaveBeenCalled() })
+    const main = b.sessions.retained.at(-1)!
+    b.sessions.retain.mockClear()
+    b.sessions.create.mockClear()
+    b.selectPanel.mockClear()
+    parent.postMessage.mockClear()
+    const message = new Event('message')
+    Object.assign(message, { source: parent, origin: 'http://candidate.test', data: {
+      type: 'wangh:dsh:chat-rebind', requestId: 'folder-metadata',
+      basePath: '/api/v1/wanglab/dsh/chats/same-chat', sessionId: 'same-session',
+      workspaceRoot: '/workspace/folder', modelId: 'test-model',
+      workspace: { chatId: 'same-chat', sessionId: 'same-session', root: '/workspace/folder',
+        chatPath: blank ? '/' : '/c/same-chat', folderId: 'selected-folder' },
+    } })
+    browser.dispatchEvent(message)
+    await setImmediate()
+    expect(b.sessions.retain).not.toHaveBeenCalled()
+    expect(main.release).not.toHaveBeenCalled()
+    expect(b.sessions.create).not.toHaveBeenCalled()
+    expect(b.sessions.refresh).not.toHaveBeenCalled()
+    expect(b.selectPanel).not.toHaveBeenCalled()
+    expect(reconnect).not.toHaveBeenCalled()
+    expect(parent.postMessage).toHaveBeenLastCalledWith({
+      type: 'wangh:dsh:chat-rebound', requestId: 'folder-metadata',
+      sessionId: 'same-session', workspaceRoot: '/workspace/folder',
+    }, 'http://candidate.test')
+  })
+
+  it('keeps pending native initialization and acknowledges the latest workspace metadata only after creation', async () => {
+    const parent = { postMessage: vi.fn() }
+    const browser = Object.assign(new EventTarget(), { parent, location: { origin: 'http://candidate.test' } })
+    vi.stubGlobal('window', browser)
+    vi.stubGlobal('__DSH_EMBEDDED__', true)
+    vi.stubGlobal('__DSH_BASE_PATH__', '/api/v1/wanglab/dsh/chats/same-chat')
+    vi.stubGlobal('__DSH_SESSION_ID__', 'same-draft')
+    vi.stubGlobal('__DSH_WORKSPACE_ROOT__', '/workspace/chat')
+    vi.stubGlobal('__WANGH_WORKSPACE__', { chatId: 'same-chat', chatPath: '/' })
+    const generation = new MutableSource({ id: 1 })
+    const creation = Promise.withResolvers<SessionId>()
+    const reconnect = vi.fn()
+    const b = bench({
+      configureContext: (ctx) => { ctx.provide('connection', { generation, reconnect } as never) },
+      configureSessions: (sessions) => { sessions.create.mockReturnValue(creation.promise) },
+    })
+    const message = new Event('message')
+    Object.assign(message, { source: parent, origin: 'http://candidate.test', data: {
+      type: 'wangh:dsh:chat-rebind', requestId: 'pending-metadata',
+      basePath: '/api/v1/wanglab/dsh/chats/same-chat', sessionId: 'same-draft',
+      workspaceRoot: '/workspace/folder', modelId: 'test-model',
+      workspace: { chatId: 'same-chat', sessionId: 'same-draft', root: '/workspace/folder', chatPath: '/' },
+    } })
+    browser.dispatchEvent(message)
+    await setImmediate()
+    expect(b.sessions.create).toHaveBeenCalledExactlyOnceWith({ sessionId: sid('same-draft'), cwd: '/workspace/chat' })
+    expect(parent.postMessage).not.toHaveBeenCalled()
+    expect(b.selectPanel).not.toHaveBeenCalled()
+    expect(reconnect).not.toHaveBeenCalled()
+    creation.resolve(sid('same-draft'))
+    await vi.waitFor(() => { expect(parent.postMessage).toHaveBeenCalled() })
+    expect(parent.postMessage).toHaveBeenLastCalledWith({
+      type: 'wangh:dsh:chat-rebound', requestId: 'pending-metadata',
+      sessionId: 'same-draft', workspaceRoot: '/workspace/folder',
+    }, 'http://candidate.test')
+    expect(b.selectPanel).toHaveBeenCalledOnce()
+  })
+
   it.each([false, true])('shares pending initialization for repeated host targets and acknowledges the latest request (failure=%s)', async (failure) => {
     const parent = { postMessage: vi.fn<(message: { requestId?: string }, origin: string) => void>() }
     const browser = Object.assign(new EventTarget(), { parent, location: { origin: 'http://candidate.test' } })

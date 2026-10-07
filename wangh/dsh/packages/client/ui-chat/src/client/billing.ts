@@ -9,7 +9,9 @@ function billedUsage(value: unknown): BilledTurnUsage {
   const counts = [usage.uncachedInputTokens, usage.cacheReadTokens, usage.cacheWriteTokens, usage.outputTokens]
   if (!counts.every(count => Number.isSafeInteger(count) && count >= 0)
     || !Number.isSafeInteger(usage.totalTokens)
-    || usage.totalTokens !== counts.reduce((total, count) => total + count, 0)) {
+    || usage.totalTokens !== counts.reduce((total, count) => total + count, 0)
+    || usage.reasoningTokens !== undefined && (!Number.isSafeInteger(usage.reasoningTokens)
+      || usage.reasoningTokens < 0 || usage.reasoningTokens > usage.outputTokens)) {
     throw new Error('Invalid billing response')
   }
   return {
@@ -17,6 +19,7 @@ function billedUsage(value: unknown): BilledTurnUsage {
     cacheReadTokens: usage.cacheReadTokens,
     cacheWriteTokens: usage.cacheWriteTokens,
     outputTokens: usage.outputTokens,
+    ...usage.reasoningTokens === undefined ? {} : { reasoningTokens: usage.reasoningTokens },
     totalTokens: usage.totalTokens,
   }
 }
@@ -109,7 +112,8 @@ export function stableBillingSummary(next: BillingSummary, previous: BillingSumm
   }
   const usage = (a: BilledTurnUsage, b: BilledTurnUsage | undefined): BilledTurnUsage => b !== undefined
     && a.uncachedInputTokens === b.uncachedInputTokens && a.cacheReadTokens === b.cacheReadTokens
-    && a.cacheWriteTokens === b.cacheWriteTokens && a.outputTokens === b.outputTokens ? b : a
+    && a.cacheWriteTokens === b.cacheWriteTokens && a.outputTokens === b.outputTokens
+    && a.reasoningTokens === b.reasoningTokens ? b : a
   const options = (a: TurnGenerationOptions, b: TurnGenerationOptions | undefined): TurnGenerationOptions => b !== undefined
     && a.model === b.model && a.reasoningEffort === b.reasoningEffort
     && a.imageGeneration?.resolution === b.imageGeneration?.resolution
@@ -151,6 +155,7 @@ export class BillingSource implements ObservableSnapshot<BillingSummary | undefi
   private active = false
   private failures = 0
   private pendingReads = 0
+  private settlementReads = 0
   private dormant = false
   private readonly unsubscribe: () => void
 
@@ -160,8 +165,8 @@ export class BillingSource implements ObservableSnapshot<BillingSummary | undefi
       if (change.kind !== 'append') return
       let changed = false
       for (const { event } of change.entries) {
-        if (event.type === 'turn/start') { this.active = true; changed = true }
-        if (event.type === 'turn/end') { this.active = false; changed = true }
+        if (event.type === 'turn/start') { this.active = true; this.settlementReads = 0; changed = true }
+        if (event.type === 'turn/end') { this.active = false; this.settlementReads = 6; changed = true }
         if (event.type === 'step/end') changed = true
       }
       if (changed) this.wake()
@@ -210,6 +215,7 @@ export class BillingSource implements ObservableSnapshot<BillingSummary | undefi
         const next = stableBillingSummary(summary, previous)
         this.store.set(next)
         this.pendingReads = next === previous || summary.state === 'pending' && !summary.active ? this.pendingReads + 1 : 0
+        if (!this.dirty && summary.state !== 'pending') this.settlementReads = 0
       }
       this.failures = 0
     } catch (error: unknown) {
@@ -220,7 +226,13 @@ export class BillingSource implements ObservableSnapshot<BillingSummary | undefi
       this.inFlight = false
       const value = this.store.getSnapshot()
       if (!this.abort.signal.aborted && (this.dirty || this.failures < 4 && (this.active || value?.state === 'pending' || this.failures > 0))) {
-        this.timer = setTimeout(() => { this.timer = undefined; void this.refresh() }, this.dirty ? 0 : this.failures > 0 ? 3000 * 2 ** Math.min(this.failures - 1, 2)
+        // A terminal event can precede the authoritative ledger commit. Reuse
+        // this scoped reader briefly; old history and unresolved receipts keep
+        // their bounded-failure/backoff policy instead of continuously polling.
+        const followSettlement = !this.dirty && this.failures === 0 && !this.active
+          && value?.state === 'pending' && this.settlementReads > 0
+        if (followSettlement) this.settlementReads -= 1
+        this.timer = setTimeout(() => { this.timer = undefined; void this.refresh() }, this.dirty ? 0 : followSettlement ? 1000 : this.failures > 0 ? 3000 * 2 ** Math.min(this.failures - 1, 2)
           : Math.min(30000, 3000 * 2 ** Math.min(this.pendingReads, 4)))
       }
     }

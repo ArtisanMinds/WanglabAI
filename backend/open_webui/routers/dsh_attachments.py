@@ -294,11 +294,18 @@ async def commit_attachment(
     from open_webui.routers.dsh_web import (
         _current_folder_file_scope,
         _resolve_scoped_surface_context,
+        _terminal_execution_context,
         _upload_dsh_workspace_file,
     )
 
     context = await _resolve_scoped_surface_context(request, user, chat_id)
     folder = await _current_folder_file_scope(user, context)
+    session = getattr(context, "session", None)
+    state = session.get("context_state", {}) if isinstance(session, dict) else getattr(session, "context_state", {})
+    if folder is None and (state or {}).get("workspace_folder_selected") is True:
+        # Receipt keys describe the physical send destination, which can be
+        # private even when the retained native header still points at a folder.
+        context = await _terminal_execution_context(user, context)
     destination_root = folder.root if folder is not None else context.workspace_root
     target_key = f"workspace:{destination_root}"
     with get_db() as db:

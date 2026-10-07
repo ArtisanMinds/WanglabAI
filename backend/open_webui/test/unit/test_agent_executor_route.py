@@ -121,6 +121,36 @@ def test_unowned_or_unbound_targets_retain_original_authority(execution_scope, m
     assert error.value.status_code == 403
 
 
+def test_workspace_context_does_not_start_or_authorize_executor(execution_scope, monkeypatch):
+    scope = execution_scope
+    scope.run.config = {"cwd": str(scope.shared), "native_cwd": str(scope.original)}
+    scope.session.context_state = {"workspace_root": str(scope.original)}
+    policy = AsyncMock(side_effect=AssertionError("context must not initialize Terminal"))
+    monkeypatch.setattr(agent_runtime, "ensure_agent_terminal_policy", policy)
+    value = asyncio.run(agent_runtime.resolve_executor_route(
+        scope.request, agent_runtime.ExecutorRouteForm(run_id=scope.run.id, context_only=True),
+        authorization=None, x_agent_runtime_token="trusted-runtime",
+    ))
+    assert value["cwd"] == str(scope.shared)
+    assert value["native_cwd"] == str(scope.original)
+    assert "url" not in value and "token" not in value
+    policy.assert_not_awaited()
+    scope.direct.assert_not_awaited()
+    assert scope.validations == []
+
+
+@pytest.mark.parametrize("extra", [{"persistent_terminal": True}, {"target_path": "/outside"}])
+def test_workspace_context_cannot_request_capabilities(execution_scope, extra):
+    scope = execution_scope
+    with pytest.raises(HTTPException) as error:
+        asyncio.run(agent_runtime.resolve_executor_route(
+            scope.request, agent_runtime.ExecutorRouteForm(run_id=scope.run.id, context_only=True, **extra),
+            authorization=None, x_agent_runtime_token="trusted-runtime",
+        ))
+    assert error.value.status_code == 400
+    scope.direct.assert_not_awaited()
+
+
 def test_target_hint_cannot_supply_roots_or_replace_internal_authentication(execution_scope):
     scope = execution_scope
     for field in ("workspace_roots", "cwd", "user_id", "folder_id"):

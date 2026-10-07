@@ -80,6 +80,44 @@ def shared_scope(root=FOLDER):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("materialized", [False, True])
+async def test_persisted_draft_remote_refreshes_folder_metadata_without_changing_native_history(monkeypatch, materialized):
+    draft_id = "draft-" + "b" * 32
+    owner = SimpleNamespace(id="owner")
+    second = "/home/user/workspace/.folders/second"
+    retained = dsh_web.DshChatContext(draft_id, {"folder_id": "first"},
+        SimpleNamespace(id="session", user_id=owner.id, chat_id=None, harness_session_id="native",
+            context_state={"workspace_root": FOLDER, "workspace_folder_id": "first"}))
+    current = SimpleNamespace(id="session", user_id=owner.id, chat_id=draft_id if materialized else None,
+        harness_session_id="native", context_state={"workspace_root": FOLDER,
+            "workspace_folder_selected": True, "workspace_imported_root": second,
+            **({"workspace_folder_id": "second"} if not materialized else {})})
+    lookup = Mock(return_value=None if materialized else current)
+    location = Mock(return_value="second")
+    monkeypatch.setattr(dsh_web, "_draft_contexts", {})
+    monkeypatch.setattr(dsh_web.Agents, "get_draft_session_by_route_id", lookup)
+    monkeypatch.setattr(dsh_web.Agents, "get_session_by_chat", Mock(return_value=current))
+    monkeypatch.setattr(dsh_web.Chats, "get_chat_folder_id", location)
+    monkeypatch.setattr(dsh_web, "_current_folder_file_scope", AsyncMock(return_value=
+        agent_files.WorkspaceScope(owner.id, None, None, second, "second")))
+    assert await dsh_web._prepare_execution_workspace(SimpleNamespace(), owner, retained) == second
+    assert (await dsh_web._terminal_execution_context(owner, retained)).workspace_root == second
+    assert all(call.args == (draft_id, owner.id) for call in lookup.call_args_list)
+    assert location.call_count == (2 if materialized else 0)
+    current.context_state.pop("workspace_folder_id", None)
+    current.context_state.pop("workspace_imported_root", None)
+    location.return_value = None
+    root = AsyncMock()
+    monkeypatch.setattr(agent_files, "_ensure_workspace_root", root)
+    private = await dsh_web._prepare_execution_workspace(SimpleNamespace(), owner, retained)
+    assert private == dsh_web.conversation_workspace_path(None, owner.id, draft_id)
+    assert (await dsh_web._terminal_execution_context(owner, retained)).workspace_root == private
+    root.assert_awaited_once()
+    assert retained.workspace_root == FOLDER and retained.harness_session_id == "native"
+    assert retained.session.context_state == {"workspace_root": FOLDER, "workspace_folder_id": "first"}
+
+
+@pytest.mark.asyncio
 async def test_first_actual_file_prepares_once_and_reuses_marker_on_retained_context(monkeypatch):
     scope = shared_scope()
     imported = AsyncMock(return_value={"supported": True, "root": FOLDER})

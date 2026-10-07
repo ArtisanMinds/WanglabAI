@@ -73,21 +73,54 @@ export class WanglabExecutorFileSystem extends FileSystem {
 				return route;
 			},
 			(runId, mode, files, signal) => this.verifyAttachmentPaths(runId, mode, files, signal));
+		ctx.on('system-prompt/assemble', async (_assembly, context, next) => {
+			const agent = context.agent;
+			const selected = agent?.ctx ? currentModelSelection(agent.ctx) : undefined;
+			const assembly = await next();
+			const policyContext = assembly.contexts.find(entry => entry.name === 'sandbox:policy');
+			if (!agent || !policyContext) return assembly;
+			const provider = assembly.variables.provider ?? selected?.provider ?? agent.options?.provider;
+			const runId = executorRunId(provider);
+			if (!runId) return assembly;
+			const policy = ctx.sandboxPolicy.resolve({ session: agent.session });
+			context.signal?.throwIfAborted();
+			const route = await this.route(runId, policy.mode, false, undefined, true);
+			context.signal?.throwIfAborted();
+			if (typeof route.cwd !== 'string' || !posix.isAbsolute(route.cwd)
+				|| route.cwd.includes('\0') || route.cwd.includes('\\') || route.cwd.split('/').includes('..')) {
+				throw new FsError('Executor returned an invalid workspace root.', 'FS_IO_ERROR');
+			}
+			// Relocate the existing durable policy snapshot; the native history
+			// header stays unchanged, just like executionCwd's run-bound adapter.
+			return {
+				...assembly,
+				contexts: assembly.contexts.map(entry => entry === policyContext
+					? { ...entry, text: entry.text.replace(JSON.stringify(policy.workspaceRoot), JSON.stringify(route.cwd)) }
+					: entry),
+				variables: assembly.variables.cwd === undefined ? assembly.variables
+					: { ...assembly.variables, cwd: route.cwd },
+			};
+		}, { prepend: true });
 	}
 
 	get sandboxMode() {
 		return this.defaultMode;
 	}
 
-	async route(runId, mode, refresh = false, targetPath) {
+	async route(runId, mode, refresh = false, targetPath, contextOnly = false) {
 		const prefix = `${runId}:${mode}:`;
 		const key = `${prefix}${targetPath === undefined ? 'default' : `target:${targetPath}`}`;
 		const current = this.routes.get(key);
 		const now = Math.floor(Date.now() / 1000);
-		if (!refresh && current?.value && current.value.expires_at > now + ROUTE_REFRESH_SKEW_SECONDS) {
+		if (!refresh && current?.value && current.value.expires_at > now + ROUTE_REFRESH_SKEW_SECONDS
+			&& (contextOnly || (typeof current.value.url === 'string' && typeof current.value.token === 'string'))) {
 			return current.value;
 		}
-		if (!refresh && current?.pending) return current.pending;
+		if (!refresh && current?.pending) {
+			const value = await current.pending;
+			if (contextOnly || (typeof value.url === 'string' && typeof value.token === 'string')) return value;
+			return this.route(runId, mode, refresh, targetPath);
+		}
 		if (targetPath !== undefined && !refresh) {
 			const original = await this.route(runId, mode);
 			if (mode === 'danger-full-access' || routeContains(original, targetPath)) return original;
@@ -101,7 +134,7 @@ export class WanglabExecutorFileSystem extends FileSystem {
 				return this.route(runId, mode, false, targetPath);
 			}
 		}
-		const pending = this.fetchRoute(runId, mode, targetPath);
+		const pending = this.fetchRoute(runId, mode, targetPath, undefined, undefined, contextOnly);
 		this.routes.set(key, { pending });
 		if (targetPath !== undefined) this.routes.set(`${prefix}discover`, { pending });
 		try {
@@ -117,7 +150,7 @@ export class WanglabExecutorFileSystem extends FileSystem {
 		}
 	}
 
-	async fetchRoute(runId, mode, targetPath, attachmentRefs, signal) {
+	async fetchRoute(runId, mode, targetPath, attachmentRefs, signal, contextOnly = false) {
 		const endpoint = new URL('/internal/v1/executor/route', this.config.gatewayURL);
 		const response = await fetch(endpoint, {
 			method: 'POST',
@@ -126,12 +159,14 @@ export class WanglabExecutorFileSystem extends FileSystem {
 				'content-type': 'application/json'
 			},
 			body: JSON.stringify({ run_id: runId, sandbox_mode: mode,
+				...(contextOnly ? { context_only: true } : {}),
 				...(targetPath === undefined ? {} : { target_path: targetPath }),
 				...(attachmentRefs === undefined ? {} : { attachment_refs: attachmentRefs }) }),
 			signal,
 		});
 		const payload = await response.json().catch(() => undefined);
-		if (!response.ok || typeof payload?.url !== 'string' || typeof payload?.token !== 'string') {
+		if (!response.ok || (contextOnly ? typeof payload?.cwd !== 'string'
+			: typeof payload?.url !== 'string' || typeof payload?.token !== 'string')) {
 			const detail = typeof payload?.detail === 'string' ? payload.detail : `HTTP ${response.status}`;
 			throw new Error(`wanglab-executor-fs: executor route failed: ${detail}`);
 		}

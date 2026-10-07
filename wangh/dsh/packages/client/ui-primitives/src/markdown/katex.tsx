@@ -7,6 +7,43 @@ import katex from 'katex'
 import 'katex/contrib/mhchem'
 import css from './MarkdownText.module.css'
 
+// Reuse the document-preview/OpenCode cache's bounded, touch-on-read ownership.
+// Only generated HTML is shared: every miss still gets its own mutable macros.
+const formulaCache = new Map<string, string>()
+let cachedCharacters = 0
+const MAX_CACHED_FORMULAS = 64
+const MAX_CACHED_CHARACTERS = 2_000_000
+
+function formulaHtml(value: string, displayMode: boolean): string {
+  // All other rendering options below are fixed; inline and display output differ.
+  const key = `${displayMode ? 'display' : 'inline'}:${value}`
+  const cached = formulaCache.get(key)
+  if (cached !== undefined) {
+    formulaCache.delete(key)
+    formulaCache.set(key, cached)
+    return cached
+  }
+  const html = katex.renderToString(value, {
+    displayMode,
+    throwOnError: true,
+    strict: 'ignore',
+    trust: false,
+    output: 'htmlAndMathml',
+    // Equation labels are metadata; KaTeX retains the untouched source in its MathML annotation.
+    macros: { '\\*': '*', '\\eqref': '\\textup{(#1)}', '\\label': { numArgs: 1, tokens: [] } },
+  })
+  const characters = key.length + html.length
+  if (characters > MAX_CACHED_CHARACTERS) return html
+  formulaCache.set(key, html)
+  cachedCharacters += characters
+  while (formulaCache.size > MAX_CACHED_FORMULAS || cachedCharacters > MAX_CACHED_CHARACTERS) {
+    const oldest = formulaCache.entries().next().value!
+    formulaCache.delete(oldest[0])
+    cachedCharacters -= oldest[0].length + oldest[1].length
+  }
+  return html
+}
+
 const MathFormula = memo(function MathFormula({ value, displayMode, source, pending }: {
   value: string
   displayMode: boolean
@@ -16,15 +53,7 @@ const MathFormula = memo(function MathFormula({ value, displayMode, source, pend
   const html = useMemo(() => {
     if (pending) return null
     try {
-      return katex.renderToString(value, {
-        displayMode,
-        throwOnError: true,
-        strict: 'ignore',
-        trust: false,
-        output: 'htmlAndMathml',
-        // Equation labels are metadata; KaTeX retains the untouched source in its MathML annotation.
-        macros: { '\\*': '*', '\\eqref': '\\textup{(#1)}', '\\label': { numArgs: 1, tokens: [] } },
-      })
+      return formulaHtml(value, displayMode)
     } catch {
       // Incomplete or unsupported TeX stays readable without a mid-stream error flash.
       return null

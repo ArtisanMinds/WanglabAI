@@ -5,6 +5,8 @@ import { cleanup, fireEvent, render } from '@testing-library/react'
 import { makeTranslate } from '@deepseek-ai/dsh-client-test-runtime'
 import { en as commonEn } from '@deepseek-ai/dsh-client-locale/src/locales/en.ts'
 import { TurnUsagePanel } from '../src/client/chat/TurnUsagePanel.tsx'
+import { TurnUsageMetric } from '../src/client/chat/TurnUsageMetric.tsx'
+import type { UseBilling } from '../src/client/contract/slots.ts'
 import type { TurnTokenUsage } from '../src/client/contract/chat-nodes.ts'
 import { en } from '../src/client/locale.ts'
 
@@ -13,6 +15,19 @@ const t = makeTranslate(en, commonEn)
 afterEach(cleanup)
 
 describe('TurnUsagePanel', () => {
+  it.each([undefined, 0, 2])('uses settled receipt reasoning %s instead of coincident native output detail', (reasoningTokens) => {
+    const receipt = { uncachedInputTokens: 5, cacheReadTokens: 5, cacheWriteTokens: 0, outputTokens: 4,
+      totalTokens: 14, ...(reasoningTokens === undefined ? {} : { reasoningTokens }) }
+    const useBilling: UseBilling = selector => selector({ state: 'settled', turn: 1, turnCost: '0.01',
+      turnCosts: { '1': '0.01' }, turnUsages: { '1': receipt }, conversationCost: '0.01', currency: 'CNY' })
+    const view = render(<TurnUsageMetric turn={1} usage={{ uncachedInputTokens: 7, outputTokens: 4,
+      reasoningTokens: 3, totalTokens: 11 }} useBilling={useBilling} t={t} />)
+    expect(view.getByRole('button').textContent).toBe('Usage 14 tok')
+    fireEvent.click(view.getByRole('button'))
+    const output = view.getByRole('dialog').textContent
+    if (reasoningTokens === undefined) expect(output).not.toContain('reasoning')
+    else expect(output).toContain(`Output4 tok (${reasoningTokens} tok reasoning)`)
+  })
   it('shows an icon-and-total pill and opens the usage dialog on click', () => {
     const usage: TurnTokenUsage = {
       uncachedInputTokens: 5_060,

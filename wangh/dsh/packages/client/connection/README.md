@@ -49,7 +49,7 @@ Authenticated shared HTTP requests pass through the `connection/request` waterfa
 <a id="connection-generation"></a>
 ## Connection generation
 
-A validated embedded host retarget calls `reconnect('embedded-target')`. Its next successful readiness callback carries that reason once; a failed attempt, network recovery, stop, or ordinary reconnect uses `reconnected`. Gateway forwards the reason through `connection/reset`; consumers without authority-scoped reuse still invalidate normally.
+A validated embedded host retarget calls `reconnect('embedded-target')` when its base path or Session identity changes. A same-target workspace update preserves resolved metadata for an unchanged model and leaves the title intact when omitted; the host title message can explicitly clear it. The next successful reconnect readiness callback carries that reason once; a failed attempt, network recovery, stop, or ordinary reconnect uses `reconnected`. Gateway forwards the reason through `connection/reset`; consumers without authority-scoped reuse still invalidate normally.
 
 API Gateway Client registers the internal `$events` logical stream as the sole generation source, independently of whether any `$on` listener exists. The Host attaches all incremental listeners in the API Remotes source factory, then sends one `{ type: 'ready', clientId, host: { home } }` item before events. `ConnectionController` publishes that generation and calls `onConnected` only after the ready item arrives, so baseline acquisition cannot race ahead of incremental observation.
 

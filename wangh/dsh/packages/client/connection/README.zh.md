@@ -49,7 +49,7 @@ cookie 签名密钥是 `ctx.credentials` 中由 `client-connection/browser-sessi
 <a id="connection-generation"></a>
 ## Connection generation
 
-已验证的嵌入式 Host 切换调用 `reconnect('embedded-target')`。下一次成功就绪回调仅携带一次该原因；尝试失败、网络恢复、停止或普通重连使用 `reconnected`。Gateway 经 `connection/reset` 转发原因；没有授权范围复用规则的消费者仍正常作废数据。
+已验证的嵌入式 Host 切换仅在 base path 或 Session 身份变化时调用 `reconnect('embedded-target')`。同一目标的工作区更新保留未变化模型的已解析元数据，省略标题时保留原值；宿主标题消息可以明确清除标题。下一次成功重连的就绪回调仅携带一次该原因；尝试失败、网络恢复、停止或普通重连使用 `reconnected`。Gateway 经 `connection/reset` 转发原因；没有授权范围复用规则的消费者仍正常作废数据。
 
 API Gateway Client 把内部 `$events` 逻辑流注册为唯一 generation source，与有无 `$on` 订阅无关。Host 在 API Remotes source factory 同步挂好所有增量 listener 后，先发送唯一 `{ type: 'ready', clientId, host: { home } }` 项，再发送事件。`ConnectionController` 仅在收到该 ready 项后发布 generation 并调用 `onConnected`，因此 baseline 不会跑在增量 listener 前面。
 
