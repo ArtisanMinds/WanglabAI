@@ -31,6 +31,10 @@
 - id: ui-settings-plugin-inventory
   disabled: true
 
+# This component registers UI only in Desktop; OpenWebUI owns Web accounts.
+- id: ui-settings-account
+  disabled: true
+
 - id: ui-workspace
   disabled: false
 

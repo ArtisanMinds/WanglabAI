@@ -1,8 +1,8 @@
 # WanglabAI Production
 
-- Release: `0.8.0-20261008-195347`
-- DSH worker: `0.8.0-20261008-195347`
-- Frontend build: `0.8.0-20261008-195347`
+- Release: `0.8.0-20261009-012902`
+- DSH worker: `0.8.0-20261009-012902`
+- Frontend build: `0.8.0-20261009-012902`
 - Executor runtime: `0.8.0-20261007-203800`
 - Application source: release `source-integrity.json` and packaged-file evidence
 - URL: `https://seuai.chat`
@@ -12,6 +12,22 @@
 - Workspace: `/home/SATA/WanglabAI/wanglab-harness`
 - Latest repair backup: `/home/SATA/WanglabAI/backups/reupgrade-0.8.0-20261006-233410`
 - Full migration backup: `/home/SATA/WanglabAI/backups/pre-0.8.0-20261005-002005`
+
+012902 removes the Desktop-only account UI from the WangH Web profile and
+starts configuration and authentication requests concurrently. User identity
+is still applied after configuration and locale initialization; settings and
+conversation readiness retain their existing owners. A token changed during
+configuration loading is authenticated again before its identity is applied.
+Three fresh-browser samples per packaged release passed in the same isolated
+fixture. Plugin transfer bytes fell from 5,551,127 to 1,682,184; the measured
+effective-edit median fell from 1,221.4 to 1,166.1 ms. These are small local
+samples with warm services, not production or WAN latency guarantees. Seven
+focused root-startup scenarios and both image integrity checks passed. The
+full repository type check remains failed (319 errors and eight warnings);
+this release is not a full GUI or type-check pass. DSH runtime artifacts,
+Executor and production data are retained without migration.
+See `../audits/2026-10-09-first-entry-startup.md` and
+`/home/wanglab/.cache/wanglabai/builds/0.8.0-20261009-012902`.
 
 195347 fixes multiline display-dollar formulas whose opening and closing `$$`
 share lines with formula content. The existing compatibility parser now handles

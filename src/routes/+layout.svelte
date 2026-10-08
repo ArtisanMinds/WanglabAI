@@ -387,6 +387,13 @@
 			}
 		});
 
+		// Start independent authentication now; report its outcome after i18n is ready.
+		const readSessionUser = (token) => getSessionUser(token).then(
+			(sessionUser) => ({ sessionUser }),
+			(error) => ({ sessionUser: null, error })
+		);
+		const sessionUserToken = localStorage.token;
+		const sessionUserRequest = sessionUserToken ? readSessionUser(sessionUserToken) : null;
 		let backendConfig = null;
 		try {
 			backendConfig = await getBackendConfig();
@@ -423,10 +430,11 @@
 
 				if (localStorage.token) {
 					// Get Session User Info
-					const sessionUser = await getSessionUser(localStorage.token).catch((error) => {
-						toast.error(`${error}`);
-						return null;
-					});
+					const result = await (localStorage.token === sessionUserToken
+						? sessionUserRequest
+						: readSessionUser(localStorage.token));
+					if (result && 'error' in result) toast.error(`${result.error}`);
+					const sessionUser = result?.sessionUser ?? null;
 
 					if (sessionUser) {
 						await user.set(sessionUser);
