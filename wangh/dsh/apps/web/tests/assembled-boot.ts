@@ -157,12 +157,20 @@ function bootGraph(plugins: readonly AssembledPlugin[]): WebBootGraph {
   }
 }
 
-/** Build single-resource and startup combo script bodies for one fixture composition. */
+/** Build entry, package-local chunk, and startup combo bodies for one fixture composition. */
 function bundleTable(graph: WebBootGraph, plugins: readonly AssembledPlugin[]): Map<string, string> {
   const bundles = new Map(plugins.map(plugin => [
     plugin.url,
     readFileSync(plugin.bundlePath, 'utf8'),
   ]))
+  for (const plugin of plugins) {
+    const directory = dirname(plugin.bundlePath)
+    for (const file of globSync('client.*.js', { cwd: directory })) {
+      // Match the production loader's revisioned sibling URL; arrival still waits for require.async.
+      bundles.set(`plugins/${plugin.id}/${file}?rev=${encodeURIComponent(plugin.rev)}`,
+        readFileSync(join(directory, file), 'utf8'))
+    }
+  }
   for (const batch of graph.batches) {
     bundles.set(batch.url, batch.entries.map((id) => {
       const plugin = plugins.find(candidate => candidate.id === id)

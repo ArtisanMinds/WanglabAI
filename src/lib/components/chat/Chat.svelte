@@ -14,7 +14,7 @@
 	import {
 		getChatById, getChatList, getAllTags, openNativeChat, CHAT_FOLDER_MOVED_EVENT, type ChatFolderMoveResponse
 	} from '$lib/apis/chats';
-	import { getBanners } from '$lib/apis/configs';
+	import { getBanners, hasLoadedBanners, markBannersLoaded } from '$lib/apis/configs';
 	import { resolveNewChatModelSelection, wanghFolderIdFromFolder, wanghProjectIdFromFolder } from '$lib/utils/wangh';
 	import { DshDraftWorkspaceSelection, parseDshWorkspaceBinding, type DshPanel, type DshWorkspaceBinding } from '$lib/utils/dshSurface';
 	import type { SkillDraftRequest } from '$lib/utils/skill-market';
@@ -259,10 +259,18 @@
 
 	async function navigate(id: string, search: string) {
 		if (navigationId === `${id}${search}`) return;
+		const initialNavigation = navigationId === undefined;
 		navigationId = `${id}${search}`;
 		if (!id) {
 			if (!startingSkillDraft) await initNewChat();
-			void getBanners(localStorage.token).then(value => { if (!destroyed) banners.set(value); }).catch(error => console.error('Could not load banners', error));
+			const token = localStorage.token;
+			if (!initialNavigation || !hasLoadedBanners(token)) {
+				void getBanners(token).then(value => {
+					if (destroyed || localStorage.token !== token) return;
+					banners.set(value);
+					markBannersLoaded(token);
+				}).catch(error => console.error('Could not load banners', error));
+			}
 		} else if (target?.id !== id || loading || loadError) {
 			await loadChat(id);
 		}

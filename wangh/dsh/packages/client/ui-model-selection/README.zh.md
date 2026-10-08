@@ -69,7 +69,7 @@ composer 菜单中的模型名称和推理等级均使用 400（regular）字重
 
 composer 的 `ModelSelect` 与 `/model` 选项构建器共用[提供方排序](src/client/provider-order.ts)，两个搜索框均在每个提供方内使用 `rankByName`。命令通过 [popupSelect API](../ui-commands/README.zh.md#use-this-package) 提供可选分组与 `searchMode: 'fuzzy-label'`；两个入口均使用 `MenuGroup`，并在渲染分组变化时重建其吸顶观察器。命令弹窗撑满 composer 浮层，按钮则保留紧凑菜单。
 
-两个入口共用 `ModelDirectoryResolver`（`ctx.modelDirectories`）持有的每个 Session 一份 `ModelDirectory`，以及一份共享 `ModelCatalogDirectory`：`/model` popupSelect 贡献项（经 `ctx.commandUi` 注册）与 composer 的具名 `conversation.input.model` 位都经 `session.modelCatalog` 加载共享目录、经 `session.selectModel` 通过同一个 `ModelDirectory` 实例提交，因此任一入口所做的切换正是另一个入口接下来显示的。目录加载与 Session 选择分别作废过期响应。目录把最近一次提交的选择发布为 `pending`，直到它完成或被连接重置作废；连接重置作废待完成的选择，Session 投影仍遵循自己的代次生命周期。目录按会话惰性解析，随会话作用域一并 dispose（资源释放）；已寻址 subagent 会话不公开任一入口。转发的适配器、提供方设置及凭据更新刷新共享目录；展示与权限预设设置不触发目录刷新。
+两个入口共用 `ModelDirectoryResolver`（`ctx.modelDirectories`）持有的每个 Session 一份 `ModelDirectory`，以及一份共享 `ModelCatalogDirectory`：`/model` popupSelect 贡献项（经 `ctx.commandUi` 注册）与 composer 的具名 `conversation.input.model` 位都经 `session.modelCatalog` 加载共享目录、经 `session.selectModel` 通过同一个 `ModelDirectory` 实例提交，因此任一入口所做的切换正是另一个入口接下来显示的。目录加载与 Session 选择分别作废过期响应。目录把最近一次提交的选择发布为 `pending`，直到它完成或被替换连接作废；Session 投影仍遵循自己的代次生命周期。自动目录读取在首次连接就绪时开始；授权作用域不变时，共享已有的在途读取并保留其选择。替换连接或授权作用域变化会作废目录及待完成的选择。目录按会话惰性解析，随会话作用域一并 dispose（资源释放）；已寻址 subagent 会话不公开任一入口。转发的适配器、提供方设置及凭据更新刷新共享目录；展示与权限预设设置不触发目录刷新。
 
 </details>
 

@@ -32,7 +32,8 @@ import {
 } from 'react'
 import { createPortal } from 'react-dom'
 import clsx from 'clsx'
-import { ArrowRight, Type } from 'lucide-react'
+import ArrowRight from 'lucide-react/dist/esm/icons/arrow-right.js'
+import Type from 'lucide-react/dist/esm/icons/type.js'
 import type { ModelProviderGroup, ModelReasoningEffort, ModelSelection } from '@deepseek-ai/dsh-api-remotes/client'
 import {
   IconCheckOutlineRegular, IconChevronDownOutlineRegular, IconChevronRightOutlineRegular, IconCloseFillRegular,

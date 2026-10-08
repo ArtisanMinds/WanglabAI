@@ -169,7 +169,10 @@ export function apply(ctx: ClientContext): void {
         if (ns !== AGENT_PRESET_SETTINGS_NS) return
         refresh()
       }),
-      ctx.on('connection/reset', refresh),
+      ctx.on('connection/reset', (reason) => {
+        // First mounted consumers own the initial roster read, sharing pending work.
+        if (reason !== 'connected') refresh()
+      }),
     ]
     reconcile()
     return async () => {

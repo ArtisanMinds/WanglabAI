@@ -20,6 +20,7 @@ import type { SessionBinding } from '@deepseek-ai/dsh-api-session-controller/cli
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import { WeakMapWithValues } from '@deepseek-ai/dsh-util-values'
 import { dshEmbeddedModelDirectoryScope } from '@deepseek-ai/dsh-client-connection/embed'
+import type { ConnectionHandle } from '@deepseek-ai/dsh-client-connection/client'
 import { ModelCatalogDirectory } from './catalog.ts'
 import { ModelDirectory } from './directory.ts'
 
@@ -37,7 +38,7 @@ interface LiveState {
 
 /** The `ctx.modelDirectories` session model-selection service. */
 export class ModelDirectoryResolver extends Service {
-  static inject = ['sessions', 'remote', 'remote.session', 'configForms']
+  static inject = ['sessions', 'remote', 'remote.session', 'configForms', 'connection']
 
   private readonly live: LiveState = { directories: new WeakMapWithValues() }
   private readonly catalog: ModelCatalogDirectory
@@ -50,12 +51,22 @@ export class ModelDirectoryResolver extends Service {
     this.catalog = new ModelCatalogDirectory(ctx)
     let catalogScope = dshEmbeddedModelDirectoryScope()
     ctx.effect(() => () => { this.catalog.dispose() }, 'ui-model-selection: catalog lifecycle')
-    void this.catalog.load().catch(() => { /* selectors expose the shared error */ })
+    const connection = ctx.get('connection') as ConnectionHandle
+    if (connection.generation.getSnapshot() !== undefined) {
+      void this.catalog.load().catch(() => { /* selectors expose the shared error */ })
+    }
     ctx.on('connection/reset', (reason) => {
       const scope = dshEmbeddedModelDirectoryScope()
+      const sameScope = scope?.cacheKey === catalogScope?.cacheKey && scope?.revision === catalogScope?.revision
+      if (reason === 'connected' && sameScope) {
+        catalogScope = scope
+        // First readiness starts this Host's baseline; it replaces no selection.
+        void this.catalog.load().catch(() => { /* selectors expose the shared error */ })
+        return
+      }
       const reuse = reason === 'embedded-target' && this.catalog.store.getSnapshot().status === 'ready'
         && scope !== undefined && catalogScope !== undefined
-        && scope.cacheKey === catalogScope.cacheKey && scope.revision === catalogScope.revision
+        && sameScope
       catalogScope = scope
       if (!reuse) this.catalog.resetGeneration()
       for (const directory of this.live.directories.values) directory.resetConnected()

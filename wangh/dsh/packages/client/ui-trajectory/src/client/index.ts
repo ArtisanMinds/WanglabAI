@@ -26,7 +26,8 @@ import {
 } from './trajectory-snapshot-builder.ts'
 import type { TrajectorySnapshot } from './trajectory-contract.ts'
 import { registerTrajectoryToolDefinition } from './trajectory-tool-definition.ts'
-import { TrajectoryView, type TrajectoryViewInjected } from './TrajectoryView.tsx'
+import { LazyTrajectoryView } from './LazyTrajectoryView.tsx'
+import type { TrajectoryViewInjected } from './TrajectoryView.tsx'
 
 export type { TrajectoryKey } from './locales.ts'
 export type {
@@ -109,5 +110,5 @@ export function apply(ctx: Context): void {
         setActualDuration: (value) => { duration.set(value) },
       }
     },
-  }, TrajectoryView))
+  }, LazyTrajectoryView))
 }

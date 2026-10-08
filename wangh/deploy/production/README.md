@@ -1,8 +1,8 @@
 # WanglabAI Production
 
-- Release: `0.8.0-20261009-012902`
-- DSH worker: `0.8.0-20261009-012902`
-- Frontend build: `0.8.0-20261009-012902`
+- Release: `0.8.0-20261009-030225`
+- DSH worker: `0.8.0-20261009-030225`
+- Frontend build: `0.8.0-20261009-030225`
 - Executor runtime: `0.8.0-20261007-203800`
 - Application source: release `source-integrity.json` and packaged-file evidence
 - URL: `https://seuai.chat`
@@ -12,6 +12,21 @@
 - Workspace: `/home/SATA/WanglabAI/wanglab-harness`
 - Latest repair backup: `/home/SATA/WanglabAI/backups/reupgrade-0.8.0-20261006-233410`
 - Full migration backup: `/home/SATA/WanglabAI/backups/pre-0.8.0-20261005-002005`
+
+030225 eliminates duplicated first-entry announcement, model-catalog and preset
+reads, imports only the two existing model-selection icons, and loads the
+Trajectory renderer when its tab opens. Registration and projections remain
+synchronous; loading failures retain Chat access and provide localized Retry.
+In three matched fresh-browser samples per actual image, first-edit median
+changed from 1,314.2 to 1,143.6 ms and plugin transfer from 1,682,184 to 1,493,199
+bytes. Each duplicated HTTP read changed from two requests to one. These are
+small internal-network samples with warm services, not production guarantees.
+The GUI unit lane passed 10,179 tests; four focused assembled boot/Trajectory
+checks and actual-image startup/view checks passed. Other browser attempts
+retain failures and do not count as a full browser-lane pass. No data migration,
+Executor replacement, version-note edit or provider call occurs.
+See `../audits/2026-10-09-startup-requests-and-lazy-trajectory.md` and
+`/home/wanglab/.cache/wanglabai/builds/0.8.0-20261009-030225`.
 
 012902 removes the Desktop-only account UI from the WangH Web profile and
 starts configuration and authentication requests concurrently. User identity

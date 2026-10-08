@@ -115,17 +115,38 @@ export const setModelsConfig = async (token: string, config: object) => {
 	return res;
 };
 
-export const getBanners = async (token: string): Promise<Banner[]> => {
-	const res = await fetch(`${WEBUI_API_BASE_URL}/configs/banners`, {
-		method: 'GET',
-		headers: {
-			'Content-Type': 'application/json',
-			Authorization: `Bearer ${token}`
-		}
-	});
-	if (!res.ok) throw await res.json();
+const bannerReads = new Map<string, Promise<Banner[]>>();
+let publishedBannersToken: string | undefined;
 
-	return res.json();
+// The shared store's publisher records success, including an empty collection.
+export const markBannersLoaded = (token: string): void => {
+	publishedBannersToken = token;
+};
+
+export const hasLoadedBanners = (token: string): boolean => publishedBannersToken === token;
+
+export const resetBannersLoaded = (): void => {
+	publishedBannersToken = undefined;
+};
+
+export const getBanners = (token: string): Promise<Banner[]> => {
+	const existing = bannerReads.get(token);
+	if (existing) return existing;
+	const pending = (async () => {
+		const res = await fetch(`${WEBUI_API_BASE_URL}/configs/banners`, {
+			method: 'GET',
+			headers: {
+				'Content-Type': 'application/json',
+				Authorization: `Bearer ${token}`
+			}
+		});
+		if (!res.ok) throw await res.json();
+		return res.json();
+	})().finally(() => {
+		if (bannerReads.get(token) === pending) bannerReads.delete(token);
+	});
+	bannerReads.set(token, pending);
+	return pending;
 };
 
 export const setBanners = async (token: string, banners: Banner[]) => {

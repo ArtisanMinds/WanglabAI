@@ -65,8 +65,10 @@ const GROUPS = [{
 }]
 
 /** Boot the plugin over fake faces + a stateful fake host (current moves on selectModel). */
-async function bench(locale: 'zh' | 'en' = 'zh') {
+async function bench(locale: 'zh' | 'en' = 'zh', connected = true, catalogGate?: Promise<void>) {
   const ctx = new Context()
+  const connection = createSnapshotStore<{ id: number } | undefined>(connected ? { id: 1 } : undefined)
+  ctx.provide('connection', { generation: connection } as never)
   let defaultSelection: ModelSelection = { provider: 'deepseek-official', model: 'deepseek-v4-flash' }
   let selected = defaultSelection
   const calls = { models: 0, select: 0 }
@@ -80,7 +82,7 @@ async function bench(locale: 'zh' | 'en' = 'zh') {
     modelCatalog: () => {
       calls.models += 1
       if (catalogFailure) return Promise.reject(new Error('catalog offline'))
-      return Promise.resolve({
+      const response = {
         ok: true as const,
         value: {
           default: defaultSelection,
@@ -88,7 +90,8 @@ async function bench(locale: 'zh' | 'en' = 'zh') {
           groups: routable ? groups : [],
           failures: [],
         },
-      })
+      }
+      return catalogGate === undefined ? Promise.resolve(response) : catalogGate.then(() => response)
     },
     selectModel: (payload: { sessionId: SessionId; provider: string; model: string; reasoningEffort?: string }) => {
       calls.select += 1
@@ -180,6 +183,7 @@ async function bench(locale: 'zh' | 'en' = 'zh') {
     return { ...handle, projection }
   }
   return {
+    connection,
     ctx, fiber, mint, calls, remote, track,
     contribution: () => contribution!,
     popup: (): PopupSelectSpec => {
@@ -237,7 +241,78 @@ describe('ui-model-selection dual entry', () => {
     } finally { await b.ctx.fiber.dispose(); vi.unstubAllGlobals() }
   })
 
-  it.each([undefined, 'connected', 'reconnected'] as const)('clears the embedded catalog for reset reason %s', async (reason) => {
+  it('starts one initial catalog after readiness and keeps the first selection projection', async () => {
+    const b = await bench('zh', false)
+    try {
+      expect(b.calls.models).toBe(0)
+      b.connection.set({ id: 1 })
+      b.ctx.emit('connection/reset', 'connected')
+      b.mint('first')
+      b.setProjected(sid('first'), { lastUsed: null, next: { provider: 'deepseek-official', model: 'deepseek-v4-pro' } })
+      const directory = b.ctx.modelDirectories.directoryFor(sid('first'))
+      await directory.load()
+      expect(b.calls.models).toBe(1)
+      expect(directory.store.getSnapshot()).toMatchObject({
+        status: 'ready', current: { provider: 'deepseek-official', model: 'deepseek-v4-pro' },
+      })
+    } finally { await b.ctx.fiber.dispose() }
+  })
+
+  it('does not clear an already loaded catalog or selection on first readiness', async () => {
+    const b = await bench()
+    try {
+      b.mint('first')
+      b.setProjected(sid('first'), { lastUsed: null, next: { provider: 'deepseek-official', model: 'deepseek-v4-pro' } })
+      const directory = b.ctx.modelDirectories.directoryFor(sid('first'))
+      await directory.load()
+      const groups = directory.store.getSnapshot().groups
+      b.ctx.emit('connection/reset', 'connected')
+      expect(directory.store.getSnapshot()).toMatchObject({
+        status: 'ready', current: { provider: 'deepseek-official', model: 'deepseek-v4-pro' },
+      })
+      expect(directory.store.getSnapshot().groups).toBe(groups)
+      expect(b.calls.models).toBe(1)
+    } finally { await b.ctx.fiber.dispose() }
+  })
+
+  it('shares a pre-readiness pending catalog and accepts its matching selection projection', async () => {
+    const response = Promise.withResolvers<void>()
+    const b = await bench('zh', false, response.promise)
+    try {
+      b.mint('pending')
+      const directory = b.ctx.modelDirectories.directoryFor(sid('pending'))
+      const loading = directory.load()
+      b.connection.set({ id: 1 })
+      b.ctx.emit('connection/reset', 'connected')
+      expect(b.calls.models).toBe(1)
+      expect(directory.store.getSnapshot()).toMatchObject({ status: 'loading', current: null })
+      b.setProjected(sid('pending'), { lastUsed: null, next: { provider: 'deepseek-official', model: 'deepseek-v4-pro' } })
+      response.resolve()
+      await loading
+      expect(directory.store.getSnapshot()).toMatchObject({
+        status: 'ready', current: { provider: 'deepseek-official', model: 'deepseek-v4-pro' },
+      })
+      expect(b.calls.models).toBe(1)
+    } finally { response.resolve(); await b.ctx.fiber.dispose() }
+  })
+
+  it('invalidates a pre-readiness catalog if the authorized owner changed', async () => {
+    vi.stubGlobal('__DSH_EMBEDDED__', true)
+    vi.stubGlobal('__DSH_MODEL_DIRECTORY_CACHE_KEY__', 'owner-before')
+    vi.stubGlobal('__DSH_MODEL_DIRECTORY_REVISION__', 'directory-before')
+    const b = await bench()
+    try {
+      b.mint('old')
+      const directory = b.ctx.modelDirectories.directoryFor(sid('old'))
+      await directory.load()
+      vi.stubGlobal('__DSH_MODEL_DIRECTORY_CACHE_KEY__', 'owner-after')
+      b.ctx.emit('connection/reset', 'connected')
+      expect(directory.store.getSnapshot()).toMatchObject({ groups: [], current: null, status: 'loading' })
+      expect(b.calls.models).toBe(2)
+    } finally { await b.ctx.fiber.dispose(); vi.unstubAllGlobals() }
+  })
+
+  it.each([undefined, 'reconnected'] as const)('clears the embedded catalog for reset reason %s', async (reason) => {
     vi.stubGlobal('__DSH_EMBEDDED__', true)
     vi.stubGlobal('__DSH_MODEL_DIRECTORY_CACHE_KEY__', 'owner-a')
     vi.stubGlobal('__DSH_MODEL_DIRECTORY_REVISION__', 'authorized-directory-a')

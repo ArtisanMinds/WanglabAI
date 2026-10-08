@@ -458,7 +458,26 @@ describe('ui-agent-preset apply', () => {
     expect(calls.length).toBe(afterRelevant)
   })
 
-  it('re-reads both surfaces when the connection comes back', async () => {
+  it('leaves the initial roster read to mounted consumers on first readiness', async () => {
+    const { ctx, slots, calls } = await bench()
+    declareRoot(slots)
+    const conversation = declareConversation(slots)
+    ctx.provide('conversation', {} as never)
+    ctx.provide('sessions', sessionsDouble(ctx, { byId: {} }) as never)
+    ctx.provide('uiWorkspace', uiWorkspaceDouble() as never)
+    await ctx.plugin({ inject: [...inject], apply }).await()
+    const before = calls.filter(call => call === 'list').length
+    ctx.emit('connection/reset', 'connected')
+    await Promise.resolve()
+    expect(calls.filter(call => call === 'list')).toHaveLength(before)
+    const section = (slots.entries('settings.section')[0]!.inject as unknown as () => AgentPresetSectionInjected)()
+    await section.load()
+    expect(calls.filter(call => call === 'list')).toHaveLength(before + 1)
+    conversation()
+    await ctx.fiber.dispose()
+  })
+
+  it.each([undefined, 'reconnected', 'embedded-target'] as const)('re-reads both surfaces on replacement %s', async (reason) => {
     const { ctx, slots, calls } = await bench()
     declareRoot(slots)
     const conversation = declareConversation(slots)
@@ -470,7 +489,7 @@ describe('ui-agent-preset apply', () => {
     await section.load()
     const before = calls.length
 
-    ctx.emit('connection/reset')
+    ctx.emit('connection/reset', reason)
 
     // A reconnect can land on a host whose roster changed under the browser.
     await vi.waitFor(() => { expect(calls.length).toBe(before + 1) })

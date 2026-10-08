@@ -9,7 +9,7 @@
 	import { toast } from 'svelte-sonner';
 
 	import { getModels } from '$lib/apis';
-	import { getBanners } from '$lib/apis/configs';
+	import { getBanners, markBannersLoaded, resetBannersLoaded } from '$lib/apis/configs';
 	import { getUserSettings, sanitizeUserSettings } from '$lib/apis/users';
 
 	import {
@@ -130,8 +130,12 @@
 	};
 
 	const setBanners = async () => {
-		const bannersData = await getBanners(localStorage.token);
+		resetBannersLoaded();
+		const token = localStorage.token;
+		const bannersData = await getBanners(token);
+		if (localStorage.token !== token) return;
 		banners.set(bannersData);
+		markBannersLoaded(token);
 	};
 
 	const openSettingsFromUrl = async () => {

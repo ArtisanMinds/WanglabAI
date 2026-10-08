@@ -228,7 +228,8 @@ function standaloneProps(
   }
   return {
     sessionId: SID,
-    useBilling: bindSnapshotSelector(createSnapshotStore(undefined)), useChat: bindSnapshotSelector(createSnapshotStore(EMPTY_CHAT_SNAPSHOT)),
+    useBilling: bindSnapshotSelector(createSnapshotStore(undefined)),
+    useChat: bindSnapshotSelector(createSnapshotStore(EMPTY_CHAT_SNAPSHOT)),
     useSessions: emptySessions(),
     usePanelInfo, useResource,
     useSessionStatus: bindSnapshotSelector(
@@ -522,6 +523,7 @@ describe('tab switching in ConversationRoot', () => {
     expect(screen.getAllByRole('tab').map(t => t.textContent)).toEqual(['Chat', 'Trajectory'])
 
     fireEvent.click(screen.getByRole('tab', { name: 'Trajectory' }))
+    await screen.findByRole('toolbar', { name: '轨迹工具栏' })
     expect(screen.queryByText(/turns ·/)).toBeNull()
     expect(view.container.querySelectorAll('tr[data-turn-start="true"]')).toHaveLength(2)
     expect(screen.queryByRole('columnheader')).toBeNull()

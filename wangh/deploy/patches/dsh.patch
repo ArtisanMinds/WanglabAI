@@ -104,6 +104,32 @@ index c716329078..8798fb1437 100644
              },
            }],
          },
+diff --git a/apps/web/tests/assembled-boot.ts b/apps/web/tests/assembled-boot.ts
+index b7ab90a8e2..1da6efe3b0 100644
+--- a/apps/web/tests/assembled-boot.ts
++++ b/apps/web/tests/assembled-boot.ts
+@@ -157,12 +157,20 @@ function bootGraph(plugins: readonly AssembledPlugin[]): WebBootGraph {
+   }
+ }
+ 
+-/** Build single-resource and startup combo script bodies for one fixture composition. */
++/** Build entry, package-local chunk, and startup combo bodies for one fixture composition. */
+ function bundleTable(graph: WebBootGraph, plugins: readonly AssembledPlugin[]): Map<string, string> {
+   const bundles = new Map(plugins.map(plugin => [
+     plugin.url,
+     readFileSync(plugin.bundlePath, 'utf8'),
+   ]))
++  for (const plugin of plugins) {
++    const directory = dirname(plugin.bundlePath)
++    for (const file of globSync('client.*.js', { cwd: directory })) {
++      // Match the production loader's revisioned sibling URL; arrival still waits for require.async.
++      bundles.set(`plugins/${plugin.id}/${file}?rev=${encodeURIComponent(plugin.rev)}`,
++        readFileSync(join(directory, file), 'utf8'))
++    }
++  }
+   for (const batch of graph.batches) {
+     bundles.set(batch.url, batch.entries.map((id) => {
+       const plugin = plugins.find(candidate => candidate.id === id)
 diff --git a/apps/web/tests/embedded-history-workflow.e2e.ts b/apps/web/tests/embedded-history-workflow.e2e.ts
 new file mode 100644
 index 0000000000..562cf64bde
@@ -24022,6 +24048,47 @@ index 386beef230..f7c9bd2d3c 100644
              }
            } else {
              for (const original of output.originalFileNames) inputs.assertInput(original)
+diff --git a/packages/client/ui-agent-preset/README.i18n.yaml b/packages/client/ui-agent-preset/README.i18n.yaml
+index e1ab2a5ab1..f6130b4a18 100644
+--- a/packages/client/ui-agent-preset/README.i18n.yaml
++++ b/packages/client/ui-agent-preset/README.i18n.yaml
+@@ -18,8 +18,8 @@
+   en: abb24ddb24f5588d
+   zh: 2c58c8cd0e2a335e
+ /deepseek-ai-dsh-client-ui-agent-preset/understand-the-implementation:
+-  en: 4c88c83529317389
+-  zh: 5125122bdacfa3da
++  en: c1478535d24ba6f4
++  zh: c2499882fe8c70b2
+ /deepseek-ai-dsh-client-ui-agent-preset/further-exploration:
+   en: bbae8d79844bc481
+   zh: 4302107fd1f460e6
+diff --git a/packages/client/ui-agent-preset/README.md b/packages/client/ui-agent-preset/README.md
+index a896c050d5..9371627c6f 100644
+--- a/packages/client/ui-agent-preset/README.md
++++ b/packages/client/ui-agent-preset/README.md
+@@ -43,7 +43,7 @@ Entering Creator selects `cordis` for the receiving blank Session without changi
+ <details>
+ <summary>Implementation internals — click to expand</summary>
+ 
+-`agentPresets/list` supplies the roster and marks the current default, and `agentPresets/read` one declaration's YAML for the viewer; default changes write the `agent-preset-registry` settings namespace. The picker, blank-session synchronization and read-only session label use recorded preset identities. Connection resets and settings updates refresh the roster.
++`agentPresets/list` supplies the roster and marks the current default, and `agentPresets/read` one declaration's YAML for the viewer; default changes write the `agent-preset-registry` settings namespace. The picker, blank-session synchronization and read-only session label use recorded preset identities. Mounted consumers share the initial in-flight roster read; first connection readiness does not prefetch it. Replacement connections and settings updates invalidate and refresh the roster; completed reads are not cached.
+ 
+ `CreatePluginMenuItem` contributes to `plugins.add.actions` using the shared roster store. Its selection calls the owner's `onDismiss()` before the same `startCreatorDraft` callback exposed to Settings as `creatorDraft`. That callback stages `cordis` through `AgentPresetSeatController` and opens the task through `uiWorkspace.startSession`; it can reuse a blank Session and applies the staged choice when a Session binding becomes available. The choice is consumed once applied. Both Coding Tools states use the same picker and selection store, and `AgentPresetSeat` renders refusals through the shared `Toast` component.
+ 
+diff --git a/packages/client/ui-agent-preset/README.zh.md b/packages/client/ui-agent-preset/README.zh.md
+index 1002bdd374..1060842773 100644
+--- a/packages/client/ui-agent-preset/README.zh.md
++++ b/packages/client/ui-agent-preset/README.zh.md
+@@ -43,7 +43,7 @@ kind: "package-reference"
+ <details>
+ <summary>实现细节 — 点击展开</summary>
+ 
+-`agentPresets/list` 提供列表并标记当前默认值，`agentPresets/read` 为查看器提供一条声明的 YAML；默认值的修改写入 `agent-preset-registry` settings 命名空间。选择器、空白会话同步和只读会话标签使用记录的 preset 标识。连接重置和设置更新会刷新列表。
++`agentPresets/list` 提供列表并标记当前默认值，`agentPresets/read` 为查看器提供一条声明的 YAML；默认值的修改写入 `agent-preset-registry` settings 命名空间。选择器、空白会话同步和只读会话标签使用记录的 preset 标识。已挂载的消费者共享首次在途列表读取；首次连接就绪不预取列表。替换连接和设置更新会使列表失效并刷新，已完成的读取结果不缓存。
+ 
+ `CreatePluginMenuItem` 使用共享的预设列表 store，向 `plugins.add.actions` 贡献菜单项。选择时先调用页面传入的 `onDismiss()`，再调用与设置页 `creatorDraft` 相同的 `startCreatorDraft` 回调。该回调通过 `AgentPresetSeatController` 暂存 `cordis`，再通过 `uiWorkspace.startSession` 打开任务；它可以复用空白 Session，并在 Session 绑定可用时应用暂存选择。暂存选择应用后即清除。代码工作工具开启或关闭时均使用同一个选择器和选择 store，`AgentPresetSeat` 通过共享的 `Toast` 组件显示拒绝原因。
+ 
 diff --git a/packages/client/ui-agent-preset/src/client/AgentPresetSeat.module.css b/packages/client/ui-agent-preset/src/client/AgentPresetSeat.module.css
 index 04f27d122d..74c2a2e8b1 100644
 --- a/packages/client/ui-agent-preset/src/client/AgentPresetSeat.module.css
@@ -24238,7 +24305,7 @@ index 0000000000..10f7965b55
 +  color: var(--preset-mode-color);
 +}
 diff --git a/packages/client/ui-agent-preset/src/client/index.ts b/packages/client/ui-agent-preset/src/client/index.ts
-index 7869f9cf4d..900cb941d3 100644
+index 7869f9cf4d..782e920966 100644
 --- a/packages/client/ui-agent-preset/src/client/index.ts
 +++ b/packages/client/ui-agent-preset/src/client/index.ts
 @@ -18,8 +18,10 @@
@@ -24323,7 +24390,19 @@ index 7869f9cf4d..900cb941d3 100644
        void controller.load()
        // The section reads the same roster and marks the same default, so a
        // change made from either surface converges both.
-@@ -207,7 +212,13 @@ export function apply(ctx: ClientContext): void {
+@@ -164,7 +169,10 @@ export function apply(ctx: ClientContext): void {
+         if (ns !== AGENT_PRESET_SETTINGS_NS) return
+         refresh()
+       }),
+-      ctx.on('connection/reset', refresh),
++      ctx.on('connection/reset', (reason) => {
++        // First mounted consumers own the initial roster read, sharing pending work.
++        if (reason !== 'connected') refresh()
++      }),
+     ]
+     reconcile()
+     return async () => {
+@@ -207,7 +215,13 @@ export function apply(ctx: ClientContext): void {
  
      scope.effect(() => {
        creatorDraft = startCreatorDraft
@@ -24573,7 +24652,7 @@ index 6eb1ff6fd2..80e8788cf5 100644
      const { presets } = roster
      if (presets.length === 0) {
 diff --git a/packages/client/ui-agent-preset/tests/apply.client.spec.ts b/packages/client/ui-agent-preset/tests/apply.client.spec.ts
-index 459c4db863..bdc8db0e16 100644
+index 459c4db863..936d4332d1 100644
 --- a/packages/client/ui-agent-preset/tests/apply.client.spec.ts
 +++ b/packages/client/ui-agent-preset/tests/apply.client.spec.ts
 @@ -75,6 +75,7 @@ async function bench(options: {
@@ -24593,7 +24672,7 @@ index 459c4db863..bdc8db0e16 100644
      ])
    })
  
-@@ -446,13 +447,13 @@ describe('ui-agent-preset apply', () => {
+@@ -446,18 +447,37 @@ describe('ui-agent-preset apply', () => {
      const before = calls.length
  
      remote.emit('settings/document-updated', ['agent-preset-registry', 1])
@@ -24609,8 +24688,37 @@ index 459c4db863..bdc8db0e16 100644
      // neither, so this rules out a blanket refresh on every settings write.
      expect(calls.length).toBe(afterRelevant)
    })
-@@ -472,7 +473,7 @@ describe('ui-agent-preset apply', () => {
-     ctx.emit('connection/reset')
+ 
+-  it('re-reads both surfaces when the connection comes back', async () => {
++  it('leaves the initial roster read to mounted consumers on first readiness', async () => {
++    const { ctx, slots, calls } = await bench()
++    declareRoot(slots)
++    const conversation = declareConversation(slots)
++    ctx.provide('conversation', {} as never)
++    ctx.provide('sessions', sessionsDouble(ctx, { byId: {} }) as never)
++    ctx.provide('uiWorkspace', uiWorkspaceDouble() as never)
++    await ctx.plugin({ inject: [...inject], apply }).await()
++    const before = calls.filter(call => call === 'list').length
++    ctx.emit('connection/reset', 'connected')
++    await Promise.resolve()
++    expect(calls.filter(call => call === 'list')).toHaveLength(before)
++    const section = (slots.entries('settings.section')[0]!.inject as unknown as () => AgentPresetSectionInjected)()
++    await section.load()
++    expect(calls.filter(call => call === 'list')).toHaveLength(before + 1)
++    conversation()
++    await ctx.fiber.dispose()
++  })
++
++  it.each([undefined, 'reconnected', 'embedded-target'] as const)('re-reads both surfaces on replacement %s', async (reason) => {
+     const { ctx, slots, calls } = await bench()
+     declareRoot(slots)
+     const conversation = declareConversation(slots)
+@@ -469,10 +489,10 @@ describe('ui-agent-preset apply', () => {
+     await section.load()
+     const before = calls.length
+ 
+-    ctx.emit('connection/reset')
++    ctx.emit('connection/reset', reason)
  
      // A reconnect can land on a host whose roster changed under the browser.
 -    await vi.waitFor(() => { expect(calls.length).toBe(before + 3) })
@@ -24618,7 +24726,7 @@ index 459c4db863..bdc8db0e16 100644
      conversation()
    })
  
-@@ -486,9 +487,9 @@ describe('ui-agent-preset apply', () => {
+@@ -486,9 +506,9 @@ describe('ui-agent-preset apply', () => {
      remote.emit('settings/document-updated', ['agent-preset-registry', 1])
      await vi.waitFor(() => { expect(calls.length).toBeGreaterThan(before) })
  
@@ -24630,7 +24738,7 @@ index 459c4db863..bdc8db0e16 100644
    })
  
    it('registers the new-session chip and the header label, and drops both on disposal', async () => {
-@@ -574,7 +575,7 @@ describe('ui-agent-preset apply', () => {
+@@ -574,7 +594,7 @@ describe('ui-agent-preset apply', () => {
      await first.load()
      const beforeRefresh = calls.length
      remote.emit('settings/document-updated', ['agent-preset-registry', 1])
@@ -24639,7 +24747,7 @@ index 459c4db863..bdc8db0e16 100644
  
      delete state.current
      sessions.notify()
-@@ -1414,3 +1415,33 @@ describe('AgentPresetSeatController reconciliation', () => {
+@@ -1414,3 +1434,33 @@ describe('AgentPresetSeatController reconciliation', () => {
      expect(controller.store.getSnapshot().error).toBe(reason)
    })
  })
@@ -37232,7 +37340,7 @@ index 471e7c023f..e1a9fb3ffb 100644
      const presenter = new ThemePresenter()
      presenter.apply(snapshot('dark', {}, 14, 'system'))
 diff --git a/packages/client/ui-model-selection/README.i18n.yaml b/packages/client/ui-model-selection/README.i18n.yaml
-index 4d2f30c8c5..20c04085c1 100644
+index 4d2f30c8c5..654c2e4ca5 100644
 --- a/packages/client/ui-model-selection/README.i18n.yaml
 +++ b/packages/client/ui-model-selection/README.i18n.yaml
 @@ -9,26 +9,26 @@
@@ -37265,13 +37373,13 @@ index 4d2f30c8c5..20c04085c1 100644
  /deepseek-ai-dsh-client-ui-model-selection/understand-the-implementation:
 -  en: f3d38594439eab3d
 -  zh: f255974e61696dca
-+  en: 9ed4cfbab5857f2e
-+  zh: d1e74de5518e375a
++  en: 6900628d50399cde
++  zh: d00d17e77ff28925
  /deepseek-ai-dsh-client-ui-model-selection/further-exploration:
    en: 14acd4692e923480
    zh: ff89aed852aa0da8
 diff --git a/packages/client/ui-model-selection/README.md b/packages/client/ui-model-selection/README.md
-index a073d9ec27..64b79dda11 100644
+index a073d9ec27..78afa0929e 100644
 --- a/packages/client/ui-model-selection/README.md
 +++ b/packages/client/ui-model-selection/README.md
 @@ -11,6 +11,10 @@ Desktop product events use the optional [product analytics service](../product-a
@@ -37308,12 +37416,12 @@ index a073d9ec27..64b79dda11 100644
  The composer `ModelSelect` and `/model` option builder share [provider ordering](src/client/provider-order.ts), while both searches use `rankByName` within each provider. The command supplies optional groups and `searchMode: 'fuzzy-label'` through the [popupSelect API](../ui-commands/README.md#use-this-package); both entries use `MenuGroup` and rebuild its sticky observer when the rendered groups change. The command popup fills the composer overlay, while the button retains its compact menu.
  
 -Two entries over ONE per-session directory owned by `ModelDirectoryResolver` (`ctx.modelDirectories`): the `/model` popupSelect contribution (registered through `ctx.commandUi`) and the composer's named `conversation.input.model` seat both load the session's available directory through `session.models` and submit through `session.selectModel` via the same `ModelDirectory` instance, so a switch made in either entry is what the other shows next. Directory loads and selections share a generation counter so an older response never overwrites a newer one. The directory publishes the latest submitted selection as `pending` until it settles or a connection reset invalidates it; a connection reset drops every resident projection and repulls the Host-restored selection before display. Directories are per-session, resolved lazily, and disposed with the session scope; addressed subagent sessions expose neither entry. Every resident directory refetches directly on forwarded `llm/adapters-updated`, `settings/document-updated`, and credential update events.
-+Both entries use one `ModelDirectory` per Session, owned by `ModelDirectoryResolver` (`ctx.modelDirectories`), and one shared `ModelCatalogDirectory`: the `/model` popupSelect contribution (registered through `ctx.commandUi`) and the composer's named `conversation.input.model` seat both load the shared catalog through `session.modelCatalog` and submit through `session.selectModel` via the same `ModelDirectory` instance, so a switch made in either entry is what the other shows next. Catalog loads and Session selections invalidate stale responses independently. The directory publishes the latest submitted selection as `pending` until it settles or a connection reset invalidates it; a connection reset invalidates pending selections while Session projections retain their own generation lifecycle. Directories are per-session, resolved lazily, and disposed with the session scope; addressed subagent sessions expose neither entry. Forwarded adapter, provider-setting, and credential updates refresh the shared catalog; presentation and permission-preset settings do not.
++Both entries use one `ModelDirectory` per Session, owned by `ModelDirectoryResolver` (`ctx.modelDirectories`), and one shared `ModelCatalogDirectory`: the `/model` popupSelect contribution (registered through `ctx.commandUi`) and the composer's named `conversation.input.model` seat both load the shared catalog through `session.modelCatalog` and submit through `session.selectModel` via the same `ModelDirectory` instance, so a switch made in either entry is what the other shows next. Catalog loads and Session selections invalidate stale responses independently. The directory publishes the latest submitted selection as `pending` until it settles or a replacement connection invalidates it; Session projections retain their own generation lifecycle. Automatic catalog loading starts at first connection readiness, which shares an existing pending read and preserves its selection when the authorized scope is unchanged. Replacement connections or changed authorized scopes invalidate the catalog and pending selections. Directories are per-session, resolved lazily, and disposed with the session scope; addressed subagent sessions expose neither entry. Forwarded adapter, provider-setting, and credential updates refresh the shared catalog; presentation and permission-preset settings do not.
  
  </details>
  
 diff --git a/packages/client/ui-model-selection/README.zh.md b/packages/client/ui-model-selection/README.zh.md
-index bf719d839d..0be78b97b4 100644
+index bf719d839d..511cd1826a 100644
 --- a/packages/client/ui-model-selection/README.zh.md
 +++ b/packages/client/ui-model-selection/README.zh.md
 @@ -13,6 +13,10 @@ kind: "package-reference"
@@ -37350,7 +37458,7 @@ index bf719d839d..0be78b97b4 100644
  composer 的 `ModelSelect` 与 `/model` 选项构建器共用[提供方排序](src/client/provider-order.ts)，两个搜索框均在每个提供方内使用 `rankByName`。命令通过 [popupSelect API](../ui-commands/README.zh.md#use-this-package) 提供可选分组与 `searchMode: 'fuzzy-label'`；两个入口均使用 `MenuGroup`，并在渲染分组变化时重建其吸顶观察器。命令弹窗撑满 composer 浮层，按钮则保留紧凑菜单。
  
 -两个入口共用一份由 `ModelDirectoryResolver`（`ctx.modelDirectories`）持有的会话级目录：`/model` popupSelect 贡献项（经 `ctx.commandUi` 注册）与 composer 的具名 `conversation.input.model` 位都经 `session.models` 加载会话的可用目录、经 `session.selectModel` 通过同一个 `ModelDirectory` 实例提交，因此任一入口所做的切换正是另一个入口接下来显示的。目录加载与选择共享一个代次计数器，旧响应不会覆盖新结果。目录把最近一次提交的选择发布为 `pending`，直到它完成或被连接重置作废；连接重置丢弃所有常驻投影，并在显示前重新拉取 Host 恢复的选择。目录按会话惰性解析，随会话作用域一并 dispose（资源释放）；已寻址 subagent 会话不公开任一入口。每份常驻目录都会直接在转发的 `llm/adapters-updated`、`settings/document-updated` 与凭据更新事件上重拉。
-+两个入口共用 `ModelDirectoryResolver`（`ctx.modelDirectories`）持有的每个 Session 一份 `ModelDirectory`，以及一份共享 `ModelCatalogDirectory`：`/model` popupSelect 贡献项（经 `ctx.commandUi` 注册）与 composer 的具名 `conversation.input.model` 位都经 `session.modelCatalog` 加载共享目录、经 `session.selectModel` 通过同一个 `ModelDirectory` 实例提交，因此任一入口所做的切换正是另一个入口接下来显示的。目录加载与 Session 选择分别作废过期响应。目录把最近一次提交的选择发布为 `pending`，直到它完成或被连接重置作废；连接重置作废待完成的选择，Session 投影仍遵循自己的代次生命周期。目录按会话惰性解析，随会话作用域一并 dispose（资源释放）；已寻址 subagent 会话不公开任一入口。转发的适配器、提供方设置及凭据更新刷新共享目录；展示与权限预设设置不触发目录刷新。
++两个入口共用 `ModelDirectoryResolver`（`ctx.modelDirectories`）持有的每个 Session 一份 `ModelDirectory`，以及一份共享 `ModelCatalogDirectory`：`/model` popupSelect 贡献项（经 `ctx.commandUi` 注册）与 composer 的具名 `conversation.input.model` 位都经 `session.modelCatalog` 加载共享目录、经 `session.selectModel` 通过同一个 `ModelDirectory` 实例提交，因此任一入口所做的切换正是另一个入口接下来显示的。目录加载与 Session 选择分别作废过期响应。目录把最近一次提交的选择发布为 `pending`，直到它完成或被替换连接作废；Session 投影仍遵循自己的代次生命周期。自动目录读取在首次连接就绪时开始；授权作用域不变时，共享已有的在途读取并保留其选择。替换连接或授权作用域变化会作废目录及待完成的选择。目录按会话惰性解析，随会话作用域一并 dispose（资源释放）；已寻址 subagent 会话不公开任一入口。转发的适配器、提供方设置及凭据更新刷新共享目录；展示与权限预设设置不触发目录刷新。
  
  </details>
  
@@ -37557,15 +37665,16 @@ index f4f42cb9cc..f792fa3ac8 100644
 +  .modalities { grid-column: 1; }
 +}
 diff --git a/packages/client/ui-model-selection/src/client/ModelSelect.tsx b/packages/client/ui-model-selection/src/client/ModelSelect.tsx
-index fbeda5d31e..7059168df4 100644
+index fbeda5d31e..bba41fff61 100644
 --- a/packages/client/ui-model-selection/src/client/ModelSelect.tsx
 +++ b/packages/client/ui-model-selection/src/client/ModelSelect.tsx
-@@ -32,10 +32,11 @@ import {
+@@ -32,10 +32,12 @@ import {
  } from 'react'
  import { createPortal } from 'react-dom'
  import clsx from 'clsx'
 -import type { ModelReasoningEffort, ModelSelection } from '@deepseek-ai/dsh-api-remotes/client'
-+import { ArrowRight, Type } from 'lucide-react'
++import ArrowRight from 'lucide-react/dist/esm/icons/arrow-right.js'
++import Type from 'lucide-react/dist/esm/icons/type.js'
 +import type { ModelProviderGroup, ModelReasoningEffort, ModelSelection } from '@deepseek-ai/dsh-api-remotes/client'
  import {
    IconCheckOutlineRegular, IconChevronDownOutlineRegular, IconChevronRightOutlineRegular, IconCloseFillRegular,
@@ -37574,7 +37683,7 @@ index fbeda5d31e..7059168df4 100644
  } from '@deepseek-ai/dsh-client-ui-primitives'
  import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
  import type { ModelSelectInjected } from './slots.ts'
-@@ -43,7 +44,7 @@ import css from './ModelSelect.module.css'
+@@ -43,7 +45,7 @@ import css from './ModelSelect.module.css'
  import { orderModelProviders } from './provider-order.ts'
  
  /** Which pane the dropdown shows: the two-row root or one drilled-in list. */
@@ -37583,7 +37692,7 @@ index fbeda5d31e..7059168df4 100644
  
  /** One dynamic effort row; undefined means preserve the provider default. */
  interface EffortChoice {
-@@ -53,6 +54,134 @@ interface EffortChoice {
+@@ -53,6 +55,134 @@ interface EffortChoice {
  }
  
  /** Unplaced portal card: hidden but laid out at a fixed origin so offsetWidth/offsetHeight are real (Menu primitive's measure pass). */
@@ -37718,7 +37827,7 @@ index fbeda5d31e..7059168df4 100644
  const MEASURE_STYLE: CSSProperties = { visibility: 'hidden', left: 0, top: 0 }
  
  /**
-@@ -90,36 +219,79 @@ export function ModelSelect(
+@@ -90,36 +220,79 @@ export function ModelSelect(
    const itemRefs = useRef<(HTMLButtonElement | null)[]>([])
    const id = useId()
  
@@ -37821,7 +37930,7 @@ index fbeda5d31e..7059168df4 100644
      ? state.retainedEffort
      : effectiveEffort === undefined
        ? t('effort.providerDefault')
-@@ -139,9 +311,9 @@ export function ModelSelect(
+@@ -139,9 +312,9 @@ export function ModelSelect(
    const { pending } = state
    const busy = pending !== null
  
@@ -37833,7 +37942,7 @@ index fbeda5d31e..7059168df4 100644
    }
  
    useEffect(() => {
-@@ -165,7 +337,7 @@ export function ModelSelect(
+@@ -165,7 +338,7 @@ export function ModelSelect(
  
    // Pane switches unmount the focused row; restore focus inside the menu so
    // keyboard navigation remains available.
@@ -37842,7 +37951,7 @@ index fbeda5d31e..7059168df4 100644
    const previousShowSearch = useRef(showSearch)
    useEffect(() => {
      const changedSearchMode = previousShowSearch.current !== showSearch
-@@ -187,9 +359,10 @@ export function ModelSelect(
+@@ -187,9 +360,10 @@ export function ModelSelect(
        ;(target ?? triggerRef.current)?.focus()
        return
      }
@@ -37855,7 +37964,7 @@ index fbeda5d31e..7059168df4 100644
  
    useEffect(() => {
      const viewport = groupsRef.current
-@@ -261,10 +434,6 @@ export function ModelSelect(
+@@ -261,10 +435,6 @@ export function ModelSelect(
      if (restoreFocus) queueMicrotask(() => { triggerRef.current?.focus() })
    }
  
@@ -37866,7 +37975,7 @@ index fbeda5d31e..7059168df4 100644
  
    const drill = (next: Pane): void => {
      setQuery('')
-@@ -280,7 +449,7 @@ export function ModelSelect(
+@@ -280,7 +450,7 @@ export function ModelSelect(
    }
  
    const moveFocus = (offset: number): void => {
@@ -37875,7 +37984,7 @@ index fbeda5d31e..7059168df4 100644
      if (items.length === 0) return
      const active = items.findIndex(item => item === document.activeElement)
      // Focus outside the rows (the trigger, which keeps it while the menu
-@@ -368,7 +537,7 @@ export function ModelSelect(
+@@ -368,7 +538,7 @@ export function ModelSelect(
    const settleSelection = (result: Awaited<ReturnType<ModelSelectInjected['select']>>): void => {
      if (result === undefined) return
      if (result.ok) {
@@ -37884,7 +37993,7 @@ index fbeda5d31e..7059168df4 100644
        return
      }
      const { error } = result
-@@ -386,12 +555,15 @@ export function ModelSelect(
+@@ -386,12 +556,15 @@ export function ModelSelect(
      // Disabled option rows cannot retain focus while a selection is pending.
      setSelectionFocus(true)
      triggerRef.current?.focus()
@@ -37902,7 +38011,7 @@ index fbeda5d31e..7059168df4 100644
        return
      }
      submit(selection)
-@@ -400,7 +572,7 @@ export function ModelSelect(
+@@ -400,7 +573,7 @@ export function ModelSelect(
    const chooseEffort = (effort: string | undefined): void => {
      if (state.current === null) return
      if (effectiveEffort === effort) {
@@ -37911,7 +38020,7 @@ index fbeda5d31e..7059168df4 100644
        return
      }
      const selection: ModelSelection = {
-@@ -411,16 +583,36 @@ export function ModelSelect(
+@@ -411,16 +584,36 @@ export function ModelSelect(
      submit(selection)
    }
  
@@ -37952,7 +38061,7 @@ index fbeda5d31e..7059168df4 100644
        : effortLabel === undefined
          ? t('trigger.aria', { model: modelLabel })
          : t('trigger.ariaEffort', { model: modelLabel, effort: effortLabel })
-@@ -466,7 +658,7 @@ export function ModelSelect(
+@@ -466,7 +659,7 @@ export function ModelSelect(
        >
          <IconDataOutlineRegular className={css.triggerIcon} size={16} />
          <span className={css.triggerLabel}>{modelLabel}</span>
@@ -37961,7 +38070,7 @@ index fbeda5d31e..7059168df4 100644
          {busy
            ? <StateDot state="ongoing" />
            : <IconChevronDownOutlineRegular className={clsx(css.chevron, open && css.chevronOpen)} />}
-@@ -499,11 +691,33 @@ export function ModelSelect(
+@@ -499,11 +692,33 @@ export function ModelSelect(
                    <IconChevronRightOutlineRegular className={css.cellChevron} />
                  </button>
                )}
@@ -37995,7 +38104,7 @@ index fbeda5d31e..7059168df4 100644
                {showSearch && <div className={css.searchRow}>
                  <Input
                    ref={searchRef}
-@@ -539,13 +753,13 @@ export function ModelSelect(
+@@ -539,13 +754,13 @@ export function ModelSelect(
                {state.error !== null && lastActionRef.current === 'load' && (
                  <div className={css.error}>
                    <span>{t('error.action', { message: state.error })}</span>
@@ -38011,7 +38120,7 @@ index fbeda5d31e..7059168df4 100644
                  </div>
                ))}
                <div
-@@ -556,17 +770,19 @@ export function ModelSelect(
+@@ -556,17 +771,19 @@ export function ModelSelect(
                  aria-label={t('menu.model')}
                  hidden={filteredGroups.length === 0}
                >
@@ -38034,7 +38143,7 @@ index fbeda5d31e..7059168df4 100644
                              aria-checked={selected}
                              id={`${id}-model-${index}`}
                              tabIndex={showSearch ? -1 : 0}
-@@ -582,17 +798,19 @@ export function ModelSelect(
+@@ -582,17 +799,19 @@ export function ModelSelect(
                              key={model.id}
                              title={model.name}
                              disabled={busy}
@@ -38055,7 +38164,7 @@ index fbeda5d31e..7059168df4 100644
                          )
                        })}
                      </MenuGroup>
-@@ -605,12 +823,31 @@ export function ModelSelect(
+@@ -605,12 +824,31 @@ export function ModelSelect(
              </>
            )}
  
@@ -38353,10 +38462,10 @@ index a522b55da1..008fe22fa6 100644
 +  'effort.providerDefault': 'Default',
  } satisfies Record<ModelKey, string>
 diff --git a/packages/client/ui-model-selection/src/client/service.ts b/packages/client/ui-model-selection/src/client/service.ts
-index 18fa88cc86..9dc4622127 100644
+index 18fa88cc86..b4d36439cd 100644
 --- a/packages/client/ui-model-selection/src/client/service.ts
 +++ b/packages/client/ui-model-selection/src/client/service.ts
-@@ -13,11 +13,13 @@
+@@ -13,11 +13,14 @@
   * per-session singleton with no global layer to merge.
   */
  import type {} from '@deepseek-ai/dsh-client-product-analytics/client'
@@ -38367,32 +38476,44 @@ index 18fa88cc86..9dc4622127 100644
  import type { SessionId } from '@deepseek-ai/dsh-session/types'
  import { WeakMapWithValues } from '@deepseek-ai/dsh-util-values'
 +import { dshEmbeddedModelDirectoryScope } from '@deepseek-ai/dsh-client-connection/embed'
++import type { ConnectionHandle } from '@deepseek-ai/dsh-client-connection/client'
  import { ModelCatalogDirectory } from './catalog.ts'
  import { ModelDirectory } from './directory.ts'
  
-@@ -35,7 +37,7 @@ interface LiveState {
+@@ -35,7 +38,7 @@ interface LiveState {
  
  /** The `ctx.modelDirectories` session model-selection service. */
  export class ModelDirectoryResolver extends Service {
 -  static inject = ['sessions', 'remote', 'remote.session']
-+  static inject = ['sessions', 'remote', 'remote.session', 'configForms']
++  static inject = ['sessions', 'remote', 'remote.session', 'configForms', 'connection']
  
    private readonly live: LiveState = { directories: new WeakMapWithValues() }
    private readonly catalog: ModelCatalogDirectory
-@@ -46,13 +48,25 @@ export class ModelDirectoryResolver extends Service {
+@@ -46,13 +49,35 @@ export class ModelDirectoryResolver extends Service {
    constructor(ctx: Context) {
      super(ctx, 'modelDirectories')
      this.catalog = new ModelCatalogDirectory(ctx)
-+    let catalogScope = dshEmbeddedModelDirectoryScope()
-+    ctx.effect(() => () => { this.catalog.dispose() }, 'ui-model-selection: catalog lifecycle')
-     void this.catalog.load().catch(() => { /* selectors expose the shared error */ })
+-    void this.catalog.load().catch(() => { /* selectors expose the shared error */ })
 -    ctx.on('connection/reset', () => {
 -      this.catalog.resetGeneration()
++    let catalogScope = dshEmbeddedModelDirectoryScope()
++    ctx.effect(() => () => { this.catalog.dispose() }, 'ui-model-selection: catalog lifecycle')
++    const connection = ctx.get('connection') as ConnectionHandle
++    if (connection.generation.getSnapshot() !== undefined) {
++      void this.catalog.load().catch(() => { /* selectors expose the shared error */ })
++    }
 +    ctx.on('connection/reset', (reason) => {
 +      const scope = dshEmbeddedModelDirectoryScope()
++      const sameScope = scope?.cacheKey === catalogScope?.cacheKey && scope?.revision === catalogScope?.revision
++      if (reason === 'connected' && sameScope) {
++        catalogScope = scope
++        // First readiness starts this Host's baseline; it replaces no selection.
++        void this.catalog.load().catch(() => { /* selectors expose the shared error */ })
++        return
++      }
 +      const reuse = reason === 'embedded-target' && this.catalog.store.getSnapshot().status === 'ready'
 +        && scope !== undefined && catalogScope !== undefined
-+        && scope.cacheKey === catalogScope.cacheKey && scope.revision === catalogScope.revision
++        && sameScope
 +      catalogScope = scope
 +      if (!reuse) this.catalog.resetGeneration()
        for (const directory of this.live.directories.values) directory.resetConnected()
@@ -38408,7 +38529,7 @@ index 18fa88cc86..9dc4622127 100644
      ctx.remote.$on('credentials/record-updated', () => { this.catalog.refresh() })
      ctx.remote.$on('credentials/reference-updated', () => { this.catalog.refresh() })
    }
-@@ -82,7 +96,15 @@ export class ModelDirectoryResolver extends Service {
+@@ -82,7 +107,15 @@ export class ModelDirectoryResolver extends Service {
        (name, attributes) => this.ctx.get('productAnalytics')?.track(name, attributes),
      )
      live.directories.set(binding, directory)
@@ -38437,11 +38558,58 @@ index c3350214fc..c9fd1ff298 100644
    /**
     * Select a complete provider/model/reasoning selection.
     * @param selection - model selection and optional adapter-owned effort.
+diff --git a/packages/client/ui-model-selection/src/lucide-icons.d.ts b/packages/client/ui-model-selection/src/lucide-icons.d.ts
+new file mode 100644
+index 0000000000..dd4dfcdb9e
+--- /dev/null
++++ b/packages/client/ui-model-selection/src/lucide-icons.d.ts
+@@ -0,0 +1,10 @@
++/** The installed icon subpaths reuse their public component types. */
++declare module 'lucide-react/dist/esm/icons/arrow-right.js' {
++  const ArrowRight: typeof import('lucide-react').ArrowRight
++  export default ArrowRight
++}
++
++declare module 'lucide-react/dist/esm/icons/type.js' {
++  const Type: typeof import('lucide-react').Type
++  export default Type
++}
 diff --git a/packages/client/ui-model-selection/tests/browser-plugin.client.spec.ts b/packages/client/ui-model-selection/tests/browser-plugin.client.spec.ts
-index b27163fb16..7f376d1bef 100644
+index b27163fb16..e3d66f0958 100644
 --- a/packages/client/ui-model-selection/tests/browser-plugin.client.spec.ts
 +++ b/packages/client/ui-model-selection/tests/browser-plugin.client.spec.ts
-@@ -154,6 +154,7 @@ async function bench(locale: 'zh' | 'en' = 'zh') {
+@@ -65,8 +65,10 @@ const GROUPS = [{
+ }]
+ 
+ /** Boot the plugin over fake faces + a stateful fake host (current moves on selectModel). */
+-async function bench(locale: 'zh' | 'en' = 'zh') {
++async function bench(locale: 'zh' | 'en' = 'zh', connected = true, catalogGate?: Promise<void>) {
+   const ctx = new Context()
++  const connection = createSnapshotStore<{ id: number } | undefined>(connected ? { id: 1 } : undefined)
++  ctx.provide('connection', { generation: connection } as never)
+   let defaultSelection: ModelSelection = { provider: 'deepseek-official', model: 'deepseek-v4-flash' }
+   let selected = defaultSelection
+   const calls = { models: 0, select: 0 }
+@@ -80,7 +82,7 @@ async function bench(locale: 'zh' | 'en' = 'zh') {
+     modelCatalog: () => {
+       calls.models += 1
+       if (catalogFailure) return Promise.reject(new Error('catalog offline'))
+-      return Promise.resolve({
++      const response = {
+         ok: true as const,
+         value: {
+           default: defaultSelection,
+@@ -88,7 +90,8 @@ async function bench(locale: 'zh' | 'en' = 'zh') {
+           groups: routable ? groups : [],
+           failures: [],
+         },
+-      })
++      }
++      return catalogGate === undefined ? Promise.resolve(response) : catalogGate.then(() => response)
+     },
+     selectModel: (payload: { sessionId: SessionId; provider: string; model: string; reasoningEffort?: string }) => {
+       calls.select += 1
+@@ -154,6 +157,7 @@ async function bench(locale: 'zh' | 'en' = 'zh') {
        : undefined,
    })
    const track = vi.fn()
@@ -38449,7 +38617,15 @@ index b27163fb16..7f376d1bef 100644
    ctx.provide('productAnalytics', { enabled: true, track } as never)
    const fiber = ctx.plugin({ inject: [...inject], apply })
    await fiber.await()
-@@ -192,7 +193,7 @@ async function bench(locale: 'zh' | 'en' = 'zh') {
+@@ -179,6 +183,7 @@ async function bench(locale: 'zh' | 'en' = 'zh') {
+     return { ...handle, projection }
+   }
+   return {
++    connection,
+     ctx, fiber, mint, calls, remote, track,
+     contribution: () => contribution!,
+     popup: (): PopupSelectSpec => {
+@@ -192,7 +197,7 @@ async function bench(locale: 'zh' | 'en' = 'zh') {
        selectionFailure = new RemoteError('session/writer-held', 'writer held', { sessionId: sid('owned') })
      },
      setHostCurrent: (selection: ModelSelection) => { defaultSelection = selection },
@@ -38458,7 +38634,7 @@ index b27163fb16..7f376d1bef 100644
      address: (id: SessionId) => { addressed.add(id) },
      setGroups: (next: typeof GROUPS) => { groups = next },
      setCatalogFailure: (next: boolean) => { catalogFailure = next },
-@@ -204,6 +205,116 @@ async function bench(locale: 'zh' | 'en' = 'zh') {
+@@ -204,6 +209,187 @@ async function bench(locale: 'zh' | 'en' = 'zh') {
  const projection = (id: string) => ({ sessionId: sid(id) })
  
  describe('ui-model-selection dual entry', () => {
@@ -38494,7 +38670,78 @@ index b27163fb16..7f376d1bef 100644
 +    } finally { await b.ctx.fiber.dispose(); vi.unstubAllGlobals() }
 +  })
 +
-+  it.each([undefined, 'connected', 'reconnected'] as const)('clears the embedded catalog for reset reason %s', async (reason) => {
++  it('starts one initial catalog after readiness and keeps the first selection projection', async () => {
++    const b = await bench('zh', false)
++    try {
++      expect(b.calls.models).toBe(0)
++      b.connection.set({ id: 1 })
++      b.ctx.emit('connection/reset', 'connected')
++      b.mint('first')
++      b.setProjected(sid('first'), { lastUsed: null, next: { provider: 'deepseek-official', model: 'deepseek-v4-pro' } })
++      const directory = b.ctx.modelDirectories.directoryFor(sid('first'))
++      await directory.load()
++      expect(b.calls.models).toBe(1)
++      expect(directory.store.getSnapshot()).toMatchObject({
++        status: 'ready', current: { provider: 'deepseek-official', model: 'deepseek-v4-pro' },
++      })
++    } finally { await b.ctx.fiber.dispose() }
++  })
++
++  it('does not clear an already loaded catalog or selection on first readiness', async () => {
++    const b = await bench()
++    try {
++      b.mint('first')
++      b.setProjected(sid('first'), { lastUsed: null, next: { provider: 'deepseek-official', model: 'deepseek-v4-pro' } })
++      const directory = b.ctx.modelDirectories.directoryFor(sid('first'))
++      await directory.load()
++      const groups = directory.store.getSnapshot().groups
++      b.ctx.emit('connection/reset', 'connected')
++      expect(directory.store.getSnapshot()).toMatchObject({
++        status: 'ready', current: { provider: 'deepseek-official', model: 'deepseek-v4-pro' },
++      })
++      expect(directory.store.getSnapshot().groups).toBe(groups)
++      expect(b.calls.models).toBe(1)
++    } finally { await b.ctx.fiber.dispose() }
++  })
++
++  it('shares a pre-readiness pending catalog and accepts its matching selection projection', async () => {
++    const response = Promise.withResolvers<void>()
++    const b = await bench('zh', false, response.promise)
++    try {
++      b.mint('pending')
++      const directory = b.ctx.modelDirectories.directoryFor(sid('pending'))
++      const loading = directory.load()
++      b.connection.set({ id: 1 })
++      b.ctx.emit('connection/reset', 'connected')
++      expect(b.calls.models).toBe(1)
++      expect(directory.store.getSnapshot()).toMatchObject({ status: 'loading', current: null })
++      b.setProjected(sid('pending'), { lastUsed: null, next: { provider: 'deepseek-official', model: 'deepseek-v4-pro' } })
++      response.resolve()
++      await loading
++      expect(directory.store.getSnapshot()).toMatchObject({
++        status: 'ready', current: { provider: 'deepseek-official', model: 'deepseek-v4-pro' },
++      })
++      expect(b.calls.models).toBe(1)
++    } finally { response.resolve(); await b.ctx.fiber.dispose() }
++  })
++
++  it('invalidates a pre-readiness catalog if the authorized owner changed', async () => {
++    vi.stubGlobal('__DSH_EMBEDDED__', true)
++    vi.stubGlobal('__DSH_MODEL_DIRECTORY_CACHE_KEY__', 'owner-before')
++    vi.stubGlobal('__DSH_MODEL_DIRECTORY_REVISION__', 'directory-before')
++    const b = await bench()
++    try {
++      b.mint('old')
++      const directory = b.ctx.modelDirectories.directoryFor(sid('old'))
++      await directory.load()
++      vi.stubGlobal('__DSH_MODEL_DIRECTORY_CACHE_KEY__', 'owner-after')
++      b.ctx.emit('connection/reset', 'connected')
++      expect(directory.store.getSnapshot()).toMatchObject({ groups: [], current: null, status: 'loading' })
++      expect(b.calls.models).toBe(2)
++    } finally { await b.ctx.fiber.dispose(); vi.unstubAllGlobals() }
++  })
++
++  it.each([undefined, 'reconnected'] as const)('clears the embedded catalog for reset reason %s', async (reason) => {
 +    vi.stubGlobal('__DSH_EMBEDDED__', true)
 +    vi.stubGlobal('__DSH_MODEL_DIRECTORY_CACHE_KEY__', 'owner-a')
 +    vi.stubGlobal('__DSH_MODEL_DIRECTORY_REVISION__', 'authorized-directory-a')
@@ -38575,7 +38822,7 @@ index b27163fb16..7f376d1bef 100644
    it('carries writer contention to the model seat and localizes the command failure', async () => {
      const b = await bench()
      b.mint('owned')
-@@ -382,6 +493,19 @@ describe('ui-model-selection dual entry', () => {
+@@ -382,6 +568,19 @@ describe('ui-model-selection dual entry', () => {
      })
    })
  
@@ -38595,7 +38842,7 @@ index b27163fb16..7f376d1bef 100644
    it('retains the selected model while refreshing its catalog', async () => {
      const b = await bench()
      b.mint('s1')
-@@ -491,7 +615,7 @@ describe('ui-model-selection dual entry', () => {
+@@ -491,7 +690,7 @@ describe('ui-model-selection dual entry', () => {
      await Promise.resolve()
      await Promise.resolve()
      expect(b.blockOf('s1')).toBeUndefined()
@@ -39469,7 +39716,7 @@ index 30bb1a2972..e29dad3c1c 100644
        {error !== null && <span className={css.error} role="status" title={error}>{t('chip.exitFailed')}</span>}
      </span>
 diff --git a/packages/client/ui-primitives/README.i18n.yaml b/packages/client/ui-primitives/README.i18n.yaml
-index 2a527cf249..1c64a6a5d9 100644
+index 2a527cf249..59bbda5cb4 100644
 --- a/packages/client/ui-primitives/README.i18n.yaml
 +++ b/packages/client/ui-primitives/README.i18n.yaml
 @@ -18,20 +18,20 @@
@@ -39507,13 +39754,13 @@ index 2a527cf249..1c64a6a5d9 100644
  /deepseek-ai-dsh-client-ui-primitives/understand-the-implementation/streaming-markdown:
 -  en: 8bbfa14c27f3bfd7
 -  zh: 88f7548ac3a114e1
-+  en: dca5e72b32b860b7
-+  zh: b1bc2bb4f4cf350e
++  en: 8d729f1a341c313d
++  zh: 3b78113b72c663cc
  /deepseek-ai-dsh-client-ui-primitives/understand-the-implementation/geometry-and-overflow:
    en: 49f6341d81ded00e
    zh: cab87dc54a42ba69
 diff --git a/packages/client/ui-primitives/README.md b/packages/client/ui-primitives/README.md
-index 9ce34c7095..b852319846 100644
+index 9ce34c7095..7e49b4528c 100644
 --- a/packages/client/ui-primitives/README.md
 +++ b/packages/client/ui-primitives/README.md
 @@ -74,6 +74,8 @@ Check this table before writing a control in a feature package. A plugin cannot
@@ -39567,12 +39814,12 @@ index 9ce34c7095..b852319846 100644
  ### Streaming markdown
  
 -While a reply streams, `MarkdownText` parses incrementally: all but the trailing two blocks freeze as cached React elements and only the source tail re-parses per chunk, so per-chunk work tracks the tail instead of the whole reply. A final unclosed top-level fence keeps its parsed code node and sends only the last completed line plus the current partial line through the same GFM grammar; a closing fence or ambiguous parse returns to the ordinary tail path. Highlighting likewise resumes from saved Shiki grammar state and publishes only newly completed lines plus the mutable tail. `CodeBlock` seals completed lines into fixed-size React groups, reuses earlier groups, and retains the whole highlighted tree across settlement when code and language are unchanged. The settled full parse still resolves references that crossed the freeze boundary.
-+While a reply streams, `MarkdownText` parses incrementally: all but the trailing two blocks freeze as cached React elements and only the source tail re-parses per chunk, so per-chunk work tracks the tail instead of the whole reply. A final unclosed top-level fence keeps its parsed code node and sends only the last completed line plus the current partial line through the same GFM grammar; a closing fence or ambiguous parse returns to the ordinary tail path. Highlighting likewise resumes from saved Shiki grammar state and publishes only newly completed lines plus the mutable tail. `CodeBlock` seals completed lines into fixed-size React groups, reuses earlier groups, and retains the whole highlighted tree across settlement when code and language are unchanged. Closed inline, display, and math code fences render through the shared KaTeX component during streaming; incomplete display blocks remain one block with their original source until closed. Equation labels are ignored for typesetting but retained in the original source and MathML annotation for copying. Display formulas scroll only when wider than their container; automatically generated equation numbers are hidden while authored tags remain visible. Invalid TeX remains readable source. The settled full parse still resolves references that crossed the freeze boundary.
++While a reply streams, `MarkdownText` parses incrementally: all but the trailing two blocks freeze as cached React elements and only the source tail re-parses per chunk, so per-chunk work tracks the tail instead of the whole reply. A final unclosed top-level fence keeps its parsed code node and sends only the last completed line plus the current partial line through the same GFM grammar; a closing fence or ambiguous parse returns to the ordinary tail path. Highlighting likewise resumes from saved Shiki grammar state and publishes only newly completed lines plus the mutable tail. `CodeBlock` seals completed lines into fixed-size React groups, reuses earlier groups, and retains the whole highlighted tree across settlement when code and language are unchanged. Closed inline, display, and math code fences render through the shared KaTeX component during streaming; incomplete display blocks remain one block with their original source until closed. Display-dollar blocks accept formula content on their opening and closing lines, including multiline formulas. Equation labels are ignored for typesetting but retained in the original source and MathML annotation for copying. Display formulas scroll only when wider than their container; automatically generated equation numbers are hidden while authored tags remain visible. Invalid TeX remains readable source. The settled full parse still resolves references that crossed the freeze boundary.
  
  ### Geometry and overflow
  
 diff --git a/packages/client/ui-primitives/README.zh.md b/packages/client/ui-primitives/README.zh.md
-index 92a8de27b0..7832e1674f 100644
+index 92a8de27b0..4821c39822 100644
 --- a/packages/client/ui-primitives/README.zh.md
 +++ b/packages/client/ui-primitives/README.zh.md
 @@ -74,6 +74,8 @@ kind: "package-library"
@@ -39624,7 +39871,7 @@ index 92a8de27b0..7832e1674f 100644
  ### 流式 Markdown
  
 -回复流式输出期间，`MarkdownText` 增量解析：除末尾两个块外全部冻结为缓存的 React 元素，每个分片只重新解析其后的源文本尾部，因此每分片的工作量跟随尾部而非整个回复。末尾的顶层未闭合 fence 会保留已解析的 code node，只把最后一个已完成行与当前未完成行交给同一套 GFM grammar；闭合 fence 或有歧义的解析会回到普通尾部路径。高亮同样从保存的 Shiki grammar state 续接，并只发布新完成行与可变尾部。`CodeBlock` 把已完成行封入固定大小的 React 分组、复用更早的分组，并在代码与语言未变化时跨定稿保留整棵高亮树。定稿时的全量解析仍会解析跨过冻结边界的引用。
-+回复流式输出期间，`MarkdownText` 增量解析：除末尾两个块外全部冻结为缓存的 React 元素，每个分片只重新解析其后的源文本尾部，因此每分片的工作量跟随尾部而非整个回复。末尾的顶层未闭合 fence 会保留已解析的 code node，只把最后一个已完成行与当前未完成行交给同一套 GFM grammar；闭合 fence 或有歧义的解析会回到普通尾部路径。高亮同样从保存的 Shiki grammar state 续接，并只发布新完成行与可变尾部。`CodeBlock` 把已完成行封入固定大小的 React 分组、复用更早的分组，并在代码与语言未变化时跨定稿保留整棵高亮树。已闭合的行内公式、显示公式和 math 代码围栏在流式期间通过共享 KaTeX 组件排版；未闭合的显示公式保持为单个块并保留原文，直到闭合。公式标签不参与排版，但复制用的原文与 MathML annotation 保留标签。显示公式仅在超出容器宽度时横向滚动；自动生成的公式编号不显示，源码中明确指定的编号仍保留。无效 TeX 仍显示为可读原文。定稿时的全量解析仍会解析跨过冻结边界的引用。
++回复流式输出期间，`MarkdownText` 增量解析：除末尾两个块外全部冻结为缓存的 React 元素，每个分片只重新解析其后的源文本尾部，因此每分片的工作量跟随尾部而非整个回复。末尾的顶层未闭合 fence 会保留已解析的 code node，只把最后一个已完成行与当前未完成行交给同一套 GFM grammar；闭合 fence 或有歧义的解析会回到普通尾部路径。高亮同样从保存的 Shiki grammar state 续接，并只发布新完成行与可变尾部。`CodeBlock` 把已完成行封入固定大小的 React 分组、复用更早的分组，并在代码与语言未变化时跨定稿保留整棵高亮树。已闭合的行内公式、显示公式和 math 代码围栏在流式期间通过共享 KaTeX 组件排版；未闭合的显示公式保持为单个块并保留原文，直到闭合。显示公式的双美元分隔符允许与公式首尾内容同行，也支持多行公式。公式标签不参与排版，但复制用的原文与 MathML annotation 保留标签。显示公式仅在超出容器宽度时横向滚动；自动生成的公式编号不显示，源码中明确指定的编号仍保留。无效 TeX 仍显示为可读原文。定稿时的全量解析仍会解析跨过冻结边界的引用。
  
  ### 几何与溢出
  
@@ -42802,7 +43049,7 @@ index 0000000000..4e0fd24e40
 +  return markdown
 +}
 diff --git a/packages/client/ui-primitives/src/markdown/mathCompatibility.ts b/packages/client/ui-primitives/src/markdown/mathCompatibility.ts
-index 3edd9d1e63..ad4ce3db10 100644
+index 3edd9d1e63..7daa6a0bc6 100644
 --- a/packages/client/ui-primitives/src/markdown/mathCompatibility.ts
 +++ b/packages/client/ui-primitives/src/markdown/mathCompatibility.ts
 @@ -17,6 +17,8 @@ const previousBackslash: Previous = function (code) {
@@ -42856,7 +43103,7 @@ index 3edd9d1e63..ad4ce3db10 100644
  }
  
 -function createMathFlow(marker: number, openMarker: number, closeMarker: number, multiline: boolean): Construct {
-+function createMathFlow(opening: string, closing: string, multiline: boolean): Construct {
++function createMathFlow(opening: string, closing: string): Construct {
 +  const marker = opening.charCodeAt(0)
    const tokenize: Tokenizer = function (effects, ok, nok) {
      const self = this
@@ -42882,11 +43129,33 @@ index 3edd9d1e63..ad4ce3db10 100644
  
      function content(code: number | null): State | undefined {
 -      if (code === codes.eof) return nok(code)
-+      if (code === codes.eof) return multiline ? closed(code) : nok(code)
++      if (code === codes.eof) return closed(code)
        if (code === marker && (marker !== codes.dollarSign || !oddBackslashRun)) {
          return effects.attempt(
            { partial: true, tokenize: tokenizeClosingFence },
-@@ -228,19 +237,21 @@ function createMathFlow(marker: number, openMarker: number, closeMarker: number,
+@@ -163,17 +172,15 @@ function createMathFlow(marker: number, openMarker: number, closeMarker: number,
+         )(code)
+       }
+       if (markdownLineEnding(code)) {
+-        return multiline
+-          ? effects.attempt(nonLazyContinuation, afterContinuation, nok)(code)
+-          : nok(code)
++        return effects.attempt(nonLazyContinuation, afterContinuation, nok)(code)
+       }
+       return valueStart(code)
+     }
+ 
+     function afterClosingFenceAttempt(code: number | null): State | undefined {
+-      return marker === codes.backslash
+-        ? effects.check({ partial: true, tokenize: tokenizeOpeningFence }, nok, markerValueStart)(code)
+-        : markerValueStart(code)
++      // Repeated openers use text syntax; for dollars this also covers a
++      // closing pair followed by prose on the same line.
++      return effects.check({ partial: true, tokenize: tokenizeOpeningFence }, nok, markerValueStart)(code)
+     }
+ 
+     function afterContinuation(code: number | null): State | undefined {
+@@ -228,19 +235,21 @@ function createMathFlow(marker: number, openMarker: number, closeMarker: number,
        closeOk: State,
        closeNok: State,
      ): State {
@@ -42911,7 +43180,7 @@ index 3edd9d1e63..ad4ce3db10 100644
          closeEffects.exit('mathFlowFenceSequence')
          return factorySpace(closeEffects, after, types.whitespace)
        }
-@@ -257,19 +268,21 @@ function createMathFlow(marker: number, openMarker: number, closeMarker: number,
+@@ -257,19 +266,21 @@ function createMathFlow(marker: number, openMarker: number, closeMarker: number,
        openOk: State,
        openNok: State,
      ): State {
@@ -42936,7 +43205,16 @@ index 3edd9d1e63..ad4ce3db10 100644
          openEffects.exit(types.chunkString)
          return openOk
        }
-@@ -315,23 +328,16 @@ const backslashMathText: Construct = {
+@@ -278,7 +289,7 @@ function createMathFlow(marker: number, openMarker: number, closeMarker: number,
+ 
+   return {
+     concrete: true,
+-    name: marker === codes.dollarSign ? 'sameLineDollarMathFlow' : 'backslashMathFlow',
++    name: marker === codes.dollarSign ? 'dollarMathFlow' : 'backslashMathFlow',
+     tokenize,
+   }
+ }
+@@ -315,31 +326,25 @@ const backslashMathText: Construct = {
    tokenize: tokenizeBackslashMathText,
  }
  
@@ -42953,25 +43231,37 @@ index 3edd9d1e63..ad4ce3db10 100644
 -  codes.dollarSign,
 -  false,
 -)
-+const backslashMathFlow = createMathFlow('\\[', '\\]', true)
-+const sameLineDollarMathFlow = createMathFlow('$$', '$$', false)
++const backslashMathFlow = createMathFlow('\\[', '\\]')
++const dollarMathFlow = createMathFlow('$$', '$$')
 +const environmentMathFlows = [
 +  'equation', 'equation*', 'align', 'align*', 'alignat', 'alignat*',
 +  'aligned', 'gather', 'gather*', 'gathered', 'CD',
-+].map(environment => createMathFlow(`\\begin{${environment}}`, `\\end{${environment}}`, true))
++].map(environment => createMathFlow(`\\begin{${environment}}`, `\\end{${environment}}`))
  
  const backslashMath: Extension = {
    flow: {
 -    [codes.backslash]: backslashMathFlow,
+-    [codes.dollarSign]: sameLineDollarMathFlow,
 +    [codes.backslash]: [backslashMathFlow, ...environmentMathFlows],
-     [codes.dollarSign]: sameLineDollarMathFlow,
++    [codes.dollarSign]: dollarMathFlow,
    },
    text: { [codes.backslash]: backslashMathText },
+ }
+ 
+ /**
+- * TeX backslash delimiters and same-line display-dollar blocks as a micromark
+- * syntax extension reusing `micromark-extension-math`'s token vocabulary; the
++ * TeX backslash delimiters and display-dollar blocks with content on fence
++ * lines, including multiline formulas, as a micromark syntax extension reusing
++ * `micromark-extension-math`'s token vocabulary; the
+  * caller must also register `math()` on the same parse so the emitted tokens
+  * compile to standard math nodes.
+  * @returns The micromark syntax extension.
 diff --git a/packages/client/ui-primitives/src/markdown/parse.ts b/packages/client/ui-primitives/src/markdown/parse.ts
-index 46559c3f47..72cb402178 100644
+index 46559c3f47..baf422836f 100644
 --- a/packages/client/ui-primitives/src/markdown/parse.ts
 +++ b/packages/client/ui-primitives/src/markdown/parse.ts
-@@ -1,45 +1,107 @@
+@@ -1,45 +1,109 @@
 -/**
 - * The markdown renderer's two mdast grammars, one per rendering arm. Each
 - * arm is internally consistent — the incremental tail parses, the one-shot
@@ -43064,7 +43354,9 @@ index 46559c3f47..72cb402178 100644
 +  },
 +}
 +
-+const mathSyntax = [...gfmSyntax, mathCompatibility(), math()]
++// Later micromark extensions run first: consume formula content after `$$`
++// before upstream can interpret that opening line as display-fence metadata.
++const mathSyntax = [...gfmSyntax, math(), mathCompatibility()]
 +
  /**
 - * Parse GFM markdown (the streaming arm's grammar: no math, so incomplete
@@ -46287,10 +46579,10 @@ index d0d7a8a205..74bfd2a914 100644
      const live = render(<MarkdownText text={doc} streaming />)
 diff --git a/packages/client/ui-primitives/tests/markdown-math-copy-regression.client.spec.tsx b/packages/client/ui-primitives/tests/markdown-math-copy-regression.client.spec.tsx
 new file mode 100644
-index 0000000000..53b85597cd
+index 0000000000..9f98fccddc
 --- /dev/null
 +++ b/packages/client/ui-primitives/tests/markdown-math-copy-regression.client.spec.tsx
-@@ -0,0 +1,134 @@
+@@ -0,0 +1,186 @@
 +// @vitest-environment jsdom
 +import { cleanup, render } from '@testing-library/react'
 +import { afterEach, expect, it } from 'vitest'
@@ -46300,6 +46592,7 @@ index 0000000000..53b85597cd
 +import { MarkdownText } from './markdown-test-components.tsx'
 +import { clipboardHtml } from '../src/clipboard-html.ts'
 +import { latexPreviewMarkdown } from '../src/markdown/latex-preview.ts'
++import { parseGfmWithMath } from '../src/markdown/parse.ts'
 +import { MarkdownDelegateProvider } from '../src/markdown/MarkdownDelegate.tsx'
 +import css from '../src/markdown/MarkdownText.module.css'
 +
@@ -46308,6 +46601,57 @@ index 0000000000..53b85597cd
 +  .replace(/\.(markdown|mathBlock|mathSource|compact)\b/g, (_, name: string) => `.${css[name]}`)
 +
 +afterEach(cleanup)
++
++const magneticFieldCases = String.raw`$$\begin{cases}
++\bm B(\bm r,\vartheta)
++=\frac{\mu_0}{4\pi r^3}
++\left(3\hat{\bm r}\hat{\bm r}^{\top}-\bm I\right)\bm\mu_m(\vartheta)\\
++\bm\mu_m(\vartheta)
++=\mu_m[\cos\vartheta,\sin\vartheta,0]^{\top}
++\end{cases}$$`
++const magneticFieldSource = `${magneticFieldCases}\n\n` + String.raw`其中 $\bm r$ 为矢量，$r=\|\bm r\|$，$\mu_0$ 与 $f$ 为参数。
++
++$$\bm F_p=(\bm\mu_p\cdot\nabla)\bm B$$`
++
++it.each([false, true])('renders multiline dollar cases without swallowing following inline formulas (streaming: %s)', streaming => {
++  const root = parseGfmWithMath(magneticFieldSource)
++  expect(root.children[0]).toMatchObject({
++    type: 'math',
++    value: magneticFieldCases.slice(2, -2),
++    data: { mathPending: false, mathSource: magneticFieldCases },
++  })
++  const { container } = render(<MarkdownText text={magneticFieldSource} streaming={streaming} />)
++  expect(container.querySelectorAll('.katex')).toHaveLength(6)
++  expect(container.querySelectorAll('.katex-display')).toHaveLength(2)
++  expect(container.querySelector('annotation')?.textContent).toBe(magneticFieldCases.slice(2, -2))
++  expect(container.querySelectorAll('.katex-error')).toHaveLength(0)
++  const sources = [...container.querySelectorAll('[data-math-source]')].map(node => node.getAttribute('data-math-source'))
++  expect(sources).toEqual([
++    magneticFieldCases, String.raw`$\bm r$`, String.raw`$r=\|\bm r\|$`, String.raw`$\mu_0$`, '$f$',
++    String.raw`$$\bm F_p=(\bm\mu_p\cdot\nabla)\bm B$$`,
++  ])
++  const copied = new DOMParser().parseFromString(clipboardHtml(container), 'text/html')
++  expect(copied.querySelectorAll('math')).toHaveLength(6)
++  expect(copied.querySelector('math annotation')?.textContent).toBe(magneticFieldCases.slice(2, -2))
++  expect(copied.querySelector('.katex-html')).toBeNull()
++})
++
++it('preserves pending multiline dollar source until its closing pair arrives', () => {
++  const partial = magneticFieldCases.slice(0, -2)
++  const view = render(<MarkdownText text={partial} streaming />)
++  expect(view.container.querySelector('.katex')).toBeNull()
++  expect(view.container.querySelector('[data-math-source]')?.getAttribute('data-math-source')).toBe(partial)
++  expect(view.container.textContent).toBe(partial)
++  expect(new DOMParser().parseFromString(clipboardHtml(view.container), 'text/html').body.textContent).toBe(partial)
++
++  view.rerender(<MarkdownText text={magneticFieldSource} streaming />)
++  expect(view.container.querySelectorAll('.katex')).toHaveLength(6)
++  expect(view.container.querySelectorAll(`.${css.mathSource}`)).toHaveLength(0)
++  const formula = view.container.querySelector('.katex-display')
++  view.rerender(<MarkdownText text={magneticFieldSource} />)
++  expect(view.container.querySelector('.katex-display')).toBe(formula)
++  expect(view.container.querySelector('[data-math-source]')?.getAttribute('data-math-source')).toBe(magneticFieldCases)
++})
 +
 +it.each([false, true])('suppresses only generated equation numbers and retains authored tags and copy source (streaming: %s)', (streaming) => {
 +  const formulas = [
@@ -52839,6 +53183,179 @@ index e7c5b67bdc..8eb1e43dee 100644
      runtime.ctx.provide('layout', { openDetails: vi.fn(), closeDetails: vi.fn() })
      runtime.ctx.provide('sidebarRight', { openResource: vi.fn() } as never)
      runtime.ctx.provide('uiWorkspace', {
+diff --git a/packages/client/ui-trajectory/README.i18n.yaml b/packages/client/ui-trajectory/README.i18n.yaml
+index 3d968ec180..a33e46733f 100644
+--- a/packages/client/ui-trajectory/README.i18n.yaml
++++ b/packages/client/ui-trajectory/README.i18n.yaml
+@@ -15,8 +15,8 @@
+   en: d152484eb41ac6b4
+   zh: 09388d293f9be9cb
+ /deepseek-ai-dsh-client-ui-trajectory/use-this-package:
+-  en: 4bd17d05b8385675
+-  zh: 5174e27f754f2a03
++  en: 10efc866474a32d3
++  zh: 4ec74824095b8521
+ /deepseek-ai-dsh-client-ui-trajectory/use-this-package/inspecting-records:
+   en: 5d4c2ccb73bcc71d
+   zh: f15664c3f1b28d9d
+diff --git a/packages/client/ui-trajectory/README.md b/packages/client/ui-trajectory/README.md
+index e960d2300c..3f4b3706bb 100644
+--- a/packages/client/ui-trajectory/README.md
++++ b/packages/client/ui-trajectory/README.md
+@@ -27,6 +27,8 @@ The Trajectory tab lets you inspect agent activity as a turn-aware ledger and in
+ 
+ Open the Trajectory tab in the conversation's view ring to inspect agent activity as an event ledger and timeline. The ledger covers records with an explicit loading row until the initial tail is positioned; while an older prefix remains unloaded, a first-row control loads one earlier page on click and shows the shared ongoing loader while that page is pending.
+ 
++The renderer loads when the tab opens. Chat remains available during loading or failure; Retry reloads the renderer without replacing the conversation.
++
+ ### Inspecting records
+ 
+ Calls are identified by their recorded tool name. For `run_code`, the row shows the program description and the inspector opens numbered, highlighted source. The Code tab provides wrapping, a `{}` toggle for the original JSON arguments, and exact source copying, including trailing newlines. Copying the original arguments retains their recorded JSON whitespace. Each newly opened code view takes the last wrapping choice; changing it leaves other open views as they are. Output preserves the recorded text, using a tree for complete JSON objects or arrays. Highlighting uses only an unambiguous TypeScript or Python hint in the recorded tool schema; missing or conflicting hints leave plain source.
+diff --git a/packages/client/ui-trajectory/README.zh.md b/packages/client/ui-trajectory/README.zh.md
+index 060daef60e..ca9444ffa7 100644
+--- a/packages/client/ui-trajectory/README.zh.md
++++ b/packages/client/ui-trajectory/README.zh.md
+@@ -27,6 +27,8 @@ Trajectory 标签页让你以按轮次组织的事件记录表和交互式时间
+ 
+ 在对话视图环中打开 Trajectory 标签页，把 agent 活动作为事件记录表与时间线查看。初始尾部完成定位前，记录表会用明确的加载行遮住真实记录；更早的前缀仍未加载时，首行控件会在点击时加载一页更早的历史，并在该页加载期间显示共享 ongoing loading。
+ 
++渲染器在打开标签页时加载。加载中或加载失败时仍可切回 Chat；重试会重新加载渲染器，不会替换当前对话。
++
+ ### 检查记录
+ 
+ 调用按已记录的工具名识别。对于 `run_code`，记录行展示程序说明，检查器显示带行号和语法高亮的源码。“代码”页提供换行、查看原始 JSON 参数的 `{}` 切换按钮，以及保留末尾换行的源码原样复制。复制原始参数时保留记录中 JSON 的空白。每个新打开的代码视图采用上次选择的换行状态；切换时，其他已打开视图保持原状。输出保留记录中的文本，完整 JSON 对象或数组使用树形展示。高亮只采用已记录工具 Schema 中明确且无冲突的 TypeScript 或 Python 提示；提示缺失或冲突时显示纯文本源码。
+diff --git a/packages/client/ui-trajectory/package.json b/packages/client/ui-trajectory/package.json
+index 334534aff4..526cfffad6 100644
+--- a/packages/client/ui-trajectory/package.json
++++ b/packages/client/ui-trajectory/package.json
+@@ -74,6 +74,7 @@
+   "files": [
+     "lib/index.js",
+     "lib/client.js",
++    "lib/client.*.js",
+     "lib/types/**/*.d.ts"
+   ]
+ }
+diff --git a/packages/client/ui-trajectory/src/client/LazyTrajectoryView.module.css b/packages/client/ui-trajectory/src/client/LazyTrajectoryView.module.css
+new file mode 100644
+index 0000000000..c96f83ecdb
+--- /dev/null
++++ b/packages/client/ui-trajectory/src/client/LazyTrajectoryView.module.css
+@@ -0,0 +1,20 @@
++.loading,
++.error {
++  display: flex;
++  align-items: center;
++  justify-content: center;
++  width: 100%;
++  height: 100%;
++  min-height: 0;
++}
++
++.error {
++  flex-direction: column;
++  gap: 12px;
++  box-sizing: border-box;
++  padding: 24px;
++  color: var(--dsw-alias-label-primary);
++  font-size: var(--dsh-content-font-size, 14px);
++  line-height: 1.5;
++  text-align: center;
++}
+diff --git a/packages/client/ui-trajectory/src/client/LazyTrajectoryView.tsx b/packages/client/ui-trajectory/src/client/LazyTrajectoryView.tsx
+new file mode 100644
+index 0000000000..4a1554ccc9
+--- /dev/null
++++ b/packages/client/ui-trajectory/src/client/LazyTrajectoryView.tsx
+@@ -0,0 +1,47 @@
++/** Defer the trajectory renderer while keeping its registrations synchronous. */
++import { Component, lazy, Suspense, useState, type ComponentProps, type ReactNode } from 'react'
++import { Button, StateDot } from '@deepseek-ai/dsh-client-ui-primitives'
++import type { TrajectoryView } from './TrajectoryView.tsx'
++import css from './LazyTrajectoryView.module.css'
++
++const loadTrajectoryView = () => lazy(async () => ({ default: (await import('./TrajectoryView.tsx')).TrajectoryView }))
++const InitialTrajectoryView = loadTrajectoryView()
++
++/** Contain chunk failures without retiring the conversation view registration. */
++class ViewLoadBoundary extends Component<{ children: ReactNode; fallback: ReactNode }, { failed: boolean }> {
++  override state = { failed: false }
++
++  static getDerivedStateFromError(): { failed: boolean } {
++    return { failed: true }
++  }
++
++  override render(): ReactNode {
++    return this.state.failed ? this.props.fallback : this.props.children
++  }
++}
++
++/**
++ * Keep the conversation header available while the package-local view chunk loads.
++ * @param props - The registered trajectory view's derived props.
++ * @returns The deferred renderer with the shared loading indicator.
++ */
++export function LazyTrajectoryView(props: ComponentProps<typeof TrajectoryView>): ReactNode {
++  const [{ View, attempt }, setLoad] = useState(() => ({ View: InitialTrajectoryView, attempt: 0 }))
++  return <ViewLoadBoundary key={attempt} fallback={
++    <div className={css.error} role="alert">
++      <span>{props.t('view.loadFailed')}</span>
++      <Button variant="outline" onClick={() => {
++        // React.lazy remembers rejection; the existing module loader permits a new request.
++        setLoad(current => ({ View: loadTrajectoryView(), attempt: current.attempt + 1 }))
++      }}>{props.t('details.retry')}</Button>
++    </div>
++  }>
++    <Suspense fallback={
++      <div className={css.loading} role="status" aria-label={props.t('history.loadingTrajectory')}>
++        <StateDot state="ongoing" size={28} />
++      </div>
++    }>
++      <View {...props} />
++    </Suspense>
++  </ViewLoadBoundary>
++}
+diff --git a/packages/client/ui-trajectory/src/client/index.ts b/packages/client/ui-trajectory/src/client/index.ts
+index 935a43ff2c..c195280b57 100644
+--- a/packages/client/ui-trajectory/src/client/index.ts
++++ b/packages/client/ui-trajectory/src/client/index.ts
+@@ -26,7 +26,8 @@ import {
+ } from './trajectory-snapshot-builder.ts'
+ import type { TrajectorySnapshot } from './trajectory-contract.ts'
+ import { registerTrajectoryToolDefinition } from './trajectory-tool-definition.ts'
+-import { TrajectoryView, type TrajectoryViewInjected } from './TrajectoryView.tsx'
++import { LazyTrajectoryView } from './LazyTrajectoryView.tsx'
++import type { TrajectoryViewInjected } from './TrajectoryView.tsx'
+ 
+ export type { TrajectoryKey } from './locales.ts'
+ export type {
+@@ -109,5 +110,5 @@ export function apply(ctx: Context): void {
+         setActualDuration: (value) => { duration.set(value) },
+       }
+     },
+-  }, TrajectoryView))
++  }, LazyTrajectoryView))
+ }
+diff --git a/packages/client/ui-trajectory/src/client/locales.ts b/packages/client/ui-trajectory/src/client/locales.ts
+index f131be1f23..30d531ea5d 100644
+--- a/packages/client/ui-trajectory/src/client/locales.ts
++++ b/packages/client/ui-trajectory/src/client/locales.ts
+@@ -6,6 +6,7 @@ export const NS = 'trajectory'
+ /** Simplified Chinese dictionary (the key-set source of truth). */
+ export const zh = {
+   'view.trajectory': '轨迹',
++  'view.loadFailed': '无法加载轨迹',
+   'toolbar.aria': '轨迹工具栏',
+   'toolbar.duration': '时长',
+   'toolbar.useActualDuration': '使用实际时长',
+@@ -216,6 +217,7 @@ export type TrajectoryTranslate =
+ /** English dictionary, checked complete against the Chinese source of truth. */
+ export const en: Record<TrajectoryKey, string> = {
+   'view.trajectory': 'Trajectory',
++  'view.loadFailed': 'Could not load trajectory',
+   'toolbar.aria': 'Trajectory toolbar',
+   'toolbar.duration': 'Duration',
+   'toolbar.useActualDuration': 'Use actual duration',
 diff --git a/packages/client/ui-trajectory/tests/client-bundle.client.spec.ts b/packages/client/ui-trajectory/tests/client-bundle.client.spec.ts
 index a50cf0fe4d..b3eab019ca 100644
 --- a/packages/client/ui-trajectory/tests/client-bundle.client.spec.ts
@@ -52861,8 +53378,192 @@ index a50cf0fe4d..b3eab019ca 100644
      const fiber = ctx.plugin(exports as { apply: (ctx: Context) => void })
      await fiber.await()
      expect(slots.entries('conversation.view').map(e => e.options.id)).toEqual(['trajectory'])
+diff --git a/packages/client/ui-trajectory/tests/lazy-view.client.spec.tsx b/packages/client/ui-trajectory/tests/lazy-view.client.spec.tsx
+new file mode 100644
+index 0000000000..9827d1e3a5
+--- /dev/null
++++ b/packages/client/ui-trajectory/tests/lazy-view.client.spec.tsx
+@@ -0,0 +1,178 @@
++// @vitest-environment jsdom
++/** Built entry, real module-loader retry, and slot survival during deferred rendering. */
++import { existsSync, readFileSync, readdirSync } from 'node:fs'
++import { join, resolve } from 'node:path'
++import { useState, type ComponentProps } from 'react'
++import { act, cleanup, fireEvent, screen, waitFor } from '@testing-library/react'
++import { afterEach, describe, expect, it, vi } from 'vitest'
++import { LocaleRuntime } from '@deepseek-ai/dsh-client-locale/client'
++import { SlotTestRuntime } from '@deepseek-ai/dsh-client-test-runtime'
++import { UiConversation } from '@deepseek-ai/dsh-client-ui-conversation/client'
++import { SessionId } from '@deepseek-ai/dsh-session/types'
++import {
++  createClientModuleSystem, type ClientModuleLoaderTarget, type DshWindow,
++} from '../../modules/src/client/index.ts'
++import type { TrajectoryView } from '../src/client/TrajectoryView.tsx'
++import { en, zh } from '../src/client/locales.ts'
++
++const ID = '@deepseek-ai/dsh-client-ui-trajectory'
++const CHUNK = 'client.TrajectoryView.js'
++// Acceptance builds may live outside lib; ordinary package builds use the same checks.
++const artifactDir = process.env.DSH_TRAJECTORY_BUNDLE_DIR ?? resolve('packages/client/ui-trajectory/lib')
++const entryPath = join(artifactDir, 'client.js')
++const splitBuilt = existsSync(entryPath) && existsSync(join(artifactDir, CHUNK))
++const runtimes: SlotTestRuntime[] = []
++const win = window as DshWindow
++const ignoreExpectedChunkError = (event: ErrorEvent) => {
++  if (event.error instanceof Error && event.error.message === 'chunk transport failed') event.preventDefault()
++}
++
++afterEach(async () => {
++  cleanup()
++  vi.restoreAllMocks()
++  window.removeEventListener('error', ignoreExpectedChunkError)
++  for (const runtime of runtimes.splice(0)) await runtime.dispose()
++  delete win.__ModuleLoader__
++  for (const style of document.querySelectorAll('style')) style.remove()
++})
++
++async function bench(language: 'en' | 'zh' = 'en') {
++  const runtime = await SlotTestRuntime.create()
++  runtimes.push(runtime)
++  const locale = new LocaleRuntime(runtime.ctx)
++  runtime.ctx.provide('locale', locale)
++  runtime.slots.installLocale(locale)
++  locale.setLocale(language)
++  new UiConversation(runtime.ctx, runtime.sessions)
++  const sessionId = SessionId('lazy-trajectory')
++  await runtime.sessions.add({ id: sessionId, session: { loadOlder: () => Promise.resolve() } })
++  const reference = runtime.sessions.retainFor(runtime.ctx, sessionId)
++  await reference.ready
++  const received = vi.fn<(props: ComponentProps<typeof TrajectoryView>) => void>()
++  const openView = vi.fn()
++  await runtime.root.declare({ 'conversation.view': { kind: 'list', scope: 'session' } },
++    ({ renderSlot, SessionProvider }) => {
++      const [view, setView] = useState('chat')
++      return <SessionProvider session={reference}>
++        <button onClick={() => { setView('chat') }}>Chat</button>
++        <button onClick={() => { setView('trajectory') }}>Trajectory</button>
++        {view === 'chat' ? <div data-testid="chat-body" /> : renderSlot('conversation.view', {
++          inspectCall: undefined, viewRequest: null, openView, completeViewRequest: () => {},
++        }, { only: 'trajectory' })}
++      </SessionProvider>
++    })
++  const url = `plugins/??${ID}/client.js&rev=test`
++  const chunkUrl = `plugins/${ID}/${CHUNK}?rev=test`
++  const gates: Array<{ succeed(): void; fail(): void }> = []
++  const loadBundle = vi.fn(async (requested: string) => {
++    if (requested === url) {
++      // Deliberately execute the built browser registration in its window scope.
++      // oxlint-disable-next-line typescript/no-implied-eval, typescript/no-unsafe-call
++      new Function(readFileSync(entryPath, 'utf8'))()
++      return
++    }
++    if (requested !== chunkUrl) throw new Error(`unexpected bundle ${requested}`)
++    await new Promise<void>((resolveLoad, rejectLoad) => {
++      gates.push({
++        fail: () => { rejectLoad(new Error('chunk transport failed')) },
++        succeed: () => {
++          // The real loader governs arrival/cache; a small renderer isolates the entry boundary.
++          win.__ModuleLoader__!.load({ id: ID, chunk: CHUNK, factory: () => ({
++            TrajectoryView: (props: ComponentProps<typeof TrajectoryView>) => {
++              received(props)
++              return <div data-testid="loaded-trajectory" />
++            },
++          }) })
++          resolveLoad()
++        },
++      })
++    })
++  })
++  const target: ClientModuleLoaderTarget = {
++    mode: 'queue', pendingQueue: [], load: () => {},
++    create: () => { throw new Error('the fixture creates its module system directly') },
++  }
++  win.__ModuleLoader__ = target
++  const loader = createClientModuleSystem(target, { id: 'fixture/bootstrap', exports: {} }, {
++    boot: { rev: 'test', entries: [{ id: ID, url, rev: 'test' }], batches: [
++      { phase: 'application', url, rev: 'test', entries: [ID] },
++    ] },
++    staticModules: {
++      react: await import('react'),
++      'react/jsx-runtime': await import('react/jsx-runtime'),
++      '@deepseek-ai/dsh-client-store': await import('@deepseek-ai/dsh-client-store'),
++      '@deepseek-ai/dsh-client-ui-primitives': await import('@deepseek-ai/dsh-client-ui-primitives'),
++    },
++    loadBundle,
++  })
++  const plugin = await loader.import(ID) as Parameters<SlotTestRuntime['mount']>[0]
++  await runtime.mount(plugin)
++  return { runtime, locale, sessionId, openView, received, gates, loadBundle, url, chunkUrl }
++}
++
++describe('deferred trajectory entry', () => {
++  it('owns its loading, failure, and retry copy in both standalone dictionaries', () => {
++    for (const dictionary of [zh, en]) {
++      for (const key of ['history.loadingTrajectory', 'view.loadFailed', 'details.retry'] as const) {
++        expect(dictionary[key]).toBeTruthy()
++        expect(dictionary[key]).not.toBe(key)
++      }
++    }
++  })
++
++  it.skipIf(!splitBuilt)('does not request the renderer until selected and keeps Chat available while loading', async () => {
++    const b = await bench()
++    expect(b.loadBundle.mock.calls.map(([url]) => url)).toEqual([b.url])
++    b.runtime.renderRoot()
++    expect(screen.getByTestId('chat-body')).toBeDefined()
++    expect(b.gates).toHaveLength(0)
++    fireEvent.click(screen.getByRole('button', { name: 'Trajectory' }))
++    expect(await screen.findByRole('status', { name: 'Loading trajectory…' })).toBeDefined()
++    expect(b.gates).toHaveLength(1)
++    fireEvent.click(screen.getByRole('button', { name: 'Chat' }))
++    expect(screen.getByTestId('chat-body')).toBeDefined()
++    fireEvent.click(screen.getByRole('button', { name: 'Trajectory' }))
++    expect(b.gates).toHaveLength(1)
++    await act(async () => { b.gates[0]!.succeed() })
++    expect(await screen.findByTestId('loaded-trajectory')).toBeDefined()
++    expect(b.received.mock.lastCall?.[0]).toMatchObject({ sessionId: b.sessionId, openView: b.openView })
++    expect(b.received.mock.lastCall?.[0].t('details.retry')).toBe('Retry')
++  })
++
++  it.skipIf(!splitBuilt)('contains rejection without retiring the slot and retries a fresh chunk request', async () => {
++    vi.spyOn(console, 'error').mockImplementation(() => {})
++    window.addEventListener('error', ignoreExpectedChunkError)
++    const b = await bench('zh')
++    const view = b.runtime.renderRoot()
++    fireEvent.click(screen.getByRole('button', { name: 'Trajectory' }))
++    expect(await screen.findByRole('status', { name: '正在加载轨迹…' })).toBeDefined()
++    await act(async () => { b.gates[0]!.fail() })
++    expect((await screen.findByRole('alert')).textContent).toContain('无法加载轨迹')
++    expect(view.container.querySelector('[data-slot-error]')).toBeNull()
++    expect(b.runtime.slots.entries('conversation.view').map(entry => entry.options.id)).toEqual(['trajectory'])
++    fireEvent.click(screen.getByRole('button', { name: 'Chat' }))
++    expect(screen.getByTestId('chat-body')).toBeDefined()
++    fireEvent.click(screen.getByRole('button', { name: 'Trajectory' }))
++    expect(await screen.findByRole('button', { name: '重试' })).toBeDefined()
++    fireEvent.click(screen.getByRole('button', { name: '重试' }))
++    await waitFor(() => { expect(b.gates).toHaveLength(2) })
++    expect(screen.getByRole('status', { name: '正在加载轨迹…' })).toBeDefined()
++    await act(async () => { b.gates[1]!.succeed() })
++    expect(await screen.findByTestId('loaded-trajectory')).toBeDefined()
++    expect(screen.queryByRole('alert')).toBeNull()
++    expect(b.loadBundle.mock.calls.filter(([url]) => url === b.chunkUrl)).toHaveLength(2)
++    expect(b.runtime.slots.entries('conversation.view')).toHaveLength(1)
++  })
++
++  it.skipIf(!splitBuilt)('publishes the lazy chunk and keeps every built chunk self-contained', () => {
++    const entry = readFileSync(entryPath, 'utf8')
++    const pkg = JSON.parse(readFileSync(resolve('packages/client/ui-trajectory/package.json'), 'utf8')) as { files: string[] }
++    expect(pkg.files).toContain('lib/client.*.js')
++    expect(entry).toContain(`require.async("./${CHUNK}")`)
++    expect(entry).not.toContain('function TrajectoryView(')
++    for (const file of readdirSync(artifactDir).filter(file => file.endsWith('.js'))) {
++      expect(readFileSync(join(artifactDir, file), 'utf8')).not.toMatch(/\brequire\("\.\/client[^"/]*\.js"\)/u)
++    }
++    expect(readFileSync(join(artifactDir, CHUNK), 'utf8')).toContain('function TrajectoryView(')
++  })
++})
 diff --git a/packages/client/ui-trajectory/tests/views.client.spec.tsx b/packages/client/ui-trajectory/tests/views.client.spec.tsx
-index 3d5f46716c..34c61e42eb 100644
+index 3d5f46716c..a34f32c9c2 100644
 --- a/packages/client/ui-trajectory/tests/views.client.spec.tsx
 +++ b/packages/client/ui-trajectory/tests/views.client.spec.tsx
 @@ -1,4 +1,5 @@
@@ -52871,16 +53572,15 @@ index 3d5f46716c..34c61e42eb 100644
  /**
   * View registration acceptance on the real framework stack: the plugin fiber
   * registers Trajectory into a real SlotRegistry view ring, tabs
-@@ -227,7 +228,7 @@ function standaloneProps(
+@@ -227,6 +228,7 @@ function standaloneProps(
    }
    return {
      sessionId: SID,
--    useChat: bindSnapshotSelector(createSnapshotStore(EMPTY_CHAT_SNAPSHOT)),
-+    useBilling: bindSnapshotSelector(createSnapshotStore(undefined)), useChat: bindSnapshotSelector(createSnapshotStore(EMPTY_CHAT_SNAPSHOT)),
++    useBilling: bindSnapshotSelector(createSnapshotStore(undefined)),
+     useChat: bindSnapshotSelector(createSnapshotStore(EMPTY_CHAT_SNAPSHOT)),
      useSessions: emptySessions(),
      usePanelInfo, useResource,
-     useSessionStatus: bindSnapshotSelector(
-@@ -298,7 +299,7 @@ async function bench(snapshot = historySnapshot(NODES)) {
+@@ -298,7 +300,7 @@ async function bench(snapshot = historySnapshot(NODES)) {
    // The locale plugin backs the locale-aware view tab label ('locale' in
    // inject); its settings scope needs a connection handle.
    ctx.provide('connection', { api: { settings: {} }, isLoopback: false } as never)
@@ -52889,7 +53589,7 @@ index 3d5f46716c..34c61e42eb 100644
    await runtime.mount(localePlugin)
    const provide = vi.spyOn(ctx.uiSession, 'provide')
    const feature = await runtime.mount({ inject: [...inject], apply })
-@@ -358,6 +359,7 @@ function mount(fixture: Awaited<ReturnType<typeof bench>>) {
+@@ -358,6 +360,7 @@ function mount(fixture: Awaited<ReturnType<typeof bench>>) {
      sessionId: SID,
      useSession,
      useTrajectory,
@@ -52897,6 +53597,34 @@ index 3d5f46716c..34c61e42eb 100644
      useChat,
      useConversation,
      useConversationViews,
+@@ -520,6 +523,7 @@ describe('tab switching in ConversationRoot', () => {
+     expect(screen.getAllByRole('tab').map(t => t.textContent)).toEqual(['Chat', 'Trajectory'])
+ 
+     fireEvent.click(screen.getByRole('tab', { name: 'Trajectory' }))
++    await screen.findByRole('toolbar', { name: '轨迹工具栏' })
+     expect(screen.queryByText(/turns ·/)).toBeNull()
+     expect(view.container.querySelectorAll('tr[data-turn-start="true"]')).toHaveLength(2)
+     expect(screen.queryByRole('columnheader')).toBeNull()
+diff --git a/packages/client/ui-trajectory/tsdown.config.ts b/packages/client/ui-trajectory/tsdown.config.ts
+index 8e613b7399..8df736ea8a 100644
+--- a/packages/client/ui-trajectory/tsdown.config.ts
++++ b/packages/client/ui-trajectory/tsdown.config.ts
+@@ -1,3 +1,14 @@
+ import { clientBundle } from '../tsdown.client.ts'
+ 
+-export default clientBundle('@deepseek-ai/dsh-client-ui-trajectory', ['lib/types/index.js'])
++const bundle = clientBundle('@deepseek-ai/dsh-client-ui-trajectory', ['lib/types/index.js'])
++
++export default (options: Parameters<typeof bundle>[0]) => bundle(options).map(config =>
++  config.name?.endsWith('/client') === true ? {
++    ...config,
++    inputOptions: {
++      ...config.inputOptions,
++      // Inline the shared string marker rather than emit a synchronous sibling chunk.
++      optimization: { ...config.inputOptions?.optimization, inlineConst: true },
++    },
++  } : config,
++)
 diff --git a/packages/client/ui-user-questions/tests/plan-review-panel.client.spec.tsx b/packages/client/ui-user-questions/tests/plan-review-panel.client.spec.tsx
 index a8ee31eea9..bd4f665411 100644
 --- a/packages/client/ui-user-questions/tests/plan-review-panel.client.spec.tsx
