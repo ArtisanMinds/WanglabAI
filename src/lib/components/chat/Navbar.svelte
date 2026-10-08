@@ -34,6 +34,7 @@
 ></button>
 
 <nav
+	class:dsh-overlay={overlay && chat?.chat?.wangh_surface === 'dsh'}
 	class="sticky top-0 z-30 w-full {chat?.id ? 'pt-0.5 pb-1' : 'pt-1 pb-1'} {overlay &&
 	!showDshUtilities
 		? '-mb-12'
@@ -51,7 +52,7 @@
 			<div class="flex w-full max-w-full min-w-0 flex-nowrap items-center">
 				{#if $mobile && !$showSidebar}
 					<div
-						class="-translate-x-0.5 mr-1 mt-1 self-start flex flex-none items-center text-gray-600 dark:text-gray-400"
+						class="dsh-navbar-sidebar -translate-x-0.5 mr-1 mt-1 self-start flex flex-none items-center text-gray-600 dark:text-gray-400"
 					>
 						<Tooltip content={$showSidebar ? $i18n.t('Close Sidebar') : $i18n.t('Open Sidebar')}>
 							<button
@@ -72,7 +73,7 @@
 				<div class="min-w-0 flex-1"></div>
 
 				<div
-					class="flex flex-none flex-nowrap items-center gap-0.5 self-start text-gray-600 dark:text-gray-400"
+					class="dsh-navbar-actions flex flex-none flex-nowrap items-center gap-0.5 self-start text-gray-600 dark:text-gray-400"
 				>
 					{#if $mobile && chat && chat.id}
 						<Tooltip content={$i18n.t('New Chat')}>
@@ -136,7 +137,7 @@
 		</div>
 	</div>
 
-	<div class="absolute top-[100%] left-0 right-0 h-fit">
+	<div class="navbar-banners absolute top-[100%] left-0 right-0 h-fit">
 		{#if $page.url.pathname === '/' && ($banners.length > 0 || ($config?.license_metadata?.type ?? null) === 'trial' || (($config?.license_metadata?.seats ?? null) !== null && ($config?.user_count ?? 0) > $config?.license_metadata?.seats))}
 			<div class=" w-full z-30">
 				<div class=" flex flex-col gap-1 w-full">
@@ -195,3 +196,30 @@
 		{/if}
 	</div>
 </nav>
+
+<style>
+	/* The frame keeps its header in flow; empty host chrome passes clicks through. */
+	.dsh-overlay {
+		position: absolute;
+		inset-inline: 0;
+		pointer-events: none;
+	}
+
+	.dsh-overlay #navbar-bg-gradient-to-b {
+		display: none;
+	}
+
+	.dsh-overlay .dsh-navbar-sidebar {
+		order: 1;
+		pointer-events: auto;
+	}
+
+	.dsh-overlay .dsh-navbar-actions {
+		order: 2;
+		pointer-events: auto;
+	}
+
+	.dsh-overlay .navbar-banners {
+		pointer-events: auto;
+	}
+</style>

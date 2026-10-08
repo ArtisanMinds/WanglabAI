@@ -164,6 +164,60 @@ async def test_remote_carrier_reclaims_both_pumps_when_stopped(monkeypatch, fini
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("agent_id, event, delegate", [
+    ("other", "approval/request", True),
+    ("other", "user-questions/request", True),
+    ("mine", "unsupported/request", True),
+    ("mine", "approval/request", False),
+    ("mine", "user-questions/request", False),
+])
+async def test_waterfall_delegation_preserves_named_arguments_ownership_and_follow(monkeypatch, agent_id, event, delegate):
+    from unittest.mock import AsyncMock
+    from open_webui.utils.dsh_scope_wire import ScopedStreams
+
+    delegated = []
+    async def result(request):
+        payload = (await request.json())["payload"]
+        if set(payload) != {"args"}:
+            return web.json_response({"result": {"ok": False, "error": {
+                "code": "gateway/arguments-invalid", "message": "expected named args",
+            }}})
+        delegated.append(payload["args"])
+        return web.json_response({"result": {"ok": True}})
+
+    app = web.Application()
+    app.router.add_post("/api/$events/result", result)
+    async with TestServer(app) as server, dsh_web._new_proxy_session() as client:
+        async def get_session():
+            return client
+        monkeypatch.setattr(dsh_web, "_get_proxy_session", get_session)
+        target = dsh_web.DshProxyTarget(base_url=str(server.make_url("/")).rstrip("/"),
+            headers={}, connection={}, policy_id="test", context_id="test", direct=False)
+        streams = ScopedStreams(lambda identity: identity == "mine", "/workspace")
+        assert streams.admit({"type": "open", "streamId": "events", "endpoint": "$events", "payload": {"args": {}}})
+        assert streams.admit({"type": "open", "streamId": "history", "endpoint": "session/follow", "payload": {"args": {
+            "request": {"address": {"kind": "session", "sessionId": "mine"}},
+        }}})
+        frames = [
+            {"type": "item", "streamId": "events", "value": {"type": "ready", "clientId": "reader", "host": {"home": "/host"}}},
+            {"type": "item", "streamId": "events", "value": {"type": "waterfall", "agentId": agent_id,
+                "event": event, "eventId": "decision"}},
+            {"type": "item", "streamId": "history", "value": {"type": "snapshot", "events": []}},
+        ]
+        async def incoming():
+            for frame in frames:
+                yield SimpleNamespace(type=dsh_web.aiohttp.WSMsgType.TEXT, data=json.dumps(frame))
+        socket = SimpleNamespace(send_text=AsyncMock(), close=AsyncMock())
+        await dsh_web._upstream_to_client(socket, incoming(), streams=streams, target=target)
+        assert delegated == ([{"clientId": "reader", "eventId": "decision", "outcome": {"kind": "next"}}] if delegate else [])
+        delivered = [json.loads(call.args[0]) for call in socket.send_text.call_args_list]
+        assert delivered == [{**frames[0], "value": {**frames[0]["value"], "host": {"home": "/workspace"}}},
+            *([] if delegate else [frames[1]]), frames[2]]
+        assert streams.pending == ({} if delegate else {"decision": "mine"})
+        socket.close.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_main_html_decodes_forced_gzip_and_assets_keep_original_bytes(monkeypatch):
     import threading
     from unittest.mock import AsyncMock

@@ -377,7 +377,7 @@
 	<title>{$settings.showChatTitleInTab !== false && $chatTitle ? `${$chatTitle.slice(0, 30)}${$chatTitle.length > 30 ? '...' : ''} • ${$WEBUI_NAME}` : $WEBUI_NAME}</title>
 </svelte:head>
 
-<div id="chat-container" class="flex h-screen max-h-[100dvh] w-full min-w-0 flex-col overflow-hidden transition-width duration-200 {$showSidebar ? 'md:max-w-[calc(100%-var(--sidebar-width))]' : ''}">
+<div id="chat-container" class="relative flex h-screen max-h-[100dvh] w-full min-w-0 flex-col overflow-hidden transition-width duration-200 {$showSidebar ? 'md:max-w-[calc(100%-var(--sidebar-width))]' : ''}">
 	<Navbar
 		chat={{ id: $chatId, chat: { title: $chatTitle, models: target ? [target.modelId] : [], wangh_surface: 'dsh' } }}
 		showDshUtilities={target !== null && !loading && !loadError}

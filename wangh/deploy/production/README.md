@@ -1,8 +1,8 @@
 # WanglabAI Production
 
-- Release: `0.8.0-20261008-183606`
+- Release: `0.8.0-20261008-192339`
 - DSH worker: `0.8.0-20261008-023643`
-- Frontend build: `0.8.0-20261008-183606`
+- Frontend build: `0.8.0-20261008-192339`
 - Executor runtime: `0.8.0-20261007-203800`
 - Application source: release `source-integrity.json` and packaged-file evidence
 - URL: `https://seuai.chat`
@@ -12,6 +12,22 @@
 - Workspace: `/home/SATA/WanglabAI/wanglab-harness`
 - Latest repair backup: `/home/SATA/WanglabAI/backups/reupgrade-0.8.0-20261006-233410`
 - Full migration backup: `/home/SATA/WanglabAI/backups/pre-0.8.0-20261005-002005`
+
+192339 aligns the existing host actions with the embedded Chat/Trajectory tabs
+without an extra header row, including during loading and conversation switches.
+The share dialog reuses the existing small modal and confirmation styling and
+separates Copy Existing Link from Update Share. Copy makes no snapshot request;
+Update atomically refreshes the same link without first revoking it.
+The proxy now wraps automatic waterfall results in the installed Host's named
+`args` payload. The previous malformed call could close the carrier and repeatedly
+reload initialization directories after reconnecting. Three strict HTTP cases
+reproduced this failure before the fix; the related 51 checks pass afterward.
+Share UI checks passed (13), and six independent header geometry cases passed.
+The reported input-area disappearance was not reproduced by the 11 focused
+existing checks; its exact cause is not asserted to be the proxy failure.
+Only WebUI is updated; Workers, Executor and production data remain unchanged.
+See `../audits/2026-10-08-header-share-and-remote-reconnect.md` and
+`/home/wanglab/.cache/wanglabai/builds/0.8.0-20261008-192339`.
 
 183606 restores native conversation sharing through the existing sidebar menu,
 share dialog and snapshot renderer. Shares contain a fixed, read-only snapshot;

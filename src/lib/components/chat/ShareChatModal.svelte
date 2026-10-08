@@ -2,7 +2,7 @@
 	import { getContext, onDestroy } from 'svelte';
 
 	import { toast } from 'svelte-sonner';
-	import { deleteSharedChatById, getChatById, shareChatById } from '$lib/apis/chats';
+	import { getChatById, shareChatById } from '$lib/apis/chats';
 	import { copyToClipboard } from '$lib/utils';
 
 	import Modal from '../common/Modal.svelte';
@@ -15,7 +15,7 @@
 
 	let chat = null;
 	let loading = false;
-	let busy = false;
+	let busy: 'copy' | 'update' | null = null;
 	let loadError = '';
 	let generation = 0;
 	let observedChatId = '';
@@ -62,7 +62,7 @@
 		loadRequest?.abort();
 		chat = null;
 		loading = false;
-		busy = false;
+		busy = null;
 		loadError = '';
 		if (visible && id) void loadChat(id, generation);
 	};
@@ -80,13 +80,20 @@
 		if (busy || !chat || loading) return;
 		const id = chatId;
 		const requestGeneration = generation;
-		busy = true;
+		busy = 'copy';
 		try {
 			let copied = false;
+			const urlPromise = chat.share_id
+				? Promise.resolve(`${window.location.origin}/s/${chat.share_id}`)
+				: shareLocalChat(id, requestGeneration);
 			const isSafari = /^((?!chrome|android).)*safari/i.test(navigator.userAgent);
 			if (isSafari && navigator.clipboard?.write && typeof ClipboardItem !== 'undefined') {
-				const urlPromise = shareLocalChat(id, requestGeneration);
-				const blobPromise = urlPromise.then((url) => new Blob([url], { type: 'text/plain' }));
+				const blobPromise = urlPromise.then((url) => {
+					if (!isCurrent(id, requestGeneration)) {
+						throw new DOMException('Share dialog changed', 'AbortError');
+					}
+					return new Blob([url], { type: 'text/plain' });
+				});
 				void blobPromise.catch(() => {});
 				let clipboardPromise: Promise<boolean>;
 				try {
@@ -106,7 +113,8 @@
 				await urlPromise;
 				copied = await clipboardPromise;
 			} else {
-				const url = await shareLocalChat(id, requestGeneration);
+				const url = await urlPromise;
+				if (!isCurrent(id, requestGeneration)) return;
 				copied = await copyToClipboard(url);
 			}
 			if (!isCurrent(id, requestGeneration)) return;
@@ -119,23 +127,22 @@
 		} catch (error) {
 			if (isCurrent(id, requestGeneration)) toast.error(errorMessage(error, $i18n.t('Error')));
 		} finally {
-			if (isCurrent(id, requestGeneration)) busy = false;
+			if (isCurrent(id, requestGeneration)) busy = null;
 		}
 	};
 
-	const deleteShareLink = async () => {
-		if (busy || !chat) return;
+	const updateShare = async () => {
+		if (busy || !chat?.share_id || loading) return;
 		const id = chatId;
 		const requestGeneration = generation;
-		busy = true;
+		busy = 'update';
 		try {
-			const deleted = await deleteSharedChatById(localStorage.token, id);
-			if (!deleted) throw new Error($i18n.t('Error'));
-			if (isCurrent(id, requestGeneration)) chat = { ...chat, share_id: null };
+			await shareLocalChat(id, requestGeneration);
+			if (isCurrent(id, requestGeneration)) toast.success($i18n.t('Share updated'));
 		} catch (error) {
 			if (isCurrent(id, requestGeneration)) toast.error(errorMessage(error, $i18n.t('Error')));
 		} finally {
-			if (isCurrent(id, requestGeneration)) busy = false;
+			if (isCurrent(id, requestGeneration)) busy = null;
 		}
 	};
 
@@ -147,10 +154,10 @@
 	});
 </script>
 
-<Modal bind:show size="md">
-	<div>
-		<div class=" flex justify-between dark:text-gray-300 px-5 pt-4 pb-0.5">
-			<div class=" text-lg font-medium self-center">{$i18n.t('Share Chat')}</div>
+<Modal bind:show size="sm">
+	<div class="px-[1.75rem] py-6 text-gray-700 dark:text-gray-300">
+		<div class="flex items-center justify-between gap-3 mb-2.5">
+			<div class="text-lg font-medium dark:text-gray-200">{$i18n.t('Share Chat')}</div>
 			<button
 				class="self-center"
 				aria-label={$i18n.t('Close')}
@@ -163,57 +170,61 @@
 		</div>
 
 		{#if loading}
-			<div class="px-5 py-5 flex justify-center" role="status" aria-label={$i18n.t('Loading...')}>
+			<div class="py-5 flex justify-center" role="status" aria-label={$i18n.t('Loading...')}>
 				<Spinner className="size-5" />
 			</div>
 		{:else if loadError}
-			<div class="px-5 py-5 text-sm dark:text-gray-300">
+			<div class="py-5 text-sm text-gray-500 dark:text-gray-400">
 				<div role="alert">{loadError}</div>
 				<button class="underline mt-2" on:click={() => loadChat(chatId, generation)}
 					>{$i18n.t('Retry')}</button
 				>
 			</div>
 		{:else if chat}
-			<div class="px-5 pt-4 pb-5 w-full flex flex-col justify-center">
-				<div class=" text-sm dark:text-gray-300 mb-1">
-					{#if chat.share_id}
-						<a href="/s/{chat.share_id}" target="_blank" rel="noopener noreferrer"
-							>{$i18n.t('You have shared this chat')}
-							<span class=" underline">{$i18n.t('before')}</span>.</a
-						>
-						{$i18n.t('Click here to')}
-						<button class="underline disabled:opacity-50" disabled={busy} on:click={deleteShareLink}
-							>{$i18n.t('delete this link')}
-						</button>
-						{$i18n.t('and create a new shared link.')}
-					{:else}
+			<div class="w-full flex flex-col">
+				{#if chat.share_id}
+					<a
+						href="/s/{chat.share_id}"
+						target="_blank"
+						rel="noopener noreferrer"
+						class="block truncate rounded-xl bg-gray-100 px-3 py-2 text-sm text-gray-600 hover:text-gray-900 dark:bg-gray-850 dark:text-gray-300 dark:hover:text-white select-text"
+						title={`${window.location.origin}/s/${chat.share_id}`}
+					>
+						{window.location.origin}/s/{chat.share_id}
+					</a>
+				{:else}
+					<div class="text-sm text-gray-500 dark:text-gray-400">
 						{$i18n.t(
 							"Messages you send after creating your link won't be shared. Users with the URL will be able to view the shared chat."
 						)}
-					{/if}
-				</div>
-
-				<div class="flex justify-end">
-					<div class="flex flex-col items-end space-x-1 mt-3">
-						<div class="flex gap-1">
-							<button
-								class="self-center flex items-center gap-1 px-3.5 py-2 text-sm font-medium bg-black hover:bg-gray-900 text-white dark:bg-white dark:text-black dark:hover:bg-gray-100 transition rounded-full disabled:opacity-50"
-								type="button"
-								id="copy-and-share-chat-button"
-								disabled={busy}
-								aria-busy={busy}
-								on:click={copyShareLink}
-							>
-								{#if busy}<Spinner className="size-4" />{:else}<Link />{/if}
-
-								{#if chat.share_id}
-									{$i18n.t('Update and Copy Link')}
-								{:else}
-									{$i18n.t('Copy Link')}
-								{/if}
-							</button>
-						</div>
 					</div>
+				{/if}
+
+				<div class="mt-6 flex gap-1.5">
+					{#if chat.share_id}
+						<button
+							class="text-sm bg-gray-100 hover:bg-gray-200 text-gray-800 dark:bg-gray-850 dark:hover:bg-gray-800 dark:text-white font-medium w-full py-2 rounded-3xl transition disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-1.5"
+							type="button"
+							id="update-share-chat-button"
+							disabled={Boolean(busy)}
+							aria-busy={busy === 'update'}
+							on:click={updateShare}
+						>
+							{#if busy === 'update'}<Spinner className="size-4" />{/if}
+							{$i18n.t('Update Share')}
+						</button>
+					{/if}
+					<button
+						class="text-sm bg-gray-900 hover:bg-gray-850 text-gray-100 dark:bg-gray-100 dark:hover:bg-white dark:text-gray-800 font-medium w-full py-2 rounded-3xl transition disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-1.5"
+						type="button"
+						id="copy-and-share-chat-button"
+						disabled={Boolean(busy)}
+						aria-busy={busy === 'copy'}
+						on:click={copyShareLink}
+					>
+						{#if busy === 'copy'}<Spinner className="size-4" />{:else}<Link />{/if}
+						{$i18n.t(chat.share_id ? 'Copy Existing Link' : 'Create and Copy Link')}
+					</button>
 				</div>
 			</div>
 		{/if}

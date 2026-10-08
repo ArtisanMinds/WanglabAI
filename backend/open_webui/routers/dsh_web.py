@@ -9498,7 +9498,7 @@ async def _upstream_to_client(
                     if bypass is not None:
                         if target is None:
                             raise ValueError("DSH interaction has no runtime target")
-                        await _target_rpc(target, "$events/result", bypass,
+                        await _target_rpc(target, "$events/result", {"args": bypass},
                             rpc_id=f"wangh-waterfall-next:{uuid.uuid4().hex}")
                     frame = streams.filter(raw_frame)
                     for key, owner in tuple(_dsh_event_results.items()):

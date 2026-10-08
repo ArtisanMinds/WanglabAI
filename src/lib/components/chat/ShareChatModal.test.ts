@@ -1,6 +1,8 @@
 import { readFileSync } from 'node:fs';
 import ts from 'typescript';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import en from '$lib/i18n/locales/en-US/translation.json';
+import zh from '$lib/i18n/locales/zh-CN/translation.json';
 
 const source = readFileSync(new URL('./ShareChatModal.svelte', import.meta.url), 'utf8');
 const script = source.match(/<script lang="ts">([\s\S]*?)<\/script>/)?.[1];
@@ -40,7 +42,7 @@ const createInstance = new Function(
 	return {
 		open(id) { chatId = id; show = true; observeChat(show, chatId); },
 		close() { show = false; observeChat(show, chatId); },
-		copyShareLink, deleteShareLink,
+		copyShareLink, updateShare,
 		state() { return { show, chat, busy, loading, loadError }; }
 	};
 `
@@ -122,7 +124,7 @@ describe('existing share dialog lifecycle', () => {
 		expect(mocks.shareChatById).toHaveBeenCalledTimes(1);
 		expect(mocks.shareChatById).toHaveBeenCalledWith('owner-token', 'chat-a');
 		expect(mocks.copyToClipboard).toHaveBeenCalledWith('https://wanglab.example/s/snapshot-1');
-		expect(modal.state()).toMatchObject({ show: true, busy: true });
+		expect(modal.state()).toMatchObject({ show: true, busy: 'copy' });
 		expect(mocks.toast.success).not.toHaveBeenCalled();
 		copying.resolve(true);
 		await sharing;
@@ -130,21 +132,78 @@ describe('existing share dialog lifecycle', () => {
 		expect(mocks.toast.success).toHaveBeenCalledTimes(1);
 	});
 
-	it('keeps a generated link available when copying fails and can revoke it', async () => {
+	it('retries copying a generated link without recreating or updating its snapshot', async () => {
 		mocks.copyToClipboard.mockResolvedValueOnce(false);
 		modal.open('chat-a');
 		await flush();
 		await modal.copyShareLink();
 		expect(modal.state()).toMatchObject({
 			show: true,
-			busy: false,
+			busy: null,
 			chat: { share_id: 'snapshot-1' }
 		});
 		expect(mocks.toast.success).not.toHaveBeenCalled();
 		expect(mocks.toast.error).toHaveBeenCalledWith('Failed to copy link');
-		await modal.deleteShareLink();
-		expect(mocks.deleteSharedChatById).toHaveBeenCalledWith('owner-token', 'chat-a');
-		expect(modal.state().chat.share_id).toBeNull();
+		await modal.copyShareLink();
+		expect(mocks.shareChatById).toHaveBeenCalledTimes(1);
+		expect(mocks.getChatById).toHaveBeenCalledTimes(1);
+		expect(mocks.deleteSharedChatById).not.toHaveBeenCalled();
+		expect(modal.state().show).toBe(false);
+	});
+
+	it('copies an existing link without any sharing or history request', async () => {
+		mocks.getChatById.mockResolvedValueOnce({ id: 'chat-a', share_id: 'existing-snapshot' });
+		modal.open('chat-a');
+		await flush();
+		await modal.copyShareLink();
+		expect(mocks.copyToClipboard).toHaveBeenCalledWith(
+			'https://wanglab.example/s/existing-snapshot'
+		);
+		expect(mocks.shareChatById).not.toHaveBeenCalled();
+		expect(mocks.getChatById).toHaveBeenCalledTimes(1);
+		expect(mocks.deleteSharedChatById).not.toHaveBeenCalled();
+		expect(modal.state().chat.share_id).toBe('existing-snapshot');
+	});
+
+	it('updates the existing snapshot without deleting the link or copying it', async () => {
+		mocks.getChatById.mockResolvedValueOnce({ id: 'chat-a', share_id: 'existing-snapshot' });
+		const pending = deferred<object>();
+		mocks.shareChatById.mockReturnValueOnce(pending.promise);
+		modal.open('chat-a');
+		await flush();
+		const updating = modal.updateShare();
+		await modal.updateShare();
+		await modal.copyShareLink();
+		expect(modal.state()).toMatchObject({ show: true, busy: 'update' });
+		expect(mocks.shareChatById).toHaveBeenCalledTimes(1);
+		expect(mocks.shareChatById).toHaveBeenCalledWith('owner-token', 'chat-a');
+		pending.resolve({ id: 'existing-snapshot' });
+		await updating;
+		expect(modal.state()).toMatchObject({
+			show: true,
+			busy: null,
+			chat: { share_id: 'existing-snapshot' }
+		});
+		expect(mocks.getChatById).toHaveBeenCalledTimes(1);
+		expect(mocks.deleteSharedChatById).not.toHaveBeenCalled();
+		expect(mocks.copyToClipboard).not.toHaveBeenCalled();
+		expect(mocks.toast.success).toHaveBeenCalledWith('Share updated');
+	});
+
+	it('keeps the existing link intact after an update failure', async () => {
+		mocks.getChatById.mockResolvedValueOnce({ id: 'chat-a', share_id: 'existing-snapshot' });
+		mocks.shareChatById.mockRejectedValueOnce({ detail: 'Snapshot update failed' });
+		modal.open('chat-a');
+		await flush();
+		await modal.updateShare();
+		expect(modal.state()).toMatchObject({
+			show: true,
+			busy: null,
+			chat: { share_id: 'existing-snapshot' }
+		});
+		expect(mocks.deleteSharedChatById).not.toHaveBeenCalled();
+		expect(mocks.copyToClipboard).not.toHaveBeenCalled();
+		expect(mocks.toast.error).toHaveBeenCalledWith('Snapshot update failed');
 	});
 
 	it('retains the dialog when snapshot creation fails and never copies an invalid URL', async () => {
@@ -152,7 +211,7 @@ describe('existing share dialog lifecycle', () => {
 		modal.open('chat-a');
 		await flush();
 		await modal.copyShareLink();
-		expect(modal.state()).toMatchObject({ show: true, busy: false, chat: { share_id: null } });
+		expect(modal.state()).toMatchObject({ show: true, busy: null, chat: { share_id: null } });
 		expect(mocks.copyToClipboard).not.toHaveBeenCalled();
 		expect(mocks.toast.error).toHaveBeenCalledWith('Snapshot failed');
 	});
@@ -208,4 +267,37 @@ describe('existing share dialog lifecycle', () => {
 			if (!copied) expect(mocks.toast.error).toHaveBeenCalledWith('Failed to copy link');
 		}
 	);
+
+	it('copies an existing link on Safari without requesting a fresh snapshot', async () => {
+		const write = vi.fn(async (items: { data: Record<string, Promise<Blob>> }[]) => {
+			const blob = await items[0].data['text/plain'];
+			expect(await blob.text()).toBe('https://wanglab.example/s/existing-snapshot');
+		});
+		vi.stubGlobal('navigator', { userAgent: 'Version/18.0 Safari/605.1.15', clipboard: { write } });
+		vi.stubGlobal(
+			'ClipboardItem',
+			class {
+				constructor(readonly data: Record<string, Promise<Blob>>) {}
+			}
+		);
+		mocks.getChatById.mockResolvedValueOnce({ id: 'chat-a', share_id: 'existing-snapshot' });
+		modal.open('chat-a');
+		await flush();
+		await modal.copyShareLink();
+		expect(write).toHaveBeenCalledTimes(1);
+		expect(mocks.shareChatById).not.toHaveBeenCalled();
+		expect(mocks.getChatById).toHaveBeenCalledTimes(1);
+		expect(modal.state().show).toBe(false);
+	});
+
+	it('localizes the separate sharing actions in English and Chinese', () => {
+		expect(en['Copy Existing Link']).toBe('Copy Existing Link');
+		expect(zh['Copy Existing Link']).toBe('复制已有链接');
+		expect(en['Update Share']).toBe('Update Share');
+		expect(zh['Update Share']).toBe('更新分享');
+		expect(en['Create and Copy Link']).toBe('Create and Copy Link');
+		expect(zh['Create and Copy Link']).toBe('创建并复制链接');
+		expect(en['Share updated']).toBe('Share updated');
+		expect(zh['Share updated']).toBe('分享已更新');
+	});
 });
