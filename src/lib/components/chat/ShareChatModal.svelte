@@ -200,10 +200,10 @@
 					</div>
 				{/if}
 
-				<div class="mt-6 flex gap-1.5">
+				<div class="mt-6 flex flex-wrap justify-end gap-1.5">
 					{#if chat.share_id}
 						<button
-							class="text-sm bg-gray-100 hover:bg-gray-200 text-gray-800 dark:bg-gray-850 dark:hover:bg-gray-800 dark:text-white font-medium w-full py-2 rounded-3xl transition disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-1.5"
+							class="text-sm bg-gray-100 hover:bg-gray-200 text-gray-800 dark:bg-gray-850 dark:hover:bg-gray-800 dark:text-white font-medium px-4 py-2 rounded-3xl transition disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-1.5"
 							type="button"
 							id="update-share-chat-button"
 							disabled={Boolean(busy)}
@@ -215,7 +215,7 @@
 						</button>
 					{/if}
 					<button
-						class="text-sm bg-gray-900 hover:bg-gray-850 text-gray-100 dark:bg-gray-100 dark:hover:bg-white dark:text-gray-800 font-medium w-full py-2 rounded-3xl transition disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-1.5"
+						class="text-sm bg-gray-900 hover:bg-gray-850 text-gray-100 dark:bg-gray-100 dark:hover:bg-white dark:text-gray-800 font-medium px-4 py-2 rounded-3xl transition disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-1.5"
 						type="button"
 						id="copy-and-share-chat-button"
 						disabled={Boolean(busy)}

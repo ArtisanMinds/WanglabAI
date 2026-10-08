@@ -80,7 +80,9 @@ const mathPresentation: Extension = {
   },
 }
 
-const mathSyntax = [...gfmSyntax, mathCompatibility(), math()]
+// Later micromark extensions run first: consume formula content after `$$`
+// before upstream can interpret that opening line as display-fence metadata.
+const mathSyntax = [...gfmSyntax, math(), mathCompatibility()]
 
 /**
  * Parse GFM without math for plain-text projections that preserve TeX source.

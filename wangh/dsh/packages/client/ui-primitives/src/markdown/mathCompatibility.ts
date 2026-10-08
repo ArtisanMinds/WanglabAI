@@ -125,7 +125,7 @@ const tokenizeBackslashMathText: Tokenizer = function (effects, ok, nok) {
   }
 }
 
-function createMathFlow(opening: string, closing: string, multiline: boolean): Construct {
+function createMathFlow(opening: string, closing: string): Construct {
   const marker = opening.charCodeAt(0)
   const tokenize: Tokenizer = function (effects, ok, nok) {
     const self = this
@@ -163,7 +163,7 @@ function createMathFlow(opening: string, closing: string, multiline: boolean): C
     }
 
     function content(code: number | null): State | undefined {
-      if (code === codes.eof) return multiline ? closed(code) : nok(code)
+      if (code === codes.eof) return closed(code)
       if (code === marker && (marker !== codes.dollarSign || !oddBackslashRun)) {
         return effects.attempt(
           { partial: true, tokenize: tokenizeClosingFence },
@@ -172,17 +172,15 @@ function createMathFlow(opening: string, closing: string, multiline: boolean): C
         )(code)
       }
       if (markdownLineEnding(code)) {
-        return multiline
-          ? effects.attempt(nonLazyContinuation, afterContinuation, nok)(code)
-          : nok(code)
+        return effects.attempt(nonLazyContinuation, afterContinuation, nok)(code)
       }
       return valueStart(code)
     }
 
     function afterClosingFenceAttempt(code: number | null): State | undefined {
-      return marker === codes.backslash
-        ? effects.check({ partial: true, tokenize: tokenizeOpeningFence }, nok, markerValueStart)(code)
-        : markerValueStart(code)
+      // Repeated openers use text syntax; for dollars this also covers a
+      // closing pair followed by prose on the same line.
+      return effects.check({ partial: true, tokenize: tokenizeOpeningFence }, nok, markerValueStart)(code)
     }
 
     function afterContinuation(code: number | null): State | undefined {
@@ -291,7 +289,7 @@ function createMathFlow(opening: string, closing: string, multiline: boolean): C
 
   return {
     concrete: true,
-    name: marker === codes.dollarSign ? 'sameLineDollarMathFlow' : 'backslashMathFlow',
+    name: marker === codes.dollarSign ? 'dollarMathFlow' : 'backslashMathFlow',
     tokenize,
   }
 }
@@ -328,24 +326,25 @@ const backslashMathText: Construct = {
   tokenize: tokenizeBackslashMathText,
 }
 
-const backslashMathFlow = createMathFlow('\\[', '\\]', true)
-const sameLineDollarMathFlow = createMathFlow('$$', '$$', false)
+const backslashMathFlow = createMathFlow('\\[', '\\]')
+const dollarMathFlow = createMathFlow('$$', '$$')
 const environmentMathFlows = [
   'equation', 'equation*', 'align', 'align*', 'alignat', 'alignat*',
   'aligned', 'gather', 'gather*', 'gathered', 'CD',
-].map(environment => createMathFlow(`\\begin{${environment}}`, `\\end{${environment}}`, true))
+].map(environment => createMathFlow(`\\begin{${environment}}`, `\\end{${environment}}`))
 
 const backslashMath: Extension = {
   flow: {
     [codes.backslash]: [backslashMathFlow, ...environmentMathFlows],
-    [codes.dollarSign]: sameLineDollarMathFlow,
+    [codes.dollarSign]: dollarMathFlow,
   },
   text: { [codes.backslash]: backslashMathText },
 }
 
 /**
- * TeX backslash delimiters and same-line display-dollar blocks as a micromark
- * syntax extension reusing `micromark-extension-math`'s token vocabulary; the
+ * TeX backslash delimiters and display-dollar blocks with content on fence
+ * lines, including multiline formulas, as a micromark syntax extension reusing
+ * `micromark-extension-math`'s token vocabulary; the
  * caller must also register `math()` on the same parse so the emitted tokens
  * compile to standard math nodes.
  * @returns The micromark syntax extension.

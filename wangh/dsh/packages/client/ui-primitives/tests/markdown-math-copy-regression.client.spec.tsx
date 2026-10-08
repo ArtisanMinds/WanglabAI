@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url'
 import { MarkdownText } from './markdown-test-components.tsx'
 import { clipboardHtml } from '../src/clipboard-html.ts'
 import { latexPreviewMarkdown } from '../src/markdown/latex-preview.ts'
+import { parseGfmWithMath } from '../src/markdown/parse.ts'
 import { MarkdownDelegateProvider } from '../src/markdown/MarkdownDelegate.tsx'
 import css from '../src/markdown/MarkdownText.module.css'
 
@@ -15,6 +16,57 @@ const formulaStyles = readFileSync(resolve(dirname(fileURLToPath(import.meta.url
   .replace(/\.(markdown|mathBlock|mathSource|compact)\b/g, (_, name: string) => `.${css[name]}`)
 
 afterEach(cleanup)
+
+const magneticFieldCases = String.raw`$$\begin{cases}
+\bm B(\bm r,\vartheta)
+=\frac{\mu_0}{4\pi r^3}
+\left(3\hat{\bm r}\hat{\bm r}^{\top}-\bm I\right)\bm\mu_m(\vartheta)\\
+\bm\mu_m(\vartheta)
+=\mu_m[\cos\vartheta,\sin\vartheta,0]^{\top}
+\end{cases}$$`
+const magneticFieldSource = `${magneticFieldCases}\n\n` + String.raw`其中 $\bm r$ 为矢量，$r=\|\bm r\|$，$\mu_0$ 与 $f$ 为参数。
+
+$$\bm F_p=(\bm\mu_p\cdot\nabla)\bm B$$`
+
+it.each([false, true])('renders multiline dollar cases without swallowing following inline formulas (streaming: %s)', streaming => {
+  const root = parseGfmWithMath(magneticFieldSource)
+  expect(root.children[0]).toMatchObject({
+    type: 'math',
+    value: magneticFieldCases.slice(2, -2),
+    data: { mathPending: false, mathSource: magneticFieldCases },
+  })
+  const { container } = render(<MarkdownText text={magneticFieldSource} streaming={streaming} />)
+  expect(container.querySelectorAll('.katex')).toHaveLength(6)
+  expect(container.querySelectorAll('.katex-display')).toHaveLength(2)
+  expect(container.querySelector('annotation')?.textContent).toBe(magneticFieldCases.slice(2, -2))
+  expect(container.querySelectorAll('.katex-error')).toHaveLength(0)
+  const sources = [...container.querySelectorAll('[data-math-source]')].map(node => node.getAttribute('data-math-source'))
+  expect(sources).toEqual([
+    magneticFieldCases, String.raw`$\bm r$`, String.raw`$r=\|\bm r\|$`, String.raw`$\mu_0$`, '$f$',
+    String.raw`$$\bm F_p=(\bm\mu_p\cdot\nabla)\bm B$$`,
+  ])
+  const copied = new DOMParser().parseFromString(clipboardHtml(container), 'text/html')
+  expect(copied.querySelectorAll('math')).toHaveLength(6)
+  expect(copied.querySelector('math annotation')?.textContent).toBe(magneticFieldCases.slice(2, -2))
+  expect(copied.querySelector('.katex-html')).toBeNull()
+})
+
+it('preserves pending multiline dollar source until its closing pair arrives', () => {
+  const partial = magneticFieldCases.slice(0, -2)
+  const view = render(<MarkdownText text={partial} streaming />)
+  expect(view.container.querySelector('.katex')).toBeNull()
+  expect(view.container.querySelector('[data-math-source]')?.getAttribute('data-math-source')).toBe(partial)
+  expect(view.container.textContent).toBe(partial)
+  expect(new DOMParser().parseFromString(clipboardHtml(view.container), 'text/html').body.textContent).toBe(partial)
+
+  view.rerender(<MarkdownText text={magneticFieldSource} streaming />)
+  expect(view.container.querySelectorAll('.katex')).toHaveLength(6)
+  expect(view.container.querySelectorAll(`.${css.mathSource}`)).toHaveLength(0)
+  const formula = view.container.querySelector('.katex-display')
+  view.rerender(<MarkdownText text={magneticFieldSource} />)
+  expect(view.container.querySelector('.katex-display')).toBe(formula)
+  expect(view.container.querySelector('[data-math-source]')?.getAttribute('data-math-source')).toBe(magneticFieldCases)
+})
 
 it.each([false, true])('suppresses only generated equation numbers and retains authored tags and copy source (streaming: %s)', (streaming) => {
   const formulas = [

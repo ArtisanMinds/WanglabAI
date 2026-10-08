@@ -1,8 +1,8 @@
 # WanglabAI Production
 
-- Release: `0.8.0-20261008-192339`
-- DSH worker: `0.8.0-20261008-023643`
-- Frontend build: `0.8.0-20261008-192339`
+- Release: `0.8.0-20261008-195347`
+- DSH worker: `0.8.0-20261008-195347`
+- Frontend build: `0.8.0-20261008-195347`
 - Executor runtime: `0.8.0-20261007-203800`
 - Application source: release `source-integrity.json` and packaged-file evidence
 - URL: `https://seuai.chat`
@@ -12,6 +12,20 @@
 - Workspace: `/home/SATA/WanglabAI/wanglab-harness`
 - Latest repair backup: `/home/SATA/WanglabAI/backups/reupgrade-0.8.0-20261006-233410`
 - Full migration backup: `/home/SATA/WanglabAI/backups/pre-0.8.0-20261005-002005`
+
+195347 fixes multiline display-dollar formulas whose opening and closing `$$`
+share lines with formula content. The existing compatibility parser now handles
+these blocks before the upstream math extension can treat the opening content
+as fence metadata; following inline formulas are no longer swallowed. The
+sharing dialog's existing actions use content-sized widths and right alignment,
+with wrapping on small screens. Focused math checks passed (56), as did four
+math DOM parity snapshots. Both builds and 4,898 WebUI plus 951 Worker
+packaged-file comparisons passed. Main/public identities and all five healthy
+services were verified. This is not a full GUI acceptance pass. Workers retain
+the previous Host/runtime dependencies; Executor and production data are
+unchanged, with no migration or provider request.
+See `../audits/2026-10-08-multiline-math-and-share-width.md` and
+`/home/wanglab/.cache/wanglabai/builds/0.8.0-20261008-195347`.
 
 192339 aligns the existing host actions with the embedded Chat/Trajectory tabs
 without an extra header row, including during loading and conversation switches.
