@@ -143,6 +143,8 @@ def _retain_composer_images(db: Session, chat: "Chat") -> None:
         FileRecord.id.in_(references),
         or_(FileRecord.user_id == chat.user_id, FileRecord.id.in_(shared)),
     ).order_by(FileRecord.id).with_for_update():
+        if file.user_id != chat.user_id and not Chats.get_shared_chats_by_file_id(file.id, db=db):
+            continue
         if file.id not in linked:
             now = int(time.time())
             db.add(ChatFile(
@@ -988,7 +990,7 @@ class ChatTable:
                 return None
             # Check if the chat is already shared
             if chat.share_id:
-                return self.get_chat_by_id_and_user_id(chat.share_id, "shared", db=db)
+                return self.get_chat_by_share_id(chat.share_id, db=db)
             # Create a new chat with the same data, but with a new ID
             shared_chat = ChatModel(
                 **{
@@ -1016,6 +1018,49 @@ class ChatTable:
             )
             db.commit()
             return shared_chat if (shared_result and result) else None
+
+    def save_shared_chat_snapshot(
+        self, chat_id: str, user_id: str, share_id: str, expected_share_id: Optional[str],
+        payload: dict, metadata: dict, db: Optional[Session] = None,
+    ) -> Optional[tuple[ChatModel, dict]]:
+        """Commit an explicit read-only snapshot without changing native history."""
+        with get_db_context(db) as db:
+            _begin_sqlite_write(db)
+            source = db.query(Chat).filter_by(id=chat_id, user_id=user_id).populate_existing().with_for_update().first()
+            if source is None or source.share_id != expected_share_id:
+                return None
+            shared = db.get(Chat, share_id)
+            if shared is not None and shared.user_id != f"shared-{chat_id}":
+                return None
+            replaced_metadata = deepcopy(shared.meta or {}) if shared is not None else {}
+            if shared is None:
+                shared = Chat(id=share_id, user_id=f"shared-{chat_id}", created_at=source.created_at)
+                db.add(shared)
+            shared.title, shared.chat, shared.meta = source.title, deepcopy(payload), deepcopy(metadata)
+            shared.pinned, shared.folder_id, shared.project_id = False, None, None
+            shared.updated_at = int(time.time())
+            source.share_id = share_id
+            db.flush()
+            assets = metadata.get("shared_snapshot", {}).get("assets", {})
+            # Retention links live on the immutable snapshot, never on its source.
+            db.query(ChatFile).filter_by(chat_id=share_id).delete(synchronize_session=False)
+            file_ids = {asset.get("file_id") for asset in assets.values() if asset.get("kind") == "stored_file"}
+            records = db.query(FileRecord).filter(FileRecord.id.in_(file_ids)).with_for_update().all()
+            if {file.id for file in records} != file_ids:
+                raise ValueError("Snapshot attachment is no longer available")
+            for file in records:
+                if file.user_id not in {user_id, f"shared-{chat_id}"}:
+                    raise ValueError("Snapshot attachment ownership changed")
+                db.add(ChatFile(id=str(uuid.uuid4()), user_id=shared.user_id, chat_id=share_id,
+                               message_id=None, file_id=file.id,
+                               created_at=shared.updated_at, updated_at=shared.updated_at))
+                if file.user_id == shared.user_id:
+                    file_meta = deepcopy(file.meta or {})
+                    file_meta["data"] = {**file_meta.get("data", {}), "chat_id": share_id}
+                    file.meta = file_meta
+            db.commit()
+            db.refresh(shared)
+            return ChatModel.model_validate(shared), replaced_metadata
 
     def update_shared_chat_by_chat_id(
         self, chat_id: str, db: Optional[Session] = None
@@ -1048,21 +1093,16 @@ class ChatTable:
     ) -> bool:
         try:
             with get_db_context(db) as db:
-                # Use subquery to delete chat_messages for shared chats
-                shared_chat_id_subquery = (
-                    db.query(Chat.id)
-                    .filter_by(user_id=f"shared-{chat_id}")
-                    .scalar_subquery()
-                )
-                db.query(ChatFile).filter(
-                    ChatFile.chat_id.in_(shared_chat_id_subquery)
-                ).delete(synchronize_session=False)
-                db.query(ChatMessage).filter(
-                    ChatMessage.chat_id.in_(shared_chat_id_subquery)
-                ).delete(synchronize_session=False)
-                db.query(Chat).filter_by(user_id=f"shared-{chat_id}").delete()
-                db.commit()
-
+                _begin_sqlite_write(db)
+                source = db.query(Chat).filter_by(id=chat_id).populate_existing().with_for_update().first()
+                shared_ids = [row.id for row in db.query(Chat.id).filter_by(user_id=f"shared-{chat_id}")]
+                if source is not None:
+                    source.share_id = None
+                    db.flush()
+                if shared_ids:
+                    self._delete_chat_rows(db, shared_ids)
+                else:
+                    db.commit()
                 return True
         except Exception:
             return False
@@ -1091,14 +1131,6 @@ class ChatTable:
                         .all()
                     ]
 
-                    if shared_chat_ids:
-                        db.query(ChatMessage).filter(
-                            ChatMessage.chat_id.in_(shared_chat_ids)
-                        ).delete(synchronize_session=False)
-                        db.query(Chat).filter(Chat.id.in_(shared_chat_ids)).delete(
-                            synchronize_session=False
-                        )
-
                     db.query(Chat).filter(
                         Chat.id.in_(batch_chat_ids),
                         Chat.user_id == user_id,
@@ -1108,6 +1140,9 @@ class ChatTable:
                         synchronize_session=False,
                     )
 
+                    db.flush()
+                    if shared_chat_ids:
+                        self._delete_chat_rows(db, shared_chat_ids)
                 db.commit()
                 return True
         except Exception:
@@ -1474,6 +1509,16 @@ class ChatTable:
                     return None
         except Exception:
             return None
+
+    def get_shared_chat_metadata_by_share_id(
+        self, id: str, db: Optional[Session] = None,
+    ) -> Optional[ChatModel]:
+        """Authorize assets without deserializing the shared transcript again."""
+        with get_db_context(db) as db:
+            source = db.query(Chat.id).filter_by(share_id=id).first()
+            if source is None:
+                return None
+            return self.get_chat_metadata_by_id_and_user_id(id, f"shared-{source.id}", db=db)
 
     def get_chat_by_id_and_user_id(
         self, id: str, user_id: str, db: Optional[Session] = None, *, max_payload_chars: Optional[int] = None
@@ -2090,7 +2135,13 @@ class ChatTable:
         ).order_by(Chat.id).with_for_update(of=Chat).all()
         enqueue_conversation_workspaces(db, rows)
         ids = list({row.id for row in rows})
-        file_ids = [row.file_id for row in db.query(ChatFile.file_id).filter(ChatFile.chat_id.in_(ids)).distinct()]
+        retained = db.query(ChatFile.file_id, ChatFile.user_id, FileRecord.user_id.label("file_owner")).join(
+            FileRecord, FileRecord.id == ChatFile.file_id,
+        ).filter(ChatFile.chat_id.in_(ids)).distinct()
+        # A share retains owner originals but does not own their lifetime.
+        # Only its copied artifacts may be deleted when that link is revoked.
+        file_ids = [row.file_id for row in retained
+                    if not row.user_id.startswith("shared-") or row.file_owner == row.user_id]
         for offset in range(0, len(ids), 500):
             batch = ids[offset:offset + 500]
             db.query(ChatFile).filter(ChatFile.chat_id.in_(batch)).delete(synchronize_session=False)
@@ -2207,20 +2258,8 @@ class ChatTable:
                 chats_by_user = db.query(Chat.id).filter_by(user_id=user_id).all()
                 shared_chat_ids = [f"shared-{chat.id}" for chat in chats_by_user]
 
-                # Use subquery to delete chat_messages for shared chats
-                shared_id_subq = (
-                    db.query(Chat.id)
-                    .filter(Chat.user_id.in_(shared_chat_ids))
-                    .subquery()
-                )
-                db.query(ChatFile).filter(
-                    ChatFile.chat_id.in_(shared_id_subq)
-                ).delete(synchronize_session=False)
-                db.query(ChatMessage).filter(
-                    ChatMessage.chat_id.in_(shared_id_subq)
-                ).delete(synchronize_session=False)
-                db.query(Chat).filter(Chat.user_id.in_(shared_chat_ids)).delete()
-                db.commit()
+                ids = [row.id for row in db.query(Chat.id).filter(Chat.user_id.in_(shared_chat_ids))]
+                self._delete_chat_rows(db, ids)
 
                 return True
         except Exception:
@@ -2312,7 +2351,17 @@ class ChatTable:
                 .all()
             )
 
-            return [ChatModel.model_validate(chat) for chat in all_chats]
+            result = []
+            for chat in all_chats:
+                # Native sharing grants only the frozen asset manifest through
+                # the share route, not every later upload linked to its source.
+                if has_explicit_dsh_binding(chat.chat):
+                    continue
+                snapshot_version = db.query(Chat.meta["shared_snapshot"]["version"].as_integer()).filter_by(id=chat.share_id).scalar()
+                if snapshot_version is not None:
+                    continue
+                result.append(ChatModel.model_validate(chat))
+            return result
 
 
 Chats = ChatTable()

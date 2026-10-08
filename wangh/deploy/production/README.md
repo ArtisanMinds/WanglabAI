@@ -1,8 +1,8 @@
 # WanglabAI Production
 
-- Release: `0.8.0-20261008-023643`
+- Release: `0.8.0-20261008-183606`
 - DSH worker: `0.8.0-20261008-023643`
-- Frontend build: `0.8.0-20261008-023643`
+- Frontend build: `0.8.0-20261008-183606`
 - Executor runtime: `0.8.0-20261007-203800`
 - Application source: release `source-integrity.json` and packaged-file evidence
 - URL: `https://seuai.chat`
@@ -12,6 +12,20 @@
 - Workspace: `/home/SATA/WanglabAI/wanglab-harness`
 - Latest repair backup: `/home/SATA/WanglabAI/backups/reupgrade-0.8.0-20261006-233410`
 - Full migration backup: `/home/SATA/WanglabAI/backups/pre-0.8.0-20261005-002005`
+
+183606 restores native conversation sharing through the existing sidebar menu,
+share dialog and snapshot renderer. Shares contain a fixed, read-only snapshot;
+explicit Update refreshes the same link. Referenced images, attachments and
+captured workspace downloads use share-scoped authorization, and revocation
+invalidates their access without deleting source files. Sharing retains the
+existing sign-in requirement and does not grant source workspace access.
+Only WebUI was restarted; all four Worker container IDs and production data
+volumes remain unchanged. Focused backend checks passed (150 initial and 52
+final), share UI checks passed (14), and the isolated packaged-browser sharing
+acceptance passed with no model calls or page errors. This is not a full GUI
+lane pass. The private fixture and its credentials were removed after deployment.
+See `../audits/2026-10-08-sharing-restore.md` and
+`/home/wanglab/.cache/wanglabai/builds/0.8.0-20261008-183606`.
 
 The repair is deployed under the user's explicit immediate-update instruction.
 WebUI and all four workers are healthy; the main port and public API report the

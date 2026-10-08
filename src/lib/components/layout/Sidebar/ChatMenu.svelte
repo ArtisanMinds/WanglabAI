@@ -5,7 +5,10 @@
 	import { flyAndScale } from '$lib/utils/transitions';
 	import { isDshBoundChat } from '$lib/utils/wangh';
 	import { getChatById, getChatExport, toggleChatPinnedStatusById } from '$lib/apis/chats';
-	import { conversationDownloadFilename, formatConversationAsMarkdown } from '$lib/utils/chatExport';
+	import {
+		conversationDownloadFilename,
+		formatConversationAsMarkdown
+	} from '$lib/utils/chatExport';
 	import fileSaver from 'file-saver';
 	import { folders, user } from '$lib/stores';
 	import Dropdown from '$lib/components/common/Dropdown.svelte';
@@ -40,7 +43,8 @@
 	let exportRequest: AbortController | null = null;
 	onDestroy(() => exportRequest?.abort());
 
-	$: canShareSnapshot = chat !== null && !isDshBoundChat(chat.chat);
+	$: canShareSnapshot = chat !== null;
+	$: canCloneLegacyChat = chat !== null && !isDshBoundChat(chat.chat);
 
 	const pinHandler = async () => {
 		try {
@@ -69,10 +73,15 @@
 		try {
 			const { title, messages } = await getChatExport(localStorage.token, id, request.signal);
 			request.signal.throwIfAborted();
-			const blob = new Blob([formatConversationAsMarkdown(title, messages, location.origin)], { type: 'text/markdown;charset=utf-8' });
+			const blob = new Blob([formatConversationAsMarkdown(title, messages, location.origin)], {
+				type: 'text/markdown;charset=utf-8'
+			});
 			fileSaver.saveAs(blob, conversationDownloadFilename(title));
 		} catch (error) {
-			if (!request.signal.aborted) toast.error(typeof error?.detail === 'string' ? error.detail : $i18n.t('Failed to download file'));
+			if (!request.signal.aborted)
+				toast.error(
+					typeof error?.detail === 'string' ? error.detail : $i18n.t('Failed to download file')
+				);
 		} finally {
 			if (exportRequest === request) exportRequest = null;
 			exporting = false;
@@ -104,7 +113,7 @@
 			align="start"
 			transition={flyAndScale}
 		>
-			{#if canShareSnapshot && ($user?.role === 'admin' || ($user.permissions?.chat?.share ?? true))}
+			{#if canShareSnapshot && ($user?.role === 'admin' || ($user?.permissions?.chat?.share ?? true))}
 				<DropdownMenu.Item
 					draggable="false"
 					class="flex gap-2 items-center px-3 py-1.5 text-sm  cursor-pointer hover:bg-gray-50 dark:hover:bg-gray-800  rounded-xl"
@@ -158,7 +167,7 @@
 				{/if}
 			</DropdownMenu.Item>
 
-			{#if canShareSnapshot}
+			{#if canCloneLegacyChat}
 				<DropdownMenu.Item
 					draggable="false"
 					class="flex gap-2 items-center px-3 py-1.5 text-sm  cursor-pointer hover:bg-gray-50 dark:hover:bg-gray-800 rounded-xl"

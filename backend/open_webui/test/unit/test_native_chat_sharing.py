@@ -1,0 +1,560 @@
+"""Exercise sharing against isolated persisted chats; never production data."""
+
+import base64
+import hashlib
+from contextlib import contextmanager
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+from sqlalchemy import create_engine, event
+from sqlalchemy.orm import Session
+from starlette.responses import StreamingResponse
+
+from open_webui.internal.db import get_session
+from open_webui.models import (
+    agents as agent_models,
+    chats as chat_models,
+    files as file_models,
+)
+from open_webui.models.agents import AgentSession, AgentWorkspace
+from open_webui.models.chat_messages import ChatMessage
+from open_webui.models.chats import Chat, ChatFile, Chats
+from open_webui.models.cleanup import CleanupJob
+from open_webui.models.files import File, Files
+from open_webui.routers import chats
+from open_webui.storage import provider
+from open_webui.utils import chat_sharing, dsh_file_attachments
+from open_webui.utils.auth import get_current_user
+from open_webui.utils.agent_workspace import conversation_workspace_path
+
+
+def entry(seq, kind, data):
+    return {"event": {"seq": seq, "time": seq * 1000, "type": kind, "data": data}}
+
+
+def text_history(answer="Answer"):
+    return [
+        entry(
+            1,
+            "user/message",
+            {
+                "id": "u",
+                "source": {"kind": "user"},
+                "content": [{"type": "text", "text": "Question"}],
+            },
+        ),
+        entry(
+            2,
+            "assistant/message",
+            {
+                "turn": 1,
+                "step": 1,
+                "message": {
+                    "id": "a",
+                    "source": {"kind": "model", "model": "gpt-6-astra"},
+                    "content": [{"type": "text", "text": answer}],
+                },
+            },
+        ),
+    ]
+
+
+@pytest.fixture
+def sharing(monkeypatch, tmp_path):
+    engine = create_engine(
+        f"sqlite:///{tmp_path / 'sharing.db'}",
+        connect_args={"check_same_thread": False},
+    )
+    event.listen(
+        engine,
+        "connect",
+        lambda connection, _: connection.execute("PRAGMA foreign_keys=ON"),
+    )
+    for model in (
+        Chat,
+        File,
+        ChatFile,
+        ChatMessage,
+        AgentWorkspace,
+        AgentSession,
+        CleanupJob,
+    ):
+        model.__table__.create(engine)
+
+    @contextmanager
+    def database(current=None):
+        if current is not None:
+            yield current
+        else:
+            with Session(engine, autoflush=False) as db:
+                yield db
+
+    for module in (chat_models, file_models, agent_models):
+        monkeypatch.setattr(module, "get_db_context", database)
+    monkeypatch.setattr(dsh_file_attachments, "get_db", database)
+    monkeypatch.setattr(provider, "UPLOAD_DIR", str(tmp_path))
+    monkeypatch.setattr(chat_sharing, "UPLOAD_DIR", str(tmp_path))
+    storage = provider.LocalStorageProvider()
+    monkeypatch.setattr(chat_sharing, "Storage", storage)
+    monkeypatch.setattr(provider, "Storage", storage)
+    monkeypatch.setattr(chats, "ENABLE_ADMIN_CHAT_ACCESS", False)
+    with database() as db:
+        db.add(
+            Chat(
+                id="source",
+                user_id="owner",
+                title="Shared title",
+                chat={
+                    "wangh_surface": "dsh",
+                    "harness_session_id": "native",
+                    "params": {"secret": "private-config"},
+                    "history": {
+                        "messages": {"wrong": {"content": "legacy is not authority"}}
+                    },
+                },
+                meta={"private": "private-metadata"},
+                pinned=True,
+                folder_id="private-folder",
+                created_at=1,
+                updated_at=2,
+            )
+        )
+        db.flush()
+        db.add(
+            AgentSession(
+                id="binding",
+                user_id="owner",
+                chat_id="source",
+                harness_session_id="native",
+                context_state={
+                    "workspace_root": conversation_workspace_path(
+                        None, "owner", "source"
+                    )
+                },
+                created_at=1,
+                updated_at=2,
+            )
+        )
+        db.commit()
+    app = FastAPI()
+    app.include_router(chats.router, prefix="/api/v1/chats")
+    app.state.config = SimpleNamespace(USER_PERMISSIONS={})
+    user = SimpleNamespace(id="owner", role="user")
+    app.dependency_overrides[get_current_user] = lambda: user
+
+    def session():
+        with database() as db:
+            yield db
+
+    app.dependency_overrides[get_session] = session
+    monkeypatch.setattr(
+        chats, "has_permission", lambda _id, key, _permissions: key == "chat.share"
+    )
+    rpc = AsyncMock(return_value={"events": text_history(), "hasMore": False})
+    monkeypatch.setattr(chats, "_conversation_history_rpc", rpc)
+    with TestClient(app) as client:
+        yield SimpleNamespace(
+            client=client, user=user, rpc=rpc, database=database, path=tmp_path
+        )
+    engine.dispose()
+
+
+def share(fixture):
+    response = fixture.client.post("/api/v1/chats/source/share")
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def test_native_snapshot_does_not_copy_execution_state_and_uses_share_permission(
+    sharing,
+):
+    saved = share(sharing)
+    assert saved["meta"] == {}
+    assert saved["folder_id"] is None and saved["pinned"] is False
+    assert set(saved["chat"]) == {"title", "models", "history", "shared_snapshot"}
+    assert [m["content"] for m in saved["chat"]["history"]["messages"].values()] == [
+        "Question",
+        "Answer",
+    ]
+    assert saved["chat"]["history"]["currentId"] == "a"
+    assert "private-config" not in str(saved) and "private/path" not in str(saved)
+    assert sharing.rpc.await_args.args[3] == {"maxMessages": 100}
+    assert sharing.client.get("/api/v1/chats/source/export").status_code == 403
+    with sharing.database() as db:
+        source = db.get(Chat, "source")
+        assert source.chat["params"]["secret"] == "private-config"
+        assert source.share_id == saved["id"]
+        assert source.folder_id == "private-folder" and source.pinned
+
+
+def test_snapshot_stays_fixed_until_update_and_old_link_is_revoked(sharing):
+    first = share(sharing)
+    sharing.rpc.return_value = {
+        "events": text_history("Later answer"),
+        "hasMore": False,
+    }
+    sharing.user.id = "viewer"
+    response = sharing.client.get(f"/api/v1/chats/share/{first['id']}")
+    assert response.status_code == 200
+    assert response.headers["cache-control"] == "private, no-store"
+    assert response.json()["chat"]["history"]["messages"]["a"]["content"] == "Answer"
+    sharing.rpc.reset_mock()
+    response = sharing.client.get(f"/api/v1/chats/share/{first['id']}")
+    sharing.rpc.assert_not_awaited()
+    sharing.user.id = "owner"
+    updated = share(sharing)
+    assert updated["id"] == first["id"]
+    assert updated["chat"]["history"]["messages"]["a"]["content"] == "Later answer"
+    assert sharing.client.delete("/api/v1/chats/source/share").json() is True
+    sharing.user.id = "viewer"
+    assert sharing.client.get(f"/api/v1/chats/share/{first['id']}").status_code == 401
+    sharing.user.id = "owner"
+    assert share(sharing)["id"] != first["id"]
+
+
+def test_share_owner_and_permission_are_checked_before_native_read(
+    sharing, monkeypatch
+):
+    sharing.user.id = "other"
+    assert sharing.client.post("/api/v1/chats/source/share").status_code == 404
+    sharing.rpc.assert_not_awaited()
+    sharing.user.id = "owner"
+    monkeypatch.setattr(chats, "has_permission", lambda *args: False)
+    assert sharing.client.post("/api/v1/chats/source/share").status_code == 401
+    sharing.rpc.assert_not_awaited()
+
+
+def test_failed_full_history_read_preserves_previous_snapshot(sharing):
+    saved = share(sharing)
+    sharing.rpc.return_value = {
+        "events": text_history("Newer partial"),
+        "hasMore": True,
+    }
+    assert sharing.client.post("/api/v1/chats/source/share").status_code == 503
+    sharing.user.id = "viewer"
+    result = sharing.client.get(f"/api/v1/chats/share/{saved['id']}").json()
+    assert result["chat"]["history"]["messages"]["a"]["content"] == "Answer"
+
+
+def test_share_reuses_paging_and_applies_cross_page_text_edits(sharing):
+    newer = entry(
+        3,
+        "assistant/text-edit",
+        {
+            "messageSeq": 2,
+            "message": {"id": "a", "content": [{"type": "text", "text": "Edited"}]},
+        },
+    )
+    sharing.rpc.side_effect = [
+        {"events": [newer], "hasMore": True},
+        {"events": text_history(), "hasMore": False},
+    ]
+    saved = share(sharing)
+    assert saved["chat"]["history"]["messages"]["a"]["content"] == "Edited"
+    assert sharing.rpc.await_args_list[1].args[3] == {
+        "maxMessages": 100,
+        "beforeSeq": 3,
+    }
+
+
+def test_shared_native_image_is_readable_only_through_exact_active_manifest(sharing):
+    data = b"immutable image fixture"
+    attachment_id = "sha256:" + hashlib.sha256(data).hexdigest()
+    image = {
+        "attachmentId": attachment_id,
+        "mediaType": "image/png",
+        "bytes": len(data),
+        "name": "picture.png",
+    }
+    events = text_history()
+    events[0]["event"]["data"]["content"].append({"type": "image", "attachment": image})
+
+    async def rpc(_chat, _session, method, params):
+        if method == "session.history":
+            return {"events": events, "hasMore": False}
+        assert method == "session.attachment" and params == {
+            "attachmentId": attachment_id
+        }
+        return {"attachment": image, "data": base64.b64encode(data).decode()}
+
+    sharing.rpc.side_effect = rpc
+    saved = share(sharing)
+    url = saved["chat"]["history"]["messages"]["u"]["files"][0]["url"]
+    sharing.user.id = "viewer"
+    assert sharing.client.get(url).content == data
+    assert sharing.client.get(url).headers["cache-control"] == "private, no-store"
+    assert sharing.client.get(url.rsplit("/", 1)[0] + "/unknown").status_code == 404
+    assert (
+        sharing.client.get(
+            f"/api/v1/chats/source/preview/attachments/{attachment_id}"
+        ).status_code
+        == 404
+    )
+    sharing.user.id = "owner"
+    assert sharing.client.delete("/api/v1/chats/source/share").json() is True
+    sharing.user.id = "viewer"
+    assert sharing.client.get(url).status_code == 404
+
+
+def test_generated_file_links_and_native_upload_are_shared_without_later_file_grants(
+    sharing,
+):
+    data = b"first attachment"
+    digest = "sha256:" + hashlib.sha256(data).hexdigest()
+    path = sharing.path / "retained.txt"
+    path.write_bytes(data)
+    with sharing.database() as db:
+        db.add(
+            File(
+                id="retained",
+                user_id="owner",
+                filename="retained.txt",
+                path=str(path),
+                meta={
+                    "name": "retained.txt",
+                    "size": len(data),
+                    "content_type": "text/plain",
+                    "data": {
+                        "native_receipt_id": "receipt",
+                        "native_file_ref": {
+                            "attachmentId": digest,
+                            "name": "retained.txt",
+                            "bytes": len(data),
+                        },
+                    },
+                },
+            )
+        )
+        db.flush()
+        db.add(
+            ChatFile(
+                id="retention",
+                user_id="owner",
+                chat_id="source",
+                file_id="retained",
+                created_at=1,
+                updated_at=1,
+            )
+        )
+        db.commit()
+    events = text_history("[Download](/api/v1/files/retained/content?attachment=true)")
+    events[0]["event"]["data"]["content"].extend(
+        [
+            {
+                "type": "file",
+                "attachment": {
+                    "attachmentId": digest,
+                    "name": "retained.txt",
+                    "bytes": len(data),
+                },
+            },
+            {
+                "type": "text",
+                "text": '<wangh-workspace-file>{"name":"retained.txt","path":"/private/path"}</wangh-workspace-file>',
+            },
+        ]
+    )
+    sharing.rpc.return_value = {"events": events, "hasMore": False}
+    saved = share(sharing)
+    message = saved["chat"]["history"]["messages"]["u"]
+    url = message["files"][0]["url"]
+    assert message["files"][0]["type"] == "workspace_file"
+    assert "/private/path" not in str(saved) and "native_file_ref" not in str(saved)
+    assert url in saved["chat"]["history"]["messages"]["a"]["content"]
+    with sharing.database() as db:
+        assert Chats.get_shared_chats_by_file_id("retained", db=db) == []
+        assert (
+            db.query(ChatFile)
+            .filter_by(chat_id=saved["id"], file_id="retained")
+            .count()
+            == 1
+        )
+    sharing.user.id = "viewer"
+    response = sharing.client.get(url)
+    assert response.content == data
+    assert response.headers["content-disposition"].startswith("attachment;")
+    sharing.user.id = "owner"
+    sharing.client.delete("/api/v1/chats/source/share")
+    with sharing.database() as db:
+        assert db.get(File, "retained") is not None
+        assert db.query(ChatFile).filter_by(chat_id="source").count() == 1
+
+
+def test_delete_or_unshare_during_preparation_cannot_resurrect_a_share(
+    sharing, monkeypatch
+):
+    first = share(sharing)
+    preparing = chat_sharing.prepare_shared_snapshot
+
+    async def revoke(*args):
+        result = await preparing(*args)
+        assert Chats.delete_shared_chat_by_chat_id("source")
+        return result
+
+    monkeypatch.setattr(chat_sharing, "prepare_shared_snapshot", revoke)
+    assert sharing.client.post("/api/v1/chats/source/share").status_code == 409
+    assert sharing.client.get(f"/api/v1/chats/share/{first['id']}").status_code == 401
+    with sharing.database() as db:
+        assert db.get(Chat, "source").share_id is None
+
+
+def test_shared_clone_detaches_private_snapshot_metadata(sharing):
+    saved = share(sharing)
+    sharing.user.id = "viewer"
+    result = sharing.client.post(f"/api/v1/chats/{saved['id']}/clone/shared")
+    assert result.status_code == 200, result.text
+    assert result.json()["meta"] == {} and result.json()["folder_id"] is None
+    assert "shared_snapshot" not in result.json()["chat"]
+    assert "harness_session_id" not in result.json()["chat"]
+
+
+@pytest.mark.parametrize("operation", ["revoke", "unshare_all", "delete_source"])
+def test_captured_workspace_bytes_are_frozen_and_cleanup_tracks_only_the_copy(
+    sharing, monkeypatch, operation
+):
+    from open_webui.routers import dsh_web
+
+    data = {"bytes": b"original artifact"}
+
+    async def download(*_args):
+        async def chunks():
+            yield data["bytes"]
+
+        return StreamingResponse(chunks(), media_type="text/plain")
+
+    monkeypatch.setattr(dsh_web, "download_dsh_chat_workspace_file", download)
+    sharing.rpc.return_value = {
+        "events": text_history(
+            "[Artifact](/api/v1/dsh/chats/source/_wangh/workspace/download?path=report.txt)"
+        ),
+        "hasMore": False,
+    }
+    saved = share(sharing)
+    with sharing.database() as db:
+        asset = next(
+            iter(db.get(Chat, saved["id"]).meta["shared_snapshot"]["assets"].values())
+        )
+        copied_id = asset["file_id"]
+        assert db.get(File, copied_id).meta["data"]["chat_id"] == saved["id"]
+    data["bytes"] = b"edited later"
+    url = saved["chat"]["history"]["messages"]["a"]["content"].split("](")[1][:-1]
+    sharing.user.id = "viewer"
+    assert sharing.client.get(url).content == b"original artifact"
+    sharing.user.id = "owner"
+    if operation == "revoke":
+        assert sharing.client.delete("/api/v1/chats/source/share").json() is True
+    elif operation == "unshare_all":
+        assert Chats.unshare_all_chats_by_user_id("owner")
+    else:
+        assert Chats.delete_chat_by_id_and_user_id("source", "owner")
+    assert sharing.client.get(url).status_code == 404
+    with sharing.database() as db:
+        assert db.get(File, copied_id) is None
+        assert db.query(CleanupJob).filter_by(kind="file").count() == 1
+        if operation != "delete_source":
+            assert db.get(Chat, "source") is not None
+
+
+@pytest.mark.parametrize("operation", ["revoke", "unshare_all", "delete_source"])
+def test_owner_original_without_source_link_is_never_deleted_by_sharing(
+    sharing, operation
+):
+    original = sharing.path / "original.txt"
+    original.write_bytes(b"owner original")
+    with sharing.database() as db:
+        db.add(
+            File(
+                id="original",
+                user_id="owner",
+                filename="original.txt",
+                path=str(original),
+                meta={"name": "original.txt", "content_type": "text/plain", "size": 14},
+            )
+        )
+        db.commit()
+    sharing.rpc.return_value = {
+        "events": text_history("[Download](/api/v1/files/original/content)"),
+        "hasMore": False,
+    }
+    saved = share(sharing)
+    with sharing.database() as db:
+        assert (
+            db.query(ChatFile).filter_by(chat_id="source", file_id="original").count()
+            == 0
+        )
+        assert (
+            db.query(ChatFile)
+            .filter_by(chat_id=saved["id"], file_id="original")
+            .count()
+            == 1
+        )
+    if operation == "revoke":
+        assert sharing.client.delete("/api/v1/chats/source/share").json() is True
+    elif operation == "unshare_all":
+        assert Chats.unshare_all_chats_by_user_id("owner")
+    else:
+        assert Chats.delete_chat_by_id_and_user_id("source", "owner")
+    with sharing.database() as db:
+        assert db.get(File, "original") is not None
+        assert db.query(CleanupJob).filter_by(kind="file").count() == 0
+    assert original.read_bytes() == b"owner original"
+
+
+def test_overlapping_updates_clean_the_actual_replaced_version(sharing):
+    import asyncio
+
+    saved = share(sharing)
+    share_id = saved["id"]
+    versions = {}
+    with sharing.database() as db:
+        for label in ("A", "B"):
+            path = sharing.path / label
+            path.write_bytes(label.encode())
+            db.add(
+                File(
+                    id=label,
+                    user_id="shared-source",
+                    filename=label,
+                    path=str(path),
+                    data={
+                        "shared_snapshot": True,
+                        "source_chat_id": "source",
+                        "owning_share_id": share_id,
+                    },
+                    meta={},
+                )
+            )
+            versions[label] = {
+                "shared_snapshot": {
+                    "version": 1,
+                    "source_chat_id": "source",
+                    "share_id": share_id,
+                    "assets": {
+                        label: {
+                            "kind": "stored_file",
+                            "file_id": label,
+                            "owned_copy": True,
+                        }
+                    },
+                }
+            }
+        db.commit()
+    # Both callers prepared against the same share id; commit order defines
+    # which assets become obsolete, not their earlier metadata reads.
+    first, previous = Chats.save_shared_chat_snapshot(
+        "source", "owner", share_id, share_id, saved["chat"], versions["A"]
+    )
+    second, replaced = Chats.save_shared_chat_snapshot(
+        "source", "owner", share_id, share_id, saved["chat"], versions["B"]
+    )
+    assert first.id == second.id == share_id
+    assert replaced == versions["A"] and previous != replaced
+    asyncio.run(chat_sharing.cleanup_shared_snapshot_assets(replaced))
+    with sharing.database() as db:
+        assert db.get(File, "A") is None
+        assert db.get(File, "B") is not None
+    assert not (sharing.path / "A").exists()
+    assert (sharing.path / "B").read_bytes() == b"B"

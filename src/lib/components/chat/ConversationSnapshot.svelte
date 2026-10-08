@@ -89,6 +89,7 @@
 						{:else}
 							<FileItem
 								item={file}
+								modal={file.type === 'workspace_file'}
 								url={file.url}
 								name={file.name}
 								type={file.type}
@@ -153,11 +154,26 @@
 								editCodeBlock={false}
 							/>
 						</div>{/if}
-					{#each tool.files ?? [] as file}<Image
-							src={imageUrl(file)}
-							alt={file.name ?? ''}
-							imageClassName="max-h-96 max-w-full rounded-lg"
-						/>{/each}
+					{#each tool.files ?? [] as file}
+						{#if isImageAttachment(file)}
+							<Image
+								src={imageUrl(file)}
+								alt={file.name ?? ''}
+								imageClassName="max-h-96 max-w-full rounded-lg"
+							/>
+						{:else}
+							<FileItem
+								item={file}
+								modal={file.type === 'workspace_file'}
+								url={file.url}
+								name={file.name}
+								type={file.type}
+								size={file.size}
+								small={true}
+								className="w-60 max-w-full"
+							/>
+						{/if}
+					{/each}
 				</details>
 			{/each}
 

@@ -4,9 +4,16 @@ from urllib.parse import quote
 
 
 def native_conversation_messages(
-    chat_id: str, entries: list[dict], *, attachment_base_url: str | None = None
+    chat_id: str,
+    entries: list[dict],
+    *,
+    attachment_base_url: str | None = None,
+    include_file_references: bool = False,
 ) -> list[dict]:
-    attachment_base_url = attachment_base_url or f"/api/v1/chats/admin/{quote(chat_id, safe='')}/attachments"
+    attachment_base_url = (
+        attachment_base_url
+        or f"/api/v1/chats/admin/{quote(chat_id, safe='')}/attachments"
+    )
     messages = []
     steps = {}
     original_responses = {}
@@ -43,13 +50,30 @@ def native_conversation_messages(
                 reasoning.append(block.get("text", ""))
             elif kind == "image":
                 image = block["attachment"]
-                files.append(
-                    {
-                        "type": "image",
-                        "name": image.get("name", ""),
-                        "url": f"{attachment_base_url}/{quote(image['attachmentId'], safe='')}",
-                    }
-                )
+                file = {
+                    "type": "image",
+                    "name": image.get("name", ""),
+                    "url": f"{attachment_base_url}/{quote(image['attachmentId'], safe='')}",
+                }
+                if include_file_references:
+                    file.update(
+                        native_image_ref=image,
+                        size=image.get("bytes"),
+                        meta={"content_type": image.get("mediaType")},
+                    )
+                files.append(file)
+            elif kind == "file" and include_file_references:
+                from open_webui.utils.dsh_file_attachments import native_file_reference
+
+                if (ref := native_file_reference(block.get("attachment"))) is not None:
+                    files.append(
+                        {
+                            "type": "workspace_file",
+                            "name": ref["name"],
+                            "size": ref["bytes"],
+                            "native_file_ref": ref,
+                        }
+                    )
             elif kind == "tool-result":
                 nested = content(block.get("content", []))
                 text.append(nested["content"])
