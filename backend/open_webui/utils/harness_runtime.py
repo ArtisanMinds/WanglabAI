@@ -1413,8 +1413,26 @@ def _dsh_profile_sources(value: Any) -> list[dict]:
     return sources
 
 
+def _user_reading_image_pixel_budget(user) -> Optional[int]:
+    """Resolve the account's reading-copy budget from saved UI preferences."""
+
+    settings = getattr(user, "settings", None)
+    if hasattr(settings, "model_dump"):
+        settings = settings.model_dump()
+    ui = _as_dict(_as_dict(settings).get("ui"))
+    if ui.get("imageCompression") is False:
+        return None
+    size = ui.get("imageCompressionSize", 480)
+    if isinstance(size, dict):
+        width, height = size.get("width"), size.get("height")
+        size = width if type(width) is int and type(height) is int and width == height else 480
+    if type(size) is not int or size not in {320, 480, 640}:
+        size = 480
+    return size * size
+
+
 def _dsh_profile_overrides(
-    model: dict, connection: Optional[dict] = None
+    model: dict, connection: Optional[dict] = None, *, user=None
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Project DSH controls and the synchronous image policy into the native route.
 
@@ -1422,7 +1440,8 @@ def _dsh_profile_overrides(
     it.  The return value is ``(route_overrides, model_overrides)`` and is
     intentionally JSON-shaped so DSH remains the validation/dispatch owner.
     Unknown WangH/OpenWebUI fields are never copied into the DSH settings
-    namespace.
+    namespace. Account reading preferences are projected only when ``user``
+    is supplied; shared catalog callers omit it.
     """
 
     route: dict[str, Any] = {}
@@ -1488,6 +1507,11 @@ def _dsh_profile_overrides(
         route.setdefault("streamIdleTimeoutMs", IMAGE_RELAY_TIMEOUT_MS)
         route.setdefault("timeoutMs", IMAGE_RELAY_TIMEOUT_MS)
         route.setdefault("retryPolicy", {"mode": "normal", "maxRetries": 0})
+    elif user is not None:
+        # Pi derives reading copies by pixel area, preserving stored originals.
+        budget = _user_reading_image_pixel_budget(user)
+        if budget is not None:
+            route["requestImagePixelBudget"] = budget
     return route, model_fields
 
 
@@ -1793,10 +1817,10 @@ class HarnessClient:
         client_id, separator, event_id = rpc_id.partition(":")
         if not separator or not client_id or not event_id:
             raise HarnessRuntimeError("Harness interaction correlation is invalid")
-        await self.rpc("$events/result", {
+        await self.rpc("$events/result", {"args": {
             "clientId": client_id, "eventId": event_id,
             "outcome": {"kind": "result", "value": value},
-        }, attempts=1)
+        }}, attempts=1)
         return {"accepted": True}
 
     async def reset_streams(self) -> None:
@@ -2588,8 +2612,10 @@ class HarnessRunExecutor:
         # Reasoning metadata is never copied from OpenWebUI.  DSH resolves the
         # exact catalog provider/model above and asks its adapter for efforts
         # and the default at session.models/selectModel time.
+        # Capture one persisted preference snapshot for this run and its children.
+        reading_user = await asyncio.to_thread(Users.get_user_by_id, self.user.id) or self.user
         dsh_route_overrides, dsh_model_overrides = _dsh_profile_overrides(
-            self.model, getattr(self, "connection", None)
+            self.model, getattr(self, "connection", None), user=reading_user
         )
         # Model-level controls stay on the model entry so DSH can apply them
         # only to this run's selected model.  Route-level controls are merged
@@ -2679,7 +2705,7 @@ class HarnessRunExecutor:
             flash_catalog_id = _catalog_model_id(flash_model, flash_id)
             flash_input = _declared_input_modalities(flash_model)
             flash_route_overrides, flash_model_overrides = _dsh_profile_overrides(
-                flash_model
+                flash_model, user=reading_user
             )
             flash_entry: dict[str, Any] = {
                 "id": _HARNESS_FLASH_MODEL_ID,

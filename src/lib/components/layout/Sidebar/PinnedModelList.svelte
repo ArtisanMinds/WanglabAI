@@ -29,7 +29,12 @@
 					pinnedModels.splice(newIndex, 0, modelId);
 
 					settings.set({ ...$settings, pinnedModels: pinnedModels });
-					await updateUserSettings(localStorage.token, { ui: $settings });
+					await updateUserSettings(localStorage.token, {
+						ui: {
+							pinnedModels: $settings.pinnedModels,
+							modelPreferencesVersion: $settings.modelPreferencesVersion
+						}
+					});
 				}
 			});
 		}
@@ -47,7 +52,12 @@
 		if (validModels.length !== modelIds.length) {
 			pinnedModels = validModels;
 			settings.set({ ...$settings, pinnedModels: validModels });
-			await updateUserSettings(localStorage.token, { ui: $settings });
+			await updateUserSettings(localStorage.token, {
+				ui: {
+					pinnedModels: $settings.pinnedModels,
+					modelPreferencesVersion: $settings.modelPreferencesVersion
+				}
+			});
 		}
 	};
 
@@ -59,7 +69,12 @@
 			pinnedModels = defaultPinnedModels.filter((id) => $models.find((model) => model.id === id));
 
 			settings.set({ ...$settings, pinnedModels });
-			await updateUserSettings(localStorage.token, { ui: $settings });
+			await updateUserSettings(localStorage.token, {
+				ui: {
+					pinnedModels: $settings.pinnedModels,
+					modelPreferencesVersion: $settings.modelPreferencesVersion
+				}
+			});
 		}
 
 		// Auto-unpin hidden or deleted models
@@ -99,7 +114,12 @@
 					? () => {
 							const pinnedModels = $settings.pinnedModels.filter((id) => id !== modelId);
 							settings.set({ ...$settings, pinnedModels });
-							updateUserSettings(localStorage.token, { ui: $settings });
+							updateUserSettings(localStorage.token, {
+								ui: {
+									pinnedModels: $settings.pinnedModels,
+									modelPreferencesVersion: $settings.modelPreferencesVersion
+								}
+							});
 						}
 					: null}
 			/>

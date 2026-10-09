@@ -11,6 +11,11 @@ const receipt = (cost = '1.05') => ({ state: 'pending', turn: 0, active: false, 
   turnOptions: { '0': { model: 'model-a', reasoningEffort: 'high' } },
 })
 const binding = (): Pick<SessionBinding, 'eventSource'> => ({ eventSource: new MutableSessionEventSource() })
+function subscribedSource(binding: Pick<SessionBinding, 'eventSource'>): BillingSource {
+  const source = new BillingSource(binding)
+  source.subscribe(() => {})
+  return source
+}
 function embedded() {
   vi.stubGlobal('__DSH_EMBEDDED__', true); vi.stubGlobal('__DSH_STORAGE_NAMESPACE__', 'account-a')
   const base = document.createElement('base'); base.href = 'http://localhost/chats/a/'; document.head.append(base)
@@ -56,11 +61,111 @@ describe('receipt statistics', () => {
     expect(() => billingSummary({ ...receipt(), modelCosts: { 'model-a': 'NaN' } })).toThrow('Invalid billing response')
     expect(() => billingSummary({ ...receipt(), modelCosts: { 'model-a': '-1' } })).toThrow('Invalid billing response')
   })
+  it('reads only while a viewer subscribes and refreshes retained receipts on return', async () => {
+    vi.useFakeTimers(); embedded()
+    const fetch = vi.fn(async () => new Response(JSON.stringify(receipt())))
+    vi.stubGlobal('fetch', fetch)
+    const eventSource = new MutableSessionEventSource()
+    const source = new BillingSource({ eventSource })
+    try {
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(fetch).not.toHaveBeenCalled()
+      const leave = source.subscribe(() => {})
+      await vi.advanceTimersByTimeAsync(0)
+      const retained = source.getSnapshot()
+      expect(retained).toMatchObject({ state: 'pending', turnCost: '1.05' })
+      leave(); leave()
+      expect(vi.getTimerCount()).toBe(0)
+      eventSource.append({ type: 'event', event: { type: 'turn/end', seq: SessionSeq(1), time: 1,
+        data: { turn: 1, reason: { kind: 'completed' } } } })
+      await vi.advanceTimersByTimeAsync(1_200_000)
+      expect(fetch).toHaveBeenCalledOnce()
+      expect(source.getSnapshot()).toBe(retained)
+      fetch.mockImplementation(async () => new Response(JSON.stringify({ ...receipt('2.10'), state: 'settled' })))
+      const leaveAgain = source.subscribe(() => {})
+      expect(source.getSnapshot()).toBe(retained)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(fetch).toHaveBeenCalledTimes(2)
+      expect(source.getSnapshot()).toMatchObject({ state: 'settled', turnCost: '2.10' })
+      leaveAgain()
+    } finally { source.dispose() }
+  })
+  it('keeps the shared reader until its last viewer leaves', async () => {
+    vi.useFakeTimers(); embedded()
+    const fetch = vi.fn(async () => new Response(JSON.stringify(receipt())))
+    vi.stubGlobal('fetch', fetch)
+    const source = new BillingSource(binding())
+    try {
+      const leaveFirst = source.subscribe(() => {})
+      const leaveLast = source.subscribe(() => {})
+      await vi.advanceTimersByTimeAsync(0)
+      expect(fetch).toHaveBeenCalledOnce()
+      leaveFirst()
+      await vi.advanceTimersByTimeAsync(6000)
+      expect(fetch).toHaveBeenCalledTimes(2)
+      leaveLast()
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(fetch).toHaveBeenCalledTimes(2)
+      expect(vi.getTimerCount()).toBe(0)
+    } finally { source.dispose() }
+  })
+  it('parks a failed read after its last viewer leaves and permits an explicit return', async () => {
+    vi.useFakeTimers(); embedded()
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const fetch = vi.fn(async () => new Response('{}', { status: 503 }))
+    vi.stubGlobal('fetch', fetch)
+    const source = new BillingSource(binding())
+    try {
+      const leave = source.subscribe(() => {})
+      await vi.advanceTimersByTimeAsync(0)
+      leave()
+      await vi.advanceTimersByTimeAsync(1_200_000)
+      expect(fetch).toHaveBeenCalledOnce()
+      expect(vi.getTimerCount()).toBe(0)
+      fetch.mockImplementation(async () => new Response(JSON.stringify({ ...receipt(), state: 'settled' })))
+      source.subscribe(() => {})
+      await vi.advanceTimersByTimeAsync(0)
+      expect(fetch).toHaveBeenCalledTimes(2)
+      expect(source.getSnapshot()).toMatchObject({ state: 'settled' })
+    } finally { source.dispose(); vi.restoreAllMocks() }
+  })
+  it.each([false, true])('handles a returning viewer during a pending read: %s', async (returnBeforeResponse) => {
+    vi.useFakeTimers(); embedded()
+    const responses: Array<(response: Response) => void> = []
+    const fetch = vi.fn(() => new Promise<Response>(resolve => { responses.push(resolve) }))
+    vi.stubGlobal('fetch', fetch)
+    const eventSource = new MutableSessionEventSource()
+    const source = new BillingSource({ eventSource })
+    try {
+      const leave = source.subscribe(() => {})
+      leave()
+      eventSource.append({ type: 'event', event: { type: 'turn/end', seq: SessionSeq(1), time: 1,
+        data: { turn: 1, reason: { kind: 'completed' } } } })
+      if (returnBeforeResponse) source.subscribe(() => {})
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(fetch).toHaveBeenCalledOnce()
+      responses[0]!(new Response(JSON.stringify(receipt())))
+      await vi.advanceTimersByTimeAsync(0)
+      if (!returnBeforeResponse) {
+        expect(vi.getTimerCount()).toBe(0)
+        source.subscribe(() => {})
+      }
+      expect(fetch).toHaveBeenCalledTimes(2)
+      responses[1]!(new Response(JSON.stringify({ ...receipt('2.10'), state: 'settled' })))
+      await vi.advanceTimersByTimeAsync(0)
+      expect(source.getSnapshot()).toMatchObject({ state: 'settled', turnCost: '2.10' })
+      expect(vi.getTimerCount()).toBe(0)
+      source.dispose()
+      source.subscribe(() => {})
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(fetch).toHaveBeenCalledTimes(2)
+    } finally { source.dispose() }
+  })
   it('backs off late receipts and prevents overlapping reads', async () => {
     vi.useFakeTimers(); embedded()
     let settle: ((response: Response) => void) | undefined
     const fetch = vi.fn(() => new Promise<Response>(resolve => { settle = resolve })); vi.stubGlobal('fetch', fetch)
-    const source = new BillingSource(binding())
+    const source = subscribedSource(binding())
     try {
       await vi.advanceTimersByTimeAsync(60_000); expect(fetch).toHaveBeenCalledTimes(1)
       settle!(new Response(JSON.stringify(receipt())))
@@ -74,7 +179,7 @@ describe('receipt statistics', () => {
     const fetch = vi.fn(async () => new Response(JSON.stringify({ ...receipt(), active: true })))
     vi.stubGlobal('fetch', fetch)
     const eventSource = new MutableSessionEventSource()
-    const source = new BillingSource({ eventSource })
+    const source = subscribedSource({ eventSource })
     try {
       await vi.advanceTimersByTimeAsync(300_000)
       expect(fetch.mock.calls.length).toBeLessThanOrEqual(14)
@@ -95,7 +200,7 @@ describe('receipt statistics', () => {
       ? { ...receipt('2.10'), state: 'settled' } : receipt())))
     vi.stubGlobal('fetch', fetch)
     const eventSource = new MutableSessionEventSource()
-    const source = new BillingSource({ eventSource })
+    const source = subscribedSource({ eventSource })
     try {
       await vi.advanceTimersByTimeAsync(0)
       eventSource.append({ type: 'event', event: { type: 'turn/end', seq: SessionSeq(1), time: 1,
@@ -117,7 +222,7 @@ describe('receipt statistics', () => {
     const fetch = vi.fn(async () => new Response(JSON.stringify(receipt())))
     vi.stubGlobal('fetch', fetch)
     const eventSource = new MutableSessionEventSource()
-    const source = new BillingSource({ eventSource })
+    const source = subscribedSource({ eventSource })
     try {
       await vi.advanceTimersByTimeAsync(0)
       eventSource.append({ type: 'event', event: { type: 'turn/end', seq: SessionSeq(1), time: 1,
@@ -142,7 +247,7 @@ describe('receipt statistics', () => {
     const fetch = vi.fn(() => new Promise<Response>(resolve => { responses.push(resolve) }))
     vi.stubGlobal('fetch', fetch)
     const eventSource = new MutableSessionEventSource()
-    const source = new BillingSource({ eventSource })
+    const source = subscribedSource({ eventSource })
     try {
       eventSource.append({ type: 'event', event: { type: 'turn/end', seq: SessionSeq(1), time: 1,
         data: { turn: 1, reason: { kind: 'completed' } } } })
@@ -168,7 +273,7 @@ describe('receipt statistics', () => {
     const fetch = vi.fn(async () => new Response(JSON.stringify(receipt())))
     vi.stubGlobal('fetch', fetch)
     const eventSource = new MutableSessionEventSource()
-    const source = new BillingSource({ eventSource })
+    const source = subscribedSource({ eventSource })
     try {
       await vi.advanceTimersByTimeAsync(0)
       eventSource.append({ type: 'event', event: { type: 'turn/end', seq: SessionSeq(1), time: 1,
@@ -186,7 +291,7 @@ describe('receipt statistics', () => {
     vi.useFakeTimers(); const base = embedded()
     const response = Promise.withResolvers<Response>()
     const fetch = vi.fn(() => response.promise); vi.stubGlobal('fetch', fetch)
-    const source = new BillingSource(binding())
+    const source = subscribedSource(binding())
     if (change === 'conversation') base.href = 'http://localhost/chats/b/'
     else vi.stubGlobal('__DSH_STORAGE_NAMESPACE__', 'account-b')
     response.resolve(new Response(JSON.stringify(receipt())))
@@ -201,7 +306,7 @@ describe('receipt statistics', () => {
     vi.useFakeTimers(); const base = embedded()
     vi.spyOn(console, 'warn').mockImplementation(() => {})
     const fetch = vi.fn(async () => new Response('{}', { status: 503 })); vi.stubGlobal('fetch', fetch)
-    const source = new BillingSource(binding())
+    const source = subscribedSource(binding())
     try {
       await vi.advanceTimersByTimeAsync(120_000); expect(fetch).toHaveBeenCalledTimes(4)
       base.href = 'http://localhost/chats/b/'

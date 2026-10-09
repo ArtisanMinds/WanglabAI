@@ -245,7 +245,7 @@
   /* The start inset is a published variable so a host that pins the surface
      against window chrome (the right sidebar fullscreen under macOS traffic
      lights) can widen it per pane; the fallback is the design's own 10px. */
-  padding: 10px 6px 0 var(--dsh-dockkit-strip-inline-start, 10px);
+  padding: 10px var(--dsh-dockkit-strip-inline-end, 6px) 0 var(--dsh-dockkit-strip-inline-start, 10px);
   touch-action: none;
 }
 
@@ -512,6 +512,7 @@
 /* The geometry of a message's action row button (ui-chat MessageIconActions):
    a 28px circle around a 15px glyph. */
 .iconButton {
+  box-sizing: border-box;
   display: inline-flex;
   flex: none;
   align-items: center;
@@ -530,6 +531,11 @@
 .iconButton svg {
   width: 15px;
   height: 15px;
+}
+
+/* Pinned header controls share the host toolbar's quiet resting ink. */
+.tabStrip .iconButton {
+  color: color-mix(in srgb, var(--dsw-alias-label-primary) 50%, var(--dsw-alias-bg-base));
 }
 
 .iconButton:hover:not(:disabled),

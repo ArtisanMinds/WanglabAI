@@ -22,8 +22,19 @@
 	let lang = $i18n.language;
 	let fileInput: HTMLInputElement;
 	let modifierKey = 'Ctrl';
+	const imageCompressionSizes = [320, 480, 640] as const;
+	$: imageCompressionEnabled = $settings.imageCompression !== false;
 	$: canEditInterface =
 		$user?.role === 'admin' || ($user?.permissions?.settings?.interface ?? true);
+
+	function normalizeImageCompressionSize(value: unknown) {
+		let size = value;
+		if (value && typeof value === 'object') {
+			const dimensions = value as { width?: unknown; height?: unknown };
+			size = dimensions.width === dimensions.height ? dimensions.width : undefined;
+		}
+		return imageCompressionSizes.find((option) => option === size) ?? 480;
+	}
 
 	const displayOptions = [
 		{
@@ -320,6 +331,35 @@
 				</SettingRow>
 			</section>
 		{/if}
+		<section class="space-y-0.5">
+			<h2 class="mb-2 px-2 font-medium">{$i18n.t('Images')}</h2>
+			<SettingRow hover>
+				<SettingLabel
+					id="image-compression-label"
+					label={$i18n.t('Image Compression')}
+					description={$i18n.t('Compress images read by the model proportionally without enlarging smaller images.')}
+				/>
+				<Switch
+					state={imageCompressionEnabled}
+					ariaLabelledbyId="image-compression-label"
+					on:change={(event) => saveSettings({ imageCompression: event.detail })}
+				/>
+			</SettingRow>
+			<SettingRow hover>
+				<SettingLabel id="image-compression-size" label={$i18n.t('Image Compression Size')} />
+				<SegmentedControl labelledby="image-compression-size">
+					{#each imageCompressionSizes as size}
+						<button
+							type="button"
+							disabled={!imageCompressionEnabled}
+							aria-pressed={normalizeImageCompressionSize($settings.imageCompressionSize) === size}
+							on:click={() => saveSettings({ imageCompressionSize: { width: size, height: size } })}
+							>{size}</button
+						>
+					{/each}
+				</SegmentedControl>
+			</SettingRow>
+		</section>
 		<section class="space-y-0.5">
 			<h2 class="mb-2 px-2 font-medium">{$i18n.t('Notifications')}</h2>
 			<SettingRow hover>

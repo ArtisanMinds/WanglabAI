@@ -73,6 +73,8 @@
 				'Paste Large Text as File',
 				'Character threshold',
 				'Background Image',
+				'Image Compression',
+				'Image Compression Size',
 				'High Contrast Mode',
 				'Message display',
 				'Conversation display',

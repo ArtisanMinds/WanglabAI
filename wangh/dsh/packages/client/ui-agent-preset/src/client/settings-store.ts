@@ -63,14 +63,15 @@ export type RosterRead = { ok: true; value: AgentPresetRoster } | { ok: false; e
 
 const EMPTY_ROSTER: AgentPresetRoster = { presets: [] }
 
-/** Apply-owned concurrent roster reads; completed results are never retained. */
+/** Apply-owned roster reads retained until connection or settings invalidation. */
 export interface RosterReader {
-  read(): Promise<RosterRead>
-  invalidate(): void
+  read(this: void): Promise<RosterRead>
+  invalidate(this: void): void
 }
 
 /**
- * Share pending reads within one connection and settings revision.
+ * Share pending and successful reads within one connection and settings revision.
+ * Failed reads are not retained, so the next consumer can retry.
  * @param ctx Browser context carrying the roster Remote.
  * @param generation Current connection identity, checked again at settlement.
  * @returns The reader shared by this plugin's surfaces.
@@ -80,24 +81,27 @@ export function createRosterReader(
   generation: () => number | undefined = () => undefined,
 ): RosterReader {
   let epoch = 0
-  let pending: { generation: number | undefined; promise: Promise<RosterRead> } | undefined
-  const invalidate = (): void => { epoch++; pending = undefined }
+  let shared: { generation: number | undefined; promise: Promise<RosterRead> } | undefined
+  const invalidate = (): void => { epoch++; shared = undefined }
   const read = (): Promise<RosterRead> => {
     const current = generation()
-    if (pending !== undefined && pending.generation !== current) invalidate()
-    if (pending !== undefined) return pending.promise
+    if (shared !== undefined && shared.generation !== current) invalidate()
+    if (shared !== undefined) return shared.promise
     const started = epoch
     const stale = (): boolean => started !== epoch || current !== generation()
     const promise: Promise<RosterRead> = readRoster(ctx).then(
-      result => stale() ? read() : result,
+      (result) => {
+        if (stale()) return read()
+        if (!result.ok && shared?.promise === promise) shared = undefined
+        return result
+      },
       (error: unknown): RosterRead | Promise<RosterRead> => {
         if (stale()) return read()
+        if (shared?.promise === promise) shared = undefined
         return { ok: false, error: error instanceof Error ? error.message : String(error) }
       },
-    ).finally(() => {
-      if (pending?.promise === promise) pending = undefined
-    })
-    pending = { generation: current, promise }
+    )
+    shared = { generation: current, promise }
     return promise
   }
   return { read, invalidate }

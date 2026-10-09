@@ -5,6 +5,7 @@
 	import { banners, config, mobile, showArchivedChats, showSidebar, user } from '$lib/stores';
 
 	import Tooltip from '../common/Tooltip.svelte';
+	import IconButton from '../common/IconButton.svelte';
 	import UserMenu from '$lib/components/layout/Sidebar/UserMenu.svelte';
 	import Banner from '../common/Banner.svelte';
 	import Sidebar from '../icons/Sidebar.svelte';
@@ -50,7 +51,7 @@
 
 		<div class="mx-auto flex w-full max-w-full bg-transparent px-1.5 pt-0.5 md:px-2">
 			<div class="flex w-full max-w-full min-w-0 flex-nowrap items-center">
-				{#if $mobile && !$showSidebar}
+				{#if $mobile && !$showSidebar && !showDshUtilities}
 					<div
 						class="dsh-navbar-sidebar -translate-x-0.5 mr-1 mt-1 self-start flex flex-none items-center text-gray-600 dark:text-gray-400"
 					>
@@ -75,6 +76,36 @@
 				<div
 					class="dsh-navbar-actions flex flex-none flex-nowrap items-center gap-0.5 self-start text-gray-600 dark:text-gray-400"
 				>
+					{#if showDshUtilities}
+						<IconButton
+							label={$i18n.t('Toggle Sidebar')}
+							className="dsh-panel-control"
+							on:click={() => onOpenDshPanel('sidebar')}
+						>
+							<Sidebar className="size-[15px] -scale-x-100" />
+						</IconButton>
+					{/if}
+
+					{#if $mobile && !$showSidebar && showDshUtilities}
+						<div
+							class="dsh-navbar-sidebar -translate-x-0.5 mr-1 mt-1 self-start flex flex-none items-center text-gray-600 dark:text-gray-400"
+						>
+							<Tooltip content={$showSidebar ? $i18n.t('Close Sidebar') : $i18n.t('Open Sidebar')}>
+								<button
+									class=" cursor-pointer flex rounded-lg hover:bg-gray-100 dark:hover:bg-gray-850 transition"
+									aria-label={$i18n.t('Open Sidebar')}
+									on:click={() => {
+										showSidebar.set(!$showSidebar);
+									}}
+								>
+									<div class=" self-center p-1.5">
+										<Sidebar />
+									</div>
+								</button>
+							</Tooltip>
+						</div>
+					{/if}
+
 					{#if $mobile && chat && chat.id}
 						<Tooltip content={$i18n.t('New Chat')}>
 							<button
@@ -89,19 +120,6 @@
 								<div class=" m-auto self-center">
 									<ChatPlus className=" size-4.5" strokeWidth="1.5" />
 								</div>
-							</button>
-						</Tooltip>
-					{/if}
-
-					{#if showDshUtilities}
-						<Tooltip content={$i18n.t('Toggle Sidebar')}>
-							<button
-								type="button"
-								class="flex size-9 shrink-0 items-center justify-center rounded-lg transition hover:bg-gray-50 dark:hover:bg-gray-850"
-								on:click={() => onOpenDshPanel('sidebar')}
-								aria-label={$i18n.t('Toggle Sidebar')}
-							>
-								<Sidebar className="size-5 -scale-x-100" />
 							</button>
 						</Tooltip>
 					{/if}
@@ -210,13 +228,40 @@
 	}
 
 	.dsh-overlay .dsh-navbar-sidebar {
-		order: 1;
+		order: 0;
 		pointer-events: auto;
 	}
 
 	.dsh-overlay .dsh-navbar-actions {
 		order: 2;
 		pointer-events: auto;
+		/* The native strip's 28px controls are centered at y=24px. */
+		transform: translateY(2px);
+		--dsh-control-ink: var(--dsw-alias-label-primary, rgb(15 17 21));
+		--dsh-control-base: var(--dsw-alias-bg-base, #fff);
+		--dsh-control-hover: var(--dsw-alias-interactive-bg-hover, rgb(38 49 72 / 6%));
+	}
+
+	.dsh-overlay :global(.dsh-panel-control) {
+		box-sizing: border-box;
+		width: 28px;
+		height: 28px;
+		padding: 6px;
+		border-radius: 8px;
+		color: color-mix(in srgb, var(--dsh-control-ink) 50%, var(--dsh-control-base));
+		background: transparent;
+	}
+
+	.dsh-overlay :global(.dsh-panel-control:hover),
+	.dsh-overlay :global(.dsh-panel-control:focus-visible) {
+		color: var(--dsh-control-ink);
+		background: var(--dsh-control-hover);
+	}
+
+	:global(.dark) .dsh-overlay .dsh-navbar-actions {
+		--dsh-control-ink: var(--dsw-alias-label-primary, rgb(249 250 251));
+		--dsh-control-base: var(--dsw-alias-bg-base, rgb(21 21 23));
+		--dsh-control-hover: var(--dsw-alias-interactive-bg-hover, rgb(255 255 255 / 8%));
 	}
 
 	.dsh-overlay .navbar-banners {

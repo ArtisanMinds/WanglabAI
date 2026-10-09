@@ -3423,6 +3423,10 @@ def _managed_catalog_profile(model_id: str, model: dict) -> dict:
         relay_base_url = f"{relay_base_url}/v1beta"
 
     route_overrides, model_overrides = _dsh_profile_overrides(model)
+    if not is_image_model(model):
+        # Shared catalog routes carry no account preferences. Reset the prior
+        # model-owned policy; execution binds a separate run-owned route.
+        route_overrides["requestImagePixelBudget"] = 2048 * 2048
     model_profile = {
         "id": model_id,
         "name": str(model.get("name") or model_id).strip() or model_id,
@@ -3562,6 +3566,26 @@ async def rename_dsh_chat_title(
     return normalized
 
 
+def _prepare_managed_model_routes(
+    request: Request, user, *, shared: bool
+) -> tuple[dict[str, dict], str]:
+    """Read current catalog policy and encode the complete native route signature."""
+
+    authorized = (
+        _managed_model_catalog(request)
+        if shared
+        else _authorized_model_catalog(request, user)
+    )
+    expected = {
+        managed_dsh_provider_name(model_id): _managed_catalog_profile(model_id, model)
+        for model_id, model in authorized.items()
+    }
+    signature = json.dumps(
+        expected, ensure_ascii=True, sort_keys=True, separators=(",", ":")
+    )
+    return expected, signature
+
+
 async def _sync_managed_model_routes(
     request: Request,
     user,
@@ -3580,17 +3604,8 @@ async def _sync_managed_model_routes(
             agent_session=context.session,
         )
     shared = target.policy_id == "shared-dsh"
-    authorized = (
-        _dedupe_model_aliases(await asyncio.to_thread(_managed_model_catalog, request))
-        if shared
-        else await asyncio.to_thread(_authorized_model_catalog, request, user)
-    )
-    expected = {
-        managed_dsh_provider_name(model_id): _managed_catalog_profile(model_id, model)
-        for model_id, model in authorized.items()
-    }
-    signature = json.dumps(
-        expected, ensure_ascii=True, sort_keys=True, separators=(",", ":")
+    expected, signature = await asyncio.to_thread(
+        _prepare_managed_model_routes, request, user, shared=shared
     )
     loop_id = id(asyncio.get_running_loop())
     lock_key = (
@@ -7091,9 +7106,15 @@ async def _proxy_http(
                 raise ValueError("DSH Remote method does not match its path")
             if wire_path == "api/$events/result":
                 payload = wire_envelope.get("payload")
-                if not isinstance(payload, dict):
+                if not isinstance(payload, dict) or set(payload) != {"args"}:
                     raise ValueError("Invalid DSH interaction result")
-                key = (str(user.id), context.chat_id if context is not None else "", str(payload.get("clientId")), str(payload.get("eventId")))
+                args = payload["args"]
+                if not isinstance(args, dict) or set(args) != {"clientId", "eventId", "outcome"}:
+                    raise ValueError("Invalid DSH interaction result")
+                client_id, event_id = args["clientId"], args["eventId"]
+                if not isinstance(client_id, str) or not client_id or not isinstance(event_id, str) or not event_id:
+                    raise ValueError("Invalid DSH interaction correlation")
+                key = (str(user.id), context.chat_id if context is not None else "", client_id, event_id)
                 owner = _dsh_event_results.pop(key, None)
                 if owner is None or owner.pending.pop(key[3], None) is None:
                     raise ValueError("This interaction does not belong to the current chat")

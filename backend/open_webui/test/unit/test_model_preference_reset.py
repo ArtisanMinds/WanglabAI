@@ -1,6 +1,7 @@
 import asyncio
 from types import SimpleNamespace
 
+import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 
@@ -12,6 +13,40 @@ from open_webui.models.users import (
     UserSettings,
 )
 from open_webui.routers import dsh_web, users
+
+
+@pytest.mark.parametrize("model_key", ["models", "pinnedModels"])
+@pytest.mark.parametrize("model_tab_first", [False, True])
+def test_tabs_merge_model_and_personal_ui_changes(monkeypatch, model_key, model_tab_first):
+    engine = create_engine("sqlite:///:memory:")
+    User.__table__.create(engine)
+    monkeypatch.setattr("open_webui.internal.db.DATABASE_ENABLE_SESSION_SHARING", True)
+    initial_ui = {
+        "modelPreferencesVersion": MODEL_PREFERENCES_VERSION,
+        "models": ["old-default"], "pinnedModels": ["old-pin"],
+        "modelOrder": ["old-pin", "other"], "theme": "dark",
+        "imageCompression": True, "imageCompressionSize": {"width": 480, "height": 480},
+    }
+    with Session(engine) as db:
+        db.add(User(id="member", email="member@example.test", name="Member", role="user",
+                    created_at=1, updated_at=1, last_active_at=1, settings={
+                        "ui": initial_ui,
+                        "wangh": {"reasoning_efforts": {"model": "high"}},
+                    }))
+        db.commit()
+        stale_tab = UserModel.model_validate(db.get(User, "member"))
+        model_delta = {model_key: ["new-choice"], "modelPreferencesVersion": MODEL_PREFERENCES_VERSION}
+        personal_delta = {"imageCompression": False, "imageCompressionSize": {"width": 640, "height": 640}, "theme": "light"}
+        changes = [model_delta, personal_delta] if model_tab_first else [personal_delta, model_delta]
+        for delta in changes:
+            asyncio.run(users.update_user_settings_by_session_user(
+                SimpleNamespace(), UserSettings(ui=delta), stale_tab, db,
+            ))
+        persisted = UserModel.model_validate(db.get(User, "member")).settings
+        expected_ui = {**initial_ui, **model_delta, **personal_delta, **users.FORCED_TRUE_UI_SETTINGS}
+        assert persisted.ui == expected_ui
+        assert persisted.wangh == {"reasoning_efforts": {"model": "high"}}
+    engine.dispose()
 
 
 def test_retired_desktop_notifications_cannot_be_returned_or_saved_again(monkeypatch):

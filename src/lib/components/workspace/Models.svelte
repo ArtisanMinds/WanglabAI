@@ -175,7 +175,12 @@
 		}
 
 		settings.set({ ...$settings, pinnedModels: pinnedModels });
-		await updateUserSettings(localStorage.token, { ui: $settings });
+		await updateUserSettings(localStorage.token, {
+			ui: {
+				pinnedModels: $settings.pinnedModels,
+				modelPreferencesVersion: $settings.modelPreferencesVersion
+			}
+		});
 	};
 
 	onMount(async () => {

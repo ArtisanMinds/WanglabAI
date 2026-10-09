@@ -62,6 +62,8 @@ A tab's `kind` is an opaque string. Seeded tabs are factories (`DockControllerOp
 
 `DockSurface` is the docked area for the separate recursive renderer. Chrome around it — a rail, a collapsed presentation, any history controls — belongs to the embedder, which reads `state.expanded` and decides; the kit ships no undo/redo control of its own. Surface-wide controls the embedder does want on the surface go through the `chrome` prop, which the kit places at the far end of the top-right pane's tab strip (the last child of every row split, the first of every column split), so a surface needs no header row of its own. `FloatLayer` owns its own gestures and positions panels in viewport coordinates, so it may be mounted anywhere, including a portal. Both float renderers keep the header at least 20px below the Windows caption (20px below the viewport top in native fullscreen), including newly opened and restored panels. Dragging and resizing start at the displayed position.
 
+Embedders can reserve space around a tab strip through `--dsh-dockkit-strip-inline-start` and `--dsh-dockkit-strip-inline-end`; their defaults are 10px and 6px. Scope these variables to the affected strip when host controls overlap it.
+
 <a id="interaction-rules-worth-keeping"></a>
 ## Interaction rules worth keeping
 

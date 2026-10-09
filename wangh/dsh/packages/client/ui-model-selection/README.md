@@ -51,7 +51,7 @@ The composer replaces the model and effort text with the Models icon when the ex
 
 ### Unroutable sessions
 
-Catalog availability does not block sending with a saved selection; request execution reports missing credentials or unavailable models. Refreshes and refresh failures retain the last displayed selection and groups. A Host reset clears that display. A planned embedded chat switch retains the loaded catalog only when the host-provided user cache key and authorized-directory revision both match; missing metadata, a pending refresh, or connection recovery clears it. Sign-out hides the account provider from the picker while preserving the saved provider/model ID and reasoning effort. Signing in restores the catalog name when that model is available again. Existing session logs remain unchanged.
+Catalog availability does not block sending with a saved selection; request execution reports missing credentials or unavailable models. Refreshes and refresh failures retain the last displayed selection and groups. A Host reset clears that display. A planned embedded chat switch retains the loaded or in-flight catalog when the host-provided user cache key and authorized-directory revision both match. A retained read that fails retries once on the current connected target; provider and credential updates still invalidate older results. Missing metadata or connection recovery clears the catalog. Sign-out hides the account provider from the picker while preserving the saved provider/model ID and reasoning effort. Signing in restores the catalog name when that model is available again. Existing session logs remain unchanged.
 
 ### Selection failures
 

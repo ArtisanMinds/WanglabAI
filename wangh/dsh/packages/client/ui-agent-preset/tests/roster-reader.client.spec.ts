@@ -9,7 +9,7 @@ const reply = (id: string): { ok: true; value: AgentPresetRoster } => ({
 })
 
 describe('shared preset roster reads', () => {
-  it('shares one pending request across all surfaces and reads again after settlement', async () => {
+  it('shares one request across concurrent and later surfaces in the same generation', async () => {
     const response = Promise.withResolvers<ReturnType<typeof reply>>()
     const list = vi.fn(() => response.promise)
     const ctx = { remote: { agentPresets: { list } } } as never
@@ -24,7 +24,20 @@ describe('shared preset roster reads', () => {
     expect(settings.store.getSnapshot().options).toEqual([{ id: 'standard' }])
     expect(section.store.getSnapshot().rows[0]?.id).toBe('standard')
     expect(seat.store.getSnapshot().current).toBe('standard')
-    await reader.read()
+    await Promise.all([settings.load(), section.load(), seat.load()])
+    expect(list).toHaveBeenCalledOnce()
+  })
+
+  it.each(['settings', 'generation'] as const)('discards a completed roster after %s changes', async (change) => {
+    const list = vi.fn().mockResolvedValueOnce(reply('old-account')).mockResolvedValue(reply('current-account'))
+    let generation = 1
+    const reader = createRosterReader({ remote: { agentPresets: { list } } } as never, () => generation)
+    await expect(reader.read()).resolves.toEqual(reply('old-account'))
+    if (change === 'settings') reader.invalidate()
+    else generation++
+    const reads = [reader.read(), reader.read()]
+    await expect(Promise.all(reads)).resolves.toEqual([reply('current-account'), reply('current-account')])
+    await expect(reader.read()).resolves.toEqual(reply('current-account'))
     expect(list).toHaveBeenCalledTimes(2)
   })
 
@@ -62,22 +75,37 @@ describe('shared preset roster reads', () => {
     expect(list).toHaveBeenCalledTimes(2)
   })
 
-  it('discards stale failures and permits retries after a current failure', async () => {
+  it.each(['settings', 'generation'] as const)('discards stale failures after %s changes and permits retries', async (change) => {
     const old = Promise.withResolvers<ReturnType<typeof reply>>()
     const list = vi.fn().mockReturnValueOnce(old.promise).mockRejectedValueOnce(new Error('offline')).mockResolvedValue(reply('new'))
-    const reader = createRosterReader({ remote: { agentPresets: { list } } } as never)
+    let generation = 1
+    const reader = createRosterReader({ remote: { agentPresets: { list } } } as never, () => generation)
     const pending = reader.read()
-    reader.invalidate()
+    if (change === 'settings') reader.invalidate()
+    else generation++
     old.reject(new Error('old connection'))
     await expect(pending).resolves.toEqual({ ok: false, error: 'offline' })
     await expect(reader.read()).resolves.toEqual(reply('new'))
     expect(list).toHaveBeenCalledTimes(3)
   })
 
+  it('retries a refused roster read without retaining the failure', async () => {
+    const list = vi.fn().mockResolvedValueOnce({
+      ok: false, error: { code: 'gateway/internal', message: 'offline' },
+    }).mockResolvedValue(reply('new'))
+    const reader = createRosterReader({ remote: { agentPresets: { list } } } as never)
+    await expect(reader.read()).resolves.toEqual({ ok: false, error: 'offline' })
+    await expect(reader.read()).resolves.toEqual(reply('new'))
+    await expect(reader.read()).resolves.toEqual(reply('new'))
+    expect(list).toHaveBeenCalledTimes(2)
+  })
+
   it('does not share requests between plugin instances', async () => {
     const list = vi.fn().mockResolvedValue(reply('standard'))
     const ctx = { remote: { agentPresets: { list } } } as never
-    await Promise.all([createRosterReader(ctx).read(), createRosterReader(ctx).read()])
+    const readers = [createRosterReader(ctx), createRosterReader(ctx)]
+    await Promise.all(readers.map(reader => reader.read()))
+    await Promise.all(readers.map(reader => reader.read()))
     expect(list).toHaveBeenCalledTimes(2)
   })
 })

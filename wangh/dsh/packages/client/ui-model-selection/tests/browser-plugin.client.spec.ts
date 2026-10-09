@@ -65,7 +65,7 @@ const GROUPS = [{
 }]
 
 /** Boot the plugin over fake faces + a stateful fake host (current moves on selectModel). */
-async function bench(locale: 'zh' | 'en' = 'zh', connected = true, catalogGate?: Promise<void>) {
+async function bench(locale: 'zh' | 'en' = 'zh', connected = true, catalogGate?: Promise<void> | (() => Promise<void>)) {
   const ctx = new Context()
   const connection = createSnapshotStore<{ id: number } | undefined>(connected ? { id: 1 } : undefined)
   ctx.provide('connection', { generation: connection } as never)
@@ -91,7 +91,8 @@ async function bench(locale: 'zh' | 'en' = 'zh', connected = true, catalogGate?:
           failures: [],
         },
       }
-      return catalogGate === undefined ? Promise.resolve(response) : catalogGate.then(() => response)
+      const gate = typeof catalogGate === 'function' ? catalogGate() : catalogGate
+      return gate === undefined ? Promise.resolve(response) : gate.then(() => response)
     },
     selectModel: (payload: { sessionId: SessionId; provider: string; model: string; reasoningEffort?: string }) => {
       calls.select += 1
@@ -276,7 +277,7 @@ describe('ui-model-selection dual entry', () => {
   })
 
   it('shares a pre-readiness pending catalog and accepts its matching selection projection', async () => {
-    const response = Promise.withResolvers<void>()
+    const response = Promise.withResolvers<undefined>()
     const b = await bench('zh', false, response.promise)
     try {
       b.mint('pending')
@@ -287,13 +288,150 @@ describe('ui-model-selection dual entry', () => {
       expect(b.calls.models).toBe(1)
       expect(directory.store.getSnapshot()).toMatchObject({ status: 'loading', current: null })
       b.setProjected(sid('pending'), { lastUsed: null, next: { provider: 'deepseek-official', model: 'deepseek-v4-pro' } })
-      response.resolve()
+      response.resolve(undefined)
       await loading
       expect(directory.store.getSnapshot()).toMatchObject({
         status: 'ready', current: { provider: 'deepseek-official', model: 'deepseek-v4-pro' },
       })
       expect(b.calls.models).toBe(1)
-    } finally { response.resolve(); await b.ctx.fiber.dispose() }
+    } finally { response.resolve(undefined); await b.ctx.fiber.dispose() }
+  })
+
+  it('finishes one pending authorized catalog after its original Session and connection are replaced', async () => {
+    vi.stubGlobal('__DSH_EMBEDDED__', true)
+    vi.stubGlobal('__DSH_MODEL_DIRECTORY_CACHE_KEY__', 'owner-a')
+    vi.stubGlobal('__DSH_MODEL_DIRECTORY_REVISION__', 'authorized-directory-a')
+    const response = Promise.withResolvers<undefined>()
+    const b = await bench('zh', true, response.promise)
+    try {
+      const previous = b.mint('a')
+      const loading = b.ctx.modelDirectories.directoryFor(sid('a')).load()
+      b.connection.set(undefined)
+      await previous.fiber.dispose()
+      b.mint('b')
+      b.setProjected(sid('b'), { lastUsed: null, next: { provider: 'deepseek-official', model: 'deepseek-v4-pro' } })
+      b.connection.set({ id: 2 })
+      b.ctx.emit('connection/reset', 'embedded-target')
+      const directory = b.ctx.modelDirectories.directoryFor(sid('b'))
+      const replacement = directory.load()
+      expect(b.calls.models).toBe(1)
+      response.resolve(undefined)
+      await Promise.all([loading, replacement])
+      expect(directory.store.getSnapshot()).toMatchObject({
+        status: 'ready', current: { provider: 'deepseek-official', model: 'deepseek-v4-pro' }, groups: GROUPS,
+      })
+      expect(b.calls.models).toBe(1)
+    } finally { response.resolve(undefined); await b.ctx.fiber.dispose(); vi.unstubAllGlobals() }
+  })
+
+  it.each([
+    new Error('old route offline'),
+    new DOMException('old route aborted', 'AbortError'),
+  ])('recovers a preserved catalog rejected with $name after the planned switch', async (failure) => {
+    vi.stubGlobal('__DSH_EMBEDDED__', true)
+    vi.stubGlobal('__DSH_MODEL_DIRECTORY_CACHE_KEY__', 'owner-a')
+    vi.stubGlobal('__DSH_MODEL_DIRECTORY_REVISION__', 'authorized-directory-a')
+    const response = Promise.withResolvers<undefined>()
+    const gates = [response.promise]
+    const b = await bench('zh', true, () => gates.shift() ?? Promise.resolve())
+    try {
+      b.mint('b')
+      b.connection.set(undefined)
+      b.connection.set({ id: 2 })
+      b.ctx.emit('connection/reset', 'embedded-target')
+      const directory = b.ctx.modelDirectories.directoryFor(sid('b'))
+      const pending = directory.load()
+      expect(b.calls.models).toBe(1)
+      response.reject(failure)
+      await expect(pending).rejects.toThrow(failure.message)
+      await vi.waitFor(() => { expect(directory.store.getSnapshot().status).toBe('ready') })
+      expect(b.calls.models).toBe(2)
+    } finally { response.resolve(undefined); await b.ctx.fiber.dispose(); vi.unstubAllGlobals() }
+  })
+
+  it('ends loading when both the preserved read and its one replacement fail', async () => {
+    vi.stubGlobal('__DSH_EMBEDDED__', true)
+    vi.stubGlobal('__DSH_MODEL_DIRECTORY_CACHE_KEY__', 'owner-a')
+    vi.stubGlobal('__DSH_MODEL_DIRECTORY_REVISION__', 'authorized-directory-a')
+    const response = Promise.withResolvers<undefined>()
+    const gates = [response.promise]
+    const b = await bench('zh', true, () => gates.shift() ?? Promise.resolve())
+    try {
+      b.mint('b')
+      b.connection.set({ id: 2 })
+      b.ctx.emit('connection/reset', 'embedded-target')
+      b.setCatalogFailure(true)
+      response.reject(new DOMException('old route aborted', 'AbortError'))
+      const directory = b.ctx.modelDirectories.directoryFor(sid('b'))
+      await vi.waitFor(() => {
+        expect(directory.store.getSnapshot()).toMatchObject({ status: 'error', error: 'catalog offline' })
+      })
+      expect(b.calls.models).toBe(2)
+      b.setCatalogFailure(false)
+      await directory.load()
+      expect(directory.store.getSnapshot().status).toBe('ready')
+      expect(b.calls.models).toBe(3)
+    } finally { response.resolve(undefined); await b.ctx.fiber.dispose(); vi.unstubAllGlobals() }
+  })
+
+  it.each([
+    ['owner-b', 'authorized-directory-a'],
+    ['owner-a', 'authorized-directory-b'],
+  ])('drops a late pending catalog after authority changes to %s/%s', async (key, revision) => {
+    vi.stubGlobal('__DSH_EMBEDDED__', true)
+    vi.stubGlobal('__DSH_MODEL_DIRECTORY_CACHE_KEY__', 'owner-a')
+    vi.stubGlobal('__DSH_MODEL_DIRECTORY_REVISION__', 'authorized-directory-a')
+    const old = Promise.withResolvers<undefined>()
+    const fresh = Promise.withResolvers<undefined>()
+    const gates = [old.promise, fresh.promise]
+    const b = await bench('zh', true, () => gates.shift() ?? Promise.resolve())
+    try {
+      b.mint('b')
+      const directory = b.ctx.modelDirectories.directoryFor(sid('b'))
+      const previous = directory.load()
+      const groups = [{ ...GROUPS[0]!, name: 'Fresh directory' }]
+      b.setGroups(groups)
+      vi.stubGlobal('__DSH_MODEL_DIRECTORY_CACHE_KEY__', key)
+      vi.stubGlobal('__DSH_MODEL_DIRECTORY_REVISION__', revision)
+      b.connection.set({ id: 2 })
+      b.ctx.emit('connection/reset', 'embedded-target')
+      expect(b.calls.models).toBe(2)
+      fresh.resolve(undefined)
+      await directory.load()
+      old.resolve(undefined)
+      await previous
+      expect(directory.store.getSnapshot()).toMatchObject({ status: 'ready', groups })
+      expect(b.calls.models).toBe(2)
+    } finally { old.resolve(undefined); fresh.resolve(undefined); await b.ctx.fiber.dispose(); vi.unstubAllGlobals() }
+  })
+
+  it('keeps credential invalidation while the initial catalog crosses a planned target switch', async () => {
+    vi.stubGlobal('__DSH_EMBEDDED__', true)
+    vi.stubGlobal('__DSH_MODEL_DIRECTORY_CACHE_KEY__', 'owner-a')
+    vi.stubGlobal('__DSH_MODEL_DIRECTORY_REVISION__', 'authorized-directory-a')
+    const old = Promise.withResolvers<undefined>()
+    const fresh = Promise.withResolvers<undefined>()
+    const gates = [old.promise, fresh.promise]
+    const b = await bench('zh', true, () => gates.shift() ?? Promise.resolve())
+    try {
+      b.mint('b')
+      const directory = b.ctx.modelDirectories.directoryFor(sid('b'))
+      const previous = directory.load()
+      const groups = [{ ...GROUPS[0]!, name: 'Credential refresh' }]
+      b.setGroups(groups)
+      b.remote.emit('credentials/reference-updated', ['credential-a'])
+      b.connection.set({ id: 2 })
+      b.ctx.emit('connection/reset', 'embedded-target')
+      expect(b.calls.models).toBe(1)
+      old.resolve(undefined)
+      await previous
+      expect(directory.store.getSnapshot()).toMatchObject({ status: 'loading', groups: [] })
+      expect(b.calls.models).toBe(2)
+      fresh.resolve(undefined)
+      await directory.load()
+      expect(directory.store.getSnapshot()).toMatchObject({ status: 'ready', groups })
+      expect(b.calls.models).toBe(2)
+    } finally { old.resolve(undefined); fresh.resolve(undefined); await b.ctx.fiber.dispose(); vi.unstubAllGlobals() }
   })
 
   it('invalidates a pre-readiness catalog if the authorized owner changed', async () => {
@@ -360,8 +498,10 @@ describe('ui-model-selection dual entry', () => {
       await directory.load()
       b.remote.emit('credentials/reference-updated', ['credential-a'])
       b.ctx.emit('connection/reset', 'embedded-target')
-      expect(directory.store.getSnapshot()).toMatchObject({ current: null, groups: [], status: 'loading' })
-      expect(b.calls.models).toBe(3)
+      expect(directory.store.getSnapshot().status).toBe('loading')
+      await directory.load()
+      expect(directory.store.getSnapshot().status).toBe('ready')
+      expect(b.calls.models).toBe(2)
     } finally { await b.ctx.fiber.dispose(); vi.unstubAllGlobals() }
   })
 

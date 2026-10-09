@@ -955,16 +955,23 @@ describe('mapStopReason / mapUsage', () => {
     'Error Code upstream_stream_read_error: Upstream response stream was interrupted',
     'upstream_stream_read_error',
     'Upstream response stream was interrupted',
+    'unknown: Unable to forward upstream stream',
+    'Error Code unknown: Unable to forward upstream stream',
   ])('maps pi-ai transport wording %j', (errorMessage) => {
     expect(mapStopReason(assistant({ stopReason: 'error', errorMessage })))
-      .toMatchObject({ kind: 'error', failure: { code: 'TRANSPORT' } })
+      .toEqual({ kind: 'error', failure: { message: errorMessage, code: 'TRANSPORT' } })
   })
 
   it.each([
     'The service is temporarily unavailable',
     'Service temporarily unavailable',
     'Service unavailable',
-  ])('maps provider unavailability without an HTTP status %j', (errorMessage) => {
+    'server_error: Our servers are currently overloaded. Please try again later.',
+    'Error Code server_error: Our servers are currently overloaded. Please try again later.',
+    'Our servers are currently overloaded. Please try again later.',
+    'upstream_error: Upstream request failed',
+    'Error Code upstream_error: Upstream request failed',
+  ])('maps transient provider failures without an HTTP status %j', (errorMessage) => {
     expect(mapStopReason(assistant({ stopReason: 'error', errorMessage })))
       .toEqual({ kind: 'error', failure: { message: errorMessage, code: 'SERVER' } })
   })
@@ -974,7 +981,18 @@ describe('mapStopReason / mapUsage', () => {
     ['insufficient_quota: The service is temporarily unavailable', 'QUOTA'],
     ['HTTP 400: The service is temporarily unavailable', 'INVALID_REQUEST'],
     ['HTTP 413: upstream_stream_read_error', 'INVALID_REQUEST'],
+    ['HTTP 403: Unable to forward upstream stream', 'AUTH'],
+    ['authentication_error: Our servers are currently overloaded', 'AUTH'],
+    ['permission_error: upstream_error: Upstream request failed', 'AUTH'],
+    ['invalid_api_key: Unable to forward upstream stream', 'AUTH'],
+    ['Permission denied: Unable to forward upstream stream', 'AUTH'],
+    ['insufficient_quota: Our servers are currently overloaded', 'QUOTA'],
+    ['HTTP 429: upstream_error: Upstream request failed', 'RATE_LIMIT'],
+    ['HTTP 400: upstream_error: Upstream request failed', 'INVALID_REQUEST'],
+    ['invalid_request_error: Our servers are currently overloaded', 'INVALID_REQUEST'],
     ['Requested feature is temporarily unavailable', 'PI_AI_ERROR'],
+    ['Upstream rejected an unsupported feature', 'PI_AI_ERROR'],
+    ['The tool is overloaded with arguments', 'PI_AI_ERROR'],
   ])('preserves non-transient classification for %j', (errorMessage, code) => {
     expect(mapStopReason(assistant({ stopReason: 'error', errorMessage })))
       .toEqual({ kind: 'error', failure: { message: errorMessage, code } })

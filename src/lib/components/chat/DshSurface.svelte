@@ -19,6 +19,7 @@
 	import type { SkillDraftRequest } from '$lib/utils/skill-market';
 	import { saveUISettings } from '$lib/utils/uiSettings';
 	import { freezeDuringSidebarResize } from '$lib/utils/iframeResize';
+	import { reserveDshHostControls } from '$lib/utils/iframeHostControls';
 	import {
 		DSH_CHAT_REBIND_MESSAGE,
 		DSH_CHAT_REBOUND_MESSAGE,
@@ -193,11 +194,6 @@
 	$: surfaceLabel = $i18n.t('Conversation');
 	$: normalizedLocale = locale.toLowerCase().startsWith('zh') ? 'zh' : 'en';
 	$: targetKey = chatId;
-	$: transitioning =
-		navigationPending ||
-		phase === 'starting' ||
-		(phase === 'loading' && !workspaceRebinding) ||
-		(phase === 'ready' && boundChatId !== chatId);
 	$: if (
 		frameSource &&
 		targetKey !== (rebindTargetKey || boundTargetKey || frameStartTargetKey)
@@ -213,6 +209,12 @@
 		// Repair a stale initial model without replacing an initialized editor.
 		start(true);
 	}
+	// Rebinds can change phase inside the preceding reactive statements.
+	$: transitioning =
+		navigationPending ||
+		phase === 'starting' ||
+		(phase === 'loading' && !workspaceRebinding) ||
+		(phase === 'ready' && boundChatId !== chatId);
 
 	const clearStartupTimers = () => {
 		if (startupTimer !== null) clearTimeout(startupTimer);
@@ -224,11 +226,14 @@
 	const failSurface = (message: string, action: typeof errorAction = 'retry') => {
 		if (action === 'retry' && hasFatalError()) return;
 		workspaceRebinding = false;
-		if (boundChatId === chatId) rebindTargetKey = '';
+		// A resident runtime can recover the active request without a new host navigation.
+		if (action !== 'retry' || rebindRequestId === '') {
+			if (boundChatId === chatId) rebindTargetKey = '';
+			rebindTarget = '';
+		}
 		error = message;
 		errorAction = action;
 		phase = 'error';
-		rebindTarget = '';
 		clearStartupTimers();
 	};
 
@@ -783,15 +788,7 @@
 				error?: unknown;
 			};
 			if (data.requestId === rebindRequestId && typeof data.error === 'string') {
-				workspaceRebinding = false;
-				if (boundChatId === chatId) rebindTargetKey = '';
-				rebindTarget = '';
-				rebindRequestId = '';
-				rebindFolderId = null;
-				pendingWorkspaceBinding = null;
-				error = $i18n.t('Conversation runtime is unavailable');
-				phase = 'error';
-				clearStartupTimers();
+				failSurface($i18n.t('Conversation runtime is unavailable'));
 				console.error('DSH conversation rebind failed:', data.error);
 				return;
 			}
@@ -1019,6 +1016,7 @@
 			{#key frameDocumentId}
 				<iframe
 					use:freezeDuringSidebarResize
+					use:reserveDshHostControls
 					src={frameSource}
 					title={surfaceLabel}
 					data-dsh-conversation

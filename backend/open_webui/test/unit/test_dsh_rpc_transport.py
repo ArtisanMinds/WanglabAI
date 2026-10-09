@@ -284,3 +284,134 @@ def test_readonly_html_maps_vite_dot_relative_assets_to_shared_static_route():
     assert '"//external.example/logo.svg"' in result
     assert "window.__DSH_READ_ONLY__ = true" in result
     assert "./assets/" not in result and f"{surface}/assets/" not in result
+
+
+def _event_result_request(args, *, native=True):
+    envelope = {"type": "client-request", "rpcId": "answer", "method": "$events/result",
+        "payload": {"args": args} if native else args}
+    body = json.dumps(envelope).encode()
+    async def receive():
+        return {"type": "http.request", "body": body, "more_body": False}
+    request = Request({"type": "http", "method": "POST", "path": "/api/$events/result",
+        "headers": [(b"content-type", b"application/json")], "scheme": "http",
+        "server": ("test", 80), "query_string": b""}, receive)
+    return request, envelope
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("outcome", [
+    {"kind": "next"},
+    {"kind": "result", "value": {"accepted": True}},
+    {"kind": "rejected", "error": {"name": "Error", "message": "Listener failed"}},
+])
+async def test_native_event_result_keeps_named_arguments_and_owned_correlation(monkeypatch, outcome):
+    from unittest.mock import AsyncMock
+    from fastapi import HTTPException
+    from open_webui.utils.dsh_scope_wire import ScopedStreams
+
+    forwarded = []
+    async def answer(request):
+        forwarded.append(await request.json())
+        return web.json_response({"result": {"ok": True}})
+    app = web.Application()
+    app.router.add_post("/api/$events/result", answer)
+    async with TestServer(app) as server, dsh_web._new_proxy_session() as client:
+        monkeypatch.setattr(dsh_web, "_get_proxy_session", AsyncMock(return_value=client))
+        target = dsh_web.DshProxyTarget(base_url=str(server.make_url("/")).rstrip("/"),
+            headers={}, connection={}, policy_id="test", context_id="test", direct=False)
+        monkeypatch.setattr(dsh_web, "_resolve_target", AsyncMock(return_value=target))
+        context = SimpleNamespace(chat_id="chat", terminal_context_id="chat", harness_session_id="mine", session={})
+        streams = ScopedStreams(lambda identity: identity == "mine", "/workspace")
+        assert streams.admit({"type": "open", "streamId": "events", "endpoint": "$events", "payload": {"args": {}}})
+        assert streams.admit({"type": "open", "streamId": "history", "endpoint": "session/follow", "payload": {"args": {
+            "request": {"address": {"kind": "session", "sessionId": "mine"}},
+        }}})
+        frames = [
+            {"type": "item", "streamId": "events", "value": {"type": "ready", "clientId": "reader"}},
+            {"type": "item", "streamId": "events", "value": {"type": "waterfall",
+                "event": "approval/request", "agentId": "mine", "eventId": "decision"}},
+        ]
+        async def incoming():
+            for frame in frames:
+                yield SimpleNamespace(type=dsh_web.aiohttp.WSMsgType.TEXT, data=json.dumps(frame))
+        owners = {}
+        monkeypatch.setattr(dsh_web, "_dsh_event_results", owners)
+        socket = SimpleNamespace(send_text=AsyncMock(), close=AsyncMock())
+        await dsh_web._upstream_to_client(socket, incoming(), streams=streams, context=context,
+            user_id="owner", target=target)
+        assert owners == {("owner", "chat", "reader", "decision"): streams}
+        request, envelope = _event_result_request({"clientId": "reader", "eventId": "decision", "outcome": outcome})
+        response = await dsh_web._proxy_http(request, "api/$events/result", SimpleNamespace(id="owner"), context=context)
+        assert response.status_code == 200
+        assert json.loads(b"".join([chunk async for chunk in response.body_iterator])) == {"result": {"ok": True}}
+        await response.background()
+        assert forwarded == [envelope]
+        assert owners == {}
+        assert streams.pending == {}
+        assert streams.pending_streams == {}
+        assert streams.streams == {"events": "$events", "history": "session/follow"}
+        socket.close.assert_not_awaited()
+        replay, _ = _event_result_request(envelope["payload"]["args"])
+        with pytest.raises(HTTPException) as rejected:
+            await dsh_web._proxy_http(replay, "api/$events/result", SimpleNamespace(id="owner"), context=context)
+        assert rejected.value.status_code == 403
+        assert forwarded == [envelope]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["other-user", "other-chat", "other-client", "expired", "closed-stream", "flat-payload"])
+async def test_native_event_result_rejects_foreign_or_retired_correlation(monkeypatch, failure):
+    from unittest.mock import AsyncMock
+    from fastapi import HTTPException
+    from open_webui.utils.dsh_scope_wire import ScopedStreams
+
+    streams = ScopedStreams(lambda identity: identity == "mine", "/workspace")
+    assert streams.admit({"type": "open", "streamId": "events", "endpoint": "$events", "payload": {"args": {}}})
+    streams.filter({"type": "item", "streamId": "events", "value": {"type": "ready", "clientId": "reader"}})
+    streams.filter({"type": "item", "streamId": "events", "value": {"type": "waterfall",
+        "event": "approval/request", "agentId": "mine", "eventId": "decision"}})
+    owners = {("owner", "chat", "reader", "decision"): streams}
+    if failure == "expired":
+        streams.filter({"type": "item", "streamId": "events", "value": {"type": "cancel", "eventId": "decision"}})
+    elif failure == "closed-stream":
+        streams.close_stream("events")
+    monkeypatch.setattr(dsh_web, "_dsh_event_results", owners)
+    get_client = AsyncMock()
+    monkeypatch.setattr(dsh_web, "_get_proxy_session", get_client)
+    context = SimpleNamespace(chat_id="other" if failure == "other-chat" else "chat")
+    user = SimpleNamespace(id="other" if failure == "other-user" else "owner")
+    request, _ = _event_result_request({"clientId": "other" if failure == "other-client" else "reader",
+        "eventId": "decision", "outcome": {"kind": "next"}}, native=failure != "flat-payload")
+    with pytest.raises(HTTPException) as rejected:
+        await dsh_web._proxy_http(request, "api/$events/result", user, context=context)
+    assert rejected.value.status_code == 403
+    get_client.assert_not_awaited()
+    if failure in {"other-user", "other-chat", "other-client", "flat-payload"}:
+        assert owners == {("owner", "chat", "reader", "decision"): streams}
+        assert streams.pending == {"decision": "mine"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("value", ["allowed-once", {"answers": {"question": "Synthetic answer"}}])
+async def test_run_interaction_response_sends_native_named_arguments(monkeypatch, value):
+    from unittest.mock import AsyncMock
+    from open_webui.utils import harness_runtime
+
+    forwarded = []
+    async def answer(request):
+        envelope = await request.json()
+        forwarded.append(envelope)
+        if envelope["payload"] != {"args": {"clientId": "reader", "eventId": "decision",
+            "outcome": {"kind": "result", "value": value}}}:
+            return web.json_response({"rpcId": envelope["rpcId"], "result": {"ok": False,
+                "error": {"code": "gateway/arguments-invalid", "message": "Expected named args"}}})
+        return web.json_response({"rpcId": envelope["rpcId"], "result": {"ok": True}})
+    app = web.Application()
+    app.router.add_post("/agent/api/$events/result", answer)
+    async with TestServer(app) as server, dsh_web._new_proxy_session() as session:
+        monkeypatch.setattr(harness_runtime, "_get_harness_http_session", AsyncMock(return_value=session))
+        async with harness_runtime.HarnessClient(str(server.make_url("/")).rstrip("/"), {}) as client:
+            assert await client.respond("reader:decision", value) == {"accepted": True}
+        assert len(forwarded) == 1
+        assert forwarded[0]["method"] == "$events/result"
+        assert forwarded[0]["payload"]["args"]["outcome"] == {"kind": "result", "value": value}

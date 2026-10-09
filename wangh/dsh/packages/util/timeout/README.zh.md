@@ -71,7 +71,7 @@ using watchdog = idleWatchdog(upstream, idleMs, 'LLM_STREAM_IDLE_TIMEOUT')
 const next = await watchdog.next(providerIterator)    // timer runs only while this read is outstanding
 ```
 
-timer 只在某个迭代器 `next()` 尚未完成时启动，并会因不产生值的传输活动通过 `pulse()` 重新启动，因此读取之间的消费方处理时间绝不计入空闲。间隔必须为正有限数，且不得大于 `MAX_TIMER_DELAY_MS`。
+timer 只在某个迭代器 `next()` 尚未完成时启动，并会因不产生值的传输活动通过 `pulse()` 重新启动，因此读取之间的消费方处理时间绝不计入空闲。即使迭代器忽略中止，超时也会以 `TimeoutReason` 拒绝该需求。将稳定信号传给传输层以释放其资源；不要等待被放弃的异步生成器的 `return()`，它会排在待完成的读取之后。间隔必须为正有限数，且不得大于 `MAX_TIMER_DELAY_MS`。
 
 ### 哪些操作不设置超时
 
@@ -103,7 +103,7 @@ timer 只在某个迭代器 `next()` 尚未完成时启动，并会因不产生�
 
 ### 空闲 watchdog 为何重新启动
 
-`idleWatchdog` 保持一个稳定的融合信号，只在 `next()` 尚未完成时启动 timer；完成后停止，后续需求或 `pulse()` 重新启动，dispose（资源释放）时清除，并发需求被拒绝。只有传输层观察该信号，因此提供方的真实读取必须监听它——DeepSeek 与 pi-ai 适配器会在中止时关闭响应正文或 SDK 请求。
+`idleWatchdog` 保持一个稳定的融合信号，只在 `next()` 尚未完成时启动 timer；完成后停止，后续需求或 `pulse()` 重新启动，dispose（资源释放）时清除，并发需求被拒绝。每次需求与自己的 deadline 竞速，并在读取完成后移除 deadline 监听器。上游取消通过信号传到传输层；只有本地 deadline 会结束永不完成的读取。
 
 </details>
 

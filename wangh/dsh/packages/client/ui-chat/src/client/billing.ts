@@ -143,7 +143,7 @@ export function stableBillingSummary(next: BillingSummary, previous: BillingSumm
     ...conversationUsage === undefined ? {} : { conversationUsage } }
 }
 
-/** One request at a time; conversation events wake an otherwise idle reader. */
+/** One receipt reader per retained binding; only observed UI schedules reads. */
 export class BillingSource implements ObservableSnapshot<BillingSummary | undefined> {
   private readonly store = createSnapshotStore<BillingSummary | undefined>(undefined)
   private readonly abort = new AbortController()
@@ -157,6 +157,7 @@ export class BillingSource implements ObservableSnapshot<BillingSummary | undefi
   private pendingReads = 0
   private settlementReads = 0
   private dormant = false
+  private subscribers = 0
   private readonly unsubscribe: () => void
 
   constructor(binding: Pick<SessionBinding, 'eventSource'>) {
@@ -171,13 +172,26 @@ export class BillingSource implements ObservableSnapshot<BillingSummary | undefi
       }
       if (changed) this.wake()
     })
-    if ((globalThis as { __DSH_EMBEDDED__?: boolean }).__DSH_EMBEDDED__ === true) this.wake()
   }
 
   getSnapshot(): BillingSummary | undefined { return this.store.getSnapshot() }
   subscribe(listener: () => void): () => void {
-    if (this.dormant && typeof document !== 'undefined' && new URL('_wangh/billing', document.baseURI).href === this.url) this.wake()
-    return this.store.subscribe(listener)
+    if (this.abort.signal.aborted) return () => {}
+    const unsubscribe = this.store.subscribe(listener)
+    this.subscribers += 1
+    if (this.subscribers === 1 && ((globalThis as { __DSH_EMBEDDED__?: boolean }).__DSH_EMBEDDED__ === true
+      || this.dormant || this.dirty)) this.wake()
+    let subscribed = true
+    return () => {
+      if (!subscribed) return
+      subscribed = false
+      unsubscribe()
+      this.subscribers -= 1
+      if (this.subscribers === 0 && this.timer !== undefined) {
+        clearTimeout(this.timer)
+        this.timer = undefined
+      }
+    }
   }
 
   /** Cancel transport and delayed settlement reads with the retained binding. */
@@ -195,11 +209,11 @@ export class BillingSource implements ObservableSnapshot<BillingSummary | undefi
     this.dirty = true
     if (this.timer !== undefined) clearTimeout(this.timer)
     this.timer = undefined
-    void this.refresh()
+    if (this.subscribers > 0) void this.refresh()
   }
 
   private async refresh(): Promise<void> {
-    if (this.inFlight || this.abort.signal.aborted || this.url === undefined) return
+    if (this.inFlight || this.subscribers === 0 || this.abort.signal.aborted || this.url === undefined) return
     // A retained previous binding must never read the next chat's scoped path.
     if (new URL('_wangh/billing', document.baseURI).href !== this.url || (globalThis as { __DSH_STORAGE_NAMESPACE__?: string }).__DSH_STORAGE_NAMESPACE__ !== this.account) { this.dormant = true; return }
     this.inFlight = true
@@ -225,7 +239,7 @@ export class BillingSource implements ObservableSnapshot<BillingSummary | undefi
     } finally {
       this.inFlight = false
       const value = this.store.getSnapshot()
-      if (!this.abort.signal.aborted && (this.dirty || this.failures < 4 && (this.active || value?.state === 'pending' || this.failures > 0))) {
+      if (this.subscribers > 0 && !this.abort.signal.aborted && (this.dirty || this.failures < 4 && (this.active || value?.state === 'pending' || this.failures > 0))) {
         // A terminal event can precede the authoritative ledger commit. Reuse
         // this scoped reader briefly; old history and unresolved receipts keep
         // their bounded-failure/backoff policy instead of continuously polling.

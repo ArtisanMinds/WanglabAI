@@ -174,6 +174,17 @@ export function apply(ctx: ClientContext): void {
         if (reason !== 'connected') refresh()
       }),
     ]
+    if (dshEmbedded() && typeof window !== 'undefined') {
+      const parent = window.parent
+      const receive = (event: MessageEvent): void => {
+        if (event.origin !== window.location.origin || event.source !== parent
+          || typeof event.data !== 'object' || event.data === null) return
+        const data = event.data as Record<string, unknown>
+        if (data.type === 'wangh:default-mode-changed') refresh()
+      }
+      window.addEventListener('message', receive)
+      disposers.push(() => { window.removeEventListener('message', receive) })
+    }
     reconcile()
     return async () => {
       active = false

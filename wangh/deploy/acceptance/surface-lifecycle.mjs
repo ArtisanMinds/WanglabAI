@@ -28,7 +28,7 @@ const mocks = {
  '$lib/utils/chatActions': `import {writable} from 'svelte/store';export const pendingChatActions=writable(new Set());`,
  '$lib/apis/chats': 'export const CHAT_FOLDER_MOVED_EVENT="wangh:chat-folder-moved"; export const getChatById=async()=>null,getChatList=async()=>{window.chatListRequests=(window.chatListRequests??0)+1;return window.chatListFixture?window.chatListFixture():[]},getPinnedChatList=async()=>window.pinnedListFixture?window.pinnedListFixture():[],getAllTags=async()=>[],getChatStates=async()=>[],getChatLocation=async()=>null,toggleChatPinnedStatusById=async()=>null,updateChatFolderIdById=async()=>null,importChats=async()=>[],getChatsByFolderId=async()=>[],getChatListPageByFolderId=async(_token,id)=>{window.folderListRequests=(window.folderListRequests??0)+1;return window.folderListFixture?window.folderListFixture(id):{chats:[],has_more:false}},openNativeChat=async(...args)=>{window.historyOpenRequests=(window.historyOpenRequests??0)+1;if(window.openNativeChatFixture)return window.openNativeChatFixture(...args);throw new Error("No history RPC expected")};',
  '$lib/apis/folders': `import {get} from 'svelte/store';import {folders} from '$lib/stores';export const getFolders=async()=>get(folders),createNewFolder=async()=>null,deleteFolderById=async()=>null,updateFolderIsExpandedById=async()=>null,updateFolderById=async()=>null,getFolderById=async()=>null;`,
- '$lib/apis/configs': 'export const getBanners=async()=>[];',
+ '$lib/apis/configs': 'export const getBanners=async()=>[],hasLoadedBanners=()=>false,markBannersLoaded=()=>{};',
  '$app/stores': `import {writable} from 'svelte/store'; export const page=writable({url:new URL('https://surface.invalid/')});`,
  '$app/navigation': `import {page} from '$app/stores'; export const goto=async url=>{const next=new URL(url,window.origin);if(window.chatComponent)window.chatComponent.$set({chatIdProp:next.pathname.startsWith('/c/')?decodeURIComponent(next.pathname.slice(3)):''});page.set({url:next});};`,
  'svelte-sonner': 'export const toast={error(){}};'
@@ -99,6 +99,61 @@ try {
 
  assert.equal(after.staleBusy,'true'); assert.equal(after.ready,'false'); assert.equal(after.resident,true); assert.equal(after.historyResident,true); assert.equal(after.historyBusy,'true'); assert.deepEqual(errors,[]);
  console.log('PASS: cold navigation, corrected model, stale messages, resident model/locale/history changes');
+
+ await page.evaluate(async()=>{
+  const {Surface,tick,writable}=window.testSurface;
+  window.recoveryComponent=new Surface({target:document.body,props:{chatId:'recovery-a',modelId:'test-model',locale:'en'},context:new Map([['i18n',writable({t:x=>x,language:'en'})]])});
+  await tick();window.recoveryFrame=document.querySelector('iframe');
+ });
+ await page.waitForFunction(()=>window.recoveryFrame.contentDocument?.readyState==='complete');
+ const recovery=await page.evaluate(async()=>{
+  const {tick}=window.testSurface;
+  const component=window.recoveryComponent,frame=window.recoveryFrame;
+  const post=(type,sessionId,extra={})=>window.dispatchEvent(new MessageEvent('message',{origin:window.origin,source:frame.contentWindow,data:{type,sessionId,...extra}}));
+  const settle=async()=>{for(let i=0;i<5;i++){await Promise.resolve();await tick();}};
+  post('wangh:dsh:runtime-state','session-a',{ready:true});
+  post('wangh:dsh:ready','session-a',{workspaceRoot:'/a'});await settle();
+  frame.contentDocument.body.innerHTML='<textarea id="recovery-draft">Preserve recovery draft</textarea>';
+  frame.contentWindow.unsentFiles=[new File(['keep'],'recovery.txt')];
+  const files=frame.contentWindow.unsentFiles;
+  const sent=[];frame.contentWindow.postMessage=message=>sent.push(message);
+  const target=async id=>{
+   component.$set({chatId:`recovery-${id}`,workspaceBinding:{chatId:`recovery-${id}`,sessionId:`session-${id}`,root:`/${id}`,projectId:null,folderId:null}});await settle();
+   return sent.filter(message=>message.type==='wangh:dsh:chat-rebind').at(-1);
+  };
+  const ack=async(request,extra={})=>{post('wangh:dsh:chat-rebound',request.sessionId,{requestId:request.requestId,workspaceRoot:request.workspaceRoot,...extra});await settle();};
+  const unavailable=()=>!!document.querySelector('.surface-error');
+  const ready=()=>document.querySelector('section').getAttribute('aria-busy')==='false'&&!unavailable();
+  const first=await target('b');await ack(first,{error:'temporary failure'});
+  const failureVisible=unavailable();
+  await ack(first,{workspaceRoot:'/wrong-root'});post('wangh:dsh:chat-rebound','wrong-session',{requestId:first.requestId,workspaceRoot:'/b'});await settle();
+  const wrongScopeRejected=unavailable();
+  post('wangh:dsh:runtime-state','session-b',{ready:true});await ack(first);
+  const automaticallyRecovered=ready();
+  const stale=await target('c');await ack(stale,{error:'temporary failure'});
+  const latest=await target('d');await ack(stale);
+  const staleTargetRejected=document.querySelector('section').getAttribute('aria-busy')==='true';
+  await ack(latest);
+  const latestReady=ready();
+  const failed=await target('e');await ack(failed,{error:'temporary failure'});
+  document.querySelector('.surface-error button').click();await settle();
+  const retry=sent.filter(message=>message.type==='wangh:dsh:chat-rebind').at(-1);
+  await ack(failed);
+  const retryOwnsRequest=retry.requestId!==failed.requestId&&document.querySelector('section').getAttribute('aria-busy')==='true';
+  await ack(retry);
+  const retried=ready();
+  const health=await target('f'),fetch=window.fetch;
+  window.fetch=async()=>({ok:false,status:503});
+  window.dispatchEvent(new Event('wangh:connection-error'));await settle();
+  const healthFailureVisible=unavailable();window.fetch=fetch;
+  await ack(health);
+  const result={failureVisible,wrongScopeRejected,automaticallyRecovered,staleTargetRejected,latestReady,retryOwnsRequest,retried,healthFailureVisible,healthRecovered:ready(),
+   resident:frame===document.querySelector('iframe'),draft:frame.contentDocument.querySelector('#recovery-draft').value==='Preserve recovery draft',files:frame.contentWindow.unsentFiles===files};
+  component.$destroy();return result;
+ });
+ for(const [scenario,passed] of Object.entries(recovery))assert.equal(passed,true,`resident recovery: ${scenario}`);
+ assert.deepEqual(errors,[]);
+ console.log('PASS: resident target error/health failure recovery ACK, scope/stale target rejection, explicit Retry ownership, unsent text/files');
 
  await page.evaluate(async()=>{
   const {Surface,tick,writable}=window.testSurface;

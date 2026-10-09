@@ -112,6 +112,7 @@
 /* The geometry of a message's action row button (ui-chat MessageIconActions),
    shared with the kit's split control beside it: a 28px circle around a 15px glyph. */
 .iconButton {
+  box-sizing: border-box;
   display: inline-flex;
   flex: none;
   align-items: center;
@@ -119,7 +120,7 @@
   width: 28px;
   height: 28px;
   padding: 6px;
-  color: var(--dsw-alias-label-secondary);
+  color: color-mix(in srgb, var(--dsw-alias-label-primary) 50%, var(--dsw-alias-bg-base));
   line-height: 1;
   background: transparent;
   border: none;
@@ -151,6 +152,11 @@
   display: flex;
   flex: 1 1 auto;
   min-height: 0;
+}
+
+/* The embedding host measures its overlaid controls; floating strips stay independent. */
+.panel :global([data-dockkit-host='dock'] [data-dockkit-strip]:has([data-dockkit-strip-chrome])) {
+  --dsh-dockkit-strip-inline-end: calc(var(--wangh-host-controls-inset, 0px) + 8px);
 }
 
 .unavailable {

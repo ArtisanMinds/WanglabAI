@@ -27,7 +27,12 @@
 			return;
 		}
 		settings.set({ ...$settings, models: selectedModels });
-		await updateUserSettings(localStorage.token, { ui: $settings });
+		await updateUserSettings(localStorage.token, {
+			ui: {
+				models: selectedModels,
+				modelPreferencesVersion: $settings.modelPreferencesVersion
+			}
+		});
 
 		toast.success($i18n.t('Default model updated'));
 	};
@@ -42,7 +47,12 @@
 		}
 
 		settings.set({ ...$settings, pinnedModels: pinnedModels });
-		await updateUserSettings(localStorage.token, { ui: $settings });
+		await updateUserSettings(localStorage.token, {
+			ui: {
+				pinnedModels: $settings.pinnedModels,
+				modelPreferencesVersion: $settings.modelPreferencesVersion
+			}
+		});
 	};
 
 	$: if (selectedModels.length > 0 && modelIds.size > 0) {

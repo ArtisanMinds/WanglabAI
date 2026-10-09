@@ -64,11 +64,24 @@ export class ModelDirectoryResolver extends Service {
         void this.catalog.load().catch(() => { /* selectors expose the shared error */ })
         return
       }
-      const reuse = reason === 'embedded-target' && this.catalog.store.getSnapshot().status === 'ready'
+      const status = this.catalog.store.getSnapshot().status
+      const reuse = reason === 'embedded-target' && (status === 'ready' || status === 'loading')
         && scope !== undefined && catalogScope !== undefined
         && sameScope
       catalogScope = scope
       if (!reuse) this.catalog.resetGeneration()
+      else if (status === 'loading') {
+        const replacement = connection.generation.getSnapshot()
+        // Unary catalog reads outlive stream reconnects; retry a failed old route once on the accepted target.
+        void this.catalog.load().catch(() => {
+          const acceptedScope = dshEmbeddedModelDirectoryScope()
+          if (replacement !== undefined && connection.generation.getSnapshot() === replacement
+            && scope.cacheKey === acceptedScope?.cacheKey && scope.revision === acceptedScope.revision
+            && this.catalog.store.getSnapshot().status === 'error') {
+            void this.catalog.load().catch(() => { /* selectors expose the replacement error */ })
+          }
+        })
+      }
       for (const directory of this.live.directories.values) directory.resetConnected()
     })
     ctx.remote.$on('llm/adapters-updated', () => { this.catalog.refresh() })

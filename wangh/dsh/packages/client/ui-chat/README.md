@@ -68,6 +68,8 @@ Settings → General → Performance & usage appears after Send behavior while b
 
 The composer statistics are three `conversation.composer.dock` list entries: `activity` (order 0, turn and step counts and output speed, with LLM time, tool time, and first-token latency), `usage` (order 1, token total and cache hit), and `cost` (order 2, settled conversation and model charges). Another plugin replaces one pill by registering the same id and the same `order`; the dock orders rows by `order`, while a lower `priority` picks the replacement: a dynamic plugin receives one automatically, and a statically composed plugin passes it explicitly. A new id adds a pill. Each pill carries its id in `data-composer-stat`. The existing shared statistic dialogs adapt to their rows within a compact width and the viewport. An open pill dialog closes on Escape or on a pointerdown or click outside it, so activating another pill by pointer or keyboard swaps dialogs instead of stacking them.
 
+Embedded statistics share one authoritative receipt reader per retained Session binding. The last UI subscriber leaving parks delayed reads while preserving the last result; returning displays that result and immediately refreshes it. Conversation events cannot restart reads without a subscriber, and server settlement continues independently.
+
 On non-loopback browsers, the preference remains process-local because the settings scope cannot persist writes. Explicit selections update every consumer immediately; accepted Host settings reconcile the live value on loopback browsers.
 
 Preference menus restore focus to their trigger without scrolling before publishing a new selection.

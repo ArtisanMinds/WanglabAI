@@ -4008,14 +4008,17 @@ def test_shared_catalog_sync_drops_duplicate_generic_model_alias(monkeypatch):
             }
         return {}
 
-    monkeypatch.setattr(dsh_web, "_managed_model_catalog", lambda _request: models)
+    request = _request({
+        model_id: {**model, "urlIdx": 1, "info": {**model["info"], "id": model_id}}
+        for model_id, model in models.items()
+    })
     monkeypatch.setattr(dsh_web, "_target_rpc", target_rpc)
     monkeypatch.setattr(dsh_web, "_catalog_sync_locks", {})
     monkeypatch.setattr(dsh_web, "_catalog_sync_completed", {})
 
     asyncio.run(
         dsh_web._sync_managed_model_routes(
-            SimpleNamespace(), _user(), _model_context(), target=target
+            request, _user(), _model_context(), target=target
         )
     )
 
@@ -4032,6 +4035,58 @@ def test_shared_catalog_sync_drops_duplicate_generic_model_alias(monkeypatch):
         for operation in mutate["ops"]
         if operation["op"] == "unset"
     } == {generic_provider}
+
+
+@pytest.mark.parametrize("shared", [False, True])
+def test_catalog_sync_prepares_current_policy_and_signature_off_event_loop(monkeypatch, shared):
+    import threading
+
+    owner_thread = threading.get_ident()
+    models = {"alpha": {"id": "alpha", "contextWindow": 256_000}}
+    stages = []
+    calls = []
+    real_dumps = json.dumps
+
+    def catalog(*_args):
+        assert threading.get_ident() != owner_thread
+        stages.append("catalog")
+        return models
+
+    def profile(model_id, model):
+        assert threading.get_ident() != owner_thread
+        stages.append("profile")
+        return {"models": [{"id": model_id, "contextWindow": model["contextWindow"]}]}
+
+    def encode(*args, **kwargs):
+        assert threading.get_ident() != owner_thread
+        stages.append("signature")
+        return real_dumps(*args, **kwargs)
+
+    async def target_rpc(_target, method, payload, *, rpc_id):
+        calls.append(method)
+        if method == "settings.describe":
+            return {"namespaces": [{"ns": "llm-pi-ai", "revision": 1, "value": {"providers": {}}}]}
+        return {}
+
+    monkeypatch.setattr(dsh_web, "_managed_model_catalog", catalog if shared else lambda *_args: pytest.fail("Nonshared routes require user authorization"))
+    monkeypatch.setattr(dsh_web, "_authorized_model_catalog", catalog if not shared else lambda *_args: pytest.fail("Shared routes retain every managed model"))
+    monkeypatch.setattr(dsh_web, "_managed_catalog_profile", profile)
+    monkeypatch.setattr(dsh_web.json, "dumps", encode)
+    monkeypatch.setattr(dsh_web, "_target_rpc", target_rpc)
+    monkeypatch.setattr(dsh_web, "_catalog_sync_locks", {})
+    monkeypatch.setattr(dsh_web, "_catalog_sync_completed", {})
+    monkeypatch.setattr(dsh_web, "_catalog_sync_tasks", {})
+    target = dsh_web.DshProxyTarget("http://worker/agent", {}, {}, "shared-dsh" if shared else "user", "default", False)
+
+    async def scenario():
+        for _ in range(2):
+            await dsh_web._sync_managed_model_routes(SimpleNamespace(), _user(), _model_context(), target=target)
+        models["alpha"]["contextWindow"] = 512_000
+        await dsh_web._sync_managed_model_routes(SimpleNamespace(), _user(), _model_context(), target=target)
+
+    asyncio.run(scenario())
+    assert stages == ["catalog", "profile", "signature"] * 3
+    assert calls == ["settings.describe", "settings.mutate"] * 2
 
 
 def test_shared_catalog_sync_runs_once_for_each_worker(monkeypatch):

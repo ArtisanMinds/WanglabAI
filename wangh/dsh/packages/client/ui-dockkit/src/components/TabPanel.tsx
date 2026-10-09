@@ -23,7 +23,7 @@
 import { Fragment, useLayoutEffect, useRef, useState } from 'react'
 import type { ReactNode, RefObject } from 'react'
 import clsx from 'clsx'
-import { IconCloseFillRegular, IconCompareSplitOutlineRegular, IconPlusOutlineRegular, Tooltip } from '@deepseek-ai/dsh-client-ui-primitives'
+import { Button, IconCloseFillRegular, IconCompareSplitOutlineRegular, IconPlusOutlineRegular, Tooltip } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { DockZone, LayoutState, PaneNode, TabId } from '../contract/types.ts'
 import { getTab } from '../engine/tree.ts'
 import type { PaneCallbacks, SplitBlock } from './render.ts'
@@ -360,8 +360,8 @@ export function TabStrip({ state, pane, callbacks }: TabPanelProps): ReactNode {
             tabIndex={block === undefined ? undefined : 0}
             aria-label={block === undefined ? undefined : splitBlockedTitle(callbacks.labels, block)}
           >
-            <button
-              type="button"
+            <Button
+              size="sm"
               className={css.iconButton}
               aria-label={callbacks.labels.splitPane}
               aria-keyshortcuts={callbacks.labels.splitPaneShortcut}
@@ -374,7 +374,7 @@ export function TabStrip({ state, pane, callbacks }: TabPanelProps): ReactNode {
               }}
             >
               <IconCompareSplitOutlineRegular />
-            </button>
+            </Button>
           </span>
         </Tooltip>
       )}

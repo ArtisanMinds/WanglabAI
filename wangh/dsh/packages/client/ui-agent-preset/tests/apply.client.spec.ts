@@ -81,6 +81,7 @@ async function bench(options: {
   let ROSTER: { ok: true; value: { presets: AgentPresetRow[] } } = options.presets === undefined
     ? ROSTER_ONE : { ok: true, value: { presets: options.presets } }
   const moveDefault = (): void => { ROSTER = ROSTER_MOVED }
+  const addCustomPreset = (): void => { ROSTER = ROSTER_AUTHORED }
   await ctx.plugin(SlotRegistry).await()
   const locale = new LocaleRuntime(ctx)
   locale.setLocale('zh')
@@ -186,7 +187,7 @@ async function bench(options: {
     await vi.waitFor(() => { expect(ctx.configForms.developerTools.enabled.getSnapshot()).toBe(enabled) })
   }
   return {
-    ctx, slots: ctx.get('slots') as SlotRegistry, calls, moveDefault, remote,
+    ctx, slots: ctx.get('slots') as SlotRegistry, calls, moveDefault, addCustomPreset, remote,
     settingsRosterStarted: settingsRosterStarted.promise, setDeveloperTools,
   }
 }
@@ -475,6 +476,67 @@ describe('ui-agent-preset apply', () => {
     expect(calls.filter(call => call === 'list')).toHaveLength(before + 1)
     conversation()
     await ctx.fiber.dispose()
+  })
+
+  it('refreshes a cached roster after custom preset settings change', async () => {
+    const { ctx, slots, calls, addCustomPreset, remote } = await bench()
+    ctx.provide('sessions', sessionsDouble(ctx, { byId: {} }) as never)
+    declareRoot(slots)
+    await ctx.plugin({ inject: [...inject], apply }).await()
+    const section = (slots.entries('settings.section')[0]!.inject as () => AgentPresetSectionInjected & Record<string, unknown>)()
+    await section.load()
+    expect(calls.filter(call => call === 'list')).toHaveLength(1)
+    addCustomPreset()
+    remote.emit('settings/document-updated', ['agent-preset-registry', 1])
+    await vi.waitFor(() => {
+      expect(section.hooks.agentPresetSection.getSnapshot().rows).toEqual(ROSTER_AUTHORED.value.presets)
+    })
+    await section.load()
+    expect(calls.filter(call => call === 'list')).toHaveLength(2)
+    await ctx.fiber.dispose()
+  })
+
+  it.each([false, true])('refreshes host default-mode changes only when embedded: %s', async (embedded) => {
+    const { ctx, slots, calls, moveDefault } = await bench()
+    const host = {}
+    const browser = Object.assign(new EventTarget(), { parent: host, location: { origin: 'https://wangh.test' } })
+    const post = (data: unknown, source = host, origin = browser.location.origin): void => {
+      browser.dispatchEvent(Object.assign(new Event('message'), { data, source, origin }))
+    }
+    vi.stubGlobal('__DSH_EMBEDDED__', embedded)
+    vi.stubGlobal('window', browser)
+    try {
+      ctx.provide('sessions', sessionsDouble(ctx, { byId: {} }) as never)
+      declareRoot(slots)
+      await ctx.plugin({ inject: [...inject], apply }).await()
+      const section = (slots.entries('settings.section')[0]!.inject as () => AgentPresetSectionInjected & Record<string, unknown>)()
+      await section.load()
+      moveDefault()
+      const changed = { type: 'wangh:default-mode-changed' }
+      post(changed, host, 'https://other.test')
+      post(changed, {})
+      post({ type: 'unrelated' })
+      post(null)
+      post('wangh:default-mode-changed')
+      await Promise.resolve()
+      expect(calls.filter(call => call === 'list')).toHaveLength(1)
+      post(changed)
+      if (embedded) {
+        await vi.waitFor(() => {
+          expect(section.hooks.agentPresetSection.getSnapshot().rows).toEqual(ROSTER_MOVED.value.presets)
+        })
+      } else await Promise.resolve()
+      await section.load()
+      const expectedReads = embedded ? 2 : 1
+      expect(calls.filter(call => call === 'list')).toHaveLength(expectedReads)
+      await ctx.fiber.dispose()
+      post(changed)
+      await Promise.resolve()
+      expect(calls.filter(call => call === 'list')).toHaveLength(expectedReads)
+    } finally {
+      await ctx.fiber.dispose()
+      vi.unstubAllGlobals()
+    }
   })
 
   it.each([undefined, 'reconnected', 'embedded-target'] as const)('re-reads both surfaces on replacement %s', async (reason) => {

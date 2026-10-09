@@ -132,6 +132,7 @@ export interface OpenAIModel extends BaseModel {
 type Settings = {
 	pinnedModels?: string[];
 	modelOrder?: string[];
+	modelPreferencesVersion?: string;
 	enableMessageQueue?: boolean;
 	detectArtifacts?: boolean;
 	showUpdateToast?: boolean;

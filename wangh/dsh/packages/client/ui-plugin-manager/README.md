@@ -108,6 +108,8 @@ The Host entry exposes `pluginRegistryProbe.fastest()` through the generated Rem
 
 The browser plugin registers the `plugins` sidebar entry and its `main` panel through `ctx.slots.inject()`, so both follow late slot declaration, locale changes and teardown. The page is global and belongs to no Session. Display text comes from package metadata and the page's dictionary.
 
+The panel, navigation service, configuration slots, and dictionaries register synchronously. The page renderer downloads when the panel first renders; a failed download keeps the panel available with **Retry**, while navigation away remains available.
+
 The add control reuses `Button`, `Menu`, and `MenuItemButton`. Both installation actions call the same `openInstall` callback and use `InstallDialog` and `PluginManagerController`. The root-scoped list slot `plugins.add.actions` accepts contributed `MenuItemButton` rows after the install action; each contribution receives an `onDismiss()` callback to close the menu before starting its action.
 
 ### The store

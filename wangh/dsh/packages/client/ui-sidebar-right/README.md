@@ -53,6 +53,8 @@ The panel has no header row. Its two controls — the presentation switch and th
 
 Embedded surfaces leave the expand and collapse controls to the host's toggle; standalone surfaces retain both. Split, fullscreen and terminal controls remain in the panel. These icon controls keep a muted resting tone and strengthen on hover or keyboard focus, including when the host enables high-contrast prose.
 
+The docked top-right strip adds an 8px control gap after the host's measured `--wangh-host-controls-inset`, keeping its controls clear of an overlaid host toolbar. Its split, terminal and presentation actions use compact 28px buttons with 15px regular icons, muted resting ink and stronger hover or keyboard-focus ink; the embedding host's panel toggle follows the same geometry. Floating strips retain their ordinary spacing.
+
 <a id="the-expand-button"></a>
 ## The expand button
 

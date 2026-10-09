@@ -16,10 +16,14 @@ export function saveUISettings(updated: Record<string, unknown> = {}): Promise<b
 	}
 	pending += 1;
 	const ui = { ...get(settings), ...updated };
+	const delta = { ...updated };
+	if (['models', 'pinnedModels', 'modelOrder'].some((key) => Object.hasOwn(delta, key))) {
+		delta.modelPreferencesVersion = ui.modelPreferencesVersion;
+	}
 	settings.set(ui);
 	writes = writes.then(async () => {
 		try {
-			const result = await updateUserSettings(token, { ui });
+			const result = await updateUserSettings(token, { ui: delta });
 			if (!result) throw new Error('Settings update failed');
 			if (ownerToken === token) saved = ui;
 			return true;

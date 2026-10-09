@@ -1,8 +1,8 @@
 # WanglabAI Production
 
-- Release: `0.8.0-20261009-212302`
-- DSH worker: `0.8.0-20261009-212302`
-- Frontend build: `0.8.0-20261009-212302`
+- Release: `0.8.0-20261010-041924`
+- DSH worker: `0.8.0-20261010-041924`
+- Frontend build: `0.8.0-20261010-041924`
 - Executor runtime: `0.8.0-20261007-203800`
 - Application source: release `source-integrity.json` and packaged-file evidence
 - URL: `https://seuai.chat`
@@ -12,6 +12,42 @@
 - Workspace: `/home/SATA/WanglabAI/wanglab-harness`
 - Latest repair backup: `/home/SATA/WanglabAI/backups/reupgrade-0.8.0-20261006-233410`
 - Full migration backup: `/home/SATA/WanglabAI/backups/pre-0.8.0-20261005-002005`
+
+041924 puts reading-image compression in each user's General settings, enabled
+at 480 by default with 320/480/640 tiers and proportional resizing. Disabling
+the extra policy retains native image limits; original uploads, generation
+references, resolution, outputs and downloads remain intact. New runs and
+their Flash children use one account preference snapshot in private providers.
+Manual and automatic context compaction, followed by another prompt, reuse
+the same image policy. Eight joint cases, 81 backend cases and 270 native cases
+passed; image token estimation and Claude capacity remain unchanged.
+Workspace controls share existing icons, geometry and hover styles. Changed-key
+settings writes avoid overwriting unrelated preferences from another tab.
+The GUI unit lane passed 10,205 tests with one skipped. Final packaged personal
+settings and eight light/dark header viewport cases passed; the plain-HTTP
+fixture's secure-context startup errors are recorded separately. A real Sonnet
+reading sample correctly returned the image content with 10,722 total input
+tokens; it does not establish a fix for Kiro's earlier accounting anomaly.
+Production service health, local/public identity and persistent mounts passed.
+No data migration or Executor replacement was performed. See
+`../audits/2026-10-10-personal-image-settings-and-header.md` and
+`/home/wanglab/.cache/wanglabai/builds/0.8.0-20261010-041924`.
+
+022242 adopts independent alpha.2 stream watchdog and retention fixes on the
+existing alpha.1 integration, adds transient-provider classification, reuses
+model/preset reads, parks unused billing readers and defers plugin management.
+Both browser and server event replies now use the Host's named arguments;
+valid replies retain ownership checks and stop triggering false refusals.
+The resident surface accepts a matching recovery acknowledgement after an error,
+and the workspace header reserves the existing host controls' measured width.
+The final GUI unit lane passed 10,205 tests with one skipped. Three actual-image
+navigation samples and four header viewport cases passed. First-entry median
+remains about 1.16 s; bounded-history editing changes from 370.2 to 344.2 ms.
+These are small internal-network samples, not a broad cold-start speed claim.
+All five production services, main/public identities and persistent mounts were
+verified. Executor, session data, Claude capacity and image settings are retained;
+there is no migration. See `../audits/2026-10-10-alpha2-and-loading.md` and
+`/home/wanglab/.cache/wanglabai/builds/0.8.0-20261010-022242`.
 
 212302 restores bounded recovery for Responses stream interruptions and temporary
 service failures that the Pi SDK reports inside an HTTP 200 stream. The adapter

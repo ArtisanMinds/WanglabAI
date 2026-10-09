@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { AgentPresetSectionController } from '../src/client/section-store.ts'
+import { createRosterReader } from '../src/client/settings-store.ts'
 import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
 import type { ConfigFormSnapshot } from '@deepseek-ai/dsh-client-ui-settings/client'
 import type { AgentPresetRow } from '@deepseek-ai/dsh-agent-preset-registry/types'
@@ -17,18 +18,21 @@ function fixture() {
   }, settings: {
     update: vi.fn(async (_ns: string, _patch: { selectedDefault: string }, _revision?: number) => ({ ok: true as const, value: {} })),
   } }
-  const controller = new AgentPresetSectionController({ remote, configForms: { get: () => form },
+  const ctx = { remote, configForms: { get: () => form },
     locale: { bind: () => (key: keyof typeof en) => en[key] },
-  } as never)
-  return { remote, controller, form, state: () => controller.store.getSnapshot() }
+  } as never
+  const roster = createRosterReader(ctx)
+  const controller = new AgentPresetSectionController(ctx, roster)
+  return { remote, controller, form, roster, state: () => controller.store.getSnapshot() }
 }
 
 describe('the preset roster', () => {
   it('reads the roster once for simultaneous loads and surfaces failed reads', async () => {
-    const { controller, remote, state } = fixture()
+    const { controller, remote, roster, state } = fixture()
     await Promise.all([controller.load(), controller.load()])
     expect(remote.agentPresets.list).toHaveBeenCalledOnce()
     expect(state()).toMatchObject({ status: 'ready', rows: [{ id: 'standard', isDefault: true }], view: null })
+    roster.invalidate()
     remote.agentPresets.list.mockRejectedValueOnce(new Error('offline'))
     await controller.load()
     expect(state()).toMatchObject({ status: 'error', error: 'offline' })
