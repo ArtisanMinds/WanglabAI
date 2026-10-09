@@ -14,7 +14,7 @@ from starlette.requests import Request
 
 @pytest.mark.asyncio
 async def test_edit_cannot_bypass_the_credit_guard_or_create_a_run(monkeypatch):
-    context = SimpleNamespace(chat_id="saved-chat", session={}, harness_session_id="session-a")
+    context = SimpleNamespace(chat_id="saved-chat", chat={}, session={}, harness_session_id="session-a", workspace_root="/fixture/workspace")
     monkeypatch.setattr(dsh_web, "ENABLE_AGENT_RUNTIME", True)
     monkeypatch.setattr(dsh_web, "_scoped_session_allowed", lambda *args: True)
     monkeypatch.setattr(dsh_web, "_active_dsh_run_for_context", lambda *args: None)
@@ -39,7 +39,7 @@ async def test_edit_cannot_bypass_the_credit_guard_or_create_a_run(monkeypatch):
 @pytest.mark.parametrize("balance,admitted", [("0.001", False), ("0.002", True)])
 async def test_active_prompts_require_the_same_balance_as_new_runs(monkeypatch, mode, balance, admitted):
     context = SimpleNamespace(
-        chat_id="saved-chat", session={"model_id": "model-a"}, harness_session_id="session-a"
+        chat_id="saved-chat", chat={}, session={"model_id": "model-a"}, harness_session_id="session-a", workspace_root="/fixture/workspace"
     )
     monkeypatch.setattr(dsh_web, "ENABLE_AGENT_RUNTIME", True)
     monkeypatch.setattr(dsh_web, "_scoped_session_allowed", lambda *args: True)
@@ -367,6 +367,81 @@ async def test_edit_prepares_native_history_without_publishing_it(executor, monk
     monkeypatch.setattr(harness_runtime.Agents, "get_session", lookup)
     await harness_runtime.HarnessRunExecutor._checkpoint_context(instance)
     lookup.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reject_attachment", [False, True])
+async def test_edit_prompt_can_assemble_executor_context_before_publishing_history(executor, monkeypatch, reject_attachment):
+    import time
+    from open_webui.routers import agent_runtime
+
+    instance, title = executor
+    instance.metadata.update(dsh_unmaterialized_draft=False, dsh_edit_before_seq=147, harness_session_id="chat-a")
+    run = instance.run
+    run.user_id = instance.user.id
+    run.status = "running"
+    run.cancel_requested = False
+    run.lease_owner = "local:fixture"
+    run.lease_generation = 1
+    run.lease_expires_at = int(time.time() * 1000) + 60_000
+    run.config = {"cwd": f"{agent_runtime.AGENT_WORKSPACE_ROOT}/fixture", "harness_session": {
+        "mode": "fork", "source_session_id": "chat-a", "before_seq": 147,
+    }}
+    session = SimpleNamespace(id=run.session_id, user_id=run.user_id,
+        current_run_id=run.id, harness_session_id="chat-a")
+    instance.client.headers = {}
+    instance._prepare_harness_session = lambda: harness_runtime.HarnessRunExecutor._prepare_harness_session(instance)
+    instance._create_or_select_harness_session = AsyncMock()
+    publications = []
+    assembled = []
+
+    def bind(run_id, session_id, *, publish_session=True, **_kwargs):
+        assert run_id == run.id
+        run.harness_session_id = session_id
+        run.config["harness_session"] = {"mode": "continue", "session_id": session_id}
+        publications.append(publish_session)
+        if publish_session:
+            assert assembled == ["edited-child"]
+            assert instance.prompt_admitted
+            session.harness_session_id = session_id
+        return run
+
+    monkeypatch.setattr(harness_runtime.Agents, "bind_harness_session", bind)
+    monkeypatch.setattr(agent_runtime.Agents, "get_run", lambda *_a, **_k: run)
+    monkeypatch.setattr(agent_runtime.Agents, "get_session", lambda *_a, **_k: session)
+    monkeypatch.setattr(agent_runtime.Users, "get_user_by_id", lambda *_a: instance.user)
+    monkeypatch.setattr(agent_runtime, "verify_internal_runtime_token", lambda token: token == "fixture-runtime")
+    monkeypatch.setattr(agent_runtime, "load_agent_run_payload", lambda _id: {"version": 1, "metadata": instance.metadata})
+
+    async def rpc(method, payload, **_kwargs):
+        if method == "session.fork": return {"sessionId": "edited-child"}
+        if method == "session.prompt":
+            assert session.harness_session_id == "chat-a"
+            value = await agent_runtime.resolve_executor_route(
+                instance.request, agent_runtime.ExecutorRouteForm(run_id=run.id, context_only=True),
+                authorization=None, x_agent_runtime_token="fixture-runtime",
+            )
+            assembled.append(value["session_id"])
+            assert value["cwd"] == run.config["cwd"]
+            if reject_attachment:
+                raise harness_runtime.HarnessRpcError(method, {
+                    "code": "attachment-error", "message": "fixture attachment rejected",
+                    "details": {"reason": "MODEL_DOES_NOT_SUPPORT_IMAGES"},
+                })
+        return {}
+
+    instance.client.rpc.side_effect = rpc
+    if reject_attachment:
+        with pytest.raises(harness_runtime.HarnessRpcError):
+            await instance.execute("fixture-relay")
+        assert publications == [False]
+        assert session.harness_session_id == "chat-a"
+        title.assert_not_called()
+    else:
+        await instance.execute("fixture-relay")
+        assert publications == [False, True]
+        assert session.harness_session_id == "edited-child"
+        title.assert_called_once()
 
 
 @pytest.mark.asyncio

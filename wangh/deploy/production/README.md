@@ -1,8 +1,8 @@
 # WanglabAI Production
 
-- Release: `0.8.0-20261009-030225`
-- DSH worker: `0.8.0-20261009-030225`
-- Frontend build: `0.8.0-20261009-030225`
+- Release: `0.8.0-20261009-212302`
+- DSH worker: `0.8.0-20261009-212302`
+- Frontend build: `0.8.0-20261009-212302`
 - Executor runtime: `0.8.0-20261007-203800`
 - Application source: release `source-integrity.json` and packaged-file evidence
 - URL: `https://seuai.chat`
@@ -12,6 +12,22 @@
 - Workspace: `/home/SATA/WanglabAI/wanglab-harness`
 - Latest repair backup: `/home/SATA/WanglabAI/backups/reupgrade-0.8.0-20261006-233410`
 - Full migration backup: `/home/SATA/WanglabAI/backups/pre-0.8.0-20261005-002005`
+
+212302 restores bounded recovery for Responses stream interruptions and temporary
+service failures that the Pi SDK reports inside an HTTP 200 stream. The adapter
+classifies them as TRANSPORT and SERVER so the existing provider retry policy
+can handle them; authentication and invalid-request failures retain precedence.
+Editing a message now permits its privately bound fork to obtain executor
+context during prompt admission after ownership, current run, lease and encrypted
+source/child checks. The visible history changes only after successful admission.
+Ordinary conversations add no payload read. Focused provider/retry checks passed
+(183), as did executor route/tool/admission checks (89). Frontend sources and the
+other Worker artifacts retain 030225; only the provider runtime bundle changes.
+Upstream availability remains outside this repair, and full GUI acceptance was
+not repeated. Production data and Executor retain their existing mounts/runtime;
+this release needs no data migration. See
+`../audits/2026-10-09-stream-recovery-and-edit-admission.md` and
+`/home/wanglab/.cache/wanglabai/builds/0.8.0-20261009-212302`.
 
 030225 eliminates duplicated first-entry announcement, model-catalog and preset
 reads, imports only the two existing model-selection icons, and loads the

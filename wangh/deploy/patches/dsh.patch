@@ -56890,7 +56890,7 @@ index 1e3ccc492b..3f2b99e99f 100644
    readonly signal: AbortSignal
  }
 diff --git a/packages/llm/llm-pi-ai/README.i18n.yaml b/packages/llm/llm-pi-ai/README.i18n.yaml
-index 360574b758..661c7bdeef 100644
+index 360574b758..6b90e56675 100644
 --- a/packages/llm/llm-pi-ai/README.i18n.yaml
 +++ b/packages/llm/llm-pi-ai/README.i18n.yaml
 @@ -9,7 +9,7 @@
@@ -56913,8 +56913,19 @@ index 360574b758..661c7bdeef 100644
  /deepseek-ai-dsh-llm-pi-ai/use-this-package/run-with-reasoning-and-wire-compatibility:
    en: 86b456496b54854e
    zh: ff77ca11d39ba8d2
+@@ -39,8 +39,8 @@
+   en: 6619e8cfe7555c73
+   zh: b2f80c25acb81cf8
+ /deepseek-ai-dsh-llm-pi-ai/use-this-package/failures-and-recovery:
+-  en: 65bcc3b0db3f98e5
+-  zh: 3c994e74894bea52
++  en: 0fc216a2e4c9b0ba
++  zh: cad7fc23b34fcf51
+ /deepseek-ai-dsh-llm-pi-ai/understand-the-implementation:
+   en: 1598ac8a8bb9b6bf
+   zh: fdd089c5ae7722cd
 diff --git a/packages/llm/llm-pi-ai/README.md b/packages/llm/llm-pi-ai/README.md
-index ea0adbe524..85d3196343 100644
+index ea0adbe524..19949abdad 100644
 --- a/packages/llm/llm-pi-ai/README.md
 +++ b/packages/llm/llm-pi-ai/README.md
 @@ -9,6 +9,8 @@ English | [中文](README.zh.md)
@@ -56935,8 +56946,17 @@ index ea0adbe524..85d3196343 100644
  ### Run with reasoning and wire compatibility
  
  `reasoningEfforts` declares a model's selectable thinking levels: each key is a level selectors offer, its value the spelling dispatch sends on the wire, so `max: ultra` renames a level for a gateway with its own vocabulary. Omitting the field keeps the installed catalog entry's capability; `false` declares a non-reasoning model. `compat` switches reshape the request for endpoints pi-ai cannot recognize — which role carries the system prompt, which field caps output, how a thinking level travels — configurable per route and per model. A model neither the entry nor the installed catalog sizes takes the route's `defaultContextWindow` and `defaultMaxTokens` fallbacks.
+@@ -116,6 +120,8 @@ The plugin answers "which models can this provider serve?" for a route a configu
+ 
+ A route pi-ai does not ship needs `api`, `baseURL`, and a non-empty `models` list; an unserviceable profile is refused where it is written, naming the route and model. Failures carry stable codes: a credential that cannot be used fails with `INVALID_CREDENTIAL` naming the route and reference, a route whose `apiKeyEnv` reference resolves to nothing fails with `MISSING_CREDENTIAL`, an unconfigured model fails with `UNKNOWN_MODEL`, and terminal provider failures distinguish `QUOTA` from transient `RATE_LIMIT`. `GenerateOptions.stop` is rejected with `UNSUPPORTED_OPTION` because pi-ai's common streaming UI cannot guarantee it across providers.
+ 
++Interrupted upstream response streams map to `TRANSPORT`, and temporary service unavailability maps to `SERVER` even when the streamed error carries no HTTP status. Both use the route's existing `retryPolicy` through `dsh-llm-retry`.
++
+ Config updates strictly validate changed providers. Initial loading retains stored catalog failures as editable provider diagnostics; unchanged failed providers do not block edits elsewhere. Serviceable models remain selectable, and unresolved models fail before network I/O. Repairing or deleting the offending configuration clears its diagnostic.
+ 
+ Changing `displayName`, `apiKeyEnv`, or `baseURL` without resolving the provider's model errors still rejects the save. For example, renaming an OpenRouter route whose model `111` needs an `api` cannot be saved on its own: repair or remove that model in the same editor draft, then save the complete provider configuration. Intermediate repairs remain in the draft until the whole provider validates; other providers can be saved independently.
 diff --git a/packages/llm/llm-pi-ai/README.zh.md b/packages/llm/llm-pi-ai/README.zh.md
-index 8a72e3867b..d646f7ba1a 100644
+index 8a72e3867b..5924441cc1 100644
 --- a/packages/llm/llm-pi-ai/README.zh.md
 +++ b/packages/llm/llm-pi-ai/README.zh.md
 @@ -98,6 +98,8 @@ pi-ai 提供登录的提供方可以通过 harness 授权 seam 登录：流程
@@ -56948,6 +56968,15 @@ index 8a72e3867b..d646f7ba1a 100644
  ### 带推理（reasoning）与协议兼容运行
  
  `reasoningEfforts` 声明模型可选择的 thinking 等级：每个键都是选择器提供的等级，其值是分派时在协议中发送的拼写，因此 `max: ultra` 可以为拥有自有词汇的网关重命名等级。省略该字段时保留已安装目录条目的能力；`false` 声明非推理模型。对于 pi-ai 无法识别的端点，`compat` 开关重塑请求——哪个角色携带系统提示词、哪个字段限制输出、thinking 等级如何传递——可逐路由、逐模型配置。条目与已安装目录都没有尺寸的模型，会采用路由的 `defaultContextWindow` 与 `defaultMaxTokens` 回退值。
+@@ -116,6 +118,8 @@ profile 的 `models` 列表会替换而非扩展路由的已安装目录；每
+ 
+ pi-ai 不提供的路由需要 `api`、`baseURL` 与非空 `models` 列表；无法服务的 profile 会在写入处被拒绝，并点名路由与模型。失败携带稳定 code：无法使用的凭据以 `INVALID_CREDENTIAL` 失败并点名路由与引用，`apiKeyEnv` 引用解析为空的路由以 `MISSING_CREDENTIAL` 失败，未配置模型以 `UNKNOWN_MODEL` 失败，终止性提供方失败则区分 `QUOTA` 与暂时性 `RATE_LIMIT`。`GenerateOptions.stop` 以 `UNSUPPORTED_OPTION` 被拒绝，因为 pi-ai 的通用流式 UI 无法跨提供方保证它。
+ 
++上游响应流中断映射为 `TRANSPORT`，服务暂时不可用映射为 `SERVER`，即使流内错误不携带 HTTP 状态也是如此。两者均通过 `dsh-llm-retry` 使用路由现有的 `retryPolicy`。
++
+ Config 更新严格验证发生变化的 provider。初始加载将已存储的目录故障保留为可编辑的 provider 诊断；未更改的故障 provider 不阻止其他编辑。可用模型仍可选择，无法解析的模型在网络 I/O 前失败。修复或删除问题配置会清除其诊断。
+ 
+ 只修改 `displayName`、`apiKeyEnv` 或 `baseURL` 而未解决提供方的模型配置错误时，保存仍会被拒绝。例如，OpenRouter 路由的模型 `111` 缺少 `api` 时，不能单独保存路由名称的修改：需要在同一份编辑草稿中修复或删除该模型，再保存完整的提供方配置。中间修复状态保留在草稿中，直到整条提供方配置通过校验；其他提供方可以独立保存。
 diff --git a/packages/llm/llm-pi-ai/package.json b/packages/llm/llm-pi-ai/package.json
 index 2c5de1fca5..8d0484e590 100644
 --- a/packages/llm/llm-pi-ai/package.json
@@ -58080,7 +58109,7 @@ index 9012c56fca..964d08383a 100644
      /* v8 ignore next -- replayedAssistant throws only INVALID_REPLAY_STATE LlmErrors; the
         guard keeps a future non-replay failure loud instead of silently degrading it */
 diff --git a/packages/llm/llm-pi-ai/src/stream.ts b/packages/llm/llm-pi-ai/src/stream.ts
-index 30e9c79412..f43b18705e 100644
+index 30e9c79412..52fefcbef1 100644
 --- a/packages/llm/llm-pi-ai/src/stream.ts
 +++ b/packages/llm/llm-pi-ai/src/stream.ts
 @@ -16,7 +16,8 @@ import type { AssistantMessage, AssistantMessageEvent, Usage as PiUsage } from '
@@ -58105,7 +58134,35 @@ index 30e9c79412..f43b18705e 100644
    }
  }
  
-@@ -144,6 +150,7 @@ export async function* toStreamChunks(
+@@ -47,7 +53,7 @@ function classifyPiAiError(message: string): string {
+   // same request cannot succeed, so it is invalid, not transient.
+   if (/\b413\b|failed to buffer the request body:\s*length limit exceeded|payload too large|request body too large/i.test(message)) return 'INVALID_REQUEST'
+   if (/\b400\b|invalid.?request/i.test(message)) return 'INVALID_REQUEST'
+-  if (/\b5\d\d\b/.test(message)) return 'SERVER'
++  if (/\b5\d\d\b|\bservice (?:is )?(?:temporarily )?unavailable\b/i.test(message)) return 'SERVER'
+   if (/\btime(?:d)?\s*out\b|timeout/i.test(message)) return 'TIMEOUT'
+   // A stream truncated before the provider's terminal event: each pi-ai provider
+   // throws its own wording when the wire closes mid-response without a terminal
+@@ -55,7 +61,7 @@ function classifyPiAiError(message: string): string {
+   // event`, `… ended without a terminal event`, `Stream ended without
+   // finish_reason`). The connection dropped mid-response, so this is a transport
+   // truncation, not a model-level error.
+-  if (/stream ended (?:before|without)\b/i.test(message)) return 'TRANSPORT'
++  if (/stream ended (?:before|without)\b|\bupstream_stream_read_error\b|\bupstream response stream was interrupted\b/i.test(message)) return 'TRANSPORT'
+   if (/\b(?:network|connection|socket|fetch)\b|\bECONN[A-Z]+\b/i.test(message)
+     || /\b(?:other side closed|HTTP2 request did not get a response|WebSocket closed unexpectedly)\b/i.test(message)
+     // undici renders a mid-stream socket drop as a bare `terminated` (its
+@@ -75,7 +81,8 @@ function classifyPiAiError(message: string): string {
+  *   `contextWindow`, and zero-output `length` usage that fills the window map
+  *   to `CONTEXT_WINDOW_EXCEEDED`; a `stop` with no content blocks maps to an
+  *   `EMPTY_RESPONSE` error, while terminal `pending` and `deferred` states map
+- *   to non-retryable `PI_AI_ERROR` failures.
++ *   to non-retryable `PI_AI_ERROR` failures. Upstream stream interruptions map
++ *   to `TRANSPORT`; temporary service unavailability maps to `SERVER`.
+  */
+ export function mapStopReason(message: AssistantMessage, contextWindow?: number): FinishReason {
+   const piAiOverflow = isContextOverflow(message, contextWindow)
+@@ -144,6 +151,7 @@ export async function* toStreamChunks(
    contextWindow?: number,
    callerSignal?: AbortSignal,
    requestedModel?: string,
@@ -58113,7 +58170,7 @@ index 30e9c79412..f43b18705e 100644
  ): AsyncGenerator<StreamChunk> {
    // pi-ai contentIndex ↔ our block index map 1:1 (both count blocks from 0
    // in stream order), but we track ids per index for tool calls.
-@@ -210,7 +217,7 @@ export async function* toStreamChunks(
+@@ -210,7 +218,7 @@ export async function* toStreamChunks(
          yield {
            type: 'finish',
            reason: mapStopReason(event.message, contextWindow),
@@ -58122,6 +58179,71 @@ index 30e9c79412..f43b18705e 100644
          }
          return
        case 'error':
+diff --git a/packages/llm/llm-pi-ai/tests/adapter.spec.ts b/packages/llm/llm-pi-ai/tests/adapter.spec.ts
+index d894a1012e..3b91de98ca 100644
+--- a/packages/llm/llm-pi-ai/tests/adapter.spec.ts
++++ b/packages/llm/llm-pi-ai/tests/adapter.spec.ts
+@@ -356,6 +356,60 @@ describe('PiAiAdapter provider routing', () => {
+     expect(server.paths).toEqual(['/v1/responses'])
+   })
+ 
++  it.each([
++    {
++      label: 'failed upstream read',
++      event: {
++        type: 'response.failed',
++        response: {
++          status: 'failed',
++          error: { code: 'upstream_stream_read_error', message: 'Upstream response stream was interrupted' },
++        },
++      },
++      message: 'upstream_stream_read_error: Upstream response stream was interrupted',
++      code: 'TRANSPORT',
++    },
++    {
++      label: 'upstream read error event',
++      event: {
++        type: 'error',
++        code: 'upstream_stream_read_error',
++        message: 'Upstream response stream was interrupted',
++      },
++      message: 'Error Code upstream_stream_read_error: Upstream response stream was interrupted',
++      code: 'TRANSPORT',
++    },
++    {
++      label: 'temporary service outage',
++      event: {
++        type: 'response.failed',
++        response: {
++          status: 'failed',
++          error: { code: 'server_error', message: 'The service is temporarily unavailable' },
++        },
++      },
++      message: 'server_error: The service is temporarily unavailable',
++      code: 'SERVER',
++    },
++  ])('makes $label eligible for normal agent recovery through the real SDK', async ({ event, message, code }) => {
++    const server = await mockServer([{ events: [JSON.stringify(event)] }])
++    const ctx = new Context()
++    onTestFinished(() => ctx.fiber.dispose())
++    await ctx.plugin(LlmRuntime)
++    await ctx.plugin(LlmPiAi, {
++      providers: { openai: { apiKeyEnv: 'PI_TEST_KEY', baseURL: `${server.url}/v1` } },
++    })
++
++    const result = await assemble(ctx, { provider: 'openai', model: 'gpt-4.1', messages: [] })
++
++    expect(result.finish).toEqual({ kind: 'error', failure: { message, code } })
++    const policy = ctx.llm.providerRetryPolicy('openai')
++    expect(policy.mode).toBe('normal')
++    if (policy.mode !== 'normal') throw new Error('expected the default normal retry policy')
++    expect(policy.retryableCodes).toContain(code)
++    expect(server.paths).toEqual(['/v1/responses'])
++  })
++
+   it('uses OpenAI Responses against an Azure project v1 path with its API key header', async () => {
+     const server = await mockServer([{ status: 401, body: JSON.stringify({ error: { message: 'expected mock failure' } }) }])
+     const ctx = new Context()
 diff --git a/packages/llm/llm-pi-ai/tests/catalog.spec.ts b/packages/llm/llm-pi-ai/tests/catalog.spec.ts
 index e6f5330e9b..2480d76a08 100644
 --- a/packages/llm/llm-pi-ai/tests/catalog.spec.ts
@@ -58165,7 +58287,7 @@ index e6f5330e9b..2480d76a08 100644
      const model = modelOf(declared([{
        id: 'acme-think',
 diff --git a/packages/llm/llm-pi-ai/tests/convert.spec.ts b/packages/llm/llm-pi-ai/tests/convert.spec.ts
-index 005c12596c..fec0928604 100644
+index 005c12596c..7cb08885e9 100644
 --- a/packages/llm/llm-pi-ai/tests/convert.spec.ts
 +++ b/packages/llm/llm-pi-ai/tests/convert.spec.ts
 @@ -522,7 +522,7 @@ describe('toPiContext', () => {
@@ -58186,6 +58308,42 @@ index 005c12596c..fec0928604 100644
    })
  
    it('degrades the flat pre-envelope replay state a legacy session log carries', () => {
+@@ -951,11 +951,35 @@ describe('mapStopReason / mapUsage', () => {
+     'OpenAI Responses stream ended before a terminal response event',
+     'openrouter stream ended without a terminal event',
+     'Stream ended without finish_reason',
++    'upstream_stream_read_error: Upstream response stream was interrupted',
++    'Error Code upstream_stream_read_error: Upstream response stream was interrupted',
++    'upstream_stream_read_error',
++    'Upstream response stream was interrupted',
+   ])('maps pi-ai transport wording %j', (errorMessage) => {
+     expect(mapStopReason(assistant({ stopReason: 'error', errorMessage })))
+       .toMatchObject({ kind: 'error', failure: { code: 'TRANSPORT' } })
+   })
+ 
++  it.each([
++    'The service is temporarily unavailable',
++    'Service temporarily unavailable',
++    'Service unavailable',
++  ])('maps provider unavailability without an HTTP status %j', (errorMessage) => {
++    expect(mapStopReason(assistant({ stopReason: 'error', errorMessage })))
++      .toEqual({ kind: 'error', failure: { message: errorMessage, code: 'SERVER' } })
++  })
++
++  it.each([
++    ['HTTP 401: The service is temporarily unavailable', 'AUTH'],
++    ['insufficient_quota: The service is temporarily unavailable', 'QUOTA'],
++    ['HTTP 400: The service is temporarily unavailable', 'INVALID_REQUEST'],
++    ['HTTP 413: upstream_stream_read_error', 'INVALID_REQUEST'],
++    ['Requested feature is temporarily unavailable', 'PI_AI_ERROR'],
++  ])('preserves non-transient classification for %j', (errorMessage, code) => {
++    expect(mapStopReason(assistant({ stopReason: 'error', errorMessage })))
++      .toEqual({ kind: 'error', failure: { message: errorMessage, code } })
++  })
++
+   it('uses pi-ai provider-specific overflow classification without losing rate-limit exclusions', () => {
+     expect(mapStopReason(assistant({
+       stopReason: 'error',
 diff --git a/packages/llm/llm-pi-ai/tests/dynamic-config.spec.ts b/packages/llm/llm-pi-ai/tests/dynamic-config.spec.ts
 index ae99592020..8b882ae8ba 100644
 --- a/packages/llm/llm-pi-ai/tests/dynamic-config.spec.ts

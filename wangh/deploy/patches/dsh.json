@@ -5,8 +5,8 @@
   "upstream_commit": "5badb15009ae1756c3afe0ae0cef1faafc290ccc",
   "version": "0.2.1-alpha.1",
   "patch_level": "wanglab-1",
-  "patch_sha256": "b9d49ed17fd597deca21dc3c1d9be18f61ec71462d9937243c19a20547ed7731",
-  "source_fingerprint": "e907aff9758aa92c22963ae5bb9e7b0e4b0d428b3bce4dee19bcf46e9e2dfc7c",
+  "patch_sha256": "26ca5684c5abf1ecf8a9cb61de8c37c2670820d396062fa2ec39a152d58c1f7a",
+  "source_fingerprint": "ff28f59e8d2e780839f9a8ab785c77d7792be3269898a149bd1d14575e732d7d",
   "files": [
     "apps/cli/package.json",
     "apps/web/product-isolation.ts",
@@ -627,6 +627,7 @@
     "packages/llm/llm-pi-ai/src/provider.ts",
     "packages/llm/llm-pi-ai/src/replay.ts",
     "packages/llm/llm-pi-ai/src/stream.ts",
+    "packages/llm/llm-pi-ai/tests/adapter.spec.ts",
     "packages/llm/llm-pi-ai/tests/catalog.spec.ts",
     "packages/llm/llm-pi-ai/tests/convert.spec.ts",
     "packages/llm/llm-pi-ai/tests/dynamic-config.spec.ts",

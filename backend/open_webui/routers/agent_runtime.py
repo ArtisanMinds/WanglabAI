@@ -20,7 +20,7 @@ from open_webui.env import (
     AGENT_RUNTIME_LEASE_MS,
     AGENT_RUNTIME_MAX_ATTEMPTS,
 )
-from open_webui.models.agents import ACTIVE_RUN_STATUSES, AgentLeaseLost, Agents
+from open_webui.models.agents import ACTIVE_RUN_STATUSES, AgentLeaseLost, Agents, _assert_run_lease
 from open_webui.models.users import Users
 from open_webui.utils.agent_runtime import (
     attach_run_metadata,
@@ -311,6 +311,47 @@ def _runtime_auth(
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED)
 
 
+def _authorize_run_harness_session(run, session, *, failure_detail: str) -> dict | None:
+    """Authorize an already-bound edit child without publishing its source history."""
+    if session is not None and session.harness_session_id == run.harness_session_id:
+        return None
+    # An edit intentionally keeps the visible Session on its source until DSH
+    # admits the replacement prompt. Its live Run already owns the fork child,
+    # including the executor context assembled inside that admission RPC.
+    if (
+        session is not None
+        and session.id == run.session_id
+        and session.user_id == run.user_id
+        and session.current_run_id == run.id
+        and run.status in {"leased", "running"}
+        and not run.cancel_requested
+        and run.lease_owner
+        and type(run.lease_generation) is int
+        and run.lease_generation > 0
+    ):
+        try:
+            _assert_run_lease(
+                run, lease_owner=run.lease_owner, lease_generation=run.lease_generation,
+            )
+            payload = load_agent_run_payload(run.id)
+            metadata = payload.get("metadata")
+            plan = (run.config or {}).get("harness_session")
+            if (
+                isinstance(metadata, dict)
+                and metadata.get("dsh_native") is True
+                and type(metadata.get("dsh_edit_before_seq")) is int
+                and metadata["dsh_edit_before_seq"] >= 0
+                and metadata.get("harness_session_id") == session.harness_session_id
+                and isinstance(plan, dict)
+                and plan.get("mode") == "continue"
+                and plan.get("session_id") == run.harness_session_id
+            ):
+                return payload
+        except (AgentLeaseLost, TypeError, ValueError):
+            pass
+    raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=failure_detail)
+
+
 @router.get("/health", dependencies=[])
 async def runtime_health(
     authorization: Optional[str] = Header(default=None),
@@ -350,11 +391,9 @@ async def resolve_executor_route(
             status_code=status.HTTP_404_NOT_FOUND, detail="User not found"
         )
     session = Agents.get_session(run.session_id, user_id=run.user_id)
-    if session is None or session.harness_session_id != run.harness_session_id:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="Agent run has no matching Harness session",
-        )
+    _authorize_run_harness_session(
+        run, session, failure_detail="Agent run has no matching Harness session",
+    )
 
     if form_data.context_only:
         if form_data.persistent_terminal or form_data.target_path or form_data.attachment_refs:
@@ -449,11 +488,9 @@ async def execute_harness_tool(
             status_code=status.HTTP_404_NOT_FOUND, detail="Agent run not found"
         )
     session = Agents.get_session(run.session_id, user_id=run.user_id)
-    if session is None or session.harness_session_id != run.harness_session_id:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="Tool session does not match the Agent run",
-        )
+    payload = _authorize_run_harness_session(
+        run, session, failure_detail="Tool session does not match the Agent run",
+    )
     if run.status not in ACTIVE_RUN_STATUSES or getattr(run, "cancel_requested", False):
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
@@ -467,7 +504,8 @@ async def execute_harness_tool(
         )
 
     try:
-        payload = load_agent_run_payload(run.id)
+        if payload is None:
+            payload = load_agent_run_payload(run.id)
     except (TypeError, ValueError) as error:
         log.warning(
             "Could not load tool authorization payload for run %s: %s", run.id, error

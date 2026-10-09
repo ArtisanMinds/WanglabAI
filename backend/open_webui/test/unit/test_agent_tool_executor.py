@@ -1,5 +1,6 @@
 import asyncio
 import os
+import time
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
@@ -212,6 +213,35 @@ def test_harness_tool_executes_sync_callable_with_delegated_user_identity():
     assert request.state.token.credentials == "delegated-user-token"
     assert get_tools.await_args.args[3]["__model__"] == {"id": "model-1"}
     assert append_event.call_args.args[1] == "tool.executor.receipt"
+
+
+def test_edit_child_tool_uses_one_existing_authorization_snapshot_before_publication():
+    run, session = _run(), _session()
+    run.harness_session_id = "edited-child"
+    run.config = {"harness_session": {"mode": "continue", "session_id": "edited-child"}}
+    run.cancel_requested = False
+    run.lease_owner = "local:fixture"
+    run.lease_generation = 1
+    run.lease_expires_at = int(time.time() * 1000) + 60_000
+    session.current_run_id = run.id
+    payload = _payload()
+    payload["metadata"].update(dsh_native=True, dsh_edit_before_seq=102, harness_session_id="harness-1")
+    patches = _patch_runtime(tools={"lookup": {"tool_id": "tool-1", "callable": lambda query: query}})
+    with (
+        patches[0],
+        patch.object(agent_runtime.Agents, "get_run", return_value=run),
+        patch.object(agent_runtime.Agents, "get_session", return_value=session),
+        patches[3],
+        patch.object(agent_runtime, "load_agent_run_payload", return_value=payload) as load,
+        patches[5], patches[6], patches[7], patches[8] as append_event,
+    ):
+        result = asyncio.run(agent_runtime.execute_harness_tool(
+            _request(), _form(), authorization="Bearer runtime-token",
+        ))
+    assert result == {"ok": True, "result": "status"}
+    load.assert_called_once_with(run.id)
+    assert session.harness_session_id == "harness-1"
+    assert append_event.call_args.args[2]["session_id"] == "edited-child"
 
 
 def test_harness_tool_rejects_tool_outside_persisted_run_allowlist():

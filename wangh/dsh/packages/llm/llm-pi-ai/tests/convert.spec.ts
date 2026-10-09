@@ -951,9 +951,33 @@ describe('mapStopReason / mapUsage', () => {
     'OpenAI Responses stream ended before a terminal response event',
     'openrouter stream ended without a terminal event',
     'Stream ended without finish_reason',
+    'upstream_stream_read_error: Upstream response stream was interrupted',
+    'Error Code upstream_stream_read_error: Upstream response stream was interrupted',
+    'upstream_stream_read_error',
+    'Upstream response stream was interrupted',
   ])('maps pi-ai transport wording %j', (errorMessage) => {
     expect(mapStopReason(assistant({ stopReason: 'error', errorMessage })))
       .toMatchObject({ kind: 'error', failure: { code: 'TRANSPORT' } })
+  })
+
+  it.each([
+    'The service is temporarily unavailable',
+    'Service temporarily unavailable',
+    'Service unavailable',
+  ])('maps provider unavailability without an HTTP status %j', (errorMessage) => {
+    expect(mapStopReason(assistant({ stopReason: 'error', errorMessage })))
+      .toEqual({ kind: 'error', failure: { message: errorMessage, code: 'SERVER' } })
+  })
+
+  it.each([
+    ['HTTP 401: The service is temporarily unavailable', 'AUTH'],
+    ['insufficient_quota: The service is temporarily unavailable', 'QUOTA'],
+    ['HTTP 400: The service is temporarily unavailable', 'INVALID_REQUEST'],
+    ['HTTP 413: upstream_stream_read_error', 'INVALID_REQUEST'],
+    ['Requested feature is temporarily unavailable', 'PI_AI_ERROR'],
+  ])('preserves non-transient classification for %j', (errorMessage, code) => {
+    expect(mapStopReason(assistant({ stopReason: 'error', errorMessage })))
+      .toEqual({ kind: 'error', failure: { message: errorMessage, code } })
   })
 
   it('uses pi-ai provider-specific overflow classification without losing rate-limit exclusions', () => {

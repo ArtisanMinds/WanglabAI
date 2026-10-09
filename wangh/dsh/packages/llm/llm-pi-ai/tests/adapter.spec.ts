@@ -356,6 +356,60 @@ describe('PiAiAdapter provider routing', () => {
     expect(server.paths).toEqual(['/v1/responses'])
   })
 
+  it.each([
+    {
+      label: 'failed upstream read',
+      event: {
+        type: 'response.failed',
+        response: {
+          status: 'failed',
+          error: { code: 'upstream_stream_read_error', message: 'Upstream response stream was interrupted' },
+        },
+      },
+      message: 'upstream_stream_read_error: Upstream response stream was interrupted',
+      code: 'TRANSPORT',
+    },
+    {
+      label: 'upstream read error event',
+      event: {
+        type: 'error',
+        code: 'upstream_stream_read_error',
+        message: 'Upstream response stream was interrupted',
+      },
+      message: 'Error Code upstream_stream_read_error: Upstream response stream was interrupted',
+      code: 'TRANSPORT',
+    },
+    {
+      label: 'temporary service outage',
+      event: {
+        type: 'response.failed',
+        response: {
+          status: 'failed',
+          error: { code: 'server_error', message: 'The service is temporarily unavailable' },
+        },
+      },
+      message: 'server_error: The service is temporarily unavailable',
+      code: 'SERVER',
+    },
+  ])('makes $label eligible for normal agent recovery through the real SDK', async ({ event, message, code }) => {
+    const server = await mockServer([{ events: [JSON.stringify(event)] }])
+    const ctx = new Context()
+    onTestFinished(() => ctx.fiber.dispose())
+    await ctx.plugin(LlmRuntime)
+    await ctx.plugin(LlmPiAi, {
+      providers: { openai: { apiKeyEnv: 'PI_TEST_KEY', baseURL: `${server.url}/v1` } },
+    })
+
+    const result = await assemble(ctx, { provider: 'openai', model: 'gpt-4.1', messages: [] })
+
+    expect(result.finish).toEqual({ kind: 'error', failure: { message, code } })
+    const policy = ctx.llm.providerRetryPolicy('openai')
+    expect(policy.mode).toBe('normal')
+    if (policy.mode !== 'normal') throw new Error('expected the default normal retry policy')
+    expect(policy.retryableCodes).toContain(code)
+    expect(server.paths).toEqual(['/v1/responses'])
+  })
+
   it('uses OpenAI Responses against an Azure project v1 path with its API key header', async () => {
     const server = await mockServer([{ status: 401, body: JSON.stringify({ error: { message: 'expected mock failure' } }) }])
     const ctx = new Context()

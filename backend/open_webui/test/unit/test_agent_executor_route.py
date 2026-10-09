@@ -3,6 +3,7 @@ import hashlib
 import hmac
 import json
 import os
+import time
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
@@ -43,6 +44,7 @@ def execution_scope(tmp_path, monkeypatch):
     monkeypatch.setattr(agent_runtime, "verify_internal_runtime_token", lambda value: value == "trusted-runtime")
     monkeypatch.setattr(agent_runtime.Agents, "get_run", lambda _id: run)
     monkeypatch.setattr(agent_runtime.Agents, "get_session", lambda *_args, **_kwargs: session)
+    monkeypatch.setattr(agent_runtime.Agents, "has_active_provider_jobs", lambda *_args, **_kwargs: False)
     monkeypatch.setattr(agent_runtime.Users, "get_user_by_id", lambda _id: user)
     monkeypatch.setattr(agent_runtime, "connection_for_run", lambda *_args: {"config": {}})
     monkeypatch.setattr(agent_runtime, "ensure_agent_terminal_policy", AsyncMock())
@@ -137,6 +139,79 @@ def test_workspace_context_does_not_start_or_authorize_executor(execution_scope,
     policy.assert_not_awaited()
     scope.direct.assert_not_awaited()
     assert scope.validations == []
+
+
+def _unpublished_edit(scope, monkeypatch):
+    scope.session.id = scope.run.session_id
+    scope.session.user_id = scope.run.user_id
+    scope.session.current_run_id = scope.run.id
+    scope.run.harness_session_id = "edited-child"
+    scope.run.cancel_requested = False
+    scope.run.lease_owner = "local:fixture"
+    scope.run.lease_generation = 1
+    scope.run.lease_expires_at = int(time.time() * 1000) + 60_000
+    scope.run.config["harness_session"] = {"mode": "continue", "session_id": "edited-child"}
+    payload = {"version": 1, "metadata": {
+        "dsh_native": True, "dsh_edit_before_seq": 147,
+        "harness_session_id": scope.session.harness_session_id,
+    }}
+    load = Mock(return_value=payload)
+    monkeypatch.setattr(agent_runtime, "load_agent_run_payload", load)
+    return payload, load
+
+
+@pytest.mark.parametrize("context_only", [False, True])
+def test_current_edit_child_can_resolve_before_source_history_is_published(execution_scope, monkeypatch, context_only):
+    scope = execution_scope
+    _payload, load = _unpublished_edit(scope, monkeypatch)
+    value = asyncio.run(agent_runtime.resolve_executor_route(
+        scope.request, agent_runtime.ExecutorRouteForm(run_id=scope.run.id, context_only=context_only),
+        authorization=None, x_agent_runtime_token="trusted-runtime",
+    ))
+    assert value["session_id"] == "edited-child"
+    assert scope.session.harness_session_id == "harness-1"
+    if not context_only:
+        assert scope.claims(value)["session"] == "edited-child"
+    load.assert_called_once_with(scope.run.id)
+
+
+@pytest.mark.parametrize("change", [
+    "ordinary", "foreign-source", "invalid-checkpoint", "boolean-checkpoint",
+    "not-bound", "wrong-child", "superseded", "foreign-user", "wrong-session",
+    "cancelled", "cancel-requested", "expired", "unleased", "no-generation", "missing-session",
+])
+def test_unpublished_edit_authority_rejects_stale_or_unrelated_bindings(execution_scope, monkeypatch, change):
+    scope = execution_scope
+    payload, _load = _unpublished_edit(scope, monkeypatch)
+    if change == "ordinary": payload["metadata"].pop("dsh_edit_before_seq")
+    elif change == "foreign-source": payload["metadata"]["harness_session_id"] = "other-source"
+    elif change == "invalid-checkpoint": payload["metadata"]["dsh_edit_before_seq"] = -1
+    elif change == "boolean-checkpoint": payload["metadata"]["dsh_edit_before_seq"] = True
+    elif change == "not-bound": scope.run.config["harness_session"]["mode"] = "fork"
+    elif change == "wrong-child": scope.run.config["harness_session"]["session_id"] = "other-child"
+    elif change == "superseded": scope.session.current_run_id = "later-run"
+    elif change == "foreign-user": scope.session.user_id = "other-user"
+    elif change == "wrong-session": scope.session.id = "other-session"
+    elif change == "cancelled": scope.run.status = "cancelled"
+    elif change == "cancel-requested": scope.run.cancel_requested = True
+    elif change == "expired": scope.run.lease_expires_at = int(time.time() * 1000) - 1
+    elif change == "unleased": scope.run.lease_owner = None
+    elif change == "no-generation": scope.run.lease_generation = 0
+    elif change == "missing-session": monkeypatch.setattr(agent_runtime.Agents, "get_session", lambda *_a, **_k: None)
+    with pytest.raises(HTTPException) as error:
+        asyncio.run(agent_runtime.resolve_executor_route(
+            scope.request, agent_runtime.ExecutorRouteForm(run_id=scope.run.id, context_only=True),
+            authorization=None, x_agent_runtime_token="trusted-runtime",
+        ))
+    assert error.value.status_code == 409
+    scope.direct.assert_not_awaited()
+
+
+def test_matching_session_route_keeps_the_payload_out_of_the_hot_path(execution_scope, monkeypatch):
+    load = Mock(side_effect=AssertionError("ordinary executor route must not decrypt payload"))
+    monkeypatch.setattr(agent_runtime, "load_agent_run_payload", load)
+    asyncio.run(execution_scope.route())
+    load.assert_not_called()
 
 
 @pytest.mark.parametrize("extra", [{"persistent_terminal": True}, {"target_path": "/outside"}])
