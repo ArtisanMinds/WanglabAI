@@ -22,6 +22,9 @@
 }
 
 body {
+  --dsw-alias-sidebar-control-ink: var(--wangh-host-sidebar-control-ink, var(--dsw-alias-label-secondary));
+  --dsw-alias-sidebar-control-hover-ink: var(--wangh-host-sidebar-control-ink, var(--dsw-alias-label-primary));
+  --dsw-alias-sidebar-control-hover: var(--wangh-host-sidebar-control-hover, var(--dsw-alias-interactive-bg-hover));
   --dsw-alias-state-warn-primary: #e65c00;
   --dsw-alias-state-warn-tertiary: rgba(230, 92, 0, 0.08);
   --dsw-specific-message-rail-tick: rgba(166, 166, 172, 0.82);

@@ -93,6 +93,7 @@
 							document.documentElement.classList.remove('dark');
 							metaThemeColorTag.setAttribute('content', '#ffffff');
 						}
+						window.dispatchEvent(new Event('wangh:theme-changed'));
 					}
 				});
 				const isDarkMode = document.documentElement.classList.contains('dark');

@@ -26,7 +26,7 @@
       "expose": [
         "8000"
       ],
-      "image": "wanglabai-dsh-worker:0.8.0-20261011-035400",
+      "image": "wanglabai-dsh-worker:0.8.0-20261011-045232",
       "mem_limit": "17179869184",
       "memswap_limit": "17179869184",
       "networks": {
@@ -63,7 +63,7 @@
       "expose": [
         "8000"
       ],
-      "image": "wanglabai-dsh-worker:0.8.0-20261011-035400",
+      "image": "wanglabai-dsh-worker:0.8.0-20261011-045232",
       "mem_limit": "17179869184",
       "memswap_limit": "17179869184",
       "networks": {
@@ -100,7 +100,7 @@
       "expose": [
         "8000"
       ],
-      "image": "wanglabai-dsh-worker:0.8.0-20261011-035400",
+      "image": "wanglabai-dsh-worker:0.8.0-20261011-045232",
       "mem_limit": "17179869184",
       "memswap_limit": "17179869184",
       "networks": {
@@ -137,7 +137,7 @@
       "expose": [
         "8000"
       ],
-      "image": "wanglabai-dsh-worker:0.8.0-20261011-035400",
+      "image": "wanglabai-dsh-worker:0.8.0-20261011-045232",
       "mem_limit": "17179869184",
       "memswap_limit": "17179869184",
       "networks": {
@@ -342,7 +342,7 @@
       "extra_hosts": [
         "host.docker.internal=host-gateway"
       ],
-      "image": "wanglabai:0.8.0-20261011-035400",
+      "image": "wanglabai:0.8.0-20261011-045232",
       "networks": {
         "wanglabai": null
       },

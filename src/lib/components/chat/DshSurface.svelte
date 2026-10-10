@@ -1056,7 +1056,7 @@
 			{#key frameDocumentId}
 				<iframe
 					use:freezeDuringSidebarResize
-					use:reserveDshHostControls
+					use:reserveDshHostControls={$theme}
 					src={frameSource}
 					title={surfaceLabel}
 					data-dsh-conversation

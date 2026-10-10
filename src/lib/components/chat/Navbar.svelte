@@ -82,27 +82,23 @@
 							className="dsh-panel-control"
 							on:click={() => onOpenDshPanel('sidebar')}
 						>
-							<Sidebar className="size-[15px] -scale-x-100" />
+							<Sidebar className="size-5 -scale-x-100" />
 						</IconButton>
 					{/if}
 
 					{#if $mobile && !$showSidebar && showDshUtilities}
 						<div
-							class="dsh-navbar-sidebar -translate-x-0.5 mr-1 mt-1 self-start flex flex-none items-center text-gray-600 dark:text-gray-400"
+							class="dsh-navbar-sidebar flex flex-none items-center text-gray-600 dark:text-gray-400"
 						>
-							<Tooltip content={$showSidebar ? $i18n.t('Close Sidebar') : $i18n.t('Open Sidebar')}>
-								<button
-									class=" cursor-pointer flex rounded-lg hover:bg-gray-100 dark:hover:bg-gray-850 transition"
-									aria-label={$i18n.t('Open Sidebar')}
-									on:click={() => {
-										showSidebar.set(!$showSidebar);
-									}}
-								>
-									<div class=" self-center p-1.5">
-										<Sidebar />
-									</div>
-								</button>
-							</Tooltip>
+							<IconButton
+								label={$i18n.t('Open Sidebar')}
+								className="dsh-panel-control"
+								on:click={() => {
+									showSidebar.set(!$showSidebar);
+								}}
+							>
+								<Sidebar className="size-5" />
+							</IconButton>
 						</div>
 					{/if}
 
@@ -235,33 +231,30 @@
 	.dsh-overlay .dsh-navbar-actions {
 		order: 2;
 		pointer-events: auto;
-		/* The native strip's 28px controls are centered at y=24px. */
+		gap: 8px;
+		/* The native strip and host share 32px controls centered at y=24px. */
 		transform: translateY(2px);
-		--dsh-control-ink: var(--dsw-alias-label-primary, rgb(15 17 21));
-		--dsh-control-base: var(--dsw-alias-bg-base, #fff);
-		--dsh-control-hover: var(--dsw-alias-interactive-bg-hover, rgb(38 49 72 / 6%));
+		--wangh-sidebar-control-hover: var(--color-gray-100);
 	}
 
 	.dsh-overlay :global(.dsh-panel-control) {
 		box-sizing: border-box;
-		width: 28px;
-		height: 28px;
+		width: 32px;
+		height: 32px;
 		padding: 6px;
 		border-radius: 8px;
-		color: color-mix(in srgb, var(--dsh-control-ink) 50%, var(--dsh-control-base));
+		color: inherit;
 		background: transparent;
 	}
 
 	.dsh-overlay :global(.dsh-panel-control:hover),
 	.dsh-overlay :global(.dsh-panel-control:focus-visible) {
-		color: var(--dsh-control-ink);
-		background: var(--dsh-control-hover);
+		color: inherit;
+		background: var(--wangh-sidebar-control-hover);
 	}
 
 	:global(.dark) .dsh-overlay .dsh-navbar-actions {
-		--dsh-control-ink: var(--dsw-alias-label-primary, rgb(249 250 251));
-		--dsh-control-base: var(--dsw-alias-bg-base, rgb(21 21 23));
-		--dsh-control-hover: var(--dsw-alias-interactive-bg-hover, rgb(255 255 255 / 8%));
+		--wangh-sidebar-control-hover: var(--color-gray-850);
 	}
 
 	.dsh-overlay .navbar-banners {

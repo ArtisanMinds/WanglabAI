@@ -37067,10 +37067,24 @@ index 195b697914..f97f55076f 100644
          </Tooltip>
        )}
 diff --git a/packages/client/ui-dockkit/src/components/dockkit.module.css b/packages/client/ui-dockkit/src/components/dockkit.module.css
-index 4896d2f5d1..d227822f6f 100644
+index 4896d2f5d1..9cc0f5be60 100644
 --- a/packages/client/ui-dockkit/src/components/dockkit.module.css
 +++ b/packages/client/ui-dockkit/src/components/dockkit.module.css
-@@ -236,6 +236,8 @@
+@@ -220,10 +220,9 @@
+   outline: none;
+ }
+ 
+-/* A 38px row whose 28px content band sits at its bottom: chips fill the band,
+-   so they end flush with the strip's bottom edge, and the 28px add control, the
+-   28px split control, and the embedder's 28px chrome centre on the band's one
+-   centre line, so chip text and control glyphs never sit at different heights.
++/* A 38px row whose 28px chip band sits at its bottom: chips and the 28px add
++   control fill the band. The 32px split control and embedding sidebar chrome
++   share its centre line at y=24px, so their 20px glyphs align with chip text.
+    The 10px above is the strip's own top margin, inside its box so the hit
+    area stays one element; the 10px at the start is the first chip's inset
+    from the edge, and the 6px at the end puts the last control's glyph 12px
+@@ -236,6 +235,8 @@
     controls. */
  .tabStrip {
    display: flex;
@@ -37079,7 +37093,7 @@ index 4896d2f5d1..d227822f6f 100644
    flex: none;
    gap: 4px;
    align-items: center;
-@@ -243,7 +245,7 @@
+@@ -243,7 +244,7 @@
    /* The start inset is a published variable so a host that pins the surface
       against window chrome (the right sidebar fullscreen under macOS traffic
       lights) can widen it per pane; the fallback is the design's own 10px. */
@@ -37088,7 +37102,7 @@ index 4896d2f5d1..d227822f6f 100644
    touch-action: none;
  }
  
-@@ -295,6 +297,7 @@
+@@ -295,6 +296,7 @@
     margin equals the 8px between the controls. */
  .stripChrome {
    display: flex;
@@ -37096,22 +37110,64 @@ index 4896d2f5d1..d227822f6f 100644
    flex: none;
    gap: 8px;
    align-items: center;
-@@ -509,6 +512,7 @@
- /* The geometry of a message's action row button (ui-chat MessageIconActions):
-    a 28px circle around a 15px glyph. */
- .iconButton {
+@@ -302,6 +304,20 @@
+   margin-left: 4px;
+ }
+ 
++/* At the narrowest embedded width, reclaim the strip's leading inset and
++   empty flex gaps before its fixed controls. Add Tab stays visible at its
++   original size; the measured host reservation and 8px control gaps remain. */
++@media (max-width: 360px) {
++  .tabStrip:has(.stripChrome) {
++    gap: 0;
++    padding-inline-start: 0;
++  }
++
++  .tabStrip .stripChrome {
++    margin-left: 8px;
++  }
++}
++
+ /* macOS desktop: an embedder may pin this surface at the window's top edge (the
+    right sidebar does, in both presentations). The strip row is marked
+    `data-window-drag` in markup (TabPanel), so ui-web base.css's single darwin
+@@ -506,15 +522,16 @@
+   opacity: 0.5;
+ }
+ 
+-/* The geometry of a message's action row button (ui-chat MessageIconActions):
+-   a 28px circle around a 15px glyph. */
+-.iconButton {
++/* The embedding host's original sidebar button geometry: a 32px rounded
++   button around a 20px glyph. */
++.tabStrip .iconButton {
 +  box-sizing: border-box;
    display: inline-flex;
    flex: none;
    align-items: center;
-@@ -529,10 +533,21 @@
-   height: 15px;
+   justify-content: center;
+-  width: 28px;
+-  height: 28px;
++  width: 32px;
++  height: 32px;
+   padding: 6px;
+   color: var(--dsw-alias-label-secondary);
+   line-height: 1;
+@@ -525,14 +542,32 @@
+ }
+ 
+ .iconButton svg {
+-  width: 15px;
+-  height: 15px;
++  width: 20px;
++  height: 20px;
  }
  
 -.iconButton:hover:not(:disabled) {
-+/* Pinned header controls share the host toolbar's quiet resting ink. */
-+.tabStrip .iconButton {
-+  color: color-mix(in srgb, var(--dsw-alias-label-primary) 50%, var(--dsw-alias-bg-base));
++/* Pinned header controls share the embedding host's existing sidebar colors. */
++.tabStrip .iconButton,
++:global([data-wangh-high-contrast]) .tabStrip .iconButton:not(:hover):not(:focus-visible) {
++  color: var(--dsw-alias-sidebar-control-ink, var(--dsw-alias-label-secondary));
 +}
 +
 +.iconButton:hover:not(:disabled),
@@ -37122,6 +37178,12 @@ index 4896d2f5d1..d227822f6f 100644
  
 +:global([data-wangh-high-contrast]) .iconButton:not(:hover):not(:focus-visible) {
 +  color: color-mix(in srgb, var(--dsw-alias-label-primary) 50%, var(--dsw-alias-bg-base));
++}
++
++.tabStrip .iconButton:hover:not(:disabled),
++.tabStrip .iconButton:focus-visible:not(:disabled) {
++  color: var(--dsw-alias-sidebar-control-hover-ink, var(--dsw-alias-label-primary));
++  background: var(--dsw-alias-sidebar-control-hover, var(--dsw-alias-interactive-bg-hover));
 +}
 +
  .iconButton:disabled {
@@ -55064,45 +55126,54 @@ index fbac5b553e..32c3400058 100644
      <Tooltip label={t('chrome.expand')} shortcutKeys={shortcut?.keys} side="bottom" delayMs={500}>
        <Button
 diff --git a/packages/client/ui-sidebar-right/src/client/shell/SidebarRight.module.css b/packages/client/ui-sidebar-right/src/client/shell/SidebarRight.module.css
-index 88105b2e50..413ac0c47a 100644
+index 88105b2e50..1b07d9affb 100644
 --- a/packages/client/ui-sidebar-right/src/client/shell/SidebarRight.module.css
 +++ b/packages/client/ui-sidebar-right/src/client/shell/SidebarRight.module.css
-@@ -112,6 +112,7 @@
- /* The geometry of a message's action row button (ui-chat MessageIconActions),
-    shared with the kit's split control beside it: a 28px circle around a 15px glyph. */
- .iconButton {
+@@ -109,17 +109,18 @@
+   }
+ }
+ 
+-/* The geometry of a message's action row button (ui-chat MessageIconActions),
+-   shared with the kit's split control beside it: a 28px circle around a 15px glyph. */
+-.iconButton {
++/* Share the embedding host's original sidebar button geometry with the kit's
++   split control: a 32px rounded button around a 20px glyph. */
++.panel .iconButton {
 +  box-sizing: border-box;
    display: inline-flex;
    flex: none;
    align-items: center;
-@@ -119,7 +120,7 @@
-   width: 28px;
-   height: 28px;
+   justify-content: center;
+-  width: 28px;
+-  height: 28px;
++  width: 32px;
++  height: 32px;
    padding: 6px;
 -  color: var(--dsw-alias-label-secondary);
-+  color: color-mix(in srgb, var(--dsw-alias-label-primary) 50%, var(--dsw-alias-bg-base));
++  color: var(--dsw-alias-sidebar-control-ink, var(--dsw-alias-label-secondary));
    line-height: 1;
    background: transparent;
    border: none;
-@@ -132,10 +133,16 @@
-   height: 15px;
+@@ -128,12 +129,14 @@
+ }
+ 
+ .iconButton svg {
+-  width: 15px;
+-  height: 15px;
++  width: 20px;
++  height: 20px;
  }
  
 -.iconButton:hover {
-+.iconButton:hover,
-+.iconButton:focus-visible {
-+  color: var(--dsw-alias-label-primary);
-   background: var(--dsw-alias-interactive-bg-hover);
+-  background: var(--dsw-alias-interactive-bg-hover);
++.panel .iconButton:hover:not(:disabled),
++.panel .iconButton:focus-visible:not(:disabled) {
++  color: var(--dsw-alias-sidebar-control-hover-ink, var(--dsw-alias-label-primary));
++  background: var(--dsw-alias-sidebar-control-hover, var(--dsw-alias-interactive-bg-hover));
  }
  
-+:global([data-wangh-high-contrast]) .iconButton:not(:hover):not(:focus-visible) {
-+  color: color-mix(in srgb, var(--dsw-alias-label-primary) 50%, var(--dsw-alias-bg-base));
-+}
-+
  /* The expand button's glyph, so collapse and expand share one affordance. */
- .collapseGlyph {
-   transform: scaleX(-1);
-@@ -147,6 +154,11 @@
+@@ -147,6 +150,11 @@
    min-height: 0;
  }
  
@@ -56736,10 +56807,10 @@ index eb67869c92..93da2b6fc6 100644
    --dsw-alias-scrollbar-bg-l2: var(--dsw-static-neutral-600);
 diff --git a/packages/client/ui-theme/src/styles/embedded.css b/packages/client/ui-theme/src/styles/embedded.css
 new file mode 100644
-index 0000000000..b2eae53eb5
+index 0000000000..a2bece624b
 --- /dev/null
 +++ b/packages/client/ui-theme/src/styles/embedded.css
-@@ -0,0 +1,85 @@
+@@ -0,0 +1,88 @@
 +/* The embedded conversation shares OpenWebUI's local fonts and prose scale. */
 +@font-face {
 +  font-family: Inter;
@@ -56764,6 +56835,9 @@ index 0000000000..b2eae53eb5
 +}
 +
 +body {
++  --dsw-alias-sidebar-control-ink: var(--wangh-host-sidebar-control-ink, var(--dsw-alias-label-secondary));
++  --dsw-alias-sidebar-control-hover-ink: var(--wangh-host-sidebar-control-ink, var(--dsw-alias-label-primary));
++  --dsw-alias-sidebar-control-hover: var(--wangh-host-sidebar-control-hover, var(--dsw-alias-interactive-bg-hover));
 +  --dsw-alias-state-warn-primary: #e65c00;
 +  --dsw-alias-state-warn-tertiary: rgba(230, 92, 0, 0.08);
 +  --dsw-specific-message-rail-tick: rgba(166, 166, 172, 0.82);

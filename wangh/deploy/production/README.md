@@ -1,8 +1,8 @@
 # WanglabAI Production
 
-- Release: `0.8.0-20261011-035400`
-- DSH worker: `0.8.0-20261011-035400`
-- Frontend build: `0.8.0-20261011-035400`
+- Release: `0.8.0-20261011-045232`
+- DSH worker: `0.8.0-20261011-045232`
+- Frontend build: `0.8.0-20261011-045232`
 - Executor runtime: `0.8.0-20261007-203800`
 - Application source: release `source-integrity.json` and packaged-file evidence
 - URL: `https://seuai.chat`
@@ -12,6 +12,20 @@
 - Workspace: `/home/SATA/WanglabAI/wanglab-harness`
 - Latest repair backup: `/home/SATA/WanglabAI/backups/reupgrade-0.8.0-20261006-233410`
 - Full migration backup: `/home/SATA/WanglabAI/backups/pre-0.8.0-20261005-002005`
+
+045232 matches workspace header controls to the original sidebar button on
+desktop and mobile: 32px buttons, 20px icons, 8px corners and 8px control gaps.
+The existing host action shares sidebar colors and opaque hover backgrounds
+with the embedded surface, including explicit and system theme changes.
+Narrow screens reclaim tab-strip whitespace while preserving Add Tab and the
+existing return-to-folder action. Twelve focused Chromium scenarios passed
+across 1440/390/320px, light/dark themes and sidebar transitions, with no browser
+errors. Both builds, offline overlay replay, the complete client module roster,
+and 28,386 Worker plus 4,960 WebUI packaged-file hashes passed. All five services,
+local/public release identities and persistent mounts match. The runtime repairs
+below, Executor and data are retained without migration. The isolated browser
+fixture has been removed. See `../audits/2026-10-11-workspace-header-controls.md`
+and `/home/wanglab/.cache/wanglabai/builds/0.8.0-20261011-045232`.
 
 035400 repairs automatic Host event delegation with the same named-argument
 reply method used by user decisions. Bare `stream_read_error` now enters the

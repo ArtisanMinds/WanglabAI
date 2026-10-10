@@ -109,18 +109,18 @@
   }
 }
 
-/* The geometry of a message's action row button (ui-chat MessageIconActions),
-   shared with the kit's split control beside it: a 28px circle around a 15px glyph. */
-.iconButton {
+/* Share the embedding host's original sidebar button geometry with the kit's
+   split control: a 32px rounded button around a 20px glyph. */
+.panel .iconButton {
   box-sizing: border-box;
   display: inline-flex;
   flex: none;
   align-items: center;
   justify-content: center;
-  width: 28px;
-  height: 28px;
+  width: 32px;
+  height: 32px;
   padding: 6px;
-  color: color-mix(in srgb, var(--dsw-alias-label-primary) 50%, var(--dsw-alias-bg-base));
+  color: var(--dsw-alias-sidebar-control-ink, var(--dsw-alias-label-secondary));
   line-height: 1;
   background: transparent;
   border: none;
@@ -129,18 +129,14 @@
 }
 
 .iconButton svg {
-  width: 15px;
-  height: 15px;
+  width: 20px;
+  height: 20px;
 }
 
-.iconButton:hover,
-.iconButton:focus-visible {
-  color: var(--dsw-alias-label-primary);
-  background: var(--dsw-alias-interactive-bg-hover);
-}
-
-:global([data-wangh-high-contrast]) .iconButton:not(:hover):not(:focus-visible) {
-  color: color-mix(in srgb, var(--dsw-alias-label-primary) 50%, var(--dsw-alias-bg-base));
+.panel .iconButton:hover:not(:disabled),
+.panel .iconButton:focus-visible:not(:disabled) {
+  color: var(--dsw-alias-sidebar-control-hover-ink, var(--dsw-alias-label-primary));
+  background: var(--dsw-alias-sidebar-control-hover, var(--dsw-alias-interactive-bg-hover));
 }
 
 /* The expand button's glyph, so collapse and expand share one affordance. */

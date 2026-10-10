@@ -220,10 +220,9 @@
   outline: none;
 }
 
-/* A 38px row whose 28px content band sits at its bottom: chips fill the band,
-   so they end flush with the strip's bottom edge, and the 28px add control, the
-   28px split control, and the embedder's 28px chrome centre on the band's one
-   centre line, so chip text and control glyphs never sit at different heights.
+/* A 38px row whose 28px chip band sits at its bottom: chips and the 28px add
+   control fill the band. The 32px split control and embedding sidebar chrome
+   share its centre line at y=24px, so their 20px glyphs align with chip text.
    The 10px above is the strip's own top margin, inside its box so the hit
    area stays one element; the 10px at the start is the first chip's inset
    from the edge, and the 6px at the end puts the last control's glyph 12px
@@ -303,6 +302,20 @@
   align-items: center;
   height: 28px;
   margin-left: 4px;
+}
+
+/* At the narrowest embedded width, reclaim the strip's leading inset and
+   empty flex gaps before its fixed controls. Add Tab stays visible at its
+   original size; the measured host reservation and 8px control gaps remain. */
+@media (max-width: 360px) {
+  .tabStrip:has(.stripChrome) {
+    gap: 0;
+    padding-inline-start: 0;
+  }
+
+  .tabStrip .stripChrome {
+    margin-left: 8px;
+  }
 }
 
 /* macOS desktop: an embedder may pin this surface at the window's top edge (the
@@ -509,16 +522,16 @@
   opacity: 0.5;
 }
 
-/* The geometry of a message's action row button (ui-chat MessageIconActions):
-   a 28px circle around a 15px glyph. */
-.iconButton {
+/* The embedding host's original sidebar button geometry: a 32px rounded
+   button around a 20px glyph. */
+.tabStrip .iconButton {
   box-sizing: border-box;
   display: inline-flex;
   flex: none;
   align-items: center;
   justify-content: center;
-  width: 28px;
-  height: 28px;
+  width: 32px;
+  height: 32px;
   padding: 6px;
   color: var(--dsw-alias-label-secondary);
   line-height: 1;
@@ -529,13 +542,14 @@
 }
 
 .iconButton svg {
-  width: 15px;
-  height: 15px;
+  width: 20px;
+  height: 20px;
 }
 
-/* Pinned header controls share the host toolbar's quiet resting ink. */
-.tabStrip .iconButton {
-  color: color-mix(in srgb, var(--dsw-alias-label-primary) 50%, var(--dsw-alias-bg-base));
+/* Pinned header controls share the embedding host's existing sidebar colors. */
+.tabStrip .iconButton,
+:global([data-wangh-high-contrast]) .tabStrip .iconButton:not(:hover):not(:focus-visible) {
+  color: var(--dsw-alias-sidebar-control-ink, var(--dsw-alias-label-secondary));
 }
 
 .iconButton:hover:not(:disabled),
@@ -546,6 +560,12 @@
 
 :global([data-wangh-high-contrast]) .iconButton:not(:hover):not(:focus-visible) {
   color: color-mix(in srgb, var(--dsw-alias-label-primary) 50%, var(--dsw-alias-bg-base));
+}
+
+.tabStrip .iconButton:hover:not(:disabled),
+.tabStrip .iconButton:focus-visible:not(:disabled) {
+  color: var(--dsw-alias-sidebar-control-hover-ink, var(--dsw-alias-label-primary));
+  background: var(--dsw-alias-sidebar-control-hover, var(--dsw-alias-interactive-bg-hover));
 }
 
 .iconButton:disabled {
