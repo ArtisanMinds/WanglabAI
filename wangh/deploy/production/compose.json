@@ -26,9 +26,9 @@
       "expose": [
         "8000"
       ],
-      "image": "wanglabai-dsh-worker:0.8.0-20261010-041924",
-      "mem_limit": "8589934592",
-      "memswap_limit": "8589934592",
+      "image": "wanglabai-dsh-worker:0.8.0-20261011-035400",
+      "mem_limit": "17179869184",
+      "memswap_limit": "17179869184",
       "networks": {
         "wanglabai": null
       },
@@ -63,9 +63,9 @@
       "expose": [
         "8000"
       ],
-      "image": "wanglabai-dsh-worker:0.8.0-20261010-041924",
-      "mem_limit": "8589934592",
-      "memswap_limit": "8589934592",
+      "image": "wanglabai-dsh-worker:0.8.0-20261011-035400",
+      "mem_limit": "17179869184",
+      "memswap_limit": "17179869184",
       "networks": {
         "wanglabai": null
       },
@@ -100,9 +100,9 @@
       "expose": [
         "8000"
       ],
-      "image": "wanglabai-dsh-worker:0.8.0-20261010-041924",
-      "mem_limit": "8589934592",
-      "memswap_limit": "8589934592",
+      "image": "wanglabai-dsh-worker:0.8.0-20261011-035400",
+      "mem_limit": "17179869184",
+      "memswap_limit": "17179869184",
       "networks": {
         "wanglabai": null
       },
@@ -137,9 +137,9 @@
       "expose": [
         "8000"
       ],
-      "image": "wanglabai-dsh-worker:0.8.0-20261010-041924",
-      "mem_limit": "8589934592",
-      "memswap_limit": "8589934592",
+      "image": "wanglabai-dsh-worker:0.8.0-20261011-035400",
+      "mem_limit": "17179869184",
+      "memswap_limit": "17179869184",
       "networks": {
         "wanglabai": null
       },
@@ -342,7 +342,7 @@
       "extra_hosts": [
         "host.docker.internal=host-gateway"
       ],
-      "image": "wanglabai:0.8.0-20261010-041924",
+      "image": "wanglabai:0.8.0-20261011-035400",
       "networks": {
         "wanglabai": null
       },

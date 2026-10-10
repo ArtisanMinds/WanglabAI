@@ -763,7 +763,7 @@ def _source_chats(user, scope: WorkspaceScope, path: str, file_id: str | None, m
 
 @router.get("/source-chats")
 async def workspace_source_chats(
-    request: Request, path: str = Query(..., min_length=1, max_length=4096),
+    request: Request, response: Response, path: str = Query(..., min_length=1, max_length=4096),
     file_id: str | None = None, project_id: int | None = None,
     folder_id: str | None = None, chat_id: str | None = None,
     user=Depends(get_verified_user),
@@ -772,12 +772,16 @@ async def workspace_source_chats(
     path = _relative_path(path)
     scope, path = await _resolved_workspace_path(request, user, scope, path)
     related = await asyncio.to_thread(_source_chats, user, scope, path, file_id, set())
+    partial: set[str] = set()
     if not related and not file_id and scope.metered:
-        from open_webui.routers.chats import _search_harness_chats
-        matched = set(await _search_harness_chats(
-            str(user.id), path, archived=None, workspace_path=scope.terminal_path(path)
-        ))
+        from open_webui.routers.chats import _await_search_request, _search_harness_chats
+        matched = set(await _await_search_request(request, _search_harness_chats(
+            str(user.id), path, archived=None, workspace_path=scope.terminal_path(path),
+            partial=partial,
+        )))
         related = await asyncio.to_thread(_source_chats, user, scope, path, None, matched)
+    response.headers["Cache-Control"] = "no-store"
+    response.headers["X-Search-Partial"] = str(bool(partial)).lower()
     return related
 
 

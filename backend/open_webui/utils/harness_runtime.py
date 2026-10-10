@@ -1813,14 +1813,17 @@ class HarnessClient:
                 await asyncio.sleep(0.15 * (attempt + 1))
         raise HarnessRuntimeError(f"{method} transport failed: {last_error}")
 
+    async def reply_event(self, client_id: str, event_id: str, outcome: dict) -> None:
+        """Reply to one Host event using its native named-argument payload."""
+        await self.rpc("$events/result", {"args": {
+            "clientId": client_id, "eventId": event_id, "outcome": outcome,
+        }}, attempts=1)
+
     async def respond(self, rpc_id: str, value: Any) -> dict:
         client_id, separator, event_id = rpc_id.partition(":")
         if not separator or not client_id or not event_id:
             raise HarnessRuntimeError("Harness interaction correlation is invalid")
-        await self.rpc("$events/result", {"args": {
-            "clientId": client_id, "eventId": event_id,
-            "outcome": {"kind": "result", "value": value},
-        }}, attempts=1)
+        await self.reply_event(client_id, event_id, {"kind": "result", "value": value})
         return {"accepted": True}
 
     async def reset_streams(self) -> None:
@@ -4201,8 +4204,7 @@ class HarnessRunExecutor:
             elif kind == "waterfall":
                 event_id = str(frame.get("eventId") or "")
                 if frame.get("agentId") != self.run.harness_session_id or frame.get("event") not in {"approval/request", "user-questions/request"}:
-                    await self.client.rpc("$events/result", {"clientId": self._host_client_id,
-                        "eventId": event_id, "outcome": {"kind": "next"}}, attempts=1)
+                    await self.client.reply_event(self._host_client_id, event_id, {"kind": "next"})
                     return
                 request = _as_dict(frame.get("request"))
                 rpc_id = f"{self._host_client_id}:{event_id}"

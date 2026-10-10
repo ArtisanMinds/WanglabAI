@@ -114,6 +114,8 @@ WORKDIR /app/backend
 RUN rm -r /app/backend /app/build
 COPY --chown=user:user --from=web-artifacts / /app/build/
 COPY --chown=user:user backend /app/backend
+RUN python3 -m pip install --no-cache-dir --only-binary=:all: --no-deps pillow-heif==1.8.0 \
+    && python3 -c 'import PIL, pillow_heif; assert PIL.__version__ == "12.1.1"; assert pillow_heif.__version__ == "1.8.0"'
 COPY --chown=user:user package.json VERSION_NOTES.md /app/
 COPY --chmod=0755 wangh/runtime/unified-entrypoint.sh /app/unified-entrypoint.sh
 COPY --chmod=0755 wangh/runtime/ensure-provider-config.py /app/ensure-provider-config.py

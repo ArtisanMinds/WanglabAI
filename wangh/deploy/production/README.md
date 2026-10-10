@@ -1,8 +1,8 @@
 # WanglabAI Production
 
-- Release: `0.8.0-20261010-041924`
-- DSH worker: `0.8.0-20261010-041924`
-- Frontend build: `0.8.0-20261010-041924`
+- Release: `0.8.0-20261011-035400`
+- DSH worker: `0.8.0-20261011-035400`
+- Frontend build: `0.8.0-20261011-035400`
 - Executor runtime: `0.8.0-20261007-203800`
 - Application source: release `source-integrity.json` and packaged-file evidence
 - URL: `https://seuai.chat`
@@ -12,6 +12,26 @@
 - Workspace: `/home/SATA/WanglabAI/wanglab-harness`
 - Latest repair backup: `/home/SATA/WanglabAI/backups/reupgrade-0.8.0-20261006-233410`
 - Full migration backup: `/home/SATA/WanglabAI/backups/pre-0.8.0-20261005-002005`
+
+035400 repairs automatic Host event delegation with the same named-argument
+reply method used by user decisions. Bare `stream_read_error` now enters the
+existing bounded transport retry policy. Idle browser drafts recover their
+owned metadata through the resident workspace/rebind protocol, preserving the
+native session/root, current model, mode, image options and unsent input. A
+12-second deadline bounds only the upstream WebSocket handshake. Source-file
+chat searches no longer run on hover; cancelled requests release search tasks,
+and a timed-out worker returns available results with the existing Retry UI.
+Mislabeled HEIC/AVIF prompt copies become intrinsic PNG through maintained
+decoders; originals, generated images and personal reading policies stay intact.
+Focused regressions, Chromium recovery/search scenarios, native package checks,
+offline overlay replay, and 28,386 Worker plus 4,960 WebUI packaged-file hashes
+passed. Production health, public/local identity and persistent mounts match.
+Each of the four Workers retains its 16 GiB container limit (64 GiB total).
+No data migration or Executor replacement was performed. Upstream Gemini
+rejections and channel availability remain separately recorded; this release
+does not claim to resolve provider-side errors. See
+`../audits/2026-10-11-runtime-recovery-and-native-images.md` and
+`/home/wanglab/.cache/wanglabai/builds/0.8.0-20261011-035400`.
 
 041924 puts reading-image compression in each user's General settings, enabled
 at 480 by default with 320/480/640 tiers and proportional resizing. Disabling

@@ -358,6 +358,18 @@ describe('PiAiAdapter provider routing', () => {
 
   it.each([
     {
+      label: 'stream read error without the upstream prefix',
+      event: {
+        type: 'response.failed',
+        response: {
+          status: 'failed',
+          error: { code: 'stream_read_error', message: 'Upstream stream read failed' },
+        },
+      },
+      message: 'stream_read_error: Upstream stream read failed',
+      code: 'TRANSPORT',
+    },
+    {
       label: 'failed upstream read',
       event: {
         type: 'response.failed',

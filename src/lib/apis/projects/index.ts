@@ -57,7 +57,8 @@ const request = async <T>(
 	token: string,
 	path = '',
 	options: RequestInit = {},
-	base = PROJECTS_API
+	base = PROJECTS_API,
+	onResponse?: (response: Response) => void
 ): Promise<T> => {
 	const response = await fetch(`${base}${path}`, {
 		...options,
@@ -72,7 +73,9 @@ const request = async <T>(
 	});
 	if (!response.ok) throw new Error(await readError(response));
 	if (response.status === 204) return undefined as T;
-	return (await response.json()) as T;
+	const result = (await response.json()) as T;
+	onResponse?.(response);
+	return result;
 };
 
 export const listWanglabProjects = async (token: string, signal?: AbortSignal) =>
@@ -262,13 +265,15 @@ export const getWorkspaceSourceChats = (
 	scope: WorkspaceScope,
 	path: string,
 	fileId?: string,
-	signal?: AbortSignal
+	signal?: AbortSignal,
+	onMetadata?: (value: { partial: boolean }) => void
 ) =>
 	request<WorkspaceSourceChat[]>(
 		token,
 		`${workspacePath('source-chats', scope, path)}${fileId ? `&file_id=${encodeURIComponent(fileId)}` : ''}`,
-		{ signal },
-		WORKSPACE_API
+		{ signal, cache: 'no-store' },
+		WORKSPACE_API,
+		(response) => onMetadata?.({ partial: response.headers.get('X-Search-Partial') === 'true' })
 	);
 
 export const workspaceDownloadUrl = (scope: WorkspaceScope, path: string, trashId?: string) =>

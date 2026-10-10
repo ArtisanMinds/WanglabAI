@@ -1331,6 +1331,52 @@ describe('UiWorkspaceService', () => {
 
 
 describe('embedded conversation handshake', () => {
+  it('reports each resident carrier loss once after readiness and withdraws the state listener on disposal', async () => {
+    const parent = { postMessage: vi.fn() }
+    vi.stubGlobal('window', Object.assign(new EventTarget(), { parent, location: { origin: 'http://candidate.test' } }))
+    vi.stubGlobal('__DSH_EMBEDDED__', true)
+    vi.stubGlobal('__DSH_SESSION_ID__', 'same-session')
+    vi.stubGlobal('__DSH_WORKSPACE_ROOT__', '/workspace/chat')
+    vi.stubGlobal('__WANGH_WORKSPACE__', { chatId: 'same-chat', chatPath: '/c/same-chat' })
+    const generation = new MutableSource<{ id: number } | undefined>(undefined)
+    const state = new MutableSource<'connecting' | 'disconnected' | 'connected'>('connecting')
+    const b = bench({
+      sessions: sessionState([summary('same-session', { projectionValues: { agentPreset: 'standard' } })]),
+      configureContext: (ctx) => { ctx.provide('connection', { generation, state } as never) },
+    })
+    state.set('disconnected')
+    state.set('connecting')
+    expect(parent.postMessage).not.toHaveBeenCalled()
+    generation.set({ id: 1 })
+    state.set('connected')
+    await vi.waitFor(() => { expect(parent.postMessage).toHaveBeenCalledWith({ type: 'wangh:dsh:ready',
+      sessionId: 'same-session', workspaceRoot: '/workspace/chat' }, 'http://candidate.test') })
+    parent.postMessage.mockClear()
+    generation.set(undefined)
+    state.set('connecting')
+    state.set('disconnected')
+    state.set('connecting')
+    expect(parent.postMessage).toHaveBeenCalledExactlyOnceWith({ type: 'wangh:dsh:runtime-state',
+      sessionId: 'same-session', ready: false, recoverable: true, error: 'connection-connecting',
+      chatId: 'same-chat', workspaceRoot: '/workspace/chat', agentPreset: 'standard' }, 'http://candidate.test')
+    generation.set({ id: 2 })
+    state.set('connected')
+    await vi.waitFor(() => { expect(parent.postMessage).toHaveBeenLastCalledWith({ type: 'wangh:dsh:ready',
+      sessionId: 'same-session', workspaceRoot: '/workspace/chat' }, 'http://candidate.test') })
+    parent.postMessage.mockClear()
+    generation.set(undefined)
+    state.set('disconnected')
+    expect(parent.postMessage).toHaveBeenCalledExactlyOnceWith({ type: 'wangh:dsh:runtime-state',
+      sessionId: 'same-session', ready: false, recoverable: true, error: 'connection-disconnected',
+      chatId: 'same-chat', workspaceRoot: '/workspace/chat', agentPreset: 'standard' }, 'http://candidate.test')
+    await b.ctx.fiber.dispose()
+    parent.postMessage.mockClear()
+    expect(state.listenersSnapshot()).toHaveLength(0)
+    state.set('connecting')
+    expect(parent.postMessage).not.toHaveBeenCalled()
+    expect(b.sessions.create).not.toHaveBeenCalled()
+  })
+
   it.each([false, true])('acknowledges same-session workspace metadata without replacing the main binding (blank=%s)', async (blank) => {
     const parent = { postMessage: vi.fn() }
     const browser = Object.assign(new EventTarget(), { parent, location: { origin: 'http://candidate.test' } })
@@ -1344,7 +1390,7 @@ describe('embedded conversation handshake', () => {
     const reconnect = vi.fn()
     const b = bench({
       sessions: sessionState([summary('same-session', { blank })]),
-      configureContext: (ctx) => { ctx.provide('connection', { generation, reconnect } as never) },
+      configureContext: (ctx) => { ctx.provide('connection', { generation, state: new MutableSource(undefined), reconnect } as never) },
     })
     await vi.waitFor(() => { expect(parent.postMessage).toHaveBeenCalled() })
     const main = b.sessions.retained.at(-1)!
@@ -1387,7 +1433,7 @@ describe('embedded conversation handshake', () => {
     const creation = Promise.withResolvers<SessionId>()
     const reconnect = vi.fn()
     const b = bench({
-      configureContext: (ctx) => { ctx.provide('connection', { generation, reconnect } as never) },
+      configureContext: (ctx) => { ctx.provide('connection', { generation, state: new MutableSource(undefined), reconnect } as never) },
       configureSessions: (sessions) => { sessions.create.mockReturnValue(creation.promise) },
     })
     const message = new Event('message')
@@ -1424,7 +1470,7 @@ describe('embedded conversation handshake', () => {
     const generation = new MutableSource({ id: 1 })
     const created = Promise.withResolvers<SessionId>()
     const b = bench({
-      configureContext: (ctx) => { ctx.provide('connection', { generation } as never) },
+      configureContext: (ctx) => { ctx.provide('connection', { generation, state: new MutableSource(undefined) } as never) },
       configureSessions: (sessions) => { sessions.create.mockReturnValue(created.promise) },
     })
     const receive = (requestId: string): void => {
@@ -1471,7 +1517,7 @@ describe('embedded conversation handshake', () => {
     const generation = new MutableSource<{ id: number } | undefined>({ id: 1 })
     const created = Promise.withResolvers<SessionId>()
     const b = bench({
-      configureContext: (ctx) => { ctx.provide('connection', { generation } as never) },
+      configureContext: (ctx) => { ctx.provide('connection', { generation, state: new MutableSource(undefined) } as never) },
       configureSessions: (sessions) => { sessions.create.mockReturnValue(created.promise) },
     })
     b.sessions.list.set(sessionState([summary('disconnected-draft', { blank: true })]))
@@ -1499,7 +1545,7 @@ describe('embedded conversation handshake', () => {
     const generation = new MutableSource({ id: 1 })
     const discovery = Promise.withResolvers<undefined>()
     const b = bench({
-      configureContext: (ctx) => { ctx.provide('connection', { generation } as never) },
+      configureContext: (ctx) => { ctx.provide('connection', { generation, state: new MutableSource(undefined) } as never) },
       configureSessions: (sessions) => {
         sessions.refresh.mockReturnValue(discovery.promise)
         const retain = sessions.retain.getMockImplementation()!
@@ -1536,7 +1582,7 @@ describe('embedded conversation handshake', () => {
     const generation = new MutableSource({ id: 1 })
     const discovery = Promise.withResolvers<undefined>()
     const b = bench({
-      configureContext: (ctx) => { ctx.provide('connection', { generation } as never) },
+      configureContext: (ctx) => { ctx.provide('connection', { generation, state: new MutableSource(undefined) } as never) },
       configureSessions: (sessions) => { sessions.refresh.mockReturnValue(discovery.promise) },
     })
     await setImmediate()
@@ -1562,7 +1608,7 @@ describe('embedded conversation handshake', () => {
     const generation = new MutableSource({ id: 1 })
     bench({
       sessions: sessionState([summary('embedded-history')]),
-      configureContext: (ctx) => { ctx.provide('connection', { generation } as never) },
+      configureContext: (ctx) => { ctx.provide('connection', { generation, state: new MutableSource(undefined) } as never) },
       configureSessions: (sessions) => {
         sessions.openingError = new RemoteError('session/not-found', 'History is unavailable', { sessionId: sid('embedded-history') })
       },
@@ -1585,7 +1631,7 @@ describe('embedded conversation handshake', () => {
     vi.stubGlobal('__WANGH_WORKSPACE__', { chatId: 'same-chat', chatPath: '/c/history' })
     const generation = new MutableSource({ id: 1 })
     const reconnect = vi.fn()
-    bench({ configureContext: (ctx) => { ctx.provide('connection', { generation, reconnect } as never) } })
+    bench({ configureContext: (ctx) => { ctx.provide('connection', { generation, state: new MutableSource(undefined), reconnect } as never) } })
     const content = { draft: { text: 'unsent sidebar draft', references: [] }, files: [new File(['draft'], 'draft.txt')] }
     const capture = vi.fn(() => content)
     const restore = vi.fn()
@@ -1616,7 +1662,7 @@ describe('embedded conversation handshake', () => {
     vi.stubGlobal('__WANGH_WORKSPACE__', { chatPath: '/c/history' })
     const generation = new MutableSource({ id: 1 })
     const b = bench({
-      configureContext: (ctx) => { ctx.provide('connection', { generation } as never) },
+      configureContext: (ctx) => { ctx.provide('connection', { generation, state: new MutableSource(undefined) } as never) },
       configureSessions: (sessions) => { sessions.create.mockReturnValue(new Promise(() => {})) },
     })
     await vi.waitFor(() => {
@@ -1642,7 +1688,7 @@ describe('embedded conversation handshake', () => {
     const created = Promise.withResolvers<SessionId>()
     const opened = Promise.withResolvers<undefined>()
     const b = bench({
-      configureContext: (ctx) => { ctx.provide('connection', { generation } as never) },
+      configureContext: (ctx) => { ctx.provide('connection', { generation, state: new MutableSource(undefined) } as never) },
       configureSessions: (sessions) => {
         sessions.create.mockReturnValue(created.promise)
         sessions.openingState = 'loading'
@@ -1700,7 +1746,7 @@ describe('embedded conversation handshake', () => {
     const opened = Promise.withResolvers<undefined>()
     const b = bench({
       sessions: sessionState([summary('reconnected-draft', { blank: true })]),
-      configureContext: (ctx) => { ctx.provide('connection', { generation } as never) },
+      configureContext: (ctx) => { ctx.provide('connection', { generation, state: new MutableSource(undefined) } as never) },
       configureSessions: (sessions) => {
         sessions.openingState = 'loading'
         const retain = sessions.retain.getMockImplementation()!
@@ -1741,7 +1787,7 @@ describe('embedded conversation handshake', () => {
     const generation = new MutableSource({ id: 1 })
     const created = Promise.withResolvers<SessionId>()
     const b = bench({
-      configureContext: (ctx) => { ctx.provide('connection', { generation } as never) },
+      configureContext: (ctx) => { ctx.provide('connection', { generation, state: new MutableSource(undefined) } as never) },
       configureSessions: (sessions) => { sessions.create.mockReturnValue(created.promise) },
     })
     b.sessions.list.set(sessionState([summary('embedded-draft', { blank: true })]))
@@ -1783,7 +1829,7 @@ describe('embedded conversation handshake', () => {
     vi.stubGlobal('__DSH_WORKSPACE_ROOT__', '/workspace/chat')
     const generation = new MutableSource({ id: 1 })
     const b = bench({
-      configureContext: (ctx) => { ctx.provide('connection', { generation } as never) },
+      configureContext: (ctx) => { ctx.provide('connection', { generation, state: new MutableSource(undefined) } as never) },
       configureSessions: (sessions) => {
         if (failure) sessions.create.mockRejectedValue(new Error('create failed'))
       },

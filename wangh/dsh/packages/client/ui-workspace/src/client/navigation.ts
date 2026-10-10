@@ -316,11 +316,14 @@ class UiWorkspaceService extends Service implements UiWorkspace {
     return result.value
   }
 
+  /** Publish resident carrier loss through runtime-state; host retargets and first connection are excluded. */
   private watchEmbeddedNavigation(): () => void {
     const connection = this.ctx.get('connection') as ConnectionHandle
     let navigation = new AbortController()
     let requestId: string | undefined
     let loadedId: SessionId | undefined
+    let retargeting = false
+    let carrierReported = false
     let activation: {
       generation: NonNullable<ReturnType<ConnectionHandle['generation']['getSnapshot']>>
       id: SessionId
@@ -331,8 +334,19 @@ class UiWorkspaceService extends Service implements UiWorkspace {
     const publish = (type: string, detail: Record<string, unknown>): void => {
       parent.postMessage({ type, ...detail }, window.location.origin)
     }
+    const runtimeState = (id: SessionId, detail: Record<string, unknown>): void => {
+      const projections = this.sessions.list.getSnapshot().byId[id]?.projectionValues
+      const agentPreset = projections?.agentPreset
+      const imageGeneration = projections?.modelSelection?.next?.imageGeneration
+      publish('wangh:dsh:runtime-state', { sessionId: id, ...detail,
+        ...(typeof agentPreset === 'string' ? { agentPreset } : {}),
+        ...(imageGeneration === undefined ? {} : { imageGeneration }),
+      })
+    }
     const acknowledge = (id: SessionId, cwd: string): void => {
-      publish('wangh:dsh:runtime-state', { sessionId: id, ready: true })
+      retargeting = false
+      carrierReported = false
+      runtimeState(id, { ready: true })
       if (requestId === undefined) publish('wangh:dsh:ready', { sessionId: id, workspaceRoot: cwd })
       else publish(DSH_EMBEDDED_REBOUND_MESSAGE, { requestId, sessionId: id, workspaceRoot: cwd })
     }
@@ -389,10 +403,23 @@ class UiWorkspaceService extends Service implements UiWorkspace {
         if (signal.aborted) return
         if (activation === current) activation = undefined
         const message = error instanceof Error ? error.message : String(error)
-        publish('wangh:dsh:runtime-state', { sessionId: id, ready: false, error: message })
+        runtimeState(id, { ready: false, error: message })
         if (requestId !== undefined) publish(DSH_EMBEDDED_REBOUND_MESSAGE, {
           requestId, sessionId: id, workspaceRoot: current.cwd, error: message,
         })
+      })
+    }
+    const carrierState = (): void => {
+      const state = connection.state.getSnapshot()
+      if (state !== 'connecting' && state !== 'disconnected') return
+      const id = dshInjectedSessionId()
+      const cwd = dshInjectedWorkspaceRoot()
+      const workspace = (globalThis as { __WANGH_WORKSPACE__?: { chatId?: string } }).__WANGH_WORKSPACE__
+      if (retargeting || carrierReported || id === undefined || id !== loadedId
+        || cwd === undefined || workspace?.chatId === undefined) return
+      carrierReported = true
+      runtimeState(id, { ready: false, recoverable: true, error: `connection-${state}`,
+        chatId: workspace.chatId, workspaceRoot: cwd,
       })
     }
     const receive = (event: MessageEvent): void => {
@@ -412,18 +439,21 @@ class UiWorkspaceService extends Service implements UiWorkspace {
         }))
       }
       const changed = setDshEmbeddedTarget(target)
+      if (changed || connection.generation.getSnapshot() === undefined) retargeting = true
       window.dispatchEvent(new CustomEvent('wangh:workspace-bound', { detail: target.workspace }))
       if (changed) {
         navigation.abort()
         activation = undefined
         this.clearMain()
         connection.reconnect('embedded-target')
-      } else activate()
+      } else if (connection.generation.getSnapshot() === undefined) connection.reconnect()
+      else activate()
     }
     const unsubscribe = connection.generation.subscribe(activate)
+    const unsubscribeState = connection.state.subscribe(carrierState)
     window.addEventListener('message', receive)
     activate()
-    return () => { navigation.abort(); unsubscribe(); window.removeEventListener('message', receive) }
+    return () => { navigation.abort(); unsubscribe(); unsubscribeState(); window.removeEventListener('message', receive) }
   }
 
   /** Retain follow early, but keep a draft off-screen until creation confirms model initialization. */

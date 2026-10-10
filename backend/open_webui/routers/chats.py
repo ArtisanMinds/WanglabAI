@@ -1060,6 +1060,8 @@ async def _search_harness_chats(
                 if partial is not None and worker in partial:
                     break
                 async with semaphore:
+                    if partial is not None and worker in partial:
+                        break
                     result = await _target_rpc(
                         DshProxyTarget(
                             base_url=f"{worker}/agent", headers=harness_worker_headers(),
@@ -1091,8 +1093,29 @@ async def _search_harness_chats(
     for (worker, search), owned in groups.items():
         items = list(owned.items())
         batches.extend(search_worker(worker, search, dict(items[start:start + 256])) for start in range(0, len(items), 256))
-    matches = await asyncio.gather(*batches)
+    tasks = [asyncio.create_task(batch) for batch in batches]
+    try:
+        matches = await asyncio.gather(*tasks)
+    finally:
+        for task in tasks:
+            if not task.done():
+                task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
     return {chat_id: snippet for result in matches for chat_id, snippet in result.items()}
+
+
+async def _await_search_request(request: Request, search):
+    task = asyncio.create_task(search)
+    try:
+        while not task.done():
+            await asyncio.wait({task}, timeout=0.1)
+            if not task.done() and await request.is_disconnected():
+                raise HTTPException(status_code=499, detail="Search cancelled")
+        return await task
+    finally:
+        if not task.done():
+            task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
 
 
 class ChatSearchResponse(ChatTitleIdResponse):
@@ -1173,17 +1196,7 @@ async def search_user_chats(
             snippet=snippets.get(chat.id),
         ) for chat in rows]
 
-    task = asyncio.create_task(search())
-    try:
-        while not task.done():
-            await asyncio.wait({task}, timeout=0.1)
-            if not task.done() and await request.is_disconnected():
-                raise HTTPException(status_code=499, detail="Search cancelled")
-        return await task
-    finally:
-        if not task.done():
-            task.cancel()
-        await asyncio.gather(task, return_exceptions=True)
+    return await _await_search_request(request, search())
 
 
 ############################

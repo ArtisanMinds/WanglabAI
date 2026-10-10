@@ -61,7 +61,7 @@ function classifyPiAiError(message: string): string {
   // event`, `… ended without a terminal event`, `Stream ended without
   // finish_reason`). The connection dropped mid-response, so this is a transport
   // truncation, not a model-level error.
-  if (/stream ended (?:before|without)\b|\bupstream_stream_read_error\b|\bupstream response stream was interrupted\b|\bunable to forward upstream stream\b/i.test(message)) return 'TRANSPORT'
+  if (/stream ended (?:before|without)\b|\b(?:upstream_)?stream_read_error\b|\bupstream response stream was interrupted\b|\bunable to forward upstream stream\b/i.test(message)) return 'TRANSPORT'
   if (/\b(?:network|connection|socket|fetch)\b|\bECONN[A-Z]+\b/i.test(message)
     || /\b(?:other side closed|HTTP2 request did not get a response|WebSocket closed unexpectedly)\b/i.test(message)
     // undici renders a mid-stream socket drop as a bare `terminated` (its
@@ -81,9 +81,9 @@ function classifyPiAiError(message: string): string {
  *   `contextWindow`, and zero-output `length` usage that fills the window map
  *   to `CONTEXT_WINDOW_EXCEEDED`; a `stop` with no content blocks maps to an
  *   `EMPTY_RESPONSE` error, while terminal `pending` and `deferred` states map
- *   to non-retryable `PI_AI_ERROR` failures. Upstream stream interruptions and
- *   forwarding failures map to `TRANSPORT`; service unavailability, overload,
- *   and provider server/upstream errors map to `SERVER`. Authentication, quota,
+ *   to non-retryable `PI_AI_ERROR` failures. `stream_read_error`, upstream stream
+ *   interruptions, and forwarding failures map to `TRANSPORT`; service
+ *   unavailability, overload, and provider server/upstream errors map to `SERVER`. Authentication, quota,
  *   rate-limit, and invalid-request classifications take precedence.
  */
 export function mapStopReason(message: AssistantMessage, contextWindow?: number): FinishReason {

@@ -87,6 +87,8 @@
 	let frameWorkspaceRoot: string | null = null;
 	let frameFolderId: string | null = null;
 	let frameRuntime: ReturnType<typeof dshRuntimeStateMessage> = null;
+	let recoveryAttempted = false;
+	let residentDraft = false;
 	let boundChatId = '';
 	let boundTargetKey = '';
 	let frameStartModelId = '';
@@ -292,6 +294,7 @@
 
 	const markReady = () => {
 		if (hasFatalError()) return;
+		recoveryAttempted = false;
 		workspaceRebinding = false;
 		phase = 'ready';
 		clearStartupTimers();
@@ -451,6 +454,8 @@
 		const request = ++generation;
 		rebindController?.abort();
 		rebindController = null;
+		recoveryAttempted = false;
+		residentDraft = false;
 		clearPreviews();
 		boundChatId = '';
 		boundTargetKey = '';
@@ -481,7 +486,11 @@
 		armStartupTimers(request);
 	};
 
-	const rebind = async (providedWorkspace?: DshWorkspaceBinding) => {
+	const rebind = async (
+		providedWorkspace?: DshWorkspaceBinding,
+		recovery?: { sessionId: string; root: string; agentPreset?: string;
+			imageGeneration?: { resolution: '1K' | '2K' | '4K'; aspectRatio: string } }
+	) => {
 		const target = frame?.contentWindow;
 		if (target === null || target === undefined || chatId === '') return;
 		const request = ++generation;
@@ -513,11 +522,17 @@
 		if (targetModelId) query.set('model', targetModelId);
 		if (targetProjectId !== null) query.set('projectId', String(targetProjectId));
 		if (targetFolderId) query.set('folderId', targetFolderId);
+		if (recovery !== undefined) {
+			query.set('recoverSessionId', recovery.sessionId);
+			query.set('recoverWorkspaceRoot', recovery.root);
+			if (recovery.agentPreset) query.set('recoverAgentPreset', recovery.agentPreset);
+			if (recovery.imageGeneration) query.set('recoverImageGeneration', JSON.stringify(recovery.imageGeneration));
+		}
 		const workspaceUrl = `${basePath}/_wangh/workspace${query.size > 0 ? `?${query}` : ''}`;
 		try {
-			let workspace =
-				providedWorkspace ??
-				(workspaceBinding?.chatId === targetChatId ? workspaceBinding : undefined);
+			let workspace = recovery === undefined
+				? providedWorkspace ?? (workspaceBinding?.chatId === targetChatId ? workspaceBinding : undefined)
+				: undefined;
 			if (workspace === undefined) {
 				const response = await fetch(workspaceUrl, {
 					credentials: 'same-origin',
@@ -535,12 +550,17 @@
 			if (workspace === undefined || workspace.chatId !== targetChatId) {
 				throw new Error('Invalid workspace binding');
 			}
+			if (recovery !== undefined &&
+				(workspace.sessionId !== recovery.sessionId || workspace.root !== recovery.root)) {
+				throw new Error('Conversation binding changed during recovery');
+			}
 			if (request !== generation || frame?.contentWindow !== target || hasFatalError()) return;
 			const requestId = crypto.randomUUID();
 			rebindRequestId = requestId;
 			rebindSessionId = workspace.sessionId;
 			rebindWorkspaceRoot = workspace.root;
 			rebindFolderId = workspace.folderId ?? null;
+			residentDraft = workspace.chatPath === '/';
 			const message: DshChatRebindRequest = {
 				type: DSH_CHAT_REBIND_MESSAGE,
 				requestId,
@@ -572,8 +592,12 @@
 			window.location.assign('/auth');
 			return;
 		}
-		if (frameSource && frameSessionId !== null) void rebind();
-		else start(true);
+		if (frameSource && frameSessionId !== null) {
+			void rebind(undefined, residentDraft && frameWorkspaceRoot !== null
+				? { sessionId: frameSessionId, root: frameWorkspaceRoot, agentPreset: frameRuntime?.agentPreset,
+					imageGeneration: frameRuntime?.imageGeneration }
+				: undefined);
+		} else start(true);
 	};
 
 	const handleFrameError = () => {
@@ -881,6 +905,7 @@
 			)
 				return;
 			onPromptAccepted(typeof event.data.text === 'string' ? event.data.text : '');
+			residentDraft = false;
 			// The accepted prompt already promotes this resident native session.
 			// OpenWebUI materializes the same draft id, so no transport rebind is needed.
 			return;
@@ -892,6 +917,18 @@
 				(frameSessionId !== null && runtime.sessionId !== frameSessionId)
 			)
 				return;
+			if (runtime.recoverable) {
+				if (navigationPending || boundChatId !== chatId || runtime.chatId !== chatId ||
+					frameSessionId === null || frameWorkspaceRoot === null ||
+					runtime.workspaceRoot !== frameWorkspaceRoot || hasFatalError()) return;
+				if (!residentDraft) return;
+				frameRuntime = runtime;
+				if (recoveryAttempted) return;
+				recoveryAttempted = true;
+				void rebind(undefined, { sessionId: frameSessionId, root: frameWorkspaceRoot,
+					agentPreset: runtime.agentPreset, imageGeneration: runtime.imageGeneration });
+				return;
+			}
 			frameRuntime = runtime;
 			if (!runtime.ready) {
 				console.error('DSH conversation initialization failed:', runtime.error);
@@ -943,6 +980,8 @@
 	};
 	const forwardFramePointer = () => window.dispatchEvent(new Event('wangh:embedded-pointerdown'));
 	const bindFrameShortcuts = () => {
+		const residentWindow = (frame?.contentWindow ?? null) as (Window & { __WANGH_WORKSPACE__?: unknown }) | null;
+		residentDraft = parseDshWorkspaceBinding(residentWindow?.__WANGH_WORKSPACE__)?.chatPath === '/';
 		shortcutDocument?.removeEventListener('keydown', forwardShortcut);
 		shortcutDocument?.removeEventListener('pointerdown', forwardFramePointer, true);
 		shortcutDocument = frame?.contentDocument ?? null;
@@ -960,6 +999,7 @@
 	});
 
 	onDestroy(() => {
+		recoveryAttempted = false;
 		clearPreviews();
 		finishPermissionConfirmation(false);
 		window.removeEventListener('wangh:connection-error', handleConnectionError);

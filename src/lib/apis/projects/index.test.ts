@@ -5,6 +5,7 @@ import {
 	createWanglabProject,
 	deleteWanglabProject,
 	getWorkspaceFiles,
+	getWorkspaceSourceChats,
 	invalidateWorkspacePreparation,
 	listWanglabProjectChats,
 	listWanglabProjects,
@@ -171,5 +172,58 @@ describe('Wanglab project API', () => {
 			expect.stringMatching(/\/wanglab\/agents\/projects\/7$/),
 			expect.objectContaining({ method: 'DELETE' })
 		);
+	});
+});
+
+describe('workspace source conversation lookup', () => {
+	it('preserves available conversations while reporting incomplete results', async () => {
+		const rows = [{ id: 'healthy', title: 'Source chat', created_at: 1, updated_at: 2 }];
+		const fetch = vi.fn().mockResolvedValue(new Response(JSON.stringify(rows), {
+			headers: { 'X-Search-Partial': 'true' }
+		}));
+		vi.stubGlobal('fetch', fetch);
+		const metadata = vi.fn();
+		const controller = new AbortController();
+		expect(await getWorkspaceSourceChats(
+			'token', { projectId: 7 }, 'report.txt', undefined, controller.signal, metadata
+		)).toEqual(rows);
+		expect(metadata).toHaveBeenCalledWith({ partial: true });
+		expect(fetch.mock.calls[0][1]).toMatchObject({ signal: controller.signal, cache: 'no-store' });
+	});
+
+	it('distinguishes a completed empty result from an incomplete empty result', async () => {
+		vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('[]', {
+			headers: { 'X-Search-Partial': 'false' }
+		})));
+		const metadata = vi.fn();
+		expect(await getWorkspaceSourceChats(
+			'token', { projectId: 7 }, 'report.txt', undefined, undefined, metadata
+		)).toEqual([]);
+		expect(metadata).toHaveBeenCalledWith({ partial: false });
+	});
+
+	it('propagates cancellation instead of returning an empty result', async () => {
+		const controller = new AbortController();
+		vi.stubGlobal('fetch', vi.fn((_url, options) => new Promise((_resolve, reject) => {
+			options.signal.addEventListener('abort', () => reject(options.signal.reason), { once: true });
+		})));
+		const metadata = vi.fn();
+		const pending = getWorkspaceSourceChats(
+			'token', { projectId: 7 }, 'report.txt', undefined, controller.signal, metadata
+		);
+		controller.abort();
+		await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+		expect(metadata).not.toHaveBeenCalled();
+	});
+
+	it('keeps authorization errors visible to the caller', async () => {
+		vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('{"detail":"File not found"}', {
+			status: 404
+		})));
+		const metadata = vi.fn();
+		await expect(getWorkspaceSourceChats(
+			'token', { projectId: 7 }, 'report.txt', 'missing', undefined, metadata
+		)).rejects.toThrow('File not found');
+		expect(metadata).not.toHaveBeenCalled();
 	});
 });

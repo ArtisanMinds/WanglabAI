@@ -4,7 +4,7 @@ import inspect
 import json
 from types import SimpleNamespace
 from contextlib import contextmanager
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 from fastapi import HTTPException
 import pytest
@@ -30,6 +30,97 @@ def _request(method="DELETE", body=None):
             "headers": [],
         }, receive=receive,
     )
+
+
+@pytest.fixture
+def source_lookup(monkeypatch):
+    from open_webui.routers import chats
+
+    scope = agent_files.WorkspaceScope("owner", None, None, f"{agent_workspace.AGENT_WORKSPACE_ROOT}/.folders/owned")
+    monkeypatch.setattr(agent_files, "_workspace_scope", lambda *_args, **_kwargs: scope)
+    monkeypatch.setattr(agent_files, "_resolved_workspace_path", AsyncMock(return_value=(scope, "report.txt")))
+    related = {"id": "healthy", "title": "Source chat", "created_at": 1, "updated_at": 2}
+    monkeypatch.setattr(agent_files, "_source_chats", lambda _user, _scope, _path, _file_id, matches: (
+        [related] if "healthy" in matches else []
+    ))
+    monkeypatch.setattr(chats.Chats, "get_harness_search_sessions", lambda *_args, **_kwargs: [
+        {"chat_id": chat_id, "session_id": chat_id, "context_state": {"workspace_root": scope.root}}
+        for chat_id in ("healthy", "broken")
+    ])
+    monkeypatch.setattr(chats, "select_harness_worker", lambda session_id, **_: f"http://{session_id}")
+    monkeypatch.setattr(chats, "harness_worker_headers", lambda: {})
+    return related
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("healthy_matches", [True, False])
+async def test_source_lookup_timeout_returns_visible_partial_results(source_lookup, monkeypatch, healthy_matches):
+    from open_webui.routers import dsh_web
+
+    async def rpc(target, _method, payload, **_):
+        assert payload["query"] == "report.txt"
+        if target.base_url == "http://broken/agent":
+            raise TimeoutError()
+        return {"items": [{"sessionId": "healthy", "snippet": "report.txt"}] if healthy_matches else []}
+
+    monkeypatch.setattr(dsh_web, "_target_rpc", rpc)
+    response = Response()
+    result = await agent_files.workspace_source_chats(
+        _request("GET"), response, path="report.txt", user=SimpleNamespace(id="owner"),
+    )
+    assert result == ([source_lookup] if healthy_matches else [])
+    assert response.headers["X-Search-Partial"] == "true"
+    assert response.headers["Cache-Control"] == "no-store"
+
+
+@pytest.mark.asyncio
+async def test_source_lookup_database_links_skip_native_search(source_lookup, monkeypatch):
+    from open_webui.routers import dsh_web
+
+    monkeypatch.setattr(agent_files, "_source_chats", lambda *_args: [source_lookup])
+    rpc = AsyncMock()
+    monkeypatch.setattr(dsh_web, "_target_rpc", rpc)
+    response = Response()
+    assert await agent_files.workspace_source_chats(
+        _request("GET"), response, path="report.txt", user=SimpleNamespace(id="owner"),
+    ) == [source_lookup]
+    assert response.headers["X-Search-Partial"] == "false"
+    rpc.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("disconnect", [True, False])
+async def test_source_lookup_disconnect_or_request_cancellation_stops_all_workers(source_lookup, monkeypatch, disconnect):
+    from open_webui.routers import dsh_web
+
+    started = set()
+    cancelled = set()
+    ready = asyncio.Event()
+
+    async def rpc(target, *_args, **_kwargs):
+        started.add(target.base_url)
+        if len(started) == 2:
+            ready.set()
+        try:
+            await asyncio.Future()
+        finally:
+            cancelled.add(target.base_url)
+
+    monkeypatch.setattr(dsh_web, "_target_rpc", rpc)
+    request = SimpleNamespace(is_disconnected=AsyncMock(return_value=disconnect))
+    task = asyncio.create_task(agent_files.workspace_source_chats(
+        request, Response(), path="report.txt", user=SimpleNamespace(id="owner"),
+    ))
+    await asyncio.wait_for(ready.wait(), 1)
+    if disconnect:
+        with pytest.raises(HTTPException) as error:
+            await asyncio.wait_for(task, 1)
+        assert error.value.status_code == 499
+    else:
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    assert cancelled == started
 
 
 @pytest.mark.asyncio

@@ -194,6 +194,35 @@ it('accepts initialization failures only from the same-origin conversation frame
 	});
 });
 
+it('accepts resident carrier failure only with its current chat/root and a bounded mode value', () => {
+	const frame = {} as Window;
+	const event = { origin: 'https://example.test', source: frame, data: {
+		type: DSH_RUNTIME_STATE_MESSAGE, sessionId: 'session-a', ready: false,
+		error: 'connection-connecting', recoverable: true, chatId: 'draft-a',
+		workspaceRoot: '/workspace/native', agentPreset: 'research-mode'
+	} };
+	expect(dshRuntimeStateMessage(event, event.origin, frame)).toEqual({
+		sessionId: 'session-a', ready: false, error: 'connection-connecting', recoverable: true,
+		chatId: 'draft-a', workspaceRoot: '/workspace/native', agentPreset: 'research-mode'
+	});
+	for (const invalid of [{ chatId: '' }, { workspaceRoot: '' }, { agentPreset: {} }, { ready: true }]) {
+		expect(dshRuntimeStateMessage({ ...event, data: { ...event.data, ...invalid } }, event.origin, frame)).toBeNull();
+	}
+});
+
+it('retains validated native image quality and ratio in runtime state', () => {
+	const frame = {} as Window;
+	const event = { origin: 'https://example.test', source: frame, data: {
+		type: DSH_RUNTIME_STATE_MESSAGE, sessionId: 'session-a', ready: true,
+		imageGeneration: { resolution: '4K', aspectRatio: '16:9' }
+	} };
+	expect(dshRuntimeStateMessage(event, event.origin, frame)?.imageGeneration).toEqual(event.data.imageGeneration);
+	for (const imageGeneration of [null, { resolution: '8K', aspectRatio: 'auto' },
+		{ resolution: '2K', aspectRatio: {} }]) {
+		expect(dshRuntimeStateMessage({ ...event, data: { ...event.data, imageGeneration } }, event.origin, frame)).toBeNull();
+	}
+});
+
 it('accepts branch navigation only from the active same-origin conversation', () => {
 	const frame = {} as Window;
 	const event = {

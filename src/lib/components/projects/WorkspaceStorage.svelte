@@ -107,10 +107,11 @@
 	let showSources = false;
 	let sourceLoading = false;
 	let sourceError = '';
+	let sourcePartial = false;
 	let sourceChats: WorkspaceSourceChat[] = [];
 	let linkedChats: Record<string, WorkspaceSourceChat[]> = {};
-	const sourceRequests = new Map<string, Promise<WorkspaceSourceChat[]>>();
-	const sourcesController = new AbortController();
+	let sourcesController: AbortController | null = null;
+	$: if (!showSources) cancelSourceSearch();
 	$: scopeKey = `${projectId ?? ''}:${folderId ?? ''}`;
 	$: scope = { projectId, folderId, chatId };
 	$: viewKey = JSON.stringify([projectId, folderId, chatId, directory, tab]);
@@ -214,6 +215,8 @@
 	async function load(path = directory, targetChatId = chatId, refresh = true) {
 		if (refresh) directoryCache.clear();
 		request?.abort();
+		showSources = false;
+		cancelSourceSearch();
 		const controller = new AbortController();
 		request = controller;
 		if (
@@ -424,32 +427,38 @@
 	}
 
 	async function showSourceChats(entry: Entry) {
+		cancelSourceSearch();
+		const controller = new AbortController();
+		sourcesController = controller;
 		sourceEntry = entry;
 		showSources = true;
 		sourceLoading = true;
 		sourceError = '';
+		sourcePartial = false;
 		sourceChats = [];
 		try {
-			const result = await loadSourceChats(entry);
-			if (sourceEntry !== entry) return;
+			const key = entryKey(entry);
+			let partial = false;
+			const result = linkedChats[key] ?? await getWorkspaceSourceChats(
+				localStorage.token, entry.scope, entry.path, entry.file_id ?? entry.source_file_id,
+				controller.signal, (metadata) => { partial = metadata.partial; }
+			);
+			if (controller.signal.aborted) return;
 			sourceChats = result;
+			sourcePartial = partial;
+			if (!partial) linkedChats = { ...linkedChats, [key]: result };
 		} catch (reason) {
-			if (sourceEntry === entry) sourceError = errorMessage(reason);
+			if (!controller.signal.aborted) sourceError = errorMessage(reason);
 		} finally {
-			if (sourceEntry === entry) sourceLoading = false;
+			if (sourcesController === controller) sourceLoading = false;
 		}
 	}
 
-	function loadSourceChats(entry: Entry): Promise<WorkspaceSourceChat[]> {
-		const key = entryKey(entry);
-		if (linkedChats[key]) return Promise.resolve(linkedChats[key]);
-		const pending = sourceRequests.get(key);
-		if (pending) return pending;
-		const request = getWorkspaceSourceChats(localStorage.token, entry.scope, entry.path, entry.file_id ?? entry.source_file_id, sourcesController.signal)
-			.then((value) => { linkedChats = { ...linkedChats, [key]: value }; return value; })
-			.finally(() => sourceRequests.delete(key));
-		sourceRequests.set(key, request);
-		return request;
+	function cancelSourceSearch() {
+		sourcesController?.abort();
+		sourcesController = null;
+		sourceEntry = null;
+		sourceLoading = false;
 	}
 
 	function sourceLabel(entry: Entry, values: typeof linkedChats) {
@@ -457,13 +466,6 @@
 		if (!related) return $i18n.t('Related chats');
 		if (!related.length) return $i18n.t('No linked chats');
 		return related.slice(0, 3).map(chat => `${chat.title || $i18n.t('New Chat')}\n${dateFormatter.format(timestamp(chat.updated_at))}`).join('\n');
-	}
-
-	async function prefetchSourceChats(entry: Entry) {
-		try { await loadSourceChats(entry); }
-		catch {
-			// Opening the dialog reports lookup failures; hover keeps its plain label.
-		}
 	}
 
 	function upload(files: UploadItem[]) {
@@ -535,7 +537,7 @@
 			window.removeEventListener('keydown', cancelKey);
 			document.removeEventListener('visibilitychange', visibility);
 			request?.abort();
-			sourcesController.abort();
+			cancelSourceSearch();
 		};
 	});
 </script>
@@ -603,12 +605,17 @@
 				>{sourceEntry?.name}</span
 			>
 		</div>
+		{#if !sourceLoading && (sourcePartial || sourceError)}
+			<div class="text-sm mb-3" role="alert">
+				<p class="text-red-500">{sourcePartial ? $i18n.t('Search results are incomplete') : sourceError}</p>
+				<button class="underline mt-2" on:click={() => sourceEntry && showSourceChats(sourceEntry)}>{$i18n.t('Retry')}</button>
+			</div>
+		{/if}
 		{#if sourceLoading}<div class="py-5 flex justify-center"><Spinner className="size-5" /></div>
-		{:else if sourceError}<p class="text-sm text-red-500" role="alert">{sourceError}</p>
-		{:else if !sourceChats.length}<p class="text-sm text-gray-500 py-3">
+		{:else if !sourceChats.length && !sourcePartial && !sourceError}<p class="text-sm text-gray-500 py-3">
 				{$i18n.t('No linked chats')}
 			</p>
-		{:else}<div class="max-h-72 overflow-y-auto">
+		{:else if sourceChats.length}<div class="max-h-72 overflow-y-auto">
 				{#each sourceChats as chat}<a
 						href={`/c/${chat.id}`}
 						class="flex min-w-0 items-center gap-2 rounded-md p-2 hover:bg-gray-100 dark:hover:bg-gray-800"
@@ -1004,7 +1011,7 @@
 										on:click={() => restore([entry])}
 										><ArrowUturnLeft className="size-4" /></IconButton
 									>
-								{:else if entry.type !== 'directory'}<IconButton label={sourceLabel(entry, linkedChats)} on:mouseenter={() => prefetchSourceChats(entry)} on:focus={() => prefetchSourceChats(entry)} on:click={() => showSourceChats(entry)}><ChatBubble className="size-4" /></IconButton><IconButton
+								{:else if entry.type !== 'directory'}<IconButton label={sourceLabel(entry, linkedChats)} on:click={() => showSourceChats(entry)}><ChatBubble className="size-4" /></IconButton><IconButton
 										label={$i18n.t(entry.content_available === false ? 'Original file is unavailable.' : 'Download') + ': ' + entry.name}
 										disabled={downloads.has(entryKey(entry)) || entry.content_available === false}
 										on:click={() => download(entry)}

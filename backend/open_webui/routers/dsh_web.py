@@ -100,6 +100,12 @@ from open_webui.utils.dsh_presets import (
     DSH_WIRE_AGENT_PRESETS,
     normalize_dsh_agent_preset,
 )
+from open_webui.utils.dsh_image_admission import (
+    CONVERTIBLE_IMAGE_MEDIA_TYPES,
+    NativeImageNormalizationError,
+    native_prompt_images_need_conversion,
+    normalize_native_prompt_images,
+)
 from open_webui.utils.harness_pool import (
     HarnessPoolConfigurationError,
     assigned_harness_worker,
@@ -336,6 +342,7 @@ _WORKSPACE_DIRECTORY_MAX_ENTRIES = 1000
 _WORKSPACE_FILE_MAX_BYTES = 50 * 1024 * 1024
 _FILE_REFERENCE_MAX_RESULTS = 20
 _DRAFT_CLEANUP_INTERVAL_SECONDS = 60.0
+_DSH_WEBSOCKET_HANDSHAKE_TIMEOUT_SECONDS = 12.0
 try:
     _DRAFT_TTL_SECONDS = max(
         300,
@@ -1209,10 +1216,29 @@ def _ephemeral_draft_context(
                         status_code=status.HTTP_404_NOT_FOUND,
                         detail="WanglabAI project not found",
                     )
-        agent_mode, mode = _default_agent_mode(user)
+        recovering = query.get("recoverSessionId") is not None or query.get("recoverWorkspaceRoot") is not None
+        if recovering:
+            requested_preset = query.get("recoverAgentPreset")
+            if not requested_preset:
+                raise HTTPException(status_code=409, detail="WanglabAI conversation mode is unavailable")
+            try:
+                agent_mode, mode = _agent_mode(user, requested_preset)
+            except ValueError as error:
+                raise HTTPException(status_code=409, detail="WanglabAI conversation mode is unavailable") from error
+        else:
+            agent_mode, mode = _default_agent_mode(user)
         workspace_root = conversation_workspace_path(
             project_id, str(user.id), chat_id, workspace_root=workspace_root
         )
+        harness_session_id, workspace_root, folder_selected = _ephemeral_draft_recovery_identity(
+            user, chat_id, request, project_id, workspace_root
+        )
+        image_options = None
+        if is_image_model(model):
+            image_options = (
+                _dsh_recovery_image_options(request, model)
+                if recovering else _default_image_options(user, model)
+            )
         state = {
             "model_id": model_id,
             "protocol": protocol_for_model(model),
@@ -1221,13 +1247,19 @@ def _ephemeral_draft_context(
             "workspace_root": workspace_root,
             # Browser route ids are untrusted; shared workers require a
             # native identity derived from the authenticated owner.
-            "harness_session_id": _workspace_harness_session_id(
-                str(user.id), chat_id, project_id, workspace_root=workspace_root
-            ),
+            "harness_session_id": harness_session_id,
             "agent_mode": agent_mode,
             "agent_preset": mode["base"],
-            **({"image_options": _default_image_options(user, model)} if is_image_model(model) else {}),
+            **({"workspace_folder_selected": True} if folder_selected else {}),
+            **({"image_options": image_options} if image_options is not None else {}),
         }
+        _validate_dsh_recovery_binding(
+            request,
+            str(state["harness_session_id"]),
+            str(state["workspace_root"]),
+            str(state["agent_mode"]),
+            state.get("image_options"),
+        )
         _draft_contexts[key] = state
     state["updated_at"] = time.time()
     model_id = str(state["model_id"])
@@ -1268,6 +1300,79 @@ def _ephemeral_draft_context(
         },
     }
     return DshChatContext(chat_id=chat_id, chat=chat, session=session)
+
+
+def _ephemeral_draft_recovery_identity(
+    user, chat_id: str, request: Request, project_id: int | None, workspace_root: str,
+) -> tuple[str, str, bool]:
+    """Reconstruct an owned native header while retaining the selected filing folder."""
+
+    canonical = _workspace_harness_session_id(str(user.id), chat_id, project_id, workspace_root=workspace_root)
+    query = request.query_params
+    expected_session = query.get("recoverSessionId")
+    expected_root = query.get("recoverWorkspaceRoot")
+    if expected_session is None and expected_root is None:
+        return canonical, workspace_root, False
+    if expected_session == canonical and expected_root == workspace_root:
+        return canonical, workspace_root, False
+    # A folder selection keeps the original native header, even when its
+    # execution folder/project changes. Only roots already owned by this user
+    # may reconstruct that header; arbitrary client-supplied roots are refused.
+    candidates = {(None, conversation_workspace_path(None, str(user.id), chat_id))}
+    folders = Folders.get_folders_by_user_id(str(user.id)) or []
+    for directory in folder_workspace_bindings(folders).values():
+        candidates.add((directory.project_id, directory.root))
+        if directory.project_id is not None:
+            candidates.add((directory.project_id, project_workspace_path(directory.project_id)))
+    for original_project, original_root in candidates:
+        if original_root != expected_root:
+            continue
+        if original_project is not None and Projects.get_project_by_id(original_project, str(user.id)) is None:
+            continue
+        identity = _workspace_harness_session_id(str(user.id), chat_id, original_project, workspace_root=original_root)
+        if identity == expected_session:
+            return identity, original_root, True
+    raise HTTPException(status_code=409, detail="WanglabAI conversation binding changed")
+
+
+def _validate_dsh_recovery_binding(
+    request: Optional[Request], session_id: str, workspace_root: str,
+    agent_preset: str | None = None, image_options: dict | None = None,
+) -> None:
+    """Recover only the resident browser's existing native identity and cwd."""
+
+    query = getattr(request, "query_params", {}) if request is not None else {}
+    expected_session = query.get("recoverSessionId")
+    expected_root = query.get("recoverWorkspaceRoot")
+    if expected_session is None and expected_root is None:
+        return
+    if expected_session != session_id or expected_root != workspace_root:
+        raise HTTPException(status_code=409, detail="WanglabAI conversation binding changed")
+    expected_preset = query.get("recoverAgentPreset")
+    if expected_preset is not None and expected_preset != agent_preset:
+        raise HTTPException(status_code=409, detail="WanglabAI conversation mode changed")
+    if query.get("recoverImageGeneration") is not None:
+        if _dsh_recovery_image_options(request) != image_options:
+            raise HTTPException(status_code=409, detail="WanglabAI conversation image settings changed")
+
+
+def _dsh_recovery_image_options(request: Request, model: dict | None = None) -> dict:
+    """Validate the resident image selection with the existing model contract."""
+    from open_webui.utils.image_generation import normalize_image_options
+
+    raw = request.query_params.get("recoverImageGeneration")
+    try:
+        if not isinstance(raw, str) or len(raw) > 256:
+            raise ValueError("Missing image selection")
+        value = json.loads(raw)
+        if not isinstance(value, dict) or set(value) != {"resolution", "aspectRatio"}:
+            raise ValueError("Invalid image selection")
+        normalized = normalize_image_options(value, model=model)
+        if normalized != value:
+            raise ValueError("Image selection changed")
+        return normalized
+    except (TypeError, ValueError) as error:
+        raise HTTPException(status_code=409, detail="WanglabAI conversation image settings are unavailable") from error
 
 
 def _update_ephemeral_draft(
@@ -3782,12 +3887,14 @@ _DSH_MAX_IMAGES_PER_PROMPT = MAX_COMPOSER_FILES
 _DSH_MAX_PROMPT_IMAGE_BYTES = _DSH_MAX_IMAGE_BYTES * _DSH_MAX_IMAGES_PER_PROMPT
 
 
-def _prompt_content(content: object) -> tuple[str, list[dict], Optional[str]]:
+def _prompt_content(
+    content: object, *, allow_convertible_images: bool = False
+) -> tuple[str, list[dict], Optional[str]]:
     """Validate native DSH text/image blocks without changing their wire shape.
 
     DSH owns attachment persistence and provider-specific image conversion after
-    admission.  WangH only enforces the same bounded intake contract here and
-    carries the canonical blocks into the encrypted run payload.
+    admission. Native prompt admission may additionally accept HEIC/AVIF wire
+    copies for intrinsic PNG compatibility conversion after these intake checks.
     """
 
     if not isinstance(content, list) or not content:
@@ -3812,7 +3919,9 @@ def _prompt_content(content: object) -> tuple[str, list[dict], Optional[str]]:
             media_type = str(part.get("mediaType") or "").strip().lower()
             if media_type == "image/jpg":
                 media_type = "image/jpeg"
-            if media_type not in _DSH_IMAGE_MEDIA_TYPES:
+            if media_type not in _DSH_IMAGE_MEDIA_TYPES and not (
+                allow_convertible_images and media_type in CONVERTIBLE_IMAGE_MEDIA_TYPES
+            ):
                 return "", [], "UNSUPPORTED_IMAGE_TYPE"
             data = part.get("data")
             if not isinstance(data, str) or not data.strip():
@@ -4581,7 +4690,9 @@ async def _handoff_scoped_prompt(
             message="session.prompt clientTimeZone must be a string",
             details={"issues": []},
         )
-    text, prompt_content, attachment_reason = _prompt_content(payload.get("content"))
+    text, prompt_content, attachment_reason = _prompt_content(
+        payload.get("content"), allow_convertible_images=True
+    )
     if attachment_reason:
         code = (
             "bad-request"
@@ -4610,6 +4721,22 @@ async def _handoff_scoped_prompt(
             message="WanglabAI Agent runtime is unavailable",
             details={},
         )
+
+    if native_prompt_images_need_conversion(prompt_content):
+        try:
+            prompt_content = await asyncio.to_thread(
+                normalize_native_prompt_images,
+                prompt_content,
+                max_image_bytes=_DSH_MAX_IMAGE_BYTES,
+                max_prompt_image_bytes=_DSH_MAX_PROMPT_IMAGE_BYTES,
+            )
+        except NativeImageNormalizationError as error:
+            return _rpc_error(
+                rpc_id,
+                code="attachment-error",
+                message="DSH prompt attachment is invalid",
+                details={"reason": error.reason},
+            )
 
     try:
         context = await _current_draft_workspace_context(user, context)
@@ -7930,6 +8057,10 @@ async def dsh_chat_workspace(
     user=Depends(get_verified_user),
 ) -> dict[str, object]:
     context = await _resolve_scoped_surface_context(request, user, chat_id)
+    _validate_dsh_recovery_binding(
+        request, context.harness_session_id, context.workspace_root, _session_agent_mode(context),
+        (_session_value(context.session, "context_state", {}) or {}).get("image_options"),
+    )
     # A browser draft has no persisted chat or native session until admission.
     return await _embedded_workspace_binding(request, user, context)
 
@@ -9557,6 +9688,34 @@ async def _upstream_to_client(
             return
 
 
+def _dsh_log_identity(value: object) -> str:
+    return hashlib.sha256(str(value).encode("utf-8")).hexdigest()[:12]
+
+
+def _dsh_worker_log_identity(target: DshProxyTarget) -> str:
+    """Identify an upstream without logging URL credentials, paths or queries."""
+
+    upstream = urlsplit(target.base_url)
+    host = re.sub(r"[^A-Za-z0-9.:-]", "_", upstream.hostname or "unknown")[:128]
+    return f"{host}:{_dsh_log_identity(target.base_url)}"
+
+
+def _dsh_connection_failure_reason(error: Exception) -> str:
+    if isinstance(error, asyncio.TimeoutError):
+        return "timeout"
+    if isinstance(error, aiohttp.WSServerHandshakeError):
+        return "handshake-rejected"
+    if isinstance(error, aiohttp.ServerDisconnectedError):
+        return "server-disconnected"
+    if isinstance(error, aiohttp.ClientConnectorError):
+        return "connect-failed"
+    if isinstance(error, aiohttp.ClientConnectionError):
+        return "connection-lost"
+    if isinstance(error, RuntimeError) and str(error) == 'Cannot call "send" once a close message has been sent.':
+        return "send-after-close"
+    return "stream-error"
+
+
 async def _proxy_websocket(
     websocket: WebSocket,
     path: str,
@@ -9590,15 +9749,19 @@ async def _proxy_websocket(
         for value in websocket.headers.get("sec-websocket-protocol", "").split(",")
         if value.strip()
     ]
+    handshake_started = time.monotonic()
     try:
-        upstream = await session.ws_connect(
-            url,
-            headers=target.headers,
-            protocols=offered,
-            autoclose=True,
-            autoping=True,
-            heartbeat=30,
-            max_msg_size=0,
+        upstream = await asyncio.wait_for(
+            session.ws_connect(
+                url,
+                headers=target.headers,
+                protocols=offered,
+                autoclose=True,
+                autoping=True,
+                heartbeat=30,
+                max_msg_size=0,
+            ),
+            timeout=_DSH_WEBSOCKET_HANDSHAKE_TIMEOUT_SECONDS,
         )
     except (aiohttp.ClientError, asyncio.TimeoutError) as error:
         if target.direct:
@@ -9608,7 +9771,14 @@ async def _proxy_websocket(
                 policy_id=target.policy_id,
                 context_id=target.context_id,
             )
-        log.info("DSH WebSocket upstream unavailable for user %s: %s", user.id, error)
+        log.info(
+            "DSH WebSocket upstream unavailable user=%s scope=%s worker=%s "
+            "reason=%s error_type=%s status=%s elapsed_ms=%d",
+            _dsh_log_identity(user.id), _dsh_log_identity(context.chat_id),
+            _dsh_worker_log_identity(target), _dsh_connection_failure_reason(error),
+            type(error).__name__, getattr(error, "status", None),
+            round((time.monotonic() - handshake_started) * 1000),
+        )
         await websocket.close(code=1013, reason="Conversation runtime is starting")
         return
 
@@ -9646,7 +9816,14 @@ async def _proxy_websocket(
         outcomes = await asyncio.gather(*tasks, return_exceptions=True)
         for outcome in outcomes:
             if isinstance(outcome, Exception) and not isinstance(outcome, WebSocketDisconnect):
-                log.warning("DSH Remote stream failed for chat %s: %s", context.chat_id, type(outcome).__name__)
+                log.warning(
+                    "DSH Remote stream failed scope=%s worker=%s reason=%s "
+                    "error_type=%s elapsed_ms=%d upstream_close_code=%s",
+                    _dsh_log_identity(context.chat_id), _dsh_worker_log_identity(target),
+                    _dsh_connection_failure_reason(outcome), type(outcome).__name__,
+                    round((time.monotonic() - handshake_started) * 1000),
+                    getattr(upstream, "close_code", None),
+                )
     finally:
         for task in tasks:
             if not task.done():
@@ -9783,13 +9960,26 @@ async def dsh_websocket_chat_proxy(
     chat_id: str,
     path: str,
 ) -> None:
+    resolution_started = time.monotonic()
     user = await _websocket_user(websocket)
     if user is None:
+        log.info(
+            "DSH WebSocket rejected scope=%s reason=%s elapsed_ms=%d",
+            _dsh_log_identity(chat_id),
+            "authentication-invalid" if websocket.cookies.get("token") else "authentication-missing",
+            round((time.monotonic() - resolution_started) * 1000),
+        )
         await websocket.close(code=4401, reason="Not authenticated")
         return
     try:
         context = await asyncio.to_thread(_resolve_chat_context, user, chat_id)
     except HTTPException as error:
+        log.info(
+            "DSH WebSocket rejected user=%s scope=%s reason=context-unavailable "
+            "status=%s elapsed_ms=%d",
+            _dsh_log_identity(user.id), _dsh_log_identity(chat_id), error.status_code,
+            round((time.monotonic() - resolution_started) * 1000),
+        )
         await websocket.close(
             code=4404 if error.status_code == 404 else 4409,
             reason=str(error.detail),

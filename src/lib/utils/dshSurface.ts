@@ -84,12 +84,32 @@ export function dshRuntimeStateMessage(
 	event: Pick<MessageEvent, 'origin' | 'source' | 'data'>,
 	origin: string,
 	frame: Window | null
-): { sessionId: string; ready: boolean; error?: string } | null {
+): { sessionId: string; ready: boolean; error?: string; recoverable?: boolean;
+	chatId?: string; workspaceRoot?: string; agentPreset?: string;
+	imageGeneration?: { resolution: '1K' | '2K' | '4K'; aspectRatio: string } } | null {
 	if (!isDshFrameMessage(event, origin, frame, DSH_RUNTIME_STATE_MESSAGE)) return null;
 	const data = event.data;
 	if (typeof data.sessionId !== 'string' || !DSH_BRIDGE_ID.test(data.sessionId) ||
 		typeof data.ready !== 'boolean' || (!data.ready && typeof data.error !== 'string')) return null;
-	return { sessionId: data.sessionId, ready: data.ready, ...(!data.ready ? { error: data.error } : {}) };
+	if (data.recoverable === true && (data.ready || typeof data.chatId !== 'string' ||
+		!DSH_BRIDGE_ID.test(data.chatId) || typeof data.workspaceRoot !== 'string' ||
+		data.workspaceRoot.trim() === '')) return null;
+	if (data.agentPreset !== undefined && (typeof data.agentPreset !== 'string' ||
+		!DSH_BRIDGE_ID.test(data.agentPreset))) return null;
+	if (data.imageGeneration !== undefined && (typeof data.imageGeneration !== 'object' ||
+		data.imageGeneration === null || !['1K', '2K', '4K'].includes(data.imageGeneration.resolution) ||
+		typeof data.imageGeneration.aspectRatio !== 'string' || data.imageGeneration.aspectRatio.length > 16 ||
+		data.imageGeneration.aspectRatio.trim() === '')) return null;
+	return { sessionId: data.sessionId, ready: data.ready,
+		...(!data.ready ? { error: data.error } : {}),
+		...(data.agentPreset !== undefined ? { agentPreset: data.agentPreset } : {}),
+		...(data.imageGeneration !== undefined ? { imageGeneration: {
+			resolution: data.imageGeneration.resolution, aspectRatio: data.imageGeneration.aspectRatio
+		} } : {}),
+		...(data.recoverable === true ? {
+			recoverable: true, chatId: data.chatId, workspaceRoot: data.workspaceRoot
+		} : {}) };
+
 }
 
 /** Accept a persisted branch navigation only from the current conversation frame. */

@@ -69,6 +69,7 @@ dependencies = [
     "psutil",
     "sentencepiece",
     "pillow==12.1.1",
+    "pillow-heif==1.8.0",
 
     "black==26.1.0",
 

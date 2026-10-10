@@ -63,6 +63,88 @@ async def test_harness_search_uses_current_session_and_filters_foreign_worker_hi
 
 
 @pytest.mark.asyncio
+async def test_partial_search_keeps_healthy_workers_and_pages_before_timeout(monkeypatch):
+    sessions = [
+        {"chat_id": chat_id, "session_id": chat_id, "context_state": {}}
+        for chat_id in ("healthy", "first-page", "timed-out")
+    ]
+    monkeypatch.setattr(chats, "select_harness_worker", lambda session_id, **_: (
+        "http://healthy" if session_id == "healthy" else "http://broken"
+    ))
+    monkeypatch.setattr(chats, "harness_worker_headers", lambda: {})
+
+    async def rpc(target, _method, payload, **_):
+        if target.base_url == "http://healthy/agent":
+            return {"items": [{"sessionId": "healthy", "snippet": "Healthy match"}]}
+        if "first-page" in payload["sessionIds"]:
+            return {"items": [{"sessionId": "first-page", "snippet": "Earlier match"}], "hasMore": True}
+        raise TimeoutError()
+
+    monkeypatch.setattr(dsh_web, "_target_rpc", rpc)
+    partial = set()
+    assert await chats._search_harness_chats("owner", "match", sessions=sessions, partial=partial) == {
+        "healthy": "Healthy match", "first-page": "Earlier match",
+    }
+    assert partial == {"http://broken"}
+
+
+@pytest.mark.asyncio
+async def test_strict_search_failure_cancels_and_awaits_other_workers(monkeypatch):
+    sessions = [
+        {"chat_id": chat_id, "session_id": chat_id, "context_state": {}}
+        for chat_id in ("pending", "broken")
+    ]
+    monkeypatch.setattr(chats, "select_harness_worker", lambda session_id, **_: f"http://{session_id}")
+    monkeypatch.setattr(chats, "harness_worker_headers", lambda: {})
+    started = asyncio.Event()
+    cancelled = asyncio.Event()
+
+    async def rpc(target, *_args, **_kwargs):
+        if target.base_url == "http://broken/agent":
+            await started.wait()
+            raise TimeoutError()
+        started.set()
+        try:
+            await asyncio.Future()
+        finally:
+            cancelled.set()
+
+    monkeypatch.setattr(dsh_web, "_target_rpc", rpc)
+    with pytest.raises(TimeoutError):
+        await chats._search_harness_chats("owner", "match", sessions=sessions)
+    assert cancelled.is_set()
+
+
+@pytest.mark.asyncio
+async def test_failed_worker_is_skipped_after_waiting_for_search_capacity(monkeypatch):
+    sessions = [
+        {"chat_id": str(index), "session_id": str(index), "context_state": {}}
+        for index in range(257)
+    ]
+    monkeypatch.setattr(chats, "select_harness_worker", lambda *_args, **_kwargs: "http://broken")
+    monkeypatch.setattr(chats, "harness_worker_headers", lambda: {})
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def rpc(*_args, **_kwargs):
+        started.set()
+        await release.wait()
+        raise TimeoutError()
+
+    mock_rpc = AsyncMock(side_effect=rpc)
+    monkeypatch.setattr(dsh_web, "_target_rpc", mock_rpc)
+    partial = set()
+    task = asyncio.create_task(chats._search_harness_chats(
+        "owner", "match", sessions=sessions, partial=partial, semaphore=asyncio.Semaphore(1),
+    ))
+    await asyncio.wait_for(started.wait(), 1)
+    release.set()
+    assert await asyncio.wait_for(task, 1) == {}
+    assert partial == {"http://broken"}
+    assert mock_rpc.await_count == 1
+
+
+@pytest.mark.asyncio
 async def test_missing_original_file_keeps_extracted_text_and_does_not_rewrite_record(monkeypatch, tmp_path):
     monkeypatch.setattr(provider, "UPLOAD_DIR", str(tmp_path))
     original = FileModel(

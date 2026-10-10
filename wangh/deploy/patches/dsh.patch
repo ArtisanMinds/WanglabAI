@@ -57769,7 +57769,7 @@ index cdf3214954..f2b0d3e4a4 100644
        name: 'conversation.hero.workspace',
        children: { 'conversation.hero.workspace.directoryFlow': { kind: 'single', scope: 'root' } },
 diff --git a/packages/client/ui-workspace/src/client/navigation.ts b/packages/client/ui-workspace/src/client/navigation.ts
-index 61084b7f79..3370791025 100644
+index 61084b7f79..a6c781af97 100644
 --- a/packages/client/ui-workspace/src/client/navigation.ts
 +++ b/packages/client/ui-workspace/src/client/navigation.ts
 @@ -1,6 +1,12 @@
@@ -57794,15 +57794,18 @@ index 61084b7f79..3370791025 100644
        return () => {
          stop()
          this.lifetime.abort()
-@@ -310,6 +316,153 @@ class UiWorkspaceService extends Service implements UiWorkspace {
+@@ -310,6 +316,183 @@ class UiWorkspaceService extends Service implements UiWorkspace {
      return result.value
    }
  
++  /** Publish resident carrier loss through runtime-state; host retargets and first connection are excluded. */
 +  private watchEmbeddedNavigation(): () => void {
 +    const connection = this.ctx.get('connection') as ConnectionHandle
 +    let navigation = new AbortController()
 +    let requestId: string | undefined
 +    let loadedId: SessionId | undefined
++    let retargeting = false
++    let carrierReported = false
 +    let activation: {
 +      generation: NonNullable<ReturnType<ConnectionHandle['generation']['getSnapshot']>>
 +      id: SessionId
@@ -57813,8 +57816,19 @@ index 61084b7f79..3370791025 100644
 +    const publish = (type: string, detail: Record<string, unknown>): void => {
 +      parent.postMessage({ type, ...detail }, window.location.origin)
 +    }
++    const runtimeState = (id: SessionId, detail: Record<string, unknown>): void => {
++      const projections = this.sessions.list.getSnapshot().byId[id]?.projectionValues
++      const agentPreset = projections?.agentPreset
++      const imageGeneration = projections?.modelSelection?.next?.imageGeneration
++      publish('wangh:dsh:runtime-state', { sessionId: id, ...detail,
++        ...(typeof agentPreset === 'string' ? { agentPreset } : {}),
++        ...(imageGeneration === undefined ? {} : { imageGeneration }),
++      })
++    }
 +    const acknowledge = (id: SessionId, cwd: string): void => {
-+      publish('wangh:dsh:runtime-state', { sessionId: id, ready: true })
++      retargeting = false
++      carrierReported = false
++      runtimeState(id, { ready: true })
 +      if (requestId === undefined) publish('wangh:dsh:ready', { sessionId: id, workspaceRoot: cwd })
 +      else publish(DSH_EMBEDDED_REBOUND_MESSAGE, { requestId, sessionId: id, workspaceRoot: cwd })
 +    }
@@ -57871,10 +57885,23 @@ index 61084b7f79..3370791025 100644
 +        if (signal.aborted) return
 +        if (activation === current) activation = undefined
 +        const message = error instanceof Error ? error.message : String(error)
-+        publish('wangh:dsh:runtime-state', { sessionId: id, ready: false, error: message })
++        runtimeState(id, { ready: false, error: message })
 +        if (requestId !== undefined) publish(DSH_EMBEDDED_REBOUND_MESSAGE, {
 +          requestId, sessionId: id, workspaceRoot: current.cwd, error: message,
 +        })
++      })
++    }
++    const carrierState = (): void => {
++      const state = connection.state.getSnapshot()
++      if (state !== 'connecting' && state !== 'disconnected') return
++      const id = dshInjectedSessionId()
++      const cwd = dshInjectedWorkspaceRoot()
++      const workspace = (globalThis as { __WANGH_WORKSPACE__?: { chatId?: string } }).__WANGH_WORKSPACE__
++      if (retargeting || carrierReported || id === undefined || id !== loadedId
++        || cwd === undefined || workspace?.chatId === undefined) return
++      carrierReported = true
++      runtimeState(id, { ready: false, recoverable: true, error: `connection-${state}`,
++        chatId: workspace.chatId, workspaceRoot: cwd,
 +      })
 +    }
 +    const receive = (event: MessageEvent): void => {
@@ -57894,18 +57921,21 @@ index 61084b7f79..3370791025 100644
 +        }))
 +      }
 +      const changed = setDshEmbeddedTarget(target)
++      if (changed || connection.generation.getSnapshot() === undefined) retargeting = true
 +      window.dispatchEvent(new CustomEvent('wangh:workspace-bound', { detail: target.workspace }))
 +      if (changed) {
 +        navigation.abort()
 +        activation = undefined
 +        this.clearMain()
 +        connection.reconnect('embedded-target')
-+      } else activate()
++      } else if (connection.generation.getSnapshot() === undefined) connection.reconnect()
++      else activate()
 +    }
 +    const unsubscribe = connection.generation.subscribe(activate)
++    const unsubscribeState = connection.state.subscribe(carrierState)
 +    window.addEventListener('message', receive)
 +    activate()
-+    return () => { navigation.abort(); unsubscribe(); window.removeEventListener('message', receive) }
++    return () => { navigation.abort(); unsubscribe(); unsubscribeState(); window.removeEventListener('message', receive) }
 +  }
 +
 +  /** Retain follow early, but keep a draft off-screen until creation confirms model initialization. */
@@ -57950,10 +57980,10 @@ index 61084b7f79..3370791025 100644
      const reconcile = (): void => {
 diff --git a/packages/client/ui-workspace/tests/resident-follow-readiness.client.spec.ts b/packages/client/ui-workspace/tests/resident-follow-readiness.client.spec.ts
 new file mode 100644
-index 0000000000..210d6aafd0
+index 0000000000..b4f034f69f
 --- /dev/null
 +++ b/packages/client/ui-workspace/tests/resident-follow-readiness.client.spec.ts
-@@ -0,0 +1,150 @@
+@@ -0,0 +1,223 @@
 +// @vitest-environment jsdom
 +/** Native readiness through the real Controller, Gateway, Connection and Workspace navigation. */
 +import { afterEach, expect, vi } from 'vitest'
@@ -57972,7 +58002,8 @@ index 0000000000..210d6aafd0
 +const ID = SessionId('held-history')
 +afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks() })
 +
-+function embeddedHistory(mock: RemoteMock) {
++function embeddedHistory(mock: RemoteMock, agentPreset?: string,
++  imageGeneration?: { resolution: '1K' | '2K' | '4K'; aspectRatio: string }) {
 +  vi.stubGlobal('__DSH_EMBEDDED__', true)
 +  vi.stubGlobal('__DSH_BASE_PATH__', '/same-chat')
 +  vi.stubGlobal('__DSH_SESSION_ID__', ID)
@@ -57980,6 +58011,14 @@ index 0000000000..210d6aafd0
 +  vi.stubGlobal('__WANGH_WORKSPACE__', { chatId: 'same-chat', chatPath: '/c/same-chat' })
 +  mock.remote.session.list.mockResolvedValue(ok({ items: [{
 +    sessionId: ID, updatedAt: 1, running: true, blank: false, agentAvailable: true,
++    ...(agentPreset === undefined && imageGeneration === undefined ? {} : {
++      projections: { kind: 'sequenced' as const, asOfSeq: -1, values: {
++        ...(agentPreset === undefined ? {} : { agentPreset }),
++        ...(imageGeneration === undefined ? {} : { modelSelection: {
++          lastUsed: null, next: { provider: 'wangh', model: 'same-model', imageGeneration },
++        } }),
++      } },
++    }),
 +  }] }))
 +  return vi.spyOn(window.parent, 'postMessage').mockImplementation(() => {})
 +}
@@ -58035,7 +58074,9 @@ index 0000000000..210d6aafd0
 +  expect(binding.eventSource.getSnapshot().revision).toBe(initialRevision)
 +  expect(settled).toBe(false)
 +  expect(openings).toBe(2)
-+  expect(postMessage).not.toHaveBeenCalled()
++  expect(postMessage).toHaveBeenCalledExactlyOnceWith({ type: 'wangh:dsh:runtime-state', sessionId: ID,
++    ready: false, recoverable: true, error: 'connection-connecting', chatId: 'same-chat',
++    workspaceRoot: '/workspace/chat' }, window.location.origin)
 +  publishReplacement?.()
 +  await acquisition.ready
 +  await vi.waitFor(() => { expect(postMessage).toHaveBeenCalledWith({ type: 'wangh:dsh:ready', sessionId: ID,
@@ -58091,7 +58132,9 @@ index 0000000000..210d6aafd0
 +  await vi.waitFor(() => { expect(openings).toBe(2) })
 +  using acquisition = client.ctx.sessions.retain(ID, { source: 'workspaceOperation' })
 +  await client.flush()
-+  expect(postMessage).not.toHaveBeenCalled()
++  expect(postMessage).toHaveBeenCalledExactlyOnceWith({ type: 'wangh:dsh:runtime-state', sessionId: ID,
++    ready: false, recoverable: true, error: 'connection-connecting', chatId: 'same-chat',
++    workspaceRoot: '/workspace/chat' }, window.location.origin)
 +  rejectReplacement?.()
 +  await expect(acquisition.ready).resolves.toBe(binding)
 +  await vi.waitFor(() => { expect(postMessage).toHaveBeenCalledWith({ type: 'wangh:dsh:runtime-state',
@@ -58104,8 +58147,68 @@ index 0000000000..210d6aafd0
 +  expect(openings).toBe(3)
 +  expect(mock.remote.session.create).not.toHaveBeenCalled()
 +})
++
++it('publishes one loss notification and reconnects the same resident binding after host recovery', async ({ mock, start }) => {
++  const imageGeneration = { resolution: '2K' as const, aspectRatio: '16:9' }
++  const postMessage = embeddedHistory(mock, 'standard', imageGeneration)
++  mock.stream('session/follow', (_args, stream) => {
++    const frame = snapshot()
++    stream.push({ ...frame, projections: { asOfSeq: -1, values: { agentPreset: 'standard',
++      modelSelection: { lastUsed: null, next: { provider: 'wangh', model: 'same-model', imageGeneration } },
++    } } })
++  })
++  const client = await start()
++  navigate(client)
++  await vi.waitFor(() => { expect(postMessage).toHaveBeenCalledWith({ type: 'wangh:dsh:ready', sessionId: ID,
++    workspaceRoot: '/workspace/chat' }, window.location.origin) })
++  expect(postMessage.mock.calls.some(([message]) => message.recoverable === true)).toBe(false)
++  const binding = client.ctx.sessions.binding(ID)
++  let publishConnection: (() => void) | undefined
++  mock.stream('$events', (_args, stream) => {
++    publishConnection = () => { stream.push({ type: 'ready', clientId: 'restored-client', host: { home: '/home/mock' } }) }
++  })
++  postMessage.mockClear()
++  client.connection.reconnect()
++  await vi.waitFor(() => { expect(mock.log.streams('$events')).toHaveLength(2) })
++  expect(client.connection.generation.getSnapshot()).toBeUndefined()
++  expect(postMessage).toHaveBeenCalledExactlyOnceWith({ type: 'wangh:dsh:runtime-state', sessionId: ID,
++    ready: false, recoverable: true, error: 'connection-connecting', agentPreset: 'standard', imageGeneration,
++    chatId: 'same-chat', workspaceRoot: '/workspace/chat' }, window.location.origin)
++  const reconnect = vi.spyOn(client.connection, 'reconnect')
++  metadata('recover-resident')
++  expect(reconnect).toHaveBeenCalledOnce()
++  await vi.waitFor(() => { expect(mock.log.streams('$events')).toHaveLength(3) })
++  expect(postMessage.mock.calls.filter(([message]) => message.recoverable === true)).toHaveLength(1)
++  publishConnection?.()
++  await vi.waitFor(() => { expect(postMessage).toHaveBeenLastCalledWith({ type: 'wangh:dsh:chat-rebound',
++    requestId: 'recover-resident', sessionId: ID, workspaceRoot: '/workspace/chat' }, window.location.origin) })
++  expect(client.ctx.sessions.binding(ID)).toBe(binding)
++  expect(client.ctx.sessions.list.getSnapshot().byId[ID]?.projectionValues?.agentPreset).toBe('standard')
++  expect(client.ctx.sessions.list.getSnapshot().byId[ID]?.projectionValues?.modelSelection?.next?.imageGeneration)
++    .toEqual(imageGeneration)
++  expect(mock.log.streams('session/follow')).toHaveLength(1)
++  expect(mock.remote.session.create).not.toHaveBeenCalled()
++})
++
++it('does not report a planned host retarget as a recoverable carrier failure', async ({ mock, start }) => {
++  const postMessage = embeddedHistory(mock)
++  mock.stream('session/follow', (_args, stream) => { stream.push(snapshot()) })
++  const client = await start()
++  navigate(client)
++  await vi.waitFor(() => { expect(postMessage).toHaveBeenCalledWith({ type: 'wangh:dsh:ready', sessionId: ID,
++    workspaceRoot: '/workspace/chat' }, window.location.origin) })
++  postMessage.mockClear()
++  window.dispatchEvent(new MessageEvent('message', { source: window.parent, origin: window.location.origin,
++    data: { type: 'wangh:dsh:chat-rebind', requestId: 'planned-navigation', basePath: '/another-chat', sessionId: ID,
++      workspaceRoot: '/workspace/chat', modelId: 'same-model',
++      workspace: { chatId: 'another-chat', sessionId: ID, chatPath: '/c/another-chat', root: '/workspace/chat' } } }))
++  await vi.waitFor(() => { expect(postMessage).toHaveBeenLastCalledWith({ type: 'wangh:dsh:chat-rebound',
++    requestId: 'planned-navigation', sessionId: ID, workspaceRoot: '/workspace/chat' }, window.location.origin) })
++  expect(postMessage.mock.calls.some(([message]) => message.recoverable === true)).toBe(false)
++  expect(mock.remote.session.create).not.toHaveBeenCalled()
++})
 diff --git a/packages/client/ui-workspace/tests/workspaces-service.client.spec.ts b/packages/client/ui-workspace/tests/workspaces-service.client.spec.ts
-index ef041c51b2..04242f055a 100644
+index ef041c51b2..389b8bf36a 100644
 --- a/packages/client/ui-workspace/tests/workspaces-service.client.spec.ts
 +++ b/packages/client/ui-workspace/tests/workspaces-service.client.spec.ts
 @@ -1,4 +1,5 @@
@@ -58156,13 +58259,59 @@ index ef041c51b2..04242f055a 100644
    const uiWorkspace = new UiWorkspaceService(
      ctx,
      directoryPicker.remote,
-@@ -1320,3 +1328,475 @@ describe('UiWorkspaceService', () => {
+@@ -1320,3 +1328,521 @@ describe('UiWorkspaceService', () => {
      })
    })
  })
 +
 +
 +describe('embedded conversation handshake', () => {
++  it('reports each resident carrier loss once after readiness and withdraws the state listener on disposal', async () => {
++    const parent = { postMessage: vi.fn() }
++    vi.stubGlobal('window', Object.assign(new EventTarget(), { parent, location: { origin: 'http://candidate.test' } }))
++    vi.stubGlobal('__DSH_EMBEDDED__', true)
++    vi.stubGlobal('__DSH_SESSION_ID__', 'same-session')
++    vi.stubGlobal('__DSH_WORKSPACE_ROOT__', '/workspace/chat')
++    vi.stubGlobal('__WANGH_WORKSPACE__', { chatId: 'same-chat', chatPath: '/c/same-chat' })
++    const generation = new MutableSource<{ id: number } | undefined>(undefined)
++    const state = new MutableSource<'connecting' | 'disconnected' | 'connected'>('connecting')
++    const b = bench({
++      sessions: sessionState([summary('same-session', { projectionValues: { agentPreset: 'standard' } })]),
++      configureContext: (ctx) => { ctx.provide('connection', { generation, state } as never) },
++    })
++    state.set('disconnected')
++    state.set('connecting')
++    expect(parent.postMessage).not.toHaveBeenCalled()
++    generation.set({ id: 1 })
++    state.set('connected')
++    await vi.waitFor(() => { expect(parent.postMessage).toHaveBeenCalledWith({ type: 'wangh:dsh:ready',
++      sessionId: 'same-session', workspaceRoot: '/workspace/chat' }, 'http://candidate.test') })
++    parent.postMessage.mockClear()
++    generation.set(undefined)
++    state.set('connecting')
++    state.set('disconnected')
++    state.set('connecting')
++    expect(parent.postMessage).toHaveBeenCalledExactlyOnceWith({ type: 'wangh:dsh:runtime-state',
++      sessionId: 'same-session', ready: false, recoverable: true, error: 'connection-connecting',
++      chatId: 'same-chat', workspaceRoot: '/workspace/chat', agentPreset: 'standard' }, 'http://candidate.test')
++    generation.set({ id: 2 })
++    state.set('connected')
++    await vi.waitFor(() => { expect(parent.postMessage).toHaveBeenLastCalledWith({ type: 'wangh:dsh:ready',
++      sessionId: 'same-session', workspaceRoot: '/workspace/chat' }, 'http://candidate.test') })
++    parent.postMessage.mockClear()
++    generation.set(undefined)
++    state.set('disconnected')
++    expect(parent.postMessage).toHaveBeenCalledExactlyOnceWith({ type: 'wangh:dsh:runtime-state',
++      sessionId: 'same-session', ready: false, recoverable: true, error: 'connection-disconnected',
++      chatId: 'same-chat', workspaceRoot: '/workspace/chat', agentPreset: 'standard' }, 'http://candidate.test')
++    await b.ctx.fiber.dispose()
++    parent.postMessage.mockClear()
++    expect(state.listenersSnapshot()).toHaveLength(0)
++    state.set('connecting')
++    expect(parent.postMessage).not.toHaveBeenCalled()
++    expect(b.sessions.create).not.toHaveBeenCalled()
++  })
++
 +  it.each([false, true])('acknowledges same-session workspace metadata without replacing the main binding (blank=%s)', async (blank) => {
 +    const parent = { postMessage: vi.fn() }
 +    const browser = Object.assign(new EventTarget(), { parent, location: { origin: 'http://candidate.test' } })
@@ -58176,7 +58325,7 @@ index ef041c51b2..04242f055a 100644
 +    const reconnect = vi.fn()
 +    const b = bench({
 +      sessions: sessionState([summary('same-session', { blank })]),
-+      configureContext: (ctx) => { ctx.provide('connection', { generation, reconnect } as never) },
++      configureContext: (ctx) => { ctx.provide('connection', { generation, state: new MutableSource(undefined), reconnect } as never) },
 +    })
 +    await vi.waitFor(() => { expect(parent.postMessage).toHaveBeenCalled() })
 +    const main = b.sessions.retained.at(-1)!
@@ -58219,7 +58368,7 @@ index ef041c51b2..04242f055a 100644
 +    const creation = Promise.withResolvers<SessionId>()
 +    const reconnect = vi.fn()
 +    const b = bench({
-+      configureContext: (ctx) => { ctx.provide('connection', { generation, reconnect } as never) },
++      configureContext: (ctx) => { ctx.provide('connection', { generation, state: new MutableSource(undefined), reconnect } as never) },
 +      configureSessions: (sessions) => { sessions.create.mockReturnValue(creation.promise) },
 +    })
 +    const message = new Event('message')
@@ -58256,7 +58405,7 @@ index ef041c51b2..04242f055a 100644
 +    const generation = new MutableSource({ id: 1 })
 +    const created = Promise.withResolvers<SessionId>()
 +    const b = bench({
-+      configureContext: (ctx) => { ctx.provide('connection', { generation } as never) },
++      configureContext: (ctx) => { ctx.provide('connection', { generation, state: new MutableSource(undefined) } as never) },
 +      configureSessions: (sessions) => { sessions.create.mockReturnValue(created.promise) },
 +    })
 +    const receive = (requestId: string): void => {
@@ -58303,7 +58452,7 @@ index ef041c51b2..04242f055a 100644
 +    const generation = new MutableSource<{ id: number } | undefined>({ id: 1 })
 +    const created = Promise.withResolvers<SessionId>()
 +    const b = bench({
-+      configureContext: (ctx) => { ctx.provide('connection', { generation } as never) },
++      configureContext: (ctx) => { ctx.provide('connection', { generation, state: new MutableSource(undefined) } as never) },
 +      configureSessions: (sessions) => { sessions.create.mockReturnValue(created.promise) },
 +    })
 +    b.sessions.list.set(sessionState([summary('disconnected-draft', { blank: true })]))
@@ -58331,7 +58480,7 @@ index ef041c51b2..04242f055a 100644
 +    const generation = new MutableSource({ id: 1 })
 +    const discovery = Promise.withResolvers<undefined>()
 +    const b = bench({
-+      configureContext: (ctx) => { ctx.provide('connection', { generation } as never) },
++      configureContext: (ctx) => { ctx.provide('connection', { generation, state: new MutableSource(undefined) } as never) },
 +      configureSessions: (sessions) => {
 +        sessions.refresh.mockReturnValue(discovery.promise)
 +        const retain = sessions.retain.getMockImplementation()!
@@ -58368,7 +58517,7 @@ index ef041c51b2..04242f055a 100644
 +    const generation = new MutableSource({ id: 1 })
 +    const discovery = Promise.withResolvers<undefined>()
 +    const b = bench({
-+      configureContext: (ctx) => { ctx.provide('connection', { generation } as never) },
++      configureContext: (ctx) => { ctx.provide('connection', { generation, state: new MutableSource(undefined) } as never) },
 +      configureSessions: (sessions) => { sessions.refresh.mockReturnValue(discovery.promise) },
 +    })
 +    await setImmediate()
@@ -58394,7 +58543,7 @@ index ef041c51b2..04242f055a 100644
 +    const generation = new MutableSource({ id: 1 })
 +    bench({
 +      sessions: sessionState([summary('embedded-history')]),
-+      configureContext: (ctx) => { ctx.provide('connection', { generation } as never) },
++      configureContext: (ctx) => { ctx.provide('connection', { generation, state: new MutableSource(undefined) } as never) },
 +      configureSessions: (sessions) => {
 +        sessions.openingError = new RemoteError('session/not-found', 'History is unavailable', { sessionId: sid('embedded-history') })
 +      },
@@ -58417,7 +58566,7 @@ index ef041c51b2..04242f055a 100644
 +    vi.stubGlobal('__WANGH_WORKSPACE__', { chatId: 'same-chat', chatPath: '/c/history' })
 +    const generation = new MutableSource({ id: 1 })
 +    const reconnect = vi.fn()
-+    bench({ configureContext: (ctx) => { ctx.provide('connection', { generation, reconnect } as never) } })
++    bench({ configureContext: (ctx) => { ctx.provide('connection', { generation, state: new MutableSource(undefined), reconnect } as never) } })
 +    const content = { draft: { text: 'unsent sidebar draft', references: [] }, files: [new File(['draft'], 'draft.txt')] }
 +    const capture = vi.fn(() => content)
 +    const restore = vi.fn()
@@ -58448,7 +58597,7 @@ index ef041c51b2..04242f055a 100644
 +    vi.stubGlobal('__WANGH_WORKSPACE__', { chatPath: '/c/history' })
 +    const generation = new MutableSource({ id: 1 })
 +    const b = bench({
-+      configureContext: (ctx) => { ctx.provide('connection', { generation } as never) },
++      configureContext: (ctx) => { ctx.provide('connection', { generation, state: new MutableSource(undefined) } as never) },
 +      configureSessions: (sessions) => { sessions.create.mockReturnValue(new Promise(() => {})) },
 +    })
 +    await vi.waitFor(() => {
@@ -58474,7 +58623,7 @@ index ef041c51b2..04242f055a 100644
 +    const created = Promise.withResolvers<SessionId>()
 +    const opened = Promise.withResolvers<undefined>()
 +    const b = bench({
-+      configureContext: (ctx) => { ctx.provide('connection', { generation } as never) },
++      configureContext: (ctx) => { ctx.provide('connection', { generation, state: new MutableSource(undefined) } as never) },
 +      configureSessions: (sessions) => {
 +        sessions.create.mockReturnValue(created.promise)
 +        sessions.openingState = 'loading'
@@ -58532,7 +58681,7 @@ index ef041c51b2..04242f055a 100644
 +    const opened = Promise.withResolvers<undefined>()
 +    const b = bench({
 +      sessions: sessionState([summary('reconnected-draft', { blank: true })]),
-+      configureContext: (ctx) => { ctx.provide('connection', { generation } as never) },
++      configureContext: (ctx) => { ctx.provide('connection', { generation, state: new MutableSource(undefined) } as never) },
 +      configureSessions: (sessions) => {
 +        sessions.openingState = 'loading'
 +        const retain = sessions.retain.getMockImplementation()!
@@ -58573,7 +58722,7 @@ index ef041c51b2..04242f055a 100644
 +    const generation = new MutableSource({ id: 1 })
 +    const created = Promise.withResolvers<SessionId>()
 +    const b = bench({
-+      configureContext: (ctx) => { ctx.provide('connection', { generation } as never) },
++      configureContext: (ctx) => { ctx.provide('connection', { generation, state: new MutableSource(undefined) } as never) },
 +      configureSessions: (sessions) => { sessions.create.mockReturnValue(created.promise) },
 +    })
 +    b.sessions.list.set(sessionState([summary('embedded-draft', { blank: true })]))
@@ -58615,7 +58764,7 @@ index ef041c51b2..04242f055a 100644
 +    vi.stubGlobal('__DSH_WORKSPACE_ROOT__', '/workspace/chat')
 +    const generation = new MutableSource({ id: 1 })
 +    const b = bench({
-+      configureContext: (ctx) => { ctx.provide('connection', { generation } as never) },
++      configureContext: (ctx) => { ctx.provide('connection', { generation, state: new MutableSource(undefined) } as never) },
 +      configureSessions: (sessions) => {
 +        if (failure) sessions.create.mockRejectedValue(new Error('create failed'))
 +      },
@@ -60885,7 +61034,7 @@ index 20e899788e..47a42c27bc 100644
    }
  
 diff --git a/packages/llm/llm-pi-ai/README.i18n.yaml b/packages/llm/llm-pi-ai/README.i18n.yaml
-index 360574b758..66b1c11b7e 100644
+index 360574b758..fe5f4ec16a 100644
 --- a/packages/llm/llm-pi-ai/README.i18n.yaml
 +++ b/packages/llm/llm-pi-ai/README.i18n.yaml
 @@ -9,7 +9,7 @@
@@ -60914,13 +61063,13 @@ index 360574b758..66b1c11b7e 100644
  /deepseek-ai-dsh-llm-pi-ai/use-this-package/failures-and-recovery:
 -  en: 65bcc3b0db3f98e5
 -  zh: 3c994e74894bea52
-+  en: 6c9ecf0e761c5e69
-+  zh: 62aefc304ea844aa
++  en: 3f5ffa4b5b152b6f
++  zh: 8116d3dd4eb9b875
  /deepseek-ai-dsh-llm-pi-ai/understand-the-implementation:
    en: 1598ac8a8bb9b6bf
    zh: fdd089c5ae7722cd
 diff --git a/packages/llm/llm-pi-ai/README.md b/packages/llm/llm-pi-ai/README.md
-index ea0adbe524..4f91f43d74 100644
+index ea0adbe524..24d3ee0a61 100644
 --- a/packages/llm/llm-pi-ai/README.md
 +++ b/packages/llm/llm-pi-ai/README.md
 @@ -9,6 +9,8 @@ English | [中文](README.zh.md)
@@ -60945,13 +61094,13 @@ index ea0adbe524..4f91f43d74 100644
  
  A route pi-ai does not ship needs `api`, `baseURL`, and a non-empty `models` list; an unserviceable profile is refused where it is written, naming the route and model. Failures carry stable codes: a credential that cannot be used fails with `INVALID_CREDENTIAL` naming the route and reference, a route whose `apiKeyEnv` reference resolves to nothing fails with `MISSING_CREDENTIAL`, an unconfigured model fails with `UNKNOWN_MODEL`, and terminal provider failures distinguish `QUOTA` from transient `RATE_LIMIT`. `GenerateOptions.stop` is rejected with `UNSUPPORTED_OPTION` because pi-ai's common streaming UI cannot guarantee it across providers.
  
-+Interrupted upstream response streams and failures to forward them map to `TRANSPORT`. Temporary service unavailability, server overload, and provider `server_error` or `upstream_error` codes map to `SERVER` even when the streamed error carries no HTTP status. Authentication, quota, rate-limit, and invalid-request errors keep their own classifications. Transient errors use the route's existing `retryPolicy` through `dsh-llm-retry`.
++Interrupted upstream response streams, `stream_read_error` (with or without the `upstream_` prefix), and failures to forward them map to `TRANSPORT`. Temporary service unavailability, server overload, and provider `server_error` or `upstream_error` codes map to `SERVER` even when the streamed error carries no HTTP status. Authentication, quota, rate-limit, and invalid-request errors keep their own classifications. Transient errors use the route's existing `retryPolicy` through `dsh-llm-retry`.
 +
  Config updates strictly validate changed providers. Initial loading retains stored catalog failures as editable provider diagnostics; unchanged failed providers do not block edits elsewhere. Serviceable models remain selectable, and unresolved models fail before network I/O. Repairing or deleting the offending configuration clears its diagnostic.
  
  Changing `displayName`, `apiKeyEnv`, or `baseURL` without resolving the provider's model errors still rejects the save. For example, renaming an OpenRouter route whose model `111` needs an `api` cannot be saved on its own: repair or remove that model in the same editor draft, then save the complete provider configuration. Intermediate repairs remain in the draft until the whole provider validates; other providers can be saved independently.
 diff --git a/packages/llm/llm-pi-ai/README.zh.md b/packages/llm/llm-pi-ai/README.zh.md
-index 8a72e3867b..5ac90ac535 100644
+index 8a72e3867b..49a6430f4b 100644
 --- a/packages/llm/llm-pi-ai/README.zh.md
 +++ b/packages/llm/llm-pi-ai/README.zh.md
 @@ -98,6 +98,8 @@ pi-ai 提供登录的提供方可以通过 harness 授权 seam 登录：流程
@@ -60967,7 +61116,7 @@ index 8a72e3867b..5ac90ac535 100644
  
  pi-ai 不提供的路由需要 `api`、`baseURL` 与非空 `models` 列表；无法服务的 profile 会在写入处被拒绝，并点名路由与模型。失败携带稳定 code：无法使用的凭据以 `INVALID_CREDENTIAL` 失败并点名路由与引用，`apiKeyEnv` 引用解析为空的路由以 `MISSING_CREDENTIAL` 失败，未配置模型以 `UNKNOWN_MODEL` 失败，终止性提供方失败则区分 `QUOTA` 与暂时性 `RATE_LIMIT`。`GenerateOptions.stop` 以 `UNSUPPORTED_OPTION` 被拒绝，因为 pi-ai 的通用流式 UI 无法跨提供方保证它。
  
-+上游响应流中断或转发失败映射为 `TRANSPORT`。服务暂时不可用、服务器过载及提供方的 `server_error` 或 `upstream_error` code 映射为 `SERVER`，即使流内错误不携带 HTTP 状态也是如此。认证、额度、限流和无效请求错误保留各自的分类。瞬时错误通过 `dsh-llm-retry` 使用路由现有的 `retryPolicy`。
++上游响应流中断、`stream_read_error`（带或不带 `upstream_` 前缀）或转发失败映射为 `TRANSPORT`。服务暂时不可用、服务器过载及提供方的 `server_error` 或 `upstream_error` code 映射为 `SERVER`，即使流内错误不携带 HTTP 状态也是如此。认证、额度、限流和无效请求错误保留各自的分类。瞬时错误通过 `dsh-llm-retry` 使用路由现有的 `retryPolicy`。
 +
  Config 更新严格验证发生变化的 provider。初始加载将已存储的目录故障保留为可编辑的 provider 诊断；未更改的故障 provider 不阻止其他编辑。可用模型仍可选择，无法解析的模型在网络 I/O 前失败。修复或删除问题配置会清除其诊断。
  
@@ -62121,7 +62270,7 @@ index 9012c56fca..964d08383a 100644
      /* v8 ignore next -- replayedAssistant throws only INVALID_REPLAY_STATE LlmErrors; the
         guard keeps a future non-replay failure loud instead of silently degrading it */
 diff --git a/packages/llm/llm-pi-ai/src/stream.ts b/packages/llm/llm-pi-ai/src/stream.ts
-index 30e9c79412..49e2c39766 100644
+index 30e9c79412..c276863337 100644
 --- a/packages/llm/llm-pi-ai/src/stream.ts
 +++ b/packages/llm/llm-pi-ai/src/stream.ts
 @@ -16,7 +16,8 @@ import type { AssistantMessage, AssistantMessageEvent, Usage as PiUsage } from '
@@ -62168,7 +62317,7 @@ index 30e9c79412..49e2c39766 100644
    // finish_reason`). The connection dropped mid-response, so this is a transport
    // truncation, not a model-level error.
 -  if (/stream ended (?:before|without)\b/i.test(message)) return 'TRANSPORT'
-+  if (/stream ended (?:before|without)\b|\bupstream_stream_read_error\b|\bupstream response stream was interrupted\b|\bunable to forward upstream stream\b/i.test(message)) return 'TRANSPORT'
++  if (/stream ended (?:before|without)\b|\b(?:upstream_)?stream_read_error\b|\bupstream response stream was interrupted\b|\bunable to forward upstream stream\b/i.test(message)) return 'TRANSPORT'
    if (/\b(?:network|connection|socket|fetch)\b|\bECONN[A-Z]+\b/i.test(message)
      || /\b(?:other side closed|HTTP2 request did not get a response|WebSocket closed unexpectedly)\b/i.test(message)
      // undici renders a mid-stream socket drop as a bare `terminated` (its
@@ -62177,9 +62326,9 @@ index 30e9c79412..49e2c39766 100644
   *   to `CONTEXT_WINDOW_EXCEEDED`; a `stop` with no content blocks maps to an
   *   `EMPTY_RESPONSE` error, while terminal `pending` and `deferred` states map
 - *   to non-retryable `PI_AI_ERROR` failures.
-+ *   to non-retryable `PI_AI_ERROR` failures. Upstream stream interruptions and
-+ *   forwarding failures map to `TRANSPORT`; service unavailability, overload,
-+ *   and provider server/upstream errors map to `SERVER`. Authentication, quota,
++ *   to non-retryable `PI_AI_ERROR` failures. `stream_read_error`, upstream stream
++ *   interruptions, and forwarding failures map to `TRANSPORT`; service
++ *   unavailability, overload, and provider server/upstream errors map to `SERVER`. Authentication, quota,
 + *   rate-limit, and invalid-request classifications take precedence.
   */
  export function mapStopReason(message: AssistantMessage, contextWindow?: number): FinishReason {
@@ -62202,14 +62351,26 @@ index 30e9c79412..49e2c39766 100644
          return
        case 'error':
 diff --git a/packages/llm/llm-pi-ai/tests/adapter.spec.ts b/packages/llm/llm-pi-ai/tests/adapter.spec.ts
-index d894a1012e..3b91de98ca 100644
+index d894a1012e..82f5a75892 100644
 --- a/packages/llm/llm-pi-ai/tests/adapter.spec.ts
 +++ b/packages/llm/llm-pi-ai/tests/adapter.spec.ts
-@@ -356,6 +356,60 @@ describe('PiAiAdapter provider routing', () => {
+@@ -356,6 +356,72 @@ describe('PiAiAdapter provider routing', () => {
      expect(server.paths).toEqual(['/v1/responses'])
    })
  
 +  it.each([
++    {
++      label: 'stream read error without the upstream prefix',
++      event: {
++        type: 'response.failed',
++        response: {
++          status: 'failed',
++          error: { code: 'stream_read_error', message: 'Upstream stream read failed' },
++        },
++      },
++      message: 'stream_read_error: Upstream stream read failed',
++      code: 'TRANSPORT',
++    },
 +    {
 +      label: 'failed upstream read',
 +      event: {
@@ -62309,7 +62470,7 @@ index e6f5330e9b..2480d76a08 100644
      const model = modelOf(declared([{
        id: 'acme-think',
 diff --git a/packages/llm/llm-pi-ai/tests/convert.spec.ts b/packages/llm/llm-pi-ai/tests/convert.spec.ts
-index 005c12596c..ab46e382cb 100644
+index 005c12596c..92cf781c48 100644
 --- a/packages/llm/llm-pi-ai/tests/convert.spec.ts
 +++ b/packages/llm/llm-pi-ai/tests/convert.spec.ts
 @@ -522,7 +522,7 @@ describe('toPiContext', () => {
@@ -62330,13 +62491,14 @@ index 005c12596c..ab46e382cb 100644
    })
  
    it('degrades the flat pre-envelope replay state a legacy session log carries', () => {
-@@ -951,9 +951,51 @@ describe('mapStopReason / mapUsage', () => {
+@@ -951,9 +951,58 @@ describe('mapStopReason / mapUsage', () => {
      'OpenAI Responses stream ended before a terminal response event',
      'openrouter stream ended without a terminal event',
      'Stream ended without finish_reason',
 +    'upstream_stream_read_error: Upstream response stream was interrupted',
 +    'Error Code upstream_stream_read_error: Upstream response stream was interrupted',
 +    'upstream_stream_read_error',
++    'stream_read_error',
 +    'Upstream response stream was interrupted',
 +    'unknown: Unable to forward upstream stream',
 +    'Error Code unknown: Unable to forward upstream stream',
@@ -62365,6 +62527,11 @@ index 005c12596c..ab46e382cb 100644
 +    ['insufficient_quota: The service is temporarily unavailable', 'QUOTA'],
 +    ['HTTP 400: The service is temporarily unavailable', 'INVALID_REQUEST'],
 +    ['HTTP 413: upstream_stream_read_error', 'INVALID_REQUEST'],
++    ['HTTP 401: stream_read_error', 'AUTH'],
++    ['HTTP 400: stream_read_error', 'INVALID_REQUEST'],
++    ['HTTP 413: stream_read_error', 'INVALID_REQUEST'],
++    ['insufficient_quota: stream_read_error', 'QUOTA'],
++    ['HTTP 429: stream_read_error', 'RATE_LIMIT'],
 +    ['HTTP 403: Unable to forward upstream stream', 'AUTH'],
 +    ['authentication_error: Our servers are currently overloaded', 'AUTH'],
 +    ['permission_error: upstream_error: Upstream request failed', 'AUTH'],
@@ -62377,6 +62544,7 @@ index 005c12596c..ab46e382cb 100644
 +    ['Requested feature is temporarily unavailable', 'PI_AI_ERROR'],
 +    ['Upstream rejected an unsupported feature', 'PI_AI_ERROR'],
 +    ['The tool is overloaded with arguments', 'PI_AI_ERROR'],
++    ['stream_read_error_details', 'PI_AI_ERROR'],
 +  ])('preserves non-transient classification for %j', (errorMessage, code) => {
 +    expect(mapStopReason(assistant({ stopReason: 'error', errorMessage })))
 +      .toEqual({ kind: 'error', failure: { message: errorMessage, code } })
