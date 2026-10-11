@@ -1,8 +1,8 @@
 # WanglabAI Production
 
-- Release: `0.8.0-20261011-045232`
-- DSH worker: `0.8.0-20261011-045232`
-- Frontend build: `0.8.0-20261011-045232`
+- Release: `0.8.0-20261011-175119`
+- DSH worker: `0.8.0-20261011-175119`
+- Frontend build: `0.8.0-20261011-175119`
 - Executor runtime: `0.8.0-20261007-203800`
 - Application source: release `source-integrity.json` and packaged-file evidence
 - URL: `https://seuai.chat`
@@ -12,6 +12,24 @@
 - Workspace: `/home/SATA/WanglabAI/wanglab-harness`
 - Latest repair backup: `/home/SATA/WanglabAI/backups/reupgrade-0.8.0-20261006-233410`
 - Full migration backup: `/home/SATA/WanglabAI/backups/pre-0.8.0-20261005-002005`
+
+175119 removes shortcut badges from embedded fullscreen, split and close
+tooltips while retaining keyboard bindings and the measured 32px desktop/mobile
+hover bounds. Terminal SQLite connections enable WAL within the existing lock
+budget and close failed unpooled connections. Eleven production-version database
+cases, 41 focus cases and isolated browser tooltip/keyboard checks passed. Only
+the installed Terminal database connection file is replaced; the customized
+router and other package files are retained. Offline DSH/Terminal overlay
+replay and 28,386 Worker plus 4,961 WebUI packaged-file hashes passed. All five
+services, public/local identity and persistent mounts match. Production confirms
+WAL and the existing five-second busy timeout. The Terminal configuration
+database was backed up before activation; conversations, uploads, workspace
+records and Executor are retained. The startup audit identifies three prior
+SQLite lock incidents, including one routing HTTP 500, and fifteen public 502s
+confined to the previous startup's first seconds. Current access logs cannot
+measure page-click latency. See
+`../audits/2026-10-11-startup-errors-and-workspace-tooltips.md` and
+`/home/wanglab/.cache/wanglabai/builds/0.8.0-20261011-175119`.
 
 045232 matches workspace header controls to the original sidebar button on
 desktop and mobile: 32px buttons, 20px icons, 8px corners and 8px control gaps.

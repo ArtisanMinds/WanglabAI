@@ -54898,7 +54898,7 @@ index bc018856ab..e2643ed9d1 100644
    en: 4315a1c03ca5fef3
    zh: c09a09f1d9b99107
 diff --git a/packages/client/ui-sidebar-right/README.md b/packages/client/ui-sidebar-right/README.md
-index 350dedd8cb..dfa8eee31a 100644
+index 350dedd8cb..5093a2dd2b 100644
 --- a/packages/client/ui-sidebar-right/README.md
 +++ b/packages/client/ui-sidebar-right/README.md
 @@ -11,6 +11,8 @@ English | [中文](README.zh.md)
@@ -54910,7 +54910,7 @@ index 350dedd8cb..dfa8eee31a 100644
  ## Table of Contents
  
  - [What lives here, and what does not](#what-lives-here-and-what-does-not)
-@@ -49,6 +51,10 @@ The seat reports presentation through `ctx.layout.openRightbar(track, fullscreen
+@@ -49,10 +51,14 @@ The seat reports presentation through `ctx.layout.openRightbar(track, fullscreen
  
  The panel has no header row. Its two controls — the presentation switch and the collapse button — ride the kit's chrome seat at the far end of the top-right pane's tab strip, so the strip is the panel's whole top edge. Each strip reads, left to right: the tab capsules with close controls where allowed, the add control (drawn only while that pane holds no guide tab; it opens the guide there through `ctx.sidebarRight.openTab`), the pane's split control, and in the top-right pane the two panel controls. Only the chips give way in a narrow pane; the controls after them never shrink or clip.
  
@@ -54920,6 +54920,11 @@ index 350dedd8cb..dfa8eee31a 100644
 +
  <a id="the-expand-button"></a>
  ## The expand button
+ 
+-The shortcut reference includes right-sidebar toggle, split and panel fullscreen commands. The same effective binding appears on the corresponding controls. Split and fullscreen require focus within a visible dock pane; conversation focus leaves them unavailable. Split remains visible when unavailable; its focusable tooltip shows the current binding and explains the pane limit or width requirement. Files, browser, and terminal providers contribute their own commands. Guide buttons display effective shortcuts as unboxed text inline without duplicate tooltips.
++The shortcut reference includes right-sidebar toggle, split and panel fullscreen commands. Standalone controls show their effective bindings; embedded fullscreen, split and close tooltips omit shortcut labels while retaining the commands and accessible shortcut attributes. Split and fullscreen require focus within a visible dock pane; conversation focus leaves them unavailable. Split remains visible when unavailable; its focusable tooltip explains the pane limit or width requirement. Files, browser, and terminal providers contribute their own commands. Guide buttons display effective shortcuts as unboxed text inline without duplicate tooltips.
+ 
+ While the panel is hidden, one button in the conversation header's corner seat (`conversation.session.header.corner`, past the utilities' right edge and level with the Session log control) is the way back in. Its glyph is the left sidebar's collapse icon mirrored. It uses the shared compact Button, matching the adjacent More action’s radius and hover fill. It shares the panel's store (the slot runtime allows one handle across two same-scope seats); while the panel is shown it renders nothing, and the corner seat collapses with it. A collapsed Sidebar therefore costs the conversation nothing: no rail, no width, and the transcript's scrollbar stays at the column's edge. Without a session there is no button and no panel.
  
 @@ -116,9 +122,9 @@ Each `guide` entry has an `id` unique within its provider. The guide renders `si
  
@@ -55186,7 +55191,7 @@ index 88105b2e50..1b07d9affb 100644
    margin: 0;
    padding: 12px;
 diff --git a/packages/client/ui-sidebar-right/src/client/shell/SidebarRight.tsx b/packages/client/ui-sidebar-right/src/client/shell/SidebarRight.tsx
-index 484dfe458b..cde725d40b 100644
+index 484dfe458b..6eee6d8276 100644
 --- a/packages/client/ui-sidebar-right/src/client/shell/SidebarRight.tsx
 +++ b/packages/client/ui-sidebar-right/src/client/shell/SidebarRight.tsx
 @@ -30,7 +30,7 @@
@@ -55215,7 +55220,7 @@ index 484dfe458b..cde725d40b 100644
    readonly sessionId: SessionId
    readonly surface: SurfaceState
    readonly actions: Store['actions']
-@@ -240,27 +243,8 @@ function titlesFor(panel: PanelProps): TabRenderer {
+@@ -240,48 +243,30 @@ function titlesFor(panel: PanelProps): TabRenderer {
    return tab => <TabSlot key={tab.id} {...panel} tab={tab} seat="sidebar.right.pane.tab.title" fallback={tab.title} />
  }
  
@@ -55244,12 +55249,13 @@ index 484dfe458b..cde725d40b 100644
    const next: DockMode = fullscreen ? 'push' : 'fullscreen'
    const modeLabel = fullscreen ? t('chrome.exitFullscreen') : t('chrome.toFullscreen')
    const mode = shortcuts.find(entry => entry.id === 'pane.fullscreen.toggle')
-@@ -268,20 +252,21 @@ function PanelChrome({ sessionId, fullscreen, actions, t, shortcuts, toggleFulls
+   const toggle = shortcuts.find(entry => entry.id === 'sidebar.right.toggle')
    return (
      <>
-       <Tooltip label={modeLabel} shortcutKeys={mode?.keys} side="bottom" delayMs={500}>
+-      <Tooltip label={modeLabel} shortcutKeys={mode?.keys} side="bottom" delayMs={500}>
 -        <button
 -          type="button"
++      <Tooltip label={modeLabel} shortcutKeys={embedded ? undefined : mode?.keys} side="bottom" delayMs={500}>
 +        <Button
 +          size="sm"
            className={css.iconButton}
@@ -55284,17 +55290,18 @@ index 484dfe458b..cde725d40b 100644
      </>
    )
  }
-@@ -303,6 +288,9 @@ function SidebarPanel(panel: PanelProps & { width: number; panelRef: RefObject<H
+@@ -303,6 +288,10 @@ function SidebarPanel(panel: PanelProps & { width: number; panelRef: RefObject<H
    const { sessionId, surface, actions, t, renderSlot, openTab, width, reportRoom, fullscreen, panelRef } = panel
    const { expanded } = surface.layout
    const types = panel.useTabTypes(value => value)
 +  const opensFiles = panel.embedded && types.some(type => type.kind === 'files')
 +  const intents = intentsFor(sessionId, actions, openTab, panel.closeTab, panel.splitPane)
 +  const labels = dockLabels(t, panel.shortcuts.find(entry => entry.id === 'pane.split'), panel.shortcuts.find(entry => entry.id === 'page.close'))
++  const headerLabels = panel.embedded ? { ...labels, splitPaneKeys: undefined, closeTabKeys: undefined } : labels
    return (
      <div
        ref={panelRef}
-@@ -321,20 +309,27 @@ function SidebarPanel(panel: PanelProps & { width: number; panelRef: RefObject<H
+@@ -321,20 +310,27 @@ function SidebarPanel(panel: PanelProps & { width: number; panelRef: RefObject<H
            canSplit={canSplit(surface.layout) && dockPaneIds(surface.layout).length < 2}
            dropZones="horizontal"
            minPaneFraction={0.2}
@@ -55304,7 +55311,7 @@ index 484dfe458b..cde725d40b 100644
 -          intents={intentsFor(sessionId, actions, openTab, panel.closeTab, panel.splitPane)}
 -          labels={dockLabels(t, panel.shortcuts.find(entry => entry.id === 'pane.split'), panel.shortcuts.find(entry => entry.id === 'page.close'))}
 +          intents={opensFiles ? { ...intents, addTab: (paneId) => { openTab('files', { paneId }) } } : intents}
-+          labels={opensFiles ? { ...labels, addTab: t('dock.openFolder') } : labels}
++          labels={opensFiles ? { ...headerLabels, addTab: t('dock.openFolder') } : headerLabels}
            renderTab={bodiesFor(panel)}
            renderTabTitle={titlesFor(panel)}
            active={panel.active}
@@ -55329,7 +55336,7 @@ index 484dfe458b..cde725d40b 100644
            onRoom={reportRoom}
          />
        </div>
-@@ -352,6 +347,7 @@ function SidebarPanel(panel: PanelProps & { width: number; panelRef: RefObject<H
+@@ -352,6 +348,7 @@ function SidebarPanel(panel: PanelProps & { width: number; panelRef: RefObject<H
  export function RightbarSeat({
    sessionId, width, viewportWidth, canShow, useStore, actions, t, renderSlot, syncPresentation, measureRoom, reportAutoFullscreen,
    openTab, closeTab, useTabTypes, useTabNavigation, occurrence, retainTab, active, useShortcuts, splitPane, toggleFullscreen,
@@ -55337,7 +55344,7 @@ index 484dfe458b..cde725d40b 100644
  }: RightbarSeatProps): ReactNode {
    // One store instance per session, so this map holds this session's surface.
    const shortcuts = useShortcuts(entries => entries)
-@@ -417,7 +413,7 @@ export function RightbarSeat({
+@@ -417,7 +414,7 @@ export function RightbarSeat({
    if (surface === undefined) return null
    const panel: PanelProps = {
      sessionId, actions, t, renderSlot, surface, openTab, closeTab, useTabTypes, useTabNavigation, useStore, occurrence,

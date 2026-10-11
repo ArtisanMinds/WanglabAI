@@ -5,8 +5,8 @@
   "upstream_commit": "5badb15009ae1756c3afe0ae0cef1faafc290ccc",
   "version": "0.2.1-alpha.1",
   "patch_level": "wanglab-1",
-  "patch_sha256": "cb83bf2469b8dd643d6d8e0b62efeec65dfaac8e61b41f4bb1f7866a02912499",
-  "source_fingerprint": "1562a46ac587cd36a6680f65b1c4f99a289112beaf08a08998d59f372a734786",
+  "patch_sha256": "69b786420c20fda5398bc41a0093e7223b3193fd40010ee8f81057bb1b1422ba",
+  "source_fingerprint": "68518f21785f276894f190e160f88010c36caf4b5dc72ed95b59b8c320cf71f6",
   "files": [
     "apps/cli/package.json",
     "apps/web/product-isolation.ts",

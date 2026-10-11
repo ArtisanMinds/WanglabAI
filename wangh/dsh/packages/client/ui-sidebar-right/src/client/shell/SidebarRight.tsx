@@ -251,7 +251,7 @@ function PanelChrome({ sessionId, fullscreen, actions, t, shortcuts, toggleFulls
   const toggle = shortcuts.find(entry => entry.id === 'sidebar.right.toggle')
   return (
     <>
-      <Tooltip label={modeLabel} shortcutKeys={mode?.keys} side="bottom" delayMs={500}>
+      <Tooltip label={modeLabel} shortcutKeys={embedded ? undefined : mode?.keys} side="bottom" delayMs={500}>
         <Button
           size="sm"
           className={css.iconButton}
@@ -291,6 +291,7 @@ function SidebarPanel(panel: PanelProps & { width: number; panelRef: RefObject<H
   const opensFiles = panel.embedded && types.some(type => type.kind === 'files')
   const intents = intentsFor(sessionId, actions, openTab, panel.closeTab, panel.splitPane)
   const labels = dockLabels(t, panel.shortcuts.find(entry => entry.id === 'pane.split'), panel.shortcuts.find(entry => entry.id === 'page.close'))
+  const headerLabels = panel.embedded ? { ...labels, splitPaneKeys: undefined, closeTabKeys: undefined } : labels
   return (
     <div
       ref={panelRef}
@@ -312,7 +313,7 @@ function SidebarPanel(panel: PanelProps & { width: number; panelRef: RefObject<H
           canAddTab={paneId => opensFiles || guideIn(surface.layout, paneId) === undefined}
           canCloseTab={tabId => canCloseTab(surface, tabId)}
           intents={opensFiles ? { ...intents, addTab: (paneId) => { openTab('files', { paneId }) } } : intents}
-          labels={opensFiles ? { ...labels, addTab: t('dock.openFolder') } : labels}
+          labels={opensFiles ? { ...headerLabels, addTab: t('dock.openFolder') } : headerLabels}
           renderTab={bodiesFor(panel)}
           renderTabTitle={titlesFor(panel)}
           active={panel.active}

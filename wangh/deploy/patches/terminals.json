@@ -5,8 +5,8 @@
   "upstream_commit": "80c6cc8958439c0b10f260b83527e29e8a51d916",
   "version": "0.2.4",
   "patch_level": "wanglab-1",
-  "patch_sha256": "7ab5168756a03a7cfdfe4908ed0dfdf7432ee19fdfc7e1b933bd5e3a754598be",
-  "source_fingerprint": "267c8739323a808e833eef40ec3015912df33603c370904a653f6635da7f1f2a",
+  "patch_sha256": "5ff96afd49254250c9922e80576d5f915ac2bb7a2cf8f30b5c6287db41872f24",
+  "source_fingerprint": "3df7c4c4015b803a1bc549981faaf7b58b587d9ccfd15dcdfdde571c61e28995",
   "files": [
     ".github/pull_request_template.md",
     ".github/workflows/docker-build.yml",
@@ -14,6 +14,7 @@
     "README.md",
     "terminals/backends/base.py",
     "terminals/config.py",
+    "terminals/db/session.py",
     "terminals/routers/auth.py",
     "terminals/routers/lifecycle.py",
     "terminals/routers/proxy.py",
@@ -21,6 +22,7 @@
     "tests/test_auth.py",
     "tests/test_idle_reaper.py",
     "tests/test_lifecycle_status.py",
+    "tests/test_sqlite_concurrency.py",
     "tests/test_wanglab_quota.py"
   ]
 }
