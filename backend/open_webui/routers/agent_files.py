@@ -44,6 +44,7 @@ Projects = ProjectsTable()
 _workspace_roots_ready: set[tuple[str, str]] = set()
 CONVERSATION_FILES_DIRECTORY = ".conversation-files"
 PRIVATE_WORKSPACE_DIRECTORIES = frozenset({".wangh", ".wangh-runtime", ".wangh-trash", ".dsh", ".cache", ".composer", "__pycache__"})
+MAX_WORKSPACE_EDIT_BYTES = 50 * 1024 * 1024  # Same limit as native workspace previews.
 
 
 def _agent_terminal_id(request: Request, user) -> str:
@@ -354,15 +355,22 @@ async def _proxy(request: Request, user, terminal_path: str):
     )
 
 
-async def _response_body(response: Response) -> bytes:
+async def _response_body(response: Response, *, max_bytes: int | None = None) -> bytes:
     try:
         body = getattr(response, "body", None)
         if body is not None:
+            if max_bytes is not None and len(body) > max_bytes:
+                raise HTTPException(status_code=413, detail="Workspace file is too large to edit")
             return bytes(body)
 
         chunks = []
+        size = 0
         async for chunk in response.body_iterator:
-            chunks.append(chunk.encode("utf-8") if isinstance(chunk, str) else chunk)
+            chunk = chunk.encode("utf-8") if isinstance(chunk, str) else chunk
+            size += len(chunk)
+            if max_bytes is not None and size > max_bytes:
+                raise HTTPException(status_code=413, detail="Workspace file is too large to edit")
+            chunks.append(chunk)
         return b"".join(chunks)
     finally:
         background = getattr(response, "background", None)
@@ -391,6 +399,24 @@ async def _proxy_json(request: Request, user, terminal_path: str) -> tuple[dict,
     if not isinstance(payload, dict):
         raise HTTPException(status_code=502, detail="Invalid Wanglab Harness response")
     return payload, response.status_code
+
+
+def _validate_workspace_text(content: bytes) -> None:
+    try:
+        content.decode("utf-8")
+        if b"\x00" in content:
+            raise ValueError()
+    except (UnicodeDecodeError, ValueError):
+        raise HTTPException(status_code=415, detail="Workspace file is not UTF-8 text")
+
+
+def _workspace_text_bytes(content: str) -> bytes:
+    try:
+        encoded = content.encode("utf-8")
+    except UnicodeEncodeError:
+        raise HTTPException(status_code=400, detail="Workspace file content must be UTF-8 text")
+    _validate_workspace_text(encoded)
+    return encoded
 
 
 def _entry(directory: str, item: dict) -> dict:
@@ -1080,6 +1106,56 @@ async def create_workspace_directory(
         "status": "ready",
         "metered": scope.metered,
     }
+
+
+@router.post("/write")
+async def write_workspace_file(request: Request, user=Depends(get_verified_user)):
+    """Update an existing UTF-8 regular file in the authorized workspace."""
+    payload = await _json_body(request)
+    if not any(payload.get(key) is not None for key in ("project_id", "folder_id", "chat_id")):
+        raise HTTPException(status_code=400, detail="Choose a folder before writing a file")
+    scope = await asyncio.to_thread(_workspace_scope, user, payload.get("project_id"), folder_id=payload.get("folder_id"), chat_id=payload.get("chat_id"))
+    path = _relative_path(str(payload.get("path") or ""))
+    selected_root = scope.root
+    scope, path = await _resolved_workspace_path(request, user, scope, path)
+    if scope.root != selected_root:
+        raise HTTPException(status_code=409, detail="Legacy workspace paths are read-only; use the shared folder root")
+    scope, path = _mutable_workspace_path(scope, path)
+    if any(part in PRIVATE_WORKSPACE_DIRECTORIES for part in PurePosixPath(path).parts):
+        raise HTTPException(status_code=404, detail="Private workspace files are unavailable")
+    content = payload.get("content")
+    if not isinstance(content, str):
+        raise HTTPException(status_code=400, detail="Workspace file content is required")
+    encoded = _workspace_text_bytes(content)
+    if len(encoded) > MAX_WORKSPACE_EDIT_BYTES:
+        raise HTTPException(status_code=413, detail="Workspace file is too large to edit")
+    # Read through the executor first so missing, binary, and non-regular paths
+    # cannot be recreated by the write endpoint. This is intentionally a
+    # save-time check; concurrent replacement between read and write remains
+    # governed by the executor and is reported as its write result.
+    check = _request_with(request, method="GET", query={"path": scope.terminal_path(path), "root": scope.root, "max_bytes": MAX_WORKSPACE_EDIT_BYTES})
+    response = await _proxy(check, user, "files/download")
+    original = await _response_body(response, max_bytes=MAX_WORKSPACE_EDIT_BYTES)
+    if response.status_code != 200:
+        raise HTTPException(status_code=response.status_code if response.status_code >= 400 else 502,
+                            detail="Workspace file could not be opened for saving")
+    _validate_workspace_text(original)
+    proxied = _request_with(
+        request,
+        body=json.dumps({"path": scope.terminal_path(path), "content": content}).encode("utf-8"),
+    )
+    result, _ = await _proxy_json(proxied, user, "files/write")
+    normalized = scope.relative_path(result.get("path"))
+    size = len(encoded)
+    if scope.project_id is not None:
+        StorageLedger.observe_file(
+            user_id=scope.user_id,
+            workspace_id=scope.storage_id,
+            path=scope.ledger_path(normalized),
+            size_bytes=size,
+            metadata={"source": "web.write"},
+        )
+    return {"type": "workspace_file", "path": normalized, "size": size, "status": "ready", "metered": scope.metered}
 
 
 @router.post("/move")

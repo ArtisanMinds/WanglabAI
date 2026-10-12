@@ -1,9 +1,12 @@
 import type { Action } from 'svelte/action';
 
-/** Share the embedding toolbar's measured footprint and sidebar colors with its same-origin frame. */
+/** Share both embedding toolbar edges and sidebar colors with the same-origin frame. */
 export const reserveDshHostControls: Action<HTMLIFrameElement, string> = (frame) => {
-	const controls = frame.closest('#chat-container')?.querySelector<HTMLElement>('.dsh-navbar-actions');
+	const container = frame.closest('#chat-container');
+	const controls = container?.querySelector<HTMLElement>('.dsh-navbar-actions');
+	const leading = container?.querySelector<HTMLElement>('.dsh-navbar-leading');
 	const property = '--wangh-host-controls-inset';
+	const leadingProperty = '--wangh-host-controls-start-inset';
 	const colorProperty = '--wangh-host-sidebar-control-ink';
 	const hoverProperty = '--wangh-host-sidebar-control-hover';
 	const sync = () => {
@@ -23,6 +26,22 @@ export const reserveDshHostControls: Action<HTMLIFrameElement, string> = (frame)
 		const inset = overlap ? Math.max(0, Math.min(seat.width, seat.right - toolbar.left)) : 0;
 		const value = `${inset}px`;
 		if (root.style.getPropertyValue(property) !== value) root.style.setProperty(property, value);
+		const start = leading?.getBoundingClientRect();
+		const startOverlap =
+			leading?.closest('.dsh-overlay') &&
+			start &&
+			start.width > 0 &&
+			start.height > 0 &&
+			start.bottom > seat.top &&
+			start.top < seat.bottom &&
+			start.right > seat.left &&
+			start.left < seat.right;
+		const startInset = startOverlap
+			? Math.max(0, Math.min(seat.width, start.right - seat.left))
+			: 0;
+		const startValue = `${startInset}px`;
+		if (root.style.getPropertyValue(leadingProperty) !== startValue)
+			root.style.setProperty(leadingProperty, startValue);
 		if (controls) {
 			const style = getComputedStyle(controls);
 			for (const [name, color] of [
@@ -37,6 +56,7 @@ export const reserveDshHostControls: Action<HTMLIFrameElement, string> = (frame)
 	const observer = new ResizeObserver(sync);
 	observer.observe(frame);
 	if (controls) observer.observe(controls);
+	if (leading) observer.observe(leading);
 	frame.addEventListener('load', sync);
 	window.addEventListener('wangh:theme-changed', sync);
 	sync();
@@ -47,6 +67,7 @@ export const reserveDshHostControls: Action<HTMLIFrameElement, string> = (frame)
 			frame.removeEventListener('load', sync);
 			window.removeEventListener('wangh:theme-changed', sync);
 			frame.contentDocument?.documentElement.style.removeProperty(property);
+			frame.contentDocument?.documentElement.style.removeProperty(leadingProperty);
 			frame.contentDocument?.documentElement.style.removeProperty(colorProperty);
 			frame.contentDocument?.documentElement.style.removeProperty(hoverProperty);
 		}

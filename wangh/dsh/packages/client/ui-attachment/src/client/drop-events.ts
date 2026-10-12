@@ -42,6 +42,7 @@ export function installDocumentDropEvents(
     return dataTransfer
   }
   const reset = (): void => {
+    if (dragDepth.current === 0) return
     dragDepth.current = 0
     setDragActive(false)
   }
@@ -58,13 +59,19 @@ export function installDocumentDropEvents(
     dataTransfer.dropEffect = canAcceptDrop ? 'copy' : 'none'
   }
   const onDragLeave = (event: globalThis.DragEvent): void => {
+    if (dragDepth.current === 0) return
+    const leftDocument = event.relatedTarget === null && (
+      event.target === document.documentElement || event.target === document.body || event.target === document
+      || event.clientX <= 0 || event.clientY <= 0
+      || event.clientX >= window.innerWidth || event.clientY >= window.innerHeight
+    )
+    if (leftDocument) { reset(); return }
     if (fileTransfer(event) === null) return
     dragDepth.current = Math.max(0, dragDepth.current - 1)
     if (dragDepth.current === 0) setDragActive(false)
-    const leftViewport = event.clientX <= 0 || event.clientY <= 0
-      || event.clientX >= window.innerWidth || event.clientY >= window.innerHeight
-    if ((event.target === document.documentElement || event.target === document.body) && leftViewport) reset()
   }
+  const cancelKey = (event: KeyboardEvent): void => { if (event.key === 'Escape') reset() }
+  const visibility = (): void => { if (document.hidden) reset() }
   const onDrop = (event: globalThis.DragEvent): void => {
     const dataTransfer = fileTransfer(event)
     if (dataTransfer === null) return
@@ -86,15 +93,26 @@ export function installDocumentDropEvents(
   document.addEventListener('dragover', onDragOver)
   document.addEventListener('dragleave', onDragLeave)
   document.addEventListener('drop', onDrop)
+  // An upload region can own the drop and stop it before document intake.
+  window.addEventListener('drop', reset, true)
   window.addEventListener('dragend', reset)
   window.addEventListener('blur', reset)
+  window.addEventListener('pointermove', reset)
+  window.addEventListener('pointerdown', reset)
+  window.addEventListener('keydown', cancelKey, true)
+  document.addEventListener('visibilitychange', visibility)
   return () => {
     lifetime.abort()
     document.removeEventListener('dragenter', onDragEnter)
     document.removeEventListener('dragover', onDragOver)
     document.removeEventListener('dragleave', onDragLeave)
     document.removeEventListener('drop', onDrop)
+    window.removeEventListener('drop', reset, true)
     window.removeEventListener('dragend', reset)
     window.removeEventListener('blur', reset)
+    window.removeEventListener('pointermove', reset)
+    window.removeEventListener('pointerdown', reset)
+    window.removeEventListener('keydown', cancelKey, true)
+    document.removeEventListener('visibilitychange', visibility)
   }
 }

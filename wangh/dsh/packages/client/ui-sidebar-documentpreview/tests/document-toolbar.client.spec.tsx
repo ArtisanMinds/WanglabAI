@@ -7,6 +7,7 @@ import { TextPreview } from '../src/client/TextPreview.tsx'
 import type { TextPreviewProps } from '../src/client/TextPreview.tsx'
 import type { DocumentPreviewDefinition } from '../src/client/document/registry.ts'
 import { CodeBody } from '../src/client/code/CodeBody.tsx'
+import { CODE_BODY_ID } from '../src/client/code/index.ts'
 import { textBodyDefinition, PLAIN_BODY_ID } from '../src/client/text/index.ts'
 import { pdfBodyDefinition } from '../src/client/pdf/index.ts'
 import { imageBodyDefinition } from '../src/client/image/index.ts'
@@ -32,6 +33,43 @@ function codeProps(h: ReturnType<typeof harness>): TextPreviewProps {
 }
 
 describe('document toolbar', () => {
+  it.each(['notes.txt', 'README'])('opens existing code viewer for validated text %s without another read', async (path) => {
+    const h = harness({ 1: page(1, ['exact text'], true) })
+    const props = h.props()
+    const info = props.useTabInfo()
+    const definitions = [textBodyDefinition(() => 'Plain text'), {
+      id: CODE_BODY_ID, extensions: ['md'], title: () => 'Code', loading: 'text-pages' as const, wrap: true,
+    }]
+    const view = render(<TextPreview {...props}
+      useTabInfo={() => ({ ...info, tab: { ...info.tab, contentId: `dsh-resource://file/session/s-1/${path}` } })}
+      useDocumentPreviews={selector => selector(definitions)} />)
+    await settle()
+    expect(view.container.querySelector('[data-document-preview]')?.getAttribute('data-document-preview')).toBe(PLAIN_BODY_ID)
+    const reads = h.read.mock.calls.length
+    fireEvent.click(view.getByRole('button', { name: 'openWith' }))
+    fireEvent.click(view.getByRole('menuitem', { name: 'Code' }))
+    await settle()
+    expect(view.container.querySelector('[data-document-preview]')?.getAttribute('data-document-preview')).toBe(CODE_BODY_ID)
+    expect(h.read).toHaveBeenCalledTimes(reads)
+  })
+
+  it('keeps the Markdown code viewer unique and does not expose source for binary files', async () => {
+    const h = harness({ 1: page(1, ['# text'], true) })
+    const props = h.props()
+    const definition = { id: CODE_BODY_ID, extensions: ['md'], title: () => 'Code', loading: 'text-pages' as const }
+    const view = render(<TextPreview {...props}
+      useDocumentPreviews={selector => selector([textBodyDefinition(() => 'Plain text'), definition])} />)
+    await settle()
+    fireEvent.click(view.getByRole('button', { name: 'openWith' }))
+    expect(view.getAllByRole('menuitem', { name: 'Code' })).toHaveLength(1)
+    view.unmount()
+    const info = props.useTabInfo()
+    const unsupported = render(<TextPreview {...props}
+      useTabInfo={() => ({ ...info, tab: { ...info.tab, contentId: 'dsh-resource://file/session/s-1/archive.zip' } })}
+      useDocumentPreviews={selector => selector([textBodyDefinition(() => 'Plain text'), definition])} />)
+    await settle()
+    expect(unsupported.queryByRole('button', { name: 'openWith' })).toBeNull()
+  })
   it.each([
     ['report.doc', false], ['sheet.xls', false], ['slides.ppt', false],
     ['report.docx', false], ['sheet.xlsx', false], ['slides.pptx', false],

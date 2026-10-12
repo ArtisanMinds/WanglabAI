@@ -1217,7 +1217,7 @@ async def test_read_file_returns_a_bounded_native_page_from_executor(monkeypatch
         "api/workspaceFiles/read", _user(), context=context)
     assert _result(response) == {"ok": True, "value": {
         "absolutePath": path, "version": '\"source\"', "bytes": 16,
-        "offset": 1, "text": "# Executor file", "lines": 1, "eof": True}}
+        "offset": 1, "text": "# Executor file\n", "lines": 2, "eof": True}}
     assert opening.await_args.args[3] == path
     source.release.assert_called_once()
 
@@ -1245,6 +1245,8 @@ def test_chat_workspace_write_uses_the_existing_executor(monkeypatch):
         max_response_bytes=None,
     ):
         calls.append((method, path, terminal_id, payload, query, max_response_bytes))
+        if path == "files/download":
+            return 200, b"original text"
         return 200, json.dumps({"path": payload["path"], "size": 11}).encode()
 
     observed = []
@@ -1266,6 +1268,14 @@ def test_chat_workspace_write_uses_the_existing_executor(monkeypatch):
     path = f"{context.workspace_root}/notes/readme.md"
     assert result == {"path": path, "size": 11}
     assert calls == [
+        (
+            "GET",
+            "files/download",
+            dsh_web._terminal_session_id("user-a", context.chat_id, context.workspace_root),
+            None,
+            {"path": path, "root": context.workspace_root, "max_bytes": str(dsh_web._WORKSPACE_FILE_MAX_BYTES)},
+            dsh_web._WORKSPACE_FILE_MAX_BYTES,
+        ),
         (
             "POST",
             "files/write",

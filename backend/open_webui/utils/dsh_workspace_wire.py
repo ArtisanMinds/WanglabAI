@@ -75,7 +75,11 @@ async def text_page(chunks: AsyncIterator[bytes], offset: int, limit: int) -> di
                 current = ''
             number += 1
             position = newline + 1
-    if current:
+    # A terminal newline owns an empty final line. Keeping that line allows
+    # source editors to round-trip the original bytes, including page edges.
+    if number > last:
+        return {'offset': offset, 'text': '\n'.join(lines), 'lines': len(lines), 'eof': False}
+    if number >= offset and (current or number > 1):
         if lines:
             size += 1
             if size > MAX_PAGE_BYTES:

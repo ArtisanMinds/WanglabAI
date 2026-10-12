@@ -71,6 +71,22 @@
 					</div>
 				{/if}
 
+				{#if showDshUtilities}
+					<div
+						class="dsh-navbar-sidebar dsh-navbar-leading flex flex-none items-center text-gray-600 dark:text-gray-400"
+					>
+						{#if $mobile && !$showSidebar}
+							<IconButton
+								label={$i18n.t('Open Sidebar')}
+								className="dsh-panel-control"
+								on:click={() => showSidebar.set(!$showSidebar)}
+							>
+								<Sidebar className="size-5" />
+							</IconButton>
+						{/if}
+					</div>
+				{/if}
+
 				<div class="min-w-0 flex-1"></div>
 
 				<div
@@ -84,22 +100,6 @@
 						>
 							<Sidebar className="size-5 -scale-x-100" />
 						</IconButton>
-					{/if}
-
-					{#if $mobile && !$showSidebar && showDshUtilities}
-						<div
-							class="dsh-navbar-sidebar flex flex-none items-center text-gray-600 dark:text-gray-400"
-						>
-							<IconButton
-								label={$i18n.t('Open Sidebar')}
-								className="dsh-panel-control"
-								on:click={() => {
-									showSidebar.set(!$showSidebar);
-								}}
-							>
-								<Sidebar className="size-5" />
-							</IconButton>
-						</div>
 					{/if}
 
 					{#if $mobile && chat && chat.id}
@@ -228,13 +228,17 @@
 		pointer-events: auto;
 	}
 
+	.dsh-overlay .dsh-navbar-actions,
+	.dsh-overlay .dsh-navbar-leading {
+		/* The native strip and host share 32px controls centered at y=24px. */
+		transform: translateY(2px);
+		--wangh-sidebar-control-hover: var(--color-gray-100);
+	}
+
 	.dsh-overlay .dsh-navbar-actions {
 		order: 2;
 		pointer-events: auto;
 		gap: 8px;
-		/* The native strip and host share 32px controls centered at y=24px. */
-		transform: translateY(2px);
-		--wangh-sidebar-control-hover: var(--color-gray-100);
 	}
 
 	.dsh-overlay :global(.dsh-panel-control) {
@@ -253,8 +257,15 @@
 		background: var(--wangh-sidebar-control-hover);
 	}
 
-	:global(.dark) .dsh-overlay .dsh-navbar-actions {
+	:global(.dark) .dsh-overlay .dsh-navbar-actions,
+	:global(.dark) .dsh-overlay .dsh-navbar-leading {
 		--wangh-sidebar-control-hover: var(--color-gray-850);
+	}
+
+	@media (max-width: 360px) {
+		.dsh-overlay .dsh-navbar-leading {
+			margin-inline-start: -8px;
+		}
 	}
 
 	.dsh-overlay .navbar-banners {

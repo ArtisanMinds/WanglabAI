@@ -13,7 +13,7 @@ kind: "package-reference"
 
 `ui-conversation` 拥有与 target 无关的 Conversation 组装和共享浏览器 shell。它消费 Session Controller 的 `SessionEventLikeEntry` feed，通过 `ctx.uiConversation` 暴露不依赖 React 的注册表与逐 Session binding，并通过 `ctx.uiSession` 提供 `useConversation`、`useInput` 和 `inputActions` 标准 props。它还拥有按会话的持久化图片 URL 缓存：`ctx.uiConversation.imageUrl(sessionId, attachment)` 为每个附件解析一个经会话授权的浏览器 URL，并随 Session binding 释放而撤销，因此所有 Conversation target 共享一次 `session.attachment` 读取。Chat 等具体 target 位于独立包，由各自包注册 Definition、快照 builder、View 和 renderer。
 
-WangH 内嵌输入框使用 OpenWebUI 已绑定的工作区，不要求或暴露共享 Host 的工作区目录；独立应用的工作区选择保持独立。其主会话采用嵌入宽度布局：标准正文宽度为 748 px，受可用宽度约束，OpenWebUI 的聊天宽度偏好可覆盖此值。
+WangH 内嵌输入框使用 OpenWebUI 已绑定的工作区，不要求或暴露共享 Host 的工作区目录；独立应用的工作区选择保持独立。其主会话采用嵌入宽度布局：标准正文宽度为 748 px，受可用宽度约束，OpenWebUI 的聊天宽度偏好可覆盖此值。嵌入视图标签避开宿主实测的 `--wangh-host-controls-start-inset`，让手机导航入口与标签保持分离。
 
 ## 目录
 

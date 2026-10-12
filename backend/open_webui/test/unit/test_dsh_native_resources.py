@@ -291,17 +291,38 @@ def test_office_uses_scoped_named_arguments():
 
 
 @pytest.mark.asyncio
-async def test_byte_ranges_and_line_windows_preserve_utf8_without_empty_final_rows():
+async def test_byte_ranges_and_line_windows_preserve_utf8_and_final_newlines():
     assert file_metadata('/a', {'content-range': 'bytes 2-3/20', 'content-length': '2', 'etag': '"v"'})['bytes'] == 20
     data = 'discard\n中文\nlast\n'.encode()
     assert await text_page(chunks(*[data[i:i + 1] for i in range(len(data))]), 2, 2) == {
-        'offset': 2, 'text': '中文\nlast', 'lines': 2, 'eof': True}
+        'offset': 2, 'text': '中文\nlast', 'lines': 2, 'eof': False}
+    assert await text_page(chunks(data), 4, 2) == {
+        'offset': 4, 'text': '', 'lines': 1, 'eof': True}
     assert await text_page(chunks(b'a\nb\nc'), 1, 1) == {'offset': 1, 'text': 'a', 'lines': 1, 'eof': False}
     with pytest.raises(ValueError, match='binary'):
         await text_page(chunks(b'abc\x00def'), 1, 1)
     with pytest.raises(HTTPException) as error:
         await text_page(chunks(b'x' * (2 * 1024 * 1024 + 1)), 1, 1)
     assert error.value.status_code == 413
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('text', ['', 'a', 'a\n', 'a\n\n', '\n', '\ufeff---\r\nx: y\r\n---\r\n\r\n'])
+@pytest.mark.parametrize('limit', [1, 2, 5000])
+async def test_native_source_pages_round_trip_exact_text(text, limit):
+    data = text.encode()
+    pages = []
+    offset = 1
+    for _ in range(20):
+        page = await text_page(chunks(*[data[i:i + 1] for i in range(len(data))]), offset, limit)
+        if page['lines'] > 0:
+            pages.append(page['text'])
+        if page['eof']:
+            break
+        offset += page['lines']
+    else:
+        pytest.fail('Page reader did not reach EOF')
+    assert '\n'.join(pages) == text
 
 
 @pytest.mark.asyncio

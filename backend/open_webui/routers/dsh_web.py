@@ -8508,6 +8508,10 @@ async def write_dsh_chat_workspace_file(
     resource = await _resolved_folder_resource_path(request, context, user, folder_scope, body.get("path"))
     if resource is None or resource.relative == ".":
         raise HTTPException(status_code=400, detail="Invalid workspace file path")
+    if folder_scope is not None and resource.scope.root != folder_scope.root:
+        raise HTTPException(status_code=409, detail="Legacy workspace paths are read-only; use the shared folder root")
+    if any(part in PRIVATE_WORKSPACE_DIRECTORIES for part in resource.relative.split("/")):
+        raise HTTPException(status_code=404, detail="Private workspace files are unavailable")
     path = resource.path
 
     target = await _resolve_terminal_target(
@@ -8517,6 +8521,23 @@ async def write_dsh_chat_workspace_file(
         str(user.id), context.chat_id, context.workspace_root
     )
     content = body["content"]
+    from open_webui.routers.agent_files import _validate_workspace_text, _workspace_text_bytes
+
+    encoded = _workspace_text_bytes(content)
+    if len(encoded) > _WORKSPACE_FILE_MAX_BYTES:
+        raise HTTPException(status_code=413, detail="Workspace file is too large to edit")
+
+    # The scoped download rejects links escaping the root and refuses missing
+    # or non-regular files before the executor's create-capable write API.
+    check_status, original = await _terminal_http(
+        target, "GET", "files/download", terminal_id,
+        query={"path": path, "root": resource.scope.root, "max_bytes": str(_WORKSPACE_FILE_MAX_BYTES)},
+        max_response_bytes=_WORKSPACE_FILE_MAX_BYTES,
+    )
+    if check_status != 200:
+        raise HTTPException(status_code=check_status if 400 <= check_status < 500 else 502,
+                            detail=_terminal_failure(original, "Workspace file could not be opened for saving"))
+    _validate_workspace_text(original)
     status_code, response_body = await _terminal_http(
         target,
         "POST",
@@ -8526,12 +8547,12 @@ async def write_dsh_chat_workspace_file(
     )
     if status_code >= 400:
         raise HTTPException(
-            status_code=502,
+            status_code=status_code if 400 <= status_code < 500 else 502,
             detail=_terminal_failure(
                 response_body, "Workspace file could not be saved"
             ),
         )
-    size = len(content.encode("utf-8"))
+    size = len(encoded)
     project_id = resource.scope.project_id
     if project_id is not None:
         StorageLedger.observe_file(

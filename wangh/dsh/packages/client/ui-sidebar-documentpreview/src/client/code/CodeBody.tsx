@@ -31,7 +31,16 @@ export function CodeBody({ resourceAddress, content, wrap, reload, scrollportRef
         lineNumbers
         editing={!content.eof || saveFile === undefined ? undefined : {
           labels: { edit: t('edit'), save: t('save'), cancel: t('cancel'), saving: t('saving'), failed: t('failed') },
-          save: async text => { await saveFile(file.path, text, content.text); reload?.() },
+          save: async text => {
+            // Textareas normalize CRLF. Retain the original file's convention
+            // and its exact bytes when no textual change was made.
+            const normalized = text.replace(/\r\n/g, '\n')
+            const source = content.text
+            const saved = normalized === source.replace(/\r\n/g, '\n') ? source
+              : source.includes('\r\n') && !/(^|[^\r])\n/.test(source) ? normalized.replace(/\n/g, '\r\n') : text
+            await saveFile(file.path, saved, source)
+            reload?.()
+          },
         }}
         copyLabel={t('copy')}
         copiedLabel={t('copied')}

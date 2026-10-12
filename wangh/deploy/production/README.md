@@ -1,8 +1,8 @@
 # WanglabAI Production
 
-- Release: `0.8.0-20261012-184649`
-- DSH worker: `0.8.0-20261011-175119`
-- Frontend build: `0.8.0-20261012-184649`
+- Release: `0.8.0-20261012-195809` (WebUI image `195809-r2`)
+- DSH worker: `0.8.0-20261012-195809`
+- Frontend build: `0.8.0-20261012-195809`
 - Executor runtime: `0.8.0-20261007-203800`
 - Application source: release `source-integrity.json` and packaged-file evidence
 - URL: `https://seuai.chat`
@@ -12,6 +12,25 @@
 - Workspace: `/home/SATA/WanglabAI/wanglab-harness`
 - Latest repair backup: `/home/SATA/WanglabAI/backups/reupgrade-0.8.0-20261006-233410`
 - Full migration backup: `/home/SATA/WanglabAI/backups/pre-0.8.0-20261005-002005`
+
+195809 clears the conversation's drag invitation when a file is dropped into
+another upload region, without taking over that region's upload. Workspace
+Markdown and text files use the existing Source viewer and editor for Save and
+Cancel; a failed save retains the draft. Scoped saves reject missing or binary
+originals and retain BOM, uniform CRLF and final blank lines. The shared editor
+uses the existing highlighter's async branch to avoid reconfiguration crashes.
+On mobile, the existing conversation-list control is on the left and workspace
+control on the right; measured insets prevent tab overlap without new buttons,
+iframe reloads or startup RPCs. Exact retained native prompt recovery skips
+rebinding and duplicate tool/prompt admission, retaining its image executor.
+The two builds, offline overlay replay, focused backend/component cases,
+9 drag, 4 edit and 6 header Chromium scenarios, and 5,005 WebUI plus 28,386
+Worker packaged-file hashes passed. All five services and local/public versions
+match; persistent mounts, Executor and four 16 GiB Worker limits are preserved.
+The full assembled browser run still has failures and was interrupted; it is
+not complete GUI acceptance. Concurrent saves are not atomic. See
+`../audits/2026-10-12-drag-edit-and-mobile-controls.md` and
+`/home/wanglab/.cache/wanglabai/builds/0.8.0-20261012-195809`.
 
 184649 repairs login/refresh draft startup without an added recovery RPC on
 healthy plain-draft creation or initialized-session paths. An exact owned native

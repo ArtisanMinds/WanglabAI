@@ -30,6 +30,7 @@
 	export let item;
 	export let show = false;
 	export let edit = false;
+	export let saveContent: ((content: string, signal: AbortSignal) => Promise<void>) | undefined = undefined;
 	export let renderDocx: typeof import('$lib/utils/docxPreview').convertDocxPreview | undefined = undefined;
 	export let renderPptx: typeof import('$lib/utils/pptxToHtml').pptxToImages | undefined = undefined;
 
@@ -39,6 +40,57 @@
 	let contentError = '';
 	let originalMissing = false;
 	let previewRequest: AbortController | null = null;
+	let editing = false;
+	let saving = false;
+	let draft = '';
+	let savedSource = '';
+	let sourceLoaded = false;
+	let decodedText = false;
+	let saveError = '';
+	let saveRequest: AbortController | null = null;
+	$: canEdit = item?.type === 'workspace_file' && saveContent !== undefined && sourceLoaded &&
+		isSourceDocument && !originalMissing && !loading && !contentError;
+	const beginEdit = () => {
+		if (!canEdit) return;
+		savedSource = item.file.data.content;
+		draft = savedSource;
+		saveError = '';
+		editing = true;
+	};
+	const cancelEdit = () => {
+		if (saving) return;
+		editing = false;
+		draft = savedSource;
+		saveError = '';
+	};
+	const saveSource = async () => {
+		if (!canEdit || !editing || saving) return;
+		const save = saveContent!;
+		const key = previewKey;
+		const controller = new AbortController();
+		saveRequest = controller;
+		saving = true;
+		saveError = '';
+		// CodeMirror uses LF internally. Keep the original newline convention
+		// and preserve every byte when the draft has not changed.
+		const normalized = draft.replace(/\r\n/g, '\n');
+		const content = normalized === savedSource.replace(/\r\n/g, '\n')
+			? savedSource : savedSource.includes('\r\n') && !/(^|[^\r])\n/.test(savedSource)
+				? normalized.replace(/\n/g, '\r\n') : draft;
+		try {
+			await save(content, controller.signal);
+			if (controller.signal.aborted || previewKey !== key) return;
+			item = { ...item, file: { ...item.file, data: { ...item.file.data, content } }, size: new TextEncoder().encode(content).length };
+			savedSource = content;
+			draft = content;
+			editing = false;
+		} catch (reason) {
+			if (!controller.signal.aborted && previewKey === key)
+				saveError = reason instanceof Error ? reason.message : String(reason);
+		} finally {
+			if (saveRequest === controller) { saving = false; saveRequest = null; }
+		}
+	};
 	$: contentUrl =
 		item?.type === 'workspace_file' ? item.url : `${WEBUI_API_BASE_URL}/files/${item?.id}/content`;
 	$: isHTML = /\.html?$/i.test(item?.name ?? '');
@@ -63,7 +115,7 @@
 	let copied = false;
 	let copyReset: ReturnType<typeof setTimeout> | undefined;
 	const copySource = async () => {
-		copied = await copyToClipboard(item?.file?.data?.content ?? '');
+		copied = await copyToClipboard(editing ? draft : item?.file?.data?.content ?? '');
 		clearTimeout(copyReset);
 		copyReset = setTimeout(() => (copied = false), 1500);
 	};
@@ -141,7 +193,7 @@
 			item.name.toLowerCase().endsWith('.php') ||
 			item.name.toLowerCase().endsWith('.rb'));
 	$: isPlainText = !isCode && !isHTML && !isMarkdown &&
-		(item?.meta?.content_type === 'text/plain' || /\.(txt|log)$/i.test(item?.name ?? ''));
+		(item?.meta?.content_type === 'text/plain' || /\.(txt|log)$/i.test(item?.name ?? '') || decodedText);
 	$: isSourceDocument = isHTML || isMarkdown || isCode || isPlainText;
 	$: sourceLanguage = isMarkdown ? 'markdown' : isPlainText ? 'text' : item?.name?.split('.').pop() ?? 'text';
 
@@ -308,9 +360,12 @@
 				) {
 					const bytes = await readContent(url, signal);
 					signal.throwIfAborted();
-					const content = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+					const content = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
+					if (content.includes('\0')) throw new Error($i18n.t('Failed to load file'));
 					previewItem = { ...previewItem, file: { ...file, data: { ...file.data, content } } };
 					item = previewItem;
+					sourceLoaded = true;
+					decodedText = source.type === 'workspace_file';
 				}
 				if (isExcel) await loadExcelContent(url, signal);
 				else if (isDocx) await loadDocxContent(url, signal);
@@ -325,6 +380,14 @@
 	};
 
 	const openPreview = (key: string | null) => {
+		saveRequest?.abort();
+		saveRequest = null;
+		editing = false;
+		saving = false;
+		draft = '';
+		saveError = '';
+		sourceLoaded = false;
+		decodedText = false;
 		previewRequest?.abort();
 		previewRequest = null;
 		releaseDocxImages();
@@ -360,6 +423,7 @@
 	$: openPreview(previewKey);
 
 	onDestroy(() => {
+		saveRequest?.abort();
 		clearTimeout(copyReset);
 		previewRequest?.abort();
 		releaseDocxImages();
@@ -495,6 +559,7 @@
 								: 'text-gray-600 dark:text-gray-400 hover:bg-gray-50 dark:hover:bg-gray-850'} transition"
 							type="button"
 							aria-pressed={selectedTab === ''}
+							disabled={editing || saving}
 							on:click={() => {
 								selectedTab = '';
 							}}>{$i18n.t(isSourceDocument ? 'Source code' : 'Content')}</button
@@ -506,18 +571,28 @@
 								: 'text-gray-600 dark:text-gray-400 hover:bg-gray-50 dark:hover:bg-gray-850'} transition"
 							type="button"
 							aria-pressed={selectedTab === 'preview'}
+							disabled={editing || saving}
 							on:click={() => {
 								selectedTab = 'preview';
 							}}>{$i18n.t('Preview')}</button
 						>
 						{/if}
 						{#if isSourceDocument && selectedTab === ''}
+							{#if canEdit}
+								{#if editing}
+									<button type="button" class="rounded-lg px-3 py-1.5 hover:bg-gray-100 dark:hover:bg-gray-800 disabled:opacity-50" disabled={saving} on:click={saveSource}>{#if saving}<Spinner className="size-4" />{/if}{$i18n.t('Save')}</button>
+									<button type="button" class="rounded-lg px-3 py-1.5 hover:bg-gray-100 dark:hover:bg-gray-800 disabled:opacity-50" disabled={saving} on:click={cancelEdit}>{$i18n.t('Cancel')}</button>
+								{:else}
+									<button type="button" class="rounded-lg px-3 py-1.5 hover:bg-gray-100 dark:hover:bg-gray-800" on:click={beginEdit}>{$i18n.t('Edit')}</button>
+								{/if}
+							{/if}
 							<button type="button" class="ml-auto shrink-0 rounded-lg px-3 py-1.5 hover:bg-gray-100 dark:hover:bg-gray-800" on:click={copySource}>
 								{$i18n.t(copied ? 'Copied' : 'Copy')}
 							</button>
 						{/if}
 					</div>
 				{/if}
+				{#if saveError}<p class="mb-3 text-sm text-red-500" role="alert">{saveError}</p>{/if}
 
 				{#if isImage && !originalMissing}
 					<div class="relative w-full h-[65vh] overflow-hidden">
@@ -546,8 +621,8 @@
 						{@const rawContent = (item?.file?.data?.content ?? '').trim() || $i18n.t('No content')}
 						{#if isSourceDocument}
 							<div class="file-source-view h-[60vh] max-h-[calc(100dvh-10rem)] min-h-0 overflow-hidden">
-								{#key previewKey}
-									<LazyCodeEditor id="file-preview-source" value={item.file.data.content ?? ''} lang={sourceLanguage} readOnly={true} wrapCode={isPlainText} />
+								{#key `${previewKey}:${editing}`}
+									<LazyCodeEditor id="file-preview-source" value={editing ? draft : item.file.data.content ?? ''} lang={sourceLanguage} readOnly={!editing || saving} wrapCode={isPlainText} onChange={(value) => { if (editing && !saving) draft = value; }} onSave={saveSource} />
 								{/key}
 							</div>
 						{:else}

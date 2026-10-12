@@ -63,9 +63,9 @@ describe('code renderer registration', () => {
     const feature = await h.rt.mount(plugin)
     const definition = h.previews.getSnapshot()[0]
     await act(async () => { h.locale.setLocale('en') })
-    expect(definition?.title()).toBe('Code')
+    expect(definition?.title()).toBe('Source code')
     await act(async () => { h.locale.setLocale('zh') })
-    expect(definition?.title()).toBe('代码')
+    expect(definition?.title()).toBe('源码')
     await feature.dispose()
     expect(h.previews.getSnapshot()).toEqual([])
     expect(h.rt.slots.entries(SLOT)).toEqual([])

@@ -18,6 +18,7 @@
 		recycleWorkspaceEntry,
 		restoreWorkspaceEntry,
 		workspaceDownloadUrl,
+		writeWorkspaceFile,
 		type WorkspaceFile,
 		type WorkspaceScope,
 		type WorkspaceSourceChat,
@@ -36,6 +37,7 @@
 	import ArrowPath from '$lib/components/icons/ArrowPath.svelte';
 	import ArrowLeft from '$lib/components/icons/ArrowLeft.svelte';
 	import ArrowDownTray from '$lib/components/icons/ArrowDownTray.svelte';
+	import ArrowUpTray from '$lib/components/icons/ArrowUpTray.svelte';
 	import AttachmentUploadMenu from '$lib/components/common/AttachmentUploadMenu.svelte';
 	import ArrowUturnLeft from '$lib/components/icons/ArrowUturnLeft.svelte';
 	import ChevronRight from '$lib/components/icons/ChevronRight.svelte';
@@ -101,6 +103,7 @@
 	let dropTarget: HTMLElement;
 	let Preview: typeof import('$lib/components/common/FileItemModal.svelte').default | null = null;
 	let previewItem;
+	let previewSave: ((content: string, signal: AbortSignal) => Promise<void>) | undefined;
 	let showPreview = false;
 	let unavailableDirectories = 0;
 	let sourceEntry: Entry | null = null;
@@ -167,6 +170,8 @@
 	$: chosen = entries.filter((entry) => selected.has(entryKey(entry)));
 	$: visibleSelected = visible.filter((entry) => selected.has(entryKey(entry))).length;
 	$: if (mounted && loadedScope !== scopeKey) {
+		showPreview = false;
+		previewSave = undefined;
 		loadedScope = scopeKey;
 		crumbs = [];
 		query = '';
@@ -308,6 +313,22 @@
 			};
 			Preview ??= (await import('$lib/components/common/FileItemModal.svelte')).default;
 			previewItem = item;
+			const targetKey = scopeKey;
+			const targetScope = { ...entry.scope };
+			const targetPath = entry.path;
+			const token = localStorage.token;
+			previewSave = !entry.file_id && !entry.trash_id && !entry.path.startsWith('.conversation-files/') && entry.type === 'workspace_file' && entry.content_available !== false
+				? async (content, signal) => {
+					if (scopeKey !== targetKey || localStorage.token !== token || !showPreview || previewItem.url !== item.url)
+						throw new Error($i18n.t('Failed to save file'));
+					await writeWorkspaceFile(token, targetScope, targetPath, content, signal);
+					if (scopeKey === targetKey && localStorage.token === token && !signal.aborted) {
+						directoryCache.clear();
+						dispatch('change');
+						void load(directory, chatId, true);
+					}
+				}
+				: undefined;
 			showPreview = true;
 		}
 	}
@@ -663,6 +684,7 @@
 		this={Preview}
 		bind:show={showPreview}
 		item={previewItem}
+		saveContent={previewSave}
 	/>{/if}
 
 <section

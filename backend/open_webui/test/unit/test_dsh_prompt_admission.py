@@ -180,11 +180,11 @@ def test_attachment_intake_accepts_up_to_twenty_mib(size, reason):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("context", [None, SimpleNamespace()])
+@pytest.mark.parametrize("context", [None, SimpleNamespace(chat_id="fixture-chat")])
 async def test_browser_cannot_bind_an_execution_model(context):
     with pytest.raises(HTTPException) as refused:
         await dsh_web._proxy_http(
-            SimpleNamespace(method="POST", body=AsyncMock(return_value=b'{}')), "api/session.bindModel", SimpleNamespace(), context=context
+            SimpleNamespace(method="POST", body=AsyncMock(return_value=b'{}')), "api/session.bindModel", SimpleNamespace(id="fixture-user"), context=context
         )
     assert refused.value.status_code == 403
 
@@ -248,6 +248,102 @@ async def test_image_run_skips_tool_loading_and_subagent_scan(executor):
     assert len(tool_calls) == 1
     assert tool_calls[0].args[1]["tools"] == []
     assert "imageExecutor" not in tool_calls[0].args[1]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("admission", ["active", "queued", "completed"])
+async def test_retry_follows_its_admitted_native_work_without_rebinding_tools(executor, admission):
+    instance, _title = executor
+    instance.run.config = {"attempt_count": 2}
+    instance._harness_epoch_unchanged = True
+    instance._initialize_projection_baseline = AsyncMock()
+    events = [{"seq": 1, "type": "turn/start", "data": {"turn": 1}}]
+    if admission == "queued":
+        instance._projection("inbox", {"next-turn": [{
+            "source": {"rpcId": instance.prompt_rpc_id},
+        }]}, 1)
+    else:
+        events.append({"seq": 2, "type": "user/message", "data": {
+            "source": {"rpcId": instance.prompt_rpc_id},
+        }})
+        if admission == "completed":
+            events.append({"seq": 3, "type": "turn/end", "data": {
+                "turn": 1, "reason": {"kind": "completed"},
+            }})
+    instance._history = AsyncMock(return_value=events)
+    instance._repair_history = lambda: harness_runtime.HarnessRunExecutor._repair_history(instance)
+
+    async def rpc(method, _payload, **_kwargs):
+        assert method not in {"session.setTools", "session.prompt"}
+        return {}
+
+    instance.client.rpc.side_effect = rpc
+    await instance.execute("run-token")
+
+    instance._configure_provider.assert_awaited_once_with("run-token", preserve_session_binding=True)
+    assert instance.prompt_admitted
+    assert instance.turn_finished is (admission == "completed")
+    assert instance._consume.await_count == (0 if admission == "completed" else 1)
+    assert not any(call.args[0] == "prompt.admission" and call.args[1].get("ok") is False
+                   for call in instance._append_event.await_args_list)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("candidate", ["fresh", "no-match", "other-queued", "changed-epoch"])
+async def test_busy_agent_does_not_authorize_retry_or_clear_native_choices(executor, candidate):
+    instance, _title = executor
+    instance.run.config = {"attempt_count": 1 if candidate == "fresh" else 2}
+    instance._harness_epoch_unchanged = candidate != "changed-epoch"
+    instance._initialize_projection_baseline = AsyncMock()
+    events = [{"seq": 1, "type": "turn/start", "data": {"turn": 1}}]
+    if candidate == "other-queued":
+        instance._projection("inbox", {"next-turn": [{"source": {"rpcId": "other-prompt"}}]}, 1)
+        events.append({"seq": 2, "type": "user/message", "data": {
+            "source": {"rpcId": "other-prompt"},
+        }})
+    elif candidate == "changed-epoch":
+        events.append({"seq": 2, "type": "user/message", "data": {
+            "source": {"rpcId": instance.prompt_rpc_id},
+        }})
+    instance._history = AsyncMock(return_value=events)
+    instance._repair_history = lambda: harness_runtime.HarnessRunExecutor._repair_history(instance)
+
+    async def rpc(method, _payload, **_kwargs):
+        if method == "session.setTools":
+            raise harness_runtime.HarnessRpcError(method, {
+                "code": "gateway/internal", "message": "fixture agent already has active work",
+            })
+        assert method != "session.prompt"
+        return {}
+
+    instance.client.rpc.side_effect = rpc
+    with pytest.raises(harness_runtime.HarnessRpcError, match="already has active work"):
+        await instance.execute("run-token")
+    instance._configure_provider.assert_awaited_once_with("run-token")
+    instance._consume.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_recovered_provider_refresh_preserves_live_binding_and_credentials(executor, monkeypatch):
+    instance, _title = executor
+    instance.request.app = SimpleNamespace(state=SimpleNamespace(config=SimpleNamespace(
+        OPENAI_API_BASE_URLS=["https://fixture.test/v1"], OPENAI_API_KEYS=["fixture"],
+        OPENAI_API_CONFIGS={},
+    )))
+    instance.model = {"id": "selected-model", "urlIdx": 0, "provider_family": "openai"}
+    instance._settings_namespace = AsyncMock(return_value={"revision": 1})
+    monkeypatch.setattr(harness_runtime, "authorized_flash_child_model", lambda *_: None)
+    await harness_runtime.HarnessRunExecutor._configure_provider(
+        instance, "fixture-relay-token", preserve_session_binding=True,
+    )
+    methods = [call.args[0] for call in instance.client.rpc.await_args_list]
+    assert methods.count("credentials.set") == 2
+    assert methods.count("settings.mutate") == 1
+    assert "session.bindModel" not in methods
+    credentials = [call.args[1] for call in instance.client.rpc.await_args_list
+                   if call.args[0] == "credentials.set"]
+    assert all(value["value"] == "fixture-relay-token" for value in credentials)
+    assert instance.credential_ref in {value["ref"] for value in credentials}
 
 
 @pytest.mark.asyncio

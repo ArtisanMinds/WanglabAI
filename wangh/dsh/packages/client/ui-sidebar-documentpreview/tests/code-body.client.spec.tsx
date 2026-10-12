@@ -72,6 +72,16 @@ function installStyles(): void {
 }
 
 describe('CodeBody', () => {
+  it('preserves BOM, CRLF and final blank lines through textarea edits', async () => {
+    const source = '\ufeff---\r\ntitle: original\r\n---\r\n\r\n'
+    const saveFile = vi.fn(async () => {})
+    const view = render(<CodeBody {...props(contents([source], true), { saveFile })} />)
+    fireEvent.click(view.getByRole('button', { name: en.edit }))
+    fireEvent.change(view.getByRole('textbox'), { target: { value: source.replace(/\r\n/g, '\n').replace('original', 'edited') } })
+    fireEvent.click(view.getByRole('button', { name: en.save }))
+    await waitFor(() => { expect(saveFile).toHaveBeenCalledWith('source.ts', source.replace('original', 'edited'), source) })
+  })
+
   it('edits only a complete file, preserves its final newline, and saves to its owner', async () => {
     const saveFile = vi.fn(async () => {}), reload = vi.fn()
     const view = render(<CodeBody {...props(contents(['original\n']), { saveFile, reload })} />)

@@ -165,9 +165,9 @@ describe('ComposerAttachments', () => {
     })
     fireEvent.dragEnter(document.body, { dataTransfer })
     fireEvent.dragEnter(document.body, { dataTransfer })
-    fireEvent.dragLeave(document.body, { dataTransfer, clientX: 5, clientY: 5 })
+    fireEvent.dragLeave(document.body, { dataTransfer, relatedTarget: view.container, clientX: 5, clientY: 5 })
     expect(view.getByRole('status')).toBeTruthy()
-    fireEvent.dragLeave(document.body, { dataTransfer, clientX: 5, clientY: 5 })
+    fireEvent.dragLeave(document.body, { dataTransfer, relatedTarget: view.container, clientX: 5, clientY: 5 })
     expect(view.queryByRole('status')).toBeNull()
     fireEvent.dragEnter(document.documentElement, { dataTransfer })
     const leftViewport = new Event('dragleave', { bubbles: true, cancelable: true })
@@ -181,6 +181,72 @@ describe('ComposerAttachments', () => {
     fireEvent.dragEnter(document.body, { dataTransfer })
     fireEvent.dragEnd(window, { dataTransfer })
     expect(view.queryByRole('status')).toBeNull()
+  })
+
+  it('clears the overlay when another upload region consumes the drop', () => {
+    const onAddFiles = vi.fn()
+    const view = render(<ComposerAttachments {...props({ onAddFiles })} />)
+    const dataTransfer = { types: ['Files'], files: [fileDraft('owned').file], items: [], dropEffect: 'none' }
+    const region = document.createElement('div')
+    document.body.append(region)
+    const ownDrop = vi.fn((event: Event) => { event.preventDefault(); event.stopPropagation() })
+    region.addEventListener('drop', ownDrop)
+    fireEvent.dragEnter(view.container, { dataTransfer })
+    fireEvent.dragEnter(region, { dataTransfer })
+    expect(view.getByRole('status')).toBeTruthy()
+    fireEvent.drop(region, { dataTransfer })
+    expect(ownDrop).toHaveBeenCalledOnce()
+    expect(view.queryByRole('status')).toBeNull()
+    expect(onAddFiles).not.toHaveBeenCalled()
+    region.remove()
+  })
+
+  it('clears an iframe exit even when dragleave no longer carries file types', () => {
+    const onAddFiles = vi.fn()
+    const view = render(<ComposerAttachments {...props({ onAddFiles })} />)
+    const dataTransfer = { types: ['Files'], files: [], items: [], dropEffect: 'none' }
+    fireEvent.dragEnter(view.container, { dataTransfer })
+    fireEvent.dragEnter(view.container, { dataTransfer })
+    const leftDocument = new Event('dragleave', { bubbles: true, cancelable: true })
+    Object.defineProperties(leftDocument, {
+      dataTransfer: { value: null },
+      relatedTarget: { value: null },
+      clientX: { value: window.innerWidth },
+      clientY: { value: 5 },
+    })
+    fireEvent(view.container, leftDocument)
+    expect(view.queryByRole('status')).toBeNull()
+    expect(onAddFiles).not.toHaveBeenCalled()
+  })
+
+  it('clears cancelled drags on Escape, restored pointer input, focus loss, and document hiding', () => {
+    const onAddFiles = vi.fn()
+    const view = render(<ComposerAttachments {...props({ onAddFiles })} />)
+    const dataTransfer = { types: ['Files'], files: [], items: [], dropEffect: 'none' }
+    const enter = () => { fireEvent.dragEnter(view.container, { dataTransfer }); expect(view.getByRole('status')).toBeTruthy() }
+    enter()
+    fireEvent.keyDown(window, { key: 'Enter' })
+    expect(view.getByRole('status')).toBeTruthy()
+    fireEvent.keyDown(window, { key: 'Escape' })
+    expect(view.queryByRole('status')).toBeNull()
+    enter()
+    fireEvent.pointerMove(window)
+    expect(view.queryByRole('status')).toBeNull()
+    enter()
+    fireEvent.pointerDown(window)
+    expect(view.queryByRole('status')).toBeNull()
+    enter()
+    fireEvent.blur(window)
+    expect(view.queryByRole('status')).toBeNull()
+    enter()
+    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false)
+    fireEvent(document, new Event('visibilitychange'))
+    expect(view.getByRole('status')).toBeTruthy()
+    hidden.mockReturnValue(true)
+    fireEvent(document, new Event('visibilitychange'))
+    expect(view.queryByRole('status')).toBeNull()
+    hidden.mockRestore()
+    expect(onAddFiles).not.toHaveBeenCalled()
   })
 
   it('shows a blocked drop without forwarding its files', () => {

@@ -32,6 +32,98 @@ def _request(method="DELETE", body=None):
     )
 
 
+@pytest.mark.asyncio
+async def test_workspace_save_updates_only_owned_existing_text(monkeypatch):
+    scope = agent_files.WorkspaceScope("owner", None, None, "/home/user/workspace/.folders/owned")
+    calls = []
+    monkeypatch.setattr(agent_files, "_workspace_scope", lambda *_args, **_kwargs: scope)
+
+    async def proxy(request, user, endpoint):
+        assert user.id == "owner"
+        calls.append(endpoint)
+        if endpoint == "files/download":
+            assert dict(request.query_params) == {
+                "path": f"{scope.root}/notes/readme.md", "root": scope.root,
+                "max_bytes": str(agent_files.MAX_WORKSPACE_EDIT_BYTES),
+            }
+            assert request.method == "GET"
+            return Response(b"\xef\xbb\xbf---\r\ntitle: original\r\n---\r\n")
+        body = await request.json()
+        assert body == {"path": f"{scope.root}/notes/readme.md", "content": "\ufeff# edited\r\n\r\n"}
+        return Response(json.dumps({"path": body["path"]}), media_type="application/json")
+
+    monkeypatch.setattr(agent_files, "_proxy", proxy)
+    result = await agent_files.write_workspace_file(
+        _request("POST", {"folder_id": "owned", "path": "notes/readme.md", "content": "\ufeff# edited\r\n\r\n"}),
+        user=SimpleNamespace(id="owner"),
+    )
+    assert result["path"] == "notes/readme.md"
+    assert result["size"] == len("\ufeff# edited\r\n\r\n".encode())
+    assert calls == ["files/download", "files/write"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status,original,expected", [
+    (404, b"missing", 404), (403, b"symlink or denied", 403),
+    (200, b"binary\x00content", 415), (200, b"\xff\xfe", 415),
+])
+async def test_workspace_save_refuses_missing_unreadable_binary_files(monkeypatch, status, original, expected):
+    scope = agent_files.WorkspaceScope("owner", None, None, "/home/user/workspace/.folders/owned")
+    monkeypatch.setattr(agent_files, "_workspace_scope", lambda *_args, **_kwargs: scope)
+    proxy = AsyncMock(return_value=Response(original, status_code=status))
+    monkeypatch.setattr(agent_files, "_proxy", proxy)
+    with pytest.raises(HTTPException) as error:
+        await agent_files.write_workspace_file(_request("POST", {
+            "folder_id": "owned", "path": "notes.md", "content": "draft",
+        }), user=SimpleNamespace(id="owner"))
+    assert error.value.status_code == expected
+    assert proxy.call_count == 1
+    assert proxy.call_args.args[2] == "files/download"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path", ["../other/file.md", "/etc/passwd", ".wangh/private.md", ".conversation-files/legacy/file.md"])
+async def test_workspace_save_rejects_escape_private_and_legacy_paths(monkeypatch, path):
+    scope = agent_files.WorkspaceScope("owner", None, None, "/home/user/workspace/.folders/owned")
+    monkeypatch.setattr(agent_files, "_workspace_scope", lambda *_args, **_kwargs: scope)
+    proxy = AsyncMock()
+    monkeypatch.setattr(agent_files, "_proxy", proxy)
+    with pytest.raises(HTTPException):
+        await agent_files.write_workspace_file(_request("POST", {
+            "folder_id": "owned", "path": path, "content": "draft",
+        }), user=SimpleNamespace(id="owner"))
+    proxy.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_workspace_save_limit_closes_stream_and_preserves_file(monkeypatch):
+    scope = agent_files.WorkspaceScope("owner", None, None, "/home/user/workspace/.folders/owned")
+    monkeypatch.setattr(agent_files, "_workspace_scope", lambda *_args, **_kwargs: scope)
+    monkeypatch.setattr(agent_files, "MAX_WORKSPACE_EDIT_BYTES", 4)
+    closed = AsyncMock()
+
+    async def chunks():
+        yield b"1234"
+        yield b"5"
+
+    proxy = AsyncMock(return_value=StreamingResponse(chunks(), background=BackgroundTask(closed)))
+    monkeypatch.setattr(agent_files, "_proxy", proxy)
+    with pytest.raises(HTTPException) as error:
+        await agent_files.write_workspace_file(_request("POST", {
+            "folder_id": "owned", "path": "notes.md", "content": "ok",
+        }), user=SimpleNamespace(id="owner"))
+    assert error.value.status_code == 413
+    assert proxy.call_count == 1
+    closed.assert_awaited_once()
+    proxy.reset_mock()
+    with pytest.raises(HTTPException) as error:
+        await agent_files.write_workspace_file(_request("POST", {
+            "folder_id": "owned", "path": "notes.md", "content": "12345",
+        }), user=SimpleNamespace(id="owner"))
+    assert error.value.status_code == 413
+    proxy.assert_not_called()
+
+
 @pytest.fixture
 def source_lookup(monkeypatch):
     from open_webui.routers import chats

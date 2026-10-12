@@ -277,7 +277,9 @@
 					editorChromeTheme.reconfigure(buildEditorChromeExtension(chromeTheme, darkMode)),
 					editorSyntaxTheme.reconfigure(
 						shikiModule.default({
-							highlighter,
+							// Use the plugin's async branch: a ready highlighter
+							// otherwise dispatches from its constructor during reconfigure.
+							highlighter: Promise.resolve(highlighter),
 							language: resolvedLanguage,
 							theme: runtimeThemeId
 						})

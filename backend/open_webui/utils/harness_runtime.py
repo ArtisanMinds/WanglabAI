@@ -2081,6 +2081,7 @@ class HarnessRunExecutor:
         self.provider = ""
         self.credential_ref = ""
         self.harness_epoch = ""
+        self._harness_epoch_unchanged = False
         # DSH session.create is idempotent, but it is still a network round
         # trip on every continuation.  This marker is hydrated from the
         # WangH session context after an epoch probe and is persisted by the
@@ -2111,6 +2112,7 @@ class HarnessRunExecutor:
 
         self.target_turn: Optional[int] = None
         self.prompt_admitted = False
+        self._native_prompt_seen = False
         self.target_turn_end_seq: Optional[int] = None
         self.latest_turn: Optional[int] = None
         self.turn_finished = False
@@ -2505,6 +2507,7 @@ class HarnessRunExecutor:
         previous_epoch = str(harness_state.get("runtime_epoch") or "")
         previous_run_id = str(harness_state.get("run_id") or "")
         self.harness_epoch = epoch
+        self._harness_epoch_unchanged = bool(previous_epoch and previous_epoch == epoch)
         configured_preset = _as_dict(getattr(self.run, "config", {})).get(
             "agent_preset"
         )
@@ -2545,7 +2548,9 @@ class HarnessRunExecutor:
         if previous_epoch != epoch:
             await self._store_harness_epoch(epoch)
 
-    async def _configure_provider(self, relay_token: str) -> None:
+    async def _configure_provider(
+        self, relay_token: str, *, preserve_session_binding: bool = False
+    ) -> None:
         # Runs created before the DSH migration can retain a short provider
         # alias in PostgreSQL. Resolve it once at the profile boundary so a
         # resumed Gemini/Responses/Anthropic session gets the same native
@@ -2792,6 +2797,12 @@ class HarnessRunExecutor:
         # one shared settings namespace here created cross-run races and two
         # avoidable setup RPCs for every prompt.
         await write_model_settings()
+
+        if preserve_session_binding:
+            # A retained native turn already owns this run's binding, tool
+            # selection and image executor. Refresh only its deterministic
+            # provider/credential references; rebinding would discard them.
+            return
 
         selected: dict[str, Any] = {
             "provider": self.provider,
@@ -3474,6 +3485,8 @@ class HarnessRunExecutor:
         event_time = float(event.get("time") or time.time() * 1000)
 
         event_rpc_id = _source_rpc_id(data) if event_type == "user/message" else None
+        if event_type == "user/message" and event_rpc_id == self.prompt_rpc_id:
+            self._native_prompt_seen = True
         owned_prompt = event_type == "user/message" and (
             event_rpc_id == self.prompt_rpc_id
             or event_rpc_id in self._queued_prompt_rpc_ids
@@ -4588,22 +4601,44 @@ class HarnessRunExecutor:
             # setup paths. Starting both together removes one full gateway RTT
             # from the first-token path while bindModel still remains the
             # final operation inside _configure_provider.
-            await asyncio.gather(
-                self._configure_provider(relay_token),
-                self._start_streams(),
-            )
-            await self._drain_until_subscribed()
-            await self._repair_history()
+            recovering = _positive_int(_as_dict(self.run.config).get("attempt_count")) > 1
+            tool_definitions = None
+            preserve_session_binding = False
+            if recovering:
+                # Replay needs the caller/server tool classification before
+                # processing tool events, but must not reinstall native tools.
+                if not is_image_model(self.model):
+                    tool_definitions = await self._session_tool_definitions()
+                await self._start_streams()
+                await self._drain_until_subscribed()
+                await self._repair_history()
+                preserve_session_binding = (
+                    self._harness_epoch_unchanged
+                    and (self._native_prompt_seen or self._queue_has_prompt())
+                )
+                if preserve_session_binding:
+                    self.prompt_admitted = True
+                    await self._configure_provider(relay_token, preserve_session_binding=True)
+                else:
+                    await self._configure_provider(relay_token)
+            else:
+                await asyncio.gather(
+                    self._configure_provider(relay_token),
+                    self._start_streams(),
+                )
+                await self._drain_until_subscribed()
+                await self._repair_history()
 
             # Register request-scoped function tools in DSH before admitting
             # the prompt.  The registration is idempotent per retry and keeps
             # all tool calls/results inside DSH's own agent loop.
-            registered_tools = await self.client.rpc(
+            registered_tools = {} if preserve_session_binding else await self.client.rpc(
                 "session.setTools",
                 {
                     "sessionId": self.run.harness_session_id,
                     "tools": (
                         [] if is_image_model(self.model)
+                        else tool_definitions if tool_definitions is not None
                         else await self._session_tool_definitions()
                     ),
                     **({

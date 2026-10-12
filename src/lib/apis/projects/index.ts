@@ -315,6 +315,20 @@ export const createWorkspaceDirectory = (token: string, scope: WorkspaceScope, p
 		WORKSPACE_API
 	);
 
+export const writeWorkspaceFile = (
+	token: string,
+	scope: WorkspaceScope,
+	path: string,
+	content: string,
+	signal?: AbortSignal
+) =>
+	request(
+		token,
+		'/write',
+		{ method: 'POST', body: JSON.stringify({ ...scopeBody(scope), path, content }), signal },
+		WORKSPACE_API
+	);
+
 export const renameWorkspaceEntry = (
 	token: string,
 	scope: WorkspaceScope,

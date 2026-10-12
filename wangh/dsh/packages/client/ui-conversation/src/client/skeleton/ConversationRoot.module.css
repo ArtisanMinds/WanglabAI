@@ -209,6 +209,10 @@ button.crumb:hover {
   padding-left: 8px;
 }
 
+.headerEmbedded .tabs {
+  padding-inline-start: max(8px, calc(var(--wangh-host-controls-start-inset, 0px) + 8px - 20px));
+}
+
 /* figma .Tab 34:11442: 13/16 text (figma wt510, rendered 500). The 2px bar
    reaches 1px past the tab's box to end flush with the header's bottom edge,
    sitting over the rule. */

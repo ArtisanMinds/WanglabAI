@@ -25134,7 +25134,7 @@ index fa658714af..5cac13ca3b 100644
    en: 8b3d7729152d8060
    zh: 815f932ccc9653f5
 diff --git a/packages/client/ui-attachment/README.md b/packages/client/ui-attachment/README.md
-index 4c344a07d7..d8d683c3bb 100644
+index 4c344a07d7..b6238b5d27 100644
 --- a/packages/client/ui-attachment/README.md
 +++ b/packages/client/ui-attachment/README.md
 @@ -29,7 +29,7 @@ Mount this plugin alongside [`ui-conversation`](../ui-conversation/README.md) an
@@ -25146,8 +25146,17 @@ index 4c344a07d7..d8d683c3bb 100644
  
  ### Message images and the lightbox
  
+@@ -39,7 +39,7 @@ Trajectory attachment rows request 48px square thumbnails that contain the compl
+ 
+ ### Drop overlay
+ 
+-While a file drag is over the page, the full-viewport overlay announces the drop: illustration, title, and a limits line when drops are accepted. The overlay only shows state — the owner's document-level listeners decide accept or reject, and the drop handler reports which dropped members are directories through the entry API so the owner can cite or refuse them.
++While a file drag is over the page, the full-viewport overlay announces the drop: illustration, title, and a limits line when drops are accepted. Leaving the document, cancelling the drag, or dropping into another upload region clears the overlay. The overlay only shows state — the owner's document-level listeners decide accept or reject, and the drop handler reports which dropped members are directories through the entry API so the owner can cite or refuse them.
+ 
+ -----
+ 
 diff --git a/packages/client/ui-attachment/README.zh.md b/packages/client/ui-attachment/README.zh.md
-index c9cc5e60f3..3a08201e93 100644
+index c9cc5e60f3..679a4bc115 100644
 --- a/packages/client/ui-attachment/README.zh.md
 +++ b/packages/client/ui-attachment/README.zh.md
 @@ -29,7 +29,7 @@ kind: "package-reference"
@@ -25158,6 +25167,15 @@ index c9cc5e60f3..3a08201e93 100644
 +图片与通用文件按选择顺序进入同一条不换行的横向附件栏。所有条目均为 64px 高：图片是 64px 方形缩略图，通用文件是 240px 宽的 DeepSeek Web 卡片，带 16px 圆角、蓝色渐变文档图标、文件名，以及大写扩展名与字节大小。溢出隐藏时由边缘箭头翻页，滚动条保持隐藏，新增条目会滚动到栏尾展示。文件上传时图标位置显示 spinner，传输层报告字节时显示进度，首次报告前使用不定态进度条；失败时显示重试。移除按钮在悬停或键盘聚焦时出现，在触摸设备上保持可见。单击图片会打开原图。在嵌入对话中，单击文件会打开宿主预览。文件夹上传保留相对路径，所有成员（包括图片）均显示为文件卡。粘贴文本文件仅在上传完成且输入框可编辑时，于悬停或聚焦后显示“按文本粘贴”；此前始终保留上传进度或重试提示。
  
  ### 消息图片与灯箱
+ 
+@@ -39,7 +39,7 @@ Trajectory 附件行使用 48px 方形缩略图，完整缩放图片而不裁剪
+ 
+ ### 拖放遮罩
+ 
+-文件拖到页面上方时，全视口遮罩显示拖放提示，包括插画和标题；接受拖放时还会显示一行限制说明。遮罩只呈现状态，是否接受由持有方的文档级监听器决定，拖放处理器通过 entry API 报告放下的成员中哪些是文件夹，以便持有方引用或拒绝它们。
++文件拖到页面上方时，全视口遮罩显示拖放提示，包括插画和标题；接受拖放时还会显示一行限制说明。拖拽离开文档、被取消或在其他上传区域放下时，遮罩会清除。遮罩只呈现状态，是否接受由持有方的文档级监听器决定，拖放处理器通过 entry API 报告放下的成员中哪些是文件夹，以便持有方引用或拒绝它们。
+ 
+ -----
  
 diff --git a/packages/client/ui-attachment/src/AttachmentRail.module.css b/packages/client/ui-attachment/src/AttachmentRail.module.css
 index f2bacc5cc8..9dfb13c0c6 100644
@@ -25665,7 +25683,7 @@ index 0065410b9d..433a062767 100644
                  )
                }
 diff --git a/packages/client/ui-attachment/src/client/drop-events.ts b/packages/client/ui-attachment/src/client/drop-events.ts
-index 2f3da69372..17d0e9049f 100644
+index 2f3da69372..137719754e 100644
 --- a/packages/client/ui-attachment/src/client/drop-events.ts
 +++ b/packages/client/ui-attachment/src/client/drop-events.ts
 @@ -1,4 +1,5 @@
@@ -25674,7 +25692,7 @@ index 2f3da69372..17d0e9049f 100644
  import type { ComposerAttachmentsProps } from '@deepseek-ai/dsh-client-ui-conversation/client'
  
  /**
-@@ -32,7 +33,9 @@ export function installDocumentDropEvents(
+@@ -32,13 +33,16 @@ export function installDocumentDropEvents(
    onAddFiles: ComposerAttachmentsProps['onAddFiles'],
    dragDepth: { current: number },
    setDragActive: (active: boolean) => void,
@@ -25684,7 +25702,36 @@ index 2f3da69372..17d0e9049f 100644
    const fileTransfer = (event: globalThis.DragEvent): DataTransfer | null => {
      const dataTransfer = event.dataTransfer
      if (dataTransfer === null || !dataTransfer.types.includes('Files')) return null
-@@ -68,8 +71,15 @@ export function installDocumentDropEvents(
+     return dataTransfer
+   }
+   const reset = (): void => {
++    if (dragDepth.current === 0) return
+     dragDepth.current = 0
+     setDragActive(false)
+   }
+@@ -55,33 +59,60 @@ export function installDocumentDropEvents(
+     dataTransfer.dropEffect = canAcceptDrop ? 'copy' : 'none'
+   }
+   const onDragLeave = (event: globalThis.DragEvent): void => {
++    if (dragDepth.current === 0) return
++    const leftDocument = event.relatedTarget === null && (
++      event.target === document.documentElement || event.target === document.body || event.target === document
++      || event.clientX <= 0 || event.clientY <= 0
++      || event.clientX >= window.innerWidth || event.clientY >= window.innerHeight
++    )
++    if (leftDocument) { reset(); return }
+     if (fileTransfer(event) === null) return
+     dragDepth.current = Math.max(0, dragDepth.current - 1)
+     if (dragDepth.current === 0) setDragActive(false)
+-    const leftViewport = event.clientX <= 0 || event.clientY <= 0
+-      || event.clientX >= window.innerWidth || event.clientY >= window.innerHeight
+-    if ((event.target === document.documentElement || event.target === document.body) && leftViewport) reset()
+   }
++  const cancelKey = (event: KeyboardEvent): void => { if (event.key === 'Escape') reset() }
++  const visibility = (): void => { if (document.hidden) reset() }
+   const onDrop = (event: globalThis.DragEvent): void => {
+     const dataTransfer = fileTransfer(event)
+     if (dataTransfer === null) return
      event.preventDefault()
      reset()
      if (canAcceptDrop) {
@@ -25702,19 +25749,30 @@ index 2f3da69372..17d0e9049f 100644
      }
    }
    document.addEventListener('dragenter', onDragEnter)
-@@ -77,11 +87,14 @@ export function installDocumentDropEvents(
+   document.addEventListener('dragover', onDragOver)
    document.addEventListener('dragleave', onDragLeave)
    document.addEventListener('drop', onDrop)
++  // An upload region can own the drop and stop it before document intake.
++  window.addEventListener('drop', reset, true)
    window.addEventListener('dragend', reset)
 +  window.addEventListener('blur', reset)
++  window.addEventListener('pointermove', reset)
++  window.addEventListener('pointerdown', reset)
++  window.addEventListener('keydown', cancelKey, true)
++  document.addEventListener('visibilitychange', visibility)
    return () => {
 +    lifetime.abort()
      document.removeEventListener('dragenter', onDragEnter)
      document.removeEventListener('dragover', onDragOver)
      document.removeEventListener('dragleave', onDragLeave)
      document.removeEventListener('drop', onDrop)
++    window.removeEventListener('drop', reset, true)
      window.removeEventListener('dragend', reset)
 +    window.removeEventListener('blur', reset)
++    window.removeEventListener('pointermove', reset)
++    window.removeEventListener('pointerdown', reset)
++    window.removeEventListener('keydown', cancelKey, true)
++    document.removeEventListener('visibilitychange', visibility)
    }
  }
 diff --git a/packages/client/ui-attachment/src/client/labels.ts b/packages/client/ui-attachment/src/client/labels.ts
@@ -25737,7 +25795,7 @@ index 257a362d97..1c1f2867bb 100644
  }
  
 diff --git a/packages/client/ui-attachment/tests/composer-attachments.client.spec.tsx b/packages/client/ui-attachment/tests/composer-attachments.client.spec.tsx
-index 057e29dc9c..3ec297f401 100644
+index 057e29dc9c..2a9d30a66f 100644
 --- a/packages/client/ui-attachment/tests/composer-attachments.client.spec.tsx
 +++ b/packages/client/ui-attachment/tests/composer-attachments.client.spec.tsx
 @@ -5,6 +5,7 @@ import { cleanup, fireEvent, render } from '@testing-library/react'
@@ -25768,7 +25826,92 @@ index 057e29dc9c..3ec297f401 100644
    it('accepts file drops anywhere on the document and keeps non-file drags native', () => {
      const onAddFiles = vi.fn()
      const view = render(<ComposerAttachments {...props({
-@@ -230,6 +244,27 @@ describe('ComposerAttachments', () => {
+@@ -151,9 +165,9 @@ describe('ComposerAttachments', () => {
+     })
+     fireEvent.dragEnter(document.body, { dataTransfer })
+     fireEvent.dragEnter(document.body, { dataTransfer })
+-    fireEvent.dragLeave(document.body, { dataTransfer, clientX: 5, clientY: 5 })
++    fireEvent.dragLeave(document.body, { dataTransfer, relatedTarget: view.container, clientX: 5, clientY: 5 })
+     expect(view.getByRole('status')).toBeTruthy()
+-    fireEvent.dragLeave(document.body, { dataTransfer, clientX: 5, clientY: 5 })
++    fireEvent.dragLeave(document.body, { dataTransfer, relatedTarget: view.container, clientX: 5, clientY: 5 })
+     expect(view.queryByRole('status')).toBeNull()
+     fireEvent.dragEnter(document.documentElement, { dataTransfer })
+     const leftViewport = new Event('dragleave', { bubbles: true, cancelable: true })
+@@ -169,6 +183,72 @@ describe('ComposerAttachments', () => {
+     expect(view.queryByRole('status')).toBeNull()
+   })
+ 
++  it('clears the overlay when another upload region consumes the drop', () => {
++    const onAddFiles = vi.fn()
++    const view = render(<ComposerAttachments {...props({ onAddFiles })} />)
++    const dataTransfer = { types: ['Files'], files: [fileDraft('owned').file], items: [], dropEffect: 'none' }
++    const region = document.createElement('div')
++    document.body.append(region)
++    const ownDrop = vi.fn((event: Event) => { event.preventDefault(); event.stopPropagation() })
++    region.addEventListener('drop', ownDrop)
++    fireEvent.dragEnter(view.container, { dataTransfer })
++    fireEvent.dragEnter(region, { dataTransfer })
++    expect(view.getByRole('status')).toBeTruthy()
++    fireEvent.drop(region, { dataTransfer })
++    expect(ownDrop).toHaveBeenCalledOnce()
++    expect(view.queryByRole('status')).toBeNull()
++    expect(onAddFiles).not.toHaveBeenCalled()
++    region.remove()
++  })
++
++  it('clears an iframe exit even when dragleave no longer carries file types', () => {
++    const onAddFiles = vi.fn()
++    const view = render(<ComposerAttachments {...props({ onAddFiles })} />)
++    const dataTransfer = { types: ['Files'], files: [], items: [], dropEffect: 'none' }
++    fireEvent.dragEnter(view.container, { dataTransfer })
++    fireEvent.dragEnter(view.container, { dataTransfer })
++    const leftDocument = new Event('dragleave', { bubbles: true, cancelable: true })
++    Object.defineProperties(leftDocument, {
++      dataTransfer: { value: null },
++      relatedTarget: { value: null },
++      clientX: { value: window.innerWidth },
++      clientY: { value: 5 },
++    })
++    fireEvent(view.container, leftDocument)
++    expect(view.queryByRole('status')).toBeNull()
++    expect(onAddFiles).not.toHaveBeenCalled()
++  })
++
++  it('clears cancelled drags on Escape, restored pointer input, focus loss, and document hiding', () => {
++    const onAddFiles = vi.fn()
++    const view = render(<ComposerAttachments {...props({ onAddFiles })} />)
++    const dataTransfer = { types: ['Files'], files: [], items: [], dropEffect: 'none' }
++    const enter = () => { fireEvent.dragEnter(view.container, { dataTransfer }); expect(view.getByRole('status')).toBeTruthy() }
++    enter()
++    fireEvent.keyDown(window, { key: 'Enter' })
++    expect(view.getByRole('status')).toBeTruthy()
++    fireEvent.keyDown(window, { key: 'Escape' })
++    expect(view.queryByRole('status')).toBeNull()
++    enter()
++    fireEvent.pointerMove(window)
++    expect(view.queryByRole('status')).toBeNull()
++    enter()
++    fireEvent.pointerDown(window)
++    expect(view.queryByRole('status')).toBeNull()
++    enter()
++    fireEvent.blur(window)
++    expect(view.queryByRole('status')).toBeNull()
++    enter()
++    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false)
++    fireEvent(document, new Event('visibilitychange'))
++    expect(view.getByRole('status')).toBeTruthy()
++    hidden.mockReturnValue(true)
++    fireEvent(document, new Event('visibilitychange'))
++    expect(view.queryByRole('status')).toBeNull()
++    hidden.mockRestore()
++    expect(onAddFiles).not.toHaveBeenCalled()
++  })
++
+   it('shows a blocked drop without forwarding its files', () => {
+     const onAddFiles = vi.fn()
+     const view = render(<ComposerAttachments {...props({ canAcceptDrop: false, onAddFiles })} />)
+@@ -230,6 +310,27 @@ describe('ComposerAttachments', () => {
  })
  
  describe('ComposerAttachments file drafts', () => {
@@ -25796,7 +25939,7 @@ index 057e29dc9c..3ec297f401 100644
    it('renders uploading, ready, and failed cards with remove and retry affordances', () => {
      const onRemoveAttachment = vi.fn()
      const onRetryFile = vi.fn()
-@@ -248,7 +283,7 @@ describe('ComposerAttachments file drafts', () => {
+@@ -248,7 +349,7 @@ describe('ComposerAttachments file drafts', () => {
      })} />)
      const group = view.getByRole('group', { name: '待发送附件' })
      expect(group.textContent).toContain('上传中…')
@@ -32244,14 +32387,14 @@ index 444a85d6bd..06a82f3525 100644
    en: e0a05b73ba3e4318
    zh: dc85ab8433bb4456
 diff --git a/packages/client/ui-conversation/README.md b/packages/client/ui-conversation/README.md
-index b557262cf4..5f751026c3 100644
+index b557262cf4..e51d7b2cf3 100644
 --- a/packages/client/ui-conversation/README.md
 +++ b/packages/client/ui-conversation/README.md
 @@ -11,6 +11,8 @@ Desktop product events use the optional [product analytics service](../product-a
  
  ## Summary
  
-+The WangH embedded composer uses the workspace bound by OpenWebUI. It does not require or expose the shared Host workspace directory; the standalone workspace picker remains independent. Its main conversation uses the embedded width layout: the standard content width is 748 px, constrained by the available width, and OpenWebUI's chat-width preference overrides it.
++The WangH embedded composer uses the workspace bound by OpenWebUI. It does not require or expose the shared Host workspace directory; the standalone workspace picker remains independent. Its main conversation uses the embedded width layout: the standard content width is 748 px, constrained by the available width, and OpenWebUI's chat-width preference overrides it. Embedded View tabs clear the host's measured `--wangh-host-controls-start-inset` so mobile navigation remains separate from the tabs.
 +
  `ui-conversation` owns target-neutral Conversation assembly and the shared browser shell. It consumes Session Controller `SessionEventLikeEntry` feeds, exposes React-free registries and per-Session bindings through `ctx.uiConversation`, and contributes the `useConversation`, `useInput`, and `inputActions` standard props through `ctx.uiSession`. It also owns the per-session durable image URL cache: `ctx.uiConversation.imageUrl(sessionId, attachment)` resolves one session-authorized browser URL per attachment and revokes it with the Session binding, so every Conversation target shares one `session.attachment` read. Concrete targets such as Chat are separate packages that register their own Definitions, snapshot builders, Views, and renderers.
  
@@ -32308,14 +32451,14 @@ index b557262cf4..5f751026c3 100644
  
  <a id="model-experience"></a>
 diff --git a/packages/client/ui-conversation/README.zh.md b/packages/client/ui-conversation/README.zh.md
-index a441b15f7d..23d115db27 100644
+index a441b15f7d..34c7b38732 100644
 --- a/packages/client/ui-conversation/README.zh.md
 +++ b/packages/client/ui-conversation/README.zh.md
 @@ -13,6 +13,8 @@ kind: "package-reference"
  
  `ui-conversation` 拥有与 target 无关的 Conversation 组装和共享浏览器 shell。它消费 Session Controller 的 `SessionEventLikeEntry` feed，通过 `ctx.uiConversation` 暴露不依赖 React 的注册表与逐 Session binding，并通过 `ctx.uiSession` 提供 `useConversation`、`useInput` 和 `inputActions` 标准 props。它还拥有按会话的持久化图片 URL 缓存：`ctx.uiConversation.imageUrl(sessionId, attachment)` 为每个附件解析一个经会话授权的浏览器 URL，并随 Session binding 释放而撤销，因此所有 Conversation target 共享一次 `session.attachment` 读取。Chat 等具体 target 位于独立包，由各自包注册 Definition、快照 builder、View 和 renderer。
  
-+WangH 内嵌输入框使用 OpenWebUI 已绑定的工作区，不要求或暴露共享 Host 的工作区目录；独立应用的工作区选择保持独立。其主会话采用嵌入宽度布局：标准正文宽度为 748 px，受可用宽度约束，OpenWebUI 的聊天宽度偏好可覆盖此值。
++WangH 内嵌输入框使用 OpenWebUI 已绑定的工作区，不要求或暴露共享 Host 的工作区目录；独立应用的工作区选择保持独立。其主会话采用嵌入宽度布局：标准正文宽度为 748 px，受可用宽度约束，OpenWebUI 的聊天宽度偏好可覆盖此值。嵌入视图标签避开宿主实测的 `--wangh-host-controls-start-inset`，让手机导航入口与标签保持分离。
 +
  ## 目录
  
@@ -33756,7 +33899,7 @@ index b3b07c2b6b..bd0a871422 100644
          ? <div className={css.titleRow} />
          : renderSlot('conversation.session.header', { hideChrome: blank })}
 diff --git a/packages/client/ui-conversation/src/client/skeleton/ConversationRoot.module.css b/packages/client/ui-conversation/src/client/skeleton/ConversationRoot.module.css
-index 3aa0a9d1f9..c979c89e5e 100644
+index 3aa0a9d1f9..bd3bab4d5d 100644
 --- a/packages/client/ui-conversation/src/client/skeleton/ConversationRoot.module.css
 +++ b/packages/client/ui-conversation/src/client/skeleton/ConversationRoot.module.css
 @@ -27,6 +27,15 @@
@@ -33775,7 +33918,18 @@ index 3aa0a9d1f9..c979c89e5e 100644
  /* Blank Sessions retain navigation controls without conversation title or tabs. */
  .headerBlank {
    min-height: 0;
-@@ -244,92 +253,6 @@ button.crumb:hover {
+@@ -200,6 +209,10 @@ button.crumb:hover {
+   padding-left: 8px;
+ }
+ 
++.headerEmbedded .tabs {
++  padding-inline-start: max(8px, calc(var(--wangh-host-controls-start-inset, 0px) + 8px - 20px));
++}
++
+ /* figma .Tab 34:11442: 13/16 text (figma wt510, rendered 500). The 2px bar
+    reaches 1px past the tab's box to end flush with the header's bottom edge,
+    sitting over the rule. */
+@@ -244,92 +257,6 @@ button.crumb:hover {
    min-height: 0;
  }
  
@@ -33868,7 +34022,7 @@ index 3aa0a9d1f9..c979c89e5e 100644
  /* Composer context stack (Figma 9:937): standalone dock cards share one
     rhythm above the input card. */
  .composerStack {
-@@ -392,8 +315,8 @@ button.crumb:hover {
+@@ -392,8 +319,8 @@ button.crumb:hover {
  
  .embeddedBody {
    overflow: hidden;
@@ -33879,7 +34033,7 @@ index 3aa0a9d1f9..c979c89e5e 100644
    --dsh-composer-side-clearance: 8px;
    --dsh-composer-dock-inset: 8px;
  }
-@@ -519,14 +442,22 @@ button.crumb:hover {
+@@ -519,14 +446,22 @@ button.crumb:hover {
  
  .heroWorkspaceRow {
    display: flex;
@@ -51717,7 +51871,7 @@ index 6a35e6a8d7..a40ae411b5 100644
 +  en: 699a3a11e4b9759f
    zh: e88aeb617ffb74ea
 diff --git a/packages/client/ui-sidebar-documentpreview/README.md b/packages/client/ui-sidebar-documentpreview/README.md
-index 588a95a7e0..91ece61751 100644
+index 588a95a7e0..a9cc47cf75 100644
 --- a/packages/client/ui-sidebar-documentpreview/README.md
 +++ b/packages/client/ui-sidebar-documentpreview/README.md
 @@ -11,6 +11,8 @@ English | [中文](README.zh.md)
@@ -51743,9 +51897,9 @@ index 588a95a7e0..91ece61751 100644
  
  </details>
 +
-+Embedded WanglabAI file operations keep the conversation URL captured for the tab lifetime. The file tree reuses the native renderer; uploads retain the existing two-transfer queue and byte progress, cancellation and failed-file retry. File and folder management use account-scoped BFF routes. Source edits are available only after the complete text has loaded and save to the original file through the Executor.
++Embedded WanglabAI file operations keep the conversation URL captured for the tab lifetime. The file tree reuses the native renderer; uploads retain the existing two-transfer queue and byte progress, cancellation and failed-file retry. File and folder management use account-scoped BFF routes. The existing viewer menu offers Source code for Markdown and plain text, including suffixless text; binary files retain their registered viewers. Source edits are available only after the complete text has loaded and save to the original file through the Executor. Saving preserves unchanged content and uniform CRLF line endings. A failed save retains the draft; the scoped save rejects unavailable or non-text originals, but does not provide atomic concurrent editing.
 diff --git a/packages/client/ui-sidebar-documentpreview/README.zh.md b/packages/client/ui-sidebar-documentpreview/README.zh.md
-index 89d90091f5..c0cc5b5bdc 100644
+index 89d90091f5..aca6484141 100644
 --- a/packages/client/ui-sidebar-documentpreview/README.zh.md
 +++ b/packages/client/ui-sidebar-documentpreview/README.zh.md
 @@ -11,6 +11,8 @@ kind: "package-reference"
@@ -51765,6 +51919,15 @@ index 89d90091f5..c0cc5b5bdc 100644
 +
  <a id="excel-preview"></a>
  ## Excel 预览
+ 
+@@ -120,6 +124,8 @@ Office Remote 通过 Connection 的 multipart 二进制传输返回原生 `Uint8
+ 
+ </details>
+ 
++嵌入 WanglabAI 的文件操作在 tab 存续期间保留所属对话地址。文件树复用原生渲染器；上传保留现有两个并行传输队列、字节进度、取消及失败文件重试。文件与文件夹管理通过账户范围内的 BFF 路由进行。现有查看方式菜单为 Markdown、纯文本及无后缀文本提供“源码”；二进制文件保留各自的查看方式。完整文本加载后才能编辑，并通过 Executor 保存到原文件。保存保留未修改的内容及一致的 CRLF 换行；失败保留草稿。限定范围的保存拒绝不可用或非文本原文件，但不提供原子并发编辑。
++
+ <a id="navigation"></a>
+ ## 导航
  
 diff --git a/packages/client/ui-sidebar-documentpreview/src/client/TextPreview.module.css b/packages/client/ui-sidebar-documentpreview/src/client/TextPreview.module.css
 index ca454e9c7d..1297fd8783 100644
@@ -51788,7 +51951,7 @@ index ca454e9c7d..1297fd8783 100644
  }
  
 diff --git a/packages/client/ui-sidebar-documentpreview/src/client/TextPreview.tsx b/packages/client/ui-sidebar-documentpreview/src/client/TextPreview.tsx
-index 101f2debd8..a178e2324c 100644
+index 101f2debd8..2960c09817 100644
 --- a/packages/client/ui-sidebar-documentpreview/src/client/TextPreview.tsx
 +++ b/packages/client/ui-sidebar-documentpreview/src/client/TextPreview.tsx
 @@ -18,7 +18,8 @@ import {
@@ -51801,7 +51964,15 @@ index 101f2debd8..a178e2324c 100644
  import type { TextInjected } from './face.ts'
  import { emptyFailureRecourse, failureLine } from './failure-line.ts'
  import { LoadingIndicator } from './LoadingIndicator.tsx'
-@@ -54,7 +55,7 @@ export type TextPreviewProps =
+@@ -29,6 +30,7 @@ import { binaryDocumentPath, matchingDocumentPreviews } from './document/registr
+ import type { DocumentPreviewDefinition } from './document/registry.ts'
+ import { unviewableBinaryPath } from './document/unviewable.ts'
+ import { PLAIN_BODY_ID } from './text/index.ts'
++import { CODE_BODY_ID } from './code/index.ts'
+ import { loadedPages, lastLineLoaded, scrollToLine } from './text/lines.ts'
+ import css from './TextPreview.module.css'
+ 
+@@ -54,7 +56,7 @@ export type TextPreviewProps =
   * @returns the content read so far with its controls, or a progress line.
   */
  export function TextPreview({
@@ -51810,7 +51981,7 @@ index 101f2debd8..a178e2324c 100644
    loadAll, reloadAll, prepareRenderer, useDocumentPreviews, renderSlot, t,
    addResource, setResources,
  }: TextPreviewProps): ReactNode {
-@@ -63,6 +64,7 @@ export function TextPreview({
+@@ -63,6 +65,7 @@ export function TextPreview({
    const meta = useResource<'file'>(tab.contentId)
    const canRead = meta.status !== 'none'
    const file = useMemo(() => hostFileOf(tab.contentId), [tab.contentId])
@@ -51818,7 +51989,18 @@ index 101f2debd8..a178e2324c 100644
    const state = useStore(s => s.byTab[tab.id])
    const definitions = useDocumentPreviews(value => value)
    const unviewable = useMemo(() => unviewableBinaryPath(file.path), [file.path])
-@@ -91,7 +93,14 @@ export function TextPreview({
+@@ -71,7 +74,9 @@ export function TextPreview({
+     if (matched.length > 0 && binaryDocumentPath(definitions, file.path)) return matched
+     if (matched.length === 0 && unviewable) return matched
+     const fallback = definitions.find(definition => definition.id === PLAIN_BODY_ID)
+-    return fallback === undefined ? matched : [...matched, fallback]
++    const code = definitions.find(definition => definition.id === CODE_BODY_ID)
++    return [...matched, ...(fallback === undefined ? [] : [fallback]),
++      ...(code === undefined || matched.some(definition => definition.id === CODE_BODY_ID) ? [] : [code])]
+   }, [definitions, file.path, unviewable])
+   const selected = candidates.find(candidate => candidate.id === state?.rendererId) ?? candidates[0]
+   const mode = selected?.loading
+@@ -91,7 +96,14 @@ export function TextPreview({
    const storedScrollTopRef = useRef(0)
    const [menuOpen, setMenuOpen] = useState(false)
    const absolutePath = meta.value?.absolutePath ?? current?.complete?.absolutePath
@@ -51834,7 +52016,7 @@ index 101f2debd8..a178e2324c 100644
    // Contributions that hand the file to the Host wait for its Host path.
    const fileOwner = absolutePath === undefined ? undefined : { absolutePath }
    // Every tab of this type is a `file` resource address, so its params are the
-@@ -344,7 +353,7 @@ export function TextPreview({
+@@ -344,7 +356,7 @@ export function TextPreview({
            <LoadingIndicator label={t('loading')} />
          )}
          {content !== undefined && renderSlot('sidebar.right.tab.document', {
@@ -51844,7 +52026,7 @@ index 101f2debd8..a178e2324c 100644
          }, {
            entryKey: selected.id, hookContext: useTabInfo,
 diff --git a/packages/client/ui-sidebar-documentpreview/src/client/code/CodeBody.tsx b/packages/client/ui-sidebar-documentpreview/src/client/code/CodeBody.tsx
-index 898c0eb596..7d1be6837e 100644
+index 898c0eb596..bfa2cb6a3e 100644
 --- a/packages/client/ui-sidebar-documentpreview/src/client/code/CodeBody.tsx
 +++ b/packages/client/ui-sidebar-documentpreview/src/client/code/CodeBody.tsx
 @@ -8,10 +8,12 @@ import type {} from './locales.ts'
@@ -51870,22 +52052,31 @@ index 898c0eb596..7d1be6837e 100644
          className={css.code}
          contentRef={scrollportRef}
          code={content.text}
-@@ -26,6 +29,10 @@ export function CodeBody({ resourceAddress, content, wrap, scrollportRef, t }: C
+@@ -26,6 +29,19 @@ export function CodeBody({ resourceAddress, content, wrap, scrollportRef, t }: C
          streaming={!content.eof}
          wrap={wrap}
          lineNumbers
 +        editing={!content.eof || saveFile === undefined ? undefined : {
 +          labels: { edit: t('edit'), save: t('save'), cancel: t('cancel'), saving: t('saving'), failed: t('failed') },
-+          save: async text => { await saveFile(file.path, text, content.text); reload?.() },
++          save: async text => {
++            // Textareas normalize CRLF. Retain the original file's convention
++            // and its exact bytes when no textual change was made.
++            const normalized = text.replace(/\r\n/g, '\n')
++            const source = content.text
++            const saved = normalized === source.replace(/\r\n/g, '\n') ? source
++              : source.includes('\r\n') && !/(^|[^\r])\n/.test(source) ? normalized.replace(/\n/g, '\r\n') : text
++            await saveFile(file.path, saved, source)
++            reload?.()
++          },
 +        }}
          copyLabel={t('copy')}
          copiedLabel={t('copied')}
          toolbarLabels={{ codeLabel: t('codeBlock.title'), wrapLabel: t('codeBlock.wrap'), unwrapLabel: t('codeBlock.unwrap') }}
 diff --git a/packages/client/ui-sidebar-documentpreview/src/client/code/index.ts b/packages/client/ui-sidebar-documentpreview/src/client/code/index.ts
-index 47094e0c03..e41d52789f 100644
+index 47094e0c03..b01ff241b1 100644
 --- a/packages/client/ui-sidebar-documentpreview/src/client/code/index.ts
 +++ b/packages/client/ui-sidebar-documentpreview/src/client/code/index.ts
-@@ -1,6 +1,6 @@
+@@ -1,11 +1,12 @@
  /** Code preview metadata and body registered through the public document extension points. */
  import type { Context } from '@deepseek-ai/cordis'
 -import { CODE_HIGHLIGHT_EXTENSIONS } from '@deepseek-ai/dsh-client-ui-primitives'
@@ -51893,7 +52084,14 @@ index 47094e0c03..e41d52789f 100644
  import type {} from '../index.ts'
  import { CodeBody } from './CodeBody.tsx'
  import { en, zh } from './locales.ts'
-@@ -21,6 +21,21 @@ export function apply(ctx: Context): void {
+ 
+-const ID = '@deepseek-ai/dsh-client-ui-sidebar-documentpreview/code'
++export const CODE_BODY_ID = '@deepseek-ai/dsh-client-ui-sidebar-documentpreview/code'
++const ID = CODE_BODY_ID
+ const NS = 'sidebarCodePreview'
+ 
+ /** @param ctx - owning plugin context. Register localized metadata and the matching keyed document body. */
+@@ -21,6 +22,21 @@ export function apply(ctx: Context): void {
      wrap: true,
    }))
    ctx.effect(() => ctx.slots.inject('sidebar.right.tab.document', () => ctx.slots.register(
@@ -51917,19 +52115,24 @@ index 47094e0c03..e41d52789f 100644
    )))
  }
 diff --git a/packages/client/ui-sidebar-documentpreview/src/client/code/locales.ts b/packages/client/ui-sidebar-documentpreview/src/client/code/locales.ts
-index e251d7f97c..33b2eb5928 100644
+index e251d7f97c..1b89af0936 100644
 --- a/packages/client/ui-sidebar-documentpreview/src/client/code/locales.ts
 +++ b/packages/client/ui-sidebar-documentpreview/src/client/code/locales.ts
-@@ -13,6 +13,7 @@ export const zh = {
-   title: '代码',
+@@ -10,14 +10,16 @@ declare module '@deepseek-ai/dsh-client-ui-slots' {
+ 
+ /** Simplified Chinese dictionary and key source. */
+ export const zh = {
+-  title: '代码',
++  title: '源码',
    copy: '复制',
    copied: '已复制',
 +  edit: '编辑', save: '保存', cancel: '取消', saving: '保存中', failed: '保存失败',
  }
  
  /** English dictionary with the same keys. */
-@@ -20,4 +21,5 @@ export const en = {
-   title: 'Code',
+ export const en = {
+-  title: 'Code',
++  title: 'Source code',
    copy: 'Copy',
    copied: 'Copied',
 +  edit: 'Edit', save: 'Save', cancel: 'Cancel', saving: 'Saving', failed: 'Could not save file',
@@ -52094,7 +52297,7 @@ index 124acfe744..b2adf239e4 100644
    const registered: Recorded[] = []
    const slots = {
 diff --git a/packages/client/ui-sidebar-documentpreview/tests/code-body.client.spec.tsx b/packages/client/ui-sidebar-documentpreview/tests/code-body.client.spec.tsx
-index ce8e6b548f..cb46d7f9ba 100644
+index ce8e6b548f..52d97b9bab 100644
 --- a/packages/client/ui-sidebar-documentpreview/tests/code-body.client.spec.tsx
 +++ b/packages/client/ui-sidebar-documentpreview/tests/code-body.client.spec.tsx
 @@ -3,7 +3,7 @@
@@ -52106,10 +52309,20 @@ index ce8e6b548f..cb46d7f9ba 100644
  import { cleanup, fireEvent, render, waitFor } from '@testing-library/react'
  import type { SessionId } from '@deepseek-ai/dsh-session/types'
  import { absoluteFileAddress, sessionFileAddress } from '@deepseek-ai/dsh-util-workspace-path'
-@@ -72,6 +72,42 @@ function installStyles(): void {
+@@ -72,6 +72,52 @@ function installStyles(): void {
  }
  
  describe('CodeBody', () => {
++  it('preserves BOM, CRLF and final blank lines through textarea edits', async () => {
++    const source = '\ufeff---\r\ntitle: original\r\n---\r\n\r\n'
++    const saveFile = vi.fn(async () => {})
++    const view = render(<CodeBody {...props(contents([source], true), { saveFile })} />)
++    fireEvent.click(view.getByRole('button', { name: en.edit }))
++    fireEvent.change(view.getByRole('textbox'), { target: { value: source.replace(/\r\n/g, '\n').replace('original', 'edited') } })
++    fireEvent.click(view.getByRole('button', { name: en.save }))
++    await waitFor(() => { expect(saveFile).toHaveBeenCalledWith('source.ts', source.replace('original', 'edited'), source) })
++  })
++
 +  it('edits only a complete file, preserves its final newline, and saves to its owner', async () => {
 +    const saveFile = vi.fn(async () => {}), reload = vi.fn()
 +    const view = render(<CodeBody {...props(contents(['original\n']), { saveFile, reload })} />)
@@ -52149,6 +52362,22 @@ index ce8e6b548f..cb46d7f9ba 100644
    it('rejects a malformed file address without starting the highlighter', () => {
      expect(() => CodeBody(props(contents(['plain'], true), { resourceAddress: 'not-a-file-address' }))).toThrow('not a file address')
    })
+diff --git a/packages/client/ui-sidebar-documentpreview/tests/code-registration.client.spec.tsx b/packages/client/ui-sidebar-documentpreview/tests/code-registration.client.spec.tsx
+index c429935443..993d556cb9 100644
+--- a/packages/client/ui-sidebar-documentpreview/tests/code-registration.client.spec.tsx
++++ b/packages/client/ui-sidebar-documentpreview/tests/code-registration.client.spec.tsx
+@@ -63,9 +63,9 @@ describe('code renderer registration', () => {
+     const feature = await h.rt.mount(plugin)
+     const definition = h.previews.getSnapshot()[0]
+     await act(async () => { h.locale.setLocale('en') })
+-    expect(definition?.title()).toBe('Code')
++    expect(definition?.title()).toBe('Source code')
+     await act(async () => { h.locale.setLocale('zh') })
+-    expect(definition?.title()).toBe('代码')
++    expect(definition?.title()).toBe('源码')
+     await feature.dispose()
+     expect(h.previews.getSnapshot()).toEqual([])
+     expect(h.rt.slots.entries(SLOT)).toEqual([])
 diff --git a/packages/client/ui-sidebar-documentpreview/tests/document-preview-license-bundle.client.spec.ts b/packages/client/ui-sidebar-documentpreview/tests/document-preview-license-bundle.client.spec.ts
 index d42317f4b8..1630ffd113 100644
 --- a/packages/client/ui-sidebar-documentpreview/tests/document-preview-license-bundle.client.spec.ts
@@ -52179,6 +52408,62 @@ index da67649ce5..149a65858f 100644
    rt.ctx.provide('layout', { openRightbar: vi.fn(), closeRightbar: vi.fn(), panelInfo: rt.panelInfo } as never)
    rt.ctx.provide('shortcuts', { register: () => () => {}, catalog: { getSnapshot: () => SHORTCUT_CATALOG, subscribe: () => () => {} } } as never)
    const locale = new LocaleRuntime(rt.ctx)
+diff --git a/packages/client/ui-sidebar-documentpreview/tests/document-toolbar.client.spec.tsx b/packages/client/ui-sidebar-documentpreview/tests/document-toolbar.client.spec.tsx
+index 1e74a5d888..d6b47703d8 100644
+--- a/packages/client/ui-sidebar-documentpreview/tests/document-toolbar.client.spec.tsx
++++ b/packages/client/ui-sidebar-documentpreview/tests/document-toolbar.client.spec.tsx
+@@ -7,6 +7,7 @@ import { TextPreview } from '../src/client/TextPreview.tsx'
+ import type { TextPreviewProps } from '../src/client/TextPreview.tsx'
+ import type { DocumentPreviewDefinition } from '../src/client/document/registry.ts'
+ import { CodeBody } from '../src/client/code/CodeBody.tsx'
++import { CODE_BODY_ID } from '../src/client/code/index.ts'
+ import { textBodyDefinition, PLAIN_BODY_ID } from '../src/client/text/index.ts'
+ import { pdfBodyDefinition } from '../src/client/pdf/index.ts'
+ import { imageBodyDefinition } from '../src/client/image/index.ts'
+@@ -32,6 +33,43 @@ function codeProps(h: ReturnType<typeof harness>): TextPreviewProps {
+ }
+ 
+ describe('document toolbar', () => {
++  it.each(['notes.txt', 'README'])('opens existing code viewer for validated text %s without another read', async (path) => {
++    const h = harness({ 1: page(1, ['exact text'], true) })
++    const props = h.props()
++    const info = props.useTabInfo()
++    const definitions = [textBodyDefinition(() => 'Plain text'), {
++      id: CODE_BODY_ID, extensions: ['md'], title: () => 'Code', loading: 'text-pages' as const, wrap: true,
++    }]
++    const view = render(<TextPreview {...props}
++      useTabInfo={() => ({ ...info, tab: { ...info.tab, contentId: `dsh-resource://file/session/s-1/${path}` } })}
++      useDocumentPreviews={selector => selector(definitions)} />)
++    await settle()
++    expect(view.container.querySelector('[data-document-preview]')?.getAttribute('data-document-preview')).toBe(PLAIN_BODY_ID)
++    const reads = h.read.mock.calls.length
++    fireEvent.click(view.getByRole('button', { name: 'openWith' }))
++    fireEvent.click(view.getByRole('menuitem', { name: 'Code' }))
++    await settle()
++    expect(view.container.querySelector('[data-document-preview]')?.getAttribute('data-document-preview')).toBe(CODE_BODY_ID)
++    expect(h.read).toHaveBeenCalledTimes(reads)
++  })
++
++  it('keeps the Markdown code viewer unique and does not expose source for binary files', async () => {
++    const h = harness({ 1: page(1, ['# text'], true) })
++    const props = h.props()
++    const definition = { id: CODE_BODY_ID, extensions: ['md'], title: () => 'Code', loading: 'text-pages' as const }
++    const view = render(<TextPreview {...props}
++      useDocumentPreviews={selector => selector([textBodyDefinition(() => 'Plain text'), definition])} />)
++    await settle()
++    fireEvent.click(view.getByRole('button', { name: 'openWith' }))
++    expect(view.getAllByRole('menuitem', { name: 'Code' })).toHaveLength(1)
++    view.unmount()
++    const info = props.useTabInfo()
++    const unsupported = render(<TextPreview {...props}
++      useTabInfo={() => ({ ...info, tab: { ...info.tab, contentId: 'dsh-resource://file/session/s-1/archive.zip' } })}
++      useDocumentPreviews={selector => selector([textBodyDefinition(() => 'Plain text'), definition])} />)
++    await settle()
++    expect(unsupported.queryByRole('button', { name: 'openWith' })).toBeNull()
++  })
+   it.each([
+     ['report.doc', false], ['sheet.xls', false], ['slides.ppt', false],
+     ['report.docx', false], ['sheet.xlsx', false], ['slides.pptx', false],
 diff --git a/packages/client/ui-sidebar-documentpreview/tests/fixtures.client.ts b/packages/client/ui-sidebar-documentpreview/tests/fixtures.client.ts
 index 738555c731..e29ac34d3d 100644
 --- a/packages/client/ui-sidebar-documentpreview/tests/fixtures.client.ts
@@ -54898,7 +55183,7 @@ index bc018856ab..e2643ed9d1 100644
    en: 4315a1c03ca5fef3
    zh: c09a09f1d9b99107
 diff --git a/packages/client/ui-sidebar-right/README.md b/packages/client/ui-sidebar-right/README.md
-index 350dedd8cb..5093a2dd2b 100644
+index 350dedd8cb..b244507d27 100644
 --- a/packages/client/ui-sidebar-right/README.md
 +++ b/packages/client/ui-sidebar-right/README.md
 @@ -11,6 +11,8 @@ English | [中文](README.zh.md)
@@ -54916,7 +55201,7 @@ index 350dedd8cb..5093a2dd2b 100644
  
 +Embedded surfaces leave the expand and collapse controls to the host's toggle; standalone surfaces retain both. Split, fullscreen and terminal controls remain in the panel. These icon controls keep a muted resting tone and strengthen on hover or keyboard focus, including when the host enables high-contrast prose.
 +
-+The docked top-right strip adds an 8px control gap after the host's measured `--wangh-host-controls-inset`, keeping its controls clear of an overlaid host toolbar. Its split, terminal and presentation actions use compact 28px buttons with 15px regular icons, muted resting ink and stronger hover or keyboard-focus ink; the embedding host's panel toggle follows the same geometry. Floating strips retain their ordinary spacing.
++The docked top-right strip adds an 8px control gap after the host's measured `--wangh-host-controls-inset`, keeping its controls clear of an overlaid host toolbar. In fullscreen, the first pane also clears the host's measured `--wangh-host-controls-start-inset`, preserving the mobile conversation-list entry at the left edge. Its split, terminal and presentation actions use 32px buttons with 20px regular icons and 8px corners, sharing the embedding host's panel-toggle geometry and hover colors. Floating strips retain their ordinary spacing.
 +
  <a id="the-expand-button"></a>
  ## The expand button
@@ -54939,7 +55224,7 @@ index 350dedd8cb..5093a2dd2b 100644
  <a id="copy"></a>
  ## Copy
 diff --git a/packages/client/ui-sidebar-right/README.zh.md b/packages/client/ui-sidebar-right/README.zh.md
-index 83ee48c6e1..700651c198 100644
+index 83ee48c6e1..acff3da0fe 100644
 --- a/packages/client/ui-sidebar-right/README.zh.md
 +++ b/packages/client/ui-sidebar-right/README.zh.md
 @@ -11,6 +11,8 @@ kind: "package-reference"
@@ -54957,7 +55242,7 @@ index 83ee48c6e1..700651c198 100644
  
 +嵌入时，展开与折叠控件交由宿主切换按钮提供；独立运行时保留两者。分栏、全屏与终端控件继续留在面板中。这组图标控件静态时使用柔和色，悬停或键盘聚焦时增强；宿主开启高对比正文后仍保持这一层级。
 +
-+停靠面的右上 tab 条在宿主实测的 `--wangh-host-controls-inset` 之后保留 8px 控件间距，让自己的控件避开覆盖其上的宿主工具栏。分栏、终端与显示模式操作使用 28px 紧凑按钮与 15px 常规线宽图标，默认灰色，悬停或键盘聚焦时加深；嵌入宿主的面板切换按钮采用相同尺寸。浮动 tab 条保留常规间距。
++停靠面的右上 tab 条在宿主实测的 `--wangh-host-controls-inset` 之后保留 8px 控件间距，让自己的控件避开覆盖其上的宿主工具栏。全屏时，第一格还避开宿主实测的 `--wangh-host-controls-start-inset`，保留手机左侧的对话列表入口。分栏、终端与显示模式操作使用 32px 按钮、20px 常规线宽图标与 8px 圆角，与嵌入宿主的面板切换按钮共用尺寸和悬停颜色。浮动 tab 条保留常规间距。
 +
  <a id="the-expand-button"></a>
  ## 展开按钮
@@ -55131,7 +55416,7 @@ index fbac5b553e..32c3400058 100644
      <Tooltip label={t('chrome.expand')} shortcutKeys={shortcut?.keys} side="bottom" delayMs={500}>
        <Button
 diff --git a/packages/client/ui-sidebar-right/src/client/shell/SidebarRight.module.css b/packages/client/ui-sidebar-right/src/client/shell/SidebarRight.module.css
-index 88105b2e50..1b07d9affb 100644
+index 88105b2e50..5203577a02 100644
 --- a/packages/client/ui-sidebar-right/src/client/shell/SidebarRight.module.css
 +++ b/packages/client/ui-sidebar-right/src/client/shell/SidebarRight.module.css
 @@ -109,17 +109,18 @@
@@ -55178,13 +55463,17 @@ index 88105b2e50..1b07d9affb 100644
  }
  
  /* The expand button's glyph, so collapse and expand share one affordance. */
-@@ -147,6 +150,11 @@
+@@ -147,6 +150,15 @@
    min-height: 0;
  }
  
 +/* The embedding host measures its overlaid controls; floating strips stay independent. */
 +.panel :global([data-dockkit-host='dock'] [data-dockkit-strip]:has([data-dockkit-strip-chrome])) {
 +  --dsh-dockkit-strip-inline-end: calc(var(--wangh-host-controls-inset, 0px) + 8px);
++}
++
++.panel[data-sidebar-right-panel='fullscreen'] :global([data-dockkit-host='dock'][data-dockkit-column='0'] [data-dockkit-strip]) {
++  padding-inline-start: max(var(--dsh-dockkit-strip-inline-start, 10px), calc(var(--wangh-host-controls-start-inset, 0px) + 8px));
 +}
 +
  .unavailable {
