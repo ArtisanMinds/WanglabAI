@@ -216,8 +216,49 @@ it.each(['MarkdownText', 'file preview'])('copies a partial %s formula selection
   const table = copied.querySelector('table[role="presentation"]')!
   expect(table).not.toBeNull()
   expect(table.getAttribute('width')).toBe('100%')
-  expect([...table.querySelectorAll('td')].map(cell => cell.getAttribute('width'))).toEqual(['8%', '84%', '8%'])
+  const cells = table.querySelectorAll('td')
+  expect(cells[0]!.style.width).toBe(cells[2]!.style.width)
+  expect(cells[1]!.hasAttribute('width')).toBe(false)
   expect(table.querySelector('td[align="right"]')?.textContent).toBe('(3)')
   expect(table.querySelector<HTMLTableCellElement>('td[align="right"]')?.style.textAlign).toBe('right')
   expect(table.querySelector('math[display="block"]')).not.toBeNull()
+})
+
+it('keeps consecutive multidigit equation numbers intact and with their formulas in Word HTML', () => {
+  const formulas = [
+    String.raw`\Delta T = a + T_p - b.\tag{17}`,
+    String.raw`q_{\mathrm{new}}(t)=\begin{cases}q_0(t), & t<a,\\q_p(t-a), & a\le t\le a+T_p,\\q_0(t-\Delta T), & a+T_p<t\le T_0+\Delta T.\end{cases}\tag{18}`,
+    String.raw`x=y\tag{123}`,
+  ]
+  const labels = ['(17)', '(18)', '(123)']
+  const { container } = render(<MarkdownText text={formulas.map(value => `$$${value}$$`).join('\n\n组合后的执行轨迹为：\n\n')} />)
+  const copied = new DOMParser().parseFromString(clipboardHtml(container), 'text/html')
+  const tables = copied.querySelectorAll<HTMLTableElement>('table[role="presentation"]')
+  expect(tables).toHaveLength(3)
+  for (const [index, table] of [...tables].entries()) {
+    const row = table.rows[0]!
+    const [left, equation, tag] = [...row.cells]
+    expect(table.style.pageBreakInside).toBe('avoid')
+    expect(table.getAttribute('style')).toContain('mso-table-layout-alt:fixed')
+    expect(row.style.pageBreakInside).toBe('avoid')
+    expect(row.getAttribute('style')).toContain('page-break-inside:avoid')
+    expect(left!.getAttribute('width')).toBe(tag!.getAttribute('width'))
+    expect(Number(tag!.getAttribute('width'))).toBeGreaterThanOrEqual(64)
+    expect(left!.style.width).toBe(tag!.style.width)
+    expect(equation!.getAttribute('align')).toBe('center')
+    expect(equation!.querySelector('math annotation')?.textContent).toBe(formulas[index])
+    expect(equation!.querySelector('math mtable[width="100%"]')).toBeNull()
+    expect(tag!.textContent).toBe(labels[index])
+    expect(tag!.hasAttribute('nowrap')).toBe(true)
+    expect(tag!.getAttribute('style')).toContain('mso-no-wrap:yes')
+    expect(tag!.style.whiteSpace).toBe('nowrap')
+    expect(tag!.querySelector('p')?.style.whiteSpace).toBe('nowrap')
+    expect(tag!.querySelector('p')?.getAttribute('align')).toBe('right')
+    const visibleMath = equation!.querySelector('math')!.cloneNode(true) as Element
+    visibleMath.querySelectorAll('annotation').forEach(node => node.remove())
+    expect(visibleMath.textContent).not.toContain(labels[index])
+  }
+  expect(Number(tables[2]!.rows[0]!.cells[2]!.getAttribute('width')))
+    .toBeGreaterThan(Number(tables[0]!.rows[0]!.cells[2]!.getAttribute('width')))
+  expect(tables[1]!.querySelectorAll('math mtable')).toHaveLength(1)
 })

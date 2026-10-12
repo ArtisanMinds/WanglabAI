@@ -105,7 +105,7 @@ Optional LaTeX code previews reuse the message Markdown and KaTeX renderer. Conv
 
 Markdown tables reuse Open WebUI's local scrolling and overlay copy/CSV controls. Each table has one viewport bounded by its message column; cells wrap with the surrounding prose font, and horizontal scrolling appears only when the content cannot fit. Copy and CSV export read the existing table DOM without another Markdown render.
 
-`MarkdownText` copies selections as Markdown text and semantic HTML through `copyMarkdownSelection`. Formula selections retain the complete equation; HTML preserves editable MathML, centered display equations, and right-aligned equation numbers for Word. Embedding file previews use the same DOM-only helper. Editable fields and selections spanning multiple Markdown containers retain their owner's copy handling.
+`MarkdownText` copies selections as Markdown text and semantic HTML through `copyMarkdownSelection`. Formula selections retain the complete equation; HTML preserves editable MathML, centered display equations, and right-aligned equation numbers for Word. Numbered equations use equal side-column widths, nonwrapping labels, and rows kept together across page breaks. Embedding file previews use the same DOM-only helper. Editable fields and selections spanning multiple Markdown containers retain their owner's copy handling.
 
 Embedded WebUI file-content routes (`/api/v1/files/<id>/content`, optionally followed by `?attachment=true`) render as same-origin images and ordinary links without a filesystem delegate. Other relative destinations retain the existing local-file rules.
 

@@ -103,7 +103,7 @@ kind: "package-library"
 
 可选的 LaTeX 代码预览复用消息的 Markdown 与 KaTeX 渲染器，仅转换已完成且需要预览的内容，并沿用文档预览的 Worker 和缓存。标题显示为标题，行内公式保留在段落内，独立公式保留原有数学环境。复制和编辑使用原始源码。流式与已完成回复中的 Markdown 均将单个波浪号视为普通文本，双波浪号表示删除线。
 
-`MarkdownText` 通过 `copyMarkdownSelection` 将选区复制为 Markdown 文本和语义化 HTML。公式选区保留完整公式；HTML 保留可编辑的 MathML、居中的独立公式和适用于 Word 的右对齐编号。嵌入式文件预览复用同一套纯 DOM 工具。可编辑字段和跨 Markdown 容器的选区沿用所属视图的复制处理。
+`MarkdownText` 通过 `copyMarkdownSelection` 将选区复制为 Markdown 文本和语义化 HTML。公式选区保留完整公式；HTML 保留可编辑的 MathML、居中的独立公式和适用于 Word 的右对齐编号。带编号公式使用等宽的左右栏，编号不换行，整行不跨页拆分。嵌入式文件预览复用同一套纯 DOM 工具。可编辑字段和跨 Markdown 容器的选区沿用所属视图的复制处理。
 
 嵌入式 WebUI 文件内容路由（`/api/v1/files/<id>/content`，可附加 `?attachment=true`）无需文件系统委托即可渲染为同源图片和普通链接。其他相对目标沿用现有的本地文件规则。
 

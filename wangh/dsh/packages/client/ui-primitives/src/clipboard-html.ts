@@ -31,16 +31,26 @@ function taggedEquation(math: Element): HTMLTableElement | null {
   table.setAttribute('border', '0')
   table.setAttribute('cellspacing', '0')
   table.setAttribute('cellpadding', '0')
-  table.style.cssText = 'width:100%;border-collapse:collapse;border:none;table-layout:fixed'
+  // Raw attributes retain Office declarations and the legacy page-break spelling.
+  table.setAttribute('style', 'width:100%;border-collapse:collapse;border:none;table-layout:fixed;mso-table-layout-alt:fixed;page-break-inside:avoid')
   const tableRow = table.insertRow()
-  for (const [index, width] of ['8%', '84%', '8%'].entries()) {
+  tableRow.setAttribute('style', 'page-break-inside:avoid')
+  // Word can shrink percentage tag columns below a single label's width.
+  // Equal point widths preserve the equation's center; nowrap keeps the tag intact.
+  const sideWidth = Math.max(48, Array.from(label).length * 12)
+  for (let index = 0; index < 3; index++) {
     const cell = tableRow.insertCell()
-    cell.setAttribute('width', width)
+    const align = index === 2 ? 'right' : 'center'
+    if (index !== 1) cell.setAttribute('width', String(Math.round(sideWidth * 4 / 3)))
     cell.setAttribute('valign', 'middle')
-    cell.setAttribute('align', index === 2 ? 'right' : 'center')
-    cell.style.cssText = `border:none;padding:0;vertical-align:middle;text-align:${index === 2 ? 'right' : 'center'}`
+    cell.setAttribute('align', align)
+    const width = index === 1 ? '' : `;width:${sideWidth}pt`
+    const nowrap = index === 2 ? ';white-space:nowrap;mso-no-wrap:yes' : ''
+    cell.setAttribute('style', `border:none;padding:0;vertical-align:middle;text-align:${align}${width}${nowrap}`)
+    if (index === 2) cell.setAttribute('nowrap', 'nowrap')
     const paragraph = math.ownerDocument.createElement('p')
-    paragraph.style.margin = '0'
+    paragraph.setAttribute('align', align)
+    paragraph.setAttribute('style', `margin:0;text-align:${align};page-break-inside:avoid${index === 2 ? ';white-space:nowrap' : ''}`)
     if (index === 1) paragraph.appendChild(math.cloneNode(true))
     if (index === 2) paragraph.textContent = label
     cell.appendChild(paragraph)
