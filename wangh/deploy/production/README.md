@@ -1,8 +1,8 @@
 # WanglabAI Production
 
-- Release: `0.8.0-20261012-195809` (WebUI image `195809-r2`)
-- DSH worker: `0.8.0-20261012-195809`
-- Frontend build: `0.8.0-20261012-195809`
+- Release: `0.8.0-20261012-223607`
+- DSH worker: `0.8.0-20261012-223607`
+- Frontend build: `0.8.0-20261012-223607`
 - Executor runtime: `0.8.0-20261007-203800`
 - Application source: release `source-integrity.json` and packaged-file evidence
 - URL: `https://seuai.chat`
@@ -12,6 +12,19 @@
 - Workspace: `/home/SATA/WanglabAI/wanglab-harness`
 - Latest repair backup: `/home/SATA/WanglabAI/backups/reupgrade-0.8.0-20261006-233410`
 - Full migration backup: `/home/SATA/WanglabAI/backups/pre-0.8.0-20261005-002005`
+
+223607 restores rich equation copying from rendered Markdown file previews.
+File preview selection and formula click reuse the existing clipboard HTML
+conversion, retaining editable MathML, centered equations and right-aligned
+authored numbers. Assistant selections share the same DOM-to-Markdown helper.
+The existing renderer, source-copy behavior and production mounts are retained.
+The complete GUI unit lane, focused copy tests, math browser replay and four
+actual Chromium clipboard scenarios passed; both frontend builds and packaged
+files passed. Root Svelte checking still reports 315 errors outside the changed
+copy files; native Word paste and the complete browser suite are not validated
+by this release. Deployment verified all five services, main/public identity
+and unchanged persistent mounts. Evidence and limits are recorded in
+`../audits/2026-10-12-word-equation-copy.md`.
 
 195809 clears the conversation's drag invitation when a file is dropped into
 another upload region, without taking over that region's upload. Workspace

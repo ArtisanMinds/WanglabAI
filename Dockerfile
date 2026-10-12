@@ -97,6 +97,7 @@ RUN apt-get update \
     && find /var/lib/apt/lists -mindepth 1 -delete
 
 COPY --chown=user:user --from=dsh-build /opt/dsh-runtime /opt/dsh-runtime
+COPY wangh/dsh/packages/client/ui-primitives/MESSAGE_COPY_LICENSE.md /usr/local/share/licenses/dsh-message-copy-enhance/LICENSE
 COPY --chown=user:user --from=dsh-build /opt/deepseek-harness/vendor/cosmokit /opt/deepseek-harness/vendor/cosmokit
 COPY --chown=user:user --from=dsh-build /opt/deepseek-harness/vendor/schemastery /opt/deepseek-harness/vendor/schemastery
 COPY --from=dsh-build /opt/landlock-run /opt/landlock-run
@@ -225,7 +226,13 @@ RUN --mount=type=cache,target=/root/.npm CYPRESS_INSTALL_BINARY=0 npm ci --legac
 COPY src ./src
 COPY static ./static
 COPY svelte.config.js vite.config.ts tsconfig.json tailwind.config.js postcss.config.js VERSION_NOTES.md ./
-COPY wangh/dsh/packages/client/ui-primitives/src/file-icons.ts ./wangh/dsh/packages/client/ui-primitives/src/file-icons.ts
+COPY wangh/dsh/packages/client/ui-primitives/src/file-icons.ts \
+     wangh/dsh/packages/client/ui-primitives/src/clipboard-html.ts \
+     wangh/dsh/packages/client/ui-primitives/src/clipboard.ts \
+     ./wangh/dsh/packages/client/ui-primitives/src/
+COPY wangh/dsh/packages/client/ui-primitives/src/markdown/copy-markdown.ts \
+     wangh/dsh/packages/client/ui-primitives/src/markdown/copy-selection.ts \
+     ./wangh/dsh/packages/client/ui-primitives/src/markdown/
 ARG BUILD_HASH
 ENV APP_BUILD_HASH=${BUILD_HASH}
 RUN test -n "$BUILD_HASH" && test "$BUILD_HASH" != dev-build && npm run build
@@ -271,6 +278,7 @@ RUN python3 -m pip install --no-cache-dir --upgrade pip \
     && rm -f /tmp/wanglab-requirements.txt
 
 COPY --from=web-build /src/build /app/build
+COPY wangh/dsh/packages/client/ui-primitives/MESSAGE_COPY_LICENSE.md /usr/local/share/licenses/dsh-message-copy-enhance/LICENSE
 COPY --from=web-build /src/VERSION_NOTES.md /app/VERSION_NOTES.md
 COPY --from=web-build /src/package.json /app/package.json
 COPY --from=agent-worker-build /src/agent-runtime /app/agent-runtime

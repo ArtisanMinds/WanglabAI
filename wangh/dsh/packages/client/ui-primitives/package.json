@@ -59,6 +59,7 @@
     "unified": "10.1.2"
   },
   "files": [
+    "MESSAGE_COPY_LICENSE.md",
     "lib/index.js",
     "lib/**/*.css",
     "lib/types/**/*.d.ts",

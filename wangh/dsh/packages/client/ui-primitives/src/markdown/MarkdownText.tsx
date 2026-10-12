@@ -16,6 +16,7 @@ import type { ReactNode } from 'react'
 import clsx from 'clsx'
 import { IncrementalMarkdownParser } from './incremental.ts'
 import { parseGfmWithMath } from './parse.ts'
+import { copyMarkdownSelection } from './copy-selection.ts'
 import {
   collectReferenceTargets, createReferenceTargets, renderBlocks, renderFootnoteSection,
   wrapBlockChildren,
@@ -198,5 +199,6 @@ export const MarkdownText = memo(function MarkdownText({
     return streamRef.current.render(text)
   }, [text, streaming, labels, fileMentions, pathImages, save])
   return <div className={clsx(css.markdown, variant === 'compact' && css.compact)}
-    data-markdown-variant={variant === 'compact' ? variant : undefined}>{children}</div>
+    data-markdown-variant={variant === 'compact' ? variant : undefined}
+    onCopy={event => copyMarkdownSelection(event.nativeEvent, event.currentTarget)}>{children}</div>
 })

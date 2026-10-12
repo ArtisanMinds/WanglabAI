@@ -103,6 +103,8 @@ kind: "package-library"
 
 可选的 LaTeX 代码预览复用消息的 Markdown 与 KaTeX 渲染器，仅转换已完成且需要预览的内容，并沿用文档预览的 Worker 和缓存。标题显示为标题，行内公式保留在段落内，独立公式保留原有数学环境。复制和编辑使用原始源码。流式与已完成回复中的 Markdown 均将单个波浪号视为普通文本，双波浪号表示删除线。
 
+`MarkdownText` 通过 `copyMarkdownSelection` 将选区复制为 Markdown 文本和语义化 HTML。公式选区保留完整公式；HTML 保留可编辑的 MathML、居中的独立公式和适用于 Word 的右对齐编号。嵌入式文件预览复用同一套纯 DOM 工具。可编辑字段和跨 Markdown 容器的选区沿用所属视图的复制处理。
+
 嵌入式 WebUI 文件内容路由（`/api/v1/files/<id>/content`，可附加 `?attachment=true`）无需文件系统委托即可渲染为同源图片和普通链接。其他相对目标沿用现有的本地文件规则。
 
 最近的 `MarkdownDelegateProvider` 提供可选的 `openExternalLink` 和 `openFile` 导航回调。嵌套 Provider 替换外层能力，回调变化无需重新构建 Markdown 即可到达已渲染链接。其 `openFile` 使本地 Markdown 链接在落定后可点击。绝对路径和工作区相对路径支持百分号转义以及 `#L24` / `#L24-L30` 片段；范围定位到起始行。文件名中的字面 `?` 和 `#` 必须百分号编码。悬停提示使用解码后的路径，并在标签为空时提供可访问名称。回调接收解码后的路径和可选行号，渲染器保留标签并显示文件图标。不传回调时，本地链接仍为文本。URL 协议、查询串、不支持的片段及格式错误的目标不会传给文件打开器。

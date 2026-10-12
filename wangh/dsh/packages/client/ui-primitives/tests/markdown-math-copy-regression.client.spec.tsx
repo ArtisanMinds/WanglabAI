@@ -1,11 +1,13 @@
 // @vitest-environment jsdom
-import { cleanup, render } from '@testing-library/react'
+import { cleanup, fireEvent, render } from '@testing-library/react'
 import { afterEach, expect, it } from 'vitest'
+import katex from 'katex'
 import { readFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { MarkdownText } from './markdown-test-components.tsx'
 import { clipboardHtml } from '../src/clipboard-html.ts'
+import { copyMarkdownSelection } from '../src/markdown/copy-selection.ts'
 import { latexPreviewMarkdown } from '../src/markdown/latex-preview.ts'
 import { parseGfmWithMath } from '../src/markdown/parse.ts'
 import { MarkdownDelegateProvider } from '../src/markdown/MarkdownDelegate.tsx'
@@ -15,7 +17,10 @@ const formulaStyles = readFileSync(resolve(dirname(fileURLToPath(import.meta.url
   .replace(/:global\(([^)]+)\)/g, '$1')
   .replace(/\.(markdown|mathBlock|mathSource|compact)\b/g, (_, name: string) => `.${css[name]}`)
 
-afterEach(cleanup)
+afterEach(() => {
+  document.getSelection()?.removeAllRanges()
+  cleanup()
+})
 
 const magneticFieldCases = String.raw`$$\begin{cases}
 \bm B(\bm r,\vartheta)
@@ -183,4 +188,36 @@ From $B=-2\lambda Wb$ we obtain
   expect(copied.querySelector('p[align="center"] math[display="block"]')).not.toBeNull()
   expect(copied.querySelector('math')?.getAttribute('xmlns')).toBe('http://www.w3.org/1998/Math/MathML')
   expect(copied.querySelector('.katex-html')).toBeNull()
+})
+
+it.each(['MarkdownText', 'file preview'])('copies a partial %s formula selection with its complete equation and right-aligned Word number', (renderer) => {
+  const source = String.raw`$$a=b\tag{3}$$`
+  const { container } = render(renderer === 'MarkdownText'
+    ? <MarkdownText text={source} />
+    : <div onCopy={event => copyMarkdownSelection(event.nativeEvent, event.currentTarget)}
+      dangerouslySetInnerHTML={{ __html: katex.renderToString(String.raw`a=b\tag{3}`, { displayMode: true }) }} />)
+  const display = container.querySelector('.katex-display')!
+  const selection = document.getSelection()!
+  selection.removeAllRanges()
+  const range = document.createRange()
+  range.selectNodeContents(display.querySelector('.katex-html .base')!)
+  selection.addRange(range)
+
+  const data = new Map<string, string>()
+  fireEvent.copy(display, {
+    clipboardData: { setData: (type: string, value: string) => data.set(type, value) },
+  })
+
+  expect(data.get('text/markdown')).toContain('a=b')
+  expect(data.get('text/plain')).toBe(data.get('text/markdown'))
+  expect(data.get('text/markdown')).toContain('\\tag{3}')
+  expect(data.get('text/markdown')).toMatch(/^\$\$/)
+  const copied = new DOMParser().parseFromString(data.get('text/html')!, 'text/html')
+  const table = copied.querySelector('table[role="presentation"]')!
+  expect(table).not.toBeNull()
+  expect(table.getAttribute('width')).toBe('100%')
+  expect([...table.querySelectorAll('td')].map(cell => cell.getAttribute('width'))).toEqual(['8%', '84%', '8%'])
+  expect(table.querySelector('td[align="right"]')?.textContent).toBe('(3)')
+  expect(table.querySelector<HTMLTableCellElement>('td[align="right"]')?.style.textAlign).toBe('right')
+  expect(table.querySelector('math[display="block"]')).not.toBeNull()
 })

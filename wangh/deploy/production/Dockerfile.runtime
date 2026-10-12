@@ -21,6 +21,8 @@ ENV PATH=/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin \
 USER root
 RUN rm -r /opt/dsh-runtime
 COPY --chown=user:user --from=dsh-artifacts / /opt/dsh-runtime/
+COPY --chmod=0644 wangh/dsh/packages/client/ui-primitives/MESSAGE_COPY_LICENSE.md /usr/local/share/licenses/dsh-message-copy-enhance/LICENSE
+RUN chmod 0755 /usr/local/share/licenses /usr/local/share/licenses/dsh-message-copy-enhance
 RUN ln -sf /opt/dsh-runtime/node_modules/@deepseek-ai/dsh/lib/bin.js /usr/local/bin/dsh \
     && chmod 0755 /opt/dsh-runtime/node_modules/@deepseek-ai/dsh/lib/bin.js \
     && for package_scope in deepseek-ai vscode wanglab-ai; do \
@@ -113,6 +115,8 @@ USER root
 WORKDIR /app/backend
 RUN rm -r /app/backend /app/build
 COPY --chown=user:user --from=web-artifacts / /app/build/
+COPY --chmod=0644 wangh/dsh/packages/client/ui-primitives/MESSAGE_COPY_LICENSE.md /usr/local/share/licenses/dsh-message-copy-enhance/LICENSE
+RUN chmod 0755 /usr/local/share/licenses /usr/local/share/licenses/dsh-message-copy-enhance
 COPY --chown=user:user backend /app/backend
 RUN python3 -m pip install --no-cache-dir --only-binary=:all: --no-deps pillow-heif==1.8.0 \
     && python3 -c 'import PIL, pillow_heif; assert PIL.__version__ == "12.1.1"; assert pillow_heif.__version__ == "1.8.0"'

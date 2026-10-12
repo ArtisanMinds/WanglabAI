@@ -10,6 +10,7 @@
 
 	import LazyCodeEditor from './LazyCodeEditor.svelte';
 	import Markdown from '$lib/components/chat/Messages/Markdown.svelte';
+	import { copyMarkdownSelection } from '$lib/utils/markdown-copy';
 
 	const i18n = getContext('i18n');
 
@@ -118,6 +119,9 @@
 		copied = await copyToClipboard(editing ? draft : item?.file?.data?.content ?? '');
 		clearTimeout(copyReset);
 		copyReset = setTimeout(() => (copied = false), 1500);
+	};
+	const handleMarkdownCopy = (event: ClipboardEvent) => {
+		if (event.currentTarget instanceof Element) copyMarkdownSelection(event, event.currentTarget);
 	};
 	let excelWorkbook: WorkBook | null = null;
 	let excelSheetNames: string[] = [];
@@ -633,6 +637,7 @@
 							{#if $settings?.renderMarkdownInPreviews ?? true}
 								<div
 									class="max-h-96 overflow-scroll scrollbar-hidden text-sm prose dark:prose-invert max-w-full"
+									on:copy={handleMarkdownCopy}
 								>
 									<Markdown
 										content={isTruncated ? rawContent.slice(0, CONTENT_PREVIEW_LIMIT) : rawContent}
@@ -667,6 +672,7 @@
 						{#if $settings?.renderMarkdownInPreviews ?? true}
 							<div
 								class="max-h-96 overflow-scroll scrollbar-hidden text-sm prose dark:prose-invert max-w-full"
+								on:copy={handleMarkdownCopy}
 							>
 								<Markdown
 									content={isTruncated ? rawContent.slice(0, CONTENT_PREVIEW_LIMIT) : rawContent}
@@ -746,6 +752,7 @@
 						{@const markdownTruncated = markdownContent.length > CONTENT_PREVIEW_LIMIT && !expandedContent}
 						<div
 							class="max-h-[60vh] overflow-auto text-sm prose dark:prose-invert max-w-full"
+							on:copy={handleMarkdownCopy}
 						>
 							<Markdown content={markdownTruncated ? markdownContent.slice(0, CONTENT_PREVIEW_LIMIT) : markdownContent} id="markdown-viewer" editCodeBlock={false} />
 						</div>

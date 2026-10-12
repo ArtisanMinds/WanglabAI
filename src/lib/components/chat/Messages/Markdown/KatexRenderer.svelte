@@ -17,7 +17,7 @@
 
 <script lang="ts">
 	import { onMount, getContext } from 'svelte';
-	import { copyToClipboard } from '$lib/utils';
+	import { clipboardHtml, writeClipboard } from '$lib/utils/markdown-copy';
 	import { toast } from 'svelte-sonner';
 	import type { Writable } from 'svelte/store';
 
@@ -58,9 +58,14 @@
 	<svelte:element
 		this={displayMode ? 'div' : 'span'}
 		class="cursor-pointer"
-		on:click={() => {
-			copyToClipboard(content);
-			toast.success($i18n.t('Copied to clipboard'));
+		on:click={async (event) => {
+			const container = document.createElement('div');
+			container.appendChild(event.currentTarget.cloneNode(true));
+			if (await writeClipboard(content, clipboardHtml(container))) {
+				toast.success($i18n.t('Copied to clipboard'));
+			} else {
+				toast.error($i18n.t('Failed to copy text'));
+			}
 		}}
 	>
 		{@html renderedHTML}
