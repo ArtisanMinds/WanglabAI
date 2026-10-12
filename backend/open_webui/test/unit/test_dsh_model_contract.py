@@ -1,5 +1,6 @@
 import asyncio
 import json
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
@@ -282,6 +283,386 @@ def test_initial_model_falls_back_to_catalog_order_without_admin_default():
         == "catalog-first"
     )
     assert dsh_web._initial_authorized_model_id(request, {}) == ""
+
+
+@pytest.mark.parametrize("saved_model", ["old-alias", "removed-model"])
+def test_warm_draft_repairs_model_without_replacing_identity_or_choices(monkeypatch, saved_model):
+    user = _user()
+    route = "draft-" + "b" * 32
+    state = {
+        "model_id": saved_model, "protocol": "responses", "project_id": None,
+        "workspace_folder_id": None, "workspace_root": "/home/user/workspace/owned",
+        "harness_session_id": "native-owned", "agent_mode": "standard",
+        "agent_preset": "standard", "initialized_model_id": saved_model,
+    }
+    monkeypatch.setattr(dsh_web, "_draft_contexts", {(user.id, route): state})
+    monkeypatch.setattr(dsh_web, "_authorized_model_catalog", lambda *_: {
+        "canonical": {"api_type": "responses", "_wangh_alias_ids": ["old-alias"]},
+    })
+    context = dsh_web._ephemeral_draft_context(
+        user, route, SimpleNamespace(query_params={"model": "canonical"}),
+    )
+    assert context.session["model_id"] == "canonical"
+    assert context.harness_session_id == "native-owned"
+    assert context.workspace_root == "/home/user/workspace/owned"
+    assert context.session["context_state"]["agent_mode"] == "standard"
+    assert state["initialized_model_id"] == saved_model
+
+
+def test_warm_draft_same_model_uses_cached_choice_without_catalog_lookup(monkeypatch):
+    user = _user()
+    route = "draft-" + "c" * 32
+    state = {
+        "model_id": "canonical", "protocol": "responses", "project_id": None,
+        "workspace_folder_id": None, "workspace_root": "/home/user/workspace/owned",
+        "harness_session_id": "native-owned", "agent_mode": "standard", "agent_preset": "standard",
+        "native_harness_session_id": "native-owned", "initialized_model_id": "canonical",
+    }
+    monkeypatch.setattr(dsh_web, "_draft_contexts", {(user.id, route): state})
+    monkeypatch.setattr(dsh_web, "_authorized_model_catalog", lambda *_: pytest.fail("Cached healthy model must skip catalog"))
+    context = dsh_web._ephemeral_draft_context(user, route, SimpleNamespace(query_params={"model": "canonical"}))
+    assert context.session["model_id"] == "canonical"
+    assert context.harness_session_id == "native-owned"
+
+
+def test_initial_selection_resolves_saved_model_alias(monkeypatch):
+    context = _model_context()
+    context.session.model_id = "old-alias"
+    monkeypatch.setattr(dsh_web, "_authorized_model_catalog", lambda *_: {
+        "canonical": {"_wangh_alias_ids": ["old-alias"]},
+    })
+    calls = []
+
+    async def rpc(_target, method, payload, *, rpc_id):
+        calls.append((method, payload))
+        return {"selected": {"provider": payload["provider"], "model": payload["model"]}}
+
+    monkeypatch.setattr(dsh_web, "_target_rpc", rpc)
+    selected = asyncio.run(dsh_web._select_initial_context_model(None, None, _user(), context))
+    assert selected["model"] == "canonical"
+    assert calls == [("session.selectModel", {
+        "sessionId": "dsh-a", "provider": dsh_web.managed_dsh_provider_name("canonical"),
+        "model": "canonical",
+    })]
+
+
+@pytest.mark.parametrize("model_parameter", ["model", "modelId"])
+def test_warm_draft_catalog_lookup_keeps_initial_deadline_responsive(monkeypatch, model_parameter):
+    import threading
+
+    user = _user()
+    route = "draft-" + "e" * 32
+    state = {
+        "model_id": "old-alias", "protocol": "responses", "project_id": None,
+        "workspace_folder_id": None, "workspace_root": "/home/user/workspace/owned",
+        "harness_session_id": "native-owned", "agent_mode": "standard",
+        "agent_preset": "standard",
+    }
+    monkeypatch.setattr(dsh_web, "_draft_contexts", {(user.id, route): state})
+    monkeypatch.setattr(dsh_web, "_DSH_DRAFT_INITIALIZATION_TIMEOUT_SECONDS", 0.05)
+    release = threading.Event()
+
+    async def exercise():
+        loop = asyncio.get_running_loop()
+        owner_thread = threading.get_ident()
+        entered = asyncio.Event()
+
+        def catalog(*_args):
+            assert threading.get_ident() != owner_thread
+            loop.call_soon_threadsafe(entered.set)
+            assert release.wait(2)
+            return {"canonical": {"api_type": "responses", "_wangh_alias_ids": ["old-alias"]}}
+
+        monkeypatch.setattr(dsh_web, "_authorized_model_catalog", catalog)
+        request = SimpleNamespace(query_params={model_parameter: "canonical"})
+        task = asyncio.create_task(dsh_web.dsh_web_chat_proxy(request, route, "api/session/create", user))
+        try:
+            await asyncio.wait_for(entered.wait(), 1)
+            # A held synchronous catalog must not prevent the route deadline firing.
+            with pytest.raises(HTTPException) as timeout:
+                await task
+            assert timeout.value.status_code == 503
+            assert not release.is_set()
+            assert state["harness_session_id"] == "native-owned"
+            assert "native_harness_session_id" not in state
+        finally:
+            release.set()
+            if not task.done():
+                task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("query", [{}, {"model": "flash-alias"}, {"modelId": "flash-alias"}])
+def test_warm_draft_unchanged_model_keeps_existing_fast_path(monkeypatch, query):
+    context = _model_context()
+    monkeypatch.setattr(dsh_web, "_draft_contexts", {(_user().id, context.chat_id): {"model_id": "flash-alias"}})
+    monkeypatch.setattr(dsh_web, "_resolve_chat_context", lambda *_: context)
+
+    async def unexpected_thread(*_args, **_kwargs):
+        pytest.fail("Warm requests with unchanged model should not dispatch thread work")
+
+    monkeypatch.setattr(dsh_web.asyncio, "to_thread", unexpected_thread)
+    assert asyncio.run(dsh_web._resolve_scoped_surface_context(
+        SimpleNamespace(query_params=query), _user(), context.chat_id,
+    )) is context
+
+
+@pytest.mark.parametrize("projection", [{}, {"values": {"agentPreset": "removed-mode"}}, {"values": None}])
+def test_existing_draft_requires_authoritative_native_mode(monkeypatch, projection):
+    context = _model_context()
+    context.session.id = None
+    draft = {"harness_session_id": context.harness_session_id}
+    monkeypatch.setattr(dsh_web, "_draft_contexts", {(_user().id, context.chat_id): draft})
+
+    async def rpc(_target, method, payload, *, rpc_id):
+        if method == "session.list":
+            return {"items": [{"sessionId": context.harness_session_id,
+                "projections": {"values": {"agentPreset": "minimal"}}}]}
+        assert method == "session.projections"
+        return projection
+
+    monkeypatch.setattr(dsh_web, "_target_rpc", rpc)
+    with pytest.raises(HTTPException) as unavailable:
+        asyncio.run(dsh_web._recover_draft_create_mode(None, _user(), context))
+    assert unavailable.value.status_code == 409
+    assert draft == {"harness_session_id": context.harness_session_id}
+
+
+@pytest.mark.parametrize("stage", ["session.list", "session.projections", "forward-create", "initial-model"])
+def test_initial_draft_budget_covers_complete_recovery(monkeypatch, stage):
+    context = _model_context()
+    context.session.id = None
+    user = _user()
+    user.settings = {"wangh": {"agent_modes": {"capability_defaults": {"minimal": {"search": True}}}}}
+    draft = {"harness_session_id": context.harness_session_id}
+    monkeypatch.setattr(dsh_web, "_draft_contexts", {(_user().id, context.chat_id): draft})
+    monkeypatch.setattr(dsh_web, "_DSH_DRAFT_INITIALIZATION_TIMEOUT_SECONDS", 0.01)
+
+    async def stalled(*_args, **_kwargs):
+        await asyncio.Future()
+
+    async def rpc(_target, method, payload, *, rpc_id):
+        if method == stage:
+            await stalled()
+        if method == "session.list":
+            return {"items": [{"sessionId": context.harness_session_id}]}
+        return {"values": {"agentPreset": "standard"}}
+
+    target = dsh_web.DshProxyTarget(
+        base_url="http://dsh.test", headers={}, connection={}, policy_id="policy-a",
+        context_id="default", direct=False,
+    )
+
+    async def ensure(*_args):
+        return target
+
+    class Response:
+        status = 200
+        headers = {"content-type": "application/json"}
+
+        async def read(self):
+            return json.dumps({"rpcId": "bounded-create", "result": {
+                "ok": True, "value": {"sessionId": context.harness_session_id},
+            }}).encode()
+
+        def release(self):
+            pass
+
+    class Proxy:
+        async def request(self, *_args, **_kwargs):
+            if stage == "forward-create":
+                await stalled()
+            return Response()
+
+    async def proxy():
+        return Proxy()
+
+    monkeypatch.setattr(dsh_web, "_ensure_model_catalog", ensure)
+    monkeypatch.setattr(dsh_web, "_target_rpc", rpc)
+    monkeypatch.setattr(dsh_web, "_get_proxy_session", proxy)
+    monkeypatch.setattr(dsh_web, "_select_initial_context_model", stalled)
+    body = json.dumps({"type": "client-request", "rpcId": "bounded-create",
+        "method": "session/create", "payload": {"args": {"request": {}}}}).encode()
+    request = SimpleNamespace(method="POST", headers={}, url=SimpleNamespace(query=""),
+        body=lambda: asyncio.sleep(0, result=body))
+    with pytest.raises(HTTPException) as timeout:
+        asyncio.run(dsh_web._proxy_http(request, "api/session/create", user, context=context))
+    assert timeout.value.status_code == 503
+    assert "native_harness_session_id" not in draft
+    assert context.harness_session_id == "dsh-a"
+
+
+def test_initialized_draft_and_stream_are_outside_bootstrap_budget(monkeypatch):
+    context = _model_context()
+    monkeypatch.setattr(dsh_web, "_draft_contexts", {(_user().id, context.chat_id): {
+        "native_harness_session_id": context.harness_session_id,
+    }})
+    monkeypatch.setattr(dsh_web, "_DSH_DRAFT_INITIALIZATION_TIMEOUT_SECONDS", 0.001)
+
+    async def settled(*_args, **_kwargs):
+        await asyncio.sleep(0.005)
+        return "stream response"
+
+    monkeypatch.setattr(dsh_web, "_proxy_http_impl", settled)
+    for path in ("api/session/create", "api/session/follow"):
+        assert asyncio.run(dsh_web._proxy_http(None, path, _user(), context=context)) == "stream response"
+
+
+@pytest.mark.parametrize("path", ["api/session/create", "api/session.create"])
+@pytest.mark.parametrize("cancel_request", [False, True])
+def test_initial_draft_budget_includes_owner_lock_queue(monkeypatch, path, cancel_request):
+    context = replace(_model_context(), chat_id="draft-" + "d" * 32)
+    context.session.id = None
+    key = (_user().id, context.chat_id)
+    monkeypatch.setattr(dsh_web, "_draft_contexts", {key: {
+        "harness_session_id": context.harness_session_id,
+    }})
+    monkeypatch.setattr(dsh_web, "_draft_materialization_locks", {})
+    monkeypatch.setattr(dsh_web, "_DSH_DRAFT_INITIALIZATION_TIMEOUT_SECONDS", 0.01)
+
+    async def resolve(*_args):
+        return context
+
+    async def proxy(*_args, **_kwargs):
+        pytest.fail("A queued create must not reach the upstream")
+
+    monkeypatch.setattr(dsh_web, "_resolve_scoped_surface_context", resolve)
+    monkeypatch.setattr(dsh_web, "_proxy_http", proxy)
+
+    async def exercise():
+        lock = asyncio.Lock()
+        await lock.acquire()
+        dsh_web._draft_materialization_locks[key] = lock
+        try:
+            if cancel_request:
+                task = asyncio.create_task(dsh_web.dsh_web_chat_proxy(None, context.chat_id, path, _user()))
+                await asyncio.sleep(0)
+                task.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await task
+            else:
+                with pytest.raises(HTTPException) as timeout:
+                    await dsh_web.dsh_web_chat_proxy(None, context.chat_id, path, _user())
+                assert timeout.value.status_code == 503
+            assert lock.locked()
+            assert not lock._waiters
+        finally:
+            lock.release()
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("path", ["api/session/create", "api/session.create"])
+def test_initial_draft_caller_cancellation_propagates(monkeypatch, path):
+    context = _model_context()
+    monkeypatch.setattr(dsh_web, "_draft_contexts", {(_user().id, context.chat_id): {
+        "harness_session_id": context.harness_session_id,
+    }})
+
+    async def exercise():
+        entered = asyncio.Event()
+        cancelled = asyncio.Event()
+
+        async def pending(*_args, **_kwargs):
+            entered.set()
+            try:
+                await asyncio.Future()
+            finally:
+                cancelled.set()
+
+        monkeypatch.setattr(dsh_web, "_proxy_http_impl", pending)
+        task = asyncio.create_task(dsh_web._proxy_http(None, path, _user(), context=context))
+        await entered.wait()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert cancelled.is_set()
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("outcome", ["healthy", "conflict", "foreign", "other-error", "repeated-conflict", "projection-timeout", "retry-timeout"])
+def test_plain_draft_recovers_only_owned_preset_conflict_without_normal_rpcs(monkeypatch, outcome):
+    context = _model_context()
+    context.session.id = None
+    user = _user()
+    user.settings = {}
+    draft = {"harness_session_id": context.harness_session_id}
+    monkeypatch.setattr(dsh_web, "_draft_contexts", {(user.id, context.chat_id): draft})
+    monkeypatch.setattr(dsh_web, "_DSH_DRAFT_INITIALIZATION_TIMEOUT_SECONDS", 0.02)
+    target = dsh_web.DshProxyTarget(base_url="http://dsh.test", headers={}, connection={},
+        policy_id="policy-a", context_id="default", direct=False)
+    forwarded, queried, selected = [], [], []
+
+    async def ensure(*_args):
+        return target
+
+    async def rpc(_target, method, payload, *, rpc_id):
+        queried.append((method, payload))
+        assert method == "session.projections"
+        if outcome == "projection-timeout":
+            await asyncio.Future()
+        return {"values": {"agentPreset": "standard"}}
+
+    async def select(*_args):
+        selected.append(True)
+
+    class Upstream:
+        status = 200
+        headers = {"content-type": "application/json"}
+
+        def __init__(self, result):
+            self.result = result
+
+        async def read(self):
+            return json.dumps({"rpcId": "conflict-create", "result": self.result}).encode()
+
+        def release(self):
+            pass
+
+    class Proxy:
+        async def request(self, *_args, **kwargs):
+            args = json.loads(kwargs["data"])["payload"]["args"]["request"]
+            forwarded.append(args)
+            assert args["sessionId"] == context.harness_session_id
+            if len(forwarded) == 2 and outcome == "retry-timeout":
+                await asyncio.Future()
+            if outcome == "healthy" or (len(forwarded) == 2 and outcome != "repeated-conflict"):
+                return Upstream({"ok": True, "value": {"sessionId": context.harness_session_id}})
+            return Upstream({"ok": False, "error": {
+                "code": "gateway/bad-request" if outcome == "other-error" else "agent-preset/conflict",
+                "details": {"sessionId": "foreign-id" if outcome == "foreign" else context.harness_session_id,
+                    "existingPreset": "minimal"},
+            }})
+
+    async def proxy():
+        return Proxy()
+
+    monkeypatch.setattr(dsh_web, "_ensure_model_catalog", ensure)
+    monkeypatch.setattr(dsh_web, "_target_rpc", rpc)
+    monkeypatch.setattr(dsh_web, "_select_initial_context_model", select)
+    monkeypatch.setattr(dsh_web, "_get_proxy_session", proxy)
+    body = json.dumps({"type": "client-request", "rpcId": "conflict-create", "method": "session/create",
+        "payload": {"args": {"request": {"agentPreset": "minimal"}}}}).encode()
+    request = SimpleNamespace(method="POST", headers={}, url=SimpleNamespace(query=""),
+        body=lambda: asyncio.sleep(0, result=body))
+    if outcome.endswith("timeout"):
+        with pytest.raises(HTTPException) as timeout:
+            asyncio.run(dsh_web._proxy_http(request, "api/session/create", user, context=context))
+        assert timeout.value.status_code == 503
+    else:
+        response = asyncio.run(dsh_web._proxy_http(request, "api/session/create", user, context=context))
+        assert json.loads(response.body)["result"]["ok"] is (outcome in {"healthy", "conflict"})
+    recover = outcome not in {"healthy", "foreign", "other-error"}
+    assert queried == ([("session.projections", {"sessionId": context.harness_session_id})] if recover else [])
+    assert len(forwarded) == (2 if recover and outcome != "projection-timeout" else 1)
+    if len(forwarded) == 2:
+        assert forwarded[0]["agentPreset"] == "minimal"
+        assert forwarded[1]["agentPreset"] == "standard"
+    assert selected == ([True] if outcome in {"healthy", "conflict"} else [])
+    assert ("native_harness_session_id" in draft) is (outcome in {"healthy", "conflict"})
 
 
 def test_opening_draft_keeps_agent_tables_untouched(monkeypatch):
@@ -2101,9 +2482,13 @@ def test_session_create_selects_model_but_applies_defaults_only_to_fresh_chats(m
     native_exists = kind == "restored"
 
     async def target_rpc(_target, method, payload, *, rpc_id):
+        if method == "session.projections":
+            return {"asOfSeq": 4, "values": {"agentPreset": "standard"}}
         assert method == "session.list"
         checked.append(payload)
-        return {"items": [{"sessionId": "dsh-a"}] if native_exists else []}
+        return {"items": [{"sessionId": "dsh-a", "projections": {
+            "kind": "cached", "asOfSeq": 3, "values": {"agentPreset": "minimal"},
+        }}] if native_exists else []}
 
     class UpstreamResponse:
         status = 200
@@ -2118,6 +2503,13 @@ def test_session_create_selects_model_but_applies_defaults_only_to_fresh_chats(m
     class ProxySession:
         async def request(self, *_args, **_kwargs):
             nonlocal native_exists
+            forwarded = json.loads(_kwargs["data"])["payload"]["args"]["request"]
+            if kind == "restored":
+                assert forwarded["agentPreset"] == "standard"
+            if kind == "history" or draft.get("native_harness_session_id") == "dsh-a":
+                assert "timeout" not in _kwargs
+            else:
+                assert _kwargs["timeout"].total == 25
             native_exists = True
             return UpstreamResponse()
 
@@ -2176,13 +2568,14 @@ def test_session_create_selects_model_but_applies_defaults_only_to_fresh_chats(m
         assert applied == [("dsh-a", mode_id)] * attempts
         return
     assert applied == ([("dsh-a", mode_id)] if kind in {"fresh", "custom"} else [])
-    assert checked == ([{"sessionIds": ["dsh-a"]}] if kind in {"fresh", "custom", "restored"} else [])
+    checks_existing = kind not in {"resumed", "resumed-initialized", "history", "native-defaults"}
+    assert checked == ([{"sessionIds": ["dsh-a"]}] if checks_existing else [])
     assert response.status_code == 200
     assert json.loads(response.body) == json.loads(upstream_body)
     # Reopening the same initialized draft never replays account defaults.
     asyncio.run(dsh_web._proxy_http(request, "api/session/create", user, context=context))
     assert applied == ([("dsh-a", mode_id)] if kind in {"fresh", "custom"} else [])
-    assert checked == ([{"sessionIds": ["dsh-a"]}] if kind in {"fresh", "custom", "restored"} else [])
+    assert checked == ([{"sessionIds": ["dsh-a"]}] if checks_existing else [])
     if kind == "resumed-initialized":
         assert selected == []
         context.session.model_id = "changed-model"

@@ -88,6 +88,7 @@
 	let frameFolderId: string | null = null;
 	let frameRuntime: ReturnType<typeof dshRuntimeStateMessage> = null;
 	let recoveryAttempted = false;
+	let initialRecoveryTarget = '';
 	let residentDraft = false;
 	let boundChatId = '';
 	let boundTargetKey = '';
@@ -288,6 +289,7 @@
 		}, 700);
 		startupTimer = setTimeout(() => {
 			if (request !== generation || (phase !== 'loading' && !workspaceRebinding)) return;
+			if (recoverInitialDraft()) return;
 			failSurface($i18n.t('Conversation runtime is unavailable'));
 		}, 30_000);
 	};
@@ -312,6 +314,7 @@
 		if (frameSessionId === null || frameRuntime?.sessionId !== frameSessionId) return;
 		if (!frameRuntime.ready) {
 			console.error('DSH conversation initialization failed:', frameRuntime.error);
+			if (recoverInitialDraft(frameRuntime)) return;
 			failSurface($i18n.t('Conversation runtime is unavailable'));
 			return;
 		}
@@ -598,6 +601,32 @@
 					imageGeneration: frameRuntime?.imageGeneration }
 				: undefined);
 		} else start(true);
+	};
+
+	const recoverInitialDraft = (runtime?: NonNullable<typeof frameRuntime>): boolean => {
+		if (
+			navigationPending || hasFatalError() || boundChatId !== '' || rebindTargetKey !== '' ||
+			frameStartTargetKey !== chatId || initialRecoveryTarget === chatId
+		) return false;
+		let binding: DshWorkspaceBinding | null;
+		try {
+			const residentWindow = frame?.contentWindow as (Window & { __WANGH_WORKSPACE__?: unknown }) | null;
+			binding = parseDshWorkspaceBinding(residentWindow?.__WANGH_WORKSPACE__);
+		} catch {
+			return false;
+		}
+		if (
+			binding === null || binding.chatPath !== '/' || binding.chatId !== chatId ||
+			(runtime !== undefined && runtime.sessionId !== binding.sessionId)
+		) return false;
+		initialRecoveryTarget = chatId;
+		frameSessionId = binding.sessionId;
+		frameWorkspaceRoot = binding.root;
+		frameFolderId = binding.folderId ?? null;
+		residentDraft = true;
+		// Retry the same native identity in the resident editor, keeping its draft and files.
+		void rebind(binding);
+		return true;
 	};
 
 	const handleFrameError = () => {
@@ -932,6 +961,7 @@
 			frameRuntime = runtime;
 			if (!runtime.ready) {
 				console.error('DSH conversation initialization failed:', runtime.error);
+				if (recoverInitialDraft(runtime)) return;
 				failSurface($i18n.t('Conversation runtime is unavailable'));
 				return;
 			}

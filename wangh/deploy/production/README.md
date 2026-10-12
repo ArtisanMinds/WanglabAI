@@ -1,8 +1,8 @@
 # WanglabAI Production
 
-- Release: `0.8.0-20261011-175119`
+- Release: `0.8.0-20261012-184649`
 - DSH worker: `0.8.0-20261011-175119`
-- Frontend build: `0.8.0-20261011-175119`
+- Frontend build: `0.8.0-20261012-184649`
 - Executor runtime: `0.8.0-20261007-203800`
 - Application source: release `source-integrity.json` and packaged-file evidence
 - URL: `https://seuai.chat`
@@ -12,6 +12,24 @@
 - Workspace: `/home/SATA/WanglabAI/wanglab-harness`
 - Latest repair backup: `/home/SATA/WanglabAI/backups/reupgrade-0.8.0-20261006-233410`
 - Full migration backup: `/home/SATA/WanglabAI/backups/pre-0.8.0-20261005-002005`
+
+184649 repairs login/refresh draft startup without an added recovery RPC on
+healthy plain-draft creation or initialized-session paths. An exact owned native
+preset conflict restores the authoritative preset and retries create once under
+the same 25-second initialization budget; saved model aliases resolve through
+the authorized catalog. Matching cached draft models keep their synchronous
+fast path without a catalog lookup or thread dispatch. Matching initial failures
+use the existing resident
+iframe/rebind protocol with one automatic retry and bounded visible failure.
+The focused backend lane passed 216 cases with two existing fixture defects
+excluded; 33 frontend contract cases and 12 compiled-component Chromium cases
+passed. The production frontend build and 5,005 isolated/live packaged-file
+hashes passed. Only WebUI was replaced: the four worker containers, Executor and
+persistent mounts are retained without migration. Local/public versions match.
+This is focused first-entry verification, not complete GUI acceptance or a
+measured improvement of every production page-click. See
+`../audits/2026-10-12-login-refresh-bootstrap.md` and
+`/home/wanglab/.cache/wanglabai/builds/0.8.0-20261012-184649`.
 
 175119 removes shortcut badges from embedded fullscreen, split and close
 tooltips while retaining keyboard bindings and the measured 32px desktop/mobile

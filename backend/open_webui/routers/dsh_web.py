@@ -343,6 +343,7 @@ _WORKSPACE_FILE_MAX_BYTES = 50 * 1024 * 1024
 _FILE_REFERENCE_MAX_RESULTS = 20
 _DRAFT_CLEANUP_INTERVAL_SECONDS = 60.0
 _DSH_WEBSOCKET_HANDSHAKE_TIMEOUT_SECONDS = 12.0
+_DSH_DRAFT_INITIALIZATION_TIMEOUT_SECONDS = 25.0
 try:
     _DRAFT_TTL_SECONDS = max(
         300,
@@ -1261,6 +1262,15 @@ def _ephemeral_draft_context(
             state.get("image_options"),
         )
         _draft_contexts[key] = state
+    elif requested_model and requested_model != str(state["model_id"]):
+        authorized = _authorized_model_catalog(request, user)
+        model_id = _resolve_authorized_model_id(authorized, str(state["model_id"]))
+        if not model_id:
+            model_id = _resolve_authorized_model_id(authorized, requested_model)
+        if not model_id:
+            raise HTTPException(status_code=404, detail="WanglabAI chat model not found")
+        state["model_id"] = model_id
+        state["protocol"] = protocol_for_model(authorized[model_id])
     state["updated_at"] = time.time()
     model_id = str(state["model_id"])
     session = {
@@ -2308,9 +2318,14 @@ async def _resolve_scoped_surface_context(
     user,
     chat_id: str,
 ) -> DshChatContext:
-    """Resolve a surface once; only a new draft consumes request model data."""
+    """Keep catalog resolution off the event loop, retaining the warm draft fast path."""
 
-    if (str(user.id), chat_id) in _draft_contexts:
+    query = getattr(request, "query_params", {})
+    requested_model = str(query.get("model") or query.get("modelId") or "").strip()
+    draft = _draft_contexts.get((str(user.id), chat_id))
+    if isinstance(draft, dict) and (
+        not requested_model or requested_model == str(draft.get("model_id", ""))
+    ):
         return _resolve_chat_context(user, chat_id, request)
     return await asyncio.to_thread(_resolve_chat_context, user, chat_id, request)
 
@@ -3452,14 +3467,18 @@ async def _new_draft_mode_defaults(
             return None
     elif not any(isinstance(mode.get(domain), list) for domain in ("skills", "tools")):
         return None
-    # A process restart loses the draft's native marker.  Query this identity
-    # in durable storage before creation so adopting a cold draft preserves
-    # its recorded choices.  Ordinary defaults and historical chats skip this.
+    # Only account capability defaults require the pre-existing discovery RPC.
+    # Plain drafts recover durable choices only if native creation conflicts.
     catalog = await _target_rpc(
         target, "session.list", {"sessionIds": [context.harness_session_id]},
         rpc_id=f"wangh-draft-existing:{context.chat_id}:{uuid.uuid4().hex}",
     )
-    if catalog["items"]:
+    existing = next(
+        (item for item in catalog["items"]
+         if item.get("sessionId") == context.harness_session_id), None,
+    )
+    if existing is not None:
+        await _recover_draft_create_mode(target, user, context)
         return None
     # The scoped create route serializes this draft.  Keep the new-identity
     # fact until initialization succeeds, including when native create lands
@@ -3469,6 +3488,31 @@ async def _new_draft_mode_defaults(
         "session_id": context.harness_session_id, "mode_id": mode_id,
     }
     return mode_id
+
+
+async def _recover_draft_create_mode(target: DshProxyTarget, user, context: DshChatContext) -> None:
+    """Read authoritative native choices only when an existing draft needs recovery."""
+    projection = await _target_rpc(
+        target, "session.projections", {"sessionId": context.harness_session_id},
+        rpc_id=f"wangh-draft-projections:{context.chat_id}:{uuid.uuid4().hex}",
+    )
+    values = projection.get("values") if isinstance(projection, dict) else None
+    try:
+        preset = normalize_dsh_agent_preset(values.get("agentPreset") if isinstance(values, dict) else None)
+    except ValueError as error:
+        raise HTTPException(status_code=409, detail="WanglabAI conversation mode is unavailable") from error
+    mode_id = _session_agent_mode(context)
+    try:
+        if _wire_dsh_agent_preset(mode_id, user) != preset:
+            mode_id = preset
+    except ValueError:
+        mode_id = preset
+    draft = _draft_contexts[(str(user.id), context.chat_id)]
+    draft.update(agent_mode=mode_id, agent_preset=preset)
+    draft.pop("pending_mode_defaults", None)
+    _session_value(context.session, "context_state", {}).update(
+        agent_mode=mode_id, agent_preset=preset,
+    )
 
 
 def _rewrite_public_agent_preset_fields(
@@ -3845,7 +3889,9 @@ async def _select_initial_context_model(
     model_id = str(_session_value(context.session, "model_id") or "").strip()
     if not model_id:
         model_id = _chat_model_id(context.chat)
-    if model_id not in await asyncio.to_thread(_authorized_model_catalog, request, user):
+    authorized = await asyncio.to_thread(_authorized_model_catalog, request, user)
+    model_id = _resolve_authorized_model_id(authorized, model_id)
+    if not model_id:
         raise PermissionError("WanglabAI chat model is unavailable in DSH")
     selection_payload = {
         "sessionId": context.harness_session_id,
@@ -7215,6 +7261,31 @@ async def _proxy_http(
     *,
     context: Optional[DshChatContext] = None,
 ) -> Response:
+    draft = _draft_contexts.get((str(user.id), context.chat_id)) if context is not None else None
+    initial_create = (
+        path.strip("/") in {"api/session/create", "api/session.create"}
+        and isinstance(draft, dict)
+        and draft.get("native_harness_session_id") != context.harness_session_id
+    )
+    if not initial_create:
+        return await _proxy_http_impl(request, path, user, context=context)
+    try:
+        # Include discovery, durable recovery and model selection in one
+        # budget, leaving the embedding host time to receive a settled error.
+        async with asyncio.timeout(_DSH_DRAFT_INITIALIZATION_TIMEOUT_SECONDS):
+            return await _proxy_http_impl(request, path, user, context=context)
+    except asyncio.TimeoutError as error:
+        raise HTTPException(status_code=503, detail="WanglabAI conversation initialization timed out") from error
+
+
+async def _proxy_http_impl(
+    request: Request,
+    path: str,
+    user,
+    *,
+    context: Optional[DshChatContext] = None,
+    recovered_create: bool = False,
+) -> Response:
     # The trailing slash is part of DSH's /plugins/??... batch resource URL.
     wire_path = path.lstrip("/")
     if wire_path == "api/session/uploadFileBinary":
@@ -7269,6 +7340,13 @@ async def _proxy_http(
     normalized_envelope = None
     requested_agent_mode: str | None = None
     target: DshProxyTarget | None = None
+    initial_mode_defaults = None
+    draft = _draft_contexts.get((str(user.id), context.chat_id)) if context is not None else None
+    initial_draft_create = (
+        context is not None and path.strip("/") == "api/session.create"
+        and isinstance(draft, dict)
+        and draft.get("native_harness_session_id") != context.harness_session_id
+    )
     if context is None and path.strip("/") in {
         "api/session.prompt",
         "api/commands/execute",
@@ -7407,6 +7485,8 @@ async def _proxy_http(
                 # WangH only applies model-page visibility/display policy and
                 # translates the public alias at this wire edge.
                 target = await _ensure_model_catalog(request, user, context)
+                if normalized_path == "api/session.create" and not recovered_create:
+                    initial_mode_defaults = await _new_draft_mode_defaults(target, user, context)
                 draft = _draft_contexts.get((str(user.id), context.chat_id))
                 if (
                     normalized_path == "api/session.models"
@@ -7436,6 +7516,10 @@ async def _proxy_http(
             normalized_envelope = _normalize_scoped_rpc_envelope(
                 context, envelope, user
             )
+            if normalized_path == "api/session.create" and recovered_create:
+                normalized_envelope["payload"]["agentPreset"] = _wire_dsh_agent_preset(
+                    _session_agent_mode(context), user
+                )
             if (
                 envelope.get("method")
                 in {
@@ -7479,9 +7563,6 @@ async def _proxy_http(
             ),
             agent_session=context.session if context is not None else None,
         )
-    initial_mode_defaults = None
-    if context is not None and path.strip("/") == "api/session.create":
-        initial_mode_defaults = await _new_draft_mode_defaults(target, user, context)
     session = await _get_proxy_session()
     if wire_path == "api/settings/describe":
         # Embedded preferences come from the authenticated OpenWebUI account.
@@ -7508,6 +7589,11 @@ async def _proxy_http(
             ),
             allow_redirects=False,
             auto_decompress=decode_upstream,
+            **({"timeout": aiohttp.ClientTimeout(
+                total=_DSH_DRAFT_INITIALIZATION_TIMEOUT_SECONDS, connect=12,
+                sock_read=_DSH_DRAFT_INITIALIZATION_TIMEOUT_SECONDS,
+            )}
+               if initial_draft_create else {}),
         )
     except (aiohttp.ClientError, asyncio.TimeoutError) as error:
         if target.direct:
@@ -7559,6 +7645,18 @@ async def _proxy_http(
             except (UnicodeDecodeError, json.JSONDecodeError):
                 decoded = None
             result = decoded.get("result") if isinstance(decoded, dict) else None
+            error = result.get("error") if isinstance(result, dict) else None
+            if (
+                initial_draft_create and not recovered_create
+                and isinstance(result, dict) and result.get("ok") is False
+                and isinstance(error, dict) and error.get("code") == "agent-preset/conflict"
+                and isinstance(error.get("details"), dict)
+                and error["details"].get("sessionId") == context.harness_session_id
+            ):
+                await _recover_draft_create_mode(target, user, context)
+                return await _proxy_http_impl(
+                    request, wire_path, user, context=context, recovered_create=True,
+                )
             if isinstance(result, dict) and result.get("ok") is True:
                 try:
                     pending = _workspace_initialization(user, context)
@@ -9410,12 +9508,37 @@ async def dsh_web_chat_proxy(
     path: str,
     user=Depends(get_verified_user),
 ) -> Response:
+    draft = _draft_contexts.get((str(user.id), chat_id))
+    if (
+        _is_dsh_draft_id(chat_id)
+        and path.strip("/") in {"api/session/create", "api/session.create"}
+        and (
+            draft is None
+            or not draft.get("native_harness_session_id")
+            or draft.get("native_harness_session_id") != draft.get("harness_session_id")
+        )
+    ):
+        try:
+            # Bound ownership-lock queuing and context discovery as well as RPC work.
+            async with asyncio.timeout(_DSH_DRAFT_INITIALIZATION_TIMEOUT_SECONDS):
+                return await _dsh_web_chat_proxy_impl(request, chat_id, path, user)
+        except asyncio.TimeoutError as error:
+            raise HTTPException(status_code=503, detail="WanglabAI conversation initialization timed out") from error
+    return await _dsh_web_chat_proxy_impl(request, chat_id, path, user)
+
+
+async def _dsh_web_chat_proxy_impl(
+    request: Request,
+    chat_id: str,
+    path: str,
+    user=Depends(get_verified_user),
+) -> Response:
     context = await _resolve_scoped_surface_context(request, user, chat_id)
     if (
         ((str(user.id), chat_id) in _draft_contexts
          or (_is_dsh_draft_id(chat_id) and _session_value(context.session, "chat_id") in (None, "")))
         and path.strip("/") in {
-            "api/session/create", "api/session/modelCatalog", "api/session/selectModel"
+            "api/session/create", "api/session.create", "api/session/modelCatalog", "api/session/selectModel"
         }
     ):
         # Creation publishes the native session before its initial model is selected.
