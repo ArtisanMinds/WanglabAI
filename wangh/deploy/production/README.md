@@ -1,9 +1,9 @@
 # WanglabAI Production
 
-- Release: `0.8.0-20261012-223607`
-- DSH worker: `0.8.0-20261012-223607`
-- Frontend build: `0.8.0-20261012-223607`
-- Executor runtime: `0.8.0-20261007-203800`
+- Release: `0.8.0-20261013-224151`
+- DSH worker: `0.8.0-20261013-224151`
+- Frontend build: `0.8.0-20261013-224151`
+- New Executor runtime: `0.8.0-20261013-224151`
 - Application source: release `source-integrity.json` and packaged-file evidence
 - URL: `https://seuai.chat`
 - Host port: `3001`
@@ -12,6 +12,22 @@
 - Workspace: `/home/SATA/WanglabAI/wanglab-harness`
 - Latest repair backup: `/home/SATA/WanglabAI/backups/reupgrade-0.8.0-20261006-233410`
 - Full migration backup: `/home/SATA/WanglabAI/backups/pre-0.8.0-20261005-002005`
+
+224151 streams large native text reads through the existing signed Executor
+route, refreshes expanded file trees concurrently, parallelizes authorized
+Office metadata and joins model initialization before draft readiness. Redis
+auth outages retain credentials; browser teardown stops delayed callbacks;
+disconnected nonstream Responses requests cancel their upstream I/O. Two Pi
+argument/Anthropic error-result fixes are added to the existing pinned patch.
+New Executors receive raw streaming; retained Executors use the JSON fallback.
+The GUI unit lane passed 10,227 cases with one skipped. Focused real-image
+navigation passed all 18 measured actions with no provider prompts or browser
+errors. Cold first entry remains about 1.2 seconds and this run does not
+establish a broad click-to-ready speedup. Focused built Office/Excel and
+upload/read assertions passed, while inherited UI/policy goldens still fail;
+the full browser suite is not marked passed. Packaging includes the complete
+backend, Host and runtime changes and retains prior hashed assets. Evidence
+and limits are recorded in `../audits/2026-10-13-files-loading-and-upstream.md`.
 
 223607 restores rich equation copying from rendered Markdown file previews.
 File preview selection and formula click reuse the existing clipboard HTML

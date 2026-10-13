@@ -38,7 +38,7 @@
 	import 'tippy.js/dist/tippy.css';
 
 	import { getBackendConfig, getVersion } from '$lib/apis';
-	import { getSessionUser, userSignOut } from '$lib/apis/auths';
+	import { getSessionUser, SessionUserRequestError, userSignOut } from '$lib/apis/auths';
 	import { getAllTags } from '$lib/apis/chats';
 
 	import { WEBUI_BASE_URL, WEBUI_BUILD_HASH } from '$lib/constants';
@@ -80,6 +80,8 @@
 
 	let loaded = false;
 	let tokenTimer = null;
+	const startupController = new AbortController();
+	const mountedCleanups = [];
 
 	let showRefresh = false;
 
@@ -105,8 +107,10 @@
 		});
 
 		_socket.on('connect', async () => {
+			if (startupController.signal.aborted) return;
 			console.log('connected', _socket.id);
 			const res = await getVersion(localStorage.token);
+			if (startupController.signal.aborted) return;
 
 			const deploymentId = res?.deployment_id ?? null;
 			const buildHash = res?.build_hash ?? null;
@@ -298,6 +302,11 @@
 		document.addEventListener('touchstart', touchstartHandler);
 		document.addEventListener('touchmove', touchmoveHandler, { passive: false });
 		document.addEventListener('touchend', touchendHandler);
+		mountedCleanups.push(() => {
+			document.removeEventListener('touchstart', touchstartHandler);
+			document.removeEventListener('touchmove', touchmoveHandler);
+			document.removeEventListener('touchend', touchendHandler);
+		});
 
 		if (typeof window !== 'undefined') {
 			if (window.applyTheme) {
@@ -309,6 +318,7 @@
 			const info = await window.electronAPI.send({
 				type: 'app:info'
 			});
+			if (startupController.signal.aborted) return;
 
 			if (info) {
 				isApp.set(true);
@@ -317,6 +327,7 @@
 				const data = await window.electronAPI.send({
 					type: 'app:data'
 				});
+				if (startupController.signal.aborted) return;
 
 				if (data) {
 					appData.set(data);
@@ -345,6 +356,7 @@
 
 		// Add event listener for visibility state changes
 		document.addEventListener('visibilitychange', handleVisibilityChange);
+		mountedCleanups.push(() => document.removeEventListener('visibilitychange', handleVisibilityChange));
 
 		// Call visibility change handler initially to set state on load
 		handleVisibilityChange();
@@ -361,14 +373,20 @@
 			}
 		};
 		window.addEventListener('resize', onResize);
+		mountedCleanups.push(() => window.removeEventListener('resize', onResize));
 
-		user.subscribe(async (value) => {
+		mountedCleanups.push(user.subscribe(async (value) => {
+			if (startupController.signal.aborted) return;
 			if (value) {
 				$socket?.off('events', chatEventHandler);
 
 				$socket?.on('events', chatEventHandler);
 
-				const userSettings = await getUserSettings(localStorage.token);
+				const userSettings = await getUserSettings(localStorage.token).catch((error) => {
+					console.error('Error reading user settings:', error);
+					return null;
+				});
+				if (startupController.signal.aborted) return;
 				if (userSettings) {
 					settings.set(userSettings.ui);
 				} else {
@@ -385,10 +403,13 @@
 			} else {
 				$socket?.off('events', chatEventHandler);
 			}
-		});
+		}));
 
 		// Start independent authentication now; report its outcome after i18n is ready.
-		const readSessionUser = (token) => getSessionUser(token).then(
+		const readSessionUser = (token) => getSessionUser(token, {
+			signal: startupController.signal,
+			retryUnavailable: true
+		}).then(
 			(sessionUser) => ({ sessionUser }),
 			(error) => ({ sessionUser: null, error })
 		);
@@ -401,12 +422,14 @@
 		} catch (error) {
 			console.error('Error loading backend config:', error);
 		}
+		if (startupController.signal.aborted) return;
 		// Initialize i18n even if we didn't get a backend config,
 		// so `/error` can show something that's not `undefined`.
 
 		initI18n(localStorage?.locale);
 		if (!localStorage.locale) {
 			const languages = await getLanguages();
+			if (startupController.signal.aborted) return;
 			const browserLanguages = navigator.languages
 				? navigator.languages
 				: [navigator.language || navigator.userLanguage];
@@ -424,6 +447,7 @@
 
 			if ($config) {
 				await setupSocket($config.features?.enable_websocket ?? true);
+				if (startupController.signal.aborted) return;
 
 				const currentUrl = `${window.location.pathname}${window.location.search}`;
 				const encodedUrl = encodeURIComponent(currentUrl);
@@ -433,6 +457,7 @@
 					const result = await (localStorage.token === sessionUserToken
 						? sessionUserRequest
 						: readSessionUser(localStorage.token));
+					if (startupController.signal.aborted) return;
 					if (result && 'error' in result) toast.error(`${result.error}`);
 					const sessionUser = result?.sessionUser ?? null;
 
@@ -450,10 +475,12 @@
 								console.error('Error refreshing backend config:', error);
 							}
 						}
-					} else {
-						// Redirect Invalid Session User to /auth Page
+					} else if (result?.error instanceof SessionUserRequestError &&
+						[401, 403].includes(result.error.status)) {
 						localStorage.removeItem('token');
 						await goto(`/auth?redirect=${encodedUrl}`);
+					} else {
+						await goto('/error');
 					}
 				} else {
 					// Don't redirect if we're already on the auth page
@@ -500,16 +527,13 @@
 			loaded = true;
 		}
 
-		return () => {
-			window.removeEventListener('resize', onResize);
-			document.removeEventListener('touchstart', touchstartHandler);
-			document.removeEventListener('touchmove', touchmoveHandler);
-			document.removeEventListener('touchend', touchendHandler);
-			document.removeEventListener('visibilitychange', handleVisibilityChange);
-		};
 	});
 
 	onDestroy(() => {
+		startupController.abort();
+		for (const cleanup of mountedCleanups.splice(0)) cleanup();
+		if (tokenTimer) clearInterval(tokenTimer);
+		if (heartbeatInterval) clearInterval(heartbeatInterval);
 		bc.close();
 		resetChatState();
 	});

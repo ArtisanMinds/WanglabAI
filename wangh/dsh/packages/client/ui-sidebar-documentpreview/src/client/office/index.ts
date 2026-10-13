@@ -79,12 +79,16 @@ export function apply(ctx: Context, config: Config['office']): void {
     }
     const createCache = () => new OfficePreviewCache(
       async (file, signal) => {
-        const authorized = await scope.remote.workspaceFiles.readBytes(
-          file.sessionId, file.path, { range: { offset: 0, length: 1 } }, signal,
-        )
+        const [probe, source] = await Promise.allSettled([
+          scope.remote.workspaceFiles.readBytes(file.sessionId, file.path, { range: { offset: 0, length: 1 } }, signal),
+          scope.remote.workspaceFiles.stat(file.sessionId, file.path, signal),
+        ])
         signal.throwIfAborted()
+        if (probe.status === 'rejected') throw probe.reason
+        const authorized = probe.value
         if (!authorized.ok) return authorized
-        const metadata = await scope.remote.workspaceFiles.stat(file.sessionId, file.path, signal)
+        if (source.status === 'rejected') throw source.reason
+        const metadata = source.value
         if (metadata.ok && (authorized.value.absolutePath !== metadata.value.absolutePath
           || authorized.value.version !== metadata.value.version)) {
           throw new Error(t('changed'))

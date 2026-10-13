@@ -27,6 +27,33 @@ const pdf = new Uint8Array([37, 80, 68, 70])
 const source = { absolutePath: '/report.docx', version: 'v1', offset: 0, eof: true, bytes: 4, data: pdf }
 const converted = { ok: true as const, value: { ...source, generation, missingFonts: ['Missing Serif'] } }
 
+it('checks renderer generation, read permission and source version in one round before conversion', async () => {
+  const h = await harness()
+  vi.useFakeTimers()
+  const delayed = <T,>(value: T): Promise<T> => new Promise(resolve => { setTimeout(() => { resolve(value) }, 80) })
+  h.rendererGeneration.mockImplementation(() => delayed({ ok: true, value: generation }))
+  h.readBytes.mockImplementation(() => delayed({ ok: true, value: { ...source, data: pdf.subarray(0, 1), eof: false } }))
+  h.stat.mockImplementation(() => delayed({ ok: true, value: source }))
+  h.render.mockImplementation(() => delayed(converted))
+  const started = Date.now()
+  const pending = h.read()
+  try {
+    expect(h.rendererGeneration).toHaveBeenCalledOnce()
+    expect(h.readBytes).toHaveBeenCalledOnce()
+    expect(h.stat).toHaveBeenCalledOnce()
+    expect(h.render).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(80)
+    expect(h.render).toHaveBeenCalledOnce()
+    await vi.advanceTimersByTimeAsync(80)
+    expect(await pending).toEqual(converted)
+    expect(Date.now() - started).toBe(160)
+  } finally {
+    await vi.runAllTimersAsync()
+    await h.close()
+    vi.useRealTimers()
+  }
+})
+
 it('retains Office view state across remounts and releases it on tab close or plugin disposal', async () => {
   const h = await harness()
   const first = 'first' as TabId
@@ -144,7 +171,7 @@ it('shows configuration guidance when the Host exposes no Office HTTP endpoint',
     const failure = new RemoteError('gateway/internal', 'transport failure for /api/officeToPdf/generation: HTTP 404', {})
     h.rendererGeneration.mockResolvedValueOnce({ ok: false, error: failure })
     await expect(h.read()).rejects.toMatchObject({ message: en.unavailable, cause: failure })
-    expect(h.readBytes).not.toHaveBeenCalled()
+    expect(h.readBytes).toHaveBeenCalledOnce()
     expect(h.render).not.toHaveBeenCalled()
   } finally { await h.close() }
 })
@@ -157,18 +184,18 @@ it('refuses Client cached bytes when metadata still succeeds but the read probe 
     h.readBytes.mockResolvedValueOnce({ ok: false, error: new RemoteError('gateway/internal', failure.message, {}) })
     expect(await h.read()).toMatchObject({ ok: false, error: { code: 'gateway/internal', message: failure.message } })
     expect(h.render).toHaveBeenCalledOnce()
-    expect(h.stat).toHaveBeenCalledOnce()
+    expect(h.stat).toHaveBeenCalledTimes(2)
   } finally { await h.close() }
 })
 
-it('returns a declared authorization failure without consulting metadata or cached bytes', async () => {
+it('returns a declared authorization failure without using cached bytes', async () => {
   const h = await harness()
   try {
     await h.read()
     const denied = { ok: false as const, error: new RemoteError('workspace-file/not-found', 'File missing', { path: file.path }) }
     h.readBytes.mockResolvedValueOnce(denied)
     expect(await h.read()).toMatchObject(denied)
-    expect(h.stat).toHaveBeenCalledOnce()
+    expect(h.stat).toHaveBeenCalledTimes(2)
     expect(h.render).toHaveBeenCalledOnce()
   } finally { await h.close() }
 })

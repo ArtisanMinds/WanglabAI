@@ -1,8 +1,7 @@
 diff --git a/dist/api/anthropic-messages.js b/dist/api/anthropic-messages.js
-index e1538a5dfcf2225da9dc3ec622576564ee7c8530..abb8f990d680ee247708ca774a467fc5774e28b0 100644
 --- a/dist/api/anthropic-messages.js
 +++ b/dist/api/anthropic-messages.js
-@@ -500,7 +500,6 @@ export const stream = (model, context, options) => {
+@@ -507,7 +507,6 @@
                          const block = blocks[index];
                          if (block && block.type === "toolCall") {
                              block.partialJson += event.delta.partial_json;
@@ -10,6 +9,23 @@ index e1538a5dfcf2225da9dc3ec622576564ee7c8530..abb8f990d680ee247708ca774a467fc5
                              stream.push({
                                  type: "toolcall_delta",
                                  contentIndex: index,
+@@ -928,10 +927,15 @@
+     return id.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 64);
+ }
+ function convertToolResult(msg) {
++    const content = msg.isError
++        ? msg.content.map((block) => block.type === "image"
++            ? { type: "text", text: "[image omitted: error tool results cannot contain images]" }
++            : block)
++        : msg.content;
+     return {
+         type: "tool_result",
+         tool_use_id: msg.toolCallId,
+-        content: convertContentBlocks(msg.content),
++        content: convertContentBlocks(content),
+         is_error: msg.isError,
+     };
+ }
 diff --git a/dist/api/bedrock-converse-stream.js b/dist/api/bedrock-converse-stream.js
 index 6bc6312906ec3d75f31d190994d21c87f1d0767d..7ff68fb60c3c1d9e3e7d2d2df8d4619593a67335 100644
 --- a/dist/api/bedrock-converse-stream.js
@@ -71,3 +87,13 @@ index 5b9cb1680c47083a9a36eefa93124c67c750fd42..dc5a43ebd801fa6d4b7897c3739b588d
                  break;
              }
              case "toolcall_end":
+diff --git a/dist/utils/json-parse.js b/dist/utils/json-parse.js
+--- a/dist/utils/json-parse.js
++++ b/dist/utils/json-parse.js
+@@ -1,5 +1,5 @@
+ import { parse as partialParse } from "partial-json";
+-const VALID_JSON_ESCAPES = new Set(['"', "\\", "/", "b", "f", "n", "r", "t", "u"]);
++const VALID_JSON_ESCAPES = new Set(['"', "\\", "/", "b", "f", "n", "r", "t"]);
+ function isControlCharacter(char) {
+     const codePoint = char.codePointAt(0);
+     return codePoint !== undefined && codePoint >= 0x00 && codePoint <= 0x1f;

@@ -5,11 +5,11 @@ import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
 import { createClientTest, webApp, type TestClient } from '@deepseek-ai/dsh-client-test-runtime/src/assembly/index.ts'
 import { ok, type RemoteMock } from '@deepseek-ai/dsh-remote-mock'
 import { RemoteStreamCarrierError } from '@deepseek-ai/dsh-api-gateway/client'
-import { RemoteError } from '@deepseek-ai/dsh-typert-protocol'
+import { RemoteError, type RemoteResult } from '@deepseek-ai/dsh-typert-protocol'
 import { SESSION_FORMAT_VERSION, SessionId } from '@deepseek-ai/dsh-session/types'
 import type { IWorkspaces } from '@deepseek-ai/dsh-api-workspace-controller/client'
 import type { ClientRemote } from '@deepseek-ai/dsh-api-remotes/client'
-import type { SessionFollowFrame } from '@deepseek-ai/dsh-api-session-controller/types'
+import type { SessionFollowFrame, SessionListValue } from '@deepseek-ai/dsh-api-session-controller/types'
 import { UiWorkspaceService } from '../src/client/navigation.ts'
 
 const it = createClientTest({ roster: webApp.closure(['@deepseek-ai/dsh-api-session-controller']) })
@@ -56,6 +56,34 @@ function metadata(requestId: string, root = '/workspace/chat'): void {
     data: { type: 'wangh:dsh:chat-rebind', requestId, basePath: '/same-chat', sessionId: ID,
       workspaceRoot: root, modelId: 'same-model', workspace: { chatId: 'same-chat', sessionId: ID, chatPath: '/c/same-chat', root } } }))
 }
+
+it('opens the forwarded history row before the shared native list response completes', async ({ mock, start }) => {
+  const postMessage = embeddedHistory(mock)
+  const discovery = Promise.withResolvers<RemoteResult<SessionListValue>>()
+  mock.remote.session.list.mockReturnValue(discovery.promise)
+  mock.stream('session/follow', (_args, stream) => { stream.push(snapshot()) })
+  const client = await start()
+  navigate(client)
+  await client.flush()
+  expect(mock.remote.session.list).toHaveBeenCalledOnce()
+  expect(mock.log.streams('session/follow')).toHaveLength(0)
+  expect(postMessage).not.toHaveBeenCalled()
+  mock.streams.push('$events', { type: 'emit', event: 'api-session/added', args: [{
+    sessionId: ID, updatedAt: 1, running: false, blank: false, agentAvailable: true,
+  }] })
+  await mock.streams.drained('$events')
+  await vi.waitFor(() => { expect(postMessage).toHaveBeenCalledWith({ type: 'wangh:dsh:ready', sessionId: ID,
+    workspaceRoot: '/workspace/chat' }, window.location.origin) })
+  const binding = client.ctx.sessions.binding(ID)
+  expect(binding?.session.getSnapshot().openState).toBe('open')
+  expect(mock.remote.session.create).not.toHaveBeenCalled()
+  expect(mock.log.streams('session/follow')).toHaveLength(1)
+  discovery.resolve(ok({ items: [] }))
+  await client.flush()
+  expect(client.ctx.sessions.binding(ID)).toBe(binding)
+  expect(client.ctx.sessions.list.getSnapshot().ids).toContain(ID)
+  expect(mock.remote.session.list).toHaveBeenCalledOnce()
+}, 60_000)
 
 it('awaits the existing resident follow replacement before reference readiness and reconnect ACK', async ({ mock, start }) => {
   const postMessage = embeddedHistory(mock)

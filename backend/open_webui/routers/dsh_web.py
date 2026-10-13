@@ -3855,16 +3855,19 @@ async def _ensure_model_catalog(
     request: Request,
     user,
     context: DshChatContext,
+    *,
+    target: DshProxyTarget | None = None,
 ) -> DshProxyTarget:
     """Refresh policy rows and register their selectable native DSH routes."""
 
-    target = await _resolve_target(
-        request,
-        user,
-        context_id=context.terminal_context_id,
-        affinity_key=context.harness_session_id,
-        agent_session=context.session,
-    )
+    if target is None:
+        target = await _resolve_target(
+            request,
+            user,
+            context_id=context.terminal_context_id,
+            affinity_key=context.harness_session_id,
+            agent_session=context.session,
+        )
     try:
         await _sync_managed_model_routes(
             request,
@@ -6254,7 +6257,8 @@ async def _open_scoped_workspace_download(request, user, context, path, *, metho
             **({"preview": "true"} if preview else {}),
         })), headers={**root.headers, "X-Session-Id": terminal_id,
             **({"Range": byte_range} if byte_range is not None else {})},
-            timeout=aiohttp.ClientTimeout(total=None, connect=15, sock_read=60), allow_redirects=False)
+            # Conversion can queue for 10 seconds before its 60-second process deadline.
+            timeout=aiohttp.ClientTimeout(total=None, connect=15, sock_read=90 if preview else 60), allow_redirects=False)
 
     upstream = await open_file(target)
     if target.direct and upstream.status in {401, 403}:
@@ -6334,6 +6338,9 @@ async def _proxy_office_resource(request, user, context, envelope):
             "generation": generation, "missingFonts": []}, converted)
         converted = None
         return response
+    except (asyncio.TimeoutError, aiohttp.ClientError) as error:
+        return _rpc_error(rpc_id, code="document-render/failed", message="Document preview failed",
+            details={"reason": "timeout" if isinstance(error, asyncio.TimeoutError) else "unavailable"})
     finally:
         for upstream in (source, converted, check):
             if upstream is not None:
@@ -7286,6 +7293,29 @@ async def _proxy_http_impl(
     context: Optional[DshChatContext] = None,
     recovered_create: bool = False,
 ) -> Response:
+    catalog_tasks = []
+    try:
+        return await _proxy_http_request(
+            request, path, user, context=context,
+            recovered_create=recovered_create, catalog_tasks=catalog_tasks,
+        )
+    finally:
+        for task in catalog_tasks:
+            if not task.done():
+                task.cancel()
+        if catalog_tasks:
+            await asyncio.gather(*catalog_tasks, return_exceptions=True)
+
+
+async def _proxy_http_request(
+    request: Request,
+    path: str,
+    user,
+    *,
+    context: Optional[DshChatContext] = None,
+    recovered_create: bool = False,
+    catalog_tasks: list[asyncio.Task],
+) -> Response:
     # The trailing slash is part of DSH's /plugins/??... batch resource URL.
     wire_path = path.lstrip("/")
     if wire_path == "api/session/uploadFileBinary":
@@ -7340,6 +7370,7 @@ async def _proxy_http_impl(
     normalized_envelope = None
     requested_agent_mode: str | None = None
     target: DshProxyTarget | None = None
+    catalog_task = None
     initial_mode_defaults = None
     draft = _draft_contexts.get((str(user.id), context.chat_id)) if context is not None else None
     initial_draft_create = (
@@ -7484,7 +7515,20 @@ async def _proxy_http_impl(
                 # DSH owns catalog capabilities and selection validation.
                 # WangH only applies model-page visibility/display policy and
                 # translates the public alias at this wire edge.
-                target = await _ensure_model_catalog(request, user, context)
+                if normalized_path == "api/session.create":
+                    target = await _resolve_target(
+                        request, user, context_id=context.terminal_context_id,
+                        affinity_key=context.harness_session_id,
+                        agent_session=context.session,
+                    )
+                    # Native creation installs identity, preset and permissions;
+                    # it does not resolve managed model routes until selection.
+                    catalog_task = asyncio.create_task(_ensure_model_catalog(
+                        request, user, context, target=target,
+                    ))
+                    catalog_tasks.append(catalog_task)
+                else:
+                    target = await _ensure_model_catalog(request, user, context)
                 if normalized_path == "api/session.create" and not recovered_create:
                     initial_mode_defaults = await _new_draft_mode_defaults(target, user, context)
                 draft = _draft_contexts.get((str(user.id), context.chat_id))
@@ -7640,6 +7684,8 @@ async def _proxy_http_impl(
         if path.strip("/") == "api/llm.models":
             body = await asyncio.to_thread(_project_llm_models_response, body, request, user, context)
         elif path.strip("/") == "api/session.create":
+            if catalog_task is not None:
+                await catalog_task
             try:
                 decoded = json.loads(body.decode("utf-8"))
             except (UnicodeDecodeError, json.JSONDecodeError):

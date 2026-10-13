@@ -17,7 +17,7 @@ async def test_workspace_retarget_carries_existing_catalog_scope_off_event_loop(
 
     owner_thread = threading.get_ident()
     user = SimpleNamespace(id="owner-a")
-    context = SimpleNamespace(chat_id="chat-a")
+    context = _model_context()
     request = SimpleNamespace()
 
     async def resolve(*_args):
@@ -357,6 +357,7 @@ def test_warm_draft_catalog_lookup_keeps_initial_deadline_responsive(monkeypatch
         "workspace_folder_id": None, "workspace_root": "/home/user/workspace/owned",
         "harness_session_id": "native-owned", "agent_mode": "standard",
         "agent_preset": "standard",
+        "updated_at": dsh_web.time.time(),
     }
     monkeypatch.setattr(dsh_web, "_draft_contexts", {(user.id, route): state})
     monkeypatch.setattr(dsh_web, "_DSH_DRAFT_INITIALIZATION_TIMEOUT_SECONDS", 0.05)
@@ -455,7 +456,7 @@ def test_initial_draft_budget_covers_complete_recovery(monkeypatch, stage):
         context_id="default", direct=False,
     )
 
-    async def ensure(*_args):
+    async def ensure(*_args, **_kwargs):
         return target
 
     class Response:
@@ -480,6 +481,7 @@ def test_initial_draft_budget_covers_complete_recovery(monkeypatch, stage):
         return Proxy()
 
     monkeypatch.setattr(dsh_web, "_ensure_model_catalog", ensure)
+    monkeypatch.setattr(dsh_web, "_resolve_target", ensure)
     monkeypatch.setattr(dsh_web, "_target_rpc", rpc)
     monkeypatch.setattr(dsh_web, "_get_proxy_session", proxy)
     monkeypatch.setattr(dsh_web, "_select_initial_context_model", stalled)
@@ -596,7 +598,7 @@ def test_plain_draft_recovers_only_owned_preset_conflict_without_normal_rpcs(mon
         policy_id="policy-a", context_id="default", direct=False)
     forwarded, queried, selected = [], [], []
 
-    async def ensure(*_args):
+    async def ensure(*_args, **_kwargs):
         return target
 
     async def rpc(_target, method, payload, *, rpc_id):
@@ -641,6 +643,7 @@ def test_plain_draft_recovers_only_owned_preset_conflict_without_normal_rpcs(mon
         return Proxy()
 
     monkeypatch.setattr(dsh_web, "_ensure_model_catalog", ensure)
+    monkeypatch.setattr(dsh_web, "_resolve_target", ensure)
     monkeypatch.setattr(dsh_web, "_target_rpc", rpc)
     monkeypatch.setattr(dsh_web, "_select_initial_context_model", select)
     monkeypatch.setattr(dsh_web, "_get_proxy_session", proxy)
@@ -1940,6 +1943,7 @@ def test_terminal_lease_sets_scoped_cwd_and_deletes_on_close(monkeypatch):
         dsh_web, "_resolve_chat_context", lambda *_args, **_kwargs: context
     )
     monkeypatch.setattr(dsh_web, "_materialize_dsh_draft", materialize)
+    monkeypatch.setattr(dsh_web.Agents, "get_draft_session_by_route_id", lambda *_args: context.session)
     monkeypatch.setattr(dsh_web, "_resolve_terminal_target", resolve_target)
     monkeypatch.setattr(dsh_web, "_delete_terminal", delete_terminal)
     monkeypatch.setattr(dsh_web, "_terminal_http", terminal_http)
@@ -2423,6 +2427,158 @@ def test_initial_model_selection_does_not_retry_a_rejected_selection(monkeypatch
 
     assert len(calls) == 1
     assert "reasoningEffort" not in calls[0][1]
+
+
+@pytest.mark.parametrize("saved_defaults,outcome", [
+    (False, "healthy"), (True, "healthy"), (True, "model-failure"),
+    (True, "capability-failure"), (False, "catalog-transient"),
+    (True, "cancel"), (False, "upstream-failure"),
+])
+def test_draft_create_overlaps_catalog_but_waits_for_model_and_capabilities(
+    monkeypatch, saved_defaults, outcome,
+):
+    context = _model_context()
+    context.session.id = None
+    user = _user()
+    user.settings = ({"wangh": {"agent_modes": {
+        "capability_defaults": {"minimal": {"search": True}},
+    }}} if saved_defaults else {})
+    draft = {"harness_session_id": context.harness_session_id, "model_id": "flash-alias"}
+    monkeypatch.setattr(dsh_web, "_draft_contexts", {(user.id, context.chat_id): draft})
+    model = {"id": "flash-alias", "urlIdx": 1, "api_type": "responses"}
+    request = _request({"flash-alias": model})
+    request.method, request.headers, request.url = "POST", {}, SimpleNamespace(query="")
+    request_body = json.dumps({"type": "client-request", "rpcId": "parallel-create",
+        "method": "session/create", "payload": {"args": {"request": {}}}}).encode()
+    request.body = lambda: asyncio.sleep(0, result=request_body)
+    target = dsh_web.DshProxyTarget(base_url="http://dsh.test", headers={}, connection={},
+        policy_id="policy-a", context_id="default", direct=False)
+
+    async def exercise():
+        entered = {stage: asyncio.Event() for stage in ("catalog", "create", "model", "capabilities")}
+        release = {stage: asyncio.Event() for stage in entered}
+        settled = set()
+        calls = []
+        create_read = asyncio.Event()
+
+        async def wait(stage):
+            entered[stage].set()
+            try:
+                await release[stage].wait()
+            finally:
+                settled.add(stage)
+
+        async def resolve(*_args, **_kwargs):
+            calls.append("target")
+            return target
+
+        async def sync(_request, _user, _context, *, target):
+            await wait("catalog")
+            if outcome == "catalog-transient":
+                raise RuntimeError("temporary settings reconciliation failure")
+
+        async def rpc(_target, method, payload, *, rpc_id):
+            calls.append(method)
+            if method == "session.list":
+                return {"items": []}
+            if method == "session.selectModel":
+                assert "catalog" in settled
+                assert payload == {"sessionId": context.harness_session_id,
+                    "provider": dsh_web.managed_dsh_provider_name("flash-alias"), "model": "flash-alias"}
+                await wait("model")
+                if outcome == "model-failure":
+                    raise RuntimeError("model selection rejected")
+                return {"selected": payload}
+            if method == "tool.list":
+                return {"tools": [{"name": "read", "required": True},
+                    {"name": "web_search", "group": "search", "enabled": False}]}
+            assert method == "tool.select"
+            assert payload["tools"] == ["read", "web_search"]
+            await wait("capabilities")
+            if outcome == "capability-failure":
+                raise RuntimeError("capability selection rejected")
+            return payload
+
+        class Upstream:
+            status = 200
+            headers = {"content-type": "application/json"}
+
+            async def read(self):
+                create_read.set()
+                return json.dumps({"rpcId": "parallel-create", "result": {
+                    "ok": True, "value": {"sessionId": context.harness_session_id},
+                }}).encode()
+
+            def release(self):
+                pass
+
+        class Proxy:
+            async def request(self, *_args, **kwargs):
+                forwarded = json.loads(kwargs["data"])["payload"]["args"]["request"]
+                assert forwarded["sessionId"] == context.harness_session_id
+                assert forwarded["agentPreset"] == "minimal"
+                assert forwarded["permissionPreset"] == "workspace-write"
+                await wait("create")
+                if outcome == "upstream-failure":
+                    raise dsh_web.aiohttp.ClientConnectionError("create transport failed")
+                return Upstream()
+
+        async def proxy():
+            return Proxy()
+
+        monkeypatch.setattr(dsh_web, "_resolve_target", resolve)
+        monkeypatch.setattr(dsh_web, "_sync_managed_model_routes", sync)
+        monkeypatch.setattr(dsh_web, "_target_rpc", rpc)
+        monkeypatch.setattr(dsh_web, "_get_proxy_session", proxy)
+        task = asyncio.create_task(dsh_web._proxy_http(request, "api/session/create", user, context=context))
+        try:
+            await asyncio.wait_for(entered["catalog"].wait(), 1)
+            await asyncio.wait_for(entered["create"].wait(), 1)
+            assert not entered["model"].is_set()
+            assert not task.done()
+            assert calls.count("target") == 1
+            if outcome == "cancel":
+                task.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await task
+                assert {"catalog", "create"} <= settled
+                assert "native_harness_session_id" not in draft
+                return
+            release["create"].set()
+            if outcome == "upstream-failure":
+                with pytest.raises(HTTPException) as unavailable:
+                    await task
+                assert unavailable.value.status_code == 503
+                assert "catalog" in settled
+                assert not entered["model"].is_set()
+                assert "native_harness_session_id" not in draft
+                return
+            await asyncio.wait_for(create_read.wait(), 1)
+            assert not entered["model"].is_set()
+            assert not task.done()
+            release["catalog"].set()
+            await asyncio.wait_for(entered["model"].wait(), 1)
+            assert "native_harness_session_id" not in draft
+            assert not task.done()
+            release["model"].set()
+            if saved_defaults and outcome != "model-failure":
+                await asyncio.wait_for(entered["capabilities"].wait(), 1)
+                assert "native_harness_session_id" not in draft
+                assert not task.done()
+                release["capabilities"].set()
+            response = await task
+            failed = outcome in {"model-failure", "capability-failure"}
+            assert json.loads(response.body)["result"]["ok"] is not failed
+            assert ("native_harness_session_id" in draft) is not failed
+            assert ("pending_mode_defaults" in draft) is (saved_defaults and failed)
+            if outcome == "model-failure":
+                assert not entered["capabilities"].is_set()
+        finally:
+            if not task.done():
+                task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    asyncio.run(exercise())
 
 
 @pytest.mark.parametrize("kind", ["fresh", "resumed", "resumed-initialized", "history", "restored", "native-defaults", "custom", "retry", "retry-custom", "retry-restarted"])

@@ -91,8 +91,10 @@ export class OfficePreviewCache {
     signal = AbortSignal.any([signal, this.lifetime.signal])
     signal.throwIfAborted()
     const query = ++this.generationQuery
-    const generation = await this.currentGeneration(signal)
+    const [renderer, source] = await Promise.allSettled([this.currentGeneration(signal), this.stat(file, signal)])
     signal.throwIfAborted()
+    if (renderer.status === 'rejected') throw renderer.reason
+    const generation = renderer.value
     if (!generation.ok) return generation
     if (query < this.acceptedQuery && generation.value !== this.generation) throw this.superseded
     this.acceptedQuery = Math.max(query, this.acceptedQuery)
@@ -103,8 +105,8 @@ export class OfficePreviewCache {
       for (const pending of this.pending.values()) pending.controller.abort(this.superseded)
       this.pending.clear()
     }
-    const metadata = await this.stat(file, signal)
-    signal.throwIfAborted()
+    if (source.status === 'rejected') throw source.reason
+    const metadata = source.value
     if (!metadata.ok) return metadata
     if (generation.value !== this.generation) throw this.superseded
     const key = JSON.stringify([generation.value, file.sessionId, metadata.value.absolutePath, metadata.value.version])

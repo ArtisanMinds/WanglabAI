@@ -39,6 +39,23 @@ async function collect(events: AsyncIterable<AssistantMessageEvent>): Promise<{ 
 const context = normalizeContext({ messages: [{ role: 'user', content: 'hi', timestamp: 0 }] })
 
 describe('streamed tool-call arguments (patched pi-ai)', () => {
+  it('retains LaTeX invalid unicode escapes and the arguments after them', async () => {
+    const malformed = String.raw`{"file_path":"paper.tex","content":"\usepackage{amsmath}\n\u4f60\u597d","after":42}`
+    const server = await mockServer([{ events: [
+      JSON.stringify({ choices: [{
+        delta: {
+          role: 'assistant',
+          tool_calls: [{ index: 0, id: 'call_1', type: 'function', function: { name: 'write', arguments: malformed } }],
+        },
+        index: 0, finish_reason: null,
+      }] }),
+      '{"choices":[{"delta":{},"index":0,"finish_reason":"tool_calls"}]}',
+      '[DONE]',
+    ] }])
+    const { final } = await collect(streamCompletions(model('openai-completions', server.url), context, { apiKey: 'test-key' }))
+    expect(final).toEqual({ file_path: 'paper.tex', content: '\\usepackage{amsmath}\n你好', after: 42 })
+  })
+
   it('openai-completions parses arguments once, at the end of the call', async () => {
     const server = await mockServer([{ events: [
       JSON.stringify({ choices: [{

@@ -2587,6 +2587,44 @@ def _anthropic_relay_payload(form_data: dict, upstream_model: str) -> dict:
     return payload
 
 
+async def _relay_while_connected(request: Request, operation):
+    """Cancel owned relay I/O on disconnect and join the receive watcher."""
+    disconnected = False
+    failure: BaseException | None = None
+    result = None
+
+    async with anyio.create_task_group() as tasks:
+        async def watch_disconnect():
+            nonlocal disconnected
+            # FastAPI has already consumed the JSON request body. Waiting for
+            # the next ASGI message observes disconnect without polling or a
+            # deadline that would delay a healthy provider response.
+            while True:
+                message = await request.receive()
+                if message["type"] == "http.disconnect":
+                    disconnected = True
+                    tasks.cancel_scope.cancel()
+                    return
+
+        tasks.start_soon(watch_disconnect)
+        try:
+            # Keep post/read in the calling task so a response cannot be lost
+            # between a child task finishing and transferring its ownership.
+            result = await operation()
+        except BaseException as exc:
+            # Re-raise outside the task group to preserve upstream exceptions
+            # instead of wrapping them in an ExceptionGroup.
+            failure = exc
+        finally:
+            tasks.cancel_scope.cancel()
+
+    if failure is not None:
+        raise failure
+    if disconnected:
+        raise asyncio.CancelledError
+    return result
+
+
 async def _harness_openai_responses_relay(
     request: Request,
     form_data: dict,
@@ -2646,7 +2684,9 @@ async def _harness_openai_responses_relay(
     session: aiohttp.ClientSession | None = None
     upstream: aiohttp.ClientResponse | None = None
     streaming = False
-    try:
+
+    async def forward_response():
+        nonlocal session, upstream
         session = await _get_relay_http_session()
         upstream = await session.post(
             _native_resource_url(_normalize_responses_base_url(url), resource),
@@ -2662,7 +2702,6 @@ async def _harness_openai_responses_relay(
             api_path=api_path, request_purpose=request_purpose,
         )
         if upstream.status < 400 and is_sse:
-            streaming = True
             capture = _ResponsesUsageCapture()
 
             return StreamingResponse(
@@ -2710,6 +2749,16 @@ async def _harness_openai_responses_relay(
             status_code=upstream.status,
             headers=response_headers,
         )
+
+    try:
+        if form_data.get("stream"):
+            response = await forward_response()
+        else:
+            response = await _relay_while_connected(request, forward_response)
+        # Transfer upstream ownership only after the disconnect watcher has
+        # stopped; StreamingResponse will then own its ASGI receive channel.
+        streaming = isinstance(response, StreamingResponse)
+        return response
     finally:
         if not streaming:
             if upstream is not None:

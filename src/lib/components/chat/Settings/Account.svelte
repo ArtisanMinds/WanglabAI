@@ -67,7 +67,7 @@
 				return null;
 			});
 
-			await user.set(sessionUser);
+			if (sessionUser) await user.set(sessionUser);
 			return true;
 		}
 		return false;

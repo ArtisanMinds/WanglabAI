@@ -106,8 +106,7 @@ export class DirectoryNode {
 
   /** Refresh this node and its open descendants. @returns once their listings settle. */
   async refreshTree(): Promise<void> {
-    await this.refresh()
-    await Promise.all([...this.children.values()].map(child => child.refreshTree()))
+    await Promise.all([this.refresh(), ...[...this.children.values()].map(child => child.refreshTree())])
   }
 
   /** Cancel the active subtree. @returns once all owned reads and watches have ended. */

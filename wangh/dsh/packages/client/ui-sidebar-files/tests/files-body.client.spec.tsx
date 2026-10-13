@@ -209,11 +209,12 @@ describe('FilesBody', () => {
     const rootStream = await act(() => script.watches.ready(ROOT))
     await act(() => script.settle({ ok: true, value: ROOT_LEVEL }))
     act(() => { fireEvent.click(view.container.querySelector(`[data-files-path="${child}"] > button`)!) })
-    await act(() => script.watches.ready(child))
+    const childStream = await act(() => script.watches.ready(child))
     await act(() => script.settle({ ok: true, value: ROOT_LEVEL }))
     act(() => { instance.actions.loaded(TAB, collapsed, ROOT_LEVEL) })
     const cached = instance.getSnapshot().byTab[TAB]!
     const childRow = view.container.querySelector(`[data-files-path="${child}"]`)
+    const cachedRows = names(view.container)
     const body = view.container.querySelector('[data-files-body]')!
     fireEvent.scroll(body, { target: { scrollTop: 120 } })
 
@@ -221,11 +222,16 @@ describe('FilesBody', () => {
       if (source === 'button') fireEvent.click(view.container.querySelector('[data-files-reload]')!)
       else tabActions.bindCommands.mock.calls.at(-1)![0].refresh!()
     })
-    expect(script.list.mock.calls.slice(2).map(call => call[1])).toEqual([ROOT])
-    expect(script.list).toHaveBeenLastCalledWith(SESSION, ROOT, rootStream.signal)
-    expect(instance.getSnapshot().byTab[TAB]!.levels).toEqual({ ...cached.levels, [ROOT]: { ...cached.levels[ROOT], refreshing: true } })
+    expect(script.list.mock.calls.slice(2).map(call => call[1])).toEqual([ROOT, child])
+    expect(script.list.mock.calls[2]).toEqual([SESSION, ROOT, rootStream.signal])
+    expect(script.list.mock.calls[3]).toEqual([SESSION, child, childStream.signal])
+    expect(instance.getSnapshot().byTab[TAB]!.levels).toEqual({ ...cached.levels,
+      [ROOT]: { ...cached.levels[ROOT], refreshing: true }, [child]: { ...cached.levels[child], refreshing: true } })
     expect(view.getByRole('button', { name: zh.reload }).getAttribute('aria-busy')).toBe('true')
     expect(view.container.querySelector('[data-files-row="loading"]')).toBeNull()
+    expect(names(view.container)).toEqual(cachedRows)
+    expect(view.container.querySelector(`[data-files-path="${child}"]`)).toBe(childRow)
+    expect(body.scrollTop).toBe(120)
     await act(async () => {
       await script.settle({ ok: true, value: ROOT_LEVEL })
       await script.waitForList(3)
@@ -234,11 +240,37 @@ describe('FilesBody', () => {
     expect(instance.getSnapshot().byTab[TAB]!.levels).toEqual({ ...cached.levels, [child]: { ...cached.levels[child], refreshing: true } })
     expect(view.getByRole('button', { name: zh.reload }).getAttribute('aria-busy')).toBe('true')
     await act(() => script.settle({ ok: true, value: ROOT_LEVEL }))
+    expect(view.getByRole('button', { name: zh.reload }).getAttribute('aria-busy')).toBe('false')
+    expect(names(view.container)).toEqual(cachedRows)
     expect(view.container.querySelector(`[data-files-path="${child}"]`)).toBe(childRow)
     expect(body.scrollTop).toBe(120)
     expect(instance.getSnapshot().byTab[TAB]!.expanded).toEqual([ROOT, child])
     expect(script.watches.opened.map(stream => stream.path)).toEqual([ROOT, child])
     expect(view.container.querySelector('[data-files-reload]')?.getAttribute('aria-label')).toBe(zh.reload)
+  })
+
+  it('removes a child during concurrent refresh and ignores its cancelled late listing', async () => {
+    const { view, script, instance } = mountBody()
+    const child = `${ROOT}/src`
+    await act(() => script.watches.ready(ROOT))
+    await act(() => script.settle({ ok: true, value: ROOT_LEVEL }))
+    act(() => { fireEvent.click(view.container.querySelector(`[data-files-path="${child}"] > button`)!) })
+    const childStream = await act(() => script.watches.ready(child))
+    await act(() => script.settle({ ok: true, value: ROOT_LEVEL }))
+    const body = view.container.querySelector('[data-files-body]')!
+    fireEvent.scroll(body, { target: { scrollTop: 120 } })
+    act(() => { fireEvent.click(view.container.querySelector('[data-files-reload]')!) })
+    expect(script.outstanding()).toEqual([ROOT, child])
+    await act(() => script.settle({ ok: true, value: { entries: [], truncated: false } }))
+    expect(childStream.signal.aborted).toBe(true)
+    expect(view.container.querySelector(`[data-files-path="${child}"]`)).toBeNull()
+    await act(() => script.settle({ ok: true, value: ROOT_LEVEL }))
+    expect(names(view.container)).toEqual([])
+    expect(instance.getSnapshot().byTab[TAB]!.levels[ROOT]).toEqual({ kind: 'ready', level: { entries: [], truncated: false } })
+    expect(instance.getSnapshot().byTab[TAB]!.levels[child]).toBeUndefined()
+    expect(view.getByRole('button', { name: zh.reload }).getAttribute('aria-busy')).toBe('false')
+    expect(body.scrollTop).toBe(120)
+    expect(script.list).toHaveBeenCalledTimes(4)
   })
 
   it('keeps the automatic control hidden and enabled by default, with manual reload independent of its setting', async () => {

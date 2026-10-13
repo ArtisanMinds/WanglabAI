@@ -310,6 +310,7 @@ describe('filesFace', () => {
     face.toggle(TAB, ROOT, child, snapshot()!.expanded, controller.signal)
     await watches.ready(child)
     await settle({ ok: true, value: LEVEL })
+    await new Promise<void>(resolve => { setTimeout(resolve, 0) })
     actions.loaded(TAB, collapsed, LEVEL)
     actions.scrolled(TAB, 120)
     face.setAutoRefresh(TAB, false)
@@ -317,7 +318,8 @@ describe('filesFace', () => {
 
     face.refresh(TAB)
     expect((await waitForList(2)).path).toBe(ROOT)
-    expect(snapshot()!.levels).toEqual({ ...cached.levels, [ROOT]: { ...cached.levels[ROOT], refreshing: true } })
+    expect(snapshot()!.levels).toEqual({ ...cached.levels,
+      [ROOT]: { ...cached.levels[ROOT], refreshing: true }, [child]: { ...cached.levels[child], refreshing: true } })
     await settle({ ok: true, value: LEVEL })
     expect((await waitForList(3)).path).toBe(child)
     expect(snapshot()!.levels[child]).toEqual({ ...cached.levels[child], refreshing: true })

@@ -59,6 +59,40 @@ async function listReady(node: DirectoryNode, script: ScriptedList, level: DirLe
 }
 
 describe('DirectoryNode', () => {
+  it('starts every open directory refresh before any ancestor listing settles', async () => {
+    const { node, script } = mount()
+    await listReady(node, script, ROOT_LEVEL)
+    const child = node.expand(SRC)!
+    await listReady(child, script, SRC_LEVEL)
+    await listReady(child.expand(COMPONENTS)!, script, EMPTY)
+    const refreshed = node.refreshTree()
+    expect(script.outstanding()).toEqual([ROOT, SRC, COMPONENTS])
+    await script.settle({ ok: true, value: ROOT_LEVEL })
+    await script.settle({ ok: true, value: SRC_LEVEL })
+    await script.settle({ ok: true, value: EMPTY })
+    await refreshed
+    expect(script.list).toHaveBeenCalledTimes(6)
+    expect(script.outstanding()).toEqual([])
+  })
+
+  it('cancels a concurrently refreshing subtree removed by the ancestor listing', async () => {
+    const { node, script } = mount()
+    await listReady(node, script, ROOT_LEVEL)
+    const child = node.expand(SRC)!
+    const childStream = await listReady(child, script, SRC_LEVEL)
+    const grandchildStream = await listReady(child.expand(COMPONENTS)!, script, EMPTY)
+    const refreshed = node.refreshTree()
+    expect(script.outstanding()).toEqual([ROOT, SRC, COMPONENTS])
+    await script.settle({ ok: true, value: EMPTY })
+    expect(childStream.signal.aborted).toBe(true)
+    expect(grandchildStream.signal.aborted).toBe(true)
+    await script.settle({ ok: true, value: SRC_LEVEL })
+    await script.settle({ ok: true, value: EMPTY })
+    await refreshed
+    expect(node.children.size).toBe(0)
+    expect(child.children.size).toBe(0)
+  })
+
   it('rereads an invalidation arriving between read completion and refresh cleanup', async () => {
     const pending = Promise.withResolvers<DirLevel>()
     const load = vi.fn().mockReturnValueOnce(pending.promise).mockResolvedValue(EMPTY)

@@ -130,9 +130,22 @@ index b7ab90a8e2..1da6efe3b0 100644
    for (const batch of graph.batches) {
      bundles.set(batch.url, batch.entries.map((id) => {
        const plugin = plugins.find(candidate => candidate.id === id)
+diff --git a/apps/web/tests/document-preview.e2e.ts b/apps/web/tests/document-preview.e2e.ts
+index 9953e112cc..01195b4baa 100644
+--- a/apps/web/tests/document-preview.e2e.ts
++++ b/apps/web/tests/document-preview.e2e.ts
+@@ -610,7 +610,7 @@ else process.exit(1);
+       await mkdir(SHOT_DIR, { recursive: true })
+       await saveFailureShot(page, `screenshots/0908-document-preview/smoke-${process.pid}`)
+     })
+-    await page.locator('[data-slot="conversation.hero.agentPreset"]').getByRole('button', { name: 'Standard mode', exact: true }).click()
++    await page.locator('[data-slot="conversation.hero.agentPreset"]').getByRole('button', { name: 'Work', exact: true }).click()
+     await expect.poll(() => page.getByRole('menuitem').count()).toBe(2)
+     expect(await page.getByRole('menuitem', { name: /^PTC mode|^Minimal mode/ }).count()).toBe(0)
+     await page.keyboard.press('Escape')
 diff --git a/apps/web/tests/embedded-history-workflow.e2e.ts b/apps/web/tests/embedded-history-workflow.e2e.ts
 new file mode 100644
-index 0000000000..562cf64bde
+index 0000000000..acd984e937
 --- /dev/null
 +++ b/apps/web/tests/embedded-history-workflow.e2e.ts
 @@ -0,0 +1,109 @@
@@ -220,7 +233,7 @@ index 0000000000..562cf64bde
 +    const selectMode = async (current: string, next: string) => {
 +      await frame.getByRole('button', { name: current, exact: true }).click()
 +      const response = page.waitForResponse(value => new URL(value.url()).pathname === '/api/agentPresets/select')
-+      await frame.getByRole('menuitem', { name: next, exact: true }).click()
++      await frame.getByRole('menuitem').filter({ has: page.getByText(next, { exact: true }) }).click()
 +      return (await (await response).json()).result
 +    }
 +    // The standard Web scaffold deliberately overwrites preset configuration.
@@ -281,6 +294,50 @@ index 3d4b08ccd1..5e7aa7a4d1 100644
  - button "Select model, current DeepSeek-V4-Flash": DeepSeek-V4-Flash
  - button "Send message" [disabled]
  - button "1 turns 1 steps"
+diff --git a/apps/web/tests/file-upload-round.e2e.ts b/apps/web/tests/file-upload-round.e2e.ts
+index 7ff564de92..14a488604f 100644
+--- a/apps/web/tests/file-upload-round.e2e.ts
++++ b/apps/web/tests/file-upload-round.e2e.ts
+@@ -237,7 +237,7 @@ describe('web e2e: generic file upload through the real assembly', () => {
+     const imageBytes = await readFile(IMAGE_FIXTURE)
+     // Pick through the composer's hidden file input: the upload RPC runs
+     // immediately and the pending card appears before any prompt is typed.
+-    await page.locator('input[type="file"]').setInputFiles([
++    await page.locator('input[type="file"]:not([webkitdirectory])').setInputFiles([
+       { name: FILE_NAME, mimeType: 'text/plain', buffer: Buffer.from(FILE_TEXT) },
+       ...IMAGE_NAMES.map(name => ({ name, mimeType: 'image/png', buffer: imageBytes })),
+     ])
+@@ -269,7 +269,7 @@ describe('web e2e: generic file upload through the real assembly', () => {
+     })
+     await compareOrRefreshGolden(DRAFT_EXPECTED, renderDraftRailGeometry(geometry), MODE)
+     for (const name of IMAGE_NAMES.slice(1)) {
+-      await page.getByRole('button', { name: `Remove image ${name}` }).click({ force: true })
++      await rail.getByRole('button', { name: `Remove image ${name}`, exact: true }).click()
+     }
+     await expect.poll(() => rail.locator(':scope > *').count(), { timeout: 10_000 }).toBe(2)
+     await input.fill(PROMPT)
+diff --git a/apps/web/tests/support.ts b/apps/web/tests/support.ts
+index b9f37c1382..c683093e07 100644
+--- a/apps/web/tests/support.ts
++++ b/apps/web/tests/support.ts
+@@ -207,7 +207,7 @@ export async function connectFreshWorkspace(page: Page, root: string, name = 'wo
+   await dialog.getByRole('button', { name: 'Open', exact: true }).click()
+   // The pick connected the workspace: the blank session's live composer
+   // replaces the locked placeholder and enables.
+-  await page.locator('[data-composer-input][contenteditable="true"][data-placeholder="Describe what you want to build, / commands, @ files or sessions"]')
++  await page.locator('[data-composer-input][contenteditable="true"][data-placeholder="Describe what you want to build, @ files or sessions"]')
+     .waitFor({ timeout: 15_000 })
+ }
+ 
+@@ -232,7 +232,7 @@ export async function connectFreshWorkspaceZh(page: Page, root: string, name = '
+   await pathInput.press('Enter')
+   await dialog.getByRole('button', { name: '打开', exact: true }).click()
+   const editable = modelAvailable ? '[contenteditable="true"]' : ''
+-  await page.locator(`[data-composer-input]${editable}[data-placeholder="描述你想要构建的内容, / 调用指令, @ 文件或对话"]`)
++  await page.locator(`[data-composer-input]${editable}[data-placeholder="描述你想要构建的内容，@ 文件或对话"]`)
+     .waitFor({ timeout: 15_000 })
+ }
+ 
 diff --git a/apps/web/tsconfig.json b/apps/web/tsconfig.json
 index 5b5e00638b..329a44c556 100644
 --- a/apps/web/tsconfig.json
@@ -26001,33 +26058,6 @@ index 47e32068f6..68bae3d6bc 100644
      name.unmount()
  
      const mark = render(<OfficialBrandMark size={34} />)
-diff --git a/packages/client/ui-chat/MESSAGE_COPY_LICENSE.md b/packages/client/ui-chat/MESSAGE_COPY_LICENSE.md
-new file mode 100644
-index 0000000000..e6bfca0a9f
---- /dev/null
-+++ b/packages/client/ui-chat/MESSAGE_COPY_LICENSE.md
-@@ -0,0 +1,21 @@
-+MIT License
-+
-+Copyright (c) 2026 Asianfleet
-+
-+Permission is hereby granted, free of charge, to any person obtaining a copy
-+of this software and associated documentation files (the "Software"), to deal
-+in the Software without restriction, including without limitation the rights
-+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-+copies of the Software, and to permit persons to whom the Software is
-+furnished to do so, subject to the following conditions:
-+
-+The above copyright notice and this permission notice shall be included in all
-+copies or substantial portions of the Software.
-+
-+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-+SOFTWARE.
 diff --git a/packages/client/ui-chat/README.i18n.yaml b/packages/client/ui-chat/README.i18n.yaml
 index b2435fa8ab..2d077ffe20 100644
 --- a/packages/client/ui-chat/README.i18n.yaml
@@ -29657,542 +29687,13 @@ index 8818ea8f14..20c300d87e 100644
      footnotes: t('markdown.footnotes'),
    }
  }
-diff --git a/packages/client/ui-chat/src/client/message-copy-markdown.ts b/packages/client/ui-chat/src/client/message-copy-markdown.ts
-new file mode 100644
-index 0000000000..3234f3b7e4
---- /dev/null
-+++ b/packages/client/ui-chat/src/client/message-copy-markdown.ts
-@@ -0,0 +1,522 @@
-+/*! Adapted from dsh-message-copy-enhance 0.2.1. Copyright (c) 2026 Asianfleet, MIT. See MESSAGE_COPY_LICENSE.md. */
-+/**
-+ * dsh-message-copy-enhance — DOM → Markdown converter
-+ *
-+ * Turns a DOM subtree (a cloned user selection from an assistant message) back
-+ * into Markdown, recovering what the rendered HTML would otherwise lose:
-+ *
-+ *  - links        → `[label](href)` from the real `<a href>` attribute
-+ *  - LaTeX        → `$...$` / `$$...$$` from the TeX source that KaTeX keeps
-+ *                   in `<annotation encoding="application/x-tex">` inside the
-+ *                   MathML arm of every `.katex` element
-+ *  - code blocks  → fenced ``` blocks; the language comes from the
-+ *                   `language-*` class or the `.md-code-block` banner label
-+ *  - headings / emphasis / lists / blockquotes / tables → plain GFM
-+ *
-+ * Deliberately zero-dependency so the client bundle stays self-contained and
-+ * the factory format of the DSH client module loader needs no npm resolution.
-+ */
-+
-+/** DOM node-type constants, kept local so the converter runs without a DOM global (e.g. imported directly in Node tests). */
-+const ELEMENT_NODE = 1
-+const TEXT_NODE = 3
-+
-+function isElement(node: Node): node is Element {
-+  return node.nodeType === ELEMENT_NODE
-+}
-+
-+function tag(el: Element): string {
-+  return el.nodeName.toUpperCase()
-+}
-+
-+function isText(node: Node): node is Text {
-+  return node.nodeType === TEXT_NODE
-+}
-+
-+function hasClass(el: Element, cls: string): boolean {
-+  return el.classList != null && el.classList.contains(cls)
-+}
-+
-+/** Elements that only carry UI chrome and must never leak into the copy. */
-+function shouldSkip(el: Element): boolean {
-+  if (el.hasAttribute('data-copy-ignore') || el.getAttribute('role') === 'tooltip') return true
-+  if (el.hasAttribute('data-copy-content') || el.hasAttribute('data-copy-href')) return false
-+  if (tag(el) === 'BUTTON') return true
-+  if (el.getAttribute('role') === 'button') return true
-+  if (el.getAttribute('aria-hidden') === 'true') return true
-+  // The composer's live-preview decorations are never part of assistant output,
-+  // but dropping any data-decoration chrome keeps the copy clean if the
-+  // selection ever spans into them.
-+  if (el.hasAttribute('data-decoration')) return true
-+  return false
-+}
-+
-+/** Unicode letter, digit or underscore — CommonMark's emphasis boundaries. */
-+const WORD_CHAR = /[\p{L}\p{N}_]/u
-+
-+/**
-+ * Whether the code point at UTF-16 index `i` of `text` is a word character.
-+ * `codePointAt` reads the full code point even when `i` lands on a surrogate
-+ * half, so astral characters next to an underscore are handled safely.
-+ */
-+function isWordCharAt(text: string, i: number): boolean {
-+  if (i < 0 || i >= text.length) return false
-+  const code = text.codePointAt(i)
-+  return code != null && WORD_CHAR.test(String.fromCodePoint(code))
-+}
-+
-+/** An `_` between two word characters can never open or close CommonMark emphasis. */
-+function isIntrawordUnderscore(text: string, index: number): boolean {
-+  return isWordCharAt(text, index - 1) && isWordCharAt(text, index + 1)
-+}
-+
-+/**
-+ * Escape markdown-significant characters in plain text.
-+ * - "raw": no escaping at all (code content must stay verbatim)
-+ * - "text": escape `\`, `` ` ``, `*`, `_`, `[`, `]` — except **intraword**
-+ *   underscores (`node_modules`): CommonMark never treats those as emphasis
-+ *   (`_` needs word boundaries), so a backslash would only corrupt verbatim
-+ *   text. Underscores that could actually open/close emphasis (word-boundary
-+ *   positions) are still escaped for round-trip fidelity.
-+ */
-+function escapeText(text: string, mode: 'raw' | 'text'): string {
-+  if (mode === 'raw') return text
-+  return text.replace(/([\\`*_[\]])/g, (ch, _group, offset, whole) => {
-+    if (ch === '_' && isIntrawordUnderscore(whole, offset)) return ch
-+    return `\\${ch}`
-+  })
-+}
-+
-+function childrenInline(el: Element): string {
-+  let out = ''
-+  for (const child of el.childNodes) {
-+    if (isText(child)) {
-+      out += escapeText(child.textContent ?? '', 'text')
-+    } else if (isElement(child)) {
-+      out += renderInline(child)
-+    }
-+  }
-+  return out
-+}
-+
-+function renderInlineCode(el: Element): string {
-+  const raw = (el.getAttribute('data-copy-code-inline') ?? el.textContent ?? '').replace(/\r?\n|\r/g, ' ')
-+  if (raw.includes('`')) {
-+    return `\`\` ${raw} \`\``
-+  }
-+  return `\`${raw}\``
-+}
-+
-+function escapeUrl(url: string): string {
-+  return url.replace(/\)/g, '%29').replace(/\s/g, '%20')
-+}
-+
-+function renderInline(node: Node): string {
-+  if (isText(node)) return escapeText(node.textContent ?? '', 'text')
-+  if (!isElement(node)) return ''
-+  const el = node
-+  if (shouldSkip(el)) return ''
-+  const t = tag(el)
-+  if (el.hasAttribute('data-math-source')) return el.getAttribute('data-math-source') ?? ''
-+  const copyHref = el.getAttribute('data-copy-href')
-+  if (copyHref !== null) return `[${childrenInline(el)}](${escapeUrl(copyHref)})`
-+
-+  // ---- KaTeX math first: the whole element is one atomic unit ----
-+  if (hasClass(el, 'katex-display')) {
-+    const tex = mathTexSource(el).trim()
-+    return tex ? `\n\n$$\n${tex}\n$$\n\n` : ''
-+  }
-+  if (hasClass(el, 'katex')) return mathInline(el)
-+  if (hasClass(el, 'katex-error')) {
-+    const tex = el.textContent?.trim() ?? ''
-+    return tex ? `$${tex}$` : ''
-+  }
-+  // shiki code lines: verbatim text (code is not markdown prose, so no
-+  // escaping), one markdown line per rendered source line. Reached when a
-+  // selection cuts through a code block without including the `pre`/`code`
-+  // wrapper; shiki token spans inside each `.line` then join with their
-+  // original spacing.
-+  if (hasClass(el, 'line')) return (el.textContent ?? '') + '\n'
-+
-+  switch (t) {
-+    case 'BR':
-+      return '  \n'
-+    case 'STRONG':
-+    case 'B': {
-+      const inner = childrenInline(el)
-+      return inner ? `**${inner}**` : ''
-+    }
-+    case 'EM':
-+    case 'I': {
-+      const inner = childrenInline(el)
-+      return inner ? `*${inner}*` : ''
-+    }
-+    case 'DEL':
-+    case 'S':
-+    case 'STRIKE': {
-+      const inner = childrenInline(el)
-+      return inner ? `~~${inner}~~` : ''
-+    }
-+    case 'CODE':
-+      return renderInlineCode(el)
-+    case 'A': {
-+      const href = el.getAttribute('href')
-+      const label = childrenInline(el).trim()
-+      if (!href) return label
-+      if (!label) return escapeUrl(href)
-+      return `[${label}](${escapeUrl(href)})`
-+    }
-+    case 'IMG': {
-+      const src = el.getAttribute('src')
-+      const alt = (el.getAttribute('alt') ?? '').trim()
-+      return src ? `![${alt}](${escapeUrl(src)})` : alt
-+    }
-+    case 'SUB': {
-+      const inner = childrenInline(el)
-+      return inner ? `~${inner}~` : ''
-+    }
-+    case 'SUP': {
-+      const inner = childrenInline(el)
-+      return inner ? `^${inner}^` : ''
-+    }
-+    case 'PRE':
-+      // a block inside an inline position — emit it as a fenced block
-+      return `\n\n${codeBlockLines(el).join('\n')}\n\n`
-+    default: {
-+      // generic inline container (SPAN, etc.). The text is NOT trimmed
-+      // per element: syntax highlighters (shiki) split one line into
-+      // token spans whose leading/trailing spaces carry the inter-word
-+      // spacing, so trimming here would eat it. Surrounding whitespace
-+      // is cleaned once at the assembled-line level instead.
-+      return childrenInline(el)
-+    }
-+  }
-+}
-+
-+// ---------------------------------------------------------------------------
-+// Math (KaTeX)
-+// ---------------------------------------------------------------------------
-+
-+/** The TeX source KaTeX keeps in the MathML annotation arm. */
-+function mathTexSource(el: Element): string {
-+  const annotation = el.querySelector('annotation[encoding="application/x-tex"], annotation')
-+  if (annotation != null && annotation.textContent != null) return annotation.textContent
-+  // fallback: the visually-hidden MathML arm of a `.katex` element
-+  const mathml = el.querySelector('.katex-mathml')
-+  if (mathml != null && mathml.textContent != null) return mathml.textContent
-+  return ''
-+}
-+
-+function mathInline(el: Element): string {
-+  const tex = mathTexSource(el).trim()
-+  return tex ? `$${tex}$` : ''
-+}
-+
-+function mathDisplayLines(el: Element): string[] {
-+  const tex = mathTexSource(el).trim()
-+  return tex ? ['$$', tex, '$$'] : []
-+}
-+
-+// ---------------------------------------------------------------------------
-+// Blocks
-+// ---------------------------------------------------------------------------
-+
-+/** Convert one node into an array of markdown lines. */
-+function nodeLines(node: Node): string[] {
-+  if (isText(node)) {
-+    const text = escapeText(node.textContent ?? '', 'text')
-+    return text ? [text] : []
-+  }
-+  if (!isElement(node)) return []
-+  const el = node
-+  if (shouldSkip(el)) return []
-+  if (el.hasAttribute('data-math-source')) return [el.getAttribute('data-math-source') ?? '']
-+  if (el.hasAttribute('data-copy-href')) return [renderInline(el)]
-+
-+  // ---- math / code containers are atomic ----
-+  if (hasClass(el, 'katex-display')) return mathDisplayLines(el)
-+  if (hasClass(el, 'katex')) {
-+    const inline = mathInline(el)
-+    return inline ? [inline] : []
-+  }
-+  if (hasClass(el, 'md-code-block')) return codeContainerLines(el)
-+
-+  switch (tag(el)) {
-+    case 'PRE':
-+      return codeBlockLines(el)
-+    case 'P': {
-+      const inline = childrenInline(el).trim()
-+      return inline ? [inline] : []
-+    }
-+    case 'H1':
-+    case 'H2':
-+    case 'H3':
-+    case 'H4':
-+    case 'H5':
-+    case 'H6': {
-+      const inline = childrenInline(el).trim()
-+      const level = Number(tag(el).charAt(1))
-+      return inline ? [`${'#'.repeat(level)} ${inline}`] : []
-+    }
-+    case 'HR':
-+      return ['---']
-+    case 'BLOCKQUOTE':
-+      return quoteLines(el)
-+    case 'UL':
-+    case 'OL':
-+      return listLines(el, 0)
-+    case 'TABLE':
-+      return tableLines(el)
-+    case 'BR':
-+      return ['']
-+    case 'IMG': {
-+      const inline = renderInline(el)
-+      return inline ? [inline] : []
-+    }
-+    default:
-+      return blockChildrenLines(el)
-+  }
-+}
-+
-+const BLOCK_TAGS = new Set([
-+  'P',
-+  'DIV',
-+  'SECTION',
-+  'ARTICLE',
-+  'HEADER',
-+  'FOOTER',
-+  'MAIN',
-+  'ASIDE',
-+  'UL',
-+  'OL',
-+  'LI',
-+  'BLOCKQUOTE',
-+  'PRE',
-+  'TABLE',
-+  'DL',
-+  'DT',
-+  'DD',
-+  'FORM',
-+  'H1',
-+  'H2',
-+  'H3',
-+  'H4',
-+  'H5',
-+  'H6',
-+  'HR',
-+  'FIGURE'
-+])
-+
-+function isBlockNode(node: Node): boolean {
-+  if (!isElement(node)) return false
-+  const el = node
-+  return BLOCK_TAGS.has(tag(el)) || hasClass(el, 'md-code-block') || hasClass(el, 'katex-display')
-+}
-+
-+/**
-+ * Render an element's children as a list of markdown lines. Inline runs
-+ * (text, links, math, spans…) merge into one line; each block child starts a
-+ * new line with a blank line separating consecutive blocks.
-+ */
-+function blockChildrenLines(el: Element): string[] {
-+  const lines: string[] = []
-+  let inlineBuffer = ''
-+  let afterBlock = false
-+  const flushInline = () => {
-+    const text = inlineBuffer.trim()
-+    if (text) lines.push(text)
-+    inlineBuffer = ''
-+  }
-+  for (const child of el.childNodes) {
-+    if (isText(child)) {
-+      inlineBuffer += escapeText(child.textContent ?? '', 'text')
-+      continue
-+    }
-+    if (!isElement(child)) continue
-+    if (isBlockNode(child)) {
-+      flushInline()
-+      const childLines = nodeLines(child)
-+      if (childLines.length > 0) {
-+        if (afterBlock) lines.push('')
-+        lines.push(...childLines)
-+        afterBlock = true
-+      }
-+    } else {
-+      inlineBuffer += renderInline(child)
-+    }
-+  }
-+  flushInline()
-+  return lines
-+}
-+
-+// ---------------------------------------------------------------------------
-+// Code blocks
-+// ---------------------------------------------------------------------------
-+
-+/**
-+ * Recover the fence language:
-+ *  1. a `language-*` class on the inner `<code>` (plain fallback path)
-+ *  2. the `.md-code-block` banner label (the infostring div, structurally the
-+ *     first div inside the banner, which is the first div of the wrapper)
-+ */
-+function extractLanguage(root: Element, pre: Element | null): string {
-+  const declared = root.closest('[data-code-language]')?.getAttribute('data-code-language')
-+  if (declared) return declared
-+  const code = pre != null && tag(pre) === 'PRE' ? pre.querySelector('code') : null
-+  if (code != null) {
-+    for (const cls of code.classList) {
-+      if (cls.startsWith('language-')) return cls.slice('language-'.length)
-+    }
-+  }
-+  const block = hasClass(root, 'md-code-block') ? root : root.closest('.md-code-block')
-+  if (block != null) {
-+    const bannerWrap = block.firstElementChild
-+    const banner = bannerWrap != null ? bannerWrap.firstElementChild : null
-+    const infostring = banner != null ? banner.firstElementChild : null
-+    const label = infostring != null ? (infostring.textContent?.trim() ?? '') : ''
-+    if (label) return label
-+  }
-+  return ''
-+}
-+
-+function codeBlockLines(pre: Element): string[] {
-+  const code = pre.querySelector('code')
-+  const raw = (code != null ? code.textContent : pre.textContent) ?? ''
-+  const lang = extractLanguage(pre, pre)
-+  return fenceLines(raw, lang)
-+}
-+
-+function codeContainerLines(block: Element): string[] {
-+  const pre = block.querySelector('pre')
-+  if (pre == null) {
-+    // plain fallback: the container may hold raw text
-+    return fenceLines((block.textContent ?? '').replace(/\n$/, ''), extractLanguage(block, null))
-+  }
-+  const code = pre.querySelector('code')
-+  const raw = (code != null ? code.textContent : pre.textContent) ?? ''
-+  const lang = extractLanguage(block, pre)
-+  return fenceLines(raw, lang)
-+}
-+
-+function fenceLines(raw: string, lang: string): string[] {
-+  const codeLines = raw.split('\n')
-+  let fence = '```'
-+  while (raw.includes(fence)) fence += '`'
-+  return [`${fence}${lang}`, ...codeLines, fence]
-+}
-+
-+// ---------------------------------------------------------------------------
-+// Lists
-+// ---------------------------------------------------------------------------
-+
-+function indentLines(lines: string[], depth: number): string[] {
-+  const pad = '  '.repeat(depth)
-+  return lines.map((line) => (line ? `${pad}${line}` : line))
-+}
-+
-+function listLines(list: Element, depth: number): string[] {
-+  const ordered = tag(list) === 'OL'
-+  const start = parseInt(list.getAttribute('start') ?? '', 10)
-+  let index = Number.isFinite(start) ? start : 1
-+  const out: string[] = []
-+  for (const child of list.children) {
-+    if (!isElement(child)) continue
-+    if (tag(child) !== 'LI') {
-+      out.push(...indentLines(listLines(child, depth), depth))
-+      continue
-+    }
-+    const marker = ordered ? `${index}.` : '-'
-+    index += 1
-+    out.push(...liLines(child, depth, marker))
-+  }
-+  return out
-+}
-+
-+function liLines(li: Element, depth: number, marker: string): string[] {
-+  const rest: Node[] = []
-+  const nested: Element[] = []
-+  for (const child of li.childNodes) {
-+    if (isElement(child) && (tag(child) === 'UL' || tag(child) === 'OL')) nested.push(child)
-+    else rest.push(child)
-+  }
-+  const inlineParts: string[] = []
-+  for (const node of rest) {
-+    if (isText(node)) {
-+      inlineParts.push(escapeText(node.textContent ?? '', 'text'))
-+    } else if (isElement(node)) {
-+      const t = tag(node)
-+      if (t === 'P' || t === 'DIV') inlineParts.push(childrenInline(node))
-+      else if (t === 'BR') inlineParts.push('  \n')
-+      else inlineParts.push(renderInline(node))
-+    }
-+  }
-+  const first = inlineParts.join('').trim()
-+  const pad = '  '.repeat(depth)
-+  const out = [first ? `${pad}${marker} ${first}` : `${pad}${marker}`]
-+  for (const nestedList of nested) out.push(...listLines(nestedList, depth + 1))
-+  return out
-+}
-+
-+// ---------------------------------------------------------------------------
-+// Blockquotes / tables
-+// ---------------------------------------------------------------------------
-+
-+function quoteLines(blockquote: Element): string[] {
-+  return blockChildrenLines(blockquote).map((line) => (line === '' ? '>' : `> ${line}`))
-+}
-+
-+function cellInline(cell: Element): string {
-+  return childrenInline(cell).replace(/\|/g, '\\|').replace(/\n/g, ' ').trim()
-+}
-+
-+function tableLines(table: Element): string[] {
-+  const rows: string[][] = []
-+  for (const tr of table.querySelectorAll('tr')) {
-+    const cells: string[] = []
-+    for (const cell of tr.children) {
-+      if (isElement(cell) && (tag(cell) === 'TH' || tag(cell) === 'TD')) cells.push(cellInline(cell))
-+    }
-+    if (cells.length > 0) rows.push(cells)
-+  }
-+  const firstRow = rows[0]
-+  if (firstRow === undefined) return []
-+  const columns = Math.max(...rows.map((row) => row.length))
-+  const pad = (row: string[]): string[] => {
-+    const out = [...row]
-+    while (out.length < columns) out.push('')
-+    return out
-+  }
-+  const header = pad(firstRow)
-+  const separator = header.map(() => '---')
-+  const body = rows.slice(1).map((row) => pad(row))
-+  return [`| ${header.join(' | ')} |`, `| ${separator.join(' | ')} |`, ...body.map((row) => `| ${row.join(' | ')} |`)]
-+}
-+
-+// ---------------------------------------------------------------------------
-+// Top level
-+// ---------------------------------------------------------------------------
-+
-+function joinBlocks(lines: string[]): string {
-+  return lines.join('\n').replace(/^\n+|\n+$/g, '')
-+}
-+
-+/**
-+ * Convert a DOM subtree back to Markdown.
-+ * @param root - the container element (or document fragment holder) whose
-+ *   child nodes form the selection to convert.
-+ * @returns the markdown text, or "" when the subtree held nothing convertible.
-+ */
-+export function domToMarkdown(root: Element): string {
-+  return joinBlocks(blockChildrenLines(root))
-+}
-+
-+/**
-+ * Selector for the DOM signatures of assistant markdown output. Used to
-+ * decide whether a copy should be intercepted at all: when an assistant
-+ * message contains any of these, converting the selection to markdown adds
-+ * fidelity; a message with none of them is plain text and stays on the
-+ * default copy path. Item-scoped (not selection-start-scoped): a mouse
-+ * selection can begin at any plain-text position inside the message.
-+ */
-+export const ASSISTANT_SIGNATURE_SELECTOR =
-+  '.katex, .md-code-block, pre, code, a[href], h1, h2, h3, h4, h5, h6, blockquote, table, ul, ol, img'
 diff --git a/packages/client/ui-chat/src/client/message-copy.ts b/packages/client/ui-chat/src/client/message-copy.ts
 new file mode 100644
-index 0000000000..5c62671a12
+index 0000000000..232ec3808c
 --- /dev/null
 +++ b/packages/client/ui-chat/src/client/message-copy.ts
-@@ -0,0 +1,100 @@
-+import { clipboardHtml } from '@deepseek-ai/dsh-client-ui-primitives'
-+import { domToMarkdown } from './message-copy-markdown.ts'
+@@ -0,0 +1,64 @@
++import { clipboardHtml, copyMarkdownSelection } from '@deepseek-ai/dsh-client-ui-primitives'
 +
 +/**
 + * Read only the selected reply's mounted text blocks when its copy button is pressed.
@@ -30247,49 +29748,14 @@ index 0000000000..5c62671a12
 +/** Preserve rendered Markdown when copying within one assistant reply. */
 +export function copyAssistantSelection(event: ClipboardEvent): void {
 +  if (event.defaultPrevented || event.clipboardData === null) return
-+  const target = event.target instanceof Element ? event.target : null
-+  if (target?.closest('input, textarea, [contenteditable="true"]')) return
 +  const selection = document.getSelection()
 +  if (selection === null || selection.isCollapsed || selection.rangeCount !== 1) return
-+  const range = selection.getRangeAt(0).cloneRange()
++  const range = selection.getRangeAt(0)
 +  const start = elementOf(range.startContainer)
 +  const end = elementOf(range.endContainer)
 +  const message = start?.closest('[data-chat-flow-kind="assistant-step"]')
 +  if (message == null || message !== end?.closest('[data-chat-flow-kind="assistant-step"]')) return
-+  if (start?.closest('input, textarea, [contenteditable="true"]')
-+    || end?.closest('input, textarea, [contenteditable="true"]')) return
-+  const startCode = start?.closest('pre, code')
-+  const endCode = end?.closest('pre, code')
-+  let markdown: string
-+  let html: string | undefined
-+  try {
-+    if (startCode != null && startCode === endCode) {
-+      // Our Shiki and streaming trees both contain real newline text nodes.
-+      markdown = range.toString()
-+    } else {
-+      const startMath = start?.closest('[data-math-source]') ?? start?.closest('.katex-display, .katex')
-+      const endMath = end?.closest('[data-math-source]') ?? end?.closest('.katex-display, .katex')
-+      if (startMath != null) range.setStartBefore(startMath)
-+      if (endMath != null) range.setEndAfter(endMath)
-+      const container = document.createElement('div')
-+      const common = elementOf(range.commonAncestorContainer)
-+      const clone = range.cloneContents()
-+      if (common?.matches('a, strong, b, em, i, del, s, blockquote, h1, h2, h3, h4, h5, h6')) {
-+        const wrapper = common.cloneNode(false)
-+        wrapper.appendChild(clone)
-+        container.appendChild(wrapper)
-+      } else container.appendChild(clone)
-+      markdown = domToMarkdown(container)
-+      html = clipboardHtml(container)
-+    }
-+    if (markdown === '') return
-+    event.clipboardData.setData('text/plain', markdown)
-+    event.clipboardData.setData('text/markdown', markdown)
-+    if (html !== undefined) event.clipboardData.setData('text/html', html)
-+    event.preventDefault()
-+  } catch {
-+    // Clipboard or detached-range failures retain the browser's default copy.
-+  }
++  copyMarkdownSelection(event, message)
 +}
 diff --git a/packages/client/ui-chat/src/client/visible-timer.ts b/packages/client/ui-chat/src/client/visible-timer.ts
 new file mode 100644
@@ -43819,8 +43285,35 @@ index 0000000000..2160dc7cc2
 +    }
 +  })
 +})
+diff --git a/packages/client/ui-primitives/MESSAGE_COPY_LICENSE.md b/packages/client/ui-primitives/MESSAGE_COPY_LICENSE.md
+new file mode 100644
+index 0000000000..e6bfca0a9f
+--- /dev/null
++++ b/packages/client/ui-primitives/MESSAGE_COPY_LICENSE.md
+@@ -0,0 +1,21 @@
++MIT License
++
++Copyright (c) 2026 Asianfleet
++
++Permission is hereby granted, free of charge, to any person obtaining a copy
++of this software and associated documentation files (the "Software"), to deal
++in the Software without restriction, including without limitation the rights
++to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
++copies of the Software, and to permit persons to whom the Software is
++furnished to do so, subject to the following conditions:
++
++The above copyright notice and this permission notice shall be included in all
++copies or substantial portions of the Software.
++
++THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
++IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
++FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
++AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
++LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
++OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
++SOFTWARE.
 diff --git a/packages/client/ui-primitives/README.i18n.yaml b/packages/client/ui-primitives/README.i18n.yaml
-index 2a527cf249..59bbda5cb4 100644
+index 2a527cf249..1ef2320489 100644
 --- a/packages/client/ui-primitives/README.i18n.yaml
 +++ b/packages/client/ui-primitives/README.i18n.yaml
 @@ -18,20 +18,20 @@
@@ -43839,8 +43332,8 @@ index 2a527cf249..59bbda5cb4 100644
  /deepseek-ai-dsh-client-ui-primitives/use-this-package/rendering-agent-output:
 -  en: d79e20306593c4bf
 -  zh: 5c0f1100e2cd6fcc
-+  en: fd611cdc83a4ec6c
-+  zh: 14a0f25569123bca
++  en: a099927eb3fabfe7
++  zh: 9db1c08a87ea518e
  /deepseek-ai-dsh-client-ui-primitives/use-this-package/localizing-copy:
    en: 4aef65dea11de083
    zh: abc22cd7c65cdf38
@@ -43864,7 +43357,7 @@ index 2a527cf249..59bbda5cb4 100644
    en: 49f6341d81ded00e
    zh: cab87dc54a42ba69
 diff --git a/packages/client/ui-primitives/README.md b/packages/client/ui-primitives/README.md
-index 9ce34c7095..7e49b4528c 100644
+index 9ce34c7095..36da0857f3 100644
 --- a/packages/client/ui-primitives/README.md
 +++ b/packages/client/ui-primitives/README.md
 @@ -74,6 +74,8 @@ Check this table before writing a control in a feature package. A plugin cannot
@@ -43891,7 +43384,7 @@ index 9ce34c7095..7e49b4528c 100644
  
  `Tooltip` reads the anchor on hover or keyboard focus and fits its bubble from `ResizeObserver` border-box sizes. The bubble stays hidden until its first fit, slides inside the horizontal viewport margin, and flips above or below only when the opposite side fits. Label-size and viewport changes reuse the anchor coordinates; fitting does not synchronously measure the bubble or trigger a React render. Opt-in `openOnClick` also lets an informational button pin the same bubble for reading and associates it with the anchor description. Another click, Escape, Tab, or an outside pointerdown closes it; ordinary action tooltips still dismiss on click.
  
-@@ -93,6 +101,12 @@ The catalog above lists what each export is for; this section covers the behavio
+@@ -93,6 +101,14 @@ The catalog above lists what each export is for; this section covers the behavio
  
  ### Rendering agent output
  
@@ -43899,12 +43392,14 @@ index 9ce34c7095..7e49b4528c 100644
 +
 +Markdown tables reuse Open WebUI's local scrolling and overlay copy/CSV controls. Each table has one viewport bounded by its message column; cells wrap with the surrounding prose font, and horizontal scrolling appears only when the content cannot fit. Copy and CSV export read the existing table DOM without another Markdown render.
 +
++`MarkdownText` copies selections as Markdown text and semantic HTML through `copyMarkdownSelection`. Formula selections retain the complete equation; HTML preserves editable MathML, centered display equations, and right-aligned equation numbers for Word. Numbered equations use equal side-column widths, nonwrapping labels, and rows kept together across page breaks. Embedding file previews use the same DOM-only helper. Editable fields and selections spanning multiple Markdown containers retain their owner's copy handling.
++
 +Embedded WebUI file-content routes (`/api/v1/files/<id>/content`, optionally followed by `?attachment=true`) render as same-origin images and ordinary links without a filesystem delegate. Other relative destinations retain the existing local-file rules.
 +
  The nearest `MarkdownDelegateProvider` supplies optional `openExternalLink` and `openFile` navigation callbacks. Nested providers replace the enclosing capabilities, and callback changes reach already-rendered links without rebuilding Markdown. Its `openFile` makes local Markdown links clickable after settlement. Absolute and workspace-relative paths support percent escapes and `#L24` / `#L24-L30` fragments; ranges open at their first line. Literal `?` and `#` in filenames must be percent-encoded. The tooltip uses the decoded path and supplies the accessible name when the label is empty. The callback receives the decoded path and optional line, while the renderer preserves the label and displays a file icon. Without a callback, local links remain text. URL schemes, queries, unsupported fragments, and malformed destinations never reach the file opener.
  
  `MarkdownText` renders untrusted GFM and TeX math, blocks unsafe links and images, and can turn resolved file mentions into explicit controls. A surrounding `MarkdownDelegateProvider` receives sanitized HTTP(S) URLs from ordinary clicks; modified clicks and links outside a provider retain native external-anchor behavior. When the owner passes a `pathImages` vocabulary, image destinations that are local media paths rewrite to displayable URLs on settled renders only (the same streaming gate as file mentions); without a vocabulary, local destinations remain inert alt text. Rewritten images accept HTTP(S), data, blob, and the Desktop `dsh-app://app/api/file` route; authored Desktop URLs remain inert. A load or decode failure replaces the image with its authored alt text, or the original destination when alt is empty; `fileImages` additionally supplies a localized failure prefix. Changing the image source permits a fresh load. While a reply streams, it freezes completed blocks, advances a top-level open fence by completed lines, and highlights that fence from saved Shiki grammar state. Completed token lines enter fixed-size React groups, so later chunks reconcile only the growing group; an unchanged fence retains that DOM when the final full parse resolves cross-document syntax. `TerminalBlock`, `ReadBlock`, `DiffBlock`, `SearchBlock`, and `WebBlock` render the matching tool-result intent with copy controls, overflow handling, and ANSI processing where applicable. `JsonTree` and `JsonBlock` inspect JSON values read-only, while `projectUserText` projects sent user text into inline plain runs and reference chips for the message bubble and queue rows. Reference labels inherit the consumer’s wrapping policy: long names wrap within a bubble, while queue previews retain their single-line layout. When supplied with `UserTextReferences`, file and skill references become keyboard-accessible preview buttons using the same hover and focus styling as prose file links; the first pointer click can open a preview, while subsequent clicks and existing text selections retain native selection handling. Keyboard activation opens previews even when text is selected.
-@@ -120,6 +134,8 @@ The atoms cannot read the application locale, so every piece of user-facing copy
+@@ -120,6 +136,8 @@ The atoms cannot read the application locale, so every piece of user-facing copy
  
  `Menu.listClassName` styles the menu card independently of the anchor wrapper, including in portal mode. Leading icons use the `--dsw-alias-menu-icon` color; destructive icons retain their error color.
  
@@ -43913,7 +43408,7 @@ index 9ce34c7095..7e49b4528c 100644
  `Menu` delegates its card material to `MenuSurface`; custom menus use the same component. `MenuSurface` forwards div props and refs, uses translucent fill and blur, and accepts `compact` for the smaller radius. Its default relative positioning contains the material layer; caller classes can supply fixed or absolute placement. On macOS, its non-interactive backing follows the card through CSS anchors and unmounts with it; the backing requires the Web shell’s isolated body. Feature classes control layout and elevation, while the component owns material and outer radius ([menu rules](../../../docs/web-styling.md#component-rules)). Modal masks retain their dark translucent fill without background blur.
  
  `MenuGroup` renders a `role="group"` section named by its localized heading, with an instance-owned heading id. It shares heading typography, spacing, and sticky positioning between custom menus and listboxes. Headings are transparent at rest; only `data-stuck` enables the theme's 94%-opaque group-header fill in either palette. Outside `data-platform="darwin"`, headings use `--dsw-radius-md` corners; the enclosing menu keeps its translucent material.
-@@ -156,7 +172,7 @@ The package enforces one separation: presentational React atoms with zero Cordis
+@@ -156,7 +174,7 @@ The package enforces one separation: presentational React atoms with zero Cordis
  
  ### Streaming markdown
  
@@ -43923,7 +43418,7 @@ index 9ce34c7095..7e49b4528c 100644
  ### Geometry and overflow
  
 diff --git a/packages/client/ui-primitives/README.zh.md b/packages/client/ui-primitives/README.zh.md
-index 92a8de27b0..4821c39822 100644
+index 92a8de27b0..0bcdf7ef09 100644
 --- a/packages/client/ui-primitives/README.zh.md
 +++ b/packages/client/ui-primitives/README.zh.md
 @@ -74,6 +74,8 @@ kind: "package-library"
@@ -43950,18 +43445,20 @@ index 92a8de27b0..4821c39822 100644
  
  `Tooltip` 在悬停或键盘聚焦时读取锚点位置，再根据 `ResizeObserver` 提供的边框盒尺寸调整气泡。首次定位前气泡保持隐藏；横向移入视口留白，仅在另一侧容得下时上下翻转。标签尺寸与视口变化复用锚点坐标；定位不会同步测量气泡，也不会触发 React 渲染。 信息按钮可显式启用 `openOnClick`，点击后保持同一个气泡供阅读，并将内容关联为锚点的无障碍描述；再次点击、Escape、Tab 或外部 pointerdown 会关闭。普通操作按钮的 tooltip 仍在点击时关闭。
  
-@@ -93,6 +101,10 @@ kind: "package-library"
+@@ -93,6 +101,12 @@ kind: "package-library"
  
  ### 渲染 agent 输出
  
 +可选的 LaTeX 代码预览复用消息的 Markdown 与 KaTeX 渲染器，仅转换已完成且需要预览的内容，并沿用文档预览的 Worker 和缓存。标题显示为标题，行内公式保留在段落内，独立公式保留原有数学环境。复制和编辑使用原始源码。流式与已完成回复中的 Markdown 均将单个波浪号视为普通文本，双波浪号表示删除线。
++
++`MarkdownText` 通过 `copyMarkdownSelection` 将选区复制为 Markdown 文本和语义化 HTML。公式选区保留完整公式；HTML 保留可编辑的 MathML、居中的独立公式和适用于 Word 的右对齐编号。带编号公式使用等宽的左右栏，编号不换行，整行不跨页拆分。嵌入式文件预览复用同一套纯 DOM 工具。可编辑字段和跨 Markdown 容器的选区沿用所属视图的复制处理。
 +
 +嵌入式 WebUI 文件内容路由（`/api/v1/files/<id>/content`，可附加 `?attachment=true`）无需文件系统委托即可渲染为同源图片和普通链接。其他相对目标沿用现有的本地文件规则。
 +
  最近的 `MarkdownDelegateProvider` 提供可选的 `openExternalLink` 和 `openFile` 导航回调。嵌套 Provider 替换外层能力，回调变化无需重新构建 Markdown 即可到达已渲染链接。其 `openFile` 使本地 Markdown 链接在落定后可点击。绝对路径和工作区相对路径支持百分号转义以及 `#L24` / `#L24-L30` 片段；范围定位到起始行。文件名中的字面 `?` 和 `#` 必须百分号编码。悬停提示使用解码后的路径，并在标签为空时提供可访问名称。回调接收解码后的路径和可选行号，渲染器保留标签并显示文件图标。不传回调时，本地链接仍为文本。URL 协议、查询串、不支持的片段及格式错误的目标不会传给文件打开器。
  
  `MarkdownText` 渲染不可信的 GFM 与 TeX 公式、阻止不安全的链接与图片，并可把已解析的文件提及转换为显式控件。外层 `MarkdownDelegateProvider` 会接收普通点击产生的已净化 HTTP(S) URL；带修饰键的点击和 Provider 外的链接保留原生外部 anchor 行为。当 owner 传入 `pathImages` 词表时，本地媒体路径的图片目标只在落定渲染阶段重写为可展示 URL（与 file mentions 相同的流式门）；不传词表时本地目标保持惰性 alt 文本。重写后的图片支持 HTTP(S)、data、blob 及桌面端 `dsh-app://app/api/file` 路由；正文直接书写的桌面端 URL 仍保持惰性。加载或解码失败后，图片替换为作者的 alt 文本；alt 为空时显示原始目标路径；`fileImages` 还提供本地化的失败提示前缀。图片源变化后可重新加载。回复流式输出时，它冻结已完成的块、按已完成行推进顶层未闭合 fence，并从保存的 Shiki grammar state 为该 fence 增量高亮。已完成的 token 行进入固定大小的 React 分组，后续分片只 reconcile 正在增长的分组；最终全量解析解决跨文档语法时，未变化的 fence 会保留该 DOM。`TerminalBlock`、`ReadBlock`、`DiffBlock`、`SearchBlock` 与 `WebBlock` 把对应的工具结果意图渲染为带复制控件、溢出处理及适用时 ANSI 处理的卡片。`JsonTree` 与 `JsonBlock` 以只读方式检查 JSON 值；`projectUserText` 把已发送的用户文本投影为行内普通文本段与引用 chip，供消息气泡和排队行使用。引用名称继承调用方的换行规则：长名称在气泡内换行，排队预览保持单行布局。传入 `UserTextReferences` 时，文件和 skill 引用成为支持键盘操作的预览按钮，复用正文文件链接的悬停和聚焦样式；第一次指针点击可以打开预览，后续点击和已有选区保留原生选择行为。键盘激活在存在选区时仍可打开预览。
-@@ -120,6 +132,8 @@ kind: "package-library"
+@@ -120,6 +134,8 @@ kind: "package-library"
  
  `Menu.listClassName` 独立控制菜单卡片样式，不影响入口容器，也适用于 portal 模式。前置图标使用 `--dsw-alias-menu-icon` 文本色；破坏性操作图标保留错误色。
  
@@ -43970,7 +43467,7 @@ index 92a8de27b0..4821c39822 100644
  `Menu` 将卡片材质交给 `MenuSurface`，自定义菜单也使用该组件。`MenuSurface` 转发 div 属性和 ref，采用透明填充及模糊，`compact` 使用较小圆角。默认相对定位使材质层限制在容器内；调用方的类可以设置 fixed 或 absolute 定位。macOS 上，不接收交互的底层通过 CSS 锚点跟随卡片，并随卡片卸载；该底层要求 Web 外壳隔离 body 的层叠上下文。功能类控制布局和层级，组件负责材质和外圆角（[菜单规则](../../../docs/web-styling.zh.md#component-rules)）。 模态遮罩保留黑色半透明填充，不模糊背景。
  
  `MenuGroup` 渲染以本地化标题命名的 `role="group"` 区段，标题 id 由各实例独立持有。自定义菜单与列表框共用其标题字体、间距和吸顶定位。标题原位透明；只有 `data-stuck` 才启用主题在浅／深色模式下的 94% 不透明分组标题填充。`data-platform="darwin"` 以外的标题使用 `--dsw-radius-md` 圆角；外围菜单保留半透明材质。
-@@ -156,7 +170,7 @@ kind: "package-library"
+@@ -156,7 +172,7 @@ kind: "package-library"
  
  ### 流式 Markdown
  
@@ -43980,10 +43477,10 @@ index 92a8de27b0..4821c39822 100644
  ### 几何与溢出
  
 diff --git a/packages/client/ui-primitives/package.json b/packages/client/ui-primitives/package.json
-index 8d02970440..f53ecb35d9 100644
+index 8d02970440..ed07d50679 100644
 --- a/packages/client/ui-primitives/package.json
 +++ b/packages/client/ui-primitives/package.json
-@@ -23,39 +23,46 @@
+@@ -23,39 +23,47 @@
    },
    "license": "MIT",
    "devDependencies": {
@@ -44039,6 +43536,7 @@ index 8d02970440..f53ecb35d9 100644
 +    "unified": "10.1.2"
    },
    "files": [
++    "MESSAGE_COPY_LICENSE.md",
      "lib/index.js",
      "lib/**/*.css",
 -    "lib/types/**/*.d.ts"
@@ -45327,10 +44825,10 @@ index d52b752f87..308228786d 100644
  }
 diff --git a/packages/client/ui-primitives/src/clipboard-html.ts b/packages/client/ui-primitives/src/clipboard-html.ts
 new file mode 100644
-index 0000000000..f990bb67d4
+index 0000000000..aebd212f13
 --- /dev/null
 +++ b/packages/client/ui-primitives/src/clipboard-html.ts
-@@ -0,0 +1,111 @@
+@@ -0,0 +1,121 @@
 +/** Semantic clipboard HTML shared by message, selection, and table copying. */
 +
 +function displayParagraph(math: Element, content: Element): void {
@@ -45364,16 +44862,26 @@ index 0000000000..f990bb67d4
 +  table.setAttribute('border', '0')
 +  table.setAttribute('cellspacing', '0')
 +  table.setAttribute('cellpadding', '0')
-+  table.style.cssText = 'width:100%;border-collapse:collapse;border:none;table-layout:fixed'
++  // Raw attributes retain Office declarations and the legacy page-break spelling.
++  table.setAttribute('style', 'width:100%;border-collapse:collapse;border:none;table-layout:fixed;mso-table-layout-alt:fixed;page-break-inside:avoid')
 +  const tableRow = table.insertRow()
-+  for (const [index, width] of ['8%', '84%', '8%'].entries()) {
++  tableRow.setAttribute('style', 'page-break-inside:avoid')
++  // Word can shrink percentage tag columns below a single label's width.
++  // Equal point widths preserve the equation's center; nowrap keeps the tag intact.
++  const sideWidth = Math.max(48, Array.from(label).length * 12)
++  for (let index = 0; index < 3; index++) {
 +    const cell = tableRow.insertCell()
-+    cell.setAttribute('width', width)
++    const align = index === 2 ? 'right' : 'center'
++    if (index !== 1) cell.setAttribute('width', String(Math.round(sideWidth * 4 / 3)))
 +    cell.setAttribute('valign', 'middle')
-+    cell.setAttribute('align', index === 2 ? 'right' : 'center')
-+    cell.style.cssText = `border:none;padding:0;vertical-align:middle;text-align:${index === 2 ? 'right' : 'center'}`
++    cell.setAttribute('align', align)
++    const width = index === 1 ? '' : `;width:${sideWidth}pt`
++    const nowrap = index === 2 ? ';white-space:nowrap;mso-no-wrap:yes' : ''
++    cell.setAttribute('style', `border:none;padding:0;vertical-align:middle;text-align:${align}${width}${nowrap}`)
++    if (index === 2) cell.setAttribute('nowrap', 'nowrap')
 +    const paragraph = math.ownerDocument.createElement('p')
-+    paragraph.style.margin = '0'
++    paragraph.setAttribute('align', align)
++    paragraph.setAttribute('style', `margin:0;text-align:${align};page-break-inside:avoid${index === 2 ? ';white-space:nowrap' : ''}`)
 +    if (index === 1) paragraph.appendChild(math.cloneNode(true))
 +    if (index === 2) paragraph.textContent = label
 +    cell.appendChild(paragraph)
@@ -46015,7 +45523,7 @@ index d22cbdd06d..d1d5260490 100644
 +/** Image capability, medium weight. */
 +export const IconImageOutlineMedium = (props: IconProps) => <IconImageOutlineArtwork {...props} strokeWidth={ICON_MEDIUM_STROKE} />
 diff --git a/packages/client/ui-primitives/src/index.ts b/packages/client/ui-primitives/src/index.ts
-index a76b58d346..a689b65c90 100644
+index a76b58d346..dacce0b4b5 100644
 --- a/packages/client/ui-primitives/src/index.ts
 +++ b/packages/client/ui-primitives/src/index.ts
 @@ -43,7 +43,7 @@ export type { RiskConfirmationProps } from './RiskConfirmation.tsx'
@@ -46027,15 +45535,16 @@ index a76b58d346..a689b65c90 100644
  export type { BrandWordmarkProps } from './BrandWordmark.tsx'
  export {
    PermissionIconFullAccessMedium, PermissionIconFullAccessRegular,
-@@ -65,6 +65,7 @@ export { pointerModality } from './input-modality.ts'
+@@ -65,6 +65,8 @@ export { pointerModality } from './input-modality.ts'
  export { Toast } from './Toast.tsx'
  export { fileSizeText } from './file-size.ts'
  export { writeClipboard } from './clipboard.ts'
 +export { clipboardHtml } from './clipboard-html.ts'
++export { copyMarkdownSelection } from './markdown/copy-selection.ts'
  export { SettingsForm } from './settings-form/SettingsForm.tsx'
  export type { SettingsFormLabels, SettingsFormProps } from './settings-form/SettingsForm.tsx'
  export { SettingsSecretField, SettingsValueField } from './settings-form/fields.tsx'
-@@ -113,3 +114,11 @@ export {
+@@ -113,3 +115,11 @@ export {
  export { GuideArtworkBrowser, GuideArtworkFiles } from './guide-artwork.tsx'
  export { ImageLightbox } from './ImageLightbox.tsx'
  export type { ImageLightboxLabels } from './ImageLightbox.tsx'
@@ -46571,19 +46080,20 @@ index d54374106a..bf53c931fb 100644
  }
  
 diff --git a/packages/client/ui-primitives/src/markdown/MarkdownText.tsx b/packages/client/ui-primitives/src/markdown/MarkdownText.tsx
-index ab2c0b380a..f0c2d6d422 100644
+index ab2c0b380a..f9077b6f7c 100644
 --- a/packages/client/ui-primitives/src/markdown/MarkdownText.tsx
 +++ b/packages/client/ui-primitives/src/markdown/MarkdownText.tsx
-@@ -15,7 +15,7 @@ import { memo, useMemo, useRef } from 'react'
+@@ -15,7 +15,8 @@ import { memo, useMemo, useRef } from 'react'
  import type { ReactNode } from 'react'
  import clsx from 'clsx'
  import { IncrementalMarkdownParser } from './incremental.ts'
 -import { parseGfm, parseGfmWithMath } from './parse.ts'
 +import { parseGfmWithMath } from './parse.ts'
++import { copyMarkdownSelection } from './copy-selection.ts'
  import {
    collectReferenceTargets, createReferenceTargets, renderBlocks, renderFootnoteSection,
    wrapBlockChildren,
-@@ -32,6 +32,7 @@ function renderSettled(
+@@ -32,6 +33,7 @@ function renderSettled(
    labels: MarkdownLabels,
    fileMentions: MarkdownFileMentions | undefined,
    pathImages: MarkdownPathImages | undefined,
@@ -46591,7 +46101,7 @@ index ab2c0b380a..f0c2d6d422 100644
  ): ReactNode[] {
    const root = parseGfmWithMath(text)
    const targets = createReferenceTargets()
-@@ -44,11 +45,12 @@ function renderSettled(
+@@ -44,11 +46,12 @@ function renderSettled(
      targets,
      footnoteOrder: [],
      footnoteCounts: new Map(),
@@ -46605,7 +46115,7 @@ index ab2c0b380a..f0c2d6d422 100644
        key: node.position?.start.offset ?? -(index + 1),
      })), context),
      false,
-@@ -64,7 +66,7 @@ function renderSettled(
+@@ -64,7 +67,7 @@ function renderSettled(
   * final, so the tail continues from a copy of it each frame).
   */
  class StreamingRenderer {
@@ -46614,7 +46124,7 @@ index ab2c0b380a..f0c2d6d422 100644
    private generation = -1
    private frozenCount = 0
    private frozenElements: ReactNode[] = []
-@@ -150,8 +152,8 @@ class StreamingRenderer {
+@@ -150,8 +153,8 @@ class StreamingRenderer {
   * Render untrusted assistant-authored Markdown as semantic React elements.
   * @param props - Markdown source text preserved by the session projection;
   * `streaming` parses incrementally across chunks and highlights fences as
@@ -46625,7 +46135,7 @@ index ab2c0b380a..f0c2d6d422 100644
   * `labels` forwards localized fence and footnote chrome — pass a
   * reference-stable object (memoized per locale revision), because a new
   * identity discards the streaming render cache mid-message. `fileMentions`
-@@ -169,10 +171,10 @@ class StreamingRenderer {
+@@ -169,10 +172,10 @@ class StreamingRenderer {
   * including `#L24` and `#L24-L30` destinations (ranges open at their first line).
   * @returns A GFM document with TeX math rendered through KaTeX; raw HTML and
   * unsafe protocols are disabled. Local links without an opener remain text;
@@ -46638,7 +46148,7 @@ index ab2c0b380a..f0c2d6d422 100644
  }: {
    text: string
    streaming?: boolean
-@@ -180,20 +182,21 @@ export const MarkdownText = memo(function MarkdownText({
+@@ -180,20 +183,22 @@ export const MarkdownText = memo(function MarkdownText({
    fileMentions?: MarkdownFileMentions | undefined
    pathImages?: MarkdownPathImages | undefined
    variant?: 'body' | 'compact'
@@ -46660,7 +46170,9 @@ index ab2c0b380a..f0c2d6d422 100644
 -  }, [text, streaming, labels, fileMentions, pathImages])
 +  }, [text, streaming, labels, fileMentions, pathImages, save])
    return <div className={clsx(css.markdown, variant === 'compact' && css.compact)}
-     data-markdown-variant={variant === 'compact' ? variant : undefined}>{children}</div>
+-    data-markdown-variant={variant === 'compact' ? variant : undefined}>{children}</div>
++    data-markdown-variant={variant === 'compact' ? variant : undefined}
++    onCopy={event => copyMarkdownSelection(event.nativeEvent, event.currentTarget)}>{children}</div>
  })
 diff --git a/packages/client/ui-primitives/src/markdown/TableBlock.tsx b/packages/client/ui-primitives/src/markdown/TableBlock.tsx
 new file mode 100644
@@ -46763,6 +46275,603 @@ index 0000000000..a80746a892
 +  const info = opening?.[3] ?? (node.lang ?? '')
 +  const body = code.split(/\r?\n/u).map(line => `${continuation}${line}`).join('\n')
 +  return text.slice(0, start) + `${opening?.[1] ?? ''}${fence}${info}\n${body}\n${continuation}${fence}` + text.slice(end)
++}
+diff --git a/packages/client/ui-primitives/src/markdown/copy-markdown.ts b/packages/client/ui-primitives/src/markdown/copy-markdown.ts
+new file mode 100644
+index 0000000000..3234f3b7e4
+--- /dev/null
++++ b/packages/client/ui-primitives/src/markdown/copy-markdown.ts
+@@ -0,0 +1,522 @@
++/*! Adapted from dsh-message-copy-enhance 0.2.1. Copyright (c) 2026 Asianfleet, MIT. See MESSAGE_COPY_LICENSE.md. */
++/**
++ * dsh-message-copy-enhance — DOM → Markdown converter
++ *
++ * Turns a DOM subtree (a cloned user selection from an assistant message) back
++ * into Markdown, recovering what the rendered HTML would otherwise lose:
++ *
++ *  - links        → `[label](href)` from the real `<a href>` attribute
++ *  - LaTeX        → `$...$` / `$$...$$` from the TeX source that KaTeX keeps
++ *                   in `<annotation encoding="application/x-tex">` inside the
++ *                   MathML arm of every `.katex` element
++ *  - code blocks  → fenced ``` blocks; the language comes from the
++ *                   `language-*` class or the `.md-code-block` banner label
++ *  - headings / emphasis / lists / blockquotes / tables → plain GFM
++ *
++ * Deliberately zero-dependency so the client bundle stays self-contained and
++ * the factory format of the DSH client module loader needs no npm resolution.
++ */
++
++/** DOM node-type constants, kept local so the converter runs without a DOM global (e.g. imported directly in Node tests). */
++const ELEMENT_NODE = 1
++const TEXT_NODE = 3
++
++function isElement(node: Node): node is Element {
++  return node.nodeType === ELEMENT_NODE
++}
++
++function tag(el: Element): string {
++  return el.nodeName.toUpperCase()
++}
++
++function isText(node: Node): node is Text {
++  return node.nodeType === TEXT_NODE
++}
++
++function hasClass(el: Element, cls: string): boolean {
++  return el.classList != null && el.classList.contains(cls)
++}
++
++/** Elements that only carry UI chrome and must never leak into the copy. */
++function shouldSkip(el: Element): boolean {
++  if (el.hasAttribute('data-copy-ignore') || el.getAttribute('role') === 'tooltip') return true
++  if (el.hasAttribute('data-copy-content') || el.hasAttribute('data-copy-href')) return false
++  if (tag(el) === 'BUTTON') return true
++  if (el.getAttribute('role') === 'button') return true
++  if (el.getAttribute('aria-hidden') === 'true') return true
++  // The composer's live-preview decorations are never part of assistant output,
++  // but dropping any data-decoration chrome keeps the copy clean if the
++  // selection ever spans into them.
++  if (el.hasAttribute('data-decoration')) return true
++  return false
++}
++
++/** Unicode letter, digit or underscore — CommonMark's emphasis boundaries. */
++const WORD_CHAR = /[\p{L}\p{N}_]/u
++
++/**
++ * Whether the code point at UTF-16 index `i` of `text` is a word character.
++ * `codePointAt` reads the full code point even when `i` lands on a surrogate
++ * half, so astral characters next to an underscore are handled safely.
++ */
++function isWordCharAt(text: string, i: number): boolean {
++  if (i < 0 || i >= text.length) return false
++  const code = text.codePointAt(i)
++  return code != null && WORD_CHAR.test(String.fromCodePoint(code))
++}
++
++/** An `_` between two word characters can never open or close CommonMark emphasis. */
++function isIntrawordUnderscore(text: string, index: number): boolean {
++  return isWordCharAt(text, index - 1) && isWordCharAt(text, index + 1)
++}
++
++/**
++ * Escape markdown-significant characters in plain text.
++ * - "raw": no escaping at all (code content must stay verbatim)
++ * - "text": escape `\`, `` ` ``, `*`, `_`, `[`, `]` — except **intraword**
++ *   underscores (`node_modules`): CommonMark never treats those as emphasis
++ *   (`_` needs word boundaries), so a backslash would only corrupt verbatim
++ *   text. Underscores that could actually open/close emphasis (word-boundary
++ *   positions) are still escaped for round-trip fidelity.
++ */
++function escapeText(text: string, mode: 'raw' | 'text'): string {
++  if (mode === 'raw') return text
++  return text.replace(/([\\`*_[\]])/g, (ch, _group, offset, whole) => {
++    if (ch === '_' && isIntrawordUnderscore(whole, offset)) return ch
++    return `\\${ch}`
++  })
++}
++
++function childrenInline(el: Element): string {
++  let out = ''
++  for (const child of el.childNodes) {
++    if (isText(child)) {
++      out += escapeText(child.textContent ?? '', 'text')
++    } else if (isElement(child)) {
++      out += renderInline(child)
++    }
++  }
++  return out
++}
++
++function renderInlineCode(el: Element): string {
++  const raw = (el.getAttribute('data-copy-code-inline') ?? el.textContent ?? '').replace(/\r?\n|\r/g, ' ')
++  if (raw.includes('`')) {
++    return `\`\` ${raw} \`\``
++  }
++  return `\`${raw}\``
++}
++
++function escapeUrl(url: string): string {
++  return url.replace(/\)/g, '%29').replace(/\s/g, '%20')
++}
++
++function renderInline(node: Node): string {
++  if (isText(node)) return escapeText(node.textContent ?? '', 'text')
++  if (!isElement(node)) return ''
++  const el = node
++  if (shouldSkip(el)) return ''
++  const t = tag(el)
++  if (el.hasAttribute('data-math-source')) return el.getAttribute('data-math-source') ?? ''
++  const copyHref = el.getAttribute('data-copy-href')
++  if (copyHref !== null) return `[${childrenInline(el)}](${escapeUrl(copyHref)})`
++
++  // ---- KaTeX math first: the whole element is one atomic unit ----
++  if (hasClass(el, 'katex-display')) {
++    const tex = mathTexSource(el).trim()
++    return tex ? `\n\n$$\n${tex}\n$$\n\n` : ''
++  }
++  if (hasClass(el, 'katex')) return mathInline(el)
++  if (hasClass(el, 'katex-error')) {
++    const tex = el.textContent?.trim() ?? ''
++    return tex ? `$${tex}$` : ''
++  }
++  // shiki code lines: verbatim text (code is not markdown prose, so no
++  // escaping), one markdown line per rendered source line. Reached when a
++  // selection cuts through a code block without including the `pre`/`code`
++  // wrapper; shiki token spans inside each `.line` then join with their
++  // original spacing.
++  if (hasClass(el, 'line')) return (el.textContent ?? '') + '\n'
++
++  switch (t) {
++    case 'BR':
++      return '  \n'
++    case 'STRONG':
++    case 'B': {
++      const inner = childrenInline(el)
++      return inner ? `**${inner}**` : ''
++    }
++    case 'EM':
++    case 'I': {
++      const inner = childrenInline(el)
++      return inner ? `*${inner}*` : ''
++    }
++    case 'DEL':
++    case 'S':
++    case 'STRIKE': {
++      const inner = childrenInline(el)
++      return inner ? `~~${inner}~~` : ''
++    }
++    case 'CODE':
++      return renderInlineCode(el)
++    case 'A': {
++      const href = el.getAttribute('href')
++      const label = childrenInline(el).trim()
++      if (!href) return label
++      if (!label) return escapeUrl(href)
++      return `[${label}](${escapeUrl(href)})`
++    }
++    case 'IMG': {
++      const src = el.getAttribute('src')
++      const alt = (el.getAttribute('alt') ?? '').trim()
++      return src ? `![${alt}](${escapeUrl(src)})` : alt
++    }
++    case 'SUB': {
++      const inner = childrenInline(el)
++      return inner ? `~${inner}~` : ''
++    }
++    case 'SUP': {
++      const inner = childrenInline(el)
++      return inner ? `^${inner}^` : ''
++    }
++    case 'PRE':
++      // a block inside an inline position — emit it as a fenced block
++      return `\n\n${codeBlockLines(el).join('\n')}\n\n`
++    default: {
++      // generic inline container (SPAN, etc.). The text is NOT trimmed
++      // per element: syntax highlighters (shiki) split one line into
++      // token spans whose leading/trailing spaces carry the inter-word
++      // spacing, so trimming here would eat it. Surrounding whitespace
++      // is cleaned once at the assembled-line level instead.
++      return childrenInline(el)
++    }
++  }
++}
++
++// ---------------------------------------------------------------------------
++// Math (KaTeX)
++// ---------------------------------------------------------------------------
++
++/** The TeX source KaTeX keeps in the MathML annotation arm. */
++function mathTexSource(el: Element): string {
++  const annotation = el.querySelector('annotation[encoding="application/x-tex"], annotation')
++  if (annotation != null && annotation.textContent != null) return annotation.textContent
++  // fallback: the visually-hidden MathML arm of a `.katex` element
++  const mathml = el.querySelector('.katex-mathml')
++  if (mathml != null && mathml.textContent != null) return mathml.textContent
++  return ''
++}
++
++function mathInline(el: Element): string {
++  const tex = mathTexSource(el).trim()
++  return tex ? `$${tex}$` : ''
++}
++
++function mathDisplayLines(el: Element): string[] {
++  const tex = mathTexSource(el).trim()
++  return tex ? ['$$', tex, '$$'] : []
++}
++
++// ---------------------------------------------------------------------------
++// Blocks
++// ---------------------------------------------------------------------------
++
++/** Convert one node into an array of markdown lines. */
++function nodeLines(node: Node): string[] {
++  if (isText(node)) {
++    const text = escapeText(node.textContent ?? '', 'text')
++    return text ? [text] : []
++  }
++  if (!isElement(node)) return []
++  const el = node
++  if (shouldSkip(el)) return []
++  if (el.hasAttribute('data-math-source')) return [el.getAttribute('data-math-source') ?? '']
++  if (el.hasAttribute('data-copy-href')) return [renderInline(el)]
++
++  // ---- math / code containers are atomic ----
++  if (hasClass(el, 'katex-display')) return mathDisplayLines(el)
++  if (hasClass(el, 'katex')) {
++    const inline = mathInline(el)
++    return inline ? [inline] : []
++  }
++  if (hasClass(el, 'md-code-block')) return codeContainerLines(el)
++
++  switch (tag(el)) {
++    case 'PRE':
++      return codeBlockLines(el)
++    case 'P': {
++      const inline = childrenInline(el).trim()
++      return inline ? [inline] : []
++    }
++    case 'H1':
++    case 'H2':
++    case 'H3':
++    case 'H4':
++    case 'H5':
++    case 'H6': {
++      const inline = childrenInline(el).trim()
++      const level = Number(tag(el).charAt(1))
++      return inline ? [`${'#'.repeat(level)} ${inline}`] : []
++    }
++    case 'HR':
++      return ['---']
++    case 'BLOCKQUOTE':
++      return quoteLines(el)
++    case 'UL':
++    case 'OL':
++      return listLines(el, 0)
++    case 'TABLE':
++      return tableLines(el)
++    case 'BR':
++      return ['']
++    case 'IMG': {
++      const inline = renderInline(el)
++      return inline ? [inline] : []
++    }
++    default:
++      return blockChildrenLines(el)
++  }
++}
++
++const BLOCK_TAGS = new Set([
++  'P',
++  'DIV',
++  'SECTION',
++  'ARTICLE',
++  'HEADER',
++  'FOOTER',
++  'MAIN',
++  'ASIDE',
++  'UL',
++  'OL',
++  'LI',
++  'BLOCKQUOTE',
++  'PRE',
++  'TABLE',
++  'DL',
++  'DT',
++  'DD',
++  'FORM',
++  'H1',
++  'H2',
++  'H3',
++  'H4',
++  'H5',
++  'H6',
++  'HR',
++  'FIGURE'
++])
++
++function isBlockNode(node: Node): boolean {
++  if (!isElement(node)) return false
++  const el = node
++  return BLOCK_TAGS.has(tag(el)) || hasClass(el, 'md-code-block') || hasClass(el, 'katex-display')
++}
++
++/**
++ * Render an element's children as a list of markdown lines. Inline runs
++ * (text, links, math, spans…) merge into one line; each block child starts a
++ * new line with a blank line separating consecutive blocks.
++ */
++function blockChildrenLines(el: Element): string[] {
++  const lines: string[] = []
++  let inlineBuffer = ''
++  let afterBlock = false
++  const flushInline = () => {
++    const text = inlineBuffer.trim()
++    if (text) lines.push(text)
++    inlineBuffer = ''
++  }
++  for (const child of el.childNodes) {
++    if (isText(child)) {
++      inlineBuffer += escapeText(child.textContent ?? '', 'text')
++      continue
++    }
++    if (!isElement(child)) continue
++    if (isBlockNode(child)) {
++      flushInline()
++      const childLines = nodeLines(child)
++      if (childLines.length > 0) {
++        if (afterBlock) lines.push('')
++        lines.push(...childLines)
++        afterBlock = true
++      }
++    } else {
++      inlineBuffer += renderInline(child)
++    }
++  }
++  flushInline()
++  return lines
++}
++
++// ---------------------------------------------------------------------------
++// Code blocks
++// ---------------------------------------------------------------------------
++
++/**
++ * Recover the fence language:
++ *  1. a `language-*` class on the inner `<code>` (plain fallback path)
++ *  2. the `.md-code-block` banner label (the infostring div, structurally the
++ *     first div inside the banner, which is the first div of the wrapper)
++ */
++function extractLanguage(root: Element, pre: Element | null): string {
++  const declared = root.closest('[data-code-language]')?.getAttribute('data-code-language')
++  if (declared) return declared
++  const code = pre != null && tag(pre) === 'PRE' ? pre.querySelector('code') : null
++  if (code != null) {
++    for (const cls of code.classList) {
++      if (cls.startsWith('language-')) return cls.slice('language-'.length)
++    }
++  }
++  const block = hasClass(root, 'md-code-block') ? root : root.closest('.md-code-block')
++  if (block != null) {
++    const bannerWrap = block.firstElementChild
++    const banner = bannerWrap != null ? bannerWrap.firstElementChild : null
++    const infostring = banner != null ? banner.firstElementChild : null
++    const label = infostring != null ? (infostring.textContent?.trim() ?? '') : ''
++    if (label) return label
++  }
++  return ''
++}
++
++function codeBlockLines(pre: Element): string[] {
++  const code = pre.querySelector('code')
++  const raw = (code != null ? code.textContent : pre.textContent) ?? ''
++  const lang = extractLanguage(pre, pre)
++  return fenceLines(raw, lang)
++}
++
++function codeContainerLines(block: Element): string[] {
++  const pre = block.querySelector('pre')
++  if (pre == null) {
++    // plain fallback: the container may hold raw text
++    return fenceLines((block.textContent ?? '').replace(/\n$/, ''), extractLanguage(block, null))
++  }
++  const code = pre.querySelector('code')
++  const raw = (code != null ? code.textContent : pre.textContent) ?? ''
++  const lang = extractLanguage(block, pre)
++  return fenceLines(raw, lang)
++}
++
++function fenceLines(raw: string, lang: string): string[] {
++  const codeLines = raw.split('\n')
++  let fence = '```'
++  while (raw.includes(fence)) fence += '`'
++  return [`${fence}${lang}`, ...codeLines, fence]
++}
++
++// ---------------------------------------------------------------------------
++// Lists
++// ---------------------------------------------------------------------------
++
++function indentLines(lines: string[], depth: number): string[] {
++  const pad = '  '.repeat(depth)
++  return lines.map((line) => (line ? `${pad}${line}` : line))
++}
++
++function listLines(list: Element, depth: number): string[] {
++  const ordered = tag(list) === 'OL'
++  const start = parseInt(list.getAttribute('start') ?? '', 10)
++  let index = Number.isFinite(start) ? start : 1
++  const out: string[] = []
++  for (const child of list.children) {
++    if (!isElement(child)) continue
++    if (tag(child) !== 'LI') {
++      out.push(...indentLines(listLines(child, depth), depth))
++      continue
++    }
++    const marker = ordered ? `${index}.` : '-'
++    index += 1
++    out.push(...liLines(child, depth, marker))
++  }
++  return out
++}
++
++function liLines(li: Element, depth: number, marker: string): string[] {
++  const rest: Node[] = []
++  const nested: Element[] = []
++  for (const child of li.childNodes) {
++    if (isElement(child) && (tag(child) === 'UL' || tag(child) === 'OL')) nested.push(child)
++    else rest.push(child)
++  }
++  const inlineParts: string[] = []
++  for (const node of rest) {
++    if (isText(node)) {
++      inlineParts.push(escapeText(node.textContent ?? '', 'text'))
++    } else if (isElement(node)) {
++      const t = tag(node)
++      if (t === 'P' || t === 'DIV') inlineParts.push(childrenInline(node))
++      else if (t === 'BR') inlineParts.push('  \n')
++      else inlineParts.push(renderInline(node))
++    }
++  }
++  const first = inlineParts.join('').trim()
++  const pad = '  '.repeat(depth)
++  const out = [first ? `${pad}${marker} ${first}` : `${pad}${marker}`]
++  for (const nestedList of nested) out.push(...listLines(nestedList, depth + 1))
++  return out
++}
++
++// ---------------------------------------------------------------------------
++// Blockquotes / tables
++// ---------------------------------------------------------------------------
++
++function quoteLines(blockquote: Element): string[] {
++  return blockChildrenLines(blockquote).map((line) => (line === '' ? '>' : `> ${line}`))
++}
++
++function cellInline(cell: Element): string {
++  return childrenInline(cell).replace(/\|/g, '\\|').replace(/\n/g, ' ').trim()
++}
++
++function tableLines(table: Element): string[] {
++  const rows: string[][] = []
++  for (const tr of table.querySelectorAll('tr')) {
++    const cells: string[] = []
++    for (const cell of tr.children) {
++      if (isElement(cell) && (tag(cell) === 'TH' || tag(cell) === 'TD')) cells.push(cellInline(cell))
++    }
++    if (cells.length > 0) rows.push(cells)
++  }
++  const firstRow = rows[0]
++  if (firstRow === undefined) return []
++  const columns = Math.max(...rows.map((row) => row.length))
++  const pad = (row: string[]): string[] => {
++    const out = [...row]
++    while (out.length < columns) out.push('')
++    return out
++  }
++  const header = pad(firstRow)
++  const separator = header.map(() => '---')
++  const body = rows.slice(1).map((row) => pad(row))
++  return [`| ${header.join(' | ')} |`, `| ${separator.join(' | ')} |`, ...body.map((row) => `| ${row.join(' | ')} |`)]
++}
++
++// ---------------------------------------------------------------------------
++// Top level
++// ---------------------------------------------------------------------------
++
++function joinBlocks(lines: string[]): string {
++  return lines.join('\n').replace(/^\n+|\n+$/g, '')
++}
++
++/**
++ * Convert a DOM subtree back to Markdown.
++ * @param root - the container element (or document fragment holder) whose
++ *   child nodes form the selection to convert.
++ * @returns the markdown text, or "" when the subtree held nothing convertible.
++ */
++export function domToMarkdown(root: Element): string {
++  return joinBlocks(blockChildrenLines(root))
++}
++
++/**
++ * Selector for the DOM signatures of assistant markdown output. Used to
++ * decide whether a copy should be intercepted at all: when an assistant
++ * message contains any of these, converting the selection to markdown adds
++ * fidelity; a message with none of them is plain text and stays on the
++ * default copy path. Item-scoped (not selection-start-scoped): a mouse
++ * selection can begin at any plain-text position inside the message.
++ */
++export const ASSISTANT_SIGNATURE_SELECTOR =
++  '.katex, .md-code-block, pre, code, a[href], h1, h2, h3, h4, h5, h6, blockquote, table, ul, ol, img'
+diff --git a/packages/client/ui-primitives/src/markdown/copy-selection.ts b/packages/client/ui-primitives/src/markdown/copy-selection.ts
+new file mode 100644
+index 0000000000..6a97d2dbca
+--- /dev/null
++++ b/packages/client/ui-primitives/src/markdown/copy-selection.ts
+@@ -0,0 +1,63 @@
++/** Semantic selection copying shared by Markdown documents and assistant replies. */
++import { clipboardHtml } from '../clipboard-html.ts'
++import { domToMarkdown } from './copy-markdown.ts'
++
++function elementOf(node: Node): Element | null {
++  return node.nodeType === 1 ? node as Element : node.parentElement
++}
++
++/**
++ * Copy a selection contained by one rendered Markdown owner, retaining complete formulae.
++ * @param event - Native copy event; editable fields and claimed events keep their own behavior.
++ * @param root - Mounted, sanitized Markdown container that owns both selection endpoints.
++ */
++export function copyMarkdownSelection(event: ClipboardEvent, root: Element): void {
++  if (event.defaultPrevented || event.clipboardData === null) return
++  const target = event.target instanceof Element ? event.target : null
++  if (target?.closest('input, textarea, [contenteditable="true"]')) return
++  const document = root.ownerDocument
++  const selection = document.getSelection()
++  if (selection === null || selection.isCollapsed || selection.rangeCount !== 1) return
++  const range = selection.getRangeAt(0).cloneRange()
++  if (!root.contains(range.startContainer) || !root.contains(range.endContainer)) return
++  const start = elementOf(range.startContainer)
++  const end = elementOf(range.endContainer)
++  if (start?.closest('input, textarea, [contenteditable="true"]')
++    || end?.closest('input, textarea, [contenteditable="true"]')) return
++  const startCode = start?.closest('pre, code')
++  const endCode = end?.closest('pre, code')
++  let markdown: string
++  let html: string | undefined
++  try {
++    if (startCode != null && startCode === endCode) {
++      markdown = range.toString()
++    } else {
++      const startMath = start?.closest('[data-math-source]')
++        ?? start?.closest('.katex-display')
++        ?? start?.closest('.katex')
++      const endMath = end?.closest('[data-math-source]')
++        ?? end?.closest('.katex-display')
++        ?? end?.closest('.katex')
++      if (startMath != null && root.contains(startMath)) range.setStartBefore(startMath)
++      if (endMath != null && root.contains(endMath)) range.setEndAfter(endMath)
++      const container = document.createElement('div')
++      const common = elementOf(range.commonAncestorContainer)
++      const clone = range.cloneContents()
++      if (common?.matches('a, strong, b, em, i, del, s, blockquote, h1, h2, h3, h4, h5, h6')) {
++        const wrapper = common.cloneNode(false)
++        wrapper.appendChild(clone)
++        container.appendChild(wrapper)
++      } else container.appendChild(clone)
++      markdown = domToMarkdown(container)
++      html = clipboardHtml(container)
++    }
++    if (markdown === '') return
++    event.clipboardData.setData('text/plain', markdown)
++    event.clipboardData.setData('text/markdown', markdown)
++    if (html !== undefined) event.clipboardData.setData('text/html', html)
++    event.preventDefault()
++  } catch (error) {
++    // Detached ranges or clipboard failures retain the browser's default copy.
++    void error
++  }
 +}
 diff --git a/packages/client/ui-primitives/src/markdown/document-preview-worker.ts b/packages/client/ui-primitives/src/markdown/document-preview-worker.ts
 new file mode 100644
@@ -50683,18 +50792,20 @@ index d0d7a8a205..74bfd2a914 100644
      const live = render(<MarkdownText text={doc} streaming />)
 diff --git a/packages/client/ui-primitives/tests/markdown-math-copy-regression.client.spec.tsx b/packages/client/ui-primitives/tests/markdown-math-copy-regression.client.spec.tsx
 new file mode 100644
-index 0000000000..9f98fccddc
+index 0000000000..df9eca642f
 --- /dev/null
 +++ b/packages/client/ui-primitives/tests/markdown-math-copy-regression.client.spec.tsx
-@@ -0,0 +1,186 @@
+@@ -0,0 +1,264 @@
 +// @vitest-environment jsdom
-+import { cleanup, render } from '@testing-library/react'
++import { cleanup, fireEvent, render } from '@testing-library/react'
 +import { afterEach, expect, it } from 'vitest'
++import katex from 'katex'
 +import { readFileSync } from 'node:fs'
 +import { dirname, resolve } from 'node:path'
 +import { fileURLToPath } from 'node:url'
 +import { MarkdownText } from './markdown-test-components.tsx'
 +import { clipboardHtml } from '../src/clipboard-html.ts'
++import { copyMarkdownSelection } from '../src/markdown/copy-selection.ts'
 +import { latexPreviewMarkdown } from '../src/markdown/latex-preview.ts'
 +import { parseGfmWithMath } from '../src/markdown/parse.ts'
 +import { MarkdownDelegateProvider } from '../src/markdown/MarkdownDelegate.tsx'
@@ -50704,7 +50815,10 @@ index 0000000000..9f98fccddc
 +  .replace(/:global\(([^)]+)\)/g, '$1')
 +  .replace(/\.(markdown|mathBlock|mathSource|compact)\b/g, (_, name: string) => `.${css[name]}`)
 +
-+afterEach(cleanup)
++afterEach(() => {
++  document.getSelection()?.removeAllRanges()
++  cleanup()
++})
 +
 +const magneticFieldCases = String.raw`$$\begin{cases}
 +\bm B(\bm r,\vartheta)
@@ -50872,6 +50986,79 @@ index 0000000000..9f98fccddc
 +  expect(copied.querySelector('p[align="center"] math[display="block"]')).not.toBeNull()
 +  expect(copied.querySelector('math')?.getAttribute('xmlns')).toBe('http://www.w3.org/1998/Math/MathML')
 +  expect(copied.querySelector('.katex-html')).toBeNull()
++})
++
++it.each(['MarkdownText', 'file preview'])('copies a partial %s formula selection with its complete equation and right-aligned Word number', (renderer) => {
++  const source = String.raw`$$a=b\tag{3}$$`
++  const { container } = render(renderer === 'MarkdownText'
++    ? <MarkdownText text={source} />
++    : <div onCopy={event => copyMarkdownSelection(event.nativeEvent, event.currentTarget)}
++      dangerouslySetInnerHTML={{ __html: katex.renderToString(String.raw`a=b\tag{3}`, { displayMode: true }) }} />)
++  const display = container.querySelector('.katex-display')!
++  const selection = document.getSelection()!
++  selection.removeAllRanges()
++  const range = document.createRange()
++  range.selectNodeContents(display.querySelector('.katex-html .base')!)
++  selection.addRange(range)
++
++  const data = new Map<string, string>()
++  fireEvent.copy(display, {
++    clipboardData: { setData: (type: string, value: string) => data.set(type, value) },
++  })
++
++  expect(data.get('text/markdown')).toContain('a=b')
++  expect(data.get('text/plain')).toBe(data.get('text/markdown'))
++  expect(data.get('text/markdown')).toContain('\\tag{3}')
++  expect(data.get('text/markdown')).toMatch(/^\$\$/)
++  const copied = new DOMParser().parseFromString(data.get('text/html')!, 'text/html')
++  const table = copied.querySelector('table[role="presentation"]')!
++  expect(table).not.toBeNull()
++  expect(table.getAttribute('width')).toBe('100%')
++  const cells = table.querySelectorAll('td')
++  expect(cells[0]!.style.width).toBe(cells[2]!.style.width)
++  expect(cells[1]!.hasAttribute('width')).toBe(false)
++  expect(table.querySelector('td[align="right"]')?.textContent).toBe('(3)')
++  expect(table.querySelector<HTMLTableCellElement>('td[align="right"]')?.style.textAlign).toBe('right')
++  expect(table.querySelector('math[display="block"]')).not.toBeNull()
++})
++
++it('keeps consecutive multidigit equation numbers intact and with their formulas in Word HTML', () => {
++  const formulas = [
++    String.raw`\Delta T = a + T_p - b.\tag{17}`,
++    String.raw`q_{\mathrm{new}}(t)=\begin{cases}q_0(t), & t<a,\\q_p(t-a), & a\le t\le a+T_p,\\q_0(t-\Delta T), & a+T_p<t\le T_0+\Delta T.\end{cases}\tag{18}`,
++    String.raw`x=y\tag{123}`,
++  ]
++  const labels = ['(17)', '(18)', '(123)']
++  const { container } = render(<MarkdownText text={formulas.map(value => `$$${value}$$`).join('\n\n组合后的执行轨迹为：\n\n')} />)
++  const copied = new DOMParser().parseFromString(clipboardHtml(container), 'text/html')
++  const tables = copied.querySelectorAll<HTMLTableElement>('table[role="presentation"]')
++  expect(tables).toHaveLength(3)
++  for (const [index, table] of [...tables].entries()) {
++    const row = table.rows[0]!
++    const [left, equation, tag] = [...row.cells]
++    expect(table.style.pageBreakInside).toBe('avoid')
++    expect(table.getAttribute('style')).toContain('mso-table-layout-alt:fixed')
++    expect(row.style.pageBreakInside).toBe('avoid')
++    expect(row.getAttribute('style')).toContain('page-break-inside:avoid')
++    expect(left!.getAttribute('width')).toBe(tag!.getAttribute('width'))
++    expect(Number(tag!.getAttribute('width'))).toBeGreaterThanOrEqual(64)
++    expect(left!.style.width).toBe(tag!.style.width)
++    expect(equation!.getAttribute('align')).toBe('center')
++    expect(equation!.querySelector('math annotation')?.textContent).toBe(formulas[index])
++    expect(equation!.querySelector('math mtable[width="100%"]')).toBeNull()
++    expect(tag!.textContent).toBe(labels[index])
++    expect(tag!.hasAttribute('nowrap')).toBe(true)
++    expect(tag!.getAttribute('style')).toContain('mso-no-wrap:yes')
++    expect(tag!.style.whiteSpace).toBe('nowrap')
++    expect(tag!.querySelector('p')?.style.whiteSpace).toBe('nowrap')
++    expect(tag!.querySelector('p')?.getAttribute('align')).toBe('right')
++    const visibleMath = equation!.querySelector('math')!.cloneNode(true) as Element
++    visibleMath.querySelectorAll('annotation').forEach(node => node.remove())
++    expect(visibleMath.textContent).not.toContain(labels[index])
++  }
++  expect(Number(tables[2]!.rows[0]!.cells[2]!.getAttribute('width')))
++    .toBeGreaterThan(Number(tables[0]!.rows[0]!.cells[2]!.getAttribute('width')))
++  expect(tables[1]!.querySelectorAll('math mtable')).toHaveLength(1)
 +})
 diff --git a/packages/client/ui-primitives/tests/markdown-path-images.client.spec.tsx b/packages/client/ui-primitives/tests/markdown-path-images.client.spec.tsx
 index 85516cfd0a..0b42f3cd5a 100644
@@ -51838,7 +52025,7 @@ index 5b1401a75a..55841aee38 100644
        .toMatchObject({ group: 'input', keys: ['Esc', 'Esc'] })
      await client.unload('@deepseek-ai/dsh-client-ui-shortcuts')
 diff --git a/packages/client/ui-sidebar-documentpreview/README.i18n.yaml b/packages/client/ui-sidebar-documentpreview/README.i18n.yaml
-index 6a35e6a8d7..a40ae411b5 100644
+index 6a35e6a8d7..fc2173fee5 100644
 --- a/packages/client/ui-sidebar-documentpreview/README.i18n.yaml
 +++ b/packages/client/ui-sidebar-documentpreview/README.i18n.yaml
 @@ -9,8 +9,8 @@
@@ -51852,7 +52039,7 @@ index 6a35e6a8d7..a40ae411b5 100644
  /deepseek-ai-dsh-client-ui-sidebar-documentpreview/table-of-contents:
    en: 0dd8c3a22e28aacf
    zh: c27c11bf4b5cceba
-@@ -21,8 +21,8 @@
+@@ -21,14 +21,14 @@
    en: 949156aa02ec8b07
    zh: d3675754e2a37b5d
  /deepseek-ai-dsh-client-ui-sidebar-documentpreview/how-it-reads:
@@ -51863,15 +52050,23 @@ index 6a35e6a8d7..a40ae411b5 100644
  /deepseek-ai-dsh-client-ui-sidebar-documentpreview/excel-preview:
    en: b99b0e0b8efc2853
    zh: 4327352d1334fc6b
+ /deepseek-ai-dsh-client-ui-sidebar-documentpreview/office-preview:
+-  en: 372d8ce6492e6896
+-  zh: 912f613bc9221aa3
++  en: 0324b20c709c76a2
++  zh: d42aaded818c78d7
+ /deepseek-ai-dsh-client-ui-sidebar-documentpreview/navigation:
+   en: 5cd81a7b3cdc83bd
+   zh: 4cdd1b7ede497925
 @@ -42,5 +42,5 @@
    en: 7be2ad2e198131f8
    zh: 21b35eae72a49ad2
  /deepseek-ai-dsh-client-ui-sidebar-documentpreview/known-limitations-and-deferred-work/dev-note:
 -  en: e67f633dc6fe7773
-+  en: 699a3a11e4b9759f
++  en: bc27dcc8d121f352
    zh: e88aeb617ffb74ea
 diff --git a/packages/client/ui-sidebar-documentpreview/README.md b/packages/client/ui-sidebar-documentpreview/README.md
-index 588a95a7e0..a9cc47cf75 100644
+index 588a95a7e0..2bbd1da1df 100644
 --- a/packages/client/ui-sidebar-documentpreview/README.md
 +++ b/packages/client/ui-sidebar-documentpreview/README.md
 @@ -11,6 +11,8 @@ English | [中文](README.zh.md)
@@ -51892,6 +52087,15 @@ index 588a95a7e0..a9cc47cf75 100644
  <a id="excel-preview"></a>
  ## Excel preview
  
+@@ -103,7 +107,7 @@ The [Web bundle](../../bundle/web-app/README.md) mounts this package as `ui-side
+ | `office.maxCachedBytes` | `67108864` (64 MiB) | Maximum retained binary PDF bytes, counted by buffer `byteLength` |
+ | `office.maxPending` / `office.maxReaders` | `8` / `32` | Unsettled conversion RPCs / readers including metadata lookups |
+ 
+-Opening an Office file requests conversion on demand. Each read checks renderer generation and authorized source metadata before sharing an in-flight conversion or reusing a successful PDF. The cache uses renderer generation, Session, absolute source path, and source version as its identity; least-recently used PDFs leave to keep retention within both limits. Failures and PDFs larger than the byte limit are not retained. A converted PDF is retained only when its returned renderer generation matches the cache identity. Cancelling one reader leaves shared conversion running until the final reader leaves. Connection resets clear cached bytes and cancel pending reads; plugin disposal also waits for outstanding requests. PDFs are never persisted; transport strings, decoding storage, and PDF.js rendering memory remain outside the cache limit.
++Opening an Office file requests conversion on demand. Each read checks renderer generation, a read-permission probe, and source metadata concurrently before sharing an in-flight conversion or reusing a successful PDF. The probe and metadata must report the same absolute path and version; disposal joins every pending check. The cache uses renderer generation, Session, absolute source path, and source version as its identity; least-recently used PDFs leave to keep retention within both limits. Failures and PDFs larger than the byte limit are not retained. A converted PDF is retained only when its returned renderer generation matches the cache identity. Cancelling one reader leaves shared conversion running until the final reader leaves. Connection resets clear cached bytes and cancel pending reads; plugin disposal also waits for outstanding requests. PDFs are never persisted; transport strings, decoding storage, and PDF.js rendering memory remain outside the cache limit.
+ 
+ Background requests leave the final pending-request and reader slots available for foreground work; setting either limit to one rejects background reads. Renderer replacement restarts generation discovery and authorization once. Another replacement during that retry reports the localized busy message.
+ 
 @@ -155,3 +159,5 @@ No direct effect; what the user reads here never enters a model request.
  None.
  
@@ -51899,7 +52103,7 @@ index 588a95a7e0..a9cc47cf75 100644
 +
 +Embedded WanglabAI file operations keep the conversation URL captured for the tab lifetime. The file tree reuses the native renderer; uploads retain the existing two-transfer queue and byte progress, cancellation and failed-file retry. File and folder management use account-scoped BFF routes. The existing viewer menu offers Source code for Markdown and plain text, including suffixless text; binary files retain their registered viewers. Source edits are available only after the complete text has loaded and save to the original file through the Executor. Saving preserves unchanged content and uniform CRLF line endings. A failed save retains the draft; the scoped save rejects unavailable or non-text originals, but does not provide atomic concurrent editing.
 diff --git a/packages/client/ui-sidebar-documentpreview/README.zh.md b/packages/client/ui-sidebar-documentpreview/README.zh.md
-index 89d90091f5..aca6484141 100644
+index 89d90091f5..6549ba3d6a 100644
 --- a/packages/client/ui-sidebar-documentpreview/README.zh.md
 +++ b/packages/client/ui-sidebar-documentpreview/README.zh.md
 @@ -11,6 +11,8 @@ kind: "package-reference"
@@ -51919,6 +52123,15 @@ index 89d90091f5..aca6484141 100644
 +
  <a id="excel-preview"></a>
  ## Excel 预览
+ 
+@@ -103,7 +107,7 @@ CSV 和 TSV 默认使用表格查看器，也可选择纯文本；CSV 还提供
+ | `office.maxCachedBytes` | `67108864`（64 MiB） | 最多保留的二进制 PDF 字节数，按缓冲区 `byteLength` 计算 |
+ | `office.maxPending` / `office.maxReaders` | `8` / `32` | 未完成转换 RPC 数量 / 含元数据查询的读取方数量 |
+ 
+-打开 Office 文件时按需请求转换。每次读取都先检查渲染 generation 和已授权的源文件元数据，再共享进行中的转换或复用成功的 PDF。缓存以渲染 generation、Session、源文件绝对路径和源版本作为身份；通过淘汰最久未使用的 PDF，使保留量符合两项限制。失败和超过字节限制的 PDF 不会被保留。转换后 PDF 的返回渲染 generation 与缓存身份一致时，才会保留该 PDF。取消一个读取方后，共享转换会继续运行，直到最后一个读取方离开。连接重置会清空缓存字节并取消待完成读取；插件卸载还会等待未结束的请求完成。PDF 从不持久化；传输字符串、解码存储和 PDF.js 渲染内存不计入缓存限制。
++打开 Office 文件时按需请求转换。每次读取都并发检查渲染 generation、读取权限探测和源文件元数据，再共享进行中的转换或复用成功的 PDF。探测与元数据必须报告相同的绝对路径和版本；卸载会等待所有在途检查完成。缓存以渲染 generation、Session、源文件绝对路径和源版本作为身份；通过淘汰最久未使用的 PDF，使保留量符合两项限制。失败和超过字节限制的 PDF 不会被保留。转换后 PDF 的返回渲染 generation 与缓存身份一致时，才会保留该 PDF。取消一个读取方后，共享转换会继续运行，直到最后一个读取方离开。连接重置会清空缓存字节并取消待完成读取；插件卸载还会等待未结束的请求完成。PDF 从不持久化；传输字符串、解码存储和 PDF.js 渲染内存不计入缓存限制。
+ 
+ 后台请求为前台工作保留最后一个在途请求槽和读者槽；将任一限额设为一会拒绝后台读取。渲染器替换后会重新执行一次代次查询与授权检查。重试期间再次替换会显示本地化的繁忙提示。
  
 @@ -120,6 +124,8 @@ Office Remote 通过 Connection 的 multipart 二进制传输返回原生 `Uint8
  
@@ -52278,6 +52491,58 @@ index d7eeae51fd..d8093ec266 100644
 +    }, MarkdownBody,
    )), 'document-markdown: body')
  }
+diff --git a/packages/client/ui-sidebar-documentpreview/src/client/office/cache.ts b/packages/client/ui-sidebar-documentpreview/src/client/office/cache.ts
+index a4a19b057d..c5ad14df9c 100644
+--- a/packages/client/ui-sidebar-documentpreview/src/client/office/cache.ts
++++ b/packages/client/ui-sidebar-documentpreview/src/client/office/cache.ts
+@@ -91,8 +91,10 @@ export class OfficePreviewCache {
+     signal = AbortSignal.any([signal, this.lifetime.signal])
+     signal.throwIfAborted()
+     const query = ++this.generationQuery
+-    const generation = await this.currentGeneration(signal)
++    const [renderer, source] = await Promise.allSettled([this.currentGeneration(signal), this.stat(file, signal)])
+     signal.throwIfAborted()
++    if (renderer.status === 'rejected') throw renderer.reason
++    const generation = renderer.value
+     if (!generation.ok) return generation
+     if (query < this.acceptedQuery && generation.value !== this.generation) throw this.superseded
+     this.acceptedQuery = Math.max(query, this.acceptedQuery)
+@@ -103,8 +105,8 @@ export class OfficePreviewCache {
+       for (const pending of this.pending.values()) pending.controller.abort(this.superseded)
+       this.pending.clear()
+     }
+-    const metadata = await this.stat(file, signal)
+-    signal.throwIfAborted()
++    if (source.status === 'rejected') throw source.reason
++    const metadata = source.value
+     if (!metadata.ok) return metadata
+     if (generation.value !== this.generation) throw this.superseded
+     const key = JSON.stringify([generation.value, file.sessionId, metadata.value.absolutePath, metadata.value.version])
+diff --git a/packages/client/ui-sidebar-documentpreview/src/client/office/index.ts b/packages/client/ui-sidebar-documentpreview/src/client/office/index.ts
+index 6afe15f289..3bc9f85ae4 100644
+--- a/packages/client/ui-sidebar-documentpreview/src/client/office/index.ts
++++ b/packages/client/ui-sidebar-documentpreview/src/client/office/index.ts
+@@ -79,12 +79,16 @@ export function apply(ctx: Context, config: Config['office']): void {
+     }
+     const createCache = () => new OfficePreviewCache(
+       async (file, signal) => {
+-        const authorized = await scope.remote.workspaceFiles.readBytes(
+-          file.sessionId, file.path, { range: { offset: 0, length: 1 } }, signal,
+-        )
++        const [probe, source] = await Promise.allSettled([
++          scope.remote.workspaceFiles.readBytes(file.sessionId, file.path, { range: { offset: 0, length: 1 } }, signal),
++          scope.remote.workspaceFiles.stat(file.sessionId, file.path, signal),
++        ])
+         signal.throwIfAborted()
++        if (probe.status === 'rejected') throw probe.reason
++        const authorized = probe.value
+         if (!authorized.ok) return authorized
+-        const metadata = await scope.remote.workspaceFiles.stat(file.sessionId, file.path, signal)
++        if (source.status === 'rejected') throw source.reason
++        const metadata = source.value
+         if (metadata.ok && (authorized.value.absolutePath !== metadata.value.absolutePath
+           || authorized.value.version !== metadata.value.version)) {
+           throw new Error(t('changed'))
 diff --git a/packages/client/ui-sidebar-documentpreview/tests/apply.client.spec.ts b/packages/client/ui-sidebar-documentpreview/tests/apply.client.spec.ts
 index 124acfe744..b2adf239e4 100644
 --- a/packages/client/ui-sidebar-documentpreview/tests/apply.client.spec.ts
@@ -52649,6 +52914,146 @@ index fadc7cbf61..96bb8c6777 100644
      expect(previews.getSnapshot()).toHaveLength(1)
      expect(view.getByRole('button', { name: '复制' })).toBeDefined()
    })
+diff --git a/packages/client/ui-sidebar-documentpreview/tests/office-cache.client.spec.ts b/packages/client/ui-sidebar-documentpreview/tests/office-cache.client.spec.ts
+index 0dc71e9cd1..18d0ad8d78 100644
+--- a/packages/client/ui-sidebar-documentpreview/tests/office-cache.client.spec.ts
++++ b/packages/client/ui-sidebar-documentpreview/tests/office-cache.client.spec.ts
+@@ -19,6 +19,29 @@ function harness(entries = 2, bytes = 32, pending = 8, readers = 32) {
+   return { stat, convert, cache, generation, read: (signal = new AbortController().signal) => cache.read(file, signal) }
+ }
+ 
++it('joins concurrent metadata lookup after renderer discovery rejects before disposal settles', async () => {
++  const h = harness()
++  const metadata = Promise.withResolvers<Awaited<ReturnType<typeof h.stat>>>()
++  h.generation.mockRejectedValueOnce(new Error('renderer disconnected'))
++  h.stat.mockReturnValueOnce(metadata.promise)
++  const pending = h.read()
++  const rejected = expect(pending).rejects.toMatchObject({ name: 'AbortError' })
++  let disposed = false
++  const closing = h.cache.dispose().then(() => { disposed = true })
++  try {
++    await Promise.resolve()
++    expect(disposed).toBe(false)
++    expect(h.stat).toHaveBeenCalledOnce()
++    metadata.resolve({ ok: true, value: { absolutePath: '/report.docx', version: 'v1' } })
++    await rejected
++    await closing
++    expect(h.convert).not.toHaveBeenCalled()
++  } finally {
++    metadata.resolve({ ok: true, value: { absolutePath: '/report.docx', version: 'v1' } })
++    await closing
++  }
++})
++
+ it('shares a pending conversion between readers and reauthorizes cached reads', async () => {
+   const h = harness()
+   const started = Promise.withResolvers<AbortSignal>()
+@@ -30,6 +53,7 @@ it('shares a pending conversion between readers and reauthorizes cached reads',
+   const conversionSignal = await started.promise
+   const second = h.read()
+   await vi.waitFor(() => { expect(h.stat).toHaveBeenCalledTimes(2) })
++  await new Promise<void>(resolve => { setTimeout(resolve, 0) })
+   background.abort()
+   await aborted
+   expect(conversionSignal.aborted).toBe(false)
+@@ -240,16 +264,16 @@ it('counts unresolved renderer metadata against the reader limit and joins it on
+   completed.resolve({ ok: true, value: ('renderer' as OfficeToPdfGeneration) })
+   await first
+   await closing
+-  expect(h.stat).not.toHaveBeenCalled()
++  expect(h.stat).toHaveBeenCalledOnce()
+ })
+ 
+-it('passes renderer discovery failures through before source authorization and allows retry', async () => {
++it('passes renderer discovery failures through without converting and allows retry', async () => {
+   const h = harness()
+   const failure = { ok: false, error: new RemoteError('document-render/failed', 'Renderer unavailable', { reason: 'unavailable' }) }
+   try {
+     h.generation.mockResolvedValueOnce(failure)
+     expect(await h.read()).toBe(failure)
+-    expect(h.stat).not.toHaveBeenCalled()
++    expect(h.stat).toHaveBeenCalledOnce()
+     expect(h.convert).not.toHaveBeenCalled()
+     expect(await h.read()).toEqual(result())
+     expect(h.convert).toHaveBeenCalledOnce()
+@@ -275,7 +299,7 @@ it('restarts a stale generation query without invalidating the current renderer'
+     middleQuery.resolve(stale)
+     await restarted
+     expect(await h.read()).toEqual(converted)
+-    expect(h.stat).toHaveBeenCalledTimes(4)
++    expect(h.stat).toHaveBeenCalledTimes(5)
+     expect(h.convert).toHaveBeenCalledOnce()
+   } finally {
+     firstQuery.resolve(current)
+diff --git a/packages/client/ui-sidebar-documentpreview/tests/office-registration.client.spec.ts b/packages/client/ui-sidebar-documentpreview/tests/office-registration.client.spec.ts
+index 29b1626518..3220f5504f 100644
+--- a/packages/client/ui-sidebar-documentpreview/tests/office-registration.client.spec.ts
++++ b/packages/client/ui-sidebar-documentpreview/tests/office-registration.client.spec.ts
+@@ -27,6 +27,33 @@ const pdf = new Uint8Array([37, 80, 68, 70])
+ const source = { absolutePath: '/report.docx', version: 'v1', offset: 0, eof: true, bytes: 4, data: pdf }
+ const converted = { ok: true as const, value: { ...source, generation, missingFonts: ['Missing Serif'] } }
+ 
++it('checks renderer generation, read permission and source version in one round before conversion', async () => {
++  const h = await harness()
++  vi.useFakeTimers()
++  const delayed = <T,>(value: T): Promise<T> => new Promise(resolve => { setTimeout(() => { resolve(value) }, 80) })
++  h.rendererGeneration.mockImplementation(() => delayed({ ok: true, value: generation }))
++  h.readBytes.mockImplementation(() => delayed({ ok: true, value: { ...source, data: pdf.subarray(0, 1), eof: false } }))
++  h.stat.mockImplementation(() => delayed({ ok: true, value: source }))
++  h.render.mockImplementation(() => delayed(converted))
++  const started = Date.now()
++  const pending = h.read()
++  try {
++    expect(h.rendererGeneration).toHaveBeenCalledOnce()
++    expect(h.readBytes).toHaveBeenCalledOnce()
++    expect(h.stat).toHaveBeenCalledOnce()
++    expect(h.render).not.toHaveBeenCalled()
++    await vi.advanceTimersByTimeAsync(80)
++    expect(h.render).toHaveBeenCalledOnce()
++    await vi.advanceTimersByTimeAsync(80)
++    expect(await pending).toEqual(converted)
++    expect(Date.now() - started).toBe(160)
++  } finally {
++    await vi.runAllTimersAsync()
++    await h.close()
++    vi.useRealTimers()
++  }
++})
++
+ it('retains Office view state across remounts and releases it on tab close or plugin disposal', async () => {
+   const h = await harness()
+   const first = 'first' as TabId
+@@ -144,7 +171,7 @@ it('shows configuration guidance when the Host exposes no Office HTTP endpoint',
+     const failure = new RemoteError('gateway/internal', 'transport failure for /api/officeToPdf/generation: HTTP 404', {})
+     h.rendererGeneration.mockResolvedValueOnce({ ok: false, error: failure })
+     await expect(h.read()).rejects.toMatchObject({ message: en.unavailable, cause: failure })
+-    expect(h.readBytes).not.toHaveBeenCalled()
++    expect(h.readBytes).toHaveBeenCalledOnce()
+     expect(h.render).not.toHaveBeenCalled()
+   } finally { await h.close() }
+ })
+@@ -157,18 +184,18 @@ it('refuses Client cached bytes when metadata still succeeds but the read probe
+     h.readBytes.mockResolvedValueOnce({ ok: false, error: new RemoteError('gateway/internal', failure.message, {}) })
+     expect(await h.read()).toMatchObject({ ok: false, error: { code: 'gateway/internal', message: failure.message } })
+     expect(h.render).toHaveBeenCalledOnce()
+-    expect(h.stat).toHaveBeenCalledOnce()
++    expect(h.stat).toHaveBeenCalledTimes(2)
+   } finally { await h.close() }
+ })
+ 
+-it('returns a declared authorization failure without consulting metadata or cached bytes', async () => {
++it('returns a declared authorization failure without using cached bytes', async () => {
+   const h = await harness()
+   try {
+     await h.read()
+     const denied = { ok: false as const, error: new RemoteError('workspace-file/not-found', 'File missing', { path: file.path }) }
+     h.readBytes.mockResolvedValueOnce(denied)
+     expect(await h.read()).toMatchObject(denied)
+-    expect(h.stat).toHaveBeenCalledOnce()
++    expect(h.stat).toHaveBeenCalledTimes(2)
+     expect(h.render).toHaveBeenCalledOnce()
+   } finally { await h.close() }
+ })
 diff --git a/packages/client/ui-sidebar-documentpreview/tests/text-preview.client.spec.tsx b/packages/client/ui-sidebar-documentpreview/tests/text-preview.client.spec.tsx
 index 999b11605a..557439bf53 100644
 --- a/packages/client/ui-sidebar-documentpreview/tests/text-preview.client.spec.tsx
@@ -52695,7 +53100,7 @@ index 999b11605a..557439bf53 100644
 +  } finally { vi.unstubAllGlobals() }
 +})
 diff --git a/packages/client/ui-sidebar-files/README.i18n.yaml b/packages/client/ui-sidebar-files/README.i18n.yaml
-index c9475ae68a..4645722048 100644
+index c9475ae68a..74d5b7a4b5 100644
 --- a/packages/client/ui-sidebar-files/README.i18n.yaml
 +++ b/packages/client/ui-sidebar-files/README.i18n.yaml
 @@ -9,17 +9,17 @@
@@ -52717,8 +53122,8 @@ index c9475ae68a..4645722048 100644
  /deepseek-ai-dsh-client-ui-sidebar-files/the-tree:
 -  en: a0ae0b1f223b3df1
 -  zh: 8ddc325519bd75b2
-+  en: 56c4dd28684c7ef6
-+  zh: 492ebce6d5593654
++  en: 490a6a6d6a68ca61
++  zh: 6c60cc97be20c1ab
  /deepseek-ai-dsh-client-ui-sidebar-files/model-experience:
    en: a18a43f6842f1371
    zh: 69f2a2b35f06dfc7
@@ -52735,7 +53140,7 @@ index c9475ae68a..4645722048 100644
 +  en: de3a01cff2e581d0
    zh: fee9d330ecf8ec0e
 diff --git a/packages/client/ui-sidebar-files/README.md b/packages/client/ui-sidebar-files/README.md
-index 5c04f195d1..54f8995868 100644
+index 5c04f195d1..c067f670c7 100644
 --- a/packages/client/ui-sidebar-files/README.md
 +++ b/packages/client/ui-sidebar-files/README.md
 @@ -11,6 +11,8 @@ English | [中文](README.zh.md)
@@ -52777,7 +53182,7 @@ index 5c04f195d1..54f8995868 100644
 -A level cut by the endpoint's entry cap ends with a marker; an empty level says so; a level that failed shows one line per code — `workspace-file/not-found`, `outside-workspace`, `not-directory` — and the transport's own message otherwise. Reload refreshes the root and expanded levels in place, retaining displayed entries during reads instead of resetting the whole tree; collapsed levels are fetched again when they next open. A session without a working directory shows a single line instead of a tree.
 +File and folder rows expose an `@` action on hover or keyboard focus. It captures the current Session input selection and sends a revision-guarded reference through the existing `slash/input-insert-reference` event; shared entries reference their original absolute path and keep their displayed name. Folder references retain their trailing slash and folder appearance. Missing paths or unavailable inputs show a localized refusal.
 +
-+A level cut by the endpoint's entry cap ends with a marker; an empty level says so; a level that failed shows one line per code — `workspace-file/not-found`, `outside-workspace`, `not-directory` — and the transport's own message otherwise. Reload refreshes the root and expanded levels in place, retaining displayed entries during reads instead of resetting the whole tree. The reload button shows the shared ongoing indicator and `aria-busy` during reads; failures also use the shared Toast. Collapsed levels are fetched again when they next open. A session without a working directory shows a single line instead of a tree.
++A level cut by the endpoint's entry cap ends with a marker; an empty level says so; a level that failed shows one line per code — `workspace-file/not-found`, `outside-workspace`, `not-directory` — and the transport's own message otherwise. Reload reads the root and currently expanded levels concurrently, retaining displayed entries during reads. Each newly opened directory still waits for watch readiness before its first listing; a removed ancestor cancels pending descendant reads. The reload button shows the shared ongoing indicator and `aria-busy` during reads; failures also use the shared Toast. Collapsed levels are fetched again when they next open. A session without a working directory shows a single line instead of a tree.
  
  State lives in the type's own store, bucketed by tab id: `root`, `levels` (loading / ready / failed per absolute path), `expanded`, `autoRefresh`, and `scrollTop`, which the body tracks locally while scrolling and commits once when it unmounts. Because the store outlives the body, switching to another sidebar tab and back remounts the tree with its levels intact and its scroll offset restored. The owner's `signal` ends a bucket: on abort the tab is forgotten, and neither a listing that settles afterwards nor the unmount's offset commit writes anything.
  
@@ -52806,7 +53211,7 @@ index 5c04f195d1..54f8995868 100644
 +
 +Embedded WanglabAI file operations keep the conversation URL captured for the tab lifetime. The file tree reuses the native renderer; uploads retain the existing two-transfer queue and byte progress, cancellation and failed-file retry. File and folder management use account-scoped BFF routes. Source edits are available only after the complete text has loaded and save to the original file through the Executor.
 diff --git a/packages/client/ui-sidebar-files/README.zh.md b/packages/client/ui-sidebar-files/README.zh.md
-index ec092a362d..1aff47647d 100644
+index ec092a362d..51e082b02f 100644
 --- a/packages/client/ui-sidebar-files/README.zh.md
 +++ b/packages/client/ui-sidebar-files/README.zh.md
 @@ -11,6 +11,8 @@ kind: "package-reference"
@@ -52848,7 +53253,7 @@ index ec092a362d..1aff47647d 100644
 -被端点条目上限截断的层以一条标记收尾；空层如实说明；失败的层按错误码各显示一行（`workspace-file/not-found`、`outside-workspace`、`not-directory`），其他情况显示传输层自己的消息。重新读取就地刷新根与展开中的层，读取期间保留显示条目，不重置整棵树；折叠的层在下次打开时重新拉取。没有工作目录的会话只显示一行说明，而不是树。
 +文件与文件夹行在悬停或键盘聚焦时显示 `@` 操作，捕获当前 Session 输入选区，并通过已有的 `slash/input-insert-reference` 事件插入带修订守卫的引用；共享条目引用原绝对路径，并保留显示名称。文件夹引用保留尾部斜杠和文件夹样式。路径缺失或输入不可用时显示本地化拒绝原因。
 +
-+被端点条目上限截断的层以一条标记收尾；空层如实说明；失败的层按错误码各显示一行（`workspace-file/not-found`、`outside-workspace`、`not-directory`），其他情况显示传输层自己的消息。重新读取就地刷新根与展开中的层，读取期间保留显示条目，不重置整棵树；读取期间刷新按钮显示共享进度图标和 `aria-busy`，失败也通过共享 Toast 呈现。折叠的层在下次打开时重新拉取。没有工作目录的会话只显示一行说明，而不是树。
++被端点条目上限截断的层以一条标记收尾；空层如实说明；失败的层按错误码各显示一行（`workspace-file/not-found`、`outside-workspace`、`not-directory`），其他情况显示传输层自己的消息。重新读取并发刷新根与当前展开中的层，读取期间保留显示条目；每个新展开目录仍在监听就绪后开始首次列举，祖先被移除时会取消后代的在途读取；读取期间刷新按钮显示共享进度图标和 `aria-busy`，失败也通过共享 Toast 呈现。折叠的层在下次打开时重新拉取。没有工作目录的会话只显示一行说明，而不是树。
  
  状态保存在类型自己的存储里，按 tab id 分桶：`root`、`levels`（每个绝对路径的 loading / ready / failed）、`expanded`、`autoRefresh` 与 `scrollTop`——滚动期间偏移由正文自己记录，卸载时一次性写入。存储比 body 活得久，切到其他侧栏 tab 再切回来时树带着已加载的层重新挂载，滚动位置也随之恢复。owner 的 `signal` 终结一个桶：中止时忘掉该 tab，其后才结算的列表与卸载时的偏移提交都什么也不写。
  
@@ -53710,7 +54115,7 @@ index 0000000000..be79f0427f
 +  </>
 +}
 diff --git a/packages/client/ui-sidebar-files/src/client/directory-node.ts b/packages/client/ui-sidebar-files/src/client/directory-node.ts
-index fd5ebd7410..4e5096d2b7 100644
+index fd5ebd7410..6255a949de 100644
 --- a/packages/client/ui-sidebar-files/src/client/directory-node.ts
 +++ b/packages/client/ui-sidebar-files/src/client/directory-node.ts
 @@ -1,5 +1,6 @@
@@ -53737,7 +54142,17 @@ index fd5ebd7410..4e5096d2b7 100644
        child.automatic = this.automatic
        this.children.set(path, child)
      }
-@@ -140,7 +142,7 @@ export class DirectoryNode {
+@@ -104,8 +106,7 @@ export class DirectoryNode {
+ 
+   /** Refresh this node and its open descendants. @returns once their listings settle. */
+   async refreshTree(): Promise<void> {
+-    await this.refresh()
+-    await Promise.all([...this.children.values()].map(child => child.refreshTree()))
++    await Promise.all([this.refresh(), ...[...this.children.values()].map(child => child.refreshTree())])
+   }
+ 
+   /** Cancel the active subtree. @returns once all owned reads and watches have ended. */
+@@ -140,7 +141,7 @@ export class DirectoryNode {
          if (this.signal.aborted || level === undefined) return
          this.initialized = true
          const directories = new Set(level.entries.filter(entry => entry.type === 'directory')
@@ -54618,8 +55033,53 @@ index 4620430b49..52fb42344f 100644
    ctx.provide('remote', { workspaceFiles } as never)
    ctx.provide('remote.workspaceFiles', workspaceFiles as never)
    const fiber = ctx.plugin({ inject: [...inject], apply })
+diff --git a/packages/client/ui-sidebar-files/tests/directory-node.client.spec.ts b/packages/client/ui-sidebar-files/tests/directory-node.client.spec.ts
+index 98026478c3..3dc56b456c 100644
+--- a/packages/client/ui-sidebar-files/tests/directory-node.client.spec.ts
++++ b/packages/client/ui-sidebar-files/tests/directory-node.client.spec.ts
+@@ -59,6 +59,40 @@ async function listReady(node: DirectoryNode, script: ScriptedList, level: DirLe
+ }
+ 
+ describe('DirectoryNode', () => {
++  it('starts every open directory refresh before any ancestor listing settles', async () => {
++    const { node, script } = mount()
++    await listReady(node, script, ROOT_LEVEL)
++    const child = node.expand(SRC)!
++    await listReady(child, script, SRC_LEVEL)
++    await listReady(child.expand(COMPONENTS)!, script, EMPTY)
++    const refreshed = node.refreshTree()
++    expect(script.outstanding()).toEqual([ROOT, SRC, COMPONENTS])
++    await script.settle({ ok: true, value: ROOT_LEVEL })
++    await script.settle({ ok: true, value: SRC_LEVEL })
++    await script.settle({ ok: true, value: EMPTY })
++    await refreshed
++    expect(script.list).toHaveBeenCalledTimes(6)
++    expect(script.outstanding()).toEqual([])
++  })
++
++  it('cancels a concurrently refreshing subtree removed by the ancestor listing', async () => {
++    const { node, script } = mount()
++    await listReady(node, script, ROOT_LEVEL)
++    const child = node.expand(SRC)!
++    const childStream = await listReady(child, script, SRC_LEVEL)
++    const grandchildStream = await listReady(child.expand(COMPONENTS)!, script, EMPTY)
++    const refreshed = node.refreshTree()
++    expect(script.outstanding()).toEqual([ROOT, SRC, COMPONENTS])
++    await script.settle({ ok: true, value: EMPTY })
++    expect(childStream.signal.aborted).toBe(true)
++    expect(grandchildStream.signal.aborted).toBe(true)
++    await script.settle({ ok: true, value: SRC_LEVEL })
++    await script.settle({ ok: true, value: EMPTY })
++    await refreshed
++    expect(node.children.size).toBe(0)
++    expect(child.children.size).toBe(0)
++  })
++
+   it('rereads an invalidation arriving between read completion and refresh cleanup', async () => {
+     const pending = Promise.withResolvers<DirLevel>()
+     const load = vi.fn().mockReturnValueOnce(pending.promise).mockResolvedValue(EMPTY)
 diff --git a/packages/client/ui-sidebar-files/tests/face.client.spec.ts b/packages/client/ui-sidebar-files/tests/face.client.spec.ts
-index 29de3825cc..6846cae017 100644
+index 29de3825cc..d350fce225 100644
 --- a/packages/client/ui-sidebar-files/tests/face.client.spec.ts
 +++ b/packages/client/ui-sidebar-files/tests/face.client.spec.ts
 @@ -30,6 +30,54 @@ function mount() {
@@ -54677,12 +55137,21 @@ index 29de3825cc..6846cae017 100644
    it.each(['/', 'C:/', 'C:\\', '/work/app/'])('expands a child of the exact root key %s', async (root) => {
      const h = mount()
      const child = childPath(root, 'src')
-@@ -269,10 +317,10 @@ describe('filesFace', () => {
+@@ -262,6 +310,7 @@ describe('filesFace', () => {
+     face.toggle(TAB, ROOT, child, snapshot()!.expanded, controller.signal)
+     await watches.ready(child)
+     await settle({ ok: true, value: LEVEL })
++    await new Promise<void>(resolve => { setTimeout(resolve, 0) })
+     actions.loaded(TAB, collapsed, LEVEL)
+     actions.scrolled(TAB, 120)
+     face.setAutoRefresh(TAB, false)
+@@ -269,10 +318,11 @@ describe('filesFace', () => {
  
      face.refresh(TAB)
      expect((await waitForList(2)).path).toBe(ROOT)
 -    expect(snapshot()!.levels).toEqual(cached.levels)
-+    expect(snapshot()!.levels).toEqual({ ...cached.levels, [ROOT]: { ...cached.levels[ROOT], refreshing: true } })
++    expect(snapshot()!.levels).toEqual({ ...cached.levels,
++      [ROOT]: { ...cached.levels[ROOT], refreshing: true }, [child]: { ...cached.levels[child], refreshing: true } })
      await settle({ ok: true, value: LEVEL })
      expect((await waitForList(3)).path).toBe(child)
 -    expect(snapshot()!.levels[child]).toEqual(cached.levels[child])
@@ -54760,7 +55229,7 @@ index 0000000000..cf297a4c98
 +  expect(collectFileChanges(entries(undefined, 'str_replace_editor', { path: 'draw_cat.py', command: 'view' }))).toEqual([])
 +})
 diff --git a/packages/client/ui-sidebar-files/tests/files-body.client.spec.tsx b/packages/client/ui-sidebar-files/tests/files-body.client.spec.tsx
-index cee2a11f44..12f4cdc035 100644
+index cee2a11f44..9b300b3778 100644
 --- a/packages/client/ui-sidebar-files/tests/files-body.client.spec.tsx
 +++ b/packages/client/ui-sidebar-files/tests/files-body.client.spec.tsx
 @@ -2,6 +2,8 @@
@@ -54789,14 +55258,37 @@ index cee2a11f44..12f4cdc035 100644
  
  /** Row labels in document order. */
  function names(root: HTMLElement): string[] {
-@@ -220,14 +223,16 @@ describe('FilesBody', () => {
+@@ -206,11 +209,12 @@ describe('FilesBody', () => {
+     const rootStream = await act(() => script.watches.ready(ROOT))
+     await act(() => script.settle({ ok: true, value: ROOT_LEVEL }))
+     act(() => { fireEvent.click(view.container.querySelector(`[data-files-path="${child}"] > button`)!) })
+-    await act(() => script.watches.ready(child))
++    const childStream = await act(() => script.watches.ready(child))
+     await act(() => script.settle({ ok: true, value: ROOT_LEVEL }))
+     act(() => { instance.actions.loaded(TAB, collapsed, ROOT_LEVEL) })
+     const cached = instance.getSnapshot().byTab[TAB]!
+     const childRow = view.container.querySelector(`[data-files-path="${child}"]`)
++    const cachedRows = names(view.container)
+     const body = view.container.querySelector('[data-files-body]')!
+     fireEvent.scroll(body, { target: { scrollTop: 120 } })
+ 
+@@ -218,17 +222,26 @@ describe('FilesBody', () => {
+       if (source === 'button') fireEvent.click(view.container.querySelector('[data-files-reload]')!)
+       else tabActions.bindCommands.mock.calls.at(-1)![0].refresh!()
      })
-     expect(script.list.mock.calls.slice(2).map(call => call[1])).toEqual([ROOT])
-     expect(script.list).toHaveBeenLastCalledWith(SESSION, ROOT, rootStream.signal)
+-    expect(script.list.mock.calls.slice(2).map(call => call[1])).toEqual([ROOT])
+-    expect(script.list).toHaveBeenLastCalledWith(SESSION, ROOT, rootStream.signal)
 -    expect(instance.getSnapshot().byTab[TAB]!.levels).toEqual(cached.levels)
-+    expect(instance.getSnapshot().byTab[TAB]!.levels).toEqual({ ...cached.levels, [ROOT]: { ...cached.levels[ROOT], refreshing: true } })
++    expect(script.list.mock.calls.slice(2).map(call => call[1])).toEqual([ROOT, child])
++    expect(script.list.mock.calls[2]).toEqual([SESSION, ROOT, rootStream.signal])
++    expect(script.list.mock.calls[3]).toEqual([SESSION, child, childStream.signal])
++    expect(instance.getSnapshot().byTab[TAB]!.levels).toEqual({ ...cached.levels,
++      [ROOT]: { ...cached.levels[ROOT], refreshing: true }, [child]: { ...cached.levels[child], refreshing: true } })
 +    expect(view.getByRole('button', { name: zh.reload }).getAttribute('aria-busy')).toBe('true')
      expect(view.container.querySelector('[data-files-row="loading"]')).toBeNull()
++    expect(names(view.container)).toEqual(cachedRows)
++    expect(view.container.querySelector(`[data-files-path="${child}"]`)).toBe(childRow)
++    expect(body.scrollTop).toBe(120)
      await act(async () => {
        await script.settle({ ok: true, value: ROOT_LEVEL })
        await script.waitForList(3)
@@ -54806,9 +55298,43 @@ index cee2a11f44..12f4cdc035 100644
 +    expect(instance.getSnapshot().byTab[TAB]!.levels).toEqual({ ...cached.levels, [child]: { ...cached.levels[child], refreshing: true } })
 +    expect(view.getByRole('button', { name: zh.reload }).getAttribute('aria-busy')).toBe('true')
      await act(() => script.settle({ ok: true, value: ROOT_LEVEL }))
++    expect(view.getByRole('button', { name: zh.reload }).getAttribute('aria-busy')).toBe('false')
++    expect(names(view.container)).toEqual(cachedRows)
      expect(view.container.querySelector(`[data-files-path="${child}"]`)).toBe(childRow)
      expect(body.scrollTop).toBe(120)
-@@ -327,3 +332,108 @@ describe('failureLine', () => {
+     expect(instance.getSnapshot().byTab[TAB]!.expanded).toEqual([ROOT, child])
+@@ -236,6 +249,30 @@ describe('FilesBody', () => {
+     expect(view.container.querySelector('[data-files-reload]')?.getAttribute('aria-label')).toBe(zh.reload)
+   })
+ 
++  it('removes a child during concurrent refresh and ignores its cancelled late listing', async () => {
++    const { view, script, instance } = mountBody()
++    const child = `${ROOT}/src`
++    await act(() => script.watches.ready(ROOT))
++    await act(() => script.settle({ ok: true, value: ROOT_LEVEL }))
++    act(() => { fireEvent.click(view.container.querySelector(`[data-files-path="${child}"] > button`)!) })
++    const childStream = await act(() => script.watches.ready(child))
++    await act(() => script.settle({ ok: true, value: ROOT_LEVEL }))
++    const body = view.container.querySelector('[data-files-body]')!
++    fireEvent.scroll(body, { target: { scrollTop: 120 } })
++    act(() => { fireEvent.click(view.container.querySelector('[data-files-reload]')!) })
++    expect(script.outstanding()).toEqual([ROOT, child])
++    await act(() => script.settle({ ok: true, value: { entries: [], truncated: false } }))
++    expect(childStream.signal.aborted).toBe(true)
++    expect(view.container.querySelector(`[data-files-path="${child}"]`)).toBeNull()
++    await act(() => script.settle({ ok: true, value: ROOT_LEVEL }))
++    expect(names(view.container)).toEqual([])
++    expect(instance.getSnapshot().byTab[TAB]!.levels[ROOT]).toEqual({ kind: 'ready', level: { entries: [], truncated: false } })
++    expect(instance.getSnapshot().byTab[TAB]!.levels[child]).toBeUndefined()
++    expect(view.getByRole('button', { name: zh.reload }).getAttribute('aria-busy')).toBe('false')
++    expect(body.scrollTop).toBe(120)
++    expect(script.list).toHaveBeenCalledTimes(4)
++  })
++
+   it('keeps the automatic control hidden and enabled by default, with manual reload independent of its setting', async () => {
+     const { view, script, instance } = mountBody()
+     const stream = await act(() => script.watches.ready(ROOT))
+@@ -327,3 +364,108 @@ describe('failureLine', () => {
      expect(failureLine(t, failure)).toBe('读取失败：socket closed')
    })
  })
@@ -58026,7 +58552,7 @@ index f5c428b842..f17cec865e 100644
      ctx.provide('sessions', sessions)
      const openSession = vi.fn(async () => {})
 diff --git a/packages/client/ui-workspace/README.i18n.yaml b/packages/client/ui-workspace/README.i18n.yaml
-index 4e07b343fb..ad6d802d7e 100644
+index 4e07b343fb..930c7dd1c2 100644
 --- a/packages/client/ui-workspace/README.i18n.yaml
 +++ b/packages/client/ui-workspace/README.i18n.yaml
 @@ -33,11 +33,11 @@
@@ -58035,25 +58561,25 @@ index 4e07b343fb..ad6d802d7e 100644
  /deepseek-ai-dsh-client-ui-workspace/use-this-package/active-schedule-markers:
 -  en: dd0a7799c76c0f94
 -  zh: 48d1cdacc9168aa2
-+  en: 7d28aaca4e568b48
-+  zh: 72f253e8b19dcfdc
++  en: a4f2b6a084a48c42
++  zh: 6b8e0f10f06de5be
  /deepseek-ai-dsh-client-ui-workspace/understand-the-implementation:
 -  en: 0cc718002a249cc9
 -  zh: 969b2a034331ab56
-+  en: 6715127046747f8c
-+  zh: 465747d619859e20
++  en: 87f6b23aa8ca9cb1
++  zh: c521600a0da144dc
  /deepseek-ai-dsh-client-ui-workspace/understand-the-implementation/the-directory-flow-hole:
    en: 978415ec6b2e0cc0
    zh: 0d5c705ff34fb1da
 diff --git a/packages/client/ui-workspace/README.md b/packages/client/ui-workspace/README.md
-index b4f3ba4052..0be5e940bb 100644
+index b4f3ba4052..745386b649 100644
 --- a/packages/client/ui-workspace/README.md
 +++ b/packages/client/ui-workspace/README.md
 @@ -73,6 +73,8 @@ Grouped and flat Session rows show a clock mark when the Session has active sche
  
  Navigation and startup restoration obtain the selected Session's projections from its `follow`; neither issues a separate projection refresh for that Session or its parent.
  
-+Embedded history waits for native catalog discovery when its durable Session is not yet known, then opens it directly; Session Controller activates the Agent in the background after the first snapshot. For an unmaterialized draft, Host catalog publication starts a temporary `workspaceOperation` reference while the original create request finishes model initialization. Confirmed creation lets the main view acquire that same Session and acknowledge display without waiting for its first `follow` snapshot; native history state and composer admission checks remain unchanged. A known follow failure prevents this acknowledgment, and supersession or disposal releases the temporary reference. Without early catalog publication, opening follows creation. Existing history and reconnect acknowledge only after a successful native snapshot; opening failures report their RPC code and message.
++Embedded history waits for native catalog discovery when its durable Session is not yet known, then opens it directly as soon as its catalog row arrives, even while the shared list refresh continues; Session Controller activates the Agent in the background after the first snapshot. A completed refresh without that Session or a failed refresh preserves the opening failure, and supersession or disposal removes the discovery listener. For an unmaterialized draft, Host catalog publication starts a temporary `workspaceOperation` reference while the original create request finishes model initialization. Confirmed creation lets the main view acquire that same Session and acknowledge display without waiting for its first `follow` snapshot; native history state and composer admission checks remain unchanged. A known follow failure prevents this acknowledgment, and supersession or disposal releases the temporary reference. Without early catalog publication, opening follows creation. Existing history and reconnect acknowledge only after a successful native snapshot; opening failures report their RPC code and message.
 +
  New Session tries to acquire the first eligible blank in catalog order; startup restoration tries the saved blank. If that writer is held, navigation creates a new Session without trying other blanks. Other acquisition failures abort the request: an explicit New Session or hero Workspace pick shows the failure as a transient notice quoting the Host's code and message (for example a preset that fails to mount) or, for a failure that is not a Host refusal, that failure's own message; a request a later navigation or owner disposal superseded raises no notice, and startup restoration reports only to the console. Released blanks retain their slash-command state when reused. Later navigation cancels a pending startup selection.
  
@@ -58068,14 +58594,14 @@ index b4f3ba4052..0be5e940bb 100644
  
  Each registration declares a **directory-flow child hole** (`single` kind: `conversation.hero.workspace.directoryFlow` / `sidebar.workspaces.directoryFlow`) that the composed picker package's client half fills with its picking interaction — the `-native` backend's renderless OS-chooser driver, an in-app browsing dialog under a `-browse` composition. The flat **Add workspace...** action renders only while the surface's hole is occupied; an empty hole means the composition has no picking affordance. This package owns the trigger and the adoption: the occupant reports one picked path per open through the hole's owner conversation (`open`/`busy`/`onPicked`/`onCancel`/`onError`), and the owner adopts it through the object layer, selecting the committed Workspace only after its list projection has refreshed.
 diff --git a/packages/client/ui-workspace/README.zh.md b/packages/client/ui-workspace/README.zh.md
-index def7a0129a..79e39f4951 100644
+index def7a0129a..110d03c80e 100644
 --- a/packages/client/ui-workspace/README.zh.md
 +++ b/packages/client/ui-workspace/README.zh.md
 @@ -73,6 +73,8 @@ Session 行渲染运行时的实时 `pendingInteraction` 分类：审批显示**
  
  导航和启动恢复通过所选 Session 的 `follow` 获取投影，不会另行刷新该 Session 或其父会话的投影。
  
-+嵌入式历史页面在持久化 Session 尚未被发现时等待原生目录加载，再直接打开；Session Controller 在首个快照之后后台激活 Agent。对于尚未创建的草稿，Host 目录发布后会先获取临时 `workspaceOperation` 引用，同时等待原有创建请求完成模型初始化。确认创建成功后，主视图获取同一个 Session 并向宿主确认可展示，无需等待首个 `follow` 快照；原生历史状态与 composer 的提交检查保持不变。已知的 follow 失败会阻止确认，请求被替代或所属上下文销毁时会释放临时引用。目录未提前发布时，仍在创建完成后打开。已有历史与重连仅在成功取得原生快照后确认，打开失败时报告 RPC 错误码和消息。
++嵌入式历史页面在持久化 Session 尚未被发现时等待原生目录加载；目标目录行到达后立即直接打开，即使共享列表刷新仍未结束。Session Controller 在首个快照之后后台激活 Agent。刷新完成后仍未找到该 Session 或刷新失败时，保留打开失败的行为；请求被替代或所属上下文销毁时移除目录发现监听器。对于尚未创建的草稿，Host 目录发布后会先获取临时 `workspaceOperation` 引用，同时等待原有创建请求完成模型初始化。确认创建成功后，主视图获取同一个 Session 并向宿主确认可展示，无需等待首个 `follow` 快照；原生历史状态与 composer 的提交检查保持不变。已知的 follow 失败会阻止确认，请求被替代或所属上下文销毁时会释放临时引用。目录未提前发布时，仍在创建完成后打开。已有历史与重连仅在成功取得原生快照后确认，打开失败时报告 RPC 错误码和消息。
 +
  新建会话尝试获取列表中第一个符合条件的空白会话；启动恢复尝试已保存的空白会话。若该写锁被占用，导航直接新建 Session，不再尝试其他空白会话。其他获取错误会中止请求：显式新建会话或在 hero 中选择工作区时，失败以短暂提示展示，引用 Host 的错误码和消息（例如 preset 挂载失败），非 Host 拒绝的失败则显示其自身消息；已被后续导航或 owner 销毁取代的请求不弹提示，启动恢复仍只报告到控制台。已释放的空白会话被复用时保留 slash 命令状态。后续导航会取消尚未完成的启动选择。
  
@@ -58139,7 +58665,7 @@ index cdf3214954..f2b0d3e4a4 100644
        name: 'conversation.hero.workspace',
        children: { 'conversation.hero.workspace.directoryFlow': { kind: 'single', scope: 'root' } },
 diff --git a/packages/client/ui-workspace/src/client/navigation.ts b/packages/client/ui-workspace/src/client/navigation.ts
-index 61084b7f79..a6c781af97 100644
+index 61084b7f79..294ec61a53 100644
 --- a/packages/client/ui-workspace/src/client/navigation.ts
 +++ b/packages/client/ui-workspace/src/client/navigation.ts
 @@ -1,6 +1,12 @@
@@ -58164,7 +58690,7 @@ index 61084b7f79..a6c781af97 100644
        return () => {
          stop()
          this.lifetime.abort()
-@@ -310,6 +316,183 @@ class UiWorkspaceService extends Service implements UiWorkspace {
+@@ -310,6 +316,203 @@ class UiWorkspaceService extends Service implements UiWorkspace {
      return result.value
    }
  
@@ -58230,7 +58756,7 @@ index 61084b7f79..a6c781af97 100644
 +          && this.sessions.binding(id) === undefined) {
 +          // Retention requires a catalogued identity. Reuse the Controller's
 +          // in-flight discovery instead of creating a durable history again.
-+          await this.sessions.refresh()
++          await this.discoverEmbeddedHistory(id, signal)
 +        }
 +        signal.throwIfAborted()
 +        if (draft === undefined) this.openSession(id)
@@ -58308,6 +58834,26 @@ index 61084b7f79..a6c781af97 100644
 +    return () => { navigation.abort(); unsubscribe(); unsubscribeState(); window.removeEventListener('message', receive) }
 +  }
 +
++  private async discoverEmbeddedHistory(sessionId: SessionId, signal: AbortSignal): Promise<void> {
++    signal.throwIfAborted()
++    const catalogued = Promise.withResolvers<void>()
++    const cancelled = Promise.withResolvers<never>()
++    const observe = (): void => {
++      if (this.sessions.list.getSnapshot().byId[sessionId] !== undefined) catalogued.resolve()
++    }
++    const unsubscribe = this.sessions.list.subscribe(observe)
++    const onAbort = (): void => { cancelled.reject(signal.reason) }
++    signal.addEventListener('abort', onAbort, { once: true })
++    try {
++      observe()
++      await Promise.race([catalogued.promise, this.sessions.refresh(), cancelled.promise])
++      signal.throwIfAborted()
++    } finally {
++      unsubscribe()
++      signal.removeEventListener('abort', onAbort)
++    }
++  }
++
 +  /** Retain follow early, but keep a draft off-screen until creation confirms model initialization. */
 +  private async prepareEmbeddedDraft(
 +    sessionId: SessionId,
@@ -58350,10 +58896,10 @@ index 61084b7f79..a6c781af97 100644
      const reconcile = (): void => {
 diff --git a/packages/client/ui-workspace/tests/resident-follow-readiness.client.spec.ts b/packages/client/ui-workspace/tests/resident-follow-readiness.client.spec.ts
 new file mode 100644
-index 0000000000..b4f034f69f
+index 0000000000..7c9e9a758e
 --- /dev/null
 +++ b/packages/client/ui-workspace/tests/resident-follow-readiness.client.spec.ts
-@@ -0,0 +1,223 @@
+@@ -0,0 +1,251 @@
 +// @vitest-environment jsdom
 +/** Native readiness through the real Controller, Gateway, Connection and Workspace navigation. */
 +import { afterEach, expect, vi } from 'vitest'
@@ -58361,11 +58907,11 @@ index 0000000000..b4f034f69f
 +import { createClientTest, webApp, type TestClient } from '@deepseek-ai/dsh-client-test-runtime/src/assembly/index.ts'
 +import { ok, type RemoteMock } from '@deepseek-ai/dsh-remote-mock'
 +import { RemoteStreamCarrierError } from '@deepseek-ai/dsh-api-gateway/client'
-+import { RemoteError } from '@deepseek-ai/dsh-typert-protocol'
++import { RemoteError, type RemoteResult } from '@deepseek-ai/dsh-typert-protocol'
 +import { SESSION_FORMAT_VERSION, SessionId } from '@deepseek-ai/dsh-session/types'
 +import type { IWorkspaces } from '@deepseek-ai/dsh-api-workspace-controller/client'
 +import type { ClientRemote } from '@deepseek-ai/dsh-api-remotes/client'
-+import type { SessionFollowFrame } from '@deepseek-ai/dsh-api-session-controller/types'
++import type { SessionFollowFrame, SessionListValue } from '@deepseek-ai/dsh-api-session-controller/types'
 +import { UiWorkspaceService } from '../src/client/navigation.ts'
 +
 +const it = createClientTest({ roster: webApp.closure(['@deepseek-ai/dsh-api-session-controller']) })
@@ -58412,6 +58958,34 @@ index 0000000000..b4f034f69f
 +    data: { type: 'wangh:dsh:chat-rebind', requestId, basePath: '/same-chat', sessionId: ID,
 +      workspaceRoot: root, modelId: 'same-model', workspace: { chatId: 'same-chat', sessionId: ID, chatPath: '/c/same-chat', root } } }))
 +}
++
++it('opens the forwarded history row before the shared native list response completes', async ({ mock, start }) => {
++  const postMessage = embeddedHistory(mock)
++  const discovery = Promise.withResolvers<RemoteResult<SessionListValue>>()
++  mock.remote.session.list.mockReturnValue(discovery.promise)
++  mock.stream('session/follow', (_args, stream) => { stream.push(snapshot()) })
++  const client = await start()
++  navigate(client)
++  await client.flush()
++  expect(mock.remote.session.list).toHaveBeenCalledOnce()
++  expect(mock.log.streams('session/follow')).toHaveLength(0)
++  expect(postMessage).not.toHaveBeenCalled()
++  mock.streams.push('$events', { type: 'emit', event: 'api-session/added', args: [{
++    sessionId: ID, updatedAt: 1, running: false, blank: false, agentAvailable: true,
++  }] })
++  await mock.streams.drained('$events')
++  await vi.waitFor(() => { expect(postMessage).toHaveBeenCalledWith({ type: 'wangh:dsh:ready', sessionId: ID,
++    workspaceRoot: '/workspace/chat' }, window.location.origin) })
++  const binding = client.ctx.sessions.binding(ID)
++  expect(binding?.session.getSnapshot().openState).toBe('open')
++  expect(mock.remote.session.create).not.toHaveBeenCalled()
++  expect(mock.log.streams('session/follow')).toHaveLength(1)
++  discovery.resolve(ok({ items: [] }))
++  await client.flush()
++  expect(client.ctx.sessions.binding(ID)).toBe(binding)
++  expect(client.ctx.sessions.list.getSnapshot().ids).toContain(ID)
++  expect(mock.remote.session.list).toHaveBeenCalledOnce()
++}, 60_000)
 +
 +it('awaits the existing resident follow replacement before reference readiness and reconnect ACK', async ({ mock, start }) => {
 +  const postMessage = embeddedHistory(mock)
@@ -58578,7 +59152,7 @@ index 0000000000..b4f034f69f
 +  expect(mock.remote.session.create).not.toHaveBeenCalled()
 +})
 diff --git a/packages/client/ui-workspace/tests/workspaces-service.client.spec.ts b/packages/client/ui-workspace/tests/workspaces-service.client.spec.ts
-index ef041c51b2..389b8bf36a 100644
+index ef041c51b2..41a7300411 100644
 --- a/packages/client/ui-workspace/tests/workspaces-service.client.spec.ts
 +++ b/packages/client/ui-workspace/tests/workspaces-service.client.spec.ts
 @@ -1,4 +1,5 @@
@@ -58629,7 +59203,7 @@ index ef041c51b2..389b8bf36a 100644
    const uiWorkspace = new UiWorkspaceService(
      ctx,
      directoryPicker.remote,
-@@ -1320,3 +1328,521 @@ describe('UiWorkspaceService', () => {
+@@ -1320,3 +1328,582 @@ describe('UiWorkspaceService', () => {
      })
    })
  })
@@ -58838,7 +59412,7 @@ index ef041c51b2..389b8bf36a 100644
 +    expect(b.selectPanel).not.toHaveBeenCalled()
 +  })
 +
-+  it('waits for native catalog discovery before retaining a durable history id', async () => {
++  it('opens a durable history id as soon as it is catalogued while discovery remains pending', async () => {
 +    const postMessage = vi.fn<(message: { type: string; sessionId: string; ready?: boolean }, origin: string) => void>()
 +    vi.stubGlobal('window', Object.assign(new EventTarget(), {
 +      parent: { postMessage }, location: { origin: 'http://candidate.test' },
@@ -58866,13 +59440,16 @@ index ef041c51b2..389b8bf36a 100644
 +    expect(b.sessions.refresh).toHaveBeenCalledOnce()
 +    expect(b.sessions.retain).not.toHaveBeenCalled()
 +    b.sessions.list.set(sessionState([summary('embedded-history')]))
-+    discovery.resolve(undefined)
 +    await vi.waitFor(() => { expect(b.sessions.retain).toHaveBeenCalledOnce() })
 +    expect(b.sessions.create).not.toHaveBeenCalled()
 +    expect(postMessage).toHaveBeenCalledWith(
 +      { type: 'wangh:dsh:runtime-state', sessionId: 'embedded-history', ready: true },
 +      'http://candidate.test',
 +    )
++    expect(b.sessions.list.listenersSnapshot()).toHaveLength(0)
++    discovery.reject(new Error('unrelated catalog discovery failed'))
++    await setImmediate()
++    expect(postMessage.mock.calls.some(([message]) => message.ready === false)).toBe(false)
 +  })
 +
 +  it('discards a superseded history target while native catalog discovery is pending', async () => {
@@ -58894,11 +59471,69 @@ index ef041c51b2..389b8bf36a 100644
 +    vi.stubGlobal('__DSH_SESSION_ID__', 'new-history')
 +    generation.set({ id: 2 })
 +    b.sessions.list.set(sessionState([summary('old-history'), summary('new-history')]))
-+    discovery.resolve(undefined)
 +    await vi.waitFor(() => { expect(postMessage).toHaveBeenCalled() })
 +    expect(b.sessions.retain).toHaveBeenCalledExactlyOnceWith(sid('new-history'), { source: 'mainView' })
 +    expect(b.sessions.create).not.toHaveBeenCalled()
 +    expect(postMessage.mock.calls.every(([message]) => message.sessionId === 'new-history')).toBe(true)
++    expect(b.sessions.list.listenersSnapshot()).toHaveLength(0)
++    discovery.resolve(undefined)
++  })
++
++  it.each(['missing', 'failure'] as const)('reports history discovery %s when the target never arrives', async (outcome) => {
++    const postMessage = vi.fn()
++    vi.stubGlobal('window', Object.assign(new EventTarget(), {
++      parent: { postMessage }, location: { origin: 'http://candidate.test' },
++    }))
++    vi.stubGlobal('__DSH_EMBEDDED__', true)
++    vi.stubGlobal('__DSH_SESSION_ID__', 'embedded-history')
++    vi.stubGlobal('__DSH_WORKSPACE_ROOT__', '/workspace/chat')
++    vi.stubGlobal('__WANGH_WORKSPACE__', { chatPath: '/c/history' })
++    const generation = new MutableSource({ id: 1 })
++    const discovery = Promise.withResolvers<undefined>()
++    const b = bench({
++      configureContext: (ctx) => { ctx.provide('connection', { generation, state: new MutableSource(undefined) } as never) },
++      configureSessions: (sessions) => {
++        sessions.refresh.mockReturnValue(discovery.promise)
++        sessions.retain.mockImplementation(() => { throw new Error('sessions.retain: unknown session embedded-history') })
++      },
++    })
++    b.sessions.list.set(sessionState([summary('another-history')]))
++    await setImmediate()
++    expect(b.sessions.retain).not.toHaveBeenCalled()
++    if (outcome === 'missing') discovery.resolve(undefined)
++    else discovery.reject(new Error('native discovery failed'))
++    await vi.waitFor(() => { expect(postMessage).toHaveBeenCalled() })
++    expect(postMessage).toHaveBeenCalledExactlyOnceWith({
++      type: 'wangh:dsh:runtime-state', sessionId: 'embedded-history', ready: false,
++      error: outcome === 'missing' ? 'sessions.retain: unknown session embedded-history' : 'native discovery failed',
++    }, 'http://candidate.test')
++    expect(b.sessions.create).not.toHaveBeenCalled()
++    expect(b.sessions.list.listenersSnapshot()).toHaveLength(0)
++  })
++
++  it('withdraws history discovery on disposal while its refresh remains pending', async () => {
++    const postMessage = vi.fn()
++    vi.stubGlobal('window', Object.assign(new EventTarget(), {
++      parent: { postMessage }, location: { origin: 'http://candidate.test' },
++    }))
++    vi.stubGlobal('__DSH_EMBEDDED__', true)
++    vi.stubGlobal('__DSH_SESSION_ID__', 'embedded-history')
++    vi.stubGlobal('__DSH_WORKSPACE_ROOT__', '/workspace/chat')
++    vi.stubGlobal('__WANGH_WORKSPACE__', { chatPath: '/c/history' })
++    const generation = new MutableSource({ id: 1 })
++    const discovery = Promise.withResolvers<undefined>()
++    const b = bench({
++      configureContext: (ctx) => { ctx.provide('connection', { generation, state: new MutableSource(undefined) } as never) },
++      configureSessions: (sessions) => { sessions.refresh.mockReturnValue(discovery.promise) },
++    })
++    expect(b.sessions.list.listenersSnapshot()).toHaveLength(1)
++    await b.ctx.fiber.dispose()
++    expect(b.sessions.list.listenersSnapshot()).toHaveLength(0)
++    b.sessions.list.set(sessionState([summary('embedded-history')]))
++    discovery.reject(new Error('late discovery failure'))
++    await setImmediate()
++    expect(postMessage).not.toHaveBeenCalled()
++    expect(b.sessions.retain).not.toHaveBeenCalled()
 +  })
 +
 +  it('reports a failed history RPC when reference readiness resolves with an error state', async () => {
@@ -62797,6 +63432,68 @@ index d894a1012e..82f5a75892 100644
    it('uses OpenAI Responses against an Azure project v1 path with its API key header', async () => {
      const server = await mockServer([{ status: 401, body: JSON.stringify({ error: { message: 'expected mock failure' } }) }])
      const ctx = new Context()
+diff --git a/packages/llm/llm-pi-ai/tests/anthropic-error-images.spec.ts b/packages/llm/llm-pi-ai/tests/anthropic-error-images.spec.ts
+new file mode 100644
+index 0000000000..5a33898253
+--- /dev/null
++++ b/packages/llm/llm-pi-ai/tests/anthropic-error-images.spec.ts
+@@ -0,0 +1,56 @@
++import { describe, expect, it } from 'vitest'
++import type { Model } from '@earendil-works/pi-ai'
++import { stream } from '@earendil-works/pi-ai/api/anthropic-messages'
++import { normalizeContext } from '@earendil-works/pi-ai/utils/transcript'
++
++const model: Model<'anthropic-messages'> = {
++  id: 'm', name: 'm', api: 'anthropic-messages', provider: 'test',
++  baseUrl: 'http://127.0.0.1:9', reasoning: false, input: ['text', 'image'],
++  cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 8192, maxTokens: 1024,
++}
++
++describe('Anthropic tool result images (patched pi-ai)', () => {
++  it.each([true, false])('sends supported content when the tool error flag is %s', async (isError) => {
++    const image = { type: 'image' as const, data: 'aGVsbG8=', mimeType: 'image/png' }
++    const context = normalizeContext({ messages: [
++      { role: 'user', content: 'Read the image', timestamp: 0 },
++      {
++        role: 'assistant', api: 'anthropic-messages', provider: 'test', model: 'm',
++        content: [{ type: 'toolCall', id: 'call_1', name: 'read', arguments: {} }],
++        stopReason: 'toolUse', timestamp: 0,
++        usage: {
++          input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0,
++          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
++        },
++      },
++      {
++        role: 'toolResult', toolCallId: 'call_1', toolName: 'read', isError, timestamp: 0,
++        content: [{ type: 'text', text: 'Tool output' }, image],
++      },
++    ] })
++    let payload: unknown
++    for await (const event of stream(model, context, {
++      apiKey: 'test-key', maxRetries: 0,
++      onPayload(value) {
++        payload = value
++        throw new Error('Captured request before transport')
++      },
++    })) {
++      if (event.type === 'error') expect(event.error.errorMessage).toBe('Captured request before transport')
++    }
++    expect(payload).toMatchObject({ messages: [
++      { role: 'user' },
++      { role: 'assistant' },
++      { role: 'user', content: [{
++        type: 'tool_result', tool_use_id: 'call_1', is_error: isError,
++        content: isError
++          ? 'Tool output\n[image omitted: error tool results cannot contain images]'
++          : [
++            { type: 'text', text: 'Tool output' },
++            { type: 'image', source: { type: 'base64', media_type: 'image/png', data: image.data } },
++          ],
++      }] },
++    ] })
++    expect(context.messages.at(-1)).toMatchObject({ content: [{ type: 'text' }, image] })
++  })
++})
 diff --git a/packages/llm/llm-pi-ai/tests/catalog.spec.ts b/packages/llm/llm-pi-ai/tests/catalog.spec.ts
 index e6f5330e9b..2480d76a08 100644
 --- a/packages/llm/llm-pi-ai/tests/catalog.spec.ts
@@ -63131,6 +63828,34 @@ index 0000000000..f37adb2a9d
 +    expect(server.requests).toHaveLength(1)
 +  })
 +})
+diff --git a/packages/llm/llm-pi-ai/tests/tool-argument-streaming.spec.ts b/packages/llm/llm-pi-ai/tests/tool-argument-streaming.spec.ts
+index 42d9e28a8b..288fdc78c6 100644
+--- a/packages/llm/llm-pi-ai/tests/tool-argument-streaming.spec.ts
++++ b/packages/llm/llm-pi-ai/tests/tool-argument-streaming.spec.ts
+@@ -39,6 +39,23 @@ async function collect(events: AsyncIterable<AssistantMessageEvent>): Promise<{
+ const context = normalizeContext({ messages: [{ role: 'user', content: 'hi', timestamp: 0 }] })
+ 
+ describe('streamed tool-call arguments (patched pi-ai)', () => {
++  it('retains LaTeX invalid unicode escapes and the arguments after them', async () => {
++    const malformed = String.raw`{"file_path":"paper.tex","content":"\usepackage{amsmath}\n\u4f60\u597d","after":42}`
++    const server = await mockServer([{ events: [
++      JSON.stringify({ choices: [{
++        delta: {
++          role: 'assistant',
++          tool_calls: [{ index: 0, id: 'call_1', type: 'function', function: { name: 'write', arguments: malformed } }],
++        },
++        index: 0, finish_reason: null,
++      }] }),
++      '{"choices":[{"delta":{},"index":0,"finish_reason":"tool_calls"}]}',
++      '[DONE]',
++    ] }])
++    const { final } = await collect(streamCompletions(model('openai-completions', server.url), context, { apiKey: 'test-key' }))
++    expect(final).toEqual({ file_path: 'paper.tex', content: '\\usepackage{amsmath}\n你好', after: 42 })
++  })
++
+   it('openai-completions parses arguments once, at the end of the call', async () => {
+     const server = await mockServer([{ events: [
+       JSON.stringify({ choices: [{
 diff --git a/packages/llm/llm-retry/tests/transport-recovery.spec.ts b/packages/llm/llm-retry/tests/transport-recovery.spec.ts
 index 062f6ad300..7c1c5d3e63 100644
 --- a/packages/llm/llm-retry/tests/transport-recovery.spec.ts
@@ -70128,10 +70853,71 @@ index db741849d1..7f38376154 100644
    it.each([
      ['startChild', null, 'requires an object'],
      ['startChild', [], 'requires an object'],
+diff --git a/patches/@earendil-works__pi-ai@0.87.1.patch b/patches/@earendil-works__pi-ai@0.87.1.patch
+index 227a183e12..0211f7139b 100644
+--- a/patches/@earendil-works__pi-ai@0.87.1.patch
++++ b/patches/@earendil-works__pi-ai@0.87.1.patch
+@@ -1,8 +1,7 @@
+ diff --git a/dist/api/anthropic-messages.js b/dist/api/anthropic-messages.js
+-index e1538a5dfcf2225da9dc3ec622576564ee7c8530..abb8f990d680ee247708ca774a467fc5774e28b0 100644
+ --- a/dist/api/anthropic-messages.js
+ +++ b/dist/api/anthropic-messages.js
+-@@ -500,7 +500,6 @@ export const stream = (model, context, options) => {
++@@ -507,7 +507,6 @@
+                          const block = blocks[index];
+                          if (block && block.type === "toolCall") {
+                              block.partialJson += event.delta.partial_json;
+@@ -10,6 +9,23 @@ index e1538a5dfcf2225da9dc3ec622576564ee7c8530..abb8f990d680ee247708ca774a467fc5
+                              stream.push({
+                                  type: "toolcall_delta",
+                                  contentIndex: index,
++@@ -928,10 +927,15 @@
++     return id.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 64);
++ }
++ function convertToolResult(msg) {
+++    const content = msg.isError
+++        ? msg.content.map((block) => block.type === "image"
+++            ? { type: "text", text: "[image omitted: error tool results cannot contain images]" }
+++            : block)
+++        : msg.content;
++     return {
++         type: "tool_result",
++         tool_use_id: msg.toolCallId,
++-        content: convertContentBlocks(msg.content),
+++        content: convertContentBlocks(content),
++         is_error: msg.isError,
++     };
++ }
+ diff --git a/dist/api/bedrock-converse-stream.js b/dist/api/bedrock-converse-stream.js
+ index 6bc6312906ec3d75f31d190994d21c87f1d0767d..7ff68fb60c3c1d9e3e7d2d2df8d4619593a67335 100644
+ --- a/dist/api/bedrock-converse-stream.js
+@@ -71,3 +87,13 @@ index 5b9cb1680c47083a9a36eefa93124c67c750fd42..dc5a43ebd801fa6d4b7897c3739b588d
+                  break;
+              }
+              case "toolcall_end":
++diff --git a/dist/utils/json-parse.js b/dist/utils/json-parse.js
++--- a/dist/utils/json-parse.js
+++++ b/dist/utils/json-parse.js
++@@ -1,5 +1,5 @@
++ import { parse as partialParse } from "partial-json";
++-const VALID_JSON_ESCAPES = new Set(['"', "\\", "/", "b", "f", "n", "r", "t", "u"]);
+++const VALID_JSON_ESCAPES = new Set(['"', "\\", "/", "b", "f", "n", "r", "t"]);
++ function isControlCharacter(char) {
++     const codePoint = char.codePointAt(0);
++     return codePoint !== undefined && codePoint >= 0x00 && codePoint <= 0x1f;
 diff --git a/pnpm-lock.yaml b/pnpm-lock.yaml
-index 0ee904dcb3..0393985887 100644
+index 0ee904dcb3..6468778b50 100644
 --- a/pnpm-lock.yaml
 +++ b/pnpm-lock.yaml
+@@ -10,7 +10,7 @@ overrides:
+   '@deepseek-ai/schemastery': link:vendor/schemastery
+ 
+ patchedDependencies:
+-  '@earendil-works/pi-ai@0.87.1': b9bcce474fb2ac44633dff0fa722816a5bff5451b4575d5874035ea14ba70a4f
++  '@earendil-works/pi-ai@0.87.1': 6ea1c8936a9770275b463c7866e5c4ab73112cce52ef825e386f89d69796e8c3
+   '@electron/osx-sign@1.3.3': 280e7b2816caf01423097d24e79107a66afeb563a348630ce9928ae8499a5861
+   '@fortune-sheet/core@1.0.4': 8791a230763dbf853fd65d627c68c31de37209992851377855e16cf08ea70532
+   '@fortune-sheet/react@1.0.4': 2932e52e79afcd4ced08cfa123b5eded786c85043da32f622f3e80af6fc96c37
 @@ -199,6 +199,9 @@ importers:
        '@deepseek-ai/cordis':
          specifier: workspace:~
@@ -70423,10 +71209,12 @@ index 0ee904dcb3..0393985887 100644
        '@deepseek-ai/dsh-typert-protocol':
          specifier: workspace:*
          version: link:../../typert/protocol
-@@ -9947,6 +10047,9 @@ importers:
+@@ -9946,7 +10046,10 @@ importers:
+         version: link:../../../vendor/schemastery
        '@earendil-works/pi-ai':
          specifier: ^0.87.1
-         version: 0.87.1(patch_hash=b9bcce474fb2ac44633dff0fa722816a5bff5451b4575d5874035ea14ba70a4f)(@modelcontextprotocol/sdk@1.29.0(zod@4.4.3))(supports-color@9.4.0)(ws@8.21.0)(zod@4.4.3)
+-        version: 0.87.1(patch_hash=b9bcce474fb2ac44633dff0fa722816a5bff5451b4575d5874035ea14ba70a4f)(@modelcontextprotocol/sdk@1.29.0(zod@4.4.3))(supports-color@9.4.0)(ws@8.21.0)(zod@4.4.3)
++        version: 0.87.1(patch_hash=6ea1c8936a9770275b463c7866e5c4ab73112cce52ef825e386f89d69796e8c3)(@modelcontextprotocol/sdk@1.29.0(zod@4.4.3))(supports-color@9.4.0)(ws@8.21.0)(zod@4.4.3)
 +      eventsource-parser:
 +        specifier: ^3.1.0
 +        version: 3.1.0
@@ -71006,6 +71794,15 @@ index 0ee904dcb3..0393985887 100644
    yoctocolors@2.1.2:
      resolution: {integrity: sha512-CzhO+pFNo8ajLM2d2IW/R93ipy99LWjtwblvC1RsoSUMZgyLbYFr221TnSNT7GjGdYui6P459mw9JH/g/zW2ug==}
      engines: {node: '>=18'}
+@@ -22900,7 +23313,7 @@ snapshots:
+     transitivePeerDependencies:
+       - '@algolia/client-search'
+ 
+-  '@earendil-works/pi-ai@0.87.1(patch_hash=b9bcce474fb2ac44633dff0fa722816a5bff5451b4575d5874035ea14ba70a4f)(@modelcontextprotocol/sdk@1.29.0(zod@4.4.3))(supports-color@9.4.0)(ws@8.21.0)(zod@4.4.3)':
++  '@earendil-works/pi-ai@0.87.1(patch_hash=6ea1c8936a9770275b463c7866e5c4ab73112cce52ef825e386f89d69796e8c3)(@modelcontextprotocol/sdk@1.29.0(zod@4.4.3))(supports-color@9.4.0)(ws@8.21.0)(zod@4.4.3)':
+     dependencies:
+       '@anthropic-ai/sdk': 0.124.0(zod@4.4.3)
+       '@aws-sdk/client-bedrock-runtime': 3.1127.0
 @@ -24774,6 +25187,10 @@ snapshots:
  
    '@types/geojson@7946.0.16': {}

@@ -1,3 +1,4 @@
+import asyncio
 import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
@@ -368,9 +369,13 @@ async def test_responses_relay_forwards_conversation_search_tool_unchanged(monke
         protocol="openai-responses",
     )
     model = {"id": "Managed GPT", "api_type": "responses"}
+    async def receive():
+        await asyncio.Event().wait()
+
     request = SimpleNamespace(
         headers={},
         state=SimpleNamespace(metadata={}),
+        receive=receive,
     )
     observed = {}
     compact_output = [{"type": "compaction", "encrypted_content": "opaque-state"}]

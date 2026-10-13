@@ -237,7 +237,7 @@ describe('web e2e: generic file upload through the real assembly', () => {
     const imageBytes = await readFile(IMAGE_FIXTURE)
     // Pick through the composer's hidden file input: the upload RPC runs
     // immediately and the pending card appears before any prompt is typed.
-    await page.locator('input[type="file"]').setInputFiles([
+    await page.locator('input[type="file"]:not([webkitdirectory])').setInputFiles([
       { name: FILE_NAME, mimeType: 'text/plain', buffer: Buffer.from(FILE_TEXT) },
       ...IMAGE_NAMES.map(name => ({ name, mimeType: 'image/png', buffer: imageBytes })),
     ])
@@ -269,7 +269,7 @@ describe('web e2e: generic file upload through the real assembly', () => {
     })
     await compareOrRefreshGolden(DRAFT_EXPECTED, renderDraftRailGeometry(geometry), MODE)
     for (const name of IMAGE_NAMES.slice(1)) {
-      await page.getByRole('button', { name: `Remove image ${name}` }).click({ force: true })
+      await rail.getByRole('button', { name: `Remove image ${name}`, exact: true }).click()
     }
     await expect.poll(() => rail.locator(':scope > *').count(), { timeout: 10_000 }).toBe(2)
     await input.fill(PROMPT)

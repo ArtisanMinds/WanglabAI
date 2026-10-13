@@ -263,7 +263,7 @@ export class WanglabExecutorFileSystem extends FileSystem {
 		return verified;
 	}
 
-	async request(action, payload, signal, sandboxPolicy) {
+	async requestResponse(action, payload, signal, sandboxPolicy) {
 		const runId = currentRunId(this.ctx);
 		const session = this.ctx.get('agents')?.currentInitiator()?.session;
 		const policy = sandboxPolicy ?? this.ctx.sandboxPolicy.resolve({ session });
@@ -288,15 +288,23 @@ export class WanglabExecutorFileSystem extends FileSystem {
 				body: JSON.stringify({ action, ...payload, ...scopedPath }),
 				signal
 			});
-			const value = await response.json().catch(() => undefined);
-			if (response.status === 401 && attempt === 0) continue;
-			if (!response.ok) throw fsError(value, `executor filesystem ${action} failed`);
-			if (!value || typeof value !== 'object') {
-				throw new FsError(`executor filesystem ${action} returned invalid JSON`, 'FS_IO_ERROR');
+			if (!response.ok) {
+				const value = await response.json().catch(() => undefined);
+				if (response.status === 401 && attempt === 0) continue;
+				throw fsError(value, `executor filesystem ${action} failed`);
 			}
-			return value;
+			return response;
 		}
 		throw new FsError('executor filesystem capability expired', 'FS_PERMISSION_DENIED');
+	}
+
+	async request(action, payload, signal, sandboxPolicy) {
+		const response = await this.requestResponse(action, payload, signal, sandboxPolicy);
+		const value = await response.json().catch(() => undefined);
+		if (!value || typeof value !== 'object') {
+			throw new FsError(`executor filesystem ${action} returned invalid JSON`, 'FS_IO_ERROR');
+		}
+		return value;
 	}
 
 	async resolve(path, opts) {
@@ -337,8 +345,50 @@ export class WanglabExecutorFileSystem extends FileSystem {
 	}
 
 	async streamText(target, signal) {
-		const content = await this.readText(target, signal);
-		return (async function* () { yield content; })();
+		const response = await this.requestResponse('readText', {
+			target: this.processPath(target), stream: true,
+		}, signal);
+		// Retained Executors ignore the optional stream flag and return their existing JSON.
+		if (response.headers.get('content-type')?.split(';', 1)[0] === 'application/json') {
+			const value = await response.json().catch(() => undefined);
+			if (typeof value?.content !== 'string') throw new FsError('Executor returned invalid text.', 'FS_IO_ERROR');
+			return (async function* () { signal?.throwIfAborted(); yield value.content; })();
+		}
+		if (!response.body || response.headers.get('content-type')?.split(';', 1)[0] !== 'application/octet-stream') {
+			await response.body?.cancel();
+			throw new FsError('Executor returned invalid text stream.', 'FS_IO_ERROR');
+		}
+		return (async function* () {
+			const reader = response.body.getReader();
+			const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+			const decode = (value, stream) => {
+				try {
+					return decoder.decode(value, { stream });
+				} catch (error) {
+					throw new FsError(`cannot read "${target.displayPath}": invalid UTF-8 text`, 'FS_NOT_TEXT', { cause: error });
+				}
+			};
+			let completed = false;
+			try {
+				while (true) {
+					signal?.throwIfAborted();
+					const { done, value } = await reader.read();
+					if (done) {
+						completed = true;
+						break;
+					}
+					if (value.includes(0)) throw new FsError(`cannot read "${target.displayPath}": binary file`, 'FS_NOT_TEXT');
+					yield decode(value, true);
+				}
+				yield decode(undefined, false);
+			} catch (error) {
+				if (signal?.aborted) throw new FsError('read aborted', 'FS_ABORTED');
+				throw error;
+			} finally {
+				if (!completed) await reader.cancel().catch(_error => undefined);
+				reader.releaseLock();
+			}
+		})();
 	}
 
 	async readBytes(target, signal, maxBytes) {

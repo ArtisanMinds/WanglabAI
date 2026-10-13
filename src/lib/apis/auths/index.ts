@@ -82,32 +82,66 @@ export const updateAdminConfig = async (token: string, body: object) => {
 	return res;
 };
 
-export const getSessionUser = async (token: string) => {
-	let error = null;
-
-	const res = await fetch(`${WEBUI_API_BASE_URL}/auths/`, {
-		method: 'GET',
-		headers: {
-			'Content-Type': 'application/json',
-			Authorization: `Bearer ${token}`
-		},
-		credentials: 'include'
-	})
-		.then(async (res) => {
-			if (!res.ok) throw await res.json();
-			return res.json();
-		})
-		.catch((err) => {
-			console.error(err);
-			error = err.detail;
-			return null;
-		});
-
-	if (error) {
-		throw error;
+export class SessionUserRequestError extends Error {
+	constructor(readonly status: number, message: string) {
+		super(message);
+		this.name = 'SessionUserRequestError';
 	}
 
-	return res;
+	toString() {
+		return this.message;
+	}
+}
+
+type SessionUserOptions = { signal?: AbortSignal; retryUnavailable?: boolean };
+
+const waitForSessionRetry = (milliseconds: number, signal?: AbortSignal) => {
+	signal?.throwIfAborted();
+	return new Promise<void>((resolve, reject) => {
+		const finish = () => {
+			signal?.removeEventListener('abort', abort);
+			resolve();
+		};
+		const timer = setTimeout(finish, milliseconds);
+		const abort = () => {
+			clearTimeout(timer);
+			signal?.removeEventListener('abort', abort);
+			reject(signal?.reason);
+		};
+		signal?.addEventListener('abort', abort, { once: true });
+	});
+};
+
+export const getSessionUser = async (token: string, options: SessionUserOptions = {}) => {
+	for (let attempt = 0; ; attempt++) {
+		options.signal?.throwIfAborted();
+		try {
+			const response = await fetch(`${WEBUI_API_BASE_URL}/auths/`, {
+				method: 'GET',
+				headers: {
+					'Content-Type': 'application/json',
+					Authorization: `Bearer ${token}`
+				},
+				credentials: 'include',
+				signal: options.signal
+			});
+			if (!response.ok) {
+				const body = await response.json().catch(() => null);
+				throw new SessionUserRequestError(
+					response.status,
+					typeof body?.detail === 'string' ? body.detail : response.statusText || String(response.status)
+				);
+			}
+			return await response.json();
+		} catch (error) {
+			options.signal?.throwIfAborted();
+			const unavailable = error instanceof SessionUserRequestError
+				? [502, 503, 504].includes(error.status)
+				: error instanceof TypeError;
+			if (!options.retryUnavailable || !unavailable || attempt >= 2) throw error;
+			await waitForSessionRetry([200, 400][attempt], options.signal);
+		}
+	}
 };
 
 export const userSignIn = async (email: string, password: string) => {

@@ -18,7 +18,7 @@ import uuid
 from functools import lru_cache, wraps
 from contextlib import asynccontextmanager, contextmanager, suppress
 from pathlib import Path
-from typing import AsyncIterator, Iterator, NoReturn
+from typing import AsyncIterator, BinaryIO, Iterator, NoReturn
 from urllib.parse import quote
 
 if os.name == "posix":
@@ -968,6 +968,66 @@ def _executor_read_text(path: Path) -> str:
         _executor_fs_error("FS_NOT_TEXT", f'file is not UTF-8 text: "{path}"', 415)
 
 
+def _executor_open_text_stream(claims: dict[str, object], target: object) -> tuple[BinaryIO, os.stat_result]:
+    """Open an authorized regular inode without following replacement symlinks."""
+    path = _executor_path(claims, target, read_bundled_skills=True)
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+    directory = os.open("/", flags)
+    try:
+        parts = path.parts[1:]
+        for part in parts[:-1]:
+            child = os.open(part, flags, dir_fd=directory)
+            os.close(directory)
+            directory = child
+        descriptor = os.open(parts[-1] if parts else ".",
+            os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=directory)
+        try:
+            info = os.fstat(descriptor)
+            if not stat_module.S_ISREG(info.st_mode):
+                _executor_fs_error("FS_NOT_REGULAR_FILE", "Text stream requires a regular file")
+            return os.fdopen(descriptor, "rb"), info
+        except BaseException:
+            os.close(descriptor)
+            raise
+    except FileNotFoundError:
+        _executor_fs_error("FS_NOT_FOUND", "File not found", 404)
+    except PermissionError:
+        _executor_fs_error("FS_PERMISSION_DENIED", "File could not be read", 403)
+    except OSError:
+        _executor_fs_error("FS_IO_ERROR", "File changed while opening the text stream")
+    finally:
+        os.close(directory)
+
+
+class _ExecutorTextStreamResponse(FileResponse):
+    """Keep the authorized descriptor until the response ends or disconnects."""
+    def __init__(self, stream: BinaryIO, info: os.stat_result):
+        self.stream = stream
+        super().__init__(f"/proc/self/fd/{stream.fileno()}", stat_result=info,
+            media_type="application/octet-stream", headers={"Cache-Control": "private, no-store"})
+
+    async def __call__(self, scope, receive, send):
+        scope = {**scope, "extensions": {key: value for key, value in scope.get("extensions", {}).items()
+            if key != "http.response.pathsend"}}
+        try:
+            if tuple(map(int, scope.get("asgi", {}).get("spec_version", "2.0").split("."))) >= (2, 4):
+                await super().__call__(scope, receive, send)
+            else:
+                response = asyncio.create_task(super().__call__(scope, receive, send))
+                disconnected = asyncio.create_task(StreamingResponse.listen_for_disconnect(self, receive))
+                tasks = {response, disconnected}
+                try:
+                    completed, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+                    for task in completed:
+                        await task
+                finally:
+                    for task in tasks:
+                        task.cancel()
+                    await asyncio.gather(*tasks, return_exceptions=True)
+        finally:
+            self.stream.close()
+
+
 def _executor_atomic_write(path: Path, content: str, *, create_only: bool) -> None:
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     temporary = path.parent / f".{path.name}.{uuid.uuid4().hex}.wangh"
@@ -1200,8 +1260,8 @@ def _executor_text_mutation(path: Path, body: dict[str, object]) -> dict[str, ob
     _executor_fs_error("FS_IO_ERROR", "Unknown executor filesystem action")
 
 
-@app.post("/executor/v1/fs")
-async def executor_filesystem(request: Request) -> dict[str, object]:
+@app.post("/executor/v1/fs", response_model=None)
+async def executor_filesystem(request: Request) -> dict[str, object] | Response:
     claims = _executor_claims(request.headers)
     try:
         body = await request.json()
@@ -1209,6 +1269,23 @@ async def executor_filesystem(request: Request) -> dict[str, object]:
         raise HTTPException(status_code=400, detail="Invalid executor request") from exc
     if not isinstance(body, dict):
         raise HTTPException(status_code=400, detail="Invalid executor request")
+    if body.get("action") == "readText" and body.get("stream") is True:
+        opening = asyncio.create_task(asyncio.to_thread(_executor_open_text_stream, claims, body.get("target")))
+        try:
+            stream, info = await asyncio.shield(opening)
+        except asyncio.CancelledError:
+            try:
+                stream, _ = await opening
+            except Exception as error:
+                pass  # The cancelled caller no longer observes an open failure.
+            else:
+                stream.close()
+            raise
+        try:
+            return _ExecutorTextStreamResponse(stream, info)
+        except BaseException:
+            stream.close()
+            raise
     return await asyncio.to_thread(_executor_fs_operation, claims, body)
 
 

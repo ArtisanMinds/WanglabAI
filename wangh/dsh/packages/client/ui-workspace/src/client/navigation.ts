@@ -378,7 +378,7 @@ class UiWorkspaceService extends Service implements UiWorkspace {
           && this.sessions.binding(id) === undefined) {
           // Retention requires a catalogued identity. Reuse the Controller's
           // in-flight discovery instead of creating a durable history again.
-          await this.sessions.refresh()
+          await this.discoverEmbeddedHistory(id, signal)
         }
         signal.throwIfAborted()
         if (draft === undefined) this.openSession(id)
@@ -454,6 +454,26 @@ class UiWorkspaceService extends Service implements UiWorkspace {
     window.addEventListener('message', receive)
     activate()
     return () => { navigation.abort(); unsubscribe(); unsubscribeState(); window.removeEventListener('message', receive) }
+  }
+
+  private async discoverEmbeddedHistory(sessionId: SessionId, signal: AbortSignal): Promise<void> {
+    signal.throwIfAborted()
+    const catalogued = Promise.withResolvers<void>()
+    const cancelled = Promise.withResolvers<never>()
+    const observe = (): void => {
+      if (this.sessions.list.getSnapshot().byId[sessionId] !== undefined) catalogued.resolve()
+    }
+    const unsubscribe = this.sessions.list.subscribe(observe)
+    const onAbort = (): void => { cancelled.reject(signal.reason) }
+    signal.addEventListener('abort', onAbort, { once: true })
+    try {
+      observe()
+      await Promise.race([catalogued.promise, this.sessions.refresh(), cancelled.promise])
+      signal.throwIfAborted()
+    } finally {
+      unsubscribe()
+      signal.removeEventListener('abort', onAbort)
+    }
   }
 
   /** Retain follow early, but keep a draft off-screen until creation confirms model initialization. */

@@ -19,6 +19,29 @@ function harness(entries = 2, bytes = 32, pending = 8, readers = 32) {
   return { stat, convert, cache, generation, read: (signal = new AbortController().signal) => cache.read(file, signal) }
 }
 
+it('joins concurrent metadata lookup after renderer discovery rejects before disposal settles', async () => {
+  const h = harness()
+  const metadata = Promise.withResolvers<Awaited<ReturnType<typeof h.stat>>>()
+  h.generation.mockRejectedValueOnce(new Error('renderer disconnected'))
+  h.stat.mockReturnValueOnce(metadata.promise)
+  const pending = h.read()
+  const rejected = expect(pending).rejects.toMatchObject({ name: 'AbortError' })
+  let disposed = false
+  const closing = h.cache.dispose().then(() => { disposed = true })
+  try {
+    await Promise.resolve()
+    expect(disposed).toBe(false)
+    expect(h.stat).toHaveBeenCalledOnce()
+    metadata.resolve({ ok: true, value: { absolutePath: '/report.docx', version: 'v1' } })
+    await rejected
+    await closing
+    expect(h.convert).not.toHaveBeenCalled()
+  } finally {
+    metadata.resolve({ ok: true, value: { absolutePath: '/report.docx', version: 'v1' } })
+    await closing
+  }
+})
+
 it('shares a pending conversion between readers and reauthorizes cached reads', async () => {
   const h = harness()
   const started = Promise.withResolvers<AbortSignal>()
@@ -30,6 +53,7 @@ it('shares a pending conversion between readers and reauthorizes cached reads', 
   const conversionSignal = await started.promise
   const second = h.read()
   await vi.waitFor(() => { expect(h.stat).toHaveBeenCalledTimes(2) })
+  await new Promise<void>(resolve => { setTimeout(resolve, 0) })
   background.abort()
   await aborted
   expect(conversionSignal.aborted).toBe(false)
@@ -240,16 +264,16 @@ it('counts unresolved renderer metadata against the reader limit and joins it on
   completed.resolve({ ok: true, value: ('renderer' as OfficeToPdfGeneration) })
   await first
   await closing
-  expect(h.stat).not.toHaveBeenCalled()
+  expect(h.stat).toHaveBeenCalledOnce()
 })
 
-it('passes renderer discovery failures through before source authorization and allows retry', async () => {
+it('passes renderer discovery failures through without converting and allows retry', async () => {
   const h = harness()
   const failure = { ok: false, error: new RemoteError('document-render/failed', 'Renderer unavailable', { reason: 'unavailable' }) }
   try {
     h.generation.mockResolvedValueOnce(failure)
     expect(await h.read()).toBe(failure)
-    expect(h.stat).not.toHaveBeenCalled()
+    expect(h.stat).toHaveBeenCalledOnce()
     expect(h.convert).not.toHaveBeenCalled()
     expect(await h.read()).toEqual(result())
     expect(h.convert).toHaveBeenCalledOnce()
@@ -275,7 +299,7 @@ it('restarts a stale generation query without invalidating the current renderer'
     middleQuery.resolve(stale)
     await restarted
     expect(await h.read()).toEqual(converted)
-    expect(h.stat).toHaveBeenCalledTimes(4)
+    expect(h.stat).toHaveBeenCalledTimes(5)
     expect(h.convert).toHaveBeenCalledOnce()
   } finally {
     firstQuery.resolve(current)

@@ -1533,7 +1533,7 @@ describe('embedded conversation handshake', () => {
     expect(b.selectPanel).not.toHaveBeenCalled()
   })
 
-  it('waits for native catalog discovery before retaining a durable history id', async () => {
+  it('opens a durable history id as soon as it is catalogued while discovery remains pending', async () => {
     const postMessage = vi.fn<(message: { type: string; sessionId: string; ready?: boolean }, origin: string) => void>()
     vi.stubGlobal('window', Object.assign(new EventTarget(), {
       parent: { postMessage }, location: { origin: 'http://candidate.test' },
@@ -1561,13 +1561,16 @@ describe('embedded conversation handshake', () => {
     expect(b.sessions.refresh).toHaveBeenCalledOnce()
     expect(b.sessions.retain).not.toHaveBeenCalled()
     b.sessions.list.set(sessionState([summary('embedded-history')]))
-    discovery.resolve(undefined)
     await vi.waitFor(() => { expect(b.sessions.retain).toHaveBeenCalledOnce() })
     expect(b.sessions.create).not.toHaveBeenCalled()
     expect(postMessage).toHaveBeenCalledWith(
       { type: 'wangh:dsh:runtime-state', sessionId: 'embedded-history', ready: true },
       'http://candidate.test',
     )
+    expect(b.sessions.list.listenersSnapshot()).toHaveLength(0)
+    discovery.reject(new Error('unrelated catalog discovery failed'))
+    await setImmediate()
+    expect(postMessage.mock.calls.some(([message]) => message.ready === false)).toBe(false)
   })
 
   it('discards a superseded history target while native catalog discovery is pending', async () => {
@@ -1589,11 +1592,69 @@ describe('embedded conversation handshake', () => {
     vi.stubGlobal('__DSH_SESSION_ID__', 'new-history')
     generation.set({ id: 2 })
     b.sessions.list.set(sessionState([summary('old-history'), summary('new-history')]))
-    discovery.resolve(undefined)
     await vi.waitFor(() => { expect(postMessage).toHaveBeenCalled() })
     expect(b.sessions.retain).toHaveBeenCalledExactlyOnceWith(sid('new-history'), { source: 'mainView' })
     expect(b.sessions.create).not.toHaveBeenCalled()
     expect(postMessage.mock.calls.every(([message]) => message.sessionId === 'new-history')).toBe(true)
+    expect(b.sessions.list.listenersSnapshot()).toHaveLength(0)
+    discovery.resolve(undefined)
+  })
+
+  it.each(['missing', 'failure'] as const)('reports history discovery %s when the target never arrives', async (outcome) => {
+    const postMessage = vi.fn()
+    vi.stubGlobal('window', Object.assign(new EventTarget(), {
+      parent: { postMessage }, location: { origin: 'http://candidate.test' },
+    }))
+    vi.stubGlobal('__DSH_EMBEDDED__', true)
+    vi.stubGlobal('__DSH_SESSION_ID__', 'embedded-history')
+    vi.stubGlobal('__DSH_WORKSPACE_ROOT__', '/workspace/chat')
+    vi.stubGlobal('__WANGH_WORKSPACE__', { chatPath: '/c/history' })
+    const generation = new MutableSource({ id: 1 })
+    const discovery = Promise.withResolvers<undefined>()
+    const b = bench({
+      configureContext: (ctx) => { ctx.provide('connection', { generation, state: new MutableSource(undefined) } as never) },
+      configureSessions: (sessions) => {
+        sessions.refresh.mockReturnValue(discovery.promise)
+        sessions.retain.mockImplementation(() => { throw new Error('sessions.retain: unknown session embedded-history') })
+      },
+    })
+    b.sessions.list.set(sessionState([summary('another-history')]))
+    await setImmediate()
+    expect(b.sessions.retain).not.toHaveBeenCalled()
+    if (outcome === 'missing') discovery.resolve(undefined)
+    else discovery.reject(new Error('native discovery failed'))
+    await vi.waitFor(() => { expect(postMessage).toHaveBeenCalled() })
+    expect(postMessage).toHaveBeenCalledExactlyOnceWith({
+      type: 'wangh:dsh:runtime-state', sessionId: 'embedded-history', ready: false,
+      error: outcome === 'missing' ? 'sessions.retain: unknown session embedded-history' : 'native discovery failed',
+    }, 'http://candidate.test')
+    expect(b.sessions.create).not.toHaveBeenCalled()
+    expect(b.sessions.list.listenersSnapshot()).toHaveLength(0)
+  })
+
+  it('withdraws history discovery on disposal while its refresh remains pending', async () => {
+    const postMessage = vi.fn()
+    vi.stubGlobal('window', Object.assign(new EventTarget(), {
+      parent: { postMessage }, location: { origin: 'http://candidate.test' },
+    }))
+    vi.stubGlobal('__DSH_EMBEDDED__', true)
+    vi.stubGlobal('__DSH_SESSION_ID__', 'embedded-history')
+    vi.stubGlobal('__DSH_WORKSPACE_ROOT__', '/workspace/chat')
+    vi.stubGlobal('__WANGH_WORKSPACE__', { chatPath: '/c/history' })
+    const generation = new MutableSource({ id: 1 })
+    const discovery = Promise.withResolvers<undefined>()
+    const b = bench({
+      configureContext: (ctx) => { ctx.provide('connection', { generation, state: new MutableSource(undefined) } as never) },
+      configureSessions: (sessions) => { sessions.refresh.mockReturnValue(discovery.promise) },
+    })
+    expect(b.sessions.list.listenersSnapshot()).toHaveLength(1)
+    await b.ctx.fiber.dispose()
+    expect(b.sessions.list.listenersSnapshot()).toHaveLength(0)
+    b.sessions.list.set(sessionState([summary('embedded-history')]))
+    discovery.reject(new Error('late discovery failure'))
+    await setImmediate()
+    expect(postMessage).not.toHaveBeenCalled()
+    expect(b.sessions.retain).not.toHaveBeenCalled()
   })
 
   it('reports a failed history RPC when reference readiness resolves with an error state', async () => {

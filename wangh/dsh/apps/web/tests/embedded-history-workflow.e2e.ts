@@ -82,7 +82,7 @@ it('opens cold history, branches, reopens, and switches Chat/Work through a same
     const selectMode = async (current: string, next: string) => {
       await frame.getByRole('button', { name: current, exact: true }).click()
       const response = page.waitForResponse(value => new URL(value.url()).pathname === '/api/agentPresets/select')
-      await frame.getByRole('menuitem', { name: next, exact: true }).click()
+      await frame.getByRole('menuitem').filter({ has: page.getByText(next, { exact: true }) }).click()
       return (await (await response).json()).result
     }
     // The standard Web scaffold deliberately overwrites preset configuration.
