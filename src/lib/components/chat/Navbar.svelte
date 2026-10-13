@@ -51,41 +51,40 @@
 
 		<div class="mx-auto flex w-full max-w-full bg-transparent px-1.5 pt-0.5 md:px-2">
 			<div class="flex w-full max-w-full min-w-0 flex-nowrap items-center">
-				{#if $mobile && !$showSidebar && !showDshUtilities}
-					<div
-						class="dsh-navbar-sidebar -translate-x-0.5 mr-1 mt-1 self-start flex flex-none items-center text-gray-600 dark:text-gray-400"
-					>
-						<Tooltip content={$showSidebar ? $i18n.t('Close Sidebar') : $i18n.t('Open Sidebar')}>
-							<button
-								class=" cursor-pointer flex rounded-lg hover:bg-gray-100 dark:hover:bg-gray-850 transition"
-								aria-label={$i18n.t('Open Sidebar')}
-								on:click={() => {
-									showSidebar.set(!$showSidebar);
-								}}
-							>
-								<div class=" self-center p-1.5">
-									<Sidebar />
-								</div>
-							</button>
-						</Tooltip>
-					</div>
-				{/if}
+				<!-- Keep the observed leading seat mounted while the iframe becomes ready. -->
+				<div
+					class="dsh-navbar-sidebar dsh-navbar-leading flex flex-none items-center text-gray-600 dark:text-gray-400"
+				>
+					{#if $mobile && !$showSidebar && !showDshUtilities}
+						<div
+							class="dsh-navbar-sidebar -translate-x-0.5 mr-1 mt-1 self-start flex flex-none items-center text-gray-600 dark:text-gray-400"
+						>
+							<Tooltip content={$showSidebar ? $i18n.t('Close Sidebar') : $i18n.t('Open Sidebar')}>
+								<button
+									class=" cursor-pointer flex rounded-lg hover:bg-gray-100 dark:hover:bg-gray-850 transition"
+									aria-label={$i18n.t('Open Sidebar')}
+									on:click={() => {
+										showSidebar.set(!$showSidebar);
+									}}
+								>
+									<div class=" self-center p-1.5">
+										<Sidebar />
+									</div>
+								</button>
+							</Tooltip>
+						</div>
+					{/if}
 
-				{#if showDshUtilities}
-					<div
-						class="dsh-navbar-sidebar dsh-navbar-leading flex flex-none items-center text-gray-600 dark:text-gray-400"
-					>
-						{#if $mobile && !$showSidebar}
-							<IconButton
-								label={$i18n.t('Open Sidebar')}
-								className="dsh-panel-control"
-								on:click={() => showSidebar.set(!$showSidebar)}
-							>
-								<Sidebar className="size-5" />
-							</IconButton>
-						{/if}
-					</div>
-				{/if}
+					{#if showDshUtilities && $mobile && !$showSidebar}
+						<IconButton
+							label={$i18n.t('Open Sidebar')}
+							className="dsh-panel-control"
+							on:click={() => showSidebar.set(!$showSidebar)}
+						>
+							<Sidebar className="size-5" />
+						</IconButton>
+					{/if}
+				</div>
 
 				<div class="min-w-0 flex-1"></div>
 

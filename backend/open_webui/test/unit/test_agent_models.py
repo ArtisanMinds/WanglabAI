@@ -996,6 +996,38 @@ def test_custom_modes_preserve_settings_and_other_users(monkeypatch):
         assert user_b.settings == {"appearance": {"theme": "light"}}
 
 
+def test_unchanged_reasoning_preference_reads_current_locked_settings_without_writing(monkeypatch):
+    monkeypatch.setattr("open_webui.internal.db.DATABASE_ENABLE_SESSION_SHARING", True)
+    engine = _database()
+    User.__table__.create(engine)
+    with Session(engine, expire_on_commit=False) as session:
+        session.add(User(
+            id="unchanged-effort", email="unchanged@example.invalid", role="user",
+            name="Effort User", profile_image_url="/user.png",
+            settings={"wangh": {"reasoning_efforts": {"model-a": "high", "model-b": "low"}}},
+            last_active_at=1, updated_at=1, created_at=1,
+        ))
+        session.commit()
+    writes = []
+
+    @event.listens_for(engine, "before_cursor_execute")
+    def record_write(_connection, _cursor, statement, _parameters, _context, _executemany):
+        if statement.lstrip().upper().startswith("UPDATE"):
+            writes.append(statement)
+
+    with Session(engine, expire_on_commit=False) as session:
+        monkeypatch.setattr(session, "commit", lambda: pytest.fail("unchanged preference must not commit"))
+        monkeypatch.setattr(session, "refresh", lambda *_args: pytest.fail("unchanged preference must not refresh"))
+        saved = Users.update_wangh_reasoning_effort_by_id("unchanged-effort", "model-a", "high", db=session)
+        assert saved.settings.wangh["reasoning_efforts"] == {"model-a": "high", "model-b": "low"}
+        assert saved.updated_at == 1
+    assert writes == []
+    with Session(engine, expire_on_commit=False) as session:
+        changed = Users.update_wangh_reasoning_effort_by_id("unchanged-effort", "model-a", "max", db=session)
+        assert changed.settings.wangh["reasoning_efforts"] == {"model-a": "max", "model-b": "low"}
+    assert len(writes) == 1
+
+
 def test_concurrent_reasoning_preferences_do_not_drop_other_models(
     tmp_path, monkeypatch
 ):

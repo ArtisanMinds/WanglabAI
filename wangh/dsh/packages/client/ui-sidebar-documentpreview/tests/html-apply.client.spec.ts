@@ -7,7 +7,7 @@ import { Context } from '@deepseek-ai/cordis'
 import { sessionFileAddress } from '@deepseek-ai/dsh-util-workspace-path'
 import { DocumentPreviewRegistry } from '../src/client/document/registry.ts'
 import { apply, HTML_BODY_ID, htmlBodyDefinition } from '../src/client/html/index.ts'
-import { HtmlBody } from '../src/client/html/HtmlBody.tsx'
+import { LazyHtmlBody } from '../src/client/html/LazyHtmlBody.tsx'
 import { en, zh } from '../src/client/html/locales.ts'
 import type { HtmlBodyProps } from '../src/client/html/HtmlBody.tsx'
 
@@ -59,7 +59,7 @@ describe('HTML registration', () => {
     expect(register).toHaveBeenCalledOnce()
     const registration = register.mock.calls[0]?.[0]
     expect(registration).toMatchObject({ name: 'sidebar.right.tab.document', key: HTML_BODY_ID, locale: 'documentHtml' })
-    expect(register.mock.calls[0]?.[1]).toBe(HtmlBody)
+    expect(register.mock.calls[0]?.[1]).toBe(LazyHtmlBody)
     const injected = registration?.inject()
     expect(typeof injected?.readRelated).toBe('function')
     const signal = new AbortController().signal

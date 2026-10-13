@@ -40,7 +40,7 @@ export type StartSessionOptions = DraftInitializationOptions
 export interface UiWorkspace {
   /**
    * Select a Session and show its Conversation as one UI navigation action.
-   * @param target - known Session identity or durable direct-parent subagent address to display.
+   * @param target - known Session identity or explicit ordinary/direct-parent address to display.
    */
   openSession(target: SessionTarget): void
   /**
@@ -325,7 +325,8 @@ class UiWorkspaceService extends Service implements UiWorkspace {
     let retargeting = false
     let carrierReported = false
     let activation: {
-      generation: NonNullable<ReturnType<ConnectionHandle['generation']['getSnapshot']>>
+      generation: ReturnType<ConnectionHandle['generation']['getSnapshot']>
+      connected: PromiseWithResolvers<void>
       id: SessionId
       cwd: string
       ready: boolean
@@ -354,43 +355,51 @@ class UiWorkspaceService extends Service implements UiWorkspace {
       const generation = connection.generation.getSnapshot()
       const id = dshInjectedSessionId()
       const cwd = dshInjectedWorkspaceRoot()
-      if (generation === undefined || id === undefined || cwd === undefined) {
+      if (id === undefined || cwd === undefined) {
         navigation.abort()
         activation = undefined
         return
       }
-      if (activation?.generation === generation && activation.id === id && !navigation.signal.aborted) {
+      const createDraft = loadedId !== id && !dshReadOnly() && dshInjectedSessionBlank() !== false
+      if (generation === undefined && activation?.generation !== undefined) {
+        navigation.abort()
+        activation = undefined
+        return
+      }
+      if (generation === undefined && !createDraft) return
+      if (activation?.generation === undefined && activation?.id === id && !navigation.signal.aborted) {
+        activation.cwd = cwd
+        if (generation !== undefined) {
+          activation.generation = generation
+          activation.connected.resolve()
+        }
+        return
+      }
+      if (activation !== undefined && activation.generation === generation && activation.id === id && !navigation.signal.aborted) {
         activation.cwd = cwd
         if (activation.ready) acknowledge(id, cwd)
         return
       }
       navigation.abort()
       navigation = new AbortController()
-      const current = { generation, id, cwd, ready: false }
+      const current = { generation, connected: Promise.withResolvers<void>(), id, cwd, ready: false }
+      if (generation !== undefined) current.connected.resolve()
       activation = current
       const signal = AbortSignal.any([navigation.signal, this.lifetime.signal])
       void (async () => {
-        const createDraft = loadedId !== id && !dshReadOnly() && dshInjectedSessionBlank() !== false
-        // Draft creation confirms model initialization before display; its
-        // retained native Session still owns history readiness and input safety.
-        using draft = createDraft ? await this.prepareEmbeddedDraft(id, cwd, signal) : undefined
-        if (!createDraft && this.sessions.list.getSnapshot().byId[id] === undefined
-          && this.sessions.binding(id) === undefined) {
-          // Retention requires a catalogued identity. Reuse the Controller's
-          // in-flight discovery instead of creating a durable history again.
-          await this.discoverEmbeddedHistory(id, signal)
-        }
+        // Draft display requires confirmed creation and native history readiness.
+        using draft = createDraft ? await this.prepareEmbeddedDraft(id, cwd, signal, current.connected.promise) : undefined
         signal.throwIfAborted()
-        if (draft === undefined) this.openSession(id)
+        // The embedding Host already supplies an owned ordinary address.
+        // Its follow validates existence without waiting for the catalog RPC.
+        if (draft === undefined) this.openSession({ kind: 'session', sessionId: id })
         const reference = draft ?? this.mainReference
         if (reference === undefined) throw new Error('Embedded Session reference is unavailable')
-        const binding = draft === undefined ? await reference.ready : reference.binding
+        const binding = await reference.ready
         signal.throwIfAborted()
-        if (connection.generation.getSnapshot() !== generation) return
-        // Existing history and reconnect require a successful follow snapshot.
-        // A confirmed draft can display while native history is still loading.
+        if (current.generation === undefined || connection.generation.getSnapshot() !== current.generation) return
         const snapshot = binding.session.getSnapshot()
-        if (snapshot.openState === 'error' || (draft === undefined && snapshot.openState !== 'open')) {
+        if (snapshot.openState !== 'open') {
           const failure = snapshot.openError
           throw new Error(failure === null ? 'Embedded Session history did not open'
             : `${failure.code}: ${failure.message}`)
@@ -446,7 +455,11 @@ class UiWorkspaceService extends Service implements UiWorkspace {
         activation = undefined
         this.clearMain()
         connection.reconnect('embedded-target')
-      } else if (connection.generation.getSnapshot() === undefined) connection.reconnect()
+        activate()
+      } else if (connection.generation.getSnapshot() === undefined) {
+        connection.reconnect()
+        activate()
+      }
       else activate()
     }
     const unsubscribe = connection.generation.subscribe(activate)
@@ -456,31 +469,12 @@ class UiWorkspaceService extends Service implements UiWorkspace {
     return () => { navigation.abort(); unsubscribe(); unsubscribeState(); window.removeEventListener('message', receive) }
   }
 
-  private async discoverEmbeddedHistory(sessionId: SessionId, signal: AbortSignal): Promise<void> {
-    signal.throwIfAborted()
-    const catalogued = Promise.withResolvers<void>()
-    const cancelled = Promise.withResolvers<never>()
-    const observe = (): void => {
-      if (this.sessions.list.getSnapshot().byId[sessionId] !== undefined) catalogued.resolve()
-    }
-    const unsubscribe = this.sessions.list.subscribe(observe)
-    const onAbort = (): void => { cancelled.reject(signal.reason) }
-    signal.addEventListener('abort', onAbort, { once: true })
-    try {
-      observe()
-      await Promise.race([catalogued.promise, this.sessions.refresh(), cancelled.promise])
-      signal.throwIfAborted()
-    } finally {
-      unsubscribe()
-      signal.removeEventListener('abort', onAbort)
-    }
-  }
-
   /** Retain follow early, but keep a draft off-screen until creation confirms model initialization. */
   private async prepareEmbeddedDraft(
     sessionId: SessionId,
     cwd: string,
     signal: AbortSignal,
+    connected: Promise<void>,
   ): Promise<SessionReference> {
     signal.throwIfAborted()
     const catalogued = Promise.withResolvers<void>()
@@ -498,7 +492,11 @@ class UiWorkspaceService extends Service implements UiWorkspace {
       // Without an early catalog row, create still supplies the known identity.
       await Promise.race([catalogued.promise, creation, cancelled.promise])
       signal.throwIfAborted()
-      const reference = this.sessions.retain(sessionId, { source: 'workspaceOperation' })
+      // Unary creation uses the newly scoped HTTP route while the push carrier
+      // connects; retention waits for that carrier's current generation.
+      await Promise.race([connected, cancelled.promise])
+      signal.throwIfAborted()
+      const reference = this.sessions.retain(sessionId, { source: 'workspaceOperation', signal })
       try {
         await Promise.race([creation, cancelled.promise])
         signal.throwIfAborted()
@@ -619,7 +617,7 @@ class UiWorkspaceService extends Service implements UiWorkspace {
         reference.release()
         return
       }
-      const subagentAddress = typeof target === 'string'
+      const subagentAddress = typeof target === 'string' || 'kind' in target
         ? this.sessions.subagentAddress(reference.sessionId)
         : target
       this.selection.set({

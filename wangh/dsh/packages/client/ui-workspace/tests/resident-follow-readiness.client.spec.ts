@@ -34,13 +34,30 @@ function embeddedHistory(mock: RemoteMock, agentPreset?: string,
       } },
     }),
   }] }))
-  return vi.spyOn(window.parent, 'postMessage').mockImplementation(() => {})
+  const postMessage = vi.fn<(message: { recoverable?: boolean }, origin?: string | WindowPostMessageOptions) => void>()
+  vi.spyOn(window.parent, 'postMessage').mockImplementation(postMessage)
+  return postMessage
 }
 
-function snapshot(): SessionFollowFrame {
+function snapshot(): Extract<SessionFollowFrame, { type: 'snapshot' }> {
   return { type: 'snapshot', header: { version: SESSION_FORMAT_VERSION, id: ID, createdAt: 0, isSeeded: false },
     cursor: -1, records: [], hasMore: false, projections: { asOfSeq: -1, values: {} },
     assistantStream: { revision: 0 } }
+}
+
+function embeddedDraft(mock: RemoteMock) {
+  const postMessage = embeddedHistory(mock)
+  vi.stubGlobal('__WANGH_WORKSPACE__', { chatId: 'same-chat', chatPath: '/' })
+  mock.remote.session.list.mockResolvedValue(ok({ items: [{
+    sessionId: ID, updatedAt: 1, running: false, blank: true, agentAvailable: true,
+  }] }))
+  return postMessage
+}
+
+function draftSnapshot(): Extract<SessionFollowFrame, { type: 'snapshot' }> {
+  return { ...snapshot(), projections: { asOfSeq: -1, values: {
+    modelSelection: { lastUsed: null, next: { provider: 'wangh', model: 'same-model' } },
+  } } }
 }
 
 function navigate(client: TestClient): void {
@@ -57,7 +74,93 @@ function metadata(requestId: string, root = '/workspace/chat'): void {
       workspaceRoot: root, modelId: 'same-model', workspace: { chatId: 'same-chat', sessionId: ID, chatPath: '/c/same-chat', root } } }))
 }
 
-it('opens the forwarded history row before the shared native list response completes', async ({ mock, start }) => {
+it.for(['create', 'snapshot'] as const)('keeps a draft pending until creation and native follow succeed when %s settles last', { timeout: 60_000 }, async (last, { mock, start }) => {
+  const postMessage = embeddedDraft(mock)
+  const creation = Promise.withResolvers<RemoteResult<{ sessionId: SessionId }>>()
+  mock.remote.session.create.mockReturnValue(creation.promise)
+  let publishSnapshot: (() => void) | undefined
+  mock.stream('session/follow', (_args, stream) => {
+    publishSnapshot = () => { stream.push(draftSnapshot()) }
+  })
+  const client = await start()
+  navigate(client)
+  await vi.waitFor(() => { expect(publishSnapshot).toBeDefined() })
+  const binding = client.ctx.sessions.binding(ID)!
+  expect(binding.session.getSnapshot().openState).toBe('loading')
+  expect(binding.session.projections.faceOf('modelSelection').getSnapshot()).toBeUndefined()
+  expect(client.ctx.sessions.retainInfo(ID).getSnapshot()).toMatchObject({
+    referenceCount: 1, retainedBy: { workspaceOperation: 1 },
+  })
+  if (last === 'create') publishSnapshot?.()
+  else creation.resolve(ok({ sessionId: ID }))
+  await client.flush()
+  expect(postMessage).not.toHaveBeenCalled()
+  expect(client.ctx.sessions.retainInfo(ID).getSnapshot().retainedBy.mainView).toBeUndefined()
+  if (last === 'create') creation.resolve(ok({ sessionId: ID }))
+  else publishSnapshot?.()
+  await vi.waitFor(() => { expect(postMessage).toHaveBeenCalledWith({
+    type: 'wangh:dsh:ready', sessionId: ID, workspaceRoot: '/workspace/chat',
+  }, window.location.origin) })
+  expect(client.ctx.sessions.binding(ID)).toBe(binding)
+  expect(binding.session.getSnapshot().openState).toBe('open')
+  expect(binding.session.projections.faceOf('modelSelection').getSnapshot()).toEqual({
+    lastUsed: null, next: { provider: 'wangh', model: 'same-model' },
+  })
+  expect(client.ctx.sessions.retainInfo(ID).getSnapshot()).toMatchObject({
+    referenceCount: 1, retainedBy: { mainView: 1 },
+  })
+  expect(client.ctx.sessions.retainInfo(ID).getSnapshot().retainedBy.workspaceOperation).toBeUndefined()
+  expect(mock.remote.session.create).toHaveBeenCalledOnce()
+  expect(mock.log.streams('session/follow')).toHaveLength(1)
+})
+
+it('refuses draft readiness when its first native follow fails after creation', async ({ mock, start }) => {
+  const postMessage = embeddedDraft(mock)
+  mock.remote.session.create.mockResolvedValue(ok({ sessionId: ID }))
+  let failSnapshot: (() => void) | undefined
+  mock.stream('session/follow', (_args, stream) => {
+    failSnapshot = () => { stream.fail(new RemoteError('session/not-found', 'draft unavailable', { sessionId: ID })) }
+  })
+  const client = await start()
+  navigate(client)
+  await vi.waitFor(() => { expect(failSnapshot).toBeDefined() })
+  await client.flush()
+  expect(postMessage).not.toHaveBeenCalled()
+  expect(client.ctx.sessions.retainInfo(ID).getSnapshot().retainedBy.mainView).toBeUndefined()
+  failSnapshot?.()
+  await vi.waitFor(() => { expect(postMessage).toHaveBeenCalledExactlyOnceWith({
+    type: 'wangh:dsh:runtime-state', sessionId: ID, ready: false,
+    error: 'session/not-found: draft unavailable',
+  }, window.location.origin) })
+  expect(client.ctx.sessions.binding(ID)).toBeUndefined()
+  expect(client.ctx.sessions.retainInfo(ID).getSnapshot().referenceCount).toBe(0)
+}, 60_000)
+
+it.for(['retarget', 'dispose'] as const)('releases a created draft with pending native follow on %s', { timeout: 60_000 }, async (cancellation, { mock, start }) => {
+  const postMessage = embeddedDraft(mock)
+  mock.remote.session.create.mockResolvedValue(ok({ sessionId: ID }))
+  mock.stream('session/follow', () => {})
+  const client = await start()
+  const sessions = client.ctx.sessions
+  const retention = sessions.retainInfo(ID)
+  navigate(client)
+  await vi.waitFor(() => { expect(mock.log.streams('session/follow')).toHaveLength(1) })
+  await client.flush()
+  expect(postMessage).not.toHaveBeenCalled()
+  expect(client.ctx.sessions.retainInfo(ID).getSnapshot()).toMatchObject({
+    referenceCount: 1, retainedBy: { workspaceOperation: 1 },
+  })
+  if (cancellation === 'dispose') await client.ctx.fiber.dispose()
+  else window.dispatchEvent(new MessageEvent('message', { source: window.parent, origin: window.location.origin,
+    data: { type: 'wangh:dsh:chat-rebind', requestId: 'replace-pending-draft', basePath: '/next-chat',
+      sessionId: 'next-history', workspaceRoot: '/workspace/next', modelId: 'same-model',
+      workspace: { chatId: 'next-chat', sessionId: 'next-history', chatPath: '/c/next-chat', root: '/workspace/next' } } }))
+  await vi.waitFor(() => { expect(retention.getSnapshot().referenceCount).toBe(0) })
+  expect(sessions.binding(ID)).toBeUndefined()
+  expect(postMessage).not.toHaveBeenCalledWith(expect.objectContaining({ sessionId: ID }), window.location.origin)
+})
+
+it('opens the host-addressed history before any native catalog row arrives', async ({ mock, start }) => {
   const postMessage = embeddedHistory(mock)
   const discovery = Promise.withResolvers<RemoteResult<SessionListValue>>()
   mock.remote.session.list.mockReturnValue(discovery.promise)
@@ -66,12 +169,6 @@ it('opens the forwarded history row before the shared native list response compl
   navigate(client)
   await client.flush()
   expect(mock.remote.session.list).toHaveBeenCalledOnce()
-  expect(mock.log.streams('session/follow')).toHaveLength(0)
-  expect(postMessage).not.toHaveBeenCalled()
-  mock.streams.push('$events', { type: 'emit', event: 'api-session/added', args: [{
-    sessionId: ID, updatedAt: 1, running: false, blank: false, agentAvailable: true,
-  }] })
-  await mock.streams.drained('$events')
   await vi.waitFor(() => { expect(postMessage).toHaveBeenCalledWith({ type: 'wangh:dsh:ready', sessionId: ID,
     workspaceRoot: '/workspace/chat' }, window.location.origin) })
   const binding = client.ctx.sessions.binding(ID)
@@ -81,7 +178,7 @@ it('opens the forwarded history row before the shared native list response compl
   discovery.resolve(ok({ items: [] }))
   await client.flush()
   expect(client.ctx.sessions.binding(ID)).toBe(binding)
-  expect(client.ctx.sessions.list.getSnapshot().ids).toContain(ID)
+  expect(client.ctx.sessions.list.getSnapshot().ids).not.toContain(ID)
   expect(mock.remote.session.list).toHaveBeenCalledOnce()
 }, 60_000)
 

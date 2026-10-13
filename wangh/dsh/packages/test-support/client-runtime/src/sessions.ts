@@ -700,8 +700,9 @@ export class TestSessions implements ISessions {
   }
 
   private resolveTarget(target: SessionTarget): SessionId {
-    const id = typeof target === 'string' ? target : target.childSessionId
-    if (typeof target !== 'string') {
+    const id = typeof target === 'string' ? target
+      : 'kind' in target ? target.sessionId : target.childSessionId
+    if (typeof target !== 'string' && !('kind' in target)) {
       this.addresses.set(id, target)
     }
     this.require(id)

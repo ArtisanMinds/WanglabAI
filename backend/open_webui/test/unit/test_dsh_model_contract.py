@@ -180,6 +180,43 @@ def _model_context():
     )
 
 
+@pytest.mark.asyncio
+async def test_initial_model_preference_save_keeps_the_event_loop_free_and_joins_before_ready(monkeypatch):
+    import threading
+
+    owner_thread = threading.get_ident()
+    loop = asyncio.get_running_loop()
+    entered = asyncio.Event()
+    release = threading.Event()
+    saved = []
+    context = _model_context()
+    user = _user()
+    request = _request({"flash-alias": {"id": "flash-alias", "api_type": "responses"}})
+
+    async def target_rpc(_target, _method, payload, *, rpc_id):
+        return {"selected": {**payload, "reasoningEffort": "high"}}
+
+    def remember(given_user, model_id, effort):
+        assert threading.get_ident() != owner_thread
+        loop.call_soon_threadsafe(entered.set)
+        assert release.wait(2)
+        saved.append((given_user, model_id, effort))
+
+    monkeypatch.setattr(dsh_web, "_authorized_model_catalog", lambda *_args: {"flash-alias": {"id": "flash-alias"}})
+    monkeypatch.setattr(dsh_web, "_target_rpc", target_rpc)
+    monkeypatch.setattr(dsh_web, "_remember_reasoning_effort", remember)
+    selecting = asyncio.create_task(dsh_web._select_initial_context_model(None, request, user, context))
+    try:
+        await asyncio.wait_for(entered.wait(), 1)
+        assert not selecting.done()
+        assert saved == []
+    finally:
+        release.set()
+    selected = await selecting
+    assert selected["reasoningEffort"] == "high"
+    assert saved == [(user, "flash-alias", "high")]
+
+
 def test_shared_dsh_resolution_never_falls_back_to_a_user_executor(monkeypatch):
     monkeypatch.setattr(
         dsh_web, "select_harness_worker", lambda *_args, **_kwargs: None

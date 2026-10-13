@@ -369,7 +369,7 @@
 					: ' group-hover:bg-gray-100 dark:group-hover:bg-gray-950'}  whitespace-nowrap text-ellipsis"
 			href="/c/{id}"
 			aria-current={id === $chatId ? 'page' : undefined}
-			on:click={() => {
+			on:click={(event) => {
 				dispatch('select');
 
 				if ($selectedFolder) {
@@ -378,6 +378,11 @@
 
 				if ($mobile) {
 					showSidebar.set(false);
+				}
+
+				if (event.button === 0 && !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey &&
+					!window.dispatchEvent(new CustomEvent('wangh:open-chat', { detail: { id }, cancelable: true }))) {
+					event.preventDefault();
 				}
 			}}
 			on:dblclick={async (e) => {

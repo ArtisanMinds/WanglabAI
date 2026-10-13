@@ -4,17 +4,22 @@ import type { ReactNode } from 'react'
 import type { InjectFace, PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
 import type { ObservableSnapshot } from '@deepseek-ai/dsh-client-store'
 import type { DocumentPreviewProps } from '../document/contract.ts'
-import { LoadingIndicator } from '../LoadingIndicator.tsx'
 import { createHtmlDocument } from './bootstrap.ts'
 import { createBasicHtmlDocument } from './basic-document.ts'
 import { packHtml } from './pack.ts'
-import { createReadHtmlRelative } from './read-relative.ts'
+import type { createReadHtmlRelative } from './read-relative.ts'
 import type { ReadHtmlRelated } from './read-relative.ts'
 import type {} from './locales.ts'
 import css from './HtmlBody.module.css'
 
 /** Standard document inputs plus this renderer's dictionary. */
 export type HtmlBodyProps = DocumentPreviewProps & PropsLocale<'documentHtml'> & InjectFace<HtmlBodyInjected>
+
+/** Main-bundle loading content and relative-file adapter reused by the deferred body. */
+export type LoadedHtmlBodyProps = HtmlBodyProps & {
+  readonly loading: ReactNode
+  readonly createReadRelative: typeof createReadHtmlRelative
+}
 
 /** Related-file reader and accepted preview mode supplied by the plugin. */
 export interface HtmlBodyInjected {
@@ -27,17 +32,17 @@ type FrameInput = Pick<HtmlBodyProps, 'resourceAddress' | 'readRelated' | 'addRe
   readonly data: Uint8Array<ArrayBuffer>
   readonly signal: AbortSignal
   readonly frameName: string
-}
+} & Pick<LoadedHtmlBodyProps, 'loading' | 'createReadRelative'>
 
 type FrameState = Pick<FrameInput, 'data' | 'readRelated'> & { readonly url: string | undefined }
 
 /** One mounted file owns its root Blob; replacing content also replaces the browsing context. */
-function HtmlFrame({ data, resourceAddress, readRelated, addResource, setResources, signal, frameName, t }: FrameInput & { t: HtmlBodyProps['t'] }): ReactNode {
+function HtmlFrame({ data, resourceAddress, readRelated, addResource, setResources, signal, frameName, t, loading, createReadRelative }: FrameInput & { t: HtmlBodyProps['t'] }): ReactNode {
   const [frame, setFrame] = useState<FrameState>()
   useEffect(() => {
     const controller = new AbortController()
     const resources = new Set<string>()
-    const readRelative = createReadHtmlRelative(readRelated, resourceAddress, signal, (address) => {
+    const readRelative = createReadRelative(readRelated, resourceAddress, signal, (address) => {
       resources.add(address)
       addResource(address)
     })
@@ -59,10 +64,10 @@ function HtmlFrame({ data, resourceAddress, readRelated, addResource, setResourc
       controller.abort()
       if (url !== undefined) URL.revokeObjectURL(url)
     }
-  }, [data, readRelated, resourceAddress, addResource, setResources, signal])
+  }, [data, readRelated, resourceAddress, addResource, setResources, signal, createReadRelative])
 
   if (frame?.data !== data || frame.readRelated !== readRelated) {
-    return <LoadingIndicator label={t('loading')} />
+    return loading
   }
   if (frame.url === undefined) return <p className={css.status} role="alert">{t('failed')}</p>
   return <iframe key={frame.url} name={frameName} className={css.frame} src={frame.url} sandbox="allow-scripts" title={t('frame')} data-html-preview />
@@ -74,8 +79,8 @@ function HtmlFrame({ data, resourceAddress, readRelated, addResource, setResourc
  * @returns an isolated HTML document, or nothing for text delivery.
  */
 export function HtmlBody({
-  content, resourceAddress, readRelated, useTabInfo, useInteractivePreview, addResource, setResources, t,
-}: HtmlBodyProps): ReactNode {
+  content, resourceAddress, readRelated, useTabInfo, useInteractivePreview, addResource, setResources, t, loading, createReadRelative,
+}: LoadedHtmlBodyProps): ReactNode {
   const interactivePreview = useInteractivePreview(value => value)
   const { tab } = useTabInfo()
   useEffect(() => {
@@ -85,7 +90,8 @@ export function HtmlBody({
   const frameName = `dsh-sidebar-html-${tab.id}`
   if (!interactivePreview) return <BasicHtmlFrame data={content.data} frameName={frameName} t={t} />
   return <HtmlFrame key={resourceAddress} data={content.data} resourceAddress={resourceAddress}
-    readRelated={readRelated} signal={tab.signal} frameName={frameName} addResource={addResource} setResources={setResources} t={t} />
+    readRelated={readRelated} signal={tab.signal} frameName={frameName} addResource={addResource} setResources={setResources} t={t}
+    loading={loading} createReadRelative={createReadRelative} />
 }
 
 /** Static preview mounts a separate browsing context so a mode change retires running scripts. */

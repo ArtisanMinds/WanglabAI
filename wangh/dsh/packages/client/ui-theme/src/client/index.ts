@@ -246,7 +246,7 @@ export class ThemeRuntime {
    * @param id Theme selected by the embedding application.
    * @param textScale Prose scale consumed by the DOM presenter.
    */
-  setEmbeddedPreference(id: 'system' | 'light' | 'dark', textScale = 1): void {
+  setEmbeddedPreference(id: 'system' | 'light' | 'dark', textScale: number = 1): void {
     this.embeddedPreference = id
     if (this.preference === id && this.embeddedTextScale === textScale) return
     this.embeddedTextScale = textScale

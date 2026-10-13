@@ -247,7 +247,7 @@ declare module '@deepseek-ai/cordis' {
  */
 export class ConfigForms extends Service {
   private readonly forms = new Map<string, ConfigFormController<unknown>>()
-  readonly embeddedPreferences = createEmbeddedPreferences()
+  readonly embeddedPreferences: ReturnType<typeof createEmbeddedPreferences> = createEmbeddedPreferences()
   private readonly embeddedSections = new Map<string, Record<string, unknown>>()
   /** Shared developer-tool preference owned by this settings provider. */
   readonly developerTools: DeveloperToolsPreference
@@ -312,7 +312,10 @@ export class ConfigForms extends Service {
     return form
   }
 
-  /** Publish OpenWebUI-owned fields to their existing feature owners without Host writes. */
+  /** Publish OpenWebUI-owned fields to their existing feature owners without Host writes.
+   * @param namespace Host settings namespace receiving the embedded values.
+   * @param value Fields supplied by the embedding application.
+   */
   acceptEmbedded(namespace: string, value: Record<string, unknown>): void {
     this.embeddedSections.set(namespace, value)
     this.forms.get(namespace)?.acceptEmbedded(value)

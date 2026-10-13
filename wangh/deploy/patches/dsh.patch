@@ -18800,6 +18800,47 @@ index f29dde8245..6aa9b8f627 100644
      {
        "digest": "fe792a6cd430494503837e21e79f91677704ccdd9e870c679aabd7d43ed47ddd",
        "names": [],
+diff --git a/docs/subsystems/web-client.i18n.yaml b/docs/subsystems/web-client.i18n.yaml
+index 29bb05c709..a20b6d0e2e 100644
+--- a/docs/subsystems/web-client.i18n.yaml
++++ b/docs/subsystems/web-client.i18n.yaml
+@@ -18,8 +18,8 @@
+   en: 13be17c2a2790ae9
+   zh: f5af715d0ae222be
+ /web-client-architecture/client-models/sessions:
+-  en: e010ab37d059025f
+-  zh: f857a2fc2720a28f
++  en: 19b8a37a23f4cbea
++  zh: bc84a7b9e50c610b
+ /web-client-architecture/client-models/workspaces:
+   en: c063711f8247c240
+   zh: 5e54758bbaf1670c
+diff --git a/docs/subsystems/web-client.md b/docs/subsystems/web-client.md
+index 3f0d7ecf99..0b14f86088 100644
+--- a/docs/subsystems/web-client.md
++++ b/docs/subsystems/web-client.md
+@@ -45,6 +45,8 @@ Each API controller package owns a paired Host and Client face. The Host side ow
+ - `SessionManager` owns the list baseline, live list/control updates, lazy Session instances, projection stores, subagent catalogs, and conflict ordering between pulls and later updates.
+ - Each `Session` owns one contiguous logical-event window represented by `SessionEventLikeEntry` values, paging, follow, prompt/control state, and the observable snapshot consumed by adapters.
+ 
++`SessionTarget` selects a known Session identity or an explicit ordinary/direct-parent address. The Host validates explicit addresses when history opens; catalog discovery does not own their local reference lifetime.
++
+ The durable event path opens `follow()`, whose first frame contains the current header, tail page, cursor, and complete projection baseline. History records have an explicit `event` or `chunks` discriminator and an aligned inner `event`; the journal validates each inclusive logical sequence range before the Client retains the records as `SessionEventLikeEntry` values without per-record conversion. Each physical generation atomically replaces the retained window from that snapshot; standard live events then append by sequence. `page()` is reserved for older history and gap repair. The transient control stream starts every generation with a complete baseline and then applies projection updates.
+ 
+ ### Workspaces
+diff --git a/docs/subsystems/web-client.zh.md b/docs/subsystems/web-client.zh.md
+index 5230eef917..d2ff99da29 100644
+--- a/docs/subsystems/web-client.zh.md
++++ b/docs/subsystems/web-client.zh.md
+@@ -45,6 +45,8 @@ Connection 拥有请求 URL 解析、request correlation、`/api` carrier、trus
+ - `SessionManager` 拥有 list baseline、实时 list/control update、惰性 Session instance、projection store、subagent catalog，以及 pull 与后到 update 之间的冲突顺序。
+ - 每个 `Session` 拥有一段由 `SessionEventLikeEntry` value 表示的连续逻辑 event window、pagination、follow、prompt/control state 与供 adapter 消费的 observable snapshot。
+ 
++`SessionTarget` 选择已知的 Session identity，或显式的普通 Session / 直接父级 address。打开历史时由 Host 校验显式 address；catalog 发现不负责管理其本地 reference 生命周期。
++
+ 持久 event 路径打开 `follow()`，其首帧包含当前 header、tail page、cursor 与完整 projection baseline。历史 record 带有显式 `event` 或 `chunks` 判别字段和字段对齐的内部 `event`；journal 先校验每条 record 的逻辑 seq 闭区间，Client 再直接把这些 record 保留为 `SessionEventLikeEntry`，无需逐 record 转换。每个物理 generation 都根据该 snapshot 原子替换保留窗口，随后按 seq append 标准实时 event。`page()` 只用于更早历史与 gap repair。瞬态 control stream 每代以完整 baseline 开始，随后应用 projection update。
+ 
+ ### Workspaces
 diff --git a/docs/upgrade-guide/v0.2.1-alpha.1/standard-flash-subagent/guide.i18n.yaml b/docs/upgrade-guide/v0.2.1-alpha.1/standard-flash-subagent/guide.i18n.yaml
 new file mode 100644
 index 0000000000..3a8d962980
@@ -19006,7 +19047,7 @@ index 9a6cb07d16..fcae2633bf 100644
            if (connection.rpc.open === undefined) this.streams.reconnect()
          },
 diff --git a/packages/api/session-controller/README.i18n.yaml b/packages/api/session-controller/README.i18n.yaml
-index 0e8234975a..7d26f5204d 100644
+index 0e8234975a..8077ed90fa 100644
 --- a/packages/api/session-controller/README.i18n.yaml
 +++ b/packages/api/session-controller/README.i18n.yaml
 @@ -9,26 +9,26 @@
@@ -19026,8 +19067,10 @@ index 0e8234975a..7d26f5204d 100644
 +  en: fadaaae769d0f9c9
 +  zh: e08084d9432d2bf0
  /session-controller/client-references:
-   en: 41bdda1ac32df558
-   zh: aa5d0e325924066b
+-  en: 41bdda1ac32df558
+-  zh: aa5d0e325924066b
++  en: 4648e5e21ce19066
++  zh: e08018cbb6f94996
  /session-controller/session-media-references:
 -  en: 266ab2b1e2fec542
 +  en: 293d5f71b0d28f17
@@ -19044,7 +19087,7 @@ index 0e8234975a..7d26f5204d 100644
    en: 22fc0c9dbedd3bb6
    zh: fad040ca55fd0e0a
 diff --git a/packages/api/session-controller/README.md b/packages/api/session-controller/README.md
-index d5739619c1..d9a438afb0 100644
+index d5739619c1..b70b1dbb8a 100644
 --- a/packages/api/session-controller/README.md
 +++ b/packages/api/session-controller/README.md
 @@ -12,6 +12,8 @@ Desktop analytics follows the [product collection policy](../../client/product-a
@@ -19080,6 +19123,15 @@ index d5739619c1..d9a438afb0 100644
  Background-job rows and observation streams belong to [`dsh-api-job-controller`](../job-controller/README.md); the control stream carries projections only.
  
  Projection reads retain loading and failure state independently of their values. Reconnect cancels reads from the previous connection and reloads previously requested projections; live membership updates arrive through the control stream. Parent availability comes from Host summaries and remains unknown until a summary or a successful list baseline establishes it. Address lookup resolves projected children without selecting them or creating scopes.
+@@ -73,7 +79,7 @@ The controller composes `ArchivedSessionGate` through `ctx.plugin`: it loads onc
+ <a id="client-references"></a>
+ ## Client references
+ 
+-`sessions.retain(target, { source, signal? })` immediately acquires one exact Client generation and starts its shared initial history opening. The target is a known Session id or a durable direct-parent subagent address; the Host validates an explicit address when history opens. The returned reference supports idempotent `release()` and `Symbol.dispose`; its `ready` Promise follows the shared `Session.open()` result and resolves to the exact binding when that attempt settles, including when a Remote failure is represented by `openState: 'error'`. It rejects when `Session.open()` rejects, its waiter is cancelled, or the reference is released early. Cancelling one waiter does not cancel another owner's opening. `sessions.using(target, options, operation)` waits for that settlement, holds its reference until the callback settles, and propagates rejected readiness and callback failures.
++`sessions.retain(target, { source, signal? })` immediately acquires one exact Client generation and starts its shared initial history opening. The target is a known Session id, an explicit ordinary `{ kind: "session", sessionId }` address, or a durable direct-parent subagent address. Explicit addresses open before catalog arrival; the Host validates existence and ownership through history opening. The returned reference supports idempotent `release()` and `Symbol.dispose`; its `ready` Promise follows the shared `Session.open()` result and resolves to the exact binding when that attempt settles, including when a Remote failure is represented by `openState: 'error'`. It rejects when `Session.open()` rejects, its waiter is cancelled, or the reference is released early. Cancelling one waiter does not cancel another owner's opening. `sessions.using(target, options, operation)` waits for that settlement, holds its reference until the callback settles, and propagates rejected readiness and callback failures.
+ 
+ References keep local Session data, scoped Contexts, and history streams alive, not Host Agents. Ordinary Session retention never adds a catalog row. Retained subagents with a known direct-parent address keep a fallback row and notify list readers even before the parent catalog arrives; these rows do not join Host-list membership. Fork-title assignment sends rename directly and applies the returned title projection without retaining the child or opening its history. Final release withdraws the generation before teardown; later acquisition can create a new generation with the same id. `binding(id)` and `scope(id)` only borrow an existing generation. `retainInfo(id)` observes stable read-only source counts independently of catalog membership and performs no history I/O. Consumer source keys are declaration-merge extensible; navigation and completion acknowledgement belong to UI consumers, not this Controller. See [Client Session references](../../../.agents/notes/implemented/architecture/2026-09-15-client-session-references.md) for ownership and teardown rules. An unknown-mode subagent address permits history reads with direct-parent validation. Successful descriptor restoration determines the displayed mode; failures remain local to the child, and control requests still require a confirmed continuable identity.
+ 
 @@ -86,6 +92,8 @@ GUI model selection requires the exact provider/model pair in the available cata
  
  A successful `selectModel` response acknowledges the Session-local selection without waiting for the default profile setting to save. Default saves run in the background in submission order; a failure logs a warning and leaves the Session selection intact. New Sessions read the last successfully saved default.
@@ -19099,7 +19151,7 @@ index d5739619c1..d9a438afb0 100644
  
  #### KV Cache effect
 diff --git a/packages/api/session-controller/README.zh.md b/packages/api/session-controller/README.zh.md
-index eb33197fa9..b91c0ab450 100644
+index eb33197fa9..b2ba139461 100644
 --- a/packages/api/session-controller/README.zh.md
 +++ b/packages/api/session-controller/README.zh.md
 @@ -12,6 +12,8 @@ kind: "package-reference"
@@ -19129,6 +19181,15 @@ index eb33197fa9..b91c0ab450 100644
  后台 job 的名册行与观测流属于 [`dsh-api-job-controller`](../job-controller/README.zh.md)；控制流只承载投影。
  
  投影读取独立于其值保留加载与失败状态。重连会取消上一连接的读取，并重新加载已请求的投影；实时成员更新通过 control stream 到达。父 Agent 可用性来自 Host 摘要，在收到对应摘要或成功的列表 baseline 前保持未知。地址查找直接解析投影中的子项，不会选择它们或创建 scope。
+@@ -73,7 +79,7 @@ Client 的首次 `follow`、重连首屏与 `loadOlder()` 至少请求 50 条以
+ <a id="client-references"></a>
+ ## Client 引用
+ 
+-`sessions.retain(target, { source, signal? })` 立即获取一个精确 Client generation 的引用，并启动其共享的首次历史打开。目标是已知 Session id 或持久的直接父子 subagent 地址；Host 在打开历史时校验显式地址。返回引用支持幂等的 `release()` 和 `Symbol.dispose`；其 `ready` Promise 跟随共享的 `Session.open()` 结果，并在该次尝试结算时解析为确切 binding，包括 Remote failure 以 `openState: 'error'` 表示的情况。仅当 `Session.open()` 拒绝、等待方取消或引用提前释放时，`ready` 才拒绝。取消一个等待方不会取消其他 owner 的打开。`sessions.using(target, options, operation)` 等待该次结算，持有引用直到回调结束，并传播被拒绝的就绪与回调失败。
++`sessions.retain(target, { source, signal? })` 立即获取一个精确 Client generation 的引用，并启动其共享的首次历史打开。目标是已知 Session id、显式普通 `{ kind: "session", sessionId }` 地址或持久的直接父子 subagent 地址。显式地址可在 catalog 到达前打开；Host 在打开历史时校验存在性与所有权。返回引用支持幂等的 `release()` 和 `Symbol.dispose`；其 `ready` Promise 跟随共享的 `Session.open()` 结果，并在该次尝试结算时解析为确切 binding，包括 Remote failure 以 `openState: 'error'` 表示的情况。仅当 `Session.open()` 拒绝、等待方取消或引用提前释放时，`ready` 才拒绝。取消一个等待方不会取消其他 owner 的打开。`sessions.using(target, options, operation)` 等待该次结算，持有引用直到回调结束，并传播被拒绝的就绪与回调失败。
+ 
+ 引用保活本地会话数据、作用域 Context 和历史流，不保活 Host Agent。普通 Session 不因保留引用而添加目录行。已保留且具有明确直接父子地址的 subagent 即使尚未收到父目录，也会保留兜底行并通知列表读取方；这些行不加入 Host 列表成员集合。Fork 标题设置直接发送 rename 并应用返回的标题投影，不 retain 子会话，也不打开其历史。最后一个引用释放时，generation 先退出可访问映射，再执行清理；后续获取可以为同一 id 创建新 generation。`binding(id)` 和 `scope(id)` 只借用已有 generation。`retainInfo(id)` 独立于目录成员关系观察稳定的只读来源计数，不执行历史 I/O。消费方来源键可通过声明合并扩展；导航和完成确认属于 UI 消费方，不属于本控制器。所有权与清理规则见 [Client 会话引用](../../../.agents/notes/implemented/architecture/2026-09-15-client-session-references.zh.md)。 模式未知的子代理地址允许读取历史，但仍校验直接父级。成功恢复 descriptor 后确定展示模式；失败只影响该子会话，控制请求仍要求已确认的 continuable 身份。
+ 
 @@ -103,6 +109,8 @@ GUI 模型选择要求确切提供方／模型对出现在可用目录中；不
  <a id="model-experience"></a>
  ## 模型体验
@@ -19883,6 +19944,34 @@ index 0000000000..190067f0d1
 +    this.skillRestrictions.set(agent, dispose)
 +  }
 +}
+diff --git a/packages/api/session-controller/src/client/contract/sessions.ts b/packages/api/session-controller/src/client/contract/sessions.ts
+index 076188c1e0..f852da6600 100644
+--- a/packages/api/session-controller/src/client/contract/sessions.ts
++++ b/packages/api/session-controller/src/client/contract/sessions.ts
+@@ -15,11 +15,12 @@ import type { SessionBinding, SessionListState } from '../sessions/service.ts'
+ import type { SessionFace } from './session.ts'
+ import type { ObservableSnapshot } from '@deepseek-ai/dsh-client-store'
+ import type { SessionReferenceSource } from '../index.ts'
++import type { SessionAddress } from '../../types.ts'
+ 
+ export type { AgentContext } from '../scope.ts'
+ 
+-/** Known Session identity or durable direct-parent subagent address; an address owns no lifetime. */
+-export type SessionTarget = SessionId | SubagentAddress
++/** Known Session identity or explicit ordinary/direct-parent address; an address owns no lifetime. */
++export type SessionTarget = SessionId | Extract<SessionAddress, { kind: 'session' }> | SubagentAddress
+ 
+ /** One independent use of an exact Client generation, without Host Agent ownership. */
+ export interface SessionReference extends Disposable {
+@@ -51,7 +52,7 @@ export interface ISessions {
+   readonly list: ObservableSnapshot<SessionListState>
+   /**
+    * Retain an exact Client generation and start its shared initial history opening.
+-   * @param target - known identity or durable direct-parent address.
++   * @param target - known identity or explicit address validated by the Host during history opening.
+    * @param options - required consumer source and optional independent waiter cancellation.
+    * @returns an owned reference immediately; await `reference.ready` when the initial open attempt must settle first.
+    */
 diff --git a/packages/api/session-controller/src/client/contract/snapshot.ts b/packages/api/session-controller/src/client/contract/snapshot.ts
 index 161cd858b4..07338c781c 100644
 --- a/packages/api/session-controller/src/client/contract/snapshot.ts
@@ -19900,10 +19989,28 @@ index 161cd858b4..07338c781c 100644
      readonly address: SubagentAddress
      /** Absent until the direct-parent catalog resolves. */
 diff --git a/packages/api/session-controller/src/client/sessions/manager.ts b/packages/api/session-controller/src/client/sessions/manager.ts
-index 50af09df13..cb42189d86 100644
+index 50af09df13..f3e89e852a 100644
 --- a/packages/api/session-controller/src/client/sessions/manager.ts
 +++ b/packages/api/session-controller/src/client/sessions/manager.ts
-@@ -317,6 +317,11 @@ export class SessionManager {
+@@ -129,12 +129,14 @@ export class SessionManager {
+ 
+   /**
+    * Resolve an acquisition target without materializing a Session.
+-   * @param target - known identity or durable direct-parent address.
++   * @param target - known identity or explicit ordinary/direct-parent address.
+    * @returns the resolved identity with its explicit or catalog-derived history route installed.
+    */
+   resolveTarget(target: SessionTarget): SessionId {
+-    const id = typeof target === 'string' ? target : target.childSessionId
+-    const address = typeof target === 'string' ? this.subagentAddress(id) : target
++    const id = typeof target === 'string' ? target
++      : 'kind' in target ? target.sessionId : target.childSessionId
++    const address = typeof target === 'string' ? this.subagentAddress(id)
++      : 'kind' in target ? undefined : target
+     if (typeof target === 'string'
+       && !this.sessions.has(id)
+       && !this.summaries.some(summary => summary.sessionId === id)
+@@ -317,6 +319,11 @@ export class SessionManager {
    private projectionStore(sessionId: SessionId): ProjectionValueStore {
      let store = this.projectionStores.get(sessionId)
      if (store === undefined) {
@@ -19915,7 +20022,7 @@ index 50af09df13..cb42189d86 100644
        store = new ProjectionValueStore()
        const projections = store
        store.subscribeAny(() => {
-@@ -642,6 +647,7 @@ export class SessionManager {
+@@ -642,6 +649,7 @@ export class SessionManager {
    handleSessionAdded(summary: SessionSummary): void {
      this.mergeSummary(summary)
      if (!this.disposed && summary.running) this.engagedSessions.add(summary.sessionId)
@@ -21848,6 +21955,43 @@ index 0000000000..8df05c47e2
 +  expect(ctx.tools.schemas(agent).map(tool => tool.name)).toContain('subagent')
 +  expect(() => capabilities.selectTools(agent, { sessionId: agent.id, tools: [] })).toThrow('Finish queued messages')
 +})
+diff --git a/packages/api/session-controller/tests/reference-ownership.client.spec.ts b/packages/api/session-controller/tests/reference-ownership.client.spec.ts
+index 16de92ef02..53cf00d938 100644
+--- a/packages/api/session-controller/tests/reference-ownership.client.spec.ts
++++ b/packages/api/session-controller/tests/reference-ownership.client.spec.ts
+@@ -62,6 +62,32 @@ describe('Client reference sources', () => {
+     stop()
+   })
+ 
++  it('opens an explicit ordinary address without adding an uncatalogued identity to the list', async ({ mock, start }) => {
++    const b = await bench(mock, start, false)
++    using reference = b.svc.retain({ kind: 'session', sessionId: ID }, { source: viewSource })
++    const binding = await reference.ready
++    expect(binding.session.getSnapshot().openState).toBe('open')
++    expect(mock.log.requests(FOLLOW)).toHaveLength(1)
++    expect(b.svc.list.getSnapshot().ids).not.toContain(ID)
++    using second = b.svc.retain(ID, { source: workSource })
++    expect(await second.ready).toBe(binding)
++    expect(mock.log.requests(FOLLOW)).toHaveLength(1)
++  })
++
++  it('keeps a refused explicit ordinary address in the native opening error state', async ({ mock, start }) => {
++    const b = await bench(mock, start, false)
++    mock.stream(FOLLOW, followScript(() => Promise.reject(
++      new RemoteError('session/not-found', 'address unavailable', { sessionId: ID }),
++    )))
++    using reference = b.svc.retain({ kind: 'session', sessionId: ID }, { source: viewSource })
++    const binding = await reference.ready
++    expect(binding.session.getSnapshot().openState).toBe('error')
++    expect(binding.session.getSnapshot().openError?.code).toBe('session/not-found')
++    expect(b.svc.list.getSnapshot().ids).not.toContain(ID)
++    reference.release()
++    expect(() => b.svc.retain(ID, { source: viewSource })).toThrow('unknown session')
++  })
++
+   it('shares initial opening while exposing independent source contributions before the await', async ({ mock, start }) => {
+     const b = await bench(mock, start)
+     const opening = Promise.withResolvers<Awaited<HistoryAnswer>>()
 diff --git a/packages/api/session-controller/tests/session-fork.host.spec.ts b/packages/api/session-controller/tests/session-fork.host.spec.ts
 index 137eeeb190..8d82d0f60d 100644
 --- a/packages/api/session-controller/tests/session-fork.host.spec.ts
@@ -38315,7 +38459,7 @@ index cbc92642e7..b843c6dd46 100644
      this.invalidate(true)
      void this.load().catch(() => { /* the selector exposes the shared error */ })
 diff --git a/packages/client/ui-model-selection/src/client/directory.ts b/packages/client/ui-model-selection/src/client/directory.ts
-index 41f67832a0..516c07a076 100644
+index 41f67832a0..427b4e8905 100644
 --- a/packages/client/ui-model-selection/src/client/directory.ts
 +++ b/packages/client/ui-model-selection/src/client/directory.ts
 @@ -1,3 +1,4 @@
@@ -38345,7 +38489,7 @@ index 41f67832a0..516c07a076 100644
     * @returns the fresh directory value.
     */
 -  async load(): Promise<ModelDirectoryState> {
-+  async load(force = false): Promise<ModelDirectoryState> {
++  async load(force: boolean = false): Promise<ModelDirectoryState> {
      this.assertAvailable()
 -    await this.catalog.load()
 +    if (force) await this.catalog.reload()
@@ -51756,7 +51900,7 @@ index 193d764637..787a74addf 100644
  
  `ctx.configForms.developerTools` 管理代码工作工具开关与 Web 和桌面端共享的偏好 `ui-settings.enabled`，默认为 `true`。其 `enabled` 可观察值发布已接受的选择，`setEnabled` 使用相同的有序设置写入。桌面端和回环 Web 将设置持久化到 Host 文档；远程 Web 将此选择保存在单个浏览器本地可观察值中，刷新后重置，不发送 Host 写入。此设置控制界面展示和 HTML 预览权限，不控制 Host 授权或 Session 记录。 使用 Host 偏好的客户端在首个经过 schema 解析并接受的值到达前保持开发者功能关闭；首次响应缺失或失败不会启用它们。后续刷新保留已接受的选择。
 diff --git a/packages/client/ui-settings/src/client/config-form.ts b/packages/client/ui-settings/src/client/config-form.ts
-index cf77536a97..684a03c9b0 100644
+index cf77536a97..0ed21f1a8d 100644
 --- a/packages/client/ui-settings/src/client/config-form.ts
 +++ b/packages/client/ui-settings/src/client/config-form.ts
 @@ -28,6 +28,7 @@ import type {} from '@deepseek-ai/dsh-settings/types'
@@ -51784,12 +51928,12 @@ index cf77536a97..684a03c9b0 100644
   */
  export class ConfigForms extends Service {
    private readonly forms = new Map<string, ConfigFormController<unknown>>()
-+  readonly embeddedPreferences = createEmbeddedPreferences()
++  readonly embeddedPreferences: ReturnType<typeof createEmbeddedPreferences> = createEmbeddedPreferences()
 +  private readonly embeddedSections = new Map<string, Record<string, unknown>>()
    /** Shared developer-tool preference owned by this settings provider. */
    readonly developerTools: DeveloperToolsPreference
    private readonly mirror: SettingsDescribeMirror
-@@ -297,10 +306,18 @@ export class ConfigForms extends Service {
+@@ -297,10 +306,21 @@ export class ConfigForms extends Service {
        this.owner, { namespace: entryId }, this.mirror, this.persistence, this.schema,
      )
      this.forms.set(entryId, form)
@@ -51799,7 +51943,10 @@ index cf77536a97..684a03c9b0 100644
      return form
    }
  
-+  /** Publish OpenWebUI-owned fields to their existing feature owners without Host writes. */
++  /** Publish OpenWebUI-owned fields to their existing feature owners without Host writes.
++   * @param namespace Host settings namespace receiving the embedded values.
++   * @param value Fields supplied by the embedding application.
++   */
 +  acceptEmbedded(namespace: string, value: Record<string, unknown>): void {
 +    this.embeddedSections.set(namespace, value)
 +    this.forms.get(namespace)?.acceptEmbedded(value)
@@ -52025,7 +52172,7 @@ index 5b1401a75a..55841aee38 100644
        .toMatchObject({ group: 'input', keys: ['Esc', 'Esc'] })
      await client.unload('@deepseek-ai/dsh-client-ui-shortcuts')
 diff --git a/packages/client/ui-sidebar-documentpreview/README.i18n.yaml b/packages/client/ui-sidebar-documentpreview/README.i18n.yaml
-index 6a35e6a8d7..fc2173fee5 100644
+index 6a35e6a8d7..3ae888b866 100644
 --- a/packages/client/ui-sidebar-documentpreview/README.i18n.yaml
 +++ b/packages/client/ui-sidebar-documentpreview/README.i18n.yaml
 @@ -9,8 +9,8 @@
@@ -52045,8 +52192,8 @@ index 6a35e6a8d7..fc2173fee5 100644
  /deepseek-ai-dsh-client-ui-sidebar-documentpreview/how-it-reads:
 -  en: b056bbe0f74fe328
 -  zh: fd9ac88f08825afc
-+  en: 012709f9bad35e04
-+  zh: 3c9fe34fd46d970c
++  en: b982be6681ba1ba1
++  zh: 076bf24f3fcacc6c
  /deepseek-ai-dsh-client-ui-sidebar-documentpreview/excel-preview:
    en: b99b0e0b8efc2853
    zh: 4327352d1334fc6b
@@ -52058,15 +52205,20 @@ index 6a35e6a8d7..fc2173fee5 100644
  /deepseek-ai-dsh-client-ui-sidebar-documentpreview/navigation:
    en: 5cd81a7b3cdc83bd
    zh: 4cdd1b7ede497925
-@@ -42,5 +42,5 @@
-   en: 7be2ad2e198131f8
-   zh: 21b35eae72a49ad2
+@@ -39,8 +39,8 @@
+   en: 7edb4c0bb5f13847
+   zh: ae5d0bbebe4aa563
+ /deepseek-ai-dsh-client-ui-sidebar-documentpreview/known-limitations-and-deferred-work:
+-  en: 7be2ad2e198131f8
+-  zh: 21b35eae72a49ad2
++  en: 2624deb906e3b5c4
++  zh: 2f264388a68b4ecb
  /deepseek-ai-dsh-client-ui-sidebar-documentpreview/known-limitations-and-deferred-work/dev-note:
 -  en: e67f633dc6fe7773
 +  en: bc27dcc8d121f352
    zh: e88aeb617ffb74ea
 diff --git a/packages/client/ui-sidebar-documentpreview/README.md b/packages/client/ui-sidebar-documentpreview/README.md
-index 588a95a7e0..2bbd1da1df 100644
+index 588a95a7e0..679cb4ad27 100644
 --- a/packages/client/ui-sidebar-documentpreview/README.md
 +++ b/packages/client/ui-sidebar-documentpreview/README.md
 @@ -11,6 +11,8 @@ English | [中文](README.zh.md)
@@ -52078,6 +52230,15 @@ index 588a95a7e0..2bbd1da1df 100644
  ## Table of Contents
  
  - [What it registers](#what-it-registers)
+@@ -48,7 +50,7 @@ After all text pages load, Markdown images use the authenticated `/api/file` rou
+ 
+ Coding Tools selects the HTML preview policy in both Web and desktop. The renderer receives `interactivePreview` from plugin assembly. Off uses a DOMPurify-sanitized complete static document in an iframe with no sandbox permissions: CSP blocks scripts, external resources, connections, forms, and nested frames; all `href` and `xlink:href` attributes, refresh directives, and declarative shadow roots are removed before reparsing. Inline styles and data images remain visible, and related files are not read. On uses the scripted Blob preview described below. A mode change unmounts the previous frame and aborts its pending related-file reads. Static preview releases CSS/JS resource subscriptions and keeps the root file watched. Other document formats retain their own policies.
+ 
+-Both HTML modes set the initial iframe name to `dsh-sidebar-html-<tab-id>` for Desktop shortcut routing. This correlation does not grant the preview access to the parent document.
++HTML rendering and sanitization load in a package-local chunk when the HTML body first mounts, with the localized document loading indicator while it arrives. Both HTML modes set the initial iframe name to `dsh-sidebar-html-<tab-id>` for Desktop shortcut routing. This correlation does not grant the preview access to the parent document.
+ 
+ The body reads its record, navigation and lifetime through `useTabInfo().tab`. `useResource<'file'>(tab.contentId)` supplies metadata; ordinary inject callbacks supply content reads:
+ 
 @@ -67,6 +69,8 @@ Initial reads and renderer preparation, including Office conversion, share a cen
  
  A leading YAML frontmatter block, opened by `---` on the first line and closed by `---` or `...`, renders above the Markdown body as a key/value list. String values show their resolved text, including folded and multiline strings; other scalars, lists, mappings, and aliases keep their authored YAML. Invalid YAML and non-mapping documents show the block verbatim, and a block without content shows nothing. An unterminated block remains Markdown. The YAML parser loads in the package-local `client.frontmatter-fields.js` chunk only when a document has frontmatter; the verbatim block stands in while it loads or if it fails to load. The source file is unchanged.
@@ -52096,6 +52257,15 @@ index 588a95a7e0..2bbd1da1df 100644
  
  Background requests leave the final pending-request and reader slots available for foreground work; setting either limit to one rejects background reads. Renderer replacement restarts generation discovery and authorization once. Another replacement during that retry reports the localized busy message.
  
+@@ -144,7 +148,7 @@ No direct effect; what the user reads here never enters a model request.
+ - **Byte-view scroll state is not restored.** PDF, HTML, and images can return to the top when their renderer remounts or reloads; fixed PDF and image zoom can overflow horizontally, and HTML iframe scrolling belongs to its opaque browsing context.
+ - **Finite local HTML dependencies.** Only direct classic `.js` and stylesheet `.css` references are packed. Browser-resolved resources retain browser origin and network restrictions; no runtime file-read bridge is exposed to the iframe.
+ - **Scroll writes are unthrottled.** Every scroll event records its offset in the store; the line blocks are memoized so the resulting re-render hands React the same elements back.
+-- **A failed PDF chunk load requires a page reload.** React caches a rejected lazy import for the page lifetime; ordinary PDF open or render failures remain retryable inside the loaded body.
++- **A failed PDF or HTML chunk load requires a page reload.** React caches a rejected lazy import for the page lifetime; ordinary PDF open or render failures remain retryable inside the loaded body.
+ 
+ <a id="dev-note"></a>
+ ### Dev Note
 @@ -155,3 +159,5 @@ No direct effect; what the user reads here never enters a model request.
  None.
  
@@ -52103,7 +52273,7 @@ index 588a95a7e0..2bbd1da1df 100644
 +
 +Embedded WanglabAI file operations keep the conversation URL captured for the tab lifetime. The file tree reuses the native renderer; uploads retain the existing two-transfer queue and byte progress, cancellation and failed-file retry. File and folder management use account-scoped BFF routes. The existing viewer menu offers Source code for Markdown and plain text, including suffixless text; binary files retain their registered viewers. Source edits are available only after the complete text has loaded and save to the original file through the Executor. Saving preserves unchanged content and uniform CRLF line endings. A failed save retains the draft; the scoped save rejects unavailable or non-text originals, but does not provide atomic concurrent editing.
 diff --git a/packages/client/ui-sidebar-documentpreview/README.zh.md b/packages/client/ui-sidebar-documentpreview/README.zh.md
-index 89d90091f5..6549ba3d6a 100644
+index 89d90091f5..9a8af31c2b 100644
 --- a/packages/client/ui-sidebar-documentpreview/README.zh.md
 +++ b/packages/client/ui-sidebar-documentpreview/README.zh.md
 @@ -11,6 +11,8 @@ kind: "package-reference"
@@ -52115,6 +52285,15 @@ index 89d90091f5..6549ba3d6a 100644
  ## 目录
  
  - [注册了什么](#what-it-registers)
+@@ -48,7 +50,7 @@ tab 使用 `fileAddressFor` 构造的 Session 地址，携带相对或绝对路
+ 
+ Web 和桌面端均通过代码工作工具选择 HTML 预览策略。渲染器从插件组装层接收 `interactivePreview`。关闭时，将经 DOMPurify 清理的完整静态文档放入不授予沙箱权限的 iframe：CSP 禁止脚本、外部资源、连接、表单和嵌套框架；所有 `href` 和 `xlink:href` 属性、刷新指令及声明式 Shadow DOM 均在重新解析前被移除。行内样式和 data 图片仍可显示，不读取关联文件。开启时使用下述支持脚本的 Blob 预览。切换模式会卸载之前的框架并中止其待处理关联文件读取。静态预览释放 CSS/JS 的 Resource 订阅，根文件继续监听。其他文档格式保持各自策略。
+ 
+-两种 HTML 模式均将 iframe 初始名称设为 `dsh-sidebar-html-<tab-id>`，供 Desktop 快捷键路由关联目标。这种关联不授予预览访问父文档的权限。
++HTML 渲染与净化在 HTML 正文首次挂载时加载包内 chunk，等待期间显示本地化的文档加载提示。两种 HTML 模式均将 iframe 初始名称设为 `dsh-sidebar-html-<tab-id>`，供 Desktop 快捷键路由关联目标。这种关联不授予预览访问父文档的权限。
+ 
+ 正文通过 `useTabInfo().tab` 读取记录、导航和生命周期。`useResource<'file'>(tab.contentId)` 提供元数据，普通 inject 回调提供内容读取：
+ 
 @@ -67,6 +69,8 @@ PNG、JPEG、GIF、WebP、BMP、ICO 和 SVG 通过 Blob URL 在 `<img>` 静态
  
  文档开头的 YAML frontmatter（首行 `---` 开始，以 `---` 或 `...` 结束）在 Markdown 正文上方显示为键值列表。字符串值显示解析后的文本，包括折叠与多行字符串；其他标量、列表、映射与别名保留原始 YAML 写法。无效 YAML 或非映射文档原样显示整个块，没有内容的块不显示。未闭合的块仍按 Markdown 渲染。YAML 解析器位于包内 `client.frontmatter-fields.js` 分块，仅在文档含 frontmatter 时加载；加载期间或加载失败时显示原样块。源文件不会被修改。
@@ -52142,6 +52321,15 @@ index 89d90091f5..6549ba3d6a 100644
  <a id="navigation"></a>
  ## 导航
  
+@@ -144,7 +150,7 @@ Office Remote 通过 Connection 的 multipart 二进制传输返回原生 `Uint8
+ - **字节视图不恢复滚动位置。** PDF、HTML 与图片的渲染器重新挂载或重新载入时可能回到顶部；固定 PDF 与图片缩放可产生横向滚动，HTML iframe 的滚动属于其不透明浏览上下文。
+ - **本地 HTML 依赖集合有限。** 只打包直接引用的经典 `.js` 脚本和 `.css` 样式表。浏览器解析的资源仍受浏览器源与网络规则限制；iframe 不获得运行时文件读取桥接。
+ - **滚动写入未节流。** 每次滚动事件都把偏移记进 store；行块已 memo 化，于是由此引发的重渲染交还给 React 的是同一批元素。
+-- **PDF chunk 加载失败后需要刷新页面。** React 会在页面生命周期内缓存被拒绝的 lazy import；已加载正文中的普通 PDF 打开或渲染失败仍可重试。
++- **PDF 或 HTML chunk 加载失败后需要刷新页面。** React 会在页面生命周期内缓存被拒绝的 lazy import；已加载正文中的普通 PDF 打开或渲染失败仍可重试。
+ 
+ <a id="dev-note"></a>
+ ### 开发备注
 diff --git a/packages/client/ui-sidebar-documentpreview/src/client/TextPreview.module.css b/packages/client/ui-sidebar-documentpreview/src/client/TextPreview.module.css
 index ca454e9c7d..1297fd8783 100644
 --- a/packages/client/ui-sidebar-documentpreview/src/client/TextPreview.module.css
@@ -52363,6 +52551,137 @@ index a323ab30af..a52f9d1486 100644
    /** Report a renderer-owned scrollport; passing `null` restores the shared body as the owner. */
    readonly scrollportRef: RefCallback<HTMLElement>
  }
+diff --git a/packages/client/ui-sidebar-documentpreview/src/client/html/HtmlBody.tsx b/packages/client/ui-sidebar-documentpreview/src/client/html/HtmlBody.tsx
+index 135609acdd..34cb7b684c 100644
+--- a/packages/client/ui-sidebar-documentpreview/src/client/html/HtmlBody.tsx
++++ b/packages/client/ui-sidebar-documentpreview/src/client/html/HtmlBody.tsx
+@@ -4,11 +4,10 @@ import type { ReactNode } from 'react'
+ import type { InjectFace, PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
+ import type { ObservableSnapshot } from '@deepseek-ai/dsh-client-store'
+ import type { DocumentPreviewProps } from '../document/contract.ts'
+-import { LoadingIndicator } from '../LoadingIndicator.tsx'
+ import { createHtmlDocument } from './bootstrap.ts'
+ import { createBasicHtmlDocument } from './basic-document.ts'
+ import { packHtml } from './pack.ts'
+-import { createReadHtmlRelative } from './read-relative.ts'
++import type { createReadHtmlRelative } from './read-relative.ts'
+ import type { ReadHtmlRelated } from './read-relative.ts'
+ import type {} from './locales.ts'
+ import css from './HtmlBody.module.css'
+@@ -16,6 +15,12 @@ import css from './HtmlBody.module.css'
+ /** Standard document inputs plus this renderer's dictionary. */
+ export type HtmlBodyProps = DocumentPreviewProps & PropsLocale<'documentHtml'> & InjectFace<HtmlBodyInjected>
+ 
++/** Main-bundle loading content and relative-file adapter reused by the deferred body. */
++export type LoadedHtmlBodyProps = HtmlBodyProps & {
++  readonly loading: ReactNode
++  readonly createReadRelative: typeof createReadHtmlRelative
++}
++
+ /** Related-file reader and accepted preview mode supplied by the plugin. */
+ export interface HtmlBodyInjected {
+   hooks: { interactivePreview: ObservableSnapshot<boolean> }
+@@ -27,17 +32,17 @@ type FrameInput = Pick<HtmlBodyProps, 'resourceAddress' | 'readRelated' | 'addRe
+   readonly data: Uint8Array<ArrayBuffer>
+   readonly signal: AbortSignal
+   readonly frameName: string
+-}
++} & Pick<LoadedHtmlBodyProps, 'loading' | 'createReadRelative'>
+ 
+ type FrameState = Pick<FrameInput, 'data' | 'readRelated'> & { readonly url: string | undefined }
+ 
+ /** One mounted file owns its root Blob; replacing content also replaces the browsing context. */
+-function HtmlFrame({ data, resourceAddress, readRelated, addResource, setResources, signal, frameName, t }: FrameInput & { t: HtmlBodyProps['t'] }): ReactNode {
++function HtmlFrame({ data, resourceAddress, readRelated, addResource, setResources, signal, frameName, t, loading, createReadRelative }: FrameInput & { t: HtmlBodyProps['t'] }): ReactNode {
+   const [frame, setFrame] = useState<FrameState>()
+   useEffect(() => {
+     const controller = new AbortController()
+     const resources = new Set<string>()
+-    const readRelative = createReadHtmlRelative(readRelated, resourceAddress, signal, (address) => {
++    const readRelative = createReadRelative(readRelated, resourceAddress, signal, (address) => {
+       resources.add(address)
+       addResource(address)
+     })
+@@ -59,10 +64,10 @@ function HtmlFrame({ data, resourceAddress, readRelated, addResource, setResourc
+       controller.abort()
+       if (url !== undefined) URL.revokeObjectURL(url)
+     }
+-  }, [data, readRelated, resourceAddress, addResource, setResources, signal])
++  }, [data, readRelated, resourceAddress, addResource, setResources, signal, createReadRelative])
+ 
+   if (frame?.data !== data || frame.readRelated !== readRelated) {
+-    return <LoadingIndicator label={t('loading')} />
++    return loading
+   }
+   if (frame.url === undefined) return <p className={css.status} role="alert">{t('failed')}</p>
+   return <iframe key={frame.url} name={frameName} className={css.frame} src={frame.url} sandbox="allow-scripts" title={t('frame')} data-html-preview />
+@@ -74,8 +79,8 @@ function HtmlFrame({ data, resourceAddress, readRelated, addResource, setResourc
+  * @returns an isolated HTML document, or nothing for text delivery.
+  */
+ export function HtmlBody({
+-  content, resourceAddress, readRelated, useTabInfo, useInteractivePreview, addResource, setResources, t,
+-}: HtmlBodyProps): ReactNode {
++  content, resourceAddress, readRelated, useTabInfo, useInteractivePreview, addResource, setResources, t, loading, createReadRelative,
++}: LoadedHtmlBodyProps): ReactNode {
+   const interactivePreview = useInteractivePreview(value => value)
+   const { tab } = useTabInfo()
+   useEffect(() => {
+@@ -85,7 +90,8 @@ export function HtmlBody({
+   const frameName = `dsh-sidebar-html-${tab.id}`
+   if (!interactivePreview) return <BasicHtmlFrame data={content.data} frameName={frameName} t={t} />
+   return <HtmlFrame key={resourceAddress} data={content.data} resourceAddress={resourceAddress}
+-    readRelated={readRelated} signal={tab.signal} frameName={frameName} addResource={addResource} setResources={setResources} t={t} />
++    readRelated={readRelated} signal={tab.signal} frameName={frameName} addResource={addResource} setResources={setResources} t={t}
++    loading={loading} createReadRelative={createReadRelative} />
+ }
+ 
+ /** Static preview mounts a separate browsing context so a mode change retires running scripts. */
+diff --git a/packages/client/ui-sidebar-documentpreview/src/client/html/LazyHtmlBody.tsx b/packages/client/ui-sidebar-documentpreview/src/client/html/LazyHtmlBody.tsx
+new file mode 100644
+index 0000000000..f5b63f5bfb
+--- /dev/null
++++ b/packages/client/ui-sidebar-documentpreview/src/client/html/LazyHtmlBody.tsx
+@@ -0,0 +1,19 @@
++/** Load HTML rendering and sanitization only after an HTML body is mounted. */
++import { lazy, Suspense, type ReactNode } from 'react'
++import { LoadingIndicator } from '../LoadingIndicator.tsx'
++import type { HtmlBodyProps } from './HtmlBody.tsx'
++import { createReadHtmlRelative } from './read-relative.ts'
++
++const LoadedHtmlBody = lazy(async () => ({ default: (await import('./HtmlBody.tsx')).HtmlBody }))
++
++/**
++ * Suspend while the package-local HTML chunk arrives.
++ * @param props - HTML body props supplied by the document slot.
++ * @returns the deferred HTML renderer.
++ */
++export function LazyHtmlBody(props: HtmlBodyProps): ReactNode {
++  const loading = <LoadingIndicator label={props.t('loading')} />
++  return <Suspense fallback={loading}>
++    <LoadedHtmlBody {...props} loading={loading} createReadRelative={createReadHtmlRelative} />
++  </Suspense>
++}
+diff --git a/packages/client/ui-sidebar-documentpreview/src/client/html/index.ts b/packages/client/ui-sidebar-documentpreview/src/client/html/index.ts
+index 5cf6d53762..945ddfa429 100644
+--- a/packages/client/ui-sidebar-documentpreview/src/client/html/index.ts
++++ b/packages/client/ui-sidebar-documentpreview/src/client/html/index.ts
+@@ -3,7 +3,7 @@ import type { Context } from '@deepseek-ai/cordis'
+ import type {} from '../index.ts'
+ import type { DocumentPreviewDefinition } from '../document/registry.ts'
+ import { hostFileOf } from '../rpc.ts'
+-import { HtmlBody } from './HtmlBody.tsx'
++import { LazyHtmlBody } from './LazyHtmlBody.tsx'
+ import type { HtmlBodyInjected } from './HtmlBody.tsx'
+ import type {} from '@deepseek-ai/dsh-client-ui-settings/client'
+ import { en, zh } from './locales.ts'
+@@ -38,6 +38,6 @@ export function apply(ctx: Context): void {
+           return ctx.remote.workspaceFiles.readBytes(file.sessionId, relativePath, { baseFile: file.path }, signal)
+         },
+       }),
+-    }, HtmlBody,
++    }, LazyHtmlBody,
+   )))
+ }
 diff --git a/packages/client/ui-sidebar-documentpreview/src/client/locales.ts b/packages/client/ui-sidebar-documentpreview/src/client/locales.ts
 index f7c7c645d6..e64a9dfa23 100644
 --- a/packages/client/ui-sidebar-documentpreview/src/client/locales.ts
@@ -52544,7 +52863,7 @@ index 6afe15f289..3bc9f85ae4 100644
            || authorized.value.version !== metadata.value.version)) {
            throw new Error(t('changed'))
 diff --git a/packages/client/ui-sidebar-documentpreview/tests/apply.client.spec.ts b/packages/client/ui-sidebar-documentpreview/tests/apply.client.spec.ts
-index 124acfe744..b2adf239e4 100644
+index 124acfe744..70bee8eb56 100644
 --- a/packages/client/ui-sidebar-documentpreview/tests/apply.client.spec.ts
 +++ b/packages/client/ui-sidebar-documentpreview/tests/apply.client.spec.ts
 @@ -1,3 +1,4 @@
@@ -52552,6 +52871,15 @@ index 124acfe744..b2adf239e4 100644
  /**
   * The plugin's registrations, and their removal when the plugin goes.
   *
+@@ -23,7 +24,7 @@ import { TextBody } from '../src/client/text/TextBody.tsx'
+ import { PLAIN_BODY_ID } from '../src/client/text/index.ts'
+ import { MarkdownBody } from '../src/client/markdown/MarkdownBody.tsx'
+ import { MARKDOWN_BODY_ID } from '../src/client/markdown/index.ts'
+-import { HtmlBody } from '../src/client/html/HtmlBody.tsx'
++import { LazyHtmlBody } from '../src/client/html/LazyHtmlBody.tsx'
+ import { HTML_BODY_ID } from '../src/client/html/index.ts'
+ import { ImageBody } from '../src/client/image/ImageBody.tsx'
+ import { IMAGE_BODY_ID } from '../src/client/image/index.ts'
 @@ -48,7 +49,7 @@ interface Recorded {
  async function boot() {
    const ctx = new Context()
@@ -52561,6 +52889,15 @@ index 124acfe744..b2adf239e4 100644
    const tabs = new SidebarRightTabRegistry(ctx)
    const registered: Recorded[] = []
    const slots = {
+@@ -93,7 +94,7 @@ describe('ui-sidebar-documentpreview apply', () => {
+       ['sidebar.right.pane.tab.title', TEXTPREVIEW_ID, undefined, TextTitle],
+       ['sidebar.right.tab.document', PLAIN_BODY_ID, undefined, TextBody],
+       ['sidebar.right.tab.document', MARKDOWN_BODY_ID, 'documentMarkdown', MarkdownBody],
+-      ['sidebar.right.tab.document', HTML_BODY_ID, 'documentHtml', HtmlBody],
++      ['sidebar.right.tab.document', HTML_BODY_ID, 'documentHtml', LazyHtmlBody],
+       ['sidebar.right.tab.document', IMAGE_BODY_ID, 'sidebarImage', ImageBody],
+       ['sidebar.right.tab.document', PDF_BODY_ID, 'sidebarPdf', LazyPdfBody],
+       ['sidebar.right.tab.document.action', '@deepseek-ai/dsh-client-ui-sidebar-documentpreview/office', 'sidebarOffice', OfficeFontAction],
 diff --git a/packages/client/ui-sidebar-documentpreview/tests/code-body.client.spec.tsx b/packages/client/ui-sidebar-documentpreview/tests/code-body.client.spec.tsx
 index ce8e6b548f..52d97b9bab 100644
 --- a/packages/client/ui-sidebar-documentpreview/tests/code-body.client.spec.tsx
@@ -52644,10 +52981,31 @@ index c429935443..993d556cb9 100644
      expect(h.previews.getSnapshot()).toEqual([])
      expect(h.rt.slots.entries(SLOT)).toEqual([])
 diff --git a/packages/client/ui-sidebar-documentpreview/tests/document-preview-license-bundle.client.spec.ts b/packages/client/ui-sidebar-documentpreview/tests/document-preview-license-bundle.client.spec.ts
-index d42317f4b8..1630ffd113 100644
+index d42317f4b8..46515d9d4c 100644
 --- a/packages/client/ui-sidebar-documentpreview/tests/document-preview-license-bundle.client.spec.ts
 +++ b/packages/client/ui-sidebar-documentpreview/tests/document-preview-license-bundle.client.spec.ts
-@@ -113,5 +113,5 @@ describe('published document preview licenses', () => {
+@@ -54,13 +54,18 @@ describe('published document preview licenses', () => {
+       expect(packed.files.map(file => file.path)).toContain('lib/client.js')
+       expect(packed.files.map(file => file.path)).toContain('lib/client.pdf.js')
+       expect(packed.files.map(file => file.path)).toContain('lib/client.frontmatter-fields.js')
++      expect(packed.files.map(file => file.path)).toContain('lib/client.HtmlBody.js')
+       expect(packed.files.some(file => file.path.endsWith('pdfjs-NOTICES.txt'))).toBe(false)
+ 
+       const client = run('tar', ['-xOf', resolve(packageRoot, packed.filename), 'package/lib/client.js'], packageRoot, task.timeout)
+       const pdf = run('tar', ['-xOf', resolve(packageRoot, packed.filename), 'package/lib/client.pdf.js'], packageRoot, task.timeout)
+-      expect([...client.matchAll(/require\.async\("(\.\/client[^"/]*\.js)"\)/gu)].map(match => match[1]))
+-        .toEqual(['./client.frontmatter-fields.js', './client.pdf.js', './client.excel.js'])
++      expect([...client.matchAll(/require\.async\("(\.\/client[^"/]*\.js)"\)/gu)].map(match => match[1]).sort())
++        .toEqual(['./client.HtmlBody.js', './client.excel.js', './client.frontmatter-fields.js', './client.pdf.js'])
+       expect(client).not.toMatch(/\brequire\("\.\/client[^"/]*\.js"\)/u)
++      expect(client).not.toContain('/dompurify/')
++      const html = run('tar', ['-xOf', resolve(packageRoot, packed.filename), 'package/lib/client.HtmlBody.js'], packageRoot, task.timeout)
++      expect(html).toContain('/dompurify/')
++      expect(html).not.toMatch(/\brequire\("\.\/client[^"/]*\.js"\)/u)
+       expect([...pdf.matchAll(/require\("(\.\/client[^"/]*\.js)"\)/gu)].map(match => match[1]))
+         .toEqual([])
+       expect(client).not.toContain('//! Bundled PDF.js license notices')
+@@ -113,5 +118,5 @@ describe('published document preview licenses', () => {
      } finally {
        rmSync(output, { recursive: true, force: true })
      }
@@ -52742,7 +53100,7 @@ index 738555c731..e29ac34d3d 100644
      actions: instance.actions,
      loadPage: face.loadPage,
 diff --git a/packages/client/ui-sidebar-documentpreview/tests/html-apply.client.spec.ts b/packages/client/ui-sidebar-documentpreview/tests/html-apply.client.spec.ts
-index 097f41facf..183f2291d8 100644
+index 097f41facf..b03d257595 100644
 --- a/packages/client/ui-sidebar-documentpreview/tests/html-apply.client.spec.ts
 +++ b/packages/client/ui-sidebar-documentpreview/tests/html-apply.client.spec.ts
 @@ -1,3 +1,4 @@
@@ -52750,6 +53108,15 @@ index 097f41facf..183f2291d8 100644
  import { byteResult } from './fixtures.client.ts'
  /** HTML metadata and keyed slot contributions share one identity and unwind with their fiber. */
  import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
+@@ -6,7 +7,7 @@ import { Context } from '@deepseek-ai/cordis'
+ import { sessionFileAddress } from '@deepseek-ai/dsh-util-workspace-path'
+ import { DocumentPreviewRegistry } from '../src/client/document/registry.ts'
+ import { apply, HTML_BODY_ID, htmlBodyDefinition } from '../src/client/html/index.ts'
+-import { HtmlBody } from '../src/client/html/HtmlBody.tsx'
++import { LazyHtmlBody } from '../src/client/html/LazyHtmlBody.tsx'
+ import { en, zh } from '../src/client/html/locales.ts'
+ import type { HtmlBodyProps } from '../src/client/html/HtmlBody.tsx'
+ 
 @@ -32,7 +33,7 @@ describe('HTML registration', () => {
  
    it('registers its dictionary and matching keyed body, and removes all contributions on disposal', async () => {
@@ -52759,6 +53126,91 @@ index 097f41facf..183f2291d8 100644
      // No Session or Tab services are mounted; the global callback must use its file address.
      const registry = new DocumentPreviewRegistry()
      const dictionaries = new Map<string, unknown>()
+@@ -58,7 +59,7 @@ describe('HTML registration', () => {
+     expect(register).toHaveBeenCalledOnce()
+     const registration = register.mock.calls[0]?.[0]
+     expect(registration).toMatchObject({ name: 'sidebar.right.tab.document', key: HTML_BODY_ID, locale: 'documentHtml' })
+-    expect(register.mock.calls[0]?.[1]).toBe(HtmlBody)
++    expect(register.mock.calls[0]?.[1]).toBe(LazyHtmlBody)
+     const injected = registration?.inject()
+     expect(typeof injected?.readRelated).toBe('function')
+     const signal = new AbortController().signal
+diff --git a/packages/client/ui-sidebar-documentpreview/tests/html-body.client.spec.tsx b/packages/client/ui-sidebar-documentpreview/tests/html-body.client.spec.tsx
+index 4e912be987..624767983e 100644
+--- a/packages/client/ui-sidebar-documentpreview/tests/html-body.client.spec.tsx
++++ b/packages/client/ui-sidebar-documentpreview/tests/html-body.client.spec.tsx
+@@ -13,7 +13,9 @@ import { TextPreview } from '../src/client/TextPreview.tsx'
+ import type { DocumentBodyOwner } from '../src/client/document/contract.ts'
+ import { textFace } from '../src/client/face.ts'
+ import { HtmlBody } from '../src/client/html/HtmlBody.tsx'
+-import type { HtmlBodyProps } from '../src/client/html/HtmlBody.tsx'
++import type { LoadedHtmlBodyProps as HtmlBodyProps } from '../src/client/html/HtmlBody.tsx'
++import { LoadingIndicator } from '../src/client/LoadingIndicator.tsx'
++import { createReadHtmlRelative } from '../src/client/html/read-relative.ts'
+ import { htmlBodyDefinition } from '../src/client/html/index.ts'
+ import { en } from '../src/client/html/locales.ts'
+ import { ADDRESS, ABSOLUTE_PATH, SESSION, TAB_ID, documentSlots, harness } from './fixtures.client.ts'
+@@ -45,6 +47,8 @@ afterEach(() => {
+ function props(text = '<p>hello</p>'): HtmlBodyProps {
+   const signal = new AbortController().signal
+   return {
++    loading: <LoadingIndicator label={en.loading} />,
++    createReadRelative: createReadHtmlRelative,
+     useInteractivePreview: select => select(true),
+     resourceAddress: 'dsh-resource://file/session/html/index.html',
+     content: { kind: 'bytes', data: utf8(text) },
+diff --git a/packages/client/ui-sidebar-documentpreview/tests/lazy-html-body.client.spec.tsx b/packages/client/ui-sidebar-documentpreview/tests/lazy-html-body.client.spec.tsx
+new file mode 100644
+index 0000000000..aace553d64
+--- /dev/null
++++ b/packages/client/ui-sidebar-documentpreview/tests/lazy-html-body.client.spec.tsx
+@@ -0,0 +1,46 @@
++// @vitest-environment jsdom
++/** HTML metadata stays available before the deferred renderer is requested. */
++import { act, cleanup, render, screen } from '@testing-library/react'
++import { afterEach, expect, it, vi } from 'vitest'
++import { makeTranslate } from '@deepseek-ai/dsh-client-test-runtime'
++import type { HtmlBodyProps } from '../src/client/html/HtmlBody.tsx'
++import { htmlBodyDefinition } from '../src/client/html/index.ts'
++import { LazyHtmlBody } from '../src/client/html/LazyHtmlBody.tsx'
++import { en, zh } from '../src/client/html/locales.ts'
++
++const loading = vi.hoisted(() => {
++  let finish!: () => void
++  const promise = new Promise<void>(resolve => { finish = resolve })
++  return { promise, finish, requested: vi.fn(), received: vi.fn() }
++})
++
++vi.mock('../src/client/html/HtmlBody.tsx', async () => {
++  loading.requested()
++  await loading.promise
++  return { HtmlBody: (props: HtmlBodyProps) => {
++    loading.received(props)
++    return <div data-testid="loaded-html-body" />
++  } }
++})
++
++afterEach(() => { cleanup() })
++
++it('requests HTML rendering only on mount and forwards the latest props after localized loading', async () => {
++  expect(htmlBodyDefinition(() => en.title).extensions).toEqual(['html', 'htm'])
++  expect(loading.requested).not.toHaveBeenCalled()
++  const initial = {
++    content: { kind: 'bytes', data: new TextEncoder().encode('<p>preview</p>') },
++    resourceAddress: 'dsh-resource://file/session/html/index.html',
++    readRelated: vi.fn(), t: makeTranslate(en),
++  } as unknown as HtmlBodyProps
++  const view = render(<LazyHtmlBody {...initial} />)
++  expect(screen.getByRole('status', { name: en.loading })).toBeDefined()
++  const current = { ...initial, t: makeTranslate(zh) }
++  view.rerender(<LazyHtmlBody {...current} />)
++  expect(screen.getByRole('status', { name: zh.loading })).toBeDefined()
++  await act(async () => { loading.finish() })
++  expect(await screen.findByTestId('loaded-html-body')).toBeDefined()
++  expect(loading.requested).toHaveBeenCalledOnce()
++  expect(loading.received.mock.lastCall?.[0]).toMatchObject(current)
++  expect(screen.queryByRole('status')).toBeNull()
++})
 diff --git a/packages/client/ui-sidebar-documentpreview/tests/markdown-body.client.spec.tsx b/packages/client/ui-sidebar-documentpreview/tests/markdown-body.client.spec.tsx
 index c344a9a744..747e066416 100644
 --- a/packages/client/ui-sidebar-documentpreview/tests/markdown-body.client.spec.tsx
@@ -57488,7 +57940,7 @@ index 0000000000..a426ae68f2
 +  }, 'ui-theme: embedded appearance')
 +}
 diff --git a/packages/client/ui-theme/src/client/index.ts b/packages/client/ui-theme/src/client/index.ts
-index 23dd49ecdd..180f11c7cc 100644
+index 23dd49ecdd..9c5d935c80 100644
 --- a/packages/client/ui-theme/src/client/index.ts
 +++ b/packages/client/ui-theme/src/client/index.ts
 @@ -22,6 +22,7 @@ import type { FontSizeRowInjected } from './FontSizeRow.tsx'
@@ -57516,7 +57968,7 @@ index 23dd49ecdd..180f11c7cc 100644
 +   * @param id Theme selected by the embedding application.
 +   * @param textScale Prose scale consumed by the DOM presenter.
 +   */
-+  setEmbeddedPreference(id: 'system' | 'light' | 'dark', textScale = 1): void {
++  setEmbeddedPreference(id: 'system' | 'light' | 'dark', textScale: number = 1): void {
 +    this.embeddedPreference = id
 +    if (this.preference === id && this.embeddedTextScale === textScale) return
 +    this.embeddedTextScale = textScale
@@ -58552,7 +59004,7 @@ index f5c428b842..f17cec865e 100644
      ctx.provide('sessions', sessions)
      const openSession = vi.fn(async () => {})
 diff --git a/packages/client/ui-workspace/README.i18n.yaml b/packages/client/ui-workspace/README.i18n.yaml
-index 4e07b343fb..930c7dd1c2 100644
+index 4e07b343fb..dbcd13e82b 100644
 --- a/packages/client/ui-workspace/README.i18n.yaml
 +++ b/packages/client/ui-workspace/README.i18n.yaml
 @@ -33,11 +33,11 @@
@@ -58561,8 +59013,8 @@ index 4e07b343fb..930c7dd1c2 100644
  /deepseek-ai-dsh-client-ui-workspace/use-this-package/active-schedule-markers:
 -  en: dd0a7799c76c0f94
 -  zh: 48d1cdacc9168aa2
-+  en: a4f2b6a084a48c42
-+  zh: 6b8e0f10f06de5be
++  en: 5dc69e80eecf6b69
++  zh: 3f3c5104e4b9b9ae
  /deepseek-ai-dsh-client-ui-workspace/understand-the-implementation:
 -  en: 0cc718002a249cc9
 -  zh: 969b2a034331ab56
@@ -58572,14 +59024,19 @@ index 4e07b343fb..930c7dd1c2 100644
    en: 978415ec6b2e0cc0
    zh: 0d5c705ff34fb1da
 diff --git a/packages/client/ui-workspace/README.md b/packages/client/ui-workspace/README.md
-index b4f3ba4052..745386b649 100644
+index b4f3ba4052..8b681726ca 100644
 --- a/packages/client/ui-workspace/README.md
 +++ b/packages/client/ui-workspace/README.md
-@@ -73,6 +73,8 @@ Grouped and flat Session rows show a clock mark when the Session has active sche
+@@ -69,10 +69,12 @@ Grouped and flat Session rows show a clock mark when the Session has active sche
+ 
+ -----
+ 
+-`ctx.uiWorkspace.openSession(target)` synchronously replaces the owned `mainView` reference and returns the main area to Conversation without waiting for `reference.ready`, so history loading renders inside the selected Session view. The target may be a known Session id or a durable direct-parent subagent address; an explicit address does not require a preloaded parent catalog. `openWorkspace(id, beforeOpen?)` opens its result only if no later navigation has superseded the request; New Session uses `openWorkspace`. `forkSession(id)` creates the child without navigating or superseding a pending navigation. The optional synchronous preparation callback runs after the target is retained and only for a current Workspace request, so superseded requests do not move composer drafts. Navigation or owner disposal suppresses the late UI commit, not the underlying Session creation. Startup restoration retains its main reference without changing the selected panel or cancelling a later navigation. Archiving the main Session releases its reference and clears the main selection. Selection failure leaves a global panel visible. Session rows read `usePanelInfo` to suppress their selected appearance while a global panel is active; search and directory-picker focus alone do not leave that panel.
++`ctx.uiWorkspace.openSession(target)` synchronously replaces the owned `mainView` reference and returns the main area to Conversation without waiting for `reference.ready`, so history loading renders inside the selected Session view. The target may be a known Session id, an explicit ordinary address, or a durable direct-parent subagent address; explicit addresses do not require a preloaded catalog. `openWorkspace(id, beforeOpen?)` opens its result only if no later navigation has superseded the request; New Session uses `openWorkspace`. `forkSession(id)` creates the child without navigating or superseding a pending navigation. The optional synchronous preparation callback runs after the target is retained and only for a current Workspace request, so superseded requests do not move composer drafts. Navigation or owner disposal suppresses the late UI commit, not the underlying Session creation. Startup restoration retains its main reference without changing the selected panel or cancelling a later navigation. Archiving the main Session releases its reference and clears the main selection. Selection failure leaves a global panel visible. Session rows read `usePanelInfo` to suppress their selected appearance while a global panel is active; search and directory-picker focus alone do not leave that panel.
  
  Navigation and startup restoration obtain the selected Session's projections from its `follow`; neither issues a separate projection refresh for that Session or its parent.
  
-+Embedded history waits for native catalog discovery when its durable Session is not yet known, then opens it directly as soon as its catalog row arrives, even while the shared list refresh continues; Session Controller activates the Agent in the background after the first snapshot. A completed refresh without that Session or a failed refresh preserves the opening failure, and supersession or disposal removes the discovery listener. For an unmaterialized draft, Host catalog publication starts a temporary `workspaceOperation` reference while the original create request finishes model initialization. Confirmed creation lets the main view acquire that same Session and acknowledge display without waiting for its first `follow` snapshot; native history state and composer admission checks remain unchanged. A known follow failure prevents this acknowledgment, and supersession or disposal releases the temporary reference. Without early catalog publication, opening follows creation. Existing history and reconnect acknowledge only after a successful native snapshot; opening failures report their RPC code and message.
++Embedded history opens the Host-authored ordinary Session address immediately while native catalog discovery continues independently; Session Controller activates the Agent in the background after the first snapshot. Native follow validates existence and ownership, and supersession or disposal releases the retained reference. An unmaterialized draft starts HTTP creation alongside push-carrier connection and waits for the current connection generation before retention. Host catalog publication starts a temporary `workspaceOperation` reference while the original create request finishes model initialization. Creation and a successful first `follow` snapshot must both finish before the main view acquires that same Session and acknowledges display with native projections available. Supersession or disposal releases the temporary reference, including while follow is pending. Without early catalog publication, opening follows creation. Drafts, existing history, and reconnect acknowledge only after native history opens successfully; opening failures report their RPC code and message.
 +
  New Session tries to acquire the first eligible blank in catalog order; startup restoration tries the saved blank. If that writer is held, navigation creates a new Session without trying other blanks. Other acquisition failures abort the request: an explicit New Session or hero Workspace pick shows the failure as a transient notice quoting the Host's code and message (for example a preset that fails to mount) or, for a failure that is not a Host refusal, that failure's own message; a request a later navigation or owner disposal superseded raises no notice, and startup restoration reports only to the console. Released blanks retain their slash-command state when reused. Later navigation cancels a pending startup selection.
  
@@ -58594,14 +59051,19 @@ index b4f3ba4052..745386b649 100644
  
  Each registration declares a **directory-flow child hole** (`single` kind: `conversation.hero.workspace.directoryFlow` / `sidebar.workspaces.directoryFlow`) that the composed picker package's client half fills with its picking interaction — the `-native` backend's renderless OS-chooser driver, an in-app browsing dialog under a `-browse` composition. The flat **Add workspace...** action renders only while the surface's hole is occupied; an empty hole means the composition has no picking affordance. This package owns the trigger and the adoption: the occupant reports one picked path per open through the hole's owner conversation (`open`/`busy`/`onPicked`/`onCancel`/`onError`), and the owner adopts it through the object layer, selecting the committed Workspace only after its list projection has refreshed.
 diff --git a/packages/client/ui-workspace/README.zh.md b/packages/client/ui-workspace/README.zh.md
-index def7a0129a..110d03c80e 100644
+index def7a0129a..374bc8c417 100644
 --- a/packages/client/ui-workspace/README.zh.md
 +++ b/packages/client/ui-workspace/README.zh.md
-@@ -73,6 +73,8 @@ Session 行渲染运行时的实时 `pendingInteraction` 分类：审批显示**
+@@ -69,10 +69,12 @@ Session 行渲染运行时的实时 `pendingInteraction` 分类：审批显示**
+ 
+ -----
+ 
+-`ctx.uiWorkspace.openSession(target)` 会同步替换其拥有的 `mainView` reference，并让主区域返回 Conversation，而不等待 `reference.ready`，因此历史加载会显示在已经选中的 Session 视图内。目标可以是已知 Session id，也可以是持久的直接父子 subagent 地址；显式地址不要求预先加载 parent catalog。`openWorkspace(id, beforeOpen?)` 仅在请求未被后续导航替代时打开结果；新会话使用 `openWorkspace`。`forkSession(id)` 创建子会话，不导航，也不替代尚未完成的导航。可选的同步准备回调在目标被 retain 后执行，并且仅对仍有效的 Workspace 请求执行，因此过期请求不会搬移 composer 草稿。后续导航或 owner 释放会阻止晚到的 UI 提交，但不取消底层 Session 创建。启动恢复会 retain 主 reference，不改变已选面板，也不取消后续导航。归档主 Session 会释放其 reference 并清除主选择。选择失败时保留当前全局面板。Session 行读取 `usePanelInfo`，在全局面板活跃时不显示 Session 选中样式；仅把焦点移到搜索框或目录选择器不会离开该面板。
++`ctx.uiWorkspace.openSession(target)` 会同步替换其拥有的 `mainView` reference，并让主区域返回 Conversation，而不等待 `reference.ready`，因此历史加载会显示在已经选中的 Session 视图内。目标可以是已知 Session id、显式普通地址或持久的直接父子 subagent 地址；显式地址不要求预先加载 catalog。`openWorkspace(id, beforeOpen?)` 仅在请求未被后续导航替代时打开结果；新会话使用 `openWorkspace`。`forkSession(id)` 创建子会话，不导航，也不替代尚未完成的导航。可选的同步准备回调在目标被 retain 后执行，并且仅对仍有效的 Workspace 请求执行，因此过期请求不会搬移 composer 草稿。后续导航或 owner 释放会阻止晚到的 UI 提交，但不取消底层 Session 创建。启动恢复会 retain 主 reference，不改变已选面板，也不取消后续导航。归档主 Session 会释放其 reference 并清除主选择。选择失败时保留当前全局面板。Session 行读取 `usePanelInfo`，在全局面板活跃时不显示 Session 选中样式；仅把焦点移到搜索框或目录选择器不会离开该面板。
  
  导航和启动恢复通过所选 Session 的 `follow` 获取投影，不会另行刷新该 Session 或其父会话的投影。
  
-+嵌入式历史页面在持久化 Session 尚未被发现时等待原生目录加载；目标目录行到达后立即直接打开，即使共享列表刷新仍未结束。Session Controller 在首个快照之后后台激活 Agent。刷新完成后仍未找到该 Session 或刷新失败时，保留打开失败的行为；请求被替代或所属上下文销毁时移除目录发现监听器。对于尚未创建的草稿，Host 目录发布后会先获取临时 `workspaceOperation` 引用，同时等待原有创建请求完成模型初始化。确认创建成功后，主视图获取同一个 Session 并向宿主确认可展示，无需等待首个 `follow` 快照；原生历史状态与 composer 的提交检查保持不变。已知的 follow 失败会阻止确认，请求被替代或所属上下文销毁时会释放临时引用。目录未提前发布时，仍在创建完成后打开。已有历史与重连仅在成功取得原生快照后确认，打开失败时报告 RPC 错误码和消息。
++嵌入式历史页面立即打开 Host 提供的普通 Session 显式地址，原生目录发现独立继续。Session Controller 在首个快照之后后台激活 Agent。原生 follow 校验存在性与所有权；请求被替代或所属上下文销毁时释放保留的引用。尚未创建的草稿在推送载体连接期间并行发起 HTTP 创建，并等待当前连接 generation 后再 retain。Host 目录发布后会先获取临时 `workspaceOperation` 引用，同时等待原有创建请求完成模型初始化。创建成功且首个 `follow` 快照成功到达后，主视图才获取同一个 Session，并在原生投影可用时向宿主确认可展示。请求被替代或所属上下文销毁时会释放临时引用，包括 follow 尚未完成的情形。目录未提前发布时，仍在创建完成后打开。草稿、已有历史与重连仅在原生历史成功打开后确认，打开失败时报告 RPC 错误码和消息。
 +
  新建会话尝试获取列表中第一个符合条件的空白会话；启动恢复尝试已保存的空白会话。若该写锁被占用，导航直接新建 Session，不再尝试其他空白会话。其他获取错误会中止请求：显式新建会话或在 hero 中选择工作区时，失败以短暂提示展示，引用 Host 的错误码和消息（例如 preset 挂载失败），非 Host 拒绝的失败则显示其自身消息；已被后续导航或 owner 销毁取代的请求不弹提示，启动恢复仍只报告到控制台。已释放的空白会话被复用时保留 slash 命令状态。后续导航会取消尚未完成的启动选择。
  
@@ -58665,7 +59127,7 @@ index cdf3214954..f2b0d3e4a4 100644
        name: 'conversation.hero.workspace',
        children: { 'conversation.hero.workspace.directoryFlow': { kind: 'single', scope: 'root' } },
 diff --git a/packages/client/ui-workspace/src/client/navigation.ts b/packages/client/ui-workspace/src/client/navigation.ts
-index 61084b7f79..294ec61a53 100644
+index 61084b7f79..3bb39e2f0c 100644
 --- a/packages/client/ui-workspace/src/client/navigation.ts
 +++ b/packages/client/ui-workspace/src/client/navigation.ts
 @@ -1,6 +1,12 @@
@@ -58681,6 +59143,15 @@ index 61084b7f79..294ec61a53 100644
  import type { ClientRemote, DirectoryListing, RemoteFailure } from '@deepseek-ai/dsh-api-remotes/client'
  import type {
    ISessions,
+@@ -34,7 +40,7 @@ export type StartSessionOptions = DraftInitializationOptions
+ export interface UiWorkspace {
+   /**
+    * Select a Session and show its Conversation as one UI navigation action.
+-   * @param target - known Session identity or durable direct-parent subagent address to display.
++   * @param target - known Session identity or explicit ordinary/direct-parent address to display.
+    */
+   openSession(target: SessionTarget): void
+   /**
 @@ -156,7 +162,7 @@ class UiWorkspaceService extends Service implements UiWorkspace {
    ) {
      super(ctx, 'uiWorkspace')
@@ -58690,7 +59161,7 @@ index 61084b7f79..294ec61a53 100644
        return () => {
          stop()
          this.lifetime.abort()
-@@ -310,6 +316,203 @@ class UiWorkspaceService extends Service implements UiWorkspace {
+@@ -310,6 +316,201 @@ class UiWorkspaceService extends Service implements UiWorkspace {
      return result.value
    }
  
@@ -58703,7 +59174,8 @@ index 61084b7f79..294ec61a53 100644
 +    let retargeting = false
 +    let carrierReported = false
 +    let activation: {
-+      generation: NonNullable<ReturnType<ConnectionHandle['generation']['getSnapshot']>>
++      generation: ReturnType<ConnectionHandle['generation']['getSnapshot']>
++      connected: PromiseWithResolvers<void>
 +      id: SessionId
 +      cwd: string
 +      ready: boolean
@@ -58732,43 +59204,51 @@ index 61084b7f79..294ec61a53 100644
 +      const generation = connection.generation.getSnapshot()
 +      const id = dshInjectedSessionId()
 +      const cwd = dshInjectedWorkspaceRoot()
-+      if (generation === undefined || id === undefined || cwd === undefined) {
++      if (id === undefined || cwd === undefined) {
 +        navigation.abort()
 +        activation = undefined
 +        return
 +      }
-+      if (activation?.generation === generation && activation.id === id && !navigation.signal.aborted) {
++      const createDraft = loadedId !== id && !dshReadOnly() && dshInjectedSessionBlank() !== false
++      if (generation === undefined && activation?.generation !== undefined) {
++        navigation.abort()
++        activation = undefined
++        return
++      }
++      if (generation === undefined && !createDraft) return
++      if (activation?.generation === undefined && activation?.id === id && !navigation.signal.aborted) {
++        activation.cwd = cwd
++        if (generation !== undefined) {
++          activation.generation = generation
++          activation.connected.resolve()
++        }
++        return
++      }
++      if (activation !== undefined && activation.generation === generation && activation.id === id && !navigation.signal.aborted) {
 +        activation.cwd = cwd
 +        if (activation.ready) acknowledge(id, cwd)
 +        return
 +      }
 +      navigation.abort()
 +      navigation = new AbortController()
-+      const current = { generation, id, cwd, ready: false }
++      const current = { generation, connected: Promise.withResolvers<void>(), id, cwd, ready: false }
++      if (generation !== undefined) current.connected.resolve()
 +      activation = current
 +      const signal = AbortSignal.any([navigation.signal, this.lifetime.signal])
 +      void (async () => {
-+        const createDraft = loadedId !== id && !dshReadOnly() && dshInjectedSessionBlank() !== false
-+        // Draft creation confirms model initialization before display; its
-+        // retained native Session still owns history readiness and input safety.
-+        using draft = createDraft ? await this.prepareEmbeddedDraft(id, cwd, signal) : undefined
-+        if (!createDraft && this.sessions.list.getSnapshot().byId[id] === undefined
-+          && this.sessions.binding(id) === undefined) {
-+          // Retention requires a catalogued identity. Reuse the Controller's
-+          // in-flight discovery instead of creating a durable history again.
-+          await this.discoverEmbeddedHistory(id, signal)
-+        }
++        // Draft display requires confirmed creation and native history readiness.
++        using draft = createDraft ? await this.prepareEmbeddedDraft(id, cwd, signal, current.connected.promise) : undefined
 +        signal.throwIfAborted()
-+        if (draft === undefined) this.openSession(id)
++        // The embedding Host already supplies an owned ordinary address.
++        // Its follow validates existence without waiting for the catalog RPC.
++        if (draft === undefined) this.openSession({ kind: 'session', sessionId: id })
 +        const reference = draft ?? this.mainReference
 +        if (reference === undefined) throw new Error('Embedded Session reference is unavailable')
-+        const binding = draft === undefined ? await reference.ready : reference.binding
++        const binding = await reference.ready
 +        signal.throwIfAborted()
-+        if (connection.generation.getSnapshot() !== generation) return
-+        // Existing history and reconnect require a successful follow snapshot.
-+        // A confirmed draft can display while native history is still loading.
++        if (current.generation === undefined || connection.generation.getSnapshot() !== current.generation) return
 +        const snapshot = binding.session.getSnapshot()
-+        if (snapshot.openState === 'error' || (draft === undefined && snapshot.openState !== 'open')) {
++        if (snapshot.openState !== 'open') {
 +          const failure = snapshot.openError
 +          throw new Error(failure === null ? 'Embedded Session history did not open'
 +            : `${failure.code}: ${failure.message}`)
@@ -58824,7 +59304,11 @@ index 61084b7f79..294ec61a53 100644
 +        activation = undefined
 +        this.clearMain()
 +        connection.reconnect('embedded-target')
-+      } else if (connection.generation.getSnapshot() === undefined) connection.reconnect()
++        activate()
++      } else if (connection.generation.getSnapshot() === undefined) {
++        connection.reconnect()
++        activate()
++      }
 +      else activate()
 +    }
 +    const unsubscribe = connection.generation.subscribe(activate)
@@ -58834,31 +59318,12 @@ index 61084b7f79..294ec61a53 100644
 +    return () => { navigation.abort(); unsubscribe(); unsubscribeState(); window.removeEventListener('message', receive) }
 +  }
 +
-+  private async discoverEmbeddedHistory(sessionId: SessionId, signal: AbortSignal): Promise<void> {
-+    signal.throwIfAborted()
-+    const catalogued = Promise.withResolvers<void>()
-+    const cancelled = Promise.withResolvers<never>()
-+    const observe = (): void => {
-+      if (this.sessions.list.getSnapshot().byId[sessionId] !== undefined) catalogued.resolve()
-+    }
-+    const unsubscribe = this.sessions.list.subscribe(observe)
-+    const onAbort = (): void => { cancelled.reject(signal.reason) }
-+    signal.addEventListener('abort', onAbort, { once: true })
-+    try {
-+      observe()
-+      await Promise.race([catalogued.promise, this.sessions.refresh(), cancelled.promise])
-+      signal.throwIfAborted()
-+    } finally {
-+      unsubscribe()
-+      signal.removeEventListener('abort', onAbort)
-+    }
-+  }
-+
 +  /** Retain follow early, but keep a draft off-screen until creation confirms model initialization. */
 +  private async prepareEmbeddedDraft(
 +    sessionId: SessionId,
 +    cwd: string,
 +    signal: AbortSignal,
++    connected: Promise<void>,
 +  ): Promise<SessionReference> {
 +    signal.throwIfAborted()
 +    const catalogued = Promise.withResolvers<void>()
@@ -58876,7 +59341,11 @@ index 61084b7f79..294ec61a53 100644
 +      // Without an early catalog row, create still supplies the known identity.
 +      await Promise.race([catalogued.promise, creation, cancelled.promise])
 +      signal.throwIfAborted()
-+      const reference = this.sessions.retain(sessionId, { source: 'workspaceOperation' })
++      // Unary creation uses the newly scoped HTTP route while the push carrier
++      // connects; retention waits for that carrier's current generation.
++      await Promise.race([connected, cancelled.promise])
++      signal.throwIfAborted()
++      const reference = this.sessions.retain(sessionId, { source: 'workspaceOperation', signal })
 +      try {
 +        await Promise.race([creation, cancelled.promise])
 +        signal.throwIfAborted()
@@ -58894,12 +59363,21 @@ index 61084b7f79..294ec61a53 100644
    private watchNavigation(): () => void {
      let initial: 'waiting' | 'connecting' | 'done' = 'waiting'
      const reconcile = (): void => {
+@@ -416,7 +617,7 @@ class UiWorkspaceService extends Service implements UiWorkspace {
+         reference.release()
+         return
+       }
+-      const subagentAddress = typeof target === 'string'
++      const subagentAddress = typeof target === 'string' || 'kind' in target
+         ? this.sessions.subagentAddress(reference.sessionId)
+         : target
+       this.selection.set({
 diff --git a/packages/client/ui-workspace/tests/resident-follow-readiness.client.spec.ts b/packages/client/ui-workspace/tests/resident-follow-readiness.client.spec.ts
 new file mode 100644
-index 0000000000..7c9e9a758e
+index 0000000000..494a21f633
 --- /dev/null
 +++ b/packages/client/ui-workspace/tests/resident-follow-readiness.client.spec.ts
-@@ -0,0 +1,251 @@
+@@ -0,0 +1,348 @@
 +// @vitest-environment jsdom
 +/** Native readiness through the real Controller, Gateway, Connection and Workspace navigation. */
 +import { afterEach, expect, vi } from 'vitest'
@@ -58936,13 +59414,30 @@ index 0000000000..7c9e9a758e
 +      } },
 +    }),
 +  }] }))
-+  return vi.spyOn(window.parent, 'postMessage').mockImplementation(() => {})
++  const postMessage = vi.fn<(message: { recoverable?: boolean }, origin?: string | WindowPostMessageOptions) => void>()
++  vi.spyOn(window.parent, 'postMessage').mockImplementation(postMessage)
++  return postMessage
 +}
 +
-+function snapshot(): SessionFollowFrame {
++function snapshot(): Extract<SessionFollowFrame, { type: 'snapshot' }> {
 +  return { type: 'snapshot', header: { version: SESSION_FORMAT_VERSION, id: ID, createdAt: 0, isSeeded: false },
 +    cursor: -1, records: [], hasMore: false, projections: { asOfSeq: -1, values: {} },
 +    assistantStream: { revision: 0 } }
++}
++
++function embeddedDraft(mock: RemoteMock) {
++  const postMessage = embeddedHistory(mock)
++  vi.stubGlobal('__WANGH_WORKSPACE__', { chatId: 'same-chat', chatPath: '/' })
++  mock.remote.session.list.mockResolvedValue(ok({ items: [{
++    sessionId: ID, updatedAt: 1, running: false, blank: true, agentAvailable: true,
++  }] }))
++  return postMessage
++}
++
++function draftSnapshot(): Extract<SessionFollowFrame, { type: 'snapshot' }> {
++  return { ...snapshot(), projections: { asOfSeq: -1, values: {
++    modelSelection: { lastUsed: null, next: { provider: 'wangh', model: 'same-model' } },
++  } } }
 +}
 +
 +function navigate(client: TestClient): void {
@@ -58959,7 +59454,93 @@ index 0000000000..7c9e9a758e
 +      workspaceRoot: root, modelId: 'same-model', workspace: { chatId: 'same-chat', sessionId: ID, chatPath: '/c/same-chat', root } } }))
 +}
 +
-+it('opens the forwarded history row before the shared native list response completes', async ({ mock, start }) => {
++it.for(['create', 'snapshot'] as const)('keeps a draft pending until creation and native follow succeed when %s settles last', { timeout: 60_000 }, async (last, { mock, start }) => {
++  const postMessage = embeddedDraft(mock)
++  const creation = Promise.withResolvers<RemoteResult<{ sessionId: SessionId }>>()
++  mock.remote.session.create.mockReturnValue(creation.promise)
++  let publishSnapshot: (() => void) | undefined
++  mock.stream('session/follow', (_args, stream) => {
++    publishSnapshot = () => { stream.push(draftSnapshot()) }
++  })
++  const client = await start()
++  navigate(client)
++  await vi.waitFor(() => { expect(publishSnapshot).toBeDefined() })
++  const binding = client.ctx.sessions.binding(ID)!
++  expect(binding.session.getSnapshot().openState).toBe('loading')
++  expect(binding.session.projections.faceOf('modelSelection').getSnapshot()).toBeUndefined()
++  expect(client.ctx.sessions.retainInfo(ID).getSnapshot()).toMatchObject({
++    referenceCount: 1, retainedBy: { workspaceOperation: 1 },
++  })
++  if (last === 'create') publishSnapshot?.()
++  else creation.resolve(ok({ sessionId: ID }))
++  await client.flush()
++  expect(postMessage).not.toHaveBeenCalled()
++  expect(client.ctx.sessions.retainInfo(ID).getSnapshot().retainedBy.mainView).toBeUndefined()
++  if (last === 'create') creation.resolve(ok({ sessionId: ID }))
++  else publishSnapshot?.()
++  await vi.waitFor(() => { expect(postMessage).toHaveBeenCalledWith({
++    type: 'wangh:dsh:ready', sessionId: ID, workspaceRoot: '/workspace/chat',
++  }, window.location.origin) })
++  expect(client.ctx.sessions.binding(ID)).toBe(binding)
++  expect(binding.session.getSnapshot().openState).toBe('open')
++  expect(binding.session.projections.faceOf('modelSelection').getSnapshot()).toEqual({
++    lastUsed: null, next: { provider: 'wangh', model: 'same-model' },
++  })
++  expect(client.ctx.sessions.retainInfo(ID).getSnapshot()).toMatchObject({
++    referenceCount: 1, retainedBy: { mainView: 1 },
++  })
++  expect(client.ctx.sessions.retainInfo(ID).getSnapshot().retainedBy.workspaceOperation).toBeUndefined()
++  expect(mock.remote.session.create).toHaveBeenCalledOnce()
++  expect(mock.log.streams('session/follow')).toHaveLength(1)
++})
++
++it('refuses draft readiness when its first native follow fails after creation', async ({ mock, start }) => {
++  const postMessage = embeddedDraft(mock)
++  mock.remote.session.create.mockResolvedValue(ok({ sessionId: ID }))
++  let failSnapshot: (() => void) | undefined
++  mock.stream('session/follow', (_args, stream) => {
++    failSnapshot = () => { stream.fail(new RemoteError('session/not-found', 'draft unavailable', { sessionId: ID })) }
++  })
++  const client = await start()
++  navigate(client)
++  await vi.waitFor(() => { expect(failSnapshot).toBeDefined() })
++  await client.flush()
++  expect(postMessage).not.toHaveBeenCalled()
++  expect(client.ctx.sessions.retainInfo(ID).getSnapshot().retainedBy.mainView).toBeUndefined()
++  failSnapshot?.()
++  await vi.waitFor(() => { expect(postMessage).toHaveBeenCalledExactlyOnceWith({
++    type: 'wangh:dsh:runtime-state', sessionId: ID, ready: false,
++    error: 'session/not-found: draft unavailable',
++  }, window.location.origin) })
++  expect(client.ctx.sessions.binding(ID)).toBeUndefined()
++  expect(client.ctx.sessions.retainInfo(ID).getSnapshot().referenceCount).toBe(0)
++}, 60_000)
++
++it.for(['retarget', 'dispose'] as const)('releases a created draft with pending native follow on %s', { timeout: 60_000 }, async (cancellation, { mock, start }) => {
++  const postMessage = embeddedDraft(mock)
++  mock.remote.session.create.mockResolvedValue(ok({ sessionId: ID }))
++  mock.stream('session/follow', () => {})
++  const client = await start()
++  const sessions = client.ctx.sessions
++  const retention = sessions.retainInfo(ID)
++  navigate(client)
++  await vi.waitFor(() => { expect(mock.log.streams('session/follow')).toHaveLength(1) })
++  await client.flush()
++  expect(postMessage).not.toHaveBeenCalled()
++  expect(client.ctx.sessions.retainInfo(ID).getSnapshot()).toMatchObject({
++    referenceCount: 1, retainedBy: { workspaceOperation: 1 },
++  })
++  if (cancellation === 'dispose') await client.ctx.fiber.dispose()
++  else window.dispatchEvent(new MessageEvent('message', { source: window.parent, origin: window.location.origin,
++    data: { type: 'wangh:dsh:chat-rebind', requestId: 'replace-pending-draft', basePath: '/next-chat',
++      sessionId: 'next-history', workspaceRoot: '/workspace/next', modelId: 'same-model',
++      workspace: { chatId: 'next-chat', sessionId: 'next-history', chatPath: '/c/next-chat', root: '/workspace/next' } } }))
++  await vi.waitFor(() => { expect(retention.getSnapshot().referenceCount).toBe(0) })
++  expect(sessions.binding(ID)).toBeUndefined()
++  expect(postMessage).not.toHaveBeenCalledWith(expect.objectContaining({ sessionId: ID }), window.location.origin)
++})
++
++it('opens the host-addressed history before any native catalog row arrives', async ({ mock, start }) => {
 +  const postMessage = embeddedHistory(mock)
 +  const discovery = Promise.withResolvers<RemoteResult<SessionListValue>>()
 +  mock.remote.session.list.mockReturnValue(discovery.promise)
@@ -58968,12 +59549,6 @@ index 0000000000..7c9e9a758e
 +  navigate(client)
 +  await client.flush()
 +  expect(mock.remote.session.list).toHaveBeenCalledOnce()
-+  expect(mock.log.streams('session/follow')).toHaveLength(0)
-+  expect(postMessage).not.toHaveBeenCalled()
-+  mock.streams.push('$events', { type: 'emit', event: 'api-session/added', args: [{
-+    sessionId: ID, updatedAt: 1, running: false, blank: false, agentAvailable: true,
-+  }] })
-+  await mock.streams.drained('$events')
 +  await vi.waitFor(() => { expect(postMessage).toHaveBeenCalledWith({ type: 'wangh:dsh:ready', sessionId: ID,
 +    workspaceRoot: '/workspace/chat' }, window.location.origin) })
 +  const binding = client.ctx.sessions.binding(ID)
@@ -58983,7 +59558,7 @@ index 0000000000..7c9e9a758e
 +  discovery.resolve(ok({ items: [] }))
 +  await client.flush()
 +  expect(client.ctx.sessions.binding(ID)).toBe(binding)
-+  expect(client.ctx.sessions.list.getSnapshot().ids).toContain(ID)
++  expect(client.ctx.sessions.list.getSnapshot().ids).not.toContain(ID)
 +  expect(mock.remote.session.list).toHaveBeenCalledOnce()
 +}, 60_000)
 +
@@ -59152,7 +59727,7 @@ index 0000000000..7c9e9a758e
 +  expect(mock.remote.session.create).not.toHaveBeenCalled()
 +})
 diff --git a/packages/client/ui-workspace/tests/workspaces-service.client.spec.ts b/packages/client/ui-workspace/tests/workspaces-service.client.spec.ts
-index ef041c51b2..41a7300411 100644
+index ef041c51b2..7ef013959e 100644
 --- a/packages/client/ui-workspace/tests/workspaces-service.client.spec.ts
 +++ b/packages/client/ui-workspace/tests/workspaces-service.client.spec.ts
 @@ -1,4 +1,5 @@
@@ -59161,7 +59736,7 @@ index ef041c51b2..41a7300411 100644
  import { Context } from '@deepseek-ai/cordis'
  import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
  import { afterEach, describe, expect, it, vi, type MockInstance } from 'vitest'
-@@ -141,10 +142,16 @@ class FakeSessions implements ISessions {
+@@ -141,10 +142,17 @@ class FakeSessions implements ISessions {
    readonly fork = vi.fn<ISessions['fork']>(async () => sid('forked'))
    readonly retained: RetainedSession[] = []
    readonly refreshProjections = vi.fn<ISessions['refreshProjections']>(() => Promise.resolve())
@@ -59170,8 +59745,10 @@ index ef041c51b2..41a7300411 100644
 +  openingState: ReturnType<SessionReference['binding']['session']['getSnapshot']>['openState'] = 'open'
    readonly retain = vi.fn<ISessions['retain']>((target) => {
      const release = vi.fn<() => void>()
-     const sessionId = typeof target === 'string' ? target : target.childSessionId
+-    const sessionId = typeof target === 'string' ? target : target.childSessionId
 -    const binding = { sessionId } as SessionReference['binding']
++    const sessionId = typeof target === 'string' ? target
++      : 'kind' in target ? target.sessionId : target.childSessionId
 +    const binding = {
 +      sessionId,
 +      session: { getSnapshot: () => ({ openState: this.openingError === null ? this.openingState : 'error', openError: this.openingError }) },
@@ -59179,7 +59756,7 @@ index ef041c51b2..41a7300411 100644
      const reference: SessionReference = {
        sessionId,
        binding,
-@@ -162,7 +169,6 @@ class FakeSessions implements ISessions {
+@@ -162,7 +170,6 @@ class FakeSessions implements ISessions {
    declare readonly using: ISessions['using']
    declare readonly retainInfo: ISessions['retainInfo']
    declare readonly searchResultLimit: ISessions['searchResultLimit']
@@ -59187,7 +59764,7 @@ index ef041c51b2..41a7300411 100644
    declare readonly search: ISessions['search']
    declare readonly scope: ISessions['scope']
    declare readonly scopeOf: ISessions['scopeOf']
-@@ -272,6 +278,7 @@ class FakeDirectoryPicker {
+@@ -272,6 +279,7 @@ class FakeDirectoryPicker {
  
  interface BenchOptions {
    readonly conversation?: boolean
@@ -59195,7 +59772,7 @@ index ef041c51b2..41a7300411 100644
    readonly configureWorkspaces?: (workspaces: FakeWorkspaces) => void
    readonly workspaces?: WorkspaceSnapshot
    readonly sessions?: SessionListState
-@@ -302,6 +309,7 @@ function bench(options: BenchOptions = {}) {
+@@ -302,6 +310,7 @@ function bench(options: BenchOptions = {}) {
    options.configureSessions?.(sessions)
    const view = createWorkspaceViewStore().create()
    const notify = vi.fn<(toast: RowToast) => void>()
@@ -59203,7 +59780,7 @@ index ef041c51b2..41a7300411 100644
    const uiWorkspace = new UiWorkspaceService(
      ctx,
      directoryPicker.remote,
-@@ -1320,3 +1328,582 @@ describe('UiWorkspaceService', () => {
+@@ -1320,3 +1329,686 @@ describe('UiWorkspaceService', () => {
      })
    })
  })
@@ -59384,6 +59961,103 @@ index ef041c51b2..41a7300411 100644
 +    }
 +  })
 +
++  it.each(['creation-first', 'connection-first'] as const)('joins %s draft creation with the current push generation without repeating creation', async (order) => {
++    const postMessage = vi.fn()
++    vi.stubGlobal('window', Object.assign(new EventTarget(), {
++      parent: { postMessage }, location: { origin: 'http://candidate.test' },
++    }))
++    vi.stubGlobal('__DSH_EMBEDDED__', true)
++    vi.stubGlobal('__DSH_SESSION_ID__', 'parallel-draft')
++    vi.stubGlobal('__DSH_WORKSPACE_ROOT__', '/workspace/chat')
++    vi.stubGlobal('__WANGH_WORKSPACE__', { chatPath: '/' })
++    const generation = new MutableSource<{ id: number } | undefined>(undefined)
++    const created = Promise.withResolvers<SessionId>()
++    const b = bench({
++      configureContext: (ctx) => { ctx.provide('connection', { generation, state: new MutableSource(undefined) } as never) },
++      configureSessions: (sessions) => { sessions.create.mockReturnValue(created.promise) },
++    })
++    await vi.waitFor(() => { expect(b.sessions.create).toHaveBeenCalledOnce() })
++    expect(b.sessions.retain).not.toHaveBeenCalled()
++    if (order === 'creation-first') created.resolve(sid('parallel-draft'))
++    else generation.set({ id: 1 })
++    await setImmediate()
++    expect(postMessage).not.toHaveBeenCalled()
++    expect(b.sessions.retain).not.toHaveBeenCalled()
++    if (order === 'creation-first') generation.set({ id: 1 })
++    else created.resolve(sid('parallel-draft'))
++    await vi.waitFor(() => { expect(postMessage).toHaveBeenCalledWith({
++      type: 'wangh:dsh:ready', sessionId: 'parallel-draft', workspaceRoot: '/workspace/chat',
++    }, 'http://candidate.test') })
++    expect(b.sessions.create).toHaveBeenCalledOnce()
++    expect(b.sessions.retained[0]!.release).toHaveBeenCalledOnce()
++  })
++
++  it('supersedes a draft while its unary creation and first push connection are pending', async () => {
++    const postMessage = vi.fn<(message: { type: string; sessionId: string }, origin: string) => void>()
++    const parent = { postMessage }
++    const browser = Object.assign(new EventTarget(), { parent, location: { origin: 'http://candidate.test' } })
++    vi.stubGlobal('window', browser)
++    vi.stubGlobal('__DSH_EMBEDDED__', true)
++    vi.stubGlobal('__DSH_SESSION_ID__', 'old-draft')
++    vi.stubGlobal('__DSH_WORKSPACE_ROOT__', '/workspace/chat')
++    vi.stubGlobal('__WANGH_WORKSPACE__', { chatPath: '/' })
++    const generation = new MutableSource<{ id: number } | undefined>(undefined)
++    const oldCreated = Promise.withResolvers<SessionId>()
++    const newCreated = Promise.withResolvers<SessionId>()
++    const reconnect = vi.fn()
++    const b = bench({
++      configureContext: (ctx) => { ctx.provide('connection', { generation, state: new MutableSource(undefined), reconnect } as never) },
++      configureSessions: (sessions) => {
++        sessions.create.mockImplementation(options => options?.sessionId === sid('old-draft') ? oldCreated.promise : newCreated.promise)
++      },
++    })
++    await vi.waitFor(() => { expect(b.sessions.create).toHaveBeenCalledOnce() })
++    browser.dispatchEvent(Object.assign(new Event('message'), { source: parent, origin: 'http://candidate.test',
++      data: { type: 'wangh:dsh:chat-rebind', requestId: 'new-target', basePath: '/new-chat', sessionId: 'new-draft',
++        workspaceRoot: '/workspace/chat', modelId: 'test-model',
++        workspace: { chatId: 'new-chat', sessionId: 'new-draft', root: '/workspace/chat', chatPath: '/' } } }))
++    expect(b.sessions.create).toHaveBeenCalledTimes(2)
++    oldCreated.resolve(sid('old-draft'))
++    newCreated.resolve(sid('new-draft'))
++    await setImmediate()
++    expect(postMessage).not.toHaveBeenCalled()
++    expect(b.sessions.retain).not.toHaveBeenCalled()
++    generation.set({ id: 1 })
++    await vi.waitFor(() => { expect(postMessage).toHaveBeenCalled() })
++    expect(postMessage.mock.calls.every(([message]) => message.sessionId === 'new-draft')).toBe(true)
++    expect(b.sessions.create).toHaveBeenCalledTimes(2)
++    expect(b.sessions.retained.every(item => item.reference.sessionId === sid('new-draft'))).toBe(true)
++  })
++
++  it.each(['dispose', 'create-error', 'connection-loss'] as const)('keeps a draft unavailable after pre-generation %s', async (outcome) => {
++    const postMessage = vi.fn<(message: { type: string; ready?: boolean; error?: string }, origin: string) => void>()
++    vi.stubGlobal('window', Object.assign(new EventTarget(), {
++      parent: { postMessage }, location: { origin: 'http://candidate.test' },
++    }))
++    vi.stubGlobal('__DSH_EMBEDDED__', true)
++    vi.stubGlobal('__DSH_SESSION_ID__', 'unavailable-draft')
++    vi.stubGlobal('__DSH_WORKSPACE_ROOT__', '/workspace/chat')
++    vi.stubGlobal('__WANGH_WORKSPACE__', { chatPath: '/' })
++    const generation = new MutableSource<{ id: number } | undefined>(undefined)
++    const created = Promise.withResolvers<SessionId>()
++    const b = bench({
++      configureContext: (ctx) => { ctx.provide('connection', { generation, state: new MutableSource(undefined) } as never) },
++      configureSessions: (sessions) => { sessions.create.mockReturnValue(created.promise) },
++    })
++    if (outcome === 'dispose') await b.ctx.fiber.dispose()
++    if (outcome === 'connection-loss') { generation.set({ id: 1 }); generation.set(undefined) }
++    if (outcome === 'create-error') created.reject(new Error('creation refused'))
++    else created.resolve(sid('unavailable-draft'))
++    await setImmediate()
++    expect(b.sessions.create).toHaveBeenCalledOnce()
++    expect(b.sessions.retain).not.toHaveBeenCalled()
++    expect(postMessage.mock.calls.some(([message]) => message.type === 'wangh:dsh:ready' || message.ready === true)).toBe(false)
++    if (outcome === 'create-error') expect(postMessage).toHaveBeenCalledWith({
++      type: 'wangh:dsh:runtime-state', sessionId: 'unavailable-draft', ready: false, error: 'creation refused',
++    }, 'http://candidate.test')
++    else expect(postMessage).not.toHaveBeenCalled()
++  })
++
 +  it('releases pending draft initialization when the connection generation disappears', async () => {
 +    const postMessage = vi.fn()
 +    vi.stubGlobal('window', Object.assign(new EventTarget(), {
@@ -59412,7 +60086,7 @@ index ef041c51b2..41a7300411 100644
 +    expect(b.selectPanel).not.toHaveBeenCalled()
 +  })
 +
-+  it('opens a durable history id as soon as it is catalogued while discovery remains pending', async () => {
++  it('opens the Host-addressed history before catalog discovery', async () => {
 +    const postMessage = vi.fn<(message: { type: string; sessionId: string; ready?: boolean }, origin: string) => void>()
 +    vi.stubGlobal('window', Object.assign(new EventTarget(), {
 +      parent: { postMessage }, location: { origin: 'http://candidate.test' },
@@ -59422,11 +60096,9 @@ index ef041c51b2..41a7300411 100644
 +    vi.stubGlobal('__DSH_WORKSPACE_ROOT__', '/workspace/chat')
 +    vi.stubGlobal('__WANGH_WORKSPACE__', { chatPath: '/c/history' })
 +    const generation = new MutableSource({ id: 1 })
-+    const discovery = Promise.withResolvers<undefined>()
 +    const b = bench({
 +      configureContext: (ctx) => { ctx.provide('connection', { generation, state: new MutableSource(undefined) } as never) },
 +      configureSessions: (sessions) => {
-+        sessions.refresh.mockReturnValue(discovery.promise)
 +        const retain = sessions.retain.getMockImplementation()!
 +        sessions.retain.mockImplementation((target, options) => {
 +          if (typeof target === 'string' && sessions.list.getSnapshot().byId[target] === undefined) {
@@ -59437,9 +60109,7 @@ index ef041c51b2..41a7300411 100644
 +      },
 +    })
 +    await setImmediate()
-+    expect(b.sessions.refresh).toHaveBeenCalledOnce()
-+    expect(b.sessions.retain).not.toHaveBeenCalled()
-+    b.sessions.list.set(sessionState([summary('embedded-history')]))
++    expect(b.sessions.refresh).not.toHaveBeenCalled()
 +    await vi.waitFor(() => { expect(b.sessions.retain).toHaveBeenCalledOnce() })
 +    expect(b.sessions.create).not.toHaveBeenCalled()
 +    expect(postMessage).toHaveBeenCalledWith(
@@ -59447,12 +60117,11 @@ index ef041c51b2..41a7300411 100644
 +      'http://candidate.test',
 +    )
 +    expect(b.sessions.list.listenersSnapshot()).toHaveLength(0)
-+    discovery.reject(new Error('unrelated catalog discovery failed'))
 +    await setImmediate()
 +    expect(postMessage.mock.calls.some(([message]) => message.ready === false)).toBe(false)
 +  })
 +
-+  it('discards a superseded history target while native catalog discovery is pending', async () => {
++  it('releases a superseded history target before native follow settles', async () => {
 +    const postMessage = vi.fn<(message: { type: string; sessionId: string; ready?: boolean }, origin: string) => void>()
 +    vi.stubGlobal('window', Object.assign(new EventTarget(), {
 +      parent: { postMessage }, location: { origin: 'http://candidate.test' },
@@ -59462,24 +60131,33 @@ index ef041c51b2..41a7300411 100644
 +    vi.stubGlobal('__DSH_WORKSPACE_ROOT__', '/workspace/chat')
 +    vi.stubGlobal('__WANGH_WORKSPACE__', { chatPath: '/c/history' })
 +    const generation = new MutableSource({ id: 1 })
-+    const discovery = Promise.withResolvers<undefined>()
++    const opening = Promise.withResolvers<SessionReference['binding']>()
 +    const b = bench({
 +      configureContext: (ctx) => { ctx.provide('connection', { generation, state: new MutableSource(undefined) } as never) },
-+      configureSessions: (sessions) => { sessions.refresh.mockReturnValue(discovery.promise) },
++      configureSessions: (sessions) => {
++        const retain = sessions.retain.getMockImplementation()!
++        sessions.retain.mockImplementation((target, options) => {
++          const reference = retain(target, options)
++          return reference.sessionId === sid('old-history') ? { ...reference, ready: opening.promise } : reference
++        })
++      },
 +    })
 +    await setImmediate()
 +    vi.stubGlobal('__DSH_SESSION_ID__', 'new-history')
 +    generation.set({ id: 2 })
 +    b.sessions.list.set(sessionState([summary('old-history'), summary('new-history')]))
 +    await vi.waitFor(() => { expect(postMessage).toHaveBeenCalled() })
-+    expect(b.sessions.retain).toHaveBeenCalledExactlyOnceWith(sid('new-history'), { source: 'mainView' })
++    expect(b.sessions.retain).toHaveBeenLastCalledWith({ kind: 'session', sessionId: sid('new-history') }, { source: 'mainView' })
++    expect(b.sessions.retained[0]!.release).toHaveBeenCalledOnce()
 +    expect(b.sessions.create).not.toHaveBeenCalled()
 +    expect(postMessage.mock.calls.every(([message]) => message.sessionId === 'new-history')).toBe(true)
 +    expect(b.sessions.list.listenersSnapshot()).toHaveLength(0)
-+    discovery.resolve(undefined)
++    opening.resolve(b.sessions.retained[0]!.reference.binding)
++    await setImmediate()
++    expect(postMessage.mock.calls.every(([message]) => message.sessionId === 'new-history')).toBe(true)
 +  })
 +
-+  it.each(['missing', 'failure'] as const)('reports history discovery %s when the target never arrives', async (outcome) => {
++  it.each(['missing', 'failure'] as const)('reports a refused history reference with %s cause', async (outcome) => {
 +    const postMessage = vi.fn()
 +    vi.stubGlobal('window', Object.assign(new EventTarget(), {
 +      parent: { postMessage }, location: { origin: 'http://candidate.test' },
@@ -59489,29 +60167,24 @@ index ef041c51b2..41a7300411 100644
 +    vi.stubGlobal('__DSH_WORKSPACE_ROOT__', '/workspace/chat')
 +    vi.stubGlobal('__WANGH_WORKSPACE__', { chatPath: '/c/history' })
 +    const generation = new MutableSource({ id: 1 })
-+    const discovery = Promise.withResolvers<undefined>()
 +    const b = bench({
 +      configureContext: (ctx) => { ctx.provide('connection', { generation, state: new MutableSource(undefined) } as never) },
 +      configureSessions: (sessions) => {
-+        sessions.refresh.mockReturnValue(discovery.promise)
-+        sessions.retain.mockImplementation(() => { throw new Error('sessions.retain: unknown session embedded-history') })
++        sessions.retain.mockImplementation(() => { throw new Error(outcome === 'missing' ? 'history not found' : 'history reference failed') })
 +      },
 +    })
 +    b.sessions.list.set(sessionState([summary('another-history')]))
 +    await setImmediate()
-+    expect(b.sessions.retain).not.toHaveBeenCalled()
-+    if (outcome === 'missing') discovery.resolve(undefined)
-+    else discovery.reject(new Error('native discovery failed'))
 +    await vi.waitFor(() => { expect(postMessage).toHaveBeenCalled() })
 +    expect(postMessage).toHaveBeenCalledExactlyOnceWith({
 +      type: 'wangh:dsh:runtime-state', sessionId: 'embedded-history', ready: false,
-+      error: outcome === 'missing' ? 'sessions.retain: unknown session embedded-history' : 'native discovery failed',
++      error: outcome === 'missing' ? 'history not found' : 'history reference failed',
 +    }, 'http://candidate.test')
 +    expect(b.sessions.create).not.toHaveBeenCalled()
 +    expect(b.sessions.list.listenersSnapshot()).toHaveLength(0)
 +  })
 +
-+  it('withdraws history discovery on disposal while its refresh remains pending', async () => {
++  it('releases history on disposal while its native follow remains pending', async () => {
 +    const postMessage = vi.fn()
 +    vi.stubGlobal('window', Object.assign(new EventTarget(), {
 +      parent: { postMessage }, location: { origin: 'http://candidate.test' },
@@ -59521,19 +60194,22 @@ index ef041c51b2..41a7300411 100644
 +    vi.stubGlobal('__DSH_WORKSPACE_ROOT__', '/workspace/chat')
 +    vi.stubGlobal('__WANGH_WORKSPACE__', { chatPath: '/c/history' })
 +    const generation = new MutableSource({ id: 1 })
-+    const discovery = Promise.withResolvers<undefined>()
++    const opening = Promise.withResolvers<SessionReference['binding']>()
 +    const b = bench({
 +      configureContext: (ctx) => { ctx.provide('connection', { generation, state: new MutableSource(undefined) } as never) },
-+      configureSessions: (sessions) => { sessions.refresh.mockReturnValue(discovery.promise) },
++      configureSessions: (sessions) => {
++        const retain = sessions.retain.getMockImplementation()!
++        sessions.retain.mockImplementation((target, options) => ({ ...retain(target, options), ready: opening.promise }))
++      },
 +    })
-+    expect(b.sessions.list.listenersSnapshot()).toHaveLength(1)
++    expect(b.sessions.retain).toHaveBeenCalledOnce()
 +    await b.ctx.fiber.dispose()
 +    expect(b.sessions.list.listenersSnapshot()).toHaveLength(0)
 +    b.sessions.list.set(sessionState([summary('embedded-history')]))
-+    discovery.reject(new Error('late discovery failure'))
++    opening.resolve(b.sessions.retained[0]!.reference.binding)
 +    await setImmediate()
 +    expect(postMessage).not.toHaveBeenCalled()
-+    expect(b.sessions.retain).not.toHaveBeenCalled()
++    expect(b.sessions.retained[0]!.release).toHaveBeenCalledOnce()
 +  })
 +
 +  it('reports a failed history RPC when reference readiness resolves with an error state', async () => {
@@ -59612,10 +60288,10 @@ index ef041c51b2..41a7300411 100644
 +      )
 +    })
 +    expect(b.sessions.create).not.toHaveBeenCalled()
-+    expect(b.sessions.retain).toHaveBeenCalledWith(sid('embedded-history'), { source: 'mainView' })
++    expect(b.sessions.retain).toHaveBeenCalledWith({ kind: 'session', sessionId: sid('embedded-history') }, { source: 'mainView' })
 +  })
 +
-+  it.each(['create', 'snapshot'] as const)('displays a confirmed draft without requiring its follow snapshot when %s settles last', async (last) => {
++  it.each(['create', 'snapshot'] as const)('displays a draft only after creation and its follow snapshot when %s settles last', async (last) => {
 +    const postMessage = vi.fn<(message: { type: string; sessionId: string; ready?: boolean }, origin: string) => void>()
 +    vi.stubGlobal('window', Object.assign(new EventTarget(), {
 +      parent: { postMessage }, location: { origin: 'http://candidate.test' },
@@ -59642,7 +60318,10 @@ index ef041c51b2..41a7300411 100644
 +    expect(b.sessions.retain).not.toHaveBeenCalled()
 +    b.sessions.list.set(sessionState([summary('embedded-draft', { blank: true })]))
 +    await setImmediate()
-+    expect(b.sessions.retain).toHaveBeenCalledExactlyOnceWith(sid('embedded-draft'), { source: 'workspaceOperation' })
++    expect(b.sessions.retain).toHaveBeenCalledExactlyOnceWith(sid('embedded-draft'), expect.objectContaining({
++      source: 'workspaceOperation',
++    }))
++    expect(b.sessions.retain.mock.calls[0]![1].signal).toBeInstanceOf(AbortSignal)
 +    expect(b.selectPanel).not.toHaveBeenCalled()
 +    expect(postMessage).not.toHaveBeenCalled()
 +
@@ -59654,9 +60333,9 @@ index ef041c51b2..41a7300411 100644
 +      expect(postMessage).not.toHaveBeenCalled()
 +    } else {
 +      created.resolve(sid('embedded-draft'))
-+      await vi.waitFor(() => { expect(postMessage).toHaveBeenCalled() })
-+      expect(b.selectPanel).toHaveBeenCalledOnce()
-+      expect(b.sessions.retained[1]!.reference.binding.session.getSnapshot().openState).toBe('loading')
++      await setImmediate()
++      expect(b.selectPanel).not.toHaveBeenCalled()
++      expect(postMessage).not.toHaveBeenCalled()
 +    }
 +
 +    b.sessions.openingState = 'open'
@@ -59684,23 +60363,25 @@ index ef041c51b2..41a7300411 100644
 +    vi.stubGlobal('__WANGH_WORKSPACE__', { chatPath: '/' })
 +    const generation = new MutableSource({ id: 1 })
 +    const opened = Promise.withResolvers<undefined>()
++    let recovering = false
 +    const b = bench({
 +      sessions: sessionState([summary('reconnected-draft', { blank: true })]),
 +      configureContext: (ctx) => { ctx.provide('connection', { generation, state: new MutableSource(undefined) } as never) },
 +      configureSessions: (sessions) => {
-+        sessions.openingState = 'loading'
 +        const retain = sessions.retain.getMockImplementation()!
 +        sessions.retain.mockImplementation((target, options) => {
 +          const reference = retain(target, options)
-+          return { ...reference, ready: opened.promise.then(() => reference.binding) }
++          return recovering ? { ...reference, ready: opened.promise.then(() => reference.binding) } : reference
 +        })
 +      },
 +    })
 +    await vi.waitFor(() => { expect(postMessage).toHaveBeenCalled() })
-+    expect(b.sessions.retained[1]!.reference.binding.session.getSnapshot().openState).toBe('loading')
++    expect(b.sessions.retained[1]!.reference.binding.session.getSnapshot().openState).toBe('open')
 +    expect(b.sessions.create).toHaveBeenCalledOnce()
 +    postMessage.mockClear()
 +
++    recovering = true
++    b.sessions.openingState = 'loading'
 +    generation.set({ id: 2 })
 +    await setImmediate()
 +    expect(postMessage).not.toHaveBeenCalled()
@@ -61339,6 +62020,100 @@ index ca89f370fe..f682321667 100644
    /** Project visible callable tools onto the generated PTC mode SDK contract. */
    private sdkSchemas(scope?: ScopeKey): ToolSdkSchema[] {
      return [...this.view(scope).visible.values()]
+diff --git a/packages/extensions/cordis-client-runner/src/client/api-catalog.ts b/packages/extensions/cordis-client-runner/src/client/api-catalog.ts
+index 13adbfde3e..1fdfc2b397 100644
+--- a/packages/extensions/cordis-client-runner/src/client/api-catalog.ts
++++ b/packages/extensions/cordis-client-runner/src/client/api-catalog.ts
+@@ -185,7 +185,7 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
+       {
+         signature: 'retain(target: SessionTarget, options: SessionRetainOptions): SessionReference',
+         description: 'Retain an exact Client generation and start its shared initial history opening.',
+-        parameters: [{ name: 'target', description: 'known identity or durable direct-parent address.' }, { name: 'options', description: 'required consumer source and optional independent waiter cancellation.' }],
++        parameters: [{ name: 'target', description: 'known identity or explicit address validated by the Host during history opening.' }, { name: 'options', description: 'required consumer source and optional independent waiter cancellation.' }],
+         returns: 'an owned reference immediately; await `reference.ready` when the initial open attempt must settle first.',
+       },
+       {
+@@ -338,7 +338,7 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
+       {
+         signature: 'openSession(target: SessionTarget): void',
+         description: 'Select a Session and show its Conversation as one UI navigation action.',
+-        parameters: [{ name: 'target', description: 'known Session identity or durable direct-parent subagent address to display.' }],
++        parameters: [{ name: 'target', description: 'known Session identity or explicit ordinary/direct-parent address to display.' }],
+       },
+       {
+         signature: 'openWorkspace(workspaceId: WorkspaceId, beforeOpen?: (sessionId: SessionId) => void): Promise<void>',
+@@ -442,10 +442,10 @@ export const EVENT_API: readonly EventApiEntry[] = [
+   {
+     name: 'connection/reset',
+     mode: 'emit',
+-    signature: '\'connection/reset\'(): void',
++    signature: '\'connection/reset\'(reason?: ConnectionResetReason): void',
+     summary: 'A connection generation was established.',
+-    description: 'A connection generation was established. Wire-derived caches must repull; long-lived streams own their own resume and baseline lifecycle.',
+-    parameters: [],
++    description: 'A connection generation was established. Wire-derived caches must repull unless their authority-scoped data permits planned retarget reuse. Long-lived streams own their own resume and baseline lifecycle.',
++    parameters: [{ name: 'reason', description: 'planned retarget or connection recovery; omitted reasons require invalidation.' }],
+   },
+   {
+     name: 'locale/change',
+@@ -545,7 +545,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
+   },
+   {
+     name: 'ConnectionHandle',
+-    declaration: 'export interface ConnectionHandle {\n    readonly isLoopback: boolean;\n    readonly generation: ConnectionGenerationState;\n    readonly state: ConnectionStateSource;\n    readonly rpc: ClientConnectionRpc;\n    reconnect(): void;\n    registerGenerationSource(source: ConnectionGenerationSource): () => void;\n    start(sinks: ConnectionSinks, config?: ConnectionRecoveryConfig): ConnectionLoop;\n}',
++    declaration: 'export interface ConnectionHandle {\n    readonly isLoopback: boolean;\n    readonly generation: ConnectionGenerationState;\n    readonly state: ConnectionStateSource;\n    readonly rpc: ClientConnectionRpc;\n    reconnect(reason?: Exclude<ConnectionResetReason, \'connected\'>): void;\n    registerGenerationSource(source: ConnectionGenerationSource): () => void;\n    start(sinks: ConnectionSinks, config?: ConnectionRecoveryConfig): ConnectionLoop;\n}',
+   },
+   {
+     name: 'ConnectionHostInfo',
+@@ -559,6 +559,10 @@ export const TYPE_API: readonly TypeApiEntry[] = [
+     name: 'ConnectionRecoveryConfig',
+     declaration: 'export interface ConnectionRecoveryConfig {\n    backoffBaseMs?: number;\n    backoffFactor?: number;\n    backoffMaxMs?: number;\n    generationReadyWarnMs?: number;\n    generationReadyTimeoutMs?: number;\n}',
+   },
++  {
++    name: 'ConnectionResetReason',
++    declaration: 'export type ConnectionResetReason = \'connected\' | \'reconnected\' | \'embedded-target\';',
++  },
+   {
+     name: 'ConnectionRpcFailure',
+     declaration: 'export interface ConnectionRpcFailure {\n    readonly code: string;\n    readonly message: string;\n    readonly details: object;\n}',
+@@ -569,7 +573,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
+   },
+   {
+     name: 'ConnectionSinks',
+-    declaration: 'export interface ConnectionSinks {\n    onConnected?: (host: ConnectionHostInfo) => void;\n    onStateChange?: (state: ConnectionState) => void;\n    onReconnectRequested?: () => void;\n}',
++    declaration: 'export interface ConnectionSinks {\n    onConnected?: (host: ConnectionHostInfo, reason: ConnectionResetReason) => void;\n    onStateChange?: (state: ConnectionState) => void;\n    onReconnectRequested?: () => void;\n}',
+   },
+   {
+     name: 'ConnectionState',
+@@ -835,6 +839,10 @@ export const TYPE_API: readonly TypeApiEntry[] = [
+     name: 'ScopeStandardProps',
+     declaration: 'export type ScopeStandardProps<S extends SlotScope> = (S extends \'session\' ? SessionStandardProps : S extends \'session-maybe\' ? SessionMaybeStandardProps : object) & GlobalStandardProps;',
+   },
++  {
++    name: 'SessionAddress',
++    declaration: 'export type SessionAddress = {\n    readonly kind: \'session\';\n    readonly sessionId: SessionId;\n} | {\n    readonly kind: \'subagent\';\n    readonly parentSessionId: SessionId;\n    readonly childSessionId: SessionId;\n    readonly mode: \'one-shot\' | \'continuable\' | \'unknown\';\n};',
++  },
+   {
+     name: 'SessionAreaProps',
+     declaration: 'export interface SessionAreaProps {\n    readonly session?: SlotScopeTargetMap[keyof SlotScopeTargetMap & \'session\'] | undefined;\n    empty?: (() => ReactNode) | undefined;\n    children: ReactNode;\n}',
+@@ -909,7 +917,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
+   },
+   {
+     name: 'SessionSnapshot',
+-    declaration: 'export interface SessionSnapshot {\n    readonly sessionId: SessionId;\n    readonly pendingSubmissions: readonly PendingSubmission[];\n    readonly running: boolean;\n    readonly subagent: {\n        readonly address: SubagentAddress;\n        readonly parentAvailable?: boolean;\n    } | null;\n    readonly removed: boolean;\n    readonly openState: OpenState;\n    readonly openError: RemoteFailure | null;\n    readonly hasMore: boolean;\n    readonly loadingOlder: boolean;\n    readonly promptError: PromptError | null;\n    readonly blank: boolean;\n    readonly lastAgentError: string | null;\n    readonly promptAttempted: boolean;\n    readonly awaitingFirstTurn: boolean;\n}',
++    declaration: 'export interface SessionSnapshot {\n    readonly sessionId: SessionId;\n    readonly pendingSubmissions: readonly PendingSubmission[];\n    readonly running: boolean;\n    readonly serverClock?: {\n        readonly serverTime: number;\n        readonly monotonicTime: number;\n    };\n    readonly subagent: {\n        readonly address: SubagentAddress;\n        readonly parentAvailable?: boolean;\n    } | null;\n    readonly removed: boolean;\n    readonly openState: OpenState;\n    readonly openError: RemoteFailure | null;\n    readonly hasMore: boolean;\n    readonly loadingOlder: boolean;\n    readonly promptError: PromptError | null;\n    readonly blank: boolean;\n    readonly lastAgentError: string | null;\n    readonly promptAttempted: boolean;\n    readonly awaitingFirstTurn: boolean;\n}',
+   },
+   {
+     name: 'SessionStandardProps',
+@@ -917,7 +925,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
+   },
+   {
+     name: 'SessionTarget',
+-    declaration: 'export type SessionTarget = SessionId | SubagentAddress;',
++    declaration: 'export type SessionTarget = SessionId | Extract<SessionAddress, {\n    kind: \'session\';\n}> | SubagentAddress;',
+   },
+   {
+     name: 'SlotComponent',
 diff --git a/packages/extensions/cordis-client-runner/src/client/index.ts b/packages/extensions/cordis-client-runner/src/client/index.ts
 index 25fb48fe3d..0df1affa13 100644
 --- a/packages/extensions/cordis-client-runner/src/client/index.ts
@@ -68479,6 +69254,22 @@ index 6b362b187d..9af3bbace5 100644
    const paths = anchors.map(anchor => createRequire(anchor).resolve.paths(name) ?? [])
    for (let depth = 0; depth < Math.max(...paths.map(search => search.length)); depth++) {
      for (const search of paths) {
+diff --git a/packages/test-support/client-runtime/src/sessions.ts b/packages/test-support/client-runtime/src/sessions.ts
+index ccfa899ffc..1a10e42642 100644
+--- a/packages/test-support/client-runtime/src/sessions.ts
++++ b/packages/test-support/client-runtime/src/sessions.ts
+@@ -700,8 +700,9 @@ export class TestSessions implements ISessions {
+   }
+ 
+   private resolveTarget(target: SessionTarget): SessionId {
+-    const id = typeof target === 'string' ? target : target.childSessionId
+-    if (typeof target !== 'string') {
++    const id = typeof target === 'string' ? target
++      : 'kind' in target ? target.sessionId : target.childSessionId
++    if (typeof target !== 'string' && !('kind' in target)) {
+       this.addresses.set(id, target)
+     }
+     this.require(id)
 diff --git a/packages/typert/generator/src/tsdown-plugin.ts b/packages/typert/generator/src/tsdown-plugin.ts
 index dedfd366e9..a85f384b58 100644
 --- a/packages/typert/generator/src/tsdown-plugin.ts

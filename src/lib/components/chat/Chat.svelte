@@ -40,6 +40,7 @@
 	let mounted = false;
 	let destroyed = false;
 	let navigationId: string | undefined;
+	let pendingChatNavigation: symbol | null = null;
 	let chatLoad: AbortController | null = null;
 	let pendingMovedWorkspace: DshWorkspaceBinding | null = null;
 	const workspaceSelection = new DshDraftWorkspaceSelection({
@@ -229,6 +230,25 @@
 		void initNewChat({ fresh: true });
 	}
 
+	function openChat(event: Event) {
+		const id = (event as CustomEvent<{ id?: unknown }>).detail?.id;
+		if (typeof id !== 'string' || !id.trim()) return;
+		event.preventDefault();
+		const navigation = Symbol();
+		pendingChatNavigation = navigation;
+		// Open the resident conversation while SvelteKit loads its route module.
+		void navigate(id, '');
+		void goto(`/c/${encodeURIComponent(id)}`).catch(error => {
+			if (destroyed || pendingChatNavigation !== navigation) return;
+			console.error('Could not navigate to conversation', error);
+			toast.error($i18n.t('Could not open conversation'));
+			navigationId = undefined;
+			void navigate(chatIdProp.trim(), $page.url.search);
+		}).finally(() => {
+			if (pendingChatNavigation === navigation) pendingChatNavigation = null;
+		});
+	}
+
 	function folderDeleted(event: Event) {
 		const folderId = (event as CustomEvent<{ folderId?: unknown }>).detail?.folderId;
 		if (typeof folderId !== 'string' ||
@@ -304,7 +324,9 @@
 		if ($mobile) showControls.set(false);
 		showArtifacts.set(false);
 		navigationId = '';
-		if ($page.url.pathname !== '/') await goto('/', { replaceState: true, noScroll: true, keepFocus: true });
+		const routePending = pendingChatNavigation !== null;
+		pendingChatNavigation = null;
+		if ($page.url.pathname !== '/' || routePending) await goto('/', { replaceState: true, noScroll: true, keepFocus: true });
 		await tick();
 	}
 
@@ -353,6 +375,7 @@
 	onMount(() => {
 		restoreHomeDraft = !chatIdProp && window.location.pathname === '/';
 		window.addEventListener('wangh:new-chat', newChat);
+		window.addEventListener('wangh:open-chat', openChat);
 		window.addEventListener('wangh:folder-selected', selectFolder);
 		window.addEventListener('wangh:folder-deleted', folderDeleted);
 		window.addEventListener(CHAT_FOLDER_MOVED_EVENT, chatFolderMoved);
@@ -367,6 +390,7 @@
 		mounted = true;
 		return () => {
 			window.removeEventListener('wangh:new-chat', newChat);
+			window.removeEventListener('wangh:open-chat', openChat);
 			window.removeEventListener('wangh:folder-selected', selectFolder);
 			window.removeEventListener('wangh:folder-deleted', folderDeleted);
 			window.removeEventListener(CHAT_FOLDER_MOVED_EVENT, chatFolderMoved);

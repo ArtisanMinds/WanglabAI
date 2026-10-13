@@ -3917,7 +3917,7 @@ async def _select_initial_context_model(
         )
     resolved_effort = str(selected.get("reasoningEffort") or "").strip()
     if resolved_effort:
-        _remember_reasoning_effort(user, model_id, resolved_effort)
+        await asyncio.to_thread(_remember_reasoning_effort, user, model_id, resolved_effort)
     return selected
 
 
@@ -4422,8 +4422,8 @@ def _filter_scoped_json_response(
     path: str,
     body: bytes,
     context: DshChatContext,
-) -> Optional[bytes]:
-    """Limit list/search/workspace projections to the bound chat session."""
+) -> Optional[dict]:
+    """Decode and scope directory rows before projecting their public values."""
 
     normalized = path.strip("/")
     if normalized not in {
@@ -4489,11 +4489,7 @@ def _filter_scoped_json_response(
             value["archivedSessionIds"] = [
                 item_id for item_id in archived if str(item_id) in allowed
             ]
-    filtered = json.dumps(payload, ensure_ascii=True, separators=(",", ":")).encode(
-        "utf-8"
-    )
-    rewritten = _rewrite_public_agent_preset_fields(filtered, context)
-    return rewritten if rewritten is not None else filtered
+    return payload
 
 
 def _remember_scoped_rpc_response(
@@ -7965,10 +7961,14 @@ async def _proxy_http_request(
         body = await upstream.read()
         upstream.release()
         filtered = _filter_scoped_json_response(path, body, context)
+        if filtered is not None:
+            await asyncio.to_thread(_project_native_model_wire, filtered, request, user, context)
+            _project_public_agent_preset_fields(filtered, context)
+            body = json.dumps(filtered, ensure_ascii=True, separators=(",", ":")).encode()
         headers["Cache-Control"] = "private, no-store"
         headers["Content-Type"] = content_type
         return Response(
-            content=filtered if filtered is not None else body,
+            content=body,
             status_code=upstream.status,
             headers=headers,
         )

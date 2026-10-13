@@ -13,7 +13,9 @@ import { TextPreview } from '../src/client/TextPreview.tsx'
 import type { DocumentBodyOwner } from '../src/client/document/contract.ts'
 import { textFace } from '../src/client/face.ts'
 import { HtmlBody } from '../src/client/html/HtmlBody.tsx'
-import type { HtmlBodyProps } from '../src/client/html/HtmlBody.tsx'
+import type { LoadedHtmlBodyProps as HtmlBodyProps } from '../src/client/html/HtmlBody.tsx'
+import { LoadingIndicator } from '../src/client/LoadingIndicator.tsx'
+import { createReadHtmlRelative } from '../src/client/html/read-relative.ts'
 import { htmlBodyDefinition } from '../src/client/html/index.ts'
 import { en } from '../src/client/html/locales.ts'
 import { ADDRESS, ABSOLUTE_PATH, SESSION, TAB_ID, documentSlots, harness } from './fixtures.client.ts'
@@ -45,6 +47,8 @@ afterEach(() => {
 function props(text = '<p>hello</p>'): HtmlBodyProps {
   const signal = new AbortController().signal
   return {
+    loading: <LoadingIndicator label={en.loading} />,
+    createReadRelative: createReadHtmlRelative,
     useInteractivePreview: select => select(true),
     resourceAddress: 'dsh-resource://file/session/html/index.html',
     content: { kind: 'bytes', data: utf8(text) },

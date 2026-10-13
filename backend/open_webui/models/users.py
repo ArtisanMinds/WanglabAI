@@ -1004,10 +1004,13 @@ class UsersTable:
             normalized_effort = str(effort or "").strip()
             if not normalized_model:
                 return UserModel.model_validate(user)
+            previous_preferences = dict(preferences)
             if normalized_effort:
                 preferences[normalized_model] = normalized_effort
             else:
                 preferences.pop(normalized_model, None)
+            if preferences == previous_preferences:
+                return UserModel.model_validate(user)
             wangh["reasoning_efforts"] = preferences
             settings["wangh"] = wangh
             user.settings = settings

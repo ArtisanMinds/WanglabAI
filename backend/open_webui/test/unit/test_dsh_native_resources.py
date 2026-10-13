@@ -112,6 +112,73 @@ def upstream(body=b'', status=200, etag='"source"'):
         content=SimpleNamespace(iter_chunked=lambda _: chunks(body)), release=Mock())
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize('method', ['list', 'search'])
+@pytest.mark.parametrize('projection_kind', ['sequenced', 'cached'])
+async def test_session_directory_projects_owned_model_before_publishing_its_watermark(
+    monkeypatch, method, projection_kind,
+):
+    context = dsh_web.DshChatContext('chat', {}, {
+        'harness_session_id': 'mine', 'user_id': 'owner',
+        'context_state': {'agent_preset': 'standard', 'agent_mode': 'custom-mode'},
+    })
+    args = {'query': 'fixture'} if method == 'search' else {}
+    incoming = json.dumps({'type': 'client-request', 'rpcId': 'directory',
+        'method': f'session/{method}', 'payload': {'args': {'request': args}}}).encode()
+    async def receive():
+        return {'type': 'http.request', 'body': incoming}
+    request = Request({'type': 'http', 'method': 'POST', 'scheme': 'http',
+        'path': f'/api/session/{method}', 'query_string': b'', 'headers': []}, receive)
+    model = {'id': 'gpt-4o-mini', 'name': 'Acceptance Chat', 'catalogProvider': 'openai',
+        'catalogModelId': 'gpt-4o-mini', 'info': {'meta': {'tags': [{'name': 'OpenAI'}]}}}
+    selected = {'provider': dsh_web.managed_dsh_provider_name('gpt-4o-mini'),
+        'model': 'gpt-4o-mini'}
+    projection = {'kind': projection_kind, 'asOfSeq': 3, 'values': {
+        'modelSelection': {'next': selected, 'lastUsed': None}, 'agentPreset': 'standard'}}
+    native = json.dumps({'rpcId': 'directory', 'result': {'ok': True, 'value': {
+        'items': [{'sessionId': 'mine', 'projections': projection},
+            {'sessionId': 'unrelated', 'projections': projection}], 'hasMore': False,
+    }}}).encode()
+    source = SimpleNamespace(status=200, headers={'content-type': 'application/json'},
+        read=AsyncMock(return_value=native), release=Mock())
+    transport = SimpleNamespace(request=AsyncMock(return_value=source))
+    target = dsh_web.DshProxyTarget('http://worker/agent', {}, {}, 'shared-dsh', 'default', False)
+    monkeypatch.setattr(dsh_web, '_resolve_target', AsyncMock(return_value=target))
+    monkeypatch.setattr(dsh_web, '_get_proxy_session', AsyncMock(return_value=transport))
+    sync = AsyncMock(side_effect=AssertionError('Directory reads must not synchronize models'))
+    monkeypatch.setattr(dsh_web, '_ensure_model_catalog', sync)
+    request_thread = threading.get_ident()
+    lookup_threads = []
+    def catalog(*_args, **_kwargs):
+        lookup_threads.append(threading.get_ident())
+        return {'gpt-4o-mini': model}
+    lookup = Mock(side_effect=catalog)
+    monkeypatch.setattr(dsh_web, '_authorized_model_catalog', lookup)
+    original_loads = json.loads
+    decoded_bodies = []
+    def loads(value, *args, **kwargs):
+        decoded_bodies.append(value)
+        return original_loads(value, *args, **kwargs)
+    monkeypatch.setattr(dsh_web.json, 'loads', loads)
+
+    response = await dsh_web._proxy_http(request, f'api/session/{method}',
+        SimpleNamespace(id='owner'), context=context)
+    result = original_loads(response.body)['result']['value']
+    assert [item['sessionId'] for item in result['items']] == ['mine']
+    assert result['hasMore'] is False
+    carried = result['items'][0]['projections']
+    assert carried['kind'] == projection_kind and carried['asOfSeq'] == 3
+    assert carried['values']['modelSelection'] == {
+        'next': {'provider': 'wanglab-group-openai', 'model': 'gpt-4o-mini'}, 'lastUsed': None}
+    assert carried['values']['agentPreset'] == 'custom-mode'
+    assert selected['provider'] == dsh_web.managed_dsh_provider_name('gpt-4o-mini')
+    lookup.assert_called_once()
+    assert lookup_threads[0] != request_thread
+    assert decoded_bodies.count(native.decode('utf-8')) == 1
+    sync.assert_not_awaited()
+    source.release.assert_called_once()
+
+
 def test_native_model_incremental_projection_matches_the_catalog(monkeypatch):
     catalog = {'public': {'id': 'public'}}
     lookup = Mock(return_value=catalog)

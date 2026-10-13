@@ -15,11 +15,12 @@ import type { SessionBinding, SessionListState } from '../sessions/service.ts'
 import type { SessionFace } from './session.ts'
 import type { ObservableSnapshot } from '@deepseek-ai/dsh-client-store'
 import type { SessionReferenceSource } from '../index.ts'
+import type { SessionAddress } from '../../types.ts'
 
 export type { AgentContext } from '../scope.ts'
 
-/** Known Session identity or durable direct-parent subagent address; an address owns no lifetime. */
-export type SessionTarget = SessionId | SubagentAddress
+/** Known Session identity or explicit ordinary/direct-parent address; an address owns no lifetime. */
+export type SessionTarget = SessionId | Extract<SessionAddress, { kind: 'session' }> | SubagentAddress
 
 /** One independent use of an exact Client generation, without Host Agent ownership. */
 export interface SessionReference extends Disposable {
@@ -51,7 +52,7 @@ export interface ISessions {
   readonly list: ObservableSnapshot<SessionListState>
   /**
    * Retain an exact Client generation and start its shared initial history opening.
-   * @param target - known identity or durable direct-parent address.
+   * @param target - known identity or explicit address validated by the Host during history opening.
    * @param options - required consumer source and optional independent waiter cancellation.
    * @returns an owned reference immediately; await `reference.ready` when the initial open attempt must settle first.
    */

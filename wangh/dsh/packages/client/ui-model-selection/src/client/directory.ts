@@ -78,7 +78,7 @@ export class ModelDirectory {
    * Ensure the Host generation's shared available catalog is loaded.
    * @returns the fresh directory value.
    */
-  async load(force = false): Promise<ModelDirectoryState> {
+  async load(force: boolean = false): Promise<ModelDirectoryState> {
     this.assertAvailable()
     if (force) await this.catalog.reload()
     else await this.catalog.load()

@@ -129,12 +129,14 @@ export class SessionManager {
 
   /**
    * Resolve an acquisition target without materializing a Session.
-   * @param target - known identity or durable direct-parent address.
+   * @param target - known identity or explicit ordinary/direct-parent address.
    * @returns the resolved identity with its explicit or catalog-derived history route installed.
    */
   resolveTarget(target: SessionTarget): SessionId {
-    const id = typeof target === 'string' ? target : target.childSessionId
-    const address = typeof target === 'string' ? this.subagentAddress(id) : target
+    const id = typeof target === 'string' ? target
+      : 'kind' in target ? target.sessionId : target.childSessionId
+    const address = typeof target === 'string' ? this.subagentAddress(id)
+      : 'kind' in target ? undefined : target
     if (typeof target === 'string'
       && !this.sessions.has(id)
       && !this.summaries.some(summary => summary.sessionId === id)

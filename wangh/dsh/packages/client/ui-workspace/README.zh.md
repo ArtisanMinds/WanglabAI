@@ -69,11 +69,11 @@ Session 行渲染运行时的实时 `pendingInteraction` 分类：审批显示**
 
 -----
 
-`ctx.uiWorkspace.openSession(target)` 会同步替换其拥有的 `mainView` reference，并让主区域返回 Conversation，而不等待 `reference.ready`，因此历史加载会显示在已经选中的 Session 视图内。目标可以是已知 Session id，也可以是持久的直接父子 subagent 地址；显式地址不要求预先加载 parent catalog。`openWorkspace(id, beforeOpen?)` 仅在请求未被后续导航替代时打开结果；新会话使用 `openWorkspace`。`forkSession(id)` 创建子会话，不导航，也不替代尚未完成的导航。可选的同步准备回调在目标被 retain 后执行，并且仅对仍有效的 Workspace 请求执行，因此过期请求不会搬移 composer 草稿。后续导航或 owner 释放会阻止晚到的 UI 提交，但不取消底层 Session 创建。启动恢复会 retain 主 reference，不改变已选面板，也不取消后续导航。归档主 Session 会释放其 reference 并清除主选择。选择失败时保留当前全局面板。Session 行读取 `usePanelInfo`，在全局面板活跃时不显示 Session 选中样式；仅把焦点移到搜索框或目录选择器不会离开该面板。
+`ctx.uiWorkspace.openSession(target)` 会同步替换其拥有的 `mainView` reference，并让主区域返回 Conversation，而不等待 `reference.ready`，因此历史加载会显示在已经选中的 Session 视图内。目标可以是已知 Session id、显式普通地址或持久的直接父子 subagent 地址；显式地址不要求预先加载 catalog。`openWorkspace(id, beforeOpen?)` 仅在请求未被后续导航替代时打开结果；新会话使用 `openWorkspace`。`forkSession(id)` 创建子会话，不导航，也不替代尚未完成的导航。可选的同步准备回调在目标被 retain 后执行，并且仅对仍有效的 Workspace 请求执行，因此过期请求不会搬移 composer 草稿。后续导航或 owner 释放会阻止晚到的 UI 提交，但不取消底层 Session 创建。启动恢复会 retain 主 reference，不改变已选面板，也不取消后续导航。归档主 Session 会释放其 reference 并清除主选择。选择失败时保留当前全局面板。Session 行读取 `usePanelInfo`，在全局面板活跃时不显示 Session 选中样式；仅把焦点移到搜索框或目录选择器不会离开该面板。
 
 导航和启动恢复通过所选 Session 的 `follow` 获取投影，不会另行刷新该 Session 或其父会话的投影。
 
-嵌入式历史页面在持久化 Session 尚未被发现时等待原生目录加载；目标目录行到达后立即直接打开，即使共享列表刷新仍未结束。Session Controller 在首个快照之后后台激活 Agent。刷新完成后仍未找到该 Session 或刷新失败时，保留打开失败的行为；请求被替代或所属上下文销毁时移除目录发现监听器。对于尚未创建的草稿，Host 目录发布后会先获取临时 `workspaceOperation` 引用，同时等待原有创建请求完成模型初始化。确认创建成功后，主视图获取同一个 Session 并向宿主确认可展示，无需等待首个 `follow` 快照；原生历史状态与 composer 的提交检查保持不变。已知的 follow 失败会阻止确认，请求被替代或所属上下文销毁时会释放临时引用。目录未提前发布时，仍在创建完成后打开。已有历史与重连仅在成功取得原生快照后确认，打开失败时报告 RPC 错误码和消息。
+嵌入式历史页面立即打开 Host 提供的普通 Session 显式地址，原生目录发现独立继续。Session Controller 在首个快照之后后台激活 Agent。原生 follow 校验存在性与所有权；请求被替代或所属上下文销毁时释放保留的引用。尚未创建的草稿在推送载体连接期间并行发起 HTTP 创建，并等待当前连接 generation 后再 retain。Host 目录发布后会先获取临时 `workspaceOperation` 引用，同时等待原有创建请求完成模型初始化。创建成功且首个 `follow` 快照成功到达后，主视图才获取同一个 Session，并在原生投影可用时向宿主确认可展示。请求被替代或所属上下文销毁时会释放临时引用，包括 follow 尚未完成的情形。目录未提前发布时，仍在创建完成后打开。草稿、已有历史与重连仅在原生历史成功打开后确认，打开失败时报告 RPC 错误码和消息。
 
 新建会话尝试获取列表中第一个符合条件的空白会话；启动恢复尝试已保存的空白会话。若该写锁被占用，导航直接新建 Session，不再尝试其他空白会话。其他获取错误会中止请求：显式新建会话或在 hero 中选择工作区时，失败以短暂提示展示，引用 Host 的错误码和消息（例如 preset 挂载失败），非 Host 拒绝的失败则显示其自身消息；已被后续导航或 owner 销毁取代的请求不弹提示，启动恢复仍只报告到控制台。已释放的空白会话被复用时保留 slash 命令状态。后续导航会取消尚未完成的启动选择。
 

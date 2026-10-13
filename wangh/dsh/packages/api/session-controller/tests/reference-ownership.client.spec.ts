@@ -62,6 +62,32 @@ describe('Client reference sources', () => {
     stop()
   })
 
+  it('opens an explicit ordinary address without adding an uncatalogued identity to the list', async ({ mock, start }) => {
+    const b = await bench(mock, start, false)
+    using reference = b.svc.retain({ kind: 'session', sessionId: ID }, { source: viewSource })
+    const binding = await reference.ready
+    expect(binding.session.getSnapshot().openState).toBe('open')
+    expect(mock.log.requests(FOLLOW)).toHaveLength(1)
+    expect(b.svc.list.getSnapshot().ids).not.toContain(ID)
+    using second = b.svc.retain(ID, { source: workSource })
+    expect(await second.ready).toBe(binding)
+    expect(mock.log.requests(FOLLOW)).toHaveLength(1)
+  })
+
+  it('keeps a refused explicit ordinary address in the native opening error state', async ({ mock, start }) => {
+    const b = await bench(mock, start, false)
+    mock.stream(FOLLOW, followScript(() => Promise.reject(
+      new RemoteError('session/not-found', 'address unavailable', { sessionId: ID }),
+    )))
+    using reference = b.svc.retain({ kind: 'session', sessionId: ID }, { source: viewSource })
+    const binding = await reference.ready
+    expect(binding.session.getSnapshot().openState).toBe('error')
+    expect(binding.session.getSnapshot().openError?.code).toBe('session/not-found')
+    expect(b.svc.list.getSnapshot().ids).not.toContain(ID)
+    reference.release()
+    expect(() => b.svc.retain(ID, { source: viewSource })).toThrow('unknown session')
+  })
+
   it('shares initial opening while exposing independent source contributions before the await', async ({ mock, start }) => {
     const b = await bench(mock, start)
     const opening = Promise.withResolvers<Awaited<HistoryAnswer>>()
