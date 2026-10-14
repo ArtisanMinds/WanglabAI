@@ -3,12 +3,11 @@
  *
  * One `TabOccurrence` per open record, keyed by (session, tab id): where the
  * tab was navigated to, an abort signal spanning the record's life, and the
- * actions the tab may take on itself. Holding a record also pins its address in
- * the resource model, so switching tabs unmounts a body without dropping its
- * content.
+ * actions the tab may take on itself. First visibility pins its address in the
+ * resource model until the occurrence ends, so switching tabs preserves content.
  *
  * `sync` reconciles occurrences against one session's layout after every
- * commit: a record that appeared is pinned, one that vanished (closed, or its
+ * commit: a visible record is pinned once, one that vanished (closed, or its
  * open undone) is aborted and dropped. A record restored by undo is a new
  * occurrence and is fetched again if the resource model already let it go. The
  * controller syncs each session from that session's adopted store on every
@@ -54,7 +53,7 @@ export interface TabOccurrence {
   readonly id: SidebarRightOccurrenceId
   readonly sessionId: SessionId
   readonly tabId: TabId
-  /** Aborted when the record disappears or this package unloads. */
+  /** Aborted when the record disappears, its owning Session surface is released, or this package unloads. */
   readonly signal: AbortSignal
   /** The latest navigation aimed at the record; `set` on every `navigate`. */
   readonly navigation: SnapshotStore<SidebarRightTabNavigation>
@@ -79,7 +78,7 @@ export class TabDomain {
 
   /**
    * @param navigator - where tab actions go, aimed at the tab's session; the navigation controller.
-   * @param pin - `ctx.resources.pin`, called once per occurrence at its first sync.
+   * @param pin - `ctx.resources.pin`, called once per occurrence on first visibility.
    */
   constructor(
     private readonly navigator: SidebarRightNavigator,
@@ -93,8 +92,9 @@ export class TabDomain {
    * record runs the types' cleanup, which writes their stores.
    * @param sessionId - the session whose layout committed.
    * @param layout - that session's layout as committed.
+   * @param active - whether this Session may prepare visible resource content.
    */
-  sync(sessionId: SessionId, layout: LayoutState): void {
+  sync(sessionId: SessionId, layout: LayoutState, active: boolean): void {
     const held = this.session(sessionId)
     for (const [tabId, occurrence] of held) {
       if (layout.tabs[tabId] !== undefined) continue
@@ -105,10 +105,18 @@ export class TabDomain {
       const occurrence = held.get(tab.id) ?? this.hold(sessionId, tab.id, { address: tab.contentId, params: undefined, revision: 0 })
       const pane = findTabPane(layout, tab.id)
       occurrence.paneId = pane.host === 'dock' ? pane.id : undefined
-      if (occurrence.pinned) continue
+      if (occurrence.pinned || !active || (pane.host !== 'float' && (!layout.expanded || pane.activeTabId !== tab.id))) continue
       occurrence.pinned = true
       this.pin(occurrence.navigation.getSnapshot().address, occurrence.signal)
     }
+  }
+
+  /** Release one unmounted Session's resources; its saved layout remains owned by the store. */
+  forget(sessionId: SessionId): void {
+    const held = this.bySession.get(sessionId)
+    if (held === undefined) return
+    this.bySession.delete(sessionId)
+    for (const occurrence of held.values()) occurrence.controller.abort()
   }
 
   /**

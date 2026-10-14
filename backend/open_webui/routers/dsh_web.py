@@ -9637,6 +9637,49 @@ async def _client_to_upstream(
     workspace_path_authorizer=None,
 ) -> None:
     watchers: dict[str, asyncio.Task] = {}
+
+    async def run_workspace_watch(frame, authorize_path):
+        stream_id = frame["streamId"]
+        task = asyncio.current_task()
+
+        def active():
+            return (watchers.get(stream_id) is task and not task.cancelling()
+                and streams.streams.get(stream_id) == "workspaceFiles/changes")
+
+        try:
+            if authorize_path:
+                scoped_frame = await workspace_path_authorizer(frame)
+                if not active():
+                    return
+                # Replace the reservation only after fresh scope discovery. No
+                # await separates release/admission, so IDs and limits stay bound.
+                streams.close_stream(stream_id)
+                try:
+                    allowed = (isinstance(scoped_frame, dict)
+                        and scoped_frame.get("type") == "open"
+                        and scoped_frame.get("streamId") == stream_id
+                        and scoped_frame.get("endpoint") == "workspaceFiles/changes"
+                        and streams.admit(scoped_frame))
+                except (TypeError, ValueError):
+                    allowed = False
+                if not allowed:
+                    await websocket.close(code=1008, reason="session is not bound to this chat")
+                    return
+                frame = scoped_frame
+            if active():
+                await workspace_watch(frame)
+        except asyncio.CancelledError:
+            raise
+        except Exception as error:
+            if not active():
+                return
+            log.info("Workspace resource watch ended: %s", error)
+            await websocket.send_json({"type": "error", "streamId": stream_id,
+                "error": {"code": "workspace-file/watch-unsupported",
+                    "message": "Workspace watch is unavailable",
+                    "details": {"path": frame["payload"]["args"]["path"]}}})
+            streams.close_stream(stream_id)
+
     try:
         while True:
             message = await websocket.receive()
@@ -9646,15 +9689,23 @@ async def _client_to_upstream(
                 if streams is not None:
                     try:
                         frame = json.loads(message["text"])
+                        admission_frame = frame
+                        authorize_path = False
                         if (isinstance(frame, dict) and frame.get("type") == "open"
                             and frame.get("endpoint") == "workspaceFiles/changes"
                             and workspace_path_authorizer is not None):
                             payload = frame.get("payload")
                             args = payload.get("args") if isinstance(payload, dict) else None
                             args = args if isinstance(args, dict) else {}
-                            if not workspace_path_allowed(context.workspace_root, args.get("path")):
-                                frame = await workspace_path_authorizer(frame)
-                        allowed = streams.admit(frame)
+                            path = args.get("path")
+                            if (isinstance(path, str) and path and "\x00" not in path and "://" not in path
+                                and not workspace_path_allowed(streams.workspace_root, path)):
+                                # Reserve through the normal envelope/ownership
+                                # validator. This root path is never used for I/O.
+                                admission_frame = {**frame, "payload": {**payload,
+                                    "args": {**args, "path": streams.workspace_root}}}
+                                authorize_path = True
+                        allowed = streams.admit(admission_frame)
                     except (TypeError, ValueError):
                         allowed = False
                 else:
@@ -9682,7 +9733,7 @@ async def _client_to_upstream(
                         if workspace_watch is None:
                             await websocket.close(code=1011, reason="Workspace watcher is unavailable")
                             return
-                        watcher = asyncio.create_task(workspace_watch(frame))
+                        watcher = asyncio.create_task(run_workspace_watch(frame, authorize_path))
                         watchers[stream_id] = watcher
                         def watcher_done(task, identity=stream_id):
                             if watchers.get(identity) is task:
@@ -9728,6 +9779,8 @@ async def _watch_executor_workspace(websocket, user, context, streams, frame):
             response = await _proxy_workspace_resource(websocket, user, context, {
                 "rpcId": stream_id, "method": f"workspaceFiles.{method}",
                 "payload": {"sessionId": args["workspaceFileScopeId"], "path": path}})
+            if stream_id not in streams.streams or asyncio.current_task().cancelling():
+                return
             result = json.loads(response.body)["result"]
             stat_result = result if method == "stat" else None
             if not result["ok"]:
@@ -9738,6 +9791,8 @@ async def _watch_executor_workspace(websocket, user, context, streams, frame):
                 result = json.loads(response.body)["result"]
                 if method == "stat":
                     stat_result = result
+            if stream_id not in streams.streams or asyncio.current_task().cancelling():
+                return
             if result["ok"]:
                 preferred_method = method
             if not result["ok"]:
@@ -9772,6 +9827,8 @@ async def _watch_executor_workspace(websocket, user, context, streams, frame):
     except asyncio.CancelledError:
         raise
     except Exception as error:
+        if stream_id not in streams.streams or asyncio.current_task().cancelling():
+            return
         log.info("Workspace resource watch ended: %s", error)
         await websocket.send_json({"type": "error", "streamId": stream_id,
             "error": {"code": "workspace-file/watch-unsupported", "message": "Workspace watch is unavailable", "details": {"path": path}}})

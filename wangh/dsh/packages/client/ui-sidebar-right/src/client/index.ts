@@ -109,14 +109,6 @@ export function apply(ctx: ClientContext): void {
   const t = ctx.locale.bind(NS)
   const embedded = (globalThis as { __DSH_EMBEDDED__?: boolean }).__DSH_EMBEDDED__ === true
   const tabs = new SidebarRightTabRegistry(ctx)
-  const views = new SidebarSessionViews(ctx.sessions)
-  ctx.effect(() => {
-    const current = ctx.uiSession.adapter.current
-    const sync = (): void => { views.select(current.getSnapshot().key as SessionId | undefined) }
-    const unsubscribe = current.subscribe(sync)
-    sync()
-    return () => { unsubscribe(); views.dispose() }
-  }, 'ui-sidebar-right: retained Session views')
   const layout: ILayout = ctx.layout
   // The automatic fullscreen rule as the seats last rendered it: the frame
   // hands them its width as owner props, and every seat reports the same rule.
@@ -130,6 +122,14 @@ export function apply(ctx: ClientContext): void {
       closeWithFocus: (sessionId, paneId, close) => { closeWithPaneFocus(document, sessionId, paneId, close) },
     },
   )
+  const views = new SidebarSessionViews(ctx.sessions, (sessionId) => { controller.tabDomain.forget(sessionId) })
+  ctx.effect(() => {
+    const current = ctx.uiSession.adapter.current
+    const sync = (): void => { views.select(current.getSnapshot().key as SessionId | undefined) }
+    const unsubscribe = current.subscribe(sync)
+    sync()
+    return () => { unsubscribe(); views.dispose() }
+  }, 'ui-sidebar-right: retained Session views')
   // The Session on screen: the selected one while the Conversation fills the
   // main column. Both sources notify before React renders their change, so the
   // service names the arriving Session before any component of that commit
@@ -137,7 +137,8 @@ export function apply(ctx: ClientContext): void {
   ctx.effect(() => {
     const sync = (): void => {
       const selected = views.source.getSnapshot().find(view => view.selected)
-      show(layout.panelInfo.getSnapshot().activePanelId === null ? selected?.sessionId : undefined)
+      show(layout.panelInfo.getSnapshot().activePanelId === null ? selected?.sessionId : undefined,
+        selected?.contentReady === true)
     }
     const unsubscribeViews = views.source.subscribe(sync)
     const unsubscribePanel = layout.panelInfo.subscribe(sync)
@@ -145,7 +146,7 @@ export function apply(ctx: ClientContext): void {
     return () => {
       unsubscribeViews()
       unsubscribePanel()
-      show(undefined)
+      show(undefined, false)
     }
   }, 'ui-sidebar-right: on-screen Session')
   const disposeRegistry = ctx.reflect.provide('sidebarRightTabs', tabs)

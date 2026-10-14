@@ -153,7 +153,7 @@ export function harness(script: Record<number, RemoteResult<WorkspaceFileText>> 
       })
   const props = (navigation: { params?: unknown; revision: number } = { revision: 1 }) => ({
     useTabInfo: () => ({
-      sidebar: { expanded: true, fullscreen: false },
+      sidebar: { expanded: true, fullscreen: false, ready: true },
       panel: { id: 'pane-1' },
       tab: {
         id: tabId, kind: 'text', contentId: ADDRESS, title: 'notes.md', visible: true,

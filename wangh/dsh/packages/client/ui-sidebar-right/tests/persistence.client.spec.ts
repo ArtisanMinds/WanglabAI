@@ -55,7 +55,7 @@ it('restores current layout independently by Session with a fresh undo history',
   expect(createSidebarRightStore(seed).create('second').getSnapshot()).toEqual(second.getSnapshot())
 })
 
-it('pins restored records during adoption before the first render or store mutation', async () => {
+it('restores layout during adoption and prepares resources only after the conversation is ready', async () => {
   storage()
   const first = createSidebarRightStore(seed).create(sessionId)
   let file!: TabId
@@ -63,7 +63,7 @@ it('pins restored records during adoption before the first render or store mutat
   first.actions.openContent(sessionId, { kind: 'text', contentId: address, title: 'a' }, (id) => { file = id })
   const ctx = new Context()
   const pin = vi.fn()
-  const { controller, adopt } = createSidebarRightController(new SidebarRightTabRegistry(ctx), pin, {
+  const { controller, adopt, show } = createSidebarRightController(new SidebarRightTabRegistry(ctx), pin, {
     autoFullscreen: () => false,
     openWithFocus: (_sessionId, open) => { open() },
     closeWithFocus: (_sessionId, _paneId, close) => { close() },
@@ -74,7 +74,13 @@ it('pins restored records during adoption before the first render or store mutat
   try {
     const occurrence = controller.tabDomain.occurrence(sessionId, { id: file })
     expect(controller.tabsIn(sessionId)).toEqual([{ id: file, kind: 'text', contentId: address, title: 'a' }])
+    expect(pin).not.toHaveBeenCalled()
+    const layout = restored.getSnapshot()
+    show(sessionId, false)
+    expect(pin).not.toHaveBeenCalled()
+    show(sessionId, true)
     expect(pin).toHaveBeenCalledWith(address, occurrence.signal)
+    expect(restored.getSnapshot()).toBe(layout)
     expect(occurrence.navigation.getSnapshot().address).toBe(address)
     restored.actions.closeTab(sessionId, file)
     expect(occurrence.signal.aborted).toBe(true)

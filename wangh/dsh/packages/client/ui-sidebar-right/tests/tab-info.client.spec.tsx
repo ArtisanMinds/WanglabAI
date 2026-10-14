@@ -34,13 +34,13 @@ function harness() {
   const sync = (): void => {
     const committed = layout()
     if (committed === undefined) throw new Error('expected the layout to commit')
-    domain.sync(SESSION, committed)
+    domain.sync(SESSION, committed, true)
   }
   const bind = (tabId: TabId): UseSidebarRightTabInfo => {
     const occurrence = domain.occurrence(SESSION, { id: tabId })
     navigationSources.set(tabId, occurrence.navigation)
     return tabInfoFactory(standard, {
-      tabId, title: false, fullscreen: false, active: true, shortcuts: [],
+      tabId, title: false, fullscreen: false, active: true, contentReady: true, shortcuts: [],
       signal: occurrence.signal, actions: occurrence.tabActions, useStore, useTabNavigation,
     })
   }

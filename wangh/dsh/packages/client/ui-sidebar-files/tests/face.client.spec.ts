@@ -30,6 +30,136 @@ function mount() {
 }
 
 describe('filesFace', () => {
+  it('shares one face across body and title registrations using the same store actions', () => {
+    const script = scriptedList()
+    const factory = filesFace(script.list, script.watch)
+    const instance = createFilesStore().create()
+    expect(factory(SESSION, instance.actions)).toBe(factory(SESSION, instance.actions))
+    expect(factory(SESSION, createFilesStore().create().actions)).not.toBe(factory(SESSION, instance.actions))
+  })
+
+  it('prepares only the root once without a watch, then adopts its cached tree without resetting view state', async () => {
+    const h = mount()
+    const preparation = new AbortController()
+    h.face.prepare(TAB, ROOT, h.controller.signal, preparation.signal, 'folder')
+    h.face.prepare(TAB, ROOT, h.controller.signal, preparation.signal, 'folder')
+    expect(h.outstanding()).toEqual([ROOT])
+    expect(h.watches.opened).toEqual([])
+    await h.settle({ ok: true, value: LEVEL })
+    h.face.prepare(TAB, ROOT, h.controller.signal, preparation.signal, 'folder')
+    expect(h.list).toHaveBeenCalledTimes(1)
+    h.actions.scrolled(TAB, 120)
+    h.actions.toggled(TAB, `${ROOT}/src`)
+    preparation.abort()
+    h.face.start(TAB, ROOT, h.controller.signal, 'folder')
+    h.face.start(TAB, ROOT, h.controller.signal, 'folder')
+    expect(h.snapshot()).toMatchObject({ levels: { [ROOT]: { kind: 'ready', level: LEVEL } }, expanded: [ROOT, `${ROOT}/src`], scrollTop: 120 })
+    expect(h.watches.opened).toHaveLength(1)
+    await h.watches.ready(ROOT)
+    expect(h.snapshot()?.levels[ROOT]).toEqual({ kind: 'ready', level: LEVEL, refreshing: true })
+    await h.settle({ ok: true, value: LEVEL })
+  })
+
+  it('leaves an already observed root to its existing reader', async () => {
+    const h = mount()
+    h.face.start(TAB, ROOT, h.controller.signal)
+    h.face.prepare(TAB, ROOT, h.controller.signal, new AbortController().signal)
+    expect(h.list).not.toHaveBeenCalled()
+    await h.watches.ready(ROOT)
+    await h.settle({ ok: true, value: LEVEL })
+    h.face.prepare(TAB, ROOT, h.controller.signal, new AbortController().signal)
+    expect(h.list).toHaveBeenCalledTimes(1)
+  })
+
+  it('cancels old root preparation and ignores its late settlement after a folder scope changes', async () => {
+    const h = mount()
+    h.face.prepare(TAB, ROOT, h.controller.signal, new AbortController().signal, 'private')
+    const previous = await h.waitForList(0)
+    h.face.prepare(TAB, ROOT, h.controller.signal, new AbortController().signal, 'folder')
+    expect(previous.signal.aborted).toBe(true)
+    const current: DirLevel = { entries: [{ name: 'current.txt', type: 'file' }], truncated: false }
+    await h.settleLatest({ ok: true, value: current })
+    await h.settle({ ok: true, value: LEVEL })
+    expect(h.snapshot()).toMatchObject({ scope: 'folder', levels: { [ROOT]: { kind: 'ready', level: current } } })
+    expect(h.watches.opened).toEqual([])
+  })
+
+  it('retires a replaced root and lets only its new tab lifetime forget the adopted bucket', async () => {
+    const h = mount()
+    const next = new AbortController()
+    onTestFinished(() => { next.abort() })
+    h.face.prepare(TAB, ROOT, h.controller.signal, new AbortController().signal)
+    const previous = await h.waitForList(0)
+    const replacement = '/work/replacement'
+    h.face.prepare(TAB, replacement, next.signal, new AbortController().signal)
+    expect(previous.signal.aborted).toBe(true)
+    h.controller.abort()
+    expect(h.snapshot()?.root).toBe(replacement)
+    const level: DirLevel = { entries: [{ name: 'replacement.txt', type: 'file' }], truncated: false }
+    await h.settleLatest({ ok: true, value: level })
+    await h.settle({ ok: true, value: LEVEL })
+    expect(h.snapshot()?.levels).toEqual({ [replacement]: { kind: 'ready', level } })
+    next.abort()
+    expect(h.snapshot()).toBeUndefined()
+  })
+
+  it('keeps an observed root with its watch reader when preparation notices a moved folder', async () => {
+    const h = mount()
+    h.face.start(TAB, ROOT, h.controller.signal, 'private')
+    const previous = await h.watches.ready(ROOT)
+    await h.settle({ ok: true, value: LEVEL })
+    h.face.prepare(TAB, ROOT, h.controller.signal, new AbortController().signal, 'folder')
+    expect(previous.signal.aborted).toBe(true)
+    expect(h.list).toHaveBeenCalledTimes(1)
+    await h.watches.ready(ROOT, 1)
+    await h.settle({ ok: true, value: LEVEL })
+    expect(h.list).toHaveBeenCalledTimes(2)
+    expect(h.snapshot()?.scope).toBe('folder')
+  })
+
+  it('prepares a restored tab occurrence without inheriting the previous occurrence watch', async () => {
+    const h = mount()
+    const replacement = new AbortController()
+    onTestFinished(() => { replacement.abort() })
+    h.face.start(TAB, ROOT, h.controller.signal)
+    const previous = await h.watches.ready(ROOT)
+    await h.settle({ ok: true, value: LEVEL })
+    h.face.prepare(TAB, ROOT, replacement.signal, new AbortController().signal)
+    expect(previous.signal.aborted).toBe(true)
+    expect(h.watches.opened).toHaveLength(1)
+    expect(h.outstanding()).toEqual([ROOT])
+    await h.settle({ ok: true, value: LEVEL })
+    h.controller.abort()
+    expect(h.snapshot()?.levels[ROOT]).toEqual({ kind: 'ready', level: LEVEL })
+  })
+
+  it('keeps the tab bucket after preparation cancellation and allows a later foreground attempt', async () => {
+    const h = mount()
+    const preparation = new AbortController()
+    h.face.prepare(TAB, ROOT, h.controller.signal, preparation.signal)
+    const previous = await h.waitForList(0)
+    preparation.abort()
+    expect(previous.signal.aborted).toBe(true)
+    await h.settle({ ok: true, value: LEVEL })
+    expect(h.snapshot()?.levels[ROOT]).toEqual({ kind: 'loading' })
+    h.face.prepare(TAB, ROOT, h.controller.signal, new AbortController().signal)
+    await h.settle({ ok: true, value: LEVEL })
+    expect(h.snapshot()?.levels[ROOT]).toEqual({ kind: 'ready', level: LEVEL })
+    h.controller.abort()
+    expect(h.snapshot()).toBeUndefined()
+  })
+
+  it('makes no preparation request for an ended foreground or tab lifetime', () => {
+    const h = mount()
+    const preparation = new AbortController()
+    preparation.abort()
+    h.face.prepare(TAB, ROOT, h.controller.signal, preparation.signal)
+    h.controller.abort()
+    h.face.prepare(TAB, ROOT, h.controller.signal, new AbortController().signal)
+    expect(h.list).not.toHaveBeenCalled()
+    expect(h.snapshot()).toBeUndefined()
+  })
+
   it('retains expanded shared directories across title changes and resolves nested virtual addresses from the tree root', async () => {
     const h = mount()
     const directory = '.folder-files/.conversation-files/old'

@@ -1567,6 +1567,45 @@ async def test_workspace_watch_initial_failure_reports_error_without_ready(monke
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("outcome", ["ready", "rpc-error", "exception"])
+async def test_workspace_watch_cancelled_read_cannot_publish_late_state(monkeypatch, outcome):
+    context = _context()
+    streams, websocket, frame = _watch_fixture(context)
+    entered, release, cancelled = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+    async def finish_after_cancel(*_args):
+        entered.set()
+        try:
+            await release.wait()
+        except asyncio.CancelledError:
+            cancelled.set()
+            await release.wait()
+        if outcome == "exception":
+            raise RuntimeError("late failure")
+        if outcome == "rpc-error":
+            return dsh_web._rpc_error("watch-a", code="gateway/internal", message="late failure")
+        return dsh_web._rpc_ok("watch-a", {"entries": []})
+
+    read = AsyncMock(side_effect=finish_after_cancel)
+    monkeypatch.setattr(dsh_web, "_proxy_workspace_resource", read)
+    task = asyncio.create_task(dsh_web._watch_executor_workspace(websocket, _user(), context, streams, frame))
+    try:
+        await asyncio.wait_for(entered.wait(), 1)
+        task.cancel()
+        await asyncio.wait_for(cancelled.wait(), 1)
+        release.set()
+        await asyncio.wait_for(task, 1)
+        read.assert_awaited_once()
+        websocket.send_json.assert_not_awaited()
+        streams.close_stream.assert_not_called()
+        assert not dsh_web._workspace_listing_cache.observers
+    finally:
+        release.set()
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("event_type,retained,woken", [
     ("step/end", True, True), ("turn/end", True, True),
     ("workspace/changes", True, True), ("text/delta", True, False),

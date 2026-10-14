@@ -19,9 +19,11 @@ function SessionView({ view, visible, SessionProvider, renderSlot, mountView, wi
   & { readonly view: SidebarSessionViewSnapshot; readonly visible: boolean }) {
   useLayoutEffect(() => mountView(view.reference), [mountView, view.reference])
   const active = visible && view.selected
-  return <div className={css.session} hidden={!active} data-sidebar-right-session={view.sessionId}>
+  return <div className={css.session} hidden={!active} data-sidebar-right-session={view.sessionId}
+    data-sidebar-right-content-ready={view.contentReady}>
     <SessionProvider session={view.reference}>
-      {renderSlot('rightbar.session', { width, viewportWidth, canShow, active, retainTab: view.retainTab })}
+      {renderSlot('rightbar.session', { width, viewportWidth, canShow, active,
+        contentReady: view.contentReady, retainTab: view.retainTab })}
     </SessionProvider>
   </div>
 }

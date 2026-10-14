@@ -1,7 +1,7 @@
 /**
  * The tree's asynchronous half: listing directories into the store.
  *
- * The component never awaits anything. It calls `start` / `refresh` / `toggle`, and
+ * The component never awaits anything. It calls `prepare` / `start` / `refresh` / `toggle`, and
  * this face performs the listing and writes the outcome through the store's own
  * actions — the Slot-standard `inject` shape, so the session id is resolved by
  * the framework and the write set stays the store's.
@@ -10,6 +10,11 @@
  * every level by absolute path and hands the endpoint that same absolute path;
  * the endpoint answers with the directory's workspace-relative path as well,
  * which the tree has no use for and drops.
+ *
+ * The title prepares only the foreground root listing, without a watch. The
+ * body adopts that same bucket and opens its existing directory observation;
+ * its watch-ready reread preserves displayed entries. Title and body bindings
+ * using the same store actions share one face for that Session generation.
  *
  * One level has one listing in force: asking for a level again — the reload
  * gesture, a directory reopened after a reset — retires the listing still in
@@ -115,6 +120,16 @@ export interface FilesInjected {
   readonly insertReference?: (path: string, directory: boolean, span: TokenSpan, label?: string) => boolean
   readonly management?: WorkspaceOperations
 
+  /**
+   * Prepare only the root listing without opening directory watches.
+   * @param tabId - owning tab.
+   * @param root - absolute workspace root.
+   * @param signal - tab occurrence lifetime.
+   * @param preparation - cancels this foreground preparation.
+   * @param scope - current embedded folder identity.
+   */
+  readonly prepare: (tabId: TabId, root: string, signal: AbortSignal, preparation: AbortSignal, scope?: string) => void
+
   /** Refresh the open directory tree. @param tabId - owning tab. */
   readonly refresh: (tabId: TabId) => void
   /**
@@ -127,7 +142,7 @@ export interface FilesInjected {
   /** Control automatic rereads without closing watches. @param tabId - owning tab. @param enabled - automatic-refresh setting. */
   readonly setAutoRefresh: (tabId: TabId, enabled: boolean) => void
   /**
-   * Seed this tab's tree and list its root.
+   * Adopt this tab's prepared tree and open its root observation once.
    * @param tabId - the tab being drawn.
    * @param root - absolute path of the workspace root.
    * @param signal - the tab record's lifetime.
@@ -162,14 +177,29 @@ export function filesFace(
   list: ListWorkspaceDirectory,
   watch: WatchWorkspaceDirectory,
 ): (sessionId: SessionId, actions: BoundActions<ReturnType<typeof createFilesStore>>) => FilesInjected {
+  const faces = new WeakMap<BoundActions<ReturnType<typeof createFilesStore>>, FilesInjected>()
   return (
     sessionId: SessionId,
     actions: BoundActions<ReturnType<typeof createFilesStore>>,
   ): FilesInjected => {
+    const existing = faces.get(actions)
+    if (existing !== undefined) return existing
     /** Per tab, per absolute path: the listing generation a settlement must match; the latest request wins. */
     const generations = new Map<TabId, Map<string, number>>()
     let listingSequence = 0
-    const roots = new Map<TabId, { node: DirectoryNode; signal: AbortSignal }>()
+    type Root = {
+      readonly path: string
+      readonly signal: AbortSignal
+      readonly controller: AbortController
+      readonly lifetime: AbortSignal
+      readonly release: () => void
+      readonly scope?: string
+      node?: DirectoryNode
+      automatic: boolean
+      prepared: boolean
+      preparing?: { readonly signal: AbortSignal; readonly task: Promise<DirLevel | undefined> }
+    }
+    const roots = new Map<TabId, Root>()
     const nextGeneration = (tabId: TabId, path: string): number => {
       const byPath = generations.get(tabId) ?? new Map<string, number>()
       generations.set(tabId, byPath)
@@ -190,41 +220,85 @@ export function filesFace(
         return result.ok ? result.value : undefined
       })
     }
-    const openRoot = (tabId: TabId, root: string, signal: AbortSignal): DirectoryNode => {
-      const node = new DirectoryNode(root,
+    const retire = (tabId: TabId, root: Root): void => {
+      root.signal.removeEventListener('abort', root.release)
+      root.controller.abort()
+      void root.node?.close()
+      if (roots.get(tabId) === root) {
+        roots.delete(tabId)
+        generations.delete(tabId)
+      }
+    }
+    const seed = (tabId: TabId, path: string, signal: AbortSignal, scope?: string): Root => {
+      const current = roots.get(tabId)
+      if (current !== undefined && current.path === path && current.signal === signal && current.scope === scope) return current
+      if (current !== undefined) retire(tabId, current)
+      const controller = new AbortController()
+      const root: Root = {
+        path, signal, controller, lifetime: AbortSignal.any([signal, controller.signal]),
+        ...(scope === undefined ? {} : { scope }),
+        automatic: current?.path === path && current.signal === signal ? current.automatic : true, prepared: false,
+        release: () => {
+          if (roots.get(tabId) !== root) return
+          retire(tabId, root)
+          actions.forget(tabId)
+        },
+      }
+      roots.set(tabId, root)
+      signal.addEventListener('abort', root.release, { once: true })
+      if (current?.path === path && current.signal === signal) actions.scoped(tabId, scope)
+      else actions.start(tabId, path, scope)
+      return root
+    }
+    const openRoot = (tabId: TabId, root: Root): DirectoryNode => {
+      if (root.node !== undefined) return root.node
+      const node = new DirectoryNode(root.path,
         (path, lifetime) => load(tabId, path, lifetime),
         (path, lifetime) => watch(sessionId, path, lifetime),
         (path, error) => {
-          if (!signal.aborted) actions.failed(tabId, path, new RemoteError('gateway/internal', error instanceof Error ? error.message : String(error), {}))
-        }, signal,
+          if (!root.lifetime.aborted) actions.failed(tabId, path, new RemoteError('gateway/internal', error instanceof Error ? error.message : String(error), {}))
+        }, root.lifetime,
       )
-      roots.set(tabId, { node, signal })
+      root.node = node
+      node.setAutomatic(root.automatic)
       return node.open()
     }
-    return {
-      refresh: (tabId) => { void roots.get(tabId)?.node.refreshTree() },
+    const face: FilesInjected = {
+      prepare(tabId, path, signal, preparation, scope) {
+        if (signal.aborted || preparation.aborted) return
+        const current = roots.get(tabId)
+        const observed = current?.node !== undefined && current.signal === signal
+        const root = seed(tabId, path, signal, scope)
+        if (observed) openRoot(tabId, root)
+        if (root.node !== undefined || root.prepared || (root.preparing !== undefined && !root.preparing.signal.aborted)) return
+        const lifetime = AbortSignal.any([root.lifetime, preparation])
+        const task = load(tabId, path, lifetime)
+        const pending = { signal: lifetime, task }
+        root.preparing = pending
+        void task.then((level) => {
+          if (!lifetime.aborted && level !== undefined && roots.get(tabId) === root) root.prepared = true
+          if (root.preparing === pending) delete root.preparing
+        })
+      },
+      refresh: (tabId) => { void roots.get(tabId)?.node?.refreshTree() },
       setScope(tabId, scope, automatic) {
         const current = roots.get(tabId)
-        if (current === undefined || current.signal.aborted) return
-        void current.node.close()
-        generations.delete(tabId)
-        actions.scoped(tabId, scope)
-        openRoot(tabId, current.node.path, current.signal).setAutomatic(automatic)
+        if (current === undefined || current.signal.aborted || current.scope === scope) return
+        const observed = current.node !== undefined
+        const root = seed(tabId, current.path, current.signal, scope)
+        root.automatic = automatic
+        if (observed) openRoot(tabId, root)
       },
       setAutoRefresh: (tabId, enabled) => {
         actions.autoRefresh(tabId, enabled)
-        roots.get(tabId)?.node.setAutomatic(enabled)
+        const root = roots.get(tabId)
+        if (root === undefined) return
+        root.automatic = enabled
+        root.node?.setAutomatic(enabled)
       },
       start(tabId, root, signal, scope) {
         if (signal.aborted) return
-        actions.start(tabId, root, scope)
-        signal.addEventListener('abort', () => {
-          void roots.get(tabId)?.node.close()
-          roots.delete(tabId)
-          generations.delete(tabId)
-          actions.forget(tabId)
-        }, { once: true })
-        openRoot(tabId, root, signal)
+        openRoot(tabId, seed(tabId, root, signal, scope))
       },
       load: (tabId, path, signal) => { void load(tabId, path, signal) },
       toggle(tabId, parentPath, path, expanded, signal) {
@@ -241,5 +315,7 @@ export function filesFace(
         actions.toggled(tabId, path)
       },
     }
+    faces.set(actions, face)
+    return face
   }
 }

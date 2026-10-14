@@ -45,6 +45,8 @@ declare module '@deepseek-ai/dsh-client-ui-slots' {
       scope: 'session'
       owner: RightbarOwnerProps & {
         readonly active: boolean
+        /** Whether the open Session's committed view has allowed a paint before tab preparation. */
+        readonly contentReady: boolean
         /** @param tabId - retained body. @param signal - tab occurrence lifetime. @returns releases the View-owned hold. */
         readonly retainTab: (tabId: TabId, signal: AbortSignal) => () => void
       }
@@ -166,6 +168,8 @@ export interface SidebarRightTabInfo {
     readonly expanded: boolean
     /** Presentation selected by manual mode or viewport width; preserved while collapsed. */
     readonly fullscreen: boolean
+    /** Whether this Session view may prepare content, including a collapsed directory tab. */
+    readonly ready: boolean
   }
   readonly panel: { readonly id: PaneId }
   readonly tab: TabRecord & {

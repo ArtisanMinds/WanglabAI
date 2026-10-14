@@ -64,7 +64,7 @@ function tabInfo(params: unknown, revision = 1): SidebarRightTabInfo {
     bindCommands: vi.fn(() => vi.fn()), openResource: vi.fn(), openTab: vi.fn(), close: vi.fn(),
   }
   return {
-    sidebar: { expanded: true, fullscreen: false },
+    sidebar: { expanded: true, fullscreen: false, ready: true },
     panel: { id: 'pane-1' as PaneId },
     tab: {
       ...TAB,

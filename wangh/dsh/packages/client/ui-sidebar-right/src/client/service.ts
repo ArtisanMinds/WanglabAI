@@ -91,7 +91,7 @@ export function createSidebarRightController(tabs: SidebarRightTabRegistry, pin:
   controller: SidebarRightController
   adopt: (sessionId: SessionId, store: SidebarRightSurfaceStore) => () => void
   forget: (sessionId: SessionId) => void
-  show: (sessionId: SessionId | undefined) => void
+  show: (sessionId: SessionId | undefined, contentReady: boolean) => void
   measure: (sessionId: SessionId, canSplitPane: RoomRule) => void
 } {
   const adopted = new Map<SessionId, Adoption>()
@@ -99,27 +99,37 @@ export function createSidebarRightController(tabs: SidebarRightTabRegistry, pin:
   const onScreen = createSnapshotStore<SessionId | undefined>(undefined)
   const inventory = new SidebarTabInventory()
   const controller = new SidebarRightController(tabs, pin, host, { adopted, rooms, onScreen, openTabs: inventory.source })
+  let contentReady = false
+  const sync = (sessionId: SessionId, store: SidebarRightSurfaceStore): void => {
+    const surface = store.getSnapshot().bySession[sessionId]
+    inventory.update(sessionId, Object.values(surface?.layout.tabs ?? {}))
+    if (surface !== undefined) controller.tabDomain.sync(sessionId, surface.layout, contentReady && onScreen.getSnapshot() === sessionId)
+  }
   return {
     controller,
     forget: (sessionId) => {
       inventory.remove(sessionId)
       rooms.delete(sessionId)
     },
-    show: (sessionId) => { if (onScreen.getSnapshot() !== sessionId) onScreen.set(sessionId) },
+    show: (sessionId, ready) => {
+      if (onScreen.getSnapshot() === sessionId && contentReady === ready) return
+      contentReady = ready
+      if (onScreen.getSnapshot() !== sessionId) onScreen.set(sessionId)
+      const store = sessionId === undefined ? undefined : adopted.get(sessionId)?.store
+      if (sessionId !== undefined && store !== undefined) sync(sessionId, store)
+    },
     measure: (sessionId, canSplitPane) => { rooms.set(sessionId, canSplitPane) },
     adopt(sessionId, store) {
       adopted.get(sessionId)?.unsubscribe()
-      const sync = (): void => {
-        const surface = store.getSnapshot().bySession[sessionId]
-        inventory.update(sessionId, Object.values(surface?.layout.tabs ?? {}))
-        if (surface !== undefined) controller.tabDomain.sync(sessionId, surface.layout)
-      }
-      const adoption: Adoption = { store, unsubscribe: store.subscribe(sync) }
+      const adoption: Adoption = { store, unsubscribe: store.subscribe(() => { sync(sessionId, store) }) }
       adopted.set(sessionId, adoption)
-      sync()
+      sync(sessionId, store)
       return () => {
         adoption.unsubscribe()
-        if (adopted.get(sessionId) === adoption) adopted.delete(sessionId)
+        if (adopted.get(sessionId) === adoption) {
+          adopted.delete(sessionId)
+          controller.tabDomain.forget(sessionId)
+        }
       }
     },
   }

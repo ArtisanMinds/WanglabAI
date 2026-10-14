@@ -77,7 +77,7 @@ function bucket(state: FilesState, tabId: TabId): FilesTabState {
 type FilesActions = {
   autoRefresh: (draft: FilesState, tabId: TabId, enabled: boolean) => void
   start: (draft: FilesState, tabId: TabId, root: string, scope?: string) => void
-  scoped: (draft: FilesState, tabId: TabId, scope: string) => void
+  scoped: (draft: FilesState, tabId: TabId, scope?: string) => void
   loading: (draft: FilesState, tabId: TabId, path: string) => void
   loaded: (draft: FilesState, tabId: TabId, path: string, level: DirLevel) => void
   failed: (draft: FilesState, tabId: TabId, path: string, failure: RemoteFailure) => void
@@ -109,9 +109,10 @@ export function createFilesStore(): EngineStoreHandle<FilesState, FilesActions> 
         d.byTab[tabId] = { root, levels: {}, expanded: [root], scrollTop: 0, autoRefresh: true,
           ...(scope === undefined ? {} : { scope }) }
       },
-      scoped: (d, tabId: TabId, scope: string) => {
+      scoped: (d, tabId: TabId, scope?: string) => {
         const state = bucket(d, tabId)
-        state.scope = scope
+        if (scope === undefined) delete state.scope
+        else state.scope = scope
         state.levels = {}
         state.expanded = [state.root]
       },

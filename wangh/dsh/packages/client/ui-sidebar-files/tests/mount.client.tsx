@@ -78,7 +78,7 @@ function harness(cwd: string | null, refreshShortcut?: ReturnType<FilesBodyProps
   const shared = {
     // A page tab's address is the shell's to mint; the body never reads it.
     useTabInfo: () => ({
-      sidebar: { expanded: true, fullscreen: false },
+      sidebar: { expanded: true, fullscreen: false, ready: true },
       panel: { id: 'pane-1' },
       tab: {
         id: TAB, kind: 'files', contentId: 'files', title: zh['type.label'], visible: true,

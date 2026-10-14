@@ -13,6 +13,227 @@ from open_webui.utils import admin_chat_inspection
 from fastapi import Request
 
 
+def _workspace_watch_open(stream_id="files", path="/shared/source.txt"):
+    return {"type": "open", "streamId": stream_id, "endpoint": "workspaceFiles/changes",
+        "payload": {"args": {"workspaceFileScopeId": "mine", "path": path}}}
+
+
+def _conversation_follow_open(stream_id="history"):
+    return {"type": "open", "streamId": stream_id, "endpoint": "session/follow",
+        "payload": {"args": {"request": {"address": {"kind": "session", "sessionId": "mine"}}}}}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("finish", ["authorized", "cancel", "cancel-reopen", "disconnect", "outer"])
+async def test_pending_workspace_authorization_does_not_block_conversation_follow(finish):
+    import asyncio
+    from unittest.mock import AsyncMock
+    from open_webui.utils.dsh_scope_wire import ScopedStreams
+
+    incoming = asyncio.Queue()
+    entered, release, cancelled, forwarded, watching = (asyncio.Event() for _ in range(5))
+    frame = _workspace_watch_open()
+    follow = _conversation_follow_open()
+    translated = _workspace_watch_open(path="/workspace/folder-files/source.txt")
+
+    async def authorize(value):
+        assert value == frame
+        entered.set()
+        try:
+            await release.wait()
+        except asyncio.CancelledError:
+            # A database worker can finish after its awaiting task was retired.
+            cancelled.set()
+            await release.wait()
+        return translated
+
+    async def watch(value):
+        assert value == translated
+        watching.set()
+        await websocket.send_json({"type": "item", "streamId": "files", "value": {"kind": "ready"}})
+        await asyncio.Event().wait()
+
+    async def forward(text):
+        assert json.loads(text) == follow
+        forwarded.set()
+
+    websocket = SimpleNamespace(receive=incoming.get, close=AsyncMock(), send_json=AsyncMock())
+    upstream = SimpleNamespace(send_str=AsyncMock(side_effect=forward))
+    streams = ScopedStreams(lambda identity: identity == "mine", "/workspace")
+    carrier = asyncio.create_task(dsh_web._client_to_upstream(websocket, upstream,
+        context=SimpleNamespace(workspace_root="/workspace"), streams=streams,
+        workspace_watch=watch, workspace_path_authorizer=authorize))
+    try:
+        await incoming.put({"type": "websocket.receive", "text": json.dumps(frame)})
+        await asyncio.wait_for(entered.wait(), 1)
+        await incoming.put({"type": "websocket.receive", "text": json.dumps(follow)})
+        await asyncio.wait_for(forwarded.wait(), 1)
+        assert not release.is_set()
+        assert streams.streams == {"files": "workspaceFiles/changes", "history": "session/follow"}
+        if finish == "authorized":
+            release.set()
+            await asyncio.wait_for(watching.wait(), 1)
+            await incoming.put({"type": "websocket.disconnect"})
+        elif finish in {"cancel", "cancel-reopen"}:
+            await incoming.put({"type": "websocket.receive", "text": json.dumps({"type": "cancel", "streamId": "files"})})
+            await asyncio.wait_for(cancelled.wait(), 1)
+            assert "files" not in streams.streams
+            release.set()
+            if finish == "cancel-reopen":
+                await incoming.put({"type": "websocket.receive", "text": json.dumps(translated)})
+                await asyncio.wait_for(watching.wait(), 1)
+                assert streams.streams["files"] == "workspaceFiles/changes"
+            await incoming.put({"type": "websocket.disconnect"})
+        else:
+            if finish == "outer":
+                carrier.cancel()
+            else:
+                await incoming.put({"type": "websocket.disconnect"})
+            await asyncio.wait_for(cancelled.wait(), 1)
+            release.set()
+        if finish == "outer":
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.wait_for(carrier, 1)
+        else:
+            await asyncio.wait_for(carrier, 1)
+        assert watching.is_set() is (finish in {"authorized", "cancel-reopen"})
+        assert websocket.send_json.await_count == (1 if watching.is_set() else 0)
+        upstream.send_str.assert_awaited_once_with(json.dumps(follow))
+        websocket.close.assert_not_awaited()
+    finally:
+        release.set()
+        await incoming.put({"type": "websocket.disconnect"})
+        carrier.cancel()
+        await asyncio.gather(carrier, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("invalid", ["duplicate", "limit"])
+async def test_pending_workspace_authorization_reserves_stream_id_and_limit(invalid):
+    import asyncio
+    from unittest.mock import AsyncMock
+    from open_webui.utils.dsh_scope_wire import ScopedStreams
+
+    incoming = asyncio.Queue()
+    entered, cancelled = asyncio.Event(), asyncio.Event()
+    streams = ScopedStreams(lambda identity: identity == "mine", "/workspace")
+    if invalid == "limit":
+        for index in range(127):
+            assert streams.admit(_conversation_follow_open(f"history-{index}"))
+
+    async def authorize(_frame):
+        entered.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            cancelled.set()
+
+    websocket = SimpleNamespace(receive=incoming.get, close=AsyncMock(), send_json=AsyncMock())
+    upstream = SimpleNamespace(send_str=AsyncMock())
+    watch = AsyncMock()
+    authorizer = AsyncMock(side_effect=authorize)
+    carrier = asyncio.create_task(dsh_web._client_to_upstream(websocket, upstream,
+        context=SimpleNamespace(workspace_root="/workspace"), streams=streams,
+        workspace_watch=watch, workspace_path_authorizer=authorizer))
+    try:
+        await incoming.put({"type": "websocket.receive", "text": json.dumps(_workspace_watch_open())})
+        await asyncio.wait_for(entered.wait(), 1)
+        assert streams.streams["files"] == "workspaceFiles/changes"
+        second = _workspace_watch_open() if invalid == "duplicate" else _conversation_follow_open("overflow")
+        await incoming.put({"type": "websocket.receive", "text": json.dumps(second)})
+        await asyncio.wait_for(carrier, 1)
+        assert cancelled.is_set()
+        assert len(streams.streams) == (128 if invalid == "limit" else 1)
+        authorizer.assert_awaited_once()
+        watch.assert_not_awaited()
+        upstream.send_str.assert_not_awaited()
+        websocket.close.assert_awaited_once_with(code=1008, reason="session is not bound to this chat")
+    finally:
+        carrier.cancel()
+        await asyncio.gather(carrier, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("invalid_args", [
+    {"workspaceFileScopeId": "other"}, {"extra": True}, {"path": None},
+    {"path": ""}, {"path": "/shared/\x00source"}, {"path": "https://other/source"},
+])
+async def test_invalid_workspace_watch_does_not_start_scope_discovery(invalid_args):
+    from unittest.mock import AsyncMock
+    from open_webui.utils.dsh_scope_wire import ScopedStreams
+
+    frame = _workspace_watch_open()
+    frame["payload"]["args"].update(invalid_args)
+    websocket = SimpleNamespace(receive=AsyncMock(return_value={"type": "websocket.receive", "text": json.dumps(frame)}),
+        close=AsyncMock(), send_json=AsyncMock())
+    upstream = SimpleNamespace(send_str=AsyncMock())
+    authorizer, watch = AsyncMock(), AsyncMock()
+    streams = ScopedStreams(lambda identity: identity == "mine", "/workspace")
+    await dsh_web._client_to_upstream(websocket, upstream, streams=streams,
+        workspace_watch=watch, workspace_path_authorizer=authorizer)
+    authorizer.assert_not_awaited()
+    watch.assert_not_awaited()
+    upstream.send_str.assert_not_awaited()
+    assert streams.streams == {}
+    websocket.close.assert_awaited_once_with(code=1008, reason="session is not bound to this chat")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["denied", "exception", "scope-revoked", "outside"])
+async def test_workspace_watch_scope_discovery_failure_releases_reservation(failure):
+    import asyncio
+    from unittest.mock import AsyncMock
+    from open_webui.utils.dsh_scope_wire import ScopedStreams
+
+    incoming = asyncio.Queue()
+    entered, release, finished = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    allowed = True
+
+    async def authorize(_frame):
+        entered.set()
+        await release.wait()
+        if failure == "exception":
+            raise RuntimeError("folder unavailable")
+        if failure == "denied":
+            return None
+        return _workspace_watch_open(path="/outside/source.txt" if failure == "outside"
+            else "/workspace/folder-files/source.txt")
+
+    async def complete(*_args, **_kwargs):
+        finished.set()
+
+    websocket = SimpleNamespace(receive=incoming.get, close=AsyncMock(side_effect=complete),
+        send_json=AsyncMock(side_effect=complete))
+    upstream, watch = SimpleNamespace(send_str=AsyncMock()), AsyncMock()
+    streams = ScopedStreams(lambda identity: allowed and identity == "mine", "/workspace")
+    carrier = asyncio.create_task(dsh_web._client_to_upstream(websocket, upstream,
+        streams=streams, workspace_watch=watch, workspace_path_authorizer=authorize))
+    try:
+        await incoming.put({"type": "websocket.receive", "text": json.dumps(_workspace_watch_open())})
+        await asyncio.wait_for(entered.wait(), 1)
+        if failure == "scope-revoked":
+            allowed = False
+        release.set()
+        await asyncio.wait_for(finished.wait(), 1)
+        assert streams.streams == {}
+        watch.assert_not_awaited()
+        upstream.send_str.assert_not_awaited()
+        if failure == "exception":
+            websocket.close.assert_not_awaited()
+            websocket.send_json.assert_awaited_once_with({"type": "error", "streamId": "files",
+                "error": {"code": "workspace-file/watch-unsupported", "message": "Workspace watch is unavailable",
+                    "details": {"path": "/shared/source.txt"}}})
+        else:
+            websocket.send_json.assert_not_awaited()
+            websocket.close.assert_awaited_once_with(code=1008, reason="session is not bound to this chat")
+        await incoming.put({"type": "websocket.disconnect"})
+        await asyncio.wait_for(carrier, 1)
+    finally:
+        release.set()
+        carrier.cancel()
+        await asyncio.gather(carrier, return_exceptions=True)
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("compressed", [False, True])
 async def test_private_rpc_decodes_json_without_changing_asset_proxy(monkeypatch, compressed):

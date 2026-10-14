@@ -4,7 +4,9 @@
  * Two sources meet here. The standard `useResource` hook gives the file's
  * metadata — its version — and this type's
  * own store holds the content it read through its face. Metadata changes reload
- * the current preview while automatic refresh is enabled. A failed metadata frame — the file gone, its
+ * the visible preview while automatic refresh is enabled. Hidden tabs retain content and defer new
+ * automatic reads until visible; in-flight reads keep their existing tab lifetime.
+ * A failed metadata frame — the file gone, its
  * workspace unknown — takes the same bar's place over the pages already loaded,
  * with the same reload. The type's controls, viewer choice, wrap and reload, sit at the end of
  * the path row; the Sidebar's strip carries none of them.
@@ -103,7 +105,7 @@ export function TextPreview({
   const displayPath = !dshEmbedded() ? fullPath
     : relativePath === '' || relativePath.replace(/\/+$/, '') === rootPath ? t('workspace.default')
       : relativePath.startsWith('.folder-files/') ? pathPartsOf(fullPath).name
-      : isAbsoluteWorkspacePath(relativePath) ? pathPartsOf(relativePath).name : relativePath
+        : isAbsoluteWorkspacePath(relativePath) ? pathPartsOf(relativePath).name : relativePath
   // Contributions that hand the file to the Host wait for its Host path.
   const fileOwner = absolutePath === undefined ? undefined : { absolutePath }
   // Every tab of this type is a `file` resource address, so its params are the
@@ -125,15 +127,15 @@ export function TextPreview({
     if (next !== null) next.scrollTop = storedScrollTopRef.current
   }, [])
 
-  // First mount reads the first page; a body coming back to a tab with content
+  // First visibility reads the first page; a body coming back to a tab with content
   // reads nothing, because the store outlives the body.
   const started = current !== undefined
   useEffect(() => {
-    if (started || !canRead || mode === undefined || selected === undefined) return
+    if (!tab.visible || started || !canRead || mode === undefined || selected === undefined) return
     if (mode === 'text-pages') loadPage(tab.id, file, 1, signal, meta.value?.version)
     else if (mode === 'bytes-complete') loadAll(tab.id, file, signal, meta.value?.version)
     else prepareRenderer(tab.id, signal, selected.id, meta.value?.version)
-  }, [started, tab.id, file, signal, loadPage, loadAll, prepareRenderer, canRead, mode, selected, meta.value?.version])
+  }, [tab.visible, started, tab.id, file, signal, loadPage, loadAll, prepareRenderer, canRead, mode, selected, meta.value?.version])
 
   // Come back where the reader was once there is content to scroll: on a remount,
   // after a reload rebuilt the content, or after the selected renderer changed.
@@ -149,7 +151,7 @@ export function TextPreview({
   // restores the reader's place instead.
   useEffect(() => {
     const body = scrollportRef.current
-    if (current === undefined || body === null || current.revision === navigation.revision) return
+    if (!tab.visible || current === undefined || body === null || current.revision === navigation.revision) return
     if (line === undefined || mode !== 'text-pages') {
       actions.navigated(tab.id, navigation.revision)
       return
@@ -167,7 +169,7 @@ export function TextPreview({
     // landing before any later navigation reads it.
     actions.scrolled(tab.id, body.scrollTop)
   }, [
-    navigation.revision, line, loadedThrough, current?.eof, current?.loading, current?.failure, started,
+    tab.visible, navigation.revision, line, loadedThrough, current?.eof, current?.loading, current?.failure, started,
     selected?.id, mode, file, canRead, meta.value?.version,
   ])
 
@@ -186,8 +188,8 @@ export function TextPreview({
   }, [canRead, mode, reloadPages, reloadAll, rendererReload, tab.id, file, signal, observedVersion])
   useEffect(() => tab.actions.bindCommands({ refresh: reload }), [tab.actions, reload])
   useEffect(() => {
-    if (state?.autoRefresh && changed && current !== undefined && !current.loading && meta.status === 'live') reload()
-  }, [state?.autoRefresh, changed, current?.loading, meta.status, reload])
+    if (tab.visible && state?.autoRefresh && changed && current !== undefined && !current.loading && meta.status === 'live') reload()
+  }, [tab.visible, state?.autoRefresh, changed, current?.loading, meta.status, reload])
   const content = useMemo((): DocumentContent | undefined => {
     if (mode === 'renderer') {
       if (current === undefined) return undefined
@@ -348,7 +350,7 @@ export function TextPreview({
           if (body === null) return
           if (event.target !== body) return
           actions.scrolled(tab.id, body.scrollTop)
-          if (mode === 'text-pages' && current?.failure === undefined && body.clientHeight > 0
+          if (tab.visible && mode === 'text-pages' && current?.failure === undefined && body.clientHeight > 0
             && body.scrollTop + body.clientHeight >= body.scrollHeight - 1) loadNext()
         }}
       >

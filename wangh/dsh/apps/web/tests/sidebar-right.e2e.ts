@@ -164,6 +164,9 @@ async function hitsItself(locator: Locator): Promise<boolean> {
  * surface and release over the conversation.
  */
 async function floatByDrag(page: Page, tab: Locator): Promise<void> {
+  // Resizing a pane can clip its active chip behind the strip controls.
+  await tab.scrollIntoViewIfNeeded()
+  await expect.poll(() => hitsItself(tab)).toBe(true)
   const surface = page.locator('[data-dockkit-surface]').first()
   const box = await surface.boundingBox()
   if (box === null) throw new Error('surface is not rendered')

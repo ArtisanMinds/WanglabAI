@@ -17,6 +17,11 @@ export interface TabRetention {
   readonly keepMounted?: (tab: TabRecord) => boolean
   /** Whether this layout's Session is on screen; defaults to true. */
   readonly active?: boolean
+  /**
+   * Whether visible, unvisited bodies may first mount; defaults to true.
+   * Chrome and visited bodies keep their visibility and retention behavior.
+   */
+  readonly bodyReady?: boolean
 }
 
 interface LayoutProps extends TabRetention {
@@ -36,13 +41,14 @@ interface TabHostProps extends LayoutProps {
 
 /** A tab's ancestors stay identical across selection, pane moves and floating. */
 function TabHost({ state, callbacks, intents, tab, pane, column, floats, focusRequest, keepMounted,
-  active = true }: TabHostProps): ReactNode {
+  active = true, bodyReady = true }: TabHostProps): ReactNode {
   const floating = pane.host === 'float'
   const selected = floating || pane.activeTabId === tab.id
   const visible = active && selected && (floating || state.expanded)
   const retained = keepMounted?.(tab) ?? false
-  const [visited, setVisited] = useState(visible)
-  if (visible && !visited) setVisited(true)
+  const canVisit = visible && bodyReady
+  const [visited, setVisited] = useState(canVisit)
+  if (canVisit && !visited) setVisited(true)
   const host = useRef<HTMLElement | null>(null)
   const body = useRef<HTMLDivElement | null>(null)
   useLayoutEffect(() => {

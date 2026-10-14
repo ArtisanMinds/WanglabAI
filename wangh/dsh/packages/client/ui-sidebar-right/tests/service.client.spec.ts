@@ -64,9 +64,9 @@ function harness() {
   const room = { allowed: true }
   /** Put the Session on screen the way the plugin does from the selection, with the room rule its seat reports. */
   const publish = (): (() => void) => {
-    show(SESSION)
+    show(SESSION, true)
     measure(SESSION, () => room.allowed)
-    return () => { show(undefined) }
+    return () => { show(undefined, false) }
   }
   const titles = (): string[] => {
     const surface = instance.getSnapshot().bySession[SESSION]
@@ -121,13 +121,13 @@ describe('SidebarRightController — opening', () => {
     const unsubscribe = h.controller.mounted.subscribe(() => { seen.push(h.controller.mounted.getSnapshot()) })
     try {
       expect(h.controller.mounted.getSnapshot()).toBeUndefined()
-      h.show(SESSION)
+      h.show(SESSION, true)
       expect(h.controller.mounted.getSnapshot()).toBe(SESSION)
       // Naming the same Session again, and the Session's own store commits, are silent.
-      h.show(SESSION)
+      h.show(SESSION, true)
       h.expand()
       expect(seen).toEqual([SESSION])
-      h.show(undefined)
+      h.show(undefined, false)
       expect(h.controller.mounted.getSnapshot()).toBeUndefined()
       expect(seen).toEqual([SESSION, undefined])
     } finally { unsubscribe() }
@@ -519,7 +519,7 @@ describe('SidebarRightController — a tab\'s own actions', () => {
 
   it('opens into an adopted store before that store has created its session surface', () => {
     const { controller, show, titles } = harness()
-    show(OTHER)
+    show(OTHER, true)
     controller.openResourceIn(SESSION, A_TXT)
     expect(titles()).toContain('a.txt')
   })
@@ -542,7 +542,7 @@ describe('SidebarRightController — a tab\'s own actions', () => {
     other.actions.setExpanded(OTHER, true)
     const otherSurface = other.getSnapshot().bySession[OTHER]
     if (otherSurface === undefined) throw new Error('expected the other surface')
-    show(OTHER)
+    show(OTHER, true)
     fromOwn.openResource(B_TXT)
     fromOwn.openTab('guide', { revealIfOpened: false })
     expect(Object.values(layout().tabs).map(tab => tab.title)).toContain('b.txt')
@@ -582,8 +582,40 @@ describe('SidebarRightController — a tab\'s own actions', () => {
     expect(titles()).toContain('a.txt')
   })
 
-  it('adoption syncs the Tab domain on each commit of that store: the seeded guide is pinned, a closed tab aborted', () => {
-    const { controller, adopt, instance, pin } = harness()
+  it('keeps foreground navigation available while waiting to prepare resource content', () => {
+    const h = harness()
+    h.show(SESSION, false)
+    h.expand()
+    h.controller.openResource(A_TXT)
+    const tab = h.controller.active()!
+    const occurrence = h.controller.tabDomain.occurrence(SESSION, tab)
+    const saved = h.instance.getSnapshot()
+    expect(h.controller.mounted.getSnapshot()).toBe(SESSION)
+    expect(h.pin).not.toHaveBeenCalled()
+    h.show(SESSION, true)
+    expect(h.pin).toHaveBeenCalledExactlyOnceWith(A_TXT, occurrence.signal)
+    expect(h.instance.getSnapshot()).toBe(saved)
+    h.show(SESSION, true)
+    expect(h.pin).toHaveBeenCalledOnce()
+  })
+
+  it('only the latest adoption release ends its Session tab lifetimes', () => {
+    const h = harness()
+    h.publish()
+    h.controller.openResource(A_TXT)
+    const tab = h.controller.active()!
+    const occurrence = h.controller.tabDomain.occurrence(SESSION, tab)
+    const releaseLatest = h.adopt(SESSION, h.instance)
+    h.unadopt()
+    expect(occurrence.signal.aborted).toBe(false)
+    releaseLatest()
+    expect(occurrence.signal.aborted).toBe(true)
+    expect(h.instance.getSnapshot().bySession[SESSION]?.layout.tabs[tab.id]).toEqual(tab)
+  })
+
+  it('adoption syncs the visible Tab domain on each commit: a closed tab aborts', () => {
+    const { controller, adopt, instance, pin, show } = harness()
+    show(SESSION, true)
     const first = adopt(SESSION, instance)
     // An empty adopted surface has no resources to pin; another Session's
     // commits do not populate it.
@@ -663,7 +695,7 @@ describe('SidebarRightController — the on-screen Session', () => {
 
   it('refuses writes for an on-screen Session whose store the runtime has not minted', () => {
     const { controller, show } = harness()
-    show('s-unminted' as SessionId)
+    show('s-unminted' as SessionId, true)
     expect(() => { controller.openResource('dsh-resource://file/session/s-test/a.txt') }).toThrow('no session surface is mounted')
     expect(controller.active()).toBeUndefined()
   })
@@ -672,7 +704,7 @@ describe('SidebarRightController — the on-screen Session', () => {
     const { controller, show, instance, layout, expand } = harness()
     instance.actions.open(SESSION)
     expand()
-    show(SESSION)
+    show(SESSION, true)
     expect(controller.split()).toBeDefined()
     expect(dockPaneIds(layout())).toHaveLength(2)
   })

@@ -162,7 +162,7 @@ function Level({ path, tree }: { path: string; tree: TreeContext }): ReactNode {
 /** The file tree's body: the workspace root and whatever the reader has opened under it. */
 export function FilesBody({
   useTabInfo, sessionId, useSessions, useStore, actions,
-  start, refresh, setScope, setAutoRefresh, toggle, t, renderSlot, management, useWorkspaceLabels, insertReference, inputActions,
+  start, refresh, setAutoRefresh, toggle, t, renderSlot, management, useWorkspaceLabels, insertReference, inputActions,
 }: FilesBodyProps): ReactNode {
   const { tab } = useTabInfo()
   const reportedFailures = useRef(new WeakSet<RemoteFailure>())
@@ -179,11 +179,6 @@ export function FilesBody({
   const cwd = useSessions(sessions => sessions.byId[sessionId]?.cwd)
   const state = useStore(store => store.byTab[tab.id])
   useEffect(() => { setSelectedEntry(undefined) }, [tab.id, sessionId, scope])
-  useEffect(() => {
-    if (state !== undefined && scope !== undefined && state.scope !== scope && !signal.aborted) {
-      setScope(tab.id, scope, state.autoRefresh)
-    }
-  }, [state?.scope, scope, state?.autoRefresh, tab.id, signal, setScope])
   useEffect(() => {
     const failures = Object.values(state?.levels ?? {}).flatMap(level => level.kind === 'loading' || level.failure === undefined ? [] : [level.failure])
     for (const failure of failures) {
@@ -214,9 +209,9 @@ export function FilesBody({
   useEffect(() => {
     // A bucket gone because the record aborted must not be re-seeded by a
     // component that has not unmounted yet.
-    if (state !== undefined || cwd === undefined || signal.aborted) return
+    if (cwd === undefined || signal.aborted) return
     start(tab.id, cwd, signal, scope)
-  }, [state, cwd, tab.id, signal, start, scope])
+  }, [cwd, tab.id, signal, start, scope])
 
   if (cwd === undefined) {
     return (

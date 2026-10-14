@@ -75,7 +75,7 @@ async function boot(shortcuts: Partial<Shortcuts> = {}) {
     catalog: { getSnapshot: () => SHORTCUT_CATALOG, subscribe: () => () => {} }, ...shortcuts } as never)
   ctx.provide('layout', layout as never)
   ctx.provide('resources', resources as never)
-  ctx.provide('sessions', { retain: vi.fn(() => ({ ready: Promise.resolve(), release: vi.fn() })) } as never)
+  ctx.provide('sessions', { retain: vi.fn(() => ({ ready: new Promise(() => {}), release: vi.fn() })) } as never)
   ctx.provide('uiSession', { adapter: { current } } as never)
   const fiber = ctx.plugin({ inject: [...inject], apply })
   await fiber.await()
@@ -233,9 +233,9 @@ describe('ui-sidebar-right apply', () => {
     const surface = instance.getSnapshot().bySession[SESSION]
     expect(surface?.layout.expanded).toBe(true)
     expect(Object.values(surface?.layout.tabs ?? {}).map(tab => tab.kind)).toEqual(['guide'])
-    // Holding a record pins its address through the resource model.
+    // Navigation remains available before the committed root permits resource preparation.
     if (surface === undefined) throw new Error('expected a surface')
-    expect(resources.pin).toHaveBeenCalledWith('sidebar://guide', expect.any(AbortSignal))
+    expect(resources.pin).not.toHaveBeenCalled()
     // The seat reports the room rule its kit measured; a narrow pane is not split.
     const panes = () => Object.values(instance.getSnapshot().bySession[SESSION]?.layout.nodes ?? {}).filter(node => node.kind === 'pane')
     injected.measureRoom(() => false)
@@ -269,9 +269,9 @@ describe('ui-sidebar-right apply', () => {
     instance.actions.openContent(SESSION, { kind: 'text', contentId: 'dsh-resource://file/session/s/a.txt', title: 'a' }, () => {})
     const guide = Object.values(instance.getSnapshot().bySession[SESSION]?.layout.tabs ?? {}).find(tab => tab.kind === 'guide')
     if (guide === undefined) throw new Error('expected the seeded guide')
-    // Held and pinned from the store's own commit: no seat synced anything.
+    // The store commit holds an occurrence without starting an unseen resource.
     const occurrence = ctx.sidebarRight.tabDomain.occurrence(SESSION, guide)
-    expect(resources.pin).toHaveBeenCalledWith('sidebar://guide', occurrence.signal)
+    expect(resources.pin).not.toHaveBeenCalled()
     occurrence.tabActions.close()
     expect(instance.getSnapshot().bySession[SESSION]?.layout.tabs[guide.id]).toBeUndefined()
     expect(occurrence.signal.aborted).toBe(true)

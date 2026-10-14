@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 /** Sidebar presentation and tab subscriptions through the production slot renderer. */
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
-import { act, fireEvent } from '@testing-library/react'
+import { act, fireEvent, waitFor } from '@testing-library/react'
 import { useEffect, useState, useSyncExternalStore } from 'react'
 import { SlotTestRuntime, type SlotView } from '@deepseek-ai/dsh-client-test-runtime'
 import { LocaleRuntime } from '@deepseek-ai/dsh-client-locale/client'
@@ -145,6 +145,10 @@ async function mountSeat(viewportWidth = 1440, canShow = true, entryCount = 0, o
     runtime.slots.register({ name: 'sidebar.right.pane.tab.title', key: 'test/text' }, Title)
   })
   const view = runtime.renderSlot('rightbar', { width: 420, viewportWidth, canShow })
+  await waitFor(() => {
+    expect(view.container.querySelector<HTMLElement>(`[data-sidebar-right-session="${SESSION}"]`)
+      ?.dataset.sidebarRightContentReady).toBe('true')
+  })
   const registerPage = (kind: string, multiple = false): void => {
     runtime.ctx.sidebarRightTabs.register({ id: `test/${kind}`, kind, multiple, title: () => kind })
     runtime.slots.register({ name: 'sidebar.right.pane.tab', key: `test/${kind}` }, Body)
@@ -671,7 +675,7 @@ describe('RightbarSeat presentation', () => {
     expect(panel.dataset['sidebarRightPanel']).toBe('fullscreen')
     expect(element(h.view.container, '[data-tab-body]')).toBe(body)
     expect(h.frame.openRightbar).toHaveBeenLastCalledWith(true, true)
-    expect(h.bodies.get(tab.id)?.sidebar).toEqual({ expanded: true, fullscreen: true })
+    expect(h.bodies.get(tab.id)?.sidebar).toEqual({ expanded: true, fullscreen: true, ready: true })
     fireEvent.click(element(h.view.container, '[data-sidebar-right-mode]'))
     expect(panel.style.width).toBe('420px')
     expect(element(h.view.container, '[data-tab-body]')).toBe(body)
@@ -909,6 +913,9 @@ describe('slot-owned useTabInfo', () => {
     act(() => { h.controller.openResource('dsh-resource://file/session/s-other/other.txt', { params: { line: 9 } }) })
     const otherTab = h.controller.active()!
     expect(otherTab.id).toBe(own.id)
+    await waitFor(() => {
+      expect(h.bodies.get(otherTab.id)?.tab.navigation.address).toBe(otherTab.contentId)
+    })
     const otherInfo = h.bodies.get(otherTab.id)!
     expect(otherInfo.tab.signal).not.toBe(info.tab.signal)
     act(() => { info.tab.actions.openResource('dsh-resource://file/session/s-test/b.txt') })
@@ -1117,4 +1124,89 @@ it('keeps a resource tab and reports a synchronous cleanup failure from its clos
     logged.mockRestore()
     release()
   }
+})
+
+describe('Sidebar Session View resource lifetimes', () => {
+  it('releases an unretained Session resource after its final root unmounts while keeping its saved layout', async () => {
+    const h = await mountSeat()
+    const tab = h.open('departing.txt')
+    const body = element(h.view.container, `[data-tab-body="${tab.id}"]`)
+    const signal = h.bodies.get(tab.id)!.tab.signal
+    const saved = h.instance.getSnapshot()
+    expect(h.pin).toHaveBeenCalledWith(tab.contentId, signal)
+    await act(async () => { await h.runtime.sessions.add({ id: OTHER }) })
+    act(() => {
+      h.selectSession(OTHER)
+      expect(signal.aborted).toBe(false)
+      expect(body.isConnected).toBe(true)
+    })
+    expect(body.isConnected).toBe(false)
+    expect(signal.aborted).toBe(true)
+    expect(h.instance.getSnapshot()).toBe(saved)
+    expect(h.layout().tabs[tab.id]).toEqual(tab)
+    expect(h.controller.openTabs.getSnapshot()).toContainEqual(expect.objectContaining({
+      sessionId: SESSION, tabId: tab.id,
+    }))
+  })
+
+  it('reuses a header-held Session store and prepares a fresh resource lifetime when returning', async () => {
+    const h = await mountSeat()
+    const tab = h.open('returning.txt', { params: { line: 7 } })
+    const oldBody = element(h.view.container, `[data-tab-body="${tab.id}"]`)
+    const oldOccurrence = h.controller.tabDomain.occurrence(SESSION, tab)
+    const saved = h.instance.getSnapshot()
+    const headerReference = h.runtime.sessions.retainFor(h.runtime.ctx, SESSION)
+    const binding = headerReference.binding
+    h.runtime.renderSlot('conversation.session.header.corner', {}, { session: headerReference })
+    expect(h.runtime.storeOf('conversation.session.header.corner', headerReference)).toBe(h.instance)
+    await act(async () => { await h.runtime.sessions.add({ id: OTHER }) })
+    act(() => { h.selectSession(OTHER) })
+    expect(oldBody.isConnected).toBe(false)
+    expect(oldOccurrence.signal.aborted).toBe(true)
+    expect(h.runtime.sessions.binding(SESSION)).toBe(binding)
+    expect(h.runtime.storeOf('rightbar.session', headerReference)).toBe(h.instance)
+    act(() => { h.selectSession(SESSION) })
+    const returned = h.controller.tabDomain.occurrence(SESSION, tab)
+    expect(returned.id).not.toBe(oldOccurrence.id)
+    expect(returned.signal.aborted).toBe(false)
+    expect(h.view.container.querySelector(`[data-tab-body="${tab.id}"]`)).toBeNull()
+    expect(h.pin.mock.calls.filter(([address]) => address === tab.contentId)).toHaveLength(1)
+    await waitFor(() => {
+      expect(h.view.container.querySelector<HTMLElement>(`[data-sidebar-right-session="${SESSION}"]`)
+        ?.dataset.sidebarRightContentReady).toBe('true')
+    })
+    expect(h.runtime.storeOf('rightbar.session', headerReference)).toBe(h.instance)
+    expect(h.instance.getSnapshot()).toBe(saved)
+    expect(element(h.view.container, `[data-tab-body="${tab.id}"]`)).not.toBe(oldBody)
+    expect(h.bodies.get(tab.id)?.tab.signal).toBe(returned.signal)
+    expect(h.pin.mock.calls.filter(([address]) => address === tab.contentId))
+      .toEqual([[tab.contentId, oldOccurrence.signal], [tab.contentId, returned.signal]])
+  })
+
+  it('keeps the arriving Session resource alive when its previous View unmounts after a rapid return', async () => {
+    const h = await mountSeat()
+    const tab = h.open('quick-return.txt')
+    const body = element(h.view.container, `[data-tab-body="${tab.id}"]`)
+    const occurrence = h.controller.tabDomain.occurrence(SESSION, tab)
+    const saved = h.instance.getSnapshot()
+    await act(async () => { await h.runtime.sessions.add({ id: OTHER }) })
+    act(() => {
+      h.selectSession(OTHER)
+      h.selectSession(SESSION)
+      expect(occurrence.signal.aborted).toBe(false)
+    })
+    expect(occurrence.signal.aborted).toBe(false)
+    expect(h.controller.tabDomain.occurrence(SESSION, tab)).toBe(occurrence)
+    expect(h.instance.getSnapshot()).toBe(saved)
+    expect(element(h.view.container, `[data-tab-body="${tab.id}"]`)).toBe(body)
+    await waitFor(() => {
+      expect(h.view.container.querySelector<HTMLElement>(`[data-sidebar-right-session="${SESSION}"]`)
+        ?.dataset.sidebarRightContentReady).toBe('true')
+    })
+    expect(occurrence.signal.aborted).toBe(false)
+    expect(h.bodies.get(tab.id)?.tab.signal).toBe(occurrence.signal)
+    expect(h.pin.mock.calls.filter(([address]) => address === tab.contentId))
+      .toEqual([[tab.contentId, occurrence.signal]])
+    expect(h.runtime.sessions.retainInfo(SESSION).getSnapshot().retainedBy.sidebarView).toBe(1)
+  })
 })

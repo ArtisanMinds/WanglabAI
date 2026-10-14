@@ -94,7 +94,7 @@ export function apply(ctx: ClientContext): void {
   const face = filesFace(createList(ctx.remote), createWatch(ctx.remote))
   const embedded = (globalThis as { __DSH_EMBEDDED__?: boolean; __DSH_READ_ONLY__?: boolean })
   const inject = (sessionId: Parameters<ReturnType<typeof filesFace>>[0], actions: Parameters<ReturnType<typeof filesFace>>[1]) => ({
-    hooks: { workspaceLabels },
+    hooks: { workspaceLabels, onScreen: ctx.sidebarRight.mounted },
     insertReference: (path: string, directory: boolean, span: TokenSpan, label?: string) =>
       insertWorkspaceReference(ctx, sessionId, path, directory, span, label),
     ...face(sessionId, actions),
@@ -116,7 +116,7 @@ export function apply(ctx: ClientContext): void {
     FilesBody,
   )), 'ui-sidebar-files: files tab body')
   ctx.effect(() => ctx.slots.inject('sidebar.right.pane.tab.title', () => ctx.slots.register(
-    { name: 'sidebar.right.pane.tab.title', key: FILES_ID },
+    { name: 'sidebar.right.pane.tab.title', key: FILES_ID, store, inject },
     FilesTitle,
   )), 'ui-sidebar-files: files tab title')
 }

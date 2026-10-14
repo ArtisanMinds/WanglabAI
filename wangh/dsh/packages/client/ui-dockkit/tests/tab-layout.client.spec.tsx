@@ -1,12 +1,13 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from 'vitest'
-import { act, cleanup, fireEvent, render } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import type { ComponentProps } from 'react'
+import { DockLayout } from '../src/components/DockSurface.tsx'
 import { TabLayout } from '../src/components/TabLayout.tsx'
 import { DockController } from '../src/engine/controller.ts'
 import { getNode, getPane } from '../src/engine/tree.ts'
 import type { PaneCallbacks } from '../src/components/render.ts'
-import type { TabId } from '../src/contract/types.ts'
+import type { TabId, TabRecord } from '../src/contract/types.ts'
 import { followPointer } from '../src/components/pointer.ts'
 import { seededController, TEST_LABELS } from './fixtures.client.ts'
 
@@ -37,6 +38,101 @@ function mounted(controller = seededController(), options: Partial<ComponentProp
   }
   return { controller, view, redraw, callbacks, node, body: (id: TabId) => node(`[data-body="${id}"]`) }
 }
+
+it('postpones first bodies through DockLayout while titles, close controls, menus and chrome remain usable', () => {
+  const controller = seededController()
+  controller.setExpanded(true)
+  const tab = getPane(controller.getSnapshot().state, controller.getSnapshot().state.rootId).tabs[0]!
+  const titleAction = vi.fn()
+  const menuAction = vi.fn()
+  const chromeAction = vi.fn()
+  const close = vi.spyOn(controller, 'closeTab').mockImplementation(() => {})
+  const props = {
+    state: controller.getSnapshot().state,
+    canSplit: true,
+    intents: controller,
+    labels: TEST_LABELS,
+    renderTab: (record: TabRecord) => <input data-body={record.id} />,
+    renderTabTitle: (record: TabRecord) => <button onClick={titleAction}>{record.title}</button>,
+    renderTabMenuItems: (_record: TabRecord, dismiss: () => void) =>
+      <button role="menuitem" onClick={() => { menuAction(); dismiss() }}>inspect</button>,
+    chrome: <button onClick={chromeAction}>chrome</button>,
+  }
+  const view = render(<DockLayout {...props} bodyReady={false} />)
+  const section = view.container.querySelector<HTMLElement>(`[data-dockkit-content="${tab}"]`)!
+  const chip = screen.getByRole('tab')
+  expect(section.inert).toBe(false)
+  expect(section.getAttribute('aria-hidden')).toBeNull()
+  expect(view.container.querySelector('[data-body]')).toBeNull()
+  fireEvent.click(screen.getByRole('button', { name: 'Start' }))
+  fireEvent.click(screen.getByRole('button', { name: 'chrome' }))
+  expect(titleAction).toHaveBeenCalledOnce()
+  expect(chromeAction).toHaveBeenCalledOnce()
+  fireEvent.contextMenu(chip)
+  fireEvent.click(screen.getByRole('menuitem', { name: 'inspect' }))
+  expect(menuAction).toHaveBeenCalledOnce()
+  fireEvent.contextMenu(chip)
+  fireEvent.click(screen.getByRole('menuitem', { name: TEST_LABELS.closeTab }))
+  fireEvent.click(within(chip).getByRole('button', { name: TEST_LABELS.closeTab }))
+  expect(close).toHaveBeenCalledTimes(2)
+  expect(close).toHaveBeenLastCalledWith(tab)
+  view.rerender(<DockLayout {...props} bodyReady />)
+  expect(view.container.querySelector(`[data-body="${tab}"]`)).not.toBeNull()
+  expect(view.container.querySelector(`[data-dockkit-content="${tab}"]`)).toBe(section)
+})
+
+it('leaves hidden and unselected never-visited bodies unmounted after preparation', () => {
+  const controller = seededController()
+  controller.setExpanded(false)
+  const first = getPane(controller.getSnapshot().state, controller.getSnapshot().state.rootId).tabs[0]!
+  const second = controller.openContent({ kind: 'file', contentId: 'file:b', title: 'B' })
+  controller.setExpanded(false)
+  const h = mounted(controller, { active: false, bodyReady: false, keepMounted: () => true })
+  h.redraw({ bodyReady: true })
+  expect(h.view.container.querySelector('[data-body]')).toBeNull()
+  h.redraw({ active: true })
+  expect(h.view.container.querySelector('[data-body]')).toBeNull()
+  act(() => { controller.setExpanded(true); h.redraw() })
+  expect(h.body(second)).toBeDefined()
+  expect(h.view.container.querySelector(`[data-body="${first}"]`)).toBeNull()
+})
+
+it('preserves a visited retained body when preparation changes and delays a newly selected body', () => {
+  const controller = seededController()
+  controller.setExpanded(true)
+  const first = getPane(controller.getSnapshot().state, controller.getSnapshot().state.rootId).tabs[0]!
+  const second = controller.openContent({ kind: 'file', contentId: 'file:b', title: 'B' })
+  controller.focusTab(first)
+  const h = mounted(controller, { keepMounted: () => true })
+  const original = h.body(first)
+  fireEvent.change(original, { target: { value: 'cached input' } })
+  h.redraw({ active: false, bodyReady: false })
+  expect(original.isConnected).toBe(true)
+  h.redraw({ active: true })
+  expect(h.body(first)).toBe(original)
+  expect(original).toHaveProperty('value', 'cached input')
+  fireEvent.click(h.node(`[data-dockkit-tab="${second}"]`))
+  expect(h.view.container.querySelector(`[data-body="${second}"]`)).toBeNull()
+  expect(h.body(first)).toBe(original)
+  h.redraw({ bodyReady: true })
+  expect(h.body(second)).toBeDefined()
+  h.redraw({ bodyReady: false })
+  fireEvent.click(h.node(`[data-dockkit-content="${second}"] [data-dockkit-tab="${first}"]`))
+  expect(h.body(first)).toBe(original)
+  expect(original).toHaveProperty('value', 'cached input')
+})
+
+it('restores a visited unretained body even while first mounts are postponed', () => {
+  const controller = seededController()
+  controller.setExpanded(true)
+  const h = mounted(controller)
+  const tab = getPane(controller.getSnapshot().state, controller.getSnapshot().state.rootId).tabs[0]!
+  const original = h.body(tab)
+  h.redraw({ active: false, bodyReady: false })
+  expect(original.isConnected).toBe(false)
+  h.redraw({ active: true })
+  expect(h.body(tab).isConnected).toBe(true)
+})
 
 it('retains visited bodies and hands keyboard focus to the newly selected strip', () => {
   const controller = seededController()

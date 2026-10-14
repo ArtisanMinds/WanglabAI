@@ -20,7 +20,7 @@ import { CodeBody } from '../src/client/code/CodeBody.tsx'
 import type { DocumentPreviewDefinition } from '../src/client/document/registry.ts'
 import { TextBody } from '../src/client/text/TextBody.tsx'
 import { PLAIN_BODY_ID } from '../src/client/text/index.ts'
-import { documentSlots, ABSOLUTE_PATH, ADDRESS, PATH, SESSION, TAB_ID, failure, harness, page, settle } from './fixtures.client.ts'
+import { documentSlots, ABSOLUTE_PATH, ADDRESS, PATH, SESSION, TAB_ID, byteResult, failure, harness, page, settle } from './fixtures.client.ts'
 
 const LINE_HEIGHT = 20
 
@@ -115,6 +115,136 @@ function click(container: HTMLElement, selector: string): void {
   if (button === null) throw new Error(`expected ${selector}`)
   fireEvent.click(button)
 }
+
+function withVisibility(props: TextPreviewProps, visible: boolean): TextPreviewProps {
+  return { ...props, useTabInfo: () => {
+    const info = props.useTabInfo()
+    return { ...info, tab: { ...info.tab, visible } }
+  } }
+}
+
+describe('TextPreview — visibility', () => {
+  it.each(['text-pages', 'bytes-complete', 'renderer'] as const)(
+    'defers the first %s read until this tab is visible', async (loading) => {
+      const h = harness({ 1: page(1, ['visible content'], true) })
+      h.bytes.mockResolvedValue(byteResult())
+      const prepareRenderer = vi.fn(h.face.prepareRenderer)
+      const definition: DocumentPreviewDefinition = {
+        id: 'visible-viewer', extensions: ['md'], title: () => 'Viewer', loading,
+      }
+      const props: TextPreviewProps = {
+        ...h.props(), prepareRenderer,
+        useDocumentPreviews: selector => selector([definition]), renderSlot: () => null,
+      }
+      const view = render(<TextPreview {...withVisibility(props, false)} />)
+      await settle()
+      expect(h.read).not.toHaveBeenCalled()
+      expect(h.bytes).not.toHaveBeenCalled()
+      expect(prepareRenderer).not.toHaveBeenCalled()
+      expect(h.instance.getSnapshot().byTab[TAB_ID]?.mode).toBeUndefined()
+
+      view.rerender(<TextPreview {...withVisibility(props, true)} />)
+      await settle()
+      expect(h.read).toHaveBeenCalledTimes(loading === 'text-pages' ? 1 : 0)
+      expect(h.bytes).toHaveBeenCalledTimes(loading === 'bytes-complete' ? 1 : 0)
+      expect(prepareRenderer).toHaveBeenCalledTimes(loading === 'renderer' ? 1 : 0)
+      expect(h.instance.getSnapshot().byTab[TAB_ID]?.mode).toBe(loading)
+    },
+  )
+
+  it('keeps complete bytes received by an in-flight read while hidden without rereading on visibility', async () => {
+    const h = harness()
+    const pending = Promise.withResolvers<ReturnType<typeof byteResult>>()
+    h.bytes.mockReturnValueOnce(pending.promise)
+    const definition: DocumentPreviewDefinition = {
+      id: 'binary-viewer', extensions: ['md'], title: () => 'Viewer', loading: 'bytes-complete',
+    }
+    const props: TextPreviewProps = {
+      ...h.props(), useDocumentPreviews: selector => selector([definition]), renderSlot: () => null,
+    }
+    const view = render(<TextPreview {...withVisibility(props, true)} />)
+    const signal = h.bytes.mock.calls[0]?.[1]
+    expect(signal).toBeInstanceOf(AbortSignal)
+    view.rerender(<TextPreview {...withVisibility(props, false)} />)
+    expect(signal?.aborted).toBe(false)
+    const data = new Uint8Array([4, 5, 6])
+    await act(async () => { pending.resolve(byteResult(data)); await pending.promise })
+    expect(h.instance.getSnapshot().byTab[TAB_ID]?.complete?.data).toEqual(data)
+    expect(h.instance.getSnapshot().byTab[TAB_ID]?.loading).toBe(false)
+    view.rerender(<TextPreview {...withVisibility(props, true)} />)
+    await settle()
+    expect(h.bytes).toHaveBeenCalledTimes(1)
+    expect(signal?.aborted).toBe(false)
+  })
+
+  it('keeps an in-flight page while hidden and resumes its pending line navigation when visible', async () => {
+    const h = harness({ 3: page(3, ['three', 'four', 'five'], true) })
+    const pending = Promise.withResolvers<ReturnType<typeof page>>()
+    h.read.mockReturnValueOnce(pending.promise)
+    const props = h.props({ params: { line: 5 }, revision: 2 })
+    const view = render(<TextPreview {...withVisibility(props, true)} />)
+    expect(h.read).toHaveBeenCalledTimes(1)
+    view.rerender(<TextPreview {...withVisibility(props, false)} />)
+    await act(async () => { pending.resolve(page(1, ['one', 'two'], false)); await pending.promise })
+    expect(h.controller.signal.aborted).toBe(false)
+    expect(lines(view.container)).toEqual(['one\n', 'two\n'])
+    expect(h.instance.getSnapshot().byTab[TAB_ID]?.revision).toBeUndefined()
+    const hiddenBody = body(view.container)
+    Object.defineProperties(hiddenBody, { clientHeight: { value: 100 }, scrollHeight: { value: 100 } })
+    fireEvent.scroll(hiddenBody, { target: { scrollTop: 0 } })
+    await settle()
+    expect(h.read).toHaveBeenCalledTimes(1)
+    expect(target(view.container)).toBeNull()
+
+    view.rerender(<TextPreview {...withVisibility(props, true)} />)
+    await settle()
+    expect(h.read).toHaveBeenCalledTimes(2)
+    expect(h.read).toHaveBeenLastCalledWith(SESSION, PATH, 3, h.controller.signal)
+    expect(lines(view.container)).toEqual(['one\n', 'two\n', 'three\n', 'four\n', 'five\n'])
+    expect(target(view.container)).toBe('5')
+    expect(h.instance.getSnapshot().byTab[TAB_ID]?.revision).toBe(2)
+    expect(body(view.container).scrollTop).toBe(4 * LINE_HEIGHT)
+  })
+
+  it('retains hidden content and scroll, refreshes the latest version on visibility, and allows explicit hidden reload', async () => {
+    const h = harness({ 1: page(1, ['old'], true) })
+    const props = h.props()
+    const view = render(<TextPreview {...withVisibility(props, true)} />)
+    await settle()
+    fireEvent.scroll(body(view.container), { target: { scrollTop: 47 } })
+    view.rerender(<TextPreview {...withVisibility(props, false)} />)
+    for (const version of ['v2', 'v3']) {
+      h.setVersion(version)
+      h.script(1, page(1, [version], true, version))
+      view.rerender(<TextPreview {...withVisibility(props, false)} />)
+      await settle()
+    }
+    expect(h.read).toHaveBeenCalledTimes(1)
+    expect(lines(view.container)).toEqual(['old\n'])
+    expect(h.instance.getSnapshot().byTab[TAB_ID]?.scrollTop).toBe(47)
+    view.rerender(<TextPreview {...withVisibility(props, true)} />)
+    await settle()
+    expect(h.read).toHaveBeenCalledTimes(2)
+    expect(lines(view.container)).toEqual(['v3\n'])
+    expect(body(view.container).scrollTop).toBe(47)
+
+    view.rerender(<TextPreview {...withVisibility(props, false)} />)
+    h.setVersion('v4')
+    h.script(1, page(1, ['explicit reload'], true, 'v4'))
+    view.rerender(<TextPreview {...withVisibility(props, false)} />)
+    const tabActions = vi.mocked(props.useTabInfo().tab.actions)
+    const refresh = tabActions.bindCommands.mock.calls.at(-1)?.[0].refresh
+    expect(refresh).toBeTypeOf('function')
+    act(() => { refresh?.() })
+    await settle()
+    expect(h.read).toHaveBeenCalledTimes(3)
+    expect(lines(view.container)).toEqual(['explicit reload\n'])
+    expect(h.instance.getSnapshot().byTab[TAB_ID]?.scrollTop).toBe(47)
+    view.rerender(<TextPreview {...withVisibility(props, true)} />)
+    await settle()
+    expect(h.read).toHaveBeenCalledTimes(3)
+  })
+})
 
 describe('TextPreview — pages', () => {
   it.each([ABSOLUTE_PATH, 'C:\\work\\project\\notes.md', '\\\\host\\share\\notes.md'])(

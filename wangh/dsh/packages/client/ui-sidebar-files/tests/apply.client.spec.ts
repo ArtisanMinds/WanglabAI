@@ -49,7 +49,7 @@ async function boot() {
     }),
   }
   const workspaceFiles = { list: vi.fn() }
-  const sidebar = { commandTarget: vi.fn(), openTabFromTarget: vi.fn() }
+  const sidebar = { commandTarget: vi.fn(), openTabFromTarget: vi.fn(), mounted: { getSnapshot: () => undefined, subscribe: () => () => {} } }
   const commands: ShortcutCommand[] = []
   ctx.provide('shortcuts', { register: (command: ShortcutCommand) => {
     commands.push(command)
@@ -104,6 +104,8 @@ describe('ui-sidebar-files apply', () => {
     ])
     expect(registered[0]?.store).toBeDefined()
     expect(typeof registered[0]?.inject).toBe('function')
+    expect(registered[1]?.store).toBe(registered[0]?.store)
+    expect(registered[1]?.inject).toBe(registered[0]?.inject)
   })
 
   it('takes every registration back when the plugin is disposed', async () => {

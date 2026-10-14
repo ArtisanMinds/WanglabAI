@@ -37,9 +37,9 @@ function harness() {
   store.actions.setExpanded(SESSION, true)
   /** Put a Session on screen the way the plugin does, with the room rule its seat reports. */
   const show = (sessionId = SESSION) => {
-    showSession(sessionId)
+    showSession(sessionId, true)
     measure(sessionId, () => room.allowed)
-    return () => { if (controller.mounted.getSnapshot() === sessionId) showSession(undefined) }
+    return () => { if (controller.mounted.getSnapshot() === sessionId) showSession(undefined, false) }
   }
   releases.push(show())
   const layout = () => store.getSnapshot().bySession[SESSION]!.layout

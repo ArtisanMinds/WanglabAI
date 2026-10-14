@@ -116,7 +116,7 @@ describe('ui-plan browser apply', () => {
     })
     const release = adopt(parent, store)
     store.actions.open(parent)
-    show(parent)
+    show(parent, true)
     b.openResource.mockImplementation(controller.openResource.bind(controller))
     b.openResourceIn.mockImplementation(controller.openResourceIn.bind(controller))
     b.subagentAddress.mockReturnValue({ parentSessionId: parent, childSessionId: child, mode: 'continuable' })
@@ -137,7 +137,7 @@ describe('ui-plan browser apply', () => {
       expect(store.getSnapshot().bySession[child]).toBeUndefined()
     } finally {
       await fiber.dispose()
-      show(undefined)
+      show(undefined, false)
       release()
       controller.tabDomain.dispose()
     }

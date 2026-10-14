@@ -9,6 +9,8 @@ export interface SidebarSessionViewSnapshot {
   readonly sessionId: SessionId
   readonly reference: SessionReference
   readonly selected: boolean
+  /** Allows tab preparation after an open Session and a committed root have had a paint opportunity. */
+  readonly contentReady: boolean
   /** Stable for this View's lifetime, independently of Session injection bindings. */
   readonly retainTab: SidebarSessionView['retainTab']
 }
@@ -22,7 +24,12 @@ export class SidebarSessionViews {
   private selected: SessionId | undefined
   private closed = false
 
-  constructor(private readonly sessions: ISessions) {}
+  /**
+   * @param sessions - allocator for independently retained View references.
+   * @param onRelease - releases tab resources after a withdrawn View's final root leaves,
+   * unless a newer View owns that Session.
+   */
+  constructor(private readonly sessions: ISessions, private readonly onRelease?: (sessionId: SessionId) => void) {}
 
   /**
    * Change the foreground Session while preserving retained background Views.
@@ -34,7 +41,10 @@ export class SidebarSessionViews {
     if (sessionId !== undefined && !this.views.has(sessionId)) {
       const view = new SidebarSessionView(sessionId, this.sessions, (disposed) => {
         this.viewsByReference.delete(disposed.reference)
-      }, (released) => { this.prune(released) })
+        if (!this.views.has(disposed.sessionId)) this.onRelease?.(disposed.sessionId)
+      }, (released) => { this.prune(released) }, (prepared) => {
+        if (!this.closed && this.views.get(prepared.sessionId) === prepared) this.publish()
+      })
       this.views.set(sessionId, view)
       this.viewsByReference.set(view.reference, view)
     }
@@ -74,7 +84,8 @@ export class SidebarSessionViews {
 
   private publish(): void {
     this.source.set([...this.views.values()].sort((a, b) => a.sessionId.localeCompare(b.sessionId)).map(view => ({
-      sessionId: view.sessionId, reference: view.reference, selected: view.sessionId === this.selected, retainTab: view.retainTab,
+      sessionId: view.sessionId, reference: view.reference, selected: view.sessionId === this.selected,
+      contentReady: view.contentReady, retainTab: view.retainTab,
     })))
   }
 }
