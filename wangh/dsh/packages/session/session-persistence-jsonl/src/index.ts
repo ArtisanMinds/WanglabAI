@@ -68,6 +68,7 @@ const COLD_LOG_MEMO_MAX_ENTRIES = 2
 
 const DEFAULT_COMPRESSION: JsonlCompression = 'zstd'
 const lookupConcurrencySchema = z.number().step(1).min(1).max(64).default(8)
+const listConcurrencySchema = z.natural().min(1).default(3)
 /**
  * Internal scheduling constant, not deployment configuration: balance
  * frame-boundary event-loop yields against `setImmediate` overhead. One frame
@@ -88,7 +89,7 @@ export const JsonlCompressionSchema: z<JsonlCompression> = z.union([
   z.const('none'),
 ]).default(DEFAULT_COMPRESSION)
 
-/** Plugin config for the JSONL backend's root and physical encoding. */
+/** Plugin config for the JSONL backend's root, physical encoding, and read concurrency. */
 export interface Config {
   /**
    * Root directory for all session files. Required (no default): a default of
@@ -102,6 +103,11 @@ export interface Config {
   compression?: JsonlCompression
   /** Maximum simultaneous project lookups across this backend; integer 1–64, default 8. */
   lookupConcurrency?: number
+  /**
+   * Maximum directory, header, and stat reads across concurrent listings,
+   * encoding checks, and historical fingerprints; positive integer, default 3.
+   */
+  listConcurrency?: number
 }
 
 /** One stored event graph whose producer has established immutable sharing. */
@@ -200,6 +206,23 @@ function isENOENT(error: unknown): boolean {
   return (error as NodeJS.ErrnoException | null)?.code === 'ENOENT'
 }
 
+/** Settle every limited task in input order; a task must not await the same limiter. */
+function settleLimited<T, R>(
+  limit: LimitFunction,
+  items: readonly T[],
+  task: (item: T) => Promise<R>,
+): Promise<PromiseSettledResult<R>[]> {
+  return Promise.allSettled(items.map(item => limit(() => task(item))))
+}
+
+/** Return values or throw the first failure in sequential input order. */
+function settledValues<R>(outcomes: readonly PromiseSettledResult<R>[]): R[] {
+  return outcomes.map((outcome) => {
+    if (outcome.status === 'rejected') throw outcome.reason
+    return outcome.value
+  })
+}
+
 /** Whether a filesystem-owned failure should retain its original errno and path. */
 function isErrnoException(error: unknown): error is NodeJS.ErrnoException {
   return typeof (error as NodeJS.ErrnoException | null)?.code === 'string'
@@ -251,6 +274,7 @@ class JsonlSessionPersistence extends SessionPersistence {
     root: z.string().required(),
     compression: JsonlCompressionSchema,
     lookupConcurrency: lookupConcurrencySchema,
+    listConcurrency: listConcurrencySchema,
   })
 
   /** Backend label for diagnostics and effects; shadows `Service.name` without changing the service key. */
@@ -259,6 +283,8 @@ class JsonlSessionPersistence extends SessionPersistence {
   private root: string
   private compression: JsonlCompression
   private readonly lookupLimiter: LimitFunction
+  /** Shared by all listing operations; cancelled queued tasks reject at their signal check. */
+  private readonly listLimit: LimitFunction
   private rootEncodingCheck: Promise<void> | undefined
   private readonly tracker = new JsonlBackendTracker(this.name)
   private readonly generationFormat: Omit<JsonlGenerationFormatAdapter, 'createRestore'>
@@ -286,6 +312,7 @@ class JsonlSessionPersistence extends SessionPersistence {
     this.root = resolve(config.root)
     this.compression = config.compression ?? DEFAULT_COMPRESSION
     this.lookupLimiter = pLimit(lookupConcurrencySchema(config.lookupConcurrency))
+    this.listLimit = pLimit(listConcurrencySchema(config.listConcurrency))
     this.generationFormat = {
       currentVersion: sessionFormatCatalog.currentVersion,
       encodeHeader: (header, inheritedEventCount) =>
@@ -490,23 +517,29 @@ class JsonlSessionPersistence extends SessionPersistence {
     const artifacts = await this.listArtifacts(signal)
     const corpusRevision = artifacts.some(artifact => artifact.sourceVersion < SESSION_FORMAT_VERSION)
       ? await this.historicalCorpusRevision(signal) : undefined
-    for (const artifact of artifacts) {
+    const statted = settledValues(await settleLimited(this.listLimit, artifacts, async (artifact) => {
       signal?.throwIfAborted()
       try {
         const identity = await stat(artifact.path, { bigint: true })
         signal?.throwIfAborted()
-        listed.add(artifact.header.id)
-        snapshots.push({
-          header: artifact.header,
-          revision: artifact.sourceVersion < SESSION_FORMAT_VERSION
-            ? SessionPersistenceRevision(`${fileRevision(identity)}:${corpusRevision}`)
-            : fileRevision(identity),
-          sizeBytes: Number(identity.size),
-        })
+        return { artifact, identity }
       } catch (error: unknown) {
         signal?.throwIfAborted()
         if (!isENOENT(error)) throw error
+        return undefined
       }
+    }))
+    for (const entry of statted) {
+      if (entry === undefined) continue
+      const { artifact, identity } = entry
+      listed.add(artifact.header.id)
+      snapshots.push({
+        header: artifact.header,
+        revision: artifact.sourceVersion < SESSION_FORMAT_VERSION
+          ? SessionPersistenceRevision(`${fileRevision(identity)}:${corpusRevision}`)
+          : fileRevision(identity),
+        sizeBytes: Number(identity.size),
+      })
     }
     for (const [id, entry] of pending) {
       if (!listed.has(id)) snapshots.push({ header: entry.header, revision: entry.revision })
@@ -1030,33 +1063,53 @@ class JsonlSessionPersistence extends SessionPersistence {
 
   /** Enumerate selected physical generations without interpreting their headers or bodies. */
   private async listGenerations(signal?: AbortSignal): Promise<ResolvedJsonlGeneration[]> {
-    const byProject = await this.scanProjects(signal, async (project, discoverySignal) => {
-      const sources: ResolvedJsonlGeneration[] = []
-      for (const dir of await this.listSessionDirs(project, discoverySignal)) {
-        discoverySignal.throwIfAborted()
-        const selected = await this.resolveGenerationInDirectory(dir, discoverySignal)
-        if (selected !== undefined) sources.push(selected)
+    const selected = await this.mapSessionDirectories((dir) => {
+      signal?.throwIfAborted()
+      return this.resolveGenerationInDirectory(dir, signal)
+    }, signal)
+    return selected.filter(source => source !== undefined)
+  }
+
+  /**
+   * Bound directory work while preserving sequential project-then-session failure order.
+   * A project listing failure excludes later projects; tasks must not await this limiter.
+   */
+  private async mapSessionDirectories<R>(
+    task: (dir: string) => Promise<R>,
+    signal?: AbortSignal,
+  ): Promise<R[]> {
+    const limit = this.listLimit
+    const projectDirs = await limit(() => this.listProjectDirs(signal))
+    const projects = await settleLimited(limit, projectDirs, project => this.listSessionDirs(project, signal))
+    const dirs: string[] = []
+    let projectFailure: PromiseRejectedResult | undefined
+    for (const outcome of projects) {
+      if (outcome.status === 'rejected') {
+        projectFailure = outcome
+        break
       }
-      return sources
-    })
-    return byProject.flat()
+      // Avoid the engine's argument limit for large projects.
+      for (const dir of outcome.value) dirs.push(dir)
+    }
+    const results = settledValues(await settleLimited(limit, dirs, task))
+    if (projectFailure !== undefined) throw projectFailure.reason
+    return results
   }
 
   /** Historical logical events depend on the corpus, including members with unreadable headers. */
   private async historicalCorpusRevision(signal?: AbortSignal): Promise<string> {
     const paths = (await this.listGenerations(signal)).map(source => source.sourcePath).sort()
-    const hash = createHash('sha256')
-    for (const path of paths) {
+    const entries = settledValues(await settleLimited(this.listLimit, paths, async (path) => {
       signal?.throwIfAborted()
-      let revision: string
       try {
-        revision = fileRevision(await stat(path, { bigint: true }))
+        return { path, revision: fileRevision(await stat(path, { bigint: true })) }
       } catch (error: unknown) {
         if (!isENOENT(error)) throw error
-        revision = 'missing'
+        return { path, revision: 'missing' }
       }
-      hash.update(JSON.stringify([path, revision]))
-    }
+    }))
+    const hash = createHash('sha256')
+    for (const { path, revision } of entries) hash.update(JSON.stringify([path, revision]))
     signal?.throwIfAborted()
     return hash.digest('hex')
   }
@@ -1067,20 +1120,24 @@ class JsonlSessionPersistence extends SessionPersistence {
     signal?.throwIfAborted()
     await this.ensureRootEncoding()
     signal?.throwIfAborted()
-    const artifacts: Array<{ header: SessionHeader; path: string; sourceVersion: number }> = []
-    const ids = new Set<SessionId>()
-    for (const selected of await this.listGenerations(signal)) {
+    const generations = await this.listGenerations(signal)
+    const headers = await settleLimited(this.listLimit, generations, async (selected) => {
       signal?.throwIfAborted()
-      let header: SessionHeader | undefined
       try {
-        header = await this.readGenerationHeader(selected, undefined, signal)
+        return { selected, header: await this.readGenerationHeader(selected, undefined, signal) }
       } catch (error: unknown) {
-        if (error instanceof SessionFormatUnsupportedError || error instanceof SessionPersistenceCorruptionError) continue
+        if (error instanceof SessionFormatUnsupportedError || error instanceof SessionPersistenceCorruptionError) {
+          return { selected, header: undefined }
+        }
         throw error
       }
-      if (header === undefined) {
-        continue
-      }
+    })
+    const artifacts: Array<{ header: SessionHeader; path: string; sourceVersion: number }> = []
+    const ids = new Set<SessionId>()
+    for (const outcome of headers) {
+      if (outcome.status === 'rejected') throw outcome.reason
+      const { selected, header } = outcome.value
+      if (header === undefined) continue
       if (ids.has(header.id)) {
         throw new Error(`duplicate JSONL session id "${header.id}" appears in multiple project directories`)
       }
@@ -1646,13 +1703,9 @@ class JsonlSessionPersistence extends SessionPersistence {
   }
 
   private async checkRootEncoding(): Promise<void> {
-    await this.scanProjects(undefined, async (project, discoverySignal) => {
-      for (const dir of await this.listSessionDirs(project, discoverySignal)) {
-        discoverySignal.throwIfAborted()
-        const incompatible = await this.findOppositeGenerationInDirectory(dir)
-        discoverySignal.throwIfAborted()
-        if (incompatible !== undefined) throw this.encodingMismatch(incompatible)
-      }
+    await this.mapSessionDirectories(async (dir) => {
+      const incompatible = await this.findOppositeGenerationInDirectory(dir)
+      if (incompatible !== undefined) throw this.encodingMismatch(incompatible)
     })
   }
 

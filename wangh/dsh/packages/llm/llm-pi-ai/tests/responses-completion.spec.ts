@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, onTestFinished } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
-import LlmRuntime from '@deepseek-ai/dsh-llm'
+import LlmRuntime, { CONTEXT_WINDOW_EXCEEDED_CODE } from '@deepseek-ai/dsh-llm'
 import { PiAiAdapter } from '../src/adapter.ts'
 import { resolveProfiles } from '../src/config.ts'
 import { memoryAuth } from './auth-double.ts'
@@ -26,10 +26,10 @@ const usage = {
   input_tokens_details: { cached_tokens: 5 },
 }
 
-async function harness(baseURL: string): Promise<Context> {
+async function harness(baseURL: string, contextWindow = 1000): Promise<Context> {
   const profiles = resolveProfiles({ [provider]: {
     api: 'openai-responses', baseURL, streamIdleTimeoutMs: 500,
-    models: [{ id: model, contextWindow: 1000, maxTokens: 100 }],
+    models: [{ id: model, contextWindow, maxTokens: 100 }],
   } })
   const ctx = new Context()
   onTestFinished(async () => { await ctx.fiber.dispose() })
@@ -69,19 +69,51 @@ describe('Responses stream settlement', () => {
     expect(server.requests).toHaveLength(1)
   })
 
-  it('keeps streamed tool argument fragments until the completed terminal response', async () => {
+  it.each([
+    { status: 'completed', input: 962101, output: 27074, kind: 'stop' },
+    { status: 'completed', input: 334981, output: 774, kind: 'stop' },
+    { status: 'incomplete', input: 334981, output: 0, kind: 'max-tokens' },
+  ])('retains $status answer with reported input $input above the configured window', async ({ status, input, output, kind }) => {
+    const server = await mockServer([{ events: [...textEvents, JSON.stringify({
+      type: `response.${status}`,
+      response: {
+        id: 'resp-answer', status, output: [message],
+        usage: { input_tokens: input, output_tokens: output, total_tokens: input + output },
+        ...status === 'incomplete' ? { incomplete_details: { reason: 'max_output_tokens' } } : {},
+      },
+    })] }])
+    const result = await assemble(await harness(server.url, 256000), { provider, model, messages: [] })
+    expect(result.finish).toEqual({ kind })
+    expect(result.message.content).toEqual([{ type: 'text', text: 'Answer' }])
+    expect(result.usage).toEqual({ inputTokens: input, outputTokens: output, totalTokens: input + output })
+    expect(server.requests).toHaveLength(1)
+  })
+
+  it('keeps an explicit provider context overflow eligible for existing recovery', async () => {
+    const server = await mockServer([{ events: [JSON.stringify({
+      type: 'response.failed', response: {
+        status: 'failed',
+        error: { code: 'context_length_exceeded', message: 'Your input exceeds the context window of this model' },
+      },
+    })] }])
+    const result = await assemble(await harness(server.url, 256000), { provider, model, messages: [] })
+    expect(result.finish).toMatchObject({ kind: 'error', failure: { code: CONTEXT_WINDOW_EXCEEDED_CODE } })
+    expect(server.requests).toHaveLength(1)
+  })
+
+  it.each([usage, { input_tokens: 962101, output_tokens: 27074, total_tokens: 989175 }])('keeps completed tool calls with usage %j', async (toolUsage) => {
     const tool = { type: 'function_call', id: 'fc-one', call_id: 'call-one', name: 'lookup', arguments: '{"key":"value"}' }
     const server = await mockServer([{ events: [
       { type: 'response.output_item.added', output_index: 0, item: { ...tool, arguments: '' } },
       { type: 'response.function_call_arguments.delta', output_index: 0, delta: '{"key":' },
       { type: 'response.function_call_arguments.delta', output_index: 0, delta: '"value"}' },
       { type: 'response.output_item.done', output_index: 0, item: tool },
-      { type: 'response.completed', response: { id: 'resp-tool', status: 'completed', output: [tool], usage } },
+      { type: 'response.completed', response: { id: 'resp-tool', status: 'completed', output: [tool], usage: toolUsage } },
     ].map(event => JSON.stringify(event)), holdOpen: true }])
     const result = await assemble(await harness(server.url), { provider, model, messages: [] })
     expect(result.finish).toEqual({ kind: 'tool-calls' })
     expect(result.message.content).toEqual([{ type: 'tool-call', id: 'call-one|fc-one', name: 'lookup', arguments: '{"key":"value"}' }])
-    expect(result.usage).toEqual({ inputTokens: 7, cacheReadTokens: 5, outputTokens: 3, totalTokens: 15 })
+    expect(result.usage?.totalTokens).toBe(toolUsage.total_tokens)
     await server.responseClosed
     expect(server.requests).toHaveLength(1)
   })

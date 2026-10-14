@@ -91,32 +91,32 @@ afterEach(async () => {
 })
 
 describe('bounded project lookup', () => {
-  it('bounds a full Session listing while retaining its stored result', async () => {
+  it('uses the independent default listing cap while retaining its stored result', async () => {
     discoveryProbe.paths = new Set(projects)
     pauseDiscovery()
     const listed = ctx.sessionPersistence.list()
-    await expect.poll(() => discoveryProbe.active).toBe(2)
+    await expect.poll(() => discoveryProbe.active).toBe(3)
     await scheduler.yield()
-    expect(discoveryProbe.starts).toBe(2)
+    expect(discoveryProbe.starts).toBe(3)
     discoveryProbe.release?.()
     expect((await listed).map(item => item.header.id)).toEqual([id])
-    expect(discoveryProbe.peak).toBe(2)
+    expect(discoveryProbe.peak).toBe(3)
     expect(discoveryProbe.starts).toBe(projects.length)
   })
 
-  it('bounds the first encoding admission scan on a fresh backend', async () => {
+  it('uses the independent default listing cap for encoding admission on a fresh backend', async () => {
     discoveryProbe.paths = new Set(projects)
     const fresh = new Context()
     try {
       await fresh.plugin(JsonlSessionPersistence, { root, compression: 'none', lookupConcurrency: 2 })
       pauseDiscovery()
       const observed = fresh.sessionPersistence.stat(id)
-      await expect.poll(() => discoveryProbe.active).toBe(2)
+      await expect.poll(() => discoveryProbe.active).toBe(3)
       await scheduler.yield()
-      expect(discoveryProbe.starts).toBe(2)
+      expect(discoveryProbe.starts).toBe(3)
       discoveryProbe.release?.()
       expect((await observed)?.header.id).toBe(id)
-      expect(discoveryProbe.peak).toBe(2)
+      expect(discoveryProbe.peak).toBe(3)
       expect(discoveryProbe.starts).toBe(projects.length)
     } finally {
       discoveryProbe.release?.()

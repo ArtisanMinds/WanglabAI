@@ -2,8 +2,8 @@
  * pi-ai assistant event translation into the Harness streaming protocol.
  *
  * pi-ai tool-call arguments are parsed objects while the Harness keeps their
- * raw JSON representation. pi-ai also reports failures as terminal stream
- * events, which this module maps into Harness finish chunks.
+ * JSON representation or the complete malformed-argument diagnostic. pi-ai
+ * reports failures as terminal stream events, mapped to Harness finish chunks.
  *
  * @module dsh-llm-pi-ai/stream
  */
@@ -54,6 +54,7 @@ function classifyPiAiError(message: string): string {
   if (/\b413\b|failed to buffer the request body:\s*length limit exceeded|payload too large|request body too large/i.test(message)) return 'INVALID_REQUEST'
   if (/\b400\b|invalid.?request/i.test(message)) return 'INVALID_REQUEST'
   if (/\b5\d\d\b|\b(?:server_error|upstream_error)\b|\bservice (?:is )?(?:temporarily )?unavailable\b|\bour servers are currently overloaded\b/i.test(message)) return 'SERVER'
+  if (/(?:^|:\s*)(?:the )?(?:service is busy|server(?: is)? busy)(?:[.!](?:\s*Please (?:retry|try again) later[.!]?)?)?\s*$/i.test(message)) return 'SERVER'
   if (/\btime(?:d)?\s*out\b|timeout/i.test(message)) return 'TIMEOUT'
   // A stream truncated before the provider's terminal event: each pi-ai provider
   // throws its own wording when the wire closes mid-response without a terminal
@@ -76,18 +77,20 @@ function classifyPiAiError(message: string): string {
 /**
  * Map a terminal pi-ai event to the harness finish reason.
  * @param message - the assistant message carried by the `done` or `error` event.
- * @param contextWindow - resolved catalog capacity for usage-based overflow detection.
- * @returns the mapped harness reason. Recognized error text, `stop` usage above
- *   `contextWindow`, and zero-output `length` usage that fills the window map
- *   to `CONTEXT_WINDOW_EXCEEDED`; a `stop` with no content blocks maps to an
+ * @param contextWindow - resolved catalog capacity supplied to pi-ai's failed-terminal overflow check.
+ * @returns the mapped harness reason. Recognized overflow text on failed
+ *   terminals maps to `CONTEXT_WINDOW_EXCEEDED`. Successful `stop`, `length`,
+ *   and `toolUse` retain their finish reasons despite usage above the catalog
+ *   window; a `stop` with no content blocks maps to an
  *   `EMPTY_RESPONSE` error, while terminal `pending` and `deferred` states map
  *   to non-retryable `PI_AI_ERROR` failures. `stream_read_error`, upstream stream
  *   interruptions, and forwarding failures map to `TRANSPORT`; service
- *   unavailability, overload, and provider server/upstream errors map to `SERVER`. Authentication, quota,
+ *   unavailability, overload, complete service/server busy messages, and provider
+ *   server/upstream errors map to `SERVER`. Authentication, quota,
  *   rate-limit, and invalid-request classifications take precedence.
  */
 export function mapStopReason(message: AssistantMessage, contextWindow?: number): FinishReason {
-  const piAiOverflow = isContextOverflow(message, contextWindow)
+  const piAiOverflow = message.stopReason === 'error' && isContextOverflow(message, contextWindow)
   const harnessOverflow = message.stopReason === 'error'
     && message.errorMessage !== undefined
     && isContextWindowExceededError(message.errorMessage)
@@ -141,7 +144,7 @@ export function mapStopReason(message: AssistantMessage, contextWindow?: number)
  * mid-stream — failures arrive as `error` events, which become error/aborted
  * `finish` chunks (the harness protocol's other error-delivery style).
  * @param events - one assistant turn's pi-ai event stream.
- * @param contextWindow - resolved catalog capacity for usage-based overflow detection.
+ * @param contextWindow - resolved catalog capacity supplied to pi-ai's failed-terminal overflow check.
  * @param callerSignal - caller cancellation state; an aborted caller makes any
  *   in-band terminal error an aborted finish.
  * @param requestedModel - request model identity recorded for durable replay.
@@ -209,9 +212,9 @@ export async function* toStreamChunks(
             type: 'tool-call',
             id: brandString<ToolCallId>(event.toolCall.id),
             name: event.toolCall.name,
-            // pi-ai hands back the PARSED arguments; the harness vocabulary
-            // keeps the raw string.
-            arguments: JSON.stringify(event.toolCall.arguments),
+            // Error text includes the complete received arguments and remains
+            // invalid JSON, so Harness tool validation cannot execute `{}`.
+            arguments: event.toolCall.argumentsError ?? JSON.stringify(event.toolCall.arguments),
           },
         }
         break

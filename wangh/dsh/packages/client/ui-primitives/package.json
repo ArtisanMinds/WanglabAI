@@ -59,11 +59,11 @@
     "unified": "10.1.2"
   },
   "files": [
-    "MESSAGE_COPY_LICENSE.md",
     "lib/index.js",
     "lib/**/*.css",
-    "lib/types/**/*.d.ts",
-    "lib/document-preview-worker.js"
+    "MESSAGE_COPY_LICENSE.md",
+    "lib/document-preview-worker.js",
+    "lib/types/**/*.d.ts"
   ],
   "peerDependencies": {
     "@deepseek-ai/cordis": "workspace:~"

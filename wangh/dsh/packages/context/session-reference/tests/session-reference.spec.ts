@@ -642,6 +642,32 @@ describe('model-relative reference budgets', () => {
 })
 
 describe('session reference discovery and preparation', () => {
+  it('resolves label services once for a listing with many cold sessions', async () => {
+    const ctx = new Context()
+    await ctx.plugin(SessionStore)
+    await ctx.plugin(SessionProjectionRegistry)
+    await ctx.plugin(TestSessionQueryEngine)
+    const resolver = new SessionReferenceResolver(ctx)
+    const target = ctx.sessions.create(SessionId('target'))
+    const headers = Array.from({ length: 32 }, (_, index) => ({ id: SessionId(`cold-${index}`), createdAt: index }))
+    withProjectionCache(ctx, Object.fromEntries(headers.map(header => [header.id, `Title ${header.createdAt}`])))
+    vi.spyOn(ctx.sessionQuery, 'listSessions').mockResolvedValue(headers.map(header => ({
+      header, live: false, persisted: true,
+    })) as never)
+    const lookups = vi.spyOn(ctx, 'get')
+    try {
+      const candidates = await resolver.listCandidates(fakeAgent(target), '', headers.length)
+      expect(candidates).toHaveLength(headers.length)
+      expect(candidates.map(candidate => candidate.label)).toEqual(headers.map(header => `Title ${header.createdAt}`))
+      for (const key of ['sessions', 'sessionProjections', 'sessionProjectionCache']) {
+        expect(lookups.mock.calls.filter(([name]) => name === key)).toHaveLength(1)
+      }
+    } finally {
+      vi.restoreAllMocks()
+      await ctx.fiber.dispose()
+    }
+  })
+
   it('matches candidate metadata and titles before ranking by cwd', async () => {
     const ctx = await harness()
     const target = ctx.sessions.create(SessionId('target'), { meta: { cwd: '/same', createdAt: 10 } })

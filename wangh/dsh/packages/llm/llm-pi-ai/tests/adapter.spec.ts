@@ -9,7 +9,7 @@ import type {
   SaveImageAttachment,
   StoredImageAttachment,
 } from '@deepseek-ai/dsh-attachment'
-import LlmRuntime, { createToolResultMessage, createUserMessage, CONTEXT_WINDOW_EXCEEDED_CODE, LlmError, ReasoningEffortId, userAgent } from '@deepseek-ai/dsh-llm'
+import LlmRuntime, { createToolResultMessage, createUserMessage, LlmError, ReasoningEffortId, userAgent } from '@deepseek-ai/dsh-llm'
 import * as LlmPiAi from '@deepseek-ai/dsh-llm-pi-ai'
 import { PiAiAdapter } from '@deepseek-ai/dsh-llm-pi-ai'
 import { MAX_TIMER_DELAY_MS } from '@deepseek-ai/dsh-timeout'
@@ -392,6 +392,18 @@ describe('PiAiAdapter provider routing', () => {
       code: 'TRANSPORT',
     },
     {
+      label: 'busy service without an explicit server error code',
+      event: {
+        type: 'response.failed',
+        response: {
+          status: 'failed',
+          error: { code: 'unknown', message: 'The service is busy. Please retry later.' },
+        },
+      },
+      message: 'unknown: The service is busy. Please retry later.',
+      code: 'SERVER',
+    },
+    {
       label: 'temporary service outage',
       event: {
         type: 'response.failed',
@@ -455,13 +467,16 @@ describe('PiAiAdapter provider routing', () => {
     expect(server.paths).toEqual(['/chat/completions'])
   })
 
-  it('uses the resolved catalog context window for usage-based overflow detection', async () => {
+  it.each([
+    ['stop', 'stop'],
+    ['length', 'max-tokens'],
+  ])('retains %s content despite usage above the resolved catalog context window', async (finishReason, kind) => {
     const model = getBuiltinModels('deepseek').find(candidate => candidate.id === 'deepseek-flash')
     if (model === undefined) throw new Error('deepseek-flash missing from pi-ai test catalog')
     const events = [
-      '{"choices":[{"delta":{"role":"assistant","content":""},"index":0,"finish_reason":null}]}',
+      '{"choices":[{"delta":{"role":"assistant","content":"Answer retained"},"index":0,"finish_reason":null}]}',
       JSON.stringify({
-        choices: [{ delta: {}, index: 0, finish_reason: 'stop' }],
+        choices: [{ delta: {}, index: 0, finish_reason: finishReason }],
         usage: { prompt_tokens: model.contextWindow + 1, completion_tokens: 0 },
       }),
       '[DONE]',
@@ -471,13 +486,9 @@ describe('PiAiAdapter provider routing', () => {
 
     const result = await assemble(ctx, { model: model.id, messages: [] })
 
-    expect(result.finish).toEqual({
-      kind: 'error',
-      failure: {
-        message: `pi-ai detected context overflow for model "${model.id}"`,
-        code: CONTEXT_WINDOW_EXCEEDED_CODE,
-      },
-    })
+    expect(result.finish).toEqual({ kind })
+    expect(result.message.content).toEqual([{ type: 'text', text: 'Answer retained' }])
+    expect(result.usage).toMatchObject({ inputTokens: model.contextWindow + 1, outputTokens: 0 })
   })
 
   it('stops the SDK request when the adapter idle watchdog expires', async () => {

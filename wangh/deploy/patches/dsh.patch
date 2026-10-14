@@ -407,7 +407,7 @@ index 010e4307f7..7426a4a693 100644
    resolve: {
      // One instance per shared npm identity: a bare specifier otherwise resolves
 diff --git a/docs/config-catalog.md b/docs/config-catalog.md
-index 2d38ab513d..de8d1dc2a1 100644
+index 2d38ab513d..4d2e41919b 100644
 --- a/docs/config-catalog.md
 +++ b/docs/config-catalog.md
 @@ -148,6 +148,8 @@ export type Config = PresetDefinition
@@ -573,34 +573,43 @@ index 2d38ab513d..de8d1dc2a1 100644
  }
  
  /** Valid fflate DEFLATE levels accepted by session-log export. */
-@@ -2610,7 +2657,7 @@ export type SessionLogCompressionLevel = 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9
+@@ -2610,10 +2657,10 @@ export type SessionLogCompressionLevel = 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9
  
  ## `@deepseek-ai/dsh-session-persistence-jsonl`
  
 -- `source`: [`packages/session/session-persistence-jsonl/src/index.ts:90`](../packages/session/session-persistence-jsonl/src/index.ts)
-+- `source`: [`packages/session/session-persistence-jsonl/src/index.ts:92`](../packages/session/session-persistence-jsonl/src/index.ts)
++- `source`: [`packages/session/session-persistence-jsonl/src/index.ts:93`](../packages/session/session-persistence-jsonl/src/index.ts)
  
  ```ts config-catalog
- /** Plugin config for the JSONL backend's root and physical encoding. */
-@@ -2625,6 +2672,8 @@ export interface Config {
+-/** Plugin config for the JSONL backend's root and physical encoding. */
++/** Plugin config for the JSONL backend's root, physical encoding, and read concurrency. */
+ export interface Config {
+   /**
+    * Root directory for all session files. Required (no default): a default of
+@@ -2625,6 +2672,13 @@ export interface Config {
    root: string
    /** Physical encoding; defaults to checksummed Zstandard frames. */
    compression?: JsonlCompression
 +  /** Maximum simultaneous project lookups across this backend; integer 1–64, default 8. */
 +  lookupConcurrency?: number
++  /**
++   * Maximum directory, header, and stat reads across concurrent listings,
++   * encoding checks, and historical fingerprints; positive integer, default 3.
++   */
++  listConcurrency?: number
  }
  
  /** Physical encoding selected for JSONL session artifacts. */
-@@ -2664,7 +2713,7 @@ export interface Config {
+@@ -2664,7 +2718,7 @@ export interface Config {
  
  - `inject`: `sessions`
  - `refs`: [`SessionQueryConfig`](../packages/session-query/session-query/src/index.ts)
 -- `source`: [`packages/session-query/session-query-sqlite/src/index.ts:92`](../packages/session-query/session-query-sqlite/src/index.ts)
-+- `source`: [`packages/session-query/session-query-sqlite/src/index.ts:93`](../packages/session-query/session-query-sqlite/src/index.ts)
++- `source`: [`packages/session-query/session-query-sqlite/src/index.ts:90`](../packages/session-query/session-query-sqlite/src/index.ts)
  
  ```ts config-catalog
  /** Combined session-query configuration backed by SQLite full-text search. */
-@@ -2845,7 +2894,7 @@ export interface Config {
+@@ -2845,7 +2899,7 @@ export interface Config {
  
  ## `@deepseek-ai/dsh-skill`
  
@@ -609,7 +618,7 @@ index 2d38ab513d..de8d1dc2a1 100644
  
  ```ts config-catalog
  /** Skill registry configuration. */
-@@ -2871,6 +2920,10 @@ export interface Config {
+@@ -2871,6 +2925,10 @@ export interface Config {
    providerName?: string
    /** Whether project and user roots are included around custom roots. */
    includeDefaultRoots?: boolean
@@ -620,7 +629,7 @@ index 2d38ab513d..de8d1dc2a1 100644
    /** DeepSeek Harness config root. Defaults to `$DSH_HOME` or `~/.dsh`. */
    dshHome?: string
    /** Shared agent config root. Defaults to `$DSH_AGENTS_HOME` or `~/.agents`. */
-@@ -2889,7 +2942,7 @@ export interface Config {
+@@ -2889,7 +2947,7 @@ export interface Config {
    watchMaxProjects?: number
    /** Whether watched symbolic links follow their target files. */
    watchFollowSymlinks?: boolean
@@ -629,16 +638,16 @@ index 2d38ab513d..de8d1dc2a1 100644
    bundledSkillDir?: string
  }
  ```
-@@ -3093,7 +3146,7 @@ export type JournalMode = 'wal' | 'delete' | 'truncate' | 'persist'
+@@ -3093,7 +3151,7 @@ export type JournalMode = 'wal' | 'delete' | 'truncate' | 'persist'
  ## `@deepseek-ai/dsh-subagent`
  
  - `refs`: `Volatile` (`@deepseek-ai/cordis`)
 -- `source`: [`packages/subagent/subagent/src/index.ts:190`](../packages/subagent/subagent/src/index.ts)
-+- `source`: [`packages/subagent/subagent/src/index.ts:197`](../packages/subagent/subagent/src/index.ts)
++- `source`: [`packages/subagent/subagent/src/index.ts:198`](../packages/subagent/subagent/src/index.ts)
  
  ```ts config-catalog
  /** Host configuration for continuable subagent capacity. */
-@@ -3331,7 +3384,7 @@ export interface Config {
+@@ -3331,7 +3389,7 @@ export interface Config {
  ```ts config-catalog
  /** Plugin config: the deployment-authored fragment of the system prompt (see {@link Config.personaPrefix} for its contract). */
  export interface Config {
@@ -647,16 +656,18 @@ index 2d38ab513d..de8d1dc2a1 100644
    includeHarnessIdentity?: boolean
    /** Include dynamic runtime-context snapshots in model history (default true). */
    includeRuntimeContext?: boolean
-@@ -3826,7 +3879,7 @@ export interface Config {
+@@ -3825,8 +3883,8 @@ export interface Config {
+ ## `@deepseek-ai/dsh-tool-subagent`
  
  - `inject`: `tools` · `subagents` · `systemPrompt` · `sessionProjections`
- - `refs`: [`AgentOptions`](subsystems/core.md)
+-- `refs`: [`AgentOptions`](subsystems/core.md)
 -- `source`: [`packages/subagent/tool-subagent/src/index.ts:48`](../packages/subagent/tool-subagent/src/index.ts)
++- `refs`: [`AgentOptions`](subsystems/core.md) · [`ParentProviderRoute`](../packages/subagent/subagent/src/index.ts)
 +- `source`: [`packages/subagent/tool-subagent/src/index.ts:49`](../packages/subagent/tool-subagent/src/index.ts)
  
  ```ts config-catalog
  /** Config: which registered provider this tool delegates to, plus child defaults. */
-@@ -3859,6 +3912,11 @@ export interface Config {
+@@ -3859,6 +3917,11 @@ export interface Config {
     * Agent options applied to every child; omitted fields use child-loop defaults.
     */
    agentOptions?: AgentOptions
@@ -668,22 +679,7 @@ index 2d38ab513d..de8d1dc2a1 100644
    /**
     * Per-child persona that shadows `deployment:persona-prefix`. Requires the
     * provider's `persona` capability; omission preserves the deployment persona.
-@@ -3887,6 +3945,14 @@ export interface Config {
-    */
-   maxDepth?: number | 'provider-managed'
- }
-+
-+/** Derive a run-scoped child provider from an eligible parent provider. */
-+export interface ParentProviderRoute {
-+  /** Only parent providers beginning with this prefix are rewritten. */
-+  readonly prefix: string
-+  /** Appended once to the parent provider id to name its child route. */
-+  readonly suffix: string
-+}
- ```
- <!-- END GENERATED config-catalog:@deepseek-ai/dsh-tool-subagent -->
- 
-@@ -4103,7 +4169,7 @@ export type ApprovalPolicy = 'ask' | 'never'
+@@ -4103,7 +4166,7 @@ export type ApprovalPolicy = 'ask' | 'never'
  
  ## `@deepseek-ai/dsh-web`
  
@@ -692,7 +688,36 @@ index 2d38ab513d..de8d1dc2a1 100644
  
  ```ts config-catalog
  /**
-@@ -4351,7 +4417,6 @@ These load from a `cordis.yml` entry with no `config:` block; they declare no co
+@@ -4189,7 +4252,7 @@ export interface Config {
+ 
+ - `inject`: `web`
+ - `refs`: `Volatile` (`@deepseek-ai/cordis`)
+-- `source`: [`packages/web/web-search-deepseek/src/index.ts:49`](../packages/web/web-search-deepseek/src/index.ts)
++- `source`: [`packages/web/web-search-deepseek/src/index.ts:73`](../packages/web/web-search-deepseek/src/index.ts)
+ 
+ ```ts config-catalog
+ /** Plugin config (all optional — `apply` fills env-var and constant defaults). */
+@@ -4291,13 +4354,18 @@ export interface Config {
+ ## `@deepseek-ai/dsh-workflow-ptc`
+ 
+ - `inject`: `subagents` · `ptcRuntime` · `sandboxPolicy`
+-- `source`: [`packages/workflow/workflow-ptc/src/index.ts:32`](../packages/workflow/workflow-ptc/src/index.ts)
++- `refs`: [`AgentOptions`](subsystems/core.md) · [`ParentProviderRoute`](../packages/subagent/subagent/src/index.ts)
++- `source`: [`packages/workflow/workflow-ptc/src/index.ts:35`](../packages/workflow/workflow-ptc/src/index.ts)
+ 
+ ```ts config-catalog
+ /** Plugin config (all optional — `static Config` supplies the defaults). */
+ export interface Config {
+   /** The `ctx.subagents` provider children run on (default `spawn`). */
+   provider?: string
++  /** Default child model route; explicit script routes take precedence. */
++  agentOptions?: Pick<AgentOptions, 'provider' | 'model'> | undefined
++  /** Derive default child providers from an eligible parent-owned route. */
++  parentProviderRoute?: ParentProviderRoute | undefined
+   /** Concurrent `agent()` ceiling; `0` (the default) auto-resolves to `min(16, max(1, cores - 2))`. */
+   maxConcurrentAgents?: number
+   /** Total `agent()` calls one run may start — the runaway-loop backstop (default 1000). */
+@@ -4351,7 +4419,6 @@ These load from a `cordis.yml` entry with no `config:` block; they declare no co
  | `@deepseek-ai/dsh-api-remotes` | `typertGateway` | [`packages/api/remotes/src/index.ts`](../packages/api/remotes/src/index.ts) |
  | `@deepseek-ai/dsh-authorization` | `credentials` | [`packages/credentials/authorization/src/index.ts`](../packages/credentials/authorization/src/index.ts) |
  | `@deepseek-ai/dsh-browser-use` | — | [`packages/browser-use/browser-use/src/index.ts`](../packages/browser-use/browser-use/src/index.ts) |
@@ -701,7 +726,7 @@ index 2d38ab513d..de8d1dc2a1 100644
  | `@deepseek-ai/dsh-client-modules` | `loader` | [`packages/client/modules/src/index.ts`](../packages/client/modules/src/index.ts) |
  | `@deepseek-ai/dsh-client-resources` | — | [`packages/client/resources/src/index.ts`](../packages/client/resources/src/index.ts) |
 diff --git a/docs/config-catalog.zh.md b/docs/config-catalog.zh.md
-index 462a637a8c..e5faf05e65 100644
+index 462a637a8c..ec605e77d7 100644
 --- a/docs/config-catalog.zh.md
 +++ b/docs/config-catalog.zh.md
 @@ -150,6 +150,8 @@ export type Config = PresetDefinition
@@ -867,34 +892,43 @@ index 462a637a8c..e5faf05e65 100644
  }
  
  /** Valid fflate DEFLATE levels accepted by session-log export. */
-@@ -2612,7 +2659,7 @@ export type SessionLogCompressionLevel = 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9
+@@ -2612,10 +2659,10 @@ export type SessionLogCompressionLevel = 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9
  
  ## `@deepseek-ai/dsh-session-persistence-jsonl`
  
 -- `source`: [`packages/session/session-persistence-jsonl/src/index.ts:90`](../packages/session/session-persistence-jsonl/src/index.ts)
-+- `source`: [`packages/session/session-persistence-jsonl/src/index.ts:92`](../packages/session/session-persistence-jsonl/src/index.ts)
++- `source`: [`packages/session/session-persistence-jsonl/src/index.ts:93`](../packages/session/session-persistence-jsonl/src/index.ts)
  
  ```ts config-catalog
- /** Plugin config for the JSONL backend's root and physical encoding. */
-@@ -2627,6 +2674,8 @@ export interface Config {
+-/** Plugin config for the JSONL backend's root and physical encoding. */
++/** Plugin config for the JSONL backend's root, physical encoding, and read concurrency. */
+ export interface Config {
+   /**
+    * Root directory for all session files. Required (no default): a default of
+@@ -2627,6 +2674,13 @@ export interface Config {
    root: string
    /** Physical encoding; defaults to checksummed Zstandard frames. */
    compression?: JsonlCompression
 +  /** Maximum simultaneous project lookups across this backend; integer 1–64, default 8. */
 +  lookupConcurrency?: number
++  /**
++   * Maximum directory, header, and stat reads across concurrent listings,
++   * encoding checks, and historical fingerprints; positive integer, default 3.
++   */
++  listConcurrency?: number
  }
  
  /** Physical encoding selected for JSONL session artifacts. */
-@@ -2666,7 +2715,7 @@ export interface Config {
+@@ -2666,7 +2720,7 @@ export interface Config {
  
  - `inject`: `sessions`
  - `refs`: [`SessionQueryConfig`](../packages/session-query/session-query/src/index.ts)
 -- `source`: [`packages/session-query/session-query-sqlite/src/index.ts:92`](../packages/session-query/session-query-sqlite/src/index.ts)
-+- `source`: [`packages/session-query/session-query-sqlite/src/index.ts:93`](../packages/session-query/session-query-sqlite/src/index.ts)
++- `source`: [`packages/session-query/session-query-sqlite/src/index.ts:90`](../packages/session-query/session-query-sqlite/src/index.ts)
  
  ```ts config-catalog
  /** Combined session-query configuration backed by SQLite full-text search. */
-@@ -2847,7 +2896,7 @@ export interface Config {
+@@ -2847,7 +2901,7 @@ export interface Config {
  
  ## `@deepseek-ai/dsh-skill`
  
@@ -903,7 +937,7 @@ index 462a637a8c..e5faf05e65 100644
  
  ```ts config-catalog
  /** Skill registry configuration. */
-@@ -2873,6 +2922,10 @@ export interface Config {
+@@ -2873,6 +2927,10 @@ export interface Config {
    providerName?: string
    /** Whether project and user roots are included around custom roots. */
    includeDefaultRoots?: boolean
@@ -914,7 +948,7 @@ index 462a637a8c..e5faf05e65 100644
    /** DeepSeek Harness config root. Defaults to `$DSH_HOME` or `~/.dsh`. */
    dshHome?: string
    /** Shared agent config root. Defaults to `$DSH_AGENTS_HOME` or `~/.agents`. */
-@@ -2891,7 +2944,7 @@ export interface Config {
+@@ -2891,7 +2949,7 @@ export interface Config {
    watchMaxProjects?: number
    /** Whether watched symbolic links follow their target files. */
    watchFollowSymlinks?: boolean
@@ -923,16 +957,16 @@ index 462a637a8c..e5faf05e65 100644
    bundledSkillDir?: string
  }
  ```
-@@ -3095,7 +3148,7 @@ export type JournalMode = 'wal' | 'delete' | 'truncate' | 'persist'
+@@ -3095,7 +3153,7 @@ export type JournalMode = 'wal' | 'delete' | 'truncate' | 'persist'
  ## `@deepseek-ai/dsh-subagent`
  
  - `refs`: `Volatile` (`@deepseek-ai/cordis`)
 -- `source`: [`packages/subagent/subagent/src/index.ts:190`](../packages/subagent/subagent/src/index.ts)
-+- `source`: [`packages/subagent/subagent/src/index.ts:197`](../packages/subagent/subagent/src/index.ts)
++- `source`: [`packages/subagent/subagent/src/index.ts:198`](../packages/subagent/subagent/src/index.ts)
  
  ```ts config-catalog
  /** Host configuration for continuable subagent capacity. */
-@@ -3333,7 +3386,7 @@ export interface Config {
+@@ -3333,7 +3391,7 @@ export interface Config {
  ```ts config-catalog
  /** Plugin config: the deployment-authored fragment of the system prompt (see {@link Config.personaPrefix} for its contract). */
  export interface Config {
@@ -941,16 +975,18 @@ index 462a637a8c..e5faf05e65 100644
    includeHarnessIdentity?: boolean
    /** Include dynamic runtime-context snapshots in model history (default true). */
    includeRuntimeContext?: boolean
-@@ -3828,7 +3881,7 @@ export interface Config {
+@@ -3827,8 +3885,8 @@ export interface Config {
+ ## `@deepseek-ai/dsh-tool-subagent`
  
  - `inject`: `tools` · `subagents` · `systemPrompt` · `sessionProjections`
- - `refs`: [`AgentOptions`](subsystems/core.zh.md)
+-- `refs`: [`AgentOptions`](subsystems/core.zh.md)
 -- `source`: [`packages/subagent/tool-subagent/src/index.ts:48`](../packages/subagent/tool-subagent/src/index.ts)
++- `refs`: [`AgentOptions`](subsystems/core.zh.md) · [`ParentProviderRoute`](../packages/subagent/subagent/src/index.ts)
 +- `source`: [`packages/subagent/tool-subagent/src/index.ts:49`](../packages/subagent/tool-subagent/src/index.ts)
  
  ```ts config-catalog
  /** Config: which registered provider this tool delegates to, plus child defaults. */
-@@ -3861,6 +3914,11 @@ export interface Config {
+@@ -3861,6 +3919,11 @@ export interface Config {
     * Agent options applied to every child; omitted fields use child-loop defaults.
     */
    agentOptions?: AgentOptions
@@ -962,22 +998,7 @@ index 462a637a8c..e5faf05e65 100644
    /**
     * Per-child persona that shadows `deployment:persona-prefix`. Requires the
     * provider's `persona` capability; omission preserves the deployment persona.
-@@ -3889,6 +3947,14 @@ export interface Config {
-    */
-   maxDepth?: number | 'provider-managed'
- }
-+
-+/** Derive a run-scoped child provider from an eligible parent provider. */
-+export interface ParentProviderRoute {
-+  /** Only parent providers beginning with this prefix are rewritten. */
-+  readonly prefix: string
-+  /** Appended once to the parent provider id to name its child route. */
-+  readonly suffix: string
-+}
- ```
- <!-- END GENERATED config-catalog:@deepseek-ai/dsh-tool-subagent -->
- 
-@@ -4105,7 +4171,7 @@ export type ApprovalPolicy = 'ask' | 'never'
+@@ -4105,7 +4168,7 @@ export type ApprovalPolicy = 'ask' | 'never'
  
  ## `@deepseek-ai/dsh-web`
  
@@ -986,7 +1007,36 @@ index 462a637a8c..e5faf05e65 100644
  
  ```ts config-catalog
  /**
-@@ -4353,7 +4419,6 @@ export interface Config {
+@@ -4191,7 +4254,7 @@ export interface Config {
+ 
+ - `inject`: `web`
+ - `refs`: `Volatile` (`@deepseek-ai/cordis`)
+-- `source`: [`packages/web/web-search-deepseek/src/index.ts:49`](../packages/web/web-search-deepseek/src/index.ts)
++- `source`: [`packages/web/web-search-deepseek/src/index.ts:73`](../packages/web/web-search-deepseek/src/index.ts)
+ 
+ ```ts config-catalog
+ /** Plugin config (all optional — `apply` fills env-var and constant defaults). */
+@@ -4293,13 +4356,18 @@ export interface Config {
+ ## `@deepseek-ai/dsh-workflow-ptc`
+ 
+ - `inject`: `subagents` · `ptcRuntime` · `sandboxPolicy`
+-- `source`: [`packages/workflow/workflow-ptc/src/index.ts:32`](../packages/workflow/workflow-ptc/src/index.ts)
++- `refs`: [`AgentOptions`](subsystems/core.zh.md) · [`ParentProviderRoute`](../packages/subagent/subagent/src/index.ts)
++- `source`: [`packages/workflow/workflow-ptc/src/index.ts:35`](../packages/workflow/workflow-ptc/src/index.ts)
+ 
+ ```ts config-catalog
+ /** Plugin config (all optional — `static Config` supplies the defaults). */
+ export interface Config {
+   /** The `ctx.subagents` provider children run on (default `spawn`). */
+   provider?: string
++  /** Default child model route; explicit script routes take precedence. */
++  agentOptions?: Pick<AgentOptions, 'provider' | 'model'> | undefined
++  /** Derive default child providers from an eligible parent-owned route. */
++  parentProviderRoute?: ParentProviderRoute | undefined
+   /** Concurrent `agent()` ceiling; `0` (the default) auto-resolves to `min(16, max(1, cores - 2))`. */
+   maxConcurrentAgents?: number
+   /** Total `agent()` calls one run may start — the runaway-loop backstop (default 1000). */
+@@ -4353,7 +4421,6 @@ export interface Config {
  | `@deepseek-ai/dsh-api-remotes` | `typertGateway` | [`packages/api/remotes/src/index.ts`](../packages/api/remotes/src/index.ts) |
  | `@deepseek-ai/dsh-authorization` | `credentials` | [`packages/credentials/authorization/src/index.ts`](../packages/credentials/authorization/src/index.ts) |
  | `@deepseek-ai/dsh-browser-use` | — | [`packages/browser-use/browser-use/src/index.ts`](../packages/browser-use/browser-use/src/index.ts) |
@@ -19069,6 +19119,78 @@ index 16e66327e9..81675b00b1 100644
  test('separate opens of one file contend', nativeOnly, async (t) => {
    const scope = resources(t);
    const owner = scope.open();
+diff --git a/packages/api/gateway/README.i18n.yaml b/packages/api/gateway/README.i18n.yaml
+index e8cf3b7f4b..1773c46132 100644
+--- a/packages/api/gateway/README.i18n.yaml
++++ b/packages/api/gateway/README.i18n.yaml
+@@ -15,8 +15,8 @@
+   en: d9859219cdb0f367
+   zh: 2a3cfa8cb786e327
+ /deepseek-ai-dsh-api-gateway/host-service-typertgatewayservice-ctx-key-typertgateway:
+-  en: 5179435c09004549
+-  zh: c904462396531947
++  en: 2aabd26516a45771
++  zh: 5907f472a4d536df
+ /deepseek-ai-dsh-api-gateway/client-service-clientremote-ctx-key-remote:
+   en: c106f0ca3e547f84
+   zh: 833e30d7151c41c7
+@@ -27,8 +27,8 @@
+   en: af5abeee32f2d93b
+   zh: b320bb727a223a13
+ /deepseek-ai-dsh-api-gateway/known-limitations-and-deferred-work:
+-  en: 3ade2903f40a0a98
+-  zh: 9af1d557fefdbd89
++  en: 288a36766807da08
++  zh: c22a4f7e1383fc25
+ /deepseek-ai-dsh-api-gateway/known-limitations-and-deferred-work/dev-note:
+   en: 10727471030aee01
+   zh: e6bee82abd12127d
+diff --git a/packages/api/gateway/README.md b/packages/api/gateway/README.md
+index 41cfc3a324..289bfa5dbb 100644
+--- a/packages/api/gateway/README.md
++++ b/packages/api/gateway/README.md
+@@ -32,7 +32,7 @@ The Host entry registers a trusted-host interceptor on Connection's shared `/api
+ 
+ A cancellation-aware Remote method declares `signal: AbortSignal` as its final Host parameter. The signal is descriptor metadata rather than a wire argument: Connection supplies it to the Gateway, and the Gateway injects it after decoded business parameters. SRC recognizes the reserved final name, while strict generation additionally requires the global `AbortSignal` type.
+ 
+-A stream Remote uses `@Remote({ mode: 'stream' })` and returns an `Iterable` or `AsyncIterable`. `ctx.typertGateway.stream()` applies the same endpoint, argument, lookup, and cancellation checks as unary invocation, then returns a cancellation-aware iterable over the business items. The Client opens the Gateway-owned `/api/remote.mux` WebSocket when its plugin activates and keeps it connected while idle. Connection owns the retry schedule; before each retry it asks the mux to cancel any candidate or active socket and make exactly one fresh physical attempt. The Host sends Ping control frames at the configured `websocketHeartbeatIntervalMs` interval (two seconds by default), and the browser answers Pong at the WebSocket protocol layer, so idle network intermediaries see traffic without any Remote stream frame. A socket that has not answered the previous Ping is terminated at the next interval. Independently cancellable logical streams share that socket; an in-process Connection carrier provides equivalent streams directly without opening it.
++A stream Remote uses `@Remote({ mode: 'stream' })` and returns an `Iterable` or `AsyncIterable`. `ctx.typertGateway.stream()` applies the same endpoint, argument, lookup, and cancellation checks as unary invocation, then returns a cancellation-aware iterable over the business items. The Client opens the Gateway-owned `/api/remote.mux` WebSocket when its plugin activates and keeps it connected while idle. Connection owns the retry schedule; before each retry it asks the mux to cancel any candidate or active socket and make exactly one fresh physical attempt. The Host sends Ping control frames at the configured `websocketHeartbeatIntervalMs` interval (two seconds by default), and the browser answers Pong at the WebSocket protocol layer, so idle network intermediaries see traffic without any Remote stream frame. A Pong, any received frame, or a downlink write that waited in the full local send buffer and then completed counts as peer activity; a socket with no activity across two Ping intervals is terminated, so a congested link that delays the Pong behind data stays connected. Independently cancellable logical streams share that socket; an in-process Connection carrier provides equivalent streams directly without opening it.
+ 
+ When the launcher supplies `ctx.appReady`, Gateway registers the WebSocket upgrade route only after successful application startup. Earlier connection attempts remain carrier failures handled by Connection's retry policy, so a restarting Host cannot accept streams while its controllers are still initializing. Unloading cancels a pending readiness subscription and closes any registered carrier. Embedded Hosts without `appReady` register immediately and own their startup ordering; in-process invocation is unchanged.
+ 
+@@ -86,7 +86,8 @@ No direct effect; invoked business Services own any model-visible result.
+ - `$stream()` supervises carrier replacement but does not infer replay semantics; each domain owns its resume cursor or replacement-baseline validation and normal-end classification. Connection generations reopen the internal `$events` stream; one-way notifications are not replayed, while pending scoped waterfalls retain their event id across replay.
+ - Lookup resolvers are configured per key; an individual Remote parameter or endpoint cannot currently select a live-only policy under the same `agent`/`session` key.
+ - Forwarded events reach `$on` without business-payload projection or redaction. Ordinary notifications are not replayed after reconnect; Agent-scoped waterfalls project only the top-level Agent identity needed to select the Client Context and carry their own pending lifetime.
+-- `websocketHeartbeatIntervalMs` is both the Ping cadence and the Pong deadline. The Host terminates a peer that does not answer before the next interval, so a deployment whose event loop or network can stall longer than this interval must raise it.
++- `websocketHeartbeatIntervalMs` sets the Ping cadence. The Host terminates a peer after two unanswered Pings and a final activity check, so deployments whose event loop or network can stall across those checks must raise the interval.
++- A completed queued write shows that the TCP peer acknowledged data. Behind a buffering reverse proxy that peer is the proxy, so a vanished Client during sustained downlink is detected only after the proxy stops accepting data.
+ - Uplinks have no flow control beyond the bounded Host inbox: a Client that sends faster than the method reads, or that sends to a method never taking its uplink, fails its stream with `gateway/uplink-overflow`, and no uplink item is replayed across carrier generations; a domain that must resume an uplink carries its own acknowledgement cursor in the reopened request.
+ 
+ 
+diff --git a/packages/api/gateway/README.zh.md b/packages/api/gateway/README.zh.md
+index c73b0f45b6..534338200c 100644
+--- a/packages/api/gateway/README.zh.md
++++ b/packages/api/gateway/README.zh.md
+@@ -32,7 +32,7 @@ Connection 可用时，Host 入口会在 Connection 共享的 `/api` FetchHandle
+ 
+ 支持取消的 Remote 方法会把 `signal: AbortSignal` 声明为最后一个 Host 参数。signal 是 descriptor 元数据，而不是 wire 参数：Connection 将它提供给 Gateway，Gateway 则在已解码的业务参数之后注入它。SRC 识别这个保留的末位参数名，严格生成还要求它具有全局 `AbortSignal` 类型。
+ 
+-流式 Remote 使用 `@Remote({ mode: 'stream' })` 并返回 `Iterable` 或 `AsyncIterable`。`ctx.typertGateway.stream()` 执行与一元调用相同的 endpoint、参数、lookup 和取消校验，再返回可取消的业务项 iterable。Client 插件激活时打开 Gateway 自有的 `/api/remote.mux` WebSocket，并让它在空闲时保持连接。Connection 拥有重试调度；每次 retry 前，它要求 mux 取消候选或活动 socket，并且只做一次全新的物理连接尝试。Host 按配置的 `websocketHeartbeatIntervalMs` 间隔（默认 2 秒）发送 Ping 控制帧，浏览器在 WebSocket 协议层自动回复 Pong，使空闲网络中间层持续看到流量，而不新增 Remote 流帧。若 socket 尚未回复上一次 Ping，Host 会在下一间隔终止它。可独立取消的逻辑流共享这条连接；进程内 Connection 载体直接提供等价的流，不打开该 WebSocket。
++流式 Remote 使用 `@Remote({ mode: 'stream' })` 并返回 `Iterable` 或 `AsyncIterable`。`ctx.typertGateway.stream()` 执行与一元调用相同的 endpoint、参数、lookup 和取消校验，再返回可取消的业务项 iterable。Client 插件激活时打开 Gateway 自有的 `/api/remote.mux` WebSocket，并让它在空闲时保持连接。Connection 拥有重试调度；每次 retry 前，它要求 mux 取消候选或活动 socket，并且只做一次全新的物理连接尝试。Host 按配置的 `websocketHeartbeatIntervalMs` 间隔（默认 2 秒）发送 Ping 控制帧，浏览器在 WebSocket 协议层自动回复 Pong，使空闲网络中间层持续看到流量，而不新增 Remote 流帧。Pong、收到的任意帧，或曾在已满的本机发送缓冲区中等待后完成的下行写入，都视为对端活动；连续两个 Ping 间隔没有活动的 socket 会被终止，因此 Pong 被数据阻塞在拥塞链路上时连接仍会保持。可独立取消的逻辑流共享这条连接；进程内 Connection 载体直接提供等价的流，不打开该 WebSocket。
+ 
+ 启动器提供 `ctx.appReady` 时，Gateway 仅在应用成功启动后注册 WebSocket 升级路由。此前的连接尝试仍属于载体故障，由 Connection 的重试策略处理，因此重启中的 Host 不会在控制器仍在初始化时接受流。卸载会取消尚未触发的就绪订阅，并关闭已注册的载体。不提供 `appReady` 的嵌入式 Host 会立即注册，并自行负责启动顺序；进程内调用不变。
+ 
+@@ -86,7 +86,8 @@ Client waterfall 的 Context 解析保持同步。解析器可以返回借用的
+ - `$stream()` 监督载体替换，但不推断回放语义；各领域自行拥有恢复 cursor 或替换 baseline 的校验，以及正常结束的分类。Connection generation 会重开内部 `$events` 流；单向通知不会重放，仍处于 pending 的 scoped waterfall 则沿用同一个 event id 重放。
+ - lookup 解析器按 key 配置；当前无法让单个 Remote 参数或 endpoint 在同一 `agent`/`session` key 下选择 live-only 策略。
+ - 被转发的事件到达 `$on` 时不做业务载荷投影或脱敏。普通通知在重连后不重放；Agent-scoped waterfall 只投影选择 Client Context 所需的顶层 Agent 身份，并自行携带 pending 生命周期。
+-- `websocketHeartbeatIntervalMs` 同时是 Ping 周期和 Pong 截止时间。对端未在下一周期前回复时，Host 会终止连接；如果部署的事件循环或网络可能停顿超过该间隔，必须调大此配置。
++- `websocketHeartbeatIntervalMs` 设定 Ping 周期。连续两次 Ping 未获回应且最终检查仍无活动时，Host 会终止连接；如果部署的事件循环或网络可能跨过这些检查持续停顿，必须调大此间隔。
++- 排队写入完成只说明 TCP 对端确认了数据。经过带缓冲的反向代理时，该对端是代理，因此持续下行期间 Client 消失，要等代理不再接收数据后才会被检测到。
+ - 上行除了有界的 Host inbox 之外没有流控：Client 发送快于方法读取，或发给从未取用 uplink 的方法时，其流以 `gateway/uplink-overflow` 失败；上行项不会跨载体代际重放，需要恢复上行的领域在重开的请求里自带确认游标。
+ 
+ 
 diff --git a/packages/api/gateway/src/client/index.ts b/packages/api/gateway/src/client/index.ts
 index 9a6cb07d16..fcae2633bf 100644
 --- a/packages/api/gateway/src/client/index.ts
@@ -19082,6 +19204,71 @@ index 9a6cb07d16..fcae2633bf 100644
          onReconnectRequested: () => {
            if (connection.rpc.open === undefined) this.streams.reconnect()
          },
+diff --git a/packages/api/gateway/src/stream-server.ts b/packages/api/gateway/src/stream-server.ts
+index 9454f03f2d..34074722da 100644
+--- a/packages/api/gateway/src/stream-server.ts
++++ b/packages/api/gateway/src/stream-server.ts
+@@ -72,12 +72,12 @@ export class RemoteStreamMuxServer {
+     this.server.handleUpgrade(req, socket, head, (websocket) => {
+       const release = bindPeer(websocket, peer)
+       if (release === undefined) return
+-      this.missedHeartbeats.set(websocket, 0)
+-      websocket.on('pong', () => { this.missedHeartbeats.set(websocket, 0) })
++      const alive = (): void => { this.missedHeartbeats.set(websocket, 0) }
++      alive()
+       this.startHeartbeat()
+       const bound: BoundStreamOpener = (endpoint, payload, uplink, control) =>
+         this.open(endpoint, payload, uplink, peer, control)
+-      const connection = new RemoteStreamMuxConnection(websocket, bound, this.failure, this.streamInboxBytes)
++      const connection = new RemoteStreamMuxConnection(websocket, bound, this.failure, this.streamInboxBytes, alive)
+       const done = connection.run()
+       this.connections.add(done)
+       void done.then(() => {
+@@ -141,13 +141,23 @@ class RemoteStreamMuxConnection {
+     private readonly open: BoundStreamOpener,
+     private readonly failure: RemoteStreamFailureMapper,
+     private readonly streamInboxBytes: number,
++    private readonly alive: () => void,
+   ) {}
+ 
++  /**
++   * Serve frames until the socket closes. A Pong, any received frame, and a
++   * downlink write that waited in the local send buffer and then completed
++   * count as peer activity, so a congested link that delays the Pong behind
++   * data keeps its socket. A write that completes at once proves nothing
++   * about the peer and does not count.
++   */
+   async run(): Promise<void> {
+     const closed = new Promise<void>((resolve) => {
+       this.socket.once('close', resolve)
+       this.socket.once('error', () => { this.socket.terminate() })
++      this.socket.on('pong', this.alive)
+       this.socket.on('message', (data, isBinary) => {
++        this.alive()
+         if (isBinary) {
+           this.socket.close(1003, 'text messages required')
+           return
+@@ -283,10 +293,18 @@ class RemoteStreamMuxConnection {
+         reject(new Error('api gateway: Remote stream socket is closed'))
+         return
+       }
++      let queued = false
+       this.socket.send(text, (error) => {
+-        if (error) reject(error)
+-        else resolve()
++        if (error) {
++          reject(error)
++          return
++        }
++        if (queued) this.alive()
++        resolve()
+       })
++      // Read after send(): bytes still buffered mean the local send buffer was
++      // full, so their completion requires the peer to acknowledge data.
++      queued = this.socket.bufferedAmount > 0
+     }))
+     this.writes = delivery.catch(() => undefined)
+     return delivery
 diff --git a/packages/api/gateway/tests/gateway.client.spec.ts b/packages/api/gateway/tests/gateway.client.spec.ts
 index b0c7d4f390..d0b88cee11 100644
 --- a/packages/api/gateway/tests/gateway.client.spec.ts
@@ -19189,6 +19376,85 @@ index b0c7d4f390..d0b88cee11 100644
    it('does not replace an in-process carrier when Connection retries', async () => {
      const { client, start } = await benchFiber(
        vi.fn<ConnectionHandle['rpc']['call']>(),
+diff --git a/packages/api/gateway/tests/stream-server.host.spec.ts b/packages/api/gateway/tests/stream-server.host.spec.ts
+index 469aa25b0c..965cbb7989 100644
+--- a/packages/api/gateway/tests/stream-server.host.spec.ts
++++ b/packages/api/gateway/tests/stream-server.host.spec.ts
+@@ -67,6 +67,54 @@ describe('Remote stream mux server carrier lifecycle', () => {
+     await closed
+   })
+ 
++  it('counts inbound frames as liveness while Pong is delayed', async () => {
++    const entry = await startMux(async (_endpoint, _payload, _uplink, _peer, control) => waitForAbort(control.signal), 20)
++    const client = await connect(entry.url, false)
++    const terminated = vi.spyOn(acceptedSocket(entry.mux), 'terminate')
++    const traffic = setInterval(() => { client.send(JSON.stringify({ type: 'cancel', streamId: 'absent' })) }, 5)
++    try {
++      await pings(client, 4)
++      expect(terminated).not.toHaveBeenCalled()
++    } finally {
++      clearInterval(traffic)
++    }
++    await vi.waitFor(() => { expect(terminated).toHaveBeenCalledOnce() })
++  })
++
++  it('counts a downlink write that waited in the send buffer as liveness', async () => {
++    const stop = Promise.withResolvers<undefined>()
++    const entry = await startMux(async () => steadyItems(stop.promise), 20)
++    const client = await connect(entry.url, false)
++    const serverSocket = acceptedSocket(entry.mux)
++    const terminated = vi.spyOn(serverSocket, 'terminate')
++    Object.defineProperty(serverSocket, 'bufferedAmount', { configurable: true, value: 1 })
++    client.send(openFrame('congested'))
++    try {
++      await pings(client, 4)
++      expect(terminated).not.toHaveBeenCalled()
++    } finally {
++      stop.resolve(undefined)
++      Reflect.deleteProperty(serverSocket, 'bufferedAmount')
++    }
++    await vi.waitFor(() => { expect(terminated).toHaveBeenCalledOnce() })
++  })
++
++  it('does not count a downlink write that completed at once as liveness', async () => {
++    const stop = Promise.withResolvers<undefined>()
++    const entry = await startMux(async () => steadyItems(stop.promise), 20)
++    const client = await connect(entry.url, false)
++    const terminated = vi.spyOn(acceptedSocket(entry.mux), 'terminate')
++    const items = vi.fn()
++    client.on('message', items)
++    client.send(openFrame('flowing'))
++    try {
++      await vi.waitFor(() => { expect(terminated).toHaveBeenCalledOnce() })
++      expect(items).toHaveBeenCalled()
++    } finally {
++      stop.resolve(undefined)
++    }
++  })
++
+   it('keeps the socket when a delayed Pong arrives before the final check', async () => {
+     const entry = await startMux(async (_endpoint, _payload, _uplink, _peer, control) => waitForAbort(control.signal), 20)
+     const client = await connect(entry.url, false)
+@@ -585,6 +633,19 @@ async function *echoUplink(uplink: AsyncIterable<unknown>): AsyncIterable<unknow
+   for await (const value of uplink) yield value
+ }
+ 
++/** Yield an item every few milliseconds until `stop` settles. */
++async function *steadyItems(stop: Promise<undefined>): AsyncIterable<string> {
++  const stopped = stop.then(() => true)
++  while (!await Promise.race([stopped, new Promise<false>((resolve) => { setTimeout(() => { resolve(false) }, 5) })])) {
++    yield 'item'
++  }
++}
++
++/** Resolve after the client has received `count` Ping frames. */
++async function pings(client: WebSocket, count: number): Promise<void> {
++  for (let received = 0; received < count; received++) await once(client, 'ping')
++}
++
+ async function *waitForAbort(signal: AbortSignal): AsyncIterable<never> {
+   await new Promise<void>((resolve) => {
+     if (signal.aborted) resolve()
 diff --git a/packages/api/session-controller/README.i18n.yaml b/packages/api/session-controller/README.i18n.yaml
 index 0e8234975a..8077ed90fa 100644
 --- a/packages/api/session-controller/README.i18n.yaml
@@ -23174,7 +23440,7 @@ index 246d875586..98bfebb114 100644
 +
 +驻留运行时切换目标后，相对 RPC URL 在指定基础路径下解析，包括同源根路径 `/`；末尾斜杠不会改变源，也不会生成协议相对 URL。
 diff --git a/packages/client/connection/package.json b/packages/client/connection/package.json
-index b233722f10..b5359a918a 100644
+index b233722f10..0f184f1fd7 100644
 --- a/packages/client/connection/package.json
 +++ b/packages/client/connection/package.json
 @@ -23,7 +23,11 @@
@@ -23190,16 +23456,14 @@ index b233722f10..b5359a918a 100644
    },
    "dsh": {
      "client": {
-@@ -41,7 +45,8 @@
+@@ -41,6 +45,7 @@
    "files": [
      "lib/index.js",
      "lib/client.js",
--    "lib/types/**/*.d.ts"
-+    "lib/types/**/*.d.ts",
-+    "lib/types/client/embed.js"
++    "lib/types/**/*.js",
+     "lib/types/**/*.d.ts"
    ],
    "peerDependencies": {
-     "@deepseek-ai/cordis": "workspace:~",
 diff --git a/packages/client/connection/src/client/browser-url.ts b/packages/client/connection/src/client/browser-url.ts
 new file mode 100644
 index 0000000000..3eab8167ff
@@ -43965,10 +44229,10 @@ index 92a8de27b0..0bcdf7ef09 100644
  ### 几何与溢出
  
 diff --git a/packages/client/ui-primitives/package.json b/packages/client/ui-primitives/package.json
-index 8d02970440..ed07d50679 100644
+index 8d02970440..81d678ab6f 100644
 --- a/packages/client/ui-primitives/package.json
 +++ b/packages/client/ui-primitives/package.json
-@@ -23,39 +23,47 @@
+@@ -23,38 +23,46 @@
    },
    "license": "MIT",
    "devDependencies": {
@@ -44024,15 +44288,13 @@ index 8d02970440..ed07d50679 100644
 +    "unified": "10.1.2"
    },
    "files": [
-+    "MESSAGE_COPY_LICENSE.md",
      "lib/index.js",
      "lib/**/*.css",
--    "lib/types/**/*.d.ts"
-+    "lib/types/**/*.d.ts",
-+    "lib/document-preview-worker.js"
++    "MESSAGE_COPY_LICENSE.md",
++    "lib/document-preview-worker.js",
+     "lib/types/**/*.d.ts"
    ],
    "peerDependencies": {
-     "@deepseek-ai/cordis": "workspace:~"
 diff --git a/packages/client/ui-primitives/src/BrandWordmark.module.css b/packages/client/ui-primitives/src/BrandWordmark.module.css
 new file mode 100644
 index 0000000000..7b51acccdb
@@ -63758,6 +64020,170 @@ index 533b443256..2b56dfc858 100644
    it('treats ENOTDIR while probing a host candidate as confirmed absence', async () => {
      const root = await tempRepo()
      const homeFile = join(root, 'not-a-directory')
+diff --git a/packages/context/session-reference/README.i18n.yaml b/packages/context/session-reference/README.i18n.yaml
+index 51063bf115..b6270af5b4 100644
+--- a/packages/context/session-reference/README.i18n.yaml
++++ b/packages/context/session-reference/README.i18n.yaml
+@@ -60,8 +60,8 @@
+   en: 530d6417585b5c9e
+   zh: abf1597589e8de17
+ /deepseek-ai-dsh-session-reference/known-limitations-and-deferred-work:
+-  en: fce2f29b6a71b7f4
+-  zh: 31440d93a112d5de
++  en: 3788c6e38e5f0cfd
++  zh: 19c53791f5a493de
+ /deepseek-ai-dsh-session-reference/known-limitations-and-deferred-work/dev-note:
+   en: e67f633dc6fe7773
+   zh: 3bb0c20c93f16f98
+diff --git a/packages/context/session-reference/README.md b/packages/context/session-reference/README.md
+index 4c594635b5..52079052d6 100644
+--- a/packages/context/session-reference/README.md
++++ b/packages/context/session-reference/README.md
+@@ -130,7 +130,7 @@ The request and snapshot are consecutive append-only target messages and preserv
+ These limits define when cross-session references are a poor fit. They are current package constraints.
+ 
+ - **No body discovery** — candidate queries inspect titles but do not search message bodies.
+-- **Labels come from projections alone** — an attached session is labeled from its live projection cut, a cold one from its durable checkpoint, and a session neither answers for is labeled by its id and cannot be found by its title. Discovery never reads a log: folding one title costs a whole log, and this runs under every completion keystroke. A session persisted before the projection cache was composed regains its title the first time it is opened, which checkpoints it.
++- **Labels come from projections alone** — an attached session is labeled from its live projection cut, a cold one from its durable checkpoint, and a session neither answers for is labeled by its id and cannot be found by its title. Discovery resolves label services once per listing and never reads a log: folding one title costs a whole log, and this runs under every completion keystroke. A session persisted before the projection cache was composed regains its title the first time it is opened, which checkpoints it.
+ - **Trusted caller boundary** — the service assumes its host is authorized to read every session exposed by `ctx.sessionQuery`; it is not a model-facing search tool.
+ - **Text projection only** — non-text user and assistant blocks are not propagated across sessions.
+ - **No live link** — references are snapshots, not forks, resumes, subscriptions, or source-session mutations.
+diff --git a/packages/context/session-reference/README.zh.md b/packages/context/session-reference/README.zh.md
+index c1f8b58d59..a6c86ab492 100644
+--- a/packages/context/session-reference/README.zh.md
++++ b/packages/context/session-reference/README.zh.md
+@@ -130,7 +130,7 @@ kind: "package-reference"
+ 这些限制说明跨会话引用何时不合适。它们是当前包约束。
+ 
+ - **不支持消息正文检索**：候选查询会检查标题，但不搜索消息主体。
+-- **标签只来自投影**：已挂载会话的标签来自实时投影切面，冷会话的标签来自持久检查点；若会话无法提供这两者，则以其 id 作为标签，也无法按标题找到。发现过程绝不读取日志：折叠出一个标题需要处理整份日志，而这段代码会在每次补全击键时运行。在投影缓存建立前持久化的会话，会在首次打开时恢复标题并写入检查点。
++- **标签只来自投影**：已挂载会话的标签来自实时投影切面，冷会话的标签来自持久检查点；若会话无法提供这两者，则以其 id 作为标签，也无法按标题找到。每次 listing 只解析一次标签服务，并且绝不读取日志：折叠出一个标题需要处理整份日志，而这段代码会在每次补全击键时运行。在投影缓存建立前持久化的会话，会在首次打开时恢复标题并写入检查点。
+ - **受信任调用方边界**：该服务假设宿主有权读取 `ctx.sessionQuery` 公开的每个会话；它不是面向模型的搜索工具。
+ - **只投影文本**：不会在会话间传播非文本 user 与 assistant 块。
+ - **没有实时链接**：引用是快照，不是 fork、恢复、订阅或源会话变更。
+diff --git a/packages/context/session-reference/src/index.ts b/packages/context/session-reference/src/index.ts
+index f2082d85e2..2423410bf9 100644
+--- a/packages/context/session-reference/src/index.ts
++++ b/packages/context/session-reference/src/index.ts
+@@ -63,6 +63,9 @@ ${REFERENCE_WARNING}
+ `
+ const PROMPT_SUFFIX = '\n</referenced-sessions>'
+ 
++/** Projection keys a discovery label is answered from. */
++const LABEL_KEYS = ['title', 'subagent'] as const
++
+ declare module '@deepseek-ai/cordis' {
+   interface Context {
+     sessionReferenceResolver: SessionReferenceResolver
+@@ -202,7 +205,7 @@ export class SessionReferenceResolver extends TypertRemoteService {
+     const records = (await settleWithCancellation(this.ctx.sessionQuery.listSessions(signal), signal))
+       .filter(record => record.header.id !== agent.id)
+       .map((record, index) => ({ record, index }))
+-    const labelled = records.map(({ record, index }) => ({ record, index, ...this.projectedLabels(record) }))
++    const labelled = this.projectedLabels(records)
+     return labelled.filter(({ record, label, displayTitle }) => {
+       if (needle === '') return true
+       return record.header.id.toLocaleLowerCase().includes(needle)
+@@ -223,7 +226,7 @@ export class SessionReferenceResolver extends TypertRemoteService {
+   }
+ 
+   /**
+-   * The mention label and display title a Session's projections can answer without reading its log.
++   * The mention label and display title each listed Session's projections can answer without reading its log.
+    *
+    * Attachment is decided by the store at read time, not by the listing:
+    * a session that attached in between would otherwise be answered from a
+@@ -240,23 +243,38 @@ export class SessionReferenceResolver extends TypertRemoteService {
+    * session that no projection can answer for — one persisted before the
+    * cache was composed — is labeled by its id and cannot be found by its
+    * title until it is opened once, which checkpoints it.
+-   * @param record - the listed session, live or cold.
+-   * @returns the title-backed mention label and the subagent-label-first display title.
++   *
++   * Services are resolved once per call and the cache's snapshot method is
++   * bound once: a service lookup per listed session would dominate the call.
++   * @param items - the listed sessions, live or cold.
++   * @returns each item with its title-backed mention label and subagent-label-first display title.
+    */
+-  private projectedLabels(record: SessionRecord): { label: string; displayTitle: string } {
+-    const attached = this.ctx.get('sessions')?.get(record.header.id)
++  private projectedLabels<T extends { readonly record: SessionRecord }>(
++    items: readonly T[],
++  ): Array<T & { label: string; displayTitle: string }> {
+     const projections = this.ctx.get('sessionProjections')
+-    const snapshot = attached !== undefined && projections !== undefined
+-      ? projections.snapshot(attached, ['title', 'subagent'])
+-      : this.ctx.get('sessionProjectionCache')?.cachedSnapshot(record.header, ['title', 'subagent'])
+-    const label = titleOf(snapshot) ?? record.header.id
+-    const subagent = snapshot?.values.subagent
+-    return {
+-      label,
+-      displayTitle: subagent === undefined || subagent === null
+-        ? label
+-        : subagent.label ?? label,
+-    }
++    const sessions = this.ctx.get('sessions')
++    // An attached session answers from its live cut only while the registry is mounted.
++    const attached = new Map(sessions === undefined || projections === undefined
++      ? undefined
++      : sessions.list().map(session => [session.id, session]))
++    const cache = this.ctx.get('sessionProjectionCache')
++    const cachedSnapshot = cache?.cachedSnapshot.bind(cache)
++    return items.map((item) => {
++      const session = attached.get(item.record.header.id)
++      const snapshot = session !== undefined && projections !== undefined
++        ? projections.snapshot(session, LABEL_KEYS)
++        : cachedSnapshot?.(item.record.header, LABEL_KEYS)
++      const label = titleOf(snapshot) ?? item.record.header.id
++      const subagent = snapshot?.values.subagent
++      return {
++        ...item,
++        label,
++        displayTitle: subagent === undefined || subagent === null
++          ? label
++          : subagent.label ?? label,
++      }
++    })
+   }
+ 
+   /**
+diff --git a/packages/context/session-reference/tests/session-reference.spec.ts b/packages/context/session-reference/tests/session-reference.spec.ts
+index efc8447e90..bd7faf1b1a 100644
+--- a/packages/context/session-reference/tests/session-reference.spec.ts
++++ b/packages/context/session-reference/tests/session-reference.spec.ts
+@@ -642,6 +642,32 @@ describe('model-relative reference budgets', () => {
+ })
+ 
+ describe('session reference discovery and preparation', () => {
++  it('resolves label services once for a listing with many cold sessions', async () => {
++    const ctx = new Context()
++    await ctx.plugin(SessionStore)
++    await ctx.plugin(SessionProjectionRegistry)
++    await ctx.plugin(TestSessionQueryEngine)
++    const resolver = new SessionReferenceResolver(ctx)
++    const target = ctx.sessions.create(SessionId('target'))
++    const headers = Array.from({ length: 32 }, (_, index) => ({ id: SessionId(`cold-${index}`), createdAt: index }))
++    withProjectionCache(ctx, Object.fromEntries(headers.map(header => [header.id, `Title ${header.createdAt}`])))
++    vi.spyOn(ctx.sessionQuery, 'listSessions').mockResolvedValue(headers.map(header => ({
++      header, live: false, persisted: true,
++    })) as never)
++    const lookups = vi.spyOn(ctx, 'get')
++    try {
++      const candidates = await resolver.listCandidates(fakeAgent(target), '', headers.length)
++      expect(candidates).toHaveLength(headers.length)
++      expect(candidates.map(candidate => candidate.label)).toEqual(headers.map(header => `Title ${header.createdAt}`))
++      for (const key of ['sessions', 'sessionProjections', 'sessionProjectionCache']) {
++        expect(lookups.mock.calls.filter(([name]) => name === key)).toHaveLength(1)
++      }
++    } finally {
++      vi.restoreAllMocks()
++      await ctx.fiber.dispose()
++    }
++  })
++
+   it('matches candidate metadata and titles before ranking by cwd', async () => {
+     const ctx = await harness()
+     const target = ctx.sessions.create(SessionId('target'), { meta: { cwd: '/same', createdAt: 10 } })
 diff --git a/packages/core/agent-loop/src/agent.ts b/packages/core/agent-loop/src/agent.ts
 index 2f68565cef..f918a9fe91 100644
 --- a/packages/core/agent-loop/src/agent.ts
@@ -65124,7 +65550,7 @@ index 20e899788e..47a42c27bc 100644
    }
  
 diff --git a/packages/llm/llm-pi-ai/README.i18n.yaml b/packages/llm/llm-pi-ai/README.i18n.yaml
-index 360574b758..087ff5deca 100644
+index 360574b758..1d1a709ee7 100644
 --- a/packages/llm/llm-pi-ai/README.i18n.yaml
 +++ b/packages/llm/llm-pi-ai/README.i18n.yaml
 @@ -9,7 +9,7 @@
@@ -65153,13 +65579,24 @@ index 360574b758..087ff5deca 100644
  /deepseek-ai-dsh-llm-pi-ai/use-this-package/failures-and-recovery:
 -  en: 65bcc3b0db3f98e5
 -  zh: 3c994e74894bea52
-+  en: e9e6eb71e8a5bfe6
-+  zh: c11e2d2aed329f92
++  en: 36ad2860b79e99aa
++  zh: 44876071b29b9c20
  /deepseek-ai-dsh-llm-pi-ai/understand-the-implementation:
    en: 1598ac8a8bb9b6bf
    zh: fdd089c5ae7722cd
+@@ -54,8 +54,8 @@
+   en: 4da379c9be65c18a
+   zh: fd305d4bd3dfa452
+ /deepseek-ai-dsh-llm-pi-ai/understand-the-implementation/replay-and-vocabulary:
+-  en: 36e0c59a0f9f5980
+-  zh: 90a62c4a9cd23429
++  en: 6c795a4bcc47ce0c
++  zh: 7675819bb22a8bdc
+ /deepseek-ai-dsh-llm-pi-ai/further-exploration:
+   en: a2a2ccdeae59d408
+   zh: c47ee091aa90ad91
 diff --git a/packages/llm/llm-pi-ai/README.md b/packages/llm/llm-pi-ai/README.md
-index ea0adbe524..78d2c7cb61 100644
+index ea0adbe524..f348644f8e 100644
 --- a/packages/llm/llm-pi-ai/README.md
 +++ b/packages/llm/llm-pi-ai/README.md
 @@ -9,6 +9,8 @@ English | [中文](README.zh.md)
@@ -65180,21 +65617,32 @@ index ea0adbe524..78d2c7cb61 100644
  ### Run with reasoning and wire compatibility
  
  `reasoningEfforts` declares a model's selectable thinking levels: each key is a level selectors offer, its value the spelling dispatch sends on the wire, so `max: ultra` renames a level for a gateway with its own vocabulary. Omitting the field keeps the installed catalog entry's capability; `false` declares a non-reasoning model. `compat` switches reshape the request for endpoints pi-ai cannot recognize — which role carries the system prompt, which field caps output, how a thinking level travels — configurable per route and per model. A model neither the entry nor the installed catalog sizes takes the route's `defaultContextWindow` and `defaultMaxTokens` fallbacks.
-@@ -114,8 +118,12 @@ The plugin answers "which models can this provider serve?" for a route a configu
+@@ -114,8 +118,14 @@ The plugin answers "which models can this provider serve?" for a route a configu
  
  ### Failures and recovery
  
 +OpenAI Responses requests settle on `response.completed` or `response.incomplete`, retaining the terminal event's usage and finish reason without waiting for the HTTP body to close. `response.failed` and `error` remain failures. A completed text block alone does not finish the request; EOF or truncated JSON before a terminal response remains an error.
 +
++Context overflow classification applies to failed provider terminals. Reported usage above the configured or catalog context window does not turn a successful `stop`, `length`, or `toolUse` into an overflow error: completed answers and tool calls keep their normal finish handling, and usage remains unchanged. Explicit provider context overflow errors retain `CONTEXT_WINDOW_EXCEEDED` for existing recovery.
++
  A route pi-ai does not ship needs `api`, `baseURL`, and a non-empty `models` list; an unserviceable profile is refused where it is written, naming the route and model. Failures carry stable codes: a credential that cannot be used fails with `INVALID_CREDENTIAL` naming the route and reference, a route whose `apiKeyEnv` reference resolves to nothing fails with `MISSING_CREDENTIAL`, an unconfigured model fails with `UNKNOWN_MODEL`, and terminal provider failures distinguish `QUOTA` from transient `RATE_LIMIT`. `GenerateOptions.stop` is rejected with `UNSUPPORTED_OPTION` because pi-ai's common streaming UI cannot guarantee it across providers.
  
-+Interrupted upstream response streams, `stream_read_error` (with or without the `upstream_` prefix), and failures to forward them map to `TRANSPORT`. Temporary service unavailability, server overload, and provider `server_error` or `upstream_error` codes map to `SERVER` even when the streamed error carries no HTTP status. Authentication, quota, rate-limit, and invalid-request errors keep their own classifications. Transient errors use the route's existing `retryPolicy` through `dsh-llm-retry`.
++Interrupted upstream response streams, `stream_read_error` (with or without the `upstream_` prefix), and failures to forward them map to `TRANSPORT`. Temporary service unavailability, server overload, complete `service is busy` or `server busy` messages (optionally asking to retry later), and provider `server_error` or `upstream_error` codes map to `SERVER` even when the streamed error carries no HTTP status. Authentication, quota, rate-limit, and invalid-request errors keep their own classifications. Transient errors use the route's existing `retryPolicy` through `dsh-llm-retry`.
 +
  Config updates strictly validate changed providers. Initial loading retains stored catalog failures as editable provider diagnostics; unchanged failed providers do not block edits elsewhere. Serviceable models remain selectable, and unresolved models fail before network I/O. Repairing or deleting the offending configuration clears its diagnostic.
  
  Changing `displayName`, `apiKeyEnv`, or `baseURL` without resolving the provider's model errors still rejects the save. For example, renaming an OpenRouter route whose model `111` needs an `api` cannot be saved on its own: repair or remove that model in the same editor draft, then save the complete provider configuration. Intermediate repairs remain in the draft until the whole provider validates; other providers can be saved independently.
+@@ -156,7 +166,7 @@ The plugin declares every installed catalog provider it can authenticate in the
+ 
+ ### Replay and vocabulary
+ 
+-Successful assistant responses store a versioned, lossless-JSON replay state beside the provider and model that produced them — response-level facts plus one per-block entry per streamed block. At request time, `LlmRuntime` passes replay state only when the same adapter instance owns both routes; the adapter validates it and restores native response ids, provider signatures, and optional `providerThinkingLevel` effort metadata, keeping absent effort metadata absent. Replay validates the requested model identity against the assistant source and uses it to retain same-model signatures; provider-reported response models remain diagnostic metadata. Absent or unusable replay state degrades to provider-neutral content while preserving the assistant source’s required provider and model. pi-ai tool-call arguments are parsed objects, so the adapter parses input and re-stringifies output to the harness raw-JSON convention; pi-ai in-stream error events map to terminal `finish` chunks.
++Successful assistant responses store a versioned, lossless-JSON replay state beside the provider and model that produced them — response-level facts plus one per-block entry per streamed block. At request time, `LlmRuntime` passes replay state only when the same adapter instance owns both routes; the adapter validates it and restores native response ids, provider signatures, and optional `providerThinkingLevel` effort metadata, keeping absent effort metadata absent. Replay validates the requested model identity against the assistant source and uses it to retain same-model signatures; provider-reported response models remain diagnostic metadata. Absent or unusable replay state degrades to provider-neutral content while preserving the assistant source’s required provider and model. pi-ai tool-call arguments are parsed objects, so the adapter parses input and re-stringifies valid output to the harness raw-JSON convention; malformed final arguments retain pi-ai's diagnostic and complete received text as invalid arguments for tool validation. pi-ai in-stream error events map to terminal `finish` chunks. Chat Completions deltas containing reasoning and content create the reasoning block before text and tool calls.
+ 
+ </details>
+ 
 diff --git a/packages/llm/llm-pi-ai/README.zh.md b/packages/llm/llm-pi-ai/README.zh.md
-index 8a72e3867b..1fbd10ea01 100644
+index 8a72e3867b..c8eb6763b6 100644
 --- a/packages/llm/llm-pi-ai/README.zh.md
 +++ b/packages/llm/llm-pi-ai/README.zh.md
 @@ -98,6 +98,8 @@ pi-ai 提供登录的提供方可以通过 harness 授权 seam 登录：流程
@@ -65206,19 +65654,30 @@ index 8a72e3867b..1fbd10ea01 100644
  ### 带推理（reasoning）与协议兼容运行
  
  `reasoningEfforts` 声明模型可选择的 thinking 等级：每个键都是选择器提供的等级，其值是分派时在协议中发送的拼写，因此 `max: ultra` 可以为拥有自有词汇的网关重命名等级。省略该字段时保留已安装目录条目的能力；`false` 声明非推理模型。对于 pi-ai 无法识别的端点，`compat` 开关重塑请求——哪个角色携带系统提示词、哪个字段限制输出、thinking 等级如何传递——可逐路由、逐模型配置。条目与已安装目录都没有尺寸的模型，会采用路由的 `defaultContextWindow` 与 `defaultMaxTokens` 回退值。
-@@ -114,8 +116,12 @@ profile 的 `models` 列表会替换而非扩展路由的已安装目录；每
+@@ -114,8 +116,14 @@ profile 的 `models` 列表会替换而非扩展路由的已安装目录；每
  
  ### 失败与恢复
  
 +OpenAI Responses 请求在收到 `response.completed` 或 `response.incomplete` 时结算，保留终止事件的 usage 与结束原因，无须等待 HTTP 响应体关闭。`response.failed` 与 `error` 仍表示失败。仅文本块完成不会结束请求；终止响应到达前的 EOF 或 JSON 截断仍是错误。
 +
++上下文超限分类只适用于失败的提供方终止。报告的 usage 高于配置或目录中的上下文窗口时，不会把成功的 `stop`、`length` 或 `toolUse` 改为超限错误：已生成答案与工具调用保留各自正常的结束处理，usage 原样保留。明确的提供方上下文超限错误仍使用 `CONTEXT_WINDOW_EXCEEDED`，供现有恢复机制处理。
++
  pi-ai 不提供的路由需要 `api`、`baseURL` 与非空 `models` 列表；无法服务的 profile 会在写入处被拒绝，并点名路由与模型。失败携带稳定 code：无法使用的凭据以 `INVALID_CREDENTIAL` 失败并点名路由与引用，`apiKeyEnv` 引用解析为空的路由以 `MISSING_CREDENTIAL` 失败，未配置模型以 `UNKNOWN_MODEL` 失败，终止性提供方失败则区分 `QUOTA` 与暂时性 `RATE_LIMIT`。`GenerateOptions.stop` 以 `UNSUPPORTED_OPTION` 被拒绝，因为 pi-ai 的通用流式 UI 无法跨提供方保证它。
  
-+上游响应流中断、`stream_read_error`（带或不带 `upstream_` 前缀）或转发失败映射为 `TRANSPORT`。服务暂时不可用、服务器过载及提供方的 `server_error` 或 `upstream_error` code 映射为 `SERVER`，即使流内错误不携带 HTTP 状态也是如此。认证、额度、限流和无效请求错误保留各自的分类。瞬时错误通过 `dsh-llm-retry` 使用路由现有的 `retryPolicy`。
++上游响应流中断、`stream_read_error`（带或不带 `upstream_` 前缀）或转发失败映射为 `TRANSPORT`。服务暂时不可用、服务器过载、完整的 `service is busy` 或 `server busy` 消息（可附带稍后重试提示）及提供方的 `server_error` 或 `upstream_error` code 映射为 `SERVER`，即使流内错误不携带 HTTP 状态也是如此。认证、额度、限流和无效请求错误保留各自的分类。瞬时错误通过 `dsh-llm-retry` 使用路由现有的 `retryPolicy`。
 +
  Config 更新严格验证发生变化的 provider。初始加载将已存储的目录故障保留为可编辑的 provider 诊断；未更改的故障 provider 不阻止其他编辑。可用模型仍可选择，无法解析的模型在网络 I/O 前失败。修复或删除问题配置会清除其诊断。
  
  只修改 `displayName`、`apiKeyEnv` 或 `baseURL` 而未解决提供方的模型配置错误时，保存仍会被拒绝。例如，OpenRouter 路由的模型 `111` 缺少 `api` 时，不能单独保存路由名称的修改：需要在同一份编辑草稿中修复或删除该模型，再保存完整的提供方配置。中间修复状态保留在草稿中，直到整条提供方配置通过校验；其他提供方可以独立保存。
+@@ -156,7 +164,7 @@ Config 更新严格验证发生变化的 provider。初始加载将已存储的
+ 
+ ### 回放与词汇
+ 
+-成功 assistant 响应会存储带版本的、无损 JSON 回放状态，与产生它们的提供方和模型放在一起——响应级事实加每个流式块一条逐块条目。请求时，`LlmRuntime` 仅当同一适配器实例拥有两条路由时才传递回放状态；适配器校验它并恢复原生响应 id、提供方签名与可选的 `providerThinkingLevel` effort 元数据，缺失的 effort 元数据仍保持缺失。回放会对照 assistant 来源校验请求模型身份，并用它保留同模型签名；提供方报告的响应模型仅作为诊断元数据。回放状态缺失或无法使用时会降级为提供方无关内容，并保留 assistant 来源中必需的提供方和模型。pi-ai 工具调用参数是解析后的对象，因此适配器解析输入并重新字符串化输出，以符合 harness 原始 JSON 约定；pi-ai 流内错误事件映射为终止 `finish` 分片。
++成功 assistant 响应会存储带版本的、无损 JSON 回放状态，与产生它们的提供方和模型放在一起——响应级事实加每个流式块一条逐块条目。请求时，`LlmRuntime` 仅当同一适配器实例拥有两条路由时才传递回放状态；适配器校验它并恢复原生响应 id、提供方签名与可选的 `providerThinkingLevel` effort 元数据，缺失的 effort 元数据仍保持缺失。回放会对照 assistant 来源校验请求模型身份，并用它保留同模型签名；提供方报告的响应模型仅作为诊断元数据。回放状态缺失或无法使用时会降级为提供方无关内容，并保留 assistant 来源中必需的提供方和模型。pi-ai 工具调用参数是解析后的对象，因此适配器解析输入并重新字符串化有效输出，以符合 harness 原始 JSON 约定；格式错误的最终参数保留 pi-ai 的诊断与收到的完整文本，作为无效参数交给工具校验。pi-ai 流内错误事件映射为终止 `finish` 分片。Chat Completions 的同一 delta 同时携带推理与正文时，会在文本和工具调用之前创建推理块。
+ 
+ </details>
+ 
 diff --git a/packages/llm/llm-pi-ai/package.json b/packages/llm/llm-pi-ai/package.json
 index 2c5de1fca5..8d0484e590 100644
 --- a/packages/llm/llm-pi-ai/package.json
@@ -66368,9 +66827,20 @@ index 9012c56fca..964d08383a 100644
      /* v8 ignore next -- replayedAssistant throws only INVALID_REPLAY_STATE LlmErrors; the
         guard keeps a future non-replay failure loud instead of silently degrading it */
 diff --git a/packages/llm/llm-pi-ai/src/stream.ts b/packages/llm/llm-pi-ai/src/stream.ts
-index 30e9c79412..c276863337 100644
+index 30e9c79412..906d7270bf 100644
 --- a/packages/llm/llm-pi-ai/src/stream.ts
 +++ b/packages/llm/llm-pi-ai/src/stream.ts
+@@ -2,8 +2,8 @@
+  * pi-ai assistant event translation into the Harness streaming protocol.
+  *
+  * pi-ai tool-call arguments are parsed objects while the Harness keeps their
+- * raw JSON representation. pi-ai also reports failures as terminal stream
+- * events, which this module maps into Harness finish chunks.
++ * JSON representation or the complete malformed-argument diagnostic. pi-ai
++ * reports failures as terminal stream events, mapped to Harness finish chunks.
+  *
+  * @module dsh-llm-pi-ai/stream
+  */
 @@ -16,7 +16,8 @@ import type { AssistantMessage, AssistantMessageEvent, Usage as PiUsage } from '
  import { toPiReplayState } from './replay.ts'
  
@@ -66393,7 +66863,7 @@ index 30e9c79412..c276863337 100644
    }
  }
  
-@@ -40,14 +46,14 @@ export function mapUsage(usage: PiUsage): TokenUsage {
+@@ -40,14 +46,15 @@ export function mapUsage(usage: PiUsage): TokenUsage {
  // If pi-ai ever forwards the original Error (or a fetch/dispatcher hook that lets
  // us capture the cause ourselves), classify on `code`/`cause` instead of text.
  function classifyPiAiError(message: string): string {
@@ -66407,10 +66877,11 @@ index 30e9c79412..c276863337 100644
    if (/\b400\b|invalid.?request/i.test(message)) return 'INVALID_REQUEST'
 -  if (/\b5\d\d\b/.test(message)) return 'SERVER'
 +  if (/\b5\d\d\b|\b(?:server_error|upstream_error)\b|\bservice (?:is )?(?:temporarily )?unavailable\b|\bour servers are currently overloaded\b/i.test(message)) return 'SERVER'
++  if (/(?:^|:\s*)(?:the )?(?:service is busy|server(?: is)? busy)(?:[.!](?:\s*Please (?:retry|try again) later[.!]?)?)?\s*$/i.test(message)) return 'SERVER'
    if (/\btime(?:d)?\s*out\b|timeout/i.test(message)) return 'TIMEOUT'
    // A stream truncated before the provider's terminal event: each pi-ai provider
    // throws its own wording when the wire closes mid-response without a terminal
-@@ -55,7 +61,7 @@ function classifyPiAiError(message: string): string {
+@@ -55,7 +62,7 @@ function classifyPiAiError(message: string): string {
    // event`, `… ended without a terminal event`, `Stream ended without
    // finish_reason`). The connection dropped mid-response, so this is a transport
    // truncation, not a model-level error.
@@ -66419,19 +66890,43 @@ index 30e9c79412..c276863337 100644
    if (/\b(?:network|connection|socket|fetch)\b|\bECONN[A-Z]+\b/i.test(message)
      || /\b(?:other side closed|HTTP2 request did not get a response|WebSocket closed unexpectedly)\b/i.test(message)
      // undici renders a mid-stream socket drop as a bare `terminated` (its
-@@ -75,7 +81,10 @@ function classifyPiAiError(message: string): string {
-  *   `contextWindow`, and zero-output `length` usage that fills the window map
-  *   to `CONTEXT_WINDOW_EXCEEDED`; a `stop` with no content blocks maps to an
+@@ -70,15 +77,20 @@ function classifyPiAiError(message: string): string {
+ /**
+  * Map a terminal pi-ai event to the harness finish reason.
+  * @param message - the assistant message carried by the `done` or `error` event.
+- * @param contextWindow - resolved catalog capacity for usage-based overflow detection.
+- * @returns the mapped harness reason. Recognized error text, `stop` usage above
+- *   `contextWindow`, and zero-output `length` usage that fills the window map
+- *   to `CONTEXT_WINDOW_EXCEEDED`; a `stop` with no content blocks maps to an
++ * @param contextWindow - resolved catalog capacity supplied to pi-ai's failed-terminal overflow check.
++ * @returns the mapped harness reason. Recognized overflow text on failed
++ *   terminals maps to `CONTEXT_WINDOW_EXCEEDED`. Successful `stop`, `length`,
++ *   and `toolUse` retain their finish reasons despite usage above the catalog
++ *   window; a `stop` with no content blocks maps to an
   *   `EMPTY_RESPONSE` error, while terminal `pending` and `deferred` states map
 - *   to non-retryable `PI_AI_ERROR` failures.
 + *   to non-retryable `PI_AI_ERROR` failures. `stream_read_error`, upstream stream
 + *   interruptions, and forwarding failures map to `TRANSPORT`; service
-+ *   unavailability, overload, and provider server/upstream errors map to `SERVER`. Authentication, quota,
++ *   unavailability, overload, complete service/server busy messages, and provider
++ *   server/upstream errors map to `SERVER`. Authentication, quota,
 + *   rate-limit, and invalid-request classifications take precedence.
   */
  export function mapStopReason(message: AssistantMessage, contextWindow?: number): FinishReason {
-   const piAiOverflow = isContextOverflow(message, contextWindow)
-@@ -144,6 +153,7 @@ export async function* toStreamChunks(
+-  const piAiOverflow = isContextOverflow(message, contextWindow)
++  const piAiOverflow = message.stopReason === 'error' && isContextOverflow(message, contextWindow)
+   const harnessOverflow = message.stopReason === 'error'
+     && message.errorMessage !== undefined
+     && isContextWindowExceededError(message.errorMessage)
+@@ -132,7 +144,7 @@ export function mapStopReason(message: AssistantMessage, contextWindow?: number)
+  * mid-stream — failures arrive as `error` events, which become error/aborted
+  * `finish` chunks (the harness protocol's other error-delivery style).
+  * @param events - one assistant turn's pi-ai event stream.
+- * @param contextWindow - resolved catalog capacity for usage-based overflow detection.
++ * @param contextWindow - resolved catalog capacity supplied to pi-ai's failed-terminal overflow check.
+  * @param callerSignal - caller cancellation state; an aborted caller makes any
+  *   in-band terminal error an aborted finish.
+  * @param requestedModel - request model identity recorded for durable replay.
+@@ -144,6 +156,7 @@ export async function* toStreamChunks(
    contextWindow?: number,
    callerSignal?: AbortSignal,
    requestedModel?: string,
@@ -66439,7 +66934,20 @@ index 30e9c79412..c276863337 100644
  ): AsyncGenerator<StreamChunk> {
    // pi-ai contentIndex ↔ our block index map 1:1 (both count blocks from 0
    // in stream order), but we track ids per index for tool calls.
-@@ -210,7 +220,7 @@ export async function* toStreamChunks(
+@@ -199,9 +212,9 @@ export async function* toStreamChunks(
+             type: 'tool-call',
+             id: brandString<ToolCallId>(event.toolCall.id),
+             name: event.toolCall.name,
+-            // pi-ai hands back the PARSED arguments; the harness vocabulary
+-            // keeps the raw string.
+-            arguments: JSON.stringify(event.toolCall.arguments),
++            // Error text includes the complete received arguments and remains
++            // invalid JSON, so Harness tool validation cannot execute `{}`.
++            arguments: event.toolCall.argumentsError ?? JSON.stringify(event.toolCall.arguments),
+           },
+         }
+         break
+@@ -210,7 +223,7 @@ export async function* toStreamChunks(
          yield {
            type: 'finish',
            reason: mapStopReason(event.message, contextWindow),
@@ -66449,10 +66957,19 @@ index 30e9c79412..c276863337 100644
          return
        case 'error':
 diff --git a/packages/llm/llm-pi-ai/tests/adapter.spec.ts b/packages/llm/llm-pi-ai/tests/adapter.spec.ts
-index d894a1012e..82f5a75892 100644
+index d894a1012e..d6fb1612ae 100644
 --- a/packages/llm/llm-pi-ai/tests/adapter.spec.ts
 +++ b/packages/llm/llm-pi-ai/tests/adapter.spec.ts
-@@ -356,6 +356,72 @@ describe('PiAiAdapter provider routing', () => {
+@@ -9,7 +9,7 @@ import type {
+   SaveImageAttachment,
+   StoredImageAttachment,
+ } from '@deepseek-ai/dsh-attachment'
+-import LlmRuntime, { createToolResultMessage, createUserMessage, CONTEXT_WINDOW_EXCEEDED_CODE, LlmError, ReasoningEffortId, userAgent } from '@deepseek-ai/dsh-llm'
++import LlmRuntime, { createToolResultMessage, createUserMessage, LlmError, ReasoningEffortId, userAgent } from '@deepseek-ai/dsh-llm'
+ import * as LlmPiAi from '@deepseek-ai/dsh-llm-pi-ai'
+ import { PiAiAdapter } from '@deepseek-ai/dsh-llm-pi-ai'
+ import { MAX_TIMER_DELAY_MS } from '@deepseek-ai/dsh-timeout'
+@@ -356,6 +356,84 @@ describe('PiAiAdapter provider routing', () => {
      expect(server.paths).toEqual(['/v1/responses'])
    })
  
@@ -66492,6 +67009,18 @@ index d894a1012e..82f5a75892 100644
 +      code: 'TRANSPORT',
 +    },
 +    {
++      label: 'busy service without an explicit server error code',
++      event: {
++        type: 'response.failed',
++        response: {
++          status: 'failed',
++          error: { code: 'unknown', message: 'The service is busy. Please retry later.' },
++        },
++      },
++      message: 'unknown: The service is busy. Please retry later.',
++      code: 'SERVER',
++    },
++    {
 +      label: 'temporary service outage',
 +      event: {
 +        type: 'response.failed',
@@ -66525,6 +67054,43 @@ index d894a1012e..82f5a75892 100644
    it('uses OpenAI Responses against an Azure project v1 path with its API key header', async () => {
      const server = await mockServer([{ status: 401, body: JSON.stringify({ error: { message: 'expected mock failure' } }) }])
      const ctx = new Context()
+@@ -389,13 +467,16 @@ describe('PiAiAdapter provider routing', () => {
+     expect(server.paths).toEqual(['/chat/completions'])
+   })
+ 
+-  it('uses the resolved catalog context window for usage-based overflow detection', async () => {
++  it.each([
++    ['stop', 'stop'],
++    ['length', 'max-tokens'],
++  ])('retains %s content despite usage above the resolved catalog context window', async (finishReason, kind) => {
+     const model = getBuiltinModels('deepseek').find(candidate => candidate.id === 'deepseek-flash')
+     if (model === undefined) throw new Error('deepseek-flash missing from pi-ai test catalog')
+     const events = [
+-      '{"choices":[{"delta":{"role":"assistant","content":""},"index":0,"finish_reason":null}]}',
++      '{"choices":[{"delta":{"role":"assistant","content":"Answer retained"},"index":0,"finish_reason":null}]}',
+       JSON.stringify({
+-        choices: [{ delta: {}, index: 0, finish_reason: 'stop' }],
++        choices: [{ delta: {}, index: 0, finish_reason: finishReason }],
+         usage: { prompt_tokens: model.contextWindow + 1, completion_tokens: 0 },
+       }),
+       '[DONE]',
+@@ -405,13 +486,9 @@ describe('PiAiAdapter provider routing', () => {
+ 
+     const result = await assemble(ctx, { model: model.id, messages: [] })
+ 
+-    expect(result.finish).toEqual({
+-      kind: 'error',
+-      failure: {
+-        message: `pi-ai detected context overflow for model "${model.id}"`,
+-        code: CONTEXT_WINDOW_EXCEEDED_CODE,
+-      },
+-    })
++    expect(result.finish).toEqual({ kind })
++    expect(result.message.content).toEqual([{ type: 'text', text: 'Answer retained' }])
++    expect(result.usage).toMatchObject({ inputTokens: model.contextWindow + 1, outputTokens: 0 })
+   })
+ 
+   it('stops the SDK request when the adapter idle watchdog expires', async () => {
 diff --git a/packages/llm/llm-pi-ai/tests/anthropic-error-images.spec.ts b/packages/llm/llm-pi-ai/tests/anthropic-error-images.spec.ts
 new file mode 100644
 index 0000000000..5a33898253
@@ -66630,7 +67196,7 @@ index e6f5330e9b..2480d76a08 100644
      const model = modelOf(declared([{
        id: 'acme-think',
 diff --git a/packages/llm/llm-pi-ai/tests/convert.spec.ts b/packages/llm/llm-pi-ai/tests/convert.spec.ts
-index 005c12596c..92cf781c48 100644
+index 005c12596c..d4a0f406be 100644
 --- a/packages/llm/llm-pi-ai/tests/convert.spec.ts
 +++ b/packages/llm/llm-pi-ai/tests/convert.spec.ts
 @@ -522,7 +522,7 @@ describe('toPiContext', () => {
@@ -66651,7 +67217,7 @@ index 005c12596c..92cf781c48 100644
    })
  
    it('degrades the flat pre-envelope replay state a legacy session log carries', () => {
-@@ -951,9 +951,58 @@ describe('mapStopReason / mapUsage', () => {
+@@ -951,9 +951,69 @@ describe('mapStopReason / mapUsage', () => {
      'OpenAI Responses stream ended before a terminal response event',
      'openrouter stream ended without a terminal event',
      'Stream ended without finish_reason',
@@ -66669,6 +67235,10 @@ index 005c12596c..92cf781c48 100644
 +  })
 +
 +  it.each([
++    'The service is busy. Please retry later.',
++    'unknown: The service is busy. Please retry later.',
++    'Server busy',
++    'The server is busy. Please try again later.',
 +    'The service is temporarily unavailable',
 +    'Service temporarily unavailable',
 +    'Service unavailable',
@@ -66704,6 +67274,13 @@ index 005c12596c..92cf781c48 100644
 +    ['Requested feature is temporarily unavailable', 'PI_AI_ERROR'],
 +    ['Upstream rejected an unsupported feature', 'PI_AI_ERROR'],
 +    ['The tool is overloaded with arguments', 'PI_AI_ERROR'],
++    ['The tool is busy. Please retry later.', 'PI_AI_ERROR'],
++    ['The service is busy processing another task', 'PI_AI_ERROR'],
++    ['This feature does not support a server busy indicator', 'PI_AI_ERROR'],
++    ['HTTP 401: The service is busy. Please retry later.', 'AUTH'],
++    ['insufficient_quota: The service is busy. Please retry later.', 'QUOTA'],
++    ['HTTP 429: The service is busy. Please retry later.', 'RATE_LIMIT'],
++    ['HTTP 400: The service is busy. Please retry later.', 'INVALID_REQUEST'],
 +    ['stream_read_error_details', 'PI_AI_ERROR'],
 +  ])('preserves non-transient classification for %j', (errorMessage, code) => {
 +    expect(mapStopReason(assistant({ stopReason: 'error', errorMessage })))
@@ -66711,6 +67288,50 @@ index 005c12596c..92cf781c48 100644
    })
  
    it('uses pi-ai provider-specific overflow classification without losing rate-limit exclusions', () => {
+@@ -967,25 +1027,25 @@ describe('mapStopReason / mapUsage', () => {
+     }))).toMatchObject({ kind: 'error', failure: { code: 'RATE_LIMIT' } })
+   })
+ 
+-  it('uses the resolved context window for silent and length-stop overflows', () => {
+-    // Non-empty content keeps the no-window branch on the successful stop path
+-    // (an empty stop is EMPTY_RESPONSE, covered above); overflow wins over both.
+-    const silent = assistant({ stopReason: 'stop', usage: usage(101, 0), content: [{ type: 'text', text: 'x' }] })
+-    expect(mapStopReason(silent)).toEqual({ kind: 'stop' })
+-    expect(mapStopReason(silent, 100)).toEqual({
+-      kind: 'error',
+-      failure: {
+-        message: 'pi-ai detected context overflow for model "deepseek-v4-flash"',
+-        code: CONTEXT_WINDOW_EXCEEDED_CODE,
+-      },
+-    })
++  it.each([
++    ['stop', 'stop'],
++    ['length', 'max-tokens'],
++    ['toolUse', 'tool-calls'],
++  ] as const)('preserves successful %s despite usage above the resolved context window', (stopReason, kind) => {
++    const completed = assistant({ stopReason, usage: usage(80, 0, 21), content: [{ type: 'text', text: 'x' }] })
++    expect(mapStopReason(completed, 100)).toEqual({ kind })
++  })
+ 
+-    const truncated = assistant({ stopReason: 'length', usage: usage(80, 0, 19) })
+-    expect(mapStopReason(truncated)).toEqual({ kind: 'max-tokens' })
+-    expect(mapStopReason(truncated, 100)).toMatchObject({
+-      kind: 'error',
+-      failure: { code: CONTEXT_WINDOW_EXCEEDED_CODE },
+-    })
++  it('retains empty-response validation when completed usage exceeds the resolved window', () => {
++    expect(mapStopReason(assistant({ stopReason: 'stop', usage: usage(101, 0) }), 100))
++      .toMatchObject({ kind: 'error', failure: { code: EMPTY_RESPONSE_CODE } })
++  })
++
++  it('classifies failed terminals by their provider error despite usage above the resolved window', () => {
++    expect(mapStopReason(assistant({ stopReason: 'error', usage: usage(101, 0), errorMessage: 'prompt is too long: 101 tokens > 100 maximum' }), 100))
++      .toMatchObject({ kind: 'error', failure: { code: CONTEXT_WINDOW_EXCEEDED_CODE } })
++    expect(mapStopReason(assistant({ stopReason: 'error', usage: usage(101, 0), errorMessage: 'HTTP 500: backend down' }), 100))
++      .toMatchObject({ kind: 'error', failure: { code: 'SERVER' } })
+   })
+ 
+   it('maps cache fields only when nonzero', () => {
 diff --git a/packages/llm/llm-pi-ai/tests/dynamic-config.spec.ts b/packages/llm/llm-pi-ai/tests/dynamic-config.spec.ts
 index ae99592020..8b882ae8ba 100644
 --- a/packages/llm/llm-pi-ai/tests/dynamic-config.spec.ts
@@ -66724,6 +67345,117 @@ index ae99592020..8b882ae8ba 100644
  
      expect(ctx.llm.listProviders()).toEqual([{ id: 'openrouter', name: 'openrouter' }])
      expect(ctx.llm.listConfigurableProviders()).toContainEqual({
+diff --git a/packages/llm/llm-pi-ai/tests/final-tool-arguments.spec.ts b/packages/llm/llm-pi-ai/tests/final-tool-arguments.spec.ts
+new file mode 100644
+index 0000000000..373b3131b4
+--- /dev/null
++++ b/packages/llm/llm-pi-ai/tests/final-tool-arguments.spec.ts
+@@ -0,0 +1,105 @@
++import { afterEach, describe, expect, it, onTestFinished } from 'vitest'
++import { Context } from '@deepseek-ai/cordis'
++import LlmRuntime from '@deepseek-ai/dsh-llm'
++import { Type, validateToolArguments } from '@earendil-works/pi-ai'
++import { parseToolCallArguments } from '@earendil-works/pi-ai/utils/json-parse'
++import { PiAiAdapter } from '../src/adapter.ts'
++import { resolveProfiles } from '../src/config.ts'
++import { memoryAuth } from './auth-double.ts'
++import { assemble } from './assemble.ts'
++import { closeMockServers, mockServer } from './mock-server.ts'
++
++afterEach(closeMockServers)
++
++const provider = 'test-gateway'
++const model = 'test-model'
++
++async function harness(api: 'openai-completions' | 'openai-responses', baseURL: string): Promise<Context> {
++  const profiles = resolveProfiles({ [provider]: {
++    api, baseURL, models: [{ id: model, contextWindow: 1000, maxTokens: 100 }],
++  } })
++  const ctx = new Context()
++  onTestFinished(async () => { await ctx.fiber.dispose() })
++  await ctx.plugin(LlmRuntime)
++  ctx.llm.registerAdapter([provider], new PiAiAdapter({
++    profiles: () => profiles, resolveApiKey: async () => 'test-key', auth: memoryAuth(),
++  }))
++  return ctx
++}
++
++function completion(delta: Record<string, unknown>, finish: string | null = null): string {
++  return JSON.stringify({ choices: [{ delta, index: 0, finish_reason: finish }] })
++}
++
++describe('final tool-call argument validation', () => {
++  // earendil-works/pi#10897: a valid prefix must never become executable arguments.
++  it.each(['{"key":"prefix", broken}', '{"key":', 'null', '[]', '42', '"text"'])('rejects complete malformed arguments: %s', (raw) => {
++    const parsed = parseToolCallArguments(raw)
++    expect(parsed.arguments).toEqual({})
++    expect(parsed.argumentsError).toContain(`Received arguments:\n${raw}`)
++    const tool = { name: 'noop', description: '', parameters: Type.Object({}) }
++    expect(() => { validateToolArguments(tool, { type: 'toolCall', id: 'call', name: 'noop', ...parsed }) })
++      .toThrow(`Invalid arguments for tool "noop": ${parsed.argumentsError}`)
++  })
++
++  it.each([undefined, '', '  ', '{}'])('accepts empty object arguments: %s', (raw) => {
++    expect(parseToolCallArguments(raw)).toEqual({ arguments: {} })
++  })
++
++  it('retains JSON string repair without accepting an incomplete object', () => {
++    expect(parseToolCallArguments(String.raw`{"text":"\usepackage{amsmath}","next":42}`))
++      .toEqual({ arguments: { text: '\\usepackage{amsmath}', next: 42 } })
++    expect(parseToolCallArguments('{"text":"unterminated').argumentsError).toContain('Received arguments:')
++  })
++
++  it('keeps malformed completions arguments in the assembled call instead of executing a parsed prefix', async () => {
++    const raw = '{"key":"prefix", broken}'
++    const server = await mockServer([{ events: [
++      completion({ tool_calls: [{ index: 0, id: 'call-one', type: 'function', function: { name: 'lookup', arguments: raw } }] }),
++      completion({}, 'tool_calls'), '[DONE]',
++    ] }])
++    const result = await assemble(await harness('openai-completions', server.url), { provider, model, messages: [] })
++    expect(result.finish).toEqual({ kind: 'tool-calls' })
++    const block = result.message.content[0]
++    expect(block?.type).toBe('tool-call')
++    if (block?.type !== 'tool-call') throw new Error('missing call')
++    expect(block.arguments).toContain(`Received arguments:\n${raw}`)
++    expect(() => { JSON.parse(block.arguments) }).toThrow()
++  })
++
++  it.each(['{"key":"prefix"}', ''])('rejects malformed Responses final arguments even when the streamed prefix was %s', async (prefix) => {
++    const raw = '{"key":"final", broken}'
++    const tool = { type: 'function_call', id: 'fc-one', call_id: 'call-one', name: 'lookup' }
++    const server = await mockServer([{ events: [
++      { type: 'response.output_item.added', output_index: 0, item: { ...tool, arguments: '' } },
++      { type: 'response.function_call_arguments.delta', output_index: 0, delta: prefix },
++      { type: 'response.output_item.done', output_index: 0, item: { ...tool, arguments: raw } },
++      { type: 'response.completed', response: { id: 'resp-tool', status: 'completed', output: [] } },
++    ].map(event => JSON.stringify(event)) }])
++    const result = await assemble(await harness('openai-responses', server.url), { provider, model, messages: [] })
++    const block = result.message.content[0]
++    expect(result.finish).toEqual({ kind: 'tool-calls' })
++    expect(block?.type).toBe('tool-call')
++    if (block?.type !== 'tool-call') throw new Error('missing call')
++    expect(block.arguments).toContain(`Received arguments:\n${raw}`)
++    expect(() => { JSON.parse(block.arguments) }).toThrow()
++  })
++
++  // earendil-works/pi#10926: proxies can combine reasoning and answer in one delta.
++  it.each(['reasoning_content', 'reasoning', 'reasoning_text', 'reasoning_details'])('places %s before content and tools from the same chunk', async (field) => {
++    const reasoning = field === 'reasoning_details'
++      ? [{ type: 'reasoning.text', text: 'Think', id: 'reasoning-one', format: 'unknown', index: 0 }]
++      : 'Think'
++    const server = await mockServer([{ events: [
++      completion({ [field]: reasoning, content: 'Answer', tool_calls: [{
++        index: 0, id: 'call-one', type: 'function', function: { name: 'lookup', arguments: '{}' },
++      }] }),
++      completion({}, 'tool_calls'), '[DONE]',
++    ] }])
++    const result = await assemble(await harness('openai-completions', server.url), { provider, model, messages: [] })
++    expect(result.message.content.map(block => block.type)).toEqual(['reasoning', 'text', 'tool-call'])
++    expect(result.message.content[1]).toEqual({ type: 'text', text: 'Answer' })
++    if (field !== 'reasoning_details') expect(result.message.content[0]).toEqual({ type: 'reasoning', text: 'Think' })
++    expect(result.finish).toEqual({ kind: 'tool-calls' })
++  })
++})
 diff --git a/packages/llm/llm-pi-ai/tests/native-compaction.spec.ts b/packages/llm/llm-pi-ai/tests/native-compaction.spec.ts
 new file mode 100644
 index 0000000000..f37adb2a9d
@@ -66923,13 +67655,13 @@ index 0000000000..f37adb2a9d
 +})
 diff --git a/packages/llm/llm-pi-ai/tests/responses-completion.spec.ts b/packages/llm/llm-pi-ai/tests/responses-completion.spec.ts
 new file mode 100644
-index 0000000000..837d2519b0
+index 0000000000..468c90d9af
 --- /dev/null
 +++ b/packages/llm/llm-pi-ai/tests/responses-completion.spec.ts
-@@ -0,0 +1,107 @@
+@@ -0,0 +1,139 @@
 +import { afterEach, describe, expect, it, onTestFinished } from 'vitest'
 +import { Context } from '@deepseek-ai/cordis'
-+import LlmRuntime from '@deepseek-ai/dsh-llm'
++import LlmRuntime, { CONTEXT_WINDOW_EXCEEDED_CODE } from '@deepseek-ai/dsh-llm'
 +import { PiAiAdapter } from '../src/adapter.ts'
 +import { resolveProfiles } from '../src/config.ts'
 +import { memoryAuth } from './auth-double.ts'
@@ -66955,10 +67687,10 @@ index 0000000000..837d2519b0
 +  input_tokens_details: { cached_tokens: 5 },
 +}
 +
-+async function harness(baseURL: string): Promise<Context> {
++async function harness(baseURL: string, contextWindow = 1000): Promise<Context> {
 +  const profiles = resolveProfiles({ [provider]: {
 +    api: 'openai-responses', baseURL, streamIdleTimeoutMs: 500,
-+    models: [{ id: model, contextWindow: 1000, maxTokens: 100 }],
++    models: [{ id: model, contextWindow, maxTokens: 100 }],
 +  } })
 +  const ctx = new Context()
 +  onTestFinished(async () => { await ctx.fiber.dispose() })
@@ -66998,19 +67730,51 @@ index 0000000000..837d2519b0
 +    expect(server.requests).toHaveLength(1)
 +  })
 +
-+  it('keeps streamed tool argument fragments until the completed terminal response', async () => {
++  it.each([
++    { status: 'completed', input: 962101, output: 27074, kind: 'stop' },
++    { status: 'completed', input: 334981, output: 774, kind: 'stop' },
++    { status: 'incomplete', input: 334981, output: 0, kind: 'max-tokens' },
++  ])('retains $status answer with reported input $input above the configured window', async ({ status, input, output, kind }) => {
++    const server = await mockServer([{ events: [...textEvents, JSON.stringify({
++      type: `response.${status}`,
++      response: {
++        id: 'resp-answer', status, output: [message],
++        usage: { input_tokens: input, output_tokens: output, total_tokens: input + output },
++        ...status === 'incomplete' ? { incomplete_details: { reason: 'max_output_tokens' } } : {},
++      },
++    })] }])
++    const result = await assemble(await harness(server.url, 256000), { provider, model, messages: [] })
++    expect(result.finish).toEqual({ kind })
++    expect(result.message.content).toEqual([{ type: 'text', text: 'Answer' }])
++    expect(result.usage).toEqual({ inputTokens: input, outputTokens: output, totalTokens: input + output })
++    expect(server.requests).toHaveLength(1)
++  })
++
++  it('keeps an explicit provider context overflow eligible for existing recovery', async () => {
++    const server = await mockServer([{ events: [JSON.stringify({
++      type: 'response.failed', response: {
++        status: 'failed',
++        error: { code: 'context_length_exceeded', message: 'Your input exceeds the context window of this model' },
++      },
++    })] }])
++    const result = await assemble(await harness(server.url, 256000), { provider, model, messages: [] })
++    expect(result.finish).toMatchObject({ kind: 'error', failure: { code: CONTEXT_WINDOW_EXCEEDED_CODE } })
++    expect(server.requests).toHaveLength(1)
++  })
++
++  it.each([usage, { input_tokens: 962101, output_tokens: 27074, total_tokens: 989175 }])('keeps completed tool calls with usage %j', async (toolUsage) => {
 +    const tool = { type: 'function_call', id: 'fc-one', call_id: 'call-one', name: 'lookup', arguments: '{"key":"value"}' }
 +    const server = await mockServer([{ events: [
 +      { type: 'response.output_item.added', output_index: 0, item: { ...tool, arguments: '' } },
 +      { type: 'response.function_call_arguments.delta', output_index: 0, delta: '{"key":' },
 +      { type: 'response.function_call_arguments.delta', output_index: 0, delta: '"value"}' },
 +      { type: 'response.output_item.done', output_index: 0, item: tool },
-+      { type: 'response.completed', response: { id: 'resp-tool', status: 'completed', output: [tool], usage } },
++      { type: 'response.completed', response: { id: 'resp-tool', status: 'completed', output: [tool], usage: toolUsage } },
 +    ].map(event => JSON.stringify(event)), holdOpen: true }])
 +    const result = await assemble(await harness(server.url), { provider, model, messages: [] })
 +    expect(result.finish).toEqual({ kind: 'tool-calls' })
 +    expect(result.message.content).toEqual([{ type: 'tool-call', id: 'call-one|fc-one', name: 'lookup', arguments: '{"key":"value"}' }])
-+    expect(result.usage).toEqual({ inputTokens: 7, cacheReadTokens: 5, outputTokens: 3, totalTokens: 15 })
++    expect(result.usage?.totalTokens).toBe(toolUsage.total_tokens)
 +    await server.responseClosed
 +    expect(server.requests).toHaveLength(1)
 +  })
@@ -71161,7 +71925,7 @@ index db9f63479f..27b78863ef 100644
      const source = events([
        ...prefix().slice(0, 2),
 diff --git a/packages/session/session-persistence-jsonl/README.i18n.yaml b/packages/session/session-persistence-jsonl/README.i18n.yaml
-index af1e9e454c..4f28e36559 100644
+index af1e9e454c..aafc9aa5e0 100644
 --- a/packages/session/session-persistence-jsonl/README.i18n.yaml
 +++ b/packages/session/session-persistence-jsonl/README.i18n.yaml
 @@ -21,8 +21,8 @@
@@ -71170,35 +71934,66 @@ index af1e9e454c..4f28e36559 100644
  /deepseek-ai-dsh-session-persistence-jsonl/use-this-package/minimal-configuration:
 -  en: 22e8c3b2da45edff
 -  zh: d9effd892b514520
-+  en: f8d6c1764d96458f
-+  zh: 9ad5e079c398b267
++  en: 4953c6cce3d82113
++  zh: 850e44b79c35b1c0
  /deepseek-ai-dsh-session-persistence-jsonl/use-this-package/on-disk-layout:
    en: e20cf32540d7c785
    zh: 67e182529e9211ca
+@@ -30,8 +30,8 @@
+   en: 1eaa87736cac029b
+   zh: 26224e8889786d69
+ /deepseek-ai-dsh-session-persistence-jsonl/use-this-package/reading-the-logs:
+-  en: c06983c4a73bebe1
+-  zh: 7319f8f44223685f
++  en: f3c9836b5aed75ff
++  zh: 1c9923a6d7db2cf1
+ /deepseek-ai-dsh-session-persistence-jsonl/understand-the-implementation:
+   en: a35407bb25671e7e
+   zh: 6a00f9510c85adcb
 diff --git a/packages/session/session-persistence-jsonl/README.md b/packages/session/session-persistence-jsonl/README.md
-index 1fd862046f..7c3c5b3060 100644
+index 1fd862046f..3b5074e100 100644
 --- a/packages/session/session-persistence-jsonl/README.md
 +++ b/packages/session/session-persistence-jsonl/README.md
-@@ -46,6 +46,7 @@ Choose this backend when consumers benefit from one artifact per session — nav
+@@ -46,6 +46,8 @@ Choose this backend when consumers benefit from one artifact per session — nav
  |---|---|---|
  | `root` | required | Root directory for all session files |
  | `compression` | `'zstd'` | Physical encoding: `'zstd'` checksummed frames, or `'none'` newline-delimited UTF-8 text |
-+| `lookupConcurrency` | `8` | Maximum simultaneous project probes across the backend (1–64), shared by targeted lookups, generation discovery, and encoding admission; duplicate and legacy checks remain complete |
++| `lookupConcurrency` | `8` | Maximum simultaneous project probes for targeted lookups across the backend (1–64); duplicate and legacy checks remain complete |
++| `listConcurrency` | `3` | Maximum concurrent directory, header, and stat reads shared by listings, encoding checks, and historical fingerprints; positive integer |
  
  Live-event write batching is not configuration: the batching window is the seam's internal scheduling policy inside each write handle.
  
+@@ -85,6 +87,8 @@ Historical body preparation completes the parent catalog through [V3→V4](../se
+ 
+ Historical `stat` and `list` revisions require metadata work proportional to the root’s Session count. Fresh body preparation scans all selected headers and decodes direct-child bodies; memo reuse still scans membership and checks revisions. Read-only access never publishes an upgrade, so cold processes and evicted preparations repeat that work. Current V4 body reads and revisions avoid the historical corpus scan. See the [measured costs and diagnostic command](../../../.agents/notes/implemented/architecture/2026-08-31-released-session-format-migrations.md#catalog-scan-measurements).
+ 
++Concurrent listings share one backend limit. Reads settle before errors propagate, and the first reported failure follows project-then-session traversal order. The limit bounds read overlap; the number of entries visited still grows with the persistence root.
++
+ -----
+ 
+ <a id="understand-the-implementation"></a>
 diff --git a/packages/session/session-persistence-jsonl/README.zh.md b/packages/session/session-persistence-jsonl/README.zh.md
-index 3503b9bdb4..8750486556 100644
+index 3503b9bdb4..f23f3f6c8c 100644
 --- a/packages/session/session-persistence-jsonl/README.zh.md
 +++ b/packages/session/session-persistence-jsonl/README.zh.md
-@@ -46,6 +46,7 @@ kind: "package-reference"
+@@ -46,6 +46,8 @@ kind: "package-reference"
  |---|---|---|
  | `root` | 必填 | 所有会话文件的根目录 |
  | `compression` | `'zstd'` | 物理编码：`'zstd'` 带校验和帧，或 `'none'` 换行分隔 UTF-8 文本 |
-+| `lookupConcurrency` | `8` | 后端同时探测项目目录的上限（1–64），由定向查找、代际发现与编码检查共用；仍完整检查重复 ID 与旧版文件 |
++| `lookupConcurrency` | `8` | 后端定向查找同时探测项目目录的上限（1–64）；仍完整检查重复 ID 与旧版文件 |
++| `listConcurrency` | `3` | listing、编码检查与历史指纹共用的目录、头部及 stat 并发读取上限；正整数 |
  
  实时事件的写入批处理不是配置：批处理窗口是该 seam 在每个写句柄内部的调度策略。
  
+@@ -85,6 +87,8 @@ kind: "package-reference"
+ 
+ 历史格式的 `stat` 与 `list` 修订号需要与根目录 Session 数量成正比的元数据工作。首次正文准备扫描所有所选 header 并解码直属子正文；复用准备缓存仍扫描成员集合并检查修订。只读访问从不发布升级，因此冷进程与被淘汰的准备缓存会重复这些工作。当前 V4 正文读取和修订号避开历史全库扫描。见[实测成本与诊断命令](../../../.agents/notes/implemented/architecture/2026-08-31-released-session-format-migrations.zh.md#catalog-scan-measurements)。
+ 
++并发 listing 共用一个后端上限。读取全部结算后才传播错误，首个报告的失败遵循先项目、后会话的遍历顺序。该上限约束读取重叠数；访问的条目数量仍随持久化根目录增长。
++
+ -----
+ 
+ <a id="understand-the-implementation"></a>
 diff --git a/packages/session/session-persistence-jsonl/package.json b/packages/session/session-persistence-jsonl/package.json
 index 8104843888..b4a22970de 100644
 --- a/packages/session/session-persistence-jsonl/package.json
@@ -71233,7 +72028,7 @@ index 8104843888..b4a22970de 100644
    }
  }
 diff --git a/packages/session/session-persistence-jsonl/src/index.ts b/packages/session/session-persistence-jsonl/src/index.ts
-index 1a89b76d29..6e472a70aa 100644
+index 1a89b76d29..dbcd7f53b2 100644
 --- a/packages/session/session-persistence-jsonl/src/index.ts
 +++ b/packages/session/session-persistence-jsonl/src/index.ts
 @@ -8,6 +8,7 @@
@@ -71244,48 +72039,130 @@ index 1a89b76d29..6e472a70aa 100644
  import {
    createSessionFormatCatalogWithChildren,
    SessionFormatUnsupportedMigrationError,
-@@ -66,6 +67,7 @@ export type { JsonlCompression } from './format.ts'
+@@ -66,6 +67,8 @@ export type { JsonlCompression } from './format.ts'
  const COLD_LOG_MEMO_MAX_ENTRIES = 2
  
  const DEFAULT_COMPRESSION: JsonlCompression = 'zstd'
 +const lookupConcurrencySchema = z.number().step(1).min(1).max(64).default(8)
++const listConcurrencySchema = z.natural().min(1).default(3)
  /**
   * Internal scheduling constant, not deployment configuration: balance
   * frame-boundary event-loop yields against `setImmediate` overhead. One frame
-@@ -98,6 +100,8 @@ export interface Config {
+@@ -86,7 +89,7 @@ export const JsonlCompressionSchema: z<JsonlCompression> = z.union([
+   z.const('none'),
+ ]).default(DEFAULT_COMPRESSION)
+ 
+-/** Plugin config for the JSONL backend's root and physical encoding. */
++/** Plugin config for the JSONL backend's root, physical encoding, and read concurrency. */
+ export interface Config {
+   /**
+    * Root directory for all session files. Required (no default): a default of
+@@ -98,6 +101,13 @@ export interface Config {
    root: string
    /** Physical encoding; defaults to checksummed Zstandard frames. */
    compression?: JsonlCompression
 +  /** Maximum simultaneous project lookups across this backend; integer 1–64, default 8. */
 +  lookupConcurrency?: number
++  /**
++   * Maximum directory, header, and stat reads across concurrent listings,
++   * encoding checks, and historical fingerprints; positive integer, default 3.
++   */
++  listConcurrency?: number
  }
  
  /** One stored event graph whose producer has established immutable sharing. */
-@@ -246,6 +250,7 @@ class JsonlSessionPersistence extends SessionPersistence {
+@@ -196,6 +206,23 @@ function isENOENT(error: unknown): boolean {
+   return (error as NodeJS.ErrnoException | null)?.code === 'ENOENT'
+ }
+ 
++/** Settle every limited task in input order; a task must not await the same limiter. */
++function settleLimited<T, R>(
++  limit: LimitFunction,
++  items: readonly T[],
++  task: (item: T) => Promise<R>,
++): Promise<PromiseSettledResult<R>[]> {
++  return Promise.allSettled(items.map(item => limit(() => task(item))))
++}
++
++/** Return values or throw the first failure in sequential input order. */
++function settledValues<R>(outcomes: readonly PromiseSettledResult<R>[]): R[] {
++  return outcomes.map((outcome) => {
++    if (outcome.status === 'rejected') throw outcome.reason
++    return outcome.value
++  })
++}
++
+ /** Whether a filesystem-owned failure should retain its original errno and path. */
+ function isErrnoException(error: unknown): error is NodeJS.ErrnoException {
+   return typeof (error as NodeJS.ErrnoException | null)?.code === 'string'
+@@ -246,6 +273,8 @@ class JsonlSessionPersistence extends SessionPersistence {
    static Config: z<Config> = z.object({
      root: z.string().required(),
      compression: JsonlCompressionSchema,
 +    lookupConcurrency: lookupConcurrencySchema,
++    listConcurrency: listConcurrencySchema,
    })
  
    /** Backend label for diagnostics and effects; shadows `Service.name` without changing the service key. */
-@@ -253,6 +258,7 @@ class JsonlSessionPersistence extends SessionPersistence {
+@@ -253,6 +282,9 @@ class JsonlSessionPersistence extends SessionPersistence {
  
    private root: string
    private compression: JsonlCompression
 +  private readonly lookupLimiter: LimitFunction
++  /** Shared by all listing operations; cancelled queued tasks reject at their signal check. */
++  private readonly listLimit: LimitFunction
    private rootEncodingCheck: Promise<void> | undefined
    private readonly tracker = new JsonlBackendTracker(this.name)
    private readonly generationFormat: Omit<JsonlGenerationFormatAdapter, 'createRestore'>
-@@ -279,6 +285,7 @@ class JsonlSessionPersistence extends SessionPersistence {
+@@ -279,6 +311,8 @@ class JsonlSessionPersistence extends SessionPersistence {
      // Resolve once so later process.cwd() changes cannot split one backend across roots.
      this.root = resolve(config.root)
      this.compression = config.compression ?? DEFAULT_COMPRESSION
 +    this.lookupLimiter = pLimit(lookupConcurrencySchema(config.lookupConcurrency))
++    this.listLimit = pLimit(listConcurrencySchema(config.listConcurrency))
      this.generationFormat = {
        currentVersion: sessionFormatCatalog.currentVersion,
        encodeHeader: (header, inheritedEventCount) =>
-@@ -1023,15 +1030,16 @@ class JsonlSessionPersistence extends SessionPersistence {
+@@ -483,23 +517,29 @@ class JsonlSessionPersistence extends SessionPersistence {
+     const artifacts = await this.listArtifacts(signal)
+     const corpusRevision = artifacts.some(artifact => artifact.sourceVersion < SESSION_FORMAT_VERSION)
+       ? await this.historicalCorpusRevision(signal) : undefined
+-    for (const artifact of artifacts) {
++    const statted = settledValues(await settleLimited(this.listLimit, artifacts, async (artifact) => {
+       signal?.throwIfAborted()
+       try {
+         const identity = await stat(artifact.path, { bigint: true })
+         signal?.throwIfAborted()
+-        listed.add(artifact.header.id)
+-        snapshots.push({
+-          header: artifact.header,
+-          revision: artifact.sourceVersion < SESSION_FORMAT_VERSION
+-            ? SessionPersistenceRevision(`${fileRevision(identity)}:${corpusRevision}`)
+-            : fileRevision(identity),
+-          sizeBytes: Number(identity.size),
+-        })
++        return { artifact, identity }
+       } catch (error: unknown) {
+         signal?.throwIfAborted()
+         if (!isENOENT(error)) throw error
++        return undefined
+       }
++    }))
++    for (const entry of statted) {
++      if (entry === undefined) continue
++      const { artifact, identity } = entry
++      listed.add(artifact.header.id)
++      snapshots.push({
++        header: artifact.header,
++        revision: artifact.sourceVersion < SESSION_FORMAT_VERSION
++          ? SessionPersistenceRevision(`${fileRevision(identity)}:${corpusRevision}`)
++          : fileRevision(identity),
++        sizeBytes: Number(identity.size),
++      })
+     }
+     for (const [id, entry] of pending) {
+       if (!listed.has(id)) snapshots.push({ header: entry.header, revision: entry.revision })
+@@ -1023,32 +1063,53 @@ class JsonlSessionPersistence extends SessionPersistence {
  
    /** Enumerate selected physical generations without interpreting their headers or bodies. */
    private async listGenerations(signal?: AbortSignal): Promise<ResolvedJsonlGeneration[]> {
@@ -71294,22 +72171,100 @@ index 1a89b76d29..6e472a70aa 100644
 -      for (const dir of await this.listSessionDirs(project, signal)) {
 -        signal?.throwIfAborted()
 -        const selected = await this.resolveGenerationInDirectory(dir, signal)
-+    const byProject = await this.scanProjects(signal, async (project, discoverySignal) => {
-+      const sources: ResolvedJsonlGeneration[] = []
-+      for (const dir of await this.listSessionDirs(project, discoverySignal)) {
-+        discoverySignal.throwIfAborted()
-+        const selected = await this.resolveGenerationInDirectory(dir, discoverySignal)
-         if (selected !== undefined) sources.push(selected)
+-        if (selected !== undefined) sources.push(selected)
++    const selected = await this.mapSessionDirectories((dir) => {
++      signal?.throwIfAborted()
++      return this.resolveGenerationInDirectory(dir, signal)
++    }, signal)
++    return selected.filter(source => source !== undefined)
++  }
++
++  /**
++   * Bound directory work while preserving sequential project-then-session failure order.
++   * A project listing failure excludes later projects; tasks must not await this limiter.
++   */
++  private async mapSessionDirectories<R>(
++    task: (dir: string) => Promise<R>,
++    signal?: AbortSignal,
++  ): Promise<R[]> {
++    const limit = this.listLimit
++    const projectDirs = await limit(() => this.listProjectDirs(signal))
++    const projects = await settleLimited(limit, projectDirs, project => this.listSessionDirs(project, signal))
++    const dirs: string[] = []
++    let projectFailure: PromiseRejectedResult | undefined
++    for (const outcome of projects) {
++      if (outcome.status === 'rejected') {
++        projectFailure = outcome
++        break
        }
--    }
++      // Avoid the engine's argument limit for large projects.
++      for (const dir of outcome.value) dirs.push(dir)
+     }
 -    return sources
-+      return sources
-+    })
-+    return byProject.flat()
++    const results = settledValues(await settleLimited(limit, dirs, task))
++    if (projectFailure !== undefined) throw projectFailure.reason
++    return results
    }
  
    /** Historical logical events depend on the corpus, including members with unreadable headers. */
-@@ -1482,21 +1490,49 @@ class JsonlSessionPersistence extends SessionPersistence {
+   private async historicalCorpusRevision(signal?: AbortSignal): Promise<string> {
+     const paths = (await this.listGenerations(signal)).map(source => source.sourcePath).sort()
+-    const hash = createHash('sha256')
+-    for (const path of paths) {
++    const entries = settledValues(await settleLimited(this.listLimit, paths, async (path) => {
+       signal?.throwIfAborted()
+-      let revision: string
+       try {
+-        revision = fileRevision(await stat(path, { bigint: true }))
++        return { path, revision: fileRevision(await stat(path, { bigint: true })) }
+       } catch (error: unknown) {
+         if (!isENOENT(error)) throw error
+-        revision = 'missing'
++        return { path, revision: 'missing' }
+       }
+-      hash.update(JSON.stringify([path, revision]))
+-    }
++    }))
++    const hash = createHash('sha256')
++    for (const { path, revision } of entries) hash.update(JSON.stringify([path, revision]))
+     signal?.throwIfAborted()
+     return hash.digest('hex')
+   }
+@@ -1059,20 +1120,24 @@ class JsonlSessionPersistence extends SessionPersistence {
+     signal?.throwIfAborted()
+     await this.ensureRootEncoding()
+     signal?.throwIfAborted()
+-    const artifacts: Array<{ header: SessionHeader; path: string; sourceVersion: number }> = []
+-    const ids = new Set<SessionId>()
+-    for (const selected of await this.listGenerations(signal)) {
++    const generations = await this.listGenerations(signal)
++    const headers = await settleLimited(this.listLimit, generations, async (selected) => {
+       signal?.throwIfAborted()
+-      let header: SessionHeader | undefined
+       try {
+-        header = await this.readGenerationHeader(selected, undefined, signal)
++        return { selected, header: await this.readGenerationHeader(selected, undefined, signal) }
+       } catch (error: unknown) {
+-        if (error instanceof SessionFormatUnsupportedError || error instanceof SessionPersistenceCorruptionError) continue
++        if (error instanceof SessionFormatUnsupportedError || error instanceof SessionPersistenceCorruptionError) {
++          return { selected, header: undefined }
++        }
+         throw error
+       }
+-      if (header === undefined) {
+-        continue
+-      }
++    })
++    const artifacts: Array<{ header: SessionHeader; path: string; sourceVersion: number }> = []
++    const ids = new Set<SessionId>()
++    for (const outcome of headers) {
++      if (outcome.status === 'rejected') throw outcome.reason
++      const { selected, header } = outcome.value
++      if (header === undefined) continue
+       if (ids.has(header.id)) {
+         throw new Error(`duplicate JSONL session id "${header.id}" appears in multiple project directories`)
+       }
+@@ -1482,21 +1547,49 @@ class JsonlSessionPersistence extends SessionPersistence {
      }
    }
  
@@ -71369,27 +72324,159 @@ index 1a89b76d29..6e472a70aa 100644
      return matches[0]
    }
  
-@@ -1610,12 +1646,14 @@ class JsonlSessionPersistence extends SessionPersistence {
+@@ -1610,12 +1703,10 @@ class JsonlSessionPersistence extends SessionPersistence {
    }
  
    private async checkRootEncoding(): Promise<void> {
 -    for (const project of await this.listProjectDirs()) {
 -      for (const dir of await this.listSessionDirs(project)) {
-+    await this.scanProjects(undefined, async (project, discoverySignal) => {
-+      for (const dir of await this.listSessionDirs(project, discoverySignal)) {
-+        discoverySignal.throwIfAborted()
-         const incompatible = await this.findOppositeGenerationInDirectory(dir)
-+        discoverySignal.throwIfAborted()
-         if (incompatible !== undefined) throw this.encodingMismatch(incompatible)
-       }
+-        const incompatible = await this.findOppositeGenerationInDirectory(dir)
+-        if (incompatible !== undefined) throw this.encodingMismatch(incompatible)
+-      }
 -    }
++    await this.mapSessionDirectories(async (dir) => {
++      const incompatible = await this.findOppositeGenerationInDirectory(dir)
++      if (incompatible !== undefined) throw this.encodingMismatch(incompatible)
 +    })
    }
  
    private async rejectLegacyFlatArtifact(
+diff --git a/packages/session/session-persistence-jsonl/tests/jsonl.spec.ts b/packages/session/session-persistence-jsonl/tests/jsonl.spec.ts
+index 114b7f364e..15ce0fccc8 100644
+--- a/packages/session/session-persistence-jsonl/tests/jsonl.spec.ts
++++ b/packages/session/session-persistence-jsonl/tests/jsonl.spec.ts
+@@ -39,6 +39,18 @@ const readdirFailure = vi.hoisted(() => ({
+   error: undefined as Error | undefined,
+ }))
+ 
++/**
++ * While active, every `readdir` and `stat` waits `delayMs`, records how many
++ * such calls overlap, and fails with the error registered for its path.
++ */
++const listingProbe = vi.hoisted(() => ({
++  active: false,
++  delayMs: 0,
++  inFlight: 0,
++  maxInFlight: 0,
++  failures: new Map<string, Error>(),
++}))
++
+ const readTally = vi.hoisted(() => ({
+   /** Physical whole-file reads per path suffix; keyed by session id segment. */
+   bySuffix: new Map<string, number>(),
+@@ -62,9 +74,22 @@ const pausedRead = vi.hoisted(() => ({
+ 
+ vi.mock('node:fs/promises', async (importOriginal) => {
+   const actual = await importOriginal<typeof import('node:fs/promises')>()
++  const probeListingRead = async <T>(path: string, read: () => Promise<T>): Promise<T> => {
++    listingProbe.inFlight += 1
++    listingProbe.maxInFlight = Math.max(listingProbe.maxInFlight, listingProbe.inFlight)
++    try {
++      await new Promise(resolvePromise => setTimeout(resolvePromise, listingProbe.delayMs))
++      const failure = listingProbe.failures.get(path)
++      if (failure !== undefined) throw failure
++      return await read()
++    } finally {
++      listingProbe.inFlight -= 1
++    }
++  }
+   return {
+     ...actual,
+     stat: (async (...args: Parameters<typeof actual.stat>) => {
++      if (listingProbe.active) return probeListingRead(String(args[0]), () => actual.stat(...args))
+       if (String(args[0]) === statFailure.path && statFailure.error !== undefined) throw statFailure.error
+       const identity = await actual.stat(...args)
+       if (String(args[0]) !== statRace.path || !('mtimeNs' in identity)) return identity
+@@ -95,6 +120,7 @@ vi.mock('node:fs/promises', async (importOriginal) => {
+       }
+     }) as typeof actual.readFile,
+     readdir: (async (...args: Parameters<typeof actual.readdir>) => {
++      if (listingProbe.active) return probeListingRead(String(args[0]), () => actual.readdir(...args))
+       if (String(args[0]) === readdirFailure.path && readdirFailure.error !== undefined) {
+         throw readdirFailure.error
+       }
+@@ -2753,3 +2779,78 @@ describe('JsonlSessionPersistence: edge cases', () => {
+     expect((await readAll(ctx.sessionPersistence, m.id)).events).toEqual(events)
+   })
+ })
++
++describe('JsonlSessionPersistence listing concurrency', () => {
++  let listingRoot: string
++  let listingCtx: Context
++
++  beforeEach(async () => {
++    listingRoot = await mkdtemp(join(tmpdir(), 'dsh-jsonl-listing-'))
++    listingCtx = new Context()
++    await listingCtx.plugin(JsonlSessionPersistence, { root: listingRoot, compression: 'none', listConcurrency: 2 })
++  })
++
++  afterEach(async () => {
++    listingProbe.active = false
++    listingProbe.delayMs = 0
++    listingProbe.inFlight = 0
++    listingProbe.maxInFlight = 0
++    listingProbe.failures.clear()
++    await listingCtx.fiber.dispose()
++    await rm(listingRoot, { recursive: true, force: true })
++  })
++
++  /** Persist one-turn Sessions under one cwd. */
++  async function seed(cwd: string, ids: readonly string[]): Promise<void> {
++    for (const id of ids) await writeLog(listingCtx.sessionPersistence, meta(id, cwd), oneTurnLog())
++  }
++
++  /** Directory entries in the order the backend's listing reads them. */
++  async function directoriesOf(dir: string): Promise<string[]> {
++    return (await readdir(dir, { withFileTypes: true })).filter(entry => entry.isDirectory()).map(entry => join(dir, entry.name))
++  }
++
++  it('validates listConcurrency as a positive integer that defaults to 3', () => {
++    expect(JsonlSessionPersistence.Config({ root: listingRoot }).listConcurrency).toBe(3)
++    expect(JsonlSessionPersistence.Config({ root: listingRoot, listConcurrency: 1 }).listConcurrency).toBe(1)
++    expect(() => JsonlSessionPersistence.Config({ root: listingRoot, listConcurrency: 0 })).toThrow()
++    expect(() => JsonlSessionPersistence.Config({ root: listingRoot, listConcurrency: 1.5 })).toThrow()
++  })
++
++  it('bounds directory and stat reads across concurrent listings of one backend', async () => {
++    await seed('/work-a', ['bound-a1', 'bound-a2', 'bound-a3'])
++    await seed('/work-b', ['bound-b1', 'bound-b2', 'bound-b3'])
++    const expected = ['bound-a1', 'bound-a2', 'bound-a3', 'bound-b1', 'bound-b2', 'bound-b3']
++    expect((await listingCtx.sessionPersistence.list()).map(s => s.header.id).sort()).toEqual(expected)
++
++    listingProbe.delayMs = 5
++    listingProbe.active = true
++    const listings = await Promise.all([
++      listingCtx.sessionPersistence.list(),
++      listingCtx.sessionPersistence.list(),
++    ])
++    listingProbe.active = false
++
++    expect(listingProbe.maxInFlight).toBe(2)
++    for (const listing of listings) expect(listing.map(s => s.header.id).sort()).toEqual(expected)
++  })
++
++  it('reports the failure a sequential traversal would reach first', async () => {
++    await seed('/work-a', ['order-a1', 'order-a2'])
++    await seed('/work-b', ['order-b1', 'order-b2'])
++    await listingCtx.sessionPersistence.list()
++    const [earlierProject, laterProject] = await directoriesOf(listingRoot) as [string, string]
++    const [earlierSession, laterSession] = await directoriesOf(earlierProject) as [string, string]
++    const projectFailure = Object.assign(new Error('later project denied'), { code: 'EACCES' })
++    const laterSessionFailure = Object.assign(new Error('later session denied'), { code: 'EACCES' })
++    const earlierSessionFailure = Object.assign(new Error('earlier session denied'), { code: 'EACCES' })
++    listingProbe.active = true
++
++    listingProbe.failures.set(laterProject, projectFailure)
++    await expect(listingCtx.sessionPersistence.list()).rejects.toBe(projectFailure)
++    listingProbe.failures.set(laterSession, laterSessionFailure)
++    await expect(listingCtx.sessionPersistence.list()).rejects.toBe(laterSessionFailure)
++    listingProbe.failures.set(earlierSession, earlierSessionFailure)
++    await expect(listingCtx.sessionPersistence.list()).rejects.toBe(earlierSessionFailure)
++  })
++})
 diff --git a/packages/session/session-persistence-jsonl/tests/lookup.spec.ts b/packages/session/session-persistence-jsonl/tests/lookup.spec.ts
 new file mode 100644
-index 0000000000..5c1f959b1f
+index 0000000000..56deb96ee8
 --- /dev/null
 +++ b/packages/session/session-persistence-jsonl/tests/lookup.spec.ts
 @@ -0,0 +1,191 @@
@@ -71486,32 +72573,32 @@ index 0000000000..5c1f959b1f
 +})
 +
 +describe('bounded project lookup', () => {
-+  it('bounds a full Session listing while retaining its stored result', async () => {
++  it('uses the independent default listing cap while retaining its stored result', async () => {
 +    discoveryProbe.paths = new Set(projects)
 +    pauseDiscovery()
 +    const listed = ctx.sessionPersistence.list()
-+    await expect.poll(() => discoveryProbe.active).toBe(2)
++    await expect.poll(() => discoveryProbe.active).toBe(3)
 +    await scheduler.yield()
-+    expect(discoveryProbe.starts).toBe(2)
++    expect(discoveryProbe.starts).toBe(3)
 +    discoveryProbe.release?.()
 +    expect((await listed).map(item => item.header.id)).toEqual([id])
-+    expect(discoveryProbe.peak).toBe(2)
++    expect(discoveryProbe.peak).toBe(3)
 +    expect(discoveryProbe.starts).toBe(projects.length)
 +  })
 +
-+  it('bounds the first encoding admission scan on a fresh backend', async () => {
++  it('uses the independent default listing cap for encoding admission on a fresh backend', async () => {
 +    discoveryProbe.paths = new Set(projects)
 +    const fresh = new Context()
 +    try {
 +      await fresh.plugin(JsonlSessionPersistence, { root, compression: 'none', lookupConcurrency: 2 })
 +      pauseDiscovery()
 +      const observed = fresh.sessionPersistence.stat(id)
-+      await expect.poll(() => discoveryProbe.active).toBe(2)
++      await expect.poll(() => discoveryProbe.active).toBe(3)
 +      await scheduler.yield()
-+      expect(discoveryProbe.starts).toBe(2)
++      expect(discoveryProbe.starts).toBe(3)
 +      discoveryProbe.release?.()
 +      expect((await observed)?.header.id).toBe(id)
-+      expect(discoveryProbe.peak).toBe(2)
++      expect(discoveryProbe.peak).toBe(3)
 +      expect(discoveryProbe.starts).toBe(projects.length)
 +    } finally {
 +      discoveryProbe.release?.()
@@ -72444,10 +73531,15 @@ index 4595265bc3..c5a1ecf5f6 100644
      "@deepseek-ai/dsh-agent": "workspace:*",
      "@deepseek-ai/dsh-llm": "workspace:*",
 diff --git a/packages/subagent/tool-subagent/src/index.ts b/packages/subagent/tool-subagent/src/index.ts
-index f99dd9c516..92ccb4f3b3 100644
+index f99dd9c516..ab73276a53 100644
 --- a/packages/subagent/tool-subagent/src/index.ts
 +++ b/packages/subagent/tool-subagent/src/index.ts
-@@ -27,12 +27,13 @@ import type { SubagentProvider, SubagentResult, SubagentRun } from '@deepseek-ai
+@@ -23,10 +23,11 @@ import {
+   parentAgentOptionsForDelegation,
+   settleRun,
+ } from '@deepseek-ai/dsh-subagent'
+-import type { SubagentProvider, SubagentResult, SubagentRun } from '@deepseek-ai/dsh-subagent'
++import type { ParentProviderRoute, SubagentProvider, SubagentResult, SubagentRun } from '@deepseek-ai/dsh-subagent'
  import type { JobOutcome } from '@deepseek-ai/dsh-jobs'
  import {
    assertAllowedModelSelection,
@@ -72455,13 +73547,6 @@ index f99dd9c516..92ccb4f3b3 100644
    hasConfiguredLlmSelection,
    hasDelegationModelRequest,
    preflightChildLlmRoute,
-   requestedAgentOptions,
- } from './model-selection.ts'
--import type { DelegationModelRequest, ModelSelectionPolicy } from './model-selection.ts'
-+import type { DelegationModelRequest, ModelSelectionPolicy, ParentProviderRoute } from './model-selection.ts'
- import { registerListSubagentModels } from './list-models.ts'
- import type {} from './model-selection-settings.ts'
- import {
 @@ -74,6 +75,11 @@ export interface Config {
     * Agent options applied to every child; omitted fields use child-loop defaults.
     */
@@ -75252,23 +76337,41 @@ index db741849d1..7f38376154 100644
      ['startChild', null, 'requires an object'],
      ['startChild', [], 'requires an object'],
 diff --git a/patches/@earendil-works__pi-ai@0.87.1.patch b/patches/@earendil-works__pi-ai@0.87.1.patch
-index 227a183e12..c4fe900509 100644
+index 227a183e12..20ee753d9f 100644
 --- a/patches/@earendil-works__pi-ai@0.87.1.patch
 +++ b/patches/@earendil-works__pi-ai@0.87.1.patch
-@@ -1,8 +1,7 @@
+@@ -1,8 +1,16 @@
  diff --git a/dist/api/anthropic-messages.js b/dist/api/anthropic-messages.js
 -index e1538a5dfcf2225da9dc3ec622576564ee7c8530..abb8f990d680ee247708ca774a467fc5774e28b0 100644
  --- a/dist/api/anthropic-messages.js
  +++ b/dist/api/anthropic-messages.js
 -@@ -500,7 +500,6 @@ export const stream = (model, context, options) => {
++@@ -3,7 +3,7 @@
++ import { appendAssistantMessageDiagnostic } from "../utils/diagnostics.js";
++ import { AssistantMessageEventStream } from "../utils/event-stream.js";
++ import { headersToRecord } from "../utils/headers.js";
++-import { parseJsonWithRepair, parseStreamingJson } from "../utils/json-parse.js";
+++import { parseJsonWithRepair, parseStreamingJson, parseToolCallArguments } from "../utils/json-parse.js";
++ import { getPiUserAgent } from "../utils/pi-user-agent.js";
++ import { getProviderEnvValue } from "../utils/provider-env.js";
++ import { retryProviderRequest } from "../utils/provider-retry.js";
 +@@ -507,7 +507,6 @@
                           const block = blocks[index];
                           if (block && block.type === "toolCall") {
                               block.partialJson += event.delta.partial_json;
-@@ -10,6 +9,23 @@ index e1538a5dfcf2225da9dc3ec622576564ee7c8530..abb8f990d680ee247708ca774a467fc5
+@@ -10,11 +18,45 @@ index e1538a5dfcf2225da9dc3ec622576564ee7c8530..abb8f990d680ee247708ca774a467fc5
                               stream.push({
                                   type: "toolcall_delta",
                                   contentIndex: index,
++@@ -547,7 +546,7 @@
++                             });
++                         }
++                         else if (block.type === "toolCall") {
++-                            block.arguments = parseStreamingJson(block.partialJson);
+++                            Object.assign(block, parseToolCallArguments(block.partialJson));
++                             // Finalize in-place and strip the scratch buffer so replay only
++                             // carries parsed arguments.
++                             delete block.partialJson;
 +@@ -928,10 +927,15 @@
 +     return id.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 64);
 + }
@@ -75287,13 +76390,200 @@ index 227a183e12..c4fe900509 100644
 +     };
 + }
  diff --git a/dist/api/bedrock-converse-stream.js b/dist/api/bedrock-converse-stream.js
- index 6bc6312906ec3d75f31d190994d21c87f1d0767d..7ff68fb60c3c1d9e3e7d2d2df8d4619593a67335 100644
+-index 6bc6312906ec3d75f31d190994d21c87f1d0767d..7ff68fb60c3c1d9e3e7d2d2df8d4619593a67335 100644
  --- a/dist/api/bedrock-converse-stream.js
-@@ -58,6 +74,16 @@ index 43e463dbfd1e6cc437ebc680468036f47678de26..f4259772e289c326697ea7f2ece25954
+ +++ b/dist/api/bedrock-converse-stream.js
+-@@ -453,7 +453,6 @@ function handleContentBlockDelta(event, blocks, output, stream) {
++@@ -7,7 +7,7 @@
++ import { normalizeProviderError } from "../utils/error-body.js";
++ import { AssistantMessageEventStream } from "../utils/event-stream.js";
++ import { providerHeadersToRecord } from "../utils/headers.js";
++-import { parseStreamingJson } from "../utils/json-parse.js";
+++import { parseStreamingJson, parseToolCallArguments } from "../utils/json-parse.js";
++ import { resolveHttpProxyUrlForTarget } from "../utils/node-http-proxy.js";
++ import { getProviderEnvValue } from "../utils/provider-env.js";
++ import { sanitizeSurrogates } from "../utils/sanitize-unicode.js";
++@@ -459,7 +459,6 @@
+      }
+      else if (delta?.toolUse && block?.type === "toolCall") {
+          block.partialJson = (block.partialJson || "") + (delta.toolUse.input || "");
+@@ -22,11 +64,28 @@ index 6bc6312906ec3d75f31d190994d21c87f1d0767d..7ff68fb60c3c1d9e3e7d2d2df8d46195
+          stream.push({ type: "toolcall_delta", contentIndex: index, delta: delta.toolUse.input || "", partial: output });
+      }
+      else if (delta?.reasoningContent) {
++@@ -556,7 +555,7 @@
++             stream.push({ type: "thinking_end", contentIndex: index, content: block.thinking, partial: output });
++             break;
++         case "toolCall":
++-            block.arguments = parseStreamingJson(block.partialJson);
+++            Object.assign(block, parseToolCallArguments(block.partialJson));
++             // Finalize in-place and strip the scratch buffer so replay only
++             // carries parsed arguments.
++             delete block.partialJson;
+ diff --git a/dist/api/mistral-conversations.js b/dist/api/mistral-conversations.js
+-index 67f9341a6f7d855dce25054fd48cd9077e8e04a1..afdb5c2c873abb72ca8011b7e3f06a230dbe3e8a 100644
+ --- a/dist/api/mistral-conversations.js
+ +++ b/dist/api/mistral-conversations.js
+-@@ -543,7 +543,6 @@ async function consumeChatStream(model, output, stream, mistralStream) {
++@@ -2,7 +2,7 @@
++ import { AssistantMessageEventStream } from "../utils/event-stream.js";
++ import { shortHash } from "../utils/hash.js";
++ import { headersToRecord } from "../utils/headers.js";
++-import { parseStreamingJson } from "../utils/json-parse.js";
+++import { parseStreamingJson, parseToolCallArguments } from "../utils/json-parse.js";
++ import { getPiUserAgent } from "../utils/pi-user-agent.js";
++ import { sanitizeSurrogates } from "../utils/sanitize-unicode.js";
++ import { getSystemMessageText, renderSystemMessageUpdate } from "../utils/text.js";
++@@ -541,7 +541,6 @@
+                  ? toolCall.function.arguments
+                  : JSON.stringify(toolCall.function.arguments || {});
+              block.partialArgs = (block.partialArgs || "") + argsDelta;
+@@ -34,11 +93,88 @@ index 67f9341a6f7d855dce25054fd48cd9077e8e04a1..afdb5c2c873abb72ca8011b7e3f06a23
+              stream.push({
+                  type: "toolcall_delta",
+                  contentIndex: toolBlocksByKey.get(key),
++@@ -556,7 +555,7 @@
++         if (block.type !== "toolCall")
++             continue;
++         const toolBlock = block;
++-        toolBlock.arguments = parseStreamingJson(toolBlock.partialArgs);
+++        Object.assign(toolBlock, parseToolCallArguments(toolBlock.partialArgs));
++         // Finalize in-place and strip the scratch buffer so replay only
++         // carries parsed arguments.
++         delete toolBlock.partialArgs;
+ diff --git a/dist/api/openai-completions.js b/dist/api/openai-completions.js
+-index 48464f2bf56b9369d5c202e4f02fc4f13d35b412..d829f5e8e56e788d96fa7a82c0e3cfaef3fc1f63 100644
+ --- a/dist/api/openai-completions.js
+ +++ b/dist/api/openai-completions.js
+-@@ -453,7 +453,6 @@ export const stream = (model, context, options) => {
++@@ -4,7 +4,7 @@
++ import { AssistantMessageEventStream } from "../utils/event-stream.js";
++ import { shortHash } from "../utils/hash.js";
++ import { headersToRecord } from "../utils/headers.js";
++-import { parseStreamingJson } from "../utils/json-parse.js";
+++import { parseStreamingJson, parseToolCallArguments } from "../utils/json-parse.js";
++ import { getPiUserAgent } from "../utils/pi-user-agent.js";
++ import { getProviderEnvValue } from "../utils/provider-env.js";
++ import { retryProviderRequest } from "../utils/provider-retry.js";
++@@ -258,7 +258,7 @@
++                         }
++                     }
++                     else {
++-                        block.arguments = parseStreamingJson(block.partialArgs);
+++                        Object.assign(block, parseToolCallArguments(block.partialArgs));
++                     }
++                     // Finalize in-place and strip the scratch buffers so replay only
++                     // carries parsed arguments.
++@@ -380,18 +380,6 @@
++                     hasFinishReason = true;
++                 }
++                 if (choice.delta) {
++-                    if (choice.delta.content !== null &&
++-                        choice.delta.content !== undefined &&
++-                        choice.delta.content.length > 0) {
++-                        const block = ensureTextBlock();
++-                        block.text += choice.delta.content;
++-                        stream.push({
++-                            type: "text_delta",
++-                            contentIndex: getContentIndex(block),
++-                            delta: choice.delta.content,
++-                            partial: output,
++-                        });
++-                    }
++                     // Some endpoints return reasoning in reasoning_content (llama.cpp),
++                     // or reasoning (other openai compatible endpoints)
++                     // Use the first non-empty reasoning field to avoid duplication
++@@ -422,6 +410,31 @@
++                             });
++                         }
++                     }
+++                    const reasoningDetails = choice.delta.reasoning_details;
+++                    if (Array.isArray(reasoningDetails)) {
+++                        for (const detail of reasoningDetails) {
+++                            if (!isOpenAIReasoningDetail(detail))
+++                                continue;
+++                            ensureThinkingBlock("");
+++                            streamedReasoningDetails ??= [];
+++                            // Keep provider replay data in the existing signature slot. OpenRouter streams
+++                            // reasoning_details as deltas: consecutive text/summary deltas are merged into
+++                            // logical entries, while encrypted entries remain opaque and discrete.
+++                            appendOpenAIReasoningDetail(streamedReasoningDetails, detail);
+++                        }
+++                    }
+++                    if (choice.delta.content !== null &&
+++                        choice.delta.content !== undefined &&
+++                        choice.delta.content.length > 0) {
+++                        const block = ensureTextBlock();
+++                        block.text += choice.delta.content;
+++                        stream.push({
+++                            type: "text_delta",
+++                            contentIndex: getContentIndex(block),
+++                            delta: choice.delta.content,
+++                            partial: output,
+++                        });
+++                    }
++                     if (choice?.delta?.tool_calls) {
++                         for (const toolCall of choice.delta.tool_calls) {
++                             const block = ensureToolCallBlock(toolCall);
++@@ -437,7 +450,6 @@
+                              if (toolCall.function?.arguments) {
+                                  delta = toolCall.function.arguments;
+                                  block.partialArgs = (block.partialArgs ?? "") + toolCall.function.arguments;
+@@ -46,11 +182,38 @@ index 48464f2bf56b9369d5c202e4f02fc4f13d35b412..d829f5e8e56e788d96fa7a82c0e3cfae
+                              }
+                              else if (toolCall.custom?.input) {
+                                  const nextInput = getCustomToolCallInput(block) + toolCall.custom.input;
++@@ -449,19 +461,6 @@
++                                 delta,
++                                 partial: output,
++                             });
++-                        }
++-                    }
++-                    const reasoningDetails = choice.delta.reasoning_details;
++-                    if (Array.isArray(reasoningDetails)) {
++-                        for (const detail of reasoningDetails) {
++-                            if (!isOpenAIReasoningDetail(detail))
++-                                continue;
++-                            ensureThinkingBlock("");
++-                            streamedReasoningDetails ??= [];
++-                            // Keep provider replay data in the existing signature slot. OpenRouter streams
++-                            // reasoning_details as deltas: consecutive text/summary deltas are merged into
++-                            // logical entries, while encrypted entries remain opaque and discrete.
++-                            appendOpenAIReasoningDetail(streamedReasoningDetails, detail);
++                         }
++                     }
++                 }
+ diff --git a/dist/api/openai-responses-shared.js b/dist/api/openai-responses-shared.js
+-index 43e463dbfd1e6cc437ebc680468036f47678de26..f4259772e289c326697ea7f2ece25954bfb5a520 100644
+ --- a/dist/api/openai-responses-shared.js
+ +++ b/dist/api/openai-responses-shared.js
+-@@ -546,7 +546,6 @@ export async function processResponsesStream(openaiStream, output, stream, model
++@@ -1,6 +1,6 @@
++ import { calculateCost } from "../models.js";
++ import { shortHash } from "../utils/hash.js";
++-import { parseStreamingJson } from "../utils/json-parse.js";
+++import { parseStreamingJson, parseToolCallArguments } from "../utils/json-parse.js";
++ import { sanitizeSurrogates } from "../utils/sanitize-unicode.js";
++ import { getSystemMessageText, renderSystemMessageUpdate } from "../utils/text.js";
++ import { resolveTranscript, resolveTranscriptTools } from "../utils/transcript.js";
++@@ -546,7 +546,6 @@
+              if (!slot || slot.block.partialJson === undefined)
+                  continue;
+              slot.block.partialJson += event.delta;
+@@ -58,11 +221,29 @@ index 43e463dbfd1e6cc437ebc680468036f47678de26..f4259772e289c326697ea7f2ece25954
               pushToolCallDelta(slot, event.delta);
           }
           else if (event.type === "response.function_call_arguments.done") {
-+@@ -636,6 +635,9 @@ export async function processResponsesStream(openaiStream, output, stream, model
++@@ -606,7 +605,7 @@
++             else if (item.type === "function_call" &&
++                 slot?.type === "toolCall" &&
++                 slot.block.partialJson !== undefined) {
++-                slot.block.arguments = parseStreamingJson(item.arguments || slot.block.partialJson || "{}");
+++                Object.assign(slot.block, parseToolCallArguments(item.arguments || slot.block.partialJson));
++                 if (item.namespace !== undefined)
++                     slot.block.namespace = item.namespace;
++                 // Finalize in-place and strip the scratch buffer so replay only
++@@ -636,6 +635,9 @@
 +         }
 +         else if (event.type === "response.completed" || event.type === "response.incomplete") {
 +             finalizeResponse(event.response);
@@ -75304,12 +76594,50 @@ index 227a183e12..c4fe900509 100644
 +         else if (event.type === "error") {
 +             throw new Error(`Error Code ${event.code}: ${event.message}` || "Unknown error");
  diff --git a/dist/api/pi-messages.js b/dist/api/pi-messages.js
- index 5b9cb1680c47083a9a36eefa93124c67c750fd42..dc5a43ebd801fa6d4b7897c3739b588d4d571d3a 100644
+-index 5b9cb1680c47083a9a36eefa93124c67c750fd42..dc5a43ebd801fa6d4b7897c3739b588d4d571d3a 100644
  --- a/dist/api/pi-messages.js
-@@ -71,3 +97,13 @@ index 5b9cb1680c47083a9a36eefa93124c67c750fd42..dc5a43ebd801fa6d4b7897c3739b588d
+ +++ b/dist/api/pi-messages.js
+-@@ -155,8 +155,6 @@ function createEventConverter(model) {
++@@ -155,8 +155,6 @@
+              case "toolcall_delta": {
+                  const json = `${toolJson.get(event.contentIndex) ?? ""}${event.delta}`;
+                  toolJson.set(event.contentIndex, json);
+@@ -71,3 +252,86 @@ index 5b9cb1680c47083a9a36eefa93124c67c750fd42..dc5a43ebd801fa6d4b7897c3739b588d
                   break;
               }
               case "toolcall_end":
++diff --git a/dist/types.d.ts b/dist/types.d.ts
++--- a/dist/types.d.ts
+++++ b/dist/types.d.ts
++@@ -266,6 +266,11 @@
++     thoughtSignature?: string;
++     /** OpenAI Responses namespace for calls to dynamically loaded or namespaced tools. */
++     namespace?: string;
+++    /**
+++     * Set when the model's complete arguments text was not a valid JSON object. `arguments` is then `{}`.
+++     * Describes the problem and includes the text the model sent; tool argument validation fails with it.
+++     */
+++    argumentsError?: string;
++ }
++ export interface Usage {
++     input: number;
++diff --git a/dist/utils/json-parse.d.ts b/dist/utils/json-parse.d.ts
++--- a/dist/utils/json-parse.d.ts
+++++ b/dist/utils/json-parse.d.ts
++@@ -1,3 +1,4 @@
+++import type { ToolCall } from "../types.js";
++ /**
++  * Repairs malformed JSON string literals by:
++  * - escaping raw control characters inside strings
++@@ -5,6 +6,8 @@
++  */
++ export declare function repairJson(json: string): string;
++ export declare function parseJsonWithRepair<T>(json: string): T;
+++/** Parses complete tool-call arguments, reporting malformed JSON with its raw text. */
+++export declare function parseToolCallArguments(json: string | undefined): Pick<ToolCall, "arguments" | "argumentsError">;
++ /**
++  * Attempts to parse potentially incomplete JSON during streaming.
++  * Always returns a valid object, even if the JSON is incomplete.
 +diff --git a/dist/utils/json-parse.js b/dist/utils/json-parse.js
 +--- a/dist/utils/json-parse.js
 ++++ b/dist/utils/json-parse.js
@@ -75320,8 +76648,49 @@ index 227a183e12..c4fe900509 100644
 + function isControlCharacter(char) {
 +     const codePoint = char.codePointAt(0);
 +     return codePoint !== undefined && codePoint >= 0x00 && codePoint <= 0x1f;
++@@ -81,6 +81,27 @@
++     }
++ }
++ /**
+++ * Parses complete tool-call arguments without accepting a partially parsed prefix.
+++ * Invalid JSON objects produce an error containing the model's complete text.
+++ */
+++export function parseToolCallArguments(json) {
+++    if (!json?.trim())
+++        return { arguments: {} };
+++    try {
+++        const parsed = parseJsonWithRepair(json);
+++        if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+++            throw new Error("Tool arguments must be a JSON object");
+++        }
+++        return { arguments: parsed };
+++    }
+++    catch (error) {
+++        return {
+++            arguments: {},
+++            argumentsError: `${error instanceof Error ? error.message : String(error)}\n\nReceived arguments:\n${json}`,
+++        };
+++    }
+++}
+++/**
++  * Attempts to parse potentially incomplete JSON during streaming.
++  * Always returns a valid object, even if the JSON is incomplete.
++  *
++diff --git a/dist/utils/validation.js b/dist/utils/validation.js
++--- a/dist/utils/validation.js
+++++ b/dist/utils/validation.js
++@@ -278,6 +278,9 @@
++  * @throws Error with formatted message if validation fails
++  */
++ export function validateToolArguments(tool, toolCall) {
+++    if (toolCall.argumentsError) {
+++        throw new Error(`Invalid arguments for tool "${toolCall.name}": ${toolCall.argumentsError}`);
+++    }
++     const args = structuredClone(toolCall.arguments);
++     normalizeOptionalNulls(args, tool.parameters);
++     Value.Convert(tool.parameters, args);
 diff --git a/pnpm-lock.yaml b/pnpm-lock.yaml
-index 0ee904dcb3..93685a112b 100644
+index 0ee904dcb3..998f880f19 100644
 --- a/pnpm-lock.yaml
 +++ b/pnpm-lock.yaml
 @@ -10,7 +10,7 @@ overrides:
@@ -75329,7 +76698,7 @@ index 0ee904dcb3..93685a112b 100644
  
  patchedDependencies:
 -  '@earendil-works/pi-ai@0.87.1': b9bcce474fb2ac44633dff0fa722816a5bff5451b4575d5874035ea14ba70a4f
-+  '@earendil-works/pi-ai@0.87.1': 9d427576d8f4bb00ab72a70b98784a87acfe5fca1f2ac89b9657185dd92a65d8
++  '@earendil-works/pi-ai@0.87.1': f6f0fe30fb07be724ebf9e4361b9641d556df82f3ef36cb128aae33193399d03
    '@electron/osx-sign@1.3.3': 280e7b2816caf01423097d24e79107a66afeb563a348630ce9928ae8499a5861
    '@fortune-sheet/core@1.0.4': 8791a230763dbf853fd65d627c68c31de37209992851377855e16cf08ea70532
    '@fortune-sheet/react@1.0.4': 2932e52e79afcd4ced08cfa123b5eded786c85043da32f622f3e80af6fc96c37
@@ -75629,7 +76998,7 @@ index 0ee904dcb3..93685a112b 100644
        '@earendil-works/pi-ai':
          specifier: ^0.87.1
 -        version: 0.87.1(patch_hash=b9bcce474fb2ac44633dff0fa722816a5bff5451b4575d5874035ea14ba70a4f)(@modelcontextprotocol/sdk@1.29.0(zod@4.4.3))(supports-color@9.4.0)(ws@8.21.0)(zod@4.4.3)
-+        version: 0.87.1(patch_hash=9d427576d8f4bb00ab72a70b98784a87acfe5fca1f2ac89b9657185dd92a65d8)(@modelcontextprotocol/sdk@1.29.0(zod@4.4.3))(supports-color@9.4.0)(ws@8.21.0)(zod@4.4.3)
++        version: 0.87.1(patch_hash=f6f0fe30fb07be724ebf9e4361b9641d556df82f3ef36cb128aae33193399d03)(@modelcontextprotocol/sdk@1.29.0(zod@4.4.3))(supports-color@9.4.0)(ws@8.21.0)(zod@4.4.3)
 +      eventsource-parser:
 +        specifier: ^3.1.0
 +        version: 3.1.0
@@ -76214,7 +77583,7 @@ index 0ee904dcb3..93685a112b 100644
        - '@algolia/client-search'
  
 -  '@earendil-works/pi-ai@0.87.1(patch_hash=b9bcce474fb2ac44633dff0fa722816a5bff5451b4575d5874035ea14ba70a4f)(@modelcontextprotocol/sdk@1.29.0(zod@4.4.3))(supports-color@9.4.0)(ws@8.21.0)(zod@4.4.3)':
-+  '@earendil-works/pi-ai@0.87.1(patch_hash=9d427576d8f4bb00ab72a70b98784a87acfe5fca1f2ac89b9657185dd92a65d8)(@modelcontextprotocol/sdk@1.29.0(zod@4.4.3))(supports-color@9.4.0)(ws@8.21.0)(zod@4.4.3)':
++  '@earendil-works/pi-ai@0.87.1(patch_hash=f6f0fe30fb07be724ebf9e4361b9641d556df82f3ef36cb128aae33193399d03)(@modelcontextprotocol/sdk@1.29.0(zod@4.4.3))(supports-color@9.4.0)(ws@8.21.0)(zod@4.4.3)':
      dependencies:
        '@anthropic-ai/sdk': 0.124.0(zod@4.4.3)
        '@aws-sdk/client-bedrock-runtime': 3.1127.0
@@ -77056,13 +78425,32 @@ index 0ee904dcb3..93685a112b 100644
  
    zip-stream@4.1.1:
 diff --git a/scripts/check-workspace-constraints.spec.ts b/scripts/check-workspace-constraints.spec.ts
-index c225c1a59e..aee6395f46 100644
+index c225c1a59e..906d95ad9d 100644
 --- a/scripts/check-workspace-constraints.spec.ts
 +++ b/scripts/check-workspace-constraints.spec.ts
-@@ -370,6 +370,19 @@ it('requires the shared Web injection entry in the published payload', () => {
+@@ -370,6 +370,38 @@ it('requires the shared Web injection entry in the published payload', () => {
    } })).toEqual([expect.stringContaining('package.json files must be')])
  })
  
++it.each([
++  ['connection', 'lib/types/**/*.js'],
++  ['ui-plugin-manager', 'lib/client.*.js'],
++  ['ui-trajectory', 'lib/client.*.js'],
++  ['ui-primitives', 'MESSAGE_COPY_LICENSE.md'],
++  ['ui-primitives', 'lib/document-preview-worker.js'],
++])('requires %s to publish %s and rejects unrelated artifacts', (name, required) => {
++  const dir = `packages/client/${name}`
++  const manifest = JSON.parse(readFileSync(new URL(`../${dir}/package.json`, import.meta.url), 'utf8')) as WorkspaceManifest['manifest']
++  expect(checkWorkspaceManifest({ dir, manifest })).toEqual([])
++  for (const files of [
++    manifest.files!.filter(file => file !== required),
++    [...manifest.files!, 'lib/unowned.js'],
++  ]) {
++    expect(checkWorkspaceManifest({ dir, manifest: { ...manifest, files } }))
++      .toEqual([expect.stringContaining('package.json files must be')])
++  }
++})
++
 +it('requires the isolated search owner and rejects unrelated runtime artifacts', () => {
 +  const dir = 'packages/session-query/session-query-sqlite'
 +  const manifest = JSON.parse(readFileSync(new URL(`../${dir}/package.json`, import.meta.url), 'utf8')) as WorkspaceManifest['manifest']
@@ -77080,10 +78468,24 @@ index c225c1a59e..aee6395f46 100644
    const manifest = JSON.parse(readFileSync(new URL('../packages/skill/skill-office/package.json', import.meta.url), 'utf8')) as WorkspaceManifest['manifest']
    expect(checkWorkspaceManifest({ dir: 'packages/skill/skill-office', manifest })).toEqual([])
 diff --git a/scripts/check-workspace-constraints.ts b/scripts/check-workspace-constraints.ts
-index a31cf299b1..4b404d1ec7 100644
+index a31cf299b1..a464e399c2 100644
 --- a/scripts/check-workspace-constraints.ts
 +++ b/scripts/check-workspace-constraints.ts
-@@ -198,6 +198,8 @@ const packageFileExtras: Readonly<Record<string, readonly string[]>> = {
+@@ -175,8 +175,12 @@ const packageFileExtras: Readonly<Record<string, readonly string[]>> = {
+   // them through its own CSS pipeline, so the sheets are published artifacts.
+   // The glob covers whichever sheets a package emits; sourcemaps stay
+   // unpublished, as everywhere else in the repository.
+-  '@deepseek-ai/dsh-client-ui-primitives': ['lib/**/*.css'],
++  '@deepseek-ai/dsh-client-ui-primitives': [
++    'lib/**/*.css', 'MESSAGE_COPY_LICENSE.md', 'lib/document-preview-worker.js',
++  ],
+   '@deepseek-ai/dsh-client-ui-dockkit': ['lib/**/*.css'],
++  '@deepseek-ai/dsh-client-ui-plugin-manager': ['lib/client.*.js'],
++  '@deepseek-ai/dsh-client-ui-trajectory': ['lib/client.*.js'],
+   '@deepseek-ai/dsh-client-ui-sidebar-documentpreview': ['lib/client.*.js'],
+   '@deepseek-ai/dsh-client-ui-sidebar-terminal': ['lib/client.*.js'],
+   '@deepseek-ai/dsh-client-web': ['lib/**/*.css', 'lib/apply-injections.js'],
+@@ -198,6 +202,8 @@ const packageFileExtras: Readonly<Record<string, readonly string[]>> = {
    // The JSONL backend resolves its private verification Worker relative to
    // import.meta.url; it is shipped without a public package subpath.
    '@deepseek-ai/dsh-session-persistence-jsonl': ['lib/worker.cjs'],

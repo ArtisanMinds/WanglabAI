@@ -964,6 +964,10 @@ describe('mapStopReason / mapUsage', () => {
   })
 
   it.each([
+    'The service is busy. Please retry later.',
+    'unknown: The service is busy. Please retry later.',
+    'Server busy',
+    'The server is busy. Please try again later.',
     'The service is temporarily unavailable',
     'Service temporarily unavailable',
     'Service unavailable',
@@ -999,6 +1003,13 @@ describe('mapStopReason / mapUsage', () => {
     ['Requested feature is temporarily unavailable', 'PI_AI_ERROR'],
     ['Upstream rejected an unsupported feature', 'PI_AI_ERROR'],
     ['The tool is overloaded with arguments', 'PI_AI_ERROR'],
+    ['The tool is busy. Please retry later.', 'PI_AI_ERROR'],
+    ['The service is busy processing another task', 'PI_AI_ERROR'],
+    ['This feature does not support a server busy indicator', 'PI_AI_ERROR'],
+    ['HTTP 401: The service is busy. Please retry later.', 'AUTH'],
+    ['insufficient_quota: The service is busy. Please retry later.', 'QUOTA'],
+    ['HTTP 429: The service is busy. Please retry later.', 'RATE_LIMIT'],
+    ['HTTP 400: The service is busy. Please retry later.', 'INVALID_REQUEST'],
     ['stream_read_error_details', 'PI_AI_ERROR'],
   ])('preserves non-transient classification for %j', (errorMessage, code) => {
     expect(mapStopReason(assistant({ stopReason: 'error', errorMessage })))
@@ -1016,25 +1027,25 @@ describe('mapStopReason / mapUsage', () => {
     }))).toMatchObject({ kind: 'error', failure: { code: 'RATE_LIMIT' } })
   })
 
-  it('uses the resolved context window for silent and length-stop overflows', () => {
-    // Non-empty content keeps the no-window branch on the successful stop path
-    // (an empty stop is EMPTY_RESPONSE, covered above); overflow wins over both.
-    const silent = assistant({ stopReason: 'stop', usage: usage(101, 0), content: [{ type: 'text', text: 'x' }] })
-    expect(mapStopReason(silent)).toEqual({ kind: 'stop' })
-    expect(mapStopReason(silent, 100)).toEqual({
-      kind: 'error',
-      failure: {
-        message: 'pi-ai detected context overflow for model "deepseek-v4-flash"',
-        code: CONTEXT_WINDOW_EXCEEDED_CODE,
-      },
-    })
+  it.each([
+    ['stop', 'stop'],
+    ['length', 'max-tokens'],
+    ['toolUse', 'tool-calls'],
+  ] as const)('preserves successful %s despite usage above the resolved context window', (stopReason, kind) => {
+    const completed = assistant({ stopReason, usage: usage(80, 0, 21), content: [{ type: 'text', text: 'x' }] })
+    expect(mapStopReason(completed, 100)).toEqual({ kind })
+  })
 
-    const truncated = assistant({ stopReason: 'length', usage: usage(80, 0, 19) })
-    expect(mapStopReason(truncated)).toEqual({ kind: 'max-tokens' })
-    expect(mapStopReason(truncated, 100)).toMatchObject({
-      kind: 'error',
-      failure: { code: CONTEXT_WINDOW_EXCEEDED_CODE },
-    })
+  it('retains empty-response validation when completed usage exceeds the resolved window', () => {
+    expect(mapStopReason(assistant({ stopReason: 'stop', usage: usage(101, 0) }), 100))
+      .toMatchObject({ kind: 'error', failure: { code: EMPTY_RESPONSE_CODE } })
+  })
+
+  it('classifies failed terminals by their provider error despite usage above the resolved window', () => {
+    expect(mapStopReason(assistant({ stopReason: 'error', usage: usage(101, 0), errorMessage: 'prompt is too long: 101 tokens > 100 maximum' }), 100))
+      .toMatchObject({ kind: 'error', failure: { code: CONTEXT_WINDOW_EXCEEDED_CODE } })
+    expect(mapStopReason(assistant({ stopReason: 'error', usage: usage(101, 0), errorMessage: 'HTTP 500: backend down' }), 100))
+      .toMatchObject({ kind: 'error', failure: { code: 'SERVER' } })
   })
 
   it('maps cache fields only when nonzero', () => {

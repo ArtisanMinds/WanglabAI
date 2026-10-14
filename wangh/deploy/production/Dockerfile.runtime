@@ -19,6 +19,9 @@ ENV PATH=/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin \
     DSH_PERMISSION_MODE=workspace-write \
     DSH_TELEMETRY_DISABLED=1
 USER root
+# Runtime overlays inherit Python packages; keep the legacy WS drain lock (>=16 removes it).
+RUN python3 -m pip install --no-cache-dir --no-deps websockets==15.0.1 \
+    && python3 -c 'import websockets; assert websockets.__version__ == "15.0.1"'
 RUN rm -r /opt/dsh-runtime
 COPY --chown=user:user --from=dsh-artifacts / /opt/dsh-runtime/
 COPY --chmod=0644 wangh/dsh/packages/client/ui-primitives/MESSAGE_COPY_LICENSE.md /usr/local/share/licenses/dsh-message-copy-enhance/LICENSE
@@ -70,6 +73,9 @@ COPY wangh/open-terminal/open_terminal /tmp/wangh-open-terminal/open_terminal/
 RUN rm -r /usr/local/lib/python3.12/site-packages/open_terminal \
     && python3 -m pip install --no-cache-dir --no-deps /tmp/wangh-open-terminal \
     && rm -r /tmp/wangh-open-terminal
+# Match Worker/WebUI after installing inherited Executor additions, without resolving other packages.
+RUN python3 -m pip install --no-cache-dir --no-deps websockets==15.0.1 \
+    && python3 -c 'import websockets; assert websockets.__version__ == "15.0.1"'
 COPY --chmod=0755 wangh/open-terminal/entrypoint.sh /app/open-terminal-entrypoint.sh
 COPY --chmod=0755 wangh/runtime/executor-entrypoint.sh /app/executor-entrypoint.sh
 COPY --chown=user:user --chmod=0644 wangh/runtime/gateway.py /opt/wangh/gateway.py
@@ -130,6 +136,9 @@ COPY --chmod=0644 wangh/runtime/terminals_backend.py /tmp/wangh-terminals/termin
 COPY --chmod=0644 wangh/runtime/terminals_proxy.py /tmp/wangh-terminals/terminals/routers/proxy.py
 RUN python3 -m pip install --no-cache-dir /tmp/wangh-terminals \
     && rm -r /tmp/wangh-terminals
+# Match the backend pin after installing Terminals, preserving all other inherited dependencies.
+RUN python3 -m pip install --no-cache-dir --no-deps websockets==15.0.1 \
+    && python3 -c 'import websockets; assert websockets.__version__ == "15.0.1"'
 RUN mkdir -p /app/backend/data \
     && chown user:user /app/backend/data \
     && chmod -R a+rX /app/backend /app/build

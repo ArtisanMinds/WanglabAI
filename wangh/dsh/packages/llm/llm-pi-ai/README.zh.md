@@ -118,9 +118,11 @@ profile 的 `models` 列表会替换而非扩展路由的已安装目录；每�
 
 OpenAI Responses 请求在收到 `response.completed` 或 `response.incomplete` 时结算，保留终止事件的 usage 与结束原因，无须等待 HTTP 响应体关闭。`response.failed` 与 `error` 仍表示失败。仅文本块完成不会结束请求；终止响应到达前的 EOF 或 JSON 截断仍是错误。
 
+上下文超限分类只适用于失败的提供方终止。报告的 usage 高于配置或目录中的上下文窗口时，不会把成功的 `stop`、`length` 或 `toolUse` 改为超限错误：已生成答案与工具调用保留各自正常的结束处理，usage 原样保留。明确的提供方上下文超限错误仍使用 `CONTEXT_WINDOW_EXCEEDED`，供现有恢复机制处理。
+
 pi-ai 不提供的路由需要 `api`、`baseURL` 与非空 `models` 列表；无法服务的 profile 会在写入处被拒绝，并点名路由与模型。失败携带稳定 code：无法使用的凭据以 `INVALID_CREDENTIAL` 失败并点名路由与引用，`apiKeyEnv` 引用解析为空的路由以 `MISSING_CREDENTIAL` 失败，未配置模型以 `UNKNOWN_MODEL` 失败，终止性提供方失败则区分 `QUOTA` 与暂时性 `RATE_LIMIT`。`GenerateOptions.stop` 以 `UNSUPPORTED_OPTION` 被拒绝，因为 pi-ai 的通用流式 UI 无法跨提供方保证它。
 
-上游响应流中断、`stream_read_error`（带或不带 `upstream_` 前缀）或转发失败映射为 `TRANSPORT`。服务暂时不可用、服务器过载及提供方的 `server_error` 或 `upstream_error` code 映射为 `SERVER`，即使流内错误不携带 HTTP 状态也是如此。认证、额度、限流和无效请求错误保留各自的分类。瞬时错误通过 `dsh-llm-retry` 使用路由现有的 `retryPolicy`。
+上游响应流中断、`stream_read_error`（带或不带 `upstream_` 前缀）或转发失败映射为 `TRANSPORT`。服务暂时不可用、服务器过载、完整的 `service is busy` 或 `server busy` 消息（可附带稍后重试提示）及提供方的 `server_error` 或 `upstream_error` code 映射为 `SERVER`，即使流内错误不携带 HTTP 状态也是如此。认证、额度、限流和无效请求错误保留各自的分类。瞬时错误通过 `dsh-llm-retry` 使用路由现有的 `retryPolicy`。
 
 Config 更新严格验证发生变化的 provider。初始加载将已存储的目录故障保留为可编辑的 provider 诊断；未更改的故障 provider 不阻止其他编辑。可用模型仍可选择，无法解析的模型在网络 I/O 前失败。修复或删除问题配置会清除其诊断。
 
@@ -162,7 +164,7 @@ Config 更新严格验证发生变化的 provider。初始加载将已存储的�
 
 ### 回放与词汇
 
-成功 assistant 响应会存储带版本的、无损 JSON 回放状态，与产生它们的提供方和模型放在一起——响应级事实加每个流式块一条逐块条目。请求时，`LlmRuntime` 仅当同一适配器实例拥有两条路由时才传递回放状态；适配器校验它并恢复原生响应 id、提供方签名与可选的 `providerThinkingLevel` effort 元数据，缺失的 effort 元数据仍保持缺失。回放会对照 assistant 来源校验请求模型身份，并用它保留同模型签名；提供方报告的响应模型仅作为诊断元数据。回放状态缺失或无法使用时会降级为提供方无关内容，并保留 assistant 来源中必需的提供方和模型。pi-ai 工具调用参数是解析后的对象，因此适配器解析输入并重新字符串化输出，以符合 harness 原始 JSON 约定；pi-ai 流内错误事件映射为终止 `finish` 分片。
+成功 assistant 响应会存储带版本的、无损 JSON 回放状态，与产生它们的提供方和模型放在一起——响应级事实加每个流式块一条逐块条目。请求时，`LlmRuntime` 仅当同一适配器实例拥有两条路由时才传递回放状态；适配器校验它并恢复原生响应 id、提供方签名与可选的 `providerThinkingLevel` effort 元数据，缺失的 effort 元数据仍保持缺失。回放会对照 assistant 来源校验请求模型身份，并用它保留同模型签名；提供方报告的响应模型仅作为诊断元数据。回放状态缺失或无法使用时会降级为提供方无关内容，并保留 assistant 来源中必需的提供方和模型。pi-ai 工具调用参数是解析后的对象，因此适配器解析输入并重新字符串化有效输出，以符合 harness 原始 JSON 约定；格式错误的最终参数保留 pi-ai 的诊断与收到的完整文本，作为无效参数交给工具校验。pi-ai 流内错误事件映射为终止 `finish` 分片。Chat Completions 的同一 delta 同时携带推理与正文时，会在文本和工具调用之前创建推理块。
 
 </details>
 

@@ -1,6 +1,15 @@
 diff --git a/dist/api/anthropic-messages.js b/dist/api/anthropic-messages.js
 --- a/dist/api/anthropic-messages.js
 +++ b/dist/api/anthropic-messages.js
+@@ -3,7 +3,7 @@
+ import { appendAssistantMessageDiagnostic } from "../utils/diagnostics.js";
+ import { AssistantMessageEventStream } from "../utils/event-stream.js";
+ import { headersToRecord } from "../utils/headers.js";
+-import { parseJsonWithRepair, parseStreamingJson } from "../utils/json-parse.js";
++import { parseJsonWithRepair, parseStreamingJson, parseToolCallArguments } from "../utils/json-parse.js";
+ import { getPiUserAgent } from "../utils/pi-user-agent.js";
+ import { getProviderEnvValue } from "../utils/provider-env.js";
+ import { retryProviderRequest } from "../utils/provider-retry.js";
 @@ -507,7 +507,6 @@
                          const block = blocks[index];
                          if (block && block.type === "toolCall") {
@@ -9,6 +18,15 @@ diff --git a/dist/api/anthropic-messages.js b/dist/api/anthropic-messages.js
                              stream.push({
                                  type: "toolcall_delta",
                                  contentIndex: index,
+@@ -547,7 +546,7 @@
+                             });
+                         }
+                         else if (block.type === "toolCall") {
+-                            block.arguments = parseStreamingJson(block.partialJson);
++                            Object.assign(block, parseToolCallArguments(block.partialJson));
+                             // Finalize in-place and strip the scratch buffer so replay only
+                             // carries parsed arguments.
+                             delete block.partialJson;
 @@ -928,10 +927,15 @@
      return id.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 64);
  }
@@ -27,10 +45,18 @@ diff --git a/dist/api/anthropic-messages.js b/dist/api/anthropic-messages.js
      };
  }
 diff --git a/dist/api/bedrock-converse-stream.js b/dist/api/bedrock-converse-stream.js
-index 6bc6312906ec3d75f31d190994d21c87f1d0767d..7ff68fb60c3c1d9e3e7d2d2df8d4619593a67335 100644
 --- a/dist/api/bedrock-converse-stream.js
 +++ b/dist/api/bedrock-converse-stream.js
-@@ -453,7 +453,6 @@ function handleContentBlockDelta(event, blocks, output, stream) {
+@@ -7,7 +7,7 @@
+ import { normalizeProviderError } from "../utils/error-body.js";
+ import { AssistantMessageEventStream } from "../utils/event-stream.js";
+ import { providerHeadersToRecord } from "../utils/headers.js";
+-import { parseStreamingJson } from "../utils/json-parse.js";
++import { parseStreamingJson, parseToolCallArguments } from "../utils/json-parse.js";
+ import { resolveHttpProxyUrlForTarget } from "../utils/node-http-proxy.js";
+ import { getProviderEnvValue } from "../utils/provider-env.js";
+ import { sanitizeSurrogates } from "../utils/sanitize-unicode.js";
+@@ -459,7 +459,6 @@
      }
      else if (delta?.toolUse && block?.type === "toolCall") {
          block.partialJson = (block.partialJson || "") + (delta.toolUse.input || "");
@@ -38,11 +64,28 @@ index 6bc6312906ec3d75f31d190994d21c87f1d0767d..7ff68fb60c3c1d9e3e7d2d2df8d46195
          stream.push({ type: "toolcall_delta", contentIndex: index, delta: delta.toolUse.input || "", partial: output });
      }
      else if (delta?.reasoningContent) {
+@@ -556,7 +555,7 @@
+             stream.push({ type: "thinking_end", contentIndex: index, content: block.thinking, partial: output });
+             break;
+         case "toolCall":
+-            block.arguments = parseStreamingJson(block.partialJson);
++            Object.assign(block, parseToolCallArguments(block.partialJson));
+             // Finalize in-place and strip the scratch buffer so replay only
+             // carries parsed arguments.
+             delete block.partialJson;
 diff --git a/dist/api/mistral-conversations.js b/dist/api/mistral-conversations.js
-index 67f9341a6f7d855dce25054fd48cd9077e8e04a1..afdb5c2c873abb72ca8011b7e3f06a230dbe3e8a 100644
 --- a/dist/api/mistral-conversations.js
 +++ b/dist/api/mistral-conversations.js
-@@ -543,7 +543,6 @@ async function consumeChatStream(model, output, stream, mistralStream) {
+@@ -2,7 +2,7 @@
+ import { AssistantMessageEventStream } from "../utils/event-stream.js";
+ import { shortHash } from "../utils/hash.js";
+ import { headersToRecord } from "../utils/headers.js";
+-import { parseStreamingJson } from "../utils/json-parse.js";
++import { parseStreamingJson, parseToolCallArguments } from "../utils/json-parse.js";
+ import { getPiUserAgent } from "../utils/pi-user-agent.js";
+ import { sanitizeSurrogates } from "../utils/sanitize-unicode.js";
+ import { getSystemMessageText, renderSystemMessageUpdate } from "../utils/text.js";
+@@ -541,7 +541,6 @@
                  ? toolCall.function.arguments
                  : JSON.stringify(toolCall.function.arguments || {});
              block.partialArgs = (block.partialArgs || "") + argsDelta;
@@ -50,11 +93,88 @@ index 67f9341a6f7d855dce25054fd48cd9077e8e04a1..afdb5c2c873abb72ca8011b7e3f06a23
              stream.push({
                  type: "toolcall_delta",
                  contentIndex: toolBlocksByKey.get(key),
+@@ -556,7 +555,7 @@
+         if (block.type !== "toolCall")
+             continue;
+         const toolBlock = block;
+-        toolBlock.arguments = parseStreamingJson(toolBlock.partialArgs);
++        Object.assign(toolBlock, parseToolCallArguments(toolBlock.partialArgs));
+         // Finalize in-place and strip the scratch buffer so replay only
+         // carries parsed arguments.
+         delete toolBlock.partialArgs;
 diff --git a/dist/api/openai-completions.js b/dist/api/openai-completions.js
-index 48464f2bf56b9369d5c202e4f02fc4f13d35b412..d829f5e8e56e788d96fa7a82c0e3cfaef3fc1f63 100644
 --- a/dist/api/openai-completions.js
 +++ b/dist/api/openai-completions.js
-@@ -453,7 +453,6 @@ export const stream = (model, context, options) => {
+@@ -4,7 +4,7 @@
+ import { AssistantMessageEventStream } from "../utils/event-stream.js";
+ import { shortHash } from "../utils/hash.js";
+ import { headersToRecord } from "../utils/headers.js";
+-import { parseStreamingJson } from "../utils/json-parse.js";
++import { parseStreamingJson, parseToolCallArguments } from "../utils/json-parse.js";
+ import { getPiUserAgent } from "../utils/pi-user-agent.js";
+ import { getProviderEnvValue } from "../utils/provider-env.js";
+ import { retryProviderRequest } from "../utils/provider-retry.js";
+@@ -258,7 +258,7 @@
+                         }
+                     }
+                     else {
+-                        block.arguments = parseStreamingJson(block.partialArgs);
++                        Object.assign(block, parseToolCallArguments(block.partialArgs));
+                     }
+                     // Finalize in-place and strip the scratch buffers so replay only
+                     // carries parsed arguments.
+@@ -380,18 +380,6 @@
+                     hasFinishReason = true;
+                 }
+                 if (choice.delta) {
+-                    if (choice.delta.content !== null &&
+-                        choice.delta.content !== undefined &&
+-                        choice.delta.content.length > 0) {
+-                        const block = ensureTextBlock();
+-                        block.text += choice.delta.content;
+-                        stream.push({
+-                            type: "text_delta",
+-                            contentIndex: getContentIndex(block),
+-                            delta: choice.delta.content,
+-                            partial: output,
+-                        });
+-                    }
+                     // Some endpoints return reasoning in reasoning_content (llama.cpp),
+                     // or reasoning (other openai compatible endpoints)
+                     // Use the first non-empty reasoning field to avoid duplication
+@@ -422,6 +410,31 @@
+                             });
+                         }
+                     }
++                    const reasoningDetails = choice.delta.reasoning_details;
++                    if (Array.isArray(reasoningDetails)) {
++                        for (const detail of reasoningDetails) {
++                            if (!isOpenAIReasoningDetail(detail))
++                                continue;
++                            ensureThinkingBlock("");
++                            streamedReasoningDetails ??= [];
++                            // Keep provider replay data in the existing signature slot. OpenRouter streams
++                            // reasoning_details as deltas: consecutive text/summary deltas are merged into
++                            // logical entries, while encrypted entries remain opaque and discrete.
++                            appendOpenAIReasoningDetail(streamedReasoningDetails, detail);
++                        }
++                    }
++                    if (choice.delta.content !== null &&
++                        choice.delta.content !== undefined &&
++                        choice.delta.content.length > 0) {
++                        const block = ensureTextBlock();
++                        block.text += choice.delta.content;
++                        stream.push({
++                            type: "text_delta",
++                            contentIndex: getContentIndex(block),
++                            delta: choice.delta.content,
++                            partial: output,
++                        });
++                    }
+                     if (choice?.delta?.tool_calls) {
+                         for (const toolCall of choice.delta.tool_calls) {
+                             const block = ensureToolCallBlock(toolCall);
+@@ -437,7 +450,6 @@
                              if (toolCall.function?.arguments) {
                                  delta = toolCall.function.arguments;
                                  block.partialArgs = (block.partialArgs ?? "") + toolCall.function.arguments;
@@ -62,11 +182,38 @@ index 48464f2bf56b9369d5c202e4f02fc4f13d35b412..d829f5e8e56e788d96fa7a82c0e3cfae
                              }
                              else if (toolCall.custom?.input) {
                                  const nextInput = getCustomToolCallInput(block) + toolCall.custom.input;
+@@ -449,19 +461,6 @@
+                                 delta,
+                                 partial: output,
+                             });
+-                        }
+-                    }
+-                    const reasoningDetails = choice.delta.reasoning_details;
+-                    if (Array.isArray(reasoningDetails)) {
+-                        for (const detail of reasoningDetails) {
+-                            if (!isOpenAIReasoningDetail(detail))
+-                                continue;
+-                            ensureThinkingBlock("");
+-                            streamedReasoningDetails ??= [];
+-                            // Keep provider replay data in the existing signature slot. OpenRouter streams
+-                            // reasoning_details as deltas: consecutive text/summary deltas are merged into
+-                            // logical entries, while encrypted entries remain opaque and discrete.
+-                            appendOpenAIReasoningDetail(streamedReasoningDetails, detail);
+                         }
+                     }
+                 }
 diff --git a/dist/api/openai-responses-shared.js b/dist/api/openai-responses-shared.js
-index 43e463dbfd1e6cc437ebc680468036f47678de26..f4259772e289c326697ea7f2ece25954bfb5a520 100644
 --- a/dist/api/openai-responses-shared.js
 +++ b/dist/api/openai-responses-shared.js
-@@ -546,7 +546,6 @@ export async function processResponsesStream(openaiStream, output, stream, model
+@@ -1,6 +1,6 @@
+ import { calculateCost } from "../models.js";
+ import { shortHash } from "../utils/hash.js";
+-import { parseStreamingJson } from "../utils/json-parse.js";
++import { parseStreamingJson, parseToolCallArguments } from "../utils/json-parse.js";
+ import { sanitizeSurrogates } from "../utils/sanitize-unicode.js";
+ import { getSystemMessageText, renderSystemMessageUpdate } from "../utils/text.js";
+ import { resolveTranscript, resolveTranscriptTools } from "../utils/transcript.js";
+@@ -546,7 +546,6 @@
              if (!slot || slot.block.partialJson === undefined)
                  continue;
              slot.block.partialJson += event.delta;
@@ -74,7 +221,16 @@ index 43e463dbfd1e6cc437ebc680468036f47678de26..f4259772e289c326697ea7f2ece25954
              pushToolCallDelta(slot, event.delta);
          }
          else if (event.type === "response.function_call_arguments.done") {
-@@ -636,6 +635,9 @@ export async function processResponsesStream(openaiStream, output, stream, model
+@@ -606,7 +605,7 @@
+             else if (item.type === "function_call" &&
+                 slot?.type === "toolCall" &&
+                 slot.block.partialJson !== undefined) {
+-                slot.block.arguments = parseStreamingJson(item.arguments || slot.block.partialJson || "{}");
++                Object.assign(slot.block, parseToolCallArguments(item.arguments || slot.block.partialJson));
+                 if (item.namespace !== undefined)
+                     slot.block.namespace = item.namespace;
+                 // Finalize in-place and strip the scratch buffer so replay only
+@@ -636,6 +635,9 @@
          }
          else if (event.type === "response.completed" || event.type === "response.incomplete") {
              finalizeResponse(event.response);
@@ -85,10 +241,9 @@ index 43e463dbfd1e6cc437ebc680468036f47678de26..f4259772e289c326697ea7f2ece25954
          else if (event.type === "error") {
              throw new Error(`Error Code ${event.code}: ${event.message}` || "Unknown error");
 diff --git a/dist/api/pi-messages.js b/dist/api/pi-messages.js
-index 5b9cb1680c47083a9a36eefa93124c67c750fd42..dc5a43ebd801fa6d4b7897c3739b588d4d571d3a 100644
 --- a/dist/api/pi-messages.js
 +++ b/dist/api/pi-messages.js
-@@ -155,8 +155,6 @@ function createEventConverter(model) {
+@@ -155,8 +155,6 @@
              case "toolcall_delta": {
                  const json = `${toolJson.get(event.contentIndex) ?? ""}${event.delta}`;
                  toolJson.set(event.contentIndex, json);
@@ -97,6 +252,38 @@ index 5b9cb1680c47083a9a36eefa93124c67c750fd42..dc5a43ebd801fa6d4b7897c3739b588d
                  break;
              }
              case "toolcall_end":
+diff --git a/dist/types.d.ts b/dist/types.d.ts
+--- a/dist/types.d.ts
++++ b/dist/types.d.ts
+@@ -266,6 +266,11 @@
+     thoughtSignature?: string;
+     /** OpenAI Responses namespace for calls to dynamically loaded or namespaced tools. */
+     namespace?: string;
++    /**
++     * Set when the model's complete arguments text was not a valid JSON object. `arguments` is then `{}`.
++     * Describes the problem and includes the text the model sent; tool argument validation fails with it.
++     */
++    argumentsError?: string;
+ }
+ export interface Usage {
+     input: number;
+diff --git a/dist/utils/json-parse.d.ts b/dist/utils/json-parse.d.ts
+--- a/dist/utils/json-parse.d.ts
++++ b/dist/utils/json-parse.d.ts
+@@ -1,3 +1,4 @@
++import type { ToolCall } from "../types.js";
+ /**
+  * Repairs malformed JSON string literals by:
+  * - escaping raw control characters inside strings
+@@ -5,6 +6,8 @@
+  */
+ export declare function repairJson(json: string): string;
+ export declare function parseJsonWithRepair<T>(json: string): T;
++/** Parses complete tool-call arguments, reporting malformed JSON with its raw text. */
++export declare function parseToolCallArguments(json: string | undefined): Pick<ToolCall, "arguments" | "argumentsError">;
+ /**
+  * Attempts to parse potentially incomplete JSON during streaming.
+  * Always returns a valid object, even if the JSON is incomplete.
 diff --git a/dist/utils/json-parse.js b/dist/utils/json-parse.js
 --- a/dist/utils/json-parse.js
 +++ b/dist/utils/json-parse.js
@@ -107,3 +294,44 @@ diff --git a/dist/utils/json-parse.js b/dist/utils/json-parse.js
  function isControlCharacter(char) {
      const codePoint = char.codePointAt(0);
      return codePoint !== undefined && codePoint >= 0x00 && codePoint <= 0x1f;
+@@ -81,6 +81,27 @@
+     }
+ }
+ /**
++ * Parses complete tool-call arguments without accepting a partially parsed prefix.
++ * Invalid JSON objects produce an error containing the model's complete text.
++ */
++export function parseToolCallArguments(json) {
++    if (!json?.trim())
++        return { arguments: {} };
++    try {
++        const parsed = parseJsonWithRepair(json);
++        if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
++            throw new Error("Tool arguments must be a JSON object");
++        }
++        return { arguments: parsed };
++    }
++    catch (error) {
++        return {
++            arguments: {},
++            argumentsError: `${error instanceof Error ? error.message : String(error)}\n\nReceived arguments:\n${json}`,
++        };
++    }
++}
++/**
+  * Attempts to parse potentially incomplete JSON during streaming.
+  * Always returns a valid object, even if the JSON is incomplete.
+  *
+diff --git a/dist/utils/validation.js b/dist/utils/validation.js
+--- a/dist/utils/validation.js
++++ b/dist/utils/validation.js
+@@ -278,6 +278,9 @@
+  * @throws Error with formatted message if validation fails
+  */
+ export function validateToolArguments(tool, toolCall) {
++    if (toolCall.argumentsError) {
++        throw new Error(`Invalid arguments for tool "${toolCall.name}": ${toolCall.argumentsError}`);
++    }
+     const args = structuredClone(toolCall.arguments);
+     normalizeOptionalNulls(args, tool.parameters);
+     Value.Convert(tool.parameters, args);

@@ -370,6 +370,25 @@ it('requires the shared Web injection entry in the published payload', () => {
   } })).toEqual([expect.stringContaining('package.json files must be')])
 })
 
+it.each([
+  ['connection', 'lib/types/**/*.js'],
+  ['ui-plugin-manager', 'lib/client.*.js'],
+  ['ui-trajectory', 'lib/client.*.js'],
+  ['ui-primitives', 'MESSAGE_COPY_LICENSE.md'],
+  ['ui-primitives', 'lib/document-preview-worker.js'],
+])('requires %s to publish %s and rejects unrelated artifacts', (name, required) => {
+  const dir = `packages/client/${name}`
+  const manifest = JSON.parse(readFileSync(new URL(`../${dir}/package.json`, import.meta.url), 'utf8')) as WorkspaceManifest['manifest']
+  expect(checkWorkspaceManifest({ dir, manifest })).toEqual([])
+  for (const files of [
+    manifest.files!.filter(file => file !== required),
+    [...manifest.files!, 'lib/unowned.js'],
+  ]) {
+    expect(checkWorkspaceManifest({ dir, manifest: { ...manifest, files } }))
+      .toEqual([expect.stringContaining('package.json files must be')])
+  }
+})
+
 it('requires the isolated search owner and rejects unrelated runtime artifacts', () => {
   const dir = 'packages/session-query/session-query-sqlite'
   const manifest = JSON.parse(readFileSync(new URL(`../${dir}/package.json`, import.meta.url), 'utf8')) as WorkspaceManifest['manifest']

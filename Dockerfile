@@ -79,6 +79,7 @@ FROM python:3.12-slim-bookworm AS dsh-worker
 USER root
 WORKDIR /opt/wangh
 COPY --from=node-runtime /usr/local/bin/node /usr/local/bin/node
+# Keep Uvicorn's legacy WS drain lock for concurrent send/close under backpressure.
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
         bash \
@@ -91,7 +92,7 @@ RUN apt-get update \
         httpx==0.28.1 \
         python-multipart==0.0.22 \
         'uvicorn[standard]==0.41.0' \
-        'websockets>=13.0' \
+        'websockets==15.0.1' \
     && groupadd --gid 1000 user \
     && useradd --uid 1000 --gid 1000 --create-home --shell /bin/bash user \
     && find /var/lib/apt/lists -mindepth 1 -delete
