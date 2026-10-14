@@ -22,7 +22,7 @@ import uuid
 import weakref
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
-from typing import AsyncIterator, Literal, Optional
+from typing import AsyncIterator, Coroutine, Literal, Optional
 from urllib.parse import quote, urlencode, urlsplit
 
 import aiohttp
@@ -9963,6 +9963,38 @@ def _dsh_connection_failure_reason(error: Exception) -> str:
     return "stream-error"
 
 
+async def _connect_proxy_websocket(
+    websocket: WebSocket,
+    connect: Coroutine[object, object, aiohttp.ClientWebSocketResponse],
+) -> Optional[aiohttp.ClientWebSocketResponse]:
+    """Withdraw the upstream handshake when its browser has already left."""
+
+    async def disconnected() -> None:
+        while True:
+            message = await websocket.receive()
+            if message["type"] == "websocket.disconnect":
+                return
+
+    candidate = asyncio.create_task(connect)
+    peer = asyncio.create_task(disconnected())
+    handed_off = False
+    try:
+        done, _ = await asyncio.wait({candidate, peer}, return_when=asyncio.FIRST_COMPLETED)
+        if peer in done:
+            await peer
+            return None
+        upstream = await candidate
+        handed_off = True
+        return upstream
+    finally:
+        for task in (candidate, peer):
+            if not task.done():
+                task.cancel()
+        await asyncio.gather(candidate, peer, return_exceptions=True)
+        if not handed_off and not candidate.cancelled() and candidate.exception() is None:
+            await candidate.result().close()
+
+
 async def _proxy_websocket(
     websocket: WebSocket,
     path: str,
@@ -9998,7 +10030,7 @@ async def _proxy_websocket(
     ]
     handshake_started = time.monotonic()
     try:
-        upstream = await asyncio.wait_for(
+        upstream = await _connect_proxy_websocket(websocket, asyncio.wait_for(
             session.ws_connect(
                 url,
                 headers=target.headers,
@@ -10009,7 +10041,7 @@ async def _proxy_websocket(
                 max_msg_size=0,
             ),
             timeout=_DSH_WEBSOCKET_HANDSHAKE_TIMEOUT_SECONDS,
-        )
+        ))
     except (aiohttp.ClientError, asyncio.TimeoutError) as error:
         if target.direct:
             invalidate_agent_runtime_route(
@@ -10029,6 +10061,8 @@ async def _proxy_websocket(
         await websocket.close(code=1013, reason="Conversation runtime is starting")
         return
 
+    if upstream is None:
+        return
     try:
         await websocket.accept(subprotocol=upstream.protocol or None)
     except BaseException:
@@ -10057,9 +10091,16 @@ async def _proxy_websocket(
         ),
     }
     try:
-        _, pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
-        for task in pending:
-            task.cancel()
+        await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+    finally:
+        for task in tasks:
+            if not task.done():
+                task.cancel()
+        # Publish carrier loss before potentially slow stream/worker cleanup.
+        try:
+            await websocket.close(code=1013, reason="Conversation connection lost")
+        except (AttributeError, RuntimeError, WebSocketDisconnect):
+            pass
         outcomes = await asyncio.gather(*tasks, return_exceptions=True)
         for outcome in outcomes:
             if isinstance(outcome, Exception) and not isinstance(outcome, WebSocketDisconnect):
@@ -10071,19 +10112,10 @@ async def _proxy_websocket(
                     round((time.monotonic() - handshake_started) * 1000),
                     getattr(upstream, "close_code", None),
                 )
-    finally:
-        for task in tasks:
-            if not task.done():
-                task.cancel()
-        await asyncio.gather(*tasks, return_exceptions=True)
         for key, owner in tuple(_dsh_event_results.items()):
             if owner is streams:
                 _dsh_event_results.pop(key, None)
         await upstream.close()
-        try:
-            await websocket.close()
-        except (AttributeError, RuntimeError):
-            pass
 
 
 @router.websocket("/chats/{chat_id}/_wangh/terminal/ws")

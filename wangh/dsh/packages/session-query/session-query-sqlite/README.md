@@ -68,7 +68,7 @@ With `openAt: first-search`, the service activates without importing `node:sqlit
 
 ### Failures and recovery
 
-Typed `SessionQueryError` failures carry stable codes: `SESSION_QUERY_SEARCH_DISABLED` when search is configured off; `SESSION_QUERY_INDEX_FAILED` when the index cannot open or reconcile; `SESSION_QUERY_SESSION_NOT_FOUND` when a search target is absent; `SESSION_QUERY_STALE_CURSOR` when the corpus changed between pages — retry the complete search call; and `SESSION_QUERY_INVALID_CURSOR` for a cursor that does not belong to this request. Cancellation is honored between synchronous SQLite calls; a statement already executing on the JavaScript thread cannot be interrupted.
+Typed `SessionQueryError` failures carry stable codes: `SESSION_QUERY_SEARCH_DISABLED` when search is configured off; `SESSION_QUERY_INDEX_FAILED` when the index cannot open or reconcile; `SESSION_QUERY_SESSION_NOT_FOUND` when a search target is absent; `SESSION_QUERY_STALE_CURSOR` when the corpus changed between pages — retry the complete search call; and `SESSION_QUERY_INVALID_CURSOR` for a cursor that does not belong to this request. A dedicated Worker owns SQLite, document extraction, and fingerprint computation, so reconciliation and MATCH do not occupy the Host event loop. Cancellation is checked between statements and documents and before commit; an active transaction rolls back before the search releases its queue position. An individual SQLite statement cannot be interrupted. Closing waits for accepted work and Worker exit.
 
 -----
 
@@ -95,7 +95,8 @@ The design history lives in the [SQLite FTS5 session search note](../../../.agen
 
 | File | Role |
 |---|---|
-| [`src/index.ts`](src/index.ts) | Service: config, openAt lifecycle, serialized reconciliation, query execution, cursors |
+| [`src/index.ts`](src/index.ts) | Service: config, openAt lifecycle, source observation, serialized reconciliation, cursors |
+| [`src/database.ts`](src/database.ts), [`src/worker.ts`](src/worker.ts) | Isolated SQLite ownership, staged documents, transactions, and shared cancellation |
 | [`src/query.ts`](src/query.ts) | Request normalization, parameterized predicates, snippets, predicate and binding budgets |
 | [`src/schema.ts`](src/schema.ts) | Database schema, application-id ownership, in-place reset, owner-only file creation |
 
@@ -141,7 +142,7 @@ None; this package neither assembles nor sends a provider request.
 These limits define when this package is a poor fit or needs special operational care. They are current package constraints, not a general SQLite comparison or a task backlog.
 
 - **No caller authorization** — this is a trusted context-wide service; a model tool or UI must enforce its own access policy.
-- **Synchronous query execution** — `DatabaseSync` blocks the JavaScript thread during MATCH execution and cannot interrupt a statement already running.
+- **Statement cancellation** — SQLite runs in a dedicated Worker; a running statement cannot be interrupted, so cancellation waits for that statement to finish before rollback or result rejection.
 - **Substring recall depends on the query** — queries containing Han characters match literal substrings; other queries use `unicode61` and do not match substrings inside a larger token. Use `filterEvents()` for general literal scans.
 - **Single-owner derived index** — one service in one process must own each index path; external writers and multi-process sharing are unsupported.
 

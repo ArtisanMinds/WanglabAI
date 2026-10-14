@@ -340,7 +340,7 @@ async def test_inspection_html_decodes_gateway_gzip_without_changing_asset_proxy
 async def test_remote_carrier_reclaims_both_pumps_when_stopped(monkeypatch, finish):
     import asyncio
     from unittest.mock import AsyncMock
-    started, release = asyncio.Event(), asyncio.Event()
+    started, release, cleanup, closed = (asyncio.Event() for _ in range(4))
     entered, reclaimed = [], []
     async def receive(*_args, **_kwargs):
         entered.append("up")
@@ -349,6 +349,7 @@ async def test_remote_carrier_reclaims_both_pumps_when_stopped(monkeypatch, fini
         try:
             await asyncio.Event().wait()
         finally:
+            await cleanup.wait()
             reclaimed.append("up")
     async def send(*_args, **_kwargs):
         entered.append("down")
@@ -365,7 +366,10 @@ async def test_remote_carrier_reclaims_both_pumps_when_stopped(monkeypatch, fini
     upstream = SimpleNamespace(protocol=None, close=AsyncMock())
     client = SimpleNamespace(ws_connect=AsyncMock(return_value=upstream))
     monkeypatch.setattr(dsh_web, "_get_proxy_session", AsyncMock(return_value=client))
-    websocket = SimpleNamespace(headers={}, url=SimpleNamespace(query=""), accept=AsyncMock(), close=AsyncMock())
+    async def handshake_receive():
+        await asyncio.Event().wait()
+    websocket = SimpleNamespace(headers={}, url=SimpleNamespace(query=""), receive=handshake_receive,
+        accept=AsyncMock(), close=AsyncMock(side_effect=lambda **_: closed.set()))
     context = SimpleNamespace(workspace_root="/workspace", harness_session_id="native", chat_id="chat")
     target = dsh_web.DshProxyTarget(base_url="http://worker/agent", headers={}, connection={},
         policy_id="test", context_id="test", direct=False)
@@ -375,13 +379,116 @@ async def test_remote_carrier_reclaims_both_pumps_when_stopped(monkeypatch, fini
     await asyncio.wait_for(started.wait(), 1)
     if finish == "outer":
         carrier.cancel()
+    else:
+        release.set()
+    try:
+        await asyncio.wait_for(closed.wait(), 1)
+        assert not carrier.done()
+        upstream.close.assert_not_awaited()
+        websocket.close.assert_awaited_once_with(code=1013, reason="Conversation connection lost")
+    finally:
+        cleanup.set()
+    if finish == "outer":
         with pytest.raises(asyncio.CancelledError):
             await carrier
     else:
-        release.set()
         await asyncio.wait_for(carrier, 1)
     assert sorted(reclaimed) == ["down", "up"]
     upstream.close.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("finish", ["disconnect", "connected-disconnect", "outer", "outer-connected", "timeout", "connected"])
+async def test_remote_handshake_withdraws_disconnected_browser_and_reclaims_candidate(finish):
+    import asyncio
+    from unittest.mock import AsyncMock
+    from starlette.websockets import WebSocket, WebSocketState
+
+    incoming = asyncio.Queue()
+    await incoming.put({"type": "websocket.connect"})
+    send = AsyncMock()
+    websocket = WebSocket({"type": "websocket"}, incoming.get, send)
+    entered, release, reclaimed = (asyncio.Event() for _ in range(3))
+    upstream = SimpleNamespace(close=AsyncMock())
+
+    async def connect():
+        entered.set()
+        try:
+            await release.wait()
+            if finish == "timeout":
+                raise asyncio.TimeoutError()
+            return upstream
+        finally:
+            reclaimed.set()
+
+    handshake = asyncio.create_task(dsh_web._connect_proxy_websocket(websocket, connect()))
+    try:
+        await asyncio.wait_for(entered.wait(), 1)
+        if finish in {"disconnect", "connected-disconnect"}:
+            await incoming.put({"type": "websocket.disconnect", "code": 1001})
+        if finish not in {"disconnect", "outer"}:
+            release.set()
+        if finish in {"outer", "outer-connected"}:
+            handshake.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await handshake
+        elif finish == "timeout":
+            with pytest.raises(asyncio.TimeoutError):
+                await handshake
+        elif finish == "connected":
+            assert await handshake is upstream
+            # The pending receive was withdrawn before accept; no concurrent ASGI reader remains.
+            await websocket.accept()
+            assert websocket.application_state == WebSocketState.CONNECTED
+            upstream.close.assert_not_awaited()
+            await incoming.put({"type": "websocket.receive", "text": "first opening"})
+            assert await websocket.receive_text() == "first opening"
+        else:
+            assert await asyncio.wait_for(handshake, 1) is None
+        assert reclaimed.is_set()
+        if finish in {"connected-disconnect", "outer-connected"}:
+            upstream.close.assert_awaited_once()
+        elif finish != "connected":
+            upstream.close.assert_not_awaited()
+    finally:
+        release.set()
+        handshake.cancel()
+        await asyncio.gather(handshake, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("finish", ["timeout", "connection-error"])
+async def test_remote_handshake_failure_closes_with_retryable_code_before_accept(monkeypatch, finish):
+    import asyncio
+    from unittest.mock import AsyncMock
+    from starlette.websockets import WebSocket
+    from open_webui.utils.admin_chat_inspection import InspectionStreams
+
+    incoming = asyncio.Queue()
+    await incoming.put({"type": "websocket.connect"})
+    send = AsyncMock()
+    websocket = WebSocket({"type": "websocket", "path": "/", "query_string": b"", "headers": []},
+        incoming.get, send)
+    reclaimed = asyncio.Event()
+
+    async def connect(*_args, **_kwargs):
+        try:
+            if finish == "connection-error":
+                raise dsh_web.aiohttp.ClientConnectionError("worker unavailable")
+            await asyncio.Event().wait()
+        finally:
+            reclaimed.set()
+
+    monkeypatch.setattr(dsh_web, "_get_proxy_session", AsyncMock(return_value=SimpleNamespace(ws_connect=connect)))
+    monkeypatch.setattr(dsh_web, "_DSH_WEBSOCKET_HANDSHAKE_TIMEOUT_SECONDS", 0.01)
+    context = SimpleNamespace(workspace_root="/workspace", harness_session_id="native", chat_id="chat")
+    target = dsh_web.DshProxyTarget(base_url="http://worker/agent", headers={}, connection={},
+        policy_id="test", context_id="test", direct=False)
+    await asyncio.wait_for(dsh_web._proxy_websocket(websocket, "api/remote.mux", SimpleNamespace(id="owner"),
+        context=context, streams=InspectionStreams("native", "/workspace"), target=target), 1)
+
+    assert reclaimed.is_set()
+    send.assert_awaited_once_with({"type": "websocket.close", "code": 1013, "reason": "Conversation runtime is starting"})
 
 
 @pytest.mark.asyncio

@@ -25,7 +25,7 @@ import type {
 } from '@deepseek-ai/dsh-typert-protocol'
 import TypertRegistry from '@deepseek-ai/dsh-typert-registry'
 import type { ClientRemote } from '../src/client/index.ts'
-import { apply, inject, isRemoteFailure, RemoteStream } from '../src/client/index.ts'
+import { apply, inject, isRemoteFailure, RemoteSnapshotStream, RemoteStream } from '../src/client/index.ts'
 import {
   ClientUplinkQueue,
   RemoteStreamCarrierError,
@@ -676,6 +676,93 @@ describe('Client Remote transport readiness', () => {
         await ctx.fiber.dispose()
         await vi.advanceTimersByTimeAsync(0)
         warnSpy.mockRestore()
+        vi.unstubAllGlobals()
+        vi.useRealTimers()
+      }
+    })
+  })
+
+  it('recovers a missed idle snapshot after carrier loss without replaying a command', async () => {
+    await withFakeWebSocket('https://harness.example', async () => {
+      vi.useFakeTimers()
+      vi.stubGlobal('__DSH_CONNECTION_RECOVERY__', {
+        backoffBaseMs: 10, backoffMaxMs: 10, generationReadyTimeoutMs: 100,
+      })
+      Object.assign(globalThis.location, { hostname: 'harness.example', search: '' })
+      const warning = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+      const ctx = new Context()
+      const failed = vi.fn()
+      const snapshots: string[] = []
+      let control: RemoteSnapshotStream<string, never> | undefined
+      try {
+        await ctx.plugin(TypertRegistry)
+        await ctx.plugin({ inject: [], apply: applyConnection })
+        await ctx.plugin({ inject, apply })
+        await ctx.remote.$mount({ package: '@fixture/control-recovery', descriptors: [streamDescriptor()] })
+        await vi.advanceTimersByTimeAsync(0)
+        const connection = ctx.get('connection') as ConnectionHandle
+        const first = FakeWebSocket.sockets[0]!
+        const ready = (socket: FakeWebSocket): void => {
+          const events = socket.sent.map(text => parseRemoteStreamClientMessage(text))
+            .find(frame => frame.type === 'open' && frame.endpoint === '$events')
+          if (events === undefined) throw new Error('fixture expected an events stream')
+          socket.receive({
+            type: 'item', streamId: events.streamId,
+            value: { type: 'ready', clientId: 'recovery-client', host: { home: '/host' } },
+          })
+        }
+        ready(first)
+        await vi.advanceTimersByTimeAsync(0)
+        control = new RemoteSnapshotStream<string, never>(ctx.remote.$stream<string>({
+          name: 'existing-session control',
+          open: signal => ctx.remote.probe.watch('existing-session', signal),
+          ended: () => new RemoteStreamCarrierError('control carrier ended'),
+        }), {
+          name: 'existing-session control',
+          isSnapshot: (value): value is string => typeof value === 'string',
+          replace: (value) => { snapshots.push(value) },
+          update: () => { throw new Error('fixture has no control deltas') },
+          failed,
+        })
+        control.start()
+        await vi.advanceTimersByTimeAsync(0)
+        const initialControl = first.sent.map(text => parseRemoteStreamClientMessage(text))
+          .find(frame => frame.type === 'open' && frame.endpoint === 'probe/watch')
+        if (initialControl === undefined) throw new Error('fixture expected a control stream')
+        first.receive({ type: 'item', streamId: initialControl.streamId, value: 'running' })
+        await vi.advanceTimersByTimeAsync(0)
+        expect(snapshots).toEqual(['running'])
+
+        // The terminal idle update is lost; recovery needs the replacement baseline.
+        first.drop()
+        await vi.advanceTimersByTimeAsync(0)
+        expect(connection.state.getSnapshot()).toBe('connecting')
+        expect(connection.generation.getSnapshot()).toBeUndefined()
+        expect(snapshots).toEqual(['running'])
+        await vi.advanceTimersByTimeAsync(10)
+        expect(FakeWebSocket.sockets).toHaveLength(2)
+        const replacement = FakeWebSocket.sockets[1]!
+        ready(replacement)
+        await vi.advanceTimersByTimeAsync(0)
+        const restored = replacement.sent.map(text => parseRemoteStreamClientMessage(text))
+          .find(frame => frame.type === 'open' && frame.endpoint === 'probe/watch')
+        if (restored === undefined) throw new Error('fixture expected replacement control')
+        replacement.receive({ type: 'item', streamId: restored.streamId, value: 'idle' })
+        await vi.advanceTimersByTimeAsync(0)
+        expect(connection.state.getSnapshot()).toBe('connected')
+        expect(snapshots).toEqual(['running', 'idle'])
+        expect(failed).not.toHaveBeenCalled()
+        for (const socket of FakeWebSocket.sockets) {
+          const openings = socket.sent.map(text => parseRemoteStreamClientMessage(text))
+          expect(openings.map(frame => frame.type)).toEqual(['open', 'open'])
+          expect(openings.map(frame => frame.type === 'open' ? frame.endpoint : '').sort()).toEqual(['$events', 'probe/watch'])
+        }
+        expect(vi.getTimerCount()).toBe(0)
+      } finally {
+        await control?.dispose()
+        await ctx.fiber.dispose()
+        await vi.advanceTimersByTimeAsync(0)
+        warning.mockRestore()
         vi.unstubAllGlobals()
         vi.useRealTimers()
       }

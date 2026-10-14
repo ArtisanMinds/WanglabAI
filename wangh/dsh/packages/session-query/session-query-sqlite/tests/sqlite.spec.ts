@@ -3,6 +3,8 @@ import type { ContextFormed } from '@deepseek-ai/dsh-llm'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Context, type Fiber } from '@deepseek-ai/cordis'
 import { DatabaseSync } from 'node:sqlite'
+import { SearchDatabase } from '../src/database.ts'
+import type { ObservedSession } from '../src/database.ts'
 import { chmod, mkdtemp, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -43,8 +45,10 @@ declare module '@deepseek-ai/dsh-llm' {
 }
 
 const temporaryDirectories: string[] = []
+const contexts: Context[] = []
 
 afterEach(async () => {
+  for (const ctx of contexts.splice(0)) await (ctx.sessionQuery as SqliteSessionQueryEngine).close()
   for (const directory of temporaryDirectories.splice(0)) {
     await rm(directory, { recursive: true, force: true })
   }
@@ -212,6 +216,7 @@ async function liveContext(config: ConstructorParameters<typeof SqliteSessionQue
   await ctx.plugin(SessionStore)
   await ctx.plugin(SessionProjectionRegistry)
   await ctx.plugin(SqliteSessionQueryEngine, config)
+  contexts.push(ctx)
   return ctx
 }
 
@@ -1212,6 +1217,49 @@ describe('SQLite reconciliation and source lifecycle', () => {
     expect(lists).toBe(4)
   })
 
+  it('releases staged documents before retrying an unstable observation and after failure', async () => {
+    const durable = header('staging-release')
+    TestPersistence.reset([{ meta: durable, events: messageEvents('durable needle') }])
+    const ctx = await liveContext()
+    await ctx.plugin(TestPersistence)
+    const db: unknown = Reflect.get(ctx.sessionQuery, '_db')
+    if (!(db instanceof SearchDatabase)) throw new Error('search database did not open')
+    const request = db.request.bind(db)
+    let staged: ObservedSession | undefined
+    let releasedBeforeRetry = false
+    const rejectReleased = async (entry: ObservedSession): Promise<void> => {
+      await expect(request({ kind: 'reconcile', changes: {
+        persistentDeletes: [], liveDeletes: [], liveChanges: [], mainGeneration: 1,
+        persistentChanges: [{ entry, generation: 1, revision: 'released' }],
+      } })).rejects.toThrow('staged documents were released')
+      expect(await db.all('SELECT global_generation FROM search_state')).toEqual([{ global_generation: 0 }])
+    }
+    const dispatch = vi.spyOn(db, 'request').mockImplementation(async (command, signal) => {
+      if (command.kind === 'observe' && staged !== undefined) {
+        await rejectReleased(staged)
+        releasedBeforeRetry = true
+      }
+      const result = await request(command, signal)
+      if (command.kind === 'observe') staged = result as ObservedSession
+      return result
+    })
+    let lists = 0
+    TestPersistence.listEffect = () => {
+      lists += 1
+      TestPersistence.set({ meta: durable, events: messageEvents(`durable needle ${lists}`) })
+    }
+
+    await expect(ctx.sessionQuery.searchSessions({ query: 'needle' }))
+      .rejects.toThrow(expectCode('SESSION_QUERY_PERSISTENCE_FAILED'))
+    dispatch.mockRestore()
+    expect(releasedBeforeRetry).toBe(true)
+    if (staged === undefined) throw new Error('test did not stage an observation')
+    await rejectReleased(staged)
+    TestPersistence.listEffect = undefined
+    await expect(ctx.sessionQuery.searchSessions({ query: 'needle' }))
+      .resolves.toMatchObject({ items: [{ header: durable }] })
+  })
+
   it('retries if the persistence binding changes while live sessions are observed', async () => {
     const durable = header('live-boundary-retry')
     TestPersistence.reset([{ meta: durable, events: messageEvents('durable needle') }])
@@ -1399,14 +1447,14 @@ describe('SQLite reconciliation and source lifecycle', () => {
 
     const live = ctx.sessions.create(SessionId('live'), { seed: messageEvents('base') })
     await ctx.sessionQuery.searchEvents({ sessionId: live.id, query: 'base' })
-    const db = (ctx.sessionQuery as unknown as { _db: DatabaseSync })._db
-    db.exec('PRAGMA query_only = ON')
+    const db = (ctx.sessionQuery as unknown as { _db: SearchDatabase })._db
+    await db.request({ kind: 'exec', sql: 'PRAGMA query_only = ON' })
     live.append('user/message', createUserMessage({
       content: [{ type: 'text', text: 'retry needle' }], source: { kind: 'user' },
     }), { surfaceOp: 'append' })
     await expect(ctx.sessionQuery.searchEvents({ sessionId: live.id, query: 'needle' }))
       .rejects.toThrow(expectCode('SESSION_QUERY_INDEX_FAILED'))
-    db.exec('PRAGMA query_only = OFF')
+    await db.request({ kind: 'exec', sql: 'PRAGMA query_only = OFF' })
     // seq 2: one-event seed, end-seed, then the live message.
     await expect(ctx.sessionQuery.searchEvents({ sessionId: live.id, query: 'needle' }))
       .resolves.toMatchObject({ items: [{ seq: SessionSeq(2) }] })
@@ -1847,8 +1895,8 @@ describe('SQLite schema, cancellation, and real persistence integration', () => 
     releaseActive()
     await expect(active).rejects.toThrow(expectCode('SESSION_QUERY_ABORTED'))
 
-    const db = (ctx.sessionQuery as unknown as { _db: DatabaseSync })._db
-    expect(db.prepare('SELECT COUNT(*) AS count FROM persisted_sessions').get()).toEqual({ count: 0 })
+    const db = (ctx.sessionQuery as unknown as { _db: SearchDatabase })._db
+    expect(await db.all('SELECT COUNT(*) AS count FROM persisted_sessions')).toEqual([{ count: 0 }])
     await expect(ctx.sessionQuery.searchSessions({ query: 'needle' }))
       .resolves.toMatchObject({ items: [{ header: { id: SessionId('uncommitted') } }] })
   })
@@ -1875,7 +1923,7 @@ describe('SQLite schema, cancellation, and real persistence integration', () => 
     TestPersistence.reset()
     const ctx = await liveContext()
     const internals = ctx.sessionQuery as unknown as {
-      _db: DatabaseSync
+      _db: SearchDatabase
       _ready: Promise<void>
       _ensureReady(signal: AbortSignal | undefined): Promise<void>
     }
@@ -1888,7 +1936,7 @@ describe('SQLite schema, cancellation, and real persistence integration', () => 
       readyWaitStarted.resolve(undefined)
       return pending
     })
-    const prepare = vi.spyOn(internals._db, 'prepare')
+    const prepare = vi.spyOn(internals._db, 'all')
     const reason = new Error('cancelled after readiness')
     const controller = new AbortController()
     const pending = ctx.sessionQuery.searchSessions({ query: 'needle' }, { signal: controller.signal })

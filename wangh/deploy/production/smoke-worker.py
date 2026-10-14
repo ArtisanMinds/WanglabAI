@@ -102,12 +102,14 @@ def main():
             session_id = created["sessionId"]
             renamed = rpc("session/rename", {"request": {"sessionId": session_id, "title": "隔离启动验证"}})
             assert renamed["title"] == "隔离启动验证"
-            rows = rpc("session/list", {"_request": {}})
+            rows = rpc("session/list", {"request": {}})
             assert any(row.get("id") == session_id or row.get("sessionId") == session_id for row in rows["items"])
             rpc("session/history", {"request": {"address": {"kind": "session", "sessionId": session_id}, "maxMessages": 20}})
+            searched = rpc("session/search", {"request": {"query": "隔离启动验证"}})
+            assert searched["items"] == [] and searched["hasMore"] is False
             asyncio.run(verify_stream(key))
             print(json.dumps({"worker_smoke": "passed", "boot_seconds": boot_seconds,
-                              "checks": ["entrypoint", "health", "auth", "html", "session_create", "rename", "history", "stream"]}))
+                              "checks": ["entrypoint", "health", "auth", "html", "session_create", "rename", "history", "search", "stream"]}))
         except Exception:
             print(log_path.read_text()[-18000:])
             for diagnostic in (root / "state" / "logs").glob("startup*.log"):

@@ -68,7 +68,7 @@ kind: "package-reference"
 
 ### 失败与恢复
 
-带类型的 `SessionQueryError` 失败携带稳定代码：搜索配置为关闭时 `SESSION_QUERY_SEARCH_DISABLED`；索引无法打开或对账时 `SESSION_QUERY_INDEX_FAILED`；搜索目标不存在时 `SESSION_QUERY_SESSION_NOT_FOUND`；语料库在分页之间变化时 `SESSION_QUERY_STALE_CURSOR`——请重试完整的搜索调用；游标不属于该请求时 `SESSION_QUERY_INVALID_CURSOR`。取消在同步 SQLite 调用之间被尊重；已在 JavaScript 线程上执行的语句无法被中断。
+带类型的 `SessionQueryError` 失败携带稳定代码：搜索配置为关闭时 `SESSION_QUERY_SEARCH_DISABLED`；索引无法打开或对账时 `SESSION_QUERY_INDEX_FAILED`；搜索目标不存在时 `SESSION_QUERY_SESSION_NOT_FOUND`；语料库在分页之间变化时 `SESSION_QUERY_STALE_CURSOR`——请重试完整的搜索调用；游标不属于该请求时 `SESSION_QUERY_INVALID_CURSOR`。独立 Worker 持有 SQLite，并负责文档提取与指纹计算，因此索引对账和 MATCH 不占用 Host 事件循环。取消会在语句、文档之间及提交前检查；活动事务回滚后，搜索才释放串行队列位置。单条正在执行的 SQLite 语句无法中断。关闭会等待已接纳的工作和 Worker 退出。
 
 -----
 
@@ -95,7 +95,8 @@ kind: "package-reference"
 
 | 文件 | 职责 |
 |---|---|
-| [`src/index.ts`](src/index.ts) | 服务：配置、openAt 生命周期、串行化对账、查询执行、游标 |
+| [`src/index.ts`](src/index.ts) | 服务：配置、openAt 生命周期、来源观察、串行对账与游标 |
+| [`src/database.ts`](src/database.ts)、[`src/worker.ts`](src/worker.ts) | 隔离的 SQLite 所有权、暂存文档、事务与共享取消 |
 | [`src/query.ts`](src/query.ts) | 请求规范化、参数化谓词、摘录、谓词与绑定预算 |
 | [`src/schema.ts`](src/schema.ts) | 数据库 schema、application id 归属、原地重置、仅所有者文件创建 |
 
@@ -141,7 +142,7 @@ kind: "package-reference"
 这些限制说明本包何时不合适，或何时需要特别的运维注意。它们是当前包约束，不是通用 SQLite 对比或任务积压。
 
 - **无调用方授权**——这是上下文范围内的可信服务；模型工具或 UI 必须强制执行自己的访问策略。
-- **同步查询执行**——`DatabaseSync` 在 MATCH 执行期间会阻塞 JavaScript 线程，且无法中断已运行的语句。
+- **语句取消**——SQLite 在独立 Worker 中运行；单条正在执行的语句无法中断，因此取消会等待该语句结束，再回滚事务或拒绝结果。
 - **子字符串召回取决于查询**——含汉字的查询匹配字面子字符串；其他查询使用 `unicode61`，不匹配更大 token 中的子字符串。通用字面扫描使用 `filterEvents()`。
 - **单一所有者的派生索引**——每个索引路径必须仅归一个进程中的一个服务所有；不支持外部写入者与多进程共享。
 

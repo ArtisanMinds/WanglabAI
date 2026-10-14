@@ -15,10 +15,8 @@ import type {
   SessionSearchRequest,
 } from '@deepseek-ai/dsh-session-query'
 
-/** Collision-free marker inserted before an FTS5 match by `highlight()`. */
-export const FTS_HIGHLIGHT_START = '\uFDD0'
-/** Collision-free marker inserted after an FTS5 match by `highlight()`. */
-export const FTS_HIGHLIGHT_END = '\uFDD1'
+import { FTS_HIGHLIGHT_START, FTS_HIGHLIGHT_END, sanitizeFtsText } from './fts-text.ts'
+export { FTS_HIGHLIGHT_START, FTS_HIGHLIGHT_END, sanitizeFtsText } from './fts-text.ts'
 
 /** Largest page size whose internal lookahead remains an exact SQLite integer binding. */
 export const SQLITE_MAX_PAGE_LIMIT = Number.MAX_SAFE_INTEGER - 1
@@ -226,18 +224,6 @@ export function buildEventWhere(filters: readonly SessionEventMetadataFilter[]):
  */
 export function quoteFtsData(query: string): string {
   return `"${query.replaceAll('"', '""')}"`
-}
-
-/**
- * Remove reserved marker collisions before text enters FTS5 or MATCH.
- * @param text - extracted document text or normalized caller query.
- * @returns text with reserved noncharacters mapped to replacement characters.
- */
-export function sanitizeFtsText(text: string): string {
-  return text
-    .replaceAll('\0', '\uFFFD')
-    .replaceAll(FTS_HIGHLIGHT_START, '\uFFFD')
-    .replaceAll(FTS_HIGHLIGHT_END, '\uFFFD')
 }
 
 /**

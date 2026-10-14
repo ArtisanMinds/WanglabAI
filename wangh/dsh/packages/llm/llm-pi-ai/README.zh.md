@@ -116,6 +116,8 @@ profile 的 `models` 列表会替换而非扩展路由的已安装目录；每�
 
 ### 失败与恢复
 
+OpenAI Responses 请求在收到 `response.completed` 或 `response.incomplete` 时结算，保留终止事件的 usage 与结束原因，无须等待 HTTP 响应体关闭。`response.failed` 与 `error` 仍表示失败。仅文本块完成不会结束请求；终止响应到达前的 EOF 或 JSON 截断仍是错误。
+
 pi-ai 不提供的路由需要 `api`、`baseURL` 与非空 `models` 列表；无法服务的 profile 会在写入处被拒绝，并点名路由与模型。失败携带稳定 code：无法使用的凭据以 `INVALID_CREDENTIAL` 失败并点名路由与引用，`apiKeyEnv` 引用解析为空的路由以 `MISSING_CREDENTIAL` 失败，未配置模型以 `UNKNOWN_MODEL` 失败，终止性提供方失败则区分 `QUOTA` 与暂时性 `RATE_LIMIT`。`GenerateOptions.stop` 以 `UNSUPPORTED_OPTION` 被拒绝，因为 pi-ai 的通用流式 UI 无法跨提供方保证它。
 
 上游响应流中断、`stream_read_error`（带或不带 `upstream_` 前缀）或转发失败映射为 `TRANSPORT`。服务暂时不可用、服务器过载及提供方的 `server_error` 或 `upstream_error` code 映射为 `SERVER`，即使流内错误不携带 HTTP 状态也是如此。认证、额度、限流和无效请求错误保留各自的分类。瞬时错误通过 `dsh-llm-retry` 使用路由现有的 `retryPolicy`。

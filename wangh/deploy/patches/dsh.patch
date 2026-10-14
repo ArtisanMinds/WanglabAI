@@ -19082,6 +19082,113 @@ index 9a6cb07d16..fcae2633bf 100644
          onReconnectRequested: () => {
            if (connection.rpc.open === undefined) this.streams.reconnect()
          },
+diff --git a/packages/api/gateway/tests/gateway.client.spec.ts b/packages/api/gateway/tests/gateway.client.spec.ts
+index b0c7d4f390..d0b88cee11 100644
+--- a/packages/api/gateway/tests/gateway.client.spec.ts
++++ b/packages/api/gateway/tests/gateway.client.spec.ts
+@@ -25,7 +25,7 @@ import type {
+ } from '@deepseek-ai/dsh-typert-protocol'
+ import TypertRegistry from '@deepseek-ai/dsh-typert-registry'
+ import type { ClientRemote } from '../src/client/index.ts'
+-import { apply, inject, isRemoteFailure, RemoteStream } from '../src/client/index.ts'
++import { apply, inject, isRemoteFailure, RemoteSnapshotStream, RemoteStream } from '../src/client/index.ts'
+ import {
+   ClientUplinkQueue,
+   RemoteStreamCarrierError,
+@@ -682,6 +682,93 @@ describe('Client Remote transport readiness', () => {
+     })
+   })
+ 
++  it('recovers a missed idle snapshot after carrier loss without replaying a command', async () => {
++    await withFakeWebSocket('https://harness.example', async () => {
++      vi.useFakeTimers()
++      vi.stubGlobal('__DSH_CONNECTION_RECOVERY__', {
++        backoffBaseMs: 10, backoffMaxMs: 10, generationReadyTimeoutMs: 100,
++      })
++      Object.assign(globalThis.location, { hostname: 'harness.example', search: '' })
++      const warning = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
++      const ctx = new Context()
++      const failed = vi.fn()
++      const snapshots: string[] = []
++      let control: RemoteSnapshotStream<string, never> | undefined
++      try {
++        await ctx.plugin(TypertRegistry)
++        await ctx.plugin({ inject: [], apply: applyConnection })
++        await ctx.plugin({ inject, apply })
++        await ctx.remote.$mount({ package: '@fixture/control-recovery', descriptors: [streamDescriptor()] })
++        await vi.advanceTimersByTimeAsync(0)
++        const connection = ctx.get('connection') as ConnectionHandle
++        const first = FakeWebSocket.sockets[0]!
++        const ready = (socket: FakeWebSocket): void => {
++          const events = socket.sent.map(text => parseRemoteStreamClientMessage(text))
++            .find(frame => frame.type === 'open' && frame.endpoint === '$events')
++          if (events === undefined) throw new Error('fixture expected an events stream')
++          socket.receive({
++            type: 'item', streamId: events.streamId,
++            value: { type: 'ready', clientId: 'recovery-client', host: { home: '/host' } },
++          })
++        }
++        ready(first)
++        await vi.advanceTimersByTimeAsync(0)
++        control = new RemoteSnapshotStream<string, never>(ctx.remote.$stream<string>({
++          name: 'existing-session control',
++          open: signal => ctx.remote.probe.watch('existing-session', signal),
++          ended: () => new RemoteStreamCarrierError('control carrier ended'),
++        }), {
++          name: 'existing-session control',
++          isSnapshot: (value): value is string => typeof value === 'string',
++          replace: (value) => { snapshots.push(value) },
++          update: () => { throw new Error('fixture has no control deltas') },
++          failed,
++        })
++        control.start()
++        await vi.advanceTimersByTimeAsync(0)
++        const initialControl = first.sent.map(text => parseRemoteStreamClientMessage(text))
++          .find(frame => frame.type === 'open' && frame.endpoint === 'probe/watch')
++        if (initialControl === undefined) throw new Error('fixture expected a control stream')
++        first.receive({ type: 'item', streamId: initialControl.streamId, value: 'running' })
++        await vi.advanceTimersByTimeAsync(0)
++        expect(snapshots).toEqual(['running'])
++
++        // The terminal idle update is lost; recovery needs the replacement baseline.
++        first.drop()
++        await vi.advanceTimersByTimeAsync(0)
++        expect(connection.state.getSnapshot()).toBe('connecting')
++        expect(connection.generation.getSnapshot()).toBeUndefined()
++        expect(snapshots).toEqual(['running'])
++        await vi.advanceTimersByTimeAsync(10)
++        expect(FakeWebSocket.sockets).toHaveLength(2)
++        const replacement = FakeWebSocket.sockets[1]!
++        ready(replacement)
++        await vi.advanceTimersByTimeAsync(0)
++        const restored = replacement.sent.map(text => parseRemoteStreamClientMessage(text))
++          .find(frame => frame.type === 'open' && frame.endpoint === 'probe/watch')
++        if (restored === undefined) throw new Error('fixture expected replacement control')
++        replacement.receive({ type: 'item', streamId: restored.streamId, value: 'idle' })
++        await vi.advanceTimersByTimeAsync(0)
++        expect(connection.state.getSnapshot()).toBe('connected')
++        expect(snapshots).toEqual(['running', 'idle'])
++        expect(failed).not.toHaveBeenCalled()
++        for (const socket of FakeWebSocket.sockets) {
++          const openings = socket.sent.map(text => parseRemoteStreamClientMessage(text))
++          expect(openings.map(frame => frame.type)).toEqual(['open', 'open'])
++          expect(openings.map(frame => frame.type === 'open' ? frame.endpoint : '').sort()).toEqual(['$events', 'probe/watch'])
++        }
++        expect(vi.getTimerCount()).toBe(0)
++      } finally {
++        await control?.dispose()
++        await ctx.fiber.dispose()
++        await vi.advanceTimersByTimeAsync(0)
++        warning.mockRestore()
++        vi.unstubAllGlobals()
++        vi.useRealTimers()
++      }
++    })
++  })
++
+   it('does not replace an in-process carrier when Connection retries', async () => {
+     const { client, start } = await benchFiber(
+       vi.fn<ConnectionHandle['rpc']['call']>(),
 diff --git a/packages/api/session-controller/README.i18n.yaml b/packages/api/session-controller/README.i18n.yaml
 index 0e8234975a..8077ed90fa 100644
 --- a/packages/api/session-controller/README.i18n.yaml
@@ -65017,7 +65124,7 @@ index 20e899788e..47a42c27bc 100644
    }
  
 diff --git a/packages/llm/llm-pi-ai/README.i18n.yaml b/packages/llm/llm-pi-ai/README.i18n.yaml
-index 360574b758..fe5f4ec16a 100644
+index 360574b758..087ff5deca 100644
 --- a/packages/llm/llm-pi-ai/README.i18n.yaml
 +++ b/packages/llm/llm-pi-ai/README.i18n.yaml
 @@ -9,7 +9,7 @@
@@ -65046,13 +65153,13 @@ index 360574b758..fe5f4ec16a 100644
  /deepseek-ai-dsh-llm-pi-ai/use-this-package/failures-and-recovery:
 -  en: 65bcc3b0db3f98e5
 -  zh: 3c994e74894bea52
-+  en: 3f5ffa4b5b152b6f
-+  zh: 8116d3dd4eb9b875
++  en: e9e6eb71e8a5bfe6
++  zh: c11e2d2aed329f92
  /deepseek-ai-dsh-llm-pi-ai/understand-the-implementation:
    en: 1598ac8a8bb9b6bf
    zh: fdd089c5ae7722cd
 diff --git a/packages/llm/llm-pi-ai/README.md b/packages/llm/llm-pi-ai/README.md
-index ea0adbe524..24d3ee0a61 100644
+index ea0adbe524..78d2c7cb61 100644
 --- a/packages/llm/llm-pi-ai/README.md
 +++ b/packages/llm/llm-pi-ai/README.md
 @@ -9,6 +9,8 @@ English | [中文](README.zh.md)
@@ -65073,8 +65180,12 @@ index ea0adbe524..24d3ee0a61 100644
  ### Run with reasoning and wire compatibility
  
  `reasoningEfforts` declares a model's selectable thinking levels: each key is a level selectors offer, its value the spelling dispatch sends on the wire, so `max: ultra` renames a level for a gateway with its own vocabulary. Omitting the field keeps the installed catalog entry's capability; `false` declares a non-reasoning model. `compat` switches reshape the request for endpoints pi-ai cannot recognize — which role carries the system prompt, which field caps output, how a thinking level travels — configurable per route and per model. A model neither the entry nor the installed catalog sizes takes the route's `defaultContextWindow` and `defaultMaxTokens` fallbacks.
-@@ -116,6 +120,8 @@ The plugin answers "which models can this provider serve?" for a route a configu
+@@ -114,8 +118,12 @@ The plugin answers "which models can this provider serve?" for a route a configu
  
+ ### Failures and recovery
+ 
++OpenAI Responses requests settle on `response.completed` or `response.incomplete`, retaining the terminal event's usage and finish reason without waiting for the HTTP body to close. `response.failed` and `error` remain failures. A completed text block alone does not finish the request; EOF or truncated JSON before a terminal response remains an error.
++
  A route pi-ai does not ship needs `api`, `baseURL`, and a non-empty `models` list; an unserviceable profile is refused where it is written, naming the route and model. Failures carry stable codes: a credential that cannot be used fails with `INVALID_CREDENTIAL` naming the route and reference, a route whose `apiKeyEnv` reference resolves to nothing fails with `MISSING_CREDENTIAL`, an unconfigured model fails with `UNKNOWN_MODEL`, and terminal provider failures distinguish `QUOTA` from transient `RATE_LIMIT`. `GenerateOptions.stop` is rejected with `UNSUPPORTED_OPTION` because pi-ai's common streaming UI cannot guarantee it across providers.
  
 +Interrupted upstream response streams, `stream_read_error` (with or without the `upstream_` prefix), and failures to forward them map to `TRANSPORT`. Temporary service unavailability, server overload, and provider `server_error` or `upstream_error` codes map to `SERVER` even when the streamed error carries no HTTP status. Authentication, quota, rate-limit, and invalid-request errors keep their own classifications. Transient errors use the route's existing `retryPolicy` through `dsh-llm-retry`.
@@ -65083,7 +65194,7 @@ index ea0adbe524..24d3ee0a61 100644
  
  Changing `displayName`, `apiKeyEnv`, or `baseURL` without resolving the provider's model errors still rejects the save. For example, renaming an OpenRouter route whose model `111` needs an `api` cannot be saved on its own: repair or remove that model in the same editor draft, then save the complete provider configuration. Intermediate repairs remain in the draft until the whole provider validates; other providers can be saved independently.
 diff --git a/packages/llm/llm-pi-ai/README.zh.md b/packages/llm/llm-pi-ai/README.zh.md
-index 8a72e3867b..49a6430f4b 100644
+index 8a72e3867b..1fbd10ea01 100644
 --- a/packages/llm/llm-pi-ai/README.zh.md
 +++ b/packages/llm/llm-pi-ai/README.zh.md
 @@ -98,6 +98,8 @@ pi-ai 提供登录的提供方可以通过 harness 授权 seam 登录：流程
@@ -65095,8 +65206,12 @@ index 8a72e3867b..49a6430f4b 100644
  ### 带推理（reasoning）与协议兼容运行
  
  `reasoningEfforts` 声明模型可选择的 thinking 等级：每个键都是选择器提供的等级，其值是分派时在协议中发送的拼写，因此 `max: ultra` 可以为拥有自有词汇的网关重命名等级。省略该字段时保留已安装目录条目的能力；`false` 声明非推理模型。对于 pi-ai 无法识别的端点，`compat` 开关重塑请求——哪个角色携带系统提示词、哪个字段限制输出、thinking 等级如何传递——可逐路由、逐模型配置。条目与已安装目录都没有尺寸的模型，会采用路由的 `defaultContextWindow` 与 `defaultMaxTokens` 回退值。
-@@ -116,6 +118,8 @@ profile 的 `models` 列表会替换而非扩展路由的已安装目录；每
+@@ -114,8 +116,12 @@ profile 的 `models` 列表会替换而非扩展路由的已安装目录；每
  
+ ### 失败与恢复
+ 
++OpenAI Responses 请求在收到 `response.completed` 或 `response.incomplete` 时结算，保留终止事件的 usage 与结束原因，无须等待 HTTP 响应体关闭。`response.failed` 与 `error` 仍表示失败。仅文本块完成不会结束请求；终止响应到达前的 EOF 或 JSON 截断仍是错误。
++
  pi-ai 不提供的路由需要 `api`、`baseURL` 与非空 `models` 列表；无法服务的 profile 会在写入处被拒绝，并点名路由与模型。失败携带稳定 code：无法使用的凭据以 `INVALID_CREDENTIAL` 失败并点名路由与引用，`apiKeyEnv` 引用解析为空的路由以 `MISSING_CREDENTIAL` 失败，未配置模型以 `UNKNOWN_MODEL` 失败，终止性提供方失败则区分 `QUOTA` 与暂时性 `RATE_LIMIT`。`GenerateOptions.stop` 以 `UNSUPPORTED_OPTION` 被拒绝，因为 pi-ai 的通用流式 UI 无法跨提供方保证它。
  
 +上游响应流中断、`stream_read_error`（带或不带 `upstream_` 前缀）或转发失败映射为 `TRANSPORT`。服务暂时不可用、服务器过载及提供方的 `server_error` 或 `upstream_error` code 映射为 `SERVER`，即使流内错误不携带 HTTP 状态也是如此。认证、额度、限流和无效请求错误保留各自的分类。瞬时错误通过 `dsh-llm-retry` 使用路由现有的 `retryPolicy`。
@@ -66806,6 +66921,119 @@ index 0000000000..f37adb2a9d
 +    expect(server.requests).toHaveLength(1)
 +  })
 +})
+diff --git a/packages/llm/llm-pi-ai/tests/responses-completion.spec.ts b/packages/llm/llm-pi-ai/tests/responses-completion.spec.ts
+new file mode 100644
+index 0000000000..837d2519b0
+--- /dev/null
++++ b/packages/llm/llm-pi-ai/tests/responses-completion.spec.ts
+@@ -0,0 +1,107 @@
++import { afterEach, describe, expect, it, onTestFinished } from 'vitest'
++import { Context } from '@deepseek-ai/cordis'
++import LlmRuntime from '@deepseek-ai/dsh-llm'
++import { PiAiAdapter } from '../src/adapter.ts'
++import { resolveProfiles } from '../src/config.ts'
++import { memoryAuth } from './auth-double.ts'
++import { assemble } from './assemble.ts'
++import { closeMockServers, mockServer } from './mock-server.ts'
++
++afterEach(closeMockServers)
++
++const provider = 'responses-gateway'
++const model = 'test-model'
++const message = {
++  id: 'msg-answer', type: 'message', role: 'assistant',
++  content: [{ type: 'output_text', text: 'Answer' }],
++}
++const textEvents = [
++  { type: 'response.output_item.added', output_index: 0, item: { ...message, content: [] } },
++  { type: 'response.content_part.added', output_index: 0, content_index: 0, part: { type: 'output_text', text: '' } },
++  { type: 'response.output_text.delta', output_index: 0, content_index: 0, delta: 'Answer' },
++  { type: 'response.output_item.done', output_index: 0, item: message },
++].map(event => JSON.stringify(event))
++const usage = {
++  input_tokens: 12, output_tokens: 3, total_tokens: 15,
++  input_tokens_details: { cached_tokens: 5 },
++}
++
++async function harness(baseURL: string): Promise<Context> {
++  const profiles = resolveProfiles({ [provider]: {
++    api: 'openai-responses', baseURL, streamIdleTimeoutMs: 500,
++    models: [{ id: model, contextWindow: 1000, maxTokens: 100 }],
++  } })
++  const ctx = new Context()
++  onTestFinished(async () => { await ctx.fiber.dispose() })
++  await ctx.plugin(LlmRuntime)
++  ctx.llm.registerAdapter([provider], new PiAiAdapter({
++    profiles: () => profiles, resolveApiKey: async () => 'test-key', auth: memoryAuth(),
++  }))
++  return ctx
++}
++
++describe('Responses stream settlement', () => {
++  it.each([
++    ['completed', undefined, { kind: 'stop' }],
++    ['incomplete', { reason: 'max_output_tokens' }, { kind: 'max-tokens' }],
++  ])('settles %s with exact usage before the HTTP body closes', async (status, incompleteDetails, finish) => {
++    const server = await mockServer([{ events: [...textEvents, JSON.stringify({
++      type: `response.${status}`,
++      response: { id: 'resp-answer', status, output: [message], usage, incomplete_details: incompleteDetails },
++    })], holdOpen: true }])
++    const result = await assemble(await harness(server.url), { provider, model, messages: [] })
++    expect(result.finish).toEqual(finish)
++    expect(result.message.content).toEqual([{ type: 'text', text: 'Answer' }])
++    expect(result.usage).toEqual({ inputTokens: 7, cacheReadTokens: 5, outputTokens: 3, totalTokens: 15 })
++    await server.responseClosed
++    expect(server.closedResponses).toBe(1)
++    expect(server.requests).toHaveLength(1)
++  })
++
++  it.each([
++    { type: 'response.failed', response: { status: 'failed', error: { code: 'server_error', message: 'Service unavailable' } } },
++    { type: 'error', code: 'server_error', message: 'Service unavailable' },
++  ])('settles $type as its provider error without waiting for EOF', async (terminal) => {
++    const server = await mockServer([{ events: [...textEvents, JSON.stringify(terminal)], holdOpen: true }])
++    const result = await assemble(await harness(server.url), { provider, model, messages: [] })
++    expect(result.finish).toMatchObject({ kind: 'error', failure: { code: 'SERVER' } })
++    await server.responseClosed
++    expect(server.requests).toHaveLength(1)
++  })
++
++  it('keeps streamed tool argument fragments until the completed terminal response', async () => {
++    const tool = { type: 'function_call', id: 'fc-one', call_id: 'call-one', name: 'lookup', arguments: '{"key":"value"}' }
++    const server = await mockServer([{ events: [
++      { type: 'response.output_item.added', output_index: 0, item: { ...tool, arguments: '' } },
++      { type: 'response.function_call_arguments.delta', output_index: 0, delta: '{"key":' },
++      { type: 'response.function_call_arguments.delta', output_index: 0, delta: '"value"}' },
++      { type: 'response.output_item.done', output_index: 0, item: tool },
++      { type: 'response.completed', response: { id: 'resp-tool', status: 'completed', output: [tool], usage } },
++    ].map(event => JSON.stringify(event)), holdOpen: true }])
++    const result = await assemble(await harness(server.url), { provider, model, messages: [] })
++    expect(result.finish).toEqual({ kind: 'tool-calls' })
++    expect(result.message.content).toEqual([{ type: 'tool-call', id: 'call-one|fc-one', name: 'lookup', arguments: '{"key":"value"}' }])
++    expect(result.usage).toEqual({ inputTokens: 7, cacheReadTokens: 5, outputTokens: 3, totalTokens: 15 })
++    await server.responseClosed
++    expect(server.requests).toHaveLength(1)
++  })
++
++  it.each([
++    { tail: [] },
++    { tail: ['{"type":"response.completed","response":'] },
++  ])('rejects EOF before a complete terminal response despite the completed text block: $tail', async ({ tail }) => {
++    const server = await mockServer([{ events: [...textEvents, ...tail] }])
++    const result = await assemble(await harness(server.url), { provider, model, messages: [] })
++    expect(result.finish.kind).toBe('error')
++    expect(result.usage?.outputTokens ?? 0).toBe(0)
++    expect(server.requests).toHaveLength(1)
++  })
++
++  it('keeps waiting after a completed text block until the configured stream idle timeout', async () => {
++    const server = await mockServer([{ events: textEvents, holdOpen: true }])
++    const result = await assemble(await harness(server.url), { provider, model, messages: [] })
++    expect(result.finish).toMatchObject({ kind: 'error', failure: { code: 'TIMEOUT' } })
++    await server.responseClosed
++    expect(server.requests).toHaveLength(1)
++  })
++})
 diff --git a/packages/llm/llm-pi-ai/tests/tool-argument-streaming.spec.ts b/packages/llm/llm-pi-ai/tests/tool-argument-streaming.spec.ts
 index 42d9e28a8b..288fdc78c6 100644
 --- a/packages/llm/llm-pi-ai/tests/tool-argument-streaming.spec.ts
@@ -68044,7 +68272,7 @@ index 554fdb73e9..641025ccee 100644
        expect(() => Config({ compressionLevel } as never)).toThrow()
      }
 diff --git a/packages/session-query/session-query-sqlite/README.i18n.yaml b/packages/session-query/session-query-sqlite/README.i18n.yaml
-index 4283f80008..cb8ad9be2d 100644
+index 4283f80008..3a76453a89 100644
 --- a/packages/session-query/session-query-sqlite/README.i18n.yaml
 +++ b/packages/session-query/session-query-sqlite/README.i18n.yaml
 @@ -9,8 +9,8 @@
@@ -68058,7 +68286,7 @@ index 4283f80008..cb8ad9be2d 100644
  /deepseek-ai-dsh-session-query-sqlite/table-of-contents:
    en: d152484eb41ac6b4
    zh: 09388d293f9be9cb
-@@ -24,8 +24,8 @@
+@@ -24,14 +24,14 @@
    en: 1c9d4d7e60b93c65
    zh: b55bc598768398d3
  /deepseek-ai-dsh-session-query-sqlite/use-this-package/search-behavior:
@@ -68069,9 +68297,22 @@ index 4283f80008..cb8ad9be2d 100644
  /deepseek-ai-dsh-session-query-sqlite/use-this-package/when-to-defer-or-disable-search:
    en: 8df2c14374a1f3a6
    zh: e1dd3ff73de187c4
-@@ -42,8 +42,8 @@
-   en: b3815ff8f97ba2c2
-   zh: 2955152a8f33b40a
+ /deepseek-ai-dsh-session-query-sqlite/use-this-package/failures-and-recovery:
+-  en: 2baafe3969855b2a
+-  zh: 2781c97457191214
++  en: e70c83b3c16b4fd1
++  zh: 5d0e6bd2ab350f40
+ /deepseek-ai-dsh-session-query-sqlite/understand-the-implementation:
+   en: 1b4ba96f994a361d
+   zh: 50148b7af190aa0c
+@@ -39,11 +39,11 @@
+   en: 97d8f71fda5ed9b6
+   zh: fe1d0bd886dc2437
+ /deepseek-ai-dsh-session-query-sqlite/understand-the-implementation/source-map:
+-  en: b3815ff8f97ba2c2
+-  zh: 2955152a8f33b40a
++  en: 8f103d9706817f56
++  zh: 266d3dc91f061ff8
  /deepseek-ai-dsh-session-query-sqlite/understand-the-implementation/index-lifecycle:
 -  en: 3a99cf9f8f64ec0e
 -  zh: 40585b4764282881
@@ -68086,13 +68327,13 @@ index 4283f80008..cb8ad9be2d 100644
  /deepseek-ai-dsh-session-query-sqlite/known-limitations-and-deferred-work:
 -  en: 9be1b4a66f06c413
 -  zh: 39b29034f3cc08b1
-+  en: 75db0a61f0044eac
-+  zh: ee63fcf444a37538
++  en: 9a26f8827e20c305
++  zh: b80ebf105c23ebb0
  /deepseek-ai-dsh-session-query-sqlite/known-limitations-and-deferred-work/dev-note:
    en: d2f0d68fe29fb750
    zh: 323d21ee73a9e3f6
 diff --git a/packages/session-query/session-query-sqlite/README.md b/packages/session-query/session-query-sqlite/README.md
-index 570af4d43f..236ec67836 100644
+index 570af4d43f..ef79b49646 100644
 --- a/packages/session-query/session-query-sqlite/README.md
 +++ b/packages/session-query/session-query-sqlite/README.md
 @@ -9,7 +9,7 @@ English | [中文](README.zh.md)
@@ -68118,7 +68359,24 @@ index 570af4d43f..236ec67836 100644
  
  ### When to defer or disable search
  
-@@ -101,7 +101,7 @@ The design history lives in the [SQLite FTS5 session search note](../../../.agen
+@@ -68,7 +68,7 @@ With `openAt: first-search`, the service activates without importing `node:sqlit
+ 
+ ### Failures and recovery
+ 
+-Typed `SessionQueryError` failures carry stable codes: `SESSION_QUERY_SEARCH_DISABLED` when search is configured off; `SESSION_QUERY_INDEX_FAILED` when the index cannot open or reconcile; `SESSION_QUERY_SESSION_NOT_FOUND` when a search target is absent; `SESSION_QUERY_STALE_CURSOR` when the corpus changed between pages — retry the complete search call; and `SESSION_QUERY_INVALID_CURSOR` for a cursor that does not belong to this request. Cancellation is honored between synchronous SQLite calls; a statement already executing on the JavaScript thread cannot be interrupted.
++Typed `SessionQueryError` failures carry stable codes: `SESSION_QUERY_SEARCH_DISABLED` when search is configured off; `SESSION_QUERY_INDEX_FAILED` when the index cannot open or reconcile; `SESSION_QUERY_SESSION_NOT_FOUND` when a search target is absent; `SESSION_QUERY_STALE_CURSOR` when the corpus changed between pages — retry the complete search call; and `SESSION_QUERY_INVALID_CURSOR` for a cursor that does not belong to this request. A dedicated Worker owns SQLite, document extraction, and fingerprint computation, so reconciliation and MATCH do not occupy the Host event loop. Cancellation is checked between statements and documents and before commit; an active transaction rolls back before the search releases its queue position. An individual SQLite statement cannot be interrupted. Closing waits for accepted work and Worker exit.
+ 
+ -----
+ 
+@@ -95,13 +95,14 @@ The design history lives in the [SQLite FTS5 session search note](../../../.agen
+ 
+ | File | Role |
+ |---|---|
+-| [`src/index.ts`](src/index.ts) | Service: config, openAt lifecycle, serialized reconciliation, query execution, cursors |
++| [`src/index.ts`](src/index.ts) | Service: config, openAt lifecycle, source observation, serialized reconciliation, cursors |
++| [`src/database.ts`](src/database.ts), [`src/worker.ts`](src/worker.ts) | Isolated SQLite ownership, staged documents, transactions, and shared cancellation |
+ | [`src/query.ts`](src/query.ts) | Request normalization, parameterized predicates, snippets, predicate and binding budgets |
+ | [`src/schema.ts`](src/schema.ts) | Database schema, application-id ownership, in-place reset, owner-only file creation |
  
  ### Index lifecycle
  
@@ -68127,17 +68385,19 @@ index 570af4d43f..236ec67836 100644
  
  ### Schema ownership
  
-@@ -142,7 +142,7 @@ These limits define when this package is a poor fit or needs special operational
+@@ -141,8 +142,8 @@ None; this package neither assembles nor sends a provider request.
+ These limits define when this package is a poor fit or needs special operational care. They are current package constraints, not a general SQLite comparison or a task backlog.
  
  - **No caller authorization** — this is a trusted context-wide service; a model tool or UI must enforce its own access policy.
- - **Synchronous query execution** — `DatabaseSync` blocks the JavaScript thread during MATCH execution and cannot interrupt a statement already running.
+-- **Synchronous query execution** — `DatabaseSync` blocks the JavaScript thread during MATCH execution and cannot interrupt a statement already running.
 -- **Token recall, not arbitrary substrings** — the `unicode61` tokenizer does not match substrings inside a larger token; use `filterEvents()` for literal scans.
++- **Statement cancellation** — SQLite runs in a dedicated Worker; a running statement cannot be interrupted, so cancellation waits for that statement to finish before rollback or result rejection.
 +- **Substring recall depends on the query** — queries containing Han characters match literal substrings; other queries use `unicode61` and do not match substrings inside a larger token. Use `filterEvents()` for general literal scans.
  - **Single-owner derived index** — one service in one process must own each index path; external writers and multi-process sharing are unsupported.
  
  <a id="dev-note"></a>
 diff --git a/packages/session-query/session-query-sqlite/README.zh.md b/packages/session-query/session-query-sqlite/README.zh.md
-index 32055370e8..933effd537 100644
+index 32055370e8..4e3e1ca664 100644
 --- a/packages/session-query/session-query-sqlite/README.zh.md
 +++ b/packages/session-query/session-query-sqlite/README.zh.md
 @@ -9,7 +9,7 @@ kind: "package-reference"
@@ -68163,7 +68423,24 @@ index 32055370e8..933effd537 100644
  
  ### 何时推迟或关闭搜索
  
-@@ -101,7 +101,7 @@ kind: "package-reference"
+@@ -68,7 +68,7 @@ kind: "package-reference"
+ 
+ ### 失败与恢复
+ 
+-带类型的 `SessionQueryError` 失败携带稳定代码：搜索配置为关闭时 `SESSION_QUERY_SEARCH_DISABLED`；索引无法打开或对账时 `SESSION_QUERY_INDEX_FAILED`；搜索目标不存在时 `SESSION_QUERY_SESSION_NOT_FOUND`；语料库在分页之间变化时 `SESSION_QUERY_STALE_CURSOR`——请重试完整的搜索调用；游标不属于该请求时 `SESSION_QUERY_INVALID_CURSOR`。取消在同步 SQLite 调用之间被尊重；已在 JavaScript 线程上执行的语句无法被中断。
++带类型的 `SessionQueryError` 失败携带稳定代码：搜索配置为关闭时 `SESSION_QUERY_SEARCH_DISABLED`；索引无法打开或对账时 `SESSION_QUERY_INDEX_FAILED`；搜索目标不存在时 `SESSION_QUERY_SESSION_NOT_FOUND`；语料库在分页之间变化时 `SESSION_QUERY_STALE_CURSOR`——请重试完整的搜索调用；游标不属于该请求时 `SESSION_QUERY_INVALID_CURSOR`。独立 Worker 持有 SQLite，并负责文档提取与指纹计算，因此索引对账和 MATCH 不占用 Host 事件循环。取消会在语句、文档之间及提交前检查；活动事务回滚后，搜索才释放串行队列位置。单条正在执行的 SQLite 语句无法中断。关闭会等待已接纳的工作和 Worker 退出。
+ 
+ -----
+ 
+@@ -95,13 +95,14 @@ kind: "package-reference"
+ 
+ | 文件 | 职责 |
+ |---|---|
+-| [`src/index.ts`](src/index.ts) | 服务：配置、openAt 生命周期、串行化对账、查询执行、游标 |
++| [`src/index.ts`](src/index.ts) | 服务：配置、openAt 生命周期、来源观察、串行对账与游标 |
++| [`src/database.ts`](src/database.ts)、[`src/worker.ts`](src/worker.ts) | 隔离的 SQLite 所有权、暂存文档、事务与共享取消 |
+ | [`src/query.ts`](src/query.ts) | 请求规范化、参数化谓词、摘录、谓词与绑定预算 |
+ | [`src/schema.ts`](src/schema.ts) | 数据库 schema、application id 归属、原地重置、仅所有者文件创建 |
  
  ### 索引生命周期
  
@@ -68172,20 +68449,237 @@ index 32055370e8..933effd537 100644
  
  ### Schema 归属
  
-@@ -142,7 +142,7 @@ kind: "package-reference"
+@@ -141,8 +142,8 @@ kind: "package-reference"
+ 这些限制说明本包何时不合适，或何时需要特别的运维注意。它们是当前包约束，不是通用 SQLite 对比或任务积压。
  
  - **无调用方授权**——这是上下文范围内的可信服务；模型工具或 UI 必须强制执行自己的访问策略。
- - **同步查询执行**——`DatabaseSync` 在 MATCH 执行期间会阻塞 JavaScript 线程，且无法中断已运行的语句。
+-- **同步查询执行**——`DatabaseSync` 在 MATCH 执行期间会阻塞 JavaScript 线程，且无法中断已运行的语句。
 -- **Token 召回，而非任意子字符串**——`unicode61` tokenizer 不会匹配更大 token 中的子字符串；对字面扫描使用 `filterEvents()`。
++- **语句取消**——SQLite 在独立 Worker 中运行；单条正在执行的语句无法中断，因此取消会等待该语句结束，再回滚事务或拒绝结果。
 +- **子字符串召回取决于查询**——含汉字的查询匹配字面子字符串；其他查询使用 `unicode61`，不匹配更大 token 中的子字符串。通用字面扫描使用 `filterEvents()`。
  - **单一所有者的派生索引**——每个索引路径必须仅归一个进程中的一个服务所有；不支持外部写入者与多进程共享。
  
  <a id="dev-note"></a>
+diff --git a/packages/session-query/session-query-sqlite/package.json b/packages/session-query/session-query-sqlite/package.json
+index 158957833b..be26e542e0 100644
+--- a/packages/session-query/session-query-sqlite/package.json
++++ b/packages/session-query/session-query-sqlite/package.json
+@@ -23,6 +23,7 @@
+   },
+   "files": [
+     "lib/index.js",
++    "lib/worker.cjs",
+     "lib/types/**/*.d.ts"
+   ],
+   "license": "MIT",
+diff --git a/packages/session-query/session-query-sqlite/src/database.ts b/packages/session-query/session-query-sqlite/src/database.ts
+new file mode 100644
+index 0000000000..10285a00dd
+--- /dev/null
++++ b/packages/session-query/session-query-sqlite/src/database.ts
+@@ -0,0 +1,153 @@
++/** Asynchronous ownership of the isolated search database and staged documents. */
++import { Worker } from 'node:worker_threads'
++import type { SessionEvent, SessionHeader, SessionLogOffset } from '@deepseek-ai/dsh-session'
++import { SessionQueryError } from '@deepseek-ai/dsh-session-query'
++import type { SessionQueryErrorCode } from '@deepseek-ai/dsh-session-query'
++import type { JournalMode } from './schema.ts'
++
++/** Detached metadata identifying documents retained inside the database Worker. */
++export interface ObservedSession {
++  header: SessionHeader
++  inheritedEventCount: SessionLogOffset
++  fingerprint: string
++  token: number
++}
++
++/** One atomic replacement of persistent and connection-local index rows. */
++export interface IndexChanges {
++  persistentDeletes: string[]
++  persistentChanges: Array<{ entry: ObservedSession; revision: string; generation: number }>
++  liveDeletes: string[]
++  liveChanges: Array<{ entry: ObservedSession; generation: number; persisted: boolean }>
++  mainGeneration?: number
++}
++
++/** Commands accepted only by this package's database Worker. */
++export type DatabaseCommand =
++  | { kind: 'all'; sql: string; bindings: Array<string | number> }
++  | { kind: 'exec'; sql: string }
++  | { kind: 'observe'; header: SessionHeader; inheritedEventCount: SessionLogOffset; events: readonly SessionEvent[] }
++  | { kind: 'reconcile'; changes: IndexChanges }
++  | { kind: 'clear' }
++  | { kind: 'close' }
++
++/** Cancellation is shared so synchronous Worker loops can observe it without an event-loop turn. */
++export interface DatabaseRequest {
++  id: number
++  command: DatabaseCommand
++  cancellation: SharedArrayBuffer
++}
++
++/** Settled database operation, including rollback before a cancellation failure. */
++export type DatabaseReply =
++  | { id: number; ok: true; value: unknown }
++  | { id: number; ok: false; message: string; code?: SessionQueryErrorCode }
++
++/** One Worker owns the SQLite handle for its full service lifetime. */
++export class SearchDatabase {
++  private readonly worker: Worker
++  private readonly pending = new Map<number, { resolve(value: unknown): void; reject(error: Error): void; cleanup(): void }>()
++  private sequence = 0
++  private failure: Error | undefined
++
++  /** @param path - disposable derived database path. @param journalMode - configured SQLite journal mode. */
++  constructor(path: string, journalMode: JournalMode) {
++    const workerData = { path, journalMode }
++    if (import.meta.url.endsWith('.ts')) {
++      const entry = new URL('./worker.ts', import.meta.url)
++      const bootstrap = [
++        `import { register as registerEsm } from ${JSON.stringify(import.meta.resolve('tsx/esm/api'))}`,
++        `import { register as registerCjs } from ${JSON.stringify(import.meta.resolve('tsx/cjs/api'))}`,
++        'registerCjs()', 'registerEsm()',
++        `await import(${JSON.stringify(entry.href)})`,
++      ].join('\n')
++      this.worker = new Worker(new URL(`data:text/javascript,${encodeURIComponent(bootstrap)}`), { workerData, execArgv: [] })
++    } else {
++      this.worker = new Worker(new URL('./worker.cjs', import.meta.url), { workerData, execArgv: [] })
++    }
++    this.worker.on('message', (value: unknown) => { this.receive(value) })
++    this.worker.on('error', (error) => { this.fail(error) })
++    this.worker.on('exit', (code) => { this.fail(new Error(`session-search Worker exited (code ${code})`)) })
++    this.worker.unref()
++  }
++
++  /**
++   * Read detached rows without running SQLite on the Host event loop.
++   * @param sql - package-owned read statement.
++   * @param bindings - positional values.
++   * @param signal - operation cancellation.
++   * @returns detached result rows.
++   */
++  async all<T>(sql: string, bindings: Array<string | number> = [], signal?: AbortSignal): Promise<T[]> {
++    const rows = await this.request({ kind: 'all', sql, bindings }, signal)
++    if (!Array.isArray(rows)) throw new Error('session-search Worker returned invalid result rows')
++    return rows as T[]
++  }
++
++  /**
++   * Dispatch one operation and await its transaction or cancellation settlement.
++   * @param command - package-owned database operation.
++   * @param signal - cancellation observed before transaction commit.
++   * @returns the Worker result after settlement.
++   */
++  request(command: DatabaseCommand, signal?: AbortSignal): Promise<unknown> {
++    if (this.failure !== undefined) return Promise.reject(this.failure)
++    if (signal?.aborted) return Promise.reject(new SessionQueryError('session-search aborted', 'SESSION_QUERY_ABORTED'))
++    const cancellation = new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT)
++    const flag = new Int32Array(cancellation)
++    const abort = (): void => { Atomics.store(flag, 0, 1) }
++    const id = ++this.sequence
++    const result = new Promise<unknown>((resolve, reject) => {
++      this.pending.set(id, { resolve, reject, cleanup: () => { signal?.removeEventListener('abort', abort) } })
++      signal?.addEventListener('abort', abort, { once: true })
++      this.worker.ref()
++      try {
++        this.worker.postMessage({ id, command, cancellation } satisfies DatabaseRequest)
++      } catch (error: unknown) {
++        this.fail(error instanceof Error ? error : new Error('session-search Worker dispatch failed', { cause: error }))
++      }
++    })
++    return result
++  }
++
++  /** Stop the database owner. @returns completion after the database handle and Worker have stopped. */
++  async close(): Promise<void> {
++    try {
++      if (this.failure === undefined) await this.request({ kind: 'close' })
++    } finally {
++      await this.worker.terminate()
++    }
++  }
++
++  /** Release observations without inheriting a cancelled search signal. @returns completion after staged documents are released. */
++  async discardObservations(): Promise<void> {
++    if (this.failure === undefined) await this.request({ kind: 'clear' })
++  }
++
++  private receive(value: unknown): void {
++    if (typeof value !== 'object' || value === null
++      || typeof (value as { id?: unknown }).id !== 'number'
++      || typeof (value as { ok?: unknown }).ok !== 'boolean') {
++      this.fail(new Error('session-search Worker returned an invalid response'))
++      return
++    }
++    const reply = value as DatabaseReply
++    const pending = this.pending.get(reply.id)
++    if (pending === undefined) {
++      this.fail(new Error('session-search Worker returned an unknown operation'))
++      return
++    }
++    this.pending.delete(reply.id)
++    pending.cleanup()
++    if (reply.ok) pending.resolve(reply.value)
++    else pending.reject(new SessionQueryError(reply.message, reply.code ?? 'SESSION_QUERY_INDEX_FAILED'))
++    if (this.pending.size === 0) this.worker.unref()
++  }
++
++  private fail(error: Error): void {
++    this.failure ??= error
++    for (const pending of this.pending.values()) { pending.cleanup(); pending.reject(this.failure) }
++    this.pending.clear()
++    this.worker.unref()
++  }
++}
+diff --git a/packages/session-query/session-query-sqlite/src/fts-text.ts b/packages/session-query/session-query-sqlite/src/fts-text.ts
+new file mode 100644
+index 0000000000..b17612eabc
+--- /dev/null
++++ b/packages/session-query/session-query-sqlite/src/fts-text.ts
+@@ -0,0 +1,18 @@
++/** Shared text boundaries for indexed documents and literal FTS5 queries. */
++
++/** Collision-free marker inserted before an FTS5 match by `highlight()`. */
++export const FTS_HIGHLIGHT_START = '\uFDD0'
++/** Collision-free marker inserted after an FTS5 match by `highlight()`. */
++export const FTS_HIGHLIGHT_END = '\uFDD1'
++
++/**
++ * Remove reserved marker collisions before text enters FTS5 or MATCH.
++ * @param text - extracted document text or normalized caller query.
++ * @returns text with reserved noncharacters mapped to replacement characters.
++ */
++export function sanitizeFtsText(text: string): string {
++  return text
++    .replaceAll('\0', '\uFFFD')
++    .replaceAll(FTS_HIGHLIGHT_START, '\uFFFD')
++    .replaceAll(FTS_HIGHLIGHT_END, '\uFFFD')
++}
 diff --git a/packages/session-query/session-query-sqlite/src/index.ts b/packages/session-query/session-query-sqlite/src/index.ts
-index 7c95afa28d..8f88dc1812 100644
+index 7c95afa28d..2788869a79 100644
 --- a/packages/session-query/session-query-sqlite/src/index.ts
 +++ b/packages/session-query/session-query-sqlite/src/index.ts
-@@ -31,6 +31,7 @@ import type {
+@@ -4,9 +4,8 @@
+  * @module @deepseek-ai/dsh-session-query-sqlite
+  */
+ 
+-import { createHash, randomUUID } from 'node:crypto'
++import { randomUUID } from 'node:crypto'
+ import { SESSION_FORMAT_VERSION, SessionSeq } from '@deepseek-ai/dsh-session'
+-import type { DatabaseSync } from 'node:sqlite'
+ import { Context, Service, type Fiber } from '@deepseek-ai/cordis'
+ import z from '@deepseek-ai/schemastery'
+ import type { Session, SessionEvent, SessionHeader, SessionId, SessionLogOffset } from '@deepseek-ai/dsh-session'
+@@ -22,15 +21,14 @@ import SessionQueryEngine, {
+   SessionQueryError,
+   SessionSearchCursor,
+   assertSessionHeadersCompatible,
+-  buildSessionEventSearchDocuments,
+   readColdSessionLog,
+ } from '@deepseek-ai/dsh-session-query'
+ import type {
+   Config as SessionQueryConfig,
+-  SessionEventSearchDocument,
    SessionEventSearchHit,
    SessionEventSearchPage,
    SessionEventSearchRequest,
@@ -68193,7 +68687,49 @@ index 7c95afa28d..8f88dc1812 100644
    SessionSearchExecContext,
    SessionSearchHit,
    SessionSearchCursor as SessionSearchCursorValue,
-@@ -274,7 +275,7 @@ export class SqliteSessionQueryEngine extends SessionQueryEngine {
+@@ -39,8 +37,9 @@ import type {
+ } from '@deepseek-ai/dsh-session-query'
+ import {
+   type JournalMode,
+-  openSearchDatabase,
+ } from './schema.ts'
++import { SearchDatabase } from './database.ts'
++import type { ObservedSession } from './database.ts'
+ import {
+   type NormalizedEventRequest,
+   type NormalizedSessionRequest,
+@@ -55,7 +54,6 @@ import {
+   normalizeSessionRequest,
+   quoteFtsData,
+   requestFingerprint,
+-  sanitizeFtsText,
+   SQLITE_MAX_PAGE_LIMIT,
+ } from './query.ts'
+ 
+@@ -130,13 +128,6 @@ interface ResolvedConfig {
+   preparedSessionCacheSize: number
+ }
+ 
+-interface ObservedSession {
+-  header: SessionHeader
+-  inheritedEventCount: SessionLogOffset
+-  documents: SessionEventSearchDocument[]
+-  fingerprint: string
+-}
+-
+ interface ObservedPersistedSession {
+   header: SessionHeader
+   revision: SessionPersistenceRevision
+@@ -228,7 +219,7 @@ export class SqliteSessionQueryEngine extends SessionQueryEngine {
+ 
+   private readonly _instance = randomUUID()
+   private _ready: Promise<void> | undefined
+-  private _db: DatabaseSync | undefined
++  private _db: SearchDatabase | undefined
+   private _persistenceBinding: PersistenceBinding = { identity: Symbol() }
+   private _lastPersistenceIdentity: symbol | undefined
+   private _persistenceEpoch = 0
+@@ -274,14 +265,14 @@ export class SqliteSessionQueryEngine extends SessionQueryEngine {
      const signal = exec?.signal
      return this._serialized(signal, async () => {
        await this._ensureReady(signal)
@@ -68202,16 +68738,65 @@ index 7c95afa28d..8f88dc1812 100644
        assertNotAborted(signal)
        const generation = String(this._globalGeneration)
        const fingerprint = requestFingerprint(normalized)
-@@ -302,7 +303,7 @@ export class SqliteSessionQueryEngine extends SessionQueryEngine {
+       const offset = normalized.cursor === undefined
+         ? 0
+         : decodeCursor(normalized.cursor, this._instance, 'sessions', fingerprint, generation)
+-      const rows = this._querySessions(normalized, offset, persistenceBinding)
++      const rows = await this._querySessions(normalized, offset, persistenceBinding, signal)
+       return page(rows, normalized.limit, row => this._sessionHit(row), cursorOffset => encodeCursor({
+         version: 1,
+         instance: this._instance,
+@@ -302,14 +293,14 @@ export class SqliteSessionQueryEngine extends SessionQueryEngine {
      const signal = exec?.signal
      return this._serialized(signal, async () => {
        await this._ensureReady(signal)
 -      const persistenceBinding = await this._reconcile(signal)
 +      const persistenceBinding = await this._reconcile(signal, new Set([normalized.sessionId]))
        assertNotAborted(signal)
-       const target = this._targetObservation(normalized.sessionId, persistenceBinding)
+-      const target = this._targetObservation(normalized.sessionId, persistenceBinding)
++      const target = await this._targetObservation(normalized.sessionId, persistenceBinding, signal)
        const fingerprint = requestFingerprint(normalized)
-@@ -404,7 +405,7 @@ export class SqliteSessionQueryEngine extends SessionQueryEngine {
+       const offset = normalized.cursor === undefined
+         ? 0
+         : decodeCursor(normalized.cursor, this._instance, 'events', fingerprint, target.generation)
+-      const rows = this._queryEvents(normalized, offset, persistenceBinding)
++      const rows = await this._queryEvents(normalized, offset, persistenceBinding, signal)
+       return {
+         session: target.header,
+         ...page(rows, normalized.limit, row => this._eventHit(row), cursorOffset => encodeCursor({
+@@ -353,17 +344,15 @@ export class SqliteSessionQueryEngine extends SessionQueryEngine {
+         // Opening already closed a partially-created handle; disposal only waits.
+       }
+     }
+-    this._db?.close()
++    await this._db?.close()
+     this._db = undefined
+   }
+ 
+   private async _open(): Promise<void> {
+-    this._db = await openSearchDatabase(this.config.path, this.config.journalMode)
+-    const state = this._db.prepare(
+-      'SELECT global_generation FROM search_state WHERE singleton = 1',
+-    ).get() as { global_generation: number }
+-    this._globalGeneration = state.global_generation
+-    this._localGeneration = state.global_generation
++    this._db = new SearchDatabase(this.config.path, this.config.journalMode)
++    const generation = await this._mainGeneration()
++    this._globalGeneration = generation
++    this._localGeneration = generation
+   }
+ 
+   private async _ensureReady(signal: AbortSignal | undefined): Promise<void> {
+@@ -400,43 +389,51 @@ export class SqliteSessionQueryEngine extends SessionQueryEngine {
+       assertNotAborted(signal)
+       return await operation()
+     } finally {
+-      release()
++      try {
++        await this._db?.discardObservations()
++      } finally {
++        release()
++      }
      }
    }
  
@@ -68219,9 +68804,19 @@ index 7c95afa28d..8f88dc1812 100644
 +  private async _reconcile(signal: AbortSignal | undefined, sessionIds?: ReadonlySet<SessionId>): Promise<PersistenceBinding> {
      assertNotAborted(signal)
      const db = this._requireDb()
-     const persistedRows = db.prepare(
-@@ -415,22 +416,25 @@ export class SqliteSessionQueryEngine extends SessionQueryEngine {
-     ).all() as unknown as IndexedLiveRow[]
+-    const persistedRows = db.prepare(
+-      'SELECT id, revision, generation FROM persisted_sessions',
+-    ).all() as unknown as IndexedPersistedRow[]
+-    const liveRows = db.prepare(
+-      'SELECT id, fingerprint, persisted, generation FROM temp.live_sessions',
+-    ).all() as unknown as IndexedLiveRow[]
++    await db.request({ kind: 'clear' }, signal)
++    const persistedRows = await db.all<IndexedPersistedRow>(
++      'SELECT id, revision, generation FROM persisted_sessions', [], signal,
++    )
++    const liveRows = await db.all<IndexedLiveRow>(
++      'SELECT id, fingerprint, persisted, generation FROM temp.live_sessions', [], signal,
++    )
      const persistedById = new Map(persistedRows.map(row => [row.id as SessionId, row]))
      const liveById = new Map(liveRows.map(row => [row.id as SessionId, row]))
 -    const observation = await this._observeStable(persistedById, signal)
@@ -68253,13 +68848,76 @@ index 7c95afa28d..8f88dc1812 100644
      const hasWrites = persistentChanges.length > 0
        || persistentDeletes.length > 0
        || liveChanges.length > 0
-@@ -495,19 +499,20 @@ export class SqliteSessionQueryEngine extends SessionQueryEngine {
+       || liveDeletes.length > 0
+ 
+-    let nextMainGeneration = this._mainGeneration()
++    let nextMainGeneration = await this._mainGeneration(signal)
+     let nextLocalGeneration = this._localGeneration
+     if (persistentChanges.length > 0 || persistentDeletes.length > 0) nextMainGeneration += 1
+     const liveReplacements = liveChanges.map((entry) => {
+@@ -449,40 +446,26 @@ export class SqliteSessionQueryEngine extends SessionQueryEngine {
+     })
+ 
+     if (hasWrites) {
+-      let began = false
+       try {
+-        db.exec('BEGIN IMMEDIATE')
+-        began = true
+-        for (const row of persistentDeletes) this._deleteSession('persisted', row.id as SessionId)
+-        for (const entry of persistentChanges) {
+-          /* v8 ignore next -- observation loads every entry whose revision differs */
+-          if (entry.loaded === undefined) throw new Error(`missing loaded revision for session "${entry.header.id}"`)
+-          this._replacePersistedSession(entry.loaded, entry.revision, nextMainGeneration)
+-        }
+-        if (persistentChanges.length > 0 || persistentDeletes.length > 0) {
+-          db.prepare('UPDATE search_state SET global_generation = ? WHERE singleton = 1').run(nextMainGeneration)
+-        }
+-        for (const row of liveDeletes) this._deleteSession('live', row.id as SessionId)
+-        for (const { entry, generation, persisted } of liveReplacements) {
+-          this._replaceLiveSession(entry, generation, persisted)
+-        }
+-        db.exec('COMMIT')
++        await db.request({ kind: 'reconcile', changes: {
++          persistentDeletes: persistentDeletes.map(row => row.id),
++          persistentChanges: persistentChanges.map((entry) => {
++            if (entry.loaded === undefined) throw new Error(`missing loaded revision for session "${entry.header.id}"`)
++            return { entry: entry.loaded, revision: entry.revision, generation: nextMainGeneration }
++          }),
++          liveDeletes: liveDeletes.map(row => row.id),
++          liveChanges: liveReplacements,
++          ...persistentChanges.length > 0 || persistentDeletes.length > 0 ? { mainGeneration: nextMainGeneration } : {},
++        } }, signal)
+       } catch (error: unknown) {
+-        /* v8 ignore next -- a BEGIN failure has no transaction to roll back; the common wrapper still reports it. */
+-        if (began) {
+-          /* v8 ignore next 5 -- ROLLBACK failure requires a SQLite double fault; the original failure remains actionable. */
+-          try {
+-            db.exec('ROLLBACK')
+-          } catch {
+-            // The original SQLite failure remains the actionable cause.
+-          }
+-        }
++        if (isAbort(error)) throw error
+         throw new SessionQueryError(
+           `session-search reconciliation failed: ${errorMessage(error)}`,
+-          'SESSION_QUERY_INDEX_FAILED',
+-          { cause: error },
++          'SESSION_QUERY_INDEX_FAILED', { cause: error },
+         )
+       }
++    } else {
++      await db.request({ kind: 'clear' }, signal)
+     }
+ 
+     if (hasWrites || pointerChanged) this._globalGeneration += 1
+@@ -495,19 +478,21 @@ export class SqliteSessionQueryEngine extends SessionQueryEngine {
    private async _observeStable(
      indexed: ReadonlyMap<SessionId, IndexedPersistedRow>,
      signal: AbortSignal | undefined,
 +    sessionIds?: ReadonlySet<SessionId>,
    ): Promise<Observation> {
      for (let attempt = 0; attempt < STABLE_OBSERVATION_ATTEMPTS; attempt += 1) {
++      await this._requireDb().discardObservations()
        assertNotAborted(signal)
        const persistenceBinding = this._persistenceBinding
        const persistence = persistenceBinding.service
@@ -68279,8 +68937,12 @@ index 7c95afa28d..8f88dc1812 100644
            assertNotAborted(signal)
            persisted = materializePersistenceSnapshots(before)
            for (const entry of persisted.values()) {
-@@ -525,7 +530,7 @@ export class SqliteSessionQueryEngine extends SessionQueryEngine {
-             entry.loaded = observeSession(loaded.header, loaded.inheritedEventCount, loaded.events)
+@@ -522,10 +507,10 @@ export class SqliteSessionQueryEngine extends SessionQueryEngine {
+             const loaded = await readColdSessionLog(persistence, entry.header.id, signal)
+             assertNotAborted(signal)
+             assertSessionHeadersCompatible(entry.header, loaded.header)
+-            entry.loaded = observeSession(loaded.header, loaded.inheritedEventCount, loaded.events)
++            entry.loaded = await this._observeSession(loaded.header, loaded.inheritedEventCount, loaded.events, signal)
            }
            assertNotAborted(signal)
 -          const afterSnapshots = await persistence.list(listOptions)
@@ -68288,26 +68950,45 @@ index 7c95afa28d..8f88dc1812 100644
            assertNotAborted(signal)
            const after = materializePersistenceSnapshots(afterSnapshots)
            if (!samePersistenceSnapshots(persisted, after)) continue
-@@ -546,13 +551,14 @@ export class SqliteSessionQueryEngine extends SessionQueryEngine {
+@@ -546,13 +531,16 @@ export class SqliteSessionQueryEngine extends SessionQueryEngine {
          }
        }
        const live = new Map<SessionId, ObservedSession>()
 -      for (const session of this.ctx.sessions.list()) {
+-        const observed = observeLive(session)
 +      for (const session of scopedLive()) {
-         const observed = observeLive(session)
++        // oxlint-disable-next-line typescript/no-deprecated -- Existing Session history read retained across Worker isolation.
++        const observed = await this._observeSession(session.header, session.inheritedEventCount, session.snapshotEvents(), signal)
          const durable = persisted.get(session.id)
          if (durable !== undefined) assertSessionHeadersCompatible(observed.header, durable.header)
          live.set(session.id, observed)
        }
-       if (!sameSessionIds(initiallyLive, live)) continue
+-      if (!sameSessionIds(initiallyLive, live)) continue
++      if (!sameSessionIds(initiallyLive, live)
++        || !sameSessionIds(new Set(scopedLive().map(session => session.id)), live)) continue
 +      if (this._persistenceBinding !== persistenceBinding) continue
        return { persistenceBinding, persisted, live }
      }
      throw new SessionQueryError(
-@@ -561,6 +567,34 @@ export class SqliteSessionQueryEngine extends SessionQueryEngine {
+@@ -561,108 +549,69 @@ export class SqliteSessionQueryEngine extends SessionQueryEngine {
      )
    }
  
+-  private _mainGeneration(): number {
+-    const row = this._requireDb().prepare(
+-      'SELECT global_generation FROM search_state WHERE singleton = 1',
+-    ).get() as { global_generation: number }
+-    return row.global_generation
+-  }
+-
+-  private _deleteSession(source: 'persisted' | 'live', id: SessionId): void {
+-    const db = this._requireDb()
+-    if (source === 'persisted') {
+-      db.prepare('DELETE FROM persisted_docs WHERE session_id = ?').run(id)
+-      db.prepare('DELETE FROM persisted_sessions WHERE id = ?').run(id)
+-    } else {
+-      db.prepare('DELETE FROM temp.live_docs WHERE session_id = ?').run(id)
+-      db.prepare('DELETE FROM temp.live_sessions WHERE id = ?').run(id)
 +  private async _persistenceSnapshots(
 +    persistence: SessionPersistence,
 +    sessionIds: ReadonlySet<SessionId> | undefined,
@@ -68320,7 +69001,7 @@ index 7c95afa28d..8f88dc1812 100644
 +    for (let offset = 0; offset < ids.length; offset += this.config.persistedReadConcurrency) {
 +      assertNotAborted(signal)
 +      const batch = await Promise.allSettled(ids.slice(offset, offset + this.config.persistedReadConcurrency)
-+        .map(async id => {
++        .map(async (id) => {
 +          const snapshot = await persistence.stat(id, options)
 +          if (snapshot !== undefined && snapshot.header.id !== id) {
 +            throw new SessionQueryError('session-search stat returned a different session', 'SESSION_QUERY_PERSISTENCE_FAILED')
@@ -68332,19 +69013,94 @@ index 7c95afa28d..8f88dc1812 100644
 +        if (result.status === 'rejected') throw result.reason
 +        if (result.value !== undefined) snapshots.push(result.value)
 +      }
-+    }
+     }
 +    return snapshots
-+  }
-+
-   private _mainGeneration(): number {
-     const row = this._requireDb().prepare(
-       'SELECT global_generation FROM search_state WHERE singleton = 1',
-@@ -649,13 +683,14 @@ export class SqliteSessionQueryEngine extends SessionQueryEngine {
+   }
+ 
+-  private _replacePersistedSession(
+-    entry: ObservedSession,
+-    revision: SessionPersistenceRevision,
+-    generation: number,
+-  ): void {
+-    this._deleteSession('persisted', entry.header.id)
+-    const db = this._requireDb()
+-    db.prepare(`
+-      INSERT INTO persisted_sessions
+-        (id, version, created_at, cwd, parent_session, seed_length, delegation_depth, agent_preset, revision, generation)
+-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+-    `).run(
+-      ...headerBindings(entry.header, entry.inheritedEventCount),
+-      revision,
+-      generation,
++  private async _mainGeneration(signal?: AbortSignal): Promise<number> {
++    const [row] = await this._requireDb().all<{ global_generation: number }>(
++      'SELECT global_generation FROM search_state WHERE singleton = 1', [], signal,
+     )
+-    const insert = db.prepare(`
+-      INSERT INTO persisted_docs (text, session_id, seq, type, time, surface, codepoint_length)
+-      VALUES (?, ?, ?, ?, ?, ?, ?)
+-    `)
+-    for (const document of entry.documents) {
+-      const text = sanitizeFtsText(document.text)
+-      insert.run(
+-        text,
+-        document.sessionId,
+-        document.seq,
+-        document.type,
+-        document.time,
+-        document.surface,
+-        Array.from(text).length,
+-      )
+-    }
++    if (row === undefined) throw new Error('session-search generation row is missing')
++    return row.global_generation
+   }
+ 
+-  private _replaceLiveSession(entry: ObservedSession, generation: number, persisted: boolean): void {
+-    this._deleteSession('live', entry.header.id)
+-    const db = this._requireDb()
+-    db.prepare(`
+-      INSERT INTO temp.live_sessions
+-        (id, version, created_at, cwd, parent_session, seed_length, delegation_depth, agent_preset, fingerprint, persisted, generation)
+-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+-    `).run(
+-      ...headerBindings(entry.header, entry.inheritedEventCount),
+-      entry.fingerprint,
+-      persisted ? 1 : 0,
+-      generation,
+-    )
+-    const insert = db.prepare(`
+-      INSERT INTO temp.live_docs (text, session_id, seq, type, time, surface, codepoint_length)
+-      VALUES (?, ?, ?, ?, ?, ?, ?)
+-    `)
+-    for (const document of entry.documents) {
+-      const text = sanitizeFtsText(document.text)
+-      insert.run(
+-        text,
+-        document.sessionId,
+-        document.seq,
+-        document.type,
+-        document.time,
+-        document.surface,
+-        Array.from(text).length,
+-      )
+-    }
++  private async _observeSession(
++    header: SessionHeader, inheritedEventCount: SessionLogOffset, events: readonly SessionEvent[], signal?: AbortSignal,
++  ): Promise<ObservedSession> {
++    return await this._requireDb().request({ kind: 'observe', header, inheritedEventCount, events }, signal) as ObservedSession
+   }
+ 
+-  private _querySessions(
++  private async _querySessions(
+     request: NormalizedSessionRequest,
      offset: number,
      persistenceBinding: PersistenceBinding,
-   ): SearchRow[] {
+-  ): SearchRow[] {
 -    const selected = selectedDocumentsSql()
 -    const sessionWhere = buildSessionWhere(request.sessionFilters)
++    signal?: AbortSignal,
++  ): Promise<SearchRow[]> {
 +    const scopeWhere = buildSessionWhere(request.sessionFilters.filter(filter => filter.kind === 'id'))
 +    const sessionWhere = buildSessionWhere(request.sessionFilters.filter(filter => filter.kind !== 'id'))
      const eventWhere = buildEventWhere(request.eventFilters)
@@ -68358,11 +69114,31 @@ index 7c95afa28d..8f88dc1812 100644
        ...sessionWhere.params,
        ...eventWhere.params,
        request.limit + 1,
-@@ -686,13 +721,13 @@ export class SqliteSessionQueryEngine extends SessionQueryEngine {
+       offset,
+     ]
+     assertPortableBindingCount(bindings.length)
+-    return this._requireDb().prepare(`
++    return this._requireDb().all<SearchRow>(`
+       ${selected.sql},
+       filtered AS (
+         SELECT * FROM matched ${where.length === 0 ? '' : `WHERE ${where}`}
+@@ -678,56 +627,58 @@ export class SqliteSessionQueryEngine extends SessionQueryEngine {
+       WHERE event_rank = 1
+       ORDER BY match_count DESC, document_length ASC, time DESC, session_id ASC, seq DESC
+       LIMIT ? OFFSET ?
+-    `).all(...bindings) as unknown as SearchRow[]
++    `, bindings, signal)
+   }
+ 
+-  private _queryEvents(
++  private async _queryEvents(
+     request: NormalizedEventRequest,
      offset: number,
      persistenceBinding: PersistenceBinding,
-   ): SearchRow[] {
+-  ): SearchRow[] {
 -    const selected = selectedDocumentsSql()
++    signal?: AbortSignal,
++  ): Promise<SearchRow[]> {
 +    const selected = selectedDocuments(request.query, persistenceBinding.service !== undefined, {
 +      sql: 'session_id = ?', params: [request.sessionId],
 +    })
@@ -68376,19 +69152,84 @@ index 7c95afa28d..8f88dc1812 100644
        ...eventWhere.params,
        request.limit + 1,
        offset,
-@@ -701,7 +736,7 @@ export class SqliteSessionQueryEngine extends SessionQueryEngine {
-     return this._requireDb().prepare(`
+     ]
+     assertPortableBindingCount(bindings.length)
+-    return this._requireDb().prepare(`
++    return this._requireDb().all<SearchRow>(`
        ${selected.sql}
        SELECT * FROM matched
 -      WHERE ${where}
 +      ${eventWhere.sql.length === 0 ? '' : `WHERE ${eventWhere.sql}`}
        ORDER BY match_count DESC, document_length ASC, time DESC, seq DESC
        LIMIT ? OFFSET ?
-     `).all(...bindings) as unknown as SearchRow[]
-@@ -772,6 +807,17 @@ export class SqliteSessionQueryEngine extends SessionQueryEngine {
+-    `).all(...bindings) as unknown as SearchRow[]
++    `, bindings, signal)
+   }
+ 
+-  private _targetObservation(
++  private async _targetObservation(
+     sessionId: SessionId,
+     persistenceBinding: PersistenceBinding,
+-  ): { header: SessionHeader; generation: string } {
++    signal?: AbortSignal,
++  ): Promise<{ header: SessionHeader; generation: string }> {
+     const db = this._requireDb()
+-    const live = db.prepare(
++    const [live] = await db.all<SessionHeaderRow & { generation: number }>(
+       `SELECT
+         id AS session_id, version, created_at, cwd, parent_session, seed_length, delegation_depth, agent_preset, generation
+       FROM temp.live_sessions
+       WHERE id = ?`,
+-    ).get(sessionId) as (SessionHeaderRow & { generation: number }) | undefined
++      [sessionId], signal)
+     if (live !== undefined) {
+       return { header: rowHeader(live), generation: `live:${live.generation}` }
+     }
+     if (persistenceBinding.service !== undefined) {
+-      const persisted = db.prepare(
++      const [persisted] = await db.all<SessionHeaderRow & { generation: number }>(
+         `SELECT
+           id AS session_id, version, created_at, cwd, parent_session, seed_length, delegation_depth, agent_preset, generation
+         FROM persisted_sessions
+         WHERE id = ?`,
+-      ).get(sessionId) as (SessionHeaderRow & { generation: number }) | undefined
++        [sessionId], signal)
+       if (persisted !== undefined) {
+         return {
+           header: rowHeader(persisted),
+@@ -761,7 +712,7 @@ export class SqliteSessionQueryEngine extends SessionQueryEngine {
+     }
+   }
+ 
+-  private _requireDb(): DatabaseSync {
++  private _requireDb(): SearchDatabase {
+     /* v8 ignore next -- callers await `_ready`; this guards lifecycle misuse */
+     if (this._db === undefined) throw indexClosed()
+     return this._db
+@@ -772,29 +723,30 @@ export class SqliteSessionQueryEngine extends SessionQueryEngine {
    }
  }
  
+-/**
+- * The header columns both session upserts bind, in the order their INSERT
+- * lists them. The two statements differ only in what they append after these.
+- * @param header - the session header being written.
+- * @returns one bound value per header column.
+- */
+-function headerBindings(
+-  header: SessionHeader,
+-  inheritedEventCount: SessionLogOffset,
+-): (string | number | null)[] {
+-  return [
+-    header.id,
+-    header.version,
+-    header.createdAt,
+-    header.cwd ?? null,
+-    header.parentSession ?? null,
+-    header.isSeeded ? inheritedEventCount : null,
+-    header.delegationDepth ?? null,
+-    header.agentPreset ?? null,
+-  ]
 +/** Intersect explicit identity clauses; undefined alone means the whole corpus. */
 +function searchSessionIds(filters: readonly SessionResultFilter[]): ReadonlySet<SessionId> | undefined {
 +  let ids: Set<SessionId> | undefined
@@ -68398,13 +69239,6 @@ index 7c95afa28d..8f88dc1812 100644
 +    ids = ids === undefined ? new Set(filter.values) : new Set([...ids].filter(id => values.has(id)))
 +  }
 +  return ids
-+}
-+
- /**
-  * The header columns both session upserts bind, in the order their INSERT
-  * lists them. The two statements differ only in what they append after these.
-@@ -794,7 +840,19 @@ function headerBindings(
-   ]
  }
  
 -function selectedDocumentsSql(): { sql: string } {
@@ -68424,7 +69258,7 @@ index 7c95afa28d..8f88dc1812 100644
    return {
      sql: `WITH candidates AS (
        SELECT
-@@ -812,11 +870,11 @@ function selectedDocumentsSql(): { sql: string } {
+@@ -812,11 +764,11 @@ function selectedDocumentsSql(): { sql: string } {
          pd.type AS type,
          CAST(pd.time AS INTEGER) AS time,
          pd.surface AS surface,
@@ -68438,7 +69272,7 @@ index 7c95afa28d..8f88dc1812 100644
          AND ? = 1
          AND NOT EXISTS (SELECT 1 FROM temp.live_sessions AS ls WHERE ls.id = pd.session_id)
        UNION ALL
-@@ -835,11 +893,11 @@ function selectedDocumentsSql(): { sql: string } {
+@@ -835,11 +787,11 @@ function selectedDocumentsSql(): { sql: string } {
          ld.type AS type,
          CAST(ld.time AS INTEGER) AS time,
          ld.surface AS surface,
@@ -68452,25 +69286,13 @@ index 7c95afa28d..8f88dc1812 100644
      ), matched AS (
        SELECT *,
          (
-@@ -848,26 +906,21 @@ function selectedDocumentsSql(): { sql: string } {
+@@ -848,45 +800,18 @@ function selectedDocumentsSql(): { sql: string } {
          ) / ? AS match_count
        FROM candidates
      )`,
-+    params: [
-+      ...highlightParams,
-+      ...scope.params,
-+      expression,
-+      visible,
-+      visible,
-+      ...highlightParams,
-+      ...scope.params,
-+      expression,
-+      FTS_HIGHLIGHT_START,
-+      Buffer.byteLength(FTS_HIGHLIGHT_START, 'utf8'),
-+    ],
-   }
- }
- 
+-  }
+-}
+-
 -function selectedDocumentsParams(query: string, persistenceVisible: boolean): Array<string | number> {
 -  const expression = quoteFtsData(query)
 -  const visible = persistenceVisible ? 1 : 0
@@ -68488,14 +69310,58 @@ index 7c95afa28d..8f88dc1812 100644
 -  ]
 -}
 -
- function observeLive(session: Session): ObservedSession {
-   // oxlint-disable-next-line typescript/no-deprecated -- Existing Session history read; migration deferred.
-   return observeSession(session.header, session.inheritedEventCount, session.snapshotEvents())
+-function observeLive(session: Session): ObservedSession {
+-  // oxlint-disable-next-line typescript/no-deprecated -- Existing Session history read; migration deferred.
+-  return observeSession(session.header, session.inheritedEventCount, session.snapshotEvents())
+-}
+-
+-function observeSession(
+-  header: SessionHeader,
+-  inheritedEventCount: SessionLogOffset,
+-  events: readonly SessionEvent[],
+-): ObservedSession {
+-  const detachedHeader = structuredClone(header)
+-  const detachedEvents = events.map(event => structuredClone(event))
+-  return {
+-    header: detachedHeader,
+-    inheritedEventCount,
+-    documents: buildSessionEventSearchDocuments(detachedHeader.id, detachedEvents),
+-    fingerprint: createHash('sha256')
+-      .update(JSON.stringify({ header: detachedHeader, inheritedEventCount, events: detachedEvents }))
+-      .digest('base64url'),
++    params: [
++      ...highlightParams,
++      ...scope.params,
++      expression,
++      visible,
++      visible,
++      ...highlightParams,
++      ...scope.params,
++      expression,
++      FTS_HIGHLIGHT_START,
++      Buffer.byteLength(FTS_HIGHLIGHT_START, 'utf8'),
++    ],
+   }
+ }
+ 
 diff --git a/packages/session-query/session-query-sqlite/src/query.ts b/packages/session-query/session-query-sqlite/src/query.ts
-index 5a67653911..b8ac5fcd38 100644
+index 5a67653911..ff912ecc9c 100644
 --- a/packages/session-query/session-query-sqlite/src/query.ts
 +++ b/packages/session-query/session-query-sqlite/src/query.ts
-@@ -148,7 +148,11 @@ export function buildSessionWhere(filters: readonly SessionResultFilter[]): SqlW
+@@ -15,10 +15,8 @@ import type {
+   SessionSearchRequest,
+ } from '@deepseek-ai/dsh-session-query'
+ 
+-/** Collision-free marker inserted before an FTS5 match by `highlight()`. */
+-export const FTS_HIGHLIGHT_START = '\uFDD0'
+-/** Collision-free marker inserted after an FTS5 match by `highlight()`. */
+-export const FTS_HIGHLIGHT_END = '\uFDD1'
++import { FTS_HIGHLIGHT_START, FTS_HIGHLIGHT_END, sanitizeFtsText } from './fts-text.ts'
++export { FTS_HIGHLIGHT_START, FTS_HIGHLIGHT_END, sanitizeFtsText } from './fts-text.ts'
+ 
+ /** Largest page size whose internal lookahead remains an exact SQLite integer binding. */
+ export const SQLITE_MAX_PAGE_LIMIT = Number.MAX_SAFE_INTEGER - 1
+@@ -148,7 +146,11 @@ export function buildSessionWhere(filters: readonly SessionResultFilter[]): SqlW
    for (const filter of filters) {
      switch (filter.kind) {
        case 'id':
@@ -68508,6 +69374,295 @@ index 5a67653911..b8ac5fcd38 100644
          break
        case 'cwd':
          addNullableList(clauses, params, 'cwd', filter.values)
+@@ -224,18 +226,6 @@ export function quoteFtsData(query: string): string {
+   return `"${query.replaceAll('"', '""')}"`
+ }
+ 
+-/**
+- * Remove reserved marker collisions before text enters FTS5 or MATCH.
+- * @param text - extracted document text or normalized caller query.
+- * @returns text with reserved noncharacters mapped to replacement characters.
+- */
+-export function sanitizeFtsText(text: string): string {
+-  return text
+-    .replaceAll('\0', '\uFFFD')
+-    .replaceAll(FTS_HIGHLIGHT_START, '\uFFFD')
+-    .replaceAll(FTS_HIGHLIGHT_END, '\uFFFD')
+-}
+-
+ /**
+  * Build the stable normalized request identity stored in opaque cursors.
+  * @param request - normalized request whose filter ordering is canonicalized.
+diff --git a/packages/session-query/session-query-sqlite/src/worker.ts b/packages/session-query/session-query-sqlite/src/worker.ts
+new file mode 100644
+index 0000000000..21acac3a8d
+--- /dev/null
++++ b/packages/session-query/session-query-sqlite/src/worker.ts
+@@ -0,0 +1,219 @@
++/** SQLite and search-document work isolated from the Host event loop. */
++import { createHash } from 'node:crypto'
++import { parentPort, workerData } from 'node:worker_threads'
++import type { DatabaseSync } from 'node:sqlite'
++import type { SessionHeader, SessionLogOffset, SessionId } from '@deepseek-ai/dsh-session'
++import { buildSessionEventSearchDocuments } from '@deepseek-ai/dsh-session-query/src/documents.ts'
++import { SessionQueryError } from '@deepseek-ai/dsh-session-query/src/config.ts'
++import type { SessionEventSearchDocument } from '@deepseek-ai/dsh-session-query'
++import type { DatabaseRequest, DatabaseReply, ObservedSession, IndexChanges } from './database.ts'
++import { openSearchDatabase } from './schema.ts'
++import type { JournalMode } from './schema.ts'
++import { sanitizeFtsText } from './fts-text.ts'
++
++class DatabaseOwner {
++  private readonly staged = new Map<number, SessionEventSearchDocument[]>()
++  private sequence = 0
++  private cancellation = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT))
++
++  constructor(private readonly db: DatabaseSync) {}
++
++  dispatch(request: DatabaseRequest): unknown {
++    this.cancellation = new Int32Array(request.cancellation)
++    this.check()
++    const command = request.command
++    switch (command.kind) {
++      case 'all': {
++        const rows = this.db.prepare(command.sql).all(...command.bindings)
++        this.check()
++        return rows
++      }
++      case 'exec': this.db.exec(command.sql); return undefined
++      case 'clear': this.staged.clear(); return undefined
++      case 'close': this.staged.clear(); this.db.close(); return undefined
++      case 'observe': {
++        const { header, inheritedEventCount, events } = command
++        const documents = buildSessionEventSearchDocuments(header.id, events)
++        const fingerprint = createHash('sha256')
++          .update(JSON.stringify({ header, inheritedEventCount, events }))
++          .digest('base64url')
++        this.check()
++        const token = ++this.sequence
++        this.staged.set(token, documents)
++        return { header, inheritedEventCount, fingerprint, token } satisfies ObservedSession
++      }
++      case 'reconcile': this.reconcile(command.changes); return undefined
++    }
++  }
++
++  private check(): void {
++    if (Atomics.load(this.cancellation, 0) !== 0) {
++      throw new SessionQueryError('session-search aborted', 'SESSION_QUERY_ABORTED')
++    }
++  }
++
++  private documents(token: number): SessionEventSearchDocument[] {
++    const documents = this.staged.get(token)
++    if (documents === undefined) throw new Error('session-search staged documents were released')
++    return documents
++  }
++
++  private reconcile(changes: IndexChanges): void {
++    let began = false
++    try {
++      this.db.exec('BEGIN IMMEDIATE')
++      began = true
++      for (const id of changes.persistentDeletes) { this.check(); this._deleteSession('persisted', id as SessionId) }
++      for (const { entry, revision, generation } of changes.persistentChanges) {
++        this.check()
++        this._replacePersistedSession(entry, revision, generation)
++      }
++      if (changes.mainGeneration !== undefined) {
++        this.db.prepare('UPDATE search_state SET global_generation = ? WHERE singleton = 1').run(changes.mainGeneration)
++      }
++      for (const id of changes.liveDeletes) { this.check(); this._deleteSession('live', id as SessionId) }
++      for (const { entry, generation, persisted } of changes.liveChanges) {
++        this.check()
++        this._replaceLiveSession(entry, generation, persisted)
++      }
++      this.check()
++      this.db.exec('COMMIT')
++    } catch (error: unknown) {
++      if (began) {
++        try {
++          this.db.exec('ROLLBACK')
++        } catch {
++          // A failed rollback cannot replace the actionable SQLite failure.
++        }
++      }
++      throw error
++    } finally {
++      this.staged.clear()
++    }
++  }
++
++  private _deleteSession(source: 'persisted' | 'live', id: SessionId): void {
++    const db = this.db
++    if (source === 'persisted') {
++      db.prepare('DELETE FROM persisted_docs WHERE session_id = ?').run(id)
++      db.prepare('DELETE FROM persisted_sessions WHERE id = ?').run(id)
++    } else {
++      db.prepare('DELETE FROM temp.live_docs WHERE session_id = ?').run(id)
++      db.prepare('DELETE FROM temp.live_sessions WHERE id = ?').run(id)
++    }
++  }
++
++  private _replacePersistedSession(
++    entry: ObservedSession,
++    revision: string,
++    generation: number,
++  ): void {
++    this._deleteSession('persisted', entry.header.id)
++    const db = this.db
++    db.prepare(`
++      INSERT INTO persisted_sessions
++        (id, version, created_at, cwd, parent_session, seed_length, delegation_depth, agent_preset, revision, generation)
++      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
++    `).run(
++      ...headerBindings(entry.header, entry.inheritedEventCount),
++      revision,
++      generation,
++    )
++    const insert = db.prepare(`
++      INSERT INTO persisted_docs (text, session_id, seq, type, time, surface, codepoint_length)
++      VALUES (?, ?, ?, ?, ?, ?, ?)
++    `)
++    for (const document of this.documents(entry.token)) {
++      this.check()
++      const text = sanitizeFtsText(document.text)
++      insert.run(
++        text,
++        document.sessionId,
++        document.seq,
++        document.type,
++        document.time,
++        document.surface,
++        Array.from(text).length,
++      )
++    }
++  }
++
++  private _replaceLiveSession(entry: ObservedSession, generation: number, persisted: boolean): void {
++    this._deleteSession('live', entry.header.id)
++    const db = this.db
++    db.prepare(`
++      INSERT INTO temp.live_sessions
++        (id, version, created_at, cwd, parent_session, seed_length, delegation_depth, agent_preset, fingerprint, persisted, generation)
++      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
++    `).run(
++      ...headerBindings(entry.header, entry.inheritedEventCount),
++      entry.fingerprint,
++      persisted ? 1 : 0,
++      generation,
++    )
++    const insert = db.prepare(`
++      INSERT INTO temp.live_docs (text, session_id, seq, type, time, surface, codepoint_length)
++      VALUES (?, ?, ?, ?, ?, ?, ?)
++    `)
++    for (const document of this.documents(entry.token)) {
++      this.check()
++      const text = sanitizeFtsText(document.text)
++      insert.run(
++        text,
++        document.sessionId,
++        document.seq,
++        document.type,
++        document.time,
++        document.surface,
++        Array.from(text).length,
++      )
++    }
++  }
++
++}
++
++function headerBindings(
++  header: SessionHeader,
++  inheritedEventCount: SessionLogOffset,
++): (string | number | null)[] {
++  return [
++    header.id,
++    header.version,
++    header.createdAt,
++    header.cwd ?? null,
++    header.parentSession ?? null,
++    header.isSeeded ? inheritedEventCount : null,
++    header.delegationDepth ?? null,
++    header.agentPreset ?? null,
++  ]
++}
++
++
++async function start(): Promise<void> {
++  const port = parentPort
++  if (port === null) throw new Error('session-search database requires a Worker message port')
++  const input: unknown = workerData
++  if (typeof input !== 'object' || input === null) throw new Error('invalid session-search Worker configuration')
++  const config = input as { path?: unknown; journalMode?: unknown }
++  if (typeof config.path !== 'string') throw new Error('invalid session-search Worker path')
++  const mode = config.journalMode
++  if (mode !== 'wal' && mode !== 'delete' && mode !== 'truncate' && mode !== 'persist') {
++    throw new Error('invalid session-search Worker journal mode')
++  }
++  const journalMode: JournalMode = mode
++  const owner = new DatabaseOwner(await openSearchDatabase(config.path, journalMode))
++  port.on('message', (request: DatabaseRequest) => {
++    let reply: DatabaseReply
++    try {
++      reply = { id: request.id, ok: true, value: owner.dispatch(request) }
++    } catch (error: unknown) {
++      reply = {
++        id: request.id, ok: false,
++        message: error instanceof Error ? error.message : 'session-search database operation failed',
++        ...error instanceof SessionQueryError ? { code: error.code } : {},
++      }
++    }
++    port.postMessage(reply)
++  })
++}
++void start().catch((error: unknown) => { throw error })
+diff --git a/packages/session-query/session-query-sqlite/tests/built-worker.e2e.ts b/packages/session-query/session-query-sqlite/tests/built-worker.e2e.ts
+new file mode 100644
+index 0000000000..06583f0293
+--- /dev/null
++++ b/packages/session-query/session-query-sqlite/tests/built-worker.e2e.ts
+@@ -0,0 +1,39 @@
++/** Plain-Node smoke for the packaged search service and its database Worker. */
++import { existsSync } from 'node:fs'
++import { execFile } from 'node:child_process'
++import { promisify } from 'node:util'
++import { fileURLToPath } from 'node:url'
++import { describe, expect, it } from 'vitest'
++
++const root = fileURLToPath(new URL('..', import.meta.url))
++const built = ['lib/index.js', 'lib/worker.cjs'].every(path => existsSync(`${root}/${path}`))
++
++describe.skipIf(!built)('packaged search Worker', () => {
++  it('loads, searches, and closes without a TypeScript loader', async () => {
++    const script = `
++      import { Context } from '@deepseek-ai/cordis'
++      import SessionStore from '@deepseek-ai/dsh-session'
++      import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
++      import SqliteSessionQueryEngine from './lib/index.js'
++      const ctx = new Context()
++      try {
++        await ctx.plugin(SessionStore)
++        await ctx.plugin(SessionProjectionRegistry)
++        await ctx.plugin(SqliteSessionQueryEngine, { path: ':memory:' })
++        const session = ctx.sessions.create('built-search', { seed: [{
++          type: 'user/message', seq: 0, time: 1, surfaceOp: 'append',
++          data: { id: 'built-message', role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'packaged needle' }] },
++        }] })
++        const result = await ctx.sessionQuery.searchSessions({ query: 'needle' })
++        console.log(JSON.stringify(result.items.map(item => item.header.id)))
++        await ctx.sessionQuery.close()
++      } finally {
++        await ctx.fiber.dispose()
++      }
++    `
++    const { stdout } = await promisify(execFile)(process.execPath, ['--input-type=module', '-e', script], {
++      cwd: root, env: { ...process.env, NODE_OPTIONS: '', NODE_PATH: '' }, timeout: 30_000,
++    })
++    expect(JSON.parse(stdout.trim())).toEqual(['built-search'])
++  })
++})
 diff --git a/packages/session-query/session-query-sqlite/tests/query.spec.ts b/packages/session-query/session-query-sqlite/tests/query.spec.ts
 index b40489d429..d185451afc 100644
 --- a/packages/session-query/session-query-sqlite/tests/query.spec.ts
@@ -68524,10 +69679,19 @@ index b40489d429..d185451afc 100644
      })
      expect(buildSessionWhere([{ kind: 'cwd', values: [] }])).toEqual({
 diff --git a/packages/session-query/session-query-sqlite/tests/sqlite.spec.ts b/packages/session-query/session-query-sqlite/tests/sqlite.spec.ts
-index dd1fb10489..816293c2cc 100644
+index dd1fb10489..21cfc9aa55 100644
 --- a/packages/session-query/session-query-sqlite/tests/sqlite.spec.ts
 +++ b/packages/session-query/session-query-sqlite/tests/sqlite.spec.ts
-@@ -21,6 +21,7 @@ import type {
+@@ -3,6 +3,8 @@ import type { ContextFormed } from '@deepseek-ai/dsh-llm'
+ import { afterEach, describe, expect, it, vi } from 'vitest'
+ import { Context, type Fiber } from '@deepseek-ai/cordis'
+ import { DatabaseSync } from 'node:sqlite'
++import { SearchDatabase } from '../src/database.ts'
++import type { ObservedSession } from '../src/database.ts'
+ import { chmod, mkdtemp, rm, stat, writeFile } from 'node:fs/promises'
+ import { tmpdir } from 'node:os'
+ import { dirname, join } from 'node:path'
+@@ -21,6 +23,7 @@ import type {
    SessionHandleReadResult,
    SessionPersistenceListOptions,
    SessionPersistenceSnapshot,
@@ -68535,7 +69699,18 @@ index dd1fb10489..816293c2cc 100644
  } from '@deepseek-ai/dsh-session-persistence'
  import JsonlSessionPersistence from '@deepseek-ai/dsh-session-persistence-jsonl'
  import SqliteSessionQueryEngine, {
-@@ -135,6 +136,7 @@ class TestPersistence extends SessionPersistence {
+@@ -42,8 +45,10 @@ declare module '@deepseek-ai/dsh-llm' {
+ }
+ 
+ const temporaryDirectories: string[] = []
++const contexts: Context[] = []
+ 
+ afterEach(async () => {
++  for (const ctx of contexts.splice(0)) await (ctx.sessionQuery as SqliteSessionQueryEngine).close()
+   for (const directory of temporaryDirectories.splice(0)) {
+     await rm(directory, { recursive: true, force: true })
+   }
+@@ -135,6 +140,7 @@ class TestPersistence extends SessionPersistence {
    static reads = new Map<SessionIdType, number>()
    static readSignals: Array<AbortSignal | undefined> = []
    static listSignals: Array<AbortSignal | undefined> = []
@@ -68543,7 +69718,7 @@ index dd1fb10489..816293c2cc 100644
    static readEffect: ((
      entry: { meta: SessionHeader; events: SessionEvent[] },
      signal?: AbortSignal,
-@@ -151,6 +153,7 @@ class TestPersistence extends SessionPersistence {
+@@ -151,6 +157,7 @@ class TestPersistence extends SessionPersistence {
      this.reads = new Map()
      this.readSignals = []
      this.listSignals = []
@@ -68551,7 +69726,7 @@ index dd1fb10489..816293c2cc 100644
      this.readEffect = undefined
      for (const entry of entries) this.set(entry)
      this.listGate = undefined
-@@ -179,7 +182,8 @@ class TestPersistence extends SessionPersistence {
+@@ -179,7 +186,8 @@ class TestPersistence extends SessionPersistence {
      return Promise.resolve(new TestHandle(id, structuredClone(entry.meta), access))
    }
  
@@ -68561,7 +69736,12 @@ index dd1fb10489..816293c2cc 100644
      const entry = TestPersistence.entries.get(id)
      if (entry === undefined) return Promise.resolve(undefined)
      return Promise.resolve({
-@@ -212,6 +216,157 @@ async function liveContext(config: ConstructorParameters<typeof SqliteSessionQue
+@@ -208,10 +216,162 @@ async function liveContext(config: ConstructorParameters<typeof SqliteSessionQue
+   await ctx.plugin(SessionStore)
+   await ctx.plugin(SessionProjectionRegistry)
+   await ctx.plugin(SqliteSessionQueryEngine, config)
++  contexts.push(ctx)
+   return ctx
  }
  
  describe('SQLite session search', () => {
@@ -68719,7 +69899,7 @@ index dd1fb10489..816293c2cc 100644
    it('defaults and validates opening policy and persisted inspection concurrency through its Cordis config', async () => {
      const defaultCtx = await liveContext()
      expect((defaultCtx.sessionQuery as SqliteSessionQueryEngine).config.openAt).toBe('startup')
-@@ -741,7 +896,7 @@ describe('SQLite session search', () => {
+@@ -741,7 +901,7 @@ describe('SQLite session search', () => {
  
      await expect(ctx.sessionQuery.searchSessions({
        query: 'needle',
@@ -68728,7 +69908,7 @@ index dd1fb10489..816293c2cc 100644
        eventFilters: [{ kind: 'type', values: types }],
      })).rejects.toThrow(expectCode('SESSION_QUERY_INVALID_FILTER'))
      await expect(ctx.sessionQuery.searchEvents({
-@@ -754,7 +909,7 @@ describe('SQLite session search', () => {
+@@ -754,7 +914,7 @@ describe('SQLite session search', () => {
      })).rejects.toThrow(expectCode('SESSION_QUERY_INVALID_FILTER'))
    })
  
@@ -68737,7 +69917,7 @@ index dd1fb10489..816293c2cc 100644
      const ctx = await liveContext()
      const ids = Array.from(
        { length: 125_000 },
-@@ -763,7 +918,7 @@ describe('SQLite session search', () => {
+@@ -763,7 +923,7 @@ describe('SQLite session search', () => {
  
      await expect(ctx.sessionQuery.searchSessions({
        query: 'needle',
@@ -68746,7 +69926,7 @@ index dd1fb10489..816293c2cc 100644
      })).rejects.toThrow(expectCode('SESSION_QUERY_INVALID_FILTER'))
    })
  })
-@@ -918,14 +1073,14 @@ describe('SQLite reconciliation and source lifecycle', () => {
+@@ -918,14 +1078,14 @@ describe('SQLite reconciliation and source lifecycle', () => {
      const ctx = await liveContext({ path: ':memory:', defaultLimit: 1, maxLimit: 2 })
      const persistence = await ctx.plugin(TestPersistence)
      const internals = ctx.sessionQuery as unknown as {
@@ -68764,7 +69944,57 @@ index dd1fb10489..816293c2cc 100644
        await persistence.dispose()
        return binding
      })
-@@ -1123,7 +1278,7 @@ describe('SQLite reconciliation and source lifecycle', () => {
+@@ -1057,6 +1217,49 @@ describe('SQLite reconciliation and source lifecycle', () => {
+     expect(lists).toBe(4)
+   })
+ 
++  it('releases staged documents before retrying an unstable observation and after failure', async () => {
++    const durable = header('staging-release')
++    TestPersistence.reset([{ meta: durable, events: messageEvents('durable needle') }])
++    const ctx = await liveContext()
++    await ctx.plugin(TestPersistence)
++    const db: unknown = Reflect.get(ctx.sessionQuery, '_db')
++    if (!(db instanceof SearchDatabase)) throw new Error('search database did not open')
++    const request = db.request.bind(db)
++    let staged: ObservedSession | undefined
++    let releasedBeforeRetry = false
++    const rejectReleased = async (entry: ObservedSession): Promise<void> => {
++      await expect(request({ kind: 'reconcile', changes: {
++        persistentDeletes: [], liveDeletes: [], liveChanges: [], mainGeneration: 1,
++        persistentChanges: [{ entry, generation: 1, revision: 'released' }],
++      } })).rejects.toThrow('staged documents were released')
++      expect(await db.all('SELECT global_generation FROM search_state')).toEqual([{ global_generation: 0 }])
++    }
++    const dispatch = vi.spyOn(db, 'request').mockImplementation(async (command, signal) => {
++      if (command.kind === 'observe' && staged !== undefined) {
++        await rejectReleased(staged)
++        releasedBeforeRetry = true
++      }
++      const result = await request(command, signal)
++      if (command.kind === 'observe') staged = result as ObservedSession
++      return result
++    })
++    let lists = 0
++    TestPersistence.listEffect = () => {
++      lists += 1
++      TestPersistence.set({ meta: durable, events: messageEvents(`durable needle ${lists}`) })
++    }
++
++    await expect(ctx.sessionQuery.searchSessions({ query: 'needle' }))
++      .rejects.toThrow(expectCode('SESSION_QUERY_PERSISTENCE_FAILED'))
++    dispatch.mockRestore()
++    expect(releasedBeforeRetry).toBe(true)
++    if (staged === undefined) throw new Error('test did not stage an observation')
++    await rejectReleased(staged)
++    TestPersistence.listEffect = undefined
++    await expect(ctx.sessionQuery.searchSessions({ query: 'needle' }))
++      .resolves.toMatchObject({ items: [{ header: durable }] })
++  })
++
+   it('retries if the persistence binding changes while live sessions are observed', async () => {
+     const durable = header('live-boundary-retry')
+     TestPersistence.reset([{ meta: durable, events: messageEvents('durable needle') }])
+@@ -1123,7 +1326,7 @@ describe('SQLite reconciliation and source lifecycle', () => {
        .rejects.toThrow(expectCode('SESSION_QUERY_SOURCE_CONFLICT'))
    })
  
@@ -68773,7 +70003,7 @@ index dd1fb10489..816293c2cc 100644
      const path = await temporaryPath()
      const unchanged = header('unchanged')
      const changed = header('changed')
-@@ -1162,7 +1317,7 @@ describe('SQLite reconciliation and source lifecycle', () => {
+@@ -1162,7 +1365,7 @@ describe('SQLite reconciliation and source lifecycle', () => {
      const result = await second.sessionQuery.searchSessions({ query: 'needle' })
      expect(result.items.map(item => item.header.id).sort()).toEqual([added.id, changed.id, unchanged.id].sort())
      expect(Object.fromEntries(TestPersistence.reads)).toEqual({
@@ -68782,7 +70012,7 @@ index dd1fb10489..816293c2cc 100644
        changed: 2,
        deleted: 1,
        added: 1,
-@@ -1174,7 +1329,7 @@ describe('SQLite reconciliation and source lifecycle', () => {
+@@ -1174,7 +1377,7 @@ describe('SQLite reconciliation and source lifecycle', () => {
      const afterRows = afterDb.prepare('SELECT id, generation FROM persisted_sessions ORDER BY id').all() as Array<{ id: string; generation: number }>
      afterDb.close()
      const after = new Map(afterRows.map(row => [row.id, row.generation]))
@@ -68791,7 +70021,25 @@ index dd1fb10489..816293c2cc 100644
      expect(after.get(changed.id)).toBeGreaterThan(before.get(changed.id)!)
      expect(after.has(deleted.id)).toBe(false)
      expect(after.has(added.id)).toBe(true)
-@@ -1468,7 +1623,7 @@ describe('SQLite schema, cancellation, and real persistence integration', () =>
+@@ -1244,14 +1447,14 @@ describe('SQLite reconciliation and source lifecycle', () => {
+ 
+     const live = ctx.sessions.create(SessionId('live'), { seed: messageEvents('base') })
+     await ctx.sessionQuery.searchEvents({ sessionId: live.id, query: 'base' })
+-    const db = (ctx.sessionQuery as unknown as { _db: DatabaseSync })._db
+-    db.exec('PRAGMA query_only = ON')
++    const db = (ctx.sessionQuery as unknown as { _db: SearchDatabase })._db
++    await db.request({ kind: 'exec', sql: 'PRAGMA query_only = ON' })
+     live.append('user/message', createUserMessage({
+       content: [{ type: 'text', text: 'retry needle' }], source: { kind: 'user' },
+     }), { surfaceOp: 'append' })
+     await expect(ctx.sessionQuery.searchEvents({ sessionId: live.id, query: 'needle' }))
+       .rejects.toThrow(expectCode('SESSION_QUERY_INDEX_FAILED'))
+-    db.exec('PRAGMA query_only = OFF')
++    await db.request({ kind: 'exec', sql: 'PRAGMA query_only = OFF' })
+     // seq 2: one-event seed, end-seed, then the live message.
+     await expect(ctx.sessionQuery.searchEvents({ sessionId: live.id, query: 'needle' }))
+       .resolves.toMatchObject({ items: [{ seq: SessionSeq(2) }] })
+@@ -1468,7 +1671,7 @@ describe('SQLite schema, cancellation, and real persistence integration', () =>
    })
  
    it.each(['sessions', 'events'] as const)(
@@ -68800,7 +70048,7 @@ index dd1fb10489..816293c2cc 100644
      async (scope) => {
        const durable = header(`signal-${scope}`)
        TestPersistence.reset([{ meta: durable, events: messageEvents('signal needle') }])
-@@ -1484,7 +1639,8 @@ describe('SQLite schema, cancellation, and real persistence integration', () =>
+@@ -1484,7 +1687,8 @@ describe('SQLite schema, cancellation, and real persistence integration', () =>
          )
  
        expect(result.items).toHaveLength(1)
@@ -68810,7 +70058,36 @@ index dd1fb10489..816293c2cc 100644
        expect(TestPersistence.readSignals).toEqual([controller.signal])
      },
    )
-@@ -1827,7 +1983,7 @@ describe('SQLite schema, cancellation, and real persistence integration', () =>
+@@ -1691,8 +1895,8 @@ describe('SQLite schema, cancellation, and real persistence integration', () =>
+     releaseActive()
+     await expect(active).rejects.toThrow(expectCode('SESSION_QUERY_ABORTED'))
+ 
+-    const db = (ctx.sessionQuery as unknown as { _db: DatabaseSync })._db
+-    expect(db.prepare('SELECT COUNT(*) AS count FROM persisted_sessions').get()).toEqual({ count: 0 })
++    const db = (ctx.sessionQuery as unknown as { _db: SearchDatabase })._db
++    expect(await db.all('SELECT COUNT(*) AS count FROM persisted_sessions')).toEqual([{ count: 0 }])
+     await expect(ctx.sessionQuery.searchSessions({ query: 'needle' }))
+       .resolves.toMatchObject({ items: [{ header: { id: SessionId('uncommitted') } }] })
+   })
+@@ -1719,7 +1923,7 @@ describe('SQLite schema, cancellation, and real persistence integration', () =>
+     TestPersistence.reset()
+     const ctx = await liveContext()
+     const internals = ctx.sessionQuery as unknown as {
+-      _db: DatabaseSync
++      _db: SearchDatabase
+       _ready: Promise<void>
+       _ensureReady(signal: AbortSignal | undefined): Promise<void>
+     }
+@@ -1732,7 +1936,7 @@ describe('SQLite schema, cancellation, and real persistence integration', () =>
+       readyWaitStarted.resolve(undefined)
+       return pending
+     })
+-    const prepare = vi.spyOn(internals._db, 'prepare')
++    const prepare = vi.spyOn(internals._db, 'all')
+     const reason = new Error('cancelled after readiness')
+     const controller = new AbortController()
+     const pending = ctx.sessionQuery.searchSessions({ query: 'needle' }, { signal: controller.signal })
+@@ -1827,7 +2031,7 @@ describe('SQLite schema, cancellation, and real persistence integration', () =>
      await persistence.dispose()
    })
  
@@ -68819,7 +70096,7 @@ index dd1fb10489..816293c2cc 100644
      const persistenceRootA = await temporaryPath('sessions-a')
      const persistenceRootB = await temporaryPath('sessions-b')
      const searchPath = await temporaryPath('derived-collision.db')
-@@ -1859,7 +2015,9 @@ describe('SQLite schema, cancellation, and real persistence integration', () =>
+@@ -1859,7 +2063,9 @@ describe('SQLite schema, cancellation, and real persistence integration', () =>
      const searchAAgain = await reopened.plugin(SqliteSessionQueryEngine, { path: searchPath })
      await expect(reopened.sessionQuery.searchSessions({ query: 'alpha' }))
        .resolves.toMatchObject({ items: [{ header: shared }] })
@@ -68830,6 +70107,133 @@ index dd1fb10489..816293c2cc 100644
      await searchAAgain.dispose()
      await persistenceAAgain.dispose()
  
+diff --git a/packages/session-query/session-query-sqlite/tests/worker.spec.ts b/packages/session-query/session-query-sqlite/tests/worker.spec.ts
+new file mode 100644
+index 0000000000..9d2db73547
+--- /dev/null
++++ b/packages/session-query/session-query-sqlite/tests/worker.spec.ts
+@@ -0,0 +1,86 @@
++import { createUserMessage } from '@deepseek-ai/dsh-llm'
++import { SessionId, SessionSeq, SessionLogOffset, SESSION_FORMAT_VERSION } from '@deepseek-ai/dsh-session'
++import type { SessionEvent } from '@deepseek-ai/dsh-session'
++import { createServer } from 'node:http'
++import { describe, expect, it } from 'vitest'
++import { SearchDatabase } from '../src/database.ts'
++import type { IndexChanges, ObservedSession } from '../src/database.ts'
++
++function events(count: number): SessionEvent[] {
++  return Array.from({ length: count }, (_, index) => ({
++    type: 'user/message', seq: SessionSeq(index), time: index, surfaceOp: 'append',
++    data: createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'needle searchable content '.repeat(80) }] }),
++  }))
++}
++
++async function observe(db: SearchDatabase, count: number): Promise<ObservedSession> {
++  return await db.request({
++    kind: 'observe', header: { version: SESSION_FORMAT_VERSION, id: SessionId('isolated'), createdAt: 1, isSeeded: false },
++    inheritedEventCount: SessionLogOffset(0), events: events(count),
++  }) as ObservedSession
++}
++
++function changes(entry: ObservedSession): IndexChanges {
++  return {
++    persistentDeletes: [], liveDeletes: [], liveChanges: [], mainGeneration: 1,
++    persistentChanges: [{ entry, generation: 1, revision: 'revision-1' }],
++  }
++}
++
++describe('isolated SQLite search', () => {
++  it('serves main-thread timers and requests while the index transaction runs', async () => {
++    const db = new SearchDatabase(':memory:', 'wal')
++    const server = createServer((_request, response) => { response.end('ready') })
++    await new Promise<void>((resolve) => { server.listen(0, '127.0.0.1', resolve) })
++    const address = server.address()
++    if (address === null || typeof address === 'string') throw new Error('test HTTP server has no TCP address')
++    try {
++      const entry = await observe(db, 20_000)
++      let settled = false
++      let ticks = 0
++      const timer = setInterval(() => { ticks += 1 }, 5)
++      const write = db.request({ kind: 'reconcile', changes: changes(entry) }).finally(() => { settled = true })
++      try {
++        await new Promise<void>((resolve) => { setTimeout(resolve, 50) })
++        expect(settled).toBe(false)
++        expect(ticks).toBeGreaterThan(2)
++        const response = await fetch(`http://127.0.0.1:${address.port}/`)
++        expect(await response.text()).toBe('ready')
++        expect(settled).toBe(false)
++        await write
++        expect(await db.all('SELECT count(*) AS count FROM persisted_docs')).toEqual([{ count: 20_000 }])
++      } finally {
++        clearInterval(timer)
++        await write
++      }
++    } finally {
++      server.closeAllConnections()
++      await new Promise<void>((resolve) => { server.close(() => { resolve() }) })
++      await db.close()
++    }
++  }, 30_000)
++
++  it('rolls back a transaction cancelled from the main thread and accepts subsequent work', async () => {
++    const db = new SearchDatabase(':memory:', 'wal')
++    try {
++      const entry = await observe(db, 20_000)
++      const controller = new AbortController()
++      const write = db.request({ kind: 'reconcile', changes: changes(entry) }, controller.signal)
++      const timer = setTimeout(() => { controller.abort() }, 25)
++      try {
++        await expect(write).rejects.toMatchObject({ code: 'SESSION_QUERY_ABORTED' })
++      } finally {
++        clearTimeout(timer)
++      }
++      expect(await db.all('SELECT count(*) AS count FROM persisted_docs')).toEqual([{ count: 0 }])
++      expect(await db.all('SELECT global_generation FROM search_state')).toEqual([{ global_generation: 0 }])
++      await expect(db.request({ kind: 'reconcile', changes: changes(entry) }))
++        .rejects.toThrow('staged documents were released')
++      const retry = await observe(db, 1)
++      await db.request({ kind: 'reconcile', changes: changes(retry) })
++      expect(await db.all('SELECT count(*) AS count FROM persisted_docs')).toEqual([{ count: 1 }])
++    } finally {
++      await db.close()
++    }
++  }, 30_000)
++})
+diff --git a/packages/session-query/session-query-sqlite/tsdown.config.ts b/packages/session-query/session-query-sqlite/tsdown.config.ts
+new file mode 100644
+index 0000000000..4eb96d2680
+--- /dev/null
++++ b/packages/session-query/session-query-sqlite/tsdown.config.ts
+@@ -0,0 +1,29 @@
++import { defineConfig } from 'tsdown'
++import { createRequire } from 'node:module'
++
++// Only the document projection's pure surface and error dependencies belong in
++// this private bundle; aggregate exports also mount unrelated Host services.
++const documentLeaves = {
++  name: 'session-search-document-leaves',
++  resolveId(source: string, importer: string | undefined): string | undefined {
++    if (importer === undefined) return
++    const leaf = source === '@deepseek-ai/dsh-session' ? 'surface'
++      : source === '@deepseek-ai/dsh-llm' ? 'src/error.ts' : undefined
++    if (leaf === undefined) return
++    return createRequire(importer).resolve(`${source}/${leaf}`)
++  },
++}
++
++/** Build the service and its isolated database owner as separate artifacts. */
++export default defineConfig(({ env }) => env?.DSH_BUILD_FACE === 'client' ? [] : [
++  {
++    entry: ['lib/types/index.js'], outDir: 'lib', format: ['esm'], platform: 'node',
++    target: 'es2024', fixedExtension: false, dts: false, clean: false,
++  },
++  {
++    entry: ['lib/types/worker.js'], outDir: 'lib', format: ['cjs'], platform: 'node',
++    plugins: [documentLeaves],
++    deps: { alwaysBundle: [/^@deepseek-ai\/(?!node-addon-system)/] },
++    target: 'es2024', fixedExtension: false, dts: false, clean: false,
++  },
++])
 diff --git a/packages/session-query/tool-session-query/src/index.ts b/packages/session-query/tool-session-query/src/index.ts
 index 61e18cc8f5..18917edd37 100644
 --- a/packages/session-query/tool-session-query/src/index.ts
@@ -73848,7 +75252,7 @@ index db741849d1..7f38376154 100644
      ['startChild', null, 'requires an object'],
      ['startChild', [], 'requires an object'],
 diff --git a/patches/@earendil-works__pi-ai@0.87.1.patch b/patches/@earendil-works__pi-ai@0.87.1.patch
-index 227a183e12..0211f7139b 100644
+index 227a183e12..c4fe900509 100644
 --- a/patches/@earendil-works__pi-ai@0.87.1.patch
 +++ b/patches/@earendil-works__pi-ai@0.87.1.patch
 @@ -1,8 +1,7 @@
@@ -73885,7 +75289,24 @@ index 227a183e12..0211f7139b 100644
  diff --git a/dist/api/bedrock-converse-stream.js b/dist/api/bedrock-converse-stream.js
  index 6bc6312906ec3d75f31d190994d21c87f1d0767d..7ff68fb60c3c1d9e3e7d2d2df8d4619593a67335 100644
  --- a/dist/api/bedrock-converse-stream.js
-@@ -71,3 +87,13 @@ index 5b9cb1680c47083a9a36eefa93124c67c750fd42..dc5a43ebd801fa6d4b7897c3739b588d
+@@ -58,6 +74,16 @@ index 43e463dbfd1e6cc437ebc680468036f47678de26..f4259772e289c326697ea7f2ece25954
+              pushToolCallDelta(slot, event.delta);
+          }
+          else if (event.type === "response.function_call_arguments.done") {
++@@ -636,6 +635,9 @@ export async function processResponsesStream(openaiStream, output, stream, model
++         }
++         else if (event.type === "response.completed" || event.type === "response.incomplete") {
++             finalizeResponse(event.response);
+++            // Terminal response events include final usage; the HTTP body can remain open.
+++            // Leaving the SDK iterator aborts its body reader without cancelling the caller.
+++            break;
++         }
++         else if (event.type === "error") {
++             throw new Error(`Error Code ${event.code}: ${event.message}` || "Unknown error");
+ diff --git a/dist/api/pi-messages.js b/dist/api/pi-messages.js
+ index 5b9cb1680c47083a9a36eefa93124c67c750fd42..dc5a43ebd801fa6d4b7897c3739b588d4d571d3a 100644
+ --- a/dist/api/pi-messages.js
+@@ -71,3 +97,13 @@ index 5b9cb1680c47083a9a36eefa93124c67c750fd42..dc5a43ebd801fa6d4b7897c3739b588d
                   break;
               }
               case "toolcall_end":
@@ -73900,7 +75321,7 @@ index 227a183e12..0211f7139b 100644
 +     const codePoint = char.codePointAt(0);
 +     return codePoint !== undefined && codePoint >= 0x00 && codePoint <= 0x1f;
 diff --git a/pnpm-lock.yaml b/pnpm-lock.yaml
-index 0ee904dcb3..6468778b50 100644
+index 0ee904dcb3..93685a112b 100644
 --- a/pnpm-lock.yaml
 +++ b/pnpm-lock.yaml
 @@ -10,7 +10,7 @@ overrides:
@@ -73908,7 +75329,7 @@ index 0ee904dcb3..6468778b50 100644
  
  patchedDependencies:
 -  '@earendil-works/pi-ai@0.87.1': b9bcce474fb2ac44633dff0fa722816a5bff5451b4575d5874035ea14ba70a4f
-+  '@earendil-works/pi-ai@0.87.1': 6ea1c8936a9770275b463c7866e5c4ab73112cce52ef825e386f89d69796e8c3
++  '@earendil-works/pi-ai@0.87.1': 9d427576d8f4bb00ab72a70b98784a87acfe5fca1f2ac89b9657185dd92a65d8
    '@electron/osx-sign@1.3.3': 280e7b2816caf01423097d24e79107a66afeb563a348630ce9928ae8499a5861
    '@fortune-sheet/core@1.0.4': 8791a230763dbf853fd65d627c68c31de37209992851377855e16cf08ea70532
    '@fortune-sheet/react@1.0.4': 2932e52e79afcd4ced08cfa123b5eded786c85043da32f622f3e80af6fc96c37
@@ -74208,7 +75629,7 @@ index 0ee904dcb3..6468778b50 100644
        '@earendil-works/pi-ai':
          specifier: ^0.87.1
 -        version: 0.87.1(patch_hash=b9bcce474fb2ac44633dff0fa722816a5bff5451b4575d5874035ea14ba70a4f)(@modelcontextprotocol/sdk@1.29.0(zod@4.4.3))(supports-color@9.4.0)(ws@8.21.0)(zod@4.4.3)
-+        version: 0.87.1(patch_hash=6ea1c8936a9770275b463c7866e5c4ab73112cce52ef825e386f89d69796e8c3)(@modelcontextprotocol/sdk@1.29.0(zod@4.4.3))(supports-color@9.4.0)(ws@8.21.0)(zod@4.4.3)
++        version: 0.87.1(patch_hash=9d427576d8f4bb00ab72a70b98784a87acfe5fca1f2ac89b9657185dd92a65d8)(@modelcontextprotocol/sdk@1.29.0(zod@4.4.3))(supports-color@9.4.0)(ws@8.21.0)(zod@4.4.3)
 +      eventsource-parser:
 +        specifier: ^3.1.0
 +        version: 3.1.0
@@ -74793,7 +76214,7 @@ index 0ee904dcb3..6468778b50 100644
        - '@algolia/client-search'
  
 -  '@earendil-works/pi-ai@0.87.1(patch_hash=b9bcce474fb2ac44633dff0fa722816a5bff5451b4575d5874035ea14ba70a4f)(@modelcontextprotocol/sdk@1.29.0(zod@4.4.3))(supports-color@9.4.0)(ws@8.21.0)(zod@4.4.3)':
-+  '@earendil-works/pi-ai@0.87.1(patch_hash=6ea1c8936a9770275b463c7866e5c4ab73112cce52ef825e386f89d69796e8c3)(@modelcontextprotocol/sdk@1.29.0(zod@4.4.3))(supports-color@9.4.0)(ws@8.21.0)(zod@4.4.3)':
++  '@earendil-works/pi-ai@0.87.1(patch_hash=9d427576d8f4bb00ab72a70b98784a87acfe5fca1f2ac89b9657185dd92a65d8)(@modelcontextprotocol/sdk@1.29.0(zod@4.4.3))(supports-color@9.4.0)(ws@8.21.0)(zod@4.4.3)':
      dependencies:
        '@anthropic-ai/sdk': 0.124.0(zod@4.4.3)
        '@aws-sdk/client-bedrock-runtime': 3.1127.0
@@ -75634,6 +77055,43 @@ index 0ee904dcb3..6468778b50 100644
    yoctocolors@2.1.2: {}
  
    zip-stream@4.1.1:
+diff --git a/scripts/check-workspace-constraints.spec.ts b/scripts/check-workspace-constraints.spec.ts
+index c225c1a59e..aee6395f46 100644
+--- a/scripts/check-workspace-constraints.spec.ts
++++ b/scripts/check-workspace-constraints.spec.ts
+@@ -370,6 +370,19 @@ it('requires the shared Web injection entry in the published payload', () => {
+   } })).toEqual([expect.stringContaining('package.json files must be')])
+ })
+ 
++it('requires the isolated search owner and rejects unrelated runtime artifacts', () => {
++  const dir = 'packages/session-query/session-query-sqlite'
++  const manifest = JSON.parse(readFileSync(new URL(`../${dir}/package.json`, import.meta.url), 'utf8')) as WorkspaceManifest['manifest']
++  expect(checkWorkspaceManifest({ dir, manifest })).toEqual([])
++  for (const files of [
++    manifest.files!.filter(file => file !== 'lib/worker.cjs'),
++    [...manifest.files!, 'lib/unowned.cjs'],
++  ]) {
++    expect(checkWorkspaceManifest({ dir, manifest: { ...manifest, files } }))
++      .toEqual([expect.stringContaining('package.json files must be')])
++  }
++})
++
+ it('requires Office skill bodies and helpers in the published payload', () => {
+   const manifest = JSON.parse(readFileSync(new URL('../packages/skill/skill-office/package.json', import.meta.url), 'utf8')) as WorkspaceManifest['manifest']
+   expect(checkWorkspaceManifest({ dir: 'packages/skill/skill-office', manifest })).toEqual([])
+diff --git a/scripts/check-workspace-constraints.ts b/scripts/check-workspace-constraints.ts
+index a31cf299b1..4b404d1ec7 100644
+--- a/scripts/check-workspace-constraints.ts
++++ b/scripts/check-workspace-constraints.ts
+@@ -198,6 +198,8 @@ const packageFileExtras: Readonly<Record<string, readonly string[]>> = {
+   // The JSONL backend resolves its private verification Worker relative to
+   // import.meta.url; it is shipped without a public package subpath.
+   '@deepseek-ai/dsh-session-persistence-jsonl': ['lib/worker.cjs'],
++  // The search provider keeps its SQLite handle in a private Node Worker.
++  '@deepseek-ai/dsh-session-query-sqlite': ['lib/worker.cjs'],
+   // The argv-prefix runner entry ships beside the lib as its own bundle;
+   // sandbox-local resolves it through the package's ./runner export. tsdown
+   // also shares its generated FFI code through a hashed runtime chunk.
 diff --git a/scripts/client-bundle-purity.spec.ts b/scripts/client-bundle-purity.spec.ts
 index f8080e4ad9..6432a77b93 100644
 --- a/scripts/client-bundle-purity.spec.ts
