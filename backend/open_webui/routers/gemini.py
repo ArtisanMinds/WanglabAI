@@ -81,7 +81,11 @@ def _gemini_model_name(value: Any) -> str:
 
 def _uses_thinking_level(model: Any) -> bool:
     name = _gemini_model_name(model)
-    return bool(re.search(r"gemini-3(?:\.\d+)?-", name) or re.search(r"gemma-?4", name)) or name in {
+    return bool(
+        re.search(r"gemini-3(?:\.\d+)?-", name)
+        or re.search(r"gemini-(?:[4-9]|[1-9]\d)", name)
+        or re.search(r"gemma-?4", name)
+    ) or name in {
         "gemini-flash-latest", "gemini-flash-lite-latest",
     }
 
@@ -108,6 +112,8 @@ def _gemini_thinking_level(model: Any, effort: str) -> Optional[str]:
     selected = "minimal" if effort == "instant" else effort
     # Match pi-ai's Google model families after resolving the native model id.
     if re.search(r"gemini-3(?:\.\d+)?-pro", name):
+        if selected == "medium" and re.search(r"gemini-3\.1-pro(?:-|$)", name):
+            return "MEDIUM"
         return "LOW" if selected in {"minimal", "low"} else "HIGH"
     if re.search(r"gemma-?4", name):
         return "MINIMAL" if selected in {"minimal", "low"} else "HIGH"
@@ -657,6 +663,7 @@ def _gemini_response_to_openai(response_data: dict, model: str) -> dict:
     if response_data.get("error"):
         return {"error": response_data["error"]}
     content_text = ""
+    reasoning_text = ""
     tool_calls: list[dict] = []
     tool_call_index = 0
     finish_reason = "STOP"
@@ -668,6 +675,8 @@ def _gemini_response_to_openai(response_data: dict, model: str) -> dict:
             if not isinstance(part, dict):
                 continue
             if part.get("thought"):
+                if part.get("text"):
+                    reasoning_text += str(part["text"])
                 continue
             if part.get("text"):
                 content_text += str(part["text"])
@@ -695,6 +704,8 @@ def _gemini_response_to_openai(response_data: dict, model: str) -> dict:
     thoughts_tokens = int(usage_metadata.get("thoughtsTokenCount") or 0)
 
     message: dict[str, Any] = {"role": "assistant", "content": content_text}
+    if reasoning_text:
+        message["reasoning_content"] = reasoning_text
     if tool_calls:
         message["tool_calls"] = tool_calls
 

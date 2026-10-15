@@ -1,4 +1,5 @@
 import asyncio
+import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -118,8 +119,12 @@ async def test_completed_stream_has_bounded_cleanup(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("cancellation", ["asyncio", "anyio"])
+@pytest.mark.parametrize("capture_type, first", [
+    (relay._AnthropicUsageCapture, b'data: {"type":"message_start","message":{"id":"message","usage":{"input_tokens":7}}}\n\n'),
+    (relay._ResponsesUsageCapture, b'data: {"type":"response.created","response":{"id":"response","usage":{"input_tokens":7}}}\n\n'),
+])
 async def test_stop_closes_incomplete_stream_and_persists_receipt(
-    monkeypatch, cancellation
+    monkeypatch, cancellation, capture_type, first
 ):
     reading = asyncio.Event()
 
@@ -131,7 +136,7 @@ async def test_stop_closes_incomplete_stream_and_persists_receipt(
             return self
 
         async def iter_any(self):
-            yield b'data: {"type":"message_start","message":{"id":"message","usage":{"input_tokens":7}}}\n\n'
+            yield first
             reading.set()
             await asyncio.Event().wait()
 
@@ -149,7 +154,7 @@ async def test_stop_closes_incomplete_stream_and_persists_receipt(
     monkeypatch.setattr(relay, "_record_relay_usage", record)
 
     async def consume():
-        async for _ in _stream(upstream, relay._AnthropicUsageCapture()):
+        async for _ in _stream(upstream, capture_type()):
             pass
 
     if cancellation == "asyncio":
@@ -168,3 +173,128 @@ async def test_stop_closes_incomplete_stream_and_persists_receipt(
     assert len(recorded) == 1
     assert recorded[0]["raw_usage"] == {"input_tokens": 7}
     assert recorded[0]["provider_request_id"] == "new-api-receipt"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure, code", [
+    (aiohttp.ServerDisconnectedError("private endpoint"), "upstream_connection_error"),
+    (aiohttp.ClientPayloadError("private body"), "upstream_connection_error"),
+    (TimeoutError("private timeout"), "upstream_timeout"),
+])
+@pytest.mark.parametrize("completed", [False, True])
+async def test_responses_transport_failure_ends_stream_without_rewriting_completion(
+    monkeypatch, failure, code, completed
+):
+    kind = "response.completed" if completed else "response.created"
+    first = ("data: " + json.dumps({
+        "type": kind,
+        "response": {"id": "response", "usage": {"input_tokens": 7}},
+    }) + "\n\n").encode()
+
+    class Upstream:
+        closed = False
+
+        @property
+        def content(self):
+            return self
+
+        async def iter_any(self):
+            yield first
+            raise failure
+
+        def close(self):
+            self.closed = True
+
+    upstream = Upstream()
+    record = AsyncMock()
+    monkeypatch.setattr(relay, "_record_relay_usage", record)
+    body = b"".join([chunk async for chunk in _stream(upstream, relay._ResponsesUsageCapture())])
+
+    assert body.startswith(first)
+    assert b"private" not in body
+    if completed:
+        assert body == first
+    else:
+        event = json.loads(body.split(b"data: ")[-1])
+        assert event["type"] == "error"
+        assert event["code"] == code
+    assert upstream.closed
+    record.assert_awaited_once()
+    assert record.call_args.kwargs["raw_usage"] == {"input_tokens": 7}
+    assert record.call_args.kwargs["provider_response_id"] == "response"
+
+
+@pytest.mark.asyncio
+async def test_real_responses_stream_reset_produces_terminal_error(monkeypatch):
+    allow_reset = asyncio.Event()
+    first = b'data: {"type":"response.created","response":{"id":"response"}}\n\n'
+
+    async def handle(request):
+        response = web.StreamResponse(headers={"Content-Type": "text/event-stream"})
+        await response.prepare(request)
+        await response.write(first)
+        await allow_reset.wait()
+        request.transport.abort()
+        return response
+
+    app = web.Application()
+    app.router.add_get("/responses", handle)
+    runner = web.AppRunner(app)
+    await runner.setup()
+    site = web.TCPSite(runner, "127.0.0.1", 0)
+    await site.start()
+    record = AsyncMock()
+    monkeypatch.setattr(relay, "_record_relay_usage", record)
+    try:
+        async with aiohttp.ClientSession() as session:
+            async with session.get(
+                f"http://127.0.0.1:{runner.addresses[0][1]}/responses"
+            ) as upstream:
+                stream = _stream(upstream, relay._ResponsesUsageCapture())
+                assert await anext(stream) == first
+                allow_reset.set()
+
+                async def finish():
+                    return b"".join([chunk async for chunk in stream])
+
+                tail = await asyncio.wait_for(finish(), 1)
+                assert json.loads(tail.split(b"data: ")[-1])["code"] == "upstream_connection_error"
+                record.assert_awaited_once()
+                assert upstream.closed
+    finally:
+        allow_reset.set()
+        await runner.cleanup()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ending", [b"", b"\n"])
+async def test_interrupted_terminal_event_is_not_completed_by_transport_error_frame(
+    monkeypatch, ending
+):
+    first = b'data: {"type":"response.completed","response":{"id":"response"}}' + ending
+    failure = aiohttp.ClientPayloadError("truncated HTTP body")
+
+    class Upstream:
+        closed = False
+
+        @property
+        def content(self):
+            return self
+
+        async def iter_any(self):
+            yield first
+            raise failure
+
+        def close(self):
+            self.closed = True
+
+    upstream = Upstream()
+    record = AsyncMock()
+    monkeypatch.setattr(relay, "_record_relay_usage", record)
+    stream = _stream(upstream, relay._ResponsesUsageCapture())
+    assert await anext(stream) == first
+    with pytest.raises(aiohttp.ClientPayloadError) as raised:
+        await anext(stream)
+    assert raised.value is failure
+    assert upstream.closed
+    record.assert_awaited_once()

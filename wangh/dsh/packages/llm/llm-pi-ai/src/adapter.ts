@@ -472,7 +472,7 @@ export class PiAiAdapter extends LlmAdapter {
           throw new LlmError('This provider route does not support Responses context management', 'NATIVE_COMPACTION_UNSUPPORTED')
         }
         chunks = compactResponses(requestModel, context, { ...options, signal: watchdog.signal }, apiKey,
-          streamOptions.headers, replay.apply, profile.replayIdentity)
+          streamOptions.headers, replay.apply, profile.replayIdentity, () => { watchdog.pulse() })
       } else {
         chunks = toStreamChunks(snapshot.models.streamSimple(requestModel, context, streamOptions), model.contextWindow,
           options.signal, model.id, profile.replayIdentity)

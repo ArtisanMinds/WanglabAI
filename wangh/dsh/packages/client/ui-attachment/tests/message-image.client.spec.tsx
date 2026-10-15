@@ -78,6 +78,48 @@ describe('MessageImage', () => {
     expect(view.queryByRole('dialog', { name: '原图预览' })).toBeNull()
   })
 
+  it('keeps one pending read when the same attachment is reconstructed', async () => {
+    const pending = Promise.withResolvers<string>()
+    const load = vi.fn(() => pending.promise)
+    const view = render(<MessageImage image={{ attachment }} load={load} variant="single" labels={labels} />)
+    view.rerender(<MessageImage image={{ attachment: { ...attachment, name: 'renamed.png' } }} load={load} variant="single" labels={labels} />)
+    expect(load).toHaveBeenCalledTimes(1)
+    await act(async () => { pending.resolve('blob:history') })
+    expect(view.getByAltText('renamed.png').getAttribute('src')).toBe('blob:history')
+    view.rerender(<MessageImage image={{ attachment: { ...attachment } }} load={load} variant="single" labels={labels} />)
+    expect(load).toHaveBeenCalledTimes(1)
+    expect(view.getByAltText('history.png').getAttribute('src')).toBe('blob:history')
+  })
+
+  it('keeps a failed read until Retry and uses the current attachment reference', async () => {
+    const load = vi.fn().mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce('blob:retry')
+    const view = render(<MessageImage image={{ attachment }} load={load} variant="single" labels={labels} />)
+    await view.findByRole('button', { name: labels.loadFailed })
+    const reconstructed = { ...attachment, name: 'renamed.png' }
+    view.rerender(<MessageImage image={{ attachment: reconstructed }} load={load} variant="single" labels={labels} />)
+    expect(load).toHaveBeenCalledTimes(1)
+    fireEvent.click(view.getByRole('button', { name: labels.loadFailed }))
+    await view.findByAltText('renamed.png')
+    expect(load).toHaveBeenCalledTimes(2)
+    expect(load).toHaveBeenLastCalledWith(reconstructed)
+  })
+
+  it('starts a new read when the attachment identity or authorized loader changes', async () => {
+    const original = Promise.withResolvers<string>()
+    const load = vi.fn().mockReturnValueOnce(original.promise).mockResolvedValueOnce('blob:replacement')
+    const view = render(<MessageImage image={{ attachment }} load={load} variant="single" labels={labels} />)
+    const replacement = { ...attachment, attachmentId: AttachmentId(`sha256:${'b'.repeat(64)}`) }
+    view.rerender(<MessageImage image={{ attachment: replacement }} load={load} variant="single" labels={labels} />)
+    await view.findByAltText('history.png')
+    await act(async () => { original.resolve('blob:retired') })
+    expect(view.getByAltText('history.png').getAttribute('src')).toBe('blob:replacement')
+    const nextLoad = vi.fn().mockResolvedValue('blob:next-session')
+    view.rerender(<MessageImage image={{ attachment: { ...replacement } }} load={nextLoad} variant="single" labels={labels} />)
+    await waitFor(() => { expect(view.getByAltText('history.png').getAttribute('src')).toBe('blob:next-session') })
+    expect(load).toHaveBeenCalledTimes(2)
+    expect(nextLoad).toHaveBeenCalledExactlyOnceWith(replacement)
+  })
+
   it('ignores a click while the thumbnail is still loading', () => {
     const load = vi.fn(() => new Promise<string>(() => {}))
     const view = render(<MessageImage image={{ attachment }} load={load} variant="single" labels={labels} />)

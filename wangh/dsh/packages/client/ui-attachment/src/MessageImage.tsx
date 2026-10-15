@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { ImageAttachmentRef } from '@deepseek-ai/dsh-attachment'
 import { IconLoadingOutlineRegular, IconRefreshOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives'
 import { ImageLightbox } from '@deepseek-ai/dsh-client-ui-primitives'
@@ -90,6 +90,9 @@ export function MessageImage({ image, load, variant, labels }: {
 }) {
   const preview = 'preview' in image ? image.preview : undefined
   const attachment = 'attachment' in image ? image.attachment : undefined
+  const attachmentId = attachment?.attachmentId
+  const latestAttachment = useRef(attachment)
+  latestAttachment.current = attachment
   const [loaded, setLoaded] = useState<string | null>(() =>
     attachment === undefined ? null : (load.peek?.(attachment) ?? null))
   const [error, setError] = useState(false)
@@ -113,13 +116,14 @@ export function MessageImage({ image, load, variant, labels }: {
   )
 
   useEffect(() => {
+    const attachment = latestAttachment.current
     if (attachment === undefined) return
     let live = true
     setError(false)
     setLoaded(load.peek?.(attachment) ?? null)
     void load(attachment).then((url) => { if (live) setLoaded(url) }).catch(() => { if (live) setError(true) })
     return () => { live = false }
-  }, [attachment, load, attempt])
+  }, [attachmentId, load, attempt])
 
   const src = preview?.url ?? loaded
   const label = ('attachment' in image ? image.label : undefined)

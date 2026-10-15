@@ -1,12 +1,35 @@
 /** Content-block structure helpers. @module @deepseek-ai/dsh-llm/content */
 
-import type { ContentBlock, ImageBlock, LlmImageRequestBudget, ToolSchema, ToolUpdate, ToolHistory } from './types.ts'
+import type { ContentBlock, ImageBlock, LlmImageRequestBudget, NativeContextBlock, ToolSchema, ToolUpdate, ToolHistory } from './types.ts'
 import type { RequestMessage } from './types.ts'
 import type { Message } from './message.ts'
 import type {
   AttachmentStore, FileAttachmentRef, ImageAttachmentRef, ImageMediaType, RequestImageAttachment,
 } from '@deepseek-ai/dsh-attachment'
 import { assertNever } from '@deepseek-ai/dsh-util-values'
+
+/**
+ * Detect external tool calls whose outputs are absent from a native window.
+ * Output-only references may name calls already carried by the encrypted checkpoint.
+ * @param output - native Responses items in provider order.
+ * @param functionCallResults - ids answered by following ordinary tool messages; Responses item-id suffixes are ignored.
+ * @returns whether a function or custom-tool call lacks its corresponding output type and id.
+ */
+export function nativeContextHasPendingToolCalls(
+  output: NativeContextBlock['output'], functionCallResults: readonly string[] = [],
+): boolean {
+  const results = new Set(output
+    .filter(item => (item.type === 'function_call_output' || item.type === 'custom_tool_call_output')
+      && typeof item.call_id === 'string')
+    .map(item => `${String(item.type)}:${String(item.call_id)}`))
+  for (const id of functionCallResults) results.add(`function_call_output:${id.split('|')[0]}`)
+  return output.some((item) => {
+    const resultType = item.type === 'function_call' ? 'function_call_output'
+      : item.type === 'custom_tool_call' ? 'custom_tool_call_output' : undefined
+    return resultType !== undefined && (typeof item.call_id !== 'string' || item.call_id.length === 0
+      || !results.has(`${resultType}:${item.call_id}`))
+  })
+}
 
 /** Execution-world path that model tools can use to read one normalized attachment. */
 export interface ImageAttachmentAccess {

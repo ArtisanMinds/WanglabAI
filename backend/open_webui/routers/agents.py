@@ -1469,6 +1469,20 @@ async def _record_relay_usage(
     # detached lookup can overload New API.
 
 
+def _responses_transport_error(error: BaseException) -> dict[str, str]:
+    if isinstance(error, TimeoutError):
+        return {
+            "type": "server_error",
+            "code": "upstream_timeout",
+            "message": "The upstream request timed out before the response completed.",
+        }
+    return {
+        "type": "server_error",
+        "code": "upstream_connection_error",
+        "message": "The upstream connection closed before the response completed.",
+    }
+
+
 async def _native_relay_stream(
     upstream: aiohttp.ClientResponse,
     capture: _RelayUsageCapture | _AnthropicUsageCapture,
@@ -1490,6 +1504,17 @@ async def _native_relay_stream(
             yield chunk
             if capture.terminal:
                 break
+    except (aiohttp.ClientConnectionError, aiohttp.ClientPayloadError, TimeoutError) as error:
+        if not isinstance(capture, _ResponsesUsageCapture):
+            raise
+        # Already forwarded fragments cannot be repaired with a terminal SSE
+        # event: completing a partial response.completed could turn a reset
+        # into success. Preserve the interrupted HTTP body in that case.
+        if capture.buffer or capture.data_lines:
+            raise
+        if not capture.terminal:
+            event = {**_responses_transport_error(error), "type": "error"}
+            yield ("\n\nevent: error\ndata: " + json.dumps(event) + "\n\n").encode()
     finally:
         capture.finish()
         # SDKs can disconnect immediately after a terminal event. Let New API
@@ -2751,14 +2776,16 @@ async def _harness_openai_responses_relay(
         )
 
     try:
-        if form_data.get("stream"):
-            response = await forward_response()
-        else:
-            response = await _relay_while_connected(request, forward_response)
+        response = await _relay_while_connected(request, forward_response)
         # Transfer upstream ownership only after the disconnect watcher has
         # stopped; StreamingResponse will then own its ASGI receive channel.
         streaming = isinstance(response, StreamingResponse)
         return response
+    except (aiohttp.ClientConnectionError, aiohttp.ClientPayloadError, TimeoutError) as error:
+        return JSONResponse(
+            status_code=504 if isinstance(error, TimeoutError) else 502,
+            content={"error": _responses_transport_error(error)},
+        )
     finally:
         if not streaming:
             if upstream is not None:

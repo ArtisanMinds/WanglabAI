@@ -1,3 +1,64 @@
+diff --git a/THIRD_PARTY_NOTICES.md b/THIRD_PARTY_NOTICES.md
+index 3602ce87cb..15b161f20a 100644
+--- a/THIRD_PARTY_NOTICES.md
++++ b/THIRD_PARTY_NOTICES.md
+@@ -66,9 +66,13 @@ External packages installed for runtime use or distributed inside the prebuilt b
+ | [`@standard-schema/spec`](https://github.com/standard-schema/standard-schema) | MIT |
+ | [`@tanstack/react-virtual`](https://github.com/TanStack/virtual) | MIT |
+ | [`@trycua/cua-driver`](https://github.com/trycua/cua) | MIT |
++| [`@unified-latex/unified-latex-to-mdast`](https://github.com/siefkenj/unified-latex) | MIT |
++| [`@unified-latex/unified-latex-util-html-like`](https://github.com/siefkenj/unified-latex) | MIT |
++| [`@unified-latex/unified-latex-util-parse`](https://github.com/siefkenj/unified-latex) | MIT |
+ | [`@vscode/ripgrep`](https://github.com/microsoft/vscode-ripgrep) | MIT |
+ | [`@xterm/addon-fit`](https://github.com/xtermjs/xterm.js/tree/master/addons/addon-fit) | MIT |
+ | [`@xterm/addon-serialize`](https://github.com/xtermjs/xterm.js/tree/master/addons/addon-serialize) | MIT |
++| [`@xterm/addon-web-links`](https://github.com/xtermjs/xterm.js/tree/master/addons/addon-web-links) | MIT |
+ | [`@xterm/headless`](https://github.com/xtermjs/xterm.js) | MIT |
+ | [`@xterm/xterm`](https://github.com/xtermjs/xterm.js) | MIT |
+ | [`@yarnpkg/parsers`](https://github.com/yarnpkg/berry) | BSD-2-Clause |
+@@ -92,15 +96,18 @@ External packages installed for runtime use or distributed inside the prebuilt b
+ | [`fast-xml-parser`](https://github.com/NaturalIntelligence/fast-xml-parser) | MIT |
+ | [`fflate`](https://github.com/101arrowz/fflate) | MIT |
+ | [`got`](https://github.com/sindresorhus/got) | MIT |
++| [`hast-util-to-string`](https://github.com/rehypejs/rehype-minify/tree/main/packages/hast-util-to-string) | MIT |
+ | [`immer`](https://github.com/immerjs/immer) | MIT |
+ | [`ipaddr.js`](https://github.com/whitequark/ipaddr.js) | MIT |
+ | [`js-yaml`](https://github.com/nodeca/js-yaml) | MIT |
+ | [`katex`](https://github.com/KaTeX/KaTeX) | MIT |
+ | [`koffi`](https://github.com/Koromix/koffi) | MIT |
+ | [`lexical`](https://github.com/facebook/lexical) | MIT |
++| [`lucide-react`](https://github.com/lucide-icons/lucide) | ISC |
+ | [`mdast-util-from-markdown`](https://github.com/syntax-tree/mdast-util-from-markdown) | MIT |
+ | [`mdast-util-gfm`](https://github.com/syntax-tree/mdast-util-gfm) | MIT |
+ | [`mdast-util-math`](https://github.com/syntax-tree/mdast-util-math) | MIT |
++| [`mdast-util-to-markdown`](https://github.com/syntax-tree/mdast-util-to-markdown) | MIT |
+ | [`micromark-core-commonmark`](https://github.com/micromark/micromark/tree/main/packages/micromark-core-commonmark) | MIT |
+ | [`micromark-extension-gfm`](https://github.com/micromark/micromark-extension-gfm) | MIT |
+ | [`micromark-extension-math`](https://github.com/micromark/micromark-extension-math) | MIT |
+@@ -114,6 +121,7 @@ External packages installed for runtime use or distributed inside the prebuilt b
+ | [`node-addon-require-builtin`](https://www.npmjs.com/package/node-addon-require-builtin) | MIT |
+ | [`node-pty`](https://github.com/microsoft/node-pty) | MIT |
+ | [`open`](https://github.com/sindresorhus/open) | MIT |
++| [`p-limit`](https://github.com/sindresorhus/p-limit) | MIT |
+ | [`papaparse`](https://github.com/mholt/PapaParse) | MIT |
+ | [`pdfjs-dist`](https://github.com/mozilla/pdf.js) | Apache-2.0 |
+ | [`picomatch`](https://github.com/micromatch/picomatch) | MIT |
+@@ -132,6 +140,7 @@ External packages installed for runtime use or distributed inside the prebuilt b
+ | [`turndown`](https://github.com/mixmark-io/turndown) | MIT |
+ | [`typescript`](https://github.com/microsoft/TypeScript) | Apache-2.0 |
+ | [`undici`](https://github.com/nodejs/undici) | MIT |
++| [`unified`](https://github.com/unifiedjs/unified) | MIT |
+ | [`use-sync-external-store`](https://github.com/facebook/react) | MIT |
+ | [`ws`](https://github.com/websockets/ws) | MIT |
+ | [`xlsx`](https://git.sheetjs.com/SheetJS/sheetjs) | Apache-2.0 |
+@@ -228,6 +237,7 @@ External packages **directly declared** for development, tests, types, or toolin
+ | [`cytoscape-cose-bilkent`](https://github.com/cytoscape/cytoscape.js-cose-bilkent) | MIT |
+ | [`dayjs`](https://github.com/iamkun/dayjs) | MIT |
+ | [`debug`](https://github.com/debug-js/debug) | MIT |
++| [`detect-libc`](https://github.com/lovell/detect-libc) | Apache-2.0 |
+ | [`electron`](https://github.com/electron/electron) | MIT |
+ | [`electron-builder`](https://github.com/electron-userland/electron-builder) | MIT |
+ | [`esbuild`](https://github.com/evanw/esbuild) | MIT |
 diff --git a/apps/cli/package.json b/apps/cli/package.json
 index 82d7139354..e9ee300799 100644
 --- a/apps/cli/package.json
@@ -338,6 +399,52 @@ index 7ff564de92..14a488604f 100644
      }
      await expect.poll(() => rail.locator(':scope > *').count(), { timeout: 10_000 }).toBe(2)
      await input.fill(PROMPT)
+diff --git a/apps/web/tests/hmr-live.e2e.ts b/apps/web/tests/hmr-live.e2e.ts
+index 87adea12cc..a8d0b7ce0b 100644
+--- a/apps/web/tests/hmr-live.e2e.ts
++++ b/apps/web/tests/hmr-live.e2e.ts
+@@ -94,8 +94,8 @@ it('hot-reloads a real client-plugin source edit without refreshing the page', a
+     .map(async path => [path, await readFile(path)] as const))
+   const originalClientArtifactPaths = new Set(originalClientArtifacts.map(([path]) => path))
+   const originalSource = await readFile(sourcePath)
+-  const oldText = 'Into the Unknown'
+-  const sourceNeedle = "'hero.headline': 'Into the Unknown'"
++  const oldText = 'Create Future Here'
++  const sourceNeedle = "'hero.headline': 'Create Future Here'"
+   const newText = `HMR UPDATED ${'x'.repeat(80)}`
+   const updatedSource = originalSource.toString().replace(sourceNeedle, `'hero.headline': '${newText}'`)
+   if (updatedSource === originalSource.toString()) throw new Error(`HMR source lacks ${JSON.stringify(sourceNeedle)}`)
+diff --git a/apps/web/tests/image-display.expected.e2e.ts b/apps/web/tests/image-display.expected.e2e.ts
+index e3a98dc8f5..bc5dedaeda 100644
+--- a/apps/web/tests/image-display.expected.e2e.ts
++++ b/apps/web/tests/image-display.expected.e2e.ts
+@@ -90,7 +90,7 @@ it('accepts pasted images into the composer rail in order and removes them', asy
+   // this assembled lane pins the intake chain over the built graph.
+   const textarea = await waitFor(() => {
+     const surface = document.querySelector<HTMLElement>(
+-      '[data-composer-input][data-placeholder="Describe what you want to build, / commands, @ files or sessions"]',
++      '[data-composer-input][data-placeholder="Describe what you want to build, @ files or sessions"]',
+     )
+     if (surface === null) throw new Error('composer surface missing')
+     return surface
+@@ -161,7 +161,7 @@ it('accepts a whole-page drop under the limits-labeled overlay and refuses an ov
+   fireEvent.click(start)
+   const textarea = await waitFor(() => {
+     const surface = document.querySelector<HTMLElement>(
+-      '[data-composer-input][data-placeholder="Describe what you want to build, / commands, @ files or sessions"]',
++      '[data-composer-input][data-placeholder="Describe what you want to build, @ files or sessions"]',
+     )
+     if (surface === null) throw new Error('composer surface missing')
+     return surface
+@@ -219,7 +219,7 @@ it('renders a host dimension rejection with the projected 2000px limit', async (
+ 
+   const textarea = await waitFor(() => {
+     const surface = document.querySelector<HTMLElement>(
+-      '[data-composer-input][data-placeholder="Describe what you want to build, / commands, @ files or sessions"]',
++      '[data-composer-input][data-placeholder="Describe what you want to build, @ files or sessions"]',
+     )
+     if (surface === null) throw new Error('composer surface missing')
+     return surface
 diff --git a/apps/web/tests/sidebar-right.e2e.ts b/apps/web/tests/sidebar-right.e2e.ts
 index b389687677..9c661ecef3 100644
 --- a/apps/web/tests/sidebar-right.e2e.ts
@@ -25727,10 +25834,10 @@ index ba2d1841b9..40b42a0644 100644
      await controller.load()
      expect(state()).toMatchObject({ status: 'error', error: 'offline' })
 diff --git a/packages/client/ui-attachment/README.i18n.yaml b/packages/client/ui-attachment/README.i18n.yaml
-index fa658714af..5cac13ca3b 100644
+index fa658714af..d2d2e3069c 100644
 --- a/packages/client/ui-attachment/README.i18n.yaml
 +++ b/packages/client/ui-attachment/README.i18n.yaml
-@@ -18,8 +18,8 @@
+@@ -18,14 +18,14 @@
    en: 15cdd9d52dcc71b8
    zh: 53933fbbf5d39100
  /deepseek-ai-dsh-client-ui-attachment/use-this-package/draft-attachments:
@@ -25739,13 +25846,23 @@ index fa658714af..5cac13ca3b 100644
 +  en: e3cb50644b3585fd
 +  zh: 67148de236d3a30e
  /deepseek-ai-dsh-client-ui-attachment/use-this-package/message-images-and-the-lightbox:
-   en: 8b3d7729152d8060
-   zh: 815f932ccc9653f5
+-  en: 8b3d7729152d8060
+-  zh: 815f932ccc9653f5
++  en: 9cab5a4b607cb078
++  zh: 2dd79c5ad9df0c47
+ /deepseek-ai-dsh-client-ui-attachment/use-this-package/drop-overlay:
+-  en: 836a62c8f73366ac
+-  zh: 35da7836eaf68a67
++  en: 59ec1294cacd17bd
++  zh: 0de96b52b481800e
+ /deepseek-ai-dsh-client-ui-attachment/understand-the-implementation:
+   en: 415bd2b09bb84b6b
+   zh: 2e49a39fb3957b4f
 diff --git a/packages/client/ui-attachment/README.md b/packages/client/ui-attachment/README.md
-index 4c344a07d7..b6238b5d27 100644
+index 4c344a07d7..eddec8d5e6 100644
 --- a/packages/client/ui-attachment/README.md
 +++ b/packages/client/ui-attachment/README.md
-@@ -29,7 +29,7 @@ Mount this plugin alongside [`ui-conversation`](../ui-conversation/README.md) an
+@@ -29,17 +29,17 @@ Mount this plugin alongside [`ui-conversation`](../ui-conversation/README.md) an
  
  ### Draft attachments
  
@@ -25754,7 +25871,10 @@ index 4c344a07d7..b6238b5d27 100644
  
  ### Message images and the lightbox
  
-@@ -39,7 +39,7 @@ Trajectory attachment rows request 48px square thumbnails that contain the compl
+ In Chat, one user message presents files and images in a right-aligned wrapping flow that preserves source order. A lone image without another attachment renders at 240px on its longer edge (aspect clamped to [0.25, 4], never upscaled); when the message has more than one attachment, each image is a fixed 64px square beside 240×64px file cards. A loaded image opens the document-level lightbox on click; a failed load shows a retry control instead. The lightbox closes on Escape, a mask press, or its close control, and restores focus to its opener.
+ 
+-Trajectory attachment rows request 48px square thumbnails that contain the complete image without cropping. Loading and retry icons keep the same box, with localized tooltips and accessible names; the image opens the same lightbox. A slot owner may supply a presentation-only image label for the thumbnail and lightbox without changing the durable reference or the cache lookup.
++Trajectory attachment rows request 48px square thumbnails that contain the complete image without cropping. Loading and retry icons keep the same box, with localized tooltips and accessible names; the image opens the same lightbox. A slot owner may supply a presentation-only image label for the thumbnail and lightbox without changing the durable reference or the cache lookup. Reconstructing the same attachment reference preserves its pending, loaded, or failed state; a changed attachment id, authorized loader, or explicit retry starts another read.
  
  ### Drop overlay
  
@@ -25764,10 +25884,10 @@ index 4c344a07d7..b6238b5d27 100644
  -----
  
 diff --git a/packages/client/ui-attachment/README.zh.md b/packages/client/ui-attachment/README.zh.md
-index c9cc5e60f3..679a4bc115 100644
+index c9cc5e60f3..53a5fbe072 100644
 --- a/packages/client/ui-attachment/README.zh.md
 +++ b/packages/client/ui-attachment/README.zh.md
-@@ -29,7 +29,7 @@ kind: "package-reference"
+@@ -29,17 +29,17 @@ kind: "package-reference"
  
  ### 草稿附件
  
@@ -25776,7 +25896,10 @@ index c9cc5e60f3..679a4bc115 100644
  
  ### 消息图片与灯箱
  
-@@ -39,7 +39,7 @@ Trajectory 附件行使用 48px 方形缩略图，完整缩放图片而不裁剪
+ Chat 中的一条用户消息把文件与图片放在同一个靠右、可换行的排列中，并保持来源顺序。消息仅有一张图片且没有其他附件时，图片按长边 240px 渲染（宽高比钳制在 [0.25, 4]，从不放大）；消息有多个附件时，每张图片显示为固定 64px 方块，与 240×64px 文件卡同排。加载完成的图片单击打开文档级灯箱；加载失败则显示重试控件。灯箱按 Escape、按下遮罩或点关闭按钮关闭，并把焦点还给打开者。
+ 
+-Trajectory 附件行使用 48px 方形缩略图，完整缩放图片而不裁剪。加载与重试图标保持相同尺寸，提供本地化的工具提示和可访问名称；图片打开同一个灯箱。插槽持有方可以为缩略图与灯箱提供仅用于展示的图片名称，而不改变持久化引用或缓存查询。
++Trajectory 附件行使用 48px 方形缩略图，完整缩放图片而不裁剪。加载与重试图标保持相同尺寸，提供本地化的工具提示和可访问名称；图片打开同一个灯箱。插槽持有方可以为缩略图与灯箱提供仅用于展示的图片名称，而不改变持久化引用或缓存查询。重建同一附件引用时保留其加载中、已加载或失败状态；附件 id、授权加载器改变或显式重试时才发起下一次读取。
  
  ### 拖放遮罩
  
@@ -26225,6 +26348,42 @@ index a8359cae61..a3121718ae 100644
      </div>
    )
  }
+diff --git a/packages/client/ui-attachment/src/MessageImage.tsx b/packages/client/ui-attachment/src/MessageImage.tsx
+index 7f350bbc94..1b2fa14632 100644
+--- a/packages/client/ui-attachment/src/MessageImage.tsx
++++ b/packages/client/ui-attachment/src/MessageImage.tsx
+@@ -1,4 +1,4 @@
+-import { useCallback, useEffect, useMemo, useState } from 'react'
++import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+ import type { ImageAttachmentRef } from '@deepseek-ai/dsh-attachment'
+ import { IconLoadingOutlineRegular, IconRefreshOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives'
+ import { ImageLightbox } from '@deepseek-ai/dsh-client-ui-primitives'
+@@ -90,6 +90,9 @@ export function MessageImage({ image, load, variant, labels }: {
+ }) {
+   const preview = 'preview' in image ? image.preview : undefined
+   const attachment = 'attachment' in image ? image.attachment : undefined
++  const attachmentId = attachment?.attachmentId
++  const latestAttachment = useRef(attachment)
++  latestAttachment.current = attachment
+   const [loaded, setLoaded] = useState<string | null>(() =>
+     attachment === undefined ? null : (load.peek?.(attachment) ?? null))
+   const [error, setError] = useState(false)
+@@ -113,13 +116,14 @@ export function MessageImage({ image, load, variant, labels }: {
+   )
+ 
+   useEffect(() => {
++    const attachment = latestAttachment.current
+     if (attachment === undefined) return
+     let live = true
+     setError(false)
+     setLoaded(load.peek?.(attachment) ?? null)
+     void load(attachment).then((url) => { if (live) setLoaded(url) }).catch(() => { if (live) setError(true) })
+     return () => { live = false }
+-  }, [attachment, load, attempt])
++  }, [attachmentId, load, attempt])
+ 
+   const src = preview?.url ?? loaded
+   const label = ('attachment' in image ? image.label : undefined)
 diff --git a/packages/client/ui-attachment/src/client/ComposerAttachments.module.css b/packages/client/ui-attachment/src/client/ComposerAttachments.module.css
 index 1c5028503a..bd987b37f9 100644
 --- a/packages/client/ui-attachment/src/client/ComposerAttachments.module.css
@@ -26576,7 +26735,7 @@ index 8db1bfc0f4..b4125c3f6a 100644
      expect(overlay.textContent).toContain('最多 20 张，每张 5MB')
    })
 diff --git a/packages/client/ui-attachment/tests/message-image.client.spec.tsx b/packages/client/ui-attachment/tests/message-image.client.spec.tsx
-index 7fa2c0a980..eb031f8f28 100644
+index 7fa2c0a980..732b4ccc8d 100644
 --- a/packages/client/ui-attachment/tests/message-image.client.spec.tsx
 +++ b/packages/client/ui-attachment/tests/message-image.client.spec.tsx
 @@ -48,6 +48,7 @@ const emptyTrajectory: TrajectorySnapshot = {
@@ -26587,7 +26746,56 @@ index 7fa2c0a980..eb031f8f28 100644
  const useChat: MessageImagesProps['useChat'] = selector => selector(EMPTY_CHAT_SNAPSHOT)
  const useTrajectory: MessageImagesProps['useTrajectory'] = selector => selector(emptyTrajectory)
  
-@@ -323,6 +324,7 @@ describe('ImageGallery', () => {
+@@ -77,6 +78,48 @@ describe('MessageImage', () => {
+     expect(view.queryByRole('dialog', { name: '原图预览' })).toBeNull()
+   })
+ 
++  it('keeps one pending read when the same attachment is reconstructed', async () => {
++    const pending = Promise.withResolvers<string>()
++    const load = vi.fn(() => pending.promise)
++    const view = render(<MessageImage image={{ attachment }} load={load} variant="single" labels={labels} />)
++    view.rerender(<MessageImage image={{ attachment: { ...attachment, name: 'renamed.png' } }} load={load} variant="single" labels={labels} />)
++    expect(load).toHaveBeenCalledTimes(1)
++    await act(async () => { pending.resolve('blob:history') })
++    expect(view.getByAltText('renamed.png').getAttribute('src')).toBe('blob:history')
++    view.rerender(<MessageImage image={{ attachment: { ...attachment } }} load={load} variant="single" labels={labels} />)
++    expect(load).toHaveBeenCalledTimes(1)
++    expect(view.getByAltText('history.png').getAttribute('src')).toBe('blob:history')
++  })
++
++  it('keeps a failed read until Retry and uses the current attachment reference', async () => {
++    const load = vi.fn().mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce('blob:retry')
++    const view = render(<MessageImage image={{ attachment }} load={load} variant="single" labels={labels} />)
++    await view.findByRole('button', { name: labels.loadFailed })
++    const reconstructed = { ...attachment, name: 'renamed.png' }
++    view.rerender(<MessageImage image={{ attachment: reconstructed }} load={load} variant="single" labels={labels} />)
++    expect(load).toHaveBeenCalledTimes(1)
++    fireEvent.click(view.getByRole('button', { name: labels.loadFailed }))
++    await view.findByAltText('renamed.png')
++    expect(load).toHaveBeenCalledTimes(2)
++    expect(load).toHaveBeenLastCalledWith(reconstructed)
++  })
++
++  it('starts a new read when the attachment identity or authorized loader changes', async () => {
++    const original = Promise.withResolvers<string>()
++    const load = vi.fn().mockReturnValueOnce(original.promise).mockResolvedValueOnce('blob:replacement')
++    const view = render(<MessageImage image={{ attachment }} load={load} variant="single" labels={labels} />)
++    const replacement = { ...attachment, attachmentId: AttachmentId(`sha256:${'b'.repeat(64)}`) }
++    view.rerender(<MessageImage image={{ attachment: replacement }} load={load} variant="single" labels={labels} />)
++    await view.findByAltText('history.png')
++    await act(async () => { original.resolve('blob:retired') })
++    expect(view.getByAltText('history.png').getAttribute('src')).toBe('blob:replacement')
++    const nextLoad = vi.fn().mockResolvedValue('blob:next-session')
++    view.rerender(<MessageImage image={{ attachment: { ...replacement } }} load={nextLoad} variant="single" labels={labels} />)
++    await waitFor(() => { expect(view.getByAltText('history.png').getAttribute('src')).toBe('blob:next-session') })
++    expect(load).toHaveBeenCalledTimes(2)
++    expect(nextLoad).toHaveBeenCalledExactlyOnceWith(replacement)
++  })
++
+   it('ignores a click while the thumbnail is still loading', () => {
+     const load = vi.fn(() => new Promise<string>(() => {}))
+     const view = render(<MessageImage image={{ attachment }} load={load} variant="single" labels={labels} />)
+@@ -323,6 +366,7 @@ describe('ImageGallery', () => {
        useWorkspaces,
        useProjection: () => undefined,
        useConversation,
@@ -64324,8 +64532,49 @@ index 8921bc12a4..d65953d98b 100644
 +    void disposeSelection()
    }
  }
+diff --git a/packages/core/session/README.i18n.yaml b/packages/core/session/README.i18n.yaml
+index 863c932efd..3f4798c19c 100644
+--- a/packages/core/session/README.i18n.yaml
++++ b/packages/core/session/README.i18n.yaml
+@@ -21,8 +21,8 @@
+   en: f80dab583fa3939d
+   zh: 5a9a79ebcef86119
+ /deepseek-ai-dsh-session/use-this-package/append-and-derive:
+-  en: aa5f1951ecf3ac0c
+-  zh: 62a599ace8f2bf15
++  en: 44844b13caebb6ff
++  zh: 0597ca66f550782e
+ /deepseek-ai-dsh-session/use-this-package/read-the-log:
+   en: 2b29cfeac7a2baa8
+   zh: b535b04dcbc29d3d
+diff --git a/packages/core/session/README.md b/packages/core/session/README.md
+index 330ec5b94c..78efeee5ca 100644
+--- a/packages/core/session/README.md
++++ b/packages/core/session/README.md
+@@ -51,6 +51,8 @@ Surface events (`system/message`, `developer/message`, `user/message`, `assistan
+ 
+ `developer/message` stores tool-addition names and a `headerSeq` reference to an earlier `request/header`. The reference is required exactly when additions are present, and each name must identify exactly one complete schema in that header. Removals name the tool without a header reference. Historical headers remain available across restart, fork, and surface replacement; the current registry and latest header do not select an earlier addition's definition. `sourceEventSeqs` continues to describe derivation and replaced nodes.
+ 
++`resolveNativeContext()` restores a checkpoint's recorded source messages when its model, connection, or owning session differs, or when an external tool call lacks a matching result in its native window or following tool messages. Complete call/output pairs remain reusable on the matching route. Recovery follows the existing `sourceEventSeqs` recursively, preserves saved checkpoints, and fails with `INVALID_NATIVE_CONTEXT` when original messages are unavailable; replacement validation requires every shadowed node to be cited.
++
+ Plugins declare content-changing events with `@messageProjection` and register a pure definition through `ctx.sessions.registerMessageProjection()`. Session calls the definition before accepting an event and caches its immutable message updates. Missing definitions reject append and restore; unloading a used definition also blocks cached reads. Detached constructors and `foldSurface(events, projections)` require explicit definitions. Reconstructors pass the fold's `projectedMessages` to `deriveEventMessage()`; live instance methods apply the same projections automatically. [Plugin-owned message projections](../../../.agents/notes/implemented/architecture/2026-09-11-plugin-owned-message-projections.md) defines ownership and offline assembly.
+ 
+ Append, seed/restore, and event adoption/snapshot reject any `header.system` and exactly empty optional request-header fields (`tools: []`, `adapterDefaults: {}`) instead of normalizing input. Tool-result `data.error` is allowed only when the first-class message has `isError === true`; failure identity remains optional. Rejected appends do not change the log, derived state, or event feed. Adoption validates event-local metadata but not referenced history or replacement membership.
+diff --git a/packages/core/session/README.zh.md b/packages/core/session/README.zh.md
+index bf9891191e..4f61165d02 100644
+--- a/packages/core/session/README.zh.md
++++ b/packages/core/session/README.zh.md
+@@ -51,6 +51,8 @@ session.deriveMessages()         // the derived model history
+ 
+ `developer/message` 存储工具添加名称，以及指向更早 `request/header` 的 `headerSeq` 引用。仅在存在添加块时必须携带该引用，每个名称必须在所引用的请求头中恰好对应一个完整模式。移除块仅记录工具名称，不携带请求头引用。重启、fork 和 surface 替换保留历史请求头；较早添加的定义不由当前注册表或最新请求头决定。`sourceEventSeqs` 继续描述派生来源及被替换节点。
+ 
++`resolveNativeContext()` 在检查点的模型、连接或所属会话不匹配，或者外部工具调用在其原生窗口及后续工具消息中缺少对应结果时，恢复其已记录的源消息。完整调用与结果配对仍可在匹配路由上复用。恢复沿已有 `sourceEventSeqs` 递归展开，保留已存检查点；原始消息不可用时以 `INVALID_NATIVE_CONTEXT` 失败。替换校验要求引用全部被遮蔽节点。
++
+ 插件用 `@messageProjection` 声明修改内容的事件，并通过 `ctx.sessions.registerMessageProjection()` 注册纯处理器。Session 在接受事件前调用处理器，并缓存其不可变消息更新。缺少处理器时拒绝追加和恢复，卸载已经使用的处理器后也会拒绝读取缓存。独立构造函数和 `foldSurface(events, projections)` 必须显式接收处理器。重建函数将折叠结果的 `projectedMessages` 传给 `deriveEventMessage()`，实时实例方法自动应用相同的投影。[插件拥有消息投影](../../../.agents/notes/implemented/architecture/2026-09-11-plugin-owned-message-projections.zh.md)说明职责划分和离线装配。
+ 
+ 追加、seed/restore 与事件 adoption/snapshot 会拒绝任何 `header.system` 及恰好为空的可选请求头字段（`tools: []`、`adapterDefaults: {}`），而不规范化输入。工具结果的 `data.error` 仅在一等消息的 `isError === true` 时允许存在；失败标识仍是可选的。被拒绝的追加不会改变日志、派生状态或事件流。Adoption 校验事件局部元数据，但不校验所引用的历史或替换端点是否属于 surface。
 diff --git a/packages/core/session/src/index.ts b/packages/core/session/src/index.ts
-index c3b783bf38..b6b7c1a32f 100644
+index c3b783bf38..54cdfa3c6e 100644
 --- a/packages/core/session/src/index.ts
 +++ b/packages/core/session/src/index.ts
 @@ -12,7 +12,7 @@ import { brandString } from '@deepseek-ai/dsh-brand'
@@ -64333,7 +64582,7 @@ index c3b783bf38..b6b7c1a32f 100644
  import { scopeOf, scopeTarget } from '@deepseek-ai/dsh-scope'
  import type { Scoped } from '@deepseek-ai/dsh-scope'
 -import type { Message } from '@deepseek-ai/dsh-llm'
-+import { LlmError, type Message } from '@deepseek-ai/dsh-llm'
++import { LlmError, nativeContextHasPendingToolCalls, type Message } from '@deepseek-ai/dsh-llm'
  import { SESSION_FORMAT_VERSION, SessionLogOffset, SessionSeq } from './types.ts'
  import type { TypertLookup } from '@deepseek-ai/dsh-typert-protocol'
  import type { CreateSessionOptions, EpochHeader, PrepareSessionOptions, RequestContext, SessionEvent, SessionEventMap, SessionEventType, SessionHeader, SessionId, SessionSeedEventState, SurfaceIntent, SurfaceEventType } from './types.ts'
@@ -64375,7 +64624,7 @@ index c3b783bf38..b6b7c1a32f 100644
      if (sourceRecord['kind'] !== 'model' || !hasProviderModel(sourceRecord)) {
        throw new Error(`${subject} message must have model source`)
      }
-@@ -885,6 +887,44 @@ export class Session {
+@@ -885,6 +887,49 @@ export class Session {
    deriveEventMessage(event: SessionEvent): Message | null {
      return this.surfaceManager.deriveEventMessage(event)
    }
@@ -64383,32 +64632,37 @@ index c3b783bf38..b6b7c1a32f 100644
 +
 +  /**
 +   * Recover incompatible native checkpoints from their existing durable source
-+   * events. No transcript is duplicated in the checkpoint, and model switching
-+   * never sends another provider opaque encrypted state.
++   * events, including checkpoints with unanswered external tool calls. Missing
++   * source records fail explicitly. Model switching never sends another
++   * provider opaque encrypted state, and saved checkpoints remain unchanged.
 +   */
 +  resolveNativeContext(
 +    messages: Message[], target: { provider: string; model: string; replayIdentity?: string | undefined }, force: boolean = false,
 +  ): Message[] {
 +    // Run-scoped provider aliases share a connection identity. The adapter
 +    // verifies that identity before sending any encrypted provider state.
-+    const compatible = (block: Extract<Message['content'][number], { type: 'native-context' }>): boolean =>
++    const compatible = (block: Extract<Message['content'][number], { type: 'native-context' }>, index: number): boolean =>
 +      block.model === target.model && (block.sessionId === undefined || block.sessionId === this.id)
++      && !nativeContextHasPendingToolCalls(block.output, messages.slice(index + 1).flatMap(message =>
++        message.role === 'tool' ? [message.toolCallId] : []))
 +      && (target.replayIdentity !== undefined && block.replayIdentity !== undefined
 +        ? block.replayIdentity === target.replayIdentity
 +        : block.provider === target.provider)
-+    if (!messages.some(message => message.content.some(block => block.type === 'native-context'
-+      && (force || !compatible(block))))) return messages
-+    return messages.flatMap(message => {
++    if (!messages.some((message, index) => message.content.some(block => block.type === 'native-context'
++      && (force || !compatible(block, index))))) return messages
++    return messages.flatMap((message, index) => {
 +      const native = message.content.find(block => block.type === 'native-context')
-+      if (native === undefined || !force && compatible(native)) return [message]
++      if (native === undefined || !force && compatible(native, index)) return [message]
 +      let source = this.nativeSourceMessages.get(message)
 +      if (source === undefined) {
 +        const checkpoint = this.log.findLast(event => event.type === 'user/message' && event.data.id === message.id)
 +        const refs = checkpoint?.type === 'user/message' ? checkpoint.sourceEventSeqs ?? [] : []
-+        source = refs.flatMap(seq => {
-+          if (checkpoint === undefined || seq >= checkpoint.seq) return []
++        source = refs.flatMap((seq) => {
 +          const event = this.log[seq]
-+          const original = event === undefined ? null : this.deriveEventMessage(event)
++          if (checkpoint === undefined || seq >= checkpoint.seq || event === undefined) {
++            throw new LlmError('The original messages for this native checkpoint are incomplete', 'INVALID_NATIVE_CONTEXT')
++          }
++          const original = this.deriveEventMessage(event)
 +          return original === null ? [] : [original]
 +        })
 +        if (source.length === 0) throw new LlmError('The original messages for this native checkpoint are unavailable', 'INVALID_NATIVE_CONTEXT')
@@ -64585,6 +64839,101 @@ index 8458137659..9c1288e445 100644
    /**
     * One model attempt that committed no surface message. The embedded stream
     * preserves a failed, retried, cancelled, or stream-error attempt that
+diff --git a/packages/core/session/tests/native-context.spec.ts b/packages/core/session/tests/native-context.spec.ts
+new file mode 100644
+index 0000000000..24f22795b5
+--- /dev/null
++++ b/packages/core/session/tests/native-context.spec.ts
+@@ -0,0 +1,89 @@
++import { describe, expect, it } from 'vitest'
++import { createToolResultMessage, createUserMessage, ToolCallId } from '@deepseek-ai/dsh-llm'
++import type { MessageSource, NativeContextBlock } from '@deepseek-ai/dsh-llm'
++import { Session, SessionId } from '@deepseek-ai/dsh-session'
++
++type CheckpointSource = Extract<MessageSource, { readonly kind: 'compact-checkpoint' }>
++const target = { provider: 'current-run', model: 'gpt-6.1-sol', replayIdentity: 'same-connection' }
++const compaction = { type: 'compaction', encrypted_content: 'fixture-opaque-context' }
++
++function history(output: NativeContextBlock['output']): Session {
++  const session = Session.create(SessionId('native-recovery'))
++  const first = session.append('user/message', createUserMessage({
++    source: { kind: 'user' }, content: [{ type: 'text', text: 'Original recorded task' }],
++  }), { surfaceOp: 'append' })
++  const second = session.append('user/message', createUserMessage({
++    source: { kind: 'user' }, content: [{ type: 'text', text: 'Original recorded follow-up' }],
++  }), { surfaceOp: 'append' })
++  session.append('user/message', createUserMessage({
++    source: { kind: 'compact-checkpoint', compactionId: 'fixture-compact' as CheckpointSource['compactionId'] },
++    content: [{ type: 'native-context', protocol: 'openai-responses', provider: 'previous-run', model: target.model,
++      replayIdentity: target.replayIdentity, sessionId: session.id, output, tokens: 20 }],
++  }), { surfaceOp: { op: 'replace', startSeq: first.seq, endSeq: second.seq }, sourceEventSeqs: [first.seq, second.seq] })
++  return session
++}
++
++describe('native checkpoint replay', () => {
++  it('reconstructs a saved checkpoint with an unanswered function call from its recorded sources', () => {
++    const saved = history([compaction, { type: 'function_call', call_id: 'call-native-unanswered', name: 'inspect', arguments: '{}' }])
++    const session = Session.create(saved.id, structuredClone(saved.snapshotEvents()))
++    const before = session.snapshotEvents()
++    const messages = session.resolveNativeContext(session.deriveMessages(), target)
++    expect(messages.map(message => message.content)).toEqual([
++      [{ type: 'text', text: 'Original recorded task' }],
++      [{ type: 'text', text: 'Original recorded follow-up' }],
++    ])
++    expect(session.snapshotEvents()).toEqual(before)
++    expect(session.deriveMessages()[0]?.content[0]?.type).toBe('native-context')
++  })
++
++  it.each(['function', 'custom_tool'])('keeps a fully paired %s window on the same connection', (type) => {
++    const window = [compaction,
++      { type: `${type}_call`, call_id: 'call-complete', name: 'inspect', arguments: '{}' },
++      { type: `${type}_call_output`, call_id: 'call-complete', output: 'finished' }]
++    const session = history(window)
++    const original = session.deriveMessages()
++    expect(session.resolveNativeContext(original, target)).toBe(original)
++    expect(session.resolveNativeContext(original, { ...target, replayIdentity: 'different-connection' }))
++      .toHaveLength(2)
++  })
++
++  it('retains a native call answered by an ordinary result after the checkpoint', () => {
++    const session = history([compaction, { type: 'function_call', call_id: 'call-native-tail', name: 'inspect', arguments: '{}' }])
++    const messages = [...session.deriveMessages(), createToolResultMessage({
++      callId: ToolCallId('call-native-tail|fc-native-tail'),
++      content: [{ type: 'text', text: 'Finished' }], isError: false,
++    })]
++    expect(session.resolveNativeContext(messages, target)).toBe(messages)
++    const switched = session.resolveNativeContext(messages, { ...target, replayIdentity: 'different-connection' })
++    expect(switched).toHaveLength(3)
++    expect(switched.at(-1)).toBe(messages.at(-1))
++  })
++
++  it.each([
++    { type: 'function_call_output', call_id: 'other-call', output: 'unrelated' },
++    { type: 'custom_tool_call_output', call_id: 'call-native-unanswered', output: 'wrong output type' },
++  ])('does not accept an unrelated output as the missing function result', (result) => {
++    const session = history([compaction, { type: 'function_call', call_id: 'call-native-unanswered' }, result])
++    expect(session.resolveNativeContext(session.deriveMessages(), target)).toHaveLength(2)
++  })
++
++  it('fails explicitly when a saved invalid checkpoint has no recorded sources', () => {
++    const session = Session.create(SessionId('unrecoverable-native'))
++    session.append('user/message', createUserMessage({
++      source: { kind: 'compact-checkpoint', compactionId: 'fixture-compact' as CheckpointSource['compactionId'] },
++      content: [{ type: 'native-context', protocol: 'openai-responses', ...target,
++        output: [compaction, { type: 'function_call', call_id: 'call-native-unanswered' }], tokens: 20 }],
++    }), { surfaceOp: 'append' })
++    expect(() => session.resolveNativeContext(session.deriveMessages(), target))
++      .toThrow(expect.objectContaining({ code: 'INVALID_NATIVE_CONTEXT' }))
++  })
++
++  it('rejects a saved replacement whose source references omit a shadowed message', () => {
++    const saved = history([compaction, { type: 'function_call', call_id: 'call-native-unanswered' }])
++    const events = structuredClone(saved.snapshotEvents())
++    const checkpoint = events.at(-1)!
++    checkpoint.sourceEventSeqs = checkpoint.sourceEventSeqs!.slice(0, 1)
++    expect(() => Session.create(saved.id, events)).toThrow(/must include every shadowed surface node/)
++  })
++})
 diff --git a/packages/core/system-prompt/src/index.ts b/packages/core/system-prompt/src/index.ts
 index 6935ed1d06..a7e088451c 100644
 --- a/packages/core/system-prompt/src/index.ts
@@ -65550,19 +65899,21 @@ index 20e899788e..47a42c27bc 100644
    }
  
 diff --git a/packages/llm/llm-pi-ai/README.i18n.yaml b/packages/llm/llm-pi-ai/README.i18n.yaml
-index 360574b758..1d1a709ee7 100644
+index 360574b758..913c505c40 100644
 --- a/packages/llm/llm-pi-ai/README.i18n.yaml
 +++ b/packages/llm/llm-pi-ai/README.i18n.yaml
-@@ -9,7 +9,7 @@
+@@ -9,8 +9,8 @@
    en: 33763dd0a848143d
    zh: 82743942bc6df660
  /deepseek-ai-dsh-llm-pi-ai/summary:
 -  en: ee82d88fee1332d6
-+  en: adf496e4bc6c2ee0
-   zh: 3e66b494e4844f97
+-  zh: 3e66b494e4844f97
++  en: f7a44120c0d72e33
++  zh: 16475ed2905c2f7a
  /deepseek-ai-dsh-llm-pi-ai/table-of-contents:
    en: d152484eb41ac6b4
-@@ -27,8 +27,8 @@
+   zh: 09388d293f9be9cb
+@@ -27,11 +27,11 @@
    en: c36f66438638ae08
    zh: 066a2fc4cb97c86f
  /deepseek-ai-dsh-llm-pi-ai/use-this-package/resolve-the-model-catalog:
@@ -65571,8 +65922,13 @@ index 360574b758..1d1a709ee7 100644
 +  en: 55e5753e2d52c98c
 +  zh: 5dffdc9e703a1548
  /deepseek-ai-dsh-llm-pi-ai/use-this-package/run-with-reasoning-and-wire-compatibility:
-   en: 86b456496b54854e
-   zh: ff77ca11d39ba8d2
+-  en: 86b456496b54854e
+-  zh: ff77ca11d39ba8d2
++  en: 1b1e876b446ec9b5
++  zh: 2f126f5f228379f7
+ /deepseek-ai-dsh-llm-pi-ai/use-this-package/change-configuration-at-runtime:
+   en: 92f554e1718614ca
+   zh: f17ed3ad3e5d28e2
 @@ -39,8 +39,8 @@
    en: 6619e8cfe7555c73
    zh: b2f80c25acb81cf8
@@ -65596,19 +65952,19 @@ index 360574b758..1d1a709ee7 100644
    en: a2a2ccdeae59d408
    zh: c47ee091aa90ad91
 diff --git a/packages/llm/llm-pi-ai/README.md b/packages/llm/llm-pi-ai/README.md
-index ea0adbe524..f348644f8e 100644
+index ea0adbe524..e82e6cf92a 100644
 --- a/packages/llm/llm-pi-ai/README.md
 +++ b/packages/llm/llm-pi-ai/README.md
 @@ -9,6 +9,8 @@ English | [中文](README.zh.md)
  
  ## Summary
  
-+GPT Responses native compaction uses streaming context management on the same model and route. SSE framing reuses `eventsource-parser`, also used by the DeepSeek adapter. A terminal response must contain a complete encrypted checkpoint; transport failures preserve the original history without another billable fallback request. Continuation carries only the latest checkpoint and its subsequent output.
++GPT Responses native compaction uses streaming context management on the same model and route, with tool choice disabled. SSE framing reuses `eventsource-parser`, also used by the DeepSeek adapter. Recognized Responses progress refreshes the configured idle timeout; comments and unrecognized or invalid frames do not. A terminal response must contain an encrypted checkpoint and no unanswered external tool calls; failures preserve the original history without another billable fallback request. Continuation carries only the latest checkpoint and its subsequent output, including complete function or custom-tool call/output pairs.
 +
  `@deepseek-ai/dsh-llm-pi-ai` routes model requests to multiple pi-ai providers, OpenAI-compatible gateways, or self-hosted servers from one configuration. Installed pi-ai providers supply endpoint, protocol, and model-catalog defaults; custom routes can declare those values without code changes. Profiles and credentials are resolved for each request, so settings changes take effect on the next request without a restart. Supported providers can use stored OAuth or interactive-key sign-in with cross-process refresh locking. The package may start with no routes and activate when user settings add them.
  
  ## Table of Contents
-@@ -98,6 +100,8 @@ A provider pi-ai ships a login for can be signed into through the harness author
+@@ -98,10 +100,14 @@ A provider pi-ai ships a login for can be signed into through the harness author
  
  A profile's `models` list replaces the route's installed catalog rather than extending it; each entry defaults its unset fields from the installed model of the same id, so narrowing a route to two models, correcting one capacity, or adding a model newer than the installed catalog are one-line edits. `modelOverrides` reshapes individual installed-catalog models without that cost — correct one model, keep the other thirty-seven — and is refused when set beside a `models` list, on a hand-declared route, or naming a model the catalog does not describe, because a silently unchanged model would be a typo someone hunts for later.
  
@@ -65617,7 +65973,13 @@ index ea0adbe524..f348644f8e 100644
  ### Run with reasoning and wire compatibility
  
  `reasoningEfforts` declares a model's selectable thinking levels: each key is a level selectors offer, its value the spelling dispatch sends on the wire, so `max: ultra` renames a level for a gateway with its own vocabulary. Omitting the field keeps the installed catalog entry's capability; `false` declares a non-reasoning model. `compat` switches reshape the request for endpoints pi-ai cannot recognize — which role carries the system prompt, which field caps output, how a thinking level travels — configurable per route and per model. A model neither the entry nor the installed catalog sizes takes the route's `defaultContextWindow` and `defaultMaxTokens` fallbacks.
-@@ -114,8 +118,14 @@ The plugin answers "which models can this provider serve?" for a route a configu
+ 
++Google-native Gemini 4 and later send declared effort levels through `thinkingConfig.thinkingLevel`; Gemini 2.5 uses `thinkingConfig.thinkingBudget`.
++
+ For self-hosted Chat Completions endpoints, `thinkingTokenBudgetField` selects the reasoning-budget parameter, and `vllmPriority` sets an integer scheduler priority when the server enables priority scheduling. Template arguments accept `$var: thinking.budget`. `openai-responses` gateways can set `supportsMaxOutputTokens: false` to omit `max_output_tokens`; Azure and Codex transports ignore this shared compatibility field. These controls are opt-in; catalog-owned Anthropic effort and fallback capabilities are not configurable switches.
+ 
+ ### Change configuration at runtime
+@@ -114,8 +120,14 @@ The plugin answers "which models can this provider serve?" for a route a configu
  
  ### Failures and recovery
  
@@ -65632,7 +65994,7 @@ index ea0adbe524..f348644f8e 100644
  Config updates strictly validate changed providers. Initial loading retains stored catalog failures as editable provider diagnostics; unchanged failed providers do not block edits elsewhere. Serviceable models remain selectable, and unresolved models fail before network I/O. Repairing or deleting the offending configuration clears its diagnostic.
  
  Changing `displayName`, `apiKeyEnv`, or `baseURL` without resolving the provider's model errors still rejects the save. For example, renaming an OpenRouter route whose model `111` needs an `api` cannot be saved on its own: repair or remove that model in the same editor draft, then save the complete provider configuration. Intermediate repairs remain in the draft until the whole provider validates; other providers can be saved independently.
-@@ -156,7 +166,7 @@ The plugin declares every installed catalog provider it can authenticate in the
+@@ -156,7 +168,7 @@ The plugin declares every installed catalog provider it can authenticate in the
  
  ### Replay and vocabulary
  
@@ -65642,10 +66004,19 @@ index ea0adbe524..f348644f8e 100644
  </details>
  
 diff --git a/packages/llm/llm-pi-ai/README.zh.md b/packages/llm/llm-pi-ai/README.zh.md
-index 8a72e3867b..c8eb6763b6 100644
+index 8a72e3867b..3ef27ae619 100644
 --- a/packages/llm/llm-pi-ai/README.zh.md
 +++ b/packages/llm/llm-pi-ai/README.zh.md
-@@ -98,6 +98,8 @@ pi-ai 提供登录的提供方可以通过 harness 授权 seam 登录：流程
+@@ -9,6 +9,8 @@ kind: "package-reference"
+ 
+ ## 概述
+ 
++GPT Responses 原生压缩在同一模型和路由上使用流式上下文管理，并禁用工具选择。SSE 分帧复用 DeepSeek 适配器也采用的 `eventsource-parser`。可识别的 Responses 进度会刷新配置的空闲超时；注释、无法识别或无效的帧不会刷新。终止响应必须包含加密检查点，且不能含有缺少结果的外部工具调用；失败时保留原始历史，不另发可能计费的后备请求。后续请求仅携带最新检查点及其之后的输出，包括完整的 function 或 custom-tool 调用与结果配对。
++
+ `@deepseek-ai/dsh-llm-pi-ai` 通过一份配置把模型请求路由到多个 pi-ai 提供方、OpenAI 兼容网关或自托管服务器。已安装的 pi-ai 提供方会提供端点、协议和模型目录默认值；自定义路由可以直接声明这些值，无需修改代码。profile 与凭据按请求解析，因此设置变更会在下一个请求生效，无需重启。受支持的提供方可以使用已存储的 OAuth 或交互式密钥登录，并通过跨进程锁刷新凭据。本包可以在没有路由时启动，并在用户设置添加路由后将其激活。
+ 
+ ## 目录
+@@ -98,10 +100,14 @@ pi-ai 提供登录的提供方可以通过 harness 授权 seam 登录：流程
  
  profile 的 `models` 列表会替换而非扩展路由的已安装目录；每个条目从同 id 已安装模型取未设置字段的默认值，因此把路由收窄到两个模型、修正一个容量或添加比已安装目录更新的模型都是一行编辑。`modelOverrides` 无需该代价即可重塑个别已安装目录模型——修正一个模型，保留其余三十七个——当它与 `models` 列表并存、位于手工声明路由上、或点名目录未描述的模型时会被拒绝，因为静默不变的模型会成为别人日后寻找的拼写错误。
  
@@ -65654,7 +66025,13 @@ index 8a72e3867b..c8eb6763b6 100644
  ### 带推理（reasoning）与协议兼容运行
  
  `reasoningEfforts` 声明模型可选择的 thinking 等级：每个键都是选择器提供的等级，其值是分派时在协议中发送的拼写，因此 `max: ultra` 可以为拥有自有词汇的网关重命名等级。省略该字段时保留已安装目录条目的能力；`false` 声明非推理模型。对于 pi-ai 无法识别的端点，`compat` 开关重塑请求——哪个角色携带系统提示词、哪个字段限制输出、thinking 等级如何传递——可逐路由、逐模型配置。条目与已安装目录都没有尺寸的模型，会采用路由的 `defaultContextWindow` 与 `defaultMaxTokens` 回退值。
-@@ -114,8 +116,14 @@ profile 的 `models` 列表会替换而非扩展路由的已安装目录；每
+ 
++Google 原生协议的 Gemini 4 及后续模型通过 `thinkingConfig.thinkingLevel` 发送声明的推理等级；Gemini 2.5 使用 `thinkingConfig.thinkingBudget`。
++
+ 对于自托管 Chat Completions 端点，`thinkingTokenBudgetField` 选择推理预算参数，`vllmPriority` 在服务端启用优先级调度时设置整数调度优先级。模板参数接受 `$var: thinking.budget`。`openai-responses` 网关可设置 `supportsMaxOutputTokens: false` 来省略 `max_output_tokens`；Azure 与 Codex 传输会忽略这个共享兼容字段。这些控制均需显式启用；目录拥有的 Anthropic effort 和回退能力不是可配置开关。
+ 
+ ### 运行时更改配置
+@@ -114,8 +120,14 @@ profile 的 `models` 列表会替换而非扩展路由的已安装目录；每
  
  ### 失败与恢复
  
@@ -65669,7 +66046,7 @@ index 8a72e3867b..c8eb6763b6 100644
  Config 更新严格验证发生变化的 provider。初始加载将已存储的目录故障保留为可编辑的 provider 诊断；未更改的故障 provider 不阻止其他编辑。可用模型仍可选择，无法解析的模型在网络 I/O 前失败。修复或删除问题配置会清除其诊断。
  
  只修改 `displayName`、`apiKeyEnv` 或 `baseURL` 而未解决提供方的模型配置错误时，保存仍会被拒绝。例如，OpenRouter 路由的模型 `111` 缺少 `api` 时，不能单独保存路由名称的修改：需要在同一份编辑草稿中修复或删除该模型，再保存完整的提供方配置。中间修复状态保留在草稿中，直到整条提供方配置通过校验；其他提供方可以独立保存。
-@@ -156,7 +164,7 @@ Config 更新严格验证发生变化的 provider。初始加载将已存储的
+@@ -156,7 +168,7 @@ Config 更新严格验证发生变化的 provider。初始加载将已存储的
  
  ### 回放与词汇
  
@@ -65693,7 +66070,7 @@ index 2c5de1fca5..8d0484e590 100644
    "devDependencies": {
      "@deepseek-ai/cordis": "workspace:~",
 diff --git a/packages/llm/llm-pi-ai/src/adapter.ts b/packages/llm/llm-pi-ai/src/adapter.ts
-index de9f3e0e42..be4aa9a633 100644
+index de9f3e0e42..15e27cdbe0 100644
 --- a/packages/llm/llm-pi-ai/src/adapter.ts
 +++ b/packages/llm/llm-pi-ai/src/adapter.ts
 @@ -51,6 +51,7 @@ import type {
@@ -65921,7 +66298,7 @@ index de9f3e0e42..be4aa9a633 100644
 +          throw new LlmError('This provider route does not support Responses context management', 'NATIVE_COMPACTION_UNSUPPORTED')
 +        }
 +        chunks = compactResponses(requestModel, context, { ...options, signal: watchdog.signal }, apiKey,
-+          streamOptions.headers, replay.apply, profile.replayIdentity)
++          streamOptions.headers, replay.apply, profile.replayIdentity, () => { watchdog.pulse() })
 +      } else {
 +        chunks = toStreamChunks(snapshot.models.streamSimple(requestModel, context, streamOptions), model.contextWindow,
 +          options.signal, model.id, profile.replayIdentity)
@@ -66430,16 +66807,16 @@ index 84bfeab4f3..66a82a89f5 100644
        continue
 diff --git a/packages/llm/llm-pi-ai/src/native-compaction.ts b/packages/llm/llm-pi-ai/src/native-compaction.ts
 new file mode 100644
-index 0000000000..d9cde1c8e8
+index 0000000000..2480bfc8b7
 --- /dev/null
 +++ b/packages/llm/llm-pi-ai/src/native-compaction.ts
-@@ -0,0 +1,197 @@
+@@ -0,0 +1,234 @@
 +/** OpenAI Responses server-side compaction, reusing pi-ai's message serializer. */
 +import { convertResponsesMessages } from '@earendil-works/pi-ai/api/openai-responses-shared'
 +import { getCurrentSystemPrompt, normalizeContext } from '@earendil-works/pi-ai/utils/transcript'
 +import type { Api, Context as PiContext, Model } from '@earendil-works/pi-ai'
 +import { EventSourceParserStream } from 'eventsource-parser/stream'
-+import { LlmError } from '@deepseek-ai/dsh-llm'
++import { LlmError, nativeContextHasPendingToolCalls } from '@deepseek-ai/dsh-llm'
 +import type { GenerateOptions, NativeContextBlock, StreamChunk, TokenUsage } from '@deepseek-ai/dsh-llm'
 +
 +function record(value: unknown): value is Record<string, unknown> {
@@ -66460,7 +66837,7 @@ index 0000000000..d9cde1c8e8
 +  apply: (payload: unknown) => unknown
 +} {
 +  const windows = new Map<string, NativeContextBlock['output']>()
-+  const messages = options.messages.map((message) => {
++  const messages = options.messages.map((message, index) => {
 +    const native = message.content.find(block => block.type === 'native-context')
 +    if (native === undefined) return message
 +    if (String(message.source?.kind) !== 'compact-checkpoint') {
@@ -66471,6 +66848,10 @@ index 0000000000..d9cde1c8e8
 +      : native.replayIdentity === replayIdentity
 +    if (message.content.length !== 1 || native.model !== options.model || !sameConnection) {
 +      throw new LlmError('Native context belongs to a different model connection; restore the original conversation before sending it.', 'NATIVE_CONTEXT_ROUTE_CHANGED')
++    }
++    if (nativeContextHasPendingToolCalls(native.output, options.messages.slice(index + 1).flatMap(tail =>
++      tail.role === 'tool' ? [tail.toolCallId] : []))) {
++      throw new LlmError('Native context contains a tool call without an output; restore the original conversation before sending it.', 'INVALID_NATIVE_CONTEXT')
 +    }
 +    const marker = `<dsh-native-context:${message.id}>`
 +    windows.set(marker, native.output)
@@ -66496,6 +66877,9 @@ index 0000000000..d9cde1c8e8
 +        return [...window]
 +      })
 +      if (replaced !== windows.size) throw new LlmError('Native context checkpoint was not preserved by the request serializer', 'UNSUPPORTED_CONTENT')
++      if (nativeContextHasPendingToolCalls(input.filter(record))) {
++        throw new LlmError('Native context contains a tool call without an output; restore the original conversation before sending it.', 'INVALID_NATIVE_CONTEXT')
++      }
 +      return { ...payload, input }
 +    },
 +  }
@@ -66520,7 +66904,7 @@ index 0000000000..d9cde1c8e8
 +}
 +
 +/** Read a terminal Responses event; a disconnected stream cannot commit a checkpoint. */
-+async function readCompactionResponse(response: Response): Promise<unknown> {
++async function readCompactionResponse(response: Response, onProgress?: () => void): Promise<unknown> {
 +  if (!response.headers.get('content-type')?.includes('text/event-stream')) {
 +    try { return await response.json() } catch (_invalidJson) {
 +      throw new LlmError('The Responses endpoint returned invalid compaction JSON', 'NATIVE_COMPACTION_FAILED')
@@ -66536,6 +66920,7 @@ index 0000000000..d9cde1c8e8
 +      throw new LlmError('The compaction stream contains invalid JSON', 'NATIVE_COMPACTION_FAILED')
 +    }
 +    if (!record(event)) throw new LlmError('The compaction stream contains an invalid event', 'NATIVE_COMPACTION_FAILED')
++    if (compactionProgress(event)) onProgress?.()
 +    if (event.type === 'response.output_item.done' && Number.isSafeInteger(event.output_index) && record(event.item)) {
 +      items.set(event.output_index as number, event.item)
 +    }
@@ -66553,6 +66938,30 @@ index 0000000000..d9cde1c8e8
 +  throw new LlmError('The compaction stream ended before a terminal response', 'NATIVE_COMPACTION_FAILED')
 +}
 +
++/** Recognized Responses progress with the associated response, item, part, or nonempty delta. */
++function compactionProgress(event: Record<string, unknown>): boolean {
++  switch (event.type) {
++    case 'response.created':
++    case 'response.in_progress': return record(event.response)
++      && typeof event.response.id === 'string' && event.response.id.length > 0
++    case 'response.output_item.added':
++    case 'response.output_item.done': return count(event.output_index) !== undefined
++      && record(event.item) && typeof event.item.type === 'string'
++    case 'response.content_part.added':
++    case 'response.content_part.done':
++    case 'response.reasoning_summary_part.added':
++    case 'response.reasoning_summary_part.done': return count(event.output_index) !== undefined
++      && record(event.part) && typeof event.part.type === 'string'
++    case 'response.output_text.delta':
++    case 'response.reasoning_text.delta':
++    case 'response.reasoning_summary_text.delta':
++    case 'response.function_call_arguments.delta':
++    case 'response.custom_tool_call_input.delta': return count(event.output_index) !== undefined
++      && typeof event.delta === 'string' && event.delta.length > 0
++    default: return false
++  }
++}
++
 +/**
 + * Force one server-side checkpoint through the ordinary Responses endpoint.
 + * DSH decides when to compact using the model's configured pressure threshold;
@@ -66562,6 +66971,7 @@ index 0000000000..d9cde1c8e8
 +  model: Model<Api>, context: PiContext, options: GenerateOptions,
 +  apiKey: string | undefined, headers: Record<string, string>,
 +  apply: (payload: unknown) => unknown, replayIdentity?: string,
++  onProgress?: () => void,
 +): AsyncGenerator<StreamChunk> {
 +  if (!supportsNativeCompaction(model, model.id)) throw new LlmError('This model route does not support native compaction', 'NATIVE_COMPACTION_UNSUPPORTED')
 +  const transcript = normalizeContext(context)
@@ -66572,6 +66982,7 @@ index 0000000000..d9cde1c8e8
 +    ...instructions.length === 0 ? {} : { instructions },
 +    store: false,
 +    stream: true,
++    tool_choice: 'none',
 +    max_output_tokens: 16,
 +    context_management: [{ type: 'compaction', compact_threshold: 1000 }],
 +  })
@@ -66590,7 +67001,7 @@ index 0000000000..d9cde1c8e8
 +    throw new LlmError(`Server-side compaction returned HTTP ${response.status}: ${text.slice(0,1200)}`,
 +      unsupported ? 'NATIVE_COMPACTION_UNSUPPORTED' : response.status === 429 ? 'RATE_LIMIT' : response.status === 401 || response.status === 403 ? 'AUTH' : 'NATIVE_COMPACTION_FAILED')
 +  }
-+  const data = await readCompactionResponse(response)
++  const data = await readCompactionResponse(response, onProgress)
 +  if (!record(data) || !Array.isArray(data.output) || data.output.length === 0
 +    || !data.output.every((item: unknown) => record(item) && typeof item.type === 'string')) {
 +    throw new LlmError('The Responses route returned an invalid native compaction window', 'NATIVE_COMPACTION_FAILED')
@@ -66610,6 +67021,9 @@ index 0000000000..d9cde1c8e8
 +    throw new LlmError('The Responses route completed without an encrypted compaction item', 'NATIVE_COMPACTION_FAILED')
 +  }
 +  const output = data.output.slice(checkpointIndex) as Record<string, unknown>[]
++  if (nativeContextHasPendingToolCalls(output)) {
++    throw new LlmError('The Responses compaction window contains a tool call without an output', 'NATIVE_COMPACTION_FAILED')
++  }
 +  const rawUsage = record(data.usage) ? data.usage : {}
 +  const inputTokens = count(rawUsage.input_tokens)
 +  const outputTokens = count(rawUsage.output_tokens)
@@ -67456,14 +67870,74 @@ index 0000000000..373b3131b4
 +    expect(result.finish).toEqual({ kind: 'tool-calls' })
 +  })
 +})
+diff --git a/packages/llm/llm-pi-ai/tests/google-thinking.spec.ts b/packages/llm/llm-pi-ai/tests/google-thinking.spec.ts
+new file mode 100644
+index 0000000000..771b7f2c7e
+--- /dev/null
++++ b/packages/llm/llm-pi-ai/tests/google-thinking.spec.ts
+@@ -0,0 +1,54 @@
++import { describe, expect, it } from 'vitest'
++import type { Model, SimpleStreamOptions, ThinkingLevel } from '@earendil-works/pi-ai'
++import { streamSimple as streamGoogle } from '@earendil-works/pi-ai/api/google-generative-ai'
++import { streamSimple as streamVertex } from '@earendil-works/pi-ai/api/google-vertex'
++import { normalizeContext } from '@earendil-works/pi-ai/utils/transcript'
++
++type GoogleApi = 'google-generative-ai' | 'google-vertex'
++
++function declaredModel<A extends GoogleApi>(api: A, id: string): Model<A> {
++  return {
++    id, name: id, api, provider: 'test-google', baseUrl: 'https://example.invalid/v1beta',
++    reasoning: true, input: ['text'], contextWindow: 128000, maxTokens: 4096,
++    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
++    thinkingLevelMap: {
++      off: null, minimal: null, low: 'low', medium: 'medium', high: 'high', xhigh: null, max: null,
++    },
++  }
++}
++
++const context = normalizeContext({ messages: [{ role: 'user', content: 'Hello', timestamp: 0 }] })
++
++async function capture(api: GoogleApi, id: string, reasoning?: ThinkingLevel): Promise<unknown> {
++  let payload: unknown
++  const options: SimpleStreamOptions = {
++    apiKey: 'test-key',
++    ...reasoning === undefined ? {} : { reasoning },
++    onPayload(request) {
++      payload = request
++      throw new Error('Captured before HTTP request')
++    },
++  }
++  const stream = api === 'google-generative-ai'
++    ? streamGoogle(declaredModel(api, id), context, options)
++    : streamVertex(declaredModel(api, id), context, options)
++  const result = await stream.result()
++  expect(result.errorMessage).toContain('Captured before HTTP request')
++  return payload
++}
++
++describe.each(['google-generative-ai', 'google-vertex'] as const)('%s declared thinking levels', (api) => {
++  it.each(['gemini-3.1-pro-preview', 'gemini-3.8-flash', 'gemini-4-argon'])(
++    'preserves the declared medium level for %s', async (id) => {
++      expect(await capture(api, id, 'medium')).toMatchObject({
++        config: { thinkingConfig: { includeThoughts: true, thinkingLevel: 'MEDIUM' } },
++      })
++    },
++  )
++
++  it('uses the lowest declared level when reasoning is omitted', async () => {
++    expect(await capture(api, 'gemini-4-argon')).toMatchObject({
++      config: { thinkingConfig: { thinkingLevel: 'LOW' } },
++    })
++  })
++})
 diff --git a/packages/llm/llm-pi-ai/tests/native-compaction.spec.ts b/packages/llm/llm-pi-ai/tests/native-compaction.spec.ts
 new file mode 100644
-index 0000000000..f37adb2a9d
+index 0000000000..681a016073
 --- /dev/null
 +++ b/packages/llm/llm-pi-ai/tests/native-compaction.spec.ts
-@@ -0,0 +1,191 @@
-+import { afterEach, describe, expect, it } from 'vitest'
-+import { BlockAssembler, createUserMessage } from '@deepseek-ai/dsh-llm'
+@@ -0,0 +1,317 @@
++import { afterEach, describe, expect, it, vi } from 'vitest'
++import { BlockAssembler, createToolResultMessage, createUserMessage, ToolCallId } from '@deepseek-ai/dsh-llm'
 +import type { GenerateOptions } from '@deepseek-ai/dsh-llm'
 +import type {} from '@deepseek-ai/dsh-compaction'
 +import { PiAiAdapter } from '../src/adapter.ts'
@@ -67472,6 +67946,7 @@ index 0000000000..f37adb2a9d
 +import { closeMockServers, mockServer } from './mock-server.ts'
 +
 +afterEach(closeMockServers)
++afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals() })
 +
 +const model = 'gpt-5.5'
 +const provider = 'gpt-route'
@@ -67500,9 +67975,10 @@ index 0000000000..f37adb2a9d
 +  baseURL: string,
 +  route = provider,
 +  replayIdentity = 'same-upstream',
++  streamIdleTimeoutMs = 300000,
 +): PiAiAdapter {
 +  const profiles = resolveProfiles({ [route]: {
-+    api: 'openai-responses', baseURL, replayIdentity,
++    api: 'openai-responses', baseURL, replayIdentity, streamIdleTimeoutMs,
 +    models: [{ id: model, contextWindow: 128000, maxTokens: 32768 }],
 +  } })
 +  return new PiAiAdapter({ profiles: () => profiles, resolveApiKey: async () => 'test-key', auth: memoryAuth() })
@@ -67578,6 +68054,7 @@ index 0000000000..f37adb2a9d
 +      instructions: 'Keep working.',
 +      store: false,
 +      stream: true,
++      tool_choice: 'none',
 +      max_output_tokens: 16,
 +      context_management: [{ type: 'compaction', compact_threshold: 1000 }],
 +    })
@@ -67587,6 +68064,54 @@ index 0000000000..f37adb2a9d
 +      expect(JSON.stringify(input)).toContain('Continue with a blue heading')
 +      expect(JSON.stringify(input)).not.toContain('dsh-native-context:')
 +    }
++  })
++
++  it.each(['function_call', 'custom_tool_call'])('rejects a completed checkpoint with an unanswered %s', async (type) => {
++    const window = [output[0], { type, call_id: 'call-native-unanswered', name: 'inspect', arguments: '{}' }]
++    const server = await mockServer([{ body: JSON.stringify({ output: window }) }])
++    await expect(assemble(adapter(server.url), { provider, model, nativeCompaction: true, messages: [] }))
++      .rejects.toMatchObject({ code: 'NATIVE_COMPACTION_FAILED' })
++    expect(server.requests).toHaveLength(1)
++    expect(server.requests[0]).toMatchObject({ tool_choice: 'none' })
++  })
++
++  it.each(['function', 'custom_tool'])('preserves a complete %s call/output pair in the native window', async (type) => {
++    const window = [output[0],
++      { type: `${type}_call`, call_id: 'call-native-complete', name: 'inspect', arguments: '{}' },
++      { type: `${type}_call_output`, call_id: 'call-native-complete', output: 'finished' }]
++    const server = await mockServer([{ body: JSON.stringify({ output: window }) }, { events: responseEvents }])
++    const runtime = adapter(server.url)
++    const first = await assemble(runtime, { provider, model, nativeCompaction: true, messages: [] })
++    const checkpoint = createUserMessage({ source: { kind: 'compact-checkpoint', compactionId: 'paired-compact' as import('@deepseek-ai/dsh-compaction/types').CompactionId }, content: first.blocks() })
++    expect(first.blocks()[0]).toMatchObject({ output: window })
++    await assemble(runtime, { provider, model, messages: [checkpoint] })
++    expect(server.requests[1]).toMatchObject({ input: window })
++  })
++
++  it('refuses an already saved unanswered call before sending a model request', async () => {
++    const server = await mockServer([])
++    const checkpoint = createUserMessage({ source: { kind: 'compact-checkpoint', compactionId: 'unanswered-compact' as import('@deepseek-ai/dsh-compaction/types').CompactionId }, content: [{
++      type: 'native-context', protocol: 'openai-responses', provider, model, replayIdentity: 'same-upstream',
++      output: [output[0]!, { type: 'function_call', call_id: 'call-native-unanswered', name: 'inspect', arguments: '{}' }], tokens: 80,
++    }] })
++    await expect(assemble(adapter(server.url), { provider, model, messages: [checkpoint] }))
++      .rejects.toMatchObject({ code: 'INVALID_NATIVE_CONTEXT' })
++    expect(server.requests).toHaveLength(0)
++  })
++
++  it('pairs a saved native function call with its following ordinary tool result', async () => {
++    const window = [output[0]!, { type: 'function_call', call_id: 'call-native-tail', name: 'inspect', arguments: '{}' }]
++    const server = await mockServer([{ events: responseEvents }])
++    const checkpoint = createUserMessage({ source: { kind: 'compact-checkpoint', compactionId: 'tail-compact' as import('@deepseek-ai/dsh-compaction/types').CompactionId }, content: [{
++      type: 'native-context', protocol: 'openai-responses', provider, model, replayIdentity: 'same-upstream', output: window, tokens: 80,
++    }] })
++    const result = createToolResultMessage({
++      callId: ToolCallId('call-native-tail|fc-native-tail'),
++      content: [{ type: 'text', text: 'Finished' }], isError: false,
++    })
++    await assemble(adapter(server.url), { provider, model, messages: [checkpoint, result] })
++    expect(server.requests[0]).toMatchObject({ input: [...window,
++      { type: 'function_call_output', call_id: 'call-native-tail', output: 'Finished' }] })
 +  })
 +
 +  it.each([
@@ -67651,6 +68176,81 @@ index 0000000000..f37adb2a9d
 +    await expect(assemble(adapter(server.url, 'next-run', 'different-connection'), options))
 +      .rejects.toMatchObject({ code: 'NATIVE_CONTEXT_ROUTE_CHANGED' })
 +    expect(server.requests).toHaveLength(1)
++  })
++})
++
++/** In-memory provider stream with abort propagation, controlled independently of virtual time. */
++function compactionStream(): { write: (frame: string) => void; signal: () => AbortSignal | undefined } {
++  let controller: ReadableStreamDefaultController<Uint8Array>
++  const body = new ReadableStream<Uint8Array>({ start(value) { controller = value } })
++  let signal: AbortSignal | undefined
++  vi.stubGlobal('fetch', vi.fn(async (_url: RequestInfo | URL, init?: RequestInit) => {
++    signal = init?.signal ?? undefined
++    signal?.addEventListener('abort', () => { controller.error(signal?.reason) }, { once: true })
++    return new Response(body, { headers: { 'content-type': 'text/event-stream' } })
++  }))
++  const encoder = new TextEncoder()
++  return { write: (frame) => { controller.enqueue(encoder.encode(frame)) }, signal: () => signal }
++}
++
++describe('native compaction idle progress', () => {
++  it('completes after several idle intervals while recognized Responses progress continues', async () => {
++    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
++    const stream = compactionStream()
++    const pending = assemble(adapter('http://fixture.invalid', provider, 'same-upstream', 30), {
++      provider, model, nativeCompaction: true, messages: [],
++    }).then(value => value, (error: unknown) => error)
++    await vi.advanceTimersByTimeAsync(0)
++    const events = [
++      { type: 'response.created', response: { id: 'resp-compact', status: 'in_progress' } },
++      { type: 'response.output_item.added', output_index: 0, item: { type: 'compaction', id: 'compact-progress' } },
++      { type: 'response.reasoning_summary_text.delta', output_index: 0, delta: 'progress' },
++      { type: 'response.output_item.done', output_index: 0, item: output[0] },
++      { type: 'response.completed', response: { output: completeOutput } },
++    ]
++    for (const event of events) {
++      await vi.advanceTimersByTimeAsync(20)
++      stream.write(`data: ${JSON.stringify(event)}\n\n`)
++      await vi.advanceTimersByTimeAsync(0)
++    }
++    expect(await pending).toMatchObject({ finish: { kind: 'stop' } })
++    expect(vi.getTimerCount()).toBe(0)
++  })
++
++  it.each([
++    '',
++    ': keepalive\n\n',
++    'data: {"type":"unrecognized.progress"}\n\n',
++    'data: {"type":"response.output_item.added"}\n\n',
++    'data: {"type":"response.output_text.delta","output_index":0,"delta":""}\n\n',
++  ])('still expires with no valid progress despite transport data %j', async (frame) => {
++    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
++    const stream = compactionStream()
++    const pending = assemble(adapter('http://fixture.invalid', provider, 'same-upstream', 30), {
++      provider, model, nativeCompaction: true, messages: [],
++    }).then(value => value, (error: unknown) => error)
++    await vi.advanceTimersByTimeAsync(20)
++    if (frame.length > 0) stream.write(frame)
++    await vi.advanceTimersByTimeAsync(10)
++    expect(await pending).toMatchObject({ code: 'TIMEOUT' })
++    expect(stream.signal()?.aborted).toBe(true)
++    expect(vi.getTimerCount()).toBe(0)
++  })
++
++  it('keeps caller cancellation effective after a progress frame', async () => {
++    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
++    const stream = compactionStream()
++    const controller = new AbortController()
++    const pending = assemble(adapter('http://fixture.invalid', provider, 'same-upstream', 30), {
++      provider, model, nativeCompaction: true, messages: [], signal: controller.signal,
++    }).then(value => value, (error: unknown) => error)
++    await vi.advanceTimersByTimeAsync(20)
++    stream.write('data: {"type":"response.in_progress","response":{"id":"resp-compact"}}\n\n')
++    await vi.advanceTimersByTimeAsync(0)
++    controller.abort('cancelled by test')
++    expect(await pending).toMatchObject({ code: 'ABORTED' })
++    expect(stream.signal()?.aborted).toBe(true)
++    expect(vi.getTimerCount()).toBe(0)
 +  })
 +})
 diff --git a/packages/llm/llm-pi-ai/tests/responses-completion.spec.ts b/packages/llm/llm-pi-ai/tests/responses-completion.spec.ts
@@ -67878,6 +68478,47 @@ index 062f6ad300..7c1c5d3e63 100644
    it('stops after the configured transport retry budget is exhausted', async () => {
      const server = await start(['connection_reset', 'connection_reset', 'connection_reset'], {
        apiKey: 'mock-key',
+diff --git a/packages/llm/llm/README.i18n.yaml b/packages/llm/llm/README.i18n.yaml
+index 458c07e85e..603514acb4 100644
+--- a/packages/llm/llm/README.i18n.yaml
++++ b/packages/llm/llm/README.i18n.yaml
+@@ -36,8 +36,8 @@
+   en: 12d0444c18a397c7
+   zh: 9d4a5468b4bb7fcd
+ /deepseek-ai-dsh-llm/understand-the-implementation/source-map:
+-  en: ae1618577f4e8364
+-  zh: a6e8ab1563c08dfb
++  en: a6d46ff8711c0673
++  zh: 49f2f2784ede5a49
+ /deepseek-ai-dsh-llm/understand-the-implementation/main-flow:
+   en: da12553c289e1705
+   zh: 28827a81cd63ff84
+diff --git a/packages/llm/llm/README.md b/packages/llm/llm/README.md
+index 66b7d0219a..79ae0ce62f 100644
+--- a/packages/llm/llm/README.md
++++ b/packages/llm/llm/README.md
+@@ -99,7 +99,7 @@ The service is built on one separation: **the logical contract is provider-neutr
+ | [`src/call-config.ts`](src/call-config.ts) | Call-config validation, adapter-default materialization, and request freezing |
+ | [`src/retry-policy.ts`](src/retry-policy.ts) | Provider-owned retry policy resolution (normal and always modes) |
+ | [`src/error.ts`](src/error.ts) | `HarnessError`/`LlmError` taxonomy and provider-neutral failure codes |
+-| [`src/content.ts`](src/content.ts) | Shared file and image helpers: content walks, file projection, image offload accounting, and offloaded-image projection |
++| [`src/content.ts`](src/content.ts) | Shared content helpers: file/image projection, image offload accounting, and native-window tool-call pairing |
+ | [`src/api-key.ts`](src/api-key.ts) | Credential format check shared by every adapter |
+ | [`src/adapter-failure.ts`](src/adapter-failure.ts) | Failure normalization into terminal finish chunks |
+ 
+diff --git a/packages/llm/llm/README.zh.md b/packages/llm/llm/README.zh.md
+index 6957c8a83b..daf4469c0d 100644
+--- a/packages/llm/llm/README.zh.md
++++ b/packages/llm/llm/README.zh.md
+@@ -99,7 +99,7 @@ for await (const chunk of ctx.llm.stream({
+ | [`src/call-config.ts`](src/call-config.ts) | 调用配置校验、适配器默认值填入与请求冻结 |
+ | [`src/retry-policy.ts`](src/retry-policy.ts) | 提供方自有重试策略解析（normal 与 always 模式） |
+ | [`src/error.ts`](src/error.ts) | `HarnessError`/`LlmError` 分类体系与提供方无关失败 code |
+-| [`src/content.ts`](src/content.ts) | 共享文件与图片辅助函数：内容遍历、文件投影、图片卸载计数与已卸载图片投影 |
++| [`src/content.ts`](src/content.ts) | 共享内容辅助函数：文件与图片投影、图片卸载计数及原生上下文窗口的工具调用配对 |
+ | [`src/api-key.ts`](src/api-key.ts) | 每个适配器共享的凭据格式校验 |
+ | [`src/adapter-failure.ts`](src/adapter-failure.ts) | 把失败归一化为终止 finish 分片 |
+ 
 diff --git a/packages/llm/llm/src/brand.ts b/packages/llm/llm/src/brand.ts
 index c919603da4..7886f2f9a7 100644
 --- a/packages/llm/llm/src/brand.ts
@@ -67923,6 +68564,48 @@ index 9d012cd5c1..f21aa8d623 100644
      || a.temperature !== b.temperature
      || a.maxTokens !== b.maxTokens
    ) return false
+diff --git a/packages/llm/llm/src/content.ts b/packages/llm/llm/src/content.ts
+index cecbfba938..8490e9d529 100644
+--- a/packages/llm/llm/src/content.ts
++++ b/packages/llm/llm/src/content.ts
+@@ -1,6 +1,6 @@
+ /** Content-block structure helpers. @module @deepseek-ai/dsh-llm/content */
+ 
+-import type { ContentBlock, ImageBlock, LlmImageRequestBudget, ToolSchema, ToolUpdate, ToolHistory } from './types.ts'
++import type { ContentBlock, ImageBlock, LlmImageRequestBudget, NativeContextBlock, ToolSchema, ToolUpdate, ToolHistory } from './types.ts'
+ import type { RequestMessage } from './types.ts'
+ import type { Message } from './message.ts'
+ import type {
+@@ -8,6 +8,29 @@ import type {
+ } from '@deepseek-ai/dsh-attachment'
+ import { assertNever } from '@deepseek-ai/dsh-util-values'
+ 
++/**
++ * Detect external tool calls whose outputs are absent from a native window.
++ * Output-only references may name calls already carried by the encrypted checkpoint.
++ * @param output - native Responses items in provider order.
++ * @param functionCallResults - ids answered by following ordinary tool messages; Responses item-id suffixes are ignored.
++ * @returns whether a function or custom-tool call lacks its corresponding output type and id.
++ */
++export function nativeContextHasPendingToolCalls(
++  output: NativeContextBlock['output'], functionCallResults: readonly string[] = [],
++): boolean {
++  const results = new Set(output
++    .filter(item => (item.type === 'function_call_output' || item.type === 'custom_tool_call_output')
++      && typeof item.call_id === 'string')
++    .map(item => `${String(item.type)}:${String(item.call_id)}`))
++  for (const id of functionCallResults) results.add(`function_call_output:${id.split('|')[0]}`)
++  return output.some((item) => {
++    const resultType = item.type === 'function_call' ? 'function_call_output'
++      : item.type === 'custom_tool_call' ? 'custom_tool_call_output' : undefined
++    return resultType !== undefined && (typeof item.call_id !== 'string' || item.call_id.length === 0
++      || !results.has(`${resultType}:${item.call_id}`))
++  })
++}
++
+ /** Execution-world path that model tools can use to read one normalized attachment. */
+ export interface ImageAttachmentAccess {
+   /** Absolute path to immutable normalized bytes; callers must treat it as read-only. */
 diff --git a/packages/llm/llm/src/index.ts b/packages/llm/llm/src/index.ts
 index b1c9081bfe..212adc256e 100644
 --- a/packages/llm/llm/src/index.ts
@@ -71925,7 +72608,7 @@ index db9f63479f..27b78863ef 100644
      const source = events([
        ...prefix().slice(0, 2),
 diff --git a/packages/session/session-persistence-jsonl/README.i18n.yaml b/packages/session/session-persistence-jsonl/README.i18n.yaml
-index af1e9e454c..aafc9aa5e0 100644
+index af1e9e454c..3d0afd0a31 100644
 --- a/packages/session/session-persistence-jsonl/README.i18n.yaml
 +++ b/packages/session/session-persistence-jsonl/README.i18n.yaml
 @@ -21,8 +21,8 @@
@@ -71945,13 +72628,13 @@ index af1e9e454c..aafc9aa5e0 100644
  /deepseek-ai-dsh-session-persistence-jsonl/use-this-package/reading-the-logs:
 -  en: c06983c4a73bebe1
 -  zh: 7319f8f44223685f
-+  en: f3c9836b5aed75ff
-+  zh: 1c9923a6d7db2cf1
++  en: 09b55986622c9be2
++  zh: 8efb41e2077b4faa
  /deepseek-ai-dsh-session-persistence-jsonl/understand-the-implementation:
    en: a35407bb25671e7e
    zh: 6a00f9510c85adcb
 diff --git a/packages/session/session-persistence-jsonl/README.md b/packages/session/session-persistence-jsonl/README.md
-index 1fd862046f..3b5074e100 100644
+index 1fd862046f..cc50dd1565 100644
 --- a/packages/session/session-persistence-jsonl/README.md
 +++ b/packages/session/session-persistence-jsonl/README.md
 @@ -46,6 +46,8 @@ Choose this backend when consumers benefit from one artifact per session — nav
@@ -71963,7 +72646,13 @@ index 1fd862046f..3b5074e100 100644
  
  Live-event write batching is not configuration: the batching window is the seam's internal scheduling policy inside each write handle.
  
-@@ -85,6 +87,8 @@ Historical body preparation completes the parent catalog through [V3→V4](../se
+@@ -81,10 +83,14 @@ The current-generation scanner applies the current codec owner’s structural ad
+ 
+ `open(id, 'read'|'write')` selects the highest canonical generation. Current input follows the ordinary fast path. For historical input, a read open decodes and migrates the source once, validates the current logical result, and returns it without publishing a successor. A write open reuses that revision-keyed preparation when available, or performs the same preparation, then encodes a same-directory temporary file in bounded chunks, verifies it in a Worker Thread, rechecks the source revision, and publishes the current successor without overwrite before returning. The source remains byte-identical. Source drift after preparation rejects that write open without replacing the logical history already returned to readers; a later write open prepares the new revision. The backend marks decoded event graphs `shared-frozen` when it freezes them before memoization; every nested object and array is frozen, and handle reads and slices preserve that state, including empty slices. Only an unmaterialized pending log reports `detached`. `stat(id)` and `list()` select and translate only the highest generation header without reading event rows or starting migration; snapshots carry the selected file’s `sizeBytes` and a best-effort revision. Current revisions identify that file; historical revisions also fingerprint the selected files across the persistence root, so child changes invalidate cached logical events. Fingerprinting reads filesystem metadata only; unrelated changes conservatively invalidate historical revisions. One `list()` call shares a corpus fingerprint across its historical entries. With `compression: 'none'`, the log is newline-delimited text an external reader can consume directly; the compressed default must be read through the backend.
+ 
++Verification accepts a successful Worker response only after the Worker exits naturally with code 0. Its concurrency slot remains held through that exit; cancellation and Worker errors terminate and join the Worker before rejecting.
++
+ Historical body preparation completes the parent catalog through [V3→V4](../session-format-v3-to-v4/README.md). It finds candidate direct children from headers, reads each child's own descriptor through historical codecs, and retains compact evidence plus source revisions. It neither prepares child catalogs nor publishes child successors. Unreadable or unsupported headers, including corrupt Zstandard header frames, are omitted from discovery and `list()`. Direct access to a corrupt compressed header still rejects; header I/O and cancellation errors propagate. Child decoding and descriptor-field failures produce warnings naming the child path and retain header identity through `subagent/catalog` when the parent has no complete entry; healthy children and existing parent catalog entries remain available. Opening a damaged child still reports that child's error. Missing, unsupported, or multiple descriptors likewise produce unknown-mode membership without inventing a label. Published unknown entries remain browsable; child history reads retry the actual log and resolve its mode from a valid descriptor. Preparation rechecks membership and inspected source revisions before returning, reuse, and publication, including failed child reads so a repaired child invalidates stale preparation. Source drift retries a read open once and refuses a write open. Cancellation still aborts the operation. Current V4 opens bypass discovery and validate catalog fields, uniqueness, and current delivery ownership before exposing events.
  
  Historical `stat` and `list` revisions require metadata work proportional to the root’s Session count. Fresh body preparation scans all selected headers and decodes direct-child bodies; memo reuse still scans membership and checks revisions. Read-only access never publishes an upgrade, so cold processes and evicted preparations repeat that work. Current V4 body reads and revisions avoid the historical corpus scan. See the [measured costs and diagnostic command](../../../.agents/notes/implemented/architecture/2026-08-31-released-session-format-migrations.md#catalog-scan-measurements).
  
@@ -71973,7 +72662,7 @@ index 1fd862046f..3b5074e100 100644
  
  <a id="understand-the-implementation"></a>
 diff --git a/packages/session/session-persistence-jsonl/README.zh.md b/packages/session/session-persistence-jsonl/README.zh.md
-index 3503b9bdb4..f23f3f6c8c 100644
+index 3503b9bdb4..f59d9cca31 100644
 --- a/packages/session/session-persistence-jsonl/README.zh.md
 +++ b/packages/session/session-persistence-jsonl/README.zh.md
 @@ -46,6 +46,8 @@ kind: "package-reference"
@@ -71985,7 +72674,13 @@ index 3503b9bdb4..f23f3f6c8c 100644
  
  实时事件的写入批处理不是配置：批处理窗口是该 seam 在每个写句柄内部的调度策略。
  
-@@ -85,6 +87,8 @@ kind: "package-reference"
+@@ -81,10 +83,14 @@ kind: "package-reference"
+ 
+ `open(id, 'read'|'write')` 选择最高规范 generation。当前格式输入走普通快速路径。对于历史输入，只读 open 会单遍解码并迁移源、校验当前逻辑结果，然后在不发布后继的情况下返回。写 open 会在可用时复用按 revision 为键的 preparation，否则执行同一套 preparation，再按有界分片编码同目录临时文件、在 Worker Thread 中校验、复查源修订，并在返回前以不覆盖方式发布当前后继。源保持逐字节不变。如果源在 preparation 后发生变化，该次写 open 会失败，已经返回给读方的逻辑历史不会被替换；后续写 open 会针对新的 revision 重新执行 preparation。后端在 memo 化前冻结已解码的 event graph，并在此时将其标记为 `shared-frozen`；每个嵌套对象和数组都会冻结，句柄读取和 slice 即使为空也保留该状态。只有尚未实体化的 pending 空日志报告 `detached`。`stat(id)` 与 `list()` 只选择并转换最高 generation 的 header，不读取事件行，也不启动迁移；快照携带所选文件的 `sizeBytes` 与尽力而为的修订号。当前格式修订号标识该文件；历史格式修订号还包含持久化根目录中所选文件的指纹，因此子日志变化会使缓存的逻辑事件失效。指纹只读取文件系统元数据；无关变化也会保守地使历史修订号失效。一次 `list()` 为其历史条目共用一个全库指纹。选择 `compression: 'none'` 后，日志是外部读取方可直接消费的换行分隔文本；压缩默认值必须经后端读取。
+ 
++校验只有在 Worker 自然以退出码 0 结束后，才接受其成功响应。并发配额一直保留到该次退出；取消或 Worker 错误会先终止并等待 Worker 退出，再使校验失败。
++
+ 历史正文准备通过 [V3→V4](../session-format-v3-to-v4/README.zh.md) 补齐父目录：从 header 找到候选直属子 Session，通过历史编解码器逐个读取其自身 descriptor，保留紧凑证据与来源修订。此过程不准备子目录，也不发布子后继。不可读或不支持的 header（包括损坏的 Zstandard header 帧）不参与发现，也不出现在 `list()` 中。直接访问损坏的压缩 header 仍会失败；header 的 I/O 错误与取消错误继续传播。子日志解码或 descriptor 字段失败会产生带子路径的警告；父目录没有完整条目时，通过 `subagent/catalog` 保留 header 身份信息。健康子项和已有父目录项仍可使用。打开损坏子 Session 时仍报告该子会话的错误。缺失、不支持或多个 descriptor 同样生成模式未知的目录项，不编造标签。已发布的未知条目仍可浏览；读取子历史时会重试实际日志，并从有效 descriptor 确定模式。准备返回、复用与发布前会重新检查成员集合及已检查来源的修订，也包括读取失败的子日志，使修复后的子日志能够使旧准备缓存失效。来源变化时只读打开重试一次，写打开拒绝发布。取消仍会中止操作。当前 V4 打开跳过发现，并在暴露事件前校验目录字段、唯一性及当前投递归属。
  
  历史格式的 `stat` 与 `list` 修订号需要与根目录 Session 数量成正比的元数据工作。首次正文准备扫描所有所选 header 并解码直属子正文；复用准备缓存仍扫描成员集合并检查修订。只读访问从不发布升级，因此冷进程与被淘汰的准备缓存会重复这些工作。当前 V4 正文读取和修订号避开历史全库扫描。见[实测成本与诊断命令](../../../.agents/notes/implemented/architecture/2026-08-31-released-session-format-migrations.zh.md#catalog-scan-measurements)。
  
@@ -72341,6 +73036,120 @@ index 1a89b76d29..dbcd7f53b2 100644
    }
  
    private async rejectLegacyFlatArtifact(
+diff --git a/packages/session/session-persistence-jsonl/src/migration-verifier.ts b/packages/session/session-persistence-jsonl/src/migration-verifier.ts
+index 75ef5db3b1..a23692d802 100644
+--- a/packages/session/session-persistence-jsonl/src/migration-verifier.ts
++++ b/packages/session/session-persistence-jsonl/src/migration-verifier.ts
+@@ -103,7 +103,7 @@ function workerSpawn(request: VerificationRequest): { readonly entry: string | U
+  * @param expectedEventCount - exact logical event count expected after decoding.
+  * @param expectedPrefix - verified physical prefix; an append tail may be present and is not validated.
+  * @param signal - optional cancellation for scheduler wait and Worker execution.
+- * @returns stable physical identity and digest observed by the worker.
++ * @returns the worker's physical identity and digest after its natural zero exit.
+  */
+ export function verifyCurrentGenerationInWorker(
+   path: string,
+@@ -140,6 +140,7 @@ function runVerificationWorker(
+   const worker = new Worker(entry, options)
+   return new Promise((resolve, reject) => {
+     let settled = false
++    let success: Extract<VerificationResponse, { ok: true }> | undefined
+     const cleanup = (): void => {
+       signal?.removeEventListener('abort', abort)
+     }
+@@ -169,16 +170,20 @@ function runVerificationWorker(
+         fail(error)
+         return
+       }
+-      settled = true
+-      cleanup()
+-      void worker.terminate().then(
+-        () => { resolve(response.result) },
+-        (error: unknown) => { reject(error instanceof Error ? error : new Error(String(error))) },
+-      )
++      success = response
+     })
+     worker.once('error', fail)
+     worker.once('exit', (code) => {
+-      if (!settled) fail(new Error(`migration verifier exited before reporting a result (code ${code})`))
++      if (settled) return
++      settled = true
++      cleanup()
++      if (success === undefined) {
++        reject(new Error(`migration verifier exited before reporting a result (code ${code})`))
++      } else if (code !== 0) {
++        reject(new Error(`migration verifier exited after reporting a result (code ${code})`))
++      } else {
++        resolve(success.result)
++      }
+     })
+     const abort = (): void => { fail(verifierAbortError(signal)) }
+     signal?.addEventListener('abort', abort, { once: true })
+diff --git a/packages/session/session-persistence-jsonl/tests/built-migration-worker.e2e.ts b/packages/session/session-persistence-jsonl/tests/built-migration-worker.e2e.ts
+index 9d130a40a9..f7661d03b3 100644
+--- a/packages/session/session-persistence-jsonl/tests/built-migration-worker.e2e.ts
++++ b/packages/session/session-persistence-jsonl/tests/built-migration-worker.e2e.ts
+@@ -20,6 +20,12 @@ describe.skipIf(!built)('built migration verifier (plain node)', () => {
+       import { SESSION_FORMAT_VERSION } from '@deepseek-ai/dsh-session'
+       import JsonlSessionPersistence from '@deepseek-ai/dsh-session-persistence-jsonl'
+ 
++      const terminate = Worker.prototype.terminate
++      let terminations = 0
++      Worker.prototype.terminate = function () {
++        terminations += 1
++        return terminate.call(this)
++      }
+       const root = await mkdtemp(join(tmpdir(), 'dsh-built-migration-'))
+       const id = 'built-migration-worker'
+       const directory = join(root, '_no-cwd', id)
+@@ -45,24 +51,28 @@ describe.skipIf(!built)('built migration verifier (plain node)', () => {
+           } })
+           try {
+             return await new Promise((resolve, reject) => {
+-              worker.once('message', resolve)
++              let response
++              worker.once('message', value => { response = value })
+               worker.once('error', reject)
+-              worker.once('exit', code => reject(new Error('verifier exited before a result: ' + code)))
++              worker.once('exit', code => {
++                if (code === 0 && response !== undefined) resolve(response)
++                else reject(new Error('verifier did not complete: ' + code))
++              })
+             })
+           } finally {
+-            await worker.terminate()
++            if (worker.threadId !== -1) await worker.terminate()
+           }
+         }
+         const verified = await verify(0)
+         const refused = await verify(1)
+         console.log(JSON.stringify({ id: header.id, version: header.version,
+-          verified: verified.ok, refused: refused.ok, refusal: refused.message }))
++          verified: verified.ok, refused: refused.ok, refusal: refused.message, terminations }))
+       } finally {
+         await ctx.fiber.dispose()
+         await rm(root, { recursive: true, force: true })
+       }
+     `
+-    const { exitCode, stdout, stderr } = await execa(
++    const { exitCode, stdout, stderr, timedOut, signal } = await execa(
+       process.execPath,
+       ['--input-type=module', '-e', script],
+       {
+@@ -71,10 +81,12 @@ describe.skipIf(!built)('built migration verifier (plain node)', () => {
+       },
+     )
+ 
++    expect(timedOut).toBe(false)
++    expect(signal).toBeUndefined()
+     expect(exitCode, `stderr:\n${stderr}`).toBe(0)
+     expect(JSON.parse(stdout.trim())).toEqual({
+       id: 'built-migration-worker', version: SESSION_FORMAT_VERSION, verified: true, refused: false,
+-      refusal: 'current session generation contains 0 events, expected 1',
++      refusal: 'current session generation contains 0 events, expected 1', terminations: 0,
+     })
+   })
+ })
 diff --git a/packages/session/session-persistence-jsonl/tests/jsonl.spec.ts b/packages/session/session-persistence-jsonl/tests/jsonl.spec.ts
 index 114b7f364e..15ce0fccc8 100644
 --- a/packages/session/session-persistence-jsonl/tests/jsonl.spec.ts
@@ -72671,6 +73480,251 @@ index 0000000000..56deb96ee8
 +    }
 +  })
 +})
+diff --git a/packages/session/session-persistence-jsonl/tests/migration-verifier-real.spec.ts b/packages/session/session-persistence-jsonl/tests/migration-verifier-real.spec.ts
+new file mode 100644
+index 0000000000..4094ba5aba
+--- /dev/null
++++ b/packages/session/session-persistence-jsonl/tests/migration-verifier-real.spec.ts
+@@ -0,0 +1,37 @@
++import { createHash } from 'node:crypto'
++import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
++import { tmpdir } from 'node:os'
++import { join } from 'node:path'
++import { Worker } from 'node:worker_threads'
++import { SESSION_FORMAT_VERSION } from '@deepseek-ai/dsh-session'
++import { describe, expect, it, onTestFinished, vi } from 'vitest'
++import { verifyCurrentGenerationInWorker } from '../src/migration-verifier.ts'
++import { compressZstdFrame } from '../src/zstd.ts'
++
++describe('real migration verifier shutdown', () => {
++  it.for(['none', 'zstd'] as const)('naturally exits after verifying %s input', async (compression, { signal }) => {
++    const root = await mkdtemp(join(tmpdir(), 'dsh-verifier-natural-'))
++    onTestFinished(async () => { await rm(root, { recursive: true, force: true }) })
++    const path = join(root, 'staged.jsonl')
++    const header = Buffer.from(JSON.stringify({
++      type: 'session', version: SESSION_FORMAT_VERSION, id: 'natural-exit',
++      createdAt: 1, delegationDepth: 0, isSeeded: false,
++    }) + '\n')
++    const bytes = compression === 'none' ? header : await compressZstdFrame(header)
++    const terminate = vi.spyOn(Worker.prototype, 'terminate')
++    try {
++      await writeFile(path, bytes)
++      const result = await verifyCurrentGenerationInWorker(path, compression, 'natural-exit', 0, undefined, signal)
++      expect(result).toMatchObject({
++        bytes: bytes.length,
++        digest: createHash('sha256').update(bytes).digest('hex'),
++      })
++      expect(terminate).not.toHaveBeenCalled()
++      expect(await readFile(path)).toEqual(bytes)
++      await rm(root, { recursive: true, force: true })
++    } finally {
++      terminate.mockRestore()
++      await rm(root, { recursive: true, force: true })
++    }
++  })
++})
+diff --git a/packages/session/session-persistence-jsonl/tests/migration-verifier.spec.ts b/packages/session/session-persistence-jsonl/tests/migration-verifier.spec.ts
+index 54004522a2..793c281ad6 100644
+--- a/packages/session/session-persistence-jsonl/tests/migration-verifier.spec.ts
++++ b/packages/session/session-persistence-jsonl/tests/migration-verifier.spec.ts
+@@ -1,4 +1,5 @@
+ import { afterEach, describe, expect, it, vi } from 'vitest'
++import { setImmediate } from 'node:timers/promises'
+ import { verifyCurrentGenerationInWorker } from '../src/migration-verifier.ts'
+ 
+ const state = vi.hoisted(() => ({ workers: [] as unknown[] }))
+@@ -47,7 +48,7 @@ afterEach(() => {
+ })
+ 
+ describe('migration verifier Worker lifecycle', () => {
+-  it('resolves only after terminating a successful Worker', async () => {
++  it('retains a valid response until natural exit without terminating the Worker', async () => {
+     const expectedPrefix = { bytes: 3, digest: 'a'.repeat(64) }
+     const verification = verifyCurrentGenerationInWorker('/stage', 'none', 'session', 2, expectedPrefix)
+     const instance = worker()
+@@ -56,9 +57,58 @@ describe('migration verifier Worker lifecycle', () => {
+       expectedPrefix,
+     })
+     instance.emit('message', { ok: true, result })
+-
++    try {
++      expect(instance.terminate).not.toHaveBeenCalled()
++      let settled = false
++      void verification.then(() => { settled = true })
++      await Promise.resolve()
++      expect(settled).toBe(false)
++    } finally {
++      instance.emit('exit', 0)
++      await verification
++    }
+     await expect(verification).resolves.toEqual(result)
+-    expect(instance.terminate).toHaveBeenCalledOnce()
++  })
++
++  it('rejects a nonzero exit after a valid response', async () => {
++    const code = 7
++    const verification = verifyCurrentGenerationInWorker('/stage', 'none', 'session', 0)
++    const instance = worker()
++    instance.emit('message', { ok: true, result })
++    instance.emit('exit', code)
++    await expect(verification).rejects.toThrow(`code ${code}`)
++    expect(instance.terminate).not.toHaveBeenCalled()
++  })
++
++  it('retains a Worker error after a valid response', async () => {
++    const verification = verifyCurrentGenerationInWorker('/stage', 'none', 'session', 0)
++    const failure = new Error('worker cleanup failed')
++    worker().emit('message', { ok: true, result })
++    worker().emit('error', failure)
++    await expect(verification).rejects.toBe(failure)
++    expect(worker().terminate).toHaveBeenCalledOnce()
++  })
++
++  it('honors cancellation after a valid response and joins termination', async () => {
++    const controller = new AbortController()
++    const verification = verifyCurrentGenerationInWorker('/stage', 'none', 'session', 0, undefined, controller.signal)
++    const instance = worker()
++    const termination = Promise.withResolvers<number>()
++    instance.terminate.mockReturnValueOnce(termination.promise)
++    const observed = verification.catch((error: unknown) => error)
++    const reason = new Error('cancelled while Worker closes')
++    try {
++      instance.emit('message', { ok: true, result })
++      controller.abort(reason)
++      expect(instance.terminate).toHaveBeenCalledOnce()
++      let settled = false
++      void observed.then(() => { settled = true })
++      await Promise.resolve()
++      expect(settled).toBe(false)
++    } finally {
++      termination.resolve(1)
++    }
++    await expect(observed).resolves.toBe(reason)
+   })
+ 
+   it('reconstructs a Worker-reported error', async () => {
+@@ -96,49 +146,41 @@ describe('migration verifier Worker lifecycle', () => {
+     await expect(verification).rejects.toBeInstanceOf(AggregateError)
+   })
+ 
+-  it('rejects a successful result when termination fails', async () => {
+-    const verification = verifyCurrentGenerationInWorker('/stage', 'none', 'session', 0)
+-    const instance = worker()
+-    instance.terminate.mockRejectedValueOnce('terminate failed')
+-    instance.emit('message', { ok: true, result })
+-
+-    await expect(verification).rejects.toThrow('terminate failed')
+-  })
+-
+-  it('preserves an Error from successful-result termination', async () => {
+-    const verification = verifyCurrentGenerationInWorker('/stage', 'none', 'session', 0)
+-    const instance = worker()
+-    instance.terminate.mockRejectedValueOnce(new Error('terminate failed'))
+-    instance.emit('message', { ok: true, result })
+-
+-    await expect(verification).rejects.toThrow('terminate failed')
+-  })
+-
+-  it('ignores terminal signals after a result settles', async () => {
++  it('ignores terminal signals after a successful Worker exit', async () => {
+     const verification = verifyCurrentGenerationInWorker('/stage', 'none', 'session', 0)
+     const instance = worker()
+     instance.emit('message', { ok: true, result })
++    instance.emit('exit', 0)
+     instance.emit('error', new Error('late error'))
+     instance.emit('exit', 1)
+     instance.emit('message', null)
+ 
+     await expect(verification).resolves.toEqual(result)
+-    expect(instance.terminate).toHaveBeenCalledOnce()
++    expect(instance.terminate).not.toHaveBeenCalled()
+   })
+ 
+-  it('starts at most two verification Workers concurrently', async () => {
+-    const first = verifyCurrentGenerationInWorker('/first', 'none', 'session', 0)
+-    const second = verifyCurrentGenerationInWorker('/second', 'none', 'session', 0)
+-    const third = verifyCurrentGenerationInWorker('/third', 'none', 'session', 0)
+-    expect(state.workers).toHaveLength(2)
+-
+-    worker(0).emit('message', { ok: true, result })
+-    await first
+-    await vi.waitFor(() => { expect(state.workers).toHaveLength(3) })
+-
+-    worker(1).emit('message', { ok: true, result })
+-    worker(2).emit('message', { ok: true, result })
+-    await expect(Promise.all([second, third])).resolves.toEqual([result, result])
++  it('retains the concurrency permit until the successful Worker exits', async () => {
++    const controller = new AbortController()
++    const first = verifyCurrentGenerationInWorker('/first', 'none', 'session', 0, undefined, controller.signal)
++    const second = verifyCurrentGenerationInWorker('/second', 'none', 'session', 0, undefined, controller.signal)
++    const third = verifyCurrentGenerationInWorker('/third', 'none', 'session', 0, undefined, controller.signal)
++    try {
++      expect(state.workers).toHaveLength(2)
++      worker(0).emit('message', { ok: true, result })
++      await setImmediate()
++      expect(state.workers).toHaveLength(2)
++      worker(0).emit('exit', 0)
++      await first
++      await vi.waitFor(() => { expect(state.workers).toHaveLength(3) })
++      worker(1).emit('message', { ok: true, result })
++      worker(1).emit('exit', 0)
++      worker(2).emit('message', { ok: true, result })
++      worker(2).emit('exit', 0)
++      await expect(Promise.all([second, third])).resolves.toEqual([result, result])
++    } finally {
++      controller.abort()
++      await Promise.allSettled([first, second, third])
++    }
+   })
+ 
+   it('hands a released permit directly to the oldest waiter', async () => {
+@@ -146,29 +188,26 @@ describe('migration verifier Worker lifecycle', () => {
+     const second = verifyCurrentGenerationInWorker('/second', 'none', 'session', 0)
+     const third = verifyCurrentGenerationInWorker('/third', 'none', 'session', 0)
+     let fourth: Promise<typeof result> | undefined
+-    worker(0).terminate.mockReturnValueOnce({
+-      then(onFulfilled: (value: number) => unknown) {
+-        onFulfilled(0)
+-        queueMicrotask(() => {
+-          fourth = verifyCurrentGenerationInWorker('/fourth', 'none', 'session', 0)
+-        })
+-        return Promise.resolve()
+-      },
+-    } as unknown as Promise<number>)
+-
+     worker(0).emit('message', { ok: true, result })
++    worker(0).emit('exit', 0)
++    queueMicrotask(() => {
++      fourth = verifyCurrentGenerationInWorker('/fourth', 'none', 'session', 0)
++    })
+     await first
+     await vi.waitFor(() => { expect(state.workers).toHaveLength(3) })
+     expect(worker(2).options.workerData).toMatchObject({ path: '/third' })
+ 
+     worker(1).emit('message', { ok: true, result })
++    worker(1).emit('exit', 0)
+     await second
+     await vi.waitFor(() => { expect(state.workers).toHaveLength(4) })
+     expect(worker(3).options.workerData).toMatchObject({ path: '/fourth' })
+     if (fourth === undefined) throw new Error('fourth verification was not scheduled')
+ 
+     worker(2).emit('message', { ok: true, result })
++    worker(2).emit('exit', 0)
+     worker(3).emit('message', { ok: true, result })
++    worker(3).emit('exit', 0)
+     await expect(Promise.all([third, fourth])).resolves.toEqual([result, result])
+   })
+ 
+@@ -186,7 +225,9 @@ describe('migration verifier Worker lifecycle', () => {
+     expect(state.workers).toHaveLength(2)
+ 
+     worker(0).emit('message', { ok: true, result })
++    worker(0).emit('exit', 0)
+     worker(1).emit('message', { ok: true, result })
++    worker(1).emit('exit', 0)
+     await expect(Promise.all([first, second])).resolves.toEqual([result, result])
+     expect(state.workers).toHaveLength(2)
+   })
 diff --git a/packages/session/session-persistence-jsonl/tests/wanglab-upgrade.spec.ts b/packages/session/session-persistence-jsonl/tests/wanglab-upgrade.spec.ts
 new file mode 100644
 index 0000000000..de90c5bc71
@@ -76337,7 +77391,7 @@ index db741849d1..7f38376154 100644
      ['startChild', null, 'requires an object'],
      ['startChild', [], 'requires an object'],
 diff --git a/patches/@earendil-works__pi-ai@0.87.1.patch b/patches/@earendil-works__pi-ai@0.87.1.patch
-index 227a183e12..20ee753d9f 100644
+index 227a183e12..c8849c974a 100644
 --- a/patches/@earendil-works__pi-ai@0.87.1.patch
 +++ b/patches/@earendil-works__pi-ai@0.87.1.patch
 @@ -1,8 +1,16 @@
@@ -76602,7 +77656,7 @@ index 227a183e12..20ee753d9f 100644
               case "toolcall_delta": {
                   const json = `${toolJson.get(event.contentIndex) ?? ""}${event.delta}`;
                   toolJson.set(event.contentIndex, json);
-@@ -71,3 +252,86 @@ index 5b9cb1680c47083a9a36eefa93124c67c750fd42..dc5a43ebd801fa6d4b7897c3739b588d
+@@ -71,3 +252,98 @@ index 5b9cb1680c47083a9a36eefa93124c67c750fd42..dc5a43ebd801fa6d4b7897c3739b588d
                   break;
               }
               case "toolcall_end":
@@ -76689,8 +77743,20 @@ index 227a183e12..20ee753d9f 100644
 +     const args = structuredClone(toolCall.arguments);
 +     normalizeOptionalNulls(args, tool.parameters);
 +     Value.Convert(tool.parameters, args);
++diff --git a/dist/api/google-shared.js b/dist/api/google-shared.js
++--- a/dist/api/google-shared.js
+++++ b/dist/api/google-shared.js
++@@ -40,6 +40,8 @@ export function usesGoogleThinkingLevel(model) {
++     // Match Gemini 3 Pro/Flash IDs with or without a minor version, such as
++     // gemini-3-flash-preview, gemini-3.1-pro-preview, and gemini-3.8-flash.
++     /gemini-3(?:\.\d+)?-(?:pro|flash)/.test(id) ||
+++        // Match Gemini 4 and later, such as gemini-4-argon (#10890).
+++        /gemini-(?:[4-9]|[1-9]\d)/.test(id) ||
++         id === "gemini-flash-latest" ||
++         id === "gemini-flash-lite-latest" ||
++         // Match both hosted Gemma 4 naming forms: gemma-4-* and gemma4-*.
 diff --git a/pnpm-lock.yaml b/pnpm-lock.yaml
-index 0ee904dcb3..998f880f19 100644
+index 0ee904dcb3..c12592746c 100644
 --- a/pnpm-lock.yaml
 +++ b/pnpm-lock.yaml
 @@ -10,7 +10,7 @@ overrides:
@@ -76698,7 +77764,7 @@ index 0ee904dcb3..998f880f19 100644
  
  patchedDependencies:
 -  '@earendil-works/pi-ai@0.87.1': b9bcce474fb2ac44633dff0fa722816a5bff5451b4575d5874035ea14ba70a4f
-+  '@earendil-works/pi-ai@0.87.1': f6f0fe30fb07be724ebf9e4361b9641d556df82f3ef36cb128aae33193399d03
++  '@earendil-works/pi-ai@0.87.1': cfef17d4224229dc900a19a22411b2e085a349ac4fcbac489a403f532aa4f361
    '@electron/osx-sign@1.3.3': 280e7b2816caf01423097d24e79107a66afeb563a348630ce9928ae8499a5861
    '@fortune-sheet/core@1.0.4': 8791a230763dbf853fd65d627c68c31de37209992851377855e16cf08ea70532
    '@fortune-sheet/react@1.0.4': 2932e52e79afcd4ced08cfa123b5eded786c85043da32f622f3e80af6fc96c37
@@ -76998,7 +78064,7 @@ index 0ee904dcb3..998f880f19 100644
        '@earendil-works/pi-ai':
          specifier: ^0.87.1
 -        version: 0.87.1(patch_hash=b9bcce474fb2ac44633dff0fa722816a5bff5451b4575d5874035ea14ba70a4f)(@modelcontextprotocol/sdk@1.29.0(zod@4.4.3))(supports-color@9.4.0)(ws@8.21.0)(zod@4.4.3)
-+        version: 0.87.1(patch_hash=f6f0fe30fb07be724ebf9e4361b9641d556df82f3ef36cb128aae33193399d03)(@modelcontextprotocol/sdk@1.29.0(zod@4.4.3))(supports-color@9.4.0)(ws@8.21.0)(zod@4.4.3)
++        version: 0.87.1(patch_hash=cfef17d4224229dc900a19a22411b2e085a349ac4fcbac489a403f532aa4f361)(@modelcontextprotocol/sdk@1.29.0(zod@4.4.3))(supports-color@9.4.0)(ws@8.21.0)(zod@4.4.3)
 +      eventsource-parser:
 +        specifier: ^3.1.0
 +        version: 3.1.0
@@ -77583,7 +78649,7 @@ index 0ee904dcb3..998f880f19 100644
        - '@algolia/client-search'
  
 -  '@earendil-works/pi-ai@0.87.1(patch_hash=b9bcce474fb2ac44633dff0fa722816a5bff5451b4575d5874035ea14ba70a4f)(@modelcontextprotocol/sdk@1.29.0(zod@4.4.3))(supports-color@9.4.0)(ws@8.21.0)(zod@4.4.3)':
-+  '@earendil-works/pi-ai@0.87.1(patch_hash=f6f0fe30fb07be724ebf9e4361b9641d556df82f3ef36cb128aae33193399d03)(@modelcontextprotocol/sdk@1.29.0(zod@4.4.3))(supports-color@9.4.0)(ws@8.21.0)(zod@4.4.3)':
++  '@earendil-works/pi-ai@0.87.1(patch_hash=cfef17d4224229dc900a19a22411b2e085a349ac4fcbac489a403f532aa4f361)(@modelcontextprotocol/sdk@1.29.0(zod@4.4.3))(supports-color@9.4.0)(ws@8.21.0)(zod@4.4.3)':
      dependencies:
        '@anthropic-ai/sdk': 0.124.0(zod@4.4.3)
        '@aws-sdk/client-bedrock-runtime': 3.1127.0
@@ -78424,6 +79490,182 @@ index 0ee904dcb3..998f880f19 100644
    yoctocolors@2.1.2: {}
  
    zip-stream@4.1.1:
+diff --git a/scripts/browser-bundled-externals.spec.ts b/scripts/browser-bundled-externals.spec.ts
+index 510c8ff6f2..2dbcb9e032 100644
+--- a/scripts/browser-bundled-externals.spec.ts
++++ b/scripts/browser-bundled-externals.spec.ts
+@@ -53,7 +53,7 @@ function library(root: string, name: string, source = 'export const value = 1'):
+   write(root, `node_modules/${name}/index.js`, source)
+ }
+ 
+-function dynamicPlugin(root: string, source: string): void {
++function dynamicPlugin(root: string, source: string, configuration: readonly string[] = []): void {
+   write(root, 'packages/client/dynamic/package.json', JSON.stringify({
+     name: '@fixture/dynamic', dsh: { client: { platform: 'web' } },
+   }))
+@@ -61,14 +61,16 @@ function dynamicPlugin(root: string, source: string): void {
+     'export default {',
+     '  name: "@fixture/dynamic/client",',
+     '  entry: { client: "src/client/index.ts" },',
++    '  deps: { alwaysBundle: /.*/ },',
+     '  inputOptions: { resolve: { conditionNames: ["browser", "import", "default"] } },',
++    ...configuration,
+     '}',
+   ].join('\n'))
+   write(root, 'packages/client/dynamic/src/client/index.ts', source)
+ }
+ 
+ describe('browser dependency discovery', () => {
+-  it('records runtime imports through the client config without following upstream dependencies or erased types', async () => {
++  it('records direct runtime imports through the client config while excluding upstream dependencies and erased types', async () => {
+     const root = fixture()
+     library(root, 'browser-lib', 'export { value } from "transitive-lib"')
+     library(root, 'transitive-lib')
+@@ -88,6 +90,43 @@ describe('browser dependency discovery', () => {
+     await expect(browserBundledExternals(root)).rejects.toThrow('cannot resolve missing-browser-lib')
+   })
+ 
++  it('keeps inline workspace dependencies out of the module table while recording their browser imports', async () => {
++    const root = fixture()
++    library(root, 'browser-lib')
++    write(root, 'packages/client/static/package.json', '{"name":"@fixture/static"}')
++    write(root, 'packages/client/static/src/index.ts', 'export { value } from "browser-lib"')
++    dynamicPlugin(root, 'export { value } from "@fixture/static"', [
++      '  plugins: [{',
++      '    name: "fixture-module-table",',
++      '    generateBundle(options, bundle) {',
++      '      for (const output of Object.values(bundle)) {',
++      '        if (output.type === "chunk" && output.imports.length !== 0) {',
++      '          throw new Error("unresolved module-table import " + output.imports.join(", "))',
++      '        }',
++      '      }',
++      '    },',
++      '  }],',
++    ])
++
++    expect(await browserBundledExternals(root)).toEqual(new Set(['browser-lib']))
++    expect(existsSync(join(root, 'packages/client/dynamic/lib'))).toBe(false)
++    expect(existsSync(join(root, 'packages/client/static/lib'))).toBe(false)
++  })
++
++  it('preserves declared module-table imports without resolving their providers', async () => {
++    const root = fixture()
++    library(root, 'browser-lib')
++    dynamicPlugin(root, [
++      'export { value } from "browser-lib"',
++      'export { provided } from "@fixture/provider"',
++    ].join('\n'), [
++      '  deps: { neverBundle: ["@fixture/provider"], alwaysBundle: ["browser-lib"] },',
++    ])
++
++    expect(await browserBundledExternals(root)).toEqual(new Set(['browser-lib']))
++    expect(existsSync(join(root, 'packages/client/dynamic/lib'))).toBe(false)
++  })
++
+   it('rejects a declared client without its browser config', async () => {
+     const root = fixture()
+     dynamicPlugin(root, 'export const value = 1')
+diff --git a/scripts/browser-bundled-externals.ts b/scripts/browser-bundled-externals.ts
+index 7669a234ea..ecdfefcd22 100644
+--- a/scripts/browser-bundled-externals.ts
++++ b/scripts/browser-bundled-externals.ts
+@@ -1,10 +1,10 @@
+-/** Resolve direct third-party browser inputs through the shipping build configurations, without emitting files. */
++/** Resolve direct third-party browser inputs through shipping build configurations and purity checks, without emitting files. */
+ 
+ import { globSync, readFileSync, realpathSync } from 'node:fs'
+ import { createRequire } from 'node:module'
+ import { dirname, resolve } from 'node:path'
+ import { pathToFileURL } from 'node:url'
+-import { Rolldown, type UserConfigExport } from 'tsdown'
++import { build, type TsdownBundle, type UserConfigExport } from 'tsdown'
+ import ts from 'typescript'
+ import { browserDependencyAnalysis } from '../apps/web/product-isolation.ts'
+ 
+@@ -32,7 +32,7 @@ export function browserPackageOfFile(file: string): string | undefined {
+   return parts[0]?.startsWith('@') ? parts.slice(0, 2).join('/') : parts[0]
+ }
+ 
+-function recorder(seen: Set<string>, workspaceNames: ReadonlySet<string>, followWorkspace = false) {
++function recorder(seen: Set<string>, workspaceNames: ReadonlySet<string>, bundleDependencies = false) {
+   return {
+     name: 'dsh-browser-direct-dependencies',
+     enforce: 'pre' as const,
+@@ -43,16 +43,14 @@ function recorder(seen: Set<string>, workspaceNames: ReadonlySet<string>, follow
+           || source.startsWith('\0') || source.startsWith('node:')) return null
+         const parts = source.split('/')
+         const name = source.startsWith('@') ? parts.slice(0, 2).join('/') : parts[0]
+-        if (name !== undefined && workspaceNames.has(name)) {
+-          return followWorkspace ? null : { id: source, external: true }
+-        }
++        if (name !== undefined && workspaceNames.has(name)) return null
+         const resolved = await this.resolve(source, importer, { skipSelf: true })
+         if (resolved === null) throw new Error(`browser notices: cannot resolve ${source} from ${importer}`)
+         const owner = browserPackageOfFile(resolved.id)
+         if (owner === undefined) return resolved
+         if (browserPackageOfFile(importer) === undefined) seen.add(owner)
+-        // Notices disclose direct dependencies; upstream implementation imports stay in the lockfile.
+-        return { id: source, external: true }
++        // Client purity checks need the shipping module graph; shell disclosure can stop at direct inputs.
++        return bundleDependencies ? resolved : { id: source, external: true }
+       },
+     },
+   }
+@@ -95,20 +93,22 @@ async function collectClientBundles(
+     const configs = Array.isArray(configured) ? configured : [configured]
+     const client = configs.find(config => config.name === `${manifest.name}/client`)
+     if (client === undefined) throw new Error(`browser notices: ${manifest.name} has no browser build config`)
+-    if (typeof client.inputOptions === 'function') throw new Error(`browser notices: ${manifest.name} needs resolved input options`)
+-    const bundle = await Rolldown.rolldown({
+-      ...client.inputOptions,
+-      cwd: dir,
+-      input: client.entry as Rolldown.InputOption,
+-      platform: 'browser',
+-      transform: client.define === undefined ? {} : { define: client.define },
+-      plugins: [recorder(seen, workspaceNames), client.plugins ?? []] as NonNullable<Rolldown.InputOptions['plugins']>,
+-      tsconfig: resolve(root, 'tsconfig.base.client.json'),
+-    })
++    let bundles: TsdownBundle[] = []
+     try {
+-      await bundle.generate({ format: 'cjs', sourcemap: false })
++      bundles = await build({
++        ...client,
++        cwd: dir,
++        config: false,
++        write: false,
++        clean: false,
++        exports: false,
++        report: false,
++        logLevel: 'silent',
++        plugins: [recorder(seen, workspaceNames, true), client.plugins ?? []],
++        tsconfig: resolve(root, 'tsconfig.base.client.json'),
++      })
+     } finally {
+-      await bundle.close()
++      for (const bundle of bundles) await bundle[Symbol.asyncDispose]()
+     }
+   }
+ }
+@@ -143,7 +143,7 @@ async function collectShell(
+     await vite.build({
+       root: dir,
+       logLevel: 'error',
+-      plugins: [browserDependencyAnalysis(), recorder(seen, workspaceNames, true)],
++      plugins: [browserDependencyAnalysis(), recorder(seen, workspaceNames)],
+       resolve: { alias: browserSourceAliases(root) },
+       build: {
+         write: false,
+@@ -162,8 +162,9 @@ async function collectShell(
+ 
+ /**
+  * Direct third-party packages resolved by published browser builds.
++ * Client discovery preserves build externality and purity checks without emitting artifacts.
+  * @param root - Repository root, possibly symlinked, with installed build dependencies; lib/ is not required.
+- * @returns Names of distributed browser inputs, excluding workspace packages and erased types.
++ * @returns Names of distributed direct browser inputs, excluding workspace packages and erased types.
+  */
+ export async function browserBundledExternals(root: string): Promise<Set<string>> {
+   // Vite resolves HTML through native realpath, including Windows 8.3 alias expansion.
 diff --git a/scripts/check-workspace-constraints.spec.ts b/scripts/check-workspace-constraints.spec.ts
 index c225c1a59e..906d95ad9d 100644
 --- a/scripts/check-workspace-constraints.spec.ts
@@ -78522,6 +79764,20 @@ index f8080e4ad9..6432a77b93 100644
  describe('client bundle dynamic imports', () => {
    it('compiles import() to the module loader asynchronous operation', async () => {
      const root = mkdtempSync(join(tmpdir(), 'dsh-client-dynamic-import-'))
+diff --git a/scripts/no-unknown-casts.baseline.json b/scripts/no-unknown-casts.baseline.json
+index a7142b46b4..f74d9f30d1 100644
+--- a/scripts/no-unknown-casts.baseline.json
++++ b/scripts/no-unknown-casts.baseline.json
+@@ -1702,9 +1702,6 @@
+   "packages/session/session-persistence-jsonl/tests/lease.spec.ts": {
+     "94e6c4d15a19729cf60005d29c0985aa4e5bd984b92f40c2b5d8e996bb651997": 1
+   },
+-  "packages/session/session-persistence-jsonl/tests/migration-verifier.spec.ts": {
+-    "6bad3f6cf7fc26c871be029dc2a4f12d01ce7a49f314b0d728453e7575af28d1": 1
+-  },
+   "packages/session/session-persistence-jsonl/tests/native-source-admission.spec.ts": {
+     "24b3f41708c436a3b161317d9b04439dff484aa8f5a913ed3c68a299f490e3b9": 1
+   },
 diff --git a/scripts/web-product-bundle-isolation.ts b/scripts/web-product-bundle-isolation.ts
 index 394697d91d..358e5f29b0 100644
 --- a/scripts/web-product-bundle-isolation.ts

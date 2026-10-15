@@ -150,7 +150,8 @@ async def test_success_preserves_body_and_real_usage_and_joins_watcher(harness):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("stage", ["post", "read"])
 @pytest.mark.parametrize("stop", ["disconnect", "asyncio", "anyio"])
-async def test_stop_cancels_owned_io_and_joins_tasks(harness, stage, stop):
+@pytest.mark.parametrize("stream", [False, True])
+async def test_stop_cancels_owned_io_and_joins_tasks(harness, stage, stop, stream):
     owned = harness.session if stage == "post" else harness.upstream
     setattr(owned, f"{stage}_gate", asyncio.Event())
     started = getattr(owned, f"{stage}_started")
@@ -158,12 +159,12 @@ async def test_stop_cancels_owned_io_and_joins_tasks(harness, stage, stop):
 
     if stop == "anyio":
         async with anyio.create_task_group() as tasks:
-            tasks.start_soon(harness.invoke)
+            tasks.start_soon(lambda: harness.invoke(stream=stream))
             await started.wait()
             await harness.channel.started.wait()
             tasks.cancel_scope.cancel()
     else:
-        task = asyncio.create_task(harness.invoke())
+        task = asyncio.create_task(harness.invoke(stream=stream))
         await started.wait()
         await harness.channel.started.wait()
         if stop == "disconnect":
@@ -183,12 +184,12 @@ async def test_stop_cancels_owned_io_and_joins_tasks(harness, stage, stop):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("stage", ["post", "read"])
-async def test_upstream_failure_preserves_exception_and_joins_watcher(harness, stage):
+async def test_protocol_failure_preserves_exception_and_joins_watcher(harness, stage):
     owned = harness.session if stage == "post" else harness.upstream
-    failure = aiohttp.ClientPayloadError("upstream body failed")
+    failure = ValueError("invalid provider response")
     setattr(owned, f"{stage}_failure", failure)
 
-    with pytest.raises(aiohttp.ClientPayloadError) as raised:
+    with pytest.raises(ValueError) as raised:
         await harness.invoke()
 
     assert raised.value is failure
@@ -200,12 +201,39 @@ async def test_upstream_failure_preserves_exception_and_joins_watcher(harness, s
 
 
 @pytest.mark.asyncio
-async def test_http_error_body_is_returned_without_invented_usage(harness):
-    harness.upstream.status = 503
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("stage", ["post", "read"])
+@pytest.mark.parametrize("failure, status_code, code", [
+    (aiohttp.ServerDisconnectedError("private upstream address"), 502, "upstream_connection_error"),
+    (aiohttp.ClientPayloadError("private upstream body"), 502, "upstream_connection_error"),
+    (TimeoutError("private upstream timeout"), 504, "upstream_timeout"),
+])
+async def test_transport_failure_returns_safe_retryable_error_and_joins_watcher(
+    harness, stream, stage, failure, status_code, code
+):
+    owned = harness.session if stage == "post" else harness.upstream
+    setattr(owned, f"{stage}_failure", failure)
+
+    response = await harness.invoke(stream=stream)
+
+    assert response.status_code == status_code
+    assert json.loads(response.body)["error"]["code"] == code
+    assert b"private upstream" not in response.body
+    assert getattr(owned, f"{stage}_finished").is_set()
+    assert harness.channel.active == 0
+    assert harness.upstream.closed is (stage == "read")
+    assert not harness.session.closed
+    harness.record.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status_code", [400, 401, 403, 429, 503])
+async def test_http_error_body_is_returned_without_invented_usage(harness, status_code):
+    harness.upstream.status = status_code
     harness.upstream.raw = b'{"error":"provider unavailable"}'
     response = await harness.invoke()
 
-    assert response.status_code == 503
+    assert response.status_code == status_code
     assert response.body == harness.upstream.raw
     assert harness.upstream.closed
     assert harness.channel.active == 0
@@ -230,6 +258,23 @@ async def test_disconnect_keeps_pending_identity_without_zero_usage(harness):
     assert receipt["raw_usage"] == {}
     assert "input_tokens" not in receipt["raw_usage"]
     assert "output_tokens" not in receipt["raw_usage"]
+    assert harness.channel.active == 0
+
+
+@pytest.mark.asyncio
+async def test_transport_failure_keeps_pending_identity_without_invented_usage(harness):
+    harness.upstream.headers[relay.NEW_API_REQUEST_ID_HEADER] = "receipt-owned"
+    harness.upstream.read_failure = aiohttp.ClientPayloadError("truncated HTTP body")
+
+    response = await harness.invoke()
+
+    assert response.status_code == 502
+    assert harness.upstream.closed
+    harness.record.assert_awaited_once()
+    receipt = harness.record.call_args.kwargs
+    assert receipt["provider_request_id"] == "receipt-owned"
+    assert receipt["provider_response_id"] is None
+    assert receipt["raw_usage"] == {}
     assert harness.channel.active == 0
 
 
@@ -264,13 +309,43 @@ async def test_sse_handoff_preserves_stream_ownership(harness, stream):
 
     assert not harness.upstream.closed
     assert harness.channel.active == 0
-    if stream:
-        assert not harness.channel.started.is_set()
+    assert harness.channel.finished.is_set()
     body = b"".join([chunk async for chunk in response.body_iterator])
     assert b"response.completed" in body
     assert harness.upstream.closed
     harness.record.assert_awaited_once()
     assert harness.record.call_args.kwargs["raw_usage"] == {"input_tokens": 7, "output_tokens": 3}
+
+
+@pytest.mark.asyncio
+async def test_real_upstream_disconnect_before_headers_returns_502_without_retry(harness):
+    requests = []
+
+    async def handle(request):
+        requests.append(request)
+        request.transport.abort()
+        return web.Response()
+
+    app = web.Application()
+    app.router.add_post("/v1/responses", handle)
+    runner = web.AppRunner(app)
+    await runner.setup()
+    site = web.TCPSite(runner, "127.0.0.1", 0)
+    await site.start()
+    relay._responses_upstream.return_value = (
+        f"http://127.0.0.1:{runner.addresses[0][1]}/v1", "test-only", {}, "provider-model",
+    )
+    try:
+        async with aiohttp.ClientSession() as session:
+            harness.get_session.return_value = session
+            response = await asyncio.wait_for(harness.invoke(stream=True), 1)
+            assert response.status_code == 502
+            assert json.loads(response.body)["error"]["code"] == "upstream_connection_error"
+            assert len(requests) == 1
+            assert harness.channel.active == 0
+            harness.record.assert_not_awaited()
+    finally:
+        await runner.cleanup()
 
 
 @pytest.mark.asyncio

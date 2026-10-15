@@ -261,6 +261,35 @@ def test_gemini_empty_event_does_not_fabricate_zero_usage():
     assert not any(payload.get("usage") for payload in payloads)
 
 
+def test_gemini_thoughts_remain_separate_from_answer_in_both_response_modes():
+    event = {
+        "candidates": [{
+            "content": {"parts": [
+                {"thought": True, "text": "First thought. "},
+                {"thought": True, "text": "Second thought."},
+                {"text": "The answer.", "thoughtSignature": "signed-answer"},
+            ]},
+            "finishReason": "STOP",
+        }],
+        "usageMetadata": {
+            "promptTokenCount": 3, "candidatesTokenCount": 4,
+            "thoughtsTokenCount": 7, "totalTokenCount": 14,
+        },
+    }
+    response = _gemini_response_to_openai(event, "gemini-3.8-flash")
+    assert response["choices"][0]["message"] == {
+        "role": "assistant", "content": "The answer.",
+        "reasoning_content": "First thought. Second thought.",
+    }
+    payloads, done = _payloads(_collect(_gemini_stream_to_openai, [event]))
+    assert done
+    deltas = [payload["choices"][0]["delta"] for payload in payloads if payload.get("choices")]
+    assert "".join(delta.get("content", "") for delta in deltas) == "The answer."
+    assert "".join(delta.get("reasoning_content", "") for delta in deltas) == "First thought. Second thought."
+    assert response["usage"]["completion_tokens_details"] == {"reasoning_tokens": 7}
+    assert next(payload["usage"] for payload in payloads if payload.get("usage")) == response["usage"]
+
+
 def test_gemini_explicit_finish_reason_emits_done_and_preserves_semantics():
     chunks = _collect(
         _gemini_stream_to_openai,

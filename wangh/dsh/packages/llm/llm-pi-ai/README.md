@@ -9,7 +9,7 @@ English | [中文](README.zh.md)
 
 ## Summary
 
-GPT Responses native compaction uses streaming context management on the same model and route. SSE framing reuses `eventsource-parser`, also used by the DeepSeek adapter. A terminal response must contain a complete encrypted checkpoint; transport failures preserve the original history without another billable fallback request. Continuation carries only the latest checkpoint and its subsequent output.
+GPT Responses native compaction uses streaming context management on the same model and route, with tool choice disabled. SSE framing reuses `eventsource-parser`, also used by the DeepSeek adapter. Recognized Responses progress refreshes the configured idle timeout; comments and unrecognized or invalid frames do not. A terminal response must contain an encrypted checkpoint and no unanswered external tool calls; failures preserve the original history without another billable fallback request. Continuation carries only the latest checkpoint and its subsequent output, including complete function or custom-tool call/output pairs.
 
 `@deepseek-ai/dsh-llm-pi-ai` routes model requests to multiple pi-ai providers, OpenAI-compatible gateways, or self-hosted servers from one configuration. Installed pi-ai providers supply endpoint, protocol, and model-catalog defaults; custom routes can declare those values without code changes. Profiles and credentials are resolved for each request, so settings changes take effect on the next request without a restart. Supported providers can use stored OAuth or interactive-key sign-in with cross-process refresh locking. The package may start with no routes and activate when user settings add them.
 
@@ -105,6 +105,8 @@ The adapter includes verified model entries ahead of its installed pi-ai release
 ### Run with reasoning and wire compatibility
 
 `reasoningEfforts` declares a model's selectable thinking levels: each key is a level selectors offer, its value the spelling dispatch sends on the wire, so `max: ultra` renames a level for a gateway with its own vocabulary. Omitting the field keeps the installed catalog entry's capability; `false` declares a non-reasoning model. `compat` switches reshape the request for endpoints pi-ai cannot recognize — which role carries the system prompt, which field caps output, how a thinking level travels — configurable per route and per model. A model neither the entry nor the installed catalog sizes takes the route's `defaultContextWindow` and `defaultMaxTokens` fallbacks.
+
+Google-native Gemini 4 and later send declared effort levels through `thinkingConfig.thinkingLevel`; Gemini 2.5 uses `thinkingConfig.thinkingBudget`.
 
 For self-hosted Chat Completions endpoints, `thinkingTokenBudgetField` selects the reasoning-budget parameter, and `vllmPriority` sets an integer scheduler priority when the server enables priority scheduling. Template arguments accept `$var: thinking.budget`. `openai-responses` gateways can set `supportsMaxOutputTokens: false` to omit `max_output_tokens`; Azure and Codex transports ignore this shared compatibility field. These controls are opt-in; catalog-owned Anthropic effort and fallback capabilities are not configurable switches.
 

@@ -75,13 +75,27 @@ def test_discovery_reasoning_flags_are_not_profile_defaults(reasoning):
 
 @pytest.mark.parametrize("model,effort,field,value", [
     ("gemini-3.1-pro-preview", "minimal", "thinkingLevel", "LOW"),
-    ("gemini-3.1-pro-preview", "medium", "thinkingLevel", "HIGH"),
+    ("gemini-3.1-pro-preview", "medium", "thinkingLevel", "MEDIUM"),
+    ("gemini-3.1-pro", "medium", "thinkingLevel", "MEDIUM"),
+    ("gemini-3.1-pro-preview-customtools", "medium", "thinkingLevel", "MEDIUM"),
+    ("gemini-3-pro-preview", "medium", "thinkingLevel", "HIGH"),
+    ("gemini-3.0-pro", "medium", "thinkingLevel", "HIGH"),
     ("gemini-3-flash-preview", "minimal", "thinkingLevel", "MINIMAL"),
+    ("gemini-4-argon", "medium", "thinkingLevel", "MEDIUM"),
     ("gemini-2.5-pro", "high", "thinkingBudget", 32768),
     ("gemini-2.5-flash-lite", "minimal", "thinkingBudget", 512),
 ])
 def test_google_compatibility_mapping_matches_pi_model_families(model, effort, field, value):
     assert gemini._gemini_thinking_config(model, effort) == {"includeThoughts": True, field: value}
+
+
+def test_google_channel_override_takes_precedence_over_pro_family_mapping(monkeypatch):
+    monkeypatch.setattr(model_reasoning, "MODEL_REASONING_OVERRIDES", {
+        "google/gemini-3.1-pro-preview": {"medium": "LOW"},
+    })
+    assert gemini._gemini_thinking_config("gemini-3.1-pro-preview", "medium") == {
+        "includeThoughts": True, "thinkingLevel": "LOW",
+    }
 
 
 @pytest.mark.parametrize("requested,allowed", [("Managed Gemini", True), ("gemini-3.1-pro-preview", True), ("other-model", False), ({}, False)])

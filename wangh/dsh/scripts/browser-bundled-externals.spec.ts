@@ -53,7 +53,7 @@ function library(root: string, name: string, source = 'export const value = 1'):
   write(root, `node_modules/${name}/index.js`, source)
 }
 
-function dynamicPlugin(root: string, source: string): void {
+function dynamicPlugin(root: string, source: string, configuration: readonly string[] = []): void {
   write(root, 'packages/client/dynamic/package.json', JSON.stringify({
     name: '@fixture/dynamic', dsh: { client: { platform: 'web' } },
   }))
@@ -61,14 +61,16 @@ function dynamicPlugin(root: string, source: string): void {
     'export default {',
     '  name: "@fixture/dynamic/client",',
     '  entry: { client: "src/client/index.ts" },',
+    '  deps: { alwaysBundle: /.*/ },',
     '  inputOptions: { resolve: { conditionNames: ["browser", "import", "default"] } },',
+    ...configuration,
     '}',
   ].join('\n'))
   write(root, 'packages/client/dynamic/src/client/index.ts', source)
 }
 
 describe('browser dependency discovery', () => {
-  it('records runtime imports through the client config without following upstream dependencies or erased types', async () => {
+  it('records direct runtime imports through the client config while excluding upstream dependencies and erased types', async () => {
     const root = fixture()
     library(root, 'browser-lib', 'export { value } from "transitive-lib"')
     library(root, 'transitive-lib')
@@ -86,6 +88,43 @@ describe('browser dependency discovery', () => {
     const root = fixture()
     dynamicPlugin(root, 'export { value } from "missing-browser-lib"')
     await expect(browserBundledExternals(root)).rejects.toThrow('cannot resolve missing-browser-lib')
+  })
+
+  it('keeps inline workspace dependencies out of the module table while recording their browser imports', async () => {
+    const root = fixture()
+    library(root, 'browser-lib')
+    write(root, 'packages/client/static/package.json', '{"name":"@fixture/static"}')
+    write(root, 'packages/client/static/src/index.ts', 'export { value } from "browser-lib"')
+    dynamicPlugin(root, 'export { value } from "@fixture/static"', [
+      '  plugins: [{',
+      '    name: "fixture-module-table",',
+      '    generateBundle(options, bundle) {',
+      '      for (const output of Object.values(bundle)) {',
+      '        if (output.type === "chunk" && output.imports.length !== 0) {',
+      '          throw new Error("unresolved module-table import " + output.imports.join(", "))',
+      '        }',
+      '      }',
+      '    },',
+      '  }],',
+    ])
+
+    expect(await browserBundledExternals(root)).toEqual(new Set(['browser-lib']))
+    expect(existsSync(join(root, 'packages/client/dynamic/lib'))).toBe(false)
+    expect(existsSync(join(root, 'packages/client/static/lib'))).toBe(false)
+  })
+
+  it('preserves declared module-table imports without resolving their providers', async () => {
+    const root = fixture()
+    library(root, 'browser-lib')
+    dynamicPlugin(root, [
+      'export { value } from "browser-lib"',
+      'export { provided } from "@fixture/provider"',
+    ].join('\n'), [
+      '  deps: { neverBundle: ["@fixture/provider"], alwaysBundle: ["browser-lib"] },',
+    ])
+
+    expect(await browserBundledExternals(root)).toEqual(new Set(['browser-lib']))
+    expect(existsSync(join(root, 'packages/client/dynamic/lib'))).toBe(false)
   })
 
   it('rejects a declared client without its browser config', async () => {

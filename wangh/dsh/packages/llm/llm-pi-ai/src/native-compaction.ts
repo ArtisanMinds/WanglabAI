@@ -3,7 +3,7 @@ import { convertResponsesMessages } from '@earendil-works/pi-ai/api/openai-respo
 import { getCurrentSystemPrompt, normalizeContext } from '@earendil-works/pi-ai/utils/transcript'
 import type { Api, Context as PiContext, Model } from '@earendil-works/pi-ai'
 import { EventSourceParserStream } from 'eventsource-parser/stream'
-import { LlmError } from '@deepseek-ai/dsh-llm'
+import { LlmError, nativeContextHasPendingToolCalls } from '@deepseek-ai/dsh-llm'
 import type { GenerateOptions, NativeContextBlock, StreamChunk, TokenUsage } from '@deepseek-ai/dsh-llm'
 
 function record(value: unknown): value is Record<string, unknown> {
@@ -24,7 +24,7 @@ export function nativeContextReplay(options: GenerateOptions, replayIdentity?: s
   apply: (payload: unknown) => unknown
 } {
   const windows = new Map<string, NativeContextBlock['output']>()
-  const messages = options.messages.map((message) => {
+  const messages = options.messages.map((message, index) => {
     const native = message.content.find(block => block.type === 'native-context')
     if (native === undefined) return message
     if (String(message.source?.kind) !== 'compact-checkpoint') {
@@ -35,6 +35,10 @@ export function nativeContextReplay(options: GenerateOptions, replayIdentity?: s
       : native.replayIdentity === replayIdentity
     if (message.content.length !== 1 || native.model !== options.model || !sameConnection) {
       throw new LlmError('Native context belongs to a different model connection; restore the original conversation before sending it.', 'NATIVE_CONTEXT_ROUTE_CHANGED')
+    }
+    if (nativeContextHasPendingToolCalls(native.output, options.messages.slice(index + 1).flatMap(tail =>
+      tail.role === 'tool' ? [tail.toolCallId] : []))) {
+      throw new LlmError('Native context contains a tool call without an output; restore the original conversation before sending it.', 'INVALID_NATIVE_CONTEXT')
     }
     const marker = `<dsh-native-context:${message.id}>`
     windows.set(marker, native.output)
@@ -60,6 +64,9 @@ export function nativeContextReplay(options: GenerateOptions, replayIdentity?: s
         return [...window]
       })
       if (replaced !== windows.size) throw new LlmError('Native context checkpoint was not preserved by the request serializer', 'UNSUPPORTED_CONTENT')
+      if (nativeContextHasPendingToolCalls(input.filter(record))) {
+        throw new LlmError('Native context contains a tool call without an output; restore the original conversation before sending it.', 'INVALID_NATIVE_CONTEXT')
+      }
       return { ...payload, input }
     },
   }
@@ -84,7 +91,7 @@ function serverCompactionUnsupported(status: number, text: string): boolean {
 }
 
 /** Read a terminal Responses event; a disconnected stream cannot commit a checkpoint. */
-async function readCompactionResponse(response: Response): Promise<unknown> {
+async function readCompactionResponse(response: Response, onProgress?: () => void): Promise<unknown> {
   if (!response.headers.get('content-type')?.includes('text/event-stream')) {
     try { return await response.json() } catch (_invalidJson) {
       throw new LlmError('The Responses endpoint returned invalid compaction JSON', 'NATIVE_COMPACTION_FAILED')
@@ -100,6 +107,7 @@ async function readCompactionResponse(response: Response): Promise<unknown> {
       throw new LlmError('The compaction stream contains invalid JSON', 'NATIVE_COMPACTION_FAILED')
     }
     if (!record(event)) throw new LlmError('The compaction stream contains an invalid event', 'NATIVE_COMPACTION_FAILED')
+    if (compactionProgress(event)) onProgress?.()
     if (event.type === 'response.output_item.done' && Number.isSafeInteger(event.output_index) && record(event.item)) {
       items.set(event.output_index as number, event.item)
     }
@@ -117,6 +125,30 @@ async function readCompactionResponse(response: Response): Promise<unknown> {
   throw new LlmError('The compaction stream ended before a terminal response', 'NATIVE_COMPACTION_FAILED')
 }
 
+/** Recognized Responses progress with the associated response, item, part, or nonempty delta. */
+function compactionProgress(event: Record<string, unknown>): boolean {
+  switch (event.type) {
+    case 'response.created':
+    case 'response.in_progress': return record(event.response)
+      && typeof event.response.id === 'string' && event.response.id.length > 0
+    case 'response.output_item.added':
+    case 'response.output_item.done': return count(event.output_index) !== undefined
+      && record(event.item) && typeof event.item.type === 'string'
+    case 'response.content_part.added':
+    case 'response.content_part.done':
+    case 'response.reasoning_summary_part.added':
+    case 'response.reasoning_summary_part.done': return count(event.output_index) !== undefined
+      && record(event.part) && typeof event.part.type === 'string'
+    case 'response.output_text.delta':
+    case 'response.reasoning_text.delta':
+    case 'response.reasoning_summary_text.delta':
+    case 'response.function_call_arguments.delta':
+    case 'response.custom_tool_call_input.delta': return count(event.output_index) !== undefined
+      && typeof event.delta === 'string' && event.delta.length > 0
+    default: return false
+  }
+}
+
 /**
  * Force one server-side checkpoint through the ordinary Responses endpoint.
  * DSH decides when to compact using the model's configured pressure threshold;
@@ -126,6 +158,7 @@ export async function* compactResponses(
   model: Model<Api>, context: PiContext, options: GenerateOptions,
   apiKey: string | undefined, headers: Record<string, string>,
   apply: (payload: unknown) => unknown, replayIdentity?: string,
+  onProgress?: () => void,
 ): AsyncGenerator<StreamChunk> {
   if (!supportsNativeCompaction(model, model.id)) throw new LlmError('This model route does not support native compaction', 'NATIVE_COMPACTION_UNSUPPORTED')
   const transcript = normalizeContext(context)
@@ -136,6 +169,7 @@ export async function* compactResponses(
     ...instructions.length === 0 ? {} : { instructions },
     store: false,
     stream: true,
+    tool_choice: 'none',
     max_output_tokens: 16,
     context_management: [{ type: 'compaction', compact_threshold: 1000 }],
   })
@@ -154,7 +188,7 @@ export async function* compactResponses(
     throw new LlmError(`Server-side compaction returned HTTP ${response.status}: ${text.slice(0,1200)}`,
       unsupported ? 'NATIVE_COMPACTION_UNSUPPORTED' : response.status === 429 ? 'RATE_LIMIT' : response.status === 401 || response.status === 403 ? 'AUTH' : 'NATIVE_COMPACTION_FAILED')
   }
-  const data = await readCompactionResponse(response)
+  const data = await readCompactionResponse(response, onProgress)
   if (!record(data) || !Array.isArray(data.output) || data.output.length === 0
     || !data.output.every((item: unknown) => record(item) && typeof item.type === 'string')) {
     throw new LlmError('The Responses route returned an invalid native compaction window', 'NATIVE_COMPACTION_FAILED')
@@ -174,6 +208,9 @@ export async function* compactResponses(
     throw new LlmError('The Responses route completed without an encrypted compaction item', 'NATIVE_COMPACTION_FAILED')
   }
   const output = data.output.slice(checkpointIndex) as Record<string, unknown>[]
+  if (nativeContextHasPendingToolCalls(output)) {
+    throw new LlmError('The Responses compaction window contains a tool call without an output', 'NATIVE_COMPACTION_FAILED')
+  }
   const rawUsage = record(data.usage) ? data.usage : {}
   const inputTokens = count(rawUsage.input_tokens)
   const outputTokens = count(rawUsage.output_tokens)

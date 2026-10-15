@@ -1,5 +1,5 @@
-import { afterEach, describe, expect, it } from 'vitest'
-import { BlockAssembler, createUserMessage } from '@deepseek-ai/dsh-llm'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { BlockAssembler, createToolResultMessage, createUserMessage, ToolCallId } from '@deepseek-ai/dsh-llm'
 import type { GenerateOptions } from '@deepseek-ai/dsh-llm'
 import type {} from '@deepseek-ai/dsh-compaction'
 import { PiAiAdapter } from '../src/adapter.ts'
@@ -8,6 +8,7 @@ import { resolveProfiles } from '../src/config.ts'
 import { closeMockServers, mockServer } from './mock-server.ts'
 
 afterEach(closeMockServers)
+afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals() })
 
 const model = 'gpt-5.5'
 const provider = 'gpt-route'
@@ -36,9 +37,10 @@ function adapter(
   baseURL: string,
   route = provider,
   replayIdentity = 'same-upstream',
+  streamIdleTimeoutMs = 300000,
 ): PiAiAdapter {
   const profiles = resolveProfiles({ [route]: {
-    api: 'openai-responses', baseURL, replayIdentity,
+    api: 'openai-responses', baseURL, replayIdentity, streamIdleTimeoutMs,
     models: [{ id: model, contextWindow: 128000, maxTokens: 32768 }],
   } })
   return new PiAiAdapter({ profiles: () => profiles, resolveApiKey: async () => 'test-key', auth: memoryAuth() })
@@ -114,6 +116,7 @@ describe('native Responses compaction', () => {
       instructions: 'Keep working.',
       store: false,
       stream: true,
+      tool_choice: 'none',
       max_output_tokens: 16,
       context_management: [{ type: 'compaction', compact_threshold: 1000 }],
     })
@@ -123,6 +126,54 @@ describe('native Responses compaction', () => {
       expect(JSON.stringify(input)).toContain('Continue with a blue heading')
       expect(JSON.stringify(input)).not.toContain('dsh-native-context:')
     }
+  })
+
+  it.each(['function_call', 'custom_tool_call'])('rejects a completed checkpoint with an unanswered %s', async (type) => {
+    const window = [output[0], { type, call_id: 'call-native-unanswered', name: 'inspect', arguments: '{}' }]
+    const server = await mockServer([{ body: JSON.stringify({ output: window }) }])
+    await expect(assemble(adapter(server.url), { provider, model, nativeCompaction: true, messages: [] }))
+      .rejects.toMatchObject({ code: 'NATIVE_COMPACTION_FAILED' })
+    expect(server.requests).toHaveLength(1)
+    expect(server.requests[0]).toMatchObject({ tool_choice: 'none' })
+  })
+
+  it.each(['function', 'custom_tool'])('preserves a complete %s call/output pair in the native window', async (type) => {
+    const window = [output[0],
+      { type: `${type}_call`, call_id: 'call-native-complete', name: 'inspect', arguments: '{}' },
+      { type: `${type}_call_output`, call_id: 'call-native-complete', output: 'finished' }]
+    const server = await mockServer([{ body: JSON.stringify({ output: window }) }, { events: responseEvents }])
+    const runtime = adapter(server.url)
+    const first = await assemble(runtime, { provider, model, nativeCompaction: true, messages: [] })
+    const checkpoint = createUserMessage({ source: { kind: 'compact-checkpoint', compactionId: 'paired-compact' as import('@deepseek-ai/dsh-compaction/types').CompactionId }, content: first.blocks() })
+    expect(first.blocks()[0]).toMatchObject({ output: window })
+    await assemble(runtime, { provider, model, messages: [checkpoint] })
+    expect(server.requests[1]).toMatchObject({ input: window })
+  })
+
+  it('refuses an already saved unanswered call before sending a model request', async () => {
+    const server = await mockServer([])
+    const checkpoint = createUserMessage({ source: { kind: 'compact-checkpoint', compactionId: 'unanswered-compact' as import('@deepseek-ai/dsh-compaction/types').CompactionId }, content: [{
+      type: 'native-context', protocol: 'openai-responses', provider, model, replayIdentity: 'same-upstream',
+      output: [output[0]!, { type: 'function_call', call_id: 'call-native-unanswered', name: 'inspect', arguments: '{}' }], tokens: 80,
+    }] })
+    await expect(assemble(adapter(server.url), { provider, model, messages: [checkpoint] }))
+      .rejects.toMatchObject({ code: 'INVALID_NATIVE_CONTEXT' })
+    expect(server.requests).toHaveLength(0)
+  })
+
+  it('pairs a saved native function call with its following ordinary tool result', async () => {
+    const window = [output[0]!, { type: 'function_call', call_id: 'call-native-tail', name: 'inspect', arguments: '{}' }]
+    const server = await mockServer([{ events: responseEvents }])
+    const checkpoint = createUserMessage({ source: { kind: 'compact-checkpoint', compactionId: 'tail-compact' as import('@deepseek-ai/dsh-compaction/types').CompactionId }, content: [{
+      type: 'native-context', protocol: 'openai-responses', provider, model, replayIdentity: 'same-upstream', output: window, tokens: 80,
+    }] })
+    const result = createToolResultMessage({
+      callId: ToolCallId('call-native-tail|fc-native-tail'),
+      content: [{ type: 'text', text: 'Finished' }], isError: false,
+    })
+    await assemble(adapter(server.url), { provider, model, messages: [checkpoint, result] })
+    expect(server.requests[0]).toMatchObject({ input: [...window,
+      { type: 'function_call_output', call_id: 'call-native-tail', output: 'Finished' }] })
   })
 
   it.each([
@@ -187,5 +238,80 @@ describe('native Responses compaction', () => {
     await expect(assemble(adapter(server.url, 'next-run', 'different-connection'), options))
       .rejects.toMatchObject({ code: 'NATIVE_CONTEXT_ROUTE_CHANGED' })
     expect(server.requests).toHaveLength(1)
+  })
+})
+
+/** In-memory provider stream with abort propagation, controlled independently of virtual time. */
+function compactionStream(): { write: (frame: string) => void; signal: () => AbortSignal | undefined } {
+  let controller: ReadableStreamDefaultController<Uint8Array>
+  const body = new ReadableStream<Uint8Array>({ start(value) { controller = value } })
+  let signal: AbortSignal | undefined
+  vi.stubGlobal('fetch', vi.fn(async (_url: RequestInfo | URL, init?: RequestInit) => {
+    signal = init?.signal ?? undefined
+    signal?.addEventListener('abort', () => { controller.error(signal?.reason) }, { once: true })
+    return new Response(body, { headers: { 'content-type': 'text/event-stream' } })
+  }))
+  const encoder = new TextEncoder()
+  return { write: (frame) => { controller.enqueue(encoder.encode(frame)) }, signal: () => signal }
+}
+
+describe('native compaction idle progress', () => {
+  it('completes after several idle intervals while recognized Responses progress continues', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const stream = compactionStream()
+    const pending = assemble(adapter('http://fixture.invalid', provider, 'same-upstream', 30), {
+      provider, model, nativeCompaction: true, messages: [],
+    }).then(value => value, (error: unknown) => error)
+    await vi.advanceTimersByTimeAsync(0)
+    const events = [
+      { type: 'response.created', response: { id: 'resp-compact', status: 'in_progress' } },
+      { type: 'response.output_item.added', output_index: 0, item: { type: 'compaction', id: 'compact-progress' } },
+      { type: 'response.reasoning_summary_text.delta', output_index: 0, delta: 'progress' },
+      { type: 'response.output_item.done', output_index: 0, item: output[0] },
+      { type: 'response.completed', response: { output: completeOutput } },
+    ]
+    for (const event of events) {
+      await vi.advanceTimersByTimeAsync(20)
+      stream.write(`data: ${JSON.stringify(event)}\n\n`)
+      await vi.advanceTimersByTimeAsync(0)
+    }
+    expect(await pending).toMatchObject({ finish: { kind: 'stop' } })
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it.each([
+    '',
+    ': keepalive\n\n',
+    'data: {"type":"unrecognized.progress"}\n\n',
+    'data: {"type":"response.output_item.added"}\n\n',
+    'data: {"type":"response.output_text.delta","output_index":0,"delta":""}\n\n',
+  ])('still expires with no valid progress despite transport data %j', async (frame) => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const stream = compactionStream()
+    const pending = assemble(adapter('http://fixture.invalid', provider, 'same-upstream', 30), {
+      provider, model, nativeCompaction: true, messages: [],
+    }).then(value => value, (error: unknown) => error)
+    await vi.advanceTimersByTimeAsync(20)
+    if (frame.length > 0) stream.write(frame)
+    await vi.advanceTimersByTimeAsync(10)
+    expect(await pending).toMatchObject({ code: 'TIMEOUT' })
+    expect(stream.signal()?.aborted).toBe(true)
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('keeps caller cancellation effective after a progress frame', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const stream = compactionStream()
+    const controller = new AbortController()
+    const pending = assemble(adapter('http://fixture.invalid', provider, 'same-upstream', 30), {
+      provider, model, nativeCompaction: true, messages: [], signal: controller.signal,
+    }).then(value => value, (error: unknown) => error)
+    await vi.advanceTimersByTimeAsync(20)
+    stream.write('data: {"type":"response.in_progress","response":{"id":"resp-compact"}}\n\n')
+    await vi.advanceTimersByTimeAsync(0)
+    controller.abort('cancelled by test')
+    expect(await pending).toMatchObject({ code: 'ABORTED' })
+    expect(stream.signal()?.aborted).toBe(true)
+    expect(vi.getTimerCount()).toBe(0)
   })
 })

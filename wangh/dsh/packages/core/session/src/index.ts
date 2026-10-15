@@ -12,7 +12,7 @@ import { brandString } from '@deepseek-ai/dsh-brand'
 import { assertNever, deepFreeze, snapshotJsonValue } from '@deepseek-ai/dsh-util-values'
 import { scopeOf, scopeTarget } from '@deepseek-ai/dsh-scope'
 import type { Scoped } from '@deepseek-ai/dsh-scope'
-import { LlmError, type Message } from '@deepseek-ai/dsh-llm'
+import { LlmError, nativeContextHasPendingToolCalls, type Message } from '@deepseek-ai/dsh-llm'
 import { SESSION_FORMAT_VERSION, SessionLogOffset, SessionSeq } from './types.ts'
 import type { TypertLookup } from '@deepseek-ai/dsh-typert-protocol'
 import type { CreateSessionOptions, EpochHeader, PrepareSessionOptions, RequestContext, SessionEvent, SessionEventMap, SessionEventType, SessionHeader, SessionId, SessionSeedEventState, SurfaceIntent, SurfaceEventType } from './types.ts'
@@ -891,32 +891,37 @@ export class Session {
 
   /**
    * Recover incompatible native checkpoints from their existing durable source
-   * events. No transcript is duplicated in the checkpoint, and model switching
-   * never sends another provider opaque encrypted state.
+   * events, including checkpoints with unanswered external tool calls. Missing
+   * source records fail explicitly. Model switching never sends another
+   * provider opaque encrypted state, and saved checkpoints remain unchanged.
    */
   resolveNativeContext(
     messages: Message[], target: { provider: string; model: string; replayIdentity?: string | undefined }, force: boolean = false,
   ): Message[] {
     // Run-scoped provider aliases share a connection identity. The adapter
     // verifies that identity before sending any encrypted provider state.
-    const compatible = (block: Extract<Message['content'][number], { type: 'native-context' }>): boolean =>
+    const compatible = (block: Extract<Message['content'][number], { type: 'native-context' }>, index: number): boolean =>
       block.model === target.model && (block.sessionId === undefined || block.sessionId === this.id)
+      && !nativeContextHasPendingToolCalls(block.output, messages.slice(index + 1).flatMap(message =>
+        message.role === 'tool' ? [message.toolCallId] : []))
       && (target.replayIdentity !== undefined && block.replayIdentity !== undefined
         ? block.replayIdentity === target.replayIdentity
         : block.provider === target.provider)
-    if (!messages.some(message => message.content.some(block => block.type === 'native-context'
-      && (force || !compatible(block))))) return messages
-    return messages.flatMap(message => {
+    if (!messages.some((message, index) => message.content.some(block => block.type === 'native-context'
+      && (force || !compatible(block, index))))) return messages
+    return messages.flatMap((message, index) => {
       const native = message.content.find(block => block.type === 'native-context')
-      if (native === undefined || !force && compatible(native)) return [message]
+      if (native === undefined || !force && compatible(native, index)) return [message]
       let source = this.nativeSourceMessages.get(message)
       if (source === undefined) {
         const checkpoint = this.log.findLast(event => event.type === 'user/message' && event.data.id === message.id)
         const refs = checkpoint?.type === 'user/message' ? checkpoint.sourceEventSeqs ?? [] : []
-        source = refs.flatMap(seq => {
-          if (checkpoint === undefined || seq >= checkpoint.seq) return []
+        source = refs.flatMap((seq) => {
           const event = this.log[seq]
-          const original = event === undefined ? null : this.deriveEventMessage(event)
+          if (checkpoint === undefined || seq >= checkpoint.seq || event === undefined) {
+            throw new LlmError('The original messages for this native checkpoint are incomplete', 'INVALID_NATIVE_CONTEXT')
+          }
+          const original = this.deriveEventMessage(event)
           return original === null ? [] : [original]
         })
         if (source.length === 0) throw new LlmError('The original messages for this native checkpoint are unavailable', 'INVALID_NATIVE_CONTEXT')

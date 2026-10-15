@@ -9,6 +9,8 @@ kind: "package-reference"
 
 ## 概述
 
+GPT Responses 原生压缩在同一模型和路由上使用流式上下文管理，并禁用工具选择。SSE 分帧复用 DeepSeek 适配器也采用的 `eventsource-parser`。可识别的 Responses 进度会刷新配置的空闲超时；注释、无法识别或无效的帧不会刷新。终止响应必须包含加密检查点，且不能含有缺少结果的外部工具调用；失败时保留原始历史，不另发可能计费的后备请求。后续请求仅携带最新检查点及其之后的输出，包括完整的 function 或 custom-tool 调用与结果配对。
+
 `@deepseek-ai/dsh-llm-pi-ai` 通过一份配置把模型请求路由到多个 pi-ai 提供方、OpenAI 兼容网关或自托管服务器。已安装的 pi-ai 提供方会提供端点、协议和模型目录默认值；自定义路由可以直接声明这些值，无需修改代码。profile 与凭据按请求解析，因此设置变更会在下一个请求生效，无需重启。受支持的提供方可以使用已存储的 OAuth 或交互式密钥登录，并通过跨进程锁刷新凭据。本包可以在没有路由时启动，并在用户设置添加路由后将其激活。
 
 ## 目录
@@ -103,6 +105,8 @@ profile 的 `models` 列表会替换而非扩展路由的已安装目录；每�
 ### 带推理（reasoning）与协议兼容运行
 
 `reasoningEfforts` 声明模型可选择的 thinking 等级：每个键都是选择器提供的等级，其值是分派时在协议中发送的拼写，因此 `max: ultra` 可以为拥有自有词汇的网关重命名等级。省略该字段时保留已安装目录条目的能力；`false` 声明非推理模型。对于 pi-ai 无法识别的端点，`compat` 开关重塑请求——哪个角色携带系统提示词、哪个字段限制输出、thinking 等级如何传递——可逐路由、逐模型配置。条目与已安装目录都没有尺寸的模型，会采用路由的 `defaultContextWindow` 与 `defaultMaxTokens` 回退值。
+
+Google 原生协议的 Gemini 4 及后续模型通过 `thinkingConfig.thinkingLevel` 发送声明的推理等级；Gemini 2.5 使用 `thinkingConfig.thinkingBudget`。
 
 对于自托管 Chat Completions 端点，`thinkingTokenBudgetField` 选择推理预算参数，`vllmPriority` 在服务端启用优先级调度时设置整数调度优先级。模板参数接受 `$var: thinking.budget`。`openai-responses` 网关可设置 `supportsMaxOutputTokens: false` 来省略 `max_output_tokens`；Azure 与 Codex 传输会忽略这个共享兼容字段。这些控制均需显式启用；目录拥有的 Anthropic effort 和回退能力不是可配置开关。
 

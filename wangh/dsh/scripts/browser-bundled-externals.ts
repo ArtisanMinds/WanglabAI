@@ -1,10 +1,10 @@
-/** Resolve direct third-party browser inputs through the shipping build configurations, without emitting files. */
+/** Resolve direct third-party browser inputs through shipping build configurations and purity checks, without emitting files. */
 
 import { globSync, readFileSync, realpathSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { dirname, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { Rolldown, type UserConfigExport } from 'tsdown'
+import { build, type TsdownBundle, type UserConfigExport } from 'tsdown'
 import ts from 'typescript'
 import { browserDependencyAnalysis } from '../apps/web/product-isolation.ts'
 
@@ -32,7 +32,7 @@ export function browserPackageOfFile(file: string): string | undefined {
   return parts[0]?.startsWith('@') ? parts.slice(0, 2).join('/') : parts[0]
 }
 
-function recorder(seen: Set<string>, workspaceNames: ReadonlySet<string>, followWorkspace = false) {
+function recorder(seen: Set<string>, workspaceNames: ReadonlySet<string>, bundleDependencies = false) {
   return {
     name: 'dsh-browser-direct-dependencies',
     enforce: 'pre' as const,
@@ -43,16 +43,14 @@ function recorder(seen: Set<string>, workspaceNames: ReadonlySet<string>, follow
           || source.startsWith('\0') || source.startsWith('node:')) return null
         const parts = source.split('/')
         const name = source.startsWith('@') ? parts.slice(0, 2).join('/') : parts[0]
-        if (name !== undefined && workspaceNames.has(name)) {
-          return followWorkspace ? null : { id: source, external: true }
-        }
+        if (name !== undefined && workspaceNames.has(name)) return null
         const resolved = await this.resolve(source, importer, { skipSelf: true })
         if (resolved === null) throw new Error(`browser notices: cannot resolve ${source} from ${importer}`)
         const owner = browserPackageOfFile(resolved.id)
         if (owner === undefined) return resolved
         if (browserPackageOfFile(importer) === undefined) seen.add(owner)
-        // Notices disclose direct dependencies; upstream implementation imports stay in the lockfile.
-        return { id: source, external: true }
+        // Client purity checks need the shipping module graph; shell disclosure can stop at direct inputs.
+        return bundleDependencies ? resolved : { id: source, external: true }
       },
     },
   }
@@ -95,20 +93,22 @@ async function collectClientBundles(
     const configs = Array.isArray(configured) ? configured : [configured]
     const client = configs.find(config => config.name === `${manifest.name}/client`)
     if (client === undefined) throw new Error(`browser notices: ${manifest.name} has no browser build config`)
-    if (typeof client.inputOptions === 'function') throw new Error(`browser notices: ${manifest.name} needs resolved input options`)
-    const bundle = await Rolldown.rolldown({
-      ...client.inputOptions,
-      cwd: dir,
-      input: client.entry as Rolldown.InputOption,
-      platform: 'browser',
-      transform: client.define === undefined ? {} : { define: client.define },
-      plugins: [recorder(seen, workspaceNames), client.plugins ?? []] as NonNullable<Rolldown.InputOptions['plugins']>,
-      tsconfig: resolve(root, 'tsconfig.base.client.json'),
-    })
+    let bundles: TsdownBundle[] = []
     try {
-      await bundle.generate({ format: 'cjs', sourcemap: false })
+      bundles = await build({
+        ...client,
+        cwd: dir,
+        config: false,
+        write: false,
+        clean: false,
+        exports: false,
+        report: false,
+        logLevel: 'silent',
+        plugins: [recorder(seen, workspaceNames, true), client.plugins ?? []],
+        tsconfig: resolve(root, 'tsconfig.base.client.json'),
+      })
     } finally {
-      await bundle.close()
+      for (const bundle of bundles) await bundle[Symbol.asyncDispose]()
     }
   }
 }
@@ -143,7 +143,7 @@ async function collectShell(
     await vite.build({
       root: dir,
       logLevel: 'error',
-      plugins: [browserDependencyAnalysis(), recorder(seen, workspaceNames, true)],
+      plugins: [browserDependencyAnalysis(), recorder(seen, workspaceNames)],
       resolve: { alias: browserSourceAliases(root) },
       build: {
         write: false,
@@ -162,8 +162,9 @@ async function collectShell(
 
 /**
  * Direct third-party packages resolved by published browser builds.
+ * Client discovery preserves build externality and purity checks without emitting artifacts.
  * @param root - Repository root, possibly symlinked, with installed build dependencies; lib/ is not required.
- * @returns Names of distributed browser inputs, excluding workspace packages and erased types.
+ * @returns Names of distributed direct browser inputs, excluding workspace packages and erased types.
  */
 export async function browserBundledExternals(root: string): Promise<Set<string>> {
   // Vite resolves HTML through native realpath, including Windows 8.3 alias expansion.
