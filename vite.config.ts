@@ -1,20 +1,30 @@
 import { sveltekit } from '@sveltejs/kit/vite';
 import { defineConfig } from 'vite';
+import { buildBrowserCompat } from './scripts/build-browser-compat.mjs';
 
 const buildHash = process.env.APP_BUILD_HASH || process.env.BUILD_HASH || 'dev-build';
 const appVersion = process.env.npm_package_version;
 
 export default defineConfig({
-	plugins: [sveltekit(), {
-		name: 'webui-build-metadata',
-		generateBundle() {
-			this.emitFile({
-				type: 'asset',
-				fileName: 'webui-build.json',
-				source: JSON.stringify({ version: appVersion, build_hash: buildHash })
-			});
+	plugins: [
+		{
+			name: 'browser-compatibility-loader',
+			buildStart() {
+				return buildBrowserCompat();
+			}
+		},
+		sveltekit(),
+		{
+			name: 'webui-build-metadata',
+			generateBundle() {
+				this.emitFile({
+					type: 'asset',
+					fileName: 'webui-build.json',
+					source: JSON.stringify({ version: appVersion, build_hash: buildHash })
+				});
+			}
 		}
-	}],
+	],
 	define: {
 		APP_VERSION: JSON.stringify(appVersion),
 		APP_BUILD_HASH: JSON.stringify(buildHash)

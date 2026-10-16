@@ -342,7 +342,7 @@
       "extra_hosts": [
         "host.docker.internal=host-gateway"
       ],
-      "image": "wanglabai:0.8.0-20261016-025320",
+      "image": "wanglabai:0.8.0-20261016-025325",
       "networks": {
         "wanglabai": null
       },

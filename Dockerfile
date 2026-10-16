@@ -226,6 +226,7 @@ COPY package.json package-lock.json ./
 RUN --mount=type=cache,target=/root/.npm CYPRESS_INSTALL_BINARY=0 npm ci --legacy-peer-deps
 COPY src ./src
 COPY static ./static
+COPY scripts/browser-compat-entry.js scripts/build-browser-compat.mjs ./scripts/
 COPY svelte.config.js vite.config.ts tsconfig.json tailwind.config.js postcss.config.js VERSION_NOTES.md ./
 COPY wangh/dsh/packages/client/ui-primitives/src/file-icons.ts \
      wangh/dsh/packages/client/ui-primitives/src/clipboard-html.ts \
@@ -284,6 +285,7 @@ COPY --from=web-build /src/VERSION_NOTES.md /app/VERSION_NOTES.md
 COPY --from=web-build /src/package.json /app/package.json
 COPY --from=agent-worker-build /src/agent-runtime /app/agent-runtime
 COPY backend /app/backend
+COPY --from=web-build /src/backend/open_webui/static/loader.js /app/backend/open_webui/static/loader.js
 COPY wangh/terminals/pyproject.toml wangh/terminals/README.md /opt/terminals/
 COPY wangh/terminals/terminals /opt/terminals/terminals
 COPY wangh/runtime/terminals_backend.py /opt/terminals/terminals/backends/docker.py

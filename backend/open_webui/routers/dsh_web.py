@@ -22,6 +22,8 @@ import uuid
 import weakref
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
+from functools import lru_cache
+from pathlib import Path
 from typing import AsyncIterator, Coroutine, Literal, Optional
 from urllib.parse import quote, urlencode, urlsplit
 
@@ -6938,6 +6940,17 @@ def _response_headers(headers: "aiohttp.typedefs.LooseHeaders") -> dict[str, str
     }
 
 
+@lru_cache(maxsize=1)
+def _browser_compatibility_script() -> str:
+    """Reuse the outer page's compatibility prelude before iframe startup."""
+    script = (Path(__file__).resolve().parent.parent / "static" / "loader.js").read_text(
+        encoding="utf-8"
+    )
+    return re.sub(
+        r"</script", lambda match: "<\\/" + match.group(0)[2:], script, flags=re.IGNORECASE
+    )
+
+
 def rewrite_dsh_html(
     html: str,
     base_path: str = DSH_WEB_BASE_PATH,
@@ -7040,6 +7053,7 @@ def rewrite_dsh_html(
         bootstrap = f"<script>{assignments[0]}</script>"
     else:
         bootstrap = f"<script>{'; '.join(assignments)};</script>"
+    bootstrap = f"<script>{_browser_compatibility_script()}</script>{bootstrap}"
     head = re.search(r"<head(?:\s[^>]*)?>", html, flags=re.IGNORECASE)
     if head is not None:
         html = f"{html[:head.end()]}{bootstrap}{html[head.end():]}"
