@@ -17,16 +17,17 @@ import type {
 } from '@deepseek-ai/dsh-client-ui-slots'
 import {
   FileTypeIcon, IconFolderCloseRegular, IconFolderOpenRegular, IconRefreshOutlineRegular, Tooltip, Toast, classifyFileType,
-  StateDot, IconEllipsisOutlineRegular, IconPauseOutlineRegular, IconPlayOutlineRegular, PathLabel,
+  StateDot, IconEllipsisOutlineRegular, IconPauseOutlineRegular, IconPlayOutlineRegular, IconDiffOutlineRegular, PathLabel,
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import { fileAddressFor } from '@deepseek-ai/dsh-util-workspace-path'
 import type { WorkspaceDirectoryEntry } from '@deepseek-ai/dsh-api-workspace-files/types'
-import { childPath, entryPath } from './entry-path.ts'
+import { entryPath } from './entry-path.ts'
 import type { installWorkspaceLabels } from './workspace-labels.ts'
 import type { FilesInjected } from './face.ts'
 import type {} from './locales.ts'
 import type { FilesTabState, createFilesStore } from './store.ts'
 import { FileChangesMenu } from './FileChangesMenu.tsx'
+import type { FileChangesInjected } from './FileChangesMenu.tsx'
 import { WorkspaceActions } from './WorkspaceActions.tsx'
 import type { EntrySelection } from './WorkspaceActions.tsx'
 import css from './FilesBody.module.css'
@@ -37,6 +38,7 @@ export type FilesBodyProps =
   & PropsRenderSlots<'sidebar.right.tab.files.actions'>
   & PropsStore<ReturnType<typeof createFilesStore>>
   & FilesInjected
+  & FileChangesInjected
   & InjectFace<{ hooks: { workspaceLabels: ReturnType<typeof installWorkspaceLabels> } }>
   & PropsLocale<'sidebarFiles'>
 
@@ -162,23 +164,27 @@ function Level({ path, tree }: { path: string; tree: TreeContext }): ReactNode {
 /** The file tree's body: the workspace root and whatever the reader has opened under it. */
 export function FilesBody({
   useTabInfo, sessionId, useSessions, useStore, actions,
-  start, refresh, setAutoRefresh, toggle, t, renderSlot, management, useWorkspaceLabels, insertReference, inputActions,
+  start, refresh, setAutoRefresh, toggle, t, renderSlot, management, useWorkspaceLabels, useFileChanges, insertReference, inputActions,
 }: FilesBodyProps): ReactNode {
   const { tab } = useTabInfo()
   const reportedFailures = useRef(new WeakSet<RemoteFailure>())
   const [failureToast, setFailureToast] = useState<{ text: string; sequence: number }>()
   const [referenceError, setReferenceError] = useState<string>()
   const [selectedEntry, setSelectedEntry] = useState<EntrySelection>()
+  const [changesOpen, setChangesOpen] = useState(false)
   const acceptDrop = useRef<((transfer: DataTransfer) => void) | undefined>(undefined)
   const bindDrop = useCallback((accept: ((transfer: DataTransfer) => void) | undefined) => { acceptDrop.current = accept }, [])
-  useEffect(() => tab.actions.bindCommands({ refresh: () => { refresh(tab.id) } }), [tab.actions, tab.id, refresh])
+  useEffect(() => tab.actions.bindCommands({ refresh: () => {
+    refresh(tab.id)
+    if (changesOpen) management?.listChanges?.()
+  } }), [tab.actions, tab.id, refresh, changesOpen, management])
   const { signal, actions: tabActions } = tab
   const workspaceLabels = useWorkspaceLabels(value => value)
   const workspaceLabel = workspaceLabels.bySession[sessionId]
   const scope = workspaceLabel?.scope
   const cwd = useSessions(sessions => sessions.byId[sessionId]?.cwd)
   const state = useStore(store => store.byTab[tab.id])
-  useEffect(() => { setSelectedEntry(undefined) }, [tab.id, sessionId, scope])
+  useEffect(() => { setSelectedEntry(undefined); setChangesOpen(false) }, [tab.id, sessionId, scope])
   useEffect(() => {
     const failures = Object.values(state?.levels ?? {}).flatMap(level => level.kind === 'loading' || level.failure === undefined ? [] : [level.failure])
     for (const failure of failures) {
@@ -240,11 +246,12 @@ export function FilesBody({
   const refreshing = Object.values(state.levels).some(level => level.kind === 'loading' || level.kind === 'ready' && level.refreshing)
   const reload = (): void => {
     refresh(tab.id)
+    if (changesOpen) management?.listChanges?.()
   }
   return (
     <div className={css.root} data-files-state="tree" data-files-root={state.root}
-      onDragOver={event => { if (event.dataTransfer.types.includes('Files')) { event.preventDefault(); event.stopPropagation() } }}
-      onDrop={event => { if (event.dataTransfer.types.includes('Files')) { event.preventDefault(); event.stopPropagation(); acceptDrop.current?.(event.dataTransfer) } }}>
+      onDragOver={(event) => { if (event.dataTransfer.types.includes('Files')) { event.preventDefault(); event.stopPropagation() } }}
+      onDrop={(event) => { if (event.dataTransfer.types.includes('Files')) { event.preventDefault(); event.stopPropagation(); acceptDrop.current?.(event.dataTransfer) } }}>
       <div className={css.header}>
         <PathLabel path={rootLabel} className={css.path} data-files-path />
         <span hidden>
@@ -269,9 +276,8 @@ export function FilesBody({
             {refreshing ? <StateDot state="ongoing" /> : <IconRefreshOutlineRegular />}
           </button>
         </Tooltip>
-        {management?.listChanges !== undefined && <FileChangesMenu listChanges={management.listChanges} compareFiles={management.compare}
-          files={Object.entries(state.levels).flatMap(([parent, level]) => level.kind === 'ready' ? level.level.entries.filter(entry => entry.type === 'file').map(entry => entryPath(state.root, parent, entry)) : [])}
-          openFile={path => { tabActions.openResource(fileAddressFor(sessionId, state.root, path.startsWith('/') ? path : childPath(state.root, path))) }} t={t} />}
+        {management?.listChanges !== undefined && <Tooltip label={t('file.changes')} side="bottom"><button type="button" className={css.tool}
+          aria-label={t('file.changes')} aria-pressed={changesOpen} onClick={() => { setChangesOpen(true) }}><IconDiffOutlineRegular /></button></Tooltip>}
         {management !== undefined && <WorkspaceActions root={state.root} operations={management}
           scope={`${sessionId}:${tab.id}:${state.root}:${scope ?? ''}`}
           onDropReady={bindDrop} selected={selectedEntry} onDismiss={() => { setSelectedEntry(undefined) }} refresh={reload} t={t} />}
@@ -279,16 +285,24 @@ export function FilesBody({
           absolutePath: state.root,
         })}
       </div>
-      {failureToast !== undefined && <Toast key={failureToast.sequence} text={failureToast.text} onDone={() => { setFailureToast(undefined) }} />}
+      {failureToast !== undefined && <Toast key={failureToast.sequence} text={failureToast.text}
+        onDone={() => { setFailureToast(undefined) }} />}
       {referenceError !== undefined && <p className={css.note} role="alert">{referenceError}</p>}
       <div
         ref={bodyRef}
-        className={css.body}
+        className={clsx(css.body, changesOpen && css.hiddenBody)}
+        hidden={changesOpen}
         data-files-body
         onScroll={(event) => { scrollTopRef.current = event.currentTarget.scrollTop }}
       >
         <ul className={css.level}><Level path={state.root} tree={tree} /></ul>
       </div>
+      {changesOpen && tab.visible && management !== undefined && <FileChangesMenu
+        useFileChanges={useFileChanges} compareFiles={management.compare} state={state}
+        files={Object.entries(state.levels).flatMap(([parent, level]) => level.kind === 'ready'
+          ? level.level.entries.filter(entry => entry.type === 'file').map(entry => entryPath(state.root, parent, entry)) : [])}
+        openFile={(path) => { tabActions.openResource(fileAddressFor(sessionId, state.root, path)) }}
+        back={() => { setChangesOpen(false) }} t={t} />}
     </div>
   )
 }

@@ -12,6 +12,9 @@ import type { DirLevel } from '../src/client/store.ts'
 import { zh } from '../src/client/locales.ts'
 import { mountBody, ROOT, SESSION, TAB } from './mount.client.tsx'
 import { installWorkspaceLabels } from '../src/client/workspace-labels.ts'
+import type { WorkspaceOperations } from '../src/client/workspace-ops.ts'
+import type { WorkspaceEdit } from '@deepseek-ai/dsh-client-ui-primitives'
+import type { SnapshotSelectorHook } from '@deepseek-ai/dsh-client-store'
 
 const ROOT_LEVEL: DirLevel = {
   entries: [
@@ -31,6 +34,35 @@ function names(root: HTMLElement): string[] {
 }
 
 describe('FilesBody', () => {
+  it('opens changes in the Files pane, reloads records with the existing control, and returns to the same expanded tree', async () => {
+    const changes: WorkspaceEdit[] = [{ id: 'saved', time: 1, path: './README.md', source: 'manual' }]
+    const readChanges = vi.fn()
+    const useFileChanges: SnapshotSelectorHook<WorkspaceEdit[]> = (select) => { readChanges(); return select(changes) }
+    const listChanges = vi.fn(() => changes)
+    const management: WorkspaceOperations = { listChanges, compare: vi.fn(), binding: async () => ({ root: ROOT, uploadEnabled: true }),
+      mkdir: vi.fn(), change: vi.fn(), upload: vi.fn(), download: () => '' }
+    const { view, script, instance, tabActions } = mountBody(ROOT, undefined, { management, useFileChanges })
+    await act(() => script.watches.ready(ROOT))
+    await act(() => script.settle({ ok: true, value: ROOT_LEVEL }))
+    fireEvent.click(view.getByRole('button', { name: 'src' }))
+    const tree = view.container.querySelector<HTMLElement>('[data-files-body]')!
+    tree.scrollTop = 137
+    fireEvent.scroll(tree)
+    expect(readChanges).not.toHaveBeenCalled()
+    fireEvent.click(view.getByRole('button', { name: zh['file.changes'] }))
+    expect(view.queryByRole('dialog')).toBeNull()
+    expect(tree.hidden).toBe(true)
+    fireEvent.click(view.getByRole('button', { name: zh['file.openChanged'] }))
+    expect(tabActions.openResource).toHaveBeenCalledWith(fileAddressFor(SESSION, ROOT, `${ROOT}/README.md`))
+    fireEvent.click(view.getByRole('button', { name: zh.reload }))
+    expect(listChanges).toHaveBeenCalledOnce()
+    fireEvent.click(view.getByRole('button', { name: zh['file.backToFiles'] }))
+    expect(view.container.querySelector('[data-files-body]')).toBe(tree)
+    expect(tree.hidden).toBe(false)
+    expect(tree.scrollTop).toBe(137)
+    expect(instance.getSnapshot().byTab[TAB]?.expanded).toContain(`${ROOT}/src`)
+  })
+
   it('displays the effective file-tree refresh accelerator', async () => {
     const { view, script } = mountBody(ROOT, { id: 'page.refresh' as never, label: 'Refresh', aliases: [],
       binding: null, keys: ['Ctrl', 'R'], aria: 'Control+R', modified: true, conflicts: [], issue: null })

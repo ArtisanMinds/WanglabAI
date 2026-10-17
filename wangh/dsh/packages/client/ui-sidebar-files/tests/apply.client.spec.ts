@@ -17,6 +17,9 @@ import { apply as hostApply } from '../src/index.ts'
 import { FilesBody } from '../src/client/FilesBody.tsx'
 import { FilesTitle } from '../src/client/FilesTitle.tsx'
 import { en, zh } from '../src/client/locales.ts'
+import { createFilesStore } from '../src/client/store.ts'
+import type { createFileChangesSource } from '../src/client/file-changes-source.ts'
+import type { SessionId } from '@deepseek-ai/dsh-session/types'
 
 interface Recorded {
   name: string
@@ -68,6 +71,28 @@ async function boot() {
 }
 
 describe('ui-sidebar-files apply', () => {
+  it('shares the lazy changes source by Session store lifetime and replaces captured account or conversation scope', async () => {
+    vi.stubGlobal('document', { baseURI: 'https://chat.example/chat/one/' })
+    vi.stubGlobal('__DSH_STORAGE_NAMESPACE__', 'account-one')
+    const h = await boot()
+    try {
+      type Actions = ReturnType<ReturnType<typeof createFilesStore>['create']>['actions']
+      const injectFace = h.registered[0]!.inject as (sessionId: SessionId, actions: Actions) => {
+        hooks: { fileChanges: ReturnType<typeof createFileChangesSource> }
+      }
+      const session = 'same-session' as SessionId
+      const actions = createFilesStore().create().actions
+      const first = injectFace(session, actions).hooks.fileChanges
+      expect(injectFace(session, actions).hooks.fileChanges).toBe(first)
+      expect(injectFace(session, createFilesStore().create().actions).hooks.fileChanges).not.toBe(first)
+      vi.stubGlobal('__DSH_STORAGE_NAMESPACE__', 'account-two')
+      const nextAccount = injectFace(session, actions).hooks.fileChanges
+      expect(nextAccount).not.toBe(first)
+      vi.stubGlobal('document', { baseURI: 'https://chat.example/chat/two/' })
+      expect(injectFace(session, actions).hooks.fileChanges).not.toBe(nextAccount)
+    } finally { await h.fiber.dispose(); vi.unstubAllGlobals() }
+  })
+
   it('opens files for the command target and refuses without a selected Session', async () => {
     const h = await boot()
     try {

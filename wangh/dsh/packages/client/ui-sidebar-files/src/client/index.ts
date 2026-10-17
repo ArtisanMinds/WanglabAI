@@ -20,7 +20,7 @@ import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
 import type {} from '@deepseek-ai/dsh-client-ui-session/client'
 import type {} from '@deepseek-ai/dsh-api-session-controller/client'
 import { readWorkspaceEdits } from '@deepseek-ai/dsh-client-ui-primitives'
-import { collectFileChanges } from './file-changes.ts'
+import { createFileChangesSource } from './file-changes-source.ts'
 import type {} from '@deepseek-ai/dsh-client-ui-sidebar-right/client'
 import { FILES_ID, filesDefinition } from './definition.tsx'
 import { createList, createWatch, filesFace } from './face.ts'
@@ -93,20 +93,36 @@ export function apply(ctx: ClientContext): void {
   const store = createFilesStore()
   const face = filesFace(createList(ctx.remote), createWatch(ctx.remote))
   const embedded = (globalThis as { __DSH_EMBEDDED__?: boolean; __DSH_READ_ONLY__?: boolean })
+  const changesByActions = new WeakMap<Parameters<ReturnType<typeof filesFace>>[1], {
+    account: string | undefined
+    pathname: string
+    source: ReturnType<typeof createFileChangesSource>
+  }>()
+  const changesFor = (sessionId: Parameters<ReturnType<typeof filesFace>>[0], actions: Parameters<ReturnType<typeof filesFace>>[1]) => {
+    const globals = globalThis as { __DSH_STORAGE_NAMESPACE__?: string }
+    const account = globals.__DSH_STORAGE_NAMESPACE__
+    const pathname = new URL(document.baseURI).pathname
+    const previous = changesByActions.get(actions)
+    if (previous !== undefined && previous.account === account && previous.pathname === pathname) return previous.source
+    const key = `wanglab.workspace-edits.${account}:${pathname}`
+    const source = createFileChangesSource(() => ctx.sessions.binding(sessionId)?.eventSource,
+      () => readWorkspaceEdits(key), (changed) => {
+        const storage = (event: StorageEvent): void => { if (event.key === key || event.key === null) changed() }
+        window.addEventListener('storage', storage)
+        return () => { window.removeEventListener('storage', storage) }
+      }, () => globals.__DSH_STORAGE_NAMESPACE__ === account)
+    changesByActions.set(actions, { account, pathname, source })
+    return source
+  }
   const inject = (sessionId: Parameters<ReturnType<typeof filesFace>>[0], actions: Parameters<ReturnType<typeof filesFace>>[1]) => ({
-    hooks: { workspaceLabels, onScreen: ctx.sidebarRight.mounted },
+    hooks: { workspaceLabels, onScreen: ctx.sidebarRight.mounted, fileChanges: changesFor(sessionId, actions) },
     insertReference: (path: string, directory: boolean, span: TokenSpan, label?: string) =>
       insertWorkspaceReference(ctx, sessionId, path, directory, span, label),
     ...face(sessionId, actions),
     ...(embedded.__DSH_EMBEDDED__ === true && embedded.__DSH_READ_ONLY__ !== true
       ? { management: { ...createWorkspaceOperations(new URL(document.baseURI), t('file.failed')),
-          listChanges: (() => {
-            const globals = globalThis as { __DSH_STORAGE_NAMESPACE__?: string }
-            const account = globals.__DSH_STORAGE_NAMESPACE__
-            const key = `wanglab.workspace-edits.${account}:${new URL(document.baseURI).pathname}`
-            return () => globals.__DSH_STORAGE_NAMESPACE__ !== account ? [] : [...collectFileChanges(ctx.sessions.binding(sessionId)?.eventSource.getSnapshot().entries ?? []), ...readWorkspaceEdits(key)].sort((a, b) => b.time - a.time)
-          })(),
-        } } : {}),
+        listChanges: changesFor(sessionId, actions).refresh,
+      } } : {}),
   })
   ctx.effect(() => ctx.slots.inject('sidebar.right.pane.tab', () => ctx.slots.register(
     {

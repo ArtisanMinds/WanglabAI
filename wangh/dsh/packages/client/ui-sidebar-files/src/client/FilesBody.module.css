@@ -55,6 +55,8 @@
   margin: 2px;
 }
 
+.hiddenBody { display: none; }
+
 .level {
   margin: 0;
   padding: 0;

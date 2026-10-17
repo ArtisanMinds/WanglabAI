@@ -5,8 +5,8 @@
  * theme package's token sheets as `--shiki-*` custom properties (light and
  * dark blocks), never here — the repo's tokens-only styling rule.
  *
- * Only the three markdown-fence and `run_code` grammars (TypeScript, shell,
- * JSON) load into the singleton at boot — the set every session renders. Every
+ * The three base markdown-fence and `run_code` grammars (TypeScript, shell,
+ * JSON) load when code first needs the singleton. Every
  * other language in the shared extension table
  * (`@deepseek-ai/dsh-util-code-language`: python, rust, yaml, markup, …) is
  * imported lazily and registered the first time such a language is requested,
@@ -27,28 +27,28 @@ import type { GrammarState, HighlighterCore, ThemedToken } from 'shiki/core'
 import type { CSSProperties } from 'react'
 
 /** A shiki grammar module's default export (a `LanguageRegistration[]`), taken
- *  from a boot grammar so no direct `@shikijs/types` dependency is needed. */
+ *  from a base grammar so no direct `@shikijs/types` dependency is needed. */
 type LangModule = { default: typeof langTs }
 
 /**
- * Grammars the singleton loads at boot; each entry's own `name` is the id
+ * Base grammars the singleton loads on first use; each entry's own `name` is the id
  * `codeToTokens`/`codeToHtml` resolve. The JS-family aliases (js/jsx/ts/tsx)
  * resolve to the TypeScript grammar rather than a separate one: it tokenizes
  * plain TS/JS exactly, and JSX/TSX approximately (shiki's TS grammar is not the
  * dedicated TSX grammar, so JSX elements tokenize imperfectly) — an accepted
- * trade to keep the boot set to one JS-family grammar. Every other language in
+ * trade to keep the base set to one JS-family grammar. Every other language in
  * the shared extension table loads lazily through {@link LAZY_GRAMMARS}.
  */
 const LANGS = [langTs, langBash, langJson]
 
 /**
- * The non-boot extension grammars, each behind a dynamic import so its module
- * stays out of the boot chunk until a code surface renders that language.
+ * The additional extension grammars, each behind a dynamic import so its module
+ * stays out of the initial chunk until a code surface renders that language.
  * Keyed by the grammar id (`LanguageRegistration.name`) the aliases resolve to.
  * `@shikijs/langs`' default export is a `LanguageRegistration[]`; the loader
  * hands the whole array to `loadLanguageSync`, which registers each entry
- * (including embedded sub-grammars). The three boot grammars are absent —
- * already loaded, so no alias value ever points at a missing entry here.
+ * (including embedded sub-grammars). The three base grammars are absent because
+ * constructing the singleton registers them together.
  */
 const LAZY_GRAMMARS = new Map<string, () => Promise<LangModule>>([
   ['python', () => import('@shikijs/langs/python')],
@@ -277,21 +277,21 @@ const regexEngine = createJavaScriptRegexEngine({
 
 let singleton: HighlighterCore | undefined
 
-/** Representative paths through every boot grammar, compiled before user content is timed. */
-const BOOT_GRAMMAR_WARMUPS = [
+/** Representative paths through every base grammar, compiled before user content is timed. */
+const BASE_GRAMMAR_WARMUPS = [
   { lang: 'typescript', code: 'const answer: number = 42' },
   { lang: 'shellscript', code: 'printf \'%s\\n\' "$HOME"' },
   { lang: 'json', code: '{"ready":true}' },
 ] as const
 
-/** Construct and pre-tokenize the boot grammars outside the user-content scan budget. */
+/** Construct and pre-tokenize the base grammars outside the user-content scan budget. */
 function createHighlighter(): HighlighterCore {
   const instance = createHighlighterCoreSync({
     themes: [cssVariablesTheme],
     langs: LANGS,
     engine: regexEngine,
   })
-  for (const sample of BOOT_GRAMMAR_WARMUPS) {
+  for (const sample of BASE_GRAMMAR_WARMUPS) {
     instance.codeToTokens(sample.code, {
       lang: sample.lang,
       theme: 'css-variables',
@@ -301,7 +301,7 @@ function createHighlighter(): HighlighterCore {
   return instance
 }
 
-/** The synchronous highlighter (one instance per document); pre-warmed below, lazy as the fallback. */
+/** The synchronous highlighter, constructed once when a code surface needs it. */
 function highlighter(): HighlighterCore {
   singleton ??= createHighlighter()
   return singleton
@@ -339,7 +339,7 @@ export function grammarLoadCount(): number {
 }
 
 /**
- * Ensure the grammar `resolved` names is registered. A boot grammar (not in
+ * Ensure the grammar `resolved` names is registered. A base grammar (not in
  * {@link LAZY_GRAMMARS}) and an already-loaded lazy grammar report ready
  * synchronously; a lazy grammar not yet loaded starts its import (once) and
  * reports not-ready, so the caller renders plain until a
@@ -349,7 +349,7 @@ export function grammarLoadCount(): number {
  */
 function ensureGrammar(resolved: string): boolean {
   const load = LAZY_GRAMMARS.get(resolved)
-  // A boot grammar (already registered) has no lazy loader; it is always ready.
+  // Constructing highlighter() registers base grammars without a separate import.
   if (load === undefined) return true
   if (highlighter().getLoadedLanguages().includes(resolved)) return true
   if (!requested.has(resolved)) {
@@ -362,15 +362,6 @@ function ensureGrammar(resolved: string): boolean {
   }
   return false
 }
-
-// Engine + grammar construction costs a long task (~120-175ms); building it
-// during the first finalized fence's render would jank exactly when a stream
-// completes. Warm the singleton in a deferred task at module load (= plugin
-// boot) instead; the lazy path above stays as the correctness fallback for a
-// fence that renders before the timer fires. `unref` (Node-only) keeps a
-// non-browser import from pinning the event loop.
-const warmupTimer = setTimeout(() => { highlighter() }, 0)
-;(warmupTimer as { unref?: () => void }).unref?.()
 
 /**
  * Highlight `code` into shiki's HTML (a single `<pre class="shiki">` tree)

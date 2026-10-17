@@ -101,6 +101,8 @@ The catalog above lists what each export is for; this section covers the behavio
 
 ### Rendering agent output
 
+The shared syntax highlighter initializes when code first needs highlighting. Blank and prose-only conversations do not compile grammars during startup. A visible code surface pays the one-time initialization; Markdown code blocks retain their viewport activation and per-line scanning budget.
+
 Optional LaTeX code previews reuse the message Markdown and KaTeX renderer. Conversion runs only for completed, requested previews after the block first enters the viewport and retains the document-preview worker and cache. Collapsed blocks do not mount previews; preview and editor modes skip source highlighting. Titles render as headings, inline formulas remain within paragraphs, and display equations retain their math environments. Copying and editing use the original source. Markdown treats single tildes as text and double tildes as strikethrough in both streaming and completed replies.
 
 Markdown tables reuse Open WebUI's local scrolling and overlay copy/CSV controls. Each table has one viewport bounded by its message column; cells wrap with the surrounding prose font, and horizontal scrolling appears only when the content cannot fit. Copy and CSV export read the existing table DOM without another Markdown render.

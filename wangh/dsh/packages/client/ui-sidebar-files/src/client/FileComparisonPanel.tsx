@@ -55,7 +55,7 @@ export function FileComparisonPanel({ compareFiles, files, currentPath, t }: {
         changed(); setIgnoreWhitespace(event.target.checked)
       }} />{t('file.ignoreWhitespace')}</label>
       {busy
-        ? <Button type="button" variant="outline" onClick={cancel}>{t('file.cancel')}</Button>
+        ? <Button type="button" variant="outline" onClick={(event) => { event.preventDefault(); cancel() }}>{t('file.cancel')}</Button>
         : <Button type="submit" variant="primary" disabled={!original.trim() || !revised.trim() || original.trim() === revised.trim()}>{t('file.compare')}</Button>}
     </form>
     {busy && <p role="status">{t('file.comparing')}</p>}
