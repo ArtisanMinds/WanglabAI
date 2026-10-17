@@ -202,6 +202,15 @@ diff --git a/dist/api/openai-completions.js b/dist/api/openai-completions.js
                          }
                      }
                  }
+@@ -1071,7 +1070,7 @@
+                     .join("\n");
+                 const hasImages = toolMsg.content.some((c) => c.type === "image");
+                 // Always send tool result with text (or placeholder if only images)
+-                const hasText = textResult.length > 0;
++                const hasText = textResult.trim().length > 0;
+                 const toolResultText = hasText ? textResult : hasImages ? "(see attached image)" : "(no tool output)";
+                 // Some providers require the 'name' field in tool results
+                 const toolResultMsg = {
 diff --git a/dist/api/openai-responses-shared.js b/dist/api/openai-responses-shared.js
 --- a/dist/api/openai-responses-shared.js
 +++ b/dist/api/openai-responses-shared.js
@@ -213,6 +222,15 @@ diff --git a/dist/api/openai-responses-shared.js b/dist/api/openai-responses-sha
  import { sanitizeSurrogates } from "../utils/sanitize-unicode.js";
  import { getSystemMessageText, renderSystemMessageUpdate } from "../utils/text.js";
  import { resolveTranscript, resolveTranscriptTools } from "../utils/transcript.js";
+@@ -40,7 +40,7 @@
+         .map((c) => c.text)
+         .join("\n");
+     const images = content.filter((c) => c.type === "image");
+-    const hasText = textResult.length > 0;
++    const hasText = textResult.trim().length > 0;
+     if (images.length === 0 || !model.input.includes("image")) {
+         return sanitizeSurrogates(hasText ? textResult : images.length > 0 ? "(see attached image)" : "(no tool output)");
+     }
 @@ -546,7 +546,6 @@
              if (!slot || slot.block.partialJson === undefined)
                  continue;
@@ -347,3 +365,12 @@ diff --git a/dist/api/google-shared.js b/dist/api/google-shared.js
          id === "gemini-flash-latest" ||
          id === "gemini-flash-lite-latest" ||
          // Match both hosted Gemma 4 naming forms: gemma-4-* and gemma4-*.
+@@ -251,7 +253,7 @@
+             const imageContent = model.input.includes("image")
+                 ? msg.content.filter((c) => c.type === "image")
+                 : [];
+-            const hasText = textResult.length > 0;
++            const hasText = textResult.trim().length > 0;
+             const hasImages = imageContent.length > 0;
+             // Gemini 3+ models support multimodal function responses with images nested inside
+             // functionResponse.parts. Claude and other non-Gemini models behind Cloud Code Assist /

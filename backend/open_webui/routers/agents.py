@@ -2612,6 +2612,10 @@ def _anthropic_relay_payload(form_data: dict, upstream_model: str) -> dict:
     return payload
 
 
+class _RelayClientDisconnected(asyncio.CancelledError):
+    """The relay's receive watcher confirmed that its HTTP client left."""
+
+
 async def _relay_while_connected(request: Request, operation):
     """Cancel owned relay I/O on disconnect and join the receive watcher."""
     disconnected = False
@@ -2643,10 +2647,10 @@ async def _relay_while_connected(request: Request, operation):
         finally:
             tasks.cancel_scope.cancel()
 
+    if disconnected and (failure is None or isinstance(failure, asyncio.CancelledError)):
+        raise _RelayClientDisconnected
     if failure is not None:
         raise failure
-    if disconnected:
-        raise asyncio.CancelledError
     return result
 
 
@@ -2781,6 +2785,12 @@ async def _harness_openai_responses_relay(
         # stopped; StreamingResponse will then own its ASGI receive channel.
         streaming = isinstance(response, StreamingResponse)
         return response
+    except _RelayClientDisconnected:
+        # A confirmed client disconnect still needs a non-success response at
+        # the HTTP boundary: BaseHTTPMiddleware otherwise drops CancelledError
+        # before response.start and reports "No response returned." External
+        # task cancellation continues to propagate normally.
+        return Response(status_code=499)
     except (aiohttp.ClientConnectionError, aiohttp.ClientPayloadError, TimeoutError) as error:
         return JSONResponse(
             status_code=504 if isinstance(error, TimeoutError) else 502,

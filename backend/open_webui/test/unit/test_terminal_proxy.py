@@ -6,6 +6,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import pytest
 from starlette.requests import Request
 
 from open_webui.utils.legacy_api import is_removed_api_path
@@ -114,6 +115,7 @@ def test_removed_capability_paths_are_tombstoned_before_spa_fallback():
 
 def test_internal_gateway_has_an_explicit_workspace_path_allowlist():
     assert terminals._normalize_workspace_path("//files//list") == "files/list"
+    assert terminals._normalize_workspace_path("files/list/batch") == "files/list/batch"
     assert terminals._normalize_workspace_path("workspace/status") == "workspace/status"
     assert terminals._normalize_workspace_path("workspace/storage/batch") == "workspace/storage/batch"
 
@@ -123,6 +125,8 @@ def test_internal_gateway_has_an_explicit_workspace_path_allowlist():
         "p/default/files/list",
         "health",
         "../files/list",
+        "files/list/batch-extra",
+        "files/list/batch/extra",
     ):
         try:
             terminals._normalize_workspace_path(path)
@@ -247,7 +251,8 @@ def test_non_agent_terminal_connection_is_never_proxied():
     upstream.assert_not_awaited()
 
 
-def test_disallowed_terminal_path_is_rejected_before_upstream_access():
+@pytest.mark.parametrize("path", ["api/v1/policies", "files/list/batch-extra", "files/list/batch/extra"])
+def test_disallowed_terminal_path_is_rejected_before_upstream_access(path):
     request = _request([], connections=[_agent_connection()])
 
     with patch.object(
@@ -256,7 +261,7 @@ def test_disallowed_terminal_path_is_rejected_before_upstream_access():
         response = asyncio.run(
             terminals.proxy_terminal(
                 "terminal-a",
-                "api/v1/policies",
+                path,
                 request,
                 SimpleNamespace(id="user-a"),
             )
@@ -266,12 +271,17 @@ def test_disallowed_terminal_path_is_rejected_before_upstream_access():
     upstream.assert_not_awaited()
 
 
-def test_allowlisted_workspace_request_uses_internal_agent_route_and_key():
+@pytest.mark.parametrize("method,path,query_string", [
+    ("GET", "files/list", b"directory=%2Fhome%2Fuser%2Fworkspace"),
+    ("POST", "files/list/batch", b""),
+])
+def test_allowlisted_workspace_request_uses_internal_agent_route_and_key(method, path, query_string):
     connection = _agent_connection()
     request = _request(
         [(b"x-user-id", b"forged-user")],
+        method=method,
         connections=[connection],
-        query_string=b"directory=%2Fhome%2Fuser%2Fworkspace",
+        query_string=query_string,
     )
     upstream_response = SimpleNamespace(
         status=200,
@@ -310,16 +320,18 @@ def test_allowlisted_workspace_request_uses_internal_agent_route_and_key():
     ):
         response = asyncio.run(
             terminals.proxy_terminal(
-                "terminal-a", "files/list", request, SimpleNamespace(id="user-a")
+                "terminal-a", path, request, SimpleNamespace(id="user-a")
             )
         )
 
     assert response.status_code == 200
     session.request.assert_awaited_once()
     kwargs = session.request.await_args.kwargs
-    assert kwargs["url"] == (
-        "http://agent.internal/files/list?directory=%2Fhome%2Fuser%2Fworkspace"
-    )
+    assert kwargs["method"] == method
+    expected_url = f"http://agent.internal/{path}"
+    if query_string:
+        expected_url += f"?{query_string.decode()}"
+    assert kwargs["url"] == expected_url
     assert kwargs["headers"]["Authorization"] == "Bearer private-terminal-key"
     assert kwargs["headers"]["X-User-Id"] == "derived-user"
 

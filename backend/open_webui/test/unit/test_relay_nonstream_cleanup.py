@@ -9,7 +9,8 @@ import aiohttp
 import anyio
 import pytest
 from aiohttp import web
-from fastapi import Request
+from fastapi import FastAPI, Request
+from starlette.middleware.base import BaseHTTPMiddleware
 
 from open_webui.routers import agents as relay
 
@@ -169,10 +170,13 @@ async def test_stop_cancels_owned_io_and_joins_tasks(harness, stage, stop, strea
         await harness.channel.started.wait()
         if stop == "disconnect":
             harness.channel.disconnect()
+            response = await asyncio.wait_for(task, 1)
+            assert response.status_code == 499
+            assert response.body == b""
         else:
             task.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await asyncio.wait_for(task, 1)
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.wait_for(task, 1)
 
     assert finished.is_set()
     assert harness.channel.finished.is_set()
@@ -247,8 +251,8 @@ async def test_disconnect_keeps_pending_identity_without_zero_usage(harness):
     task = asyncio.create_task(harness.invoke())
     await harness.upstream.read_started.wait()
     harness.channel.disconnect()
-    with pytest.raises(asyncio.CancelledError):
-        await asyncio.wait_for(task, 1)
+    response = await asyncio.wait_for(task, 1)
+    assert response.status_code == 499
 
     assert harness.upstream.closed
     harness.record.assert_awaited_once()
@@ -390,8 +394,8 @@ async def test_disconnect_closes_real_upstream_socket_during_work(harness, stage
                 await asyncio.wait_for(work_started.wait(), 1)
                 await harness.channel.started.wait()
                 harness.channel.disconnect()
-                with pytest.raises(asyncio.CancelledError):
-                    await asyncio.wait_for(task, 1)
+                response = await asyncio.wait_for(task, 1)
+                assert response.status_code == 499
                 await asyncio.wait_for(wait_closed(), 1)
                 assert harness.channel.active == 0
                 assert not session.closed
@@ -404,3 +408,61 @@ async def test_disconnect_closes_real_upstream_socket_during_work(harness, stage
     finally:
         allow_finish.set()
         await runner.cleanup()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stage", ["post", "read"])
+async def test_confirmed_disconnect_completes_http_middleware_without_a_server_error(harness, stage):
+    """BaseHTTPMiddleware must receive a response after the relay owns a disconnect."""
+    owned = harness.session if stage == "post" else harness.upstream
+    setattr(owned, f"{stage}_gate", asyncio.Event())
+    channel = DisconnectChannel()
+    channel.messages.put_nowait({"type": "http.request", "body": b'{"model":"model"}', "more_body": False})
+    app = FastAPI()
+
+    @app.post("/relay")
+    async def endpoint(request: Request):
+        payload = await request.json()
+        request.state.metadata = {}
+        return await relay._harness_openai_responses_relay(
+            request, payload, "run", SimpleNamespace(id="owner"),
+        )
+
+    async def passthrough(request, call_next):
+        return await call_next(request)
+
+    # The deployed stack has five BaseHTTPMiddleware layers, including redirect.
+    for _ in range(5):
+        app.add_middleware(BaseHTTPMiddleware, dispatch=passthrough)
+    sent = []
+
+    async def send(message):
+        sent.append(message)
+
+    task = asyncio.create_task(app({
+        "type": "http", "method": "POST", "path": "/relay", "query_string": b"",
+        "scheme": "http", "http_version": "1.1", "headers": [],
+        "server": ("127.0.0.1", 80), "client": ("127.0.0.1", 12345),
+        "asgi": {"version": "3.0", "spec_version": "2.3"},
+    }, channel.receive, send))
+    try:
+        await asyncio.wait_for(getattr(owned, f"{stage}_started").wait(), 1)
+        channel.disconnect()
+        await asyncio.wait_for(task, 1)
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+    assert [message["status"] for message in sent if message["type"] == "http.response.start"] == [499]
+    assert channel.active == 0
+    assert harness.upstream.closed is (stage == "read")
+    harness.record.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_unrelated_runtime_error_is_not_reclassified_as_a_disconnect(harness):
+    error = RuntimeError("unrelated provider failure")
+    harness.session.post_failure = error
+    with pytest.raises(RuntimeError) as failure:
+        await harness.invoke()
+    assert failure.value is error

@@ -3453,10 +3453,20 @@ async def _client_to_upstream(websocket: WebSocket, upstream) -> None:
 
 async def _upstream_to_client(websocket: WebSocket, upstream) -> None:
     async for message in upstream:
-        if isinstance(message, str):
-            await websocket.send_text(message)
-        else:
-            await websocket.send_bytes(message)
+        try:
+            if isinstance(message, str):
+                await websocket.send_text(message)
+            else:
+                await websocket.send_bytes(message)
+        except RuntimeError as error:
+            # The transport may close before Starlette observes the disconnect.
+            if str(error) not in (
+                'Cannot call "send" once a close message has been sent.',
+                "Unexpected ASGI message 'websocket.send', after sending 'websocket.close' "
+                "or response already completed.",
+            ):
+                raise
+            return
 
 
 @app.websocket("/{path:path}")

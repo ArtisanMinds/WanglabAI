@@ -22924,6 +22924,784 @@ index 9b80bc33f2..259783de79 100644
 +    }
    ]
  }
+diff --git a/packages/api/terminal-controller/README.i18n.yaml b/packages/api/terminal-controller/README.i18n.yaml
+index d0ed5a8927..63999c75a6 100644
+--- a/packages/api/terminal-controller/README.i18n.yaml
++++ b/packages/api/terminal-controller/README.i18n.yaml
+@@ -18,8 +18,8 @@
+   en: 0148cabb3a856226
+   zh: 059a60413474a173
+ /deepseek-ai-dsh-api-terminal-controller/understand-the-implementation:
+-  en: 94dcd1835c55acc2
+-  zh: cbfeb2da8cb60395
++  en: 4e3f96643b70ebdf
++  zh: 800630e18e548be2
+ /deepseek-ai-dsh-api-terminal-controller/further-exploration:
+   en: b1b5d2a2bfb8cc6a
+   zh: aa0ea568aa63fda5
+diff --git a/packages/api/terminal-controller/README.md b/packages/api/terminal-controller/README.md
+index 6fcdef9c4c..38a9b2583d 100644
+--- a/packages/api/terminal-controller/README.md
++++ b/packages/api/terminal-controller/README.md
+@@ -57,6 +57,8 @@ The latest attachment owns input and resize. Detachment releases input control w
+ 
+ The Client saves each Session/content-to-terminal association before allocation under its own `dsh.terminal.binding.v1.*` localStorage key. The content identity is globally unique; layout-local tab ids only identify live view occurrences. Independent record writes and deletes preserve other windows' bindings. Restored views reuse that identity; the sidebar terminal provider restores its views before querying unrepresented Host terminals. A new view may create a process, while a recovered view reports a missing target without creating a replacement. Explicit close removes the association after saving its cleanup request. The Host supplies current process metadata and screen contents; neither is saved in the browser. The Client model acknowledges screen writes after the browser emulator processes them, serializes input and ignores stale attachment responses. Client-owned errors carry locale keys. Plugin disposal awaits active and previously detached output streams without closing Host processes.
+ 
++Client discovery belongs to each Session in the current window. Concurrent and later restored views share one list, including an empty result; new identities allocate directly from `create`. Explicit retry replaces a settled result or failure, and reconnection refreshes each previously discovered Session once. Remounting a failed view preserves its error without retrying. Confirmed mutations and attachment metadata take precedence over an older pending list response, and responses from replaced connections cannot publish. A view releasing its DOM or lifetime does not cancel another view’s lookup. Plugin disposal discards cached metadata and joins outstanding discovery. Other windows’ unrepresented terminals become discoverable through explicit refresh or reconnection; current attachments carry their own live metadata. Environment lookup remains separate because its working directory can change.
++
+ The separate `retain(sessionId, id, signal)` Remote stream acknowledges a window hold without Agent activation, screen output, input transfer or process creation. The terminal provider supplies the sidebar's complete open-tab inventory, and the Client intersects it with its own saved identities. Duplicate occurrences share one hold per window; stale associations alone retain nothing. Restored output attachments wait for an acknowledged current hold. Transport cancellation releases exactly that physical generation; plugin disposal joins all hold streams. Failed cleanup retains ownership and retries without reopening admission or restarting the idle grace.
+ 
+ New views start automatically, using an explicit guide selection or the remembered available shell. The last selected shell path is stored under `dsh.terminal.shell` in origin-scoped localStorage. Default launches verify the saved path through Host discovery and fall back to the current default when it is absent. The guide records a selection before opening its tab; each new tab retains its own chosen path and allocation identity. Storage failures do not prevent startup. Restoring existing terminals neither reads this preference nor discovers shells.
+diff --git a/packages/api/terminal-controller/README.zh.md b/packages/api/terminal-controller/README.zh.md
+index e8d1b9b172..37cd80acc2 100644
+--- a/packages/api/terminal-controller/README.zh.md
++++ b/packages/api/terminal-controller/README.zh.md
+@@ -57,6 +57,8 @@ Host 通过 `ctx.subprocess.spawnTerminal` 创建 `TERM=xterm-256color` 的终
+ 
+ Client 在分配前将每条 Session/内容与终端身份的关联保存到独立的 localStorage key `dsh.terminal.binding.v1.*`。内容身份全局唯一；布局内的 tab id 只标识活动视图 occurrence。逐条记录的写入和删除会保留其他窗口的关联。恢复视图复用该身份；侧栏 terminal provider 先恢复自己的视图，再查询尚无视图的 Host 终端。新视图可以创建进程，恢复视图在目标缺失时显示错误，不创建替代进程。显式关闭先保存清理请求，再删除关联。当前进程元数据和屏幕内容由 Host 提供，不保存在浏览器中。Client 模型在浏览器完成屏幕解析后确认帧，按序发送输入，并忽略旧连接迟到的响应。Client 自产错误携带本地化键。插件卸载等待活跃及先前断开的输出流结束，不关闭 Host 进程。
+ 
++客户端发现状态由当前窗口中的各个 Session 持有。并发及稍后恢复的视图共享一次列表查询，包括空结果；新标识直接通过 `create` 分配终端。显式重试会替换已完成的结果或失败，重连则为每个已经查询过的 Session 刷新一次列表。失败视图重新挂载时保留错误，不会重试。已确认的操作和 attachment 元数据优先于较早发起的列表响应，被替换连接的响应不能发布状态。单个视图释放 DOM 或结束生命周期不会取消其他视图的查询。插件卸载会丢弃缓存元数据并等待未完成的发现请求结束。其他窗口中尚未出现在本窗口的终端可通过显式刷新或重连发现；当前 attachment 自行传递实时元数据。环境查询保持独立，因为工作目录可能变化。
++
+ 独立的 `retain(sessionId, id, signal)` Remote 流确认窗口持有关系，不激活 Agent、发送屏幕输出、转移输入权或创建进程。终端 provider 提供侧栏的完整打开标签清单，Client 将其与自己保存的身份取交集。同一窗口中的重复 occurrence 共用一个持有流；孤立的旧关联不会保活任何终端。恢复输出连接前必须等待当前持有关系确认。传输取消只释放对应的物理流代次；插件卸载等待全部持有流结束。清理失败时保留所有权并重试，不重新接受连接，也不重新计算空闲宽限期。
+ 
+ 新视图自动启动，使用开始页明确选中的 shell，或上次选择且仍可用的 shell。上次选择的路径保存在当前站点 localStorage 的 `dsh.terminal.shell` 中。默认启动通过 Host 探测验证保存的路径，不可用时回到当前默认项。开始页在打开标签页前记录选择，每个新标签页保留自己的 shell 路径和分配身份。存储失败不影响启动。恢复已有终端既不读取这一偏好，也不探测 shell。
+diff --git a/packages/api/terminal-controller/package.json b/packages/api/terminal-controller/package.json
+index 4d3a8448fc..72dfe8b4f9 100644
+--- a/packages/api/terminal-controller/package.json
++++ b/packages/api/terminal-controller/package.json
+@@ -71,6 +71,7 @@
+     "@deepseek-ai/dsh-agent": "workspace:*",
+     "@deepseek-ai/dsh-api-gateway": "workspace:*",
+     "@deepseek-ai/dsh-brand": "workspace:*",
++    "@deepseek-ai/dsh-client-connection": "workspace:*",
+     "@deepseek-ai/dsh-client-store": "workspace:*",
+     "@deepseek-ai/dsh-fs": "workspace:*",
+     "@deepseek-ai/dsh-remote-mock": "workspace:*",
+diff --git a/packages/api/terminal-controller/src/client/index.ts b/packages/api/terminal-controller/src/client/index.ts
+index 8ae538dc81..0a655937f5 100644
+--- a/packages/api/terminal-controller/src/client/index.ts
++++ b/packages/api/terminal-controller/src/client/index.ts
+@@ -3,6 +3,7 @@ import { Service, type Context } from '@deepseek-ai/cordis'
+ import { remoteErrorOf } from '@deepseek-ai/dsh-typert-protocol'
+ import type { SessionId } from '@deepseek-ai/dsh-session/types'
+ import type {} from '@deepseek-ai/dsh-api-gateway/client'
++import type { ConnectionHandle } from '@deepseek-ai/dsh-client-connection/client'
+ import { TerminalView, type TerminalRemote } from './model.ts'
+ import { createSnapshotStore, type SnapshotStore } from '@deepseek-ai/dsh-client-store'
+ import { randomUUID } from '@deepseek-ai/dsh-util-crypto'
+@@ -11,6 +12,7 @@ import { preferredShell, rememberShell } from './shell-preference.ts'
+ import { TerminalCloseRequests, type TerminalCloseRequest } from './close-requests.ts'
+ import { TerminalWindowHold } from './retention.ts'
+ import { TerminalBindings } from './bindings.ts'
++import { TerminalInventory } from './inventory.ts'
+ 
+ export type { TerminalView, TerminalViewState, TerminalViewIssue, TerminalRenderFrame, TerminalRemote } from './model.ts'
+ 
+@@ -43,6 +45,7 @@ export class ClientTerminals extends Service {
+   private readonly closed = new Set<WebTerminalId>(this.requests.pending().map(request => request.id))
+   private disposed = false
+   private readonly views = new Map<SessionId, Map<string, TerminalView>>()
++  private readonly inventories = new Map<SessionId, TerminalInventory>()
+   private readonly bindings = new TerminalBindings()
+   private readonly holds = new Map<SessionId, Map<WebTerminalId, TerminalWindowHold>>()
+   private readonly releasing = new Set<Promise<void>>()
+@@ -54,14 +57,28 @@ export class ClientTerminals extends Service {
+    */
+   constructor(ctx: Context, private readonly remote: TerminalRemote) {
+     super(ctx, 'webTerminals')
++    const connection = ctx.get('connection') as ConnectionHandle
++    let connected = connection.generation.getSnapshot() !== undefined
++    ctx.on('connection/reset', () => {
++      if (!connected) { connected = true; return }
++      for (const [sessionId, inventory] of this.inventories) {
++        void inventory.reset()?.catch((error: unknown) => {
++          if (!this.disposed) {
++            this.ctx.logger.warn('Terminal list refresh failed; retry terminal recovery', { sessionId, error })
++          }
++        })
++      }
++    })
+     ctx.effect(() => async () => {
+       this.disposed = true
++      const listing = [...this.inventories.values()].map(inventory => inventory.dispose())
++      this.inventories.clear()
+       const detaching = [...this.views.values()].flatMap(views => [...views.values()].map(view => view.dispose()))
+       this.views.clear()
+       this.bindings.clear()
+       const holds = [...this.holds.values()].flatMap(holds => [...holds.values()].map(hold => hold.dispose()))
+       this.holds.clear()
+-      await Promise.all([...detaching, ...holds, ...this.releasing, ...this.closing.values()])
++      await Promise.all([...listing, ...detaching, ...holds, ...this.releasing, ...this.closing.values()])
+     }, 'terminal-controller.client.views')
+     for (const request of this.requests.pending()) this.cleanup(request)
+   }
+@@ -83,7 +100,7 @@ export class ClientTerminals extends Service {
+       const saved = terminalId ?? this.bindings.get(sessionId, contentId)
+       const id = saved ?? randomUUID() as WebTerminalId
+       this.bindings.set(sessionId, contentId, id)
+-      view = new TerminalView(sessionId, this.remote, this.ctx.remote, id, saved === undefined, shellPath,
++      view = new TerminalView(sessionId, this.remote, this.ctx.remote, this.inventory(sessionId), id, saved === undefined, shellPath,
+         signal => this.hold(sessionId, id).ready(signal))
+       views.set(key, view)
+       this.reconcileHolds()
+@@ -92,6 +109,15 @@ export class ClientTerminals extends Service {
+     return view
+   }
+ 
++  private inventory(sessionId: SessionId): TerminalInventory {
++    let inventory = this.inventories.get(sessionId)
++    if (inventory === undefined) {
++      inventory = new TerminalInventory(() => this.remote.list(sessionId))
++      this.inventories.set(sessionId, inventory)
++    }
++    return inventory
++  }
++
+   /**
+    * Discover available launch choices on demand without allocating a PTY.
+    * @param sessionId - target Session.
+@@ -183,16 +209,16 @@ export class ClientTerminals extends Service {
+   }
+ 
+   /**
+-   * Query Host terminals without a live view or unfinished close.
++   * Read shared Session discovery without a live view or unfinished close.
+    * @param sessionId - Session being displayed.
++   * @param refresh - explicitly replace settled discovery, including a previous failure.
+    * @returns terminals available for opening as recovered tabs.
+    */
+-  async recover(sessionId: SessionId): Promise<WebTerminalInfo[]> {
+-    const result = await this.remote.list(sessionId)
+-    if (!result.ok) throw new Error(result.error.message)
++  async recover(sessionId: SessionId, refresh: boolean = false): Promise<WebTerminalInfo[]> {
++    const available = await this.inventory(sessionId).read(refresh)
+     const held = new Set([...(this.views.get(sessionId)?.values() ?? [])].map(view => view.id))
+     const closing = new Set(this.requests.pending().map(request => request.id))
+-    return result.value.filter(info => !held.has(info.id) && !closing.has(info.id) && !this.closed.has(info.id))
++    return [...available.values()].filter(info => !held.has(info.id) && !closing.has(info.id) && !this.closed.has(info.id))
+   }
+ 
+   /**
+@@ -213,6 +239,7 @@ export class ClientTerminals extends Service {
+         const result = await this.remote.close(record.sessionId, record.id)
+         if (!result.ok) throw result.error
+       }
++      this.inventories.get(record.sessionId)?.remove(record.id)
+       this.requests.remove(record.id)
+     })().catch((error: unknown) => {
+       if (remoteErrorOf(error)?.code === 'session/not-found') {
+@@ -232,7 +259,7 @@ export class ClientTerminals extends Service {
+ }
+ 
+ /** Required Client transport and terminal namespace. */
+-export const inject = ['remote', 'remote.terminal']
++export const inject = ['remote', 'remote.terminal', 'connection']
+ 
+ /**
+  * Install the Client terminal models.
+diff --git a/packages/api/terminal-controller/src/client/inventory.ts b/packages/api/terminal-controller/src/client/inventory.ts
+new file mode 100644
+index 0000000000..565967a084
+--- /dev/null
++++ b/packages/api/terminal-controller/src/client/inventory.ts
+@@ -0,0 +1,103 @@
++/** Session-owned terminal discovery shared across view occurrences. */
++import type { RemoteResult } from '@deepseek-ai/dsh-typert-protocol'
++import type { WebTerminalId, WebTerminalInfo } from '../types.ts'
++
++type Inventory = ReadonlyMap<WebTerminalId, WebTerminalInfo>
++interface Loading {
++  readonly kind: 'loading'
++  readonly promise: Promise<Inventory>
++  readonly updates: Map<WebTerminalId, WebTerminalInfo | undefined>
++}
++type LoadState = { readonly kind: 'unloaded' | 'ready' | 'disposed' }
++  | { readonly kind: 'failed'; readonly error: Error }
++  | Loading
++
++/** One Session's cached list, retained failures and in-flight mutation reconciliation. */
++export class TerminalInventory {
++  private state: LoadState = { kind: 'unloaded' }
++  private items = new Map<WebTerminalId, WebTerminalInfo>()
++  private readonly pending = new Set<Promise<Inventory>>()
++
++  /** @param load - fetch the Session's retained Host terminals. */
++  constructor(private readonly load: () => Promise<RemoteResult<WebTerminalInfo[]>>) {}
++
++  /**
++   * Read the cached list or join its single in-flight request.
++   * @param refresh - explicitly replace a settled result or failure; overlapping refreshes share one request.
++   * @returns current terminal metadata; failures remain cached until refresh or reset.
++   */
++  read(refresh: boolean = false): Promise<Inventory> {
++    if (this.state.kind === 'disposed') return Promise.reject(new Error('Terminal inventory disposed'))
++    if (this.state.kind === 'loading') return this.state.promise
++    if (!refresh && this.state.kind === 'ready') return Promise.resolve(this.items)
++    if (!refresh && this.state.kind === 'failed') return Promise.reject(this.state.error)
++    const completed = Promise.withResolvers<Inventory>()
++    const request: Loading = { kind: 'loading', promise: completed.promise, updates: new Map() }
++    this.state = request
++    this.pending.add(completed.promise)
++    void this.loadRequest(request).then(completed.resolve, completed.reject)
++    void completed.promise.then(() => { this.pending.delete(completed.promise) }, () => { this.pending.delete(completed.promise) })
++    return completed.promise
++  }
++
++  private async loadRequest(request: Loading): Promise<Inventory> {
++    try {
++      const result = await this.load()
++      if (this.state !== request) return await this.read()
++      if (!result.ok) throw result.error
++      const items = new Map(result.value.map(info => [info.id, info]))
++      for (const [id, info] of request.updates) {
++        if (info === undefined) items.delete(id)
++        else items.set(id, info)
++      }
++      this.items = items
++      this.state = { kind: 'ready' }
++      return items
++    } catch (error) {
++      if (this.state !== request) return this.read()
++      const failure = error instanceof Error ? error : new Error('Terminal discovery failed', { cause: error })
++      this.state = { kind: 'failed', error: failure }
++      throw failure
++    }
++  }
++
++  /**
++   * Preserve acknowledged mutations and attachment metadata across a pending list response.
++   * @param info - latest confirmed terminal metadata.
++   */
++  update(info: WebTerminalInfo): void {
++    if (this.state.kind === 'disposed') return
++    this.items.set(info.id, info)
++    if (this.state.kind === 'loading') this.state.updates.set(info.id, info)
++  }
++
++  /**
++   * Remove a terminal after confirmed closure or unavailability.
++   * @param id - terminal identity.
++   */
++  remove(id: WebTerminalId): void {
++    if (this.state.kind === 'disposed') return
++    this.items.delete(id)
++    if (this.state.kind === 'loading') this.state.updates.set(id, undefined)
++  }
++
++  /**
++   * Replace discovery after a connection change; never discover a Session that has not needed a list.
++   * @returns the replacement lookup, or undefined for an unused or disposed inventory.
++   */
++  reset(): Promise<Inventory> | undefined {
++    if (this.state.kind === 'unloaded' || this.state.kind === 'disposed') return undefined
++    this.state = { kind: 'unloaded' }
++    return this.read()
++  }
++
++  /**
++   * Discard metadata and prevent late responses from publishing.
++   * @returns after all owned list requests settle.
++   */
++  async dispose(): Promise<void> {
++    this.state = { kind: 'disposed' }
++    this.items.clear()
++    await Promise.allSettled(this.pending)
++  }
++}
+diff --git a/packages/api/terminal-controller/src/client/model.ts b/packages/api/terminal-controller/src/client/model.ts
+index 64bea4906e..e7001c903f 100644
+--- a/packages/api/terminal-controller/src/client/model.ts
++++ b/packages/api/terminal-controller/src/client/model.ts
+@@ -1,5 +1,6 @@
+ /** React-free browser terminal state and reconnecting Remote-stream ownership. */
+ import { preferredShell, rememberShell } from './shell-preference.ts'
++import type { TerminalInventory } from './inventory.ts'
+ import { randomUUID } from '@deepseek-ai/dsh-util-crypto'
+ import { createSnapshotStore, type SnapshotStore } from '@deepseek-ai/dsh-client-store'
+ import { RemoteStreamCarrierError, type ClientRemote, type RemoteStream } from '@deepseek-ai/dsh-api-gateway/client'
+@@ -67,6 +68,7 @@ export class TerminalView {
+    * @param sessionId - Session owning the terminal.
+    * @param remote - typed terminal Remote operations.
+    * @param gateway - reconnecting stream factory.
++   * @param inventory - Session-owned terminal list shared by all views.
+    * @param id - Host terminal identity, reused when recovering an item from its Session list.
+    * @param createWhenMissing - allow allocation only for a new tab, never a listed terminal.
+    * @param shellPath - explicit shell chosen at the guide; omission uses the remembered available shell.
+@@ -76,8 +78,9 @@ export class TerminalView {
+     private readonly sessionId: SessionId,
+     private readonly remote: TerminalRemote,
+     private readonly gateway: Pick<ClientRemote, '$stream'>,
++    private readonly inventory: TerminalInventory,
+     readonly id: WebTerminalId,
+-    private readonly createWhenMissing = true,
++    private createWhenMissing = true,
+     private readonly shellPath?: string,
+     private readonly retain?: (signal: AbortSignal) => Promise<void>,
+   ) {}
+@@ -88,8 +91,9 @@ export class TerminalView {
+    */
+   mount(): () => void {
+     this.mounted = true
+-    if (this.state.getSnapshot().info === undefined) void this.refresh()
+-    else this.connect()
++    const state = this.state.getSnapshot()
++    if (state.phase === 'idle') void this.refresh()
++    else if (state.info !== undefined && state.phase !== 'failed' && state.phase !== 'closed') this.connect()
+     return () => {
+       this.mounted = false
+       this.detach()
+@@ -97,22 +101,24 @@ export class TerminalView {
+   }
+ 
+   /**
+-   * Start or recover this tab, deduplicating mounts and retries during allocation.
+-   * Only a new tab may allocate a shell; listed terminals cannot be silently replaced.
++   * Start or explicitly retry this tab, sharing Session discovery with other views.
++   * New identities allocate directly; confirmed or restored terminals cannot be replaced.
+    * @returns after environment lookup and creation or recovery settle.
+    */
+   refresh(): Promise<void> {
+     if (this.creation !== undefined) return this.creation
+     if (this.loading !== undefined) return this.loading
+     if (this.closing !== undefined || this.lifetime.signal.aborted) return Promise.resolve()
++    const retry = this.state.getSnapshot().phase !== 'idle'
+     this.patch({ phase: 'loading', error: undefined, issue: undefined })
+     this.loading = (async () => {
+       const [environment, available] = await Promise.all([
+-        this.remote.environment(this.sessionId, this.lifetime.signal), this.remote.list(this.sessionId),
++        this.remote.environment(this.sessionId, this.lifetime.signal),
++        this.createWhenMissing ? undefined : this.inventory.read(retry),
+       ])
+       if (this.stopped()) return
+       this.patch({ environment: valueOf(environment) })
+-      const info = valueOf(available).find(item => item.id === this.id)
++      const info = available?.get(this.id)
+       if (info !== undefined) this.adopt(info)
+       else if (this.createWhenMissing) {
+         let path = this.shellPath
+@@ -140,6 +146,7 @@ export class TerminalView {
+         cols: Math.min(80, environment.maxCols), rows: Math.min(24, environment.maxRows),
+       }, this.lifetime.signal))
+       if (!this.lifetime.signal.aborted) {
++        this.inventory.update(info)
+         this.adopt(info)
+       }
+     })().catch((error: unknown) => { this.fail(error) }).finally(() => { this.creation = undefined })
+@@ -147,6 +154,7 @@ export class TerminalView {
+   }
+ 
+   private adopt(info: WebTerminalInfo): void {
++    this.createWhenMissing = false
+     this.patch({ info, title: info.title })
+     if (this.retain === undefined) { if (this.mounted && this.closing === undefined) this.connect(); return }
+     void this.retain(this.lifetime.signal).then(() => {
+@@ -232,7 +240,9 @@ export class TerminalView {
+     if (title.trim() === this.state.getSnapshot().title || this.lifetime.signal.aborted) return
+     try {
+       valueOf(await this.remote.rename(this.sessionId, this.id, title))
++      if (this.stopped()) return
+       const current = this.state.getSnapshot().info
++      if (current !== undefined) this.inventory.update({ ...current, title: title.trim() })
+       this.patch({ ...(current === undefined ? {} : { info: { ...current, title: title.trim() } }), title: title.trim() })
+     } catch (error) { this.fail(error) }
+   }
+@@ -249,6 +259,7 @@ export class TerminalView {
+       // Even a refused or lost creation response may leave an allocation to close.
+       await this.creation
+       valueOf(await this.remote.close(this.sessionId, this.id))
++      this.inventory.remove(this.id)
+       this.detach()
+       this.patch({ phase: 'closed', writable: false })
+     })().catch((error: unknown) => { this.closing = undefined; this.fail(error); throw error })
+@@ -295,6 +306,7 @@ export class TerminalView {
+           sequence = frame.sequence
+         } else if (frame.type === 'snapshot') throw new TerminalViewError('invalidOutput', 'Unexpected terminal screen snapshot')
+         if (frame.type !== 'output') {
++          this.inventory.update(frame.info)
+           this.patch({ info: frame.info, title: frame.info.title, phase: 'connected', writable: frame.info.state === 'running' && frame.info.controllerId === this.attachmentId })
+         }
+         if (frame.type !== 'state') {
+@@ -329,6 +341,7 @@ export class TerminalView {
+       return
+     }
+     const issue = failure?.code === 'terminal/view' ? failure.details.issue : failure?.code === 'terminal/limit-reached' ? 'terminalLimit' : failure?.code === 'terminal/unavailable' ? 'missingTerminal' : undefined
++    if (!this.stopped() && issue === 'missingTerminal') this.inventory.remove(this.id)
+     this.patch({ phase: error instanceof RemoteStreamCarrierError ? 'disconnected' : 'failed', writable: false, issue, error: error instanceof Error ? error.message : String(error) })
+   }
+ }
+diff --git a/packages/api/terminal-controller/tests/inventory.client.spec.ts b/packages/api/terminal-controller/tests/inventory.client.spec.ts
+new file mode 100644
+index 0000000000..4126dcbe84
+--- /dev/null
++++ b/packages/api/terminal-controller/tests/inventory.client.spec.ts
+@@ -0,0 +1,109 @@
++/** Shared discovery preserves explicit retries, acknowledged changes and connection ownership. */
++import { expect, it, vi } from 'vitest'
++import { RemoteError, type RemoteResult } from '@deepseek-ai/dsh-typert-protocol'
++import { TerminalInventory } from '../src/client/inventory.ts'
++import type { WebTerminalId, WebTerminalInfo } from '../src/types.ts'
++
++const info: WebTerminalInfo = { id: 'terminal' as WebTerminalId, title: 'bash', shell: { name: 'bash', path: '/bin/bash', args: [] }, cwd: '/workspace', cols: 80, rows: 24, state: 'running', exitCode: null }
++const success = (value: WebTerminalInfo[]): RemoteResult<WebTerminalInfo[]> => ({ ok: true, value })
++
++it('retains an empty list and a discovery failure until an explicit shared retry', async () => {
++  const error = new RemoteError('gateway/bad-request', 'Host unavailable', {})
++  const load = vi.fn<() => Promise<RemoteResult<WebTerminalInfo[]>>>()
++    .mockResolvedValueOnce({ ok: false, error }).mockResolvedValue(success([]))
++  const inventory = new TerminalInventory(load)
++  try {
++    await expect(inventory.read()).rejects.toBe(error)
++    await expect(inventory.read()).rejects.toBe(error)
++    expect(load).toHaveBeenCalledOnce()
++    const retry = inventory.read(true)
++    expect(inventory.read(true)).toBe(retry)
++    expect((await retry).size).toBe(0)
++    expect((await inventory.read()).size).toBe(0)
++    expect(load).toHaveBeenCalledTimes(2)
++  } finally { await inventory.dispose() }
++})
++
++it('merges creation, rename, state frames and closure over an older pending list', async () => {
++  const listed = Promise.withResolvers<RemoteResult<WebTerminalInfo[]>>()
++  const inventory = new TerminalInventory(() => listed.promise)
++  const created = { ...info, id: 'created' as WebTerminalId }
++  const closed = { ...info, id: 'closed' as WebTerminalId }
++  const renamed = { ...info, title: 'Build', state: 'exited' as const, exitCode: 0 }
++  const pending = inventory.read()
++  try {
++    inventory.update(created)
++    inventory.update(renamed)
++    inventory.remove(closed.id)
++    listed.resolve(success([info, closed]))
++    const result = await pending
++    expect([...result.values()]).toEqual([renamed, created])
++    inventory.remove(created.id)
++    expect([...(await inventory.read()).values()]).toEqual([renamed])
++  } finally { listed.resolve(success([])); await inventory.dispose() }
++})
++
++it.each(['success', 'failure'] as const)('ignores a previous connection response after replacement: %s', async (outcome) => {
++  const previous = Promise.withResolvers<RemoteResult<WebTerminalInfo[]>>()
++  const current = Promise.withResolvers<RemoteResult<WebTerminalInfo[]>>()
++  const load = vi.fn<() => Promise<RemoteResult<WebTerminalInfo[]>>>()
++    .mockReturnValueOnce(previous.promise).mockReturnValueOnce(current.promise)
++  const inventory = new TerminalInventory(load)
++  const pending = inventory.read()
++  const next = { ...info, title: 'Current Host' }
++  try {
++    const replacement = inventory.reset()
++    expect(inventory.read()).toBe(replacement)
++    current.resolve(success([next]))
++    expect([...(await inventory.read()).values()]).toEqual([next])
++    if (outcome === 'success') previous.resolve(success([info]))
++    else previous.reject(new Error('Old connection failed'))
++    expect([...(await pending).values()]).toEqual([next])
++    expect(load).toHaveBeenCalledTimes(2)
++  } finally { previous.resolve(success([])); current.resolve(success([])); await inventory.dispose() }
++})
++
++it('does not discover unused inventories on reconnect and refreshes a settled inventory once', async () => {
++  const load = vi.fn(async () => success([info]))
++  const inventory = new TerminalInventory(load)
++  try {
++    inventory.update(info)
++    expect(inventory.reset()).toBeUndefined()
++    expect(load).not.toHaveBeenCalled()
++    await inventory.read()
++    const refreshed = inventory.reset()
++    expect(inventory.read()).toBe(refreshed)
++    await refreshed
++    expect(load).toHaveBeenCalledTimes(2)
++  } finally { await inventory.dispose() }
++})
++
++it('joins outstanding requests on disposal and rejects their late results', async () => {
++  const listed = Promise.withResolvers<RemoteResult<WebTerminalInfo[]>>()
++  const load = vi.fn(() => listed.promise)
++  const inventory = new TerminalInventory(load)
++  const pending = inventory.read()
++  const rejected = expect(pending).rejects.toThrow('Terminal inventory disposed')
++  let disposed = false
++  const disposing = inventory.dispose().then(() => { disposed = true })
++  try {
++    expect(disposed).toBe(false)
++    inventory.update(info)
++    inventory.remove(info.id)
++    expect(inventory.reset()).toBeUndefined()
++    await expect(inventory.read()).rejects.toThrow('Terminal inventory disposed')
++    listed.resolve(success([info]))
++    await rejected
++    await disposing
++    expect(disposed).toBe(true)
++    expect(load).toHaveBeenCalledOnce()
++  } finally { listed.resolve(success([])); await disposing }
++})
++
++it('preserves a non-Error transport rejection as the cached failure cause', async () => {
++  const load = vi.fn<() => Promise<RemoteResult<WebTerminalInfo[]>>>().mockRejectedValue('offline')
++  const inventory = new TerminalInventory(load)
++  try {
++    await expect(inventory.read()).rejects.toMatchObject({ message: 'Terminal discovery failed', cause: 'offline' })
++  } finally { await inventory.dispose() }
++})
+diff --git a/packages/api/terminal-controller/tests/model.client.spec.ts b/packages/api/terminal-controller/tests/model.client.spec.ts
+index 2c34b9c54b..8e2955d753 100644
+--- a/packages/api/terminal-controller/tests/model.client.spec.ts
++++ b/packages/api/terminal-controller/tests/model.client.spec.ts
+@@ -8,6 +8,7 @@ import { streamMethod } from '@deepseek-ai/dsh-remote-mock'
+ import type {} from '@deepseek-ai/dsh-api-terminal-controller/remote'
+ import type { SessionId } from '@deepseek-ai/dsh-session/types'
+ import { TerminalView, type TerminalRemote } from '../src/client/model.ts'
++import { TerminalInventory } from '../src/client/inventory.ts'
+ import type { TerminalEnvironment, TerminalFrame, WebTerminalId, WebTerminalInfo } from '../src/types.ts'
+ 
+ const sessionId = 'session' as SessionId
+@@ -62,7 +63,9 @@ function fixture(prepareStream?: <Item>(stream: RemoteStream<Item>) => void) {
+     },
+   }
+   cleanups.push(async () => { await Promise.all(streams.map(stream => stream.dispose())) })
+-  const model = new TerminalView(sessionId, remote, gateway, info.id)
++  const inventory = new TerminalInventory(() => remote.list(sessionId))
++  cleanups.push(() => inventory.dispose())
++  const model = new TerminalView(sessionId, remote, gateway, inventory, info.id)
+   cleanups.push(() => model.dispose())
+   return { model, remote, gateway, options, streams, generation }
+ }
+diff --git a/packages/api/terminal-controller/tests/recovery.client.spec.ts b/packages/api/terminal-controller/tests/recovery.client.spec.ts
+index 690dd9bf0d..7d31413666 100644
+--- a/packages/api/terminal-controller/tests/recovery.client.spec.ts
++++ b/packages/api/terminal-controller/tests/recovery.client.spec.ts
+@@ -10,6 +10,7 @@ import type {} from '@deepseek-ai/dsh-api-terminal-controller/remote'
+ import type { SessionId } from '@deepseek-ai/dsh-session/types'
+ import type { WebTerminalId, WebTerminalInfo, TerminalEnvironment } from '../src/types.ts'
+ import { TerminalView, type TerminalRemote } from '../src/client/model.ts'
++import { TerminalInventory } from '../src/client/inventory.ts'
+ import { TerminalCloseRequests } from '../src/client/close-requests.ts'
+ import { TerminalBindings } from '../src/client/bindings.ts'
+ import * as TerminalClient from '../src/client/index.ts'
+@@ -51,23 +52,143 @@ function fixture() {
+     })),
+   }
+   const gateway: Pick<ClientRemote, '$stream'> = { $stream: options => new RemoteStream({ generation: createSnapshotStore(undefined) }, options) }
+-  function view() {
+-    const model = new TerminalView(sessionId, remote, gateway, info.id)
++  function view(restored = false) {
++    const inventory = new TerminalInventory(() => remote.list(sessionId))
++    cleanups.push(() => inventory.dispose())
++    const model = new TerminalView(sessionId, remote, gateway, inventory, info.id, !restored)
+     cleanups.push(() => model.dispose())
+     return model
+   }
+-  async function service() {
++  async function service(connected = false) {
+     const ctx = new Context()
+     ctx.provide('remote', { ...gateway, terminal: remote } as never)
+     ctx.provide('remote.terminal', remote)
++    ctx.provide('connection', { generation: createSnapshotStore(connected ? {} : undefined) } as never)
+     const fiber = ctx.plugin(TerminalClient)
+     cleanups.push(async () => { await ctx.fiber.dispose() })
+     await fiber
+-    return { service: ctx.webTerminals, dispose: () => fiber.dispose() }
++    return { service: ctx.webTerminals, ctx, dispose: () => fiber.dispose() }
+   }
+   return { remote, view, service }
+ }
+ 
++it('shares one Session list across concurrent and later restored terminal views', async () => {
++  storage()
++  const h = fixture()
++  const { service } = await h.service()
++  const terminals = Array.from({ length: 8 }, (_, index) => ({ ...info, id: `restored-${index}` as WebTerminalId }))
++  vi.mocked(h.remote.list).mockResolvedValue(success(terminals))
++  const first = terminals.slice(0, 4).map((terminal, index) => service.view(sessionId, `tab-${index}`, `content-${index}`, terminal.id))
++  await Promise.all(first.map(model => model.refresh()))
++  for (const [index, terminal] of terminals.slice(4).entries()) {
++    const model = service.view(sessionId, `later-${index}`, `later-${index}`, terminal.id)
++    await model.refresh()
++    expect(model.state.getSnapshot().info?.id).toBe(terminal.id)
++  }
++  expect(h.remote.list).toHaveBeenCalledOnce()
++  expect(h.remote.create).not.toHaveBeenCalled()
++})
++
++it('creates new terminal identities without reading the Session list', async () => {
++  storage()
++  const h = fixture()
++  const { service } = await h.service()
++  for (let index = 0; index < 8; index++) {
++    const model = service.view(sessionId, `new-${index}`, `new-${index}`)
++    await model.refresh()
++  }
++  expect(h.remote.create).toHaveBeenCalledTimes(8)
++  expect(h.remote.list).not.toHaveBeenCalled()
++})
++
++it('preserves a missing terminal failure across remounts without retrying discovery', async () => {
++  storage()
++  const h = fixture()
++  const { service } = await h.service()
++  const model = service.view(sessionId, 'missing', 'missing', info.id)
++  await model.refresh()
++  const failed = model.state.getSnapshot()
++  expect(failed.issue).toBe('missingTerminal')
++  for (let index = 0; index < 5; index++) {
++    model.mount()()
++    await setImmediate()
++  }
++  expect(model.state.getSnapshot()).toBe(failed)
++  expect(h.remote.list).toHaveBeenCalledOnce()
++  expect(h.remote.create).not.toHaveBeenCalled()
++})
++
++it('refreshes each discovered Session once per reconnect and ignores the initial connection notification', async () => {
++  storage()
++  const h = fixture()
++  const { service, ctx } = await h.service()
++  vi.mocked(h.remote.list).mockResolvedValue(success([info]))
++  await service.view(sessionId, 'a', 'a', info.id).refresh()
++  await service.view(sessionId, 'b', 'b', info.id).refresh()
++  await service.view('new-session' as SessionId, 'new', 'new').refresh()
++  ctx.emit('connection/reset')
++  expect(h.remote.list).toHaveBeenCalledOnce()
++  ctx.emit('connection/reset')
++  await service.recover(sessionId)
++  expect(h.remote.list).toHaveBeenCalledTimes(2)
++  expect(vi.mocked(h.remote.list).mock.calls.every(call => call[0] === sessionId)).toBe(true)
++})
++
++it('refreshes after late plugin activation and retains a failed refresh for explicit retry', async () => {
++  const h = fixture()
++  const { service, ctx, dispose } = await h.service(true)
++  vi.mocked(h.remote.list).mockResolvedValueOnce(success([info]))
++  expect(await service.recover(sessionId)).toEqual([info])
++  vi.mocked(h.remote.list).mockResolvedValueOnce(failure('Offline'))
++  ctx.emit('connection/reset')
++  await expect(service.recover(sessionId)).rejects.toThrow('Offline')
++  await expect(service.recover(sessionId)).rejects.toThrow('Offline')
++  expect(h.remote.list).toHaveBeenCalledTimes(2)
++  vi.mocked(h.remote.list).mockResolvedValueOnce(success([]))
++  expect(await service.recover(sessionId, true)).toEqual([])
++  await dispose()
++  ctx.emit('connection/reset')
++  expect(h.remote.list).toHaveBeenCalledTimes(3)
++})
++
++it('shares failed discovery between views and keeps a disposed view from cancelling another waiter', async () => {
++  storage()
++  const h = fixture()
++  const { service } = await h.service()
++  vi.mocked(h.remote.list).mockResolvedValueOnce(failure('Offline'))
++  const first = service.view(sessionId, 'a', 'a', info.id)
++  await first.refresh()
++  const second = service.view(sessionId, 'b', 'b', info.id)
++  await second.refresh()
++  expect(h.remote.list).toHaveBeenCalledOnce()
++  expect(second.state.getSnapshot().error).toBe('Offline')
++  const listed = Promise.withResolvers<RemoteResult<WebTerminalInfo[]>>()
++  vi.mocked(h.remote.list).mockReturnValueOnce(listed.promise)
++  const pending = Promise.all([first.refresh(), second.refresh()])
++  try {
++    await first.dispose()
++    const disposed = first.state.getSnapshot()
++    listed.resolve(success([info]))
++    await pending
++    expect(first.state.getSnapshot()).toBe(disposed)
++    expect(second.state.getSnapshot().info?.id).toBe(info.id)
++    expect(h.remote.list).toHaveBeenCalledTimes(2)
++  } finally { listed.resolve(success([])); await pending }
++})
++
++it('joins a failed reconnect lookup during plugin disposal without publishing another failure', async () => {
++  const h = fixture()
++  const { service, ctx, dispose } = await h.service(true)
++  await service.recover(sessionId)
++  const listed = Promise.withResolvers<RemoteResult<WebTerminalInfo[]>>()
++  vi.mocked(h.remote.list).mockReturnValueOnce(listed.promise)
++  ctx.emit('connection/reset')
++  const disposing = dispose()
++  listed.reject(new Error('Connection closed during disposal'))
++  await disposing
++  expect(h.remote.list).toHaveBeenCalledTimes(2)
++})
++
+ it('starts automatically and deduplicates overlapping mounts and refreshes', async () => {
+   const h = fixture()
+   const model = h.view()
+@@ -89,7 +210,7 @@ it('starts automatically and deduplicates overlapping mounts and refreshes', asy
+ it('recovers a listed process without creating another, including its title and screen', async () => {
+   const h = fixture()
+   vi.mocked(h.remote.list).mockResolvedValue(success([{ ...info, title: 'Build' }]))
+-  const model = h.view()
++  const model = h.view(true)
+   model.mount()
+   await model.refresh()
+   expect(h.remote.create).not.toHaveBeenCalled()
+@@ -102,8 +223,10 @@ it('does not recreate a recovered terminal that disappeared after the recovery l
+   const { service } = await h.service()
+   vi.mocked(h.remote.list).mockResolvedValueOnce(success([info]))
+   expect(await service.recover(sessionId)).toEqual([info])
++  vi.mocked(h.remote.retain).mockImplementation(() => { throw new RemoteError('terminal/unavailable', 'gone', {}) })
+   const model = service.view(sessionId, 'recovered', 'recovered', info.id)
+   await model.refresh()
++  await expect.poll(() => model.state.getSnapshot().issue).toBe('missingTerminal')
+   expect(model.state.getSnapshot()).toMatchObject({ phase: 'failed', writable: false })
+   expect(model.state.getSnapshot().issue).toBe('missingTerminal')
+   expect(h.remote.create).not.toHaveBeenCalled()
+@@ -258,15 +381,15 @@ it('queries current held views after a slow recovery response and reports discov
+   const listed = Promise.withResolvers<RemoteResult<WebTerminalInfo[]>>()
+   vi.mocked(h.remote.list).mockReturnValueOnce(listed.promise)
+   const recovering = service.recover(sessionId)
+-  vi.mocked(h.remote.list).mockResolvedValueOnce(success([info]))
+   const model = service.view(sessionId, 'recovered', 'recovered', info.id)
+-  await model.refresh()
+-  listed.resolve(success([info]))
++  const loading = model.refresh()
++  try { expect(h.remote.list).toHaveBeenCalledOnce() }
++  finally { listed.resolve(success([info])); await loading }
+   expect(await recovering).toEqual([])
+   expect(service.view(sessionId, 'recovered', 'recovered', info.id)).toBe(model)
+   expect(model.id).toBe(info.id)
+   vi.mocked(h.remote.list).mockResolvedValueOnce(failure('Session unavailable'))
+-  await expect(service.recover(sessionId)).rejects.toThrow('Session unavailable')
++  await expect(service.recover(sessionId, true)).rejects.toThrow('Session unavailable')
+ })
+ 
+ it('ignores an unknown tab and retries only saved close requests', async () => {
+@@ -702,7 +825,9 @@ it('ignores a delayed retention failure after the restored view was disposed', a
+   vi.mocked(h.remote.list).mockResolvedValue(success([info]))
+   const retained = Promise.withResolvers<undefined>()
+   const gateway: Pick<ClientRemote, '$stream'> = { $stream: options => new RemoteStream({ generation: createSnapshotStore(undefined) }, options) }
+-  const model = new TerminalView(sessionId, h.remote, gateway, info.id, false, undefined, () => retained.promise)
++  const inventory = new TerminalInventory(() => h.remote.list(sessionId))
++  cleanups.push(() => inventory.dispose())
++  const model = new TerminalView(sessionId, h.remote, gateway, inventory, info.id, false, undefined, () => retained.promise)
+   cleanups.push(() => model.dispose())
+   await model.refresh()
+   await model.dispose()
+diff --git a/packages/api/terminal-controller/tsconfig.client.json b/packages/api/terminal-controller/tsconfig.client.json
+index cdb554988a..3d913ba6e4 100644
+--- a/packages/api/terminal-controller/tsconfig.client.json
++++ b/packages/api/terminal-controller/tsconfig.client.json
+@@ -12,7 +12,8 @@
+     "src/client/retention.ts",
+     "src/client/shell-preference.ts",
+     "src/types.ts",
+-    "src/client/close-requests.ts"
++    "src/client/close-requests.ts",
++    "src/client/inventory.ts"
+   ],
+   "references": [
+     {
+@@ -35,6 +36,9 @@
+     },
+     {
+       "path": "../../util/crypto"
++    },
++    {
++      "path": "../../client/connection/tsconfig.client.json"
+     }
+   ]
+ }
 diff --git a/packages/api/workspace-files/src/types.ts b/packages/api/workspace-files/src/types.ts
 index ea6bc2c086..42564023b6 100644
 --- a/packages/api/workspace-files/src/types.ts
@@ -65899,7 +66677,7 @@ index 20e899788e..47a42c27bc 100644
    }
  
 diff --git a/packages/llm/llm-pi-ai/README.i18n.yaml b/packages/llm/llm-pi-ai/README.i18n.yaml
-index 360574b758..913c505c40 100644
+index 360574b758..2075fa752f 100644
 --- a/packages/llm/llm-pi-ai/README.i18n.yaml
 +++ b/packages/llm/llm-pi-ai/README.i18n.yaml
 @@ -9,8 +9,8 @@
@@ -65951,8 +66729,30 @@ index 360574b758..913c505c40 100644
  /deepseek-ai-dsh-llm-pi-ai/further-exploration:
    en: a2a2ccdeae59d408
    zh: c47ee091aa90ad91
+@@ -66,8 +66,8 @@
+   en: e7348db3f7115960
+   zh: 5fd5fb09d7d09982
+ /deepseek-ai-dsh-llm-pi-ai/model-experience/provider-request-through-pi-ai/what-the-model-sees:
+-  en: 34e63beee750a3a9
+-  zh: a869322d161d922f
++  en: bcbc6b5b9cb8347e
++  zh: 8bd170aae830eeb2
+ /deepseek-ai-dsh-llm-pi-ai/model-experience/provider-request-through-pi-ai/token-effect:
+   en: 820221e8ae37aa61
+   zh: 7e6ff4db10067fc0
+@@ -87,8 +87,8 @@
+   en: b6bd570c0159ba08
+   zh: 7d2d91eea6a8d830
+ /deepseek-ai-dsh-llm-pi-ai/known-limitations-and-deferred-work:
+-  en: bb240ee5dd3f81c7
+-  zh: 884506a36f4aac62
++  en: a1ef2461cc99bbf6
++  zh: 745b286236d01a9f
+ /deepseek-ai-dsh-llm-pi-ai/known-limitations-and-deferred-work/dev-note:
+   en: 3678dd0f6642c2a5
+   zh: 75cbdd064cc64282
 diff --git a/packages/llm/llm-pi-ai/README.md b/packages/llm/llm-pi-ai/README.md
-index ea0adbe524..e82e6cf92a 100644
+index ea0adbe524..21432d81b6 100644
 --- a/packages/llm/llm-pi-ai/README.md
 +++ b/packages/llm/llm-pi-ai/README.md
 @@ -9,6 +9,8 @@ English | [中文](README.zh.md)
@@ -66003,8 +66803,26 @@ index ea0adbe524..e82e6cf92a 100644
  
  </details>
  
+@@ -185,6 +197,8 @@ Read these pages when the package-level contract is not enough. They move from t
+ 
+ The selected catalog model receives one system prompt (`GenerateOptions.system`, otherwise the text of a leading `system` history message; a leading system message with empty text sends none), the remaining history, tools, and sampling fields supported by pi-ai's common streaming API. Each retained image is preceded by text naming its complete attachment id and actual request dimensions. When the current execution filesystem maps the attachment provider's host object, the text also carries a read-only normalized-object path and warns that normalization or request projection may have resized or re-encoded the upload. Each occurrence selected by a logged image-offload decision keeps its own identity and currently resolved access in replacement text, and its normalized attachment is not read or transformed. When the retained occurrences' exact base64 payload still exceeds the route's `maxRequestImageBytes`, the call fails with `IMAGE_OFFLOAD_REQUIRED` so `dsh-compaction-image-offload` records the selected occurrences in an `image/offload` event and retries the step. Provider-native replay metadata is restored only when the adapter validates it for the historical content.
+ 
++OpenAI Completions, OpenAI Responses, and Google protocols serialize whitespace-only tool text as empty output, using each protocol's existing empty-output or image handling. Text containing non-whitespace keeps its original spacing, and stored tool results remain unchanged.
++
+ #### Token effect
+ 
+ Provider tokenization governs exact input. Retained images add the stable attachment and coordinate descriptor; the offload placeholder replaces an omitted image's visual tokens. Replay metadata may let a native API reuse provider-side state.
+@@ -228,7 +242,7 @@ These limits define where the adapter stops and future work begins. They are cur
+ - **`GenerateOptions.stop` is unsupported** — pi-ai's common stream options cannot guarantee stop-sequence behavior across providers.
+ - **Only a leading in-history `system` message becomes pi-ai's `systemPrompt`** — this adapter uses pi-ai's single `systemPrompt` input, so a later `system` message, or a leading one when `GenerateOptions.system` is also set, folds into a `user` message at its position; provider-specific placement of the prompt follows pi-ai rather than a harness-owned wire override. Images in system or assistant history, including the leading system message, fail with `UNSUPPORTED_CONTENT` on both conversion paths.
+ - **Provider HTTP status is unavailable** — pi-ai error events do not expose a stable HTTP status across providers.
+-- **Retry policy is provider-owned, not an SDK retry** — pi-ai SDK retries stay disabled so durable agent steps and `llm/retry` events own every visible attempt, and direct `ctx.llm.stream()` calls remain single-attempt.
++- **Retry policy is provider-owned, not an SDK retry** — pi-ai SDK retries stay disabled so durable agent steps and `llm/retry` events own every visible attempt, and direct `ctx.llm.stream()` calls remain single-attempt. Node-fetch request failures, interrupted streams, and failed HTTP/2 streams map to `TRANSPORT`; upstream request failures map to `SERVER`, after authentication, quota, rate-limit, and invalid-request checks.
+ - **Streamed tool-call arguments are parsed once, when the call ends** — the installed pi-ai carries [`patches/@earendil-works__pi-ai@0.87.1.patch`](../../../patches/@earendil-works__pi-ai@0.87.1.patch), which removes the per-delta re-parse of the whole accumulated argument JSON in every stream adapter (upstream [earendil-works/pi#9265](https://github.com/earendil-works/pi/issues/9265)); unpatched, a multi-megabyte argument stream costs O(n²) CPU on the event loop and stalls every session in the process. Until `toolcall_end`, a pi-ai partial's tool-call `arguments` stays `{}`; this adapter reads only the delta strings and the finalized arguments. Re-apply or retire the patch on every pi-ai upgrade.
+ 
+ <a id="dev-note"></a>
 diff --git a/packages/llm/llm-pi-ai/README.zh.md b/packages/llm/llm-pi-ai/README.zh.md
-index 8a72e3867b..3ef27ae619 100644
+index 8a72e3867b..68c5a613c7 100644
 --- a/packages/llm/llm-pi-ai/README.zh.md
 +++ b/packages/llm/llm-pi-ai/README.zh.md
 @@ -9,6 +9,8 @@ kind: "package-reference"
@@ -66055,6 +66873,24 @@ index 8a72e3867b..3ef27ae619 100644
  
  </details>
  
+@@ -185,6 +197,8 @@ Config 更新严格验证发生变化的 provider。初始加载将已存储的
+ 
+ 所选目录模型会收到一条系统提示词（`GenerateOptions.system`，否则取历史中首条 `system` 消息的文本；首条 system 消息文本为空时不发送系统提示词）、其余历史、工具与 pi-ai 通用流式 API 支持的采样字段。每张保留图片前都会有文本，注明其完整附件 id 与实际请求尺寸。当前执行文件系统可以映射附件提供方的宿主对象时，该文本还会携带只读规范化对象路径，并警告规范化或请求投影可能缩放或重新编码上传内容。日志中的图片省略决策选中的每个出现位置都会在替换文本中保留自己的身份与当前已解析访问方式，其规范化附件不会读取或变换。当保留的出现位置按精确 base64 载荷仍超过路由的 `maxRequestImageBytes` 时，调用以 `IMAGE_OFFLOAD_REQUIRED` 失败，由 `dsh-compaction-image-offload` 用 `image/offload` 事件记录所选位置并重试步骤。提供方原生回放元数据只在适配器针对历史内容校验通过后恢复。
+ 
++OpenAI Completions、OpenAI Responses 和 Google 协议会将仅含空白的工具文本按空输出序列化，沿用各协议既有的空输出或图片处理。含非空白内容的文本保留原有空白，已存储的工具结果保持原样。
++
+ #### Token 影响
+ 
+ 提供方分词决定精确输入。保留图片会添加稳定的附件与坐标描述符；卸载占位符会替代省略图片的视觉 token。回放元数据可能让原生 API 复用提供方侧状态。
+@@ -228,7 +242,7 @@ pi-ai 事件变成 harness 的推理、文本、工具调用、用量与 finish
+ - **不支持 `GenerateOptions.stop`**——pi-ai 的通用流式选项无法跨提供方保证停止序列行为。
+ - **只有历史中首条 `system` 消息会成为 pi-ai 的 `systemPrompt`**——本适配器使用 pi-ai 的单一 `systemPrompt` 输入，因此后续的 `system` 消息，或在同时设置了 `GenerateOptions.system` 时的首条消息，会在原位置折叠为 `user` 消息；系统提示词的提供方专属放置遵循 pi-ai，而非 harness 自有的协议覆盖。system 或 assistant 历史中的图片（包括首条系统消息中的图片）在两条转换路径上都会以 `UNSUPPORTED_CONTENT` 失败。
+ - **提供方 HTTP 状态不可用**——pi-ai 错误事件不跨提供方暴露稳定 HTTP 状态。
+-- **重试策略由提供方自有，而非 SDK 重试**——pi-ai SDK 重试保持禁用，因此持久 agent（智能体）步骤与 `llm/retry` 事件拥有每个可见尝试，直接 `ctx.llm.stream()` 调用仍是单次尝试。
++- **重试策略由提供方自有，而非 SDK 重试**——pi-ai SDK 重试保持禁用，因此持久 agent（智能体）步骤与 `llm/retry` 事件拥有每个可见尝试，直接 `ctx.llm.stream()` 调用仍是单次尝试。Node-fetch 请求失败、流中断和 HTTP/2 流失败映射为 `TRANSPORT`；上游请求失败映射为 `SERVER`，认证、配额、速率限制和无效请求检查仍优先执行。
+ - **流式工具调用参数只在调用结束时解析一次**——安装的 pi-ai 带有 [`patches/@earendil-works__pi-ai@0.87.1.patch`](../../../patches/@earendil-works__pi-ai@0.87.1.patch)，它移除了每个流适配器中对整段累计参数 JSON 的逐 delta 重新解析（上游 [earendil-works/pi#9265](https://github.com/earendil-works/pi/issues/9265)）；未打补丁时，数 MB 的参数流会在事件循环上消耗 O(n²) CPU，并使进程内所有会话停滞。在 `toolcall_end` 之前，pi-ai partial 的工具调用 `arguments` 保持为 `{}`；本适配器只读取 delta 字符串与最终参数。每次升级 pi-ai 时都要重新应用或撤销该补丁。
+ 
+ <a id="dev-note"></a>
 diff --git a/packages/llm/llm-pi-ai/package.json b/packages/llm/llm-pi-ai/package.json
 index 2c5de1fca5..8d0484e590 100644
 --- a/packages/llm/llm-pi-ai/package.json
@@ -67241,7 +68077,7 @@ index 9012c56fca..964d08383a 100644
      /* v8 ignore next -- replayedAssistant throws only INVALID_REPLAY_STATE LlmErrors; the
         guard keeps a future non-replay failure loud instead of silently degrading it */
 diff --git a/packages/llm/llm-pi-ai/src/stream.ts b/packages/llm/llm-pi-ai/src/stream.ts
-index 30e9c79412..906d7270bf 100644
+index 30e9c79412..c762137be5 100644
 --- a/packages/llm/llm-pi-ai/src/stream.ts
 +++ b/packages/llm/llm-pi-ai/src/stream.ts
 @@ -2,8 +2,8 @@
@@ -67290,21 +68126,24 @@ index 30e9c79412..906d7270bf 100644
    if (/\b413\b|failed to buffer the request body:\s*length limit exceeded|payload too large|request body too large/i.test(message)) return 'INVALID_REQUEST'
    if (/\b400\b|invalid.?request/i.test(message)) return 'INVALID_REQUEST'
 -  if (/\b5\d\d\b/.test(message)) return 'SERVER'
-+  if (/\b5\d\d\b|\b(?:server_error|upstream_error)\b|\bservice (?:is )?(?:temporarily )?unavailable\b|\bour servers are currently overloaded\b/i.test(message)) return 'SERVER'
++  if (/\b5\d\d\b|\b(?:server_error|upstream_error)\b|\bupstream.?request.?failed\b|\bservice (?:is )?(?:temporarily )?unavailable\b|\bour servers are currently overloaded\b/i.test(message)) return 'SERVER'
 +  if (/(?:^|:\s*)(?:the )?(?:service is busy|server(?: is)? busy)(?:[.!](?:\s*Please (?:retry|try again) later[.!]?)?)?\s*$/i.test(message)) return 'SERVER'
    if (/\btime(?:d)?\s*out\b|timeout/i.test(message)) return 'TIMEOUT'
    // A stream truncated before the provider's terminal event: each pi-ai provider
    // throws its own wording when the wire closes mid-response without a terminal
-@@ -55,7 +62,7 @@ function classifyPiAiError(message: string): string {
+@@ -55,9 +62,10 @@ function classifyPiAiError(message: string): string {
    // event`, `… ended without a terminal event`, `Stream ended without
    // finish_reason`). The connection dropped mid-response, so this is a transport
    // truncation, not a model-level error.
 -  if (/stream ended (?:before|without)\b/i.test(message)) return 'TRANSPORT'
-+  if (/stream ended (?:before|without)\b|\b(?:upstream_)?stream_read_error\b|\bupstream response stream was interrupted\b|\bunable to forward upstream stream\b/i.test(message)) return 'TRANSPORT'
++  if (/stream ended (?:before|without)\b|\b(?:upstream_)?stream_read_error\b|\bstream was interrupted\b|\bhttp\/?2 stream failed\b|\bunable to forward upstream stream\b/i.test(message)) return 'TRANSPORT'
    if (/\b(?:network|connection|socket|fetch)\b|\bECONN[A-Z]+\b/i.test(message)
      || /\b(?:other side closed|HTTP2 request did not get a response|WebSocket closed unexpectedly)\b/i.test(message)
++    || /\brequest to \S+ failed, reason:/i.test(message)
      // undici renders a mid-stream socket drop as a bare `terminated` (its
-@@ -70,15 +77,20 @@ function classifyPiAiError(message: string): string {
+     // `cause` — the real SocketError — was flattened away upstream); Node's
+     // stream layer says `Premature close`.
+@@ -70,15 +78,21 @@ function classifyPiAiError(message: string): string {
  /**
   * Map a terminal pi-ai event to the harness finish reason.
   * @param message - the assistant message carried by the `done` or `error` event.
@@ -67322,7 +68161,8 @@ index 30e9c79412..906d7270bf 100644
 + *   to non-retryable `PI_AI_ERROR` failures. `stream_read_error`, upstream stream
 + *   interruptions, and forwarding failures map to `TRANSPORT`; service
 + *   unavailability, overload, complete service/server busy messages, and provider
-+ *   server/upstream errors map to `SERVER`. Authentication, quota,
++ *   server/upstream request errors map to `SERVER`. Node-fetch request failures
++ *   and HTTP/2 stream failures map to `TRANSPORT`. Authentication, quota,
 + *   rate-limit, and invalid-request classifications take precedence.
   */
  export function mapStopReason(message: AssistantMessage, contextWindow?: number): FinishReason {
@@ -67331,7 +68171,7 @@ index 30e9c79412..906d7270bf 100644
    const harnessOverflow = message.stopReason === 'error'
      && message.errorMessage !== undefined
      && isContextWindowExceededError(message.errorMessage)
-@@ -132,7 +144,7 @@ export function mapStopReason(message: AssistantMessage, contextWindow?: number)
+@@ -132,7 +146,7 @@ export function mapStopReason(message: AssistantMessage, contextWindow?: number)
   * mid-stream — failures arrive as `error` events, which become error/aborted
   * `finish` chunks (the harness protocol's other error-delivery style).
   * @param events - one assistant turn's pi-ai event stream.
@@ -67340,7 +68180,7 @@ index 30e9c79412..906d7270bf 100644
   * @param callerSignal - caller cancellation state; an aborted caller makes any
   *   in-band terminal error an aborted finish.
   * @param requestedModel - request model identity recorded for durable replay.
-@@ -144,6 +156,7 @@ export async function* toStreamChunks(
+@@ -144,6 +158,7 @@ export async function* toStreamChunks(
    contextWindow?: number,
    callerSignal?: AbortSignal,
    requestedModel?: string,
@@ -67348,7 +68188,7 @@ index 30e9c79412..906d7270bf 100644
  ): AsyncGenerator<StreamChunk> {
    // pi-ai contentIndex ↔ our block index map 1:1 (both count blocks from 0
    // in stream order), but we track ids per index for tool calls.
-@@ -199,9 +212,9 @@ export async function* toStreamChunks(
+@@ -199,9 +214,9 @@ export async function* toStreamChunks(
              type: 'tool-call',
              id: brandString<ToolCallId>(event.toolCall.id),
              name: event.toolCall.name,
@@ -67361,7 +68201,7 @@ index 30e9c79412..906d7270bf 100644
            },
          }
          break
-@@ -210,7 +223,7 @@ export async function* toStreamChunks(
+@@ -210,7 +225,7 @@ export async function* toStreamChunks(
          yield {
            type: 'finish',
            reason: mapStopReason(event.message, contextWindow),
@@ -67371,7 +68211,7 @@ index 30e9c79412..906d7270bf 100644
          return
        case 'error':
 diff --git a/packages/llm/llm-pi-ai/tests/adapter.spec.ts b/packages/llm/llm-pi-ai/tests/adapter.spec.ts
-index d894a1012e..d6fb1612ae 100644
+index d894a1012e..d4758ed733 100644
 --- a/packages/llm/llm-pi-ai/tests/adapter.spec.ts
 +++ b/packages/llm/llm-pi-ai/tests/adapter.spec.ts
 @@ -9,7 +9,7 @@ import type {
@@ -67383,7 +68223,7 @@ index d894a1012e..d6fb1612ae 100644
  import * as LlmPiAi from '@deepseek-ai/dsh-llm-pi-ai'
  import { PiAiAdapter } from '@deepseek-ai/dsh-llm-pi-ai'
  import { MAX_TIMER_DELAY_MS } from '@deepseek-ai/dsh-timeout'
-@@ -356,6 +356,84 @@ describe('PiAiAdapter provider routing', () => {
+@@ -356,6 +356,98 @@ describe('PiAiAdapter provider routing', () => {
      expect(server.paths).toEqual(['/v1/responses'])
    })
  
@@ -67446,6 +68286,20 @@ index d894a1012e..d6fb1612ae 100644
 +      message: 'server_error: The service is temporarily unavailable',
 +      code: 'SERVER',
 +    },
++    ...[
++      { message: 'Upstream request failed', code: 'SERVER' },
++      { message: 'Stream was interrupted', code: 'TRANSPORT' },
++      { message: 'Upstream HTTP/2 stream failed', code: 'TRANSPORT' },
++      { message: 'request to https://oauth2.googleapis.com/token failed, reason:', code: 'TRANSPORT' },
++    ].map(({ message, code }) => ({
++      label: message,
++      event: {
++        type: 'response.failed',
++        response: { status: 'failed', error: { message } },
++      },
++      message: `unknown: ${message}`,
++      code,
++    })),
 +  ])('makes $label eligible for normal agent recovery through the real SDK', async ({ event, message, code }) => {
 +    const server = await mockServer([{ events: [JSON.stringify(event)] }])
 +    const ctx = new Context()
@@ -67468,7 +68322,7 @@ index d894a1012e..d6fb1612ae 100644
    it('uses OpenAI Responses against an Azure project v1 path with its API key header', async () => {
      const server = await mockServer([{ status: 401, body: JSON.stringify({ error: { message: 'expected mock failure' } }) }])
      const ctx = new Context()
-@@ -389,13 +467,16 @@ describe('PiAiAdapter provider routing', () => {
+@@ -389,13 +481,16 @@ describe('PiAiAdapter provider routing', () => {
      expect(server.paths).toEqual(['/chat/completions'])
    })
  
@@ -67488,7 +68342,7 @@ index d894a1012e..d6fb1612ae 100644
          usage: { prompt_tokens: model.contextWindow + 1, completion_tokens: 0 },
        }),
        '[DONE]',
-@@ -405,13 +486,9 @@ describe('PiAiAdapter provider routing', () => {
+@@ -405,13 +500,9 @@ describe('PiAiAdapter provider routing', () => {
  
      const result = await assemble(ctx, { model: model.id, messages: [] })
  
@@ -67610,7 +68464,7 @@ index e6f5330e9b..2480d76a08 100644
      const model = modelOf(declared([{
        id: 'acme-think',
 diff --git a/packages/llm/llm-pi-ai/tests/convert.spec.ts b/packages/llm/llm-pi-ai/tests/convert.spec.ts
-index 005c12596c..d4a0f406be 100644
+index 005c12596c..e940487bc1 100644
 --- a/packages/llm/llm-pi-ai/tests/convert.spec.ts
 +++ b/packages/llm/llm-pi-ai/tests/convert.spec.ts
 @@ -522,7 +522,7 @@ describe('toPiContext', () => {
@@ -67631,7 +68485,7 @@ index 005c12596c..d4a0f406be 100644
    })
  
    it('degrades the flat pre-envelope replay state a legacy session log carries', () => {
-@@ -951,9 +951,69 @@ describe('mapStopReason / mapUsage', () => {
+@@ -951,9 +951,82 @@ describe('mapStopReason / mapUsage', () => {
      'OpenAI Responses stream ended before a terminal response event',
      'openrouter stream ended without a terminal event',
      'Stream ended without finish_reason',
@@ -67642,6 +68496,11 @@ index 005c12596c..d4a0f406be 100644
 +    'Upstream response stream was interrupted',
 +    'unknown: Unable to forward upstream stream',
 +    'Error Code unknown: Unable to forward upstream stream',
++    'request to https://oauth2.googleapis.com/token failed, reason:',
++    'request to https://oauth2.googleapis.com/token failed, reason: connect ECONNREFUSED 127.0.0.1:9',
++    'Stream was interrupted',
++    'Upstream HTTP/2 stream failed',
++    'Upstream HTTP2 stream failed',
    ])('maps pi-ai transport wording %j', (errorMessage) => {
      expect(mapStopReason(assistant({ stopReason: 'error', errorMessage })))
 -      .toMatchObject({ kind: 'error', failure: { code: 'TRANSPORT' } })
@@ -67661,6 +68520,8 @@ index 005c12596c..d4a0f406be 100644
 +    'Our servers are currently overloaded. Please try again later.',
 +    'upstream_error: Upstream request failed',
 +    'Error Code upstream_error: Upstream request failed',
++    'Upstream request failed',
++    'upstream_request_failed',
 +  ])('maps transient provider failures without an HTTP status %j', (errorMessage) => {
 +    expect(mapStopReason(assistant({ stopReason: 'error', errorMessage })))
 +      .toEqual({ kind: 'error', failure: { message: errorMessage, code: 'SERVER' } })
@@ -67696,13 +68557,19 @@ index 005c12596c..d4a0f406be 100644
 +    ['HTTP 429: The service is busy. Please retry later.', 'RATE_LIMIT'],
 +    ['HTTP 400: The service is busy. Please retry later.', 'INVALID_REQUEST'],
 +    ['stream_read_error_details', 'PI_AI_ERROR'],
++    ['HTTP 401: request to https://oauth2.googleapis.com/token failed, reason:', 'AUTH'],
++    ['HTTP 400: Upstream HTTP/2 stream failed', 'INVALID_REQUEST'],
++    ['HTTP 429: Upstream request failed', 'RATE_LIMIT'],
++    ['insufficient_quota: Stream was interrupted', 'QUOTA'],
++    ['upstream_request_failed_details', 'PI_AI_ERROR'],
++    ['The tool description contains request to URL failed', 'PI_AI_ERROR'],
 +  ])('preserves non-transient classification for %j', (errorMessage, code) => {
 +    expect(mapStopReason(assistant({ stopReason: 'error', errorMessage })))
 +      .toEqual({ kind: 'error', failure: { message: errorMessage, code } })
    })
  
    it('uses pi-ai provider-specific overflow classification without losing rate-limit exclusions', () => {
-@@ -967,25 +1027,25 @@ describe('mapStopReason / mapUsage', () => {
+@@ -967,25 +1040,25 @@ describe('mapStopReason / mapUsage', () => {
      }))).toMatchObject({ kind: 'error', failure: { code: 'RATE_LIMIT' } })
    })
  
@@ -68426,6 +69293,95 @@ index 42d9e28a8b..288fdc78c6 100644
    it('openai-completions parses arguments once, at the end of the call', async () => {
      const server = await mockServer([{ events: [
        JSON.stringify({ choices: [{
+diff --git a/packages/llm/llm-pi-ai/tests/whitespace-tool-results.spec.ts b/packages/llm/llm-pi-ai/tests/whitespace-tool-results.spec.ts
+new file mode 100644
+index 0000000000..843bc10d4f
+--- /dev/null
++++ b/packages/llm/llm-pi-ai/tests/whitespace-tool-results.spec.ts
+@@ -0,0 +1,83 @@
++import { describe, expect, it } from 'vitest'
++import type { Model, StreamOptions } from '@earendil-works/pi-ai'
++import { stream as streamCompletions } from '@earendil-works/pi-ai/api/openai-completions'
++import { stream as streamResponses } from '@earendil-works/pi-ai/api/openai-responses'
++import { stream as streamGoogle } from '@earendil-works/pi-ai/api/google-generative-ai'
++import { stream as streamVertex } from '@earendil-works/pi-ai/api/google-vertex'
++import { normalizeContext } from '@earendil-works/pi-ai/utils/transcript'
++
++type Api = 'openai-completions' | 'openai-responses' | 'google-generative-ai' | 'google-vertex'
++
++function declaredModel<A extends Api>(api: A): Model<A> {
++  return {
++    id: 'gemini-3-pro-preview', name: 'test', api, provider: 'test',
++    baseUrl: 'http://127.0.0.1:9', reasoning: false, input: ['text', 'image'],
++    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 8192, maxTokens: 1024,
++  }
++}
++
++const image = { type: 'image' as const, data: 'aGVsbG8=', mimeType: 'image/png' }
++
++describe.each(['openai-completions', 'openai-responses', 'google-generative-ai', 'google-vertex'] as const)(
++  '%s tool result text', (api) => {
++    it.each([
++      { text: '', isError: false, withImage: false },
++      { text: '\r\n', isError: false, withImage: false },
++      { text: ' \n\t', isError: false, withImage: false },
++      { text: '\r\n', isError: true, withImage: false },
++      { text: ' \n\t', isError: false, withImage: true },
++      { text: ' \n\t', isError: true, withImage: true },
++      { text: '', isError: false, withImage: true, omitText: true },
++      { text: ' \nactual output\t ', isError: false, withImage: false },
++    ])('serializes $text with error=$isError and image=$withImage', async ({ text, isError, withImage, omitText }) => {
++      const model = declaredModel(api)
++      const context = normalizeContext({ messages: [
++        { role: 'user', content: 'Run the tool', timestamp: 0 },
++        {
++          role: 'assistant', api, provider: model.provider, model: model.id,
++          content: [{ type: 'toolCall', id: 'call_1', name: 'read', arguments: {} }],
++          stopReason: 'toolUse', timestamp: 0,
++          usage: {
++            input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0,
++            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
++          },
++        },
++        {
++          role: 'toolResult', toolCallId: 'call_1', toolName: 'read', isError, timestamp: 0,
++          content: [...omitText ? [] : [{ type: 'text' as const, text }], ...withImage ? [image] : []],
++        },
++      ] })
++      const original = JSON.stringify(context)
++      let payload: unknown
++      const options: StreamOptions = {
++        apiKey: 'test-key', maxRetries: 0,
++        onPayload(value) {
++          payload = value
++          throw new Error('Captured request before transport')
++        },
++      }
++      const stream = api === 'openai-completions' ? streamCompletions(declaredModel(api), context, options)
++        : api === 'openai-responses' ? streamResponses(declaredModel(api), context, options)
++          : api === 'google-generative-ai' ? streamGoogle(declaredModel(api), context, options)
++            : streamVertex(declaredModel(api), context, options)
++      expect((await stream.result()).errorMessage).toContain('Captured request before transport')
++
++      const output = text.includes('actual output') ? text
++        : withImage ? '(see attached image)' : '(no tool output)'
++      if (api === 'openai-completions') {
++        expect(payload).toHaveProperty('messages[2].role', 'tool')
++        expect(payload).toHaveProperty('messages[2].content', output)
++      } else if (api === 'openai-responses') {
++        expect(payload).toHaveProperty('input[2].type', 'function_call_output')
++        expect(payload).toHaveProperty('input[2].output', withImage
++          ? [{ type: 'input_image', detail: 'auto', image_url: `data:image/png;base64,${image.data}` }] : output)
++      } else {
++        const value = !withImage && !text.includes('actual output') ? '' : output
++        expect(payload).toHaveProperty('contents[2].parts[0].functionResponse.response',
++          isError ? { error: value } : { output: value })
++      }
++      if (withImage) expect(JSON.stringify(payload)).toContain(image.data)
++      expect(JSON.stringify(context)).toBe(original)
++    })
++  },
++)
 diff --git a/packages/llm/llm-retry/tests/transport-recovery.spec.ts b/packages/llm/llm-retry/tests/transport-recovery.spec.ts
 index 062f6ad300..7c1c5d3e63 100644
 --- a/packages/llm/llm-retry/tests/transport-recovery.spec.ts
@@ -77391,7 +78347,7 @@ index db741849d1..7f38376154 100644
      ['startChild', null, 'requires an object'],
      ['startChild', [], 'requires an object'],
 diff --git a/patches/@earendil-works__pi-ai@0.87.1.patch b/patches/@earendil-works__pi-ai@0.87.1.patch
-index 227a183e12..c8849c974a 100644
+index 227a183e12..44732666f2 100644
 --- a/patches/@earendil-works__pi-ai@0.87.1.patch
 +++ b/patches/@earendil-works__pi-ai@0.87.1.patch
 @@ -1,8 +1,16 @@
@@ -77583,7 +78539,7 @@ index 227a183e12..c8849c974a 100644
                               if (toolCall.function?.arguments) {
                                   delta = toolCall.function.arguments;
                                   block.partialArgs = (block.partialArgs ?? "") + toolCall.function.arguments;
-@@ -46,11 +182,38 @@ index 48464f2bf56b9369d5c202e4f02fc4f13d35b412..d829f5e8e56e788d96fa7a82c0e3cfae
+@@ -46,11 +182,56 @@ index 48464f2bf56b9369d5c202e4f02fc4f13d35b412..d829f5e8e56e788d96fa7a82c0e3cfae
                               }
                               else if (toolCall.custom?.input) {
                                   const nextInput = getCustomToolCallInput(block) + toolCall.custom.input;
@@ -77607,6 +78563,15 @@ index 227a183e12..c8849c974a 100644
 +                         }
 +                     }
 +                 }
++@@ -1071,7 +1070,7 @@
++                     .join("\n");
++                 const hasImages = toolMsg.content.some((c) => c.type === "image");
++                 // Always send tool result with text (or placeholder if only images)
++-                const hasText = textResult.length > 0;
+++                const hasText = textResult.trim().length > 0;
++                 const toolResultText = hasText ? textResult : hasImages ? "(see attached image)" : "(no tool output)";
++                 // Some providers require the 'name' field in tool results
++                 const toolResultMsg = {
  diff --git a/dist/api/openai-responses-shared.js b/dist/api/openai-responses-shared.js
 -index 43e463dbfd1e6cc437ebc680468036f47678de26..f4259772e289c326697ea7f2ece25954bfb5a520 100644
  --- a/dist/api/openai-responses-shared.js
@@ -77620,11 +78585,20 @@ index 227a183e12..c8849c974a 100644
 + import { sanitizeSurrogates } from "../utils/sanitize-unicode.js";
 + import { getSystemMessageText, renderSystemMessageUpdate } from "../utils/text.js";
 + import { resolveTranscript, resolveTranscriptTools } from "../utils/transcript.js";
++@@ -40,7 +40,7 @@
++         .map((c) => c.text)
++         .join("\n");
++     const images = content.filter((c) => c.type === "image");
++-    const hasText = textResult.length > 0;
+++    const hasText = textResult.trim().length > 0;
++     if (images.length === 0 || !model.input.includes("image")) {
++         return sanitizeSurrogates(hasText ? textResult : images.length > 0 ? "(see attached image)" : "(no tool output)");
++     }
 +@@ -546,7 +546,6 @@
               if (!slot || slot.block.partialJson === undefined)
                   continue;
               slot.block.partialJson += event.delta;
-@@ -58,11 +221,29 @@ index 43e463dbfd1e6cc437ebc680468036f47678de26..f4259772e289c326697ea7f2ece25954
+@@ -58,11 +239,29 @@ index 43e463dbfd1e6cc437ebc680468036f47678de26..f4259772e289c326697ea7f2ece25954
               pushToolCallDelta(slot, event.delta);
           }
           else if (event.type === "response.function_call_arguments.done") {
@@ -77656,7 +78630,7 @@ index 227a183e12..c8849c974a 100644
               case "toolcall_delta": {
                   const json = `${toolJson.get(event.contentIndex) ?? ""}${event.delta}`;
                   toolJson.set(event.contentIndex, json);
-@@ -71,3 +252,98 @@ index 5b9cb1680c47083a9a36eefa93124c67c750fd42..dc5a43ebd801fa6d4b7897c3739b588d
+@@ -71,3 +270,107 @@ index 5b9cb1680c47083a9a36eefa93124c67c750fd42..dc5a43ebd801fa6d4b7897c3739b588d
                   break;
               }
               case "toolcall_end":
@@ -77755,8 +78729,17 @@ index 227a183e12..c8849c974a 100644
 +         id === "gemini-flash-latest" ||
 +         id === "gemini-flash-lite-latest" ||
 +         // Match both hosted Gemma 4 naming forms: gemma-4-* and gemma4-*.
++@@ -251,7 +253,7 @@
++             const imageContent = model.input.includes("image")
++                 ? msg.content.filter((c) => c.type === "image")
++                 : [];
++-            const hasText = textResult.length > 0;
+++            const hasText = textResult.trim().length > 0;
++             const hasImages = imageContent.length > 0;
++             // Gemini 3+ models support multimodal function responses with images nested inside
++             // functionResponse.parts. Claude and other non-Gemini models behind Cloud Code Assist /
 diff --git a/pnpm-lock.yaml b/pnpm-lock.yaml
-index 0ee904dcb3..c12592746c 100644
+index 0ee904dcb3..5a3452dd81 100644
 --- a/pnpm-lock.yaml
 +++ b/pnpm-lock.yaml
 @@ -10,7 +10,7 @@ overrides:
@@ -77764,7 +78747,7 @@ index 0ee904dcb3..c12592746c 100644
  
  patchedDependencies:
 -  '@earendil-works/pi-ai@0.87.1': b9bcce474fb2ac44633dff0fa722816a5bff5451b4575d5874035ea14ba70a4f
-+  '@earendil-works/pi-ai@0.87.1': cfef17d4224229dc900a19a22411b2e085a349ac4fcbac489a403f532aa4f361
++  '@earendil-works/pi-ai@0.87.1': cdb380eadc81588db8dffbbc03c15a69ee3a5e53315d6a2900c27f8fc0cfbade
    '@electron/osx-sign@1.3.3': 280e7b2816caf01423097d24e79107a66afeb563a348630ce9928ae8499a5861
    '@fortune-sheet/core@1.0.4': 8791a230763dbf853fd65d627c68c31de37209992851377855e16cf08ea70532
    '@fortune-sheet/react@1.0.4': 2932e52e79afcd4ced08cfa123b5eded786c85043da32f622f3e80af6fc96c37
@@ -77874,7 +78857,17 @@ index 0ee904dcb3..c12592746c 100644
        '@deepseek-ai/dsh-util-crypto':
          specifier: workspace:*
          version: link:../../util/crypto
-@@ -2887,6 +2924,9 @@ importers:
+@@ -1535,6 +1572,9 @@ importers:
+       '@deepseek-ai/dsh-brand':
+         specifier: workspace:*
+         version: link:../../util/brand
++      '@deepseek-ai/dsh-client-connection':
++        specifier: workspace:*
++        version: link:../../client/connection
+       '@deepseek-ai/dsh-client-store':
+         specifier: workspace:*
+         version: link:../../client/store
+@@ -2887,6 +2927,9 @@ importers:
        '@deepseek-ai/dsh-typert-protocol':
          specifier: workspace:*
          version: link:../../typert/protocol
@@ -77884,7 +78877,7 @@ index 0ee904dcb3..c12592746c 100644
        zod:
          specifier: ^4.4.3
          version: 4.4.3
-@@ -3325,6 +3365,9 @@ importers:
+@@ -3325,6 +3368,9 @@ importers:
        '@deepseek-ai/dsh-brand':
          specifier: workspace:*
          version: link:../../util/brand
@@ -77894,7 +78887,7 @@ index 0ee904dcb3..c12592746c 100644
        '@deepseek-ai/dsh-client-locale':
          specifier: workspace:*
          version: link:../locale
-@@ -3385,6 +3428,9 @@ importers:
+@@ -3385,6 +3431,9 @@ importers:
        '@deepseek-ai/dsh-llm-retry':
          specifier: workspace:*
          version: link:../../llm/llm-retry
@@ -77904,7 +78897,7 @@ index 0ee904dcb3..c12592746c 100644
        '@deepseek-ai/dsh-session':
          specifier: workspace:*
          version: link:../../core/session
-@@ -3515,6 +3561,9 @@ importers:
+@@ -3515,6 +3564,9 @@ importers:
        '@deepseek-ai/dsh-brand':
          specifier: workspace:*
          version: link:../../util/brand
@@ -77914,7 +78907,7 @@ index 0ee904dcb3..c12592746c 100644
        '@deepseek-ai/dsh-client-file-upload':
          specifier: workspace:*
          version: link:../file-upload
-@@ -4134,6 +4183,9 @@ importers:
+@@ -4134,6 +4186,9 @@ importers:
        '@deepseek-ai/dsh-client-ui-session':
          specifier: workspace:*
          version: link:../ui-session
@@ -77924,7 +78917,7 @@ index 0ee904dcb3..c12592746c 100644
        '@deepseek-ai/dsh-client-ui-slots':
          specifier: workspace:*
          version: link:../ui-slots
-@@ -4155,6 +4207,9 @@ importers:
+@@ -4155,6 +4210,9 @@ importers:
        clsx:
          specifier: ^2.1.1
          version: 2.1.1
@@ -77934,7 +78927,7 @@ index 0ee904dcb3..c12592746c 100644
        react:
          specifier: ^18.2.0
          version: 18.3.1
-@@ -4471,6 +4526,15 @@ importers:
+@@ -4471,6 +4529,15 @@ importers:
        '@types/react-dom':
          specifier: ~18.3.0
          version: 18.3.7(@types/react@18.3.31)
@@ -77950,7 +78943,7 @@ index 0ee904dcb3..c12592746c 100644
        anser:
          specifier: ^2.3.5
          version: 2.3.5
-@@ -4480,6 +4544,9 @@ importers:
+@@ -4480,6 +4547,9 @@ importers:
        diff:
          specifier: ^9.0.0
          version: 9.0.0
@@ -77960,7 +78953,7 @@ index 0ee904dcb3..c12592746c 100644
        katex:
          specifier: ^0.16.47
          version: 0.16.47
-@@ -4492,6 +4559,9 @@ importers:
+@@ -4492,6 +4562,9 @@ importers:
        mdast-util-math:
          specifier: ^3.0.0
          version: 3.0.0
@@ -77970,7 +78963,7 @@ index 0ee904dcb3..c12592746c 100644
        micromark-core-commonmark:
          specifier: ^2.0.3
          version: 2.0.3
-@@ -4531,6 +4601,9 @@ importers:
+@@ -4531,6 +4604,9 @@ importers:
        simple-icons:
          specifier: 16.31.0
          version: 16.31.0
@@ -77980,7 +78973,7 @@ index 0ee904dcb3..c12592746c 100644
  
    packages/client/ui-reference:
      devDependencies:
-@@ -5520,6 +5593,9 @@ importers:
+@@ -5520,6 +5596,9 @@ importers:
        '@deepseek-ai/dsh-api-remotes':
          specifier: workspace:*
          version: link:../../api/remotes
@@ -77990,7 +78983,7 @@ index 0ee904dcb3..c12592746c 100644
        '@deepseek-ai/dsh-api-workspace-files':
          specifier: workspace:*
          version: link:../../api/workspace-files
-@@ -5535,6 +5611,9 @@ importers:
+@@ -5535,6 +5614,9 @@ importers:
        '@deepseek-ai/dsh-client-test-runtime':
          specifier: workspace:*
          version: link:../../test-support/client-runtime
@@ -78000,7 +78993,7 @@ index 0ee904dcb3..c12592746c 100644
        '@deepseek-ai/dsh-client-ui-dockkit':
          specifier: workspace:*
          version: link:../ui-dockkit
-@@ -5553,6 +5632,9 @@ importers:
+@@ -5553,6 +5635,9 @@ importers:
        '@deepseek-ai/dsh-client-ui-slots':
          specifier: workspace:*
          version: link:../ui-slots
@@ -78010,7 +79003,7 @@ index 0ee904dcb3..c12592746c 100644
        '@deepseek-ai/dsh-session':
          specifier: workspace:*
          version: link:../../core/session
-@@ -5727,6 +5809,9 @@ importers:
+@@ -5727,6 +5812,9 @@ importers:
        '@xterm/addon-fit':
          specifier: ^0.11.0
          version: 0.11.0
@@ -78020,7 +79013,7 @@ index 0ee904dcb3..c12592746c 100644
        '@xterm/xterm':
          specifier: ^6.0.0
          version: 6.0.0
-@@ -6424,6 +6509,9 @@ importers:
+@@ -6424,6 +6512,9 @@ importers:
        '@deepseek-ai/schemastery':
          specifier: link:../../../vendor/schemastery
          version: link:../../../vendor/schemastery
@@ -78030,7 +79023,7 @@ index 0ee904dcb3..c12592746c 100644
      devDependencies:
        '@deepseek-ai/cordis':
          specifier: workspace:~
-@@ -9537,9 +9625,18 @@ importers:
+@@ -9537,9 +9628,18 @@ importers:
        '@deepseek-ai/cordis':
          specifier: workspace:~
          version: link:../../../vendor/cordis
@@ -78049,7 +79042,7 @@ index 0ee904dcb3..c12592746c 100644
        '@deepseek-ai/dsh-sandbox':
          specifier: workspace:*
          version: link:../../sandbox/sandbox
-@@ -9558,6 +9655,9 @@ importers:
+@@ -9558,6 +9658,9 @@ importers:
        '@deepseek-ai/dsh-shell':
          specifier: workspace:*
          version: link:../../shell/shell
@@ -78059,19 +79052,19 @@ index 0ee904dcb3..c12592746c 100644
        '@deepseek-ai/dsh-typert-protocol':
          specifier: workspace:*
          version: link:../../typert/protocol
-@@ -9946,7 +10046,10 @@ importers:
+@@ -9946,7 +10049,10 @@ importers:
          version: link:../../../vendor/schemastery
        '@earendil-works/pi-ai':
          specifier: ^0.87.1
 -        version: 0.87.1(patch_hash=b9bcce474fb2ac44633dff0fa722816a5bff5451b4575d5874035ea14ba70a4f)(@modelcontextprotocol/sdk@1.29.0(zod@4.4.3))(supports-color@9.4.0)(ws@8.21.0)(zod@4.4.3)
-+        version: 0.87.1(patch_hash=cfef17d4224229dc900a19a22411b2e085a349ac4fcbac489a403f532aa4f361)(@modelcontextprotocol/sdk@1.29.0(zod@4.4.3))(supports-color@9.4.0)(ws@8.21.0)(zod@4.4.3)
++        version: 0.87.1(patch_hash=cdb380eadc81588db8dffbbc03c15a69ee3a5e53315d6a2900c27f8fc0cfbade)(@modelcontextprotocol/sdk@1.29.0(zod@4.4.3))(supports-color@9.4.0)(ws@8.21.0)(zod@4.4.3)
 +      eventsource-parser:
 +        specifier: ^3.1.0
 +        version: 3.1.0
      devDependencies:
        '@deepseek-ai/cordis':
          specifier: workspace:~
-@@ -11269,6 +11372,9 @@ importers:
+@@ -11269,6 +11375,9 @@ importers:
        koffi:
          specifier: 3.1.1
          version: 3.1.1
@@ -78081,7 +79074,7 @@ index 0ee904dcb3..c12592746c 100644
      devDependencies:
        '@deepseek-ai/cordis':
          specifier: workspace:~
-@@ -11563,6 +11669,9 @@ importers:
+@@ -11563,6 +11672,9 @@ importers:
  
    packages/session/session-turn-outline:
      dependencies:
@@ -78091,7 +79084,7 @@ index 0ee904dcb3..c12592746c 100644
        zod:
          specifier: ^4.4.3
          version: 4.4.3
-@@ -12969,6 +13078,9 @@ importers:
+@@ -12969,6 +13081,9 @@ importers:
        '@deepseek-ai/cordis':
          specifier: workspace:~
          version: link:../../../vendor/cordis
@@ -78101,7 +79094,7 @@ index 0ee904dcb3..c12592746c 100644
        '@deepseek-ai/cordis-plugin-loader':
          specifier: workspace:~
          version: link:../../../vendor/loader
-@@ -17656,6 +17768,9 @@ packages:
+@@ -17656,6 +17771,9 @@ packages:
    '@types/geojson@7946.0.16':
      resolution: {integrity: sha512-6C8nqWur3j98U6+lXDfTUWIfgvZU+EumvpHKcYjujKH7woYyLj2sUmff0tRhrqM7BohUw7Pz3ZB1jj2gW9Fvmg==}
  
@@ -78111,7 +79104,7 @@ index 0ee904dcb3..c12592746c 100644
    '@types/hast@3.0.5':
      resolution: {integrity: sha512-rp/ezSWaD1m44dPKICGhiskI13nVr7qTloFwDa/IYkhhf5nzwP+zIQcIJh3WIFSBOy/H1PzB40jPjMDksN4F+g==}
  
-@@ -17689,6 +17804,9 @@ packages:
+@@ -17689,6 +17807,9 @@ packages:
    '@types/markdown-it@14.1.2':
      resolution: {integrity: sha512-promo4eFwuiW+TfGxhi+0x3czqTYJkG8qB17ZUJiVF10Xm7NLVRSLUsfRTU/6h1e24VvRnXCx+hG7li58lkzog==}
  
@@ -78121,7 +79114,7 @@ index 0ee904dcb3..c12592746c 100644
    '@types/mdast@4.0.4':
      resolution: {integrity: sha512-kGaNbPh1k7AFzgpud/gMdvIm5xuECykRR+JnWKQno9TAXVa6WIVCGTPvYGekIDL4uwCZQSYbUxNBSb1aUo79oA==}
  
-@@ -17728,6 +17846,9 @@ packages:
+@@ -17728,6 +17849,9 @@ packages:
    '@types/papaparse@5.5.2':
      resolution: {integrity: sha512-gFnFp/JMzLHCwRf7tQHrNnfhN4eYBVYYI897CGX4MY1tzY9l2aLkVyx2IlKZ/SAqDbB3I1AOZW5gTMGGsqWliA==}
  
@@ -78131,7 +79124,7 @@ index 0ee904dcb3..c12592746c 100644
    '@types/picomatch@3.0.2':
      resolution: {integrity: sha512-n0i8TD3UDB7paoMMxA3Y65vUncFJXjcUf7lQY7YyKGl6031FNjfsLs6pdLFCy2GNFxItPJG8GvvpbZc2skH7WA==}
  
-@@ -17784,6 +17905,9 @@ packages:
+@@ -17784,6 +17908,9 @@ packages:
    '@types/turndown@5.0.6':
      resolution: {integrity: sha512-ru00MoyeeouE5BX4gRL+6m/BsDfbRayOskWqUvh7CLGW+UXxHQItqALa38kKnOiZPqJrtzJUgAC2+F0rL1S4Pg==}
  
@@ -78141,7 +79134,7 @@ index 0ee904dcb3..c12592746c 100644
    '@types/unist@3.0.3':
      resolution: {integrity: sha512-ko/gIFJRv177XgZsZcBwnqJN5x/Gien8qNOn0D5bQU/zAzVf9Zt3BlcUiLqhV9y4ARk0GbT3tnUiPNgnTXzc/Q==}
  
-@@ -17859,6 +17983,96 @@ packages:
+@@ -17859,6 +17986,96 @@ packages:
    '@ungap/structured-clone@1.3.3':
      resolution: {integrity: sha512-60YRaenCQcVjYEKOcG824+DRGGIQ3VKErcBoAEDJZz5bKIs2ZG+X/H9Nk+Q6EVkwJk5QNApxbrc5QtBSwtrXAg==}
  
@@ -78238,7 +79231,7 @@ index 0ee904dcb3..c12592746c 100644
    '@upsetjs/venn.js@2.0.0':
      resolution: {integrity: sha512-WbBhLrooyePuQ1VZxrJjtLvTc4NVfpOyKx0sKqioq9bX1C1m7Jgykkn8gLrtwumBioXIqam8DLxp88Adbue6Hw==}
  
-@@ -18074,6 +18288,9 @@ packages:
+@@ -18074,6 +18291,9 @@ packages:
    '@xterm/addon-serialize@0.14.0':
      resolution: {integrity: sha512-uteyTU1EkrQa2Ux6P/uFl2fzmXI46jy5uoQMKEOM0fKTyiW7cSn0WrFenHm5vO5uEXX/GpwW/FgILvv3r0WbkA==}
  
@@ -78248,7 +79241,7 @@ index 0ee904dcb3..c12592746c 100644
    '@xterm/headless@6.0.0':
      resolution: {integrity: sha512-5Yj1QINYCyzrZtf8OFIHi47iQtI+0qYFPHmouEfG8dHNxbZ9Tb9YGSuLcsEwj9Z+OL75GJqPyJbyoFer80a2Hw==}
  
-@@ -18255,6 +18472,9 @@ packages:
+@@ -18255,6 +18475,9 @@ packages:
        react-native-b4a:
          optional: true
  
@@ -78258,7 +79251,7 @@ index 0ee904dcb3..c12592746c 100644
    balanced-match@1.0.2:
      resolution: {integrity: sha512-3oSeUO0TMV67hN1AmbXsK4yaqU7tjiHlbxRDZOpH0KW9+CeX4bRAaX0Anxt0tx2MrpRpWwQaPwIlISEJhYU5Pw==}
  
-@@ -18561,6 +18781,13 @@ packages:
+@@ -18561,6 +18784,13 @@ packages:
    color-name@1.1.4:
      resolution: {integrity: sha512-dOy+3AuW3a2wNbZHIuMZpTcgjGuLU/uBL/ubcZF9OXbDo8ff4O8yVp5Bf0efS8uEoYo5q4Fx7dY9OgQGXgAsQA==}
  
@@ -78272,7 +79265,7 @@ index 0ee904dcb3..c12592746c 100644
    combined-stream@1.0.8:
      resolution: {integrity: sha512-FQN4MRfuJeHf7cBbBMJFXhKSDq+2kAArBlmRBvcvFE5BB1HZKXtSFASDhdlz9zOYwxh8lDdnvmMOe/+5cdoEdg==}
      engines: {node: '>= 0.8'}
-@@ -18687,6 +18914,11 @@ packages:
+@@ -18687,6 +18917,11 @@ packages:
      resolution: {integrity: sha512-X7sjQzceUhu1u7Y/ylrRZFU2FS6LRiFVp6rKLPg23y3x3c3DOKAwuXGDp+PAGjh6CSnCjYeAul8pcT8bAl+lSA==}
      engines: {node: ^10 || ^12.20.0 || ^14.13.0 || >=15.0.0}
  
@@ -78284,7 +79277,7 @@ index 0ee904dcb3..c12592746c 100644
    csstype@3.2.3:
      resolution: {integrity: sha512-z1HGKcYy2xA8AGQfwrn0PAy+PB7X/GSj3UVJW9qKyn43xWa+gl5nXmU4qqLMRzWVLFC8KusUX8T/0kCiOYpAIQ==}
  
-@@ -19575,12 +19807,64 @@ packages:
+@@ -19575,12 +19810,64 @@ packages:
      resolution: {integrity: sha512-T2UbfbBEF32wiepXIsMlTW9+dDYC6wMh/t/vYA4tuOMKqWz/n3vr1NFSxQiyP+zk2mXsoMA/i/7qV6LKut1t1A==}
      engines: {node: '>= 0.4'}
  
@@ -78349,7 +79342,7 @@ index 0ee904dcb3..c12592746c 100644
    he@1.2.0:
      resolution: {integrity: sha512-F/1DnUGPopORZi0ni+CvrCgHQ5FyEAHRLSApuYWMmrbSwoN2Mn/7k+Gl38gJnR7yyDZk6WLXwiGod1JOWNDKGw==}
      hasBin: true
-@@ -19610,6 +19894,9 @@ packages:
+@@ -19610,6 +19897,9 @@ packages:
    html-escaper@2.0.2:
      resolution: {integrity: sha512-H2iMtd0I4Mt5eYiapRdIDjp+XzelXQ0tFE4JS7YFwFevXXMmOp9myNrUvCg0D6ws8iqkRPBfKHgbwig1SmlLfg==}
  
@@ -78359,7 +79352,7 @@ index 0ee904dcb3..c12592746c 100644
    html-void-elements@3.0.0:
      resolution: {integrity: sha512-bEqo66MRXsUGxWHV5IP0PUiAWwoEjba4VCzg0LjFJBpchPaTfyfCKTG6bc5F8ucKec3q5y6qOdGyYTSBEvhCrg==}
  
-@@ -19732,6 +20019,13 @@ packages:
+@@ -19732,6 +20022,13 @@ packages:
      resolution: {integrity: sha512-aq+t5NAc+cS6rZQQVWC2x98CPqGtKKTMDd4Gaodv0wShnItdKg/51djkGJ1hqH+Oy0ivDftCbSLCQob8zso01w==}
      engines: {node: '>= 10'}
  
@@ -78373,7 +79366,7 @@ index 0ee904dcb3..c12592746c 100644
    is-core-module@2.16.2:
      resolution: {integrity: sha512-evOr8xfXKxE6qSR0hSXL2r3sd7ALj8+7jQEUvPYcm5sgZFdJ+AYzT6yNmJenvIYQBgIGwfwz08sL8zoL7yq2BA==}
      engines: {node: '>= 0.4'}
-@@ -20237,6 +20531,11 @@ packages:
+@@ -20237,6 +20534,11 @@ packages:
      resolution: {integrity: sha512-Jo6dJ04CmSjuznwJSS3pUeWmd/H0ffTlkXXgwZi+eq1UCmqQwCh+eLsYOYCwY991i2Fah4h1BEMCx4qThGbsiA==}
      engines: {node: '>=10'}
  
@@ -78385,7 +79378,7 @@ index 0ee904dcb3..c12592746c 100644
    lz-string@1.5.0:
      resolution: {integrity: sha512-h5bgJWpxJNswbU7qCrV0tIKQCaS3blPDrqKWx+QxzuzL1zGUzij9XCWLrSLsJPu5t+eWA/ycetzYAO5IOMcWAQ==}
      hasBin: true
-@@ -20297,15 +20596,24 @@ packages:
+@@ -20297,15 +20599,24 @@ packages:
    mdast-util-math@3.0.0:
      resolution: {integrity: sha512-Tl9GBNeG/AhJnQM221bJR2HPvLOSnLE/T9cJI9tlc6zwQk2nPk/4f0cHkOdEixQPC/j8UtKDdITswvLAy1OZ1w==}
  
@@ -78410,7 +79403,7 @@ index 0ee904dcb3..c12592746c 100644
    mdast-util-to-string@4.0.0:
      resolution: {integrity: sha512-0H44vDimn51F0YwvxSJSm0eCDOJTRlmN0R1yBh4HLj9wiV1Dn0QoXGbvFAWj2hSItVTlCmBF1hqKlIyUBVFLPg==}
  
-@@ -20365,6 +20673,9 @@ packages:
+@@ -20365,6 +20676,9 @@ packages:
    micromark-factory-whitespace@2.0.1:
      resolution: {integrity: sha512-Ob0nuZ3PKt/n0hORHyvoD9uZhr+Za8sFoP+OnMcnWK5lngSzALgQYKMr9RJVOWLqQYuyn6ulqGWSXdwf6F80lQ==}
  
@@ -78420,7 +79413,7 @@ index 0ee904dcb3..c12592746c 100644
    micromark-util-character@2.1.1:
      resolution: {integrity: sha512-wv8tdUTJ3thSFFFJKtpYKOYiGP2+v96Hvk4Tu8KpCAsTMs6yi+nVmGh1syvSCsaxz45J6Jbw+9DD6g97+NV67Q==}
  
-@@ -20377,9 +20688,15 @@ packages:
+@@ -20377,9 +20691,15 @@ packages:
    micromark-util-combine-extensions@2.0.1:
      resolution: {integrity: sha512-OnAnH8Ujmy59JcyZw8JSbK9cGpdVY44NKgSM7E9Eh7DiLS2E9RNQf0dONaGDzEG9yjEl5hcqeIsj4hfRkLH/Bg==}
  
@@ -78436,7 +79429,7 @@ index 0ee904dcb3..c12592746c 100644
    micromark-util-decode-string@2.0.1:
      resolution: {integrity: sha512-nDV/77Fj6eH1ynwscYTOsbK7rR//Uj0bZXBwJZRfaLEJ1iGBR6kIfNmlNqaqJf649EP0F3NWNdeJi03elllNUQ==}
  
-@@ -20401,9 +20718,15 @@ packages:
+@@ -20401,9 +20721,15 @@ packages:
    micromark-util-subtokenize@2.1.0:
      resolution: {integrity: sha512-XQLu552iSctvnEcgXw6+Sx75GflAPNED1qx7eBJ+wydBb2KCbRZe+NwvIEEMM83uml1+2WSXpBAcp9IUCgCYWA==}
  
@@ -78452,7 +79445,7 @@ index 0ee904dcb3..c12592746c 100644
    micromark-util-types@2.0.2:
      resolution: {integrity: sha512-Yw0ECSpJoViF1qTU4DC6NwtC4aWGt1EkzaQB8KPPyCRR8z9TWeV0HbEFGTO+ZY1wB22zmxnJqhPyTpOVCpeHTA==}
  
-@@ -20743,6 +21066,10 @@ packages:
+@@ -20743,6 +21069,10 @@ packages:
      resolution: {integrity: sha512-TYOanM3wGwNGsZN2cVTYPArw454xnXj5qmWF1bEoAc4+cU/ol7GVh7odevjp1FNHduHc3KZMcFduxU5Xc6uJRQ==}
      engines: {node: '>=10'}
  
@@ -78463,7 +79456,7 @@ index 0ee904dcb3..c12592746c 100644
    p-locate@5.0.0:
      resolution: {integrity: sha512-LaNjtRWUBY++zB5nE/NwcaoMylSPk+S+ZHNB1TzdbMJMny6dynpAGt7X/tl/QYq3TIeE6nxHppbo2LGymrG5Pw==}
      engines: {node: '>=10'}
-@@ -20770,6 +21097,9 @@ packages:
+@@ -20770,6 +21100,9 @@ packages:
      resolution: {integrity: sha512-TXfryirbmq34y8QBwgqCVLi+8oA3oWx2eAnSn62ITyEhEYaWRlVZ2DvMM9eZbMs/RfxPu/PK/aBLyGj4IrqMHw==}
      engines: {node: '>=18'}
  
@@ -78473,7 +79466,7 @@ index 0ee904dcb3..c12592746c 100644
    parse5@8.0.1:
      resolution: {integrity: sha512-z1e/HMG90obSGeidlli3hj7cbocou0/wa5HacvI3ASx34PecNjNQeaHNo5WIZpWofN9kgkqV1q5YvXe3F0FoPw==}
  
-@@ -20926,6 +21256,16 @@ packages:
+@@ -20926,6 +21259,16 @@ packages:
      resolution: {integrity: sha512-vkcDPrRZo1QZLbn5RLGPpg/WmIQ65qoWWhcGKf/b5eplkkarX0m9z8ppCat4mlOqUsWpyNuYgO3VRyrYHSzX5g==}
      engines: {node: '>= 0.8.0'}
  
@@ -78490,7 +79483,7 @@ index 0ee904dcb3..c12592746c 100644
    pretty-format@27.5.1:
      resolution: {integrity: sha512-Qb1gy5OrP5+zDf2Bvnzdl3jsTf1qXVMazbvCoKhtKqVs4/YK4ozX4gKQJJVyNe+cajNPn0KoC0MC3FUmaHWEmQ==}
      engines: {node: ^10.13.0 || ^12.13.0 || ^14.15.0 || >=15.0.0}
-@@ -20956,6 +21296,9 @@ packages:
+@@ -20956,6 +21299,9 @@ packages:
    proper-lockfile@4.1.2:
      resolution: {integrity: sha512-TjNPblN4BwAWMXU8s9AEz4JmQxnD1NNL7bNOY/AKUzyamc379FWASUhc/K1pL2noVb+XmZKLL68cjzLsiOAMaA==}
  
@@ -78500,7 +79493,7 @@ index 0ee904dcb3..c12592746c 100644
    property-information@7.2.0:
      resolution: {integrity: sha512-IAtzIB6sUiWaJYrX9smp3V46pBGbBeLFRGdh25kg1334VcBlD8HzhPeNIWQH9zhGmo2itIe25EHt9dQP7G5hmg==}
  
-@@ -21089,6 +21432,21 @@ packages:
+@@ -21089,6 +21435,21 @@ packages:
      resolution: {integrity: sha512-sZuz1dYW/ZsfG17WSAG7eS85r5a0dDsvg+7BiiYR5o6lKCAtUrEwdmRmaGF6rwVj3LcmAeYkOWKEPlbPzN3Y3A==}
      engines: {node: ^12.0.0 || ^14.0.0 || >=16.0.0}
  
@@ -78522,7 +79515,7 @@ index 0ee904dcb3..c12592746c 100644
    require-directory@2.1.1:
      resolution: {integrity: sha512-fGxEI7+wsG9xrvdjsrlmL22OMTTiHRwAMroiEeMgq8gzoLC/PQr7RsRDSTLUg/bZAZtF+TVIkHc6/4RIKrui+Q==}
      engines: {node: '>=0.10.0'}
-@@ -21378,6 +21736,9 @@ packages:
+@@ -21378,6 +21739,9 @@ packages:
      resolution: {integrity: sha512-dDEqvQrmxL7ZnqQtGHGjCNW6CfiwzAif+83Hol9JXAnAB6wh2zsZD7Sc1kWT0O/RRAKt7xfG8W6UZhYBPD+GAA==}
      engines: {node: '>=0.12.18'}
  
@@ -78532,7 +79525,7 @@ index 0ee904dcb3..c12592746c 100644
    simple-update-notifier@2.0.0:
      resolution: {integrity: sha512-a2B9Y0KlNXl9u/vsW6sTIu9vGEpfKu2wRV6l1H3XEas/0gUIzGzBoP/IouTcUQbm9JWZLH3COxyn03TYlFax6w==}
      engines: {node: '>=10'}
-@@ -21617,9 +21978,18 @@ packages:
+@@ -21617,9 +21981,18 @@ packages:
      resolution: {integrity: sha512-L0Orpi8qGpRG//Nd+H90vFB+3iHnue1zSSGmNOOCh1GLJ7rUKVwV2HvijphGQS2UmhUZewS9VgvxYIdgr+fG1A==}
      hasBin: true
  
@@ -78551,7 +79544,7 @@ index 0ee904dcb3..c12592746c 100644
    truncate-utf8-bytes@1.0.2:
      resolution: {integrity: sha512-95Pu1QXQvruGEhv62XCMO3Mm90GscOCClvrIUwCM0PYOXK3kaF3l3sIHxx71ThJfcbM2O5Au6SO3AWCSEfW4mQ==}
  
-@@ -21768,25 +22138,52 @@ packages:
+@@ -21768,25 +22141,52 @@ packages:
      resolution: {integrity: sha512-+QBBXBCvifc56fsbuxZQ6Sic3wqqc3WWaqxs58gvJrcOuN83HGTCwz3oS5phzU9LthRNE9VrJCFCLUgHeeFnfA==}
      engines: {node: '>=18'}
  
@@ -78604,7 +79597,7 @@ index 0ee904dcb3..c12592746c 100644
    unist-util-visit@5.1.0:
      resolution: {integrity: sha512-m+vIdyeCOpdr/QeQCu2EzxX/ohgS8KbnPDgFni4dQsfSCtpz8UqDyY5GjRru8PDKuYn7Fq19j1CQ+nJSsGKOzg==}
  
-@@ -21855,9 +22252,18 @@ packages:
+@@ -21855,9 +22255,18 @@ packages:
      resolution: {integrity: sha512-ZZKSmDAEFOijERBLkmYfJ+vmk3w+7hOLYDNkRCuRuMJGEmqYNCNLyBBFwWKVMhfwaEF3WOd0Zlw86U/WC/+nYw==}
      engines: {'0': node >=0.6.0}
  
@@ -78623,7 +79616,7 @@ index 0ee904dcb3..c12592746c 100644
    vfile@6.0.3:
      resolution: {integrity: sha512-KzIbH/9tXat2u30jf+smMwFCsno4wHVdNmzFyL+T/L3UGqqk6JKfVqOFOZEpZSHADH1k40ab6NUIXZq422ov3Q==}
  
-@@ -22065,6 +22471,9 @@ packages:
+@@ -22065,6 +22474,9 @@ packages:
      resolution: {integrity: sha512-o8qghlI8NZHU1lLPrpi2+Uq7abh4GGPpYANlalzWxyWteJOCsr/P+oPBA49TOLu5FTZO4d3F9MnWJfiMo4BkmA==}
      engines: {node: '>=18'}
  
@@ -78633,7 +79626,7 @@ index 0ee904dcb3..c12592746c 100644
    web-streams-polyfill@3.3.3:
      resolution: {integrity: sha512-d2JWLCivmZYTSIoge9MsgFCZrt571BikcWGYkjC1khllbTeDlGqZ2D8vD8E/lJa8WGWbb7Plm8/XJYV7IJHZZw==}
      engines: {node: '>= 8'}
-@@ -22239,6 +22648,10 @@ packages:
+@@ -22239,6 +22651,10 @@ packages:
      resolution: {integrity: sha512-rVksvsnNCdJ/ohGc6xgPwyN8eheCxsiLM8mxuE/t/mOVqJewPuO1miLpTHQiRgTKCLexL4MeAFVagts7HmNZ2Q==}
      engines: {node: '>=10'}
  
@@ -78644,16 +79637,16 @@ index 0ee904dcb3..c12592746c 100644
    yoctocolors@2.1.2:
      resolution: {integrity: sha512-CzhO+pFNo8ajLM2d2IW/R93ipy99LWjtwblvC1RsoSUMZgyLbYFr221TnSNT7GjGdYui6P459mw9JH/g/zW2ug==}
      engines: {node: '>=18'}
-@@ -22900,7 +23313,7 @@ snapshots:
+@@ -22900,7 +23316,7 @@ snapshots:
      transitivePeerDependencies:
        - '@algolia/client-search'
  
 -  '@earendil-works/pi-ai@0.87.1(patch_hash=b9bcce474fb2ac44633dff0fa722816a5bff5451b4575d5874035ea14ba70a4f)(@modelcontextprotocol/sdk@1.29.0(zod@4.4.3))(supports-color@9.4.0)(ws@8.21.0)(zod@4.4.3)':
-+  '@earendil-works/pi-ai@0.87.1(patch_hash=cfef17d4224229dc900a19a22411b2e085a349ac4fcbac489a403f532aa4f361)(@modelcontextprotocol/sdk@1.29.0(zod@4.4.3))(supports-color@9.4.0)(ws@8.21.0)(zod@4.4.3)':
++  '@earendil-works/pi-ai@0.87.1(patch_hash=cdb380eadc81588db8dffbbc03c15a69ee3a5e53315d6a2900c27f8fc0cfbade)(@modelcontextprotocol/sdk@1.29.0(zod@4.4.3))(supports-color@9.4.0)(ws@8.21.0)(zod@4.4.3)':
      dependencies:
        '@anthropic-ai/sdk': 0.124.0(zod@4.4.3)
        '@aws-sdk/client-bedrock-runtime': 3.1127.0
-@@ -24774,6 +25187,10 @@ snapshots:
+@@ -24774,6 +25190,10 @@ snapshots:
  
    '@types/geojson@7946.0.16': {}
  
@@ -78664,7 +79657,7 @@ index 0ee904dcb3..c12592746c 100644
    '@types/hast@3.0.5':
      dependencies:
        '@types/unist': 3.0.3
-@@ -24808,6 +25225,10 @@ snapshots:
+@@ -24808,6 +25228,10 @@ snapshots:
        '@types/linkify-it': 5.0.0
        '@types/mdurl': 2.0.0
  
@@ -78675,7 +79668,7 @@ index 0ee904dcb3..c12592746c 100644
    '@types/mdast@4.0.4':
      dependencies:
        '@types/unist': 3.0.3
-@@ -24851,6 +25272,8 @@ snapshots:
+@@ -24851,6 +25275,8 @@ snapshots:
      dependencies:
        '@types/node': 22.20.0
  
@@ -78684,7 +79677,7 @@ index 0ee904dcb3..c12592746c 100644
    '@types/picomatch@3.0.2': {}
  
    '@types/picomatch@4.0.3': {}
-@@ -24901,6 +25324,8 @@ snapshots:
+@@ -24901,6 +25327,8 @@ snapshots:
  
    '@types/turndown@5.0.6': {}
  
@@ -78693,7 +79686,7 @@ index 0ee904dcb3..c12592746c 100644
    '@types/unist@3.0.3': {}
  
    '@types/use-sync-external-store@1.7.0': {}
-@@ -24959,6 +25384,254 @@ snapshots:
+@@ -24959,6 +25387,254 @@ snapshots:
  
    '@ungap/structured-clone@1.3.3': {}
  
@@ -78948,7 +79941,7 @@ index 0ee904dcb3..c12592746c 100644
    '@upsetjs/venn.js@2.0.0':
      optionalDependencies:
        d3-selection: 3.0.0
-@@ -25208,6 +25881,8 @@ snapshots:
+@@ -25208,6 +25884,8 @@ snapshots:
  
    '@xterm/addon-serialize@0.14.0': {}
  
@@ -78957,7 +79950,7 @@ index 0ee904dcb3..c12592746c 100644
    '@xterm/headless@6.0.0': {}
  
    '@xterm/xterm@6.0.0': {}
-@@ -25467,6 +26142,8 @@ snapshots:
+@@ -25467,6 +26145,8 @@ snapshots:
  
    b4a@1.8.1: {}
  
@@ -78966,7 +79959,7 @@ index 0ee904dcb3..c12592746c 100644
    balanced-match@1.0.2: {}
  
    balanced-match@4.0.4: {}
-@@ -25762,6 +26439,16 @@ snapshots:
+@@ -25762,6 +26442,16 @@ snapshots:
  
    color-name@1.1.4: {}
  
@@ -78983,7 +79976,7 @@ index 0ee904dcb3..c12592746c 100644
    combined-stream@1.0.8:
      dependencies:
        delayed-stream: 1.0.0
-@@ -25893,6 +26580,8 @@ snapshots:
+@@ -25893,6 +26583,8 @@ snapshots:
        mdn-data: 2.27.1
        source-map-js: 1.2.1
  
@@ -78992,7 +79985,7 @@ index 0ee904dcb3..c12592746c 100644
    csstype@3.2.3: {}
  
    cytoscape-cose-bilkent@4.1.0(cytoscape@3.34.0):
-@@ -27032,6 +27721,81 @@ snapshots:
+@@ -27032,6 +27724,81 @@ snapshots:
      dependencies:
        function-bind: 1.1.2
  
@@ -79074,7 +80067,7 @@ index 0ee904dcb3..c12592746c 100644
    hast-util-to-html@9.0.5:
      dependencies:
        '@types/hast': 3.0.5
-@@ -27046,10 +27810,59 @@ snapshots:
+@@ -27046,10 +27813,59 @@ snapshots:
        stringify-entities: 4.0.4
        zwitch: 2.0.4
  
@@ -79134,7 +80127,7 @@ index 0ee904dcb3..c12592746c 100644
    he@1.2.0: {}
  
    hono@4.12.29: {}
-@@ -27074,6 +27887,8 @@ snapshots:
+@@ -27074,6 +27890,8 @@ snapshots:
  
    html-escaper@2.0.2: {}
  
@@ -79143,7 +80136,7 @@ index 0ee904dcb3..c12592746c 100644
    html-void-elements@3.0.0: {}
  
    http-cache-semantics@4.2.0: {}
-@@ -27212,6 +28027,10 @@ snapshots:
+@@ -27212,6 +28030,10 @@ snapshots:
  
    ipaddr.js@2.5.0: {}
  
@@ -79154,7 +80147,7 @@ index 0ee904dcb3..c12592746c 100644
    is-core-module@2.16.2:
      dependencies:
        hasown: 2.0.4
-@@ -27641,6 +28460,10 @@ snapshots:
+@@ -27641,6 +28463,10 @@ snapshots:
      dependencies:
        yallist: 4.0.0
  
@@ -79165,7 +80158,7 @@ index 0ee904dcb3..c12592746c 100644
    lz-string@1.5.0: {}
  
    magic-string@0.30.21:
-@@ -27763,6 +28586,11 @@ snapshots:
+@@ -27763,6 +28589,11 @@ snapshots:
      transitivePeerDependencies:
        - supports-color
  
@@ -79177,7 +80170,7 @@ index 0ee904dcb3..c12592746c 100644
    mdast-util-phrasing@4.1.0:
      dependencies:
        '@types/mdast': 4.0.4
-@@ -27780,6 +28608,17 @@ snapshots:
+@@ -27780,6 +28611,17 @@ snapshots:
        unist-util-visit: 5.1.0
        vfile: 6.0.3
  
@@ -79195,7 +80188,7 @@ index 0ee904dcb3..c12592746c 100644
    mdast-util-to-markdown@2.1.2:
      dependencies:
        '@types/mdast': 4.0.4
-@@ -27792,6 +28631,10 @@ snapshots:
+@@ -27792,6 +28634,10 @@ snapshots:
        unist-util-visit: 5.1.0
        zwitch: 2.0.4
  
@@ -79206,7 +80199,7 @@ index 0ee904dcb3..c12592746c 100644
    mdast-util-to-string@4.0.0:
      dependencies:
        '@types/mdast': 4.0.4
-@@ -27945,6 +28788,11 @@ snapshots:
+@@ -27945,6 +28791,11 @@ snapshots:
        micromark-util-symbol: 2.0.1
        micromark-util-types: 2.0.2
  
@@ -79218,7 +80211,7 @@ index 0ee904dcb3..c12592746c 100644
    micromark-util-character@2.1.1:
      dependencies:
        micromark-util-symbol: 2.0.1
-@@ -27965,10 +28813,21 @@ snapshots:
+@@ -27965,10 +28816,21 @@ snapshots:
        micromark-util-chunked: 2.0.1
        micromark-util-types: 2.0.2
  
@@ -79240,7 +80233,7 @@ index 0ee904dcb3..c12592746c 100644
    micromark-util-decode-string@2.0.1:
      dependencies:
        decode-named-character-reference: 1.3.0
-@@ -28001,8 +28860,12 @@ snapshots:
+@@ -28001,8 +28863,12 @@ snapshots:
        micromark-util-symbol: 2.0.1
        micromark-util-types: 2.0.2
  
@@ -79253,7 +80246,7 @@ index 0ee904dcb3..c12592746c 100644
    micromark-util-types@2.0.2: {}
  
    micromark@4.0.2(supports-color@9.4.0):
-@@ -28347,6 +29210,10 @@ snapshots:
+@@ -28347,6 +29213,10 @@ snapshots:
      dependencies:
        yocto-queue: 0.1.0
  
@@ -79264,7 +80257,7 @@ index 0ee904dcb3..c12592746c 100644
    p-locate@5.0.0:
      dependencies:
        p-limit: 3.1.0
-@@ -28368,6 +29235,8 @@ snapshots:
+@@ -28368,6 +29238,8 @@ snapshots:
  
    parse-ms@4.0.0: {}
  
@@ -79273,7 +80266,7 @@ index 0ee904dcb3..c12592746c 100644
    parse5@8.0.1:
      dependencies:
        entities: 8.0.0
-@@ -28497,6 +29366,10 @@ snapshots:
+@@ -28497,6 +29369,10 @@ snapshots:
  
    prelude-ls@1.2.1: {}
  
@@ -79284,7 +80277,7 @@ index 0ee904dcb3..c12592746c 100644
    pretty-format@27.5.1:
      dependencies:
        ansi-regex: 5.0.1
-@@ -28526,6 +29399,8 @@ snapshots:
+@@ -28526,6 +29402,8 @@ snapshots:
        retry: 0.12.0
        signal-exit: 3.0.7
  
@@ -79293,7 +80286,7 @@ index 0ee904dcb3..c12592746c 100644
    property-information@7.2.0: {}
  
    protobufjs@7.6.4:
-@@ -28675,6 +29550,37 @@ snapshots:
+@@ -28675,6 +29553,37 @@ snapshots:
        '@eslint-community/regexpp': 4.12.2
        refa: 0.12.1
  
@@ -79331,7 +80324,7 @@ index 0ee904dcb3..c12592746c 100644
    require-directory@2.1.1: {}
  
    require-from-string@2.0.2: {}
-@@ -29057,6 +29963,10 @@ snapshots:
+@@ -29057,6 +29966,10 @@ snapshots:
  
    simple-icons@16.31.0: {}
  
@@ -79342,7 +80335,7 @@ index 0ee904dcb3..c12592746c 100644
    simple-update-notifier@2.0.0:
      dependencies:
        semver: 7.8.5
-@@ -29329,8 +30239,14 @@ snapshots:
+@@ -29329,8 +30242,14 @@ snapshots:
  
    tree-kill@1.2.2: {}
  
@@ -79357,7 +80350,7 @@ index 0ee904dcb3..c12592746c 100644
    truncate-utf8-bytes@1.0.2:
      dependencies:
        utf8-byte-length: 1.0.5
-@@ -29449,14 +30365,54 @@ snapshots:
+@@ -29449,14 +30368,54 @@ snapshots:
  
    unicorn-magic@0.3.0: {}
  
@@ -79412,7 +80405,7 @@ index 0ee904dcb3..c12592746c 100644
    unist-util-position@5.0.0:
      dependencies:
        '@types/unist': 3.0.3
-@@ -29466,15 +30422,30 @@ snapshots:
+@@ -29466,15 +30425,30 @@ snapshots:
        '@types/unist': 3.0.3
        unist-util-visit: 5.1.0
  
@@ -79443,7 +80436,7 @@ index 0ee904dcb3..c12592746c 100644
    unist-util-visit@5.1.0:
      dependencies:
        '@types/unist': 3.0.3
-@@ -29547,11 +30518,28 @@ snapshots:
+@@ -29547,11 +30521,28 @@ snapshots:
        core-util-is: 1.0.2
        extsprintf: 1.3.0
  
@@ -79472,7 +80465,7 @@ index 0ee904dcb3..c12592746c 100644
    vfile@6.0.3:
      dependencies:
        '@types/unist': 3.0.3
-@@ -29798,6 +30786,8 @@ snapshots:
+@@ -29798,6 +30789,8 @@ snapshots:
      dependencies:
        xml-name-validator: 5.0.0
  
@@ -79481,7 +80474,7 @@ index 0ee904dcb3..c12592746c 100644
    web-streams-polyfill@3.3.3: {}
  
    web-streams-polyfill@4.0.0-beta.3: {}
-@@ -29946,6 +30936,8 @@ snapshots:
+@@ -29946,6 +30939,8 @@ snapshots:
  
    yocto-queue@0.1.0: {}
  

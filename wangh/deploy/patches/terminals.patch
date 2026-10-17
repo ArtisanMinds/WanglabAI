@@ -927,7 +927,7 @@ index 67e46ce..1ea56aa 100644
  
  
 diff --git a/terminals/routers/proxy.py b/terminals/routers/proxy.py
-index 7b2eb55..99ae2a9 100644
+index 60afadd..cb96592 100644
 --- a/terminals/routers/proxy.py
 +++ b/terminals/routers/proxy.py
 @@ -30,6 +30,7 @@ from terminals.utils.context import (

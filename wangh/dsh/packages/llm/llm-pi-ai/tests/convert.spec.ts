@@ -958,6 +958,11 @@ describe('mapStopReason / mapUsage', () => {
     'Upstream response stream was interrupted',
     'unknown: Unable to forward upstream stream',
     'Error Code unknown: Unable to forward upstream stream',
+    'request to https://oauth2.googleapis.com/token failed, reason:',
+    'request to https://oauth2.googleapis.com/token failed, reason: connect ECONNREFUSED 127.0.0.1:9',
+    'Stream was interrupted',
+    'Upstream HTTP/2 stream failed',
+    'Upstream HTTP2 stream failed',
   ])('maps pi-ai transport wording %j', (errorMessage) => {
     expect(mapStopReason(assistant({ stopReason: 'error', errorMessage })))
       .toEqual({ kind: 'error', failure: { message: errorMessage, code: 'TRANSPORT' } })
@@ -976,6 +981,8 @@ describe('mapStopReason / mapUsage', () => {
     'Our servers are currently overloaded. Please try again later.',
     'upstream_error: Upstream request failed',
     'Error Code upstream_error: Upstream request failed',
+    'Upstream request failed',
+    'upstream_request_failed',
   ])('maps transient provider failures without an HTTP status %j', (errorMessage) => {
     expect(mapStopReason(assistant({ stopReason: 'error', errorMessage })))
       .toEqual({ kind: 'error', failure: { message: errorMessage, code: 'SERVER' } })
@@ -1011,6 +1018,12 @@ describe('mapStopReason / mapUsage', () => {
     ['HTTP 429: The service is busy. Please retry later.', 'RATE_LIMIT'],
     ['HTTP 400: The service is busy. Please retry later.', 'INVALID_REQUEST'],
     ['stream_read_error_details', 'PI_AI_ERROR'],
+    ['HTTP 401: request to https://oauth2.googleapis.com/token failed, reason:', 'AUTH'],
+    ['HTTP 400: Upstream HTTP/2 stream failed', 'INVALID_REQUEST'],
+    ['HTTP 429: Upstream request failed', 'RATE_LIMIT'],
+    ['insufficient_quota: Stream was interrupted', 'QUOTA'],
+    ['upstream_request_failed_details', 'PI_AI_ERROR'],
+    ['The tool description contains request to URL failed', 'PI_AI_ERROR'],
   ])('preserves non-transient classification for %j', (errorMessage, code) => {
     expect(mapStopReason(assistant({ stopReason: 'error', errorMessage })))
       .toEqual({ kind: 'error', failure: { message: errorMessage, code } })

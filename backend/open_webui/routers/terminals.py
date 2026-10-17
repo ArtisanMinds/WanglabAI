@@ -67,6 +67,7 @@ ALLOWED_WORKSPACE_PATHS = frozenset(
         "files/import",
         "files/import/resolve",
         "files/list",
+        "files/list/batch",
         "files/mkdir",
         "files/move",
         "files/read",

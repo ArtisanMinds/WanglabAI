@@ -31,6 +31,36 @@ def terminal(monkeypatch, tmp_path):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("requested_cwd", [None, "project"])
+async def test_execute_reports_resolved_starting_directory(
+    terminal, monkeypatch, tmp_path, requested_cwd
+):
+    from starlette.requests import Request
+    from open_terminal.utils.fs import UserFS
+
+    home = tmp_path / "home"
+    session_cwd = home / "conversation"
+    fs = UserFS(home=str(home))
+    monkeypatch.setattr(terminal, "get_filesystem", lambda _request: fs)
+    monkeypatch.setattr(terminal, "_get_session_cwd", lambda _session, _fs: str(session_cwd))
+    create_runner = AsyncMock(return_value=SimpleNamespace(pid=123))
+    monkeypatch.setattr(terminal, "create_runner", create_runner)
+    monkeypatch.setattr(terminal, "log_process", AsyncMock())
+    monkeypatch.setattr(terminal, "read_log", AsyncMock(return_value=([], 0, False)))
+    request = Request({
+        "type": "http", "headers": [(b"x-session-id", b"chat-a"), (b"x-user-id", b"user-a")],
+    })
+    result = await terminal.execute(
+        request, terminal.ExecRequest(command="true", cwd=requested_cwd), wait=1, tail=None,
+    )
+    expected = str(session_cwd / "project") if requested_cwd else str(session_cwd)
+    assert result["cwd"] == expected == create_runner.call_args.args[1]
+    process = terminal._processes[result["id"]]
+    assert process.user_id == "user-a"
+    assert process.session_id == "chat-a"
+
+
+@pytest.mark.asyncio
 async def test_terminal_writes_all_bytes_in_request_order(terminal, monkeypatch):
     accepted = bytearray()
     calls = 0

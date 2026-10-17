@@ -22,7 +22,7 @@ USER root
 # Runtime overlays inherit Python packages; keep the legacy WS drain lock (>=16 removes it).
 RUN python3 -m pip install --no-cache-dir --no-deps websockets==15.0.1 \
     && python3 -c 'import websockets; assert websockets.__version__ == "15.0.1"'
-RUN rm -r /opt/dsh-runtime
+RUN rm -r /opt/dsh-runtime /opt/wangh/bundled-skills
 COPY --chown=user:user --from=dsh-artifacts / /opt/dsh-runtime/
 COPY --chmod=0644 wangh/dsh/packages/client/ui-primitives/MESSAGE_COPY_LICENSE.md /usr/local/share/licenses/dsh-message-copy-enhance/LICENSE
 RUN chmod 0755 /usr/local/share/licenses /usr/local/share/licenses/dsh-message-copy-enhance
@@ -79,6 +79,7 @@ RUN python3 -m pip install --no-cache-dir --no-deps websockets==15.0.1 \
 COPY --chmod=0755 wangh/open-terminal/entrypoint.sh /app/open-terminal-entrypoint.sh
 COPY --chmod=0755 wangh/runtime/executor-entrypoint.sh /app/executor-entrypoint.sh
 COPY --chown=user:user --chmod=0644 wangh/runtime/gateway.py /opt/wangh/gateway.py
+RUN rm -r /opt/wangh/bundled-skills
 COPY --chown=user:user wangh/runtime/bundled-skills /opt/wangh/bundled-skills
 
 FROM scratch AS executor

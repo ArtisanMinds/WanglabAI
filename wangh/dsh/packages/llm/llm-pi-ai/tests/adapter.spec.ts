@@ -415,6 +415,20 @@ describe('PiAiAdapter provider routing', () => {
       message: 'server_error: The service is temporarily unavailable',
       code: 'SERVER',
     },
+    ...[
+      { message: 'Upstream request failed', code: 'SERVER' },
+      { message: 'Stream was interrupted', code: 'TRANSPORT' },
+      { message: 'Upstream HTTP/2 stream failed', code: 'TRANSPORT' },
+      { message: 'request to https://oauth2.googleapis.com/token failed, reason:', code: 'TRANSPORT' },
+    ].map(({ message, code }) => ({
+      label: message,
+      event: {
+        type: 'response.failed',
+        response: { status: 'failed', error: { message } },
+      },
+      message: `unknown: ${message}`,
+      code,
+    })),
   ])('makes $label eligible for normal agent recovery through the real SDK', async ({ event, message, code }) => {
     const server = await mockServer([{ events: [JSON.stringify(event)] }])
     const ctx = new Context()

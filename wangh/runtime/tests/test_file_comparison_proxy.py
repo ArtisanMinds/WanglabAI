@@ -1,4 +1,5 @@
 import asyncio
+import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -6,6 +7,7 @@ import httpx
 import pytest
 from fastapi import HTTPException
 from starlette.requests import Request
+from websockets.asyncio.server import serve
 
 from terminals.routers import proxy as package_proxy
 from wangh.runtime import gateway, terminals_proxy
@@ -93,3 +95,42 @@ def test_terminal_websocket_preserves_the_http_session_owner(monkeypatch, proxy)
     with pytest.raises(ConnectionInspected):
         asyncio.run(proxy._ws_proxy(websocket, "chat-terminal", "owner"))
     assert connect.call_args.kwargs["additional_headers"] == {"X-Session-Id": "chat-terminal"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("proxy", [package_proxy, terminals_proxy])
+@pytest.mark.parametrize("chat_id", ["saved-chat", ""])
+async def test_terminal_websocket_auth_keeps_chat_owner_separate_from_terminal_id(
+    monkeypatch, proxy, chat_id
+):
+    received = []
+    disconnected = asyncio.Event()
+    auth = []
+
+    async def upstream(socket):
+        auth.append(json.loads(await socket.recv()))
+        await socket.send("restored shell output")
+        await socket.close()
+
+    async def receive():
+        await disconnected.wait()
+        return {"type": "websocket.disconnect"}
+
+    async def send_text(message):
+        received.append(message)
+        disconnected.set()
+
+    async with serve(upstream, "127.0.0.1", 0, compression=None) as server:
+        monkeypatch.setattr(proxy, "_resolve_instance", AsyncMock(return_value=SimpleNamespace(
+            host="127.0.0.1", port=server.sockets[0].getsockname()[1], api_key="test-only",
+        )))
+        frontend = SimpleNamespace(
+            headers={"x-session-id": chat_id} if chat_id else {},
+            receive=receive,
+            send_text=send_text,
+            send_bytes=AsyncMock(),
+        )
+        await asyncio.wait_for(proxy._ws_proxy(frontend, "terminal-instance", "owner"), 2)
+
+    assert auth == [{"type": "auth", "token": "test-only", "chat_id": chat_id}]
+    assert received == ["restored shell output"]

@@ -1001,6 +1001,11 @@ async def import_chats(
             ],
             db=db,
         )
+        Tags.ensure_tags_exist(
+            list({tag_id for chat in chats for tag_id in (chat.meta or {}).get("tags", [])}),
+            user.id,
+            db=db,
+        )
         return chats
     except HTTPException:
         raise

@@ -523,7 +523,7 @@ index b7bd1d1..cf42eae 100644
  _execute_timeout = os.environ.get(
      "OPEN_TERMINAL_EXECUTE_TIMEOUT",
 diff --git a/open_terminal/main.py b/open_terminal/main.py
-index 4a6a042..977b718 100644
+index ce26da3..9a25dd6 100644
 --- a/open_terminal/main.py
 +++ b/open_terminal/main.py
 @@ -1,4 +1,5 @@
@@ -909,7 +909,7 @@ index 4a6a042..977b718 100644
      runner = await create_runner(
          request.command, cwd, subprocess_env, run_as_user=fs.username
      )
-@@ -1762,7 +1924,7 @@ async def execute(
+@@ -1763,7 +1925,7 @@ async def execute(
  )
  async def get_status(
      process_id: str,
@@ -918,7 +918,7 @@ index 4a6a042..977b718 100644
      wait: Optional[float] = Query(
          None,
          description="Seconds to wait for the process to finish before returning. Returns early if the process exits. Null to return immediately.",
-@@ -1780,7 +1942,7 @@ async def get_status(
+@@ -1781,7 +1943,7 @@ async def get_status(
          ge=1,
      ),
  ):
@@ -927,7 +927,7 @@ index 4a6a042..977b718 100644
  
      if wait is None and EXECUTE_TIMEOUT:
          wait = EXECUTE_TIMEOUT
-@@ -1820,8 +1982,8 @@ async def get_status(
+@@ -1821,8 +1983,8 @@ async def get_status(
          401: {"description": "Invalid or missing API key."},
      },
  )
@@ -938,7 +938,7 @@ index 4a6a042..977b718 100644
      if background_process.status != "running":
          raise HTTPException(status_code=400, detail="Process has already exited")
  
-@@ -1852,18 +2014,14 @@ async def send_input(process_id: str, body: InputRequest, http_request: Request)
+@@ -1853,18 +2015,14 @@ async def send_input(process_id: str, body: InputRequest, http_request: Request)
  )
  async def kill_process(
      process_id: str,
@@ -961,7 +961,7 @@ index 4a6a042..977b718 100644
      return {"status": "killed"}
  
  
-@@ -2023,8 +2181,9 @@ if ENABLE_TERMINAL:
+@@ -2024,8 +2182,9 @@ if ENABLE_TERMINAL:
      def _cleanup_session(session_id: str):
          """Clean up a terminal session's resources.
  
@@ -973,7 +973,7 @@ index 4a6a042..977b718 100644
          that background jobs started inside the terminal (e.g. ``sleep 999 &``)
          are also reaped, and always call ``process.wait()`` to avoid zombies.
          """
-@@ -2066,6 +2225,9 @@ if ENABLE_TERMINAL:
+@@ -2067,6 +2226,9 @@ if ENABLE_TERMINAL:
      @app.post("/api/terminals", dependencies=[Depends(verify_api_key)], include_in_schema=False)
      async def create_terminal(request: Request):
          """Create a new terminal session and return its ID."""
@@ -983,7 +983,7 @@ index 4a6a042..977b718 100644
          if _TERMINAL_BACKEND is None:
              return JSONResponse(
                  {"error": "PTY not available on this platform (install pywinpty on Windows)"},
-@@ -2086,7 +2248,9 @@ if ENABLE_TERMINAL:
+@@ -2087,7 +2249,9 @@ if ENABLE_TERMINAL:
                  status_code=429,
              )
  
@@ -994,7 +994,7 @@ index 4a6a042..977b718 100644
  
          if _TERMINAL_BACKEND == "pty":
              try:
-@@ -2117,7 +2281,11 @@ if ENABLE_TERMINAL:
+@@ -2118,7 +2282,11 @@ if ENABLE_TERMINAL:
                      shell_cmd = [os.environ.get("SHELL", "/bin/sh")]
                      cwd = session_cwd or os.getcwd()
  
@@ -1007,7 +1007,7 @@ index 4a6a042..977b718 100644
                  spawn_env.setdefault("TERM", TERMINAL_TERM)
                  process = subprocess.Popen(
                      shell_cmd,
-@@ -2126,7 +2294,7 @@ if ENABLE_TERMINAL:
+@@ -2127,7 +2295,7 @@ if ENABLE_TERMINAL:
                      stderr=slave_fd,
                      cwd=cwd,
                      env=spawn_env,
@@ -1016,7 +1016,7 @@ index 4a6a042..977b718 100644
                  )
              except Exception:
                  os.close(slave_fd)
-@@ -2148,7 +2316,7 @@ if ENABLE_TERMINAL:
+@@ -2149,7 +2317,7 @@ if ENABLE_TERMINAL:
  
          else:  # winpty
              shell = os.environ.get("COMSPEC", "cmd.exe")
@@ -1025,7 +1025,7 @@ index 4a6a042..977b718 100644
              spawn_env.setdefault("TERM", TERMINAL_TERM)
              pty_proc = _WinPtyProcess.spawn(
                  [shell],
-@@ -2167,6 +2335,7 @@ if ENABLE_TERMINAL:
+@@ -2168,6 +2336,7 @@ if ENABLE_TERMINAL:
          session.update(
              user_id=request.headers.get("x-user-id", ""),
              chat_id=request.headers.get("x-session-id", ""),
@@ -1033,7 +1033,7 @@ index 4a6a042..977b718 100644
              output=bytearray(),
              connected=False,
              input_lock=asyncio.Lock(),
-@@ -2175,9 +2344,18 @@ if ENABLE_TERMINAL:
+@@ -2176,9 +2345,18 @@ if ENABLE_TERMINAL:
              "id": session_id,
              "created_at": session["created_at"],
              "pid": session["pid"],
@@ -1052,7 +1052,7 @@ index 4a6a042..977b718 100644
      def _session_is_alive(session: dict) -> bool:
          """Check if a terminal session's process is still running."""
          if session["backend"] == "pty":
-@@ -2186,13 +2364,6 @@ if ENABLE_TERMINAL:
+@@ -2187,13 +2365,6 @@ if ENABLE_TERMINAL:
              return session["pty_process"].isalive()
  
  
@@ -1066,7 +1066,7 @@ index 4a6a042..977b718 100644
      def _user_terminal(request: Request) -> dict:
          for session in reversed(_terminal_sessions.values()):
              if _owns_terminal(session, request) and session["connected"] and _session_is_alive(session):
-@@ -2203,14 +2374,17 @@ if ENABLE_TERMINAL:
+@@ -2204,14 +2375,17 @@ if ENABLE_TERMINAL:
      async def _write_terminal(session: dict, data: bytes):
          async with session["input_lock"]:
              if session["backend"] == "pty":
@@ -1088,7 +1088,7 @@ index 4a6a042..977b718 100644
  
  
      @app.get("/api/terminals/user/output", operation_id="read_user_terminal", dependencies=[Depends(verify_api_key)])
-@@ -2268,13 +2442,15 @@ if ENABLE_TERMINAL:
+@@ -2269,13 +2443,15 @@ if ENABLE_TERMINAL:
              "id": session_id,
              "created_at": session["created_at"],
              "pid": session["pid"],
@@ -1105,7 +1105,7 @@ index 4a6a042..977b718 100644
              return JSONResponse({"error": "Session not found"}, status_code=404)
          _cleanup_session(session_id)
          return {"status": "deleted"}
-@@ -2298,7 +2474,7 @@ if ENABLE_TERMINAL:
+@@ -2299,7 +2475,7 @@ if ENABLE_TERMINAL:
              {"type": "resize", "cols": 120, "rows": 40}
          """
          session = _terminal_sessions.get(session_id)
@@ -1114,7 +1114,7 @@ index 4a6a042..977b718 100644
              await ws.close(code=4004, reason="Session not found")
              return
  
-@@ -2319,13 +2495,6 @@ if ENABLE_TERMINAL:
+@@ -2320,13 +2496,6 @@ if ENABLE_TERMINAL:
          except (asyncio.TimeoutError, ValueError, AttributeError, WebSocketDisconnect):
              await ws.close(code=4001, reason="Auth timeout or invalid payload")
              return
@@ -1179,7 +1179,7 @@ index 84a12b1..9dc0fb4 100644
                  raise HTTPException(404, f"{Path(path).name}: File not found.")
          except PermissionError as exc:
 diff --git a/open_terminal/utils/fs.py b/open_terminal/utils/fs.py
-index acb79da..c579ce1 100644
+index 47ad5e1..96922cf 100644
 --- a/open_terminal/utils/fs.py
 +++ b/open_terminal/utils/fs.py
 @@ -14,7 +14,9 @@ so that files belong to the provisioned user, not the server process.
@@ -1826,6 +1826,45 @@ index 0000000..fb9e34b
 +        compare_module.CompareRequest(original=str(old), revised=str(new), root=str(tmp_path)), fs,
 +    )
 +    assert result["additions"] == 1 and result["deletions"] == 1
+diff --git a/tests/test_fs_writability.py b/tests/test_fs_writability.py
+new file mode 100644
+index 0000000..79f1a05
+--- /dev/null
++++ b/tests/test_fs_writability.py
+@@ -0,0 +1,33 @@
++"""Unsupported effective-ID access checks preserve filesystem visibility rules."""
++
++import importlib
++from pathlib import Path
++from unittest.mock import Mock
++
++import pytest
++
++
++@pytest.fixture
++def fs_module(monkeypatch):
++    monkeypatch.syspath_prepend(str(Path(__file__).parents[1]))
++    return importlib.import_module("open_terminal.utils.fs")
++
++
++@pytest.mark.parametrize("error", [TypeError, OSError, NotImplementedError, AttributeError])
++@pytest.mark.parametrize("writable", [True, False])
++def test_writability_falls_back_when_effective_ids_are_unsupported(
++    fs_module, monkeypatch, tmp_path, error, writable
++):
++    access = Mock(side_effect=[error("unsupported"), writable])
++    monkeypatch.setattr(fs_module.os, "access", access)
++    assert fs_module.UserFS(home=str(tmp_path))._is_writable_sync(str(tmp_path)) is writable
++    assert access.call_args_list[0].kwargs == {"effective_ids": True}
++    assert access.call_args_list[1].kwargs == {}
++
++
++def test_writability_never_checks_another_users_home(fs_module, monkeypatch):
++    access = Mock()
++    monkeypatch.setattr(fs_module.os, "access", access)
++    fs = fs_module.UserFS(username="alice", home="/home/alice")
++    assert fs._is_writable_sync("/home/bob/private.txt") is False
++    access.assert_not_called()
 diff --git a/tests/test_office_preview.py b/tests/test_office_preview.py
 new file mode 100644
 index 0000000..72903e5
@@ -1931,10 +1970,10 @@ index 0000000..72903e5
 +    assert output.closed
 diff --git a/tests/test_terminal_lifecycle.py b/tests/test_terminal_lifecycle.py
 new file mode 100644
-index 0000000..cb5b9b8
+index 0000000..57b4c96
 --- /dev/null
 +++ b/tests/test_terminal_lifecycle.py
-@@ -0,0 +1,303 @@
+@@ -0,0 +1,333 @@
 +import asyncio
 +import importlib
 +import importlib.metadata
@@ -1965,6 +2004,36 @@ index 0000000..cb5b9b8
 +    monkeypatch.setattr(module, "_processes", {})
 +    monkeypatch.setattr(module, "_terminal_sessions", {})
 +    return module
++
++
++@pytest.mark.asyncio
++@pytest.mark.parametrize("requested_cwd", [None, "project"])
++async def test_execute_reports_resolved_starting_directory(
++    terminal, monkeypatch, tmp_path, requested_cwd
++):
++    from starlette.requests import Request
++    from open_terminal.utils.fs import UserFS
++
++    home = tmp_path / "home"
++    session_cwd = home / "conversation"
++    fs = UserFS(home=str(home))
++    monkeypatch.setattr(terminal, "get_filesystem", lambda _request: fs)
++    monkeypatch.setattr(terminal, "_get_session_cwd", lambda _session, _fs: str(session_cwd))
++    create_runner = AsyncMock(return_value=SimpleNamespace(pid=123))
++    monkeypatch.setattr(terminal, "create_runner", create_runner)
++    monkeypatch.setattr(terminal, "log_process", AsyncMock())
++    monkeypatch.setattr(terminal, "read_log", AsyncMock(return_value=([], 0, False)))
++    request = Request({
++        "type": "http", "headers": [(b"x-session-id", b"chat-a"), (b"x-user-id", b"user-a")],
++    })
++    result = await terminal.execute(
++        request, terminal.ExecRequest(command="true", cwd=requested_cwd), wait=1, tail=None,
++    )
++    expected = str(session_cwd / "project") if requested_cwd else str(session_cwd)
++    assert result["cwd"] == expected == create_runner.call_args.args[1]
++    process = terminal._processes[result["id"]]
++    assert process.user_id == "user-a"
++    assert process.session_id == "chat-a"
 +
 +
 +@pytest.mark.asyncio

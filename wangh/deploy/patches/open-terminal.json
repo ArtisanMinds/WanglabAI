@@ -2,11 +2,11 @@
   "schema": 1,
   "source": "open-terminal",
   "repository": "https://github.com/open-webui/open-terminal.git",
-  "upstream_commit": "b58442aa8599755525878f917b621e0145b0e8f7",
-  "version": "0.14.0",
+  "upstream_commit": "64a03197b76bceb8d9235b118726c94a4ff523e4",
+  "version": "0.14.1",
   "patch_level": "wanglab-1",
-  "patch_sha256": "c84d9645b1e4251edfc68c2b6dfb1098924139046c2d0ceab8823dc538c6fc49",
-  "source_fingerprint": "743d6a3929583282bcaf289189cbfcc58683f1afef930226e759753dd8c6129a",
+  "patch_sha256": "94a28fe5958e08a94dcc574869aeed778456739937de7ef2be525fb5025cdaea",
+  "source_fingerprint": "5d3dc0134557bc3e1c9a931c8cadbcde04b8c4f0874977966bd4baf9971e8d23",
   "files": [
     ".github/workflows/docker.yml",
     ".github/workflows/release.yml",
@@ -22,6 +22,7 @@
     "open_terminal/utils/runner.py",
     "tests/test_document_revisions.py",
     "tests/test_file_compare.py",
+    "tests/test_fs_writability.py",
     "tests/test_office_preview.py",
     "tests/test_terminal_lifecycle.py",
     "tests/test_workspace_download.py"
