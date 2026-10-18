@@ -2,6 +2,15 @@
 import type { Context } from '@deepseek-ai/cordis'
 import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
 
+/** Current host binding; the folder root can differ from the immutable Session cwd. */
+export interface WorkspaceLabel {
+  root: string
+  label: string | null
+  scope: string
+  folderId: string | null
+  folderRoot: string | null
+}
+
 /**
  * Preserve folder names by Session across host binding and catalog updates.
  * @param ctx - client lifetime for host event listeners.
@@ -11,7 +20,7 @@ export function installWorkspaceLabels(ctx: Context) {
   const embedded = (globalThis as { __DSH_EMBEDDED__?: boolean }).__DSH_EMBEDDED__ === true
   const state = createSnapshotStore<{
     embedded: boolean
-    bySession: Record<string, { root: string; label: string | null; scope: string }>
+    bySession: Record<string, WorkspaceLabel>
   }>({
     embedded, bySession: {},
   })
@@ -25,11 +34,20 @@ export function installWorkspaceLabels(ctx: Context) {
       || (row.folderId != null && typeof row.folderId !== 'string')) return
     const folder = row.folders.find((value: unknown) => typeof value === 'object' && value !== null
       && (value as Record<string, unknown>).id === row.folderId) as Record<string, unknown> | undefined
-    const label = typeof folder?.name === 'string' ? folder.name : typeof folder?.label === 'string' ? folder.label.split(' / ').at(-1) ?? null : null
     binding = row
     const current = state.getSnapshot()
     const scope = JSON.stringify([row.chatId, row.folderId ?? null])
-    state.set({ ...current, bySession: { ...current.bySession, [row.sessionId]: { root: row.root, label, scope } } })
+    const previous = current.bySession[row.sessionId]
+    const label = typeof folder?.name === 'string' ? folder.name
+      : typeof folder?.label === 'string' ? folder.label.split(' / ').at(-1) ?? null
+        : row.folderId != null && previous?.scope === scope ? previous.label : null
+    // Rename catalogs can omit roots; retain only the root confirmed for this binding.
+    const folderRoot = typeof folder?.root === 'string' ? folder.root
+      : previous?.scope === scope ? previous.folderRoot : null
+    state.set({ ...current, bySession: { ...current.bySession, [row.sessionId]: {
+      root: row.root, label, scope, folderId: typeof row.folderId === 'string' ? row.folderId : null,
+      folderRoot: row.folderId == null ? null : folderRoot,
+    } } })
   }
   update(host.__WANGH_WORKSPACE__)
   ctx.effect(() => {

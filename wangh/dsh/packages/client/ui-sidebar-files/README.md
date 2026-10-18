@@ -11,7 +11,7 @@ English | [中文](README.zh.md)
 
 Browse a Session's workspace tree and open files in Sidebar previews. The root and expanded directories refresh automatically from direct-entry watches; manual reload remains available. The tab is reached from the guide and claims no resource address.
 
-Embedded file trees display the bound folder name or a localized default workspace title instead of the private storage directory. Chats in the same folder browse its shared files and title-labeled directories from earlier conversations. Moving the active chat refreshes Files without replacing its Session, input, or history.
+Embedded file trees display the bound folder name or a localized default workspace title instead of the private storage directory. Chats in the same folder browse its shared files. Moving the active chat refreshes Files without replacing its Session, input, or history.
 
 ## Table of Contents
 
@@ -39,7 +39,9 @@ Source files under `src/client/`: `definition.tsx` (the type), `store.ts` (what 
 
 Embedded WanglabAI adds account/chat-scoped uploads, nested directory creation, rename, trash, downloads and on-demand file comparisons through the existing BFF and Executor. Default conversation roots support uploads as well as bound folders; a missing or stale binding shows its localized refusal in the shared Menu. Switching the workspace cancels queued uploads; successful edits invalidate the directory cache. Manual comparisons are bounded browser records scoped by account and chat, never model context.
 
-The header's file-changes action opens history and comparisons inside Files; Back to files restores the existing tree and scroll position. Records group equivalent absolute and relative paths, emphasize the filename, and reuse loaded shared-directory titles in rows and diff headers. Display labels never replace file addresses; Open current file uses the native preview and editor route.
+The header's file-changes action toggles between the tree and its history and comparison view. History, Compare files, and the right-aligned Back button share one row; returning restores the existing tree and scroll position. Records group equivalent absolute and relative paths, emphasize the filename, and use the host-confirmed current folder name and loaded directory titles in rows and diff headers. Unknown sources use a localized fallback without private storage prefixes or identifiers. Display labels never replace file addresses; Open current file uses the native preview and editor route.
+
+Comparisons select current-folder files through the shared Menu, with readable folder-relative labels and unchanged addresses for reads. Loaded entries and their explicit original-path aliases establish membership; an unloaded history target is offered only under a confirmed current folder root or directory alias. The immutable Session cwd alone does not establish embedded folder membership. Renames update display labels while retaining the confirmed folder root; incomplete catalogs preserve the current binding's confirmed name and root until the binding changes. The form supports Enter submission, whitespace handling, and cancellation; changing a selection or leaving the view aborts its active request.
 
 History distinguishes manual saves from successful direct and PTC model operations. The open view updates on relevant settled journal events and browser storage changes; it adds no journal or storage subscriptions while closed and does not scan history for streaming text. The existing reload button and reopening the view also read manual records; a save from another pane in the same document appears after either action. PTC history without retained diff metadata remains openable and reports its diff as unavailable, separately from recorded size or computation limits.
 

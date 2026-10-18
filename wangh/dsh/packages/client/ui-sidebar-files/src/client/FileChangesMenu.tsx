@@ -7,7 +7,8 @@ import type { TranslateNS, InjectFace } from '@deepseek-ai/dsh-client-ui-slots'
 import type { createFileChangesSource } from './file-changes-source.ts'
 import type { CompareWorkspaceFiles } from './file-comparison.ts'
 import type { FilesTabState } from './store.ts'
-import { changePathLabel, normalizedChangePath } from './file-change-paths.ts'
+import { fileChangePaths, normalizedChangePath } from './file-change-paths.ts'
+import type { WorkspaceLabel } from './workspace-labels.ts'
 import { FileComparisonPanel } from './FileComparisonPanel.tsx'
 import css from './FileReview.module.css'
 
@@ -19,10 +20,11 @@ export type FileChangesInjected = InjectFace<{ hooks: { fileChanges: ReturnType<
  * @param props - framework-bound records, tree labels, file operations, and navigation.
  * @returns the Files pane's change-history or comparison view.
  */
-export function FileChangesMenu({ useFileChanges, compareFiles, files, state, openFile, back, t }: FileChangesInjected & {
+export function FileChangesMenu({ useFileChanges, compareFiles, state, embedded, workspace, openFile, back, t }: FileChangesInjected & {
   compareFiles: CompareWorkspaceFiles
-  files: readonly string[]
   state: FilesTabState
+  embedded?: boolean
+  workspace?: WorkspaceLabel | undefined
   openFile: (path: string) => void
   back: () => void
   t: TranslateNS<'sidebarFiles'>
@@ -30,7 +32,10 @@ export function FileChangesMenu({ useFileChanges, compareFiles, files, state, op
   const changes = useFileChanges(value => value)
   const [tab, setTab] = useState<'changes' | 'compare'>('changes')
   const [selected, setSelected] = useState<string>()
-  const labelFor = useMemo(() => changePathLabel(state, t('file.sharedDirectory')), [state.root, state.levels, t])
+  const paths = useMemo(() => fileChangePaths(state, t('file.sharedDirectory'), {
+    embedded: embedded === true, workspace, rootLabel: embedded === true ? workspace?.label ?? t('workspace.default') : '',
+  }), [state.root, state.levels, embedded, workspace, t])
+  const { labelFor } = paths
   const grouped = useMemo(() => {
     const groups = new Map<string, typeof changes>()
     for (const change of changes) {
@@ -42,13 +47,16 @@ export function FileChangesMenu({ useFileChanges, compareFiles, files, state, op
     return groups
   }, [changes, state.root])
   const path = selected !== undefined && grouped.has(selected) ? selected : grouped.keys().next().value
+  const currentPath = path === undefined ? undefined : grouped.get(path)?.[0]?.path
   return <section className={css.content} aria-label={t('file.changes')} data-files-view="changes">
-    <div className={css.navigation}><Button size="sm" variant="ghost" onClick={back}>{t('file.backToFiles')}</Button></div>
-    <div className={css.tabs} role="tablist" aria-label={t('file.changes')}>
-      <button type="button" role="tab" aria-selected={tab === 'changes'} onClick={() => { setTab('changes') }}>{t('file.changeHistory')}</button>
-      <button type="button" role="tab" aria-selected={tab === 'compare'} onClick={() => { setTab('compare') }}>{t('file.compare')}</button>
+    <div className={css.navigation}>
+      <div className={css.tabs} role="tablist" aria-label={t('file.changes')}>
+        <button type="button" role="tab" aria-selected={tab === 'changes'} onClick={() => { setTab('changes') }}>{t('file.changeHistory')}</button>
+        <button type="button" role="tab" aria-selected={tab === 'compare'} onClick={() => { setTab('compare') }}>{t('file.compare')}</button>
+      </div>
+      <Button size="sm" variant="ghost" onClick={back}>{t('file.backToFiles')}</Button>
     </div>
-    {tab === 'compare' ? <FileComparisonPanel compareFiles={compareFiles} files={files} currentPath={path} t={t} />
+    {tab === 'compare' ? <FileComparisonPanel compareFiles={compareFiles} files={paths.choices(currentPath)} currentPath={currentPath} t={t} />
       : changes.length === 0 ? <p className={css.notice}>{t('file.noChanges')}</p> : <div className={css.review}>
         <nav className={css.files} aria-label={t('file.changedFiles')}>{[...grouped.keys()].map((value) => {
           const label = labelFor(value)

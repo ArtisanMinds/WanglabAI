@@ -277,7 +277,7 @@ export function FilesBody({
           </button>
         </Tooltip>
         {management?.listChanges !== undefined && <Tooltip label={t('file.changes')} side="bottom"><button type="button" className={css.tool}
-          aria-label={t('file.changes')} aria-pressed={changesOpen} onClick={() => { setChangesOpen(true) }}><IconDiffOutlineRegular /></button></Tooltip>}
+          aria-label={t('file.changes')} aria-pressed={changesOpen} onClick={() => { setChangesOpen(value => !value) }}><IconDiffOutlineRegular /></button></Tooltip>}
         {management !== undefined && <WorkspaceActions root={state.root} operations={management}
           scope={`${sessionId}:${tab.id}:${state.root}:${scope ?? ''}`}
           onDropReady={bindDrop} selected={selectedEntry} onDismiss={() => { setSelectedEntry(undefined) }} refresh={reload} t={t} />}
@@ -299,8 +299,7 @@ export function FilesBody({
       </div>
       {changesOpen && tab.visible && management !== undefined && <FileChangesMenu
         useFileChanges={useFileChanges} compareFiles={management.compare} state={state}
-        files={Object.entries(state.levels).flatMap(([parent, level]) => level.kind === 'ready'
-          ? level.level.entries.filter(entry => entry.type === 'file').map(entry => entryPath(state.root, parent, entry)) : [])}
+        embedded={workspaceLabels.embedded} workspace={workspaceLabel?.root === state.root ? workspaceLabel : undefined}
         openFile={(path) => { tabActions.openResource(fileAddressFor(sessionId, state.root, path)) }}
         back={() => { setChangesOpen(false) }} t={t} />}
     </div>

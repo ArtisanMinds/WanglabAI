@@ -1,7 +1,8 @@
 .comparison { min-width: 0; }
 .content { display: flex; flex-direction: column; flex: 1 1 auto; min-width: 0; min-height: 0; overflow: auto; padding: 8px; container-type: inline-size; }
-.navigation { flex: none; margin-bottom: 6px; }
-.tabs { display: flex; flex: none; gap: 4px; margin-bottom: 8px; }
+.navigation { display: flex; align-items: center; flex: none; gap: 4px; margin-bottom: 8px; }
+.navigation > button { margin-inline-start: auto; flex: none; }
+.tabs { display: flex; min-width: 0; gap: 4px; }
 .tabs button, .files button {
   border: 0; border-radius: var(--dsw-radius-sm); background: transparent;
   padding: 7px 10px; text-align: start; cursor: pointer;
@@ -21,6 +22,12 @@
 .change header button { margin-inline-start: auto; }
 .compareForm { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; align-items: end; }
 .compareForm label { display: grid; gap: 6px; min-width: 0; }
+.fileField { display: grid; gap: 6px; min-width: 0; }
+.fileField > span { width: 100%; min-width: 0; }
+.filePicker { width: 100%; justify-content: space-between; min-width: 0; }
+.filePicker > span { overflow: hidden; min-width: 0; }
+.filePicker > svg { flex: none; }
+.fileMenu { max-width: min(360px, calc(100vw - 24px)); }
 .compareForm .whitespace { display: flex; align-items: center; font-size: 12px; }
 .compareForm button { justify-self: end; }
 .resultSummary { display: flex; flex-wrap: wrap; gap: 12px; margin-block: 14px 8px; }

@@ -20,7 +20,9 @@ declare module '@deepseek-ai/dsh-client-ui-slots' {
 
 /** Simplified Chinese dictionary and key-set source of truth. */
 export const zh = {
-  'file.backToFiles': '返回文件列表',
+  'file.backToFiles': '返回',
+  'file.chooseFile': '选择文件',
+  'file.noComparisonFiles': '请先在文件列表中展开文件所在目录',
   'file.sharedDirectory': '共享文件',
   'file.compareDisplayLimit': '为保持流畅，仅展示前 5000 行；增删统计包含全部差异。',
   'file.unwrap': '关闭自动换行',
@@ -103,7 +105,9 @@ export type SidebarFilesKey = keyof typeof zh
 
 /** English dictionary, checked against the Chinese key set. */
 export const en = {
-  'file.backToFiles': 'Back to files',
+  'file.backToFiles': 'Back',
+  'file.chooseFile': 'Choose a file',
+  'file.noComparisonFiles': 'Expand the file’s folder in the file list first',
   'file.sharedDirectory': 'Shared files',
   'file.compareDisplayLimit': 'Showing the first 5,000 lines to keep the view responsive. Counts include all differences.',
   'file.unwrap': 'Unwrap lines',

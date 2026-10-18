@@ -1,34 +1,43 @@
 import { useEffect, useId, useRef, useState } from 'react'
-import { Button, Input } from '@deepseek-ai/dsh-client-ui-primitives'
+import { Button, Menu, PathLabel, IconChevronDownOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
 import type { CompareWorkspaceFiles, FileComparison } from './file-comparison.ts'
+import type { FileChoice } from './file-change-paths.ts'
 import css from './FileReview.module.css'
 
-/** Compare two authorized workspace files; closing or changing inputs cancels the request. */
+/**
+ * Compare current-folder selections; changing a selection or leaving cancels its request.
+ * @param props - authorized choices, comparison callback, initial selection, and localized copy.
+ * @returns the comparison form and its result.
+ */
 export function FileComparisonPanel({ compareFiles, files, currentPath, t }: {
   compareFiles: CompareWorkspaceFiles
-  files: readonly string[]
+  files: readonly FileChoice[]
   currentPath?: string | undefined
   t: TranslateNS<'sidebarFiles'>
 }) {
-  const [original, setOriginal] = useState(currentPath ?? '')
+  const [original, setOriginal] = useState(files.find(file => file.path === currentPath)?.path ?? '')
   const [revised, setRevised] = useState('')
   const [ignoreWhitespace, setIgnoreWhitespace] = useState(false)
   const [result, setResult] = useState<FileComparison | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [picker, setPicker] = useState<'original' | 'revised' | null>(null)
   const request = useRef<AbortController | null>(null)
-  const optionsId = useId()
+  const fieldId = useId()
+  const originalFile = files.find(file => file.path === original)
+  const revisedFile = files.find(file => file.path === revised)
   const cancel = (): void => { request.current?.abort(); request.current = null; setBusy(false) }
   useEffect(() => () => { request.current?.abort() }, [])
   const changed = (): void => { cancel(); setResult(null); setError(null) }
   const compare = async (): Promise<void> => {
+    if (busy || originalFile === undefined || revisedFile === undefined || original === revised) return
     cancel()
     const controller = new AbortController()
     request.current = controller
     setBusy(true); setError(null); setResult(null)
     try {
-      const next = await compareFiles(original.trim(), revised.trim(), ignoreWhitespace, controller.signal)
+      const next = await compareFiles(originalFile.path, revisedFile.path, ignoreWhitespace, controller.signal)
       if (!controller.signal.aborted) setResult(next)
     } catch (reason) {
       if (!controller.signal.aborted) setError(reason instanceof Error ? reason.message : t('file.compareFailed'))
@@ -37,31 +46,47 @@ export function FileComparisonPanel({ compareFiles, files, currentPath, t }: {
     }
   }
   let remaining = 5000
-  const hunks = result?.hunks.map(hunk => {
+  const hunks = result?.hunks.map((hunk) => {
     const lines = hunk.lines.slice(0, Math.max(0, remaining))
     remaining -= hunk.lines.length
     return { ...hunk, lines }
   }).filter(hunk => hunk.lines.length > 0) ?? []
   return <div className={css.comparison}>
-    <form className={css.compareForm} onSubmit={event => { event.preventDefault(); void compare() }}>
-      <label>{t('file.original')}<Input list={optionsId} value={original} onChange={event => {
-        changed(); setOriginal(event.target.value)
-      }} /></label>
-      <label>{t('file.revised')}<Input list={optionsId} value={revised} onChange={event => {
-        changed(); setRevised(event.target.value)
-      }} /></label>
-      <datalist id={optionsId}>{files.map(path => <option key={path} value={path} />)}</datalist>
-      <label className={css.whitespace}><input type="checkbox" checked={ignoreWhitespace} onChange={event => {
+    <form className={css.compareForm} onSubmit={(event) => { event.preventDefault(); void compare() }}>
+      {(['original', 'revised'] as const).map((field) => {
+        const selected = field === 'original' ? originalFile : revisedFile
+        return <div className={css.fileField} key={field}>
+          <span id={`${fieldId}-${field}`}>{t(field === 'original' ? 'file.original' : 'file.revised')}</span>
+          <Menu portal autoFocus listClassName={css.fileMenu} open={picker === field} onClose={() => { setPicker(null) }}
+            selectedId={selected?.path}
+            items={files.length === 0 ? [{ id: 'empty', label: t('file.noComparisonFiles'), disabled: true }]
+              : files.map(file => ({ id: file.path, label: <PathLabel path={file.label} /> }))}
+            onSelect={(path) => {
+              changed()
+              if (field === 'original') setOriginal(path)
+              else setRevised(path)
+              setPicker(null)
+            }}
+            anchor={<Button variant="outline" className={css.filePicker}
+              data-file-comparison-picker={field} aria-labelledby={`${fieldId}-${field} ${fieldId}-${field}-value`}
+              aria-haspopup="menu" aria-expanded={picker === field}
+              onClick={() => { setPicker(value => value === field ? null : field) }}>
+              <span id={`${fieldId}-${field}-value`}><PathLabel path={selected?.label ?? t('file.chooseFile')} /></span>
+              <IconChevronDownOutlineRegular />
+            </Button>} />
+        </div>
+      })}
+      <label className={css.whitespace}><input type="checkbox" checked={ignoreWhitespace} onChange={(event) => {
         changed(); setIgnoreWhitespace(event.target.checked)
       }} />{t('file.ignoreWhitespace')}</label>
       {busy
         ? <Button type="button" variant="outline" onClick={(event) => { event.preventDefault(); cancel() }}>{t('file.cancel')}</Button>
-        : <Button type="submit" variant="primary" disabled={!original.trim() || !revised.trim() || original.trim() === revised.trim()}>{t('file.compare')}</Button>}
+        : <Button type="submit" variant="primary" disabled={originalFile === undefined || revisedFile === undefined || original === revised}>{t('file.compare')}</Button>}
     </form>
     {busy && <p role="status">{t('file.comparing')}</p>}
     {error !== null && <p className={css.error} role="alert">{error}</p>}
     {result !== null && <>
-      <div className={css.resultSummary}>{result.original.name} → {result.revised.name}
+      <div className={css.resultSummary}>{originalFile?.label} → {revisedFile?.label}
         <span>+{result.additions} −{result.deletions}</span></div>
       {(result.original.notices.length > 0 || result.revised.notices.length > 0) && <p className={css.notice}>{t('file.compareTextOnly')}</p>}
       {hunks.length === 0 && <p>{t('file.compareIdentical')}</p>}

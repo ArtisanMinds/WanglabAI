@@ -61,6 +61,13 @@ describe('FilesBody', () => {
     expect(tree.hidden).toBe(false)
     expect(tree.scrollTop).toBe(137)
     expect(instance.getSnapshot().byTab[TAB]?.expanded).toContain(`${ROOT}/src`)
+    fireEvent.click(view.getByRole('button', { name: zh['file.changes'] }))
+    expect(tree.hidden).toBe(true)
+    fireEvent.click(view.getByRole('button', { name: zh['file.changes'] }))
+    expect(view.container.querySelector('[data-files-body]')).toBe(tree)
+    expect(tree.hidden).toBe(false)
+    expect(tree.scrollTop).toBe(137)
+    expect(view.queryByRole('region', { name: zh['file.changes'] })).toBeNull()
   })
 
   it('displays the effective file-tree refresh accelerator', async () => {
@@ -417,13 +424,50 @@ it('offers file and folder @ controls without opening the row, and reports refus
 
 it.each([null, 'Research'])('only displays semantic embedded workspace names (%s)', async (label) => {
   const { view, script } = mountBody(ROOT, undefined, {
-    useWorkspaceLabels: select => select({ embedded: true, bySession: { [SESSION]: { root: ROOT, label, scope: 'folder' } } }),
+    useWorkspaceLabels: select => select({ embedded: true, bySession: { [SESSION]: { root: ROOT, label, scope: 'folder', folderId: 'folder', folderRoot: '/private/folder' } } }),
   })
   await act(() => script.watches.ready(ROOT))
   await act(() => script.settle({ ok: true, value: ROOT_LEVEL }))
   const header = view.container.querySelector('[data-files-path]')
   expect(header?.textContent).toBe(label ?? zh['workspace.default'])
   expect(header?.getAttribute('title')).toBe(label ?? zh['workspace.default'])
+})
+
+it('uses host folder roots for history and comparison labels when cwd differs and preserves the mapping on a rootless rename', async () => {
+  const root = '/home/user/workspace/.wangh/chats/native-chat-id'
+  const folderRoot = '/home/user/workspace/.folders/00000000-1111-4222-8333-444444444444'
+  const binding = { chatId: 'chat', sessionId: SESSION, root, folderId: 'folder',
+    folders: [{ id: 'folder', name: 'patent', root: folderRoot }] }
+  const changes: WorkspaceEdit[] = [{ id: 'legacy', time: 1, path: `${folderRoot}/report.md` }]
+  const management: WorkspaceOperations = { listChanges: () => changes, compare: vi.fn(),
+    binding: async () => ({ root, uploadEnabled: true }), mkdir: vi.fn(), change: vi.fn(), upload: vi.fn(), download: () => '' }
+  vi.stubGlobal('__DSH_EMBEDDED__', true)
+  vi.stubGlobal('__WANGH_WORKSPACE__', binding)
+  const ctx = new Context()
+  const labels = installWorkspaceLabels(ctx)
+  const { view, script } = mountBody(root, undefined, { management,
+    useFileChanges: select => select(changes),
+    useWorkspaceLabels: select => select(useSyncExternalStore(listener => labels.subscribe(listener), () => labels.getSnapshot())),
+  })
+  try {
+    await act(() => script.watches.ready(root))
+    await act(() => script.settle({ ok: true, value: { truncated: false, entries: [
+      { name: 'report.md', type: 'file', path: '.folder-files/report.md', absolute_path: `${folderRoot}/report.md` },
+    ] } }))
+    act(() => { window.dispatchEvent(new MessageEvent('message', { origin: window.location.origin, source: window.parent,
+      data: { type: 'wangh:dsh:folder-catalog', chatId: 'chat', sessionId: SESSION, folders: [] } })) })
+    expect(view.container.querySelector('[data-files-path]')?.textContent).toBe('patent')
+    fireEvent.click(view.getByRole('button', { name: zh['file.changes'] }))
+    expect(view.getByRole('button', { name: 'patent/report.md' })).toBeTruthy()
+    expect(view.getByRole('region', { name: zh['file.changes'] }).innerHTML).not.toMatch(/home\/user|00000000|native-chat-id/u)
+    fireEvent.click(view.getByRole('tab', { name: zh['file.compare'] }))
+    expect(view.container.querySelector('[data-file-comparison-picker="original"]')?.textContent).toBe('patent/report.md')
+    act(() => { window.dispatchEvent(new MessageEvent('message', { origin: window.location.origin, source: window.parent,
+      data: { type: 'wangh:dsh:folder-catalog', chatId: 'chat', sessionId: SESSION,
+        folders: [{ id: 'folder', name: 'patent-renamed' }] } })) })
+    expect(view.container.querySelector('[data-file-comparison-picker="original"]')?.textContent).toBe('patent-renamed/report.md')
+    expect(labels.getSnapshot().bySession[SESSION]?.folderRoot).toBe(folderRoot)
+  } finally { await ctx.fiber.dispose() }
 })
 
 it('expands shared title-labeled directories by their virtual paths and references their original files', async () => {
