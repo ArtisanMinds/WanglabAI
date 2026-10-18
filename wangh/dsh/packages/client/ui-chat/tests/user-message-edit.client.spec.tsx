@@ -17,6 +17,9 @@ it('recognizes only exact host context adjacent to its matching native file', ()
   expect(isWorkspaceFileContext({ type: 'text', text: '\n<wangh-workspace-file>{"name":"paste.txt","path":"/workspace/paste (1).txt"}</wangh-workspace-file>\n' }, file)).toBe(true)
   expect(isWorkspaceFileContext(context, undefined)).toBe(false)
   expect(isWorkspaceFileContext(context, { type: 'file', attachment: { name: 'other.txt' } })).toBe(false)
+  expect(isWorkspaceFileContext(context, { type: 'image', attachment: { name: 'paste.txt' } })).toBe(true)
+  expect(isWorkspaceFileContext(context, { type: 'image', attachment: { name: 'other.png' } })).toBe(false)
+  expect(isWorkspaceFileContext(context, { type: 'image', attachment: {} })).toBe(false)
   expect(isWorkspaceFileContext({ type: 'text', text: '\nWorkspace file: /workspace/paste.txt\n' }, file)).toBe(false)
   expect(isWorkspaceFileContext({ type: 'text', text: 'User text' + context.text }, file)).toBe(false)
 })
@@ -31,6 +34,23 @@ function mount({ latest = 1, running = false, edit = vi.fn(async () => {}), cont
 describe('restored user message editing', () => {
   const file = { type: 'file', attachment: { attachmentId: brandString<AttachmentIdType>('sha256:' + 'a'.repeat(64)), name: 'paste.txt', bytes: 33_000 } } satisfies UserMessageNode['content'][number]
   const workspace = { type: 'text', text: '\n<wangh-workspace-file>{"name":"paste.txt","path":"/workspace/paste.txt"}</wangh-workspace-file>\n' } satisfies UserMessageNode['content'][number]
+  it('keeps the image and user text while concealing its tool-only workspace path', async () => {
+    const image = { type: 'image', attachment: { attachmentId: brandString<AttachmentIdType>('sha256:' + 'b'.repeat(64)),
+      name: 'image.png', mediaType: 'image/png', bytes: 128, width: 36, height: 183 } } satisfies UserMessageNode['content'][number]
+    const imageContext = { type: 'text', text: '\n<wangh-workspace-file>{"name":"image.png","path":"/workspace/image.png"}</wangh-workspace-file>\n' } satisfies UserMessageNode['content'][number]
+    const { edit, container } = mount({ content: [image, imageContext, { type: 'text', text: 'Extract text' }] })
+    expect(screen.getByText('Extract text')).toBeTruthy()
+    expect(container.textContent).not.toContain('/workspace/image.png')
+    expect(container.textContent).not.toContain('wangh-workspace-file')
+    fireEvent.click(screen.getByRole('button', { name: 'Edit message' }))
+    const editor = screen.getByRole('textbox', { name: 'Edit message' })
+    expect((editor as HTMLTextAreaElement).value).toBe('Extract text')
+    fireEvent.change(editor, { target: { value: 'Rotate and extract text' } })
+    fireEvent.keyDown(editor, { key: 'Enter', ctrlKey: true })
+    await waitFor(() => expect(edit).toHaveBeenCalledWith(expect.objectContaining({
+      content: [image, { type: 'text', text: 'Rotate and extract text' }],
+    })))
+  })
   it('edits the latest uploaded-file message and keeps its original file card', async () => {
     const { edit } = mount({ content: [file, workspace, { type: 'text', text: 'Translate' }] })
     fireEvent.click(screen.getByRole('button', { name: 'Edit message' }))
@@ -76,7 +96,7 @@ describe('restored user message editing', () => {
     { key: 'a', ctrlKey: true },
     { key: 'a', metaKey: true },
     { key: 'z', ctrlKey: true },
-  ])('keeps native editing and focus inside the message for %j', keys => {
+  ])('keeps native editing and focus inside the message for %j', (keys) => {
     const { edit } = mount()
     fireEvent.click(screen.getByRole('button', { name: 'Edit message' }))
     const editor = screen.getByRole('textbox', { name: 'Edit message' })
@@ -98,7 +118,7 @@ describe('restored user message editing', () => {
     { key: 'Enter', metaKey: true, keyCode: 229 },
     { key: 'Escape', isComposing: true },
     { key: 'Enter', ctrlKey: true, repeat: true },
-  ])('keeps composing and repeated keys from sending or closing edits: %j', keys => {
+  ])('keeps composing and repeated keys from sending or closing edits: %j', (keys) => {
     const { edit } = mount()
     fireEvent.click(screen.getByRole('button', { name: 'Edit message' }))
     const editor = screen.getByRole('textbox', { name: 'Edit message' })

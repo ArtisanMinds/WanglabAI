@@ -142,6 +142,7 @@ async def test_real_handoff_normalizes_only_wire_copy_before_active_forward(monk
     monkeypatch.setattr(dsh_web, "_active_dsh_run_for_context", lambda *_: SimpleNamespace(id="run-a", model_id="nano", status="running"))
     forward = AsyncMock(return_value=dsh_web._rpc_ok("prompt-a", {"accepted": True}))
     monkeypatch.setattr(dsh_web, "_forward_active_dsh_prompt", forward)
+    monkeypatch.setattr(dsh_web, "_commit_native_prompt_images", AsyncMock(side_effect=lambda _r, _u, _c, _s, content: content))
     content = [image_part(heic_fixture(), mime)]
     original = copy.deepcopy(content)
     envelope = {"type": "client-request", "rpcId": "prompt-a", "method": "session.prompt", "payload": {

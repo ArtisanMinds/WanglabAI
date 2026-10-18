@@ -328,6 +328,9 @@ _draft_contexts: dict[tuple[str, str], dict[str, object]] = {}
 _workspace_rebind_locks: weakref.WeakValueDictionary[
     tuple[int, str, str], asyncio.Lock
 ] = weakref.WeakValueDictionary()
+_prompt_image_locks: weakref.WeakValueDictionary[
+    tuple[int, str, str], asyncio.Lock
+] = weakref.WeakValueDictionary()
 _workspace_archive_tasks: set[asyncio.Task] = set()
 _draft_cleanup_at = 0.0
 _TERMINAL_ATTACH_TIMEOUT_SECONDS = 20.0
@@ -727,6 +730,7 @@ async def close_dsh_web_proxy_sessions() -> None:
     _draft_materialization_locks.clear()
     _draft_contexts.clear()
     _workspace_rebind_locks.clear()
+    _prompt_image_locks.clear()
     _workspace_archive_tasks.clear()
     _draft_cleanup_at = 0.0
     for task in tasks:
@@ -4812,6 +4816,9 @@ async def _handoff_scoped_prompt(
             if retained_files
             else await _commit_native_prompt_files(request, user, context, requested_session, prompt_content)
         )
+        prompt_content = await _commit_native_prompt_images(
+            request, user, context, requested_session, prompt_content
+        )
     except HTTPException as error:
         return _rpc_error(rpc_id, code="session/attachment-invalid", message=str(error.detail),
             details={"reason": "FILE_NOT_STAGED"})
@@ -7236,6 +7243,87 @@ async def _proxy_native_file_upload(request, user, context):
         if staged is not None:
             await discard_attachment(staged["id"], user)
         raise
+
+
+async def _commit_native_prompt_images(request, user, context, session_id, content):
+    """Retain inline image bytes at the current Executor destination beside the visual input.
+
+    Original uploads are reused by owner, native session, name, media type, and
+    content identity across retries. Weak locks serialize admission within the
+    WebUI process; durable attachment destinations survive process restarts.
+    """
+    if not any(part["type"] == "image" for part in content):
+        return content
+    from io import BytesIO
+    from starlette.datastructures import Headers, UploadFile
+    from open_webui.routers.dsh_attachments import stage_attachment, commit_attachment, discard_attachment
+    from open_webui.models.files import File as FileRecord
+    from open_webui.internal.db import get_db
+
+    stage_request = Request({**request.scope, "query_string": b""})
+    output = []
+    for part in content:
+        if part["type"] != "image":
+            output.append(part)
+            continue
+        extension = {"image/png": ".png", "image/jpeg": ".jpg", "image/webp": ".webp", "image/gif": ".gif"}[part["mediaType"]]
+        name = os.path.basename((part.get("name") or "image" + extension).replace("\\", "/"))
+        name = "".join(character for character in name if ord(character) >= 32 and ord(character) != 127).strip()
+        try:
+            stem, suffix = os.path.splitext(name)
+            stem_budget = 255 - len(suffix.encode("utf-8"))
+            if stem_budget < 1:
+                raise HTTPException(400, "Invalid image filename")
+            name = stem.encode("utf-8")[:stem_budget].decode("utf-8", errors="ignore") + suffix
+        except UnicodeEncodeError as error:
+            raise HTTPException(400, "Invalid image filename") from error
+        if not _workspace_name_is_safe(name):
+            name = "image" + extension
+        data = base64.b64decode(part["data"], validate=True)
+        identity = hashlib.sha256(json.dumps(
+            [str(user.id), session_id, name, part["mediaType"], hashlib.sha256(data).hexdigest()],
+            ensure_ascii=True, separators=(",", ":"),
+        ).encode()).hexdigest()
+
+        def retained_id():
+            with get_db() as db:
+                record = db.query(FileRecord).filter(
+                    FileRecord.user_id == str(user.id),
+                    FileRecord.meta["data"]["native_prompt_image_identity"].as_string() == identity,
+                ).first()
+                return record.id if record is not None else None
+
+        def bind_original(file_id):
+            with get_db() as db:
+                record = db.query(FileRecord).filter_by(id=file_id, user_id=str(user.id)).with_for_update().one()
+                metadata = dict(record.meta)
+                metadata["data"] = {**metadata["data"], "native_prompt_image_identity": identity}
+                record.meta = metadata
+                db.commit()
+
+        lock_key = (id(asyncio.get_running_loop()), str(user.id), identity)
+        lock = _prompt_image_locks.setdefault(lock_key, asyncio.Lock())
+        async with lock:
+            file_id = await asyncio.to_thread(retained_id)
+            if file_id is None:
+                upload = UploadFile(BytesIO(data), size=len(data), filename=name,
+                    headers=Headers({"content-type": part["mediaType"]}))
+                try:
+                    staged = await stage_attachment(stage_request, upload, user)
+                finally:
+                    await upload.close()
+                file_id = staged["id"]
+                try:
+                    await asyncio.to_thread(bind_original, file_id)
+                except BaseException:
+                    await discard_attachment(file_id, user)
+                    raise
+            committed = await commit_attachment(request, context.chat_id, file_id, user)
+        output.append({**part, "name": name})
+        output.append({"type": "text", "text": "\n<wangh-workspace-file>" + json.dumps(
+            {"name": name, "path": committed["absolute_path"]}, ensure_ascii=False, separators=(",", ":"),
+        ) + "</wangh-workspace-file>\n"})
+    return output
 
 
 async def _commit_native_prompt_files(request, user, context, session_id, content):

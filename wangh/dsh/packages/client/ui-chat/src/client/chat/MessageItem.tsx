@@ -17,16 +17,17 @@ type PresentedAttachment =
   | { readonly type: 'image'; readonly image: MessageImageSource }
   | { readonly type: 'file'; readonly file: UserFile['attachment'] }
 
-/** Recognize only the host's standalone context block adjacent to its file. */
+/** Recognize only the host's standalone context block adjacent to its attachment. */
 export function isWorkspaceFileContext(block: unknown, previous: unknown): boolean {
   const text = (block as { type?: string; text?: unknown } | null)
   const file = (previous as { type?: string; attachment?: { name?: string } } | null)
-  if (text?.type !== 'text' || typeof text.text !== 'string' || file?.type !== 'file'
+  if (text?.type !== 'text' || typeof text.text !== 'string' || (file?.type !== 'file' && file?.type !== 'image')
     || typeof file.attachment?.name !== 'string') return false
   const match = /^\n<wangh-workspace-file>([^\n]*)<\/wangh-workspace-file>\n$/.exec(text.text)
-  if (match === null) return false
+  const context = match?.[1]
+  if (context === undefined) return false
   try {
-    const value = JSON.parse(match[1]!) as { name?: unknown; path?: unknown }
+    const value = JSON.parse(context) as { name?: unknown; path?: unknown }
     return value !== null && value.name === file.attachment.name && typeof value.path === 'string'
       && Object.keys(value).length === 2
   } catch { return false }
