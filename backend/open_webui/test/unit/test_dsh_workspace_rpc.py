@@ -1,14 +1,14 @@
 import asyncio
 import json
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, Mock
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 import pytest
 from fastapi import HTTPException
 from starlette.requests import ClientDisconnect, Request
 
-from open_webui.routers import dsh_web
+from open_webui.routers import agent_files, dsh_web
 from open_webui.utils.dsh_workspace_cache import WorkspaceListingCache
 
 
@@ -198,6 +198,8 @@ async def test_subdirectory_file_changes_use_project_relative_storage_paths(
     monkeypatch.setattr(dsh_web, "_terminal_http", AsyncMock(return_value=(200, b"{}")))
     ledger = MagicMock()
     monkeypatch.setattr(dsh_web, "StorageLedger", ledger)
+    relocate = Mock()
+    monkeypatch.setattr(agent_files, "move_file_locations", relocate)
     request = _json_request(
         {
             "path": "page.html",
@@ -216,10 +218,15 @@ async def test_subdirectory_file_changes_use_project_relative_storage_paths(
             assert (
                 ledger.move_prefix.call_args.kwargs["destination"] == "src/renamed.html"
             )
+            relocate.assert_called_once_with(
+                "user-a", "/home/user/workspace/.projects/7/src", "page.html",
+                "/home/user/workspace/.projects/7/src", "renamed.html",
+            )
         else:
             assert (
                 ledger.mark_deleted_prefix.call_args.kwargs["path"] == "src/page.html"
             )
+            relocate.assert_not_called()
 
 
 def _rpc_request(method: str, payload: dict, rpc_id: str = "rpc-a"):
@@ -592,6 +599,8 @@ async def test_workspace_entry_uses_authorized_executor_and_server_root(
     monkeypatch.setattr(dsh_web, "_resolve_scoped_surface_context", resolve)
     monkeypatch.setattr(dsh_web, "_resolve_terminal_target", target)
     monkeypatch.setattr(dsh_web, "_terminal_http", terminal)
+    relocate = Mock()
+    monkeypatch.setattr(agent_files, "move_file_locations", relocate)
     result = await dsh_web.change_dsh_chat_workspace_entry(
         _json_request(
             {
@@ -616,6 +625,30 @@ async def test_workspace_entry_uses_authorized_executor_and_server_root(
         payload.get("source", payload.get("path"))
         == context.workspace_root + "/report.txt"
     )
+    if action == "rename":
+        relocate.assert_called_once_with(
+            "user-a", context.workspace_root, "report.txt",
+            context.workspace_root, "result.txt",
+        )
+    else:
+        relocate.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_failed_workspace_rename_keeps_attachment_locations(monkeypatch):
+    context = _context()
+    relocate = Mock()
+    monkeypatch.setattr(agent_files, "move_file_locations", relocate)
+    monkeypatch.setattr(dsh_web, "_resolve_scoped_surface_context", AsyncMock(return_value=context))
+    monkeypatch.setattr(dsh_web, "_resolve_terminal_target", AsyncMock(return_value=_executor_target()))
+    monkeypatch.setattr(dsh_web, "_terminal_http", AsyncMock(return_value=(409, b'{"detail":"File already exists"}')))
+    with pytest.raises(HTTPException) as error:
+        await dsh_web.change_dsh_chat_workspace_entry(
+            _json_request({"path": "report.txt", "action": "rename", "name": "result.txt"}),
+            context.chat_id, _user(),
+        )
+    assert error.value.status_code == 409
+    relocate.assert_not_called()
 
 
 @pytest.mark.asyncio

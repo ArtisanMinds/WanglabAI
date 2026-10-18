@@ -3,6 +3,7 @@
 import hashlib
 import os
 import re
+import stat
 import time
 from functools import lru_cache
 from pathlib import PurePosixPath
@@ -54,6 +55,28 @@ def _original_digest(path: str, identity: tuple[int, ...]) -> str | None:
 
 def _stat_identity(info: os.stat_result) -> tuple[int, ...]:
     return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
+def retained_attachment_reference(record) -> dict | None:
+    """Read an admitted original identity, hashing legacy originals by revision."""
+    metadata = record.meta if isinstance(record.meta, dict) else {}
+    data = metadata.get("data") if isinstance(metadata.get("data"), dict) else {}
+    for key in ("native_file_ref", "original_file_ref"):
+        if (reference := native_file_reference(data.get(key))) is not None:
+            return reference
+    try:
+        info = os.stat(record.path)
+    except (OSError, TypeError):
+        return None
+    if not stat.S_ISREG(info.st_mode) or info.st_size != metadata.get("size"):
+        return None
+    digest_for_revision = (
+        _original_digest
+        if max(info.st_mtime_ns, info.st_ctime_ns) < time.time_ns() - 2_000_000_000
+        else _original_digest.__wrapped__
+    )
+    digest = digest_for_revision(record.path, _stat_identity(info))
+    return native_file_reference({"attachmentId": digest, "name": record.filename, "bytes": info.st_size})
 
 
 def lookup_owned_native_attachment_refs(user_id: str, refs: list[dict]) -> list[tuple[FileModel, dict]]:

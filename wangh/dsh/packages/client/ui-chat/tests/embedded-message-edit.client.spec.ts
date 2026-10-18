@@ -23,18 +23,15 @@ describe('embedded message edit route', () => {
   expect(fetch).toHaveBeenCalledTimes(1)
   expect(JSON.parse(String(fetch.mock.calls[0]![1]?.body))).toMatchObject({ content: [file, { type: 'text', text: 'Revised' }] })
  })
- it('does not submit after navigating away while image attachments are being read', async () => {
+ it('does not submit an image edit from a stale session', async () => {
   const session = setup()
-  vi.mocked(session.readAttachment).mockImplementation(async () => {
-   Object.assign(window, { __DSH_SESSION_ID__: 'another', __DSH_BASE_PATH__: '/api/v1/wanglab/dsh/chats/another' })
-   return { ok: true, value: { data: new Uint8Array([1]), attachment: { attachmentId: 'image-1', bytes: 1, width: 1, height: 1, mediaType: 'image/png' } } } as Awaited<ReturnType<SessionFace['readAttachment']>>
-  })
+  Object.assign(window, { __DSH_SESSION_ID__: 'another', __DSH_BASE_PATH__: '/api/v1/wanglab/dsh/chats/another' })
   const fetch = vi.fn()
   vi.stubGlobal('fetch', fetch)
-  await editEmbeddedMessage(session, message, 'Failed')
+  await expect(editEmbeddedMessage(session, message, 'Failed')).rejects.toThrow('Failed')
   expect(fetch).not.toHaveBeenCalled()
  })
- it('resubmits authorized image bytes and applies the returned host binding', async () => {
+ it('retains the complete image reference without downloading its normalized bytes', async () => {
   const session=setup(), bound=vi.fn()
   window.addEventListener('wangh:workspace-bound',bound,{once:true})
   const workspace={chatId:'chat-1',sessionId:'session-2',root:'/workspace'}
@@ -43,7 +40,8 @@ describe('embedded message edit route', () => {
   await editEmbeddedMessage(session,message,'Failed')
   const [url,options]=fetch.mock.calls[0] as unknown as [string,RequestInit]
   expect(url).toBe('/api/v1/wanglab/dsh/chats/chat-1/_wangh/edit')
-  expect(JSON.parse(String(options.body))).toMatchObject({beforeSeq:7,sessionId:'session-1',content:[{type:'image',data:'AQID',mediaType:'image/png'},{type:'text',text:'Revised'}]})
+  expect(JSON.parse(String(options.body))).toMatchObject({beforeSeq:7,sessionId:'session-1',content:message.content})
+  expect(session.readAttachment).not.toHaveBeenCalled()
   expect(bound).toHaveBeenCalled()
  })
  it('does not rebind when the session changed while the edit was in flight', async () => {

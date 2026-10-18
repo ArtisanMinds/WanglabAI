@@ -1,4 +1,5 @@
 from contextlib import nullcontext
+import hashlib
 from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace
@@ -37,6 +38,11 @@ def cache(monkeypatch, tmp_path):
 
     monkeypatch.setattr(dsh_attachments.Files, "insert_new_file", insert)
     monkeypatch.setattr(dsh_attachments.Files, "get_file_by_id_and_user_id", owned)
+    # These cases isolate composer streaming; checksum/RPC behavior is covered
+    # against a temporary filesystem in test_dsh_attachment_destination.py.
+    async def verified(_request, _user, _context, root, _record, destination):
+        return {**destination, "absolute_path": destination.get("absolute_path") or str(Path(root) / destination["path"])}
+    monkeypatch.setattr(dsh_attachments, "_verify_attachment_destination", verified)
     return user, records
 
 
@@ -54,6 +60,10 @@ async def test_staging_and_preview_do_not_bind_a_chat_or_executor(monkeypatch, c
     record = records[result["id"]]
     assert result["name"] == "report.html"
     assert Path(record.path).read_bytes() == b"<h1>Draft</h1>"
+    assert record.meta["data"]["original_file_ref"] == {
+        "attachmentId": "sha256:" + hashlib.sha256(b"<h1>Draft</h1>").hexdigest(),
+        "name": "report.html", "bytes": 14,
+    }
     preview = await dsh_attachments.preview_attachment(result["id"], user)
     assert preview == {"path": "report.html", "mediaType": "text/html", "encoding": "utf8", "content": "<h1>Draft</h1>", "size": 14}
     resolve.assert_not_called()

@@ -18,7 +18,7 @@ The live response clock reads the latest durable Turn in the timeline, including
 
 An embedded branch asks the host to open the persisted child chat, preserving its independent URL, title and Session binding. Repeated clicks share the pending fork, failures appear on the source composer, and switching away prevents a late fork result from navigating the new view. Message edits also discard submission or rebind work after a Session switch. Editing the latest user message preserves its stored file cards and text references; cancelling changes no transcript, and the host reuses each owned original when admitting the edited turn.
 
-The host's tool-only workspace path beside a matching uploaded file or image stays hidden from the transcript and editable text. Editing retains the image reference, while the host supplies its current readable path again at admission.
+The host's tool-only workspace path beside a matching uploaded file or image stays hidden from the transcript and editable text. Editing sends the complete image reference so the host can reuse the owned upload original across native normalization and editing forks, and supply its current readable path again at admission. Images without an exact original mapping, including older images, use authenticated attachment fallback.
 
 ## Table of Contents
 

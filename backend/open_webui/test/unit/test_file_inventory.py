@@ -142,7 +142,9 @@ def test_moving_files_preserves_all_chat_links_and_updates_only_moved_locations(
         image = db.get(File, "image")
         assert image.path == "/uploads/image"
         assert image.meta["workspace"] == image.meta["library"] == {"root": target, "path": "moved/image.png"}
-        assert image.meta["data"]["destinations"] == {f"original:{target}": {"path": "moved/image.png"}}
+        assert image.meta["data"]["destinations"] == {f"original:{target}": {
+            "path": "moved/image.png", "absolute_path": f"{target}/moved/image.png",
+        }}
         assert db.get(File, "other-owner").meta == metadata
         assert db.get(File, "sibling").meta["workspace"]["path"] == "src-other/image.png"
         related = agent_files._source_chats(SimpleNamespace(id="alice"), agent_files.WorkspaceScope("alice", None, None, target), "moved/image.png", None, set())

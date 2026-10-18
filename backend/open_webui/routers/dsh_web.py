@@ -23,7 +23,7 @@ import weakref
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
 from functools import lru_cache
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import AsyncIterator, Coroutine, Literal, Optional
 from urllib.parse import quote, urlencode, urlsplit
 
@@ -4004,7 +4004,7 @@ def _prompt_content(
             }
             name = part.get("name")
             if isinstance(name, str) and name.strip():
-                image["name"] = name.strip()[:255]
+                image["name"] = name.strip()
             normalized.append(image)
         elif kind == "file":
             receipt_id = part.get("receiptId")
@@ -4676,6 +4676,7 @@ async def _handoff_scoped_prompt(
     *,
     edit_before_seq: Optional[int] = None,
     retained_files: Optional[dict[str, dict]] = None,
+    retained_images: Optional[dict[int, str]] = None,
 ) -> Response:
     """Admit one native DSH prompt through WangH's durable AgentRun path."""
 
@@ -4817,7 +4818,8 @@ async def _handoff_scoped_prompt(
             else await _commit_native_prompt_files(request, user, context, requested_session, prompt_content)
         )
         prompt_content = await _commit_native_prompt_images(
-            request, user, context, requested_session, prompt_content
+            request, user, context, requested_session, prompt_content,
+            request_id=request_id, retained_images=retained_images,
         )
     except HTTPException as error:
         return _rpc_error(rpc_id, code="session/attachment-invalid", message=str(error.detail),
@@ -7245,7 +7247,51 @@ async def _proxy_native_file_upload(request, user, context):
         raise
 
 
-async def _commit_native_prompt_images(request, user, context, session_id, content):
+def _prompt_image_name(part):
+    extension = {"image/png": ".png", "image/jpeg": ".jpg", "image/webp": ".webp", "image/gif": ".gif"}[part["mediaType"]]
+    name = os.path.basename((part.get("name") or "image" + extension).replace("\\", "/"))
+    name = "".join(character for character in name if ord(character) >= 32 and ord(character) != 127).strip()
+    try:
+        stem, suffix = os.path.splitext(name)
+        stem_budget = 255 - len(suffix.encode("utf-8"))
+        if stem_budget < 1:
+            raise HTTPException(400, "Invalid image filename")
+        name = stem.encode("utf-8")[:stem_budget].decode("utf-8", errors="ignore") + suffix
+    except UnicodeEncodeError as error:
+        raise HTTPException(400, "Invalid image filename") from error
+    return name if _workspace_name_is_safe(name) else "image" + extension
+
+
+def _prompt_image_identity(user_id, session_id, part, data):
+    return hashlib.sha256(json.dumps(
+        [str(user_id), session_id, _prompt_image_name(part), part["mediaType"], hashlib.sha256(data).hexdigest()],
+        ensure_ascii=True, separators=(",", ":"),
+    ).encode()).hexdigest()
+
+
+def _prompt_image_source(chat_id, session_id, request_id, index):
+    return hashlib.sha256(json.dumps([chat_id, session_id, request_id, index], separators=(",", ":")).encode()).hexdigest()
+
+
+def _bind_prompt_image_source(user_id, file_id, source_key):
+    from open_webui.internal.db import get_db
+    from open_webui.models.files import File as FileRecord
+
+    with get_db() as db:
+        record = db.query(FileRecord).filter_by(id=file_id, user_id=str(user_id)).with_for_update().one()
+        metadata = dict(record.meta)
+        aliases = dict(metadata["data"].get("native_prompt_image_sources") or {})
+        aliases.pop(source_key, None)
+        aliases[source_key] = True
+        # Older occurrences can still use the authorized run or normalized fallback.
+        metadata["data"] = {**metadata["data"], "native_prompt_image_sources": dict(list(aliases.items())[-32:])}
+        record.meta = metadata
+        db.commit()
+
+
+async def _commit_native_prompt_images(
+    request, user, context, session_id, content, *, request_id=None, retained_images=None,
+):
     """Retain inline image bytes at the current Executor destination beside the visual input.
 
     Original uploads are reused by owner, native session, name, media type, and
@@ -7262,28 +7308,17 @@ async def _commit_native_prompt_images(request, user, context, session_id, conte
 
     stage_request = Request({**request.scope, "query_string": b""})
     output = []
+    image_index = 0
     for part in content:
         if part["type"] != "image":
             output.append(part)
             continue
-        extension = {"image/png": ".png", "image/jpeg": ".jpg", "image/webp": ".webp", "image/gif": ".gif"}[part["mediaType"]]
-        name = os.path.basename((part.get("name") or "image" + extension).replace("\\", "/"))
-        name = "".join(character for character in name if ord(character) >= 32 and ord(character) != 127).strip()
-        try:
-            stem, suffix = os.path.splitext(name)
-            stem_budget = 255 - len(suffix.encode("utf-8"))
-            if stem_budget < 1:
-                raise HTTPException(400, "Invalid image filename")
-            name = stem.encode("utf-8")[:stem_budget].decode("utf-8", errors="ignore") + suffix
-        except UnicodeEncodeError as error:
-            raise HTTPException(400, "Invalid image filename") from error
-        if not _workspace_name_is_safe(name):
-            name = "image" + extension
+        name = _prompt_image_name(part)
         data = base64.b64decode(part["data"], validate=True)
-        identity = hashlib.sha256(json.dumps(
-            [str(user.id), session_id, name, part["mediaType"], hashlib.sha256(data).hexdigest()],
-            ensure_ascii=True, separators=(",", ":"),
-        ).encode()).hexdigest()
+        identity = _prompt_image_identity(user.id, session_id, part, data)
+        retained = (retained_images or {}).get(image_index)
+        source_key = _prompt_image_source(context.chat_id, session_id, request_id, image_index) if request_id else None
+        image_index += 1
 
         def retained_id():
             with get_db() as db:
@@ -7304,7 +7339,7 @@ async def _commit_native_prompt_images(request, user, context, session_id, conte
         lock_key = (id(asyncio.get_running_loop()), str(user.id), identity)
         lock = _prompt_image_locks.setdefault(lock_key, asyncio.Lock())
         async with lock:
-            file_id = await asyncio.to_thread(retained_id)
+            file_id = retained or await asyncio.to_thread(retained_id)
             if file_id is None:
                 upload = UploadFile(BytesIO(data), size=len(data), filename=name,
                     headers=Headers({"content-type": part["mediaType"]}))
@@ -7319,6 +7354,8 @@ async def _commit_native_prompt_images(request, user, context, session_id, conte
                     await discard_attachment(file_id, user)
                     raise
             committed = await commit_attachment(request, context.chat_id, file_id, user)
+            if source_key is not None:
+                await asyncio.to_thread(_bind_prompt_image_source, user.id, file_id, source_key)
         output.append({**part, "name": name})
         output.append({"type": "text", "text": "\n<wangh-workspace-file>" + json.dumps(
             {"name": name, "path": committed["absolute_path"]}, ensure_ascii=False, separators=(",", ":"),
@@ -8319,6 +8356,160 @@ class DshMessageEdit(BaseModel):
     client_time_zone: Optional[str] = Field(default=None, alias="clientTimeZone")
 
 
+def _owned_edit_image_original(user, context, rpc_id, index, reference):
+    """Resolve server-recorded admission sources, never a browser path or file id."""
+    from open_webui.internal.db import get_db
+    from open_webui.models.files import File as FileRecord, FileModel
+    from open_webui.utils.agent_runtime import load_agent_run_payload
+
+    source_key = _prompt_image_source(context.chat_id, context.harness_session_id, rpc_id, index)
+    with get_db() as db:
+        rows = db.query(FileRecord).filter(
+            FileRecord.user_id == str(user.id),
+            FileRecord.meta["data"]["native_prompt_image_identity"].as_string().isnot(None),
+            FileRecord.meta["data"]["native_prompt_image_sources"][source_key].as_boolean().is_(True),
+        ).all()
+        records = [FileModel.model_validate(row) for row in rows]
+    if not records:
+        # Earlier deployments kept the exact admission input in this run, but
+        # did not yet bind normalized references to their upload originals.
+        run_id = _session_value(context.session, "current_run_id")
+        run = Agents.get_run(run_id, user_id=user.id) if run_id else None
+        if run is None or run.chat_id != context.chat_id or run.harness_session_id != context.harness_session_id:
+            return None
+        try:
+            payload = load_agent_run_payload(run.id)
+        except ValueError:
+            return None
+        native = payload.get("form_data", {}).get("dsh_prompt", {})
+        session_id = payload.get("metadata", {}).get("harness_session_id")
+        if native.get("requestId") != rpc_id or not isinstance(session_id, str):
+            return None
+        originals = [part for part in native.get("content", []) if part.get("type") == "image"]
+        if index >= len(originals):
+            return None
+        part = originals[index]
+        try:
+            identity = _prompt_image_identity(user.id, session_id, part,
+                base64.b64decode(part["data"], validate=True))
+        except (KeyError, ValueError, HTTPException):
+            return None
+        with get_db() as db:
+            rows = db.query(FileRecord).filter(
+                FileRecord.user_id == str(user.id),
+                FileRecord.meta["data"]["native_prompt_image_identity"].as_string() == identity,
+            ).all()
+            records = [FileModel.model_validate(row) for row in rows]
+    if len(records) != 1 or records[0].filename != reference.get("name"):
+        return None
+    record = records[0]
+    media_type = (record.meta or {}).get("content_type")
+    if media_type not in _DSH_IMAGE_MEDIA_TYPES:
+        return None
+    try:
+        with open(record.path, "rb") as source:
+            data = source.read(_DSH_MAX_IMAGE_BYTES + 1)
+    except OSError:
+        return None
+    if len(data) != (record.meta or {}).get("size") or len(data) > _DSH_MAX_IMAGE_BYTES:
+        return None
+    return record.id, {"type": "image", "mediaType": media_type,
+        "name": record.filename, "data": base64.b64encode(data).decode("ascii")}
+
+
+async def _retained_edit_images(request, user, context, before_seq, content):
+    """Keep authorized image originals across native normalization and forks."""
+    parts = [part for part in content if part.get("type") == "image"]
+    if not parts:
+        return content, {}
+    references = any("attachment" in part for part in parts)
+    if len(parts) > MAX_COMPOSER_FILES or any(
+        "attachment" in part and (set(part) != {"type", "attachment"} or not isinstance(part["attachment"], dict))
+        for part in parts
+    ):
+        raise HTTPException(400, "Invalid edited image")
+    target = await _resolve_target(request, user, context_id=context.terminal_context_id,
+        affinity_key=context.harness_session_id, agent_session=context.session)
+    try:
+        history = await _target_rpc(target, "session.history", {
+            "sessionId": context.harness_session_id, "beforeSeq": before_seq + 1, "maxMessages": 1,
+        }, rpc_id=f"image-edit-source:{uuid.uuid4().hex}")
+    except (aiohttp.ClientError, asyncio.TimeoutError, RuntimeError) as error:
+        if not references:
+            return content, {}
+        raise HTTPException(503, "The edited image is temporarily unavailable") from error
+    source = next((entry.get("event", {}) for entry in history.get("events", [])
+        if entry.get("event", {}).get("seq") == before_seq
+        and entry.get("event", {}).get("type") == "user/message"
+        and entry.get("event", {}).get("data", {}).get("source", {}).get("kind") == "user"), {})
+    data = source.get("data", {})
+    rpc_id = data.get("source", {}).get("rpcId")
+    images = [(index, part["attachment"]) for index, part in enumerate(
+        part for part in data.get("content", []) if part.get("type") == "image")]
+    output, retained, used = [], {}, set()
+    image_index = 0
+    for part in content:
+        if part.get("type") != "image":
+            output.append(part)
+            continue
+        matched = None
+        for index, ref in images:
+            if index in used:
+                continue
+            if "attachment" in part:
+                same = json.dumps(part["attachment"], sort_keys=True) == json.dumps(ref, sort_keys=True)
+            else:
+                # Old clients still send the authenticated normalized bytes.
+                try:
+                    raw = base64.b64decode(part.get("data", ""), validate=True)
+                    same = (ref.get("attachmentId") == "sha256:" + hashlib.sha256(raw).hexdigest()
+                        and ref.get("bytes") == len(raw) and ref.get("mediaType") == part.get("mediaType")
+                        and ref.get("name") == part.get("name"))
+                except (ValueError, TypeError):
+                    same = False
+            if same:
+                matched = index, ref
+                used.add(index)
+                break
+        if matched is None:
+            if "attachment" in part:
+                raise HTTPException(403, "Edited image is not referenced by this message")
+            output.append(part)
+        else:
+            index, ref = matched
+            original = await asyncio.to_thread(_owned_edit_image_original, user, context, rpc_id, index, ref) if rpc_id else None
+            if original is not None:
+                file_id, image = original
+                output.append(image)
+                retained[image_index] = file_id
+            elif "attachment" not in part:
+                output.append(part)
+            else:
+                # Historical images without an owned original retain normal
+                # authenticated attachment behavior, including openwebui ids.
+                try:
+                    result = await _target_rpc(target, "session.attachment", {
+                        "sessionId": context.harness_session_id, "attachmentId": ref["attachmentId"],
+                    }, rpc_id=f"image-edit-fallback:{uuid.uuid4().hex}")
+                except (aiohttp.ClientError, asyncio.TimeoutError, RuntimeError) as error:
+                    raise HTTPException(503, "The edited image is temporarily unavailable") from error
+                actual = result.get("attachment")
+                if not isinstance(actual, dict) or any(actual.get(key) != ref.get(key)
+                    for key in ("attachmentId", "mediaType", "bytes", "width", "height")):
+                    raise HTTPException(403, "Edited image reference changed")
+                try:
+                    raw = base64.b64decode(result["data"], validate=True)
+                except (KeyError, TypeError, ValueError) as error:
+                    raise HTTPException(502, "Edited image data is invalid") from error
+                if len(raw) != ref["bytes"] or (ref["attachmentId"].startswith("sha256:")
+                    and "sha256:" + hashlib.sha256(raw).hexdigest() != ref["attachmentId"]):
+                    raise HTTPException(502, "Edited image data changed")
+                output.append({"type": "image", "mediaType": ref["mediaType"], "data": result["data"],
+                    **({"name": ref["name"]} if "name" in ref else {})})
+        image_index += 1
+    return output, retained
+
+
 async def _retained_edit_content(user, content: list[dict]) -> tuple[list[dict], dict[str, dict]]:
     """Resolve edited file cards to owned originals without uploading new copies."""
     from open_webui.utils.dsh_file_attachments import lookup_owned_native_attachment_refs, native_file_reference
@@ -8434,6 +8625,9 @@ async def edit_dsh_chat_message(
         )
     try:
         content, retained_files = await _retained_edit_content(user, form.content)
+        content, retained_images = await _retained_edit_images(
+            request, user, context, form.before_seq, content
+        )
     except (HTTPException, ValueError) as error:
         return _rpc_error(
             form.request_id, code="session/attachment-invalid",
@@ -8458,6 +8652,7 @@ async def edit_dsh_chat_message(
         },
         edit_before_seq=form.before_seq,
         **({"retained_files": retained_files} if retained_files else {}),
+        **({"retained_images": retained_images} if retained_images else {}),
     )
     if response.status_code != 200:
         return response
@@ -8466,6 +8661,13 @@ async def edit_dsh_chat_message(
         return response
     updated = _resolve_chat_context(user, chat_id)
     _remember_dsh_session(context, updated.harness_session_id)
+    for index, file_id in retained_images.items():
+        try:
+            await asyncio.to_thread(_bind_prompt_image_source, user.id, file_id,
+                _prompt_image_source(chat_id, updated.harness_session_id, form.request_id, index))
+        except Exception:
+            # Admission already succeeded. A missing alias uses authorized recovery.
+            log.warning("Could not bind image source after accepted edit for chat %s", chat_id, exc_info=True)
     return {**envelope, "workspace": _workspace_binding_payload(user, updated)}
 
 
@@ -8901,6 +9103,17 @@ async def change_dsh_chat_workspace_entry(
                 ),
             )
             raise
+    if action == "rename":
+        from open_webui.routers.agent_files import move_file_locations
+
+        await asyncio.to_thread(
+            move_file_locations,
+            str(user.id),
+            resource.scope.root,
+            str(PurePosixPath(path).relative_to(resource.scope.root)),
+            resource.scope.root,
+            str(PurePosixPath(destination).relative_to(resource.scope.root)),
+        )
     _invalidate_workspace_listing(user, context)
     return {"path": destination or path, "action": action}
 

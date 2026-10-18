@@ -1215,7 +1215,10 @@ async def move_workspace_entry(
     }
 
 
-def _move_file_locations(user_id: str, source_root: str, source: str, target_root: str, destination: str) -> None:
+def move_file_locations(user_id: str, source_root: str, source: str, target_root: str, destination: str) -> None:
+    """Relocate owned file metadata after an authorized physical file/directory move."""
+    from open_webui.utils.dsh_file_attachments import committed_attachment_path
+
     old_path = PurePosixPath(source_root, source)
     new_path = PurePosixPath(target_root, destination)
 
@@ -1243,11 +1246,19 @@ def _move_file_locations(user_id: str, source_root: str, source: str, target_roo
             data = metadata.get("data") or {}
             destinations = dict(data.get("destinations") or {})
             for key, location in list(destinations.items()):
-                chat_id, _, root = key.partition(":")
-                path = relocated(root, location.get("path"))
-                if path is not None:
+                absolute = committed_attachment_path(key, location)
+                if absolute is not None and PurePosixPath(absolute).is_relative_to(old_path):
+                    moved = new_path / PurePosixPath(absolute).relative_to(old_path)
+                    path = str(moved.relative_to(target_root))
+                    # Folder receipts expose a UI alias as well as the physical
+                    # absolute path; preserve that alias on an in-folder rename.
+                    if source_root == target_root and str(location.get("path", "")).startswith(".folder-files/"):
+                        path = ".folder-files/" + path
+                    prefix = key.partition(":")[0]
                     del destinations[key]
-                    destinations[f"{chat_id}:{target_root}"] = {**location, "path": path}
+                    destinations[f"{prefix}:{target_root}"] = {
+                        **location, "path": path, "absolute_path": str(moved),
+                    }
                     changed = True
             if changed:
                 if destinations:
@@ -1255,6 +1266,10 @@ def _move_file_locations(user_id: str, source_root: str, source: str, target_roo
                 row.meta = metadata
                 row.updated_at = int(time.time())
         db.commit()
+
+
+# Keep the existing internal entry point for management moves and integrations.
+_move_file_locations = move_file_locations
 
 
 async def _move_stored_file(request: Request, user, target: WorkspaceScope, file_id: str, destination: str) -> dict:

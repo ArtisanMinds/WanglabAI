@@ -9,6 +9,7 @@ import shutil
 import tempfile
 import time
 import uuid
+from dataclasses import replace
 from pathlib import Path, PurePosixPath
 from urllib.parse import urlencode
 
@@ -25,6 +26,10 @@ from open_webui.config import UPLOAD_DIR
 from open_webui.internal.db import get_db
 from open_webui.models.files import File as FileRecord, FileForm, Files
 from open_webui.utils.auth import get_verified_user
+from open_webui.utils.agent_terminal import mint_executor_route_token
+from open_webui.utils.dsh_file_attachments import (
+    committed_attachment_path, native_file_reference, retained_attachment_reference,
+)
 from open_webui.utils.opened_file_response import OpenedFileResponse
 from open_webui.utils.upload_limits import (
     MAX_UPLOAD_BYTES, UPLOAD_TOO_LARGE, bounded_upload_request, validate_upload_headers,
@@ -96,6 +101,7 @@ async def stage_attachment(
             descriptor = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
             with os.fdopen(descriptor, "wb") as destination:
                 size = 0
+                digest = hashlib.sha256()
                 while chunk := file.file.read(1024 * 1024):
                     size += len(chunk)
                     if size > MAX_UPLOAD_BYTES:
@@ -103,12 +109,15 @@ async def stage_attachment(
                     if size > available:
                         raise HTTPException(status_code=507, detail="Insufficient storage space")
                     destination.write(chunk)
+                    digest.update(chunk)
             saved = Files.insert_new_file(str(user.id), FileForm(
                 id=attachment_id,
                 filename=filename,
                 path=str(path),
                 meta={"name": filename, "content_type": file.content_type, "size": size,
-                      "data": {_DRAFT_MARKER: True, "relative_path": relative_path}},
+                      "data": {_DRAFT_MARKER: True, "relative_path": relative_path,
+                               "original_file_ref": {"attachmentId": "sha256:" + digest.hexdigest(),
+                                                     "name": filename, "bytes": size}}},
             ))
             if saved is None:
                 raise HTTPException(status_code=500, detail="Attachment could not be saved")
@@ -283,6 +292,67 @@ async def discard_attachment(attachment_id: str, user=Depends(get_verified_user)
     return await asyncio.to_thread(discard)
 
 
+async def _verify_attachment_destination(request, user, context, destination_root, record, destination):
+    """Reuse a receipt only after the current owned Executor verifies its bytes.
+
+    An empty successful verification confirms a missing or changed copy. Route,
+    authorization and protocol failures must never trigger a replacement upload.
+    """
+    from open_webui.routers.dsh_web import (
+        _executor_workspace_read_with_route_retry, _resolve_terminal_target,
+        _terminal_auth_token, _terminal_http, _terminal_json_object, _terminal_session_id,
+    )
+
+    reference = await asyncio.to_thread(retained_attachment_reference, record)
+    if reference is None:
+        raise HTTPException(404, "Attachment original is unavailable")
+    absolute = committed_attachment_path(f"workspace:{destination_root}", destination)
+    if absolute is None or not PurePosixPath(absolute).is_relative_to(destination_root):
+        raise HTTPException(502, "Invalid attachment destination")
+    target = await _resolve_terminal_target(request, user, context_id=context.terminal_context_id)
+    if not target.direct:
+        raise HTTPException(503, "A direct workspace route is required")
+    terminal_id = _terminal_session_id(str(user.id), context.chat_id, destination_root)
+
+    async def verify(current_target):
+        if not current_target.direct:
+            raise HTTPException(503, "A direct workspace route is required")
+        capability = mint_executor_route_token(
+            _terminal_auth_token(current_target), run_id=f"workspace:{context.chat_id}",
+            session_id=context.harness_session_id, cwd=destination_root,
+            expires_at=int(time.time()) + 60, sandbox_mode="read-only",
+        )
+        scoped = replace(current_target, headers={"Authorization": f"Bearer {capability}"})
+        return await _terminal_http(
+            scoped, "POST", "executor/v1/fs", terminal_id,
+            payload={"action": "verifyAttachments", "files": [{**reference, "path": absolute}]},
+            max_response_bytes=8192,
+        )
+
+    try:
+        _, code, body = await _executor_workspace_read_with_route_retry(request, user, context, target, verify)
+    except (aiohttp.ClientError, asyncio.TimeoutError) as error:
+        raise HTTPException(503, "Attachment destination could not be verified") from error
+    if code != 200:
+        raise HTTPException(code if code in {401, 403, 429, 503, 504} else 502,
+                            "Attachment destination could not be verified")
+    payload = _terminal_json_object(body)
+    paths = payload.get("attachment_paths") if payload is not None else None
+    if paths == []:
+        return None
+    if not isinstance(paths, list) or len(paths) != 1 or not isinstance(paths[0], dict):
+        raise HTTPException(502, "Invalid attachment verification response")
+    verified = paths[0]
+    canonical = committed_attachment_path("", {"absolute_path": verified.get("path")})
+    if (
+        native_file_reference(verified) != reference
+        or verified.get("root") != destination_root
+        or canonical is None or not PurePosixPath(canonical).is_relative_to(destination_root)
+    ):
+        raise HTTPException(502, "Invalid attachment verification response")
+    return {**destination, "absolute_path": canonical}
+
+
 @router.post("/chats/{chat_id}/_wangh/attachments/{attachment_id}/commit")
 async def commit_attachment(
     request: Request,
@@ -290,7 +360,7 @@ async def commit_attachment(
     attachment_id: str,
     user=Depends(get_verified_user),
 ) -> dict:
-    """Copy into the send target once; retries reuse the recorded destination."""
+    """Copy into the send target; reuse only a checksum-verified destination."""
     from open_webui.routers.dsh_web import (
         _current_folder_file_scope,
         _resolve_scoped_surface_context,
@@ -318,37 +388,36 @@ async def commit_attachment(
         metadata = dict(record.meta)
         data = dict(metadata["data"])
         destinations = dict(data.get("destinations", {}))
-        if target_key in destinations:
-            if "absolute_path" not in destinations[target_key]:
-                destinations[target_key] = {**destinations[target_key], "absolute_path":
-                    str(PurePosixPath(destination_root) / destinations[target_key]["path"])}
-                data["destinations"] = destinations
-                metadata["data"] = data
-                record.meta = metadata
-                db.commit()
-            return destinations[target_key]
+        candidate = destinations.get(target_key)
         # Older receipts used the chat id even when two branches shared a cwd.
         # Reuse only a receipt whose physical destination is the same workspace.
-        for key, destination in destinations.items():
+        for key, destination in destinations.items() if candidate is None else ():
             if not isinstance(destination, dict):
                 continue
-            absolute = destination.get("absolute_path")
-            if (
-                isinstance(absolute, str)
-                and PurePosixPath(absolute).is_relative_to(destination_root)
-            ) or (absolute is None and key.endswith(f":{destination_root}") and folder is None):
-                if absolute is None:
-                    destination = {**destination, "absolute_path":
-                        str(PurePosixPath(destination_root) / destination["path"])}
-                destinations[target_key] = destination
+            absolute = committed_attachment_path(key, destination)
+            if absolute is not None and PurePosixPath(absolute).is_relative_to(destination_root):
+                candidate = {**destination, "absolute_path": absolute}
+                break
+        if candidate is not None:
+            verified = await _verify_attachment_destination(
+                request, user, context, destination_root, record, candidate,
+            )
+            if verified is not None:
+                if destinations.get(target_key) == verified:
+                    return verified
+                destinations[target_key] = verified
                 data["destinations"] = destinations
                 metadata["data"] = data
                 record.meta = metadata
                 db.commit()
-                return destination
+                return verified
         # Reuse the normal streamed upload and quota accounting. HTTPX only
         # encodes multipart here; no additional network client is opened.
-        with open(record.path, "rb") as source:
+        try:
+            source = open(record.path, "rb")
+        except FileNotFoundError as error:
+            raise HTTPException(404, "Attachment original is unavailable") from error
+        with source:
             encoded = httpx.Request(
                 "POST", "http://attachment.local/",
                 files={"file": (record.filename, source, metadata.get("content_type") or "application/octet-stream")},

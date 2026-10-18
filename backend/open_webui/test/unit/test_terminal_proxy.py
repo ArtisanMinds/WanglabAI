@@ -50,7 +50,16 @@ def _request(
     method: str = "GET",
     connections: list[dict] | None = None,
     query_string: bytes = b"",
+    body: bytes = b"",
 ) -> Request:
+    sent = False
+
+    async def receive():
+        nonlocal sent
+        chunk = b"" if sent else body
+        sent = True
+        return {"type": "http.request", "body": chunk, "more_body": False}
+
     return Request(
         {
             "type": "http",
@@ -70,7 +79,8 @@ def _request(
                     )
                 )
             ),
-        }
+        },
+        receive=receive,
     )
 
 
@@ -98,6 +108,7 @@ def test_removed_capability_paths_are_tombstoned_before_spa_fallback():
     for path in (
         "/api/v1/terminals",
         "/api/v1/terminals/terminal-a/files/list",
+        "/api/v1/terminals/terminal-a/files/write",
         "/api/v1/configs/terminal_servers",
         "/api/v1/configs/tool_servers/verify",
         "/api/v1/tools",
@@ -251,7 +262,10 @@ def test_non_agent_terminal_connection_is_never_proxied():
     upstream.assert_not_awaited()
 
 
-@pytest.mark.parametrize("path", ["api/v1/policies", "files/list/batch-extra", "files/list/batch/extra"])
+@pytest.mark.parametrize("path", [
+    "api/v1/policies", "files/list/batch-extra", "files/list/batch/extra",
+    "files/write/extra", "../files/write",
+])
 def test_disallowed_terminal_path_is_rejected_before_upstream_access(path):
     request = _request([], connections=[_agent_connection()])
 
@@ -271,17 +285,21 @@ def test_disallowed_terminal_path_is_rejected_before_upstream_access(path):
     upstream.assert_not_awaited()
 
 
-@pytest.mark.parametrize("method,path,query_string", [
-    ("GET", "files/list", b"directory=%2Fhome%2Fuser%2Fworkspace"),
-    ("POST", "files/list/batch", b""),
+@pytest.mark.parametrize("method,path,query_string,body", [
+    ("GET", "files/list", b"directory=%2Fhome%2Fuser%2Fworkspace", b""),
+    ("POST", "files/list/batch", b"", b'{"directories":[]}'),
+    ("POST", "files/write", b"", b'{"path":"/home/user/workspace/notes.txt","content":"edited text"}'),
 ])
-def test_allowlisted_workspace_request_uses_internal_agent_route_and_key(method, path, query_string):
+def test_allowlisted_workspace_request_uses_internal_agent_route_and_key(method, path, query_string, body):
     connection = _agent_connection()
     request = _request(
-        [(b"x-user-id", b"forged-user")],
+        [(b"x-user-id", b"forged-user"), (b"x-workspace-id", b"forged-workspace"),
+         (b"authorization", b"Bearer browser-token"), (b"cookie", b"session=browser-cookie"),
+         (b"content-type", b"application/json")],
         method=method,
         connections=[connection],
         query_string=query_string,
+        body=body,
     )
     upstream_response = SimpleNamespace(
         status=200,
@@ -294,12 +312,9 @@ def test_allowlisted_workspace_request_uses_internal_agent_route_and_key(method,
     class AgentTerminalPolicyError(RuntimeError):
         pass
 
-    async def ensure_agent_terminal_policy(_connection):
-        return None
-
     agent_terminal = types.ModuleType("open_webui.utils.agent_terminal")
     agent_terminal.AgentTerminalPolicyError = AgentTerminalPolicyError
-    agent_terminal.ensure_agent_terminal_policy = ensure_agent_terminal_policy
+    agent_terminal.ensure_agent_terminal_policy = AsyncMock()
     agent_workspace = types.ModuleType("open_webui.utils.agent_workspace")
     agent_workspace.agent_terminal_base_url = lambda _connection: "http://agent.internal"
     agent_workspace.workspace_headers = lambda *_args, **_kwargs: {
@@ -318,11 +333,15 @@ def test_allowlisted_workspace_request_uses_internal_agent_route_and_key(method,
         "_get_terminal_http_session",
         new=AsyncMock(return_value=session),
     ):
-        response = asyncio.run(
-            terminals.proxy_terminal(
+        async def forward():
+            response = await terminals.proxy_terminal(
                 "terminal-a", path, request, SimpleNamespace(id="user-a")
             )
-        )
+            streamed = session.request.await_args.kwargs["data"]
+            forwarded = b"".join([chunk async for chunk in streamed]) if streamed is not None else b""
+            return response, forwarded
+
+        response, forwarded_body = asyncio.run(forward())
 
     assert response.status_code == 200
     session.request.assert_awaited_once()
@@ -334,6 +353,13 @@ def test_allowlisted_workspace_request_uses_internal_agent_route_and_key(method,
     assert kwargs["url"] == expected_url
     assert kwargs["headers"]["Authorization"] == "Bearer private-terminal-key"
     assert kwargs["headers"]["X-User-Id"] == "derived-user"
+    assert kwargs["headers"]["X-Workspace-Id"] == "derived-workspace"
+    assert kwargs["headers"]["content-type"] == "application/json"
+    assert "cookie" not in kwargs["headers"] and kwargs["cookies"] == {}
+    assert "authorization" not in kwargs["headers"]
+    assert "x-user-id" not in kwargs["headers"] and "x-workspace-id" not in kwargs["headers"]
+    assert forwarded_body == body
+    agent_terminal.ensure_agent_terminal_policy.assert_awaited_once_with(connection)
 
 
 async def _empty_chunks():
