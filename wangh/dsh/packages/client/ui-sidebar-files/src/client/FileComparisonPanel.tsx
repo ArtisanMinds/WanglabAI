@@ -1,9 +1,23 @@
 import { useEffect, useId, useRef, useState } from 'react'
-import { Button, Menu, PathLabel, IconChevronDownOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives'
+import { Button, Menu, PathLabel, Tooltip, IconChevronDownOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives'
+import { pathPartsOf } from '@deepseek-ai/dsh-util-workspace-path'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
 import type { CompareWorkspaceFiles, FileComparison } from './file-comparison.ts'
 import type { FileChoice } from './file-change-paths.ts'
 import css from './FileReview.module.css'
+
+/** Let the prefix ellipsize to its available width while the filename suffix stays visible. */
+function pathLabel(path: string) {
+  const chars = Array.from(path)
+  const name = pathPartsOf(path).name
+  const dot = name.lastIndexOf('.')
+  const extensionLength = dot > 0 ? Array.from(name.slice(dot)).length : 0
+  const tail = Math.max(8, extensionLength)
+  return <span className={css.comparisonPath} aria-label={path}>
+    <span className={css.pathPrefix} aria-hidden="true">{chars.slice(0, -tail).join('')}</span>
+    <PathLabel path={chars.slice(-tail).join('')} className={css.pathSuffix} aria-hidden="true" />
+  </span>
+}
 
 /**
  * Compare current-folder selections; changing a selection or leaving cancels its request.
@@ -60,20 +74,24 @@ export function FileComparisonPanel({ compareFiles, files, currentPath, t }: {
           <Menu portal autoFocus listClassName={css.fileMenu} open={picker === field} onClose={() => { setPicker(null) }}
             selectedId={selected?.path}
             items={files.length === 0 ? [{ id: 'empty', label: t('file.noComparisonFiles'), disabled: true }]
-              : files.map(file => ({ id: file.path, label: <PathLabel path={file.label} /> }))}
+              : files.map(file => ({ id: file.path, hint: file.label,
+                label: pathLabel(file.label) }))}
             onSelect={(path) => {
               changed()
               if (field === 'original') setOriginal(path)
               else setRevised(path)
               setPicker(null)
             }}
-            anchor={<Button variant="outline" className={css.filePicker}
-              data-file-comparison-picker={field} aria-labelledby={`${fieldId}-${field} ${fieldId}-${field}-value`}
-              aria-haspopup="menu" aria-expanded={picker === field}
-              onClick={() => { setPicker(value => value === field ? null : field) }}>
-              <span id={`${fieldId}-${field}-value`}><PathLabel path={selected?.label ?? t('file.chooseFile')} /></span>
-              <IconChevronDownOutlineRegular />
-            </Button>} />
+            anchor={<Tooltip label={selected?.label ?? ''} disabled={selected === undefined} portal side="top">
+              <Button variant="outline" className={css.filePicker}
+                data-file-comparison-picker={field} aria-labelledby={`${fieldId}-${field} ${fieldId}-${field}-value`}
+                aria-haspopup="menu" aria-expanded={picker === field}
+                onClick={() => { setPicker(value => value === field ? null : field) }}>
+                <span id={`${fieldId}-${field}-value`} aria-label={selected?.label}>
+                  {selected === undefined ? t('file.chooseFile') : pathLabel(selected.label)}
+                </span>
+                <IconChevronDownOutlineRegular />
+              </Button></Tooltip>} />
         </div>
       })}
       <label className={css.whitespace}><input type="checkbox" checked={ignoreWhitespace} onChange={(event) => {
@@ -86,8 +104,13 @@ export function FileComparisonPanel({ compareFiles, files, currentPath, t }: {
     {busy && <p role="status">{t('file.comparing')}</p>}
     {error !== null && <p className={css.error} role="alert">{error}</p>}
     {result !== null && <>
-      <div className={css.resultSummary}>{originalFile?.label} → {revisedFile?.label}
-        <span>+{result.additions} −{result.deletions}</span></div>
+      <div className={css.resultSummary}>
+        <Tooltip label={`${originalFile?.label ?? ''} → ${revisedFile?.label ?? ''}`} portal side="top">
+          <span className={css.resultPaths} role="group" tabIndex={0} aria-label={`${originalFile?.label ?? ''} → ${revisedFile?.label ?? ''}`}>
+            {pathLabel(originalFile?.label ?? '')} → {pathLabel(revisedFile?.label ?? '')}
+          </span>
+        </Tooltip>
+        <span className={css.resultCounts}>+{result.additions} −{result.deletions}</span></div>
       {(result.original.notices.length > 0 || result.revised.notices.length > 0) && <p className={css.notice}>{t('file.compareTextOnly')}</p>}
       {hunks.length === 0 && <p>{t('file.compareIdentical')}</p>}
       <div className={css.diff} tabIndex={0} aria-label={t('file.compare')}>

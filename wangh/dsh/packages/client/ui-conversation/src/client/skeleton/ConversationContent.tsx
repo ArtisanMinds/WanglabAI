@@ -57,12 +57,19 @@ export function ConversationContent(props: ConversationContentProps) {
     seatObserver.current = null
     const scroller = seat?.parentElement ?? null
     if (seat === null || scroller === null) return
+    let publishedSeatHeight: number | undefined
+    let publishedViewportHeight: number | undefined
     seatObserver.current = new ResizeObserver(() => {
-      scroller.style.setProperty('--dsh-composer-height', `${seat.offsetHeight}px`)
-      scroller.style.setProperty(
-        '--dsh-conversation-viewport-height',
-        `${scroller.clientHeight}px`,
-      )
+      const seatHeight = seat.offsetHeight
+      const viewportHeight = scroller.clientHeight
+      if (seatHeight !== publishedSeatHeight) {
+        scroller.style.setProperty('--dsh-composer-height', `${seatHeight}px`)
+        publishedSeatHeight = seatHeight
+      }
+      if (viewportHeight !== publishedViewportHeight) {
+        scroller.style.setProperty('--dsh-conversation-viewport-height', `${viewportHeight}px`)
+        publishedViewportHeight = viewportHeight
+      }
     })
     seatObserver.current.observe(seat)
     seatObserver.current.observe(scroller)

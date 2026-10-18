@@ -6,8 +6,12 @@ export function ConversationWidthControls({ container }: ConversationWidthContro
   useLayoutEffect(() => {
     if (container === null) return
     const target = container.parentElement ?? container
+    let publishedWidth: number | undefined
     const publishWidth = (): void => {
-      target.style.setProperty('--dsh-conversation-column-width', `${container.offsetWidth}px`)
+      const width = container.offsetWidth
+      if (width === publishedWidth) return
+      target.style.setProperty('--dsh-conversation-column-width', `${width}px`)
+      publishedWidth = width
     }
     const observer = new ResizeObserver(publishWidth)
     observer.observe(container)

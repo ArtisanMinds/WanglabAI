@@ -28,10 +28,14 @@
 .filePicker > span { overflow: hidden; min-width: 0; }
 .filePicker > svg { flex: none; }
 .fileMenu { max-width: min(360px, calc(100vw - 24px)); }
+.comparisonPath { display: flex; flex: 1 1 auto; min-width: 0; overflow: hidden; white-space: nowrap; }
+.pathPrefix { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.pathSuffix { flex: none; }
 .compareForm .whitespace { display: flex; align-items: center; font-size: 12px; }
 .compareForm button { justify-self: end; }
 .resultSummary { display: flex; flex-wrap: wrap; gap: 12px; margin-block: 14px 8px; }
-.resultSummary span { margin-inline-start: auto; font-variant-numeric: tabular-nums; }
+.resultPaths { display: flex; align-items: center; gap: 4px; min-width: 0; max-width: 100%; }
+.resultCounts { margin-inline-start: auto; font-variant-numeric: tabular-nums; }
 .notice { color: var(--dsw-alias-label-tertiary); font-size: 12px; line-height: 1.6; }
 .error { color: var(--dsw-alias-state-error-primary); overflow-wrap: anywhere; }
 .diff { overflow: auto; max-height: 55vh; border-radius: var(--dsw-radius-md); border: 0.5px solid var(--dsw-alias-border-l2); }

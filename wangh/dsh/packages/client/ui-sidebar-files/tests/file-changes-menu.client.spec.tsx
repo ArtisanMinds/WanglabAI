@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 import { makeTranslate } from '@deepseek-ai/dsh-client-test-runtime'
 import { FileChangesMenu } from '../src/client/FileChangesMenu.tsx'
@@ -139,16 +139,16 @@ it('shows only current-folder choices across a different native cwd and sends or
   expect(view.container.textContent).not.toContain('home/user')
   fireEvent.click(view.getByRole('tab', { name: en['file.compare'] }))
   fireEvent.click(view.container.querySelector('[data-file-comparison-picker="revised"]')!)
-  expect(view.getAllByRole('menuitem').map(item => item.textContent)).toEqual(['patent/draft/report.md', 'patent/review/report.md'])
+  expect(view.getAllByRole('menuitem').map(item => item.textContent)).toEqual(['draft/report.md', 'review/report.md'])
   expect(view.baseElement.innerHTML).not.toMatch(/home\/user|00000000|internal-chat-id|another-uuid/u)
-  fireEvent.click(view.getByRole('menuitem', { name: 'patent/review/report.md' }))
+  fireEvent.click(view.getByRole('menuitem', { name: 'review/report.md' }))
   view.rerender(<FileChangesMenu {...props} workspace={{ ...workspace, label: 'patent-renamed' }} />)
-  expect(view.container.querySelector('[data-file-comparison-picker="original"]')?.textContent).toBe('patent-renamed/draft/report.md')
-  expect(view.container.querySelector('[data-file-comparison-picker="revised"]')?.textContent).toBe('patent-renamed/review/report.md')
+  expect(view.container.querySelector('[data-file-comparison-picker="original"]')?.textContent).toBe('draft/report.md')
+  expect(view.container.querySelector('[data-file-comparison-picker="revised"]')?.textContent).toBe('review/report.md')
   fireEvent.click(view.getByRole('button', { name: en['file.compare'] }))
   await waitFor(() => { expect(view.getByText(en['file.compareIdentical'])).toBeTruthy() })
   expect(compareFiles).toHaveBeenCalledWith(original, revised, false, expect.any(AbortSignal))
-  expect(view.container.textContent).toContain('patent-renamed/draft/report.md → patent-renamed/review/report.md')
+  expect(view.container.textContent).toContain('draft/report.md → review/report.md')
   expect(view.container.innerHTML).not.toMatch(/home\/user|00000000|internal-chat-id|another-uuid/u)
 })
 
@@ -164,5 +164,50 @@ it('leaves unknown out-of-scope history unselected instead of matching its filen
   expect(view.container.querySelector('[data-file-comparison-picker="original"]')?.textContent).toBe(en['file.chooseFile'])
   expect(view.getByRole('button', { name: en['file.compare'] }).hasAttribute('disabled')).toBe(true)
   fireEvent.click(view.container.querySelector('[data-file-comparison-picker="original"]')!)
-  expect(view.getAllByRole('menuitem').map(item => item.textContent)).toEqual(['patent/report.md'])
+  expect(view.getAllByRole('menuitem').map(item => item.textContent)).toEqual(['report.md'])
+})
+
+it.each([zh, en])('retains complete relative long names for selection, menu and result access and tooltips', async (dictionary) => {
+  const name = '基于局部引导采样的机械臂避障轨迹生成方法_交底书原稿😀.md'
+  const original = `/folder/draft/${name}`
+  const revised = `/folder/review/${name}`
+  const changes: WorkspaceEdit[] = [{ id: 'long', time: 1, path: original }]
+  const bound: FilesTabState = { ...state, levels: {
+    '/work': { kind: 'ready', level: { truncated: false, entries: [
+      { name: 'draft', type: 'directory', path: '.folder-files/draft' },
+      { name: 'review', type: 'directory', path: '.folder-files/review' },
+    ] } },
+    '/work/.folder-files/review': { kind: 'ready', level: { truncated: false, entries: [
+      { name, type: 'file', path: `.folder-files/review/${name}`, absolute_path: revised },
+    ] } },
+  } }
+  const compareFiles = vi.fn(async () => ({ original: { name: original, notices: [] }, revised: { name: revised, notices: [] },
+    additions: 0, deletions: 0, hunks: [] }))
+  const view = render(<FileChangesMenu useFileChanges={select => select(changes)} state={bound} embedded
+    workspace={{ root: '/work', label: 'patent', folderId: 'folder', folderRoot: '/folder', scope: 'scope' }}
+    compareFiles={compareFiles} openFile={vi.fn()} back={vi.fn()} t={makeTranslate(dictionary)} />)
+  fireEvent.click(view.getByRole('tab', { name: dictionary['file.compare'] }))
+  const originalPicker = view.getByRole('button', { name: `${dictionary['file.original']} draft/${name}` })
+  expect(originalPicker.textContent).toBe(`draft/${name}`)
+  fireEvent.mouseEnter(originalPicker)
+  expect(view.baseElement.querySelector('[role="tooltip"]')?.textContent).toBe(`draft/${name}`)
+  fireEvent.mouseLeave(originalPicker)
+  fireEvent.click(view.container.querySelector('[data-file-comparison-picker="revised"]')!)
+  const option = view.getByRole('menuitem', { name: `review/${name}` })
+  expect(option.getAttribute('aria-description')).toBe(`review/${name}`)
+  fireEvent.keyDown(option, { key: 'ArrowDown' })
+  expect(document.activeElement).toBe(option)
+  expect(view.baseElement.querySelector('[role="tooltip"]')?.textContent).toBe(`review/${name}`)
+  fireEvent.click(option)
+  expect(view.getByRole('button', { name: `${dictionary['file.revised']} review/${name}` })).toBeTruthy()
+  fireEvent.click(view.getByRole('button', { name: dictionary['file.compare'] }))
+  await waitFor(() => { expect(view.getByText(dictionary['file.compareIdentical'])).toBeTruthy() })
+  expect(compareFiles).toHaveBeenCalledWith(original, revised, false, expect.any(AbortSignal))
+  const summary = view.getByRole('group', { name: `draft/${name} → review/${name}` })
+  expect(summary.tabIndex).toBe(0)
+  fireEvent.keyDown(document.body, { key: 'Tab' })
+  act(() => { summary.focus() })
+  expect(view.baseElement.querySelector('[role="tooltip"]')?.textContent).toBe(`draft/${name} → review/${name}`)
+  expect(view.container.textContent).not.toContain('patent/')
+  expect(view.container.innerHTML).not.toMatch(/\/folder\/|�/u)
 })

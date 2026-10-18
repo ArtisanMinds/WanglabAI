@@ -801,6 +801,67 @@ describe('ConversationRoot resident composer', () => {
     expect(root.style.getPropertyValue('--dsh-chat-user-width')).toBe('')
   })
 
+  it('publishes width only when the measured column changes and disconnects on unmount', () => {
+    const b = mount(sessionSnapshotOf())
+    const content = b.view.container.querySelector('[data-conversation-content]') as HTMLElement
+    const root = content.parentElement as HTMLElement
+    let width = 1200
+    Object.defineProperty(content, 'offsetWidth', { get: () => width, configurable: true })
+    const publish = vi.spyOn(root.style, 'setProperty')
+    act(() => { fireResize(content); fireResize(content) })
+    expect(publish.mock.calls.filter(([key]) => key === '--dsh-conversation-column-width')).toEqual([
+      ['--dsh-conversation-column-width', '1200px'],
+    ])
+    width = 748
+    act(() => { fireResize(content) })
+    expect(root.style.getPropertyValue('--dsh-conversation-column-width')).toBe('748px')
+    b.view.unmount()
+    publish.mockClear()
+    fireResize(content)
+    expect(publish).not.toHaveBeenCalled()
+  })
+
+  it('reads composer and scrollport dimensions before writing and skips unchanged heights', () => {
+    const b = mount(sessionSnapshotOf())
+    const seat = b.view.container.querySelector('[data-composer-seat]') as HTMLElement
+    const scroller = seat.parentElement as HTMLElement
+    const operations: string[] = []
+    let seatHeight = 180
+    let viewportHeight = 720
+    Object.defineProperty(seat, 'offsetHeight', {
+      get: () => { operations.push('read-seat'); return seatHeight }, configurable: true,
+    })
+    Object.defineProperty(scroller, 'clientHeight', {
+      get: () => { operations.push('read-viewport'); return viewportHeight }, configurable: true,
+    })
+    const setProperty = scroller.style.setProperty.bind(scroller.style)
+    vi.spyOn(scroller.style, 'setProperty').mockImplementation((key, value, priority) => {
+      operations.push(key)
+      setProperty(key, value, priority)
+    })
+    act(() => { fireResize(seat) })
+    expect(operations).toEqual([
+      'read-seat', 'read-viewport', '--dsh-composer-height', '--dsh-conversation-viewport-height',
+    ])
+    operations.length = 0
+    act(() => { fireResize(scroller) })
+    expect(operations).toEqual(['read-seat', 'read-viewport'])
+    seatHeight = 240
+    operations.length = 0
+    act(() => { fireResize(seat) })
+    expect(operations).toEqual(['read-seat', 'read-viewport', '--dsh-composer-height'])
+    expect(scroller.style.getPropertyValue('--dsh-composer-height')).toBe('240px')
+    viewportHeight = 600
+    operations.length = 0
+    act(() => { fireResize(scroller) })
+    expect(operations).toEqual(['read-seat', 'read-viewport', '--dsh-conversation-viewport-height'])
+    expect(scroller.style.getPropertyValue('--dsh-conversation-viewport-height')).toBe('600px')
+    b.view.unmount()
+    operations.length = 0
+    fireResize(scroller)
+    expect(operations).toEqual([])
+  })
+
   it('keeps General settings as the width control without a second drag preference', () => {
     localStorage.setItem('dsh.conversation.contentWidth', '970')
     const b = mount(sessionSnapshotOf())

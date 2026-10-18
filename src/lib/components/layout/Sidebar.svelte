@@ -185,10 +185,10 @@
 			showFolders = true;
 			const folder = folders[res.id] ?? res;
 			selectedFolder.set(folder);
-			window.dispatchEvent(new CustomEvent('wangh:folder-selected', {
-				detail: { folderId: folder.id, folder }
+			const unhandled = window.dispatchEvent(new CustomEvent('wangh:folder-selected', {
+				detail: { folderId: folder.id, folder }, cancelable: true
 			}));
-			if (window.location.pathname !== '/') await goto('/');
+			if (unhandled && window.location.pathname !== '/') await goto('/');
 			if ($mobile) showSidebar.set(false);
 			return true;
 		}

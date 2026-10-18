@@ -36,7 +36,7 @@ const internal = /(?:^|\/)(?:\.folders?(?:\/|$)|\.wangh(?:\/|$)|\.conversation-f
  * @param state - current tree cache, rooted at the immutable Session cwd.
  * @param sharedLabel - localized fallback for records without a known directory title.
  * @param context - existing host binding and localized root title; no catalog requests are made.
- * @returns display labels and choices whose values retain their original addresses.
+ * @returns history labels and folder-relative choices retaining their original addresses.
  */
 export function fileChangePaths(state: FilesTabState, sharedLabel: string, context?: {
   embedded: boolean
@@ -65,6 +65,11 @@ export function fileChangePaths(state: FilesTabState, sharedLabel: string, conte
     // An unknown source has no confirmed title or folder-relative directory.
     return joined(sharedLabel, pathPartsOf(normalized).name)
   }
+  const choiceLabelFor = (path: string): string => {
+    const label = labelFor(path)
+    return embedded && rootLabel !== '' && match(normalizedChangePath(root, path)) !== undefined
+      && label.startsWith(`${rootLabel}/`) ? label.slice(rootLabel.length + 1) : label
+  }
   const identity = (path: string): string => {
     const normalized = normalizedChangePath(root, path)
     const alias = match(normalized)
@@ -89,14 +94,16 @@ export function fileChangePaths(state: FilesTabState, sharedLabel: string, conte
     const canonical = original ?? identity(path)
     add({ path, label, identity: canonical, ...(entry.type === 'file' ? { exact: true } : {}) })
     if (original !== undefined) add({ path: original, label, identity: canonical, ...(entry.type === 'file' ? { exact: true } : {}) })
-    if (entry.type === 'file') available.push({ path: entry.absolute_path ?? entryPath(state.root, parent, entry), label })
+    if (entry.type === 'file') available.push({
+      path: entry.absolute_path ?? entryPath(state.root, parent, entry), label: choiceLabelFor(path),
+    })
   }
   return { labelFor, choices: (currentPath) => {
     const choices = [...available]
     if (currentPath !== undefined && match(normalizedChangePath(root, currentPath)) !== undefined) {
       const currentIdentity = identity(currentPath)
       const index = choices.findIndex(choice => identity(choice.path) === currentIdentity)
-      const choice = { path: currentPath, label: labelFor(currentPath) }
+      const choice = { path: currentPath, label: choiceLabelFor(currentPath) }
       if (index < 0) choices.unshift(choice)
       else choices[index] = choice
     }

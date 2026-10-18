@@ -461,11 +461,12 @@ it('uses host folder roots for history and comparison labels when cwd differs an
     expect(view.getByRole('button', { name: 'patent/report.md' })).toBeTruthy()
     expect(view.getByRole('region', { name: zh['file.changes'] }).innerHTML).not.toMatch(/home\/user|00000000|native-chat-id/u)
     fireEvent.click(view.getByRole('tab', { name: zh['file.compare'] }))
-    expect(view.container.querySelector('[data-file-comparison-picker="original"]')?.textContent).toBe('patent/report.md')
+    expect(view.container.querySelector('[data-file-comparison-picker="original"]')?.textContent).toBe('report.md')
     act(() => { window.dispatchEvent(new MessageEvent('message', { origin: window.location.origin, source: window.parent,
       data: { type: 'wangh:dsh:folder-catalog', chatId: 'chat', sessionId: SESSION,
         folders: [{ id: 'folder', name: 'patent-renamed' }] } })) })
-    expect(view.container.querySelector('[data-file-comparison-picker="original"]')?.textContent).toBe('patent-renamed/report.md')
+    expect(view.container.querySelector('[data-file-comparison-picker="original"]')?.textContent).toBe('report.md')
+    expect(view.container.querySelector('[data-files-path]')?.textContent).toBe('patent-renamed')
     expect(labels.getSnapshot().bySession[SESSION]?.folderRoot).toBe(folderRoot)
   } finally { await ctx.fiber.dispose() }
 })

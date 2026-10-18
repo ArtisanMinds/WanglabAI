@@ -208,12 +208,17 @@
 	}
 
 	async function selectFolder(event: Event) {
-		const folder = (event as CustomEvent).detail?.folder ?? $selectedFolder;
+		const detail = (event as CustomEvent).detail;
+		const folder = detail?.folder ?? $selectedFolder;
 		if (!wanghFolderIdFromFolder(folder)) return;
-		if ($chatId) {
+		// Keep folder browsing on the resident conversation instead of routing home.
+		event.preventDefault();
+		if (detail?.newChat === true) {
+			selectedFolder.set(folder);
 			await initNewChat({ fresh: true });
 			return;
 		}
+		if ($chatId) return;
 		if (!target) { await initNewChat(); return; }
 		await workspaceSelection.select({ projectId: wanghProjectIdFromFolder(folder), folderId: wanghFolderIdFromFolder(folder) });
 	}
@@ -252,7 +257,7 @@
 	function folderDeleted(event: Event) {
 		const folderId = (event as CustomEvent<{ folderId?: unknown }>).detail?.folderId;
 		if (typeof folderId !== 'string' ||
-			(target?.folderId !== folderId && $selectedFolder?.id !== folderId)) return;
+			(target ? target.folderId : $selectedFolder?.id) !== folderId) return;
 		selectedFolder.set(null);
 		pendingPanel = null;
 		surface?.resetWorkspace();

@@ -70,17 +70,17 @@
 	$: childFolders = Object.values(folders).filter((folder) => folder.parent_id === folderId).sort((a, b) => a.name.localeCompare(b.name, $i18n.language, { numeric: true }));
 	$: visibleChats = withChatRecency(withLocatedChat(chats ?? [], locatedChat?.folder_id === folderId && !locatedChat.pinned && !locatedChat.archived ? locatedChat : null).filter(chat => !$pendingChatActions.has(chat.id)), $chatUpdatedAtUpdates);
 
-	const selectFolder = async () => {
+	const selectFolder = async ({ newChat = false } = {}) => {
 		const folder = folders[folderId];
 		if (!folder) return;
 
 		selectedFolder.set(folder);
-		window.dispatchEvent(
-			new CustomEvent('wangh:folder-selected', { detail: { folderId: folder.id, folder } })
+		const unhandled = window.dispatchEvent(
+			new CustomEvent('wangh:folder-selected', { detail: { folderId: folder.id, folder, newChat }, cancelable: true })
 		);
-		if ($page.url.pathname !== '/') await goto('/');
+		if (unhandled && $page.url.pathname !== '/') await goto('/');
 
-		if ($mobile) showSidebar.set(!$showSidebar);
+		if ($mobile) showSidebar.set(false);
 	};
 
 	const sortFolderChats = (items) =>
@@ -594,7 +594,7 @@
 						onExport={() => {
 							exportHandler();
 						}}
-						onNewChat={selectFolder}
+						onNewChat={() => selectFolder({ newChat: true })}
 					>
 						<div class="p-1 hover:bg-gray-200 dark:hover:bg-gray-850 rounded-lg touch-auto">
 							<EllipsisHorizontal className="size-4" strokeWidth="2.5" />
