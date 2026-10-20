@@ -137,7 +137,9 @@ export class TokenMeter extends Service {
    *
    * `requestHeader` replaces the latest logged envelope for pressure and node
    * pricing; the node set always describes the current session surface. Every
-   * call clones those positional nodes, so measurement is O(surface).
+   * call clones those positional nodes, so measurement is O(surface). Native
+   * checkpoints restored for another route are expanded in both the current
+   * surface and its usage anchor before comparing signed deltas.
    *
    * @param session - session to replay through its current durable tail.
    * @param requestHeader - optional effective request envelope replacing the latest logged header.
@@ -150,37 +152,40 @@ export class TokenMeter extends Service {
       : canonicalHeader(requestHeader)
     const pricing = this._routeImagePricing(header)
     const fileText = this._fileRequestText()
-    let restored = false
-    const nodes = header === undefined ? state.surface : state.surface.map(node => {
-      const event = session.eventAt(node.seq)
-      const message = event === undefined ? null : session.deriveEventMessage(event)
-      if (message === null || !message.content.some(block => block.type === 'native-context')) return node
-      const resolved = session.resolveNativeContext([message], {
-        ...header.config,
-        replayIdentity: this.ctx.get('llm')?.nativeReplayIdentity(header.config.provider, header.config.model),
+    const replayNodes = (nodes: readonly MeterSurfaceNode[]): readonly MeterSurfaceNode[] => {
+      if (header === undefined) return nodes
+      return nodes.map((node) => {
+        // Existing Session history read; migration deferred.
+        // oxlint-disable-next-line typescript/no-deprecated
+        const event = session.eventAt(node.seq)
+        const message = event === undefined ? null : session.deriveEventMessage(event)
+        if (message === null || !message.content.some(block => block.type === 'native-context')) return node
+        const resolved = session.resolveNativeContext([message], {
+          ...header.config,
+          replayIdentity: this.ctx.get('llm')?.nativeReplayIdentity(header.config.provider, header.config.model),
+        })
+        if (resolved.length === 1 && resolved[0] === message) return node
+        const originals = resolved.map(item => analyzeNode(node.seq, item))
+        return {
+          seq: node.seq,
+          heuristicTokens: originals.reduce((sum, item) => sum + item.heuristicTokens, 0),
+          imageStructuralTokens: originals.reduce((sum, item) => sum + item.imageStructuralTokens, 0),
+          fileStructuralTokens: originals.reduce((sum, item) => sum + item.fileStructuralTokens, 0),
+          images: originals.flatMap(item => item.images),
+          files: originals.flatMap(item => item.files),
+        }
       })
-      if (resolved.length === 1 && resolved[0] === message) return node
-      restored = true
-      const originals = resolved.map(item => analyzeNode(node.seq, item))
-      return {
-        seq: node.seq,
-        heuristicTokens: originals.reduce((sum, item) => sum + item.heuristicTokens, 0),
-        imageStructuralTokens: originals.reduce((sum, item) => sum + item.imageStructuralTokens, 0),
-        fileStructuralTokens: originals.reduce((sum, item) => sum + item.fileStructuralTokens, 0),
-        images: originals.flatMap(item => item.images),
-        files: originals.flatMap(item => item.files),
-      }
-    })
-    const surface = priceSurface(nodes, pricing, fileText)
+    }
+    const surface = priceSurface(replayNodes(state.surface), pricing, fileText)
     const anchor = state.anchor
 
     let baseline: TokenMeasurementBaseline
     let surfaceDeltaTokens: number
-    if (!restored && anchor !== undefined && optionalHeaderEquals(anchor.header, header)) {
+    if (anchor !== undefined && optionalHeaderEquals(anchor.header, header)) {
       // Matching headers share one route, so the anchored snapshot reprices
       // under the same pricing as the current surface and the signed delta
       // compares like with like.
-      const anchorSurfaceTokens = priceSurface(anchor.nodes, pricing, fileText).surfaceTokens
+      const anchorSurfaceTokens = priceSurface(replayNodes(anchor.nodes), pricing, fileText).surfaceTokens
         + anchor.assistantTokens
       const estimatedAnchorTokens = estimateToolsTokens(header) + anchorSurfaceTokens
       const usage = anchor.usage

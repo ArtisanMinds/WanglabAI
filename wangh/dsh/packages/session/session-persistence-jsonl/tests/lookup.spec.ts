@@ -1,7 +1,7 @@
 import { Context } from '@deepseek-ai/cordis'
 import { SessionId } from '@deepseek-ai/dsh-session'
 import JsonlSessionPersistence from '@deepseek-ai/dsh-session-persistence-jsonl'
-import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, mkdir, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { scheduler } from 'node:timers/promises'
@@ -18,6 +18,8 @@ const discoveryProbe = vi.hoisted(() => ({
   release: undefined as (() => void) | undefined,
   failurePath: undefined as string | undefined,
   failure: undefined as Error | undefined,
+  reads: [] as string[],
+  stats: [] as string[],
 }))
 
 vi.mock('node:fs/promises', async (importOriginal) => {
@@ -26,6 +28,7 @@ vi.mock('node:fs/promises', async (importOriginal) => {
     ...actual,
     readdir: (async (...args: Parameters<typeof actual.readdir>) => {
       const path = String(args[0])
+      discoveryProbe.reads.push(path)
       if (!discoveryProbe.paths.has(path)) return actual.readdir(...args)
       discoveryProbe.active += 1
       discoveryProbe.starts += 1
@@ -40,6 +43,10 @@ vi.mock('node:fs/promises', async (importOriginal) => {
         discoveryProbe.active -= 1
       }
     }) as typeof actual.readdir,
+    stat: ((...args: Parameters<typeof actual.stat>) => {
+      discoveryProbe.stats.push(String(args[0]))
+      return actual.stat(...args)
+    }) as typeof actual.stat,
   }
 })
 
@@ -71,12 +78,12 @@ beforeEach(async () => {
   await ctx.plugin(JsonlSessionPersistence, { root, compression: 'none', lookupConcurrency: 2 })
   // Complete the existing encoding admission before measuring targeted lookup scheduling.
   expect((await ctx.sessionPersistence.stat(id))?.header.id).toBe(id)
-  discoveryProbe.paths = new Set(projects.flatMap(project => [
-    join(project, encodeSegment(id)), join(project, encodeSegment(missing)),
-  ]))
+  discoveryProbe.paths = new Set(projects)
   discoveryProbe.active = 0
   discoveryProbe.peak = 0
   discoveryProbe.starts = 0
+  discoveryProbe.reads = []
+  discoveryProbe.stats = []
 })
 
 afterEach(async () => {
@@ -117,7 +124,8 @@ describe('bounded project lookup', () => {
       discoveryProbe.release?.()
       expect((await observed)?.header.id).toBe(id)
       expect(discoveryProbe.peak).toBe(3)
-      expect(discoveryProbe.starts).toBe(projects.length)
+      // Fresh encoding admission and the subsequent lookup each visit every project.
+      expect(discoveryProbe.starts).toBe(projects.length * 2)
     } finally {
       discoveryProbe.release?.()
       await fresh.fiber.dispose()
@@ -160,7 +168,7 @@ describe('bounded project lookup', () => {
   it('propagates filesystem failure, drains sibling reads, and permits a later retry', async () => {
     pauseDiscovery()
     const reason = Object.assign(new Error('directory read failed'), { code: 'EIO' })
-    discoveryProbe.failurePath = join(projects[0]!, encodeSegment(id))
+    discoveryProbe.failurePath = projects[0]!
     discoveryProbe.failure = reason
     const observed = ctx.sessionPersistence.stat(id)
     const rejected = expect(observed).rejects.toBe(reason)
@@ -175,6 +183,28 @@ describe('bounded project lookup', () => {
   it('detects a duplicate added after a previous successful lookup', async () => {
     await store('/p7')
     await expect(ctx.sessionPersistence.stat(id)).rejects.toThrow(/appears in multiple project directories/)
+  })
+
+  it('does not probe absent Session directories or flat artifacts in unmatched projects', async () => {
+    expect(await ctx.sessionPersistence.stat(missing)).toBeUndefined()
+    expect(discoveryProbe.reads).toHaveLength(projects.length + 1)
+    expect(new Set(discoveryProbe.reads)).toEqual(new Set([root, ...projects]))
+    expect(discoveryProbe.stats).toEqual([])
+  })
+
+  it('observes a newly published generation and removal after previous lookups', async () => {
+    const path = logPath(root, '/p0', id, 'none')
+    await rm(path)
+    expect(await ctx.sessionPersistence.stat(id)).toBeUndefined()
+    await writeFile(path, JSON.stringify({ ...toHeaderLine(meta(id, '/p0')), createdAt: 42 }) + '\n')
+    expect((await ctx.sessionPersistence.stat(id))?.header.createdAt).toBe(42)
+    await rm(dirname(path), { recursive: true })
+    expect(await ctx.sessionPersistence.stat(id)).toBeUndefined()
+  })
+
+  it('keeps a dangling legacy symlink equivalent to an absent legacy artifact', async () => {
+    await symlink(join(projects[7]!, 'absent-target'), join(projects[7]!, encodeSegment(id) + '.jsonl'))
+    expect((await ctx.sessionPersistence.stat(id))?.header.id).toBe(id)
   })
 
   it('rejects a legacy artifact added after a previous successful lookup', async () => {

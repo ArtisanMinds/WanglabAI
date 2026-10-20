@@ -3,8 +3,77 @@ from decimal import Decimal
 from types import SimpleNamespace
 
 import pytest
+from sqlalchemy.exc import OperationalError
 
+from open_webui.models.agents import AgentRunNotFound
 from open_webui.routers import agents as agents_router
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("request_id", [None, "late-request"])
+async def test_removed_run_receipt_does_not_wake_reconciliation_or_charge(monkeypatch, request_id):
+    calls = []
+
+    def removed(**receipt):
+        calls.append(receipt)
+        raise AgentRunNotFound("Agent run not found")
+
+    monkeypatch.setattr(agents_router.Agents, "record_usage", removed)
+    monkeypatch.setattr(agents_router, "_wake_pending_relay_reconcile",
+                        lambda: pytest.fail("removed receipt must not wake reconciliation"))
+    monkeypatch.setattr(agents_router, "_settle_relay_credit",
+                        lambda **_kwargs: pytest.fail("removed receipt must not charge"))
+    with pytest.raises(AgentRunNotFound, match="Agent run not found"):
+        await agents_router._record_relay_usage(
+            run=SimpleNamespace(id="removed-run", model_id="model", protocol="openai-completions"),
+            user_id="owner", raw_usage={"output_tokens": 7},
+            provider_response_id="response", request_hash="hash",
+            provider_request_id=request_id, billing_base_url="https://gateway.test/v1",
+            credit_user=SimpleNamespace(id="owner"), credit_model_id="model", credit_api_path="/relay",
+        )
+    assert len(calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_early_request_receipt_for_removed_run_fails_before_forwarding(monkeypatch):
+    request = SimpleNamespace(state=SimpleNamespace())
+    upstream = SimpleNamespace(
+        status=200, headers={agents_router.NEW_API_REQUEST_ID_HEADER: "early-request"},
+    )
+
+    def removed(**_receipt):
+        raise AgentRunNotFound("Agent run not found")
+
+    monkeypatch.setattr(agents_router.Agents, "record_usage", removed)
+    monkeypatch.setattr(agents_router, "_wake_pending_relay_reconcile",
+                        lambda: pytest.fail("removed receipt must not wake reconciliation"))
+    with pytest.raises(AgentRunNotFound, match="Agent run not found"):
+        await agents_router._remember_relay_request(
+            request, upstream,
+            run=SimpleNamespace(id="removed-run", model_id="model", protocol="openai-completions"),
+            user=SimpleNamespace(id="owner"), base_url="https://gateway.test/v1",
+            model_id="model", api_path="/relay", request_purpose=None,
+        )
+    assert request.state.new_api_request_id == "early-request"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", [
+    ValueError("Agent run not found"),
+    OperationalError("statement", {}, RuntimeError("database unavailable")),
+])
+async def test_receipt_owner_and_database_failures_still_propagate(monkeypatch, failure):
+    def fail(**_receipt):
+        raise failure
+
+    monkeypatch.setattr(agents_router.Agents, "record_usage", fail)
+    with pytest.raises(type(failure)) as raised:
+        await agents_router._record_relay_usage(
+            run=SimpleNamespace(id="existing-run", model_id="model", protocol="openai-completions"),
+            user_id="owner", raw_usage={"output_tokens": 7},
+            provider_response_id="response", request_hash="hash",
+        )
+    assert raised.value is failure
 
 
 def test_native_relay_payloads_preserve_dsh_protocol_fields():

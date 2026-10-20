@@ -5,7 +5,11 @@ import css from './MessageItem.module.css'
 
 export function CompactionProgress({ t }: { t: ChatViewSlotProps['t'] }) {
   return <div className={css.compactionProgress} role="status" data-state="running">
-    <IconCompactOutlineRegular />
-    <span>{t('message.compaction.running')}</span>
+    <span className={css.compactionLeading} aria-hidden data-compaction-icon="context">
+      <IconCompactOutlineRegular size={14} />
+    </span>
+    <span>{t('message.compaction.running')}<span className={css.compactionDots} aria-hidden="true">
+      <span>.</span><span className={css.compactionSecondDot}>.</span><span className={css.compactionThirdDot}>.</span>
+    </span></span>
   </div>
 }

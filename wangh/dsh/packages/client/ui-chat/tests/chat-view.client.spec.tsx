@@ -4150,8 +4150,9 @@ describe('ChatView', () => {
     })
     const h = makeHarness({ nodes: [running] })
     const view = render(<h.ChatView {...h.props} />)
-    expect(view.getByText('正在压缩…')).toBeTruthy()
+    expect(view.getByText(zh['message.compaction.running'])).toBeTruthy()
     expect(view.container.querySelector('[data-state="running"]')).not.toBeNull()
+    expect(view.getByRole('status').querySelector('[data-compaction-icon="context"] svg')).not.toBeNull()
 
     act(() => {
       h.setChat({
@@ -4166,7 +4167,7 @@ describe('ChatView', () => {
       })
     })
 
-    expect(view.queryByText('正在压缩…')).toBeNull()
+    expect(view.queryByText(zh['message.compaction.running'])).toBeNull()
     expect(view.queryByText('上下文已压缩')).toBeNull()
     expect(view.getByText('已压缩 16 条历史记录（约 11309 tokens）')).toBeTruthy()
     const row = view.getByRole('button', { name: /压缩上下文/ })

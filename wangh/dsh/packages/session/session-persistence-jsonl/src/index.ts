@@ -1581,11 +1581,23 @@ class JsonlSessionPersistence extends SessionPersistence {
 
   /** Find the unique authoritative generation for an id across project directories. */
   private async findLog(id: SessionId, signal?: AbortSignal): Promise<ResolvedJsonlGeneration | undefined> {
+    const encoded = encodeSegment(id)
+    const legacyNames = new Set([`${encoded}.jsonl`, `${encoded}.jsonl.zstd`])
     const matches = (await this.scanProjects(signal, async (project, discoverySignal) => {
       discoverySignal.throwIfAborted()
-      await this.rejectLegacyFlatArtifact(project, id, discoverySignal)
+      let entries: Dirent[]
+      try {
+        entries = await readdir(project, { withFileTypes: true })
+      } catch (error) {
+        if (isENOENT(error)) return undefined
+        throw error
+      }
       discoverySignal.throwIfAborted()
-      return this.resolveGenerationInDirectory(join(project, encodeSegment(id)), discoverySignal)
+      if (entries.some(entry => legacyNames.has(entry.name))) {
+        await this.rejectLegacyFlatArtifact(project, id, discoverySignal)
+      }
+      if (!entries.some(entry => entry.name === encoded)) return undefined
+      return this.resolveGenerationInDirectory(join(project, encoded), discoverySignal)
     })).filter((selected): selected is ResolvedJsonlGeneration => selected !== undefined)
     if (matches.length > 1) {
       throw new Error(`duplicate JSONL session id "${id}" appears in multiple project directories`)

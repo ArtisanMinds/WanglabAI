@@ -5,6 +5,7 @@ import type { Api, Context as PiContext, Model } from '@earendil-works/pi-ai'
 import { EventSourceParserStream } from 'eventsource-parser/stream'
 import { LlmError, nativeContextHasPendingToolCalls } from '@deepseek-ai/dsh-llm'
 import type { GenerateOptions, NativeContextBlock, StreamChunk, TokenUsage } from '@deepseek-ai/dsh-llm'
+import { estimateNativeContextTokens } from './native-context-tokens.ts'
 
 function record(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -77,6 +78,8 @@ function count(value: unknown): number | undefined {
 }
 
 const serverCompactionUnsupportedPatterns = [
+  /compaction_trigger.{0,100}(?:not support(?:ed)?|unsupported|not implemented|unrecognized|unknown|invalid|not allowed)/i,
+  /(?:not support(?:ed)?|unsupported|not implemented|unrecognized|unknown|invalid|not allowed).{0,100}compaction_trigger/i,
   /context[_ -]?management.{0,100}(?:not support(?:ed)?|unsupported|not implemented|unrecognized|unknown|not allowed)/i,
   /(?:not support(?:ed)?|unsupported|not implemented|unrecognized|unknown|not allowed).{0,100}context[_ -]?management/i,
   /compact[_ -]?threshold.{0,100}(?:not support(?:ed)?|unsupported|not implemented|unrecognized|unknown|not allowed)/i,
@@ -150,9 +153,9 @@ function compactionProgress(event: Record<string, unknown>): boolean {
 }
 
 /**
- * Force one server-side checkpoint through the ordinary Responses endpoint.
- * DSH decides when to compact using the model's configured pressure threshold;
- * 1,000 is only the provider's minimum legal trigger for this dedicated call.
+ * Request a standalone checkpoint using Codex's Responses compaction trigger.
+ * Automatic context management may compact and then continue generation; the
+ * explicit trigger finishes at the checkpoint without sampling a normal reply.
  */
 export async function* compactResponses(
   model: Model<Api>, context: PiContext, options: GenerateOptions,
@@ -163,16 +166,19 @@ export async function* compactResponses(
   if (!supportsNativeCompaction(model, model.id)) throw new LlmError('This model route does not support native compaction', 'NATIVE_COMPACTION_UNSUPPORTED')
   const transcript = normalizeContext(context)
   const instructions = getCurrentSystemPrompt(transcript.messages)
-  const payload = apply({
+  const replayed = apply({
     model: model.id,
     input: convertResponsesMessages(model, transcript, new Set(['openai', 'openai-codex', model.provider]), { includeSystemPrompt: false }),
     ...instructions.length === 0 ? {} : { instructions },
     store: false,
     stream: true,
     tool_choice: 'none',
-    max_output_tokens: 16,
-    context_management: [{ type: 'compaction', compact_threshold: 1000 }],
   })
+  if (!record(replayed) || !Array.isArray(replayed.input)) {
+    throw new LlmError('Native compaction requires a Responses input array', 'UNSUPPORTED_CONTENT')
+  }
+  const input: unknown[] = replayed.input
+  const payload = { ...replayed, input: [...input, { type: 'compaction_trigger' }] }
   const endpoint = new URL(model.baseUrl)
   endpoint.pathname = `${endpoint.pathname.replace(/\/+$/, '')}/responses`
   const response = await fetch(endpoint, {
@@ -225,8 +231,7 @@ export async function* compactResponses(
     ...replayIdentity === undefined ? {} : { replayIdentity },
     ...options.sessionId === undefined ? {} : { sessionId: String(options.sessionId) },
     output,
-    // The output allowance prices generated text, not necessarily the opaque window.
-    tokens: Math.max(outputTokens ?? 0, Math.ceil(JSON.stringify(output).length / 3)),
+    tokens: estimateNativeContextTokens(output),
   }
   yield { type: 'block-start', index: 0, blockType: block.type }
   yield { type: 'block-end', index: 0, block }

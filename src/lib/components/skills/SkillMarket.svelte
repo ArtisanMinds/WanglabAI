@@ -54,6 +54,7 @@
 		official: DocumentPage,
 		article: ChatBubbleOval,
 		charts: ChartBar,
+		video: Camera,
 		drama: Camera,
 		report: DocumentChartBar
 	};

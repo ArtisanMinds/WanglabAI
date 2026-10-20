@@ -48,6 +48,48 @@
   padding: 2px 0;
 }
 
+.compactionProgress {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  padding: 2px 0;
+  color: var(--dsw-alias-label-secondary);
+  font-size: var(--dsh-content-font-size-secondary, 13px);
+  line-height: calc(24px + var(--dsh-content-font-delta, 0px));
+}
+
+.compactionDots {
+  display: inline-block;
+  width: 1em;
+  white-space: nowrap;
+  text-align: left;
+}
+
+.compactionSecondDot {
+  animation: compaction-second-dot 1.5s step-end infinite;
+}
+
+.compactionThirdDot {
+  animation: compaction-third-dot 1.5s step-end infinite;
+}
+
+@keyframes compaction-second-dot {
+  0%, 33.32% { opacity: 0; }
+  33.33%, 100% { opacity: 1; }
+}
+
+@keyframes compaction-third-dot {
+  0%, 66.65% { opacity: 0; }
+  66.66%, 100% { opacity: 1; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .compactionSecondDot,
+  .compactionThirdDot {
+    animation: none;
+  }
+}
+
 /* Compaction marker: one 24px row with a context icon at rest and a
    hover/focus disclosure for the summary body. */
 .compactionRow {

@@ -6,13 +6,16 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import Loader from '@deepseek-ai/cordis-plugin-loader'
 import Include from '@deepseek-ai/cordis-plugin-include'
-import LlmRuntime from '@deepseek-ai/dsh-llm'
-import SessionStore from '@deepseek-ai/dsh-session'
+import LlmRuntime, { LlmAdapter, createAssistantMessage, createUserMessage } from '@deepseek-ai/dsh-llm'
+import type { GenerateOptions, LlmResolvedModelInfo, StreamChunk } from '@deepseek-ai/dsh-llm'
+import SessionStore, { Session, SessionId } from '@deepseek-ai/dsh-session'
+import { agentEvents, installModelSelection, type Agent } from '@deepseek-ai/dsh-agent'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import TokenMeter from '@deepseek-ai/dsh-token-meter'
 import BasicCompactionEngine from '@deepseek-ai/dsh-compaction-basic'
 import { resolveCompactSpec, resolveTargetPolicy } from '../src/config.ts'
 import ToolResultPruner from '@deepseek-ai/dsh-compaction-tool-result-pruner'
+import { checkpoint } from './checkpoint-fixture.ts'
 
 let root: string | undefined
 let context: Context | undefined
@@ -57,7 +60,62 @@ async function loadYaml(lines: readonly string[]): Promise<Context> {
 }
 
 describe('real Loader composition', () => {
-  it.each(['minimal', 'standard'])('bounds the shipped %s summary and tail without selecting another model', async preset => {
+  it('automatically summarizes restored native history using current routing and reported pressure', async () => {
+    const loaded = await loadYaml([
+      "- name: '@deepseek-ai/dsh-llm'", "- name: '@deepseek-ai/dsh-session'",
+      "- name: '@deepseek-ai/dsh-session-projection'", "- name: '@deepseek-ai/dsh-token-meter'",
+      "- name: '@deepseek-ai/dsh-compaction-basic'", '  config:',
+      '    headroomTokens: 16384', '    maxTokens: 16384', '    retainTokens: 20000',
+    ])
+    const calls: GenerateOptions[] = []
+    class SummaryProvider extends LlmAdapter {
+      override resolveModel(provider: string, model: string): Promise<LlmResolvedModelInfo> {
+        return Promise.resolve({ provider, id: model, name: model,
+          context: { contextWindow: 256000, compactionThresholdTokens: 220000 }, maxOutputTokens: 16384 })
+      }
+      override async * stream(options: GenerateOptions): AsyncIterable<StreamChunk> {
+        calls.push(options)
+        yield { type: 'block-start', index: 0, blockType: 'text' }
+        yield { type: 'block-end', index: 0, block: { type: 'text', text: checkpoint } }
+        yield { type: 'finish', reason: { kind: 'stop' } }
+      }
+    }
+    loaded.llm.registerAdapter(['current-run'], new SummaryProvider())
+    const session = Session.create(SessionId('loader-restored-history'))
+    session.append('turn/start', { turn: 1 })
+    const original = session.append('user/message', createUserMessage({
+      content: [{ type: 'text', text: 'recorded detail '.repeat(2700) }], source: { kind: 'user' },
+    }), { surfaceOp: 'append' })
+    session.append('user/message', createUserMessage({ source: { kind: 'user' },
+      content: [{ type: 'native-context', protocol: 'openai-responses', provider: 'old-native', model: 'old-model',
+        output: [{ type: 'compaction', encrypted_content: 'fixture' }], tokens: 100 }],
+    }), { surfaceOp: { op: 'replace', startSeq: original.seq, endSeq: original.seq }, sourceEventSeqs: [original.seq] })
+    session.append('user/message', createUserMessage({
+      content: [{ type: 'text', text: 'recent detail '.repeat(650) }], source: { kind: 'user' },
+    }), { surfaceOp: 'append' })
+    session.append('step/start', { turn: 1, step: 1 })
+    session.append('request/header', { header: { config: { provider: 'retired-run', model: 'text-model' } }, reason: 'initial' })
+    session.append('assistant/message', { turn: 1, step: 1, stream: [],
+      message: createAssistantMessage({ content: [], source: { provider: 'retired-run', model: 'text-model' } }),
+      usage: { inputTokens: 228000, outputTokens: 1 },
+    }, { surfaceOp: 'append' })
+    session.append('step/end', { turn: 1, step: 1 })
+    session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
+    session.append('turn/start', { turn: 2 })
+    const owner = { ctx: loaded, session, options: { provider: 'current-run', model: 'text-model' } } as Agent
+    installModelSelection(loaded, { current: { provider: 'current-run', model: 'text-model' }, assembled: undefined })
+    expect(loaded.tokenMeter.measure(session)).toMatchObject({ baseline: { kind: 'usage' }, totalTokens: 228001 })
+    await agentEvents(loaded, owner).waterfall('agent/pre-step', {
+      turn: 2, step: 1, messages: [], signal: new AbortController().signal,
+    }, () => Promise.resolve({ kind: 'enter' as const, messages: [] }))
+    expect(calls).toHaveLength(1)
+    expect(calls[0]).toMatchObject({ provider: 'current-run', model: 'text-model', purpose: 'compaction', maxTokens: 16384 })
+    expect(session.snapshotEvents().findLast(event => event.type === 'compaction/end')?.data).not.toHaveProperty('error')
+    expect(session.deriveMessages().some(message => message.content.some(block => block.type === 'native-context'))).toBe(false)
+    expect(loaded.tokenMeter.measure(session).totalTokens).toBeLessThan(220000)
+    expect(session.eventAt(original.seq)).toEqual(original)
+  })
+  it.each(['minimal', 'standard'])('bounds the shipped %s summary and tail without selecting another model', async (preset) => {
     const source = await readFile(new URL(`../../../bundle/web-app/presets/${preset}.patch.yml`, import.meta.url), 'utf8')
     const start = source.indexOf('              - id: compaction-basic\n')
     const end = source.indexOf('              - id: command-compact\n', start)

@@ -445,6 +445,8 @@ async def test_remote_handshake_withdraws_disconnected_browser_and_reclaims_cand
             assert await websocket.receive_text() == "first opening"
         else:
             assert await asyncio.wait_for(handshake, 1) is None
+            send.assert_awaited_once_with({"type": "websocket.close", "code": 1000, "reason": ""})
+            assert websocket.application_state == WebSocketState.DISCONNECTED
         assert reclaimed.is_set()
         if finish in {"connected-disconnect", "outer-connected"}:
             upstream.close.assert_awaited_once()
@@ -454,6 +456,52 @@ async def test_remote_handshake_withdraws_disconnected_browser_and_reclaims_cand
         release.set()
         handshake.cancel()
         await asyncio.gather(handshake, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_disconnected_handshake_finishes_uvicorn_without_writing_500():
+    import asyncio
+    from unittest.mock import Mock
+    from starlette.websockets import WebSocket
+    from uvicorn.protocols.websockets.websockets_impl import WebSocketProtocol
+
+    incoming = asyncio.Queue()
+    await incoming.put({"type": "websocket.connect"})
+    await incoming.put({"type": "websocket.disconnect", "code": 1001})
+    reclaimed = asyncio.Event()
+
+    async def connect():
+        try:
+            await asyncio.Event().wait()
+        finally:
+            reclaimed.set()
+
+    async def app(scope, receive, send):
+        websocket = WebSocket(scope, receive, send)
+        assert await dsh_web._connect_proxy_websocket(websocket, connect()) is None
+
+    # Exercise Uvicorn's actual run_asgi/asgi_send with an already closed
+    # transport; returning without a close frame used to call send_500_response.
+    protocol = WebSocketProtocol.__new__(WebSocketProtocol)
+    protocol.app = app
+    protocol.scope = {"type": "websocket", "path": "/ws", "root_path": "",
+                      "query_string": b"", "client": ("127.0.0.1", 1)}
+    protocol.asgi_receive = incoming.get
+    protocol.handshake_started_event = asyncio.Event()
+    protocol.handshake_completed_event = asyncio.Event()
+    protocol.handshake_completed_event.set()
+    protocol.closed_event = asyncio.Event()
+    protocol.logger = Mock()
+    protocol.transport = Mock()
+    protocol.transport.write.side_effect = RuntimeError("the handler is closed")
+    protocol.send_500_response = Mock(side_effect=AssertionError("unexpected fallback 500"))
+
+    await asyncio.wait_for(protocol.run_asgi(), 1)
+    assert protocol.handshake_started_event.is_set()
+    assert protocol.closed_event.is_set()
+    assert reclaimed.is_set()
+    protocol.send_500_response.assert_not_called()
+    protocol.transport.write.assert_not_called()
 
 
 @pytest.mark.asyncio

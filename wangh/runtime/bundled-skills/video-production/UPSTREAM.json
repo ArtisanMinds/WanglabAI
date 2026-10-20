@@ -1,0 +1,50 @@
+{
+  "catalog": {
+    "repository": "https://github.com/zhuyansen/awesome-claude-video-skills",
+    "commit": "806667f825597b79a121f2605464e989280b18ef",
+    "source": "data/skills.json",
+    "sha256": "88b1c2dd53bed175e51eeba6290eb6965ebcd0c447f1fa8c49c5a9a2015d5c91"
+  },
+  "implementation": {
+    "repository": "https://github.com/smwbev/framewright",
+    "commit": "7d3245abb94c745b8ce7fc06c4ea62ba295c6f12",
+    "files": [
+      {
+        "source": "LICENSE",
+        "local": "LICENSE",
+        "sha256": "293c9d9db2245ae21dfbf8cc8fd074fe18dd797852e03eb7cc56c0ecdb152331"
+      },
+      {
+        "source": ".agents/skills/framewright/assets/skeleton.html",
+        "local": "assets/skeleton.html",
+        "sha256": "e206c9857778b33bab606791ad5ad959e27db39b682e206ba58f033f6aebe92f"
+      },
+      {
+        "source": ".agents/skills/framewright/assets/audio-template.mjs",
+        "local": "assets/audio-template.mjs",
+        "sha256": "dfd25ddb1522c78453c821680efb31dc6d5c59688e22aeae287790a4d1a23b32"
+      },
+      {
+        "source": ".agents/skills/framewright/assets/storyboard.md",
+        "local": "assets/storyboard.md",
+        "sha256": "7f0adc061b8b022c4d1770ae144cd5ad4c74bcbf6cf2e585927913cec809c2d4"
+      },
+      {
+        "source": ".agents/skills/framewright/references/guide.md",
+        "local": "reference/framewright/guide.md",
+        "sha256": "5a34fe766b4318f10c053d5270c56a79c38f5c09208dbd036c9d0d14b5bb0a46"
+      },
+      {
+        "source": ".agents/skills/framewright/references/styles.md",
+        "local": "reference/framewright/styles.md",
+        "sha256": "cb7fd809b618dcf3f88835a97529ea08e2f14af98403ef2f14bf4ad9376eac8e"
+      },
+      {
+        "source": ".agents/skills/framewright/references/audio.md",
+        "local": "reference/framewright/audio.md",
+        "sha256": "32bcf7c11d19cde82188320d41025ec96feda7ebd488c4809fef1b510944dd91"
+      }
+    ]
+  },
+  "adaptation": "Local agent-browser CLI and ffmpeg reuse the installed browser and media tools instead of Puppeteer; original imported reference files remain unchanged."
+}

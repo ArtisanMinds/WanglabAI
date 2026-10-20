@@ -20,6 +20,7 @@ from open_webui.models.agents import (
     AgentWorkspace,
     AgentLeaseLost,
     AgentRunConflict,
+    AgentRunNotFound,
     Agents,
 )
 from open_webui.models.chats import Chat
@@ -479,6 +480,78 @@ def test_current_turn_end_evidence_is_scoped_to_owner_run_and_current_turn():
         Agents.finish_run(first.id, "completed", db=session)
         second = _run(session, user_id="user-a", chat_id="chat-a", message_id="msg-b")
         assert not Agents.current_turn_has_ended(second.id, user_id="user-a", db=session)
+
+
+def test_late_usage_after_chat_cascade_does_not_recreate_deleted_rows():
+    engine = _database()
+    with engine.connect() as connection:
+        connection.exec_driver_sql("PRAGMA foreign_keys = ON")
+    try:
+        with Session(engine, expire_on_commit=False) as session:
+            session.add(_chat("deleted-chat", "owner"))
+            session.commit()
+            run = _run(session, user_id="owner", chat_id="deleted-chat", message_id="message")
+            receipt = dict(
+                run_id=run.id,
+                user_id="owner",
+                provider="provider",
+                step_key="relay:receipt",
+                idempotency_key="receipt",
+                usage={"output_tokens": 7},
+                db=session,
+            )
+            Agents.record_usage(**receipt)
+            assert session.query(AgentUsage).count() == 1
+            session.query(Chat).filter_by(id="deleted-chat").delete(synchronize_session=False)
+            session.commit()
+            session.expunge_all()
+
+            for model in (Chat, AgentSession, AgentRun, AgentUsage):
+                assert session.query(model).count() == 0
+            with pytest.raises(AgentRunNotFound, match="Agent run not found"):
+                Agents.record_usage(**receipt)
+            for model in (Chat, AgentSession, AgentRun, AgentUsage):
+                assert session.query(model).count() == 0
+    finally:
+        engine.dispose()
+
+
+def test_usage_wrong_owner_remains_distinct_from_removed_run():
+    engine = _database()
+    try:
+        with Session(engine, expire_on_commit=False) as session:
+            session.add(_chat("owned-chat", "owner"))
+            session.commit()
+            run = _run(session, user_id="owner", chat_id="owned-chat", message_id="message")
+            with pytest.raises(ValueError, match="Agent run not found") as raised:
+                Agents.record_usage(
+                    run_id=run.id, user_id="other", provider="provider",
+                    step_key="step", idempotency_key="receipt", usage={}, db=session,
+                )
+            assert not isinstance(raised.value, AgentRunNotFound)
+            assert session.query(AgentUsage).count() == 0
+    finally:
+        engine.dispose()
+
+
+def test_cancelled_existing_run_still_records_its_final_usage():
+    engine = _database()
+    try:
+        with Session(engine, expire_on_commit=False) as session:
+            session.add(_chat("cancelled-chat", "owner"))
+            session.commit()
+            run = _run(session, user_id="owner", chat_id="cancelled-chat", message_id="message")
+            Agents.finish_run(run.id, "cancelled", db=session)
+            receipt, created = Agents.record_usage(
+                run_id=run.id, user_id="owner", provider="provider",
+                step_key="step", idempotency_key="receipt", usage={"output_tokens": 7}, db=session,
+            )
+            assert created
+            assert receipt.output_tokens == 7
+            assert session.get(AgentRun, run.id).status == "cancelled"
+            assert session.query(AgentUsage).count() == 1
+    finally:
+        engine.dispose()
 
 
 def test_usage_is_idempotent_and_events_are_owner_scoped():

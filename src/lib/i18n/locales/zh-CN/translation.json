@@ -2257,5 +2257,17 @@
 	"Standard": "标准",
 	"Wider": "较宽",
 	"Full width": "全宽",
-	"Failed to save file": "文件保存失败"
+	"Failed to save file": "文件保存失败",
+	"Video Production": "视频制作",
+	"Create motion videos, product promos, and explainers with editable scenes and a locally rendered MP4.": "制作动态视频、产品宣传片和科普讲解，保留可编辑场景并在本地生成 MP4。",
+	"A brief, script, reference material, or existing footage, with duration and aspect ratio.": "创意说明、脚本、参考资料或现有素材，以及时长与画幅要求。",
+	"MP4 video, editable HTML project, storyboard, cover, and frame previews.": "MP4 视频、可编辑 HTML 项目、分镜、封面与画面预览。",
+	"Product promo video": "产品宣传视频",
+	"Create a 12-second product promo from this brief in 16:9. Use concise on-screen text, clear visual hierarchy, and restrained motion. Preserve the supplied facts. Render an MP4 locally and deliver the editable HTML, storyboard, cover, and frame previews in this workspace.": "根据这份介绍制作一条 12 秒、16:9 的产品宣传视频。画面文字简洁、层次清楚、动效克制，保留提供的事实。在本地生成 MP4，并将可编辑 HTML、分镜、封面和画面预览保存在当前工作区。",
+	"Research explainer video": "科研科普视频",
+	"Turn these research notes into a 20-second animated explainer for a general audience. Use three scenes to explain the question, method, and finding, keeping all numbers and sources accurate. Deliver a locally rendered MP4, editable HTML, storyboard, and previews.": "把这些科研笔记制作成一条面向普通观众的 20 秒动画科普视频。用三个场景说明问题、方法和发现，保持数字与来源准确。交付本地生成的 MP4、可编辑 HTML、分镜和预览。",
+	"Vertical motion video": "竖屏动态视频",
+	"Create a 10-second 9:16 motion video from these key points. Use readable Chinese typography and simple animated graphics, keeping titles clear of platform overlays. Deliver the MP4, editable HTML, storyboard, cover, and previews. Keep it silent.": "根据这些要点制作一条 10 秒、9:16 的动态视频，使用清晰易读的中文排版和简洁动态图形，标题避开平台界面遮挡区域。交付 MP4、可编辑 HTML、分镜、封面和预览，不添加声音。",
+	"Edit existing footage": "剪辑现有素材",
+	"Edit the attached footage into a concise video. Inspect the real media, propose a sequence and trim points, preserve the source files, and add subtitles only from the supplied transcript. Save a new MP4 and an edit list, and report the actual duration, dimensions, and audio tracks.": "把附件中的素材剪辑成一条简洁的视频。检查实际媒体文件，确定镜序与入出点，保留源文件，仅依据提供的文稿添加字幕。保存新的 MP4 与剪辑清单，并报告实际时长、尺寸和音轨。"
 }

@@ -25,7 +25,7 @@ from open_webui.env import (
     AIOHTTP_CLIENT_TIMEOUT,
     BYPASS_MODEL_ACCESS_CONTROL,
 )
-from open_webui.models.agents import ACTIVE_RUN_STATUSES, Agents
+from open_webui.models.agents import ACTIVE_RUN_STATUSES, AgentRunNotFound, Agents
 from open_webui.models.chats import ChatResponse, Chats
 from open_webui.models.credits import AddCreditForm, Credits, SetCreditFormDetail
 from open_webui.models.files import Files
@@ -1534,19 +1534,24 @@ async def _native_relay_stream(
                         )
             finally:
                 upstream.close()
-                await _record_relay_usage(
-                    run=run,
-                    user_id=user.id,
-                    raw_usage=capture.usage,
-                    provider_response_id=capture.response_id,
-                    request_hash=request_hash,
-                    provider_request_id=provider_request_id,
-                    billing_base_url=billing_base_url,
-                    credit_user=user,
-                    credit_model_id=model_id,
-                    credit_api_path=api_path,
-                    request_purpose=request_purpose,
-                )
+                try:
+                    await _record_relay_usage(
+                        run=run,
+                        user_id=user.id,
+                        raw_usage=capture.usage,
+                        provider_response_id=capture.response_id,
+                        request_hash=request_hash,
+                        provider_request_id=provider_request_id,
+                        billing_base_url=billing_base_url,
+                        credit_user=user,
+                        credit_model_id=model_id,
+                        credit_api_path=api_path,
+                        request_purpose=request_purpose,
+                    )
+                except AgentRunNotFound:
+                    # Chat deletion cascades to runs and receipts. Only late stream
+                    # cleanup may discard this receipt without recreating its owner.
+                    log.debug("Discarded late stream receipt for a removed run")
 
 
 async def _remember_relay_request(

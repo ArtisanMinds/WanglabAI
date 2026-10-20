@@ -16,7 +16,7 @@ const model = 'test-model'
 
 async function harness(api: 'openai-completions' | 'openai-responses', baseURL: string): Promise<Context> {
   const profiles = resolveProfiles({ [provider]: {
-    api, baseURL, models: [{ id: model, contextWindow: 1000, maxTokens: 100 }],
+    api, baseURL, models: [{ id: model, contextWindow: 8192, maxTokens: 100 }],
   } })
   const ctx = new Context()
   onTestFinished(async () => { await ctx.fiber.dispose() })

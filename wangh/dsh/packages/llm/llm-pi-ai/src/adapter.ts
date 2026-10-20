@@ -60,6 +60,7 @@ import type { AttachmentStore, ImageAttachmentRef } from '@deepseek-ai/dsh-attac
 import { idleWatchdog, timeoutOf } from '@deepseek-ai/dsh-timeout'
 import type { ResolvedPiAiProviderProfile } from './config.ts'
 import { normalizePiContext, toPiContext } from './context.ts'
+import { assertContextOutputBudget } from './context-budget.ts'
 import { createModels, getSupportedThinkingLevels } from './models.ts'
 import { toStreamChunks } from './stream.ts'
 import { compactResponses, nativeContextReplay, supportsNativeCompaction } from './native-compaction.ts'
@@ -337,6 +338,7 @@ export class PiAiAdapter extends LlmAdapter {
     // Only a cap the deployment configured is a request default; the
     // catalog's `maxTokens` sizes the model and stops there.
     const configuredMaxTokens = profile.configuredMaxTokens.get(model)
+    const compactionThresholdTokens = profile.compactionThresholdTokens.get(model)
     return {
       provider,
       id: model,
@@ -344,7 +346,7 @@ export class PiAiAdapter extends LlmAdapter {
       inputModalities: [...resolvedModel.input],
       context: {
         contextWindow: resolvedModel.contextWindow,
-        ...profile.compactionThresholdTokens.has(model) ? { compactionThresholdTokens: profile.compactionThresholdTokens.get(model)! } : {},
+        ...compactionThresholdTokens === undefined ? {} : { compactionThresholdTokens },
       },
       maxOutputTokens: resolvedModel.maxTokens,
       ...!profile.imageGeneration && supportsNativeCompaction(resolvedModel, profile.requestModelIds.get(model) ?? model)
@@ -448,6 +450,7 @@ export class PiAiAdapter extends LlmAdapter {
       const context = normalizePiContext(convertedContext, model.api)
       const nativeId = profile.requestModelIds.get(model.id)
       const requestModel = nativeId === undefined ? model : { ...model, id: nativeId }
+      assertContextOutputBudget(requestModel, context, options)
       const compactionRouteKey = this.compactionRouteKey(profile, options.provider, options.model)
       if (requestModel.id !== model.id) {
         context.messages = context.messages.map(message => message.role === 'assistant'

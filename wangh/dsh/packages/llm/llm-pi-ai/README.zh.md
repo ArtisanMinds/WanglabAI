@@ -9,7 +9,7 @@ kind: "package-reference"
 
 ## 概述
 
-GPT Responses 原生压缩在同一模型和路由上使用流式上下文管理，并禁用工具选择。SSE 分帧复用 DeepSeek 适配器也采用的 `eventsource-parser`。可识别的 Responses 进度会刷新配置的空闲超时；注释、无法识别或无效的帧不会刷新。终止响应必须包含加密检查点，且不能含有缺少结果的外部工具调用；失败时保留原始历史，不另发可能计费的后备请求。后续请求仅携带最新检查点及其之后的输出，包括完整的 function 或 custom-tool 调用与结果配对。
+GPT Responses 原生压缩复用 Codex 和 OpenCode 的显式 `compaction_trigger`，在同一模型和路由上禁用工具选择。它只请求独立检查点，不启用压缩后继续普通生成的自动压缩模式。SSE 分帧复用 DeepSeek 适配器也采用的 `eventsource-parser`。可识别的 Responses 进度会刷新配置的空闲超时；注释、无法识别或无效的帧不会刷新。终止响应必须包含加密检查点，且不能含有缺少结果的外部工具调用；失败时保留原始历史，不另发可能计费的后备请求。后续请求仅携带最新检查点及其之后的输出，包括完整的 function 或 custom-tool 调用与结果配对。
 
 `@deepseek-ai/dsh-llm-pi-ai` 通过一份配置把模型请求路由到多个 pi-ai 提供方、OpenAI 兼容网关或自托管服务器。已安装的 pi-ai 提供方会提供端点、协议和模型目录默认值；自定义路由可以直接声明这些值，无需修改代码。profile 与凭据按请求解析，因此设置变更会在下一个请求生效，无需重启。受支持的提供方可以使用已存储的 OAuth 或交互式密钥登录，并通过跨进程锁刷新凭据。本包可以在没有路由时启动，并在用户设置添加路由后将其激活。
 
@@ -124,6 +124,8 @@ OpenAI Responses 请求在收到 `response.completed` 或 `response.incomplete` 
 
 上下文超限分类只适用于失败的提供方终止。报告的 usage 高于配置或目录中的上下文窗口时，不会把成功的 `stop`、`length` 或 `toolUse` 改为超限错误：已生成答案与工具调用保留各自正常的结束处理，usage 原样保留。明确的提供方上下文超限错误仍使用 `CONTEXT_WINDOW_EXCEEDED`，供现有恢复机制处理。
 
+发送前，适配器使用已安装 pi-ai 的输出限制函数检查规范化请求，包括系统指令与工具。普通调用未显式限制为一个 token、但 SDK 预算只剩一个时，以 `CONTEXT_WINDOW_EXCEEDED` 交给现有恢复机制。文本压缩要求预留请求的输出预算；图片导致预算不足时，先请求现有的持久 `IMAGE_OFFLOAD_REQUIRED` 恢复。如果省略所有可选图片仍不能释放该预算，压缩会失败，不发送将被截断的摘要请求。原生压缩沿用现有协议路径。
+
 pi-ai 不提供的路由需要 `api`、`baseURL` 与非空 `models` 列表；无法服务的 profile 会在写入处被拒绝，并点名路由与模型。失败携带稳定 code：无法使用的凭据以 `INVALID_CREDENTIAL` 失败并点名路由与引用，`apiKeyEnv` 引用解析为空的路由以 `MISSING_CREDENTIAL` 失败，未配置模型以 `UNKNOWN_MODEL` 失败，终止性提供方失败则区分 `QUOTA` 与暂时性 `RATE_LIMIT`。`GenerateOptions.stop` 以 `UNSUPPORTED_OPTION` 被拒绝，因为 pi-ai 的通用流式 UI 无法跨提供方保证它。
 
 上游响应流中断、`stream_read_error`（带或不带 `upstream_` 前缀）或转发失败映射为 `TRANSPORT`。服务暂时不可用、服务器过载、完整的 `service is busy` 或 `server busy` 消息（可附带稍后重试提示）及提供方的 `server_error` 或 `upstream_error` code 映射为 `SERVER`，即使流内错误不携带 HTTP 状态也是如此。认证、额度、限流和无效请求错误保留各自的分类。瞬时错误通过 `dsh-llm-retry` 使用路由现有的 `retryPolicy`。
@@ -202,6 +204,8 @@ OpenAI Completions、OpenAI Responses 和 Google 协议会将仅含空白的工�
 #### Token 影响
 
 提供方分词决定精确输入。保留图片会添加稳定的附件与坐标描述符；卸载占位符会替代省略图片的视觉 token。回放元数据可能让原生 API 复用提供方侧状态。
+
+原生检查点的上下文预算复用 Codex 的模型可见字节估算：加密压缩载荷先归一化回放缓存与编码造成的约三倍膨胀，再按每个估算 token 四字节计算。保留的正文与工具内容分别计量，排除已知传输元数据和外层 JSON 转义。计费用量保持原样。该启发式可能低估不含回放缓存的旧检查点；未知项与多模态内容保留保守的 JSON 估算。检查点仍须小于被替换的上下文才能提交。
 
 #### KV Cache 影响
 

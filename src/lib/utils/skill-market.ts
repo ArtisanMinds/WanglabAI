@@ -165,6 +165,32 @@ export const MARKET_SKILLS = [
 		]
 	},
 	{
+		id: 'video-production',
+		name: 'Video Production',
+		icon: 'video',
+		description: 'Create motion videos, product promos, and explainers with editable scenes and a locally rendered MP4.',
+		input: 'A brief, script, reference material, or existing footage, with duration and aspect ratio.',
+		output: 'MP4 video, editable HTML project, storyboard, cover, and frame previews.',
+		examples: [
+			{
+				title: 'Product promo video',
+				prompt: 'Create a 12-second product promo from this brief in 16:9. Use concise on-screen text, clear visual hierarchy, and restrained motion. Preserve the supplied facts. Render an MP4 locally and deliver the editable HTML, storyboard, cover, and frame previews in this workspace.'
+			},
+			{
+				title: 'Research explainer video',
+				prompt: 'Turn these research notes into a 20-second animated explainer for a general audience. Use three scenes to explain the question, method, and finding, keeping all numbers and sources accurate. Deliver a locally rendered MP4, editable HTML, storyboard, and previews.'
+			},
+			{
+				title: 'Vertical motion video',
+				prompt: 'Create a 10-second 9:16 motion video from these key points. Use readable Chinese typography and simple animated graphics, keeping titles clear of platform overlays. Deliver the MP4, editable HTML, storyboard, cover, and previews. Keep it silent.'
+			},
+			{
+				title: 'Edit existing footage',
+				prompt: 'Edit the attached footage into a concise video. Inspect the real media, propose a sequence and trim points, preserve the source files, and add subtitles only from the supplied transcript. Save a new MP4 and an edit list, and report the actual duration, dimensions, and audio tracks.'
+			}
+		]
+	},
+	{
 		id: 'short-drama',
 		name: 'Drama Skills',
 		icon: 'drama',

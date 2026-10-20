@@ -6,7 +6,7 @@ import { createUserMessage, createSystemMessage, CONTEXT_WINDOW_EXCEEDED_CODE, L
 import type { ContentBlock, GenerateOptions, LlmResolvedModelInfo, ResolvedRetryPolicy, StreamChunk } from '@deepseek-ai/dsh-llm'
 import { ToolCallId, LlmAdapter } from '@deepseek-ai/dsh-llm'
 import { defineContentToolFixture } from '@deepseek-ai/dsh-tools'
-import type { Agent } from '@deepseek-ai/dsh-agent'
+import { installModelSelection, type Agent } from '@deepseek-ai/dsh-agent'
 import AgentLoop from '@deepseek-ai/dsh-agent-loop'
 import { mountAgentLoopTestDependencies } from '@deepseek-ai/dsh-agent-loop-testkit'
 import { BasicCompactionEngine } from '@deepseek-ai/dsh-compaction-basic'
@@ -206,6 +206,31 @@ function overflowHistorySeed(): readonly SessionEvent[] {
 }
 
 describe('CBR-001: a real-loop checkpoint is a valid boundary on both sides', () => {
+  it('compacts restored history before sending through a replacement run route', async () => {
+    const { ctx } = await harness(0)
+    try {
+      const seed = Session.create(SessionId('retired-run-history'), overflowHistorySeed())
+      seed.append('request/header', {
+        header: { config: { provider: 'retired-run', model: 'mock', maxTokens: 100000 } }, reason: 'change',
+      })
+      const { agent: owner } = await ctx.agentLoop.createAgent(ctx, {
+        sessionId: SessionId('replacement-run'), seed: seed.snapshotEvents(),
+        agentOptions: { provider: 'mock', model: 'mock' },
+      })
+      installModelSelection(owner.ctx, { current: { provider: 'mock', model: 'mock' }, assembled: undefined })
+      owner.followup(createUserMessage({ content: [{ type: 'text', text: 'continue the task' }], source: { kind: 'user' } }))
+      await waitForIdle(ctx, owner)
+      const events = owner.session.snapshotEvents()
+      const summary = events.find(event => event.type === 'compaction/summary')
+      const request = events.findLast(event => event.type === 'request/header')
+      expect(summary).toBeDefined()
+      expect(summary!.seq).toBeLessThan(request!.seq)
+      expect(request?.type === 'request/header' && request.data.header.config.provider).toBe('mock')
+      expect(events.at(-1)).toMatchObject({ type: 'turn/end', data: { reason: { kind: 'completed' } } })
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  })
   it('uses the model actually routed by agent/request for post-step pressure', async () => {
     const { ctx } = await harness(8)
     ctx.on('agent/request', async (_payload, next) => ({

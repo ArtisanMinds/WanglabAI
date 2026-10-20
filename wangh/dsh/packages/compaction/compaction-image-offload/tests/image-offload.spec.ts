@@ -134,7 +134,7 @@ describe('summary image offload', () => {
   })
 
   it('recovers real summary image preparation with a tighter budget and fresh pricing', async () => {
-    const { compact, agent, adapter } = await summaryHarness([textResponse('answer'), textResponse(['Primary Request and Intent', 'Key Technical Concepts', 'Files and Code', 'Errors and Fixes', 'Pending Jobs', 'Current Work', 'Next Step', 'Critical Context'].map(heading => `## ${heading}\n- (none)`).join('\n\n'))])
+    const { compact, agent, adapter } = await summaryHarness([textResponse('answer'), textResponse(['Primary Request and Intent', 'Key Technical Concepts', 'Files and Code', 'Errors and Fixes', 'Pending Jobs', 'Current Work', 'Next Step', 'Critical Context'].map(heading => `## ${heading}\n- (none)`).join('\n\n')), textResponse('continued after compaction')])
     const span = await seedImages(agent, ['first', 'second'])
     adapter.serializeSummary = true
     const result = await compact.compactNow(agent, new AbortController().signal)
@@ -151,6 +151,16 @@ describe('summary image offload', () => {
     expect(events[span.start]).not.toHaveProperty('data.content.1.offloaded')
     expect(types).not.toContain('compaction/prune')
     expect(types).not.toContain('llm/retry')
+
+    agent.followup(createUserMessage({ content: [{ type: 'text', text: 'Continue the task.' }], source: { kind: 'user' } }))
+    await agent.whenIdle()
+    const continued = adapter.requests.at(-1)!
+    expect(continued.purpose).not.toBe('compaction')
+    expect(continued.messages.some(message => message.content.some(block =>
+      block.type === 'text' && block.text.includes('<compacted-summary>')))).toBe(true)
+    expect(continued.messages.some(message => message.content.some(block => block.type === 'image'))).toBe(false)
+    expect(agent.session.deriveMessages().at(-1)?.content).toEqual([{ type: 'text', text: 'continued after compaction' }])
+    expect(agent.session.eventAt(span.start)).toEqual(events[span.start])
   })
 
   it('offloads only the selected summary span and stops after exhausting its images', async () => {

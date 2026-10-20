@@ -37,6 +37,7 @@ from open_terminal.utils.runner import PipeRunner, ProcessRunner, create_runner
 from open_terminal.utils.runner import subprocess_environment, workspace_terminal_command
 from open_terminal.env import WORKSPACE_TERMINAL
 from open_terminal.utils.fs import UserFS
+from open_terminal.utils.limits import CHUNK_SIZE, NormalizeNullQueryMiddleware
 from open_terminal.utils.office_preview import OFFICE_EXTENSIONS, MAX_PREVIEW_BYTES, cached_office_preview, render_office_preview
 from open_terminal.utils.skills import join_skill_path, list_skill_resources, parse_skill_frontmatter
 
@@ -217,16 +218,7 @@ async def permission_error_handler(request: Request, exc: PermissionError):
     return JSONResponse(status_code=403, content={"detail": str(exc)})
 
 
-@app.middleware("http")
-async def normalize_null_query_params(request: Request, call_next):
-    """Strip query parameters whose value is the literal string 'null'."""
-    from urllib.parse import urlencode
-
-    raw_params = request.query_params.multi_items()
-    cleaned = [(k, v) for k, v in raw_params if v.lower() != "null"]
-    if len(cleaned) != len(raw_params):
-        request.scope["query_string"] = urlencode(cleaned).encode("utf-8")
-    return await call_next(request)
+app.add_middleware(NormalizeNullQueryMiddleware)
 
 
 # ---------------------------------------------------------------------------
@@ -1724,20 +1716,23 @@ async def upload_file(
     ),
     fs: UserFS = Depends(get_filesystem),
 ):
-    content = await file.read()
     filename = os.path.basename(file.filename or "upload")
 
     directory = fs.resolve_path(directory)
     path = os.path.normpath(os.path.join(directory, filename))
 
+    async def chunks():
+        while chunk := await file.read(CHUNK_SIZE):
+            yield chunk
+
     try:
         await fs.mkdir(directory)
-        await fs.write_bytes(path, content)
+        size = await fs.write_chunks(path, chunks())
     except PermissionError as e:
         raise HTTPException(status_code=403, detail=str(e))
     except OSError as e:
         raise HTTPException(status_code=400, detail=str(e))
-    return {"path": path, "size": len(content)}
+    return {"path": path, "size": size}
 
 
 class ArchiveRequest(BaseModel):

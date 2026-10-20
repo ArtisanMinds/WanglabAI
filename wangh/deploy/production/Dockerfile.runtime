@@ -41,7 +41,9 @@ RUN ln -sf /opt/dsh-runtime/node_modules/@deepseek-ai/dsh/lib/bin.js /usr/local/
          done; \
        done
 COPY --chown=user:user --chmod=0644 wangh/runtime/gateway.py wangh/runtime/wanglab-gateway-auth.mjs wangh/runtime/wanglab-executor-fs.mjs wangh/runtime/wanglab-executor-attachments.mjs wangh/runtime/wanglab-executor-workspace.mjs wangh/runtime/wanglab-executor-subprocess.mjs wangh/runtime/wanglab-executor-spill.mjs wangh/runtime/wanglab-attachments.mjs wangh/runtime/wanglab.patch.yml /opt/wangh/
-COPY --chown=user:user wangh/runtime/bundled-skills /opt/wangh/bundled-skills
+COPY --chown=root:root wangh/runtime/bundled-skills /opt/wangh/bundled-skills
+RUN chmod 0755 /opt/wangh/bundled-skills \
+    && chmod -R go-w,a+rX /opt/wangh/bundled-skills
 COPY --chmod=0755 wangh/runtime/dsh-worker-entrypoint.sh /app/dsh-worker-entrypoint.sh
 USER user
 WORKDIR /home/user/workspace
@@ -51,7 +53,7 @@ HEALTHCHECK --interval=15s --timeout=5s --start-period=30s --retries=5 \
     CMD curl --silent --fail http://127.0.0.1:8000/health >/dev/null
 ENTRYPOINT ["/usr/bin/tini", "--", "/app/dsh-worker-entrypoint.sh"]
 ARG BUILD_HASH
-ARG BUILD_VERSION=0.8.0
+ARG BUILD_VERSION=0.8.1
 LABEL org.opencontainers.image.title="WanglabAI DSH Worker" \
       org.opencontainers.image.description="Shared native DSH worker and WangH gateway" \
       org.opencontainers.image.version=${BUILD_VERSION} \
@@ -80,7 +82,9 @@ COPY --chmod=0755 wangh/open-terminal/entrypoint.sh /app/open-terminal-entrypoin
 COPY --chmod=0755 wangh/runtime/executor-entrypoint.sh /app/executor-entrypoint.sh
 COPY --chown=user:user --chmod=0644 wangh/runtime/gateway.py /opt/wangh/gateway.py
 RUN rm -r /opt/wangh/bundled-skills
-COPY --chown=user:user wangh/runtime/bundled-skills /opt/wangh/bundled-skills
+COPY --chown=root:root wangh/runtime/bundled-skills /opt/wangh/bundled-skills
+RUN chmod 0755 /opt/wangh/bundled-skills \
+    && chmod -R go-w,a+rX /opt/wangh/bundled-skills
 
 FROM scratch AS executor
 COPY --from=executor-runtime-source / /
@@ -97,7 +101,7 @@ HEALTHCHECK --interval=15s --timeout=5s --start-period=20s --retries=5 \
     CMD curl --silent --fail http://127.0.0.1:8000/health >/dev/null
 ENTRYPOINT ["/usr/bin/tini", "--", "/app/executor-entrypoint.sh"]
 ARG BUILD_HASH
-ARG BUILD_VERSION=0.8.0
+ARG BUILD_VERSION=0.8.1
 LABEL org.opencontainers.image.title="WanglabAI Executor" \
       org.opencontainers.image.description="Per-user OpenTerminal and WangH execution gateway" \
       org.opencontainers.image.source="https://github.com/ArtisanMinds/WanglabAI" \
@@ -144,7 +148,7 @@ RUN mkdir -p /app/backend/data \
     && chown user:user /app/backend/data \
     && chmod -R a+rX /app/backend /app/build
 ARG BUILD_HASH
-ARG BUILD_VERSION=0.8.0
+ARG BUILD_VERSION=0.8.1
 ENV BUILD_HASH=${BUILD_HASH} \
     WEBUI_BUILD_HASH=${BUILD_HASH}
 RUN python -c 'import json, os; artifact = json.load(open("/app/build/webui-build.json")); expected = {"version": os.environ["BUILD_VERSION"], "build_hash": os.environ["BUILD_HASH"]}; assert artifact == expected and expected["build_hash"] != "dev-build", f"Frontend/backend build mismatch: {artifact!r} != {expected!r}"'

@@ -16,6 +16,8 @@ import os
 import shutil
 import stat
 import subprocess
+import uuid
+from collections.abc import AsyncIterable
 from typing import BinaryIO
 
 import aiofiles
@@ -325,6 +327,38 @@ class UserFS:
         async with aiofiles.open(path, "wb") as f:
             await f.write(data)
         await self._chown(path)
+
+    async def write_chunks(self, path: str, chunks: AsyncIterable[bytes]) -> int:
+        """Publish complete binary chunks atomically; failed uploads retain the target."""
+        self._check_path(path)
+        parent = os.path.dirname(path)
+        if parent:
+            await self._ensure_parents(parent)
+        try:
+            previous = await aiofiles.os.stat(path)
+        except FileNotFoundError:
+            previous = None
+        if previous is not None and not await asyncio.to_thread(self._is_writable_sync, path):
+            raise PermissionError(f"File is not writable: {path}")
+        temporary = os.path.join(parent, f".upload-{uuid.uuid4().hex}")
+        descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666)
+        os.close(descriptor)
+        try:
+            size = 0
+            async with aiofiles.open(temporary, "wb") as output:
+                async for chunk in chunks:
+                    await output.write(chunk)
+                    size += len(chunk)
+            if previous is not None:
+                await asyncio.to_thread(os.chmod, temporary, stat.S_IMODE(previous.st_mode))
+            await self._chown(temporary)
+            os.replace(temporary, path)
+            return size
+        finally:
+            try:
+                os.unlink(temporary)
+            except FileNotFoundError:
+                pass
 
     async def mkdir(self, path: str) -> None:
         """Create directory *path* and parents."""

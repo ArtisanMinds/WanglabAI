@@ -26,7 +26,7 @@ const usage = {
   input_tokens_details: { cached_tokens: 5 },
 }
 
-async function harness(baseURL: string, contextWindow = 1000): Promise<Context> {
+async function harness(baseURL: string, contextWindow = 8192): Promise<Context> {
   const profiles = resolveProfiles({ [provider]: {
     api: 'openai-responses', baseURL, streamIdleTimeoutMs: 500,
     models: [{ id: model, contextWindow, maxTokens: 100 }],

@@ -789,7 +789,10 @@ export class LlmRuntime extends TypertRemoteService {
       )
     }
     const context = resolved.context
-    if (context !== undefined && (!Number.isInteger(context.contextWindow) || context.contextWindow <= 0)) {
+    if (context !== undefined && (!Number.isInteger(context.contextWindow) || context.contextWindow <= 0
+      || context.compactionThresholdTokens !== undefined
+      && (!Number.isSafeInteger(context.compactionThresholdTokens) || context.compactionThresholdTokens <= 0
+        || context.compactionThresholdTokens >= context.contextWindow))) {
       throw new LlmError(
         `adapter returned invalid context metadata for provider "${provider}" model "${model}"`,
         'INVALID_MODEL_CONTEXT',
@@ -828,7 +831,7 @@ export class LlmRuntime extends TypertRemoteService {
       name: resolved.name,
       ...resolved.description === undefined ? {} : { description: resolved.description },
       ...inputModalities === undefined ? {} : { inputModalities },
-      ...context === undefined ? {} : { context: { contextWindow: context.contextWindow } },
+      ...context === undefined ? {} : { context: { ...context } },
       ...defaultMaxTokens === undefined ? {} : { defaultMaxTokens },
       ...resolved.maxOutputTokens === undefined ? {} : { maxOutputTokens: resolved.maxOutputTokens },
       ...resolved.nativeCompaction === undefined ? {} : { nativeCompaction: resolved.nativeCompaction },

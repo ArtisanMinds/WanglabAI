@@ -13,7 +13,9 @@ tools do not depend on loading one of these workflows.
 | `drawio-diagram` | `subproject/skill/best-skills` | `9aa4e555950da6e43e7d98c5f0c7b70264204850` | `skills/drawio-diagram` |
 | `excalidraw-diagram` | `subproject/skill/best-skills` | `9aa4e555950da6e43e7d98c5f0c7b70264204850` | `skills/excalidraw-diagram` |
 | `smart-charts` | `subproject/plugin/dsh-smart-charts` | `0595787f346e53c81d617ce3f86888ebbd58b5d8` | `skills/smart-charts` (8.4.1) |
-| `short-drama` | `subproject/plugin/drama-skills` | `dafe80ee390ec8be5a7ec8dd156a84d511f8e7dd` | `skills` (0.9.0, eleven stages) |
+| `video-production` catalog | `subproject/plugin/awesome-claude-video-skills` | `806667f825597b79a121f2605464e989280b18ef` | `data/skills.json` |
+| `video-production` rendering resources | `smwbev/framewright` (MIT) | `7d3245abb94c745b8ce7fc06c4ea62ba295c6f12` | Canvas engine, sound and storyboard templates, selected references |
+| `short-drama` | `subproject/plugin/drama-skills` | `c7a8e4f5df88e8487e4472c1830ac43c3afe2847` | `skills` (0.9.1, eleven stages) |
 | `paper-write` | `subproject/skill/best-skills` | `88a38bb6443ae29d0b2c6849c80b4d78fbb9b21a` | `skills/paper-write` |
 | `patent-write` | `subproject/skill/best-skills` | `88a38bb6443ae29d0b2c6849c80b4d78fbb9b21a` | `skills/patent-write` |
 | `wechat-article-writer` | `subproject/skill/best-skills` | `88a38bb6443ae29d0b2c6849c80b4d78fbb9b21a` | `skills/wechat-article-writer` |
@@ -29,7 +31,9 @@ English and `PPT 生成` in Chinese; its command is `/ppt-gen`.
 
 ## Runtime Adaptations
 
-- Drama Skills uses one optional market entry and the existing Work draft, editor, preview, and download controls. Version 0.9.0 uses the current five Markdown documents and retires the old authoring templates. Its eleven upstream stages remain unchanged under `short-drama/skills`; the entry loads only the stage needed for the request. Script invocations use absolute resource paths and keep output in the current user's workspace. Project status replaces the standalone desktop Dashboard. Python, ffmpeg, ffprobe, and CJK fonts are already installed. External production adapters require the current user's configuration; the optional Remotion renderer is not installed. The bundle does not add a video generation service or enable subagents.
+- Video Production (视频制作, `/video-production`) reuses Framewright's editable canvas HTML and the existing agent-browser, Chromium, ffmpeg, and ffprobe. Its local entry initializes a new workspace project, previews scenes, checks sampled frame determinism, and renders a verified MP4 with optional existing or synthesized audio. No Puppeteer download or additional service key is required. The copied Awesome catalog is a reference index; external generation services are not installed or configured by it.
+
+- Drama Skills uses one optional market entry and the existing Work draft, editor, preview, and download controls. Version 0.9.1 uses the current five Markdown documents and retires the old authoring templates. Its eleven upstream stages remain unchanged under `short-drama/skills`; the entry loads only the stage needed for the request. Script invocations use absolute resource paths and keep output in the current user's workspace. Project status replaces the standalone desktop Dashboard. Python, ffmpeg, ffprobe, and CJK fonts are already installed. External production adapters require the current user's configuration; the optional Remotion renderer is not installed. The bundle does not add a video generation service or enable subagents.
 
 - Draw.io and Excalidraw are optional, user-invoked diagram workflows. Both default to 2D diagrams, retain editable native files, and save SVG previews in the current workspace. If no native exporter is installed, the SVG is explicitly a schematic preview. Neither workflow adds an editor server or installs desktop dependencies.
 

@@ -7,7 +7,7 @@ license: MIT
 compatibility: "Python 3.12, ffmpeg, ffprobe, and Chinese fonts are installed in the WanglabAI Executor."
 metadata:
   author: zenstory-ai
-  version: 0.9.0
+  version: 0.9.1
 ---
 
 # Drama Skills
@@ -60,4 +60,4 @@ The upstream production adapters are optional resources, not a configured Wangla
 
 ## Provenance
 
-The `skills/` directory copies Drama Skills v0.9.0 without source changes. [UPSTREAM.json](UPSTREAM.json) records the commit and file hashes; [LICENSE](LICENSE) retains the upstream MIT license. The runtime mapping above replaces desktop-specific installation and Dashboard instructions.
+The `skills/` directory copies Drama Skills v0.9.1 without source changes. [UPSTREAM.json](UPSTREAM.json) records the commit and file hashes; [LICENSE](LICENSE) retains the upstream MIT license. The runtime mapping above replaces desktop-specific installation and Dashboard instructions.

@@ -2257,5 +2257,17 @@
 	"Standard": "Standard",
 	"Wider": "Wider",
 	"Full width": "Full width",
-	"Failed to save file": "Failed to save file"
+	"Failed to save file": "Failed to save file",
+	"Video Production": "Video Production",
+	"Create motion videos, product promos, and explainers with editable scenes and a locally rendered MP4.": "Create motion videos, product promos, and explainers with editable scenes and a locally rendered MP4.",
+	"A brief, script, reference material, or existing footage, with duration and aspect ratio.": "A brief, script, reference material, or existing footage, with duration and aspect ratio.",
+	"MP4 video, editable HTML project, storyboard, cover, and frame previews.": "MP4 video, editable HTML project, storyboard, cover, and frame previews.",
+	"Product promo video": "Product promo video",
+	"Create a 12-second product promo from this brief in 16:9. Use concise on-screen text, clear visual hierarchy, and restrained motion. Preserve the supplied facts. Render an MP4 locally and deliver the editable HTML, storyboard, cover, and frame previews in this workspace.": "Create a 12-second product promo from this brief in 16:9. Use concise on-screen text, clear visual hierarchy, and restrained motion. Preserve the supplied facts. Render an MP4 locally and deliver the editable HTML, storyboard, cover, and frame previews in this workspace.",
+	"Research explainer video": "Research explainer video",
+	"Turn these research notes into a 20-second animated explainer for a general audience. Use three scenes to explain the question, method, and finding, keeping all numbers and sources accurate. Deliver a locally rendered MP4, editable HTML, storyboard, and previews.": "Turn these research notes into a 20-second animated explainer for a general audience. Use three scenes to explain the question, method, and finding, keeping all numbers and sources accurate. Deliver a locally rendered MP4, editable HTML, storyboard, and previews.",
+	"Vertical motion video": "Vertical motion video",
+	"Create a 10-second 9:16 motion video from these key points. Use readable Chinese typography and simple animated graphics, keeping titles clear of platform overlays. Deliver the MP4, editable HTML, storyboard, cover, and previews. Keep it silent.": "Create a 10-second 9:16 motion video from these key points. Use readable Chinese typography and simple animated graphics, keeping titles clear of platform overlays. Deliver the MP4, editable HTML, storyboard, cover, and previews. Keep it silent.",
+	"Edit existing footage": "Edit existing footage",
+	"Edit the attached footage into a concise video. Inspect the real media, propose a sequence and trim points, preserve the source files, and add subtitles only from the supplied transcript. Save a new MP4 and an edit list, and report the actual duration, dimensions, and audio tracks.": "Edit the attached footage into a concise video. Inspect the real media, propose a sequence and trim points, preserve the source files, and add subtitles only from the supplied transcript. Save a new MP4 and an edit list, and report the actual duration, dimensions, and audio tracks."
 }

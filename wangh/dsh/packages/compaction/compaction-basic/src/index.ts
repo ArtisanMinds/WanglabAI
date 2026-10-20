@@ -57,13 +57,14 @@ function routedTarget(
 }
 
 /**
- * Output tokens the routed request reserves, which the provider charges to the
- * same window as the prompt. The effective envelope's own cap wins; otherwise
- * the adapter's per-request default, which the adapter materializes when that
- * envelope omits one. No declared cap means no reservation.
+ * Reserve output in the selected model's window. A matching durable route
+ * supplies its cap; a changed route uses AgentOptions instead. An omitted cap
+ * uses the adapter's per-request default, then zero.
  */
-function reservedCompletionTokens(agent: Agent, defaultMaxTokens: number | undefined): number {
-  const configured = agent.session.requestHeader()?.config.maxTokens
+function reservedCompletionTokens(agent: Agent, target: Pick<LlmCallConfig, 'provider' | 'model'>, defaultMaxTokens: number | undefined): number {
+  const previous = agent.session.requestHeader()?.config
+  const configured = previous?.provider === target.provider && previous.model === target.model
+    ? previous.maxTokens : agent.options.maxTokens
   return configured ?? defaultMaxTokens ?? 0
 }
 
@@ -259,10 +260,10 @@ export class BasicCompactionEngine extends CompactionEngine {
   }
 
   /**
-   * Compact for replayed step-boundary pressure or one provider-confirmed context
-   * overflow. Both triggers price the latest durable routed request envelope;
-   * overflow bypasses the normal threshold and retained-tail policy so it can
-   * force one useful balanced reduction.
+   * Compact for replayed step-boundary pressure or context overflow. Pressure
+   * resolves capacity from the current selection, falling back to the durable
+   * route; both triggers measure the durable request envelope. Overflow keeps
+   * the failed route and bypasses threshold and retained-tail policy.
    * @param agent - agent whose latest durable routed request is measured.
    * @param trigger - normal step-boundary pressure or context-overflow recovery.
    * @param signal - live turn cancellation signal forwarded to summarization.
@@ -273,7 +274,11 @@ export class BasicCompactionEngine extends CompactionEngine {
     trigger: CompactionTrigger,
     signal: AbortSignal,
   ): Promise<CompactionResult | null> {
-    const target = routedTarget(agent.session)
+    // Entry points may replace a run-scoped route before this pre-step. The
+    // previous header remains the measurement anchor, not the next call route.
+    const target = trigger === 'pressure'
+      ? currentModelSelection(agent.ctx) ?? routedTarget(agent.session)
+      : routedTarget(agent.session)
     if (target === undefined) return null
     const policy = resolveTargetPolicy(this.config, target)
     const meter = this.ctx.tokenMeter
@@ -316,7 +321,7 @@ export class BasicCompactionEngine extends CompactionEngine {
     const spec = resolveCompactSpec(
       policy,
       info.context.contextWindow,
-      reservedCompletionTokens(agent, info.defaultMaxTokens),
+      reservedCompletionTokens(agent, target, info.defaultMaxTokens),
       info.context.compactionThresholdTokens,
     )
     if (measurement.totalTokens < spec.thresholdTokens) return null

@@ -8,7 +8,64 @@ import anyio
 import pytest
 from aiohttp import web
 
+from open_webui.models.agents import AgentRunNotFound
 from open_webui.routers import agents as relay
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ending", ["asyncio", "anyio", "payload"])
+async def test_deleted_run_cleanup_preserves_cancellation_or_transport_failure(monkeypatch, ending):
+    reading = asyncio.Event()
+    failure = aiohttp.ClientPayloadError("truncated body")
+    attempts = []
+
+    class Upstream:
+        closed = False
+
+        @property
+        def content(self):
+            return self
+
+        async def iter_any(self):
+            # Keep a partial terminal event so a transport error must remain a
+            # transport error instead of becoming a synthetic successful body.
+            yield b'data: {"type":"response.completed"'
+            reading.set()
+            if ending == "payload":
+                raise failure
+            await asyncio.Event().wait()
+
+        def close(self):
+            self.closed = True
+
+    def removed(**receipt):
+        attempts.append(receipt)
+        raise AgentRunNotFound("Agent run not found")
+
+    monkeypatch.setattr(relay.Agents, "record_usage", removed)
+    upstream = Upstream()
+
+    async def consume():
+        async for _ in _stream(upstream, relay._ResponsesUsageCapture()):
+            pass
+
+    if ending == "asyncio":
+        task = asyncio.create_task(consume())
+        await reading.wait()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    elif ending == "anyio":
+        async with anyio.create_task_group() as group:
+            group.start_soon(consume)
+            await reading.wait()
+            group.cancel_scope.cancel()
+    else:
+        with pytest.raises(aiohttp.ClientPayloadError) as raised:
+            await consume()
+        assert raised.value is failure
+    assert upstream.closed
+    assert len(attempts) == 1
 
 
 def _stream(upstream, capture):

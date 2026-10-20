@@ -89,7 +89,7 @@ Historical body preparation completes the parent catalog through [V3→V4](../se
 
 Historical `stat` and `list` revisions require metadata work proportional to the root’s Session count. Fresh body preparation scans all selected headers and decodes direct-child bodies; memo reuse still scans membership and checks revisions. Read-only access never publishes an upgrade, so cold processes and evicted preparations repeat that work. Current V4 body reads and revisions avoid the historical corpus scan. See the [measured costs and diagnostic command](../../../.agents/notes/implemented/architecture/2026-08-31-released-session-format-migrations.md#catalog-scan-measurements).
 
-Concurrent listings share one backend limit. Reads settle before errors propagate, and the first reported failure follows project-then-session traversal order. The limit bounds read overlap; the number of entries visited still grows with the persistence root.
+Concurrent listings share one backend limit. Reads settle before errors propagate, and the first reported failure follows project-then-session traversal order. The limit bounds read overlap; the number of entries visited still grows with the persistence root. Targeted lookups enumerate each project once and inspect generations only in matching session directories; every lookup still detects duplicate ids and legacy artifacts across projects.
 
 -----
 

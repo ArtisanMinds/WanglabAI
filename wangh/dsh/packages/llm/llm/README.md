@@ -60,6 +60,8 @@ After a successful mount, `ctx.llm.listProviders()` reports the registered route
 
 `GenerateOptions.messages` accepts durable `Message` values and request-only `RequestUserInput` values. Request-only inputs carry user-role content with no `id` or `source`; Session writes and Agent delivery still require durable messages. Callers keep auxiliary inputs unchanged until the stream settles. A caller that records its exact request, such as session-title generation, must use durable messages.
 
+`resolveModelInfo()` and `prepareCall()` preserve detached model context metadata, including `compactionThresholdTokens`. A declared threshold must be a positive safe integer below `contextWindow`; invalid context metadata fails with `INVALID_MODEL_CONTEXT`.
+
 ### What you can do
 
 - **Stream one model call** — `ctx.llm.stream(options)` yields raw chunks (token-level deltas) for any registered provider and model; consumers assemble them with `BlockAssembler`.

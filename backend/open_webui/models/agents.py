@@ -47,6 +47,10 @@ class AgentLeaseLost(RuntimeError):
     pass
 
 
+class AgentRunNotFound(ValueError):
+    """The durable run was removed before a late usage receipt arrived."""
+
+
 class AgentRunConflict(RuntimeError):
     def __init__(
         self,
@@ -3374,7 +3378,9 @@ class AgentsTable:
                 .with_for_update()
                 .first()
             )
-            if run is None or run.user_id != user_id:
+            if run is None:
+                raise AgentRunNotFound("Agent run not found")
+            if run.user_id != user_id:
                 raise ValueError("Agent run not found")
             _assert_run_lease(
                 run,

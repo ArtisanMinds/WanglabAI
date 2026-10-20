@@ -20,10 +20,11 @@ const completeOutput = [
   { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'Retained output' }] },
 ]
 const output = completeOutput.slice(3)
-const compacted = JSON.stringify({
+const compactedResponse = {
   output: completeOutput,
   usage: { input_tokens: 1000, output_tokens: 80, input_tokens_details: { cached_tokens: 200 } },
-})
+}
+const compacted = JSON.stringify(compactedResponse)
 const assistant = { type: 'message', id: 'msg-next', role: 'assistant', content: [{ type: 'output_text', text: 'Continued' }] }
 const responseEvents = [
   { type: 'response.output_item.added', output_index: 0, item: { ...assistant, content: [] } },
@@ -56,7 +57,7 @@ describe('native Responses compaction', () => {
   it('accepts a streaming-only route and commits at the terminal event without waiting for EOF', async () => {
     const server = await mockServer([{ events: [
       JSON.stringify({ type: 'response.output_item.done', output_index: 0, item: output[0] }),
-      JSON.stringify({ type: 'response.completed', response: JSON.parse(compacted) }),
+      JSON.stringify({ type: 'response.completed', response: compactedResponse }),
     ], holdOpen: true }])
     const result = await assemble(adapter(server.url), { provider, model, nativeCompaction: true, messages: [] })
     expect(server.requests[0]).toMatchObject({ stream: true, model })
@@ -87,11 +88,46 @@ describe('native Responses compaction', () => {
     expect(server.requests).toHaveLength(1)
   })
 
-  it('prices the checkpoint itself when completion usage only describes a short generated answer', async () => {
-    const window = [{ type: 'compaction', encrypted_content: 'x'.repeat(6000) }]
-    const server = await mockServer([{ body: JSON.stringify({ output: window, usage: { input_tokens: 9000, output_tokens: 16 } }) }])
+  it.each([1, 12, 13, 6000, 1200000])('normalizes a %i-byte checkpoint while preserving billing and replay', async (bytes) => {
+    const window = [{ type: 'compaction', encrypted_content: 'x'.repeat(bytes) }]
+    const server = await mockServer([
+      { body: JSON.stringify({ output: window, usage: { input_tokens: 9000, output_tokens: 16 } }) },
+      { events: responseEvents },
+    ])
+    const runtime = adapter(server.url)
+    const result = await assemble(runtime, { provider, model, nativeCompaction: true, messages: [] })
+    expect(result.blocks()[0]).toMatchObject({ tokens: Math.ceil(bytes / 12), output: window })
+    expect(result.usage).toEqual({ inputTokens: 9000, outputTokens: 16, cacheReadTokens: 0 })
+    const checkpoint = createUserMessage({ source: { kind: 'compact-checkpoint', compactionId: 'sized-compact' as import('@deepseek-ai/dsh-compaction/types').CompactionId }, content: result.blocks() })
+    await assemble(runtime, { provider, model, messages: [checkpoint] })
+    expect(server.requests[1]).toMatchObject({ input: window })
+  })
+
+  it('prices retained Unicode text and complete tool content without transport metadata or JSON escaping', async () => {
+    const window = [
+      { type: 'compaction', encrypted_content: 'x'.repeat(6000), id: 'metadata'.repeat(3000) },
+      { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: '中文🙂\n"\\' }], status: 'completed' },
+      { type: 'function_call', name: 'inspect', call_id: 'call-retained', arguments: '{"file":"文档.md"}' },
+      { type: 'function_call_output', call_id: 'call-retained', output: [{ type: 'input_text', text: '结果\n"' }] },
+    ]
+    const server = await mockServer([{ body: JSON.stringify({ output: window, usage: { input_tokens: 9000, output_tokens: 16000 } }) }])
     const result = await assemble(adapter(server.url), { provider, model, nativeCompaction: true, messages: [] })
-    expect(result.blocks()[0]).toMatchObject({ tokens: Math.ceil(JSON.stringify(window).length / 3) })
+    expect(result.blocks()[0]).toMatchObject({ tokens: 500 + 4 + 9 + 6, output: window })
+    expect(result.usage?.outputTokens).toBe(16000)
+  })
+
+  it.each([
+    { retained: [{ type: 'reasoning', encrypted_content: 'x'.repeat(1000), summary: [{ type: 'summary_text', text: 'ignored'.repeat(1000) }] }], tokens: 25 },
+    { retained: [{ type: 'reasoning', encrypted_content: 'x'.repeat(800) }, { type: 'reasoning', summary: [{ text: 'not replayed'.repeat(1000) }] }], tokens: 0 },
+    { retained: [{ type: 'context_compaction', encrypted_content: 'x'.repeat(120) }], tokens: 10 },
+    { retained: [{ type: 'agent_message', author: 'a', recipient: 'b', content: [{ type: 'encrypted_content', encrypted_content: 'x'.repeat(64) }] }], tokens: 10 },
+    { retained: [{ type: 'web_search_call', id: 'metadata'.repeat(1000), action: { query: '文档' } }], tokens: 5 },
+    { retained: [{ type: 'future_item', payload: 'retain me' }], tokens: 11 },
+  ])('accounts for retained $retained.0.type independently of completion usage', async ({ retained, tokens }) => {
+    const window = [{ type: 'compaction', encrypted_content: 'x'.repeat(120) }, ...retained]
+    const server = await mockServer([{ body: JSON.stringify({ output: window }) }])
+    const result = await assemble(adapter(server.url), { provider, model, nativeCompaction: true, messages: [] })
+    expect(result.blocks()[0]).toMatchObject({ tokens: 10 + tokens, output: window })
   })
 
   it('keeps the complete window through continuation and a second compaction', async () => {
@@ -102,7 +138,7 @@ describe('native Responses compaction', () => {
     ] })
     expect(first.finish.kind).toBe('stop')
     expect(first.usage).toEqual({ inputTokens: 800, cacheReadTokens: 200, outputTokens: 80 })
-    expect(first.blocks()).toEqual([{ type: 'native-context', protocol: 'openai-responses', provider, model, replayIdentity: 'same-upstream', output, tokens: 80 }])
+    expect(first.blocks()).toEqual([{ type: 'native-context', protocol: 'openai-responses', provider, model, replayIdentity: 'same-upstream', output, tokens: 6 }])
     const checkpoint = createUserMessage({ source: { kind: 'compact-checkpoint', compactionId: 'test-compact' as import('@deepseek-ai/dsh-compaction/types').CompactionId }, content: first.blocks() })
     const next = createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'Continue with a blue heading' }] })
     const second = await assemble(runtime, { provider, model, messages: [checkpoint, next] })
@@ -117,9 +153,10 @@ describe('native Responses compaction', () => {
       store: false,
       stream: true,
       tool_choice: 'none',
-      max_output_tokens: 16,
-      context_management: [{ type: 'compaction', compact_threshold: 1000 }],
     })
+    expect(server.requests[0]).not.toHaveProperty('max_output_tokens')
+    expect(server.requests[0]).not.toHaveProperty('context_management')
+    expect((server.requests[0] as { input: unknown[] }).input.at(-1)).toEqual({ type: 'compaction_trigger' })
     for (const request of server.requests.slice(1)) {
       const input = (request as { input: unknown[] }).input
       expect(input.slice(0, output.length)).toEqual(output)
@@ -177,6 +214,7 @@ describe('native Responses compaction', () => {
   })
 
   it.each([
+    { status: 400, body: '{"error":{"message":"Invalid input type: compaction_trigger"}}' },
     { status: 400, body: '{"error":{"message":"Unsupported parameter: context_management"}}' },
     { status: 422, body: '{"error":{"message":"compact_threshold is not supported by this route"}}' },
   ])('disables native compaction for an explicitly unsupported route: $status', async (failure) => {

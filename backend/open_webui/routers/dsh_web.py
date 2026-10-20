@@ -10297,6 +10297,9 @@ async def _connect_proxy_websocket(
         done, _ = await asyncio.wait({candidate, peer}, return_when=asyncio.FIRST_COMPLETED)
         if peer in done:
             await peer
+            # Complete the ASGI handshake even when the peer left first; a bare
+            # return makes Uvicorn send a 500 to the already closed transport.
+            await websocket.close(code=1000)
             return None
         upstream = await candidate
         handed_off = True

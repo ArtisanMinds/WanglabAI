@@ -5,8 +5,8 @@
   "upstream_commit": "64a03197b76bceb8d9235b118726c94a4ff523e4",
   "version": "0.14.1",
   "patch_level": "wanglab-1",
-  "patch_sha256": "94a28fe5958e08a94dcc574869aeed778456739937de7ef2be525fb5025cdaea",
-  "source_fingerprint": "5d3dc0134557bc3e1c9a931c8cadbcde04b8c4f0874977966bd4baf9971e8d23",
+  "patch_sha256": "4ffbb6c598d892d86e3ba767f8a04aecc5aac3d2e2968ef5f9557fc9bac5b41f",
+  "source_fingerprint": "3816e0e0602387bb8a155f0b7306d2107ade998b29f52433dcf6d93e3b1f46ad",
   "files": [
     ".github/workflows/docker.yml",
     ".github/workflows/release.yml",
@@ -17,6 +17,7 @@
     "open_terminal/utils/documents.py",
     "open_terminal/utils/file_compare.py",
     "open_terminal/utils/fs.py",
+    "open_terminal/utils/limits.py",
     "open_terminal/utils/log.py",
     "open_terminal/utils/office_preview.py",
     "open_terminal/utils/runner.py",
@@ -24,6 +25,7 @@
     "tests/test_file_compare.py",
     "tests/test_fs_writability.py",
     "tests/test_office_preview.py",
+    "tests/test_streaming_upload.py",
     "tests/test_terminal_lifecycle.py",
     "tests/test_workspace_download.py"
   ]

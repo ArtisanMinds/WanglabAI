@@ -127,7 +127,9 @@ COPY --chown=user:user --chmod=0644 wangh/runtime/wanglab-executor-subprocess.mj
 COPY --chown=user:user --chmod=0644 wangh/runtime/wanglab-executor-spill.mjs ./wanglab-executor-spill.mjs
 COPY --chown=user:user --chmod=0644 wangh/runtime/wanglab-attachments.mjs ./wanglab-attachments.mjs
 COPY --chown=user:user --chmod=0644 wangh/runtime/wanglab.patch.yml ./wanglab.patch.yml
-COPY --chown=user:user wangh/runtime/bundled-skills ./bundled-skills
+COPY --chown=root:root wangh/runtime/bundled-skills ./bundled-skills
+RUN chmod 0755 /opt/wangh/bundled-skills \
+    && chmod -R go-w,a+rX /opt/wangh/bundled-skills
 COPY --chmod=0755 wangh/runtime/dsh-worker-entrypoint.sh /app/dsh-worker-entrypoint.sh
 RUN mkdir -p /home/user/.wangh /home/user/workspace \
     && chown -R user:user /home/user
@@ -146,7 +148,7 @@ EXPOSE 8000
 HEALTHCHECK --interval=15s --timeout=5s --start-period=30s --retries=5 \
     CMD curl --silent --fail http://127.0.0.1:8000/health >/dev/null
 ARG BUILD_HASH
-ARG BUILD_VERSION=0.8.0
+ARG BUILD_VERSION=0.8.1
 LABEL org.opencontainers.image.title="WanglabAI DSH Worker" \
       org.opencontainers.image.description="Shared native DSH worker and WangH gateway" \
       org.opencontainers.image.version=${BUILD_VERSION} \
@@ -194,12 +196,13 @@ COPY --from=dsh-build /opt/landlock-run /usr/local/bin/landlock-run
 COPY --from=dsh-build /opt/rg /usr/local/bin/rg
 COPY --chown=user:user --chmod=0644 wangh/runtime/gateway.py ./gateway.py
 COPY --chmod=0755 wangh/runtime/executor-entrypoint.sh /app/executor-entrypoint.sh
-COPY wangh/runtime/bundled-skills ./bundled-skills
+COPY --chown=root:root wangh/runtime/bundled-skills ./bundled-skills
 RUN python3 -m pip install --no-cache-dir -r /opt/wangh/bundled-skills/smart-charts/requirements.txt \
     && npm ci --prefix /opt/wangh/bundled-skills/wechat-article-writer \
         --omit=dev --ignore-scripts --no-audit --no-fund \
     && chmod 0755 /app/open-terminal-entrypoint.sh \
-    && chmod -R a+rX /opt/wangh/bundled-skills
+    && chmod 0755 /opt/wangh/bundled-skills \
+    && chmod -R go-w,a+rX /opt/wangh/bundled-skills
 
 USER user
 ENV HOME=/home/user \
@@ -211,7 +214,7 @@ EXPOSE 8000
 HEALTHCHECK --interval=15s --timeout=5s --start-period=20s --retries=5 \
     CMD curl --silent --fail http://127.0.0.1:8000/health >/dev/null
 ARG BUILD_HASH
-ARG BUILD_VERSION=0.8.0
+ARG BUILD_VERSION=0.8.1
 LABEL org.opencontainers.image.title="WanglabAI Executor" \
       org.opencontainers.image.description="Per-user OpenTerminal and WangH execution gateway" \
       org.opencontainers.image.version=${BUILD_VERSION} \
@@ -302,7 +305,7 @@ RUN chmod 0755 /app/unified-entrypoint.sh /app/ensure-provider-config.py /app/he
     && chown -R user:user /app/backend /app/build /app/agent-runtime /app/VERSION_NOTES.md /app/package.json
 
 ARG BUILD_HASH
-ARG BUILD_VERSION=0.8.0
+ARG BUILD_VERSION=0.8.1
 ENV PYTHONPATH=/app/backend \
     HOME=/home/user \
     PORT=8080 \

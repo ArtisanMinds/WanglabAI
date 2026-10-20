@@ -1,7 +1,7 @@
 import { describe, expect, expectTypeOf, it } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import { AssistantStreamAccumulator, createAssistantMessage, createUserMessage, createSystemMessage, ToolCallId, createMessage } from '@deepseek-ai/dsh-llm'
-import type { ContentBlock, Message, TokenUsage } from '@deepseek-ai/dsh-llm'
+import type { AssistantMessage, ContentBlock, Message, TokenUsage, UserMessage } from '@deepseek-ai/dsh-llm'
 import type { ContextFormed } from '@deepseek-ai/dsh-llm'
 import SessionStore, { Session, SessionId, SessionSeq, canonicalHeader } from '@deepseek-ai/dsh-session'
 import type { EpochHeader, SessionEvent, SessionSeq as SessionSeqType } from '@deepseek-ai/dsh-session'
@@ -19,6 +19,8 @@ function header(model: string, extras: Omit<EpochHeader, 'config'> = {}): EpochH
   return canonicalHeader({ config: { provider: 'mock', model }, ...extras })
 }
 
+function textMessage(text: string, role?: 'user'): UserMessage
+function textMessage(text: string, role: 'assistant'): AssistantMessage
 function textMessage(text: string, role: 'user' | 'assistant' = 'user'): Message {
   return role === 'assistant'
     ? createAssistantMessage({ content: [{ type: 'text', text }], source: { provider: 'mock', model: 'mock' } })
@@ -143,6 +145,27 @@ describe('TokenMeter configuration and registration', () => {
 })
 
 describe('TokenMeter pricing', () => {
+  it('reuses usage after a native checkpoint has been replayed as its original messages', () => {
+    const service = meter()
+    const session = Session.create(SessionId('restored-native-usage'))
+    const original = session.append('user/message', textMessage('original detail '.repeat(700)), { surfaceOp: 'append' })
+    session.append('user/message', createUserMessage({
+      source: { kind: 'user' },
+      content: [{ type: 'native-context', protocol: 'openai-responses', provider: 'old-route',
+        model: 'old-model', output: [{ type: 'compaction', encrypted_content: 'fixture' }], tokens: 20 }],
+    }), { surfaceOp: { op: 'replace', startSeq: original.seq, endSeq: original.seq }, sourceEventSeqs: [original.seq] })
+    const request = header('current-model')
+    appendHeader(session, request)
+    expect(service.measure(session).totalTokens).toBeGreaterThan(2000)
+    appendSuccessfulCall(session, request, { usage: { inputTokens: 8000, outputTokens: 20 } })
+    const measured = service.measure(session)
+    expect(measured.baseline.kind).toBe('usage')
+    expect(measured.totalTokens).toBe(8020)
+    expect(measured.surfaceDeltaTokens).toBe(0)
+    session.append('user/message', textMessage('new question'), { surfaceOp: 'append' })
+    expect(service.measure(session).totalTokens).toBe(8020 + service.estimateMessage(textMessage('new question')))
+    expect(service.measure(session, header('another-model')).baseline.kind).toBe('estimated')
+  })
   it('prices every built-in content shape and merge-extended blocks with one fixed heuristic', () => {
     const service = meter()
     const blocks: ContentBlock[] = [

@@ -523,7 +523,7 @@ index b7bd1d1..cf42eae 100644
  _execute_timeout = os.environ.get(
      "OPEN_TERMINAL_EXECUTE_TIMEOUT",
 diff --git a/open_terminal/main.py b/open_terminal/main.py
-index ce26da3..9a25dd6 100644
+index ce26da3..16cd8ab 100644
 --- a/open_terminal/main.py
 +++ b/open_terminal/main.py
 @@ -1,4 +1,5 @@
@@ -532,7 +532,7 @@ index ce26da3..9a25dd6 100644
  import hmac
  from importlib.metadata import version as _pkg_version
  import fnmatch
-@@ -19,19 +20,24 @@ import sys
+@@ -19,19 +20,25 @@ import sys
  import time
  import uuid
  from dataclasses import dataclass, field
@@ -556,11 +556,12 @@ index ce26da3..9a25dd6 100644
 +from open_terminal.env import WORKSPACE_TERMINAL
  from open_terminal.utils.fs import UserFS
 -from open_terminal.utils.file_compare import CompareRequest, run_comparison
++from open_terminal.utils.limits import CHUNK_SIZE, NormalizeNullQueryMiddleware
 +from open_terminal.utils.office_preview import OFFICE_EXTENSIONS, MAX_PREVIEW_BYTES, cached_office_preview, render_office_preview
  from open_terminal.utils.skills import join_skill_path, list_skill_resources, parse_skill_frontmatter
  
  MATCH_PAGE_SIZE = 100
-@@ -62,6 +68,23 @@ except ImportError:
+@@ -62,6 +69,23 @@ except ImportError:
      _PTY_AVAILABLE = False  # Windows
  
  
@@ -584,7 +585,7 @@ index ce26da3..9a25dd6 100644
  def get_system_info() -> str:
      """Gather runtime system metadata for the OpenAPI description."""
      shell = os.environ.get("SHELL", "/bin/sh")
-@@ -175,37 +198,6 @@ def get_file_browser_root(fs: UserFS) -> dict[str, str] | None:
+@@ -175,37 +199,6 @@ def get_file_browser_root(fs: UserFS) -> dict[str, str] | None:
      return {"path": root_path, "label": label}
  
  
@@ -622,7 +623,25 @@ index ce26da3..9a25dd6 100644
  app = FastAPI(
      title="Open Terminal",
      description="A remote terminal API.",
-@@ -354,13 +346,13 @@ class BackgroundProcess:
+@@ -225,16 +218,7 @@ async def permission_error_handler(request: Request, exc: PermissionError):
+     return JSONResponse(status_code=403, content={"detail": str(exc)})
+ 
+ 
+-@app.middleware("http")
+-async def normalize_null_query_params(request: Request, call_next):
+-    """Strip query parameters whose value is the literal string 'null'."""
+-    from urllib.parse import urlencode
+-
+-    raw_params = request.query_params.multi_items()
+-    cleaned = [(k, v) for k, v in raw_params if v.lower() != "null"]
+-    if len(cleaned) != len(raw_params):
+-        request.scope["query_string"] = urlencode(cleaned).encode("utf-8")
+-    return await call_next(request)
++app.add_middleware(NormalizeNullQueryMiddleware)
+ 
+ 
+ # ---------------------------------------------------------------------------
+@@ -354,13 +338,13 @@ class BackgroundProcess:
      id: str
      command: str
      runner: ProcessRunner
@@ -638,7 +657,7 @@ index ce26da3..9a25dd6 100644
  
  
  _processes: dict[str, BackgroundProcess] = {}
-@@ -543,6 +535,24 @@ async def _list_skills_in_dir(fs: UserFS, root: str, scope: str) -> list[SkillSu
+@@ -543,6 +527,24 @@ async def _list_skills_in_dir(fs: UserFS, root: str, scope: str) -> list[SkillSu
  # Files
  # ---------------------------------------------------------------------------
  
@@ -663,7 +682,7 @@ index ce26da3..9a25dd6 100644
  
  @app.get(
      "/files/cwd",
-@@ -663,11 +673,29 @@ async def list_files(
+@@ -663,11 +665,29 @@ async def list_files(
      return {"dir": target, "writable": await fs.is_writable(target), "entries": entries}
  
  
@@ -698,7 +717,7 @@ index ce26da3..9a25dd6 100644
  
  
  @app.get(
-@@ -774,8 +802,109 @@ async def display_file(
+@@ -774,8 +794,109 @@ async def display_file(
      return {"path": target, "exists": exists}
  
  
@@ -809,7 +828,7 @@ index ce26da3..9a25dd6 100644
      include_in_schema=False,
      dependencies=[Depends(verify_api_key)],
  )
-@@ -795,26 +924,59 @@ async def view_file(
+@@ -795,26 +916,59 @@ async def view_file(
  
      if preview:
          ext = os.path.splitext(target)[1].lower()
@@ -880,7 +899,34 @@ index ce26da3..9a25dd6 100644
      include_in_schema=False,
      dependencies=[Depends(verify_api_key)],
  )
-@@ -1662,7 +1824,7 @@ async def archive_paths(
+@@ -1562,20 +1716,23 @@ async def upload_file(
+     ),
+     fs: UserFS = Depends(get_filesystem),
+ ):
+-    content = await file.read()
+     filename = os.path.basename(file.filename or "upload")
+ 
+     directory = fs.resolve_path(directory)
+     path = os.path.normpath(os.path.join(directory, filename))
+ 
++    async def chunks():
++        while chunk := await file.read(CHUNK_SIZE):
++            yield chunk
++
+     try:
+         await fs.mkdir(directory)
+-        await fs.write_bytes(path, content)
++        size = await fs.write_chunks(path, chunks())
+     except PermissionError as e:
+         raise HTTPException(status_code=403, detail=str(e))
+     except OSError as e:
+         raise HTTPException(status_code=400, detail=str(e))
+-    return {"path": path, "size": len(content)}
++    return {"path": path, "size": size}
+ 
+ 
+ class ArchiveRequest(BaseModel):
+@@ -1662,7 +1819,7 @@ async def archive_paths(
          401: {"description": "Invalid or missing API key."},
      },
  )
@@ -889,7 +935,7 @@ index ce26da3..9a25dd6 100644
      _cleanup_expired()
      return [
          {
-@@ -1673,8 +1835,8 @@ async def list_processes(http_request: Request):
+@@ -1673,8 +1830,8 @@ async def list_processes(http_request: Request):
              "log_path": background_process.log_path,
          }
          for background_process in _processes.values()
@@ -900,7 +946,7 @@ index ce26da3..9a25dd6 100644
      ]
  
  
-@@ -1708,7 +1870,7 @@ async def execute(
+@@ -1708,7 +1865,7 @@ async def execute(
      session_cwd = _get_session_cwd(session_id, fs) if session_id else None
      cwd = fs.resolve_path(request.cwd, cwd=session_cwd) if request.cwd else (session_cwd or fs.home)
  
@@ -909,7 +955,7 @@ index ce26da3..9a25dd6 100644
      runner = await create_runner(
          request.command, cwd, subprocess_env, run_as_user=fs.username
      )
-@@ -1763,7 +1925,7 @@ async def execute(
+@@ -1763,7 +1920,7 @@ async def execute(
  )
  async def get_status(
      process_id: str,
@@ -918,7 +964,7 @@ index ce26da3..9a25dd6 100644
      wait: Optional[float] = Query(
          None,
          description="Seconds to wait for the process to finish before returning. Returns early if the process exits. Null to return immediately.",
-@@ -1781,7 +1943,7 @@ async def get_status(
+@@ -1781,7 +1938,7 @@ async def get_status(
          ge=1,
      ),
  ):
@@ -927,7 +973,7 @@ index ce26da3..9a25dd6 100644
  
      if wait is None and EXECUTE_TIMEOUT:
          wait = EXECUTE_TIMEOUT
-@@ -1821,8 +1983,8 @@ async def get_status(
+@@ -1821,8 +1978,8 @@ async def get_status(
          401: {"description": "Invalid or missing API key."},
      },
  )
@@ -938,7 +984,7 @@ index ce26da3..9a25dd6 100644
      if background_process.status != "running":
          raise HTTPException(status_code=400, detail="Process has already exited")
  
-@@ -1853,18 +2015,14 @@ async def send_input(process_id: str, body: InputRequest, http_request: Request)
+@@ -1853,18 +2010,14 @@ async def send_input(process_id: str, body: InputRequest, http_request: Request)
  )
  async def kill_process(
      process_id: str,
@@ -961,7 +1007,7 @@ index ce26da3..9a25dd6 100644
      return {"status": "killed"}
  
  
-@@ -2024,8 +2182,9 @@ if ENABLE_TERMINAL:
+@@ -2024,8 +2177,9 @@ if ENABLE_TERMINAL:
      def _cleanup_session(session_id: str):
          """Clean up a terminal session's resources.
  
@@ -973,7 +1019,7 @@ index ce26da3..9a25dd6 100644
          that background jobs started inside the terminal (e.g. ``sleep 999 &``)
          are also reaped, and always call ``process.wait()`` to avoid zombies.
          """
-@@ -2067,6 +2226,9 @@ if ENABLE_TERMINAL:
+@@ -2067,6 +2221,9 @@ if ENABLE_TERMINAL:
      @app.post("/api/terminals", dependencies=[Depends(verify_api_key)], include_in_schema=False)
      async def create_terminal(request: Request):
          """Create a new terminal session and return its ID."""
@@ -983,7 +1029,7 @@ index ce26da3..9a25dd6 100644
          if _TERMINAL_BACKEND is None:
              return JSONResponse(
                  {"error": "PTY not available on this platform (install pywinpty on Windows)"},
-@@ -2087,7 +2249,9 @@ if ENABLE_TERMINAL:
+@@ -2087,7 +2244,9 @@ if ENABLE_TERMINAL:
                  status_code=429,
              )
  
@@ -994,7 +1040,7 @@ index ce26da3..9a25dd6 100644
  
          if _TERMINAL_BACKEND == "pty":
              try:
-@@ -2118,7 +2282,11 @@ if ENABLE_TERMINAL:
+@@ -2118,7 +2277,11 @@ if ENABLE_TERMINAL:
                      shell_cmd = [os.environ.get("SHELL", "/bin/sh")]
                      cwd = session_cwd or os.getcwd()
  
@@ -1007,7 +1053,7 @@ index ce26da3..9a25dd6 100644
                  spawn_env.setdefault("TERM", TERMINAL_TERM)
                  process = subprocess.Popen(
                      shell_cmd,
-@@ -2127,7 +2295,7 @@ if ENABLE_TERMINAL:
+@@ -2127,7 +2290,7 @@ if ENABLE_TERMINAL:
                      stderr=slave_fd,
                      cwd=cwd,
                      env=spawn_env,
@@ -1016,7 +1062,7 @@ index ce26da3..9a25dd6 100644
                  )
              except Exception:
                  os.close(slave_fd)
-@@ -2149,7 +2317,7 @@ if ENABLE_TERMINAL:
+@@ -2149,7 +2312,7 @@ if ENABLE_TERMINAL:
  
          else:  # winpty
              shell = os.environ.get("COMSPEC", "cmd.exe")
@@ -1025,7 +1071,7 @@ index ce26da3..9a25dd6 100644
              spawn_env.setdefault("TERM", TERMINAL_TERM)
              pty_proc = _WinPtyProcess.spawn(
                  [shell],
-@@ -2168,6 +2336,7 @@ if ENABLE_TERMINAL:
+@@ -2168,6 +2331,7 @@ if ENABLE_TERMINAL:
          session.update(
              user_id=request.headers.get("x-user-id", ""),
              chat_id=request.headers.get("x-session-id", ""),
@@ -1033,7 +1079,7 @@ index ce26da3..9a25dd6 100644
              output=bytearray(),
              connected=False,
              input_lock=asyncio.Lock(),
-@@ -2176,9 +2345,18 @@ if ENABLE_TERMINAL:
+@@ -2176,9 +2340,18 @@ if ENABLE_TERMINAL:
              "id": session_id,
              "created_at": session["created_at"],
              "pid": session["pid"],
@@ -1052,7 +1098,7 @@ index ce26da3..9a25dd6 100644
      def _session_is_alive(session: dict) -> bool:
          """Check if a terminal session's process is still running."""
          if session["backend"] == "pty":
-@@ -2187,13 +2365,6 @@ if ENABLE_TERMINAL:
+@@ -2187,13 +2360,6 @@ if ENABLE_TERMINAL:
              return session["pty_process"].isalive()
  
  
@@ -1066,7 +1112,7 @@ index ce26da3..9a25dd6 100644
      def _user_terminal(request: Request) -> dict:
          for session in reversed(_terminal_sessions.values()):
              if _owns_terminal(session, request) and session["connected"] and _session_is_alive(session):
-@@ -2204,14 +2375,17 @@ if ENABLE_TERMINAL:
+@@ -2204,14 +2370,17 @@ if ENABLE_TERMINAL:
      async def _write_terminal(session: dict, data: bytes):
          async with session["input_lock"]:
              if session["backend"] == "pty":
@@ -1088,7 +1134,7 @@ index ce26da3..9a25dd6 100644
  
  
      @app.get("/api/terminals/user/output", operation_id="read_user_terminal", dependencies=[Depends(verify_api_key)])
-@@ -2269,13 +2443,15 @@ if ENABLE_TERMINAL:
+@@ -2269,13 +2438,15 @@ if ENABLE_TERMINAL:
              "id": session_id,
              "created_at": session["created_at"],
              "pid": session["pid"],
@@ -1105,7 +1151,7 @@ index ce26da3..9a25dd6 100644
              return JSONResponse({"error": "Session not found"}, status_code=404)
          _cleanup_session(session_id)
          return {"status": "deleted"}
-@@ -2299,7 +2475,7 @@ if ENABLE_TERMINAL:
+@@ -2299,7 +2470,7 @@ if ENABLE_TERMINAL:
              {"type": "resize", "cols": 120, "rows": 40}
          """
          session = _terminal_sessions.get(session_id)
@@ -1114,7 +1160,7 @@ index ce26da3..9a25dd6 100644
              await ws.close(code=4004, reason="Session not found")
              return
  
-@@ -2320,13 +2496,6 @@ if ENABLE_TERMINAL:
+@@ -2320,13 +2491,6 @@ if ENABLE_TERMINAL:
          except (asyncio.TimeoutError, ValueError, AttributeError, WebSocketDisconnect):
              await ws.close(code=4001, reason="Auth timeout or invalid payload")
              return
@@ -1179,20 +1225,22 @@ index 84a12b1..9dc0fb4 100644
                  raise HTTPException(404, f"{Path(path).name}: File not found.")
          except PermissionError as exc:
 diff --git a/open_terminal/utils/fs.py b/open_terminal/utils/fs.py
-index 47ad5e1..96922cf 100644
+index 47ad5e1..c8025e1 100644
 --- a/open_terminal/utils/fs.py
 +++ b/open_terminal/utils/fs.py
-@@ -14,7 +14,9 @@ so that files belong to the provisioned user, not the server process.
+@@ -14,7 +14,11 @@ so that files belong to the provisioned user, not the server process.
  import asyncio
  import os
  import shutil
 +import stat
  import subprocess
++import uuid
++from collections.abc import AsyncIterable
 +from typing import BinaryIO
  
  import aiofiles
  import aiofiles.os
-@@ -144,6 +146,58 @@ class UserFS:
+@@ -144,6 +148,58 @@ class UserFS:
      # Read operations
      # ------------------------------------------------------------------
  
@@ -1251,7 +1299,7 @@ index 47ad5e1..96922cf 100644
      async def read(self, path: str) -> bytes:
          """Read raw bytes from *path*."""
          self._check_path(path)
-@@ -204,21 +258,23 @@ class UserFS:
+@@ -204,21 +260,23 @@ class UserFS:
          self._check_path(path)
          def _list_sync():
              entries = []
@@ -1290,6 +1338,74 @@ index 47ad5e1..96922cf 100644
              return entries
          return await asyncio.to_thread(_list_sync)
  
+@@ -270,6 +328,38 @@ class UserFS:
+             await f.write(data)
+         await self._chown(path)
+ 
++    async def write_chunks(self, path: str, chunks: AsyncIterable[bytes]) -> int:
++        """Publish complete binary chunks atomically; failed uploads retain the target."""
++        self._check_path(path)
++        parent = os.path.dirname(path)
++        if parent:
++            await self._ensure_parents(parent)
++        try:
++            previous = await aiofiles.os.stat(path)
++        except FileNotFoundError:
++            previous = None
++        if previous is not None and not await asyncio.to_thread(self._is_writable_sync, path):
++            raise PermissionError(f"File is not writable: {path}")
++        temporary = os.path.join(parent, f".upload-{uuid.uuid4().hex}")
++        descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666)
++        os.close(descriptor)
++        try:
++            size = 0
++            async with aiofiles.open(temporary, "wb") as output:
++                async for chunk in chunks:
++                    await output.write(chunk)
++                    size += len(chunk)
++            if previous is not None:
++                await asyncio.to_thread(os.chmod, temporary, stat.S_IMODE(previous.st_mode))
++            await self._chown(temporary)
++            os.replace(temporary, path)
++            return size
++        finally:
++            try:
++                os.unlink(temporary)
++            except FileNotFoundError:
++                pass
++
+     async def mkdir(self, path: str) -> None:
+         """Create directory *path* and parents."""
+         self._check_path(path)
+diff --git a/open_terminal/utils/limits.py b/open_terminal/utils/limits.py
+new file mode 100644
+index 0000000..90e3d59
+--- /dev/null
++++ b/open_terminal/utils/limits.py
+@@ -0,0 +1,23 @@
++"""Bounded upload reads and ASGI query normalization from OpenTerminal 0.14.2."""
++
++from urllib.parse import parse_qsl, urlencode
++
++CHUNK_SIZE = 64 * 1024
++
++
++class NormalizeNullQueryMiddleware:
++    """Remove literal null query values without wrapping response streams."""
++
++    def __init__(self, app):
++        self.app = app
++
++    async def __call__(self, scope, receive, send):
++        if scope["type"] == "http":
++            params = parse_qsl(
++                scope.get("query_string", b"").decode("latin-1"),
++                keep_blank_values=True,
++            )
++            cleaned = [(key, value) for key, value in params if value.lower() != "null"]
++            if len(cleaned) != len(params):
++                scope = {**scope, "query_string": urlencode(cleaned).encode()}
++        await self.app(scope, receive, send)
 diff --git a/open_terminal/utils/log.py b/open_terminal/utils/log.py
 index c1a8446..990fb57 100644
 --- a/open_terminal/utils/log.py
@@ -1968,6 +2084,233 @@ index 0000000..72903e5
 +    finish.set()
 +    with pytest.raises(asyncio.CancelledError): await task
 +    assert output.closed
+diff --git a/tests/test_streaming_upload.py b/tests/test_streaming_upload.py
+new file mode 100644
+index 0000000..7cd074d
+--- /dev/null
++++ b/tests/test_streaming_upload.py
+@@ -0,0 +1,221 @@
++import asyncio
++import importlib
++import importlib.metadata
++import io
++import stat
++from pathlib import Path
++from unittest.mock import AsyncMock
++from urllib.parse import parse_qsl
++
++import pytest
++from fastapi import HTTPException, UploadFile
++
++
++@pytest.fixture
++def terminal(monkeypatch, tmp_path):
++    monkeypatch.syspath_prepend(str(Path(__file__).parents[1]))
++    monkeypatch.delenv("OPEN_TERMINAL_API_KEY_FILE", raising=False)
++    monkeypatch.setenv("OPEN_TERMINAL_API_KEY", "upload-test-key")
++    monkeypatch.setenv("OPEN_TERMINAL_MULTI_USER", "false")
++    monkeypatch.setenv("OPEN_TERMINAL_ENABLE_NOTEBOOKS", "false")
++    monkeypatch.setenv("OPEN_TERMINAL_LOG_DIR", str(tmp_path / "logs"))
++    version = importlib.metadata.version
++    monkeypatch.setattr(importlib.metadata, "version",
++                        lambda name: "0.14.1" if name == "open-terminal" else version(name))
++    return importlib.import_module("open_terminal.main")
++
++
++@pytest.mark.asyncio
++@pytest.mark.parametrize("size", [0, 2 * 64 * 1024 + 37])
++async def test_upload_reads_bounded_binary_chunks_and_returns_exact_size(terminal, tmp_path, size):
++    from open_terminal.utils.fs import UserFS
++
++    content = (bytes(range(256)) * ((size + 255) // 256))[:size]
++    reads = []
++
++    class CountedUpload(UploadFile):
++        async def read(self, size=-1):
++            reads.append(size)
++            assert 0 < size <= 64 * 1024
++            return await super().read(size)
++
++    uploaded = CountedUpload(filename="../../binary.bin", file=io.BytesIO(content))
++    directory = tmp_path / "nested" / "destination"
++    result = await terminal.upload_file(directory=str(directory), file=uploaded, fs=UserFS(home=str(tmp_path)))
++    path = directory / "binary.bin"
++    assert result == {"path": str(path), "size": size}
++    assert path.read_bytes() == content
++    assert len(reads) == (4 if size else 1)
++
++
++@pytest.mark.asyncio
++async def test_streamed_write_preserves_parent_creation_and_owner_fixup(terminal, monkeypatch, tmp_path):
++    from open_terminal.utils.fs import UserFS
++
++    fs = UserFS(username="alice", home=str(tmp_path))
++    path = tmp_path / "new" / "nested" / "file.bin"
++
++    async def parents(value):
++        Path(value).mkdir(parents=True, exist_ok=True)
++
++    ensure = AsyncMock(side_effect=parents)
++    owner = AsyncMock()
++    monkeypatch.setattr(fs, "_ensure_parents", ensure)
++    monkeypatch.setattr(fs, "_chown", owner)
++
++    async def chunks():
++        yield b"first\x00"
++        yield b"\xfflast"
++
++    assert await fs.write_chunks(str(path), chunks()) == 11
++    assert path.read_bytes() == b"first\x00\xfflast"
++    ensure.assert_awaited_once_with(str(path.parent))
++    owner.assert_awaited_once()
++    temporary = Path(owner.await_args.args[0])
++    assert temporary.parent == path.parent and temporary.name.startswith(".upload-")
++    assert not temporary.exists()
++
++
++@pytest.mark.asyncio
++async def test_upload_rejects_another_users_home_before_reading(terminal):
++    from open_terminal.utils.fs import UserFS
++
++    fs = UserFS(username="alice", home="/home/alice")
++    uploaded = UploadFile(filename="private.bin", file=io.BytesIO(b"private"))
++    uploaded.read = AsyncMock(side_effect=AssertionError("rejected upload must not be read"))
++    with pytest.raises(HTTPException) as raised:
++        await terminal.upload_file(directory="/home/bob", file=uploaded, fs=fs)
++    assert raised.value.status_code == 403
++    uploaded.read.assert_not_awaited()
++
++
++@pytest.mark.asyncio
++@pytest.mark.parametrize("existing", [False, True])
++@pytest.mark.parametrize("failure_at", ["read", "write", "cancel", "publish", "chown"])
++async def test_failed_streamed_upload_keeps_old_file_and_removes_temporary_file(
++    terminal, monkeypatch, tmp_path, existing, failure_at,
++):
++    from open_terminal.utils import fs as filesystem
++
++    path = tmp_path / "destination.bin"
++    if existing:
++        path.write_bytes(b"existing complete data")
++        path.chmod(0o640)
++    fs = filesystem.UserFS(home=str(tmp_path))
++    reading = asyncio.Event()
++    failure = OSError("interrupted upload")
++
++    async def chunks():
++        yield b"first complete chunk"
++        if failure_at == "read":
++            raise failure
++        if failure_at == "cancel":
++            reading.set()
++            await asyncio.Event().wait()
++        yield b"second complete chunk"
++
++    if failure_at == "write":
++        original_open = filesystem.aiofiles.open
++
++        class InterruptedWriter:
++            def __init__(self, *args, **kwargs):
++                self.context = original_open(*args, **kwargs)
++                self.writes = 0
++
++            async def __aenter__(self):
++                self.output = await self.context.__aenter__()
++                return self
++
++            async def write(self, content):
++                self.writes += 1
++                if self.writes == 2:
++                    raise failure
++                return await self.output.write(content)
++
++            async def __aexit__(self, *args):
++                return await self.context.__aexit__(*args)
++
++        monkeypatch.setattr(filesystem.aiofiles, "open", InterruptedWriter)
++    elif failure_at == "publish":
++        monkeypatch.setattr(filesystem.os, "replace", lambda *_: (_ for _ in ()).throw(failure))
++    elif failure_at == "chown":
++        monkeypatch.setattr(fs, "_chown", AsyncMock(side_effect=failure))
++
++    if failure_at == "cancel":
++        task = asyncio.create_task(fs.write_chunks(str(path), chunks()))
++        await asyncio.wait_for(reading.wait(), 1)
++        task.cancel()
++        with pytest.raises(asyncio.CancelledError):
++            await task
++    else:
++        with pytest.raises(OSError) as raised:
++            await fs.write_chunks(str(path), chunks())
++        assert raised.value is failure
++    if existing:
++        assert path.read_bytes() == b"existing complete data"
++        assert stat.S_IMODE(path.stat().st_mode) == 0o640
++    else:
++        assert not path.exists()
++    assert list(tmp_path.glob(".upload-*")) == []
++
++
++@pytest.mark.asyncio
++async def test_complete_stream_replaces_old_file_without_changing_its_mode(terminal, tmp_path):
++    from open_terminal.utils.fs import UserFS
++
++    path = tmp_path / "destination.bin"
++    path.write_bytes(b"old")
++    path.chmod(0o640)
++    uploaded = UploadFile(filename=path.name, file=io.BytesIO(b"new\x00\xffcomplete"))
++    result = await terminal.upload_file(directory=str(tmp_path), file=uploaded, fs=UserFS(home=str(tmp_path)))
++    assert result == {"path": str(path), "size": 13}
++    assert path.read_bytes() == b"new\x00\xffcomplete"
++    assert stat.S_IMODE(path.stat().st_mode) == 0o640
++    assert list(tmp_path.glob(".upload-*")) == []
++
++
++@pytest.mark.asyncio
++@pytest.mark.parametrize("query, expected", [
++    (b"key=one&key=null&key=two&empty=&flag", [("key", "one"), ("key", "two"), ("empty", ""), ("flag", "")]),
++    (b"a=NULL&b=Null&c=NuLl&d=nullish", [("d", "nullish")]),
++    (b"name=%E6%B5%8B%E8%AF%95&drop=null&name=%F0%9F%8E%AC", [("name", "测试"), ("name", "🎬")]),
++    (b"empty=&key=one&key=two", [("empty", ""), ("key", "one"), ("key", "two")]),
++])
++async def test_null_query_filter_preserves_repetition_empty_values_and_unicode(terminal, query, expected):
++    seen = []
++    receive, send = AsyncMock(), AsyncMock()
++
++    async def app(scope, actual_receive, actual_send):
++        seen.append(scope)
++        assert actual_receive is receive and actual_send is send
++        await actual_send({"type": "http.response.body", "body": b"chunk", "more_body": True})
++        await actual_send({"type": "http.response.body", "body": b"tail", "more_body": False})
++
++    scope = {"type": "http", "query_string": query, "headers": []}
++    await terminal.NormalizeNullQueryMiddleware(app)(scope, receive, send)
++    assert parse_qsl(seen[0]["query_string"].decode(), keep_blank_values=True) == expected
++    assert scope["query_string"] == query
++    assert send.await_count == 2
++    assert [call.args[0]["body"] for call in send.await_args_list] == [b"chunk", b"tail"]
++
++
++@pytest.mark.asyncio
++@pytest.mark.parametrize("scope_type", ["websocket", "lifespan"])
++async def test_query_middleware_passes_non_http_scope_through_unchanged(terminal, scope_type):
++    scope = {"type": scope_type, "query_string": b"key=null"}
++    app = AsyncMock()
++    receive, send = AsyncMock(), AsyncMock()
++    await terminal.NormalizeNullQueryMiddleware(app)(scope, receive, send)
++    assert app.await_args.args == (scope, receive, send)
++    assert app.await_args.args[0] is scope
++
++
++@pytest.mark.asyncio
++async def test_query_middleware_preserves_application_cancellation(terminal):
++    failure = asyncio.CancelledError()
++    app = AsyncMock(side_effect=failure)
++    with pytest.raises(asyncio.CancelledError) as raised:
++        await terminal.NormalizeNullQueryMiddleware(app)(
++            {"type": "http", "query_string": b"key=null"}, AsyncMock(), AsyncMock(),
++        )
++    assert raised.value is failure
 diff --git a/tests/test_terminal_lifecycle.py b/tests/test_terminal_lifecycle.py
 new file mode 100644
 index 0000000..57b4c96

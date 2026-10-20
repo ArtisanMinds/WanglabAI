@@ -28,7 +28,7 @@ import type {
 import SessionStore, { Session, SessionId, SessionSeq } from '@deepseek-ai/dsh-session'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import TokenMeter from '@deepseek-ai/dsh-token-meter'
-import { agentEvents, type Agent, type RequestErrorAction } from '@deepseek-ai/dsh-agent'
+import { agentEvents, installModelSelection, type Agent, type RequestErrorAction } from '@deepseek-ai/dsh-agent'
 import ToolResultPruner from '@deepseek-ai/dsh-compaction-tool-result-pruner'
 
 declare module '@deepseek-ai/dsh-llm' {
@@ -582,6 +582,29 @@ describe('pressure measurement and retention', () => {
     thresholdRatio: 0.5,
     retainTokens: 180,
   }
+
+  it('compacts through the current selection after the previous run route is removed', async () => {
+    const ctx = createContext()
+    const compact = service(compactConfig, ctx)
+    const session = conversation()
+    session.append('request/header', {
+      header: { config: { provider: 'retired-run', model: MODEL } },
+      reason: 'change',
+    })
+    const owner = { ...agent(session, MODEL), ctx } as Agent
+    const dispose = installModelSelection(ctx, {
+      current: { provider: 'actual', model: MODEL }, assembled: undefined,
+    })
+    try {
+      await expect(compact.compactIfNeeded(owner, 'pressure', SIGNAL)).resolves.not.toBeNull()
+      expect(compact.calls).toHaveLength(1)
+      expect(session.snapshotEvents().findLast(event => event.type === 'compaction/end')?.data)
+        .not.toHaveProperty('error')
+    } finally {
+      dispose()
+      await ctx.fiber.dispose()
+    }
+  })
 
   it('skips when no durable routed model exists instead of using AgentOptions fallback', async () => {
     const compact = service(compactConfig)
@@ -1292,14 +1315,18 @@ describe('compaction region transaction', () => {
     expect(session.snapshotEvents().some(event => event.type === 'compaction/summary')).toBe(false)
   })
 
-  it('rejects a non-shrinking framed summary under the conversation meter', async () => {
+  it.each(['text', 'native'])('rejects a non-shrinking %s checkpoint under the conversation meter', async (kind) => {
     const compact = service()
-    compact.summary = Array.from({ length: 100 }, (_, index) => ({
+    compact.summary = kind === 'native' ? [{
+      type: 'native-context', protocol: 'openai-responses', provider: MODEL, model: MODEL,
+      output: [{ type: 'compaction', encrypted_content: 'preserve-opaque-payload' }], tokens: 10000,
+    }] : Array.from({ length: 100 }, (_, index) => ({
       type: 'text',
       text: `verbose ${index}`,
     }))
     const session = conversation(2)
     const nodes = session.surface.nodes
+    const originalMessages = session.deriveMessages()
 
     await expect(compact.compactRegion(
       nodes[0]!,
@@ -1307,6 +1334,7 @@ describe('compaction region transaction', () => {
       agent(session, MODEL),
     )).rejects.toThrow(/summary is not smaller/)
     expect(session.snapshotEvents().some(event => event.type === 'compaction/summary')).toBe(false)
+    expect(session.deriveMessages()).toEqual(originalMessages)
   })
 
   it('lets a model-independent custom summarizer compact without a conversation model', async () => {
@@ -1462,7 +1490,7 @@ describe('default one-shot summarizer', () => {
       rawOutput: [
         { type: 'reasoning', text: 'private' },
         { type: 'text', text: checkpoint },
-        ],
+      ],
       llmStreamCall: true,
       provider: MODEL,
       model: MODEL,
@@ -1663,7 +1691,7 @@ describe('default one-shot summarizer', () => {
   it.each(([
     [{ type: 'text', text: 'partial summary' }],
     [{ type: 'text', text: checkpoint }, { type: 'tool-call', id: ToolCallId('unexpected'), name: 'x', arguments: '{}' }],
-  ] satisfies ContentBlock[][]).map(blocks => [blocks]))('rejects incomplete or tool-bearing checkpoints %#', async blocks => {
+  ] satisfies ContentBlock[][]).map(blocks => [blocks]))('rejects incomplete or tool-bearing checkpoints %#', async (blocks) => {
     const { compact } = await summarizerHarness(blocks)
     await expect(compact.runSummarize(promptInput('history'), agent(conversation(1), MODEL)))
       .rejects.toMatchObject({ code: 'UNSUPPORTED_CONTENT' })

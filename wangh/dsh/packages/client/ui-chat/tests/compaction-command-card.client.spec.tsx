@@ -45,12 +45,12 @@ describe.each([['zh', zh], ['en', en]] as const)('manual compaction in %s', (_lo
 
   it('settles failed attempts, resumes on retry, and ends with one localized checkpoint', () => {
     const view = render(<CompactionCommandCard node={command(null)} t={t} />)
-    expect(view.getByRole('status').textContent).toBe(t('message.compaction.running'))
+    expect(view.getByRole('status').textContent).toBe(`${t('message.compaction.running')}...`)
     view.rerender(<CompactionCommandCard node={command({ kind: 'error', text: 'Compaction could not produce a useful summary. The attempt is recorded in the session log.' })} t={t} />)
     expect(view.queryByRole('status')).toBeNull()
     expect(view.getByText(t('message.compaction.failed'))).toBeTruthy()
     view.rerender(<CompactionCommandCard node={command(null)} t={t} />)
-    expect(view.getByRole('status').textContent).toBe(t('message.compaction.running'))
+    expect(view.getByRole('status').textContent).toBe(`${t('message.compaction.running')}...`)
     view.rerender(<CompactionCommandCard node={command({ kind: 'success' })} t={t} compaction={{
       kind: 'compaction', seq: 2, time: 2_000, summary: 'Retained source', summaryEventSeq: 2,
       shadowedItemCount: 16, shadowedTokenCount: 11_309,
