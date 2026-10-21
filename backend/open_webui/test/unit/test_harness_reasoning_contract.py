@@ -1,6 +1,7 @@
 import asyncio
 import copy
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
@@ -445,6 +446,55 @@ def _provider_setup_executor(client):
 
     executor._settings_namespace = settings_namespace
     return executor
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("model_id,effort", [("managed-gpt", "low"), ("other-model", "medium"), ("managed-gpt", None)])
+async def test_edit_replaces_the_fork_choice_with_the_submitted_model_and_effort(monkeypatch, model_id, effort):
+    calls = []
+
+    class Client:
+        async def rpc(self, method, payload, **kwargs):
+            calls.append((method, payload))
+            return {}
+
+    executor = _provider_setup_executor(Client())
+    executor.run.model_id = model_id
+    executor.metadata = {"dsh_edit_before_seq": 147, "dsh_edit_model_selection": {
+        "provider": "managed-route", "model": model_id,
+        **({"reasoningEffort": effort} if effort is not None else {}),
+    }}
+    monkeypatch.setattr(harness_runtime.Users, "get_user_by_id", lambda _id: executor.user)
+    await executor._configure_provider("relay-token")
+    expected = {"provider": executor.provider, "model": model_id,
+        **({"reasoningEffort": effort} if effort is not None else {})}
+    bound = next(payload for method, payload in calls if method == "session.bindModel")
+    assert bound["selection"] == expected
+    assert calls[-1] == ("session.selectModel", {"sessionId": "session-a", **expected})
+    assert "session.models" not in [method for method, _payload in calls]
+
+
+@pytest.mark.asyncio
+async def test_edit_does_not_silently_replace_a_rejected_explicit_effort(monkeypatch):
+    class Client:
+        async def rpc(self, method, payload, **kwargs):
+            if method == "session.bindModel":
+                raise harness_runtime.HarnessRpcError(method, {
+                    "code": "session/model-unavailable", "message": "Unsupported effort", "details": {},
+                })
+            assert method != "session.selectModel"
+            return {}
+
+    executor = _provider_setup_executor(Client())
+    executor.metadata = {"dsh_edit_before_seq": 147, "dsh_edit_model_selection": {
+        "provider": "managed-route", "model": executor.run.model_id, "reasoningEffort": "low",
+    }}
+    monkeypatch.setattr(harness_runtime.Users, "get_user_by_id", lambda _id: executor.user)
+    clear = Mock()
+    monkeypatch.setattr(harness_runtime, "_clear_user_reasoning_effort", clear)
+    with pytest.raises(harness_runtime.HarnessRpcError, match="Unsupported effort"):
+        await executor._configure_provider("relay-token")
+    clear.assert_not_called()
 
 
 @pytest.mark.asyncio

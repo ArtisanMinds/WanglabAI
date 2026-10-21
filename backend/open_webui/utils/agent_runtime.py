@@ -715,6 +715,7 @@ def _minimal_agent_payload(
             "dsh_native",
             "dsh_unmaterialized_draft",
             "dsh_edit_before_seq",
+            "dsh_edit_model_selection",
             "dsh_retained_file_refs",
             "image_generation",
             "direct",

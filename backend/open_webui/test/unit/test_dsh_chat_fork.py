@@ -164,6 +164,19 @@ async def test_edit_returns_the_same_chat_with_its_admitted_native_history(edit_
 
 
 @pytest.mark.asyncio
+async def test_edit_admission_carries_the_submit_time_model_choice(edit_route):
+    _context, _active, handoff = edit_route
+    handoff.return_value = dsh_web._rpc_error("edit-request", code="internal", message="Worker unavailable", details={})
+    selection = {"provider": "OpenAI", "model": "current-model", "reasoningEffort": "high"}
+    form = dsh_web.DshMessageEdit(
+        sessionId="parent", beforeSeq=3, requestId="edit-request",
+        content=[{"type": "text", "text": "Edited"}], selection=selection,
+    )
+    await dsh_web.edit_dsh_chat_message(SimpleNamespace(), "source", form, SimpleNamespace(id="owner"))
+    assert handoff.call_args.kwargs == {"edit_before_seq": 3, "edit_selection": selection}
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("stale", [False, True])
 async def test_edit_refuses_running_or_stale_messages_before_handoff(edit_route, stale):
     _context, active, handoff = edit_route

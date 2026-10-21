@@ -4675,6 +4675,7 @@ async def _handoff_scoped_prompt(
     envelope: object,
     *,
     edit_before_seq: Optional[int] = None,
+    edit_selection: Optional[dict] = None,
     retained_files: Optional[dict[str, dict]] = None,
     retained_images: Optional[dict[int, str]] = None,
 ) -> Response:
@@ -4742,6 +4743,18 @@ async def _handoff_scoped_prompt(
             message="session.prompt clientTimeZone must be a string",
             details={"issues": []},
         )
+    edit_model = None
+    if edit_selection is not None:
+        normalized, edit_model = _normalize_session_model_selection(
+            {"payload": edit_selection}, request, user, context
+        )
+        if edit_model is None:
+            return _rpc_error(
+                rpc_id, code="model-unavailable",
+                message="The selected model is no longer available",
+                details={"provider": edit_selection.get("provider"), "model": edit_selection.get("model")},
+            )
+        edit_selection = normalized["payload"]
     text, prompt_content, attachment_reason = _prompt_content(
         payload.get("content"), allow_convertible_images=True
     )
@@ -4875,7 +4888,9 @@ async def _handoff_scoped_prompt(
                     message="Workspace changed before this prompt was admitted",
                     details={"sessionId": requested_session},
                 )
-        model_id, model = _model_for_chat(request, user, context)
+        model_id, model = (
+            edit_model if edit_model is not None else _model_for_chat(request, user, context)
+        )
         input_modalities = _declared_input_modalities(model)
         if (
             input_modalities is not None
@@ -4905,6 +4920,12 @@ async def _handoff_scoped_prompt(
             mode_id, mode_config = _agent_mode(user, mode_id)
         else:
             mode_id, mode_config = _default_agent_mode(user)
+        image_options = None
+        if is_image_model(model):
+            image_options = (
+                edit_selection["imageGeneration"] if edit_selection is not None
+                else _session_image_options(context, model_id, user, model)
+            )
         # Native DSH owns continuation and branch lineage.  The legacy
         # OpenWebUI history projection is intentionally never used as parent.
         parent_message_id = None
@@ -4933,8 +4954,9 @@ async def _handoff_scoped_prompt(
             "dsh_native": True,
             "dsh_unmaterialized_draft": was_draft,
             "permission_preset": _default_terminal_permission(user),
-            **({"image_generation": _session_image_options(context, model_id, user, model)} if is_image_model(model) else {}),
+            **({"image_generation": image_options} if image_options is not None else {}),
             **({"dsh_edit_before_seq": edit_before_seq} if edit_before_seq is not None else {}),
+            **({"dsh_edit_model_selection": edit_selection} if edit_selection is not None else {}),
             **({"dsh_retained_file_refs": retained_files} if retained_files else {}),
             "api_request": False,
         }
@@ -8348,12 +8370,20 @@ async def dsh_chat_workspace(
     return await _embedded_workspace_binding(request, user, context)
 
 
+class DshEditModelSelection(BaseModel):
+    provider: str = Field(min_length=1)
+    model: str = Field(min_length=1)
+    reasoning_effort: Optional[str] = Field(default=None, alias="reasoningEffort", min_length=1)
+    image_generation: Optional[dict] = Field(default=None, alias="imageGeneration")
+
+
 class DshMessageEdit(BaseModel):
     session_id: str = Field(alias="sessionId", min_length=1)
     before_seq: int = Field(alias="beforeSeq", ge=0, strict=True)
     request_id: str = Field(alias="requestId", min_length=1, max_length=128)
     content: list[dict]
     client_time_zone: Optional[str] = Field(default=None, alias="clientTimeZone")
+    selection: Optional[DshEditModelSelection] = None
 
 
 def _owned_edit_image_original(user, context, rpc_id, index, reference):
@@ -8651,6 +8681,7 @@ async def edit_dsh_chat_message(
             },
         },
         edit_before_seq=form.before_seq,
+        **({"edit_selection": form.selection.model_dump(by_alias=True, exclude_none=True)} if form.selection is not None else {}),
         **({"retained_files": retained_files} if retained_files else {}),
         **({"retained_images": retained_images} if retained_images else {}),
     )

@@ -1,17 +1,31 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { SessionFace } from '@deepseek-ai/dsh-api-session-controller/client'
+import type { ModelSelection } from '@deepseek-ai/dsh-api-session-controller/types'
 import type { ChatNode } from '../src/client/contract/chat-nodes.ts'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import type { AttachmentIdType } from '@deepseek-ai/dsh-attachment'
 import { editEmbeddedMessage } from '../src/client/embedded-message-edit.ts'
 afterEach(() => { vi.unstubAllGlobals(); for (const key of ['__DSH_EMBEDDED__', '__DSH_READ_ONLY__', '__DSH_BASE_PATH__', '__DSH_SESSION_ID__', '__WANGH_WORKSPACE__']) delete (window as unknown as Record<string, unknown>)[key] })
 const message = { seq: 7, content: [{ type: 'image', attachment: { attachmentId: 'image-1' } }, { type: 'text', text: 'Revised' }] } as unknown as ChatNode<'user'>['data']
-function setup() {
+function setup(next?: ModelSelection) {
  Object.assign(window, { __DSH_EMBEDDED__: true, __DSH_BASE_PATH__: '/api/v1/wanglab/dsh/chats/chat-1', __DSH_SESSION_ID__: 'session-1', __WANGH_WORKSPACE__: { chatId: 'chat-1' } })
- return { sessionId: 'session-1', readAttachment: vi.fn(async () => ({ ok: true, value: { data: new Uint8Array([1, 2, 3]), attachment: { mediaType: 'image/png', name: 'test.png' } } })) } as unknown as SessionFace
+ return { sessionId: 'session-1', projections: { faceOf: () => ({ getSnapshot: () => ({
+   lastUsed: { provider: 'openai', model: 'previous-model', reasoningEffort: 'low' }, next,
+ }) }) }, readAttachment: vi.fn(async () => ({ ok: true, value: { data: new Uint8Array([1, 2, 3]), attachment: { mediaType: 'image/png', name: 'test.png' } } })) } as unknown as SessionFace
 }
 describe('embedded message edit route', () => {
+ it.each([
+  { provider: 'openai', model: 'previous-model', reasoningEffort: 'high' },
+  { provider: 'google', model: 'current-model', reasoningEffort: 'medium' },
+  { provider: 'google', model: 'current-model' },
+ ])('submits the current model and effort instead of the edited turn selection: %o', async selection => {
+  const session = setup(selection)
+  const fetch = vi.fn<typeof globalThis.fetch>(async () => new Response(JSON.stringify({ result: { ok: true }, workspace: { chatId: 'chat-1', sessionId: 'session-2', root: '/workspace' } })))
+  vi.stubGlobal('fetch', fetch)
+  await editEmbeddedMessage(session, message, 'Failed')
+  expect(JSON.parse(String(fetch.mock.calls[0]![1]?.body)).selection).toEqual(selection)
+ })
  it('keeps durable files without reading or uploading their bytes in the browser', async () => {
   const session = setup()
   const file = { type: 'file', attachment: { attachmentId: brandString<AttachmentIdType>('sha256:' + 'a'.repeat(64)), name: 'paste.txt', bytes: 33_000 } } as const

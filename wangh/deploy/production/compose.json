@@ -26,7 +26,7 @@
       "expose": [
         "8000"
       ],
-      "image": "wanglabai-dsh-worker:0.8.1-20261021-104535",
+      "image": "wanglabai-dsh-worker:0.8.1-20261022-012245",
       "mem_limit": "17179869184",
       "memswap_limit": "17179869184",
       "networks": {
@@ -63,7 +63,7 @@
       "expose": [
         "8000"
       ],
-      "image": "wanglabai-dsh-worker:0.8.1-20261021-104535",
+      "image": "wanglabai-dsh-worker:0.8.1-20261022-012245",
       "mem_limit": "17179869184",
       "memswap_limit": "17179869184",
       "networks": {
@@ -100,7 +100,7 @@
       "expose": [
         "8000"
       ],
-      "image": "wanglabai-dsh-worker:0.8.1-20261021-104535",
+      "image": "wanglabai-dsh-worker:0.8.1-20261022-012245",
       "mem_limit": "17179869184",
       "memswap_limit": "17179869184",
       "networks": {
@@ -137,7 +137,7 @@
       "expose": [
         "8000"
       ],
-      "image": "wanglabai-dsh-worker:0.8.1-20261021-104535",
+      "image": "wanglabai-dsh-worker:0.8.1-20261022-012245",
       "mem_limit": "17179869184",
       "memswap_limit": "17179869184",
       "networks": {
@@ -334,17 +334,17 @@
         "UVICORN_WORKERS": "1",
         "WANGLAB_NEW_API_BILLING_RECONCILE_INTERVAL": "5",
         "WANGLAB_ENFORCE_NEW_API_CONFIG": "true",
-        "WANGLAB_MODEL_REASONING_OVERRIDES": "{\"google/gemini-3.8-flash\":{\"low\":\"LOW\",\"medium\":\"MEDIUM\",\"high\":\"HIGH\"},\"xai/grok-4.7\":{\"low\":\"low\",\"medium\":\"medium\",\"high\":\"high\",\"xhigh\":\"xhigh\"}}",
+        "WANGLAB_MODEL_REASONING_OVERRIDES": "{\"google/gemini-3.8-flash\":{\"low\":\"LOW\",\"medium\":\"MEDIUM\",\"high\":\"HIGH\"},\"xai/grok-4.7\":{\"low\":\"low\",\"medium\":\"medium\",\"high\":\"high\",\"xhigh\":\"xhigh\"},\"google/gemini-4-argon\":{\"minimal\":\"minimal\",\"low\":\"low\",\"medium\":\"medium\",\"high\":\"high\",\"xhigh\":\"xhigh\"}}",
         "WANGLAB_ROLE": "control-plane",
         "WEBSOCKET_REDIS_URL": "redis://redis:6379/0",
         "WEBUI_SECRET_KEY": "${WANGLAB_WEBUI_SECRET_KEY:?required in production .env}",
-        "BUILD_HASH": "0.8.1-20261021-104535",
-        "WEBUI_BUILD_HASH": "0.8.1-20261021-104535"
+        "BUILD_HASH": "0.8.1-20261022-012245",
+        "WEBUI_BUILD_HASH": "0.8.1-20261022-012245"
       },
       "extra_hosts": [
         "host.docker.internal=host-gateway"
       ],
-      "image": "wanglabai:0.8.1-20261021-104535",
+      "image": "wanglabai:0.8.1-20261022-012245",
       "networks": {
         "wanglabai": null
       },

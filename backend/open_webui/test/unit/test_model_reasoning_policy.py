@@ -66,6 +66,24 @@ def test_grok_47_uses_one_reasoning_policy_for_selection_dispatch_and_search(mon
     }
 
 
+def test_argon_responses_offers_the_tested_efforts_without_a_disabled_option(monkeypatch):
+    compose = json.loads((Path(__file__).resolve().parents[4] / "wangh/deploy/production/compose.json").read_text())
+    configured = json.loads(compose["services"]["webui"]["environment"]["WANGLAB_MODEL_REASONING_OVERRIDES"])
+    monkeypatch.setattr(model_reasoning, "MODEL_REASONING_OVERRIDES", configured)
+    model = {
+        "id": "gemini-4-argon", "api_type": "responses", "catalogProvider": "google",
+        "catalogModelId": "gemini-4-argon",
+        "info": {"meta": {"capabilities": {"text": True, "vision": True}}},
+    }
+    directory = dsh_web._managed_catalog_profile(model["id"], model)
+    dispatched = harness_runtime._dsh_profile_overrides(model)[1]
+    assert directory["api"] == "openai-responses"
+    assert directory["models"][0]["reasoningEfforts"] == dispatched["reasoningEfforts"] == {
+        "minimal": "minimal", "low": "low", "medium": "medium", "high": "high", "xhigh": "xhigh",
+    }
+    assert directory["models"][0]["input"] == ["text", "image"]
+
+
 @pytest.mark.parametrize("reasoning", [True, False, None])
 def test_discovery_reasoning_flags_are_not_profile_defaults(reasoning):
     assert "reasoning" not in harness_runtime._dsh_profile_overrides({

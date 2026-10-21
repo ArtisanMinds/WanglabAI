@@ -2579,6 +2579,13 @@ class HarnessRunExecutor:
 
         model_id = self.run.model_id
         model_name = str(self.model.get("name") or model_id)
+        edit_selection = self.metadata.get("dsh_edit_model_selection")
+        if edit_selection is not None and (
+            "dsh_edit_before_seq" not in self.metadata
+            or not isinstance(edit_selection, dict)
+            or edit_selection.get("model") != model_id
+        ):
+            raise HarnessRuntimeError("The edited model selection does not match this run")
         if self.metadata.get("api_request") is True:
             # External compatibility callers carry an explicit request option;
             # native browser sessions do not.
@@ -2589,6 +2596,10 @@ class HarnessRunExecutor:
                 raise HarnessRuntimeError(
                     "API reasoning effort must be a non-empty string"
                 )
+        elif edit_selection is not None:
+            effort = edit_selection.get("reasoningEffort")
+            if effort is not None and (not isinstance(effort, str) or not effort):
+                raise HarnessRuntimeError("The edited reasoning effort must be a non-empty string")
         else:
             # Only a user's explicit, exact-model choice crosses this layer.
             # With no choice the field remains absent and DSH's adapter owns
@@ -2810,6 +2821,8 @@ class HarnessRunExecutor:
         }
         if effort:
             selected["reasoningEffort"] = effort
+        if edit_selection is not None and is_image_model(self.model):
+            selected["imageGeneration"] = edit_selection["imageGeneration"]
         binding = {
             "sessionId": self.run.harness_session_id,
             "owner": self.run.id,
@@ -2827,6 +2840,7 @@ class HarnessRunExecutor:
         except HarnessRpcError as error:
             if (
                 self.metadata.get("api_request") is True
+                or edit_selection is not None
                 or not effort
                 or error.error.get("code") not in {"session/model-unavailable", "model-unavailable"}
             ):
@@ -2840,6 +2854,13 @@ class HarnessRunExecutor:
                 "session.bindModel",
                 binding,
                 rpc_id=f"agent-run:{self.run.id}:select-model-default",
+            )
+        if "dsh_edit_before_seq" in self.metadata:
+            # The fork's pending choice belongs to the old prefix, not this edit.
+            await self.client.rpc(
+                "session.selectModel",
+                {"sessionId": self.run.harness_session_id, **selected},
+                rpc_id=f"agent-run:{self.run.id}:edit-selection",
             )
 
     async def _history_page(

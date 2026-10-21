@@ -11,6 +11,7 @@
   "claude-opus-5-5": {"mode": "tokens", "input": 4, "output": 20},
   "gemini-3.1-pro": {"mode": "tokens", "input": 3, "output": 15},
   "gemini-3.8-flash": {"mode": "tokens", "input": 1, "output": 4},
+  "gemini-4-argon": {"mode": "tokens", "input": 2, "output": 10},
   "deepseek-flash": {"mode": "tokens", "input": 2, "output": 8},
   "deepseek-v4-pro": {"mode": "tokens", "input": 9, "output": 27},
   "kimi-k3": {"mode": "tokens", "input": 20, "output": 100},

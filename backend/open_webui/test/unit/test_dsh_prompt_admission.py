@@ -35,6 +35,49 @@ async def test_edit_cannot_bypass_the_credit_guard_or_create_a_run(monkeypatch):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("allowed", [True, False])
+async def test_edit_uses_its_authorized_selection_even_before_the_old_route_is_persisted(monkeypatch, allowed):
+    context = SimpleNamespace(chat_id="saved-chat", chat={}, session={"model_id": "old-model"},
+        harness_session_id="session-a", workspace_root="/fixture/workspace")
+    model = {"id": "current-model", "api_type": "responses"}
+    monkeypatch.setattr(dsh_web, "ENABLE_AGENT_RUNTIME", True)
+    monkeypatch.setattr(dsh_web, "_authorized_model_catalog", lambda *_a: {"current-model": model} if allowed else {})
+    monkeypatch.setattr(dsh_web, "_scoped_session_allowed", lambda *_a: True)
+    monkeypatch.setattr(dsh_web, "_active_dsh_run_for_context", lambda *_a: None)
+    monkeypatch.setattr(dsh_web, "ensure_sufficient_credit", Mock())
+    monkeypatch.setattr(dsh_web, "_prepare_execution_workspace", AsyncMock(return_value=context.workspace_root))
+    monkeypatch.setattr(dsh_web, "_default_agent_mode", lambda *_a: ("chat", {"base": "default"}))
+    monkeypatch.setattr(dsh_web, "_materialize_dsh_draft", AsyncMock(return_value=context))
+    monkeypatch.setattr(dsh_web, "_wait_for_prompt_admission", AsyncMock(return_value=dsh_web._rpc_ok("edit-a", {"accepted": True})))
+    old_model = Mock(side_effect=AssertionError("The stored route belongs to the previous turn"))
+    monkeypatch.setattr(dsh_web, "_model_for_chat", old_model)
+    prepare = Mock(return_value=(SimpleNamespace(id="run-a"), False))
+    monkeypatch.setattr(dsh_web, "prepare_agent_run", prepare)
+    selection = {"provider": "OpenAI", "model": "current-model", "reasoningEffort": "high"}
+    response = await dsh_web._handoff_scoped_prompt(
+        SimpleNamespace(), SimpleNamespace(id="user-a"), context,
+        {"type": "client-request", "rpcId": "edit-a", "method": "session.prompt", "payload": {
+            "requestId": "edit-a", "sessionId": "session-a", "mode": "queue",
+            "content": [{"type": "text", "text": "Revised"}],
+        }}, edit_before_seq=3, edit_selection=selection,
+    )
+    old_model.assert_not_called()
+    if not allowed:
+        prepare.assert_not_called()
+        assert b"model-unavailable" in response.body
+        return
+    assert b'"accepted":true' in response.body
+    admitted = prepare.call_args.kwargs
+    assert admitted["model_id"] == "current-model"
+    snapshot = agent_runtime._minimal_agent_payload(
+        model_id=admitted["model_id"], form_data=admitted["form_data"], metadata=admitted["metadata"], api_request=False,
+    )
+    assert snapshot["metadata"]["dsh_edit_model_selection"] == {
+        **selection, "provider": dsh_web.managed_dsh_provider_name("current-model"),
+    }
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("mode", ["queue", "steer"])
 @pytest.mark.parametrize("balance,admitted", [("0.001", False), ("0.002", True)])
 async def test_active_prompts_require_the_same_balance_as_new_runs(monkeypatch, mode, balance, admitted):
