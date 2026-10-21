@@ -2580,6 +2580,32 @@ describe('built-in conversation node Definitions', () => {
     expect(snapshot(compactions).nodes.values().filter(candidate => candidate.kind === 'compaction')).toHaveLength(1)
   })
 
+  it('retains the automatic compaction start time through summary updates and hides settled progress', () => {
+    const value = assembler([
+      at(10, 'compaction/start', { compactionId: 'compact-running', turn: null }, { time: 500_000 }),
+    ])
+    const progress = node(snapshot(value), 'compaction')
+    expect(progress?.data).toEqual({ kind: 'compaction-progress', time: 500_000 })
+    expect(progress?.visibility).toBe('visible')
+    value.append(at(11, 'compaction/summary', {
+      compactionId: 'compact-running',
+      summary: [{ type: 'text', text: 'summary before checkpoint' }],
+      shadowedSeqs: [1, 2, 3],
+      shadowedTokenCount: 42,
+    }, { time: 505_000 }))
+    value.flush()
+    expect(node(snapshot(value), 'compaction')?.data).toEqual(progress?.data)
+    value.append(at(12, 'compaction/end', {
+      compactionId: 'compact-running', turn: null, error: 'This operation was aborted',
+    }, { time: 510_000 }))
+    value.flush()
+    expect(node(snapshot(value), 'compaction')).toMatchObject({
+      key: progress?.key,
+      visibility: 'hidden',
+      data: { kind: 'compaction-progress', time: 500_000 },
+    })
+  })
+
   it('fills a landed compaction marker when an older page supplies its summary', () => {
     const value = assembler([
       at(13, 'user/message', {

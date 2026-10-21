@@ -4152,7 +4152,7 @@ describe('ChatView', () => {
     const view = render(<h.ChatView {...h.props} />)
     expect(view.getByText(zh['message.compaction.running'])).toBeTruthy()
     expect(view.container.querySelector('[data-state="running"]')).not.toBeNull()
-    expect(view.getByRole('status').querySelector('[data-compaction-icon="context"] svg')).not.toBeNull()
+    expect(view.container.querySelector('[data-state="running"] [data-compaction-icon="context"] svg')).not.toBeNull()
 
     act(() => {
       h.setChat({

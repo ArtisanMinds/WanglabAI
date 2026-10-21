@@ -47,6 +47,7 @@
 .card {
   box-sizing: border-box;
   position: relative; /* overlay anchor positioning context */
+  isolation: isolate;
   display: flex;
   flex-direction: column;
   /* figma Input 75:8208: 12px between the text area and the button row; the
@@ -57,11 +58,10 @@
   padding-top: 8px;
   /* Input stroke: the light neutral (l2, one step above the menus' l1),
      drawn as the elevation hairline so it costs no layout; the shadow is the
-     soft elevation tier. Fill: the input surface token (elevated in dark). */
+     soft elevation tier. */
   border: 0;
   --dsw-elevation-stroke-color: var(--dsw-alias-border-l2);
   border-radius: var(--dsw-radius-panel);
-  background: var(--dsw-specific-input-major);
   box-shadow: var(--dsw-elevation-soft);
   /* The draft text follows the Settings font-size preference (the textarea,
      mirror, and backdrop all inherit from here, so the three layers stay in
@@ -76,6 +76,30 @@
      (see ui-theme styles/scrollbar.css for the rebinding contract). */
   --dsh-scrollbar-thumb: var(--dsw-alias-scrollbar-bg-l2);
   --dsh-scrollbar-thumb-hover: var(--dsw-alias-scrollbar-hover-l2);
+}
+
+.card::before {
+  position: absolute;
+  z-index: -1;
+  inset: 0;
+  border-radius: inherit;
+  background: var(--dsw-specific-menu);
+  backdrop-filter: var(--dsw-menu-backdrop-filter);
+  content: '';
+  pointer-events: none;
+}
+
+@supports not (backdrop-filter: blur(1px)) {
+  .card::before {
+    background: var(--dsw-specific-input-major);
+  }
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  .card::before {
+    background: var(--dsw-specific-input-major);
+    backdrop-filter: none;
+  }
 }
 
 /* No-workspace trigger state: an inset 1px dashed outline marks the card as a

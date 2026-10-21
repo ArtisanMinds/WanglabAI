@@ -9,7 +9,7 @@ import { compactSource, compactSummary, updateCompactionState } from './command.
 declare module '../contract/chat-nodes.ts' {
   interface ChatNodeDataMap {
     /** Automatic compaction checkpoint marker. */
-    compaction: CompactionSummaryNode | { kind: 'compaction-progress' }
+    compaction: CompactionSummaryNode | { kind: 'compaction-progress'; time: number }
   }
 }
 
@@ -56,9 +56,9 @@ export const compactionDefinition: ConversationNodeDefinition<CompactionState> =
     const state = context.state ?? fallbackState(context)
     if (state.checkpoint === undefined) {
       return context.start === undefined ? null
-        : chatNode(context, 'compaction', context.start.event.seq, { kind: 'compaction-progress' }, {
-            visibility: state.ended === true ? 'hidden' : 'visible',
-          })
+        : chatNode(context, 'compaction', context.start.event.seq, { kind: 'compaction-progress', time: context.start.event.time }, {
+          visibility: state.ended === true ? 'hidden' : 'visible',
+        })
     }
     const marker = compactSummary(state.summary, state.checkpoint)
     return chatNode(context, 'compaction', marker.seq, marker)

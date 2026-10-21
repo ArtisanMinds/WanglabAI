@@ -27596,7 +27596,7 @@ index 47e32068f6..68bae3d6bc 100644
  
      const mark = render(<OfficialBrandMark size={34} />)
 diff --git a/packages/client/ui-chat/README.i18n.yaml b/packages/client/ui-chat/README.i18n.yaml
-index b2435fa8ab..62f444afcf 100644
+index b2435fa8ab..e356bd8402 100644
 --- a/packages/client/ui-chat/README.i18n.yaml
 +++ b/packages/client/ui-chat/README.i18n.yaml
 @@ -9,8 +9,8 @@
@@ -27616,8 +27616,8 @@ index b2435fa8ab..62f444afcf 100644
  /deepseek-ai-dsh-client-ui-chat/command-and-failure-rows:
 -  en: 2157fcd6b0d100b5
 -  zh: 9e865ac3953ebe30
-+  en: c3ec74797501edca
-+  zh: 579be9d0ddb44507
++  en: 7837625c9bcdb5e1
++  zh: e26dd308185c862b
  /deepseek-ai-dsh-client-ui-chat/turn-token-usage:
 -  en: 14343dd14e493f4b
 -  zh: 7cc7a25d05ea798f
@@ -27654,7 +27654,7 @@ index b2435fa8ab..62f444afcf 100644
    en: e67f633dc6fe7773
    zh: e88aeb617ffb74ea
 diff --git a/packages/client/ui-chat/README.md b/packages/client/ui-chat/README.md
-index b8e1441864..329d98bb7a 100644
+index b8e1441864..54503d7905 100644
 --- a/packages/client/ui-chat/README.md
 +++ b/packages/client/ui-chat/README.md
 @@ -14,6 +14,12 @@ Use this package to render a browser chat from recorded Session conversations, i
@@ -27674,7 +27674,7 @@ index b8e1441864..329d98bb7a 100644
  <a id="command-and-failure-rows"></a>
  ## Command and failure rows
  
-+Manual compaction uses the compaction glyph for expected no-history and failure outcomes and landed checkpoints. Automatic and manual progress share a centered icon-and-text row with the same static compaction glyph and a localized wait notice ending in CSS-animated dots. The dots reserve their full width and use the connection indicator's reveal cadence without JavaScript timers; reduced motion shows all three dots. Its title and known outcomes follow the current UI language; durable results and unknown diagnostics retain their original text. Terminal outcomes replace progress. Only a landed checkpoint exposes a summary; a failed save or settlement remains visible.
++Manual compaction uses the compaction glyph for expected no-history and failure outcomes and landed checkpoints. Automatic and manual progress reuse the reply running indicator and elapsed clock, retaining the static compaction glyph with theme body text and no animated dots. Elapsed time starts at the automatic compaction event or manual command event, uses the Host clock when available, pauses refresh in background tabs, and catches up on return. Its title and known outcomes follow the current UI language; durable results and unknown diagnostics retain their original text. Terminal outcomes replace progress and stop its timer. Only a landed checkpoint exposes a summary; a failed save or settlement remains visible.
 +
  Generic command rows retain the ordinary command glyph in every lifecycle state; failure remains explicit through the row state and summary. Every terminal Turn failure renders its inline red-dot row; a quota failure's row states the neutral `message.failure.quota` copy instead of the provider message. The transient notice for a newly appended `QUOTA` or `ACCOUNT_QUOTA` comes from this package's frame-wide entry in `shell.overlay`, which outlives the Chat panel: it offers the one live notice to the `shell.quota-notice` chain and falls back to its own warning Toast, while an entry that claims the code replaces that fallback. Only Sessions this Client has bound and materialized publish; quota failures in Sessions it never opened do not. A newer notice replaces the current one unless a claiming entry retains it with `keepOpen()`: that call returns a release the caller owns and must run on unmount, any live hold keeps the claiming entry mounted and drops later notices, and releasing resumes later notices without replaying the dropped ones. The fallback Toast has no deferral of its own: while the Desktop account's opaque native Platform page covers the document, it still runs underneath and its display timer may elapse unseen, dismissing the notice itself, so only the persistent failure row remains. A release drops only its own hold, so one that runs after a dismissal or a newer hold leaves that newer hold intact. Dismissal and sign-out clear every hold, and dropped notices are not queued while their persistent failure rows still render. History replacement and pagination never publish a notice. Intermediate retries do not create a terminal row; output-token limits use the amber warning dot.
  
@@ -27720,7 +27720,7 @@ index b8e1441864..329d98bb7a 100644
  
  <a id="dev-note"></a>
 diff --git a/packages/client/ui-chat/README.zh.md b/packages/client/ui-chat/README.zh.md
-index 607b3075a4..c1b23d9982 100644
+index 607b3075a4..78dbed0ef9 100644
 --- a/packages/client/ui-chat/README.zh.md
 +++ b/packages/client/ui-chat/README.zh.md
 @@ -14,6 +14,12 @@ kind: "package-reference"
@@ -27740,7 +27740,7 @@ index 607b3075a4..c1b23d9982 100644
  <a id="command-and-failure-rows"></a>
  ## 指令与失败行
  
-+主动压缩的暂无历史与预期失败结果、已落地检查点使用压缩图标。自动与主动压缩共用图标和文字垂直居中的提示行，沿用同一静态压缩图标，并在本地化等待提示末尾使用 CSS 圆点动画。圆点预留完整宽度，沿用重连提示的逐点显示节奏，不使用 JavaScript 定时器；减少动态效果模式下显示全部三个点。标题与已知结果跟随当前界面语言；持久化结果与未知诊断保留原始文本。终态结果替换进行中提示。只有已落地检查点提供摘要展开；保存或结算失败仍明确显示。
++主动压缩的暂无历史与预期失败结果、已落地检查点使用压缩图标。自动与主动压缩复用回复进行中提示及用时计时，保留静态压缩图标，使用主题正文色，不显示动态圆点。用时从自动压缩事件或主动压缩命令事件开始计算，优先使用 Host 时钟，在后台标签页暂停刷新，返回时补齐用时。标题与已知结果跟随当前界面语言；持久化结果与未知诊断保留原始文本。终态结果替换进行中提示并停止计时器。只有已落地检查点提供摘要展开；保存或结算失败仍明确显示。
 +
  通用指令行在所有生命周期状态中都保留普通指令图标；失败仍通过行状态与摘要表达。每个终止轮次都渲染自己的红点行；欠费失败的行使用中立的 `message.failure.quota` 文案，而不是提供方消息。新追加的 `QUOTA` 或 `ACCOUNT_QUOTA` 产生的瞬时提示来自本包注册在 `shell.overlay` 的全局条目，它不随 Chat 面板消失：该条目把唯一一条实时提示交给 `shell.quota-notice` 链，并在无人接管时回退到自己的警告 Toast，接管该错误码的条目会替换该回退。只有本 Client 已绑定并已物化的 Session 会发布提示；它从未打开的 Session 中的欠费不会发布。更新的提示会替换当前提示，除非认领条目用 `keepOpen()` 保持住当前提示：该调用返回一个由调用方持有、必须在卸载时调用的释放函数，只要存在保持，认领条目就继续挂载，后续提示被丢弃，释放后恢复后续提示但不重放已丢弃的提示。回退 Toast 自身没有延后策略：当 Desktop 账号的不透明原生 Platform 页盖住本页时，它仍会在下方运行，其显示计时器可能在不可见时走完并自行撤下提示，因此只留下持久化失败行。释放只移除自己的保持，因此它在关闭或更新的保持之后执行时不会影响更新的保持。关闭与退出登录会清空所有保持；被丢弃的提示不排队，其对应的持久化失败行仍会渲染。历史替换和分页不会发布提示。中间重试不会创建终止行；输出 token 上限使用琥珀色警告点。
  
@@ -28393,7 +28393,7 @@ index f2269daf9d..ae83b9435c 100644
        data-chat-flow-kind={routedNode.kind}
        data-chat-turn={turn}
 diff --git a/packages/client/ui-chat/src/client/chat/ChatView.module.css b/packages/client/ui-chat/src/client/chat/ChatView.module.css
-index ff121998a6..b495072cbf 100644
+index ff121998a6..795ee3e4c8 100644
 --- a/packages/client/ui-chat/src/client/chat/ChatView.module.css
 +++ b/packages/client/ui-chat/src/client/chat/ChatView.module.css
 @@ -26,11 +26,6 @@
@@ -28408,7 +28408,19 @@ index ff121998a6..b495072cbf 100644
  }
  
  .root[data-chat-following-tail] .scroll,
-@@ -165,6 +160,11 @@
+@@ -124,6 +119,11 @@
+   line-height: calc(22px + var(--dsh-content-font-delta, 0px));
+ }
+ 
++.running[data-running-kind="compaction"] {
++  padding: 2px 0;
++  color: var(--dsw-alias-label-primary);
++}
++
+ /* The last visible row before the status must contain output, not an input.
+    Hidden and empty seats do not separate a user message from the status. */
+ .column > :nth-last-child(2 of :not([hidden]):not(.flowItem:is(:empty, :has(> [data-slot="conversation.chat.node"]:empty)))):is(
+@@ -165,6 +165,11 @@
    overflow: hidden;
  }
  
@@ -28420,7 +28432,7 @@ index ff121998a6..b495072cbf 100644
  .runningWhaleAnimated {
    display: none;
    position: absolute;
-@@ -271,8 +271,3 @@
+@@ -271,8 +276,3 @@
  .toBottom:hover {
    background: var(--dsw-alias-button-floating-hover);
  }
@@ -28515,25 +28527,55 @@ index 460f98b014..dc351d492e 100644
              {/* No pending placeholders: questions (ui-user-questions) and approvals
                  (ApprovalPanel) both take over the composer, so a flow card would
                  double-render the same wait. */}
+diff --git a/packages/client/ui-chat/src/client/chat/CommandNodeView.tsx b/packages/client/ui-chat/src/client/chat/CommandNodeView.tsx
+index a1fc9f197a..0ff565f807 100644
+--- a/packages/client/ui-chat/src/client/chat/CommandNodeView.tsx
++++ b/packages/client/ui-chat/src/client/chat/CommandNodeView.tsx
+@@ -25,14 +25,16 @@ export const CommandNodeView = memo(function CommandNodeView({ node, renderSlot,
+ 
+ /** One integrated `/compact` command and compaction transaction renderer. */
+ export const ManualCompactionNodeView = memo(function ManualCompactionNodeView({
+-  node, t,
++  node, useSession, t,
+ }: ChatNodeViewProps<'manual-compaction'>) {
++  const serverClock = useSession(s => s.serverClock)
+   const data = node.data
+   return (
+     <div className={css.callRow}>
+       <CompactionCommandCard
+         node={data.command}
+         {...data.compaction === null ? {} : { compaction: data.compaction }}
++        serverClock={serverClock}
+         t={t}
+       />
+     </div>
 diff --git a/packages/client/ui-chat/src/client/chat/CompactionCommandCard.tsx b/packages/client/ui-chat/src/client/chat/CompactionCommandCard.tsx
-index bf4305dc5b..5d54e098c6 100644
+index bf4305dc5b..d0b522d4e7 100644
 --- a/packages/client/ui-chat/src/client/chat/CompactionCommandCard.tsx
 +++ b/packages/client/ui-chat/src/client/chat/CompactionCommandCard.tsx
-@@ -1,9 +1,11 @@
+@@ -1,26 +1,40 @@
 -// Only a structured checkpoint uses the compaction marker; all other outcomes
 -// retain the command's complete settlement text.
 +// Terminal outcomes retain the command's complete settlement diagnostics.
  
 +import { IconCompactOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives'
++import type { SessionSnapshot } from '@deepseek-ai/dsh-api-session-controller/client'
  import type { ChatViewSlotProps, CommandRowOwnerProps } from '../contract/slots.ts'
  import { CompactionItem } from './CompactionItem.tsx'
  import { GenericCommandCard } from './GenericCommandCard.tsx'
-+import { CompactionProgress } from './CompactionProgress.tsx'
++import { RunningStatus } from './RunningStatus.tsx'
 +import { localizeCompactOutcome } from '../locale.ts'
  
  interface CompactionCommandCardProps extends CommandRowOwnerProps {
    t: ChatViewSlotProps['t']
-@@ -16,11 +18,21 @@ export function CompactionCommandCard({ node, compaction, t }: CompactionCommand
++  serverClock?: SessionSnapshot['serverClock']
+ }
+ 
+ /** Render one manual compaction lifecycle without duplicating its checkpoint marker. */
+-export function CompactionCommandCard({ node, compaction, t }: CompactionCommandCardProps) {
++export function CompactionCommandCard({ node, compaction, serverClock, t }: CompactionCommandCardProps) {
+   if (compaction !== undefined) {
+     return (
        <CompactionItem
          node={compaction}
          title={t('message.compaction.commandTitle')}
@@ -28556,7 +28598,7 @@ index bf4305dc5b..5d54e098c6 100644
 +      />
 +    )
 +  }
-+  return <CompactionProgress t={t} />
++  return <RunningStatus kind="compaction" startTime={node.time} serverClock={serverClock} t={t} />
  }
 diff --git a/packages/client/ui-chat/src/client/chat/CompactionItem.tsx b/packages/client/ui-chat/src/client/chat/CompactionItem.tsx
 index 006b570557..bf1c8e55ce 100644
@@ -28625,27 +28667,6 @@ index 006b570557..bf1c8e55ce 100644
        </button>
        {open && node.summary !== null
          && <div className={css.compactionBody}><MarkdownText text={node.summary} labels={labels} /></div>}
-diff --git a/packages/client/ui-chat/src/client/chat/CompactionProgress.tsx b/packages/client/ui-chat/src/client/chat/CompactionProgress.tsx
-new file mode 100644
-index 0000000000..48d8678403
---- /dev/null
-+++ b/packages/client/ui-chat/src/client/chat/CompactionProgress.tsx
-@@ -0,0 +1,15 @@
-+/** The same compact progress row serves automatic and manual compaction. */
-+import { IconCompactOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives'
-+import type { ChatViewSlotProps } from '../contract/slots.ts'
-+import css from './MessageItem.module.css'
-+
-+export function CompactionProgress({ t }: { t: ChatViewSlotProps['t'] }) {
-+  return <div className={css.compactionProgress} role="status" data-state="running">
-+    <span className={css.compactionLeading} aria-hidden data-compaction-icon="context">
-+      <IconCompactOutlineRegular size={14} />
-+    </span>
-+    <span>{t('message.compaction.running')}<span className={css.compactionDots} aria-hidden="true">
-+      <span>.</span><span className={css.compactionSecondDot}>.</span><span className={css.compactionThirdDot}>.</span>
-+    </span></span>
-+  </div>
-+}
 diff --git a/packages/client/ui-chat/src/client/chat/ContextBody.tsx b/packages/client/ui-chat/src/client/chat/ContextBody.tsx
 index 6501ffda8f..a3eab61769 100644
 --- a/packages/client/ui-chat/src/client/chat/ContextBody.tsx
@@ -28897,59 +28918,10 @@ index fd2b674edd..0c2d85a68e 100644
    )
  }
 diff --git a/packages/client/ui-chat/src/client/chat/MessageItem.module.css b/packages/client/ui-chat/src/client/chat/MessageItem.module.css
-index 5d19483335..15208ea0a1 100644
+index 5d19483335..00e8f17e66 100644
 --- a/packages/client/ui-chat/src/client/chat/MessageItem.module.css
 +++ b/packages/client/ui-chat/src/client/chat/MessageItem.module.css
-@@ -48,6 +48,48 @@
-   padding: 2px 0;
- }
- 
-+.compactionProgress {
-+  display: flex;
-+  align-items: center;
-+  min-width: 0;
-+  padding: 2px 0;
-+  color: var(--dsw-alias-label-secondary);
-+  font-size: var(--dsh-content-font-size-secondary, 13px);
-+  line-height: calc(24px + var(--dsh-content-font-delta, 0px));
-+}
-+
-+.compactionDots {
-+  display: inline-block;
-+  width: 1em;
-+  white-space: nowrap;
-+  text-align: left;
-+}
-+
-+.compactionSecondDot {
-+  animation: compaction-second-dot 1.5s step-end infinite;
-+}
-+
-+.compactionThirdDot {
-+  animation: compaction-third-dot 1.5s step-end infinite;
-+}
-+
-+@keyframes compaction-second-dot {
-+  0%, 33.32% { opacity: 0; }
-+  33.33%, 100% { opacity: 1; }
-+}
-+
-+@keyframes compaction-third-dot {
-+  0%, 66.65% { opacity: 0; }
-+  66.66%, 100% { opacity: 1; }
-+}
-+
-+@media (prefers-reduced-motion: reduce) {
-+  .compactionSecondDot,
-+  .compactionThirdDot {
-+    animation: none;
-+  }
-+}
-+
- /* Compaction marker: one 24px row with a context icon at rest and a
-    hover/focus disclosure for the summary body. */
- .compactionRow {
-@@ -187,6 +229,10 @@
+@@ -187,6 +187,10 @@
    white-space: nowrap;
  }
  
@@ -28960,7 +28932,7 @@ index 5d19483335..15208ea0a1 100644
  .compactionBody {
    /* Indent under the title, which starts at leading (16 + delta) + gap 6. */
    padding: 4px 0 4px calc(22px + var(--dsh-content-font-delta, 0px));
-@@ -362,3 +408,87 @@
+@@ -362,3 +366,87 @@
    font-size: 12px;
    line-height: 15px;
  }
@@ -29049,14 +29021,14 @@ index 5d19483335..15208ea0a1 100644
 +  font-size: 13px;
 +}
 diff --git a/packages/client/ui-chat/src/client/chat/MessageItem.tsx b/packages/client/ui-chat/src/client/chat/MessageItem.tsx
-index 9005150af0..723d932089 100644
+index 9005150af0..6547dfaf0b 100644
 --- a/packages/client/ui-chat/src/client/chat/MessageItem.tsx
 +++ b/packages/client/ui-chat/src/client/chat/MessageItem.tsx
 @@ -5,6 +5,7 @@ import type { MessageImageSource } from '@deepseek-ai/dsh-client-ui-conversation
  import { fileExtension, FileTypeIcon, fileSizeText, JsonBlock, projectUserText, StateDot, TextShimmer } from '@deepseek-ai/dsh-client-ui-primitives'
  import type { ChatNodeOwnerProps, ChatNodeViewProps, ChatViewSlotProps } from '../contract/slots.ts'
  import type { ModelRetryNode, TurnErrorNode, UserMessageNode } from '../contract/snapshot.ts'
-+import { CompactionProgress } from './CompactionProgress.tsx'
++import { RunningStatus } from './RunningStatus.tsx'
  import { CompactionItem } from './CompactionItem.tsx'
  import { ContextInjectionRow } from './ContextInjectionRow.tsx'
  import { MessageIconActions } from './MessageIconActions.tsx'
@@ -29211,12 +29183,17 @@ index 9005150af0..723d932089 100644
            t={t}
          />
        )}
-@@ -358,7 +468,7 @@ export const ContextMessageNodeView = memo(function ContextMessageNodeView({ nod
+@@ -357,8 +467,11 @@ export const ContextMessageNodeView = memo(function ContextMessageNodeView({ nod
+ })
  
  /** Automatic compaction keyed Chat renderer. */
- export const CompactionNodeView = memo(function CompactionNodeView({ node, t }: ChatNodeViewProps<'compaction'>) {
+-export const CompactionNodeView = memo(function CompactionNodeView({ node, t }: ChatNodeViewProps<'compaction'>) {
 -  return <CompactionItem node={node.data} t={t} />
-+  return node.data.kind === 'compaction-progress' ? <CompactionProgress t={t} /> : <CompactionItem node={node.data} t={t} />
++export const CompactionNodeView = memo(function CompactionNodeView({ node, useSession, t }: ChatNodeViewProps<'compaction'>) {
++  const serverClock = useSession(s => s.serverClock)
++  return node.data.kind === 'compaction-progress'
++    ? <RunningStatus kind="compaction" startTime={node.data.time} serverClock={serverClock} t={t} />
++    : <CompactionItem node={node.data} t={t} />
  })
  
  /** Correlated retry-chain keyed Chat renderer. */
@@ -29234,15 +29211,16 @@ index 301a338df4..840da3f5ed 100644
    const summaryText = running ? latestCompletedParagraphFirstLine(text) : firstLine(text)
    const summary = useMemo(() => summaryText.replaceAll('**', ''), [summaryText])
 diff --git a/packages/client/ui-chat/src/client/chat/RunningStatus.tsx b/packages/client/ui-chat/src/client/chat/RunningStatus.tsx
-index fd145b6324..0ae83df1c0 100644
+index fd145b6324..45f1928075 100644
 --- a/packages/client/ui-chat/src/client/chat/RunningStatus.tsx
 +++ b/packages/client/ui-chat/src/client/chat/RunningStatus.tsx
-@@ -1,14 +1,16 @@
- /** Running Turn clock isolated from the transcript's render cycle. */
+@@ -1,40 +1,58 @@
+-/** Running Turn clock isolated from the transcript's render cycle. */
 -import { memo, useEffect, useState } from 'react'
 -import { TextShimmer } from '@deepseek-ai/dsh-client-ui-primitives'
++/** Running reply and compaction clock isolated from the transcript's render cycle. */
 +import { memo, useEffect, useMemo, useState } from 'react'
-+import { IconEditOutlineRegular, TextShimmer } from '@deepseek-ai/dsh-client-ui-primitives'
++import { IconCompactOutlineRegular, IconEditOutlineRegular, TextShimmer } from '@deepseek-ai/dsh-client-ui-primitives'
 +import type { SessionSnapshot } from '@deepseek-ai/dsh-api-session-controller/client'
  import type { ChatViewSlotProps } from '../contract/slots.ts'
 +import { startVisibleTimer } from '../visible-timer.ts'
@@ -29255,19 +29233,24 @@ index fd145b6324..0ae83df1c0 100644
    readonly startTime: number | undefined
 +  readonly serverClock?: SessionSnapshot['serverClock']
    readonly t: ChatViewSlotProps['t']
++  readonly kind?: 'reply' | 'compaction'
  }
  
-@@ -17,23 +19,33 @@ interface RunningStatusProps {
-  * @param props - Current Turn start time and localized copy.
-  * @returns the blue running indicator; mount only while the Session is running.
+ /**
+- * Show live elapsed time after the current Turn's content without announcing ticks.
+- * @param props - Current Turn start time and localized copy.
+- * @returns the blue running indicator; mount only while the Session is running.
++ * Show live elapsed time without announcing ticks.
++ * @param props - Operation start time, Host clock, presentation kind, and localized copy.
++ * @returns the running indicator; mount only while the operation is running.
   */
 -export const RunningStatus = memo(function RunningStatus({ startTime, t }: RunningStatusProps) {
 -  const [now, setNow] = useState(Date.now)
-+export const RunningStatus = memo(function RunningStatus({ startTime, serverClock, t }: RunningStatusProps) {
++export const RunningStatus = memo(function RunningStatus({ startTime, serverClock, t, kind = 'reply' }: RunningStatusProps) {
 +  const [now, setNow] = useState(() => performance.now())
-+  // The opening Host sample and Turn start share one clock. Advance it with
++  // The opening Host sample and operation start share one clock. Advance it with
 +  // the browser's monotonic clock so local clock corrections cannot jump the duration.
-+  // Older Hosts retain the wall-clock fallback, sampled once per Turn rather than every tick.
++  // Older Hosts retain the wall-clock fallback, sampled once per operation rather than every tick.
 +  const clock = useMemo(() => {
 +    const monotonicTime = performance.now()
 +    return {
@@ -29282,23 +29265,34 @@ index fd145b6324..0ae83df1c0 100644
 -    const timer = setInterval(() => { setNow(Date.now()) }, LIVE_RUN_CLOCK_INTERVAL_MS)
 -    return () => { clearInterval(timer) }
 -  }, [startTime])
+-  const label = startTime === undefined ? t('chat.deepDiving') : t('chat.deepDivingFor', {
+-    duration: formatRunDuration(Math.max(1000, now - startTime), t).map(part => part.text).join(''),
 +    return startVisibleTimer(() => { setNow(performance.now()) }, LIVE_RUN_CLOCK_INTERVAL_MS)
 +  }, [startTime, serverClock])
-   const label = startTime === undefined ? t('chat.deepDiving') : t('chat.deepDivingFor', {
--    duration: formatRunDuration(Math.max(1000, now - startTime), t).map(part => part.text).join(''),
++  const compaction = kind === 'compaction'
++  const status = t(compaction ? 'message.compaction.running' : 'chat.deepDiving')
++  const label = startTime === undefined ? status : t(compaction ? 'message.compaction.runningFor' : 'chat.deepDivingFor', {
 +    duration: formatRunDuration(Math.max(0, clock.time + Math.max(0, now - clock.monotonicTime) - startTime), t)
 +      .map(part => part.text).join(''),
    })
    return (
-     <div className={css.running} data-chat-running>
-       <span className={a11yCss.visuallyHidden} role="status" aria-live="polite" aria-atomic="true">{t('chat.deepDiving')}</span>
-       <span className={css.runningDivider} aria-hidden="true" />
+-    <div className={css.running} data-chat-running>
+-      <span className={a11yCss.visuallyHidden} role="status" aria-live="polite" aria-atomic="true">{t('chat.deepDiving')}</span>
+-      <span className={css.runningDivider} aria-hidden="true" />
++    <div className={css.running} data-running-kind={kind} data-chat-running={compaction ? undefined : true} data-state={compaction ? 'running' : undefined}>
++      <span className={a11yCss.visuallyHidden} role="status" aria-live="polite" aria-atomic="true">{status}</span>
++      {!compaction && <span className={css.runningDivider} aria-hidden="true" />}
        <span className={css.runningContent}>
 -        <RunningWhaleTail />
-+        <span className={css.runningIcon} aria-hidden="true"><IconEditOutlineRegular /></span>
-         <TextShimmer active className={css.runningText}>{label}</TextShimmer>
+-        <TextShimmer active className={css.runningText}>{label}</TextShimmer>
++        <span className={css.runningIcon} aria-hidden="true" data-compaction-icon={compaction ? 'context' : undefined}>
++          {compaction ? <IconCompactOutlineRegular /> : <IconEditOutlineRegular />}
++        </span>
++        {compaction ? <span className={css.runningText}>{label}</span>
++          : <TextShimmer active className={css.runningText}>{label}</TextShimmer>}
        </span>
      </div>
+   )
 diff --git a/packages/client/ui-chat/src/client/chat/StatsPills.tsx b/packages/client/ui-chat/src/client/chat/StatsPills.tsx
 index 838effb768..3a2c1764ed 100644
 --- a/packages/client/ui-chat/src/client/chat/StatsPills.tsx
@@ -30810,7 +30804,7 @@ index 2f76f64a4c..ed2d17fbea 100644
        const data = node.data
        if (data.status === 'running') {
 diff --git a/packages/client/ui-chat/src/client/conversation-nodes/compaction.ts b/packages/client/ui-chat/src/client/conversation-nodes/compaction.ts
-index 9612f08741..cac0764da3 100644
+index 9612f08741..4cc640c23f 100644
 --- a/packages/client/ui-chat/src/client/conversation-nodes/compaction.ts
 +++ b/packages/client/ui-chat/src/client/conversation-nodes/compaction.ts
 @@ -9,19 +9,21 @@ import { compactSource, compactSummary, updateCompactionState } from './command.
@@ -30818,7 +30812,7 @@ index 9612f08741..cac0764da3 100644
    interface ChatNodeDataMap {
      /** Automatic compaction checkpoint marker. */
 -    compaction: CompactionSummaryNode
-+    compaction: CompactionSummaryNode | { kind: 'compaction-progress' }
++    compaction: CompactionSummaryNode | { kind: 'compaction-progress'; time: number }
    }
  }
  
@@ -30849,9 +30843,9 @@ index 9612f08741..cac0764da3 100644
 -    if (state.checkpoint === undefined) return null
 +    if (state.checkpoint === undefined) {
 +      return context.start === undefined ? null
-+        : chatNode(context, 'compaction', context.start.event.seq, { kind: 'compaction-progress' }, {
-+            visibility: state.ended === true ? 'hidden' : 'visible',
-+          })
++        : chatNode(context, 'compaction', context.start.event.seq, { kind: 'compaction-progress', time: context.start.event.time }, {
++          visibility: state.ended === true ? 'hidden' : 'visible',
++        })
 +    }
      const marker = compactSummary(state.summary, state.checkpoint)
      return chatNode(context, 'compaction', marker.seq, marker)
@@ -30968,7 +30962,7 @@ index 0000000000..2f75003dd9
 +  parent.dispatchEvent(new CustomEvent('wangh:workspace-bound', { detail: workspace }))
 +}
 diff --git a/packages/client/ui-chat/src/client/locale.ts b/packages/client/ui-chat/src/client/locale.ts
-index 4c4bfa7e12..6a2ba410f2 100644
+index 4c4bfa7e12..61e99025c4 100644
 --- a/packages/client/ui-chat/src/client/locale.ts
 +++ b/packages/client/ui-chat/src/client/locale.ts
 @@ -1,10 +1,36 @@
@@ -31033,12 +31027,13 @@ index 4c4bfa7e12..6a2ba410f2 100644
    'chat.turnNavigation.label': '轮次导航',
    'chat.turnNavigation.jump': '跳转到第 {turn} 轮',
    'chat.turnNavigation.jumpLoad': '加载并跳转到第 {turn} 轮',
-@@ -134,11 +162,19 @@ export const zh = {
+@@ -134,11 +162,20 @@ export const zh = {
    'message.context.recall.counts': '保留 {retained} 条 · 省略 {omitted} 条',
    'message.context.recall.truncated': '已截断',
    'message.compaction': '上下文已压缩',
 -  'message.compaction.running': '正在压缩…',
-+  'message.compaction.running': '正在压缩…可能需要几分钟',
++  'message.compaction.running': '正在压缩',
++  'message.compaction.runningFor': '正在压缩，用时 {duration}',
    'message.compaction.completed': '已压缩 {items} 条历史记录（约 {tokens} tokens）',
    'message.compaction.expand': '点击查看压缩摘要',
    'message.compaction.unavailable': '压缩摘要不可用',
@@ -31055,7 +31050,7 @@ index 4c4bfa7e12..6a2ba410f2 100644
    'message.think': '思考',
    'message.unknownSurface': '未知 surface 事件：{type}',
    'message.unknownBlock': '未知内容块',
-@@ -152,6 +188,7 @@ export const zh = {
+@@ -152,6 +189,7 @@ export const zh = {
    'message.turnProcess.separator': ' · ',
    'message.stopped': '已停止',
    'message.branch': '在新对话中分支',
@@ -31063,7 +31058,7 @@ index 4c4bfa7e12..6a2ba410f2 100644
    'message.branchUnavailable': '仅可从已完成轮次的最后一条消息分支',
    'message.retry.active': '正在重试模型请求',
    'message.retry.cancelled': '模型请求重试已取消',
-@@ -166,12 +203,12 @@ export const zh = {
+@@ -166,12 +204,12 @@ export const zh = {
    'message.failure.accountSignInRequired': '请先登录 DeepSeek，并确认请求地址支持账号认证。',
    'message.failure.quota': '当前请求的额度已用尽',
    'message.turnError': '本轮运行失败',
@@ -31078,7 +31073,7 @@ index 4c4bfa7e12..6a2ba410f2 100644
    'message.turnUsage.cacheHit': '缓存命中',
    'message.turnUsage.input': '未缓存输入',
    'message.turnUsage.cacheRead': '缓存读取',
-@@ -191,6 +228,33 @@ export const zh = {
+@@ -191,6 +229,33 @@ export const zh = {
    'json.truncated': '… 已截断，共 {total} 字符',
    'clock.md': '{m}月{d}日',
    'clock.ymd': '{y}年{m}月{d}日',
@@ -31112,7 +31107,7 @@ index 4c4bfa7e12..6a2ba410f2 100644
  } satisfies Record<string, string>
  
  /** Chat dictionary key union. */
-@@ -198,6 +262,30 @@ export type ChatKey = keyof typeof zh
+@@ -198,6 +263,30 @@ export type ChatKey = keyof typeof zh
  
  /** English dictionary, checked against the Chinese key set. */
  export const en = {
@@ -31143,7 +31138,7 @@ index 4c4bfa7e12..6a2ba410f2 100644
    'message.stepProcess.thinking': 'Analyzing the request',
    'message.stepProcess.read': 'Reading files',
    'message.stepProcess.readImage': 'Reading images',
-@@ -271,16 +359,18 @@ export const en = {
+@@ -271,16 +360,18 @@ export const en = {
    'stats.cacheHit': 'Cache hit {percent}%',
    'stats.dialog.title': 'Session statistics',
    'stats.dialog.usageTitle': 'Token usage',
@@ -31166,12 +31161,13 @@ index 4c4bfa7e12..6a2ba410f2 100644
    'chat.turnNavigation.label': 'Turn navigation',
    'chat.turnNavigation.jump': 'Jump to turn {turn}',
    'chat.turnNavigation.jumpLoad': 'Load and jump to turn {turn}',
-@@ -327,11 +417,19 @@ export const en = {
+@@ -327,11 +418,20 @@ export const en = {
    'message.context.recall.counts': '{retained} kept · {omitted} omitted',
    'message.context.recall.truncated': 'truncated',
    'message.compaction': 'Context compacted',
 -  'message.compaction.running': 'Compacting context…',
-+  'message.compaction.running': 'Compacting… This may take a few minutes',
++  'message.compaction.running': 'Compacting',
++  'message.compaction.runningFor': 'Compacting for {duration}',
    'message.compaction.completed': 'Compacted {items} history items (~{tokens} tokens)',
    'message.compaction.expand': 'View compaction summary',
    'message.compaction.unavailable': 'Compaction summary unavailable',
@@ -31188,7 +31184,7 @@ index 4c4bfa7e12..6a2ba410f2 100644
    'message.think': 'Think',
    'message.unknownSurface': 'Unknown surface event: {type}',
    'message.unknownBlock': 'Unknown content block',
-@@ -345,6 +443,7 @@ export const en = {
+@@ -345,6 +445,7 @@ export const en = {
    'message.turnProcess.separator': ' · ',
    'message.stopped': 'Stopped',
    'message.branch': 'Branch into a new conversation',
@@ -31196,7 +31192,7 @@ index 4c4bfa7e12..6a2ba410f2 100644
    'message.branchUnavailable': 'Available only on the last message of a completed turn',
    'message.retry.active': 'Retrying model request',
    'message.retry.cancelled': 'Model request retry cancelled',
-@@ -364,7 +463,7 @@ export const en = {
+@@ -364,7 +465,7 @@ export const en = {
    'message.tokensPerSecond': '{tps} tok/s',
    'message.turnUsage.title': 'Turn usage',
    'message.turnUsage.consumed': 'Usage {total}',
@@ -31205,7 +31201,7 @@ index 4c4bfa7e12..6a2ba410f2 100644
    'message.turnUsage.cacheHit': 'Cache hit',
    'message.turnUsage.input': 'Uncached input',
    'message.turnUsage.cacheRead': 'Cached input',
-@@ -384,4 +483,57 @@ export const en = {
+@@ -384,4 +485,57 @@ export const en = {
    'json.truncated': '… truncated, {total} characters total',
    'clock.md': '{m}/{d}',
    'clock.ymd': '{y}-{m}-{d}',
@@ -32090,7 +32086,7 @@ index 79281d39d1..48d45329c1 100644
  
    it('omits the cache-hit segment when nothing was billed on the input side', () => {
 diff --git a/packages/client/ui-chat/tests/chat-view.client.spec.tsx b/packages/client/ui-chat/tests/chat-view.client.spec.tsx
-index 7205405e49..33162af9b2 100644
+index 7205405e49..8613f1c270 100644
 --- a/packages/client/ui-chat/tests/chat-view.client.spec.tsx
 +++ b/packages/client/ui-chat/tests/chat-view.client.spec.tsx
 @@ -342,7 +342,7 @@ function makeHarness(
@@ -32372,7 +32368,7 @@ index 7205405e49..33162af9b2 100644
 -    expect(view.getByText('正在压缩…')).toBeTruthy()
 +    expect(view.getByText(zh['message.compaction.running'])).toBeTruthy()
      expect(view.container.querySelector('[data-state="running"]')).not.toBeNull()
-+    expect(view.getByRole('status').querySelector('[data-compaction-icon="context"] svg')).not.toBeNull()
++    expect(view.container.querySelector('[data-state="running"] [data-compaction-icon="context"] svg')).not.toBeNull()
  
      act(() => {
        h.setChat({
@@ -32457,13 +32453,13 @@ index 7dd39a8698..b898cd95e1 100644
 +})
 diff --git a/packages/client/ui-chat/tests/compaction-command-card.client.spec.tsx b/packages/client/ui-chat/tests/compaction-command-card.client.spec.tsx
 new file mode 100644
-index 0000000000..eefa07f451
+index 0000000000..025a9aa8b2
 --- /dev/null
 +++ b/packages/client/ui-chat/tests/compaction-command-card.client.spec.tsx
-@@ -0,0 +1,97 @@
+@@ -0,0 +1,103 @@
 +// @vitest-environment jsdom
-+import { cleanup, fireEvent, render } from '@testing-library/react'
-+import { afterEach, describe, expect, it } from 'vitest'
++import { act, cleanup, fireEvent, render } from '@testing-library/react'
++import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 +import { makeTranslate } from '@deepseek-ai/dsh-client-test-runtime'
 +import { CommandId } from '@deepseek-ai/dsh-commands/brand'
 +import { IconCompactOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives'
@@ -32471,7 +32467,8 @@ index 0000000000..eefa07f451
 +import { CompactionCommandCard } from '../src/client/chat/CompactionCommandCard.tsx'
 +import { en, zh } from '../src/client/locale.ts'
 +
-+afterEach(cleanup)
++beforeEach(() => { vi.useFakeTimers(); vi.setSystemTime(5_000) })
++afterEach(() => { cleanup(); vi.useRealTimers(); vi.restoreAllMocks() })
 +
 +function command(outcome: CommandNode['outcome']): CommandNode {
 +  return { kind: 'command', seq: 1, time: 1_000, commandId: CommandId('compact-test'), name: 'compact', args: '', outcome }
@@ -32508,17 +32505,22 @@ index 0000000000..eefa07f451
 +
 +  it('settles failed attempts, resumes on retry, and ends with one localized checkpoint', () => {
 +    const view = render(<CompactionCommandCard node={command(null)} t={t} />)
-+    expect(view.getByRole('status').textContent).toBe(`${t('message.compaction.running')}...`)
++    expect(view.getByRole('status').textContent).toBe(t('message.compaction.running'))
++    expect(view.getByText(t('message.compaction.runningFor', { duration: t('duration.compactSeconds', { seconds: 4 }) }))).toBeTruthy()
++    act(() => { vi.advanceTimersByTime(2_000) })
++    expect(view.getByText(t('message.compaction.runningFor', { duration: t('duration.compactSeconds', { seconds: 6 }) }))).toBeTruthy()
 +    view.rerender(<CompactionCommandCard node={command({ kind: 'error', text: 'Compaction could not produce a useful summary. The attempt is recorded in the session log.' })} t={t} />)
 +    expect(view.queryByRole('status')).toBeNull()
++    expect(vi.getTimerCount()).toBe(0)
 +    expect(view.getByText(t('message.compaction.failed'))).toBeTruthy()
 +    view.rerender(<CompactionCommandCard node={command(null)} t={t} />)
-+    expect(view.getByRole('status').textContent).toBe(`${t('message.compaction.running')}...`)
++    expect(view.getByRole('status').textContent).toBe(t('message.compaction.running'))
 +    view.rerender(<CompactionCommandCard node={command({ kind: 'success' })} t={t} compaction={{
 +      kind: 'compaction', seq: 2, time: 2_000, summary: 'Retained source', summaryEventSeq: 2,
 +      shadowedItemCount: 16, shadowedTokenCount: 11_309,
 +    }} />)
 +    expect(view.queryByRole('status')).toBeNull()
++    expect(vi.getTimerCount()).toBe(0)
 +    expect(view.getAllByText(t('message.compaction.commandTitle'))).toHaveLength(1)
 +    expect(view.getByText(t('message.compaction.completed', { items: 16, tokens: 11_309 }))).toBeTruthy()
 +  })
@@ -32559,7 +32561,7 @@ index 0000000000..eefa07f451
 +  expect(outcome.text).toBe('Compaction cancelled.')
 +})
 diff --git a/packages/client/ui-chat/tests/conversation-node-definitions.client.spec.ts b/packages/client/ui-chat/tests/conversation-node-definitions.client.spec.ts
-index 310228f678..23895a54b4 100644
+index 310228f678..c1a56e9561 100644
 --- a/packages/client/ui-chat/tests/conversation-node-definitions.client.spec.ts
 +++ b/packages/client/ui-chat/tests/conversation-node-definitions.client.spec.ts
 @@ -16,6 +16,7 @@ import { AssistantStreamAccumulator } from '@deepseek-ai/dsh-llm/assistant-strea
@@ -32674,6 +32676,39 @@ index 310228f678..23895a54b4 100644
    it('prepends an older turn without replacing already materialized nodes', () => {
      const value = assembler([
        at(20, 'turn/start', { turn: 2 }),
+@@ -2489,6 +2580,32 @@ describe('built-in conversation node Definitions', () => {
+     expect(snapshot(compactions).nodes.values().filter(candidate => candidate.kind === 'compaction')).toHaveLength(1)
+   })
+ 
++  it('retains the automatic compaction start time through summary updates and hides settled progress', () => {
++    const value = assembler([
++      at(10, 'compaction/start', { compactionId: 'compact-running', turn: null }, { time: 500_000 }),
++    ])
++    const progress = node(snapshot(value), 'compaction')
++    expect(progress?.data).toEqual({ kind: 'compaction-progress', time: 500_000 })
++    expect(progress?.visibility).toBe('visible')
++    value.append(at(11, 'compaction/summary', {
++      compactionId: 'compact-running',
++      summary: [{ type: 'text', text: 'summary before checkpoint' }],
++      shadowedSeqs: [1, 2, 3],
++      shadowedTokenCount: 42,
++    }, { time: 505_000 }))
++    value.flush()
++    expect(node(snapshot(value), 'compaction')?.data).toEqual(progress?.data)
++    value.append(at(12, 'compaction/end', {
++      compactionId: 'compact-running', turn: null, error: 'This operation was aborted',
++    }, { time: 510_000 }))
++    value.flush()
++    expect(node(snapshot(value), 'compaction')).toMatchObject({
++      key: progress?.key,
++      visibility: 'hidden',
++      data: { kind: 'compaction-progress', time: 500_000 },
++    })
++  })
++
+   it('fills a landed compaction marker when an older page supplies its summary', () => {
+     const value = assembler([
+       at(13, 'user/message', {
 diff --git a/packages/client/ui-chat/tests/embedded-message-edit.client.spec.ts b/packages/client/ui-chat/tests/embedded-message-edit.client.spec.ts
 new file mode 100644
 index 0000000000..548a6be3f9
@@ -32812,12 +32847,21 @@ index 2539c7357d..0f2a0b9696 100644
      get: (namespace: string) => namespace === CHAT_SETTINGS_NAMESPACE ? chatSettings.scope : stubConfigForm().scope,
    } as never)
 diff --git a/packages/client/ui-chat/tests/running-status.client.spec.tsx b/packages/client/ui-chat/tests/running-status.client.spec.tsx
-index 6813410c56..446e9ccf1f 100644
+index 6813410c56..c5d49942a2 100644
 --- a/packages/client/ui-chat/tests/running-status.client.spec.tsx
 +++ b/packages/client/ui-chat/tests/running-status.client.spec.tsx
-@@ -6,32 +6,35 @@ import { makeTranslate } from '@deepseek-ai/dsh-client-test-runtime'
+@@ -2,36 +2,103 @@
+ 
+ import { act, cleanup, render } from '@testing-library/react'
+ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+-import { makeTranslate } from '@deepseek-ai/dsh-client-test-runtime'
++import { bindSnapshotSelector, makeTranslate } from '@deepseek-ai/dsh-client-test-runtime'
++import { IconCompactOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives'
++import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
  import { zh as commonZh } from '@deepseek-ai/dsh-client-locale/src/locales/zh.ts'
  import { RunningStatus } from '../src/client/chat/RunningStatus.tsx'
++import { CompactionNodeView } from '../src/client/chat/MessageItem.tsx'
++import type { ChatNodeViewProps } from '../src/client/contract/slots.ts'
  import { zh } from '../src/client/locale.ts'
 +import type { SessionSnapshot } from '@deepseek-ai/dsh-api-session-controller/client'
  
@@ -32841,6 +32885,66 @@ index 6813410c56..446e9ccf1f 100644
  }
  
  describe('RunningStatus', () => {
++  it('uses the automatic compaction event and Session clock, then releases its timer at the checkpoint', () => {
++    const props = {
++      t,
++      useSession: bindSnapshotSelector(createSnapshotStore({
++        serverClock: { serverTime: 505_000, monotonicTime: performance.now() },
++      })),
++      node: {
++        key: 'compaction-running', kind: 'compaction', id: 'running', target: 'chat',
++        anchorSeq: 10, location: { kind: 'session' }, visibility: 'visible',
++        data: { kind: 'compaction-progress', time: 500_000 },
++      },
++    } as ChatNodeViewProps<'compaction'>
++    const view = render(<CompactionNodeView {...props} />)
++    expect(view.getByText('正在压缩，用时 5秒')).toBeTruthy()
++    act(() => { vi.advanceTimersByTime(2_000) })
++    expect(view.getByText('正在压缩，用时 7秒')).toBeTruthy()
++    view.rerender(<CompactionNodeView {...props} node={{
++      ...props.node,
++      data: {
++        kind: 'compaction', seq: 12, time: 507_000, summary: null, summaryEventSeq: null,
++        shadowedItemCount: 16, shadowedTokenCount: 11_309,
++      },
++    }} />)
++    expect(view.queryByRole('status')).toBeNull()
++    expect(view.getByText('已压缩 16 条历史记录（约 11309 tokens）')).toBeTruthy()
++    expect(vi.getTimerCount()).toBe(0)
++  })
++
++  it('keeps compaction elapsed time across background suspension without animated text or tick announcements', () => {
++    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false)
++    const view = render(<RunningStatus kind="compaction" startTime={500_000}
++      serverClock={{ serverTime: 505_000, monotonicTime: performance.now() }} t={t} />)
++    expect(view.getByText('正在压缩，用时 5秒')).toBeTruthy()
++    const status = view.getByRole('status')
++    expect(status.textContent).toBe('正在压缩')
++    expect(view.container.querySelector('[data-shimmer]')).toBeNull()
++    expect(view.container.textContent).not.toMatch(/[.·…]/)
++    const expectedIcon = render(<IconCompactOutlineRegular />)
++    expect(view.container.querySelector('[data-compaction-icon="context"] path')?.getAttribute('d'))
++      .toBe(expectedIcon.container.querySelector('path')?.getAttribute('d'))
++    act(() => {
++      hidden.mockReturnValue(true)
++      document.dispatchEvent(new Event('visibilitychange'))
++      vi.setSystemTime(-3_600_000)
++      vi.advanceTimersByTime(60_000)
++    })
++    expect(vi.getTimerCount()).toBe(0)
++    expect(view.getByText('正在压缩，用时 5秒')).toBeTruthy()
++    act(() => {
++      hidden.mockReturnValue(false)
++      document.dispatchEvent(new Event('visibilitychange'))
++    })
++    expect(view.getByText('正在压缩，用时 1分5秒')).toBeTruthy()
++    expect(view.getByRole('status')).toBe(status)
++    expect(status.textContent).toBe('正在压缩')
++    expect(vi.getTimerCount()).toBe(1)
++    view.unmount()
++    expect(vi.getTimerCount()).toBe(0)
++  })
++
    it('waits for an open Turn start before allocating its clock', () => {
      const view = statusHarness()
 -    expect(view.content()?.textContent).toBe('深度求索中')
@@ -32857,7 +32961,7 @@ index 6813410c56..446e9ccf1f 100644
      expect(vi.getTimerCount()).toBe(0)
    })
  
-@@ -41,29 +44,82 @@ describe('RunningStatus', () => {
+@@ -41,29 +108,82 @@ describe('RunningStatus', () => {
      const status = view.getByRole('status')
      const initialText = content?.textContent
      act(() => { vi.advanceTimersByTime(2_000) })
@@ -33446,7 +33550,7 @@ index 85c0d55967..3ebf129f41 100644
      await expect(wait).resolves.toEqual(CMDS)
    })
 diff --git a/packages/client/ui-conversation/README.i18n.yaml b/packages/client/ui-conversation/README.i18n.yaml
-index 444a85d6bd..5082feda96 100644
+index 444a85d6bd..6733d4658d 100644
 --- a/packages/client/ui-conversation/README.i18n.yaml
 +++ b/packages/client/ui-conversation/README.i18n.yaml
 @@ -9,8 +9,8 @@
@@ -33466,8 +33570,8 @@ index 444a85d6bd..5082feda96 100644
  /deepseek-ai-dsh-client-ui-conversation/shell-and-standard-props:
 -  en: 8fddd7e838da57d8
 -  zh: 98748142be2e61d4
-+  en: 08304448b12a1b40
-+  zh: 87c1b4557cef6576
++  en: b56c39e1f5d6b8c8
++  zh: f942cfd42e2e7cdd
  /deepseek-ai-dsh-client-ui-conversation/temporary-composer-entries:
 -  en: bb1244310f5c0382
 -  zh: 824b84077432b559
@@ -33477,7 +33581,7 @@ index 444a85d6bd..5082feda96 100644
    en: e0a05b73ba3e4318
    zh: dc85ab8433bb4456
 diff --git a/packages/client/ui-conversation/README.md b/packages/client/ui-conversation/README.md
-index b557262cf4..7c1edc6dc0 100644
+index b557262cf4..87c4f98f49 100644
 --- a/packages/client/ui-conversation/README.md
 +++ b/packages/client/ui-conversation/README.md
 @@ -11,6 +11,8 @@ Desktop product events use the optional [product analytics service](../product-a
@@ -33489,7 +33593,7 @@ index b557262cf4..7c1edc6dc0 100644
  `ui-conversation` owns target-neutral Conversation assembly and the shared browser shell. It consumes Session Controller `SessionEventLikeEntry` feeds, exposes React-free registries and per-Session bindings through `ctx.uiConversation`, and contributes the `useConversation`, `useInput`, and `inputActions` standard props through `ctx.uiSession`. It also owns the per-session durable image URL cache: `ctx.uiConversation.imageUrl(sessionId, attachment)` resolves one session-authorized browser URL per attachment and revokes it with the Session binding, so every Conversation target shares one `session.attachment` read. Concrete targets such as Chat are separate packages that register their own Definitions, snapshot builders, Views, and renderers.
  
  ## Table of Contents
-@@ -52,13 +54,19 @@ Target packages declaration-merge their snapshot and Location data maps, then re
+@@ -52,13 +54,21 @@ Target packages declaration-merge their snapshot and Location data maps, then re
  <a id="shell-and-standard-props"></a>
  ## Shell and standard props
  
@@ -33505,13 +33609,15 @@ index b557262cf4..7c1edc6dc0 100644
  
 -The context-occupancy button shows a ring and percentage below the input card, after the Session statistics. Clicking it opens the token breakdown in a panel kept inside the viewport, including when no statistics are shown; the button stays hidden until context usage and capacity are available.
 +The context-occupancy button shows a ring beside the model selector inside the input card. Clicking it opens the percentage and token breakdown in a compact panel kept inside the viewport; the button stays hidden until context usage and capacity are available. Session statistics remain below the input card, where the dock reserves one line before statistics load so the input card keeps its position.
++
++The composer and the Todo dock share the theme's translucent fill and backdrop blur in both palettes. Expanding either surface keeps its material; the sticky composer stack leaves the transcript visible through those surfaces. Reduced transparency and browsers without backdrop filtering use the opaque input fill. The composer's blur stays on its background layer so fixed popovers retain viewport positioning.
  
 -With Coding Tools off, the shell hides only Trajectory; other plugin-contributed Views remain available. The View tab bar is hidden when fewer than two Views are available. Turning Coding Tools off while Trajectory is active returns to Chat; stored View preferences and recorded Session data remain intact. Turning it on makes Trajectory available again. View owners receive the available roster so their navigation actions can follow the same visibility.
 +With Coding Tools off, the shell hides only Trajectory; other plugin-contributed Views remain available. The standalone View tab bar is hidden when fewer than two Views are available. Turning Coding Tools off while Trajectory is active returns to Chat; stored View preferences and recorded Session data remain intact. Turning it on makes Trajectory available again. View owners receive the available roster so their navigation actions can follow the same visibility.
  
  The composer registers the File command action and owns its label, availability, and native file-dialog callback. Menu availability and invocation both consult the mounted composer's current attachment-intake policy. Unmounting or locking the composer disables that action; disposing the plugin removes its registration. The callback binding stays inside the input module.
  
-@@ -72,7 +80,9 @@ Workspace selection uses `uiWorkspace.openWorkspace` to prepare the target and c
+@@ -72,7 +82,9 @@ Workspace selection uses `uiWorkspace.openWorkspace` to prepare the target and c
  
  The package occupies the root-scoped `main` key `conversation`. Its `main.conversation` shell keeps the resident `conversation.header` outside the optional-Session `conversation.content` Component Factory. The header hosts root-scoped navigation without a selected Session; titles, actions, and View tabs remain in its strict Session child. The Factory owns the shared body and Composer, reads the current Session through its standard Hook, and exposes strict-Session `views` plus root-scoped `widthControls` local positions. Its default adapter renders the existing `conversation.session` entry, while the main occurrence selects the width handles; an embedded occurrence can replace `views` and omit those handles without rendering the main Header. The shared body and Composer register the queue and Todo docks. The Todo dock uses the shared panel elevation above the composer; its rows use the shared idle, ongoing, and done markers for pending, in-progress, and completed items. `ctx.uiSession.provide()` materializes the Conversation and input sources from the same Session binding and supplies `inputActions` as a stable standard prop.
  
@@ -33522,7 +33628,7 @@ index b557262cf4..7c1edc6dc0 100644
  
  View selection is deterministic: a registered persisted selection wins, otherwise registered `chat` wins, otherwise no View renders. It never chooses the first registered View. Shell phase combines Session lifecycle with the active-target set; no target-specific snapshot is read by the shell.
  
-@@ -82,7 +92,11 @@ Active transcripts in the main occurrence expose content-width drag handles in t
+@@ -82,7 +94,11 @@ Active transcripts in the main occurrence expose content-width drag handles in t
  
  The width-handle indicator follows the pointer only during a captured drag; ordinary hover leaves its position unchanged.
  
@@ -33535,7 +33641,7 @@ index b557262cf4..7c1edc6dc0 100644
  
  Plain Enter uses the configured delivery mode, exactly Ctrl+Enter or Cmd+Enter uses its complement, and Shift+Enter inserts a line break. Enter with Alt, AltGraph, both Ctrl and Cmd, or Shift plus Ctrl/Cmd leaves the draft and command menu unchanged and keeps the DOM event available to application shortcuts. The Conversation plugin registers the fixed send, newline, complementary-delivery, command-menu, and reference-menu rows and reserves their bindings until it unloads.
  
-@@ -150,6 +164,8 @@ The selector must be a pure function of the owner currency. Its non-null return
+@@ -150,6 +166,8 @@ The selector must be a pure function of the owner currency. Its non-null return
  
  `InputActions.captureInsertion()` captures the draft selection and revision; `insertText(text, span)` inserts one undoable plain-text edit only while that revision is current and the editor permits editing. Asynchronous consumers retain rejected results for user action.
  
@@ -33545,7 +33651,7 @@ index b557262cf4..7c1edc6dc0 100644
  
  <a id="model-experience"></a>
 diff --git a/packages/client/ui-conversation/README.zh.md b/packages/client/ui-conversation/README.zh.md
-index a441b15f7d..bea92439c3 100644
+index a441b15f7d..832264919b 100644
 --- a/packages/client/ui-conversation/README.zh.md
 +++ b/packages/client/ui-conversation/README.zh.md
 @@ -13,6 +13,8 @@ kind: "package-reference"
@@ -33557,7 +33663,7 @@ index a441b15f7d..bea92439c3 100644
  ## 目录
  
  - [Conversation 组装](#conversation-assembly)
-@@ -52,13 +54,19 @@ target package 通过 declaration merge 扩展 snapshot 与 Location data map，
+@@ -52,13 +54,21 @@ target package 通过 declaration merge 扩展 snapshot 与 Location data map，
  <a id="shell-and-standard-props"></a>
  ## Shell 与标准 props
  
@@ -33573,13 +33679,15 @@ index a441b15f7d..bea92439c3 100644
  
 -上下文占用按钮在输入卡片下方、会话统计右侧显示圆环和百分比。点击按钮可在视口内的面板查看 token 构成，没有统计项时面板也不会越界；上下文用量和容量尚不可用时，按钮保持隐藏。
 +上下文占用按钮在输入卡片内、模型选择器旁显示圆环。点击按钮可在视口内的紧凑面板查看百分比和 tokens 构成；上下文用量和容量尚不可用时，按钮保持隐藏。会话统计保留在输入卡片下方，统计加载前预留一行高度，使输入卡片保持原位。
++
++输入框与 Todo 区域在深浅色主题下共用主题的半透明底色和背景模糊。展开任一区域都保留相同材质；粘滞输入框栈允许正文透过这些区域显示。减少透明度偏好及不支持背景过滤的浏览器使用不透明输入框底色。输入框的模糊仅作用于背景层，固定定位的弹层仍以视口定位。
  
 -关闭代码工作工具时，外壳仅隐藏 Trajectory；其他插件贡献的 View 仍然可用。可用 View 少于两个时隐藏 View 标签栏。在 Trajectory 激活时关闭代码工作工具会返回 Chat；已保存的 View 偏好和 Session 记录保持不变。开启后，Trajectory 恢复可用。View 所有者接收可用列表，使导航操作跟随相同的可见性。
 +关闭代码工作工具时，外壳仅隐藏 Trajectory；其他插件贡献的 View 仍然可用。独立运行时，可用 View 少于两个时隐藏 View 标签栏。在 Trajectory 激活时关闭代码工作工具会返回 Chat；已保存的 View 偏好和 Session 记录保持不变。开启后，Trajectory 恢复可用。View 所有者接收可用列表，使导航操作跟随相同的可见性。
  
  输入框注册「文件」命令动作，负责其标题、可用性和原生文件选择器回调。菜单可用性与实际调用都读取已挂载输入框当前的附件接收策略。输入框卸载或锁定后该动作不可用，插件 dispose（资源释放）时移除注册。回调绑定留在输入模块内部。
  
-@@ -72,7 +80,9 @@ target package 通过 declaration merge 扩展 snapshot 与 Location data map，
+@@ -72,7 +82,9 @@ target package 通过 declaration merge 扩展 snapshot 与 Location data map，
  
  本包占据 root 作用域 `main` 中的 `conversation` key。其 `main.conversation` 外壳将常驻的 `conversation.header` 放在可选 Session 的 `conversation.content` Component Factory 外。未选中 Session 时，头部仍承载根作用域导航；标题、操作和 View 标签保留在严格 Session 子组件中。Factory 拥有共享正文与 Composer，通过其标准 Hook 读取当前 Session，并公开 strict-Session `views` 与 root-scoped `widthControls` 两个局部位置。默认 adapter 渲染现有 `conversation.session` entry，主 occurrence 选择宽度拖拽条；嵌入式 occurrence 可以替换 `views`、省略拖拽条，且不渲染主 Header。共享正文与 Composer 注册 queue dock 和 Todo dock。Todo dock 在 composer 上方使用共享面板 elevation；其中的行分别以共享 idle、ongoing 与 done 标记表示待处理、进行中与已完成。`ctx.uiSession.provide()` 从同一个 Session binding 物化 Conversation 与 input source，并将 `inputActions` 作为稳定标准 prop 提供。
  
@@ -33590,7 +33698,7 @@ index a441b15f7d..bea92439c3 100644
  
  View 选择规则固定：有效且已注册的持久化选择优先，其次是已注册的 `chat`，否则不渲染 View；绝不选择第一个已注册 View。Shell phase 只组合 Session lifecycle 与 active-target set，不读取任何 target-specific 快照。
  
-@@ -82,7 +92,11 @@ Session 首次绑定或缓存的 Session 成为 current 时，shell 会在渲染
+@@ -82,7 +94,11 @@ Session 首次绑定或缓存的 Session 成为 current 时，shell 会在渲染
  
  宽度拖拽条的指示线只在已捕获指针的拖拽期间跟随指针，普通悬停不改变其位置。
  
@@ -33603,7 +33711,7 @@ index a441b15f7d..bea92439c3 100644
  
  普通 Enter 使用已配置的投递模式，严格的 Ctrl+Enter 或 Cmd+Enter 使用互补模式，Shift+Enter 插入换行。带 Alt、AltGraph、同时带 Ctrl 与 Cmd，或 Shift 与 Ctrl/Cmd 的 Enter 保持草稿和指令菜单不变，并将 DOM 事件留给应用快捷键。Conversation 插件注册发送、换行、互补投递、命令菜单和引用菜单的固定条目，并在卸载前保留这些键位。
  
-@@ -150,6 +164,8 @@ selector 必须是 owner currency 的纯函数。非 null 返回值作为 `match
+@@ -150,6 +166,8 @@ selector 必须是 owner currency 的纯函数。非 null 返回值作为 `match
  
  `InputActions.captureInsertion()` 捕获草稿选区与版本；`insertText(text, span)` 仅在版本未变且编辑器允许编辑时，插入一次可撤销的纯文本编辑。异步消费者在插入被拒绝后负责保留结果，等待用户操作。
  
@@ -35022,7 +35130,7 @@ index b3b07c2b6b..bd0a871422 100644
          ? <div className={css.titleRow} />
          : renderSlot('conversation.session.header', { hideChrome: blank })}
 diff --git a/packages/client/ui-conversation/src/client/skeleton/ConversationRoot.module.css b/packages/client/ui-conversation/src/client/skeleton/ConversationRoot.module.css
-index 3aa0a9d1f9..bd3bab4d5d 100644
+index 3aa0a9d1f9..89d0da0209 100644
 --- a/packages/client/ui-conversation/src/client/skeleton/ConversationRoot.module.css
 +++ b/packages/client/ui-conversation/src/client/skeleton/ConversationRoot.module.css
 @@ -27,6 +27,15 @@
@@ -35156,7 +35264,25 @@ index 3aa0a9d1f9..bd3bab4d5d 100644
    --dsh-composer-side-clearance: 8px;
    --dsh-composer-dock-inset: 8px;
  }
-@@ -519,14 +446,22 @@ button.crumb:hover {
+@@ -439,17 +366,6 @@ button.crumb:hover {
+      composer stays above the pinned header on the extreme small-viewport
+      overlap and the pinned header stays above the rail. */
+   z-index: 7;
+-  /* Input mask (figma 1205:27463): transcript fades out under a FIXED 36px
+-     band at the seat's top (the figma 24% of the resting ~150px composer),
+-     solid below — px stops, not %, so a growing draft only widens the solid
+-     region and the fade band never stretches. The 0px stop is bg-base at
+-     zero alpha (not white, which the figma export hardcodes) so both themes
+-     fade from their own base. */
+-  background: linear-gradient(
+-    180deg,
+-    color-mix(in srgb, var(--dsw-alias-bg-base) 0%, transparent) 0px,
+-    var(--dsw-alias-bg-base) 36px
+-  );
+ }
+ 
+ /* An open @/slash menu (data-trigger-menu, ui-input-trigger) renders inside
+@@ -519,14 +435,22 @@ button.crumb:hover {
  
  .heroWorkspaceRow {
    display: flex;
@@ -36145,7 +36271,7 @@ index aac6a5cf61..aef0d7d148 100644
 +  -webkit-line-clamp: 2;
 +}
 diff --git a/packages/client/ui-conversation/src/client/skeleton/InputBar.module.css b/packages/client/ui-conversation/src/client/skeleton/InputBar.module.css
-index 4676f4cd7d..1e27a4b586 100644
+index 4676f4cd7d..a7f158713d 100644
 --- a/packages/client/ui-conversation/src/client/skeleton/InputBar.module.css
 +++ b/packages/client/ui-conversation/src/client/skeleton/InputBar.module.css
 @@ -16,6 +16,8 @@
@@ -36157,7 +36283,59 @@ index 4676f4cd7d..1e27a4b586 100644
    padding-top: 4px;
  }
  
-@@ -123,16 +125,94 @@
+@@ -45,6 +47,7 @@
+ .card {
+   box-sizing: border-box;
+   position: relative; /* overlay anchor positioning context */
++  isolation: isolate;
+   display: flex;
+   flex-direction: column;
+   /* figma Input 75:8208: 12px between the text area and the button row; the
+@@ -55,11 +58,10 @@
+   padding-top: 8px;
+   /* Input stroke: the light neutral (l2, one step above the menus' l1),
+      drawn as the elevation hairline so it costs no layout; the shadow is the
+-     soft elevation tier. Fill: the input surface token (elevated in dark). */
++     soft elevation tier. */
+   border: 0;
+   --dsw-elevation-stroke-color: var(--dsw-alias-border-l2);
+   border-radius: var(--dsw-radius-panel);
+-  background: var(--dsw-specific-input-major);
+   box-shadow: var(--dsw-elevation-soft);
+   /* The draft text follows the Settings font-size preference (the textarea,
+      mirror, and backdrop all inherit from here, so the three layers stay in
+@@ -76,6 +78,30 @@
+   --dsh-scrollbar-thumb-hover: var(--dsw-alias-scrollbar-hover-l2);
+ }
+ 
++.card::before {
++  position: absolute;
++  z-index: -1;
++  inset: 0;
++  border-radius: inherit;
++  background: var(--dsw-specific-menu);
++  backdrop-filter: var(--dsw-menu-backdrop-filter);
++  content: '';
++  pointer-events: none;
++}
++
++@supports not (backdrop-filter: blur(1px)) {
++  .card::before {
++    background: var(--dsw-specific-input-major);
++  }
++}
++
++@media (prefers-reduced-transparency: reduce) {
++  .card::before {
++    background: var(--dsw-specific-input-major);
++    backdrop-filter: none;
++  }
++}
++
+ /* No-workspace trigger state: an inset 1px dashed outline marks the card as a
+    workspace picker rather than a live composer. Keeping the complete stroke
+    inside the rounded box prevents clipped corner pixels from reading heavier. */
+@@ -123,16 +149,94 @@
  }
  
  /* The draft's scrollport, and the ONLY scrolling box in the composer. The
@@ -36255,7 +36433,7 @@ index 4676f4cd7d..1e27a4b586 100644
  /* The card's corner arc still overlaps the scrollport's top (8px top
     pad reaches only y=8): start the thumb's travel below the arc so it never
     pokes outside the capsule. WebKit-path only; Firefox's thin bar has no
-@@ -250,10 +330,10 @@
+@@ -250,10 +354,10 @@
     (figma Input_Bottom chrome). */
  .row {
    display: flex;
@@ -36268,7 +36446,7 @@ index 4676f4cd7d..1e27a4b586 100644
    /* 2px moved from the bottom pad to the top: the whole control row sits 2px
       lower in the card (it read too high against the textarea) while the
       controls' own centering stays untouched. */
-@@ -266,6 +346,13 @@
+@@ -266,6 +370,13 @@
    container-type: inline-size;
  }
  
@@ -36282,7 +36460,7 @@ index 4676f4cd7d..1e27a4b586 100644
  .row[data-model-compact] {
    --dsh-composer-model-text-display: none;
    --dsh-composer-model-icon-display: block;
-@@ -280,34 +367,21 @@
+@@ -280,34 +391,21 @@
  }
  
  /* figma 75:8208 drew 16 between + and the mode chips and 4 between Plan /
@@ -36323,7 +36501,7 @@ index 4676f4cd7d..1e27a4b586 100644
  }
  
  /* Attach circle (figma + control): 28px, selector fill, primary glyph. */
-@@ -320,7 +394,7 @@
+@@ -320,7 +418,7 @@
    border: none;
    border-radius: 999px;
    corner-shape: round;
@@ -36332,7 +36510,7 @@ index 4676f4cd7d..1e27a4b586 100644
    color: var(--dsw-alias-label-primary);
    cursor: pointer;
  }
-@@ -410,7 +484,7 @@
+@@ -410,7 +508,7 @@
    cursor: pointer;
  }
  
@@ -36617,6 +36795,30 @@ index 031413132b..24a95313e9 100644
      </div>
    )
  })
+diff --git a/packages/client/ui-conversation/src/client/skeleton/TodoPanel.module.css b/packages/client/ui-conversation/src/client/skeleton/TodoPanel.module.css
+index 04b537dad1..5fbb690dfc 100644
+--- a/packages/client/ui-conversation/src/client/skeleton/TodoPanel.module.css
++++ b/packages/client/ui-conversation/src/client/skeleton/TodoPanel.module.css
+@@ -32,6 +32,19 @@
+   --dsh-scrollbar-thumb-hover: var(--dsw-alias-scrollbar-hover-l2);
+ }
+ 
++@supports not (backdrop-filter: blur(1px)) {
++  .root {
++    background: var(--dsw-specific-input-major);
++  }
++}
++
++@media (prefers-reduced-transparency: reduce) {
++  .root {
++    background: var(--dsw-specific-input-major);
++    backdrop-filter: none;
++  }
++}
++
+ .body {
+   display: flex;
+   flex-direction: column;
 diff --git a/packages/client/ui-conversation/src/client/skeleton/control-row-layout.ts b/packages/client/ui-conversation/src/client/skeleton/control-row-layout.ts
 index 7196e79e50..efa2eb926a 100644
 --- a/packages/client/ui-conversation/src/client/skeleton/control-row-layout.ts
@@ -54360,17 +54562,25 @@ index b5662a17f8..7ad38e495e 100644
            id: TAB, kind: 'browser', title: 'Browser', contentId: 'sidebar://browser/1', visible: true,
            navigation: { address: 'sidebar://browser/1', params: navigation, revision: 0 },
 diff --git a/packages/client/ui-sidebar-documentpreview/README.i18n.yaml b/packages/client/ui-sidebar-documentpreview/README.i18n.yaml
-index 6a35e6a8d7..81fa8e1158 100644
+index 6a35e6a8d7..5f5ca0815a 100644
 --- a/packages/client/ui-sidebar-documentpreview/README.i18n.yaml
 +++ b/packages/client/ui-sidebar-documentpreview/README.i18n.yaml
-@@ -9,8 +9,8 @@
+@@ -3,14 +3,14 @@
+ # After editing either side, bring the other along and re-record with:
+ #   pnpm run verify-translation-pairing --write packages/client/ui-sidebar-documentpreview/README.md
+ /:
+-  en: ef50065f5ff17aa1
+-  zh: ee5d2b7986739fca
++  en: cc031e754f3b32c1
++  zh: bf4a0c6c4492008e
+ /deepseek-ai-dsh-client-ui-sidebar-documentpreview:
    en: 5168e03d461318f5
    zh: 7ad97d70ee331bfd
  /deepseek-ai-dsh-client-ui-sidebar-documentpreview/summary:
 -  en: a74c16667d0baada
 -  zh: 4fd709ff9f98b84f
-+  en: 056d1628aa71dc1f
-+  zh: d534dd26063f8f29
++  en: e8998e84356f5664
++  zh: bca7a37e5400b627
  /deepseek-ai-dsh-client-ui-sidebar-documentpreview/table-of-contents:
    en: 0dd8c3a22e28aacf
    zh: c27c11bf4b5cceba
@@ -54380,8 +54590,8 @@ index 6a35e6a8d7..81fa8e1158 100644
  /deepseek-ai-dsh-client-ui-sidebar-documentpreview/how-it-reads:
 -  en: b056bbe0f74fe328
 -  zh: fd9ac88f08825afc
-+  en: 38c09878b19fb6b5
-+  zh: 7edaee9f93305e0e
++  en: 089ea04a502335ef
++  zh: b5dc8c68681589bc
  /deepseek-ai-dsh-client-ui-sidebar-documentpreview/excel-preview:
    en: b99b0e0b8efc2853
    zh: 4327352d1334fc6b
@@ -54406,19 +54616,28 @@ index 6a35e6a8d7..81fa8e1158 100644
 +  en: bc27dcc8d121f352
    zh: e88aeb617ffb74ea
 diff --git a/packages/client/ui-sidebar-documentpreview/README.md b/packages/client/ui-sidebar-documentpreview/README.md
-index 588a95a7e0..9b9dce1f1a 100644
+index 588a95a7e0..4c167b788f 100644
 --- a/packages/client/ui-sidebar-documentpreview/README.md
 +++ b/packages/client/ui-sidebar-documentpreview/README.md
-@@ -11,6 +11,8 @@ English | [中文](README.zh.md)
+@@ -1,5 +1,5 @@
+ ---
+-description: "Document previews in the right Sidebar: shared file loading and controls, selectable Markdown, code, image, PDF, Office and HTML renderers, and plain-text fallback."
++description: "Document previews in the right Sidebar: shared file loading and controls, selectable Markdown, code, image, video, PDF, Office and HTML renderers, and plain-text fallback."
+ kind: "package-reference"
+ ---
  
- Preview files in the right Sidebar and choose among registered renderers. Markdown and code support paged text; PDF, HTML, common images, and spreadsheets receive complete bytes; unknown extensions use plain text. Word and PowerPoint documents convert locally to PDF; spreadsheets open in the browser. The tab provides file status, renderer selection, wrap, and automatic or manual reload. Plugins can add local opening controls to the header and unsupported-preview empty state.
+@@ -9,7 +9,9 @@ English | [中文](README.zh.md)
  
-+Embedded preview toolbars show shared-file names and ordinary relative paths. Absolute resource paths are shortened against the owning Session workspace; unmatched absolute paths show only the filename, and a root shows the localized workspace title. Document contents and Host file actions retain their original paths.
+ ## Summary
+ 
+-Preview files in the right Sidebar and choose among registered renderers. Markdown and code support paged text; PDF, HTML, common images, and spreadsheets receive complete bytes; unknown extensions use plain text. Word and PowerPoint documents convert locally to PDF; spreadsheets open in the browser. The tab provides file status, renderer selection, wrap, and automatic or manual reload. Plugins can add local opening controls to the header and unsupported-preview empty state.
++Preview files in the right Sidebar and choose among registered renderers. Markdown and code support paged text; PDF, HTML, common images, and spreadsheets receive complete bytes; browser-supported videos use native playback; unknown extensions use plain text. Word and PowerPoint documents convert locally to PDF; spreadsheets open in the browser. The tab provides file status, renderer selection, wrap, and automatic or manual reload. Plugins can add local opening controls to the header and unsupported-preview empty state.
 +
++Embedded preview toolbars show shared-file names and ordinary relative paths. Absolute resource paths are shortened against the owning Session workspace; unmatched absolute paths show only the filename, and a root shows the localized workspace title. Document contents and Host file actions retain their original paths.
+ 
  ## Table of Contents
  
- - [What it registers](#what-it-registers)
-@@ -48,12 +50,12 @@ After all text pages load, Markdown images use the authenticated `/api/file` rou
+@@ -48,13 +50,14 @@ After all text pages load, Markdown images use the authenticated `/api/file` rou
  
  Coding Tools selects the HTML preview policy in both Web and desktop. The renderer receives `interactivePreview` from plugin assembly. Off uses a DOMPurify-sanitized complete static document in an iframe with no sandbox permissions: CSP blocks scripts, external resources, connections, forms, and nested frames; all `href` and `xlink:href` attributes, refresh directives, and declarative shadow roots are removed before reparsing. Inline styles and data images remain visible, and related files are not read. On uses the scripted Blob preview described below. A mode change unmounts the previous frame and aborts its pending related-file reads. Static preview releases CSS/JS resource subscriptions and keeps the root file watched. Other document formats retain their own policies.
  
@@ -54432,9 +54651,11 @@ index 588a95a7e0..9b9dce1f1a 100644
 -- **Text pages** — plain text, Markdown, and code read through an inject callback to `remote.workspaceFiles.read(sessionId, path, { offset }, signal)`. The first mount reads page one; scrolling to the body end or **Load more** requests the next page until `eof`. The owner delivers the accumulated prefix as `{ kind: 'text', text, pages, eof }`, including source offsets and line counts. Markdown and code render that prefix incrementally; they do not render each page as a separate document. A newer-version page past page one restarts from the beginning rather than mixing versions. A failure before any content fills the body with the file-type icon, the explanation, and the recourse the failure names (Retry, the unpreviewable child slot, or nothing); a later failure retains loaded content and adds the retry below it.
 +- **Text pages** — plain text, Markdown, and code read through an inject callback to `remote.workspaceFiles.read(sessionId, path, { offset }, signal)`. First visibility reads page one; scrolling to the body end or **Load more** requests the next page until `eof`. The owner delivers the accumulated prefix as `{ kind: 'text', text, pages, eof }`, including source offsets and line counts. Markdown and code render that prefix incrementally; they do not render each page as a separate document. A newer-version page past page one restarts from the beginning rather than mixing versions. A failure before any content fills the body with the file-type icon, the explanation, and the recourse the failure names (Retry, the unpreviewable child slot, or nothing); a later failure retains loaded content and adds the retry below it.
  - **Complete bytes** — PDF, HTML, common images, and spreadsheets call `remote.workspaceFiles.readBytes(sessionId, path, {}, signal)`. The binary Remote returns `data: Uint8Array<ArrayBuffer>` directly for `{ kind: 'bytes', data }`. The Host's `maxFileBytes` cap rejects oversized files rather than truncating them. PDF and spreadsheet renderers copy retained bytes before Worker transfer, keeping the Preview buffer usable. Bytes stay in transient view state, never persisted layouts or Session JSONL. Loading-mode changes retire previous results.
++- **Video** — MP4, M4V, WebM, OGV, and MOV use renderer-owned loading: Session-authorized `workspaceFiles.stat` resolves the absolute path, and a HEAD request checks the existing authenticated `api/file?path=…` media route. Native `<video controls playsinline preload="metadata">` handles playback and seeking; the Wanglab host streams Range requests and currently accepts files up to and including 50 MiB (52,428,800 bytes), independently of the workspace upload limit. Other hosts retain their existing media-route limits. The renderer does not read complete bytes, create a video Blob/base64 URL, or add a content cache. Browser codec support determines playability; access, server size, network, unsupported-format, and decode failures have localized explanations and Retry. `loadedmetadata` reports the source version to the shared owner. Revision replacement, hiding, unmount, and tab closure cancel preparation and pause/release the media source; showing the tab prepares it again.
  - **Reload** — manual reload rereads only the current Preview tab through its Remote callbacks, preserving its scroll preference and retiring older requests. Automatic refresh uses the same callbacks after a `ResourceGroup` member changes. Each member's first metadata establishes a baseline without triggering reload or first-read version reconciliation; later changes received during a read remain pending for another refresh. Reads neither refresh shared metadata nor clear another tab's notice.
  
-@@ -67,6 +69,8 @@ Initial reads and renderer preparation, including Office conversion, share a cen
+ When Coding Tools is enabled, HTML fills the body edge to edge in a Blob iframe with exactly `sandbox="allow-scripts"`, without `allow-same-origin`; scripts cannot access the parent application's origin or file reader. The renderer loads directly declared relative `.js` classic scripts and `.css` stylesheets through its injected Remote callback, with fixed safety limits of 4 MiB per asset, 32 MiB total, and 64 distinct assets. Host code resolves the related path, and `readBytes` with `baseFile` returns native bytes. The dependency Resource is added after the read returns, using its `absolutePath` or a string `error.details.path` on failure; without a Host path, the Client does not guess one. Inside the renderer, base64 is used only to embed the iframe bootstrap payload in script text. A `<base href>` leaves dependency resolution to the browser, as do HTTPS resources. Local module imports, CSS `url()`/`@import`, and dynamic `fetch` do not use Host file access. Read failures, invalid UTF-8, or exceeded limits fail the preview rather than publishing a partial asset package. Replacing or unmounting the document releases its Blob URL.
+@@ -67,6 +70,8 @@ Initial reads and renderer preparation, including Office conversion, share a cen
  
  A leading YAML frontmatter block, opened by `---` on the first line and closed by `---` or `...`, renders above the Markdown body as a key/value list. String values show their resolved text, including folded and multiline strings; other scalars, lists, mappings, and aliases keep their authored YAML. Invalid YAML and non-mapping documents show the block verbatim, and a block without content shows nothing. An unterminated block remains Markdown. The YAML parser loads in the package-local `client.frontmatter-fields.js` chunk only when a document has frontmatter; the verbatim block stands in while it loads or if it fails to load. The source file is unchanged.
  
@@ -54443,7 +54664,7 @@ index 588a95a7e0..9b9dce1f1a 100644
  <a id="excel-preview"></a>
  ## Excel preview
  
-@@ -103,7 +107,7 @@ The [Web bundle](../../bundle/web-app/README.md) mounts this package as `ui-side
+@@ -103,7 +108,7 @@ The [Web bundle](../../bundle/web-app/README.md) mounts this package as `ui-side
  | `office.maxCachedBytes` | `67108864` (64 MiB) | Maximum retained binary PDF bytes, counted by buffer `byteLength` |
  | `office.maxPending` / `office.maxReaders` | `8` / `32` | Unsettled conversion RPCs / readers including metadata lookups |
  
@@ -54452,7 +54673,7 @@ index 588a95a7e0..9b9dce1f1a 100644
  
  Background requests leave the final pending-request and reader slots available for foreground work; setting either limit to one rejects background reads. Renderer replacement restarts generation discovery and authorization once. Another replacement during that retry reports the localized busy message.
  
-@@ -144,7 +148,7 @@ No direct effect; what the user reads here never enters a model request.
+@@ -144,7 +149,7 @@ No direct effect; what the user reads here never enters a model request.
  - **Byte-view scroll state is not restored.** PDF, HTML, and images can return to the top when their renderer remounts or reloads; fixed PDF and image zoom can overflow horizontally, and HTML iframe scrolling belongs to its opaque browsing context.
  - **Finite local HTML dependencies.** Only direct classic `.js` and stylesheet `.css` references are packed. Browser-resolved resources retain browser origin and network restrictions; no runtime file-read bridge is exposed to the iframe.
  - **Scroll writes are unthrottled.** Every scroll event records its offset in the store; the line blocks are memoized so the resulting re-render hands React the same elements back.
@@ -54461,26 +54682,35 @@ index 588a95a7e0..9b9dce1f1a 100644
  
  <a id="dev-note"></a>
  ### Dev Note
-@@ -155,3 +159,5 @@ No direct effect; what the user reads here never enters a model request.
+@@ -155,3 +160,5 @@ No direct effect; what the user reads here never enters a model request.
  None.
  
  </details>
 +
 +Embedded WanglabAI file operations keep the conversation URL captured for the tab lifetime. The file tree reuses the native renderer; uploads retain the existing two-transfer queue and byte progress, cancellation and failed-file retry. File and folder management use account-scoped BFF routes. The existing viewer menu offers Source code for Markdown and plain text, including suffixless text; binary files retain their registered viewers. Source edits are available only after the complete text has loaded and save to the original file through the Executor. Saving preserves unchanged content and uniform CRLF line endings. A failed save retains the draft; the scoped save rejects unavailable or non-text originals, but does not provide atomic concurrent editing.
 diff --git a/packages/client/ui-sidebar-documentpreview/README.zh.md b/packages/client/ui-sidebar-documentpreview/README.zh.md
-index 89d90091f5..606ce94323 100644
+index 89d90091f5..187a7c42ea 100644
 --- a/packages/client/ui-sidebar-documentpreview/README.zh.md
 +++ b/packages/client/ui-sidebar-documentpreview/README.zh.md
-@@ -11,6 +11,8 @@ kind: "package-reference"
+@@ -1,5 +1,5 @@
+ ---
+-description: "右侧 Sidebar 的文档预览：共享文件加载与控件，可选 Markdown、代码、图片、PDF、Office 和 HTML 渲染器，并以纯文本兜底。"
++description: "右侧 Sidebar 的文档预览：共享文件加载与控件，可选 Markdown、代码、图片、视频、PDF、Office 和 HTML 渲染器，并以纯文本兜底。"
+ kind: "package-reference"
+ ---
  
- 在右侧 Sidebar 预览文件，并切换已注册的渲染器。Markdown 和代码支持分页文本；PDF、HTML、常见图片和表格接收完整字节；未知扩展名使用纯文本。Word 与 PowerPoint 文档在本地转换为 PDF；表格在浏览器内打开。tab 提供文件状态、渲染器选择、换行以及自动或手动重新载入。插件可在头部和不支持预览的空态中添加本地打开控件。
+@@ -9,7 +9,9 @@ kind: "package-reference"
  
-+嵌入预览工具栏显示共享文件名和普通相对路径。绝对资源路径按所属 Session 工作区缩短；无法匹配的绝对路径只显示文件名，根目录显示本地化工作区标题。文档正文与 Host 文件操作保留原始路径。
+ ## 概述
+ 
+-在右侧 Sidebar 预览文件，并切换已注册的渲染器。Markdown 和代码支持分页文本；PDF、HTML、常见图片和表格接收完整字节；未知扩展名使用纯文本。Word 与 PowerPoint 文档在本地转换为 PDF；表格在浏览器内打开。tab 提供文件状态、渲染器选择、换行以及自动或手动重新载入。插件可在头部和不支持预览的空态中添加本地打开控件。
++在右侧 Sidebar 预览文件，并切换已注册的渲染器。Markdown 和代码支持分页文本；PDF、HTML、常见图片和表格接收完整字节；浏览器支持的视频使用原生播放器；未知扩展名使用纯文本。Word 与 PowerPoint 文档在本地转换为 PDF；表格在浏览器内打开。tab 提供文件状态、渲染器选择、换行以及自动或手动重新载入。插件可在头部和不支持预览的空态中添加本地打开控件。
 +
++嵌入预览工具栏显示共享文件名和普通相对路径。绝对资源路径按所属 Session 工作区缩短；无法匹配的绝对路径只显示文件名，根目录显示本地化工作区标题。文档正文与 Host 文件操作保留原始路径。
+ 
  ## 目录
  
- - [注册了什么](#what-it-registers)
-@@ -48,12 +50,12 @@ tab 使用 `fileAddressFor` 构造的 Session 地址，携带相对或绝对路
+@@ -48,13 +50,14 @@ tab 使用 `fileAddressFor` 构造的 Session 地址，携带相对或绝对路
  
  Web 和桌面端均通过代码工作工具选择 HTML 预览策略。渲染器从插件组装层接收 `interactivePreview`。关闭时，将经 DOMPurify 清理的完整静态文档放入不授予沙箱权限的 iframe：CSP 禁止脚本、外部资源、连接、表单和嵌套框架；所有 `href` 和 `xlink:href` 属性、刷新指令及声明式 Shadow DOM 均在重新解析前被移除。行内样式和 data 图片仍可显示，不读取关联文件。开启时使用下述支持脚本的 Blob 预览。切换模式会卸载之前的框架并中止其待处理关联文件读取。静态预览释放 CSS/JS 的 Resource 订阅，根文件继续监听。其他文档格式保持各自策略。
  
@@ -54494,9 +54724,11 @@ index 89d90091f5..606ce94323 100644
 -- **文本页** —— 纯文本、Markdown 和代码通过 inject 回调调用 `remote.workspaceFiles.read(sessionId, path, { offset }, signal)`。首次挂载读取第一页；滚动到正文末尾或点击 **加载更多** 会读取下一页，直到 `eof`。owner 以 `{ kind: 'text', text, pages, eof }` 提供累计前缀，包含源码偏移和行数。Markdown 和代码增量渲染此前缀，不把每页当成独立文档。第一页之后到达的更新版本页会使读取从头开始，避免混合版本。尚无内容时，失败会以文件类型图标、说明和该失败对应的出路（重试、unpreviewable 子 slot，或什么都不给）填满正文；较晚的失败保留已有内容并在其下提供重试。
 +- **文本页** —— 纯文本、Markdown 和代码通过 inject 回调调用 `remote.workspaceFiles.read(sessionId, path, { offset }, signal)`。首次可见时读取第一页；滚动到正文末尾或点击 **加载更多** 会读取下一页，直到 `eof`。owner 以 `{ kind: 'text', text, pages, eof }` 提供累计前缀，包含源码偏移和行数。Markdown 和代码增量渲染此前缀，不把每页当成独立文档。第一页之后到达的更新版本页会使读取从头开始，避免混合版本。尚无内容时，失败会以文件类型图标、说明和该失败对应的出路（重试、unpreviewable 子 slot，或什么都不给）填满正文；较晚的失败保留已有内容并在其下提供重试。
  - **完整字节** —— PDF、HTML、常见图片和表格调用 `remote.workspaceFiles.readBytes(sessionId, path, {}, signal)`。二进制 Remote 直接返回 `data: Uint8Array<ArrayBuffer>`，供 `{ kind: 'bytes', data }` 使用。Host 的 `maxFileBytes` 上限拒绝超大文件，不截断。PDF 和表格渲染器在传给 Worker 前复制保留的字节，使 Preview 缓冲区仍可使用。字节仅保存在临时视图状态中，绝不进入持久布局或 Session JSONL。加载模式变化会淘汰先前结果。
++- **视频** —— MP4、M4V、WebM、OGV 和 MOV 使用渲染器自有加载：通过 Session 鉴权的 `workspaceFiles.stat` 解析绝对路径，再向既有已鉴权 `api/file?path=…` 媒体路由发送 HEAD 检查。原生 `<video controls playsinline preload="metadata">` 负责播放与拖动进度；Wanglab Host 以流式响应 Range 请求，目前允许不超过 50 MiB（52,428,800 字节）的文件，与工作区上传上限独立。其他 Host 沿用其既有媒体路由限制。渲染器不会读取完整字节、创建视频 Blob/base64 URL 或增加内容缓存。能否播放取决于浏览器对视频编码的支持；权限、服务器大小限制、网络、不支持的格式与解码失败均有本地化说明和重试。`loadedmetadata` 向共享 owner 报告源版本。revision 替换、隐藏、卸载及 tab 关闭会取消准备并暂停、释放媒体源；重新显示 tab 时再次准备。
  - **重新载入** —— 手动重新载入仅让当前 Preview tab 通过自己的 Remote 回调重读，保留滚动偏好并淘汰旧请求。`ResourceGroup` 成员变化后，自动刷新使用相同回调。各成员首次元数据仅建立基线，不触发重新载入或首读版本对账；后续在读取期间收到的变化仍会留待下一次刷新。读取既不刷新共享元数据，也不清除其它 tab 的提示。
  
-@@ -67,6 +69,8 @@ PNG、JPEG、GIF、WebP、BMP、ICO 和 SVG 通过 Blob URL 在 `<img>` 静态
+ 开启代码工作工具时，HTML 以贴合正文四边的 Blob iframe 运行，沙箱属性严格为 `sandbox="allow-scripts"`，不含 `allow-same-origin`；脚本无法访问父应用的源或文件读取接口。渲染器通过注入的 Remote 回调，加载直接声明的相对 `.js` 经典脚本和 `.css` 样式表；固定安全上限为单个资源 4 MiB、总计 32 MiB、64 个不同资源。Host 代码解析关联路径，带 `baseFile` 的 `readBytes` 返回原生字节。依赖 Resource 在读取返回后加入，使用返回的 `absolutePath`，失败时则使用字符串类型的 `error.details.path`；没有 Host 路径时，Client 不自行猜测。在渲染器内部，base64 仅用于把 iframe 引导载荷嵌入脚本文本。`<base href>` 将依赖解析交给浏览器，HTTPS 资源也由浏览器处理。本地模块 import、CSS `url()`/`@import` 和动态 `fetch` 不使用 Host 文件访问。读取失败、无效 UTF-8 或超出上限都使预览失败，不发布部分资源包。替换或卸载文档会释放其 Blob URL。
+@@ -67,6 +70,8 @@ PNG、JPEG、GIF、WebP、BMP、ICO 和 SVG 通过 Blob URL 在 `<img>` 静态
  
  文档开头的 YAML frontmatter（首行 `---` 开始，以 `---` 或 `...` 结束）在 Markdown 正文上方显示为键值列表。字符串值显示解析后的文本，包括折叠与多行字符串；其他标量、列表、映射与别名保留原始 YAML 写法。无效 YAML 或非映射文档原样显示整个块，没有内容的块不显示。未闭合的块仍按 Markdown 渲染。YAML 解析器位于包内 `client.frontmatter-fields.js` 分块，仅在文档含 frontmatter 时加载；加载期间或加载失败时显示原样块。源文件不会被修改。
  
@@ -54505,7 +54737,7 @@ index 89d90091f5..606ce94323 100644
  <a id="excel-preview"></a>
  ## Excel 预览
  
-@@ -103,7 +107,7 @@ CSV 和 TSV 默认使用表格查看器，也可选择纯文本；CSV 还提供
+@@ -103,7 +108,7 @@ CSV 和 TSV 默认使用表格查看器，也可选择纯文本；CSV 还提供
  | `office.maxCachedBytes` | `67108864`（64 MiB） | 最多保留的二进制 PDF 字节数，按缓冲区 `byteLength` 计算 |
  | `office.maxPending` / `office.maxReaders` | `8` / `32` | 未完成转换 RPC 数量 / 含元数据查询的读取方数量 |
  
@@ -54514,7 +54746,7 @@ index 89d90091f5..606ce94323 100644
  
  后台请求为前台工作保留最后一个在途请求槽和读者槽；将任一限额设为一会拒绝后台读取。渲染器替换后会重新执行一次代次查询与授权检查。重试期间再次替换会显示本地化的繁忙提示。
  
-@@ -120,6 +124,8 @@ Office Remote 通过 Connection 的 multipart 二进制传输返回原生 `Uint8
+@@ -120,6 +125,8 @@ Office Remote 通过 Connection 的 multipart 二进制传输返回原生 `Uint8
  
  </details>
  
@@ -54523,7 +54755,7 @@ index 89d90091f5..606ce94323 100644
  <a id="navigation"></a>
  ## 导航
  
-@@ -144,7 +150,7 @@ Office Remote 通过 Connection 的 multipart 二进制传输返回原生 `Uint8
+@@ -144,7 +151,7 @@ Office Remote 通过 Connection 的 multipart 二进制传输返回原生 `Uint8
  - **字节视图不恢复滚动位置。** PDF、HTML 与图片的渲染器重新挂载或重新载入时可能回到顶部；固定 PDF 与图片缩放可产生横向滚动，HTML iframe 的滚动属于其不透明浏览上下文。
  - **本地 HTML 依赖集合有限。** 只打包直接引用的经典 `.js` 脚本和 `.css` 样式表。浏览器解析的资源仍受浏览器源与网络规则限制；iframe 不获得运行时文件读取桥接。
  - **滚动写入未节流。** 每次滚动事件都把偏移记进 store；行块已 memo 化，于是由此引发的重渲染交还给 React 的是同一批元素。
@@ -54952,6 +55184,26 @@ index 5cf6d53762..945ddfa429 100644
 +    }, LazyHtmlBody,
    )))
  }
+diff --git a/packages/client/ui-sidebar-documentpreview/src/client/index.ts b/packages/client/ui-sidebar-documentpreview/src/client/index.ts
+index 72a26771d8..8d7a422917 100644
+--- a/packages/client/ui-sidebar-documentpreview/src/client/index.ts
++++ b/packages/client/ui-sidebar-documentpreview/src/client/index.ts
+@@ -34,6 +34,7 @@ import { apply as registerText } from './text/index.ts'
+ import { apply as registerMarkdown } from './markdown/index.ts'
+ import { apply as registerHtml } from './html/index.ts'
+ import { apply as registerImage } from './image/index.ts'
++import { apply as registerVideo } from './video/index.ts'
+ import { apply as registerPdf } from './pdf/index.ts'
+ import { apply as registerCode } from './code/index.ts'
+ import { apply as registerOffice } from './office/index.ts'
+@@ -123,6 +124,7 @@ export function apply(ctx: ClientContext): void {
+   registerMarkdown(ctx)
+   registerHtml(ctx)
+   registerImage(ctx)
++  registerVideo(ctx)
+   registerPdf(ctx)
+   registerOffice(ctx, config.office)
+   registerExcel(ctx, config.excel)
 diff --git a/packages/client/ui-sidebar-documentpreview/src/client/locales.ts b/packages/client/ui-sidebar-documentpreview/src/client/locales.ts
 index f7c7c645d6..e64a9dfa23 100644
 --- a/packages/client/ui-sidebar-documentpreview/src/client/locales.ts
@@ -55132,8 +55384,298 @@ index 6afe15f289..3bc9f85ae4 100644
          if (metadata.ok && (authorized.value.absolutePath !== metadata.value.absolutePath
            || authorized.value.version !== metadata.value.version)) {
            throw new Error(t('changed'))
+diff --git a/packages/client/ui-sidebar-documentpreview/src/client/video/VideoBody.module.css b/packages/client/ui-sidebar-documentpreview/src/client/video/VideoBody.module.css
+new file mode 100644
+index 0000000000..45c4f6fbb4
+--- /dev/null
++++ b/packages/client/ui-sidebar-documentpreview/src/client/video/VideoBody.module.css
+@@ -0,0 +1,25 @@
++.body {
++  position: relative;
++  display: flex;
++  align-items: center;
++  justify-content: center;
++  box-sizing: border-box;
++  width: 100%;
++  height: 100%;
++  min-height: 0;
++  padding: 16px;
++  background: var(--dsw-alias-bg-document-preview);
++}
++
++.video {
++  display: block;
++  width: 100%;
++  max-height: 100%;
++  object-fit: contain;
++}
++
++.loading {
++  position: absolute;
++  inset: 0;
++  pointer-events: none;
++}
+diff --git a/packages/client/ui-sidebar-documentpreview/src/client/video/VideoBody.tsx b/packages/client/ui-sidebar-documentpreview/src/client/video/VideoBody.tsx
+new file mode 100644
+index 0000000000..d89ca51c53
+--- /dev/null
++++ b/packages/client/ui-sidebar-documentpreview/src/client/video/VideoBody.tsx
+@@ -0,0 +1,103 @@
++/** Native streaming video with revision-owned preparation and media cleanup. */
++import { useEffect, useRef, useState, type ReactNode } from 'react'
++import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
++import { Button, FileTypeIcon, classifyFileType } from '@deepseek-ai/dsh-client-ui-primitives'
++import { pathPartsOf } from '@deepseek-ai/dsh-util-workspace-path'
++import type { DocumentPreviewProps } from '../document/contract.ts'
++import { hostFileOf } from '../rpc.ts'
++import { LoadingIndicator } from '../LoadingIndicator.tsx'
++import type { LoadVideoSource, VideoFailure, VideoSource } from './source.ts'
++import common from '../TextPreview.module.css'
++import css from './VideoBody.module.css'
++
++/** Video preparation callback supplied by the registration's services. */
++export interface VideoInjected {
++  /** Authorize metadata and check the media endpoint without fetching video bytes. */
++  readonly loadSource: LoadVideoSource
++}
++
++/** Shared document inputs plus video-specific preparation and copy. */
++export type VideoBodyProps = DocumentPreviewProps & VideoInjected & PropsLocale<'sidebarVideo'>
++
++type View = { readonly revision: number; readonly address: string; readonly signal: AbortSignal; readonly source: VideoSource }
++
++/**
++ * Present one video revision and release media requests when its tab is hidden or closed.
++ * @param props - document owner, tab lifetime, source preparation, and localized labels.
++ * @returns loading status, native playback controls, or an actionable failure.
++ */
++export function VideoBody(props: VideoBodyProps): ReactNode {
++  const { tab } = props.useTabInfo()
++  const { resourceAddress, loadSource, t } = props
++  const request = props.content.kind === 'renderer' ? props.content : undefined
++  const revision = request?.revision
++  const [view, setView] = useState<View>()
++  useEffect(() => {
++    if (request === undefined || !tab.visible || tab.signal.aborted) return
++    const controller = new AbortController()
++    const signal = AbortSignal.any([controller.signal, tab.signal])
++    setView(undefined)
++    void loadSource(hostFileOf(resourceAddress), signal).then((source) => {
++      if (signal.aborted) return
++      setView({ revision: request.revision, address: resourceAddress, signal, source })
++      if ('failure' in source) request.failed()
++    }, () => {
++      if (signal.aborted) return
++      setView({ revision: request.revision, address: resourceAddress, signal, source: { failure: 'network' } })
++      request.failed()
++    })
++    return () => { controller.abort() }
++  }, [revision, resourceAddress, tab.id, tab.signal, tab.visible, loadSource])
++  if (request === undefined || !tab.visible) return null
++  const current = view !== undefined && view.revision === revision && view.address === resourceAddress && !view.signal.aborted
++  const source = current ? view.source : undefined
++  const { name } = pathPartsOf(resourceAddress)
++  if (source !== undefined && 'failure' in source) return <div className={common.empty} data-video-failed={source.failure}>
++    <FileTypeIcon kind={classifyFileType(name)} size={36} />
++    <p className={common.emptyLine}>{t(source.failure)}</p>
++    <Button size="sm" onClick={request.reload}>{t('retry')}</Button>
++  </div>
++  if (source === undefined) return <LoadingIndicator label={t('loading')} />
++  return <VideoPlayer key={`${resourceAddress}:${revision}`} source={source} signal={tab.signal}
++    label={t('preview', { name })} loading={t('loading')} loaded={() => { request.loaded(source.version) }}
++    failed={(failure) => {
++      if (tab.signal.aborted) return
++      setView(current => current === undefined ? current : { ...current, source: { failure } })
++      request.failed()
++    }} />
++}
++
++function VideoPlayer({ source, signal, label, loading, loaded, failed }: {
++  readonly source: Extract<VideoSource, { url: string }>
++  readonly signal: AbortSignal
++  readonly label: string
++  readonly loading: string
++  readonly loaded: () => void
++  readonly failed: (failure: VideoFailure) => void
++}): ReactNode {
++  const ref = useRef<HTMLVideoElement>(null)
++  const [ready, setReady] = useState(false)
++  useEffect(() => {
++    const video = ref.current
++    if (video === null || signal.aborted) return
++    const release = () => {
++      video.pause()
++      video.removeAttribute('src')
++      video.load()
++    }
++    video.src = source.url
++    signal.addEventListener('abort', release, { once: true })
++    return () => { signal.removeEventListener('abort', release); release() }
++  }, [source.url, signal])
++  return <div className={css.body} data-video-preview>
++    {!ready && <div className={css.loading}><LoadingIndicator label={loading} /></div>}
++    <video ref={ref} className={css.video} controls playsInline preload="metadata" aria-label={label}
++      onLoadedMetadata={() => { if (!signal.aborted) { setReady(true); loaded() } }}
++      onError={(event) => {
++        if (signal.aborted) return
++        const code = event.currentTarget.error?.code
++        if (code === 1) return
++        failed(code === 3 ? 'decode' : code === 4 ? 'unsupported' : 'network')
++      }} />
++  </div>
++}
+diff --git a/packages/client/ui-sidebar-documentpreview/src/client/video/index.ts b/packages/client/ui-sidebar-documentpreview/src/client/video/index.ts
+new file mode 100644
+index 0000000000..0bd83c8e1e
+--- /dev/null
++++ b/packages/client/ui-sidebar-documentpreview/src/client/video/index.ts
+@@ -0,0 +1,42 @@
++/** Builtin streaming video registration on the existing authorized file media route. */
++import type { Context } from '@deepseek-ai/cordis'
++import type {} from '../index.ts'
++import type { DocumentPreviewDefinition } from '../document/registry.ts'
++import { VideoBody, type VideoInjected } from './VideoBody.tsx'
++import { createVideoSourceLoader } from './source.ts'
++import { en, zh } from './locales.ts'
++
++/** Video implementation identity shared by metadata and its keyed body. */
++export const VIDEO_BODY_ID = '@deepseek-ai/dsh-client-ui-sidebar-documentpreview/video'
++
++/** Browser video containers; actual codec support is reported by native playback. */
++export const VIDEO_EXTENSIONS = ['mp4', 'm4v', 'webm', 'ogv', 'mov'] as const
++
++/**
++ * Describe native video playback without loading complete file bytes.
++ * @param title - locale-owned renderer name.
++ * @returns builtin renderer metadata.
++ */
++export function videoBodyDefinition(title: () => string): DocumentPreviewDefinition {
++  return { id: VIDEO_BODY_ID, extensions: VIDEO_EXTENSIONS, binaryExtensions: VIDEO_EXTENSIONS,
++    priority: 'builtin', title, loading: 'renderer', wrap: false }
++}
++
++/**
++ * Register video copy, metadata, and an injected source loader with reversible effects.
++ * @param ctx - owning plugin context with workspace metadata and document slots.
++ */
++export function apply(ctx: Context): void {
++  const t = ctx.locale.bind('sidebarVideo')
++  ctx.effect(() => ctx.locale.register('sidebarVideo', { zh, en }), 'document-video: dictionaries')
++  ctx.effect(() => ctx.documentPreviews.register(videoBodyDefinition(() => t('title'))), 'document-video: metadata')
++  const loadSource = createVideoSourceLoader(
++    (file, signal) => ctx.remote.workspaceFiles.stat(file.sessionId, file.path, signal),
++    () => document.baseURI,
++    (...args) => fetch(...args),
++  )
++  ctx.effect(() => ctx.slots.inject('sidebar.right.tab.document', () => ctx.slots.register({
++    name: 'sidebar.right.tab.document', key: VIDEO_BODY_ID, locale: 'sidebarVideo',
++    inject: (): VideoInjected => ({ loadSource }),
++  }, VideoBody)), 'document-video: body')
++}
+diff --git a/packages/client/ui-sidebar-documentpreview/src/client/video/locales.ts b/packages/client/ui-sidebar-documentpreview/src/client/video/locales.ts
+new file mode 100644
+index 0000000000..11632e3525
+--- /dev/null
++++ b/packages/client/ui-sidebar-documentpreview/src/client/video/locales.ts
+@@ -0,0 +1,37 @@
++/** Native video labels and actionable server or browser playback failures. */
++export const zh = {
++  title: '视频',
++  preview: '视频预览：{name}',
++  loading: '正在加载视频…',
++  retry: '重试',
++  forbidden: '没有权限预览此视频',
++  missing: '视频文件不存在',
++  tooLarge: '此视频超过服务器允许的预览大小',
++  network: '视频加载失败，请检查连接后重试',
++  unsupported: '浏览器不支持此视频格式或编码',
++  decode: '视频无法解码，文件可能损坏或编码不受支持',
++} satisfies Record<string, string>
++
++/** Video dictionary keys. */
++export type VideoPreviewKey = keyof typeof zh
++
++/** English labels matching the Chinese video dictionary. */
++export const en = {
++  title: 'Video',
++  preview: 'Video preview: {name}',
++  loading: 'Loading video…',
++  retry: 'Retry',
++  forbidden: 'You do not have permission to preview this video.',
++  missing: 'The video file does not exist.',
++  tooLarge: 'This video exceeds the server preview size limit.',
++  network: 'The video could not load. Check your connection and retry.',
++  unsupported: 'Your browser does not support this video format or codec.',
++  decode: 'The video could not be decoded. It may be damaged or use an unsupported codec.',
++} satisfies Record<VideoPreviewKey, string>
++
++declare module '@deepseek-ai/dsh-client-ui-slots' {
++  interface LocaleNamespaceMap {
++    /** Native video playback, loading, and failure text. */
++    sidebarVideo: VideoPreviewKey
++  }
++}
+diff --git a/packages/client/ui-sidebar-documentpreview/src/client/video/source.ts b/packages/client/ui-sidebar-documentpreview/src/client/video/source.ts
+new file mode 100644
+index 0000000000..434a57e444
+--- /dev/null
++++ b/packages/client/ui-sidebar-documentpreview/src/client/video/source.ts
+@@ -0,0 +1,53 @@
++/** Authorized metadata and server-owned media limits for native video playback. */
++import type { RemoteResult } from '@deepseek-ai/dsh-api-remotes/client'
++import type { WorkspaceFileStat } from '@deepseek-ai/dsh-api-workspace-files/types'
++import { fileMediaUrl } from '@deepseek-ai/dsh-util-workspace-path'
++import type { SessionFile } from '../rpc.ts'
++
++/** Video failures rendered by the local dictionary. */
++export type VideoFailure = 'forbidden' | 'missing' | 'tooLarge' | 'network' | 'unsupported' | 'decode'
++
++/** A media URL and the metadata version it represents, or a localized failure key. */
++export type VideoSource = { readonly url: string; readonly version: string } | { readonly failure: VideoFailure }
++
++/**
++ * Prepare one source without reading its content into JavaScript memory.
++ * @param file - addressed Session and workspace path.
++ * @param signal - cancelled on revision replacement, hiding, or tab closure.
++ * @returns authorized source URL or a server/media failure.
++ */
++export type LoadVideoSource = (file: SessionFile, signal: AbortSignal) => Promise<VideoSource>
++
++/**
++ * Bind metadata authorization and a HEAD preflight to the existing media route.
++ * @param stat - Session-authorized workspace metadata lookup.
++ * @param base - application URL used by the existing file media helper.
++ * @param head - HTTP fetch used only for HEAD; native video owns content requests.
++ * @returns an abortable source loader that preserves the server's configured size limit.
++ */
++export function createVideoSourceLoader(
++  stat: (file: SessionFile, signal: AbortSignal) => Promise<RemoteResult<WorkspaceFileStat>>,
++  base: () => string,
++  head: typeof fetch,
++): LoadVideoSource {
++  return async (file, signal) => {
++    signal.throwIfAborted()
++    const metadata = await stat(file, signal)
++    signal.throwIfAborted()
++    if (!metadata.ok) {
++      const code = metadata.error.code
++      return { failure: code === 'workspace-file/not-found' ? 'missing'
++        : code === 'workspace-file/too-large' ? 'tooLarge'
++          : code === 'workspace-file/not-regular-file' ? 'unsupported'
++            : code === 'workspace-file/outside-workspace' || /permission|forbidden|denied/.test(code) ? 'forbidden' : 'network' }
++    }
++    const url = fileMediaUrl(base(), metadata.value.absolutePath)
++    if (url === undefined) return { failure: 'unsupported' }
++    const response = await head(url, { method: 'HEAD', credentials: 'same-origin', signal })
++    signal.throwIfAborted()
++    if (!response.ok) return { failure: response.status === 413 ? 'tooLarge'
++      : response.status === 401 || response.status === 403 ? 'forbidden'
++        : response.status === 404 ? 'missing' : 'network' }
++    return { url, version: metadata.value.version }
++  }
++}
 diff --git a/packages/client/ui-sidebar-documentpreview/tests/apply.client.spec.ts b/packages/client/ui-sidebar-documentpreview/tests/apply.client.spec.ts
-index 124acfe744..70bee8eb56 100644
+index 124acfe744..5bd67caf91 100644
 --- a/packages/client/ui-sidebar-documentpreview/tests/apply.client.spec.ts
 +++ b/packages/client/ui-sidebar-documentpreview/tests/apply.client.spec.ts
 @@ -1,3 +1,4 @@
@@ -55141,7 +55683,7 @@ index 124acfe744..70bee8eb56 100644
  /**
   * The plugin's registrations, and their removal when the plugin goes.
   *
-@@ -23,7 +24,7 @@ import { TextBody } from '../src/client/text/TextBody.tsx'
+@@ -23,10 +24,12 @@ import { TextBody } from '../src/client/text/TextBody.tsx'
  import { PLAIN_BODY_ID } from '../src/client/text/index.ts'
  import { MarkdownBody } from '../src/client/markdown/MarkdownBody.tsx'
  import { MARKDOWN_BODY_ID } from '../src/client/markdown/index.ts'
@@ -55150,7 +55692,12 @@ index 124acfe744..70bee8eb56 100644
  import { HTML_BODY_ID } from '../src/client/html/index.ts'
  import { ImageBody } from '../src/client/image/ImageBody.tsx'
  import { IMAGE_BODY_ID } from '../src/client/image/index.ts'
-@@ -48,7 +49,7 @@ interface Recorded {
++import { VideoBody } from '../src/client/video/VideoBody.tsx'
++import { VIDEO_BODY_ID } from '../src/client/video/index.ts'
+ import { LazyPdfBody } from '../src/client/pdf/LazyPdfBody.tsx'
+ import { LazyExcelBody } from '../src/client/excel/LazyExcelBody.tsx'
+ import { PDF_BODY_ID } from '../src/client/pdf/index.ts'
+@@ -48,7 +51,7 @@ interface Recorded {
  async function boot() {
    const ctx = new Context()
    ctx.provide('resources', createResources())
@@ -55159,15 +55706,17 @@ index 124acfe744..70bee8eb56 100644
    const tabs = new SidebarRightTabRegistry(ctx)
    const registered: Recorded[] = []
    const slots = {
-@@ -93,7 +94,7 @@ describe('ui-sidebar-documentpreview apply', () => {
+@@ -93,8 +96,9 @@ describe('ui-sidebar-documentpreview apply', () => {
        ['sidebar.right.pane.tab.title', TEXTPREVIEW_ID, undefined, TextTitle],
        ['sidebar.right.tab.document', PLAIN_BODY_ID, undefined, TextBody],
        ['sidebar.right.tab.document', MARKDOWN_BODY_ID, 'documentMarkdown', MarkdownBody],
 -      ['sidebar.right.tab.document', HTML_BODY_ID, 'documentHtml', HtmlBody],
 +      ['sidebar.right.tab.document', HTML_BODY_ID, 'documentHtml', LazyHtmlBody],
        ['sidebar.right.tab.document', IMAGE_BODY_ID, 'sidebarImage', ImageBody],
++      ['sidebar.right.tab.document', VIDEO_BODY_ID, 'sidebarVideo', VideoBody],
        ['sidebar.right.tab.document', PDF_BODY_ID, 'sidebarPdf', LazyPdfBody],
        ['sidebar.right.tab.document.action', '@deepseek-ai/dsh-client-ui-sidebar-documentpreview/office', 'sidebarOffice', OfficeFontAction],
+       ['sidebar.right.tab.document', '@deepseek-ai/dsh-client-ui-sidebar-documentpreview/office', 'sidebarOffice', OfficeBody],
 diff --git a/packages/client/ui-sidebar-documentpreview/tests/code-body.client.spec.tsx b/packages/client/ui-sidebar-documentpreview/tests/code-body.client.spec.tsx
 index ce8e6b548f..52d97b9bab 100644
 --- a/packages/client/ui-sidebar-documentpreview/tests/code-body.client.spec.tsx
@@ -55975,6 +56524,275 @@ index 999b11605a..a7b1cd9739 100644
 +    expect(view.container.querySelector('[data-slot-path]')?.getAttribute('data-slot-path')).toBe(absolutePath)
 +    expect(view.container.textContent).toContain(bodyPath)
 +  } finally { vi.unstubAllGlobals() }
++})
+diff --git a/packages/client/ui-sidebar-documentpreview/tests/video-body.client.spec.tsx b/packages/client/ui-sidebar-documentpreview/tests/video-body.client.spec.tsx
+new file mode 100644
+index 0000000000..3af28b462f
+--- /dev/null
++++ b/packages/client/ui-sidebar-documentpreview/tests/video-body.client.spec.tsx
+@@ -0,0 +1,147 @@
++// @vitest-environment jsdom
++/** Native video ownership, revision cancellation, codec failures, and shared-owner loading. */
++import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
++import { afterEach, beforeEach, expect, it, vi } from 'vitest'
++import { makeTranslate } from '@deepseek-ai/dsh-client-test-runtime'
++import type { OwnerOf } from '@deepseek-ai/dsh-client-ui-slots'
++import { VideoBody, type VideoBodyProps } from '../src/client/video/VideoBody.tsx'
++import { videoBodyDefinition } from '../src/client/video/index.ts'
++import type { LoadVideoSource, VideoSource } from '../src/client/video/source.ts'
++import { en } from '../src/client/video/locales.ts'
++import { TextPreview, type TextPreviewProps } from '../src/client/TextPreview.tsx'
++import { harness, TAB_ID, settle } from './fixtures.client.ts'
++
++const url = 'https://preview.invalid/api/file?path=%2Fworkspace%2Fvideo.mp4'
++const pause = vi.fn<() => void>()
++const mediaLoad = vi.fn<() => void>()
++beforeEach(() => {
++  pause.mockClear()
++  mediaLoad.mockClear()
++  vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(pause)
++  vi.spyOn(HTMLMediaElement.prototype, 'load').mockImplementation(mediaLoad)
++  vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} })
++})
++afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals() })
++
++function setup() {
++  const h = harness()
++  const definition = { ...videoBodyDefinition(() => 'Video'), extensions: ['md'], binaryExtensions: ['md'] }
++  const loadSource = vi.fn<LoadVideoSource>().mockResolvedValue({ url, version: 'v1' })
++  let visible = true
++  const originalProps = h.props
++  const props = (): TextPreviewProps => {
++    const p = originalProps()
++    const useTabInfo: TextPreviewProps['useTabInfo'] = () => {
++      const info = p.useTabInfo()
++      return { ...info, tab: { ...info.tab, visible } }
++    }
++    return { ...p, useTabInfo }
++  }
++  const renderSlot: TextPreviewProps['renderSlot'] = (name: string, input: unknown, options?: { hookContext?: unknown }) => {
++    if (name !== 'sidebar.right.tab.document') return null
++    const owner = input as OwnerOf<'sidebar.right.tab.document'>
++    return <VideoBody {...{ ...owner, useTabInfo: options?.hookContext, loadSource, t: makeTranslate(en) } as VideoBodyProps} />
++  }
++  function View() {
++    return <TextPreview {...props()} renderSlot={renderSlot} useDocumentPreviews={selector => selector([definition])} />
++  }
++  return { h, loadSource, View, hide: () => { visible = false }, show: () => { visible = true } }
++}
++
++async function video(): Promise<HTMLVideoElement> {
++  return await screen.findByLabelText(/Video preview:/) as HTMLVideoElement
++}
++
++it('streams metadata with native controls and reports the displayed version only after loadedmetadata', async () => {
++  const h = setup()
++  render(<h.View />)
++  const player = await video()
++  expect(player.src).toBe(url)
++  expect(player.controls).toBe(true)
++  expect(player.preload).toBe('metadata')
++  expect(player.playsInline).toBe(true)
++  expect(h.h.instance.getSnapshot().byTab[TAB_ID]?.loading).toBe(true)
++  fireEvent.loadedMetadata(player)
++  expect(h.h.instance.getSnapshot().byTab[TAB_ID]?.version).toBe('v1')
++  expect(h.h.instance.getSnapshot().byTab[TAB_ID]?.loading).toBe(false)
++  expect(h.h.read).not.toHaveBeenCalled()
++  expect(h.h.bytes).not.toHaveBeenCalled()
++  expect(h.h.instance.getSnapshot().byTab[TAB_ID]?.complete).toBeUndefined()
++})
++
++it('shows the actual server size rejection and retries through a new owner revision', async () => {
++  const h = setup()
++  h.loadSource.mockResolvedValueOnce({ failure: 'tooLarge' })
++  render(<h.View />)
++  expect(await screen.findByText(en.tooLarge)).toBeTruthy()
++  expect(h.h.instance.getSnapshot().byTab[TAB_ID]?.loading).toBe(false)
++  fireEvent.click(screen.getByRole('button', { name: en.retry }))
++  expect((await video()).src).toBe(url)
++  expect(h.loadSource).toHaveBeenCalledTimes(2)
++})
++
++it.each([[2, 'network'], [3, 'decode'], [4, 'unsupported']] as const)('explains native media error %s as %s', async (code, key) => {
++  const h = setup()
++  render(<h.View />)
++  const player = await video()
++  Object.defineProperty(player, 'error', { configurable: true, value: { code } })
++  fireEvent.error(player)
++  expect(screen.getByText(en[key])).toBeTruthy()
++  expect(player.hasAttribute('src')).toBe(false)
++  expect(h.h.instance.getSnapshot().byTab[TAB_ID]?.loading).toBe(false)
++})
++
++it('aborts a superseded source and ignores its late success', async () => {
++  const h = setup()
++  const pending = Promise.withResolvers<VideoSource>()
++  h.loadSource.mockReturnValueOnce(pending.promise).mockResolvedValueOnce({ url: `${url}&revision=2`, version: 'v2' })
++  render(<h.View />)
++  const signal = h.loadSource.mock.calls[0]![1]
++  fireEvent.click(screen.getByRole('button', { name: 'reload' }))
++  expect(signal.aborted).toBe(true)
++  const player = await video()
++  fireEvent.loadedMetadata(player)
++  await act(async () => { pending.resolve({ url, version: 'old' }) })
++  expect(player.src).toBe(`${url}&revision=2`)
++  expect(h.h.instance.getSnapshot().byTab[TAB_ID]?.version).toBe('v2')
++})
++
++it.each(['hide', 'close', 'unmount'] as const)('pauses and releases the native source on %s', async (transition) => {
++  const h = setup()
++  const mounted = render(<h.View />)
++  const player = await video()
++  if (transition === 'hide') { h.hide(); mounted.rerender(<h.View />) }
++  else if (transition === 'close') act(() => { h.h.controller.abort() })
++  else mounted.unmount()
++  expect(player.hasAttribute('src')).toBe(false)
++  expect(pause).toHaveBeenCalled()
++  expect(mediaLoad).toHaveBeenCalled()
++  expect(h.loadSource.mock.calls[0]![1].aborted).toBe(true)
++  if (transition === 'hide') {
++    const pending = Promise.withResolvers<VideoSource>()
++    h.loadSource.mockReturnValueOnce(pending.promise)
++    h.show(); mounted.rerender(<h.View />)
++    expect(screen.queryByLabelText(/Video preview:/)).toBeNull()
++    expect(player.hasAttribute('src')).toBe(false)
++    await act(async () => { pending.resolve({ url, version: 'v1' }) })
++    expect((await video()).src).toBe(url)
++    expect(h.loadSource).toHaveBeenCalledTimes(2)
++  }
++})
++
++it('waits while hidden and cancels a pending preflight when hidden before metadata arrives', async () => {
++  const h = setup()
++  h.hide()
++  const mounted = render(<h.View />)
++  expect(h.loadSource).not.toHaveBeenCalled()
++  const pending = Promise.withResolvers<VideoSource>()
++  h.loadSource.mockReturnValueOnce(pending.promise)
++  h.show(); mounted.rerender(<h.View />)
++  const signal = h.loadSource.mock.calls[0]![1]
++  h.hide(); mounted.rerender(<h.View />)
++  expect(signal.aborted).toBe(true)
++  await act(async () => { pending.resolve({ url, version: 'late' }) })
++  await settle()
++  expect(screen.queryByLabelText(/Video preview:/)).toBeNull()
++  expect(h.h.instance.getSnapshot().byTab[TAB_ID]?.version).toBeUndefined()
++})
+diff --git a/packages/client/ui-sidebar-documentpreview/tests/video-registration.client.spec.tsx b/packages/client/ui-sidebar-documentpreview/tests/video-registration.client.spec.tsx
+new file mode 100644
+index 0000000000..f4cf8487ef
+--- /dev/null
++++ b/packages/client/ui-sidebar-documentpreview/tests/video-registration.client.spec.tsx
+@@ -0,0 +1,37 @@
++// @vitest-environment jsdom
++/** Native video metadata and keyed body use the production registration lifecycle. */
++import { afterEach, expect, it } from 'vitest'
++import { SlotTestRuntime } from '@deepseek-ai/dsh-client-test-runtime'
++import { LocaleRuntime } from '@deepseek-ai/dsh-client-locale/client'
++import { DocumentPreviewRegistry } from '../src/client/document/registry.ts'
++import { documentTabInfoFactory } from '../src/client/document/contract.ts'
++import { apply, VIDEO_BODY_ID, VIDEO_EXTENSIONS } from '../src/client/video/index.ts'
++import { VideoBody } from '../src/client/video/VideoBody.tsx'
++
++let runtime: SlotTestRuntime | undefined
++afterEach(async () => { await runtime?.dispose(); runtime = undefined })
++
++it('registers native video without complete-byte reads and disposes all contributions', async () => {
++  const rt = await SlotTestRuntime.create()
++  runtime = rt
++  const locale = new LocaleRuntime(rt.ctx)
++  rt.ctx.provide('locale', locale)
++  rt.slots.installLocale(locale)
++  const registry = new DocumentPreviewRegistry()
++  rt.ctx.provide('documentPreviews', registry)
++  const feature = await rt.mount({ inject: ['slots', 'locale', 'documentPreviews', 'remote'], apply })
++  for (const suffix of VIDEO_EXTENSIONS) expect(registry.candidates(`VIDEO.${suffix}`)[0]).toMatchObject({
++    id: VIDEO_BODY_ID, loading: 'renderer', binaryExtensions: VIDEO_EXTENSIONS, wrap: false,
++  })
++  expect(rt.slots.entries('sidebar.right.tab.document')).toEqual([])
++  await rt.declare({ 'sidebar.right.tab.document': {
++    kind: 'keyed', scope: 'session', inject: { hooks: { tabInfo: documentTabInfoFactory } },
++  } })
++  expect(rt.slots.entries('sidebar.right.tab.document')[0]).toMatchObject({
++    options: { key: VIDEO_BODY_ID }, locale: 'sidebarVideo', component: VideoBody,
++  })
++  await feature.dispose()
++  expect(registry.getSnapshot()).toEqual([])
++  expect(rt.slots.entries('sidebar.right.tab.document')).toEqual([])
++  expect(locale.bind('sidebarVideo')('title')).toBe('title')
++})
+diff --git a/packages/client/ui-sidebar-documentpreview/tests/video-source.client.spec.ts b/packages/client/ui-sidebar-documentpreview/tests/video-source.client.spec.ts
+new file mode 100644
+index 0000000000..2093f80053
+--- /dev/null
++++ b/packages/client/ui-sidebar-documentpreview/tests/video-source.client.spec.ts
+@@ -0,0 +1,67 @@
++/** Video preflight preserves Session authority and leaves video content to the native media stack. */
++import { expect, it, vi } from 'vitest'
++import { RemoteError } from '@deepseek-ai/dsh-client-test-runtime'
++import { createVideoSourceLoader } from '../src/client/video/source.ts'
++import { FILE } from './fixtures.client.ts'
++
++function setup() {
++  const stat = vi.fn<Parameters<typeof createVideoSourceLoader>[0]>().mockResolvedValue({ ok: true,
++    value: { absolutePath: '/workspace/clip #1.mp4', version: 'v1', bytes: 50 * 1024 * 1024 } })
++  const head = vi.fn<typeof fetch>().mockResolvedValue(new Response(null, { status: 200 }))
++  const load = createVideoSourceLoader(stat, () => 'https://preview.invalid/prefix/', head)
++  const signal = new AbortController().signal
++  return { stat, head, load, signal }
++}
++
++it('uses authorized absolute metadata and HEAD on the existing prefixed endpoint without reading a response body', async () => {
++  const h = setup()
++  const response = new Response(null, { status: 200 })
++  const bytes = vi.spyOn(response, 'arrayBuffer')
++  const blob = vi.spyOn(response, 'blob')
++  h.head.mockResolvedValue(response)
++  expect(await h.load(FILE, h.signal)).toEqual({
++    url: 'https://preview.invalid/prefix/api/file?path=%2Fworkspace%2Fclip%20%231.mp4', version: 'v1',
++  })
++  expect(h.stat).toHaveBeenCalledExactlyOnceWith(FILE, h.signal)
++  expect(h.head).toHaveBeenCalledExactlyOnceWith(expect.any(String), {
++    method: 'HEAD', credentials: 'same-origin', signal: h.signal,
++  })
++  expect(bytes).not.toHaveBeenCalled()
++  expect(blob).not.toHaveBeenCalled()
++})
++
++it.each([[413, 'tooLarge'], [401, 'forbidden'], [403, 'forbidden'], [404, 'missing'], [500, 'network']] as const)(
++  'surfaces HTTP %s as %s without imposing a local size threshold', async (status, failure) => {
++    const h = setup()
++    h.head.mockResolvedValue(new Response(null, { status }))
++    expect(await h.load(FILE, h.signal)).toEqual({ failure })
++  })
++
++it('does not contact media when Session metadata denies the file', async () => {
++  const h = setup()
++  h.stat.mockResolvedValue({ ok: false, error: new RemoteError('workspace-file/not-found', 'Missing', { path: FILE.path }) })
++  expect(await h.load(FILE, h.signal)).toEqual({ failure: 'missing' })
++  expect(h.head).not.toHaveBeenCalled()
++})
++
++it('leaves host-specific size policy to the endpoint instead of introducing a second numeric limit', async () => {
++  const h = setup()
++  h.stat.mockResolvedValue({ ok: true, value: { absolutePath: '/workspace/large.mp4', version: 'v1', bytes: 60 * 1024 * 1024 } })
++  expect(await h.load(FILE, h.signal)).toEqual({
++    url: 'https://preview.invalid/prefix/api/file?path=%2Fworkspace%2Flarge.mp4', version: 'v1',
++  })
++  expect(h.head).toHaveBeenCalledOnce()
++})
++
++it('rejects late metadata after cancellation without starting a media request', async () => {
++  const h = setup()
++  const deferred = Promise.withResolvers<Awaited<ReturnType<typeof h.stat>>>()
++  h.stat.mockReturnValue(deferred.promise)
++  const controller = new AbortController()
++  const pending = h.load(FILE, controller.signal)
++  const rejected = expect(pending).rejects.toMatchObject({ name: 'AbortError' })
++  controller.abort()
++  deferred.resolve({ ok: true, value: { absolutePath: '/workspace/late.mp4', version: 'v1' } })
++  await rejected
++  expect(h.head).not.toHaveBeenCalled()
 +})
 diff --git a/packages/client/ui-sidebar-files/README.i18n.yaml b/packages/client/ui-sidebar-files/README.i18n.yaml
 index c9475ae68a..effa93f389 100644

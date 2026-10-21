@@ -5,7 +5,7 @@ import type { MessageImageSource } from '@deepseek-ai/dsh-client-ui-conversation
 import { fileExtension, FileTypeIcon, fileSizeText, JsonBlock, projectUserText, StateDot, TextShimmer } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { ChatNodeOwnerProps, ChatNodeViewProps, ChatViewSlotProps } from '../contract/slots.ts'
 import type { ModelRetryNode, TurnErrorNode, UserMessageNode } from '../contract/snapshot.ts'
-import { CompactionProgress } from './CompactionProgress.tsx'
+import { RunningStatus } from './RunningStatus.tsx'
 import { CompactionItem } from './CompactionItem.tsx'
 import { ContextInjectionRow } from './ContextInjectionRow.tsx'
 import { MessageIconActions } from './MessageIconActions.tsx'
@@ -467,8 +467,11 @@ export const ContextMessageNodeView = memo(function ContextMessageNodeView({ nod
 })
 
 /** Automatic compaction keyed Chat renderer. */
-export const CompactionNodeView = memo(function CompactionNodeView({ node, t }: ChatNodeViewProps<'compaction'>) {
-  return node.data.kind === 'compaction-progress' ? <CompactionProgress t={t} /> : <CompactionItem node={node.data} t={t} />
+export const CompactionNodeView = memo(function CompactionNodeView({ node, useSession, t }: ChatNodeViewProps<'compaction'>) {
+  const serverClock = useSession(s => s.serverClock)
+  return node.data.kind === 'compaction-progress'
+    ? <RunningStatus kind="compaction" startTime={node.data.time} serverClock={serverClock} t={t} />
+    : <CompactionItem node={node.data} t={t} />
 })
 
 /** Correlated retry-chain keyed Chat renderer. */

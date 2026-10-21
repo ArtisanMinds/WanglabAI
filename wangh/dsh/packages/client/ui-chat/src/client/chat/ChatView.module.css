@@ -119,6 +119,11 @@
   line-height: calc(22px + var(--dsh-content-font-delta, 0px));
 }
 
+.running[data-running-kind="compaction"] {
+  padding: 2px 0;
+  color: var(--dsw-alias-label-primary);
+}
+
 /* The last visible row before the status must contain output, not an input.
    Hidden and empty seats do not separate a user message from the status. */
 .column > :nth-last-child(2 of :not([hidden]):not(.flowItem:is(:empty, :has(> [data-slot="conversation.chat.node"]:empty)))):is(

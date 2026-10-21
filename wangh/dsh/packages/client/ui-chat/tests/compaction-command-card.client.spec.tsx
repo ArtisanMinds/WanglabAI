@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render } from '@testing-library/react'
-import { afterEach, describe, expect, it } from 'vitest'
+import { act, cleanup, fireEvent, render } from '@testing-library/react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { makeTranslate } from '@deepseek-ai/dsh-client-test-runtime'
 import { CommandId } from '@deepseek-ai/dsh-commands/brand'
 import { IconCompactOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives'
@@ -8,7 +8,8 @@ import type { CommandNode } from '@deepseek-ai/dsh-client-ui-conversation/client
 import { CompactionCommandCard } from '../src/client/chat/CompactionCommandCard.tsx'
 import { en, zh } from '../src/client/locale.ts'
 
-afterEach(cleanup)
+beforeEach(() => { vi.useFakeTimers(); vi.setSystemTime(5_000) })
+afterEach(() => { cleanup(); vi.useRealTimers(); vi.restoreAllMocks() })
 
 function command(outcome: CommandNode['outcome']): CommandNode {
   return { kind: 'command', seq: 1, time: 1_000, commandId: CommandId('compact-test'), name: 'compact', args: '', outcome }
@@ -45,17 +46,22 @@ describe.each([['zh', zh], ['en', en]] as const)('manual compaction in %s', (_lo
 
   it('settles failed attempts, resumes on retry, and ends with one localized checkpoint', () => {
     const view = render(<CompactionCommandCard node={command(null)} t={t} />)
-    expect(view.getByRole('status').textContent).toBe(`${t('message.compaction.running')}...`)
+    expect(view.getByRole('status').textContent).toBe(t('message.compaction.running'))
+    expect(view.getByText(t('message.compaction.runningFor', { duration: t('duration.compactSeconds', { seconds: 4 }) }))).toBeTruthy()
+    act(() => { vi.advanceTimersByTime(2_000) })
+    expect(view.getByText(t('message.compaction.runningFor', { duration: t('duration.compactSeconds', { seconds: 6 }) }))).toBeTruthy()
     view.rerender(<CompactionCommandCard node={command({ kind: 'error', text: 'Compaction could not produce a useful summary. The attempt is recorded in the session log.' })} t={t} />)
     expect(view.queryByRole('status')).toBeNull()
+    expect(vi.getTimerCount()).toBe(0)
     expect(view.getByText(t('message.compaction.failed'))).toBeTruthy()
     view.rerender(<CompactionCommandCard node={command(null)} t={t} />)
-    expect(view.getByRole('status').textContent).toBe(`${t('message.compaction.running')}...`)
+    expect(view.getByRole('status').textContent).toBe(t('message.compaction.running'))
     view.rerender(<CompactionCommandCard node={command({ kind: 'success' })} t={t} compaction={{
       kind: 'compaction', seq: 2, time: 2_000, summary: 'Retained source', summaryEventSeq: 2,
       shadowedItemCount: 16, shadowedTokenCount: 11_309,
     }} />)
     expect(view.queryByRole('status')).toBeNull()
+    expect(vi.getTimerCount()).toBe(0)
     expect(view.getAllByText(t('message.compaction.commandTitle'))).toHaveLength(1)
     expect(view.getByText(t('message.compaction.completed', { items: 16, tokens: 11_309 }))).toBeTruthy()
   })

@@ -1,18 +1,20 @@
 // Terminal outcomes retain the command's complete settlement diagnostics.
 
 import { IconCompactOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives'
+import type { SessionSnapshot } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { ChatViewSlotProps, CommandRowOwnerProps } from '../contract/slots.ts'
 import { CompactionItem } from './CompactionItem.tsx'
 import { GenericCommandCard } from './GenericCommandCard.tsx'
-import { CompactionProgress } from './CompactionProgress.tsx'
+import { RunningStatus } from './RunningStatus.tsx'
 import { localizeCompactOutcome } from '../locale.ts'
 
 interface CompactionCommandCardProps extends CommandRowOwnerProps {
   t: ChatViewSlotProps['t']
+  serverClock?: SessionSnapshot['serverClock']
 }
 
 /** Render one manual compaction lifecycle without duplicating its checkpoint marker. */
-export function CompactionCommandCard({ node, compaction, t }: CompactionCommandCardProps) {
+export function CompactionCommandCard({ node, compaction, serverClock, t }: CompactionCommandCardProps) {
   if (compaction !== undefined) {
     return (
       <CompactionItem
@@ -34,5 +36,5 @@ export function CompactionCommandCard({ node, compaction, t }: CompactionCommand
       />
     )
   }
-  return <CompactionProgress t={t} />
+  return <RunningStatus kind="compaction" startTime={node.time} serverClock={serverClock} t={t} />
 }

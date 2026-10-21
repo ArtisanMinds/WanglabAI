@@ -25,14 +25,16 @@ export const CommandNodeView = memo(function CommandNodeView({ node, renderSlot,
 
 /** One integrated `/compact` command and compaction transaction renderer. */
 export const ManualCompactionNodeView = memo(function ManualCompactionNodeView({
-  node, t,
+  node, useSession, t,
 }: ChatNodeViewProps<'manual-compaction'>) {
+  const serverClock = useSession(s => s.serverClock)
   const data = node.data
   return (
     <div className={css.callRow}>
       <CompactionCommandCard
         node={data.command}
         {...data.compaction === null ? {} : { compaction: data.compaction }}
+        serverClock={serverClock}
         t={t}
       />
     </div>

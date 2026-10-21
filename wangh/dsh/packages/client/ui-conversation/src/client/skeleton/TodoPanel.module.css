@@ -32,6 +32,19 @@
   --dsh-scrollbar-thumb-hover: var(--dsw-alias-scrollbar-hover-l2);
 }
 
+@supports not (backdrop-filter: blur(1px)) {
+  .root {
+    background: var(--dsw-specific-input-major);
+  }
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  .root {
+    background: var(--dsw-specific-input-major);
+    backdrop-filter: none;
+  }
+}
+
 .body {
   display: flex;
   flex-direction: column;

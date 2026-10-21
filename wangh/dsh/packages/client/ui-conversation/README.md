@@ -66,6 +66,8 @@ The composer measures its expanded control groups after size, content, visibilit
 
 The context-occupancy button shows a ring beside the model selector inside the input card. Clicking it opens the percentage and token breakdown in a compact panel kept inside the viewport; the button stays hidden until context usage and capacity are available. Session statistics remain below the input card, where the dock reserves one line before statistics load so the input card keeps its position.
 
+The composer and the Todo dock share the theme's translucent fill and backdrop blur in both palettes. Expanding either surface keeps its material; the sticky composer stack leaves the transcript visible through those surfaces. Reduced transparency and browsers without backdrop filtering use the opaque input fill. The composer's blur stays on its background layer so fixed popovers retain viewport positioning.
+
 With Coding Tools off, the shell hides only Trajectory; other plugin-contributed Views remain available. The standalone View tab bar is hidden when fewer than two Views are available. Turning Coding Tools off while Trajectory is active returns to Chat; stored View preferences and recorded Session data remain intact. Turning it on makes Trajectory available again. View owners receive the available roster so their navigation actions can follow the same visibility.
 
 The composer registers the File command action and owns its label, availability, and native file-dialog callback. Menu availability and invocation both consult the mounted composer's current attachment-intake policy. Unmounting or locking the composer disables that action; disposing the plugin removes its registration. The callback binding stays inside the input module.

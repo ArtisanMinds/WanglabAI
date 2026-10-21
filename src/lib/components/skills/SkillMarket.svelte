@@ -24,6 +24,7 @@
 	import ChatBubbleOval from '$lib/components/icons/ChatBubbleOval.svelte';
 	import ChartBar from '$lib/components/icons/ChartBar.svelte';
 	import Camera from '$lib/components/icons/Camera.svelte';
+	import Clapperboard from '$lib/components/icons/Clapperboard.svelte';
 	import XMark from '$lib/components/icons/XMark.svelte';
 	import ArrowRight from '$lib/components/icons/ArrowRight.svelte';
 	import ArrowLeft from '$lib/components/icons/ArrowLeft.svelte';
@@ -55,7 +56,7 @@
 		article: ChatBubbleOval,
 		charts: ChartBar,
 		video: Camera,
-		drama: Camera,
+		drama: Clapperboard,
 		report: DocumentChartBar
 	};
 	let tab: 'skills' | 'capabilities' | 'prices' = 'skills';

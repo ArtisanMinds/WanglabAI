@@ -2,9 +2,13 @@
 
 import { act, cleanup, render } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { makeTranslate } from '@deepseek-ai/dsh-client-test-runtime'
+import { bindSnapshotSelector, makeTranslate } from '@deepseek-ai/dsh-client-test-runtime'
+import { IconCompactOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives'
+import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
 import { zh as commonZh } from '@deepseek-ai/dsh-client-locale/src/locales/zh.ts'
 import { RunningStatus } from '../src/client/chat/RunningStatus.tsx'
+import { CompactionNodeView } from '../src/client/chat/MessageItem.tsx'
+import type { ChatNodeViewProps } from '../src/client/contract/slots.ts'
 import { zh } from '../src/client/locale.ts'
 import type { SessionSnapshot } from '@deepseek-ai/dsh-api-session-controller/client'
 
@@ -25,6 +29,66 @@ function statusHarness(startTime?: number, serverClock?: SessionSnapshot['server
 }
 
 describe('RunningStatus', () => {
+  it('uses the automatic compaction event and Session clock, then releases its timer at the checkpoint', () => {
+    const props = {
+      t,
+      useSession: bindSnapshotSelector(createSnapshotStore({
+        serverClock: { serverTime: 505_000, monotonicTime: performance.now() },
+      })),
+      node: {
+        key: 'compaction-running', kind: 'compaction', id: 'running', target: 'chat',
+        anchorSeq: 10, location: { kind: 'session' }, visibility: 'visible',
+        data: { kind: 'compaction-progress', time: 500_000 },
+      },
+    } as ChatNodeViewProps<'compaction'>
+    const view = render(<CompactionNodeView {...props} />)
+    expect(view.getByText('正在压缩，用时 5秒')).toBeTruthy()
+    act(() => { vi.advanceTimersByTime(2_000) })
+    expect(view.getByText('正在压缩，用时 7秒')).toBeTruthy()
+    view.rerender(<CompactionNodeView {...props} node={{
+      ...props.node,
+      data: {
+        kind: 'compaction', seq: 12, time: 507_000, summary: null, summaryEventSeq: null,
+        shadowedItemCount: 16, shadowedTokenCount: 11_309,
+      },
+    }} />)
+    expect(view.queryByRole('status')).toBeNull()
+    expect(view.getByText('已压缩 16 条历史记录（约 11309 tokens）')).toBeTruthy()
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('keeps compaction elapsed time across background suspension without animated text or tick announcements', () => {
+    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false)
+    const view = render(<RunningStatus kind="compaction" startTime={500_000}
+      serverClock={{ serverTime: 505_000, monotonicTime: performance.now() }} t={t} />)
+    expect(view.getByText('正在压缩，用时 5秒')).toBeTruthy()
+    const status = view.getByRole('status')
+    expect(status.textContent).toBe('正在压缩')
+    expect(view.container.querySelector('[data-shimmer]')).toBeNull()
+    expect(view.container.textContent).not.toMatch(/[.·…]/)
+    const expectedIcon = render(<IconCompactOutlineRegular />)
+    expect(view.container.querySelector('[data-compaction-icon="context"] path')?.getAttribute('d'))
+      .toBe(expectedIcon.container.querySelector('path')?.getAttribute('d'))
+    act(() => {
+      hidden.mockReturnValue(true)
+      document.dispatchEvent(new Event('visibilitychange'))
+      vi.setSystemTime(-3_600_000)
+      vi.advanceTimersByTime(60_000)
+    })
+    expect(vi.getTimerCount()).toBe(0)
+    expect(view.getByText('正在压缩，用时 5秒')).toBeTruthy()
+    act(() => {
+      hidden.mockReturnValue(false)
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
+    expect(view.getByText('正在压缩，用时 1分5秒')).toBeTruthy()
+    expect(view.getByRole('status')).toBe(status)
+    expect(status.textContent).toBe('正在压缩')
+    expect(vi.getTimerCount()).toBe(1)
+    view.unmount()
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
   it('waits for an open Turn start before allocating its clock', () => {
     const view = statusHarness()
     expect(view.content()?.textContent).toBe('正在回复')
