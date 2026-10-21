@@ -54,6 +54,8 @@ Target packages declaration-merge their snapshot and Location data maps, then re
 <a id="shell-and-standard-props"></a>
 ## Shell and standard props
 
+The embedded marketplace bridge declares its own `remote.agentPresets` and `remote.skills` dependencies before registering its message listener. Those dependencies do not delay the shared composer registration. A selected example switches its new draft to Work, enables the chosen skill when needed, and inserts the command and prompt without sending a message.
+
 The Extensions menu exposes optional image generation in both Chat and Work through the Session tool catalog and selection API. It starts off unless the user's mode default enables it; the menu preserves other selected tools and delegation consent when toggling it. Tool switches wait while the Session is running, has queued or pending submissions, or the composer is adjudicating or submitting; the menu remains viewable.
 
 Extension rows follow OpenWebUI's whole-row activation and shared switch indicator. Hover and keyboard focus explain the capability or its loading, saving, unavailable, or busy state. Failed changes restore the saved selection; failed catalog loading offers Retry in the same menu. Tabbing out of a toggle closes the menu without changing the capability.

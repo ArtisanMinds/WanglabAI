@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { createEmbeddedPreferences } from '../../ui-settings/src/client/embedded-preferences.ts'
 import { render, cleanup } from '@testing-library/react'
+import { Context, Service } from '@deepseek-ai/cordis'
 import { $getRoot, $isTextNode, PASTE_COMMAND } from 'lexical'
 import { projectUserText } from '@deepseek-ai/dsh-client-ui-primitives'
 import { registerComposerKeymap } from '../src/client/input/editor/keymap.ts'
@@ -39,9 +40,10 @@ function sessionFakeFor() {
   } satisfies SessionBehaviorOverrides
 }
 
-async function bench() {
+async function bench(configure?: (runtime: SlotTestRuntime) => void | Promise<void>) {
   const runtime = await SlotTestRuntime.create()
-  runtime.remote.provideNamespaces({ session: {} })
+  await configure?.(runtime)
+  if (runtime.ctx.get('remote.session') === undefined) runtime.remote.provideNamespaces({ session: {} })
   const rootUpload = vi.fn(() => Promise.resolve({
     ok: true as const,
     value: {
@@ -145,6 +147,207 @@ async function bench() {
     inputApi, viewSource, sessionFake, connectWorkspace, rootUpload, uploads, rootReference, references, opened,
   }
 }
+
+type MarketResult<T> = { ok: true; value: T } | { ok: false; error: RemoteError }
+type MarketSkill = { name: string; enabled: boolean }
+type MarketCatalog = { skills: MarketSkill[] }
+
+async function provideMarketNamespaces(runtime: SlotTestRuntime, namespaces: Record<string, object>) {
+  await runtime.ctx.plugin({ apply(ctx: Context) {
+    for (const [name, face] of Object.entries(namespaces)) ctx.provide(`remote.${name}`, face)
+  } }).await()
+}
+
+async function marketBench(options: { missing?: 'agentPresets' | 'skills'; enabled?: boolean } = {}) {
+  vi.stubGlobal('__DSH_EMBEDDED__', true)
+  onTestFinished(() => { vi.unstubAllGlobals() })
+  const calls: string[] = []
+  const catalog: MarketCatalog = { skills: [
+    { name: 'already-enabled', enabled: true },
+    { name: 'video-production', enabled: options.enabled ?? true },
+    { name: 'leave-disabled', enabled: false },
+  ] }
+  const selectPreset = vi.fn(async (_sessionId: SessionId, _preset: string): Promise<MarketResult<null>> => {
+    calls.push('preset')
+    return { ok: true, value: null }
+  })
+  const listSkills = vi.fn(async (_request: { sessionId: SessionId }, _signal: AbortSignal): Promise<MarketResult<MarketCatalog>> => {
+    calls.push('list')
+    return { ok: true, value: catalog }
+  })
+  const selectSkills = vi.fn(async (request: { sessionId: SessionId; skills: string[] }): Promise<MarketResult<{ skills: string[] }>> => {
+    calls.push('skills')
+    return { ok: true, value: { skills: request.skills } }
+  })
+  const namespaces = { agentPresets: { select: selectPreset }, skills: { list: listSkills } }
+  const b = await bench(async (runtime) => {
+    class TracedRemote extends Service {
+      readonly $host = runtime.remote.$host
+
+      constructor(ctx: Context) {
+        super(ctx, 'remote')
+      }
+
+      $on(event: string, listener: (...args: never[]) => void): () => void {
+        return runtime.remote.$on(event, listener)
+      }
+    }
+    // Keep the runtime's event driver, but exercise Cordis Service tracing for
+    // namespace reads; the plain TestRemote object does not trace dotted keys.
+    const remoteOwner = new Context()
+    runtime.ctx.set('remote', new TracedRemote(remoteOwner) as never)
+    onTestFinished(() => remoteOwner.fiber.dispose())
+    await provideMarketNamespaces(runtime, { session: { selectSkills },
+      ...(options.missing === 'agentPresets' ? {} : { agentPresets: namespaces.agentPresets }),
+      ...(options.missing === 'skills' ? {} : { skills: namespaces.skills }),
+    })
+  })
+  onTestFinished(() => b.runtime.dispose())
+  b.runtime.ctx.uiWorkspace.openSession(ROOT)
+  await b.runtime.flush()
+  expect(b.runtime.ctx.uiSession.adapter.current.getSnapshot().key).toBe(ROOT)
+  const postMessage = vi.spyOn(window.parent, 'postMessage').mockImplementation(() => {})
+  onTestFinished(() => { postMessage.mockRestore() })
+  const request = { type: 'wangh:dsh:market-use', sessionId: ROOT, requestId: 'market-1',
+    skillId: 'video-production', prompt: 'Make a short video.', newWorkDraft: true }
+  const receive = (data: object = request, origin = window.location.origin, source: MessageEventSource | null = window.parent) => {
+    window.dispatchEvent(new MessageEvent('message', { data, origin, source }))
+  }
+  const expectReply = async (ok: boolean, requestId = request.requestId, sessionId = ROOT) => {
+    await vi.waitFor(() => {
+      expect(postMessage).toHaveBeenCalledWith(expect.objectContaining({
+        type: 'wangh:dsh:market-use-result', sessionId, requestId, ok,
+      }), window.location.origin)
+    })
+  }
+  const draft = () => b.inputApi(ROOT).state.getSnapshot().draft
+  const editorText = () => b.composerApi(ROOT).keyboard!.editor.getEditorState().read(() => $getRoot().getTextContent())
+  return { ...b, catalog, calls, selectPreset, listSkills, selectSkills, namespaces,
+    request, receive, postMessage, expectReply, draft, editorText }
+}
+
+describe('embedded market draft bridge', () => {
+  it.each([true, false])('selects Work and inserts the requested skill with enabled=%s through injected Remote namespaces', async (enabled) => {
+    const b = await marketBench({ enabled })
+    b.receive()
+    await b.expectReply(true)
+    expect(b.selectPreset).toHaveBeenCalledExactlyOnceWith(ROOT, 'standard')
+    expect(b.listSkills).toHaveBeenCalledExactlyOnceWith({ sessionId: ROOT }, expect.any(AbortSignal))
+    if (enabled) {
+      expect(b.selectSkills).not.toHaveBeenCalled()
+      expect(b.calls).toEqual(['preset', 'list'])
+    } else {
+      expect(b.selectSkills).toHaveBeenCalledExactlyOnceWith({ sessionId: ROOT,
+        skills: ['already-enabled', 'video-production'] })
+      expect(b.calls).toEqual(['preset', 'list', 'skills'])
+    }
+    expect(b.draft()).toBe('/video-production Make a short video.\n\n')
+    expect(b.editorText()).toBe(b.draft())
+    expect(b.sessionFake.prompt).not.toHaveBeenCalled()
+  })
+
+  it('keeps the current preset when the host does not request a new Work draft', async () => {
+    const b = await marketBench()
+    b.receive({ ...b.request, newWorkDraft: false, prompt: '' })
+    await b.expectReply(true)
+    expect(b.selectPreset).not.toHaveBeenCalled()
+    expect(b.selectSkills).not.toHaveBeenCalled()
+    expect(b.draft()).toBe('/video-production ')
+    expect(b.editorText()).toBe(b.draft())
+  })
+
+  it.each(['preset', 'list', 'skills'] as const)('retains the draft and rejects the request when %s fails', async (stage) => {
+    const b = await marketBench({ enabled: false })
+    const failure = { ok: false as const, error: new RemoteError('gateway/internal', `${stage} unavailable`, {}) }
+    if (stage === 'preset') b.selectPreset.mockResolvedValueOnce(failure)
+    if (stage === 'list') b.listSkills.mockResolvedValueOnce(failure)
+    if (stage === 'skills') b.selectSkills.mockResolvedValueOnce(failure)
+    b.inputApi(ROOT).actions.setDraft('Keep my draft')
+    b.receive()
+    await b.expectReply(false)
+    expect(b.postMessage).toHaveBeenCalledWith(expect.objectContaining({ error: `${stage} unavailable` }), window.location.origin)
+    expect(b.draft()).toBe('Keep my draft')
+    expect(b.editorText()).toBe('Keep my draft')
+    if (stage === 'preset') expect(b.listSkills).not.toHaveBeenCalled()
+    if (stage !== 'skills') expect(b.selectSkills).not.toHaveBeenCalled()
+    expect(b.sessionFake.prompt).not.toHaveBeenCalled()
+  })
+
+  it.each(['origin', 'source', 'session'] as const)('ignores a market request from another %s', async (mismatch) => {
+    const b = await marketBench()
+    b.receive({ ...b.request, ...(mismatch === 'session' ? { sessionId: 'another-session' } : {}) },
+      mismatch === 'origin' ? 'https://other.invalid' : window.location.origin,
+      mismatch === 'source' ? null : window.parent)
+    await b.runtime.flush()
+    expect(b.selectPreset).not.toHaveBeenCalled()
+    expect(b.listSkills).not.toHaveBeenCalled()
+    expect(b.postMessage).not.toHaveBeenCalled()
+    expect(b.draft()).toBe('')
+  })
+
+  it('aborts an outstanding catalog read and removes the listener on disposal', async () => {
+    const b = await marketBench()
+    const pending = Promise.withResolvers<MarketResult<MarketCatalog>>()
+    b.listSkills.mockReturnValueOnce(pending.promise)
+    b.inputApi(ROOT).actions.setDraft('Keep my draft')
+    const state = b.inputApi(ROOT).state
+    b.receive()
+    await vi.waitFor(() => { expect(b.listSkills).toHaveBeenCalledOnce() })
+    const signal = b.listSkills.mock.calls[0]![1]
+    await b.feature.dispose()
+    expect(signal.aborted).toBe(true)
+    pending.resolve({ ok: true, value: b.catalog })
+    await b.runtime.flush()
+    b.receive({ ...b.request, requestId: 'after-disposal' })
+    await b.runtime.flush()
+    expect(state.getSnapshot().draft).toBe('Keep my draft')
+    expect(b.listSkills).toHaveBeenCalledOnce()
+    expect(b.selectSkills).not.toHaveBeenCalled()
+    expect(b.postMessage).not.toHaveBeenCalled()
+  })
+
+  it('does not insert or reply to the previous Session after navigation', async () => {
+    const b = await marketBench()
+    const pending = Promise.withResolvers<MarketResult<MarketCatalog>>()
+    b.listSkills.mockReturnValueOnce(pending.promise)
+    b.inputApi(ROOT).actions.setDraft('Root draft')
+    b.receive()
+    await vi.waitFor(() => { expect(b.listSkills).toHaveBeenCalledOnce() })
+    const other = 'market-other' as SessionId
+    await b.runtime.sessions.add({ id: other, session: {} })
+    b.runtime.ctx.uiWorkspace.openSession(other)
+    await b.runtime.flush()
+    expect(b.runtime.ctx.uiSession.adapter.current.getSnapshot().key).toBe(other)
+    b.inputApi(other).actions.setDraft('Other draft')
+    pending.resolve({ ok: true, value: b.catalog })
+    await b.runtime.flush()
+    expect(b.draft()).toBe('Root draft')
+    expect(b.inputApi(other).state.getSnapshot().draft).toBe('Other draft')
+    expect(b.postMessage).not.toHaveBeenCalled()
+    expect(b.selectSkills).not.toHaveBeenCalled()
+    b.receive({ ...b.request, sessionId: other, requestId: 'market-other', prompt: '' })
+    await b.expectReply(true, 'market-other', other)
+    expect(b.inputApi(other).state.getSnapshot().draft).toBe('/video-production Other draft')
+    expect(b.draft()).toBe('Root draft')
+  })
+
+  it.each(['agentPresets', 'skills'] as const)('mounts Conversation before remote.%s arrives and enables the bridge when it is provided', async (missing) => {
+    const b = await marketBench({ missing })
+    expect(b.entryOf('conversation.session')).toBeDefined()
+    b.inputApi(ROOT).actions.setDraft('Keep my draft')
+    b.receive()
+    await b.runtime.flush()
+    expect(b.selectPreset).not.toHaveBeenCalled()
+    expect(b.listSkills).not.toHaveBeenCalled()
+    expect(b.postMessage).not.toHaveBeenCalled()
+    await provideMarketNamespaces(b.runtime, { [missing]: b.namespaces[missing] })
+    await b.runtime.flush()
+    b.receive()
+    await b.expectReply(true)
+    expect(b.draft()).toBe('/video-production Make a short video.\n\nKeep my draft')
+    expect(b.editorText()).toBe(b.draft())
+  })
+})
 
 describe('Conversation inject API', () => {
   it('owns the File action, reads its mounted composer availability, and unregisters on disposal', async () => {

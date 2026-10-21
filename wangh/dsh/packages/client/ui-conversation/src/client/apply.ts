@@ -601,7 +601,7 @@ export function apply(ctx: Context, config: Config = Config({})): void {
     }),
   }, ExtensionControl))
   if ((globalThis as { __DSH_EMBEDDED__?: boolean }).__DSH_EMBEDDED__ === true) {
-    ctx.effect(() => {
+    ctx.inject(['remote', 'remote.agentPresets', 'remote.skills'], (market) => market.effect(() => {
       const lifetime = new AbortController()
       const receive = (event: MessageEvent): void => {
         if (event.origin !== window.location.origin || event.source !== window.parent) return
@@ -617,11 +617,11 @@ export function apply(ctx: Context, config: Config = Config({})): void {
         }
         void (async () => {
           if (data.newWorkDraft === true) {
-            const selection = await ctx.remote.agentPresets.select(target, 'standard')
+            const selection = await market.remote.agentPresets.select(target, 'standard')
             if (!selection.ok) throw new Error(selection.error.message)
           }
           if (!current()) return
-          const result = await ctx.remote.skills.list({ sessionId: target }, lifetime.signal)
+          const result = await market.remote.skills.list({ sessionId: target }, lifetime.signal)
           if (!result.ok) throw new Error(result.error.message)
           const skill = result.value.skills.find(item => item.name === data.skillId)
           if (skill === undefined) throw new Error(t('capabilities.empty'))
@@ -637,7 +637,7 @@ export function apply(ctx: Context, config: Config = Config({})): void {
       }
       window.addEventListener('message', receive)
       return () => { lifetime.abort(); window.removeEventListener('message', receive) }
-    }, 'ui-conversation: market draft bridge')
+    }, 'ui-conversation: market draft bridge'))
   }
 
   slots.inject('main', function* () {

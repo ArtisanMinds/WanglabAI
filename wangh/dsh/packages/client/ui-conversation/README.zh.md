@@ -54,6 +54,8 @@ target package 通过 declaration merge 扩展 snapshot 与 Location data map，
 <a id="shell-and-standard-props"></a>
 ## Shell 与标准 props
 
+内嵌市场桥接在注册消息监听器前，单独声明 `remote.agentPresets` 和 `remote.skills` 依赖。这些依赖不延迟共享输入框的注册。选择示例后，新草稿切换到 Work，按需启用所选技能，并填入指令和提示词，不自动发送消息。
+
 扩展菜单在 Chat 和 Work 中通过 Session 工具目录与选择 API 提供可选的生图功能。除非用户的模式默认值启用它，否则该功能默认关闭；菜单切换时会保留其他已选工具和代理委托许可。会话运行中、有排队或待确认的提交，或输入框正在裁决或提交时，工具开关暂不可用，菜单仍可查看。
 
 扩展行沿用 OpenWebUI 的整行点击与共享开关指示。悬浮和键盘焦点说明功能用途，或加载、保存、不可用及忙碌状态。修改失败时恢复已保存的选择；目录加载失败时可在同一菜单重试。从开关按 Tab 离开只关闭菜单，不改变功能状态。

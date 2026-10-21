@@ -26,7 +26,7 @@
       "expose": [
         "8000"
       ],
-      "image": "wanglabai-dsh-worker:0.8.1-20261021-021926",
+      "image": "wanglabai-dsh-worker:0.8.1-20261021-082152",
       "mem_limit": "17179869184",
       "memswap_limit": "17179869184",
       "networks": {
@@ -63,7 +63,7 @@
       "expose": [
         "8000"
       ],
-      "image": "wanglabai-dsh-worker:0.8.1-20261021-021926",
+      "image": "wanglabai-dsh-worker:0.8.1-20261021-082152",
       "mem_limit": "17179869184",
       "memswap_limit": "17179869184",
       "networks": {
@@ -100,7 +100,7 @@
       "expose": [
         "8000"
       ],
-      "image": "wanglabai-dsh-worker:0.8.1-20261021-021926",
+      "image": "wanglabai-dsh-worker:0.8.1-20261021-082152",
       "mem_limit": "17179869184",
       "memswap_limit": "17179869184",
       "networks": {
@@ -137,7 +137,7 @@
       "expose": [
         "8000"
       ],
-      "image": "wanglabai-dsh-worker:0.8.1-20261021-021926",
+      "image": "wanglabai-dsh-worker:0.8.1-20261021-082152",
       "mem_limit": "17179869184",
       "memswap_limit": "17179869184",
       "networks": {

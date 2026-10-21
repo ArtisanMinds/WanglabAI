@@ -33446,7 +33446,7 @@ index 85c0d55967..3ebf129f41 100644
      await expect(wait).resolves.toEqual(CMDS)
    })
 diff --git a/packages/client/ui-conversation/README.i18n.yaml b/packages/client/ui-conversation/README.i18n.yaml
-index 444a85d6bd..a860c7128a 100644
+index 444a85d6bd..5082feda96 100644
 --- a/packages/client/ui-conversation/README.i18n.yaml
 +++ b/packages/client/ui-conversation/README.i18n.yaml
 @@ -9,8 +9,8 @@
@@ -33466,8 +33466,8 @@ index 444a85d6bd..a860c7128a 100644
  /deepseek-ai-dsh-client-ui-conversation/shell-and-standard-props:
 -  en: 8fddd7e838da57d8
 -  zh: 98748142be2e61d4
-+  en: c014ab6935b61c74
-+  zh: 0f7c8278fb0ba9f1
++  en: 08304448b12a1b40
++  zh: 87c1b4557cef6576
  /deepseek-ai-dsh-client-ui-conversation/temporary-composer-entries:
 -  en: bb1244310f5c0382
 -  zh: 824b84077432b559
@@ -33477,7 +33477,7 @@ index 444a85d6bd..a860c7128a 100644
    en: e0a05b73ba3e4318
    zh: dc85ab8433bb4456
 diff --git a/packages/client/ui-conversation/README.md b/packages/client/ui-conversation/README.md
-index b557262cf4..640d237f17 100644
+index b557262cf4..7c1edc6dc0 100644
 --- a/packages/client/ui-conversation/README.md
 +++ b/packages/client/ui-conversation/README.md
 @@ -11,6 +11,8 @@ Desktop product events use the optional [product analytics service](../product-a
@@ -33489,10 +33489,12 @@ index b557262cf4..640d237f17 100644
  `ui-conversation` owns target-neutral Conversation assembly and the shared browser shell. It consumes Session Controller `SessionEventLikeEntry` feeds, exposes React-free registries and per-Session bindings through `ctx.uiConversation`, and contributes the `useConversation`, `useInput`, and `inputActions` standard props through `ctx.uiSession`. It also owns the per-session durable image URL cache: `ctx.uiConversation.imageUrl(sessionId, attachment)` resolves one session-authorized browser URL per attachment and revokes it with the Session binding, so every Conversation target shares one `session.attachment` read. Concrete targets such as Chat are separate packages that register their own Definitions, snapshot builders, Views, and renderers.
  
  ## Table of Contents
-@@ -52,13 +54,17 @@ Target packages declaration-merge their snapshot and Location data maps, then re
+@@ -52,13 +54,19 @@ Target packages declaration-merge their snapshot and Location data maps, then re
  <a id="shell-and-standard-props"></a>
  ## Shell and standard props
  
++The embedded marketplace bridge declares its own `remote.agentPresets` and `remote.skills` dependencies before registering its message listener. Those dependencies do not delay the shared composer registration. A selected example switches its new draft to Work, enables the chosen skill when needed, and inserts the command and prompt without sending a message.
++
 +The Extensions menu exposes optional image generation in both Chat and Work through the Session tool catalog and selection API. It starts off unless the user's mode default enables it; the menu preserves other selected tools and delegation consent when toggling it. Tool switches wait while the Session is running, has queued or pending submissions, or the composer is adjudicating or submitting; the menu remains viewable.
 +
 +Extension rows follow OpenWebUI's whole-row activation and shared switch indicator. Hover and keyboard focus explain the capability or its loading, saving, unavailable, or busy state. Failed changes restore the saved selection; failed catalog loading offers Retry in the same menu. Tabbing out of a toggle closes the menu without changing the capability.
@@ -33509,7 +33511,7 @@ index b557262cf4..640d237f17 100644
  
  The composer registers the File command action and owns its label, availability, and native file-dialog callback. Menu availability and invocation both consult the mounted composer's current attachment-intake policy. Unmounting or locking the composer disables that action; disposing the plugin removes its registration. The callback binding stays inside the input module.
  
-@@ -72,7 +78,9 @@ Workspace selection uses `uiWorkspace.openWorkspace` to prepare the target and c
+@@ -72,7 +80,9 @@ Workspace selection uses `uiWorkspace.openWorkspace` to prepare the target and c
  
  The package occupies the root-scoped `main` key `conversation`. Its `main.conversation` shell keeps the resident `conversation.header` outside the optional-Session `conversation.content` Component Factory. The header hosts root-scoped navigation without a selected Session; titles, actions, and View tabs remain in its strict Session child. The Factory owns the shared body and Composer, reads the current Session through its standard Hook, and exposes strict-Session `views` plus root-scoped `widthControls` local positions. Its default adapter renders the existing `conversation.session` entry, while the main occurrence selects the width handles; an embedded occurrence can replace `views` and omit those handles without rendering the main Header. The shared body and Composer register the queue and Todo docks. The Todo dock uses the shared panel elevation above the composer; its rows use the shared idle, ongoing, and done markers for pending, in-progress, and completed items. `ctx.uiSession.provide()` materializes the Conversation and input sources from the same Session binding and supplies `inputActions` as a stable standard prop.
  
@@ -33520,7 +33522,7 @@ index b557262cf4..640d237f17 100644
  
  View selection is deterministic: a registered persisted selection wins, otherwise registered `chat` wins, otherwise no View renders. It never chooses the first registered View. Shell phase combines Session lifecycle with the active-target set; no target-specific snapshot is read by the shell.
  
-@@ -82,7 +90,11 @@ Active transcripts in the main occurrence expose content-width drag handles in t
+@@ -82,7 +92,11 @@ Active transcripts in the main occurrence expose content-width drag handles in t
  
  The width-handle indicator follows the pointer only during a captured drag; ordinary hover leaves its position unchanged.
  
@@ -33533,7 +33535,7 @@ index b557262cf4..640d237f17 100644
  
  Plain Enter uses the configured delivery mode, exactly Ctrl+Enter or Cmd+Enter uses its complement, and Shift+Enter inserts a line break. Enter with Alt, AltGraph, both Ctrl and Cmd, or Shift plus Ctrl/Cmd leaves the draft and command menu unchanged and keeps the DOM event available to application shortcuts. The Conversation plugin registers the fixed send, newline, complementary-delivery, command-menu, and reference-menu rows and reserves their bindings until it unloads.
  
-@@ -150,6 +162,8 @@ The selector must be a pure function of the owner currency. Its non-null return
+@@ -150,6 +164,8 @@ The selector must be a pure function of the owner currency. Its non-null return
  
  `InputActions.captureInsertion()` captures the draft selection and revision; `insertText(text, span)` inserts one undoable plain-text edit only while that revision is current and the editor permits editing. Asynchronous consumers retain rejected results for user action.
  
@@ -33543,7 +33545,7 @@ index b557262cf4..640d237f17 100644
  
  <a id="model-experience"></a>
 diff --git a/packages/client/ui-conversation/README.zh.md b/packages/client/ui-conversation/README.zh.md
-index a441b15f7d..6636f15f9a 100644
+index a441b15f7d..bea92439c3 100644
 --- a/packages/client/ui-conversation/README.zh.md
 +++ b/packages/client/ui-conversation/README.zh.md
 @@ -13,6 +13,8 @@ kind: "package-reference"
@@ -33555,10 +33557,12 @@ index a441b15f7d..6636f15f9a 100644
  ## 目录
  
  - [Conversation 组装](#conversation-assembly)
-@@ -52,13 +54,17 @@ target package 通过 declaration merge 扩展 snapshot 与 Location data map，
+@@ -52,13 +54,19 @@ target package 通过 declaration merge 扩展 snapshot 与 Location data map，
  <a id="shell-and-standard-props"></a>
  ## Shell 与标准 props
  
++内嵌市场桥接在注册消息监听器前，单独声明 `remote.agentPresets` 和 `remote.skills` 依赖。这些依赖不延迟共享输入框的注册。选择示例后，新草稿切换到 Work，按需启用所选技能，并填入指令和提示词，不自动发送消息。
++
 +扩展菜单在 Chat 和 Work 中通过 Session 工具目录与选择 API 提供可选的生图功能。除非用户的模式默认值启用它，否则该功能默认关闭；菜单切换时会保留其他已选工具和代理委托许可。会话运行中、有排队或待确认的提交，或输入框正在裁决或提交时，工具开关暂不可用，菜单仍可查看。
 +
 +扩展行沿用 OpenWebUI 的整行点击与共享开关指示。悬浮和键盘焦点说明功能用途，或加载、保存、不可用及忙碌状态。修改失败时恢复已保存的选择；目录加载失败时可在同一菜单重试。从开关按 Tab 离开只关闭菜单，不改变功能状态。
@@ -33575,7 +33579,7 @@ index a441b15f7d..6636f15f9a 100644
  
  输入框注册「文件」命令动作，负责其标题、可用性和原生文件选择器回调。菜单可用性与实际调用都读取已挂载输入框当前的附件接收策略。输入框卸载或锁定后该动作不可用，插件 dispose（资源释放）时移除注册。回调绑定留在输入模块内部。
  
-@@ -72,7 +78,9 @@ target package 通过 declaration merge 扩展 snapshot 与 Location data map，
+@@ -72,7 +80,9 @@ target package 通过 declaration merge 扩展 snapshot 与 Location data map，
  
  本包占据 root 作用域 `main` 中的 `conversation` key。其 `main.conversation` 外壳将常驻的 `conversation.header` 放在可选 Session 的 `conversation.content` Component Factory 外。未选中 Session 时，头部仍承载根作用域导航；标题、操作和 View 标签保留在严格 Session 子组件中。Factory 拥有共享正文与 Composer，通过其标准 Hook 读取当前 Session，并公开 strict-Session `views` 与 root-scoped `widthControls` 两个局部位置。默认 adapter 渲染现有 `conversation.session` entry，主 occurrence 选择宽度拖拽条；嵌入式 occurrence 可以替换 `views`、省略拖拽条，且不渲染主 Header。共享正文与 Composer 注册 queue dock 和 Todo dock。Todo dock 在 composer 上方使用共享面板 elevation；其中的行分别以共享 idle、ongoing 与 done 标记表示待处理、进行中与已完成。`ctx.uiSession.provide()` 从同一个 Session binding 物化 Conversation 与 input source，并将 `inputActions` 作为稳定标准 prop 提供。
  
@@ -33586,7 +33590,7 @@ index a441b15f7d..6636f15f9a 100644
  
  View 选择规则固定：有效且已注册的持久化选择优先，其次是已注册的 `chat`，否则不渲染 View；绝不选择第一个已注册 View。Shell phase 只组合 Session lifecycle 与 active-target set，不读取任何 target-specific 快照。
  
-@@ -82,7 +90,11 @@ Session 首次绑定或缓存的 Session 成为 current 时，shell 会在渲染
+@@ -82,7 +92,11 @@ Session 首次绑定或缓存的 Session 成为 current 时，shell 会在渲染
  
  宽度拖拽条的指示线只在已捕获指针的拖拽期间跟随指针，普通悬停不改变其位置。
  
@@ -33599,7 +33603,7 @@ index a441b15f7d..6636f15f9a 100644
  
  普通 Enter 使用已配置的投递模式，严格的 Ctrl+Enter 或 Cmd+Enter 使用互补模式，Shift+Enter 插入换行。带 Alt、AltGraph、同时带 Ctrl 与 Cmd，或 Shift 与 Ctrl/Cmd 的 Enter 保持草稿和指令菜单不变，并将 DOM 事件留给应用快捷键。Conversation 插件注册发送、换行、互补投递、命令菜单和引用菜单的固定条目，并在卸载前保留这些键位。
  
-@@ -150,6 +162,8 @@ selector 必须是 owner currency 的纯函数。非 null 返回值作为 `match
+@@ -150,6 +164,8 @@ selector 必须是 owner currency 的纯函数。非 null 返回值作为 `match
  
  `InputActions.captureInsertion()` 捕获草稿选区与版本；`insertText(text, span)` 仅在版本未变且编辑器允许编辑时，插入一次可撤销的纯文本编辑。异步消费者在插入被拒绝后负责保留结果，等待用户操作。
  
@@ -33623,7 +33627,7 @@ index af91420381..0eaf8fbb9b 100644
    "files": [
      "lib/index.js",
 diff --git a/packages/client/ui-conversation/src/client/apply.ts b/packages/client/ui-conversation/src/client/apply.ts
-index 9994c4e9ae..d151333f18 100644
+index 9994c4e9ae..c89f882225 100644
 --- a/packages/client/ui-conversation/src/client/apply.ts
 +++ b/packages/client/ui-conversation/src/client/apply.ts
 @@ -5,6 +5,7 @@ import z from '@deepseek-ai/schemastery'
@@ -33788,7 +33792,7 @@ index 9994c4e9ae..d151333f18 100644
 +    }),
 +  }, ExtensionControl))
 +  if ((globalThis as { __DSH_EMBEDDED__?: boolean }).__DSH_EMBEDDED__ === true) {
-+    ctx.effect(() => {
++    ctx.inject(['remote', 'remote.agentPresets', 'remote.skills'], (market) => market.effect(() => {
 +      const lifetime = new AbortController()
 +      const receive = (event: MessageEvent): void => {
 +        if (event.origin !== window.location.origin || event.source !== window.parent) return
@@ -33804,11 +33808,11 @@ index 9994c4e9ae..d151333f18 100644
 +        }
 +        void (async () => {
 +          if (data.newWorkDraft === true) {
-+            const selection = await ctx.remote.agentPresets.select(target, 'standard')
++            const selection = await market.remote.agentPresets.select(target, 'standard')
 +            if (!selection.ok) throw new Error(selection.error.message)
 +          }
 +          if (!current()) return
-+          const result = await ctx.remote.skills.list({ sessionId: target }, lifetime.signal)
++          const result = await market.remote.skills.list({ sessionId: target }, lifetime.signal)
 +          if (!result.ok) throw new Error(result.error.message)
 +          const skill = result.value.skills.find(item => item.name === data.skillId)
 +          if (skill === undefined) throw new Error(t('capabilities.empty'))
@@ -33824,7 +33828,7 @@ index 9994c4e9ae..d151333f18 100644
 +      }
 +      window.addEventListener('message', receive)
 +      return () => { lifetime.abort(); window.removeEventListener('message', receive) }
-+    }, 'ui-conversation: market draft bridge')
++    }, 'ui-conversation: market draft bridge'))
 +  }
 +
    slots.inject('main', function* () {
@@ -36653,24 +36657,30 @@ index 7196e79e50..efa2eb926a 100644
    const resize = new ResizeObserver(measure)
    resize.observe(row)
 diff --git a/packages/client/ui-conversation/tests/apply-inject.client.spec.tsx b/packages/client/ui-conversation/tests/apply-inject.client.spec.tsx
-index ce7386dde8..0c5f621ab1 100644
+index ce7386dde8..13eb88617e 100644
 --- a/packages/client/ui-conversation/tests/apply-inject.client.spec.tsx
 +++ b/packages/client/ui-conversation/tests/apply-inject.client.spec.tsx
-@@ -1,4 +1,5 @@
+@@ -1,5 +1,7 @@
  // @vitest-environment jsdom
 +import { createEmbeddedPreferences } from '../../ui-settings/src/client/embedded-preferences.ts'
  import { render, cleanup } from '@testing-library/react'
++import { Context, Service } from '@deepseek-ai/cordis'
  import { $getRoot, $isTextNode, PASTE_COMMAND } from 'lexical'
  import { projectUserText } from '@deepseek-ai/dsh-client-ui-primitives'
-@@ -40,6 +41,7 @@ function sessionFakeFor() {
+ import { registerComposerKeymap } from '../src/client/input/editor/keymap.ts'
+@@ -38,8 +40,10 @@ function sessionFakeFor() {
+   } satisfies SessionBehaviorOverrides
+ }
  
- async function bench() {
+-async function bench() {
++async function bench(configure?: (runtime: SlotTestRuntime) => void | Promise<void>) {
    const runtime = await SlotTestRuntime.create()
-+  runtime.remote.provideNamespaces({ session: {} })
++  await configure?.(runtime)
++  if (runtime.ctx.get('remote.session') === undefined) runtime.remote.provideNamespaces({ session: {} })
    const rootUpload = vi.fn(() => Promise.resolve({
      ok: true as const,
      value: {
-@@ -54,7 +56,7 @@ async function bench() {
+@@ -54,7 +58,7 @@ async function bench() {
      return upload(...args)
    }
    const developerTools = createSnapshotStore(true)
@@ -36679,6 +36689,214 @@ index ce7386dde8..0c5f621ab1 100644
      developerTools: {
        enabled: developerTools,
        setEnabled: async (enabled: boolean) => { developerTools.set(enabled) },
+@@ -144,6 +148,207 @@ async function bench() {
+   }
+ }
+ 
++type MarketResult<T> = { ok: true; value: T } | { ok: false; error: RemoteError }
++type MarketSkill = { name: string; enabled: boolean }
++type MarketCatalog = { skills: MarketSkill[] }
++
++async function provideMarketNamespaces(runtime: SlotTestRuntime, namespaces: Record<string, object>) {
++  await runtime.ctx.plugin({ apply(ctx: Context) {
++    for (const [name, face] of Object.entries(namespaces)) ctx.provide(`remote.${name}`, face)
++  } }).await()
++}
++
++async function marketBench(options: { missing?: 'agentPresets' | 'skills'; enabled?: boolean } = {}) {
++  vi.stubGlobal('__DSH_EMBEDDED__', true)
++  onTestFinished(() => { vi.unstubAllGlobals() })
++  const calls: string[] = []
++  const catalog: MarketCatalog = { skills: [
++    { name: 'already-enabled', enabled: true },
++    { name: 'video-production', enabled: options.enabled ?? true },
++    { name: 'leave-disabled', enabled: false },
++  ] }
++  const selectPreset = vi.fn(async (_sessionId: SessionId, _preset: string): Promise<MarketResult<null>> => {
++    calls.push('preset')
++    return { ok: true, value: null }
++  })
++  const listSkills = vi.fn(async (_request: { sessionId: SessionId }, _signal: AbortSignal): Promise<MarketResult<MarketCatalog>> => {
++    calls.push('list')
++    return { ok: true, value: catalog }
++  })
++  const selectSkills = vi.fn(async (request: { sessionId: SessionId; skills: string[] }): Promise<MarketResult<{ skills: string[] }>> => {
++    calls.push('skills')
++    return { ok: true, value: { skills: request.skills } }
++  })
++  const namespaces = { agentPresets: { select: selectPreset }, skills: { list: listSkills } }
++  const b = await bench(async (runtime) => {
++    class TracedRemote extends Service {
++      readonly $host = runtime.remote.$host
++
++      constructor(ctx: Context) {
++        super(ctx, 'remote')
++      }
++
++      $on(event: string, listener: (...args: never[]) => void): () => void {
++        return runtime.remote.$on(event, listener)
++      }
++    }
++    // Keep the runtime's event driver, but exercise Cordis Service tracing for
++    // namespace reads; the plain TestRemote object does not trace dotted keys.
++    const remoteOwner = new Context()
++    runtime.ctx.set('remote', new TracedRemote(remoteOwner) as never)
++    onTestFinished(() => remoteOwner.fiber.dispose())
++    await provideMarketNamespaces(runtime, { session: { selectSkills },
++      ...(options.missing === 'agentPresets' ? {} : { agentPresets: namespaces.agentPresets }),
++      ...(options.missing === 'skills' ? {} : { skills: namespaces.skills }),
++    })
++  })
++  onTestFinished(() => b.runtime.dispose())
++  b.runtime.ctx.uiWorkspace.openSession(ROOT)
++  await b.runtime.flush()
++  expect(b.runtime.ctx.uiSession.adapter.current.getSnapshot().key).toBe(ROOT)
++  const postMessage = vi.spyOn(window.parent, 'postMessage').mockImplementation(() => {})
++  onTestFinished(() => { postMessage.mockRestore() })
++  const request = { type: 'wangh:dsh:market-use', sessionId: ROOT, requestId: 'market-1',
++    skillId: 'video-production', prompt: 'Make a short video.', newWorkDraft: true }
++  const receive = (data: object = request, origin = window.location.origin, source: MessageEventSource | null = window.parent) => {
++    window.dispatchEvent(new MessageEvent('message', { data, origin, source }))
++  }
++  const expectReply = async (ok: boolean, requestId = request.requestId, sessionId = ROOT) => {
++    await vi.waitFor(() => {
++      expect(postMessage).toHaveBeenCalledWith(expect.objectContaining({
++        type: 'wangh:dsh:market-use-result', sessionId, requestId, ok,
++      }), window.location.origin)
++    })
++  }
++  const draft = () => b.inputApi(ROOT).state.getSnapshot().draft
++  const editorText = () => b.composerApi(ROOT).keyboard!.editor.getEditorState().read(() => $getRoot().getTextContent())
++  return { ...b, catalog, calls, selectPreset, listSkills, selectSkills, namespaces,
++    request, receive, postMessage, expectReply, draft, editorText }
++}
++
++describe('embedded market draft bridge', () => {
++  it.each([true, false])('selects Work and inserts the requested skill with enabled=%s through injected Remote namespaces', async (enabled) => {
++    const b = await marketBench({ enabled })
++    b.receive()
++    await b.expectReply(true)
++    expect(b.selectPreset).toHaveBeenCalledExactlyOnceWith(ROOT, 'standard')
++    expect(b.listSkills).toHaveBeenCalledExactlyOnceWith({ sessionId: ROOT }, expect.any(AbortSignal))
++    if (enabled) {
++      expect(b.selectSkills).not.toHaveBeenCalled()
++      expect(b.calls).toEqual(['preset', 'list'])
++    } else {
++      expect(b.selectSkills).toHaveBeenCalledExactlyOnceWith({ sessionId: ROOT,
++        skills: ['already-enabled', 'video-production'] })
++      expect(b.calls).toEqual(['preset', 'list', 'skills'])
++    }
++    expect(b.draft()).toBe('/video-production Make a short video.\n\n')
++    expect(b.editorText()).toBe(b.draft())
++    expect(b.sessionFake.prompt).not.toHaveBeenCalled()
++  })
++
++  it('keeps the current preset when the host does not request a new Work draft', async () => {
++    const b = await marketBench()
++    b.receive({ ...b.request, newWorkDraft: false, prompt: '' })
++    await b.expectReply(true)
++    expect(b.selectPreset).not.toHaveBeenCalled()
++    expect(b.selectSkills).not.toHaveBeenCalled()
++    expect(b.draft()).toBe('/video-production ')
++    expect(b.editorText()).toBe(b.draft())
++  })
++
++  it.each(['preset', 'list', 'skills'] as const)('retains the draft and rejects the request when %s fails', async (stage) => {
++    const b = await marketBench({ enabled: false })
++    const failure = { ok: false as const, error: new RemoteError('gateway/internal', `${stage} unavailable`, {}) }
++    if (stage === 'preset') b.selectPreset.mockResolvedValueOnce(failure)
++    if (stage === 'list') b.listSkills.mockResolvedValueOnce(failure)
++    if (stage === 'skills') b.selectSkills.mockResolvedValueOnce(failure)
++    b.inputApi(ROOT).actions.setDraft('Keep my draft')
++    b.receive()
++    await b.expectReply(false)
++    expect(b.postMessage).toHaveBeenCalledWith(expect.objectContaining({ error: `${stage} unavailable` }), window.location.origin)
++    expect(b.draft()).toBe('Keep my draft')
++    expect(b.editorText()).toBe('Keep my draft')
++    if (stage === 'preset') expect(b.listSkills).not.toHaveBeenCalled()
++    if (stage !== 'skills') expect(b.selectSkills).not.toHaveBeenCalled()
++    expect(b.sessionFake.prompt).not.toHaveBeenCalled()
++  })
++
++  it.each(['origin', 'source', 'session'] as const)('ignores a market request from another %s', async (mismatch) => {
++    const b = await marketBench()
++    b.receive({ ...b.request, ...(mismatch === 'session' ? { sessionId: 'another-session' } : {}) },
++      mismatch === 'origin' ? 'https://other.invalid' : window.location.origin,
++      mismatch === 'source' ? null : window.parent)
++    await b.runtime.flush()
++    expect(b.selectPreset).not.toHaveBeenCalled()
++    expect(b.listSkills).not.toHaveBeenCalled()
++    expect(b.postMessage).not.toHaveBeenCalled()
++    expect(b.draft()).toBe('')
++  })
++
++  it('aborts an outstanding catalog read and removes the listener on disposal', async () => {
++    const b = await marketBench()
++    const pending = Promise.withResolvers<MarketResult<MarketCatalog>>()
++    b.listSkills.mockReturnValueOnce(pending.promise)
++    b.inputApi(ROOT).actions.setDraft('Keep my draft')
++    const state = b.inputApi(ROOT).state
++    b.receive()
++    await vi.waitFor(() => { expect(b.listSkills).toHaveBeenCalledOnce() })
++    const signal = b.listSkills.mock.calls[0]![1]
++    await b.feature.dispose()
++    expect(signal.aborted).toBe(true)
++    pending.resolve({ ok: true, value: b.catalog })
++    await b.runtime.flush()
++    b.receive({ ...b.request, requestId: 'after-disposal' })
++    await b.runtime.flush()
++    expect(state.getSnapshot().draft).toBe('Keep my draft')
++    expect(b.listSkills).toHaveBeenCalledOnce()
++    expect(b.selectSkills).not.toHaveBeenCalled()
++    expect(b.postMessage).not.toHaveBeenCalled()
++  })
++
++  it('does not insert or reply to the previous Session after navigation', async () => {
++    const b = await marketBench()
++    const pending = Promise.withResolvers<MarketResult<MarketCatalog>>()
++    b.listSkills.mockReturnValueOnce(pending.promise)
++    b.inputApi(ROOT).actions.setDraft('Root draft')
++    b.receive()
++    await vi.waitFor(() => { expect(b.listSkills).toHaveBeenCalledOnce() })
++    const other = 'market-other' as SessionId
++    await b.runtime.sessions.add({ id: other, session: {} })
++    b.runtime.ctx.uiWorkspace.openSession(other)
++    await b.runtime.flush()
++    expect(b.runtime.ctx.uiSession.adapter.current.getSnapshot().key).toBe(other)
++    b.inputApi(other).actions.setDraft('Other draft')
++    pending.resolve({ ok: true, value: b.catalog })
++    await b.runtime.flush()
++    expect(b.draft()).toBe('Root draft')
++    expect(b.inputApi(other).state.getSnapshot().draft).toBe('Other draft')
++    expect(b.postMessage).not.toHaveBeenCalled()
++    expect(b.selectSkills).not.toHaveBeenCalled()
++    b.receive({ ...b.request, sessionId: other, requestId: 'market-other', prompt: '' })
++    await b.expectReply(true, 'market-other', other)
++    expect(b.inputApi(other).state.getSnapshot().draft).toBe('/video-production Other draft')
++    expect(b.draft()).toBe('Root draft')
++  })
++
++  it.each(['agentPresets', 'skills'] as const)('mounts Conversation before remote.%s arrives and enables the bridge when it is provided', async (missing) => {
++    const b = await marketBench({ missing })
++    expect(b.entryOf('conversation.session')).toBeDefined()
++    b.inputApi(ROOT).actions.setDraft('Keep my draft')
++    b.receive()
++    await b.runtime.flush()
++    expect(b.selectPreset).not.toHaveBeenCalled()
++    expect(b.listSkills).not.toHaveBeenCalled()
++    expect(b.postMessage).not.toHaveBeenCalled()
++    await provideMarketNamespaces(b.runtime, { [missing]: b.namespaces[missing] })
++    await b.runtime.flush()
++    b.receive()
++    await b.expectReply(true)
++    expect(b.draft()).toBe('/video-production Make a short video.\n\nKeep my draft')
++    expect(b.editorText()).toBe(b.draft())
++  })
++})
++
+ describe('Conversation inject API', () => {
+   it('owns the File action, reads its mounted composer availability, and unregisters on disposal', async () => {
+     const b = await bench()
 diff --git a/packages/client/ui-conversation/tests/apply-wiring.client.spec.tsx b/packages/client/ui-conversation/tests/apply-wiring.client.spec.tsx
 index 138436b764..e4906a3fdd 100644
 --- a/packages/client/ui-conversation/tests/apply-wiring.client.spec.tsx
