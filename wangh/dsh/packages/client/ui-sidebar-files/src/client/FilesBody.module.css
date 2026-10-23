@@ -74,6 +74,19 @@
   padding: 0;
 }
 
+.selectedItem > .row { background: var(--dsw-alias-interactive-bg-active); }
+.selectEntry {
+  position: absolute;
+  z-index: 1;
+  left: 3px;
+  top: calc((1lh - 4px) / 2);
+  width: 14px;
+  height: 14px;
+  margin: 0;
+  accent-color: var(--dsw-alias-state-business-primary);
+}
+.item:has(> .selectEntry) > .row { padding-left: 24px; }
+
 .row {
   display: flex;
   gap: 6px;
@@ -192,3 +205,27 @@
 .referenceTool { right: 30px; font-size: 14px; }
 .item:focus-within > .entryTool { opacity: 1; }
 .item:has(> .referenceTool) > .row { padding-right: 60px; }
+
+.selectionBar {
+  position: sticky;
+  bottom: 0;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+  padding: 6px 8px;
+  border-radius: var(--dsw-radius-md);
+  background: var(--dsw-alias-bg-layer-2);
+  --dsh-scrollbar-thumb: var(--dsw-alias-scrollbar-bg-l2);
+  --dsh-scrollbar-thumb-hover: var(--dsw-alias-scrollbar-hover-l2);
+}
+.selectionCount { color: var(--dsw-alias-label-secondary); font-size: 12px; }
+.selectAll { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; cursor: pointer; }
+.selectAll input { margin: 0; accent-color: var(--dsw-alias-state-business-primary); }
+.selectionActions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+.selectionActions button { display: inline-flex; align-items: center; gap: 6px; }
+.selectionActions svg { width: 14px; height: 14px; }
+.batchError { margin: 0 0 6px; color: var(--dsw-alias-state-error-primary); font-size: 12px; overflow-wrap: anywhere; }

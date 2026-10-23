@@ -177,6 +177,31 @@ async def test_edit_admission_carries_the_submit_time_model_choice(edit_route):
 
 
 @pytest.mark.asyncio
+async def test_edit_admission_carries_submit_time_tool_and_skill_choices(edit_route, monkeypatch):
+    _context, _active, handoff = edit_route
+    updated = dsh_web.DshChatContext(
+        chat_id="source", chat={}, session={"user_id": "owner", "harness_session_id": "edited"},
+    )
+    monkeypatch.setattr(dsh_web, "_resolve_chat_context", Mock(return_value=updated))
+    monkeypatch.setattr(dsh_web, "_workspace_binding_payload", lambda _user, value: {
+        "chatId": value.chat_id, "sessionId": value.harness_session_id,
+    })
+    monkeypatch.setattr(dsh_web, "_remember_dsh_session", Mock())
+    selection = {"tools": ["read", "web_search"], "subagentsEnabled": False}
+    skills = {"skills": []}
+    form = dsh_web.DshMessageEdit(
+        sessionId="parent", beforeSeq=3, requestId="edit-request",
+        content=[{"type": "text", "text": "Edited"}],
+        enabledTools=selection, enabledSkills=skills,
+    )
+    await dsh_web.edit_dsh_chat_message(SimpleNamespace(), "source", form, SimpleNamespace(id="owner"))
+    assert handoff.call_args.kwargs == {
+        "edit_before_seq": 3,
+        "edit_capabilities": {"enabledTools": selection, "enabledSkills": skills},
+    }
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("stale", [False, True])
 async def test_edit_refuses_running_or_stale_messages_before_handoff(edit_route, stale):
     _context, active, handoff = edit_route

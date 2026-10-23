@@ -55,6 +55,31 @@ describe('shared detail values', () => {
 
 describe('control detail adapters', () => {
   it.each([
+    'a1 [inactive] — Review\na2 [running] — Build\na3 [completed] — Verify\na4 [error] — Check\na5 [unknown] — Inspect',
+    JSON.stringify([
+      { id: 'a1', name: 'Review', status: 'inactive' },
+      { id: 'a2', name: 'Build', status: 'running' },
+      { id: 'a3', name: 'Verify', status: 'completed' },
+      { id: 'a4', name: 'Check', status: 'error' },
+      { id: 'a5', name: 'Inspect', status: 'unknown' },
+    ]),
+  ])('keeps recorded agent activity separate from completion (%s)', (text) => {
+    const block = { ...output('list_agents', text), time: Date.parse('2026-10-22T16:12:04.000Z') }
+    const english = detailsCardModel(block, t, 'en_US')
+    expect(english?.caption).toBe('Status at call time · 2026-10-22T16:12:04.000Z')
+    expect(english?.items.map(item => item.badge)).toEqual([
+      { label: 'Inactive', tone: 'neutral' },
+      { label: 'Running', tone: 'info' },
+      { label: 'Completed', tone: 'success' },
+      { label: 'Failed', tone: 'error' },
+      { label: 'unknown', tone: 'neutral' },
+    ])
+    const chinese = detailsCardModel(block, makeTranslate(zh, commonZh), 'zh_CN')
+    expect(chinese?.caption).toBe('调用时状态 · 2026-10-22T16:12:04.000Z')
+    expect(chinese?.items[0]?.badge).toEqual({ label: '空闲', tone: 'neutral' })
+  })
+
+  it.each([
     [{ timedOut: false }, '子智能体状态 · 检测到变化'],
     [{ timedOut: true }, '子智能体状态 · 等待超时'],
     [{ timedOut: false, noProgress: { message: 'No pending work' } }, '没有正在运行的子智能体'],

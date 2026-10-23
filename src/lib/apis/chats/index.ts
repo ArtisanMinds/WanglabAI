@@ -1,5 +1,6 @@
 import { WEBUI_API_BASE_URL } from '$lib/constants';
 import { getTimeRange } from '$lib/utils/chatTime';
+import { readChatErrorMessage } from '$lib/utils/chatError';
 
 const requireChatPathId = (id: string) => {
 	const pathId = String(id ?? '');
@@ -1049,7 +1050,10 @@ export const updateChatFolderIdById = async (token: string, id: string, folderId
 		})
 	})
 		.then(async (res) => {
-			if (!res.ok) throw await res.json();
+			if (!res.ok) {
+				const error = await res.json().catch(() => null);
+				throw readChatErrorMessage(error, res.statusText || 'Failed to move chat');
+			}
 			return res.json();
 		})
 		.then((json) => {

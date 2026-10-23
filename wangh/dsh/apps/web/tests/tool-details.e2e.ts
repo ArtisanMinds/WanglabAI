@@ -103,6 +103,19 @@ describe.skipIf(MODE === 'record')('web e2e: compact Tool details', () => {
     expect(tripwire.warnings).toEqual([])
   }, 60_000)
 
+  it('shows recorded subagent activity with its result time', async () => {
+    const agentLists = page.locator('[data-tool="list_agents"]')
+    expect(await agentLists.count()).toBe(2)
+    for (const row of await agentLists.all()) {
+      const collapsed = row.getByRole('button', { expanded: false }).first()
+      if (await collapsed.count() > 0) await collapsed.click()
+      expect(await row.getByText(/^Status at call time · Sep 10, 2026, .* GMT\+8$/u).count()).toBe(1)
+    }
+    expect(await agentLists.getByText('Inactive', { exact: true }).getAttribute('data-tone')).toBe('neutral')
+    expect(tripwire.pageErrors).toEqual([])
+    expect(tripwire.warnings).toEqual([])
+  })
+
   it('keeps the snapshot inventory closed', async () => {
     await assertFixtureInventory(SNAPSHOT_DIR, ['session.v3.jsonl', 'ui.expected.md'])
   })

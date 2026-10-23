@@ -1,6 +1,6 @@
 /** Reuse WangH's owned message replacement route from the migrated Chat view. */
 import type { SessionFace } from '@deepseek-ai/dsh-api-session-controller/client'
-import type { ModelSelectionProjection } from '@deepseek-ai/dsh-api-session-controller/types'
+import type { ModelSelectionProjection, SessionSelectSkillsRequest, SessionSelectToolsRequest } from '@deepseek-ai/dsh-api-session-controller/types'
 import type { ChatNode } from './contract/chat-nodes.ts'
 
 interface EmbeddedWindow extends Window {
@@ -18,7 +18,7 @@ export function canEditEmbeddedMessage(): boolean {
   return host.__DSH_EMBEDDED__ === true && host.__DSH_READ_ONLY__ !== true
 }
 
-/** Submit the current model choice with durable attachments and apply the returned binding. */
+/** Submit current model and capability choices with durable attachments and apply the returned binding. */
 export async function editEmbeddedMessage(session: SessionFace, message: ChatNode<'user'>['data'], failed: string): Promise<void> {
   const host = window as EmbeddedWindow
   if (!canEditEmbeddedMessage() || host.__DSH_SESSION_ID__ !== session.sessionId) throw new Error(failed)
@@ -30,12 +30,16 @@ export async function editEmbeddedMessage(session: SessionFace, message: ChatNod
   })
   const models = session.projections.faceOf('modelSelection').getSnapshot() as ModelSelectionProjection | undefined
   const selection = models?.next ?? models?.lastUsed
+  const enabledTools = session.projections.faceOf('enabledTools').getSnapshot() as Omit<SessionSelectToolsRequest, 'sessionId'> | null | undefined
+  const enabledSkills = session.projections.faceOf('enabledSkills').getSnapshot() as Omit<SessionSelectSkillsRequest, 'sessionId'> | null | undefined
   if (host.__DSH_SESSION_ID__ !== session.sessionId || host.__DSH_BASE_PATH__ !== basePath) return
   const response = await fetch(`${basePath}/_wangh/edit`, {
     method: 'POST', credentials: 'same-origin', headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
     body: JSON.stringify({ sessionId: session.sessionId, beforeSeq: message.seq, requestId: crypto.randomUUID(),
       clientTimeZone: new Intl.DateTimeFormat().resolvedOptions().timeZone, content,
-      ...selection == null ? {} : { selection } }),
+      ...selection == null ? {} : { selection },
+      ...enabledTools == null ? {} : { enabledTools },
+      ...enabledSkills == null ? {} : { enabledSkills } }),
   })
   if (!response.ok) throw new Error(failed)
   const envelope = await response.json() as { result?: { ok?: boolean; error?: { message?: string } }; workspace?: { chatId?: string; sessionId?: string; root?: string } }

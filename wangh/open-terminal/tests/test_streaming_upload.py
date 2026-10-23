@@ -6,9 +6,60 @@ import stat
 from pathlib import Path
 from unittest.mock import AsyncMock
 from urllib.parse import parse_qsl
+from types import SimpleNamespace
 
 import pytest
 from fastapi import HTTPException, UploadFile
+from starlette.datastructures import FormData
+
+
+def upload_request(uploaded):
+    return SimpleNamespace(headers={}, form=AsyncMock(return_value=FormData({"file": uploaded})))
+
+
+@pytest.mark.asyncio
+async def test_multipart_disconnect_closes_partially_received_upload(terminal, monkeypatch):
+    import starlette.formparsers
+
+    opened = []
+    spool = starlette.formparsers.SpooledTemporaryFile
+    def track_spool(*args, **kwargs):
+        file = spool(*args, **kwargs)
+        opened.append(file)
+        return file
+    monkeypatch.setattr(starlette.formparsers, "SpooledTemporaryFile", track_spool)
+    async def stream():
+        yield (b'--boundary\r\nContent-Disposition: form-data; name="file"; filename="data.bin"\r\n'
+               b'Content-Type: application/octet-stream\r\n\r\npartial data\r\n')
+        raise asyncio.CancelledError()
+    from starlette.datastructures import Headers
+    parser = terminal.UploadParser(Headers({"content-type": "multipart/form-data; boundary=boundary"}), stream())
+    with pytest.raises(asyncio.CancelledError):
+        await parser.parse()
+    assert opened and all(file.closed for file in opened)
+
+
+@pytest.mark.asyncio
+async def test_http_upload_keeps_validation_and_atomic_workspace_publish(terminal, tmp_path):
+    import httpx
+    from open_terminal.utils.fs import UserFS
+
+    fs = UserFS(home=str(tmp_path))
+    terminal.app.dependency_overrides[terminal.get_filesystem] = lambda: fs
+    try:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=terminal.app), base_url="http://terminal") as client:
+            headers = {"Authorization": f"Bearer {terminal.API_KEY}"}
+            response = await client.post("/files/upload", params={"directory": str(tmp_path)}, headers=headers,
+                                         files={"file": ("binary.bin", b"payload\x00\xff")})
+            assert response.status_code == 200 and response.json()["size"] == 9
+            assert (tmp_path / "binary.bin").read_bytes() == b"payload\x00\xff"
+            invalid = await client.post("/files/upload", params={"directory": str(tmp_path)}, headers=headers,
+                                       data={"file": "text instead of a file"})
+            assert invalid.status_code == 422
+            assert invalid.json()["detail"][0]["loc"][:2] == ["body", "file"]
+            assert list(tmp_path.glob(".upload-*")) == []
+    finally:
+        terminal.app.dependency_overrides.clear()
 
 
 @pytest.fixture
@@ -41,11 +92,12 @@ async def test_upload_reads_bounded_binary_chunks_and_returns_exact_size(termina
 
     uploaded = CountedUpload(filename="../../binary.bin", file=io.BytesIO(content))
     directory = tmp_path / "nested" / "destination"
-    result = await terminal.upload_file(directory=str(directory), file=uploaded, fs=UserFS(home=str(tmp_path)))
+    result = await terminal.upload_file(http_request=upload_request(uploaded), directory=str(directory), fs=UserFS(home=str(tmp_path)))
     path = directory / "binary.bin"
     assert result == {"path": str(path), "size": size}
     assert path.read_bytes() == content
     assert len(reads) == (4 if size else 1)
+    assert uploaded.file.closed
 
 
 @pytest.mark.asyncio
@@ -84,9 +136,10 @@ async def test_upload_rejects_another_users_home_before_reading(terminal):
     uploaded = UploadFile(filename="private.bin", file=io.BytesIO(b"private"))
     uploaded.read = AsyncMock(side_effect=AssertionError("rejected upload must not be read"))
     with pytest.raises(HTTPException) as raised:
-        await terminal.upload_file(directory="/home/bob", file=uploaded, fs=fs)
+        await terminal.upload_file(http_request=upload_request(uploaded), directory="/home/bob", fs=fs)
     assert raised.value.status_code == 403
     uploaded.read.assert_not_awaited()
+    assert uploaded.file.closed
 
 
 @pytest.mark.asyncio
@@ -167,7 +220,7 @@ async def test_complete_stream_replaces_old_file_without_changing_its_mode(termi
     path.write_bytes(b"old")
     path.chmod(0o640)
     uploaded = UploadFile(filename=path.name, file=io.BytesIO(b"new\x00\xffcomplete"))
-    result = await terminal.upload_file(directory=str(tmp_path), file=uploaded, fs=UserFS(home=str(tmp_path)))
+    result = await terminal.upload_file(http_request=upload_request(uploaded), directory=str(tmp_path), fs=UserFS(home=str(tmp_path)))
     assert result == {"path": str(path), "size": 13}
     assert path.read_bytes() == b"new\x00\xffcomplete"
     assert stat.S_IMODE(path.stat().st_mode) == 0o640

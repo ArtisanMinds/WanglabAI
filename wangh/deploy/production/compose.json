@@ -257,15 +257,13 @@
       },
       "devices": [
         {
-          "source": "/dev/loop3",
-          "target": "/dev/loop3",
-          "permissions": "rwm"
-        },
-        {
           "source": "/dev/loop-control",
           "target": "/dev/loop-control",
           "permissions": "rwm"
         }
+      ],
+      "device_cgroup_rules": [
+        "b 7:* rwm"
       ],
       "entrypoint": null,
       "environment": {

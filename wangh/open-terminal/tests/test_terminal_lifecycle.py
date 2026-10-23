@@ -46,13 +46,16 @@ async def test_execute_reports_resolved_starting_directory(
     create_runner = AsyncMock(return_value=SimpleNamespace(pid=123))
     monkeypatch.setattr(terminal, "create_runner", create_runner)
     monkeypatch.setattr(terminal, "log_process", AsyncMock())
-    monkeypatch.setattr(terminal, "read_log", AsyncMock(return_value=([], 0, False)))
     request = Request({
         "type": "http", "headers": [(b"x-session-id", b"chat-a"), (b"x-user-id", b"user-a")],
     })
-    result = await terminal.execute(
+    response = await terminal.execute(
         request, terminal.ExecRequest(command="true", cwd=requested_cwd), wait=1, tail=None,
     )
+    try:
+        result = json.loads(Path(response.path).read_text())
+    finally:
+        Path(response.path).unlink()
     expected = str(session_cwd / "project") if requested_cwd else str(session_cwd)
     assert result["cwd"] == expected == create_runner.call_args.args[1]
     process = terminal._processes[result["id"]]
@@ -62,31 +65,32 @@ async def test_execute_reports_resolved_starting_directory(
 
 @pytest.mark.asyncio
 async def test_terminal_writes_all_bytes_in_request_order(terminal, monkeypatch):
+    import os
+
     accepted = bytearray()
-    calls = 0
-
-    def write(descriptor, data):
-        nonlocal calls
-        assert descriptor == 123
-        calls += 1
-        if calls == 2:
-            raise BlockingIOError()
-        chunk = data[:4096]
-        accepted.extend(chunk)
-        return len(chunk)
-
-    monkeypatch.setattr(terminal, "os", SimpleNamespace(write=write))
+    reader, writer = os.pipe()
+    os.set_blocking(reader, False)
+    os.set_blocking(writer, False)
     session = {
         "backend": "pty",
-        "master_fd": 123,
+        "master_fd": writer,
         "input_lock": asyncio.Lock(),
     }
     first = b"first request\n" * 10000
     second = b"second request\n" * 1000
-    await asyncio.gather(
-        terminal._write_terminal(session, first),
-        terminal._write_terminal(session, second),
-    )
+    async def drain():
+        while len(accepted) < len(first) + len(second):
+            accepted.extend(await terminal.read_pty(reader))
+
+    try:
+        await asyncio.wait_for(asyncio.gather(
+            terminal._write_terminal(session, first),
+            terminal._write_terminal(session, second),
+            drain(),
+        ), 3)
+    finally:
+        os.close(reader)
+        os.close(writer)
 
     assert accepted == first + second
 
@@ -331,3 +335,237 @@ async def test_process_tail_cursor_does_not_repeat_output_after_rotation(termina
     entries, cursor, truncated = await read_log(str(path), offset=cursor)
     assert entries == [{"type": "output", "data": "eleven"}]
     assert (cursor, truncated) == (12, False)
+
+
+@pytest.mark.asyncio
+async def test_cancelled_pty_read_removes_descriptor_watcher(terminal, monkeypatch):
+    import os
+
+    reader, writer = os.pipe()
+    os.set_blocking(reader, False)
+    loop = asyncio.get_running_loop()
+    remove = Mock(wraps=loop.remove_reader)
+    monkeypatch.setattr(loop, "remove_reader", remove)
+    task = asyncio.create_task(terminal.read_pty(reader))
+    try:
+        await asyncio.sleep(0)
+        assert not task.done()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        remove.assert_called_once_with(reader)
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        os.close(reader)
+        os.close(writer)
+
+
+@pytest.mark.asyncio
+async def test_lifespan_reaps_processes_terminals_and_proxy(terminal, monkeypatch):
+    stopped = asyncio.Event()
+    runner = SimpleNamespace(kill=Mock(side_effect=lambda **_: stopped.set()))
+    process = terminal.BackgroundProcess(id="active", command="wait", runner=runner)
+    process.log_task = asyncio.create_task(stopped.wait())
+    terminal._processes[process.id] = process
+    terminal._terminal_sessions["shell"] = {}
+    cleanup = AsyncMock()
+    proxy = SimpleNamespace(aclose=AsyncMock())
+    monkeypatch.setattr(terminal, "_cleanup_session", cleanup)
+    monkeypatch.setattr(terminal, "_maintenance_loop", AsyncMock(side_effect=asyncio.Event().wait))
+    monkeypatch.setattr(terminal, "_port_proxy_client", proxy)
+    monkeypatch.setattr(terminal, "ENABLE_NOTEBOOKS", False)
+    async with terminal.lifespan(terminal.app):
+        assert not process.log_task.done()
+    runner.kill.assert_called_once_with(force=True)
+    assert process.log_task.done()
+    cleanup.assert_awaited_once_with("shell")
+    proxy.aclose.assert_awaited_once()
+    assert terminal._port_proxy_client is None
+
+
+def test_log_retention_sweeps_expired_records_without_deleting_active_logs(terminal, tmp_path, monkeypatch):
+    import os
+    import time
+
+    monkeypatch.setattr(terminal, "LOG_DIR", str(tmp_path))
+    monkeypatch.setattr(terminal, "PROCESS_LOG_RETENTION", 30)
+    directory = tmp_path / "processes"
+    directory.mkdir()
+    active = directory / "active.jsonl"
+    expired = directory / "expired.jsonl"
+    rotating = directory / "orphan.rotating"
+    unrelated = directory / "keep.txt"
+    for path in (active, expired, rotating, unrelated):
+        path.write_text("data")
+        os.utime(path, (time.time() - 60, time.time() - 60))
+    terminal._cleanup_log_files({str(active)})
+    assert active.exists() and unrelated.exists()
+    assert not expired.exists() and not rotating.exists()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("start,end", [(None, None), (2, 3), (3, 2), (6, 10)])
+async def test_text_response_streams_long_unicode_lines_and_cleans_up(terminal, tmp_path, start, end):
+    from open_terminal.utils.fs import text_file_response
+
+    text = "α" * (64 * 1024 - 1) + "\r\nsecond\u2028third\rfourth\n"
+    path = tmp_path / "lines.txt"
+    path.write_text(text, newline="")
+    response = await text_file_response(str(path), str(path), start, end)
+    temporary = Path(response.path)
+    data = json.loads(temporary.read_text())
+    normalized = text.replace("\r\n", "\n").replace("\r", "\n")
+    lines = normalized.splitlines(keepends=True)
+    assert data == {
+        "path": str(path), "total_lines": len(lines),
+        "content": "".join(lines[(start or 1) - 1:end]),
+    }
+    await response({"type": "http", "method": "GET", "headers": [], "asgi": {"spec_version": "2.4"}}, AsyncMock(), AsyncMock())
+    assert not temporary.exists()
+
+
+@pytest.mark.asyncio
+async def test_cancelled_response_send_removes_generated_file(terminal, tmp_path):
+    from open_terminal.utils.fs import TemporaryFileResponse
+
+    path = tmp_path / "response.json"
+    path.write_bytes(b"{}")
+    async def send(message):
+        if message["type"] == "http.response.body":
+            raise asyncio.CancelledError()
+    with pytest.raises(asyncio.CancelledError):
+        await TemporaryFileResponse(path)({"type": "http", "method": "GET", "headers": [], "asgi": {"spec_version": "2.4"}}, AsyncMock(), send)
+    assert not path.exists()
+
+
+@pytest.mark.asyncio
+async def test_disk_log_response_preserves_tail_and_absolute_rotation_cursor(terminal, tmp_path):
+    from open_terminal.utils.log import log_response
+
+    path = tmp_path / "process.jsonl"
+    path.write_text("".join(json.dumps(record) + "\n" for record in [
+        {"type": "log_rotated", "offset": 5},
+        {"type": "output", "data": "five"},
+        {"type": "output", "data": "六"},
+        {"type": "stderr", "data": "seven"},
+        {"type": "end", "exit_code": 0},
+    ]))
+    response = await log_response(str(path), {"id": "test", "status": "done"}, offset=0, tail=2)
+    try:
+        data = json.loads(Path(response.path).read_text())
+        assert data == {
+            "id": "test", "status": "done", "next_offset": 8, "truncated": True,
+            "output": [{"type": "output", "data": "六"}, {"type": "stderr", "data": "seven"}],
+        }
+    finally:
+        Path(response.path).unlink()
+
+
+@pytest.mark.asyncio
+async def test_cancelled_io_retains_cleanup_ownership_until_worker_stops(terminal):
+    import threading
+    from open_terminal.utils.limits import run_io
+
+    entered, release = threading.Event(), threading.Event()
+    def work():
+        entered.set()
+        release.wait(3)
+    task = asyncio.create_task(run_io(work))
+    try:
+        assert await asyncio.to_thread(entered.wait, 1)
+        task.cancel()
+        await asyncio.sleep(0)
+        assert not task.done()
+    finally:
+        release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(task, 2)
+
+
+@pytest.mark.asyncio
+async def test_worker_timeout_kills_descendants_and_drains_large_output(terminal, tmp_path):
+    import os
+    import sys
+    from open_terminal.utils.limits import run_worker
+
+    if os.name == "nt":
+        pytest.skip("Process group cleanup is POSIX specific")
+    marker = tmp_path / "child.pid"
+    command = [sys.executable, "-c", (
+        "import subprocess,sys,time,pathlib; "
+        "p=subprocess.Popen([sys.executable,'-c','import time; time.sleep(60)']); "
+        "pathlib.Path(sys.argv[1]).write_text(str(p.pid)); "
+        "sys.stdout.write('x'*200000); sys.stdout.flush(); time.sleep(60)"
+    ), str(marker)]
+    with pytest.raises(terminal.HTTPException) as error:
+        await asyncio.wait_for(run_worker(command, timeout=0.5), 3)
+    assert error.value.status_code == 408
+    child = int(marker.read_text())
+    for _ in range(100):
+        status = Path(f"/proc/{child}/stat")
+        try:
+            if status.read_text().split()[2] == "Z":
+                break
+        except FileNotFoundError:
+            break
+        await asyncio.sleep(0.01)
+    else:
+        os.kill(child, 9)
+        pytest.fail("Worker descendant survived timeout")
+
+
+@pytest.mark.asyncio
+async def test_failed_log_storage_keeps_draining_process_output(terminal, monkeypatch, tmp_path):
+    from open_terminal.utils import log
+
+    file = SimpleNamespace(write=AsyncMock(side_effect=[None, OSError("disk full")]),
+                           flush=AsyncMock(), close=AsyncMock())
+    monkeypatch.setattr(log.aiofiles, "open", AsyncMock(return_value=file))
+    consumed = []
+    async def read_output(writer):
+        for chunk in ("first", "last"):
+            await writer.write(json.dumps({"type": "output", "data": chunk}) + "\n")
+            consumed.append(chunk)
+    runner = SimpleNamespace(pid=123, read_output=read_output, wait=AsyncMock(return_value=0),
+                             kill=Mock(), close=Mock())
+    process = terminal.BackgroundProcess(id="disk-failure", command="emit", runner=runner,
+                                         log_path=str(tmp_path / "process.jsonl"))
+    await log.log_process(process)
+    assert consumed == ["first", "last"]
+    assert process.status == "done" and process.exit_code == 0
+    assert process.finished_at is not None
+    runner.kill.assert_not_called()
+    runner.close.assert_called_once()
+    file.close.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("use_rg", [True, False])
+async def test_disk_search_keeps_ranking_pagination_ignore_rules_and_utf16_columns(
+    terminal, monkeypatch, tmp_path, use_rg,
+):
+    import subprocess
+    from open_terminal.utils import search
+    from open_terminal.utils.fs import UserFS
+
+    subprocess.run(["git", "init", "--quiet", str(tmp_path)], check=True)
+    (tmp_path / ".gitignore").write_text("ignored*\n")
+    for name, text in {
+        "needle": "exact", "needle-long.txt": "prefix", "unrelated.txt": "😀needle\n",
+        "ignored-needle.txt": "ignored", ".hidden-needle": "hidden", "private-needle.txt": "private",
+    }.items():
+        (tmp_path / name).write_text(text)
+    fs = UserFS(home=str(tmp_path))
+    monkeypatch.setattr(fs, "is_path_allowed", lambda path: not Path(path).name.startswith("private"))
+    if not use_rg:
+        monkeypatch.setattr(search.shutil, "which", lambda _: None)
+    request = SimpleNamespace(headers={})
+    first = await terminal.match_files(request, query="needle", path=str(tmp_path), show_hidden=False,
+                                       offset=0, limit=2, fs=fs)
+    second = await terminal.match_files(request, query="needle", path=str(tmp_path), show_hidden=False,
+                                        offset=2, limit=2, fs=fs)
+    assert [result["name"] for result in first["results"]] == ["needle", "needle-long.txt"]
+    assert first["next_offset"] == 2 and second["next_offset"] is None
+    assert [result["name"] for result in second["results"]] == ["unrelated.txt"]
+    assert second["results"][0]["content_matches"] == [{"line": 1, "column": 3, "text": "😀needle"}]

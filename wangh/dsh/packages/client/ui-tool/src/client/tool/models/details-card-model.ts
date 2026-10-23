@@ -165,7 +165,9 @@ export function detailsCardModel(block: ToolCallBlock, t: Translate, locale: str
   }
   const value = detailJson(text)
   const details = controlDetails(call.name, call.args, text, value, t) ?? inspectionDetails(call.name, call.args, text, value, t, locale)
-  if (details !== null) return details
+  if (details !== null) return call.name === 'list_agents'
+    ? { ...details, caption: t('detail.agents.recordedAt', { time: formatDate(new Date(block.time), locale, new Date(block.time).toISOString()) }) }
+    : details
   if (value === undefined) return null
   switch (call.name) {
     case 'create_goal':

@@ -111,6 +111,16 @@ describe('todosDetail', () => {
 })
 
 describe('DetailsRow', () => {
+  it('shows the recorded agent result time with neutral inactive activity', () => {
+    const block = { ...result('list_agents', null), content: [{ type: 'text' as const, text: 'a1 [inactive] — Review\na2 [running] — Build' }] }
+    render(<DetailsRow {...{ useDisclosure, toolName: 'list_agents', block, t } as Parameters<typeof DetailsRow>[0]} />)
+    fireEvent.click(screen.getByRole('button', { expanded: false }))
+    expect(screen.getByText(/^Status at call time · /u)).toBeTruthy()
+    expect(screen.getByText('Inactive').getAttribute('data-tone')).toBe('neutral')
+    expect(screen.getByText('Running').getAttribute('data-tone')).toBe('info')
+    expect(screen.queryByText('Completed')).toBeNull()
+  })
+
   it('shows generated images and their download link in the shared Markdown detail body', () => {
     const url = '/api/v1/files/generated-1/content'
     const block = { ...result('generate_image', null), content: [{ type: 'text' as const, text: `![Generated diagram](${url})\n\n[Download image](${url}?attachment=true)` }] }

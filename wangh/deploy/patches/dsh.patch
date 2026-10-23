@@ -481,6 +481,30 @@ index b9f37c1382..c683093e07 100644
      .waitFor({ timeout: 15_000 })
  }
  
+diff --git a/apps/web/tests/tool-details.e2e.ts b/apps/web/tests/tool-details.e2e.ts
+index 3ada042ef2..4e1e0f020f 100644
+--- a/apps/web/tests/tool-details.e2e.ts
++++ b/apps/web/tests/tool-details.e2e.ts
+@@ -103,6 +103,19 @@ describe.skipIf(MODE === 'record')('web e2e: compact Tool details', () => {
+     expect(tripwire.warnings).toEqual([])
+   }, 60_000)
+ 
++  it('shows recorded subagent activity with its result time', async () => {
++    const agentLists = page.locator('[data-tool="list_agents"]')
++    expect(await agentLists.count()).toBe(2)
++    for (const row of await agentLists.all()) {
++      const collapsed = row.getByRole('button', { expanded: false }).first()
++      if (await collapsed.count() > 0) await collapsed.click()
++      expect(await row.getByText(/^Status at call time · Sep 10, 2026, .* GMT\+8$/u).count()).toBe(1)
++    }
++    expect(await agentLists.getByText('Inactive', { exact: true }).getAttribute('data-tone')).toBe('neutral')
++    expect(tripwire.pageErrors).toEqual([])
++    expect(tripwire.warnings).toEqual([])
++  })
++
+   it('keeps the snapshot inventory closed', async () => {
+     await assertFixtureInventory(SNAPSHOT_DIR, ['session.v3.jsonl', 'ui.expected.md'])
+   })
 diff --git a/apps/web/tsconfig.json b/apps/web/tsconfig.json
 index 5b5e00638b..329a44c556 100644
 --- a/apps/web/tsconfig.json
@@ -30908,13 +30932,13 @@ index c1bfdd0c4d..59105a5a52 100644
      time: end.event.time,
 diff --git a/packages/client/ui-chat/src/client/embedded-message-edit.ts b/packages/client/ui-chat/src/client/embedded-message-edit.ts
 new file mode 100644
-index 0000000000..6e3715a5a0
+index 0000000000..1f5ca05884
 --- /dev/null
 +++ b/packages/client/ui-chat/src/client/embedded-message-edit.ts
-@@ -0,0 +1,53 @@
+@@ -0,0 +1,57 @@
 +/** Reuse WangH's owned message replacement route from the migrated Chat view. */
 +import type { SessionFace } from '@deepseek-ai/dsh-api-session-controller/client'
-+import type { ModelSelectionProjection } from '@deepseek-ai/dsh-api-session-controller/types'
++import type { ModelSelectionProjection, SessionSelectSkillsRequest, SessionSelectToolsRequest } from '@deepseek-ai/dsh-api-session-controller/types'
 +import type { ChatNode } from './contract/chat-nodes.ts'
 +
 +interface EmbeddedWindow extends Window {
@@ -30932,7 +30956,7 @@ index 0000000000..6e3715a5a0
 +  return host.__DSH_EMBEDDED__ === true && host.__DSH_READ_ONLY__ !== true
 +}
 +
-+/** Submit the current model choice with durable attachments and apply the returned binding. */
++/** Submit current model and capability choices with durable attachments and apply the returned binding. */
 +export async function editEmbeddedMessage(session: SessionFace, message: ChatNode<'user'>['data'], failed: string): Promise<void> {
 +  const host = window as EmbeddedWindow
 +  if (!canEditEmbeddedMessage() || host.__DSH_SESSION_ID__ !== session.sessionId) throw new Error(failed)
@@ -30944,12 +30968,16 @@ index 0000000000..6e3715a5a0
 +  })
 +  const models = session.projections.faceOf('modelSelection').getSnapshot() as ModelSelectionProjection | undefined
 +  const selection = models?.next ?? models?.lastUsed
++  const enabledTools = session.projections.faceOf('enabledTools').getSnapshot() as Omit<SessionSelectToolsRequest, 'sessionId'> | null | undefined
++  const enabledSkills = session.projections.faceOf('enabledSkills').getSnapshot() as Omit<SessionSelectSkillsRequest, 'sessionId'> | null | undefined
 +  if (host.__DSH_SESSION_ID__ !== session.sessionId || host.__DSH_BASE_PATH__ !== basePath) return
 +  const response = await fetch(`${basePath}/_wangh/edit`, {
 +    method: 'POST', credentials: 'same-origin', headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
 +    body: JSON.stringify({ sessionId: session.sessionId, beforeSeq: message.seq, requestId: crypto.randomUUID(),
 +      clientTimeZone: new Intl.DateTimeFormat().resolvedOptions().timeZone, content,
-+      ...selection == null ? {} : { selection } }),
++      ...selection == null ? {} : { selection },
++      ...enabledTools == null ? {} : { enabledTools },
++      ...enabledSkills == null ? {} : { enabledSkills } }),
 +  })
 +  if (!response.ok) throw new Error(failed)
 +  const envelope = await response.json() as { result?: { ok?: boolean; error?: { message?: string } }; workspace?: { chatId?: string; sessionId?: string; root?: string } }
@@ -32715,10 +32743,10 @@ index 310228f678..c1a56e9561 100644
        at(13, 'user/message', {
 diff --git a/packages/client/ui-chat/tests/embedded-message-edit.client.spec.ts b/packages/client/ui-chat/tests/embedded-message-edit.client.spec.ts
 new file mode 100644
-index 0000000000..4f8ece55f8
+index 0000000000..05272e0945
 --- /dev/null
 +++ b/packages/client/ui-chat/tests/embedded-message-edit.client.spec.ts
-@@ -0,0 +1,69 @@
+@@ -0,0 +1,83 @@
 +// @vitest-environment jsdom
 +import { afterEach, describe, expect, it, vi } from 'vitest'
 +import type { SessionFace } from '@deepseek-ai/dsh-api-session-controller/client'
@@ -32729,11 +32757,11 @@ index 0000000000..4f8ece55f8
 +import { editEmbeddedMessage } from '../src/client/embedded-message-edit.ts'
 +afterEach(() => { vi.unstubAllGlobals(); for (const key of ['__DSH_EMBEDDED__', '__DSH_READ_ONLY__', '__DSH_BASE_PATH__', '__DSH_SESSION_ID__', '__WANGH_WORKSPACE__']) delete (window as unknown as Record<string, unknown>)[key] })
 +const message = { seq: 7, content: [{ type: 'image', attachment: { attachmentId: 'image-1' } }, { type: 'text', text: 'Revised' }] } as unknown as ChatNode<'user'>['data']
-+function setup(next?: ModelSelection) {
++function setup(next?: ModelSelection, capabilities: { enabledTools?: unknown; enabledSkills?: unknown } = {}) {
 + Object.assign(window, { __DSH_EMBEDDED__: true, __DSH_BASE_PATH__: '/api/v1/wanglab/dsh/chats/chat-1', __DSH_SESSION_ID__: 'session-1', __WANGH_WORKSPACE__: { chatId: 'chat-1' } })
-+ return { sessionId: 'session-1', projections: { faceOf: () => ({ getSnapshot: () => ({
++ return { sessionId: 'session-1', projections: { faceOf: (key: string) => ({ getSnapshot: () => key === 'modelSelection' ? {
 +   lastUsed: { provider: 'openai', model: 'previous-model', reasoningEffort: 'low' }, next,
-+ }) }) }, readAttachment: vi.fn(async () => ({ ok: true, value: { data: new Uint8Array([1, 2, 3]), attachment: { mediaType: 'image/png', name: 'test.png' } } })) } as unknown as SessionFace
++ } : capabilities[key as keyof typeof capabilities] }) }, readAttachment: vi.fn(async () => ({ ok: true, value: { data: new Uint8Array([1, 2, 3]), attachment: { mediaType: 'image/png', name: 'test.png' } } })) } as unknown as SessionFace
 +}
 +describe('embedded message edit route', () => {
 + it.each([
@@ -32757,6 +32785,20 @@ index 0000000000..4f8ece55f8
 +  expect(session.readAttachment).not.toHaveBeenCalled()
 +  expect(fetch).toHaveBeenCalledTimes(1)
 +  expect(JSON.parse(String(fetch.mock.calls[0]![1]?.body))).toMatchObject({ content: [file, { type: 'text', text: 'Revised' }] })
++ })
++ it('submits current tool and skill selections with the edit, preserving explicit empty and disabled values', async () => {
++  const capabilities = {
++   enabledTools: { tools: ['read', 'web_search'], subagentsEnabled: false },
++   enabledSkills: { skills: [] },
++  }
++  const session = setup(undefined, capabilities)
++  const fetch = vi.fn<typeof globalThis.fetch>(async () => new Response(JSON.stringify({ result: { ok: true }, workspace: { chatId: 'chat-1', sessionId: 'session-2', root: '/workspace' } })))
++  vi.stubGlobal('fetch', fetch)
++  await editEmbeddedMessage(session, message, 'Failed')
++  expect(JSON.parse(String(fetch.mock.calls[0]![1]?.body))).toMatchObject({
++   enabledTools: capabilities.enabledTools,
++   enabledSkills: capabilities.enabledSkills,
++  })
 + })
 + it('does not submit an image edit from a stale session', async () => {
 +  const session = setup()
@@ -34369,7 +34411,7 @@ index f42b3a42be..e953d60bed 100644
    })
  }
 diff --git a/packages/client/ui-conversation/src/client/locales.ts b/packages/client/ui-conversation/src/client/locales.ts
-index 5f978ed0c8..98c48efa2a 100644
+index 5f978ed0c8..f41b10ac2a 100644
 --- a/packages/client/ui-conversation/src/client/locales.ts
 +++ b/packages/client/ui-conversation/src/client/locales.ts
 @@ -9,31 +9,89 @@ const PLAN_NEXT_ACTION_EN = 'describe your task to generate plan'
@@ -34500,7 +34542,24 @@ index 5f978ed0c8..98c48efa2a 100644
    'tool.title.ralph': '运行循环工作流',
    'tool.title.readEvent': '读取事件',
    'tool.title.searchEvents': '搜索事件',
-@@ -265,6 +331,7 @@ export const zh = {
+@@ -186,7 +252,7 @@ export const zh = {
+   'detail.status.running': '运行中',
+   'detail.status.idle': '空闲',
+   'detail.status.ready': '就绪',
+-  'detail.status.inactive': '未运行',
++  'detail.status.inactive': '空闲',
+   'detail.status.provisioning': '准备中',
+   'detail.status.failed': '失败',
+   'detail.status.completed': '已完成',
+@@ -246,6 +312,7 @@ export const zh = {
+   'detail.field.target': '目标事件',
+   'detail.field.surface': '记录状态',
+   'detail.agents.count': '{count} 个智能体',
++  'detail.agents.recordedAt': '调用时状态 · {time}',
+   'detail.jobs.count': '{count} 个后台任务',
+   'detail.terminals.count': '{count} 个终端',
+   'detail.tasks.count': '{count} 个团队任务',
+@@ -265,6 +332,7 @@ export const zh = {
    'detail.wait.timeout': '等待超时',
    'detail.wait.changed': '检测到变化',
    'detail.agent.reply': '智能体回复',
@@ -34508,7 +34567,7 @@ index 5f978ed0c8..98c48efa2a 100644
    'detail.models.title': '可用模型',
    'detail.output.lines': '第 {begin}–{end} 行，共 {total} 行',
    'detail.output.truncated': '输出已截断',
-@@ -385,31 +452,89 @@ export type ConversationKey = keyof typeof zh
+@@ -385,31 +453,89 @@ export type ConversationKey = keyof typeof zh
  
  /** English dictionary, checked complete against the zh key set. */
  export const en = {
@@ -34602,7 +34661,7 @@ index 5f978ed0c8..98c48efa2a 100644
    'attachment.dropBlocked': 'Files and images cannot be added right now',
    'attachment.directoryDesktopOnly': 'Folders can only be added in the desktop app; add individual files in the browser',
    'attachment.pathUnavailable': 'Could not obtain the folder path; drag it in again',
-@@ -440,17 +565,24 @@ export const en = {
+@@ -440,17 +566,24 @@ export const en = {
    'file.stillUploading': 'Files are still uploading; send after they finish',
    'file.sessionUnavailable': 'Session unavailable; files cannot be uploaded',
    'file.notStaged': 'The file has not finished uploading; re-add it and try again',
@@ -34628,7 +34687,7 @@ index 5f978ed0c8..98c48efa2a 100644
    'hero.preview': 'Preview',
    'hero.chooseWorkspace': 'Choose workspace',
    'session.hierarchy': 'Session hierarchy',
-@@ -523,6 +655,7 @@ export const en = {
+@@ -523,6 +656,7 @@ export const en = {
    'tool.title.queryRuntime': 'Query runtime',
    'tool.title.inspectPlugins': 'Inspect plugins',
    'tool.title.workflow': 'Run workflow',
@@ -34636,7 +34695,15 @@ index 5f978ed0c8..98c48efa2a 100644
    'tool.title.ralph': 'Run ralph loop',
    'tool.title.readEvent': 'Read event',
    'tool.title.searchEvents': 'Search events',
-@@ -641,6 +774,7 @@ export const en = {
+@@ -622,6 +756,7 @@ export const en = {
+   'detail.field.target': 'Target event',
+   'detail.field.surface': 'Record status',
+   'detail.agents.count': '{count} agents',
++  'detail.agents.recordedAt': 'Status at call time · {time}',
+   'detail.jobs.count': '{count} background jobs',
+   'detail.terminals.count': '{count} terminals',
+   'detail.tasks.count': '{count} team tasks',
+@@ -641,6 +776,7 @@ export const en = {
    'detail.wait.timeout': 'Wait timed out',
    'detail.wait.changed': 'Change detected',
    'detail.agent.reply': 'Agent response',
@@ -57310,7 +57377,7 @@ index 0000000000..cc2db50fdc
 +  .compareForm { grid-template-columns: minmax(0, 1fr); }
 +}
 diff --git a/packages/client/ui-sidebar-files/src/client/FilesBody.module.css b/packages/client/ui-sidebar-files/src/client/FilesBody.module.css
-index 4569973ccc..84b2d5412a 100644
+index 4569973ccc..3facd9602c 100644
 --- a/packages/client/ui-sidebar-files/src/client/FilesBody.module.css
 +++ b/packages/client/ui-sidebar-files/src/client/FilesBody.module.css
 @@ -2,6 +2,7 @@
@@ -57347,7 +57414,7 @@ index 4569973ccc..84b2d5412a 100644
  .level {
    margin: 0;
    padding: 0;
-@@ -63,6 +69,7 @@
+@@ -63,10 +69,24 @@
  }
  
  .item {
@@ -57355,7 +57422,24 @@ index 4569973ccc..84b2d5412a 100644
    margin: 0;
    padding: 0;
  }
-@@ -171,8 +178,17 @@
+ 
++.selectedItem > .row { background: var(--dsw-alias-interactive-bg-active); }
++.selectEntry {
++  position: absolute;
++  z-index: 1;
++  left: 3px;
++  top: calc((1lh - 4px) / 2);
++  width: 14px;
++  height: 14px;
++  margin: 0;
++  accent-color: var(--dsw-alias-state-business-primary);
++}
++.item:has(> .selectEntry) > .row { padding-left: 24px; }
++
+ .row {
+   display: flex;
+   gap: 6px;
+@@ -171,8 +191,41 @@
    background: var(--dsw-alias-interactive-bg-hover);
  }
  
@@ -57374,11 +57458,35 @@ index 4569973ccc..84b2d5412a 100644
 +.referenceTool { right: 30px; font-size: 14px; }
 +.item:focus-within > .entryTool { opacity: 1; }
 +.item:has(> .referenceTool) > .row { padding-right: 60px; }
++
++.selectionBar {
++  position: sticky;
++  bottom: 0;
++  z-index: 1;
++  display: flex;
++  align-items: center;
++  justify-content: space-between;
++  flex-wrap: wrap;
++  gap: 6px;
++  margin-top: 6px;
++  padding: 6px 8px;
++  border-radius: var(--dsw-radius-md);
++  background: var(--dsw-alias-bg-layer-2);
++  --dsh-scrollbar-thumb: var(--dsw-alias-scrollbar-bg-l2);
++  --dsh-scrollbar-thumb-hover: var(--dsw-alias-scrollbar-hover-l2);
++}
++.selectionCount { color: var(--dsw-alias-label-secondary); font-size: 12px; }
++.selectAll { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; cursor: pointer; }
++.selectAll input { margin: 0; accent-color: var(--dsw-alias-state-business-primary); }
++.selectionActions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
++.selectionActions button { display: inline-flex; align-items: center; gap: 6px; }
++.selectionActions svg { width: 14px; height: 14px; }
++.batchError { margin: 0 0 6px; color: var(--dsw-alias-state-error-primary); font-size: 12px; overflow-wrap: anywhere; }
 diff --git a/packages/client/ui-sidebar-files/src/client/FilesBody.tsx b/packages/client/ui-sidebar-files/src/client/FilesBody.tsx
-index 2aa024b649..f38562e862 100644
+index 2aa024b649..2b0bdd2dd9 100644
 --- a/packages/client/ui-sidebar-files/src/client/FilesBody.tsx
 +++ b/packages/client/ui-sidebar-files/src/client/FilesBody.tsx
-@@ -8,23 +8,28 @@
+@@ -8,23 +8,31 @@
   * anything else is shown but refuses to open. The header uses the shared
   * PathLabel for the root, followed by reload and workspace directory actions.
   */
@@ -57396,6 +57504,7 @@ index 2aa024b649..f38562e862 100644
 -  IconPauseOutlineRegular, IconPlayOutlineRegular, PathLabel,
 +  FileTypeIcon, IconFolderCloseRegular, IconFolderOpenRegular, IconRefreshOutlineRegular, Tooltip, Toast, classifyFileType,
 +  StateDot, IconEllipsisOutlineRegular, IconPauseOutlineRegular, IconPlayOutlineRegular, IconDiffOutlineRegular, PathLabel,
++  Button, Modal, IconTrashOutlineRegular,
  } from '@deepseek-ai/dsh-client-ui-primitives'
  import { fileAddressFor } from '@deepseek-ai/dsh-util-workspace-path'
  import type { WorkspaceDirectoryEntry } from '@deepseek-ai/dsh-api-workspace-files/types'
@@ -57409,10 +57518,12 @@ index 2aa024b649..f38562e862 100644
 +import type { FileChangesInjected } from './FileChangesMenu.tsx'
 +import { WorkspaceActions } from './WorkspaceActions.tsx'
 +import type { EntrySelection } from './WorkspaceActions.tsx'
++import { trashWorkspaceEntries } from './workspace-batch.ts'
++import type { WorkspaceTrashEntry } from './workspace-batch.ts'
  import css from './FilesBody.module.css'
  
  /** The body's composed props: the tab it draws, its store, its face, and its copy. */
-@@ -33,6 +38,8 @@ export type FilesBodyProps =
+@@ -33,6 +41,8 @@ export type FilesBodyProps =
    & PropsRenderSlots<'sidebar.right.tab.files.actions'>
    & PropsStore<ReturnType<typeof createFilesStore>>
    & FilesInjected
@@ -57421,21 +57532,49 @@ index 2aa024b649..f38562e862 100644
    & PropsLocale<'sidebarFiles'>
  
  /** Natural, case-insensitive name order, so `file2` precedes `file10`. */
-@@ -71,6 +78,8 @@ export function failureLine(t: TranslateNS<'sidebarFiles'>, failure: RemoteFailu
+@@ -71,34 +81,89 @@ export function failureLine(t: TranslateNS<'sidebarFiles'>, failure: RemoteFailu
  
  /** What every level shares: the tab's tree and the two gestures. */
  interface TreeContext {
 +  readonly onReference: (path: string, directory: boolean, label: string) => void
 +  readonly onManage?: (selection: EntrySelection) => void
++  readonly onSelect: (entry: WorkspaceTrashEntry, mode: 'toggle' | 'range') => void
++  readonly selection: ReadonlyMap<string, WorkspaceTrashEntry>
++  readonly selectionEnabled: boolean
++  readonly selectionBusy: boolean
    readonly state: FilesTabState
    readonly onToggle: (parent: string, path: string) => void
    readonly onOpen: (path: string) => void
-@@ -79,7 +88,19 @@ interface TreeContext {
+   readonly t: TranslateNS<'sidebarFiles'>
+ }
  
++/** Flatten only currently expanded, successfully listed rows for Shift selection. */
++function visibleSelectableEntries(state: FilesTabState): WorkspaceTrashEntry[] {
++  const rows: WorkspaceTrashEntry[] = []
++  const visit = (parent: string): void => {
++    const level = state.levels[parent]
++    if (level?.kind !== 'ready') return
++    for (const entry of orderEntries(level.level.entries)) {
++      if (entry.type !== 'file' && entry.type !== 'directory') continue
++      const path = entryPath(state.root, parent, entry)
++      rows.push({ path, name: entry.name, shared: entry.shared === true, directory: entry.type === 'directory' })
++      if (entry.type === 'directory' && state.expanded.includes(path)) visit(path)
++    }
++  }
++  visit(state.root)
++  return rows
++}
++
  /** One entry's row, and its children when it is an expanded directory. */
  function Entry({ parent, entry, tree }: { parent: string; entry: WorkspaceDirectoryEntry; tree: TreeContext }): ReactNode {
 -  const path = childPath(parent, entry.name)
 +  const path = entryPath(tree.state.root, parent, entry)
++  const selectable: WorkspaceTrashEntry = { path, name: entry.name, shared: entry.shared === true, directory: entry.type === 'directory' }
++  const selected = tree.selection.has(path)
++  const selection = tree.selectionEnabled ? <input type="checkbox" className={css.selectEntry}
++    aria-label={`${tree.t('file.select')}: ${entry.name}`} checked={selected} disabled={selectable.shared || tree.selectionBusy}
++    onClick={event => { event.stopPropagation() }}
++    onChange={event => { event.stopPropagation(); if (!selectable.shared) tree.onSelect(selectable, 'toggle') }} /> : null
 +  const reference = <Tooltip label={tree.t('file.reference')} side="top"><button type="button" className={clsx(css.entryTool, css.referenceTool)}
 +    aria-label={`${tree.t('file.reference')}: ${entry.name}`} onMouseDown={(event) => { event.preventDefault() }}
 +    onClick={() => { tree.onReference(entry.absolute_path ?? path, entry.type === 'directory', entry.name) }}>@</button></Tooltip>
@@ -57451,7 +57590,15 @@ index 2aa024b649..f38562e862 100644
    if (entry.type === 'directory') {
      const expanded = tree.state.expanded.includes(path)
      return (
-@@ -88,6 +109,8 @@ function Entry({ parent, entry, tree }: { parent: string; entry: WorkspaceDirect
+-      <li className={css.item} data-files-entry="directory" data-files-path={path}>
+-        <button type="button" className={css.row} aria-expanded={expanded} onClick={() => { tree.onToggle(parent, path) }}>
++      <li className={clsx(css.item, selected && css.selectedItem)} data-files-entry="directory" data-files-path={path}>
++        {selection}
++        <button type="button" className={css.row} aria-expanded={expanded} onClick={event => {
++          if (tree.selectionEnabled && !selectable.shared && (event.ctrlKey || event.metaKey)) { tree.onSelect(selectable, 'toggle'); return }
++          if (tree.selectionEnabled && !selectable.shared && event.shiftKey) { tree.onSelect(selectable, 'range'); return }
++          tree.onToggle(parent, path)
++        }}>
            {expanded ? <IconFolderOpenRegular className={css.icon} /> : <IconFolderCloseRegular className={css.icon} />}
            <span className={css.name}>{entry.name}</span>
          </button>
@@ -57460,7 +57607,18 @@ index 2aa024b649..f38562e862 100644
          {expanded && <ul className={css.level}><Level path={path} tree={tree} /></ul>}
        </li>
      )
-@@ -99,6 +122,8 @@ function Entry({ parent, entry, tree }: { parent: string; entry: WorkspaceDirect
+   }
+   if (entry.type === 'file') {
+     return (
+-      <li className={css.item} data-files-entry="file" data-files-path={path}>
+-        <button type="button" className={css.row} onClick={() => { tree.onOpen(path) }}>
++      <li className={clsx(css.item, selected && css.selectedItem)} data-files-entry="file" data-files-path={path}>
++        {selection}
++        <button type="button" className={css.row} onClick={event => {
++          if (tree.selectionEnabled && !selectable.shared && (event.ctrlKey || event.metaKey)) { tree.onSelect(selectable, 'toggle'); return }
++          if (tree.selectionEnabled && !selectable.shared && event.shiftKey) { tree.onSelect(selectable, 'range'); return }
++          tree.onOpen(path)
++        }}>
            <FileTypeIcon kind={classifyFileType(entry.name)} size={16} className={css.fileIcon} />
            <span className={css.name}>{entry.name}</span>
          </button>
@@ -57469,7 +57627,7 @@ index 2aa024b649..f38562e862 100644
        </li>
      )
    }
-@@ -120,7 +145,7 @@ function Level({ path, tree }: { path: string; tree: TreeContext }): ReactNode {
+@@ -120,7 +185,7 @@ function Level({ path, tree }: { path: string; tree: TreeContext }): ReactNode {
    }
    if (level.kind === 'failed') {
      return (
@@ -57478,7 +57636,7 @@ index 2aa024b649..f38562e862 100644
          {failureLine(t, level.failure)}
        </li>
      )
-@@ -128,9 +153,9 @@ function Level({ path, tree }: { path: string; tree: TreeContext }): ReactNode {
+@@ -128,9 +193,9 @@ function Level({ path, tree }: { path: string; tree: TreeContext }): ReactNode {
    const entries = orderEntries(level.level.entries)
    return (
      <>
@@ -57490,7 +57648,7 @@ index 2aa024b649..f38562e862 100644
        {level.level.truncated && <li className={css.note} data-files-row="truncated">{t('truncated')}</li>}
      </>
    )
-@@ -139,13 +164,35 @@ function Level({ path, tree }: { path: string; tree: TreeContext }): ReactNode {
+@@ -139,13 +204,48 @@ function Level({ path, tree }: { path: string; tree: TreeContext }): ReactNode {
  /** The file tree's body: the workspace root and whatever the reader has opened under it. */
  export function FilesBody({
    useTabInfo, sessionId, useSessions, useStore, actions,
@@ -57503,6 +57661,12 @@ index 2aa024b649..f38562e862 100644
 +  const [failureToast, setFailureToast] = useState<{ text: string; sequence: number }>()
 +  const [referenceError, setReferenceError] = useState<string>()
 +  const [selectedEntry, setSelectedEntry] = useState<EntrySelection>()
++  const [selectedEntries, setSelectedEntries] = useState<Map<string, WorkspaceTrashEntry>>(() => new Map())
++  const [confirmTrash, setConfirmTrash] = useState<WorkspaceTrashEntry[]>()
++  const [trashing, setTrashing] = useState(false)
++  const [batchError, setBatchError] = useState<string>()
++  const selectionAnchor = useRef<string | undefined>(undefined)
++  const batchAbort = useRef<AbortController | undefined>(undefined)
 +  const [changesOpen, setChangesOpen] = useState(false)
 +  const acceptDrop = useRef<((transfer: DataTransfer) => void) | undefined>(undefined)
 +  const bindDrop = useCallback((accept: ((transfer: DataTransfer) => void) | undefined) => { acceptDrop.current = accept }, [])
@@ -57516,7 +57680,14 @@ index 2aa024b649..f38562e862 100644
 +  const scope = workspaceLabel?.scope
    const cwd = useSessions(sessions => sessions.byId[sessionId]?.cwd)
    const state = useStore(store => store.byTab[tab.id])
-+  useEffect(() => { setSelectedEntry(undefined); setChangesOpen(false) }, [tab.id, sessionId, scope])
++  useEffect(() => {
++    batchAbort.current?.abort()
++    batchAbort.current = undefined
++    selectionAnchor.current = undefined
++    setSelectedEntries(new Map()); setConfirmTrash(undefined); setTrashing(false); setBatchError(undefined)
++    setSelectedEntry(undefined); setChangesOpen(false)
++  }, [tab.id, sessionId, scope, state?.root])
++  useEffect(() => () => { batchAbort.current?.abort() }, [])
 +  useEffect(() => {
 +    const failures = Object.values(state?.levels ?? {}).flatMap(level => level.kind === 'loading' || level.failure === undefined ? [] : [level.failure])
 +    for (const failure of failures) {
@@ -57528,7 +57699,7 @@ index 2aa024b649..f38562e862 100644
    const bodyRef = useRef<HTMLDivElement>(null)
    const scrollTopRef = useRef(0)
    // Come back where the reader was: loaded levels outlive the body in the
-@@ -168,9 +215,9 @@ export function FilesBody({
+@@ -168,9 +268,9 @@ export function FilesBody({
    useEffect(() => {
      // A bucket gone because the record aborted must not be re-seeded by a
      // component that has not unmounted yet.
@@ -57541,7 +57712,7 @@ index 2aa024b649..f38562e862 100644
  
    if (cwd === undefined) {
      return (
-@@ -181,19 +228,32 @@ export function FilesBody({
+@@ -181,19 +281,84 @@ export function FilesBody({
    }
    if (state === undefined) return null
    const tree: TreeContext = {
@@ -57551,6 +57722,34 @@ index 2aa024b649..f38562e862 100644
 +      setReferenceError(inserted ? undefined : t('file.referenceUnavailable'))
 +    },
 +    ...(management === undefined ? {} : { onManage: setSelectedEntry }),
++    selection: selectedEntries,
++    selectionEnabled: management !== undefined,
++    selectionBusy: trashing,
++    onSelect: (entry, mode) => {
++      if (entry.shared || management === undefined || trashing) return
++      setBatchError(undefined)
++      setSelectedEntries(current => {
++        const next = new Map(current)
++        if (mode === 'toggle') {
++          if (next.has(entry.path)) next.delete(entry.path)
++          else next.set(entry.path, entry)
++        } else {
++          const rows = visibleSelectableEntries(state)
++          const anchor = selectionAnchor.current
++          const from = anchor === undefined ? -1 : rows.findIndex(row => row.path === anchor)
++          const to = rows.findIndex(row => row.path === entry.path)
++          if (from < 0 || to < 0) {
++            if (next.has(entry.path)) next.delete(entry.path)
++            else next.set(entry.path, entry)
++            selectionAnchor.current = entry.path
++          } else {
++            for (const row of rows.slice(Math.min(from, to), Math.max(from, to) + 1)) if (!row.shared) next.set(row.path, row)
++          }
++        }
++        if (mode === 'toggle') selectionAnchor.current = entry.path
++        return next
++      })
++    },
      state,
      onToggle: (parent, path) => { toggle(tab.id, parent, path, state.expanded, signal) },
      // Every row is under the tree's root, so its address is session-relative.
@@ -57564,6 +57763,30 @@ index 2aa024b649..f38562e862 100644
    const reload = (): void => {
      refresh(tab.id)
 +    if (changesOpen) management?.listChanges?.()
++  }
++  const entries = [...selectedEntries.values()]
++  const visibleEntries = visibleSelectableEntries(state).filter(entry => !entry.shared)
++  const allVisibleSelected = visibleEntries.length > 0 && visibleEntries.every(entry => selectedEntries.has(entry.path))
++  const batchSelection = entries.filter(entry => !entries.some(parent => parent.directory && parent.path !== entry.path && entry.path.startsWith(`${parent.path}/`)))
++  const trashSelected = async (): Promise<void> => {
++    const armed = confirmTrash
++    if (!management || !armed?.length || batchAbort.current !== undefined) return
++    const controller = new AbortController()
++    batchAbort.current = controller
++    setTrashing(true); setBatchError(undefined)
++    const results = await trashWorkspaceEntries(armed, management, controller.signal, 3)
++    if (controller.signal.aborted) return
++    batchAbort.current = undefined
++    setTrashing(false); setConfirmTrash(undefined)
++    const failed = results.filter(result => !result.ok)
++    const removed = new Set(results.filter(result => result.ok).map(result => result.entry.path))
++    setSelectedEntries(current => new Map([...current].filter(([path]) => !removed.has(path)
++      && !results.some(result => result.ok && result.entry.directory && path.startsWith(`${result.entry.path}/`)))))
++    if (removed.size > 0) reload()
++    if (failed.length > 0) setBatchError(t('file.batchTrashFailed', {
++      failed: failed.length, total: armed.length,
++      message: failed[0]?.error instanceof Error ? failed[0].error.message : t('file.failed'),
++    }))
    }
    return (
 -    <div className={css.root} data-files-state="tree" data-files-root={state.root}>
@@ -57576,7 +57799,7 @@ index 2aa024b649..f38562e862 100644
          <span hidden>
            <button type="button" className={css.tool} aria-label={t('autoRefresh')}
              aria-pressed={state.autoRefresh} data-files-auto-refresh
-@@ -209,23 +269,39 @@ export function FilesBody({
+@@ -209,23 +374,63 @@ export function FilesBody({
              aria-label={t('reload')}
              aria-keyshortcuts={tab.refreshShortcut?.aria}
              data-files-reload
@@ -57608,8 +57831,32 @@ index 2aa024b649..f38562e862 100644
          data-files-body
          onScroll={(event) => { scrollTopRef.current = event.currentTarget.scrollTop }}
        >
++        {batchError !== undefined && <p className={css.batchError} role="alert">{batchError}</p>}
          <ul className={css.level}><Level path={state.root} tree={tree} /></ul>
++        {management !== undefined && visibleEntries.length > 0 && <div className={css.selectionBar} role="toolbar" aria-label={t('file.selection')}>
++          <label className={css.selectAll}>
++            <input type="checkbox" checked={allVisibleSelected} disabled={trashing}
++              onChange={event => { selectionAnchor.current = undefined; setSelectedEntries(event.target.checked
++                ? new Map(visibleEntries.map(entry => [entry.path, entry])) : new Map()) }} />
++            <span>{t('file.selectAll')}</span>
++          </label>
++          <span className={css.selectionActions}>
++            {batchSelection.length > 0 && <span className={css.selectionCount}>{t('file.selectedCount', { count: batchSelection.length })}</span>}
++            <Button variant="primary" disabled={trashing || batchSelection.length === 0} onClick={() => { setConfirmTrash([...batchSelection]) }}>
++              <IconTrashOutlineRegular />{t('file.trashSelected')}
++            </Button>
++          </span>
++        </div>}
        </div>
++      <Modal open={confirmTrash !== undefined} title={t('file.trashSelected')} closeLabel={t('file.cancel')}
++        onClose={() => { if (!trashing) setConfirmTrash(undefined) }} footer={<>
++          <Button variant="outline" disabled={trashing} onClick={() => { setConfirmTrash(undefined) }}>{t('file.cancel')}</Button>
++          <Button variant="primary" disabled={trashing} onClick={() => { void trashSelected() }}>
++            {trashing ? t('file.movingToTrash') : t('file.confirm')}
++          </Button>
++        </>}>
++        <p>{t('file.trashSelectedConfirm', { count: confirmTrash?.length ?? 0 })}</p>
++      </Modal>
 +      {changesOpen && tab.visible && management !== undefined && <FileChangesMenu
 +        useFileChanges={useFileChanges} compareFiles={management.compare} state={state}
 +        embedded={workspaceLabels.embedded} workspace={workspaceLabel?.root === state.root ? workspaceLabel : undefined}
@@ -58755,10 +59002,10 @@ index fb2ab7ad43..da20bd0f29 100644
    )), 'ui-sidebar-files: files tab title')
  }
 diff --git a/packages/client/ui-sidebar-files/src/client/locales.ts b/packages/client/ui-sidebar-files/src/client/locales.ts
-index ea4b6eeaec..1ee7a760d3 100644
+index ea4b6eeaec..74b970ff46 100644
 --- a/packages/client/ui-sidebar-files/src/client/locales.ts
 +++ b/packages/client/ui-sidebar-files/src/client/locales.ts
-@@ -20,7 +20,68 @@ declare module '@deepseek-ai/dsh-client-ui-slots' {
+@@ -20,7 +20,76 @@ declare module '@deepseek-ai/dsh-client-ui-slots' {
  
  /** Simplified Chinese dictionary and key-set source of truth. */
  export const zh = {
@@ -58813,6 +59060,14 @@ index ea4b6eeaec..1ee7a760d3 100644
 +  'file.name': '名称',
 +  'file.invalidName': '请输入有效的相对路径',
 +  'file.trashConfirm': '将 {name} 移入回收站？',
++  'file.select': '选择',
++  'file.selection': '文件选择',
++  'file.selectAll': '全选',
++  'file.selectedCount': '已选择 {count} 项',
++  'file.trashSelected': '移入回收站',
++  'file.trashSelectedConfirm': '将选中的 {count} 项移入回收站？',
++  'file.movingToTrash': '正在移入回收站…',
++  'file.batchTrashFailed': '{total} 项中有 {failed} 项未能移入回收站：{message}',
 +  'file.remaining': '剩余容量：{size}',
 +  'file.workspaceTooLarge': '单个文件不能超过 512 MB',
 +  'file.workspaceChanged': '工作区已变更，请重新选择',
@@ -58827,7 +59082,7 @@ index ea4b6eeaec..1ee7a760d3 100644
    'type.label': '文件',
    'guide.title': '工作区文件',
    'guide.description': '浏览会话工作区的文件',
-@@ -44,7 +105,68 @@ export type SidebarFilesKey = keyof typeof zh
+@@ -44,7 +113,76 @@ export type SidebarFilesKey = keyof typeof zh
  
  /** English dictionary, checked against the Chinese key set. */
  export const en = {
@@ -58882,6 +59137,14 @@ index ea4b6eeaec..1ee7a760d3 100644
 +  'file.name': 'Name',
 +  'file.invalidName': 'Enter a valid relative path',
 +  'file.trashConfirm': 'Move {name} to trash?',
++  'file.select': 'Select',
++  'file.selection': 'File selection',
++  'file.selectAll': 'Select all',
++  'file.selectedCount': '{count} selected',
++  'file.trashSelected': 'Move to trash',
++  'file.trashSelectedConfirm': 'Move the {count} selected items to trash?',
++  'file.movingToTrash': 'Moving to trash…',
++  'file.batchTrashFailed': '{failed} of {total} items could not be moved to trash: {message}',
 +  'file.remaining': 'Available storage: {size}',
 +  'file.workspaceTooLarge': 'Each file must be 512 MB or smaller',
 +  'file.workspaceChanged': 'Workspace changed. Select the destination again',
@@ -59148,6 +59411,51 @@ index 0000000000..e83277b103
 +    busy: rows.some(row => row.phase === 'pending' || row.phase === 'uploading'),
 +    isBusy, count,
 +  }
++}
+diff --git a/packages/client/ui-sidebar-files/src/client/workspace-batch.ts b/packages/client/ui-sidebar-files/src/client/workspace-batch.ts
+new file mode 100644
+index 0000000000..46e3d65b80
+--- /dev/null
++++ b/packages/client/ui-sidebar-files/src/client/workspace-batch.ts
+@@ -0,0 +1,39 @@
++import type { WorkspaceOperations } from './workspace-ops.ts'
++
++export interface WorkspaceTrashEntry {
++  path: string
++  name: string
++  shared?: boolean
++  directory: boolean
++}
++
++export interface WorkspaceTrashResult {
++  entry: WorkspaceTrashEntry
++  ok: boolean
++  error?: unknown
++}
++
++/** Move selected entries to the existing recycle-bin route with bounded requests. */
++export async function trashWorkspaceEntries(
++  entries: readonly WorkspaceTrashEntry[], operations: Pick<WorkspaceOperations, 'change'>, signal: AbortSignal, concurrency = 3,
++): Promise<WorkspaceTrashResult[]> {
++  const results: WorkspaceTrashResult[] = new Array(entries.length)
++  let next = 0
++  const worker = async (): Promise<void> => {
++    while (!signal.aborted) {
++      const index = next++
++      if (index >= entries.length) return
++      const entry = entries[index]!
++      try {
++        await operations.change(entry.path, 'trash', '', signal)
++        if (signal.aborted) return
++        results[index] = { entry, ok: true }
++      } catch (error) {
++        if (signal.aborted) return
++        results[index] = { entry, ok: false, error }
++      }
++    }
++  }
++  await Promise.all(Array.from({ length: Math.max(1, Math.min(entries.length, Math.floor(concurrency) || 1)) }, worker))
++  return results.filter((result): result is WorkspaceTrashResult => result !== undefined)
 +}
 diff --git a/packages/client/ui-sidebar-files/src/client/workspace-labels.ts b/packages/client/ui-sidebar-files/src/client/workspace-labels.ts
 new file mode 100644
@@ -60072,7 +60380,7 @@ index 0000000000..a10f2ebd4d
 +  expect(records).toEqual([{ id: '3', time: 3, path: 'report.md', source: 'tool' }])
 +})
 diff --git a/packages/client/ui-sidebar-files/tests/files-body.client.spec.tsx b/packages/client/ui-sidebar-files/tests/files-body.client.spec.tsx
-index cee2a11f44..ed6ace230a 100644
+index cee2a11f44..fa6934c3bc 100644
 --- a/packages/client/ui-sidebar-files/tests/files-body.client.spec.tsx
 +++ b/packages/client/ui-sidebar-files/tests/files-body.client.spec.tsx
 @@ -2,6 +2,8 @@
@@ -60095,19 +60403,89 @@ index cee2a11f44..ed6ace230a 100644
  
  const ROOT_LEVEL: DirLevel = {
    entries: [
-@@ -20,7 +26,7 @@ const ROOT_LEVEL: DirLevel = {
+@@ -20,7 +26,12 @@ const ROOT_LEVEL: DirLevel = {
    truncated: false,
  }
  
 -afterEach(() => { cleanup() })
 +afterEach(() => { cleanup(); vi.unstubAllGlobals() })
++
++function fileManagement(change = vi.fn()): WorkspaceOperations {
++  return { compare: vi.fn(), binding: async () => ({ root: ROOT, uploadEnabled: true }),
++    mkdir: vi.fn(), change, upload: vi.fn(), download: () => '' }
++}
  
  /** Row labels in document order. */
  function names(root: HTMLElement): string[] {
-@@ -28,6 +34,42 @@ function names(root: HTMLElement): string[] {
+@@ -28,6 +39,107 @@ function names(root: HTMLElement): string[] {
  }
  
  describe('FilesBody', () => {
++  it('selects through checkboxes and modified clicks while ordinary clicks still preview files', async () => {
++    const { view, script, tabActions } = mountBody(ROOT, undefined, { management: fileManagement() })
++    await act(() => script.watches.ready(ROOT))
++    await act(() => script.settle({ ok: true, value: ROOT_LEVEL }))
++    const selectAll = view.getByRole('checkbox', { name: zh['file.selectAll'] }) as HTMLInputElement
++    fireEvent.click(selectAll)
++    expect(selectAll.checked).toBe(true)
++    expect(view.getAllByRole('checkbox').every(input => (input as HTMLInputElement).checked)).toBe(true)
++    fireEvent.click(selectAll)
++    expect(selectAll.checked).toBe(false)
++    expect(view.getAllByRole('checkbox').every(input => !(input as HTMLInputElement).checked)).toBe(true)
++    fireEvent.click(view.getByRole('button', { name: 'README.md' }), { ctrlKey: true })
++    expect((view.getByRole('checkbox', { name: `${zh['file.select']}: README.md` }) as HTMLInputElement).checked).toBe(true)
++    fireEvent.click(view.getByRole('button', { name: '.env' }), { shiftKey: true })
++    expect((view.getByRole('checkbox', { name: `${zh['file.select']}: .env` }) as HTMLInputElement).checked).toBe(true)
++    expect(tabActions.openResource).not.toHaveBeenCalled()
++    fireEvent.click(view.getByRole('button', { name: 'README.md' }))
++    expect(tabActions.openResource).toHaveBeenCalledWith(fileAddressFor(SESSION, ROOT, `${ROOT}/README.md`))
++    fireEvent.click(view.getByRole('checkbox', { name: `${zh['file.select']}: .env` }))
++    expect((view.getByRole('checkbox', { name: `${zh['file.select']}: .env` }) as HTMLInputElement).checked).toBe(false)
++  })
++
++  it('trashes a selected directory once, clears its selected descendants, and keeps shared rows readable', async () => {
++    const change = vi.fn().mockResolvedValue(undefined)
++    const { view, script, tabActions } = mountBody(ROOT, undefined, { management: fileManagement(change) })
++    await act(() => script.watches.ready(ROOT))
++    await act(() => script.settle({ ok: true, value: { truncated: false, entries: [
++      { name: 'src', type: 'directory' }, { name: 'shared.txt', type: 'file', shared: true },
++    ] } }))
++    fireEvent.click(view.getByRole('button', { name: 'shared.txt' }))
++    expect(tabActions.openResource).toHaveBeenCalledWith(fileAddressFor(SESSION, ROOT, `${ROOT}/shared.txt`))
++    expect((view.getByRole('checkbox', { name: `${zh['file.select']}: shared.txt` }) as HTMLInputElement).disabled).toBe(true)
++    fireEvent.click(view.getByRole('button', { name: 'src' }))
++    await act(() => script.watches.ready(`${ROOT}/src`))
++    await act(() => script.settle({ ok: true, value: { truncated: false, entries: [{ name: 'a.ts', type: 'file' }] } }))
++    fireEvent.click(view.getByRole('checkbox', { name: `${zh['file.select']}: src` }))
++    fireEvent.click(view.getByRole('checkbox', { name: `${zh['file.select']}: a.ts` }))
++    fireEvent.click(view.getByRole('button', { name: zh['file.trashSelected'] }))
++    expect(view.getByRole('dialog').textContent).toContain('1')
++    await act(async () => { fireEvent.click(view.getByRole('button', { name: zh['file.confirm'] })) })
++    expect(change).toHaveBeenCalledOnce()
++    expect(change).toHaveBeenCalledWith(`${ROOT}/src`, 'trash', '', expect.any(AbortSignal))
++    expect((view.getByRole('checkbox', { name: `${zh['file.select']}: src` }) as HTMLInputElement).checked).toBe(false)
++    expect((view.getByRole('checkbox', { name: `${zh['file.select']}: a.ts` }) as HTMLInputElement).checked).toBe(false)
++    expect((view.getByRole('button', { name: zh['file.trashSelected'] }) as HTMLButtonElement).disabled).toBe(true)
++  })
++
++  it('freezes the confirmed batch and does not repeat a request on double submission', async () => {
++    let finish!: () => void
++    const pending = new Promise<void>(resolve => { finish = resolve })
++    const change = vi.fn(() => pending)
++    const { view, script } = mountBody(ROOT, undefined, { management: fileManagement(change) })
++    await act(() => script.watches.ready(ROOT))
++    await act(() => script.settle({ ok: true, value: ROOT_LEVEL }))
++    fireEvent.click(view.getByRole('checkbox', { name: `${zh['file.select']}: README.md` }))
++    fireEvent.click(view.getByRole('button', { name: zh['file.trashSelected'] }))
++    fireEvent.click(view.getByRole('checkbox', { name: `${zh['file.select']}: .env` }))
++    const confirm = view.getByRole('button', { name: zh['file.confirm'] })
++    act(() => { fireEvent.click(confirm); fireEvent.click(confirm) })
++    expect(change).toHaveBeenCalledOnce()
++    expect(change).toHaveBeenCalledWith(`${ROOT}/README.md`, 'trash', '', expect.any(AbortSignal))
++    await act(async () => { finish(); await pending })
++    expect((view.getByRole('checkbox', { name: `${zh['file.select']}: .env` }) as HTMLInputElement).checked).toBe(true)
++  })
++
 +  it('opens changes in the Files pane, reloads records with the existing control, and returns to the same expanded tree', async () => {
 +    const changes: WorkspaceEdit[] = [{ id: 'saved', time: 1, path: './README.md', source: 'manual' }]
 +    const readChanges = vi.fn()
@@ -60147,7 +60525,7 @@ index cee2a11f44..ed6ace230a 100644
    it('displays the effective file-tree refresh accelerator', async () => {
      const { view, script } = mountBody(ROOT, { id: 'page.refresh' as never, label: 'Refresh', aliases: [],
        binding: null, keys: ['Ctrl', 'R'], aria: 'Control+R', modified: true, conflicts: [], issue: null })
-@@ -206,11 +248,12 @@ describe('FilesBody', () => {
+@@ -206,11 +318,12 @@ describe('FilesBody', () => {
      const rootStream = await act(() => script.watches.ready(ROOT))
      await act(() => script.settle({ ok: true, value: ROOT_LEVEL }))
      act(() => { fireEvent.click(view.container.querySelector(`[data-files-path="${child}"] > button`)!) })
@@ -60161,7 +60539,7 @@ index cee2a11f44..ed6ace230a 100644
      const body = view.container.querySelector('[data-files-body]')!
      fireEvent.scroll(body, { target: { scrollTop: 120 } })
  
-@@ -218,17 +261,26 @@ describe('FilesBody', () => {
+@@ -218,17 +331,26 @@ describe('FilesBody', () => {
        if (source === 'button') fireEvent.click(view.container.querySelector('[data-files-reload]')!)
        else tabActions.bindCommands.mock.calls.at(-1)![0].refresh!()
      })
@@ -60192,7 +60570,7 @@ index cee2a11f44..ed6ace230a 100644
      expect(view.container.querySelector(`[data-files-path="${child}"]`)).toBe(childRow)
      expect(body.scrollTop).toBe(120)
      expect(instance.getSnapshot().byTab[TAB]!.expanded).toEqual([ROOT, child])
-@@ -236,6 +288,30 @@ describe('FilesBody', () => {
+@@ -236,6 +358,30 @@ describe('FilesBody', () => {
      expect(view.container.querySelector('[data-files-reload]')?.getAttribute('aria-label')).toBe(zh.reload)
    })
  
@@ -60223,7 +60601,7 @@ index cee2a11f44..ed6ace230a 100644
    it('keeps the automatic control hidden and enabled by default, with manual reload independent of its setting', async () => {
      const { view, script, instance } = mountBody()
      const stream = await act(() => script.watches.ready(ROOT))
-@@ -327,3 +403,146 @@ describe('failureLine', () => {
+@@ -327,3 +473,146 @@ describe('failureLine', () => {
      expect(failureLine(t, failure)).toBe('读取失败：socket closed')
    })
  })
@@ -60594,6 +60972,61 @@ index 0000000000..559d76e01a
 +  fireEvent.click(view.getByRole('button', { name: zh['file.confirm'] }))
 +  await waitFor(() => { expect(operations.change).toHaveBeenCalledWith(path, 'rename', 'renamed.txt', expect.any(AbortSignal)) })
 +  expect(view.container.textContent).not.toContain('hash-id')
++})
+diff --git a/packages/client/ui-sidebar-files/tests/workspace-batch.client.spec.ts b/packages/client/ui-sidebar-files/tests/workspace-batch.client.spec.ts
+new file mode 100644
+index 0000000000..16a4599306
+--- /dev/null
++++ b/packages/client/ui-sidebar-files/tests/workspace-batch.client.spec.ts
+@@ -0,0 +1,49 @@
++import { describe, expect, it, vi } from 'vitest'
++import { trashWorkspaceEntries } from '../src/client/workspace-batch.ts'
++
++function deferred<T>() {
++  let resolve!: (value: T) => void
++  let reject!: (reason: unknown) => void
++  const promise = new Promise<T>((yes, no) => { resolve = yes; reject = no })
++  return { promise, resolve, reject }
++}
++
++const entries = Array.from({ length: 5 }, (_, index) => ({ path: `/work/${index}.txt`, name: `${index}.txt`, directory: false }))
++
++describe('trashWorkspaceEntries', () => {
++  it('bounds requests and reports partial failures while continuing the batch', async () => {
++    const pending = new Map<string, ReturnType<typeof deferred<void>>>()
++    let active = 0
++    let maximum = 0
++    const change = vi.fn(async (path: string) => {
++      active += 1; maximum = Math.max(maximum, active)
++      const wait = deferred<void>(); pending.set(path, wait)
++      try { await wait.promise } finally { active -= 1 }
++    })
++    const result = trashWorkspaceEntries(entries, { change }, new AbortController().signal, 2)
++    await vi.waitFor(() => expect(change).toHaveBeenCalledTimes(2))
++    pending.get(entries[0]!.path)!.resolve()
++    pending.get(entries[1]!.path)!.reject(new Error('permission denied'))
++    await vi.waitFor(() => expect(change).toHaveBeenCalledTimes(4))
++    pending.get(entries[2]!.path)!.resolve()
++    pending.get(entries[3]!.path)!.resolve()
++    await vi.waitFor(() => expect(change).toHaveBeenCalledTimes(5))
++    pending.get(entries[4]!.path)!.resolve()
++    const settled = await result
++    expect(maximum).toBe(2)
++    expect(settled.map(item => item.ok)).toEqual([true, false, true, true, true])
++    expect(settled[1]?.error).toEqual(new Error('permission denied'))
++  })
++
++  it('stops scheduling remaining entries after the scope is cancelled', async () => {
++    const controller = new AbortController()
++    const wait = deferred<void>()
++    const change = vi.fn(() => wait.promise)
++    const result = trashWorkspaceEntries(entries, { change }, controller.signal, 1)
++    await vi.waitFor(() => expect(change).toHaveBeenCalledTimes(1))
++    controller.abort()
++    wait.resolve()
++    expect(await result).toEqual([])
++    expect(change).toHaveBeenCalledTimes(1)
++  })
 +})
 diff --git a/packages/client/ui-sidebar-files/tests/workspace-labels.client.spec.ts b/packages/client/ui-sidebar-files/tests/workspace-labels.client.spec.ts
 new file mode 100644
@@ -64222,7 +64655,7 @@ index 1e68a788f4..f69b9c75e0 100644
    ],
    "exclude": [
 diff --git a/packages/client/ui-tool/README.i18n.yaml b/packages/client/ui-tool/README.i18n.yaml
-index 477a6de93d..377f94aba7 100644
+index 477a6de93d..b318d18351 100644
 --- a/packages/client/ui-tool/README.i18n.yaml
 +++ b/packages/client/ui-tool/README.i18n.yaml
 @@ -21,8 +21,8 @@
@@ -64236,8 +64669,19 @@ index 477a6de93d..377f94aba7 100644
  /deepseek-ai-dsh-client-ui-tool/understand-the-implementation:
    en: 00bc7b0c84edc603
    zh: 1cfcf5b435248a91
+@@ -30,8 +30,8 @@
+   en: 672e63b2f92e689b
+   zh: ba950ecb480325a6
+ /deepseek-ai-dsh-client-ui-tool/understand-the-implementation/cards:
+-  en: d202f30c846543d2
+-  zh: a84656956c66a574
++  en: 28c90e231c0ce1be
++  zh: df4e77f798c1e81f
+ /deepseek-ai-dsh-client-ui-tool/understand-the-implementation/declared-optional-capabilities:
+   en: c1926deb4e5f3734
+   zh: c5845f465b94a459
 diff --git a/packages/client/ui-tool/README.md b/packages/client/ui-tool/README.md
-index a9de2de2f8..8c4c2e21db 100644
+index a9de2de2f8..5dd4dde1ea 100644
 --- a/packages/client/ui-tool/README.md
 +++ b/packages/client/ui-tool/README.md
 @@ -47,6 +47,8 @@ The owner payload is `ToolCallOwnerProps`: `callId`, `toolName`, the `phase` dis
@@ -64249,8 +64693,17 @@ index a9de2de2f8..8c4c2e21db 100644
  Every registered view receives the explicit `preparing`, `start`, and `result` props declared in [the Tool slot types](src/client/contract/slots.ts). All blocks expose `name` and a lazy `args` reader; legacy `argsRaw` and result `call` fields remain available. The row model selects the title and combines any generic tool-name prefix with the available argument summary independently of lifecycle state. Tool-owned titles omit the English name. Write/edit and Bash share their component across stages. Custom renderers may retain separate preparation branches; argument-dependent components accept `StartedToolCallViewProps`.
  
  File-tool rows prefer a complete `file_path`; other generic rows, including search and unregistered tools, prefer a non-empty `description` before their variant-specific argument fallback. Read `args` during rendering or view construction: a preparing reader grows in place, and only previously observed answer changes trigger subsequent block publication.
+@@ -87,7 +89,7 @@ An Auto denial takes precedence over keyed specialized views. Its generic row pr
+ 
+ Recorded tool details cover goal and schedule tools, Cordis inspection, workflow and Ralph reports, Session event/search/trace queries, agent and teammate controls, background jobs, persistent terminals, and LSP navigation. These expanded bodies read successful logged results, preserve generic input/output for failures or unsupported data, and keep Inspect available. Dates include the viewer's time zone, and statuses reflect the call result rather than current session state. Session traces preserve descendant indentation. LSP results open filesystem paths through the Host callback and display other URIs as text. The browser adapter consumes recorded producer text and JSON; Host service objects and presenter callbacks do not cross into the Client.
+ 
+-Expanded status dots and labels use static semantic colors. Receipt and job-output headers keep neutral text and omit the status while expanded. An interruption receipt confirms only that interruption was requested.
++Expanded status dots and labels use static semantic colors. Subagent lists show the recorded result time; inactive activity uses a neutral badge and does not establish task completion. Receipt and job-output headers keep neutral text and omit the status while expanded. An interruption receipt confirms only that interruption was requested.
+ 
+ The terminal model uses `hasSpillNotice` from the browser-safe `@deepseek-ai/dsh-spill-policy/notice` entry, not an independent UI pattern. The [spill-policy README](../../spill/spill-policy/README.md#shared-notice-ownership) owns notice formatting and recognition. This check conservatively selects generic output; matching text cannot authenticate its source, and replay leaves recorded result bytes untouched.
+ 
 diff --git a/packages/client/ui-tool/README.zh.md b/packages/client/ui-tool/README.zh.md
-index dd99a2a95b..54d004e92b 100644
+index dd99a2a95b..eab5b941a2 100644
 --- a/packages/client/ui-tool/README.zh.md
 +++ b/packages/client/ui-tool/README.zh.md
 @@ -47,6 +47,8 @@ owner 载荷为 `ToolCallOwnerProps`：`callId`、`toolName`、`phase` 判别字
@@ -64262,11 +64715,33 @@ index dd99a2a95b..54d004e92b 100644
  每个注册视图都接收[工具 slot 类型](src/client/contract/slots.ts)声明的显式 `preparing`、`start` 和 `result` props。所有块都提供 `name` 和懒计算的 `args` 读器，原有 `argsRaw` 和 result 的 `call` 字段仍可使用。行模型统一选择标题，并组合通用工具名前缀与已有参数摘要，不按生命周期阶段改变前缀；专用标题不附带英文名。write/edit 和 Bash 在各阶段共用组件。自定义 renderer 可保留独立准备态分支；依赖参数的组件接收 `StartedToolCallViewProps`。
  
  文件工具行优先使用完整的 `file_path`；其他通用行（包括搜索和未注册的工具）优先使用非空 `description`，再回退到各自类别的参数摘要。应在渲染或构造视图时读取 `args`：准备态读器原地增长，后续仅在已观察答案变化时重新发布块。
+@@ -87,7 +89,7 @@ Auto 拒绝优先于按工具名选择的专门视图。其通用行保留调用
+ 
+ 记录结果的工具详情覆盖目标和定时任务工具、Cordis 检查、workflow 与 Ralph 报告、Session 事件／搜索／轨迹查询、Agent 与 teammate 控制、后台作业、持久终端以及 LSP 导航。展开内容读取成功的记录结果，为失败或不支持的数据保留通用输入／输出，并保留 Inspect。日期包含查看者的时区，状态反映调用结果而非当前会话状态。Session 轨迹保留后代的缩进。LSP 结果通过 Host 回调打开文件系统路径，其他 URI 则显示为文本。浏览器适配器消费已记录的 producer 文本与 JSON；Host service 对象和 presenter 回调不会进入 Client。
+ 
+-展开后的状态圆点和文字使用静态语义色。操作回执和任务输出的标题保持中性色，展开时省略标题中的状态。中断回执仅确认已发出中断请求。
++展开后的状态圆点和文字使用静态语义色。子智能体列表显示结果的记录时间；空闲状态使用中性标记，不表示任务完成。操作回执和任务输出的标题保持中性色，展开时省略标题中的状态。中断回执仅确认已发出中断请求。
+ 
+ terminal model 使用浏览器安全入口 `@deepseek-ai/dsh-spill-policy/notice` 的 `hasSpillNotice`，而非独立的 UI 匹配规则。[spill-policy README](../../spill/spill-policy/README.zh.md#shared-notice-ownership) 负责提示文本的格式化与识别。该检查保守地选择通用输出；匹配的文本无法证明其来源，回放也不改变已记录的结果字节。
+ 
+diff --git a/packages/client/ui-tool/src/client/tool/models/detail-model-shared.ts b/packages/client/ui-tool/src/client/tool/models/detail-model-shared.ts
+index 46c6b6b886..9271c05924 100644
+--- a/packages/client/ui-tool/src/client/tool/models/detail-model-shared.ts
++++ b/packages/client/ui-tool/src/client/tool/models/detail-model-shared.ts
+@@ -58,7 +58,7 @@ export function detailBadge(status: string, t: DetailTranslate): NonNullable<Det
+   const key = Object.hasOwn(STATUS_KEYS, status) ? STATUS_KEYS[status as keyof typeof STATUS_KEYS] : undefined
+   const tone = ['completed', 'complete', 'done', 'accepted'].includes(status) ? 'success'
+     : ['failed', 'error'].includes(status) ? 'error'
+-      : ['blocked', 'killed', 'pending', 'queued', 'inactive'].includes(status) ? 'warning'
++      : ['blocked', 'killed', 'pending', 'queued'].includes(status) ? 'warning'
+         : ['running', 'in_progress', 'provisioning'].includes(status) ? 'info' : 'neutral'
+   return { label: key === undefined ? status : t(key), tone }
+ }
 diff --git a/packages/client/ui-tool/src/client/tool/models/details-card-model.ts b/packages/client/ui-tool/src/client/tool/models/details-card-model.ts
-index c7e8e4fdcc..c8c17891f2 100644
+index c7e8e4fdcc..a3f33daeef 100644
 --- a/packages/client/ui-tool/src/client/tool/models/details-card-model.ts
 +++ b/packages/client/ui-tool/src/client/tool/models/details-card-model.ts
-@@ -159,6 +159,10 @@ export function detailsCardModel(block: ToolCallBlock, t: Translate, locale: str
+@@ -159,9 +159,15 @@ export function detailsCardModel(block: ToolCallBlock, t: Translate, locale: str
    if (call === null) return null
    const text = singleResultText(block)
    if (text === undefined) return null
@@ -64276,7 +64751,13 @@ index c7e8e4fdcc..c8c17891f2 100644
 +  }
    const value = detailJson(text)
    const details = controlDetails(call.name, call.args, text, value, t) ?? inspectionDetails(call.name, call.args, text, value, t, locale)
-   if (details !== null) return details
+-  if (details !== null) return details
++  if (details !== null) return call.name === 'list_agents'
++    ? { ...details, caption: t('detail.agents.recordedAt', { time: formatDate(new Date(block.time), locale, new Date(block.time).toISOString()) }) }
++    : details
+   if (value === undefined) return null
+   switch (call.name) {
+     case 'create_goal':
 diff --git a/packages/client/ui-tool/src/client/tool/models/tool-call-model.ts b/packages/client/ui-tool/src/client/tool/models/tool-call-model.ts
 index 06f93669f4..986d436174 100644
 --- a/packages/client/ui-tool/src/client/tool/models/tool-call-model.ts
@@ -64377,14 +64858,60 @@ index 9a69938fff..0ad9373679 100644
  
    await runtime.root.declare(ROOT_CHILDREN, AppRoot)
    await runtime.mount({ inject: [...injectChat], apply: applyChat })
+diff --git a/packages/client/ui-tool/tests/details-models.client.spec.ts b/packages/client/ui-tool/tests/details-models.client.spec.ts
+index 9642bd55f7..d6d7743dd8 100644
+--- a/packages/client/ui-tool/tests/details-models.client.spec.ts
++++ b/packages/client/ui-tool/tests/details-models.client.spec.ts
+@@ -54,6 +54,31 @@ describe('shared detail values', () => {
+ })
+ 
+ describe('control detail adapters', () => {
++  it.each([
++    'a1 [inactive] — Review\na2 [running] — Build\na3 [completed] — Verify\na4 [error] — Check\na5 [unknown] — Inspect',
++    JSON.stringify([
++      { id: 'a1', name: 'Review', status: 'inactive' },
++      { id: 'a2', name: 'Build', status: 'running' },
++      { id: 'a3', name: 'Verify', status: 'completed' },
++      { id: 'a4', name: 'Check', status: 'error' },
++      { id: 'a5', name: 'Inspect', status: 'unknown' },
++    ]),
++  ])('keeps recorded agent activity separate from completion (%s)', (text) => {
++    const block = { ...output('list_agents', text), time: Date.parse('2026-10-22T16:12:04.000Z') }
++    const english = detailsCardModel(block, t, 'en_US')
++    expect(english?.caption).toBe('Status at call time · 2026-10-22T16:12:04.000Z')
++    expect(english?.items.map(item => item.badge)).toEqual([
++      { label: 'Inactive', tone: 'neutral' },
++      { label: 'Running', tone: 'info' },
++      { label: 'Completed', tone: 'success' },
++      { label: 'Failed', tone: 'error' },
++      { label: 'unknown', tone: 'neutral' },
++    ])
++    const chinese = detailsCardModel(block, makeTranslate(zh, commonZh), 'zh_CN')
++    expect(chinese?.caption).toBe('调用时状态 · 2026-10-22T16:12:04.000Z')
++    expect(chinese?.items[0]?.badge).toEqual({ label: '空闲', tone: 'neutral' })
++  })
++
+   it.each([
+     [{ timedOut: false }, '子智能体状态 · 检测到变化'],
+     [{ timedOut: true }, '子智能体状态 · 等待超时'],
 diff --git a/packages/client/ui-tool/tests/details-row.client.spec.tsx b/packages/client/ui-tool/tests/details-row.client.spec.tsx
-index ec054fc78c..50561b024d 100644
+index ec054fc78c..fd2a2c56d8 100644
 --- a/packages/client/ui-tool/tests/details-row.client.spec.tsx
 +++ b/packages/client/ui-tool/tests/details-row.client.spec.tsx
-@@ -111,6 +111,16 @@ describe('todosDetail', () => {
+@@ -111,6 +111,26 @@ describe('todosDetail', () => {
  })
  
  describe('DetailsRow', () => {
++  it('shows the recorded agent result time with neutral inactive activity', () => {
++    const block = { ...result('list_agents', null), content: [{ type: 'text' as const, text: 'a1 [inactive] — Review\na2 [running] — Build' }] }
++    render(<DetailsRow {...{ useDisclosure, toolName: 'list_agents', block, t } as Parameters<typeof DetailsRow>[0]} />)
++    fireEvent.click(screen.getByRole('button', { expanded: false }))
++    expect(screen.getByText(/^Status at call time · /u)).toBeTruthy()
++    expect(screen.getByText('Inactive').getAttribute('data-tone')).toBe('neutral')
++    expect(screen.getByText('Running').getAttribute('data-tone')).toBe('info')
++    expect(screen.queryByText('Completed')).toBeNull()
++  })
++
 +  it('shows generated images and their download link in the shared Markdown detail body', () => {
 +    const url = '/api/v1/files/generated-1/content'
 +    const block = { ...result('generate_image', null), content: [{ type: 'text' as const, text: `![Generated diagram](${url})\n\n[Download image](${url}?attachment=true)` }] }
@@ -64398,7 +64925,7 @@ index ec054fc78c..50561b024d 100644
    it('expands fields with the keyboard and keeps Inspect available', () => {
      const inspect = vi.fn()
      render(<DetailsRow {...{ useDisclosure, toolName: 'get_goal', block: result('get_goal', { goal, activation: 'armed' }), inspect, t } as Parameters<typeof DetailsRow>[0]} />)
-@@ -137,7 +147,7 @@ describe('DetailsRow', () => {
+@@ -137,7 +157,7 @@ describe('DetailsRow', () => {
        for (const dispose of callback()) dispose()
      })
      detailsToolview.apply({ slots: { inject, register } } as never)
@@ -84537,6 +85064,28 @@ index 5b59aca08f..3df8f9b07f 100644
  {"type":"request/header","data":{"header":{"config":{"provider":"deepseek-official","model":"deepseek-v4-flash"},"tools":"{{tools}}"},"reason":"initial"}}
  {"type":"request/context","data":{"provider":"deepseek-official","model":"deepseek-v4-flash"}}
  {"type":"session/title","data":{"title":"Use the bash tool to","messageSeqs":[8],"source":{"kind":"fallback"}}}
+diff --git a/snapshots/web/tool-details/ui.expected.md b/snapshots/web/tool-details/ui.expected.md
+index 0bb8ffd545..d7b2310420 100644
+--- a/snapshots/web/tool-details/ui.expected.md
++++ b/snapshots/web/tool-details/ui.expected.md
+@@ -403,7 +403,7 @@
+     - definition: agent-demo-review
+ - button "Inspect"
+ - button "List subagents 3 agents" [expanded]
+-- text: Recorded result
++- text: Status at call time · Sep 10, 2026, {{clock}} GMT+8
+ - list:
+   - listitem:
+     - text: 检查工具卡片布局 Running agent-demo-review
+@@ -586,7 +586,7 @@
+     - definition: fresh
+ - button "Inspect"
+ - button "List subagents 3 agents" [expanded]
+-- text: Recorded result
++- text: Status at call time · Sep 10, 2026, {{clock}} GMT+8
+ - list:
+   - listitem:
+     - text: lead Running
 diff --git a/tsconfig.base.json b/tsconfig.base.json
 index f18926dcaf..9dd59b53ca 100644
 --- a/tsconfig.base.json

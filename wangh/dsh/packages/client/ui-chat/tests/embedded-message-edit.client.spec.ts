@@ -8,11 +8,11 @@ import type { AttachmentIdType } from '@deepseek-ai/dsh-attachment'
 import { editEmbeddedMessage } from '../src/client/embedded-message-edit.ts'
 afterEach(() => { vi.unstubAllGlobals(); for (const key of ['__DSH_EMBEDDED__', '__DSH_READ_ONLY__', '__DSH_BASE_PATH__', '__DSH_SESSION_ID__', '__WANGH_WORKSPACE__']) delete (window as unknown as Record<string, unknown>)[key] })
 const message = { seq: 7, content: [{ type: 'image', attachment: { attachmentId: 'image-1' } }, { type: 'text', text: 'Revised' }] } as unknown as ChatNode<'user'>['data']
-function setup(next?: ModelSelection) {
+function setup(next?: ModelSelection, capabilities: { enabledTools?: unknown; enabledSkills?: unknown } = {}) {
  Object.assign(window, { __DSH_EMBEDDED__: true, __DSH_BASE_PATH__: '/api/v1/wanglab/dsh/chats/chat-1', __DSH_SESSION_ID__: 'session-1', __WANGH_WORKSPACE__: { chatId: 'chat-1' } })
- return { sessionId: 'session-1', projections: { faceOf: () => ({ getSnapshot: () => ({
+ return { sessionId: 'session-1', projections: { faceOf: (key: string) => ({ getSnapshot: () => key === 'modelSelection' ? {
    lastUsed: { provider: 'openai', model: 'previous-model', reasoningEffort: 'low' }, next,
- }) }) }, readAttachment: vi.fn(async () => ({ ok: true, value: { data: new Uint8Array([1, 2, 3]), attachment: { mediaType: 'image/png', name: 'test.png' } } })) } as unknown as SessionFace
+ } : capabilities[key as keyof typeof capabilities] }) }, readAttachment: vi.fn(async () => ({ ok: true, value: { data: new Uint8Array([1, 2, 3]), attachment: { mediaType: 'image/png', name: 'test.png' } } })) } as unknown as SessionFace
 }
 describe('embedded message edit route', () => {
  it.each([
@@ -36,6 +36,20 @@ describe('embedded message edit route', () => {
   expect(session.readAttachment).not.toHaveBeenCalled()
   expect(fetch).toHaveBeenCalledTimes(1)
   expect(JSON.parse(String(fetch.mock.calls[0]![1]?.body))).toMatchObject({ content: [file, { type: 'text', text: 'Revised' }] })
+ })
+ it('submits current tool and skill selections with the edit, preserving explicit empty and disabled values', async () => {
+  const capabilities = {
+   enabledTools: { tools: ['read', 'web_search'], subagentsEnabled: false },
+   enabledSkills: { skills: [] },
+  }
+  const session = setup(undefined, capabilities)
+  const fetch = vi.fn<typeof globalThis.fetch>(async () => new Response(JSON.stringify({ result: { ok: true }, workspace: { chatId: 'chat-1', sessionId: 'session-2', root: '/workspace' } })))
+  vi.stubGlobal('fetch', fetch)
+  await editEmbeddedMessage(session, message, 'Failed')
+  expect(JSON.parse(String(fetch.mock.calls[0]![1]?.body))).toMatchObject({
+   enabledTools: capabilities.enabledTools,
+   enabledSkills: capabilities.enabledSkills,
+  })
  })
  it('does not submit an image edit from a stale session', async () => {
   const session = setup()

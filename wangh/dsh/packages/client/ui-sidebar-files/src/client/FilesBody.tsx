@@ -18,6 +18,7 @@ import type {
 import {
   FileTypeIcon, IconFolderCloseRegular, IconFolderOpenRegular, IconRefreshOutlineRegular, Tooltip, Toast, classifyFileType,
   StateDot, IconEllipsisOutlineRegular, IconPauseOutlineRegular, IconPlayOutlineRegular, IconDiffOutlineRegular, PathLabel,
+  Button, Modal, IconTrashOutlineRegular,
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import { fileAddressFor } from '@deepseek-ai/dsh-util-workspace-path'
 import type { WorkspaceDirectoryEntry } from '@deepseek-ai/dsh-api-workspace-files/types'
@@ -30,6 +31,8 @@ import { FileChangesMenu } from './FileChangesMenu.tsx'
 import type { FileChangesInjected } from './FileChangesMenu.tsx'
 import { WorkspaceActions } from './WorkspaceActions.tsx'
 import type { EntrySelection } from './WorkspaceActions.tsx'
+import { trashWorkspaceEntries } from './workspace-batch.ts'
+import type { WorkspaceTrashEntry } from './workspace-batch.ts'
 import css from './FilesBody.module.css'
 
 /** The body's composed props: the tab it draws, its store, its face, and its copy. */
@@ -80,15 +83,42 @@ export function failureLine(t: TranslateNS<'sidebarFiles'>, failure: RemoteFailu
 interface TreeContext {
   readonly onReference: (path: string, directory: boolean, label: string) => void
   readonly onManage?: (selection: EntrySelection) => void
+  readonly onSelect: (entry: WorkspaceTrashEntry, mode: 'toggle' | 'range') => void
+  readonly selection: ReadonlyMap<string, WorkspaceTrashEntry>
+  readonly selectionEnabled: boolean
+  readonly selectionBusy: boolean
   readonly state: FilesTabState
   readonly onToggle: (parent: string, path: string) => void
   readonly onOpen: (path: string) => void
   readonly t: TranslateNS<'sidebarFiles'>
 }
 
+/** Flatten only currently expanded, successfully listed rows for Shift selection. */
+function visibleSelectableEntries(state: FilesTabState): WorkspaceTrashEntry[] {
+  const rows: WorkspaceTrashEntry[] = []
+  const visit = (parent: string): void => {
+    const level = state.levels[parent]
+    if (level?.kind !== 'ready') return
+    for (const entry of orderEntries(level.level.entries)) {
+      if (entry.type !== 'file' && entry.type !== 'directory') continue
+      const path = entryPath(state.root, parent, entry)
+      rows.push({ path, name: entry.name, shared: entry.shared === true, directory: entry.type === 'directory' })
+      if (entry.type === 'directory' && state.expanded.includes(path)) visit(path)
+    }
+  }
+  visit(state.root)
+  return rows
+}
+
 /** One entry's row, and its children when it is an expanded directory. */
 function Entry({ parent, entry, tree }: { parent: string; entry: WorkspaceDirectoryEntry; tree: TreeContext }): ReactNode {
   const path = entryPath(tree.state.root, parent, entry)
+  const selectable: WorkspaceTrashEntry = { path, name: entry.name, shared: entry.shared === true, directory: entry.type === 'directory' }
+  const selected = tree.selection.has(path)
+  const selection = tree.selectionEnabled ? <input type="checkbox" className={css.selectEntry}
+    aria-label={`${tree.t('file.select')}: ${entry.name}`} checked={selected} disabled={selectable.shared || tree.selectionBusy}
+    onClick={event => { event.stopPropagation() }}
+    onChange={event => { event.stopPropagation(); if (!selectable.shared) tree.onSelect(selectable, 'toggle') }} /> : null
   const reference = <Tooltip label={tree.t('file.reference')} side="top"><button type="button" className={clsx(css.entryTool, css.referenceTool)}
     aria-label={`${tree.t('file.reference')}: ${entry.name}`} onMouseDown={(event) => { event.preventDefault() }}
     onClick={() => { tree.onReference(entry.absolute_path ?? path, entry.type === 'directory', entry.name) }}>@</button></Tooltip>
@@ -104,8 +134,13 @@ function Entry({ parent, entry, tree }: { parent: string; entry: WorkspaceDirect
   if (entry.type === 'directory') {
     const expanded = tree.state.expanded.includes(path)
     return (
-      <li className={css.item} data-files-entry="directory" data-files-path={path}>
-        <button type="button" className={css.row} aria-expanded={expanded} onClick={() => { tree.onToggle(parent, path) }}>
+      <li className={clsx(css.item, selected && css.selectedItem)} data-files-entry="directory" data-files-path={path}>
+        {selection}
+        <button type="button" className={css.row} aria-expanded={expanded} onClick={event => {
+          if (tree.selectionEnabled && !selectable.shared && (event.ctrlKey || event.metaKey)) { tree.onSelect(selectable, 'toggle'); return }
+          if (tree.selectionEnabled && !selectable.shared && event.shiftKey) { tree.onSelect(selectable, 'range'); return }
+          tree.onToggle(parent, path)
+        }}>
           {expanded ? <IconFolderOpenRegular className={css.icon} /> : <IconFolderCloseRegular className={css.icon} />}
           <span className={css.name}>{entry.name}</span>
         </button>
@@ -117,8 +152,13 @@ function Entry({ parent, entry, tree }: { parent: string; entry: WorkspaceDirect
   }
   if (entry.type === 'file') {
     return (
-      <li className={css.item} data-files-entry="file" data-files-path={path}>
-        <button type="button" className={css.row} onClick={() => { tree.onOpen(path) }}>
+      <li className={clsx(css.item, selected && css.selectedItem)} data-files-entry="file" data-files-path={path}>
+        {selection}
+        <button type="button" className={css.row} onClick={event => {
+          if (tree.selectionEnabled && !selectable.shared && (event.ctrlKey || event.metaKey)) { tree.onSelect(selectable, 'toggle'); return }
+          if (tree.selectionEnabled && !selectable.shared && event.shiftKey) { tree.onSelect(selectable, 'range'); return }
+          tree.onOpen(path)
+        }}>
           <FileTypeIcon kind={classifyFileType(entry.name)} size={16} className={css.fileIcon} />
           <span className={css.name}>{entry.name}</span>
         </button>
@@ -171,6 +211,12 @@ export function FilesBody({
   const [failureToast, setFailureToast] = useState<{ text: string; sequence: number }>()
   const [referenceError, setReferenceError] = useState<string>()
   const [selectedEntry, setSelectedEntry] = useState<EntrySelection>()
+  const [selectedEntries, setSelectedEntries] = useState<Map<string, WorkspaceTrashEntry>>(() => new Map())
+  const [confirmTrash, setConfirmTrash] = useState<WorkspaceTrashEntry[]>()
+  const [trashing, setTrashing] = useState(false)
+  const [batchError, setBatchError] = useState<string>()
+  const selectionAnchor = useRef<string | undefined>(undefined)
+  const batchAbort = useRef<AbortController | undefined>(undefined)
   const [changesOpen, setChangesOpen] = useState(false)
   const acceptDrop = useRef<((transfer: DataTransfer) => void) | undefined>(undefined)
   const bindDrop = useCallback((accept: ((transfer: DataTransfer) => void) | undefined) => { acceptDrop.current = accept }, [])
@@ -184,7 +230,14 @@ export function FilesBody({
   const scope = workspaceLabel?.scope
   const cwd = useSessions(sessions => sessions.byId[sessionId]?.cwd)
   const state = useStore(store => store.byTab[tab.id])
-  useEffect(() => { setSelectedEntry(undefined); setChangesOpen(false) }, [tab.id, sessionId, scope])
+  useEffect(() => {
+    batchAbort.current?.abort()
+    batchAbort.current = undefined
+    selectionAnchor.current = undefined
+    setSelectedEntries(new Map()); setConfirmTrash(undefined); setTrashing(false); setBatchError(undefined)
+    setSelectedEntry(undefined); setChangesOpen(false)
+  }, [tab.id, sessionId, scope, state?.root])
+  useEffect(() => () => { batchAbort.current?.abort() }, [])
   useEffect(() => {
     const failures = Object.values(state?.levels ?? {}).flatMap(level => level.kind === 'loading' || level.failure === undefined ? [] : [level.failure])
     for (const failure of failures) {
@@ -234,6 +287,34 @@ export function FilesBody({
       setReferenceError(inserted ? undefined : t('file.referenceUnavailable'))
     },
     ...(management === undefined ? {} : { onManage: setSelectedEntry }),
+    selection: selectedEntries,
+    selectionEnabled: management !== undefined,
+    selectionBusy: trashing,
+    onSelect: (entry, mode) => {
+      if (entry.shared || management === undefined || trashing) return
+      setBatchError(undefined)
+      setSelectedEntries(current => {
+        const next = new Map(current)
+        if (mode === 'toggle') {
+          if (next.has(entry.path)) next.delete(entry.path)
+          else next.set(entry.path, entry)
+        } else {
+          const rows = visibleSelectableEntries(state)
+          const anchor = selectionAnchor.current
+          const from = anchor === undefined ? -1 : rows.findIndex(row => row.path === anchor)
+          const to = rows.findIndex(row => row.path === entry.path)
+          if (from < 0 || to < 0) {
+            if (next.has(entry.path)) next.delete(entry.path)
+            else next.set(entry.path, entry)
+            selectionAnchor.current = entry.path
+          } else {
+            for (const row of rows.slice(Math.min(from, to), Math.max(from, to) + 1)) if (!row.shared) next.set(row.path, row)
+          }
+        }
+        if (mode === 'toggle') selectionAnchor.current = entry.path
+        return next
+      })
+    },
     state,
     onToggle: (parent, path) => { toggle(tab.id, parent, path, state.expanded, signal) },
     // Every row is under the tree's root, so its address is session-relative.
@@ -247,6 +328,30 @@ export function FilesBody({
   const reload = (): void => {
     refresh(tab.id)
     if (changesOpen) management?.listChanges?.()
+  }
+  const entries = [...selectedEntries.values()]
+  const visibleEntries = visibleSelectableEntries(state).filter(entry => !entry.shared)
+  const allVisibleSelected = visibleEntries.length > 0 && visibleEntries.every(entry => selectedEntries.has(entry.path))
+  const batchSelection = entries.filter(entry => !entries.some(parent => parent.directory && parent.path !== entry.path && entry.path.startsWith(`${parent.path}/`)))
+  const trashSelected = async (): Promise<void> => {
+    const armed = confirmTrash
+    if (!management || !armed?.length || batchAbort.current !== undefined) return
+    const controller = new AbortController()
+    batchAbort.current = controller
+    setTrashing(true); setBatchError(undefined)
+    const results = await trashWorkspaceEntries(armed, management, controller.signal, 3)
+    if (controller.signal.aborted) return
+    batchAbort.current = undefined
+    setTrashing(false); setConfirmTrash(undefined)
+    const failed = results.filter(result => !result.ok)
+    const removed = new Set(results.filter(result => result.ok).map(result => result.entry.path))
+    setSelectedEntries(current => new Map([...current].filter(([path]) => !removed.has(path)
+      && !results.some(result => result.ok && result.entry.directory && path.startsWith(`${result.entry.path}/`)))))
+    if (removed.size > 0) reload()
+    if (failed.length > 0) setBatchError(t('file.batchTrashFailed', {
+      failed: failed.length, total: armed.length,
+      message: failed[0]?.error instanceof Error ? failed[0].error.message : t('file.failed'),
+    }))
   }
   return (
     <div className={css.root} data-files-state="tree" data-files-root={state.root}
@@ -295,8 +400,32 @@ export function FilesBody({
         data-files-body
         onScroll={(event) => { scrollTopRef.current = event.currentTarget.scrollTop }}
       >
+        {batchError !== undefined && <p className={css.batchError} role="alert">{batchError}</p>}
         <ul className={css.level}><Level path={state.root} tree={tree} /></ul>
+        {management !== undefined && visibleEntries.length > 0 && <div className={css.selectionBar} role="toolbar" aria-label={t('file.selection')}>
+          <label className={css.selectAll}>
+            <input type="checkbox" checked={allVisibleSelected} disabled={trashing}
+              onChange={event => { selectionAnchor.current = undefined; setSelectedEntries(event.target.checked
+                ? new Map(visibleEntries.map(entry => [entry.path, entry])) : new Map()) }} />
+            <span>{t('file.selectAll')}</span>
+          </label>
+          <span className={css.selectionActions}>
+            {batchSelection.length > 0 && <span className={css.selectionCount}>{t('file.selectedCount', { count: batchSelection.length })}</span>}
+            <Button variant="primary" disabled={trashing || batchSelection.length === 0} onClick={() => { setConfirmTrash([...batchSelection]) }}>
+              <IconTrashOutlineRegular />{t('file.trashSelected')}
+            </Button>
+          </span>
+        </div>}
       </div>
+      <Modal open={confirmTrash !== undefined} title={t('file.trashSelected')} closeLabel={t('file.cancel')}
+        onClose={() => { if (!trashing) setConfirmTrash(undefined) }} footer={<>
+          <Button variant="outline" disabled={trashing} onClick={() => { setConfirmTrash(undefined) }}>{t('file.cancel')}</Button>
+          <Button variant="primary" disabled={trashing} onClick={() => { void trashSelected() }}>
+            {trashing ? t('file.movingToTrash') : t('file.confirm')}
+          </Button>
+        </>}>
+        <p>{t('file.trashSelectedConfirm', { count: confirmTrash?.length ?? 0 })}</p>
+      </Modal>
       {changesOpen && tab.visible && management !== undefined && <FileChangesMenu
         useFileChanges={useFileChanges} compareFiles={management.compare} state={state}
         embedded={workspaceLabels.embedded} workspace={workspaceLabel?.root === state.root ? workspaceLabel : undefined}

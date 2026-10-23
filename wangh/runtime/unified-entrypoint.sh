@@ -83,6 +83,66 @@ validate_agent_quota_mount() {
             echo "Agent persistent data requires an XFS project-quota mount: $quota_root (fstype=${fs_type:-unknown}, options=${options:-unknown})" >&2
             exit 78
         fi
+
+        # A loop-backed XFS pool can receive a different /dev/loopN after a
+        # host reboot. Docker's static `devices: /dev/loopN` entry then exposes
+        # the previous node, and xfs_quota fails with ENXIO even though the
+        # correct filesystem is mounted. Materialize only the block node
+        # named by this exact mount's kernel MAJ:MIN before starting services.
+        local source="" device_number="" major="" minor="" source_loop="" expected_device="" actual_device="" disk_gid=""
+        read -r source device_number < <(
+            findmnt -n -T "$quota_root" -o SOURCE,MAJ:MIN 2>/dev/null || true
+        )
+        if [[ "$source" =~ ^(/dev/loop([0-9]+))(\[[^]]*\])?$ ]]; then
+            source="${BASH_REMATCH[1]}"
+            source_loop="${BASH_REMATCH[2]}"
+            if [[ ! "$device_number" =~ ^([0-9]+):([0-9]+)$ ]]; then
+                echo "Unable to identify the mounted loop device for Agent quota root: $quota_root" >&2
+                exit 78
+            fi
+            major="${BASH_REMATCH[1]}"
+            minor="${BASH_REMATCH[2]}"
+            if ((10#$major != 7 || 10#$minor != 10#$source_loop)); then
+                echo "Unexpected block device number for Agent quota mount: $source ($device_number)" >&2
+                exit 78
+            fi
+            expected_device="$(printf '%x:%x' "$((10#$major))" "$((10#$minor))")"
+            if [[ -L "$source" ]]; then
+                echo "Agent quota loop device must not be a symbolic link: $source" >&2
+                exit 78
+            elif [[ -e "$source" ]]; then
+                if [[ ! -b "$source" ]]; then
+                    echo "Agent quota loop device is not a block device: $source" >&2
+                    exit 78
+                fi
+                actual_device="$(stat -Lc '%t:%T' "$source" 2>/dev/null || true)"
+                if [[ "$actual_device" != "$expected_device" ]]; then
+                    echo "Agent quota loop device does not match the mounted filesystem: $source ($actual_device != $expected_device)" >&2
+                    exit 78
+                fi
+            else
+                if ! command -v mknod >/dev/null 2>&1; then
+                    echo "mknod is required to expose the mounted Agent quota loop device: $source" >&2
+                    exit 78
+                fi
+                if ! mknod -m 0660 "$source" b "$((10#$major))" "$((10#$minor))"; then
+                    echo "Unable to expose the mounted Agent quota loop device: $source" >&2
+                    exit 78
+                fi
+                disk_gid="$(getent group disk | cut -d: -f3 || true)"
+                if [[ -n "$disk_gid" ]]; then
+                    chgrp "$disk_gid" "$source" || {
+                        echo "Unable to set the mounted Agent quota loop device group: $source" >&2
+                        exit 78
+                    }
+                fi
+                actual_device="$(stat -Lc '%t:%T' "$source" 2>/dev/null || true)"
+                if [[ ! -b "$source" || "$actual_device" != "$expected_device" ]]; then
+                    echo "Mounted Agent quota loop device verification failed: $source" >&2
+                    exit 78
+                fi
+            fi
+        fi
         if [[ -z "$expected_mount" ]]; then
             expected_mount="$mount_target"
         elif [[ "$mount_target" != "$expected_mount" ]]; then
@@ -90,6 +150,21 @@ validate_agent_quota_mount() {
             exit 78
         fi
     done
+
+    if ! command -v xfs_quota >/dev/null 2>&1; then
+        echo "xfs_quota is required to verify the Agent project-quota mount" >&2
+        exit 78
+    fi
+    local quota_state project_state
+    quota_state="$(xfs_quota -x -c state "$expected_mount" 2>&1)" || {
+        echo "Unable to inspect Agent project quotas on $expected_mount: $quota_state" >&2
+        exit 78
+    }
+    project_state="$(printf '%s\n' "$quota_state" | awk '/Project quota state/{in_project=1} in_project{state=state " " $0} in_project && /Inode:/{print state; exit}')"
+    if [[ "$project_state" != *"Accounting: ON"* || "$project_state" != *"Enforcement: ON"* ]]; then
+        echo "Agent project quotas are not active on $expected_mount: ${project_state:-state unavailable}" >&2
+        exit 78
+    fi
 }
 
 pids=()

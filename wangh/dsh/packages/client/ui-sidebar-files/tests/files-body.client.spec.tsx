@@ -28,12 +28,82 @@ const ROOT_LEVEL: DirLevel = {
 
 afterEach(() => { cleanup(); vi.unstubAllGlobals() })
 
+function fileManagement(change = vi.fn()): WorkspaceOperations {
+  return { compare: vi.fn(), binding: async () => ({ root: ROOT, uploadEnabled: true }),
+    mkdir: vi.fn(), change, upload: vi.fn(), download: () => '' }
+}
+
 /** Row labels in document order. */
 function names(root: HTMLElement): string[] {
   return [...root.querySelectorAll('[data-files-entry]')].map(li => li.getAttribute('data-files-path')!)
 }
 
 describe('FilesBody', () => {
+  it('selects through checkboxes and modified clicks while ordinary clicks still preview files', async () => {
+    const { view, script, tabActions } = mountBody(ROOT, undefined, { management: fileManagement() })
+    await act(() => script.watches.ready(ROOT))
+    await act(() => script.settle({ ok: true, value: ROOT_LEVEL }))
+    const selectAll = view.getByRole('checkbox', { name: zh['file.selectAll'] }) as HTMLInputElement
+    fireEvent.click(selectAll)
+    expect(selectAll.checked).toBe(true)
+    expect(view.getAllByRole('checkbox').every(input => (input as HTMLInputElement).checked)).toBe(true)
+    fireEvent.click(selectAll)
+    expect(selectAll.checked).toBe(false)
+    expect(view.getAllByRole('checkbox').every(input => !(input as HTMLInputElement).checked)).toBe(true)
+    fireEvent.click(view.getByRole('button', { name: 'README.md' }), { ctrlKey: true })
+    expect((view.getByRole('checkbox', { name: `${zh['file.select']}: README.md` }) as HTMLInputElement).checked).toBe(true)
+    fireEvent.click(view.getByRole('button', { name: '.env' }), { shiftKey: true })
+    expect((view.getByRole('checkbox', { name: `${zh['file.select']}: .env` }) as HTMLInputElement).checked).toBe(true)
+    expect(tabActions.openResource).not.toHaveBeenCalled()
+    fireEvent.click(view.getByRole('button', { name: 'README.md' }))
+    expect(tabActions.openResource).toHaveBeenCalledWith(fileAddressFor(SESSION, ROOT, `${ROOT}/README.md`))
+    fireEvent.click(view.getByRole('checkbox', { name: `${zh['file.select']}: .env` }))
+    expect((view.getByRole('checkbox', { name: `${zh['file.select']}: .env` }) as HTMLInputElement).checked).toBe(false)
+  })
+
+  it('trashes a selected directory once, clears its selected descendants, and keeps shared rows readable', async () => {
+    const change = vi.fn().mockResolvedValue(undefined)
+    const { view, script, tabActions } = mountBody(ROOT, undefined, { management: fileManagement(change) })
+    await act(() => script.watches.ready(ROOT))
+    await act(() => script.settle({ ok: true, value: { truncated: false, entries: [
+      { name: 'src', type: 'directory' }, { name: 'shared.txt', type: 'file', shared: true },
+    ] } }))
+    fireEvent.click(view.getByRole('button', { name: 'shared.txt' }))
+    expect(tabActions.openResource).toHaveBeenCalledWith(fileAddressFor(SESSION, ROOT, `${ROOT}/shared.txt`))
+    expect((view.getByRole('checkbox', { name: `${zh['file.select']}: shared.txt` }) as HTMLInputElement).disabled).toBe(true)
+    fireEvent.click(view.getByRole('button', { name: 'src' }))
+    await act(() => script.watches.ready(`${ROOT}/src`))
+    await act(() => script.settle({ ok: true, value: { truncated: false, entries: [{ name: 'a.ts', type: 'file' }] } }))
+    fireEvent.click(view.getByRole('checkbox', { name: `${zh['file.select']}: src` }))
+    fireEvent.click(view.getByRole('checkbox', { name: `${zh['file.select']}: a.ts` }))
+    fireEvent.click(view.getByRole('button', { name: zh['file.trashSelected'] }))
+    expect(view.getByRole('dialog').textContent).toContain('1')
+    await act(async () => { fireEvent.click(view.getByRole('button', { name: zh['file.confirm'] })) })
+    expect(change).toHaveBeenCalledOnce()
+    expect(change).toHaveBeenCalledWith(`${ROOT}/src`, 'trash', '', expect.any(AbortSignal))
+    expect((view.getByRole('checkbox', { name: `${zh['file.select']}: src` }) as HTMLInputElement).checked).toBe(false)
+    expect((view.getByRole('checkbox', { name: `${zh['file.select']}: a.ts` }) as HTMLInputElement).checked).toBe(false)
+    expect((view.getByRole('button', { name: zh['file.trashSelected'] }) as HTMLButtonElement).disabled).toBe(true)
+  })
+
+  it('freezes the confirmed batch and does not repeat a request on double submission', async () => {
+    let finish!: () => void
+    const pending = new Promise<void>(resolve => { finish = resolve })
+    const change = vi.fn(() => pending)
+    const { view, script } = mountBody(ROOT, undefined, { management: fileManagement(change) })
+    await act(() => script.watches.ready(ROOT))
+    await act(() => script.settle({ ok: true, value: ROOT_LEVEL }))
+    fireEvent.click(view.getByRole('checkbox', { name: `${zh['file.select']}: README.md` }))
+    fireEvent.click(view.getByRole('button', { name: zh['file.trashSelected'] }))
+    fireEvent.click(view.getByRole('checkbox', { name: `${zh['file.select']}: .env` }))
+    const confirm = view.getByRole('button', { name: zh['file.confirm'] })
+    act(() => { fireEvent.click(confirm); fireEvent.click(confirm) })
+    expect(change).toHaveBeenCalledOnce()
+    expect(change).toHaveBeenCalledWith(`${ROOT}/README.md`, 'trash', '', expect.any(AbortSignal))
+    await act(async () => { finish(); await pending })
+    expect((view.getByRole('checkbox', { name: `${zh['file.select']}: .env` }) as HTMLInputElement).checked).toBe(true)
+  })
+
   it('opens changes in the Files pane, reloads records with the existing control, and returns to the same expanded tree', async () => {
     const changes: WorkspaceEdit[] = [{ id: 'saved', time: 1, path: './README.md', source: 'manual' }]
     const readChanges = vi.fn()

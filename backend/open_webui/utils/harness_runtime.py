@@ -4525,6 +4525,27 @@ class HarnessRunExecutor:
         ]
         return payload
 
+    async def _restore_edit_capabilities(self) -> Optional[list[str]]:
+        """Restore submit-time choices after fork setup and before prompt admission."""
+        choices = self.metadata.get("dsh_edit_capabilities")
+        if choices is None:
+            return None
+        if "dsh_edit_before_seq" not in self.metadata or not isinstance(choices, dict):
+            raise HarnessRuntimeError("Edited capabilities require message editing")
+        selected_tools = None
+        for key, domain in (("enabledTools", "tools"), ("enabledSkills", "skills")):
+            chosen = choices.get(key)
+            if chosen is None:
+                continue
+            selected = await self.client.rpc(
+                f"{domain[:-1]}.select",
+                {"sessionId": self.run.harness_session_id, **chosen},
+                rpc_id=f"agent-run:{self.run.id}:edit-{domain}",
+            )
+            if domain == "tools":
+                selected_tools = selected["tools"]
+        return selected_tools
+
     async def _execute_compaction(self, relay_token: str) -> dict:
         """Execute an idle command with this run's fresh, authorized model route."""
         await self._configure_provider(relay_token)
@@ -4674,6 +4695,15 @@ class HarnessRunExecutor:
                 rpc_id=f"agent-run:{self.run.id}:session-tools",
                 attempts=3,
             )
+            if not preserve_session_binding and "dsh_edit_before_seq" in self.metadata:
+                edited_tools = await self._restore_edit_capabilities()
+                if edited_tools is not None:
+                    # setTools installs the image executor even when the fork's
+                    # old tool selection hides it. Authorize the restored choice.
+                    registered_tools["builtinTools"] = ["generate_image"] if (
+                        "generate_image" in edited_tools and not is_image_model(self.model)
+                        and self.metadata.get("dsh_native") is True
+                    ) else []
             if "generate_image" in _as_list(_as_dict(registered_tools).get("builtinTools")):
                 # The native registry owns the user's selection. Save its
                 # admission result before a model can issue a paid tool call.

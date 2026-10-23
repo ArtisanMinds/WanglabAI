@@ -26,12 +26,19 @@ describe('moving conversations between folders', () => {
 		expect(dispatchEvent.mock.calls[0][0]).toMatchObject({ type: CHAT_FOLDER_MOVED_EVENT, options: { detail: { chat } } });
 	});
 
-	it('does not notify the host or sidebar when the move fails', async () => {
+	it.each([
+		{ body: JSON.stringify({ detail: 'Rejected' }), status: 409, expected: 'Rejected' },
+		{ body: JSON.stringify({ error: { message: 'Workspace is temporarily unavailable' } }), status: 503,
+			expected: 'Workspace is temporarily unavailable' },
+		{ body: 'Internal Server Error', status: 500, expected: 'Failed to move chat' }
+	])('shows a readable failure without notifying the host for status $status', async ({ body, status, expected }) => {
 		vi.spyOn(console, 'error').mockImplementation(() => {});
-		vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({ detail: 'Rejected' }), { status: 409 })));
+		const fetchMock = vi.fn().mockResolvedValue(new Response(body, { status }));
+		vi.stubGlobal('fetch', fetchMock);
 		const dispatchEvent = vi.fn();
 		vi.stubGlobal('window', { dispatchEvent });
-		await expect(updateChatFolderIdById('token', 'chat-1', 'folder-ral')).rejects.toEqual({ detail: 'Rejected' });
+		await expect(updateChatFolderIdById('token', 'chat-1', 'folder-ral')).rejects.toBe(expected);
+		expect(fetchMock).toHaveBeenCalledTimes(1);
 		expect(dispatchEvent).not.toHaveBeenCalled();
 	});
 });

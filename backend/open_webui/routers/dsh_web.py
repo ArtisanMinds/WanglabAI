@@ -4676,6 +4676,7 @@ async def _handoff_scoped_prompt(
     *,
     edit_before_seq: Optional[int] = None,
     edit_selection: Optional[dict] = None,
+    edit_capabilities: Optional[dict] = None,
     retained_files: Optional[dict[str, dict]] = None,
     retained_images: Optional[dict[int, str]] = None,
 ) -> Response:
@@ -4957,6 +4958,7 @@ async def _handoff_scoped_prompt(
             **({"image_generation": image_options} if image_options is not None else {}),
             **({"dsh_edit_before_seq": edit_before_seq} if edit_before_seq is not None else {}),
             **({"dsh_edit_model_selection": edit_selection} if edit_selection is not None else {}),
+            **({"dsh_edit_capabilities": edit_capabilities} if edit_capabilities is not None else {}),
             **({"dsh_retained_file_refs": retained_files} if retained_files else {}),
             "api_request": False,
         }
@@ -8377,6 +8379,15 @@ class DshEditModelSelection(BaseModel):
     image_generation: Optional[dict] = Field(default=None, alias="imageGeneration")
 
 
+class DshEditToolSelection(BaseModel):
+    tools: list[str]
+    subagents_enabled: Optional[bool] = Field(default=None, alias="subagentsEnabled", strict=True)
+
+
+class DshEditSkillSelection(BaseModel):
+    skills: list[str]
+
+
 class DshMessageEdit(BaseModel):
     session_id: str = Field(alias="sessionId", min_length=1)
     before_seq: int = Field(alias="beforeSeq", ge=0, strict=True)
@@ -8384,6 +8395,8 @@ class DshMessageEdit(BaseModel):
     content: list[dict]
     client_time_zone: Optional[str] = Field(default=None, alias="clientTimeZone")
     selection: Optional[DshEditModelSelection] = None
+    enabled_tools: Optional[DshEditToolSelection] = Field(default=None, alias="enabledTools")
+    enabled_skills: Optional[DshEditSkillSelection] = Field(default=None, alias="enabledSkills")
 
 
 def _owned_edit_image_original(user, context, rpc_id, index, reference):
@@ -8664,6 +8677,11 @@ async def edit_dsh_chat_message(
             message=str(error.detail) if isinstance(error, HTTPException) else str(error),
             details={"reason": "FILE_NOT_STAGED"},
         )
+    capabilities = {
+        key: value.model_dump(by_alias=True, exclude_none=True)
+        for key, value in (("enabledTools", form.enabled_tools), ("enabledSkills", form.enabled_skills))
+        if value is not None
+    }
     response = await _handoff_scoped_prompt(
         request,
         user,
@@ -8682,6 +8700,7 @@ async def edit_dsh_chat_message(
         },
         edit_before_seq=form.before_seq,
         **({"edit_selection": form.selection.model_dump(by_alias=True, exclude_none=True)} if form.selection is not None else {}),
+        **({"edit_capabilities": capabilities} if capabilities else {}),
         **({"retained_files": retained_files} if retained_files else {}),
         **({"retained_images": retained_images} if retained_images else {}),
     )

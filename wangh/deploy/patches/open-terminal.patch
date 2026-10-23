@@ -221,6 +221,31 @@ index a32990f..0000000
 -          gh release create "${{ steps.version.outputs.tag }}" \
 -            --title "${{ steps.version.outputs.tag }}" \
 -            --notes-file /tmp/release-notes.md
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 47d1395..20c2153 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -4,20 +4,6 @@ All notable changes to this project will be documented in this file.
+ 
+ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
+ 
+-## [0.14.2] - 2026-10-19
+-
+-### Fixed
+-
+-- Reduced memory use when reading and editing large text files. Reading just a few lines no longer loads every line into memory, which could previously crash the server even for a small response.
+-- Reduced memory use when reading text from documents, uploading and viewing files, downloading folders as ZIP files, and previewing Word and PowerPoint files as PDFs. Temporary files are removed after sending or cancellation.
+-- Reduced memory use when searching large folders or files with many matches, including when loading later pages of results. Matching lines are still returned in full.
+-- Reading command output and removing old output from oversized logs no longer loads the entire log into memory. If saving output fails, such as when the disk is full, commands can still finish and release their resources instead of remaining marked as running and retaining memory.
+-- Apps opened through forwarded ports now deliver live responses as they arrive. Previously, Open Terminal kept collecting the response in memory until it ended, so continuous updates could fail to appear and keep increasing memory use.
+-- Fixed file operations and port checks getting stuck when several commands or terminals were open without producing output on Linux and macOS.
+-- Fixed notebook sessions continuing to consume memory after startup failed or execution was cancelled. Shutting down Open Terminal now also stops its commands, terminals, and notebook sessions.
+-- Fixed closed terminals leaving connections or programs running in the background, and large inputs to background commands being cut short or mixed together when sent at the same time.
+-- Old command logs are now deleted after the configured retention period even when the finished command has already disappeared from the command list. Previously, those logs could remain on disk indefinitely.
+-
+ ## [0.14.1] - 2026-10-16
+ 
+ ### Added
 diff --git a/Dockerfile.wanglab b/Dockerfile.wanglab
 new file mode 100644
 index 0000000..ca21a28
@@ -249,10 +274,10 @@ index 0000000..ca21a28
 +ENTRYPOINT ["/usr/bin/tini", "--", "/app/entrypoint.sh"]
 +CMD ["run"]
 diff --git a/README.md b/README.md
-index 3c2ba54..1043455 100644
+index 75d7538..1043455 100644
 --- a/README.md
 +++ b/README.md
-@@ -1,246 +1,15 @@
+@@ -1,257 +1,15 @@
 -# ⚡ Open Terminal
 +# WangH OpenTerminal integration
  
@@ -414,6 +439,17 @@ index 3c2ba54..1043455 100644
 -open-terminal run --config /path/to/my-config.toml
 -```
 -
+-### Memory management
+-
+-File and command-output responses stream from disk, uploads are copied in chunks,
+-and generated ZIP/PDF files are removed after sending or cancellation. Log rotation
+-keeps the original newest-half behavior without loading the entire log into memory.
+-Search listings and ranking use temporary disk storage while preserving full matches.
+-
+-Process, terminal, notebook, and document-worker cleanup releases readers, file
+-handles, and child processes on completion, cancellation, or server shutdown.
+-The existing command-log retention and notebook idle timeout still apply.
+-
 -### File Browser Root
 -
 -Open Terminal reports file-browser root metadata from `GET /files/cwd` so clients can hide parent navigation above a friendly starting point.
@@ -508,7 +544,7 @@ index 3c2ba54..1043455 100644
 -MIT — see [LICENSE](LICENSE) for details.
 +Each input is limited to 50 MiB, two million extracted characters, and 50,000 lines. Extraction and diffing share a 60-second timeout; at most two comparisons run per executor. WangH accepts serialized results up to 16 MiB. Timeout or disconnect kills and awaits the child process. The gateway and Terminals policy proxy propagate cancellation before response headers arrive, including a response racing with cancellation. The frontend displays a bounded subset of rows while keeping the complete difference counts.
 diff --git a/open_terminal/env.py b/open_terminal/env.py
-index b7bd1d1..cf42eae 100644
+index 7c34d0d..5bfa6a7 100644
 --- a/open_terminal/env.py
 +++ b/open_terminal/env.py
 @@ -76,6 +76,10 @@ TERMINAL_TERM = os.environ.get(
@@ -523,7 +559,7 @@ index b7bd1d1..cf42eae 100644
  _execute_timeout = os.environ.get(
      "OPEN_TERMINAL_EXECUTE_TIMEOUT",
 diff --git a/open_terminal/main.py b/open_terminal/main.py
-index ce26da3..16cd8ab 100644
+index 8ccea1f..70476e0 100644
 --- a/open_terminal/main.py
 +++ b/open_terminal/main.py
 @@ -1,4 +1,5 @@
@@ -532,7 +568,7 @@ index ce26da3..16cd8ab 100644
  import hmac
  from importlib.metadata import version as _pkg_version
  import fnmatch
-@@ -19,19 +20,25 @@ import sys
+@@ -22,22 +23,27 @@ import sys
  import time
  import uuid
  from dataclasses import dataclass, field
@@ -540,28 +576,33 @@ index ce26da3..16cd8ab 100644
 +from typing import Annotated, BinaryIO, Optional
  from urllib.parse import quote as url_quote
  
- from fastapi import Depends, FastAPI, File, HTTPException, Query, Request, UploadFile, WebSocket, WebSocketDisconnect
+ from fastapi import Depends, FastAPI, HTTPException, Query, Request, UploadFile, WebSocket, WebSocketDisconnect
+ from fastapi.exceptions import RequestValidationError
  from fastapi.middleware.cors import CORSMiddleware
--from fastapi.responses import JSONResponse, Response
+-from fastapi.responses import JSONResponse, StreamingResponse
 +from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
  from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
- from pydantic import BaseModel, Field
+-from starlette.formparsers import MultiPartParser, MultiPartException, parse_options_header
+ from pydantic import BaseModel, Field, TypeAdapter, ValidationError
 +from starlette.concurrency import run_in_threadpool
 +from starlette.datastructures import MutableHeaders
++from starlette.formparsers import MultiPartParser, MultiPartException, parse_options_header
 +from starlette.requests import ClientDisconnect
  
  from open_terminal.env import API_KEY, BINARY_FILE_MIME_PREFIXES, CORS_ALLOWED_ORIGINS, ENABLE_NOTEBOOKS, ENABLE_SYSTEM_PROMPT, ENABLE_TERMINAL, EXECUTE_DESCRIPTION, EXECUTE_TIMEOUT, FILE_BROWSER_ROOT, LOG_DIR, MAX_TERMINAL_SESSIONS, MULTI_USER, OPEN_TERMINAL_INFO, PROCESS_LOG_RETENTION, SESSION_CWD_TTL, SYSTEM_PROMPT, TERMINAL_TERM
- from open_terminal.utils.runner import PipeRunner, ProcessRunner, create_runner
+ from open_terminal.utils.runner import PipeRunner, ProcessRunner, create_runner, read_pty, write_pty, PtyRunner
+-from open_terminal.utils.fs import UserFS, FullFileResponse as FileResponse, TemporaryFileResponse, text_file_response, line_range_offsets
+-from open_terminal.utils.limits import (CHUNK_SIZE, NormalizeNullQueryMiddleware, run_io, run_worker)
+-from open_terminal.utils.file_compare import CompareRequest, run_comparison
 +from open_terminal.utils.runner import subprocess_environment, workspace_terminal_command
 +from open_terminal.env import WORKSPACE_TERMINAL
- from open_terminal.utils.fs import UserFS
--from open_terminal.utils.file_compare import CompareRequest, run_comparison
-+from open_terminal.utils.limits import CHUNK_SIZE, NormalizeNullQueryMiddleware
++from open_terminal.utils.fs import UserFS, FullFileResponse, TemporaryFileResponse, text_file_response, line_range_offsets
++from open_terminal.utils.limits import CHUNK_SIZE, NormalizeNullQueryMiddleware, run_io, run_worker
 +from open_terminal.utils.office_preview import OFFICE_EXTENSIONS, MAX_PREVIEW_BYTES, cached_office_preview, render_office_preview
+ from open_terminal.utils.search import search_entries, matching_files, ranked_page
  from open_terminal.utils.skills import join_skill_path, list_skill_resources, parse_skill_frontmatter
  
- MATCH_PAGE_SIZE = 100
-@@ -62,6 +69,23 @@ except ImportError:
+@@ -69,6 +75,23 @@ except ImportError:
      _PTY_AVAILABLE = False  # Windows
  
  
@@ -585,63 +626,39 @@ index ce26da3..16cd8ab 100644
  def get_system_info() -> str:
      """Gather runtime system metadata for the OpenAPI description."""
      shell = os.environ.get("SHELL", "/bin/sh")
-@@ -175,37 +199,6 @@ def get_file_browser_root(fs: UserFS) -> dict[str, str] | None:
+@@ -182,31 +205,6 @@ def get_file_browser_root(fs: UserFS) -> dict[str, str] | None:
      return {"path": root_path, "label": label}
  
  
--def _preview_pdf(target: str) -> bytes | None:
+-async def _preview_pdf(target: str) -> str | None:
 -    libreoffice = shutil.which("soffice") or shutil.which("libreoffice")
 -    if not libreoffice:
 -        return None
--
 -    with tempfile.TemporaryDirectory() as tmpdir:
--        command = [
--            libreoffice,
--            "--headless",
--            "--nologo",
--            "--nofirststartwizard",
--            "--nodefault",
--            "--nolockcheck",
--            "--convert-to",
--            "pdf",
--            "--outdir",
--            tmpdir,
--            target,
--        ]
--        subprocess.run(command, check=True, capture_output=True, timeout=60)
--        pdf_path = os.path.join(tmpdir, f"{os.path.splitext(os.path.basename(target))[0]}.pdf")
--        if not os.path.isfile(pdf_path):
--            matches = [name for name in os.listdir(tmpdir) if name.lower().endswith(".pdf")]
+-        await run_worker([
+-            libreoffice, "--headless", "--nologo", "--nofirststartwizard",
+-            "--nodefault", "--nolockcheck", "--convert-to", "pdf", "--outdir", tmpdir, target,
+-        ])
+-        pdf = os.path.join(tmpdir, os.path.splitext(os.path.basename(target))[0] + ".pdf")
+-        if not os.path.isfile(pdf):
+-            matches = sorted(name for name in os.listdir(tmpdir) if name.lower().endswith(".pdf"))
 -            if not matches:
 -                return None
--            pdf_path = os.path.join(tmpdir, sorted(matches)[0])
+-            pdf = os.path.join(tmpdir, matches[0])
+-        fd, result = tempfile.mkstemp(suffix=".pdf")
+-        os.close(fd)
+-        try:
+-            await run_io(shutil.copyfile, pdf, result)
+-            return result
+-        except BaseException:
+-            os.unlink(result)
+-            raise
 -
--        with open(pdf_path, "rb") as f:
--            return f.read()
 -
--
- app = FastAPI(
-     title="Open Terminal",
-     description="A remote terminal API.",
-@@ -225,16 +218,7 @@ async def permission_error_handler(request: Request, exc: PermissionError):
-     return JSONResponse(status_code=403, content={"detail": str(exc)})
- 
- 
--@app.middleware("http")
--async def normalize_null_query_params(request: Request, call_next):
--    """Strip query parameters whose value is the literal string 'null'."""
--    from urllib.parse import urlencode
--
--    raw_params = request.query_params.multi_items()
--    cleaned = [(k, v) for k, v in raw_params if v.lower() != "null"]
--    if len(cleaned) != len(raw_params):
--        request.scope["query_string"] = urlencode(cleaned).encode("utf-8")
--    return await call_next(request)
-+app.add_middleware(NormalizeNullQueryMiddleware)
- 
- 
- # ---------------------------------------------------------------------------
-@@ -354,13 +338,13 @@ class BackgroundProcess:
+ @asynccontextmanager
+ async def lifespan(app):
+     maintenance = asyncio.create_task(_maintenance_loop())
+@@ -369,14 +367,14 @@ class BackgroundProcess:
      id: str
      command: str
      runner: ProcessRunner
@@ -650,6 +667,7 @@ index ce26da3..16cd8ab 100644
      status: str = "running"
      exit_code: Optional[int] = None
      log_task: Optional[asyncio.Task] = field(default=None, repr=False)
+     input_lock: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False)
      finished_at: Optional[float] = field(default=None, repr=False)
      log_path: Optional[str] = field(default=None, repr=False)
 -    user_id: str = ""
@@ -657,7 +675,7 @@ index ce26da3..16cd8ab 100644
  
  
  _processes: dict[str, BackgroundProcess] = {}
-@@ -543,6 +527,24 @@ async def _list_skills_in_dir(fs: UserFS, root: str, scope: str) -> list[SkillSu
+@@ -574,6 +572,24 @@ async def _list_skills_in_dir(fs: UserFS, root: str, scope: str) -> list[SkillSu
  # Files
  # ---------------------------------------------------------------------------
  
@@ -682,7 +700,7 @@ index ce26da3..16cd8ab 100644
  
  @app.get(
      "/files/cwd",
-@@ -663,11 +665,29 @@ async def list_files(
+@@ -694,11 +710,29 @@ async def list_files(
      return {"dir": target, "writable": await fs.is_writable(target), "entries": entries}
  
  
@@ -717,7 +735,16 @@ index ce26da3..16cd8ab 100644
  
  
  @app.get(
-@@ -774,8 +794,109 @@ async def display_file(
+@@ -757,7 +791,7 @@ async def read_file(
+         finally:
+             os.unlink(extracted_path)
+     if any(mime.startswith(prefix) for prefix in BINARY_FILE_MIME_PREFIXES):
+-        return FileResponse(target, media_type=mime)
++        return FullFileResponse(target, media_type=mime)
+     raise HTTPException(415, f"Unsupported binary file type: {mime} ({os.path.getsize(target)} bytes)")
+ 
+ 
+@@ -790,8 +824,109 @@ async def display_file(
      return {"path": target, "exists": exists}
  
  
@@ -828,7 +855,7 @@ index ce26da3..16cd8ab 100644
      include_in_schema=False,
      dependencies=[Depends(verify_api_key)],
  )
-@@ -795,26 +916,59 @@ async def view_file(
+@@ -811,27 +946,59 @@ async def view_file(
  
      if preview:
          ext = os.path.splitext(target)[1].lower()
@@ -836,13 +863,14 @@ index ce26da3..16cd8ab 100644
 +        if ext in OFFICE_EXTENSIONS:
 +            source = await run_in_threadpool(fs.open_workspace_download, target, os.path.sep)
              try:
--                pdf = await asyncio.to_thread(_preview_pdf, target)
+-                fs._check_path(target)
+-                pdf = await _preview_pdf(target)
 -            except Exception:
 -                log.exception("Rendered preview failed for %s", target)
 -                pdf = None
 -
 -            if pdf:
--                return Response(content=pdf, media_type="application/pdf")
+-                return TemporaryFileResponse(pdf, media_type="application/pdf")
 +                converted = await render_office_preview(source, target)
 +            finally:
 +                source.close()
@@ -852,8 +880,8 @@ index ce26da3..16cd8ab 100644
  
      mime, _ = mimetypes.guess_type(target)
      mime = mime or "application/octet-stream"
--    raw = await fs.read(target)
--    return Response(content=raw, media_type=mime)
+-    fs._check_path(target)
+-    return FileResponse(target, media_type=mime)
 +    stream = await run_in_threadpool(fs.open_workspace_download, target, os.path.sep)
 +    try:
 +        return _WorkspaceDownloadResponse(stream, media_type=mime)
@@ -899,34 +927,37 @@ index ce26da3..16cd8ab 100644
      include_in_schema=False,
      dependencies=[Depends(verify_api_key)],
  )
-@@ -1562,20 +1716,23 @@ async def upload_file(
-     ),
-     fs: UserFS = Depends(get_filesystem),
- ):
--    content = await file.read()
+@@ -1386,19 +1553,19 @@ async def upload_file(
      filename = os.path.basename(file.filename or "upload")
- 
      directory = fs.resolve_path(directory)
      path = os.path.normpath(os.path.join(directory, filename))
- 
+-    size = 0
++
 +    async def chunks():
 +        while chunk := await file.read(CHUNK_SIZE):
 +            yield chunk
 +
      try:
+         fs._check_path(path)
          await fs.mkdir(directory)
--        await fs.write_bytes(path, content)
+-        async with aiofiles.open(path, "wb") as output:
+-            while chunk := await file.read(CHUNK_SIZE):
+-                size += len(chunk)
+-                await output.write(chunk)
+-        await fs._chown(path)
+-    except PermissionError as exc:
+-        raise HTTPException(403, str(exc))
+-    except OSError as exc:
+-        raise HTTPException(400, str(exc))
 +        size = await fs.write_chunks(path, chunks())
-     except PermissionError as e:
-         raise HTTPException(status_code=403, detail=str(e))
-     except OSError as e:
-         raise HTTPException(status_code=400, detail=str(e))
--    return {"path": path, "size": len(content)}
-+    return {"path": path, "size": size}
- 
- 
- class ArchiveRequest(BaseModel):
-@@ -1662,7 +1819,7 @@ async def archive_paths(
++    except PermissionError as e:
++        raise HTTPException(status_code=403, detail=str(e))
++    except OSError as e:
++        raise HTTPException(status_code=400, detail=str(e))
+     finally:
+         await form.close()
+     return {"path": path, "size": size}
+@@ -1496,7 +1663,7 @@ async def archive_paths(
          401: {"description": "Invalid or missing API key."},
      },
  )
@@ -935,7 +966,7 @@ index ce26da3..16cd8ab 100644
      _cleanup_expired()
      return [
          {
-@@ -1673,8 +1830,8 @@ async def list_processes(http_request: Request):
+@@ -1507,8 +1674,8 @@ async def list_processes(http_request: Request):
              "log_path": background_process.log_path,
          }
          for background_process in _processes.values()
@@ -946,16 +977,20 @@ index ce26da3..16cd8ab 100644
      ]
  
  
-@@ -1708,7 +1865,7 @@ async def execute(
+@@ -1543,8 +1710,10 @@ async def execute(
      session_cwd = _get_session_cwd(session_id, fs) if session_id else None
      cwd = fs.resolve_path(request.cwd, cwd=session_cwd) if request.cwd else (session_cwd or fs.home)
  
 -    subprocess_env = {**os.environ, **request.env} if request.env else None
+-    runner = await create_runner(request.command, cwd, subprocess_env, run_as_user=fs.username)
 +    subprocess_env = {**subprocess_environment(), **(request.env or {})}
-     runner = await create_runner(
-         request.command, cwd, subprocess_env, run_as_user=fs.username
-     )
-@@ -1763,7 +1920,7 @@ async def execute(
++    runner = await create_runner(
++        request.command, cwd, subprocess_env, run_as_user=fs.username
++    )
+ 
+     process_id = time.strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:6]
+     log_path = os.path.join(LOG_DIR, "processes", f"{process_id}.jsonl")
+@@ -1589,7 +1758,7 @@ async def execute(
  )
  async def get_status(
      process_id: str,
@@ -964,7 +999,7 @@ index ce26da3..16cd8ab 100644
      wait: Optional[float] = Query(
          None,
          description="Seconds to wait for the process to finish before returning. Returns early if the process exits. Null to return immediately.",
-@@ -1781,7 +1938,7 @@ async def get_status(
+@@ -1607,7 +1776,7 @@ async def get_status(
          ge=1,
      ),
  ):
@@ -973,7 +1008,7 @@ index ce26da3..16cd8ab 100644
  
      if wait is None and EXECUTE_TIMEOUT:
          wait = EXECUTE_TIMEOUT
-@@ -1821,8 +1978,8 @@ async def get_status(
+@@ -1640,8 +1809,8 @@ async def get_status(
          401: {"description": "Invalid or missing API key."},
      },
  )
@@ -984,7 +1019,7 @@ index ce26da3..16cd8ab 100644
      if background_process.status != "running":
          raise HTTPException(status_code=400, detail="Process has already exited")
  
-@@ -1853,18 +2010,14 @@ async def send_input(process_id: str, body: InputRequest, http_request: Request)
+@@ -1676,16 +1845,14 @@ async def send_input(process_id: str, body: InputRequest, http_request: Request)
  )
  async def kill_process(
      process_id: str,
@@ -998,17 +1033,14 @@ index ce26da3..16cd8ab 100644
 +    if not background_process.log_task.done():
          background_process.status = "killed"
          background_process.runner.kill(force=force)
--        exit_code = await background_process.runner.wait()
--        background_process.runner.close()
--        background_process.status = "killed"
--        background_process.exit_code = exit_code
+-        # The log task owns draining, reaping and closing the runner.
+         await asyncio.shield(background_process.log_task)
 -    background_process.finished_at = time.time()
-+        await asyncio.shield(background_process.log_task)
      return {"status": "killed"}
  
  
-@@ -2024,8 +2177,9 @@ if ENABLE_TERMINAL:
-     def _cleanup_session(session_id: str):
+@@ -1839,8 +2006,9 @@ if ENABLE_TERMINAL:
+     async def _cleanup_session(session_id: str):
          """Clean up a terminal session's resources.
  
 -        For PTY sessions the shell is spawned with ``start_new_session=True``,
@@ -1019,7 +1051,7 @@ index ce26da3..16cd8ab 100644
          that background jobs started inside the terminal (e.g. ``sleep 999 &``)
          are also reaped, and always call ``process.wait()`` to avoid zombies.
          """
-@@ -2067,6 +2221,9 @@ if ENABLE_TERMINAL:
+@@ -1887,6 +2055,9 @@ if ENABLE_TERMINAL:
      @app.post("/api/terminals", dependencies=[Depends(verify_api_key)], include_in_schema=False)
      async def create_terminal(request: Request):
          """Create a new terminal session and return its ID."""
@@ -1029,7 +1061,7 @@ index ce26da3..16cd8ab 100644
          if _TERMINAL_BACKEND is None:
              return JSONResponse(
                  {"error": "PTY not available on this platform (install pywinpty on Windows)"},
-@@ -2087,7 +2244,9 @@ if ENABLE_TERMINAL:
+@@ -1907,7 +2078,9 @@ if ENABLE_TERMINAL:
                  status_code=429,
              )
  
@@ -1040,7 +1072,7 @@ index ce26da3..16cd8ab 100644
  
          if _TERMINAL_BACKEND == "pty":
              try:
-@@ -2118,7 +2277,11 @@ if ENABLE_TERMINAL:
+@@ -1938,7 +2111,11 @@ if ENABLE_TERMINAL:
                      shell_cmd = [os.environ.get("SHELL", "/bin/sh")]
                      cwd = session_cwd or os.getcwd()
  
@@ -1053,7 +1085,7 @@ index ce26da3..16cd8ab 100644
                  spawn_env.setdefault("TERM", TERMINAL_TERM)
                  process = subprocess.Popen(
                      shell_cmd,
-@@ -2127,7 +2290,7 @@ if ENABLE_TERMINAL:
+@@ -1947,7 +2124,7 @@ if ENABLE_TERMINAL:
                      stderr=slave_fd,
                      cwd=cwd,
                      env=spawn_env,
@@ -1062,7 +1094,7 @@ index ce26da3..16cd8ab 100644
                  )
              except Exception:
                  os.close(slave_fd)
-@@ -2149,7 +2312,7 @@ if ENABLE_TERMINAL:
+@@ -1969,7 +2146,7 @@ if ENABLE_TERMINAL:
  
          else:  # winpty
              shell = os.environ.get("COMSPEC", "cmd.exe")
@@ -1071,7 +1103,7 @@ index ce26da3..16cd8ab 100644
              spawn_env.setdefault("TERM", TERMINAL_TERM)
              pty_proc = _WinPtyProcess.spawn(
                  [shell],
-@@ -2168,6 +2331,7 @@ if ENABLE_TERMINAL:
+@@ -1988,6 +2165,7 @@ if ENABLE_TERMINAL:
          session.update(
              user_id=request.headers.get("x-user-id", ""),
              chat_id=request.headers.get("x-session-id", ""),
@@ -1079,7 +1111,7 @@ index ce26da3..16cd8ab 100644
              output=bytearray(),
              connected=False,
              input_lock=asyncio.Lock(),
-@@ -2176,9 +2340,18 @@ if ENABLE_TERMINAL:
+@@ -1996,9 +2174,18 @@ if ENABLE_TERMINAL:
              "id": session_id,
              "created_at": session["created_at"],
              "pid": session["pid"],
@@ -1098,7 +1130,7 @@ index ce26da3..16cd8ab 100644
      def _session_is_alive(session: dict) -> bool:
          """Check if a terminal session's process is still running."""
          if session["backend"] == "pty":
-@@ -2187,13 +2360,6 @@ if ENABLE_TERMINAL:
+@@ -2007,13 +2194,6 @@ if ENABLE_TERMINAL:
              return session["pty_process"].isalive()
  
  
@@ -1112,20 +1144,9 @@ index ce26da3..16cd8ab 100644
      def _user_terminal(request: Request) -> dict:
          for session in reversed(_terminal_sessions.values()):
              if _owns_terminal(session, request) and session["connected"] and _session_is_alive(session):
-@@ -2204,14 +2370,17 @@ if ENABLE_TERMINAL:
-     async def _write_terminal(session: dict, data: bytes):
-         async with session["input_lock"]:
+@@ -2026,7 +2206,9 @@ if ENABLE_TERMINAL:
              if session["backend"] == "pty":
--                while data:
-+                remaining = memoryview(data)
-+                while remaining:
-                     try:
--                        written = os.write(session["master_fd"], data)
--                        data = data[written:]
-+                        written = os.write(session["master_fd"], remaining)
-+                        remaining = remaining[written:]
-                     except BlockingIOError:
-                         await asyncio.sleep(0.01)
+                 await write_pty(session["master_fd"], data)
              else:
 -                await asyncio.to_thread(session["pty_process"].write, data.decode(errors="replace"))
 +                await asyncio.to_thread(
@@ -1134,7 +1155,7 @@ index ce26da3..16cd8ab 100644
  
  
      @app.get("/api/terminals/user/output", operation_id="read_user_terminal", dependencies=[Depends(verify_api_key)])
-@@ -2269,13 +2438,15 @@ if ENABLE_TERMINAL:
+@@ -2084,13 +2266,15 @@ if ENABLE_TERMINAL:
              "id": session_id,
              "created_at": session["created_at"],
              "pid": session["pid"],
@@ -1149,9 +1170,9 @@ index ce26da3..16cd8ab 100644
 +        session = _terminal_sessions.get(session_id)
 +        if session is None or not _owns_terminal(session, request):
              return JSONResponse({"error": "Session not found"}, status_code=404)
-         _cleanup_session(session_id)
+         await _cleanup_session(session_id)
          return {"status": "deleted"}
-@@ -2299,7 +2470,7 @@ if ENABLE_TERMINAL:
+@@ -2114,7 +2298,7 @@ if ENABLE_TERMINAL:
              {"type": "resize", "cols": 120, "rows": 40}
          """
          session = _terminal_sessions.get(session_id)
@@ -1160,7 +1181,7 @@ index ce26da3..16cd8ab 100644
              await ws.close(code=4004, reason="Session not found")
              return
  
-@@ -2320,13 +2491,6 @@ if ENABLE_TERMINAL:
+@@ -2135,13 +2319,6 @@ if ENABLE_TERMINAL:
          except (asyncio.TimeoutError, ValueError, AttributeError, WebSocketDisconnect):
              await ws.close(code=4001, reason="Auth timeout or invalid payload")
              return
@@ -1175,10 +1196,10 @@ index ce26da3..16cd8ab 100644
          if session["connected"]:
              await ws.close(code=4009, reason="Session already connected")
 diff --git a/open_terminal/utils/documents.py b/open_terminal/utils/documents.py
-index 65e80ac..eab1bd3 100644
+index ac6c1c7..d8c1043 100644
 --- a/open_terminal/utils/documents.py
 +++ b/open_terminal/utils/documents.py
-@@ -29,10 +29,9 @@ def extract_pdf(file_path: str, strict: bool = False) -> str:
+@@ -51,10 +51,9 @@ def extract_pdf(file_path: str, strict: bool = False) -> str:
  def extract_docx(file_path: str) -> str:
      """Extract current paragraph/table text, including tracked insertions, without saving."""
      from docx import Document as DocxDocument
@@ -1191,10 +1212,10 @@ index 65e80ac..eab1bd3 100644
  
      doc = DocxDocument(file_path)
 diff --git a/open_terminal/utils/file_compare.py b/open_terminal/utils/file_compare.py
-index 84a12b1..9dc0fb4 100644
+index 7b614a5..fdca1fc 100644
 --- a/open_terminal/utils/file_compare.py
 +++ b/open_terminal/utils/file_compare.py
-@@ -29,6 +29,7 @@ class CompareRequest(BaseModel):
+@@ -39,6 +39,7 @@ class CompareRequest(BaseModel):
      original: str = Field(min_length=1)
      revised: str = Field(min_length=1)
      ignore_whitespace: bool = False
@@ -1202,7 +1223,7 @@ index 84a12b1..9dc0fb4 100644
  
  
  def extract(path):
-@@ -187,6 +188,12 @@ def compare(original, revised, ignore_whitespace=False):
+@@ -206,6 +207,12 @@ def compare(original, revised, ignore_whitespace=False):
  
  
  async def run_comparison(request, payload, fs, cwd=None):
@@ -1215,7 +1236,7 @@ index 84a12b1..9dc0fb4 100644
      paths = []
      for path in (payload.original, payload.revised):
          target = fs.resolve_path(path, cwd=cwd)
-@@ -194,6 +201,8 @@ async def run_comparison(request, payload, fs, cwd=None):
+@@ -213,6 +220,8 @@ async def run_comparison(request, payload, fs, cwd=None):
              fs._check_path(target)
              target = os.path.realpath(target)
              fs._check_path(target)
@@ -1225,12 +1246,12 @@ index 84a12b1..9dc0fb4 100644
                  raise HTTPException(404, f"{Path(path).name}: File not found.")
          except PermissionError as exc:
 diff --git a/open_terminal/utils/fs.py b/open_terminal/utils/fs.py
-index 47ad5e1..c8025e1 100644
+index 452a177..1d61a52 100644
 --- a/open_terminal/utils/fs.py
 +++ b/open_terminal/utils/fs.py
-@@ -14,7 +14,11 @@ so that files belong to the provisioned user, not the server process.
- import asyncio
- import os
+@@ -18,7 +18,11 @@ import json
+ import re
+ import tempfile
  import shutil
 +import stat
  import subprocess
@@ -1240,7 +1261,7 @@ index 47ad5e1..c8025e1 100644
  
  import aiofiles
  import aiofiles.os
-@@ -144,6 +148,58 @@ class UserFS:
+@@ -258,6 +262,58 @@ class UserFS:
      # Read operations
      # ------------------------------------------------------------------
  
@@ -1299,7 +1320,7 @@ index 47ad5e1..c8025e1 100644
      async def read(self, path: str) -> bytes:
          """Read raw bytes from *path*."""
          self._check_path(path)
-@@ -204,21 +260,23 @@ class UserFS:
+@@ -318,21 +374,23 @@ class UserFS:
          self._check_path(path)
          def _list_sync():
              entries = []
@@ -1336,9 +1357,9 @@ index 47ad5e1..c8025e1 100644
 +                        continue
 +            entries.sort(key=lambda entry: entry["name"])
              return entries
-         return await asyncio.to_thread(_list_sync)
+         return await run_io(_list_sync)
  
-@@ -270,6 +328,38 @@ class UserFS:
+@@ -384,6 +442,38 @@ class UserFS:
              await f.write(data)
          await self._chown(path)
  
@@ -1377,127 +1398,39 @@ index 47ad5e1..c8025e1 100644
      async def mkdir(self, path: str) -> None:
          """Create directory *path* and parents."""
          self._check_path(path)
-diff --git a/open_terminal/utils/limits.py b/open_terminal/utils/limits.py
-new file mode 100644
-index 0000000..90e3d59
---- /dev/null
-+++ b/open_terminal/utils/limits.py
-@@ -0,0 +1,23 @@
-+"""Bounded upload reads and ASGI query normalization from OpenTerminal 0.14.2."""
-+
-+from urllib.parse import parse_qsl, urlencode
-+
-+CHUNK_SIZE = 64 * 1024
-+
-+
-+class NormalizeNullQueryMiddleware:
-+    """Remove literal null query values without wrapping response streams."""
-+
-+    def __init__(self, app):
-+        self.app = app
-+
-+    async def __call__(self, scope, receive, send):
-+        if scope["type"] == "http":
-+            params = parse_qsl(
-+                scope.get("query_string", b"").decode("latin-1"),
-+                keep_blank_values=True,
-+            )
-+            cleaned = [(key, value) for key, value in params if value.lower() != "null"]
-+            if len(cleaned) != len(params):
-+                scope = {**scope, "query_string": urlencode(cleaned).encode()}
-+        await self.app(scope, receive, send)
 diff --git a/open_terminal/utils/log.py b/open_terminal/utils/log.py
-index c1a8446..990fb57 100644
+index fabf0cf..5ec1267 100644
 --- a/open_terminal/utils/log.py
 +++ b/open_terminal/utils/log.py
-@@ -52,30 +52,26 @@ class BoundedLogWriter:
- 
-     async def write(self, data: str) -> None:
-         async with self._lock:
--            await self._write(data)
--
--    async def _write(self, data: str) -> None:
--        encoded_len = len(data.encode("utf-8", errors="replace"))
--        if self._bytes_written + encoded_len > MAX_PROCESS_LOG_SIZE:
--            await self._rotate()
--        await self._file.write(data)
--        self._bytes_written += encoded_len
--        self._unflushed += encoded_len
--
--        if self._flush_interval <= 0:
--            # Legacy behaviour: flush on every write.
--            await self._file.flush()
--            self._unflushed = 0
--            return
--
--        now = time.monotonic()
--        should_flush = (now - self._last_flush) >= self._flush_interval
--        if not should_flush and self._flush_buffer > 0:
--            should_flush = self._unflushed >= self._flush_buffer
--        if should_flush:
--            await self._file.flush()
--            self._unflushed = 0
--            self._last_flush = now
-+            encoded_len = len(data.encode("utf-8", errors="replace"))
-+            if self._bytes_written + encoded_len > MAX_PROCESS_LOG_SIZE:
-+                await self._rotate()
-+            await self._file.write(data)
-+            self._bytes_written += encoded_len
-+            self._unflushed += encoded_len
-+
-+            if self._flush_interval <= 0:
-+                await self._file.flush()
-+                self._unflushed = 0
-+                return
-+
-+            now = time.monotonic()
-+            should_flush = (now - self._last_flush) >= self._flush_interval
-+            if not should_flush and self._flush_buffer > 0:
-+                should_flush = self._unflushed >= self._flush_buffer
-+            if should_flush:
-+                await self._file.flush()
-+                self._unflushed = 0
-+                self._last_flush = now
- 
-     async def flush(self) -> None:
-         await self._file.flush()
-@@ -103,7 +99,7 @@ class BoundedLogWriter:
-             elif record.get("type") in ("stdout", "stderr", "output"):
-                 offset += 1
- 
--        # Replace atomically so readers see either complete generation.
-+        # Replace atomically so readers never observe a partially rewritten log.
-         temporary_path = self._log_path + ".rotating"
-         async with aiofiles.open(temporary_path, "w", encoding="utf-8") as f:
-             await f.write(
-@@ -118,8 +114,6 @@ class BoundedLogWriter:
-         self._bytes_written = sum(len(l.encode("utf-8", errors="replace")) for l in keep)
+@@ -143,15 +143,19 @@ async def log_process(background_process) -> None:
+             background_process.exit_code = await runner.wait()
+         finally:
+             runner.close()
+-            if background_process.status == "running":
+-                background_process.status = "done"
+-            background_process.finished_at = time.time()
+-            if writer:
+-                try:
+-                    await writer.write(json.dumps({"type": "end", "exit_code": background_process.exit_code, "log_rotated": writer.rotated, "ts": time.time()}) + "\n")
+-                    await writer.flush()
+-                finally:
+-                    await writer.close()
++            try:
++                if writer:
++                    try:
++                        await writer.write(json.dumps({"type": "end", "exit_code": background_process.exit_code, "log_rotated": writer.rotated, "ts": time.time()}) + "\n")
++                        await writer.flush()
++                    finally:
++                        await writer.close()
++            finally:
++                # Readers may treat done as the final snapshot: publish it only
++                # after the end record and the last output have reached disk.
++                if background_process.status == "running":
++                    background_process.status = "done"
++                background_process.finished_at = time.time()
  
  
--
--
- async def log_process(background_process) -> None:
-     """Read process output and persist to a log file.
- 
-@@ -203,12 +197,16 @@ async def read_log(
-     if not log_path or not await aiofiles.os.path.isfile(log_path):
-         return entries, 0, False
- 
-+    return await asyncio.to_thread(_read_log, log_path, offset, tail)
-+
-+
-+def _read_log(log_path: str, offset: int, tail: Optional[int]) -> tuple[list[dict], int, bool]:
-     selected = deque(maxlen=tail)
-     total = 0
-     available = 0
-     truncated = False
--    async with aiofiles.open(log_path, encoding="utf-8") as f:
--        async for line in f:
-+    with open(log_path, encoding="utf-8") as f:
-+        for line in f:
-             try:
-                 record = json.loads(line)
-             except json.JSONDecodeError:
+ def _read_log(path, offset, tail):
 diff --git a/open_terminal/utils/office_preview.py b/open_terminal/utils/office_preview.py
 new file mode 100644
 index 0000000..7164125
@@ -1691,7 +1624,7 @@ index 0000000..7164125
 +            output.close()
 +        raise
 diff --git a/open_terminal/utils/runner.py b/open_terminal/utils/runner.py
-index 2e63868..50e2c27 100644
+index be681cb..1350c10 100644
 --- a/open_terminal/utils/runner.py
 +++ b/open_terminal/utils/runner.py
 @@ -1,12 +1,48 @@
@@ -1757,10 +1690,10 @@ index 2e63868..50e2c27 100644
 +    return setup
 +
 +
- class ProcessRunner(ABC):
-     """Unified interface for running a subprocess via PTY or pipes."""
- 
-@@ -75,7 +121,7 @@ class PtyRunner(ProcessRunner):
+ async def read_pty(fd: int) -> bytes:
+     """Wait for descriptor readiness without occupying a worker thread."""
+     loop = asyncio.get_running_loop()
+@@ -114,7 +160,7 @@ class PtyRunner(ProcessRunner):
                  stderr=slave_fd,
                  cwd=cwd,
                  env=env,
@@ -2086,10 +2019,10 @@ index 0000000..72903e5
 +    assert output.closed
 diff --git a/tests/test_streaming_upload.py b/tests/test_streaming_upload.py
 new file mode 100644
-index 0000000..7cd074d
+index 0000000..169662a
 --- /dev/null
 +++ b/tests/test_streaming_upload.py
-@@ -0,0 +1,221 @@
+@@ -0,0 +1,274 @@
 +import asyncio
 +import importlib
 +import importlib.metadata
@@ -2098,9 +2031,60 @@ index 0000000..7cd074d
 +from pathlib import Path
 +from unittest.mock import AsyncMock
 +from urllib.parse import parse_qsl
++from types import SimpleNamespace
 +
 +import pytest
 +from fastapi import HTTPException, UploadFile
++from starlette.datastructures import FormData
++
++
++def upload_request(uploaded):
++    return SimpleNamespace(headers={}, form=AsyncMock(return_value=FormData({"file": uploaded})))
++
++
++@pytest.mark.asyncio
++async def test_multipart_disconnect_closes_partially_received_upload(terminal, monkeypatch):
++    import starlette.formparsers
++
++    opened = []
++    spool = starlette.formparsers.SpooledTemporaryFile
++    def track_spool(*args, **kwargs):
++        file = spool(*args, **kwargs)
++        opened.append(file)
++        return file
++    monkeypatch.setattr(starlette.formparsers, "SpooledTemporaryFile", track_spool)
++    async def stream():
++        yield (b'--boundary\r\nContent-Disposition: form-data; name="file"; filename="data.bin"\r\n'
++               b'Content-Type: application/octet-stream\r\n\r\npartial data\r\n')
++        raise asyncio.CancelledError()
++    from starlette.datastructures import Headers
++    parser = terminal.UploadParser(Headers({"content-type": "multipart/form-data; boundary=boundary"}), stream())
++    with pytest.raises(asyncio.CancelledError):
++        await parser.parse()
++    assert opened and all(file.closed for file in opened)
++
++
++@pytest.mark.asyncio
++async def test_http_upload_keeps_validation_and_atomic_workspace_publish(terminal, tmp_path):
++    import httpx
++    from open_terminal.utils.fs import UserFS
++
++    fs = UserFS(home=str(tmp_path))
++    terminal.app.dependency_overrides[terminal.get_filesystem] = lambda: fs
++    try:
++        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=terminal.app), base_url="http://terminal") as client:
++            headers = {"Authorization": f"Bearer {terminal.API_KEY}"}
++            response = await client.post("/files/upload", params={"directory": str(tmp_path)}, headers=headers,
++                                         files={"file": ("binary.bin", b"payload\x00\xff")})
++            assert response.status_code == 200 and response.json()["size"] == 9
++            assert (tmp_path / "binary.bin").read_bytes() == b"payload\x00\xff"
++            invalid = await client.post("/files/upload", params={"directory": str(tmp_path)}, headers=headers,
++                                       data={"file": "text instead of a file"})
++            assert invalid.status_code == 422
++            assert invalid.json()["detail"][0]["loc"][:2] == ["body", "file"]
++            assert list(tmp_path.glob(".upload-*")) == []
++    finally:
++        terminal.app.dependency_overrides.clear()
 +
 +
 +@pytest.fixture
@@ -2133,11 +2117,12 @@ index 0000000..7cd074d
 +
 +    uploaded = CountedUpload(filename="../../binary.bin", file=io.BytesIO(content))
 +    directory = tmp_path / "nested" / "destination"
-+    result = await terminal.upload_file(directory=str(directory), file=uploaded, fs=UserFS(home=str(tmp_path)))
++    result = await terminal.upload_file(http_request=upload_request(uploaded), directory=str(directory), fs=UserFS(home=str(tmp_path)))
 +    path = directory / "binary.bin"
 +    assert result == {"path": str(path), "size": size}
 +    assert path.read_bytes() == content
 +    assert len(reads) == (4 if size else 1)
++    assert uploaded.file.closed
 +
 +
 +@pytest.mark.asyncio
@@ -2176,9 +2161,10 @@ index 0000000..7cd074d
 +    uploaded = UploadFile(filename="private.bin", file=io.BytesIO(b"private"))
 +    uploaded.read = AsyncMock(side_effect=AssertionError("rejected upload must not be read"))
 +    with pytest.raises(HTTPException) as raised:
-+        await terminal.upload_file(directory="/home/bob", file=uploaded, fs=fs)
++        await terminal.upload_file(http_request=upload_request(uploaded), directory="/home/bob", fs=fs)
 +    assert raised.value.status_code == 403
 +    uploaded.read.assert_not_awaited()
++    assert uploaded.file.closed
 +
 +
 +@pytest.mark.asyncio
@@ -2259,7 +2245,7 @@ index 0000000..7cd074d
 +    path.write_bytes(b"old")
 +    path.chmod(0o640)
 +    uploaded = UploadFile(filename=path.name, file=io.BytesIO(b"new\x00\xffcomplete"))
-+    result = await terminal.upload_file(directory=str(tmp_path), file=uploaded, fs=UserFS(home=str(tmp_path)))
++    result = await terminal.upload_file(http_request=upload_request(uploaded), directory=str(tmp_path), fs=UserFS(home=str(tmp_path)))
 +    assert result == {"path": str(path), "size": 13}
 +    assert path.read_bytes() == b"new\x00\xffcomplete"
 +    assert stat.S_IMODE(path.stat().st_mode) == 0o640
@@ -2313,10 +2299,10 @@ index 0000000..7cd074d
 +    assert raised.value is failure
 diff --git a/tests/test_terminal_lifecycle.py b/tests/test_terminal_lifecycle.py
 new file mode 100644
-index 0000000..57b4c96
+index 0000000..e592fff
 --- /dev/null
 +++ b/tests/test_terminal_lifecycle.py
-@@ -0,0 +1,333 @@
+@@ -0,0 +1,571 @@
 +import asyncio
 +import importlib
 +import importlib.metadata
@@ -2365,13 +2351,16 @@ index 0000000..57b4c96
 +    create_runner = AsyncMock(return_value=SimpleNamespace(pid=123))
 +    monkeypatch.setattr(terminal, "create_runner", create_runner)
 +    monkeypatch.setattr(terminal, "log_process", AsyncMock())
-+    monkeypatch.setattr(terminal, "read_log", AsyncMock(return_value=([], 0, False)))
 +    request = Request({
 +        "type": "http", "headers": [(b"x-session-id", b"chat-a"), (b"x-user-id", b"user-a")],
 +    })
-+    result = await terminal.execute(
++    response = await terminal.execute(
 +        request, terminal.ExecRequest(command="true", cwd=requested_cwd), wait=1, tail=None,
 +    )
++    try:
++        result = json.loads(Path(response.path).read_text())
++    finally:
++        Path(response.path).unlink()
 +    expected = str(session_cwd / "project") if requested_cwd else str(session_cwd)
 +    assert result["cwd"] == expected == create_runner.call_args.args[1]
 +    process = terminal._processes[result["id"]]
@@ -2381,31 +2370,32 @@ index 0000000..57b4c96
 +
 +@pytest.mark.asyncio
 +async def test_terminal_writes_all_bytes_in_request_order(terminal, monkeypatch):
++    import os
++
 +    accepted = bytearray()
-+    calls = 0
-+
-+    def write(descriptor, data):
-+        nonlocal calls
-+        assert descriptor == 123
-+        calls += 1
-+        if calls == 2:
-+            raise BlockingIOError()
-+        chunk = data[:4096]
-+        accepted.extend(chunk)
-+        return len(chunk)
-+
-+    monkeypatch.setattr(terminal, "os", SimpleNamespace(write=write))
++    reader, writer = os.pipe()
++    os.set_blocking(reader, False)
++    os.set_blocking(writer, False)
 +    session = {
 +        "backend": "pty",
-+        "master_fd": 123,
++        "master_fd": writer,
 +        "input_lock": asyncio.Lock(),
 +    }
 +    first = b"first request\n" * 10000
 +    second = b"second request\n" * 1000
-+    await asyncio.gather(
-+        terminal._write_terminal(session, first),
-+        terminal._write_terminal(session, second),
-+    )
++    async def drain():
++        while len(accepted) < len(first) + len(second):
++            accepted.extend(await terminal.read_pty(reader))
++
++    try:
++        await asyncio.wait_for(asyncio.gather(
++            terminal._write_terminal(session, first),
++            terminal._write_terminal(session, second),
++            drain(),
++        ), 3)
++    finally:
++        os.close(reader)
++        os.close(writer)
 +
 +    assert accepted == first + second
 +
@@ -2650,6 +2640,240 @@ index 0000000..57b4c96
 +    entries, cursor, truncated = await read_log(str(path), offset=cursor)
 +    assert entries == [{"type": "output", "data": "eleven"}]
 +    assert (cursor, truncated) == (12, False)
++
++
++@pytest.mark.asyncio
++async def test_cancelled_pty_read_removes_descriptor_watcher(terminal, monkeypatch):
++    import os
++
++    reader, writer = os.pipe()
++    os.set_blocking(reader, False)
++    loop = asyncio.get_running_loop()
++    remove = Mock(wraps=loop.remove_reader)
++    monkeypatch.setattr(loop, "remove_reader", remove)
++    task = asyncio.create_task(terminal.read_pty(reader))
++    try:
++        await asyncio.sleep(0)
++        assert not task.done()
++        task.cancel()
++        with pytest.raises(asyncio.CancelledError):
++            await task
++        remove.assert_called_once_with(reader)
++    finally:
++        task.cancel()
++        await asyncio.gather(task, return_exceptions=True)
++        os.close(reader)
++        os.close(writer)
++
++
++@pytest.mark.asyncio
++async def test_lifespan_reaps_processes_terminals_and_proxy(terminal, monkeypatch):
++    stopped = asyncio.Event()
++    runner = SimpleNamespace(kill=Mock(side_effect=lambda **_: stopped.set()))
++    process = terminal.BackgroundProcess(id="active", command="wait", runner=runner)
++    process.log_task = asyncio.create_task(stopped.wait())
++    terminal._processes[process.id] = process
++    terminal._terminal_sessions["shell"] = {}
++    cleanup = AsyncMock()
++    proxy = SimpleNamespace(aclose=AsyncMock())
++    monkeypatch.setattr(terminal, "_cleanup_session", cleanup)
++    monkeypatch.setattr(terminal, "_maintenance_loop", AsyncMock(side_effect=asyncio.Event().wait))
++    monkeypatch.setattr(terminal, "_port_proxy_client", proxy)
++    monkeypatch.setattr(terminal, "ENABLE_NOTEBOOKS", False)
++    async with terminal.lifespan(terminal.app):
++        assert not process.log_task.done()
++    runner.kill.assert_called_once_with(force=True)
++    assert process.log_task.done()
++    cleanup.assert_awaited_once_with("shell")
++    proxy.aclose.assert_awaited_once()
++    assert terminal._port_proxy_client is None
++
++
++def test_log_retention_sweeps_expired_records_without_deleting_active_logs(terminal, tmp_path, monkeypatch):
++    import os
++    import time
++
++    monkeypatch.setattr(terminal, "LOG_DIR", str(tmp_path))
++    monkeypatch.setattr(terminal, "PROCESS_LOG_RETENTION", 30)
++    directory = tmp_path / "processes"
++    directory.mkdir()
++    active = directory / "active.jsonl"
++    expired = directory / "expired.jsonl"
++    rotating = directory / "orphan.rotating"
++    unrelated = directory / "keep.txt"
++    for path in (active, expired, rotating, unrelated):
++        path.write_text("data")
++        os.utime(path, (time.time() - 60, time.time() - 60))
++    terminal._cleanup_log_files({str(active)})
++    assert active.exists() and unrelated.exists()
++    assert not expired.exists() and not rotating.exists()
++
++
++@pytest.mark.asyncio
++@pytest.mark.parametrize("start,end", [(None, None), (2, 3), (3, 2), (6, 10)])
++async def test_text_response_streams_long_unicode_lines_and_cleans_up(terminal, tmp_path, start, end):
++    from open_terminal.utils.fs import text_file_response
++
++    text = "α" * (64 * 1024 - 1) + "\r\nsecond\u2028third\rfourth\n"
++    path = tmp_path / "lines.txt"
++    path.write_text(text, newline="")
++    response = await text_file_response(str(path), str(path), start, end)
++    temporary = Path(response.path)
++    data = json.loads(temporary.read_text())
++    normalized = text.replace("\r\n", "\n").replace("\r", "\n")
++    lines = normalized.splitlines(keepends=True)
++    assert data == {
++        "path": str(path), "total_lines": len(lines),
++        "content": "".join(lines[(start or 1) - 1:end]),
++    }
++    await response({"type": "http", "method": "GET", "headers": [], "asgi": {"spec_version": "2.4"}}, AsyncMock(), AsyncMock())
++    assert not temporary.exists()
++
++
++@pytest.mark.asyncio
++async def test_cancelled_response_send_removes_generated_file(terminal, tmp_path):
++    from open_terminal.utils.fs import TemporaryFileResponse
++
++    path = tmp_path / "response.json"
++    path.write_bytes(b"{}")
++    async def send(message):
++        if message["type"] == "http.response.body":
++            raise asyncio.CancelledError()
++    with pytest.raises(asyncio.CancelledError):
++        await TemporaryFileResponse(path)({"type": "http", "method": "GET", "headers": [], "asgi": {"spec_version": "2.4"}}, AsyncMock(), send)
++    assert not path.exists()
++
++
++@pytest.mark.asyncio
++async def test_disk_log_response_preserves_tail_and_absolute_rotation_cursor(terminal, tmp_path):
++    from open_terminal.utils.log import log_response
++
++    path = tmp_path / "process.jsonl"
++    path.write_text("".join(json.dumps(record) + "\n" for record in [
++        {"type": "log_rotated", "offset": 5},
++        {"type": "output", "data": "five"},
++        {"type": "output", "data": "六"},
++        {"type": "stderr", "data": "seven"},
++        {"type": "end", "exit_code": 0},
++    ]))
++    response = await log_response(str(path), {"id": "test", "status": "done"}, offset=0, tail=2)
++    try:
++        data = json.loads(Path(response.path).read_text())
++        assert data == {
++            "id": "test", "status": "done", "next_offset": 8, "truncated": True,
++            "output": [{"type": "output", "data": "六"}, {"type": "stderr", "data": "seven"}],
++        }
++    finally:
++        Path(response.path).unlink()
++
++
++@pytest.mark.asyncio
++async def test_cancelled_io_retains_cleanup_ownership_until_worker_stops(terminal):
++    import threading
++    from open_terminal.utils.limits import run_io
++
++    entered, release = threading.Event(), threading.Event()
++    def work():
++        entered.set()
++        release.wait(3)
++    task = asyncio.create_task(run_io(work))
++    try:
++        assert await asyncio.to_thread(entered.wait, 1)
++        task.cancel()
++        await asyncio.sleep(0)
++        assert not task.done()
++    finally:
++        release.set()
++    with pytest.raises(asyncio.CancelledError):
++        await asyncio.wait_for(task, 2)
++
++
++@pytest.mark.asyncio
++async def test_worker_timeout_kills_descendants_and_drains_large_output(terminal, tmp_path):
++    import os
++    import sys
++    from open_terminal.utils.limits import run_worker
++
++    if os.name == "nt":
++        pytest.skip("Process group cleanup is POSIX specific")
++    marker = tmp_path / "child.pid"
++    command = [sys.executable, "-c", (
++        "import subprocess,sys,time,pathlib; "
++        "p=subprocess.Popen([sys.executable,'-c','import time; time.sleep(60)']); "
++        "pathlib.Path(sys.argv[1]).write_text(str(p.pid)); "
++        "sys.stdout.write('x'*200000); sys.stdout.flush(); time.sleep(60)"
++    ), str(marker)]
++    with pytest.raises(terminal.HTTPException) as error:
++        await asyncio.wait_for(run_worker(command, timeout=0.5), 3)
++    assert error.value.status_code == 408
++    child = int(marker.read_text())
++    for _ in range(100):
++        status = Path(f"/proc/{child}/stat")
++        try:
++            if status.read_text().split()[2] == "Z":
++                break
++        except FileNotFoundError:
++            break
++        await asyncio.sleep(0.01)
++    else:
++        os.kill(child, 9)
++        pytest.fail("Worker descendant survived timeout")
++
++
++@pytest.mark.asyncio
++async def test_failed_log_storage_keeps_draining_process_output(terminal, monkeypatch, tmp_path):
++    from open_terminal.utils import log
++
++    file = SimpleNamespace(write=AsyncMock(side_effect=[None, OSError("disk full")]),
++                           flush=AsyncMock(), close=AsyncMock())
++    monkeypatch.setattr(log.aiofiles, "open", AsyncMock(return_value=file))
++    consumed = []
++    async def read_output(writer):
++        for chunk in ("first", "last"):
++            await writer.write(json.dumps({"type": "output", "data": chunk}) + "\n")
++            consumed.append(chunk)
++    runner = SimpleNamespace(pid=123, read_output=read_output, wait=AsyncMock(return_value=0),
++                             kill=Mock(), close=Mock())
++    process = terminal.BackgroundProcess(id="disk-failure", command="emit", runner=runner,
++                                         log_path=str(tmp_path / "process.jsonl"))
++    await log.log_process(process)
++    assert consumed == ["first", "last"]
++    assert process.status == "done" and process.exit_code == 0
++    assert process.finished_at is not None
++    runner.kill.assert_not_called()
++    runner.close.assert_called_once()
++    file.close.assert_awaited_once()
++
++
++@pytest.mark.asyncio
++@pytest.mark.parametrize("use_rg", [True, False])
++async def test_disk_search_keeps_ranking_pagination_ignore_rules_and_utf16_columns(
++    terminal, monkeypatch, tmp_path, use_rg,
++):
++    import subprocess
++    from open_terminal.utils import search
++    from open_terminal.utils.fs import UserFS
++
++    subprocess.run(["git", "init", "--quiet", str(tmp_path)], check=True)
++    (tmp_path / ".gitignore").write_text("ignored*\n")
++    for name, text in {
++        "needle": "exact", "needle-long.txt": "prefix", "unrelated.txt": "😀needle\n",
++        "ignored-needle.txt": "ignored", ".hidden-needle": "hidden", "private-needle.txt": "private",
++    }.items():
++        (tmp_path / name).write_text(text)
++    fs = UserFS(home=str(tmp_path))
++    monkeypatch.setattr(fs, "is_path_allowed", lambda path: not Path(path).name.startswith("private"))
++    if not use_rg:
++        monkeypatch.setattr(search.shutil, "which", lambda _: None)
++    request = SimpleNamespace(headers={})
++    first = await terminal.match_files(request, query="needle", path=str(tmp_path), show_hidden=False,
++                                       offset=0, limit=2, fs=fs)
++    second = await terminal.match_files(request, query="needle", path=str(tmp_path), show_hidden=False,
++                                        offset=2, limit=2, fs=fs)
++    assert [result["name"] for result in first["results"]] == ["needle", "needle-long.txt"]
++    assert first["next_offset"] == 2 and second["next_offset"] is None
++    assert [result["name"] for result in second["results"]] == ["unrelated.txt"]
++    assert second["results"][0]["content_matches"] == [{"line": 1, "column": 3, "text": "😀needle"}]
 diff --git a/tests/test_workspace_download.py b/tests/test_workspace_download.py
 new file mode 100644
 index 0000000..badaf03

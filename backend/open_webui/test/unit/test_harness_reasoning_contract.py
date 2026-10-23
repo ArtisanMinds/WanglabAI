@@ -119,6 +119,17 @@ def test_native_agent_payload_does_not_carry_a_wangh_effort():
     assert "params" not in payload["form_data"]
 
 
+def test_native_agent_payload_preserves_edit_capability_snapshot():
+    capabilities = {"enabledTools": {"tools": []}, "enabledSkills": {"skills": ["review"]}}
+    payload = agent_runtime._minimal_agent_payload(
+        model_id="deepseek-v4-flash",
+        form_data={"model": "deepseek-v4-flash", "messages": []},
+        metadata={"dsh_edit_before_seq": 3, "dsh_edit_capabilities": capabilities},
+        api_request=False,
+    )
+    assert payload["metadata"]["dsh_edit_capabilities"] == capabilities
+
+
 def test_public_api_payload_keeps_its_explicit_effort():
     payload = agent_runtime._minimal_agent_payload(
         model_id="deepseek-v4-flash",
@@ -495,6 +506,43 @@ async def test_edit_does_not_silently_replace_a_rejected_explicit_effort(monkeyp
     with pytest.raises(harness_runtime.HarnessRpcError, match="Unsupported effort"):
         await executor._configure_provider("relay-token")
     clear.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_edit_restores_submit_time_tool_and_skill_choices_after_fork():
+    calls = []
+
+    class Client:
+        async def rpc(self, method, payload, **kwargs):
+            calls.append((method, payload, kwargs))
+            if method == "tool.select":
+                return {"tools": payload["tools"]}
+            if method == "skill.select":
+                return {"skills": payload["skills"]}
+            raise AssertionError(f"Unexpected RPC: {method}")
+
+    executor = _provider_setup_executor(Client())
+    executor.metadata = {
+        "dsh_edit_before_seq": 147,
+        "dsh_edit_capabilities": {
+            "enabledTools": {"tools": ["read", "web_search"], "subagentsEnabled": False},
+            "enabledSkills": {"skills": []},
+        },
+    }
+    restored = await executor._restore_edit_capabilities()
+    assert restored == ["read", "web_search"]
+    assert [(method, payload) for method, payload, _ in calls] == [
+        ("tool.select", {"sessionId": "session-a", "tools": ["read", "web_search"], "subagentsEnabled": False}),
+        ("skill.select", {"sessionId": "session-a", "skills": []}),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_edit_capability_restore_rejects_non_edit_runs():
+    executor = _provider_setup_executor(SimpleNamespace())
+    executor.metadata = {"dsh_edit_capabilities": {"enabledTools": {"tools": []}}}
+    with pytest.raises(harness_runtime.HarnessRuntimeError, match="require message editing"):
+        await executor._restore_edit_capabilities()
 
 
 @pytest.mark.asyncio

@@ -403,7 +403,7 @@
     - definition: agent-demo-review
 - button "Inspect"
 - button "List subagents 3 agents" [expanded]
-- text: Recorded result
+- text: Status at call time · Sep 10, 2026, {{clock}} GMT+8
 - list:
   - listitem:
     - text: 检查工具卡片布局 Running agent-demo-review
@@ -586,7 +586,7 @@
     - definition: fresh
 - button "Inspect"
 - button "List subagents 3 agents" [expanded]
-- text: Recorded result
+- text: Status at call time · Sep 10, 2026, {{clock}} GMT+8
 - list:
   - listitem:
     - text: lead Running
