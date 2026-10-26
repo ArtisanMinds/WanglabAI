@@ -11,7 +11,7 @@ English | [中文](README.zh.md)
 
 Preview files in the right Sidebar and choose among registered renderers. Markdown and code support paged text; PDF, HTML, common images, and spreadsheets receive complete bytes; browser-supported videos use native playback; unknown extensions use plain text. Word and PowerPoint documents convert locally to PDF; spreadsheets open in the browser. The tab provides file status, renderer selection, wrap, and automatic or manual reload. Plugins can add local opening controls to the header and unsupported-preview empty state.
 
-Embedded preview toolbars show shared-file names and ordinary relative paths. Absolute resource paths are shortened against the owning Session workspace; unmatched absolute paths show only the filename, and a root shows the localized workspace title. Document contents and Host file actions retain their original paths.
+Embedded preview toolbars show shared-file names and ordinary relative paths. Host-resolved resource paths are shortened against the owning Session workspace, including model links authored relative to the Executor root; unmatched absolute paths show only the filename, and a root shows the localized workspace title. Document contents and Host file actions retain their original paths.
 
 ## Table of Contents
 

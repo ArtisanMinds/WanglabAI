@@ -193,9 +193,9 @@ const retry = (seq: number): ModelRetryNode => ({
   retry: 1, maxRetries: 2, delayMs: 450,
   failure: { code: 'TRANSPORT', message: '连接被重置' },
 })
-const turnError = (seq: number, code?: string): TurnErrorNode => ({
+const turnError = (seq: number, code?: string, message?: string): TurnErrorNode => ({
   kind: 'turn-error', seq, time: seq * 1_000, turn: 1, step: 0,
-  message: seq === 2 ? 'API key is invalid' : 'plugin exploded',
+  message: message ?? (seq === 2 ? 'API key is invalid' : 'plugin exploded'),
   ...(code === undefined ? {} : { code }),
 })
 const turnMaxTokens = (seq: number): TurnMaxTokensNode => ({
@@ -333,7 +333,7 @@ function makeHarness(
     const { turnData, disclosureReset } = opts?.hookContext as ChatNodeHookContext
     const useTurnData: UseChatNodeTurnData = dataKey => useTurnDataValue(turnData, dataKey)
     const useDisclosure = bindDisclosure(disclosureReset)
-    const nodeProps = { ...props, ...nodeOwner, useTurnData, useDisclosure, __renders: undefined }
+    const nodeProps = { ...props, ...nodeOwner, openAttachment: nodeOwner.openAttachment, useTurnData, useDisclosure, __renders: undefined }
     switch (nodeOwner.node.kind) {
       case 'user':
         return <UserMessageNodeView {...nodeProps} node={nodeOwner.node} />
@@ -496,6 +496,27 @@ function makeHarness(
     },
   }
 }
+
+it('opens sent attachments through the routed chat seat and keeps the current host callback', () => {
+  const file = { type: 'file', attachment: {
+    attachmentId: 'sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' as never,
+    name: 'retained-note.txt', bytes: 33,
+  } } satisfies UserMessageNode['content'][number]
+  const h = makeHarness({ nodes: [{ ...user(1, 'Read this'), content: [file] }] })
+  const openAttachment = vi.fn()
+  h.props.openAttachment = openAttachment
+  const view = render(<h.ChatView {...h.props} />)
+  const card = screen.getByRole('button', { name: /retained-note.txt/ })
+  expect((card as HTMLButtonElement).disabled).toBe(false)
+  fireEvent.click(card)
+  expect(openAttachment).toHaveBeenCalledExactlyOnceWith(file.attachment)
+
+  const nextOpenAttachment = vi.fn()
+  view.rerender(<h.ChatView {...h.props} openAttachment={nextOpenAttachment} />)
+  fireEvent.click(screen.getByRole('button', { name: /retained-note.txt/ }))
+  expect(nextOpenAttachment).toHaveBeenCalledExactlyOnceWith(file.attachment)
+  expect(openAttachment).toHaveBeenCalledTimes(1)
+})
 
 /** Simulate reader input (any device): a delivered position that deviates
  * from the observed-top ledger of programmatic writes. */
@@ -2126,18 +2147,30 @@ describe('ChatView', () => {
     expect(within(cancelledDisclosure).getByRole('status').textContent).toContain('重试已取消')
   })
 
-  it('renders every terminal failure inline with neutral quota copy and no transient notice', () => {
+  it('shows localized safe failure guidance without provider text or internal codes', () => {
     const h = makeHarness({ nodes: [
-      user(1, 'try'), turnError(2, 'AUTH'), turnError(3), turnError(4, 'QUOTA'), turnError(5, 'ACCOUNT_QUOTA'),
+      user(1, 'try'),
+      turnError(2, 'AUTH', 'HTTP 401: invalid key sk-private'),
+      turnError(3, undefined, 'plugin exploded'),
+      turnError(4, 'QUOTA', 'insufficient_quota: private provider balance diagnostic'),
+      turnError(5, 'ACCOUNT_QUOTA', 'account quota exhausted'),
+      turnError(6, 'MISSING_CREDENTIAL', 'no credential; WANGLAB_DSH_CATALOG_ONLY is not set'),
+      turnError(7, 'RATE_LIMIT', 'HTTP 429: rate limited'),
     ] })
     const view = render(<h.ChatView {...h.props} />)
     const statuses = view.getAllByRole('status')
     expect(statuses.map(status => status.textContent)).toEqual([
-      '本轮运行失败API 密钥无效AUTH',
-      '本轮运行失败plugin exploded',
-      '本轮运行失败当前请求的额度已用尽QUOTA',
-      '本轮运行失败当前请求的额度已用尽ACCOUNT_QUOTA',
+      '本轮运行失败模型认证失败或凭据无效，请联系管理员检查模型配置。',
+      '本轮运行失败本轮未能完成，请稍后重试；若持续发生，请联系管理员。',
+      '本轮运行失败模型服务余额或调用额度不足，请联系管理员处理。',
+      '本轮运行失败模型账号的余额或额度不足，请联系管理员处理。',
+      '本轮运行失败模型尚未配置可用凭据，请联系管理员检查模型设置。',
+      '本轮运行失败请求过于频繁，请稍后重试。',
     ])
+    expect(view.container.textContent).not.toContain('sk-private')
+    expect(view.container.textContent).not.toContain('WANGLAB_DSH_CATALOG_ONLY')
+    expect(view.container.textContent).not.toContain('QUOTA')
+    expect(view.container.textContent).not.toContain('MISSING_CREDENTIAL')
     // The transient notice is the frame-wide host's job; the failure row keeps
     // neither a recharge affordance nor a toast of its own.
     expect(view.queryByRole('alert')).toBeNull()
@@ -3067,15 +3100,15 @@ describe('ChatView', () => {
     })
     const view = render(<h.ChatView {...h.props} />)
     // The usage pill carries the compact total; cache hit stays dialog-only.
-    const trigger = view.getByRole('button', { name: /用量 10\.1K tok/ })
-    expect(trigger.textContent).toBe('用量 10.1K tok')
+    const trigger = view.getByRole('button', { name: /用量 10\.1K toks/ })
+    expect(trigger.textContent).toBe('用量 10.1K toks')
     expect(view.queryByRole('dialog')).toBeNull()
     fireEvent.click(trigger)
     const dialog = view.getByRole('dialog')
     expect(dialog.getAttribute('aria-label')).toBe('本轮用量')
-    expect(dialog.firstChild?.textContent).toBe('本轮用量10,100 tok')
+    expect(dialog.firstChild?.textContent).toBe('本轮用量10,100 toks')
     expect(dialog.textContent).toContain('缓存命中49.4%')
-    expect(dialog.textContent).toContain('未缓存输入5,060 tok')
+    expect(dialog.textContent).toContain('未缓存输入5,060 toks')
     fireEvent.keyDown(document, { key: 'Escape' })
     expect(view.queryByRole('dialog')).toBeNull()
     const footer = view.container.querySelector<HTMLElement>('[data-turn-tail="1"]')!
@@ -3117,7 +3150,7 @@ describe('ChatView', () => {
       turnEnds: new Map(),
     }, { running: true })
     const view = render(<h.ChatView {...h.props} />)
-    expect(view.queryByText(/首 token|tok\/s/)).toBeNull()
+    expect(view.queryByText(/首 token|toks\/s/)).toBeNull()
   })
 
   it('keeps only the latest turn tail actions permanently visible', () => {

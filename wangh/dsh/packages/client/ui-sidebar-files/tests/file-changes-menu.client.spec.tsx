@@ -7,7 +7,7 @@ import { en, zh } from '../src/client/locales.ts'
 import type { WorkspaceEdit } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { FilesTabState } from '../src/client/store.ts'
 
-const state: FilesTabState = { root: '/work', levels: {}, expanded: [], scrollTop: 0, autoRefresh: true }
+const state: FilesTabState = { root: '/work', levels: {}, expanded: [], scrollTop: 0, autoRefresh: true, sort: { key: 'name', direction: 'asc' } }
 
 afterEach(cleanup)
 

@@ -74,6 +74,34 @@ describe('client bundle missing dependencies', () => {
 })
 
 describe('client bundle dynamic imports', () => {
+  it('rejects synchronous shared chunks between an entry and its lazy module', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'dsh-client-shared-chunk-'))
+    onTestFinished(() => { rmSync(root, { recursive: true, force: true }) })
+    const entry = join(root, 'lib/types/client/index.js')
+    mkdirSync(dirname(entry), { recursive: true })
+    writeFileSync(join(root, 'package.json'), JSON.stringify({ name: REQUESTING_PACKAGE, type: 'module' }))
+    writeFileSync(entry, [
+      'export { marker } from "./shared.js"',
+      'export const load = () => import("./terminal.js")',
+    ].join('\n'))
+    writeFileSync(join(dirname(entry), 'terminal.js'), 'export { marker } from "./shared.js"\n')
+    writeFileSync(join(dirname(entry), 'shared.js'), 'export const marker = value => String(value)\n')
+    const config = clientConfigs()[0]
+    if (config === undefined) throw new Error('client config missing')
+
+    let builds: TsdownBundle[] = []
+    try {
+      await expect((async () => {
+        builds = await build({
+          ...config, cwd: root, config: false, tsconfig: false,
+          write: false, clean: false, exports: false, report: false, logLevel: 'silent',
+        })
+      })()).rejects.toThrow(/client bundle compiler:.*synchronous chunk dependency.*client\.shared\.js/)
+    } finally {
+      for (const bundle of builds) await bundle[Symbol.asyncDispose]()
+    }
+  })
+
   it('compiles import() to the module loader asynchronous operation', async () => {
     const root = mkdtempSync(join(tmpdir(), 'dsh-client-dynamic-import-'))
     onTestFinished(() => { rmSync(root, { recursive: true, force: true }) })

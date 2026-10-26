@@ -149,14 +149,22 @@ describe('TokenMeter pricing', () => {
     const service = meter()
     const session = Session.create(SessionId('restored-native-usage'))
     const original = session.append('user/message', textMessage('original detail '.repeat(700)), { surfaceOp: 'append' })
-    session.append('user/message', createUserMessage({
+    const checkpoint = createUserMessage({
       source: { kind: 'user' },
       content: [{ type: 'native-context', protocol: 'openai-responses', provider: 'old-route',
         model: 'old-model', output: [{ type: 'compaction', encrypted_content: 'fixture' }], tokens: 20 }],
-    }), { surfaceOp: { op: 'replace', startSeq: original.seq, endSeq: original.seq }, sourceEventSeqs: [original.seq] })
+    })
+    const replacement = session.append('user/message', checkpoint, {
+      surfaceOp: { op: 'replace', startSeq: original.seq, endSeq: original.seq }, sourceEventSeqs: [original.seq],
+    })
     const request = header('current-model')
     appendHeader(session, request)
     expect(service.measure(session).totalTokens).toBeGreaterThan(2000)
+    expect(service.measure(session).nodes).toEqual([{
+      seq: replacement.seq,
+      tokens: service.estimateMessage(original.data),
+      heuristicTokens: service.estimateMessage(checkpoint),
+    }])
     appendSuccessfulCall(session, request, { usage: { inputTokens: 8000, outputTokens: 20 } })
     const measured = service.measure(session)
     expect(measured.baseline.kind).toBe('usage')

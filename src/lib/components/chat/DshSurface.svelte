@@ -19,6 +19,7 @@
 	import type { SkillDraftRequest } from '$lib/utils/skill-market';
 	import { saveUISettings } from '$lib/utils/uiSettings';
 	import { freezeDuringSidebarResize } from '$lib/utils/iframeResize';
+	import { resolveDshFileAttachment } from '$lib/apis/files';
 	import { reserveDshHostControls } from '$lib/utils/iframeHostControls';
 	import {
 		DSH_CHAT_REBIND_MESSAGE,
@@ -194,6 +195,7 @@
 		showImagePreview = true;
 	};
 
+	let normalizedLocale: 'zh' | 'en';
 	$: surfaceLabel = $i18n.t('Conversation');
 	$: normalizedLocale = locale.toLowerCase().startsWith('zh') ? 'zh' : 'en';
 	$: targetKey = chatId;
@@ -508,7 +510,9 @@
 		const metadataOnly = phase === 'ready' && boundChatId === targetChatId &&
 			providedWorkspace?.sessionId === frameSessionId &&
 			providedWorkspace?.root === frameWorkspaceRoot;
-		workspaceRebinding = providedWorkspace !== undefined && boundChatId === targetChatId && frameSessionId !== null;
+		// History replacement clears the native main view until its new follow is ready.
+		workspaceRebinding = providedWorkspace !== undefined && boundChatId === targetChatId && frameSessionId !== null &&
+			(providedWorkspace.sessionId === frameSessionId || providedWorkspace.chatPath === '/');
 		rebindTarget = targetChatId;
 		rebindTargetKey = targetKey;
 		rebindRequestId = '';
@@ -742,6 +746,18 @@
 			event.source === frame?.contentWindow &&
 			event.data?.type === 'wangh:dsh:file-preview'
 		) {
+			if (event.data.attachment) {
+				const owner = previewOwner;
+				const previewSession = frameSessionId;
+				try {
+					const id = await resolveDshFileAttachment(localStorage.token, event.data.attachment);
+					if (owner !== previewOwner || event.source !== frame?.contentWindow || previewSession !== frameSessionId || transitioning) return;
+					await previewFile(id);
+				} catch {
+					if (owner === previewOwner && previewSession === frameSessionId && !transitioning) toast.error($i18n.t('Failed to load file'));
+				}
+				return;
+			}
 			if (event.data.file instanceof File) {
 				const file = event.data.file;
 				const owner = previewOwner;

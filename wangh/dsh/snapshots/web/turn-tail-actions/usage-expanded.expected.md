@@ -15,13 +15,13 @@
 - button "Good response"
 - button "Bad response"
 - button "Branch into a new conversation"
-- button "Usage 15.8K tok" [expanded]
+- button "Usage 15.8K toks" [expanded]
 - text: {{clock}}
 - textbox "Message or run a task, / commands, @ files or sessions"
 - button "Add files or run commands"
 - 'button "Access mode, current: Workspace Write"': Workspace Write
 - button "Select model, current DeepSeek-V4-Flash": DeepSeek-V4-Flash
 - button "Send message" [disabled]
-- button "1 turns 2 steps · {{throughput}} tok/s": 1 turns 2 steps{{throughput}} tok/s
-- button "15.8K tok · Cache hit 50%": 15.8K tokCache hit 50%
+- button "1 turns 2 steps · {{throughput}} toks/s": 1 turns 2 steps{{throughput}} toks/s
+- button "15.8K toks · Cache hit 50%": 15.8K tokCache hit 50%
 - button "6% of context used": 6%

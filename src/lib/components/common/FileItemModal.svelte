@@ -332,7 +332,7 @@
 				signal.throwIfAborted();
 				let previewItem =
 					source.type === 'file'
-						? { ...source, file, name: file.filename, meta: file.meta, size: file.meta?.size }
+						? { ...source, file, name: file.filename, meta: file.meta, size: file.meta?.size, created_at: file.created_at }
 						: { ...source, file };
 				item = previewItem;
 				await tick();
@@ -493,11 +493,12 @@
 								<div class="line-clamp-1">{item.description}</div>
 							{/if}
 
-							{#if item?.created_at}
-								<div class="capitalize shrink-0">
-									{dayjs(item.created_at * 1000).format('LL')}
-								</div>
-							{/if}
+						{/if}
+
+						{#if item?.created_at}
+							<time class="shrink-0" datetime={dayjs(item.created_at * 1000).toISOString()}>
+								{dayjs(item.created_at * 1000).format('LLL')}
+							</time>
 						{/if}
 
 						{#if item.size}

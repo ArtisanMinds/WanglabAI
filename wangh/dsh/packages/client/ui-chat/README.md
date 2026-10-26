@@ -18,6 +18,8 @@ The live response clock reads the latest durable Turn in the timeline, including
 
 An embedded branch asks the host to open the persisted child chat, preserving its independent URL, title and Session binding. Repeated clicks share the pending fork, failures appear on the source composer, and switching away prevents a late fork result from navigating the new view. Message edits also discard submission or rebind work after a Session switch. Editing the latest user message preserves its stored file cards and text references; cancelling changes no transcript, and the host reuses each owned original when admitting the edited turn. Resubmitting an edit carries the current model and reasoning selection, which the host restores after the historical prefix is forked.
 
+In embedded WanglabAI, clicking a sent upload card opens its tracked current file through the same right Sidebar address as the workspace tree, following workspace renames and edits. If that copy is unavailable, the host's existing preview opens the retained original. Resolution uses the owned attachment identity and current workspace scope only when clicked; loading a chat adds no preview request. Switching sessions discards late results. Upload cards display the filename from the host-recorded workspace destination, including collision suffixes, while keeping the immutable original reference for preview resolution and editing. Historical attachments without that adjacent destination retain their original label. Plain path references remain path-based.
+
 The host's tool-only workspace path beside a matching uploaded file or image stays hidden from the transcript and editable text. Editing sends the complete image reference so the host can reuse the owned upload original across native normalization and editing forks, and supply its current readable path again at admission. Images without an exact original mapping, including older images, use authenticated attachment fallback.
 
 ## Table of Contents
@@ -63,6 +65,8 @@ Generic command rows retain the ordinary command glyph in every lifecycle state;
 
 <a id="turn-token-usage"></a>
 ## Turn token usage
+
+Usage counts use `toks` in both languages; output speed uses `toks/s`.
 
 A completed Turn shows an expandable usage row only when the loaded window includes `turn/start` and every started model attempt reports safe, exact usage. The row omits unavailable optional buckets. Incomplete or contradictory accounting hides the complete disclosure instead of presenting a partial total.
 

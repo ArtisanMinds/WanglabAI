@@ -106,6 +106,6 @@ kind: "package-group"
 <details>
 <summary>维护者的工作上下文——点击展开</summary>
 
-无。
+共享的[客户端构建预设](tsdown.client.ts)通过 `require.async` 发出包内动态导入，并拒绝产物分块之间的同步依赖。每个分块的静态依赖必须保留在该分块内部；浏览器模块加载器无法解析同步的相对 `require`。
 
 </details>

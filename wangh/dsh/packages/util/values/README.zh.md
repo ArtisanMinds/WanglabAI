@@ -53,6 +53,10 @@ const snapshot = snapshotJsonValue(input) as JsonValue
 
 在封闭可辨识联合类型的 default 分支中使用 `assertNever(value, context?)`。新增变体会让每个穷尽 switch 在 TypeScript 编译时失败；如果某个运行时值逃过了声明类型，该函数会抛出带可选上下文标签的错误。
 
+### 安全展示模型错误
+
+使用 `displayFailure()` 仅保留允许列表中的稳定错误码，并在写入客户端视图状态前移除上游诊断信息。使用 `modelFailureKind()` 将错误码映射到本地化界面文案；原始诊断应保留在服务端日志中。未知错误码和错误消息使用通用分类。
+
 -----
 
 <a id="understand-the-implementation"></a>
@@ -69,6 +73,9 @@ JSON 校验器使用显式工作栈，并只跟踪当前祖先链，因此深层
 |---|---|
 | [`src/index.ts`](src/index.ts) | JSON 值类型、校验与快照遍历、结构相等、深度冻结、弱键/强值关联和穷尽联合类型失败 |
 | [`src/partial-json.ts`](src/partial-json.ts) | 懒扫描顶层参数，并检测已读取答案的变化 |
+| [`src/model-failure.ts`](src/model-failure.ts) | 错误投影及本地化展示分类的共享导出 |
+| [`src/model-failure-projection.ts`](src/model-failure-projection.ts) | 发布客户端视图状态前，仅保留允许列表内的错误码并移除上游诊断 |
+| [`src/model-failure-kind.ts`](src/model-failure-kind.ts) | 独立于诊断投影的稳定错误分类，用于本地化文案 |
 
 </details>
 

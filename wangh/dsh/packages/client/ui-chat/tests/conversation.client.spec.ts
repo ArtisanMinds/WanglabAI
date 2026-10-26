@@ -44,9 +44,9 @@ describe('toAssistantBlock', () => {
   it('redacts auth failures and presents the remaining durable values', () => {
     expect(displayFailure({ code: 'AUTH', message: 'secret' })).toEqual({ code: 'AUTH', message: '' })
     expect(displayFailure({ code: 'TRANSPORT', message: 'offline' }))
-      .toEqual({ code: 'TRANSPORT', message: 'offline' })
-    expect(displayFailure({ code: 'UNKNOWN' })).toEqual({ code: 'UNKNOWN', message: '{"code":"UNKNOWN"}' })
-    expect(displayFailure(null)).toEqual({ message: 'null' })
+      .toEqual({ code: 'TRANSPORT', message: '' })
+    expect(displayFailure({ code: 'UNKNOWN' })).toEqual({ message: '' })
+    expect(displayFailure(null)).toEqual({ message: '' })
   })
 
   it('recognizes only non-empty token deltas', () => {

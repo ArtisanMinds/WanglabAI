@@ -23,6 +23,7 @@ import {
   writeClipboard,
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { JsonTreeLabels, JsonTreeProps, MarkdownLabels } from '@deepseek-ai/dsh-client-ui-primitives'
+import { modelFailureKind } from '@deepseek-ai/dsh-util-values/src/model-failure-kind.ts'
 import { structuredPatch } from 'diff'
 import type {
   AssistantRequestConfig, ConversationPromptSnapshot, RenderMessageImages,
@@ -743,9 +744,24 @@ function requestErrorMessage(
   request: Pick<TrajectoryRequestNumber, 'error' | 'errorCode'>,
   t: TrajectoryTranslate,
 ): string | undefined {
-  if (request.errorCode === 'AUTH') return t('details.failure.auth')
   if (request.error === COMPACTION_INTERRUPTED_ERROR) return t('layout.compactionInterrupted')
-  return request.error
+  switch (modelFailureKind(request.errorCode)) {
+    case 'account-signed-out': return t('details.failure.accountSignedOut')
+    case 'account-sign-in-required': return t('details.failure.accountSignInRequired')
+    case 'account-quota': return t('details.failure.accountQuota')
+    case 'quota': return t('details.failure.quota')
+    case 'missing-credential': return t('details.failure.missingCredential')
+    case 'invalid-credential': return t('details.failure.auth')
+    case 'rate-limit': return t('details.failure.rateLimit')
+    case 'context-limit': return t('details.failure.contextLimit')
+    case 'unsupported-content': return t('details.failure.unsupported')
+    case 'model-unavailable': return t('details.failure.modelUnavailable')
+    case 'timeout': return t('details.failure.timeout')
+    case 'server': return t('details.failure.server')
+    case 'empty-response': return t('details.failure.emptyResponse')
+    case 'compaction-unsupported': return t('details.failure.compactionUnsupported')
+    default: return t('details.failure.generic')
+  }
 }
 
 function TokenRows({ cell, t }: { cell: TrajectoryCellProps; t: TrajectoryTranslate }) {

@@ -34,3 +34,16 @@ it('preserves caller hover text', () => {
   fireEvent.click(input)
   expect(onChange).toHaveBeenLastCalledWith(true)
 })
+
+it('exposes partial selection and requests the entire group on activation', () => {
+  const onChange = vi.fn()
+  const { rerender } = render(<Checkbox label="Select all" checked={false} indeterminate onChange={onChange} />)
+  const input = screen.getByRole<HTMLInputElement>('checkbox', { name: 'Select all' })
+  expect(input.indeterminate).toBe(true)
+  expect(input.getAttribute('aria-checked')).toBe('mixed')
+  fireEvent.click(input)
+  expect(onChange).toHaveBeenLastCalledWith(true)
+  rerender(<Checkbox label="Select all" checked onChange={onChange} />)
+  expect(input.indeterminate).toBe(false)
+  expect(input.checked).toBe(true)
+})

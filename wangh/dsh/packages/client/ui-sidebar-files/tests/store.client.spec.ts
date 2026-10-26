@@ -14,6 +14,21 @@ const LEVEL: DirLevel = {
 }
 
 describe('createFilesStore', () => {
+  it('retains ordering through refresh and folder scope changes without affecting another tab', () => {
+    const store = createFilesStore().create()
+    const other = 'tab-2' as TabId
+    store.actions.start(TAB, ROOT)
+    store.actions.start(other, ROOT)
+    store.actions.sort(TAB, 'time')
+    store.actions.loaded(TAB, ROOT, LEVEL)
+    store.actions.reset(TAB)
+    store.actions.scoped(TAB, 'another-folder')
+    expect(store.getSnapshot().byTab[TAB]!.sort).toEqual({ key: 'time', direction: 'desc' })
+    expect(store.getSnapshot().byTab[other]!.sort).toEqual({ key: 'name', direction: 'asc' })
+    store.actions.sort(TAB, 'time')
+    expect(store.getSnapshot().byTab[TAB]!.sort).toEqual({ key: 'time', direction: 'asc' })
+  })
+
   it('mints an independent instance per call', () => {
     const first = createFilesStore().create()
     const second = createFilesStore().create()
@@ -26,7 +41,7 @@ describe('createFilesStore', () => {
     const { actions } = store
     const getSnapshot = (): ReturnType<typeof store.getSnapshot> => store.getSnapshot()
     actions.start(TAB, ROOT)
-    expect(getSnapshot().byTab[TAB]).toEqual({ root: ROOT, levels: {}, expanded: [ROOT], scrollTop: 0, autoRefresh: true })
+    expect(getSnapshot().byTab[TAB]).toEqual({ root: ROOT, levels: {}, expanded: [ROOT], scrollTop: 0, autoRefresh: true, sort: { key: 'name', direction: 'asc' } })
   })
 
   it('shows a failed initial listing and replaces it with a successful retry', () => {
@@ -86,7 +101,7 @@ describe('createFilesStore', () => {
     actions.scrolled(TAB, 120)
     actions.autoRefresh(TAB, false)
     actions.reset(TAB)
-    expect(getSnapshot().byTab[TAB]).toEqual({ root: ROOT, levels: {}, expanded: [ROOT, child], scrollTop: 120, autoRefresh: false })
+    expect(getSnapshot().byTab[TAB]).toEqual({ root: ROOT, levels: {}, expanded: [ROOT, child], scrollTop: 120, autoRefresh: false, sort: { key: 'name', direction: 'asc' } })
   })
 
   it('keeps the automatic setting independent for each tab', () => {

@@ -53,6 +53,10 @@ const snapshot = snapshotJsonValue(input) as JsonValue
 
 Use `assertNever(value, context?)` in the default branch of a closed discriminated union. A newly added variant then fails TypeScript compilation at every exhaustive switch, while a runtime value that escaped its declared type throws with the optional context label.
 
+### Present model failures safely
+
+Use `displayFailure()` to retain only an allowlisted stable failure code and remove provider diagnostics before storing a failure in client view state. Use `modelFailureKind()` to map that code to localized UI copy; keep the raw diagnostic in server-side logs. Unknown codes and messages return the generic category.
+
 -----
 
 <a id="understand-the-implementation"></a>
@@ -69,6 +73,9 @@ The JSON validator uses an explicit work stack and tracks only the active ancest
 |---|---|
 | [`src/index.ts`](src/index.ts) | JSON value type, validation and snapshot traversal, structural equality, deep freezing, weak-key/strong-value associations, and exhaustive-union failure |
 | [`src/partial-json.ts`](src/partial-json.ts) | Lazy top-level argument scanning and observed-answer change detection |
+| [`src/model-failure.ts`](src/model-failure.ts) | Shared exports for failure projection and localized presentation categories |
+| [`src/model-failure-projection.ts`](src/model-failure-projection.ts) | Allowlisted failure codes and provider-diagnostic removal before publishing client view state |
+| [`src/model-failure-kind.ts`](src/model-failure-kind.ts) | Stable failure categories for localized copy, independent of diagnostic projection |
 
 </details>
 

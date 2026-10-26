@@ -1,8 +1,8 @@
 /**
- * Positional pricing shared by measurement and the context-breakdown fold:
+ * Positional pricing shared by measurement and the context projections:
  * measurement retains attachment details for route pricing; breakdown keeps
  * only retained node identities, heuristic prices, and system classification.
- * The occupancy projection uses the scalar shadow-price protocol instead.
+ * The occupancy projection keeps only retained identities and fixed prices.
  *
  * The fold is a plan/commit pair: {@link planSurfaceTokens} runs every
  * fallible step read-only and {@link commitSurfaceTokens} mutates in place,

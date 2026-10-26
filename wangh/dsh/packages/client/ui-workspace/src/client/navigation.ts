@@ -39,6 +39,11 @@ export type StartSessionOptions = DraftInitializationOptions
 /** Workspace archive and directory operations consumed by Client UI domains. */
 export interface UiWorkspace {
   /**
+   * Confirm that the selected, opened Conversation has committed its main view.
+   * @param sessionId - Session rendered by the main Conversation shell.
+   */
+  mainRendered(sessionId: SessionId): void
+  /**
    * Select a Session and show its Conversation as one UI navigation action.
    * @param target - known Session identity or explicit ordinary/direct-parent address to display.
    */
@@ -143,6 +148,8 @@ class UiWorkspaceService extends Service implements UiWorkspace {
     {}, { persist: { name: 'dsh.sessions.current' } },
   )
   private mainReference: SessionReference | undefined
+  private renderedMainSessionId: SessionId | undefined
+  private embeddedMainRendered: ((sessionId: SessionId) => void) | undefined
 
   /**
    * @param ctx - Client root Context.
@@ -171,6 +178,12 @@ class UiWorkspaceService extends Service implements UiWorkspace {
         reference?.release()
       }
     }, 'ui-workspace: Workspace navigation policy')
+  }
+
+  mainRendered(sessionId: SessionId): void {
+    if (this.mainReference?.sessionId !== sessionId) return
+    this.renderedMainSessionId = sessionId
+    this.embeddedMainRendered?.(sessionId)
   }
 
   async connectWorkspace(workspaceId: WorkspaceId): Promise<SessionId> {
@@ -330,6 +343,7 @@ class UiWorkspaceService extends Service implements UiWorkspace {
       id: SessionId
       cwd: string
       ready: boolean
+      rendered: boolean
     } | undefined
     const parent = window.parent
     const publish = (type: string, detail: Record<string, unknown>): void => {
@@ -345,6 +359,9 @@ class UiWorkspaceService extends Service implements UiWorkspace {
       })
     }
     const acknowledge = (id: SessionId, cwd: string): void => {
+      if (activation?.id !== id || !activation.ready || !activation.rendered
+        || navigation.signal.aborted || this.lifetime.signal.aborted
+        || connection.generation.getSnapshot() !== activation.generation) return
       retargeting = false
       carrierReported = false
       runtimeState(id, { ready: true })
@@ -382,7 +399,8 @@ class UiWorkspaceService extends Service implements UiWorkspace {
       }
       navigation.abort()
       navigation = new AbortController()
-      const current = { generation, connected: Promise.withResolvers<void>(), id, cwd, ready: false }
+      const current = { generation, connected: Promise.withResolvers<void>(), id, cwd, ready: false,
+        rendered: this.mainReference?.sessionId === id && this.renderedMainSessionId === id }
       if (generation !== undefined) current.connected.resolve()
       activation = current
       const signal = AbortSignal.any([navigation.signal, this.lifetime.signal])
@@ -462,11 +480,26 @@ class UiWorkspaceService extends Service implements UiWorkspace {
       }
       else activate()
     }
+    this.embeddedMainRendered = (id) => {
+      const current = activation
+      if (current === undefined || current.rendered || current.id !== id
+        || this.mainReference?.sessionId !== id || current.generation === undefined
+        || navigation.signal.aborted || this.lifetime.signal.aborted
+        || connection.generation.getSnapshot() !== current.generation) return
+      current.rendered = true
+      if (current.ready) acknowledge(id, current.cwd)
+    }
     const unsubscribe = connection.generation.subscribe(activate)
     const unsubscribeState = connection.state.subscribe(carrierState)
     window.addEventListener('message', receive)
     activate()
-    return () => { navigation.abort(); unsubscribe(); unsubscribeState(); window.removeEventListener('message', receive) }
+    return () => {
+      navigation.abort()
+      this.embeddedMainRendered = undefined
+      unsubscribe()
+      unsubscribeState()
+      window.removeEventListener('message', receive)
+    }
   }
 
   /** Retain follow early, but keep a draft off-screen until creation confirms model initialization. */
@@ -597,6 +630,7 @@ class UiWorkspaceService extends Service implements UiWorkspace {
   private clearMain(): void {
     const previous = this.mainReference
     this.mainReference = undefined
+    this.renderedMainSessionId = undefined
     this.selection.set({})
     previous?.release()
     this.ctx.layout.selectPanel(null)
@@ -630,6 +664,7 @@ class UiWorkspaceService extends Service implements UiWorkspace {
     }
     const previous = this.mainReference
     this.mainReference = reference
+    if (previous?.sessionId !== reference.sessionId) this.renderedMainSessionId = undefined
     previous?.release()
     if (panel === 'reveal') this.ctx.layout.selectPanel(null)
   }

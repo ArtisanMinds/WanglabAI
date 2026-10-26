@@ -92,6 +92,22 @@ describe('PermissionSelect', () => {
     expect(trigger().disabled).toBe(false)
   })
 
+  it('shows localized explanations on permission rows over the shared frosted menu surface', async () => {
+    setup({ selection: { currentValue: 'read-only' } })
+    fireEvent.click(trigger())
+
+    const readOnly = screen.getByRole('menuitem', { name: '只读' })
+    const workspace = screen.getByRole('menuitem', { name: '工作区' })
+    const fullAccess = screen.getByRole('menuitem', { name: '完全访问' })
+    expect(readOnly.getAttribute('aria-description')).toBe(accessZh['preset.readOnlyHint'])
+    expect(workspace.getAttribute('aria-description')).toBe(accessZh['preset.workspaceWriteHint'])
+    expect(fullAccess.getAttribute('aria-description')).toBe(accessZh['preset.fullAccessHint'])
+    expect(screen.getByRole('menu').getAttribute('data-menu-material')).toBe('translucent')
+
+    fireEvent.mouseEnter(workspace)
+    expect((await screen.findByRole('tooltip')).textContent).toContain(accessZh['preset.workspaceWriteHint'])
+  })
+
   it('preserves host labels and ignores the already-current row', () => {
     const catalog: PermissionCatalog = {
       defaultPreset: 'read-only', defaultOptions: [{ value: 'read-only', name: 'read-only' }, { value: 'workspace-write', name: 'workspace-write' }, { value: 'danger-full-access', name: 'danger-full-access' }],

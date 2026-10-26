@@ -255,7 +255,7 @@ describe('Trajectory conversation Definitions', () => {
     expect(settled.requests).toMatchObject([{
       purpose: 'assistant',
       status: 'error',
-      error: 'temporary failure',
+      error: '',
       errorCode: 'TRANSPORT',
       retry: 1,
       maxRetries: 2,

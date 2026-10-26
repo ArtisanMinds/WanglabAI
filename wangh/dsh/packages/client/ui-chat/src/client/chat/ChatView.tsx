@@ -100,7 +100,7 @@ const ChatNodeList = memo(function ChatNodeList({ entries, useChatGroup, pending
  */
 export function ChatView({
   useSession, useChat, useChatNode, useChatNodeProcess, useChatGroup, useConversation, useSessions, useStore, actions, renderSlot,
-  sessionId, openFile, openSkill, openExternalLink, loadOlder, loadThrough, loadImage, inspectCall, chatScroll, forkAt, editMessage, fileMentions,
+  sessionId, openFile, openSkill, openAttachment, openExternalLink, loadOlder, loadThrough, loadImage, inspectCall, chatScroll, forkAt, editMessage, fileMentions,
   usePresentation, useCodePreferences, setCodeWrap, setCodeRender, useProjection, t,
 }: ChatViewSlotProps) {
   const preferences = useCodePreferences(state => state)
@@ -275,6 +275,7 @@ export function ChatView({
                 actions={actions}
                 cwd={cwd}
                 openFile={requestOpenFile}
+                openAttachment={openAttachment}
                 openSkill={openSkill}
                 inspectCall={inspectCall}
                 forkAt={forkAt}

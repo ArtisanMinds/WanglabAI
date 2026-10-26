@@ -8,6 +8,7 @@ the user's executor without exposing either service credential to the browser.
 from __future__ import annotations
 
 import asyncio
+import math
 import base64
 import binascii
 import hashlib
@@ -61,7 +62,7 @@ from open_webui.models.projects import ProjectForm, ProjectsTable
 from open_webui.models.storage import StorageLedger
 from open_webui.models.users import Users
 from open_webui.routers.agent_files import (
-    WorkspaceScope, upload_to_workspace, _storage, list_workspace_directory,
+    WorkspaceScope, upload_to_workspace, _storage, _stored_file_sources, _workspace_upload_lifecycle, list_workspace_directory,
     shared_folder_workspace_scope, CONVERSATION_FILES_DIRECTORY, PRIVATE_WORKSPACE_DIRECTORIES,
 )
 from open_webui.utils.dsh_workspace_cache import WorkspaceListingCache
@@ -88,6 +89,10 @@ from open_webui.utils.agent_terminal import (
     resolve_agent_runtime_route,
 )
 from open_webui.utils.agent_workspace import (
+    AGENT_WORKSPACE_ROOT,
+    AGENT_CONVERSATION_WORKSPACE_DIRECTORY,
+    AGENT_GENERAL_WORKSPACE_DIRECTORY,
+    AGENT_WORKSPACE_PROJECTS_DIRECTORY,
     agent_terminal_base_url,
     conversation_workspace_path,
     project_workspace_path,
@@ -5927,6 +5932,15 @@ def _folder_resource_path(context, user, scope, value, *, list_root=False):
     if not isinstance(value, str) or not value.strip() or "\x00" in value or "\\" in value:
         return None
     raw = value
+    workspace_relative = os.path.normpath(raw)
+    if not os.path.isabs(workspace_relative) and any(
+        workspace_relative.startswith(f"{prefix}/")
+        for prefix in (AGENT_CONVERSATION_WORKSPACE_DIRECTORY, AGENT_GENERAL_WORKSPACE_DIRECTORY,
+                       AGENT_WORKSPACE_PROJECTS_DIRECTORY, ".folders")
+    ):
+        # Model links may be relative to the Executor root rather than the Session cwd.
+        # The ordinary scope checks below still authorize the resolved address.
+        raw = os.path.join(AGENT_WORKSPACE_ROOT, workspace_relative)
     execution_root = os.path.normpath(context.workspace_root)
     state = _session_value(getattr(context, "session", None), "context_state", {}) or {}
     private_selection = (
@@ -6131,6 +6145,9 @@ def _workspace_directory_entries(
         size = item.get("size")
         if kind == "file" and isinstance(size, int) and not isinstance(size, bool):
             row["size"] = max(0, size)
+        modified = item.get("modified")
+        if isinstance(modified, (int, float)) and not isinstance(modified, bool) and math.isfinite(modified) and modified >= 0:
+            row["modified"] = modified
         projected.append(row)
     return projected, truncated
 
@@ -6571,8 +6588,16 @@ async def _proxy_workspace_resource(request, user, context, envelope):
                 return previous
             listing = result["value"]
             entries = [{"name": child["name"], "type": child["kind"],
-                **({"size": child["size"]} if child.get("size") is not None else {})}
+                **({"size": child["size"]} if child.get("size") is not None else {}),
+                **({"modified": child["modified"]} if child.get("modified") is not None else {})}
                 for child in listing["entries"]]
+            if any(entry["type"] == "file" for entry in entries):
+                stored = await asyncio.to_thread(_stored_file_sources, str(user.id), resource.scope.root)
+                for entry in entries:
+                    relative = os.path.relpath(os.path.join(path, entry["name"]), resource.scope.root).replace("\\", "/")
+                    source = stored.get(relative) if entry["type"] == "file" else None
+                    if source is not None and source["created_at"] is not None:
+                        entry["uploaded_at"] = source["created_at"]
             private_selection = resource.scope.root != context.workspace_root
             if private_selection:
                 for entry in entries:
@@ -9164,6 +9189,10 @@ async def change_dsh_chat_workspace_entry(
             resource.scope.root,
             str(PurePosixPath(destination).relative_to(resource.scope.root)),
         )
+    else:
+        await asyncio.to_thread(_workspace_upload_lifecycle, resource.scope, "mark_deleted_prefix",
+            path=str(PurePosixPath(path).relative_to(resource.scope.root)),
+            metadata={"trash_id": trash_id, "trash_root_path": resource.relative})
     _invalidate_workspace_listing(user, context)
     return {"path": destination or path, "action": action}
 

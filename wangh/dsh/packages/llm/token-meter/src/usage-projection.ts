@@ -128,11 +128,14 @@ const contextPressureStateSchema = z.object({
   contextWindow: z.number().int().positive().optional(),
   pressureTokens: z.number().int().nonnegative().optional(),
   surfaceTokens: z.number().int().nonnegative(),
+  nodes: z.array(z.object({
+    seq: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).transform(SessionSeq),
+    heuristicTokens: z.number().int().nonnegative(),
+  }).strict()),
   sampledSurfaceTokens: z.number().int().nonnegative().optional(),
   claim: z.object({
     start: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).transform(SessionSeq),
     end: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).transform(SessionSeq),
-    tokens: z.number().int().nonnegative(),
   }).optional(),
 }).strict()
 
@@ -206,19 +209,19 @@ export const tokenUsageProjectionDefinition = {
  * therefore carries a running surface total alongside it and publishes
  * `projectedTokens` — the sample plus the surface's signed movement since it
  * was taken — so occupancy answers for the next request rather than the last
- * one. The total rides {@link foldSurfaceProjection}, so the state stays O(1)
- * and a replacement shrinks it by its logged shadow price. A replacement
- * without a claim preserves the previous total. A usage sample is stamped
+ * one. The total rides {@link foldSurfaceProjection}, which retains only
+ * current node identities and fixed prices. Replacements remove those prices
+ * regardless of missing or incorrect historical shadow counts. A sample is stamped
  * BEFORE the same event joins the surface, so an `assistant/message` anchors
  * against the surface its own request saw.
  */
 export const contextPressureProjectionDefinition = {
   key: 'contextPressure',
-  stateVersion: 6,
+  stateVersion: 7,
   stateSchema: contextPressureStateSchema,
-  init: () => ({ surfaceTokens: 0 }),
+  init: () => ({ surfaceTokens: 0, nodes: [] }),
   apply: (state, event) => {
-    const fold = foldSurfaceProjection(state.claim, event)
+    const fold = foldSurfaceProjection(state.nodes, state.claim, event)
     let next = state
     if (event.type === 'request/context') {
       const contextWindow = event.data.contextWindow
@@ -238,8 +241,8 @@ export const contextPressureProjectionDefinition = {
         next = { ...next, pressureTokens, sampledSurfaceTokens: next.surfaceTokens }
       }
     }
-    if (fold.deltaTokens !== 0) {
-      next = { ...next, surfaceTokens: next.surfaceTokens + fold.deltaTokens }
+    if (fold.nodes !== state.nodes) {
+      next = { ...next, nodes: fold.nodes, surfaceTokens: next.surfaceTokens + fold.deltaTokens }
     }
     if (event.type === 'compaction/start') {
       const beforeTokens = projectedPressure(next)

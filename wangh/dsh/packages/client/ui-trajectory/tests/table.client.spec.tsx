@@ -185,7 +185,7 @@ describe('TrajectoryTable', () => {
 
     expect(screen.getByText('500 ms')).toBeTruthy()
     expect(screen.getByText('1.00 s')).toBeTruthy()
-    expect(screen.getByText('20.0 tok/s')).toBeTruthy()
+    expect(screen.getByText('20.0 toks/s')).toBeTruthy()
   })
 
   it('shows a tool record Duration as exact milliseconds', () => {
@@ -213,12 +213,12 @@ describe('TrajectoryTable', () => {
     render(<TrajectoryTable turns={TURNS} {...FOLD_PROPS} />)
     fireEvent.click(screen.getByRole('row', { name: /ASSISTANT/ }))
 
-    expect(screen.getByText('Tokens')).toBeTruthy()
-    expect(screen.getByText('20 tok')).toBeTruthy()
+    expect(screen.getByText('tokens')).toBeTruthy()
+    expect(screen.getByText('20 toks')).toBeTruthy()
     expect(screen.getByText('Reasoning')).toBeTruthy()
-    expect(screen.getByText('5 tok')).toBeTruthy()
+    expect(screen.getByText('5 toks')).toBeTruthy()
     expect(screen.getByText('Content')).toBeTruthy()
-    expect(screen.getByText('15 tok')).toBeTruthy()
+    expect(screen.getByText('15 toks')).toBeTruthy()
   })
 
   it('marks Summary scroll regions for interaction-only scrollbar thumbs', () => {
@@ -930,7 +930,7 @@ describe('TrajectoryTable', () => {
     expect(recovered.style.getPropertyValue('--request-boundary-offset')).toBe('16px')
   })
 
-  it('localizes a sanitized AUTH request failure from its stable code', () => {
+  it('localizes request failures without showing provider diagnostics or codes', () => {
     const turns: readonly TrajectoryTurnModel[] = [{
       turn: 1,
       groups: [{
@@ -955,15 +955,16 @@ describe('TrajectoryTable', () => {
           group: 'Step 1',
           number: 1,
           status: 'error',
-          error: '',
-          errorCode: 'AUTH',
+          error: 'HTTP 401: invalid key sk-private',
+          errorCode: 'MISSING_CREDENTIAL',
         }]}
         {...FOLD_PROPS}
       />,
     )
 
     fireEvent.click(screen.getByRole('button', { name: 'Request #1' }))
-    expect(screen.getByText('API key is invalid')).toBeTruthy()
+    expect(screen.getByText('This model has no usable credential configured. Contact the administrator to check its settings.')).toBeTruthy()
+    expect(screen.queryByText('HTTP 401: invalid key sk-private')).toBeNull()
   })
 
   it('shows the custom role tooltip only from the responsive icon', () => {

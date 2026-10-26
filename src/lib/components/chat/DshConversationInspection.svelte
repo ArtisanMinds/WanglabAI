@@ -7,6 +7,7 @@
 	import { saveUISettings } from '$lib/utils/uiSettings';
 	import { toast } from 'svelte-sonner';
 	import { freezeDuringSidebarResize } from '$lib/utils/iframeResize';
+	import { resolveDshFileAttachment } from '$lib/apis/files';
 	import { createDshOfficePreviewBridge } from '$lib/utils/dshOfficePreviewBridge';
 	import {
 		DSH_CHAT_REBIND_MESSAGE, DSH_CHAT_REBOUND_MESSAGE,
@@ -148,17 +149,22 @@
 			imageSource = event.data.src;
 			imageAlt = typeof event.data.alt === 'string' ? event.data.alt : '';
 			showImage = true;
-		} else if (event.data?.type === 'wangh:dsh:file-preview' && typeof event.data.src === 'string') {
+		} else if (event.data?.type === 'wangh:dsh:file-preview') {
 			if (!ready) return;
-			const match = /^\/api\/v1\/files\/([a-zA-Z0-9_-]+)\/content$/.exec(event.data.src);
-			if (!match) return;
 			const owner = previewOwner;
 			const previewSession = sessionId;
-			FileItemModal ??= (await import('$lib/components/common/FileItemModal.svelte')).default;
-			if (owner !== previewOwner || event.source !== frame?.contentWindow ||
-				previewSession !== sessionId || source !== requestedSource || !ready) return;
-			previewFile = { id: match[1], type: 'file', name: $i18n.t('File') };
-			showFile = true;
+			try {
+				const match = typeof event.data.src === 'string' ? /^\/api\/v1\/files\/([a-zA-Z0-9_-]+)\/content$/.exec(event.data.src) : null;
+				const id = event.data.attachment ? await resolveDshFileAttachment(localStorage.token, event.data.attachment) : match?.[1];
+				if (!id) return;
+				FileItemModal ??= (await import('$lib/components/common/FileItemModal.svelte')).default;
+				if (owner !== previewOwner || event.source !== frame?.contentWindow ||
+					previewSession !== sessionId || source !== requestedSource || !ready) return;
+				previewFile = { id, type: 'file', name: $i18n.t('File') };
+				showFile = true;
+			} catch {
+				if (owner === previewOwner && previewSession === sessionId && ready) toast.error($i18n.t('Failed to load file'));
+			}
 		} else if (sessionId !== null && workspaceRoot !== null) {
 			await officePreview.handle(event, window.location.origin, frame.contentWindow, {
 				sessionId, workspaceRoot

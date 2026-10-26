@@ -15,6 +15,8 @@ import type { RemoteFailure } from '@deepseek-ai/dsh-api-remotes/client'
 import type { TabId } from '@deepseek-ai/dsh-client-ui-dockkit'
 import type { WorkspaceDirectoryEntry } from '@deepseek-ai/dsh-api-workspace-files/types'
 import { entryPath } from './entry-path.ts'
+import { DEFAULT_FILE_TREE_SORT, nextFileTreeSort } from './file-tree-sort.ts'
+import type { FileTreeSort } from './file-tree-sort.ts'
 
 /**
  * One directory's contents, as one expanded level of the tree.
@@ -43,6 +45,8 @@ export type LevelState =
  */
 export interface FilesTabState {
   autoRefresh: boolean
+  /** Local ordering survives refresh, scope changes, and body remounts. */
+  sort: FileTreeSort
   /** Absolute path of the workspace root this tree is rooted at. */
   root: string
   /** Current embedded folder scope, independent of the Session's working directory. */
@@ -75,6 +79,7 @@ function bucket(state: FilesState, tabId: TabId): FilesTabState {
 
 /** The tree store's write set; every action names the tab it writes. */
 type FilesActions = {
+  sort: (draft: FilesState, tabId: TabId, key: FileTreeSort['key']) => void
   autoRefresh: (draft: FilesState, tabId: TabId, enabled: boolean) => void
   start: (draft: FilesState, tabId: TabId, root: string, scope?: string) => void
   scoped: (draft: FilesState, tabId: TabId, scope?: string) => void
@@ -98,6 +103,10 @@ export function createFilesStore(): EngineStoreHandle<FilesState, FilesActions> 
   return defineStore({
     init: (): FilesState => ({ byTab: {} }),
     actions: {
+      sort: (d, tabId: TabId, key: FileTreeSort['key']) => {
+        const state = bucket(d, tabId)
+        state.sort = nextFileTreeSort(state.sort, key)
+      },
       autoRefresh: (d, tabId: TabId, enabled: boolean) => { bucket(d, tabId).autoRefresh = enabled },
       /**
        * Seed one tab's tree at its workspace root, with the root expanded.
@@ -106,7 +115,7 @@ export function createFilesStore(): EngineStoreHandle<FilesState, FilesActions> 
        * @param root - absolute path of the workspace root.
        */
       start: (d, tabId: TabId, root: string, scope?: string) => {
-        d.byTab[tabId] = { root, levels: {}, expanded: [root], scrollTop: 0, autoRefresh: true,
+        d.byTab[tabId] = { root, levels: {}, expanded: [root], scrollTop: 0, autoRefresh: true, sort: DEFAULT_FILE_TREE_SORT,
           ...(scope === undefined ? {} : { scope }) }
       },
       scoped: (d, tabId: TabId, scope?: string) => {

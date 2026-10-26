@@ -106,6 +106,6 @@ Start with the subsystem reference and the two notes that own the cross-package 
 <details>
 <summary>Working context for maintainers — click to expand</summary>
 
-None.
+The shared [client build preset](tsdown.client.ts) emits package-local dynamic imports through `require.async` and rejects synchronous dependencies between emitted chunks. Keep each chunk's static dependencies inside that chunk; the browser module loader cannot resolve a synchronous relative `require`.
 
 </details>

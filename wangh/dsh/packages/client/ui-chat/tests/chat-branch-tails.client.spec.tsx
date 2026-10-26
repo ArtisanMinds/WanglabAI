@@ -893,7 +893,8 @@ describe('MessageItem arms', () => {
     expect(details?.dataset.active).toBe('true')
     expect(view.getByRole('status').textContent).toBe('正在重试模型请求（1/2） · 3s')
     expect(view.getByText('重试延迟：').parentElement?.textContent).toBe('重试延迟：2500毫秒')
-    expect(view.getByText('失败原因：').parentElement?.textContent).toBe('失败原因：连接被重置')
+    expect(view.getByText('失败原因：').parentElement?.textContent).toBe('失败原因：模型服务暂时不可用，请稍后重试。')
+    expect(view.container.textContent).not.toContain('连接被重置')
 
     act(() => { vi.advanceTimersByTime(1_100) })
     expect(view.getByRole('status').textContent).toBe('正在重试模型请求（1/2） · 2s')
@@ -1082,11 +1083,11 @@ describe('small branch tails', () => {
     // The untimed counts pill renders static, so the usage pill is the only button.
     const [usagePill] = [...view.getAllByRole('button')] as [HTMLElement]
     expect(view.getByText('1 轮 1 步').closest('button')).toBeNull()
-    expect(usagePill.textContent).toBe('10 tok')
+    expect(usagePill.textContent).toBe('10 toks')
     // Pure output accounting still reaches the usage pill's click-open dialog rows.
     fireEvent.click(usagePill)
     const dialog = view.getByRole('dialog')
-    expect(dialog.textContent).toContain('输出10 tok')
+    expect(dialog.textContent).toContain('输出10 toks')
     expect(dialog.textContent).not.toContain('缓存命中')
   })
 })

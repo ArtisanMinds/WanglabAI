@@ -1,42 +1,35 @@
 /**
- * The context-pressure projection's O(1) surface-token fold.
- *
- * Its checkpoint keeps scalar totals rather than the retained surface used
- * by context breakdown. Replacements ride the compact
- * seam's shadow-price protocol: the metering event immediately before a
- * surface `replace` (`compaction/summary` or `compaction/prune`) states the
- * heuristic price of the exact replaced range, so the fold keeps a running
- * total plus at most one pending claim and never retains per-node prices.
- * The counts are exact by construction: producers derive them from the same
- * fixed estimator this module prices appends with. A replacement without an
- * armed claim folds with zero delta because bounded state cannot reconstruct
- * the replaced range; this preserves replay at the cost of possible drift.
+ * The context-pressure projection's positional surface-token fold.
+ * Retained node identities and fixed prices allow replacements to remove
+ * their current range exactly, including logs with incorrect or absent
+ * shadow prices. Message bodies and replaced nodes are not retained.
  *
  * @module @deepseek-ai/dsh-token-meter/surface-projection
  */
 
-import { deriveEventMessage, isSurfaceEvent, SessionSeq } from '@deepseek-ai/dsh-session'
+import { isSurfaceEvent, SessionSeq } from '@deepseek-ai/dsh-session'
 import type { SessionEvent } from '@deepseek-ai/dsh-session'
 // Type-only: the `compaction/*` SessionEventMap merges (shadow-price events).
 import type {} from '@deepseek-ai/dsh-compaction'
-import { estimateMessage } from './estimate.ts'
+import { commitSurfaceTokens, planSurfaceTokens } from './surface-fold.ts'
+import type { MeterSurfaceNode } from './surface-fold.ts'
+
+type SurfaceNodePrice = Pick<MeterSurfaceNode, 'seq' | 'heuristicTokens'>
 
 /**
- * One armed shadow price: the heuristic tokens of the surface range the
- * IMMEDIATELY following event replaces. Plain JSON — it is part of the
- * persisted unit state while armed.
+ * The range an adjacent metering event declares for its replacement.
  */
 export interface ShadowPriceClaim {
   /** Declared inclusive first surface-node seq of the priced range. */
   start: SessionSeq
   /** Declared inclusive last surface-node seq of the priced range. */
   end: SessionSeq
-  /** Heuristic tokens of the priced range under the fixed estimator. */
-  tokens: number
 }
 
 /** One event's effect on a running surface-token total. */
 export interface SurfaceTokensFold {
+  /** Compact retained surface after this event; the input is never mutated. */
+  readonly nodes: SurfaceNodePrice[]
   /** Signed change in the surface total; 0 for events off the surface. */
   readonly deltaTokens: number
   /** Claim to carry into the next event; undefined when none survives. */
@@ -44,53 +37,53 @@ export interface SurfaceTokensFold {
 }
 
 /**
- * Fold one committed event onto a running surface-token total.
+ * Fold one committed event onto the retained surface prices.
  *
  * A shadow-price event arms a claim; any other event expires it, and a
  * surface `replace` consumes the claim naming its exact range — the
  * producers append the metering event and the replacement synchronously
  * adjacent, so a surviving claim always prices the very next event.
- * A replace with no claim folds with zero delta because the bounded state
- * cannot reconstruct the replaced range. An armed claim for another range
- * still fails because the adjacent events contradict each other.
+ * Replacements use current retained prices rather than the declared count.
+ * An armed claim for another range fails because adjacent events contradict
+ * each other; a replacement without a claim still uses its actual range.
+ * @param nodes - retained node identities and fixed prices before this event.
  * @param claim - the claim armed by the immediately preceding event, if any.
  * @param event - the next committed session event.
- * @returns the signed token delta and the claim state after this event.
+ * @returns the retained prices, signed token delta, and next claim.
  * @throws when a replacement arrives with an armed claim for a different
  *   range — the metering event was adjacent, so this is a live producer's
  *   shadow-price contract violation, not historical data, and must fail
  *   loud rather than let the total drift.
  */
 export function foldSurfaceProjection(
+  nodes: SurfaceNodePrice[],
   claim: ShadowPriceClaim | undefined,
   event: SessionEvent,
 ): SurfaceTokensFold {
   if (event.type === 'compaction/summary' || event.type === 'compaction/prune') {
-    const { shadowedRange, shadowedTokenCount } = event.data
+    const { shadowedRange } = event.data
     return {
+      nodes,
       deltaTokens: 0,
       claim: {
         start: SessionSeq(shadowedRange.start),
         end: SessionSeq(shadowedRange.end),
-        tokens: shadowedTokenCount,
       },
     }
   }
-  if (!isSurfaceEvent(event)) return { deltaTokens: 0, claim: undefined }
-  const message = deriveEventMessage(event)
-  const tokens = message === null ? 0 : estimateMessage(message)
+  if (!isSurfaceEvent(event)) return { nodes, deltaTokens: 0, claim: undefined }
   const op = event.surfaceOp
-  if (op === 'append') return { deltaTokens: tokens, claim: undefined }
-  // Sessions recorded before the shadow-price protocol log replacements with
-  // no adjacent metering event; the bounded state cannot reconstruct the
-  // replaced range's price, so fold those neutrally — historical replay
-  // degrades to drift instead of failing.
-  if (claim === undefined) return { deltaTokens: 0, claim: undefined }
-  if (claim.start !== op.startSeq || claim.end !== op.endSeq) {
+  if (op !== 'append' && claim !== undefined && (claim.start !== op.startSeq || claim.end !== op.endSeq)) {
     throw new Error(
       `token surface: replace at seq ${event.seq} over range ${op.startSeq}-${op.endSeq} has no adjacent shadow price`
       + ` (armed claim covers ${claim.start}-${claim.end})`,
     )
   }
-  return { deltaTokens: tokens - claim.tokens, claim: undefined }
+  const plan = planSurfaceTokens(nodes, event)
+  const next = [...nodes]
+  commitSurfaceTokens(next, {
+    ...plan,
+    node: { seq: event.seq, heuristicTokens: plan.tokens },
+  })
+  return { nodes: next, deltaTokens: plan.deltaTokens, claim: undefined }
 }

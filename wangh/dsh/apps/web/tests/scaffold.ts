@@ -1522,8 +1522,8 @@ export async function readPersistedEvents(scaffold: WebScaffold, id: SessionId):
  * Throughput needs a token for the same reason durations do, and no fixture
  * can supply one: the figure divides a replayed step's output tokens by the
  * wall time the local run took to stream them, so it moves between two runs
- * on one machine (measured 69 → 70 tok/s) and swings wildly on a fast replay
- * (26333 tok/s for a 3 ms stream).
+ * on one machine (measured 69 → 70 toks/s) and swings wildly on a fast replay
+ * (26333 toks/s for a 3 ms stream).
  */
 /**
  * Relative-time buckets rendered by a dated row, in both dictionaries.
@@ -1556,7 +1556,7 @@ function normalizeAria(snapshot: string, workspaceCwd: string, age: boolean): st
       /约\d+(?:年(?:\d+个月)?|个月(?:\d+天)?)|\d+(?:天(?:\d+小时(?:\d+分\d+秒)?)?|小时\d+分\d+秒|分\d+秒|(?:\.\d+)?秒)/g,
       duration => duration.startsWith('约') ? duration : '{{duration}}',
     )
-    .replace(/\d+(?:\.\d+)?(?= tok\/s(?!\w))/g, '{{throughput}}')
+    .replace(/\d+(?:\.\d+)?(?= toks\/s(?!\w))/g, '{{throughput}}')
     // Seeded compaction prices realized file paths, whose length differs
     // between local worktrees and CI scratch directories.
     .replace(/(Compacted \d+ history items \(~)\d+( tokens\))/g, '$1{{tokens}}$2')

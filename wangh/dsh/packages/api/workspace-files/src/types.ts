@@ -111,6 +111,10 @@ export interface WorkspaceDirectoryEntry {
   readonly type: 'file' | 'directory' | 'other'
   /** Byte size, present only for a regular file whose backend reports it. */
   readonly size?: number
+  /** Filesystem modification time in Unix seconds, when reported. */
+  readonly modified?: number
+  /** Retained upload record creation time in Unix seconds, when available. */
+  readonly uploaded_at?: number
 }
 
 /** Direct children of one workspace directory. */

@@ -99,8 +99,10 @@ export function TextPreview({
   const [menuOpen, setMenuOpen] = useState(false)
   const absolutePath = meta.value?.absolutePath ?? current?.complete?.absolutePath
   const fullPath = absolutePath ?? file.path
-  const relativePath = isAbsoluteWorkspacePath(file.path)
-    ? relativizeToCwd(fullPath.replace(/\\/g, '/'), cwd?.replace(/\\/g, '/')) : file.path
+  const normalizedFullPath = fullPath.replace(/\\/g, '/')
+  const workspaceRelativePath = relativizeToCwd(normalizedFullPath, cwd?.replace(/\\/g, '/'))
+  const relativePath = isAbsoluteWorkspacePath(file.path) || workspaceRelativePath !== normalizedFullPath
+    ? workspaceRelativePath : file.path
   const rootPath = cwd?.replace(/\\/g, '/').replace(/\/+$/, '')
   const displayPath = !dshEmbedded() ? fullPath
     : relativePath === '' || relativePath.replace(/\/+$/, '') === rootPath ? t('workspace.default')

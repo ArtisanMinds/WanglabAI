@@ -12,14 +12,14 @@ from urllib.parse import quote, urlencode
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from fastapi.responses import Response
-from sqlalchemy import and_, cast, func, String, or_
+from sqlalchemy import and_, cast, func, literal, String, or_
 from open_webui.internal.db import get_db
 from open_webui.models.agents import AgentSession
 from open_webui.models.chats import Chat, ChatFile
 from open_webui.models.files import File as FileRecord, FileMeta
 from open_webui.models.folders import Folders, folder_workspace_bindings
 from open_webui.models.projects import ProjectModel, ProjectsTable
-from open_webui.models.storage import StorageLedger
+from open_webui.models.storage import StorageLedger, StorageLedgerTable, StorageObject, storage_object_id
 from open_webui.storage.provider import Storage, LocalStorageProvider
 from open_webui.routers.terminals import proxy_terminal
 from open_webui.utils.upload_limits import MAX_WORKSPACE_UPLOAD_BYTES, validate_upload_headers
@@ -598,7 +598,12 @@ async def list_workspace_directory(
                                   f"{path.rstrip('/')}/{item['name']}"),
                  "absolute_path": physical.terminal_path(physical_path)}
         if physical_path in stored_sources:
-            entry["source_file_id"] = stored_sources[physical_path]
+            source = stored_sources[physical_path]
+            if source["id"] is not None:
+                entry["source_file_id"] = source["id"]
+            if source["created_at"] is not None:
+                entry["uploaded_at"] = source["created_at"]
+                entry["created"] = source["created_at"]
         entries.append(entry)
     projected = {"path": path, "entries": entries}
     if include_storage:
@@ -619,18 +624,72 @@ def _mutable_workspace_path(scope: WorkspaceScope, path: str) -> tuple[Workspace
     return physical, relative
 
 
-def _stored_file_sources(user_id: str, root: str) -> dict[str, str]:
+def _workspace_upload_namespace(root: str) -> str:
+    return "workspace-uploads:" + hashlib.sha256(root.encode()).hexdigest()
+
+
+def _record_workspace_upload(scope: WorkspaceScope, path: str, size: int, uploaded_at: int) -> None:
+    """Retain direct uploads in the existing object table without charging bytes twice."""
+    namespace = _workspace_upload_namespace(scope.root)
     with get_db() as db:
-        rows = db.query(FileRecord.id, FileRecord.meta).filter(
+        db.merge(StorageObject(
+            id=storage_object_id(scope.user_id, namespace, path), user_id=scope.user_id,
+            workspace_id=namespace, path=path, object_type="file", folder_id=scope.folder_id,
+            logical_size_bytes=size, physical_size_bytes=size, counted_size_bytes=0,
+            is_counted=False, status="ready", revision=0, quota_scope="user",
+            metadata_json={"source": "web.upload", "uploaded_at": uploaded_at},
+            created_at=uploaded_at * 1000, updated_at=uploaded_at * 1000,
+            deleted_at=None, purged_at=None,
+        ))
+        db.commit()
+
+
+def _workspace_upload_lifecycle(scope: WorkspaceScope, operation: str, **kwargs) -> None:
+    # Reuse the same rename/trash/restore/purge implementation as counted objects.
+    with get_db() as db:
+        getattr(StorageLedgerTable(), operation)(user_id=scope.user_id,
+            workspace_id=_workspace_upload_namespace(scope.root), db=db, **kwargs)
+
+
+def _stored_file_sources(user_id: str, root: str) -> dict[str, dict]:
+    from open_webui.utils.dsh_file_attachments import committed_attachment_path
+
+    target_key = f"workspace:{root}"
+    with get_db() as db:
+        originals = db.query(FileRecord.id, FileRecord.meta, FileRecord.created_at,
+            literal(None).label("upload_path")).filter(
             FileRecord.user_id == user_id,
             or_(FileRecord.meta["library"]["root"].as_string() == root,
-                FileRecord.meta["workspace"]["root"].as_string() == root),
-        ).all()
-    return {
-        location["path"]: row.id for row in rows
-        for key in ("workspace", "library")
-        if (location := (row.meta or {}).get(key)) and location.get("root") == root and location.get("path")
-    }
+                FileRecord.meta["workspace"]["root"].as_string() == root,
+                FileRecord.meta["data"]["destinations"][target_key]["path"].as_string().isnot(None)),
+        )
+        uploads = db.query(literal(None), StorageObject.metadata_json, StorageObject.created_at,
+            StorageObject.path).filter(
+            StorageObject.user_id == user_id,
+            StorageObject.workspace_id == _workspace_upload_namespace(root),
+            StorageObject.is_counted.is_(False), StorageObject.status == "ready",
+        )
+        rows = originals.union_all(uploads).order_by(FileRecord.created_at.desc(), FileRecord.id.desc()).all()
+    sources = {}
+    for row in rows:
+        if row.upload_path is not None:
+            continue
+        metadata = row.meta or {}
+        paths = [location["path"] for key in ("workspace", "library")
+                 if (location := metadata.get(key)) and location.get("root") == root and location.get("path")]
+        destination = (metadata.get("data") or {}).get("destinations", {}).get(target_key)
+        absolute = committed_attachment_path(target_key, destination)
+        if absolute is not None and PurePosixPath(absolute).is_relative_to(root):
+            paths.append(str(PurePosixPath(absolute).relative_to(root)))
+        for path in paths:
+            sources.setdefault(path, {"id": row.id, "created_at": row.created_at})
+    for upload in rows:
+        if upload.upload_path is None:
+            continue
+        uploaded_at = (upload.meta or {}).get("uploaded_at")
+        if isinstance(uploaded_at, int) and not isinstance(uploaded_at, bool) and uploaded_at >= 0:
+            sources.setdefault(upload.upload_path, {"id": None, "created_at": uploaded_at})
+    return sources
 
 
 def _personal_file_sources(user_id: str, *, include_cache: bool = False) -> tuple[list[dict], dict[str, str | None]]:
@@ -949,6 +1008,9 @@ async def upload_to_workspace(
         "status": "ready",
         "metered": scope.metered,
     }
+    uploaded_at = int(time.time())
+    await asyncio.to_thread(_record_workspace_upload, scope, path, size, uploaded_at)
+    entry["uploaded_at"] = uploaded_at
     if scope.project_id is None:
         return entry
     StorageLedger.record_file(
@@ -1265,6 +1327,9 @@ def move_file_locations(user_id: str, source_root: str, source: str, target_root
                     metadata["data"] = {**data, "destinations": destinations}
                 row.meta = metadata
                 row.updated_at = int(time.time())
+        StorageLedgerTable().move_prefix(user_id=user_id,
+            workspace_id=_workspace_upload_namespace(source_root), source=source, destination=destination,
+            destination_workspace_id=_workspace_upload_namespace(target_root), db=db)
         db.commit()
 
 
@@ -1341,6 +1406,7 @@ async def delete_workspace_entry(
                 workspace_id=scope.storage_id,
                 path=scope.ledger_path(path),
             )
+            await asyncio.to_thread(_workspace_upload_lifecycle, scope, "purge_prefix", path=path)
             return {
                 "status": True,
                 "path": path,
@@ -1367,6 +1433,7 @@ async def delete_workspace_entry(
                     workspace_id=scope.storage_id,
                     path=scope.ledger_path(normalized_path),
                 )
+        await asyncio.to_thread(_workspace_upload_lifecycle, scope, "purge_prefix", path=normalized_path)
         return {
             "status": True,
             "path": normalized_path,
@@ -1389,6 +1456,8 @@ async def delete_workspace_entry(
     payload, _ = await _proxy_json(proxied, user, "files/trash")
     normalized_path = scope.relative_path(payload.get("path"))
     if scope.project_id is None:
+        await asyncio.to_thread(_workspace_upload_lifecycle, scope, "mark_deleted_prefix",
+            path=normalized_path, metadata={"trash_id": trash_id, "trash_root_path": normalized_path})
         return {
             "status": True,
             "path": normalized_path,
@@ -1434,6 +1503,8 @@ async def delete_workspace_entry(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Wanglab workspace recycle bin is unavailable",
         ) from error
+    await asyncio.to_thread(_workspace_upload_lifecycle, scope, "mark_deleted_prefix",
+        path=normalized_path, metadata={"trash_id": trash_id, "trash_root_path": normalized_path})
     return {
         "status": True,
         "path": normalized_path,
@@ -1493,6 +1564,7 @@ async def restore_workspace_entry(
     restored, _ = await _proxy_json(proxied, user, "files/trash/restore")
     if scope.project_id is not None:
         StorageLedger.restore_trash(user_id=scope.user_id, workspace_id=scope.storage_id, trash_id=trash_id)
+    await asyncio.to_thread(_workspace_upload_lifecycle, scope, "restore_trash", trash_id=trash_id)
     return {"status": True, "path": scope.relative_path(restored["path"])}
 
 
@@ -1528,6 +1600,7 @@ async def purge_deleted_workspace_entries(
         if scope.project_id is not None
         else 0
     )
+    await asyncio.to_thread(_workspace_upload_lifecycle, scope, "purge_deleted", trash_ids=trash_ids)
     return {
         "status": True,
         "purged": count,

@@ -71,10 +71,16 @@
 }
 
 .panel {
+  --dsh-scrollbar-thumb: var(--dsw-alias-scrollbar-bg-l2);
+  --dsh-scrollbar-thumb-hover: var(--dsw-alias-scrollbar-hover-l2);
   position: fixed;
   z-index: 1100;
   box-sizing: border-box;
   width: min(248px, calc(100vw - 24px));
+  max-height: calc(100vh - 24px);
+  max-height: calc(100dvh - 24px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
   padding: 12px;
   border: 0;
   border-radius: var(--dsw-radius-lg);
@@ -208,6 +214,15 @@
   font-variant-numeric: tabular-nums;
 }
 
+.rows + .composition,
+.compaction {
+  margin-top: 10px;
+}
+
+.unit {
+  color: var(--dsw-alias-label-tertiary);
+}
+
 .progress {
   margin-top: 10px;
   color: var(--dsw-alias-label-secondary);
@@ -229,4 +244,5 @@
   margin: 0;
   font-variant-numeric: tabular-nums;
   color: var(--dsw-alias-label-primary);
+  white-space: nowrap;
 }

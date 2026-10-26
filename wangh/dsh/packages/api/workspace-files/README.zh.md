@@ -35,6 +35,10 @@ kind: "package-reference"
 | `list(path)` | `WorkspaceDirectoryListing { path, entries, truncated }` | 一个目录的直接子项 |
 | `changes(path)` | `WorkspaceFileWatchFrame` 流 | 订阅就绪确认，随后为单个文件或目录直接子项的失效通知 |
 
+嵌入式 WanglabAI 也接受模型输出的、相对于 Executor 工作区根目录的路径，如 `.wangh/chats/<id>/report.tex`。这类地址与绝对路径共用 Session 和文件夹权限检查；普通相对路径仍基于 Session cwd 解析。
+
+目录项可选携带以 Unix 秒表示的 `modified` 和 `uploaded_at`。嵌入式 WanglabAI 在现有列表响应中传递文件系统修改时间和已记录的上传时间；两者均不改变文件地址。
+
 ### 寻址与路径
 
 `read`、`readBytes` 与 `stat` 接受绝对路径或相对于所选 Session 工作区根的路径。组合文件系统决定路径是否可读；本服务不额外要求文件读取限定于工作区。`readBytes` 携带 `options.baseFile` 时，从基准文件所在目录解析相对目标 `path`，基准文件或目标文件位于工作区外时同样适用。基准文件本身接受绝对路径或工作区相对路径。两个文件执行相同的普通文件检查；目标为空、绝对路径、URL 或含 NUL 时拒绝。文件结果报告文件系统执行环境中的绝对路径。`list` 仍限定于工作区，并以相对于该根的路径报告被列举目录。`changes` 使用相同的路径解析：文件监听沿用文件读取权限，目录监听仍限定于工作区。

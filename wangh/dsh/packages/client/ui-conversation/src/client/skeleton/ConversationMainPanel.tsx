@@ -1,3 +1,4 @@
+import { useLayoutEffect } from 'react'
 import type { ConversationSlotProps } from '../contract/slots.ts'
 import { conversationPhase } from '../contract/snapshot.ts'
 import { ConversationWidthControls } from './ConversationWidthControls.tsx'
@@ -11,7 +12,7 @@ const CONTENT_SLOTS = { widthControls: ConversationWidthControls }
  * @returns the unchanged root, Header, content, and width-control subtree.
  */
 export function ConversationMainPanel(props: ConversationSlotProps) {
-  const { sessionId, useSession, useSessions, useConversation, renderSlot, renderFactorySlot } = props
+  const { sessionId, useSession, useSessions, useConversation, renderSlot, renderFactorySlot, mainRendered } = props
   const session = useSession(s => s)
   const conversation = useConversation(s => s)
   const shellPhase = session === undefined || conversation === undefined
@@ -41,6 +42,11 @@ export function ConversationMainPanel(props: ConversationSlotProps) {
   const hero = sessionId === undefined
     || (shellPhase === 'blank' && (openState === 'open' || summaryBlank === true))
   const phase = settling ? 'settling' : hero ? 'hero' : 'active'
+  const opened = session !== undefined && conversation !== undefined && openState === 'open'
+
+  useLayoutEffect(() => {
+    if (sessionId !== undefined && opened && phase !== 'settling') mainRendered()
+  }, [sessionId, opened, phase, mainRendered])
 
   return (
     <div className={css.root} data-phase={phase}>

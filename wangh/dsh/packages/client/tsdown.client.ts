@@ -432,8 +432,8 @@ function matchesSpecifier(patterns: readonly RegExp[], specifier: string): boole
   return patterns.some(pattern => pattern.test(specifier))
 }
 
-/** Render package-local dynamic imports through the Client module loader's asynchronous operation. */
-function asyncChunkRequirePlugin(): TsdownPlugin {
+/** Render asynchronous chunk requests and reject synchronous dependencies between package-local chunks. */
+function asyncChunkRequirePlugin(id: string): TsdownPlugin {
   return {
     name: 'dsh-client-async-chunk-require',
     renderChunk(code, chunk, outputOptions) {
@@ -456,6 +456,19 @@ function asyncChunkRequirePlugin(): TsdownPlugin {
         }
       }
       return transformed.hasChanged() ? transformed : null
+    },
+    generateBundle(_options, bundle) {
+      for (const output of Object.values(bundle)) {
+        if (output.type !== 'chunk') continue
+        for (const imported of output.imports) {
+          if (imported !== output.fileName && bundle[imported]?.type === 'chunk') {
+            throw new Error(
+              `client bundle compiler: ${id}/${output.fileName} has a synchronous chunk dependency on ${JSON.stringify(imported)}; `
+              + 'keep static dependencies inside each package-local chunk',
+            )
+          }
+        }
+      }
     },
     async writeBundle(outputOptions, bundle) {
       const entry = Object.values(bundle).find(output => output.type === 'chunk' && output.isEntry)
@@ -542,7 +555,7 @@ function clientConfig(id: string, entry: string, clientBanner?: (fileName: strin
           + '(type-only imports are erased and never reach this gate)',
         )
       },
-    }, tscSourceMapPlugin(), asyncChunkRequirePlugin(), isolation.plugin, {
+    }, tscSourceMapPlugin(), asyncChunkRequirePlugin(id), isolation.plugin, {
       name: 'dsh-css-modules-inline',
       resolveId(source: string, importer: string | undefined) {
         if (!source.endsWith('.module.css')) return null

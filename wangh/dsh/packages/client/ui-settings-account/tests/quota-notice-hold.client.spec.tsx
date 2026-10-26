@@ -30,7 +30,7 @@ import { en, zh } from '../src/client/locales.ts'
 usePinnedBrowserLanguages('en')
 
 const SID = 'session-1' as SessionId
-const NOTICE = 'Request quota exhausted.'
+const NOTICE = 'The model service balance or request quota is insufficient. Contact the administrator.'
 const disposers: Array<() => Promise<void>> = []
 const references: SessionReference[] = []
 
@@ -101,6 +101,7 @@ async function bench() {
   } as never)
   runtime.ctx.provide('resources', { register: () => () => {} } as never)
   runtime.ctx.provide('uiWorkspace', {
+    mainRendered: vi.fn(),
     openWorkspace: async (_workspaceId: WorkspaceId, beforeOpen: (id: SessionId) => void) => { beforeOpen(SID) },
     openSession: () => {},
   } as never)

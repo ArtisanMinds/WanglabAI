@@ -7,9 +7,15 @@ const setupSocketOwner = layout.slice(
 	layout.indexOf('const setupSocket = async'),
 	layout.indexOf('const notifiedMessages = new Set()')
 );
+const chatEventHandlerOwner = layout.slice(
+	layout.indexOf('const chatEventHandler = async'),
+	layout.indexOf('const TOKEN_EXPIRY_BUFFER')
+);
 
 interface SocketOptions {
-	auth: { token: string | undefined } | ((callback: (auth: { token: string | undefined }) => void) => void);
+	auth:
+		| { token: string | undefined }
+		| ((callback: (auth: { token: string | undefined }) => void) => void);
 }
 
 describe('root socket authentication', () => {
@@ -20,14 +26,21 @@ describe('root socket authentication', () => {
 		const socket = { set: vi.fn() };
 		const getVersion = vi.fn();
 		const setupSocket = runInNewContext(`${setupSocketOwner}; setupSocket;`, {
-			localStorage, io, socket, getVersion, WEBUI_BASE_URL: ''
+			localStorage,
+			io,
+			socket,
+			getVersion,
+			WEBUI_BASE_URL: ''
 		}) as (enableWebsocket: boolean) => Promise<void>;
 
 		await setupSocket(true);
 		const options = io.mock.calls[0][1];
 		const handshake = () => {
 			let credentials: { token: string | undefined } | undefined;
-			if (typeof options.auth === 'function') options.auth(auth => { credentials = auth; });
+			if (typeof options.auth === 'function')
+				options.auth((auth) => {
+					credentials = auth;
+				});
 			else credentials = options.auth;
 			return credentials;
 		};
@@ -41,4 +54,58 @@ describe('root socket authentication', () => {
 		expect(socket.set).toHaveBeenCalledWith(client);
 		expect(getVersion).not.toHaveBeenCalled();
 	});
+});
+
+describe('completion notifications while the sidebar loads', () => {
+	it.each([
+		{ chats: null, title: undefined, expected: 'New Chat' },
+		{ chats: [], title: undefined, expected: 'New Chat' },
+		{
+			chats: [{ id: 'finished-chat', title: 'Saved title' }],
+			title: undefined,
+			expected: 'Saved title'
+		},
+		{ chats: null, title: 'Completion title', expected: 'Completion title' }
+	])(
+		'notifies using $expected without waiting for chat-list initialization',
+		async ({ chats, title, expected }) => {
+			const custom = vi.fn();
+			const reconcileChatStates = vi.fn();
+			const chatEventHandler = runInNewContext(`${chatEventHandlerOwner}; chatEventHandler;`, {
+				$chats: chats,
+				$chatId: 'current-chat',
+				$settings: {},
+				$isLastActiveTab: true,
+				$playingNotificationSound: false,
+				$i18n: { t: (key: string) => key },
+				document: { visibilityState: 'visible' },
+				navigator: { userActivation: { hasBeenActive: false } },
+				notifiedMessages: new Set(),
+				reconcileChatStates,
+				removeDetails: (content: string) => content,
+				completionNotificationContent: (content: string) => content,
+				toast: { custom },
+				NotificationToast: {}
+			}) as (event: unknown) => Promise<void>;
+
+			await expect(
+				chatEventHandler({
+					chat_id: 'finished-chat',
+					message_id: 'finished-message',
+					data: {
+						type: 'chat:completion',
+						data: { done: true, content: 'Finished response', title }
+					}
+				})
+			).resolves.toBeUndefined();
+
+			expect(reconcileChatStates).toHaveBeenCalledWith(['finished-chat']);
+			expect(custom).toHaveBeenCalledOnce();
+			expect(custom.mock.calls[0][1].componentProps).toMatchObject({
+				chatId: 'finished-chat',
+				title: expected,
+				content: 'Finished response'
+			});
+		}
+	);
 });

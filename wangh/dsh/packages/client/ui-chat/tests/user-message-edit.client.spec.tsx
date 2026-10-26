@@ -23,17 +23,59 @@ it('recognizes only exact host context adjacent to its matching native file', ()
   expect(isWorkspaceFileContext({ type: 'text', text: '\nWorkspace file: /workspace/paste.txt\n' }, file)).toBe(false)
   expect(isWorkspaceFileContext({ type: 'text', text: 'User text' + context.text }, file)).toBe(false)
 })
-function mount({ latest = 1, running = false, edit = vi.fn(async () => {}), content = [{ type: 'text', text: '@notes.txt\nOriginal' }] as UserMessageNode['content'] } = {}) {
+function mount({ latest = 1, running = false, edit = vi.fn(async () => {}), openAttachment = vi.fn(), content = [{ type: 'text', text: '@notes.txt\nOriginal' }] as UserMessageNode['content'] } = {}) {
   const props = { node: { data: { kind: 'user', seq: 2, content, time: 0 }, location: { kind: 'turn', turn: { turn: 1 } } },
     useSession: (selector: (s: unknown) => unknown) => selector({ running }),
     useChat: (selector: (s: unknown) => unknown) => selector({ timeline: { turnOrder: [latest] } }),
-    editMessage: edit, renderMessageImages: () => null, openFile: vi.fn(), openSkill: vi.fn(), t: makeTranslate(en),
+    editMessage: edit, openAttachment, renderMessageImages: () => null, openFile: vi.fn(), openSkill: vi.fn(), t: makeTranslate(en),
   } as unknown as ComponentProps<typeof UserMessageNodeView>
-  return { ...render(<UserMessageNodeView {...props} />), edit }
+  return { ...render(<UserMessageNodeView {...props} />), edit, openAttachment }
 }
 describe('restored user message editing', () => {
   const file = { type: 'file', attachment: { attachmentId: brandString<AttachmentIdType>('sha256:' + 'a'.repeat(64)), name: 'paste.txt', bytes: 33_000 } } satisfies UserMessageNode['content'][number]
+  it('previews a sent file through a native button using its immutable identity', () => {
+    const { openAttachment, edit } = mount({ content: [file, { type: 'text', text: 'Read this' }] })
+    const card = screen.getByRole('button', { name: /paste.txt/ })
+    fireEvent.click(card)
+    expect(openAttachment).toHaveBeenCalledWith(file.attachment)
+    expect(edit).not.toHaveBeenCalled()
+    expect(card.tagName).toBe('BUTTON')
+    expect((card as HTMLButtonElement).disabled).toBe(false)
+  })
   const workspace = { type: 'text', text: '\n<wangh-workspace-file>{"name":"paste.txt","path":"/workspace/paste.txt"}</wangh-workspace-file>\n' } satisfies UserMessageNode['content'][number]
+  it('labels repeated upload names with their committed workspace names and retains each upload identity', () => {
+    const next = { ...file, attachment: { ...file.attachment, attachmentId: brandString<AttachmentIdType>('sha256:' + 'c'.repeat(64)) } }
+    const firstPath = { ...workspace, text: workspace.text.replace('/workspace/paste.txt', '/workspace/paste (3).txt') }
+    const nextPath = { ...workspace, text: workspace.text.replace('/workspace/paste.txt', '/workspace/nested/paste (4).txt') }
+    const { openAttachment, container } = mount({ content: [file, firstPath, next, nextPath, { type: 'text', text: 'Read both' }] })
+    const firstCard = screen.getByRole('button', { name: /paste \(3\).txt/ })
+    const nextCard = screen.getByRole('button', { name: /paste \(4\).txt/ })
+    expect(firstCard.title).toBe('paste (3).txt')
+    expect(nextCard.title).toBe('paste (4).txt')
+    expect(container.textContent).not.toContain('/workspace/')
+    expect(container.textContent).not.toContain('wangh-workspace-file')
+    fireEvent.click(firstCard)
+    fireEvent.click(nextCard)
+    expect(openAttachment.mock.calls).toEqual([[file.attachment], [next.attachment]])
+  })
+  it('keeps the workspace label while editing without renaming the retained attachment reference', async () => {
+    const context = { ...workspace, text: workspace.text.replace('/workspace/paste.txt', '/workspace/paste (5).txt') }
+    const { edit } = mount({ content: [file, context, { type: 'text', text: 'Translate' }] })
+    fireEvent.click(screen.getByRole('button', { name: 'Edit message' }))
+    expect(screen.getByText('paste (5).txt')).toBeTruthy()
+    fireEvent.change(screen.getByRole('textbox', { name: 'Edit message' }), { target: { value: 'Translate again' } })
+    fireEvent.keyDown(screen.getByRole('textbox', { name: 'Edit message' }), { key: 'Enter', ctrlKey: true })
+    await waitFor(() => {
+      expect(edit).toHaveBeenCalledWith(expect.objectContaining({
+        content: [file, { type: 'text', text: 'Translate again' }],
+      }))
+    })
+  })
+  it('does not use an unrelated context block to rename an upload card', () => {
+    const context = { ...workspace, text: workspace.text.replace('"name":"paste.txt"', '"name":"other.txt"') }
+    mount({ content: [file, context] })
+    expect(screen.getByRole('button', { name: /paste.txt/ }).title).toBe('paste.txt')
+  })
   it('keeps the image and user text while concealing its tool-only workspace path', async () => {
     const image = { type: 'image', attachment: { attachmentId: brandString<AttachmentIdType>('sha256:' + 'b'.repeat(64)),
       name: 'image.png', mediaType: 'image/png', bytes: 128, width: 36, height: 183 } } satisfies UserMessageNode['content'][number]

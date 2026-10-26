@@ -130,6 +130,14 @@
 			: (value / 1_000_000).toLocaleString($i18n.language, { maximumFractionDigits: 6 }) + ' M';
 	};
 
+	const formatCost = (value: number): string => {
+		return value.toLocaleString($i18n.language, {
+			style: 'currency',
+			currency: 'CNY',
+			maximumFractionDigits: 12
+		});
+	};
+
 	const hasChartData = (data: Array<ChartItem> | undefined): boolean => {
 		return Array.isArray(data) && data.length > 0;
 	};
@@ -240,7 +248,7 @@
 						left: 'center',
 						textStyle: { fontSize: 11, color: textColor }
 					},
-					tooltip: { trigger: 'item', formatter: '{b}: {c} ({d}%)' },
+					tooltip: { trigger: 'item', valueFormatter: formatCost },
 					series: [
 						{
 							type: 'pie',
@@ -317,7 +325,11 @@
 						left: 'center',
 						textStyle: { fontSize: 13, fontWeight: '500', color: textColor }
 					},
-					tooltip: { trigger: 'axis', axisPointer: { type: 'shadow' } },
+					tooltip: {
+						trigger: 'axis',
+						axisPointer: { type: 'shadow' },
+						valueFormatter: formatCost
+					},
 					grid: { left: 50, right: 20, bottom: 70, top: 50 },
 					xAxis: {
 						data: mergedData.map((item) => item.name),

@@ -459,11 +459,18 @@ export interface HeroBrandMarkOwnerProps {
   className?: string | undefined
 }
 
+/** Main Conversation commit callback owned by Workspace navigation. */
+export interface ConversationMainInjected {
+  /** Confirm that this Session's opened main view has committed. */
+  mainRendered: () => void
+}
+
 /** Full props of the resident optional-Session Conversation shell. */
 export type ConversationSlotProps =
   PropsRuntime<'main.conversation'>
   & PropsRenderSlots<'conversation.header'>
   & PropsRenderFactories
+  & InjectFace<ConversationMainInjected>
 
 /** Inputs shared by main and embedded Conversation content occurrences. */
 export interface ConversationContentInputProps {

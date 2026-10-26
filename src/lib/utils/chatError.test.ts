@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { readChatErrorMessage } from './chatError';
+import { readChatErrorMessage, userChatErrorKey } from './chatError';
 
 describe('readChatErrorMessage', () => {
 	it('keeps plain and Error messages', () => {
@@ -20,6 +20,29 @@ describe('readChatErrorMessage', () => {
 		expect(readChatErrorMessage(null, 'fallback')).toBe('fallback');
 		expect(readChatErrorMessage({ detail: { code: 'bad' } }, 'fallback')).toBe(
 			'{"detail":{"code":"bad"}}'
+		);
+	});
+});
+
+describe('userChatErrorKey', () => {
+	it('maps balance, credential, quota and transient provider failures to safe copy', () => {
+		expect(userChatErrorKey('Insufficient balance')).toBe(
+			'Insufficient balance. Please contact the administrator to add credit or refresh your allowance.'
+		);
+		expect(userChatErrorKey({ error: { code: 'MISSING_CREDENTIAL', message: 'apiKeyEnv SECRET is not set' } })).toBe(
+			'Model credentials are not configured. Please contact the administrator.'
+		);
+		expect(userChatErrorKey({ error: { code: 'insufficient_quota', message: 'upstream private details' } })).toBe(
+			'Model service quota is insufficient. Please contact the administrator.'
+		);
+		expect(userChatErrorKey('HTTP 429: provider rate limit')).toBe(
+			'The request rate is limited. Please try again shortly.'
+		);
+	});
+
+	it('never returns unrecognized provider diagnostics to the UI', () => {
+		expect(userChatErrorKey('private stack trace at /srv/provider/token=secret')).toBe(
+			'The request could not be completed. Please try again or contact the administrator.'
 		);
 	});
 });

@@ -17,9 +17,9 @@ from open_webui.models.credits import Credits
 
 
 MINIMUM_CHAT_BALANCE = Decimal("0.001")
-DEFAULT_NO_CREDIT_MESSAGE_ZH = "余额不足，请联系管理员"
+DEFAULT_NO_CREDIT_MESSAGE_ZH = "余额不足，请联系管理员充值或刷新额度。"
 DEFAULT_NO_CREDIT_MESSAGE_EN = (
-    "Insufficient balance. Please contact the administrator."
+    "Insufficient balance. Please contact the administrator to add credit or refresh your allowance."
 )
 
 

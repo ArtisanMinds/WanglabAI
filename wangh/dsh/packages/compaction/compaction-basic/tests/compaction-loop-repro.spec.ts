@@ -159,6 +159,7 @@ async function harness(toolSteps: number): Promise<{ ctx: Context; compact: Repr
     retainTokens: 50,
     maxTokens: 8192,
     compactionRetries: 1,
+    pressureConfirmations: 1,
   })
   return { ctx, compact }
 }

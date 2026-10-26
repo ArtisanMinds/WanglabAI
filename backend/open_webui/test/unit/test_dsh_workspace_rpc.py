@@ -16,6 +16,32 @@ from open_webui.utils.dsh_workspace_cache import WorkspaceListingCache
 def isolated_directory_cache(monkeypatch):
     monkeypatch.setattr(dsh_web, "_workspace_listing_cache", WorkspaceListingCache())
     monkeypatch.setattr(dsh_web, "_current_folder_file_scope", AsyncMock(return_value=None))
+    monkeypatch.setattr(dsh_web, "_workspace_upload_lifecycle", Mock())
+
+
+@pytest.mark.asyncio
+async def test_native_file_list_includes_recorded_upload_time_in_one_metadata_query(monkeypatch):
+    context = _context()
+    monkeypatch.setattr(dsh_web, "_current_draft_workspace_context", AsyncMock(return_value=context))
+    resource = SimpleNamespace(path=context.workspace_root + "/docs", view_path=context.workspace_root + "/docs",
+                               scope=SimpleNamespace(root=context.workspace_root))
+    monkeypatch.setattr(dsh_web, "_resolved_folder_resource_path", AsyncMock(return_value=resource))
+    upstream = AsyncMock(return_value=dsh_web._rpc_ok("files", {"entries": [
+        {"name": "notes.md", "kind": "file", "size": 12, "modified": 200},
+        {"name": "generated.md", "kind": "file", "modified": 300},
+    ], "truncated": False}))
+    monkeypatch.setattr(dsh_web, "_proxy_executor_host_rpc", upstream)
+    sources = Mock(return_value={"docs/notes.md": {"id": "upload", "created_at": 100}})
+    monkeypatch.setattr(dsh_web, "_stored_file_sources", sources)
+    response = await dsh_web._proxy_workspace_resource(SimpleNamespace(), _user(), context, {
+        "rpcId": "files", "method": "workspaceFiles.list", "payload": {"path": resource.path},
+    })
+    assert _result(response)["value"]["entries"] == [
+        {"name": "generated.md", "type": "file", "modified": 300},
+        {"name": "notes.md", "type": "file", "size": 12, "modified": 200, "uploaded_at": 100},
+    ]
+    sources.assert_called_once_with(str(_user().id), context.workspace_root)
+    upstream.assert_awaited_once()
 
 
 @pytest.mark.asyncio
@@ -83,6 +109,108 @@ async def test_cancelled_comparison_closes_the_upstream_request(monkeypatch):
 
 def _user():
     return SimpleNamespace(id="user-a", role="user")
+
+
+@pytest.mark.parametrize("prefix", ["", "./"])
+@pytest.mark.parametrize("workspace_root", [None,
+    "/home/user/workspace/.wangh/chats/1ff0af8d25806c8f4491eae9b511dbe5f406f58dc09badaaa7f834cbe918fed3",
+    "/home/user/workspace/.projects/12",
+])
+def test_model_workspace_root_link_and_session_relative_link_resolve_to_the_same_file(prefix, workspace_root):
+    context = _context()
+    if workspace_root is not None:
+        context.session.context_state["workspace_root"] = workspace_root
+    root_relative = context.workspace_root.removeprefix(dsh_web.AGENT_WORKSPACE_ROOT + "/")
+    ordinary = dsh_web._folder_resource_path(context, _user(), None, "translation_zh_v3.tex")
+    model_link = dsh_web._folder_resource_path(context, _user(), None,
+        prefix + root_relative + "/translation_zh_v3.tex")
+    assert model_link == ordinary
+    assert model_link.path == context.workspace_root + "/translation_zh_v3.tex"
+
+
+@pytest.mark.parametrize("path", [
+    ".wangh/chats/another-chat/private.tex",
+    ".folders/unrelated/private.tex",
+    ".projects/999/private.tex",
+])
+def test_model_workspace_root_links_keep_existing_session_access_checks(path):
+    assert dsh_web._folder_resource_path(_context(), _user(), None, path) is None
+
+
+@pytest.mark.asyncio
+async def test_model_link_stat_reads_the_created_file_without_a_second_session_prefix(monkeypatch):
+    context = _context()
+    monkeypatch.setattr(dsh_web, "_current_draft_workspace_context", AsyncMock(return_value=context))
+    opened = AsyncMock(return_value=SimpleNamespace(status=200,
+        headers={"content-length": "42", "etag": '"version"'}, release=Mock()))
+    monkeypatch.setattr(dsh_web, "_open_scoped_workspace_download", opened)
+    path = context.workspace_root.removeprefix(dsh_web.AGENT_WORKSPACE_ROOT + "/") + "/translation_zh_v3.tex"
+    response = await dsh_web._proxy_workspace_resource(SimpleNamespace(), _user(), context, {
+        "rpcId": "stat", "method": "workspaceFiles.stat", "payload": {"path": path},
+    })
+    assert _result(response)["ok"] is True
+    assert _result(response)["value"]["absolutePath"] == context.workspace_root + "/translation_zh_v3.tex"
+    opened.assert_awaited_once()
+    assert opened.call_args.args[3] == context.workspace_root + "/translation_zh_v3.tex"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("spelling", ["session", "executor", "dot-executor", "absolute"])
+async def test_model_file_link_reads_text_through_the_public_rpc_route(monkeypatch, spelling):
+    context = _context()
+    absolute = context.workspace_root + "/translation_zh_v3.tex"
+    executor_relative = absolute.removeprefix(dsh_web.AGENT_WORKSPACE_ROOT + "/")
+    path = {"session": "translation_zh_v3.tex", "executor": executor_relative,
+        "dot-executor": "./" + executor_relative, "absolute": absolute}[spelling]
+    content = "\\section{中文译文}\n".encode()
+
+    async def chunks(_size):
+        yield content
+
+    source = SimpleNamespace(status=200, headers={"content-length": str(len(content)), "etag": '"translated"'},
+        content=SimpleNamespace(iter_chunked=chunks), release=Mock())
+    opening = AsyncMock(return_value=source)
+    monkeypatch.setattr(dsh_web, "_open_scoped_workspace_download", opening)
+    response = await dsh_web._proxy_http(
+        _rpc_request("workspaceFiles/read", {"workspaceFileScopeId": "dsh-a", "path": path, "range": {}}),
+        "api/workspaceFiles/read", _user(), context=context)
+
+    assert _result(response)["value"]["text"] == content.decode()
+    assert _result(response)["value"]["absolutePath"] == absolute
+    assert opening.await_args.args[3] == absolute
+    assert opening.await_args.kwargs["workspace_root"] == context.workspace_root
+    source.release.assert_called_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path", [
+    ".wangh/chats/other-chat/translation_zh_v3.tex",
+    ".wangh/chats/current/../other-chat/translation_zh_v3.tex",
+    ".projects/999/translation_zh_v3.tex",
+    "/1ff0af8d25806c8f4491eae9b511dbe5f406f58dc09badaaa7f834cbe918fed3/translation_zh_v3.tex",
+])
+async def test_model_file_link_rpc_rejects_unbound_roots_before_reading(monkeypatch, path):
+    opening = AsyncMock(side_effect=AssertionError("An unbound path must not reach the Executor"))
+    monkeypatch.setattr(dsh_web, "_open_scoped_workspace_download", opening)
+    response = await dsh_web._proxy_http(
+        _rpc_request("workspaceFiles/read", {"workspaceFileScopeId": "dsh-a", "path": path, "range": {}}),
+        "api/workspaceFiles/read", _user(), context=_context())
+
+    assert _result(response)["error"]["code"] == "workspace-file/outside-workspace"
+    opening.assert_not_awaited()
+
+
+def test_workspace_listing_preserves_modification_time_and_rejects_nonfinite_values():
+    context = _context()
+    entries, truncated = dsh_web._workspace_directory_entries(context, context.workspace_root, [
+        {"name": "file.md", "type": "file", "modified": 1_700_000_000.5},
+        {"name": "invalid.md", "type": "file", "modified": float("nan")},
+        {"name": "bool.md", "type": "file", "modified": True},
+    ])
+    assert not truncated
+    assert entries[0]["modified"] == 1_700_000_000.5
+    assert "modified" not in entries[1]
+    assert "modified" not in entries[2]
 
 
 def _context():

@@ -38,8 +38,9 @@ describe.skipIf(webSnapshotMode() === 'record')('web e2e: context details placem
         await settled
         const trigger = page.getByRole('button', { name: /% of context used$/ })
         await trigger.waitFor()
-        expect(await trigger.textContent()).toMatch(/^\d+%$/)
-        expect(await page.getByRole('button', { name: /tok · Cache hit/ }).count()).toBe(withStats ? 1 : 0)
+        expect(await trigger.locator('svg').count()).toBe(1)
+        expect((await trigger.textContent())?.trim()).toBe('')
+        expect(await page.getByRole('button', { name: /toks · Cache hit/ }).count()).toBe(withStats ? 1 : 0)
         expect(await card.evaluate((element) => {
           const dock = element.nextElementSibling!
           return {

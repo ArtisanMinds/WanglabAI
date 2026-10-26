@@ -66,6 +66,7 @@ describe('real Loader composition', () => {
       "- name: '@deepseek-ai/dsh-session-projection'", "- name: '@deepseek-ai/dsh-token-meter'",
       "- name: '@deepseek-ai/dsh-compaction-basic'", '  config:',
       '    headroomTokens: 16384', '    maxTokens: 16384', '    retainTokens: 20000',
+      '    pressureConfirmations: 1',
     ])
     const calls: GenerateOptions[] = []
     class SummaryProvider extends LlmAdapter {
@@ -115,6 +116,61 @@ describe('real Loader composition', () => {
     expect(loaded.tokenMeter.measure(session).totalTokens).toBeLessThan(220000)
     expect(session.eventAt(original.seq)).toEqual(original)
   })
+  it('settles a native checkpoint once after replacing a retired run route', async () => {
+    const loaded = await loadYaml([
+      "- name: '@deepseek-ai/dsh-llm'", "- name: '@deepseek-ai/dsh-session'",
+      "- name: '@deepseek-ai/dsh-session-projection'", "- name: '@deepseek-ai/dsh-token-meter'",
+      "- name: '@deepseek-ai/dsh-compaction-basic'", '  config:',
+      '    headroomTokens: 16384', '    maxTokens: 16384', '    retainTokens: 20000',
+      '    pressureConfirmations: 1',
+    ])
+    const calls: GenerateOptions[] = []
+    const session = Session.create(SessionId('loader-native-current-route'))
+    class NativeProvider extends LlmAdapter {
+      override nativeReplayIdentity(): string { return 'stable-route' }
+      override resolveModel(provider: string, model: string): Promise<LlmResolvedModelInfo> {
+        return Promise.resolve({ provider, id: model, name: model, nativeCompaction: 'openai-responses',
+          context: { contextWindow: 256000, compactionThresholdTokens: 220000 }, maxOutputTokens: 16384 })
+      }
+      override async * stream(options: GenerateOptions): AsyncIterable<StreamChunk> {
+        calls.push(options)
+        yield { type: 'block-start', index: 0, blockType: 'native-context' }
+        yield { type: 'block-end', index: 0, block: { type: 'native-context', protocol: 'openai-responses',
+          provider: options.provider, model: options.model, sessionId: session.id, replayIdentity: 'stable-route',
+          tokens: 100, output: [{ type: 'compaction', encrypted_content: 'fixture' }] } }
+        yield { type: 'finish', reason: { kind: 'stop' } }
+      }
+    }
+    loaded.llm.registerAdapter(['current-run'], new NativeProvider())
+    session.append('turn/start', { turn: 1 })
+    const original = session.append('user/message', createUserMessage({
+      content: [{ type: 'text', text: 'recorded detail '.repeat(2700) }], source: { kind: 'user' },
+    }), { surfaceOp: 'append' })
+    session.append('user/message', createUserMessage({
+      content: [{ type: 'text', text: 'recent detail '.repeat(650) }], source: { kind: 'user' },
+    }), { surfaceOp: 'append' })
+    session.append('step/start', { turn: 1, step: 1 })
+    session.append('request/header', { header: { config: { provider: 'retired-run', model: 'text-model' } }, reason: 'initial' })
+    session.append('assistant/message', { turn: 1, step: 1, stream: [],
+      message: createAssistantMessage({ content: [], source: { provider: 'retired-run', model: 'text-model' } }),
+      usage: { inputTokens: 240492, outputTokens: 380 },
+    }, { surfaceOp: 'append' })
+    session.append('step/end', { turn: 1, step: 1 })
+    session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
+    session.append('turn/start', { turn: 2 })
+    const owner = { ctx: loaded, session, options: { provider: 'current-run', model: 'text-model' } } as Agent
+    installModelSelection(loaded, { current: { provider: 'current-run', model: 'text-model' }, assembled: undefined })
+    await agentEvents(loaded, owner).waterfall('agent/pre-step', {
+      turn: 2, step: 1, messages: [], signal: new AbortController().signal,
+    }, () => Promise.resolve({ kind: 'enter' as const, messages: [] }))
+    expect(calls).toHaveLength(1)
+    expect(calls[0]).toMatchObject({ provider: 'current-run', model: 'text-model', nativeCompaction: true })
+    expect(session.snapshotEvents().filter(event => event.type === 'compaction/start')).toHaveLength(1)
+    expect(session.snapshotEvents().findLast(event => event.type === 'compaction/end')?.data).not.toHaveProperty('error')
+    expect(loaded.tokenMeter.measure(session, { config: { provider: 'current-run', model: 'text-model' } }).totalTokens)
+      .toBeLessThan(20000)
+    expect(session.eventAt(original.seq)).toEqual(original)
+  })
   it.each(['minimal', 'standard'])('bounds the shipped %s summary and tail without selecting another model', async (preset) => {
     const source = await readFile(new URL(`../../../bundle/web-app/presets/${preset}.patch.yml`, import.meta.url), 'utf8')
     const start = source.indexOf('              - id: compaction-basic\n')
@@ -158,6 +214,7 @@ describe('real Loader composition', () => {
       '        headroomTokens: 0',
       '        maxTokens: 32',
       '    retainRatio: 0.125',
+      '    pressureConfirmations: 2',
       '    auto: false',
     ])
 
@@ -172,6 +229,7 @@ describe('real Loader composition', () => {
       headroomTokens: 4000,
       modelPolicies: [{ provider: 'mock', model: 'small', headroomTokens: 0, maxTokens: 32 }],
       retainRatio: 0.125,
+      pressureConfirmations: 2,
       auto: false,
     })
   })

@@ -154,10 +154,67 @@ describe('ContextMeter', () => {
     expect(view.queryByRole('dialog')!.textContent).toContain('~3K / 128K')
   })
 
+  it('uses the current route capacity while cumulative billed usage stays independent', () => {
+    let values: Record<string, unknown> = {
+      contextPressure: { pressureTokens: 300_000, projectedTokens: 300_000, contextWindow: 1_000_000 },
+      tokenUsage: { uncachedInputTokens: 2_000_000, cacheReadTokens: 8_000_000, cacheWriteTokens: 0, outputTokens: 500_000 },
+      contextBreakdown: BREAKDOWN,
+    }
+    const useProjection: ContextMeterProps['useProjection'] = (key: string) => values[key]
+    const view = render(<ContextMeter useProjection={useProjection} t={t} />)
+    fireEvent.click(view.getByRole('button', { name: '上下文已用 30%' }))
+    expect(view.getByRole('dialog').getAttribute('data-tone')).toBe('normal')
+    expect(view.getByRole('dialog').textContent).toContain('~300K / 1M')
+    expect(view.getByRole('dialog').textContent).toContain('剩余容量~700K tokens')
+    expect(view.getByRole('dialog').textContent).toContain('tokens')
+
+    values = { ...values, contextPressure: { projectedTokens: 22_000, contextWindow: 128_000 } }
+    view.rerender(<ContextMeter useProjection={useProjection} t={t} />)
+    expect(view.getByRole('button', { name: '上下文已用 17%' })).toBeTruthy()
+    expect(view.getByRole('dialog').textContent).toContain('~22K / 128K')
+    expect(view.getByRole('dialog').textContent).toContain('剩余容量~106K tokens')
+  })
+
+  it.each([
+    [t, '上下文已用 76%', '剩余容量~62K tokens', '最近完成的压缩', '减少~172K tokens'],
+    [tEn, '76% of context used', 'Remaining capacity~62K tokens', 'Last completed compaction', 'Reduced by~172K tokens'],
+  ])('updates remaining space and the last successful compaction while open (%s)', (translate, name, remaining, title, saved) => {
+    let values: Record<string, unknown> = { contextPressure: { projectedTokens: 194_000, contextWindow: 256_000 } }
+    const useProjection: ContextMeterProps['useProjection'] = (key: string) => values[key]
+    const view = render(<ContextMeter useProjection={useProjection} t={translate} />)
+    fireEvent.click(view.getByRole('button', { name }))
+    expect(view.getByRole('dialog').textContent).toContain(remaining)
+    expect(view.queryByRole('region', { name: title })).toBeNull()
+
+    values = { contextPressure: {
+      projectedTokens: 22_000, pressureTokens: 194_000, contextWindow: 256_000,
+      lastCompaction: { beforeTokens: 194_000, afterTokens: 22_000 },
+    } }
+    view.rerender(<ContextMeter useProjection={useProjection} t={translate} />)
+    const panel = view.getByRole('dialog')
+    expect(panel.textContent).toContain('~22K / 256K')
+    expect(panel.textContent).toContain(translate('context.tokenCount', { count: '~234K' }))
+    const result = view.getByRole('region', { name: title })
+    expect(result.textContent).toContain('~194K → ~22K')
+    expect(result.textContent).toContain(saved)
+  })
+
+  it('never reports negative remaining space or claims savings when a summary grew', () => {
+    const view = meter({ contextPressure: {
+      projectedTokens: 300_000, contextWindow: 256_000,
+      lastCompaction: { beforeTokens: 1_000, afterTokens: 1_500 },
+    } })
+    fireEvent.click(view.getByRole('button', { name: '上下文已用 100%' }))
+    expect(view.getByRole('dialog').textContent).toContain('剩余容量~0 tokens')
+    const result = view.getByRole('region', { name: '最近完成的压缩' })
+    expect(result.textContent).toContain('增加~500 tokens')
+    expect(result.textContent).not.toContain('减少')
+  })
+
   it.each([
     [128_000, 100_000, 110_000],
     [256_000, 200_000, 220_000],
-    [1_000_000, 200_000, 220_000],
+    [1_000_000, 781_250, 859_375],
   ])('updates ring and portaled panel pressure tones for a %i-token route', (contextWindow, warning, critical) => {
     const values = { contextPressure: { pressureTokens: critical, projectedTokens: warning - 1, contextWindow } }
     const view = meter(values)

@@ -1,1 +1,1 @@
-- text: {{throughput}} tok/s Cache hit 98%
+- text: {{throughput}} toks/s Cache hit 98%

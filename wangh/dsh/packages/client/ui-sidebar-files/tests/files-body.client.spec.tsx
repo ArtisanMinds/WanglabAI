@@ -7,14 +7,17 @@ import { Context } from '@deepseek-ai/cordis'
 import { makeTranslate, RemoteError } from '@deepseek-ai/dsh-client-test-runtime'
 import type { RemoteFailure } from '@deepseek-ai/dsh-api-remotes/client'
 import { fileAddressFor } from '@deepseek-ai/dsh-util-workspace-path'
-import { failureLine, orderEntries } from '../src/client/FilesBody.tsx'
+import { failureLine } from '../src/client/FilesBody.tsx'
+import { DEFAULT_FILE_TREE_SORT, orderEntries } from '../src/client/file-tree-sort.ts'
 import type { DirLevel } from '../src/client/store.ts'
-import { zh } from '../src/client/locales.ts'
+import { en, zh } from '../src/client/locales.ts'
 import { mountBody, ROOT, SESSION, TAB } from './mount.client.tsx'
 import { installWorkspaceLabels } from '../src/client/workspace-labels.ts'
 import type { WorkspaceOperations } from '../src/client/workspace-ops.ts'
 import type { WorkspaceEdit } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { SnapshotSelectorHook } from '@deepseek-ai/dsh-client-store'
+import { SessionInputShell } from '@deepseek-ai/dsh-client-ui-conversation/src/client/input/facade.ts'
+import { insertWorkspaceReference } from '../src/client/reference.ts'
 
 const ROOT_LEVEL: DirLevel = {
   entries: [
@@ -39,6 +42,168 @@ function names(root: HTMLElement): string[] {
 }
 
 describe('FilesBody', () => {
+  it('sorts loaded rows locally in either direction and preserves the order after remount and refresh', async () => {
+    const { view, script, remount } = mountBody()
+    await act(() => script.watches.ready(ROOT))
+    const level: DirLevel = { truncated: false, entries: [
+      { name: 'a.md', type: 'file', modified: 100 }, { name: 'b.md', type: 'file', modified: 200 },
+      { name: 'unknown.md', type: 'file' }, { name: 'folder', type: 'directory' },
+    ] }
+    await act(() => script.settle({ ok: true, value: level }))
+    const expected = (files: string[]) => [`${ROOT}/folder`, ...files.map(file => `${ROOT}/${file}`)]
+    const calls = script.list.mock.calls.length
+    fireEvent.click(view.getByRole('button', { name: zh['file.name'] }))
+    expect(names(view.container)).toEqual(expected(['unknown.md', 'b.md', 'a.md']))
+    fireEvent.click(view.getByRole('button', { name: zh['file.time'] }))
+    expect(names(view.container)).toEqual(expected(['b.md', 'a.md', 'unknown.md']))
+    fireEvent.click(view.getByRole('button', { name: zh['file.time'] }))
+    expect(names(view.container)).toEqual(expected(['a.md', 'b.md', 'unknown.md']))
+    expect(script.list).toHaveBeenCalledTimes(calls)
+    view.unmount()
+    const back = remount()
+    expect(names(back.container)).toEqual(expected(['a.md', 'b.md', 'unknown.md']))
+    expect(back.getByRole('button', { name: zh['file.time'] }).getAttribute('aria-pressed')).toBe('true')
+    fireEvent.click(back.getByRole('button', { name: zh.reload }))
+    await act(() => script.settle({ ok: true, value: { ...level, entries: [
+      ...level.entries, { name: 'new.md', type: 'file', uploaded_at: 300 },
+    ] } }))
+    expect(names(back.container)).toEqual(expected(['a.md', 'b.md', 'new.md', 'unknown.md']))
+  })
+
+  it('keeps empty-directory uploads available and applies a chosen sort when files arrive', async () => {
+    const { view, script, instance } = mountBody(ROOT, undefined, { management: fileManagement() })
+    await act(() => script.watches.ready(ROOT))
+    await act(() => script.settle({ ok: true, value: { truncated: false, entries: [] } }))
+    expect(view.getByText(zh.empty)).toBeTruthy()
+    expect(view.queryByRole('toolbar', { name: zh['file.selection'] })).toBeNull()
+    expect(view.getByRole('button', { name: zh['file.uploadAttachments'] })).toBeTruthy()
+    fireEvent.click(view.getByRole('button', { name: zh['file.time'] }))
+    act(() => instance.actions.loaded(TAB, ROOT, { truncated: false, entries: [
+      { name: 'old.md', type: 'file', modified: 100 }, { name: 'new.md', type: 'file', modified: 200 },
+    ] }))
+    expect(view.queryByText(zh.empty)).toBeNull()
+    expect(names(view.container)).toEqual([`${ROOT}/new.md`, `${ROOT}/old.md`])
+    expect(view.getByRole('toolbar', { name: zh['file.selection'] })).toBeTruthy()
+  })
+
+  it('uses the sorted nested visual order for Shift selection without reopening directories', async () => {
+    const { view, script, instance } = mountBody(ROOT, undefined, { management: fileManagement() })
+    await act(() => script.watches.ready(ROOT))
+    await act(() => script.settle({ ok: true, value: { truncated: false, entries: [
+      { name: 'folder', type: 'directory' }, { name: 'old.md', type: 'file', modified: 100 },
+      { name: 'new.md', type: 'file', modified: 300 }, { name: 'middle.md', type: 'file', modified: 200 },
+    ] } }))
+    act(() => {
+      instance.actions.loaded(TAB, `${ROOT}/folder`, { truncated: false, entries: [
+        { name: 'older.txt', type: 'file', modified: 100 }, { name: 'newer.txt', type: 'file', modified: 200 },
+      ] })
+      instance.actions.toggled(TAB, `${ROOT}/folder`)
+    })
+    const calls = script.list.mock.calls.length
+    fireEvent.click(view.getByRole('button', { name: zh['file.time'] }))
+    expect(names(view.container)).toEqual(['folder', 'folder/newer.txt', 'folder/older.txt', 'new.md', 'middle.md', 'old.md'].map(path => `${ROOT}/${path}`))
+    fireEvent.click(view.getByRole('button', { name: 'new.md' }), { ctrlKey: true })
+    fireEvent.click(view.getByRole('button', { name: 'middle.md' }), { shiftKey: true })
+    expect((view.getByRole('checkbox', { name: `${zh['file.select']}: middle.md` }) as HTMLInputElement).checked).toBe(true)
+    expect((view.getByRole('checkbox', { name: `${zh['file.select']}: old.md` }) as HTMLInputElement).checked).toBe(false)
+    expect(script.list).toHaveBeenCalledTimes(calls)
+  })
+
+  it.each([zh, en])('shows compact file dates with full localized timestamps on hover', async dictionary => {
+    const { view, script, tabActions } = mountBody(ROOT, undefined, { t: makeTranslate(dictionary) })
+    await act(() => script.watches.ready(ROOT))
+    await act(() => script.settle({ ok: true, value: { truncated: false, entries: [
+      { name: 'uploaded.md', type: 'file', uploaded_at: 1_700_000_000, modified: 1_700_100_000 },
+      { name: 'generated.md', type: 'file', modified: 1_700_100_000 },
+      { name: 'legacy.md', type: 'file' },
+      { name: 'invalid.md', type: 'file', modified: NaN },
+    ] } }))
+    const times = [...view.container.querySelectorAll('time')]
+    expect(times).toHaveLength(2)
+    const uploadedTime = times.find(time => time.dateTime === '2023-11-14T22:13:20.000Z')!
+    const modifiedTime = times.find(time => time.dateTime === '2023-11-16T02:00:00.000Z')!
+    const compact = new Intl.DateTimeFormat(dictionary['file.timeLocale'], {
+      month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit',
+    })
+    expect(uploadedTime.textContent).toBe(compact.format(new Date(uploadedTime.dateTime)))
+    expect(modifiedTime.textContent).toBe(compact.format(new Date(modifiedTime.dateTime)))
+    expect(uploadedTime.textContent).not.toMatch(/上传于|修改于|Uploaded|Modified|2023/)
+    const uploaded = view.getByRole('button', { name: 'uploaded.md' })
+    const fullTimestamp = dictionary['file.uploadedAt'].replace('{time}', new Intl.DateTimeFormat(dictionary['file.timeLocale'], {
+      dateStyle: 'short', timeStyle: 'short',
+    }).format(new Date(uploadedTime.dateTime)))
+    expect(uploaded.getAttribute('aria-description')).toBe(fullTimestamp)
+    fireEvent.mouseEnter(uploadedTime)
+    expect((await view.findByRole('tooltip')).textContent).toBe(fullTimestamp)
+    fireEvent.mouseLeave(uploadedTime)
+    fireEvent.click(uploaded)
+    expect(tabActions.openResource).toHaveBeenCalledWith(fileAddressFor(SESSION, ROOT, `${ROOT}/uploaded.md`))
+  })
+  it('references the selected files and folder in order through the live composer without opening or deleting them', async () => {
+    const ctx = new Context()
+    const scope = ctx.extend({})
+    const shell = new SessionInputShell({ actx: scope, defaultSink: vi.fn(), commandAttachments: {
+      serialize: async () => [], release: () => {}, unsupportedNotice: () => '',
+    } })
+    ctx.provide('sessions', { binding: () => ({ ctx: scope }),
+      list: { getSnapshot: () => ({ byId: { [SESSION]: { cwd: ROOT } } }) } } as never)
+    ctx.provide('conversation', { input: { for: () => ({ focus: vi.fn() }) } } as never)
+    scope.on('slash/input-insert-reference', req => shell.insertReference(req.reference, req.span) ? true : undefined)
+    const management = fileManagement()
+    try {
+      shell.setDraft('question ')
+      const { view, script, tabActions } = mountBody(ROOT, undefined, {
+        management, inputActions: shell.actions,
+        insertReference: (path, directory, span, label) => insertWorkspaceReference(ctx, SESSION, path, directory, span, label),
+      })
+      await act(() => script.watches.ready(ROOT))
+      await act(() => script.settle({ ok: true, value: ROOT_LEVEL }))
+      fireEvent.click(view.getByRole('checkbox', { name: zh['file.selectAll'] }))
+      const reference = view.getByRole('button', { name: zh['file.referenceSelected'] })
+      expect(fireEvent.mouseDown(reference)).toBe(false)
+      fireEvent.click(reference)
+      expect(shell.snapshot.draft).toBe('question @src/ @.env @README.md ')
+      expect(shell.snapshot.occurrences.map(item => item.label)).toEqual(['src/', '.env', 'README.md'])
+      expect(view.queryByRole('button', { name: zh['file.referenceSelected'] })).toBeNull()
+      expect(view.getAllByRole('checkbox').every(input => !(input as HTMLInputElement).checked)).toBe(true)
+      expect(tabActions.openResource).not.toHaveBeenCalled()
+      expect(management.change).not.toHaveBeenCalled()
+    } finally { shell.dispose() }
+  })
+
+  it('keeps refused and pending references selected and uses original paths', async () => {
+    let revision = 0
+    const insertReference = vi.fn().mockImplementationOnce(() => { revision++; return true }).mockReturnValue(false)
+    const { view, script } = mountBody(ROOT, undefined, {
+      management: fileManagement(), insertReference,
+      inputActions: { captureInsertion: () => ({ start: revision, end: revision, draftRev: revision }) } as never,
+    })
+    await act(() => script.watches.ready(ROOT))
+    await act(() => script.settle({ ok: true, value: { ...ROOT_LEVEL, entries: ROOT_LEVEL.entries.map(entry =>
+      entry.name === 'src' ? { ...entry, absolute_path: '/original/src' } : entry) } }))
+    fireEvent.click(view.getByRole('checkbox', { name: zh['file.selectAll'] }))
+    fireEvent.click(view.getByRole('button', { name: zh['file.referenceSelected'] }))
+    expect(insertReference.mock.calls).toEqual([
+      ['/original/src', true, { start: 0, end: 0, draftRev: 0 }, 'src'],
+      [`${ROOT}/.env`, false, { start: 1, end: 1, draftRev: 1 }, '.env'],
+    ])
+    expect(view.getByRole('alert').textContent).toBe(zh['file.referenceUnavailable'])
+    expect((view.getByRole('checkbox', { name: `${zh['file.select']}: src` }) as HTMLInputElement).checked).toBe(false)
+    for (const name of ['.env', 'README.md']) {
+      expect((view.getByRole('checkbox', { name: `${zh['file.select']}: ${name}` }) as HTMLInputElement).checked).toBe(true)
+    }
+  })
+
+  it('preserves the selection and explains when a batch has no available composer', async () => {
+    const { view, script } = mountBody(ROOT, undefined, { management: fileManagement() })
+    await act(() => script.watches.ready(ROOT))
+    await act(() => script.settle({ ok: true, value: ROOT_LEVEL }))
+    fireEvent.click(view.getByRole('checkbox', { name: zh['file.selectAll'] }))
+    fireEvent.click(view.getByRole('button', { name: zh['file.referenceSelected'] }))
+    expect(view.getByRole('alert').textContent).toBe(zh['file.referenceUnavailable'])
+    expect((view.getByRole('checkbox', { name: zh['file.selectAll'] }) as HTMLInputElement).checked).toBe(true)
+  })
+
   it('selects through checkboxes and modified clicks while ordinary clicks still preview files', async () => {
     const { view, script, tabActions } = mountBody(ROOT, undefined, { management: fileManagement() })
     await act(() => script.watches.ready(ROOT))
@@ -52,6 +217,7 @@ describe('FilesBody', () => {
     expect(view.getAllByRole('checkbox').every(input => !(input as HTMLInputElement).checked)).toBe(true)
     fireEvent.click(view.getByRole('button', { name: 'README.md' }), { ctrlKey: true })
     expect((view.getByRole('checkbox', { name: `${zh['file.select']}: README.md` }) as HTMLInputElement).checked).toBe(true)
+    expect(selectAll.indeterminate).toBe(true)
     fireEvent.click(view.getByRole('button', { name: '.env' }), { shiftKey: true })
     expect((view.getByRole('checkbox', { name: `${zh['file.select']}: .env` }) as HTMLInputElement).checked).toBe(true)
     expect(tabActions.openResource).not.toHaveBeenCalled()
@@ -59,6 +225,10 @@ describe('FilesBody', () => {
     expect(tabActions.openResource).toHaveBeenCalledWith(fileAddressFor(SESSION, ROOT, `${ROOT}/README.md`))
     fireEvent.click(view.getByRole('checkbox', { name: `${zh['file.select']}: .env` }))
     expect((view.getByRole('checkbox', { name: `${zh['file.select']}: .env` }) as HTMLInputElement).checked).toBe(false)
+    fireEvent.click(view.getByRole('button', { name: zh['file.clearSelection'] }))
+    expect(selectAll.indeterminate).toBe(false)
+    expect(view.queryByRole('button', { name: zh['file.trashSelected'] })).toBeNull()
+    expect(view.getAllByRole('checkbox').every(input => !(input as HTMLInputElement).checked)).toBe(true)
   })
 
   it('trashes a selected directory once, clears its selected descendants, and keeps shared rows readable', async () => {
@@ -83,7 +253,7 @@ describe('FilesBody', () => {
     expect(change).toHaveBeenCalledWith(`${ROOT}/src`, 'trash', '', expect.any(AbortSignal))
     expect((view.getByRole('checkbox', { name: `${zh['file.select']}: src` }) as HTMLInputElement).checked).toBe(false)
     expect((view.getByRole('checkbox', { name: `${zh['file.select']}: a.ts` }) as HTMLInputElement).checked).toBe(false)
-    expect((view.getByRole('button', { name: zh['file.trashSelected'] }) as HTMLButtonElement).disabled).toBe(true)
+    expect(view.queryByRole('button', { name: zh['file.trashSelected'] })).toBeNull()
   })
 
   it('freezes the confirmed batch and does not repeat a request on double submission', async () => {
@@ -446,13 +616,13 @@ describe('orderEntries', () => {
       { name: '.env', type: 'file' },
       { name: 'Alpha', type: 'directory' },
       { name: 'sock', type: 'other' },
-    ])
+    ], DEFAULT_FILE_TREE_SORT)
     expect(ordered.map(entry => entry.name)).toEqual(['Alpha', 'zeta', '.env', 'file2.txt', 'file10.txt', 'sock'])
   })
 
   it('leaves the endpoint\'s array untouched', () => {
     const entries = [{ name: 'b', type: 'file' as const }, { name: 'a', type: 'file' as const }]
-    orderEntries(entries)
+    orderEntries(entries, DEFAULT_FILE_TREE_SORT)
     expect(entries.map(entry => entry.name)).toEqual(['b', 'a'])
   })
 })

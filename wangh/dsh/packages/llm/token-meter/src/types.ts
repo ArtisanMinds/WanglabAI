@@ -46,9 +46,9 @@ export interface TokenSurfaceNode {
    */
   readonly tokens: number
   /**
-   * Fixed-heuristic tokens for the same message, independent of any route.
-   * The shadow-price protocol prices replacements with this value so the O(1)
-   * projection fold stays in agreement with its own appends.
+   * Fixed-heuristic tokens for the durable node's own message, independent of
+   * route pricing or native-checkpoint source-history expansion. Replacement
+   * shadow prices use this value rather than the expanded request price.
    */
   readonly heuristicTokens: number
 }

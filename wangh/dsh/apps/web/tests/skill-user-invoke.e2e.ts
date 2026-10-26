@@ -74,7 +74,7 @@ describe.skipIf(MODE === 'record')('web e2e: user-explicit skill invocation thro
     scaffold = await launchWebScaffold({
       replayFixture: join(replayDir, 'override-only.jsonl'),
       replayOverride,
-      // Paced replay keeps the timing-derived chrome (TTFT / tok/s) present
+      // Paced replay keeps the timing-derived chrome (TTFT / toks/s) present
       // deterministically; instant playback races it in and out of the golden.
       paceMs: 10,
     })

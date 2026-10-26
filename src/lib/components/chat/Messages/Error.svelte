@@ -1,7 +1,14 @@
 <script lang="ts">
+	import { getContext } from 'svelte';
+	import type { Writable } from 'svelte/store';
+	import type { i18n as i18nType } from 'i18next';
 	import Info from '$lib/components/icons/Info.svelte';
+	import { userChatErrorKey } from '$lib/utils/chatError';
 
-	export let content = '';
+	const i18n = getContext<Writable<i18nType>>('i18n');
+
+	export let content: unknown = '';
+	$: message = $i18n.t(userChatErrorKey(content));
 </script>
 
 <div class="flex my-2 gap-2.5 border px-4 py-3 border-red-600/10 bg-red-600/10 rounded-lg">
@@ -10,20 +17,6 @@
 	</div>
 
 	<div class=" self-center text-sm">
-		{#if typeof content === 'string'}
-			{content}
-		{:else if typeof content === 'object' && content !== null}
-			{#if content?.error && content?.error?.message}
-				{content.error.message}
-			{:else if content?.detail}
-				{content.detail}
-			{:else if content?.message}
-				{content.message}
-			{:else}
-				{JSON.stringify(content)}
-			{/if}
-		{:else}
-			{JSON.stringify(content)}
-		{/if}
+		{message}
 	</div>
 </div>

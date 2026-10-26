@@ -796,6 +796,8 @@ it('uses the relative workspace path in embedded previews while host actions ret
 
 it.each([
   [PATH, undefined, ABSOLUTE_PATH, PATH],
+  ['.wangh/chats/internal-id/translation_zh_v3.tex', '/home/user/workspace/.wangh/chats/internal-id',
+    '/home/user/workspace/.wangh/chats/internal-id/translation_zh_v3.tex', 'translation_zh_v3.tex'],
   ['.folder-files/.conversation-files/internal-id/report.md', '/host/project', '/private/internal-id/report.md', 'report.md'],
   ['.folder-files/report.md', '/host/project', '/host/shared-folder/report.md', 'report.md'],
   ['/private/internal-id/file.txt', undefined, '/private/internal-id/file.txt', 'file.txt'],

@@ -1,5 +1,19 @@
 import { WEBUI_API_BASE_URL } from '$lib/constants';
 
+/** Resolve an immutable sent-file reference to the current user's retained upload. */
+export const resolveDshFileAttachment = async (token: string, attachment: unknown) => {
+	const response = await fetch(`${WEBUI_API_BASE_URL}/wanglab/dsh/attachments/resolve`, {
+		method: 'POST',
+		headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+		body: JSON.stringify(attachment)
+	});
+	if (!response.ok) throw new Error('Attachment unavailable');
+	const value: unknown = await response.json();
+	if (!value || typeof value !== 'object' || !('id' in value) || typeof value.id !== 'string'
+		|| !/^[a-zA-Z0-9_-]+$/.test(value.id)) throw new Error('Invalid attachment');
+	return value.id;
+};
+
 export type UploadProgress = { loaded: number; total: number; percent: number };
 export type UploadOptions = {
 	onUploadProgress?: (progress: UploadProgress) => void;

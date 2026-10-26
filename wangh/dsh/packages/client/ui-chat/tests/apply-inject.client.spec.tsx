@@ -82,6 +82,7 @@ async function bench(initialSettings?: ChatSettings, withBrowserRegistry = true,
   runtime.remote.provideNamespaces({ session: { openWorkspacePath } })
   const openSession = vi.fn<(id: SessionId) => void>()
   runtime.ctx.provide('uiWorkspace', {
+    mainRendered: vi.fn(),
     openWorkspace: vi.fn(async (_workspaceId: WorkspaceId, beforeOpen: (id: SessionId) => void) => {
       beforeOpen(ROOT)
       openSession(ROOT)
@@ -132,6 +133,21 @@ async function bench(initialSettings?: ChatSettings, withBrowserRegistry = true,
 }
 
 describe('Chat inject API', () => {
+  it('opens uploaded originals through the existing embedded preview bridge only on activation', async () => {
+    const b = await bench()
+    const postMessage = vi.fn()
+    const parent = vi.spyOn(window, 'parent', 'get').mockReturnValue({ postMessage } as unknown as Window)
+    vi.stubGlobal('__DSH_SESSION_ID__', ROOT)
+    try {
+      const { injected } = b.chatViewApi(b.rootReference)
+      const file = { attachmentId: AttachmentId('sha256:' + 'a'.repeat(64)), name: 'notes.md', bytes: 12 }
+      expect(postMessage).not.toHaveBeenCalled()
+      injected.openAttachment!(file)
+      expect(postMessage).toHaveBeenCalledExactlyOnceWith({ type: 'wangh:dsh:file-preview', attachment: file }, window.location.origin)
+      expect(b.sidebarRight.openResource).not.toHaveBeenCalled()
+    } finally { parent.mockRestore(); await b.runtime.dispose() }
+  })
+
   it('publishes an embedded branch to the host once, without renaming or opening it under the source binding', async () => {
     const b = await bench()
     try {
@@ -282,6 +298,21 @@ describe('Chat inject API', () => {
     // A line travels as the `file` type's navigation parameter, not in the address.
     await injected.openFile('src/a.ts', { line: 7 })
     expect(b.sidebarRight.openResource).toHaveBeenLastCalledWith('dsh-resource://file/session/root-1/src/a.ts', { params: { line: 7 } })
+    await b.runtime.dispose()
+  })
+
+  it('opens sent attachments at the same sidebar address as the current workspace file', async () => {
+    const b = await bench()
+    const postMessage = vi.fn()
+    vi.stubGlobal('parent', { postMessage })
+    vi.stubGlobal('__DSH_BASE_PATH__', '/api/v1/wanglab/dsh/chats/chat-1')
+    vi.stubGlobal('__DSH_SESSION_ID__', ROOT)
+    const fetcher = vi.fn().mockResolvedValue(new Response(JSON.stringify({ id: 'original-1', path: '.folder-files/renamed.md' })))
+    vi.stubGlobal('fetch', fetcher)
+    const { injected } = b.chatViewApi(b.rootReference)
+    injected.openAttachment?.({ attachmentId: AttachmentId(`sha256:${'a'.repeat(64)}`), name: 'paste.txt', bytes: 12 })
+    await vi.waitFor(() => { expect(b.sidebarRight.openResource).toHaveBeenCalledWith('dsh-resource://file/session/root-1/.folder-files/renamed.md') })
+    expect(postMessage).not.toHaveBeenCalled()
     await b.runtime.dispose()
   })
 

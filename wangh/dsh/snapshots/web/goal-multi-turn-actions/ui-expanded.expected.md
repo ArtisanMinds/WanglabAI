@@ -145,6 +145,6 @@
 - 'button "Access mode, current: Workspace Write"': Workspace Write
 - button "Select model, current DeepSeek-V4-Flash": DeepSeek-V4-Flash
 - button "Send message" [disabled]
-- button "2 turns 12 steps · {{throughput}} tok/s": 2 turns 12 steps{{throughput}} tok/s
-- button "115K tok · Cache hit 91%": 115K tokCache hit 91%
+- button "2 turns 12 steps · {{throughput}} toks/s": 2 turns 12 steps{{throughput}} toks/s
+- button "115K toks · Cache hit 91%": 115K tokCache hit 91%
 - button "9% of context used": 9%

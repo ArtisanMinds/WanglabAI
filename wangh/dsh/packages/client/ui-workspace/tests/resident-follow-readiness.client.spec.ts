@@ -60,12 +60,20 @@ function draftSnapshot(): Extract<SessionFollowFrame, { type: 'snapshot' }> {
   } } }
 }
 
-function navigate(client: TestClient): void {
+function navigate(client: TestClient): UiWorkspaceService {
   client.ctx.provide('layout', { selectPanel: vi.fn() } as never)
   const workspaces = { list: createSnapshotStore({ items: [], archivedSessionIds: [], pinnedSessionIds: [],
     phase: 'ready', state: 'idle', error: null }) } as unknown as IWorkspaces
-  new UiWorkspaceService(client.ctx, {} as ClientRemote['directoryPicker'], workspaces, client.ctx.sessions,
+  return new UiWorkspaceService(client.ctx, {} as ClientRemote['directoryPicker'], workspaces, client.ctx.sessions,
     { pinSessionOrder: vi.fn() }, vi.fn())
+}
+
+async function commitMain(client: TestClient, navigation: UiWorkspaceService, id = ID): Promise<void> {
+  await vi.waitFor(() => {
+    expect(client.ctx.sessions.binding(id)?.session.getSnapshot().openState).toBe('open')
+    expect(client.ctx.sessions.retainInfo(id).getSnapshot().retainedBy.mainView).toBeGreaterThan(0)
+  })
+  navigation.mainRendered(id)
 }
 
 function metadata(requestId: string, root = '/workspace/chat'): void {
@@ -83,7 +91,7 @@ it.for(['create', 'snapshot'] as const)('keeps a draft pending until creation an
     publishSnapshot = () => { stream.push(draftSnapshot()) }
   })
   const client = await start()
-  navigate(client)
+  const navigation = navigate(client)
   await vi.waitFor(() => { expect(publishSnapshot).toBeDefined() })
   const binding = client.ctx.sessions.binding(ID)!
   expect(binding.session.getSnapshot().openState).toBe('loading')
@@ -98,6 +106,7 @@ it.for(['create', 'snapshot'] as const)('keeps a draft pending until creation an
   expect(client.ctx.sessions.retainInfo(ID).getSnapshot().retainedBy.mainView).toBeUndefined()
   if (last === 'create') creation.resolve(ok({ sessionId: ID }))
   else publishSnapshot?.()
+  await commitMain(client, navigation)
   await vi.waitFor(() => { expect(postMessage).toHaveBeenCalledWith({
     type: 'wangh:dsh:ready', sessionId: ID, workspaceRoot: '/workspace/chat',
   }, window.location.origin) })
@@ -143,7 +152,7 @@ it.for(['retarget', 'dispose'] as const)('releases a created draft with pending 
   const client = await start()
   const sessions = client.ctx.sessions
   const retention = sessions.retainInfo(ID)
-  navigate(client)
+  const navigation = navigate(client)
   await vi.waitFor(() => { expect(mock.log.streams('session/follow')).toHaveLength(1) })
   await client.flush()
   expect(postMessage).not.toHaveBeenCalled()
@@ -156,6 +165,8 @@ it.for(['retarget', 'dispose'] as const)('releases a created draft with pending 
       sessionId: 'next-history', workspaceRoot: '/workspace/next', modelId: 'same-model',
       workspace: { chatId: 'next-chat', sessionId: 'next-history', chatPath: '/c/next-chat', root: '/workspace/next' } } }))
   await vi.waitFor(() => { expect(retention.getSnapshot().referenceCount).toBe(0) })
+  navigation.mainRendered(ID)
+  await client.flush()
   expect(sessions.binding(ID)).toBeUndefined()
   expect(postMessage).not.toHaveBeenCalledWith(expect.objectContaining({ sessionId: ID }), window.location.origin)
 })
@@ -166,9 +177,14 @@ it('opens the host-addressed history before any native catalog row arrives', asy
   mock.remote.session.list.mockReturnValue(discovery.promise)
   mock.stream('session/follow', (_args, stream) => { stream.push(snapshot()) })
   const client = await start()
-  navigate(client)
+  const navigation = navigate(client)
   await client.flush()
   expect(mock.remote.session.list).toHaveBeenCalledOnce()
+  expect(postMessage).not.toHaveBeenCalled()
+  navigation.mainRendered(SessionId('another-history'))
+  await client.flush()
+  expect(postMessage).not.toHaveBeenCalled()
+  await commitMain(client, navigation)
   await vi.waitFor(() => { expect(postMessage).toHaveBeenCalledWith({ type: 'wangh:dsh:ready', sessionId: ID,
     workspaceRoot: '/workspace/chat' }, window.location.origin) })
   const binding = client.ctx.sessions.binding(ID)
@@ -192,7 +208,8 @@ it('awaits the existing resident follow replacement before reference readiness a
     else publishReplacement = () => { stream.push(snapshot()) }
   })
   const client = await start()
-  navigate(client)
+  const navigation = navigate(client)
+  await commitMain(client, navigation)
   await vi.waitFor(() => { expect(postMessage).toHaveBeenCalledWith({ type: 'wangh:dsh:ready', sessionId: ID,
     workspaceRoot: '/workspace/chat' }, window.location.origin) })
   const binding = client.ctx.sessions.binding(ID)!
@@ -218,6 +235,7 @@ it('awaits the existing resident follow replacement before reference readiness a
     workspaceRoot: '/workspace/chat' }, window.location.origin)
   publishReplacement?.()
   await acquisition.ready
+  await commitMain(client, navigation)
   await vi.waitFor(() => { expect(postMessage).toHaveBeenCalledWith({ type: 'wangh:dsh:ready', sessionId: ID,
     workspaceRoot: '/workspace/chat' }, window.location.origin) })
   expect(acquisition.binding).toBe(binding)
@@ -230,11 +248,13 @@ it('keeps a healthy follow ready across events-only recovery and ACKs same-gener
   const postMessage = embeddedHistory(mock)
   mock.stream('session/follow', (_args, stream) => { stream.push(snapshot()) })
   const client = await start()
-  navigate(client)
+  const navigation = navigate(client)
+  await commitMain(client, navigation)
   await vi.waitFor(() => { expect(postMessage).toHaveBeenCalled() })
   const binding = client.ctx.sessions.binding(ID)
   postMessage.mockClear()
   client.connection.reconnect()
+  await vi.waitFor(() => { expect(client.connection.generation.getSnapshot()?.id).toBe(2) })
   await vi.waitFor(() => {
     expect(client.connection.generation.getSnapshot()?.id).toBe(2)
     expect(postMessage).toHaveBeenCalledWith({ type: 'wangh:dsh:ready', sessionId: ID,
@@ -262,7 +282,8 @@ it('settles a failed replacement as native error and allows the existing target 
     else stream.push(snapshot())
   })
   const client = await start()
-  navigate(client)
+  const navigation = navigate(client)
+  await commitMain(client, navigation)
   await vi.waitFor(() => { expect(postMessage).toHaveBeenCalled() })
   const binding = client.ctx.sessions.binding(ID)!
   postMessage.mockClear()
@@ -280,6 +301,7 @@ it('settles a failed replacement as native error and allows the existing target 
     sessionId: ID, ready: false, error: 'session/not-found: replacement unavailable' }, window.location.origin) })
   expect(binding.session.getSnapshot().openState).toBe('error')
   metadata('retry-existing-history')
+  await commitMain(client, navigation)
   await vi.waitFor(() => { expect(postMessage).toHaveBeenLastCalledWith({ type: 'wangh:dsh:chat-rebound',
     requestId: 'retry-existing-history', sessionId: ID, workspaceRoot: '/workspace/chat' }, window.location.origin) })
   expect(binding.session.getSnapshot().openState).toBe('open')
@@ -297,7 +319,8 @@ it('publishes one loss notification and reconnects the same resident binding aft
     } } })
   })
   const client = await start()
-  navigate(client)
+  const navigation = navigate(client)
+  await commitMain(client, navigation)
   await vi.waitFor(() => { expect(postMessage).toHaveBeenCalledWith({ type: 'wangh:dsh:ready', sessionId: ID,
     workspaceRoot: '/workspace/chat' }, window.location.origin) })
   expect(postMessage.mock.calls.some(([message]) => message.recoverable === true)).toBe(false)
@@ -319,6 +342,8 @@ it('publishes one loss notification and reconnects the same resident binding aft
   await vi.waitFor(() => { expect(mock.log.streams('$events')).toHaveLength(3) })
   expect(postMessage.mock.calls.filter(([message]) => message.recoverable === true)).toHaveLength(1)
   publishConnection?.()
+  await vi.waitFor(() => { expect(client.connection.generation.getSnapshot()).toBeDefined() })
+  await commitMain(client, navigation)
   await vi.waitFor(() => { expect(postMessage).toHaveBeenLastCalledWith({ type: 'wangh:dsh:chat-rebound',
     requestId: 'recover-resident', sessionId: ID, workspaceRoot: '/workspace/chat' }, window.location.origin) })
   expect(client.ctx.sessions.binding(ID)).toBe(binding)
@@ -333,7 +358,8 @@ it('does not report a planned host retarget as a recoverable carrier failure', a
   const postMessage = embeddedHistory(mock)
   mock.stream('session/follow', (_args, stream) => { stream.push(snapshot()) })
   const client = await start()
-  navigate(client)
+  const navigation = navigate(client)
+  await commitMain(client, navigation)
   await vi.waitFor(() => { expect(postMessage).toHaveBeenCalledWith({ type: 'wangh:dsh:ready', sessionId: ID,
     workspaceRoot: '/workspace/chat' }, window.location.origin) })
   postMessage.mockClear()
@@ -341,6 +367,8 @@ it('does not report a planned host retarget as a recoverable carrier failure', a
     data: { type: 'wangh:dsh:chat-rebind', requestId: 'planned-navigation', basePath: '/another-chat', sessionId: ID,
       workspaceRoot: '/workspace/chat', modelId: 'same-model',
       workspace: { chatId: 'another-chat', sessionId: ID, chatPath: '/c/another-chat', root: '/workspace/chat' } } }))
+  await vi.waitFor(() => { expect(client.connection.generation.getSnapshot()?.id).toBe(2) })
+  await commitMain(client, navigation)
   await vi.waitFor(() => { expect(postMessage).toHaveBeenLastCalledWith({ type: 'wangh:dsh:chat-rebound',
     requestId: 'planned-navigation', sessionId: ID, workspaceRoot: '/workspace/chat' }, window.location.origin) })
   expect(postMessage.mock.calls.some(([message]) => message.recoverable === true)).toBe(false)

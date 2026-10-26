@@ -24,7 +24,7 @@ const MODE = webSnapshotMode()
 
 // Unrelated tokens keep the recorded model from compressing the payload into a
 // short shell loop that would not overflow the card.
-const TOKENS = Array.from({ length: 220 }, (_, index) => `tok${((index + 1) * 7919 % 99991).toString(36)}`).join(' ')
+const TOKENS = Array.from({ length: 220 }, (_, index) => `toks${((index + 1) * 7919 % 99991).toString(36)}`).join(' ')
 const PROMPT = `Write a file named notes.txt in the workspace containing exactly this text on one line: ${TOKENS}. Use one bash command with the literal text inline. Then reply with the single word DONE and stop.`
 
 /** Draft used to measure the composer's own text cap: enough lines to pass it. */
@@ -81,7 +81,7 @@ describe.each(MODE === 'record' ? ['button'] as const : ['button', 'keyboard'] a
     const panel = page.locator('[data-approval-key]')
     await panel.waitFor({ timeout: MODE === 'record' ? 180_000 : 60_000 })
     const scroll = panel.locator('[data-approval-scroll]')
-    await expect.poll(() => scroll.getByText(/tok/).count(), { timeout: 15_000 }).toBeGreaterThan(0)
+    await expect.poll(() => scroll.getByText(/toks/).count(), { timeout: 15_000 }).toBeGreaterThan(0)
 
     if (MODE !== 'record') {
       const snapshot = await captureStableAria(page, '[data-approval-key]', scaffold.workspaceCwd)

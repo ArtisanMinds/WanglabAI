@@ -95,10 +95,19 @@ function appendSummaryMeter(ctx: Context, session: Session, start: SessionSeq, e
     summary: [{ type: 'text', text: 'summary' }],
     shadowedRange: { start, end },
     shadowedSeqs: shadowed.map(node => node.seq),
-    shadowedTokenCount: shadowed.reduce((total, node) => total + node.tokens, 0),
+    shadowedTokenCount: shadowed.reduce((total, node) => total + node.heuristicTokens, 0),
     provider: 'mock',
     model: 'mock',
   })
+}
+
+function appendReplacement(session: Session, previous: SessionSeq, text: string): SessionSeq {
+  return session.append('user/message', createUserMessage({
+    content: [{ type: 'text', text }], source: { kind: 'test' },
+  }), {
+    surfaceOp: { op: 'replace', startSeq: previous, endSeq: previous },
+    sourceEventSeqs: [previous],
+  }).seq
 }
 
 describe('tokenUsage session projection', () => {
@@ -454,7 +463,7 @@ describe('contextPressure session projection', () => {
     const checkpoint = JSON.parse(JSON.stringify(
       ctx.sessionProjections.checkpoint(session),
     )) as ReturnType<typeof ctx.sessionProjections.checkpoint>
-    expect(checkpoint.contextPressure?.ver).toBe(6)
+    expect(checkpoint.contextPressure?.ver).toBe(7)
 
     await meterFiber.dispose()
     expect(ctx.sessionProjections.snapshot(session).values).not.toHaveProperty('contextPressure')
@@ -512,7 +521,7 @@ describe('contextPressure session projection', () => {
     expect(pressure(ctx, session).compacting).toBe(true)
 
     const checkpoint = ctx.sessionProjections.checkpoint(session)
-    expect(checkpoint.contextPressure?.ver).toBe(6)
+    expect(checkpoint.contextPressure?.ver).toBe(7)
     expect(ctx.sessionProjections.viewCheckpoint(checkpoint).contextPressure?.compacting).toBe(true)
 
     session.append('compaction/end', { compactionId: CompactionId('another-compaction'), turn: null })
@@ -543,13 +552,14 @@ describe('contextPressure session projection', () => {
     }
   })
 
-  it('folds a replacement without a claim at zero', async () => {
+  it('reprices a replacement without a shadow claim', async () => {
     const { ctx, session } = await harness()
     const question = appendUser(session, 'a question from an unmetered log')
     startStep(session, 1, 1)
     usageChunk(session, { inputTokens: 100, outputTokens: 1 }, 1, 1)
     session.append('step/end', { turn: 1, step: 1 })
     const before = pressure(ctx, session)
+    const originalTokens = ctx.tokenMeter.measure(session).surfaceTokens
 
     session.append('user/message', createUserMessage({
       content: [{ type: 'text', text: 'summary without a preceding claim' }],
@@ -559,7 +569,52 @@ describe('contextPressure session projection', () => {
       sourceEventSeqs: [question],
     })
 
-    expect(pressure(ctx, session)).toEqual(before)
+    expect(pressure(ctx, session)).toEqual({
+      pressureTokens: before.pressureTokens,
+      projectedTokens: before.projectedTokens! + ctx.tokenMeter.measure(session).surfaceTokens - originalTokens,
+    })
+  })
+
+  it('replays repeated checkpoints with an incorrect historic shadow price without removing history twice', async () => {
+    const { ctx, session } = await harness()
+    try {
+      const original = appendUser(session, 'long recorded history '.repeat(400))
+      startStep(session, 1, 1)
+      usageChunk(session, { inputTokens: 10_000, outputTokens: 1 }, 1, 1)
+      session.append('step/end', { turn: 1, step: 1 })
+      const originalTokens = ctx.tokenMeter.measure(session).surfaceTokens
+      let replaced = original
+      for (const [index, text] of ['first checkpoint', 'shorter'].entries()) {
+        const compactionId = CompactionId(`repeated-checkpoint-${index}`)
+        const beforeTokens = pressure(ctx, session).projectedTokens!
+        session.append('compaction/start', { compactionId, turn: null })
+        session.append('compaction/summary', {
+          compactionId, summary: [{ type: 'text', text }],
+          shadowedRange: { start: replaced, end: replaced }, shadowedSeqs: [replaced],
+          shadowedTokenCount: originalTokens, provider: 'mock', model: 'mock',
+        })
+        replaced = appendReplacement(session, replaced, text)
+        session.append('compaction/end', { compactionId, turn: null })
+        const afterTokens = 10_000 + ctx.tokenMeter.measure(session).surfaceTokens - originalTokens
+        expect(pressure(ctx, session)).toMatchObject({
+          projectedTokens: afterTokens,
+          lastCompaction: { beforeTokens, afterTokens },
+        })
+      }
+      const expected = pressure(ctx, session)
+      const checkpoint = JSON.parse(JSON.stringify(
+        ctx.sessionProjections.checkpoint(session),
+      )) as ReturnType<typeof ctx.sessionProjections.checkpoint>
+      expect(ctx.sessionProjections.viewCheckpoint(checkpoint).contextPressure).toEqual(expected)
+      const cold = await harness()
+      try {
+        expect(cold.ctx.sessionProjections.snapshot(session).values.contextPressure).toEqual(expected)
+      } finally {
+        await cold.ctx.fiber.dispose()
+      }
+    } finally {
+      await ctx.fiber.dispose()
+    }
   })
 
   it('clamps a projection that heuristic error drove below zero', async () => {

@@ -62,6 +62,7 @@ function provideWorkspaceNavigation(runtime: SlotTestRuntime): (id: SessionId) =
     mainReference = next
   }
   runtime.ctx.provide('uiWorkspace', {
+    mainRendered: vi.fn(),
     openWorkspace: vi.fn(async (_workspaceId: WorkspaceId, beforeOpen: (id: SessionId) => void) => {
       beforeOpen(SID)
       openSession(SID)

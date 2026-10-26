@@ -4,6 +4,7 @@ import type { ContentBlock, StreamChunk } from '@deepseek-ai/dsh-llm/types'
 import type {
   AssistantBlock, ContextProducerView, KnownContextForm,
 } from '@deepseek-ai/dsh-client-ui-conversation/client'
+import { displayFailure as projectFailure } from '@deepseek-ai/dsh-util-values/src/model-failure-projection.ts'
 
 /* jscpd:ignore-start -- Chat and Trajectory own independent event-to-view projections. */
 
@@ -125,16 +126,7 @@ export interface DisplayFailure {
  * @returns Sanitized message and optional stable provider code.
  */
 export function displayFailure(failure: unknown): DisplayFailure {
-  if (failure === null || typeof failure !== 'object') return { message: String(failure) }
-  const record = failure as { code?: unknown; message?: unknown }
-  const code = typeof record.code === 'string' ? record.code : undefined
-  // Provider AUTH messages may echo a masked or partially preserved credential.
-  // Keep the raw diagnostic in the Session log, but never retain it in UI state.
-  if (code === 'AUTH') return { code, message: '' }
-  return {
-    ...(code === undefined ? {} : { code }),
-    message: typeof record.message === 'string' ? record.message : JSON.stringify(failure),
-  }
+  return projectFailure(failure)
 }
 
 /**

@@ -18,6 +18,7 @@ async function bench(options: { declareConversation?: boolean } = {}) {
   runtime.remote.provideNamespaces({ session: {} })
   const developerTools = createSnapshotStore(true)
   runtime.ctx.provide('uiWorkspace', {
+    mainRendered: vi.fn(),
     openWorkspace: vi.fn(async (_workspaceId: unknown, beforeOpen: (id: SessionId) => void) => {
       beforeOpen(SID)
     }),

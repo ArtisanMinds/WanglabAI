@@ -108,6 +108,7 @@ export function PermissionSelect({
     const icon = permissionGlyph(option.value)
     const label = permissionLabel(option.value, option.name, t)
     const badge = optionBadge(option.value, t)
+    const hint = optionDescription(option, t)
     return {
       id: option.value,
       label: badge === undefined
@@ -120,6 +121,7 @@ export function PermissionSelect({
         ),
       ...icon === undefined ? {} : { icon: option.value === FULL_ACCESS
         ? <span className={clsx(css.triggerIcon, css.fullAccess)}>{icon}</span> : icon },
+      ...(hint === undefined ? {} : { hint }),
     }
   })
 

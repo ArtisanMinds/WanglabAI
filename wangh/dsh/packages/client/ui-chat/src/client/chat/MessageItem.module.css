@@ -322,6 +322,9 @@
 }
 
 .fileCard {
+  font-family: inherit;
+  text-align: start;
+  color: inherit;
   display: inline-flex;
   flex: 0 0 240px;
   align-items: center;
@@ -334,6 +337,10 @@
   background: var(--dsw-specific-input-major, transparent);
   box-sizing: border-box;
 }
+
+.fileCard:not(:disabled) { cursor: pointer; }
+.fileCard:not(:disabled):hover { background: var(--dsw-alias-interactive-bg-hover); }
+.fileCard:disabled { opacity: 1; }
 
 .fileIcon {
   flex: none;

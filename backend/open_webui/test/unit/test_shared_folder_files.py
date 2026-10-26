@@ -13,6 +13,8 @@ from starlette.requests import Request
 
 from open_webui.models.agents import AgentSession
 from open_webui.models.chats import Chat, Chats
+from open_webui.models.files import File
+from open_webui.models.storage import StorageObject
 from open_webui.models import chats as chat_models
 from open_webui.routers import agent_files, dsh_web
 from open_webui.utils.agent_workspace import conversation_workspace_path
@@ -29,6 +31,8 @@ def folder_database(monkeypatch):
     engine = create_engine("sqlite:///:memory:", connect_args={"check_same_thread": False}, poolclass=StaticPool)
     Chat.__table__.create(engine)
     AgentSession.__table__.create(engine)
+    File.__table__.create(engine)
+    StorageObject.__table__.create(engine)
     sessions = sessionmaker(bind=engine, expire_on_commit=False)
     queries = []
     event.listen(engine, "before_cursor_execute", lambda _c, _cur, sql, *_args: queries.append(sql))
@@ -92,6 +96,18 @@ def test_folder_scope_is_identical_for_all_members_and_projects_no_history(folde
     with pytest.raises(HTTPException) as denied:
         agent_files._workspace_scope(SimpleNamespace(id="other"), None, folder_id="work")
     assert denied.value.status_code == 404
+
+
+def test_model_workspace_root_links_reuse_shared_and_member_path_resolution(folder_database):
+    f = folder_database
+    scope = agent_files.shared_folder_workspace_scope(f.user, "old")
+    for root in [f.root, f.roots["old"]]:
+        absolute = root + "/translation.tex"
+        relative = absolute.removeprefix(dsh_web.AGENT_WORKSPACE_ROOT + "/")
+        assert dsh_web._folder_resource_path(context(f, "old"), f.user, scope, relative) == (
+            dsh_web._folder_resource_path(context(f, "old"), f.user, scope, absolute))
+    assert dsh_web._folder_resource_path(context(f, "old"), f.user, scope,
+        ".folders/unrelated/translation.tex") is None
 
 
 @pytest.mark.asyncio

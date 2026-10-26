@@ -45,6 +45,12 @@ export type {
   ResolvedTargetPolicy,
 } from './types.ts'
 
+interface PressureObservation {
+  readonly targetKey: string
+  readonly thresholdTokens: number
+  readonly count: number
+}
+
 /** Resolve the exact provider/model durably routed for the latest request. */
 function routedTarget(
   session: Session,
@@ -127,6 +133,7 @@ export class BasicCompactionEngine extends CompactionEngine {
     compactionRetries: compactionRetriesSchema,
     maxOverflowRetries: maxOverflowRetriesSchema,
     modelPolicies: z.array(modelPolicy),
+    pressureConfirmations: z.number().step(1).min(1),
     auto: z.boolean(),
   })
 
@@ -135,6 +142,8 @@ export class BasicCompactionEngine extends CompactionEngine {
 
   private readonly warnedPressureConfigTargets = new Set<string>()
   private readonly overflowRetries = new WeakMap<Agent, number>()
+  private readonly pressureObservations = new WeakMap<Agent, PressureObservation>()
+  private readonly automaticPressureChecks = new WeakSet<Agent>()
   private readonly overflowAgents = new WeakMap<Session, Agent>()
 
   constructor(ctx: Context, config: BasicCompactionConfig = {}) {
@@ -164,15 +173,19 @@ export class BasicCompactionEngine extends CompactionEngine {
     ): Promise<PreStepDecision> => {
       if (!signal.aborted) {
         try {
+          this.automaticPressureChecks.add(agent)
           const result = await this.compactIfNeeded(agent, 'pressure', signal)
           if (result !== null) logResult(result, 'step pressure')
         } catch (error: unknown) {
+          this.pressureObservations.delete(agent)
           if (error instanceof TargetPressureConfigError) {
             if (this.warnedPressureConfigTargets.has(error.targetKey)) return next()
             this.warnedPressureConfigTargets.add(error.targetKey)
           }
           const message = error instanceof Error ? error.message : String(error)
           ctx.logger.warn(`step compaction failed: ${message}; continuing the turn`)
+        } finally {
+          this.automaticPressureChecks.delete(agent)
         }
       }
       return next()
@@ -195,6 +208,7 @@ export class BasicCompactionEngine extends CompactionEngine {
       next,
     ) => {
       if (failure.code !== CONTEXT_WINDOW_EXCEEDED_CODE || signal.aborted) return next()
+      this.pressureObservations.delete(agent)
       this.overflowAgents.set(agent.session, agent)
       const target = routedTarget(agent.session)
       if (target === undefined) return next()
@@ -262,8 +276,10 @@ export class BasicCompactionEngine extends CompactionEngine {
   /**
    * Compact for replayed step-boundary pressure or context overflow. Pressure
    * resolves capacity from the current selection, falling back to the durable
-   * route; both triggers measure the durable request envelope. Overflow keeps
-   * the failed route and bypasses threshold and retained-tail policy.
+   * route; both triggers initially measure the durable request envelope.
+   * Successful pressure compaction is remeasured on the current route so a
+   * new native checkpoint is not expanded through a retired route. Overflow
+   * keeps the failed route and bypasses threshold and retained-tail policy.
    * @param agent - agent whose latest durable routed request is measured.
    * @param trigger - normal step-boundary pressure or context-overflow recovery.
    * @param signal - live turn cancellation signal forwarded to summarization.
@@ -274,12 +290,18 @@ export class BasicCompactionEngine extends CompactionEngine {
     trigger: CompactionTrigger,
     signal: AbortSignal,
   ): Promise<CompactionResult | null> {
+    if (trigger === 'context-overflow') this.pressureObservations.delete(agent)
     // Entry points may replace a run-scoped route before this pre-step. The
     // previous header remains the measurement anchor, not the next call route.
     const target = trigger === 'pressure'
       ? currentModelSelection(agent.ctx) ?? routedTarget(agent.session)
       : routedTarget(agent.session)
-    if (target === undefined) return null
+    if (target === undefined) {
+      if (trigger === 'pressure' && this.automaticPressureChecks.has(agent)) {
+        this.pressureObservations.delete(agent)
+      }
+      return null
+    }
     const policy = resolveTargetPolicy(this.config, target)
     const meter = this.ctx.tokenMeter
     let measurement = meter.measure(agent.session)
@@ -324,7 +346,25 @@ export class BasicCompactionEngine extends CompactionEngine {
       reservedCompletionTokens(agent, target, info.defaultMaxTokens),
       info.context.compactionThresholdTokens,
     )
-    if (measurement.totalTokens < spec.thresholdTokens) return null
+    const pressureConfirmations = trigger === 'pressure' && this.automaticPressureChecks.has(agent)
+      ? this.config.pressureConfirmations
+      : 1
+    if (measurement.totalTokens < spec.thresholdTokens) {
+      if (pressureConfirmations > 1) this.pressureObservations.delete(agent)
+      return null
+    }
+    if (pressureConfirmations > 1) {
+      const previous = this.pressureObservations.get(agent)
+      const count = previous?.targetKey === targetKey
+        && previous.thresholdTokens === spec.thresholdTokens
+        ? previous.count + 1
+        : 1
+      if (count < pressureConfirmations) {
+        this.pressureObservations.set(agent, { targetKey, thresholdTokens: spec.thresholdTokens, count })
+        return null
+      }
+      this.pressureObservations.delete(agent)
+    }
 
     // Once pressure qualifies, land the model-free pass before choosing a
     // summary range, then remeasure through the singleton replay fold.
@@ -344,7 +384,11 @@ export class BasicCompactionEngine extends CompactionEngine {
         break
       }
       result = await this.compactRegion(range.start, range.end, agent, signal)
-      measurement = meter.measure(agent.session)
+      const previousHeader = agent.session.requestHeader()
+      measurement = meter.measure(agent.session, {
+        ...previousHeader,
+        config: { ...previousHeader?.config, ...target },
+      })
       if (measurement.totalTokens < spec.thresholdTokens) return result
     }
 
@@ -369,7 +413,7 @@ export class BasicCompactionEngine extends CompactionEngine {
     agent: Agent,
     signal?: AbortSignal,
   ): Promise<CompactionResult> {
-    return compactSurfaceRegion(
+    const result = await compactSurfaceRegion(
       this.regionDependencies(),
       agent.session,
       start,
@@ -378,6 +422,8 @@ export class BasicCompactionEngine extends CompactionEngine {
       { owner: 'current-turn', stability: 'whole-surface' },
       signal,
     )
+    this.pressureObservations.delete(agent)
+    return result
   }
 
   /**
@@ -394,6 +440,7 @@ export class BasicCompactionEngine extends CompactionEngine {
     sourceCommandId?: CommandId,
   ): Promise<CompactionResult | null> {
     signal.throwIfAborted()
+    this.pressureObservations.delete(agent)
     try {
       return agent.runMaintenance(async (agentSignal) => {
         const operationSignal = AbortSignal.any([agentSignal, signal])

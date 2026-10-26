@@ -17,7 +17,7 @@ import type { ShortcutCommandId, ShortcutFixedCommand } from '@deepseek-ai/dsh-c
 import { UiConversation } from './conversation/assembly.ts'
 import type { ViewTab } from './contract/views.ts'
 import type {
-  ComposerBarInjected, ConversationInjected, ConversationSessionHeaderInjected,
+  ComposerBarInjected, ConversationInjected, ConversationMainInjected, ConversationSessionHeaderInjected,
   ConversationSessionInjected, DraftFileUploads,
 } from './contract/slots.ts'
 import type { InputNotice } from './contract/input.ts'
@@ -114,6 +114,7 @@ function hostPathBridge(): HostPathBridge | undefined {
 }
 
 interface WorkspaceNavigation {
+  mainRendered(sessionId: SessionId): void
   openSession(sessionId: SessionId): void
   openWorkspace(
     workspaceId: Parameters<ConversationInjected['selectWorkspace']>[0],
@@ -330,6 +331,11 @@ export function apply(ctx: Context, config: Config = Config({})): void {
     children: {
       'conversation.header': { kind: 'single', scope: 'session-maybe' },
     },
+    inject: (sessionId: SessionId | undefined): ConversationMainInjected => ({
+      mainRendered: () => {
+        if (sessionId !== undefined) workspaceNavigation.mainRendered(sessionId)
+      },
+    }),
   }, ConversationRoot)
 
   const registerConversationContent = () => slots.registerFactory({

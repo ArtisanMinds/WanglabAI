@@ -1416,7 +1416,7 @@ describe('TrajectoryView state', () => {
     await waitFor(() => { expect(screen.getByRole('button', { name: '请求 #11' })).toBeTruthy() })
     fireEvent.click(screen.getByRole('button', { name: '请求 #11' }))
     fireEvent.click(screen.getByRole('tab', { name: '用量' }))
-    expect(screen.getByText('会话累计').closest('section')?.textContent).toContain('11 tok')
+    expect(screen.getByText('会话累计').closest('section')?.textContent).toContain('11 toks')
   })
 
   it.each([

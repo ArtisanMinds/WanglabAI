@@ -1,5 +1,6 @@
 /** Chat-owned Slot declarations and composed component props. */
 import type { MessageId } from '@deepseek-ai/dsh-llm/brand'
+import type { FileAttachmentRef } from '@deepseek-ai/dsh-attachment'
 import type { SessionId, SessionSeq } from '@deepseek-ai/dsh-session/types'
 import type {
   CommandNode, CompactionSummaryNode, ConversationLocationDataStore, ConversationTurnDataMap,
@@ -167,6 +168,8 @@ export interface ChatNodeOwnerProps {
   /** Open the current source file of a skill referenced by a sent message. */
   openSkill: (name: string) => void
   openFile: (path: string, options?: OpenFileOptions) => void
+  /** Preview a retained upload by immutable attachment identity. */
+  openAttachment?: ((attachment: FileAttachmentRef) => void) | undefined
   inspectCall: ((callId: ToolCallId) => void) | undefined
   forkAt: (seq: number) => void
   /** Replace the latest user message through the host edit admission route. */
@@ -235,6 +238,7 @@ export interface PerformanceUsageInjected {
 
 /** Business callbacks injected into the Chat view. */
 export interface ChatViewInjected {
+  openAttachment?: ChatNodeOwnerProps['openAttachment']
   editMessage?: ChatNodeOwnerProps['editMessage']
   hooks: {
     /** Live presentation policy derived from the accepted work-details mode. */

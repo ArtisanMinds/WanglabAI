@@ -92,11 +92,14 @@ export function ContextMeter({ useProjection, t, onCompact, compactDisabled = fa
 
   if (context === null) return null
   const percent = context.percent
-  // Preserve the established visual warning bands without changing the meter's
-  // numerator or capacity. Smaller routes scale the 200K/220K bands to 256K.
-  const tone = context.usedTokens >= Math.min(220_000, context.contextWindow * 220 / 256)
+  const remainingTokens = Math.max(0, context.contextWindow - context.usedTokens)
+  const lastCompaction = pressure?.lastCompaction
+  const compactionChange = lastCompaction === undefined ? 0 : lastCompaction.beforeTokens - lastCompaction.afterTokens
+  // Warning colors describe occupancy of the advertised route window, not an
+  // automatic-compaction threshold, whose policy is not in this projection.
+  const tone = context.usedTokens >= context.contextWindow * 220 / 256
     ? 'critical'
-    : context.usedTokens >= Math.min(200_000, context.contextWindow * 200 / 256) ? 'warning' : 'normal'
+    : context.usedTokens >= context.contextWindow * 200 / 256 ? 'warning' : 'normal'
   const reading = `${percent}%`
   const [headBefore = '', headAfter = ''] = t('context.aria', { percent: READING_SLOT })
     .split(READING_SLOT)
@@ -181,10 +184,19 @@ export function ContextMeter({ useProjection, t, onCompact, compactDisabled = fa
               />
             ))}
           </div>
+          <dl className={css.rows}>
+            <div className={css.row}>
+              <dt>{t('context.remaining')}</dt>
+              <dd>{t('context.tokenCount', { count: `~${formatTokens(remainingTokens, t)}` })}</dd>
+            </div>
+          </dl>
           {breakdown !== undefined && (
             <>
               <div className={css.composition}>
-                <span>{t('context.composition')}</span>
+                <Tooltip label={t('context.compositionHelp')} side="top" portal>
+                  <span tabIndex={0}>{t('context.composition')}</span>
+                </Tooltip>
+                <span className={css.unit}>{t('context.tokenUnit')}</span>
               </div>
               <dl className={css.rows}>
                 {ROWS.map(row => (
@@ -198,6 +210,21 @@ export function ContextMeter({ useProjection, t, onCompact, compactDisabled = fa
                 ))}
               </dl>
             </>
+          )}
+          {lastCompaction !== undefined && (
+            <section className={css.compaction} aria-label={t('context.lastCompaction')}>
+              <div className={css.composition}>{t('context.lastCompaction')}</div>
+              <dl className={css.rows}>
+                <div className={css.row}>
+                  <dt>{t('context.compactionBeforeAfter')}</dt>
+                  <dd>{`~${formatTokens(lastCompaction.beforeTokens, t)} → ~${formatTokens(lastCompaction.afterTokens, t)}`}</dd>
+                </div>
+                <div className={css.row}>
+                  <dt>{t(compactionChange >= 0 ? 'context.compactionReduced' : 'context.compactionIncreased')}</dt>
+                  <dd>{t('context.tokenCount', { count: `~${formatTokens(Math.abs(compactionChange), t)}` })}</dd>
+                </div>
+              </dl>
+            </section>
           )}
           {compactBusy && <div className={css.progress} role="status">{t('input.compacting')}</div>}
         </div>,

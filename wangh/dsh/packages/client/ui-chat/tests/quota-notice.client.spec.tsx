@@ -5,7 +5,7 @@ import { createEmbeddedPreferences } from '../../ui-settings/src/client/embedded
  */
 // @vitest-environment jsdom
 import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { act, screen } from '@testing-library/react'
 import { SlotTestRuntime, stubConfigForm, usePinnedBrowserLanguages } from '@deepseek-ai/dsh-client-test-runtime'
 import { LocaleRuntime } from '@deepseek-ai/dsh-client-locale/client'
@@ -60,6 +60,7 @@ async function bench() {
   } as never)
   runtime.ctx.provide('resources', { register: () => () => {} } as never)
   runtime.ctx.provide('uiWorkspace', {
+    mainRendered: vi.fn(),
     openWorkspace: async (_workspaceId: WorkspaceId, beforeOpen: (id: SessionId) => void) => { beforeOpen(SID) },
     openSession: () => {},
   } as never)
@@ -150,11 +151,11 @@ describe('frame-wide quota notices', () => {
     await b.runtime.sessions.appendEvent(SID, quotaEntry(0, 'ACCOUNT_QUOTA'))
     // Wait for the committed notice rather than assuming the store write has
     // already reached React.
-    expect((await screen.findByRole('alert')).textContent).toBe('Request quota exhausted.')
+    expect((await screen.findByRole('alert')).textContent).toBe('The model service balance or request quota is insufficient. Contact the administrator.')
     // Switching away releases the binding and stops new notices, but the live
     // notice is host state, so it stays on screen.
     reference.release()
-    expect(screen.getByRole('alert').textContent).toBe('Request quota exhausted.')
+    expect(screen.getByRole('alert').textContent).toBe('The model service balance or request quota is insufficient. Contact the administrator.')
     act(() => { noticeFace(b.runtime).dismissNotice() })
     expect(screen.queryByRole('alert')).toBeNull()
   })

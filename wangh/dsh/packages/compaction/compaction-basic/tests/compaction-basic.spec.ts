@@ -321,6 +321,7 @@ describe('compact configuration and defaults', () => {
       compactionRetries: 1,
       maxOverflowRetries: 1,
       modelPolicies: [],
+      pressureConfirmations: 3,
       auto: true,
     })
     expect(Object.isFrozen(resolved)).toBe(true)
@@ -512,6 +513,9 @@ describe('compact configuration and defaults', () => {
       [{ headroomTokens: '65536' }, /headroomTokens.*non-negative integer/],
       [{ modelPolicies: [{ provider: MODEL, model: MODEL, headroomTokens: -1 }] }, /headroomTokens.*non-negative integer/],
       [{ compactionRetries: -1 }, /compactionRetries/],
+      [{ pressureConfirmations: 0 }, /pressureConfirmations.*positive integer/],
+      [{ pressureConfirmations: 1.5 }, /pressureConfirmations.*positive integer/],
+      [{ pressureConfirmations: '3' }, /pressureConfirmations.*positive integer/],
       [{ maxOverflowRetries: -1 }, /maxOverflowRetries/],
       [{ auto: 'yes' }, /auto must be a boolean/],
       [{ summarizationProvider: 1 }, /summarizationProvider must be a string/],
@@ -1738,9 +1742,9 @@ describe('default one-shot summarizer', () => {
 })
 
 describe('automatic listener and loader composition', () => {
-  function preStep(ctx: Context, owner: Agent, signal = SIGNAL) {
+  function preStep(ctx: Context, owner: Agent, signal = SIGNAL, turn = 1, step = 1) {
     return agentEvents(ctx, owner).waterfall(
-      'agent/pre-step', { messages: [], turn: 1, step: 1, signal },
+      'agent/pre-step', { messages: [], turn, step, signal },
       () => Promise.resolve({ kind: 'enter' as const, messages: [] }),
     )
   }
@@ -1774,12 +1778,49 @@ describe('automatic listener and loader composition', () => {
       retainTokens: 180,
     })
     const pressured = conversation(4)
-    await preStep(ctx, agent(pressured, 'unconfigured-agent-fallback'))
+    const owner = agent(pressured, 'unconfigured-agent-fallback')
+    await preStep(ctx, owner, SIGNAL, 1, 1)
+    await preStep(ctx, owner, SIGNAL, 1, 2)
+    expect(pressured.snapshotEvents().some(event => event.type === 'compaction/start')).toBe(false)
+    await preStep(ctx, owner, SIGNAL, 1, 3)
     expect(pressured.snapshotEvents().some(event => event.type === 'compaction/summary')).toBe(true)
 
     const small = conversation(1)
     await preStep(ctx, agent(small, MODEL))
     expect(small.snapshotEvents().some(event => event.type === 'compaction/start')).toBe(false)
+    expect(compact.calls).toHaveLength(1)
+  })
+
+  it('resets automatic pressure confirmations after a below-threshold observation', async () => {
+    const ctx = createContext()
+    ctx.llm.registerAdapter(['large-provider'], new ContextAdapter(10_000))
+    const compact = new TestCompactionEngine(ctx, {
+      headroomTokens: 0,
+      maxTokens: 8192,
+      thresholdRatio: 0.5,
+      retainTokens: 180,
+    })
+    const pressured = conversation(4)
+    const owner = agent(pressured, MODEL)
+
+    await preStep(ctx, owner, SIGNAL, 1, 1)
+    await preStep(ctx, owner, SIGNAL, 1, 2)
+    pressured.append('request/header', {
+      header: { config: { provider: 'large-provider', model: 'large-model' } },
+      reason: 'change',
+    })
+    await preStep(ctx, owner, SIGNAL, 1, 3)
+    pressured.append('request/header', {
+      header: { config: { provider: MODEL, model: MODEL } },
+      reason: 'change',
+    })
+    await preStep(ctx, owner, SIGNAL, 1, 4)
+    await preStep(ctx, owner, SIGNAL, 1, 5)
+
+    expect(pressured.snapshotEvents().some(event => event.type === 'compaction/start')).toBe(false)
+    expect(compact.calls).toHaveLength(0)
+    await preStep(ctx, owner, SIGNAL, 1, 6)
+    expect(pressured.snapshotEvents().some(event => event.type === 'compaction/summary')).toBe(true)
     expect(compact.calls).toHaveLength(1)
   })
 
@@ -1810,6 +1851,7 @@ describe('automatic listener and loader composition', () => {
       maxTokens: 8192,
       thresholdRatio: 0.5,
       retainTokens: 180,
+      pressureConfirmations: 1,
     })
     compact.error = 'temporary failure'
     const session = conversation(4)
@@ -2181,6 +2223,7 @@ describe('automatic listener and loader composition', () => {
       maxOverflowRetries: 0,
       thresholdRatio: 0.5,
       retainTokens: 180,
+      pressureConfirmations: 1,
     })
     const session = conversation(4)
     await preStep(ctx, agent(session, MODEL))

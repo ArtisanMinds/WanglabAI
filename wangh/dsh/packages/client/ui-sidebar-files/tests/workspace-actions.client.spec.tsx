@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 /** Workspace upload availability and its visible refusal share the existing menu. */
-import { cleanup, fireEvent, render, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, waitFor, within } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 import { makeTranslate } from '@deepseek-ai/dsh-client-test-runtime'
 import { WorkspaceActions } from '../src/client/WorkspaceActions.tsx'
@@ -60,4 +60,21 @@ it('uses shared child virtual paths for rename and displays their listed names',
   fireEvent.click(view.getByRole('button', { name: zh['file.confirm'] }))
   await waitFor(() => { expect(operations.change).toHaveBeenCalledWith(path, 'rename', 'renamed.txt', expect.any(AbortSignal)) })
   expect(view.container.textContent).not.toContain('hash-id')
+})
+
+it('uses the shared trash confirmation and keeps a failed operation available to retry', async () => {
+  const change = vi.fn().mockRejectedValue(new Error('File is busy'))
+  const operations: WorkspaceOperations = { binding: async () => ({ root: '/work', uploadEnabled: true }),
+    mkdir: vi.fn(), change, upload: vi.fn(), download: () => '', compare: vi.fn() }
+  const selected = { path: '/work/report.md', name: 'report.md', directory: false,
+    rect: { left: 0, top: 0, right: 30, bottom: 20, width: 30, height: 20 } }
+  const view = render(<WorkspaceActions root="/work" operations={operations} scope="s" selected={selected}
+    onDismiss={vi.fn()} onDropReady={vi.fn()} refresh={vi.fn()} t={makeTranslate(zh)} />)
+  fireEvent.click(view.getByRole('menuitem', { name: zh['file.trash'] }))
+  const dialog = within(view.getByRole('dialog', { name: zh['file.trash'] }))
+  expect(dialog.getByText(zh['file.trashConfirm'].replace('{name}', 'report.md'))).toBeTruthy()
+  await act(async () => { fireEvent.click(dialog.getByRole('button', { name: zh['file.confirm'] })) })
+  expect(change).toHaveBeenCalledWith('/work/report.md', 'trash', 'report.md', expect.any(AbortSignal))
+  expect(dialog.getByRole('alert').textContent).toBe('File is busy')
+  expect((dialog.getByRole('button', { name: zh['file.confirm'] }) as HTMLButtonElement).disabled).toBe(false)
 })

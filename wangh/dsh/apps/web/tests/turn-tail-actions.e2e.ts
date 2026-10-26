@@ -201,13 +201,13 @@ describe('web e2e: assistant IconActions wait for the turn to end', () => {
     const { settled } = await sendPrompt(120_000)
     await settled
 
-    const trigger = page.getByRole('button', { name: /Usage 15\.8K tok/ })
+    const trigger = page.getByRole('button', { name: /Usage 15\.8K toks/ })
     await expect.poll(() => trigger.count(), { timeout: 10_000 }).toBe(1)
     expect(await trigger.getAttribute('aria-expanded')).toBe('false')
-    expect(await trigger.textContent()).toBe('Usage 15.8K tok')
+    expect(await trigger.textContent()).toBe('Usage 15.8K toks')
     const timeTrigger = page.getByRole('button', { name: /^Ran for \S+$/ })
     expect(await timeTrigger.count()).toBe(0)
-    expect(await page.locator('[data-turn-tail]').getByText(/tok\/s|TTFT/).count()).toBe(0)
+    expect(await page.locator('[data-turn-tail]').getByText(/toks\/s|TTFT/).count()).toBe(0)
     expect(await page.getByRole('dialog').count()).toBe(0)
 
     await trigger.click()
@@ -216,10 +216,10 @@ describe('web e2e: assistant IconActions wait for the turn to end', () => {
     expect(await dialog.count()).toBe(1)
     expect(await dialog.getByText('deepseek-official/deepseek-v4-flash', { exact: true }).count()).toBe(1)
     expect(await dialog.getByText('49.7%', { exact: true }).count()).toBe(1)
-    expect(await dialog.getByText('7,891 tok', { exact: true }).count()).toBe(1)
-    expect(await dialog.getByText('7,808 tok', { exact: true }).count()).toBe(1)
-    expect(await dialog.getByText('112 tok (42 tok reasoning)', { exact: true }).count()).toBe(1)
-    expect(await dialog.getByText('15,811 tok', { exact: true }).count()).toBe(1)
+    expect(await dialog.getByText('7,891 toks', { exact: true }).count()).toBe(1)
+    expect(await dialog.getByText('7,808 toks', { exact: true }).count()).toBe(1)
+    expect(await dialog.getByText('112 toks (42 toks reasoning)', { exact: true }).count()).toBe(1)
+    expect(await dialog.getByText('15,811 toks', { exact: true }).count()).toBe(1)
     await page.keyboard.press('Escape')
     expect(await page.getByRole('dialog').count()).toBe(0)
 

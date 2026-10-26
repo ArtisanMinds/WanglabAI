@@ -84,7 +84,7 @@ target package 通过 declaration merge 扩展 snapshot 与 Location data map，
 
 独立运行的 blank Session 保留 header 的 leading 与 corner 控件，包括右侧栏展开入口，同时隐藏标题、actions、utilities 和 View tabs。选择 Workspace 会创建这些控件所需的 Session，无需先发送消息。没有选中 Session 时，strict header 不挂载；常驻 header 在 macOS 桌面保留 40px 的窗口顶条，由它自己作为拖拽行持有，在 Web、Windows 或 Linux 上不预留空白高度。侧栏各入口仍遵循自身的数据与执行环境要求。已开始的独立 Session 在可用 View 少于两个时使用单行标题栏，仅在渲染标签行时保留其高度。
 
-宿主嵌入的文档中，主 header 仅为已开始且具有多个可用 View、或当前激活 Trajectory 的 Session 渲染原有 View 标签，不显示标题与全局导航。选择 Chat 保留同一个 Session binding、草稿和 View store，不重新读取历史。blank Session 与仅有 Chat 的 View 不预留 header 空间。
+宿主嵌入的文档中，主 header 仅为已开始且具有多个可用 View、或当前激活 Trajectory 的 Session 渲染原有 View 标签，不显示标题与全局导航。选择 Chat 保留同一个 Session binding、草稿和 View store，不重新读取历史。blank Session 与仅有 Chat 的 View 不预留 header 空间。主外壳在 React layout effect 中确认已打开并完成过渡的 Session；嵌入式导航等待该提交后才展示替换后的视图。
 
 View 选择规则固定：有效且已注册的持久化选择优先，其次是已注册的 `chat`，否则不渲染 View；绝不选择第一个已注册 View。Shell phase 只组合 Session lifecycle 与 active-target set，不读取任何 target-specific 快照。
 
@@ -96,7 +96,7 @@ Session 首次绑定或缓存的 Session 成为 current 时，shell 会在渲染
 
 会话几何观察器先读取现有的物理尺寸，再发布 CSS 变量，并跳过没有变化的测量值。输入框增长和视口缩放仍更新共享尺寸，避免交错进行布局读取与样式写入。
 
-上下文详情面板将以提供方用量为锚的占用值与三项原始构成估算分开显示。压缩操作禁用时仍提供悬浮提示，图标平时使用浅色，悬浮或键盘聚焦时加深。占用条仅以这些估算值的比例划分颜色。手动命令提交与已有计量压缩生命周期共用进行中指示；工具栏活动展开时反馈仍可见，两个来源都结束后才清除。
+上下文详情面板将以提供方用量为锚的占用值与三项原始构成估算分开显示。容量和警戒颜色随路由公布的窗口变化，颜色不表示自动压缩阈值。中英文的用量单位均为 `tokens`，数量模板跟随所选语言。压缩操作禁用时仍提供悬浮提示，图标平时使用浅色，悬浮或键盘聚焦时加深。占用条仅以这些估算值的比例划分颜色。手动命令提交与已有计量压缩生命周期共用进行中指示；工具栏活动展开时反馈仍可见，两个来源都结束后才清除。
 
 嵌入式只读文档展示历史，不挂载 composer chain、input dock、模型控件、上传或提示词操作。可编辑文档中的常驻 composer 在无 Session 与有 Session 之间保持挂载。输入空白字符会隐藏占位提示；没有附件的纯空白草稿无法发送。无 Session 时，同一个编辑器表面保持 inert，Workspace picker 连接 blank Session。该表面是 shell 所有的 Lexical 编辑器：引用 chip 是携带 owner 序列化身份的原子 decorator 节点（提交时经 owner codec 展开），已认领的 slash command 保持为带样式的行首文本，文件夹文本引用以图标前缀携带文件夹图形，草稿文字和引用语义字段由逐 Session Conversation store 持久化。QueueDock 从 Session 的 `inbox` 投影读取 `next-turn`，包含从冷状态恢复的消息，仅排除仍由本地 transcript 提交承接的 requestId。其他排队行保留正常展示和操作。Queue 操作通过 scoped `ctx.conversation` service 寻址准确的 queue occurrence；queue 预览经 `ui-primitives` 的共享行内引用投影渲染已发送文本（wire 会话形式折叠为其标签），并按原始附件顺序展示本地或持久化的图片和文件。图片使用缩略图，文件使用紧凑的名称与大小卡片。编辑态在 ui-primitives 的 `InlineEditor` 中展示字面发送文本，因此重新编辑不会丢失换行。持久化缩略图通过会话图片 URL 缓存解析。繁忙时 Enter 行为保存在 Host-backed `ui-conversation` settings namespace。 composer 键盘映射经斜杠流水线裁决触发菜单的按键——Tab 确认高亮补全项（可下钻项则下钻），Escape 与 Shift+Tab 离开菜单且不选定——其余按键交给编辑器自身。 接管键盘的浮层通过 `SessionInput.focus()` 把键盘还回来，该路径走 Lexical 自己的 focus，因此光标回到草稿原来的位置而不是开头。
 
@@ -166,7 +166,7 @@ selector 必须是 owner currency 的纯函数。非 null 返回值作为 `match
 
 `InputActions.captureInsertion()` 捕获草稿选区与版本；`insertText(text, span)` 仅在版本未变且编辑器允许编辑时，插入一次可撤销的纯文本编辑。异步消费者在插入被拒绝后负责保留结果，等待用户操作。
 
-嵌入新对话的 Hero 在输入框上方提供文件夹选择器，显示**无文件夹**或宿主目录中的完整文件夹名称。首条消息前通过已有工作区绑定请求和常驻重绑定切换，语义草稿与浏览器附件转移到替换会话。结构化文件和文件夹引用保留原工作区的绝对路径，继续受已有文件权限约束；纯文本不变。选择器仅在首条消息前显示，输入正在接收或处理时禁用，已有对话保留已绑定的文件夹。它不列出共享 Host 目录，也不更改权限预设。文件夹选择器中的“创建文件夹”打开宿主已有的文件夹对话框，新建文件夹会加入宿主目录以供选择。输入框纸夹菜单仅含“上传文件”和“上传文件夹”，使用已有文件选择器和 Files 页的文件夹图形；斜杠指令仍可从编辑器调用。输入框右上角的控件可展开常驻编辑器的滚动区域；展开后，收起控件位于编辑器上方的独立一行。同一编辑器保留草稿、选区、撤销历史与附件，全选和 Shift+Enter 继续使用已有 keymap。上下文详情面板内的手动压缩通过共享对话框确认，再调用现有 Session `/compact` 命令；草稿保持不变，共享进度图标持续至命令结束。
+嵌入新对话的 Hero 在输入框上方提供文件夹选择器，显示**无文件夹**或宿主目录中的完整文件夹名称。首条消息前通过已有工作区绑定请求和常驻重绑定切换，语义草稿与浏览器附件转移到替换会话。结构化文件和文件夹引用保留原工作区的绝对路径，继续受已有文件权限约束；纯文本不变。选择器仅在首条消息前显示，输入正在接收或处理时禁用，已有对话保留已绑定的文件夹。它不列出共享 Host 目录，也不更改权限预设。文件夹选择器中的“创建文件夹”打开宿主已有的文件夹对话框，新建文件夹会加入宿主目录以供选择。输入框纸夹菜单仅含“上传文件”和“上传文件夹”，使用已有文件选择器和 Files 页的文件夹图形；斜杠指令仍可从编辑器调用。输入框右上角的控件可展开常驻编辑器的滚动区域；展开后，收起控件位于编辑器上方的独立一行。同一编辑器保留草稿、选区、撤销历史与附件，全选和 Shift+Enter 继续使用已有 keymap。上下文详情面板内的手动压缩通过共享对话框确认，再调用现有 Session `/compact` 命令；草稿保持不变，共享进度图标持续至命令结束。上下文详情复用已有 projection，展示窗口剩余容量、最近完成的压缩前后占用及增减，不额外读取历史。这些是上下文估算值，不是计费总量；组成保留独立估算，并通过本地化悬浮提示说明与总占用的差异。
 
 `conversation.input.activity` 在模型选择器与发送按钮之间承载一个控件。其 `onActiveChange` 回调将控件展开至整条工具栏并隐藏普通辅助控件和上下文用量按钮，同时保留编辑器与提交按钮。关闭活动后恢复这些控件，上下文详情保持关闭。首页输入框下方没有内容时，该区域保持收起。占用者在卸载时释放展开状态，并拥有活动专属反馈。
 

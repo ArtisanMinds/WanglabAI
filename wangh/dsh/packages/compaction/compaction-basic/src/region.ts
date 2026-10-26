@@ -377,8 +377,7 @@ function prepareCompaction(
     ...selection,
     measurement,
     selectedNodes,
-    // The shadow-price protocol prices replacements with the fixed heuristic
-    // so the O(1) projection fold stays in agreement with its own appends;
+    // Replacement metadata uses the durable node's fixed heuristic price;
     // retention, range selection, and the shrink comparison read the
     // route-priced `tokens` instead.
     shadowedTokenCount: selectedNodes.reduce((total, node) => total + node.heuristicTokens, 0),

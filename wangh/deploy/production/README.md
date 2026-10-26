@@ -1,9 +1,9 @@
 # WanglabAI Production
 
-- Release: `0.8.0-20261013-224151`
-- DSH worker: `0.8.0-20261013-224151`
-- Frontend build: `0.8.0-20261013-224151`
-- New Executor runtime: `0.8.0-20261013-224151`
+- Release: `0.8.1-20261027-005347`
+- DSH worker: `0.8.1-20261027-005347`
+- Frontend build: `0.8.1-20261027-005347`
+- Executor runtime (retained): `0.8.1-20261024-032602`
 - Application source: release `source-integrity.json` and packaged-file evidence
 - URL: `https://seuai.chat`
 - Host port: `3001`
@@ -12,6 +12,19 @@
 - Workspace: `/home/SATA/WanglabAI/wanglab-harness`
 - Latest repair backup: `/home/SATA/WanglabAI/backups/reupgrade-0.8.0-20261006-233410`
 - Full migration backup: `/home/SATA/WanglabAI/backups/pre-0.8.0-20261005-002005`
+
+0.8.1-20261027-005347 is deployed to the local and public WebUI endpoints. The
+WebUI and all four DSH Workers run the exact release images; persistent mounts,
+Worker memory limits and the existing Executor containers were preserved. The
+DSH GUI lane passed 10,410 tests across 641 files (one skipped); compaction
+passed 162, focused WebUI tests passed 13, focused backend tests passed 239,
+and both production builds plus isolated Worker smoke passed. The full assembled
+browser GUI suite is not claimed as passed. Root `npm run check` still reports
+305 existing diagnostics across 84 files, outside this release's changed files.
+The first several minutes of post-startup logs show no traceback/error-like
+entries and all five services remain healthy with zero restarts. Detailed evidence is in
+`../audits/2026-10-27-0.8.1-release.md` and
+`/home/wanglab/.cache/wanglabai/builds/0.8.1-20261027-005347`.
 
 224151 streams large native text reads through the existing signed Executor
 route, refreshes expanded file trees concurrently, parallelizes authorized

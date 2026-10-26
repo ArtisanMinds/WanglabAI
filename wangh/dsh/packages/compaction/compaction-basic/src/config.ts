@@ -39,6 +39,7 @@ const POLICY_CONFIG_KEYS = [
 const BASIC_COMPACT_CONFIG_KEYS: ReadonlySet<string> = new Set([
   ...POLICY_CONFIG_KEYS,
   'modelPolicies',
+  'pressureConfirmations',
   'auto',
 ])
 
@@ -78,6 +79,8 @@ export function resolveConfig(config: BasicCompactionConfig = {}): ResolvedConfi
   const thresholdRatio = config.thresholdRatio ?? DEFAULT_THRESHOLD_RATIO
   const retention = resolveRetention(config, { retainRatio: DEFAULT_RETAIN_RATIO })
   validateRatioRetention(thresholdRatio, retention, 'BasicCompactionConfig')
+  const pressureConfirmations = config.pressureConfirmations ?? 3
+  assertPositiveInteger('BasicCompactionConfig.pressureConfirmations', pressureConfirmations)
   const modelPolicies = resolveModelPolicies(config.modelPolicies)
   for (const [index, policy] of modelPolicies.entries()) {
     if (policy.maxTokens === undefined && config.maxTokens === undefined
@@ -105,6 +108,7 @@ export function resolveConfig(config: BasicCompactionConfig = {}): ResolvedConfi
     compactionRetries: config.compactionRetries ?? 1,
     maxOverflowRetries: config.maxOverflowRetries ?? 1,
     modelPolicies,
+    pressureConfirmations,
     auto: config.auto ?? true,
   })
 }

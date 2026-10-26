@@ -139,7 +139,8 @@ export class TokenMeter extends Service {
    * pricing; the node set always describes the current session surface. Every
    * call clones those positional nodes, so measurement is O(surface). Native
    * checkpoints restored for another route are expanded in both the current
-   * surface and its usage anchor before comparing signed deltas.
+   * surface and its usage anchor before comparing signed deltas. Public
+   * `heuristicTokens` still prices the durable checkpoint, not its restored history.
    *
    * @param session - session to replay through its current durable tail.
    * @param requestHeader - optional effective request envelope replacing the latest logged header.
@@ -212,7 +213,12 @@ export class TokenMeter extends Service {
       surfaceDeltaTokens,
       totalTokens: Math.max(0, baseline.tokens + surfaceDeltaTokens),
       surfaceTokens: surface.surfaceTokens,
-      nodes: surface.nodes,
+      nodes: surface.nodes.map((node, index) => ({
+        ...node,
+        // Restored history changes request pricing, never the durable replacement price.
+        // oxlint-disable-next-line typescript/no-non-null-assertion -- priceSurface preserves node count and order
+        heuristicTokens: state.surface[index]!.heuristicTokens,
+      })),
     }))
   }
 

@@ -9,11 +9,11 @@ const args = Object.fromEntries(process.argv.slice(2).reduce((pairs, value, inde
   if (value.startsWith('--')) pairs.push([value.slice(2), all[index + 1]]);
   return pairs;
 }, []));
-assert(args.identity && args.output, 'Usage: browser.mjs --identity FILE --output DIR --phase baseline|candidate [--suite core|full|workspace|layout|followup|followup-files|reference|assembled-repair|assembled-current]');
+assert(args.identity && args.output, 'Usage: browser.mjs --identity FILE --output DIR --phase baseline|candidate [--suite core|full|workspace|layout|followup|followup-files|reference|assembled-repair|assembled-current|plugin-chunks]');
 const phase = args.phase ?? 'candidate';
 assert(['baseline', 'candidate'].includes(phase), 'Unknown phase');
 const suite = args.suite ?? 'full';
-assert(['core', 'full', 'workspace', 'layout', 'followup', 'followup-files', 'reference', 'assembled-repair', 'assembled-current'].includes(suite), 'Unknown suite');
+assert(['core', 'full', 'workspace', 'layout', 'followup', 'followup-files', 'reference', 'assembled-repair', 'assembled-current', 'plugin-chunks'].includes(suite), 'Unknown suite');
 const identity = JSON.parse(fs.readFileSync(args.identity, 'utf8'));
 assert.equal(identity.fixtureOnly, true, 'identity.fixtureOnly must explicitly attest an isolated mock-provider fixture');
 assert(typeof identity.token === 'string' && identity.token.length > 0, 'Fixture token missing');
@@ -34,7 +34,7 @@ for (const location of [path.join(process.cwd(), 'package.json'), '/tmp/wanglab0
 assert(playwright?.chromium, 'Use the existing repository or /tmp/wanglab020-browser Playwright installation');
 const executablePath = args.chromium ?? '/home/wanglab/.cache/ms-playwright/chromium-1228/chrome-linux64/chrome';
 assert(fs.existsSync(executablePath), 'Existing Chromium executable missing; this script does not install browsers');
-const report = { phase, suite, started: new Date().toISOString(), steps: [], requests: [], consoleErrors: [], pageErrors: [], measurements: {}, screenshots: [] };
+const report = { phase, suite, started: new Date().toISOString(), steps: [], requests: [], consoleErrors: [], pageErrors: [], pageErrorDetails: [], measurements: {}, screenshots: [] };
 const clean = value => String(value).replaceAll(identity.token, '[redacted]').replace(/Bearer\s+\S+/gi, 'Bearer [redacted]');
 const safePath = value => {
   try { const url = new URL(value); return url.origin === origin ? url.pathname : `${url.protocol}//${url.hostname}${url.pathname}`; }
@@ -85,6 +85,44 @@ async function newContext({ clockSkewMs = 0 } = {}) {
     window.__acceptanceClockSkew = skew;
     Date.now = () => window.__acceptanceRealNow() + window.__acceptanceClockSkew;
   }, clockSkewMs);
+  if (suite === 'plugin-chunks') await context.addInitScript(() => {
+    if (window.top !== window) return;
+    const trace = window.__acceptanceNativeHome = { samples: 0, visibleHistoryHeroFrames: 0, observedHeroFrames: [], violations: [], readiness: [],
+      operation: sessionStorage.getItem('acceptance-operation') ?? 'cold-navigation', intentionalBlank: false };
+    window.addEventListener('message', event => {
+      const element = document.querySelector('iframe[data-dsh-conversation]');
+      if (event.origin !== window.origin || event.source !== element?.contentWindow
+        || !['wangh:dsh:ready', 'wangh:dsh:chat-rebound', 'wangh:dsh:runtime-state'].includes(event.data?.type)) return;
+      trace.readiness.push({ atMs: performance.now(), operation: trace.operation, type: event.data.type,
+        ready: event.data.ready, nativePhase: element.contentDocument?.querySelector('[data-phase], [data-content-phase]')?.getAttribute('data-phase')
+          ?? element.contentDocument?.querySelector('[data-content-phase]')?.getAttribute('data-content-phase') });
+    });
+    const sample = () => {
+      trace.samples++;
+      const element = document.querySelector('iframe[data-dsh-conversation]');
+      const style = element && getComputedStyle(element);
+      const visible = element && element.getBoundingClientRect().height > 0 && !element.closest('[inert]')
+        && style.visibility === 'visible' && style.display !== 'none' && !element.classList.contains('invisible');
+      if (visible && location.pathname.startsWith('/c/')) {
+        const hero = element.contentDocument?.querySelector('[data-phase="hero"], [data-content-phase="hero"]');
+        if (hero && hero.getBoundingClientRect().height > 0 && element.contentWindow.getComputedStyle(hero).visibility === 'visible') {
+          const observation = { atMs: performance.now(), intentionalBlank: trace.intentionalBlank,
+            operation: trace.operation,
+            hostBusy: element.closest('[data-dsh-surface]')?.getAttribute('aria-busy'),
+            workspaceMatchesRoute: element.contentWindow.__WANGH_WORKSPACE__?.chatId === location.pathname.slice(3),
+            nativePhase: hero.getAttribute('data-phase') ?? hero.getAttribute('data-content-phase'),
+            heroText: hero.textContent.slice(0, 100) };
+          trace.observedHeroFrames.push(observation);
+          if (!trace.intentionalBlank) {
+            trace.visibleHistoryHeroFrames++;
+            trace.violations.push(observation);
+          }
+        }
+      }
+      requestAnimationFrame(sample);
+    };
+    requestAnimationFrame(sample);
+  });
   const target = await context.newPage();
   target.setDefaultTimeout(15000);
   const welcome = target.getByRole('button', { name: /^(Okay, Let['’]s Go!|好的，让我们开始吧！)$/ });
@@ -94,7 +132,11 @@ async function newContext({ clockSkewMs = 0 } = {}) {
     if (message.type() === 'warning' && /generation|stream|socket|surrogate|reconnect|transport/i.test(message.text()))
       (report.connectionWarnings ??= []).push({ atMs: performance.now(), message: clean(message.text()) });
   });
-  target.on('pageerror', error => report.pageErrors.push(clean(error.message)));
+  target.on('pageerror', error => {
+    report.pageErrors.push(clean(error.message));
+    report.pageErrorDetails.push({ message: clean(error.message), stack: clean(error.stack),
+      url: safePath(target.url()), step: report.steps.at(-1)?.name });
+  });
   const requests = new WeakMap();
   target.on('request', request => {
     const entry = { method: request.method(), path: safePath(request.url()), resourceType: request.resourceType(), startMs: performance.now() };
@@ -1159,9 +1201,113 @@ async function assembledRepair() {
   assert.deepEqual(report.pageErrors, [], 'Assembled page errors');
 }
 
+async function pluginChunks() {
+  const operation = async (name, intentionalBlank = false) => page.evaluate(({ name, intentionalBlank }) => {
+    sessionStorage.setItem('acceptance-operation', name);
+    Object.assign(window.__acceptanceNativeHome, { operation: name, intentionalBlank });
+  }, { name, intentionalBlank });
+  const recordHome = async checkpoint => {
+    const trace = await page.evaluate(() => window.__acceptanceNativeHome);
+    assert(trace && trace.samples > 0, 'Native-home animation-frame monitor did not run');
+    (report.measurements.nativeHome ??= []).push({ checkpoint, ...trace });
+  };
+  assert(await step('plugins-cold-native-composer', async () => {
+    const started = performance.now();
+    await page.goto(origin, { waitUntil: 'domcontentloaded' });
+    await dismissWelcome();
+    frame = await ready();
+    const model = frame.getByRole('button', { name: /^(Select model, current|选择模型)/ }).first();
+    assert((await model.innerText()).includes(identity.modelLabel), 'Fixture model was not selected');
+    report.measurements.coldNativeComposerMs = performance.now() - started;
+    await shot('plugins-native-composer');
+  }), 'Cold native composer did not become editable');
+  assert(await step('plugins-mock-first-reply', async () => {
+    await operation('first-send');
+    await editorFor(frame).fill(identity.prompt);
+    await sendPrompt();
+    await waitReply(identity.replyMarker);
+    await page.waitForURL('**/c/**');
+    firstChatId = new URL(page.url()).pathname.split('/c/')[1];
+    assert(firstChatId, 'Mock reply did not acquire a persisted host chat');
+    await recordHome('first-reply');
+    await shot('plugins-mock-reply');
+  }), 'Mock first reply failed');
+  assert(await step('plugins-lazy-trajectory-and-chat', async () => {
+    await operation('trajectory');
+    const chunkPath = '/client.TrajectoryView.js';
+    assert.equal(report.requests.filter(request => request.path.endsWith(chunkPath)).length, 0,
+      'Trajectory renderer was fetched before its tab was selected');
+    const pending = page.waitForResponse(response => new URL(response.url()).pathname.endsWith(chunkPath));
+    void pending.catch(() => {});
+    await frame.getByRole('tab', { name: /^(Trajectory|轨迹)$/ }).click();
+    const response = await pending;
+    assert.equal(response.status(), 200, 'Lazy trajectory chunk transport failed');
+    await frame.getByRole('toolbar', { name: /^(Trajectory toolbar|轨迹工具栏)$/ }).waitFor();
+    await frame.locator('[data-trajectory-row-key]').first().waitFor();
+    assert.equal(await frame.getByText(/^(Could not load trajectory|无法加载轨迹)$/).count(), 0);
+    report.measurements.lazyTrajectory = { fetchedOnSelection: true, status: response.status(), renderedRows: await frame.locator('[data-trajectory-row-key]').count() };
+    await shot('plugins-trajectory');
+    await frame.getByRole('tab', { name: /^(Chat|对话|聊天)$/ }).click();
+    await waitReply(identity.replyMarker);
+    assert.equal(await editorFor(frame).isEditable(), true);
+    await recordHome('trajectory-back-to-chat');
+  }), 'Lazy trajectory activation failed');
+  assert(await step('plugins-history-reload-and-resident-switch', async () => {
+    await recordHome('before-reload');
+    await operation('history-reload');
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    frame = await ready(firstChatId);
+    await waitReply(identity.replyMarker);
+    await recordHome('history-reload');
+    await operation('intentional-new-chat', true);
+    await clickNew('pluginsWarmNew');
+    await page.waitForURL(url => url.pathname === '/');
+    await operation('history-switch');
+    await historyClick(firstChatId, 'pluginsWarmHistory');
+    await recordHome('history-reload-switch');
+  }), 'History reload/switch failed');
+  assert(await step('plugins-history-edit-and-resend', async () => {
+    await operation('history-edit');
+    const originalFrame = await activeFrame().elementHandle();
+    const originalWindow = await frame.evaluateHandle(() => window);
+    await frame.getByRole('button', { name: /^(Edit message|编辑消息)$/ }).last().click();
+    const editor = frame.getByRole('textbox', { name: /^(Edit message|编辑消息)$/ });
+    await editor.fill('host-acceptance-marker prompt edited after plugin chunk repair');
+    const pending = page.waitForResponse(response => new URL(response.url()).pathname.endsWith('/_wangh/edit')
+      && response.request().method() === 'POST', { timeout: 60000 });
+    void pending.catch(() => {});
+    await editor.locator('xpath=..').getByRole('button', { name: /^(Send|发送)$/ }).click();
+    const response = await pending;
+    assert.equal(response.status(), 200, 'Edited prompt transport failed');
+    const envelope = await response.json();
+    assert.equal(envelope.result?.ok, true, `Edited prompt rejected: ${envelope.result?.error?.code ?? 'unknown'}`);
+    assert.equal(typeof envelope.workspace?.sessionId, 'string', 'Edit did not return a replacement session');
+    await frame.waitForFunction(expected => window.__DSH_SESSION_ID__ === expected, envelope.workspace.sessionId, { timeout: 60000 });
+    frame = await ready(firstChatId);
+    await waitReply(identity.replyMarker);
+    assert.equal(await originalFrame.evaluate(element => element === document.querySelector('iframe[data-dsh-conversation]')), true,
+      'Editing replaced the resident iframe');
+    assert.equal(await originalWindow.evaluate(original => original === window), true, 'Editing replaced the resident frame window');
+    await recordHome('history-edit-resend');
+    report.measurements.editedReply = { admitted: true, residentFrameRetained: true };
+    await shot('plugins-edited-reply');
+    await originalFrame.dispose();
+    await originalWindow.dispose();
+  }), 'History edit/resend failed');
+  assert(await step('plugins-no-native-home-during-history-send-edit', async () => {
+    for (const trace of report.measurements.nativeHome)
+      assert.equal(trace.visibleHistoryHeroFrames, 0, `Native blank home was visible at ${trace.checkpoint}`);
+  }), 'Native blank home flashed during history/send/edit');
+  assert.deepEqual(report.pageErrors, [], 'Plugin acceptance emitted browser page errors');
+  assert.equal(report.consoleErrors.filter(error => /Failed to load plugins|missed the module table|Could not load trajectory/.test(error)).length, 0,
+    'Plugin loading failed in the browser console');
+}
+
 try {
   page = await newContext({ clockSkewMs: suite === 'assembled-repair' ? 7 * 86400000 : 0 });
-  if (suite === 'assembled-current') {
+  if (suite === 'plugin-chunks') {
+    await pluginChunks();
+  } else if (suite === 'assembled-current') {
     await assembledCurrent();
   } else if (suite === 'assembled-repair') {
     await assembledRepair();

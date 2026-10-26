@@ -18,6 +18,13 @@ from open_webui.routers import agent_files
 from open_webui.utils import agent_workspace, harness_runtime
 
 
+@pytest.fixture(autouse=True)
+def isolated_upload_metadata(monkeypatch):
+    # Route tests mock persistence; test_workspace_upload_metadata exercises the database.
+    monkeypatch.setattr(agent_files, "_record_workspace_upload", MagicMock())
+    monkeypatch.setattr(agent_files, "_workspace_upload_lifecycle", MagicMock())
+
+
 def _request(method="DELETE", body=None):
     async def receive():
         return {"type": "http.request", "body": json.dumps(body).encode() if body is not None else b"", "more_body": False}

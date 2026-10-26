@@ -2516,7 +2516,7 @@ describe('built-in conversation node Definitions', () => {
     expect(node(snapshot(retry), 'turn-error')?.data).toMatchObject({
       kind: 'turn-error',
       turn: 1,
-      message: 'failed',
+      message: '',
       code: 'TRANSPORT',
     })
 
@@ -2753,7 +2753,7 @@ describe('built-in conversation node Definitions', () => {
       kind: 'turn-error',
       seq: 7,
       turn: 1,
-      message: 'failed',
+      message: '',
       code: 'TRANSPORT',
     })
 
@@ -2784,7 +2784,7 @@ describe('built-in conversation node Definitions', () => {
       kind: 'turn-error',
       seq: 7,
       turn: 1,
-      message: 'failed',
+      message: '',
       code: 'TRANSPORT',
     })
   })
@@ -2911,6 +2911,6 @@ it('retains a sign-out cancellation notice when reopening a partial turn', () =>
     at(7, 'turn/end', { turn: 1, reason: { kind: 'aborted', reason: { kind: 'hook', reason: 'deepseek-account/signed-out' } } }),
   ], true)
   expect(node(snapshot(value), 'turn-error')?.data).toMatchObject({
-    code: 'ACCOUNT_SIGNED_OUT', message: 'Stopped because you signed out of DeepSeek.',
+    code: 'ACCOUNT_SIGNED_OUT', message: '',
   })
 })

@@ -83,6 +83,7 @@ async function bench(configure?: (runtime: SlotTestRuntime) => void | Promise<vo
   }
   const openSession = vi.fn((id: SessionId) => { replaceMain(id) })
   runtime.ctx.provide('uiWorkspace', {
+    mainRendered: vi.fn(),
     openWorkspace: async (_workspaceId: WorkspaceId, beforeOpen: (id: SessionId) => void) => {
       const id = await connectWorkspace()
       replaceMain(id, beforeOpen)

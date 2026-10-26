@@ -29,6 +29,7 @@ import type { ChatSnapshot } from './contract/snapshot.ts'
 import { EMPTY_CHAT_SNAPSHOT } from './contract/snapshot.ts'
 import { ApprovalCommand } from './chat/ApprovalCommand.tsx'
 import { canEditEmbeddedMessage, editEmbeddedMessage } from './embedded-message-edit.ts'
+import { openEmbeddedAttachment } from './embedded-attachment.ts'
 import { ChatView } from './chat/ChatView.tsx'
 import { registerChatNodeRenderers } from './chat/register-node-renderers.ts'
 import { ActivityPill, UsagePill, CostPill } from './chat/StatsPills.tsx'
@@ -218,14 +219,21 @@ export function apply(ctx: Context): void {
         const conversation = ctx.uiConversation.binding(binding)
         const sourceInput = ctx.conversation.input.for(binding.ctx)
         let forkPending = false
+        const openFile: ChatViewInjected['openFile'] = async (path, options) => {
+          const cwd = ctx.sessions.list.getSnapshot().byId[sessionId]?.cwd
+          const url = fileAddressFor(sessionId, cwd, path)
+          if (options?.line === undefined) ctx.sidebarRight.openResource(url)
+          else ctx.sidebarRight.openResource(url, { params: { line: options.line } })
+          await Promise.resolve()
+        }
         return {
           hooks: { presentation, codePreferences: ctx.configForms.embeddedPreferences },
           setCodeRender: (value) => {
-            ctx.configForms.embeddedPreferences.update(draft => { draft.renderCodeBlocks = value })
+            ctx.configForms.embeddedPreferences.update((draft) => { draft.renderCodeBlocks = value })
             if (window.parent !== window) window.parent.postMessage({ type: 'wangh:dsh:code-render', renderCodeBlocks: value }, window.location.origin)
           },
           setCodeWrap: (value) => {
-            ctx.configForms.embeddedPreferences.update(draft => { draft.wrapCodeBlocks = value })
+            ctx.configForms.embeddedPreferences.update((draft) => { draft.wrapCodeBlocks = value })
             if (window.parent !== window) window.parent.postMessage({ type: 'wangh:dsh:code-wrap', wrapCodeBlocks: value }, window.location.origin)
           },
           editMessage: canEditEmbeddedMessage() ? message => editEmbeddedMessage(session, message, t('message.editFailed')) : undefined,
@@ -247,12 +255,9 @@ export function apply(ctx: Context): void {
           // address: the file is one piece of content whether it is opened at
           // its top or at line 400, so the same tab is revealed and told where
           // to land.
-          openFile: async (path, options) => {
-            const cwd = ctx.sessions.list.getSnapshot().byId[sessionId]?.cwd
-            const url = fileAddressFor(sessionId, cwd, path)
-            if (options?.line === undefined) ctx.sidebarRight.openResource(url)
-            else ctx.sidebarRight.openResource(url, { params: { line: options.line } })
-            await Promise.resolve()
+          openFile,
+          openAttachment: window.parent === window ? undefined : (attachment) => {
+            void openEmbeddedAttachment(sessionId, attachment, openFile)
           },
           openSkill: (name) => {
             const scope = ctx.sessions.scope(sessionId)

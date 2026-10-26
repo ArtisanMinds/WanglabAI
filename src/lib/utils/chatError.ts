@@ -40,3 +40,54 @@ export const readChatErrorMessage = (error: unknown, fallback: string): string =
 	}
 	return fallback;
 };
+
+export type UserChatErrorKey =
+	| 'Insufficient balance. Please contact the administrator to add credit or refresh your allowance.'
+	| 'Model service quota is insufficient. Please contact the administrator.'
+	| 'Model credentials are not configured. Please contact the administrator.'
+	| 'Model authentication failed. Please contact the administrator.'
+	| 'The request rate is limited. Please try again shortly.'
+	| 'The conversation exceeds the model context limit. Reduce the context and retry.'
+	| 'The model response timed out. Please try again shortly.'
+	| 'The model service is temporarily unavailable. Please try again shortly.'
+	| 'The request could not be completed. Please try again or contact the administrator.';
+
+/** Convert provider/transport failures to stable user copy without exposing diagnostics. */
+export const userChatErrorKey = (error: unknown): UserChatErrorKey => {
+	const detail = readChatErrorMessage(error, '').toLowerCase();
+	const record = error && typeof error === 'object' ? (error as Record<string, unknown>) : {};
+	const nested = record.error && typeof record.error === 'object'
+		? (record.error as Record<string, unknown>)
+		: {};
+	const code = [record.code, record.type, nested.code, nested.type]
+		.filter((value): value is string => typeof value === 'string')
+		.join(' ')
+		.toLowerCase();
+	const signal = `${code} ${detail}`;
+
+	if (/insufficient[_\s-]*balance|余额不足|balance.{0,24}(?:low|insufficient|exhausted)|not enough credits?/.test(signal)) {
+		return 'Insufficient balance. Please contact the administrator to add credit or refresh your allowance.';
+	}
+	if (/missing[_\s-]*credential|no credential|credential.{0,24}(?:not set|missing)|apikeyenv|credential.*not configured/.test(signal)) {
+		return 'Model credentials are not configured. Please contact the administrator.';
+	}
+	if (/insufficient[_\s-]*quota|account[_\s-]*quota|\bquota\b|\b402\b/.test(signal)) {
+		return 'Model service quota is insufficient. Please contact the administrator.';
+	}
+	if (/invalid[_\s-]*api[_\s-]*key|authentication[_\s-]*error|unauthorized|\b401\b|\b403\b/.test(signal)) {
+		return 'Model authentication failed. Please contact the administrator.';
+	}
+	if (/rate[_\s-]*limit|\b429\b|too many requests/.test(signal)) {
+		return 'The request rate is limited. Please try again shortly.';
+	}
+	if (/context.{0,32}(?:window|length|limit)|too many tokens|prompt.{0,24}too (?:large|long)/.test(signal)) {
+		return 'The conversation exceeds the model context limit. Reduce the context and retry.';
+	}
+	if (/timeout|timed out|deadline exceeded/.test(signal)) {
+		return 'The model response timed out. Please try again shortly.';
+	}
+	if (/upstream|temporarily unavailable|connection (?:reset|refused)|network|\b5\d\d\b|server error/.test(signal)) {
+		return 'The model service is temporarily unavailable. Please try again shortly.';
+	}
+	return 'The request could not be completed. Please try again or contact the administrator.';
+};

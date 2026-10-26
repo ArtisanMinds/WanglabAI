@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 
 from open_webui.models.chats import _retain_composer_images
 from open_webui.models.files import File
+from open_webui.models.storage import StorageObject
 from open_webui.models.agents import AgentSession
 from open_webui.models.chats import Chat, ChatFile, Chats
 from open_webui.routers import agent_files
@@ -122,7 +123,7 @@ def test_reused_attachment_keeps_existing_link_and_adds_new_files(monkeypatch):
 
 def test_moving_files_preserves_all_chat_links_and_updates_only_moved_locations(monkeypatch):
     engine = create_engine("sqlite:///:memory:")
-    for model in (File, Chat, ChatFile, AgentSession):
+    for model in (File, Chat, ChatFile, AgentSession, StorageObject):
         model.__table__.create(engine)
     root = "/home/user/workspace/.folders/source"
     target = "/home/user/workspace/.folders/target"

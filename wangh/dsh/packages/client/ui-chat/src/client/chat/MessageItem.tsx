@@ -1,6 +1,7 @@
 import { Fragment, memo, useEffect, useMemo, useState } from 'react'
 import type { ReactNode } from 'react'
 import type { PendingSubmission } from '@deepseek-ai/dsh-api-session-controller/client'
+import { displayFailure, modelFailureKind } from '@deepseek-ai/dsh-util-values/src/model-failure.ts'
 import type { MessageImageSource } from '@deepseek-ai/dsh-client-ui-conversation/client'
 import { fileExtension, FileTypeIcon, fileSizeText, JsonBlock, projectUserText, StateDot, TextShimmer } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { ChatNodeOwnerProps, ChatNodeViewProps, ChatViewSlotProps } from '../contract/slots.ts'
@@ -15,22 +16,26 @@ type UserImage = Extract<UserMessageNode['content'][number], { type: 'image' }>
 type UserFile = Extract<UserMessageNode['content'][number], { type: 'file' }>
 type PresentedAttachment =
   | { readonly type: 'image'; readonly image: MessageImageSource }
-  | { readonly type: 'file'; readonly file: UserFile['attachment'] }
+  | { readonly type: 'file'; readonly file: UserFile['attachment']; readonly name: string }
 
-/** Recognize only the host's standalone context block adjacent to its attachment. */
-export function isWorkspaceFileContext(block: unknown, previous: unknown): boolean {
+function workspaceFilePath(block: unknown, previous: unknown): string | undefined {
   const text = (block as { type?: string; text?: unknown } | null)
   const file = (previous as { type?: string; attachment?: { name?: string } } | null)
   if (text?.type !== 'text' || typeof text.text !== 'string' || (file?.type !== 'file' && file?.type !== 'image')
-    || typeof file.attachment?.name !== 'string') return false
+    || typeof file.attachment?.name !== 'string') return undefined
   const match = /^\n<wangh-workspace-file>([^\n]*)<\/wangh-workspace-file>\n$/.exec(text.text)
   const context = match?.[1]
-  if (context === undefined) return false
+  if (context === undefined) return undefined
   try {
     const value = JSON.parse(context) as { name?: unknown; path?: unknown }
     return value !== null && value.name === file.attachment.name && typeof value.path === 'string'
-      && Object.keys(value).length === 2
-  } catch { return false }
+      && Object.keys(value).length === 2 ? value.path : undefined
+  } catch { return undefined }
+}
+
+/** Recognize only the host's standalone context block adjacent to its attachment. */
+export function isWorkspaceFileContext(block: unknown, previous: unknown): boolean {
+  return workspaceFilePath(block, previous) !== undefined
 }
 
 function contentParts(content: readonly unknown[]): {
@@ -49,7 +54,9 @@ function contentParts(content: readonly unknown[]): {
       attachments.push({ type: 'image', image: { attachment: (b as UserImage).attachment } })
     }
     else if (b.type === 'file' && b.attachment !== undefined) {
-      attachments.push({ type: 'file', file: (b as UserFile).attachment })
+      const file = (b as UserFile).attachment
+      const path = workspaceFilePath(content[index + 1], block)
+      attachments.push({ type: 'file', file, name: path?.split('/').at(-1) || file.name })
     }
     else rest.push(block)
   }
@@ -70,10 +77,24 @@ function failureMessage(
   code: unknown,
   t: ChatViewSlotProps['t'],
 ): string {
-  if (code === 'ACCOUNT_SIGNED_OUT') return t('message.failure.accountSignedOut')
-  if (code === 'ACCOUNT_SIGN_IN_REQUIRED') return t('message.failure.accountSignInRequired')
-  if (code === 'QUOTA' || code === 'ACCOUNT_QUOTA') return t('message.failure.quota')
-  return code === 'AUTH' ? t('message.failure.auth') : message
+  const kind = modelFailureKind(displayFailure({ code, message }).code)
+  switch (kind) {
+    case 'account-signed-out': return t('message.failure.accountSignedOut')
+    case 'account-sign-in-required': return t('message.failure.accountSignInRequired')
+    case 'account-quota': return t('message.failure.accountQuota')
+    case 'quota': return t('message.failure.quota')
+    case 'missing-credential': return t('message.failure.missingCredential')
+    case 'invalid-credential': return t('message.failure.auth')
+    case 'rate-limit': return t('message.failure.rateLimit')
+    case 'context-limit': return t('message.failure.contextLimit')
+    case 'unsupported-content': return t('message.failure.unsupported')
+    case 'model-unavailable': return t('message.failure.modelUnavailable')
+    case 'timeout': return t('message.failure.timeout')
+    case 'server': return t('message.failure.server')
+    case 'empty-response': return t('message.failure.emptyResponse')
+    case 'compaction-unsupported': return t('message.failure.compactionUnsupported')
+    default: return t('message.failure.generic')
+  }
 }
 
 function ModelRetryItem({ node, active, t }: {
@@ -156,7 +177,6 @@ function TurnErrorItem({ node, t }: {
         <span className={css.turnErrorTitle}>{node.code === 'ACCOUNT_SIGNED_OUT' ? t('message.accountStopped') : t('message.turnError')}</span>
         <span className={css.turnErrorMessage}>{failureMessage(node.message, node.code, t)}</span>
       </div>
-      {node.code !== undefined && <code className={css.turnErrorCode}>{node.code}</code>}
     </div>
   )
 }
@@ -195,7 +215,7 @@ function UserStyleBubble({
   skillNames?: readonly string[]
   /** Local submission-echo attachments replacing the content-derived attachment sequence. */
   previewAttachments?: readonly PresentedAttachment[]
-  references?: Pick<ChatNodeOwnerProps, 'openFile' | 'openSkill'>
+  references?: Pick<ChatNodeOwnerProps, 'openFile' | 'openSkill' | 'openAttachment'>
   t: ChatViewSlotProps['t']
 }): ReactNode {
   const { text, attachments: contentAttachments, rest } = contentParts(content)
@@ -223,16 +243,18 @@ function UserStyleBubble({
                 </Fragment>
               )
               : (
-                <span key={`file:${index}`} className={css.fileCard} title={attachment.file.name}>
-                  <FileTypeIcon path={attachment.file.name} className={css.fileIcon} />
+                <button type="button" key={`file:${index}`} className={css.fileCard} title={attachment.name}
+                  disabled={references?.openAttachment === undefined}
+                  onClick={() => { references?.openAttachment?.(attachment.file) }}>
+                  <FileTypeIcon path={attachment.name} className={css.fileIcon} />
                   <span className={css.fileContent}>
-                    <span className={css.fileName}>{attachment.file.name}</span>
+                    <span className={css.fileName}>{attachment.name}</span>
                     <span className={css.fileMeta}>
-                      {[fileExtension(attachment.file.name).toUpperCase().slice(0, 8), fileSizeText(attachment.file.bytes)]
+                      {[fileExtension(attachment.name).toUpperCase().slice(0, 8), fileSizeText(attachment.file.bytes)]
                         .filter(Boolean).join(' ')}
                     </span>
                   </span>
-                </span>
+                </button>
               ))}
           </div>
         )}
@@ -310,7 +332,7 @@ export function PendingSubmissionBubble({ submission, renderMessageImages, t }: 
           },
         },
       }
-      : { type: 'file', file: attachment.value }),
+      : { type: 'file', file: attachment.value, name: attachment.value.name }),
     [submission.attachments],
   )
   return (
@@ -352,7 +374,7 @@ function splitUserAttachments(text: string, sessionLabels: readonly string[]) {
 
 /** User and admitted-steering keyed Chat renderer. */
 export const UserMessageNodeView = memo(function UserMessageNodeView({
-  node, renderMessageImages, openFile, openSkill, editMessage, useSession, useChat, t,
+  node, renderMessageImages, openFile, openSkill, openAttachment, editMessage, useSession, useChat, t,
 }: ChatNodeViewProps<'user' | 'steering'>) {
   const data = node.data
   const running = useSession(snapshot => snapshot.running)
@@ -365,11 +387,13 @@ export const UserMessageNodeView = memo(function UserMessageNodeView({
     && data.content.every(block => block.type === 'text' || block.type === 'image' || block.type === 'file') ? data : undefined
   if (editing !== null && editable !== undefined && editMessage !== undefined) {
     const attachments = data.content.filter(block => block.type === 'image' || block.type === 'file')
+    const attachmentPreview = data.content.filter((block, index) => block.type === 'image' || block.type === 'file'
+      || isWorkspaceFileContext(block, data.content[index - 1]))
     if (editPending) return (
       <div data-message-replacing>
         <UserStyleBubble
-          content={[...attachments, { type: 'text', text: editing.references + editing.text }]}
-          renderMessageImages={renderMessageImages} references={{ openFile, openSkill }} pending t={t}
+          content={[...attachmentPreview, { type: 'text', text: editing.references + editing.text }]}
+          renderMessageImages={renderMessageImages} references={{ openFile, openSkill, openAttachment }} pending t={t}
         />
         <div className={css.editProgress} role="status" aria-live="polite">
           <StateDot state="ongoing" />{t('message.sending')}
@@ -379,8 +403,8 @@ export const UserMessageNodeView = memo(function UserMessageNodeView({
     return (
       <div className={css.userRow}>
         {(attachments.length > 0 || editing.references !== '') && <UserStyleBubble
-          content={[...attachments, { type: 'text', text: editing.references }]}
-          renderMessageImages={renderMessageImages} references={{ openFile, openSkill }} t={t}
+          content={[...attachmentPreview, { type: 'text', text: editing.references }]}
+          renderMessageImages={renderMessageImages} references={{ openFile, openSkill, openAttachment }} t={t}
         />}
         <form className={css.messageEditor} onSubmit={(event) => {
           event.preventDefault()
@@ -429,7 +453,7 @@ export const UserMessageNodeView = memo(function UserMessageNodeView({
     <UserStyleBubble
       content={data.content}
       renderMessageImages={renderMessageImages}
-      references={{ openFile, openSkill }}
+      references={{ openFile, openSkill, openAttachment }}
       {...data.referenceLabels === undefined ? {} : { referenceLabels: data.referenceLabels }}
       {...data.skillNames === undefined ? {} : { skillNames: data.skillNames }}
       t={t}

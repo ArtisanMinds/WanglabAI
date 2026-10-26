@@ -10,6 +10,12 @@ corrected initial models, resident model/locale/history changes, and the search
 preview's ready/rebind handshake. This check does not measure full-page latency
 or replace the complete host acceptance described below.
 
+Edited history stays covered by the existing loading state until the replacement
+session acknowledges readiness. The lifecycle check verifies that the temporary
+native welcome page stays hidden, stale messages cannot finish the handoff, and
+the resident frame, attachments and current model survive without route changes
+or extra workspace requests. Draft folder selection remains visible throughout.
+
 This fixture runs the built Svelte OpenWebUI host, its real DSH Worker, the local
 Agent dispatcher and an on-demand Executor. Only the model provider is mocked.
 The native iframe test harness alone does not cover this path. Prior full-host
@@ -117,6 +123,14 @@ with one pending file. Its browser wall clock starts seven days ahead and moves
 to thirty days ahead during the reply; the live duration must still advance
 normally. Reports retain opening snapshot `serverTime` metadata without event
 content. Run it only after both host build and deployed runtime closure are frozen.
+
+`browser.mjs --suite plugin-chunks` checks a cold editable native composer, one mock reply, an on-demand Trajectory renderer chunk and the return to Chat, history reload and resident switching, and editing a historical prompt with a mock replacement reply. It samples visible native-home frames on history routes during these transitions and rejects plugin-loading console failures. This focused suite requires frozen matching WebUI and runtime artifacts and a fixture-only identity; it does not replace full GUI acceptance.
+
+Before browser acceptance, check the deployed runtime's actual client JavaScript and asynchronous chunk closure:
+
+```bash
+node wangh/deploy/production/check-client-artifacts.mjs /path/to/deployed-runtime
+```
 
 `browser.mjs --suite assembled-current` checks only native and legacy search
 inspection, shared original files after moving the current conversation into a

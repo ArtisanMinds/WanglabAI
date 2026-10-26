@@ -328,6 +328,14 @@ function lastOpening(open: MockInstance<UiWorkspaceService['openWorkspace']>): P
   return result.value
 }
 
+async function commitMain(b: ReturnType<typeof bench>, id: string): Promise<void> {
+  await vi.waitFor(() => {
+    expect(b.sessions.binding(sid(id))?.session.getSnapshot().openState).toBe('open')
+    expect(b.selectPanel).toHaveBeenCalled()
+  })
+  b.uiWorkspace.mainRendered(sid(id))
+}
+
 describe('UiWorkspaceService', () => {
   it('prepares and selects the default Workspace after both startup baselines', async () => {
     const b = bench({ configureWorkspaces: (workspaces) => {
@@ -1332,6 +1340,61 @@ describe('UiWorkspaceService', () => {
 
 
 describe('embedded conversation handshake', () => {
+  it.each(['follow', 'commit'] as const)('waits for history follow readiness and the main view commit when %s completes last', async (last) => {
+    const postMessage = vi.fn()
+    vi.stubGlobal('window', Object.assign(new EventTarget(), {
+      parent: { postMessage }, location: { origin: 'http://candidate.test' },
+    }))
+    vi.stubGlobal('__DSH_EMBEDDED__', true)
+    vi.stubGlobal('__DSH_SESSION_ID__', 'embedded-history')
+    vi.stubGlobal('__DSH_WORKSPACE_ROOT__', '/workspace/chat')
+    vi.stubGlobal('__WANGH_WORKSPACE__', { chatPath: '/c/history' })
+    const generation = new MutableSource({ id: 1 })
+    const opening = Promise.withResolvers<SessionReference['binding']>()
+    const b = bench({
+      configureContext: (ctx) => { ctx.provide('connection', { generation, state: new MutableSource(undefined) } as never) },
+      configureSessions: (sessions) => {
+        const retain = sessions.retain.getMockImplementation()!
+        sessions.retain.mockImplementation((target, options) => ({ ...retain(target, options), ready: opening.promise }))
+      },
+    })
+    if (last === 'follow') await commitMain(b, 'embedded-history')
+    else opening.resolve(b.sessions.retained[0]!.reference.binding)
+    await setImmediate()
+    expect(postMessage).not.toHaveBeenCalled()
+    b.uiWorkspace.mainRendered(sid('another-history'))
+    await setImmediate()
+    expect(postMessage).not.toHaveBeenCalled()
+    if (last === 'follow') opening.resolve(b.sessions.retained[0]!.reference.binding)
+    else await commitMain(b, 'embedded-history')
+    await vi.waitFor(() => { expect(postMessage).toHaveBeenCalledWith({
+      type: 'wangh:dsh:ready', sessionId: 'embedded-history', workspaceRoot: '/workspace/chat',
+    }, 'http://candidate.test') })
+  })
+
+  it.each(['dispose', 'generation'] as const)('ignores a late view commit after %s cancels a ready history activation', async (cancellation) => {
+    const postMessage = vi.fn()
+    vi.stubGlobal('window', Object.assign(new EventTarget(), {
+      parent: { postMessage }, location: { origin: 'http://candidate.test' },
+    }))
+    vi.stubGlobal('__DSH_EMBEDDED__', true)
+    vi.stubGlobal('__DSH_SESSION_ID__', 'embedded-history')
+    vi.stubGlobal('__DSH_WORKSPACE_ROOT__', '/workspace/chat')
+    vi.stubGlobal('__WANGH_WORKSPACE__', { chatPath: '/c/history' })
+    const generation = new MutableSource<{ id: number } | undefined>({ id: 1 })
+    const b = bench({
+      configureContext: (ctx) => { ctx.provide('connection', { generation, state: new MutableSource(undefined) } as never) },
+    })
+    await setImmediate()
+    expect(b.selectPanel).toHaveBeenCalledOnce()
+    expect(postMessage).not.toHaveBeenCalled()
+    if (cancellation === 'dispose') await b.ctx.fiber.dispose()
+    else generation.set(undefined)
+    b.uiWorkspace.mainRendered(sid('embedded-history'))
+    await setImmediate()
+    expect(postMessage).not.toHaveBeenCalled()
+  })
+
   it('reports each resident carrier loss once after readiness and withdraws the state listener on disposal', async () => {
     const parent = { postMessage: vi.fn() }
     vi.stubGlobal('window', Object.assign(new EventTarget(), { parent, location: { origin: 'http://candidate.test' } }))
@@ -1350,6 +1413,7 @@ describe('embedded conversation handshake', () => {
     expect(parent.postMessage).not.toHaveBeenCalled()
     generation.set({ id: 1 })
     state.set('connected')
+    await commitMain(b, 'same-session')
     await vi.waitFor(() => { expect(parent.postMessage).toHaveBeenCalledWith({ type: 'wangh:dsh:ready',
       sessionId: 'same-session', workspaceRoot: '/workspace/chat' }, 'http://candidate.test') })
     parent.postMessage.mockClear()
@@ -1393,6 +1457,7 @@ describe('embedded conversation handshake', () => {
       sessions: sessionState([summary('same-session', { blank })]),
       configureContext: (ctx) => { ctx.provide('connection', { generation, state: new MutableSource(undefined), reconnect } as never) },
     })
+    await commitMain(b, 'same-session')
     await vi.waitFor(() => { expect(parent.postMessage).toHaveBeenCalled() })
     const main = b.sessions.retained.at(-1)!
     b.sessions.retain.mockClear()
@@ -1451,6 +1516,7 @@ describe('embedded conversation handshake', () => {
     expect(b.selectPanel).not.toHaveBeenCalled()
     expect(reconnect).not.toHaveBeenCalled()
     creation.resolve(sid('same-draft'))
+    await commitMain(b, 'same-draft')
     await vi.waitFor(() => { expect(parent.postMessage).toHaveBeenCalled() })
     expect(parent.postMessage).toHaveBeenLastCalledWith({
       type: 'wangh:dsh:chat-rebound', requestId: 'pending-metadata',
@@ -1489,6 +1555,7 @@ describe('embedded conversation handshake', () => {
     expect(b.sessions.create).toHaveBeenCalledOnce()
     if (failure) created.reject(new Error('create failed'))
     else created.resolve(sid('repeated-draft'))
+    if (!failure) await commitMain(b, 'repeated-draft')
     await vi.waitFor(() => { expect(parent.postMessage).toHaveBeenCalled() })
     expect(parent.postMessage).toHaveBeenCalledWith({
       type: 'wangh:dsh:chat-rebound', requestId: 'latest-target', sessionId: 'repeated-draft',
@@ -1530,6 +1597,7 @@ describe('embedded conversation handshake', () => {
     expect(b.sessions.retain).not.toHaveBeenCalled()
     if (order === 'creation-first') generation.set({ id: 1 })
     else created.resolve(sid('parallel-draft'))
+    await commitMain(b, 'parallel-draft')
     await vi.waitFor(() => { expect(postMessage).toHaveBeenCalledWith({
       type: 'wangh:dsh:ready', sessionId: 'parallel-draft', workspaceRoot: '/workspace/chat',
     }, 'http://candidate.test') })
@@ -1568,6 +1636,10 @@ describe('embedded conversation handshake', () => {
     expect(postMessage).not.toHaveBeenCalled()
     expect(b.sessions.retain).not.toHaveBeenCalled()
     generation.set({ id: 1 })
+    b.uiWorkspace.mainRendered(sid('old-draft'))
+    await setImmediate()
+    expect(postMessage).not.toHaveBeenCalled()
+    await commitMain(b, 'new-draft')
     await vi.waitFor(() => { expect(postMessage).toHaveBeenCalled() })
     expect(postMessage.mock.calls.every(([message]) => message.sessionId === 'new-draft')).toBe(true)
     expect(b.sessions.create).toHaveBeenCalledTimes(2)
@@ -1657,6 +1729,11 @@ describe('embedded conversation handshake', () => {
     expect(b.sessions.refresh).not.toHaveBeenCalled()
     await vi.waitFor(() => { expect(b.sessions.retain).toHaveBeenCalledOnce() })
     expect(b.sessions.create).not.toHaveBeenCalled()
+    expect(postMessage).not.toHaveBeenCalled()
+    b.uiWorkspace.mainRendered(sid('another-history'))
+    await setImmediate()
+    expect(postMessage).not.toHaveBeenCalled()
+    await commitMain(b, 'embedded-history')
     expect(postMessage).toHaveBeenCalledWith(
       { type: 'wangh:dsh:runtime-state', sessionId: 'embedded-history', ready: true },
       'http://candidate.test',
@@ -1691,6 +1768,10 @@ describe('embedded conversation handshake', () => {
     vi.stubGlobal('__DSH_SESSION_ID__', 'new-history')
     generation.set({ id: 2 })
     b.sessions.list.set(sessionState([summary('old-history'), summary('new-history')]))
+    b.uiWorkspace.mainRendered(sid('old-history'))
+    await setImmediate()
+    expect(postMessage).not.toHaveBeenCalled()
+    await commitMain(b, 'new-history')
     await vi.waitFor(() => { expect(postMessage).toHaveBeenCalled() })
     expect(b.sessions.retain).toHaveBeenLastCalledWith({ kind: 'session', sessionId: sid('new-history') }, { source: 'mainView' })
     expect(b.sessions.retained[0]!.release).toHaveBeenCalledOnce()
@@ -1698,6 +1779,7 @@ describe('embedded conversation handshake', () => {
     expect(postMessage.mock.calls.every(([message]) => message.sessionId === 'new-history')).toBe(true)
     expect(b.sessions.list.listenersSnapshot()).toHaveLength(0)
     opening.resolve(b.sessions.retained[0]!.reference.binding)
+    b.uiWorkspace.mainRendered(sid('old-history'))
     await setImmediate()
     expect(postMessage.mock.calls.every(([message]) => message.sessionId === 'new-history')).toBe(true)
   })
@@ -1752,6 +1834,7 @@ describe('embedded conversation handshake', () => {
     expect(b.sessions.list.listenersSnapshot()).toHaveLength(0)
     b.sessions.list.set(sessionState([summary('embedded-history')]))
     opening.resolve(b.sessions.retained[0]!.reference.binding)
+    b.uiWorkspace.mainRendered(sid('embedded-history'))
     await setImmediate()
     expect(postMessage).not.toHaveBeenCalled()
     expect(b.sessions.retained[0]!.release).toHaveBeenCalledOnce()
@@ -1826,6 +1909,7 @@ describe('embedded conversation handshake', () => {
       configureContext: (ctx) => { ctx.provide('connection', { generation, state: new MutableSource(undefined) } as never) },
       configureSessions: (sessions) => { sessions.create.mockReturnValue(new Promise(() => {})) },
     })
+    await commitMain(b, 'embedded-history')
     await vi.waitFor(() => {
       expect(postMessage).toHaveBeenCalledWith(
         { type: 'wangh:dsh:runtime-state', sessionId: 'embedded-history', ready: true },
@@ -1886,6 +1970,7 @@ describe('embedded conversation handshake', () => {
     b.sessions.openingState = 'open'
     opened.resolve(undefined)
     created.resolve(sid('embedded-draft'))
+    await commitMain(b, 'embedded-draft')
     await vi.waitFor(() => { expect(postMessage).toHaveBeenCalled() })
     expect(b.selectPanel).toHaveBeenCalledOnce()
     expect(b.sessions.retained[0]!.release).toHaveBeenCalledOnce()
@@ -1920,6 +2005,7 @@ describe('embedded conversation handshake', () => {
         })
       },
     })
+    await commitMain(b, 'reconnected-draft')
     await vi.waitFor(() => { expect(postMessage).toHaveBeenCalled() })
     expect(b.sessions.retained[1]!.reference.binding.session.getSnapshot().openState).toBe('open')
     expect(b.sessions.create).toHaveBeenCalledOnce()
@@ -2000,6 +2086,7 @@ describe('embedded conversation handshake', () => {
         if (failure) sessions.create.mockRejectedValue(new Error('create failed'))
       },
     })
+    if (!failure) await commitMain(b, 'embedded-session')
     await vi.waitFor(() => { expect(postMessage).toHaveBeenCalled() })
     expect(b.sessions.create).toHaveBeenCalledWith({ sessionId: sid('embedded-session'), cwd: '/workspace/chat' })
     if (failure) {

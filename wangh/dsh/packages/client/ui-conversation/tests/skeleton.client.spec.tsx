@@ -375,9 +375,11 @@ function mount(
     useInput,
     inputActions,
   }
-  const props: ConversationSlotProps = { ...runtimeProps, renderSlot, renderFactorySlot }
+  const mainRendered = vi.fn()
+  const props: ConversationSlotProps = { ...runtimeProps, renderSlot, renderFactorySlot, mainRendered }
   const view = render(<ConversationMainPanel {...props} />)
   return {
+    mainRendered,
     view, store, wiring, sink, retargetWorkspace, session, conversation, slotCalls, lineageOwners, seatOwners, open,
     pickerOwner: () => pickerOwner,
     rerender: () => { view.rerender(<ConversationMainPanel {...props} />) },
@@ -683,6 +685,23 @@ describe('ConversationRoot resident composer', () => {
     const root = b.view.container.querySelector('[data-phase]')
     expect(root?.getAttribute('data-phase')).toBe('settling')
     expect(b.view.queryByTestId('hero-headline')).toBeNull()
+  })
+
+  it('confirms an opened main view only after the matching active transcript commits', () => {
+    const b = mount(sessionSnapshotOf({ blank: true, openState: 'loading' }))
+    expect(b.mainRendered).not.toHaveBeenCalled()
+    b.mainRendered.mockImplementation(() => {
+      expect(b.view.container.querySelector('[data-phase]')?.getAttribute('data-phase')).toBe('active')
+      expect(b.view.queryByTestId('hero-headline')).toBeNull()
+    })
+    act(() => { b.session.set(sessionSnapshotOf({ blank: false, openState: 'open' })) })
+    expect(b.mainRendered).toHaveBeenCalledOnce()
+  })
+
+  it('does not confirm a hero without a selected Session', () => {
+    const b = mount(sessionSnapshotOf({ blank: true }), undefined, undefined, { sessionId: undefined })
+    expect(b.view.container.querySelector('[data-phase]')?.getAttribute('data-phase')).toBe('hero')
+    expect(b.mainRendered).not.toHaveBeenCalled()
   })
 
   it('settling phase: a session the list has no row for settles conservatively', () => {

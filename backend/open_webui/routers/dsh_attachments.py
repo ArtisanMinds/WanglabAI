@@ -28,7 +28,7 @@ from open_webui.models.files import File as FileRecord, FileForm, Files
 from open_webui.utils.auth import get_verified_user
 from open_webui.utils.agent_terminal import mint_executor_route_token
 from open_webui.utils.dsh_file_attachments import (
-    committed_attachment_path, native_file_reference, retained_attachment_reference,
+    committed_attachment_path, native_file_reference, retained_attachment_reference, lookup_owned_native_attachment_refs,
 )
 from open_webui.utils.opened_file_response import OpenedFileResponse
 from open_webui.utils.upload_limits import (
@@ -130,6 +130,70 @@ async def stage_attachment(
 
     saved = await asyncio.to_thread(store)
     return {"id": saved.id, "name": saved.filename, "size": saved.meta["size"], "relative_path": relative_path}
+
+
+async def _attachment_matches(request: Request, user):
+    try:
+        value = await request.json()
+    except (TypeError, ValueError) as error:
+        raise HTTPException(400, "Invalid attachment reference") from error
+    reference = native_file_reference(value)
+    if reference is None:
+        raise HTTPException(400, "Invalid attachment reference")
+    matches = await asyncio.to_thread(lookup_owned_native_attachment_refs, str(user.id), [reference])
+    if not matches:
+        raise HTTPException(404, "Attachment not found")
+    return value, sorted(matches, key=lambda match: (match[0].created_at or 0, match[0].id), reverse=True)
+
+
+@router.post("/attachments/resolve")
+async def resolve_attachment(request: Request, user=Depends(get_verified_user)) -> dict:
+    """Resolve a sent file card to its owned original, independent of workspace renames."""
+    _, matches = await _attachment_matches(request, user)
+    record, _ = matches[0]
+    return {"id": record.id, "name": record.filename, "created_at": record.created_at}
+
+
+@router.post("/chats/{chat_id}/_wangh/attachments/resolve")
+async def resolve_workspace_attachment(request: Request, chat_id: str, user=Depends(get_verified_user)) -> dict:
+    """Follow an owned upload's current workspace destination, retaining original-preview fallback."""
+    from open_webui.routers.dsh_web import (
+        _resolve_scoped_surface_context, _current_draft_workspace_context,
+        _current_folder_file_scope, _resolved_folder_resource_path,
+        _open_scoped_workspace_download,
+    )
+
+    context = await _resolve_scoped_surface_context(request, user, chat_id)
+    value, matches = await _attachment_matches(request, user)
+    if value.get("sessionId") != context.harness_session_id:
+        raise HTTPException(409, "Session changed")
+    context = await _current_draft_workspace_context(user, context)
+    scope = await _current_folder_file_scope(user, context)
+    matches.sort(key=lambda match: (match[0].meta or {}).get("data", {}).get("native_session_id")
+                 == context.harness_session_id, reverse=True)
+    seen = set()
+    for record, _ in matches:
+        destinations = (record.meta or {}).get("data", {}).get("destinations", {})
+        for key, destination in destinations.items():
+            path = committed_attachment_path(key, destination)
+            if path is None or path in seen:
+                continue
+            seen.add(path)
+            resource = await _resolved_folder_resource_path(request, context, user, scope, path)
+            if resource is None:
+                continue
+            # The workspace copy may have been edited; identity comes from its
+            # tracked destination, never its current bytes or displayed name.
+            upstream = await _open_scoped_workspace_download(request, user, context, resource.path,
+                method="HEAD", workspace_root=resource.scope.root)
+            try:
+                if upstream.status in {200, 206}:
+                    return {"id": record.id, "path": resource.view_path}
+                if upstream.status not in {403, 404}:
+                    raise HTTPException(502, "Workspace file could not be read")
+            finally:
+                upstream.release()
+    return {"id": matches[0][0].id, "path": None}
 
 
 @router.api_route("/attachments/{attachment_id}/content", methods=["GET", "HEAD"])

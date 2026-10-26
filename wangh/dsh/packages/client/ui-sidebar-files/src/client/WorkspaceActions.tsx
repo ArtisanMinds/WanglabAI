@@ -9,6 +9,7 @@ import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
 import type { WorkspaceOperations } from './workspace-ops.ts'
 import { useUploadQueue } from './useUploadQueue.ts'
 import { UploadProgressList } from './UploadProgressList.tsx'
+import { TrashConfirmation } from './TrashConfirmation.tsx'
 import css from './WorkspaceActions.module.css'
 
 /** One file-tree gesture, carrying its path and menu anchor. */
@@ -114,15 +115,19 @@ export function WorkspaceActions({ root, operations, scope, selected, onDismiss,
       <UploadProgressList rows={queue.rows} retry={queue.retry} remove={queue.remove} t={t} />
     </div>
     {error !== undefined && edit === undefined && <span className={css.error} role="alert">{error}</span>}
-    <Modal open={edit !== undefined} title={t(edit?.action === 'mkdir' ? 'file.newFolder' : edit?.action === 'trash' ? 'file.trash' : 'file.rename')}
+    <TrashConfirmation open={edit?.action === 'trash'} busy={busy}
+      description={t('file.trashConfirm', { name: edit?.name ?? '' })}
+      onClose={() => { setEdit(undefined) }} onConfirm={() => { void save() }} t={t}>
+      {error !== undefined && <p className={css.error} role="alert">{error}</p>}
+    </TrashConfirmation>
+    <Modal open={edit !== undefined && edit.action !== 'trash'} title={t(edit?.action === 'mkdir' ? 'file.newFolder' : 'file.rename')}
       closeLabel={t('file.cancel')} onClose={() => { if (!busy) setEdit(undefined) }} footer={<>
         <Button variant="outline" disabled={busy} onClick={() => { setEdit(undefined) }}>{t('file.cancel')}</Button>
         <Button variant="primary" disabled={busy} onClick={() => { void save() }}>{t('file.confirm')}</Button>
       </>}>
-      {edit?.action === 'trash' ? <p>{t('file.trashConfirm', { name: edit.name })}</p>
-        : <Input data-modal-autofocus aria-label={t('file.name')} value={edit?.name ?? ''} disabled={busy}
+      <Input data-modal-autofocus aria-label={t('file.name')} value={edit?.name ?? ''} disabled={busy}
           onChange={event => { if (edit) setEdit({ ...edit, name: event.currentTarget.value }) }}
-          onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); void save() } }} />}
+          onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); void save() } }} />
       {error !== undefined && <p className={css.error} role="alert">{error}</p>}
     </Modal>
   </>

@@ -30,7 +30,7 @@ const mocks = {
  '$lib/apis/folders': `import {get} from 'svelte/store';import {folders} from '$lib/stores';export const getFolders=async()=>get(folders),createNewFolder=async()=>null,deleteFolderById=async()=>null,updateFolderIsExpandedById=async()=>null,updateFolderById=async()=>null,getFolderById=async()=>null;`,
  '$lib/apis/configs': 'export const getBanners=async()=>[],hasLoadedBanners=()=>false,markBannersLoaded=()=>{};',
  '$app/stores': `import {writable} from 'svelte/store'; export const page=writable({url:new URL('https://surface.invalid/')});`,
- '$app/navigation': `import {page} from '$app/stores'; export const goto=async url=>{const next=new URL(url,window.origin);if(window.chatComponent)window.chatComponent.$set({chatIdProp:next.pathname.startsWith('/c/')?decodeURIComponent(next.pathname.slice(3)):''});page.set({url:next});};`,
+ '$app/navigation': `import {page} from '$app/stores'; export const goto=async url=>{(window.routeChanges??=[]).push(url);const next=new URL(url,window.origin);if(window.chatComponent)window.chatComponent.$set({chatIdProp:next.pathname.startsWith('/c/')?decodeURIComponent(next.pathname.slice(3)):''});page.set({url:next});};`,
  'svelte-sonner': 'export const toast={error(){}};'
 };
 // Compile the real Svelte surface; unrelated modals and host services stay inert.
@@ -55,6 +55,7 @@ try {
  const errors=[]; page.on('pageerror',e=>errors.push(e.message));
  await page.route('**/*',route=>route.fulfill({status:200,contentType:'text/html',body:'<!doctype html><html><body></body></html>'}));
  await page.goto('https://surface.invalid/');
+ await page.addStyleTag({content:'.invisible { visibility: hidden; }'});
  await page.addScriptTag({content:bundle.outputFiles[0].text});
  const before=await page.evaluate(async()=>{
   const {Surface,tick,writable}=window.testSurface;
@@ -250,14 +251,61 @@ try {
   requests[3].resolve();await settle();
   const admissionRetiresBind=requests[3].signal.aborted&&get(stores.chatId)===id&&sessionStorage.getItem(homeKey)===null&&sent.filter(message=>message.type==='wangh:dsh:chat-rebind').length===beforeAdmission;
   await choose('folder-c');await settle();
-  const historyKeepsNewDraftSemantics=requests.length===4&&get(stores.chatId)===''&&sessionStorage.getItem(homeKey)!==id&&sessionStorage.getItem(homeKey)?.startsWith('draft-');
+  const historyKeepsConversation=requests.length===4&&get(stores.chatId)===id&&sessionStorage.getItem(homeKey)===null;
   const noReload=frame===document.querySelector('iframe')&&source===frame.getAttribute('src');
   window.fetch=fetch;window.chatComponent.$destroy();delete window.chatComponent;
-  return {serial,stableDraft,oneRebind,errorPreservesDraft,resident,preserved,admissionRetiresBind,historyKeepsNewDraftSemantics,noReload};
+  return {serial,stableDraft,oneRebind,errorPreservesDraft,resident,preserved,admissionRetiresBind,historyKeepsConversation,noReload};
  });
  for(const [scenario,passed] of Object.entries(chat))assert.equal(passed,true,`chat folder lifecycle: ${scenario}`);
  assert.deepEqual(errors,[]);
  console.log('PASS: real Chat folder selection serial/latest/draft identity, error recovery, prompt admission boundary, preserved history behavior');
+
+ await page.evaluate(async()=>{
+  const {Chat,tick,writable}=window.testSurface;
+  window.historyOpenRequests=0;
+  window.openNativeChatFixture=async(_token,id)=>({id,title:'Edited conversation',chat:{models:['test-model']},workspace:{chatId:id,sessionId:'edit-source',root:'/edit-workspace',projectId:null,folderId:null,locked:true,chatPath:`/c/${id}`,folders:[]}});
+  window.chatComponent=new Chat({target:document.body,props:{chatIdProp:'edited-chat'},context:new Map([['i18n',writable({t:x=>x,language:'en'})]])});
+  for(let i=0;i<5;i++){await Promise.resolve();await tick();}
+  window.editFrame=document.querySelector('iframe');
+ });
+ await page.waitForFunction(()=>window.editFrame.contentDocument?.readyState==='complete');
+ const edit=await page.evaluate(async()=>{
+  const {tick,get,stores}=window.testSurface;
+  const frame=window.editFrame,source=frame.getAttribute('src'),resident=frame.contentWindow;
+  const settle=async()=>{for(let i=0;i<5;i++){await Promise.resolve();await tick();}};
+  const post=(type,sessionId,extra={})=>window.dispatchEvent(new MessageEvent('message',{origin:window.origin,source:resident,data:{type,sessionId,...extra}}));
+  post('wangh:dsh:runtime-state','edit-source',{ready:true});
+  post('wangh:dsh:ready','edit-source',{workspaceRoot:'/edit-workspace'});await settle();
+  const files=resident.files=[new File(['keep'],'unsent.txt')];
+  const sent=[];resident.postMessage=message=>sent.push(message);
+  const fetch=window.fetch;let workspaceGets=0;
+  window.fetch=(...args)=>{if(String(args[0]).includes('/_wangh/workspace'))workspaceGets++;return fetch(...args);};
+  window.routeChanges=[];
+  const binding={chatId:'edited-chat',sessionId:'edit-replacement',root:'/edit-workspace',projectId:null,folderId:null,locked:true,chatPath:'/c/edited-chat',folders:[]};
+  window.dispatchEvent(new CustomEvent('wangh:workspace-bound',{detail:binding}));await settle();
+  const request=sent.filter(message=>message.type==='wangh:dsh:chat-rebind').at(-1);
+  // The native controller clears its main selection while reconnecting the replacement.
+  frame.contentDocument.body.innerHTML='<div data-native-home>Home</div>';
+  const homeCovered=getComputedStyle(frame).visibility==='hidden'&&frame.inert&&Boolean(document.querySelector('.surface-progress'));
+  post('wangh:dsh:runtime-state','edit-replacement',{ready:true});
+  post('wangh:dsh:prompt-accepted','edit-source');
+  post('wangh:dsh:prompt-accepted','edit-replacement');
+  post('wangh:dsh:chat-rebound','edit-source',{requestId:request.requestId,workspaceRoot:'/edit-workspace'});await settle();
+  const waitsForReplacement=getComputedStyle(frame).visibility==='hidden'&&document.querySelector('[data-dsh-surface]').getAttribute('aria-busy')==='true';
+  post('wangh:dsh:model-selected','edit-replacement',{modelId:'current-edit-model'});await settle();
+  frame.contentDocument.body.innerHTML='<div data-edited-message>Revised prompt</div>';
+  post('wangh:dsh:chat-rebound','edit-replacement',{requestId:request.requestId,workspaceRoot:'/edit-workspace'});await settle();
+  post('wangh:dsh:prompt-accepted','edit-replacement');await settle();
+  const ready=getComputedStyle(frame).visibility==='visible'&&!frame.inert&&!document.querySelector('.surface-progress')&&document.querySelector('[data-dsh-surface]').getAttribute('aria-busy')==='false';
+  const result={homeCovered,waitsForReplacement,ready,resident:frame===document.querySelector('iframe')&&resident===frame.contentWindow&&source===frame.getAttribute('src'),
+   retainedAttachments:resident.files===files,unchangedConversation:get(stores.chatId)==='edited-chat',noNavigation:window.routeChanges.length===0,
+   oneHistoryOpen:window.historyOpenRequests===1,oneRebind:sent.filter(message=>message.type==='wangh:dsh:chat-rebind').length===1,noWorkspaceFetch:workspaceGets===0,
+   currentModel:JSON.parse(sessionStorage.selectedModels)[0]==='current-edit-model'};
+  window.fetch=fetch;window.chatComponent.$destroy();delete window.chatComponent;return result;
+ });
+ for(const [scenario,passed] of Object.entries(edit))assert.equal(passed,true,`edited conversation lifecycle: ${scenario}`);
+ assert.deepEqual(errors,[]);
+ console.log('PASS: edited conversation hides native home until replacement ACK, ignores stale messages, retains frame/files, no route change or extra request');
 
  await page.evaluate(async()=>{
   const {Chat,tick,writable,stores}=window.testSurface;

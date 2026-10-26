@@ -40,6 +40,6 @@
 - button "Add files or run commands"
 - 'button "Access mode, current: Custom"': Custom
 - button "Send message" [disabled]
-- button "2 turns 2 steps · {{throughput}} tok/s": 2 turns 2 steps{{throughput}} tok/s
-- button "15.7K tok · Cache hit 99%": 15.7K tokCache hit 99%
+- button "2 turns 2 steps · {{throughput}} toks/s": 2 turns 2 steps{{throughput}} toks/s
+- button "15.7K toks · Cache hit 99%": 15.7K tokCache hit 99%
 - button "6% of context used": 6%
