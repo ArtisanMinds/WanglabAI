@@ -6,6 +6,7 @@
 	import { compressImage } from '$lib/utils';
 	import { normalizeTextScale, setTextScale } from '$lib/utils/text-scale';
 	import { normalizePastedTextLimit, PASTED_TEXT_LIMIT_OPTIONS } from '$lib/utils/pastedText';
+	import { normalizeTranscriptView, TRANSCRIPT_VIEW_MODES } from '$lib/utils/dshSurface';
 	import Switch from '$lib/components/common/Switch.svelte';
 	import IconButton from '$lib/components/common/IconButton.svelte';
 	import SegmentedControl from '$lib/components/common/SegmentedControl.svelte';
@@ -50,6 +51,19 @@
 			default: true
 		}
 	] as const;
+	const TRANSCRIPT_VIEW_LABELS = {
+		compact: 'Concise',
+		standard: 'Standard',
+		detailed: 'Detailed'
+	} as const;
+	const TRANSCRIPT_VIEW_DESCRIPTIONS = {
+		compact:
+			'Completed turns fold their process. Running steps show only their names, without commands, paths or reasoning previews.',
+		standard:
+			'Completed turns fold their process. Running steps show the current command, path or search, and folded reasoning previews its first line.',
+		detailed:
+			'Like Standard, but the current turn lists every step; only earlier turns group their steps.'
+	} as const;
 	const disclosureOptions = [
 		{ key: 'collapseCodeBlocks', label: 'Code blocks', description: undefined, expanded: false },
 		{
@@ -271,15 +285,15 @@
 					<SettingLabel
 						id="transcript-view-label"
 						label={$i18n.t('Conversation display')}
-						description={$i18n.t('Control the process details shown for completed turns.')}
+						description={$i18n.t(TRANSCRIPT_VIEW_DESCRIPTIONS[normalizeTranscriptView($settings.transcriptView)])}
 					/>
 					<SegmentedControl labelledby="transcript-view-label">
-						{#each ['normal', 'compact'] as mode}
+						{#each TRANSCRIPT_VIEW_MODES as mode}
 							<button
 								type="button"
-								aria-pressed={($settings.transcriptView ?? 'normal') === mode}
+								aria-pressed={normalizeTranscriptView($settings.transcriptView) === mode}
 								on:click={() => saveSettings({ transcriptView: mode })}
-								>{$i18n.t(mode === 'normal' ? 'Normal' : 'Compact')}</button
+								>{$i18n.t(TRANSCRIPT_VIEW_LABELS[mode])}</button
 							>
 						{/each}
 					</SegmentedControl>

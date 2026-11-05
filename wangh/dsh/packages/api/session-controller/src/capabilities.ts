@@ -8,6 +8,7 @@ import type {} from '@deepseek-ai/dsh-agent-preset-registry'
 import type { ProjectionDefinition } from '@deepseek-ai/dsh-session-projection'
 import { RemoteError } from '@deepseek-ai/dsh-typert-protocol'
 import { z } from 'zod'
+import { IMAGE_GENERATION_SKILL } from './image-tool.ts'
 import type { SessionToolChoice, SessionSelectToolsRequest } from './types.ts'
 
 const CORE = new Set(['bash', 'pwsh', 'read', 'read_image', 'write', 'edit', 'str_replace_editor', 'glob', 'grep', 'web_fetch'])
@@ -53,6 +54,7 @@ export class SessionCapabilities {
   private readonly owned = new WeakSet<Agent>()
   private readonly toolRestrictions = new WeakMap<Agent, () => void>()
   private readonly skillRestrictions = new WeakMap<Agent, () => void>()
+  private readonly imageSkillDenials = new WeakMap<Agent, () => void>()
 
   /** @param ctx - official Session Controller context. */
   constructor(private readonly ctx: Context) {
@@ -101,8 +103,10 @@ export class SessionCapabilities {
       agent.ctx.effect(() => () => {
         this.toolRestrictions.get(agent)?.()
         this.skillRestrictions.get(agent)?.()
+        this.imageSkillDenials.get(agent)?.()
         this.toolRestrictions.delete(agent)
         this.skillRestrictions.delete(agent)
+        this.imageSkillDenials.delete(agent)
       }, 'session-controller: capability choices')
     }
     const tools = agent.ctx.get('tools')
@@ -123,6 +127,7 @@ export class SessionCapabilities {
       if (skills === undefined) throw new Error('Session skill selection has no skill registry')
       this.replaceSkills(agent, skillSelection.skills, false)
     }
+    this.syncImageSkill(agent)
   }
 
   /**
@@ -162,6 +167,7 @@ export class SessionCapabilities {
       const selected = catalog.filter(tool => (tool.required || requested.has(tool.name))
         && (!DELEGATION.has(tool.name) || consent)).map(tool => tool.name)
       this.replaceTools(agent, selected, true)
+      this.syncImageSkill(agent)
       await this.ctx.sessions.flush(agent.session)
       return selected
     })
@@ -200,13 +206,23 @@ export class SessionCapabilities {
     this.toolRestrictions.set(agent, dispose)
   }
 
+  /** Hide the bundled image skill whenever this Agent's image tool is disabled. */
+  private syncImageSkill(agent: Agent): void {
+    this.imageSkillDenials.get(agent)?.()
+    this.imageSkillDenials.delete(agent)
+    const registry = this.skillRegistry(agent)
+    if (registry === undefined || this.listTools(agent).some(tool => tool.name === 'generate_image' && tool.enabled)) return
+    this.imageSkillDenials.set(agent, registry.restrict({ deny: [IMAGE_GENERATION_SKILL] }, agent.ctx))
+  }
+
   private skillRegistry(agent: Agent): Context['skills'] | undefined {
     return this.ctx.get('agentPresets')?.serviceFor(agent, 'skills') ?? agent.ctx.get('skills')
   }
   private replaceSkills(agent: Agent, selected: string[], record: boolean): void {
     const registry = this.skillRegistry(agent)
     if (registry === undefined) throw new Error('Session has no skill registry')
-    const dispose = registry.restrict({ allow: selected }, agent.ctx)
+    // The image skill is not user-selectable; syncImageSkill gates it on the image tool.
+    const dispose = registry.restrict({ allow: [...selected, IMAGE_GENERATION_SKILL] }, agent.ctx)
     try { if (record) agent.session.append('skill/selection', { skills: selected, source: 'user' }) }
     catch (error) { dispose(); throw error }
     this.skillRestrictions.get(agent)?.()

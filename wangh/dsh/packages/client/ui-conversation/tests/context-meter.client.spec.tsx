@@ -165,19 +165,19 @@ describe('ContextMeter', () => {
     fireEvent.click(view.getByRole('button', { name: '上下文已用 30%' }))
     expect(view.getByRole('dialog').getAttribute('data-tone')).toBe('normal')
     expect(view.getByRole('dialog').textContent).toContain('~300K / 1M')
-    expect(view.getByRole('dialog').textContent).toContain('剩余容量~700K tokens')
-    expect(view.getByRole('dialog').textContent).toContain('tokens')
+    expect(view.getByRole('dialog').textContent).toContain('剩余容量~700K toks')
+    expect(view.getByRole('dialog').textContent).toContain('toks')
 
     values = { ...values, contextPressure: { projectedTokens: 22_000, contextWindow: 128_000 } }
     view.rerender(<ContextMeter useProjection={useProjection} t={t} />)
     expect(view.getByRole('button', { name: '上下文已用 17%' })).toBeTruthy()
     expect(view.getByRole('dialog').textContent).toContain('~22K / 128K')
-    expect(view.getByRole('dialog').textContent).toContain('剩余容量~106K tokens')
+    expect(view.getByRole('dialog').textContent).toContain('剩余容量~106K toks')
   })
 
   it.each([
-    [t, '上下文已用 76%', '剩余容量~62K tokens', '最近完成的压缩', '减少~172K tokens'],
-    [tEn, '76% of context used', 'Remaining capacity~62K tokens', 'Last completed compaction', 'Reduced by~172K tokens'],
+    [t, '上下文已用 76%', '剩余容量~62K toks', '最近完成的压缩', '减少~172K toks'],
+    [tEn, '76% of context used', 'Remaining capacity~62K toks', 'Last completed compaction', 'Reduced by~172K toks'],
   ])('updates remaining space and the last successful compaction while open (%s)', (translate, name, remaining, title, saved) => {
     let values: Record<string, unknown> = { contextPressure: { projectedTokens: 194_000, contextWindow: 256_000 } }
     const useProjection: ContextMeterProps['useProjection'] = (key: string) => values[key]
@@ -205,9 +205,9 @@ describe('ContextMeter', () => {
       lastCompaction: { beforeTokens: 1_000, afterTokens: 1_500 },
     } })
     fireEvent.click(view.getByRole('button', { name: '上下文已用 100%' }))
-    expect(view.getByRole('dialog').textContent).toContain('剩余容量~0 tokens')
+    expect(view.getByRole('dialog').textContent).toContain('剩余容量~0 toks')
     const result = view.getByRole('region', { name: '最近完成的压缩' })
-    expect(result.textContent).toContain('增加~500 tokens')
+    expect(result.textContent).toContain('增加~500 toks')
     expect(result.textContent).not.toContain('减少')
   })
 

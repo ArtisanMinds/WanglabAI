@@ -3,19 +3,24 @@ import { parse } from '@unified-latex/unified-latex-util-parse'
 import { unifiedLatexToMdast } from '@unified-latex/unified-latex-to-mdast'
 import { htmlLike } from '@unified-latex/unified-latex-util-html-like'
 import { toString } from 'hast-util-to-string'
-import type { Root } from 'mdast'
+import type { Root, RootContent } from 'mdast'
+import { gfmToMarkdown } from 'mdast-util-gfm'
 import { mathToMarkdown } from 'mdast-util-math'
 import { toMarkdown } from 'mdast-util-to-markdown'
 import { unified } from 'unified'
+import { expandLatexDefinitions } from './latex-macros.ts'
+import { resolveLatexReferences } from './latex-references.ts'
 
 /**
  * Convert document fragments through unified-latex, preserving inline and display math.
+ * User macro definitions are expanded first; citations, cross-references,
+ * captions, footnotes, bibliographies, and tables become numbered Markdown.
  * @param source - Bounded, completed LaTeX source.
  * @returns Markdown consumed by the shared message renderer.
  * @throws When parsing fails or conversion produces no previewable content.
  */
 export function latexPreviewMarkdown(source: string): string {
-  const tree = parse(source)
+  const tree = parse(expandLatexDefinitions(source))
   const document = tree.content.find(node => node.type === 'environment' && node.env === 'document')
   const body = document?.type === 'environment' ? document.content : tree.content
   const title = [...tree.content, ...body].find(node => node.type === 'macro' && node.content === 'title')
@@ -23,6 +28,9 @@ export function latexPreviewMarkdown(source: string): string {
     ? structuredClone(title.args?.find(arg => arg.openMark === '{')?.content ?? [])
     : []
   const hasMakeTitle = body.some(node => node.type === 'macro' && node.content === 'maketitle')
+  const resolved = resolveLatexReferences(body, /[㐀-鿿]|\\usepackage(?:\[[^\]]*\])?\{(?:ctex|xeCJK)\}/.test(source))
+  if (document?.type === 'environment') document.content = resolved
+  else tree.content = resolved
   const processor = unified().use(unifiedLatexToMdast, {
     macroReplacements: {
       // The library prints unknown macro arguments verbatim, including its internal
@@ -49,8 +57,26 @@ export function latexPreviewMarkdown(source: string): string {
   })
   // unified-latex 1.8 mixes unist 2 and MDAST 4 types; runSync's declared
   // result retains the input type even though this plugin returns MDAST.
-  const converted: object = processor.runSync(tree)
-  const markdown = toMarkdown(converted as Root, { extensions: [mathToMarkdown()] })
+  const converted = processor.runSync(tree) as object as Root
+  dropEmptyTableRows(converted)
+  const markdown = toMarkdown(converted, { extensions: [mathToMarkdown(), gfmToMarkdown()] })
   if (!markdown.trim()) throw new Error('Empty LaTeX preview')
   return markdown
+}
+
+/** Tabular rules and trailing row breaks convert to blank rows; the first content row is the header. */
+function dropEmptyTableRows(node: Root | RootContent): void {
+  if (!('children' in node)) return
+  for (const child of node.children) {
+    if (child.type === 'table') {
+      const rows = child.children.filter(row => row.children.some(cell => toMarkdownText(cell).trim() !== ''))
+      if (rows.length > 0) child.children = rows
+    }
+    dropEmptyTableRows(child)
+  }
+}
+
+function toMarkdownText(node: RootContent): string {
+  if ('value' in node && typeof node.value === 'string') return node.value
+  return 'children' in node ? node.children.map(child => toMarkdownText(child)).join('') : ''
 }

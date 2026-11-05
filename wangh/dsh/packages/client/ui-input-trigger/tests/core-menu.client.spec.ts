@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { MenuState, TriggerHit } from '../src/core/contract.ts'
-import { exactMatch, MENU_CLOSED, menuReduce, seedGroups } from '../src/core/menu.ts'
+import { activeTab, exactMatch, MENU_CLOSED, menuReduce, menuTabs, seedGroups } from '../src/core/menu.ts'
 
 const hit = (query = ''): TriggerHit => ({
   trigger: '/',
@@ -245,5 +245,35 @@ describe('exactMatch', () => {
     expect(exactMatch(groups, 'command', 'goa')).toBeNull()
     expect(exactMatch(groups, 'skill', 'commit')).toBeNull()
     expect(exactMatch(groups, 'ghost', 'goal')).toBeNull()
+  })
+})
+
+describe('menuReduce tabs', () => {
+  const settle = (s: MenuState, items: MenuState['groups'][number]['items']): MenuState =>
+    menuReduce(s, { type: 'source-settled', generation: s.generation, source: 'reference', items })
+
+  it('exposes tabs only for two or more distinct values', () => {
+    let s = settle(open(['reference']), [{ name: 'a', tab: 'files' }])
+    expect(menuTabs(s.groups)).toEqual([])
+    expect(activeTab(s)).toBeUndefined()
+    s = settle(menuReduce(s, { type: 'hit', hit: hit('x') }), [{ name: 'a', tab: 'files' }, { name: 'c', tab: 'chats' }])
+    expect(menuTabs(s.groups)).toEqual(['files', 'chats'])
+    expect(activeTab(s)).toBe('files')
+  })
+
+  it('switches tabs, keeps the choice across refinement, and ignores unknown tabs', () => {
+    let s = settle(open(['reference']), [{ name: 'a', tab: 'files' }, { name: 'c', tab: 'chats' }])
+    s = menuReduce(s, { type: 'tab', tab: 'chats' })
+    expect(s.highlight).toEqual({ source: 'reference', index: 1 })
+    expect(menuReduce(s, { type: 'tab', tab: 'ghost' })).toBe(s)
+    expect(menuReduce(s, { type: 'tab', tab: 'chats' })).toBe(s)
+    s = settle(menuReduce(s, { type: 'hit', hit: hit('c') }), [{ name: 'a2', tab: 'files' }, { name: 'c2', tab: 'chats' }])
+    expect(activeTab(s)).toBe('chats')
+    expect(s.highlight).toEqual({ source: 'reference', index: 1 })
+    // A refinement that leaves one kind lists it without tabs.
+    s = settle(menuReduce(s, { type: 'hit', hit: hit('a') }), [{ name: 'a3', tab: 'files' }])
+    expect(activeTab(s)).toBeUndefined()
+    expect(s.highlight).toEqual({ source: 'reference', index: 0 })
+    expect(menuReduce(s, { type: 'close' }).tab).toBeUndefined()
   })
 })

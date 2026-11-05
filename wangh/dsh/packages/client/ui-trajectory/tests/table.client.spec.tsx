@@ -213,7 +213,7 @@ describe('TrajectoryTable', () => {
     render(<TrajectoryTable turns={TURNS} {...FOLD_PROPS} />)
     fireEvent.click(screen.getByRole('row', { name: /ASSISTANT/ }))
 
-    expect(screen.getByText('tokens')).toBeTruthy()
+    expect(screen.getByText('toks')).toBeTruthy()
     expect(screen.getByText('20 toks')).toBeTruthy()
     expect(screen.getByText('Reasoning')).toBeTruthy()
     expect(screen.getByText('5 toks')).toBeTruthy()

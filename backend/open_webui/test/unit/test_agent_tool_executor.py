@@ -2,7 +2,7 @@ import asyncio
 import os
 import time
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 from fastapi import HTTPException
@@ -154,6 +154,36 @@ def test_image_tool_retry_reuses_image_and_download_without_a_second_generation(
     assert "?download=true" in first["result"]["content"]
     image_executor.execute.assert_awaited_once()
     assert image_executor.run.model_id == "model-1"
+
+
+def test_image_tool_returns_model_bytes_without_storing_them_in_the_receipt(image_executor, monkeypatch):
+    from open_webui.routers import agents
+
+    image_executor.execute.return_value = {
+        "model": "gpt-image-2.5-flare", "content": "![Image](/api/v1/files/image-a/content)",
+        "images": [{"id": "image-a", "url": "/api/v1/files/image-a/content"}],
+    }
+    reader = Mock(return_value=[{"id": "image-a", "media_type": "image/png", "data": "cG5n"}])
+    monkeypatch.setattr(agents, "generated_image_data", reader)
+    form = _form(name="generate_image", tool_id="builtin:generate_image", arguments={"prompt": "A tree"})
+    first = asyncio.run(agent_runtime.execute_harness_tool(_request(), form, authorization="Bearer runtime-token"))
+    second = asyncio.run(agent_runtime.execute_harness_tool(_request(), form, authorization="Bearer runtime-token"))
+    assert first == second
+    assert first["result"]["image_data"] == reader.return_value
+    assert reader.call_count == 2
+    receipt = image_executor.receipts["tool-executor:call-1:settled"].data
+    assert "image_data" not in receipt["result"]
+    image_executor.execute.assert_awaited_once()
+
+
+def test_image_tool_failure_reports_and_replays_its_reason(image_executor):
+    image_executor.execute.side_effect = HTTPException(402, detail="Insufficient credit")
+    form = _form(name="generate_image", tool_id="builtin:generate_image", arguments={"prompt": "A tree"})
+    for _ in range(2):
+        with pytest.raises(HTTPException) as failed:
+            asyncio.run(agent_runtime.execute_harness_tool(_request(), form, authorization="Bearer runtime-token"))
+        assert (failed.value.status_code, failed.value.detail) == (422, "Insufficient credit")
+    image_executor.execute.assert_awaited_once()
 
 
 def test_image_tool_does_not_resubmit_after_losing_an_inflight_result(image_executor):

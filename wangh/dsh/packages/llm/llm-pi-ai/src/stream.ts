@@ -150,8 +150,11 @@ export function mapStopReason(message: AssistantMessage, contextWindow?: number)
  * @param callerSignal - caller cancellation state; an aborted caller makes any
  *   in-band terminal error an aborted finish.
  * @param requestedModel - request model identity recorded for durable replay.
- * @returns the harness chunks, ending with `usage` then `finish`; throws
- *   `LlmError` (`STREAM_CLOSED`) if the source ends without a terminal event.
+ * @returns the harness chunks, ending with `usage` then `finish`. A tool-call
+ *   ID repeated by the provider yields one block; identical repeats are
+ *   dropped from chunks and replay metadata. Throws `LlmError`
+ *   (`INVALID_RESPONSE`) when a repeated ID carries different content, and
+ *   (`STREAM_CLOSED`) if the source ends without a terminal event.
  */
 export async function* toStreamChunks(
   events: AsyncIterable<AssistantMessageEvent>,
@@ -160,9 +163,20 @@ export async function* toStreamChunks(
   requestedModel?: string,
   replayIdentity?: string,
 ): AsyncGenerator<StreamChunk> {
-  // pi-ai contentIndex ↔ our block index map 1:1 (both count blocks from 0
-  // in stream order), but we track ids per index for tool calls.
+  // Compatible Responses gateways can repeat an item or change its output_index
+  // on completion. One tool ID must still advertise exactly one executable call.
   const toolIds = new Map<number, { id: string; name: string }>()
+  const toolIndexes = new Map<number, number>()
+  const firstToolIndexes = new Map<string, number>()
+  const completedTools = new Map<string, { name: string; arguments: string }>()
+  const toolIndex = (index: number, id: string): number => {
+    const known = toolIndexes.get(index)
+    if (known !== undefined) return known
+    const first = id.length === 0 ? index : firstToolIndexes.get(id) ?? index
+    toolIndexes.set(index, first)
+    if (id.length > 0) firstToolIndexes.set(id, first)
+    return first
+  }
 
   for await (const event of events) {
     switch (event.type) {
@@ -192,40 +206,54 @@ export async function* toStreamChunks(
         const id = partial?.type === 'toolCall' ? partial.id : ''
         const name = partial?.type === 'toolCall' ? partial.name : ''
         toolIds.set(event.contentIndex, { id, name })
-        yield { type: 'block-start', index: event.contentIndex, blockType: 'tool-call' }
+        const index = toolIndex(event.contentIndex, id)
+        if (index === event.contentIndex) yield { type: 'block-start', index, blockType: 'tool-call' }
         break
       }
       case 'toolcall_delta': {
         const known = toolIds.get(event.contentIndex)
         yield {
           type: 'tool-call-delta',
-          index: event.contentIndex,
+          index: toolIndexes.get(event.contentIndex) ?? event.contentIndex,
           id: brandString<ToolCallId>(known?.id ?? ''),
           ...known?.name !== undefined && known.name.length > 0 ? { name: known.name } : {},
           argumentsDelta: event.delta,
         }
         break
       }
-      case 'toolcall_end':
+      case 'toolcall_end': {
+        const { id, name } = event.toolCall
+        const args = event.toolCall.argumentsError ?? JSON.stringify(event.toolCall.arguments)
+        const completed = completedTools.get(id)
+        if (completed !== undefined) {
+          if (completed.name !== name || completed.arguments !== args) {
+            throw new LlmError(`pi-ai repeated tool call "${id}" with different content`, 'INVALID_RESPONSE')
+          }
+          break
+        }
+        completedTools.set(id, { name, arguments: args })
         yield {
           type: 'block-end',
-          index: event.contentIndex,
+          index: toolIndex(event.contentIndex, id),
           block: {
             type: 'tool-call',
-            id: brandString<ToolCallId>(event.toolCall.id),
-            name: event.toolCall.name,
+            id: brandString<ToolCallId>(id),
+            name,
             // Error text includes the complete received arguments and remains
             // invalid JSON, so Harness tool validation cannot execute `{}`.
-            arguments: event.toolCall.argumentsError ?? JSON.stringify(event.toolCall.arguments),
+            arguments: args,
           },
         }
         break
+      }
       case 'done':
         yield { type: 'usage', usage: mapUsage(event.message.usage) }
         yield {
           type: 'finish',
           reason: mapStopReason(event.message, contextWindow),
-          replayState: toPiReplayState(event.message, requestedModel, replayIdentity),
+          replayState: toPiReplayState({ ...event.message,
+            content: event.message.content.filter((_, index) => (toolIndexes.get(index) ?? index) === index),
+          }, requestedModel, replayIdentity),
         }
         return
       case 'error':

@@ -112,13 +112,13 @@ kind: "package-reference"
 ##### Ask 策略贡献
 
 ```markdown
-Approval policy: ask. Operations that require approval may ask through the configured answerers; without an available answerer, the request fails closed.
+Approvals: ask when required. An operation may request confirmation through the configured interface; without an available confirmation channel, it is rejected.
 ```
 
 ##### Never 策略贡献
 
 ```markdown
-Approval prompts are disabled in this session: actions that require approval are rejected automatically — do not request sandbox escalation (do not set `sandbox_permissions`).
+Approvals: disabled for this session. Operations that require approval are rejected automatically; use only the capabilities currently available.
 ```
 
 #### Token 影响

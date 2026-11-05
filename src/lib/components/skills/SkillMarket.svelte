@@ -4,7 +4,7 @@
 	import type { i18n as I18n } from 'i18next';
 	import type { Writable } from 'svelte/store';
 	import { pendingSkillDraft, selectedFolder, user } from '$lib/stores';
-	import { MARKET_SKILLS } from '$lib/utils/skill-market';
+	import { MARKET_CATEGORIES, MARKET_SKILLS, searchMarketSkills } from '$lib/utils/skill-market';
 	import {
 		getAgentModes,
 		setDefaultModeCapability,
@@ -67,6 +67,9 @@
 	let error = '';
 	let query = '';
 	let requestId = '';
+	let useTimer: ReturnType<typeof setTimeout> | undefined;
+	// The composer answers within moments; a missing answer must not leave the market busy.
+	const USE_TIMEOUT_MS = 30_000;
 	let capabilityDefaults: ModeCapabilityDefaults | null = null;
 	let capabilityLoading = false;
 	let capabilitySaving = new Set<string>();
@@ -230,16 +233,16 @@
 		}
 	}
 
-	$: skills = MARKET_SKILLS.filter((skill) =>
-		[
-			$i18n.t(skill.name),
-			$i18n.t(skill.description),
-			...skill.examples.map((example) => $i18n.t(example.title))
-		]
-			.join(' ')
-			.toLocaleLowerCase()
-			.includes(query.trim().toLocaleLowerCase())
-	);
+	$: searching = query.trim() !== '';
+	$: skills = searching
+		? searchMarketSkills(query, (key) => $i18n.t(key))
+		: MARKET_CATEGORIES.flatMap(({ id }) => MARKET_SKILLS.filter((skill) => skill.category === id));
+	$: sections = searching
+		? [{ id: 'results', label: '', skills }]
+		: MARKET_CATEGORIES.map((category) => ({
+				...category,
+				skills: skills.filter((skill) => skill.category === category.id)
+			}));
 	$: selected = skills.find((skill) => skill.id === selectedId) ?? skills[0];
 	$: busy = invoking !== '';
 
@@ -252,8 +255,15 @@
 
 	async function useSkill(id: string, prompt = '') {
 		if (busy) return;
-		requestId = crypto.randomUUID();
+		const current = crypto.randomUUID();
+		requestId = current;
 		invoking = id;
+		clearTimeout(useTimer);
+		useTimer = setTimeout(() => {
+			if (requestId !== current || invoking === '') return;
+			invoking = '';
+			error = $i18n.t('The composer is unavailable. Try again shortly.');
+		}, USE_TIMEOUT_MS);
 		error = '';
 		const detail = { skillId: id, prompt, requestId, folder: $selectedFolder };
 		try {
@@ -273,6 +283,7 @@
 		const onUseResult = (event: Event) => {
 			const result = (event as CustomEvent).detail;
 			if (result.requestId !== requestId) return;
+			clearTimeout(useTimer);
 			invoking = '';
 			if (result.ok) {
 				show = false;
@@ -281,6 +292,7 @@
 		window.addEventListener('wangh:skill-market-use-result', onUseResult);
 		return () => {
 			capabilityController?.abort();
+			clearTimeout(useTimer);
 			window.removeEventListener('wangh:skill-market-use-result', onUseResult);
 		};
 	});
@@ -337,30 +349,41 @@
 			<div class="skill-browser" class:show-detail={mobileDetail}>
 				<aside class="skill-list" aria-label={$i18n.t('Skills')}>
 					<div class="skill-search">
+						<Search className="size-3.5" strokeWidth="2" />
 						<input
 							type="search"
 							bind:value={query}
 							placeholder={$i18n.t('Search Skills')}
 							aria-label={$i18n.t('Search Skills')}
+							title={$i18n.t('Search by task, such as PPT, flowchart, thesis or weekly report')}
 						/>
 					</div>
-					<div class="skill-items">
-						{#each skills as skill (skill.id)}
-							<div class="skill-row" class:selected={selected?.id === skill.id}>
-								<button
-									type="button"
-									class="skill-select"
-									aria-pressed={selected?.id === skill.id}
-									on:click={() => selectSkill(skill.id)}
-								>
-									<span class="skill-icon" data-kind={skill.icon}
-										><svelte:component this={icons[skill.icon]} className="size-5" /></span
-									>
-									<span>{$i18n.t(skill.name)}</span>
-								</button>
+					{#each sections as section (section.id)}
+						{#if section.skills.length > 0}
+							<div class="skill-section">
+								{#if section.label}<h3 class="skill-section-title">
+										{$i18n.t(section.label)}
+									</h3>{/if}
+								<div class="skill-items">
+									{#each section.skills as skill (skill.id)}
+										<div class="skill-row" class:selected={selected?.id === skill.id}>
+											<button
+												type="button"
+												class="skill-select"
+												aria-pressed={selected?.id === skill.id}
+												on:click={() => selectSkill(skill.id)}
+											>
+												<span class="skill-icon" data-kind={skill.icon}
+													><svelte:component this={icons[skill.icon]} className="size-5" /></span
+												>
+												<span>{$i18n.t(skill.name)}</span>
+											</button>
+										</div>
+									{/each}
+								</div>
 							</div>
-						{/each}
-					</div>
+						{/if}
+					{/each}
 					{#if skills.length === 0}<p class="px-4 py-8 text-sm text-gray-500">
 							{$i18n.t('No results found')}
 						</p>{/if}
@@ -603,7 +626,16 @@
 		padding: 18px 10px;
 	}
 	.skill-search {
-		padding: 0 6px 14px;
+		position: relative;
+		margin: 0 6px 14px;
+	}
+	.skill-search :global(svg) {
+		position: absolute;
+		top: 50%;
+		left: 10px;
+		transform: translateY(-50%);
+		color: #8a8a8a;
+		pointer-events: none;
 	}
 	.skill-search input {
 		width: 100%;
@@ -611,8 +643,18 @@
 		border: 1px solid rgb(128 128 128 / 0.16);
 		border-radius: 6px;
 		background: transparent;
-		padding: 9px 10px;
+		padding: 9px 10px 9px 30px;
 		font-size: 13px;
+	}
+	.skill-section + .skill-section {
+		margin-top: 14px;
+	}
+	.skill-section-title {
+		padding: 0 6px 6px;
+		font-size: 11px;
+		font-weight: 600;
+		line-height: 16px;
+		color: #8a8a8a;
 	}
 	.skill-items {
 		display: flex;

@@ -6,10 +6,12 @@ import { bindScopeParent, createScope, type Scope } from '@deepseek-ai/dsh-scope
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import ToolRuntime from '@deepseek-ai/dsh-tools'
 import { ToolCallId } from '@deepseek-ai/dsh-llm'
+import { AttachmentError } from '@deepseek-ai/dsh-attachment'
 import TypertRegistry from '@deepseek-ai/dsh-typert-registry'
 import { RemoteError } from '@deepseek-ai/dsh-typert-protocol'
 import { afterEach, expect, it, vi } from 'vitest'
 import { ApiSessionAgentController } from '../src/agent.ts'
+import { IMAGE_GENERATION_SKILL } from '../src/image-tool.ts'
 import { installModelSelectionProjection } from '../src/model-selection-projection.ts'
 import { installSessionReadTestServices } from './test-remote.ts'
 
@@ -39,7 +41,10 @@ async function harness() {
     mount: () => Promise.resolve(),
     serviceFor: () => undefined,
   } as never)
-  ctx.provide('llm', { resolveCallConfig: (value: object) => Promise.resolve(value) } as never)
+  ctx.provide('llm', {
+    resolveCallConfig: (value: object) => Promise.resolve(value),
+    resolveModelInfo: () => Promise.resolve({ inputModalities: ['text', 'image'] }),
+  } as never)
   const agents = new ApiSessionAgentController(ctx)
   async function create(id: string, preset = 'minimal', selected = false) {
     const session = ctx.sessions.create(SessionId(id), { meta: {
@@ -47,7 +52,7 @@ async function harness() {
     } })
     session.append('agent-preset/selected', { agentPreset: preset })
     if (selected) session.append('tool/selection', { tools: ['generate_image'], source: 'user' })
-    const agent = { id: session.id, session, status: 'idle', ctx } as Agent
+    const agent = { id: session.id, session, status: 'idle', ctx, options: { provider: 'fixture', model: 'fixture-model' } } as unknown as Agent
     Object.assign(agent, {
       inbox: { nextTurn: [], nextStep: [] },
       runMaintenance: async <T>(operation: () => Promise<T>) => operation(),
@@ -183,4 +188,68 @@ it('refuses an inherited image tool before a child can use the parent run creden
   expect(result.isError).toBe(true)
   expect(result.content).toEqual([{ type: 'text', text: expect.stringContaining('only in its owning conversation') }])
   expect(fetch).not.toHaveBeenCalled()
+})
+
+const generated = {
+  content: '![Generated Image](/api/v1/files/file-a/content)\n\n[Download](/api/v1/files/file-a/content?attachment=true)',
+  images: [{ id: 'file-a', url: '/api/v1/files/file-a/content' }],
+  image_data: [{ id: 'file-a', media_type: 'image/png', data: Buffer.from('png').toString('base64') }],
+}
+
+async function boundImageAgent(id: string) {
+  const fixture = await harness()
+  const saveImage = vi.fn(({ data, mediaType }: { data: Uint8Array; mediaType: string }) => Promise.resolve({
+    attachmentId: 'attachment-a', mediaType, bytes: data.byteLength, width: 4, height: 3,
+  }))
+  fixture.ctx.provide('attachments', { saveImage } as never)
+  const { agent } = await fixture.create(id, 'standard', true)
+  await fixture.agents.bindModel({ sessionId: agent.id, owner: 'run-a', selection: { provider: 'fixture', model: 'fixture-model' } })
+  await fixture.agents.setTools({ sessionId: agent.id, tools: [], imageExecutor: credential() })
+  vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ ok: true, result: generated }))))
+  const execute = (args: Record<string, unknown> = { prompt: 'Draw a cat' }) => fixture.ctx.tools.execute({
+    agent, signal: new AbortController().signal, callId: ToolCallId(`${id}-call`), name: 'generate_image', arguments: args,
+  })
+  return { ...fixture, agent, saveImage, execute }
+}
+
+it('shows generated images to an image-capable model without keeping their bytes', async () => {
+  const { saveImage, execute } = await boundImageAgent('model-copy')
+  const result = await execute({ prompt: 'Draw a cat', aspect_ratio: '16:9' })
+  expect(saveImage).toHaveBeenCalledWith({ data: Buffer.from('png'), mediaType: 'image/png', name: 'file-a.png' })
+  expect(result.content).toEqual([
+    { type: 'text', text: generated.content },
+    { type: 'text', text: 'Generated image file ID: file-a (4x3 px)' },
+    { type: 'image', attachment: { attachmentId: 'attachment-a', mediaType: 'image/png', bytes: 3, width: 4, height: 3 } },
+  ])
+  expect(JSON.stringify(result.value)).not.toContain('image_data')
+  const body = vi.mocked(fetch).mock.calls[0]?.[1]?.body
+  expect(typeof body === 'string' ? (JSON.parse(body) as { arguments: unknown }).arguments : undefined)
+    .toEqual({ prompt: 'Draw a cat', aspect_ratio: '16:9' })
+})
+
+it('returns Markdown only when the route cannot read images or storage refuses the copy', async () => {
+  const { ctx, saveImage, execute } = await boundImageAgent('markdown-only')
+  vi.spyOn(ctx.llm, 'resolveModelInfo').mockResolvedValueOnce({ inputModalities: ['text'] } as never)
+  expect((await execute()).content).toEqual([{ type: 'text', text: generated.content }])
+  expect(saveImage).not.toHaveBeenCalled()
+  vi.spyOn(ctx.llm, 'resolveModelInfo').mockRejectedValueOnce(new Error('unknown route'))
+  expect((await execute()).content).toEqual([{ type: 'text', text: generated.content }])
+  saveImage.mockRejectedValueOnce(new AttachmentError('too large', 'IMAGE_TOO_LARGE'))
+  expect((await execute()).content).toEqual([{ type: 'text', text: generated.content }])
+})
+
+it('lists the image skill only while the image tool is enabled', async () => {
+  const fixture = await harness()
+  const disposals: ReturnType<typeof vi.fn>[] = []
+  const restrict = vi.fn(() => { const dispose = vi.fn(); disposals.push(dispose); return dispose })
+  fixture.ctx.provide('skills', { restrict, list: () => Promise.resolve([]) } as never)
+  const { agent } = await fixture.create('image-skill', 'standard')
+  expect(restrict).toHaveBeenLastCalledWith({ deny: [IMAGE_GENERATION_SKILL] }, agent.ctx)
+  await fixture.agents.capabilities.selectTools(agent, { sessionId: agent.session.id, tools: ['generate_image'] })
+  expect(disposals.at(-1)).toHaveBeenCalledOnce()
+  expect(restrict).toHaveBeenCalledTimes(1)
+  await fixture.agents.capabilities.selectTools(agent, { sessionId: agent.session.id, tools: [] })
+  expect(restrict).toHaveBeenLastCalledWith({ deny: [IMAGE_GENERATION_SKILL] }, agent.ctx)
+  await fixture.agents.capabilities.selectSkills(agent, [])
+  expect(restrict).toHaveBeenLastCalledWith({ allow: [IMAGE_GENERATION_SKILL] }, agent.ctx)
 })

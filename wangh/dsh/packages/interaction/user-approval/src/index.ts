@@ -70,9 +70,9 @@ export type ApprovalPolicy = 'ask' | 'never'
 export const APPROVAL_POLICIES: readonly ApprovalPolicy[] = ['ask', 'never']
 
 /** Model-facing statement for the deterministic `'never'` policy. */
-const NEVER_SENTENCE = 'WangH approvals: disabled for this session. Operations that require approval are rejected automatically; use only the capabilities currently available.'
+const NEVER_SENTENCE = 'Approvals: disabled for this session. Operations that require approval are rejected automatically; use only the capabilities currently available.'
 /** Model-facing statement for an interactive policy that may still fail closed. */
-const ASK_SENTENCE = 'WangH approvals: ask when required. An operation may request confirmation through the configured interface; without an available confirmation channel, it is rejected.'
+const ASK_SENTENCE = 'Approvals: ask when required. An operation may request confirmation through the configured interface; without an available confirmation channel, it is rejected.'
 
 /**
  * Whether the log currently sits inside an open turn (a `turn/start` not yet

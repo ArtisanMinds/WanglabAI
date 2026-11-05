@@ -26,7 +26,7 @@
       "expose": [
         "8000"
       ],
-      "image": "wanglabai-dsh-worker:0.8.1-20261027-005347",
+      "image": "wanglabai-dsh-worker:0.8.1-20261028-063231",
       "mem_limit": "17179869184",
       "memswap_limit": "17179869184",
       "networks": {
@@ -63,7 +63,7 @@
       "expose": [
         "8000"
       ],
-      "image": "wanglabai-dsh-worker:0.8.1-20261027-005347",
+      "image": "wanglabai-dsh-worker:0.8.1-20261028-063231",
       "mem_limit": "17179869184",
       "memswap_limit": "17179869184",
       "networks": {
@@ -100,7 +100,7 @@
       "expose": [
         "8000"
       ],
-      "image": "wanglabai-dsh-worker:0.8.1-20261027-005347",
+      "image": "wanglabai-dsh-worker:0.8.1-20261028-063231",
       "mem_limit": "17179869184",
       "memswap_limit": "17179869184",
       "networks": {
@@ -137,7 +137,7 @@
       "expose": [
         "8000"
       ],
-      "image": "wanglabai-dsh-worker:0.8.1-20261027-005347",
+      "image": "wanglabai-dsh-worker:0.8.1-20261028-063231",
       "mem_limit": "17179869184",
       "memswap_limit": "17179869184",
       "networks": {
@@ -283,7 +283,7 @@
         "AGENT_RUNTIME_WORKER": "false",
         "AGENT_SHARED_CPU_CORES": "16",
         "AGENT_SHARED_MEMORY_BYTES": "68719476736",
-        "AGENT_TERMINAL_IMAGE": "wanglabai-executor:0.8.1-20261024-032602",
+        "AGENT_TERMINAL_IMAGE": "wanglabai-executor:0.8.1-20261028-063231",
         "AGENT_TERMINAL_POLICY_AUTOCONFIGURE": "true",
         "AGENT_TERMINAL_POLICY_ID": "wanglabai",
         "AGENT_USER_CPU_CORES": "4",
@@ -321,7 +321,7 @@
         "TERMINALS_ENABLE_UI": "false",
         "TERMINALS_HOST": "127.0.0.1",
         "TERMINALS_IDLE_TIMEOUT_MINUTES": "30",
-        "TERMINALS_IMAGE": "wanglabai-executor:0.8.1-20261024-032602",
+        "TERMINALS_IMAGE": "wanglabai-executor:0.8.1-20261028-063231",
         "TERMINALS_INSTANCE_NAMESPACE": "wanglabai",
         "TERMINALS_MAX_CPU": "4",
         "TERMINALS_MAX_MEMORY": "8G",
@@ -336,13 +336,13 @@
         "WANGLAB_ROLE": "control-plane",
         "WEBSOCKET_REDIS_URL": "redis://redis:6379/0",
         "WEBUI_SECRET_KEY": "${WANGLAB_WEBUI_SECRET_KEY:?required in production .env}",
-        "BUILD_HASH": "0.8.1-20261027-005347",
-        "WEBUI_BUILD_HASH": "0.8.1-20261027-005347"
+        "BUILD_HASH": "0.8.1-20261028-063231",
+        "WEBUI_BUILD_HASH": "0.8.1-20261028-063231"
       },
       "extra_hosts": [
         "host.docker.internal=host-gateway"
       ],
-      "image": "wanglabai:0.8.1-20261027-005347",
+      "image": "wanglabai:0.8.1-20261028-063231",
       "networks": {
         "wanglabai": null
       },

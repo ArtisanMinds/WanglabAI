@@ -2058,6 +2058,43 @@ def _image_chat_completion_relay(request, form_data: dict, run, user):
     )
 
 
+IMAGE_TOOL_ARGUMENTS = ("prompt", "reference_image_ids", "aspect_ratio")
+IMAGE_TOOL_MAX_RETURNED_BYTES = 50 * 1024 * 1024
+
+
+def generated_image_data(images: object, user) -> list[dict]:
+    """Read the user's generated image files so DSH can show them to the model.
+
+    The bytes are attached to the executor response only; durable receipts keep
+    file ids, and DSH stores the model copy in its own attachment store.
+    """
+    import base64
+
+    from open_webui.storage.provider import Storage
+
+    data = []
+    for image in images if isinstance(images, list) else []:
+        file_id = image.get("id") if isinstance(image, dict) else None
+        if not isinstance(file_id, str):
+            continue
+        file = Files.get_file_by_id_and_user_id(file_id, str(user.id))
+        content_type = str(((file.meta or {}) if file else {}).get("content_type") or "")
+        if file is None or content_type not in {"image/png", "image/jpeg", "image/webp", "image/gif"}:
+            continue
+        try:
+            with open(Storage.get_file(file.path), "rb") as handle:
+                raw = handle.read(IMAGE_TOOL_MAX_RETURNED_BYTES + 1)
+        except Exception as error:
+            log.warning("Generated image %s is unreadable for the model copy: %s", file_id, error)
+            continue
+        if raw and len(raw) <= IMAGE_TOOL_MAX_RETURNED_BYTES:
+            data.append({
+                "id": file_id, "media_type": content_type,
+                "data": base64.b64encode(raw).decode("ascii"),
+            })
+    return data
+
+
 async def execute_image_generation_tool(
     request: Request, run, user, arguments: dict, *, call_id: str
 ) -> dict:
@@ -2067,9 +2104,10 @@ async def execute_image_generation_tool(
     Files table. Provider URLs and arbitrary paths never enter the tool payload.
     """
     from open_webui.utils.files import MARKDOWN_IMAGE_URL_PATTERN
+    from open_webui.utils.image_generation import IMAGE_ASPECT_RATIOS
 
-    if not isinstance(arguments, dict) or set(arguments) - {"prompt", "reference_image_ids"}:
-        raise HTTPException(400, detail="Image tool accepts only prompt and reference_image_ids")
+    if not isinstance(arguments, dict) or set(arguments) - set(IMAGE_TOOL_ARGUMENTS):
+        raise HTTPException(400, detail="Image tool accepts only " + ", ".join(IMAGE_TOOL_ARGUMENTS))
     prompt = arguments.get("prompt")
     if not isinstance(prompt, str) or not prompt.strip():
         raise HTTPException(400, detail="Image prompt is required")
@@ -2085,6 +2123,9 @@ async def execute_image_generation_tool(
         raise HTTPException(400, detail="reference_image_ids must be a list of file ids")
     if len(reference_ids) > 16 or len(set(reference_ids)) != len(reference_ids):
         raise HTTPException(400, detail="Too many or duplicate reference images")
+    aspect_ratio = arguments.get("aspect_ratio", "auto")
+    if aspect_ratio not in IMAGE_ASPECT_RATIOS:
+        raise HTTPException(400, detail="aspect_ratio must be one of " + ", ".join(IMAGE_ASPECT_RATIOS))
 
     model_id = "gpt-image-2.5-flare"
     _, model = await _resolve_authorized_relay_model(request, user, model_id)
@@ -2120,7 +2161,7 @@ async def execute_image_generation_tool(
     payload = load_agent_run_payload(run.id)
     run_metadata = payload.get("metadata") or {}
     request.state.metadata = _relay_metadata(run, run_metadata, str(user.id))
-    request.state.metadata["image_generation"] = {"resolution": "1K", "aspectRatio": "auto"}
+    request.state.metadata["image_generation"] = {"resolution": "1K", "aspectRatio": aspect_ratio}
     message_parts = [{"type": "text", "text": prompt.strip()}, *image_parts]
     _, content = await _execute_image_generation_payload(
         request,

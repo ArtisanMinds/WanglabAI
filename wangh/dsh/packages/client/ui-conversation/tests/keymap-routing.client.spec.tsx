@@ -109,6 +109,34 @@ describe('keymap keydown routing', () => {
     expect(editor.getEditorState().read(() => $getRoot().getTextContent())).toBe('unsent draft')
   })
 
+  it('routes unmodified Left/Right to tab arbitration and leaves the caret when it passes', () => {
+    const editor = createEditor({ namespace: 'keymap-tabs', onError: (e) => { throw e } })
+    const root = document.createElement('div')
+    root.contentEditable = 'true'
+    document.body.appendChild(root)
+    onTestFinished(() => { editor.setRootElement(null); root.remove() })
+    editor.setRootElement(root)
+    onTestFinished(registerPlainText(editor))
+    const arbitrate = vi.fn<(key: string, composing: boolean) => 'consumed' | 'pick-highlighted' | 'pass'>()
+      .mockReturnValueOnce('consumed').mockReturnValueOnce('pass')
+    onTestFinished(registerComposerKeymap(editor, {
+      arbitrate, space: () => false, dismissPopup: () => {}, canSubmit: () => true,
+      submit: () => {}, intakeFiles: () => {}, pasteText: () => {},
+    }))
+    const right = new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true })
+    root.dispatchEvent(right)
+    expect(arbitrate).toHaveBeenLastCalledWith('right', false)
+    expect(right.defaultPrevented).toBe(true)
+    const left = new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true, cancelable: true })
+    root.dispatchEvent(left)
+    expect(arbitrate).toHaveBeenLastCalledWith('left', false)
+    expect(left.defaultPrevented).toBe(false)
+    const select = new KeyboardEvent('keydown', { key: 'ArrowLeft', shiftKey: true, bubbles: true, cancelable: true })
+    root.dispatchEvent(select)
+    expect(arbitrate).toHaveBeenCalledTimes(2)
+    expect(select.defaultPrevented).toBe(false)
+  })
+
   it('routes Tab through arbitration and passes when unconsumed', () => {
     const editor = createEditor({ namespace: 'keymap-routing', onError: (e) => { throw e } })
     const root = document.createElement('div')

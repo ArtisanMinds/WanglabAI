@@ -134,3 +134,25 @@ def test_http_auth_dependency_returns_a_service_unavailable_response():
         "detail": "Authentication service is temporarily unavailable. Please try again."
     }
     assert response.headers.get_list("set-cookie") == []
+
+
+@pytest.mark.parametrize(
+    ("seconds_since_active", "refreshed"),
+    [(5, False), (auth.LAST_ACTIVE_REFRESH_SECONDS, True)],
+)
+def test_last_active_refresh_is_throttled_per_user(seconds_since_active, refreshed):
+    now = 1_000_000
+    redis = SimpleNamespace(get=AsyncMock(return_value=None))
+    user = SimpleNamespace(id="user-1", email="user@example.test", role="user",
+        last_active_at=now - seconds_since_active)
+    tasks = BackgroundTasks()
+    with (
+        patch.object(auth, "decode_token", return_value={"id": "user-1", "jti": "token-1"}),
+        patch.object(auth.Users, "get_user_by_id", return_value=user),
+        patch.object(auth.time, "time", return_value=now),
+    ):
+        assert _current_user(redis, Response(), background_tasks=tasks) is user
+
+    assert [task.func for task in tasks.tasks] == (
+        [auth.Users.update_last_active_by_id] if refreshed else []
+    )

@@ -60,8 +60,8 @@
     "open-terminal": {
       "upstream_url": "https://github.com/open-webui/open-terminal.git",
       "tracking_ref": "refs/heads/main",
-      "commit": "3b80fc69c38c8d73c0910fc8fa29aba3ba974697",
-      "version": "0.14.2",
+      "commit": "3994f0939b6535d68ff2bd7c082c2a274e133e42",
+      "version": "0.14.5",
       "version_file": "pyproject.toml",
       "version_format": "toml",
       "destination": "wangh/open-terminal",

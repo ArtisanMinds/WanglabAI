@@ -53,7 +53,7 @@ describe('RunningStatus', () => {
       },
     }} />)
     expect(view.queryByRole('status')).toBeNull()
-    expect(view.getByText('已压缩 16 条历史记录（约 11309 tokens）')).toBeTruthy()
+    expect(view.getByText('已压缩 16 条历史记录（约 11309 toks）')).toBeTruthy()
     expect(vi.getTimerCount()).toBe(0)
   })
 

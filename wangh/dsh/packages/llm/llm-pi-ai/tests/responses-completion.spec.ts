@@ -118,6 +118,35 @@ describe('Responses stream settlement', () => {
     expect(server.requests).toHaveLength(1)
   })
 
+  it.each(['changed output index', 'repeated final event'])('keeps one executable call and aligned replay after a %s', async (kind) => {
+    const tool = { type: 'function_call', id: 'fc-one', call_id: 'call-one', name: 'lookup', arguments: '{"key":"value"}' }
+    const done = { type: 'response.output_item.done', output_index: kind === 'changed output index' ? 1 : 0, item: tool }
+    const server = await mockServer([{ events: [
+      { type: 'response.output_item.added', output_index: 0, item: { ...tool, arguments: '' } },
+      { type: 'response.function_call_arguments.delta', output_index: 0, delta: tool.arguments },
+      done,
+      ...kind === 'repeated final event' ? [done] : [],
+      { type: 'response.completed', response: { id: 'resp-tool', status: 'completed', output: [tool], usage } },
+    ].map(event => JSON.stringify(event)) }])
+    const result = await assemble(await harness(server.url), { provider, model, messages: [] })
+    expect(result.finish).toEqual({ kind: 'tool-calls' })
+    expect(result.message.content).toEqual([{ type: 'tool-call', id: 'call-one|fc-one', name: 'lookup', arguments: tool.arguments }])
+    expect(result.message).toMatchObject({ source: { replayState: { blocks: [{ type: 'tool-call' }] } } })
+  })
+
+  it('rejects conflicting repeated tool IDs before dispatch instead of persisting an invalid history', async () => {
+    const tool = { type: 'function_call', id: 'fc-one', call_id: 'call-one', name: 'lookup', arguments: '{"key":"first"}' }
+    const server = await mockServer([{ events: [
+      { type: 'response.output_item.added', output_index: 0, item: { ...tool, arguments: '' } },
+      { type: 'response.output_item.done', output_index: 0, item: tool },
+      { type: 'response.output_item.done', output_index: 0, item: { ...tool, arguments: '{"key":"different"}' } },
+      { type: 'response.completed', response: { id: 'resp-tool', status: 'completed', output: [tool], usage } },
+    ].map(event => JSON.stringify(event)) }])
+    const result = await assemble(await harness(server.url), { provider, model, messages: [] })
+    expect(result.finish).toMatchObject({ kind: 'error', failure: { code: 'INVALID_RESPONSE' } })
+    expect(result.message.content).toEqual([{ type: 'tool-call', id: 'call-one|fc-one', name: 'lookup', arguments: tool.arguments }])
+  })
+
   it.each([
     { tail: [] },
     { tail: ['{"type":"response.completed","response":'] },

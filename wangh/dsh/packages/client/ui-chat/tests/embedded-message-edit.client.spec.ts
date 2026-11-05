@@ -70,7 +70,7 @@ describe('embedded message edit route', () => {
   expect(url).toBe('/api/v1/wanglab/dsh/chats/chat-1/_wangh/edit')
   expect(JSON.parse(String(options.body))).toMatchObject({beforeSeq:7,sessionId:'session-1',content:message.content})
   expect(session.readAttachment).not.toHaveBeenCalled()
-  expect(bound).toHaveBeenCalled()
+  expect((bound.mock.calls[0]![0] as CustomEvent).detail).toEqual({...workspace,replacesSessionId:'session-1'})
  })
  it('does not rebind when the session changed while the edit was in flight', async () => {
   const session=setup(), bound=vi.fn()

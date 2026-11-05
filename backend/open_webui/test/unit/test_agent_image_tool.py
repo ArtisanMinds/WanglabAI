@@ -167,3 +167,58 @@ async def test_image_tool_preserves_issued_provider_receipt_on_failure(image_too
     assert tool.receipt.call_args.kwargs["provider_request_id"] == "issued-a"
     assert tool.receipt.call_args.kwargs["credit_model_id"] == "gpt-image-2.5-flare"
     tool.save.assert_not_awaited()
+
+
+async def _generated(request, payload, user):
+    request.state.new_api_request_id = "receipt-a"
+    return {"id": "provider-a", "choices": [{"message": {"content": "data:image/png;base64,aW1hZ2U="}}]}
+
+
+@pytest.mark.asyncio
+async def test_image_tool_applies_aspect_presets_at_fixed_1k_on_flare(image_tool, monkeypatch):
+    tool = image_tool
+    seen = {}
+
+    async def generate(request, payload, user):
+        seen.update(model=payload["model"], options=payload["image_generation"])
+        return await _generated(request, payload, user)
+
+    monkeypatch.setattr(agents, "generate_image_completion", generate)
+    result = await agents.execute_image_generation_tool(
+        tool.request, tool.run, tool.user, {"prompt": "x", "aspect_ratio": "16:9"}, call_id="c",
+    )
+    assert seen == {"model": "gpt-image-2.5-flare", "options": {"resolution": "1K", "aspectRatio": "16:9"}}
+    assert result["model"] == "gpt-image-2.5-flare"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("arguments", [
+    {"prompt": "x", "aspect_ratio": "5:4"},
+    {"prompt": "x", "resolution": "4K"},
+])
+async def test_image_tool_rejects_unknown_presets(image_tool, arguments):
+    with pytest.raises(HTTPException) as error:
+        await agents.execute_image_generation_tool(
+            image_tool.request, image_tool.run, image_tool.user, arguments, call_id="c",
+        )
+    assert error.value.status_code == 400
+    image_tool.resolver.assert_not_awaited()
+
+
+def test_generated_image_data_reads_only_owned_images(tmp_path, monkeypatch):
+    from open_webui.storage import provider
+
+    image = tmp_path / "image.png"
+    image.write_bytes(b"png")
+    records = {
+        "image-a": SimpleNamespace(path=str(image), meta={"content_type": "image/png"}),
+        "text-a": SimpleNamespace(path=str(image), meta={"content_type": "text/plain"}),
+        "missing-a": SimpleNamespace(path=str(tmp_path / "missing.png"), meta={"content_type": "image/png"}),
+    }
+    owner = Mock(side_effect=lambda file_id, user_id: records.get(file_id) if user_id == "user-a" else None)
+    monkeypatch.setattr(agents.Files, "get_file_by_id_and_user_id", owner)
+    monkeypatch.setattr(provider.Storage, "get_file", lambda path: path)
+    images = [{"id": key} for key in ("image-a", "text-a", "missing-a", "foreign-a")] + [{"id": 1}, "image-a"]
+    assert agents.generated_image_data(images, SimpleNamespace(id="user-a")) == [
+        {"id": "image-a", "media_type": "image/png", "data": "cG5n"},
+    ]

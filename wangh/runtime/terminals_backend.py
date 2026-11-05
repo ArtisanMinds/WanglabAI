@@ -224,6 +224,67 @@ def _write_purge_receipt(directory: int, metadata: dict) -> None:
     os.fsync(directory)
 
 
+_ORPHAN_PARENTS = (".folders", ".wangh/chats")
+_ORPHAN_LIST_LIMIT = 4000
+_ORPHAN_PATH = re.compile(r"(?:\.folders|\.wangh/chats)/[^/\x00]+")
+
+
+def _maintain_agent_orphans(user_id: str, operation: str, *, paths: list[str] | None = None) -> dict:
+    """List or recycle top-level folder/conversation directories without the executor.
+
+    The backend decides which directories no live chat, folder or file still
+    uses. Recycling moves each directory into the owner's recycle bin with the
+    executor's metadata format, so restore and the 30-day purge apply as usual.
+    """
+    workspace = _agent_workspace_path(user_id)
+    if operation == "list":
+        found = []
+        for parent in _ORPHAN_PARENTS:
+            try:
+                with os.scandir(workspace / parent) as children:
+                    for entry in children:
+                        if not entry.is_dir(follow_symlinks=False):
+                            continue
+                        found.append({"path": f"{parent}/{entry.name}",
+                                      "modified": int(entry.stat(follow_symlinks=False).st_mtime * 1000)})
+                        if len(found) >= _ORPHAN_LIST_LIMIT:
+                            return {"entries": found, "truncated": True}
+            except FileNotFoundError:
+                continue
+        return {"entries": found, "truncated": False}
+    if operation != "recycle" or not isinstance(paths, list) or len(paths) > _TRASH_BATCH_SIZE:
+        raise ValueError("Invalid orphan maintenance operation")
+    trash = workspace / ".wangh-trash"
+    owner = os.stat(workspace)
+    trash.mkdir(mode=0o700, exist_ok=True)
+    os.chown(trash, owner.st_uid, owner.st_gid)
+    recycled = []
+    with _locked_agent_trash(trash):
+        for path in paths:
+            if not isinstance(path, str) or not _ORPHAN_PATH.fullmatch(path) or path.rsplit("/", 1)[1] in {".", ".."}:
+                raise ValueError("Invalid orphan directory")
+            source = workspace / path
+            if source.is_symlink() or not source.is_dir() or source.parent.resolve() != (workspace / path.rsplit("/", 1)[0]).resolve() \
+                    or not source.parent.resolve().is_relative_to(workspace):
+                continue
+            trash_id = secrets.token_hex(16)
+            bucket = trash / trash_id
+            bucket.mkdir(mode=0o700)
+            try:
+                metadata = {"version": 1, "trash_id": trash_id, "original_path": path,
+                            "type": "directory", "deleted_at": int(time.time() * 1000)}
+                (bucket / "metadata.json").write_text(
+                    json.dumps(metadata, ensure_ascii=True, sort_keys=True, separators=(",", ":")), encoding="utf-8")
+                os.replace(source, bucket / "payload")
+            except BaseException:
+                shutil.rmtree(bucket, ignore_errors=True)
+                raise
+            for item in (bucket, bucket / "metadata.json"):
+                os.chown(item, owner.st_uid, owner.st_gid)
+            recycled.append({"path": path, "trash_id": trash_id})
+    return {"recycled": recycled}
+
+
 def _maintain_agent_trash(user_id: str, operation: str, *, after: str = "", entries: list[dict] | None = None) -> dict:
     """Maintain recycled bytes without starting the owner's executor."""
     root = _agent_workspace_path(user_id) / ".wangh-trash"
@@ -1454,6 +1515,9 @@ class DockerBackend(Backend):
 
     async def maintain_agent_trash(self, user_id: str, operation: str, **kwargs) -> dict:
         return await asyncio.to_thread(_maintain_agent_trash, user_id, operation, **kwargs)
+
+    async def maintain_agent_orphans(self, user_id: str, operation: str, **kwargs) -> dict:
+        return await asyncio.to_thread(_maintain_agent_orphans, user_id, operation, **kwargs)
 
     async def purge_agent_workspace(
         self,

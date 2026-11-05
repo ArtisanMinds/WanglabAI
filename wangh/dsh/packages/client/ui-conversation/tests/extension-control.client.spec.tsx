@@ -136,8 +136,8 @@ describe('image generation extension', () => {
 })
 
 describe('market extension', () => {
-  it('uses the host navigation four-square glyph and opens the market', () => {
-    const fixture = mount('standard')
+  it.each(['minimal', 'standard'] as const)('uses the host navigation four-square glyph and opens the market in %s', (preset) => {
+    const fixture = mount(preset)
     const openMarket = vi.fn()
     fixture.view.rerender(<ExtensionControl {...fixture.props} openMarket={openMarket} />)
     fireEvent.click(screen.getByRole('button', { name: 'Extensions' }))

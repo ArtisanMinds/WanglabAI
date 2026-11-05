@@ -6,10 +6,17 @@ import { makeTranslate } from '@deepseek-ai/dsh-client-test-runtime'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import type { AttachmentIdType } from '@deepseek-ai/dsh-attachment'
 import type { UserMessageNode } from '../src/client/contract/snapshot.ts'
-import { UserMessageNodeView, isWorkspaceFileContext } from '../src/client/chat/MessageItem.tsx'
+import { UserMessageNodeView, isReferencedConversationContext, isWorkspaceFileContext } from '../src/client/chat/MessageItem.tsx'
 import { en } from '../src/client/locale.ts'
 
 afterEach(cleanup)
+it('recognizes only the standalone transcript of a referenced conversation', () => {
+  const transcript = '\n<wangh-referenced-conversation>{"title": "Plan"}\nuser: budget\n\nassistant: 5k\n</wangh-referenced-conversation>\n'
+  expect(isReferencedConversationContext({ type: 'text', text: transcript })).toBe(true)
+  expect(isReferencedConversationContext({ type: 'text', text: 'See @Plan' + transcript })).toBe(false)
+  expect(isReferencedConversationContext({ type: 'image', text: transcript })).toBe(false)
+})
+
 it('recognizes only exact host context adjacent to its matching native file', () => {
   const file = { type: 'file', attachment: { name: 'paste.txt' } }
   const context = { type: 'text', text: '\n<wangh-workspace-file>{"name":"paste.txt","path":"/workspace/paste.txt"}</wangh-workspace-file>\n' }
@@ -23,10 +30,10 @@ it('recognizes only exact host context adjacent to its matching native file', ()
   expect(isWorkspaceFileContext({ type: 'text', text: '\nWorkspace file: /workspace/paste.txt\n' }, file)).toBe(false)
   expect(isWorkspaceFileContext({ type: 'text', text: 'User text' + context.text }, file)).toBe(false)
 })
-function mount({ latest = 1, running = false, edit = vi.fn(async () => {}), openAttachment = vi.fn(), content = [{ type: 'text', text: '@notes.txt\nOriginal' }] as UserMessageNode['content'] } = {}) {
+function mount({ latest = 1, running = false, latestStatus = 'open', edit = vi.fn(async () => {}), openAttachment = vi.fn(), content = [{ type: 'text', text: '@notes.txt\nOriginal' }] as UserMessageNode['content'] } = {}) {
   const props = { node: { data: { kind: 'user', seq: 2, content, time: 0 }, location: { kind: 'turn', turn: { turn: 1 } } },
     useSession: (selector: (s: unknown) => unknown) => selector({ running }),
-    useChat: (selector: (s: unknown) => unknown) => selector({ timeline: { turnOrder: [latest] } }),
+    useChat: (selector: (s: unknown) => unknown) => selector({ timeline: { turnOrder: [latest], turns: new Map([[latest, { turn: latest, status: latestStatus }]]) } }),
     editMessage: edit, openAttachment, renderMessageImages: () => null, openFile: vi.fn(), openSkill: vi.fn(), t: makeTranslate(en),
   } as unknown as ComponentProps<typeof UserMessageNodeView>
   return { ...render(<UserMessageNodeView {...props} />), edit, openAttachment }
@@ -124,11 +131,33 @@ describe('restored user message editing', () => {
     fireEvent.keyDown(editor, { key: 'Enter', ctrlKey: true })
     await waitFor(() => expect(edit).toHaveBeenCalledWith(expect.objectContaining({ content: [{ type: 'text', text: '@notes.txt\nRevised' }] })))
   })
+  it('keeps the revised bubble after acceptance instead of restoring the original text', async () => {
+    const { container, edit } = mount()
+    fireEvent.click(screen.getByRole('button', { name: 'Edit message' }))
+    fireEvent.change(screen.getByRole('textbox', { name: 'Edit message' }), { target: { value: 'Revised' } })
+    fireEvent.click(screen.getByRole('button', { name: en['message.send'] }))
+    await waitFor(() => expect(edit).toHaveBeenCalled())
+    await Promise.resolve()
+    expect(container.querySelector('[data-message-replacing]')?.textContent).toContain('Revised')
+    expect(container.textContent).not.toContain('Original')
+  })
+  it('returns to the editor with the error when the edit is refused', async () => {
+    mount({ edit: vi.fn(async () => { throw new Error('Refused') }) })
+    fireEvent.click(screen.getByRole('button', { name: 'Edit message' }))
+    fireEvent.change(screen.getByRole('textbox', { name: 'Edit message' }), { target: { value: 'Revised' } })
+    fireEvent.click(screen.getByRole('button', { name: en['message.send'] }))
+    expect((await screen.findByRole('alert')).textContent).toBe('Refused')
+    expect((screen.getByRole('textbox', { name: 'Edit message' }) as HTMLTextAreaElement).value).toBe('Revised')
+  })
   it('hides earlier-turn editing and disables the current turn while running', () => {
     const view = mount({ latest: 2 })
     expect(screen.queryByRole('button', { name: 'Edit message' })).toBeNull()
     view.unmount(); mount({ running: true })
     expect((screen.getByRole('button', { name: 'Edit message' }) as HTMLButtonElement).disabled).toBe(true)
+  })
+  it('allows editing once the latest turn closed even if the running relay is late', () => {
+    mount({ running: true, latestStatus: 'closed' })
+    expect((screen.getByRole('button', { name: 'Edit message' }) as HTMLButtonElement).disabled).toBe(false)
   })
   it.each([
     { key: 'Shift', shiftKey: true },

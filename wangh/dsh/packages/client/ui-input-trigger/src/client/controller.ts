@@ -14,7 +14,7 @@ import type {
 } from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import { detectTrigger } from '../core/detect.ts'
-import { MENU_CLOSED, menuReduce, seedGroups } from '../core/menu.ts'
+import { MENU_CLOSED, activeTab, menuReduce, menuTabs, seedGroups } from '../core/menu.ts'
 import type { MenuEvent, MenuState, TriggerHit } from '../core/contract.ts'
 import type {
   ClientSessionContext, InputTriggerCandidate, InputTriggerCrumb, InputTriggerSource, PickAction,
@@ -255,12 +255,21 @@ export class InputTriggerController {
   }
 
   /**
+   * Pointer pick on one candidate tab from MenuView.
+   * @param tab - tab value carried by the candidates.
+   */
+  selectTab(tab: string): void {
+    if (this.disposed) return
+    this.reduce({ type: 'tab', tab })
+  }
+
+  /**
    * Keyboard arbitration while the menu is open.
    * @param key - intercepted key.
    * @param composing - inside IME composition: everything passes.
    * @returns `pass` when the browser keeps the key (closed menu, no
    * highlight, or a vanished candidate), `consumed` when the menu handled
-   * the key without a settling pick (move, close, drill descent, or a
+   * the key without a settling pick (move, tab switch, close, drill descent, or a
    * pending-refinement no-op), or `pick-highlighted` when the highlighted
    * candidate settled and the menu closed.
    */
@@ -275,6 +284,16 @@ export class InputTriggerController {
       }
       case 'down': {
         this.reduce({ type: 'move', dir: 1 })
+        return 'consumed'
+      }
+      case 'left':
+      case 'right': {
+        // Left/Right switch candidate tabs; without tabs the caret moves.
+        const tabs = menuTabs(state.groups)
+        if (tabs.length === 0) return 'pass'
+        const at = tabs.indexOf(activeTab(state) ?? '')
+        const next = tabs[(at + (key === 'right' ? 1 : -1) + tabs.length) % tabs.length]
+        if (next !== undefined) this.reduce({ type: 'tab', tab: next })
         return 'consumed'
       }
       case 'escape':

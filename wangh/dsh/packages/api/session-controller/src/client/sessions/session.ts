@@ -16,8 +16,10 @@ import type {
   SessionAddress,
   SessionAssistantStreamBaseline,
   SessionProjectionBaseline,
+  SessionPromptRequest,
   SessionRequestId,
 } from '../../types.ts'
+import type { ConnectionHandle } from '@deepseek-ai/dsh-client-connection/client'
 import type {
   BeginSubmissionInput, PendingSubmissionRetirement, SessionFace, SubmissionHandle,
 } from '../contract/session.ts'
@@ -85,7 +87,15 @@ export interface SessionOptions {
    * private store (bare object-layer construction).
    */
   projections?: ProjectionValueStore
+  /**
+   * Connection generations that pace same-identity prompt redelivery after a
+   * carrier failure; omitted, a carrier failure is the prompt's final outcome.
+   */
+  carrier?: PromptDeliveryCarrier
 }
+
+/** Connection signals consumed by ordinary-Session prompt redelivery. */
+export type PromptDeliveryCarrier = Pick<ConnectionHandle, 'generation' | 'reconnect'>
 
 /**
  * Owns a session's event window, lifecycle state, and observable
@@ -148,6 +158,8 @@ export class Session implements SessionFace {
   }>()
   /** Owns the addressed page/follow lifecycle while this Session is open. */
   private events: SessionEventStream | undefined
+  /** Aborted by disposal to end prompt redelivery waits. */
+  private readonly deliveries = new AbortController()
 
   /**
    * Per-session projection value store (push model; see the session-projection
@@ -269,7 +281,7 @@ export class Session implements SessionFace {
     let result: RemoteResult<{ accepted: true }>
     if (this.address === undefined) {
       const clientTimeZone = resolvedClientTimeZone()
-      result = await this.remote.session.prompt({
+      result = await this.deliverPrompt({
         requestId: requestId ?? randomUUID() as SessionRequestId,
         sessionId: this.sessionId,
         mode,
@@ -313,6 +325,39 @@ export class Session implements SessionFace {
     }
     this.options.onEngaged?.(this)
     return result
+  }
+
+  /**
+   * Send one prompt and redeliver the same request after a carrier failure.
+   * Host admission is idempotent per `requestId`, so a redelivery either admits
+   * the prompt or acknowledges the earlier admission. Each redelivery waits for
+   * a ready connection generation newer than the failed attempt's; a failure
+   * while that generation stays ready forces one reconnection, and a repeated
+   * one is final. Caller cancellation and Session disposal end the wait with
+   * the last failure.
+   * @param request - complete prompt request reused verbatim by every attempt.
+   * @param signal - optional caller cancellation for the complete admission.
+   * @returns the first non-carrier outcome, or the last carrier failure.
+   */
+  private async deliverPrompt(
+    request: SessionPromptRequest,
+    signal?: AbortSignal,
+  ): Promise<RemoteResult<{ accepted: true }>> {
+    const carrier = this.options.carrier
+    let reconnected = false
+    while (true) {
+      const generation = carrier?.generation.getSnapshot()
+      const result = await this.remote.session.prompt(request, signal)
+      if (result.ok || carrier === undefined || result.error.code !== 'gateway/internal'
+        || signal?.aborted === true || this.deliveries.signal.aborted) return result
+      if (generation !== undefined && carrier.generation.getSnapshot() === generation) {
+        if (reconnected) return result
+        reconnected = true
+        carrier.reconnect()
+      }
+      if (!await waitForNewerGeneration(carrier, generation,
+        signal === undefined ? this.deliveries.signal : AbortSignal.any([signal, this.deliveries.signal]))) return result
+    }
   }
 
   /**
@@ -606,6 +651,7 @@ export class Session implements SessionFace {
    */
   async dispose(): Promise<void> {
     this.stopObservingInbox()
+    this.deliveries.abort(new Error(`session ${this.sessionId} disposed`))
     // Unsettled echoes retire as failed so their owners can restore or
     // release browser resources; admitted echoes keep their observed outcome.
     for (const [requestId, settlement] of [...this.submissionSettlements]) {
@@ -968,6 +1014,33 @@ export class Session implements SessionFace {
       ? { kind: 'session', sessionId: this.sessionId }
       : { kind: 'subagent', ...this.address }
   }
+}
+
+/**
+ * Wait until the carrier publishes a ready generation other than `previous`.
+ * @returns true for a newer generation, false when `signal` aborts first.
+ */
+function waitForNewerGeneration(
+  carrier: PromptDeliveryCarrier,
+  previous: ReturnType<PromptDeliveryCarrier['generation']['getSnapshot']>,
+  signal: AbortSignal,
+): Promise<boolean> {
+  return new Promise((resolve) => {
+    const finish = (ready: boolean): void => {
+      unsubscribe()
+      signal.removeEventListener('abort', aborted)
+      resolve(ready)
+    }
+    const inspect = (): void => {
+      const current = carrier.generation.getSnapshot()
+      if (current !== undefined && current !== previous) finish(true)
+    }
+    const aborted = (): void => { finish(false) }
+    const unsubscribe = carrier.generation.subscribe(inspect)
+    signal.addEventListener('abort', aborted, { once: true })
+    if (signal.aborted) aborted()
+    else inspect()
+  })
 }
 
 /** Run one callback on the next animation frame, or a macrotask where no frame clock exists. */

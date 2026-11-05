@@ -157,12 +157,14 @@ export function detailsCardModel(block: ToolCallBlock, t: Translate, locale: str
   if (!('kind' in block) || block.isError) return null
   const call = parsedToolCall(block)
   if (call === null) return null
+  if (call.name === 'generate_image') {
+    // Later blocks carry the model's copy of each image; the first is the user-facing Markdown.
+    const first = block.content[0]
+    if (first?.type !== 'text' || first.text.trim() === '') return null
+    return { items: [{ title: t('detail.image.generated'), markdown: first.text, fields: [] }] }
+  }
   const text = singleResultText(block)
   if (text === undefined) return null
-  if (call.name === 'generate_image') {
-    if (text.trim() === '') return null
-    return { items: [{ title: t('detail.image.generated'), markdown: text, fields: [] }] }
-  }
   const value = detailJson(text)
   const details = controlDetails(call.name, call.args, text, value, t) ?? inspectionDetails(call.name, call.args, text, value, t, locale)
   if (details !== null) return call.name === 'list_agents'

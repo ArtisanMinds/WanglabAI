@@ -1,7 +1,12 @@
-/** Public tasks and editable examples for the bundled Work Skills. */
+/**
+ * Public tasks and editable examples for the bundled Work Skills. `keywords`
+ * are search terms in both languages and are not translated.
+ */
 export const MARKET_SKILLS = [
 	{
 		id: 'drawio-diagram',
+		category: 'diagrams',
+		keywords: ['流程图', '架构图', '系统图', '结构图', '示意图', '方法图', '框图', '拓扑图', '时序图', '技术路线图', '画图', 'flowchart', 'diagram', 'architecture', 'drawio', 'draw.io', 'uml'],
 		name: 'Draw.io diagrams',
 		icon: 'diagram',
 		description: 'Create editable flowcharts, system diagrams, and research method diagrams.',
@@ -16,6 +21,8 @@ export const MARKET_SKILLS = [
 	},
 	{
 		id: 'excalidraw-diagram',
+		category: 'diagrams',
+		keywords: ['白板', '手绘', '草图', '思维导图', '脑图', '头脑风暴', '关系图', '模块图', 'whiteboard', 'sketch', 'mind map', 'brainstorm', 'excalidraw'],
 		name: 'Excalidraw diagrams',
 		icon: 'sketch',
 		description: 'Organize ideas and system relationships as an editable whiteboard diagram.',
@@ -30,6 +37,8 @@ export const MARKET_SKILLS = [
 	},
 	{
 		id: 'smart-charts',
+		category: 'diagrams',
+		keywords: ['图表', '可视化', '数据分析', '柱状图', '折线图', '饼图', '散点图', '直方图', '箱线图', '趋势', '统计', '表格', 'excel', 'csv', 'json', 'chart', 'visualization', 'data analysis', 'dashboard'],
 		name: 'Data Charts',
 		icon: 'charts',
 		description: 'Explore spreadsheet data and create interactive charts with traceable results.',
@@ -52,6 +61,8 @@ export const MARKET_SKILLS = [
 	},
 	{
 		id: 'ppt-gen',
+		category: 'writing',
+		keywords: ['ppt', 'pptx', 'powerpoint', '幻灯片', '演示文稿', '课件', '汇报', '答辩', '组会', '路演', '发布会', '模板', 'keynote', 'slides', 'presentation', 'deck'],
 		name: 'PPT Generator',
 		icon: 'slides',
 		description: 'Turn research, ideas, and reference material into an editable presentation.',
@@ -82,6 +93,8 @@ export const MARKET_SKILLS = [
 	},
 	{
 		id: 'paper-write',
+		category: 'writing',
+		keywords: ['论文', '毕业论文', '学位论文', '开题报告', '文献综述', '摘要', '引言', '润色', '参考文献', '引用', '大纲', '学术', '投稿', 'bibtex', 'latex', 'thesis', 'paper', 'academic', 'literature review', 'citation'],
 		name: 'Paper writing',
 		icon: 'paper',
 		description: 'Build a clear argument, develop chapters, and refine academic writing with traceable sources.',
@@ -120,6 +133,8 @@ export const MARKET_SKILLS = [
 	},
 	{
 		id: 'patent-write',
+		category: 'writing',
+		keywords: ['专利', '发明专利', '实用新型', '权利要求', '说明书', '交底书', '技术方案', '附图', 'patent', 'claims', 'invention', 'specification'],
 		name: 'Patent writing',
 		icon: 'patent',
 		description: 'Develop a technical solution into precise claims, a complete specification, and consistent drawings.',
@@ -166,6 +181,8 @@ export const MARKET_SKILLS = [
 	},
 	{
 		id: 'video-production',
+		category: 'media',
+		keywords: ['视频', '动画', '宣传片', '短视频', '讲解视频', '科普视频', '片头', '剪辑', '字幕', '竖屏', 'mp4', 'video', 'motion', 'promo', 'explainer', 'animation'],
 		name: 'Video Production',
 		icon: 'video',
 		description: 'Create motion videos, product promos, and explainers with editable scenes and a locally rendered MP4.',
@@ -192,6 +209,8 @@ export const MARKET_SKILLS = [
 	},
 	{
 		id: 'short-drama',
+		category: 'media',
+		keywords: ['短剧', '微短剧', '剧本', '编剧', '分镜', '故事板', '剧集', '角色', '小说改编', '提示词', 'script', 'screenplay', 'storyboard', 'drama', 'episode'],
 		name: 'Drama Skills',
 		icon: 'drama',
 		description: 'Develop an idea or source material into episode scripts, visual references, storyboards, and image or video prompts.',
@@ -218,6 +237,8 @@ export const MARKET_SKILLS = [
 	},
 	{
 		id: 'wechat-article-writer',
+		category: 'writing',
+		keywords: ['公众号', '微信', '推文', '文章', '自媒体', '科普文章', '博客', '配图', '封面', 'wechat', 'article', 'blog', 'post'],
 		name: 'WeChat articles',
 		icon: 'article',
 		description: 'Shape a technical topic into a readable article with a distinct voice and coordinated visuals.',
@@ -244,6 +265,8 @@ export const MARKET_SKILLS = [
 	},
 	{
 		id: 'gongwen-skill',
+		category: 'writing',
+		keywords: ['公文', '通知', '请示', '报告', '函', '会议纪要', '纪要', '讲话稿', '发言稿', '红头文件', '党政机关', 'official document', 'notice', 'minutes', 'speech'],
 		name: 'Official documents',
 		icon: 'official',
 		description: 'Draft notices, requests, minutes, and speeches with clear facts and consistent official formatting.',
@@ -274,6 +297,8 @@ export const MARKET_SKILLS = [
 	},
 	{
 		id: 'md-report-summary',
+		category: 'writing',
+		keywords: ['周报', '月报', '年终总结', '工作总结', '述职', '复盘', '汇报', '项目总结', '进展', 'okr', 'report', 'summary', 'weekly report', 'retrospective', 'status update'],
 		name: 'Reports and summaries',
 		icon: 'report',
 		description: 'Turn notes and drafts into a focused report with clear outcomes, next steps, and open issues.',
@@ -299,6 +324,58 @@ export const MARKET_SKILLS = [
 		]
 	}
 ] as const;
+
+export type MarketSkill = (typeof MARKET_SKILLS)[number];
+export type MarketCategory = MarketSkill['category'];
+
+/** List sections in display order; skills keep catalog order inside a section. */
+export const MARKET_CATEGORIES: readonly { id: MarketCategory; label: string }[] = [
+	{ id: 'writing', label: 'Writing and presentations' },
+	{ id: 'diagrams', label: 'Diagrams and data' },
+	{ id: 'media', label: 'Video and stories' }
+];
+
+const normalize = (value: string) => value.normalize('NFKC').toLocaleLowerCase();
+
+/**
+ * Rank skills for a search query. Every space-separated term must match the
+ * skill's English source text, its translation, or a keyword; name and keyword
+ * matches rank above description and example matches.
+ * @param query - user input; blank returns no results.
+ * @param translate - current UI translation for catalog strings.
+ * @returns matching skills, best match first, catalog order for ties.
+ */
+export function searchMarketSkills(
+	query: string,
+	translate: (key: string) => string
+): MarketSkill[] {
+	const terms = normalize(query).split(/\s+/u).filter(Boolean);
+	if (terms.length === 0) return [];
+	const both = (key: string) => normalize(`${key}\n${translate(key)}`);
+	const scored = MARKET_SKILLS.map((skill, index) => {
+		const fields: [string, number][] = [
+			[both(skill.name), 8],
+			[normalize(skill.keywords.join('\n')), 6],
+			[[skill.description, skill.input, skill.output].map(both).join('\n'), 3],
+			[skill.examples.map((example) => both(example.title)).join('\n'), 2],
+			[skill.examples.map((example) => both(example.prompt)).join('\n'), 1]
+		];
+		let score = 0;
+		for (const term of terms) {
+			const best = Math.max(
+				0,
+				...fields.filter(([text]) => text.includes(term)).map(([, weight]) => weight)
+			);
+			if (best === 0) return { skill, index, score: 0 };
+			score += best;
+		}
+		return { skill, index, score };
+	});
+	return scored
+		.filter((item) => item.score > 0)
+		.sort((left, right) => right.score - left.score || left.index - right.index)
+		.map((item) => item.skill);
+}
 
 export type SkillDraftRequest = {
 	skillId: string;

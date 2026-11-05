@@ -668,9 +668,17 @@ it.each([null, 'Research'])('only displays semantic embedded workspace names (%s
   })
   await act(() => script.watches.ready(ROOT))
   await act(() => script.settle({ ok: true, value: ROOT_LEVEL }))
-  const header = view.container.querySelector('[data-files-path]')
+  const header = view.container.querySelector<HTMLElement>('[data-files-path]')
   expect(header?.textContent).toBe(label ?? zh['workspace.default'])
-  expect(header?.getAttribute('title')).toBe(label ?? zh['workspace.default'])
+  if (label !== null) {
+    expect(header?.getAttribute('title')).toBe(label)
+    return
+  }
+  // The private default workspace explains on hover that it serves only this conversation.
+  // It keeps PathLabel's flexible width, so the header tools stay at the right edge.
+  expect(header?.className).toMatch(/defaultRoot/)
+  fireEvent.mouseEnter(header!)
+  expect(view.container.querySelector('[role="tooltip"]')?.textContent).toBe(zh['workspace.default.hint'])
 })
 
 it('uses host folder roots for history and comparison labels when cwd differs and preserves the mapping on a rootless rename', async () => {

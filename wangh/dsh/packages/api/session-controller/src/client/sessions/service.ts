@@ -20,7 +20,7 @@ import { createScope, scopeIdentityOf, scopeOf as scopeTagOf } from '../scope.ts
 import { SessionManager } from './manager.ts'
 import type { SessionRemotes } from './remotes.ts'
 import type { SessionListPhase, SessionSearchResultItem, SessionProjectionSnapshot } from './manager.ts'
-import type { Session } from './session.ts'
+import type { PromptDeliveryCarrier, Session } from './session.ts'
 
 /** Session list row projected from the host list RPC plus live stream increments. */
 export interface SessionSummary {
@@ -249,12 +249,14 @@ export class ClientSessions implements ISessions {
   /**
    * @param ctx - client root context (scope fibers mount under it).
    * @param remote - generated Remote namespaces shared with every Session.
+   * @param carrier - connection generations that pace each Session's prompt redelivery.
    */
   constructor(
     private readonly rootCtx: Context,
     remote: SessionRemotes,
+    carrier?: PromptDeliveryCarrier,
   ) {
-    this.manager = new SessionManager(remote)
+    this.manager = new SessionManager(remote, carrier)
     this.list = createSnapshotStore<SessionListState>({
       ids: [], byId: {}, phase: 'pending', projectionsBySession: {},
     })

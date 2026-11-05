@@ -19,7 +19,7 @@ Load when the user chooses **视频制作 / Video Production** in the market or 
 - **Motion video from a brief:** use the copied Framewright canvas engine and local renderer below. This creates real MP4 from code; it needs no video generation service, new credentials, npm install, or external assets. The included template supports scenes joined by cuts, readable text, diagrams, and synthesized audio.
 - **Existing footage:** inspect the actual files with ffprobe, then use ffmpeg for trims, framing, concatenation, audio and subtitles. Preserve source footage and write an edit list before rendering. For an existing drama project, read `/opt/wangh/bundled-skills/short-drama/skills/short-drama-edit/SKILL.md` and reuse that stage's tools instead of creating another project or renderer. Its optional Remotion route is not installed.
 - **New photorealistic footage, voices, or avatars:** use an available platform tool or a provider explicitly configured by the current user. If unavailable, finish the script, shot list, and prompts, identify missing media, and deliver a clearly labeled motion draft if useful. Do not claim that a locally rendered canvas is AI-generated live footage.
-- **Browse other approaches:** `reference/video-skills.json` is the copied Awesome Claude Video Skills catalog. It is a reference index, not a set of installed tools. Do not install its projects, run their commands, or infer provider access merely because a link is listed.
+- **Browse other approaches:** `reference/video-skills.json` is a copied catalog of community video workflows. It is a reference index, not a set of installed tools. Do not install its projects, run their commands, or infer provider access merely because a link is listed.
 
 ## Brief and storyboard
 
@@ -68,4 +68,4 @@ Deliver links to the MP4, editable HTML, storyboard, and cover. State actual dur
 
 ## Sources
 
-The catalog and its license come from the user's local Awesome Claude Video Skills checkout. The Framewright engine, soundtrack template, storyboard template, and selected references are copied unchanged from its MIT source. `UPSTREAM.json` records exact commits and SHA-256 hashes. The local `scripts/video.mjs` adapts rendering to the browser and ffmpeg already installed in WanglabAI.
+The catalog and its license come from a local community catalog checkout. The Framewright engine, soundtrack template, storyboard template, and selected references are copied unchanged from its MIT source. `UPSTREAM.json` records exact commits and SHA-256 hashes. The local `scripts/video.mjs` adapts rendering to the browser and ffmpeg already installed in WanglabAI.

@@ -10,7 +10,10 @@
  * aria-activedescendant on the listbox). A row reads title, then the
  * command-name alias when the title is not the name in another letter case
  * (a localized title), then the description right-aligned. A source publishing crumbs gets a breadcrumb
- * header pinned above the scrolling list.
+ * header pinned above the scrolling list. Candidates carrying two or more
+ * distinct `tab` values list one tab at a time under a tab row (Left/Right or
+ * a pointer pick switches it); a highlighted reference row names its Enter
+ * key, and a directory row its Tab key.
  */
 import { MenuSurface } from '@deepseek-ai/dsh-client-ui-primitives'
 import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
@@ -20,6 +23,8 @@ import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
 import css from './MenuView.module.css'
 import type { MenuViewInjected } from './slots.ts'
 import type { MenuKey } from './locales.ts'
+import type { InputTriggerCandidate } from '../types.ts'
+import { activeTab, listedUnder, menuTabs } from '../core/menu.ts'
 
 /** Full menu props: injected face + the locale seat. */
 export type MenuViewProps = MenuViewInjected & PropsLocale<'slash.menu'>
@@ -44,7 +49,7 @@ function optionId(source: string, index: number): string {
  * @param props - injected face (the menu store and the pick route); `t` rides the standard locale seat.
  * @returns the dropdown while open; null while closed.
  */
-export function MenuView({ menu, headers, onPick, onCrumb, onHover, onDismiss, t }: MenuViewProps) {
+export function MenuView({ menu, headers, onPick, onCrumb, onHover, onTab, onDismiss, t }: MenuViewProps) {
   const state = useSyncExternalStore(
     fn => menu.subscribe(fn),
     () => menu.getSnapshot(),
@@ -91,6 +96,8 @@ export function MenuView({ menu, headers, onPick, onCrumb, onHover, onDismiss, t
     return () => { document.removeEventListener('pointerdown', onPointerDown, true) }
   }, [state.open, onDismiss])
   if (!state.open) return null
+  const tabs = menuTabs(state.groups)
+  const tab = activeTab(state)
   return (
     // The listbox role sits on the scrolling viewport, not this shell: a
     // breadcrumb header is not an option, and a listbox may not carry one.
@@ -101,6 +108,29 @@ export function MenuView({ menu, headers, onPick, onCrumb, onHover, onDismiss, t
       data-trigger-menu=""
       data-overflow-below={hasOverflowBelow || undefined}
     >
+      {tabs.length > 0 && (
+        <div className={css.tabs} data-trigger-tabs="">
+          <div className={css.tabList} role="tablist" aria-label={t('tabs.aria')}>
+            {tabs.map(value => (
+              <button
+                key={value}
+                type="button"
+                role="tab"
+                aria-selected={value === tab}
+                className={clsx(css.tab, value === tab && css.tabActive)}
+                // mousedown, not click: the composer keeps focus, same as a row.
+                onMouseDown={(ev) => {
+                  ev.preventDefault()
+                  onTab(value)
+                }}
+              >
+                {value}
+              </button>
+            ))}
+          </div>
+          <span className={css.tabsHint} aria-hidden>{t('tabs.hint')}</span>
+        </div>
+      )}
       {state.groups.map((group) => {
         const trail = crumbs.get(group.source)
         return trail === undefined ? null : (
@@ -134,7 +164,7 @@ export function MenuView({ menu, headers, onPick, onCrumb, onHover, onDismiss, t
         aria-activedescendant={highlight !== null ? optionId(highlight.source, highlight.index) : undefined}
         onScroll={updateOverflowHint}
       >
-        {state.groups.map(group => (group.status === 'ready' && group.items.length === 0)
+        {state.groups.map(group => (group.status === 'ready' && !group.items.some(item => listedUnder(item, tab)))
           ? null
           : (
             <Fragment key={group.source}>
@@ -152,10 +182,11 @@ export function MenuView({ menu, headers, onPick, onCrumb, onHover, onDismiss, t
                   </div>
                 )
                 : group.items.map((item, index) => {
+                  if (!listedUnder(item, tab)) return null
                   const active = highlight !== null && highlight.source === group.source && highlight.index === index
                   return (
                     <Fragment key={optionId(group.source, index)}>
-                      {item.section !== undefined && item.section !== group.items[index - 1]?.section
+                      {item.section !== undefined && item.section !== previousListed(group.items, index, tab)?.section
                         ? <div className={css.sectionTitle} role="presentation">{item.section}</div>
                         : null}
                       <button
@@ -188,6 +219,13 @@ export function MenuView({ menu, headers, onPick, onCrumb, onHover, onDismiss, t
                           <span className={css.itemAlias}>{item.name}</span>
                         )}
                         {item.description !== undefined && <span className={css.itemDescription}>{item.description}</span>}
+                        {active && item.drill !== true && typeof item.icon === 'string' && (
+                          <span className={css.trailing} data-trigger-pick-hint="" aria-hidden>
+                            {/* Visual hint only: Tab (or Enter) settles the highlighted reference row, matching the folder drill key. */}
+                            <span className={css.drillHintText}>{t('pick.hint')}</span>
+                            <kbd className={css.drillHint}>{t('pick.key')}</kbd>
+                          </span>
+                        )}
                         {item.drill === true && (
                           <span className={css.trailing}>
                             {/* Visual hint only: Tab drills the highlighted row (the
@@ -219,4 +257,15 @@ export function MenuView({ menu, headers, onPick, onCrumb, onHover, onDismiss, t
       </div>
     </MenuSurface>
   )
+}
+
+/** The nearest earlier candidate listed under the same tab, for section-title changes. */
+function previousListed(
+  items: readonly InputTriggerCandidate[], index: number, tab: string | undefined,
+): InputTriggerCandidate | undefined {
+  for (let i = index - 1; i >= 0; i--) {
+    const item = items[i]
+    if (item !== undefined && listedUnder(item, tab)) return item
+  }
+  return undefined
 }

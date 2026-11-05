@@ -221,31 +221,6 @@ index a32990f..0000000
 -          gh release create "${{ steps.version.outputs.tag }}" \
 -            --title "${{ steps.version.outputs.tag }}" \
 -            --notes-file /tmp/release-notes.md
-diff --git a/CHANGELOG.md b/CHANGELOG.md
-index 47d1395..20c2153 100644
---- a/CHANGELOG.md
-+++ b/CHANGELOG.md
-@@ -4,20 +4,6 @@ All notable changes to this project will be documented in this file.
- 
- The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
- 
--## [0.14.2] - 2026-10-19
--
--### Fixed
--
--- Reduced memory use when reading and editing large text files. Reading just a few lines no longer loads every line into memory, which could previously crash the server even for a small response.
--- Reduced memory use when reading text from documents, uploading and viewing files, downloading folders as ZIP files, and previewing Word and PowerPoint files as PDFs. Temporary files are removed after sending or cancellation.
--- Reduced memory use when searching large folders or files with many matches, including when loading later pages of results. Matching lines are still returned in full.
--- Reading command output and removing old output from oversized logs no longer loads the entire log into memory. If saving output fails, such as when the disk is full, commands can still finish and release their resources instead of remaining marked as running and retaining memory.
--- Apps opened through forwarded ports now deliver live responses as they arrive. Previously, Open Terminal kept collecting the response in memory until it ended, so continuous updates could fail to appear and keep increasing memory use.
--- Fixed file operations and port checks getting stuck when several commands or terminals were open without producing output on Linux and macOS.
--- Fixed notebook sessions continuing to consume memory after startup failed or execution was cancelled. Shutting down Open Terminal now also stops its commands, terminals, and notebook sessions.
--- Fixed closed terminals leaving connections or programs running in the background, and large inputs to background commands being cut short or mixed together when sent at the same time.
--- Old command logs are now deleted after the configured retention period even when the finished command has already disappeared from the command list. Previously, those logs could remain on disk indefinitely.
--
- ## [0.14.1] - 2026-10-16
- 
- ### Added
 diff --git a/Dockerfile.wanglab b/Dockerfile.wanglab
 new file mode 100644
 index 0000000..ca21a28
@@ -274,10 +249,10 @@ index 0000000..ca21a28
 +ENTRYPOINT ["/usr/bin/tini", "--", "/app/entrypoint.sh"]
 +CMD ["run"]
 diff --git a/README.md b/README.md
-index 75d7538..1043455 100644
+index d4ca1bc..1043455 100644
 --- a/README.md
 +++ b/README.md
-@@ -1,257 +1,15 @@
+@@ -1,342 +1,15 @@
 -# ⚡ Open Terminal
 +# WangH OpenTerminal integration
  
@@ -363,6 +338,89 @@ index 75d7538..1043455 100644
 -
 -> [!CAUTION]
 -> On bare metal, commands run directly on your machine with your user's permissions. Use Docker if you want sandboxed execution.
+-
+-#### Temporary public access with Cloudflare
+-
+-Add `--cftunnel` to publish the REST API at a temporary HTTPS URL:
+-
+-```bash
+-# Set OPEN_TERMINAL_API_KEY securely, or set api_key in your TOML config first.
+-uvx open-terminal run --cftunnel
+-
+-# Approve downloading cloudflared when running without an interactive terminal.
+-uvx open-terminal run --cftunnel --yes
+-```
+-
+-An explicitly configured API key is required: use `OPEN_TERMINAL_API_KEY`,
+-`OPEN_TERMINAL_API_KEY_FILE`, TOML `api_key`, or `--api-key`. Environment variables
+-and TOML avoid exposing the key in command arguments. Unlike ordinary `run`, this
+-mode does not generate or print a key. The key is for Open Terminal; no Cloudflare
+-account, domain, or Cloudflare API key is needed.
+-
+-On first use, Open Terminal uses `cloudflared` from `PATH` if available. Otherwise,
+-it offers to download a pinned official release after showing its source and
+-Cloudflare's license/terms links. The prompt defaults to no. `--yes` approves that
+-download and is valid only with `--cftunnel`. In noninteractive sessions, install
+-`cloudflared` yourself or supply `--yes`. Verified cached installations are reused
+-without prompting or checking for a newer release.
+-
+-Managed downloads support macOS and Linux on x86-64/ARM64, and Windows on x86-64.
+-Other platforms need an executable on `PATH`. Both download and executable hashes
+-are checked; cached executables are verified on every launch. An executable found
+-on `PATH` is managed by you and does not receive this checksum verification.
+-The managed version and hashes are updated with Open Terminal releases.
+-
+-Caches contain version/platform subdirectories under:
+-
+-| Platform | Cache location |
+-|---|---|
+-| Linux | `$XDG_CACHE_HOME/open-terminal`, or `~/.cache/open-terminal` |
+-| macOS | `~/Library/Caches/open-terminal` |
+-| Windows | `%LOCALAPPDATA%\open-terminal\Cache`, or the corresponding `AppData\Local` directory under your home |
+-
+-The server defaults to `127.0.0.1` in this mode. An explicit `--host` or configured
+-`host` still takes precedence. Use a fixed port between 1 and 65535. Once the
+-public health check succeeds, the console prints `Public: https://….trycloudflare.com`.
+-Point your client at that URL and configure its existing bearer API key separately.
+-Terminal WebSockets retain first-message authentication.
+-
+-Press Ctrl+C to stop both the API and tunnel. If tunnel startup fails or the
+-connector exits, Open Terminal stops instead of silently continuing locally.
+-Transient connection failures are handled by `cloudflared`'s own reconnection.
+-The connector uses HTTP/2 so this HTTP API does not depend on QUIC/UDP connectivity.
+-Existing Cloudflare configuration and tunnel environment overrides are isolated
+-from this launch. No browser, background service, or persistent hostname is created.
+-
+-> [!CAUTION]
+-> This publishes the API running on your machine. Anyone holding the key can run
+-> commands and access files with your permissions. Health, capability discovery,
+-> and API documentation remain public; the OpenAPI schema includes some host
+-> metadata. CORS remains configurable with `--cors-allowed-origins` and is not a
+-> replacement for API-key authentication.
+-
+-[Quick Tunnels](https://developers.cloudflare.com/tunnel/get-started/quick-tunnels/)
+-are for temporary development use: hostnames change on each launch, there is no
+-uptime guarantee, at most 200 requests can be in flight, and SSE is unsupported.
+-Command-output polling works without SSE; proxied applications using SSE remain
+-subject to this limitation. The local machine and both processes must stay running.
+-This option applies to `run`, not the MCP command.
+-
+-If setup fails:
+-
+-- **Download blocked or cache unwritable:** check network access to official
+-  GitHub release downloads and cache permissions, or
+-  [install cloudflared manually](https://developers.cloudflare.com/tunnel/downloads/).
+-- **Checksum mismatch:** nothing unverified is executed. Retry the verified
+-  download; do not bypass verification. A corrupt cache requires download consent
+-  again.
+-- **Installed executable incompatible:** update `cloudflared` on `PATH`, or remove
+-  that installation from `PATH` to use the managed version.
+-- **Startup timeout:** inspect the displayed connector diagnostics and local port
+-  binding. Ensure outbound Cloudflare Tunnel connectivity is allowed. A public URL
+-  is not announced until its HTTPS health check succeeds. The last health-check
+-  error identifies DNS/TLS failures; the assigned `trycloudflare.com` hostname must
+-  resolve from this machine. A DNS resolver may briefly cache a not-yet-published
+-  hostname as missing even after the connector has registered successfully.
 -
 -#### Customizing the Docker Environment
 -
@@ -522,6 +580,8 @@ index 75d7538..1043455 100644
 -
 -Each user automatically gets a dedicated Linux account with its own home directory, so files, commands, and terminals stay in their own workspace and users do not walk over each other's work. Standard Unix permissions keep the workspaces apart in day-to-day use. They do not protect users from each other, and they are not meant to.
 -
+-In multi-user mode, requests that access a user's workspace must include `X-User-Id` alongside the API key. Missing user IDs return HTTP 400. `X-Session-Id` tracks the working directory separately for each user, so users can reuse a session ID without changing each other's working directory. Single-user mode does not require `X-User-Id`.
+-
 -## API Docs
 -
 -Full interactive API documentation is available at [http://localhost:8000/docs](http://localhost:8000/docs) once your instance is running.
@@ -544,10 +604,30 @@ index 75d7538..1043455 100644
 -MIT — see [LICENSE](LICENSE) for details.
 +Each input is limited to 50 MiB, two million extracted characters, and 50,000 lines. Extraction and diffing share a 60-second timeout; at most two comparisons run per executor. WangH accepts serialized results up to 16 MiB. Timeout or disconnect kills and awaits the child process. The gateway and Terminals policy proxy propagate cancellation before response headers arrive, including a response racing with cancellation. The frontend displays a bounded subset of rows while keeping the complete difference counts.
 diff --git a/open_terminal/env.py b/open_terminal/env.py
-index 7c34d0d..5bfa6a7 100644
+index 2bd4dc9..95ac0b6 100644
 --- a/open_terminal/env.py
 +++ b/open_terminal/env.py
-@@ -76,6 +76,10 @@ TERMINAL_TERM = os.environ.get(
+@@ -1,11 +1,17 @@
+ import os
++import re
+ 
+ from open_terminal import config
+ 
+ 
+ def sanitized_environ(extra: dict[str, str] | None = None) -> dict[str, str]:
+-    """Exclude inherited server settings; explicit command overrides still win."""
+-    env = {key: value for key, value in os.environ.items() if not key.startswith("OPEN_TERMINAL_")}
++    """Exclude inherited server settings and credentials; explicit command overrides still win."""
++    env = {
++        key: value
++        for key, value in os.environ.items()
++        if not key.startswith("OPEN_TERMINAL_")
++        and not re.search(r"KEY|PASSWORD|SECRET|TOKEN", key, re.IGNORECASE)
++    }
+     if extra:
+         env.update(extra)
+     return env
+@@ -84,6 +90,10 @@ TERMINAL_TERM = os.environ.get(
      config.get("term", "xterm-256color"),
  )
  
@@ -559,16 +639,16 @@ index 7c34d0d..5bfa6a7 100644
  _execute_timeout = os.environ.get(
      "OPEN_TERMINAL_EXECUTE_TIMEOUT",
 diff --git a/open_terminal/main.py b/open_terminal/main.py
-index 8ccea1f..70476e0 100644
+index 163b8d0..78c86df 100644
 --- a/open_terminal/main.py
 +++ b/open_terminal/main.py
 @@ -1,4 +1,5 @@
  import asyncio
 +import errno
- import hmac
  from importlib.metadata import version as _pkg_version
  import fnmatch
-@@ -22,22 +23,27 @@ import sys
+ import heapq
+@@ -21,23 +22,27 @@ import sys
  import time
  import uuid
  from dataclasses import dataclass, field
@@ -580,16 +660,17 @@ index 8ccea1f..70476e0 100644
  from fastapi.exceptions import RequestValidationError
  from fastapi.middleware.cors import CORSMiddleware
 -from fastapi.responses import JSONResponse, StreamingResponse
-+from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
- from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 -from starlette.formparsers import MultiPartParser, MultiPartException, parse_options_header
++from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
  from pydantic import BaseModel, Field, TypeAdapter, ValidationError
 +from starlette.concurrency import run_in_threadpool
 +from starlette.datastructures import MutableHeaders
 +from starlette.formparsers import MultiPartParser, MultiPartException, parse_options_header
 +from starlette.requests import ClientDisconnect
  
+ from open_terminal.dependencies import get_filesystem, matches_api_key, verify_api_key
  from open_terminal.env import API_KEY, BINARY_FILE_MIME_PREFIXES, CORS_ALLOWED_ORIGINS, ENABLE_NOTEBOOKS, ENABLE_SYSTEM_PROMPT, ENABLE_TERMINAL, EXECUTE_DESCRIPTION, EXECUTE_TIMEOUT, FILE_BROWSER_ROOT, LOG_DIR, MAX_TERMINAL_SESSIONS, MULTI_USER, OPEN_TERMINAL_INFO, PROCESS_LOG_RETENTION, SESSION_CWD_TTL, SYSTEM_PROMPT, TERMINAL_TERM
+-from open_terminal.env import sanitized_environ
  from open_terminal.utils.runner import PipeRunner, ProcessRunner, create_runner, read_pty, write_pty, PtyRunner
 -from open_terminal.utils.fs import UserFS, FullFileResponse as FileResponse, TemporaryFileResponse, text_file_response, line_range_offsets
 -from open_terminal.utils.limits import (CHUNK_SIZE, NormalizeNullQueryMiddleware, run_io, run_worker)
@@ -602,7 +683,7 @@ index 8ccea1f..70476e0 100644
  from open_terminal.utils.search import search_entries, matching_files, ranked_page
  from open_terminal.utils.skills import join_skill_path, list_skill_resources, parse_skill_frontmatter
  
-@@ -69,6 +75,23 @@ except ImportError:
+@@ -69,6 +74,23 @@ except ImportError:
      _PTY_AVAILABLE = False  # Windows
  
  
@@ -626,7 +707,7 @@ index 8ccea1f..70476e0 100644
  def get_system_info() -> str:
      """Gather runtime system metadata for the OpenAPI description."""
      shell = os.environ.get("SHELL", "/bin/sh")
-@@ -182,31 +205,6 @@ def get_file_browser_root(fs: UserFS) -> dict[str, str] | None:
+@@ -154,31 +176,6 @@ def get_file_browser_root(fs: UserFS) -> dict[str, str] | None:
      return {"path": root_path, "label": label}
  
  
@@ -658,7 +739,7 @@ index 8ccea1f..70476e0 100644
  @asynccontextmanager
  async def lifespan(app):
      maintenance = asyncio.create_task(_maintenance_loop())
-@@ -369,14 +367,14 @@ class BackgroundProcess:
+@@ -341,14 +338,14 @@ class BackgroundProcess:
      id: str
      command: str
      runner: ProcessRunner
@@ -675,7 +756,7 @@ index 8ccea1f..70476e0 100644
  
  
  _processes: dict[str, BackgroundProcess] = {}
-@@ -574,6 +572,24 @@ async def _list_skills_in_dir(fs: UserFS, root: str, scope: str) -> list[SkillSu
+@@ -547,6 +544,24 @@ async def _list_skills_in_dir(fs: UserFS, root: str, scope: str) -> list[SkillSu
  # Files
  # ---------------------------------------------------------------------------
  
@@ -700,7 +781,7 @@ index 8ccea1f..70476e0 100644
  
  @app.get(
      "/files/cwd",
-@@ -694,11 +710,29 @@ async def list_files(
+@@ -667,11 +682,29 @@ async def list_files(
      return {"dir": target, "writable": await fs.is_writable(target), "entries": entries}
  
  
@@ -735,7 +816,7 @@ index 8ccea1f..70476e0 100644
  
  
  @app.get(
-@@ -757,7 +791,7 @@ async def read_file(
+@@ -730,7 +763,7 @@ async def read_file(
          finally:
              os.unlink(extracted_path)
      if any(mime.startswith(prefix) for prefix in BINARY_FILE_MIME_PREFIXES):
@@ -744,7 +825,7 @@ index 8ccea1f..70476e0 100644
      raise HTTPException(415, f"Unsupported binary file type: {mime} ({os.path.getsize(target)} bytes)")
  
  
-@@ -790,8 +824,109 @@ async def display_file(
+@@ -763,8 +796,109 @@ async def display_file(
      return {"path": target, "exists": exists}
  
  
@@ -855,7 +936,7 @@ index 8ccea1f..70476e0 100644
      include_in_schema=False,
      dependencies=[Depends(verify_api_key)],
  )
-@@ -811,27 +946,59 @@ async def view_file(
+@@ -784,27 +918,59 @@ async def view_file(
  
      if preview:
          ext = os.path.splitext(target)[1].lower()
@@ -927,7 +1008,7 @@ index 8ccea1f..70476e0 100644
      include_in_schema=False,
      dependencies=[Depends(verify_api_key)],
  )
-@@ -1386,19 +1553,19 @@ async def upload_file(
+@@ -1359,19 +1525,19 @@ async def upload_file(
      filename = os.path.basename(file.filename or "upload")
      directory = fs.resolve_path(directory)
      path = os.path.normpath(os.path.join(directory, filename))
@@ -957,7 +1038,7 @@ index 8ccea1f..70476e0 100644
      finally:
          await form.close()
      return {"path": path, "size": size}
-@@ -1496,7 +1663,7 @@ async def archive_paths(
+@@ -1469,7 +1635,7 @@ async def archive_paths(
          401: {"description": "Invalid or missing API key."},
      },
  )
@@ -966,7 +1047,7 @@ index 8ccea1f..70476e0 100644
      _cleanup_expired()
      return [
          {
-@@ -1507,8 +1674,8 @@ async def list_processes(http_request: Request):
+@@ -1480,8 +1646,8 @@ async def list_processes(http_request: Request):
              "log_path": background_process.log_path,
          }
          for background_process in _processes.values()
@@ -977,12 +1058,11 @@ index 8ccea1f..70476e0 100644
      ]
  
  
-@@ -1543,8 +1710,10 @@ async def execute(
+@@ -1516,7 +1682,10 @@ async def execute(
      session_cwd = _get_session_cwd(session_id, fs) if session_id else None
      cwd = fs.resolve_path(request.cwd, cwd=session_cwd) if request.cwd else (session_cwd or fs.home)
  
--    subprocess_env = {**os.environ, **request.env} if request.env else None
--    runner = await create_runner(request.command, cwd, subprocess_env, run_as_user=fs.username)
+-    runner = await create_runner(request.command, cwd, request.env, run_as_user=fs.username)
 +    subprocess_env = {**subprocess_environment(), **(request.env or {})}
 +    runner = await create_runner(
 +        request.command, cwd, subprocess_env, run_as_user=fs.username
@@ -990,7 +1070,7 @@ index 8ccea1f..70476e0 100644
  
      process_id = time.strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:6]
      log_path = os.path.join(LOG_DIR, "processes", f"{process_id}.jsonl")
-@@ -1589,7 +1758,7 @@ async def execute(
+@@ -1561,7 +1730,7 @@ async def execute(
  )
  async def get_status(
      process_id: str,
@@ -999,7 +1079,7 @@ index 8ccea1f..70476e0 100644
      wait: Optional[float] = Query(
          None,
          description="Seconds to wait for the process to finish before returning. Returns early if the process exits. Null to return immediately.",
-@@ -1607,7 +1776,7 @@ async def get_status(
+@@ -1579,7 +1748,7 @@ async def get_status(
          ge=1,
      ),
  ):
@@ -1008,7 +1088,7 @@ index 8ccea1f..70476e0 100644
  
      if wait is None and EXECUTE_TIMEOUT:
          wait = EXECUTE_TIMEOUT
-@@ -1640,8 +1809,8 @@ async def get_status(
+@@ -1612,8 +1781,8 @@ async def get_status(
          401: {"description": "Invalid or missing API key."},
      },
  )
@@ -1019,7 +1099,7 @@ index 8ccea1f..70476e0 100644
      if background_process.status != "running":
          raise HTTPException(status_code=400, detail="Process has already exited")
  
-@@ -1676,16 +1845,14 @@ async def send_input(process_id: str, body: InputRequest, http_request: Request)
+@@ -1648,16 +1817,14 @@ async def send_input(process_id: str, body: InputRequest, http_request: Request)
  )
  async def kill_process(
      process_id: str,
@@ -1039,7 +1119,7 @@ index 8ccea1f..70476e0 100644
      return {"status": "killed"}
  
  
-@@ -1839,8 +2006,9 @@ if ENABLE_TERMINAL:
+@@ -1811,8 +1978,9 @@ if ENABLE_TERMINAL:
      async def _cleanup_session(session_id: str):
          """Clean up a terminal session's resources.
  
@@ -1051,7 +1131,7 @@ index 8ccea1f..70476e0 100644
          that background jobs started inside the terminal (e.g. ``sleep 999 &``)
          are also reaped, and always call ``process.wait()`` to avoid zombies.
          """
-@@ -1887,6 +2055,9 @@ if ENABLE_TERMINAL:
+@@ -1859,6 +2027,9 @@ if ENABLE_TERMINAL:
      @app.post("/api/terminals", dependencies=[Depends(verify_api_key)], include_in_schema=False)
      async def create_terminal(request: Request):
          """Create a new terminal session and return its ID."""
@@ -1061,7 +1141,7 @@ index 8ccea1f..70476e0 100644
          if _TERMINAL_BACKEND is None:
              return JSONResponse(
                  {"error": "PTY not available on this platform (install pywinpty on Windows)"},
-@@ -1907,7 +2078,9 @@ if ENABLE_TERMINAL:
+@@ -1879,7 +2050,9 @@ if ENABLE_TERMINAL:
                  status_code=429,
              )
  
@@ -1072,11 +1152,11 @@ index 8ccea1f..70476e0 100644
  
          if _TERMINAL_BACKEND == "pty":
              try:
-@@ -1938,7 +2111,11 @@ if ENABLE_TERMINAL:
+@@ -1910,7 +2083,11 @@ if ENABLE_TERMINAL:
                      shell_cmd = [os.environ.get("SHELL", "/bin/sh")]
                      cwd = session_cwd or os.getcwd()
  
--                spawn_env = os.environ.copy()
+-                spawn_env = sanitized_environ()
 +                if WORKSPACE_TERMINAL:
 +                    shell_cmd = workspace_terminal_command(
 +                        shell_cmd, cwd, FILE_BROWSER_ROOT, sandbox_mode
@@ -1085,7 +1165,7 @@ index 8ccea1f..70476e0 100644
                  spawn_env.setdefault("TERM", TERMINAL_TERM)
                  process = subprocess.Popen(
                      shell_cmd,
-@@ -1947,7 +2124,7 @@ if ENABLE_TERMINAL:
+@@ -1919,7 +2096,7 @@ if ENABLE_TERMINAL:
                      stderr=slave_fd,
                      cwd=cwd,
                      env=spawn_env,
@@ -1094,16 +1174,16 @@ index 8ccea1f..70476e0 100644
                  )
              except Exception:
                  os.close(slave_fd)
-@@ -1969,7 +2146,7 @@ if ENABLE_TERMINAL:
+@@ -1941,7 +2118,7 @@ if ENABLE_TERMINAL:
  
          else:  # winpty
              shell = os.environ.get("COMSPEC", "cmd.exe")
--            spawn_env = os.environ.copy()
+-            spawn_env = sanitized_environ()
 +            spawn_env = subprocess_environment()
              spawn_env.setdefault("TERM", TERMINAL_TERM)
              pty_proc = _WinPtyProcess.spawn(
                  [shell],
-@@ -1988,6 +2165,7 @@ if ENABLE_TERMINAL:
+@@ -1960,6 +2137,7 @@ if ENABLE_TERMINAL:
          session.update(
              user_id=request.headers.get("x-user-id", ""),
              chat_id=request.headers.get("x-session-id", ""),
@@ -1111,7 +1191,7 @@ index 8ccea1f..70476e0 100644
              output=bytearray(),
              connected=False,
              input_lock=asyncio.Lock(),
-@@ -1996,9 +2174,18 @@ if ENABLE_TERMINAL:
+@@ -1968,9 +2146,18 @@ if ENABLE_TERMINAL:
              "id": session_id,
              "created_at": session["created_at"],
              "pid": session["pid"],
@@ -1130,7 +1210,7 @@ index 8ccea1f..70476e0 100644
      def _session_is_alive(session: dict) -> bool:
          """Check if a terminal session's process is still running."""
          if session["backend"] == "pty":
-@@ -2007,13 +2194,6 @@ if ENABLE_TERMINAL:
+@@ -1979,13 +2166,6 @@ if ENABLE_TERMINAL:
              return session["pty_process"].isalive()
  
  
@@ -1144,7 +1224,7 @@ index 8ccea1f..70476e0 100644
      def _user_terminal(request: Request) -> dict:
          for session in reversed(_terminal_sessions.values()):
              if _owns_terminal(session, request) and session["connected"] and _session_is_alive(session):
-@@ -2026,7 +2206,9 @@ if ENABLE_TERMINAL:
+@@ -1998,7 +2178,9 @@ if ENABLE_TERMINAL:
              if session["backend"] == "pty":
                  await write_pty(session["master_fd"], data)
              else:
@@ -1155,7 +1235,7 @@ index 8ccea1f..70476e0 100644
  
  
      @app.get("/api/terminals/user/output", operation_id="read_user_terminal", dependencies=[Depends(verify_api_key)])
-@@ -2084,13 +2266,15 @@ if ENABLE_TERMINAL:
+@@ -2056,13 +2238,15 @@ if ENABLE_TERMINAL:
              "id": session_id,
              "created_at": session["created_at"],
              "pid": session["pid"],
@@ -1172,7 +1252,7 @@ index 8ccea1f..70476e0 100644
              return JSONResponse({"error": "Session not found"}, status_code=404)
          await _cleanup_session(session_id)
          return {"status": "deleted"}
-@@ -2114,7 +2298,7 @@ if ENABLE_TERMINAL:
+@@ -2086,7 +2270,7 @@ if ENABLE_TERMINAL:
              {"type": "resize", "cols": 120, "rows": 40}
          """
          session = _terminal_sessions.get(session_id)
@@ -1181,8 +1261,8 @@ index 8ccea1f..70476e0 100644
              await ws.close(code=4004, reason="Session not found")
              return
  
-@@ -2135,13 +2319,6 @@ if ENABLE_TERMINAL:
-         except (asyncio.TimeoutError, ValueError, AttributeError, WebSocketDisconnect):
+@@ -2107,13 +2291,6 @@ if ENABLE_TERMINAL:
+         except (asyncio.TimeoutError, ValueError, AttributeError, KeyError, WebSocketDisconnect):
              await ws.close(code=4001, reason="Auth timeout or invalid payload")
              return
 -        if (
@@ -1624,10 +1704,10 @@ index 0000000..7164125
 +            output.close()
 +        raise
 diff --git a/open_terminal/utils/runner.py b/open_terminal/utils/runner.py
-index be681cb..1350c10 100644
+index 0cb6e4f..f2750e9 100644
 --- a/open_terminal/utils/runner.py
 +++ b/open_terminal/utils/runner.py
-@@ -1,12 +1,48 @@
+@@ -1,13 +1,48 @@
  import asyncio
  import json
  import os
@@ -1638,13 +1718,15 @@ index be681cb..1350c10 100644
  import time
  from abc import ABC, abstractmethod
  
+-from open_terminal.env import sanitized_environ
 +
 +def subprocess_environment() -> dict[str, str]:
-+    """Exclude ambient service credentials from commands and interactive shells."""
++    """Exclude ambient service credentials and Open Terminal server settings from commands."""
 +    return {
 +        key: value
 +        for key, value in os.environ.items()
-+        if not re.search(r"KEY|PASSWORD|SECRET|TOKEN", key, re.IGNORECASE)
++        if not key.startswith("OPEN_TERMINAL_")
++        and not re.search(r"KEY|PASSWORD|SECRET|TOKEN", key, re.IGNORECASE)
 +    }
 +
 +
@@ -1672,11 +1754,10 @@ index be681cb..1350c10 100644
 +        command.extend(["--bind", "/tmp", "/tmp", "--bind", directory, directory])
 +    return [*command, "--", *argv]
 +
-+
+ 
  try:
      import fcntl
-     import pty
-@@ -25,6 +61,16 @@ except ImportError:
+@@ -27,6 +62,16 @@ except ImportError:
      _WINPTY_AVAILABLE = False
  
  
@@ -1693,15 +1774,35 @@ index be681cb..1350c10 100644
  async def read_pty(fd: int) -> bytes:
      """Wait for descriptor readiness without occupying a worker thread."""
      loop = asyncio.get_running_loop()
-@@ -114,7 +160,7 @@ class PtyRunner(ProcessRunner):
+@@ -115,8 +160,8 @@ class PtyRunner(ProcessRunner):
+                 stdout=slave_fd,
                  stderr=slave_fd,
                  cwd=cwd,
-                 env=env,
+-                env=sanitized_environ(env),
 -                start_new_session=True,
++                env=env,
 +                preexec_fn=_pty_child_setup(slave_fd),
              )
          except Exception:
              os.close(slave_fd)
+@@ -190,7 +235,7 @@ class PipeRunner(ProcessRunner):
+         self._process: asyncio.subprocess.Process = None  # type: ignore[assignment]
+         self._command = command
+         self._cwd = cwd
+-        self._env = sanitized_environ(env)
++        self._env = env
+ 
+     async def start(self) -> None:
+         self._process = await asyncio.create_subprocess_shell(
+@@ -266,7 +311,7 @@ class WinPtyRunner(ProcessRunner):
+     """Spawn a command under a Windows pseudo-terminal (ConPTY via pywinpty)."""
+ 
+     def __init__(self, command: str, cwd: str | None, env: dict | None):
+-        spawn_env = sanitized_environ(env)
++        spawn_env = {**subprocess_environment(), **(env or {})}
+ 
+         # Determine the executable and arguments.
+         # PtyProcess.spawn expects a list: [executable, *args]
 diff --git a/tests/test_document_revisions.py b/tests/test_document_revisions.py
 new file mode 100644
 index 0000000..f4c0d18
@@ -2299,10 +2400,10 @@ index 0000000..169662a
 +    assert raised.value is failure
 diff --git a/tests/test_terminal_lifecycle.py b/tests/test_terminal_lifecycle.py
 new file mode 100644
-index 0000000..e592fff
+index 0000000..62a3dc4
 --- /dev/null
 +++ b/tests/test_terminal_lifecycle.py
-@@ -0,0 +1,571 @@
+@@ -0,0 +1,573 @@
 +import asyncio
 +import importlib
 +import importlib.metadata
@@ -2330,6 +2431,8 @@ index 0000000..e592fff
 +    )
 +    module = importlib.import_module("open_terminal.main")
 +    monkeypatch.setattr(module, "API_KEY", "terminal-test-key")
++    # Credential checks live in dependencies.py and bind API_KEY at import.
++    monkeypatch.setattr(importlib.import_module("open_terminal.dependencies"), "API_KEY", "terminal-test-key")
 +    monkeypatch.setattr(module, "_processes", {})
 +    monkeypatch.setattr(module, "_terminal_sessions", {})
 +    return module
@@ -2876,10 +2979,10 @@ index 0000000..e592fff
 +    assert second["results"][0]["content_matches"] == [{"line": 1, "column": 3, "text": "😀needle"}]
 diff --git a/tests/test_workspace_download.py b/tests/test_workspace_download.py
 new file mode 100644
-index 0000000..badaf03
+index 0000000..c78f3cd
 --- /dev/null
 +++ b/tests/test_workspace_download.py
-@@ -0,0 +1,333 @@
+@@ -0,0 +1,335 @@
 +import asyncio
 +import importlib
 +import importlib.metadata
@@ -2925,6 +3028,8 @@ index 0000000..badaf03
 +    )
 +    module = importlib.import_module("open_terminal.main")
 +    monkeypatch.setattr(module, "API_KEY", "download-test-key")
++    # Credential checks live in dependencies.py and bind API_KEY at import.
++    monkeypatch.setattr(importlib.import_module("open_terminal.dependencies"), "API_KEY", "download-test-key")
 +    return module
 +
 +

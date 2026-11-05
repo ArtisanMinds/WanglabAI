@@ -495,9 +495,15 @@ class ChatTable:
         harness_session_id: str,
         harness_worker_url: str,
         workspace_root: str,
+        independent_workspace: bool = False,
         db: Optional[Session] = None,
     ) -> ChatModel:
-        """Atomically publish an owned DSH fork and its independent chat binding."""
+        """Atomically publish an owned DSH fork and its independent chat binding.
+
+        A branch in a folder or project shares that workspace. A branch of a
+        chat outside both runs in its own private directory, which the caller
+        has already filled with a copy of the parent's files.
+        """
 
         with (nullcontext(db) if db is not None else get_db()) as session:
             if session.get_bind().dialect.name == "postgresql":
@@ -542,6 +548,12 @@ class ChatTable:
             state["harness"] = {"worker_url": harness_worker_url}
             state["workspace_root"] = workspace_root
             state["fork_source_chat_id"] = source_chat_id
+            if independent_workspace and source.folder_id is None and source.project_id is None:
+                # The native cwd stays the parent's; it is only an alias for
+                # the branch's private directory, never a second writer.
+                state["workspace_folder_selected"] = True
+                for key in ("workspace_folder_id", "workspace_imported_root", "workspace_roots"):
+                    state.pop(key, None)
             payload = {
                 "title": title,
                 "models": [parent.model_id],
@@ -1207,7 +1219,10 @@ class ChatTable:
     ) -> bool:
         try:
             with get_db_context(db) as db:
-                db.query(Chat).filter_by(user_id=user_id).update({"archived": True})
+                # Archived chats leave their folders, so deleting a folder cannot delete them.
+                db.query(Chat).filter_by(user_id=user_id).update(
+                    {"archived": True, "folder_id": None}
+                )
                 db.commit()
                 return True
         except Exception:
@@ -2238,16 +2253,47 @@ class ChatTable:
         folder_id: str,
         new_folder_id: Optional[str],
         db: Optional[Session] = None,
+        *,
+        released_root: Optional[str] = None,
     ) -> bool:
         try:
             with get_db_context(db) as db:
+                ids = [row.id for row in db.query(Chat.id).filter_by(user_id=user_id, folder_id=folder_id)]
                 db.query(Chat).filter_by(user_id=user_id, folder_id=folder_id).update(
                     {"folder_id": new_folder_id}
                 )
+                if new_folder_id is None and ids:
+                    # Released chats run in their own directories, like a
+                    # manual move out; the old folder root stays readable
+                    # for their history.
+                    from open_webui.models.agents import AgentSession
+                    from open_webui.utils.agent_workspace import normalize_workspace_root
+
+                    for session in db.query(AgentSession).filter(
+                        AgentSession.user_id == user_id, AgentSession.chat_id.in_(ids),
+                    ).with_for_update():
+                        state = dict(session.context_state or {})
+                        if state.get("workspace_folder_id") not in (None, folder_id):
+                            continue
+                        roots = list(state.get("workspace_roots") or [])
+                        for root in (state.get("workspace_root"), released_root):
+                            try:
+                                if root:
+                                    roots.append(normalize_workspace_root(root))
+                            except ValueError:
+                                continue
+                        state["workspace_roots"] = list(dict.fromkeys(roots))
+                        state["workspace_folder_selected"] = True
+                        state.pop("workspace_folder_id", None)
+                        state.pop("workspace_imported_root", None)
+                        session.context_state = state
+                        session.context_version += 1
+                        session.updated_at = int(time.time() * 1000)
                 db.commit()
 
                 return True
         except Exception:
+            log.exception("Could not release chats from folder %s", folder_id)
             return False
 
     def delete_shared_chats_by_user_id(

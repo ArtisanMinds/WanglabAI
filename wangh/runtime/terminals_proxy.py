@@ -701,6 +701,27 @@ async def maintain_agent_trash(request: Request, body: dict):
         raise HTTPException(status_code=400, detail=str(error)) from error
 
 
+@router.post(
+    "/api/v1/agent-workspaces/orphans",
+    dependencies=[Depends(verify_admin_api_key)],
+)
+async def maintain_agent_orphans(request: Request, body: dict):
+    user_id = body.get("user_id")
+    operation = body.get("operation")
+    paths = body.get("paths")
+    if not isinstance(user_id, str) or not re.fullmatch(r"[0-9a-f]{64}", user_id):
+        raise HTTPException(status_code=400, detail="Invalid workspace owner")
+    if operation not in {"list", "recycle"} or (operation == "recycle" and not isinstance(paths, list)):
+        raise HTTPException(status_code=400, detail="Invalid orphan maintenance operation")
+    maintain = getattr(request.app.state.backend, "maintain_agent_orphans", None)
+    if maintain is None:
+        raise HTTPException(status_code=409, detail="The active Terminals backend cannot recycle workspaces")
+    try:
+        return await maintain(user_id, operation, **({"paths": paths} if operation == "recycle" else {}))
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
+
+
 # ---------------------------------------------------------------------------
 # Header-based catch-all proxy — default endpoint (backward compat)
 # ---------------------------------------------------------------------------

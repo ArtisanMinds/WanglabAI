@@ -791,3 +791,44 @@ async def test_run_interaction_response_sends_native_named_arguments(monkeypatch
         assert len(forwarded) == 1
         assert forwarded[0]["method"] == "$events/result"
         assert forwarded[0]["payload"]["args"]["outcome"] == {"kind": "result", "value": value}
+
+
+@pytest.mark.asyncio
+async def test_main_html_reads_embed_snapshot_while_dsh_serves_the_document(monkeypatch):
+    import asyncio
+    import threading
+    from unittest.mock import AsyncMock
+    html = '<html><head></head><body>chat</body></html>'
+    started = threading.Event()
+    async def root(request):
+        # A serial implementation would only start the snapshot after this returns.
+        assert await asyncio.to_thread(started.wait, 5)
+        return web.Response(text=html, content_type="text/html")
+    app = web.Application()
+    app.router.add_get("/", root)
+    async with TestServer(app) as server, dsh_web._new_proxy_session() as session:
+        monkeypatch.setattr(dsh_web, "_get_proxy_session", AsyncMock(return_value=session))
+        target = dsh_web.DshProxyTarget(base_url=str(server.make_url("/")).rstrip("/"),
+            headers={}, connection={}, policy_id="test", context_id="test", direct=False)
+        monkeypatch.setattr(dsh_web, "_resolve_target", AsyncMock(return_value=target))
+        monkeypatch.setattr(dsh_web, "rewrite_dsh_html", Mock(return_value=html))
+        calls = []
+        def metadata(*args):
+            calls.append(args)
+            started.set()
+            return {}
+        monkeypatch.setattr(dsh_web, "_embedded_model_metadata", metadata)
+        monkeypatch.setattr(dsh_web, "_workspace_binding_payload", metadata)
+        context = SimpleNamespace(terminal_context_id="chat", harness_session_id="native", session=SimpleNamespace(),
+            workspace_root="/workspace", storage_namespace="test", chat_id="chat", chat=SimpleNamespace(title="Test"))
+        request = Request({"type": "http", "method": "GET", "path": "/", "headers": [],
+            "scheme": "http", "server": ("test", 80), "query_string": b""})
+        response = await dsh_web._proxy_http(request, "", SimpleNamespace(id="owner"), context=context)
+        assert response.body.decode() == html
+        assert len(calls) == 2
+
+        # Unscoped documents never read a chat snapshot.
+        calls.clear()
+        started.set()
+        await dsh_web._proxy_http(request, "", SimpleNamespace(id="owner"))
+        assert calls == []

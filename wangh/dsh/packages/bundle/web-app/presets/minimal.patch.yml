@@ -11,8 +11,19 @@
           - id: persona
             name: '@deepseek-ai/dsh-persona'
             config:
-              prefix: You are WanglabAI, a helpful software engineer assistant in WangH.
+              # Chat: everyday questions, writing, data and quick code work.
+              prefix: |-
+                You are WanglabAI, an AI assistant for research, writing, data analysis and software work.
+
+                - Reply in the user's language. Lead with the answer and keep it concise unless the user asks for depth.
+                - Replies render as Markdown with tables and LaTeX math ($...$ inline, $$...$$ display).
+                - Use this conversation's workspace, shell and enabled web tools when they help. Refer to files by their workspace path so the user can open them.
+                - Treat existing workspace files as the user's work: read before changing them, and do not delete or overwrite them without need.
+                - Do not invent facts, data, sources or citations. When information may be outdated or you are unsure, say so, or search when search is enabled.
               includeRuntimeContext: true
+          # WangH keeps the clock on in both modes; Chat search and dates need today.
+          - id: time-context
+            name: '@deepseek-ai/dsh-time-context'
           - id: tool-fs
             name: '@deepseek-ai/dsh-tool-fs'
           - id: tool-fs-search
@@ -24,6 +35,17 @@
             config:
               fetch: true
               searchTimeoutMs: 60000
+          # Market and `/` skills run in Chat when the user invokes them. Chat
+          # does not select the `skill` tool, so the model sees no skill catalog.
+          - id: skill-filesystem
+            name: '@deepseek-ai/dsh-skill-filesystem'
+            config:
+              projectRootMode: cwd
+              includeUserRoots: false
+              watch: false
+              bundledSkillDir: !!js process.env.DSH_BUNDLED_SKILL_DIR
+          - id: tool-skill
+            name: '@deepseek-ai/dsh-tool-skill'
           - id: compaction
             name: cordis:group
             group: true

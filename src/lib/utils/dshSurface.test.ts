@@ -25,7 +25,8 @@ import {
 	renderDshDocxPreview,
 	renderDshPptxPreview,
 	resolveDshSurfaceLocation,
-	createDshPreferencesMessage
+	createDshPreferencesMessage,
+	normalizeTranscriptView
 } from './dshSurface';
 
 describe('draft workspace selection', () => {
@@ -144,12 +145,19 @@ it('builds one complete preference payload for live and inspection frames', () =
 	});
 });
 
+it('defaults work details to compact and reads the legacy normal mode as standard', () => {
+	expect(normalizeTranscriptView(undefined)).toBe('compact');
+	expect(normalizeTranscriptView('normal')).toBe('standard');
+	expect(normalizeTranscriptView('detailed')).toBe('detailed');
+	expect(normalizeTranscriptView('verbose')).toBe('compact');
+});
+
 it('uses the same defaults and legacy width fallback for every frame', () => {
 	expect(createDshPreferencesMessage('system', {}, '', 'en-GB')).toEqual({
 		type: 'wangh:dsh:preferences', locale: 'en', theme: 'system', textScale: 1,
 		highContrastMode: false, widescreenMode: false, chatWidth: 'standard',
 		ctrlEnterToSend: false, largeTextAsFile: true, pastedTextCharacterLimit: 512,
-		busyEnterBehavior: 'queue', transcriptView: 'normal', wrapCodeBlocks: false,
+		busyEnterBehavior: 'queue', transcriptView: 'compact', wrapCodeBlocks: false,
 		collapseCodeBlocks: false, renderCodeBlocks: false, expandDetails: false,
 		renderMarkdownInPreviews: true,
 		pinnedModels: [], modelOrder: [], backgroundImageUrl: ''

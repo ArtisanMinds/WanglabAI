@@ -5,6 +5,11 @@
  * Candidate requests retain an existing Client Session through completion
  * and wait for its initial history open to succeed before contacting the Host.
  *
+ * File rows sit under a Files tab and session rows under a Conversations tab;
+ * the menu shows the tabs only when both kinds are present. A file row and its
+ * chip read the candidate's Host `label` when one is given, while the mention
+ * keeps the candidate path.
+ *
  * Rows carry only what distinguishes them: a file names its parent directory
  * (nothing at the workspace root), a directory listing names none because its
  * breadcrumb already does, and a session names its workspace only when that
@@ -51,6 +56,7 @@ export function apply(ctx: ClientContext): void {
   ctx.effect(() => ctx.locale.register(NS, { zh, en }), 'ui-reference: dictionaries')
   const t = ctx.locale.bind(NS)
   const sessions = ctx.get('sessions') as ISessions
+  const aliases: DirectoryAliases = new Map()
   const source: InputTriggerSource = {
     trigger: '@',
     name: 'reference',
@@ -78,9 +84,10 @@ export function apply(ctx: ClientContext): void {
         },
       )
       if (signal.aborted) return []
+      for (const candidate of fileItems) rememberAlias(aliases, candidate)
       // The header already names the directory being listed; rows repeat it only
       // when there is no header to carry it.
-      const withLocation = crumbsFor(query, quoted === true, drilled, t) === undefined
+      const withLocation = crumbsFor(query, quoted === true, drilled, t, aliases) === undefined
       const now = Date.now()
       const home = ctx.remote.$host.home
       const listed = sessions.list.getSnapshot().byId
@@ -107,7 +114,7 @@ export function apply(ctx: ClientContext): void {
       ]
     },
     header(_session: ClientSessionContext, req) {
-      return crumbsFor(req.query, req.quoted === true, req.drilled, t)
+      return crumbsFor(req.query, req.quoted === true, req.drilled, t, aliases)
     },
     onPick({ candidate, action }) {
       const value = parseCandidate(candidate.value)
@@ -160,6 +167,32 @@ export function apply(ctx: ClientContext): void {
 
 type Translate = (key: ReferenceKey, params?: Record<string, unknown>) => string
 
+/** Host directory prefixes mapped to the label prefix the Host shows for them. */
+type DirectoryAliases = Map<string, string>
+
+const MAX_ALIASES = 64
+
+/**
+ * Learn which leading path segments a Host label replaces, from one labelled
+ * candidate whose trailing segments match its label.
+ * @param aliases - bounded map from Host directory prefix to label prefix.
+ * @param candidate - one file candidate.
+ */
+function rememberAlias(aliases: DirectoryAliases, candidate: FileReferenceCandidate): void {
+  if (candidate.label === undefined) return
+  const path = candidate.path.split('/')
+  const label = candidate.label.split('/')
+  let shared = 0
+  while (shared < label.length && shared < path.length - 1
+    && path[path.length - 1 - shared] === label[label.length - 1 - shared]) shared += 1
+  if (shared === 0) return
+  const prefix = path.slice(0, path.length - shared).join('/')
+  if (prefix === '') return
+  aliases.delete(prefix)
+  aliases.set(prefix, label.slice(0, label.length - shared).join('/'))
+  if (aliases.size > MAX_ALIASES) aliases.delete(aliases.keys().next().value as string)
+}
+
 type ReferenceCandidateValue =
   | { kind: 'file'; fileKind: FileReferenceCandidate['kind']; label: string; mention: string }
   | { kind: 'session'; label: string; mention: string }
@@ -182,17 +215,33 @@ function crumbsFor(
   quoted: boolean,
   drilled: boolean,
   t: Translate,
+  aliases: DirectoryAliases = new Map(),
 ): readonly InputTriggerCrumb[] | undefined {
   if (!drilled) return undefined
   const slash = query.lastIndexOf('/')
   if (slash < 0) return undefined
-  const segments = query.slice(0, slash).split('/').filter(segment => segment !== '')
+  const directory = query.slice(0, slash)
   const crumbs: InputTriggerCrumb[] = [{
     label: t('crumb.root'),
     value: directoryValue(t('crumb.root'), quoted ? '@"' : '@'),
   }]
+  // A Host address the Host labels starts from its label, not its internal path.
+  const base = [...aliases.keys()]
+    .filter(prefix => directory === prefix || directory.startsWith(`${prefix}/`))
+    .sort((a, b) => b.length - a.length)[0]
+  const segments = directory.slice(base?.length ?? 0).split('/').filter(segment => segment !== '')
+  if (base !== undefined) {
+    const label = aliases.get(base) ?? ''
+    const mention = formatFileMention({ path: base, kind: 'directory' }, quoted)
+    if (mention === undefined) return undefined
+    if (label !== '') {
+      crumbs.push({ label, value: directoryValue(label, mention), ...(segments.length === 0 ? { current: true } : {}) })
+    } else {
+      crumbs[0] = { ...crumbs[0]!, value: directoryValue(t('crumb.root'), mention), ...(segments.length === 0 ? { current: true } : {}) }
+    }
+  }
   for (const [index, segment] of segments.entries()) {
-    const path = segments.slice(0, index + 1).join('/')
+    const path = [...(base === undefined ? [] : [base]), ...segments.slice(0, index + 1)].join('/')
     const mention = formatFileMention({ path, kind: 'directory' }, quoted)
     // A trail whose steps cannot all be written back as mention text would
     // send the user somewhere they did not click; show no header instead.
@@ -220,9 +269,11 @@ function fileCandidate(
 ) {
   const mention = formatFileMention(candidate, preserveQuote)
   if (mention === undefined) return []
-  const slash = candidate.path.lastIndexOf('/')
-  const name = candidate.path.slice(slash + 1)
-  const parent = slash < 0 ? '' : candidate.path.slice(0, slash)
+  // The row and the inserted chip read the Host label; the mention keeps the path.
+  const shown = candidate.label ?? candidate.path
+  const slash = shown.lastIndexOf('/')
+  const name = shown.slice(slash + 1)
+  const parent = slash < 0 ? '' : shown.slice(0, slash)
   const directory = candidate.kind === 'directory'
   const value: ReferenceCandidateValue = {
     kind: 'file',
@@ -237,6 +288,7 @@ function fileCandidate(
     ...(withLocation && parent !== '' ? { description: parent } : {}),
     icon: directory ? 'folder' as const : 'file' as const,
     section: t('section.files'),
+    tab: t('tab.files'),
     value: JSON.stringify(value),
     ...(directory ? { drill: true } : {}),
   }]
@@ -268,6 +320,7 @@ function sessionCandidate(
     description: location === undefined ? age : `${location} · ${age}`,
     icon: 'session' as const,
     section,
+    tab: t('tab.sessions'),
     value: JSON.stringify(value),
   }
 }

@@ -6,6 +6,17 @@ import { normalizeTextScale } from './text-scale';
 type DshUserSettings = typeof settings extends Readable<infer Value> ? Value : never;
 
 /** Both live conversations and read-only inspections receive the same user preferences. */
+export const TRANSCRIPT_VIEW_MODES = ['compact', 'standard', 'detailed'] as const;
+export type TranscriptViewMode = (typeof TRANSCRIPT_VIEW_MODES)[number];
+
+/** Resolve the stored work-details mode; unset uses compact, legacy `normal` is standard. */
+export function normalizeTranscriptView(value: unknown): TranscriptViewMode {
+	if (value === 'normal') return 'standard';
+	return TRANSCRIPT_VIEW_MODES.includes(value as TranscriptViewMode)
+		? (value as TranscriptViewMode)
+		: 'compact';
+}
+
 export function createDshPreferencesMessage(
 	selectedTheme: string,
 	preferences: DshUserSettings,
@@ -24,7 +35,7 @@ export function createDshPreferencesMessage(
 		largeTextAsFile: preferences?.largeTextAsFile ?? true,
 		pastedTextCharacterLimit: normalizePastedTextLimit(preferences?.pastedTextCharacterLimit),
 		busyEnterBehavior: preferences?.busyEnterBehavior ?? 'queue',
-		transcriptView: preferences?.transcriptView ?? 'normal',
+		transcriptView: normalizeTranscriptView(preferences?.transcriptView),
 		wrapCodeBlocks: preferences?.wrapCodeBlocks ?? false,
 		collapseCodeBlocks: preferences?.collapseCodeBlocks ?? false,
 		renderCodeBlocks: preferences?.renderCodeBlocks ?? false,

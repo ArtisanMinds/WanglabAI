@@ -10,11 +10,16 @@ corrected initial models, resident model/locale/history changes, and the search
 preview's ready/rebind handshake. This check does not measure full-page latency
 or replace the complete host acceptance described below.
 
-Edited history stays covered by the existing loading state until the replacement
-session acknowledges readiness. The lifecycle check verifies that the temporary
-native welcome page stays hidden, stale messages cannot finish the handoff, and
-the resident frame, attachments and current model survive without route changes
-or extra workspace requests. Draft folder selection remains visible throughout.
+An accepted message edit names the Session it replaces. The native view keeps
+that Session selected, opens the replacement's history off-screen and then swaps
+selection, so the host keeps the frame visible but inert until the replacement
+ACK instead of covering it. A binding without that announcement keeps the
+original behavior: the loading state covers the frame until the replacement
+acknowledges readiness. The lifecycle check verifies both paths: the temporary
+native welcome page stays hidden on the covered path, stale messages cannot
+finish either handoff, and the resident frame, attachments and current model
+survive without route changes or extra workspace requests. Draft folder
+selection remains visible throughout.
 
 This fixture runs the built Svelte OpenWebUI host, its real DSH Worker, the local
 Agent dispatcher and an on-demand Executor. Only the model provider is mocked.

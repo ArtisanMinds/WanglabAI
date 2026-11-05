@@ -172,7 +172,8 @@ type Settings = {
 	chatDirection?: 'LTR' | 'RTL' | 'auto';
 	ctrlEnterToSend?: boolean;
 	busyEnterBehavior?: 'queue' | 'steer';
-	transcriptView?: 'normal' | 'compact';
+	/** `normal` is the stored legacy name of `standard`. */
+	transcriptView?: 'compact' | 'standard' | 'detailed' | 'normal';
 	renderMarkdownInPreviews?: boolean;
 	renderCodeBlocks?: boolean;
 

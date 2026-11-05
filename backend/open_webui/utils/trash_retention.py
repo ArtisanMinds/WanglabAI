@@ -1,6 +1,7 @@
 """Bounded, resumable recycle-bin maintenance through the storage manager."""
 
 import asyncio
+import logging
 import hashlib
 import time
 from pathlib import PurePosixPath
@@ -21,10 +22,12 @@ from open_webui.utils.agent_terminal import _maintenance_connections, maintain_a
 from open_webui.utils.agent_workspace import (
     AGENT_CONVERSATION_WORKSPACE_DIRECTORY,
     AGENT_WORKSPACE_ROOT,
+    conversation_execution_root,
     conversation_workspace_path,
     normalize_workspace_root,
 )
 
+log = logging.getLogger(__name__)
 TRASH_JOB_PREFIX = "trash-retention:"
 TRASH_SWEEP_INTERVAL = 24 * 60 * 60
 
@@ -73,6 +76,11 @@ def _live_references(user_id: str):
             state = row.context_state or {}
             root = conversation_workspace_path(row.project_id, user_id, row.id, workspace_root=state.get("workspace_root"))
             roots.add(root)
+            # A moved or branched chat runs in its own private directory.
+            execution = conversation_execution_root(row.project_id, user_id, row.id, state)
+            roots.add(execution)
+            if PurePosixPath(execution).is_relative_to(private):
+                protected.add(execution)
             # Private branches share the original directory. A running session
             # may not have flushed its newest attachment references yet.
             if PurePosixPath(root).is_relative_to(private) or row.current_run_id or row.status in {"running", "queued"}:
@@ -100,6 +108,91 @@ def _live_references(user_id: str):
                 if root and (linked or chat_id in live_chats):
                     remember(root, entry.get("path"))
         return protected, roots, sessions
+
+
+ORPHAN_GRACE_MS = 7 * 24 * 60 * 60 * 1000
+
+
+def _live_workspace_roots(user_id: str) -> set[PurePosixPath] | None:
+    """Every directory a chat, branch, folder, project or file record may still use."""
+    from open_webui.models.folders import Folders, folder_workspace_bindings
+    from open_webui.utils.agent_workspace import general_workspace_path, project_workspace_path
+
+    live: set[str] = {general_workspace_path(user_id)}
+
+    def add(value):
+        if isinstance(value, str) and value:
+            try:
+                live.add(normalize_workspace_root(value))
+            except ValueError:
+                pass
+
+    with get_db() as db:
+        if db.query(User.id).filter_by(id=user_id).first() is None:
+            return None
+        sessions = db.query(AgentSession.chat_id, AgentSession.project_id, AgentSession.context_state).filter(
+            AgentSession.user_id == user_id).all()
+        for chat in db.query(Chat.id, Chat.project_id).filter(Chat.user_id == user_id):
+            try:
+                add(conversation_workspace_path(chat.project_id, user_id, chat.id))
+            except ValueError:
+                return None
+        for row in sessions:
+            state = {} if row.context_state is None else row.context_state
+            if not isinstance(state, dict):
+                return None  # An unreadable session may name any directory.
+            add(state.get("workspace_root"))
+            add(state.get("workspace_imported_root"))
+            for root in state.get("workspace_roots") or []:
+                add(root)
+            if row.chat_id:
+                try:
+                    add(conversation_execution_root(row.project_id, user_id, row.chat_id, state))
+                except ValueError:
+                    return None
+        for record in db.query(File.meta).filter(File.user_id == user_id).yield_per(128):
+            metadata = record.meta or {}
+            for key in ("workspace", "library"):
+                add((metadata.get(key) or {}).get("root"))
+            for destination in ((metadata.get("data") or {}).get("destinations") or {}):
+                add(destination.partition(":")[2])
+    for binding in folder_workspace_bindings(Folders.get_folders_by_user_id(user_id) or []).values():
+        add(binding.root)
+        if binding.project_id is not None:
+            add(project_workspace_path(binding.project_id))
+    return {PurePosixPath(root) for root in live}
+
+
+def _orphan_directories(entries: list[dict], live: set[PurePosixPath], now_ms: int) -> list[str]:
+    """Pick listed directories that no live root equals, contains or lies inside."""
+    orphans = []
+    for entry in entries:
+        path, modified = entry.get("path"), entry.get("modified")
+        if not isinstance(path, str) or not isinstance(modified, int) or now_ms - modified < ORPHAN_GRACE_MS:
+            continue
+        target = PurePosixPath(AGENT_WORKSPACE_ROOT, path)
+        if any(root == target or root.is_relative_to(target) or target.is_relative_to(root) for root in live):
+            continue
+        orphans.append(path)
+    return orphans
+
+
+async def _recycle_orphans(user_id: str, connections) -> None:
+    from open_webui.utils.agent_terminal import maintain_agent_terminal_orphans
+
+    for connection in connections:
+        listing = await maintain_agent_terminal_orphans(connection, user_id, "list")
+        entries = listing.get("entries")
+        if not isinstance(entries, list) or not entries:
+            continue
+        # Read the live set after listing so a directory created meanwhile is either
+        # too recent to qualify or already referenced.
+        live = await asyncio.to_thread(_live_workspace_roots, user_id)
+        if live is None:
+            return
+        orphans = _orphan_directories(entries, live, int(time.time() * 1000))[:32]
+        if orphans:
+            await maintain_agent_terminal_orphans(connection, user_id, "recycle", paths=orphans)
 
 
 async def _unreferenced_entries(user_id: str, entries: list[dict], references) -> list[dict]:
@@ -152,6 +245,14 @@ async def process_trash_retention(app, job: dict) -> None:
     if not connections:
         raise RuntimeError("No storage manager is configured for trash retention")
     cursors = dict(job["payload"].get("cursors") or {})
+    if not cursors:
+        # Once per daily pass: unused directories enter the recycle bin, whose
+        # 30-day retention below owns their final deletion.
+        try:
+            await _recycle_orphans(user_id, connections)
+        except Exception as error:
+            # An older storage manager or an offline volume keeps its files.
+            log.warning("Skipped unused workspace recycling for %s: %s", user_id, error)
     has_more = False
     for connection in connections:
         identity = hashlib.sha256(f"{connection[0]}:{connection[2]}".encode()).hexdigest()

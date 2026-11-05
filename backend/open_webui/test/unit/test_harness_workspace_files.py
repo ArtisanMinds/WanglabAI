@@ -1,7 +1,9 @@
 import asyncio
+import hashlib
 import os
 import inspect
 import json
+import zipfile
 from types import SimpleNamespace
 from contextlib import contextmanager
 from unittest.mock import AsyncMock, MagicMock
@@ -185,6 +187,93 @@ async def test_source_lookup_database_links_skip_native_search(source_lookup, mo
     ) == [source_lookup]
     assert response.headers["X-Search-Partial"] == "false"
     rpc.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_folder_root_source_lookup_accepts_root_path(source_lookup, monkeypatch):
+    scope = agent_files.WorkspaceScope(
+        "owner", None, None, f"{agent_workspace.AGENT_WORKSPACE_ROOT}/.folders/owned", folder_id="owned"
+    )
+    monkeypatch.setattr(agent_files, "_workspace_scope", lambda *_args, **_kwargs: scope)
+    monkeypatch.setattr(agent_files, "_resolved_workspace_path", AsyncMock(return_value=(scope, ".")))
+    monkeypatch.setattr(agent_files, "_source_chats", lambda _user, _scope, path, _file_id, _matches: (
+        [{"id": "folder-chat", "title": "Folder chat", "created_at": 1, "updated_at": 2}]
+        if path == "." else []
+    ))
+    response = Response()
+    result = await agent_files.workspace_source_chats(
+        _request("GET"), response, path=".", user=SimpleNamespace(id="owner"),
+    )
+    assert [chat["id"] for chat in result] == ["folder-chat"]
+    assert response.headers["X-Search-Partial"] == "false"
+
+
+@pytest.mark.asyncio
+async def test_workspace_folder_archive_downloads_tree_and_omits_private_paths(monkeypatch, tmp_path):
+    private_root = f"{agent_workspace.AGENT_WORKSPACE_ROOT}/.wangh/chats/private-chat"
+    scope = agent_files.WorkspaceScope(
+        "owner", None, None, f"{agent_workspace.AGENT_WORKSPACE_ROOT}/.folders/owned", folder_id="owned",
+        sources=(agent_files.WorkspaceFileSource("private-chat", "Chat A", private_root),),
+    )
+    monkeypatch.setattr(agent_files, "DATA_DIR", tmp_path)
+    monkeypatch.setattr(agent_files, "WORKSPACE_ARCHIVE_FREE_SPACE_RESERVE", 0)
+
+    async def listing(_request, _user, path, _scope):
+        values = {
+            ".": [
+                {"path": "notes.txt", "name": "notes.txt", "type": "workspace_file", "modified": 1},
+                {"path": "nested", "name": "nested", "type": "directory", "modified": 2},
+                {"path": ".wangh", "name": ".wangh", "type": "directory"},
+                {"path": ".conversation-files", "name": "Conversation files", "type": "directory",
+                 "read_only": True},
+            ],
+            ".conversation-files": [
+                {"path": ".conversation-files/private-chat", "name": "Chat A", "type": "directory",
+                 "read_only": True},
+            ],
+            ".conversation-files/private-chat": [
+                {"path": ".conversation-files/private-chat/answer.md", "name": "answer.md",
+                 "type": "workspace_file", "read_only": True},
+            ],
+            "nested": [
+                {"path": "nested/result.txt", "name": "result.txt", "type": "workspace_file", "modified": 3},
+            ],
+        }
+        return {"entries": values[path]}
+
+    monkeypatch.setattr(agent_files, "list_workspace_directory", listing)
+    downloaded = []
+
+    async def proxy(request, _user, endpoint):
+        if endpoint == "files/import/resolve":
+            return Response(json.dumps({"path": request.query_params["path"]}).encode())
+        assert endpoint == "files/download"
+        assert not any(key in request.headers for key in ("range", "if-range", "if-none-match"))
+        path = request.query_params["path"]
+        downloaded.append(path)
+        return Response({
+            f"{scope.root}/notes.txt": b"notes",
+            f"{scope.root}/nested/result.txt": b"result",
+            f"{private_root}/answer.md": b"answer",
+        }[path])
+
+    monkeypatch.setattr(agent_files, "_proxy", proxy)
+    result = await agent_files._download_workspace_archive(
+        _request("GET"), SimpleNamespace(id="owner"), scope, ".", archive_name="Research",
+    )
+    assert downloaded == [f"{scope.root}/notes.txt", f"{scope.root}/nested/result.txt", f"{private_root}/answer.md"]
+    with zipfile.ZipFile(result.path) as archive:
+        assert set(archive.namelist()) == {
+            "Research/", "Research/notes.txt", "Research/Conversation files/",
+            "Research/Conversation files/Chat A-" + hashlib.sha256(b"private-chat").hexdigest()[:8] + "/",
+            "Research/Conversation files/Chat A-" + hashlib.sha256(b"private-chat").hexdigest()[:8] + "/answer.md",
+            "Research/nested/", "Research/nested/result.txt",
+        }
+        assert archive.read("Research/notes.txt") == b"notes"
+        assert archive.read("Research/nested/result.txt") == b"result"
+        assert archive.read("Research/Conversation files/Chat A-" + hashlib.sha256(b"private-chat").hexdigest()[:8] + "/answer.md") == b"answer"
+        assert not any(".wangh" in name or ".conversation-files" in name for name in archive.namelist())
+    os.unlink(result.path)
 
 
 @pytest.mark.asyncio

@@ -33,7 +33,7 @@ An `@path` token at the start of input or after whitespace triggers completion; 
 
 ### Getting candidates
 
-`ctx.fileReferences.list(agent, query, signal)` returns path-only file and directory candidates for one agent's working directory, deterministically ranked by the provider. Directory mentions render with a trailing `/` so completion can descend another level. Browser consumers call the Session Controller adapter as `ctx.remote.fileReferences.list`; the trailing signal cancels a slow autocomplete.
+`ctx.fileReferences.list(agent, query, signal)` returns file and directory candidates for one agent's working directory, deterministically ranked by the provider. A candidate may carry a `label` that interfaces display instead of the path; the mention text always uses `path`. Directory mentions render with a trailing `/` so completion can descend another level. Browser consumers call the Session Controller adapter as `ctx.remote.fileReferences.list`; the trailing signal cancels a slow autocomplete.
 
 ### Pairing with a provider
 
@@ -59,7 +59,7 @@ The package separates an abstract discovery service from a shared, browser-safe 
 |---|---|
 | [`src/index.ts`](src/index.ts) | Abstract `FileReferenceService` and `FILE_REFERENCE_PROMPT` |
 | [`src/grammar.ts`](src/grammar.ts) | `activeAtToken` recognition and `formatFileMention` rendering |
-| [`src/types.ts`](src/types.ts) | `FileReferenceCandidate` path-only result type |
+| [`src/types.ts`](src/types.ts) | `FileReferenceCandidate` result type (path, optional display label, kind) |
 
 ### Main flow
 

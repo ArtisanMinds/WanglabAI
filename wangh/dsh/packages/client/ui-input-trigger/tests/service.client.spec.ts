@@ -930,6 +930,30 @@ describe('arbitrate', () => {
     expect(controller.menu.getSnapshot().highlight).toEqual({ source: 'command', index: 0 })
   })
 
+  it('left/right pass without tabs and switch tabs, wrapping, when candidates carry two', async () => {
+    const plain = await menuBench()
+    expect(plain.controller.arbitrate('left', false)).toBe('pass')
+    expect(plain.controller.arbitrate('right', false)).toBe('pass')
+    const ref = readySource('/', 'reference', [
+      { name: 'a.md', tab: 'files' }, { name: 'b.md', tab: 'files' }, { name: 'chat', tab: 'chats' },
+    ], () => undefined)
+    const { controller } = controllerBench([ref.source])
+    controller.track('/r', 2, { tier: 'plain' }, 1)
+    await tick()
+    expect(controller.arbitrate('down', false)).toBe('consumed')
+    expect(controller.arbitrate('right', false)).toBe('consumed')
+    expect(controller.menu.getSnapshot()).toMatchObject({ tab: 'chats', highlight: { source: 'reference', index: 2 } })
+    // Up/down stay inside the listed tab.
+    expect(controller.arbitrate('down', false)).toBe('consumed')
+    expect(controller.menu.getSnapshot().highlight).toEqual({ source: 'reference', index: 2 })
+    expect(controller.arbitrate('right', false)).toBe('consumed')
+    expect(controller.menu.getSnapshot()).toMatchObject({ tab: 'files', highlight: { source: 'reference', index: 0 } })
+    controller.selectTab('chats')
+    expect(controller.menu.getSnapshot().tab).toBe('chats')
+    controller.hover('reference', 0)
+    expect(controller.menu.getSnapshot().highlight).toEqual({ source: 'reference', index: 2 })
+  })
+
   it('hover parks the shared highlight; disposed controllers ignore it', async () => {
     const { controller } = await menuBench()
     controller.hover('command', 1)

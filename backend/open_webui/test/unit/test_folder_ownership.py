@@ -201,6 +201,11 @@ async def test_delete_grouping_keeps_chats_without_requiring_chat_delete(monkeyp
         "get_folders_by_parent_id_and_user_id",
         lambda *_args, **_kwargs: [],
     )
+    monkeypatch.setattr(
+        folder_routes.Folders,
+        "get_folders_by_user_id",
+        lambda *_args, **_kwargs: [folder("root")],
+    )
     move = MagicMock()
     remove = MagicMock(
         side_effect=AssertionError("Deleting a grouping must preserve chats")
@@ -221,6 +226,9 @@ async def test_delete_grouping_keeps_chats_without_requiring_chat_delete(monkeyp
     assert [call.args for call in move.call_args_list] == [
         ("owner", "root", None),
     ]
+    # Released chats keep the deleted folder's root readable for history.
+    assert move.call_args.kwargs["released_root"] == folder_models.folder_workspace_bindings(
+        [folder("root")])["root"].root
     remove.assert_not_called()
 
 

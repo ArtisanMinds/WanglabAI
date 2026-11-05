@@ -118,6 +118,7 @@
 	$: scopeKey = `${projectId ?? ''}:${folderId ?? ''}`;
 	$: scope = { projectId, folderId, chatId };
 	$: viewKey = JSON.stringify([projectId, folderId, chatId, directory, tab]);
+	$: readOnlyDirectory = directory === '.conversation-files' || directory.startsWith('.conversation-files/');
 	$: personal = projectId === null && folderId === null;
 	$: usage =
 		personal && chatId === null
@@ -185,6 +186,9 @@
 	function entryKey(entry: Entry) {
 		return `${entry.file_id ?? JSON.stringify(entry.scope)}:${entry.trash_id ?? entry.path}`;
 	}
+	function displayName(entry: Entry) {
+		return entry.path === '.conversation-files' ? $i18n.t('Conversation files') : entry.name;
+	}
 	function extension(entry: Entry) {
 		return entry.name.includes('.') ? entry.name.split('.').pop()!.toUpperCase() : $i18n.t('Other');
 	}
@@ -199,10 +203,16 @@
 		}
 		page = 1;
 	}
-	function fileUrl(entry: Entry) {
-		return entry.file_id && !entry.trash_id
+	function fileUrl(entry: Entry, archive = false) {
+		return entry.file_id && !entry.trash_id && !archive
 			? `${WEBUI_API_BASE_URL}/files/${entry.file_id}/content`
-			: workspaceDownloadUrl(entry.scope, entry.path, entry.trash_id);
+			: workspaceDownloadUrl(
+					entry.scope,
+					entry.path,
+					entry.trash_id,
+					archive,
+					archive ? entry.name : undefined
+				);
 	}
 	function timestamp(value: number | string | undefined) {
 		return typeof value === 'number'
@@ -299,7 +309,7 @@
 	async function open(entry: Entry) {
 		if (entry.type === 'directory') {
 			const targetChatId = entry.scope.chatId ?? null;
-			crumbs = [...crumbs, { name: entry.name, path: entry.path, chatId: targetChatId }];
+			crumbs = [...crumbs, { name: displayName(entry), path: entry.path, chatId: targetChatId }];
 			query = '';
 			await load(entry.path, targetChatId, false);
 		} else {
@@ -359,11 +369,12 @@
 		if (downloads.has(key)) return;
 		downloads = new Set([...downloads, key]);
 		try {
-			const response = await fetch(fileUrl(entry), {
+			const archive = entry.type === 'directory';
+			const response = await fetch(fileUrl(entry, archive), {
 				headers: { Authorization: `Bearer ${localStorage.token}` }
 			});
 			if (!response.ok) throw new Error($i18n.t('Download failed'));
-			saveAs(await response.blob(), entry.name);
+			saveAs(await response.blob(), `${entry.name}${archive ? '.zip' : ''}`);
 		} catch (reason) {
 			toast.error(`${entry.name}: ${errorMessage(reason)}`);
 		} finally {
@@ -475,6 +486,25 @@
 		}
 	}
 
+	function currentFolderEntry(): Entry {
+		const currentChatId = projectId !== null || folderId ? null : chatId;
+		return {
+			path: directory,
+			name: crumbs.length ? crumbs[crumbs.length - 1].name : name || $i18n.t('Files'),
+			type: 'directory',
+			size: null,
+			scope: { projectId, folderId, chatId: currentChatId }
+		};
+	}
+
+	function showWorkspaceChats() {
+		void showSourceChats(currentFolderEntry());
+	}
+
+	async function downloadWorkspace() {
+		await download(currentFolderEntry());
+	}
+
 	function cancelSourceSearch() {
 		sourcesController?.abort();
 		sourcesController = null;
@@ -490,7 +520,7 @@
 	}
 
 	function upload(files: UploadItem[]) {
-		if (personal || !files.length || tab === 'trash' || loading || busy) return;
+		if (personal || readOnlyDirectory || !files.length || tab === 'trash' || loading || busy) return;
 		uploadQueue.add(
 			files,
 			scope,
@@ -506,6 +536,10 @@
 		event.preventDefault();
 		event.stopPropagation();
 		dragDepth = 0;
+		if (entry?.read_only || readOnlyDirectory) {
+			toast.error($i18n.t('Conversation files are read-only in this folder. Upload to the shared folder to make files available to everyone.'));
+			return;
+		}
 		if (personal || tab === 'trash' || loading || busy) return;
 		const target = { ...(entry?.scope ?? scope) };
 		const path = entry?.type === 'directory' ? entry.path : directory;
@@ -752,9 +786,24 @@
 			{/if}
 		</nav>
 		<div class="flex shrink-0 items-center gap-0.5">
+			{#if tab === 'files' && (!personal || chatId !== null)}
+				<IconButton
+					label={$i18n.t('Related chats')}
+					disabled={loading || busy}
+					on:click={showWorkspaceChats}><ChatBubble className="size-4" /></IconButton
+				>
+				<IconButton
+					label={$i18n.t('Download folder as ZIP: {{name}}', { name: crumbs.length ? crumbs[crumbs.length - 1].name : name })}
+					disabled={loading || busy || downloads.has(entryKey(currentFolderEntry()))}
+					on:click={() => void downloadWorkspace()}>
+					{#if downloads.has(entryKey(currentFolderEntry()))}<Spinner className="size-4" />{:else}<ArrowDownTray className="size-4" />{/if}
+				</IconButton>
+			{/if}
 			{#if tab === 'files'}
-				<AttachmentUploadMenu disabled={personal || busy || loading}
-					disabledReason={personal ? $i18n.t('Conversation files collects files from your chats. Upload in a chat or open a folder to add files.') : ''}
+				<AttachmentUploadMenu disabled={personal || readOnlyDirectory || busy || loading}
+					disabledReason={readOnlyDirectory
+						? $i18n.t('Conversation files are read-only in this folder. Upload to the shared folder to make files available to everyone.')
+						: personal ? $i18n.t('Conversation files collects files from your chats. Upload in a chat or open a folder to add files.') : ''}
 					onFiles={() => uploadInput.click()} onFolder={() => folderUploadInput.click()} />
 			{/if}
 			<IconButton
@@ -773,11 +822,11 @@
 			class="hidden"
 			type="file"
 			multiple
-			disabled={personal}
+			disabled={personal || readOnlyDirectory}
 			bind:this={uploadInput}
 			on:change={() => upload(uploadItemsFromFiles(Array.from(uploadInput.files ?? [])))}
 		/>
-		<input class="hidden" type="file" webkitdirectory multiple disabled={personal} bind:this={folderUploadInput}
+		<input class="hidden" type="file" webkitdirectory multiple disabled={personal || readOnlyDirectory} bind:this={folderUploadInput}
 			on:change={() => upload(uploadItemsFromFiles(Array.from(folderUploadInput.files ?? [])))} />
 	</header>
 	<div
@@ -993,7 +1042,7 @@
 							><Checkbox
 								ariaLabel={$i18n.t('Select {{name}}', { name: entry.name })}
 								state={selected.has(entryKey(entry)) ? 'checked' : 'unchecked'}
-								disabled={loading || busy}
+								disabled={loading || busy || entry.read_only}
 								on:change={() => toggleSelection(entry)}
 							/></td
 						>
@@ -1010,7 +1059,7 @@
 								}}
 							>
 								<FileThumbnail fileId={entry.file_id ?? entry.source_file_id} name={entry.name} directory={entry.type === 'directory'} available={entry.content_available !== false && tab !== 'trash'} />
-								<span class="min-w-0"><span class="block truncate">{entry.name}</span>
+								<span class="min-w-0"><span class="block truncate">{displayName(entry)}</span>
 									{#if entry.content_available === false}<span class="block text-[11px] {entry.text_available ? 'text-amber-700 dark:text-amber-400' : 'text-gray-400'}">{$i18n.t(entry.text_available ? 'Extracted text only' : 'File unavailable')}</span>{/if}
 								</span>
 							</button>
@@ -1033,18 +1082,24 @@
 										on:click={() => restore([entry])}
 										><ArrowUturnLeft className="size-4" /></IconButton
 									>
-								{:else if entry.type !== 'directory'}<IconButton label={sourceLabel(entry, linkedChats)} on:click={() => showSourceChats(entry)}><ChatBubble className="size-4" /></IconButton><IconButton
+								{:else}<IconButton label={sourceLabel(entry, linkedChats)} on:click={() => showSourceChats(entry)}><ChatBubble className="size-4" /></IconButton>{#if entry.type === 'directory'}<IconButton
+										label={$i18n.t('Download folder as ZIP: {{name}}', { name: entry.name })}
+										disabled={downloads.has(entryKey(entry))}
+										on:click={() => void download(entry)}
+										>{#if downloads.has(entryKey(entry))}<Spinner className="size-4" />{:else}<ArrowDownTray className="size-4" />{/if}</IconButton
+									>{:else}<IconButton
 										label={$i18n.t(entry.content_available === false ? 'Original file is unavailable.' : 'Download') + ': ' + entry.name}
 										disabled={downloads.has(entryKey(entry)) || entry.content_available === false}
 										on:click={() => download(entry)}
 										>{#if downloads.has(entryKey(entry))}<Spinner
 												className="size-4"
 											/>{:else}<ArrowDownTray className="size-4" />{/if}</IconButton
-									>{/if}
+									>{/if}{/if}
 								<WorkspaceFileMenu
-									name={entry.name}
+									name={displayName(entry)}
 									directory={entry.type === 'directory'}
 									native={!!entry.file_id}
+									readOnly={!!entry.read_only}
 									trash={tab === 'trash'}
 									disabled={loading || busy}
 									on:action={(event) => fileAction(event.detail, entry)}

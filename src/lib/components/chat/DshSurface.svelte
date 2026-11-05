@@ -89,6 +89,11 @@
 	let frameFolderId: string | null = null;
 	let frameRuntime: ReturnType<typeof dshRuntimeStateMessage> = null;
 	let recoveryAttempted = false;
+	// A conversation that was ready once retries transient failures by itself.
+	let readyOnce = false;
+	let recoveryTimer: ReturnType<typeof setTimeout> | null = null;
+	let recoveryAttempt = 0;
+	const RECOVERY_DELAYS_MS = [1_000, 2_000, 4_000, 8_000, 15_000];
 	let initialRecoveryTarget = '';
 	let residentDraft = false;
 	let boundChatId = '';
@@ -240,6 +245,28 @@
 		errorAction = action;
 		phase = 'error';
 		clearStartupTimers();
+		scheduleRecovery();
+	};
+
+	const clearRecovery = () => {
+		if (recoveryTimer !== null) clearTimeout(recoveryTimer);
+		recoveryTimer = null;
+	};
+	const scheduleRecovery = () => {
+		clearRecovery();
+		if (!readyOnce || phase !== 'error' || errorAction !== 'retry') return;
+		const delay = RECOVERY_DELAYS_MS[Math.min(recoveryAttempt, RECOVERY_DELAYS_MS.length - 1)];
+		recoveryAttempt += 1;
+		recoveryTimer = setTimeout(() => {
+			recoveryTimer = null;
+			recoverNow();
+		}, delay);
+	};
+	// Connectivity signals retry at once; the unsent composer stays in the resident frame.
+	const recoverNow = () => {
+		if (!readyOnce || phase !== 'error' || errorAction !== 'retry' || navigationPending) return;
+		clearRecovery();
+		retry();
 	};
 
 	const checkRuntime = async (request: number) => {
@@ -301,6 +328,9 @@
 		recoveryAttempted = false;
 		workspaceRebinding = false;
 		phase = 'ready';
+		readyOnce = true;
+		recoveryAttempt = 0;
+		clearRecovery();
 		clearStartupTimers();
 		flushSkillUse();
 		if (pendingPanel !== null) {
@@ -345,8 +375,7 @@
 				sessionId: frameSessionId,
 				skillId,
 				prompt,
-				requestId,
-				newWorkDraft: true
+				requestId
 			},
 			window.origin
 		);
@@ -460,6 +489,9 @@
 		rebindController?.abort();
 		rebindController = null;
 		recoveryAttempted = false;
+		readyOnce = false;
+		recoveryAttempt = 0;
+		clearRecovery();
 		residentDraft = false;
 		clearPreviews();
 		boundChatId = '';
@@ -494,7 +526,8 @@
 	const rebind = async (
 		providedWorkspace?: DshWorkspaceBinding,
 		recovery?: { sessionId: string; root: string; agentPreset?: string;
-			imageGeneration?: { resolution: '1K' | '2K' | '4K'; aspectRatio: string } }
+			imageGeneration?: { resolution: '1K' | '2K' | '4K'; aspectRatio: string } },
+		replacesSessionId?: string
 	) => {
 		const target = frame?.contentWindow;
 		if (target === null || target === undefined || chatId === '') return;
@@ -511,8 +544,10 @@
 			providedWorkspace?.sessionId === frameSessionId &&
 			providedWorkspace?.root === frameWorkspaceRoot;
 		// History replacement clears the native main view until its new follow is ready.
+		// An edited turn instead keeps the current view on screen until the replacement renders.
 		workspaceRebinding = providedWorkspace !== undefined && boundChatId === targetChatId && frameSessionId !== null &&
-			(providedWorkspace.sessionId === frameSessionId || providedWorkspace.chatPath === '/');
+			(providedWorkspace.sessionId === frameSessionId || providedWorkspace.chatPath === '/' ||
+				replacesSessionId === frameSessionId);
 		rebindTarget = targetChatId;
 		rebindTargetKey = targetKey;
 		rebindRequestId = '';
@@ -655,7 +690,9 @@
 			pendingWorkspaceBinding = binding;
 			return;
 		}
-		void rebind(binding);
+		// The resident editor names the Session it replaces when it can keep that view on screen.
+		const replaces = (event as CustomEvent<{ replacesSessionId?: unknown }>).detail?.replacesSessionId;
+		void rebind(binding, undefined, phase === 'ready' && typeof replaces === 'string' ? replaces : undefined);
 	};
 
 	const applyPendingWorkspaceBinding = () => {
@@ -1001,7 +1038,11 @@
 	};
 
 	const handleOnline = () => {
-		if (phase === 'error' && errorAction === 'retry') retry();
+		if (readyOnce) recoverNow();
+		else if (phase === 'error' && errorAction === 'retry') retry();
+	};
+	const handleVisibility = () => {
+		if (document.visibilityState === 'visible') recoverNow();
 	};
 	const handleConnectionError = () => {
 		void checkRuntime(generation);
@@ -1037,6 +1078,8 @@
 
 	onMount(() => {
 		window.addEventListener('online', handleOnline);
+		window.addEventListener('wangh:connection-restored', recoverNow);
+		document.addEventListener('visibilitychange', handleVisibility);
 		window.addEventListener('message', handleMessage);
 		window.addEventListener('wangh:workspace-bound', handleHostWorkspaceBound);
 		window.addEventListener('wangh:connection-error', handleConnectionError);
@@ -1060,7 +1103,10 @@
 		frameFolderId = null;
 		pendingWorkspaceBinding = null;
 		clearStartupTimers();
+		clearRecovery();
 		window.removeEventListener('online', handleOnline);
+		window.removeEventListener('wangh:connection-restored', recoverNow);
+		document.removeEventListener('visibilitychange', handleVisibility);
 		window.removeEventListener('message', handleMessage);
 		window.removeEventListener('wangh:workspace-bound', handleHostWorkspaceBound);
 	});

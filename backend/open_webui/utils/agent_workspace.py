@@ -1,4 +1,5 @@
 import hashlib
+import json
 import posixpath
 from urllib.parse import quote
 
@@ -77,6 +78,28 @@ def conversation_workspace_path(
             f"{digest}"
         )
     return general_workspace_path(user_id)
+
+
+def conversation_execution_root(
+    project_id: int | None, user_id: str, chat_id: str, state: object
+) -> str:
+    """Return the directory a chat outside any folder actually runs in.
+
+    The native DSH cwd (``workspace_root``) is immutable. Once a chat has been
+    moved, deleted out of a folder or branched into its own space, it runs in
+    its private per-chat directory instead and the native cwd is an alias.
+    """
+    if isinstance(state, str):
+        try:
+            state = json.loads(state)
+        except ValueError:
+            state = None
+    state = state if isinstance(state, dict) else {}
+    if state.get("workspace_folder_selected") is True and not state.get("workspace_folder_id"):
+        return conversation_workspace_path(None, user_id, chat_id)
+    return conversation_workspace_path(
+        project_id, user_id, chat_id, workspace_root=state.get("workspace_root")
+    )
 
 
 def agent_terminal_base_url(connection: dict) -> str:

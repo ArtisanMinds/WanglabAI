@@ -337,6 +337,17 @@ class UiWorkspaceService extends Service implements UiWorkspace {
     let loadedId: SessionId | undefined
     let retargeting = false
     let carrierReported = false
+    // An accepted message edit names its source and replacement Session before the host retargets.
+    let announcedReplacement: { readonly sourceSessionId: string; readonly sessionId: string } | undefined
+    // Replacement Session prepared off-screen while the replaced Session stays on screen.
+    let replacingId: SessionId | undefined
+    const setReplacing = (id: SessionId | undefined): void => {
+      replacingId = id
+      // The attribute only styles rendered Conversation rows; headless embeds have no document.
+      const root = (globalThis as { document?: Document }).document?.documentElement
+      if (id === undefined) root?.removeAttribute('data-dsh-main-replacing')
+      else root?.setAttribute('data-dsh-main-replacing', '')
+    }
     let activation: {
       generation: ReturnType<ConnectionHandle['generation']['getSnapshot']>
       connected: PromiseWithResolvers<void>
@@ -364,6 +375,7 @@ class UiWorkspaceService extends Service implements UiWorkspace {
         || connection.generation.getSnapshot() !== activation.generation) return
       retargeting = false
       carrierReported = false
+      if (replacingId === id) setReplacing(undefined)
       runtimeState(id, { ready: true })
       if (requestId === undefined) publish('wangh:dsh:ready', { sessionId: id, workspaceRoot: cwd })
       else publish(DSH_EMBEDDED_REBOUND_MESSAGE, { requestId, sessionId: id, workspaceRoot: cwd })
@@ -408,6 +420,15 @@ class UiWorkspaceService extends Service implements UiWorkspace {
         // Draft display requires confirmed creation and native history readiness.
         using draft = createDraft ? await this.prepareEmbeddedDraft(id, cwd, signal, current.connected.promise) : undefined
         signal.throwIfAborted()
+        // An edit replacement opens its history before selection, so the main
+        // view swaps from the replaced Session straight to the loaded one.
+        using prepared = draft === undefined && replacingId === id
+          ? this.sessions.retain({ kind: 'session', sessionId: id }, { source: 'workspaceOperation', signal })
+          : undefined
+        if (prepared !== undefined) {
+          await prepared.ready
+          signal.throwIfAborted()
+        }
         // The embedding Host already supplies an owned ordinary address.
         // Its follow validates existence without waiting for the catalog RPC.
         if (draft === undefined) this.openSession({ kind: 'session', sessionId: id })
@@ -429,6 +450,7 @@ class UiWorkspaceService extends Service implements UiWorkspace {
       })().catch((error: unknown) => {
         if (signal.aborted) return
         if (activation === current) activation = undefined
+        if (replacingId === id) setReplacing(undefined)
         const message = error instanceof Error ? error.message : String(error)
         runtimeState(id, { ready: false, error: message })
         if (requestId !== undefined) publish(DSH_EMBEDDED_REBOUND_MESSAGE, {
@@ -457,21 +479,30 @@ class UiWorkspaceService extends Service implements UiWorkspace {
       requestId = target.requestId
       const previousWorkspace = (globalThis as { __WANGH_WORKSPACE__?: unknown }).__WANGH_WORKSPACE__
       const previousSessionId = dshInjectedSessionId()
-      if (typeof previousWorkspace === 'object' && previousWorkspace !== null
+      const sameChatReplacement = typeof previousWorkspace === 'object' && previousWorkspace !== null
         && typeof target.workspace.chatId === 'string'
         && (previousWorkspace as { chatId?: unknown }).chatId === target.workspace.chatId
-        && previousSessionId !== undefined && previousSessionId !== target.sessionId) {
+        && previousSessionId !== undefined && previousSessionId !== target.sessionId
+      if (sameChatReplacement) {
         window.dispatchEvent(new CustomEvent('wangh:dsh:workspace-rebind', {
           detail: { sourceSessionId: previousSessionId, sessionId: target.sessionId },
         }))
       }
+      const editReplacement = sameChatReplacement && announcedReplacement !== undefined
+        && announcedReplacement.sourceSessionId === previousSessionId
+        && announcedReplacement.sessionId === target.sessionId
+        && this.mainReference?.sessionId === previousSessionId
+      announcedReplacement = undefined
       const changed = setDshEmbeddedTarget(target)
       if (changed || connection.generation.getSnapshot() === undefined) retargeting = true
       window.dispatchEvent(new CustomEvent('wangh:workspace-bound', { detail: target.workspace }))
       if (changed) {
         navigation.abort()
         activation = undefined
-        this.clearMain()
+        // An edited turn keeps the replaced Session on screen; any other retarget
+        // clears it so a different Conversation is never shown under the new target.
+        setReplacing(editReplacement ? target.sessionId : undefined)
+        if (!editReplacement) this.clearMain()
         connection.reconnect('embedded-target')
         activate()
       } else if (connection.generation.getSnapshot() === undefined) {
@@ -489,16 +520,25 @@ class UiWorkspaceService extends Service implements UiWorkspace {
       current.rendered = true
       if (current.ready) acknowledge(id, current.cwd)
     }
+    const announceReplacement = (event: Event): void => {
+      const detail = (event as CustomEvent<{ sourceSessionId?: unknown; sessionId?: unknown } | null>).detail
+      announcedReplacement = typeof detail?.sourceSessionId === 'string' && typeof detail.sessionId === 'string'
+        ? { sourceSessionId: detail.sourceSessionId, sessionId: detail.sessionId }
+        : undefined
+    }
     const unsubscribe = connection.generation.subscribe(activate)
     const unsubscribeState = connection.state.subscribe(carrierState)
     window.addEventListener('message', receive)
+    window.addEventListener('wangh:dsh:message-edit-rebind', announceReplacement)
     activate()
     return () => {
       navigation.abort()
+      setReplacing(undefined)
       this.embeddedMainRendered = undefined
       unsubscribe()
       unsubscribeState()
       window.removeEventListener('message', receive)
+      window.removeEventListener('wangh:dsh:message-edit-rebind', announceReplacement)
     }
   }
 

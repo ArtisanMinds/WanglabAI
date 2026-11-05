@@ -61,9 +61,11 @@ export function installEmbeddedPreferences(ctx: Context, forms: ConfigForms): vo
       if (data.busyEnterBehavior === 'queue' || data.busyEnterBehavior === 'steer') {
         forms.acceptEmbedded('ui-conversation', { busyEnter: data.busyEnterBehavior })
       }
-      const modes = { normal: 'standard', full: 'detailed', verbose: 'verbose', compact: 'compact' } as const
+      const modes = {
+        compact: 'compact', standard: 'standard', detailed: 'detailed', normal: 'standard', full: 'detailed', verbose: 'verbose',
+      } as const
       const mode = typeof data.transcriptView === 'string' && Object.hasOwn(modes, data.transcriptView)
-        ? modes[data.transcriptView as keyof typeof modes] : 'standard'
+        ? modes[data.transcriptView as keyof typeof modes] : 'compact'
       forms.acceptEmbedded('ui-chat', { transcriptView: mode, performanceUsage: 'detailed', linkOpening: 'new-tab' })
     }
     window.addEventListener('message', receive)

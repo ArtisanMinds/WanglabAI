@@ -8,6 +8,11 @@
 export interface FileReferenceCandidate {
   /** User-facing path accepted by normal prompts and filesystem tools. */
   path: string
+  /**
+   * User-facing location shown instead of `path`, such as `notes.md` for a
+   * host address the user should not read; `path` stays the mention text.
+   */
+  label?: string
   /** Directories keep completion open; files finish the mention. */
   kind: 'file' | 'directory'
 }

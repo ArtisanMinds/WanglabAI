@@ -1,9 +1,9 @@
 # WanglabAI Production
 
-- Release: `0.8.1-20261027-005347`
-- DSH worker: `0.8.1-20261027-005347`
-- Frontend build: `0.8.1-20261027-005347`
-- Executor runtime (retained): `0.8.1-20261024-032602`
+- Release: `0.8.1-20261028-063231`
+- DSH worker: `0.8.1-20261028-063231`
+- Frontend build: `0.8.1-20261028-063231`
+- Executor runtime: `0.8.1-20261028-063231` (new Executors; running ones switch on idle replacement)
 - Application source: release `source-integrity.json` and packaged-file evidence
 - URL: `https://seuai.chat`
 - Host port: `3001`

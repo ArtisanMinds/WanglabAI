@@ -42,11 +42,11 @@ function resolveWorkspaceRoot(path: string): string {
 function renderPolicyContext(policy: SandboxExecutionPolicy): string {
   switch (policy.mode) {
     case 'read-only':
-      return 'WangH workspace access: read-only. Available file and shell operations may inspect the assigned runtime, but they cannot modify files in this mode. Try the available operation normally and follow any denial it returns.'
+      return 'Workspace access: read-only. Available file and shell operations may inspect the assigned runtime, but they cannot modify files in this mode. Try the available operation normally and follow any denial it returns.'
     case 'workspace-write':
-      return `WangH workspace access: workspace-write. Available file and shell operations may modify files under the assigned workspace: ${JSON.stringify(policy.workspaceRoot)}. Some runtime temporary areas may also be writable.`
+      return `Workspace access: workspace-write. Available file and shell operations may modify files under the assigned workspace: ${JSON.stringify(policy.workspaceRoot)}. Some runtime temporary areas may also be writable.`
     case 'danger-full-access':
-      return 'WangH workspace access: full. Available file and shell operations may modify any path exposed by the assigned runtime.'
+      return 'Workspace access: full. Available file and shell operations may modify any path exposed by the assigned runtime.'
     /* v8 ignore next 4 -- SandboxMode is a typed same-process closed union; this branch is only the static exhaustiveness guard. */
     default: {
       const mode: never = policy.mode

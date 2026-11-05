@@ -339,9 +339,9 @@ export function FilesBody({
     onOpen: (path) => { tabActions.openResource(fileAddressFor(sessionId, state.root, path)) },
     t,
   }
-  const rootLabel = !workspaceLabels.embedded ? state.root
-    : workspaceLabel?.root === state.root ? workspaceLabel.label ?? t('workspace.default')
-      : t('workspace.default')
+  const folderLabel = workspaceLabels.embedded && workspaceLabel?.root === state.root ? workspaceLabel.label ?? undefined : undefined
+  const defaultRoot = workspaceLabels.embedded && folderLabel === undefined
+  const rootLabel = !workspaceLabels.embedded ? state.root : folderLabel ?? t('workspace.default')
   const refreshing = Object.values(state.levels).some(level => level.kind === 'loading' || level.kind === 'ready' && level.refreshing)
   const reload = (): void => {
     refresh(tab.id)
@@ -388,7 +388,11 @@ export function FilesBody({
       onDragOver={(event) => { if (event.dataTransfer.types.includes('Files')) { event.preventDefault(); event.stopPropagation() } }}
       onDrop={(event) => { if (event.dataTransfer.types.includes('Files')) { event.preventDefault(); event.stopPropagation(); acceptDrop.current?.(event.dataTransfer) } }}>
       <div className={css.header}>
-        <PathLabel path={rootLabel} className={css.path} data-files-path />
+        {defaultRoot
+          ? <Tooltip label={t('workspace.default.hint')} side="bottom">
+            <span className={clsx(css.path, css.defaultRoot)} tabIndex={0} data-files-path>{rootLabel}</span>
+          </Tooltip>
+          : <PathLabel path={rootLabel} className={css.path} data-files-path />}
         <span hidden>
           <button type="button" className={css.tool} aria-label={t('autoRefresh')}
             aria-pressed={state.autoRefresh} data-files-auto-refresh
@@ -454,21 +458,23 @@ export function FilesBody({
             ? new Map(selectableEntries.map(entry => [entry.path, entry])) : new Map()) }} />
         {batchSelection.length > 0 && <>
           <span className={css.selectionCount} aria-live="polite">{t('file.selectedCount', { count: selectedEntries.size })}</span>
-          <Tooltip label={t('file.referenceSelected')} side="top" portal>
-            <Button variant="ghost" size="sm" className={css.selectionAction} icon={<span className={css.referenceGlyph} aria-hidden="true">@</span>}
-              aria-label={t('file.referenceSelected')} disabled={trashing}
-              onMouseDown={(event) => { event.preventDefault() }} onClick={referenceSelected} />
-          </Tooltip>
-          <Tooltip label={t('file.trashSelected')} side="top" portal>
-            <Button variant="ghost" size="sm" className={css.selectionAction} icon={<IconTrashOutlineRegular />}
-              aria-label={t('file.trashSelected')} disabled={trashing}
-              onClick={() => { setConfirmTrash([...batchSelection]) }} />
-          </Tooltip>
-          <Tooltip label={t('file.clearSelection')} side="top" portal>
-            <Button variant="ghost" size="sm" className={css.selectionAction} icon={<IconCloseOutlineRegular />}
-              aria-label={t('file.clearSelection')} disabled={trashing}
-              onClick={() => { selectionAnchor.current = undefined; setSelectedEntries(new Map()) }} />
-          </Tooltip>
+          <div className={css.selectionActions}>
+            <Tooltip label={t('file.referenceSelected')} side="top" portal>
+              <Button variant="ghost" size="sm" className={css.selectionAction} icon={<span className={css.referenceGlyph} aria-hidden="true">@</span>}
+                aria-label={t('file.referenceSelected')} disabled={trashing}
+                onMouseDown={(event) => { event.preventDefault() }} onClick={referenceSelected} />
+            </Tooltip>
+            <Tooltip label={t('file.trashSelected')} side="top" portal>
+              <Button variant="ghost" size="sm" className={css.selectionAction} icon={<IconTrashOutlineRegular />}
+                aria-label={t('file.trashSelected')} disabled={trashing}
+                onClick={() => { setConfirmTrash([...batchSelection]) }} />
+            </Tooltip>
+            <Tooltip label={t('file.clearSelection')} side="top" portal>
+              <Button variant="ghost" size="sm" className={css.selectionAction} icon={<IconCloseOutlineRegular />}
+                aria-label={t('file.clearSelection')} disabled={trashing}
+                onClick={() => { selectionAnchor.current = undefined; setSelectedEntries(new Map()) }} />
+            </Tooltip>
+          </div>
         </>}
       </div>}
       <TrashConfirmation open={confirmTrash !== undefined} busy={trashing}

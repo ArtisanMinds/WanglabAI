@@ -181,3 +181,54 @@ async def test_empty_bin_does_not_read_historical_references(database, monkeypat
     job = {"id": "trash-retention:owner", "payload": {}}
     await trash_retention.process_trash_retention(SimpleNamespace(), job)
     assert job["repeat_after"] == trash_retention.TRASH_SWEEP_INTERVAL
+
+
+def test_unused_directories_exclude_every_live_chat_branch_folder_and_file_root(database, monkeypatch):
+    from open_webui.utils.agent_workspace import AGENT_WORKSPACE_ROOT, conversation_workspace_path
+
+    moved_native = AGENT_WORKSPACE_ROOT + "/.folders/old-folder"
+    history = AGENT_WORKSPACE_ROOT + "/.folders/history"
+    database.add_all([
+        Chat(id="legacy", user_id="owner", title="legacy", chat={}, created_at=1, updated_at=1),
+        Chat(id="moved", user_id="owner", title="moved", chat={}, created_at=1, updated_at=1),
+        AgentSession(id="moved-session", chat_id="moved", user_id="owner", harness_session_id="native-moved",
+            context_state={"workspace_root": moved_native, "workspace_folder_selected": True,
+                "workspace_roots": [history]}, created_at=1, updated_at=1),
+        File(id="file", user_id="owner", filename="a", meta={"workspace": {"root": AGENT_WORKSPACE_ROOT + "/.folders/filed", "path": "a"}}),
+    ])
+    database.commit()
+    folders = [SimpleNamespace(id="live", name="Live", parent_id=None, meta={"workspace_root": AGENT_WORKSPACE_ROOT + "/.folders/live/Nested"})]
+    monkeypatch.setattr("open_webui.models.folders.Folders.get_folders_by_user_id", lambda owner: folders)
+    live = trash_retention._live_workspace_roots("owner")
+    old = 0
+    names = {
+        ".wangh/chats/" + conversation_workspace_path(None, "owner", "legacy").rsplit("/", 1)[1]: False,
+        ".wangh/chats/" + conversation_workspace_path(None, "owner", "moved").rsplit("/", 1)[1]: False,
+        ".folders/old-folder": False, ".folders/history": False, ".folders/filed": False,
+        ".folders/live": False,  # contains a live nested folder root
+        ".folders/abandoned": True, ".wangh/chats/" + "d" * 64: True,
+    }
+    entries = [{"path": path, "modified": old} for path in names] + [{"path": ".folders/fresh", "modified": 10**13}]
+    chosen = trash_retention._orphan_directories(entries, live, 10**13)
+    assert sorted(chosen) == sorted(path for path, orphan in names.items() if orphan)
+    assert trash_retention._live_workspace_roots("someone-else") is None
+
+
+@pytest.mark.asyncio
+async def test_orphans_are_recycled_once_per_daily_pass(database, monkeypatch):
+    calls = []
+
+    async def orphans(connection, user_id, operation, **payload):
+        calls.append((operation, payload))
+        return {"entries": [{"path": ".folders/abandoned", "modified": 0}]} if operation == "list" else {"recycled": []}
+
+    monkeypatch.setattr("open_webui.utils.agent_terminal.maintain_agent_terminal_orphans", orphans)
+    monkeypatch.setattr(trash_retention, "_maintenance_connections", lambda _app: [("http://manager", "key", "default")])
+    monkeypatch.setattr(trash_retention, "maintain_agent_terminal_trash", AsyncMock(return_value={"entries": [], "cursor": None}))
+    monkeypatch.setattr("open_webui.models.folders.Folders.get_folders_by_user_id", lambda owner: [])
+    job = {"id": trash_retention.TRASH_JOB_PREFIX + "owner", "payload": {}}
+    await trash_retention.process_trash_retention(SimpleNamespace(), job)
+    assert calls == [("list", {}), ("recycle", {"paths": [".folders/abandoned"]})]
+    calls.clear()
+    await trash_retention.process_trash_retention(SimpleNamespace(), {**job, "payload": {"cursors": {"x": "a" * 32}}})
+    assert calls == []

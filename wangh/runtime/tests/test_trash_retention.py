@@ -168,3 +168,25 @@ def test_retention_management_route_requires_the_admin_key(monkeypatch):
         assert client.post("/api/v1/agent-workspaces/trash", json=body, headers=headers).status_code == 200
         assert client.post("/api/v1/agent-workspaces/trash", json={**body, "user_id": "../../other"}, headers=headers).status_code == 400
         assert client.post("/api/v1/agent-workspaces/trash", json={**body, "operation": []}, headers=headers).status_code == 400
+
+
+def test_orphan_directories_are_listed_and_recycled_in_the_executor_trash_format(workspace, monkeypatch):
+    for path in (".folders/gone/report.md", ".wangh/chats/" + "c" * 64 + "/a.txt"):
+        target = workspace / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text("kept")
+    (workspace / ".folders/link").symlink_to(workspace / ".folders/gone")
+    listed = backend._maintain_agent_orphans("owner", "list")
+    assert sorted(item["path"] for item in listed["entries"]) == [".folders/gone", ".wangh/chats/" + "c" * 64]
+    with pytest.raises(ValueError):
+        backend._maintain_agent_orphans("owner", "recycle", paths=["../escape"])
+    with pytest.raises(ValueError):
+        backend._maintain_agent_orphans("owner", "recycle", paths=[".projects/7"])
+    result = backend._maintain_agent_orphans("owner", "recycle", paths=[".folders/gone", ".folders/link", ".folders/missing"])
+    assert [item["path"] for item in result["recycled"]] == [".folders/gone"]
+    assert not (workspace / ".folders/gone").exists() and (workspace / ".folders/link").is_symlink()
+    trash_id = result["recycled"][0]["trash_id"]
+    # The executor's own restore reads the recycled entry back to its folder.
+    monkeypatch.setattr(gateway, "_workspace_root", lambda: workspace)
+    gateway._restore_workspace_entry(trash_id)
+    assert (workspace / ".folders/gone/report.md").read_text() == "kept"

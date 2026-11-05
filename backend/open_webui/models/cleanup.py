@@ -64,31 +64,45 @@ def enqueue_conversation_workspaces(db, chats) -> None:
     from open_webui.models.agents import AgentSession
     from open_webui.utils.agent_workspace import (
         AGENT_CONVERSATION_WORKSPACE_DIRECTORY, AGENT_WORKSPACE_ROOT,
-        conversation_workspace_path,
+        conversation_execution_root, conversation_workspace_path,
     )
 
     removed_ids = {row.id for row in chats}
     owners = {row.user_id for row in chats if not row.user_id.startswith("shared-")}
     if not owners:
         return
-    retained_roots = {
-        (row.user_id, (row.context_state or {}).get("workspace_root"))
-        for row in db.query(AgentSession.user_id, AgentSession.context_state).filter(
-            AgentSession.user_id.in_(owners),
-            or_(AgentSession.chat_id.is_(None), ~AgentSession.chat_id.in_(removed_ids)),
-        )
-    }
+    retained_roots = set()
+    for row in db.query(AgentSession.user_id, AgentSession.chat_id, AgentSession.project_id,
+                        AgentSession.context_state).filter(
+        AgentSession.user_id.in_(owners),
+        or_(AgentSession.chat_id.is_(None), ~AgentSession.chat_id.in_(removed_ids)),
+    ):
+        state = row.context_state or {}
+        retained_roots.add((row.user_id, state.get("workspace_root")))
+        if row.chat_id:
+            # A moved or branched chat runs in its own directory; keep it too.
+            try:
+                retained_roots.add((row.user_id, conversation_execution_root(
+                    row.project_id, row.user_id, row.chat_id, state)))
+            except ValueError:
+                continue
     queued = set()
     prefix = f"{AGENT_WORKSPACE_ROOT}/{AGENT_CONVERSATION_WORKSPACE_DIRECTORY}/"
     for chat in chats:
         if chat.user_id not in owners:
             continue
-        root = conversation_workspace_path(
-            chat.project_id, chat.user_id, chat.id,
-            workspace_root=(chat.context_state or {}).get("workspace_root"),
-        )
-        identity = (chat.user_id, root)
-        if not root.startswith(prefix) or identity in retained_roots or identity in queued:
+        state = chat.context_state or {}
+        try:
+            roots = {
+                conversation_workspace_path(chat.project_id, chat.user_id, chat.id,
+                    workspace_root=state.get("workspace_root")),
+                conversation_execution_root(chat.project_id, chat.user_id, chat.id, state),
+            }
+        except ValueError:
             continue
-        queued.add(identity)
-        enqueue_cleanup(db, "workspace", {"user_id": chat.user_id, "root": root}, delay=5)
+        for root in sorted(roots):
+            identity = (chat.user_id, root)
+            if not root.startswith(prefix) or identity in retained_roots or identity in queued:
+                continue
+            queued.add(identity)
+            enqueue_cleanup(db, "workspace", {"user_id": chat.user_id, "root": root}, delay=5)

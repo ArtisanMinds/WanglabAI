@@ -38,6 +38,18 @@ export function isWorkspaceFileContext(block: unknown, previous: unknown): boole
   return workspaceFilePath(block, previous) !== undefined
 }
 
+/**
+ * Recognize the host-appended transcript of a conversation the user referenced
+ * with `@`; the readable `@title` stays in the message text.
+ * @param block - one user content block.
+ * @returns whether the block is model context the bubble does not show.
+ */
+export function isReferencedConversationContext(block: unknown): boolean {
+  const text = block as { type?: string; text?: unknown } | null
+  return text?.type === 'text' && typeof text.text === 'string'
+    && /^\n<wangh-referenced-conversation>[^\n]*\n[\s\S]*\n<\/wangh-referenced-conversation>\n$/.test(text.text)
+}
+
 function contentParts(content: readonly unknown[]): {
   text: string
   attachments: PresentedAttachment[]
@@ -47,7 +59,7 @@ function contentParts(content: readonly unknown[]): {
   const attachments: PresentedAttachment[] = []
   const rest: unknown[] = []
   for (const [index, block] of content.entries()) {
-    if (isWorkspaceFileContext(block, content[index - 1])) continue
+    if (isWorkspaceFileContext(block, content[index - 1]) || isReferencedConversationContext(block)) continue
     const b = block as { type?: string; text?: string; attachment?: unknown }
     if (b.type === 'text' && typeof b.text === 'string') texts.push(b.text)
     else if (b.type === 'image' && b.attachment !== undefined) {
@@ -377,8 +389,14 @@ export const UserMessageNodeView = memo(function UserMessageNodeView({
   node, renderMessageImages, openFile, openSkill, openAttachment, editMessage, useSession, useChat, t,
 }: ChatNodeViewProps<'user' | 'steering'>) {
   const data = node.data
-  const running = useSession(snapshot => snapshot.running)
   const latestTurn = useChat(snapshot => snapshot.timeline.turnOrder.at(-1))
+  // The Host status relay can lag behind or miss the durable turn end; a closed
+  // latest Turn is idle even while that relay still reports running (as in ChatView).
+  const latestClosed = useChat(snapshot => {
+    const turn = snapshot.timeline.turnOrder.at(-1)
+    return turn !== undefined && snapshot.timeline.turns.get(turn)?.status === 'closed'
+  })
+  const running = useSession(snapshot => snapshot.running) && !latestClosed
   const [editing, setEditing] = useState<{ text: string; references: string } | null>(null)
   const [editPending, setEditPending] = useState(false)
   const [editError, setEditError] = useState<string | null>(null)
@@ -411,12 +429,15 @@ export const UserMessageNodeView = memo(function UserMessageNodeView({
           if (editPending || running || (!editing.text.trim() && attachments.length === 0 && !editing.references)) return
           setEditPending(true)
           setEditError(null)
+          // An accepted edit keeps the revised bubble until the replacement Session view takes over;
+          // restoring the original text here would flash it before the swap.
           void editMessage({
             ...editable,
             content: [...attachments, { type: 'text', text: editing.references + editing.text }],
-          }).then(() => { setEditing(null) }).catch((error: unknown) => {
+          }).catch((error: unknown) => {
             setEditError(error instanceof Error ? error.message : t('message.editFailed'))
-          }).finally(() => { setEditPending(false) })
+            setEditPending(false)
+          })
         }}>
           <textarea
             aria-label={t('message.edit')}

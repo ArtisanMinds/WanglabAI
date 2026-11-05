@@ -304,6 +304,15 @@ async def delete_folder_by_id(
             status_code=status.HTTP_403_FORBIDDEN,
             detail=ERROR_MESSAGES.ACCESS_PROHIBITED,
         )
+    binding = folder_workspace_bindings(Folders.get_folders_by_user_id(user.id, db=db) or []).get(id)
+    try:
+        from open_webui.routers.agent_files import trash_folder_workspace
+
+        await trash_folder_workspace(request, user, id)
+    except Exception:
+        # Files that cannot be recycled now stay on disk; deleting the folder
+        # itself must not depend on the executor being reachable.
+        log.warning("Could not move files of folder %s to the recycle bin", id, exc_info=True)
     removed = Folders.delete_folder_by_id_and_user_id(id, user.id, db=db)
     if id not in removed:
         raise HTTPException(
@@ -312,5 +321,8 @@ async def delete_folder_by_id(
     if delete_contents:
         Chats.delete_chats_by_user_id_and_folder_id(user.id, id, db=db)
     else:
-        Chats.move_chats_by_user_id_and_folder_id(user.id, id, None, db=db)
+        Chats.move_chats_by_user_id_and_folder_id(
+            user.id, id, None, db=db,
+            released_root=binding.root if binding is not None else None,
+        )
     return True

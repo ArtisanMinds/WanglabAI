@@ -41,3 +41,39 @@ it('preserves equations and formats repeated previews without leaking title stat
     '# Second\n\n$$\n\\begin{align}a&=b\\\\c&=d\\end{align}\n$$\n',
   )
 })
+
+it('numbers citations, references, captions, and tables instead of leaking keys', () => {
+  const markdown = latexPreviewMarkdown(String.raw`\section{Intro}\label{sec:intro}
+Robot position~\cite{mahoney2014generating} and \citep[p.~3]{a,b}; see Sec.~\ref{sec:intro}, Fig.~\ref{fig:arm},
+Eq.~\eqref{eq:energy} and \ref{missing}.\footnote{Note}
+\begin{equation}E=mc^2\label{eq:energy}\end{equation}
+\begin{figure}\includegraphics{arm.png}\caption{Arm}\label{fig:arm}\end{figure}
+\begin{table}\caption{Results}\begin{tabular}{|c|c|}\hline a & b \\ \hline c & d \\ \hline\end{tabular}\end{table}
+\bibliography{refs}`)
+  expect(markdown).toMatch(/Robot position\s\\\[1\] and \\\[2, 3, p\.\s3\]; see Sec\.\s1, Fig\.\s1,\sEq\.\s\(1\) and \?\?\. \(Note\)/)
+  expect(markdown).toContain(String.raw`\begin{equation}E=mc^{2}\tag{1}\end{equation}`)
+  expect(markdown).toContain('Figure 1: Arm')
+  expect(markdown).toContain('Table 1: Results\n\n| a | b |\n| - | - |\n| c | d |')
+  expect(markdown).toContain('\\[1] mahoney2014generating')
+  expect(markdown).not.toMatch(/sec:intro|fig:arm|eq:energy/)
+})
+
+it('expands document macros and keeps thebibliography numbering and entries', () => {
+  expect(latexPreviewMarkdown(String.raw`\newcommand{\R}{\mathbb{R}}\newcommand{\norm}[2][2]{\lVert #2\rVert_{#1}}
+\DeclareMathOperator*{\argmin}{arg\,min}
+引用\cite{k2}，$x\in\R$，$\norm{v}$，$\norm[1]{w}$，$\argmin f$。
+\begin{thebibliography}{9}\bibitem{k1} A. One.\bibitem{k2} B. Two.\end{thebibliography}`)).toBe(
+    String.raw`引用\[2]，$x\in\mathbb{R}$，$\lVert v\rVert_{2}$，$\lVert w\rVert_{1}$，$\operatorname*{arg\,min}f$。` + '\n\n\\[1] A. One.\n\n\\[2] B. Two.\n',
+  )
+})
+
+it.each([
+  ['malformed and parameterized definitions', String.raw`\newcommand{\bad}[2]{x}\def\D{d}\renewcommand\E{e}\newcommand{x}{y}\newcommand{\open}{z
+$\D\E$ \bad{1} \providecommand{\twice}[1][o]{#1#1}\twice \twice[k] \newcommand{\nobody}`],
+  ['references without targets', String.raw`\nocite{x}\citep{} \citet \ref{} \label{orphan} \cite[]{} \bibitem{}\bibliographystyle{plain}\caption{Loose}\begin{itemize}\item a\end{itemize}`],
+  ['unnumbered and nested structure', String.raw`\section*{S}\subsection{A}\subsubsection{B}\label{b}\ref{b} \begin{figure*}\begin{subfigure}{x}\caption{Inner}\end{subfigure}\caption{Outer}\end{figure*}\begin{tabular}{c}\hline\end{tabular}{\bf group}`],
+])('previews %s without leaking raw keys', (_name, source) => {
+  const markdown = latexPreviewMarkdown(source)
+  expect(markdown.trim()).not.toBe('')
+  expect(markdown).not.toContain('orphan')
+})

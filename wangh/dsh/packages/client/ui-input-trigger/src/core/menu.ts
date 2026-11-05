@@ -49,29 +49,85 @@ const closed = (state: MenuState): MenuState =>
     ? { open: false, hit: null, generation: state.generation, groups: [], highlight: null }
     : state
 
-/** First item of the first non-empty ready group, or null. */
-function firstHighlight(groups: MenuState['groups']): MenuState['highlight'] {
+/**
+ * Distinct candidate tabs of the open menu, in first-appearance order.
+ *
+ * @param groups - Menu groups, including pending groups' retained items.
+ * @returns The tab values; empty when fewer than two exist, since a single
+ * tab lists everything and needs no switcher.
+ */
+export function menuTabs(groups: MenuState['groups']): readonly string[] {
+  const tabs: string[] = []
   for (const g of groups) {
-    if (g.status === 'ready' && g.items.length > 0) return { source: g.source, index: 0 }
+    for (const item of g.items) {
+      if (item.tab !== undefined && !tabs.includes(item.tab)) tabs.push(item.tab)
+    }
+  }
+  return tabs.length > 1 ? tabs : []
+}
+
+/**
+ * The tab whose candidates the menu lists.
+ *
+ * @param state - Menu state.
+ * @returns The selected tab when it still exists, else the first tab;
+ * undefined when the menu has no tabs and lists every candidate.
+ */
+export function activeTab(state: { readonly groups: MenuState['groups']; readonly tab?: string | undefined }): string | undefined {
+  const tabs = menuTabs(state.groups)
+  if (tabs.length === 0) return undefined
+  return state.tab !== undefined && tabs.includes(state.tab) ? state.tab : tabs[0]
+}
+
+/**
+ * Whether one candidate is listed under the active tab.
+ *
+ * @param item - Candidate.
+ * @param tab - Active tab from {@link activeTab}.
+ * @returns True when the menu has no tabs, the candidate has none, or it matches.
+ */
+export function listedUnder(item: InputTriggerCandidate, tab: string | undefined): boolean {
+  return tab === undefined || item.tab === undefined || item.tab === tab
+}
+
+/** First listed item of the first non-empty ready group, or null. */
+function firstHighlight(groups: MenuState['groups'], tab: string | undefined): MenuState['highlight'] {
+  for (const g of groups) {
+    if (g.status !== 'ready') continue
+    const index = g.items.findIndex(item => listedUnder(item, tab))
+    if (index >= 0) return { source: g.source, index }
   }
   return null
 }
 
-/** The highlight itself when it still points at a ready item, else null. */
-function validHighlight(highlight: MenuState['highlight'], groups: MenuState['groups']): MenuState['highlight'] {
+/** The highlight itself when it still points at a listed ready item, else null. */
+function validHighlight(
+  highlight: MenuState['highlight'], groups: MenuState['groups'], tab: string | undefined,
+): MenuState['highlight'] {
   if (!highlight) return null
   const g = groups.find(x => x.source === highlight.source)
-  return g && g.status === 'ready' && highlight.index < g.items.length ? highlight : null
+  const item = g?.status === 'ready' ? g.items[highlight.index] : undefined
+  return item !== undefined && listedUnder(item, tab) ? highlight : null
 }
 
-/** Flatten ready items into (source, index) positions in group order. */
-function positions(groups: MenuState['groups']): { source: string; index: number }[] {
+/** Flatten listed ready items into (source, index) positions in group order. */
+function positions(groups: MenuState['groups'], tab: string | undefined): { source: string; index: number }[] {
   const out: { source: string; index: number }[] = []
   for (const g of groups) {
     if (g.status !== 'ready') continue
-    for (let i = 0; i < g.items.length; i++) out.push({ source: g.source, index: i })
+    for (let i = 0; i < g.items.length; i++) {
+      const item = g.items[i]
+      if (item !== undefined && listedUnder(item, tab)) out.push({ source: g.source, index: i })
+    }
   }
   return out
+}
+
+/** Settle the highlight against the tab the new groups list. */
+function revalidate(state: MenuState, groups: MenuState['groups']): MenuState {
+  const tab = activeTab({ groups, tab: state.tab })
+  const highlight = validHighlight(state.highlight, groups, tab) ?? firstHighlight(groups, tab)
+  return { ...state, groups, highlight }
 }
 
 /** True when every group is ready with zero items (the auto-close condition). */
@@ -84,8 +140,9 @@ const allReadyEmpty = (groups: MenuState['groups']): boolean =>
  * open menu, or the roster is dropped; a settlement or failure leaving every
  * group ready-and-empty (or no groups) auto-closes; `source-failed` silently
  * removes the group (the shell logs); `move` cycles the highlight across
- * ready items; `hover` parks it on one ready item (pointer and keyboard
- * share the single highlight — last input wins).
+ * ready items of the active tab; `hover` parks it on one listed ready item
+ * (pointer and keyboard share the single highlight — last input wins);
+ * `tab` lists another existing tab and highlights its first ready item.
  *
  * @param state - Current menu state.
  * @param ev - Menu event.
@@ -106,6 +163,8 @@ export const menuReduce: MenuReduce = (state, ev) => {
         // wholesale. Pending status still fences picks off the stale rows.
         groups: state.groups.map(g => ({ ...g, status: 'pending' })),
         highlight: state.highlight,
+        // The chosen tab survives refinement like the highlight does.
+        ...(state.tab === undefined ? {} : { tab: state.tab }),
       }
     }
     case 'source-settled': {
@@ -116,20 +175,18 @@ export const menuReduce: MenuReduce = (state, ev) => {
       const groups = state.groups.map((g, i) =>
         i === idx ? { ...g, status: 'ready' as const, items } : g)
       if (allReadyEmpty(groups)) return closed(state)
-      const highlight = validHighlight(state.highlight, groups) ?? firstHighlight(groups)
-      return { ...state, groups, highlight }
+      return revalidate(state, groups)
     }
     case 'source-failed': {
       if (!state.open || ev.generation !== state.generation) return state
       if (!state.groups.some(g => g.source === ev.source)) return state
       const groups = state.groups.filter(g => g.source !== ev.source)
       if (groups.length === 0 || allReadyEmpty(groups)) return closed(state)
-      const highlight = validHighlight(state.highlight, groups) ?? firstHighlight(groups)
-      return { ...state, groups, highlight }
+      return revalidate(state, groups)
     }
     case 'move': {
       if (!state.open) return state
-      const pos = positions(state.groups)
+      const pos = positions(state.groups, activeTab(state))
       if (pos.length === 0) return state
       const hl = state.highlight
       const at = hl ? pos.findIndex(p => p.source === hl.source && p.index === hl.index) : -1
@@ -142,11 +199,15 @@ export const menuReduce: MenuReduce = (state, ev) => {
     }
     case 'hover': {
       if (!state.open) return state
-      const target = validHighlight({ source: ev.source, index: ev.index }, state.groups)
+      const target = validHighlight({ source: ev.source, index: ev.index }, state.groups, activeTab(state))
       if (target === null) return state
       const hl = state.highlight
       if (hl && hl.source === target.source && hl.index === target.index) return state
       return { ...state, highlight: target }
+    }
+    case 'tab': {
+      if (!state.open || !menuTabs(state.groups).includes(ev.tab) || activeTab(state) === ev.tab) return state
+      return { ...state, tab: ev.tab, highlight: firstHighlight(state.groups, ev.tab) }
     }
     case 'close':
       return closed(state)

@@ -121,9 +121,15 @@ describe('DetailsRow', () => {
     expect(screen.queryByText('Completed')).toBeNull()
   })
 
-  it('shows generated images and their download link in the shared Markdown detail body', () => {
+  it.each([false, true])('shows generated images and their download link in the shared Markdown detail body (model copy: %s)', (modelCopy) => {
     const url = '/api/v1/files/generated-1/content'
-    const block = { ...result('generate_image', null), content: [{ type: 'text' as const, text: `![Generated diagram](${url})\n\n[Download image](${url}?attachment=true)` }] }
+    const block = { ...result('generate_image', null), content: [
+      { type: 'text' as const, text: `![Generated diagram](${url})\n\n[Download image](${url}?attachment=true)` },
+      ...modelCopy ? [
+        { type: 'text' as const, text: 'Generated image file ID: generated-1 (4x3 px)' },
+        { type: 'image' as const, attachment: { attachmentId: 'attachment-a', mediaType: 'image/png', bytes: 3, width: 4, height: 3 } },
+      ] : [],
+    ] }
     render(<DetailsRow {...{ useDisclosure, toolName: 'generate_image', block, t } as Parameters<typeof DetailsRow>[0]} />)
     expect(screen.getByText('Image generation')).toBeTruthy()
     fireEvent.keyDown(screen.getByRole('button', { expanded: false }), { key: 'Enter' })

@@ -344,3 +344,26 @@ def test_missing_asset_audit_preserves_plain_chats_and_existing_empty_files(data
     assert {row.id for row in database.query(Chat)} == {"second", "empty"}
     assert database.get(File, "kept") is not None
     assert existing.is_file()
+
+
+def test_deleting_an_independent_branch_queues_its_own_directory_not_the_parents(database):
+    from open_webui.utils.agent_workspace import conversation_workspace_path
+
+    root = conversation_workspace_path(None, "owner", "first")
+    database.add(AgentSession(
+        id="session", user_id="owner", chat_id="first", harness_session_id="native",
+        context_state={"workspace_root": root}, created_at=1, updated_at=1,
+    ))
+    database.commit()
+    child = Chats.insert_dsh_fork(
+        user_id="owner", source_chat_id="first", harness_session_id="fork", harness_worker_url="http://worker",
+        workspace_root=root, independent_workspace=True, db=database,
+    )
+    own = conversation_workspace_path(None, "owner", child.id)
+    assert not file_cleanup._workspace_is_referenced("owner", root + "-other")
+    assert file_cleanup._workspace_is_referenced("owner", own)
+    assert Chats.delete_chat_by_id(child.id, db=database)
+    # The parent still runs in its directory; only the branch's copy is released.
+    assert [row.payload["root"] for row in database.query(CleanupJob).filter_by(kind="workspace")] == [own]
+    assert not file_cleanup._workspace_is_referenced("owner", own)
+    assert file_cleanup._workspace_is_referenced("owner", root)

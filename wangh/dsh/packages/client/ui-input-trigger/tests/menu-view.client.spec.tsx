@@ -67,6 +67,7 @@ function mount(state: MenuState, crumbs: ReadonlyMap<string, readonly InputTrigg
   const onCrumb = vi.fn()
   const onHover = vi.fn()
   const onDismiss = vi.fn()
+  const onTab = vi.fn()
   const view = render(
     <MenuView
       menu={menu}
@@ -74,11 +75,12 @@ function mount(state: MenuState, crumbs: ReadonlyMap<string, readonly InputTrigg
       onPick={onPick}
       onCrumb={onCrumb}
       onHover={onHover}
+      onTab={onTab}
       onDismiss={onDismiss}
       t={t}
     />,
   )
-  return { menu, headers, onPick, onCrumb, onHover, onDismiss, view }
+  return { menu, headers, onPick, onCrumb, onHover, onTab, onDismiss, view }
 }
 
 /** The bounded menu shell: it owns the height clamp, the listbox scrolls inside it. */
@@ -120,7 +122,8 @@ describe('MenuView', () => {
   it('renders ready groups as option rows and pending groups as two skeleton rows', () => {
     mount(openState())
     const options = screen.getAllByRole('option')
-    expect(options.map(o => o.textContent)).toEqual(['goalSet up a goal', 'plan'])
+    // Only the highlighted reference row names its Enter key.
+    expect(options.map(o => o.textContent)).toEqual(['goalSet up a goal选择Tab', 'plan'])
     // The icon token renders as an SVG glyph, not text.
     expect(options[0]?.querySelector('svg')).not.toBeNull()
     expect(options[1]?.querySelector('svg')).toBeNull()
@@ -309,6 +312,7 @@ describe('MenuView', () => {
           onPick={vi.fn()}
           onCrumb={vi.fn()}
           onHover={vi.fn()}
+          onTab={vi.fn()}
           onDismiss={onDismiss}
           t={t}
         />
@@ -386,5 +390,45 @@ describe('MenuView', () => {
   it('renders no header for a source that published no crumbs', () => {
     mount(openState())
     expect(screen.queryByRole('navigation')).toBeNull()
+  })
+})
+
+describe('candidate tabs', () => {
+  const tabbed = (highlight: MenuState['highlight'], tab?: string): MenuState => openState({
+    groups: [{
+      source: 'reference', status: 'ready', showGroupTitle: false, items: [
+        { name: 'notes.md', icon: 'file', tab: '文件' },
+        { name: 'docs/', icon: 'folder', tab: '文件', drill: true },
+        { name: '周报', icon: 'session', tab: '对话' },
+      ],
+    }],
+    highlight,
+    ...(tab === undefined ? {} : { tab }),
+  })
+
+  it('lists one tab at a time with an arrow-key hint and routes pointer tab picks', () => {
+    const { onTab } = mount(tabbed({ source: 'reference', index: 0 }))
+    const tabs = screen.getAllByRole('tab')
+    expect(tabs.map(tab => [tab.textContent, tab.getAttribute('aria-selected')])).toEqual([['文件', 'true'], ['对话', 'false']])
+    expect(screen.getByText(zh['tabs.hint'])).toBeTruthy()
+    expect(screen.getAllByRole('option').map(o => o.textContent)).toEqual(['notes.md选择Tab', `docs/${zh['drill.hint']}Tab`])
+    fireEvent.mouseDown(tabs[1]!)
+    expect(onTab).toHaveBeenCalledWith('对话')
+  })
+
+  it('lists the selected tab and keeps highlight indices of the whole group', () => {
+    mount(tabbed({ source: 'reference', index: 2 }, '对话'))
+    const options = screen.getAllByRole('option')
+    expect(options.map(o => o.textContent)).toEqual(['周报选择Tab'])
+    expect(options[0]?.id).toBe('dsh-slash-option-reference-2')
+  })
+
+  it('shows no tab row when only one kind of candidate exists', () => {
+    mount(openState({
+      groups: [{ source: 'reference', status: 'ready', items: [{ name: 'a.md', icon: 'file', tab: '文件' }] }],
+      highlight: { source: 'reference', index: 0 },
+    }))
+    expect(screen.queryByRole('tablist')).toBeNull()
+    expect(screen.queryByText(zh['tabs.hint'])).toBeNull()
   })
 })

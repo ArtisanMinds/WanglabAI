@@ -247,7 +247,7 @@ wechat-article-writer/
 ### 开源工具
 - [Doocs MD](https://github.com/doocs/md) - 微信 Markdown 编辑器
 - [wechat-format](https://github.com/lyricat/wechat-format) - Markdown 转微信 HTML
-- [md2wechat-skill](https://github.com/geekjourneyx/md2wechat-skill) - Claude AI 集成
+- [md2wechat-skill](https://github.com/geekjourneyx/md2wechat-skill) - Markdown 转微信排版技能
 
 ### 在线编辑器
 - [Doocs MD 编辑器](https://md.openwrite.cn/)

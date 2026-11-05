@@ -10,6 +10,7 @@ from types import SimpleNamespace
 from sqlalchemy import Text
 
 from open_webui.internal.db import get_db
+from open_webui.utils.agent_workspace import conversation_execution_root
 from open_webui.models.cleanup import CleanupJob
 
 log = logging.getLogger(__name__)
@@ -68,10 +69,11 @@ def _workspace_is_referenced(user_id: str, root: str) -> bool:
         # PostgreSQL JSON extraction validates unrelated escaped strings too.
         # Restrict by the ordinary owner column and use the existing Python
         # JSON decoder on raw text instead of evaluating JSON in SQL.
-        rows = db.query(AgentSession.context_state.cast(Text)).filter(
+        rows = db.query(AgentSession.context_state.cast(Text), AgentSession.chat_id,
+                        AgentSession.project_id).filter(
             AgentSession.user_id == user_id,
         )
-        for (raw_state,) in rows:
+        for raw_state, chat_id, project_id in rows:
             try:
                 state = json.loads(raw_state)
             except (TypeError, ValueError, RecursionError):
@@ -88,6 +90,12 @@ def _workspace_is_referenced(user_id: str, root: str) -> bool:
             except UnicodeEncodeError:
                 return True
             if workspace_root == root:
+                return True
+            # Moved and branched chats run in their own directory.
+            try:
+                if chat_id and conversation_execution_root(project_id, user_id, chat_id, state) == root:
+                    return True
+            except ValueError:
                 return True
         return False
 

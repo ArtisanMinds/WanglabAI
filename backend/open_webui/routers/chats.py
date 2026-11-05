@@ -2265,10 +2265,10 @@ async def update_chat_folder_id_by_id(
             form_data.folder_id, user.id, db=db
         ) is None:
             raise HTTPException(status_code=404, detail="Workspace folder not found")
-        from dataclasses import replace
         from open_webui.models.agents import Agents
         from open_webui.routers.agent_files import (
-            WorkspaceFileSource, _folder_workspace_scope, ensure_shared_folder_workspace,
+            _folder_workspace_scope,
+            ensure_shared_folder_workspace,
             shared_folder_workspace_scope,
         )
         from open_webui.utils.agent_workspace import conversation_workspace_path
@@ -2280,24 +2280,16 @@ async def update_chat_folder_id_by_id(
         native_root = conversation_workspace_path(
             chat.project_id, str(user.id), chat.id, workspace_root=state.get("workspace_root"),
         )
+        # Preserve old addresses for read-only history access. Moving a chat
+        # changes folder membership; it does not copy its private files into
+        # the metered shared workspace.
         roots = list(dict.fromkeys([*roots, native_root, *([source.root] if source else [])]))
-        imported_root = None
         if form_data.folder_id is not None:
             target = await asyncio.to_thread(_folder_workspace_scope, user, form_data.folder_id)
-            known = {target.root, *(item.root for item in target.sources)}
-            incoming = tuple(
-                WorkspaceFileSource(chat.id if root == native_root else f"legacy-{index}", chat.title,
-                    root, chat.project_id, shared=(source is not None and root == source.root))
-                for index, root in enumerate(roots) if root not in known
-            )
-            imported = await ensure_shared_folder_workspace(
-                request, user, replace(target, sources=(*target.sources, *incoming))
-            )
-            if imported.get("supported") is not False:
-                imported_root = target.root
+            await ensure_shared_folder_workspace(request, user, target)
         chat = Chats.update_chat_folder_id_by_id_and_user_id(
             id, user.id, form_data.folder_id, db=db,
-            workspace_roots=roots, workspace_imported_root=imported_root,
+            workspace_roots=roots,
         )
         if chat:
             await _sync_chat_project_session(chat.id, user.id, chat.project_id, db)

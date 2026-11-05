@@ -520,7 +520,7 @@ export class ApiSessionAgentController {
   private installImageTool(agent: Agent): void {
     const tools = agent.ctx.get('tools')
     if (tools === undefined) return
-    tools.register(imageGenerationTool((exec) => {
+    tools.register(imageGenerationTool(agent.ctx, (exec) => {
       if (tools.get('generate_image', agent) === undefined
         || !this.capabilities.listTools(agent).some(tool => tool.name === 'generate_image' && tool.enabled)) {
         throw new Error('Enable image generation before calling this tool.')

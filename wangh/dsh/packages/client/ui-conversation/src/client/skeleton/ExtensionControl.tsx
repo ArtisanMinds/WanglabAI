@@ -133,7 +133,7 @@ export function ExtensionControl({
       icon: <IconWorkflowOutlineRegular size={14} />,
       hint: hint(t('capabilities.group.workflow.hint'), hasWorkflow), disabled: disabled || !hasWorkflow }] : []),
     ...(preset !== undefined && !chat ? [{ id: 'goal', label: t('capabilities.goal'), hint: t('capabilities.goal.hint'), icon: <IconGoalOutlineRegular size={14} /> }] : []),
-    ...(openMarket === undefined || chat || preset === undefined ? [] : [{ id: 'market', label: t('capabilities.market'), icon: <IconMarketOutlineRegular size={14} /> }]),
+    ...(openMarket === undefined || preset === undefined ? [] : [{ id: 'market', label: t('capabilities.market'), icon: <IconMarketOutlineRegular size={14} /> }]),
     ...(error === null ? [] : [{ id: 'error', label: error, hint: error, disabled: true }]),
     ...(error === null || tools !== null ? [] : [{ id: 'retry', label: t('capabilities.retry'), disabled: busy, icon: <IconRefreshOutlineRegular size={14} /> }]),
   ]

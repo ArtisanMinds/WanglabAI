@@ -25,6 +25,8 @@ def terminal(monkeypatch, tmp_path):
     )
     module = importlib.import_module("open_terminal.main")
     monkeypatch.setattr(module, "API_KEY", "terminal-test-key")
+    # Credential checks live in dependencies.py and bind API_KEY at import.
+    monkeypatch.setattr(importlib.import_module("open_terminal.dependencies"), "API_KEY", "terminal-test-key")
     monkeypatch.setattr(module, "_processes", {})
     monkeypatch.setattr(module, "_terminal_sessions", {})
     return module

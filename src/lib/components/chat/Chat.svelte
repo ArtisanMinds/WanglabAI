@@ -264,11 +264,20 @@
 		void initNewChat({ fresh: true });
 	}
 
-	async function startSkillDraft(request: SkillDraftRequest) {
+	/**
+	 * A market choice fills the open composer in its current mode, keeping its
+	 * extensions. Only when no conversation is open here (another page sent the
+	 * request) or the open one uses an image model does it start a new draft,
+	 * in the market's folder and the default mode.
+	 */
+	async function startSkillDraft(request: SkillDraftRequest, inPlace: boolean) {
 		startingSkillDraft = true;
-		selectedFolder.set(request.folder);
 		try {
-			await initNewChat({ fresh: true, work: true });
+			if (!inPlace || !surface || !target || target.isImageModel || loadError) {
+				selectedFolder.set(request.folder);
+				// `work` here only excludes image models; the mode stays the draft default.
+				await initNewChat({ fresh: true, work: true });
+			}
 			if (!surface || !target) throw new Error($i18n.t('The composer is unavailable. Try again shortly.'));
 			surface.useSkillInDraft({ ...request, chatId: target.id });
 		} catch (error) {
@@ -279,7 +288,7 @@
 	}
 	function skillDraft(event: Event) {
 		event.preventDefault();
-		void startSkillDraft((event as CustomEvent<SkillDraftRequest>).detail);
+		void startSkillDraft((event as CustomEvent<SkillDraftRequest>).detail, true);
 	}
 
 	async function navigate(id: string, search: string) {
@@ -390,7 +399,7 @@
 		if ($pendingSkillDraft) {
 			const request = $pendingSkillDraft;
 			pendingSkillDraft.set(null);
-			void startSkillDraft(request);
+			void startSkillDraft(request, false);
 		}
 		mounted = true;
 		return () => {

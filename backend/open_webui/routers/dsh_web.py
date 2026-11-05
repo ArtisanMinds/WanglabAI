@@ -320,6 +320,12 @@ _catalog_sync_tasks: dict[tuple[int, str, str, str, str], asyncio.Task] = {}
 _managed_model_catalog_cache: tuple[object, str, float, dict[str, dict]] | None = None
 _managed_model_catalog_lock = threading.Lock()
 _MANAGED_MODEL_CATALOG_CACHE_SECONDS = 1.0
+# Workers share a Redis generation that every invalidation advances after its
+# commit, so a cached catalog can live longer without outliving a model or
+# access-grant change in another process. Without Redis, keep the 1 s bound.
+_MANAGED_MODEL_CATALOG_SHARED_CACHE_SECONDS = 15.0
+_MANAGED_MODEL_CATALOG_GENERATION_KEY = f"{REDIS_KEY_PREFIX}:wangh:model-catalog:generation"
+_managed_model_catalog_generation: str | None = None
 _terminal_locks: weakref.WeakValueDictionary[tuple[int, str, str], asyncio.Lock] = (
     weakref.WeakValueDictionary()
 )
@@ -397,9 +403,36 @@ return 1
 def invalidate_managed_model_catalog_cache() -> None:
     """Reload model policy; only changed route signatures need DSH reconciliation."""
 
-    global _managed_model_catalog_cache
+    global _managed_model_catalog_cache, _managed_model_catalog_generation
     with _managed_model_catalog_lock:
         _managed_model_catalog_cache = None
+        _managed_model_catalog_generation = None
+    client = _model_catalog_redis()
+    if client is None:
+        return
+    try:
+        client.incr(_MANAGED_MODEL_CATALOG_GENERATION_KEY)
+    except Exception:
+        log.warning("Could not publish model catalog invalidation", exc_info=True)
+
+
+def _model_catalog_redis():
+    from open_webui.utils.redis import get_redis_client
+
+    return get_redis_client()
+
+
+def _shared_model_catalog_generation() -> str | None:
+    """Return the cross-worker catalog generation, or None when unavailable."""
+
+    client = _model_catalog_redis()
+    if client is None:
+        return None
+    try:
+        return str(client.get(_MANAGED_MODEL_CATALOG_GENERATION_KEY) or "0")
+    except Exception:
+        log.warning("Could not read model catalog generation", exc_info=True)
+        return None
 
 
 def _is_dsh_draft_id(value: object) -> bool:
@@ -531,7 +564,7 @@ def _workspace_binding_payload(user, context: DshChatContext) -> dict[str, objec
 async def _prepare_execution_workspace(
     request: Request, user, context: DshChatContext, *, scope: WorkspaceScope | None = None,
 ) -> str:
-    """Complete a folder's legacy import on send or actual file access."""
+    """Ensure the selected shared root without copying conversation files."""
     from open_webui.routers.agent_files import ensure_shared_folder_workspace
     from open_webui.utils.agent_workspace import normalize_workspace_root
 
@@ -547,41 +580,17 @@ async def _prepare_execution_workspace(
                 await _ensure_workspace_root(request, user, WorkspaceScope(str(user.id), None, None, root))
                 return root
         return context.workspace_root
-    if (state.get("workspace_folder_id") == folder_id and state.get("workspace_imported_root")
-            and (scope is None or state["workspace_imported_root"] == scope.root)):
-        return normalize_workspace_root(state["workspace_imported_root"])
     scope = scope or await _current_folder_file_scope(user, binding)
     if scope is None:
         return context.workspace_root
-    if not scope.sources:
-        return scope.root
-    if state.get("workspace_imported_root") != scope.root or state.get("workspace_folder_id") != scope.folder_id:
-        imported = await ensure_shared_folder_workspace(request, user, scope)
-        if imported.get("supported") is False:
-            return context.workspace_root
-        session_id = _session_value(context.session, "id")
-        if session_id:
-            marked = await asyncio.to_thread(
-                Agents.mark_workspace_imported, session_id, user_id=str(user.id),
-                folder_id=scope.folder_id, root=scope.root,
-            )
-            if marked is None and _session_value(context.session, "chat_id"):
-                raise HTTPException(status_code=409, detail="Workspace changed while preparing files")
-            if marked is not None:
-                marked_state = _session_value(marked, "context_state", {}) or {}
-                current_scope = await _current_folder_file_scope(user, await _current_draft_workspace_context(user, context))
-                if (current_scope is None or current_scope.folder_id != scope.folder_id
-                        or current_scope.root != scope.root
-                        or marked_state.get("workspace_imported_root") != scope.root):
-                    raise HTTPException(status_code=409, detail="Workspace changed while preparing files")
-                # Reuse the durable receipt marker on retained file-watch
-                # contexts; the native history cwd and identity stay intact.
-                updated = {**state, "workspace_folder_id": scope.folder_id,
-                    "workspace_imported_root": scope.root}
-                if isinstance(context.session, dict):
-                    context.session["context_state"] = updated
-                else:
-                    context.session.context_state = updated
+    if (state.get("workspace_folder_id") == folder_id
+            and state.get("workspace_imported_root") == scope.root):
+        # Keep existing physical imports readable; new folder bindings no
+        # longer create these copies.
+        return normalize_workspace_root(state["workspace_imported_root"])
+    prepared = await ensure_shared_folder_workspace(request, user, scope)
+    if prepared.get("supported") is False:
+        raise HTTPException(status_code=503, detail="Folder files are temporarily unavailable. Please try again.")
     return scope.root
 
 
@@ -597,9 +606,10 @@ async def _terminal_execution_context(user, context: DshChatContext) -> DshChatC
     from open_webui.utils.agent_workspace import normalize_workspace_root
 
     state = _session_value(context.session, "context_state", {}) or {}
-    if state.get("workspace_imported_root") and state.get("workspace_folder_id") == folder_id:
-        return replace(context, executor_root=normalize_workspace_root(state["workspace_imported_root"]))
     scope = await _current_folder_file_scope(user, context)
+    if (scope is not None and state.get("workspace_imported_root") == scope.root
+            and state.get("workspace_folder_id") == folder_id):
+        return replace(context, executor_root=normalize_workspace_root(state["workspace_imported_root"]))
     return replace(context, executor_root=scope.root) if scope is not None else context
 
 
@@ -2027,7 +2037,7 @@ def _managed_model_catalog(request: Request) -> dict[str, dict]:
 
 
 def _read_managed_model_catalog(request: Request) -> dict[str, dict]:
-    global _managed_model_catalog_cache
+    global _managed_model_catalog_cache, _managed_model_catalog_generation
     # A Remote WebSocket carries many reads and outlives the shared cache TTL.
     request_state = None if isinstance(request, WebSocket) else getattr(request, "state", None)
     cached = (
@@ -2042,13 +2052,22 @@ def _read_managed_model_catalog(request: Request) -> dict[str, dict]:
     from open_webui.utils.model_cache import model_connection_cache_key
 
     connection_key = model_connection_cache_key(request)
+    # Read the generation before the rows: a write committed during the rebuild
+    # advances it, so the next read discards this fill.
+    generation = _shared_model_catalog_generation()
+    ttl = (
+        _MANAGED_MODEL_CATALOG_SHARED_CACHE_SECONDS
+        if generation is not None
+        else _MANAGED_MODEL_CATALOG_CACHE_SECONDS
+    )
     now = time.monotonic()
     if _managed_model_catalog_cache is not None:
         cached_state, cached_connections, cached_at, cached_catalog = _managed_model_catalog_cache
         if (
             cached_state is state_token
             and cached_connections == connection_key
-            and now - cached_at < _MANAGED_MODEL_CATALOG_CACHE_SECONDS
+            and generation == _managed_model_catalog_generation
+            and now - cached_at < ttl
         ):
             if request_state is not None:
                 setattr(request_state, "_wangh_managed_model_catalog", cached_catalog)
@@ -2139,6 +2158,7 @@ def _read_managed_model_catalog(request: Request) -> dict[str, dict]:
         identity = _model_catalog_identity(model["id"], model)
         model["_wangh_alias_ids"] = tuple(aliases.get(identity, ()))
     _managed_model_catalog_cache = (state_token, connection_key, now, managed)
+    _managed_model_catalog_generation = generation
     if request_state is not None:
         setattr(request_state, "_wangh_managed_model_catalog", managed)
     return managed
@@ -4533,11 +4553,63 @@ def _remember_scoped_rpc_response(
                     _remember_dsh_session(context, entry.get("id"))
 
 
+async def _copy_branch_workspace(
+    request: Request, user, context: DshChatContext, body: bytes,
+) -> tuple[bool, Optional[Response]]:
+    """Give a branch of a chat outside any folder its own copy of the files.
+
+    Folder and project branches keep sharing that workspace. Returns whether
+    the branch is independent and an RPC error when the copy failed.
+    """
+    try:
+        envelope = json.loads(body)
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return False, None
+    result = envelope.get("result") if isinstance(envelope, dict) else None
+    if not isinstance(result, dict) or result.get("ok") is not True:
+        return False, None
+    child_id = (result.get("value") or {}).get("sessionId")
+    if (
+        not isinstance(child_id, str) or not child_id or child_id == context.chat_id
+        or _chat_value(context.chat, "folder_id") not in (None, "")
+        or _chat_value(context.chat, "project_id") is not None
+        or _stored_workspace_folder_id(context) is not None
+    ):
+        return False, None
+    from open_webui.routers.agent_files import _proxy_json, _request_with
+    from open_webui.utils.agent_workspace import conversation_execution_root
+
+    user_id = str(user.id)
+    source = conversation_execution_root(
+        None, user_id, context.chat_id, _session_value(context.session, "context_state", {})
+    )
+    destination = conversation_workspace_path(None, user_id, child_id)
+    copy = _request_with(
+        request, method="POST",
+        body=json.dumps({"source": source, "destination": destination}).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+    )
+    try:
+        # The executor copy is idempotent and quota-checked; a retried fork
+        # reuses completed entries instead of duplicating them.
+        await _proxy_json(copy, user, "files/import")
+    except HTTPException as error:
+        log.warning("Could not copy branch files for chat %s: %s", context.chat_id, error.detail)
+        message = (
+            "Not enough workspace storage to copy this conversation's files"
+            if error.status_code in {413, 507}
+            else "WanglabAI could not copy this conversation's files"
+        )
+        return True, _rpc_error(envelope.get("rpcId"), code="internal", message=message, details={})
+    return True, None
+
+
 def _persist_forked_chat(
     body: bytes,
     context: DshChatContext,
     user,
     target: DshProxyTarget,
+    independent_workspace: bool = False,
 ) -> Optional[Response]:
     """Publish a successful native fork before allowing the browser to navigate."""
 
@@ -4555,6 +4627,7 @@ def _persist_forked_chat(
             harness_session_id=child_id,
             harness_worker_url=target.base_url.removesuffix("/agent"),
             workspace_root=context.workspace_root,
+            independent_workspace=independent_workspace,
         )
     except Exception:
         log.exception("Could not publish DSH fork %s for chat %s", child_id, context.chat_id)
@@ -4665,12 +4738,54 @@ async def _forward_active_dsh_prompt(
         log.info(
             "DSH active prompt forwarding unavailable for run %s: %s", run.id, error
         )
+        # The browser redelivers carrier failures with the same requestId;
+        # DSH admission deduplicates it, so this must not be a final rejection.
         return _rpc_error(
             envelope.get("rpcId"),
-            code="runtime-unavailable",
+            code="gateway/internal",
             message="WanglabAI conversation runtime is reconnecting",
             details={},
         )
+
+
+async def _attach_referenced_conversations(user, context: DshChatContext, content: list) -> list:
+    """Replace `@` conversation mentions with bounded transcripts of authorized chats.
+
+    Only the owner's other conversations in this chat's folder tree are read;
+    any other id rejects the whole prompt before it reaches a shared worker.
+    """
+    from open_webui.routers.chats import _conversation_snapshot, _owned_chat_context
+    from open_webui.utils.conversation_references import (
+        MAX_REFERENCES, ConversationReferenceError, reference_targets, referenced_ids,
+        render_transcript, strip_reference_mentions,
+    )
+
+    ids = referenced_ids(content)
+    if not ids:
+        return content
+    if len(ids) > MAX_REFERENCES:
+        raise ConversationReferenceError(f"At most {MAX_REFERENCES} conversations can be referenced at once")
+    targets = {
+        target.chat_id: target
+        for target in await asyncio.to_thread(
+            reference_targets, str(user.id), context.chat_id, _stored_workspace_folder_id(context), "",
+            limit=len(ids), ids=set(ids),
+        )
+    }
+    if any(chat_id not in targets for chat_id in ids):
+        raise ConversationReferenceError("Only conversations in this folder can be referenced")
+    transcripts = []
+    for chat_id in ids:
+        try:
+            chat, session = await asyncio.to_thread(_owned_chat_context, chat_id, str(user.id))
+            snapshot = await _conversation_snapshot(
+                chat, session, None, attachment_base_url=f"/api/v1/chats/{quote(chat_id, safe='')}/attachments",
+            )
+        except HTTPException as error:
+            raise ConversationReferenceError("The referenced conversation could not be read") from error
+        transcripts.append({"type": "text", "text": render_transcript(targets[chat_id].title, snapshot["messages"])})
+    titles = {chat_id: target.title for chat_id, target in targets.items()}
+    return [*strip_reference_mentions(content, titles), *transcripts]
 
 
 async def _handoff_scoped_prompt(
@@ -4843,6 +4958,12 @@ async def _handoff_scoped_prompt(
     except HTTPException as error:
         return _rpc_error(rpc_id, code="session/attachment-invalid", message=str(error.detail),
             details={"reason": "FILE_NOT_STAGED"})
+    from open_webui.utils.conversation_references import ConversationReferenceError
+
+    try:
+        prompt_content = await _attach_referenced_conversations(user, context, prompt_content)
+    except ConversationReferenceError as error:
+        return _rpc_error(rpc_id, code="bad-request", message=str(error), details={"issues": []})
     envelope = {**envelope, "payload": {**payload, "content": prompt_content}}
 
     # Once a DSH turn is live, queue and steer must go straight to DSH's
@@ -6488,7 +6609,7 @@ async def _proxy_executor_file_references(request, user, context, envelope):
 
 async def _shared_folder_file_references(request, user, context, envelope, scope,
     query, directory, fragment, list_directory, has_separator):
-    """Discover references from the canonical physical folder only."""
+    """Discover shared files and this folder's private conversation files."""
     entries = []
     if list_directory:
         resource = await _resolved_folder_resource_path(request, context, user, scope,
@@ -6507,6 +6628,8 @@ async def _shared_folder_file_references(request, user, context, envelope, scope
         target = await _resolve_terminal_target(request, user, context_id=context.terminal_context_id)
         terminal_id = _terminal_session_id(str(user.id), context.chat_id, context.workspace_root)
         limit = asyncio.Semaphore(8)
+        roots = [scope.root, *(source.root for source in scope.sources if not source.shared)]
+        roots = list(dict.fromkeys(roots))
 
         async def search(root):
             async with limit:
@@ -6527,20 +6650,36 @@ async def _shared_folder_file_references(request, user, context, envelope, scope
                 return [{"path": value.get("path"), "kind": value.get("type")}
                     for value in values if isinstance(value, dict)]
 
-        entries = await search(scope.root)
+        entries = [item for result in await asyncio.gather(*(search(root) for root in roots)) for item in result]
     candidates = []
     seen = set()
+    native_root = os.path.normpath(replace(context, executor_root=None).workspace_root)
+    permitted_roots = {scope.root, *(source.root for source in scope.sources if not source.shared)}
     for entry in entries:
         resource = _folder_resource_path(context, user, scope, entry.get("path"))
-        if resource is None or entry.get("kind") not in {"file", "directory"}:
+        if (resource is None or entry.get("kind") not in {"file", "directory"}
+                or resource.scope.root not in permitted_roots):
             continue
-        if resource.scope.root != scope.root or any(part in PRIVATE_WORKSPACE_DIRECTORIES
+        if any(part in PRIVATE_WORKSPACE_DIRECTORIES
                 for part in resource.relative.split("/")):
             continue
         if resource.path in seen or resource.relative == ".":
             continue
         seen.add(resource.path)
-        candidates.append({"path": resource.path, "kind": entry["kind"]})
+        # Shared folder files are offered relative to the folder, like files in
+        # a standalone chat, when the native cwd is that folder; the model and
+        # the DSH preview then resolve the same address. Other addresses stay
+        # absolute because only that form resolves for both.
+        shared = resource.scope.root == scope.root
+        shown = (resource.relative if shared and native_root == scope.root
+            and not query.startswith("/") else resource.path)
+        # The label names the file the way Files does; `path` stays the
+        # resolvable mention text the model reads.
+        source = None if shared else next(
+            (item for item in scope.sources if item.root == resource.scope.root), None)
+        label = resource.relative if source is None else f"{source.title or 'New Chat'}/{resource.relative}"
+        candidates.append({"path": shown, "kind": entry["kind"],
+            **({"label": label} if label != shown else {})})
         if len(candidates) == _FILE_REFERENCE_MAX_RESULTS:
             break
     return _rpc_ok(envelope["rpcId"], candidates)
@@ -7621,9 +7760,17 @@ async def _proxy_http_request(
                     message="DSH reference method does not match its path",
                     details={"issues": []},
                 )
-            # Older browser bundles still request this standalone catalog.
-            # File references stay available through their scoped RPC.
-            return _rpc_response(envelope.get("rpcId"), {"ok": True, "value": []})
+            # Answered from WangH's own rows, never the shared worker catalog:
+            # only this owner's conversations in the current folder tree.
+            from open_webui.utils.conversation_references import reference_candidates
+
+            args = (envelope.get("payload") or {}).get("args") or {}
+            query = args.get("query") if isinstance(args.get("query"), str) else ""
+            folder_id = _stored_workspace_folder_id(context)
+            candidates = await asyncio.to_thread(
+                reference_candidates, str(user.id), context.chat_id, folder_id, query[:256],
+            ) if folder_id else []
+            return _rpc_response(envelope.get("rpcId"), {"ok": True, "value": candidates})
         if envelope is not None:
             local_mode_response = _local_agent_mode_rpc(user, envelope)
             if local_mode_response is not None:
@@ -7805,6 +7952,15 @@ async def _proxy_http_request(
         "api/agentPreset.list", "api/agentPreset.select", "api/tool.select", "api/skill.select",
         "api/session.list", "api/session.search", "api/workspace.list",
     }
+    # The chat document embeds this chat's model and workspace snapshot. Both
+    # depend only on the authorized context, so read them while DSH serves HTML.
+    embed_task = None
+    if context is not None and not wire_path.strip("/") and request.method == "GET":
+        embed_task = asyncio.ensure_future(asyncio.gather(
+            asyncio.to_thread(_embedded_model_metadata, request, user, context),
+            asyncio.to_thread(_workspace_binding_payload, user, context),
+        ))
+        catalog_tasks.append(embed_task)
     try:
         upstream = await session.request(
             request.method,
@@ -7957,10 +8113,10 @@ async def _proxy_http_request(
         headers["Content-Type"] = content_type or "text/html; charset=utf-8"
         model_metadata, workspace = {}, None
         if context is not None:
-            model_metadata, workspace = await asyncio.gather(
+            model_metadata, workspace = await (embed_task or asyncio.gather(
                 asyncio.to_thread(_embedded_model_metadata, request, user, context),
                 asyncio.to_thread(_workspace_binding_payload, user, context),
-            )
+            ))
             workspace = {
                 **workspace,
                 "modelDirectoryCacheKey": model_metadata.get("cache_key"),
@@ -8169,8 +8325,11 @@ async def _proxy_http_request(
         body = await upstream.read()
         upstream.release()
         if path.strip("/") == "api/session.fork":
+            independent, copy_error = await _copy_branch_workspace(request, user, context, body)
+            if copy_error is not None:
+                return copy_error
             persistence_error = await asyncio.to_thread(
-                _persist_forked_chat, body, context, user, target
+                _persist_forked_chat, body, context, user, target, independent
             )
             if persistence_error is not None:
                 return persistence_error

@@ -380,6 +380,9 @@ const fetchUserSettings = async (token: string) => {
 };
 
 const pendingUserSettings = new Map<string, ReturnType<typeof fetchUserSettings>>();
+// Startup reads settings from the root and app layouts. Let the second read
+// reuse a just-settled response so the early prefetch is not repeated.
+const USER_SETTINGS_REUSE_MS = 5_000;
 
 export const getUserSettings = (token: string) => {
 	const pending = pendingUserSettings.get(token);
@@ -389,7 +392,7 @@ export const getUserSettings = (token: string) => {
 	const clear = () => {
 		if (pendingUserSettings.get(token) === request) pendingUserSettings.delete(token);
 	};
-	void request.then(clear, clear);
+	void request.then(() => setTimeout(clear, USER_SETTINGS_REUSE_MS), clear);
 	return request;
 };
 

@@ -607,7 +607,8 @@ export function apply(ctx: Context, config: Config = Config({})): void {
     }),
   }, ExtensionControl))
   if ((globalThis as { __DSH_EMBEDDED__?: boolean }).__DSH_EMBEDDED__ === true) {
-    ctx.inject(['remote', 'remote.agentPresets', 'remote.skills'], (market) => market.effect(() => {
+    // A market choice only fills the current composer; it never changes the Session's mode.
+    ctx.inject(['remote', 'remote.skills'], (market) => market.effect(() => {
       const lifetime = new AbortController()
       const receive = (event: MessageEvent): void => {
         if (event.origin !== window.location.origin || event.source !== window.parent) return
@@ -622,11 +623,6 @@ export function apply(ctx: Context, config: Config = Config({})): void {
             requestId: data.requestId, ok, error }, window.location.origin)
         }
         void (async () => {
-          if (data.newWorkDraft === true) {
-            const selection = await market.remote.agentPresets.select(target, 'standard')
-            if (!selection.ok) throw new Error(selection.error.message)
-          }
-          if (!current()) return
           const result = await market.remote.skills.list({ sessionId: target }, lifetime.signal)
           if (!result.ok) throw new Error(result.error.message)
           const skill = result.value.skills.find(item => item.name === data.skillId)

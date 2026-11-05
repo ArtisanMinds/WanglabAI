@@ -6,6 +6,7 @@ import hmac
 import hashlib
 import os
 import bcrypt
+import time
 
 import json
 
@@ -44,6 +45,7 @@ log = logging.getLogger(__name__)
 
 SESSION_SECRET = WEBUI_SECRET_KEY
 ALGORITHM = "HS256"
+LAST_ACTIVE_REFRESH_SECONDS = 60
 
 
 ##############
@@ -268,8 +270,12 @@ async def get_current_user(
                     current_span.set_attribute("client.auth.type", "jwt")
 
                 # Refresh the user's last active timestamp asynchronously
-                # to prevent blocking the request
-                if background_tasks:
+                # to prevent blocking the request. A page load sends dozens of
+                # authenticated asset requests; one write per minute is enough.
+                if background_tasks and (
+                    int(time.time()) - (getattr(user, "last_active_at", None) or 0)
+                    >= LAST_ACTIVE_REFRESH_SECONDS
+                ):
                     background_tasks.add_task(Users.update_last_active_by_id, user.id)
             return user
         else:

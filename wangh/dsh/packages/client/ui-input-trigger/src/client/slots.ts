@@ -30,6 +30,11 @@ export interface MenuViewInjected {
    * @param index - crumb index within that source's published header.
    */
   onCrumb: (source: string, index: number) => void
+  /**
+   * Pointer pick on one candidate tab.
+   * @param tab - tab value carried by the candidates.
+   */
+  onTab: (tab: string) => void
   /** Dismiss the menu (external pointer outside the composer area). */
   onDismiss: () => void
 }

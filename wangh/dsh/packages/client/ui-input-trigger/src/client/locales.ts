@@ -13,6 +13,10 @@ export const zh = {
   'drill.aria': '进入目录',
   'drill.hint': '进入目录',
   'drill.key': 'Tab',
+  'pick.hint': '选择',
+  'pick.key': 'Tab',
+  'tabs.aria': '候选类别',
+  'tabs.hint': '← → 切换',
   'crumbs.aria': '目录导航',
   'suggestions.aria': '触发候选建议',
 } satisfies Record<string, string>
@@ -29,6 +33,10 @@ export const en = {
   'drill.aria': 'Browse folder',
   'drill.hint': 'Browse folder',
   'drill.key': 'Tab',
+  'pick.hint': 'Select',
+  'pick.key': 'Tab',
+  'tabs.aria': 'Suggestion type',
+  'tabs.hint': '← → Switch',
   'crumbs.aria': 'Folder navigation',
   'suggestions.aria': 'Trigger suggestions',
 } satisfies Record<MenuKey, string>

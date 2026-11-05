@@ -37,6 +37,10 @@ _URL = re.compile(
 _WORKSPACE_CONTEXT = re.compile(
     r"(?:\n)?<wangh-workspace-file>[^\n]*</wangh-workspace-file>(?:\n)?"
 )
+# Another conversation's transcript attached by an `@` reference stays private to its owner.
+_REFERENCED_CONVERSATION = re.compile(
+    r"(?:\n)?<wangh-referenced-conversation>.*?</wangh-referenced-conversation>(?:\n)?", re.DOTALL
+)
 
 
 def _file_details(record):
@@ -396,7 +400,7 @@ async def prepare_shared_snapshot(request, user, chat, session, messages, share_
     async def rewrite_text(value):
         if not isinstance(value, str):
             return ""
-        value = _WORKSPACE_CONTEXT.sub("", value)
+        value = _REFERENCED_CONVERSATION.sub("", _WORKSPACE_CONTEXT.sub("", value))
         parts, offset = [], 0
         for match in _URL.finditer(value):
             rewritten, _ = await rewrite_url(match[0])

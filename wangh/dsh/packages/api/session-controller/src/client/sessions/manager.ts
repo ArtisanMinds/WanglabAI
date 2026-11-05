@@ -23,7 +23,7 @@ import { flattenLineage } from './lineage.ts'
 import type {} from '@deepseek-ai/dsh-session-title/client'
 import { Notifier } from './notifier.ts'
 import { ProjectionValueStore } from './projection-store.ts'
-import { Session } from './session.ts'
+import { Session, type PromptDeliveryCarrier } from './session.ts'
 import type { SessionRemotes } from './remotes.ts'
 import type { SessionTarget } from '../contract/sessions.ts'
 
@@ -122,8 +122,11 @@ export class SessionManager {
     this.listSnapshotCache = this.buildListSnapshot()
   })
 
-  /** @param remote - generated Remote namespaces used by catalog and history readers. */
-  constructor(private readonly remote: SessionRemotes) {
+  /**
+   * @param remote - generated Remote namespaces used by catalog and history readers.
+   * @param carrier - connection generations that pace each Session's prompt redelivery.
+   */
+  constructor(private readonly remote: SessionRemotes, private readonly carrier?: PromptDeliveryCarrier) {
     this.listSnapshotCache = this.buildListSnapshot()
   }
 
@@ -286,6 +289,7 @@ export class SessionManager {
         this.sessions.get(engaged.sessionId)?.handleBlank(false)
       },
       projections: this.projectionStore(sessionId),
+      ...this.carrier === undefined ? {} : { carrier: this.carrier },
     })
   }
 

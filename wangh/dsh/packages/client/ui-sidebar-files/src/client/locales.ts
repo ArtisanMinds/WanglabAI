@@ -91,6 +91,7 @@ export const zh = {
 
   'shortcut.noSession': '请先选择会话',
   'workspace.default': '默认工作区',
+  'workspace.default.hint': '仅用于本对话，与其他对话的文件互不共享',
   'file.checkingWorkspace': '正在检查工作区…',
   'file.uploadUnavailable': '当前工作区不允许上传文件',
   'file.reference': '引用到对话',
@@ -193,6 +194,7 @@ export const en = {
 
   'shortcut.noSession': 'Select a session first',
   'workspace.default': 'Default workspace',
+  'workspace.default.hint': 'Only for this conversation. Its files are not shared with other conversations.',
   'file.checkingWorkspace': 'Checking workspace…',
   'file.uploadUnavailable': 'File uploads are unavailable in this workspace',
   'file.reference': 'Reference in conversation',

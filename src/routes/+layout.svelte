@@ -109,6 +109,7 @@
 		_socket.on('connect', async () => {
 			if (startupController.signal.aborted) return;
 			console.log('connected', _socket.id);
+			window.dispatchEvent(new Event('wangh:connection-restored'));
 			const res = await getVersion(localStorage.token);
 			if (startupController.signal.aborted) return;
 
@@ -415,6 +416,8 @@
 		);
 		const sessionUserToken = localStorage.token;
 		const sessionUserRequest = sessionUserToken ? readSessionUser(sessionUserToken) : null;
+		// Settings gate the app shell; fetch them alongside authentication.
+		if (sessionUserToken) void getUserSettings(sessionUserToken).catch(() => null);
 		let backendConfig = null;
 		try {
 			backendConfig = await getBackendConfig();

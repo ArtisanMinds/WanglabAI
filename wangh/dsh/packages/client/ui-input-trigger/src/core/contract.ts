@@ -43,6 +43,11 @@ export interface MenuState {
     readonly items: readonly InputTriggerCandidate[]
   }[]
   readonly highlight: { readonly source: string; readonly index: number } | null
+  /**
+   * Selected candidate tab. Only meaningful while the items carry at least two
+   * distinct {@link InputTriggerCandidate.tab} values; see {@link menuTabs}.
+   */
+  readonly tab?: string
 }
 
 /** Menu reduction events. Source failure = silent group removal (log only; no error UI tier). */
@@ -52,6 +57,7 @@ export type MenuEvent =
   | { readonly type: 'source-failed'; readonly generation: number; readonly source: string }
   | { readonly type: 'move'; readonly dir: 1 | -1 }
   | { readonly type: 'hover'; readonly source: string; readonly index: number }
+  | { readonly type: 'tab'; readonly tab: string }
   | { readonly type: 'close' }
 
 /** Pure menu reducer; returns the same reference when the event is stale or a no-op. */

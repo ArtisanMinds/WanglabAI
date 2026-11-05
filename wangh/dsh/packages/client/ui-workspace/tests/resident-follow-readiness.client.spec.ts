@@ -374,3 +374,40 @@ it('does not report a planned host retarget as a recoverable carrier failure', a
   expect(postMessage.mock.calls.some(([message]) => message.recoverable === true)).toBe(false)
   expect(mock.remote.session.create).not.toHaveBeenCalled()
 })
+
+it.for([true, false])('keeps the replaced history selected until an announced edit replacement opens (announced: %s)', { timeout: 60_000 }, async (announced, { mock, start }) => {
+  const postMessage = embeddedHistory(mock)
+  const NEXT = SessionId('edited-history')
+  let publishNext: (() => void) | undefined
+  mock.stream('session/follow', (args, stream) => {
+    if (!JSON.stringify(args[0]).includes(NEXT)) { stream.push(snapshot()); return }
+    publishNext = () => { stream.push({ ...snapshot(), header: { ...snapshot().header, id: NEXT } }) }
+  })
+  const client = await start()
+  const navigation = navigate(client)
+  await commitMain(client, navigation)
+  await vi.waitFor(() => { expect(postMessage).toHaveBeenCalledWith({ type: 'wangh:dsh:ready', sessionId: ID,
+    workspaceRoot: '/workspace/chat' }, window.location.origin) })
+  postMessage.mockClear()
+  if (announced) window.dispatchEvent(new CustomEvent('wangh:dsh:message-edit-rebind', {
+    detail: { sourceSessionId: ID, sessionId: NEXT },
+  }))
+  window.dispatchEvent(new MessageEvent('message', { source: window.parent, origin: window.location.origin,
+    data: { type: 'wangh:dsh:chat-rebind', requestId: 'edit-replacement', basePath: '/same-chat', sessionId: NEXT,
+      workspaceRoot: '/workspace/chat', modelId: 'same-model',
+      workspace: { chatId: 'same-chat', sessionId: NEXT, chatPath: '/c/same-chat', root: '/workspace/chat' } } }))
+  await vi.waitFor(() => { expect(publishNext).toBeDefined() })
+  await client.flush()
+  const sessions = client.ctx.sessions
+  // An unannounced retarget keeps the existing behavior: select the target at once.
+  expect(sessions.retainInfo(NEXT).getSnapshot().retainedBy.mainView).toBe(announced ? undefined : 1)
+  expect(document.documentElement.hasAttribute('data-dsh-main-replacing')).toBe(announced)
+  expect(sessions.retainInfo(ID).getSnapshot().retainedBy.mainView ?? 0).toBe(announced ? 1 : 0)
+  publishNext?.()
+  await commitMain(client, navigation, NEXT)
+  await vi.waitFor(() => { expect(postMessage).toHaveBeenLastCalledWith({ type: 'wangh:dsh:chat-rebound',
+    requestId: 'edit-replacement', sessionId: NEXT, workspaceRoot: '/workspace/chat' }, window.location.origin) })
+  expect(document.documentElement.hasAttribute('data-dsh-main-replacing')).toBe(false)
+  expect(sessions.retainInfo(NEXT).getSnapshot()).toMatchObject({ referenceCount: 1, retainedBy: { mainView: 1 } })
+  expect(sessions.retainInfo(ID).getSnapshot().retainedBy.mainView).toBeUndefined()
+})

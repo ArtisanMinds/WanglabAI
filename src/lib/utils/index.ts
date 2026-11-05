@@ -13,10 +13,18 @@ dayjs.extend(isToday);
 dayjs.extend(isYesterday);
 dayjs.extend(localizedFormat);
 
-import { marked } from 'marked';
-import markedExtension from '$lib/utils/marked/extension';
-import markedKatexExtension from '$lib/utils/marked/katex-extension';
-import hljs from 'highlight.js';
+// Formatted clipboard copy is the only user of marked, KaTeX and highlight.js
+// here; load them on demand so every page importing $lib/utils stays light.
+const loadFormattedCopyRenderer = async () => {
+	const [{ marked }, { default: markedExtension }, { default: markedKatexExtension }, { default: hljs }] =
+		await Promise.all([
+			import('marked'),
+			import('$lib/utils/marked/extension'),
+			import('$lib/utils/marked/katex-extension'),
+			import('highlight.js')
+		]);
+	return { marked, markedExtension, markedKatexExtension, hljs };
+};
 
 //////////////////////////
 // Helper functions
@@ -433,6 +441,8 @@ export const copyToClipboard = async (text, html = null, formatted = false) => {
 	if (formatted) {
 		let styledHtml = '';
 		if (!html) {
+			const { marked, markedExtension, markedKatexExtension, hljs } =
+				await loadFormattedCopyRenderer();
 			const options = {
 				throwOnError: false,
 				highlight: function (code, lang) {

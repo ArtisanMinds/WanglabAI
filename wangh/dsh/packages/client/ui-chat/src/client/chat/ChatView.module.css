@@ -108,6 +108,18 @@
   line-height: calc(18px + var(--dsh-content-font-delta-secondary, 0px));
 }
 
+/* An accepted edit replaces the rest of the latest turn; dim it until the replacement renders. */
+.column > :has([data-message-replacing]) ~ * {
+  opacity: 0.4;
+  transition: opacity 160ms ease-out;
+}
+
+/* The replaced Session may report carrier recovery before the view swaps; it is not actionable. */
+:global(:root[data-dsh-main-replacing]) .hint,
+:global(:root[data-dsh-main-replacing]) .openError {
+  display: none;
+}
+
 .running {
   display: flex;
   flex-direction: column;

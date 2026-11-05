@@ -145,4 +145,4 @@
 - id: system-prompt
   config:
     includeHarnessIdentity: false
-    personaPrefix: You are WanglabAI, the AI assistant in WangH.
+    personaPrefix: You are WanglabAI, an AI assistant.

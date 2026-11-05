@@ -159,7 +159,7 @@ async function provideMarketNamespaces(runtime: SlotTestRuntime, namespaces: Rec
   } }).await()
 }
 
-async function marketBench(options: { missing?: 'agentPresets' | 'skills'; enabled?: boolean } = {}) {
+async function marketBench(options: { missing?: 'skills'; enabled?: boolean } = {}) {
   vi.stubGlobal('__DSH_EMBEDDED__', true)
   onTestFinished(() => { vi.unstubAllGlobals() })
   const calls: string[] = []
@@ -168,10 +168,6 @@ async function marketBench(options: { missing?: 'agentPresets' | 'skills'; enabl
     { name: 'video-production', enabled: options.enabled ?? true },
     { name: 'leave-disabled', enabled: false },
   ] }
-  const selectPreset = vi.fn(async (_sessionId: SessionId, _preset: string): Promise<MarketResult<null>> => {
-    calls.push('preset')
-    return { ok: true, value: null }
-  })
   const listSkills = vi.fn(async (_request: { sessionId: SessionId }, _signal: AbortSignal): Promise<MarketResult<MarketCatalog>> => {
     calls.push('list')
     return { ok: true, value: catalog }
@@ -180,7 +176,7 @@ async function marketBench(options: { missing?: 'agentPresets' | 'skills'; enabl
     calls.push('skills')
     return { ok: true, value: { skills: request.skills } }
   })
-  const namespaces = { agentPresets: { select: selectPreset }, skills: { list: listSkills } }
+  const namespaces = { skills: { list: listSkills } }
   const b = await bench(async (runtime) => {
     class TracedRemote extends Service {
       readonly $host = runtime.remote.$host
@@ -199,7 +195,6 @@ async function marketBench(options: { missing?: 'agentPresets' | 'skills'; enabl
     runtime.ctx.set('remote', new TracedRemote(remoteOwner) as never)
     onTestFinished(() => remoteOwner.fiber.dispose())
     await provideMarketNamespaces(runtime, { session: { selectSkills },
-      ...(options.missing === 'agentPresets' ? {} : { agentPresets: namespaces.agentPresets }),
       ...(options.missing === 'skills' ? {} : { skills: namespaces.skills }),
     })
   })
@@ -210,7 +205,7 @@ async function marketBench(options: { missing?: 'agentPresets' | 'skills'; enabl
   const postMessage = vi.spyOn(window.parent, 'postMessage').mockImplementation(() => {})
   onTestFinished(() => { postMessage.mockRestore() })
   const request = { type: 'wangh:dsh:market-use', sessionId: ROOT, requestId: 'market-1',
-    skillId: 'video-production', prompt: 'Make a short video.', newWorkDraft: true }
+    skillId: 'video-production', prompt: 'Make a short video.' }
   const receive = (data: object = request, origin = window.location.origin, source: MessageEventSource | null = window.parent) => {
     window.dispatchEvent(new MessageEvent('message', { data, origin, source }))
   }
@@ -223,44 +218,41 @@ async function marketBench(options: { missing?: 'agentPresets' | 'skills'; enabl
   }
   const draft = () => b.inputApi(ROOT).state.getSnapshot().draft
   const editorText = () => b.composerApi(ROOT).keyboard!.editor.getEditorState().read(() => $getRoot().getTextContent())
-  return { ...b, catalog, calls, selectPreset, listSkills, selectSkills, namespaces,
+  return { ...b, catalog, calls, listSkills, selectSkills, namespaces,
     request, receive, postMessage, expectReply, draft, editorText }
 }
 
 describe('embedded market draft bridge', () => {
-  it.each([true, false])('selects Work and inserts the requested skill with enabled=%s through injected Remote namespaces', async (enabled) => {
+  it.each([true, false])('inserts the requested skill with enabled=%s without changing the mode', async (enabled) => {
     const b = await marketBench({ enabled })
-    b.receive()
+    b.receive({ ...b.request, newWorkDraft: true })
     await b.expectReply(true)
-    expect(b.selectPreset).toHaveBeenCalledExactlyOnceWith(ROOT, 'standard')
     expect(b.listSkills).toHaveBeenCalledExactlyOnceWith({ sessionId: ROOT }, expect.any(AbortSignal))
     if (enabled) {
       expect(b.selectSkills).not.toHaveBeenCalled()
-      expect(b.calls).toEqual(['preset', 'list'])
+      expect(b.calls).toEqual(['list'])
     } else {
       expect(b.selectSkills).toHaveBeenCalledExactlyOnceWith({ sessionId: ROOT,
         skills: ['already-enabled', 'video-production'] })
-      expect(b.calls).toEqual(['preset', 'list', 'skills'])
+      expect(b.calls).toEqual(['list', 'skills'])
     }
     expect(b.draft()).toBe('/video-production Make a short video.\n\n')
     expect(b.editorText()).toBe(b.draft())
     expect(b.sessionFake.prompt).not.toHaveBeenCalled()
   })
 
-  it('keeps the current preset when the host does not request a new Work draft', async () => {
+  it('inserts only the command when the example has no prompt', async () => {
     const b = await marketBench()
-    b.receive({ ...b.request, newWorkDraft: false, prompt: '' })
+    b.receive({ ...b.request, prompt: '' })
     await b.expectReply(true)
-    expect(b.selectPreset).not.toHaveBeenCalled()
     expect(b.selectSkills).not.toHaveBeenCalled()
     expect(b.draft()).toBe('/video-production ')
     expect(b.editorText()).toBe(b.draft())
   })
 
-  it.each(['preset', 'list', 'skills'] as const)('retains the draft and rejects the request when %s fails', async (stage) => {
+  it.each(['list', 'skills'] as const)('retains the draft and rejects the request when %s fails', async (stage) => {
     const b = await marketBench({ enabled: false })
     const failure = { ok: false as const, error: new RemoteError('gateway/internal', `${stage} unavailable`, {}) }
-    if (stage === 'preset') b.selectPreset.mockResolvedValueOnce(failure)
     if (stage === 'list') b.listSkills.mockResolvedValueOnce(failure)
     if (stage === 'skills') b.selectSkills.mockResolvedValueOnce(failure)
     b.inputApi(ROOT).actions.setDraft('Keep my draft')
@@ -269,7 +261,6 @@ describe('embedded market draft bridge', () => {
     expect(b.postMessage).toHaveBeenCalledWith(expect.objectContaining({ error: `${stage} unavailable` }), window.location.origin)
     expect(b.draft()).toBe('Keep my draft')
     expect(b.editorText()).toBe('Keep my draft')
-    if (stage === 'preset') expect(b.listSkills).not.toHaveBeenCalled()
     if (stage !== 'skills') expect(b.selectSkills).not.toHaveBeenCalled()
     expect(b.sessionFake.prompt).not.toHaveBeenCalled()
   })
@@ -280,7 +271,6 @@ describe('embedded market draft bridge', () => {
       mismatch === 'origin' ? 'https://other.invalid' : window.location.origin,
       mismatch === 'source' ? null : window.parent)
     await b.runtime.flush()
-    expect(b.selectPreset).not.toHaveBeenCalled()
     expect(b.listSkills).not.toHaveBeenCalled()
     expect(b.postMessage).not.toHaveBeenCalled()
     expect(b.draft()).toBe('')
@@ -332,13 +322,12 @@ describe('embedded market draft bridge', () => {
     expect(b.draft()).toBe('Root draft')
   })
 
-  it.each(['agentPresets', 'skills'] as const)('mounts Conversation before remote.%s arrives and enables the bridge when it is provided', async (missing) => {
+  it.each(['skills'] as const)('mounts Conversation before remote.%s arrives and enables the bridge when it is provided', async (missing) => {
     const b = await marketBench({ missing })
     expect(b.entryOf('conversation.session')).toBeDefined()
     b.inputApi(ROOT).actions.setDraft('Keep my draft')
     b.receive()
     await b.runtime.flush()
-    expect(b.selectPreset).not.toHaveBeenCalled()
     expect(b.listSkills).not.toHaveBeenCalled()
     expect(b.postMessage).not.toHaveBeenCalled()
     await provideMarketNamespaces(b.runtime, { [missing]: b.namespaces[missing] })

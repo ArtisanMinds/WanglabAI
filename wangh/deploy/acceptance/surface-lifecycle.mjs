@@ -308,6 +308,41 @@ try {
  console.log('PASS: edited conversation hides native home until replacement ACK, ignores stale messages, retains frame/files, no route change or extra request');
 
  await page.evaluate(async()=>{
+  const {Chat,tick,writable}=window.testSurface;
+  window.historyOpenRequests=0;
+  window.openNativeChatFixture=async(_token,id)=>({id,title:'Edited conversation',chat:{models:['test-model']},workspace:{chatId:id,sessionId:'edit-source',root:'/edit-workspace',projectId:null,folderId:null,locked:true,chatPath:`/c/${id}`,folders:[]}});
+  window.chatComponent=new Chat({target:document.body,props:{chatIdProp:'edited-chat'},context:new Map([['i18n',writable({t:x=>x,language:'en'})]])});
+  for(let i=0;i<5;i++){await Promise.resolve();await tick();}
+  window.editFrame=document.querySelector('iframe');
+ });
+ await page.waitForFunction(()=>window.editFrame.contentDocument?.readyState==='complete');
+ const heldEdit=await page.evaluate(async()=>{
+  const {tick}=window.testSurface;
+  const frame=window.editFrame,source=frame.getAttribute('src'),resident=frame.contentWindow;
+  const settle=async()=>{for(let i=0;i<5;i++){await Promise.resolve();await tick();}};
+  const post=(type,sessionId,extra={})=>window.dispatchEvent(new MessageEvent('message',{origin:window.origin,source:resident,data:{type,sessionId,...extra}}));
+  post('wangh:dsh:runtime-state','edit-source',{ready:true});
+  post('wangh:dsh:ready','edit-source',{workspaceRoot:'/edit-workspace'});await settle();
+  const sent=[];resident.postMessage=message=>sent.push(message);
+  const binding={chatId:'edited-chat',sessionId:'edit-replacement',root:'/edit-workspace',projectId:null,folderId:null,locked:true,chatPath:'/c/edited-chat',folders:[]};
+  // The native editor keeps the replaced view rendered and names it on the binding.
+  window.dispatchEvent(new CustomEvent('wangh:workspace-bound',{detail:{...binding,replacesSessionId:'edit-source'}}));await settle();
+  const request=sent.filter(message=>message.type==='wangh:dsh:chat-rebind').at(-1);
+  const surface=document.querySelector('[data-dsh-surface]');
+  const heldVisible=getComputedStyle(frame).visibility==='visible'&&frame.inert&&!document.querySelector('.surface-progress')&&surface.getAttribute('aria-busy')==='true';
+  post('wangh:dsh:chat-rebound','edit-source',{requestId:request.requestId,workspaceRoot:'/edit-workspace'});await settle();
+  const staleIgnored=frame.inert&&surface.getAttribute('aria-busy')==='true';
+  post('wangh:dsh:chat-rebound','edit-replacement',{requestId:request.requestId,workspaceRoot:'/edit-workspace'});await settle();
+  const ready=getComputedStyle(frame).visibility==='visible'&&!frame.inert&&!document.querySelector('.surface-progress')&&surface.getAttribute('aria-busy')==='false';
+  const result={heldVisible,staleIgnored,ready,resident:frame===document.querySelector('iframe')&&resident===frame.contentWindow&&source===frame.getAttribute('src'),
+   oneRebind:sent.filter(message=>message.type==='wangh:dsh:chat-rebind').length===1};
+  window.chatComponent.$destroy();delete window.chatComponent;return result;
+ });
+ for(const [scenario,passed] of Object.entries(heldEdit))assert.equal(passed,true,`held edited conversation lifecycle: ${scenario}`);
+ assert.deepEqual(errors,[]);
+ console.log('PASS: announced edit replacement keeps the current view visible and inert until the replacement ACK');
+
+ await page.evaluate(async()=>{
   const {Chat,tick,writable,stores}=window.testSurface;
   window.historyOpenRequests=0;
   window.openNativeChatFixture=async(_token,id)=>({id,title:'Existing history',chat:{models:['test-model']},workspace:{chatId:id,sessionId:'native-existing',root:'/execution-original',projectId:null,folderId:null,locked:true,chatPath:`/c/${id}`,folders:[]}});

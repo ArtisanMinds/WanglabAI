@@ -52,6 +52,9 @@ export async function editEmbeddedMessage(session: SessionFace, message: ChatNod
   }))
   // The outer shell already owns validation and resident iframe retargeting for
   // workspace changes; use that existing event rather than reload the document.
+  // `replacesSessionId` lets the host keep this view visible until the replacement renders.
   const parent = host.__DSH_EMBED_HOST__ ?? host.parent
-  parent.dispatchEvent(new CustomEvent('wangh:workspace-bound', { detail: workspace }))
+  parent.dispatchEvent(new CustomEvent('wangh:workspace-bound', {
+    detail: { ...workspace, replacesSessionId: session.sessionId },
+  }))
 }

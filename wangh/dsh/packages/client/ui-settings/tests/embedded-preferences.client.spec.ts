@@ -55,6 +55,12 @@ describe('embedded display preferences', () => {
     expect(h.forms.acceptEmbedded).toHaveBeenLastCalledWith('ui-chat', {
       transcriptView: 'standard', performanceUsage: 'detailed', linkOpening: 'new-tab',
     })
+     for (const [sent, mode] of [['detailed', 'detailed'], ['standard', 'standard'], [undefined, 'compact']] as const) {
+      h.receive({ type: 'wangh:dsh:preferences', transcriptView: sent })
+      expect(h.forms.acceptEmbedded).toHaveBeenLastCalledWith('ui-chat', {
+        transcriptView: mode, performanceUsage: 'detailed', linkOpening: 'new-tab',
+      })
+    }
   })
 
   it('retains accepted values when a field is missing or invalid and ignores unrelated senders', async () => {

@@ -485,6 +485,24 @@ async def purge_agent_terminal_user(request, user_id: str, *, workspace_root: st
     return True
 
 
+async def maintain_agent_terminal_orphans(connection, user_id: str, operation: str, **payload) -> dict:
+    """List or recycle unused folder/conversation directories through the storage manager."""
+    base_url, key, policy_id = connection
+    session = await _get_terminal_http_session()
+    async with session.post(
+        f"{base_url}/api/v1/agent-workspaces/orphans",
+        headers={"Authorization": f"Bearer {key}"},
+        json={"user_id": workspace_key(user_id), "policy_id": policy_id, "operation": operation, **payload},
+        timeout=aiohttp.ClientTimeout(total=120, connect=5),
+    ) as response:
+        if response.status != 200:
+            raise AgentTerminalPolicyError(f"Workspace orphan maintenance failed ({response.status})")
+        result = await response.json()
+        if not isinstance(result, dict):
+            raise AgentTerminalPolicyError("Invalid workspace orphan maintenance response")
+        return result
+
+
 async def maintain_agent_terminal_trash(connection, user_id: str, operation: str, **payload) -> dict:
     base_url, key, policy_id = connection
     session = await _get_terminal_http_session()

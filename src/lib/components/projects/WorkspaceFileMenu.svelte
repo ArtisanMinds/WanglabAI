@@ -13,6 +13,7 @@
 	export let name: string;
 	export let directory = false;
 	export let native = false;
+	export let readOnly = false;
 	export let trash = false;
 	export let disabled = false;
 	const i18n = getContext('i18n');
@@ -25,13 +26,13 @@
 			]
 		: [
 				{ id: 'open', label: directory ? 'Open' : 'Preview', icon: directory ? Folder : Eye },
-				...(!native
+				...(!native && !readOnly
 					? [
 							{ id: 'rename', label: 'Rename', icon: Pencil }
 						]
 					: []),
-				{ id: 'move', label: 'Move to folder', icon: Folder },
-				{ id: 'delete', label: 'Delete', icon: GarbageBin }
+				...(!readOnly ? [{ id: 'move', label: 'Move to folder', icon: Folder }] : []),
+				...(!readOnly ? [{ id: 'delete', label: 'Delete', icon: GarbageBin }] : [])
 			];
 </script>
 

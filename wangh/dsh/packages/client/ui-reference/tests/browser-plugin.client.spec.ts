@@ -278,6 +278,7 @@ describe('candidates', () => {
         name: 'src/',
         icon: 'folder',
         section: 'Files & folders',
+        tab: 'Files',
         value: JSON.stringify({ kind: 'file', fileKind: 'directory', label: 'src', mention: '@src/' }),
         drill: true,
       },
@@ -291,9 +292,25 @@ describe('candidates', () => {
         name: 'Research',
         description: '~/project · 1h',
         icon: 'session',
-        section: 'Sessions',
+        section: 'Conversations',
+        tab: 'Conversations',
       }),
     ])
+  })
+
+  it('shows the Host label for a file row and its chip while the mention keeps the path', async () => {
+    const root = '/home/user/workspace/.folders/f1'
+    const files = vi.fn(() => Promise.resolve({ ok: true as const, value: [
+      { path: `${root}/notes/plan.md`, label: 'notes/plan.md', kind: 'file' as const },
+    ] }))
+    const sessions = vi.fn(() => Promise.resolve({ ok: true as const, value: [] }))
+    const { source } = await bench(files, sessions)
+    const [row] = await source.candidates(session, request('plan'))
+    expect(row).toMatchObject({ name: 'plan.md', description: 'notes', tab: 'Files' })
+    expect(`${row?.name ?? ''} ${row?.description ?? ''}`).not.toContain('.folders')
+    const outcome = source.onPick({ candidate: row!, session, position: 'inline', via: 'menu', action: 'pick',
+      span: { start: 0, end: 5, draftRev: 1 } })
+    expect(outcome).toMatchObject({ insert: { label: 'plan.md', ref: `@${root}/notes/plan.md` } })
   })
 
   it('suppresses sessions for an open quoted path and degrades each failed domain independently', async () => {
@@ -450,7 +467,7 @@ describe('candidates', () => {
     const candidates = await source.candidates(session, request('worker'))
     expect(candidates.map(candidate => ({ name: candidate.name, section: candidate.section }))).toEqual([
       { name: 'researcher', section: 'Subagents' },
-      { name: 'Ordinary title', section: 'Sessions' },
+      { name: 'Ordinary title', section: 'Conversations' },
     ])
     const [candidate] = candidates
     expect(source.onPick({
@@ -579,6 +596,26 @@ describe('directory header', () => {
     ])
     const [row] = await source.candidates(session, drilledRequest('src/module1/'))
     expect(row).not.toHaveProperty('description')
+  })
+
+  it('starts a drilled Host address from its label instead of the internal directory', async () => {
+    const root = '/home/user/workspace/.wangh/chats/0123abcd'
+    const files = vi.fn(() => Promise.resolve({
+      ok: true as const,
+      value: [{ path: `${root}/src/a.md`, label: 'Plan/src/a.md', kind: 'file' as const },
+        { path: '/home/user/workspace/.folders/f1/notes.md', label: 'notes.md', kind: 'file' as const }],
+    }))
+    const sessions = vi.fn(() => Promise.resolve({ ok: true as const, value: [] }))
+    const { source } = await bench(files, sessions)
+    await source.candidates(session, request('a'))
+    const crumbs = source.header?.(session, { query: `${root}/src/`, drilled: true })
+    expect(crumbs?.map(crumb => crumb.label)).toEqual(['Workspace', 'Plan', 'src'])
+    expect(crumbs?.map(crumb => (JSON.parse(crumb.value) as { mention: string }).mention))
+      .toEqual(['@', `@${root}/`, `@${root}/src/`])
+    // An unlabelled prefix (the shared folder itself) is the workspace root crumb.
+    const shared = source.header?.(session, { query: '/home/user/workspace/.folders/f1/docs/', drilled: true })
+    expect(shared?.map(crumb => crumb.label)).toEqual(['Workspace', 'docs'])
+    expect(shared?.some(crumb => crumb.label.includes('home'))).toBe(false)
   })
 })
 

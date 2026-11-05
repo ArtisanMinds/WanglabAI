@@ -280,11 +280,25 @@ def _tool_receipt_response(
             detail="Tool call identity conflicts with a durable receipt",
         )
     if data.get("ok") is not True:
+        # Image-tool receipts keep the user-facing reason (credit, policy,
+        # provider failure); other tools only record the generic failure.
+        error = data.get("error")
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail="Tool execution failed",
+            detail=error if isinstance(error, str) and error else "Tool execution failed",
         )
     return {"ok": True, "result": data.get("result")}
+
+
+async def _with_generated_image_data(response: dict[str, Any], user) -> dict[str, Any]:
+    """Attach generated image bytes to one image-tool response, never to its receipt."""
+    from open_webui.routers.agents import generated_image_data
+
+    result = response.get("result")
+    if not isinstance(result, dict):
+        return response
+    image_data = await asyncio.to_thread(generated_image_data, result.get("images"), user)
+    return {**response, "result": {**result, "image_data": image_data}}
 
 
 async def _cleanup_finished_harness_run(request: Request, run) -> None:
@@ -614,9 +628,10 @@ async def execute_harness_tool(
             user_id=user.id,
         )
         if receipt is not None:
-            return _tool_receipt_response(
+            response = _tool_receipt_response(
                 receipt, form_data, arguments_digest, run.harness_session_id
             )
+            return await _with_generated_image_data(response, user) if image_tool else response
 
         if image_tool:
             from open_webui.routers.agents import execute_image_generation_tool
@@ -696,7 +711,10 @@ async def execute_harness_tool(
             log.info(
                 "WangH tool %s failed for run %s: %s", form_data.name, run.id, error
             )
-            receipt_data.update({"ok": False, "error": "Tool execution failed"})
+            detail = "Tool execution failed"
+            if image_tool and isinstance(error, HTTPException) and isinstance(error.detail, str) and error.detail:
+                detail = error.detail[:500]
+            receipt_data.update({"ok": False, "error": detail})
             await asyncio.to_thread(
                 Agents.append_event,
                 run.id,
@@ -709,7 +727,7 @@ async def execute_harness_tool(
             )
             raise HTTPException(
                 status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                detail="Tool execution failed",
+                detail=detail,
             ) from error
 
         receipt = await asyncio.to_thread(
@@ -722,9 +740,10 @@ async def execute_harness_tool(
             lease_owner=getattr(run, "lease_owner", None),
             lease_generation=getattr(run, "lease_generation", None),
         )
-        return _tool_receipt_response(
+        response = _tool_receipt_response(
             receipt, form_data, arguments_digest, run.harness_session_id
         )
+        return await _with_generated_image_data(response, user) if image_tool else response
 
 
 @router.post("/recover")

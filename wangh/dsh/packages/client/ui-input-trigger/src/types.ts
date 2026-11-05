@@ -62,6 +62,12 @@ export interface InputTriggerCandidate {
   readonly hint?: string
   /** Optional visual heading shared by adjacent candidates; sectioned groups omit their source-title row. */
   readonly section?: string
+  /**
+   * Optional tab the candidate is listed under. When the open menu holds at
+   * least two distinct tab values, it lists one tab at a time and Left/Right
+   * switch tabs; candidates without a tab are listed under every tab.
+   */
+  readonly tab?: string
   /** Opaque source-owned pick payload. */
   readonly value?: string
   /**

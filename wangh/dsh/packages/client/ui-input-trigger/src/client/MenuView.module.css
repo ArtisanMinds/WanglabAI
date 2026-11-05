@@ -5,7 +5,11 @@
      the menu edge to edge with border and padding kept inside. */
   left: 0;
   right: 0;
+  /* A wide composer would otherwise stretch short rows across the page. */
+  max-width: 560px;
   z-index: 100;
+  /* Narrow composers hide key hints through the container queries below. */
+  container-type: inline-size;
   box-sizing: border-box;
   /* Fits the built-in rows without scrolling and still clamps at runtime to
    * the space above the composer (inline max-height set in MenuView.tsx). */
@@ -271,4 +275,62 @@
   flex: none;
   display: inline-flex;
   color: var(--dsw-alias-menu-icon);
+}
+
+/* Candidate tab row: compact tabs on the left, the arrow-key hint on the right. */
+.tabs {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 2px 3px 5px;
+  margin-bottom: 2px;
+  border-bottom: 0.5px solid var(--dsw-alias-border-l1);
+}
+.tabList {
+  display: flex;
+  min-width: 0;
+  gap: 2px;
+}
+.tab {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  padding: 2px 8px;
+  border: none;
+  border-radius: var(--dsw-radius-sm);
+  background: transparent;
+  color: var(--dsw-alias-label-tertiary);
+  cursor: pointer;
+  font-family: inherit;
+  font-size: 12px;
+  line-height: 18px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tab:hover {
+  color: var(--dsw-alias-label-primary);
+}
+.tabActive,
+.tabActive:hover {
+  background: var(--dsw-alias-interactive-bg-hover);
+  color: var(--dsw-alias-label-primary);
+}
+.tabsHint {
+  flex: none;
+  margin-left: auto;
+  color: var(--dsw-alias-label-caption);
+  font-size: 10px;
+  line-height: 16px;
+  white-space: nowrap;
+}
+
+@container (max-width: 360px) {
+  .tabsHint,
+  .drillHintText,
+  .drillHint,
+  .item.active .drillHintText,
+  .item.active .drillHint {
+    display: none;
+  }
 }

@@ -2,9 +2,10 @@
 
 These Skills reuse upstream workflows and their reference resources.
 Users choose a task example in market to open a Work draft in the current folder.
-Sending its command loads the workflow. Each entry sets
+Sending its command loads the workflow. Each workflow entry sets
 `disable-model-invocation: true` and `user-invocable: true`; ordinary document
-tools do not depend on loading one of these workflows.
+tools do not depend on loading one of these workflows. Image Generation is the
+exception described under Runtime Adaptations.
 
 ## Sources
 
@@ -30,6 +31,8 @@ The presentation workflow is named `PPT_Gen`, displayed as `PPT Generator` in
 English and `PPT 生成` in Chinese; its command is `/ppt-gen`.
 
 ## Runtime Adaptations
+
+- Image Generation (`image-generation`) is a local Skill and the one model-invoked entry; it is not user-invocable. It is listed only while the conversation's image generation tool is enabled, and covers prompt writing, `aspect_ratio` presets, in-image text, edits and the single result check for `generate_image`. Output is always 1K.
 
 - Video Production (视频制作, `/video-production`) reuses Framewright's editable canvas HTML and the existing agent-browser, Chromium, ffmpeg, and ffprobe. Its local entry initializes a new workspace project, previews scenes, checks sampled frame determinism, and renders a verified MP4 with optional existing or synthesized audio. No Puppeteer download or additional service key is required. The copied Awesome catalog is a reference index; external generation services are not installed or configured by it.
 

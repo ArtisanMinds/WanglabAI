@@ -1,4 +1,7 @@
 /** Shipped Chat composition through the Loader and the Session capability selector. */
+import { mkdir, mkdtemp, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { EntryOptions } from '@deepseek-ai/cordis-plugin-loader'
 import { loadOverlayPatches } from '@deepseek-ai/dsh-app-boot'
@@ -21,6 +24,10 @@ import TokenMeter from '@deepseek-ai/dsh-token-meter'
 import Compaction from '@deepseek-ai/dsh-compaction-basic'
 import Pruner from '@deepseek-ai/dsh-compaction-tool-result-pruner'
 import * as CommandCompact from '@deepseek-ai/dsh-command-compact'
+import * as TimeContext from '@deepseek-ai/dsh-time-context'
+import SkillRegistry from '@deepseek-ai/dsh-skill'
+import * as SkillFileSystem from '@deepseek-ai/dsh-skill-filesystem'
+import * as ToolSkill from '@deepseek-ai/dsh-tool-skill'
 import { SessionId } from '@deepseek-ai/dsh-session'
 import { renderContextSnapshot, renderPrompt } from '@deepseek-ai/dsh-system-prompt'
 import { expect, it, onTestFinished } from 'vitest'
@@ -36,6 +43,18 @@ it('loads native Chat schemas and guidance, filters optional search, and keeps o
   await ctx.plugin(Web)
   await ctx.plugin(Commands)
   await ctx.plugin(TokenMeter)
+  await ctx.plugin(SkillRegistry)
+  // Chat reads the bundled Skills root from the environment, like Work.
+  const bundled = await mkdtemp(join(tmpdir(), 'dsh-chat-skills-'))
+  await mkdir(join(bundled, 'market-task'))
+  await writeFile(join(bundled, 'market-task', 'SKILL.md'),
+    '---\nname: market-task\ndescription: A market task.\ndisable-model-invocation: true\nuser-invocable: true\n---\n\nDo the task.\n')
+  const previousBundled = process.env.DSH_BUNDLED_SKILL_DIR
+  process.env.DSH_BUNDLED_SKILL_DIR = bundled
+  onTestFinished(() => {
+    if (previousBundled === undefined) delete process.env.DSH_BUNDLED_SKILL_DIR
+    else process.env.DSH_BUNDLED_SKILL_DIR = previousBundled
+  })
   const modules = {
     '@deepseek-ai/dsh-agent-preset': Preset,
     '@deepseek-ai/dsh-persona': Persona,
@@ -49,6 +68,9 @@ it('loads native Chat schemas and guidance, filters optional search, and keeps o
     '@deepseek-ai/dsh-compaction-basic': Compaction,
     '@deepseek-ai/dsh-compaction-tool-result-pruner': Pruner,
     '@deepseek-ai/dsh-command-compact': CommandCompact,
+    '@deepseek-ai/dsh-time-context': TimeContext,
+    '@deepseek-ai/dsh-skill-filesystem': SkillFileSystem,
+    '@deepseek-ai/dsh-tool-skill': ToolSkill,
   }
   for (const [name, plugin] of Object.entries(modules)) ctx.loader.builtins[name] = plugin
   // Resolve the shipped rows to their real source modules in this source-plane test.
@@ -73,6 +95,9 @@ it('loads native Chat schemas and guidance, filters optional search, and keeps o
   const workPlugins = standardConfig.plugins.filter(row => row.id === 'persona' || row.id === 'compaction')
   expect(workCompaction).toHaveLength(1)
   expect(chatConfig.plugins.filter(row => row.id === 'compaction')).toEqual(workCompaction)
+  // Both modes keep the clock; it is not an optional Chat extension.
+  expect(chatConfig.plugins.filter(row => row.id === 'time-context'))
+    .toEqual(standardConfig.plugins.filter(row => row.id === 'time-context'))
   await ctx.loader.root.update(sourceRows([...rows, { ...standard, config: { ...standardConfig, plugins: workPlugins } }]))
   await ctx.loader.await()
   expect(await ctx.agentPresets.resolve('minimal')).toEqual({ id: 'minimal' })
@@ -117,6 +142,9 @@ it('loads native Chat schemas and guidance, filters optional search, and keeps o
   expect(disabled.tools.map(tool => tool.name)).toEqual(expect.arrayContaining(['read', 'write', 'edit', 'glob', 'grep', 'web_fetch']))
   expect(disabled.tools.map(tool => tool.name)).not.toContain('web_search')
   expect(disabled.tools.map(tool => tool.name)).not.toContain('skill')
+  // Market and `/` invocations load user-invocable Skills without a model-facing catalog.
+  expect((await ctx.skills.list({ cwd: agent.session.header.cwd, scope: agent })).map(skill => skill.name)).toContain('market-task')
+  expect(capabilities.listTools(agent).map(tool => tool.name)).not.toContain('skill')
   expect(capabilities.listTools(agent)).toContainEqual(expect.objectContaining({ name: 'web_search', enabled: false, required: false }))
   expect(disabled.sections.filter(section => section.name === 'deployment:persona-prefix')).toHaveLength(1)
   expect(renderPrompt(disabled).match(/You are WanglabAI/g)).toHaveLength(1)

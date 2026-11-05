@@ -7,16 +7,16 @@ if [[ "${1:-}" == "--migrate-existing" ]]; then
     shift
 fi
 
-image="${1:-/home/SATA/WanglabAI/wanglab-harness-pool.img}"
+image="${1:-/home/SATA/WanglabAI/wanglab-harness.img}"
 mountpoint="${2:-/home/SATA/WanglabAI/wanglab-harness}"
-size="${3:-50G}"
+size="${3:-1T}"
 
 if ((EUID != 0)); then
     echo "setup-workspace-pool.sh must run as root" >&2
     exit 1
 fi
 
-for command in mount umount mountpoint findmnt blkid numfmt install find cp diff sync mv date; do
+for command in mount umount mountpoint findmnt blkid numfmt install find cp diff sync mv date stat truncate; do
     command -v "$command" >/dev/null
 done
 
@@ -31,9 +31,9 @@ fi
 
 size_bytes="$(numfmt --from=iec "$size")"
 minimum_bytes=$((20 * 1024 * 1024 * 1024))
-maximum_bytes=$((50 * 1024 * 1024 * 1024))
+maximum_bytes=$((1024 * 1024 * 1024 * 1024))
 if ((size_bytes < minimum_bytes || size_bytes > maximum_bytes)); then
-    echo "Harness pool size must be between 20G and 50G" >&2
+    echo "Harness pool size must be between 20G and 1T" >&2
     exit 1
 fi
 
@@ -46,6 +46,7 @@ if ! mountpoint -q "$mountpoint" \
 fi
 
 created=false
+resize=false
 if [[ ! -e "$image" ]]; then
     command -v truncate >/dev/null
     command -v mkfs.xfs >/dev/null
@@ -62,6 +63,13 @@ if [[ "$created" == true ]]; then
 elif [[ "$(blkid -o value -s TYPE "$image" 2>/dev/null || true)" != "xfs" ]]; then
     echo "$image exists but is not an XFS filesystem" >&2
     exit 1
+else
+    current_bytes="$(stat -c '%s' "$image")"
+    if ((size_bytes > current_bytes)); then
+        resize=true
+    elif ((size_bytes < current_bytes)); then
+        echo "Harness image is already larger than the requested size; leaving it unchanged" >&2
+    fi
 fi
 
 backup=""
@@ -111,6 +119,25 @@ options="$(findmnt -n -o OPTIONS "$mountpoint")"
 if [[ ",$options," != *,pquota,* && ",$options," != *,prjquota,* ]]; then
     echo "$mountpoint is not mounted with project quotas" >&2
     exit 1
+fi
+
+if [[ "$resize" == true ]]; then
+    command -v losetup >/dev/null
+    command -v xfs_growfs >/dev/null
+    current_bytes="$(stat -c '%s' "$image")"
+    if ((size_bytes > current_bytes)); then
+        # Sparse extension keeps the image on SATA without reserving the full
+        # capacity up front. Only the XFS filesystem's allocated blocks use disk.
+        truncate -s "$size" "$image"
+    fi
+    image_loop="$(losetup --associated "$image" --noheadings --output NAME | head -n 1)"
+    mount_source="$(findmnt -n -o SOURCE "$mountpoint")"
+    if [[ -z "$image_loop" || "$mount_source" != "$image_loop" ]]; then
+        echo "$mountpoint is not mounted from $image; refusing to grow another filesystem" >&2
+        exit 1
+    fi
+    losetup --set-capacity "$image_loop"
+    xfs_growfs "$mountpoint"
 fi
 
 # All durable per-user roots live on this XFS mount.  Terminals assigns one

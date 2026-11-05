@@ -1,4 +1,5 @@
 import json
+from contextlib import nullcontext
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
@@ -6,6 +7,7 @@ import pytest
 from sqlalchemy import create_engine, event
 from sqlalchemy.orm import Session
 
+from open_webui.models import chats as chat_models
 from open_webui.models.agents import AgentSession
 from open_webui.models.chats import Chat, ChatFile, Chats
 from open_webui.models.files import File
@@ -50,6 +52,15 @@ def fork(database, **overrides):
         "workspace_root": "/workspace/invoices", "db": database,
         **overrides,
     })
+
+
+def test_archive_all_moves_chats_out_of_folders_so_folder_delete_keeps_them(database, monkeypatch):
+    monkeypatch.setattr(chat_models, "get_db_context", lambda _db=None: nullcontext(database))
+    assert Chats.archive_all_chats_by_user_id("owner", db=database) is True
+    database.expire_all()
+    chat = database.get(Chat, "source")
+    assert (chat.archived, chat.folder_id) == (True, None)
+    assert database.query(Chat.id).filter_by(user_id="owner", folder_id="invoices").all() == []
 
 
 def test_fork_persists_independent_chat_with_source_workspace_and_worker(database):
@@ -342,3 +353,130 @@ async def test_edit_does_not_admit_while_ended_turn_run_is_still_active(edit_rou
     assert json.loads(result.body)["result"]["error"]["code"] == "agent-busy"
     wait.assert_not_awaited()
     handoff.assert_not_awaited()
+
+
+def _standalone_source(database):
+    source = database.get(Chat, "source")
+    source.folder_id, source.project_id = None, None
+    parent = database.get(AgentSession, "parent")
+    parent.project_id = None
+    parent.context_state = {**parent.context_state, "workspace_root": "/workspace/.wangh/chats/parent",
+        "workspace_folder_id": None, "workspace_roots": ["/workspace/.folders/old"]}
+    database.commit()
+
+
+def test_branch_of_standalone_chat_runs_in_its_own_directory(database):
+    _standalone_source(database)
+    child = fork(database, workspace_root="/workspace/.wangh/chats/parent", independent_workspace=True)
+    state = database.query(AgentSession).filter_by(chat_id=child.id).one().context_state
+    from open_webui.utils.agent_workspace import conversation_execution_root, conversation_workspace_path
+    # The native cwd stays the parent's; execution moves to the branch's own root.
+    assert state["workspace_root"] == "/workspace/.wangh/chats/parent"
+    assert state["workspace_folder_selected"] is True
+    assert "workspace_folder_id" not in state and "workspace_roots" not in state
+    assert conversation_execution_root(None, "owner", child.id, state) == conversation_workspace_path(
+        None, "owner", child.id)
+    assert child.folder_id is None
+
+
+def test_branch_in_folder_keeps_sharing_the_folder_even_if_asked_to_split(database):
+    child = fork(database, independent_workspace=True)
+    state = database.query(AgentSession).filter_by(chat_id=child.id).one().context_state
+    assert child.folder_id == "invoices"
+    assert state["workspace_folder_id"] == "invoices"
+    assert state.get("workspace_folder_selected") is not True
+
+
+def _fork_body(child="child"):
+    return json.dumps({"rpcId": "fork-1", "result": {"ok": True, "value": {"sessionId": child}}}).encode()
+
+
+def _fork_context(folder_id=None, project_id=None, state=None):
+    return dsh_web.DshChatContext(
+        chat_id="source", chat={"folder_id": folder_id, "project_id": project_id},
+        session={"harness_session_id": "source", "user_id": "owner",
+            "context_state": state or {"workspace_root": "/home/user/workspace/.wangh/chats/source"}},
+    )
+
+
+def _request():
+    from starlette.requests import Request
+    return Request({"type": "http", "method": "POST", "path": "/fork", "headers": [],
+        "query_string": b"", "scheme": "http", "server": ("test", 80)})
+
+
+@pytest.mark.asyncio
+async def test_standalone_branch_copies_the_parent_execution_root(monkeypatch):
+    from open_webui.routers import agent_files
+    from open_webui.utils.agent_workspace import conversation_workspace_path
+    calls = []
+
+    async def proxy(request, owner, method):
+        calls.append((method, json.loads(await request.body()), owner.id))
+        return {"copied": 2}, 200
+
+    monkeypatch.setattr(agent_files, "_proxy_json", proxy)
+    moved = {"workspace_root": "/home/user/workspace/.folders/old", "workspace_folder_selected": True}
+    independent, error = await dsh_web._copy_branch_workspace(
+        _request(), SimpleNamespace(id="owner"), _fork_context(state=moved), _fork_body())
+    assert (independent, error) == (True, None)
+    # A moved-out parent runs in its private root, not the folder it left.
+    assert calls == [("files/import", {
+        "source": conversation_workspace_path(None, "owner", "source"),
+        "destination": conversation_workspace_path(None, "owner", "child"),
+    }, "owner")]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("folder_id,project_id,state", [
+    ("work", None, None), (None, 7, None),
+    (None, None, {"workspace_root": "/r", "workspace_folder_id": "work"}),
+])
+async def test_folder_and_project_branches_share_without_copying(monkeypatch, folder_id, project_id, state):
+    from open_webui.routers import agent_files
+    monkeypatch.setattr(agent_files, "_proxy_json", AsyncMock(side_effect=AssertionError("no copy")))
+    assert await dsh_web._copy_branch_workspace(_request(), SimpleNamespace(id="owner"),
+        _fork_context(folder_id, project_id, state), _fork_body()) == (False, None)
+
+
+@pytest.mark.asyncio
+async def test_failed_branch_copy_does_not_publish_and_reports_storage(monkeypatch):
+    from fastapi import HTTPException
+    from open_webui.routers import agent_files
+    monkeypatch.setattr(agent_files, "_proxy_json", AsyncMock(side_effect=HTTPException(413, "quota")))
+    independent, error = await dsh_web._copy_branch_workspace(
+        _request(), SimpleNamespace(id="owner"), _fork_context(), _fork_body())
+    assert independent is True
+    payload = json.loads(error.body)
+    assert payload["result"]["ok"] is False
+    assert "storage" in payload["result"]["error"]["message"]
+
+
+@pytest.mark.asyncio
+async def test_failed_native_fork_is_not_copied(monkeypatch):
+    from open_webui.routers import agent_files
+    monkeypatch.setattr(agent_files, "_proxy_json", AsyncMock(side_effect=AssertionError("no copy")))
+    body = json.dumps({"rpcId": "f", "result": {"ok": False, "error": {"code": "x"}}}).encode()
+    assert await dsh_web._copy_branch_workspace(
+        _request(), SimpleNamespace(id="owner"), _fork_context(), body) == (False, None)
+
+
+def test_deleting_a_folder_releases_its_chats_to_their_own_directories(database, monkeypatch):
+    monkeypatch.setattr(chat_models, "get_db_context", lambda _db=None: nullcontext(database))
+    other = AgentSession(id="other", user_id="someone", chat_id="source",
+        harness_session_id="other-session", model_id="m", protocol="p",
+        context_state={"workspace_folder_id": "invoices"}, created_at=1, updated_at=1)
+    database.add(other)
+    database.commit()
+    root = dsh_web.AGENT_WORKSPACE_ROOT + "/.folders/invoices"
+    assert Chats.move_chats_by_user_id_and_folder_id(
+        "owner", "invoices", None, db=database, released_root=root)
+    database.expire_all()
+    assert database.get(Chat, "source").folder_id is None
+    state = database.get(AgentSession, "parent").context_state
+    assert state["workspace_folder_selected"] is True
+    assert "workspace_folder_id" not in state
+    # The test native root is outside the workspace and is skipped, not fatal.
+    assert state["workspace_roots"] == [root]
+    # Another user's session with the same chat id is never touched.
+    assert database.get(AgentSession, "other").context_state == {"workspace_folder_id": "invoices"}

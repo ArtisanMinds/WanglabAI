@@ -113,19 +113,19 @@ kind: "package-reference"
 ##### 只读
 
 ```markdown
-Current DSH file policy: read-only. Any available operation enforced by the DSH file sandbox cannot modify files in the standing mode. Do not refuse a required modification from this policy alone: try an available tool normally and follow any denial and escalation guidance it returns.
+Workspace access: read-only. Available file and shell operations may inspect the assigned runtime, but they cannot modify files in this mode. Try the available operation normally and follow any denial it returns.
 ```
 
 ##### 工作区写入
 
 ```markdown
-Current DSH file policy: workspace-write. Any available operation enforced by the DSH file sandbox may modify files under the session workspace: "<workspace root>". Some platform temporary areas may also be writable.
+Workspace access: workspace-write. Available file and shell operations may modify files under the assigned workspace: "<workspace root>". Some runtime temporary areas may also be writable.
 ```
 
 ##### 完全访问
 
 ```markdown
-Current DSH file policy: danger-full-access. The DSH file sandbox does not restrict file modifications by available operations.
+Workspace access: full. Available file and shell operations may modify any path exposed by the assigned runtime.
 ```
 
 #### Token 影响

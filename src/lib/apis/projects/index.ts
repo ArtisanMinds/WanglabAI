@@ -145,6 +145,7 @@ export type WorkspaceFile = {
 	file_id?: string;
 	source_file_id?: string;
 	chat_id?: string | null;
+	read_only?: boolean;
 };
 export type WorkspaceTrashEntry = WorkspaceFile & { trash_id: string; deleted_at: number };
 export type WorkspaceStorage = {
@@ -276,8 +277,14 @@ export const getWorkspaceSourceChats = (
 		(response) => onMetadata?.({ partial: response.headers.get('X-Search-Partial') === 'true' })
 	);
 
-export const workspaceDownloadUrl = (scope: WorkspaceScope, path: string, trashId?: string) =>
-	`${WORKSPACE_API}${workspacePath('download', scope, path)}${trashId ? `&trash_id=${encodeURIComponent(trashId)}` : ''}`;
+export const workspaceDownloadUrl = (
+	scope: WorkspaceScope,
+	path: string,
+	trashId?: string,
+	archive = false,
+	archiveName?: string
+) =>
+	`${WORKSPACE_API}${workspacePath('download', scope, path)}${trashId ? `&trash_id=${encodeURIComponent(trashId)}` : ''}${archive ? '&archive=true' : ''}${archiveName ? `&archive_name=${encodeURIComponent(archiveName)}` : ''}`;
 
 export const recycleWorkspaceEntry = (token: string, scope: WorkspaceScope, path: string) =>
 	request(token, workspacePath('delete', scope, path), { method: 'DELETE' }, WORKSPACE_API);

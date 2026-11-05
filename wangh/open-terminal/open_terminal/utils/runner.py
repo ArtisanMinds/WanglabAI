@@ -10,11 +10,12 @@ from abc import ABC, abstractmethod
 
 
 def subprocess_environment() -> dict[str, str]:
-    """Exclude ambient service credentials from commands and interactive shells."""
+    """Exclude ambient service credentials and Open Terminal server settings from commands."""
     return {
         key: value
         for key, value in os.environ.items()
-        if not re.search(r"KEY|PASSWORD|SECRET|TOKEN", key, re.IGNORECASE)
+        if not key.startswith("OPEN_TERMINAL_")
+        and not re.search(r"KEY|PASSWORD|SECRET|TOKEN", key, re.IGNORECASE)
     }
 
 
@@ -310,9 +311,7 @@ class WinPtyRunner(ProcessRunner):
     """Spawn a command under a Windows pseudo-terminal (ConPTY via pywinpty)."""
 
     def __init__(self, command: str, cwd: str | None, env: dict | None):
-        spawn_env = os.environ.copy()
-        if env:
-            spawn_env.update(env)
+        spawn_env = {**subprocess_environment(), **(env or {})}
 
         # Determine the executable and arguments.
         # PtyProcess.spawn expects a list: [executable, *args]
