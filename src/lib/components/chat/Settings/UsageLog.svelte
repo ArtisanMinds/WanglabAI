@@ -5,6 +5,7 @@
 	import Spinner from '$lib/components/common/Spinner.svelte';
 	import { formatCredit } from '$lib/utils/subscription';
 	const i18n = getContext<any>('i18n');
+	export let embedded = false;
 	let destroyed = false;
 	const isZhLang = () =>
 		String($i18n.language || '')
@@ -103,8 +104,8 @@
 	});
 </script>
 
-<div id="tab-usage_log" class="flex h-full min-h-0 flex-col text-sm">
-	<div class="mb-3 text-sm font-medium">{$i18n.t('Usage Log')}</div>
+<div id="tab-usage_log" class="flex min-h-0 flex-col text-sm {embedded ? '' : 'h-full'}">
+	<div class="mb-1 text-sm font-medium">{$i18n.t('Usage Log')}</div>
 	<div
 		class="hidden sm:grid grid-cols-[1.3fr_1fr_0.7fr_1fr] gap-3 px-3 py-1 mb-1.5 text-xs font-medium"
 	>
@@ -113,7 +114,7 @@
 		<div>{$i18n.t('Credit')}</div>
 		<div>{$i18n.t('Description')}</div>
 	</div>
-	<div class="min-h-0 flex-1 overflow-y-auto overscroll-contain" data-usage-log-list>
+	<div class={embedded ? '' : 'min-h-0 flex-1 overflow-y-auto overscroll-contain'} data-usage-log-list>
 		{#if logsLoading && logs.length === 0}
 			<div class="flex justify-center py-8"><Spinner /></div>
 		{:else if logs.length === 0}

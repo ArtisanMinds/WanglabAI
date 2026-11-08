@@ -45,7 +45,6 @@
 }
 
 .card {
-  --dsh-composer-attachment-right-padding: 40px;
   box-sizing: border-box;
   position: relative; /* overlay anchor positioning context */
   isolation: isolate;
@@ -162,14 +161,6 @@
   margin-right: 4px;
 }
 
-.card:not(.expanded) .scroll {
-  margin-right: 40px;
-}
-
-.card:not(.expanded) .accessory {
-  padding-right: 40px;
-}
-
 /* Expanded mode keeps the same editor and selection, giving long drafts a
    taller viewport without introducing a second input surface. */
 .expanded .scroll {
@@ -177,14 +168,10 @@
   max-height: min(400px, max(120px, calc(100dvh - 220px)));
 }
 
-.expanded {
-  --dsh-composer-attachment-right-padding: 10px;
-}
-
 .expandControls {
   position: absolute;
-  top: 8px;
-  right: 10px;
+  top: 2px;
+  right: 4px;
   z-index: 1;
   display: flex;
   justify-content: flex-end;
@@ -195,13 +182,14 @@
 .expanded .expandControls {
   position: static;
   flex: none;
-  padding-right: 10px;
-  margin-bottom: -8px;
+  padding-right: 4px;
+  margin-top: -6px;
+  margin-bottom: -2px;
 }
 
 .newlineHint {
   color: var(--dsw-alias-label-caption);
-  font-size: 11px;
+  font-size: 10px;
   line-height: 16px;
   user-select: none;
 }

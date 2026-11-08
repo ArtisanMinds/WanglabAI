@@ -1,7 +1,9 @@
 {
+	"{{model}} accounts for {{share}}% of spending in the previous period.": "上期 {{share}}% 的花费来自 {{model}}。",
+	"{{requests}} requests, with an average daily spend of {{cost}}.": "共 {{requests}} 次请求，日均花费 {{cost}}。",
+	"Average spend per request: {{cost}}.": "平均每次请求花费 {{cost}}。",
 	"Total toks / images": "累计 toks／图片",
 	"{{model}} accounts for {{share}}% of spending in this period.": "本期 {{share}}% 的花费来自 {{model}}。",
-	"This period ended with {{requests}} requests and an average daily spend of {{cost}}.": "该周期已结束，共 {{requests}} 次请求，日均花费 {{cost}}。",
 	"Add {{count}} reset cards to each of the {{users}} users with an active subscription in 分组 {{tag}}? {{skipped}} users without one are skipped.": "确认给分组「{{tag}}」中 {{users}} 位有效订阅用户每人增加 {{count}} 张重置卡？{{skipped}} 位没有有效订阅的用户将被跳过。",
 	"Set {{count}} reset cards per period for the {{subs}} subscriptions in 分组 {{tag}}?": "确认把分组「{{tag}}」的 {{subs}} 个订阅设为每期 {{count}} 张重置卡？",
 	"{{count}} reset cards, expire at {{time}}": "重置卡 {{count}} 张，{{time}} 到期",

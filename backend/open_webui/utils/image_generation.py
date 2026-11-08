@@ -62,6 +62,9 @@ def image_generation_catalog(model: Optional[dict] = None) -> dict:
     if not isinstance(configured, list):
         configured = DEFAULT_IMAGE_RESOLUTIONS
     qualities = [value for value in IMAGE_RESOLUTIONS if value in configured] or list(DEFAULT_IMAGE_RESOLUTIONS)
+    model_id = model.get("catalogModelId") or meta.get("catalogModelId") or model.get("id")
+    if model_id == "gpt-image-2.6-flare":
+        qualities = [value for value in qualities if value != "4K"] or ["2K"]
     quality_enabled = capabilities.get("image_quality_selection", True) is not False
     aspect_enabled = capabilities.get("image_aspect_ratio_selection", True) is not False
     return {
@@ -84,7 +87,9 @@ def normalize_image_options(value: object = None, *, model: Optional[dict] = Non
     if model is not None:
         choices = image_generation_catalog(model)
         if resolution not in choices["resolutions"]:
-            resolution = next(iter(choices["resolutions"]), DEFAULT_IMAGE_OPTIONS["resolution"])
+            lower = [value for value in choices["resolutions"]
+                     if IMAGE_RESOLUTIONS.index(value) <= IMAGE_RESOLUTIONS.index(resolution)]
+            resolution = lower[-1] if lower else next(iter(choices["resolutions"]), DEFAULT_IMAGE_OPTIONS["resolution"])
         if aspect_ratio not in choices["aspectRatios"]:
             aspect_ratio = DEFAULT_IMAGE_OPTIONS["aspectRatio"]
     return {"resolution": resolution, "aspectRatio": aspect_ratio}

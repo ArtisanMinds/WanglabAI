@@ -29,8 +29,6 @@ Mount this plugin alongside [`ui-conversation`](../ui-conversation/README.md) an
 
 ### Draft attachments
 
-The draft rail uses the composer's `--dsh-composer-attachment-right-padding` clearance, defaulting to 10px outside that surface.
-
 Images and generic files retain pick order in one non-wrapping horizontal rail. Every item is 64px high: an image is a 64px square thumbnail, while a generic file is a 240px-wide DeepSeek Web card with a 16px radius, blue gradient document glyph, filename, and uppercase extension plus byte size. Edge arrows page hidden overflow, the scrollbar stays hidden, and a newly added item is revealed at the rail's end. Uploading replaces a file glyph with a spinner and shows byte progress when the carrier reports it, with an indeterminate bar before the first report; failure shows retry, and removal controls appear on hover or keyboard focus while remaining visible on touch devices. Clicking an image opens the original. In embedded conversations, clicking a file opens the host preview. Folder uploads retain relative paths and show every member, including images, as a file card. A pasted-text file exposes Paste as text on hover or focus only after upload completes and while the composer accepts edits; upload progress and retry feedback remain visible until then.
 
 ### Message images and the lightbox

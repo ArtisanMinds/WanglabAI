@@ -26,6 +26,7 @@
 	import ArchivedChatsModal from '$lib/components/layout/ArchivedChatsModal.svelte';
 	import SharedChatsModal from '$lib/components/layout/SharedChatsModal.svelte';
 	import ConfirmDialog from '$lib/components/common/ConfirmDialog.svelte';
+	import UsageLog from './UsageLog.svelte';
 	import { showChatActionToast } from '$lib/utils/chatActions';
 
 	const i18n = getContext('i18n');
@@ -182,7 +183,7 @@
 		/>
 
 		<div>
-			<div class="mb-1 text-sm font-medium">{$i18n.t('Chats')}</div>
+			<div class="mb-1 text-sm font-medium">{$i18n.t('Chat Conversation')}</div>
 
 			<div>
 				<div class="py-0.5 flex w-full justify-between">
@@ -276,5 +277,6 @@
 				</div>
 			</div>
 		</div>
+		<UsageLog embedded />
 	</div>
 </div>

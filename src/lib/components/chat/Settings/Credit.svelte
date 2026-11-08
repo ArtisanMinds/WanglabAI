@@ -301,23 +301,27 @@
 	$: dailyAverage = Number(usageWindow?.total_cost ?? 0) / Math.max(1, periodDays);
 	$: topModel = usageWindow?.by_model?.find((model: any) => !model.other);
 	$: periodSummary = topModel
-		? $i18n.t('{{model}} accounts for {{share}}% of spending in this period.', {
+		? $i18n.t(usagePeriod === 'current'
+			? '{{model}} accounts for {{share}}% of spending in this period.'
+			: '{{model}} accounts for {{share}}% of spending in the previous period.', {
 				model: topModel.name,
 				share: Math.round(Number(topModel.share ?? 0) * 100)
 			})
 		: $i18n.t('No billed usage in this period.');
+	$: periodTotals = $i18n.t(
+		'{{requests}} requests, with an average daily spend of {{cost}}.',
+		{ requests: count(usageWindow?.requests), cost: formatUsageCost(dailyAverage) }
+	);
+	$: perRequestSummary = $i18n.t('Average spend per request: {{cost}}.', {
+		cost: formatUsageCost(Number(usageWindow?.total_cost ?? 0) / Math.max(1, Number(usageWindow?.requests ?? 0)))
+	});
 	$: periodAdvice =
 		usagePeriod === 'current'
 			? ((usageReport?.suggestions ?? []).find((item: any) =>
 					['balance_exhausted', 'projected_early_exhaustion', 'on_track'].includes(item.code)
-				)?.message ?? '')
-			: usageHasData
-				? $i18n.t(
-						'This period ended with {{requests}} requests and an average daily spend of {{cost}}.',
-						{ requests: count(usageWindow?.requests), cost: formatUsageCost(dailyAverage) }
-					)
-				: '';
-	$: trendColor = usageProgressColor(cycleCreditUsageProgress);
+				)?.message ?? perRequestSummary)
+			: perRequestSummary;
+	const trendColor = BILLING_CHART_COLORS[0];
 
 	const isDarkMode = (): boolean =>
 		typeof document !== 'undefined' && document.documentElement.classList.contains('dark');
@@ -758,6 +762,12 @@
 							title={periodSummary}
 						>
 							{periodSummary}
+						</div>
+						<div
+							class="h-10 text-xs leading-5 text-gray-700 dark:text-gray-300 line-clamp-2"
+							title={periodTotals}
+						>
+							{periodTotals}
 						</div>
 						<div
 							class="h-10 text-xs leading-5 text-gray-700 dark:text-gray-300 line-clamp-2"

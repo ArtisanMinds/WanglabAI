@@ -8,8 +8,6 @@
 	import Modal from '../common/Modal.svelte';
 	import ChangelogContent from '../ChangelogContent.svelte';
 	import Credit from './Settings/Credit.svelte';
-	import UsageLog from './Settings/UsageLog.svelte';
-	import QueueList from '../icons/QueueList.svelte';
 	import General from './Settings/General.svelte';
 	import Account from './Settings/Account.svelte';
 	import PersonalModels from './Settings/PersonalModels.svelte';
@@ -33,12 +31,12 @@
 	$: if (show !== lastShow) {
 		lastShow = show;
 		if (show && typeof show === 'object') {
-			selectedTab = show.tab;
+			selectedTab = show.tab === 'usage_log' ? 'data_controls' : show.tab;
 			show = true;
 			lastShow = true;
 			modalShow = true;
 		} else if (typeof show === 'string') {
-			selectedTab = show;
+			selectedTab = show === 'usage_log' ? 'data_controls' : show;
 			show = true;
 			lastShow = true;
 			modalShow = true;
@@ -103,9 +101,8 @@
 		{
 			id: 'data_controls',
 			title: 'Data Controls',
-			keywords: ['Archived Chats', 'Export Chats', 'Import Chats', 'Delete All Chats']
+			keywords: ['Archived Chats', 'Export Chats', 'Import Chats', 'Delete All Chats', 'Usage Log']
 		},
-		{ id: 'usage_log', title: 'Usage Log', keywords: ['Usage Log', 'Credit', 'Model'] },
 		{ id: 'credit', title: 'Subscription', keywords: ['Credit', 'Subscription'] },
 		{ id: 'updates', title: 'View Updates', keywords: ['Release Notes'] }
 	];
@@ -115,7 +112,6 @@
 		account: UserCircle,
 		personalization: LightBulb,
 		data_controls: DatabaseSettings,
-		usage_log: QueueList,
 		credit: UserCircle,
 		updates: Map
 	};
@@ -248,8 +244,6 @@
 					<Personalization />
 				{:else if selectedTab === 'data_controls'}
 					<DataControls {saveSettings} />
-				{:else if selectedTab === 'usage_log'}
-					<UsageLog />
 				{:else if selectedTab === 'credit'}
 					<Credit />
 				{/if}

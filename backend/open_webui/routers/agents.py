@@ -3191,6 +3191,9 @@ class ImageToolPreference(BaseModel):
 def _image_tool_settings(request: Request, user) -> dict:
     models = _image_tool_models(request, user)
     model, resolution = user_image_tool_preference(user)
+    effective, _fallback_from = _image_tool_choice(models, model)
+    if effective is not None:
+        resolution = _clamp_image_resolution(resolution, _image_tool_resolutions(models[effective]))
     return {
         "model": model,
         "resolution": resolution,
@@ -3228,10 +3231,12 @@ async def update_image_tool_settings(
     if form.resolution not in IMAGE_RESOLUTIONS:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Image resolution must be 1K, 2K or 4K")
     effective, _fallback_from = _image_tool_choice(models, form.model)
-    if effective is not None and form.resolution not in _image_tool_resolutions(models[effective]):
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Unsupported resolution for this image model")
+    resolution = (
+        _clamp_image_resolution(form.resolution, _image_tool_resolutions(models[effective]))
+        if effective is not None else form.resolution
+    )
     saved = await asyncio.to_thread(
-        Users.update_wangh_image_tool_by_id, str(user.id), form.model, form.resolution
+        Users.update_wangh_image_tool_by_id, str(user.id), form.model, resolution
     )
     if saved is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND)

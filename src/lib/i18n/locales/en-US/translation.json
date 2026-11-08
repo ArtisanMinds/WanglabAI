@@ -1,7 +1,9 @@
 {
+	"{{model}} accounts for {{share}}% of spending in the previous period.": "{{model}} accounts for {{share}}% of spending in the previous period.",
+	"{{requests}} requests, with an average daily spend of {{cost}}.": "{{requests}} requests, with an average daily spend of {{cost}}.",
+	"Average spend per request: {{cost}}.": "Average spend per request: {{cost}}.",
 	"Total toks / images": "Total toks / images",
 	"{{model}} accounts for {{share}}% of spending in this period.": "{{model}} accounts for {{share}}% of spending in this period.",
-	"This period ended with {{requests}} requests and an average daily spend of {{cost}}.": "This period ended with {{requests}} requests and an average daily spend of {{cost}}.",
 	"Add {{count}} reset cards to each of the {{users}} users with an active subscription in 分组 {{tag}}? {{skipped}} users without one are skipped.": "Add {{count}} reset cards to each of the {{users}} users with an active subscription in 分组 {{tag}}? {{skipped}} users without one are skipped.",
 	"Set {{count}} reset cards per period for the {{subs}} subscriptions in 分组 {{tag}}?": "Set {{count}} reset cards per period for the {{subs}} subscriptions in 分组 {{tag}}?",
 	"{{count}} reset cards, expire at {{time}}": "{{count}} reset cards, expire at {{time}}",

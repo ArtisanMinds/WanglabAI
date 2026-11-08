@@ -20,6 +20,8 @@
 		'gpt-image-2.6-flare': 'image-2.6',
 		'nano-banana-2.1': 'banana-2.1'
 	};
+	const MODEL_ORDER = Object.keys(MODEL_LABELS);
+	const RESOLUTIONS: ImageResolution[] = ['1K', '2K', '4K'];
 
 	let state: ImageToolSettings | null = null;
 	let saving = false;
@@ -29,6 +31,10 @@
 	// An unset or unavailable model runs on the default, so offer its resolutions.
 	$: effective =
 		selected ?? state?.options.find((option) => option.id === state?.default_model) ?? null;
+	$: options = [...(state?.options ?? [])].sort(
+		(a, b) => MODEL_ORDER.indexOf(a.id) - MODEL_ORDER.indexOf(b.id)
+	);
+	$: selectedResolution = clampImageResolution(state?.resolution ?? '1K', effective?.resolutions ?? ['1K']);
 
 	onMount(async () => {
 		try {
@@ -67,7 +73,7 @@
 	<SettingRow hover>
 		<SettingLabel id="image-tool-model-label" label={$i18n.t('Image generation model')} />
 		<SegmentedControl labelledby="image-tool-model-label" busy={saving}>
-			{#each state.options as option (option.id)}
+			{#each options as option (option.id)}
 				<button
 					type="button"
 					aria-pressed={effective?.id === option.id}
@@ -83,11 +89,11 @@
 		<SettingRow hover>
 			<SettingLabel id="image-tool-resolution-label" label={$i18n.t('Default resolution')} />
 			<SegmentedControl labelledby="image-tool-resolution-label" busy={saving}>
-				{#each effective?.resolutions ?? ['1K'] as resolution (resolution)}
+				{#each RESOLUTIONS as resolution (resolution)}
 					<button
 						type="button"
-						aria-pressed={state.resolution === resolution}
-						disabled={saving}
+						aria-pressed={selectedResolution === resolution}
+						disabled={saving || !(effective?.resolutions ?? ['1K']).includes(resolution)}
 						on:click={() => save(effective?.id ?? null, resolution)}>{resolution}</button
 					>
 				{/each}
