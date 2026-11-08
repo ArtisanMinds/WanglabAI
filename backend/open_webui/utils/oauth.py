@@ -72,6 +72,10 @@ from open_webui.env import (
 from open_webui.utils.misc import parse_duration
 from open_webui.utils.auth import get_password_hash, create_token
 from open_webui.utils.webhook import post_webhook
+from open_webui.utils.validate import (
+    PROFILE_IMAGE_ALLOWED_MIME_TYPES,
+    assert_public_http_url,
+)
 from open_webui.utils.groups import apply_default_group_assignment
 
 from authlib.oauth2.rfc6749.errors import OAuth2Error
@@ -643,6 +647,12 @@ class OAuthManager:
             return "/user.png"
 
         try:
+            # The picture claim is provider/user controlled.  Only public
+            # addresses, no redirects (the check must stay authoritative), and
+            # only raster MIME types that the profile-image route will serve
+            # (OpenWebUI 435efa31c, d07fd7d6d, 5dcca59ae).
+            await assert_public_http_url(picture_url)
+
             get_kwargs = {}
             if access_token:
                 get_kwargs["headers"] = {
@@ -650,19 +660,34 @@ class OAuthManager:
                 }
             async with aiohttp.ClientSession(trust_env=True) as session:
                 async with session.get(
-                    picture_url, **get_kwargs, ssl=AIOHTTP_CLIENT_SESSION_SSL
+                    picture_url,
+                    **get_kwargs,
+                    ssl=AIOHTTP_CLIENT_SESSION_SSL,
+                    allow_redirects=False,
                 ) as resp:
                     if resp.ok:
+                        mime_type = (
+                            (resp.headers.get("Content-Type") or "")
+                            .split(";", 1)[0]
+                            .strip()
+                            .lower()
+                        )
+                        if not mime_type or mime_type == "application/octet-stream":
+                            mime_type = (
+                                mimetypes.guess_type(picture_url)[0] or "image/jpeg"
+                            )
+                        if mime_type not in PROFILE_IMAGE_ALLOWED_MIME_TYPES:
+                            log.warning(
+                                "Rejected OAuth profile picture from %s: MIME %r is not allowed",
+                                picture_url,
+                                mime_type,
+                            )
+                            return "/user.png"
                         picture = await resp.read()
                         base64_encoded_picture = base64.b64encode(picture).decode(
                             "utf-8"
                         )
-                        guessed_mime_type = mimetypes.guess_type(picture_url)[0]
-                        if guessed_mime_type is None:
-                            guessed_mime_type = "image/jpeg"
-                        return (
-                            f"data:{guessed_mime_type};base64,{base64_encoded_picture}"
-                        )
+                        return f"data:{mime_type};base64,{base64_encoded_picture}"
                     else:
                         log.warning(
                             f"Failed to fetch profile picture from {picture_url}"
@@ -934,6 +959,7 @@ class OAuthManager:
                                 "message": WEBHOOK_MESSAGES.USER_SIGNUP(user.name),
                                 "user": user.model_dump_json(exclude_none=True),
                             },
+                            allow_private=True,
                         )
 
                     apply_default_group_assignment(

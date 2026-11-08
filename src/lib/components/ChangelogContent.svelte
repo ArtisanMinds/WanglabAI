@@ -36,8 +36,8 @@
 	</div>
 </div>
 
-<div class="w-full {embedded ? 'px-2 py-4' : 'p-4 px-5'} text-gray-700 dark:text-gray-100">
-	<div class=" overflow-y-scroll max-h-[30rem] scrollbar-hidden">
+<div class="w-full {embedded ? 'flex min-h-0 flex-1 flex-col px-2 py-4' : 'p-4 px-5'} text-gray-700 dark:text-gray-100">
+	<div class="{embedded ? 'min-h-0 flex-1 overflow-y-auto overscroll-contain' : 'overflow-y-scroll max-h-[30rem]'} scrollbar-hidden">
 		<div class="mb-3">
 			{#if changelog}
 				{#each Object.keys(changelog) as version}

@@ -17,6 +17,8 @@ def _load_helper():
     env = types.ModuleType("open_webui.env")
     for name, value in {
         "AGENT_DEFAULT_TERMINAL_ID": "",
+        "AGENT_EXECUTOR_MAX_ACTIVE_PER_USER": 1,
+        "AGENT_IDLE_TIMEOUT_MINUTES": 30,
         "AGENT_HARNESS_PUBLIC_GATEWAY_URL": "http://webui:8080",
         "AGENT_MAX_CONCURRENT_JOBS_PER_USER": 1,
         "AGENT_TERMINAL_IDLE_TIMEOUT_MINUTES": 30,

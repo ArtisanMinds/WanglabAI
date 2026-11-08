@@ -375,7 +375,8 @@ it('does not report a planned host retarget as a recoverable carrier failure', a
   expect(mock.remote.session.create).not.toHaveBeenCalled()
 })
 
-it.for([true, false])('keeps the replaced history selected until an announced edit replacement opens (announced: %s)', { timeout: 60_000 }, async (announced, { mock, start }) => {
+it.for(['local', 'host', 'none'] as const)('keeps the replaced history selected until an edit replacement opens (announcement: %s)', { timeout: 60_000 }, async (announcement, { mock, start }) => {
+  const announced = announcement !== 'none'
   const postMessage = embeddedHistory(mock)
   const NEXT = SessionId('edited-history')
   let publishNext: (() => void) | undefined
@@ -389,12 +390,13 @@ it.for([true, false])('keeps the replaced history selected until an announced ed
   await vi.waitFor(() => { expect(postMessage).toHaveBeenCalledWith({ type: 'wangh:dsh:ready', sessionId: ID,
     workspaceRoot: '/workspace/chat' }, window.location.origin) })
   postMessage.mockClear()
-  if (announced) window.dispatchEvent(new CustomEvent('wangh:dsh:message-edit-rebind', {
+  if (announcement === 'local') window.dispatchEvent(new CustomEvent('wangh:dsh:message-edit-rebind', {
     detail: { sourceSessionId: ID, sessionId: NEXT },
   }))
   window.dispatchEvent(new MessageEvent('message', { source: window.parent, origin: window.location.origin,
     data: { type: 'wangh:dsh:chat-rebind', requestId: 'edit-replacement', basePath: '/same-chat', sessionId: NEXT,
       workspaceRoot: '/workspace/chat', modelId: 'same-model',
+      ...(announcement === 'host' ? { replacesSessionId: ID } : {}),
       workspace: { chatId: 'same-chat', sessionId: NEXT, chatPath: '/c/same-chat', root: '/workspace/chat' } } }))
   await vi.waitFor(() => { expect(publishNext).toBeDefined() })
   await client.flush()

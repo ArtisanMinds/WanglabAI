@@ -89,6 +89,7 @@ export class InputTriggerController {
 
   /** The authoritative hit: single truth for span CAS material (menu snapshot never carries it alone). */
   private hit: TriggerHit | null = null
+  private rawHit: TriggerHit | null = null
   /**
    * Identity of the hit whose menu the user dismissed. A dismissal means "not
    * this one, not now": the same token with the same query keeps its menu
@@ -98,6 +99,8 @@ export class InputTriggerController {
   private dismissed: DismissedHit | null = null
   /** Whether the open menu was reached by a drill pick; cleared with the menu. */
   private drilled = false
+  /** Directory navigation is transient menu state, never editable Host-path text. */
+  private browsing: { query: string; quoted: boolean; token: TriggerHit } | null = null
   private fetch: AbortController | null = null
   private disposed = false
   /** Per-source lexicon unsubscribers (sources without the hook never enter). */
@@ -138,6 +141,7 @@ export class InputTriggerController {
       // follow-up track only; typing or picking takes over from there.
       if (launched) return
       this.hit = null
+      this.rawHit = null
       // A frozen-tier track is the submit gesture's own bookkeeping, not a new
       // intent from the user: a command submitted after a dismissal must not
       // re-arm the menu the dismissal closed.
@@ -146,7 +150,18 @@ export class InputTriggerController {
       this.reduce({ type: 'close' })
       return
     }
-    const hit: TriggerHit = { ...raw, span: { ...raw.span, draftRev } }
+    let hit: TriggerHit = { ...raw, span: { ...raw.span, draftRev } }
+    this.rawHit = hit
+    const browsing = this.browsing
+    if (browsing !== null) {
+      if (raw.trigger === browsing.token.trigger && raw.span.start === browsing.token.span.start
+        && raw.query.startsWith(browsing.token.query)) {
+        hit = { ...hit, query: browsing.query + raw.query.slice(browsing.token.query.length), quoted: browsing.quoted }
+      } else {
+        this.browsing = null
+        this.drilled = false
+      }
+    }
     // A launcher-opened menu is a fresh intent: the dismissal that closed the
     // same token earlier must not silence it.
     if (launched) this.dismissed = null
@@ -199,6 +214,8 @@ export class InputTriggerController {
     }
     this.stopFetch()
     this.hit = hit
+    this.rawHit = hit
+    this.browsing = null
     this.launcher.set(source)
     this.menu.set(seedGroups(this.menu.getSnapshot(), [match]))
     this.reduce({ type: 'hit', hit })
@@ -482,6 +499,7 @@ export class InputTriggerController {
   private execute(outcome: PickOutcome, span: import('../types.ts').TokenSpan): boolean {
     const { actx } = this.deps
     if (outcome === undefined || outcome === 'handled') return false
+    if ('browse' in outcome) return false
     if ('claim' in outcome) {
       return actx.bail(actx, 'slash/input-begin-command', { claim: outcome.claim, span }) === true
     }
@@ -594,6 +612,17 @@ export class InputTriggerController {
       action,
       span: hit.span,
     })
+    if (outcome !== undefined && outcome !== 'handled' && 'browse' in outcome) {
+      this.stopFetch()
+      this.browsing = { ...outcome.browse, token: this.rawHit ?? hit }
+      this.drilled = true
+      const next = { ...hit, ...outcome.browse }
+      this.hit = next
+      this.reduce({ type: 'hit', hit: next })
+      this.refreshHeaders(next, [src])
+      this.fetchCandidates(next, [src])
+      return
+    }
     this.stopFetch()
     // A settling pick is the user's decision about this token: the menu stays
     // closed for it until the text changes, so a settled command that opens a
@@ -642,7 +671,7 @@ export class InputTriggerController {
 
   /** Record the open menu's identity as dismissed, so a bare re-track cannot revive it. */
   private rememberDismissed(): void {
-    const hit = this.hit
+    const hit = this.rawHit ?? this.hit
     this.dismissed = hit === null ? null : {
       trigger: hit.trigger, query: hit.query, quoted: hit.quoted, start: hit.span.start, end: hit.span.end,
     }
@@ -659,6 +688,7 @@ export class InputTriggerController {
     if (next.open) return
     this.clearLauncher()
     this.drilled = false
+    this.browsing = null
     this.setHeaders(new Map())
   }
 }

@@ -26,6 +26,8 @@ def configured(monkeypatch, tmp_path):
     monkeypatch.setenv("TERMINALS_INSTANCE_NAMESPACE", "wanglabai-rc13")
     monkeypatch.setenv("TERMINALS_AGENT_CONTAINER_UID", "1000")
     monkeypatch.setenv("TERMINALS_AGENT_CONTAINER_GID", "1000")
+    # Adoption tests use a one-minute idle policy; the reaper grace is tested separately.
+    monkeypatch.setenv("TERMINALS_AGENT_IDLE_GRACE_SECONDS", "0")
     monkeypatch.setattr(backend.settings, "docker_network", "wanglabai-rc13")
 
     def config(user):
@@ -50,6 +52,8 @@ def test_executor_users_have_disjoint_private_mounts(configured):
     assert len(first_sources) == len(second_sources) == 2
     assert first["User"] == "1000:1000"
     assert first["HostConfig"]["CapDrop"] == ["ALL"]
+    assert first["HostConfig"]["ShmSize"] == 512 * 1024**2
+    assert "IpcMode" not in first["HostConfig"]
     assert "no-new-privileges" in first["HostConfig"]["SecurityOpt"]
     assert first["HostConfig"]["ReadonlyPaths"] == []
     assert all(path.startswith("/sys/") for path in first["HostConfig"]["MaskedPaths"])
@@ -64,6 +68,7 @@ def test_executor_users_have_disjoint_private_mounts(configured):
         ("HostConfig", "SecurityOpt", ["seccomp=unconfined"], "SecurityOpt differs"),
         ("HostConfig", "MaskedPaths", ["/proc/keys"], "MaskedPaths differs"),
         ("HostConfig", "ReadonlyPaths", ["/proc/sys"], "ReadonlyPaths differs"),
+        ("HostConfig", "ShmSize", 64 * 1024**2, "ShmSize differs"),
     ],
 )
 def test_executor_with_changed_security_settings_is_not_reused(
@@ -119,6 +124,10 @@ class ExistingExecutor:
 
     async def show(self):
         return copy.deepcopy(self.info)
+
+    async def top(self):
+        # Only executor service processes: idle for the reaper.
+        return {"Titles": ["PID", "CMD"], "Processes": [["1", "/usr/bin/tini -- /app/executor-entrypoint.sh"]]}
 
     async def start(self):
         self.info["State"]["Running"] = True

@@ -1210,7 +1210,7 @@ describe('WangH candidate product surface', () => {
 		const models = [
 			'ChatGPT 5.5',
 			'Claude sonnet 5',
-			'Gemini 3.1 pro',
+			'gemini-4-argon',
 			'Grok 4.5',
 			'Deepseek v4 flash'
 		];

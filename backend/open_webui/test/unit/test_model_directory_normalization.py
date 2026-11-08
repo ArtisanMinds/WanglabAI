@@ -4,7 +4,7 @@ from types import SimpleNamespace
 import pytest
 
 from open_webui.models.models import ModelModel
-from open_webui.routers import dsh_web
+from open_webui.routers import dsh_web, openai
 from open_webui.utils import models as model_utils
 
 
@@ -59,10 +59,32 @@ def _request(entries, *, models=None, api_type="openai"):
     )
 
 
+def test_image_connection_marks_arbitrary_model_as_image(monkeypatch):
+    async def base_models(*_args, **_kwargs):
+        return [{"id": "custom-painter", "api_type": "image", "catalogModelId": "custom-painter"}]
+
+    monkeypatch.setattr(model_utils, "get_all_base_models", base_models)
+    model = asyncio.run(model_utils.get_all_models(_request(["custom-painter"], api_type="image")))[0]
+    assert model["info"]["meta"]["capabilities"]["is_image_model"] is True
+    assert model["info"]["meta"]["capabilities"]["output_text"] is False
+    assert model_utils.with_default_model_group(model["info"]["meta"], model_id=model["id"], provider="")["tags"][0]["name"] == "Image"
+
+
+def test_configured_provider_reaches_both_connection_model_endpoints():
+    request = _request([{"id": "kimi-k3.1-pro", "catalogProvider": "moonshotai"}])
+    request.app.state.config.OPENAI_API_KEYS = ["key"]
+    request.app.state.config.ENABLE_OPENAI_API = True
+    user = SimpleNamespace(role="admin")
+    responses = asyncio.run(openai.get_all_models_responses(request, user))
+    direct = asyncio.run(openai.get_models(request, url_idx=0, user=user))
+    assert responses[0]["data"][0]["catalogProvider"] == "moonshotai"
+    assert direct["data"][0]["catalogProvider"] == "moonshotai"
+
+
 _PREFIX_ALIASES = [
     ("gpt-4o-mini", "ChatGPT 4o mini", "ChatGPT 4o"),
     ("glm-5.3", "GLM 5.3", "GLM 5"),
-    ("gemini-3.1-pro-preview", "Gemini 3.1 pro", "Gemini 3.1"),
+    ("gemini-3.8-flash", "Gemini 3.8 flash", "Gemini 3.8"),
 ]
 
 

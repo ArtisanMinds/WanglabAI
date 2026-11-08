@@ -357,6 +357,23 @@ describe('command construction (plain argv)', () => {
       '--', 'docs dir'])
   })
 
+  it('glob: a plain directory prefix prunes through ordered directory-name globs', () => {
+    expect(buildGlobCommand({ pattern: 'packages/core/src/*.ts' }).slice(0, 4)).toEqual([
+      '--files', '--glob=!**', '--glob={packages,core,src}/', '--glob=packages/core/src/*.ts',
+    ])
+    expect(buildGlobCommand({ pattern: 'src/src/*.ts' })[2]).toBe('--glob={src}/')
+  })
+
+  it.each([
+    ['an explicit path', { pattern: 'src/*.ts', path: 'lib' }],
+    ['a wildcard directory', { pattern: 'src/**/*.ts' }],
+    ['a parent segment', { pattern: '../src/*.ts' }],
+    ['a VCS directory', { pattern: '.git/*.ts' }],
+    ['an argv addition over 8 KiB', { pattern: `${Array.from({ length: 2000 }, (_, i) => `d${i}`).join('/')}/*.ts` }],
+  ])('glob: %s keeps the original traversal', (_label, input) => {
+    expect(buildGlobCommand(input)).not.toContain('--glob=!**')
+  })
+
   it('grep: fixed rg --json argv with the pattern in --regexp= form', () => {
     expect(buildGrepCommand({ pattern: 'foo.*bar' })).toEqual(['--json', '--regexp=foo.*bar'])
   })
@@ -1059,6 +1076,39 @@ describe('grep results', () => {
     expect(text(result)).toBe('Found 1 of 2 matches\n\na.ts\nLine 1: one\n\n(The complete result could not be saved; narrow pattern, path, or include to see more.)')
   })
 
+  it('treats an empty include as omitted without passing a glob filter', async () => {
+    const { ctx, subprocess } = await setup()
+    subprocess.handler = () => runResult(matchLine('notes.md', 1, 'alpha'))
+    const omitted = await call(ctx, 'grep', { pattern: 'alpha', path: '.' })
+    const empty = await call(ctx, 'grep', { pattern: 'alpha', path: '.', include: '' })
+    expect(empty.isError).toBe(false)
+    expect(text(empty)).toBe('Found 1 match\n\nnotes.md\nLine 1: alpha')
+    expect(empty.content).toEqual(omitted.content)
+    expect(subprocess.spawns.map(spec => spec.argv)).toEqual([
+      [rgPath, '--no-config', '--json', '--regexp=alpha', '--', '.'],
+      [rgPath, '--no-config', '--json', '--regexp=alpha', '--', '.'],
+    ])
+  })
+
+  it.each([
+    [{ include: '' }, 'pattern'],
+    [{ pattern: '', include: '' }, 'pattern must be a non-empty string'],
+    [{ pattern: 1, include: '' }, 'pattern'],
+    [{ pattern: 'x', path: '', include: '' }, 'path must be a non-empty string'],
+    [{ pattern: 'x', path: '  ', include: '' }, 'path must be a non-empty string'],
+    [{ pattern: 'x', path: 1, include: '' }, 'path'],
+    [{ pattern: 'x', include: null }, 'include'],
+    [{ pattern: 'x', include: false }, 'include'],
+    [{ pattern: 'x', include: 1 }, 'include'],
+    [{ pattern: 'x', include: [] }, 'include'],
+  ])('rejects malformed grep arguments %j before spawning', async (args, message) => {
+    const { ctx, subprocess } = await setup()
+    const result = await call(ctx, 'grep', args)
+    expect(result.isError).toBe(true)
+    expect(text(result)).toContain(message)
+    expect(subprocess.spawns).toHaveLength(0)
+  })
+
   it('validates arguments (empty pattern, blank path, bad include)', async () => {
     const { ctx } = await setup()
     expect(text(await call(ctx, 'grep', { pattern: '' }))).toContain('pattern must be a non-empty string')
@@ -1223,7 +1273,8 @@ async function guidanceScope(ctx: Context) {
 }
 
 const originalSearchGuidance = {
-  glob: 'Use the glob tool — not shell find — to discover files by path pattern.',
+  glob: 'Use the glob tool — not shell find — to discover files by path pattern. A pattern with no "/" matches basenames at any depth, so "*" matches every file in the tree rather than its top level. '
+    + 'Results are files only, never directories, and include hidden and ignored files: a result that fits comes back in modification-time order, is sampled across top-level entries when more than 100 files match.',
   grep: 'Use the grep tool — not shell grep or rg — to search file contents. Use read on a matched file when you need surrounding context.',
 }
 
@@ -1265,5 +1316,5 @@ describe('scope-aware search guidance', () => {
 
 /** Preserve the default persona and exact section separators in the oracle. */
 function withPersona(...sections: string[]): string {
-  return ['You are an AI agent powered by DeepSeek Harness.', ...sections].join('\n\n')
+  return ['You are WangH, an AI working agent.', ...sections].join('\n\n')
 }

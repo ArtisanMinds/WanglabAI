@@ -14,7 +14,7 @@ export const IMAGE_GENERATION_SKILL = 'image-generation'
 /** Fixed aspect-ratio presets accepted by the WangH image executor. */
 export const IMAGE_ASPECT_RATIOS = ['auto', '1:1', '3:2', '2:3', '4:3', '3:4', '16:9', '9:16'] as const
 
-const description = `Generate or edit a raster image when the user asks for one. Load the \`${IMAGE_GENERATION_SKILL}\` skill before the first image of a conversation when it is listed. Keep every detail the user gave; for a vague request add only medium, composition, lighting and palette, and never add text, logos or objects that were not requested. Quote text that must appear in the image exactly. For a new image omit reference_image_ids. For edits pass the file IDs of the intended references, state what changes, and restate what must stay the same. Use file IDs from attachments or earlier results; never invent IDs. Choose aspect_ratio from the destination; output is always 1K. When the result includes the image, check it once for garbled text, a missing requested element, the wrong aspect ratio or a watermark, and regenerate at most once for such a defect, never for taste. Then reproduce the returned Markdown image and download link in your reply; never return only a link or base64. A clear image request does not need a second confirmation. Use deterministic code for charts, diagrams and SVG assets.`
+const description = `Generate or edit a raster image when the user asks for one. Load the \`${IMAGE_GENERATION_SKILL}\` skill before the first image of a conversation when it is listed. Keep every detail the user gave; for a vague request add only medium, composition, lighting and palette, and never add text, logos or objects that were not requested. Quote text that must appear in the image exactly. For a new image omit reference_image_ids. For edits pass the file IDs of the intended references, state what changes, and restate what must stay the same. Use file IDs from attachments or earlier results; never invent IDs. Choose aspect_ratio from the destination. The image model and resolution follow the user's settings and cannot be chosen here; do not describe model settings or output dimensions unless asked. When the user asks for another model or resolution, tell them they can change it in 设置 → 模型. When the result includes the image, check it once for garbled text, a missing requested element, the wrong aspect ratio or a watermark, and report any defect without automatically generating another billed image. Then reproduce the returned Markdown image and download link in your reply; never return only a link or base64. A clear image request does not need a second confirmation. Use deterministic code for charts, diagrams and SVG assets.`
 
 const MEDIA_TYPES: readonly ImageMediaType[] = ['image/png', 'image/jpeg', 'image/webp', 'image/gif']
 
@@ -49,14 +49,14 @@ function imageRef(image: GeneratedImageAttachment): ImageAttachmentRef {
 /**
  * Project an image result into the Markdown shown to the user and the images shown to the model.
  * @param value - executor result recorded for the call.
- * @returns the Markdown text block, then one file-ID line and image block per stored image.
+ * @returns the Markdown text block, one file-ID line and image block per stored image.
  */
 export function imageToolContent(value: unknown): ContentBlock[] {
   const content = record(value)?.content
   const blocks: ContentBlock[] = [{ type: 'text', text: typeof content === 'string' ? content : JSON.stringify(value) }]
   for (const image of attachmentsOf(value)) {
     blocks.push(
-      { type: 'text', text: `Generated image file ID: ${image.fileId} (${image.width}x${image.height} px)` },
+      { type: 'text', text: `Generated image file ID: ${image.fileId}` },
       { type: 'image', attachment: imageRef(image) },
     )
   }

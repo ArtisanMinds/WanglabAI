@@ -1,12 +1,40 @@
 /** DOM and keymap bindings installed by the InputBar's existing effects. */
 import type { MouseEvent, MutableRefObject, RefObject } from 'react'
 import type { LexicalEditor } from 'lexical'
+import { $getRoot } from 'lexical'
 import type { ComposerKeyboard } from '../../contract/draft-editor.ts'
 import type { ComposerBarProps } from '../../contract/slots.ts'
 import type { BusyEnterBehavior } from '../../contract/composer-submission.ts'
 import { resolveSubmitMode } from '../submission-policy.ts'
 import { pastedTextFile } from '@deepseek-ai/dsh-client-ui-primitives'
 import { registerComposerKeymap } from './keymap.ts'
+import { DRAFT_SUBMITTED_TAG } from './runtime.ts'
+
+/**
+ * Whether this browser is a phone or tablet, where focusing the composer opens
+ * the on-screen keyboard. Desktop-mode iPads report the Mac platform, so touch
+ * support identifies them; touchscreen Windows and Mac without touch stay desktop.
+ * @returns true for recognized mobile devices, false otherwise.
+ */
+export function isMobileComposerDevice(): boolean {
+  const { userAgent, platform, maxTouchPoints } = navigator
+  return /Android|iPhone|iPad|iPod/i.test(userAgent) || (platform === 'MacIntel' && maxTouchPoints > 1)
+}
+
+/**
+ * Dismiss the mobile keyboard after a submission empties the draft. A control
+ * the user already moved to keeps focus; desktop focus is unchanged.
+ * @param editor - the Session-owned editor.
+ * @returns the update-listener cleanup.
+ */
+export function installDraftKeyboardDismissal(editor: LexicalEditor): () => void {
+  return editor.registerUpdateListener(({ editorState, tags }) => {
+    if (!tags.has(DRAFT_SUBMITTED_TAG) || !isMobileComposerDevice()) return
+    const input = editor.getRootElement()
+    if (input === null || input.ownerDocument.activeElement !== input) return
+    if (editorState.read(() => $getRoot().getTextContentSize() === 0)) input.blur()
+  })
+}
 
 interface DraftViewGate {
   preferences?: ComposerBarProps['preferences']
@@ -93,7 +121,7 @@ export function installDraftFilePicker(
   fileInputRef: RefObject<HTMLInputElement>,
 ): () => void {
   return keyboard.bindFilePicker({
-    available: () => gate.current.canAcceptDrop && fileInputRef.current !== null,
+    available: () => gate.current.canAcceptDrop && fileInputRef.current !== null && !fileInputRef.current.disabled,
     open: () => { fileInputRef.current?.click() },
   })
 }

@@ -9,6 +9,44 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 
 
+@pytest.mark.asyncio
+async def test_quiet_process_flushes_buffered_output_before_exit(terminal, tmp_path):
+    import aiofiles
+    from open_terminal.utils.log import BoundedLogWriter
+
+    path = tmp_path / "quiet.jsonl"
+    flushed = asyncio.Event()
+    output = await aiofiles.open(path, "w", encoding="utf-8")
+
+    async def flush():
+        await output.flush()
+        flushed.set()
+
+    file = SimpleNamespace(write=output.write, flush=flush, close=output.close)
+    writer = BoundedLogWriter(file, str(path), flush_interval=0.01)
+    try:
+        await writer.write('{"type":"output","data":"ready"}\n')
+        await asyncio.wait_for(flushed.wait(), timeout=1)
+        assert path.read_text() == '{"type":"output","data":"ready"}\n'
+        assert writer._flush_task is None
+    finally:
+        await writer.close()
+
+
+@pytest.mark.asyncio
+async def test_log_close_cancels_pending_flush(terminal, tmp_path):
+    from open_terminal.utils.log import BoundedLogWriter
+
+    file = SimpleNamespace(write=AsyncMock(), flush=AsyncMock(), close=AsyncMock())
+    writer = BoundedLogWriter(file, str(tmp_path / "quiet.jsonl"), flush_interval=60)
+    await writer.write("buffered output")
+    pending = writer._flush_task
+    await writer.close()
+    assert pending.cancelled()
+    file.close.assert_awaited_once()
+    file.flush.assert_not_awaited()
+
+
 @pytest.fixture
 def terminal(monkeypatch, tmp_path):
     monkeypatch.syspath_prepend(str(Path(__file__).parents[1]))
@@ -112,9 +150,9 @@ async def test_second_terminal_connection_keeps_first_shell(terminal, monkeypatc
     websocket = SimpleNamespace(
         headers={"x-user-id": "user-a", "x-session-id": "chat-a"},
         accept=AsyncMock(),
-        receive_text=AsyncMock(return_value=json.dumps({
+        receive_json=AsyncMock(return_value={
             "type": "auth", "token": "terminal-test-key",
-        })),
+        }),
         close=AsyncMock(),
     )
 
@@ -571,3 +609,24 @@ async def test_disk_search_keeps_ranking_pagination_ignore_rules_and_utf16_colum
     assert first["next_offset"] == 2 and second["next_offset"] is None
     assert [result["name"] for result in second["results"]] == ["unrelated.txt"]
     assert second["results"][0]["content_matches"] == [{"line": 1, "column": 3, "text": "😀needle"}]
+
+
+@pytest.mark.asyncio
+async def test_execute_caps_running_background_processes(terminal, monkeypatch, tmp_path):
+    from starlette.requests import Request
+    from open_terminal.utils.fs import UserFS
+
+    monkeypatch.setattr(terminal, "MAX_PROCESSES", 2)
+    monkeypatch.setattr(terminal, "get_filesystem", lambda _request: UserFS(home=str(tmp_path)))
+    create_runner = AsyncMock(return_value=SimpleNamespace(pid=123))
+    monkeypatch.setattr(terminal, "create_runner", create_runner)
+    monkeypatch.setattr(terminal, "log_process", AsyncMock())
+    request = Request({"type": "http", "headers": [(b"x-user-id", b"user-a")]})
+    for _ in range(2):
+        await terminal.execute(request, terminal.ExecRequest(command="sleep 60"), wait=None, tail=None)
+    rejected = await terminal.execute(request, terminal.ExecRequest(command="sleep 60"), wait=None, tail=None)
+    assert rejected.status_code == 429
+    assert create_runner.await_count == 2
+    next(iter(terminal._processes.values())).finished_at = 1.0
+    await terminal.execute(request, terminal.ExecRequest(command="true"), wait=None, tail=None)
+    assert create_runner.await_count == 3

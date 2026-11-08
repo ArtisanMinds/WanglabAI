@@ -169,7 +169,8 @@ class StreamingRenderer {
  * text sizing, uniform bold headings, and tight block spacing; the default
  * `body` variant uses the full document typography.
  * The provider's `openFile` enables local Markdown links in settled messages,
- * including `#L24` and `#L24-L30` destinations (ranges open at their first line).
+ * including `#L24` / `#L24-L30` fragments and `:24` / `:24-30` / `:24:5` suffixes
+ * (ranges open at their first line; columns are ignored).
  * @returns A GFM document with TeX math rendered through KaTeX; raw HTML and
  * unsafe protocols are disabled. Local links without an opener remain text;
  * absolute HTTP(S) images and embedded WebUI file-content routes render directly.

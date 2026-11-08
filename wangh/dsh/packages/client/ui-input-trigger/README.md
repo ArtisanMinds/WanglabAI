@@ -33,6 +33,8 @@ The composer surface keeps focus while the menu is open: rows pick on mousedown,
 
 A source may implement `openReference(session, reference)` to open a draft reference without submitting it. Acceptance may precede asynchronous catalog loading. Chips route by source name; editable tokens route through the current source lexicon. Returning `false`, a missing source, or a disposed controller leaves the editor gesture unchanged.
 
+A source can return a browse result to update the temporary menu query without changing the draft. Choosing a file settles its canonical reference; dismissal discards the browse state.
+
 -----
 
 <a id="understand-the-implementation"></a>

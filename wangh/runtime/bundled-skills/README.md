@@ -32,7 +32,7 @@ English and `PPT 生成` in Chinese; its command is `/ppt-gen`.
 
 ## Runtime Adaptations
 
-- Image Generation (`image-generation`) is a local Skill and the one model-invoked entry; it is not user-invocable. It is listed only while the conversation's image generation tool is enabled, and covers prompt writing, `aspect_ratio` presets, in-image text, edits and the single result check for `generate_image`. Output is always 1K.
+- Image Generation (`image-generation`) is a local Skill and the one model-invoked entry; it is not user-invocable. It is listed only while the conversation's image generation tool is enabled, and covers prompt writing, `aspect_ratio` presets, in-image text, edits and the single result check for `generate_image`. The image model and resolution follow the user's settings in 设置 → 模型, and each result reports which were used.
 
 - Video Production (视频制作, `/video-production`) reuses Framewright's editable canvas HTML and the existing agent-browser, Chromium, ffmpeg, and ffprobe. Its local entry initializes a new workspace project, previews scenes, checks sampled frame determinism, and renders a verified MP4 with optional existing or synthesized audio. No Puppeteer download or additional service key is required. The copied Awesome catalog is a reference index; external generation services are not installed or configured by it.
 

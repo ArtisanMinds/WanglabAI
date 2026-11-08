@@ -313,16 +313,27 @@ async def delete_folder_by_id(
         # Files that cannot be recycled now stay on disk; deleting the folder
         # itself must not depend on the executor being reachable.
         log.warning("Could not move files of folder %s to the recycle bin", id, exc_info=True)
+    # Settle the chats before the folder row: a failure then leaves them
+    # visible in a folder that still exists, never filed under a missing id.
+    if delete_contents:
+        settled = Chats.delete_chats_by_user_id_and_folder_id(user.id, id, db=db)
+    else:
+        settled = Chats.move_chats_by_user_id_and_folder_id(
+            user.id, id, None, db=db,
+            released_root=binding.root if binding is not None else None,
+        )
+    if not settled:
+        raise HTTPException(
+            status_code=500, detail=ERROR_MESSAGES.DEFAULT("Error releasing folder chats")
+        )
     removed = Folders.delete_folder_by_id_and_user_id(id, user.id, db=db)
     if id not in removed:
         raise HTTPException(
             status_code=400, detail=ERROR_MESSAGES.DEFAULT("Error deleting folder")
         )
-    if delete_contents:
-        Chats.delete_chats_by_user_id_and_folder_id(user.id, id, db=db)
-    else:
-        Chats.move_chats_by_user_id_and_folder_id(
-            user.id, id, None, db=db,
-            released_root=binding.root if binding is not None else None,
-        )
+    # A chat moved in meanwhile is released, never deleted with the contents.
+    Chats.move_chats_by_user_id_and_folder_id(
+        user.id, id, None, db=db,
+        released_root=binding.root if binding is not None else None,
+    )
     return True

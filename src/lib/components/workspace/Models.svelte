@@ -183,15 +183,18 @@
 		});
 	};
 
-	onMount(async () => {
+	// onMount ignores cleanup returned by an async callback, so loading runs beside the listeners.
+	onMount(() => {
 		viewOption = localStorage.workspaceViewOption ?? '';
 		page = 1;
 
-		let groups = await getGroups(localStorage.token);
-		groupIds = groups.map((group) => group.id);
+		void (async () => {
+			let groups = await getGroups(localStorage.token);
+			groupIds = groups.map((group) => group.id);
 
-		await tick();
-		loaded = true;
+			await tick();
+			loaded = true;
+		})();
 
 		const onKeyDown = (event) => {
 			if (event.key === 'Shift') {

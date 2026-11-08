@@ -74,3 +74,13 @@ export function groupModelDirectory<T extends DisplayModel>(
 	}
 	return [...grouped.values()];
 }
+
+/**
+ * Keep saved model ids that still exist in the admin catalog, in their order.
+ * An empty catalog (not loaded yet) keeps every id so nothing is dropped early.
+ */
+export function retainCatalogModelIds(ids: string[], catalog: { id: string }[]): string[] {
+	if (catalog.length === 0) return ids;
+	const known = new Set(catalog.map((model) => model.id));
+	return ids.filter((id) => known.has(id));
+}

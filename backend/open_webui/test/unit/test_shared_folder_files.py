@@ -11,7 +11,7 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 from starlette.requests import Request
 
-from open_webui.models.agents import AgentSession
+from open_webui.models.agents import AgentRun, AgentSession
 from open_webui.models.chats import Chat, Chats
 from open_webui.models.files import File
 from open_webui.models.storage import StorageObject
@@ -31,6 +31,7 @@ def folder_database(monkeypatch):
     engine = create_engine("sqlite:///:memory:", connect_args={"check_same_thread": False}, poolclass=StaticPool)
     Chat.__table__.create(engine)
     AgentSession.__table__.create(engine)
+    AgentRun.__table__.create(engine)
     File.__table__.create(engine)
     StorageObject.__table__.create(engine)
     sessions = sessionmaker(bind=engine, expire_on_commit=False)
@@ -49,7 +50,7 @@ def folder_database(monkeypatch):
     prepare = AsyncMock(return_value=root)
     monkeypatch.setattr(dsh_web, "_prepare_execution_workspace", prepare)
     folders = [SimpleNamespace(id="work", name="Project", parent_id=None, meta={"workspace_root": root})]
-    monkeypatch.setattr(agent_files.Folders, "get_folders_by_user_id", lambda owner: folders if owner == user.id else [])
+    monkeypatch.setattr(agent_files.Folders, "get_folders_by_user_id", lambda owner, **_kwargs: folders if owner == user.id else [])
     roots = {"old": conversation_workspace_path(None, user.id, "old"),
         "second": conversation_workspace_path(None, user.id, "second"), "new": root}
     with database() as db:
@@ -91,11 +92,22 @@ def test_folder_scope_is_identical_for_all_members_and_projects_no_history(folde
     direct = agent_files._workspace_scope(f.user, None, folder_id="work")
     assert a == b == direct
     assert a.root == f.root
-    assert {source.chat_id for source in a.sources} == {"old", "second"}
+    # A folder scope is its physical root only; member chats add no virtual sources.
+    assert not hasattr(a, "sources")
     assert all("chat.chat AS" not in sql and "agent_session.context_state AS" not in sql for sql in f.queries)
     with pytest.raises(HTTPException) as denied:
         agent_files._workspace_scope(SimpleNamespace(id="other"), None, folder_id="work")
     assert denied.value.status_code == 404
+
+
+def test_trash_source_is_restricted_to_owned_current_conversations(folder_database):
+    f = folder_database
+    scope = agent_files._workspace_scope(f.user, None, folder_id="work")
+    assert agent_files._trash_source_scope(scope, {"source_chat_id": "old"}).root == f.roots["old"]
+    for chat_id in ("foreign", "outside", "legacy-anything"):
+        with pytest.raises(HTTPException) as denied:
+            agent_files._trash_source_scope(scope, {"source_chat_id": chat_id})
+        assert denied.value.status_code == 404
 
 
 def test_model_workspace_root_links_reuse_shared_and_member_path_resolution(folder_database):
@@ -108,6 +120,206 @@ def test_model_workspace_root_links_reuse_shared_and_member_path_resolution(fold
             dsh_web._folder_resource_path(context(f, "old"), f.user, scope, absolute))
     assert dsh_web._folder_resource_path(context(f, "old"), f.user, scope,
         ".folders/unrelated/translation.tex") is None
+
+
+@pytest.mark.asyncio
+async def test_branch_moves_preserve_private_copy_without_importing_shared_folders(folder_database, monkeypatch):
+    from open_webui.routers import chats as chat_routes
+
+    f = folder_database
+    own = conversation_workspace_path(None, f.user.id, "old")
+    parent = conversation_workspace_path(None, f.user.id, "parent")
+    second = "/home/user/workspace/.folders/second"
+    folders = [SimpleNamespace(id=folder_id, name=folder_id, parent_id=None, meta={"workspace_root": root})
+        for folder_id, root in [("work", f.root), ("second", second)]]
+    monkeypatch.setattr(agent_files.Folders, "get_folders_by_user_id", lambda _owner, **_kwargs: folders)
+    monkeypatch.setattr(chat_routes.Folders, "get_folder_by_id_and_user_id", lambda *_args, **_kwargs: folders[0])
+    monkeypatch.setattr(chat_routes, "_sync_chat_project_session", AsyncMock())
+    monkeypatch.setattr(dsh_web, "_workspace_binding_payload", lambda *_args: {})
+    prepare = AsyncMock(return_value={"supported": True})
+    monkeypatch.setattr(agent_files, "ensure_shared_folder_workspace", prepare)
+    # The private directory is empty, so joining a folder moves nothing.
+    monkeypatch.setattr(agent_files, "_proxy_json", AsyncMock(return_value=({"entries": []}, 200)))
+    with f.db() as db:
+        chat = db.query(Chat).filter_by(id="old").one()
+        chat.folder_id = None
+        session = db.query(AgentSession).filter_by(chat_id="old").one()
+        # This is a branch created before private-root metadata was introduced.
+        session.context_state = {"workspace_root": parent, "workspace_folder_selected": True}
+        db.commit()
+        for folder_id in ["work", "second", None]:
+            moved = await chat_routes.update_chat_folder_id_by_id("old",
+                chat_routes.ChatFolderIdForm(folder_id=folder_id), request(), f.user, db)
+            assert moved.folder_id == folder_id
+            db.expire_all()
+            state = db.query(AgentSession).filter_by(chat_id="old").one().context_state
+            assert state["workspace_private_root"] == own
+            assert parent not in state["workspace_roots"]
+            if folder_id:
+                # Its own directory stays readable for history links only.
+                assert own in agent_files.shared_folder_workspace_scope(f.user, "old").history_roots
+        assert agent_files._workspace_scope(f.user, None, chat_id="old").root == own
+    assert prepare.await_count == 2
+
+
+def move_routes(f, monkeypatch, folders):
+    """Wire the real move route to the fixture database and in-memory folders."""
+    from open_webui.routers import chats as chat_routes
+
+    by_id = {folder.id: folder for folder in folders}
+    monkeypatch.setattr(agent_files.Folders, "get_folders_by_user_id",
+        lambda owner, **_kwargs: folders if owner == f.user.id else [])
+    monkeypatch.setattr(chat_routes.Folders, "get_folder_by_id_and_user_id",
+        lambda folder_id, owner, **_kwargs: by_id.get(folder_id) if owner == f.user.id else None)
+    monkeypatch.setattr(chat_routes, "_sync_chat_project_session", AsyncMock())
+    monkeypatch.setattr(dsh_web, "_workspace_binding_payload", lambda *_args: {})
+    monkeypatch.setattr(agent_files, "ensure_shared_folder_workspace", AsyncMock(return_value={"supported": True}))
+    # Private directories are empty here; test_chat_move_files covers file moves.
+    monkeypatch.setattr(agent_files, "_proxy_json", AsyncMock(return_value=({"entries": []}, 200)))
+
+    async def move(db, chat_id, folder_id):
+        return await chat_routes.update_chat_folder_id_by_id(chat_id,
+            chat_routes.ChatFolderIdForm(folder_id=folder_id), request(), f.user, db)
+
+    return chat_routes, move
+
+
+@pytest.mark.asyncio
+async def test_repeated_moves_keep_one_history_entry_per_visited_root(folder_database, monkeypatch):
+    f = folder_database
+    second = "/home/user/workspace/.folders/second"
+    folders = [SimpleNamespace(id=folder_id, name=folder_id, parent_id=None, meta={"workspace_root": root})
+        for folder_id, root in [("work", f.root), ("second", second)]]
+    _routes, move = move_routes(f, monkeypatch, folders)
+    own = conversation_workspace_path(None, f.user.id, "old")
+    with f.db() as db:
+        lengths = []
+        for _ in range(4):
+            for folder_id in ["second", None, "work"]:
+                assert (await move(db, "old", folder_id)).folder_id == folder_id
+                db.expire_all()
+                state = db.query(AgentSession).filter_by(chat_id="old").one().context_state
+                lengths.append(len(state["workspace_roots"]))
+        # Growth stops once every distinct root has been recorded.
+        assert lengths[-3:] == lengths[3:6]
+        assert set(state["workspace_roots"]) == {own, f.root, second}
+        assert state["workspace_private_root"] == own
+        assert state["workspace_folder_id"] == "work"
+
+
+@pytest.mark.asyncio
+async def test_move_merges_history_recorded_concurrently_and_skips_invalid_entries(folder_database, monkeypatch):
+    f = folder_database
+    _routes, move = move_routes(f, monkeypatch, [SimpleNamespace(id="work", name="work", parent_id=None,
+        meta={"workspace_root": f.root})])
+    released = "/home/user/workspace/.folders/released-meanwhile"
+    original = Chats.update_chat_folder_id_by_id_and_user_id
+
+    def racing(*args, **kwargs):
+        # Another worker records a root after the route read the session.
+        with f.db() as other:
+            session = other.query(AgentSession).filter_by(chat_id="old").one()
+            session.context_state = {**session.context_state,
+                "workspace_roots": [released, "../../outside", None]}
+            other.commit()
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(Chats, "update_chat_folder_id_by_id_and_user_id", racing)
+    with f.db() as db:
+        assert (await move(db, "old", None)).folder_id is None
+        db.expire_all()
+        state = db.query(AgentSession).filter_by(chat_id="old").one().context_state
+    assert state["workspace_roots"] == [released, f.roots["old"], f.root]
+    assert "workspace_folder_id" not in state
+
+
+def test_move_reports_storage_failures_instead_of_a_missing_conversation(folder_database, monkeypatch):
+    f = folder_database
+    with f.db() as db:
+        monkeypatch.setattr(db, "commit", Mock(side_effect=RuntimeError("database is unavailable")))
+        with pytest.raises(RuntimeError, match="unavailable"):
+            Chats.update_chat_folder_id_by_id_and_user_id("old", f.user.id, None, db=db)
+        assert Chats.update_chat_folder_id_by_id_and_user_id("old", "other", None, db=db) is None
+
+
+def test_move_never_replaces_an_assigned_private_root(folder_database):
+    f = folder_database
+    own = conversation_workspace_path(None, f.user.id, "branch")
+    with f.db() as db:
+        session = db.query(AgentSession).filter_by(chat_id="old").one()
+        session.context_state = {**session.context_state, "workspace_private_root": own}
+        db.commit()
+        Chats.update_chat_folder_id_by_id_and_user_id("old", f.user.id, None, db=db,
+            workspace_private_root=conversation_workspace_path(None, f.user.id, "old"))
+        db.expire_all()
+        assert db.query(AgentSession).filter_by(chat_id="old").one().context_state["workspace_private_root"] == own
+
+
+@pytest.mark.asyncio
+async def test_chat_can_leave_the_folder_of_a_deleted_project(folder_database, monkeypatch):
+    f = folder_database
+    project_root = "/home/user/workspace/.projects/9"
+    folders = [SimpleNamespace(id="work", name="Deleted", parent_id=None,
+        meta={"workspace_root": project_root, "workspace_project_id": 9})]
+    _routes, move = move_routes(f, monkeypatch, folders)
+    monkeypatch.setattr(agent_files.Projects, "get_project_by_id", lambda *_args, **_kwargs: None)
+    with pytest.raises(HTTPException) as unavailable:
+        agent_files._folder_workspace_scope(f.user, "work")
+    assert unavailable.value.status_code == 404
+    with f.db() as db:
+        assert (await move(db, "old", None)).folder_id is None
+        db.expire_all()
+        state = db.query(AgentSession).filter_by(chat_id="old").one().context_state
+    assert project_root in state["workspace_roots"]
+    # Moving into the deleted project's folder is still refused.
+    with f.db() as db, pytest.raises(HTTPException) as refused:
+        await move(db, "second", "work")
+    assert refused.value.status_code == 404
+
+
+def test_project_chat_moved_out_of_its_folder_shows_the_directory_it_runs_in(folder_database):
+    from open_webui.utils.agent_workspace import conversation_execution_root, project_workspace_path
+
+    f = folder_database
+    with f.db() as db:
+        db.query(Chat).filter_by(id="new").update({"folder_id": None, "project_id": 4})
+        session = db.query(AgentSession).filter_by(chat_id="new").one()
+        session.context_state = {"workspace_root": project_workspace_path(4), "workspace_folder_selected": True}
+        db.query(Chat).filter_by(id="second").update({"folder_id": None, "project_id": 4})
+        db.query(AgentSession).filter_by(chat_id="second").one().context_state = {
+            "workspace_root": project_workspace_path(4)}
+        db.commit()
+        state = session.context_state
+    private = conversation_workspace_path(None, f.user.id, "new")
+    assert conversation_execution_root(4, f.user.id, "new", state) == private
+    # Deleting "this chat's" files must not reach the project's shared root.
+    assert agent_files._workspace_scope(f.user, None, chat_id="new").root == private
+    _, roots = agent_files._personal_file_sources(f.user.id)
+    assert roots[private] == "new"
+    # A project chat never filed elsewhere still runs in, and lists, the project.
+    assert conversation_workspace_path(None, f.user.id, "second") not in roots
+
+
+@pytest.mark.asyncio
+async def test_cloning_a_shared_chat_never_files_it_in_the_owners_folder(monkeypatch):
+    from open_webui.routers import chats as chat_routes
+
+    shared = SimpleNamespace(id="shared-id", user_id="shared-old", title="Notes", folder_id="owner-folder",
+        pinned=False, meta={}, chat={"history": {"currentId": "m1", "messages": {}}})
+    imported = []
+    monkeypatch.setattr(chat_routes.Chats, "get_chat_by_share_id", lambda *_args, **_kwargs: shared)
+    monkeypatch.setattr(chat_routes.Chats, "import_chats",
+        lambda owner, forms, **_kwargs: imported.extend(forms) or [SimpleNamespace(model_dump=lambda: {})])
+    monkeypatch.setattr(chat_routes, "ChatResponse", lambda **_kwargs: "clone")
+    owned = {("viewer-folder", "viewer")}
+    monkeypatch.setattr(chat_routes.Folders, "get_folder_by_id_and_user_id",
+        lambda folder_id, owner, **_kwargs: object() if (folder_id, owner) in owned else None)
+    viewer = SimpleNamespace(id="viewer", role="user")
+    assert await chat_routes.clone_shared_chat_by_id("share", viewer, None) == "clone"
+    assert imported[-1].folder_id is None
+    shared.folder_id = "viewer-folder"
+    await chat_routes.clone_shared_chat_by_id("share", viewer, None)
+    assert imported[-1].folder_id == "viewer-folder"
 
 
 @pytest.mark.asyncio
@@ -127,19 +339,12 @@ async def test_folder_list_reads_only_physical_root_without_importing_legacy_fil
     scope = agent_files._workspace_scope(f.user, None, chat_id="new")
     listing = await agent_files.list_workspace_directory(request(), f.user, ".", scope)
     assert calls == [f.root]
-    assert {entry["name"] for entry in listing["entries"]} == {"same.md", "same (1).md", ".env", ".git", "Conversation files"}
+    # Only the folder's physical files; no synthetic "Conversation files" entry.
+    assert {entry["name"] for entry in listing["entries"]} == {"same.md", "same (1).md", ".env", ".git"}
     assert next(entry for entry in listing["entries"] if entry["name"] == "same.md")["absolute_path"] == f.root + "/same.md"
-    conversations = await agent_files.list_workspace_directory(request(), f.user, ".conversation-files", scope)
-    assert {entry["name"] for entry in conversations["entries"]} == {"Title old", "Title second"}
-    assert all(entry["read_only"] and not entry["metered"] for entry in conversations["entries"])
-    old_files = await agent_files.list_workspace_directory(request(), f.user, ".conversation-files/old", scope)
-    assert [entry["name"] for entry in old_files["entries"]] == ["same.md", "same (1).md", ".env", ".git"]
-    assert old_files["entries"][0]["path"] == ".conversation-files/old/same.md"
-    assert old_files["entries"][0]["absolute_path"] == f.roots["old"] + "/same.md"
-    assert calls == [f.root, f.roots["old"]]
+    assert not any(entry.get("read_only") for entry in listing["entries"])
+    assert calls == [f.root]
     f.prepare.assert_not_called()
-    with pytest.raises(HTTPException):
-        agent_files._mutable_workspace_path(scope, ".conversation-files/old")
 
 
 @pytest.mark.asyncio
@@ -202,7 +407,7 @@ async def test_native_post_list_is_bodyless_get_and_uses_native_file_kind(folder
     assert response["ok"] is True
     entries = response["value"]["entries"]
     assert next(item for item in entries if item["name"] == "same.md")["type"] == "file"
-    assert {item["name"] for item in entries} == {"same.md", "Conversation files"}
+    assert {item["name"] for item in entries} == {"same.md"}
     path = retained.workspace_root + "/.folder-files/nested"
     child = result(await asyncio.wait_for(dsh_web._proxy_http(
         native_request(path), "api/workspaceFiles/list", f.user, context=retained), 1))
@@ -237,52 +442,6 @@ async def test_personal_directory_batch_falls_back_to_bodyless_get(folder_databa
 
 
 @pytest.mark.asyncio
-async def test_retained_native_context_withdraws_a_removed_source_before_executor_read(folder_database, monkeypatch):
-    f = folder_database
-    retained = context(f, "new")
-    virtual = retained.workspace_root + "/.folder-files/.conversation-files/old/same.md"
-    scope = agent_files.shared_folder_workspace_scope(f.user, "new")
-    assert dsh_web._folder_resource_path(retained, f.user, scope, virtual).path == f.roots["old"] + "/same.md"
-    with f.db() as db:
-        db.query(Chat).filter(Chat.id == "old").update({Chat.folder_id: None})
-        db.commit()
-    read = AsyncMock()
-    monkeypatch.setattr(dsh_web, "_open_scoped_workspace_download", read)
-    response = result(await dsh_web._proxy_workspace_resource(request(), f.user, retained, envelope("stat", virtual)))
-    assert response["ok"] is False
-    assert response["error"]["code"] == "workspace-file/outside-workspace"
-    read.assert_not_awaited()
-    f.prepare.assert_not_called()
-    assert retained.chat.folder_id == "work"
-    with f.db() as db:
-        assert db.query(AgentSession.context_state).filter(AgentSession.chat_id == "old").scalar()["workspace_root"] == f.roots["old"]
-
-
-@pytest.mark.asyncio
-async def test_native_preview_uses_collision_renamed_canonical_file(folder_database, monkeypatch):
-    f = folder_database
-    retained = context(f, "new")
-    upstream = SimpleNamespace(status=200, headers={"content-length": "10", "etag": '"version"'}, release=Mock())
-    read = AsyncMock(return_value=upstream)
-    monkeypatch.setattr(dsh_web, "_open_scoped_workspace_download", read)
-    canonical = f.root + "/same (1).md"
-
-    async def resolve(proxied, _owner, method):
-        assert method == "files/import/resolve" and proxied.method == "GET"
-        assert dict(proxied.query_params) == {"root": f.root, "path": f.roots["old"] + "/same.md"}
-        return {"path": canonical, "imported": True}, 200
-
-    monkeypatch.setattr(agent_files, "_proxy_json", resolve)
-    virtual = retained.workspace_root + "/.folder-files/.conversation-files/old/same.md"
-    response = result(await dsh_web._proxy_workspace_resource(request(), f.user, retained, envelope("stat", virtual)))
-    assert response["ok"] is True
-    assert read.call_args.args[3] == canonical
-    assert read.call_args.kwargs["workspace_root"] == f.root
-    assert response["value"]["absolutePath"] == canonical
-    upstream.release.assert_called_once()
-
-
-@pytest.mark.asyncio
 async def test_executor_root_validation_refuses_symlink_redirect(monkeypatch):
     root = "/home/user/workspace/.folders/work"
     resolve = AsyncMock(return_value="/home/user/workspace/.folders/other")
@@ -294,8 +453,7 @@ async def test_executor_root_validation_refuses_symlink_redirect(monkeypatch):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("unsupported", [404, 405])
-async def test_official_native_remote_preserves_old_reference_until_executor_upgrade(folder_database, monkeypatch, unsupported):
+async def test_member_history_link_opens_a_file_after_its_move_into_the_folder(folder_database, monkeypatch):
     f = folder_database
     retained = context(f, "new")
     original = f.roots["old"] + "/same.md"
@@ -305,40 +463,27 @@ async def test_official_native_remote_preserves_old_reference_until_executor_upg
     async def receive():
         return {"type": "http.request", "body": incoming, "more_body": False}
 
-    carrier = Request({"type": "http", "method": "POST", "path": "/api/workspaceFiles/stat",
-        "query_string": b"", "headers": []}, receive)
+    def carrier():
+        return Request({"type": "http", "method": "POST", "path": "/api/workspaceFiles/stat",
+            "query_string": b"", "headers": []}, receive)
+
     upstream = SimpleNamespace(status=200, headers={"content-length": "10", "etag": '"version"'}, release=Mock())
     opening = AsyncMock(return_value=upstream)
     monkeypatch.setattr(dsh_web, "_open_scoped_workspace_download", opening)
-
-    async def resolve(proxied, _owner, method):
-        assert method == "files/import/resolve" and proxied.query_params["path"] == original
-        raise HTTPException(unsupported, "Older executor has no import receipts")
-
-    monkeypatch.setattr(agent_files, "_proxy_json", resolve)
-    response = result(await dsh_web._proxy_http(carrier, "api/workspaceFiles/stat", f.user, context=retained))
-    assert response["ok"] is True
-    assert response["value"]["absolutePath"] == original
-    assert opening.call_args.args[3] == original
-    assert opening.call_args.kwargs["workspace_root"] == f.roots["old"]
-
-
-@pytest.mark.asyncio
-async def test_original_reference_watch_open_is_narrowly_translated_then_withdrawn(folder_database):
-    f = folder_database
-    retained = context(f, "new")
-    frame = {"type": "open", "streamId": "watch", "endpoint": "workspaceFiles/changes",
-        "payload": {"args": {"workspaceFileScopeId": "native-new", "path": f.roots["old"] + "/same.md"}}}
-    streams = ScopedStreams(lambda session: session == "native-new", retained.workspace_root)
-    assert streams.admit(frame) is False
-    permitted = await dsh_web._scope_workspace_watch_frame(f.user, retained, frame)
-    assert permitted["payload"]["args"]["path"] == retained.workspace_root + "/.folder-files/.conversation-files/old/same.md"
-    assert streams.admit(permitted) is True
+    # Another chat's private directory is not part of this chat's folder view.
+    refused = result(await dsh_web._proxy_http(carrier(), "api/workspaceFiles/stat", f.user, context=retained))
+    assert refused["ok"] is False
+    opening.assert_not_awaited()
     with f.db() as db:
-        db.query(Chat).filter(Chat.id == "old").update({Chat.folder_id: None})
+        session = db.query(AgentSession).filter_by(chat_id="old").one()
+        session.context_state = {**session.context_state, "workspace_moves": [
+            {"from": original, "to": f.root + "/same (2).md", "root": f.root}]}
         db.commit()
-    assert await dsh_web._scope_workspace_watch_frame(f.user, retained, frame) is None
-    assert retained.workspace_root == f.root
+    # Once the file moved into the shared root, a copied link opens it there.
+    response = result(await dsh_web._proxy_http(carrier(), "api/workspaceFiles/stat", f.user, context=retained))
+    assert response["ok"] is True
+    assert opening.call_args.args[3] == f.root + "/same (2).md"
+    assert opening.call_args.kwargs["workspace_root"] == f.root
 
 
 @pytest.mark.asyncio
@@ -350,7 +495,8 @@ async def test_unmaterialized_folder_draft_sees_existing_sources_without_creatin
             context_state={"workspace_root": f.root, "workspace_folder_id": "work"}))
     scope = await dsh_web._current_folder_file_scope(f.user, draft)
     assert scope.root == f.root
-    assert {source.chat_id for source in scope.sources} == {"old", "second"}
+    # A draft has no earlier roots of its own.
+    assert scope.history_roots == ()
     with f.db() as db:
         assert db.query(Chat).filter(Chat.id == draft_id).first() is None
     with f.db() as db:
@@ -496,11 +642,8 @@ def test_chat_move_updates_only_folder_metadata_atomically_and_preserves_native_
 async def test_prepare_creates_folder_root_without_copying_conversation_files(folder_database, monkeypatch):
     f = folder_database
     scope = agent_files._workspace_scope(f.user, None, folder_id="work")
-    scope = agent_files.WorkspaceScope(scope.user_id, None, None, scope.root, scope.folder_id,
-        (*scope.sources,
-         agent_files.WorkspaceFileSource("previous", "Previous folder", "/home/user/workspace/.folders/previous", shared=True),
-         agent_files.WorkspaceFileSource("project", "Previous project", "/home/user/workspace/.projects/3"),
-         agent_files.WorkspaceFileSource("general", "Unrelated root", "/home/user/workspace/general")))
+    scope = agent_files.WorkspaceScope(scope.user_id, None, None, scope.root, scope.folder_id, history_roots=(
+        "/home/user/workspace/.folders/previous", "/home/user/workspace/.projects/3", f.roots["old"]))
     ready = AsyncMock()
     monkeypatch.setattr(agent_files, "_ensure_workspace_root", ready)
     proxy = AsyncMock(side_effect=AssertionError("conversation files must stay in their private workspaces"))
@@ -523,43 +666,23 @@ async def test_prepare_surfaces_folder_root_creation_failure(folder_database, mo
     assert error.value.status_code == unsupported
 
 
-def test_previous_workspace_roots_are_deduplicated_validated_and_mark_shared(folder_database):
-    f = folder_database
-    historical = "/home/user/workspace/.folders/previous"
-    private = conversation_workspace_path(None, f.user.id, "branch-source")
-    with f.db() as db:
-        session = db.query(AgentSession).filter(AgentSession.chat_id == "old").one()
-        session.context_state = {**session.context_state, "workspace_roots": [
-            historical, private, f.roots["old"], f.root, "../../outside", None, 4]}
-        duplicate = db.query(AgentSession).filter(AgentSession.chat_id == "second").one()
-        duplicate.context_state = {**duplicate.context_state, "workspace_roots": [historical, private]}
-        db.commit()
-    scope = agent_files._workspace_scope(f.user, None, folder_id="work")
-    sources = {source.root: source for source in scope.sources}
-    assert set(sources) == {f.roots["old"], f.roots["second"], historical, private}
-    assert sources[historical].shared is True and sources[private].shared is False
-    assert sources[historical].chat_id.startswith("legacy-")
-
-
 @pytest.mark.asyncio
-async def test_legacy_rest_stat_follows_collision_renamed_canonical_file(folder_database, monkeypatch):
+async def test_rest_stat_reads_only_the_folder_root_without_a_virtual_conversation_directory(folder_database, monkeypatch):
     f = folder_database
     calls = []
 
     async def proxy(proxied, _owner, method):
-        calls.append(method)
-        if method == "files/import/resolve":
-            assert proxied.query_params["path"] == f.roots["old"] + "/same.md"
-            return {"path": f.root + "/same (1).md", "imported": True}, 200
-        assert method == "files/list" and proxied.query_params["directory"] == f.root
-        return {"entries": [{"name": "same (1).md", "type": "file", "size": 10}]}, 200
+        calls.append((method, proxied.query_params.get("directory")))
+        return {"entries": [{"name": "same.md", "type": "file", "size": 10}]}, 200
 
     monkeypatch.setattr(agent_files, "_proxy_json", proxy)
     monkeypatch.setattr(agent_files, "_stored_file_sources", lambda *_args: {})
     entry = await agent_files.stat_workspace_file(request(), ".conversation-files/old/same.md",
         project_id=None, user=f.user, folder_id="work")
-    assert entry["name"] == "same (1).md" and entry["absolute_path"] == f.root + "/same (1).md"
-    assert calls == ["files/import/resolve", "files/list"]
+    # The former virtual name is an ordinary path inside the folder root now.
+    assert calls == [("files/list", f.root + "/.conversation-files/old")]
+    assert entry["absolute_path"] == f.root + "/.conversation-files/old/same.md"
+    assert ".conversation-files" not in agent_files.PRIVATE_WORKSPACE_DIRECTORIES
 
 
 @pytest.mark.asyncio
@@ -595,7 +718,7 @@ async def test_folder_mentions_list_canonical_files_with_native_file_kind(folder
 
 
 @pytest.mark.asyncio
-async def test_folder_mentions_search_shared_and_private_conversation_roots(folder_database, monkeypatch):
+async def test_folder_mentions_search_only_the_shared_folder_root(folder_database, monkeypatch):
     f = folder_database
     retained = context(f, "old")
     scope = agent_files._workspace_scope(f.user, None, folder_id="work")
@@ -618,11 +741,10 @@ async def test_folder_mentions_search_shared_and_private_conversation_roots(fold
     monkeypatch.setattr(dsh_web, "_executor_workspace_read_with_route_retry", retry)
     response = result(await dsh_web._shared_folder_file_references(request(), f.user, retained,
         {"rpcId": "mentions"}, scope, ".", "", "", False, False))
-    assert set(searched) == {f.root, f.roots["old"], f.roots["second"]}
+    # Member chats' private directories are not folder files.
+    assert searched == [f.root]
     assert response["value"] == [{"path": f.root + "/" + path, "kind": "file", "label": path}
-        for path in ["same.md", ".env", ".git/config"]] + [
-            {"path": f.roots["old"] + "/not-shared.md", "kind": "file", "label": "Title old/not-shared.md"},
-        ]
+        for path in ["same.md", ".env", ".git/config"]]
     assert f.prepare.await_count == 1
 
 
@@ -711,9 +833,7 @@ async def test_folder_mentions_hide_internal_paths_when_the_address_still_resolv
 ):
     f = folder_database
     scope = agent_files.shared_folder_workspace_scope(f.user, chat_id)
-    member = scope.sources[0].root
-    results = {scope.root: [{"path": f"{scope.root}/notes.md", "type": "file"}],
-        member: [{"path": f"{member}/notes-old.md", "type": "file"}]}
+    results = {scope.root: [{"path": f"{scope.root}/notes.md", "type": "file"}]}
 
     async def read(_request, _user, _context, _target, call):
         return call(None)
@@ -733,10 +853,7 @@ async def test_folder_mentions_hide_internal_paths_when_the_address_still_resolv
     assert paths[0] == (shared_path or f"{scope.root}/notes.md")
     # Absolute addresses carry the name Files shows instead of the internal path.
     assert values[0].get("label") == (None if shared_path else "notes.md")
-    # Another chat's private files keep their resolvable absolute address.
-    member_item = next(item for item in values if item["path"] == f"{member}/notes-old.md")
-    assert member_item["label"] == f"{scope.sources[0].title}/notes-old.md"
-    assert "/home/user" not in member_item["label"]
+    assert len(values) == 1
 
 
 @pytest.mark.asyncio

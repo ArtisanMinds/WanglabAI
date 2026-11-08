@@ -33,11 +33,13 @@ import type { Translate } from '@deepseek-ai/dsh-client-ui-slots'
 import type { ComposerBarProps } from '../contract/slots.ts'
 import { DraftEditor } from '../input/editor/DraftEditor.tsx'
 import {
-  focusDraftEditor, installDraftFilePicker, installDraftKeymap, installDraftWheel,
+  focusDraftEditor, installDraftFilePicker, installDraftKeyboardDismissal, installDraftKeymap, installDraftWheel,
+  isMobileComposerDevice,
   keepDraftFocus, revealDraftSelection,
 } from '../input/editor/view-binding.ts'
 import { resolveSubmitMode } from '../input/submission-policy.ts'
 import { attachmentErrorText, imageSizeText } from '../image-labels.ts'
+import { isImageMediaType } from '../service.ts'
 import { ContextMeter } from './ContextMeter.tsx'
 import { observeControlRow } from './control-row-layout.ts'
 import css from './InputBar.module.css'
@@ -185,13 +187,14 @@ export const InputBar = memo(function InputBar({
     revealDraftSelection(scrollRef)
   }
 
-  // Unlock (mount / session switch) returns focus to the box, and owns the
-  // reveal that comes with it. Lexical's focus() suppresses the browser's
+  // Unlock (mount / session switch) returns focus to the box on desktop, and
+  // owns the reveal that comes with it. Phones and tablets require an explicit
+  // tap: automatic focus would open the on-screen keyboard over the transcript. Lexical's focus() suppresses the browser's
   // scroll walk (preventScroll inside), so the reveal in our own scrollport
   // is ours to perform — switching to a longer draft otherwise leaves the
   // caret (restored at the draft's end) off screen.
   useEffect(() => {
-    if (locked || editor === null) return
+    if (locked || editor === null || isMobileComposerDevice()) return
     focusDraftEditor(editor, revealSelection)
   }, [locked, sessionId, editor])
 
@@ -223,8 +226,13 @@ export const InputBar = memo(function InputBar({
   // The host enforces the same image limits at submit for callers that bypass
   // this composer.
   const intakeFiles = useCallback((files: readonly File[], directories?: ReadonlySet<File>): void => {
-    if (subagent !== null || addFiles === undefined || files.length === 0) return
+    if (locked || machineBusy || (subagent !== null && !continuable) || addFiles === undefined || files.length === 0) return
     const rejected = ((): string | null => {
+      // Child prompts support images, but not generic file receipts or folder
+      // drops. Refuse a mixed batch as a whole before intake.
+      if (continuable && files.some(file => directories?.has(file) || !isImageMediaType(file.type))) {
+        return t('image.unsupportedType')
+      }
       if (!embedded && imageLimits !== undefined) {
         const mediaTypes = imageLimits.mediaTypes as readonly string[]
         const images = files.filter(file => mediaTypes.includes(file.type))
@@ -244,9 +252,11 @@ export const InputBar = memo(function InputBar({
       return addFiles(files, directories)
     })()
     if (rejected !== null) showToast(rejected)
-  }, [subagent, addFiles, attachments, imageLimits, embedded, showToast, t])
+  }, [locked, machineBusy, subagent, continuable, addFiles, attachments, imageLimits, embedded, showToast, t])
 
-  const canAcceptDrop = subagent === null && !locked && !machineBusy && addFiles !== undefined
+  const canAcceptDrop = (subagent === null || continuable) && !locked && !machineBusy && addFiles !== undefined
+  // A continuable child accepts pasted and dropped images; its file and folder
+  // pickers stay closed because child prompts cannot carry file receipts.
 
   const [uploadMenuOpen, setUploadMenuOpen] = useState(false)
   const folderInputRef = useRef<HTMLInputElement>(null)
@@ -280,12 +290,34 @@ export const InputBar = memo(function InputBar({
     return installDraftKeymap(editor, keyboard, gate)
   }, [editor, keyboard])
 
+  useEffect(() => {
+    if (editor === null) return
+    return installDraftKeyboardDismissal(editor)
+  }, [editor])
+
   // Button presses steal focus from the editor; suppress at mousedown so
   // typing continues seamlessly. Lexical's focus() carries preventScroll and
   // restores the previous selection, so no reveal is needed: the caret has
   // not moved, and the next keystroke gets the browser's native one.
   const keepFocus = (e: MouseEvent<HTMLButtonElement>): void => {
     keepDraftFocus(e, editor)
+  }
+
+  // A press on the card's blank padding keeps the caret and selection: the
+  // browser would otherwise blur the editor. Controls, the editor's own
+  // scrollport, and slot overlays keep their native focus behavior.
+  const onCardMouseDown = (e: MouseEvent<HTMLDivElement>): void => {
+    if (!editable || editor === null || e.button !== 0 || e.defaultPrevented) return
+    const target = e.target
+    if (!(target instanceof Element) || !e.currentTarget.contains(target)) return
+    if (target.closest('[data-composer-overlay]') !== null) return
+    if (scrollRef.current?.contains(target)) return
+    const control = target.closest('button, a, input, select, textarea, [role="button"], [contenteditable], [tabindex]')
+    if (control !== null && e.currentTarget.contains(control)) return
+    e.preventDefault()
+    // Native caret moves can precede Lexical's selectionchange listener, so a
+    // focused editor is left alone rather than restoring an older selection.
+    if (document.activeElement !== editor.getRootElement()) focusDraftEditor(editor, revealSelection)
   }
 
   // The no-session Workspace trigger: the resident editable div acts as the
@@ -390,6 +422,7 @@ export const InputBar = memo(function InputBar({
           }
         }}
         onClick={workspaceTrigger ? onRequestWorkspace : undefined}
+        onMouseDown={onCardMouseDown}
         onPointerDown={workspaceTrigger ? (e) => { e.stopPropagation() } : undefined}
       >
         <div className={css.expandControls} data-composer-expand-controls>
@@ -422,7 +455,7 @@ export const InputBar = memo(function InputBar({
           </Tooltip>
         </div>
         {sessionId !== undefined && (
-          <div className={css.overlayAnchor}>{renderSlot('conversation.input.overlay', {})}</div>
+          <div className={css.overlayAnchor} data-composer-overlay>{renderSlot('conversation.input.overlay', {})}</div>
         )}
         {accessory !== undefined && <div className={css.accessory}>{accessory}</div>}
         {renderSlot('conversation.input.attachments', {
@@ -474,7 +507,7 @@ export const InputBar = memo(function InputBar({
             <Menu open={uploadMenuOpen} onClose={() => { setUploadMenuOpen(false) }} side="top" portal anchor={
             <Tooltip label={t('input.attachments')} side="top" delayMs={500}>
               <button type="button" className={css.add} aria-label={t('input.attachments')}
-                disabled={!canAcceptDrop} aria-expanded={uploadMenuOpen} aria-haspopup="menu"
+                disabled={!canAcceptDrop || subagent !== null} aria-expanded={uploadMenuOpen} aria-haspopup="menu"
                 onMouseDown={keepFocus} onClick={() => { setUploadMenuOpen(value => !value) }}>
                 <IconPaperclipOutlineRegular />
               </button>
@@ -489,7 +522,7 @@ export const InputBar = memo(function InputBar({
                   else fileInputRef.current?.click()
                 }
               }} />
-            <input ref={folderInputRef} type="file" multiple hidden {...{ webkitdirectory: '' }} disabled={!canAcceptDrop} onChange={onPickFiles} />
+            <input ref={folderInputRef} type="file" multiple hidden {...{ webkitdirectory: '' }} disabled={!canAcceptDrop || subagent !== null} onChange={onPickFiles} />
             <input
               ref={fileInputRef}
               type="file"

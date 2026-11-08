@@ -164,7 +164,7 @@ async def test_two_accounts_concurrent_run_and_flash_routes_remain_isolated(monk
     monkeypatch.setattr(harness_runtime.Users, "get_user_by_id", users.get)
     child_model = _model(provider="deepseek", protocol="openai-completions")
     child_model.update(id="Managed Flash", catalogModelId="deepseek-v4-flash")
-    monkeypatch.setattr(harness_runtime, "authorized_flash_child_model", lambda *_: (child_model["id"], child_model))
+    monkeypatch.setattr(harness_runtime, "authorized_subagent_child_models", lambda *_: [("deepseek-flash", child_model["id"], child_model)])
     profiles, bindings = {}, {}
 
     async def rpc(method, payload, **_):
@@ -199,7 +199,7 @@ async def test_run_reads_newly_saved_preference_instead_of_stale_user_snapshot(m
     stale = _user("account", imageCompression=True, imageCompressionSize=640)
     saved = _user("account", imageCompression=False, imageCompressionSize=320)
     monkeypatch.setattr(harness_runtime.Users, "get_user_by_id", lambda _: saved)
-    monkeypatch.setattr(harness_runtime, "authorized_flash_child_model", lambda *_: None)
+    monkeypatch.setattr(harness_runtime, "authorized_subagent_child_models", lambda *_: [])
     client = SimpleNamespace(rpc=AsyncMock(return_value={}))
     executor = _executor(stale, client, run_id="latest-setting-run")
     await executor._configure_provider("fixture-token")
@@ -214,7 +214,7 @@ async def test_run_reads_newly_saved_preference_instead_of_stale_user_snapshot(m
 async def test_native_prompt_binds_account_route_before_sending_original_upload(monkeypatch, size):
     user = _user(imageCompressionSize={"width": size, "height": size})
     monkeypatch.setattr(harness_runtime.Users, "get_user_by_id", lambda _: user)
-    monkeypatch.setattr(harness_runtime, "authorized_flash_child_model", lambda *_: None)
+    monkeypatch.setattr(harness_runtime, "authorized_subagent_child_models", lambda *_: [])
     monkeypatch.setattr(harness_runtime, "get_event_emitter", lambda *_a, **_k: None)
     monkeypatch.setattr(harness_runtime, "_schedule_openwebui_title_task", Mock())
     monkeypatch.setattr(harness_runtime.Chats, "touch_chat_by_id_and_user_id", Mock())
@@ -268,7 +268,7 @@ async def test_native_prompt_binds_account_route_before_sending_original_upload(
 async def test_manual_compaction_and_next_prompt_bind_fresh_account_image_routes(monkeypatch, size):
     user = _user(imageCompression=size is not None, imageCompressionSize=size or 480)
     monkeypatch.setattr(harness_runtime.Users, "get_user_by_id", lambda _: user)
-    monkeypatch.setattr(harness_runtime, "authorized_flash_child_model", lambda *_: None)
+    monkeypatch.setattr(harness_runtime, "authorized_subagent_child_models", lambda *_: [])
     monkeypatch.setattr(harness_runtime, "get_event_emitter", lambda *_a, **_k: None)
     monkeypatch.setattr(harness_runtime.Agents, "get_event_by_dedupe_key", Mock(return_value=None))
     monkeypatch.setattr(harness_runtime, "_schedule_openwebui_title_task", Mock())
@@ -359,7 +359,7 @@ async def test_compressed_conversation_generation_tool_keeps_original_reference_
     conversation = _model()
     reading_user = _user(imageCompression=True, imageCompressionSize={"width": size, "height": size})
     assert harness_runtime._dsh_profile_overrides(conversation, user=reading_user)[0]["requestImagePixelBudget"] == size * size
-    generated_model = {"id": "gpt-image-2.5-flare", "is_image_model": True}
+    generated_model = {"id": "gpt-image-2.6-flare", "is_image_model": True}
     request = Request({
         "type": "http", "method": "POST", "scheme": "http", "headers": [],
         "server": ("testserver", 80), "path": "/tools/execute", "query_string": b"",
@@ -381,6 +381,7 @@ async def test_compressed_conversation_generation_tool_keeps_original_reference_
     upload = Mock(return_value=SimpleNamespace(id="generated-fixture", filename="output.png"))
     monkeypatch.setattr(middleware, "get_image_base64_from_url", loader)
     monkeypatch.setattr(agents, "_resolve_authorized_relay_model", AsyncMock(return_value=(generated_model["id"], generated_model)))
+    monkeypatch.setattr(dsh_web, "_authorized_model_catalog", lambda *_: {generated_model["id"]: generated_model})
     monkeypatch.setattr(agents, "BYPASS_MODEL_ACCESS_CONTROL", True)
     monkeypatch.setattr(agents, "ensure_sufficient_credit", Mock())
     monkeypatch.setattr(agents.Files, "get_file_by_id_and_user_id", Mock(return_value=SimpleNamespace(meta={"content_type": "image/png"})))

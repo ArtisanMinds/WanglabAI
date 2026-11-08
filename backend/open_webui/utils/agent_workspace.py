@@ -96,10 +96,122 @@ def conversation_execution_root(
             state = None
     state = state if isinstance(state, dict) else {}
     if state.get("workspace_folder_selected") is True and not state.get("workspace_folder_id"):
+        if state.get("workspace_private_root"):
+            return normalize_workspace_root(state["workspace_private_root"])
         return conversation_workspace_path(None, user_id, chat_id)
     return conversation_workspace_path(
         project_id, user_id, chat_id, workspace_root=state.get("workspace_root")
     )
+
+
+def conversation_private_workspace_root(user_id: str, chat_id: str, state: object) -> str:
+    """Locate only this conversation's files, excluding shared folder data.
+
+    Old native sessions may retain a folder cwd after moving or branching.
+    That cwd is an address alias, never the source of a private file copy.
+    """
+    state = state if isinstance(state, dict) else {}
+    prefix = f"{AGENT_WORKSPACE_ROOT}/{AGENT_CONVERSATION_WORKSPACE_DIRECTORY}/"
+    private = state.get("workspace_private_root")
+    if private:
+        root = normalize_workspace_root(private)
+        if root.startswith(prefix):
+            return root
+    if state.get("workspace_folder_selected") is True and not state.get("workspace_folder_id"):
+        return conversation_workspace_path(None, user_id, chat_id)
+    native = state.get("workspace_root")
+    if isinstance(native, str) and native.startswith(prefix):
+        return normalize_workspace_root(native)
+    return conversation_workspace_path(None, user_id, chat_id)
+
+
+WORKSPACE_MOVES_KEY = "workspace_moves"
+
+
+def _json_value(value: object) -> object:
+    if isinstance(value, str):
+        try:
+            return json.loads(value)
+        except ValueError:
+            return None
+    return value
+
+
+def workspace_move_entries(value: object) -> tuple[tuple[str, str, str], ...]:
+    """Return valid ``(from, to, root)`` records of files moved out of a chat dir.
+
+    ``value`` is a session state or its ``workspace_moves`` list. Invalid
+    records are skipped so one stale entry cannot break history links.
+    """
+    value = _json_value(value)
+    if isinstance(value, dict):
+        value = _json_value(value.get(WORKSPACE_MOVES_KEY))
+    entries = []
+    for item in value if isinstance(value, list) else []:
+        if not isinstance(item, dict):
+            continue
+        try:
+            source = normalize_workspace_root(item.get("from"))
+            target = normalize_workspace_root(item.get("to"))
+            root = normalize_workspace_root(item.get("root"))
+        except ValueError:
+            continue
+        if target != root and target.startswith(f"{root}/"):
+            entries.append((source, target, root))
+    return tuple(entries)
+
+
+def translate_moved_path(path: object, moves) -> tuple[str, str] | None:
+    """Map a path under a moved entry to ``(new path, new root)``, or ``None``."""
+    if not isinstance(path, str) or not path.startswith("/"):
+        return None
+    candidate = posixpath.normpath(path)
+    match = None
+    for source, target, root in moves:
+        if (candidate == source or candidate.startswith(f"{source}/")) and (
+            match is None or len(source) > len(match[0])
+        ):
+            match = (source, target, root)
+    if match is None:
+        return None
+    source, target, root = match
+    return target + candidate[len(source):], root
+
+
+def conversation_history_roots(state: object, *, exclude=()) -> tuple[str, ...]:
+    """List the roots a chat ran in before, readable only for history links."""
+    state = _json_value(state)
+    state = state if isinstance(state, dict) else {}
+    previous = _json_value(state.get("workspace_roots"))
+    candidates = [
+        state.get("workspace_private_root"),
+        state.get("workspace_root"),
+        *(previous if isinstance(previous, list) else []),
+        *(root for _source, _target, root in workspace_move_entries(state)),
+    ]
+    excluded = {posixpath.normpath(root) for root in exclude if isinstance(root, str)}
+    roots = []
+    for candidate in candidates:
+        try:
+            root = normalize_workspace_root(candidate)
+        except ValueError:
+            continue
+        if root not in excluded and root not in roots:
+            roots.append(root)
+    return tuple(roots)
+
+
+def unique_entry_name(name: str, taken) -> str:
+    """Return ``name`` or ``name (2)``, ``name (3)``…, keeping the extension."""
+    if name not in taken:
+        return name
+    stem, extension = posixpath.splitext(name)
+    if not stem:
+        stem, extension = name, ""
+    index = 2
+    while f"{stem} ({index}){extension}" in taken:
+        index += 1
+    return f"{stem} ({index}){extension}"
 
 
 def agent_terminal_base_url(connection: dict) -> str:

@@ -56,12 +56,15 @@ def test_policy_match_rejects_lower_or_shared_limits():
 def test_expected_agent_policy_enables_idle_reaping():
     policy = agent_terminal.expected_agent_policy()
 
-    assert policy["idle_timeout_minutes"] == 30
+    # OpenWebUI owns the executor lifetime; it outlives the 15-minute DSH session.
+    assert policy["idle_timeout_minutes"] == agent_terminal.AGENT_TERMINAL_IDLE_TIMEOUT_MINUTES == 30
     assert "DSH_HOME" not in policy["env"]
     assert "DSH_PERMISSION_MODE" not in policy["env"]
     assert policy["env"]["AGENT_MAX_CONCURRENT_JOBS_PER_USER"] == "4"
     assert policy["env"]["OPEN_TERMINAL_MAX_SESSIONS"] == "4"
-    assert policy["env"]["AGENT_EXECUTOR_MAX_TERMINALS"] == "4"
+    # Executor limits backstop runs/user x jobs/session instead of re-gating.
+    for key in ("AGENT_EXECUTOR_MAX_TERMINALS", "AGENT_EXECUTOR_MAX_PROCESSES", "OPEN_TERMINAL_MAX_PROCESSES"):
+        assert policy["env"][key] == "16"
 
 
 def test_agent_terminal_connection_prefers_configured_authorized_policy(monkeypatch):

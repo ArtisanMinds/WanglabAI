@@ -315,12 +315,11 @@ describe.skipIf(MODE === 'record')('web e2e: file and session references through
     await expect.poll(() => chip.locator('svg').count()).toBe(1)
     await expect.poll(() => input.textContent()).toBe('folderx/ ')
 
-    // Tab drills: the literal descent text stays editable and the open menu
-    // lists the folder's children.
+    // Browsing leaves the draft unchanged while the menu lists children.
     await replaceReferenceQuery(page, input, '@folderx')
     await menu.getByRole('option', { name: /^folderx\// }).waitFor()
     await page.keyboard.press('Tab')
-    await expect.poll(() => input.textContent()).toBe('@folderx/')
+    await expect.poll(() => input.textContent()).toBe('@folderx')
     await menu.getByRole('option', { name: /child\.txt/ }).waitFor()
 
     // The row chevron drills the same way by pointer, header included: a
@@ -329,7 +328,7 @@ describe.skipIf(MODE === 'record')('web e2e: file and session references through
     const row = menu.getByRole('option', { name: /^folderx\// })
     await row.waitFor()
     await row.getByRole('button', { name: 'Browse folder' }).click()
-    await expect.poll(() => input.textContent()).toBe('@folderx/')
+    await expect.poll(() => input.textContent()).toBe('@folderx')
     await menu.getByRole('option', { name: /child\.txt/ }).waitFor()
     await expect.poll(() => page.getByRole('navigation', { name: 'Folder navigation' })
       .getByRole('button').allTextContents()).toEqual(['Workspace', 'folderx'])
@@ -375,23 +374,49 @@ describe.skipIf(MODE === 'record')('web e2e: file and session references through
     const nested = menu.getByRole('option', { name: /^nested\// })
     await nested.waitFor()
     await nested.getByRole('button', { name: 'Browse folder' }).click()
-    await expect.poll(() => input.textContent()).toBe('@folderx/nested/')
+    await expect.poll(() => input.textContent()).toBe('@folderx/nested')
     await expect.poll(() => crumbs.getByRole('button').allTextContents())
       .toEqual(['Workspace', 'folderx', 'nested'])
     await crumbs.getByRole('button', { name: 'folderx' }).click()
-    await expect.poll(() => input.textContent()).toBe('@folderx/')
+    await expect.poll(() => input.textContent()).toBe('@folderx/nested')
     await expect.poll(() => crumbs.getByRole('button').allTextContents())
       .toEqual(['Workspace', 'folderx'])
 
-    // Clicking the root crumb rewrites the token back to a bare trigger.
+    // Returning to the root also preserves the draft.
     await crumbs.getByRole('button', { name: 'Workspace' }).click()
-    await expect.poll(() => input.textContent()).toBe('@')
+    await expect.poll(() => input.textContent()).toBe('@folderx/nested')
     await expect.poll(() => crumbs.count()).toBe(0)
     await menu.getByRole('option', { name: /^folderx\// }).waitFor()
     await page.keyboard.press('Escape')
 
     expect(tripwire.pageErrors).toEqual([])
     expect(tripwire.warnings).toEqual([])
+  })
+
+  it('keeps the collapsed editor full width on desktop and mobile', async () => {
+    for (const width of [1280, 375]) {
+      await page.setViewportSize({ width, height: 900 })
+      const input = page.locator('[data-composer-input]').first()
+      await writeComposerDraft(page, input, 'Layout verification with enough text to wrap onto multiple lines. '.repeat(5))
+      const measure = () => input.evaluate(element => {
+        const card = element.closest('[class*="card"]')!
+        const control = card.querySelector('[data-composer-expand-controls]')!
+        const editor = element.getBoundingClientRect()
+        const outer = card.getBoundingClientRect()
+        const header = control.getBoundingClientRect()
+        return { width: editor.width, rightGap: outer.right - editor.right, headerBottom: header.bottom, textTop: element.closest("[data-input-scroll]")!.getBoundingClientRect().top }
+      })
+      const collapsed = await measure()
+      expect(collapsed.rightGap).toBeLessThan(25)
+      expect(collapsed.headerBottom).toBeLessThanOrEqual(collapsed.textTop + 1)
+      await page.getByRole('button', { name: 'Expand input', exact: true }).click()
+      const expanded = await measure()
+      expect(Math.abs(expanded.width - collapsed.width)).toBeLessThan(2)
+      expect(expanded.headerBottom).toBeLessThanOrEqual(expanded.textTop + 1)
+      await page.screenshot({ path: '/tmp/settings-composer-' + width + '.png' })
+      await page.getByRole('button', { name: 'Collapse input', exact: true }).click()
+    }
+    expect(tripwire.pageErrors).toEqual([])
   })
 
   it('renders the direct message while retaining the following recall only in the log', async () => {

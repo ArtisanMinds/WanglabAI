@@ -8,7 +8,7 @@ import type {
 } from '@deepseek-ai/dsh-attachment'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import type { UserMessage } from '@deepseek-ai/dsh-llm'
-import SessionStore, { SessionId } from '@deepseek-ai/dsh-session'
+import SessionStore, { Session, SessionId, SessionLogOffset, type SessionEvent } from '@deepseek-ai/dsh-session'
 import CommandRuntime from '@deepseek-ai/dsh-commands'
 import { createScope } from '@deepseek-ai/dsh-scope'
 import FileUploads from '@deepseek-ai/dsh-client-file-upload'
@@ -20,7 +20,7 @@ import type { SessionRequestId } from '../src/types.ts'
 
 const SESSION = SessionId('upload-session')
 
-async function uploadHarness(origin?: 'subagent', sessionId = SESSION): Promise<{
+async function uploadHarness(origin?: 'subagent', sessionId = SESSION, seed?: readonly SessionEvent[]): Promise<{
   ctx: Context
   controller: SessionCommandController
   uploads: FileUploads
@@ -38,7 +38,8 @@ async function uploadHarness(origin?: 'subagent', sessionId = SESSION): Promise<
   await ctx.plugin(AgentRegistry)
   await ctx.plugin(CommandRuntime)
   const session = ctx.sessions.create(sessionId, {
-    meta: { cwd: '/workspace', ...(origin === undefined ? {} : { origin }) },
+    ...(seed === undefined ? {} : { seed, inheritedEventCount: SessionLogOffset(seed.length) }),
+    meta: { cwd: '/workspace', ...(origin === undefined ? {} : { origin }), ...(seed === undefined ? {} : { isSeeded: true }) },
   })
   const inbox = createInboxStub()
   const followup = vi.fn()
@@ -370,6 +371,57 @@ describe('Session file uploads', () => {
     await controller.prompt(request)
     agent.inbox.append('next-turn', followup.mock.calls[0]?.[0] as UserMessage)
     await expect(controller.prompt(request)).resolves.toEqual({ accepted: true })
+    expect(followup).toHaveBeenCalledOnce()
+  })
+
+  it('does not reuse inherited acceptance when a copied message is reinserted in the child', async () => {
+    const source = { kind: 'user' as const, rpcId: 'req-1' as SessionRequestId }
+    const ancestor = Session.create(SessionId('ancestor'))
+    const message = createUserMessage({ content: [{ type: 'text', text: 'parent input' }], source })
+    ancestor.append('agent/inbox/spliced', { target: 'next-turn', start: 0, inserted: [message] })
+    ancestor.append('agent/inbox/spliced', { target: 'next-turn', start: 0, removedCount: 1, inserted: [] })
+    // oxlint-disable-next-line typescript/no-deprecated -- fixture copies the ancestor log as a fork seed.
+    const { controller, agent, followup } = await uploadHarness(undefined, SESSION, ancestor.snapshotEvents())
+    agent.session.append('agent/inbox/spliced', { target: 'next-step', start: 0, inserted: [message] })
+    agent.session.append('agent/inbox/spliced', { target: 'next-step', start: 0, removedCount: 1, inserted: [] })
+    await controller.prompt(promptRequest([{ type: 'text', text: 'child input' }]))
+    expect(followup).toHaveBeenCalledOnce()
+  })
+
+  it('recovers acceptance from an insertion already removed before the first retry lookup', async () => {
+    const { controller, agent, followup } = await uploadHarness()
+    const message = createUserMessage({
+      content: [{ type: 'text', text: 'accepted' }],
+      source: { kind: 'user', rpcId: 'req-1' as SessionRequestId },
+    })
+    agent.session.append('agent/inbox/spliced', { target: 'next-turn', start: 0, inserted: [message] })
+    agent.session.append('agent/inbox/spliced', { target: 'next-turn', start: 0, removedCount: 1, inserted: [] })
+    await expect(controller.prompt(promptRequest([{ type: 'text', text: 'retry' }]))).resolves.toEqual({ accepted: true })
+    expect(followup).not.toHaveBeenCalled()
+  })
+
+  it('acknowledges acceptance when concurrent preparation fails after another call accepts', async () => {
+    const { ctx, controller, agent, followup } = await uploadHarness()
+    followup.mockImplementation((message: UserMessage) => {
+      agent.session.append('agent/inbox/spliced', { target: 'next-turn', start: 0, inserted: [message] })
+    })
+    const entered = Promise.withResolvers<undefined>()
+    const release = Promise.withResolvers<undefined>()
+    vi.spyOn(ctx.attachments, 'admitPromptContent').mockImplementationOnce(async () => {
+      entered.resolve(undefined)
+      await release.promise
+      throw new Error('preparation failed')
+    })
+    const request = promptRequest([{ type: 'text', text: 'once' }])
+    const prompting = controller.prompt(request)
+    onTestFinished(async () => {
+      release.resolve(undefined)
+      await Promise.allSettled([prompting])
+    })
+    await entered.promise
+    await expect(controller.prompt(request)).resolves.toEqual({ accepted: true })
+    release.resolve(undefined)
+    await expect(prompting).resolves.toEqual({ accepted: true })
     expect(followup).toHaveBeenCalledOnce()
   })
 

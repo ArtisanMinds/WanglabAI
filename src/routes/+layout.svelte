@@ -45,7 +45,16 @@
 	import { bestMatchingLanguage, removeDetails } from '$lib/utils';
 	import { setTextScale } from '$lib/utils/text-scale';
 	import { completionNotificationContent } from '$lib/utils/chatNotification';
-	import { applyChatActivity, applyChatTitle, applyChatUpdatedAt, reconcileChatStates, resetChatState } from '$lib/utils/chatState';
+	import {
+		applyChatActivity,
+		applyChatOutcome,
+		applyChatTitle,
+		applyChatUpdatedAt,
+		chatCompletionOutcome,
+		markChatSeen,
+		reconcileChatStates,
+		resetChatState
+	} from '$lib/utils/chatState';
 
 	import NotificationToast from '$lib/components/NotificationToast.svelte';
 	import AppSidebar from '$lib/components/app/AppSidebar.svelte';
@@ -184,6 +193,8 @@
 		titleOwnerId = $user?.id;
 		resetChatState();
 	}
+	// Opening a conversation clears its failed or unread sidebar mark.
+	$: markChatSeen($chatId);
 	const chatEventHandler = async (event) => {
 		const type = event?.data?.type ?? null;
 		const data = event?.data?.data ?? null;
@@ -202,12 +213,18 @@
 			if (event.chat_id !== $chatId) tags.set(await getAllTags(localStorage.token));
 			return;
 		}
+		if (type === 'chat:message:error') {
+			// DSH and middleware failures end with this event instead of a done completion.
+			applyChatOutcome(event.chat_id, 'failed');
+			return;
+		}
 		if (type !== 'chat:completion' || data?.done !== true) return;
 		reconcileChatStates([event.chat_id]);
+		const outcome = chatCompletionOutcome(data);
+		applyChatOutcome(event.chat_id, outcome);
 		if (!$isLastActiveTab) return;
-		const reason = data.finish_reason ?? data.choices?.[0]?.finish_reason;
-		if (reason === 'aborted' || reason === 'cancelled') return;
-		const failed = Boolean(data.error) || reason === 'error' || reason === 'blocked';
+		if (outcome === 'cancelled') return;
+		const failed = outcome === 'failed';
 		const conversationNotifications = $settings.chatNotifications ?? true;
 		if (!conversationNotifications) return;
 		const messageId = event.message_id || data.id;

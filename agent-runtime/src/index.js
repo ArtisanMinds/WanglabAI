@@ -65,22 +65,22 @@ const deferMaxMs = finiteInteger('AGENT_RUNTIME_DEFER_MAX_MS', 5_000, {
 	min: deferBaseMs,
 	max: 60_000
 });
-const userCpu = finiteNumber('AGENT_USER_CPU_CORES', 4, { min: 0.1, max: 1024 });
-const userMemory = finiteInteger('AGENT_USER_MEMORY_BYTES', 4 * 1024 ** 3, {
+const userCpu = finiteNumber('AGENT_USER_CPU_CORES', 16, { min: 0.1, max: 1024 });
+const userMemory = finiteInteger('AGENT_USER_MEMORY_BYTES', 32 * 1024 ** 3, {
 	min: 1,
 	max: Number.MAX_SAFE_INTEGER
 });
-const sharedCpu = finiteNumber('AGENT_SHARED_CPU_CORES', 16, {
+const sharedCpu = finiteNumber('AGENT_SHARED_CPU_CORES', 32, {
 	min: userCpu,
 	max: 4096
 });
-const sharedMemory = finiteInteger('AGENT_SHARED_MEMORY_BYTES', 32 * 1024 ** 3, {
+const sharedMemory = finiteInteger('AGENT_SHARED_MEMORY_BYTES', 128 * 1024 ** 3, {
 	min: userMemory,
 	max: Number.MAX_SAFE_INTEGER
 });
 // A run reserves both a CPU and a memory slice. The pool cannot admit more
-// runs than either resource can sustain. With the default 16c/32GiB pool this
-// is four 4c/4GiB users, not eight users based on memory alone.
+// runs than either resource can sustain. With the default 32c/128GiB pool this
+// is two 16c/32GiB reservations (CPU-bound), not four based on memory alone.
 const resourceConcurrency = computeResourceConcurrency({
 	sharedCpu,
 	userCpu,

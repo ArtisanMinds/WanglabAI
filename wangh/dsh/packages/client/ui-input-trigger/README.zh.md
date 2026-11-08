@@ -33,6 +33,8 @@ kind: "package-reference"
 
 来源可以实现 `openReference(session, reference)`，打开草稿引用而不提交。来源可以先接受预览请求，再异步加载目录。标签按来源名称路由；可编辑文本按来源当前的词表路由。返回 `false`、来源缺失或控制器已释放时，保留编辑器原有的手势处理。
 
+来源可以返回 browse 结果，仅更新菜单的临时查询，不改写草稿。选择文件后插入规范引用；关闭菜单时丢弃浏览状态。
+
 -----
 
 <a id="understand-the-implementation"></a>

@@ -17,6 +17,7 @@
 	} from '$lib/stores';
 
 	import { WEBUI_API_BASE_URL } from '$lib/constants';
+	import { clearDshUserStorage } from '$lib/utils/dshStorage';
 
 	import Tooltip from '$lib/components/common/Tooltip.svelte';
 	import ArchiveBox from '$lib/components/icons/ArchiveBox.svelte';
@@ -194,9 +195,12 @@
 			<DropdownMenu.Item
 				class="flex rounded-xl py-1.5 px-3 w-full hover:bg-gray-50 dark:hover:bg-gray-800 transition cursor-pointer select-none"
 				on:click={async () => {
+					const signedOutUserId = $user?.id;
 					const res = await userSignOut();
 					user.set(null);
 					localStorage.removeItem('token');
+					// Drafts and view preferences of the embedded DSH surface stay in this browser otherwise.
+					clearDshUserStorage(signedOutUserId);
 
 					location.href = res?.redirect_url ?? '/auth';
 					show = false;

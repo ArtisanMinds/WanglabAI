@@ -10,7 +10,7 @@
 	export let modelIds = [];
 
 	let sortable = null;
-	let modelListElement = null;
+	let modelListElement: HTMLElement | null = null;
 
 	const cleanupDraggingState = () => {
 		document.body.style.cursor = '';

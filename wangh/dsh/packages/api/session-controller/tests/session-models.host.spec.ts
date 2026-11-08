@@ -157,6 +157,57 @@ function currentSelection(ctx: Context, sessionId: SessionId) {
 }
 
 describe('Web session model selection', () => {
+  it('admits prompts in arrival order while an earlier image prompt is still being saved', async () => {
+    const { ctx, agent, sessionId } = await harness()
+    const saving = Promise.withResolvers<undefined>()
+    const attachments = {
+      imageLimits: {
+        maxImageBytes: 4,
+        maxImagesPerMessage: 2,
+        maxMessageImageBytes: 4,
+        maxImagePixels: 4,
+        maxImageDimension: 2000,
+        mediaTypes: ['image/png'],
+      },
+      validateImage: () => Promise.resolve(),
+      saveImage: async (input: { data: Uint8Array; mediaType: 'image/png' }) => {
+        await saving.promise
+        return { attachmentId: `att-${String(input.data[0])}`, mediaType: input.mediaType, bytes: 1, width: 1, height: 1 }
+      },
+    }
+    ctx.provide('attachments', Object.setPrototypeOf(attachments, AttachmentStore.prototype) as never)
+    const followed: string[] = []
+    Object.assign(agent, {
+      followup: (message: UserMessage) => {
+        followed.push(message.content.map(block => block.type === 'text' ? block.text : '').join(''))
+      },
+    })
+    const remote = createSessionTestRemote(ctx, {
+      defaultModelSelection: () => ({ provider: 'deepseek-official', model: 'deepseek-chat' }),
+      cwd: '/tmp',
+    })
+
+    const image = remote.prompt(promptRequest({
+      sessionId,
+      mode: 'queue' as const,
+      content: [
+        { type: 'image' as const, mediaType: 'image/png' as const, data: 'AQ==' },
+        { type: 'text' as const, text: 'first image' },
+      ],
+    }))
+    const text = remote.prompt(promptRequest({
+      sessionId,
+      mode: 'queue' as const,
+      content: [{ type: 'text' as const, text: 'second text' }],
+    }))
+    await new Promise<void>((resolve) => { setImmediate(resolve) })
+    expect(followed).toEqual([])
+    saving.resolve(undefined)
+    expect((await Promise.all([image, text])).map(result => result.ok)).toEqual([true, true])
+    expect(followed).toEqual(['first image', 'second text'])
+    await ctx.fiber.dispose()
+  })
+
   it('validates an ordered image batch before persisting any member', async () => {
     const { ctx, agent, sessionId } = await harness()
     const validateImage = vi.fn((_input: { data: Uint8Array }) => Promise.resolve())

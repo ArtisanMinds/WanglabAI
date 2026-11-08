@@ -311,3 +311,108 @@ export const deleteSubscriptionEvents = async (token: string, timestamp: number)
 	if (error) throw error;
 	return res;
 };
+
+const postJSON = async (path: string, token: string, data?: object) => {
+	let error = null;
+
+	const res = await fetch(`${WEBUI_API_BASE_URL}${path}`, {
+		method: 'POST',
+		headers: {
+			Authorization: `Bearer ${token}`,
+			Accept: 'application/json',
+			'Content-Type': 'application/json',
+			...getLangHeader()
+		},
+		body: data === undefined ? undefined : JSON.stringify(data)
+	})
+		.then(parseJSON)
+		.catch((err) => {
+			console.log(err);
+			error = err?.detail ?? err;
+			return null;
+		});
+
+	if (error) throw error;
+	return res;
+};
+
+const getJSON = async (path: string, token: string) => {
+	let error = null;
+
+	const res = await fetch(`${WEBUI_API_BASE_URL}${path}`, {
+		method: 'GET',
+		headers: {
+			Authorization: `Bearer ${token}`,
+			...getLangHeader()
+		}
+	})
+		.then(parseJSON)
+		.catch((err) => {
+			console.log(err);
+			error = err?.detail ?? err;
+			return null;
+		});
+
+	if (error) throw error;
+	return res;
+};
+
+/** Spend one reset card: balance -> full current-period quota; the cycle is unchanged. */
+export const spendMyResetCard = async (token: string) =>
+	postJSON('/subscriptions/me/reset-card/use', token);
+
+/** Add cards to one user; they expire with the user's current period. */
+export const grantUserResetCards = async (
+	token: string,
+	userId: string,
+	count: number,
+	note?: string
+) =>
+	postJSON(`/subscriptions/${userId}/reset-cards`, token, {
+		count,
+		note: note || undefined
+	});
+
+/** Preview setting the end date (`YYYY-MM-DD`, 06:00 in the subscription timezone). */
+export const previewSubscriptionEndDate = async (
+	token: string,
+	userId: string,
+	endsOn: string,
+	plan?: string
+) =>
+	postJSON(`/subscriptions/${userId}/end-date/preview`, token, {
+		ends_on: endsOn,
+		plan: plan || undefined
+	});
+
+export const updateUserResetCardPolicy = async (
+	token: string,
+	userId: string,
+	resetCardsPerPeriod: number
+) =>
+	postJSON(`/subscriptions/${userId}/reset-cards/policy`, token, {
+		reset_cards_per_period: resetCardsPerPeriod
+	});
+
+/** 分组 = user.user_tags (exact value), not permission groups. */
+export const previewUserTag = async (token: string, tag: string) =>
+	postJSON('/subscriptions/admin/user-tags/preview', token, { tag });
+
+export const grantResetCardsByUserTag = async (
+	token: string,
+	data: { tag: string; count: number; note?: string; expected_users?: number }
+) => postJSON('/subscriptions/admin/user-tags/reset-cards', token, data);
+
+export const setResetCardPolicyByUserTag = async (
+	token: string,
+	data: { tag: string; reset_cards_per_period: number; expected_users?: number }
+) => postJSON('/subscriptions/admin/user-tags/reset-cards/policy', token, data);
+
+export const getMySubscriptionUsage = async (token: string, basis: 'subscription' | 'calendar_month' = 'subscription') =>
+	getJSON(`/subscriptions/me/usage?basis=${basis}`, token);
+
+export const getUserSubscriptionUsage = async (token: string, userId: string) =>
+	getJSON(`/subscriptions/${userId}/usage`, token);
+
+export const setUserResetCards = async (token: string, userId: string, count: number) =>
+	postJSON('/subscriptions/' + userId + '/reset-cards/set', token, { count });

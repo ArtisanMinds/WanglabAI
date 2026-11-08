@@ -16,7 +16,7 @@ import {
 } from '@deepseek-ai/dsh-compaction'
 import type { CompactionResult } from '@deepseek-ai/dsh-compaction'
 import type { CommandId } from '@deepseek-ai/dsh-commands/brand'
-import { createUserMessage, errorChain } from '@deepseek-ai/dsh-llm'
+import { CONTEXT_WINDOW_EXCEEDED_CODE, createUserMessage, errorChain, LlmError } from '@deepseek-ai/dsh-llm'
 import type { Message, UserMessage } from '@deepseek-ai/dsh-llm'
 import type { TokenMeasurement, TokenMeter } from '@deepseek-ai/dsh-token-meter'
 import { SessionSeq, type Session, type SessionEvent } from '@deepseek-ai/dsh-session'
@@ -61,6 +61,8 @@ interface CompactionTransactionOptions {
   readonly flush?: () => Promise<void>
   /** Manual command that initiated this transaction, when present. */
   readonly sourceCommandId?: CommandId
+  /** Allow a self-selected range to shrink after summary overflow; absent keeps the exact range. */
+  readonly allowSmallerPrefix?: true
 }
 
 interface CompactionEntryState {
@@ -231,6 +233,7 @@ export async function compactSurfaceRegion(
       compactionId,
       options.sourceCommandId,
       assertStable,
+      options.allowSmallerPrefix === true,
       signal,
     )
     if (options.owner === null) signal?.throwIfAborted()
@@ -394,6 +397,7 @@ async function summarizeCompaction(
   compactionId: CompactionResult['compactionId'],
   sourceCommandId: CommandId | undefined,
   assertStable: StabilityCheck,
+  allowSmallerPrefix: boolean,
   signal?: AbortSignal,
 ): Promise<SummarizedCompaction> {
   let summaryResult: SummaryResult
@@ -405,9 +409,16 @@ async function summarizeCompaction(
     } catch (error: unknown) {
       if (signal?.aborted === true) throw error
       assertStable(dependencies, agent.session, prepared)
-      if (!dependencies.recover(error, agent, prepared.shadowedSeqs, signal)) throw error
-      prepared = prepareCompaction(dependencies, agent.session,
-        validateSurfaceRegion(agent.session, prepared.start, prepared.end))
+      let selection: SurfaceSelection
+      if (dependencies.recover(error, agent, prepared.shadowedSeqs, signal)) {
+        selection = validateSurfaceRegion(agent.session, prepared.start, prepared.end)
+      } else {
+        if (!allowSmallerPrefix || !(error instanceof LlmError) || error.code !== CONTEXT_WINDOW_EXCEEDED_CODE) throw error
+        const smaller = smallerBalancedPrefix(agent.session, prepared)
+        if (smaller === null) throw error
+        selection = smaller
+      }
+      prepared = prepareCompaction(dependencies, agent.session, selection)
     }
   }
   const checkpointMessage = createUserMessage({
@@ -428,6 +439,16 @@ async function summarizeCompaction(
     ...summaryResult,
     checkpointMessage,
   }
+}
+
+/** Halve complete tool-balanced units; one remaining unit cannot be shortened safely. */
+function smallerBalancedPrefix(session: Session, selection: SurfaceSelection): SurfaceSelection | null {
+  const ends = selection.shadowedSeqs.filter(seq => toolPairingBalancedAfter(session, seq))
+  if (ends.length < 2) return null
+  // A validated span ends balanced; two or more units leave a nonempty proper prefix.
+  // oxlint-disable-next-line typescript/no-non-null-assertion
+  const end = ends[Math.ceil(ends.length / 2) - 1]!
+  return validateSurfaceRegion(session, selection.start, end)
 }
 
 /** Reject a summary prepared against any earlier surface generation. */

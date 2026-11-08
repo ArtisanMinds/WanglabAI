@@ -147,3 +147,58 @@ def test_provider_selection_syncs_group_and_preserves_image_group_and_custom_ico
         assert row.meta["tags"] == [{"name": "Research"}]
     assert groups[1]["icon_url"] == "/custom/xai.png"
     engine.dispose()
+
+
+def _model_db(tmp_path, monkeypatch, name):
+    from open_webui.models.access_grants import AccessGrant
+
+    monkeypatch.setattr("open_webui.internal.db.DATABASE_ENABLE_SESSION_SHARING", True)
+    engine = create_engine(f"sqlite:///{tmp_path / name}")
+    Model.__table__.create(engine)
+    AccessGrant.__table__.create(engine)
+    return engine, AccessGrant
+
+
+def _row(model_id, **kwargs):
+    return Model(id=model_id, name=kwargs.pop("name", model_id), user_id="owner", meta=kwargs.pop("meta", {}),
+                 params={}, is_active=kwargs.pop("is_active", True), created_at=1, updated_at=1, **kwargs)
+
+
+def test_model_removed_from_connection_deletes_its_definition_and_grants(monkeypatch, tmp_path):
+    engine, AccessGrant = _model_db(tmp_path, monkeypatch, "removed.db")
+    before = {"0": {"api_type": "openai", "models": [{"id": "deepseek-flash"}, {"id": "deepseek-v4-pro"}]}}
+    after = {"0": {"api_type": "openai", "models": [{"id": "deepseek-flash"}]}}
+    with Session(engine) as db:
+        db.add_all([
+            _row("deepseek-flash"), _row("deepseek-v4-pro", is_active=False),
+            _row("Deepseek v4 pro", base_model_id="deepseek-v4-pro"),
+            AccessGrant(id="g1", resource_type="model", resource_id="deepseek-v4-pro",
+                        principal_type="user", principal_id="*", permission="read", created_at=1),
+            AccessGrant(id="g2", resource_type="model", resource_id="deepseek-flash",
+                        principal_type="user", principal_id="*", permission="read", created_at=1),
+        ])
+        db.commit()
+        sync_connection_model_names(before, after, db=db)
+        assert db.get(Model, "deepseek-v4-pro") is None
+        assert db.get(Model, "deepseek-flash") is not None
+        # A preset on the removed model keeps its prompt but leaves the picker.
+        assert db.get(Model, "Deepseek v4 pro").is_active is False
+        assert [g.id for g in db.query(AccessGrant).all()] == ["g2"]
+        assert sync_connection_model_names(after, after, db=db) == 0
+    engine.dispose()
+
+
+def test_emptying_a_model_list_or_moving_a_model_keeps_its_definition(monkeypatch, tmp_path):
+    engine, _ = _model_db(tmp_path, monkeypatch, "kept.db")
+    before = {"0": {"api_type": "openai", "models": [{"id": "gpt-6-sol"}]},
+              "1": {"api_type": "openai", "models": [{"id": "kimi-k3"}]}}
+    # An empty list serves the provider's whole directory; kimi-k3 moved connections.
+    after = {"0": {"api_type": "openai", "models": []},
+             "1": {"api_type": "openai", "models": [{"id": "glm-5.3"}]},
+             "2": {"api_type": "openai", "models": [{"id": "kimi-k3"}]}}
+    with Session(engine) as db:
+        db.add_all([_row("gpt-6-sol"), _row("kimi-k3"), _row("pipe-model")])
+        db.commit()
+        sync_connection_model_names(before, after, db=db)
+        assert {m.id for m in db.query(Model).all()} == {"gpt-6-sol", "kimi-k3", "pipe-model"}
+    engine.dispose()

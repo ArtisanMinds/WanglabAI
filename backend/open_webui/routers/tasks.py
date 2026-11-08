@@ -283,7 +283,7 @@ async def generate_title(
 
         available = await asyncio.to_thread(get_filtered_models, list(models.values()), user)
         candidates = [candidate for candidate in available if not is_image_model(candidate)]
-        defaults = str(getattr(config, "DEFAULT_MODELS", "") or "").split(";")
+        defaults = str(getattr(config, "DEFAULT_MODELS", "") or "").split(",")
 
         def title_priority(candidate):
             candidate_id = str(candidate.get("id") or "")

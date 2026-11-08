@@ -96,3 +96,14 @@ def pytest_configure(config):  # noqa: ARG001
     data_dir = os.environ.get("DATA_DIR")
     if data_dir:
         config._wanglab_test_data_dir = Path(data_dir)
+
+
+@pytest.fixture(autouse=True)
+def _no_background_folder_file_migration(monkeypatch):
+    """Keep the production-only background migration out of executor mocks.
+
+    Tests of the legacy folder file migration call it directly.
+    """
+    from open_webui.utils import conversation_file_move
+
+    monkeypatch.setattr(conversation_file_move, "schedule_folder_file_migration", lambda *_args, **_kwargs: None)

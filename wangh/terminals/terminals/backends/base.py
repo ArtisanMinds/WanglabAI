@@ -21,6 +21,10 @@ from terminals.utils.context import DEFAULT_CONTEXT_ID, normalize_context_id
 log = logging.getLogger(__name__)
 
 
+class ProvisioningError(RuntimeError):
+    """Terminal provisioning failed with a reason suitable for the client."""
+
+
 @dataclass
 class RefreshResult:
     matched: int = 0
@@ -97,6 +101,14 @@ class Backend(ABC):
     ) -> None:
         """Delete persisted files for a user terminal."""
         raise NotImplementedError("Reset is not supported by this backend")
+
+    async def list_user_data(self) -> list[str]:
+        """List users with persisted terminal files, including inactive users."""
+        raise NotImplementedError("Listing user data is not supported by this backend")
+
+    async def cleanup_user(self, user_id: str) -> int:
+        """Remove an inactive user's persisted workspace storage."""
+        raise NotImplementedError("User cleanup is not supported by this backend")
 
     # ------------------------------------------------------------------
     # Instance tracking
@@ -277,6 +289,20 @@ class Backend(ABC):
             )
         return matches
 
+    def idle_grace_seconds(self) -> float:
+        """Extra idle time before reaping (Wanglab: covers throttled reports)."""
+        return 0.0
+
+    async def has_running_work(self, key: tuple[str, str, str], info: dict) -> bool:
+        """Wanglab: whether the instance still runs user work.
+
+        Activity seen by this service is only part of the picture; work started
+        directly through an executor gateway is visible only inside the
+        instance. Backends that can inspect it override this; a busy instance
+        is never reaped for idleness.
+        """
+        return False
+
     def _is_idle_by_activity(
         self, key: tuple[str, str, str], spec: Optional[dict], now: float
     ) -> bool:
@@ -286,7 +312,7 @@ class Backend(ABC):
         if not timeout_min or timeout_min <= 0:
             return False
         last_active = self._activity.get(key, now)
-        return now - last_active >= timeout_min * 60
+        return now - last_active >= timeout_min * 60 + self.idle_grace_seconds()
 
     async def refresh(
         self,
@@ -307,6 +333,9 @@ class Backend(ABC):
             result.matched += 1
             st = await self.status(info["instance_id"])
             idle = st != "running" or self._is_idle_by_activity(key, spec, now)
+            if idle and st == "running" and await self.has_running_work(key, info):
+                self._record_activity(key)
+                idle = False
             if only_idle and not idle:
                 result.skipped_active += 1
                 continue
@@ -467,7 +496,11 @@ class Backend(ABC):
             last_active = self._activity.get(key, now)
             idle_seconds = now - last_active
 
-            if idle_seconds >= timeout_min * 60:
+            if idle_seconds >= timeout_min * 60 + self.idle_grace_seconds():
+                if await self.has_running_work(key, info):
+                    # Running work is activity: restart the shared idle clock.
+                    self._record_activity(key)
+                    continue
                 log.info(
                     "Reaping idle terminal %s (user=%s, policy=%s, context=%s, idle=%.0fs, timeout=%dm)",
                     info.get("instance_name", info.get("instance_id")),

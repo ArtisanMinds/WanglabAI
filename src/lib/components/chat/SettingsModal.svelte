@@ -8,17 +8,21 @@
 	import Modal from '../common/Modal.svelte';
 	import ChangelogContent from '../ChangelogContent.svelte';
 	import Credit from './Settings/Credit.svelte';
+	import UsageLog from './Settings/UsageLog.svelte';
+	import QueueList from '../icons/QueueList.svelte';
 	import General from './Settings/General.svelte';
 	import Account from './Settings/Account.svelte';
 	import PersonalModels from './Settings/PersonalModels.svelte';
 	import Cube from '../icons/Cube.svelte';
 	import DataControls from './Settings/DataControls.svelte';
+	import Personalization from './Settings/Personalization.svelte';
 	import Search from '../icons/Search.svelte';
 	import XMark from '../icons/XMark.svelte';
 	import DatabaseSettings from '../icons/DatabaseSettings.svelte';
 	import SettingsAlt from '../icons/SettingsAlt.svelte';
 	import UserCircle from '../icons/UserCircle.svelte';
 	import Map from '../icons/Map.svelte';
+	import LightBulb from '../icons/LightBulb.svelte';
 
 	const i18n = getContext('i18n');
 
@@ -92,10 +96,16 @@
 			keywords: ['Your Account', 'Name', 'Bio', 'API keys', 'Change Password']
 		},
 		{
+			id: 'personalization',
+			title: 'Personalization',
+			keywords: ['Memory', 'Saved memories']
+		},
+		{
 			id: 'data_controls',
 			title: 'Data Controls',
 			keywords: ['Archived Chats', 'Export Chats', 'Import Chats', 'Delete All Chats']
 		},
+		{ id: 'usage_log', title: 'Usage Log', keywords: ['Usage Log', 'Credit', 'Model'] },
 		{ id: 'credit', title: 'Subscription', keywords: ['Credit', 'Subscription'] },
 		{ id: 'updates', title: 'View Updates', keywords: ['Release Notes'] }
 	];
@@ -103,7 +113,9 @@
 		general: SettingsAlt,
 		models: Cube,
 		account: UserCircle,
+		personalization: LightBulb,
 		data_controls: DatabaseSettings,
+		usage_log: QueueList,
 		credit: UserCircle,
 		updates: Map
 	};
@@ -152,8 +164,12 @@
 </script>
 
 <Modal size="2xl" bind:show={modalShow}>
-	<div class="settings-modal text-gray-700 dark:text-gray-100 mx-1">
-		<div class=" flex justify-between dark:text-gray-300 px-4 md:px-4.5 pt-4.5 pb-0.5 md:pb-2.5">
+	<div
+		class="settings-modal flex min-h-0 flex-col overflow-hidden text-gray-700 dark:text-gray-100 mx-1"
+	>
+		<div
+			class="flex shrink-0 justify-between dark:text-gray-300 px-4 md:px-4.5 pt-4.5 pb-0.5 md:pb-2.5"
+		>
 			<div class=" text-lg font-medium self-center">{$i18n.t('Settings')}</div>
 			<button
 				aria-label={$i18n.t('Close settings modal')}
@@ -166,12 +182,12 @@
 			</button>
 		</div>
 
-		<div class="flex flex-col md:flex-row w-full pt-1 pb-4">
+		<div class="flex min-h-0 flex-1 flex-col md:flex-row w-full pt-1 pb-4">
 			<div
 				role="tablist"
 				id="settings-tabs-container"
 				on:wheel|nonpassive={scrollHandler}
-				class="tabs flex flex-row overflow-x-auto gap-2.5 mx-3 md:pr-4 md:gap-1 md:flex-col flex-1 md:flex-none md:w-50 md:min-h-[42rem] md:max-h-[42rem] md:overflow-x-hidden md:overflow-y-auto dark:text-gray-200 text-sm text-left mb-1 md:mb-0 -translate-y-1"
+				class="tabs flex flex-row overflow-x-auto gap-2.5 mx-3 md:pr-4 md:gap-1 md:flex-col shrink-0 flex-none md:w-50 md:min-h-0 md:overflow-x-hidden md:overflow-y-auto dark:text-gray-200 text-sm text-left mb-1 md:mb-0 -translate-y-1"
 			>
 				<div
 					class="hidden md:flex w-full rounded-full px-2.5 gap-2 bg-gray-100/80 dark:bg-gray-850/80 backdrop-blur-2xl my-1 mb-1.5"
@@ -212,11 +228,9 @@
 					<div class="w-full px-2 py-2 text-sm text-gray-500">{$i18n.t('No results found')}</div>
 				{/each}
 			</div>
-			<div
-				class="flex-1 min-w-0 px-3.5 md:pl-0 md:pr-4.5 md:min-h-[42rem] max-h-[42rem] {selectedTab === 'updates' ? 'overflow-visible' : 'overflow-hidden'}"
-			>
+			<div class="settings-panel flex-1 min-h-0 min-w-0 px-3.5 md:pl-0 md:pr-4.5 overflow-hidden">
 				{#if selectedTab === 'updates'}
-					<div id="tab-updates">
+					<div id="tab-updates" class="flex h-full min-h-0 flex-col">
 						<ChangelogContent embedded />
 					</div>
 				{:else if selectedTab === 'models'}
@@ -230,8 +244,12 @@
 							toast.success($i18n.t('Settings saved successfully!'));
 						}}
 					/>
+				{:else if selectedTab === 'personalization'}
+					<Personalization />
 				{:else if selectedTab === 'data_controls'}
 					<DataControls {saveSettings} />
+				{:else if selectedTab === 'usage_log'}
+					<UsageLog />
 				{:else if selectedTab === 'credit'}
 					<Credit />
 				{/if}
@@ -241,6 +259,11 @@
 </Modal>
 
 <style>
+	.settings-modal {
+		height: min(48rem, calc(100vh - 3rem));
+		height: min(48rem, calc(100dvh - 3rem));
+	}
+
 	input::-webkit-outer-spin-button,
 	input::-webkit-inner-spin-button {
 		/* display: none; <- Crashes Chrome on hover */

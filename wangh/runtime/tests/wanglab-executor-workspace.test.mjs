@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { executionCwd, executionPath, executionSpec } from '../wanglab-executor-workspace.mjs';
+import { executionCwd, executionPath, executionSpec, executorHomePath } from '../wanglab-executor-workspace.mjs';
 
 const route = { native_cwd: '/workspace/chat', cwd: '/workspace/folder' };
 
@@ -30,4 +30,13 @@ test('imports preserve legacy cwd for receipt collision aliases while sandbox gr
 	assert.equal(effective.cwd, '/workspace/chat/data');
 	assert.deepEqual(effective.argv, ['landlock-run', '--rw', '/workspace/folder', '--', 'cat', '/workspace/chat/data/a']);
 	assert.equal(executionCwd('/workspace/chat/data', route), '/workspace/folder/data');
+});
+
+test('only a requested path that is ~ or starts with ~/ begins at the Executor home', () => {
+	assert.equal(executorHomePath('~'), '/home/user');
+	assert.equal(executorHomePath('~/'), '/home/user/');
+	assert.equal(executorHomePath('~/link/../a.txt'), '/home/user/link/../a.txt');
+	for (const literal of ['~user/x.txt', 'a/~/b.txt', '~\\note.txt', '/abs/~/x', './~', '', undefined]) {
+		assert.equal(executorHomePath(literal), literal);
+	}
 });

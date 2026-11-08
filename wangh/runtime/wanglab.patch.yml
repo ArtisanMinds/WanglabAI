@@ -4,7 +4,10 @@
     # not rewrite DSH's shared settings or invalidate every worker catalog.
     persistSelectedModelAsDefault: false
     # Workers stay hot; only durable, currently idle Session objects retire.
-    liveAgentIdleTimeoutMinutes: !!js Number(process.env.WANGLAB_DSH_AGENT_IDLE_TIMEOUT_MINUTES || 10)
+    # OpenWebUI owns this lifetime (AGENT_IDLE_TIMEOUT_MINUTES, default 15);
+    # values round up to 5 min. Terminals uses AGENT_TERMINAL_IDLE_TIMEOUT_MINUTES.
+    # WANGLAB_DSH_AGENT_IDLE_TIMEOUT_MINUTES remains a compatibility override.
+    liveAgentIdleTimeoutMinutes: !!js '((raw) => { const value = /^\s*-?\d+\s*$/.test(raw) ? Number(raw) : 15; return value > 0 ? Math.min(1440, Math.ceil(value / 5) * 5) : 0 })(String(process.env.WANGLAB_DSH_AGENT_IDLE_TIMEOUT_MINUTES || process.env.AGENT_IDLE_TIMEOUT_MINUTES || ''''))'
     liveAgentReapIntervalSeconds: !!js Number(process.env.WANGLAB_DSH_AGENT_REAP_INTERVAL_SECONDS || 30)
 
 - id: agent-preset-registry
@@ -33,6 +36,18 @@
 
 # This component registers UI only in Desktop; OpenWebUI owns Web accounts.
 - id: ui-settings-account
+  disabled: true
+
+# Each authenticated run binds its account's authorized candidate routes.
+# This seed enables the tool schema; the main model selects a route per task.
+- id: subagent-model-selection-settings
+  config:
+    enabled: true
+    allowedModels:
+      - provider: deepseek-official
+        model: deepseek-flash
+
+- id: ui-settings-subagent
   disabled: true
 
 - id: ui-workspace

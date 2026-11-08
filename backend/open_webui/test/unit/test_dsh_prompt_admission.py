@@ -375,7 +375,7 @@ async def test_recovered_provider_refresh_preserves_live_binding_and_credentials
     )))
     instance.model = {"id": "selected-model", "urlIdx": 0, "provider_family": "openai"}
     instance._settings_namespace = AsyncMock(return_value={"revision": 1})
-    monkeypatch.setattr(harness_runtime, "authorized_flash_child_model", lambda *_: None)
+    monkeypatch.setattr(harness_runtime, "authorized_subagent_child_models", lambda *_: [])
     await harness_runtime.HarnessRunExecutor._configure_provider(
         instance, "fixture-relay-token", preserve_session_binding=True,
     )

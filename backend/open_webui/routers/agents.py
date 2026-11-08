@@ -50,8 +50,10 @@ from open_webui.utils.agent_runtime import (
 from open_webui.utils.auth import decode_token, get_verified_user
 from open_webui.utils.harness_runtime import (
     _catalog_model_id,
-    authorized_flash_child_model,
+    authorized_subagent_child_models,
     canonical_usage_key,
+    subagent_choice_efforts,
+    user_subagent_preference,
     harness_provider_name,
     respond_harness_interaction,
 )
@@ -876,6 +878,7 @@ async def _relay_run_and_model(
             status_code=status.HTTP_409_CONFLICT,
             detail="Direct Connections are not supported by Wanglab Harness",
         )
+    child_choice = None
     child_model_id = getattr(request, "headers", {}).get("x-wanglab-child-model-id")
     search_child_model_id = claims.get("search_child_model_id")
     if search_child_model_id is not None:
@@ -883,13 +886,20 @@ async def _relay_run_and_model(
             raise HTTPException(status_code=403, detail="Harness child model identities do not match")
         child_model_id = search_child_model_id
     if child_model_id is not None:
-        flash_route = authorized_flash_child_model(request, user)
-        if flash_route is None or child_model_id != flash_route[0]:
+        child_route = next(
+            (
+                (choice, model_id, model)
+                for choice, model_id, model in authorized_subagent_child_models(request, user)
+                if model_id == child_model_id
+            ),
+            None,
+        )
+        if child_route is None:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
-                detail="Harness Flash child model is not authorized",
+                detail="Harness child model is not authorized",
             )
-        relay_model_id, model = flash_route
+        child_choice, relay_model_id, model = child_route
         run = run.model_copy(
             update={
                 "model_id": relay_model_id,
@@ -901,8 +911,8 @@ async def _relay_run_and_model(
             request, user, str(relay_model_id)
         )
     allowed_model_ids = {relay_model_id, _relay_catalog_model_id(model, relay_model_id)}
-    if child_model_id is not None:
-        allowed_model_ids.add("deepseek-flash")
+    if child_choice is not None:
+        allowed_model_ids.add(child_choice)
     if not isinstance(requested_model, str) or requested_model not in allowed_model_ids:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -2095,6 +2105,80 @@ def generated_image_data(images: object, user) -> list[dict]:
     return data
 
 
+IMAGE_TOOL_NATIVE_MODEL = "gpt-image-2.5-flare"
+IMAGE_TOOL_MODELS = frozenset((IMAGE_TOOL_NATIVE_MODEL, "gpt-image-2.6-flare", "nano-banana-2.1"))
+
+
+def _image_tool_models(request: Request, user) -> dict[str, dict]:
+    """Return the image models this account may use, in catalog order."""
+
+    from open_webui.routers.dsh_web import _authorized_model_catalog
+
+    return {
+        model_id: model
+        for model_id, model in _authorized_model_catalog(request, user).items()
+        if isinstance(model, dict) and is_image_model(model)
+        and (model.get("catalogModelId") or model_id) in IMAGE_TOOL_MODELS
+    }
+
+
+def _image_tool_choice(models: dict[str, dict], saved: str | None) -> tuple[str | None, str | None]:
+    """Pick the tool's model and report a saved choice that had to be replaced.
+
+    The saved model wins while it is an authorized image model. Otherwise the
+    native default, then a managed alias of it, then the first authorized
+    image model is used; ``None`` means the account has no image model.
+    """
+
+    if saved and saved in models:
+        return saved, None
+    aliases = sorted(
+        model_id for model_id, model in models.items()
+        if model.get("catalogModelId") == IMAGE_TOOL_NATIVE_MODEL
+    )
+    candidates = [IMAGE_TOOL_NATIVE_MODEL] if IMAGE_TOOL_NATIVE_MODEL in models else []
+    candidates += aliases + list(models)
+    return (candidates[0] if candidates else None), (saved or None)
+
+
+def _image_tool_resolutions(model: dict | None) -> list[str]:
+    from open_webui.utils.image_generation import DEFAULT_IMAGE_RESOLUTIONS, image_generation_catalog
+
+    return image_generation_catalog(model)["resolutions"] or list(DEFAULT_IMAGE_RESOLUTIONS)
+
+
+def _clamp_image_resolution(saved: str, supported: list[str]) -> str:
+    """Use the highest supported resolution that does not exceed the saved one."""
+    from open_webui.utils.image_generation import IMAGE_RESOLUTIONS
+
+    limit = IMAGE_RESOLUTIONS.index(saved) if saved in IMAGE_RESOLUTIONS else 0
+    allowed = [value for value in supported if IMAGE_RESOLUTIONS.index(value) <= limit]
+    return allowed[-1] if allowed else supported[0]
+
+
+def user_image_tool_preference(user) -> tuple[str | None, str]:
+    """Read the saved image tool model and default resolution.
+
+    ``wangh.image_tool`` is authoritative once saved; before that the earlier
+    ``ui.imageToolModel`` value is honored. Unknown resolutions read as 1K.
+    """
+    from open_webui.utils.image_generation import IMAGE_RESOLUTIONS
+
+    settings = getattr(user, "settings", None)
+    if hasattr(settings, "model_dump"):
+        settings = settings.model_dump()
+    settings = settings if isinstance(settings, dict) else {}
+    wangh = settings.get("wangh") if isinstance(settings.get("wangh"), dict) else {}
+    saved = wangh.get("image_tool")
+    if isinstance(saved, dict):
+        model, resolution = saved.get("model"), saved.get("resolution")
+    else:
+        ui = settings.get("ui") if isinstance(settings.get("ui"), dict) else {}
+        model, resolution = ui.get("imageToolModel"), None
+    model = model if isinstance(model, str) and model else None
+    return model, resolution if resolution in IMAGE_RESOLUTIONS else "1K"
+
+
 async def execute_image_generation_tool(
     request: Request, run, user, arguments: dict, *, call_id: str
 ) -> dict:
@@ -2104,7 +2188,7 @@ async def execute_image_generation_tool(
     Files table. Provider URLs and arbitrary paths never enter the tool payload.
     """
     from open_webui.utils.files import MARKDOWN_IMAGE_URL_PATTERN
-    from open_webui.utils.image_generation import IMAGE_ASPECT_RATIOS
+    from open_webui.utils.image_generation import IMAGE_ASPECT_RATIOS, normalize_image_options
 
     if not isinstance(arguments, dict) or set(arguments) - set(IMAGE_TOOL_ARGUMENTS):
         raise HTTPException(400, detail="Image tool accepts only " + ", ".join(IMAGE_TOOL_ARGUMENTS))
@@ -2127,8 +2211,15 @@ async def execute_image_generation_tool(
     if aspect_ratio not in IMAGE_ASPECT_RATIOS:
         raise HTTPException(400, detail="aspect_ratio must be one of " + ", ".join(IMAGE_ASPECT_RATIOS))
 
-    model_id = "gpt-image-2.5-flare"
-    _, model = await _resolve_authorized_relay_model(request, user, model_id)
+    # The account's settings choose the model and resolution; the calling
+    # model only supplies the prompt, references and aspect ratio.
+    saved_model, saved_resolution = user_image_tool_preference(user)
+    selected_model, fallback_from = _image_tool_choice(
+        _image_tool_models(request, user), saved_model
+    )
+    if selected_model is None:
+        raise HTTPException(404, detail="No image model is available for this account")
+    model_id, model = await _resolve_authorized_relay_model(request, user, selected_model)
     if not is_image_model(model):
         raise HTTPException(409, detail="Image tool model is not configured for images")
     if not BYPASS_MODEL_ACCESS_CONTROL and (
@@ -2161,7 +2252,15 @@ async def execute_image_generation_tool(
     payload = load_agent_run_payload(run.id)
     run_metadata = payload.get("metadata") or {}
     request.state.metadata = _relay_metadata(run, run_metadata, str(user.id))
-    request.state.metadata["image_generation"] = {"resolution": "1K", "aspectRatio": aspect_ratio}
+    # Clamp to what this model offers, as the provider route does again.
+    image_options = normalize_image_options(
+        {
+            "resolution": _clamp_image_resolution(saved_resolution, _image_tool_resolutions(model)),
+            "aspectRatio": aspect_ratio,
+        },
+        model=model,
+    )
+    request.state.metadata["image_generation"] = image_options
     message_parts = [{"type": "text", "text": prompt.strip()}, *image_parts]
     _, content = await _execute_image_generation_payload(
         request,
@@ -2178,7 +2277,14 @@ async def execute_image_generation_tool(
             images.append({"id": file_id, "url": f"/api/v1/files/{file_id}/content"})
     if not images:
         raise HTTPException(502, detail="Image provider returned no image")
-    return {"model": model_id, "content": content, "images": images}
+    return {
+        "model": model_id,
+        "resolution": image_options["resolution"],
+        "aspect_ratio": image_options["aspectRatio"],
+        **({"fallback_from": fallback_from} if fallback_from else {}),
+        "content": content,
+        "images": images,
+    }
 
 
 @router.post("/relay/runs/{run_id}/v1/chat/completions", include_in_schema=False)
@@ -2471,10 +2577,7 @@ async def harness_anthropic_messages_relay(
         deepseek_search = (
             claims.get("search_protocol") == "anthropic-messages"
             and claims.get("search_family") == "deepseek"
-            and claims.get("search_model_id") == (
-                "deepseek-flash" if claims.get("search_child_model_id") == run.model_id
-                else run.model_id
-            )
+            and claims.get("search_model_id") in {run.model_id, requested_model}
             and claims.get("search_uses_run_model") is True
             and isinstance(form_data.get("tools"), list)
             and any(
@@ -3078,6 +3181,113 @@ def _event_summary(event) -> dict:
         summary["tools_count"] = len(tools) if isinstance(tools, list) else 0
     item["data"] = summary
     return item
+
+
+class ImageToolPreference(BaseModel):
+    model: str | None = Field(default=None, max_length=256)
+    resolution: str = Field(default="1K", max_length=8)
+
+
+def _image_tool_settings(request: Request, user) -> dict:
+    models = _image_tool_models(request, user)
+    model, resolution = user_image_tool_preference(user)
+    return {
+        "model": model,
+        "resolution": resolution,
+        # A saved model the account can no longer use is reported, not hidden;
+        # the tool falls back to the automatic default.
+        "available": model in models if model else True,
+        "default_model": _image_tool_choice(models, None)[0],
+        "options": [
+            {
+                "id": model_id,
+                "name": str(entry.get("name") or model_id),
+                "resolutions": _image_tool_resolutions(entry),
+            }
+            for model_id, entry in models.items()
+        ],
+    }
+
+
+@router.get("/image-tool-settings")
+async def get_image_tool_settings(request: Request, user=Depends(get_verified_user)):
+    """Return this account's image tool model, default resolution and choices."""
+    return _image_tool_settings(request, user)
+
+
+@router.put("/image-tool-settings")
+async def update_image_tool_settings(
+    request: Request, form: ImageToolPreference, user=Depends(get_verified_user)
+):
+    """Save the image tool model and resolution among this account's image models."""
+    from open_webui.utils.image_generation import IMAGE_RESOLUTIONS
+
+    models = _image_tool_models(request, user)
+    if form.model is not None and form.model not in models:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Image model is not available")
+    if form.resolution not in IMAGE_RESOLUTIONS:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Image resolution must be 1K, 2K or 4K")
+    effective, _fallback_from = _image_tool_choice(models, form.model)
+    if effective is not None and form.resolution not in _image_tool_resolutions(models[effective]):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Unsupported resolution for this image model")
+    saved = await asyncio.to_thread(
+        Users.update_wangh_image_tool_by_id, str(user.id), form.model, form.resolution
+    )
+    if saved is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND)
+    return _image_tool_settings(request, saved)
+
+
+class SubagentModelPreference(BaseModel):
+    model: str | None = Field(default=None, max_length=64)
+    reasoning_effort: str | None = Field(default=None, max_length=16)
+
+
+def _subagent_model_settings(request: Request, user) -> dict:
+    authorized = authorized_subagent_child_models(request, user)
+    model, effort = user_subagent_preference(user)
+    return {
+        "model": model,
+        "reasoning_effort": effort,
+        # A saved choice the account can no longer use is reported, not hidden;
+        # runs fall back to the first available option.
+        "available": any(choice == model for choice, *_ in authorized) if model else True,
+        "options": [
+            {
+                "id": choice,
+                "name": str(entry.get("name") or choice),
+                "reasoning_efforts": list(subagent_choice_efforts(choice)),
+            }
+            for choice, _model_id, entry in authorized
+        ],
+    }
+
+
+@router.get("/subagent-model")
+async def get_subagent_model(request: Request, user=Depends(get_verified_user)):
+    """Return this account's default child model, thinking level and choices."""
+    return _subagent_model_settings(request, user)
+
+
+@router.put("/subagent-model")
+async def update_subagent_model(
+    request: Request, form: SubagentModelPreference, user=Depends(get_verified_user)
+):
+    """Save the default child model among this account's authorized choices."""
+    effort = form.reasoning_effort or None
+    if form.model is not None:
+        if form.model not in {choice for choice, *_ in authorized_subagent_child_models(request, user)}:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Subagent model is not available")
+        if effort is not None and effort not in subagent_choice_efforts(form.model):
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Unsupported thinking level for this model")
+    elif effort is not None:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Choose a subagent model first")
+    saved = await asyncio.to_thread(
+        Users.update_wangh_subagent_model_by_id, str(user.id), form.model, effort
+    )
+    if saved is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND)
+    return _subagent_model_settings(request, saved)
 
 
 @router.get("/panel")

@@ -19,8 +19,10 @@ from typing import Optional
 from kubernetes_asyncio import client, config
 from kubernetes_asyncio.client import ApiClient
 
-from terminals.backends.base import Backend, RefreshResult
+from terminals.backends.base import Backend, ProvisioningError, RefreshResult
+from terminals.backends.kubernetes import _cleanup_user_pvcs, _list_user_data
 from terminals.config import settings
+from terminals.utils.network_profiles import resolve_network_profile
 from terminals.utils.context import (
     CONTEXT_HASH_LABEL,
     CONTEXT_ID_ANNOTATION,
@@ -32,6 +34,7 @@ from terminals.utils.context import (
 from terminals.utils.env import build_terminal_env
 from terminals.utils.kubernetes_security import (
     container_security_context,
+    deep_merge,
     pod_security_context,
     restricted_enabled,
 )
@@ -132,7 +135,7 @@ class KubernetesOperatorBackend(Backend):
         name = _sanitize_name(user_id, policy_id, context_id)
         ns = settings.kubernetes_namespace
         try:
-            return await custom.get_namespaced_custom_object(
+            cr = await custom.get_namespaced_custom_object(
                 group=self._group,
                 version=self._version,
                 namespace=ns,
@@ -144,6 +147,17 @@ class KubernetesOperatorBackend(Backend):
                 return None
             raise
 
+        status = cr.get("status") or {}
+        if status.get("phase") == "Running" and status.get("podName"):
+            try:
+                await client.CoreV1Api(api_client).read_namespaced_pod(status["podName"], ns)
+            except client.exceptions.ApiException as e:
+                if e.status != 404:
+                    raise
+                # A missed deletion event must still use the existing recovery path.
+                status["phase"] = "Error"
+        return cr
+
     async def _create_terminal_cr(
         self,
         user_id: str,
@@ -152,6 +166,7 @@ class KubernetesOperatorBackend(Backend):
         spec: dict | None = None,
     ) -> dict:
         """Create a Terminal CR for a user+policy and return it."""
+        profile = resolve_network_profile(spec, "kubernetes-operator")
         api_client = await self._ensure_client()
         custom = client.CustomObjectsApi(api_client)
         context_id = normalize_context_id(context_id)
@@ -212,12 +227,16 @@ class KubernetesOperatorBackend(Backend):
         if env:
             cr_spec["env"] = env
         pod_template = s.get("pod_template") or s.get("podTemplate")
+        if profile:
+            pod_template = deep_merge(pod_template, {
+                "metadata": {"labels": profile["kubernetes_labels"]},
+            })
         if pod_template:
             cr_spec["podTemplate"] = pod_template
 
         # Idle timeout
         idle_timeout = s.get("idle_timeout_minutes", settings.idle_timeout_minutes)
-        if idle_timeout and idle_timeout > 0:
+        if idle_timeout is not None and idle_timeout >= 0:
             cr_spec["idleTimeoutMinutes"] = idle_timeout
 
         policy_slug = _DNS_SAFE.sub("-", policy_id.lower()).strip("-")[:20]
@@ -378,9 +397,7 @@ class KubernetesOperatorBackend(Backend):
 
         log.warning("Terminal CR %s still exists after %ds wait", name, timeout)
 
-    async def _wait_for_ready(
-        self, name: str, namespace: str, timeout: int = 120
-    ) -> Optional[dict]:
+    async def _wait_for_ready(self, name: str, namespace: str) -> Optional[dict]:
         """Poll the CR status until Running with serviceUrl and apiKeySecret.
 
         Returns a dict with ``service_url`` and ``api_key``, or None on timeout.
@@ -388,6 +405,7 @@ class KubernetesOperatorBackend(Backend):
         api_client = await self._ensure_client()
         custom = client.CustomObjectsApi(api_client)
 
+        timeout = settings.provision_timeout_seconds
         deadline = asyncio.get_event_loop().time() + timeout
         while asyncio.get_event_loop().time() < deadline:
             try:
@@ -399,6 +417,8 @@ class KubernetesOperatorBackend(Backend):
                     name=name,
                 )
                 status = cr.get("status", {})
+                if status.get("phase") == "Error":
+                    raise ProvisioningError(status.get("message") or "Terminal provisioning failed")
                 if (
                     status.get("phase") == "Running"
                     and status.get("serviceUrl")
@@ -479,6 +499,33 @@ class KubernetesOperatorBackend(Backend):
                 raise
             await asyncio.sleep(0.5)
 
+    async def list_user_data(self) -> list[str]:
+        api_client = await self._ensure_client()
+        return await _list_user_data(client.CoreV1Api(api_client))
+
+    async def cleanup_user(self, user_id: str) -> int:
+        api_client = await self._ensure_client()
+        custom = client.CustomObjectsApi(api_client)
+        for attempt in range(61):
+            crs = await custom.list_namespaced_custom_object(
+                group=self._group,
+                version=self._version,
+                namespace=settings.kubernetes_namespace,
+                plural=self._plural,
+                label_selector="app.kubernetes.io/managed-by=terminals",
+            )
+            matching = [
+                item for item in crs.get("items", [])
+                if item.get("metadata", {}).get("labels", {}).get("openwebui.com/user-id") == user_id
+                or item.get("spec", {}).get("userId") == user_id
+            ]
+            if not matching:
+                break
+            if attempt == 60 or any(not item.get("metadata", {}).get("deletionTimestamp") for item in matching):
+                raise RuntimeError("Terminal resources still exist; user data has not been deleted. Remove them and retry.")
+            await asyncio.sleep(0.5)
+        return await _cleanup_user_pvcs(client.CoreV1Api(api_client), user_id)
+
     async def reset(
         self,
         user_id: str,
@@ -489,6 +536,7 @@ class KubernetesOperatorBackend(Backend):
         api_client = await self._ensure_client()
         core = client.CoreV1Api(api_client)
         ns = settings.kubernetes_namespace
+        s = spec or {}
         context_id = normalize_context_id(context_id)
         terminal_name = _sanitize_name(user_id, policy_id, context_id)
         reset_name = f"{terminal_name[:57]}-reset"
@@ -514,14 +562,33 @@ class KubernetesOperatorBackend(Backend):
             CONTEXT_HASH_LABEL: context_hash(context_id),
             "openwebui.com/reset": "true",
         }
+        pod_template = s.get("pod_template") or s.get("podTemplate") or {}
+        labels = {**(pod_template.get("metadata", {}).get("labels") or {}), **labels}
+        labels.update(resolve_network_profile(s, "kubernetes-operator").get("kubernetes_labels", {}))
+        template = pod_template.get("spec") or {}
+        terminal_container = next(
+            (item for item in template.get("containers", []) if item.get("name") == "open-terminal"),
+            {},
+        )
         pod = client.V1Pod(
             metadata=client.V1ObjectMeta(name=reset_name, namespace=ns, labels=labels),
             spec=client.V1PodSpec(
                 restart_policy="Never",
+                automount_service_account_token=False,
+                security_context=deep_merge(
+                    template.get("securityContext"), pod_security_context(s)
+                ) or None,
                 containers=[
                     client.V1Container(
                         name="reset",
-                        image="busybox:1.36",
+                        image=s.get("image", settings.effective_kubernetes_image),
+                        security_context=deep_merge(
+                            terminal_container.get("securityContext"), container_security_context(s)
+                        ) or None,
+                        resources=client.V1ResourceRequirements(
+                            requests={"cpu": "10m", "memory": "16Mi"},
+                            limits={"cpu": "100m", "memory": "64Mi"},
+                        ),
                         command=[
                             "sh",
                             "-c",
@@ -540,8 +607,16 @@ class KubernetesOperatorBackend(Backend):
                         ),
                     )
                 ],
-                node_selector=node_selector(),
-                tolerations=tolerations(),
+                node_selector=deep_merge(template.get("nodeSelector"), node_selector()) or None,
+                tolerations=tolerations() or template.get("tolerations"),
+                runtime_class_name=template.get("runtimeClassName"),
+                priority_class_name=template.get("priorityClassName"),
+                affinity=template.get("affinity"),
+                node_name=template.get("nodeName"),
+                scheduler_name=template.get("schedulerName"),
+                topology_spread_constraints=template.get("topologySpreadConstraints"),
+                image_pull_secrets=template.get("imagePullSecrets"),
+                service_account_name=template.get("serviceAccountName"),
             ),
         )
 
@@ -651,7 +726,7 @@ class KubernetesOperatorBackend(Backend):
         name = cr["metadata"]["name"]
         ns = settings.kubernetes_namespace
 
-        ready = await self._wait_for_ready(name, ns, timeout=120)
+        ready = await self._wait_for_ready(name, ns)
         if ready:
             host, port = self._parse_service_url(ready["service_url"])
             return {
@@ -864,7 +939,7 @@ class KubernetesOperatorBackend(Backend):
             # Still provisioning — wait for the operator to bring it up
             name = cr["metadata"]["name"]
             ns = settings.kubernetes_namespace
-            ready = await self._wait_for_ready(name, ns, timeout=120)
+            ready = await self._wait_for_ready(name, ns)
             if ready:
                 host, port = self._parse_service_url(ready["service_url"])
                 info = {

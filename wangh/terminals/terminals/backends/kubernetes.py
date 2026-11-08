@@ -13,6 +13,7 @@ from kubernetes_asyncio.client import ApiClient
 
 from terminals.backends.base import Backend
 from terminals.config import settings
+from terminals.utils.network_profiles import resolve_network_profile
 from terminals.utils.context import (
     CONTEXT_HASH_LABEL,
     CONTEXT_ID_ANNOTATION,
@@ -24,6 +25,7 @@ from terminals.utils.context import (
 from terminals.utils.env import build_terminal_env
 from terminals.utils.kubernetes_security import (
     container_security_context,
+    deep_merge,
     pod_security_context,
     restricted_enabled,
 )
@@ -79,6 +81,58 @@ def _base_labels(user_id: str) -> dict[str, str]:
     }
     labels.update(_parse_labels())
     return labels
+
+
+async def _list_user_data(core) -> list[str]:
+    pvcs = await core.list_namespaced_persistent_volume_claim(
+        settings.kubernetes_namespace, label_selector="app.kubernetes.io/managed-by=terminals"
+    )
+    return sorted({
+        pvc.metadata.labels["openwebui.com/user-id"] for pvc in pvcs.items
+        if (pvc.metadata.labels or {}).get("openwebui.com/user-id")
+    })
+
+
+async def _cleanup_user_pvcs(core, user_id: str) -> int:
+    ns = settings.kubernetes_namespace
+    pvcs = await core.list_namespaced_persistent_volume_claim(
+        ns, label_selector="app.kubernetes.io/managed-by=terminals"
+    )
+    if any(pvc.metadata.name == f"terminals-shared-{ns}" for pvc in pvcs.items):
+        raise RuntimeError("Shared PVC storage requires clearing the user's subdirectory separately")
+    claims = {
+        pvc.metadata.name: pvc for pvc in pvcs.items
+        if (pvc.metadata.labels or {}).get("openwebui.com/user-id") == user_id
+    }
+    for attempt in range(61):
+        pods = await core.list_namespaced_pod(ns)
+        matching = [
+            pod for pod in pods.items
+            if (pod.metadata.labels or {}).get("openwebui.com/user-id") == user_id or any(
+                volume.persistent_volume_claim
+                and volume.persistent_volume_claim.claim_name in claims
+                for volume in pod.spec.volumes or []
+            )
+        ]
+        if not matching:
+            break
+        if attempt == 60 or any(not pod.metadata.deletion_timestamp for pod in matching):
+            raise RuntimeError("Terminal pods still exist; user data has not been deleted. Remove them and retry.")
+        await asyncio.sleep(0.5)
+    deleted = 0
+    for name, pvc in claims.items():
+        try:
+            await core.delete_namespaced_persistent_volume_claim(
+                name, ns,
+                body=client.V1DeleteOptions(preconditions=client.V1Preconditions(uid=pvc.metadata.uid)),
+            )
+        except client.exceptions.ApiException as exc:
+            if exc.status != 404:
+                raise
+            continue
+        deleted += 1
+        log.info("Requested workspace PVC deletion for user=%s namespace=%s name=%s", user_id, ns, name)
+    return deleted
 
 
 def _deep_merge(*items: dict | None) -> dict:
@@ -152,6 +206,9 @@ def _apply_pod_template(pod_manifest: dict, pod_template: dict | None) -> dict:
                     {},
                 )
                 generated_container = generated_spec["containers"][0]
+                for field in ("readinessProbe", "livenessProbe"):
+                    if field in template_container:
+                        container[field] = template_container[field]
                 for field in ("env", "ports", "volumeMounts"):
                     container[field] = _merge_by_name(
                         template_container.get(field), generated_container.get(field)
@@ -197,6 +254,7 @@ class KubernetesBackend(Backend):
         context_id: str = DEFAULT_CONTEXT_ID,
         spec: dict | None = None,
     ) -> dict:
+        profile = resolve_network_profile(spec, "kubernetes")
         api_client = await self._ensure_client()
         core = client.CoreV1Api(api_client)
         s = spec or {}
@@ -207,6 +265,7 @@ class KubernetesBackend(Backend):
         policy_slug = _DNS_SAFE.sub("-", policy_id.lower()).strip("-")[:20]
         ns = settings.kubernetes_namespace
         labels = _base_labels(user_id)
+        labels.update(profile.get("kubernetes_labels", {}))
         labels["openwebui.com/policy"] = policy_slug
         labels[CONTEXT_TYPE_LABEL] = (
             DEFAULT_CONTEXT_ID
@@ -523,6 +582,14 @@ class KubernetesBackend(Backend):
 
         # Note: PVC is intentionally kept for data persistence.
 
+    async def list_user_data(self) -> list[str]:
+        api_client = await self._ensure_client()
+        return await _list_user_data(client.CoreV1Api(api_client))
+
+    async def cleanup_user(self, user_id: str) -> int:
+        api_client = await self._ensure_client()
+        return await _cleanup_user_pvcs(client.CoreV1Api(api_client), user_id)
+
     async def reset(
         self,
         user_id: str,
@@ -569,20 +636,37 @@ class KubernetesBackend(Backend):
         )
         labels[CONTEXT_HASH_LABEL] = context_hash(context_id)
         labels["openwebui.com/reset"] = "true"
+        labels.update(resolve_network_profile(s, "kubernetes").get("kubernetes_labels", {}))
 
         volume_mount = client.V1VolumeMount(
             name="home",
             mount_path="/home/user",
             sub_path=sub_path,
         )
+        template = (s.get("pod_template") or s.get("podTemplate") or {}).get("spec") or {}
+        terminal_container = next(
+            (item for item in template.get("containers", []) if item.get("name") == "open-terminal"),
+            {},
+        )
         pod = client.V1Pod(
             metadata=client.V1ObjectMeta(name=reset_name, namespace=ns, labels=labels),
             spec=client.V1PodSpec(
                 restart_policy="Never",
+                automount_service_account_token=False,
+                security_context=deep_merge(
+                    template.get("securityContext"), pod_security_context(s)
+                ) or None,
                 containers=[
                     client.V1Container(
                         name="reset",
-                        image="busybox:1.36",
+                        image=s.get("image", settings.effective_kubernetes_image),
+                        security_context=deep_merge(
+                            terminal_container.get("securityContext"), container_security_context(s)
+                        ) or None,
+                        resources=client.V1ResourceRequirements(
+                            requests={"cpu": "10m", "memory": "16Mi"},
+                            limits={"cpu": "100m", "memory": "64Mi"},
+                        ),
                         command=[
                             "sh",
                             "-c",
@@ -599,8 +683,16 @@ class KubernetesBackend(Backend):
                         ),
                     )
                 ],
-                node_selector=node_selector(),
-                tolerations=tolerations(),
+                node_selector=deep_merge(template.get("nodeSelector"), node_selector()) or None,
+                tolerations=tolerations() or template.get("tolerations"),
+                runtime_class_name=template.get("runtimeClassName"),
+                priority_class_name=template.get("priorityClassName"),
+                affinity=template.get("affinity"),
+                node_name=template.get("nodeName"),
+                scheduler_name=template.get("schedulerName"),
+                topology_spread_constraints=template.get("topologySpreadConstraints"),
+                image_pull_secrets=template.get("imagePullSecrets"),
+                service_account_name=template.get("serviceAccountName"),
             ),
         )
 

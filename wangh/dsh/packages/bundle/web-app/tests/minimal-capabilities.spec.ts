@@ -139,6 +139,14 @@ it('loads native Chat schemas and guidance, filters optional search, and keeps o
   expect(renderContextSnapshot(disabled)).not.toContain(work.session.header.cwd)
   expect(renderPrompt(await ctx.systemPrompt.assemble(assembleContextFor(work))))
     .toContain(`Your working directory is ${work.session.header.cwd}.`)
+  // Wanglab environment suffix: Chat gets the shared lines; Work adds steering, task-list and subagent rules.
+  const workPrompt = renderPrompt(await ctx.systemPrompt.assemble(assembleContextFor(work)))
+  for (const prompt of [renderPrompt(disabled), workPrompt]) {
+    expect(prompt).toContain('Wanglab environment:')
+    expect(prompt).toContain('Run `agent-browser --help` first.')
+  }
+  expect(workPrompt).toContain('continue that subagent with send_message')
+  expect(renderPrompt(disabled)).not.toContain('send_message')
   expect(disabled.tools.map(tool => tool.name)).toEqual(expect.arrayContaining(['read', 'write', 'edit', 'glob', 'grep', 'web_fetch']))
   expect(disabled.tools.map(tool => tool.name)).not.toContain('web_search')
   expect(disabled.tools.map(tool => tool.name)).not.toContain('skill')
@@ -148,6 +156,11 @@ it('loads native Chat schemas and guidance, filters optional search, and keeps o
   expect(capabilities.listTools(agent)).toContainEqual(expect.objectContaining({ name: 'web_search', enabled: false, required: false }))
   expect(disabled.sections.filter(section => section.name === 'deployment:persona-prefix')).toHaveLength(1)
   expect(renderPrompt(disabled).match(/You are WanglabAI/g)).toHaveLength(1)
+  for (const assembly of [disabled, await ctx.systemPrompt.assemble(assembleContextFor(work))]) {
+    expect(renderPrompt(assembly)).toContain('[report](report.pdf)')
+    expect(renderPrompt(assembly)).toContain('never invent sandbox: URLs')
+    expect(renderPrompt(assembly)).toContain('Read existing files before changing them')
+  }
   expect(renderPrompt(disabled)).not.toContain('Deployment identity.')
   expect(renderPrompt(disabled)).not.toContain('powered by DeepSeek Harness')
   expect(disabled.sections.find(section => section.name === 'tool:read')?.text).toContain('Use the read tool')

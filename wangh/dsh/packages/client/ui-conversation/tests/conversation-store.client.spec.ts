@@ -16,6 +16,23 @@ afterEach(() => {
 })
 
 describe('createConversationStore', () => {
+  it('restores drafts and View preferences under the host account namespace', () => {
+    vi.stubGlobal('__DSH_STORAGE_NAMESPACE__', 'account-a')
+    const sessionId = 'namespaced' as SessionId
+    const draft: DraftSnapshot = { text: 'half-typed', references: [] }
+    const store = createConversationStore().create(sessionId)
+    store.actions.setDraft(draft)
+    store.actions.setView('trajectory')
+
+    expect(localStorage.getItem(`dsh.account-a.conversation.${sessionId}`)).not.toBeNull()
+    expect(readConversationDraft(sessionId)).toEqual(draft)
+    expect(readConversationViewPreference(sessionId)).toBe('trajectory')
+
+    vi.stubGlobal('__DSH_STORAGE_NAMESPACE__', 'account-b')
+    expect(readConversationDraft(sessionId)).toEqual({ text: '', references: [] })
+    expect(readConversationViewPreference(sessionId)).toBeNull()
+  })
+
   it('owns draft, selected View, and one-shot View requests', () => {
     const store = createConversationStore().create()
     expect(store.store.getSnapshot()).toEqual({ draft: '', view: null, viewRequest: null })

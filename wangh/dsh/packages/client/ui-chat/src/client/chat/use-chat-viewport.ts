@@ -3,6 +3,7 @@ import { useLayoutEffect, useRef, useState, type RefObject } from 'react'
 import type { ChatScrollPosition } from '../contract/slots.ts'
 import type { ChatSnapshot } from '../contract/snapshot.ts'
 import { scrollMetrics, ScrollFollow, type ViewportMetrics } from './use-scroll-follow.ts'
+import type { EditLanding } from './edit-landing.ts'
 export type { ViewportMetrics } from './use-scroll-follow.ts'
 
 /** Scroll geometry attributed against the last acknowledged position. */
@@ -52,6 +53,8 @@ export class ChatViewport {
   private turns: ReturnType<ChatSnapshot['navigation']['items']> = []
   private observation: { top: number; landing: ViewportLanding | null } = { top: 0, landing: null }
   private paging: PagingPosition | null = null
+  private pin: EditLanding | null = null
+  private pinnedKey: string | null = null
 
   /**
    * Bind to the containing scrollport and observe content and viewport sizes.
@@ -73,6 +76,7 @@ export class ChatViewport {
       this.observer = new ResizeObserver(() => {
         if (this.elements !== elements) return
         if (this.resizing) return
+        this.applyPin()
         this.invalidate()
         this.events?.resize()
       })
@@ -99,6 +103,7 @@ export class ChatViewport {
 
   /** Disconnect DOM resources and clear observations for the detached view. */
   detach(): void {
+    this.releaseEditedTurn()
     this.stopPreserving()
     this.elements?.scroller.removeEventListener('scroll', this.onScroll)
     this.elements?.scroller.removeEventListener('scrollend', this.onScrollEnd, true)
@@ -410,6 +415,7 @@ export class ChatViewport {
    * @returns the actual floor landing, or null while detached.
    */
   scrollToBottom(follow: ScrollFollow): ViewportLanding | null {
+    this.applyPin()
     const metrics = this.metrics()
     if (metrics === null || this.elements === null) return null
     const landing: ViewportLanding = {
@@ -419,6 +425,56 @@ export class ChatViewport {
     }
     this.observation = { top: landing.metrics.top, landing }
     return landing
+  }
+
+  /**
+   * Keep a replaced edit's user row at its previous screen position while its answer streams.
+   * Bottom space below the column shrinks as the answer grows and is removed once the answer fills it.
+   * @param landing - captured screen offset and Turn of the edited row.
+   */
+  pinEditedTurn(landing: EditLanding): void {
+    this.pin = landing
+    this.applyPin()
+  }
+
+  /** Remove the edited-turn reservation, as for a newly submitted input. */
+  releaseEditedTurn(): void {
+    this.pin = null
+    this.pinnedKey = null
+    if (this.elements !== null) this.elements.column.style.marginBottom = ''
+  }
+
+  /**
+   * Distinguish the edited prompt's own arrival from later input.
+   * @param key - latest committed Node key.
+   * @returns whether a pin is waiting for this row or already holds it.
+   */
+  holdsEditedTurn(key: string | null): boolean {
+    return this.pin !== null && (this.pinnedKey === null || this.pinnedKey === key)
+  }
+
+  private applyPin(): void {
+    const pin = this.pin
+    const elements = this.elements
+    if (pin === null || elements === null) return
+    let row: HTMLElement | null = null
+    for (const candidate of elements.column.querySelectorAll<HTMLElement>('[data-chat-flow-kind="user"][data-chat-turn]')) {
+      if (Number(candidate.dataset.chatTurn) >= pin.turn) row = candidate
+    }
+    // The replacement prompt can follow the opened history by one commit.
+    if (row === null) return
+    this.pinnedKey = row.dataset.chatNodeKey ?? null
+    const { scroller, column } = elements
+    const current = Number.parseFloat(column.style.marginBottom) || 0
+    const metrics = scrollMetrics(scroller)
+    const top = row.getBoundingClientRect().top - scroller.getBoundingClientRect().top
+    // Reserve enough space below the column that the floor places the row at its captured offset.
+    const reserve = Math.max(0, Math.ceil(current + top - pin.offset - (metrics.floor - metrics.top)))
+    if (reserve === 0) {
+      this.releaseEditedTurn()
+      return
+    }
+    if (reserve !== current) column.style.marginBottom = `${reserve}px`
   }
 
   private align(row: HTMLElement, offset: number, turn: number | null): ViewportLanding | null {

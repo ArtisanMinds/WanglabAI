@@ -81,6 +81,10 @@ RUN python3 -m pip install --no-cache-dir --no-deps websockets==15.0.1 \
 COPY --chmod=0755 wangh/open-terminal/entrypoint.sh /app/open-terminal-entrypoint.sh
 COPY --chmod=0755 wangh/runtime/executor-entrypoint.sh /app/executor-entrypoint.sh
 COPY --chown=user:user --chmod=0644 wangh/runtime/gateway.py /opt/wangh/gateway.py
+COPY --chmod=0644 wangh/runtime/browser_egress_proxy.py /opt/wangh/browser_egress_proxy.py
+COPY --chmod=0644 wangh/runtime/chromium-policy.json /etc/chromium/policies/managed/wanglab-egress.json
+COPY --chmod=0644 wangh/runtime/chromium-policy.json /etc/opt/chrome/policies/managed/wanglab-egress.json
+RUN python3 -c 'import PIL, watchfiles, websockets'
 RUN rm -r /opt/wangh/bundled-skills
 COPY --chown=root:root wangh/runtime/bundled-skills /opt/wangh/bundled-skills
 RUN chmod 0755 /opt/wangh/bundled-skills \

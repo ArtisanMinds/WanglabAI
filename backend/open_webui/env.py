@@ -788,36 +788,74 @@ AGENT_HARNESS_DSH_KEY = os.environ.get("AGENT_HARNESS_DSH_KEY", "")
 AGENT_TERMINAL_POLICY_AUTOCONFIGURE = (
     os.environ.get("AGENT_TERMINAL_POLICY_AUTOCONFIGURE", "True").lower() == "true"
 )
-try:
-    AGENT_TERMINAL_IDLE_TIMEOUT_MINUTES = max(
-        0, int(os.environ.get("AGENT_TERMINAL_IDLE_TIMEOUT_MINUTES", "30"))
-    )
-except (TypeError, ValueError):
-    AGENT_TERMINAL_IDLE_TIMEOUT_MINUTES = 30
+def agent_idle_timeout_minutes(raw: str | None, default: int = 15) -> int:
+    """Return an idle lifetime, rounded up to a multiple of 5 minutes.
+
+    ``0`` disables idle release. The same rounding is applied by the DSH
+    worker preset (wangh/runtime/wanglab.patch.yml), so OpenWebUI and the
+    workers always agree on the DSH value.
+    """
+    try:
+        value = int(str(raw).strip()) if raw is not None and str(raw).strip() else default
+    except (TypeError, ValueError):
+        value = default
+    if value <= 0:
+        return 0
+    return min(24 * 60, -(-value // 5) * 5)
+
+
+def agent_terminal_idle_timeout_minutes(raw: str | None, session_minutes: int, default: int = 30) -> int:
+    """Return the executor idle lifetime, never shorter than the DSH session's.
+
+    One executor serves all of a user's conversations, so it must outlive any
+    single DSH session. ``0`` (never reap) on either side keeps the executor.
+    """
+    value = agent_idle_timeout_minutes(raw, default)
+    if value == 0 or session_minutes == 0:
+        return 0
+    return max(value, session_minutes)
+
+
+# OpenWebUI owns both idle lifetimes. AGENT_IDLE_TIMEOUT_MINUTES is the DSH
+# session (live-Agent) lifetime and is passed to the DSH workers;
+# AGENT_TERMINAL_IDLE_TIMEOUT_MINUTES is the per-user executor lifetime and is
+# sent to Terminals as the Agent policy's idle_timeout_minutes. The defaults
+# (15 / 30) and the measured gap data behind them are recorded in
+# wangh/deploy/audits/2026-11-06-runtime-sync.md; re-measure with
+# wangh/deploy/ops/idle-gap-histogram.sql. TERMINALS_IDLE_TIMEOUT_MINUTES is
+# accepted as an older override for the executor value.
+AGENT_IDLE_TIMEOUT_MINUTES = agent_idle_timeout_minutes(
+    os.environ.get("AGENT_IDLE_TIMEOUT_MINUTES")
+)
+AGENT_TERMINAL_IDLE_TIMEOUT_MINUTES = agent_terminal_idle_timeout_minutes(
+    os.environ.get("AGENT_TERMINAL_IDLE_TIMEOUT_MINUTES")
+    or os.environ.get("TERMINALS_IDLE_TIMEOUT_MINUTES"),
+    AGENT_IDLE_TIMEOUT_MINUTES,
+)
 try:
     AGENT_WORKSPACE_QUOTA_BYTES = max(
-        1, int(os.environ.get("AGENT_WORKSPACE_QUOTA_BYTES", str(2 * 1024**3)))
+        1, int(os.environ.get("AGENT_WORKSPACE_QUOTA_BYTES", str(4 * 1024**3)))
     )
 except (TypeError, ValueError):
-    AGENT_WORKSPACE_QUOTA_BYTES = 2 * 1024**3
+    AGENT_WORKSPACE_QUOTA_BYTES = 4 * 1024**3
 
 try:
-    AGENT_USER_CPU_CORES = float(os.environ.get("AGENT_USER_CPU_CORES", "4"))
+    AGENT_USER_CPU_CORES = float(os.environ.get("AGENT_USER_CPU_CORES", "16"))
     if not math.isfinite(AGENT_USER_CPU_CORES):
         raise ValueError("AGENT_USER_CPU_CORES must be finite")
     AGENT_USER_CPU_CORES = min(256.0, max(0.1, AGENT_USER_CPU_CORES))
 except (TypeError, ValueError):
-    AGENT_USER_CPU_CORES = 4.0
+    AGENT_USER_CPU_CORES = 16.0
 
 try:
     AGENT_USER_MEMORY_BYTES = max(
-        1, int(os.environ.get("AGENT_USER_MEMORY_BYTES", str(4 * 1024**3)))
+        1, int(os.environ.get("AGENT_USER_MEMORY_BYTES", str(32 * 1024**3)))
     )
 except (TypeError, ValueError):
-    AGENT_USER_MEMORY_BYTES = 4 * 1024**3
+    AGENT_USER_MEMORY_BYTES = 32 * 1024**3
 
 try:
-    AGENT_SHARED_CPU_CORES = float(os.environ.get("AGENT_SHARED_CPU_CORES", "16"))
+    AGENT_SHARED_CPU_CORES = float(os.environ.get("AGENT_SHARED_CPU_CORES", "32"))
     if not math.isfinite(AGENT_SHARED_CPU_CORES):
         raise ValueError("AGENT_SHARED_CPU_CORES must be finite")
     AGENT_SHARED_CPU_CORES = min(
@@ -828,15 +866,15 @@ try:
         ),
     )
 except (TypeError, ValueError):
-    AGENT_SHARED_CPU_CORES = 16.0
+    AGENT_SHARED_CPU_CORES = 32.0
 
 try:
     AGENT_SHARED_MEMORY_BYTES = max(
         AGENT_USER_MEMORY_BYTES,
-        int(os.environ.get("AGENT_SHARED_MEMORY_BYTES", str(32 * 1024**3))),
+        int(os.environ.get("AGENT_SHARED_MEMORY_BYTES", str(128 * 1024**3))),
     )
 except (TypeError, ValueError):
-    AGENT_SHARED_MEMORY_BYTES = 32 * 1024**3
+    AGENT_SHARED_MEMORY_BYTES = 128 * 1024**3
 
 try:
     AGENT_MAX_CONCURRENT_JOBS_PER_USER = max(
@@ -844,6 +882,16 @@ try:
     )
 except (TypeError, ValueError):
     AGENT_MAX_CONCURRENT_JOBS_PER_USER = 4
+
+# Concurrency is decided once, here. OpenWebUI admits at most
+# AGENT_MAX_CONCURRENT_RUNS_PER_USER runs per user, and DSH's job registry
+# admits AGENT_MAX_CONCURRENT_JOBS_PER_USER background jobs per *Agent session*
+# (its "owner" is the Agent, not the user). The per-user executor therefore
+# needs room for every admitted run's jobs; its limits are a derived backstop,
+# never a second, smaller gate that rejects work the two layers above accepted.
+AGENT_EXECUTOR_MAX_ACTIVE_PER_USER = (
+    AGENT_MAX_CONCURRENT_RUNS_PER_USER * AGENT_MAX_CONCURRENT_JOBS_PER_USER
+)
 
 try:
     AGENT_EVENT_PAGE_SIZE = min(

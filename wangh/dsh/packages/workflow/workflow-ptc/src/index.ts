@@ -9,6 +9,7 @@ import { availableParallelism } from 'node:os'
 import * as vm from 'node:vm'
 import type { Context } from '@deepseek-ai/cordis'
 import type { AgentOptions } from '@deepseek-ai/dsh-agent'
+import { ReasoningEffortId } from '@deepseek-ai/dsh-llm'
 import { configuredAgentOptions, parentAgentOptionsForDelegation } from '@deepseek-ai/dsh-subagent'
 import type { ParentProviderRoute } from '@deepseek-ai/dsh-subagent'
 import type {} from '@deepseek-ai/dsh-ptc-runtime'
@@ -148,6 +149,9 @@ class PtcWorkflowEngine extends WorkflowEngine {
   start(request: WorkflowStartRequest): WorkflowRun {
     const meta = validateMeta(request.meta)
     assertBodyParses(request.script, meta.name)
+    if (this.ctx.subagents.boundModelRoutes(request.parent.session)?.length === 0) {
+      throw new WorkflowError('no authorized child LLM routes are available for this run', 'AGENT_START')
+    }
     const subagentProvider = resolveSubagentProvider(this.ctx, this.config.provider, request.subagentProvider)
     const maxTotalAgents = resolveMaxTotalAgents(request.maxTotalAgents, this.config.maxTotalAgents)
     const id = WorkflowRunId(randomUUID())
@@ -169,6 +173,18 @@ class PtcWorkflowEngine extends WorkflowEngine {
     // Captured service handles keep a holder-owned run usable after engine unload.
     const runCtx = this.ctx
     const subagents = runCtx.subagents
+    const boundRoute = subagents.boundModelRoutes(request.parent.session)?.[0]
+    const childOptions: AgentOptions | undefined = boundRoute === undefined
+      ? configuredAgentOptions(
+          this.config.agentOptions,
+          parentAgentOptionsForDelegation(request.parent),
+          this.config.parentProviderRoute,
+        )
+      : {
+          provider: boundRoute.provider,
+          model: boundRoute.model,
+          ...(boundRoute.reasoningEffort === undefined ? {} : { reasoningEffort: ReasoningEffortId(boundRoute.reasoningEffort) }),
+        }
     const run = new PtcWorkflowRun(
       runCtx,
       subagents,
@@ -186,11 +202,7 @@ class PtcWorkflowEngine extends WorkflowEngine {
         agentEnd: (agent) => { this.emitWorkflowEvent('workflow/agent-end', info, agent) },
       },
       request.signal,
-      subagentProvider === this.config.provider ? configuredAgentOptions(
-        this.config.agentOptions,
-        parentAgentOptionsForDelegation(request.parent),
-        this.config.parentProviderRoute,
-      ) : undefined,
+      subagentProvider === this.config.provider ? childOptions : undefined,
     )
 
     this.emitWorkflowEvent('workflow/start', info)

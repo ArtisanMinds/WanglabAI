@@ -157,13 +157,32 @@ describe('DetailsRow', () => {
     expect(view.container.querySelector('svg')?.outerHTML).toBe(expectedIcon)
   })
 
+  it.each([
+    ['subagent', 'Create subagent'],
+    ['subagent_fork', 'Fork subagent'],
+  ] as const)('titles a %s background start by its description instead of the raw receipt', (name, title) => {
+    const args = JSON.stringify({ description: 'Review the parser', prompt: 'Read src/parser.ts and list risky branches.' })
+    const block: ToolResultNode = {
+      kind: 'tool-result', seq: 10, time: 2000, callTime: 1000, callId: 'c1', name, args: PartialArguments.fromText(args),
+      call: { name, argsRaw: args }, content: [{ type: 'text', text: 'started subagent child-1' }], isError: false, subCalls: [],
+    }
+    render(<DetailsRow {...{ useDisclosure, toolName: name, block, t } as Parameters<typeof DetailsRow>[0]} />)
+    expect(screen.getByText(title, { exact: true })).toBeTruthy()
+    expect(screen.getByText('Review the parser · Running in background')).toBeTruthy()
+    expect(screen.queryByText('started subagent child-1')).toBeNull()
+    fireEvent.keyDown(screen.getByRole('button', { expanded: false }), { key: 'Enter' })
+    expect(screen.getByText('Read src/parser.ts and list risky branches.')).toBeTruthy()
+    expect(screen.getByText('child-1')).toBeTruthy()
+  })
+
   it('registers the supported tool names through the scoped keyed slot', () => {
     const register = vi.fn((_spec: unknown, _component: unknown) => () => undefined)
     const inject = vi.fn((_name: string, callback: () => Iterable<() => void>) => {
       for (const dispose of callback()) dispose()
     })
     detailsToolview.apply({ slots: { inject, register } } as never)
-    expect(register.mock.calls).toHaveLength(38)
+    expect(register.mock.calls).toHaveLength(39)
+    expect(register.mock.calls.map(([spec]) => spec)).toContainEqual({ name: 'tool.call.toolview', key: 'subagent_fork', locale: 'conversation' })
     expect(register.mock.calls.map(([spec]) => spec)).toContainEqual({ name: 'tool.call.toolview', key: 'cordis_inspect_query', locale: 'conversation' })
     expect(register.mock.calls.map(([spec]) => spec)).toContainEqual({ name: 'tool.call.toolview', key: 'schedule_update', locale: 'conversation' })
   })

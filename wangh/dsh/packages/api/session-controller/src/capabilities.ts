@@ -13,7 +13,7 @@ import type { SessionToolChoice, SessionSelectToolsRequest } from './types.ts'
 
 const CORE = new Set(['bash', 'pwsh', 'read', 'read_image', 'write', 'edit', 'str_replace_editor', 'glob', 'grep', 'web_fetch'])
 const WORK = new Set(['skill', 'web_search', 'lsp', 'todo_write', 'get_goal', 'update_goal', 'job_output', 'job_list', 'job_kill', 'interrupt_agent', 'list_agents', 'ask_user_question', 'exit_plan_mode'])
-const DELEGATION = new Set(['subagent', 'subagent_fork', 'send_message', 'workflow', 'ralph'])
+const DELEGATION = new Set(['subagent', 'subagent_fork', 'list_subagent_models', 'send_message', 'workflow', 'ralph'])
 const WORKFLOW = new Set(['workflow', 'ralph'])
 
 function selectable(name: string, preset: string | undefined): boolean {

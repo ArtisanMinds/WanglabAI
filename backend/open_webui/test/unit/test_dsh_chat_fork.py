@@ -11,7 +11,10 @@ from open_webui.models import chats as chat_models
 from open_webui.models.agents import AgentSession
 from open_webui.models.chats import Chat, ChatFile, Chats
 from open_webui.models.files import File
+from open_webui.models.folders import Folder
 from open_webui.routers import dsh_web
+
+INVOICES_ROOT = "/home/user/workspace/.folders/invoices"
 
 
 @pytest.fixture
@@ -21,7 +24,10 @@ def database():
     File.__table__.create(engine)
     ChatFile.__table__.create(engine)
     AgentSession.__table__.create(engine)
+    Folder.__table__.create(engine)
     with Session(engine) as session:
+        session.add(Folder(id="invoices", user_id="owner", name="Invoices",
+            meta={"workspace_root": INVOICES_ROOT}, created_at=1, updated_at=1))
         session.add(Chat(
             id="source", user_id="owner", title="Invoice total",
             chat={"wangh_surface": "dsh", "params": {"temperature": 0.3}},
@@ -61,6 +67,52 @@ def test_archive_all_moves_chats_out_of_folders_so_folder_delete_keeps_them(data
     chat = database.get(Chat, "source")
     assert (chat.archived, chat.folder_id) == (True, None)
     assert database.query(Chat.id).filter_by(user_id="owner", folder_id="invoices").all() == []
+    # The session leaves the folder too; a stale folder id would keep the
+    # archived chat running in, and deleting "its" files from, the shared root.
+    state = database.get(AgentSession, "parent").context_state
+    assert state["workspace_folder_selected"] is True and "workspace_folder_id" not in state
+    assert state["workspace_roots"] == [INVOICES_ROOT]
+    assert state["agent_preset"] == "standard"
+
+
+def test_folder_release_never_leaves_a_stale_session_folder(database, monkeypatch):
+    monkeypatch.setattr(chat_models, "get_db_context", lambda _db=None: nullcontext(database))
+    parent = database.get(AgentSession, "parent")
+    # Chat.folder_id is authoritative; an older session may name another folder.
+    parent.context_state = {**parent.context_state, "workspace_folder_id": "elsewhere"}
+    database.commit()
+    assert Chats.move_chats_by_user_id_and_folder_id(
+        "owner", "invoices", None, db=database, released_root=INVOICES_ROOT)
+    database.expire_all()
+    state = database.get(AgentSession, "parent").context_state
+    assert database.get(Chat, "source").folder_id is None
+    assert "workspace_folder_id" not in state and state["workspace_roots"] == [INVOICES_ROOT]
+
+
+@pytest.mark.parametrize("archived", [False, True])
+def test_archive_toggle_releases_the_folder_binding_once(database, monkeypatch, archived):
+    from open_webui.utils.agent_workspace import conversation_execution_root, conversation_workspace_path
+
+    monkeypatch.setattr(chat_models, "get_db_context", lambda _db=None: nullcontext(database))
+    if archived:
+        # Already archived chats have no folder; unarchiving changes nothing else.
+        database.get(Chat, "source").folder_id = None
+        database.get(Chat, "source").archived = True
+        database.commit()
+    version = database.get(AgentSession, "parent").context_version
+    toggled = Chats.toggle_chat_archive_by_id("source", db=database)
+    assert (toggled.archived, toggled.folder_id) == (not archived, None)
+    database.expire_all()
+    session = database.get(AgentSession, "parent")
+    if archived:
+        assert session.context_version == version
+        assert session.context_state["workspace_folder_id"] == "invoices"
+        return
+    assert session.context_version == version + 1
+    assert "workspace_folder_id" not in session.context_state
+    assert conversation_execution_root(7, "owner", "source", session.context_state) == (
+        conversation_workspace_path(None, "owner", "source"))
+    assert Chats.toggle_chat_archive_by_id("missing", db=database) is None
 
 
 def test_fork_persists_independent_chat_with_source_workspace_and_worker(database):
@@ -373,6 +425,7 @@ def test_branch_of_standalone_chat_runs_in_its_own_directory(database):
     # The native cwd stays the parent's; execution moves to the branch's own root.
     assert state["workspace_root"] == "/workspace/.wangh/chats/parent"
     assert state["workspace_folder_selected"] is True
+    assert state["workspace_private_root"] == conversation_workspace_path(None, "owner", child.id)
     assert "workspace_folder_id" not in state and "workspace_roots" not in state
     assert conversation_execution_root(None, "owner", child.id, state) == conversation_workspace_path(
         None, "owner", child.id)
@@ -385,6 +438,24 @@ def test_branch_in_folder_keeps_sharing_the_folder_even_if_asked_to_split(databa
     assert child.folder_id == "invoices"
     assert state["workspace_folder_id"] == "invoices"
     assert state.get("workspace_folder_selected") is not True
+
+
+def test_folder_branch_never_inherits_the_parent_private_directory(database):
+    parent_root = "/home/user/workspace/.wangh/chats/parent"
+    moves = [{"from": parent_root + "/a.md", "to": INVOICES_ROOT + "/a.md", "root": INVOICES_ROOT}]
+    parent = database.query(AgentSession).filter_by(chat_id="source").one()
+    parent.context_state = {**parent.context_state, "workspace_private_root": parent_root,
+        "workspace_moves": moves}
+    database.commit()
+    child = fork(database)
+    state = database.query(AgentSession).filter_by(chat_id=child.id).one().context_state
+    # Before 0.9 the branch kept the parent's private root, so leaving the
+    # folder later made both chats write into one directory.
+    assert "workspace_private_root" not in state
+    assert state["workspace_files_migrated"] is True
+    # Links the parent's history held into its old directory still resolve.
+    assert state["workspace_moves"] == moves
+    assert child.folder_id == "invoices"
 
 
 def _fork_body(child="child"):
@@ -433,6 +504,9 @@ async def test_standalone_branch_copies_the_parent_execution_root(monkeypatch):
     (None, None, {"workspace_root": "/r", "workspace_folder_id": "work"}),
 ])
 async def test_folder_and_project_branches_share_without_copying(monkeypatch, folder_id, project_id, state):
+    # A folder's files belong to the folder: the branch stays in it and shares
+    # them. Since 0.9 a chat's own files move into the folder when it joins,
+    # so there is no private copy to make.
     from open_webui.routers import agent_files
     monkeypatch.setattr(agent_files, "_proxy_json", AsyncMock(side_effect=AssertionError("no copy")))
     assert await dsh_web._copy_branch_workspace(_request(), SimpleNamespace(id="owner"),
@@ -450,6 +524,22 @@ async def test_failed_branch_copy_does_not_publish_and_reports_storage(monkeypat
     payload = json.loads(error.body)
     assert payload["result"]["ok"] is False
     assert "storage" in payload["result"]["error"]["message"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("foreign_record", ["chat", "session"])
+async def test_branch_copy_rejects_another_users_chat_or_session(monkeypatch, foreign_record):
+    from open_webui.routers import agent_files
+
+    proxy = AsyncMock()
+    monkeypatch.setattr(agent_files, "_proxy_json", proxy)
+    context = _fork_context()
+    getattr(context, foreign_record)["user_id"] = "other"
+    independent, error = await dsh_web._copy_branch_workspace(
+        _request(), SimpleNamespace(id="owner"), context, _fork_body())
+    assert independent is True
+    assert json.loads(error.body)["result"]["error"]["code"] == "forbidden"
+    proxy.assert_not_awaited()
 
 
 @pytest.mark.asyncio

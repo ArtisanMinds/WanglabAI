@@ -13,11 +13,13 @@ vi.mock('$lib/stores', async () => {
 		pinnedChats: writable([]),
 		chatTitleUpdates: writable({}),
 		chatUpdatedAtUpdates: writable({}),
-		activeChatIds: writable(new Set())
+		activeChatIds: writable(new Set()),
+		chatAttention: writable({})
 	};
 });
 import {
 	activeChatIds,
+	chatAttention,
 	chatId,
 	chats,
 	chatTitle,
@@ -28,8 +30,12 @@ import {
 } from '$lib/stores';
 import {
 	applyChatActivity,
+	applyChatOutcome,
 	applyChatTitle,
 	applyChatUpdatedAt,
+	chatCompletionOutcome,
+	chatIndicator,
+	markChatSeen,
 	reconcileChatStates,
 	resetChatState,
 	watchChatState,
@@ -205,5 +211,43 @@ describe('conversation state synchronization', () => {
 		await vi.advanceTimersByTimeAsync(0);
 		expect(get(activeChatIds).size).toBe(0);
 		expect(get(chatTitleUpdates).unrequested).toBeUndefined();
+	});
+});
+
+describe('sidebar run outcome', () => {
+	it('classifies finished completions like the notification toast', () => {
+		expect(chatCompletionOutcome({ finish_reason: 'stop' })).toBe('done');
+		expect(chatCompletionOutcome({ choices: [{ finish_reason: 'aborted' }] })).toBe('cancelled');
+		expect(chatCompletionOutcome({ finish_reason: 'cancelled' })).toBe('cancelled');
+		expect(chatCompletionOutcome({ finish_reason: 'error' })).toBe('failed');
+		expect(chatCompletionOutcome({ finish_reason: 'blocked' })).toBe('failed');
+		expect(chatCompletionOutcome({ error: { content: 'upstream 502' } })).toBe('failed');
+		expect(chatCompletionOutcome(null)).toBe('done');
+	});
+
+	it('marks background conversations until they are opened, and never the open one', () => {
+		applyChatOutcome('background', 'done');
+		applyChatOutcome('broken', 'failed');
+		applyChatOutcome('chat', 'failed');
+		applyChatOutcome('stopped', 'cancelled');
+		expect(get(chatAttention)).toEqual({ background: 'unread', broken: 'failed' });
+		applyChatOutcome('broken', 'done');
+		expect(get(chatAttention).broken).toBe('unread');
+		applyChatOutcome('background', 'cancelled');
+		markChatSeen('broken');
+		expect(get(chatAttention)).toEqual({});
+	});
+
+	it('shows one indicator with running over failed over unread', () => {
+		expect(chatIndicator(true, 'failed')).toBe('running');
+		expect(chatIndicator(false, 'failed')).toBe('failed');
+		expect(chatIndicator(false, 'unread')).toBe('unread');
+		expect(chatIndicator(false, undefined)).toBeNull();
+	});
+
+	it('forgets marks of the previous signed-in user', () => {
+		applyChatOutcome('background', 'failed');
+		resetChatState();
+		expect(get(chatAttention)).toEqual({});
 	});
 });

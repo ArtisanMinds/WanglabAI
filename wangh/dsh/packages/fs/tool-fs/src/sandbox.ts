@@ -74,10 +74,11 @@ export class FsSandboxController {
   /**
    * The policy to stamp onto this mutation: an approved escalation grant (a
    * strictly wider retry resolved through `ctx.approval` before anything
-   * executes), else the session's standing mode. Repeating the standing mode
-   * requires no approval. The calling session's cwd is
-   * always carried as the workspace root. Validates the escalation argument
-   * pairing first.
+   * executes), else the session's standing mode. An omitted or repeated mode
+   * permits an omitted or blank justification; repeating the mode needs no
+   * approval. A different mode requires a non-empty justification, and a
+   * non-empty justification without a mode is rejected. The calling session's
+   * cwd is always carried as the workspace root.
    * @param toolName - the mutating tool's name, for the approval audit trail.
    * @param args - the call's escalation arguments.
    * @param exec - the tool-execution context (agent, callId, signal).

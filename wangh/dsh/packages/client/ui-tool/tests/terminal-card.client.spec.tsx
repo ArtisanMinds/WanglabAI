@@ -93,6 +93,15 @@ describe('terminalCardModel', () => {
     }))?.card).toMatchObject({ output: 'gone', signal: 'SIGTERM' })
   })
 
+  it.each(['bash', 'pwsh'])('preserves a %s timeout without an exit code', (name) => {
+    const model = terminalCardModel(settled({
+      call: { name, argsRaw: ARGS },
+      content: [{ type: 'text', text: '(no output)\n[timed out after 100ms]\n[exit code: null]' }],
+    }))!
+    expect(model.card).toMatchObject({ output: '(no output)\n[timed out after 100ms]', exitCode: null })
+    expect(terminalFailed(model)).toBe(true)
+  })
+
   it('flags a failing exit as terminalFailed; clean exits and running cards are not', () => {
     // isError stays false on a failing command (the exit status is result
     // data), so this predicate is the row's only failure signal.

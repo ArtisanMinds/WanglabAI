@@ -141,10 +141,46 @@ async def get_all_models(request, refresh: bool = False, user: UserModel = None)
 
     existing_ids = {m["id"] for m in models}
 
+    # A managed row without base_model_id replaces the fetched provider row it
+    # names, so one native model is listed once.  Rows matched by exact id keep
+    # their own provider row; the earliest alias claims any other one.
+    def fetched_row_for(provider_model):
+        if not provider_model:
+            return None
+        native_id = provider_model.get("catalogModelId") or provider_model.get("id")
+        for row in models:
+            if row.get("id") == provider_model.get("id") or (
+                native_id and (row.get("catalogModelId") or row.get("id")) == native_id
+            ):
+                return row
+        return None
+
+    exact_ids = {row.id for row in custom_models if row.id in base_model_lookup}
+    claimed_rows = {}
+    claimed_by = set()
+    for custom_model in sorted(
+        (row for row in custom_models if row.base_model_id is None and row.id not in exact_ids),
+        key=lambda row: (row.created_at or 0, row.id),
+    ):
+        row = fetched_row_for(provider_for_custom(custom_model))
+        if row is not None and row["id"] not in exact_ids and id(row) not in claimed_by:
+            claimed_by.add(id(row))
+            claimed_rows[custom_model.id] = row
+
     for custom_model in custom_models:
         if custom_model.base_model_id is None:
             model = base_model_lookup.get(custom_model.id)
             provider_model = provider_for_custom(custom_model)
+            claimed = claimed_rows.get(custom_model.id) if model is None else None
+            if claimed is not None:
+                # Presets based on the native id still resolve through the lookup.
+                existing_ids.discard(claimed["id"])
+                if not custom_model.is_active:
+                    models.remove(claimed)
+                    continue
+                model = claimed
+                base_model_lookup[custom_model.id] = model
+                existing_ids.add(custom_model.id)
 
             if not custom_model.is_active:
                 if model is not None:
@@ -264,13 +300,16 @@ async def get_all_models(request, refresh: bool = False, user: UserModel = None)
             models.append(model)
 
     for model in models:
-        if image_model_family(model.get("catalogModelId") or model.get("id")):
+        if model.get("api_type") == "image" or image_model_family(model.get("catalogModelId") or model.get("id")):
             meta = model.setdefault("info", {}).setdefault("meta", {})
             capabilities = meta.get("capabilities")
             if not isinstance(capabilities, dict):
                 capabilities = meta["capabilities"] = {}
             for key, value in {"text": True, "vision": True, "is_image_model": True, "output_text": False}.items():
                 capabilities.setdefault(key, value)
+            if model.get("api_type") == "image":
+                capabilities["is_image_model"] = True
+                capabilities["output_text"] = False
         meta = model.setdefault("info", {}).setdefault("meta", {})
         model["info"]["meta"] = with_default_model_group(
             meta, model_id=model.get("catalogModelId") or meta.get("catalogModelId") or model["id"],

@@ -11,6 +11,26 @@ from open_webui.routers import agents, dsh_web, gemini
 from open_webui.utils import harness_runtime, model_reasoning
 
 
+@pytest.mark.parametrize("provider,native_id", [
+    ("moonshotai", "kimi-k3"), ("moonshotai", "kimi-k3.1-pro"),
+    (None, "kimi-k3.1-pro"), ("zai", "glm-5.3"), ("zai", "glm-5.3-flash"),
+])
+def test_chat_reasoning_levels_match_directory_and_dispatch(monkeypatch, provider, native_id):
+    compose = json.loads((Path(__file__).resolve().parents[4] / "wangh/deploy/production/compose.json").read_text())
+    monkeypatch.setattr(model_reasoning, "MODEL_REASONING_OVERRIDES", json.loads(
+        compose["services"]["webui"]["environment"]["WANGLAB_MODEL_REASONING_OVERRIDES"]
+    ))
+    model = {"id": native_id, "api_type": "openai", "catalogModelId": native_id}
+    if provider:
+        model["catalogProvider"] = provider
+    directory = dsh_web._managed_catalog_profile(native_id, model)["models"][0]
+    dispatched = harness_runtime._dsh_profile_overrides(model)[1]
+    assert directory["reasoningEfforts"] == dispatched["reasoningEfforts"] == {
+        "low": "low", "high": "high", "max": "max",
+    }
+    assert directory["compat"]["supportsReasoningEffort"] is True
+
+
 def test_production_channel_efforts_are_shared_by_directory_and_dispatch(monkeypatch):
     compose = json.loads((Path(__file__).resolve().parents[4] / "wangh/deploy/production/compose.json").read_text())
     configured = json.loads(compose["services"]["webui"]["environment"]["WANGLAB_MODEL_REASONING_OVERRIDES"])
@@ -66,22 +86,31 @@ def test_grok_47_uses_one_reasoning_policy_for_selection_dispatch_and_search(mon
     }
 
 
-def test_argon_responses_offers_the_tested_efforts_without_a_disabled_option(monkeypatch):
+def test_argon_native_route_shares_the_channel_efforts_with_dispatch(monkeypatch):
     compose = json.loads((Path(__file__).resolve().parents[4] / "wangh/deploy/production/compose.json").read_text())
     configured = json.loads(compose["services"]["webui"]["environment"]["WANGLAB_MODEL_REASONING_OVERRIDES"])
     monkeypatch.setattr(model_reasoning, "MODEL_REASONING_OVERRIDES", configured)
     model = {
-        "id": "gemini-4-argon", "api_type": "responses", "catalogProvider": "google",
+        "id": "gemini-4-argon", "api_type": "gemini", "catalogProvider": "google",
         "catalogModelId": "gemini-4-argon",
         "info": {"meta": {"capabilities": {"text": True, "vision": True}}},
     }
     directory = dsh_web._managed_catalog_profile(model["id"], model)
     dispatched = harness_runtime._dsh_profile_overrides(model)[1]
-    assert directory["api"] == "openai-responses"
+    assert directory["api"] == "google-generative-ai"
+    assert directory["baseURL"].endswith("/relay/v1beta")
     assert directory["models"][0]["reasoningEfforts"] == dispatched["reasoningEfforts"] == {
-        "minimal": "minimal", "low": "low", "medium": "medium", "high": "high", "xhigh": "xhigh",
+        "low": "LOW", "medium": "MEDIUM", "high": "HIGH",
     }
     assert directory["models"][0]["input"] == ["text", "image"]
+    for effort, level in {"low": "LOW", "medium": "MEDIUM", "high": "HIGH"}.items():
+        assert gemini._gemini_thinking_config(model["id"], effort) == {
+            "includeThoughts": True, "thinkingLevel": level,
+        }
+    for effort in ("off", "minimal", "xhigh", "max"):
+        with pytest.raises(HTTPException) as error:
+            gemini._gemini_thinking_config(model["id"], effort)
+        assert error.value.status_code == 400
 
 
 @pytest.mark.parametrize("reasoning", [True, False, None])
@@ -92,10 +121,7 @@ def test_discovery_reasoning_flags_are_not_profile_defaults(reasoning):
 
 
 @pytest.mark.parametrize("model,effort,field,value", [
-    ("gemini-3.1-pro-preview", "minimal", "thinkingLevel", "LOW"),
-    ("gemini-3.1-pro-preview", "medium", "thinkingLevel", "MEDIUM"),
-    ("gemini-3.1-pro", "medium", "thinkingLevel", "MEDIUM"),
-    ("gemini-3.1-pro-preview-customtools", "medium", "thinkingLevel", "MEDIUM"),
+    ("gemini-3.8-flash", "medium", "thinkingLevel", "MEDIUM"),
     ("gemini-3-pro-preview", "medium", "thinkingLevel", "HIGH"),
     ("gemini-3.0-pro", "medium", "thinkingLevel", "HIGH"),
     ("gemini-3-flash-preview", "minimal", "thinkingLevel", "MINIMAL"),
@@ -107,19 +133,19 @@ def test_google_compatibility_mapping_matches_pi_model_families(model, effort, f
     assert gemini._gemini_thinking_config(model, effort) == {"includeThoughts": True, field: value}
 
 
-def test_google_channel_override_takes_precedence_over_pro_family_mapping(monkeypatch):
+def test_google_channel_override_takes_precedence_over_default_mapping(monkeypatch):
     monkeypatch.setattr(model_reasoning, "MODEL_REASONING_OVERRIDES", {
-        "google/gemini-3.1-pro-preview": {"medium": "LOW"},
+        "google/gemini-4-argon": {"medium": "LOW"},
     })
-    assert gemini._gemini_thinking_config("gemini-3.1-pro-preview", "medium") == {
+    assert gemini._gemini_thinking_config("gemini-4-argon", "medium") == {
         "includeThoughts": True, "thinkingLevel": "LOW",
     }
 
 
-@pytest.mark.parametrize("requested,allowed", [("Managed Gemini", True), ("gemini-3.1-pro-preview", True), ("other-model", False), ({}, False)])
+@pytest.mark.parametrize("requested,allowed", [("Managed Gemini", True), ("gemini-4-argon", True), ("other-model", False), ({}, False)])
 def test_relay_accepts_only_the_bound_model_and_its_authorized_native_id(monkeypatch, requested, allowed):
     run = SimpleNamespace(id="run", model_id="Managed Gemini", protocol="google-generative-ai", status="running")
-    model = {"id": run.model_id, "catalogModelId": "gemini-3.1-pro-preview"}
+    model = {"id": run.model_id, "catalogModelId": "gemini-4-argon"}
     monkeypatch.setattr(agents, "_relay_claims", lambda _: {"agent_run_id": run.id})
     monkeypatch.setattr(agents.Agents, "get_run", lambda *_args, **_kwargs: run)
     monkeypatch.setattr(agents, "relay_run_eligible", lambda _: True)

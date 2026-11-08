@@ -25,6 +25,8 @@ export const mobile = writable(false);
 export const socket: Writable<null | Socket> = writable(null);
 export const activeUserIds: Writable<null | string[]> = writable(null);
 export const activeChatIds: Writable<Set<string>> = writable(new Set());
+// Finished conversations the user has not opened since: 'failed' or 'unread'. Running state stays in activeChatIds.
+export const chatAttention: Writable<Record<string, 'failed' | 'unread'>> = writable({});
 export const USAGE_POOL: Writable<null | string[]> = writable(null);
 
 export const theme = writable('system');

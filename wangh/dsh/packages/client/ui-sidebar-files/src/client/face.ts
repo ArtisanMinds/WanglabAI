@@ -22,6 +22,13 @@
  * `signal`: a request is not made for a record that already ended, and when the
  * record goes away the bucket and the tab's listing bookkeeping are forgotten,
  * so no later settlement writes to it.
+ *
+ * The store instance lives only as long as its Session binding, which ends when
+ * the reader leaves the Session while its tab records stay open. Each tab's last
+ * drawn tree is therefore retained beside the per-binding faces, keyed by Session
+ * and tab, and seeds the tab again when a later binding starts it at the same
+ * root and scope. The latest binding to seed a tab owns it: seeding closes the
+ * earlier binding's watches, and only the owning binding's body tree is retained.
  */
 import type { TokenSpan } from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type { WorkspaceOperations } from './workspace-ops.ts'
@@ -29,7 +36,7 @@ import type { ClientRemote, RemoteResult } from '@deepseek-ai/dsh-api-remotes/cl
 import type { BoundActions } from '@deepseek-ai/dsh-client-store'
 import type { TabId } from '@deepseek-ai/dsh-client-ui-dockkit'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
-import type { DirLevel, createFilesStore } from './store.ts'
+import type { DirLevel, FilesTabState, createFilesStore } from './store.ts'
 import type { WorkspaceFileWatchFrame } from '@deepseek-ai/dsh-api-workspace-files/types'
 import { RemoteError } from '@deepseek-ai/dsh-typert-protocol'
 import { DirectoryNode } from './directory-node.ts'
@@ -165,6 +172,22 @@ export interface FilesInjected {
    * @param signal - the tab record's lifetime.
    */
   readonly toggle: (tabId: TabId, parentPath: string, path: string, expanded: readonly string[], signal: AbortSignal) => void
+  /**
+   * Keep the tree a body last drew, for a later binding of the same Session.
+   * Does nothing once the tab record ended or a later binding seeded the tab.
+   * @param tabId - the tab being drawn.
+   * @param tree - the tab's tree, with the body's final scroll offset.
+   */
+  readonly retain: (tabId: TabId, tree: FilesTabState) => void
+}
+
+/** The binding that last seeded one open tab and, once its body unmounted, that body's tree. */
+interface RetainedTab {
+  /** The owning binding's root record. */
+  readonly owner: object
+  /** Closes the owning binding's watches and detaches its tab-close cleanup. */
+  readonly retire: () => void
+  tree?: FilesTabState
 }
 
 /**
@@ -178,6 +201,7 @@ export function filesFace(
   watch: WatchWorkspaceDirectory,
 ): (sessionId: SessionId, actions: BoundActions<ReturnType<typeof createFilesStore>>) => FilesInjected {
   const faces = new WeakMap<BoundActions<ReturnType<typeof createFilesStore>>, FilesInjected>()
+  const retained = new Map<SessionId, Map<TabId, RetainedTab>>()
   return (
     sessionId: SessionId,
     actions: BoundActions<ReturnType<typeof createFilesStore>>,
@@ -194,6 +218,8 @@ export function filesFace(
       readonly lifetime: AbortSignal
       readonly release: () => void
       readonly scope?: string
+      /** Expanded directories of a retained tree, reopened with the root observation. */
+      readonly restore?: readonly string[]
       node?: DirectoryNode
       automatic: boolean
       prepared: boolean
@@ -233,20 +259,34 @@ export function filesFace(
       const current = roots.get(tabId)
       if (current !== undefined && current.path === path && current.signal === signal && current.scope === scope) return current
       if (current !== undefined) retire(tabId, current)
+      let tabs = retained.get(sessionId)
+      if (tabs === undefined) retained.set(sessionId, tabs = new Map<TabId, RetainedTab>())
+      const owned = tabs
+      const previous = owned.get(tabId)
+      // An earlier binding's watches and tab-close cleanup belong to a released store.
+      if (previous !== undefined && previous.owner !== current) previous.retire()
+      const tree = current === undefined && previous?.tree?.root === path && previous.tree.scope === scope
+        ? previous.tree : undefined
       const controller = new AbortController()
       const root: Root = {
         path, signal, controller, lifetime: AbortSignal.any([signal, controller.signal]),
         ...(scope === undefined ? {} : { scope }),
-        automatic: current?.path === path && current.signal === signal ? current.automatic : true, prepared: false,
+        ...(tree === undefined ? {} : { restore: tree.expanded }),
+        automatic: tree?.autoRefresh ?? (current?.path === path && current.signal === signal ? current.automatic : true),
+        prepared: false,
         release: () => {
           if (roots.get(tabId) !== root) return
           retire(tabId, root)
+          if (owned.get(tabId)?.owner === root) owned.delete(tabId)
+          if (owned.size === 0 && retained.get(sessionId) === owned) retained.delete(sessionId)
           actions.forget(tabId)
         },
       }
       roots.set(tabId, root)
       signal.addEventListener('abort', root.release, { once: true })
+      owned.set(tabId, { owner: root, retire: () => { retire(tabId, root) } })
       if (current?.path === path && current.signal === signal) actions.scoped(tabId, scope)
+      else if (tree !== undefined) actions.restore(tabId, tree)
       else actions.start(tabId, path, scope)
       return root
     }
@@ -257,7 +297,7 @@ export function filesFace(
         (path, lifetime) => watch(sessionId, path, lifetime),
         (path, error) => {
           if (!root.lifetime.aborted) actions.failed(tabId, path, new RemoteError('gateway/internal', error instanceof Error ? error.message : String(error), {}))
-        }, root.lifetime,
+        }, root.lifetime, root.restore,
       )
       root.node = node
       node.setAutomatic(root.automatic)
@@ -301,6 +341,10 @@ export function filesFace(
         openRoot(tabId, seed(tabId, root, signal, scope))
       },
       load: (tabId, path, signal) => { void load(tabId, path, signal) },
+      retain(tabId, tree) {
+        const tab = retained.get(sessionId)?.get(tabId)
+        if (tab !== undefined && roots.get(tabId) === tab.owner) tab.tree = tree
+      },
       toggle(tabId, parentPath, path, expanded, signal) {
         if (signal.aborted) return
         const root = roots.get(tabId)?.node

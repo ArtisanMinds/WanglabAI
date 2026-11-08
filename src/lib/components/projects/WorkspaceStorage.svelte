@@ -5,6 +5,7 @@
 	import { DropdownMenu } from 'bits-ui';
 	import { WEBUI_API_BASE_URL } from '$lib/constants';
 	import { formatFileSize } from '$lib/utils';
+	import { pendingChatActions, queueChatAction } from '$lib/utils/chatActions';
 	import { uploadItemsFromFiles, uploadItemsFromDrop, type UploadItem } from '$lib/utils/workspaceUploadItems';
 	import FolderIcon from '$lib/components/icons/Folder.svelte';
 	import { deleteFileById } from '$lib/apis/files';
@@ -112,13 +113,14 @@
 	let sourceError = '';
 	let sourcePartial = false;
 	let sourceChats: WorkspaceSourceChat[] = [];
+	let sourceChatToDelete: WorkspaceSourceChat | null = null;
+	let showSourceDeleteConfirm = false;
 	let linkedChats: Record<string, WorkspaceSourceChat[]> = {};
 	let sourcesController: AbortController | null = null;
 	$: if (!showSources) cancelSourceSearch();
 	$: scopeKey = `${projectId ?? ''}:${folderId ?? ''}`;
 	$: scope = { projectId, folderId, chatId };
 	$: viewKey = JSON.stringify([projectId, folderId, chatId, directory, tab]);
-	$: readOnlyDirectory = directory === '.conversation-files' || directory.startsWith('.conversation-files/');
 	$: personal = projectId === null && folderId === null;
 	$: usage =
 		personal && chatId === null
@@ -168,8 +170,9 @@
 		});
 	$: page = Math.min(page, Math.max(1, Math.ceil(filtered.length / 50)));
 	$: visible = filtered.slice((page - 1) * 50, page * 50);
-	$: chosen = entries.filter((entry) => selected.has(entryKey(entry)));
-	$: visibleSelected = visible.filter((entry) => selected.has(entryKey(entry))).length;
+	$: selectableVisible = visible.filter(canSelect);
+	$: chosen = entries.filter((entry) => canSelect(entry) && selected.has(entryKey(entry)));
+	$: visibleSelected = selectableVisible.filter((entry) => selected.has(entryKey(entry))).length;
 	$: if (mounted && loadedScope !== scopeKey) {
 		showPreview = false;
 		previewSave = undefined;
@@ -187,7 +190,7 @@
 		return `${entry.file_id ?? JSON.stringify(entry.scope)}:${entry.trash_id ?? entry.path}`;
 	}
 	function displayName(entry: Entry) {
-		return entry.path === '.conversation-files' ? $i18n.t('Conversation files') : entry.name;
+		return entry.name;
 	}
 	function extension(entry: Entry) {
 		return entry.name.includes('.') ? entry.name.split('.').pop()!.toUpperCase() : $i18n.t('Other');
@@ -327,7 +330,7 @@
 			const targetScope = { ...entry.scope };
 			const targetPath = entry.path;
 			const token = localStorage.token;
-			previewSave = !entry.file_id && !entry.trash_id && !entry.path.startsWith('.conversation-files/') && entry.type === 'workspace_file' && entry.content_available !== false
+			previewSave = !entry.file_id && !entry.trash_id && entry.type === 'workspace_file' && entry.content_available !== false
 				? async (content, signal) => {
 					if (scopeKey !== targetKey || localStorage.token !== token || !showPreview || previewItem.url !== item.url)
 						throw new Error($i18n.t('Failed to save file'));
@@ -350,14 +353,19 @@
 		void load(crumb?.path ?? '.', crumb?.chatId ?? null, false);
 	}
 
+	function canSelect(entry: Entry) {
+		return !entry.read_only;
+	}
+
 	function toggleSelection(entry: Entry, range = false) {
+		if (!canSelect(entry)) return;
 		const key = entryKey(entry);
 		const anchor = visible.findIndex((item) => entryKey(item) === selectionAnchor);
 		const index = visible.indexOf(entry);
 		const next = new Set(selected);
 		if (range && anchor >= 0) {
 			for (const item of visible.slice(Math.min(anchor, index), Math.max(anchor, index) + 1))
-				next.add(entryKey(item));
+				if (canSelect(item)) next.add(entryKey(item));
 		} else if (next.has(key)) next.delete(key);
 		else next.add(key);
 		selectionAnchor = key;
@@ -386,7 +394,7 @@
 		if (busy) return;
 		busy = true;
 		const view = viewKey;
-		const targets = pendingDelete;
+		const targets = pendingDelete?.filter(canSelect) ?? pendingDelete;
 		const scopes = purgeScopes;
 		const failures: string[] = [];
 		try {
@@ -394,7 +402,7 @@
 				for (const entry of targets) {
 					try {
 						if (entry.trash_id)
-							await emptyWorkspaceTrash(localStorage.token, entry.scope, [entry.trash_id]);
+							await emptyWorkspaceTrash(localStorage.token, entry.scope, [entry.trash_id], entry.source_chat_id);
 						else if (entry.file_id) await deleteFileById(localStorage.token, entry.file_id);
 						else await recycleWorkspaceEntry(localStorage.token, entry.scope, entry.path);
 					} catch (reason) {
@@ -426,7 +434,7 @@
 		try {
 			for (const entry of targets) {
 				try {
-					await restoreWorkspaceEntry(localStorage.token, entry.scope, entry.trash_id!);
+					await restoreWorkspaceEntry(localStorage.token, entry.scope, entry.trash_id!, entry.source_chat_id);
 				} catch (reason) {
 					failures.push(`${entry.name}: ${errorMessage(reason)}`);
 				}
@@ -449,6 +457,7 @@
 	}
 
 	function fileAction(action: string, entry: Entry) {
+		if (action !== 'open' && !canSelect(entry)) return;
 		if (action === 'open') void open(entry);
 		else if (action === 'restore') void restore([entry]);
 		else if (action === 'rename' || action === 'move') edit(action, entry);
@@ -520,7 +529,7 @@
 	}
 
 	function upload(files: UploadItem[]) {
-		if (personal || readOnlyDirectory || !files.length || tab === 'trash' || loading || busy) return;
+		if (personal || !files.length || tab === 'trash' || loading || busy) return;
 		uploadQueue.add(
 			files,
 			scope,
@@ -536,11 +545,7 @@
 		event.preventDefault();
 		event.stopPropagation();
 		dragDepth = 0;
-		if (entry?.read_only || readOnlyDirectory) {
-			toast.error($i18n.t('Conversation files are read-only in this folder. Upload to the shared folder to make files available to everyone.'));
-			return;
-		}
-		if (personal || tab === 'trash' || loading || busy) return;
+		if (entry?.read_only || personal || tab === 'trash' || loading || busy) return;
 		const target = { ...(entry?.scope ?? scope) };
 		const path = entry?.type === 'directory' ? entry.path : directory;
 		const location = [name, ...crumbs.map((crumb) => crumb.name), ...(entry?.type === 'directory' ? [entry.name] : [])].join(' / ');
@@ -647,6 +652,25 @@
 		dispatch('change');
 	}}
 />
+<ConfirmDialog
+	bind:show={showSourceDeleteConfirm}
+	title={$i18n.t('Delete chat?')}
+	on:confirm={() => {
+		if (!sourceChatToDelete) return;
+		const chat = sourceChatToDelete;
+		queueChatAction(chat.id, 'delete', $i18n.t.bind($i18n), {
+			title: chat.title,
+			onCommitted: () => {
+				sourceChats = sourceChats.filter((item) => item.id !== chat.id);
+				linkedChats = {};
+			}
+		});
+	}}
+>
+	<div class="text-sm text-gray-500 flex-1 line-clamp-3">
+		{$i18n.t('This will delete')} <span class="font-semibold">{sourceChatToDelete?.title || $i18n.t('New Chat')}</span>.
+	</div>
+</ConfirmDialog>
 <Modal bind:show={showSources} size="sm">
 	<div class="p-5">
 		<div class="flex items-center justify-between gap-3 mb-3">
@@ -671,14 +695,15 @@
 				{$i18n.t('No linked chats')}
 			</p>
 		{:else if sourceChats.length}<div class="max-h-72 overflow-y-auto">
-				{#each sourceChats as chat}<a
+				{#each sourceChats.filter((chat) => !$pendingChatActions.has(chat.id)) as chat}<div class="flex items-center rounded-md hover:bg-gray-100 dark:hover:bg-gray-800"><a
 						href={`/c/${chat.id}`}
-						class="flex min-w-0 items-center gap-2 rounded-md p-2 hover:bg-gray-100 dark:hover:bg-gray-800"
+						class="flex min-w-0 flex-1 items-center gap-2 p-2"
 						><ChatBubble className="size-4 shrink-0" /><span class="min-w-0 flex-1">
 							<span class="block truncate text-sm">{chat.title || $i18n.t('New Chat')}</span>
 							<time class="block mt-1 text-xs text-gray-500" datetime={new Date(timestamp(chat.updated_at)).toISOString()}>{dateFormatter.format(timestamp(chat.updated_at))}</time>
-						</span></a
-					>{/each}
+						</span></a>
+					<IconButton label={$i18n.t('Delete')} on:click={() => { sourceChatToDelete = chat; showSourceDeleteConfirm = true; }}><GarbageBin className="size-4" /></IconButton>
+				</div>{/each}
 			</div>{/if}
 	</div>
 </Modal>
@@ -800,10 +825,8 @@
 				</IconButton>
 			{/if}
 			{#if tab === 'files'}
-				<AttachmentUploadMenu disabled={personal || readOnlyDirectory || busy || loading}
-					disabledReason={readOnlyDirectory
-						? $i18n.t('Conversation files are read-only in this folder. Upload to the shared folder to make files available to everyone.')
-						: personal ? $i18n.t('Conversation files collects files from your chats. Upload in a chat or open a folder to add files.') : ''}
+				<AttachmentUploadMenu disabled={personal || busy || loading}
+					disabledReason={personal ? $i18n.t('Conversation files collects files from your chats. Upload in a chat or open a folder to add files.') : ''}
 					onFiles={() => uploadInput.click()} onFolder={() => folderUploadInput.click()} />
 			{/if}
 			<IconButton
@@ -822,11 +845,11 @@
 			class="hidden"
 			type="file"
 			multiple
-			disabled={personal || readOnlyDirectory}
+			disabled={personal}
 			bind:this={uploadInput}
 			on:change={() => upload(uploadItemsFromFiles(Array.from(uploadInput.files ?? [])))}
 		/>
-		<input class="hidden" type="file" webkitdirectory multiple disabled={personal || readOnlyDirectory} bind:this={folderUploadInput}
+		<input class="hidden" type="file" webkitdirectory multiple disabled={personal} bind:this={folderUploadInput}
 			on:change={() => upload(uploadItemsFromFiles(Array.from(folderUploadInput.files ?? [])))} />
 	</header>
 	<div
@@ -965,7 +988,18 @@
 	</div>
 	{#if tab === 'files' && entries.length > 0}
 		<div class="flex flex-wrap items-center gap-2 pb-3 text-xs text-gray-500">
-			<select class="max-w-40 rounded-md bg-gray-50 py-1.5 pl-2 pr-7 dark:bg-gray-850" aria-label={$i18n.t('File type')} bind:value={fileType} on:change={() => (page = 1)}><option value="">{$i18n.t('All types')}</option>{#each fileTypes as type}<option value={type}>{type}</option>{/each}</select>
+			<DropdownMenu.Root>
+				<DropdownMenu.Trigger class="inline-flex max-w-40 items-center gap-2 rounded-md bg-gray-50 px-2 py-1.5 text-xs text-gray-500 hover:bg-gray-100 dark:bg-gray-850 dark:hover:bg-gray-800" aria-label={$i18n.t('File type')}>
+					<span class="truncate">{fileType || $i18n.t('All types')}</span><ChevronDown className="size-3.5 shrink-0" />
+				</DropdownMenu.Trigger>
+				<DropdownMenu.Content class="z-[9999] min-w-32 max-h-[20.75rem] overflow-y-auto rounded-lg border border-gray-100 bg-white p-1 shadow-lg dark:border-gray-800 dark:bg-gray-850" align="start" sideOffset={4}>
+					{#each ['', ...fileTypes] as type}
+						<DropdownMenu.Item class="flex h-9 cursor-pointer select-none items-center gap-2 rounded-md px-2.5 text-sm text-gray-700 outline-none data-[highlighted]:bg-gray-100 dark:text-gray-200 dark:data-[highlighted]:bg-gray-800" on:click={() => { fileType = type; page = 1; }}>
+							<span class="size-4 shrink-0">{#if fileType === type}<Check className="size-4" />{/if}</span>{type || $i18n.t('All types')}
+						</DropdownMenu.Item>
+					{/each}
+				</DropdownMenu.Content>
+			</DropdownMenu.Root>
 			{#if missingFiles.length}
 				<select class="max-w-48 rounded-md bg-gray-50 py-1.5 pl-2 pr-7 dark:bg-gray-850" aria-label={$i18n.t('Availability')} bind:value={availability} on:change={() => (page = 1)}><option value="">{$i18n.t('All files')}</option><option value="available">{$i18n.t('Original available')}</option><option value="text">{$i18n.t('Extracted text only')}</option><option value="missing">{$i18n.t('File unavailable')}</option></select>
 			{/if}
@@ -997,12 +1031,12 @@
 					<th class="select-cell">
 						<Checkbox
 							ariaLabel={$i18n.t('Select all')}
-							state={visibleSelected === visible.length && visible.length ? 'checked' : 'unchecked'}
-							indeterminate={visibleSelected > 0 && visibleSelected < visible.length}
-							disabled={loading || busy || !visible.length}
+							state={visibleSelected === selectableVisible.length && selectableVisible.length ? 'checked' : 'unchecked'}
+							indeterminate={visibleSelected > 0 && visibleSelected < selectableVisible.length}
+							disabled={loading || busy || !selectableVisible.length}
 							on:change={(event) => {
 								const next = new Set(selected);
-								for (const entry of visible) {
+								for (const entry of selectableVisible) {
 									if (event.detail === 'checked') next.add(entryKey(entry));
 									else next.delete(entryKey(entry));
 								}
@@ -1042,7 +1076,7 @@
 							><Checkbox
 								ariaLabel={$i18n.t('Select {{name}}', { name: entry.name })}
 								state={selected.has(entryKey(entry)) ? 'checked' : 'unchecked'}
-								disabled={loading || busy || entry.read_only}
+								disabled={loading || busy || !canSelect(entry)}
 								on:change={() => toggleSelection(entry)}
 							/></td
 						>

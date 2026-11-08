@@ -504,15 +504,18 @@
 					e.stopPropagation();
 					renameHandler();
 				}}
-				on:click={async (e) => {
+				aria-expanded={open}
+				on:click={(e) => {
 					e.stopPropagation();
-					await selectFolder();
+					open = !open;
+					isExpandedUpdateDebounceHandler();
 				}}
-				on:keydown={async (e) => {
+				on:keydown={(e) => {
 					if (e.target !== e.currentTarget) return;
 					if (e.key === 'Enter' || e.key === ' ') {
 						e.preventDefault();
-						await selectFolder();
+						open = !open;
+						isExpandedUpdateDebounceHandler();
 					}
 				}}
 				on:pointerup={(e) => {

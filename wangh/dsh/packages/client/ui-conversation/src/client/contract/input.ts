@@ -57,6 +57,8 @@ export interface CommandClaim {
 export type PickOutcome =
   | { readonly claim: CommandClaim }
   | { readonly insert: ReferenceInsert }
+  /** Browse a source directory without putting its Host address in the draft. */
+  | { readonly browse: { readonly query: string; readonly quoted: boolean } }
   | { readonly text: string; readonly continue?: boolean }
   | 'handled'
   | undefined

@@ -211,6 +211,9 @@ def _apply_pod_template(pod_manifest: dict, pod_template: dict | None) -> dict:
                     {},
                 )
                 generated_container = generated_spec["containers"][0]
+                for field in ("readinessProbe", "livenessProbe"):
+                    if field in template_container:
+                        container[field] = template_container[field]
                 for field in ("env", "ports", "volumeMounts"):
                     container[field] = _merge_by_name(
                         template_container.get(field), generated_container.get(field)
@@ -533,6 +536,23 @@ def _build_pvc_manifest(
 # ---------------------------------------------------------------------------
 
 
+def _raise_provisioning_error(error, patch):
+    if error.status != 403:
+        raise error
+    message = (
+        "Terminal capacity exhausted, please retry later"
+        if "exceeded quota" in (error.body or "").lower()
+        else "Terminal provisioning forbidden by Kubernetes"
+    )
+    log.error("Terminal resource creation rejected: %s", error)
+    patch.status["phase"] = "Error"
+    patch.status["message"] = message
+    patch.status["conditions"] = _set_condition(
+        {}, "Ready", "False", "ProvisioningFailed", message
+    )
+    raise kopf.PermanentError(message) from error
+
+
 @kopf.on.create(GROUP, VERSION, PLURAL)
 async def on_create(body, spec, name, namespace, patch, **_):
     """Create all child resources for a new Terminal CR."""
@@ -565,7 +585,7 @@ async def on_create(body, spec, name, namespace, patch, **_):
             if e.status == 409:
                 log.info("PVC %s/%s already exists", namespace, pvc_name)
             else:
-                raise
+                _raise_provisioning_error(e, patch)
 
     # -- Secret (API key)
     secret_name = _resource_name(name, "apikey")
@@ -579,7 +599,7 @@ async def on_create(body, spec, name, namespace, patch, **_):
             existing = core_v1.read_namespaced_secret(secret_name, namespace)
             api_key = base64.b64decode(existing.data["api-key"]).decode()
         else:
-            raise
+            _raise_provisioning_error(e, patch)
 
     # -- Service
     svc_name = _resource_name(name, "svc")
@@ -591,7 +611,7 @@ async def on_create(body, spec, name, namespace, patch, **_):
         if e.status == 409:
             log.info("Service %s/%s already exists", namespace, svc_name)
         else:
-            raise
+            _raise_provisioning_error(e, patch)
 
     # -- Pod
     pod_name = _resource_name(name, "pod")
@@ -605,7 +625,7 @@ async def on_create(body, spec, name, namespace, patch, **_):
         if e.status == 409:
             log.info("Pod %s/%s already exists", namespace, pod_name)
         else:
-            raise
+            _raise_provisioning_error(e, patch)
 
     # -- Update status
     service_url = f"http://{svc_name}.{namespace}.svc:8000"
@@ -658,6 +678,9 @@ async def on_pod_event(event, body, **_):
     # Check container readiness
     container_statuses = (pod.get("status") or {}).get("containerStatuses", [])
     is_ready = any(cs.get("ready", False) for cs in container_statuses)
+    if event.get("type") == "DELETED":
+        pod_phase = "Deleted"
+        is_ready = False
 
     custom_api = k8s.CustomObjectsApi()
     try:
@@ -676,8 +699,15 @@ async def on_pod_event(event, body, **_):
     current_status = terminal.get("status", {})
     current_phase = current_status.get("phase")
 
+    # Ignore delayed events from a previous CR with the same name.
+    if any(
+        owner.get("kind") == "Terminal" and owner.get("uid") != terminal["metadata"]["uid"]
+        for owner in pod["metadata"].get("ownerReferences", [])
+    ):
+        return
+
     # Don't update if terminal is being torn down
-    if current_phase in ("Idle",):
+    if current_phase in ("Idle",) or terminal.get("metadata", {}).get("deletionTimestamp"):
         return
 
     new_phase = current_phase
@@ -685,7 +715,7 @@ async def on_pod_event(event, body, **_):
         new_phase = "Running"
     elif pod_phase in ("Pending",):
         new_phase = "Pending"
-    elif pod_phase in ("Failed", "Unknown"):
+    elif pod_phase in ("Failed", "Unknown", "Deleted"):
         new_phase = "Error"
 
     if new_phase == current_phase and current_phase == "Running" and is_ready:
@@ -741,6 +771,8 @@ async def idle_check(spec, status, name, namespace, **_):
         return
 
     timeout_minutes = spec.get("idleTimeoutMinutes", 30)
+    if timeout_minutes <= 0:
+        return
     try:
         last_dt = datetime.fromisoformat(last_activity.replace("Z", "+00:00"))
     except (ValueError, TypeError):

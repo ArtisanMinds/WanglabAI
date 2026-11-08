@@ -112,7 +112,7 @@ def image_executor(monkeypatch):
     }
     run = _run()
     execute = AsyncMock(return_value={
-        "model": "gpt-image-2.5-flare",
+        "model": "gpt-image-2.6-flare",
         "content": "![Image](/api/v1/files/image-a/content)\n\n[Download](/api/v1/files/image-a/content?download=true)",
     })
     monkeypatch.setattr(agent_runtime, "verify_internal_runtime_token", lambda _: True)
@@ -160,7 +160,7 @@ def test_image_tool_returns_model_bytes_without_storing_them_in_the_receipt(imag
     from open_webui.routers import agents
 
     image_executor.execute.return_value = {
-        "model": "gpt-image-2.5-flare", "content": "![Image](/api/v1/files/image-a/content)",
+        "model": "gpt-image-2.6-flare", "content": "![Image](/api/v1/files/image-a/content)",
         "images": [{"id": "image-a", "url": "/api/v1/files/image-a/content"}],
     }
     reader = Mock(return_value=[{"id": "image-a", "media_type": "image/png", "data": "cG5n"}])

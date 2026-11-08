@@ -11,7 +11,7 @@ import TypertRegistry from '@deepseek-ai/dsh-typert-registry'
 import { RemoteError } from '@deepseek-ai/dsh-typert-protocol'
 import { afterEach, expect, it, vi } from 'vitest'
 import { ApiSessionAgentController } from '../src/agent.ts'
-import { IMAGE_GENERATION_SKILL } from '../src/image-tool.ts'
+import { IMAGE_GENERATION_SKILL, imageToolContent } from '../src/image-tool.ts'
 import { installModelSelectionProjection } from '../src/model-selection-projection.ts'
 import { installSessionReadTestServices } from './test-remote.ts'
 
@@ -96,6 +96,37 @@ it('preserves structured model binding failures', async () => {
   expect(agents.selectionFor(agent).binding).toBeUndefined()
 })
 
+it('passes exact child grants to the run binding independently of the parent model', async () => {
+  const { ctx, agents, create } = await harness()
+  const { agent } = await create('binding-child-grants')
+  const bindModelRoutes = vi.fn(() => Promise.resolve())
+  ctx.provide('subagents', { bindModelRoutes } as never)
+  const selection = { provider: 'fixture', model: 'fixture-model' }
+  const subagentModels = [{ provider: 'child-provider', model: 'child-model' }]
+  await agents.bindModel({ sessionId: agent.id, owner: 'run-a', selection, subagentModels })
+  expect(bindModelRoutes).toHaveBeenLastCalledWith(agent, subagentModels)
+  expect(agents.selectionFor(agent).binding?.selection).toEqual(selection)
+  await agents.bindModel({ sessionId: agent.id, owner: 'run-b', selection, subagentModels: [] })
+  expect(bindModelRoutes).toHaveBeenLastCalledWith(agent, [])
+  expect(agents.selectionFor(agent).binding?.owner).toBe('run-b')
+  bindModelRoutes.mockRejectedValueOnce(new Error('child route unavailable'))
+  await expect(agents.bindModel({ sessionId: agent.id, owner: 'run-c', selection, subagentModels }))
+    .rejects.toThrow('child route unavailable')
+  expect(agents.selectionFor(agent).binding?.owner).toBe('run-b')
+})
+
+it('requires the subagent service for a nonempty grant and permits an empty grant without it', async () => {
+  const { agents, create } = await harness()
+  const { agent } = await create('binding-without-subagents')
+  const selection = { provider: 'fixture', model: 'fixture-model' }
+  await expect(agents.bindModel({ sessionId: agent.id, owner: 'run-a', selection,
+    subagentModels: [{ provider: 'child-provider', model: 'child-model' }],
+  })).rejects.toThrow('subagent model binding requires the subagent service')
+  expect(agents.selectionFor(agent).binding).toBeUndefined()
+  await expect(agents.bindModel({ sessionId: agent.id, owner: 'run-b', selection, subagentModels: [] }))
+    .resolves.toBe(true)
+})
+
 it.each(['minimal', 'standard'])('lists image generation before the first prompt, disabled in %s', async preset => {
   const { ctx, agents, create } = await harness()
   const { agent } = await create(`default-${preset}`, preset)
@@ -111,6 +142,24 @@ it('restores the durable image choice into its own session only', async () => {
   expect(agents.capabilities.listTools(enabled)).toContainEqual(expect.objectContaining({ name: 'generate_image', enabled: true }))
   expect(ctx.tools.get('generate_image', enabled)).toBeDefined()
   expect(ctx.tools.get('generate_image', disabled)).toBeUndefined()
+})
+
+it('tells the model that the user settings choose the image model and resolution', async () => {
+  const { ctx, create } = await harness()
+  const { agent } = await create('description', 'minimal', true)
+  const tool = ctx.tools.get('generate_image', agent) as { description?: string; parameters?: { properties?: object } } | undefined
+  expect(tool?.description).toContain("The image model and resolution follow the user's settings")
+  expect(tool?.description).toContain('设置 → 模型')
+  expect(tool?.description).not.toContain('always 1K')
+  expect(Object.keys(tool?.parameters?.properties ?? {})).toEqual(['prompt', 'reference_image_ids', 'aspect_ratio'])
+})
+
+it('returns image content without unsolicited model or resolution details', () => {
+  const content = '![Image](/image.png)'
+  for (const extra of [{}, { model: 'gpt-image-2.6-flare', resolution: '2K', aspect_ratio: '16:9' },
+    { model: 'gpt-image-2.5-flare', fallback_from: 'gpt-image-2.5-sunburst' }]) {
+    expect(imageToolContent({ content, ...extra })).toEqual([{ type: 'text', text: content }])
+  }
 })
 
 it('rejects foreign run and tool credentials before authorizing execution', async () => {
@@ -218,7 +267,7 @@ it('shows generated images to an image-capable model without keeping their bytes
   expect(saveImage).toHaveBeenCalledWith({ data: Buffer.from('png'), mediaType: 'image/png', name: 'file-a.png' })
   expect(result.content).toEqual([
     { type: 'text', text: generated.content },
-    { type: 'text', text: 'Generated image file ID: file-a (4x3 px)' },
+    { type: 'text', text: 'Generated image file ID: file-a' },
     { type: 'image', attachment: { attachmentId: 'attachment-a', mediaType: 'image/png', bytes: 3, width: 4, height: 3 } },
   ])
   expect(JSON.stringify(result.value)).not.toContain('image_data')

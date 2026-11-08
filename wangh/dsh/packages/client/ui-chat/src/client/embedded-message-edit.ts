@@ -2,6 +2,7 @@
 import type { SessionFace } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { ModelSelectionProjection, SessionSelectSkillsRequest, SessionSelectToolsRequest } from '@deepseek-ai/dsh-api-session-controller/types'
 import type { ChatNode } from './contract/chat-nodes.ts'
+import { captureEditLanding } from './chat/edit-landing.ts'
 
 interface EmbeddedWindow extends Window {
   __DSH_EMBEDDED__?: boolean
@@ -47,6 +48,8 @@ export async function editEmbeddedMessage(session: SessionFace, message: ChatNod
   if (host.__DSH_SESSION_ID__ !== session.sessionId || host.__DSH_BASE_PATH__ !== basePath) return
   const workspace = envelope.workspace
   if (workspace?.chatId !== host.__WANGH_WORKSPACE__?.chatId || typeof workspace?.sessionId !== 'string' || typeof workspace.root !== 'string') throw new Error(failed)
+  // The replacement view lands the edited row where the pending bubble is now.
+  captureEditLanding(workspace.sessionId)
   host.dispatchEvent(new CustomEvent('wangh:dsh:message-edit-rebind', {
     detail: { sourceSessionId: session.sessionId, sessionId: workspace.sessionId },
   }))

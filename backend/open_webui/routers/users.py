@@ -712,6 +712,12 @@ async def update_user_by_id(
             setattr(updated_user, "credit", "%.4f" % credit.credit)
 
         if updated_user:
+            if updated_user.role != user.role:
+                # SESSION_POOL caches the old role; force re-authentication
+                # so a demoted account cannot keep live sockets (977d638af).
+                from open_webui.socket.main import disconnect_user_sessions
+
+                await disconnect_user_sessions(user_id)
             return updated_user
 
         raise HTTPException(
@@ -802,6 +808,9 @@ async def delete_user_by_id(
         result = await asyncio.to_thread(Auths.delete_auth_by_id, user_id)
 
         if result:
+            from open_webui.socket.main import disconnect_user_sessions
+
+            await disconnect_user_sessions(user_id)
             return True
 
         raise HTTPException(

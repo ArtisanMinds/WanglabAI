@@ -62,7 +62,7 @@ def transport(monkeypatch):
     )
 
 
-async def _generate(transport, family, *, options=None, references=(), config=None, messages=None):
+async def _generate(transport, family, *, options=None, references=(), config=None, messages=None, upstream_model=None):
     return await openai._generate_native_image(
         transport.request,
         {
@@ -74,7 +74,7 @@ async def _generate(transport, family, *, options=None, references=(), config=No
         },
         transport.user,
         url="https://new-api.test/v1", key="fixture-key", api_config=config or {},
-        model_id="managed-image", upstream_model="grok-image" if family == "xai" else "gpt-image-2.5",
+        model_id="managed-image", upstream_model=upstream_model or ("grok-image" if family == "xai" else "gpt-image-2.5"),
         image_api=family,
     )
 
@@ -83,9 +83,17 @@ async def _generate(transport, family, *, options=None, references=(), config=No
     ("gpt-image-2.5-flare", "openai"), ("nano-banana-pro", "gemini"),
     ("nano-banana-2", "gemini"), ("grok-image", "xai"),
     ("Seedream-5-Pro", "openai"), ("gemini-3.1-flash-image", "gemini"),
+    ("nano-banana-2.1", "openai"), ("Nano Banana 2.1", "openai"),
+    ("google/nano-banana-2.1", "openai"),
+    ("gpt-image-2.6-flare", "openai"), ("gpt-image-2.6-sunburst", "openai"),
 ])
 def test_model_id_selects_native_image_api(model, family):
     assert image_generation_protocol({"info": {"meta": {"catalogModelId": model}}}) == family
+
+
+def test_image_protocol_override_preserves_direct_provider_routes():
+    model = {"info": {"meta": {"catalogModelId": "nano-banana-2.1", "image_api": "gemini"}}}
+    assert image_generation_protocol(model, "nano-banana-2.1") == "gemini"
 
 
 @pytest.mark.asyncio
@@ -170,12 +178,34 @@ async def test_smaller_successful_image_is_accepted_once_and_billed_once(transpo
     call = transport.session.post.call_args
     assert call.args[0] == "https://new-api.test/v1/images/generations"
     payload = json.loads(call.kwargs["data"])
-    assert payload == {"model": "gpt-image-2.5", "prompt": "Draw a square", "n": 1, "size": size}
+    assert payload == {"model": "gpt-image-2.5", "prompt": "Draw a square", "n": 1, "size": size, "response_format": "b64_json"}
     assert "data:image/png;base64," in result["choices"][0]["message"]["content"]
     assert result["usage"]["total_cost"] == 0.5
     transport.session.post.assert_awaited_once()
     transport.billing.run.assert_called_once()
     transport.cleanup.assert_awaited_once_with(transport.response, transport.session)
+
+
+@pytest.mark.parametrize("model", ["gpt-image-2.5-flare", "gpt-image-2.6-flare", "provider/gpt-image-2.6-sunburst"])
+@pytest.mark.asyncio
+async def test_gpt_image_receives_bytes_without_a_temporary_image_download(transport, model):
+    transport.response.json.return_value["data"][0]["url"] = "https://temporary.provider.test/expired"
+    result = await _generate(transport, "openai", upstream_model=model)
+    payload = json.loads(transport.session.post.call_args.kwargs["data"])
+    assert payload["response_format"] == "b64_json"
+    content = result["choices"][0]["message"]["content"]
+    assert "data:image/png;base64," in content
+    assert "temporary.provider.test" not in content
+    transport.session.post.assert_awaited_once()
+    transport.billing.run.assert_called_once()
+
+
+@pytest.mark.parametrize("model", ["nano-banana-2.1", "Seedream-5-Pro"])
+@pytest.mark.asyncio
+async def test_other_image_providers_keep_their_existing_request_format(transport, model):
+    await _generate(transport, "openai", upstream_model=model)
+    payload = json.loads(transport.session.post.call_args.kwargs["data"])
+    assert "response_format" not in payload
 
 
 @pytest.mark.parametrize("qualities,remembered,selected", [
@@ -326,6 +356,7 @@ async def test_gpt_edit_uploads_multipart_reference_and_single_count(transport):
     )
     parts = {part.get_param("name", header="content-disposition"): part for part in message.iter_parts()}
     assert parts["n"].get_payload(decode=True) == b"1"
+    assert parts["response_format"].get_payload(decode=True) == b"b64_json"
     assert parts["image[]"].get_content_type() == "image/png"
     assert parts["image[]"].get_payload(decode=True) == base64.b64decode(reference.split(",", 1)[1])
 
@@ -387,3 +418,24 @@ async def test_native_gemini_image_has_no_thinking_and_uses_single_candidate(tra
     assert "systemInstruction" not in payload
     assert "tools" not in payload
     assert "cachedContent" not in payload
+
+
+@pytest.mark.asyncio
+async def test_image_count_uses_returned_images_before_settlement(transport, monkeypatch):
+    async def preserve_usage(value, **kwargs):
+        return value, None
+    monkeypatch.setattr(openai, 'resolve_new_api_usage', preserve_usage)
+    image = transport.response.json.return_value['data'][0]
+    transport.response.json.return_value['data'] = [image, image, {}]
+    result = await _generate(transport, 'openai')
+    assert result['usage']['image_count'] == 2
+
+
+def test_gemini_image_count_excludes_thought_and_text_parts():
+    data = {'candidates': [{'content': {'parts': [
+        {'text': 'done'},
+        {'inlineData': {'mimeType': 'image/png', 'data': 'abc'}},
+        {'thought': True, 'inlineData': {'mimeType': 'image/png', 'data': 'private'}},
+    ]}}]}
+    result = gemini._gemini_response_to_openai(data, 'image-model')
+    assert result['usage']['image_count'] == 1

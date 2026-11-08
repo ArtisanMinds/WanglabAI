@@ -41,6 +41,7 @@
 		isDshFrameMessage,
 		isDshCreateFolderMessage,
 		isDshReadyMessage,
+		dshSurfaceView,
 		resolveDshSurfaceLocation,
 		parseDshWorkspaceBinding,
 		type DshChatRebindRequest,
@@ -106,7 +107,7 @@
 	let rebindWorkspaceRoot = '';
 	let rebindFolderId: string | null = null;
 	let workspaceRebinding = false;
-	let pendingWorkspaceBinding: DshWorkspaceBinding | null = null;
+	let pendingWorkspaceBinding: (DshWorkspaceBinding & { replacesSessionId?: string }) | null = null;
 	let rebindController: AbortController | null = null;
 	let frameStartTargetKey = '';
 	let pendingPanel: DshPanel | null = null;
@@ -220,11 +221,10 @@
 		start(true);
 	}
 	// Rebinds can change phase inside the preceding reactive statements.
-	$: transitioning =
-		navigationPending ||
-		phase === 'starting' ||
-		(phase === 'loading' && !workspaceRebinding) ||
-		(phase === 'ready' && boundChatId !== chatId);
+	$: view = dshSurfaceView({
+		navigationPending, phase, errorAction, workspaceRebinding, chatId, boundChatId, frameSessionId, rebindSessionId
+	});
+	$: transitioning = view.hidden;
 
 	const clearStartupTimers = () => {
 		if (startupTimer !== null) clearTimeout(startupTimer);
@@ -612,6 +612,7 @@
 				modelId: targetModelId,
 				isImageModel,
 				chatTitle: chatTitle.trim() || null,
+				...(replacesSessionId === undefined ? {} : { replacesSessionId }),
 				workspace
 			};
 			target.postMessage(message, window.origin);
@@ -639,7 +640,7 @@
 				? { sessionId: frameSessionId, root: frameWorkspaceRoot, agentPreset: frameRuntime?.agentPreset,
 					imageGeneration: frameRuntime?.imageGeneration }
 				: undefined);
-		} else start(true);
+		} else if (!recoverInitialDraft()) start(true);
 	};
 
 	const recoverInitialDraft = (runtime?: NonNullable<typeof frameRuntime>): boolean => {
@@ -676,6 +677,7 @@
 	const handleHostWorkspaceBound = (event: Event) => {
 		const binding = parseDshWorkspaceBinding((event as CustomEvent<unknown>).detail);
 		if (binding === null || binding.chatId !== chatId) return;
+		const replaces = (event as CustomEvent<{ replacesSessionId?: unknown }>).detail?.replacesSessionId;
 		const sameFrameBinding =
 			binding.sessionId === frameSessionId &&
 			binding.root === frameWorkspaceRoot &&
@@ -687,11 +689,10 @@
 		// or while an older rebind is waiting for its ACK. Keep the newest binding
 		// and apply it after the current lifecycle point instead of losing it.
 		if ((phase !== 'ready' && phase !== 'error') || rebindTargetKey !== '') {
-			pendingWorkspaceBinding = binding;
+			pendingWorkspaceBinding = { ...binding, ...(typeof replaces === 'string' ? { replacesSessionId: replaces } : {}) };
 			return;
 		}
 		// The resident editor names the Session it replaces when it can keep that view on screen.
-		const replaces = (event as CustomEvent<{ replacesSessionId?: unknown }>).detail?.replacesSessionId;
 		void rebind(binding, undefined, phase === 'ready' && typeof replaces === 'string' ? replaces : undefined);
 	};
 
@@ -705,7 +706,7 @@
 			(pending.folderId ?? null) === frameFolderId
 		)
 			return;
-		void rebind(pending);
+		void rebind(pending, undefined, pending.replacesSessionId);
 	};
 
 	const handleMessage = async (event: MessageEvent) => {
@@ -980,9 +981,10 @@
 				DSH_PROMPT_ACCEPTED_MESSAGE
 			)
 		) {
+			// A same-chat reconnect keeps the bound chat; only a pending retarget drops the event.
 			if (
 				event.data.sessionId !== frameSessionId ||
-				rebindTargetKey !== '' ||
+				(rebindTargetKey !== '' && rebindTargetKey !== boundTargetKey) ||
 				boundChatId !== chatId
 			)
 				return;
@@ -1140,7 +1142,7 @@
 <section
 	class="dsh-surface"
 	aria-label={surfaceLabel}
-	aria-busy={transitioning || workspaceRebinding}
+	aria-busy={view.inert}
 	data-dsh-surface="conversation"
 >
 	<div class="dsh-frame-seat">
@@ -1152,8 +1154,8 @@
 					src={frameSource}
 					title={surfaceLabel}
 					data-dsh-conversation
-					class:invisible={transitioning}
-					inert={transitioning || workspaceRebinding}
+					class:invisible={view.hidden}
+					inert={view.inert}
 					bind:this={frame}
 					allow="clipboard-read; clipboard-write"
 					referrerpolicy="same-origin"
@@ -1163,12 +1165,12 @@
 			{/key}
 		{/if}
 
-		{#if transitioning}
+		{#if view.hidden}
 			<div class="surface-state surface-progress" role="status">
 				<Spinner className="size-5" />
 				<span>{$i18n.t('Loading conversation')}</span>
 			</div>
-		{:else if phase === 'error'}
+		{:else if view.error}
 			<div class="surface-state surface-error" role="alert">
 				<p>{error}</p>
 				<button type="button" on:click={retry}

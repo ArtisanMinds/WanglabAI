@@ -1,6 +1,7 @@
 import logging
 import re
 import time
+import uuid
 from typing import Optional
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -41,7 +42,7 @@ class Project(Base):
     root_path = Column(Text, nullable=True)
     default_profile = Column(Text, nullable=True)
     terminal_context_id = Column(Text, nullable=True)
-    quota_bytes = Column(BigInteger, nullable=False, default=2 * 1024**3)
+    quota_bytes = Column(BigInteger, nullable=False, default=4 * 1024**3)
     meta = Column(JSON, nullable=False, default=dict)
     archived = Column(Boolean, nullable=False, default=False)
     created_at = Column(BigInteger, nullable=False)
@@ -62,7 +63,7 @@ class ProjectModel(BaseModel):
     name: str
     slug: str
     description: Optional[str] = None
-    quota_bytes: int = 2 * 1024**3
+    quota_bytes: int = 4 * 1024**3
     meta: dict = Field(default_factory=dict)
     archived: bool = False
     created_at: int
@@ -134,7 +135,7 @@ class ProjectsTable:
         quota_bytes = (
             int(form_data.quota_bytes)
             if form_data.quota_bytes is not None
-            else 2 * 1024**3
+            else 4 * 1024**3
         )
         if quota_bytes <= 0:
             raise ValueError("Project quota must be positive")
@@ -152,9 +153,60 @@ class ProjectsTable:
                 updated_at=now,
             )
             db.add(item)
+            db.flush()
+            # Legacy callers still create Projects directly. Publish their
+            # sidebar Folder in the same transaction, as the migration does.
+            self._publish_project_folder(db, item, now)
             db.commit()
             db.refresh(item)
             return ProjectModel.model_validate(item)
+
+    @staticmethod
+    def _project_folder_id(user_id: str, project_id: int) -> str:
+        return str(uuid.uuid5(uuid.NAMESPACE_URL, f"wanglab:project-folder:{user_id}:{project_id}"))
+
+    def _publish_project_folder(self, db: Session, item: Project, now: int) -> None:
+        from open_webui.models.folders import Folder
+        from open_webui.utils.agent_workspace import project_workspace_path
+
+        folder_id = self._project_folder_id(item.user_id, item.id)
+        if db.get(Folder, folder_id) is not None:
+            return
+        names = {value.casefold() for (value,) in db.query(Folder.name).filter_by(user_id=item.user_id)
+                 if isinstance(value, str)}
+        folder_name = item.name
+        suffix = 1
+        while folder_name.casefold() in names:
+            folder_name = f"{item.name} (workspace{'' if suffix == 1 else ' ' + str(suffix)})"
+            suffix += 1
+        db.add(Folder(
+            id=folder_id, user_id=item.user_id, name=folder_name,
+            meta={"wanglab_project_id": item.id, "workspace_project_id": item.id,
+                "workspace_root": project_workspace_path(item.id), "workspace_label": folder_name},
+            is_expanded=False, created_at=now, updated_at=now,
+        ))
+
+    def _withdraw_project_folder(self, db: Session, item: Project) -> None:
+        """Remove the published sidebar Folder of a deleted project if it is empty.
+
+        Every file request in a deleted project's folder fails, so an empty
+        folder would only be a dead entry. A folder still holding chats or
+        subfolders stays, so its chats can be moved out; the project's files
+        stay on disk for restore either way.
+        """
+        from open_webui.models.chats import Chat
+        from open_webui.models.folders import Folder
+
+        folder = db.query(Folder).filter_by(
+            id=self._project_folder_id(item.user_id, item.id), user_id=item.user_id,
+        ).with_for_update().first()
+        if folder is None or (folder.meta or {}).get("wanglab_project_id") != item.id:
+            return
+        if db.query(Chat.id).filter_by(user_id=item.user_id, folder_id=folder.id).first():
+            return
+        if db.query(Folder.id).filter_by(user_id=item.user_id, parent_id=folder.id).first():
+            return
+        db.delete(folder)
 
     def get_project_by_id(
         self,
@@ -251,6 +303,8 @@ class ProjectsTable:
             )
             if item is None:
                 return None
+            if item.deleted_at is not None:
+                self._publish_project_folder(db, item, int(time.time()))
             item.deleted_at = None
             item.archived = False
             item.updated_at = int(time.time())
@@ -273,5 +327,6 @@ class ProjectsTable:
             if item.deleted_at is None:
                 item.deleted_at = int(time.time())
                 item.updated_at = item.deleted_at
+                self._withdraw_project_folder(db, item)
                 db.commit()
             return True

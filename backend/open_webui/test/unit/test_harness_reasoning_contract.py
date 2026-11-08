@@ -599,6 +599,7 @@ async def test_native_provider_setup_uses_exact_user_effort_without_catalog_rpc(
                 "model": "managed-gpt",
                 "reasoningEffort": "high",
             },
+            "subagentModels": [],
         }
     ]
 
@@ -626,6 +627,7 @@ async def test_image_provider_binding_suppresses_tools_and_runtime_context(monke
         "sessionId": "session-a",
         "owner": "run-a",
         "selection": {"provider": "wanglab-run-test", "model": "managed-gpt"},
+        "subagentModels": [],
         "tools": [],
         "includeRuntimeContext": False,
     }
@@ -711,11 +713,13 @@ async def test_native_provider_setup_drops_a_stale_exact_model_effort(monkeypatc
                 "model": "managed-gpt",
                 "reasoningEffort": "high",
             },
+            "subagentModels": [],
         },
         {
             "sessionId": "session-a",
             "owner": "run-a",
             "selection": {"provider": "wanglab-run-test", "model": "managed-gpt"},
+            "subagentModels": [],
         },
     ]
     assert cleared == [("user-a", "managed-gpt")]

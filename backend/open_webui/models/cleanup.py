@@ -64,7 +64,7 @@ def enqueue_conversation_workspaces(db, chats) -> None:
     from open_webui.models.agents import AgentSession
     from open_webui.utils.agent_workspace import (
         AGENT_CONVERSATION_WORKSPACE_DIRECTORY, AGENT_WORKSPACE_ROOT,
-        conversation_execution_root, conversation_workspace_path,
+        conversation_execution_root, conversation_workspace_path, normalize_workspace_root,
     )
 
     removed_ids = {row.id for row in chats}
@@ -79,6 +79,10 @@ def enqueue_conversation_workspaces(db, chats) -> None:
     ):
         state = row.context_state or {}
         retained_roots.add((row.user_id, state.get("workspace_root")))
+        retained_roots.add((row.user_id, state.get("workspace_private_root")))
+        previous = state.get("workspace_roots")
+        if isinstance(previous, list):
+            retained_roots.update((row.user_id, root) for root in previous if isinstance(root, str))
         if row.chat_id:
             # A moved or branched chat runs in its own directory; keep it too.
             try:
@@ -98,6 +102,13 @@ def enqueue_conversation_workspaces(db, chats) -> None:
                     workspace_root=state.get("workspace_root")),
                 conversation_execution_root(chat.project_id, chat.user_id, chat.id, state),
             }
+            if state.get("workspace_private_root"):
+                roots.add(normalize_workspace_root(state["workspace_private_root"]))
+            for root in state.get("workspace_roots") or []:
+                try:
+                    roots.add(normalize_workspace_root(root))
+                except ValueError:
+                    continue
         except ValueError:
             continue
         for root in sorted(roots):

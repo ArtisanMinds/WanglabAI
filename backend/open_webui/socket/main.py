@@ -329,6 +329,28 @@ async def enter_room_for_users(room: str, user_ids: list[str]):
         log.debug(f"Failed to make users {user_ids} join room {room}: {e}")
 
 
+async def disconnect_user_sessions(user_id: str):
+    """Disconnect every Socket.IO session of a user (OpenWebUI 977d638af).
+
+    SESSION_POOL caches the user row at connection time.  After a role change
+    or account deletion the client reconnects and re-authenticates through
+    ``get_verified_user_by_token``; a demoted ``pending`` account is refused.
+    With the Redis manager the disconnect is published to every worker.
+    """
+    try:
+        session_ids = get_session_ids_from_room(f"user:{user_id}")
+        for sid in session_ids:
+            await sio.disconnect(sid)
+        if session_ids:
+            log.info(
+                "Disconnected %s socket session(s) for user %s",
+                len(session_ids),
+                user_id,
+            )
+    except Exception as e:
+        log.warning(f"Failed to disconnect sessions for user {user_id}: {e}")
+
+
 @sio.on("usage")
 async def usage(sid, data):
     if sid in SESSION_POOL:
@@ -409,9 +431,26 @@ async def heartbeat(sid, data):
         await asyncio.to_thread(Users.update_last_active_by_id, user["id"])
 
 
+# No WangH surface enables collaborative documents (RichTextInput's
+# ``collaboration`` prop is never set).  The upstream handlers below have no
+# per-document authorization and no size cap, so any verified user could read
+# or append to any document room in shared Redis.  Refuse them until a real
+# consumer with an access model exists.
+YDOC_COLLABORATION_ENABLED = False
+
+
+def _reject_ydoc_event(sid, event: str) -> bool:
+    if YDOC_COLLABORATION_ENABLED:
+        return False
+    log.debug("Rejected %s from %s: collaborative documents are disabled", event, sid)
+    return True
+
+
 @sio.on("ydoc:document:join")
 async def ydoc_document_join(sid, data):
     """Handle user joining a document"""
+    if _reject_ydoc_event(sid, "ydoc:document:join"):
+        return
     user = SESSION_POOL.get(sid)
     if not user:
         return
@@ -472,6 +511,8 @@ async def ydoc_document_join(sid, data):
 @sio.on("ydoc:document:state")
 async def yjs_document_state(sid, data):
     """Send the current state of the Yjs document to the user"""
+    if _reject_ydoc_event(sid, "ydoc:document:state"):
+        return
     try:
         document_id = data["document_id"]
         room = f"doc_{document_id}"
@@ -511,6 +552,8 @@ async def yjs_document_state(sid, data):
 @sio.on("ydoc:document:update")
 async def yjs_document_update(sid, data):
     """Handle Yjs document updates"""
+    if _reject_ydoc_event(sid, "ydoc:document:update"):
+        return
     user = SESSION_POOL.get(sid)
     if not user:
         return
@@ -591,6 +634,8 @@ async def yjs_document_leave(sid, data):
 @sio.on("ydoc:awareness:update")
 async def yjs_awareness_update(sid, data):
     """Handle awareness updates (cursors, selections, etc.)"""
+    if _reject_ydoc_event(sid, "ydoc:awareness:update"):
+        return
     user = SESSION_POOL.get(sid)
     if not user:
         return
@@ -731,8 +776,13 @@ def get_event_emitter(request_info, update_db=True):
 def get_event_call(request_info):
     async def __event_caller__(event_data):
         session_id = request_info["session_id"]
-        if session_id not in SESSION_POOL:
-            log.warning(f"Event caller session disconnected: {session_id}")
+        # session_id is client-supplied: only the requesting user's own live
+        # session may receive event calls (OpenWebUI 386ac9581).
+        session = SESSION_POOL.get(session_id)
+        if session is None or session.get("id") != request_info.get("user_id"):
+            log.warning(
+                f"Event caller session not owned by requester or disconnected: {session_id}"
+            )
             return {"error": "Client session disconnected."}
 
         try:

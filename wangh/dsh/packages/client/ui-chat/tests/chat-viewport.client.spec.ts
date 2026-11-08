@@ -567,3 +567,65 @@ it('pauses scroll reconciliation during sidebar dragging and resumes once on rel
   await Promise.resolve()
   expect(resize).toHaveBeenCalledOnce()
 })
+
+it('keeps an edited user row at its captured offset until the streamed answer fills the reserved space', () => {
+  const column = document.createElement('div')
+  document.body.append(column)
+  const viewport = new ChatViewport()
+  onTestFinished(() => { viewport.detach(); column.remove(); vi.restoreAllMocks() })
+  let content = 1_000
+  Object.defineProperties(column, {
+    clientHeight: { configurable: true, value: 300 },
+    scrollHeight: { configurable: true, get: () => content + (Number.parseFloat(column.style.marginBottom) || 0) },
+  })
+  vi.spyOn(column, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 500, 300))
+  let scrollTop = 0
+  Object.defineProperty(column, 'scrollTop', { configurable: true, get: () => scrollTop,
+    set: (value: number) => { scrollTop = Math.max(0, Math.min(value, column.scrollHeight - 300)) } })
+  const earlier = document.createElement('div')
+  earlier.dataset.chatFlowKind = 'user'
+  earlier.dataset.chatTurn = '1'
+  const edited = document.createElement('div')
+  edited.dataset.chatFlowKind = 'user'
+  edited.dataset.chatTurn = '2'
+  edited.dataset.chatNodeKey = 'user:2'
+  vi.spyOn(edited, 'getBoundingClientRect').mockImplementation(() => new DOMRect(0, 900 - scrollTop, 500, 60))
+  column.append(earlier, edited)
+  viewport.attach(column, column)
+  const follow = new ScrollFollow(true, 25)
+
+  viewport.pinEditedTurn({ offset: 100, turn: 2 })
+  viewport.scrollToBottom(follow)
+  expect(column.style.marginBottom).toBe('100px')
+  expect(edited.getBoundingClientRect().top).toBe(100)
+  expect(viewport.holdsEditedTurn('user:2')).toBe(true)
+  expect(viewport.holdsEditedTurn('user:3')).toBe(false)
+
+  content = 1_060
+  viewport.scrollToBottom(follow)
+  expect(column.style.marginBottom).toBe('40px')
+  expect(edited.getBoundingClientRect().top).toBe(100)
+
+  content = 1_200
+  viewport.scrollToBottom(follow)
+  expect(column.style.marginBottom).toBe('')
+  expect(viewport.holdsEditedTurn('user:2')).toBe(false)
+  expect(scrollMetrics(column)).toMatchObject({ top: 900, floor: 900 })
+})
+
+it('waits for the replacement prompt row before reserving space', () => {
+  const column = document.createElement('div')
+  document.body.append(column)
+  const viewport = new ChatViewport()
+  onTestFinished(() => { viewport.detach(); column.remove() })
+  const earlier = document.createElement('div')
+  earlier.dataset.chatFlowKind = 'user'
+  earlier.dataset.chatTurn = '1'
+  column.append(earlier)
+  viewport.attach(column, column)
+  viewport.pinEditedTurn({ offset: 50, turn: 2 })
+  expect(column.style.marginBottom).toBe('')
+  expect(viewport.holdsEditedTurn('any')).toBe(true)
+  viewport.releaseEditedTurn()
+  expect(viewport.holdsEditedTurn('any')).toBe(false)
+})

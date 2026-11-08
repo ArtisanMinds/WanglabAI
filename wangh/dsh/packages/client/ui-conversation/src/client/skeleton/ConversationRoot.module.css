@@ -215,10 +215,16 @@ button.crumb:hover {
 
 /* figma .Tab 34:11442: 13/16 text (figma wt510, rendered 500). The 2px bar
    reaches 1px past the tab's box to end flush with the header's bottom edge,
-   sitting over the rule. */
+   sitting over the rule. The press target extends 10px above the text into
+   the strip's top margin and 10px to each side; negative margins keep the
+   layout at the text box, and the bar spans only the text. */
 .tab {
+  --dsh-tab-hit-inline: 10px;
+
   position: relative;
-  padding: 0 0 9px;
+  box-sizing: border-box;
+  margin: -10px calc(-1 * var(--dsh-tab-hit-inline)) 0;
+  padding: 10px var(--dsh-tab-hit-inline) 9px;
   border: none;
   background: transparent;
   font-size: 13px;
@@ -231,9 +237,9 @@ button.crumb:hover {
 .tab::after {
   content: '';
   position: absolute;
-  right: 0;
+  right: var(--dsh-tab-hit-inline);
   bottom: -1px;
-  left: 0;
+  left: var(--dsh-tab-hit-inline);
   height: 2px;
   border-radius: 2px;
   background: transparent;

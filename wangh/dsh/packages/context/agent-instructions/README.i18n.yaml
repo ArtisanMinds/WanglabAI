@@ -9,23 +9,23 @@
   en: e88163f21938a7e6
   zh: 17acc4af39bd7df0
 /deepseek-ai-dsh-agent-instructions/summary:
-  en: 9d849b3c7bc5e3b7
-  zh: aee26ccc12e73fe3
+  en: b1a2f5d9e76029fe
+  zh: 1455076337921cec
 /deepseek-ai-dsh-agent-instructions/table-of-contents:
   en: d152484eb41ac6b4
   zh: 09388d293f9be9cb
 /deepseek-ai-dsh-agent-instructions/use-this-package:
-  en: d8c9258bcc5c9b32
-  zh: 1bbeb9c58828d83c
+  en: fc3bb0dc0bc8b4ff
+  zh: ac552efa8b5c2a77
 /deepseek-ai-dsh-agent-instructions/use-this-package/what-the-agent-gets:
   en: 68f776f145a0dec4
   zh: e63e9140aa305936
 /deepseek-ai-dsh-agent-instructions/use-this-package/configuration:
-  en: bb47acd939bb5ea7
-  zh: 4eaf721b31919d4d
+  en: c379d918d922c220
+  zh: f81f193d6fc31a4a
 /deepseek-ai-dsh-agent-instructions/use-this-package/observing-the-budget:
-  en: 9797082b1e69b72c
-  zh: d26c00b1b90fe4ea
+  en: 56800ddb29bf4040
+  zh: 8d1ad01e71f14a41
 /deepseek-ai-dsh-agent-instructions/understand-the-implementation:
   en: 724df7ff6d1d9fea
   zh: 91fb1013eb9178ec
@@ -33,8 +33,8 @@
   en: 4708b51bf8fe86f7
   zh: 869fc4b1f78383ee
 /deepseek-ai-dsh-agent-instructions/understand-the-implementation/source-map:
-  en: bbb499f8498f454c
-  zh: b6517adffd0ccb80
+  en: 7baed6f6da3c747f
+  zh: 4ca225a60fa36272
 /deepseek-ai-dsh-agent-instructions/understand-the-implementation/main-flow:
   en: d881b9055f823929
   zh: 87b25f0bf8e204e9
@@ -57,8 +57,8 @@
   en: 0ced1c177da6d120
   zh: 6c61efb987e227fe
 /deepseek-ai-dsh-agent-instructions/model-experience/baseline-context/token-effect:
-  en: e7c0cc34065a1113
-  zh: a973ba9fac7a918d
+  en: 0a005863a59a9de1
+  zh: 4e29ade86023db3e
 /deepseek-ai-dsh-agent-instructions/model-experience/baseline-context/kv-cache-effect:
   en: c611902b9f369d86
   zh: d7da1dbe6c1ac7f1
@@ -87,14 +87,14 @@
   en: c78113708e7d7665
   zh: b10dcce1569febae
 /deepseek-ai-dsh-agent-instructions/model-experience/changed-or-removed-instruction-context/token-effect:
-  en: 436f2fb373e7822d
-  zh: 0a3173b4398530bd
+  en: 76b2419177a5de96
+  zh: 2d8ec672911aa125
 /deepseek-ai-dsh-agent-instructions/model-experience/changed-or-removed-instruction-context/kv-cache-effect:
   en: 2fbf2175168e8244
   zh: f681f89596f500f5
 /deepseek-ai-dsh-agent-instructions/known-limitations-and-deferred-work:
-  en: 28dd93fabf4afae6
-  zh: 63380bbc1e085aa2
+  en: 6393be9710b47e98
+  zh: faa046831080ecac
 /deepseek-ai-dsh-agent-instructions/known-limitations-and-deferred-work/dev-note:
   en: e67f633dc6fe7773
   zh: 3bb0c20c93f16f98

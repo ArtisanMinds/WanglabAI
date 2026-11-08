@@ -1,19 +1,31 @@
 <script lang="ts">
-	import { getContext, onMount, onDestroy } from 'svelte';
+	import { getContext, onMount, onDestroy, tick } from 'svelte';
+	import type { EChartsType } from 'echarts/core';
 	import { user } from '$lib/stores';
-	import { listCreditLog } from '$lib/apis/credit';
-	import { getMySubscriptionStatus } from '$lib/apis/subscriptions';
+	import {
+		getMySubscriptionStatus,
+		getMySubscriptionUsage,
+		spendMyResetCard
+	} from '$lib/apis/subscriptions';
 	import { toast } from 'svelte-sonner';
 	import { getSessionUser } from '$lib/apis/auths';
 	import Spinner from '$lib/components/common/Spinner.svelte';
+	import SegmentedControl from '$lib/components/common/SegmentedControl.svelte';
+	import { BILLING_CHART_COLORS, usageProgressColor } from '$lib/utils/billingStyle';
 	import Tooltip from '$lib/components/common/Tooltip.svelte';
+	import ConfirmDialog from '$lib/components/common/ConfirmDialog.svelte';
 	import {
 		formatCredit,
+		formatSubscriptionDate,
 		formatSubscriptionDateTime,
 		formatSubscriptionRemainingTime,
 		formatSubscriptionUpdateInterval,
 		getSubscriptionNextUpdateAt,
-		getSubscriptionRemainingClass
+		getSubscriptionRemainingClass,
+		formatResetTime,
+		resetCardBlockReason,
+		usageDailySeries,
+		usageModelSlices
 	} from '$lib/utils/subscription';
 
 	const i18n = getContext<any>('i18n');
@@ -23,79 +35,18 @@
 			.toLowerCase()
 			.startsWith('zh');
 
-	type Model = {
-		id: string;
-		name: string;
-	};
-	type APIParams = {
-		model: Model;
-	};
-	type Usage = Partial<{
-		total_price: number;
-	}>;
-	type LogDetail = {
-		desc?: string;
-		api_params?: APIParams;
-		usage?: Usage;
-	};
-	type Log = {
-		id: string;
-		credit: string;
-		detail: LogDetail;
-		created_at: number;
-	};
-
-	const INITIAL_LOG_LIMIT = 12;
-	const LOAD_MORE_LIMIT = 60;
-
-	let page = 1;
-	let limit = INITIAL_LOG_LIMIT;
-	let hasMore = true;
-	let logs: Array<Log> = [];
-
-	const loadLogs = async (append: boolean) => {
-		const data = await listCreditLog(localStorage.token, page, limit).catch((error) => {
-			toast.error(`${error}`);
-			return null;
-		});
-		if (!data || data.length === 0) {
-			hasMore = false;
-		}
-		if (append) {
-			logs = [...logs, ...(data ?? [])];
-		} else {
-			logs = data ?? [];
-		}
-	};
-
-	const nextLogs = async () => {
-		page++;
-		limit = LOAD_MORE_LIMIT;
-		await loadLogs(true);
-	};
-
 	let subscriptionStatus: any = null;
 	let cycleCreditUsageProgress = 0;
 	let animatedProgress = 0;
-	let cycleQuota = 999;
+	let cycleQuota = 0;
 	let animationId = 0;
 	let rafId: number | null = null;
 
 	$: {
 		const status = String(subscriptionStatus?.status || '');
-		const plan = String(subscriptionStatus?.subscription?.plan || '').toLowerCase();
 		const quotaValue = Number(subscriptionStatus?.balance_reset?.reset_credit ?? 0);
-
-		if (status === 'expired') {
-			cycleQuota = 0;
-			cycleCreditUsageProgress = 1;
-		} else if (status === 'active' && plan === 'trial') {
-			cycleQuota = Number.isFinite(quotaValue) && quotaValue > 0 ? quotaValue : 8;
-		} else if (status === 'active') {
-			cycleQuota = Number.isFinite(quotaValue) && quotaValue > 0 ? quotaValue : 256;
-		} else {
-			cycleQuota = 999;
-		}
+		cycleQuota =
+			status !== 'expired' && Number.isFinite(quotaValue) && quotaValue > 0 ? quotaValue : 0;
 
 		if (cycleQuota > 0) {
 			const creditValue = Number($user?.credit);
@@ -103,7 +54,7 @@
 			const used = Math.max(0, cycleQuota - Math.min(safeCredit, cycleQuota));
 			cycleCreditUsageProgress = Math.min(1, used / cycleQuota);
 		} else {
-			cycleCreditUsageProgress = 1;
+			cycleCreditUsageProgress = status === 'expired' ? 1 : 0;
 		}
 	}
 
@@ -132,10 +83,6 @@
 			animatedProgress = 0;
 		}
 	}
-
-	const formatDate = (t: number): string => {
-		return new Date(t * 1000).toLocaleString();
-	};
 
 	const getSubscriptionTimezone = (): string => {
 		return subscriptionStatus?.timezone || 'Asia/Shanghai';
@@ -173,33 +120,6 @@
 		return $i18n.t('Quota is sufficient. Feel free to use it.');
 	};
 
-	const localizeCreditDesc = (desc: string): string => {
-		const raw = String(desc || '').trim();
-		if (!raw) return '';
-		if (!isZhLang()) return raw;
-
-		if (raw === 'subscription: subscription_applied') return '订阅：已应用积分';
-		if (raw === 'subscription manual balance reset') return '订阅：手动重置积分';
-		if (raw.startsWith('subscription expired: clear credit')) {
-			return raw.includes('(admin)') ? '订阅过期：清空积分（管理员）' : '订阅过期：清空积分';
-		}
-
-		const updatedBy = raw.match(/^updated by (.+)$/);
-		if (updatedBy) return `由 ${updatedBy[1]} 更新`;
-
-		return raw;
-	};
-
-	const formatDesc = (log: Log): string => {
-		const usage: Usage = log?.detail?.usage ?? {};
-		if (usage && Object.keys(usage).length > 0) {
-			if (usage.total_price !== undefined && usage.total_price !== null) {
-				return `-${Math.round(usage.total_price * 1e6) / 1e6}`;
-			}
-		}
-		return localizeCreditDesc(log?.detail?.desc ?? '');
-	};
-
 	const getSubscriptionStatusLabel = (): string => {
 		const status = subscriptionStatus?.status;
 		const plan = String(subscriptionStatus?.subscription?.plan || '').toLowerCase();
@@ -212,8 +132,7 @@
 	};
 
 	const getProgressBarColor = (): string => {
-		const hue = Math.round(120 * (1 - animatedProgress));
-		return `hsl(${hue}, 70%, 50%)`;
+		return usageProgressColor(animatedProgress);
 	};
 
 	const formatRemaining = (): string => {
@@ -228,8 +147,23 @@
 	};
 
 	const getCreditSummaryValue = (): string => {
-		return `${formatCredit(getCreditValue())} / ${formatCredit(cycleQuota)}`;
+		const credit = formatCredit(getCreditValue());
+		return cycleQuota > 0 ? `${credit} / ${formatCredit(cycleQuota)}` : credit;
 	};
+
+	// The template reads these values instead of calling the helpers, so the
+	// card re-renders when the status, balance, quota or language changes.
+	const buildSubscriptionView = (..._deps: unknown[]) => ({
+		statusLabel: getSubscriptionStatusLabel(),
+		dueValue: getSubscriptionDueValue(),
+		remainingClass: getRemainingTimeClass(),
+		remainingValue: getRemainingTimeValue(),
+		creditTooltip: getCreditTooltipContent(),
+		creditSummary: getCreditSummaryValue(),
+		nextUpdate: getNextUpdateValue(),
+		updateInterval: getUpdateIntervalValue()
+	});
+	$: subscriptionView = buildSubscriptionView(subscriptionStatus, $user, cycleQuota, $i18n);
 
 	const getCreditRemainingRatio = (): number => {
 		if (!(cycleQuota > 0)) return 0;
@@ -249,6 +183,295 @@
 		if (subscriptionStatus?.status === 'expired') return 'text-red-600 dark:text-red-400';
 		return getSubscriptionRemainingClass(subscriptionStatus?.remaining_seconds ?? 0);
 	};
+
+	// ---- Reset cards -------------------------------------------------------
+
+	let showResetCardConfirm = false;
+	let resetCardPending = false;
+
+	$: resetCards = Number(subscriptionStatus?.reset_cards ?? 0);
+	$: resetCardBlock = resetCardBlockReason(subscriptionStatus, $user?.credit);
+
+	// One secondary line for every count: the expiry when cards exist, else why none can be used.
+	const resetCardLine = (block: string | null): string => {
+		const at = Number(subscriptionStatus?.reset_cards_expires_at ?? 0);
+		if (resetCards > 0 && Number.isFinite(at) && at > 0) {
+			return $i18n.t('{{count}} reset cards, expire at {{time}}', {
+				count: resetCards,
+				time: formatResetTime(at, getSubscriptionTimezone())
+			});
+		}
+		if (block === 'inactive') return $i18n.t('Reset cards need an active subscription.');
+		return $i18n.t('No reset cards.');
+	};
+
+	$: resetCardConfirmText = $i18n.t(
+		"Your balance returns to this period's full quota {{quota}}. The next automatic update time does not change.",
+		{ quota: formatCredit(cycleQuota) }
+	);
+
+	const useResetCard = async () => {
+		if (resetCardPending || resetCardBlock) return;
+		resetCardPending = true;
+		const res = await spendMyResetCard(localStorage.token).catch((error) => {
+			toast.error(`${error}`);
+			return null;
+		});
+		resetCardPending = false;
+		if (!res) return;
+		toast.success($i18n.t('Reset card used'));
+		await doInit();
+	};
+
+	// ---- Usage per cycle ---------------------------------------------------
+
+	type UsagePeriod = 'current' | 'previous';
+	let usageReport: any = null;
+	let usageLoading = false;
+	let usagePeriod: UsagePeriod = 'current';
+	let usageRequest = 0;
+
+	let echarts: typeof import('echarts/core') | null = null;
+	let trendEl: HTMLDivElement;
+	let modelEl: HTMLDivElement;
+	let trendChart: EChartsType | null = null;
+	let modelChart: EChartsType | null = null;
+	let resizeObserver: ResizeObserver | null = null;
+	let destroyed = false;
+
+	$: usageWindow = usageReport?.[usagePeriod] ?? null;
+
+	// A clicked trend bar narrows the model split to that day; null shows the whole window.
+	let selectedDay: number | null = null;
+	$: selectedDayData = selectedDay === null ? null : (usageWindow?.by_day?.[selectedDay] ?? null);
+	$: modelSlices = usageModelSlices(
+		selectedDayData ? selectedDayData.by_model : usageWindow?.by_model,
+		$i18n.t('Other')
+	);
+	$: dailySeries = usageDailySeries(usageWindow?.by_day);
+	$: usageHasData = Number(usageWindow?.requests ?? 0) > 0;
+
+	const loadUsage = async () => {
+		const request = ++usageRequest;
+		usageLoading = true;
+		const res = await getMySubscriptionUsage(localStorage.token, 'subscription').catch((error) => {
+			if (request === usageRequest) toast.error(`${error}`);
+			return null;
+		});
+		if (request !== usageRequest || destroyed) return;
+		usageLoading = false;
+		if (res) usageReport = res;
+	};
+
+	const selectDay = (index: number | null) => {
+		selectedDay = index;
+	};
+
+	const changePeriod = (period: UsagePeriod) => {
+		if (usagePeriod === period) return;
+		usagePeriod = period;
+		selectDay(null);
+	};
+
+	const formatUsageCost = (value: unknown): string => formatCredit(value, 4);
+
+	const usageRangeLabel = (window: any): string => {
+		if (!window) return '';
+		const tz = usageReport?.timezone || 'Asia/Shanghai';
+		const start = formatSubscriptionDate(window.start, $i18n.language, tz);
+		const end = formatSubscriptionDate(Number(window.end) - 1, $i18n.language, tz);
+		return `${start} – ${end}`;
+	};
+
+	const count = (value: unknown): string => Number(value ?? 0).toLocaleString($i18n.language);
+	const dayTokens = (day: any): number =>
+		Number(
+			day?.tokens ??
+				(day?.by_model ?? []).reduce(
+					(total: number, model: any) => total + Number(model.tokens ?? 0),
+					0
+				)
+		);
+	$: periodDays =
+		Math.max(
+			1,
+			Math.min(Number(usageReport?.now ?? Date.now() / 1000), Number(usageWindow?.end ?? 0)) -
+				Number(usageWindow?.start ?? 0)
+		) / 86400;
+	$: dailyAverage = Number(usageWindow?.total_cost ?? 0) / Math.max(1, periodDays);
+	$: topModel = usageWindow?.by_model?.find((model: any) => !model.other);
+	$: periodSummary = topModel
+		? $i18n.t('{{model}} accounts for {{share}}% of spending in this period.', {
+				model: topModel.name,
+				share: Math.round(Number(topModel.share ?? 0) * 100)
+			})
+		: $i18n.t('No billed usage in this period.');
+	$: periodAdvice =
+		usagePeriod === 'current'
+			? ((usageReport?.suggestions ?? []).find((item: any) =>
+					['balance_exhausted', 'projected_early_exhaustion', 'on_track'].includes(item.code)
+				)?.message ?? '')
+			: usageHasData
+				? $i18n.t(
+						'This period ended with {{requests}} requests and an average daily spend of {{cost}}.',
+						{ requests: count(usageWindow?.requests), cost: formatUsageCost(dailyAverage) }
+					)
+				: '';
+	$: trendColor = usageProgressColor(cycleCreditUsageProgress);
+
+	const isDarkMode = (): boolean =>
+		typeof document !== 'undefined' && document.documentElement.classList.contains('dark');
+
+	const ensureChart = (element: HTMLDivElement | undefined, chart: EChartsType | null) => {
+		if (chart && (!element || chart.getDom() !== element)) {
+			chart.dispose();
+			chart = null;
+		}
+		if (!echarts || !element) return chart;
+		return chart ?? echarts.init(element);
+	};
+
+	const onTrendClick = (params: any) => {
+		const index = Number(params?.dataIndex);
+		if (Number.isInteger(index)) selectDay(selectedDay === index ? null : index);
+	};
+
+	const onTrendBackgroundClick = (event: any) => {
+		if (!event?.target && selectedDay !== null) selectDay(null);
+	};
+
+	const drawUsageCharts = () => {
+		if (!echarts || destroyed) return;
+		const textColor = isDarkMode() ? '#9CA3AF' : '#6B7280';
+		const borderColor = isDarkMode() ? '#374151' : '#F3F4F6';
+
+		trendChart = ensureChart(trendEl, trendChart);
+		modelChart = ensureChart(modelEl, modelChart);
+
+		trendChart?.setOption(
+			{
+				animation: false,
+				backgroundColor: 'transparent',
+				color: BILLING_CHART_COLORS,
+				tooltip: {
+					trigger: 'axis',
+					triggerOn: 'mousemove|click',
+					axisPointer: { type: 'shadow' },
+					formatter: (params: any) => {
+						const item = Array.isArray(params) ? params[0] : params;
+						const index = Number(item?.dataIndex ?? 0);
+						const day = usageWindow?.by_day?.[index];
+						return `${day?.date ?? ''}<br/>${$i18n.t('Spend')}: ${formatUsageCost(
+							day?.cost ?? 0
+						)}<br/>${$i18n.t('Requests')}: ${day?.requests ?? 0}<br/>toks: ${count(dayTokens(day))}`;
+					}
+				},
+				grid: { left: 44, right: 12, top: 16, bottom: 28 },
+				xAxis: {
+					type: 'category',
+					data: dailySeries.labels,
+					axisLine: { lineStyle: { color: borderColor } },
+					axisTick: { show: false },
+					axisLabel: { fontSize: 10, color: textColor }
+				},
+				yAxis: {
+					type: 'value',
+					axisLine: { show: false },
+					axisTick: { show: false },
+					splitLine: { lineStyle: { color: borderColor, type: 'dashed' } },
+					axisLabel: { fontSize: 10, color: textColor }
+				},
+				series: [
+					{
+						type: 'bar',
+						data: dailySeries.costs.map((value, index) => ({
+							value,
+							itemStyle: { opacity: selectedDay === null || selectedDay === index ? 1 : 0.35 }
+						})),
+						barMaxWidth: 18,
+						itemStyle: { borderRadius: [4, 4, 0, 0], color: trendColor }
+					}
+				]
+			},
+			true
+		);
+		trendChart?.off('click', onTrendClick);
+		trendChart?.on('click', onTrendClick);
+		trendChart?.getZr().off('click', onTrendBackgroundClick);
+		trendChart?.getZr().on('click', onTrendBackgroundClick);
+		trendChart?.resize();
+
+		modelChart?.setOption(
+			{
+				animation: false,
+				backgroundColor: 'transparent',
+				color: BILLING_CHART_COLORS,
+				tooltip: {
+					trigger: 'item',
+					formatter: (item: any) =>
+						`${item.name}<br/>${formatUsageCost(item.value)} (${item.percent}%)<br/>${$i18n.t(
+							'Requests'
+						)}: ${item.data?.requests ?? 0}`
+				},
+				legend: {
+					type: 'scroll',
+					bottom: 0,
+					left: 'center',
+					textStyle: { fontSize: 11, color: textColor }
+				},
+				series: [
+					{
+						type: 'pie',
+						data: modelSlices,
+						radius: ['40%', '65%'],
+						center: ['50%', '42%'],
+						label: { show: false },
+						itemStyle: { borderRadius: 6, borderColor, borderWidth: 2 }
+					}
+				]
+			},
+			true
+		);
+		modelChart?.resize();
+	};
+
+	$: if (echarts) {
+		usageWindow;
+		trendColor;
+		usageHasData;
+		modelSlices;
+		dailySeries;
+		selectedDay;
+		tick().then(drawUsageCharts);
+	}
+
+	const loadEcharts = async () => {
+		const [core, charts, components, renderers] = await Promise.all([
+			import('echarts/core'),
+			import('echarts/charts'),
+			import('echarts/components'),
+			import('echarts/renderers')
+		]);
+		if (destroyed) return;
+		core.use([
+			charts.BarChart,
+			charts.PieChart,
+			components.TooltipComponent,
+			components.GridComponent,
+			components.LegendComponent,
+			renderers.CanvasRenderer
+		]);
+		echarts = core;
+		if (typeof ResizeObserver !== 'undefined') {
+			resizeObserver = new ResizeObserver(() => {
+				trendChart?.resize();
+				modelChart?.resize();
+			});
+		}
+	};
+
+	$: if (resizeObserver && trendEl) resizeObserver.observe(trendEl);
+	$: if (resizeObserver && modelEl) resizeObserver.observe(modelEl);
 
 	const doInit = async () => {
 		const [status, sessionUser] = await Promise.all([
@@ -273,74 +496,115 @@
 			await user.set(sessionUser);
 		}
 
-		page = 1;
-		limit = INITIAL_LOG_LIMIT;
-		hasMore = true;
-		logs = [];
-		await loadLogs(false);
+		await loadUsage();
 	};
 
 	let _refreshTimer: ReturnType<typeof setInterval> | null = null;
 
 	onDestroy(() => {
+		destroyed = true;
 		animationId++;
 		if (rafId !== null) cancelAnimationFrame(rafId);
 		if (_refreshTimer !== null) clearInterval(_refreshTimer);
+		resizeObserver?.disconnect();
+		trendChart?.dispose();
+		modelChart?.dispose();
+		trendChart = null;
+		modelChart = null;
 	});
 
 	onMount(async () => {
+		void loadEcharts().catch((error) => console.error(error));
 		await doInit();
-		_refreshTimer = setInterval(doInit, 30 * 60 * 1000);
+		if (!destroyed) _refreshTimer = setInterval(doInit, 30 * 60 * 1000);
 	});
 </script>
 
-<div class="flex flex-col h-full justify-between text-sm">
-	<div class="space-y-3 lg:max-h-full">
+<div id="tab-credit" class="flex h-full min-h-0 flex-col text-sm">
+	<div class="min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain pr-1">
 		<div class="space-y-1">
 			{#if subscriptionStatus}
-				<div class="rounded-lg border border-gray-100/30 dark:border-gray-850/30 p-3 space-y-3">
+				<div class="space-y-3">
 					<div class="grid grid-cols-1 md:grid-cols-2 gap-3">
 						<div
-							class="rounded-lg border border-gray-100/50 dark:border-gray-800/60 bg-gray-50/50 dark:bg-gray-850/30 p-3 min-h-[10.5rem]"
+							class="rounded-lg border border-gray-100/50 dark:border-gray-800/60 bg-gray-50/50 dark:bg-gray-850/30 p-3 sm:p-4 min-w-0"
 						>
-							<div class="flex h-full flex-col gap-4">
+							<div class="flex h-full flex-col gap-3">
 								<div>
 									<div class="text-xs text-gray-500 mb-1">{$i18n.t('Subscription Status')}</div>
 									<div
 										class="text-2xl font-semibold tracking-tight text-gray-900 dark:text-gray-100"
 									>
-										{getSubscriptionStatusLabel()}
+										{subscriptionView.statusLabel}
 									</div>
 								</div>
 
-								<div class="space-y-3">
-									<div class="flex min-h-[3.75rem] flex-col justify-between">
+								<div class="grid grid-cols-2 gap-3">
+									<div class="flex min-w-0 flex-col gap-1">
 										<div class="text-xs text-gray-500 mb-1">{$i18n.t('Subscription Due')}</div>
 										<div class="text-sm font-medium text-gray-900 dark:text-gray-100 break-words">
-											{getSubscriptionDueValue()}
+											{subscriptionView.dueValue}
 										</div>
 									</div>
-									<div class="flex min-h-[3.75rem] flex-col justify-between">
+									<div class="flex min-w-0 flex-col gap-1">
 										<div class="text-xs text-gray-500 mb-1">
 											{$i18n.t('Subscription Remaining Time')}
 										</div>
-										<div class={`text-sm font-medium ${getRemainingTimeClass()}`}>
-											{getRemainingTimeValue()}
+										<div class={`text-sm font-medium ${subscriptionView.remainingClass}`}>
+											{subscriptionView.remainingValue}
 										</div>
 									</div>
+								</div>
+								<div
+									class="border-t border-gray-100 dark:border-gray-800 pt-3 flex items-center justify-between gap-3"
+								>
+									<div class="min-w-0">
+										<Tooltip
+											content={$i18n.t('Restores the balance to the full quota of this period.')}
+											className="w-fit"
+										>
+											<div class="text-xs text-gray-500 mb-1">{$i18n.t('Reset Cards')}</div>
+										</Tooltip>
+										<div class="flex items-baseline gap-2 min-w-0">
+											<span class="text-xl font-semibold text-gray-900 dark:text-gray-100 shrink-0"
+												>×{resetCards}</span
+											>
+											<span class="text-xs text-gray-500 truncate"
+												>{resetCardLine(resetCardBlock)}</span
+											>
+										</div>
+									</div>
+									<Tooltip
+										content={resetCardBlock === 'full'
+											? $i18n.t('Balance is already at the full quota.')
+											: ''}
+										className="shrink-0"
+									>
+										<button
+											type="button"
+											class="px-3 py-1.5 text-xs font-medium rounded-full bg-gray-100 text-gray-800 hover:bg-gray-200 dark:bg-gray-850 dark:text-gray-200 dark:hover:bg-gray-800 transition disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-1.5"
+											disabled={!!resetCardBlock || resetCardPending}
+											on:click={() => (showResetCardConfirm = true)}
+										>
+											{#if resetCardPending}
+												<Spinner className="size-3" />
+											{/if}
+											{$i18n.t('Use')}
+										</button>
+									</Tooltip>
 								</div>
 							</div>
 						</div>
 
 						<div
-							class="rounded-lg border border-gray-100/50 dark:border-gray-800/60 bg-gray-50/50 dark:bg-gray-850/30 p-3 min-h-[10.5rem]"
+							class="rounded-lg border border-gray-100/50 dark:border-gray-800/60 bg-gray-50/50 dark:bg-gray-850/30 p-3 sm:p-4 min-w-0"
 						>
-							<div class="flex h-full flex-col gap-4">
-								<Tooltip content={getCreditTooltipContent()} className="w-fit">
+							<div class="flex h-full flex-col gap-3">
+								<Tooltip content={subscriptionView.creditTooltip} className="w-fit">
 									<div>
 										<div class="text-xs text-gray-500 mb-1">{$i18n.t('Credit Summary')}</div>
 										<div class="text-xl font-semibold text-gray-900 dark:text-gray-100">
-											{getCreditSummaryValue()}
+											{subscriptionView.creditSummary}
 										</div>
 									</div>
 								</Tooltip>
@@ -359,16 +623,16 @@
 								</div>
 
 								<div class="grid grid-cols-2 gap-3 auto-rows-fr">
-									<div class="flex min-h-[3.75rem] flex-col justify-between">
+									<div class="flex min-w-0 flex-col gap-1">
 										<div class="text-xs text-gray-500 mb-1">{$i18n.t('Next Update')}</div>
 										<div class="text-sm font-medium text-gray-900 dark:text-gray-100">
-											{getNextUpdateValue()}
+											{subscriptionView.nextUpdate}
 										</div>
 									</div>
-									<div class="flex min-h-[3.75rem] flex-col justify-between">
+									<div class="flex min-w-0 flex-col gap-1">
 										<div class="text-xs text-gray-500 mb-1">{$i18n.t('Update Interval')}</div>
 										<div class="text-sm font-medium text-gray-900 dark:text-gray-100">
-											{getUpdateIntervalValue()}
+											{subscriptionView.updateInterval}
 										</div>
 									</div>
 								</div>
@@ -383,92 +647,135 @@
 				</div>
 			{/if}
 
-			<hr class="border-gray-100 dark:border-gray-700/10 my-2.5 w-full" />
-
-			<div class="pt-0.5">
-				<div class="flex flex-col w-full">
-					<div class="mb-1 text-xs text-gray-500">{$i18n.t('Usage Log')}</div>
-					<div
-						class="overflow-y-scroll max-h-[14rem] flex flex-col scrollbar-hidden relative whitespace-nowrap overflow-x-auto max-w-full rounded-sm"
-					>
-						{#if logs.length === 0 && hasMore}
-							<div class="my-10 flex justify-center">
-								<Spinner className="size-5" />
-							</div>
-						{:else if logs.length > 0}
-							<table
-								class="w-full text-sm text-left text-gray-500 dark:text-gray-400 table-fixed max-w-full rounded-sm"
-							>
-								<thead
-									class="text-xs text-gray-700 uppercase bg-transparent dark:text-gray-400 -translate-y-0.5"
-								>
-									<tr>
-										<th scope="col" class="px-3 py-1.5 select-none w-3">
-											{$i18n.t('Date')}
-										</th>
-										<th scope="col" class="px-3 py-1.5 select-none w-3">
-											{$i18n.t('Credit')}
-										</th>
-										<th scope="col" class="px-3 py-1.5 select-none w-3">
-											{$i18n.t('Model')}
-										</th>
-										<th scope="col" class="px-3 py-1.5 select-none w-3">
-											{$i18n.t('Description')}
-										</th>
-									</tr>
-								</thead>
-								<tbody>
-									{#each logs as log}
-										<tr class="text-xs group">
-											<td
-												class="px-3 py-1.5 text-left font-medium text-gray-900 dark:text-white w-fit"
-											>
-												<div class="line-clamp-1">
-													{formatDate(log.created_at)}
-												</div>
-											</td>
-											<td
-												class="px-3 py-1.5 text-left font-medium text-gray-900 dark:text-white w-fit"
-											>
-												<div class="line-clamp-1">
-													{formatCredit(log.credit)}
-												</div>
-											</td>
-											<td
-												class="px-3 py-1.5 text-left font-medium text-gray-900 dark:text-white w-fit"
-											>
-												<div class="truncate">
-													{log.detail?.api_params?.model?.name ||
-														log.detail?.api_params?.model?.id ||
-														'-'}
-												</div>
-											</td>
-											<td
-												class="px-3 py-1.5 text-left font-medium text-gray-900 dark:text-white w-fit"
-											>
-												<div class="line-clamp-1">
-													{formatDesc(log)}
-												</div>
-											</td>
-										</tr>
-									{/each}
-								</tbody>
-							</table>
-							{#if hasMore}
-								<button
-									class="text-xs mt-2 text-gray-500 hover:text-gray-700 dark:hover:text-gray-300"
-									type="button"
-									on:click={() => nextLogs()}
-								>
-									{$i18n.t('Load More')}
-								</button>
-							{/if}
-						{:else}
-							<div class="text-xs text-gray-400">{$i18n.t('No records')}</div>
+			<div class="rounded-lg border border-gray-100/30 dark:border-gray-850/30 p-3 space-y-3 mt-3">
+				<div class="flex flex-wrap items-center justify-between gap-2">
+					<div class="min-w-0">
+						<div id="usage-basis-label" class="text-xs text-gray-500">
+							{$i18n.t('Usage Analysis')}
+						</div>
+						{#if usageWindow}
+							<div class="text-[11px] text-gray-400 mt-0.5">{usageRangeLabel(usageWindow)}</div>
 						{/if}
 					</div>
+					<SegmentedControl labelledby="usage-basis-label" busy={usageLoading}>
+						<button
+							type="button"
+							aria-pressed={usagePeriod === 'current'}
+							on:click={() => changePeriod('current')}>{$i18n.t('This period')}</button
+						>
+						<button
+							type="button"
+							aria-pressed={usagePeriod === 'previous'}
+							on:click={() => changePeriod('previous')}>{$i18n.t('Last period')}</button
+						>
+					</SegmentedControl>
 				</div>
+
+				{#if usageLoading && !usageReport}
+					<div class="py-6 flex justify-center"><Spinner className="size-5" /></div>
+				{:else if !usageWindow}
+					<div class="text-xs text-gray-400">{$i18n.t('No records')}</div>
+				{:else}
+					<div class="grid grid-cols-2 md:grid-cols-4 gap-3">
+						<div class="rounded-lg bg-gray-50/50 dark:bg-gray-850/30 p-2.5">
+							<div class="text-xs text-gray-500 mb-1">{$i18n.t('Spend')}</div>
+							<div class="text-base font-semibold text-gray-900 dark:text-gray-100">
+								{formatUsageCost(usageWindow.total_cost)}
+							</div>
+						</div>
+						<div class="rounded-lg bg-gray-50/50 dark:bg-gray-850/30 p-2.5">
+							<div class="text-xs text-gray-500 mb-1">{$i18n.t('Requests')}</div>
+							<div class="text-base font-semibold text-gray-900 dark:text-gray-100">
+								{Number(usageWindow.requests ?? 0).toLocaleString($i18n.language)}
+							</div>
+						</div>
+						<div class="rounded-lg bg-gray-50/50 dark:bg-gray-850/30 p-2.5 min-w-0">
+							<div class="text-xs text-gray-500 mb-1">{$i18n.t('Daily average')}</div>
+							<div class="text-base font-semibold text-gray-900 dark:text-gray-100 tabular-nums">
+								{formatUsageCost(dailyAverage)}
+							</div>
+						</div>
+						<div class="rounded-lg bg-gray-50/50 dark:bg-gray-850/30 p-2.5 min-w-0">
+							<div class="text-xs text-gray-500 mb-1">{$i18n.t('Total toks / images')}</div>
+							<div
+								class="text-base font-semibold text-gray-900 dark:text-gray-100 tabular-nums truncate"
+								title={count(usageWindow.tokens) +
+									' / ' +
+									(usageWindow.images === null || usageWindow.images === undefined
+										? '—'
+										: count(usageWindow.images))}
+							>
+								{count(usageWindow.tokens)} / {usageWindow.images === null ||
+								usageWindow.images === undefined
+									? '—'
+									: count(usageWindow.images)}
+							</div>
+						</div>
+					</div>
+
+					<div class="grid grid-cols-1 md:grid-cols-5 gap-3" data-usage-charts>
+						<div class="md:col-span-3 min-w-0">
+							<div class="text-xs text-gray-500 h-6 flex items-center">
+								{$i18n.t('Daily trend')}
+							</div>
+							<div class="h-16 text-xs leading-5 tabular-nums" data-day-detail aria-live="polite">
+								{#if selectedDayData}
+									<div class="text-gray-500">{selectedDayData.date}</div>
+									<div class="text-gray-700 dark:text-gray-300">
+										{$i18n.t('Spend')}
+										{formatUsageCost(selectedDayData.cost)} · {$i18n.t('Requests')}
+										{count(selectedDayData.requests)}
+									</div>
+									<div class="text-gray-700 dark:text-gray-300">
+										{count(dayTokens(selectedDayData))} toks
+									</div>
+								{/if}
+							</div>
+							<div
+								bind:this={trendEl}
+								class="h-44 w-full"
+								role="img"
+								aria-label={$i18n.t('Daily trend')}
+							></div>
+						</div>
+						<div class="md:col-span-2 min-w-0">
+							<div class="text-xs text-gray-500 h-6 flex items-center truncate">
+								{$i18n.t('Model distribution')}
+							</div>
+							<div class="h-16 text-xs text-gray-500 leading-5">{selectedDayData?.date ?? ''}</div>
+							<div
+								bind:this={modelEl}
+								class="h-44 w-full"
+								role="img"
+								aria-label={$i18n.t('Model distribution')}
+							></div>
+						</div>
+					</div>
+					<div data-period-summary>
+						<div class="text-xs text-gray-500 mb-1">{$i18n.t('Suggestions')}</div>
+						<div
+							class="h-10 text-xs leading-5 text-gray-700 dark:text-gray-300 line-clamp-2"
+							title={periodSummary}
+						>
+							{periodSummary}
+						</div>
+						<div
+							class="h-10 text-xs leading-5 text-gray-700 dark:text-gray-300 line-clamp-2"
+							title={periodAdvice}
+						>
+							{periodAdvice}
+						</div>
+					</div>
+				{/if}
 			</div>
 		</div>
 	</div>
 </div>
+
+<ConfirmDialog
+	bind:show={showResetCardConfirm}
+	title={$i18n.t('Use reset card')}
+	message={resetCardConfirmText}
+	confirmLabel={$i18n.t('Use')}
+	on:confirm={useResetCard}
+/>

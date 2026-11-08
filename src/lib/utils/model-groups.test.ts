@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { collectModelGroups, groupModelDirectory, modelGroupIconUrl, modelGroupName } from './model-groups';
+import { collectModelGroups, groupModelDirectory, modelGroupIconUrl, modelGroupName, retainCatalogModelIds } from './model-groups';
 
 describe('administrator model groups', () => {
 	it('uses the Wanglab AI icon until the administrator selects a group image', () => {
@@ -42,5 +42,17 @@ describe('administrator model groups', () => {
 		expect(result[0].models.map((model) => model.id)).toEqual(['opus', 'sonnet']);
 		expect(result[0].icon_url).toBe('/claude.png');
 		expect(result[0].models[0]).toBe(models[2]);
+	});
+});
+
+describe('saved model ids after a model is removed', () => {
+	it('drops ids missing from the catalog and keeps the saved order', () => {
+		const catalog = [{ id: 'flash' }, { id: 'pro' }];
+		expect(retainCatalogModelIds(['removed', 'pro', 'flash'], catalog)).toEqual(['pro', 'flash']);
+		expect(retainCatalogModelIds(['removed'], catalog)).toEqual([]);
+	});
+
+	it('keeps every id while the catalog has not loaded', () => {
+		expect(retainCatalogModelIds(['removed', 'pro'], [])).toEqual(['removed', 'pro']);
 	});
 });

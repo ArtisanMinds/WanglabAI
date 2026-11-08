@@ -1,10 +1,14 @@
 import { WEBUI_API_BASE_URL } from '$lib/constants';
 
-export const listCreditLog = async (token: string, page: number, limit?: number) => {
+export const listCreditLog = async (token: string, page: number, limit?: number, range?: { start: number; end: number }) => {
 	let error = null;
 
 	const params = new URLSearchParams({ page: String(page) });
 	if (limit !== undefined) params.set('limit', String(limit));
+	if (range) {
+		params.set('start_time', String(range.start));
+		params.set('end_time', String(range.end));
+	}
 
 	const res = await fetch(`${WEBUI_API_BASE_URL}/credit/logs?${params.toString()}`, {
 		method: 'GET',

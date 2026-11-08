@@ -911,6 +911,36 @@ def test_marked_historical_chat_initializes_its_missing_session(monkeypatch):
     ]
 
 
+@pytest.mark.parametrize("catalog,defaults,expected", [
+    # Another alias of the same native model keeps the conversation on it.
+    ({"Flash": {"id": "Flash", "urlIdx": 7, "api_type": "openai", "catalogModelId": "retired-native"},
+      "Pro": {"id": "Pro", "urlIdx": 7, "api_type": "openai", "catalogModelId": "pro"}}, "", "Flash"),
+    # Otherwise the next valid default, skipping a removed default.
+    ({"Flash": {"id": "Flash", "urlIdx": 7, "api_type": "openai", "catalogModelId": "flash"},
+      "Pro": {"id": "Pro", "urlIdx": 7, "api_type": "openai", "catalogModelId": "pro"}}, "Gone,Pro", "Pro"),
+])
+def test_historical_chat_of_a_removed_model_opens_on_a_valid_model(monkeypatch, catalog, defaults, expected):
+    history = {"messages": {"m": {"role": "assistant", "model": "retired-native", "content": "keep"}}, "currentId": "m"}
+    chat = SimpleNamespace(id="chat-a", user_id="user-a", project_id=None, chat={
+        "models": ["retired-native"], "agentPreset": "minimal", "wangh_surface": "dsh", "history": history,
+    })
+    created = []
+    monkeypatch.setattr(dsh_web.Chats, "get_chat_metadata_by_id_and_user_id", lambda _chat_id, _user_id: chat)
+    monkeypatch.setattr(dsh_web.Agents, "get_session_by_chat", lambda *_args: None)
+    monkeypatch.setattr(dsh_web, "_authorized_model_catalog", lambda *_args: catalog)
+    monkeypatch.setattr(dsh_web, "_agent_mode", lambda *_args: ("minimal", {"base": "minimal"}))
+    monkeypatch.setattr(dsh_web.Agents, "get_or_create_workspace", lambda **_kwargs: SimpleNamespace(id="workspace-a"))
+    monkeypatch.setattr(dsh_web.Agents, "get_or_create_session",
+                        lambda **values: created.append(values) or SimpleNamespace(
+                            id="session-a", user_id="user-a", chat_id="chat-a", harness_session_id="chat-a", project_id=None))
+    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(config=SimpleNamespace(DEFAULT_MODELS=defaults))))
+
+    dsh_web._resolve_chat_context(_user(), "chat-a", request)
+
+    assert [values["model_id"] for values in created] == [expected]
+    assert chat.chat["models"] == ["retired-native"] and chat.chat["history"] == history
+
+
 def test_project_context_reuses_terminal_and_shares_project_workspace():
     context = _model_context()
     context.session.project_id = 42

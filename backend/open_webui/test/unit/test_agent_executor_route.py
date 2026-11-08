@@ -32,9 +32,8 @@ def execution_scope(tmp_path, monkeypatch):
                           harness_session_id="harness-1", status="running", config={"cwd": str(original)})
     session = SimpleNamespace(chat_id="chat-1", harness_session_id="harness-1")
     user = SimpleNamespace(id="owner-1")
-    folder = agent_files.WorkspaceScope(user.id, None, None, str(shared), "folder-1", (
-        agent_files.WorkspaceFileSource("member-chat", "Member", str(member)),
-    ))
+    # The chat ran in ``member`` before it joined this folder.
+    folder = agent_files.WorkspaceScope(user.id, None, None, str(shared), "folder-1", history_roots=(str(member),))
     membership = Mock(return_value=folder)
     monkeypatch.setattr(agent_runtime, "AGENT_WORKSPACE_ROOT", str(workspace))
     monkeypatch.setattr(agent_files, "AGENT_WORKSPACE_ROOT", str(workspace))
@@ -47,9 +46,8 @@ def execution_scope(tmp_path, monkeypatch):
     monkeypatch.setattr(agent_runtime.Agents, "has_active_provider_jobs", lambda *_args, **_kwargs: False)
     monkeypatch.setattr(agent_runtime.Users, "get_user_by_id", lambda _id: user)
     monkeypatch.setattr(agent_runtime, "connection_for_run", lambda *_args: {"config": {}})
-    monkeypatch.setattr(agent_runtime, "ensure_agent_terminal_policy", AsyncMock())
     direct = AsyncMock(return_value=("http://executor.test", "scope-fixture-key"))
-    monkeypatch.setattr(agent_runtime, "resolve_agent_runtime_route", direct)
+    monkeypatch.setattr(agent_runtime, "ensure_agent_runtime", direct)
     monkeypatch.setattr(agent_files, "shared_folder_workspace_scope", membership)
     validations = []
 
@@ -128,7 +126,7 @@ def test_workspace_context_does_not_start_or_authorize_executor(execution_scope,
     scope.run.config = {"cwd": str(scope.shared), "native_cwd": str(scope.original)}
     scope.session.context_state = {"workspace_root": str(scope.original)}
     policy = AsyncMock(side_effect=AssertionError("context must not initialize Terminal"))
-    monkeypatch.setattr(agent_runtime, "ensure_agent_terminal_policy", policy)
+    monkeypatch.setattr(agent_runtime, "ensure_agent_runtime", policy)
     value = asyncio.run(agent_runtime.resolve_executor_route(
         scope.request, agent_runtime.ExecutorRouteForm(run_id=scope.run.id, context_only=True),
         authorization=None, x_agent_runtime_token="trusted-runtime",
@@ -373,8 +371,7 @@ def test_imported_old_absolute_paths_and_cwd_use_receipt_collision_aliases(execu
         "workspace_root": str(original), "workspace_imported_root": str(scope.shared),
     }
     scope.membership.return_value = agent_files.WorkspaceScope(
-        scope.user.id, None, None, str(scope.shared), "folder-1",
-        (agent_files.WorkspaceFileSource(scope.session.chat_id, "Legacy", str(original)),),
+        scope.user.id, None, None, str(scope.shared), "folder-1", history_roots=(str(original),),
     )
     value = asyncio.run(scope.route(str(original / "data/notes.md")))
     assert value["cwd"] == str(scope.shared) and value["workspace_imported"] is True
@@ -399,13 +396,17 @@ def test_default_execution_cannot_select_an_unowned_folder(execution_scope):
     assert error.value.status_code == 409
 
 
-def test_folder_move_out_uses_own_private_default_root(execution_scope):
+@pytest.mark.parametrize("persisted", [False, True])
+def test_folder_move_out_uses_own_private_default_root(execution_scope, persisted):
     scope = execution_scope
-    root = Path(agent_workspace.conversation_workspace_path(None, scope.user.id, scope.session.chat_id))
+    root = (scope.workspace / ".wangh/chats/legacy-copy" if persisted else
+            Path(agent_workspace.conversation_workspace_path(None, scope.user.id, scope.session.chat_id)))
     root.mkdir(parents=True)
     scope.membership.return_value = None
     scope.run.config.update(cwd=str(root), native_cwd=str(scope.original))
     scope.session.context_state = {"workspace_root": str(scope.original), "workspace_folder_selected": True}
+    if persisted:
+        scope.session.context_state["workspace_private_root"] = str(root)
     value = asyncio.run(scope.route())
     assert value["cwd"] == str(root)
     assert value["native_cwd"] == str(scope.original)

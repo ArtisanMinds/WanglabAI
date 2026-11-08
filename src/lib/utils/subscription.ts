@@ -9,12 +9,6 @@ export const formatCredit = (value: unknown, decimals: number = 6): string => {
 	return num.toFixed(decimals).replace(/\.?0+$/, '');
 };
 
-/** Internal migration provenance stays in the audit record, outside display copy. */
-export const subscriptionDisplayNote = (note: string | null | undefined): string => {
-	const value = (note ?? '').trim();
-	return /^(?:manual\s+)?(?:backfill|migration)\b/i.test(value) ? '' : value;
-};
-
 export const formatTimeOfDay = (seconds: number): string => {
 	const s = Math.max(0, Math.floor(Number(seconds || 0)));
 	const hh = String(Math.floor(s / 3600) % 24).padStart(2, '0');
@@ -104,6 +98,16 @@ export const subscriptionEventLabel = (action: string, t: (key: string) => strin
 			return t('Subscription expired');
 		case 'balance_reset_manual':
 			return t('Reset Credit');
+		case 'reset_cards_set':
+			return t('Reset card balance updated');
+		case 'reset_cards_granted':
+			return t('Reset cards granted');
+		case 'end_date_set':
+			return t('End date set');
+		case 'reset_cards_policy_updated':
+			return t('Reset cards per period updated');
+		case 'reset_card_used':
+			return t('Reset card used');
 		default:
 			return action || '-';
 	}
@@ -266,6 +270,16 @@ export const subscriptionEventLabelShort = (
 				return '到期';
 			case 'balance_reset_manual':
 				return '重置积分';
+			case 'reset_cards_set':
+				return '修改重置卡';
+			case 'reset_cards_granted':
+				return '增加重置卡';
+			case 'end_date_set':
+				return '设定到期日';
+			case 'reset_cards_policy_updated':
+				return '每期重置卡';
+			case 'reset_card_used':
+				return '使用重置卡';
 			default:
 				return action || '-';
 		}
@@ -284,7 +298,93 @@ export const subscriptionEventLabelShort = (
 			return 'Expired';
 		case 'balance_reset_manual':
 			return 'Credit reset';
+		case 'reset_cards_set':
+			return 'Cards updated';
+		case 'reset_cards_granted':
+			return 'Cards added';
+		case 'end_date_set':
+			return 'End date set';
+		case 'reset_cards_policy_updated':
+			return 'Cards per period';
+		case 'reset_card_used':
+			return 'Card used';
 		default:
 			return action || '-';
 	}
+};
+
+export type ResetCardBlock = 'inactive' | 'no_card' | 'full' | null;
+
+/** Why a reset card cannot be used now (mirrors the server checks), or null. */
+export const resetCardBlockReason = (
+	statusObj: any,
+	credit: unknown
+): ResetCardBlock => {
+	if (statusObj?.status !== 'active') return 'inactive';
+	const quota = Number(statusObj?.balance_reset?.reset_credit ?? 0);
+	if (!Number.isFinite(quota) || quota <= 0) return 'inactive';
+	if (!(Number(statusObj?.reset_cards ?? 0) > 0)) return 'no_card';
+	const balance = Number(credit ?? 0);
+	if (Number.isFinite(balance) && balance >= quota) return 'full';
+	return null;
+};
+
+export type UsageModelSlice = { name: string; value: number; requests: number };
+
+/** Pie data: named slices sorted by cost; the server's "other" bucket gets a label. */
+export const usageModelSlices = (
+	byModel: Array<any> | null | undefined,
+	otherLabel: string
+): UsageModelSlice[] =>
+	(byModel ?? [])
+		.filter((item) => Number(item?.cost ?? 0) > 0)
+		.map((item) => ({
+			name: item?.other ? otherLabel : String(item?.name || item?.id || '-'),
+			value: Number(item.cost),
+			requests: Number(item?.requests ?? 0)
+		}));
+
+/** Daily trend axes: short local date labels (MM-DD) and costs. */
+export const usageDailySeries = (
+	byDay: Array<any> | null | undefined
+): { labels: string[]; costs: number[]; requests: number[] } => {
+	const days = byDay ?? [];
+	return {
+		labels: days.map((day) => String(day?.date ?? '').slice(5)),
+		costs: days.map((day) => Number(day?.cost ?? 0)),
+		requests: days.map((day) => Number(day?.requests ?? 0))
+	};
+};
+
+/** The "永久" end date of the admin "set end date" option (YYYY-MM-DD). */
+export const PERMANENT_END_DATE = '2099-12-31';
+
+/** `YYYY-MM-DD HH:mm` in the subscription timezone (Asia/Shanghai by default). */
+export const formatResetTime = (
+	epochSeconds: number | null | undefined,
+	timezone: string | null | undefined = 'Asia/Shanghai'
+): string => {
+	const ts = Number(epochSeconds ?? 0);
+	if (!Number.isFinite(ts) || ts <= 0) return '-';
+	const parts = Object.fromEntries(
+		new Intl.DateTimeFormat('en-CA', {
+			timeZone: timezone || 'Asia/Shanghai',
+			year: 'numeric',
+			month: '2-digit',
+			day: '2-digit',
+			hour: '2-digit',
+			minute: '2-digit',
+			hourCycle: 'h23'
+		})
+			.formatToParts(new Date(ts * 1000))
+			.map((part) => [part.type, part.value])
+	);
+	return `${parts.year}-${parts.month}-${parts.day} ${parts.hour}:${parts.minute}`;
+};
+
+/** Whole days from `now` until `epochSeconds`, rounded up (0 when past). */
+export const daysUntil = (epochSeconds: number | null | undefined, nowSeconds: number): number => {
+	const ts = Number(epochSeconds ?? 0);
+	if (!Number.isFinite(ts) || ts <= nowSeconds) return 0;
+	return Math.ceil((ts - nowSeconds) / 86400);
 };

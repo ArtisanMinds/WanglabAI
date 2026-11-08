@@ -219,7 +219,7 @@ async def create_new_model(
     model = Models.get_model_by_id(form_data.id, db=db)
     if model:
         raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
+            status_code=status.HTTP_409_CONFLICT,
             detail=ERROR_MESSAGES.MODEL_ID_TAKEN,
         )
 

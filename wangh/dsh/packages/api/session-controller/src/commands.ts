@@ -14,10 +14,10 @@ import type {} from '@deepseek-ai/dsh-client-file-upload'
 import {
   ReasoningEffortId, assistantStreamChunks, createUserMessage, freezeMessage,
 } from '@deepseek-ai/dsh-llm'
-import type { MessageSource } from '@deepseek-ai/dsh-llm'
+import type { MessageId, MessageSource } from '@deepseek-ai/dsh-llm'
 import { buildForkSeed } from '@deepseek-ai/dsh-session/fork'
 import { SessionLogOffset, SessionSeq } from '@deepseek-ai/dsh-session'
-import type { SessionEvent, SessionHeader, SessionId, UserMessage } from '@deepseek-ai/dsh-session'
+import type { Session, SessionEvent, SessionHeader, SessionId, UserMessage } from '@deepseek-ai/dsh-session'
 import { SessionQueryError, type SessionObservation } from '@deepseek-ai/dsh-session-query'
 import { SessionTitleInvalidError } from '@deepseek-ai/dsh-session-title'
 import { canonicalClientTimeZone } from '@deepseek-ai/dsh-util-time'
@@ -86,6 +86,17 @@ function latestCompletedPrefixBoundary(events: readonly SessionEvent[]): Session
 
 /** Implements Session business commands delegated by the Session Controller Remote service. */
 export class SessionCommandController {
+  /** First-insertion facts cached per exact Session; the log remains the recovery source. */
+  private readonly promptReceipts = new WeakMap<Session, {
+    offset: SessionLogOffset
+    messages: Set<MessageId>
+    requests: Set<SessionRequestId>
+  }>()
+  /** Tail of each Agent's prompt admission order; a prompt enters the inbox only after every earlier prompt settled. */
+  private readonly promptTurns = new WeakMap<Agent, Promise<void>>()
+  /** Request ids whose prompt is waiting for or holding its admission turn. */
+  private readonly promptsInFlight = new WeakMap<Agent, Set<SessionRequestId>>()
+
   /**
    * @param ctx - Host context carrying Agent, model, attachment, title, and Workspace services.
    * @param agents - sole owner of create, resume, and Session-local model selection.
@@ -308,6 +319,8 @@ export class SessionCommandController {
 
   /**
    * Reject empty content, then admit one prompt after Agent and attachment validation.
+   * Prompts to one Agent enter its inbox in arrival order: each waits until every
+   * earlier prompt to that Agent was admitted or rejected.
    * @param request - Session identity, prompt content, source metadata, and delivery mode.
    * @returns acknowledgement that the Agent accepted the prompt.
    */
@@ -330,7 +343,7 @@ export class SessionCommandController {
       )
     }
     const agent = await this.resolveAgent(request.sessionId)
-    if (hasPromptRequest(agent, request.requestId)) return { accepted: true }
+    if (this.hasPromptRequest(agent, request.requestId)) return { accepted: true }
     const source: MessageSource = {
       kind: 'user',
       rpcId: request.requestId,
@@ -338,7 +351,7 @@ export class SessionCommandController {
     }
     const hasImage = request.content.some(part => part.type === 'image')
     const admit = async (): Promise<SessionPromptValue> => {
-      if (hasPromptRequest(agent, request.requestId)) return { accepted: true }
+      if (this.hasPromptRequest(agent, request.requestId)) return { accepted: true }
       try {
         if (hasImage) {
           const current = this.agents.selectionFor(agent).current
@@ -363,13 +376,14 @@ export class SessionCommandController {
             { sessionId: agent.id },
           )
         }
-        if (hasPromptRequest(agent, request.requestId)) return { accepted: true }
+        if (this.hasPromptRequest(agent, request.requestId)) return { accepted: true }
         const message: UserMessage = createUserMessage({ content, source })
         using binding = this.ctx.fileUploads.bindPrompt(agent, admission.receiptIds, request.requestId)
         if (request.mode === 'steer') agent.steer(message)
         else agent.followup(message)
         binding.commit()
       } catch (error) {
+        if (this.hasPromptRequest(agent, request.requestId)) return { accepted: true }
         if (remoteErrorOf(error) !== undefined) throw error
         if (error instanceof AttachmentError) {
           throw new RemoteError('session/attachment-invalid', error.message, { reason: error.code })
@@ -378,7 +392,54 @@ export class SessionCommandController {
       }
       return { accepted: true }
     }
-    return hasImage ? this.agents.serializeImageAdmission(agent, admit) : admit()
+    // Image prompts wait on the model-selection chain and save attachments first,
+    // so without this turn a later text prompt could reach the inbox ahead of them.
+    const run = (): Promise<SessionPromptValue> => hasImage ? this.agents.serializeImageAdmission(agent, admit) : admit()
+    let inFlight = this.promptsInFlight.get(agent)
+    if (inFlight === undefined) this.promptsInFlight.set(agent, inFlight = new Set())
+    // A redelivery of a prompt already in line is the same message: it keeps
+    // the earlier place and must not wait behind its own first attempt.
+    if (inFlight.has(request.requestId)) return run()
+    inFlight.add(request.requestId)
+    const previous = this.promptTurns.get(agent) ?? Promise.resolve()
+    const turn = previous.then(run).finally(() => { inFlight.delete(request.requestId) })
+    this.promptTurns.set(agent, turn.then(() => undefined, () => undefined))
+    return turn
+  }
+
+  /**
+   * Whether this request already reached the Agent: its pending Inbox, or a
+   * first insertion in Session entries this controller has not scanned yet.
+   * Fork-inherited entries are not requests of the child Session.
+   */
+  private hasPromptRequest(agent: Agent, requestId: SessionRequestId): boolean {
+    const matches = (message: UserMessage): boolean => {
+      const source = message.source
+      return source.kind === 'user' && 'rpcId' in source && source.rpcId === requestId
+    }
+    if (agent.inbox.nextTurn.some(matches) || agent.inbox.nextStep.some(matches)) return true
+    const session = agent.session
+    let receipts = this.promptReceipts.get(session)
+    if (receipts === undefined) {
+      receipts = { offset: SessionLogOffset(0), messages: new Set(), requests: new Set() }
+      this.promptReceipts.set(session, receipts)
+    }
+    if (receipts.offset !== session.seq) {
+      // oxlint-disable-next-line typescript/no-deprecated -- Existing prompt retry history read, retained for acceptance recovery.
+      for (const event of session.snapshotEvents(receipts.offset)) {
+        if (event.type !== 'agent/inbox/spliced' && event.type !== 'user/message') continue
+        const messages = event.type === 'agent/inbox/spliced' ? event.data.inserted : [event.data]
+        for (const message of messages) {
+          if (receipts.messages.has(message.id)) continue
+          receipts.messages.add(message.id)
+          if (event.seq < session.inheritedEventCount) continue
+          const source = message.source
+          if (source.kind === 'user' && 'rpcId' in source) receipts.requests.add(source.rpcId)
+        }
+      }
+      receipts.offset = session.seq
+    }
+    return receipts.requests.has(requestId)
   }
 
   private async requireModel(selection: Pick<AgentModelSelection, 'provider' | 'model'>): Promise<void> {
@@ -604,20 +665,6 @@ function resolvePromptFileReceipts(
   return { content: resolved, receiptIds: [...receiptIds] }
 }
 
-function hasPromptRequest(agent: Agent, requestId: SessionRequestId): boolean {
-  const matches = (message: UserMessage): boolean => {
-    const source = message.source
-    return source.kind === 'user' && 'rpcId' in source && source.rpcId === requestId
-  }
-  if (agent.inbox.nextTurn.some(matches) || agent.inbox.nextStep.some(matches)) return true
-  // oxlint-disable-next-line typescript/no-deprecated -- Existing Session history read; migration deferred.
-  return agent.session.snapshotEvents().some((event) => {
-    if (event.type === 'agent/inbox/spliced') return event.data.inserted.some(matches)
-    if (event.type !== 'user/message') return false
-    const source = event.data.source
-    return source.kind === 'user' && 'rpcId' in source && source.rpcId === requestId
-  })
-}
 function imageBlockIn(
   content: unknown,
   match: (ref: ImageAttachmentRef) => boolean,

@@ -5,29 +5,37 @@
       "name": "wanglabai",
       "driver": "bridge",
       "ipam": {}
+    },
+    "wanglabai-data": {
+      "name": "wanglabai-data",
+      "driver": "bridge",
+      "internal": true,
+      "ipam": {}
     }
   },
   "services": {
     "dsh-worker-1": {
-      "cpus": 4,
+      "cpu_shares": 1024,
+      "cpus": 8,
       "command": null,
       "container_name": "wanglabai-dsh-worker-1",
       "entrypoint": null,
       "environment": {
         "AGENT_HARNESS_DSH_KEY": "${WANGLAB_AGENT_HARNESS_DSH_KEY:?required in production .env}",
         "AGENT_HARNESS_GATEWAY_URL": "http://webui:8080",
-        "AGENT_MAX_CONCURRENT_JOBS_PER_USER": "4",
+        "AGENT_IDLE_TIMEOUT_MINUTES": "${WANGLAB_AGENT_IDLE_TIMEOUT_MINUTES:-15}",
+        "AGENT_MAX_CONCURRENT_JOBS_PER_USER": "${WANGLAB_AGENT_MAX_CONCURRENT_JOBS_PER_USER:-4}",
         "AGENT_RUNTIME_SECRET": "${WANGLAB_AGENT_RUNTIME_SECRET:?required in production .env}",
         "DSH_TELEMETRY_DISABLED": "1",
-        "NODE_OPTIONS": "--max-old-space-size=4096",
-        "WANGLAB_DSH_AGENT_IDLE_TIMEOUT_MINUTES": "10",
+        "NODE_OPTIONS": "--max-old-space-size=12288",
         "WANGLAB_DSH_AGENT_REAP_INTERVAL_SECONDS": "30"
       },
       "expose": [
         "8000"
       ],
-      "image": "wanglabai-dsh-worker:0.8.1-20261028-063231",
+      "image": "wanglabai-dsh-worker:0.9.0-20261108-settings",
       "mem_limit": "17179869184",
+      "mem_reservation": "8589934592",
       "memswap_limit": "17179869184",
       "networks": {
         "wanglabai": null
@@ -46,25 +54,27 @@
       ]
     },
     "dsh-worker-2": {
-      "cpus": 4,
+      "cpu_shares": 1024,
+      "cpus": 8,
       "command": null,
       "container_name": "wanglabai-dsh-worker-2",
       "entrypoint": null,
       "environment": {
         "AGENT_HARNESS_DSH_KEY": "${WANGLAB_AGENT_HARNESS_DSH_KEY:?required in production .env}",
         "AGENT_HARNESS_GATEWAY_URL": "http://webui:8080",
-        "AGENT_MAX_CONCURRENT_JOBS_PER_USER": "4",
+        "AGENT_IDLE_TIMEOUT_MINUTES": "${WANGLAB_AGENT_IDLE_TIMEOUT_MINUTES:-15}",
+        "AGENT_MAX_CONCURRENT_JOBS_PER_USER": "${WANGLAB_AGENT_MAX_CONCURRENT_JOBS_PER_USER:-4}",
         "AGENT_RUNTIME_SECRET": "${WANGLAB_AGENT_RUNTIME_SECRET:?required in production .env}",
         "DSH_TELEMETRY_DISABLED": "1",
-        "NODE_OPTIONS": "--max-old-space-size=4096",
-        "WANGLAB_DSH_AGENT_IDLE_TIMEOUT_MINUTES": "10",
+        "NODE_OPTIONS": "--max-old-space-size=12288",
         "WANGLAB_DSH_AGENT_REAP_INTERVAL_SECONDS": "30"
       },
       "expose": [
         "8000"
       ],
-      "image": "wanglabai-dsh-worker:0.8.1-20261028-063231",
+      "image": "wanglabai-dsh-worker:0.9.0-20261108-settings",
       "mem_limit": "17179869184",
+      "mem_reservation": "8589934592",
       "memswap_limit": "17179869184",
       "networks": {
         "wanglabai": null
@@ -83,25 +93,27 @@
       ]
     },
     "dsh-worker-3": {
-      "cpus": 4,
+      "cpu_shares": 1024,
+      "cpus": 8,
       "command": null,
       "container_name": "wanglabai-dsh-worker-3",
       "entrypoint": null,
       "environment": {
         "AGENT_HARNESS_DSH_KEY": "${WANGLAB_AGENT_HARNESS_DSH_KEY:?required in production .env}",
         "AGENT_HARNESS_GATEWAY_URL": "http://webui:8080",
-        "AGENT_MAX_CONCURRENT_JOBS_PER_USER": "4",
+        "AGENT_IDLE_TIMEOUT_MINUTES": "${WANGLAB_AGENT_IDLE_TIMEOUT_MINUTES:-15}",
+        "AGENT_MAX_CONCURRENT_JOBS_PER_USER": "${WANGLAB_AGENT_MAX_CONCURRENT_JOBS_PER_USER:-4}",
         "AGENT_RUNTIME_SECRET": "${WANGLAB_AGENT_RUNTIME_SECRET:?required in production .env}",
         "DSH_TELEMETRY_DISABLED": "1",
-        "NODE_OPTIONS": "--max-old-space-size=4096",
-        "WANGLAB_DSH_AGENT_IDLE_TIMEOUT_MINUTES": "10",
+        "NODE_OPTIONS": "--max-old-space-size=12288",
         "WANGLAB_DSH_AGENT_REAP_INTERVAL_SECONDS": "30"
       },
       "expose": [
         "8000"
       ],
-      "image": "wanglabai-dsh-worker:0.8.1-20261028-063231",
+      "image": "wanglabai-dsh-worker:0.9.0-20261108-settings",
       "mem_limit": "17179869184",
+      "mem_reservation": "8589934592",
       "memswap_limit": "17179869184",
       "networks": {
         "wanglabai": null
@@ -120,25 +132,27 @@
       ]
     },
     "dsh-worker-4": {
-      "cpus": 4,
+      "cpu_shares": 1024,
+      "cpus": 8,
       "command": null,
       "container_name": "wanglabai-dsh-worker-4",
       "entrypoint": null,
       "environment": {
         "AGENT_HARNESS_DSH_KEY": "${WANGLAB_AGENT_HARNESS_DSH_KEY:?required in production .env}",
         "AGENT_HARNESS_GATEWAY_URL": "http://webui:8080",
-        "AGENT_MAX_CONCURRENT_JOBS_PER_USER": "4",
+        "AGENT_IDLE_TIMEOUT_MINUTES": "${WANGLAB_AGENT_IDLE_TIMEOUT_MINUTES:-15}",
+        "AGENT_MAX_CONCURRENT_JOBS_PER_USER": "${WANGLAB_AGENT_MAX_CONCURRENT_JOBS_PER_USER:-4}",
         "AGENT_RUNTIME_SECRET": "${WANGLAB_AGENT_RUNTIME_SECRET:?required in production .env}",
         "DSH_TELEMETRY_DISABLED": "1",
-        "NODE_OPTIONS": "--max-old-space-size=4096",
-        "WANGLAB_DSH_AGENT_IDLE_TIMEOUT_MINUTES": "10",
+        "NODE_OPTIONS": "--max-old-space-size=12288",
         "WANGLAB_DSH_AGENT_REAP_INTERVAL_SECONDS": "30"
       },
       "expose": [
         "8000"
       ],
-      "image": "wanglabai-dsh-worker:0.8.1-20261028-063231",
+      "image": "wanglabai-dsh-worker:0.9.0-20261108-settings",
       "mem_limit": "17179869184",
+      "mem_reservation": "8589934592",
       "memswap_limit": "17179869184",
       "networks": {
         "wanglabai": null
@@ -176,7 +190,7 @@
       },
       "image": "postgres:17",
       "networks": {
-        "wanglabai": null
+        "wanglabai-data": null
       },
       "restart": "unless-stopped",
       "volumes": [
@@ -211,7 +225,7 @@
       },
       "image": "redis:7-alpine",
       "networks": {
-        "wanglabai": null
+        "wanglabai-data": null
       },
       "restart": "unless-stopped",
       "volumes": [
@@ -272,8 +286,10 @@
         "AGENT_HARNESS_DSH_URLS": "http://dsh-worker-1:8000,http://dsh-worker-2:8000,http://dsh-worker-3:8000,http://dsh-worker-4:8000",
         "AGENT_HARNESS_GATEWAY_URL": "http://webui:8080",
         "AGENT_HARNESS_PUBLIC_GATEWAY_URL": "http://webui:8080",
-        "AGENT_MAX_CONCURRENT_JOBS_PER_USER": "4",
-        "AGENT_MAX_CONCURRENT_RUNS_PER_USER": "4",
+        "AGENT_IDLE_TIMEOUT_MINUTES": "${WANGLAB_AGENT_IDLE_TIMEOUT_MINUTES:-15}",
+        "AGENT_TERMINAL_IDLE_TIMEOUT_MINUTES": "${WANGLAB_TERMINALS_IDLE_TIMEOUT_MINUTES:-30}",
+        "AGENT_MAX_CONCURRENT_JOBS_PER_USER": "${WANGLAB_AGENT_MAX_CONCURRENT_JOBS_PER_USER:-4}",
+        "AGENT_MAX_CONCURRENT_RUNS_PER_USER": "${WANGLAB_AGENT_MAX_CONCURRENT_RUNS_PER_USER:-4}",
         "AGENT_QUEUE_PREFIX": "wanglabai:agent-runtime",
         "AGENT_REDIS_URL": "redis://redis:6379/0",
         "AGENT_RUNTIME_INTERNAL_URL": "http://127.0.0.1:8080/internal/v1",
@@ -281,15 +297,15 @@
         "AGENT_RUNTIME_LOCAL_DISPATCH": "true",
         "AGENT_RUNTIME_SECRET": "${WANGLAB_AGENT_RUNTIME_SECRET:?required in production .env}",
         "AGENT_RUNTIME_WORKER": "false",
-        "AGENT_SHARED_CPU_CORES": "16",
-        "AGENT_SHARED_MEMORY_BYTES": "68719476736",
-        "AGENT_TERMINAL_IMAGE": "wanglabai-executor:0.8.1-20261028-063231",
+        "AGENT_SHARED_CPU_CORES": "32",
+        "AGENT_SHARED_MEMORY_BYTES": "137438953472",
+        "AGENT_TERMINAL_IMAGE": "wanglabai-executor:0.9.0-20261106-1105",
         "AGENT_TERMINAL_POLICY_AUTOCONFIGURE": "true",
         "AGENT_TERMINAL_POLICY_ID": "wanglabai",
-        "AGENT_USER_CPU_CORES": "4",
-        "AGENT_USER_MEMORY_BYTES": "8589934592",
+        "AGENT_USER_CPU_CORES": "16",
+        "AGENT_USER_MEMORY_BYTES": "34359738368",
         "AGENT_WORKSPACE_HARD_QUOTA": "1",
-        "AGENT_WORKSPACE_QUOTA_BYTES": "2147483648",
+        "AGENT_WORKSPACE_QUOTA_BYTES": "4294967296",
         "CORS_ALLOW_ORIGIN": "https://seuai.chat;http://127.0.0.1:3001;http://localhost:3001;https://10.201.2.89:3000",
         "WEBUI_URL": "https://seuai.chat",
         "DATABASE_URL": "${WANGLAB_DATABASE_URL:?required in production .env}",
@@ -308,7 +324,9 @@
         "TERMINALS_AGENT_CONTAINER_GID": "1000",
         "TERMINALS_AGENT_CONTAINER_UID": "1000",
         "TERMINALS_AGENT_DATA_DIR": "/home/SATA/WanglabAI/wanglab-harness",
+        "TERMINALS_AGENT_PIDS_LIMIT": "4096",
         "TERMINALS_AGENT_QUOTA_SCOPE": "projects",
+        "TERMINALS_AGENT_SHM_SIZE": "512Mi",
         "TERMINALS_AGENT_REQUIRE_SATA": "true",
         "TERMINALS_AGENT_WORKSPACE_DIR": "/home/SATA/WanglabAI/wanglab-harness/workspaces",
         "TERMINALS_AGENT_WORKSPACE_QUOTA_MODE": "required",
@@ -320,31 +338,31 @@
         "TERMINALS_DOCKER_NETWORK": "wanglabai",
         "TERMINALS_ENABLE_UI": "false",
         "TERMINALS_HOST": "127.0.0.1",
-        "TERMINALS_IDLE_TIMEOUT_MINUTES": "30",
-        "TERMINALS_IMAGE": "wanglabai-executor:0.8.1-20261028-063231",
+        "TERMINALS_IMAGE": "wanglabai-executor:0.9.0-20261106-1105",
         "TERMINALS_INSTANCE_NAMESPACE": "wanglabai",
-        "TERMINALS_MAX_CPU": "4",
-        "TERMINALS_MAX_MEMORY": "8G",
-        "TERMINALS_MAX_STORAGE": "2G",
+        "TERMINALS_MAX_CPU": "16",
+        "TERMINALS_MAX_MEMORY": "32Gi",
+        "TERMINALS_MAX_STORAGE": "4Gi",
         "TERMINALS_OPEN_WEBUI_URL": "http://127.0.0.1:8080",
         "TERMINALS_PORT": "3000",
         "TERMINAL_SERVER_CONNECTIONS": "${WANGLAB_TERMINAL_SERVER_CONNECTIONS:?required in production .env}",
         "UVICORN_WORKERS": "1",
         "WANGLAB_NEW_API_BILLING_RECONCILE_INTERVAL": "5",
         "WANGLAB_ENFORCE_NEW_API_CONFIG": "true",
-        "WANGLAB_MODEL_REASONING_OVERRIDES": "{\"google/gemini-3.8-flash\":{\"low\":\"LOW\",\"medium\":\"MEDIUM\",\"high\":\"HIGH\"},\"xai/grok-4.7\":{\"low\":\"low\",\"medium\":\"medium\",\"high\":\"high\",\"xhigh\":\"xhigh\"},\"google/gemini-4-argon\":{\"minimal\":\"minimal\",\"low\":\"low\",\"medium\":\"medium\",\"high\":\"high\",\"xhigh\":\"xhigh\"}}",
+        "WANGLAB_MODEL_REASONING_OVERRIDES": "{\"google/gemini-3.8-flash\":{\"low\":\"LOW\",\"medium\":\"MEDIUM\",\"high\":\"HIGH\"},\"xai/grok-4.7\":{\"low\":\"low\",\"medium\":\"medium\",\"high\":\"high\",\"xhigh\":\"xhigh\"},\"google/gemini-4-argon\":{\"low\":\"LOW\",\"medium\":\"MEDIUM\",\"high\":\"HIGH\"},\"moonshotai/kimi-k3\":{\"low\":\"low\",\"high\":\"high\",\"max\":\"max\"},\"moonshotai/kimi-k3.1-pro\":{\"low\":\"low\",\"high\":\"high\",\"max\":\"max\"},\"None/kimi-k3.1-pro\":{\"low\":\"low\",\"high\":\"high\",\"max\":\"max\"},\"zai/glm-5.3\":{\"low\":\"low\",\"high\":\"high\",\"max\":\"max\"},\"zai/glm-5.3-flash\":{\"low\":\"low\",\"high\":\"high\",\"max\":\"max\"}}",
         "WANGLAB_ROLE": "control-plane",
         "WEBSOCKET_REDIS_URL": "redis://redis:6379/0",
         "WEBUI_SECRET_KEY": "${WANGLAB_WEBUI_SECRET_KEY:?required in production .env}",
-        "BUILD_HASH": "0.8.1-20261028-063231",
-        "WEBUI_BUILD_HASH": "0.8.1-20261028-063231"
+        "BUILD_HASH": "0.9.0-20261108-model-labels",
+        "WEBUI_BUILD_HASH": "0.9.0-20261108-model-labels"
       },
       "extra_hosts": [
         "host.docker.internal=host-gateway"
       ],
-      "image": "wanglabai:0.8.1-20261028-063231",
+      "image": "wanglabai:0.9.0-20261108-model-labels",
       "networks": {
-        "wanglabai": null
+        "wanglabai": null,
+        "wanglabai-data": null
       },
       "ports": [
         {

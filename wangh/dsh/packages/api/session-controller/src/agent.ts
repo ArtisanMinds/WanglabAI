@@ -414,6 +414,13 @@ export class ApiSessionAgentController {
           error instanceof Error ? error.message : String(error),
           { provider: requested.provider, model: requested.model })
       })
+      if (request.subagentModels !== undefined) {
+        const subagents = this.ctx.get('subagents')
+        if (subagents === undefined && request.subagentModels.length > 0) {
+          throw new Error('subagent model binding requires the subagent service')
+        }
+        await subagents?.bindModelRoutes(agent, request.subagentModels)
+      }
       const releaseTools = request.tools === undefined ? undefined : agent.ctx.tools.select(request.tools)
       const releaseContext = request.includeRuntimeContext === false ? agent.ctx.systemPrompt.suppressRuntimeContext() : undefined
       const selection = this.selectionFor(agent)

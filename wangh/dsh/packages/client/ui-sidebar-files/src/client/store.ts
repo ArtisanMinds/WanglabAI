@@ -82,6 +82,7 @@ type FilesActions = {
   sort: (draft: FilesState, tabId: TabId, key: FileTreeSort['key']) => void
   autoRefresh: (draft: FilesState, tabId: TabId, enabled: boolean) => void
   start: (draft: FilesState, tabId: TabId, root: string, scope?: string) => void
+  restore: (draft: FilesState, tabId: TabId, tree: FilesTabState) => void
   scoped: (draft: FilesState, tabId: TabId, scope?: string) => void
   loading: (draft: FilesState, tabId: TabId, path: string) => void
   loaded: (draft: FilesState, tabId: TabId, path: string, level: DirLevel) => void
@@ -118,6 +119,13 @@ export function createFilesStore(): EngineStoreHandle<FilesState, FilesActions> 
         d.byTab[tabId] = { root, levels: {}, expanded: [root], scrollTop: 0, autoRefresh: true, sort: DEFAULT_FILE_TREE_SORT,
           ...(scope === undefined ? {} : { scope }) }
       },
+      /**
+       * Seed one tab with the tree a body of an earlier binding of this Session last drew.
+       * @param d - draft state.
+       * @param tabId - the tab being drawn.
+       * @param tree - the retained tree, with its final scroll offset.
+       */
+      restore: (d, tabId: TabId, tree: FilesTabState) => { d.byTab[tabId] = tree },
       scoped: (d, tabId: TabId, scope?: string) => {
         const state = bucket(d, tabId)
         if (scope === undefined) delete state.scope

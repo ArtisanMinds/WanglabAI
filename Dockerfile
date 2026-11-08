@@ -11,7 +11,8 @@ USER root
 RUN rm -r /app/open_terminal /usr/local/lib/python3.12/site-packages/open_terminal
 COPY wangh/open-terminal/pyproject.toml wangh/open-terminal/README.md /tmp/wangh-open-terminal/
 COPY wangh/open-terminal/open_terminal /tmp/wangh-open-terminal/open_terminal/
-RUN python3 -m pip install --no-cache-dir --no-deps /tmp/wangh-open-terminal \
+RUN python3 -m pip install --no-cache-dir "striprtf>=0.0.26" \
+    && python3 -m pip install --no-cache-dir --no-deps /tmp/wangh-open-terminal \
     && rm -r /tmp/wangh-open-terminal
 COPY wangh/open-terminal/entrypoint.sh /app/entrypoint.sh
 RUN chmod 0755 /app/entrypoint.sh \
@@ -53,8 +54,9 @@ COPY wangh/dsh/patches ./patches
 COPY wangh/dsh/scripts ./scripts
 COPY wangh/dsh/website ./website
 
+ARG DSH_NPM_REGISTRY=https://registry.npmjs.org/
 RUN --mount=type=cache,id=wanglab-dsh-pnpm,target=/root/.local/share/pnpm/store \
-    pnpm install --frozen-lockfile
+    pnpm install --frozen-lockfile --registry="$DSH_NPM_REGISTRY"
 RUN pnpm --dir native/system build:native \
     && launcher="native/system/packages/$(node -p 'process.platform + "-" + process.arch')/bin/landlock-run" \
     && test -n "$launcher" \
@@ -148,7 +150,7 @@ EXPOSE 8000
 HEALTHCHECK --interval=15s --timeout=5s --start-period=30s --retries=5 \
     CMD curl --silent --fail http://127.0.0.1:8000/health >/dev/null
 ARG BUILD_HASH
-ARG BUILD_VERSION=0.8.1
+ARG BUILD_VERSION=0.9.0
 LABEL org.opencontainers.image.title="WanglabAI DSH Worker" \
       org.opencontainers.image.description="Shared native DSH worker and WangH gateway" \
       org.opencontainers.image.version=${BUILD_VERSION} \
@@ -174,6 +176,7 @@ RUN cp /app/entrypoint.sh /app/open-terminal-entrypoint.sh \
         bubblewrap \
         chromium \
         fonts-noto-cjk \
+        fonts-noto-color-emoji \
         libreoffice-impress \
         libreoffice-writer \
         libreoffice-calc \
@@ -195,9 +198,14 @@ RUN cp /app/entrypoint.sh /app/open-terminal-entrypoint.sh \
 COPY --from=dsh-build /opt/landlock-run /usr/local/bin/landlock-run
 COPY --from=dsh-build /opt/rg /usr/local/bin/rg
 COPY --chown=user:user --chmod=0644 wangh/runtime/gateway.py ./gateway.py
+COPY --chmod=0644 wangh/runtime/browser_egress_proxy.py ./browser_egress_proxy.py
+# Managed policy pins the model-driven browser to the loopback egress proxy.
+COPY --chmod=0644 wangh/runtime/chromium-policy.json /etc/chromium/policies/managed/wanglab-egress.json
+COPY --chmod=0644 wangh/runtime/chromium-policy.json /etc/opt/chrome/policies/managed/wanglab-egress.json
 COPY --chmod=0755 wangh/runtime/executor-entrypoint.sh /app/executor-entrypoint.sh
 COPY --chown=root:root wangh/runtime/bundled-skills ./bundled-skills
-RUN python3 -m pip install --no-cache-dir -r /opt/wangh/bundled-skills/smart-charts/requirements.txt \
+RUN python3 -c 'import PIL, watchfiles, websockets' \
+    && python3 -m pip install --no-cache-dir -r /opt/wangh/bundled-skills/smart-charts/requirements.txt \
     && npm ci --prefix /opt/wangh/bundled-skills/wechat-article-writer \
         --omit=dev --ignore-scripts --no-audit --no-fund \
     && chmod 0755 /app/open-terminal-entrypoint.sh \
@@ -214,7 +222,7 @@ EXPOSE 8000
 HEALTHCHECK --interval=15s --timeout=5s --start-period=20s --retries=5 \
     CMD curl --silent --fail http://127.0.0.1:8000/health >/dev/null
 ARG BUILD_HASH
-ARG BUILD_VERSION=0.8.1
+ARG BUILD_VERSION=0.9.0
 LABEL org.opencontainers.image.title="WanglabAI Executor" \
       org.opencontainers.image.description="Per-user OpenTerminal and WangH execution gateway" \
       org.opencontainers.image.version=${BUILD_VERSION} \
@@ -231,13 +239,7 @@ COPY src ./src
 COPY static ./static
 COPY scripts/browser-compat-entry.js scripts/build-browser-compat.mjs ./scripts/
 COPY svelte.config.js vite.config.ts tsconfig.json tailwind.config.js postcss.config.js VERSION_NOTES.md ./
-COPY wangh/dsh/packages/client/ui-primitives/src/file-icons.ts \
-     wangh/dsh/packages/client/ui-primitives/src/clipboard-html.ts \
-     wangh/dsh/packages/client/ui-primitives/src/clipboard.ts \
-     ./wangh/dsh/packages/client/ui-primitives/src/
-COPY wangh/dsh/packages/client/ui-primitives/src/markdown/copy-markdown.ts \
-     wangh/dsh/packages/client/ui-primitives/src/markdown/copy-selection.ts \
-     ./wangh/dsh/packages/client/ui-primitives/src/markdown/
+COPY wangh/dsh/packages/client/ui-primitives/src/ ./wangh/dsh/packages/client/ui-primitives/src/
 ARG BUILD_HASH
 ENV APP_BUILD_HASH=${BUILD_HASH}
 RUN test -n "$BUILD_HASH" && test "$BUILD_HASH" != dev-build && npm run build
@@ -305,7 +307,7 @@ RUN chmod 0755 /app/unified-entrypoint.sh /app/ensure-provider-config.py /app/he
     && chown -R user:user /app/backend /app/build /app/agent-runtime /app/VERSION_NOTES.md /app/package.json
 
 ARG BUILD_HASH
-ARG BUILD_VERSION=0.8.1
+ARG BUILD_VERSION=0.9.0
 ENV PYTHONPATH=/app/backend \
     HOME=/home/user \
     PORT=8080 \

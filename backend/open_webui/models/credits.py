@@ -9,6 +9,7 @@ from sqlalchemy import (
     JSON,
     BigInteger,
     Column,
+    Index,
     Integer,
     Numeric,
     String,
@@ -42,6 +43,9 @@ class Credit(Base):
     id = Column(String, primary_key=True)
     user_id = Column(String, unique=True, nullable=False)
     credit = Column(Numeric(precision=24, scale=12))
+    # Reset cards held now. They all expire with the current subscription
+    # period: each period start sets this to reset_cards_per_period.
+    reset_cards = Column(Integer, nullable=False, default=0, server_default="0")
 
     updated_at = Column(BigInteger)
     created_at = Column(BigInteger)
@@ -65,6 +69,7 @@ class CreditLog(Base):
             "idempotency_key",
             name="uq_credit_log_user_idempotency",
         ),
+        Index("ix_credit_log_user_created_at", "user_id", "created_at"),
     )
 
 

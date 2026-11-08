@@ -28,7 +28,8 @@ def image_tool(monkeypatch):
         chat_id="chat-a", message_id="message-a",
     )
     user = SimpleNamespace(id="user-a", role="user")
-    model = {"id": "gpt-image-2.5-flare", "is_image_model": True}
+    capabilities = {"is_image_model": True, "image_resolutions": ["1K", "2K"]}
+    model = {"id": "gpt-image-2.5-flare", "is_image_model": True, "info": {"meta": {"capabilities": capabilities}}}
     resolver = AsyncMock(return_value=(model["id"], model))
     access = Mock()
     credit = Mock()
@@ -37,6 +38,9 @@ def image_tool(monkeypatch):
     save = AsyncMock()
     monkeypatch.setattr(agents, "BYPASS_MODEL_ACCESS_CONTROL", False)
     monkeypatch.setattr(agents, "_resolve_authorized_relay_model", resolver)
+    from open_webui.routers import dsh_web
+    catalog = {model["id"]: {**model, "catalogModelId": model["id"]}}
+    monkeypatch.setattr(dsh_web, "_authorized_model_catalog", lambda _request, _user: catalog)
     monkeypatch.setattr(agents, "check_model_access", access)
     monkeypatch.setattr(agents.Models, "get_model_by_id", Mock(return_value=None))
     monkeypatch.setattr(agents, "ensure_sufficient_credit", credit)
@@ -50,7 +54,7 @@ def image_tool(monkeypatch):
     monkeypatch.setattr(files, "upload_file_handler", Mock(return_value=SimpleNamespace(id="generated-a", filename="result.png")))
     monkeypatch.setattr(files.Chats, "insert_chat_files", Mock())
     return SimpleNamespace(
-        request=request, run=run, user=user, model=model,
+        request=request, run=run, user=user, model=model, catalog=catalog,
         resolver=resolver, access=access, credit=credit, owner=owner,
         receipt=receipt, save=save,
     )
@@ -102,6 +106,67 @@ async def test_image_tool_uses_flare_and_existing_storage_billing_without_switch
     assert receipt["credit_api_path"] == "/api/v1/agents/relay/images"
     assert receipt["provider_request_id"] == "receipt-a"
     assert receipt["request_hash"] == "run-a:image-tool:call-a"
+
+
+def _capture(seen):
+    async def generate(request, payload, user):
+        seen.update(model=payload["model"], options=payload["image_generation"])
+        return await _generated(request, payload, user)
+    return generate
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("settings", [
+    {"wangh": {"image_tool": {"model": "gpt-image-2.5-sunburst", "resolution": "1K"}}},
+    # Saved before the setting moved to the account's model settings.
+    {"ui": {"imageToolModel": "gpt-image-2.5-sunburst"}},
+])
+async def test_image_tool_uses_account_selected_authorized_model(image_tool, monkeypatch, settings):
+    tool = image_tool
+    tool.user.settings = settings
+    sunburst = {**tool.model, "id": "gpt-image-2.5-sunburst"}
+    tool.catalog["gpt-image-2.5-sunburst"] = sunburst
+    tool.resolver.return_value = ("gpt-image-2.5-sunburst", sunburst)
+    seen = {}
+    monkeypatch.setattr(agents, "generate_image_completion", _capture(seen))
+    result = await agents.execute_image_generation_tool(tool.request, tool.run, tool.user, {"prompt": "test"}, call_id="c")
+    tool.resolver.assert_awaited_once_with(tool.request, tool.user, "gpt-image-2.5-sunburst")
+    assert seen["model"] == "gpt-image-2.5-sunburst"
+    assert result["model"] == "gpt-image-2.5-sunburst"
+    assert "fallback_from" not in result
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("saved", ["gpt-image-2.5-sunburst", "gpt-6.1-sol"])
+async def test_image_tool_falls_back_when_the_saved_model_is_unusable(image_tool, monkeypatch, saved):
+    tool = image_tool
+    # Revoked, or no longer an image model.
+    tool.catalog["gpt-6.1-sol"] = {"id": "gpt-6.1-sol", "catalogModelId": "gpt-6.1-sol"}
+    tool.user.settings = {"wangh": {"image_tool": {"model": saved, "resolution": "2K"}}}
+    seen = {}
+    monkeypatch.setattr(agents, "generate_image_completion", _capture(seen))
+    result = await agents.execute_image_generation_tool(tool.request, tool.run, tool.user, {"prompt": "x"}, call_id="c")
+    tool.resolver.assert_awaited_once_with(tool.request, tool.user, "gpt-image-2.5-flare")
+    assert seen == {"model": "gpt-image-2.5-flare", "options": {"resolution": "2K", "aspectRatio": "auto"}}
+    assert result["model"] == "gpt-image-2.5-flare"
+    assert result["fallback_from"] == saved
+    assert tool.receipt.call_args.kwargs["credit_model_id"] == "gpt-image-2.5-flare"
+
+
+@pytest.mark.asyncio
+async def test_image_tool_fails_only_without_any_image_model(image_tool, monkeypatch):
+    tool = image_tool
+    tool.catalog.clear()
+    tool.catalog["gpt-6.1-sol"] = {"id": "gpt-6.1-sol"}
+    tool.user.settings = {"wangh": {"image_tool": {"model": "gpt-image-2.5-sunburst", "resolution": "1K"}}}
+    generate = AsyncMock()
+    monkeypatch.setattr(agents, "generate_image_completion", generate)
+    with pytest.raises(HTTPException) as error:
+        await agents.execute_image_generation_tool(tool.request, tool.run, tool.user, {"prompt": "x"}, call_id="c")
+    assert error.value.status_code == 404
+    tool.resolver.assert_not_awaited()
+    tool.credit.assert_not_called()
+    generate.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -175,20 +240,22 @@ async def _generated(request, payload, user):
 
 
 @pytest.mark.asyncio
-async def test_image_tool_applies_aspect_presets_at_fixed_1k_on_flare(image_tool, monkeypatch):
+@pytest.mark.parametrize("saved,expected", [(None, "1K"), ("2K", "2K"), ("4K", "2K")])
+async def test_image_tool_applies_aspect_presets_at_the_saved_resolution(image_tool, monkeypatch, saved, expected):
     tool = image_tool
+    if saved is not None:
+        tool.user.settings = {"wangh": {"image_tool": {"resolution": saved}}}
     seen = {}
-
-    async def generate(request, payload, user):
-        seen.update(model=payload["model"], options=payload["image_generation"])
-        return await _generated(request, payload, user)
-
-    monkeypatch.setattr(agents, "generate_image_completion", generate)
+    monkeypatch.setattr(agents, "generate_image_completion", _capture(seen))
     result = await agents.execute_image_generation_tool(
         tool.request, tool.run, tool.user, {"prompt": "x", "aspect_ratio": "16:9"}, call_id="c",
     )
-    assert seen == {"model": "gpt-image-2.5-flare", "options": {"resolution": "1K", "aspectRatio": "16:9"}}
-    assert result["model"] == "gpt-image-2.5-flare"
+    # The fixture model offers 1K and 2K, so a saved 4K is clamped.
+    assert seen == {"model": "gpt-image-2.5-flare", "options": {"resolution": expected, "aspectRatio": "16:9"}}
+    assert {key: result[key] for key in ("model", "resolution", "aspect_ratio")} == {
+        "model": "gpt-image-2.5-flare", "resolution": expected, "aspect_ratio": "16:9",
+    }
+    assert "fallback_from" not in result
 
 
 @pytest.mark.asyncio
@@ -222,3 +289,39 @@ def test_generated_image_data_reads_only_owned_images(tmp_path, monkeypatch):
     assert agents.generated_image_data(images, SimpleNamespace(id="user-a")) == [
         {"id": "image-a", "media_type": "image/png", "data": "cG5n"},
     ]
+
+
+@pytest.mark.asyncio
+async def test_image_tool_uses_the_managed_alias_of_its_native_model(image_tool, monkeypatch):
+    tool = image_tool
+    tool.catalog.clear()
+    tool.catalog.update({
+        "Text model": {"id": "Text model", "catalogModelId": "gpt-6.1-sol"},
+        "Studio Flare": {"id": "Studio Flare", "catalogModelId": "gpt-image-2.5-flare", "is_image_model": True},
+    })
+    alias = tool.catalog["Studio Flare"]
+    tool.resolver.return_value = ("Studio Flare", alias)
+    seen = {}
+
+    async def generate(request, payload, user):
+        seen["model"] = payload["model"]
+        return await _generated(request, payload, user)
+
+    monkeypatch.setattr(agents, "generate_image_completion", generate)
+    result = await agents.execute_image_generation_tool(
+        tool.request, tool.run, tool.user, {"prompt": "x"}, call_id="c",
+    )
+    assert [call.args[2] for call in tool.resolver.await_args_list] == ["Studio Flare"]
+    assert seen == {"model": "Studio Flare"}
+    assert result["model"] == "Studio Flare"
+    assert tool.receipt.call_args.kwargs["credit_model_id"] == "Studio Flare"
+
+
+def test_image_tool_prefers_081_flare_over_newer_catalog_entries():
+    models = {
+        "gpt-image-2.6-flare": {"id": "gpt-image-2.6-flare"},
+        "gpt-image-2.5-flare": {"id": "gpt-image-2.5-flare"},
+    }
+    assert agents._image_tool_choice(models, None) == ("gpt-image-2.5-flare", None)
+    assert agents._image_tool_choice(models, "removed-model") == ("gpt-image-2.5-flare", "removed-model")
+    assert agents._image_tool_choice(models, "gpt-image-2.6-flare") == ("gpt-image-2.6-flare", None)

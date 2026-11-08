@@ -500,9 +500,8 @@ class ChatTable:
     ) -> ChatModel:
         """Atomically publish an owned DSH fork and its independent chat binding.
 
-        A branch in a folder or project shares that workspace. A branch of a
-        chat outside both runs in its own private directory, which the caller
-        has already filled with a copy of the parent's files.
+        A branch shares folder-owned files and owns an independent private
+        directory, which the caller has filled before publishing the branch.
         """
 
         with (nullcontext(db) if db is not None else get_db()) as session:
@@ -542,12 +541,24 @@ class ChatTable:
             state = {
                 key: deepcopy(value)
                 for key, value in (parent.context_state or {}).items()
-                if key in {"workspace_root", "workspace_folder_id", "workspace_folder_selected",
-                           "workspace_roots", "workspace_imported_root", "project", "agent_preset", "agent_mode"}
+                if key in {"workspace_root", "workspace_private_root", "workspace_folder_id", "workspace_folder_selected",
+                           "workspace_roots", "workspace_moves", "workspace_imported_root", "project",
+                           "agent_preset", "agent_mode"}
             }
             state["harness"] = {"worker_url": harness_worker_url}
             state["workspace_root"] = workspace_root
             state["fork_source_chat_id"] = source_chat_id
+            if independent_workspace:
+                from open_webui.utils.agent_workspace import conversation_workspace_path
+
+                state["workspace_private_root"] = conversation_workspace_path(None, user_id, harness_session_id)
+            else:
+                # A folder or project branch shares that root and owns no
+                # copy; the parent's private directory is never inherited.
+                # Leaving the folder later gives the branch its own directory.
+                state.pop("workspace_private_root", None)
+                if source.folder_id is not None:
+                    state["workspace_files_migrated"] = True
             if independent_workspace and source.folder_id is None and source.project_id is None:
                 # The native cwd stays the parent's; it is only an alias for
                 # the branch's private directory, never a second writer.
@@ -1204,7 +1215,11 @@ class ChatTable:
     ) -> Optional[ChatModel]:
         try:
             with get_db_context(db) as db:
-                chat = db.get(Chat, id)
+                chat = db.query(Chat).filter_by(id=id).with_for_update().first()
+                if chat is None:
+                    return None
+                if chat.folder_id is not None:
+                    self._release_folder_sessions(db, chat.user_id, {chat.id: chat.folder_id})
                 chat.archived = not chat.archived
                 chat.folder_id = None
                 chat.updated_at = int(time.time())
@@ -1212,6 +1227,7 @@ class ChatTable:
                 db.refresh(chat)
                 return ChatModel.model_validate(chat)
         except Exception:
+            log.exception("Could not toggle archive for chat %s", id)
             return None
 
     def archive_all_chats_by_user_id(
@@ -1219,6 +1235,10 @@ class ChatTable:
     ) -> bool:
         try:
             with get_db_context(db) as db:
+                filed = dict(db.query(Chat.id, Chat.folder_id).filter(
+                    Chat.user_id == user_id, Chat.folder_id.is_not(None),
+                ).order_by(Chat.id).with_for_update())
+                self._release_folder_sessions(db, user_id, filed)
                 # Archived chats leave their folders, so deleting a folder cannot delete them.
                 db.query(Chat).filter_by(user_id=user_id).update(
                     {"archived": True, "folder_id": None}
@@ -1226,7 +1246,51 @@ class ChatTable:
                 db.commit()
                 return True
         except Exception:
+            log.exception("Could not archive chats for user %s", user_id)
             return False
+
+    def _release_folder_sessions(
+        self, db: Session, user_id: str, folders: dict[str, str],
+        released_roots: Optional[dict[str, Optional[str]]] = None,
+    ) -> None:
+        """Detach chats leaving a folder from its shared root, without copying files.
+
+        ``folders`` maps chat id to the folder it is leaving. Afterwards each
+        chat runs in its private directory and keeps the old folder and native
+        roots as read-only history, exactly like a manual move out.
+        """
+        if not folders:
+            return
+        from open_webui.utils.agent_workspace import normalize_workspace_root
+
+        if released_roots is None:
+            from open_webui.models.folders import Folder, FolderModel, folder_workspace_bindings
+
+            # Read through this transaction's session; Folders may open another.
+            owned = [FolderModel.model_validate(item) for item in db.query(Folder).filter_by(user_id=user_id)]
+            try:
+                bindings = folder_workspace_bindings(owned)
+            except (TypeError, ValueError):
+                bindings = {}  # Unreadable metadata names no root to retain.
+            released_roots = {folder_id: binding.root for folder_id, binding in bindings.items()}
+        for session in db.query(AgentSession).filter(
+            AgentSession.user_id == user_id, AgentSession.chat_id.in_(list(folders)),
+        ).order_by(AgentSession.id).with_for_update():
+            state = dict(session.context_state or {})
+            roots = list(state.get("workspace_roots") or [])
+            for root in (state.get("workspace_root"), released_roots.get(folders[session.chat_id])):
+                try:
+                    if root:
+                        roots.append(normalize_workspace_root(root))
+                except ValueError:
+                    continue
+            state["workspace_roots"] = list(dict.fromkeys(roots))
+            state["workspace_folder_selected"] = True
+            state.pop("workspace_folder_id", None)
+            state.pop("workspace_imported_root", None)
+            session.context_state = state
+            session.context_version += 1
+            session.updated_at = int(time.time() * 1000)
 
     def get_archived_chat_list_by_user_id(
         self,
@@ -1911,49 +1975,65 @@ class ChatTable:
         *,
         workspace_roots: Optional[list[str]] = None,
         workspace_imported_root: Optional[str] = None,
+        workspace_private_root: Optional[str] = None,
+        replace_private_root: bool = False,
     ) -> Optional[ChatModel]:
-        try:
-            with get_db_context(db) as db:
-                chat = db.query(Chat).filter(Chat.id == id, Chat.user_id == user_id).with_for_update().first()
-                if chat is None:
-                    return None
-                chat.folder_id = folder_id
-                chat.updated_at = int(time.time())
-                chat.pinned = False
-                if folder_id is not None:
-                    chat.archived = False
-                from open_webui.models.agents import AgentSession
+        """Move one owned chat; ``None`` only when the caller does not own it.
 
-                session = db.query(AgentSession).filter(
-                    AgentSession.chat_id == id, AgentSession.user_id == user_id,
-                ).with_for_update().first()
-                if session is not None:
-                    state = dict(session.context_state or {})
-                    if workspace_roots is not None:
-                        from open_webui.utils.agent_workspace import normalize_workspace_root
+        History roots are merged under the session lock, so a concurrent
+        release cannot drop an address another move recorded. Database
+        errors propagate instead of reading as a missing conversation.
+        """
+        from open_webui.utils.agent_workspace import normalize_workspace_root
 
-                        state["workspace_roots"] = list(dict.fromkeys(
-                            normalize_workspace_root(root) for root in workspace_roots
-                        ))
-                    if workspace_imported_root is not None:
-                        from open_webui.utils.agent_workspace import normalize_workspace_root
+        def valid(roots):
+            for root in roots:
+                try:
+                    yield normalize_workspace_root(root)
+                except ValueError:
+                    continue  # A stale invalid entry must not block every move.
 
-                        state["workspace_imported_root"] = normalize_workspace_root(workspace_imported_root)
-                    elif folder_id != state.get("workspace_folder_id"):
-                        state.pop("workspace_imported_root", None)
-                    state["workspace_folder_selected"] = True
-                    if folder_id is None:
-                        state.pop("workspace_folder_id", None)
-                    else:
-                        state["workspace_folder_id"] = folder_id
-                    session.context_state = state
-                    session.context_version += 1
-                    session.updated_at = int(time.time() * 1000)
-                db.commit()
-                db.refresh(chat)
-                return ChatModel.model_validate(chat)
-        except Exception:
-            return None
+        with get_db_context(db) as db:
+            chat = db.query(Chat).filter(Chat.id == id, Chat.user_id == user_id).with_for_update().first()
+            if chat is None:
+                return None
+            chat.folder_id = folder_id
+            chat.updated_at = int(time.time())
+            chat.pinned = False
+            if folder_id is not None:
+                chat.archived = False
+
+            session = db.query(AgentSession).filter(
+                AgentSession.chat_id == id, AgentSession.user_id == user_id,
+            ).with_for_update().first()
+            if session is not None:
+                state = dict(session.context_state or {})
+                if workspace_roots is not None:
+                    current = state.get("workspace_roots")
+                    state["workspace_roots"] = list(dict.fromkeys(valid([
+                        *(current if isinstance(current, list) else []), *workspace_roots,
+                    ])))
+                if workspace_private_root is not None and (
+                    replace_private_root or not state.get("workspace_private_root")
+                ):
+                    # A chat's private directory never changes once assigned,
+                    # except to drop one inherited from another conversation.
+                    state["workspace_private_root"] = normalize_workspace_root(workspace_private_root)
+                if workspace_imported_root is not None:
+                    state["workspace_imported_root"] = normalize_workspace_root(workspace_imported_root)
+                elif folder_id != state.get("workspace_folder_id"):
+                    state.pop("workspace_imported_root", None)
+                state["workspace_folder_selected"] = True
+                if folder_id is None:
+                    state.pop("workspace_folder_id", None)
+                else:
+                    state["workspace_folder_id"] = folder_id
+                session.context_state = state
+                session.context_version += 1
+                session.updated_at = int(time.time() * 1000)
+            db.commit()
+            db.refresh(chat)
+            return ChatModel.model_validate(chat)
 
     def get_chat_tags_by_id_and_user_id(
         self, id: str, user_id: str, db: Optional[Session] = None
@@ -2145,7 +2225,7 @@ class ChatTable:
             return
         rows = db.query(
             Chat.id, Chat.user_id, Chat.project_id, AgentSession.context_state,
-        ).outerjoin(AgentSession, AgentSession.chat_id == Chat.id).filter(
+        ).outerjoin(AgentSession, and_(AgentSession.chat_id == Chat.id, AgentSession.user_id == Chat.user_id)).filter(
             or_(Chat.id.in_(chat_ids), Chat.user_id.in_([f"shared-{id}" for id in chat_ids]))
         ).order_by(Chat.id).with_for_update(of=Chat).all()
         enqueue_conversation_workspaces(db, rows)
@@ -2163,6 +2243,9 @@ class ChatTable:
             db.query(ChatMessage).filter(ChatMessage.chat_id.in_(batch)).delete(synchronize_session=False)
             db.query(Chat).filter(Chat.id.in_(batch)).delete(synchronize_session=False)
         remove_unreferenced_files(db, file_ids=file_ids, chat_ids=ids)
+        from open_webui.models.user_memory import delete_memories_for_chats  # user-memory hook
+
+        delete_memories_for_chats(db, ids)  # user-memory hook
         db.commit()
 
     def delete_expired_empty_draft_chats(
@@ -2265,30 +2348,11 @@ class ChatTable:
                 if new_folder_id is None and ids:
                     # Released chats run in their own directories, like a
                     # manual move out; the old folder root stays readable
-                    # for their history.
-                    from open_webui.models.agents import AgentSession
-                    from open_webui.utils.agent_workspace import normalize_workspace_root
-
-                    for session in db.query(AgentSession).filter(
-                        AgentSession.user_id == user_id, AgentSession.chat_id.in_(ids),
-                    ).with_for_update():
-                        state = dict(session.context_state or {})
-                        if state.get("workspace_folder_id") not in (None, folder_id):
-                            continue
-                        roots = list(state.get("workspace_roots") or [])
-                        for root in (state.get("workspace_root"), released_root):
-                            try:
-                                if root:
-                                    roots.append(normalize_workspace_root(root))
-                            except ValueError:
-                                continue
-                        state["workspace_roots"] = list(dict.fromkeys(roots))
-                        state["workspace_folder_selected"] = True
-                        state.pop("workspace_folder_id", None)
-                        state.pop("workspace_imported_root", None)
-                        session.context_state = state
-                        session.context_version += 1
-                        session.updated_at = int(time.time() * 1000)
+                    # for their history. Chat.folder_id is authoritative, so
+                    # a stale session folder never survives the release.
+                    self._release_folder_sessions(
+                        db, user_id, dict.fromkeys(ids, folder_id), {folder_id: released_root},
+                    )
                 db.commit()
 
                 return True

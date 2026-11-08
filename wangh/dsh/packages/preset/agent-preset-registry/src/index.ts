@@ -340,6 +340,8 @@ export class AgentPresetRegistry extends TypertRemoteService {
   }
 
   /** Select a preset before the first turn, or while idle when configured.
+   * A Session whose log records the preset and whose Agent runs its current
+   * revision keeps its composition; nothing is logged or announced.
    * @param agent Target Agent.
    * @param agentPreset Requested identity.
    * @returns Committed preset identity.
@@ -355,6 +357,11 @@ export class AgentPresetRegistry extends TypertRemoteService {
       if ([...agent.inbox.nextTurn, ...agent.inbox.nextStep].some(message => message.source.kind === 'user')) {
         throw new RemoteError('agent-preset/locked', 'Finish queued messages before changing modes', { sessionId: agent.id, agentPreset })
       }
+      // A Session that already records this preset and runs its current
+      // revision keeps its composition: nothing is logged or announced again.
+      const current = this.definitions.get(agentPreset)?.generation
+      if (current !== undefined && this.generationFor(agent.ctx) === current
+        && this.owner.sessionProjections.stateOf(agent.session, 'agentPreset') === agentPreset) return agentPreset
       const preset = await this.recompose(agent.ctx, agentPreset)
       agent.session.append('agent-preset/selected', { agentPreset: preset.id })
       return preset.id

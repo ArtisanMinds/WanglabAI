@@ -118,24 +118,52 @@ export function splitModelConnectionGroup(
 	);
 }
 
-/** Resolve saved settings by exact route ID or the connection's explicit display alias. */
+/**
+ * Resolve saved settings by exact route ID or the connection's explicit display alias.
+ * Each saved record belongs to at most one connection row: exact IDs claim first, then
+ * native IDs and display names in row order. Every returned ID is unique.
+ */
 export function mergeManagedConnectionModels<
-	Base extends { id: string; name: string; catalogModelId?: string; meta?: { tags?: { name: string }[] } },
-	Managed extends { id: string; name: string; meta?: { catalogModelId?: string; tags?: { name: string }[] } }
+	Base extends { id: string; name: string; catalogModelId?: string; meta?: { tags?: { name: string }[] }; info?: { meta?: Record<string, unknown> } },
+	Managed extends {
+		id: string;
+		name: string;
+		meta?: { catalogModelId?: string; tags?: { name: string }[]; [key: string]: unknown };
+	}
 >(baseModels: Base[], managedModels: Managed[]) {
 	const byId = new Map(managedModels.map((model) => [model.id, model]));
-	const byNativeId = new Map(
-		managedModels
-			.filter((model) => model.meta?.catalogModelId)
-			.map((model) => [model.meta!.catalogModelId, model])
-	);
-	return baseModels.map((model) => {
-		const managed = byId.get(model.id) ?? byNativeId.get(model.catalogModelId ?? model.id) ?? byId.get(model.name);
+	const byNativeId = new Map<string, Managed>();
+	for (const model of managedModels) {
+		const nativeId = model.meta?.catalogModelId;
+		if (nativeId && !byNativeId.has(nativeId)) byNativeId.set(nativeId, model);
+	}
+	const claimed = new Set<Managed>();
+	const owners = baseModels.map((model) => {
+		const managed = byId.get(model.id);
+		if (managed === undefined || claimed.has(managed)) return undefined;
+		claimed.add(managed);
+		return managed;
+	});
+	for (const [index, model] of baseModels.entries()) {
+		if (owners[index] !== undefined || byId.has(model.id)) continue;
+		const managed = [byNativeId.get(model.catalogModelId ?? model.id), byId.get(model.name)]
+			.find((candidate) => candidate !== undefined && !claimed.has(candidate));
+		if (managed === undefined) continue;
+		claimed.add(managed);
+		owners[index] = managed;
+	}
+	const listed = new Set<string>();
+	return baseModels.flatMap((model, index) => {
+		const managed = owners[index];
 		const meta = model.meta || managed?.meta ? { ...model.meta, ...managed?.meta } : undefined;
 		if (meta && model.meta?.tags?.length && (!meta.tags?.length || meta.tags[0].name === 'Default')) {
 			meta.tags = model.meta.tags;
 		}
-		return { ...model, is_active: true, ...managed, ...(meta ? { meta } : {}), name: model.name };
+		const info = model.info && meta ? { ...model.info, meta: { ...model.info.meta, ...meta } } : model.info;
+		const merged = { ...model, is_active: true, ...managed, ...(meta ? { meta } : {}), ...(info ? { info } : {}), name: model.name };
+		if (listed.has(merged.id)) return [];
+		listed.add(merged.id);
+		return [merged];
 	});
 }
 
@@ -292,6 +320,7 @@ export function connectionApiLabel(value: unknown): string {
 			responses: 'OpenAI Responses',
 			anthropic: 'Claude Message',
 			gemini: 'Google Gemini',
+			image: 'Image generation',
 			mix_think: 'Mix Think'
 		}[api] ?? api
 	);

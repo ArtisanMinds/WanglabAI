@@ -85,7 +85,8 @@ export function localizeTerminalCardModel(
 
 /**
  * True when a settled terminal card reports a failing exit — a non-zero code
- * or a terminating signal. The bash tool settles a failing command as a
+ * an explicitly missing exit code (`[exit code: null]`), or a terminating
+ * signal. The bash tool settles a failing command as a
  * completed call (`isError` stays false: the exit status is result data), so
  * this is the collapsed row's only failure signal; without it the red exit
  * pill would be visible only after expanding the card.
@@ -265,11 +266,13 @@ function terminalSendCall(name: string, args: Record<string, unknown>): Terminal
  * @param text - rendered shell result text.
  * @returns output with a trailing exit-code or signal marker extracted.
  */
-function parseExitStatus(text: string): { output: string; exitCode?: number; signal?: string } {
+function parseExitStatus(text: string): { output: string; exitCode?: number | null; signal?: string } {
   const signal = /\n\[killed by signal: ([^\]\n]+)\]$/.exec(text)
   if (signal?.[1] !== undefined) return { output: text.slice(0, signal.index), signal: signal[1] }
-  const exit = /\n\[exit code: (\d+)\]$/.exec(text)
-  if (exit?.[1] !== undefined) return { output: text.slice(0, exit.index), exitCode: Number(exit[1]) }
+  const exit = /\n\[exit code: (-?\d+|null)\]$/.exec(text)
+  if (exit?.[1] !== undefined) {
+    return { output: text.slice(0, exit.index), exitCode: exit[1] === 'null' ? null : Number(exit[1]) }
+  }
   return { output: text, exitCode: 0 }
 }
 

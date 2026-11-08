@@ -36,11 +36,12 @@ export const createNewFolder = async (token: string, folderForm: FolderForm) => 
 	return res;
 };
 
-export const getFolders = async (token: string = '') => {
+export const getFolders = async (token: string = '', signal?: AbortSignal) => {
 	let error = null;
 
 	const res = await fetch(`${WEBUI_API_BASE_URL}/folders/`, {
 		method: 'GET',
+		signal,
 		headers: {
 			Accept: 'application/json',
 			'Content-Type': 'application/json',

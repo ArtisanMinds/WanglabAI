@@ -489,15 +489,24 @@ export function apply(ctx: Context, config: Config, session?: Session): void {
           }
 
           const modelRequest = args as DelegationModelRequest
+          if (modelSelectionPolicy?.routes.length === 0) {
+            throw new Error('no authorized child LLM routes are available for this run')
+          }
           const parentOptions = parentAgentOptionsForDelegation(parent)
           const requiresRoutePreflight = hasDelegationModelRequest(modelRequest)
             || hasConfiguredLlmSelection(config.agentOptions)
           const staticChildAgentOptions = requiresRoutePreflight && providerRouteDefaults !== undefined
             ? { ...providerRouteDefaults, ...config.agentOptions }
             : config.agentOptions
-          const configuredChildAgentOptions = configuredAgentOptions(
-            staticChildAgentOptions, parentOptions, config.parentProviderRoute,
-          )
+          const boundRoute = runtimeCtx.subagents.boundModelRoutes(parent.session)?.[0]
+          const configuredChildAgentOptions = boundRoute === undefined
+            ? configuredAgentOptions(staticChildAgentOptions, parentOptions, config.parentProviderRoute)
+            : {
+                ...(staticChildAgentOptions?.maxTokens === undefined ? {} : { maxTokens: staticChildAgentOptions.maxTokens }),
+                provider: boundRoute.provider,
+                model: boundRoute.model,
+                ...(boundRoute.reasoningEffort === undefined ? {} : { reasoningEffort: ReasoningEffortId(boundRoute.reasoningEffort) }),
+              }
           const requestedChildAgentOptions = requestedAgentOptions(
             parentOptions,
             configuredChildAgentOptions,
@@ -637,7 +646,10 @@ export function apply(ctx: Context, config: Config, session?: Session): void {
     const freshSession = target.firstLiveSeq === 0
       // oxlint-disable-next-line typescript/no-deprecated -- Existing Session history read; migration deferred.
       && target.eventAt(SessionSeq(0))?.type !== 'session/end-seed'
-    let allowedModels = subagentModelSelectionPolicy(ctx.sessionProjections, target)
+    const routeIds = (routes: readonly { provider: string; model: string }[] | undefined) =>
+      routes?.map(({ provider, model }) => ({ provider, model }))
+    let allowedModels = routeIds(ctx.subagents.boundModelRoutes(target))
+      ?? subagentModelSelectionPolicy(ctx.sessionProjections, target)
     if (allowedModels === undefined) {
       const parentId = target.header.origin === 'subagent'
         ? target.header.parentSession
@@ -659,11 +671,22 @@ export function apply(ctx: Context, config: Config, session?: Session): void {
     if (allowedModels !== undefined) {
       recordSubagentModelSelection(ctx.sessionProjections, target, allowedModels)
     }
-    return allowedModels === undefined ? undefined : { routes: allowedModels }
+    return allowedModels === undefined ? undefined : {
+      get routes() { return routeIds(ctx.subagents.boundModelRoutes(target)) ?? allowedModels },
+    }
   }
 
   if (session !== undefined) {
-    install(ctx, selectForSession(session))
+    const installSession = (): ReturnType<Context['inject']> => {
+      const policy = selectForSession(session)
+      return ctx.inject(['tools', 'subagents', 'systemPrompt'], runtimeCtx => install(runtimeCtx, policy))
+    }
+    let fiber = installSession()
+    ctx.on('subagent/model-routes-bound', async (target) => {
+      if (target.session !== session) return
+      await fiber.dispose()
+      fiber = installSession()
+    })
     return
   }
 
@@ -682,8 +705,7 @@ export function apply(ctx: Context, config: Config, session?: Session): void {
     const existing = scopedInstalls.get(candidate)
     if (existing !== undefined) return existing
     if (installing.has(candidate)) return
-    // Reserve before the injected fiber runs: tool registration emits
-    // `tools/change` synchronously, which re-enters the reconciliation below.
+    // Tool registration emits tools/change synchronously and re-enters reconciliation.
     installing.add(candidate)
     let fiber: ReturnType<Context['inject']>
     try {
@@ -712,6 +734,22 @@ export function apply(ctx: Context, config: Config, session?: Session): void {
       else removeScoped(candidate)
     }
   }
+  ctx.on('subagent/model-routes-bound', async (target) => {
+    if (!belongsToComposition(target)) return
+    installing.add(target)
+    try {
+      const previous = scopedInstalls.get(target)
+      scopedInstalls.delete(target)
+      if (previous !== undefined) await previous.dispose()
+      const policy = selectForSession(target.session)
+      const fiber = target.ctx.inject(['tools', 'subagents', 'systemPrompt'], (runtimeCtx) => {
+        install(runtimeCtx, policy)
+      })
+      scopedInstalls.set(target, fiber)
+    } finally {
+      installing.delete(target)
+    }
+  })
   // The preset-scoped listener admits descendant Agents and installs the
   // sampled tool definition in each Agent's own scope, so a later settings
   // change cannot mutate a live session.

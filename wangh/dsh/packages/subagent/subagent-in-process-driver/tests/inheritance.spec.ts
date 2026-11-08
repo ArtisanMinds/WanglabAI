@@ -183,8 +183,8 @@ describe('in-process policy inheritance', () => {
         .filter((block): block is Extract<ContentBlock, { type: 'text' }> => block.type === 'text')
         .map(block => block.text)
         .join('\n')
-      expect(contextText).toContain('Current DSH file policy: read-only')
-      expect(contextText).toContain('Approval prompts are disabled')
+      expect(contextText).toContain('Workspace access: read-only.')
+      expect(contextText).toContain('Approvals: disabled for this session.')
       // The statement rides runtime context; the system node (surface node 0) stays uniform.
       expect(contextText).toContain('You are a delegated subagent')
       const systemHead = child.session.deriveMessages()[0]

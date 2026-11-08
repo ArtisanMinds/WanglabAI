@@ -558,6 +558,10 @@ app.state.config.TASK_MODEL = TASK_MODEL
 app.state.config.ENABLE_TITLE_GENERATION = ENABLE_TITLE_GENERATION
 app.state.config.TITLE_GENERATION_PROMPT_TEMPLATE = TITLE_GENERATION_PROMPT_TEMPLATE
 
+from open_webui.utils.user_memory import config as user_memory_config  # user-memory hook
+
+user_memory_config.install(app.state.config)  # user-memory hook
+
 
 app.state.config.DEFAULT_USER_ROLE = DEFAULT_USER_ROLE
 app.state.config.DEFAULT_GROUP_ID = DEFAULT_GROUP_ID
@@ -740,6 +744,10 @@ app.mount("/ws", socket_app)
 app.include_router(openai.router, prefix="/openai", tags=["openai"])
 
 app.include_router(tasks.router, prefix="/api/v1/tasks", tags=["tasks"])
+
+from open_webui.routers import user_memories  # user-memory hook
+
+app.include_router(user_memories.router, prefix="/api/v1/memories", tags=["memories"])  # user-memory hook
 
 app.include_router(configs.router, prefix="/api/v1/configs", tags=["configs"])
 

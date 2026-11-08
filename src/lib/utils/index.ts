@@ -1349,9 +1349,35 @@ export const renderVegaVisualization = async (spec: string, lang: string = '', i
 		const vegaLite = await import('vega-lite');
 		vegaSpec = vegaLite.compile(parsedSpec).spec;
 	}
-	const view = new vega.View(vega.parse(vegaSpec), { renderer: 'none' });
+	const view = new vega.View(vega.parse(vegaSpec), {
+		loader: createInlineOnlyVegaLoader(vega),
+		renderer: 'none'
+	});
 	const svg = await view.toSVG();
 	return svg;
+};
+
+// Vega specs come from untrusted chat, shared and file content. Block external
+// loads via data.url (loader.load) and image-mark hrefs emitted into the SVG
+// (loader.sanitize), so a crafted chart cannot make the viewer's browser call
+// arbitrary or same-origin endpoints (OpenWebUI 5278eb906).
+export const createInlineOnlyVegaLoader = (vega: { loader: () => any }) => {
+	const loader = vega.loader();
+	const blocked = () =>
+		new Error('External resource loading is disabled for rendered visualizations');
+	loader.load = async () => {
+		throw blocked();
+	};
+	const sanitize = loader.sanitize.bind(loader);
+	loader.sanitize = async (uri: string, options: any) => {
+		// Resolve with the browser URL parser so encodings match what it would fetch.
+		const resolved = new URL(uri, document.baseURI);
+		if (resolved.protocol !== 'data:' && resolved.origin !== location.origin) {
+			throw blocked();
+		}
+		return sanitize(uri, options);
+	};
+	return loader;
 };
 
 export const getCodeBlockContents = (content: string): object => {

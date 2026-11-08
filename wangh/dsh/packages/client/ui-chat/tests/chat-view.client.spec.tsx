@@ -51,6 +51,7 @@ import { ChatSnapshotBuilder } from '../src/client/conversation-nodes/chat-snaps
 import { ProcessState } from '../src/client/conversation-nodes/process-groups.ts'
 import type { TurnProcessSpec } from '../src/client/contract/turn-process.ts'
 import { chatSnapshotFixture } from './chat-snapshot-fixture.client.ts'
+import { captureEditLanding } from '../src/client/chat/edit-landing.ts'
 import { installTurnNavigatorObserver } from './turn-navigator-fixture.ts'
 import { ConversationGroupStore } from '../../ui-conversation/src/client/conversation/group-store.ts'
 
@@ -4089,6 +4090,50 @@ describe('ChatView', () => {
       expect(host.scrollTop).toBe(1_500)
     } finally {
       rect.mockRestore()
+      host.remove()
+    }
+  })
+
+  it('opens an edit replacement with its prompt row at the captured screen offset', () => {
+    const old = document.createElement('div')
+    old.setAttribute('data-conversation-scroll', '')
+    const oldRow = document.createElement('div')
+    oldRow.dataset.chatFlowKey = 'old:user'
+    oldRow.dataset.chatTurn = '1'
+    const marker = document.createElement('div')
+    marker.setAttribute('data-message-replacing', '')
+    oldRow.append(marker)
+    old.append(oldRow)
+    document.body.append(old)
+    Object.defineProperty(old, 'clientHeight', { value: 500, configurable: true })
+    const host = document.createElement('div')
+    host.setAttribute('data-conversation-scroll', '')
+    let scrollTop = 0
+    const reserved = () => Number.parseFloat(host.querySelector<HTMLElement>('[data-chat-flow]')?.style.marginBottom ?? '') || 0
+    Object.defineProperty(host, 'scrollHeight', { configurable: true, get: () => 2_000 + reserved() })
+    Object.defineProperty(host, 'clientHeight', { value: 500, configurable: true })
+    Object.defineProperty(host, 'scrollTop', { configurable: true, get: () => scrollTop,
+      set: (value: number) => { scrollTop = Math.max(0, Math.min(value, 1_500 + reserved())) } })
+    document.body.appendChild(host)
+    const rect = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      if (this === oldRow) return { top: 160, bottom: 200 } as DOMRect
+      if (this.dataset.chatFlowKind === 'user') {
+        const top = 1_900 - host.scrollTop
+        return { top, bottom: top + 40 } as DOMRect
+      }
+      return { top: 0, bottom: 500 } as DOMRect
+    })
+    try {
+      captureEditLanding(SID)
+      old.remove()
+      const h = makeHarness({ nodes: [userInTurn(1, 'edited', 1)] })
+      render(<h.ChatView {...h.props} />, { container: host })
+      const row = host.querySelector<HTMLElement>('[data-chat-flow-kind="user"]')!
+      expect(row.getBoundingClientRect().top).toBe(160)
+      expect(reserved()).toBe(240)
+    } finally {
+      rect.mockRestore()
+      old.remove()
       host.remove()
     }
   })

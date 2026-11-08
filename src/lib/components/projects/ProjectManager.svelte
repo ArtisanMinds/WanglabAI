@@ -5,10 +5,8 @@
 	import { folderTree } from '$lib/utils/folderTree';
 	import { createNewFolder, getFolders } from '$lib/apis/folders';
 	import {
-		listWanglabProjects,
 		getWorkspaceOverview,
 		type WorkspaceOverview,
-		type WanglabProject,
 		type WorkspaceScope
 	} from '$lib/apis/projects';
 	import Folder from '$lib/components/icons/Folder.svelte';
@@ -23,7 +21,6 @@
 	import WorkspaceStorage from './WorkspaceStorage.svelte';
 
 	const i18n = getContext('i18n');
-	let projects: WanglabProject[] = [];
 	let selected = 'personal';
 	let scope: WorkspaceScope = { projectId: null, folderId: null };
 	let label = '';
@@ -39,26 +36,12 @@
 	let collapsed = new Set<string>();
 	$: folderRows = folderTree($folders, $i18n.language);
 	$: usageByKey = new Map(overview?.workspaces.map((item) => [item.key, item]) ?? []);
-	$: folderRoots = new Set($folders.map((folder) => folder.meta?.workspace_root));
-	$: directories = [
-		...folderRows.map(({ folder, depth, ancestors, path, hasChildren }) => ({
+	$: directories = folderRows.map(({ folder, depth, ancestors, path, hasChildren }) => ({
 			key: `folder:${folder.id}`,
 			name: folder.name,
 			depth, ancestors, path: path.join(' / '), hasChildren,
 			scope: { projectId: null, folderId: folder.id } as WorkspaceScope
-		})),
-		...projects
-			.filter(
-				(project) =>
-					!project.archived && !folderRoots.has(`/home/user/workspace/.projects/${project.id}`)
-			)
-			.map((project) => ({
-				key: `project:${project.id}`,
-				name: project.name,
-				depth: 0, ancestors: [] as string[], path: project.name, hasChildren: false,
-				scope: { projectId: project.id, folderId: null } as WorkspaceScope
-			}))
-	];
+		}));
 	$: visibleDirectories = directories.filter((item) => query.trim()
 		? item.path.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase())
 		: item.ancestors.every((id) => !collapsed.has(id)));
@@ -108,17 +91,16 @@
 	onMount(() => {
 		void refreshUsage();
 		const controller = new AbortController();
-		Promise.all([listWanglabProjects(localStorage.token, controller.signal), getFolders(localStorage.token)])
-			.then(([result, folderList]) => {
+		getFolders(localStorage.token, controller.signal)
+			.then((folderList) => {
 				if (controller.signal.aborted) return;
-				projects = result.items;
 				folders.set(folderList);
 			})
 			.catch((reason) => {
 				if (!controller.signal.aborted) error = String(reason);
 			})
 			.finally(() => {
-				loading = false;
+				if (!controller.signal.aborted) loading = false;
 			});
 		return () => {
 			controller.abort();

@@ -25,6 +25,8 @@ import {
 	renderDshDocxPreview,
 	renderDshPptxPreview,
 	resolveDshSurfaceLocation,
+	dshSurfaceView,
+	type DshSurfaceViewState,
 	createDshPreferencesMessage,
 	normalizeTranscriptView
 } from './dshSurface';
@@ -242,6 +244,52 @@ it('accepts branch navigation only from the active same-origin conversation', ()
 	expect(dshChatForkedMessage({ ...event, source: {} as Window }, event.origin, frame, 'source')).toBeNull();
 	expect(dshChatForkedMessage({ ...event, origin: 'http://other.test' }, event.origin, frame, 'source')).toBeNull();
 	expect(dshChatForkedMessage({ ...event, data: { ...event.data, chatId: '../outside' } }, event.origin, frame, 'source')).toBeNull();
+});
+
+describe('dshSurfaceView', () => {
+	const ready: DshSurfaceViewState = {
+		navigationPending: false,
+		phase: 'ready',
+		errorAction: 'retry',
+		workspaceRebinding: false,
+		chatId: 'chat-a',
+		boundChatId: 'chat-a',
+		frameSessionId: 'session-a',
+		rebindSessionId: ''
+	};
+	const shown = { hidden: false, inert: false, error: false };
+
+	it('keeps the bound conversation visible and usable while the host reconnects it', () => {
+		expect(dshSurfaceView(ready)).toEqual(shown);
+		// Idle wake-up: workspace refetch, then the same Session's rebind ACK.
+		expect(dshSurfaceView({ ...ready, phase: 'loading' })).toEqual(shown);
+		expect(dshSurfaceView({ ...ready, phase: 'loading', rebindSessionId: 'session-a' })).toEqual(shown);
+		// A retryable failure stays behind the frame while recovery retries it.
+		expect(dshSurfaceView({ ...ready, phase: 'error' })).toEqual(shown);
+	});
+
+	it('covers the frame when it shows no usable conversation', () => {
+		const covered = { hidden: true, inert: true, error: false };
+		expect(dshSurfaceView({ ...ready, phase: 'starting', boundChatId: '', frameSessionId: null })).toEqual(covered);
+		expect(dshSurfaceView({ ...ready, phase: 'loading', boundChatId: '', frameSessionId: null })).toEqual(covered);
+		expect(dshSurfaceView({ ...ready, phase: 'loading', chatId: 'chat-b' })).toEqual(covered);
+		expect(dshSurfaceView({ ...ready, chatId: 'chat-b' })).toEqual(covered);
+		expect(dshSurfaceView({ ...ready, phase: 'loading', navigationPending: true })).toEqual(covered);
+		expect(dshSurfaceView({ ...ready, phase: 'loading', rebindSessionId: 'fork' })).toEqual(covered);
+	});
+
+	it('keeps an edit replacement on screen without input until it renders', () => {
+		expect(dshSurfaceView({ ...ready, phase: 'loading', workspaceRebinding: true, rebindSessionId: 'edited' }))
+			.toEqual({ hidden: false, inert: true, error: false });
+	});
+
+	it('shows the error panel only for fatal errors or a frame without the bound chat', () => {
+		const failed = { hidden: false, inert: false, error: true };
+		expect(dshSurfaceView({ ...ready, phase: 'error', errorAction: 'signin' })).toEqual(failed);
+		expect(dshSurfaceView({ ...ready, phase: 'error', errorAction: 'refresh' })).toEqual(failed);
+		expect(dshSurfaceView({ ...ready, phase: 'error', boundChatId: '', frameSessionId: null })).toEqual(failed);
+		expect(dshSurfaceView({ ...ready, phase: 'error', chatId: 'chat-b' })).toEqual(failed);
+	});
 });
 
 describe('resolveDshSurfaceLocation', () => {

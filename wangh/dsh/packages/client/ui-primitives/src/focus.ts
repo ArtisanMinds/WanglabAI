@@ -1,6 +1,16 @@
-/** Focus presentation for automatic entry and restoration. */
+/** Mobile-device detection and automatic focus presentation. */
 const releases = new WeakMap<HTMLElement, () => void>()
 const navigationKeys = new Set(['Tab', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Home', 'End'])
+
+/**
+ * Identify phones and tablets, where focusing a text input opens the on-screen keyboard.
+ * Android and iOS user agents identify phones and tablets; MacIntel with multiple touch points identifies desktop-mode iPads.
+ * @returns true for identified phones and tablets; false for other devices, including touchscreen Windows and Macs without touch.
+ */
+export function isMobileDevice(): boolean {
+  const { userAgent, platform, maxTouchPoints } = navigator
+  return /Android|iPhone|iPad|iPod/i.test(userAgent) || (platform === 'MacIntel' && maxTouchPoints > 1)
+}
 
 /**
  * Focus an automatic destination without a focus outline until keyboard navigation or blur.

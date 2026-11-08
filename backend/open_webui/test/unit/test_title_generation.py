@@ -468,7 +468,7 @@ def test_title_task_keeps_json_output_separate_from_ordinary_model_parameters(mo
     [
         ("openai-responses", "response", "ChatGPT 5.5", "gpt-5.5"),
         ("anthropic-messages", "anthropic", "Claude sonnet 5", "claude-sonnet-5"),
-        ("google-generative-ai", "gemini", "Gemini 3.1 pro", "gemini-3.1-pro-preview"),
+        ("google-generative-ai", "gemini", "Gemini Argon", "gemini-4-argon"),
     ],
 )
 def test_native_title_alias_uses_its_configured_interface(
@@ -655,3 +655,25 @@ def test_title_billing_persists_pending_receipt_without_estimated_cost():
     assert "total_cost" not in recorded[0]["provider_usage"]
     assert "total_price" not in recorded[0]["provider_usage"]
     assert wakes == [True]
+
+
+def test_image_title_skips_a_removed_default_and_uses_the_next_listed_one():
+    request = _request({
+        "image": {"id": "image", "info": {"meta": {"capabilities": {"is_image_model": True}}}},
+        "visible-mini": {"id": "visible-mini", "owned_by": "openai"},
+        "listed-second": {"id": "listed-second", "owned_by": "openai"},
+    })
+    # DEFAULT_MODELS is comma-separated; the first entry names a removed model.
+    request.app.state.config.DEFAULT_MODELS = "removed-model,listed-second"
+    completion = AsyncMock(return_value={"choices": [{"message": {"content": '{"title":"画猫图片创作"}'}}]})
+    with (
+        patch("open_webui.utils.models.get_filtered_models", return_value=[
+            request.app.state.MODELS["visible-mini"], request.app.state.MODELS["listed-second"],
+        ]),
+        patch.object(openai, "generate_chat_completion", completion),
+    ):
+        asyncio.run(tasks.generate_title(
+            request, {"model": "image", "messages": [{"role": "user", "content": "画一只猫"}]},
+            SimpleNamespace(id="owner", role="user"),
+        ))
+    assert completion.await_args.args[1]["model"] == "listed-second"

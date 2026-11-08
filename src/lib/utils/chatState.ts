@@ -3,6 +3,7 @@ import { getChatStates } from '$lib/apis/chats';
 import { chatTimestampSeconds, getTimeRange } from './chatTime';
 import {
 	activeChatIds,
+	chatAttention,
 	chatId,
 	chats,
 	chatTitle,
@@ -93,6 +94,47 @@ export function applyChatActivity(id: string, active: boolean) {
 	}
 	if (active && !watched.has(id)) watched.set(id, { titleUntil: 0, checks: 0 });
 	if (active) enqueue([id], 15000);
+}
+
+export type ChatRunOutcome = 'done' | 'failed' | 'cancelled';
+export type ChatIndicator = 'running' | 'failed' | 'unread';
+
+/** Classify a finished `chat:completion` payload. */
+export function chatCompletionOutcome(data: {
+	error?: unknown;
+	finish_reason?: string;
+	choices?: { finish_reason?: string }[];
+} | null | undefined): ChatRunOutcome {
+	const reason = data?.finish_reason ?? data?.choices?.[0]?.finish_reason;
+	if (reason === 'aborted' || reason === 'cancelled') return 'cancelled';
+	return Boolean(data?.error) || reason === 'error' || reason === 'blocked' ? 'failed' : 'done';
+}
+
+function setChatAttention(id: string, mark: 'failed' | 'unread' | undefined) {
+	if (get(chatAttention)[id] === mark) return;
+	chatAttention.update((marks) => {
+		const next = { ...marks };
+		if (mark) next[id] = mark;
+		else delete next[id];
+		return next;
+	});
+}
+
+/** Remember a finished run for the sidebar. The open conversation and cancelled runs need no reminder. */
+export function applyChatOutcome(id: string, outcome: ChatRunOutcome) {
+	if (!id) return;
+	if (outcome === 'cancelled' || id === get(chatId)) setChatAttention(id, undefined);
+	else setChatAttention(id, outcome === 'failed' ? 'failed' : 'unread');
+}
+
+/** Clear the finished-run reminder once the conversation is opened. */
+export function markChatSeen(id: string) {
+	if (id && get(chatAttention)[id] !== undefined) setChatAttention(id, undefined);
+}
+
+/** One sidebar indicator per conversation: running > failed > unread. */
+export function chatIndicator(running: boolean, mark: 'failed' | 'unread' | undefined): ChatIndicator | null {
+	return running ? 'running' : mark ?? null;
 }
 
 export function watchChatState(id: string, title: string) {
@@ -222,4 +264,5 @@ export function resetChatState() {
 	chatTitleUpdates.set({});
 	chatUpdatedAtUpdates.set({});
 	activeChatIds.set(new Set());
+	chatAttention.set({});
 }

@@ -10,6 +10,9 @@ if [[ "$ROLE" == "terminals" ]]; then
     export TERMINALS_PORT="${TERMINALS_PORT:-3000}"
     export TERMINALS_DATABASE_URL="${TERMINALS_DATABASE_URL:-sqlite+aiosqlite:////app/data/terminals.db}"
     export TERMINALS_ENABLE_UI="${TERMINALS_ENABLE_UI:-false}"
+    # Executor idle lifetime, owned by OpenWebUI (its Agent policy carries the
+    # same value); it is never shorter than the 15-minute DSH session default.
+    export TERMINALS_IDLE_TIMEOUT_MINUTES="${TERMINALS_IDLE_TIMEOUT_MINUTES:-${AGENT_TERMINAL_IDLE_TIMEOUT_MINUTES:-30}}"
     mkdir -p /app/data
 
     # Accept either the image's implicit command or an explicit `serve`
@@ -231,6 +234,9 @@ if [[ "$ROLE" == "control-plane" ]]; then
     export TERMINALS_PORT="${TERMINALS_PORT:-3000}"
     export TERMINALS_DATABASE_URL="${TERMINALS_DATABASE_URL:-sqlite+aiosqlite:////app/data/terminals.db}"
     export TERMINALS_ENABLE_UI="${TERMINALS_ENABLE_UI:-false}"
+    # Executor idle lifetime, owned by OpenWebUI (its Agent policy carries the
+    # same value); it is never shorter than the 15-minute DSH session default.
+    export TERMINALS_IDLE_TIMEOUT_MINUTES="${TERMINALS_IDLE_TIMEOUT_MINUTES:-${AGENT_TERMINAL_IDLE_TIMEOUT_MINUTES:-30}}"
     # Keep the orchestrator internal. WebUI reaches it over loopback, while
     # the only host-published listener remains PORT (normally 9876 in staging).
     terminals serve --host "$TERMINALS_HOST" --port "$TERMINALS_PORT" &

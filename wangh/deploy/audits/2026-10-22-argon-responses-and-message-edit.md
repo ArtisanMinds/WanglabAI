@@ -1,5 +1,9 @@
 # Argon Responses and edited-message selection
 
+The Argon routing and reasoning policy below is historical. See
+[the 2026-11-05 native Gemini correction](2026-11-05-gemini-native-reasoning.md)
+for the replacement source configuration and current probe results.
+
 ## Verified gateway contract
 
 On 2026-10-22, `gemini-4-argon` completed streamed requests through both

@@ -29,6 +29,7 @@
 		currentChatPage,
 		selectedFolder,
 		activeChatIds,
+		chatAttention,
 		settings
 	} from '$lib/stores';
 
@@ -44,7 +45,7 @@
 	import Document from '$lib/components/icons/Document.svelte';
 	import Spinner from '$lib/components/common/Spinner.svelte';
 	import { pendingChatActions, queueChatAction } from '$lib/utils/chatActions';
-	import { applyChatTitle } from '$lib/utils/chatState';
+	import { applyChatTitle, chatIndicator } from '$lib/utils/chatState';
 
 	export let className = '';
 
@@ -54,6 +55,7 @@
 	export let updatedAt: number | null = null;
 	export let now = Date.now();
 	$: displayTitle = $chatTitleUpdates[id] ?? title;
+	$: indicator = chatIndicator($activeChatIds.has(id), $chatAttention[id]);
 
 	export let selected = false;
 	export let shiftKey = false;
@@ -151,8 +153,9 @@
 		queueChatAction(id, 'archive', $i18n.t.bind($i18n), { title });
 	};
 
-	const moveChatHandler = async (chatId, folderId) => {
-		if (chatId && folderId) {
+	// folderId null moves the chat out of its folder back to the default list.
+	const moveChatHandler = async (chatId: string, folderId: string | null) => {
+		if (chatId) {
 			const res = await updateChatFolderIdById(localStorage.token, chatId, folderId).catch(
 				(error) => {
 					toast.error(`${error}`);
@@ -393,10 +396,21 @@
 			}}
 			draggable="false"
 		>
-			<!-- Loading spinner for active chat (left side) -->
-			{#if $activeChatIds.has(id)}
+			<!-- One status indicator (left side): running > failed > finished but not opened -->
+			{#if indicator === 'running'}
 				<div class="shrink-0 self-center pr-2">
 					<Spinner className="size-3" />
+				</div>
+			{:else if indicator}
+				<div class="shrink-0 self-center pr-2">
+					<span class="flex size-3 items-center justify-center">
+						<span
+							class="inline-flex rounded-full size-2 {indicator === 'failed' ? 'bg-red-500' : 'bg-blue-500'}"
+							role="img"
+							aria-label={$i18n.t(indicator === 'failed' ? 'Response failed' : 'Response complete')}
+							title={$i18n.t(indicator === 'failed' ? 'Response failed' : 'Response complete')}
+						></span>
+					</span>
 				</div>
 			{/if}
 

@@ -26,6 +26,7 @@ from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException, 
 from fastapi.responses import JSONResponse, StreamingResponse
 from loguru import logger
 
+from terminals.backends.base import ProvisioningError
 from terminals.config import settings
 from terminals.utils.context import (
     CONTEXT_HEADER,
@@ -37,6 +38,7 @@ from terminals.utils.proxy_io import send_with_disconnect
 from terminals.routers.auth import (
     verify_admin_api_key,
     verify_api_key,
+    verify_spec_access,
     verify_user_id,
 )
 
@@ -220,9 +222,12 @@ async def _resolve_instance(
     """Return a running instance, auto-provisioning if needed."""
     backend = request.app.state.backend
     context_id = _runtime_context_id(context_id, spec)
-    info = await backend.ensure_terminal(
-        user_id, policy_id=policy_id, context_id=context_id, spec=spec
-    )
+    try:
+        info = await backend.ensure_terminal(
+            user_id, policy_id=policy_id, context_id=context_id, spec=spec
+        )
+    except ProvisioningError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
     if info is None:
         raise RuntimeError(f"Failed to provision terminal for user {user_id}")
     await _touch_activity(request, user_id, policy_id, context_id)
@@ -321,6 +326,9 @@ async def _proxy_request(
                         context_id=context_id,
                         spec=spec,
                     )
+                except HTTPException:
+                    await _stop_activity_heartbeat(heartbeat_task)
+                    raise
                 except Exception as resolve_err:
                     logger.error("Re-resolving terminal for user {} failed: {}", user_id, resolve_err)
                     await _stop_activity_heartbeat(heartbeat_task)
@@ -373,6 +381,9 @@ async def _proxy_request(
                         context_id=context_id,
                         spec=spec,
                     )
+                except HTTPException:
+                    await _stop_activity_heartbeat(heartbeat_task)
+                    raise
                 except Exception as resolve_err:
                     logger.error("Re-resolving terminal for user {} failed: {}", user_id, resolve_err)
                     await _stop_activity_heartbeat(heartbeat_task)
@@ -507,7 +518,7 @@ async def _get_cached_spec(
 
 @router.get(
     "/openapi.json",
-    dependencies=[Depends(verify_api_key)],
+    dependencies=[Depends(verify_spec_access)],
 )
 async def get_openapi_spec(request: Request):
     """Return the open-terminal OpenAPI spec.
@@ -558,7 +569,7 @@ async def _resolve_policy_spec(policy_id: str) -> tuple[str, dict | None]:
 
 @router.get(
     "/p/{policy_id}/openapi.json",
-    dependencies=[Depends(verify_api_key)],
+    dependencies=[Depends(verify_spec_access)],
 )
 async def policy_openapi_spec(
     policy_id: str,
@@ -577,6 +588,35 @@ async def policy_openapi_spec(
         )
 
     return JSONResponse(content=spec_data)
+
+
+@router.post(
+    "/api/v1/agent-runtime/activity",
+    dependencies=[Depends(verify_admin_api_key)],
+)
+async def record_agent_runtime_activity(request: Request, body: dict):
+    """Advance one tracked executor's idle clock without provisioning it.
+
+    OpenWebUI owns the idle lifetime and reports every entry into a user's
+    execution world here, including DSH traffic that reaches the executor
+    directly and never passes through this proxy. ``tracked: false`` tells the
+    caller to re-provision through route discovery.
+    """
+    user_id = str(body.get("user_id") or "").strip()
+    if not re.fullmatch(r"[0-9a-f]{64}", user_id):
+        raise HTTPException(status_code=400, detail="user_id must be a workspace key")
+    policy_id = str(body.get("policy_id") or "default").strip() or "default"
+    try:
+        context_id = normalize_context_id(body.get("context_id"))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    backend = request.app.state.backend
+    resolved_policy, spec = await _resolve_policy_spec(policy_id)
+    context_id = _runtime_context_id(context_id, spec)
+    tracked = backend._key(user_id, resolved_policy, context_id) in backend._instances
+    if tracked:
+        await _touch_activity(request, user_id, resolved_policy, context_id)
+    return {"tracked": tracked}
 
 
 @router.post(

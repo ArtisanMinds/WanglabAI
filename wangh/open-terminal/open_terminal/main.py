@@ -27,7 +27,7 @@ from urllib.parse import quote as url_quote
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.exceptions import RequestValidationError
-from fastapi.middleware.cors import CORSMiddleware
+from open_terminal.browser.router import BrowserCORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field, TypeAdapter, ValidationError
 from starlette.concurrency import run_in_threadpool
@@ -36,13 +36,15 @@ from starlette.formparsers import MultiPartParser, MultiPartException, parse_opt
 from starlette.requests import ClientDisconnect
 
 from open_terminal.dependencies import get_filesystem, matches_api_key, verify_api_key
-from open_terminal.env import API_KEY, BINARY_FILE_MIME_PREFIXES, CORS_ALLOWED_ORIGINS, ENABLE_NOTEBOOKS, ENABLE_SYSTEM_PROMPT, ENABLE_TERMINAL, EXECUTE_DESCRIPTION, EXECUTE_TIMEOUT, FILE_BROWSER_ROOT, LOG_DIR, MAX_TERMINAL_SESSIONS, MULTI_USER, OPEN_TERMINAL_INFO, PROCESS_LOG_RETENTION, SESSION_CWD_TTL, SYSTEM_PROMPT, TERMINAL_TERM
+from open_terminal.env import API_KEY, BINARY_FILE_MIME_PREFIXES, CORS_ALLOWED_ORIGINS, ENABLE_BROWSER, ENABLE_DESKTOP, ENABLE_NOTEBOOKS, ENABLE_SYSTEM_PROMPT, ENABLE_TERMINAL, EXECUTE_DESCRIPTION, EXECUTE_TIMEOUT, FILE_BROWSER_ROOT, LOG_DIR, MAX_PROCESSES, MAX_TERMINAL_SESSIONS, MULTI_USER, OPEN_TERMINAL_INFO, PROCESS_LOG_RETENTION, SESSION_CWD_TTL, SYSTEM_PROMPT, TERMINAL_TERM
 from open_terminal.utils.runner import PipeRunner, ProcessRunner, create_runner, read_pty, write_pty, PtyRunner
 from open_terminal.utils.runner import subprocess_environment, workspace_terminal_command
 from open_terminal.env import WORKSPACE_TERMINAL
 from open_terminal.utils.fs import UserFS, FullFileResponse, TemporaryFileResponse, text_file_response, line_range_offsets
 from open_terminal.utils.limits import CHUNK_SIZE, NormalizeNullQueryMiddleware, run_io, run_worker
 from open_terminal.utils.office_preview import OFFICE_EXTENSIONS, MAX_PREVIEW_BYTES, cached_office_preview, render_office_preview
+from open_terminal.utils.git import GitRepository
+from open_terminal.utils.events import system_events
 from open_terminal.utils.search import search_entries, matching_files, ranked_page
 from open_terminal.utils.skills import join_skill_path, list_skill_resources, parse_skill_frontmatter
 
@@ -141,7 +143,10 @@ def get_system_prompt() -> str:
         "and search the filesystem. "
         "Prefer verifying the current state before making changes. "
         "When running commands, check the output to confirm success. "
-        "If a command produces no output, that typically means it succeeded."
+        "If a command produces no output, that typically means it succeeded.\n\n"
+        "When delivering created or updated files to the user, call display_file for each deliverable "
+        "before your final response. Do not invent download links or use sandbox: URLs. "
+        "After displaying the files, briefly confirm completion without repeating links."
     )
 
     if OPEN_TERMINAL_INFO:
@@ -194,6 +199,12 @@ async def lifespan(app):
         if ENABLE_NOTEBOOKS:
             from open_terminal.utils.notebooks import shutdown_notebooks
             await shutdown_notebooks()
+        if ENABLE_BROWSER:
+            from open_terminal.browser.router import shutdown as shutdown_browsers
+            await shutdown_browsers()
+        if ENABLE_DESKTOP:
+            from open_terminal.desktop import shutdown as shutdown_desktops
+            await shutdown_desktops()
         global _port_proxy_client
         if _port_proxy_client is not None:
             await _port_proxy_client.aclose()
@@ -203,12 +214,12 @@ async def lifespan(app):
 app = FastAPI(
     lifespan=lifespan,
     title="Open Terminal",
-    description="A remote terminal API.",
+    description="A remote computer API.",
     version=_pkg_version("open-terminal"),
 )
 app.add_middleware(NormalizeNullQueryMiddleware)
 app.add_middleware(
-    CORSMiddleware,
+    BrowserCORSMiddleware,
     allow_origins=[o.strip() for o in CORS_ALLOWED_ORIGINS.split(",")],
     allow_credentials=True,
     allow_methods=["*"],
@@ -346,9 +357,24 @@ class BackgroundProcess:
     input_lock: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False)
     finished_at: Optional[float] = field(default=None, repr=False)
     log_path: Optional[str] = field(default=None, repr=False)
+    changed: asyncio.Event = field(default_factory=asyncio.Event, repr=False)
+
+    def notify_output(self):
+        changed, self.changed = self.changed, asyncio.Event()
+        changed.set()
 
 
 _processes: dict[str, BackgroundProcess] = {}
+_process_starts_pending = 0
+_process_list_changed = asyncio.Event()
+
+
+def _notify_process_list():
+    global _process_list_changed
+    changed, _process_list_changed = _process_list_changed, asyncio.Event()
+    changed.set()
+
+
 _EXPIRY_SECONDS = 300  # auto-clean finished processes after 5 min
 
 
@@ -388,7 +414,7 @@ def _set_session_cwd(session_id: str | None, path: str, fs: "UserFS"):
         _session_cwds[(fs.home, session_id)] = (path, time.time())
 
 
-from open_terminal.utils.log import log_process, log_response
+from open_terminal.utils.log import LogReader, log_process, log_response
 
 
 
@@ -399,6 +425,7 @@ def _cleanup_expired():
     for process in finished:
         if now - process.finished_at > _EXPIRY_SECONDS:
             _processes.pop(process.id, None)
+            _notify_process_list()
 
 
 def _cleanup_log_files(active_paths):
@@ -423,7 +450,8 @@ async def _maintenance_loop():
         _expire_session_cwds()
         if ENABLE_TERMINAL:
             for sid, session in list(_terminal_sessions.items()):
-                if not _session_is_alive(session):
+                if (not _session_is_alive(session) or
+                    (not session["connected"] and time.monotonic() - session.get("detached_at", time.monotonic()) > 300)):
                     await _cleanup_session(sid)
         active = {p.log_path for p in _processes.values() if p.finished_at is None}
         try:
@@ -476,6 +504,10 @@ async def get_config():
             "terminal": ENABLE_TERMINAL,
             "notebooks": ENABLE_NOTEBOOKS,
             "system": ENABLE_SYSTEM_PROMPT,
+            "git": shutil.which("git") is not None,
+            "events": True,
+            "browser": ENABLE_BROWSER,
+            "desktop": ENABLE_DESKTOP and desktop_available(),
         },
     }
 
@@ -705,6 +737,148 @@ async def list_directories(
                 return directory, {"entries": []}
 
     return {"directories": dict(await asyncio.gather(*(read(path) for path in dict.fromkeys(body.directories))))}
+
+
+@app.websocket("/events")
+async def ws_events(ws: WebSocket):
+    payload = await _authenticate_websocket(ws)
+    if payload is None:
+        return
+    request = Request({**ws.scope, "type": "http", "method": "GET"})
+    try:
+        fs = await asyncio.to_thread(get_filesystem, request)
+        session_id = ws.headers.get("x-session-id", payload.get("chat_id", ""))
+        async def ports():
+            previous = None
+            async for snapshot in watch_listening_ports():
+                visible = await _visible_ports(request, snapshot)
+                visible = [{k: v for k, v in port.items() if k != "uid"} for port in visible]
+                if visible != previous:
+                    yield visible
+                    previous = visible
+
+        await system_events(ws, fs, _get_session_cwd(session_id, fs), ports)
+    except HTTPException:
+        await ws.close(code=4003, reason="Filesystem access denied")
+
+
+async def _authenticate_websocket(ws: WebSocket):
+    await ws.accept()
+    try:
+        payload = await asyncio.wait_for(ws.receive_json(), timeout=10)
+        if not isinstance(payload, dict) or payload.get("type") != "auth" or not matches_api_key(payload.get("token")):
+            await ws.close(code=4001, reason="Invalid API key")
+            return
+    except WebSocketDisconnect:
+        return
+    except (TimeoutError, ValueError, KeyError):
+        await ws.close(code=4001, reason="Auth timeout or invalid payload")
+        return
+    if not isinstance(ws.headers.get("x-session-id", payload.get("chat_id", "")), str):
+        await ws.close(code=4000, reason="Invalid session")
+        return
+    return payload
+
+
+@app.get("/git/status", dependencies=[Depends(verify_api_key)], include_in_schema=False)
+async def git_status(http_request: Request, root: str = ".", fs: UserFS = Depends(get_filesystem)):
+    cwd = _get_session_cwd(http_request.headers.get("x-session-id"), fs)
+    return await GitRepository(fs, root, cwd).status()
+
+
+@app.get("/git/diff", dependencies=[Depends(verify_api_key)], include_in_schema=False)
+async def git_diff(http_request: Request, file: str, root: str = ".", staged: bool = False,
+                   untracked: bool = False, ignore_whitespace: bool = False, fs: UserFS = Depends(get_filesystem)):
+    cwd = _get_session_cwd(http_request.headers.get("x-session-id"), fs)
+    return await GitRepository(fs, root, cwd).diff(file, staged, untracked, ignore_whitespace)
+
+
+@app.get("/git/log", dependencies=[Depends(verify_api_key)], include_in_schema=False)
+async def git_history(http_request: Request, root: str = ".", limit: int = 50, offset: int = 0, fs: UserFS = Depends(get_filesystem)):
+    cwd = _get_session_cwd(http_request.headers.get("x-session-id"), fs)
+    return await GitRepository(fs, root, cwd).history(limit, offset)
+
+
+@app.get("/git/show", dependencies=[Depends(verify_api_key)], include_in_schema=False)
+async def git_show(http_request: Request, ref: str, root: str = ".", fs: UserFS = Depends(get_filesystem)):
+    cwd = _get_session_cwd(http_request.headers.get("x-session-id"), fs)
+    return await GitRepository(fs, root, cwd).show(ref)
+
+
+@app.get("/git/branches", dependencies=[Depends(verify_api_key)], include_in_schema=False)
+async def git_branches(http_request: Request, root: str = ".", fs: UserFS = Depends(get_filesystem)):
+    cwd = _get_session_cwd(http_request.headers.get("x-session-id"), fs)
+    return await GitRepository(fs, root, cwd).branches()
+
+
+@app.get("/git/worktrees", dependencies=[Depends(verify_api_key)], include_in_schema=False)
+async def git_worktrees(http_request: Request, root: str = ".", fs: UserFS = Depends(get_filesystem)):
+    cwd = _get_session_cwd(http_request.headers.get("x-session-id"), fs)
+    return await GitRepository(fs, root, cwd).worktrees()
+
+
+@app.get("/git/pr/{view}", dependencies=[Depends(verify_api_key)], include_in_schema=False)
+async def git_pull_requests(http_request: Request, view: str, root: str = ".", number: int = 0,
+                            state: str = "open", fs: UserFS = Depends(get_filesystem)):
+    cwd = _get_session_cwd(http_request.headers.get("x-session-id"), fs)
+    return await GitRepository(fs, root, cwd).pull_requests(view, number, state)
+
+
+class PullRequestAction(BaseModel):
+    root: str = "."
+    number: int = 0
+    title: str = ""
+    body: str = ""
+    base: str = ""
+    head: str = ""
+    draft: bool = False
+    strategy: str = "squash"
+    event: str = "comment"
+
+
+@app.post("/git/pr/{action}", dependencies=[Depends(verify_api_key)], include_in_schema=False)
+async def git_pull_request_action(http_request: Request, action: str, payload: PullRequestAction, fs: UserFS = Depends(get_filesystem)):
+    cwd = _get_session_cwd(http_request.headers.get("x-session-id"), fs)
+    fields = payload.model_dump(exclude={"root", "strategy", "event"})
+    if action == "review":
+        if payload.event not in ("approve", "comment", "request_changes"):
+            raise HTTPException(400, "Invalid review event")
+        action = {"approve": "approve", "comment": "review-comment", "request_changes": "request-changes"}[payload.event]
+    return await GitRepository(fs, payload.root, cwd).pull_request_action(action, method=payload.strategy, **fields)
+
+
+class GitActionRequest(BaseModel):
+    root: str = "."
+    files: list[str] = Field(default_factory=list)
+    message: str = ""
+    branch: str = ""
+    name: str = ""
+    path: str = ""
+    old_name: str = ""
+    new_name: str = ""
+    set_upstream: bool = False
+
+
+@app.api_route("/git/{action}", methods=["POST", "PATCH", "DELETE"], dependencies=[Depends(verify_api_key)], include_in_schema=False)
+async def git_action(http_request: Request, action: str, payload: GitActionRequest, fs: UserFS = Depends(get_filesystem)):
+    cwd = _get_session_cwd(http_request.headers.get("x-session-id"), fs)
+    branch, target = payload.branch, ""
+    if action == "branch":
+        if http_request.method == "DELETE":
+            action, branch = "delete_branch", payload.name
+        elif http_request.method == "PATCH":
+            action, branch, target = "rename_branch", payload.old_name, payload.new_name
+        else:
+            branch = payload.name
+    elif http_request.method != "POST":
+        raise HTTPException(405, "Method not allowed")
+    elif action == "worktrees":
+        action, target = "worktree", payload.path
+    elif action == "push" and payload.set_upstream:
+        action = "publish"
+    if action not in {"stage", "unstage", "discard", "commit", "checkout", "branch", "delete_branch", "rename_branch", "worktree", "fetch", "pull", "push", "publish", "stash", "unstash", "uncommit"}:
+        raise HTTPException(404, "Unknown Git operation")
+    return await GitRepository(fs, payload.root, cwd).action(action, payload.files, payload.message, branch, target)
 
 
 @app.get(
@@ -1651,6 +1825,95 @@ async def list_processes(request: Request):
     ]
 
 
+async def _stream_websocket(ws, send):
+    """Stop delivery on disconnect without stopping the underlying command."""
+    async def receive():
+        while (await ws.receive())["type"] != "websocket.disconnect":
+            pass
+
+    tasks = [asyncio.create_task(send()), asyncio.create_task(receive())]
+    close_code = 1000
+    try:
+        done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+        for task in done:
+            task.result()
+    except WebSocketDisconnect:
+        pass
+    except Exception:
+        close_code = 1011
+        log.exception("Command stream failed")
+    finally:
+        import anyio
+        with anyio.CancelScope(shield=True):
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+        try:
+            await ws.close(code=close_code)
+        except (WebSocketDisconnect, RuntimeError):
+            pass
+
+
+async def _command_socket_request(ws):
+    payload = await _authenticate_websocket(ws)
+    if payload is None:
+        return None
+    headers = list(ws.scope["headers"])
+    if "x-session-id" not in ws.headers:
+        headers.append((b"x-session-id", payload.get("chat_id", "").encode()))
+    return Request({**ws.scope, "type": "http", "method": "GET", "headers": headers})
+
+
+@app.websocket("/execute")
+async def stream_processes(ws: WebSocket):
+    request = await _command_socket_request(ws)
+    if request is None:
+        return
+
+    async def send():
+        previous = None
+        while True:
+            changed = _process_list_changed
+            processes = await list_processes(request)
+            if processes != previous:
+                await ws.send_json(processes)
+                previous = processes
+            await changed.wait()
+
+    await _stream_websocket(ws, send)
+
+
+@app.websocket("/execute/{process_id}/status")
+async def stream_process_output(ws: WebSocket, process_id: str,
+                                offset: int = Query(0, ge=0),
+                                tail: int = Query(1000, ge=1, le=1000)):
+    request = await _command_socket_request(ws)
+    if request is None:
+        return
+    try:
+        process = _get_process(process_id, request)
+    except HTTPException:
+        await ws.close(code=4004, reason="Process not found")
+        return
+
+    async def send():
+        reader = LogReader(process.log_path, offset, tail)
+        while True:
+            changed = process.changed
+            finished = process.finished_at is not None
+            output, next_offset, truncated = await reader.read()
+            await ws.send_json({"id": process.id, "command": process.command,
+                                "status": process.status if finished else "running",
+                                "exit_code": process.exit_code if finished else None,
+                                "output": output, "next_offset": next_offset,
+                                "truncated": truncated})
+            if finished:
+                return
+            await changed.wait()
+
+    await _stream_websocket(ws, send)
+
+
 @app.post(
     "/execute",
     operation_id="run_command",
@@ -1676,16 +1939,30 @@ async def execute(
         ge=1,
     ),
 ):
+    global _process_starts_pending
     _cleanup_expired()
+    # Wanglab: bound running background processes so abandoned commands
+    # cannot accumulate without limit inside one user's executor.
+    if MAX_PROCESSES:
+        running = sum(1 for p in _processes.values() if p.finished_at is None)
+        if running + _process_starts_pending >= MAX_PROCESSES:
+            return JSONResponse(
+                {"error": f"Maximum number of running processes ({MAX_PROCESSES}) reached"},
+                status_code=429,
+            )
     fs = get_filesystem(http_request)
     session_id = http_request.headers.get("x-session-id")
     session_cwd = _get_session_cwd(session_id, fs) if session_id else None
     cwd = fs.resolve_path(request.cwd, cwd=session_cwd) if request.cwd else (session_cwd or fs.home)
 
     subprocess_env = {**subprocess_environment(), **(request.env or {})}
-    runner = await create_runner(
-        request.command, cwd, subprocess_env, run_as_user=fs.username
-    )
+    _process_starts_pending += 1
+    try:
+        runner = await create_runner(
+            request.command, cwd, subprocess_env, run_as_user=fs.username
+        )
+    finally:
+        _process_starts_pending -= 1
 
     process_id = time.strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:6]
     log_path = os.path.join(LOG_DIR, "processes", f"{process_id}.jsonl")
@@ -1694,8 +1971,9 @@ async def execute(
         user_id=http_request.headers.get("x-user-id", ""),
         session_id=http_request.headers.get("x-session-id", ""),
     )
-    background_process.log_task = asyncio.create_task(log_process(background_process))
+    background_process.log_task = asyncio.create_task(log_process(background_process, on_finish=_notify_process_list))
     _processes[process_id] = background_process
+    _notify_process_list()
 
     if wait is None and EXECUTE_TIMEOUT:
         wait = EXECUTE_TIMEOUT
@@ -1832,11 +2110,12 @@ async def kill_process(
 # Port detection & proxy
 # ---------------------------------------------------------------------------
 
-from open_terminal.utils.port import detect_listening_ports, get_descendant_pids
+from open_terminal.utils.port import detect_listening_ports, get_descendant_pids, watch_listening_ports
 
 
-async def _visible_ports(request: Request) -> list[dict]:
-    all_ports = await run_io(detect_listening_ports)
+async def _visible_ports(request: Request, all_ports=None) -> list[dict]:
+    if all_ports is None:
+        all_ports = await run_io(detect_listening_ports)
 
     try:
         fs = get_filesystem(request)
@@ -1988,7 +2267,8 @@ if ENABLE_TERMINAL:
         if session is None:
             return
 
-        tasks = session.get("io_tasks", ())
+        tasks = [task for task in (*session.get("io_tasks", ()), *session.get("viewer_tasks", ()))
+                 if task is not asyncio.current_task()]
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
@@ -2141,7 +2421,13 @@ if ENABLE_TERMINAL:
             output=bytearray(),
             connected=False,
             input_lock=asyncio.Lock(),
+            output_offset=0,
+            output_changed=asyncio.Event(),
+            output_consumed=asyncio.Event(),
+            reader_done=False,
+            detached_at=time.monotonic(),
         )
+        session["io_tasks"] = (asyncio.create_task(_read_terminal_output(session)),)
         return {
             "id": session_id,
             "created_at": session["created_at"],
@@ -2158,6 +2444,36 @@ if ENABLE_TERMINAL:
         )
 
 
+    async def _read_terminal_output(session: dict):
+        """Drain the PTY even while no viewer is attached."""
+        try:
+            while True:
+                # Stop the producer before unread output can leave the retained history.
+                while (session.get("viewer_ack") is not None
+                       and session["output_offset"] - session["viewer_ack"] >= 512 * 1024):
+                    session["output_consumed"].clear()
+                    await session["output_consumed"].wait()
+                if session["backend"] == "pty":
+                    data = await read_pty(session["master_fd"])
+                else:
+                    try:
+                        value = await asyncio.to_thread(session["pty_process"].read, 4096)
+                        data = value.encode(errors="replace") if value else b""
+                    except EOFError:
+                        break
+                if not data:
+                    break
+                session["output"].extend(data)
+                session["output_offset"] += len(data)
+                del session["output"][:-1024 * 1024]
+                session["output_changed"].set()
+        except (OSError, EOFError):
+            pass
+        finally:
+            session["reader_done"] = True
+            session["output_changed"].set()
+
+
     def _session_is_alive(session: dict) -> bool:
         """Check if a terminal session's process is still running."""
         if session["backend"] == "pty":
@@ -2166,10 +2482,21 @@ if ENABLE_TERMINAL:
             return session["pty_process"].isalive()
 
 
+    def _set_terminal_active(session: dict, active: bool):
+        if active and not session.get("active", False):
+            session["last_active"] = time.monotonic_ns()
+        session["active"] = active
+
+
     def _user_terminal(request: Request) -> dict:
-        for session in reversed(_terminal_sessions.values()):
-            if _owns_terminal(session, request) and session["connected"] and _session_is_alive(session):
-                return session
+        # Wanglab: model tools act only on a shell with an attached viewer.
+        # Detached shells keep running for reconnects but receive no tool input.
+        sessions = [
+            session for session in reversed(_terminal_sessions.values())
+            if _owns_terminal(session, request) and session["connected"] and _session_is_alive(session)
+        ]
+        if sessions:
+            return max(sessions, key=lambda session: (session.get("active", False), session.get("last_active", 0)))
         raise HTTPException(status_code=404, detail="No connected user shell")
 
 
@@ -2185,7 +2512,8 @@ if ENABLE_TERMINAL:
 
     @app.get("/api/terminals/user/output", operation_id="read_user_terminal", dependencies=[Depends(verify_api_key)])
     async def read_user_terminal(request: Request):
-        """Read recent output from the user's connected shell. Inspect before sending input:
+        """Read recent output from the user's active shell, or last-used shell when none is visible.
+        Inspect before sending input:
         a foreground program may already be running. Does not create a shell."""
         session = _user_terminal(request)
         return {"output": bytes(session["output"]).decode(errors="replace")}
@@ -2193,7 +2521,8 @@ if ENABLE_TERMINAL:
 
     @app.post("/api/terminals/user/input", operation_id="send_user_terminal_input", dependencies=[Depends(verify_api_key)])
     async def send_user_terminal_input(request: Request, body: InputRequest):
-        """Send literal text to the user's connected shell or its foreground program.
+        """Send literal text to the user's active shell, or last-used shell when none is visible.
+        Input goes to that shell or its foreground program.
         Include actual newlines to submit input. Read the shell first. Sending input
         does not wait for command completion and does not create a shell."""
         session = _user_terminal(request)
@@ -2268,6 +2597,23 @@ if ENABLE_TERMINAL:
         To resize, send a **text** JSON frame::
 
             {"type": "resize", "cols": 120, "rows": 40}
+
+        Report tab visibility so user-shell tools select the active or last-used shell::
+
+            {"type": "activity", "active": true}
+
+        Attach a shell opened before the chat existed, without restarting it::
+
+            {"type": "chat", "chat_id": "<new_chat_id>"}
+
+        The server replies with the same type and chat_id, or an error. A shell
+        already assigned to a different chat cannot be reassigned.
+
+        With ``resume`` and ``flow_control`` set to true in auth, the server
+        confirms ``{"type": "flow_control"}``. Acknowledge consumed output with
+        ``{"type": "ack", "cursor": <output end>}`` to release more data.
+        Reads pause when the attached viewer falls behind; detached shells keep
+        running with bounded history.
         """
         session = _terminal_sessions.get(session_id)
         if session is None or not _owns_terminal(session, ws):
@@ -2279,32 +2625,20 @@ if ENABLE_TERMINAL:
             await ws.close(code=4004, reason="Session has ended")
             return
 
-        await ws.accept()
-
-        # First-message authentication
-        try:
-            msg = await asyncio.wait_for(ws.receive_text(), timeout=10.0)
-            payload = json.loads(msg)
-            if not isinstance(payload, dict) or payload.get("type") != "auth" or (API_KEY and not matches_api_key(payload.get("token"))):
-                await ws.close(code=4001, reason="Invalid API key")
-                return
-        except (asyncio.TimeoutError, ValueError, AttributeError, KeyError, WebSocketDisconnect):
-            await ws.close(code=4001, reason="Auth timeout or invalid payload")
+        payload = await _authenticate_websocket(ws)
+        if payload is None:
             return
         backend = session["backend"]
         if session["connected"]:
             await ws.close(code=4009, reason="Session already connected")
             return
         session["connected"] = True
-        loop = asyncio.get_event_loop()
         stop_event = asyncio.Event()
 
         # --- Platform-specific read/write/resize helpers ---
 
         if backend == "pty":
             master_fd = session["master_fd"]
-            process = session["process"]
-
             def _do_resize(rows: int, cols: int):
                 fcntl.ioctl(
                     master_fd,
@@ -2315,60 +2649,122 @@ if ENABLE_TERMINAL:
         else:  # winpty
             pty_proc = session["pty_process"]
 
-            def _blocking_read():
-                """Read from WinPTY process."""
-                try:
-                    data = pty_proc.read(4096)
-                    return data.encode(errors="replace") if data else b""
-                except EOFError:
-                    return b""
-                except Exception:
-                    return b""
-
             def _do_resize(rows: int, cols: int):
                 pty_proc.setwinsize(rows, cols)
 
         # --- Reader / writer tasks ---
 
+        resume = payload.get("resume") is True
+        cursor = payload.get("cursor", 0) if resume else 0
+        if not isinstance(cursor, int) or isinstance(cursor, bool) or cursor < 0 or cursor > session["output_offset"]:
+            session["connected"] = False
+            await ws.close(code=4000, reason="Invalid output cursor")
+            return
+
+        flow_control = resume and payload.get("flow_control") is True
+        acknowledged = max(cursor, session["output_offset"] - len(session["output"]))
+        if flow_control:
+            session["viewer_ack"] = acknowledged
+
         async def _pty_reader():
-            """Forward PTY output -> WebSocket."""
+            nonlocal cursor
+            if flow_control:
+                await ws.send_json({"type": "flow_control"})
             while not stop_event.is_set():
-                data = await read_pty(master_fd) if backend == "pty" else await loop.run_in_executor(None, _blocking_read)
-                if not data:
-                    break
-                session["output"].extend(data)
-                del session["output"][:-65536]
-                await ws.send_bytes(data)
+                while flow_control and cursor - acknowledged >= 256 * 1024:
+                    session["output_consumed"].clear()
+                    await session["output_consumed"].wait()
+                session["output_changed"].clear()
+                oldest = session["output_offset"] - len(session["output"])
+                start = max(cursor, oldest)
+                end = min(session["output_offset"], start + 64 * 1024)
+                if flow_control:
+                    end = min(end, acknowledged + 256 * 1024)
+                if end > cursor:
+                    data = bytes(session["output"][start - oldest:end - oldest])
+                    truncated = cursor < oldest
+                    cursor = end
+                    if resume:
+                        await ws.send_json({"type": "output", "start": start, "end": end, "truncated": truncated})
+                    await ws.send_bytes(data)
+                    continue
+                if session["reader_done"]:
+                    return
+                await session["output_changed"].wait()
+
+        input_queue = asyncio.Queue(maxsize=64)
+        input_bytes = 0
+
+        async def _input_writer():
+            nonlocal input_bytes
+            while True:
+                data = await input_queue.get()
+                await _write_terminal(session, data)
+                input_bytes -= len(data)
 
         async def _ws_reader():
+            nonlocal acknowledged, input_bytes
             while True:
                 msg = await ws.receive()
                 if msg["type"] == "websocket.disconnect":
                     break
                 elif "bytes" in msg and msg["bytes"]:
-                    await _write_terminal(session, msg["bytes"])
+                    data = msg["bytes"]
+                    if input_queue.full() or input_bytes + len(data) > 1024 * 1024:
+                        await ws.close(code=4000, reason="Terminal input backlog exceeded")
+                        return
+                    input_bytes += len(data)
+                    # A blocked paste must not prevent reading output acknowledgements.
+                    input_queue.put_nowait(data)
                 elif "text" in msg and msg["text"]:
                     try:
                         payload = json.loads(msg["text"])
-                        if payload.get("type") == "resize":
+                        if payload.get("type") == "ack" and flow_control:
+                            consumed = payload.get("cursor")
+                            if type(consumed) is not int or not acknowledged <= consumed <= cursor:
+                                await ws.close(code=4000, reason="Invalid output acknowledgement")
+                                return
+                            acknowledged = consumed
+                            session["viewer_ack"] = consumed
+                            session["output_consumed"].set()
+                        elif payload.get("type") == "resize":
                             cols = payload.get("cols", 80)
                             rows = payload.get("rows", 24)
                             _do_resize(rows, cols)
+                        elif payload.get("type") == "activity" and isinstance(payload.get("active"), bool):
+                            _set_terminal_active(session, payload["active"])
+                        elif payload.get("type") == "chat":
+                            chat_id = payload.get("chat_id")
+                            if not isinstance(chat_id, str) or not 1 <= len(chat_id) <= 128:
+                                await ws.send_json({"type": "chat", "error": "Invalid chat ID"})
+                            elif session["chat_id"] and session["chat_id"] != chat_id:
+                                await ws.send_json({"type": "chat", "error": "Terminal already belongs to another chat"})
+                            else:
+                                # The socket already authenticated this shell's owner. Keep the PTY alive.
+                                session["chat_id"] = chat_id
+                                await ws.send_json({"type": "chat", "chat_id": chat_id})
                     except (json.JSONDecodeError, KeyError):
                         pass
-        tasks = (asyncio.create_task(_pty_reader()), asyncio.create_task(_ws_reader()))
-        session["io_tasks"] = tasks
+        tasks = (asyncio.create_task(_pty_reader()), asyncio.create_task(_ws_reader()),
+                 asyncio.create_task(_input_writer()))
+        session["viewer_tasks"] = tasks
         try:
             await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+        except asyncio.CancelledError:
+            pass
         finally:
             stop_event.set()
             for task in tasks:
                 task.cancel()
-            await asyncio.gather(*tasks, return_exceptions=True)
-            await _cleanup_session(session_id)
+            session["connected"] = False
+            session.pop("viewer_ack", None)
+            session["output_consumed"].set()
+            session["detached_at"] = time.monotonic()
+            session["viewer_tasks"] = ()
             try:
+                await asyncio.gather(*tasks, return_exceptions=True)
                 await ws.close()
-            except (WebSocketDisconnect, RuntimeError):
+            except (asyncio.CancelledError, WebSocketDisconnect, RuntimeError):
                 pass
 
 
@@ -2380,3 +2776,12 @@ if ENABLE_NOTEBOOKS:
     from open_terminal.utils import notebooks
 
     app.include_router(notebooks.router)
+
+# Browser tabs share the terminal's authenticated user and chat context.
+if ENABLE_BROWSER:
+    from open_terminal.browser.router import router as browser_router
+    app.include_router(browser_router)
+
+if ENABLE_DESKTOP:
+    from open_terminal.desktop import router as desktop_router, available as desktop_available
+    app.include_router(desktop_router, include_in_schema=desktop_available())

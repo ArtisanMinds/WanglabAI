@@ -13,7 +13,7 @@ import copy
 import json
 import os
 import sys
-from typing import Any
+from typing import Any, Callable
 
 from open_webui.config import get_config, save_config
 
@@ -76,7 +76,7 @@ def _deepseek_entry(value: Any) -> bool:
     return native_id.casefold().startswith("deepseek-")
 
 
-def _entry_with_metadata(value: Any) -> Any:
+def _entry_with_metadata(value: Any, family: str = "deepseek") -> Any:
     """Make one model row explicit in the DSH/pi-ai vocabulary.
 
     Structured rows are the preferred persisted form. Legacy string rows are
@@ -103,8 +103,8 @@ def _entry_with_metadata(value: Any) -> Any:
             entry["id"] = native_id
         if display_name:
             entry["name"] = display_name
-        entry["provider_family"] = "deepseek"
-        entry["catalogProvider"] = "deepseek"
+        entry["provider_family"] = family
+        entry["catalogProvider"] = family
         entry.pop("model", None)
         entry.pop("model_id", None)
         entry.pop("upstream_id", None)
@@ -117,8 +117,8 @@ def _entry_with_metadata(value: Any) -> Any:
     return {
         "id": parts[1].split(",", 1)[0].strip(),
         "name": parts[0],
-        "provider_family": "deepseek",
-        "catalogProvider": "deepseek",
+        "provider_family": family,
+        "catalogProvider": family,
     }
 
 
@@ -251,13 +251,38 @@ def _split_deepseek_connection(
 ) -> bool:
     """Move configured DeepSeek models to a Chat Completions connection."""
 
+    return _split_provider_connection(
+        api_configs, api_keys, base_urls, family="deepseek", api_type="openai",
+        native_types={"", "openai", "chat", "completions", "openai-completions"},
+        matches=_deepseek_entry,
+    )
+
+
+def _split_gemini_connection(
+    api_configs: dict[str, Any], api_keys: list[Any], base_urls: list[Any]
+) -> bool:
+    """Retire OpenAI routes for Gemini model ids, preserving native aliases."""
+
+    return _split_provider_connection(
+        api_configs, api_keys, base_urls, family="google", api_type="gemini",
+        native_types={"gemini", "google", "gemini-content", "google-generative-ai"},
+        matches=lambda row: _entry_native_id(row).casefold().startswith("gemini-"),
+    )
+
+
+def _split_provider_connection(
+    api_configs: dict[str, Any], api_keys: list[Any], base_urls: list[Any],
+    *, family: str, api_type: str, native_types: set[str],
+    matches: Callable[[Any], bool],
+) -> bool:
+    """Separate one model family on the enforced shared New API endpoint."""
+
     changed = False
-    deepseek_rows: list[Any] = []
-    chat_types = {"", "openai", "chat", "completions", "openai-completions"}
+    moved_rows: list[Any] = []
     for index, raw in list(api_configs.items()):
         if not isinstance(raw, dict):
             continue
-        if str(raw.get("api_type") or "").casefold() in chat_types:
+        if str(raw.get("api_type") or "").casefold() in native_types:
             continue
         found: list[Any] = []
         rows = raw.get("models") if "models" in raw else raw.get("model_ids", [])
@@ -265,38 +290,38 @@ def _split_deepseek_connection(
             keep: dict[str, Any] = {}
             for model_id, config in rows.items():
                 row = {**config, "id": model_id} if isinstance(config, dict) else {"id": model_id}
-                if _deepseek_entry(row):
-                    found.append(_entry_with_metadata(row))
+                if matches(row):
+                    found.append(_entry_with_metadata(row, family))
                 else:
                     keep[model_id] = config
         elif isinstance(rows, (list, tuple)):
             keep = []
             for row in rows:
-                if _deepseek_entry(row):
-                    found.append(_entry_with_metadata(row))
+                if matches(row):
+                    found.append(_entry_with_metadata(row, family))
                 else:
                     keep.append(row)
         else:
             continue
         if not found:
             continue
-        deepseek_rows.extend(found)
+        moved_rows.extend(found)
         target_key = "models" if "models" in raw else "model_ids"
         raw[target_key] = keep
         changed = True
 
-    if not deepseek_rows:
+    if not moved_rows:
         return changed
 
     # All candidate slots use one New API endpoint and key, so an existing
-    # Chat Completions connection is the exact route to extend.
+    # native connection is the exact route to extend.
     # Reusing it keeps restored urlIdx references stable and avoids growing a
     # new connection on every repair.
     target_index: int | None = None
     for index, raw in api_configs.items():
         if not isinstance(raw, dict) or str(
             raw.get("api_type") or ""
-        ).casefold() not in chat_types:
+        ).casefold() not in native_types:
             continue
         target_index = int(index)
         if raw.get("enable", True) is not False:
@@ -312,7 +337,7 @@ def _split_deepseek_connection(
     target.update(
         {
             "enable": True,
-            "api_type": "openai",
+            "api_type": api_type,
             "auth_type": target.get("auth_type", "bearer"),
         }
     )
@@ -320,8 +345,13 @@ def _split_deepseek_connection(
     existing_rows = target.get(source_key, [])
     if isinstance(existing_rows, dict):
         configured = copy.deepcopy(existing_rows)
-        existing_ids = {str(model_id).casefold() for model_id in configured}
-        for row in deepseek_rows:
+        # A key may be a display alias; its row's native id identifies the model.
+        existing_ids = {str(model_id).casefold() for model_id in configured} | {
+            _entry_native_id({**config, "id": model_id}).casefold()
+            for model_id, config in configured.items()
+            if isinstance(config, dict)
+        }
+        for row in moved_rows:
             native_id = _entry_native_id(row)
             if native_id and native_id.casefold() not in existing_ids:
                 configured[native_id] = {
@@ -338,7 +368,7 @@ def _split_deepseek_connection(
         for row in existing_rows
         if _entry_native_id(row)
     }
-    for row in deepseek_rows:
+    for row in moved_rows:
         native_id = _entry_native_id(row).casefold()
         if native_id and native_id not in existing_ids:
             existing_rows.append(row)
@@ -429,8 +459,13 @@ def enforce() -> bool:
         openai["api_configs"] = {}
     # Normalize the restored administrator directory before DSH sees it. The
     # operation is idempotent: a second boot finds the already-separated
-    # OpenAI row and does not duplicate DeepSeek entries.
+    # native rows and does not duplicate model entries.
     _split_deepseek_connection(
+        openai["api_configs"],
+        openai["api_keys"],
+        openai["api_base_urls"],
+    )
+    _split_gemini_connection(
         openai["api_configs"],
         openai["api_keys"],
         openai["api_base_urls"],

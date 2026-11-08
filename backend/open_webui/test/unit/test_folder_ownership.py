@@ -206,7 +206,7 @@ async def test_delete_grouping_keeps_chats_without_requiring_chat_delete(monkeyp
         "get_folders_by_user_id",
         lambda *_args, **_kwargs: [folder("root")],
     )
-    move = MagicMock()
+    move = MagicMock(return_value=True)
     remove = MagicMock(
         side_effect=AssertionError("Deleting a grouping must preserve chats")
     )
@@ -223,12 +223,31 @@ async def test_delete_grouping_keeps_chats_without_requiring_chat_delete(monkeyp
         SimpleNamespace(id="owner", role="user"),
         db=None,
     )
+    # Chats are released before the folder row goes, then once more for a
+    # chat moved in meanwhile.
     assert [call.args for call in move.call_args_list] == [
-        ("owner", "root", None),
+        ("owner", "root", None), ("owner", "root", None),
     ]
     # Released chats keep the deleted folder's root readable for history.
     assert move.call_args.kwargs["released_root"] == folder_models.folder_workspace_bindings(
         [folder("root")])["root"].root
+    remove.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_delete_keeps_the_folder_when_its_chats_cannot_be_released(monkeypatch):
+    monkeypatch.setattr(folder_routes.Folders, "get_folder_by_id_and_user_id",
+        lambda *_args, **_kwargs: folder("root"))
+    monkeypatch.setattr(folder_routes.Folders, "get_folders_by_user_id",
+        lambda *_args, **_kwargs: [folder("root")])
+    remove = MagicMock(side_effect=AssertionError("The folder must outlive unreleased chats"))
+    monkeypatch.setattr(folder_routes.Folders, "delete_folder_by_id_and_user_id", remove)
+    monkeypatch.setattr(folder_routes.Chats, "move_chats_by_user_id_and_folder_id",
+        MagicMock(return_value=False))
+    with pytest.raises(HTTPException) as error:
+        await folder_routes.delete_folder_by_id(
+            SimpleNamespace(), "root", False, SimpleNamespace(id="owner", role="user"), db=None)
+    assert error.value.status_code == 500
     remove.assert_not_called()
 
 

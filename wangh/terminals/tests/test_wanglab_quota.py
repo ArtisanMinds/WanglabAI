@@ -272,3 +272,40 @@ def test_projects_quota_reassigns_legacy_defaults_and_retains_recycled_files(mon
     assert (home / "notes.txt").read_text() == "keep home"
     assert (trash / "payload").read_text() == "keep recycled"
     assert state.scope == "projects"
+
+
+def test_existing_named_directories_receive_four_gib_on_quota_reapply(monkeypatch, tmp_path):
+    monkeypatch.setenv("TERMINALS_AGENT_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("TERMINALS_AGENT_QUOTA_SCOPE", "projects")
+    monkeypatch.setattr(backend, "_mount_info", lambda _: (tmp_path, "xfs", {"prjquota"}))
+    monkeypatch.setattr(backend, "_find_xfs_tool", lambda name: name)
+    monkeypatch.setattr(backend, "_has_effective_capability", lambda _: True)
+    monkeypatch.setattr(backend, "_agent_project_id", lambda _: 456)
+    monkeypatch.setattr(backend, "_read_project_id", lambda *_: 0)
+    monkeypatch.setattr(backend, "_verify_project_id", lambda *_: None)
+    monkeypatch.setattr(backend, "_prepare_agent_directory", lambda path, *_: path.mkdir(parents=True, exist_ok=True))
+    commands = []
+    verified = []
+    monkeypatch.setattr(backend, "_run_xfs_command", lambda _tool, command, _mount: commands.append(command) or "")
+    monkeypatch.setattr(backend, "_verify_project_limit", lambda _tool, _mount, project_id, quota: verified.append((project_id, quota)))
+    workspace = backend._agent_workspace_path("user-a")
+    paths = backend._agent_quota_paths("user-a")
+    for path in paths:
+        path.mkdir(parents=True)
+        (path / "report.txt").write_text("existing named data")
+    private = workspace / ".wangh/chats/private"
+    private.mkdir(parents=True)
+    (private / "draft.txt").write_text("private data")
+
+    before = backend._apply_agent_quota("user-a", 2 * 1024**3)
+    after = backend._apply_agent_quota("user-a", 4 * 1024**3)
+
+    assert before.project_id == after.project_id == 456
+    assert after.hard_quota and after.scope == "projects"
+    assert verified == [(456, 2 * 1024**3), (456, 4 * 1024**3)]
+    assert commands[-1] == f"limit -p bsoft={4 * 1024**3} bhard={4 * 1024**3} 456"
+    assert [command for command in commands if command.startswith("project -s")] == [
+        f"project -s -p {path} 456" for _ in range(2) for path in paths
+    ]
+    assert (private / "draft.txt").read_text() == "private data"
+    assert all((path / "report.txt").read_text() == "existing named data" for path in paths)

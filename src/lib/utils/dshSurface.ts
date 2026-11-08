@@ -274,6 +274,7 @@ export interface DshChatRebindRequest {
 	modelId: string;
 	isImageModel: boolean;
 	chatTitle: string | null;
+	replacesSessionId?: string;
 	workspace: DshWorkspaceBinding;
 }
 
@@ -636,6 +637,60 @@ export function resolveDshSurfaceLocation(
 		chatId: request.chatId,
 		locale,
 		url: `${request.apiBaseUrl}/wanglab/dsh/chats/${encodeURIComponent(request.chatId)}/?${query}`
+	};
+}
+
+/** Host lifecycle facts that decide what covers the conversation frame. */
+export interface DshSurfaceViewState {
+	navigationPending: boolean;
+	phase: 'starting' | 'loading' | 'ready' | 'error';
+	errorAction: 'retry' | 'refresh' | 'signin';
+	workspaceRebinding: boolean;
+	chatId: string;
+	boundChatId: string;
+	frameSessionId: string | null;
+	rebindSessionId: string;
+}
+
+/** What the host shows over the conversation frame. */
+export interface DshSurfaceView {
+	/** The frame shows no usable conversation and is covered by the progress state. */
+	hidden: boolean;
+	/** The frame ignores input. */
+	inert: boolean;
+	/** The error panel replaces the frame. */
+	error: boolean;
+}
+
+/**
+ * Decide frame coverage. A frame still showing the bound chat stays visible and
+ * interactive while the host reconnects the same Session, so its draft, scroll
+ * position, and the in-conversation connection state remain in use. Only another
+ * chat, another Session, a first load, or a fatal error covers it.
+ * @param state - Current host lifecycle facts.
+ * @returns Frame visibility, input, and error-panel state.
+ */
+export function dshSurfaceView(state: Readonly<DshSurfaceViewState>): DshSurfaceView {
+	const resident =
+		!state.navigationPending &&
+		state.frameSessionId !== null &&
+		state.boundChatId !== '' &&
+		state.boundChatId === state.chatId &&
+		(state.rebindSessionId === '' || state.rebindSessionId === state.frameSessionId);
+	const reconnecting =
+		resident &&
+		!state.workspaceRebinding &&
+		(state.phase === 'loading' || (state.phase === 'error' && state.errorAction === 'retry'));
+	const hidden =
+		!reconnecting &&
+		(state.navigationPending ||
+			state.phase === 'starting' ||
+			(state.phase === 'loading' && !state.workspaceRebinding) ||
+			(state.phase === 'ready' && state.boundChatId !== state.chatId));
+	return {
+		hidden,
+		inert: hidden || state.workspaceRebinding,
+		error: !hidden && !reconnecting && state.phase === 'error'
 	};
 }
 

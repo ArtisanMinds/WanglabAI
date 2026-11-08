@@ -1,0 +1,12 @@
+{
+  "ProxySettings": {
+    "ProxyMode": "fixed_servers",
+    "ProxyServer": "http://127.0.0.1:18080"
+  },
+  "WebRtcIPHandling": "disable_non_proxied_udp",
+  "BrowserSignin": 0,
+  "SyncDisabled": true,
+  "PasswordManagerEnabled": false,
+  "MetricsReportingEnabled": false,
+  "BackgroundModeEnabled": false
+}

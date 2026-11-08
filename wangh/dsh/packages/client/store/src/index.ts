@@ -136,6 +136,19 @@ export function createSnapshotStore<T>(
 }
 
 /**
+ * Resolve the localStorage key a persisted store writes, including the
+ * host-provided per-account namespace.
+ * @param name - the declared persist name, such as `dsh.conversation.<sessionId>`.
+ * @returns the storage key that `persist` reads and writes.
+ */
+export function persistenceName(name: string): string {
+  const namespace = (globalThis as { __DSH_STORAGE_NAMESPACE__?: unknown }).__DSH_STORAGE_NAMESPACE__
+  if (typeof namespace !== 'string' || namespace.trim() === '') return name
+  const suffix = name.startsWith('dsh.') ? name.slice(4) : name
+  return `dsh.${namespace.trim()}.${suffix}`
+}
+
+/**
  * Whole-value JSON persistence to localStorage. Hand-rolled instead of the
  * zustand persist middleware: its write path spreads state into an object
  * (`partialize({ ...get() })`), exploding primitive state (a persisted string
@@ -143,13 +156,6 @@ export function createSnapshotStore<T>(
  * because the corruption happens before serialization. Storage failures
  * (quota, private mode) only disable persistence, never break the store.
  */
-function persistenceName(name: string): string {
-  const namespace = (globalThis as { __DSH_STORAGE_NAMESPACE__?: unknown }).__DSH_STORAGE_NAMESPACE__
-  if (typeof namespace !== 'string' || namespace.trim() === '') return name
-  const suffix = name.startsWith('dsh.') ? name.slice(4) : name
-  return `dsh.${namespace.trim()}.${suffix}`
-}
-
 function attachPersistence<T>(api: StoreApi<T>, name: string): void {
   name = persistenceName(name)
   // Non-browser runs (node e2e booting the client tree) have no localStorage:

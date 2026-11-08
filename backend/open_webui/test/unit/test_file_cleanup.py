@@ -367,3 +367,66 @@ def test_deleting_an_independent_branch_queues_its_own_directory_not_the_parents
     assert [row.payload["root"] for row in database.query(CleanupJob).filter_by(kind="workspace")] == [own]
     assert not file_cleanup._workspace_is_referenced("owner", own)
     assert file_cleanup._workspace_is_referenced("owner", root)
+
+
+def test_deleting_a_moved_branch_releases_its_private_copy_and_keeps_shared_files(database):
+    from open_webui.utils.agent_workspace import conversation_workspace_path
+
+    original = conversation_workspace_path(None, "owner", "first")
+    own = conversation_workspace_path(None, "owner", "fork")
+    database.add(AgentSession(id="session", user_id="owner", chat_id="first", harness_session_id="native",
+        context_state={"workspace_root": original}, created_at=1, updated_at=1))
+    database.commit()
+    child = Chats.insert_dsh_fork(user_id="owner", source_chat_id="first", harness_session_id="fork",
+        harness_worker_url="http://worker", workspace_root=original, independent_workspace=True, db=database)
+    assert Chats.update_chat_folder_id_by_id_and_user_id(child.id, "owner", "work", db=database)
+    assert file_cleanup._workspace_is_referenced("owner", own)
+    assert Chats.delete_chat_by_id(child.id, db=database)
+    assert [row.payload["root"] for row in database.query(CleanupJob).filter_by(kind="workspace")] == [own]
+    assert file_cleanup._workspace_is_referenced("owner", original)
+
+
+@pytest.mark.parametrize("reference_field", ["workspace_roots", "workspace_private_root"])
+def test_retained_private_reference_delays_cleanup_until_last_chat(database, reference_field):
+    from open_webui.utils.agent_workspace import conversation_workspace_path
+
+    root = conversation_workspace_path(None, "owner", "first")
+    reference = [root] if reference_field == "workspace_roots" else root
+    database.add_all([
+        AgentSession(id="original", user_id="owner", chat_id="first", harness_session_id="original",
+                     context_state={"workspace_root": root}, created_at=1, updated_at=1),
+        AgentSession(id="retained", user_id="owner", chat_id="second", harness_session_id="retained",
+                     context_state={"workspace_root": "/home/user/workspace/.folders/shared",
+                                    reference_field: reference}, created_at=1, updated_at=1),
+    ])
+    database.commit()
+    assert file_cleanup._workspace_is_referenced("owner", root)
+    assert not file_cleanup._workspace_is_referenced("other", root)
+    assert Chats.delete_chat_by_id("first", db=database)
+    assert database.query(CleanupJob).filter_by(kind="workspace").count() == 0
+    assert file_cleanup._workspace_is_referenced("owner", root)
+    assert Chats.delete_chat_by_id("second", db=database)
+    assert [row.payload for row in database.query(CleanupJob).filter_by(kind="workspace")] == [
+        {"user_id": "owner", "root": root},
+    ]
+    assert not file_cleanup._workspace_is_referenced("owner", root)
+
+
+def test_deleting_chat_does_not_use_another_users_same_chat_id_session(database):
+    from open_webui.utils.agent_workspace import conversation_workspace_path
+
+    own = conversation_workspace_path(None, "owner", "first")
+    foreign = conversation_workspace_path(None, "other", "first")
+    database.add_all([
+        AgentSession(id="owned", user_id="owner", chat_id="first", harness_session_id="owned",
+                     context_state={"workspace_root": own}, created_at=1, updated_at=1),
+        AgentSession(id="foreign", user_id="other", chat_id="first", harness_session_id="foreign",
+                     context_state={"workspace_root": foreign}, created_at=1, updated_at=1),
+    ])
+    database.commit()
+    assert Chats.delete_chat_by_id_and_user_id("first", "other", db=database) is False
+    assert database.query(CleanupJob).count() == 0
+    assert Chats.delete_chat_by_id_and_user_id("first", "owner", db=database)
+    assert [row.payload for row in database.query(CleanupJob).filter_by(kind="workspace")] == [
+        {"user_id": "owner", "root": own},
+    ]

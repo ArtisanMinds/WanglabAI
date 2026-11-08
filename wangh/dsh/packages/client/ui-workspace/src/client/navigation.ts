@@ -488,9 +488,10 @@ class UiWorkspaceService extends Service implements UiWorkspace {
           detail: { sourceSessionId: previousSessionId, sessionId: target.sessionId },
         }))
       }
-      const editReplacement = sameChatReplacement && announcedReplacement !== undefined
-        && announcedReplacement.sourceSessionId === previousSessionId
-        && announcedReplacement.sessionId === target.sessionId
+      const editReplacement = sameChatReplacement
+        && (target.replacesSessionId === previousSessionId || (announcedReplacement !== undefined
+          && announcedReplacement.sourceSessionId === previousSessionId
+          && announcedReplacement.sessionId === target.sessionId))
         && this.mainReference?.sessionId === previousSessionId
       announcedReplacement = undefined
       const changed = setDshEmbeddedTarget(target)

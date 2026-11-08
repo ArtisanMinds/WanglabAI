@@ -73,7 +73,9 @@ class SentinelRedisProxy:
                                         REDIS_SENTINEL_MAX_RETRY_COUNT,
                                     )
                                     if REDIS_RECONNECT_DELAY:
-                                        time.sleep(REDIS_RECONNECT_DELAY / 1000)
+                                        await asyncio.sleep(
+                                            REDIS_RECONNECT_DELAY / 1000
+                                        )
                                     continue
                                 log.error(
                                     "Redis operation failed after %s retries: %s",
@@ -162,6 +164,20 @@ def parse_redis_service_url(redis_url):
     }
 
 
+def _reconnect_once_retry(redis_module):
+    """Retry a command once on a fresh connection after Redis closed a pooled one.
+
+    ``from_url`` builds connections with zero retries, so the first requests
+    after a Redis restart failed with a 500 (OpenWebUI 7778d7036).  Only
+    ConnectionError is retried; timeouts keep failing fast.
+    """
+    from redis.backoff import NoBackoff
+
+    return redis_module.retry.Retry(
+        NoBackoff(), 1, supported_errors=(redis.exceptions.ConnectionError,)
+    )
+
+
 def get_redis_client(async_mode=False):
     try:
         return get_redis_connection(
@@ -230,7 +246,10 @@ def get_redis_connection(
             )
         elif redis_url:
             connection = redis.from_url(
-                redis_url, decode_responses=decode_responses, **socket_options
+                redis_url,
+                decode_responses=decode_responses,
+                retry=_reconnect_once_retry(redis),
+                **socket_options,
             )
     else:
         import redis
@@ -260,7 +279,10 @@ def get_redis_connection(
             )
         elif redis_url:
             connection = redis.Redis.from_url(
-                redis_url, decode_responses=decode_responses, **socket_options
+                redis_url,
+                decode_responses=decode_responses,
+                retry=_reconnect_once_retry(redis),
+                **socket_options,
             )
 
     _CONNECTION_CACHE[cache_key] = connection

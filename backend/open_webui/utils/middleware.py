@@ -898,7 +898,7 @@ def handle_responses_streaming_event(
 
         return current_output, None
 
-    elif event_type == "response.completed":
+    elif event_type in {"response.completed", "response.incomplete"}:
         # State Machine Event: Completed
         response_data = data.get("response", {})
         final_output = response_data.get("output")
@@ -2303,7 +2303,11 @@ async def non_streaming_chat_response_handler(response, ctx):
                         )
 
                     # Send a webhook notification if the user is not active
-                    if save_to_chat and not Users.is_user_active(user.id):
+                    if (
+                        save_to_chat
+                        and request.app.state.config.ENABLE_USER_WEBHOOKS
+                        and not Users.is_user_active(user.id)
+                    ):
                         webhook_url = Users.get_user_webhook_url_by_id(user.id)
                         if webhook_url:
                             await post_webhook(
@@ -4045,7 +4049,11 @@ async def streaming_chat_response_handler(response, ctx):
                     )
 
                 # Send a webhook notification if the user is not active
-                if save_to_chat and not Users.is_user_active(user.id):
+                if (
+                    save_to_chat
+                    and request.app.state.config.ENABLE_USER_WEBHOOKS
+                    and not Users.is_user_active(user.id)
+                ):
                     webhook_url = Users.get_user_webhook_url_by_id(user.id)
                     if webhook_url:
                         await post_webhook(

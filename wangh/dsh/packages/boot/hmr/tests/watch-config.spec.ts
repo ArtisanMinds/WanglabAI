@@ -10,6 +10,7 @@ import { watchConfig } from '../src/watch-config.ts'
 import Hmr from '../src/index.ts'
 import Loader from '@deepseek-ai/cordis-plugin-loader'
 import Timer from '@deepseek-ai/cordis-plugin-timer'
+import { writeFileAtomic } from '@deepseek-ai/dsh-atomic-write'
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { FSWatcher, type ChokidarOptions } from 'chokidar'
 
@@ -78,6 +79,35 @@ async function eventually(test: () => boolean, message: string, budget: number):
 describe('HMR exact config paths', () => {
   afterEach(() => {
     for (const root of hmrRoots.splice(0)) rmSync(root, { recursive: true, force: true })
+  })
+
+  it.each([false, true])('excludes sibling files while observing config replacement (missing parents: %s)', { timeout: 20_000 }, async (missingParents) => {
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), 'dsh-hmr-config-scope-')))
+    onTestFinished(() => { rmSync(dir, { recursive: true, force: true }) })
+    const filename = join(dir, ...(missingParents ? ['later', 'nested'] : []), 'package.json')
+    writeFileSync(join(dir, 'package.json.lock'), 'held')
+    mkdirSync(join(dir, 'unrelated'))
+    writeFileSync(join(dir, 'unrelated', 'config.yml'), 'ignored')
+    if (!missingParents) writeFileSync(filename, 'initial')
+    const ctx = new Context()
+    onTestFinished(() => ctx.fiber.dispose())
+    let watcher!: FSWatcher
+    const previousFactory = configWatch.create
+    onTestFinished(() => { configWatch.create = previousFactory })
+    configWatch.create = (options) => {
+      watcher = new FSWatcher(options)
+      return watcher.add(dir)
+    }
+    const observed: string[] = []
+    await watchConfig(ctx, filename, {}, () => { observed.push(readFileSync(filename, 'utf8')) })
+    expect(watcher.getWatched()[dir]).not.toContain('package.json.lock')
+    expect(watcher.getWatched()[dir]).not.toContain('unrelated')
+    ensureNativeWatchLive(dir)
+    await writeFileAtomic(filename, 'created', { mode: 0o600 })
+    await vi.waitFor(() => { expect(observed).toContain('created') }, { timeout: 8_000 })
+    await writeFileAtomic(filename, 'replaced', { mode: 0o600 })
+    await vi.waitFor(() => { expect(observed).toContain('replaced') }, { timeout: 8_000 })
+    expect(watcher.getWatched()[dir]).not.toContain('package.json.lock')
   })
 
   it.each(['relative', 'absolute'])('observes %s module roots through a filesystem alias', { timeout: 30_000 }, async (rootKind) => {
@@ -319,6 +349,29 @@ describe('HMR exact config paths', () => {
     onTestFinished(() => { warn.mockRestore() })
     watcher.emit('error', failure)
     expect(warn).toHaveBeenCalledWith(failure)
+  })
+
+  it('absorbs a watcher error emitted after close removed its listeners', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'dsh-patch-close-error-'))
+    hmrRoots.push(dir)
+    const filename = join(dir, 'plugins.yml')
+    const ctx = await bootHmr(dir)
+    onTestFinished(() => ctx.fiber.dispose())
+    const watcher = new FSWatcher()
+    const previousFactory = configWatch.create
+    onTestFinished(() => { configWatch.create = previousFactory })
+    configWatch.create = () => { queueMicrotask(() => { watcher.emit('ready') }); return watcher }
+    const dispose = await watchConfig(ctx, filename, {}, () => {})
+    await dispose()
+    expect(watcher.listenerCount('error')).toBe(1)
+
+    // The real close() drops every listener while a scheduled write-settle poll
+    // survives it: that straggler stats a file teardown is deleting, which
+    // Windows reports as EPERM, and the emitter rethrows it with no listener.
+    expect(() => watcher.emit('error', Object.assign(
+      new Error("EPERM: operation not permitted, stat 'C:\\Temp\\dsh\\.credentials.yaml'"),
+      { code: 'EPERM', syscall: 'stat' },
+    ))).not.toThrow()
   })
 
   it('closes a ready watcher when its context has already been disposed', async () => {

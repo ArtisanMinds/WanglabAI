@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { modelGroupName } from './model-groups';
 import {
 	connectionApiLabel,
 	connectionApiType,
@@ -10,7 +11,15 @@ import {
 } from './model-connections';
 
 describe('managed connection models', () => {
-	it.each([undefined, [], [{ name: 'Default' }]])('initializes the provider group over an unassigned saved group: %j', (tags) => {
+	it('shows the saved group when the connection row still contains old metadata', () => {
+		const [model] = mergeManagedConnectionModels(
+			[{ id: 'kimi-k3.1-pro', name: 'Kimi', info: { meta: { tags: [{ name: 'Default' }] } } }],
+			[{ id: 'kimi-k3.1-pro', name: 'Kimi', meta: { tags: [{ name: 'Moonshot AI' }] } }]
+		);
+		expect(modelGroupName(model)).toBe('Moonshot AI');
+	});
+
+	it.each([[undefined], [[]], [[{ name: 'Default' }]]])('initializes the provider group over an unassigned saved group: %j', (tags) => {
 		const [model] = mergeManagedConnectionModels(
 			[{ id: 'claude-opus-5-5', name: 'Claude Opus 5.5', meta: { tags: [{ name: 'Anthropic' }] } }],
 			[{ id: 'claude-opus-5-5', name: 'Claude Opus 5.5', meta: { tags, max_context_tokens: 256000 } }]
@@ -63,6 +72,40 @@ describe('managed connection models', () => {
 		expect(mergeManagedConnectionModels([{ id: 'native', name: 'New Name' }], [managed])).toEqual([
 			{ ...managed, name: 'New Name' }
 		]);
+	});
+
+	it('lets one saved record own only one connection row', () => {
+		const saved = { id: 'Research', name: 'Research', meta: { catalogModelId: 'native' } };
+		const result = mergeManagedConnectionModels(
+			[
+				{ id: 'native', name: 'Primary', catalogModelId: 'native' },
+				{ id: 'native-mirror', name: 'Mirror', catalogModelId: 'native' }
+			],
+			[saved]
+		);
+		expect(result.map((model) => model.id)).toEqual(['Research', 'native-mirror']);
+	});
+
+	it('lets an exact ID claim its record before an alias row seen earlier', () => {
+		const result = mergeManagedConnectionModels(
+			[
+				{ id: 'alias-row', name: 'native' },
+				{ id: 'native', name: 'Native' }
+			],
+			[{ id: 'native', name: 'Saved Native' }]
+		);
+		expect(result.map((model) => model.id)).toEqual(['alias-row', 'native']);
+	});
+
+	it('lists a model ID once when two connections expose it', () => {
+		const result = mergeManagedConnectionModels(
+			[
+				{ id: 'native', name: 'First', urlIdx: 0 },
+				{ id: 'native', name: 'Second', urlIdx: 1 }
+			],
+			[]
+		);
+		expect(result).toEqual([{ id: 'native', name: 'First', urlIdx: 0, is_active: true }]);
 	});
 
 	it('does not match an unrelated model by a shared name prefix', () => {

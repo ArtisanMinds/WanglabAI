@@ -4,13 +4,31 @@ import aiohttp
 
 from open_webui.config import WEBUI_FAVICON_URL
 from open_webui.env import AIOHTTP_CLIENT_TIMEOUT, VERSION
+from open_webui.utils.validate import assert_public_http_url
 
 log = logging.getLogger(__name__)
 
 
-async def post_webhook(name: str, url: str, message: str, event_data: dict) -> bool:
+async def post_webhook(
+    name: str,
+    url: str,
+    message: str,
+    event_data: dict,
+    *,
+    allow_private: bool = False,
+) -> bool:
+    """POST a notification to ``url``.
+
+    User-supplied webhook URLs (notification settings) must resolve to public
+    addresses and are not redirected, so a user cannot make the server POST
+    into the internal network (OpenWebUI 02b2a391e).  ``allow_private`` is
+    only for the administrator-configured ``WEBHOOK_URL``, which may target an
+    internal service by design.
+    """
     try:
         log.debug(f"post_webhook: {url}, {message}, {event_data}")
+        if not allow_private:
+            await assert_public_http_url(url)
         payload = {}
 
         # Slack and Google Chat Webhooks
@@ -57,7 +75,9 @@ async def post_webhook(name: str, url: str, message: str, event_data: dict) -> b
         async with aiohttp.ClientSession(
             trust_env=True, timeout=aiohttp.ClientTimeout(total=AIOHTTP_CLIENT_TIMEOUT)
         ) as session:
-            async with session.post(url, json=payload) as r:
+            async with session.post(
+                url, json=payload, allow_redirects=allow_private
+            ) as r:
                 r_text = await r.text()
                 r.raise_for_status()
                 log.debug(f"r.text: {r_text}")

@@ -46,10 +46,7 @@ from open_webui.utils.agent_runtime import (
     protocol_for_model,
     is_image_model,
 )
-from open_webui.utils.agent_terminal import (
-    ensure_agent_terminal_policy,
-    resolve_agent_runtime_route,
-)
+from open_webui.utils.agent_terminal import ensure_agent_runtime
 from open_webui.utils.agent_workspace import (
     AGENT_WORKSPACE_ROOT,
     agent_terminal_base_url,
@@ -79,6 +76,24 @@ _HARNESS_PROVIDER_PREFIX = "wanglab-run-"
 _HARNESS_FLASH_PROVIDER_SUFFIX = "-flash"
 _HARNESS_FLASH_MODEL_ID = "deepseek-flash"
 _HARNESS_FLASH_CATALOG_IDS = frozenset({"deepseek-flash", "deepseek-v4-flash"})
+SUBAGENT_MODEL_CHOICES = ("deepseek-flash", "gpt-6.1-sol", "claude-sonnet-5-5")
+# Thinking levels the DSH pi-ai catalog offers for each child choice. A saved
+# level outside this set (or the deployment override) is ignored, not sent.
+_SUBAGENT_CHOICE_EFFORTS = {
+    "deepseek-flash": ("low", "high", "max"),
+    "gpt-6.1-sol": ("low", "medium", "high", "xhigh", "max"),
+    "claude-sonnet-5-5": ("low", "medium", "high", "xhigh", "max"),
+}
+_SUBAGENT_CHOICE_PROVIDERS = {
+    "deepseek-flash": "deepseek",
+    "gpt-6.1-sol": "openai",
+    "claude-sonnet-5-5": "anthropic",
+}
+_HARNESS_CHILD_PROVIDER_SUFFIXES = {
+    "deepseek-flash": _HARNESS_FLASH_PROVIDER_SUFFIX,
+    "gpt-6.1-sol": "-gpt-6.1-sol",
+    "claude-sonnet-5-5": "-claude-sonnet-5-5",
+}
 _HARNESS_CREDENTIAL_PREFIX = "WANGLAB_MODEL_"
 _HARNESS_SEARCH_CREDENTIAL_PREFIX = "WANGLAB_SEARCH_"
 _EMIT_INTERVAL_SECONDS = 0.04
@@ -344,12 +359,20 @@ def harness_flash_provider_name(run_id: str) -> str:
     return f"{_HARNESS_PROVIDER_PREFIX}{run_id}{_HARNESS_FLASH_PROVIDER_SUFFIX}"
 
 
+def harness_child_provider_name(run_id: str, choice: str) -> str:
+    """Name one protocol-specific child route owned by the signed parent run."""
+
+    return f"{_HARNESS_PROVIDER_PREFIX}{run_id}{_HARNESS_CHILD_PROVIDER_SUFFIXES[choice]}"
+
+
 def harness_provider_run_id(provider: str) -> Optional[str]:
     if not provider.startswith(_HARNESS_PROVIDER_PREFIX):
         return None
     run_id = provider[len(_HARNESS_PROVIDER_PREFIX) :]
-    if run_id.endswith(_HARNESS_FLASH_PROVIDER_SUFFIX):
-        run_id = run_id[: -len(_HARNESS_FLASH_PROVIDER_SUFFIX)]
+    for suffix in _HARNESS_CHILD_PROVIDER_SUFFIXES.values():
+        if run_id.endswith(suffix):
+            run_id = run_id[: -len(suffix)]
+            break
     return run_id or None
 
 
@@ -361,32 +384,95 @@ def authorized_flash_child_model(request: Request, user) -> Optional[tuple[str, 
     a run its auxiliary model; relay admission repeats this lookup per call.
     """
 
+    return authorized_subagent_child_model(request, user, "deepseek-flash")
+
+
+def _authorized_child_route(authorized: dict[str, dict], choice: str) -> Optional[tuple[str, dict]]:
+    expected = {
+        "deepseek-flash": ("deepseek", "openai-completions"),
+        "gpt-6.1-sol": ("openai", "openai-responses"),
+        "claude-sonnet-5-5": ("anthropic", "anthropic-messages"),
+    }.get(choice)
+    if expected is None:
+        return None
+    catalog_ids = _HARNESS_FLASH_CATALOG_IDS if choice == "deepseek-flash" else {choice}
+    candidates = []
+    for model_id, model in authorized.items():
+        if _catalog_model_id(model, model_id) not in catalog_ids or _catalog_provider_for_model(model) != expected[0]:
+            continue
+        try:
+            if protocol_for_model(model) == expected[1]:
+                candidates.append((model_id, model))
+        except (UnsupportedModelProtocol, ValueError):
+            continue
+    return min(candidates, key=lambda item: (
+        item[0] != choice, _catalog_model_id(item[1], item[0]) != choice, item[0],
+    )) if candidates else None
+
+
+def authorized_subagent_child_model(request: Request, user, choice: str) -> Optional[tuple[str, dict]]:
+    """Resolve an allowed child model through the account's live directory."""
+    from open_webui.routers.dsh_web import _authorized_model_catalog
+
+    return _authorized_child_route(_authorized_model_catalog(request, user, include_images=False), choice)
+
+
+def authorized_subagent_child_models(request: Request, user) -> list[tuple[str, str, dict]]:
+    """Grant only the three supported child choices present in the live directory."""
     from open_webui.routers.dsh_web import _authorized_model_catalog
 
     authorized = _authorized_model_catalog(request, user, include_images=False)
-    candidates = []
-    for model_id, model in authorized.items():
-        if _catalog_provider_for_model(model) != "deepseek":
-            continue
-        catalog_id = _catalog_model_id(model, model_id)
-        if catalog_id not in _HARNESS_FLASH_CATALOG_IDS:
-            continue
-        try:
-            if protocol_for_model(model) != "openai-completions":
-                continue
-        except (UnsupportedModelProtocol, ValueError):
-            continue
-        candidates.append((model_id, model))
-    if not candidates:
-        return None
-    return min(
-        candidates,
-        key=lambda item: (
-            item[0] != _HARNESS_FLASH_MODEL_ID,
-            _catalog_model_id(item[1], item[0]) != _HARNESS_FLASH_MODEL_ID,
-            item[0],
-        ),
-    )
+    return [
+        (choice, route[0], route[1])
+        for choice in SUBAGENT_MODEL_CHOICES
+        if (route := _authorized_child_route(authorized, choice)) is not None
+    ]
+
+
+def subagent_choice_efforts(choice: str) -> tuple[str, ...]:
+    """Return the thinking levels a user may save for one child choice."""
+
+    configured = model_reasoning_efforts(_SUBAGENT_CHOICE_PROVIDERS.get(choice), choice)
+    if isinstance(configured, dict):
+        return tuple(level for level in configured if level != "off")
+    if configured is False:
+        return ()
+    return _SUBAGENT_CHOICE_EFFORTS.get(choice, ())
+
+
+def user_subagent_preference(user) -> tuple[Optional[str], Optional[str]]:
+    """Read one account's saved child model and thinking level.
+
+    Unknown choices and levels the choice does not offer read as unset, so a
+    catalog change falls back to the default route instead of failing a run.
+    """
+
+    settings = getattr(user, "settings", None)
+    if hasattr(settings, "model_dump"):
+        settings = settings.model_dump()
+    saved = _as_dict(_as_dict(_as_dict(settings).get("wangh")).get("subagent_model"))
+    choice = saved.get("model") if saved.get("model") in SUBAGENT_MODEL_CHOICES else None
+    effort = saved.get("reasoning_effort")
+    if choice is None or effort not in subagent_choice_efforts(choice):
+        effort = None
+    return choice, effort
+
+
+def order_subagent_routes(
+    routes: list[dict[str, str]], user
+) -> list[dict[str, str]]:
+    """Put the account's saved, still-authorized child route first.
+
+    DSH uses the first route as the default child model; the main model may
+    still select any other granted route per delegation.
+    """
+
+    choice, effort = user_subagent_preference(user)
+    preferred = next((route for route in routes if route["model"] == choice), None)
+    if preferred is None:
+        return [dict(route) for route in routes]
+    first = {**preferred, **({"reasoningEffort": effort} if effort else {})}
+    return [first, *(dict(route) for route in routes if route is not preferred)]
 
 
 def harness_credential_ref(run_id: str, model_id: str, protocol: str) -> str:
@@ -1499,6 +1585,17 @@ def _dsh_profile_overrides(
     )
     if efforts is not None:
         model_fields["reasoningEfforts"] = efforts
+        provider = _catalog_provider_for_model(model)
+        native_id = _catalog_model_id(model, str(model.get("id") or ""))
+        if (provider, native_id) in {
+            ("moonshotai", "kimi-k3"), ("moonshotai", "kimi-k3.1-pro"),
+            (None, "kimi-k3.1-pro"), ("zai", "glm-5.3"), ("zai", "glm-5.3-flash"),
+        } and protocol_for_model(model) == "openai-completions":
+            compat = model_fields.setdefault("compat", {})
+            compat.setdefault("supportsReasoningEffort", True)
+            if provider != "zai":
+                compat.setdefault("thinkingFormat", "openai")
+                compat.setdefault("requiresReasoningContentOnAssistantMessages", True)
     if is_image_model(model):
         from open_webui.utils.image_generation import IMAGE_RELAY_TIMEOUT_MS
 
@@ -1929,10 +2026,10 @@ async def _unset_harness_run_relay_resources(
                                 ),
                             ],
                         },
-                        {
-                            "op": "unset",
-                            "path": ["providers", harness_flash_provider_name(run.id)],
-                        },
+                        *[
+                            {"op": "unset", "path": ["providers", harness_child_provider_name(run.id, choice)]}
+                            for choice in SUBAGENT_MODEL_CHOICES
+                        ],
                     ],
                     "expectedRevision": namespace.get("revision"),
                 },
@@ -2023,15 +2120,10 @@ async def cleanup_harness_run_relay_resources(*, request: Request, run_id: str) 
             raise HarnessRuntimeError(str(error)) from error
     else:
         connection = connection_for_run(request, user, run)
-        direct_route = await resolve_agent_runtime_route(
+        direct_route = await ensure_agent_runtime(
             connection,
             user_id=user.id,
             context_id=_terminal_context_for_run(run),
-            policy_id=str(
-                _as_dict(connection.get("config")).get("agent_policy_id")
-                or AGENT_TERMINAL_POLICY_ID
-                or "default"
-            ),
         )
         if direct_route is not None:
             base_url, route_key = direct_route
@@ -2700,53 +2792,59 @@ class HarnessRunExecutor:
         # no WangH default is synthesized for these fields.
         profile.update(dsh_route_overrides)
 
-        flash_route = authorized_flash_child_model(self.request, self.user)
-        flash_profile: dict[str, Any] | None = None
-        if flash_route is not None:
-            flash_id, flash_model = flash_route
-            flash_run = self.run.model_copy(update={
-                "model_id": flash_id,
-                "protocol": protocol_for_model(flash_model),
-            })
-            flash_search_token = create_token(data={
-                "id": self.user.id,
-                "harness_relay": True,
-                "agent_run_id": self.run.id,
-                **harness_search_route_claims(flash_run, flash_model),
-                "search_model_id": _HARNESS_FLASH_MODEL_ID,
-                "search_child_model_id": flash_id,
-            })
-            await set_credential(
-                harness_search_credential_ref(f"{self.run.id}{_HARNESS_FLASH_PROVIDER_SUFFIX}"),
-                "flash-search",
-                flash_search_token,
+        child_profiles: dict[str, dict[str, Any]] = {}
+        child_bindings: list[dict[str, str]] = []
+        for choice, child_id, child_model in authorized_subagent_child_models(
+            self.request, reading_user
+        ):
+            child_provider = harness_child_provider_name(self.run.id, choice)
+            child_protocol = protocol_for_model(child_model)
+            child_catalog_provider = _catalog_provider_for_model(child_model)
+            if choice == _HARNESS_FLASH_MODEL_ID:
+                # Keep hosted search on the existing signed Flash route.
+                child_run = self.run.model_copy(update={
+                    "model_id": child_id,
+                    "protocol": child_protocol,
+                })
+                child_search_token = create_token(data={
+                    "id": self.user.id,
+                    "harness_relay": True,
+                    "agent_run_id": self.run.id,
+                    **harness_search_route_claims(child_run, child_model),
+                    "search_model_id": choice,
+                    "search_child_model_id": child_id,
+                })
+                await set_credential(
+                    harness_search_credential_ref(f"{self.run.id}{_HARNESS_FLASH_PROVIDER_SUFFIX}"),
+                    "flash-search",
+                    child_search_token,
+                )
+            child_catalog_id = _catalog_model_id(child_model, child_id)
+            child_input = _declared_input_modalities(child_model)
+            child_route_overrides, child_model_overrides = _dsh_profile_overrides(
+                child_model, user=reading_user
             )
-            flash_catalog_id = _catalog_model_id(flash_model, flash_id)
-            flash_input = _declared_input_modalities(flash_model)
-            flash_route_overrides, flash_model_overrides = _dsh_profile_overrides(
-                flash_model, user=reading_user
-            )
-            flash_entry: dict[str, Any] = {
-                "id": _HARNESS_FLASH_MODEL_ID,
-                "name": str(flash_model.get("name") or flash_id),
-                "catalogModelId": flash_catalog_id,
-                "requestModelId": flash_catalog_id,
-                **({"input": flash_input} if flash_input is not None else {}),
+            child_entry: dict[str, Any] = {
+                "id": choice,
+                "name": str(child_model.get("name") or child_id),
+                "catalogModelId": child_catalog_id,
+                "requestModelId": child_catalog_id,
+                **({"input": child_input} if child_input is not None else {}),
                 **(
-                    {"contextWindow": _model_context_window(flash_id, flash_model)}
-                    if _has_explicit_context_window(flash_model)
+                    {"contextWindow": _model_context_window(child_id, child_model)}
+                    if _has_explicit_context_window(child_model)
                     else {}
                 ),
-                **flash_model_overrides,
+                **child_model_overrides,
             }
-            flash_upstream_identity = _model_upstream_route_identity(
-                self.request, flash_model, flash_id, flash_catalog_id
+            child_upstream_identity = _model_upstream_route_identity(
+                self.request, child_model, child_id, child_catalog_id
             )
-            flash_profile = {
-                **flash_route_overrides,
-                "displayName": f"Wanglab Gateway: {flash_entry['name']}",
-                "api": "openai-completions",
-                "catalogProvider": "deepseek",
+            child_profile = {
+                **child_route_overrides,
+                "displayName": f"Wanglab Gateway: {child_entry['name']}",
+                "api": child_protocol,
+                "catalogProvider": child_catalog_provider,
                 "baseURL": (
                     f"{AGENT_HARNESS_PUBLIC_GATEWAY_URL.rstrip('/')}"
                     "/api/v1/wanglab/agents/relay"
@@ -2754,21 +2852,23 @@ class HarnessRunExecutor:
                 "apiKeyEnv": self.credential_ref,
                 "replayIdentity": harness_replay_identity(
                     self.run.session_id,
-                    "openai-completions",
-                    flash_id,
-                    "deepseek",
-                    flash_catalog_id,
-                    flash_upstream_identity,
+                    child_protocol,
+                    child_id,
+                    child_catalog_provider,
+                    child_catalog_id,
+                    child_upstream_identity,
                 ),
-                "models": [flash_entry],
+                "models": [child_entry],
                 "headers": {
                     "X-Wanglab-Agent-Run-Id": self.run.id,
-                    "X-Wanglab-Child-Model-Id": flash_id,
+                    "X-Wanglab-Child-Model-Id": child_id,
                 },
             }
-            flash_retention = _cache_retention_setting(flash_model)
-            if flash_retention is not None:
-                flash_profile["cacheRetention"] = flash_retention
+            child_retention = _cache_retention_setting(child_model)
+            if child_retention is not None:
+                child_profile["cacheRetention"] = child_retention
+            child_profiles[child_provider] = child_profile
+            child_bindings.append({"provider": child_provider, "model": choice})
 
         async def write_model_settings() -> None:
             for attempt in range(5):
@@ -2784,15 +2884,15 @@ class HarnessRunExecutor:
                                     "path": ["providers", self.provider],
                                     "value": profile,
                                 },
-                                {
-                                    "op": "set" if flash_profile is not None else "unset",
-                                    "path": ["providers", harness_flash_provider_name(self.run.id)],
-                                    **(
-                                        {"value": flash_profile}
-                                        if flash_profile is not None
-                                        else {}
-                                    ),
-                                },
+                                *[
+                                    {
+                                        "op": "set" if provider in child_profiles else "unset",
+                                        "path": ["providers", provider],
+                                        **({"value": child_profiles[provider]} if provider in child_profiles else {}),
+                                    }
+                                    for choice in SUBAGENT_MODEL_CHOICES
+                                    for provider in [harness_child_provider_name(self.run.id, choice)]
+                                ],
                             ],
                             "expectedRevision": namespace.get("revision"),
                         },
@@ -2828,6 +2928,7 @@ class HarnessRunExecutor:
             "owner": self.run.id,
             "selection": selected,
         }
+        binding["subagentModels"] = order_subagent_routes(child_bindings, reading_user)
         if is_image_model(self.model):
             binding["tools"] = []
             binding["includeRuntimeContext"] = False
@@ -4761,12 +4862,14 @@ class HarnessRunExecutor:
                             "type": "chat:active",
                             "data": {"active": True, "updated_at": accepted_at},
                         })
+                from open_webui.utils.user_memory.service import strip_for_title  # user-memory hook
+
                 _schedule_openwebui_title_task(
                     self.request,
                     self.user,
                     run=self.run,
                     model_id=self.run.model_id,
-                    messages=[{"role": "user", "content": self.prompt.text}],
+                    messages=[{"role": "user", "content": strip_for_title(self.prompt.text)}],  # user-memory hook
                     event_emitter=get_event_emitter(self.metadata, update_db=False),
                 )
             if not self.turn_finished:
@@ -4788,6 +4891,12 @@ class HarnessRunExecutor:
                     self._response_finish_reason() if reason == "completed" else reason
                 ),
             )
+            if self.metadata.get("dsh_native") is True and not is_image_model(self.model):
+                from open_webui.utils.user_memory.service import schedule_turn_memory  # user-memory hook
+
+                schedule_turn_memory(  # user-memory hook: background, never raises
+                    self.request, self.user, run_id=self.run.id, chat_id=self.run.chat_id,
+                    request_id=self.prompt_rpc_id, question=self.prompt.text, answer=self.response_content)
             if not is_image_model(self.model):
                 try:
                     await self._refresh_subagent_catalog()
@@ -4864,16 +4973,10 @@ async def execute_harness_run(
         except HarnessPoolConfigurationError as error:
             raise HarnessRuntimeError(str(error)) from error
     else:
-        await ensure_agent_terminal_policy(connection)
-        direct_route = await resolve_agent_runtime_route(
+        direct_route = await ensure_agent_runtime(
             connection,
             user_id=user.id,
             context_id=_terminal_context_for_run(run),
-            policy_id=str(
-                _as_dict(connection.get("config")).get("agent_policy_id")
-                or AGENT_TERMINAL_POLICY_ID
-                or "default"
-            ),
         )
         if direct_route is not None:
             base_url, route_key = direct_route
@@ -4974,16 +5077,10 @@ async def respond_harness_interaction(
         except HarnessPoolConfigurationError as error:
             raise HarnessRuntimeError(str(error)) from error
     else:
-        await ensure_agent_terminal_policy(connection)
-        direct_route = await resolve_agent_runtime_route(
+        direct_route = await ensure_agent_runtime(
             connection,
             user_id=user.id,
             context_id=_terminal_context_for_run(run),
-            policy_id=str(
-                _as_dict(connection.get("config")).get("agent_policy_id")
-                or AGENT_TERMINAL_POLICY_ID
-                or "default"
-            ),
         )
         if direct_route is not None:
             base_url, route_key = direct_route

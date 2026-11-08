@@ -2,7 +2,7 @@ import time
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
-from typing import Optional
+from typing import Literal, Optional
 from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -11,6 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from open_webui.constants import ERROR_MESSAGES
 from open_webui.models.credits import Credits, SetCreditForm, SetCreditFormDetail
 from open_webui.models.subscriptions import (
+    ResetCards,
     SubscriptionEventModel,
     SubscriptionEvents,
     UserSubscription,
@@ -21,12 +22,21 @@ from open_webui.models.users import Users
 from open_webui.models.users import User as UserTable
 from open_webui.internal.db import get_db
 from open_webui.utils.auth import get_admin_user, get_verified_user
+from open_webui.utils.subscription_balance_worker import (
+    ensure_period_claimed,
+    grant_period_reset_cards,
+    reset_cards_expire_at,
+    set_reset_card_policy,
+)
+from open_webui.utils.user_tags import MAX_USER_TAG_LENGTH, find_users_with_tag, normalize_user_tag
 from open_webui.utils.subscription_schedule import (
     DEFAULT_SUBSCRIPTION_RESET_CREDIT,
     DEFAULT_TRIAL_RESET_CREDIT,
     DEFAULT_SUBSCRIPTION_RESET_INTERVAL_DAYS,
     DEFAULT_TRIAL_RESET_INTERVAL_DAYS,
     DEFAULT_TRIAL_DAYS,
+    compute_end_date_schedule,
+    end_date_to_epoch,
     get_balance_reset_info,
     get_default_reset_credit_for_plan,
     get_default_reset_interval_for_plan,
@@ -37,6 +47,11 @@ import sqlalchemy as sa
 router = APIRouter()
 PAGE_ITEM_COUNT = 30
 SECONDS_PER_DAY = 86400
+MAX_RESET_CARDS_PER_PERIOD = 100
+MAX_RESET_CARD_GRANT = 1000
+# Latest end date the admin "set end date" option accepts (the UI's 永久).
+MAX_SUBSCRIPTION_END_DATE = "2099-12-31"
+USER_TAG_PREVIEW_LIMIT = 200
 
 
 def _dump_model(obj: Optional[BaseModel]) -> Optional[dict]:
@@ -159,9 +174,50 @@ def _maybe_apply_subscription_initial_balance(
     )
 
 
+def _reset_card_summary(user_id: Optional[str], sub: Optional[UserSubscriptionModel], now: int) -> dict:
+    """Cards usable now and when they all expire (the current period end).
+
+    Without an active subscription cards cannot be used, so they count as 0.
+    """
+    if not user_id or not sub or not (now < sub.ends_at):
+        return {"count": 0, "expires_at": None}
+    count = ResetCards.get(user_id)
+    expires_at = reset_cards_expire_at(sub, get_balance_reset_info(sub, now)) if count > 0 else None
+    return {"count": count, "expires_at": expires_at}
+
+
+def _apply_reset_card_policy(
+    user_id: str,
+    previous: Optional[UserSubscriptionModel],
+    now: int,
+    *,
+    new_period: bool,
+    admin_id: Optional[str],
+) -> None:
+    """Set the card counter for a new period after a subscription write.
+
+    A new period (creation, renewal, plan change, reset mode) claims its
+    period now, keyed by the period start the balance helper used, and sets
+    the counter to ``reset_cards_per_period`` (replacing what was left). A
+    count edit inside the running period is used from the next period start.
+    Neither path changes the subscription cycle.
+    """
+    if not new_period:
+        return
+    sub = UserSubscriptions.get_subscription_by_user_id(user_id=user_id)
+    if not sub or not (now < sub.ends_at):
+        return
+    info = get_balance_reset_info(sub, now)
+    if int((info or {}).get("period_start_at") or 0) <= 0:
+        return
+    grant_period_reset_cards(sub, info, now, admin_id=admin_id, source="subscription_applied")
+
+
 def _compute_status(
-    sub: Optional[UserSubscriptionModel], now: int, lang: str
+    sub: Optional[UserSubscriptionModel], now: int, lang: str, user_id: Optional[str] = None
 ) -> dict:
+    cards = _reset_card_summary(user_id or (sub.user_id if sub else None), sub, now)
+    card_fields = {"reset_cards": cards["count"], "reset_cards_expires_at": cards["expires_at"]}
     if not sub:
         return {
             "timezone": "Asia/Shanghai",
@@ -173,6 +229,7 @@ def _compute_status(
             "message": _t(lang, "未开通订阅。", "No active subscription."),
             "subscription": None,
             "balance_reset": None,
+            **card_fields,
         }
 
     active = now < sub.ends_at
@@ -215,6 +272,7 @@ def _compute_status(
         "message": message,
         "subscription": sub,
         "balance_reset": balance_reset,
+        **card_fields,
     }
 
 
@@ -230,6 +288,8 @@ class SubscriptionStatusResponse(BaseModel):
     message: str
     subscription: Optional[UserSubscriptionModel] = None
     balance_reset: Optional[dict] = None
+    reset_cards: int = 0
+    reset_cards_expires_at: Optional[int] = None
 
 
 class UpsertSubscriptionForm(BaseModel):
@@ -240,6 +300,9 @@ class UpsertSubscriptionForm(BaseModel):
     balance_reset_interval_days: Optional[int] = Field(default=None, ge=0)
     balance_reset_credit: Optional[Decimal] = Field(default=None, ge=0)
     balance_reset_mode: Optional[str] = Field(default="reset_to")
+    reset_cards_per_period: Optional[int] = Field(
+        default=None, ge=0, le=MAX_RESET_CARDS_PER_PERIOD
+    )
     note: Optional[str] = None
 
 
@@ -252,10 +315,23 @@ class ExtendSubscriptionForm(BaseModel):
     balance_reset_credit: Optional[Decimal] = Field(default=None, ge=0)
     balance_reset_mode: Optional[str] = None
     upgrade_mode: Optional[str] = None
+    reset_cards_per_period: Optional[int] = Field(
+        default=None, ge=0, le=MAX_RESET_CARDS_PER_PERIOD
+    )
+    # Set the end date instead of adding time (exclusive with months/days).
+    ends_on: Optional[str] = Field(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$")
     note: Optional[str] = None
 
     @model_validator(mode="after")
     def _validate_duration(self):
+        if self.ends_on is not None:
+            if self.months or self.days:
+                raise ValueError("ends_on cannot be combined with months or days")
+            try:
+                datetime.strptime(self.ends_on, "%Y-%m-%d")
+            except ValueError:
+                raise ValueError("ends_on must be a valid YYYY-MM-DD date")
+            return self
         if not self.months and not self.days:
             raise ValueError("months or days must be specified")
         return self
@@ -477,11 +553,169 @@ def get_subscription_statistics(
     }
 
 
+############################
+# Batch by 分组 (user.user_tags; not permission groups)
+############################
+
+
+class UserTagForm(BaseModel):
+    tag: str = Field(min_length=1, max_length=MAX_USER_TAG_LENGTH)
+
+
+class UserTagGrantForm(UserTagForm):
+    count: int = Field(ge=1, le=MAX_RESET_CARD_GRANT)
+    note: Optional[str] = Field(default=None, max_length=500)
+    expected_users: Optional[int] = Field(default=None, ge=0)
+
+
+class UserTagPolicyForm(UserTagForm):
+    reset_cards_per_period: int = Field(ge=0, le=MAX_RESET_CARDS_PER_PERIOD)
+    expected_users: Optional[int] = Field(default=None, ge=0)
+
+
+def _tag_members(tag: str) -> list:
+    tag = normalize_user_tag(tag)
+    if not tag:
+        raise HTTPException(status_code=400, detail="tag is required")
+    with get_db() as db:
+        return find_users_with_tag(db, tag)
+
+
+def _check_expected(expected: Optional[int], actual: int, lang: str) -> None:
+    if expected is not None and expected != actual:
+        raise HTTPException(
+            status_code=409,
+            detail=_t(
+                lang,
+                f"分组成员已变化（预览 {expected} 人，现在 {actual} 人），请重新预览。",
+                f"The group changed (previewed {expected}, now {actual}); preview again.",
+            ),
+        )
+
+
+def _subscriptions_by_user(user_ids: list[str], now: int) -> dict[str, UserSubscription]:
+    if not user_ids:
+        return {}
+    with get_db() as db:
+        return {
+            row.user_id: row
+            for row in db.query(UserSubscription).filter(UserSubscription.user_id.in_(user_ids)).all()
+        }
+
+
+def _user_brief(row) -> dict:
+    return {"id": row.id, "name": row.name or "", "email": row.email or ""}
+
+
+@router.post("/admin/user-tags/preview")
+def preview_user_tag(form_data: UserTagForm, _=Depends(get_admin_user)):
+    """Users whose 分组 equals ``tag`` exactly, with their subscription state.
+
+    ``skipped_users`` lists members without an active subscription; a card
+    grant skips them because cards only live inside an active period.
+    """
+    now = _epoch_now()
+    members = _tag_members(form_data.tag)
+    subs = _subscriptions_by_user([row.id for row in members], now)
+    users = []
+    for row in members[:USER_TAG_PREVIEW_LIMIT]:
+        sub = subs.get(row.id)
+        users.append({
+            **_user_brief(row),
+            "subscription_status": (
+                "none" if sub is None else ("active" if now < int(sub.ends_at) else "expired")
+            ),
+            "reset_cards_per_period": int(sub.reset_cards_per_period or 0) if sub else None,
+        })
+    active = sum(1 for sub in subs.values() if now < int(sub.ends_at))
+    skipped = [
+        _user_brief(row) for row in members
+        if row.id not in subs or not (now < int(subs[row.id].ends_at))
+    ]
+    return {
+        "tag": normalize_user_tag(form_data.tag),
+        "count": len(members),
+        "subscribed_count": len(subs),
+        "active_count": active,
+        "users": users,
+        "skipped_users": skipped[:USER_TAG_PREVIEW_LIMIT],
+        "skipped_count": len(skipped),
+        "truncated": len(members) > USER_TAG_PREVIEW_LIMIT,
+    }
+
+
+@router.post("/admin/user-tags/reset-cards")
+def grant_reset_cards_by_user_tag(
+    request: Request, form_data: UserTagGrantForm, admin=Depends(get_admin_user)
+):
+    """Add ``count`` cards to every member of a 分组 with an active subscription.
+
+    The cards expire with each member's current period. Members without an
+    active subscription are skipped and listed.
+    """
+    lang = _get_lang_from_request(request)
+    now = _epoch_now()
+    members = _tag_members(form_data.tag)
+    _check_expected(form_data.expected_users, len(members), lang)
+    tag = normalize_user_tag(form_data.tag)
+    admin_id = getattr(admin, "id", None)
+    subs = {
+        row.id: UserSubscriptions.get_subscription_by_user_id(user_id=row.id) for row in members
+    }
+    eligible = [row for row in members if subs[row.id] and now < subs[row.id].ends_at]
+    skipped = [_user_brief(row) for row in members if row not in eligible]
+    for row in eligible:
+        ensure_period_claimed(subs[row.id], now)
+    totals = ResetCards.add([row.id for row in eligible], form_data.count)
+    for row in eligible:
+        _record_card_grant(
+            row.id, subs[row.id], form_data.count, totals.get(row.id, 0), now,
+            admin_id=admin_id, note=form_data.note, extra={"user_tag": tag},
+        )
+    return {
+        "tag": tag,
+        "count": form_data.count,
+        "granted_users": len(eligible),
+        "skipped_users": skipped,
+        "skipped_count": len(skipped),
+    }
+
+
+@router.post("/admin/user-tags/reset-cards/policy")
+def set_reset_card_policy_by_user_tag(
+    request: Request, form_data: UserTagPolicyForm, admin=Depends(get_admin_user)
+):
+    """Set ``reset_cards_per_period`` on every subscription in a 分组 (next period on)."""
+    lang = _get_lang_from_request(request)
+    now = _epoch_now()
+    members = _tag_members(form_data.tag)
+    _check_expected(form_data.expected_users, len(members), lang)
+    admin_id = getattr(admin, "id", None)
+    tag = normalize_user_tag(form_data.tag)
+    subscribed = updated = 0
+    for row in members:
+        sub = UserSubscriptions.get_subscription_by_user_id(user_id=row.id)
+        if not sub:
+            continue
+        subscribed += 1
+        if set_reset_card_policy(
+            sub, form_data.reset_cards_per_period, now, admin_id=admin_id, note=f"分组: {tag}"
+        ):
+            updated += 1
+    return {
+        "tag": tag,
+        "reset_cards_per_period": form_data.reset_cards_per_period,
+        "matched_users": len(members),
+        "subscribed_users": subscribed,
+        "updated_users": updated,
+    }
+
+
 @router.get("/me", response_model=SubscriptionStatusResponse)
 async def get_my_subscription_status(request: Request, user=Depends(get_verified_user)):
     now = _epoch_now()
     sub = UserSubscriptions.get_subscription_by_user_id(user_id=user.id)
-    return _compute_status(sub, now, _get_lang_from_request(request))
+    return _compute_status(sub, now, _get_lang_from_request(request), user_id=user.id)
 
 
 @router.get("/me/events", response_model=list[SubscriptionEventModel])
@@ -491,13 +725,264 @@ async def list_my_subscription_events(
     return SubscriptionEvents.list_events_by_user_id(user.id, limit=limit, offset=offset)
 
 
+############################
+# Reset cards
+############################
+
+
+@router.post("/me/reset-card/use", response_model=SubscriptionStatusResponse)
+def use_my_reset_card(request: Request, user=Depends(get_verified_user)):
+    """Spend one reset card: balance -> full current-period quota.
+
+    Only the amount changes. Anchor, period start, next reset and
+    ``balance_reset_last_at`` stay as they are, so the scheduled automatic
+    reset still happens on time.
+    """
+    lang = _get_lang_from_request(request)
+    now = _epoch_now()
+    sub = UserSubscriptions.get_subscription_by_user_id(user_id=user.id)
+    if not sub or not (now < sub.ends_at):
+        raise HTTPException(
+            status_code=400,
+            detail=_t(lang, "订阅未生效，无法使用重置卡。", "Subscription is not active."),
+        )
+    info = get_balance_reset_info(sub, now)
+    quota = Decimal((info or {}).get("reset_credit") or 0)
+    period_start_at = int((info or {}).get("period_start_at") or 0)
+    if not info or quota <= 0 or period_start_at <= 0:
+        raise HTTPException(
+            status_code=400,
+            detail=_t(lang, "本期额度未配置。", "Balance reset policy is not configured."),
+        )
+    last_reset_at = sub.balance_reset_last_at
+    if period_start_at <= now and (last_reset_at is None or int(last_reset_at) < period_start_at):
+        # The scheduled reset for this period is about to run and would
+        # overwrite the restore; let it land first so the card is not wasted.
+        raise HTTPException(
+            status_code=409,
+            detail=_t(
+                lang,
+                "本期自动更新正在进行，请稍后再试。",
+                "This period's automatic update is in progress, please retry shortly.",
+            ),
+        )
+
+    result = ResetCards.use_card(
+        user_id=user.id,
+        quota=quota,
+        detail=SetCreditFormDetail(
+            api_path="",
+            api_params={
+                "reason": "subscription_reset_card",
+                "plan": sub.plan,
+                "reset_credit": str(quota),
+                "period_start_at": period_start_at,
+                "next_reset_at": info.get("next_reset_at"),
+            },
+            desc="subscription: reset card",
+        ),
+    )
+    status = result.get("status")
+    if status == "no_card":
+        raise HTTPException(
+            status_code=400, detail=_t(lang, "没有可用的重置卡。", "No reset card available.")
+        )
+    if status == "full":
+        raise HTTPException(
+            status_code=400,
+            detail=_t(lang, "余额已是本期满额，无需重置。", "Balance is already at the full quota."),
+        )
+    if status != "ok":
+        raise HTTPException(status_code=500, detail="reset card failed")
+
+    SubscriptionEvents.create_event(
+        user_id=user.id,
+        admin_id=None,
+        action="reset_card_used",
+        old={"credit": str(result["credit_before"]), "reset_cards": result["reset_cards_before"]},
+        new={
+            "credit": str(result["credit"]),
+            "reset_cards": result["reset_cards"],
+            "expires_at": reset_cards_expire_at(sub, info),
+            "plan": sub.plan,
+            "period_start_at": period_start_at,
+            "next_reset_at": info.get("next_reset_at"),
+        },
+        note=None,
+    )
+    updated = UserSubscriptions.get_subscription_by_user_id(user_id=user.id) or sub
+    return _compute_status(updated, _epoch_now(), lang, user_id=user.id)
+
+
+def _allowed_model_ids(request: Request, user) -> Optional[list[str]]:
+    """Model ids the user may call, or None when the catalog is unavailable."""
+    try:
+        from open_webui.routers.dsh_web import _authorized_model_catalog
+
+        return list(_authorized_model_catalog(request, user).keys())
+    except Exception:
+        return None
+
+
+def _usage_response(request: Request, target_user, basis: str = "subscription") -> dict:
+    from open_webui.utils.subscription_usage import build_usage_report
+
+    now = _epoch_now()
+    sub = UserSubscriptions.get_subscription_by_user_id(user_id=target_user.id)
+    credit = Credits.get_credit_by_user_id(user_id=target_user.id)
+    balance = Decimal(credit.credit) if credit and credit.credit is not None else Decimal("0")
+    if sub and sub.ends_at <= now:
+        balance = Decimal("0")
+    return build_usage_report(
+        user_id=target_user.id,
+        subscription=sub,
+        balance=balance,
+        reset_cards=_reset_card_summary(target_user.id, sub, now)["count"],
+        now=now,
+        lang=_get_lang_from_request(request),
+        allowed_model_ids=_allowed_model_ids(request, target_user),
+        basis=basis,
+    )
+
+
+@router.get("/me/usage")
+def get_my_subscription_usage(request: Request, basis: Literal["subscription", "calendar_month"] = "subscription", user=Depends(get_verified_user)):
+    return _usage_response(request, user, basis)
+
+
 @router.get("/{user_id}", response_model=SubscriptionStatusResponse)
 async def get_user_subscription_status(
     request: Request, user_id: str, _=Depends(get_admin_user)
 ):
     now = _epoch_now()
     sub = UserSubscriptions.get_subscription_by_user_id(user_id=user_id)
-    return _compute_status(sub, now, _get_lang_from_request(request))
+    return _compute_status(sub, now, _get_lang_from_request(request), user_id=user_id)
+
+
+@router.get("/{user_id}/usage")
+def get_user_subscription_usage(request: Request, user_id: str, _=Depends(get_admin_user)):
+    user = Users.get_user_by_id(user_id)
+    if not user:
+        raise HTTPException(status_code=404, detail=ERROR_MESSAGES.USER_NOT_FOUND)
+    return _usage_response(request, user)
+
+
+class GrantResetCardsForm(BaseModel):
+    count: int = Field(ge=1, le=MAX_RESET_CARD_GRANT)
+    note: Optional[str] = Field(default=None, max_length=500)
+
+
+def _record_card_grant(
+    user_id: str,
+    sub: UserSubscriptionModel,
+    count: int,
+    total: int,
+    now: int,
+    *,
+    admin_id: Optional[str],
+    note: Optional[str],
+    extra: Optional[dict] = None,
+) -> None:
+    SubscriptionEvents.create_event(
+        user_id=user_id,
+        admin_id=admin_id,
+        action="reset_cards_granted",
+        old={"reset_cards": int(total) - int(count)},
+        new={
+            "reset_cards": int(total),
+            "count": int(count),
+            "source": "manual",
+            "expires_at": reset_cards_expire_at(sub, get_balance_reset_info(sub, now)),
+            **(extra or {}),
+        },
+        note=note or None,
+    )
+
+
+@router.post("/{user_id}/reset-cards", response_model=SubscriptionStatusResponse)
+def grant_user_reset_cards(
+    request: Request,
+    user_id: str,
+    form_data: GrantResetCardsForm,
+    admin=Depends(get_admin_user),
+):
+    """Add cards that expire with the user's current period. Balance and cycle unchanged."""
+    if not Users.get_user_by_id(user_id):
+        raise HTTPException(status_code=404, detail=ERROR_MESSAGES.USER_NOT_FOUND)
+    lang = _get_lang_from_request(request)
+    now = _epoch_now()
+    sub = UserSubscriptions.get_subscription_by_user_id(user_id=user_id)
+    if not sub or not (now < sub.ends_at):
+        raise HTTPException(
+            status_code=400,
+            detail=_t(
+                lang,
+                "该用户没有有效订阅，重置卡只能在有效的订阅周期内发放。",
+                "The user has no active subscription; reset cards live inside an active period.",
+            ),
+        )
+    ensure_period_claimed(sub, now)
+    totals = ResetCards.add([user_id], form_data.count)
+    _record_card_grant(
+        user_id, sub, form_data.count, totals.get(user_id, 0), now,
+        admin_id=getattr(admin, "id", None), note=form_data.note,
+    )
+    sub = UserSubscriptions.get_subscription_by_user_id(user_id=user_id) or sub
+    return _compute_status(sub, _epoch_now(), lang, user_id=user_id)
+
+
+class SetResetCardsForm(BaseModel):
+    count: int = Field(ge=0, le=MAX_RESET_CARD_GRANT)
+
+
+@router.post("/{user_id}/reset-cards/set", response_model=SubscriptionStatusResponse)
+def set_user_reset_cards(
+    request: Request,
+    user_id: str,
+    form_data: SetResetCardsForm,
+    admin=Depends(get_admin_user),
+):
+    if not Users.get_user_by_id(user_id):
+        raise HTTPException(status_code=404, detail=ERROR_MESSAGES.USER_NOT_FOUND)
+    now = _epoch_now()
+    lang = _get_lang_from_request(request)
+    sub = UserSubscriptions.get_subscription_by_user_id(user_id=user_id)
+    if not sub or sub.ends_at <= now:
+        raise HTTPException(status_code=400, detail=_t(
+            lang, "该用户没有有效订阅。", "The user has no active subscription.",
+        ))
+    ensure_period_claimed(sub, now)
+    if not ResetCards.set_count(user_id, form_data.count, admin_id=getattr(admin, "id", None), now=_epoch_now()):
+        raise HTTPException(status_code=409, detail=_t(
+            lang, "订阅状态已变更，请刷新后重试。", "The subscription has changed. Refresh and try again.",
+        ))
+    sub = UserSubscriptions.get_subscription_by_user_id(user_id=user_id)
+    return _compute_status(sub, _epoch_now(), lang, user_id=user_id)
+
+
+class ResetCardPolicyForm(BaseModel):
+    reset_cards_per_period: int = Field(ge=0, le=MAX_RESET_CARDS_PER_PERIOD)
+
+
+@router.post("/{user_id}/reset-cards/policy", response_model=SubscriptionStatusResponse)
+def update_user_reset_card_policy(
+    request: Request,
+    user_id: str,
+    form_data: ResetCardPolicyForm,
+    admin=Depends(get_admin_user),
+):
+    """Change the per-period grant; it takes effect at the next period start."""
+    if not Users.get_user_by_id(user_id):
+        raise HTTPException(status_code=404, detail=ERROR_MESSAGES.USER_NOT_FOUND)
+    lang = _get_lang_from_request(request)
+    sub = UserSubscriptions.get_subscription_by_user_id(user_id=user_id)
+    if not sub:
+        raise HTTPException(status_code=400, detail="subscription not found")
+    if set_reset_card_policy(
+        sub, form_data.reset_cards_per_period, _epoch_now(), admin_id=getattr(admin, "id", None)
+    ):
+        sub = UserSubscriptions.get_subscription_by_user_id(user_id=user_id) or sub
+    return _compute_status(sub, _epoch_now(), lang, user_id=user_id)
 
 
 @router.post("/{user_id}", response_model=SubscriptionStatusResponse)
@@ -578,6 +1063,7 @@ async def upsert_subscription(
         balance_reset_time_of_day=None,
         balance_reset_mode="reset_to",
         note=form_data.note,
+        reset_cards_per_period=form_data.reset_cards_per_period,
     )
 
     if is_new_or_renewal:
@@ -587,6 +1073,10 @@ async def upsert_subscription(
             now=_epoch_now(),
             reason="subscription_applied",
         )
+    _apply_reset_card_policy(
+        user_id, existing, _epoch_now(),
+        new_period=is_new_or_renewal, admin_id=getattr(admin, "id", None),
+    )
     sub = UserSubscriptions.get_subscription_by_user_id(user_id=user_id) or sub
 
     SubscriptionEvents.create_event(
@@ -600,6 +1090,176 @@ async def upsert_subscription(
     return _compute_status(sub, _epoch_now(), _get_lang_from_request(request))
 
 
+############################
+# Set end date (re-anchor the schedule backward from the end)
+############################
+
+
+class EndDatePreviewForm(BaseModel):
+    ends_on: str = Field(pattern=r"^\d{4}-\d{2}-\d{2}$")
+    plan: Optional[str] = None
+
+
+def _end_date_plan(existing: Optional[UserSubscriptionModel], plan: Optional[str], now: int) -> str:
+    """The plan an end-date edit keeps; without an active subscription it creates a paid one."""
+    if plan and plan.strip():
+        return plan.strip()
+    if existing and now < existing.ends_at and existing.plan:
+        return existing.plan
+    return "subscription"
+
+
+def _end_date_plan_schedule(
+    existing: Optional[UserSubscriptionModel], ends_on: str, plan: str, now: int, lang: str
+) -> dict:
+    timezone_value = (existing.timezone if existing else None) or "Asia/Shanghai"
+    try:
+        if ends_on > MAX_SUBSCRIPTION_END_DATE:
+            raise ValueError
+        ends_at = end_date_to_epoch(ends_on, timezone_value)
+    except ValueError:
+        raise HTTPException(
+            status_code=400,
+            detail=_t(
+                lang,
+                f"到期日无效（最晚 {MAX_SUBSCRIPTION_END_DATE}）。",
+                f"Invalid end date (latest {MAX_SUBSCRIPTION_END_DATE}).",
+            ),
+        )
+    if ends_at <= now:
+        raise HTTPException(
+            status_code=400,
+            detail=_t(lang, "到期日必须晚于现在。", "The end date must be after now."),
+        )
+    active = bool(existing and now < existing.ends_at)
+    plan_changed = bool(
+        active and (existing.plan or "").strip().lower() != plan.strip().lower()
+    )
+    if active and not plan_changed and existing.balance_reset_interval_days:
+        interval_days = int(existing.balance_reset_interval_days)
+    else:
+        interval_days = get_default_reset_interval_for_plan(plan)
+    schedule = compute_end_date_schedule(ends_at, now, interval_days)
+    return {
+        **schedule,
+        "timezone": timezone_value,
+        "plan": plan,
+        "creates_period": (not active) or plan_changed,
+        "days_from_now": _ceil_div(ends_at - now, SECONDS_PER_DAY),
+        "period_days_left": _ceil_div(schedule["period_end_at"] - now, SECONDS_PER_DAY),
+    }
+
+
+@router.post("/{user_id}/end-date/preview")
+def preview_subscription_end_date(
+    request: Request, user_id: str, form_data: EndDatePreviewForm, _=Depends(get_admin_user)
+):
+    """What setting the end date would do; nothing is written."""
+    if not Users.get_user_by_id(user_id):
+        raise HTTPException(status_code=404, detail=ERROR_MESSAGES.USER_NOT_FOUND)
+    now = _epoch_now()
+    existing = UserSubscriptions.get_subscription_by_user_id(user_id=user_id)
+    plan = _end_date_plan(existing, form_data.plan, now)
+    schedule = _end_date_plan_schedule(
+        existing, form_data.ends_on, plan, now, _get_lang_from_request(request)
+    )
+    return {**schedule, "now": now, "ends_on": form_data.ends_on}
+
+
+def _schedule_snapshot(sub: Optional[UserSubscriptionModel], now: int) -> Optional[dict]:
+    if not sub:
+        return None
+    info = get_balance_reset_info(sub, now) if now < sub.ends_at else None
+    return {
+        "ends_at": int(sub.ends_at),
+        "anchor_at": int(sub.balance_reset_anchor_at or 0) or None,
+        "next_reset_at": (info or {}).get("next_reset_at"),
+        "plan": sub.plan,
+    }
+
+
+def _extend_to_end_date(
+    request: Request, user_id: str, form_data: "ExtendSubscriptionForm", admin
+) -> dict:
+    """Set ``ends_at`` to ``ends_on`` 06:00 and re-anchor the reset schedule.
+
+    For an active subscription with the same plan this is one UPDATE: the
+    end, the anchor (latest boundary at or before now) and both claim
+    markers, so the edit causes neither a balance reset nor a card grant;
+    the balance and the cards are not touched. Without an active
+    subscription (or on a plan change) a new period starts the same way a
+    custom-days extend starts one, on the re-anchored boundaries.
+    """
+    lang = _get_lang_from_request(request)
+    now = _epoch_now()
+    admin_id = getattr(admin, "id", None)
+    existing = UserSubscriptions.get_subscription_by_user_id(user_id=user_id)
+    plan = _end_date_plan(existing, form_data.plan, now)
+    schedule = _end_date_plan_schedule(existing, form_data.ends_on, plan, now, lang)
+    old = _schedule_snapshot(existing, now)
+
+    reset_credit = (
+        form_data.balance_reset_credit
+        if form_data.balance_reset_credit is not None and form_data.balance_reset_credit > 0
+        else None
+    )
+    if not schedule["creates_period"]:
+        sub = UserSubscriptions.set_end_date(
+            user_id,
+            ends_at=schedule["ends_at"],
+            anchor_at=schedule["anchor_at"],
+            period_start_at=schedule["period_start_at"],
+            now=now,
+            balance_reset_credit=reset_credit,
+        )
+        if sub is None:
+            raise HTTPException(
+                status_code=409,
+                detail=_t(lang, "订阅状态已变化，请刷新后重试。", "The subscription changed; reload and retry."),
+            )
+    else:
+        sub = UserSubscriptions.upsert_subscription(
+            user_id=user_id,
+            plan=plan,
+            starts_at=now,
+            ends_at=schedule["ends_at"],
+            timezone=schedule["timezone"],
+            balance_reset_interval_days=schedule["interval_days"],
+            balance_reset_anchor_at=schedule["anchor_at"],
+            balance_reset_credit=reset_credit or get_default_reset_credit_for_plan(plan),
+            balance_reset_last_at=None,
+            balance_reset_time_of_day=None,
+            balance_reset_mode="reset_to",
+            note=form_data.note if form_data.note is not None else (existing.note if existing else None),
+            reset_cards_per_period=form_data.reset_cards_per_period,
+        )
+        _maybe_apply_subscription_initial_balance(
+            user_id=user_id, sub=sub, now=now, reason="subscription_applied"
+        )
+        _apply_reset_card_policy(user_id, existing, now, new_period=True, admin_id=admin_id)
+
+    sub = UserSubscriptions.get_subscription_by_user_id(user_id=user_id) or sub
+    if form_data.reset_cards_per_period is not None and sub and not schedule["creates_period"]:
+        # Same rule as the policy endpoint: the new count applies from the next period.
+        set_reset_card_policy(sub, form_data.reset_cards_per_period, now, admin_id=admin_id)
+        sub = UserSubscriptions.get_subscription_by_user_id(user_id=user_id) or sub
+
+    SubscriptionEvents.create_event(
+        user_id=user_id,
+        admin_id=admin_id,
+        action="end_date_set",
+        old=old,
+        new={
+            **(_schedule_snapshot(sub, now) or {}),
+            "ends_on": form_data.ends_on,
+            "period_start_at": schedule["period_start_at"],
+            "created_period": schedule["creates_period"],
+        },
+        note=(form_data.note or None),
+    )
+    return _compute_status(sub, _epoch_now(), lang, user_id=user_id)
+
+
 @router.post("/{user_id}/extend", response_model=SubscriptionStatusResponse)
 async def extend_subscription(
     request: Request,
@@ -610,6 +1270,9 @@ async def extend_subscription(
     user = Users.get_user_by_id(user_id)
     if not user:
         raise HTTPException(status_code=404, detail=ERROR_MESSAGES.USER_NOT_FOUND)
+
+    if form_data.ends_on is not None:
+        return _extend_to_end_date(request, user_id, form_data, admin)
 
     now = _epoch_now()
     existing = UserSubscriptions.get_subscription_by_user_id(user_id=user_id)
@@ -712,6 +1375,7 @@ async def extend_subscription(
         balance_reset_time_of_day=None,
         balance_reset_mode="reset_to",
         note=note,
+        reset_cards_per_period=form_data.reset_cards_per_period,
     )
 
     if should_grant_balance:
@@ -721,6 +1385,10 @@ async def extend_subscription(
             now=_epoch_now(),
             reason="subscription_applied",
         )
+    _apply_reset_card_policy(
+        user_id, existing, _epoch_now(),
+        new_period=bool(should_grant_balance), admin_id=getattr(admin, "id", None),
+    )
     sub = UserSubscriptions.get_subscription_by_user_id(user_id=user_id) or sub
 
     SubscriptionEvents.create_event(
@@ -788,7 +1456,12 @@ async def reset_subscription_balance(
             ),
         )
     )
-    UserSubscriptions.update_balance_reset_last_at(user_id=user_id, at=period_start_at)
+    # Amount only: the marker may advance to the current period (the reset
+    # already covers it) but never moves back, so anchor, period and the next
+    # automatic reset are unchanged.
+    UserSubscriptions.update_balance_reset_last_at_if_older(
+        user_id=user_id, new_at=period_start_at, must_be_older_than=period_start_at
+    )
     SubscriptionEvents.create_event(
         user_id=user_id,
         admin_id=getattr(admin, "id", None),
@@ -828,6 +1501,10 @@ async def expire_user_subscription(request: Request, user_id: str, admin=Depends
             )
         )
     UserSubscriptions.mark_credit_cleared(user_id=user_id, at=now)
+    # Cards end with the subscription; release the period claim so a renewal
+    # inside the same period sets the counter again.
+    ResetCards.clear(user_id)
+    UserSubscriptions.clear_reset_cards_claim(user_id)
     sub = UserSubscriptions.get_subscription_by_user_id(user_id=user_id) or sub
     SubscriptionEvents.create_event(
         user_id=user_id,

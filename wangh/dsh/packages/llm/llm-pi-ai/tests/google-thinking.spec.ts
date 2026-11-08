@@ -38,7 +38,7 @@ async function capture(api: GoogleApi, id: string, reasoning?: ThinkingLevel): P
 }
 
 describe.each(['google-generative-ai', 'google-vertex'] as const)('%s declared thinking levels', (api) => {
-  it.each(['gemini-3.1-pro-preview', 'gemini-3.8-flash', 'gemini-4-argon'])(
+  it.each(['gemini-3.8-flash', 'gemini-4-argon'])(
     'preserves the declared medium level for %s', async (id) => {
       expect(await capture(api, id, 'medium')).toMatchObject({
         config: { thinkingConfig: { includeThoughts: true, thinkingLevel: 'MEDIUM' } },

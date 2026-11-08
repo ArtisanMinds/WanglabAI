@@ -56,9 +56,7 @@
 		google: 'Google',
 		xai: 'xAI',
 		moonshotai: 'Moonshot AI',
-		zai: 'Z.AI',
-		mistral: 'Mistral',
-		minimax: 'MiniMax'
+		zai: 'Z.AI'
 	};
 
 	const parseHeaders = (): Record<string, string> | undefined => {
@@ -218,10 +216,10 @@
 					<label class={fieldClass}>
 						<span>{$i18n.t('API format')}</span>
 						<select class={`${inputClass} dark:bg-gray-900`} bind:value={apiType}>
-							{#each ['openai', 'responses', 'anthropic', 'gemini'] as api}
+							{#each ['openai', 'responses', 'anthropic', 'gemini', 'image'] as api}
 								<option value={api}>{$i18n.t(connectionApiLabel(api))}</option>
 							{/each}
-							{#if !['openai', 'responses', 'anthropic', 'gemini'].includes(apiType)}
+							{#if !['openai', 'responses', 'anthropic', 'gemini', 'image'].includes(apiType)}
 								<option value={apiType}>{$i18n.t(connectionApiLabel(apiType))}</option>
 							{/if}
 						</select>

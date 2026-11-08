@@ -195,7 +195,21 @@
 						transition={flyAndScale}
 						sideOffset={8}
 					>
-						{#each [...$folders].sort((a, b) => b.updated_at - a.updated_at) as folder (folder.id)}
+						{#if chat?.folder_id}
+							<DropdownMenu.Item
+								draggable="false"
+								class="flex gap-2 items-center px-3 py-1.5 text-sm cursor-pointer hover:bg-gray-50 dark:hover:bg-gray-800 rounded-xl"
+								on:click={() => {
+									moveChatHandler(chatId, null);
+								}}
+							>
+								<div class="truncate">{$i18n.t('Remove from folder')}</div>
+							</DropdownMenu.Item>
+							<hr class="border-gray-50/30 dark:border-gray-800/30 my-1" />
+						{/if}
+						{#each [...$folders]
+							.filter((folder) => folder.id !== chat?.folder_id)
+							.sort((a, b) => b.updated_at - a.updated_at) as folder (folder.id)}
 							<DropdownMenu.Item
 								draggable="false"
 								class="flex gap-2 items-center px-3 py-1.5 text-sm cursor-pointer hover:bg-gray-50 dark:hover:bg-gray-800 rounded-xl overflow-hidden"

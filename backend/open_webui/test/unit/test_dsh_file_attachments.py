@@ -236,8 +236,8 @@ async def test_attachment_navigation_uses_existing_shared_import_resolution(work
     reference, _ = fixture.upload(saved=True)
     fixture.destination("upload-1", fixture.root + "/paste.txt")
     shared_root = "/home/user/workspace/.folders/shared"
-    fixture.scope.return_value = agent_files.WorkspaceScope("owner", None, None, shared_root, "shared", (
-        agent_files.WorkspaceFileSource("chat", "Chat", fixture.root),))
+    fixture.scope.return_value = agent_files.WorkspaceScope("owner", None, None, shared_root, "shared",
+        history_roots=(fixture.root,))
     fixture.prepared.return_value = shared_root
     imported = AsyncMock(return_value=shared_root + "/paste (1).txt")
     monkeypatch.setattr(agent_files, "resolve_imported_workspace_path", imported)

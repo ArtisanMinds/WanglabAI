@@ -9,19 +9,27 @@ def test_published_prices_preserve_upstream_snapshot():
     assert model_prices.published_price("gpt-6-sol") == {"mode": "tokens", "input": 2, "output": 10}
     assert model_prices.published_price("gpt-6.1-sol") == {"mode": "tokens", "input": 2, "output": 10}
     assert model_prices.published_price("gemini-4-argon") == {"mode": "tokens", "input": 2, "output": 10}
-    assert model_prices.published_price("nano-banana-2") == {"mode": "request", "request": 0.25}
+    assert model_prices.published_price("nano-banana-2.1") == {"mode": "request", "request": 0.6}
     assert model_prices.published_price("nano-banana-pro") == {"mode": "request", "request": 0.75}
     assert model_prices.published_price("seedream-5-pro") == {"mode": "request", "request": 0.75}
+    assert model_prices.published_price("gpt-image-2.6-flare") == {"mode": "request", "request": 0.25}
+    assert model_prices.published_price("gpt-image-2.6-sunburst") == {"mode": "request", "request": 0.5}
     assert model_prices.published_price("gpt-image-2.5-flare") == {"mode": "request", "request": 0.25}
     assert model_prices.published_price("gpt-image-2.5-sunburst") == {"mode": "request", "request": 0.5}
     assert model_prices.published_price("claude-opus-5-5") == {"mode": "tokens", "input": 4, "output": 20}
     assert model_prices.published_price("claude-sonnet-5-5") == {"mode": "tokens", "input": 2, "output": 10}
-    assert model_prices.published_price("ChatGPT 4o mini") == {"mode": "tokens", "input": 0.15, "output": 0.6}
+    assert model_prices.published_price("kimi-k3.1-pro") == {"mode": "tokens", "input": 13, "output": 68}
+    assert model_prices.published_price("glm-5.3-flash") == {"mode": "tokens", "input": 1, "output": 3.2}
+    assert model_prices.published_price("ChatGPT 4o mini") == {"mode": "tokens", "input": 0, "output": 0}
+    assert model_prices.published_price("deepseek-v4-pro") == {"mode": "unavailable"}
     assert model_prices.published_price("claude-opus-4-8") == {"mode": "unavailable"}
     assert model_prices.published_price("claude-fable-5") == {"mode": "unavailable"}
     assert model_prices.published_price("grok-image") == {"mode": "request", "request": 0.1}
     assert model_prices.published_price("gpt-5.5") == {"mode": "unavailable"}
     assert model_prices.published_price("grok-4.5") == {"mode": "unavailable"}
+    for removed_model in ("nano-banana-2",):
+        assert model_prices.published_price(removed_model) == {"mode": "unavailable"}
+    assert model_prices.published_price("gemini-3.1-pro") == {"mode": "unavailable"}
     assert model_prices._PUBLISHED_PRICES["gpt-6-sol"]["input"] == 2
     assert model_prices.published_price("unknown") == {"mode": "unavailable"}
 
@@ -71,7 +79,7 @@ def test_market_prices_only_project_authorized_models_in_directory_order(monkeyp
 def test_modality_and_price_changes_invalidate_the_same_directory_cache(monkeypatch):
     model = {
         "id": "Gemini Pro", "name": "Gemini Pro", "api_type": "gemini",
-        "catalogProvider": "google", "catalogModelId": "gemini-3.1-pro",
+        "catalogProvider": "google", "catalogModelId": "gemini-4-argon",
         "info": {"meta": {"capabilities": {"text": True, "vision": True, "video": False}}},
     }
     user = SimpleNamespace(id="member", role="user")
@@ -81,7 +89,7 @@ def test_modality_and_price_changes_invalidate_the_same_directory_cache(monkeypa
     context = SimpleNamespace(session={"model_id": model["id"]}, chat=None)
     monkeypatch.setattr(dsh_web, "_authorized_model_catalog", lambda *_args, **_kwargs: {model["id"]: model})
     monkeypatch.setattr(model_prices, "_PUBLISHED_PRICES", {
-        "gemini-3.1-pro": {"mode": "tokens", "input": 3, "output": 15},
+        "gemini-4-argon": {"mode": "tokens", "input": 3, "output": 15},
     })
     before = dsh_web._embedded_model_metadata(request, user, context)["cache_revision"]
     model["info"]["meta"]["capabilities"]["vision"] = False
@@ -90,6 +98,6 @@ def test_modality_and_price_changes_invalidate_the_same_directory_cache(monkeypa
     model["info"]["meta"]["capabilities"]["output_text"] = False
     after_output = dsh_web._embedded_model_metadata(request, user, context)["cache_revision"]
     assert after_output != after_vision
-    model_prices._PUBLISHED_PRICES["gemini-3.1-pro"] = {"mode": "tokens", "input": 4, "output": 16}
+    model_prices._PUBLISHED_PRICES["gemini-4-argon"] = {"mode": "tokens", "input": 4, "output": 16}
     after_price = dsh_web._embedded_model_metadata(request, user, context)["cache_revision"]
     assert after_price != after_output

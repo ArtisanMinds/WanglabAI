@@ -21,7 +21,7 @@ import threading
 import time
 import uuid
 import weakref
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, replace
 from functools import lru_cache
 from pathlib import Path, PurePosixPath
@@ -63,7 +63,7 @@ from open_webui.models.storage import StorageLedger
 from open_webui.models.users import Users
 from open_webui.routers.agent_files import (
     WorkspaceScope, upload_to_workspace, _storage, _stored_file_sources, _workspace_upload_lifecycle, list_workspace_directory,
-    shared_folder_workspace_scope, CONVERSATION_FILES_DIRECTORY, PRIVATE_WORKSPACE_DIRECTORIES,
+    shared_folder_workspace_scope, PRIVATE_WORKSPACE_DIRECTORIES,
 )
 from open_webui.utils.dsh_workspace_cache import WorkspaceListingCache
 from open_webui.routers.dsh_attachments import router as attachment_router
@@ -82,13 +82,14 @@ from open_webui.utils.agent_runtime import (
     protocol_for_model,
 )
 from open_webui.utils.agent_terminal import (
-    ensure_agent_terminal_policy,
+    ensure_agent_runtime,
     get_agent_terminal_connection,
     mint_executor_route_token,
     invalidate_agent_runtime_route,
-    resolve_agent_runtime_route,
+    touch_agent_runtime_activity,
 )
 from open_webui.utils.agent_workspace import (
+    conversation_execution_root,
     AGENT_WORKSPACE_ROOT,
     AGENT_CONVERSATION_WORKSPACE_DIRECTORY,
     AGENT_GENERAL_WORKSPACE_DIRECTORY,
@@ -96,8 +97,10 @@ from open_webui.utils.agent_workspace import (
     agent_terminal_base_url,
     conversation_workspace_path,
     project_workspace_path,
+    translate_moved_path,
     workspace_headers,
     workspace_key,
+    workspace_move_entries,
 )
 from open_webui.utils.auth import get_verified_user, get_verified_user_by_token
 from open_webui.utils.chat_ownership import has_explicit_dsh_binding
@@ -575,7 +578,7 @@ async def _prepare_execution_workspace(
         if state.get("workspace_folder_selected") is True:
             from open_webui.routers.agent_files import _ensure_workspace_root
 
-            root = conversation_workspace_path(None, str(user.id), context.chat_id)
+            root = conversation_execution_root(None, str(user.id), context.chat_id, state)
             if root != context.workspace_root:
                 await _ensure_workspace_root(request, user, WorkspaceScope(str(user.id), None, None, root))
                 return root
@@ -591,6 +594,10 @@ async def _prepare_execution_workspace(
     prepared = await ensure_shared_folder_workspace(request, user, scope)
     if prepared.get("supported") is False:
         raise HTTPException(status_code=503, detail="Folder files are temporarily unavailable. Please try again.")
+    from open_webui.utils.conversation_file_move import schedule_folder_file_migration
+
+    # Chats filed before 0.9 left their files in private dirs.
+    schedule_folder_file_migration(request, user, scope.folder_id)
     return scope.root
 
 
@@ -601,7 +608,7 @@ async def _terminal_execution_context(user, context: DshChatContext) -> DshChatC
     if folder_id is None:
         state = _session_value(context.session, "context_state", {}) or {}
         if state.get("workspace_folder_selected") is True:
-            return replace(context, executor_root=conversation_workspace_path(None, str(user.id), context.chat_id))
+            return replace(context, executor_root=conversation_execution_root(None, str(user.id), context.chat_id, state))
         return context
     from open_webui.utils.agent_workspace import normalize_workspace_root
 
@@ -1526,7 +1533,16 @@ def _resolve_chat_context(
         model_id = _chat_model_id(chat)
         if model_id:
             try:
-                model = _authorized_model_catalog(request, user).get(model_id)
+                authorized = _authorized_model_catalog(request, user)
+                if not draft and model_id not in authorized:
+                    # A saved chat keeps its history when its model was removed:
+                    # reopen it on the alias of the same native model, else the default.
+                    model_id = (
+                        _resolve_authorized_model_id(authorized, model_id)
+                        or _initial_authorized_model_id(request, authorized)
+                        or model_id
+                    )
+                model = authorized.get(model_id)
                 if model is None:
                     raise PermissionError("WanglabAI chat model is unavailable")
                 chat_payload = _chat_value(chat, "chat", {})
@@ -4580,6 +4596,15 @@ async def _copy_branch_workspace(
     from open_webui.utils.agent_workspace import conversation_execution_root
 
     user_id = str(user.id)
+    owners = (
+        _chat_value(context.chat, "user_id"),
+        _session_value(context.session, "user_id"),
+    )
+    if any(owner is not None and str(owner) != user_id for owner in owners):
+        return True, _rpc_error(
+            envelope.get("rpcId"), code="forbidden",
+            message="Conversation files are not available to this user", details={},
+        )
     source = conversation_execution_root(
         None, user_id, context.chat_id, _session_value(context.session, "context_state", {})
     )
@@ -4964,6 +4989,10 @@ async def _handoff_scoped_prompt(
         prompt_content = await _attach_referenced_conversations(user, context, prompt_content)
     except ConversationReferenceError as error:
         return _rpc_error(rpc_id, code="bad-request", message=str(error), details={"issues": []})
+    from open_webui.utils.user_memory.service import attach_recalled_memory  # user-memory hook
+
+    prompt_content = await attach_recalled_memory(  # user-memory hook
+        request, user, context.chat_id, prompt_content, request_id=request_id, mode=mode)
     envelope = {**envelope, "payload": {**payload, "content": prompt_content}}
 
     # Once a DSH turn is live, queue and steer must go straight to DSH's
@@ -5410,12 +5439,10 @@ async def _resolve_terminal_target(
     """Resolve one user's private execution gateway without exposing credentials."""
 
     connection = get_agent_terminal_connection(request, user)
-    await ensure_agent_terminal_policy(connection)
     policy_id = _policy_id(connection)
-    direct_route = await resolve_agent_runtime_route(
+    direct_route = await ensure_agent_runtime(
         connection,
         user_id=user.id,
-        policy_id=policy_id,
         context_id=context_id,
         force_refresh=force_refresh,
     )
@@ -5457,6 +5484,36 @@ async def _resolve_terminal_target(
     )
 
 
+_activity_reports: set[asyncio.Task] = set()
+
+
+def _report_execution_activity(request: Request | WebSocket, user, context_id: str) -> None:
+    """Advance the executor's idle clock for a DSH session request.
+
+    DSH retires a live Agent from the same requests, so the executor and the
+    session share one idle clock. Throttled in agent_terminal and run in the
+    background: it never provisions and never delays the DSH request.
+    """
+    try:
+        connection = get_agent_terminal_connection(request, user)
+    except Exception:
+        # No executor connection for this user or request: nothing to keep alive.
+        return
+
+    async def report() -> None:
+        with suppress(Exception):
+            await touch_agent_runtime_activity(
+                connection,
+                user_id=user.id,
+                policy_id=_policy_id(connection),
+                context_id=context_id,
+            )
+
+    task = asyncio.create_task(report())
+    _activity_reports.add(task)
+    task.add_done_callback(_activity_reports.discard)
+
+
 async def _resolve_target(
     request: Request | WebSocket,
     user,
@@ -5466,6 +5523,7 @@ async def _resolve_target(
     agent_session: object | None = None,
 ) -> DshProxyTarget:
     """Resolve the shared hot DSH gateway."""
+    _report_execution_activity(request, user, context_id)
 
     shared_worker = select_harness_worker(
         affinity_key,
@@ -6042,10 +6100,27 @@ class _WorkspaceResourcePath:
     scope: WorkspaceScope
     relative: str
     view_path: str
+    # A root this chat ran in before; readable for history links, never written.
+    history: bool = False
 
     @property
     def path(self) -> str:
         return self.scope.terminal_path(self.relative)
+
+
+def _history_resource_path(user, roots, candidate):
+    """Authorize one path under a root this conversation ran in before."""
+    for root in sorted(dict.fromkeys(roots), key=len, reverse=True):
+        if root == AGENT_WORKSPACE_ROOT or not (candidate == root or candidate.startswith(f"{root}/")):
+            continue
+        relative = os.path.relpath(candidate, root)
+        if any(part in PRIVATE_WORKSPACE_DIRECTORIES for part in relative.split("/")):
+            return None
+        # History is addressed by its absolute path; there is no virtual
+        # directory for it in the folder's Files view.
+        return _WorkspaceResourcePath(WorkspaceScope(str(getattr(user, "id", "")), None, None, root),
+            relative, candidate, history=True)
+    return None
 
 
 def _folder_resource_path(context, user, scope, value, *, list_root=False):
@@ -6064,58 +6139,86 @@ def _folder_resource_path(context, user, scope, value, *, list_root=False):
         raw = os.path.join(AGENT_WORKSPACE_ROOT, workspace_relative)
     execution_root = os.path.normpath(context.workspace_root)
     state = _session_value(getattr(context, "session", None), "context_state", {}) or {}
+    moves = scope.moves if scope is not None else workspace_move_entries(state)
+    # Files moved out of a chat dir keep working under their old address.
+    moved = translate_moved_path(os.path.normpath(raw), moves)
     private_selection = (
         scope is None and state.get("workspace_folder_selected") is True
         and _stored_workspace_folder_id(context) is None
     )
     if private_selection:
         native_root = execution_root
-        execution_root = conversation_workspace_path(None, str(user.id), context.chat_id)
+        execution_root = conversation_execution_root(None, str(user.id), context.chat_id, state)
         # DSH's browser root remains the immutable native cwd. Its Files
         # root/virtual addresses are aliases for the selected private cwd.
         virtual = f"{native_root}/{_FOLDER_FILES_NAMESPACE}"
         candidate = os.path.normpath(raw)
-        if list_root and candidate == native_root:
+        if moved is not None:
+            raw = moved[0]
+        elif list_root and candidate == native_root:
             raw = execution_root
         elif candidate == virtual or candidate.startswith(f"{virtual}/"):
             raw = os.path.join(execution_root, os.path.relpath(candidate, virtual))
+        elif (native_root.startswith(f"{AGENT_WORKSPACE_ROOT}/{AGENT_CONVERSATION_WORKSPACE_DIRECTORY}/")
+                and (candidate == native_root or candidate.startswith(f"{native_root}/"))):
+            # Absolute links retained in forked history address the child's
+            # copied bytes, even after the parent conversation is removed.
+            raw = os.path.join(execution_root, os.path.relpath(candidate, native_root))
+            moved = translate_moved_path(raw, moves)
+            raw = moved[0] if moved is not None else raw
         context = replace(context, executor_root=execution_root)
+    elif scope is not None:
+        native = execution_root
+        candidate = os.path.normpath(raw)
+        virtual = f"{native}/{_FOLDER_FILES_NAMESPACE}"
+        legacy = f"{virtual}/.conversation-files/"
+        if moved is not None:
+            raw = moved[0]
+        elif (absolute := os.path.normpath(os.path.join(native, candidate))).startswith(legacy):
+            # Before 0.9 a folder listed member chat dirs read-only under
+            # .conversation-files/<chat id>; released history keeps those links.
+            chat_id, _, rest = absolute[len(legacy):].partition("/")
+            try:
+                moved = translate_moved_path(os.path.normpath(os.path.join(
+                    conversation_workspace_path(None, str(user.id), chat_id), rest)), moves)
+            except ValueError:
+                moved = None
+            if moved is None:
+                return None
+            raw = moved[0]
+        elif (state.get("workspace_private_root")
+                and native.startswith(f"{AGENT_WORKSPACE_ROOT}/{AGENT_CONVERSATION_WORKSPACE_DIRECTORY}/")
+                and not (candidate == virtual or candidate.startswith(f"{virtual}/"))
+                and (candidate == native or candidate.startswith(f"{native}/"))):
+            # A branch moved into a folder copied its parent's files to its own dir.
+            raw = os.path.join(state["workspace_private_root"], os.path.relpath(candidate, native))
+            moved = translate_moved_path(raw, moves)
+            raw = moved[0] if moved is not None else raw
     candidate = os.path.normpath(raw if os.path.isabs(raw) else os.path.join(execution_root, raw))
     virtual_root = f"{execution_root}/{_FOLDER_FILES_NAMESPACE}"
     is_virtual = candidate == virtual_root or candidate.startswith(f"{virtual_root}/")
+    # A chat outside any folder reads only its own directory, plus a file that
+    # moved out of it (rule 3 after rule 1); folder chats keep earlier roots.
+    history_roots = (*(scope.history_roots if scope is not None else ()),
+        *((moved[1],) if moved is not None else ()))
     if scope is None:
         if is_virtual:
             return None
-        path = candidate if _workspace_path_is_scoped(context, candidate) else None
-        return (_WorkspaceResourcePath(WorkspaceScope(str(getattr(user, "id", "")),
-            _session_value(getattr(context, "session", None), "project_id"), None, execution_root),
-            os.path.relpath(path, execution_root),
-            f"{_FOLDER_FILES_NAMESPACE}/{os.path.relpath(path, execution_root)}" if private_selection
-            else os.path.relpath(path, execution_root)) if path is not None else None)
+        if _workspace_path_is_scoped(context, candidate):
+            relative = os.path.relpath(candidate, execution_root)
+            return _WorkspaceResourcePath(WorkspaceScope(str(getattr(user, "id", "")),
+                _session_value(getattr(context, "session", None), "project_id"), None, execution_root),
+                relative, f"{_FOLDER_FILES_NAMESPACE}/{relative}" if private_selection else relative)
+        return _history_resource_path(user, history_roots, candidate)
     if is_virtual or (list_root and candidate == execution_root):
         relative = os.path.relpath(candidate, virtual_root) if is_virtual else "."
-        if relative == CONVERSATION_FILES_DIRECTORY:
-            return _WorkspaceResourcePath(scope, relative, f"{_FOLDER_FILES_NAMESPACE}/{relative}")
-        try:
-            physical, path = scope.resolve_path(relative)
-        except HTTPException:
-            return None
-        return _WorkspaceResourcePath(physical, path,
+        return _WorkspaceResourcePath(scope, relative,
             _FOLDER_FILES_NAMESPACE if relative == "." else f"{_FOLDER_FILES_NAMESPACE}/{relative}")
-    roots = [(scope, ""), *[
-        (WorkspaceScope(scope.user_id, source.project_id, None, source.root), source.path)
-        for source in scope.sources
-    ]]
-    for physical, prefix in roots:
-        if candidate == physical.root or candidate.startswith(f"{physical.root}/"):
-            relative = os.path.relpath(candidate, physical.root)
-            if physical is not scope and any(part in PRIVATE_WORKSPACE_DIRECTORIES
-                    for part in relative.split("/")):
-                return None
-            displayed = prefix if relative == "." else f"{prefix}/{relative}".lstrip("/")
-            return _WorkspaceResourcePath(physical, relative,
-                _FOLDER_FILES_NAMESPACE if not displayed else f"{_FOLDER_FILES_NAMESPACE}/{displayed}")
-    return None
+    if candidate == scope.root or candidate.startswith(f"{scope.root}/"):
+        relative = os.path.relpath(candidate, scope.root)
+        return _WorkspaceResourcePath(scope, relative,
+            _FOLDER_FILES_NAMESPACE if relative == "." else f"{_FOLDER_FILES_NAMESPACE}/{relative}")
+    return _history_resource_path(user, history_roots, candidate)
 
 
 async def _current_draft_workspace_context(user, context):
@@ -6162,7 +6265,7 @@ async def _resolved_folder_resource_path(request, context, user, scope, value, *
     if resource is None:
         return resource
     if scope is None:
-        if resource.scope.root != context.workspace_root:
+        if resource.scope.root != context.workspace_root and not resource.history:
             await _prepare_execution_workspace(request, user, context)
         return resource
     execution_root = await _prepare_execution_workspace(request, user, context, scope=scope)
@@ -6189,7 +6292,7 @@ async def _scope_workspace_watch_frame(user, context, frame):
     context = await _current_draft_workspace_context(user, context)
     scope = await _current_folder_file_scope(user, context)
     resource = _folder_resource_path(context, user, scope, args.get("path"), list_root=True)
-    if resource is None:
+    if resource is None or resource.history:
         return None
     return {**frame, "payload": {**payload, "args": {**args,
         "path": os.path.join(context.workspace_root, resource.view_path)}}}
@@ -6609,12 +6712,12 @@ async def _proxy_executor_file_references(request, user, context, envelope):
 
 async def _shared_folder_file_references(request, user, context, envelope, scope,
     query, directory, fragment, list_directory, has_separator):
-    """Discover shared files and this folder's private conversation files."""
+    """Discover files in the folder's shared root."""
     entries = []
     if list_directory:
         resource = await _resolved_folder_resource_path(request, context, user, scope,
             directory if has_separator and directory else context.workspace_root, list_root=True)
-        if resource is None:
+        if resource is None or resource.scope.root != scope.root:
             return _rpc_ok(envelope["rpcId"], [])
         relative = resource.view_path[len(_FOLDER_FILES_NAMESPACE):].lstrip("/") or "."
         listing = await list_workspace_directory(request, user, relative, scope)
@@ -6628,8 +6731,7 @@ async def _shared_folder_file_references(request, user, context, envelope, scope
         target = await _resolve_terminal_target(request, user, context_id=context.terminal_context_id)
         terminal_id = _terminal_session_id(str(user.id), context.chat_id, context.workspace_root)
         limit = asyncio.Semaphore(8)
-        roots = [scope.root, *(source.root for source in scope.sources if not source.shared)]
-        roots = list(dict.fromkeys(roots))
+        roots = [scope.root]
 
         async def search(root):
             async with limit:
@@ -6654,11 +6756,10 @@ async def _shared_folder_file_references(request, user, context, envelope, scope
     candidates = []
     seen = set()
     native_root = os.path.normpath(replace(context, executor_root=None).workspace_root)
-    permitted_roots = {scope.root, *(source.root for source in scope.sources if not source.shared)}
     for entry in entries:
         resource = _folder_resource_path(context, user, scope, entry.get("path"))
         if (resource is None or entry.get("kind") not in {"file", "directory"}
-                or resource.scope.root not in permitted_roots):
+                or resource.scope.root != scope.root):
             continue
         if any(part in PRIVATE_WORKSPACE_DIRECTORIES
                 for part in resource.relative.split("/")):
@@ -6670,14 +6771,11 @@ async def _shared_folder_file_references(request, user, context, envelope, scope
         # a standalone chat, when the native cwd is that folder; the model and
         # the DSH preview then resolve the same address. Other addresses stay
         # absolute because only that form resolves for both.
-        shared = resource.scope.root == scope.root
-        shown = (resource.relative if shared and native_root == scope.root
+        shown = (resource.relative if native_root == scope.root
             and not query.startswith("/") else resource.path)
         # The label names the file the way Files does; `path` stays the
         # resolvable mention text the model reads.
-        source = None if shared else next(
-            (item for item in scope.sources if item.root == resource.scope.root), None)
-        label = resource.relative if source is None else f"{source.title or 'New Chat'}/{resource.relative}"
+        label = resource.relative
         candidates.append({"path": shown, "kind": entry["kind"],
             **({"label": label} if label != shown else {})})
         if len(candidates) == _FILE_REFERENCE_MAX_RESULTS:
@@ -6709,7 +6807,7 @@ async def _proxy_workspace_resource(request, user, context, envelope):
     upstream = None
     try:
         if method == "list":
-            if scope is not None:
+            if scope is not None and resource.scope.root == scope.root:
                 relative = resource.view_path[len(_FOLDER_FILES_NAMESPACE):].lstrip("/") or "."
                 listing = await list_workspace_directory(request, user, relative, scope)
                 entries = [{**child,
@@ -8958,6 +9056,8 @@ async def dsh_workspace_mkdir(request: Request, chat_id: str, user=Depends(get_v
         raise HTTPException(400, "Directory request is required")
     folder_scope = await _current_folder_file_scope(user, context)
     resource = await _resolved_folder_resource_path(request, context, user, folder_scope, body.get("path"), list_root=True)
+    if resource is not None and resource.history:
+        raise HTTPException(409, "Historical workspace files are read-only")
     parent = resource.path if resource is not None else None
     name = body.get("name")
     if parent is None or not isinstance(name, str) or not name or len(name) > 4096 or name.startswith(("/", "\\")):
@@ -8997,6 +9097,8 @@ async def _upload_dsh_workspace_file(
         request.query_params.get("directory") or context.workspace_root, list_root=True)
     if resource is None:
         raise HTTPException(status_code=400, detail="Invalid workspace directory")
+    if resource.history:
+        raise HTTPException(status_code=409, detail="Historical workspace files are read-only")
     directory = resource.path
 
     scope = (resource.scope if folder_scope is not None or resource.scope.root != context.workspace_root
@@ -9092,8 +9194,8 @@ async def write_dsh_chat_workspace_file(
     resource = await _resolved_folder_resource_path(request, context, user, folder_scope, body.get("path"))
     if resource is None or resource.relative == ".":
         raise HTTPException(status_code=400, detail="Invalid workspace file path")
-    if folder_scope is not None and resource.scope.root != folder_scope.root:
-        raise HTTPException(status_code=409, detail="Legacy workspace paths are read-only; use the shared folder root")
+    if resource.history:
+        raise HTTPException(status_code=409, detail="Historical workspace files are read-only")
     if any(part in PRIVATE_WORKSPACE_DIRECTORIES for part in resource.relative.split("/")):
         raise HTTPException(status_code=404, detail="Private workspace files are unavailable")
     path = resource.path
@@ -9258,15 +9360,26 @@ async def change_dsh_chat_workspace_entry(
     if not isinstance(body, dict) or body.get("action") not in ("rename", "trash"):
         raise HTTPException(status_code=400, detail="Invalid workspace entry action")
     folder_scope = await _current_folder_file_scope(user, context)
-    resource = await _resolved_folder_resource_path(request, context, user, folder_scope, body.get("path"))
+    resource = _folder_resource_path(context, user, folder_scope, body.get("path"))
     if resource is None or resource.relative == ".":
         raise HTTPException(status_code=400, detail="Invalid workspace entry path")
+    if any(part in PRIVATE_WORKSPACE_DIRECTORIES for part in resource.relative.split("/")):
+        raise HTTPException(status_code=409, detail="Private workspace directories cannot be changed")
+    resource = await _resolved_folder_resource_path(request, context, user, folder_scope, body.get("path"))
+    if resource is None:
+        raise HTTPException(status_code=400, detail="Invalid workspace entry path")
+    if resource.relative == "." or any(part in PRIVATE_WORKSPACE_DIRECTORIES for part in resource.relative.split("/")):
+        raise HTTPException(status_code=409, detail="Private workspace directories cannot be changed")
+    if resource.history:
+        # Earlier roots stay readable for old links; the current folder or
+        # chat directory is the only place files are changed.
+        raise HTTPException(status_code=409, detail="Historical workspace files are read-only")
     path = resource.path
     action = body["action"]
     destination = None
     if action == "rename":
         name = body.get("name")
-        if not _workspace_name_is_safe(name):
+        if not _workspace_name_is_safe(name) or name in PRIVATE_WORKSPACE_DIRECTORIES:
             raise HTTPException(status_code=400, detail="Invalid workspace entry name")
         destination = os.path.join(os.path.dirname(path), name)
 
@@ -9301,7 +9414,7 @@ async def change_dsh_chat_workspace_entry(
     if result is None:
         raise HTTPException(status_code=502, detail="Invalid workspace entry response")
     project_id = resource.scope.project_id
-    if project_id is not None:
+    if project_id is not None and PurePosixPath(path).is_relative_to(project_workspace_path(int(project_id))):
         workspace_id = f"{workspace_key(str(user.id))}:project:{int(project_id)}"
         storage_root = project_workspace_path(int(project_id))
         relative = os.path.relpath(path, storage_root)

@@ -62,6 +62,15 @@ def validate_external_image_url(url: str):
 
 
 def _download_external_image(url: str, headers=None):
+    """Retry one interrupted download without regenerating or rebilling the image."""
+    try:
+        return _download_external_image_once(url, headers=headers)
+    except (requests.exceptions.ConnectionError, requests.exceptions.Timeout,
+            requests.exceptions.ChunkedEncodingError):
+        return _download_external_image_once(url, headers=headers)
+
+
+def _download_external_image_once(url: str, headers=None):
     """Download at most the upload limit, allowing same-origin redirects and HTTPS upgrades."""
     request_headers = requests.structures.CaseInsensitiveDict(headers or {})
     request_headers["Accept-Encoding"] = "identity"

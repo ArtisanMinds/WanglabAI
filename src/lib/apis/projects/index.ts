@@ -145,6 +145,7 @@ export type WorkspaceFile = {
 	file_id?: string;
 	source_file_id?: string;
 	chat_id?: string | null;
+	source_chat_id?: string;
 	read_only?: boolean;
 };
 export type WorkspaceTrashEntry = WorkspaceFile & { trash_id: string; deleted_at: number };
@@ -246,7 +247,7 @@ export const getWorkspaceFiles = async (
 };
 
 export const getWorkspaceStorage = (token: string, scope: WorkspaceScope, signal?: AbortSignal) =>
-	request<WorkspaceStorage>(token, workspacePath('storage', scope), { signal }, WORKSPACE_API);
+	request<WorkspaceStorage>(token, `${workspacePath('storage', scope)}&include_conversation_trash=true`, { signal }, WORKSPACE_API);
 
 export const getPersonalFiles = (token: string, trash = false, signal?: AbortSignal) =>
 	request<{ entries: WorkspaceFile[]; unavailable_directories?: number }>(
@@ -289,21 +290,21 @@ export const workspaceDownloadUrl = (
 export const recycleWorkspaceEntry = (token: string, scope: WorkspaceScope, path: string) =>
 	request(token, workspacePath('delete', scope, path), { method: 'DELETE' }, WORKSPACE_API);
 
-export const restoreWorkspaceEntry = (token: string, scope: WorkspaceScope, trashId: string) =>
+export const restoreWorkspaceEntry = (token: string, scope: WorkspaceScope, trashId: string, sourceChatId?: string) =>
 	request(
 		token,
 		workspacePath('restore', scope),
-		{ method: 'POST', body: JSON.stringify({ trash_id: trashId }) },
+		{ method: 'POST', body: JSON.stringify({ trash_id: trashId, source_chat_id: sourceChatId }) },
 		WORKSPACE_API
 	);
 
-export const emptyWorkspaceTrash = (token: string, scope: WorkspaceScope, trashIds?: string[]) =>
+export const emptyWorkspaceTrash = (token: string, scope: WorkspaceScope, trashIds?: string[], sourceChatId?: string) =>
 	request(
 		token,
 		workspacePath('purge-deleted', scope),
 		{
 			method: 'POST',
-			body: trashIds ? JSON.stringify({ trash_ids: trashIds }) : undefined
+			body: trashIds ? JSON.stringify({ trash_ids: trashIds, source_chat_id: sourceChatId }) : undefined
 		},
 		WORKSPACE_API
 	);

@@ -79,6 +79,10 @@ def _live_references(user_id: str):
             # A moved or branched chat runs in its own private directory.
             execution = conversation_execution_root(row.project_id, user_id, row.id, state)
             roots.add(execution)
+            if state.get("workspace_private_root"):
+                private_root = normalize_workspace_root(state["workspace_private_root"])
+                roots.add(private_root)
+                protected.add(private_root)
             if PurePosixPath(execution).is_relative_to(private):
                 protected.add(execution)
             # Private branches share the original directory. A running session
@@ -142,6 +146,7 @@ def _live_workspace_roots(user_id: str) -> set[PurePosixPath] | None:
             if not isinstance(state, dict):
                 return None  # An unreadable session may name any directory.
             add(state.get("workspace_root"))
+            add(state.get("workspace_private_root"))
             add(state.get("workspace_imported_root"))
             for root in state.get("workspace_roots") or []:
                 add(root)

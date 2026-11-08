@@ -49,3 +49,38 @@ for (const historical of [undefined, 'wanglab-run-retired']) {
 		assert.deepEqual(routes, ['current', 'current', 'next', 'next']);
 	});
 }
+
+test('requested paths expand only a leading ~ to the Executor home', async t => {
+	const previous = process.env.AGENT_RUNTIME_SECRET;
+	process.env.AGENT_RUNTIME_SECRET = 'binding-fixture-secret';
+	t.after(() => {
+		if (previous === undefined) delete process.env.AGENT_RUNTIME_SECRET;
+		else process.env.AGENT_RUNTIME_SECRET = previous;
+	});
+	const sent = [];
+	t.mock.method(globalThis, 'fetch', async (input, init) => {
+		const url = new URL(input);
+		if (url.pathname === '/internal/v1/executor/route') {
+			return Response.json({ url: 'http://executor.test', token: 'test-token', cwd: '/home/user/workspace', expires_at: 9_999_999_999 });
+		}
+		const body = JSON.parse(init.body);
+		sent.push([body.action, body.path, body.cwd]);
+		return Response.json(body.action === 'lstat' ? { info: { type: 'directory', version: 'v' } } : { targetKey: body.path, displayPath: body.path });
+	});
+	const ctx = new Context();
+	const dispose = installModelSelection(ctx, { current: { provider: 'wanglab-run-current', model: 'fixture' }, assembled: undefined });
+	t.after(async () => { dispose(); await ctx.fiber.dispose(); });
+	ctx.provide('agents', { currentInitiator: () => ({ ctx, session: { requestContext: () => undefined, requestHeader: () => undefined } }) });
+	ctx.provide('sandboxPolicy', { defaultMode: 'danger-full-access', resolve: () => ({ mode: 'danger-full-access' }) });
+	await ctx.plugin(WanglabExecutorFileSystem, { gatewayURL: 'http://gateway.test' });
+	await ctx.fs.resolve('~/notes/a.md');
+	await ctx.fs.resolve('~user/x.txt');
+	await ctx.fs.resolve('a/~/b.txt', { cwd: '~' });
+	await ctx.fs.lstat('~');
+	assert.deepEqual(sent, [
+		['resolve', '/home/user/notes/a.md', undefined],
+		['resolve', '~user/x.txt', undefined],
+		['resolve', 'a/~/b.txt', '~'],
+		['lstat', '/home/user', undefined],
+	]);
+});

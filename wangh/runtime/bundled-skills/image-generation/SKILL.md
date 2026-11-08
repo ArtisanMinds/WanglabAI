@@ -13,7 +13,7 @@ The user asks for an image and receives one. Do the art direction yourself with 
 1. Start right away. Choose aspect ratio, style and composition from the context. Ask only when a missing detail would make the result useless, such as the exact headline for a poster.
 2. Write the prompt with the rules below.
 3. Call `generate_image` once per requested image. Generate variants only when the user asks for options, because each image is charged.
-4. When the result includes the image itself, check it once. Regenerate at most once, and only for an objective defect: garbled or misspelled text, a missing requested element, the wrong aspect ratio, or a watermark. Do not regenerate for taste.
+4. When the result includes the image itself, check it once. Do not regenerate automatically; show the result and let the user request changes.
 5. Reproduce the returned Markdown image and download link, add one short sentence about the result, and offer one natural next step only when it helps.
 6. For follow-ups such as "make it brighter", "换成蓝色" or "remove the cup", edit the latest image by passing its file ID in `reference_image_ids`, and restate what must stay the same.
 
@@ -46,7 +46,7 @@ Put the scene first, then the subject, details and constraints. Use camera langu
 
 ## Size
 
-Output is always 1K. Choose `aspect_ratio` from the destination:
+The image model and resolution follow the user's settings; you cannot choose them. Do not narrate model settings, resolution or pixel dimensions unless the user asks. If the user wants another model or a higher resolution, tell them they can change it in 设置 → 模型, then generate again. Choose `aspect_ratio` from the destination:
 
 | Destination | `aspect_ratio` |
 | --- | --- |
@@ -64,7 +64,7 @@ Output is always 1K. Choose `aspect_ratio` from the destination:
 - State where the text goes, how large it is and what it looks like, for example "large brush-calligraphy title centered in the upper third".
 - Spell unusual words and brand names letter by letter and ask for a verbatim rendering.
 - If the user gave no text, write "no text". Do not invent copy.
-- Always read the text when checking the result. Garbled text is the most common defect worth one retry.
+- Read visible text when checking the result; do not automatically pay for another generation.
 
 ## Recipes
 
@@ -93,9 +93,5 @@ Explain failures briefly in non-technical terms.
 
 - Insufficient credit or no access to the image model: tell the user; do not retry.
 - A content refusal: rephrase within the policy once, or tell the user plainly why the image cannot be made. Never try to evade the policy.
-- The provider failed or returned no image: retry once, then report it.
+- The provider failed or returned no image: report it without automatically repeating a possibly billed request.
 - The call was already submitted: do not retry the same call; report the result already returned.
-
-## Always Avoid
-
-Watermarks and signatures, text or logos nobody asked for, cluttered compositions, imitating a named living artist's style, and realistic images of real, identifiable people in fabricated situations.

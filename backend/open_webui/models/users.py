@@ -965,6 +965,75 @@ class UsersTable:
                 db.refresh(user)
             return UserModel.model_validate(user)
 
+    def update_wangh_subagent_model_by_id(
+        self,
+        id: str,
+        model: Optional[str],
+        reasoning_effort: Optional[str],
+        db: Optional[Session] = None,
+    ) -> Optional[UserModel]:
+        """Save the account's default child model and thinking level under the row lock.
+
+        ``model=None`` clears the preference so the run uses its default route.
+        Callers validate the values against the supported child choices.
+        """
+        with get_db_context(db) as db:
+            _begin_sqlite_write(db)
+            user = db.query(User).filter_by(id=id).with_for_update().first()
+            if user is None:
+                return None
+            settings = dict(user.settings) if isinstance(user.settings, dict) else {}
+            wangh = dict(settings.get("wangh") or {}) if isinstance(settings.get("wangh"), dict) else {}
+            value = (
+                {"model": model, **({"reasoning_effort": reasoning_effort} if reasoning_effort else {})}
+                if model
+                else None
+            )
+            if wangh.get("subagent_model") != value:
+                if value is None:
+                    wangh.pop("subagent_model", None)
+                else:
+                    wangh["subagent_model"] = value
+                settings["wangh"] = wangh
+                user.settings = settings
+                user.updated_at = int(time.time())
+                db.commit()
+                db.refresh(user)
+            return UserModel.model_validate(user)
+
+    def update_wangh_image_tool_by_id(
+        self,
+        id: str,
+        model: Optional[str],
+        resolution: str,
+        db: Optional[Session] = None,
+    ) -> Optional[UserModel]:
+        """Save the agent image tool's model and default resolution under the row lock.
+
+        ``model=None`` selects the automatic default. The saved value replaces
+        the earlier ``ui.imageToolModel`` key; callers validate both values.
+        """
+        with get_db_context(db) as db:
+            _begin_sqlite_write(db)
+            user = db.query(User).filter_by(id=id).with_for_update().first()
+            if user is None:
+                return None
+            settings = dict(user.settings) if isinstance(user.settings, dict) else {}
+            wangh = dict(settings.get("wangh") or {}) if isinstance(settings.get("wangh"), dict) else {}
+            ui = dict(settings.get("ui") or {}) if isinstance(settings.get("ui"), dict) else {}
+            value = {**({"model": model} if model else {}), "resolution": resolution}
+            if wangh.get("image_tool") != value or "imageToolModel" in ui:
+                wangh["image_tool"] = value
+                settings["wangh"] = wangh
+                if "imageToolModel" in ui:
+                    ui.pop("imageToolModel")
+                    settings["ui"] = ui
+                user.settings = settings
+                user.updated_at = int(time.time())
+                db.commit()
+                db.refresh(user)
+            return UserModel.model_validate(user)
+
     def update_wangh_reasoning_effort_by_id(
         self,
         id: str,
@@ -1067,6 +1136,9 @@ class UsersTable:
                 with get_db_context(db) as db:
                     from open_webui.models.cleanup import enqueue_cleanup, remove_unreferenced_files
                     remove_unreferenced_files(db, user_id=id)
+                    from open_webui.models.user_memory import delete_memories_for_user  # user-memory hook
+
+                    delete_memories_for_user(db, id)  # user-memory hook
                     # Delete User
                     db.query(User).filter_by(id=id).delete()
                     enqueue_cleanup(db, "user", {"user_id": id})

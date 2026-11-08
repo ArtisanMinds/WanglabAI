@@ -84,6 +84,79 @@ def test_structured_deepseek_preserves_alias_and_native_id(provider_config_modul
     }
 
 
+@pytest.mark.parametrize("api_type", ["responses", "openai", "openai-responses"])
+def test_gemini_retires_openai_routes_without_using_display_names(
+    provider_config_module, api_type,
+):
+    configs = {
+        "2": {
+            "api_type": api_type,
+            "models": [
+                {"id": "gemini-4-argon", "name": "Managed Argon",
+                 "catalogProvider": "google", "contextWindow": 1000000},
+                {"id": "gpt-6-sol", "name": "Gemini display label"},
+            ],
+        },
+        "3": {"api_type": "gemini", "models": ["Flash;gemini-3.8-flash"]},
+    }
+    keys, urls = ["key"] * 4, ["https://gateway.test/v1"] * 4
+
+    assert provider_config_module._split_gemini_connection(configs, keys, urls)
+    assert configs["2"]["models"] == [{"id": "gpt-6-sol", "name": "Gemini display label"}]
+    assert configs["3"]["models"] == [
+        "Flash;gemini-3.8-flash",
+        {"id": "gemini-4-argon", "name": "Managed Argon",
+         "catalogProvider": "google", "provider_family": "google", "contextWindow": 1000000},
+    ]
+    snapshot = copy.deepcopy(configs)
+    assert not provider_config_module._split_gemini_connection(configs, keys, urls)
+    assert configs == snapshot
+
+
+def test_gemini_moves_model_maps_and_legacy_aliases_to_a_new_native_slot(
+    provider_config_module,
+):
+    configs = {
+        "0": {"api_type": "openai", "models": {
+            "gemini-4-argon": {"name": "Argon", "api": "openai-responses"},
+            "gpt-6-sol": {"name": "GPT"},
+        }},
+        "1": {"api_type": "responses", "model_ids": ["Flash;gemini-3.8-flash"]},
+    }
+    keys, urls = ["key"] * 2, ["https://gateway.test/v1"] * 2
+
+    assert provider_config_module._split_gemini_connection(configs, keys, urls)
+    assert configs["0"]["models"] == {"gpt-6-sol": {"name": "GPT"}}
+    assert configs["1"]["model_ids"] == []
+    assert configs["2"]["api_type"] == "gemini"
+    assert configs["2"]["models"] == [
+        {"id": "gemini-4-argon", "name": "Argon", "provider_family": "google", "catalogProvider": "google"},
+        {"id": "gemini-3.8-flash", "name": "Flash", "provider_family": "google", "catalogProvider": "google"},
+    ]
+    assert keys == ["key"] * 3
+    assert urls == ["https://gateway.test/v1"] * 3
+
+
+def test_split_does_not_duplicate_a_model_keyed_by_its_display_alias(provider_config_module):
+    configs = {
+        "0": {"api_type": "openai", "models": {"gemini-3.8-flash": {"name": "Flash"}}},
+        "1": {"api_type": "gemini", "models": {
+            "Gemini Flash": {"model": "gemini-3.8-flash", "name": "Gemini Flash"},
+        }},
+    }
+    keys, urls = ["key"] * 2, ["https://gateway.test/v1"] * 2
+
+    assert provider_config_module._split_gemini_connection(configs, keys, urls)
+    assert configs["0"]["models"] == {}
+    assert configs["1"]["models"] == {
+        "Gemini Flash": {"model": "gemini-3.8-flash", "name": "Gemini Flash"},
+    }
+    snapshot = copy.deepcopy(configs)
+    configs["0"]["models"]["gemini-3.8-flash"] = {"name": "Flash"}
+    assert provider_config_module._split_gemini_connection(configs, keys, urls)
+    assert configs == snapshot
+
+
 def test_split_extends_slot_arrays_to_new_connection(provider_config_module):
     configs = {
         "3": {

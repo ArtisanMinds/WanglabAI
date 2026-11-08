@@ -288,20 +288,20 @@
 					toast.warning(uploadedFile.error);
 				}
 
-					fileItem.status = 'uploaded';
-					fileItem.progress = {
-						...(fileItem.progress ?? {}),
-						phase: 'completed',
-						uploadLoaded: file.size,
-						uploadTotal: file.size,
-						uploadPercent: 100
-					};
-					fileItem.content_type =
-						uploadedFile.meta?.content_type || uploadedFile.content_type || fileItem.content_type;
-					fileItem.file = uploadedFile;
-					fileItem.id = uploadedFile.id;
-					fileItem.url = `${uploadedFile.id}`;
-					files = files;
+				fileItem.status = 'uploaded';
+				fileItem.progress = {
+					...(fileItem.progress ?? {}),
+					phase: 'completed',
+					uploadLoaded: file.size,
+					uploadTotal: file.size,
+					uploadPercent: 100
+				};
+				fileItem.content_type =
+					uploadedFile.meta?.content_type || uploadedFile.content_type || fileItem.content_type;
+				fileItem.file = uploadedFile;
+				fileItem.id = uploadedFile.id;
+				fileItem.url = `${uploadedFile.id}`;
+				files = files;
 			} else {
 				files = files.filter((item) => item?.itemId !== tempItemId);
 			}
@@ -611,7 +611,7 @@
 						>
 							{#if !inputExpanded}
 								<!-- Collapsed: expand icon at top-right corner of input box -->
-								<div class="absolute top-1.5 right-3 z-20">
+								<div class="absolute top-1.5 right-8 z-20">
 									<div class="relative group">
 										<button
 											type="button"
@@ -690,7 +690,9 @@
 
 							{#if files.length > 0}
 								<div
-									class="mx-2 mt-2.5 pb-1.5 flex items-center flex-wrap gap-2"
+									class="mx-2 mt-2.5 pb-1.5 flex items-center flex-wrap gap-2 {!inputExpanded
+										? 'pr-12'
+										: ''}"
 									dir={$settings?.chatDirection ?? 'auto'}
 								>
 									{#each files as file, fileIdx}
@@ -764,8 +766,8 @@
 										? 'overflow-auto'
 										: 'scrollbar-hidden overflow-auto'} rtl:text-right ltr:text-left bg-transparent dark:text-gray-100 outline-hidden w-full pb-1 px-1 resize-none transition-[min-height,max-height,padding] duration-300 ease-in-out {inputExpanded
 										? 'min-h-[400px] max-h-[400px]'
-										: 'min-h-0 h-fit max-h-36'} {!inputExpanded && files.length === 0
-										? 'pt-2.5'
+										: 'min-h-0 h-fit max-h-36'} {!inputExpanded
+										? 'pt-0 pr-12 collapsed-input'
 										: ''}"
 									id="chat-input-container"
 									on:transitionend={handleInputTransitionEnd}
@@ -776,6 +778,7 @@
 												<RichTextInput
 													bind:this={chatInputElement}
 													id="chat-input"
+													className={`input-prose min-h-0 ${inputExpanded ? 'h-full' : 'h-auto'}`}
 													editable={true}
 													onChange={(content) => {
 														prompt = content.md;
@@ -794,7 +797,9 @@
 														)}
 													placeholder={placeholder ? placeholder : $i18n.t('Send a Message')}
 													largeTextAsFile={($settings?.largeTextAsFile ?? true) && !shiftKey}
-													pastedTextCharacterLimit={normalizePastedTextLimit($settings.pastedTextCharacterLimit)}
+													pastedTextCharacterLimit={normalizePastedTextLimit(
+														$settings.pastedTextCharacterLimit
+													)}
 													{suggestions}
 													oncompositionstart={() => (isComposing = true)}
 													oncompositionend={(e) => {
@@ -864,7 +869,10 @@
 																	if (($settings?.largeTextAsFile ?? true) && !shiftKey) {
 																		const text = clipboardData.getData('text/plain');
 
-																		if (text.length > normalizePastedTextLimit($settings.pastedTextCharacterLimit)) {
+																		if (
+																			text.length >
+																			normalizePastedTextLimit($settings.pastedTextCharacterLimit)
+																		) {
 																			e.preventDefault();
 																			const blob = new Blob([text], { type: 'text/plain' });
 																			const file = new File(
@@ -921,7 +929,6 @@
 											<PlusAlt className="size-5.5" />
 										</div>
 									</InputMenu>
-
 								</div>
 
 								<div class="self-end flex space-x-1 mr-1 shrink-0 gap-[0.5px]">

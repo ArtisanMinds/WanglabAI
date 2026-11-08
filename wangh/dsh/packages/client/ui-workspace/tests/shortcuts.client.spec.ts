@@ -91,6 +91,14 @@ describe('workspace shortcut ownership', () => {
     expect(b.registry.catalog.getSnapshot()).toEqual([])
   })
 
+  it('registers no workspace commands inside the WangH embedded surface', async () => {
+    const host = globalThis as typeof globalThis & { __DSH_EMBEDDED__?: boolean }
+    host.__DSH_EMBEDDED__ = true
+    onTestFinished(() => { delete host.__DSH_EMBEDDED__ })
+    const b = await bench()
+    expect(b.registry.catalog.getSnapshot()).toEqual([])
+  })
+
   it.each([
     { runtime: 'web', platform: 'macos' }, { runtime: 'web', platform: 'windows' },
     { runtime: 'desktop', platform: 'macos' }, { runtime: 'desktop', platform: 'windows' },

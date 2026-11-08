@@ -11,7 +11,8 @@ declare module '@deepseek-ai/dsh-session/types' {
     /**
      * Records that this session's delegation tool exposes child provider,
      * model, and reasoning-effort selection. Appended before the first model
-     * request; absence means the fixed-route definition. Log-only: it carries
+     * request; an authenticated run may replace its exact routes before a
+     * later request. Absence means the fixed-route definition. Log-only: it carries
      * no `surfaceOp` and never enters model history.
      */
     'subagent/model-selection-policy': {
@@ -31,21 +32,18 @@ declare module '@deepseek-ai/dsh-session-projection/types' {
 const modelSelectionPolicySchema: zod.ZodType<AllowedModelRoute[] | null> = zod.array(zod.object({
   provider: zod.string().min(1),
   model: zod.string().min(1),
-}).strict()).min(1).nullable()
+}).strict()).nullable()
 
 /** Host-only projection of the durable model-selection policy. */
 export const subagentModelSelectionProjectionDefinition = {
   key: 'subagentModelSelectionPolicy',
-  stateVersion: 1,
+  stateVersion: 2,
   stateSchema: modelSelectionPolicySchema,
   init: () => null,
   apply: (policy, event) => {
-    if (policy !== null || event.type !== 'subagent/model-selection-policy') return policy
+    if (event.type !== 'subagent/model-selection-policy') return policy
     const { allowedModels } = event.data
     assertAllowedModelRoutes(allowedModels)
-    if (allowedModels.length === 0) {
-      throw new Error('subagent/model-selection-policy requires at least one route')
-    }
     return allowedModels
   },
 } satisfies ProjectionDefinition<'subagentModelSelectionPolicy', AllowedModelRoute[] | null>
@@ -64,7 +62,7 @@ export function subagentModelSelectionPolicy(
 }
 
 /**
- * Append the route policy once, before its definition can reach a model request.
+ * Append a changed route policy before its definition can reach a model request.
  * @param projections - registry that owns the policy projection.
  * @param session - session receiving the model-selectable definition.
  * @param allowedModels - exact routes the definition may select explicitly.
@@ -74,7 +72,9 @@ export function recordSubagentModelSelection(
   session: Session,
   allowedModels: readonly AllowedModelRoute[],
 ): void {
-  if (subagentModelSelectionPolicy(projections, session) !== undefined) return
+  const current = subagentModelSelectionPolicy(projections, session)
+  if (current?.length === allowedModels.length && current.every((route, index) =>
+    route.provider === allowedModels[index]?.provider && route.model === allowedModels[index]?.model)) return
   session.append('subagent/model-selection-policy', {
     allowedModels: allowedModels.map(route => ({ ...route })),
   })

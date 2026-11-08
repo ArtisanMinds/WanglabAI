@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { BILLING_CHART_COLORS } from '$lib/utils/billingStyle';
 	import { getContext, onMount, tick } from 'svelte';
 	import { getCreditStats } from '$lib/apis/credit';
 	import { getSubscriptionStats } from '$lib/apis/subscriptions';
@@ -176,18 +177,7 @@
 
 		const isDark = echartsTheme === 'dark';
 
-		const colors = [
-			'#3B82F6',
-			'#10B981',
-			'#F59E0B',
-			'#EF4444',
-			'#8B5CF6',
-			'#EC4899',
-			'#06B6D4',
-			'#84CC16',
-			'#F97316',
-			'#6366F1'
-		];
+		const colors = BILLING_CHART_COLORS;
 
 		const textColor = isDark ? '#9CA3AF' : '#6B7280';
 		const borderColor = isDark ? '#374151' : '#F3F4F6';

@@ -50,6 +50,25 @@ def test_conversation_workspace_rejects_invalid_chat_path_segments(chat_id):
         agent_workspace.conversation_workspace_path(None, "user-a", chat_id)
 
 
+@pytest.mark.parametrize("state,expected_chat", [
+    ({}, "chat-a"),
+    ({"workspace_root": "/home/user/workspace/.folders/shared"}, "chat-a"),
+    ({"workspace_root": "/home/user/workspace/.projects/7"}, "chat-a"),
+    ({"workspace_root": "/home/user/workspace/.wangh/chats/native"}, "native"),
+    ({"workspace_root": "/home/user/workspace/.wangh/chats/native",
+      "workspace_folder_selected": True}, "chat-a"),
+    ({"workspace_root": "/home/user/workspace/.folders/shared",
+      "workspace_private_root": "/home/user/workspace/.wangh/chats/branch",
+      "workspace_folder_id": "shared"}, "branch"),
+    ({"workspace_private_root": "/home/user/workspace/.folders/shared"}, "chat-a"),
+])
+def test_private_copy_source_excludes_shared_workspace(state, expected_chat):
+    expected = (agent_workspace.conversation_workspace_path(None, "user-a", "chat-a")
+                if expected_chat == "chat-a"
+                else f"/home/user/workspace/.wangh/chats/{expected_chat}")
+    assert agent_workspace.conversation_private_workspace_root("user-a", "chat-a", state) == expected
+
+
 def _load_gateway():
     path = Path(__file__).parents[4] / "wangh" / "runtime" / "gateway.py"
     spec = importlib.util.spec_from_file_location("wanglab_agent_gateway", path)

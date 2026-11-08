@@ -184,6 +184,7 @@ def is_image_model(model: Optional[dict]) -> bool:
         explicit_flag = meta.get("is_image_model", model.get("is_image_model"))
     return bool(
         explicit_flag is True
+        or model.get("api_type") == "image"
         or str(model.get("type") or "").lower() in {"image", "image_generation"}
     )
 

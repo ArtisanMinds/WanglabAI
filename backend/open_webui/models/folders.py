@@ -184,7 +184,16 @@ class FolderTable:
                 updated_at=int(time.time()),
             )
             owned = self.get_folders_by_user_id(user_id, db=db) if parent_id else []
-            binding = folder_workspace_bindings([*owned, folder])[id]
+            bindings = folder_workspace_bindings([*owned, folder])
+            binding = bindings[id]
+            # Moved and renamed folders keep their old directory. A new folder
+            # whose name now derives the same path must not share their files.
+            used = {item.root for key, item in bindings.items() if key != id}
+            if binding.root in used and not (folder.meta or {}).get("workspace_root"):
+                suffix = 2
+                while f"{binding.root} ({suffix})" in used:
+                    suffix += 1
+                binding = FolderWorkspace(f"{binding.root} ({suffix})", binding.label, binding.project_id)
             folder.meta = {**(folder.meta or {}), **binding.metadata()}
             try:
                 result = Folder(**folder.model_dump())

@@ -1313,3 +1313,36 @@ describe('reference activation', () => {
     expect(controller.openReference('skill', { ref: '/review' })).toBe(false)
   })
 })
+
+
+describe('directory browsing without path insertion', () => {
+  it('keeps Host paths out of the draft, filters descendants and cancels cleanly', async () => {
+    const requests: string[] = []
+    const source: InputTriggerSource = {
+      trigger: '@', name: 'reference',
+      candidates: async (_session, req) => {
+        requests.push(req.query)
+        return [{ name: 'docs', drill: true }]
+      },
+      onPick: () => ({ browse: { query: '/private/folder/docs/', quoted: false } }),
+    }
+    const { actx, controller } = controllerBench([source])
+    const insert = vi.fn(() => true as const)
+    actx.on('slash/input-insert-text', insert)
+    controller.track('@', 1, { tier: 'plain' }, 1)
+    await tick()
+    controller.pick('reference', 0, 'drill')
+    await tick()
+    expect(insert).not.toHaveBeenCalled()
+    expect(requests.at(-1)).toBe('/private/folder/docs/')
+    controller.track('@a', 2, { tier: 'plain' }, 2)
+    await tick()
+    expect(requests.at(-1)).toBe('/private/folder/docs/a')
+    controller.arbitrate('escape', false)
+    controller.track('@a', 2, { tier: 'plain' }, 2)
+    expect(controller.menu.getSnapshot().open).toBe(false)
+    controller.track('@ab', 3, { tier: 'plain' }, 3)
+    await tick()
+    expect(requests.at(-1)).toBe('ab')
+  })
+})

@@ -6,7 +6,7 @@ import re
 import time
 import uuid
 from copy import deepcopy
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Optional
 from urllib.parse import quote
 import aiohttp
@@ -1731,7 +1731,11 @@ async def update_chat_message_by_id(
             detail=ERROR_MESSAGES.ACCESS_PROHIBITED,
         )
 
-    if chat.user_id != user.id and user.role != "admin":
+    # Admins act on another user's chat only with ENABLE_ADMIN_CHAT_ACCESS
+    # (OpenWebUI fc9ad7516); the owner path is unchanged.
+    if chat.user_id != user.id and not (
+        user.role == "admin" and ENABLE_ADMIN_CHAT_ACCESS
+    ):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail=ERROR_MESSAGES.ACCESS_PROHIBITED,
@@ -1801,7 +1805,11 @@ async def send_chat_message_event_by_id(
             detail=ERROR_MESSAGES.ACCESS_PROHIBITED,
         )
 
-    if chat.user_id != user.id and user.role != "admin":
+    # Admins act on another user's chat only with ENABLE_ADMIN_CHAT_ACCESS
+    # (OpenWebUI fc9ad7516); the owner path is unchanged.
+    if chat.user_id != user.id and not (
+        user.role == "admin" and ENABLE_ADMIN_CHAT_ACCESS
+    ):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail=ERROR_MESSAGES.ACCESS_PROHIBITED,
@@ -1844,7 +1852,8 @@ def delete_chat_by_id(
     user=Depends(get_verified_user),
     db: Session = Depends(get_session),
 ):
-    if user.role == "admin":
+    # Without ENABLE_ADMIN_CHAT_ACCESS an admin takes the owner-only branch.
+    if user.role == "admin" and ENABLE_ADMIN_CHAT_ACCESS:
         chat = db.query(Chat.id, Chat.user_id, Chat.meta).filter_by(id=id).first()
         if not chat:
             raise HTTPException(
@@ -2068,10 +2077,11 @@ async def clone_shared_chat_by_id(
     id: str, user=Depends(get_verified_user), db: Session = Depends(get_session)
 ):
 
-    if user.role == "admin":
+    # Share id first; only an admin with ENABLE_ADMIN_CHAT_ACCESS may clone an
+    # arbitrary chat by its id (OpenWebUI fc9ad7516, cde21b9f6).
+    chat = Chats.get_chat_by_share_id(id, db=db)
+    if chat is None and user.role == "admin" and ENABLE_ADMIN_CHAT_ACCESS:
         chat = Chats.get_chat_by_id(id, db=db)
-    else:
-        chat = Chats.get_chat_by_share_id(id, db=db)
 
     if chat:
         _reject_legacy_dsh_operation(
@@ -2099,7 +2109,10 @@ async def clone_shared_chat_by_id(
                         "chat": updated_chat,
                         "meta": {} if (chat.meta or {}).get("shared_snapshot") else chat.meta,
                         "pinned": chat.pinned,
-                        "folder_id": chat.folder_id,
+                        # A share carries the owner's folder id; filing the
+                        # copy there would hide it from the viewer's sidebar.
+                        "folder_id": chat.folder_id if chat.folder_id and Folders.get_folder_by_id_and_user_id(
+                            chat.folder_id, user.id, db=db) is not None else None,
                     }
                 )
             ],
@@ -2266,30 +2279,70 @@ async def update_chat_folder_id_by_id(
         ) is None:
             raise HTTPException(status_code=404, detail="Workspace folder not found")
         from open_webui.models.agents import Agents
+        from open_webui.models.folders import folder_workspace_bindings
         from open_webui.routers.agent_files import (
             _folder_workspace_scope,
             ensure_shared_folder_workspace,
-            shared_folder_workspace_scope,
         )
-        from open_webui.utils.agent_workspace import conversation_workspace_path
+        from open_webui.utils.agent_workspace import (
+            AGENT_CONVERSATION_WORKSPACE_DIRECTORY, AGENT_WORKSPACE_ROOT,
+            conversation_execution_root, conversation_workspace_path,
+        )
+        from open_webui.utils.conversation_file_move import (
+            move_chat_files_into_folder, owned_private_root,
+        )
 
+        changing = form_data.folder_id != chat.folder_id
+        if changing and Agents.has_active_run_for_chat(chat.id, db=db):
+            # Files and the working directory must not change under a turn.
+            raise HTTPException(status_code=409, detail=(
+                "This conversation is still replying. Wait for it to finish or stop it, then move it."))
         session = Agents.get_session_by_chat(chat.id, user.id, db=db)
-        source = await asyncio.to_thread(shared_folder_workspace_scope, user, chat.id)
+        source_root = None
+        if chat.folder_id is not None:
+            # Leaving needs only the old address, not its project: a chat must
+            # be able to leave a folder whose project was deleted or whose
+            # metadata is unreadable.
+            try:
+                binding = folder_workspace_bindings(
+                    Folders.get_folders_by_user_id(user.id, db=db) or []).get(chat.folder_id)
+            except (TypeError, ValueError):
+                binding = None
+            source_root = binding.root if binding is not None else None
         state = (session.context_state or {}) if session is not None else {}
-        roots = list(state.get("workspace_roots") or [])
-        native_root = conversation_workspace_path(
+        private_root = state.get("workspace_private_root")
+        replace_private_root = False
+        if chat.folder_id is None:
+            execution_root = conversation_execution_root(chat.project_id, str(user.id), chat.id, state)
+            if PurePosixPath(execution_root).is_relative_to(
+                f"{AGENT_WORKSPACE_ROOT}/{AGENT_CONVERSATION_WORKSPACE_DIRECTORY}"
+            ):
+                private_root = execution_root
+        elif form_data.folder_id is None and private_root and session is not None and (
+            await asyncio.to_thread(owned_private_root, str(user.id), chat.id, state) is None
+        ):
+            # Branches made before 0.9 inherited their parent's directory;
+            # leaving the folder gives this chat its own, as for any other.
+            private_root = conversation_workspace_path(None, str(user.id), chat.id)
+            replace_private_root = True
+        native_root = private_root or conversation_workspace_path(
             chat.project_id, str(user.id), chat.id, workspace_root=state.get("workspace_root"),
         )
-        # Preserve old addresses for read-only history access. Moving a chat
-        # changes folder membership; it does not copy its private files into
-        # the metered shared workspace.
-        roots = list(dict.fromkeys([*roots, native_root, *([source.root] if source else [])]))
+        # Old addresses stay readable for history links. The model merges
+        # these with the locked state, so repeated moves only add new roots.
+        roots = list(dict.fromkeys([native_root, *([source_root] if source_root else [])]))
         if form_data.folder_id is not None:
             target = await asyncio.to_thread(_folder_workspace_scope, user, form_data.folder_id)
             await ensure_shared_folder_workspace(request, user, target)
+            if chat.folder_id is None and session is not None:
+                # The chat's own files move with it; on failure nothing else
+                # changes and a retry moves only what is still left.
+                await move_chat_files_into_folder(request, user, chat_id=chat.id, state=state, target=target)
         chat = Chats.update_chat_folder_id_by_id_and_user_id(
             id, user.id, form_data.folder_id, db=db,
             workspace_roots=roots,
+            workspace_private_root=private_root,
+            replace_private_root=replace_private_root,
         )
         if chat:
             await _sync_chat_project_session(chat.id, user.id, chat.project_id, db)

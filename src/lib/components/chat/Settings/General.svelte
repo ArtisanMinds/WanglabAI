@@ -13,6 +13,8 @@
 	import SettingLabel from '$lib/components/common/SettingLabel.svelte';
 	import SettingRow from '$lib/components/common/SettingRow.svelte';
 	import ConversationDefaults from './ConversationDefaults.svelte';
+	import SubagentModel from './SubagentModel.svelte';
+	import ImageToolModel from './ImageToolModel.svelte';
 	import Photo from '$lib/components/icons/Photo.svelte';
 	import XMark from '$lib/components/icons/XMark.svelte';
 
@@ -387,6 +389,12 @@
 					on:change={(event) => saveSettings({ chatNotifications: event.detail })}
 				/>
 			</SettingRow>
+		</section>
+		<!-- Hidden until at least one model row renders (runtime available). -->
+		<section class="hidden space-y-0.5 has-[>:nth-child(2)]:block">
+			<h2 class="mb-2 px-2 font-medium">{$i18n.t('Agent models')}</h2>
+			<SubagentModel />
+			<ImageToolModel />
 		</section>
 	</div>
 </div>

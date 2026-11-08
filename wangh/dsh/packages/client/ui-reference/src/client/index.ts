@@ -124,15 +124,20 @@ export function apply(ctx: ClientContext): void {
         // row chevron / a header crumb) keeps the literal descent text and
         // the open menu.
         if (value.fileKind === 'directory' && action === 'drill') {
-          return { text: value.mention, continue: true }
+          const quoted = value.mention.startsWith('@"')
+          return { browse: { query: value.mention.slice(quoted ? 2 : 1), quoted } }
         }
+        // Directory completion keeps quoted paths open for browsing; a settled
+        // reference uses the same complete token as a file or Files insertion.
+        const mention = value.fileKind === 'directory' && value.mention.startsWith('@"')
+          ? `${value.mention}"` : value.mention
         return {
           insert: {
             source: 'reference',
-            ref: value.mention,
+            ref: mention,
             label: value.fileKind === 'directory' ? `${value.label}/` : value.label,
             appearance: value.fileKind === 'directory' ? 'folder' : 'file',
-            clipboardText: value.mention,
+            clipboardText: mention,
           },
         }
       }

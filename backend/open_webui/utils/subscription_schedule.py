@@ -157,3 +157,38 @@ def get_balance_reset_info(
         "next_reset_at": next_reset_at,
         "next_reset_at_raw": next_reset_at_raw,
     }
+
+
+def end_date_to_epoch(ends_on: str, tz_name: str = DEFAULT_SUBSCRIPTION_TIMEZONE) -> int:
+    """``YYYY-MM-DD`` -> that day at the 06:00 reset time in ``tz_name``."""
+    day = datetime.strptime(ends_on, "%Y-%m-%d")
+    local = datetime(day.year, day.month, day.day, tzinfo=_get_tz(tz_name)) + timedelta(
+        seconds=DEFAULT_RESET_TIME_OF_DAY_SECONDS
+    )
+    return _to_epoch_seconds(local)
+
+
+def compute_end_date_schedule(ends_at: int, now: int, interval_days: int) -> Dict[str, Any]:
+    """Re-anchor the reset schedule backward from a new end.
+
+    Boundaries fall at ``ends_at``, ``ends_at - interval``, ... and the new
+    anchor is the latest boundary at or before ``now``, so the subscription's
+    last period ends exactly at ``ends_at``. The next reset is the first
+    boundary after ``now`` (``None`` when that boundary is the end itself).
+    """
+    ends_at = int(ends_at)
+    now = int(now)
+    interval_seconds = max(1, int(interval_days or DEFAULT_SUBSCRIPTION_RESET_INTERVAL_DAYS)) * 86400
+    if ends_at <= now:
+        raise ValueError("ends_at must be after now")
+    steps = -(-(ends_at - now) // interval_seconds)
+    anchor_at = ends_at - steps * interval_seconds
+    period_end_at = anchor_at + interval_seconds
+    return {
+        "ends_at": ends_at,
+        "anchor_at": anchor_at,
+        "period_start_at": anchor_at,
+        "period_end_at": period_end_at,
+        "next_reset_at": period_end_at if period_end_at < ends_at else None,
+        "interval_days": interval_seconds // 86400,
+    }

@@ -1,5 +1,6 @@
 /** Workspace command registration and browser-owned opening requests. */
 import type { Context } from '@deepseek-ai/cordis'
+import { dshEmbedded } from '@deepseek-ai/dsh-client-connection/embed'
 import type { SessionForkError } from '@deepseek-ai/dsh-api-session-controller/client'
 import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
 import type { ShortcutCommand, ShortcutCommandId } from '@deepseek-ai/dsh-client-shortcuts/client'
@@ -69,6 +70,11 @@ export function installWorkspaceShortcuts(
   controls: ReturnType<typeof createWorkspaceShortcutControls>,
   archiveSession: (sessionId: SessionId) => void,
 ): void {
+  // WangH owns new, fork, rename and archive through OpenWebUI, and the
+  // workspace rail is hidden when embedded. Registering these here would act on
+  // DSH sessions outside the host's chat records, with errors shown in the
+  // hidden rail.
+  if (dshEmbedded()) return
   const t = ctx.locale.bind('workspace')
   const current = () => Object.values(ctx.sessions.list.getSnapshot().byId)
     .find(row => (row.retainedBy.mainView ?? 0) > 0)

@@ -2,7 +2,7 @@
 	import { toast } from 'svelte-sonner';
 
 	import { onMount, getContext, tick } from 'svelte';
-	import { models, user } from '$lib/stores';
+	import { models, user, type Model } from '$lib/stores';
 	import { DEFAULT_CAPABILITIES, LEGACY_REASONING_FIELDS } from '$lib/constants';
 
 	import AdvancedParams from '$lib/components/chat/Settings/Advanced/AdvancedParams.svelte';
@@ -24,8 +24,13 @@
 	export let onSubmit: Function;
 	export let onBack: null | Function = null;
 
+	// Directory rows carry these server fields beyond the shared store type.
+	type DirectoryModel = Model & { preset?: boolean; direct?: boolean };
+	$: directoryModels = $models as DirectoryModel[];
+
 	export let model = null;
 	export let edit = false;
+	export let persisted = edit;
 
 	export let preset = true;
 	export let modelGroups: ModelGroupConfig[] = [];
@@ -129,8 +134,8 @@
 			delete info.params[key];
 		}
 
-		// AccessControlModal persists grants immediately when editing.
-		info.access_grants = edit ? null : accessGrants;
+		// Catalog rows keep access changes in the form until their first save.
+		info.access_grants = persisted ? null : accessGrants;
 		info.meta.capabilities = capabilities;
 		if (!preset) {
 			info.meta.tags = [
@@ -204,7 +209,7 @@
 			id = model.id;
 
 			if (model.base_model_id) {
-				const base_model = $models
+				const base_model = directoryModels
 					.filter((m) => !m?.preset || (edit && m.id === model.base_model_id))
 					.find((m) => [model.base_model_id, `${model.base_model_id}:latest`].includes(m.id));
 
@@ -264,7 +269,7 @@
 		sharePublic={$user?.permissions?.sharing?.public_models || $user?.role === 'admin'}
 		shareUsers={($user?.permissions?.access_grants?.allow_users ?? true) || $user?.role === 'admin'}
 		onChange={async () => {
-			if (edit && model?.id) {
+			if (persisted && model?.id) {
 				try {
 					await updateModelAccessGrants(
 						localStorage.token,
@@ -373,7 +378,7 @@
 											<option value={null} class=" text-gray-900"
 												>{$i18n.t('Select a base model')}</option
 											>
-											{#each $models.filter((m) => (model ? m.id !== model.id || (edit && m.id === info.base_model_id) : true) && (!m?.preset || (edit && m.id === info.base_model_id)) && !(m?.direct ?? false) && (!(m?.info?.meta?.hidden ?? false) || m.id === info.base_model_id)) as model}
+											{#each directoryModels.filter((m) => (model ? m.id !== model.id || (edit && m.id === info.base_model_id) : true) && (!m?.preset || (edit && m.id === info.base_model_id)) && !(m?.direct ?? false) && (!(m?.info?.meta?.hidden ?? false) || m.id === info.base_model_id)) as model}
 												<option value={model.id} class=" text-gray-900">{model.name}</option>
 											{/each}
 										</select>

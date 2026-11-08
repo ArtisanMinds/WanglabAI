@@ -107,6 +107,53 @@ def test_image_redirect_loop_is_bounded(monkeypatch):
     assert get.call_count == 4
 
 
+def test_generated_image_retries_interrupted_download_and_saves_only_complete_bytes(monkeypatch):
+    interrupted = _image_response(200, headers={"Content-Type": "image/png"})
+
+    def chunks(**_kwargs):
+        yield b"partial-image"
+        raise files.requests.exceptions.ChunkedEncodingError("connection closed")
+
+    interrupted.iter_content = chunks
+    interrupted.close = Mock()
+    original = b"complete-image"
+    complete = _image_response(200, original, {"Content-Type": "image/png"})
+    complete.close = Mock()
+    get = Mock(side_effect=[interrupted, complete])
+    upload = Mock(return_value=(SimpleNamespace(id="saved"), "/api/v1/files/saved/content"))
+    monkeypatch.setattr(files.requests, "get", get)
+    monkeypatch.setattr(files, "upload_image", upload)
+    url = "https://images.provider.test/result.png"
+
+    assert files.convert_markdown_generated_images_to_local(
+        _request(), f"![Generated Image]({url})", {}, _user()
+    ) == "![Generated Image](/api/v1/files/saved/content)"
+    assert [call.args[0] for call in get.call_args_list] == [url, url]
+    interrupted.close.assert_called_once()
+    complete.close.assert_called_once()
+    upload.assert_called_once()
+    assert upload.call_args.args[1:3] == (original, "image/png")
+
+
+@pytest.mark.parametrize("error", [
+    files.requests.exceptions.SSLError("UNEXPECTED_EOF_WHILE_READING"),
+    files.requests.exceptions.Timeout("timed out"),
+])
+def test_image_connection_retries_are_bounded(monkeypatch, error):
+    get = Mock(side_effect=error)
+    monkeypatch.setattr(files.requests, "get", get)
+    assert files.get_image_data("https://images.provider.test/result.png") == (None, None)
+    assert get.call_count == 2
+
+
+def test_image_permission_denial_is_not_retried(monkeypatch):
+    response = _image_response(403)
+    get = Mock(return_value=response)
+    monkeypatch.setattr(files.requests, "get", get)
+    assert files.get_image_data("https://images.provider.test/result.png") == (None, None)
+    get.assert_called_once()
+
+
 @pytest.mark.parametrize("encoding", ["gzip", "BR", "identity, gzip"])
 def test_remote_image_rejects_compressed_response_before_reading(monkeypatch, encoding):
     response = _image_response(200, headers={

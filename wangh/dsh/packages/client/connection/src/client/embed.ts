@@ -47,6 +47,8 @@ export interface DshEmbeddedTarget {
   isImageModel?: boolean
   /** Host title when supplied; omission preserves an unchanged Session's title. */
   chatTitle?: string
+  /** Replaced Session whose rendered view can stay until this target is ready. */
+  replacesSessionId?: SessionId
   /** The host route represents an unmaterialized, empty conversation. */
   blank: boolean
   workspace: Record<string, unknown>
@@ -143,6 +145,8 @@ export function dshEmbeddedTargetMessage(
     modelId: data.modelId,
     ...(typeof data.isImageModel === 'boolean' ? { isImageModel: data.isImageModel } : {}),
     ...(chatTitle === undefined ? {} : { chatTitle }),
+    ...(typeof data.replacesSessionId === 'string' && /^[A-Za-z0-9._:-]{1,256}$/.test(data.replacesSessionId)
+      ? { replacesSessionId: data.replacesSessionId as SessionId } : {}),
     blank: (workspace as Record<string, unknown>).chatPath === '/',
     workspace: workspace as Record<string, unknown>,
     ...(modelDirectory === undefined ? {} : { modelDirectory }),

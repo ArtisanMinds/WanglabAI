@@ -1,6 +1,6 @@
 from typing import Optional
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 
 from open_webui.models.credits import CreditLogSimpleModel, CreditLogs
@@ -30,16 +30,22 @@ def _get_user_lookup_map(user_ids: list[str] | set[str]) -> dict[str, dict[str, 
 
 @router.get('/logs', response_model=list[CreditLogSimpleModel])
 def list_credit_logs(
-	page: Optional[int] = None,
-	limit: Optional[int] = None,
+	page: int = Query(default=1, ge=1),
+	limit: int = Query(default=30, ge=1, le=200),
+	start_time: Optional[int] = Query(default=None, ge=0),
+	end_time: Optional[int] = Query(default=None, ge=0),
 	user: UserModel = Depends(get_verified_user),
 ) -> list[CreditLogSimpleModel]:
-	effective_limit = limit if limit and limit > 0 else PAGE_ITEM_COUNT
-	if page:
-		offset = (page - 1) * effective_limit
-		return CreditLogs.get_credit_log_by_page(user_ids=[user.id], offset=offset, limit=effective_limit)
-
-	return CreditLogs.get_credit_log_by_page(user_ids=[user.id], offset=0, limit=effective_limit)
+	if start_time is not None or end_time is not None:
+		start = start_time or 0
+		end = end_time if end_time is not None else 2**63 - 1
+		if end < start:
+			raise HTTPException(status_code=422, detail="Invalid time range")
+		return CreditLogs.get_log_by_time_paged(
+			start_time=start, end_time=end, user_ids=[user.id],
+			offset=(page - 1) * limit, limit=limit,
+		)
+	return CreditLogs.get_credit_log_by_page(user_ids=[user.id], offset=(page - 1) * limit, limit=limit)
 
 
 class DeleteLogsForm(BaseModel):

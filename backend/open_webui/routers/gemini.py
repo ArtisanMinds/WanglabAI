@@ -112,8 +112,6 @@ def _gemini_thinking_level(model: Any, effort: str) -> Optional[str]:
     selected = "minimal" if effort == "instant" else effort
     # Match pi-ai's Google model families after resolving the native model id.
     if re.search(r"gemini-3(?:\.\d+)?-pro", name):
-        if selected == "medium" and re.search(r"gemini-3\.1-pro(?:-|$)", name):
-            return "MEDIUM"
         return "LOW" if selected in {"minimal", "low"} else "HIGH"
     if re.search(r"gemma-?4", name):
         return "MINIMAL" if selected in {"minimal", "low"} else "HIGH"
@@ -663,6 +661,7 @@ def _gemini_response_to_openai(response_data: dict, model: str) -> dict:
     if response_data.get("error"):
         return {"error": response_data["error"]}
     content_text = ""
+    image_count = 0
     reasoning_text = ""
     tool_calls: list[dict] = []
     tool_call_index = 0
@@ -680,7 +679,9 @@ def _gemini_response_to_openai(response_data: dict, model: str) -> dict:
                 continue
             if part.get("text"):
                 content_text += str(part["text"])
-            content_text += _gemini_image_markdown(part)
+            image_markdown = _gemini_image_markdown(part)
+            content_text += image_markdown
+            image_count += bool(image_markdown)
             if "functionCall" in part:
                 function_call = part["functionCall"]
                 tool_calls.append(
@@ -724,6 +725,7 @@ def _gemini_response_to_openai(response_data: dict, model: str) -> dict:
             }
         ],
         "usage": {
+            "image_count": image_count,
             "prompt_tokens": prompt_tokens,
             "completion_tokens": completion_tokens,
             "prompt_tokens_details": {

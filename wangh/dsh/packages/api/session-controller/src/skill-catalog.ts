@@ -101,8 +101,9 @@ export class SessionSkillCatalog extends TypertRemoteService {
     if (presets === undefined) return undefined
     try {
       return await presets.acquireScope(agentPreset)
-    } catch {
+    } catch (error: unknown) {
       // An unknown or unusable recorded preset falls back to the global registry.
+      this.ctx.logger.warn(`skill catalog could not acquire preset ${String(agentPreset)}; using global skills: ${String(error)}`)
       return undefined
     }
   }

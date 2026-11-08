@@ -581,7 +581,7 @@ describe('directory header', () => {
       via: 'menu',
       action: 'drill',
       span: { start: 0, end: 13, draftRev: 1 },
-    })).toEqual({ text: '@src/', continue: true })
+    })).toEqual({ browse: { query: 'src/', quoted: false } })
   })
 
   it('drops the row location a drilled listing already shows in its header', async () => {
@@ -646,7 +646,7 @@ describe('pick and codec', () => {
         clipboardText: '@src/',
       },
     })
-    expect(drill(source, directory!)).toEqual({ text: '@src/', continue: true })
+    expect(drill(source, directory!)).toEqual({ browse: { query: 'src/', quoted: false } })
     expect(pick(source, file!)).toEqual({
       insert: {
         source: 'reference',
@@ -657,7 +657,7 @@ describe('pick and codec', () => {
       },
     })
     const [quotedDirectory] = await source.candidates(session, request('', { quoted: true }))
-    expect(drill(source, quotedDirectory!)).toEqual({ text: '@"src/', continue: true })
+    expect(drill(source, quotedDirectory!)).toEqual({ browse: { query: 'src/', quoted: true } })
   })
 
   it('inserts sessions as atomic chips whose clipboard and model forms are canonical mentions', async () => {

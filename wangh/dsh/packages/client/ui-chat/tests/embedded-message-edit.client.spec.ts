@@ -6,6 +6,7 @@ import type { ChatNode } from '../src/client/contract/chat-nodes.ts'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import type { AttachmentIdType } from '@deepseek-ai/dsh-attachment'
 import { editEmbeddedMessage } from '../src/client/embedded-message-edit.ts'
+import { takeEditLanding } from '../src/client/chat/edit-landing.ts'
 afterEach(() => { vi.unstubAllGlobals(); for (const key of ['__DSH_EMBEDDED__', '__DSH_READ_ONLY__', '__DSH_BASE_PATH__', '__DSH_SESSION_ID__', '__WANGH_WORKSPACE__']) delete (window as unknown as Record<string, unknown>)[key] })
 const message = { seq: 7, content: [{ type: 'image', attachment: { attachmentId: 'image-1' } }, { type: 'text', text: 'Revised' }] } as unknown as ChatNode<'user'>['data']
 function setup(next?: ModelSelection, capabilities: { enabledTools?: unknown; enabledSkills?: unknown } = {}) {
@@ -79,5 +80,24 @@ describe('embedded message edit route', () => {
   await editEmbeddedMessage(session,message,'Failed')
   expect(bound).not.toHaveBeenCalled()
   window.removeEventListener('wangh:workspace-bound',bound)
+ })
+ it('hands the pending bubble position to the replacement view once', async () => {
+  const session=setup()
+  const scroller=document.createElement('div'), row=document.createElement('div'), marker=document.createElement('div')
+  scroller.dataset.conversationScroll=''
+  row.dataset.chatFlowKey='user:7'
+  row.dataset.chatTurn='3'
+  marker.setAttribute('data-message-replacing','')
+  row.append(marker); scroller.append(row); document.body.append(scroller)
+  Object.defineProperty(scroller,'clientHeight',{configurable:true,value:600})
+  vi.spyOn(scroller,'getBoundingClientRect').mockReturnValue(new DOMRect(0,40,500,600))
+  vi.spyOn(row,'getBoundingClientRect').mockReturnValue(new DOMRect(0,260,500,80))
+  vi.stubGlobal('fetch',vi.fn(async()=>new Response(JSON.stringify({result:{ok:true},workspace:{chatId:'chat-1',sessionId:'session-2',root:'/workspace'}}))))
+  try {
+   await editEmbeddedMessage(session,message,'Failed')
+   expect(takeEditLanding('session-1')).toBeUndefined()
+   expect(takeEditLanding('session-2')).toEqual({offset:220,turn:3})
+   expect(takeEditLanding('session-2')).toBeUndefined()
+  } finally { scroller.remove(); vi.restoreAllMocks() }
  })
 })

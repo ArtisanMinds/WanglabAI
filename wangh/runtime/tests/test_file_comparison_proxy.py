@@ -81,6 +81,12 @@ def test_comparison_cancellation_reaches_each_executor_proxy(monkeypatch, proxy,
     asyncio.run(exercise())
 
 
+def _terminal_ws_target(proxy, session_id):
+    # Terminals 0.3 generalised the package proxy to forward any WS path; the
+    # Wanglab override still accepts only an interactive terminal id.
+    return f"api/terminals/{session_id}" if proxy is package_proxy else session_id
+
+
 @pytest.mark.parametrize("proxy", [package_proxy, terminals_proxy])
 def test_terminal_websocket_preserves_the_http_session_owner(monkeypatch, proxy):
     class ConnectionInspected(Exception):
@@ -91,9 +97,11 @@ def test_terminal_websocket_preserves_the_http_session_owner(monkeypatch, proxy)
     )))
     connect = AsyncMock(side_effect=ConnectionInspected)
     monkeypatch.setattr(proxy.websockets, "connect", connect)
-    websocket = SimpleNamespace(headers={"x-session-id": "chat-terminal", "x-user-id": "owner"})
+    websocket = SimpleNamespace(
+        headers={"x-session-id": "chat-terminal", "x-user-id": "owner"}, query_params={},
+    )
     with pytest.raises(ConnectionInspected):
-        asyncio.run(proxy._ws_proxy(websocket, "chat-terminal", "owner"))
+        asyncio.run(proxy._ws_proxy(websocket, _terminal_ws_target(proxy, "chat-terminal"), "owner"))
     assert connect.call_args.kwargs["additional_headers"] == {"X-Session-Id": "chat-terminal"}
 
 
@@ -129,8 +137,11 @@ async def test_terminal_websocket_auth_keeps_chat_owner_separate_from_terminal_i
             receive=receive,
             send_text=send_text,
             send_bytes=AsyncMock(),
+            query_params={},
         )
-        await asyncio.wait_for(proxy._ws_proxy(frontend, "terminal-instance", "owner"), 2)
+        await asyncio.wait_for(
+            proxy._ws_proxy(frontend, _terminal_ws_target(proxy, "terminal-instance"), "owner"), 2
+        )
 
     assert auth == [{"type": "auth", "token": "test-only", "chat_id": chat_id}]
     assert received == ["restored shell output"]

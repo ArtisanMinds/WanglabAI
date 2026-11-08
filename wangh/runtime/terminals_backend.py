@@ -24,7 +24,7 @@ from typing import Optional
 import aiodocker
 import httpx
 
-from terminals.backends.base import Backend
+from terminals.backends.base import Backend, ProvisioningError
 from terminals.config import settings
 from terminals.utils.context import (
     CONTEXT_HASH_LABEL,
@@ -36,6 +36,7 @@ from terminals.utils.context import (
 )
 from terminals.utils.env import build_terminal_env
 from terminals.utils.docker_mounts import parse_docker_mounts
+from terminals.utils.network_profiles import resolve_network_profile
 from terminals.utils.parsing import parse_cpu_nanos, parse_memory, parse_size
 
 log = logging.getLogger(__name__)
@@ -682,6 +683,51 @@ def _agent_cgroup_parent() -> str:
     return parent
 
 
+_DEFAULT_AGENT_PIDS_LIMIT = 4096
+# Where the per-user workspace is mounted inside an executor. OpenWebUI owns
+# the workspace root (agent_workspace.AGENT_WORKSPACE_ROOT) and sends it as the
+# policy's AGENT_WORKSPACE; this backend only checks that it names this mount.
+_AGENT_WORKSPACE_MOUNT = "/home/user/workspace"
+
+
+def _agent_workspace_mount(spec: dict) -> str:
+    requested = str((spec.get("env") or {}).get("AGENT_WORKSPACE") or _AGENT_WORKSPACE_MOUNT)
+    if posixpath.normpath(requested) != _AGENT_WORKSPACE_MOUNT:
+        raise ProvisioningError(
+            f"AGENT_WORKSPACE {requested!r} does not match the executor workspace mount "
+            f"{_AGENT_WORKSPACE_MOUNT}"
+        )
+    return _AGENT_WORKSPACE_MOUNT
+
+
+def _agent_shm_size() -> int:
+    """Size each executor's private shared memory within its memory ceiling."""
+    try:
+        size = parse_size(os.environ.get("TERMINALS_AGENT_SHM_SIZE", "512Mi"))
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise RuntimeError("TERMINALS_AGENT_SHM_SIZE must be a positive byte size") from exc
+    if size <= 0:
+        raise RuntimeError("TERMINALS_AGENT_SHM_SIZE must be a positive byte size")
+    return size
+
+
+def _agent_pids_limit() -> int:
+    """Bound each executor's tasks so one user's fork storm cannot exhaust host PIDs.
+
+    Chromium, LibreOffice and language servers are thread-heavy, and cgroup
+    v1 counts threads, so the default leaves room for a full browser session.
+    ``0`` disables the per-container limit.
+    """
+    raw = os.environ.get("TERMINALS_AGENT_PIDS_LIMIT", str(_DEFAULT_AGENT_PIDS_LIMIT)).strip()
+    try:
+        value = int(raw)
+    except ValueError as exc:
+        raise RuntimeError("TERMINALS_AGENT_PIDS_LIMIT must be an integer") from exc
+    if value < 0 or 0 < value < 64:
+        raise RuntimeError("TERMINALS_AGENT_PIDS_LIMIT must be 0 or at least 64")
+    return value
+
+
 def _clear_directory(path: Path) -> None:
     path.mkdir(parents=True, exist_ok=True)
     for child in path.iterdir():
@@ -727,6 +773,18 @@ def _agent_config_fingerprint(config: dict) -> str:
         "memory_swap": int(host_config.get("MemorySwap") or 0),
         "nano_cpus": int(host_config.get("NanoCpus") or 0),
         "cpu_shares": int(host_config.get("CpuShares") or 0),
+        # Optional keys are omitted when unset so Executors created before
+        # they existed keep their original fingerprint.
+        **(
+            {"shm_size": int(host_config["ShmSize"])}
+            if int(host_config.get("ShmSize") or 0) > 0
+            else {}
+        ),
+        **(
+            {"pids_limit": int(host_config["PidsLimit"])}
+            if int(host_config.get("PidsLimit") or 0) > 0
+            else {}
+        ),
         "cgroup_parent": str(host_config.get("CgroupParent") or ""),
         "network_mode": str(host_config.get("NetworkMode") or "default"),
         "cap_add": sorted(host_config.get("CapAdd") or []),
@@ -745,26 +803,105 @@ def _agent_config_fingerprint(config: dict) -> str:
     ).hexdigest()
 
 
+# Capacity settings an operator may retune between releases. A running
+# Executor whose only differences are in these fields is still the same user's
+# isolated world, so it is adopted and replaced by the idle reaper instead of
+# blocking the user until someone removes it by hand. Ownership, mounts,
+# capabilities, seccomp/AppArmor, masked paths and the network stay strict.
+_AGENT_RESOURCE_HOST_KEYS = (
+    "Memory", "MemorySwap", "NanoCpus", "CpuShares", "ShmSize", "PidsLimit",
+    "CgroupParent",
+)
+_AGENT_RESOURCE_ENV_KEYS = frozenset({
+    "OPEN_TERMINAL_CPU_LIMIT",
+    "OPEN_TERMINAL_CPU_COUNT",
+    "OPEN_TERMINAL_MEMORY_LIMIT",
+    "OPEN_TERMINAL_MEMORY_BYTES",
+    "OPEN_TERMINAL_MAX_SESSIONS",
+    "OPEN_TERMINAL_MAX_PROCESSES",
+    "AGENT_MAX_CONCURRENT_JOBS_PER_USER",
+    "AGENT_EXECUTOR_MAX_TERMINALS",
+    "AGENT_EXECUTOR_MAX_PROCESSES",
+    "AGENT_WORKSPACE_QUOTA_BYTES",
+    "AGENT_WORKSPACE_HARD_QUOTA",
+})
+
+
+def _env_map(values) -> dict[str, str]:
+    return {
+        value.split("=", 1)[0]: value.split("=", 1)[1]
+        for value in values or []
+        if "=" in value
+    }
+
+
+def _with_actual_resources(expected: dict, info: dict, *, drop: tuple[str, ...] = ()) -> dict:
+    """Return *expected* with the running container's capacity settings."""
+    actual_config = info.get("Config") or {}
+    actual_host = info.get("HostConfig") or {}
+    host = dict(expected.get("HostConfig") or {})
+    for key in _AGENT_RESOURCE_HOST_KEYS:
+        value = actual_host.get(key)
+        if key == "CgroupParent":
+            present = bool(value)
+        else:
+            present = int(value or 0) > 0
+        if present and key not in drop:
+            host[key] = value
+        else:
+            host.pop(key, None)
+    actual_env = _env_map(actual_config.get("Env"))
+    env = []
+    for value in expected.get("Env") or []:
+        name = value.split("=", 1)[0]
+        if name in _AGENT_RESOURCE_ENV_KEYS:
+            continue
+        env.append(value)
+    for name in sorted(_AGENT_RESOURCE_ENV_KEYS):
+        if name in actual_env:
+            env.append(f"{name}={actual_env[name]}")
+    return {**expected, "Env": env, "HostConfig": host}
+
+
 def _agent_container_matches(
     info: dict,
     expected: dict,
     *,
     expected_image_id: str | None = None,
     allow_image_mismatch: bool = False,
+    allow_resource_drift: bool = False,
 ) -> tuple[bool, str]:
     actual_config = info.get("Config") or {}
     actual_host = info.get("HostConfig") or {}
-    expected_host = expected.get("HostConfig") or {}
     expected_labels = dict(expected.get("Labels") or {})
     actual_labels = actual_config.get("Labels") or {}
-
-    if allow_image_mismatch:
-        # A release changes only the image. Recompute the full expected spec
-        # with the existing image so ownership, mounts and sandbox settings
-        # still have to match before a running Executor can be adopted.
-        expected_labels["openwebui.com/agent-spec"] = _agent_config_fingerprint(
-            {**expected, "Image": actual_config.get("Image")}
+    if allow_resource_drift:
+        # Executors created before ShmSize/PidsLimit were part of the spec
+        # carry fingerprints without them while Docker reports its defaults.
+        candidates = [
+            _with_actual_resources(expected, info),
+            _with_actual_resources(expected, info, drop=("PidsLimit",)),
+            _with_actual_resources(expected, info, drop=("ShmSize", "PidsLimit")),
+        ]
+    else:
+        candidates = [expected]
+    if allow_image_mismatch or allow_resource_drift:
+        # Recompute the full expected spec with the existing image and/or
+        # capacity so ownership, mounts and sandbox settings still have to
+        # match before a running Executor can be adopted.
+        image = actual_config.get("Image") if allow_image_mismatch else expected.get("Image")
+        actual_fingerprint = actual_labels.get("openwebui.com/agent-spec")
+        expected = next(
+            (
+                candidate for candidate in candidates
+                if _agent_config_fingerprint({**candidate, "Image": image}) == actual_fingerprint
+            ),
+            candidates[0],
         )
+        expected_labels["openwebui.com/agent-spec"] = _agent_config_fingerprint(
+            {**expected, "Image": image}
+        )
+    expected_host = expected.get("HostConfig") or {}
 
     for key, value in expected_labels.items():
         if actual_labels.get(key) != value:
@@ -790,23 +927,20 @@ def _agent_container_matches(
         if sorted(actual_host.get(key) or []) != sorted(expected_host.get(key) or []):
             return False, f"{key} differs"
 
-    for key in ("Memory", "MemorySwap", "NanoCpus", "CpuShares"):
-        if int(actual_host.get(key) or 0) != int(expected_host.get(key) or 0):
-            return False, f"{key} differs"
-    if str(actual_host.get("CgroupParent") or "") != str(
-        expected_host.get("CgroupParent") or ""
-    ):
-        return False, "shared cgroup differs"
+    if not allow_resource_drift:
+        for key in ("Memory", "MemorySwap", "NanoCpus", "CpuShares", "ShmSize", "PidsLimit"):
+            if max(int(actual_host.get(key) or 0), 0) != max(int(expected_host.get(key) or 0), 0):
+                return False, f"{key} differs"
+        if str(actual_host.get("CgroupParent") or "") != str(
+            expected_host.get("CgroupParent") or ""
+        ):
+            return False, "shared cgroup differs"
     if str(actual_host.get("NetworkMode") or "default") != str(
         expected_host.get("NetworkMode") or "default"
     ):
         return False, "network differs"
 
-    actual_env = {
-        value.split("=", 1)[0]: value.split("=", 1)[1]
-        for value in actual_config.get("Env") or []
-        if "=" in value
-    }
+    actual_env = _env_map(actual_config.get("Env"))
     expected_env = {
         value.split("=", 1)[0]: value.split("=", 1)[1]
         for value in expected.get("Env") or []
@@ -820,10 +954,29 @@ def _agent_container_matches(
     return True, ""
 
 
-def _network_name(policy_id: str, user_id: str, context_id: str) -> str | None:
-    networks = [
-        name.strip() for name in settings.docker_network.split(",") if name.strip()
+def _log_resource_drift(name: str, info: dict, expected: dict) -> None:
+    actual_host = info.get("HostConfig") or {}
+    expected_host = expected.get("HostConfig") or {}
+    drift = [
+        key
+        for key in _AGENT_RESOURCE_HOST_KEYS
+        if (actual_host.get(key) or 0) != (expected_host.get(key) or 0)
     ]
+    if drift:
+        log.warning(
+            "Adopted Agent container %s with previous capacity (%s); "
+            "it is replaced with the current limits after it goes idle",
+            name,
+            ", ".join(drift),
+        )
+
+
+def _network_name(
+    policy_id: str, user_id: str, context_id: str, spec: dict | None = None
+) -> str | None:
+    profile = resolve_network_profile(spec, "docker")
+    network = profile.get("docker_network", settings.docker_network)
+    networks = [name.strip() for name in network.split(",") if name.strip()]
     if len(networks) == 1:
         return networks[0]
     if not networks:
@@ -842,13 +995,15 @@ def _agent_container_config(
 ) -> dict:
     workspace_dir = _agent_workspace_path(user_id)
     home_dir = _agent_home_path(user_id)
+    workspace_mount = _agent_workspace_mount(spec)
     uid, gid = _agent_container_owner()
     host_config: dict = {
         "Binds": [
             f"{home_dir}:/home/user",
-            f"{workspace_dir}:/home/user/workspace",
+            f"{workspace_dir}:{workspace_mount}",
         ],
         "CpuShares": 1024,
+        "ShmSize": _agent_shm_size(),
         # Bubblewrap needs unprivileged user/mount namespaces. It confines each
         # command with read-only mounts without granting container capabilities.
         "CapDrop": ["ALL"],
@@ -866,7 +1021,7 @@ def _agent_container_config(
         ],
         "ReadonlyPaths": [],
     }
-    network_name = _network_name(policy_id, user_id, context_id)
+    network_name = _network_name(policy_id, user_id, context_id, spec)
     if network_name:
         host_config["NetworkMode"] = network_name
     else:
@@ -879,6 +1034,9 @@ def _agent_container_config(
         host_config["MemorySwap"] = memory_limit
     if spec.get("cpu_limit"):
         host_config["NanoCpus"] = parse_cpu_nanos(spec["cpu_limit"])
+    pids_limit = _agent_pids_limit()
+    if pids_limit:
+        host_config["PidsLimit"] = pids_limit
     cgroup_parent = _agent_cgroup_parent()
     if cgroup_parent:
         host_config["CgroupParent"] = cgroup_parent
@@ -896,8 +1054,8 @@ def _agent_container_config(
             # Terminal-created container owns only this user's execution world.
             "WANGLAB_ROLE": "executor",
             "HOME": "/home/user",
-            "AGENT_WORKSPACE": "/home/user/workspace",
-            "OPEN_TERMINAL_FILE_BROWSER_ROOT": "/home/user/workspace",
+            "AGENT_WORKSPACE": workspace_mount,
+            "OPEN_TERMINAL_FILE_BROWSER_ROOT": workspace_mount,
             "AGENT_WORKSPACE_QUOTA_BYTES": str(workspace_quota.quota_bytes),
             "AGENT_WORKSPACE_HARD_QUOTA": (
                 "1" if workspace_quota.hard_quota else "0"
@@ -906,7 +1064,7 @@ def _agent_container_config(
             "AGENT_PERSISTENT_DATA_ROOT": (
                 "/home/user"
                 if workspace_quota.scope == _AGENT_QUOTA_SCOPE_PERSISTENT
-                else "/home/user/workspace"
+                else workspace_mount
             ),
         }
     )
@@ -939,8 +1097,77 @@ def _agent_container_config(
     return config
 
 
+# Executor service processes started by executor-entrypoint.sh. Anything else
+# inside an Agent container (bwrap sandboxes, background jobs, shells, Chromium,
+# LibreOffice, dev servers) is user work and keeps the executor alive.
+_EXECUTOR_BASELINE_COMMANDS = (
+    re.compile(r"^(/usr/bin/)?tini( |$)"),
+    re.compile(r"^(/usr/bin/env )?(\S*/)?bash /app/executor-entrypoint\.sh$"),
+    re.compile(r"^(/usr/bin/env )?(\S*/)?(ba)?sh /app/open-terminal-entrypoint\.sh run "),
+    re.compile(r"^(\S*/)?python3?(\.\d+)? /opt/wangh/browser_egress_proxy\.py$"),
+    re.compile(r"^(\S*/)?python3?(\.\d+)? (\S*/)?open-terminal run --host 127\.0\.0\.1 --port 8001 "),
+    re.compile(r"^(\S*/)?python3?(\.\d+)? (\S*/)?uvicorn gateway:app --host 0\.0\.0\.0 --port 8000 "),
+    re.compile(r"^sleep 1$"),
+)
+
+
+def _executor_user_processes(top: dict) -> list[str]:
+    """Return command lines of user work from a ``docker top`` result."""
+    titles = [str(title).upper() for title in top.get("Titles") or []]
+    try:
+        column = next(i for i, title in enumerate(titles) if title in ("CMD", "COMMAND"))
+    except StopIteration:
+        return ["<unrecognised docker top output>"]
+    work = []
+    for row in top.get("Processes") or []:
+        if len(row) <= column:
+            continue
+        command = " ".join(str(part) for part in row[column:]).strip()
+        if command and not any(pattern.search(command) for pattern in _EXECUTOR_BASELINE_COMMANDS):
+            work.append(command)
+    return work
+
+
+def _agent_idle_grace_seconds() -> float:
+    raw = os.environ.get("TERMINALS_AGENT_IDLE_GRACE_SECONDS", "60").strip()
+    try:
+        value = float(raw)
+    except ValueError as exc:
+        raise RuntimeError("TERMINALS_AGENT_IDLE_GRACE_SECONDS must be a number") from exc
+    return max(0.0, value)
+
+
 class DockerBackend(Backend):
     """Manage terminal instances as Docker containers."""
+
+    def idle_grace_seconds(self) -> float:
+        # OpenWebUI reports activity at most every 30 s and this reaper sweeps
+        # every 60 s, while DSH retires idle Agents on its own 30 s scan of the
+        # same events. The grace keeps the executor strictly behind its DSH
+        # session for idle reasons.
+        return _agent_idle_grace_seconds()
+
+    async def has_running_work(self, key: tuple[str, str, str], info: dict) -> bool:
+        spec = self._specs.get(key) or {}
+        if spec.get("storage_mode") != _AGENT_STORAGE_MODE:
+            return False
+        try:
+            docker = await self._get_docker()
+            container = await docker.containers.get(info["instance_id"])
+            top = await container.top()
+        except aiodocker.exceptions.DockerError as exc:
+            if exc.status in (404, 409):
+                return False  # gone or not running: nothing left to protect
+            log.warning("Cannot inspect processes of %s; keeping it: %s", info.get("instance_name"), exc)
+            return True
+        work = _executor_user_processes(top)
+        if work:
+            log.info(
+                "Keeping busy Agent container %s past its idle time (%d user process(es))",
+                info.get("instance_name", info.get("instance_id")),
+                len(work),
+            )
+        return bool(work)
 
     def __init__(self) -> None:
         super().__init__()
@@ -999,7 +1226,7 @@ class DockerBackend(Backend):
         host_data_dir = str(self._home_dir(user_id, context_id).resolve())
 
         image = s.get("image", settings.image)
-        network_name = _network_name(policy_id, user_id, context_id)
+        network_name = _network_name(policy_id, user_id, context_id, s)
         configured_scope = (
             _agent_quota_scope()
             if agent_workspace_mode
@@ -1046,7 +1273,7 @@ class DockerBackend(Backend):
                         )
             binds = [
                 f"{home_dir}:/home/user",
-                f"{workspace_dir}:/home/user/workspace",
+                f"{workspace_dir}:{_AGENT_WORKSPACE_MOUNT}",
             ]
         else:
             binds = [f"{host_data_dir}:/home/user"]
@@ -1108,8 +1335,8 @@ class DockerBackend(Backend):
             terminal_env.update(
                 {
                     "HOME": "/home/user",
-                    "AGENT_WORKSPACE": "/home/user/workspace",
-                    "OPEN_TERMINAL_FILE_BROWSER_ROOT": "/home/user/workspace",
+                    "AGENT_WORKSPACE": _AGENT_WORKSPACE_MOUNT,
+                    "OPEN_TERMINAL_FILE_BROWSER_ROOT": _AGENT_WORKSPACE_MOUNT,
                 }
             )
         if "OPEN_TERMINAL_ALLOWED_DOMAINS" in terminal_env:
@@ -1190,6 +1417,7 @@ class DockerBackend(Backend):
                                     config,
                                     expected_image_id=expected_image_id,
                                     allow_image_mismatch=True,
+                                    allow_resource_drift=True,
                                 )
                                 if not matches:
                                     log.warning(
@@ -1200,6 +1428,7 @@ class DockerBackend(Backend):
                                     raise RuntimeError(
                                         f"Running Agent container {instance_name} cannot be safely adopted: {reason}"
                                     )
+                                _log_resource_drift(instance_name, old_info, config)
                             for entry in old_info.get("Config", {}).get("Env", []):
                                 if entry.startswith("OPEN_TERMINAL_API_KEY="):
                                     api_key = entry.split("=", 1)[1]
@@ -1281,7 +1510,8 @@ class DockerBackend(Backend):
 
         # When using a custom Docker network, containers can reach each other
         # by name.  Otherwise, use the published port on the Docker host.
-        if settings.docker_network:
+        network_mode = (info.get("HostConfig") or {}).get("NetworkMode") or "default"
+        if network_mode not in ("default", "bridge", "host", "none"):
             host = instance_name
             port = 8000
         else:
@@ -1414,14 +1644,23 @@ class DockerBackend(Backend):
                 expected_name = self._container_name(
                     policy_id, user_id, DEFAULT_CONTEXT_ID
                 )
-                expected = _agent_container_config(
-                    user_id,
-                    policy_id,
-                    DEFAULT_CONTEXT_ID,
-                    adopted_spec,
-                    api_key,
-                    workspace_quota,
-                )
+                try:
+                    expected = _agent_container_config(
+                        user_id,
+                        policy_id,
+                        DEFAULT_CONTEXT_ID,
+                        adopted_spec,
+                        api_key,
+                        workspace_quota,
+                    )
+                except (ProvisioningError, RuntimeError) as exc:
+                    log.error(
+                        "Preserving Agent container %s because policy %s is invalid: %s",
+                        name,
+                        policy_id,
+                        exc,
+                    )
+                    continue
                 try:
                     expected_image_id = (
                         await docker.images.inspect(expected["Image"])
@@ -1438,7 +1677,10 @@ class DockerBackend(Backend):
                     expected,
                     expected_image_id=expected_image_id,
                     allow_image_mismatch=True,
+                    allow_resource_drift=True,
                 )
+                if matches:
+                    _log_resource_drift(name, info, expected)
                 if name != expected_name:
                     matches, reason = False, "container name differs"
                 if not matches:
@@ -1493,10 +1735,10 @@ class DockerBackend(Backend):
 
     async def purge_agent_conversation(self, user_id: str, workspace_root: str) -> dict:
         """Remove a private chat directory without stopping other conversations."""
-        if not re.fullmatch(r"/home/user/workspace/\.wangh/chats/[0-9a-f]{64}", workspace_root):
+        if not re.fullmatch(re.escape(_AGENT_WORKSPACE_MOUNT) + r"/\.wangh/chats/[0-9a-f]{64}", workspace_root):
             raise ValueError("Invalid private conversation directory")
         workspace = _agent_workspace_path(user_id)
-        target = workspace / workspace_root.removeprefix("/home/user/workspace/")
+        target = workspace / workspace_root.removeprefix(_AGENT_WORKSPACE_MOUNT + "/")
         if not target.parent.resolve().is_relative_to(workspace):
             raise ValueError("Conversation directory escapes the private workspace")
 

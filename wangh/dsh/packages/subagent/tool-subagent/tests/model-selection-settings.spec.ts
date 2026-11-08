@@ -3,7 +3,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import { ToolCallId } from '@deepseek-ai/dsh-llm'
-import { Session, SESSION_FORMAT_VERSION, SessionId } from '@deepseek-ai/dsh-session'
+import { Session, SESSION_FORMAT_VERSION, SessionId, SessionSeq } from '@deepseek-ai/dsh-session'
 import type { SessionEvent } from '@deepseek-ai/dsh-session'
 import { bindScopeParent, createScope, scopeOf, scopeTarget } from '@deepseek-ai/dsh-scope'
 import { liveConfig } from '../../../settings/settings/tests/live-config.ts'
@@ -98,7 +98,7 @@ describe('SubagentModelSelectionConfig', () => {
     await ctx.fiber.dispose()
   })
 
-  it('rejects duplicate routes, enabled empty settings, and an empty durable policy', async () => {
+  it('rejects duplicate routes and enabled empty settings while accepting an empty run grant', async () => {
     const ctx = new Context()
 
     selectionConfigs.set(ctx, await liveConfig(ctx, SubagentModelSelectionConfig))
@@ -121,7 +121,7 @@ describe('SubagentModelSelectionConfig', () => {
 
     const invalid = Session.create(SessionId('empty-policy'))
     invalid.append('subagent/model-selection-policy', { allowedModels: [] })
-    expect(() => subagentModelSelectionPolicy(ctx.sessionProjections, invalid)).toThrow('requires at least one route')
+    expect(subagentModelSelectionPolicy(ctx.sessionProjections, invalid)).toEqual([])
 
     const malformed = Session.create(SessionId('malformed-policy'))
     malformed.append('subagent/model-selection-policy', {
@@ -151,6 +151,22 @@ describe('SubagentModelSelectionConfig', () => {
     const disabledAgain = await createAgent(ctx, 'disabled-again')
     expect(selectable(ctx, disabledAgain)).toBe(false)
     expect(selectable(ctx, enabled)).toBe(true)
+    await ctx.fiber.dispose()
+  })
+
+  it('refolds old policy checkpoints and replays the latest grant including revocation', async () => {
+    const ctx = new Context()
+    await ctx.plugin(SessionProjectionRegistry)
+    ctx.sessionProjections.register(subagentModelSelectionProjectionDefinition)
+    const session = Session.create(SessionId('replayed-run-policy'))
+    session.append('subagent/model-selection-policy', { allowedModels: ALLOWED_MODELS })
+    session.append('subagent/model-selection-policy', { allowedModels: [{ provider: 'beta', model: 'replacement' }] })
+    expect(subagentModelSelectionPolicy(ctx.sessionProjections, session)).toEqual([{ provider: 'beta', model: 'replacement' }])
+    session.append('subagent/model-selection-policy', { allowedModels: [] })
+    expect(subagentModelSelectionPolicy(ctx.sessionProjections, session)).toEqual([])
+    expect(ctx.sessionProjections.restoreFloor({
+      subagentModelSelectionPolicy: { ver: 1, seq: SessionSeq(2), val: ALLOWED_MODELS },
+    })).toBe(0)
     await ctx.fiber.dispose()
   })
 
@@ -184,6 +200,69 @@ describe('SubagentModelSelectionConfig', () => {
     expect(visibleAtSessionCreated).toBe(true)
     expect(selectable(ctx, handle.agent)).toBe(true)
     await handle.dispose()
+    await ctx.fiber.dispose()
+  })
+
+  it('adds selectable child routing to a restored Session when authenticated routes are bound', async () => {
+    const ctx = await boot()
+    const agent = await createAgent(ctx, 'restored-run')
+    expect(selectable(ctx, agent)).toBe(false)
+
+    await ctx.subagents.bindModelRoutes(agent, ALLOWED_MODELS)
+
+    expect(selectable(ctx, agent)).toBe(true)
+    expect(subagentModelSelectionPolicy(ctx.sessionProjections, agent.session)).toEqual(ALLOWED_MODELS)
+    await ctx.fiber.dispose()
+  })
+
+  it('keeps authenticated grants separate inside a shared preset and denies an empty grant', async () => {
+    const ctx = await boot()
+    const first = await createAgent(ctx, 'first-tenant')
+    const second = await createAgent(ctx, 'second-tenant')
+    const secondRoutes = [{ provider: 'beta', model: 'second-model' }]
+    await ctx.subagents.bindModelRoutes(first, ALLOWED_MODELS)
+    await ctx.subagents.bindModelRoutes(second, secondRoutes)
+    expect(ctx.subagents.boundModelRoutes(first.session)).toEqual(ALLOWED_MODELS)
+    expect(ctx.subagents.boundModelRoutes(second.session)).toEqual(secondRoutes)
+    expect(subagentModelSelectionPolicy(ctx.sessionProjections, first.session)).toEqual(ALLOWED_MODELS)
+    expect(subagentModelSelectionPolicy(ctx.sessionProjections, second.session)).toEqual(secondRoutes)
+
+    const rejected = await callSubagent(ctx, {
+      description: 'cross tenant choice', prompt: 'do it',
+      provider: 'alpha', model: 'fast-model',
+    }, { agent: second })
+    expect(rejected.isError).toBe(true)
+    expect(text(rejected)).toContain('is not allowed for this Session')
+
+    const start = vi.spyOn(ctx.subagents, 'startContinuable')
+    await ctx.subagents.bindModelRoutes(first, [])
+    const denied = await callSubagent(ctx, { description: 'no grant', prompt: 'do it' }, { agent: first })
+    expect(denied.isError).toBe(true)
+    expect(text(denied)).toContain('no authorized child LLM routes')
+    expect(start).not.toHaveBeenCalled()
+    expect(ctx.subagents.boundModelRoutes(second.session)).toEqual(secondRoutes)
+    await ctx.fiber.dispose()
+  })
+
+  it('uses the first bound route and its saved effort as the default child, recording only route ids', async () => {
+    const ctx = await boot()
+    const agent = await createAgent(ctx, 'saved-default')
+    const routes = [
+      { provider: 'beta', model: 'saved-model', reasoningEffort: 'high' },
+      { provider: 'alpha', model: 'fast-model' },
+    ]
+    await ctx.subagents.bindModelRoutes(agent, routes)
+    expect(subagentModelSelectionPolicy(ctx.sessionProjections, agent.session)).toEqual([
+      { provider: 'beta', model: 'saved-model' }, { provider: 'alpha', model: 'fast-model' },
+    ])
+    const start = vi.spyOn(ctx.subagents, 'startContinuable').mockResolvedValue({ childId: 'child-1' } as never)
+    const started = await callSubagent(ctx, { description: 'default child', prompt: 'do it' }, { agent })
+    expect(started.isError).toBe(false)
+    expect(start.mock.calls[0]![0].request.agentOptions).toMatchObject({
+      provider: 'beta', model: 'saved-model', reasoningEffort: 'high',
+    })
+    await expect(ctx.subagents.bindModelRoutes(agent, [{ provider: 'beta', model: 'saved-model', reasoningEffort: '' }]))
+      .rejects.toThrow('non-empty route ids')
     await ctx.fiber.dispose()
   })
 

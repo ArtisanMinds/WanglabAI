@@ -5,6 +5,16 @@ export HOME="${HOME:-/home/user}"
 export AGENT_WORKSPACE="${AGENT_WORKSPACE:-$HOME/workspace}"
 export OPEN_TERMINAL_FILE_BROWSER_ROOT="${OPEN_TERMINAL_FILE_BROWSER_ROOT:-$AGENT_WORKSPACE}"
 export OPEN_TERMINAL_WORKSPACE_TERMINAL=true
+# HOME is persistent and writable by full-access commands; a config.toml there
+# must not be able to reconfigure the executor's own server.
+export OPEN_TERMINAL_ISOLATED=true
+# WebUI only proxies files/workspace routes. Keep OpenTerminal's browser and
+# desktop surfaces off unless a deployment opts in explicitly; the model drives
+# Chromium through agent-browser, whose traffic is pinned to the egress proxy.
+export OPEN_TERMINAL_ENABLE_DESKTOP="${OPEN_TERMINAL_ENABLE_DESKTOP:-false}"
+export OPEN_TERMINAL_ENABLE_BROWSER="${OPEN_TERMINAL_ENABLE_BROWSER:-false}"
+# Running /execute background processes follow the gateway's per-user cap.
+export OPEN_TERMINAL_MAX_PROCESSES="${OPEN_TERMINAL_MAX_PROCESSES:-${AGENT_EXECUTOR_MAX_PROCESSES:-8}}"
 
 # Confined commands can write /tmp, while the account HOME remains read-only.
 # Chromium's crash database and application caches must use those writable roots.
@@ -17,12 +27,34 @@ pids=()
 
 shutdown() {
     trap - TERM INT EXIT
+    if [[ -n "${browser_proxy_pid:-}" ]]; then
+        kill -TERM "$browser_proxy_pid" 2>/dev/null || true
+    fi
     if ((${#pids[@]})); then
         kill -TERM "${pids[@]}" 2>/dev/null || true
         wait "${pids[@]}" 2>/dev/null || true
     fi
 }
 trap shutdown TERM INT EXIT
+
+# Chromium's managed policy sends every browser request through this loopback
+# proxy, which refuses Docker, host, link-local and other non-public targets.
+# It is supervised separately: a proxy crash fails browser requests closed but
+# must not tear down the user's shells and running processes.
+browser_proxy_pid=""
+if [[ "${WANGLAB_BROWSER_EGRESS_PROXY:-true}" == "true" && -f /opt/wangh/browser_egress_proxy.py ]]; then
+    (
+        child=""
+        trap '[[ -n "$child" ]] && kill -TERM "$child" 2>/dev/null; exit 0' TERM INT
+        while true; do
+            python3 /opt/wangh/browser_egress_proxy.py &
+            child="$!"
+            wait "$child" || true
+            sleep 1
+        done
+    ) &
+    browser_proxy_pid="$!"
+fi
 
 /app/open-terminal-entrypoint.sh run \
     --host 127.0.0.1 \

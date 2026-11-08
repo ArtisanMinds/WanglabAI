@@ -49,4 +49,12 @@ describe('WanglabAI localized product copy', () => {
 			search: '搜索工作区'
 		});
 	});
+
+	it('labels the user_tags field 分组, separate from permission groups', () => {
+		expect({ field: zh['User Tags'], input: zh['Enter user tags'], groups: zh.Groups }).toEqual({
+			field: '分组',
+			input: '输入分组',
+			groups: '权限组'
+		});
+	});
 });

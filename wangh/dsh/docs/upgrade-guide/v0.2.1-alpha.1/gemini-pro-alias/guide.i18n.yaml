@@ -1,0 +1,16 @@
+# Bilingual-pair consistency record for guide.md (docs/i18n/README.md): per heading
+# section, a hash of its English and Chinese blocks outside code blocks and generated regions.
+# After editing either side, bring the other along and re-record with:
+#   pnpm run verify-translation-pairing --write docs/upgrade-guide/v0.2.1-alpha.1/gemini-pro-alias/guide.md
+/:
+  en: c1804f53a7b2e02a
+  zh: 9707614d1ee86208
+/gemini-3-1-pro-local-alias-removed:
+  en: 635b018042e0014d
+  zh: fed58fb959ac263a
+/gemini-3-1-pro-local-alias-removed/change:
+  en: 6d6875284eb78c7e
+  zh: 39919f095d57079b
+/gemini-3-1-pro-local-alias-removed/migration:
+  en: a752f7a070881a6d
+  zh: 66b36ad3d6d870e5

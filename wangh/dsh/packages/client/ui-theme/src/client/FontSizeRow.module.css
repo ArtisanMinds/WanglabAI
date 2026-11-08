@@ -67,7 +67,8 @@
 }
 
 /* Arrow column: anchored right so the value stays pill-centered whether or
-   not the arrows are showing; revealed on hover/focus-within. Hidden with
+   not the arrows are showing; revealed on hover/focus-within and always shown
+   on devices without hover. Hidden with
    opacity, not visibility: the buttons stay in tab order and in the
    accessibility tree, so keyboard focus itself triggers the reveal. */
 .arrows {
@@ -79,9 +80,18 @@
   opacity: 0;
 }
 
-.stepper:hover .arrows,
 .stepper:focus-within .arrows {
   opacity: 1;
+}
+
+@media (hover: none) {
+  .arrows { opacity: 1; }
+}
+
+@media (hover: hover) {
+  .stepper:hover .arrows {
+    opacity: 1;
+  }
 }
 
 /* Arrow buttons: small chips carrying a translucent wash of the layer-1
@@ -101,8 +111,10 @@
   cursor: pointer;
 }
 
-.arrow:hover:not(:disabled) {
-  background: var(--dsw-alias-bg-layer-1);
+@media (hover: hover) {
+  .arrow:hover:not(:disabled) {
+    background: var(--dsw-alias-bg-layer-1);
+  }
 }
 
 .arrow:disabled {

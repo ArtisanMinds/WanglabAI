@@ -34,9 +34,8 @@ from open_webui.utils.harness_runtime import (
     connection_for_run,
 )
 from open_webui.utils.agent_terminal import (
-    ensure_agent_terminal_policy,
+    ensure_agent_runtime,
     mint_executor_route_token,
-    resolve_agent_runtime_route,
 )
 from open_webui.utils.agent_workspace import AGENT_WORKSPACE_ROOT
 from open_webui.env import AGENT_TERMINAL_POLICY_ID
@@ -123,7 +122,7 @@ def _executor_attachment_paths(user, session, cwd: str, native_cwd: str, refs: l
     folder = shared_folder_workspace_scope(user, session.chat_id)
     roots = [cwd, native_cwd]
     if folder is not None:
-        roots.extend((folder.root, *(source.root for source in folder.sources)))
+        roots.extend((folder.root, *folder.history_roots))
     roots = [root for root in dict.fromkeys(roots)
              if root != AGENT_WORKSPACE_ROOT and PurePosixPath(root).is_relative_to(AGENT_WORKSPACE_ROOT)]
     mapped = {}
@@ -187,13 +186,12 @@ def _executor_target_cwd(user, session, cwd: str, target: str | None, mode: str)
     scope = shared_folder_workspace_scope(user, session.chat_id)
     if scope is None:
         return cwd
-    roots = (scope.root, *(source.root for source in scope.sources))
+    roots = (scope.root, *scope.history_roots)
     approved = [root for root in roots if root != AGENT_WORKSPACE_ROOT and path.is_relative_to(root)]
     state = getattr(session, "context_state", None) or {}
     if state.get("workspace_imported_root") == scope.root and any(
-        not source.shared
-        and PurePosixPath(source.root).is_relative_to(f"{AGENT_WORKSPACE_ROOT}/.wangh/chats")
-        and path.is_relative_to(source.root) for source in scope.sources
+        PurePosixPath(root).is_relative_to(f"{AGENT_WORKSPACE_ROOT}/.wangh/chats")
+        and path.is_relative_to(root) for root in scope.history_roots
     ):
         return scope.root
     return max(approved, key=len) if approved else cwd
@@ -202,7 +200,10 @@ def _executor_target_cwd(user, session, cwd: str, target: str | None, mode: str)
 def _executor_native_cwd(user, session, run, cwd: str) -> str:
     """Validate a run's folder override while preserving native session identity."""
     from open_webui.routers.agent_files import shared_folder_workspace_scope
-    from open_webui.utils.agent_workspace import normalize_workspace_root, conversation_workspace_path
+    from open_webui.utils.agent_workspace import (
+        conversation_execution_root,
+        normalize_workspace_root,
+    )
 
     config = run.config if isinstance(run.config, dict) else {}
     native = config.get("native_cwd")
@@ -217,9 +218,19 @@ def _executor_native_cwd(user, session, run, cwd: str) -> str:
         raise HTTPException(status_code=409, detail="Native workspace binding changed")
     chat_id = session.chat_id or getattr(run, "chat_id", None)
     scope = shared_folder_workspace_scope(user, chat_id)
-    approved = {scope.root, *(source.root for source in scope.sources)} if scope else set()
+    approved = {scope.root, *scope.history_roots} if scope else set()
     if scope is None and state.get("workspace_folder_selected") is True and chat_id:
-        approved.add(conversation_workspace_path(None, str(user.id), chat_id))
+        approved.add(
+            conversation_execution_root(
+                None, str(user.id), chat_id, state
+            )
+        )
+    private_root = state.get("workspace_private_root")
+    if private_root:
+        try:
+            approved.add(normalize_workspace_root(private_root))
+        except ValueError as error:
+            raise HTTPException(status_code=409, detail="Invalid private workspace binding") from error
     # Moving a conversation while its last turn settles does not retarget that
     # already admitted run. Previous roots are recorded by the owned move API.
     approved.update(state.get("workspace_roots") or [])
@@ -422,20 +433,12 @@ async def resolve_executor_route(
         }
 
     connection = connection_for_run(request, user, run)
-    await ensure_agent_terminal_policy(connection)
-    config = (
-        connection.get("config") if isinstance(connection.get("config"), dict) else {}
-    )
-    policy_id = str(
-        config.get("agent_policy_id") or AGENT_TERMINAL_POLICY_ID or "default"
-    )
     run_config = run.config if isinstance(run.config, dict) else {}
     context_id = str(run_config.get("terminal_context_id") or "default")
-    direct_route = await resolve_agent_runtime_route(
+    direct_route = await ensure_agent_runtime(
         connection,
         user_id=run.user_id,
         context_id=context_id,
-        policy_id=policy_id,
     )
     if direct_route is None:
         raise HTTPException(

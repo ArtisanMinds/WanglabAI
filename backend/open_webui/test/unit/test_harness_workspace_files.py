@@ -1,5 +1,4 @@
 import asyncio
-import hashlib
 import os
 import inspect
 import json
@@ -91,7 +90,7 @@ async def test_workspace_save_refuses_missing_unreadable_binary_files(monkeypatc
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("path", ["../other/file.md", "/etc/passwd", ".wangh/private.md", ".conversation-files/legacy/file.md"])
+@pytest.mark.parametrize("path", ["../other/file.md", "/etc/passwd", ".wangh/private.md"])
 async def test_workspace_save_rejects_escape_private_and_legacy_paths(monkeypatch, path):
     scope = agent_files.WorkspaceScope("owner", None, None, "/home/user/workspace/.folders/owned")
     monkeypatch.setattr(agent_files, "_workspace_scope", lambda *_args, **_kwargs: scope)
@@ -139,7 +138,6 @@ def source_lookup(monkeypatch):
 
     scope = agent_files.WorkspaceScope("owner", None, None, f"{agent_workspace.AGENT_WORKSPACE_ROOT}/.folders/owned")
     monkeypatch.setattr(agent_files, "_workspace_scope", lambda *_args, **_kwargs: scope)
-    monkeypatch.setattr(agent_files, "_resolved_workspace_path", AsyncMock(return_value=(scope, "report.txt")))
     related = {"id": "healthy", "title": "Source chat", "created_at": 1, "updated_at": 2}
     monkeypatch.setattr(agent_files, "_source_chats", lambda _user, _scope, _path, _file_id, matches: (
         [related] if "healthy" in matches else []
@@ -195,7 +193,6 @@ async def test_folder_root_source_lookup_accepts_root_path(source_lookup, monkey
         "owner", None, None, f"{agent_workspace.AGENT_WORKSPACE_ROOT}/.folders/owned", folder_id="owned"
     )
     monkeypatch.setattr(agent_files, "_workspace_scope", lambda *_args, **_kwargs: scope)
-    monkeypatch.setattr(agent_files, "_resolved_workspace_path", AsyncMock(return_value=(scope, ".")))
     monkeypatch.setattr(agent_files, "_source_chats", lambda _user, _scope, path, _file_id, _matches: (
         [{"id": "folder-chat", "title": "Folder chat", "created_at": 1, "updated_at": 2}]
         if path == "." else []
@@ -213,7 +210,6 @@ async def test_workspace_folder_archive_downloads_tree_and_omits_private_paths(m
     private_root = f"{agent_workspace.AGENT_WORKSPACE_ROOT}/.wangh/chats/private-chat"
     scope = agent_files.WorkspaceScope(
         "owner", None, None, f"{agent_workspace.AGENT_WORKSPACE_ROOT}/.folders/owned", folder_id="owned",
-        sources=(agent_files.WorkspaceFileSource("private-chat", "Chat A", private_root),),
     )
     monkeypatch.setattr(agent_files, "DATA_DIR", tmp_path)
     monkeypatch.setattr(agent_files, "WORKSPACE_ARCHIVE_FREE_SPACE_RESERVE", 0)
@@ -224,16 +220,6 @@ async def test_workspace_folder_archive_downloads_tree_and_omits_private_paths(m
                 {"path": "notes.txt", "name": "notes.txt", "type": "workspace_file", "modified": 1},
                 {"path": "nested", "name": "nested", "type": "directory", "modified": 2},
                 {"path": ".wangh", "name": ".wangh", "type": "directory"},
-                {"path": ".conversation-files", "name": "Conversation files", "type": "directory",
-                 "read_only": True},
-            ],
-            ".conversation-files": [
-                {"path": ".conversation-files/private-chat", "name": "Chat A", "type": "directory",
-                 "read_only": True},
-            ],
-            ".conversation-files/private-chat": [
-                {"path": ".conversation-files/private-chat/answer.md", "name": "answer.md",
-                 "type": "workspace_file", "read_only": True},
             ],
             "nested": [
                 {"path": "nested/result.txt", "name": "result.txt", "type": "workspace_file", "modified": 3},
@@ -254,25 +240,23 @@ async def test_workspace_folder_archive_downloads_tree_and_omits_private_paths(m
         return Response({
             f"{scope.root}/notes.txt": b"notes",
             f"{scope.root}/nested/result.txt": b"result",
-            f"{private_root}/answer.md": b"answer",
         }[path])
 
     monkeypatch.setattr(agent_files, "_proxy", proxy)
     result = await agent_files._download_workspace_archive(
         _request("GET"), SimpleNamespace(id="owner"), scope, ".", archive_name="Research",
     )
-    assert downloaded == [f"{scope.root}/notes.txt", f"{scope.root}/nested/result.txt", f"{private_root}/answer.md"]
+    # A folder archive contains only the folder's own files; a chat's private
+    # directory is never read or added under a virtual "Conversation files" node.
+    assert downloaded == [f"{scope.root}/notes.txt", f"{scope.root}/nested/result.txt"]
+    assert not any(path.startswith(private_root) for path in downloaded)
     with zipfile.ZipFile(result.path) as archive:
         assert set(archive.namelist()) == {
-            "Research/", "Research/notes.txt", "Research/Conversation files/",
-            "Research/Conversation files/Chat A-" + hashlib.sha256(b"private-chat").hexdigest()[:8] + "/",
-            "Research/Conversation files/Chat A-" + hashlib.sha256(b"private-chat").hexdigest()[:8] + "/answer.md",
-            "Research/nested/", "Research/nested/result.txt",
+            "Research/", "Research/notes.txt", "Research/nested/", "Research/nested/result.txt",
         }
         assert archive.read("Research/notes.txt") == b"notes"
         assert archive.read("Research/nested/result.txt") == b"result"
-        assert archive.read("Research/Conversation files/Chat A-" + hashlib.sha256(b"private-chat").hexdigest()[:8] + "/answer.md") == b"answer"
-        assert not any(".wangh" in name or ".conversation-files" in name for name in archive.namelist())
+        assert not any(".wangh" in name or "Conversation files" in name for name in archive.namelist())
     os.unlink(result.path)
 
 

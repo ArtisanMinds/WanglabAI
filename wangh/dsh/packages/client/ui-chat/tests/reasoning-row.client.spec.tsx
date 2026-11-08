@@ -315,4 +315,23 @@ describe('ReasoningRow', () => {
       ),
     ).not.toBeNull()
   })
+
+  it.each([false, true])('omits empty and whitespace-only reasoning blocks when streaming=%s', (streaming) => {
+    const view = render(
+      <AssistantMarkdown useDisclosure={useDisclosure} usePresentation={useDetailedPresentation} t={t}
+        blocks={[{ kind: 'reasoning', text: '' }, { kind: 'reasoning', text: 'Visible reasoning' }, { kind: 'reasoning', text: '' }]}
+        streaming={streaming} renderMessageImages={renderMessageImages} />,
+    )
+    expect(view.getAllByRole('button')).toHaveLength(1)
+    view.rerender(
+      <AssistantMarkdown useDisclosure={useDisclosure} usePresentation={useDetailedPresentation} t={t}
+        blocks={[{ kind: 'reasoning', text: ' \t\r\n' }]} streaming={streaming} renderMessageImages={renderMessageImages} />,
+    )
+    expect(view.queryAllByRole('button')).toHaveLength(0)
+    view.rerender(
+      <AssistantMarkdown useDisclosure={useDisclosure} usePresentation={useDetailedPresentation} t={t}
+        blocks={[{ kind: 'reasoning', text: '\n First thought' }]} streaming={streaming} renderMessageImages={renderMessageImages} />,
+    )
+    expect(view.getAllByRole('button')).toHaveLength(1)
+  })
 })

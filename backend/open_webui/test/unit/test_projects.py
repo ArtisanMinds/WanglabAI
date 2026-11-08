@@ -14,6 +14,7 @@ from open_webui.models.agents import (
 )
 from open_webui.models.chats import Chat, ChatImportForm, Chats
 from open_webui.models.projects import Project, ProjectForm, ProjectUpdateForm, ProjectsTable
+from open_webui.models.folders import Folder
 
 
 @pytest.fixture()
@@ -28,6 +29,7 @@ def db(monkeypatch):
     # Project, so create the small durable graph used by these tests.
     Chat.__table__.create(engine)
     Project.__table__.create(engine)
+    Folder.__table__.create(engine)
     AgentWorkspace.__table__.create(engine)
     AgentSession.__table__.create(engine)
     AgentRun.__table__.create(engine)
@@ -41,6 +43,33 @@ def test_project_api_rejects_legacy_runtime_location_fields():
             ProjectForm.model_validate({"name": "Project", field: "legacy"})
 
 
+def test_project_creation_publishes_owned_sidebar_folder_with_unique_name(db):
+    import uuid
+    from open_webui.utils.agent_workspace import project_workspace_path
+
+    db.add(Folder(id="existing", user_id="user-a", name="research lab",
+                  meta={}, is_expanded=False, created_at=1, updated_at=1))
+    db.commit()
+    projects = ProjectsTable()
+    first = projects.create_project("user-a", ProjectForm(name="Research Lab"), db=db)
+    second = projects.create_project("user-a", ProjectForm(name="Research Lab"), db=db)
+    other = projects.create_project("user-b", ProjectForm(name="Research Lab"), db=db)
+
+    for project, owner, label in (
+        (first, "user-a", "Research Lab (workspace)"),
+        (second, "user-a", "Research Lab (workspace 2)"),
+        (other, "user-b", "Research Lab"),
+    ):
+        folder_id = str(uuid.uuid5(uuid.NAMESPACE_URL, f"wanglab:project-folder:{owner}:{project.id}"))
+        folder = db.get(Folder, folder_id)
+        assert folder.user_id == owner
+        assert folder.name == label
+        assert folder.meta == {
+            "wanglab_project_id": project.id, "workspace_project_id": project.id,
+            "workspace_root": project_workspace_path(project.id), "workspace_label": label,
+        }
+
+
 def test_project_crud_archive_delete_restore_and_slug_conflicts(db):
     projects = ProjectsTable()
     first = projects.create_project("user-a", ProjectForm(name="Research Lab"), db=db)
@@ -48,6 +77,7 @@ def test_project_crud_archive_delete_restore_and_slug_conflicts(db):
     other = projects.create_project("user-b", ProjectForm(name="Research Lab"), db=db)
 
     assert first.slug == "research-lab"
+    assert first.quota_bytes == 4 * 1024**3
     assert second.slug == "research-lab-2"
     assert projects.get_project_by_id(first.id, "user-b", db=db) is None
     assert projects.get_projects_by_user_id("user-a", db=db)
@@ -70,6 +100,56 @@ def test_project_crud_archive_delete_restore_and_slug_conflicts(db):
     assert restored.deleted_at is None
     assert restored.archived is False
     assert projects.get_project_by_id(other.id, "user-a", db=db) is None
+
+
+def test_deleting_a_project_withdraws_only_its_empty_sidebar_folder(db):
+    import uuid
+
+    projects = ProjectsTable()
+    empty = projects.create_project("user-a", ProjectForm(name="Empty"), db=db)
+    filed = projects.create_project("user-a", ProjectForm(name="Filed"), db=db)
+    folder_of = lambda item: str(uuid.uuid5(uuid.NAMESPACE_URL, f"wanglab:project-folder:user-a:{item.id}"))
+    db.add(Chat(id="kept", user_id="user-a", title="Kept", chat={}, folder_id=folder_of(filed),
+                created_at=1, updated_at=1))
+    db.commit()
+
+    assert projects.archive_project_by_id(empty.id, "user-a", db=db).archived is True
+    assert db.get(Folder, folder_of(empty)) is not None  # Archived projects keep their files.
+    assert projects.delete_project_by_id(empty.id, "user-a", db=db)
+    assert projects.delete_project_by_id(filed.id, "user-a", db=db)
+    db.expire_all()
+    # A dead folder would fail every file request; a filed chat must still
+    # be able to move out, so a folder holding chats stays.
+    assert db.get(Folder, folder_of(empty)) is None
+    assert db.get(Folder, folder_of(filed)) is not None
+    assert db.get(Chat, "kept").folder_id == folder_of(filed)
+
+    projects.restore_project_by_id(empty.id, "user-a", db=db)
+    projects.restore_project_by_id(filed.id, "user-a", db=db)
+    projects.restore_project_by_id(filed.id, "user-a", db=db)
+    assert db.get(Folder, folder_of(empty)).meta["workspace_root"] == "/home/user/workspace/.projects/" + str(empty.id)
+    assert db.query(Folder).filter_by(user_id="user-a").count() == 2
+
+
+def test_new_subfolder_never_reuses_a_moved_siblings_directory(db, monkeypatch):
+    from contextlib import nullcontext
+    from open_webui.models import folders as folder_models
+    from open_webui.models.folders import FolderForm, Folders, folder_workspace_bindings
+
+    monkeypatch.setattr(folder_models, "get_db_context", lambda _db=None: nullcontext(db))
+    parent = Folders.insert_new_folder("user-a", FolderForm(name="Parent"), db=db)
+    first = Folders.insert_new_folder("user-a", FolderForm(name="Docs"), parent.id, db=db)
+    # Moving keeps the old directory, so the parent no longer lists "Docs".
+    Folders.update_folder_parent_id_by_id_and_user_id(first.id, "user-a", None, db=db)
+    second = Folders.insert_new_folder("user-a", FolderForm(name="Docs"), parent.id, db=db)
+    third = Folders.insert_new_folder("user-a", FolderForm(name="Docs"), second.id, db=db)
+    roots = {key: item.root for key, item in folder_workspace_bindings(Folders.get_folders_by_user_id("user-a", db=db)).items()}
+    assert roots[first.id] == roots[parent.id] + "/Docs"
+    assert roots[second.id] == roots[parent.id] + "/Docs (2)"
+    assert roots[third.id] == roots[second.id] + "/Docs"
+    assert len(set(roots.values())) == 4
+    other = Folders.insert_new_folder("user-b", FolderForm(name="Docs"), None, db=db)
+    assert other.meta["workspace_root"] == f"/home/user/workspace/.folders/{other.id}"
 
 
 def test_project_update_rejects_blank_name_and_deleted_rows(db):

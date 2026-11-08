@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import { describe, expect, it, vi } from 'vitest';
+import { chatCompletionOutcome } from '$lib/utils/chatState';
 
 const layout = readFileSync(new URL('./+layout.svelte', import.meta.url), 'utf8');
 const setupSocketOwner = layout.slice(
@@ -71,6 +72,7 @@ describe('completion notifications while the sidebar loads', () => {
 		async ({ chats, title, expected }) => {
 			const custom = vi.fn();
 			const reconcileChatStates = vi.fn();
+			const applyChatOutcome = vi.fn();
 			const chatEventHandler = runInNewContext(`${chatEventHandlerOwner}; chatEventHandler;`, {
 				$chats: chats,
 				$chatId: 'current-chat',
@@ -82,6 +84,8 @@ describe('completion notifications while the sidebar loads', () => {
 				navigator: { userActivation: { hasBeenActive: false } },
 				notifiedMessages: new Set(),
 				reconcileChatStates,
+				applyChatOutcome,
+				chatCompletionOutcome,
 				removeDetails: (content: string) => content,
 				completionNotificationContent: (content: string) => content,
 				toast: { custom },
@@ -100,6 +104,7 @@ describe('completion notifications while the sidebar loads', () => {
 			).resolves.toBeUndefined();
 
 			expect(reconcileChatStates).toHaveBeenCalledWith(['finished-chat']);
+			expect(applyChatOutcome).toHaveBeenCalledWith('finished-chat', 'done');
 			expect(custom).toHaveBeenCalledOnce();
 			expect(custom.mock.calls[0][1].componentProps).toMatchObject({
 				chatId: 'finished-chat',
@@ -108,4 +113,44 @@ describe('completion notifications while the sidebar loads', () => {
 			});
 		}
 	);
+});
+
+describe('sidebar run outcome from socket events', () => {
+	it('records failures and cancellations in every tab, even with notifications off', async () => {
+		const applyChatOutcome = vi.fn();
+		const custom = vi.fn();
+		const chatEventHandler = runInNewContext(`${chatEventHandlerOwner}; chatEventHandler;`, {
+			$chats: [],
+			$chatId: 'current-chat',
+			$settings: { chatNotifications: false },
+			$isLastActiveTab: false,
+			reconcileChatStates: vi.fn(),
+			applyChatOutcome,
+			chatCompletionOutcome,
+			toast: { custom }
+		}) as (event: unknown) => Promise<void>;
+
+		await chatEventHandler({
+			chat_id: 'failed-chat',
+			data: { type: 'chat:message:error', data: { error: { content: 'upstream 502' } } }
+		});
+		await chatEventHandler({
+			chat_id: 'blocked-chat',
+			data: { type: 'chat:completion', data: { done: true, finish_reason: 'blocked' } }
+		});
+		await chatEventHandler({
+			chat_id: 'stopped-chat',
+			data: { type: 'chat:completion', data: { done: true, finish_reason: 'aborted' } }
+		});
+		await chatEventHandler({
+			chat_id: 'streaming-chat',
+			data: { type: 'chat:completion', data: { done: false, content: 'partial' } }
+		});
+		expect(applyChatOutcome.mock.calls).toEqual([
+			['failed-chat', 'failed'],
+			['blocked-chat', 'failed'],
+			['stopped-chat', 'cancelled']
+		]);
+		expect(custom).not.toHaveBeenCalled();
+	});
 });

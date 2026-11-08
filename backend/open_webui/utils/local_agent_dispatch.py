@@ -67,6 +67,37 @@ def _local_request(app: Any, run_id: str) -> Request:
     )
 
 
+async def _report_run_activity(app: Any, run: Any, *, force: bool = False) -> None:
+    """Advance the run's executor idle clock (OpenWebUI owns idle lifetime).
+
+    An active run therefore keeps both its DSH session and its executor alive,
+    and the final report at completion is what both idle timers count from.
+    """
+    try:
+        from open_webui.models.users import Users
+        from open_webui.utils.agent_terminal import touch_agent_runtime_activity
+        from open_webui.utils.harness_runtime import (
+            _terminal_context_for_run,
+            connection_for_run,
+        )
+        from open_webui.env import AGENT_TERMINAL_POLICY_ID
+
+        user = await asyncio.to_thread(Users.get_user_by_id, run.user_id)
+        if user is None:
+            return
+        connection = connection_for_run(_local_request(app, run.id), user, run)
+        config = connection.get("config") if isinstance(connection.get("config"), dict) else {}
+        await touch_agent_runtime_activity(
+            connection,
+            user_id=run.user_id,
+            policy_id=str(config.get("agent_policy_id") or AGENT_TERMINAL_POLICY_ID or "default"),
+            context_id=_terminal_context_for_run(run),
+            force=force,
+        )
+    except Exception:
+        log.debug("Run activity report failed for %s", getattr(run, "id", None), exc_info=True)
+
+
 class LocalAgentDispatcher:
     """Process-local run dispatcher with durable lease semantics."""
 
@@ -77,6 +108,7 @@ class LocalAgentDispatcher:
         self.recovery_task: asyncio.Task | None = None
         self.heartbeat_tasks: set[asyncio.Task] = set()
         self.cancel_watch_tasks: set[asyncio.Task] = set()
+        self.activity_tasks: set[asyncio.Task] = set()
         self.pending: set[str] = set()
         self.running: dict[str, asyncio.Task] = {}
         self.semaphore = asyncio.Semaphore(max(1, AGENT_RUNTIME_LOCAL_CONCURRENCY))
@@ -186,6 +218,7 @@ class LocalAgentDispatcher:
         owner: str,
         generation: int,
         execution_task: asyncio.Task,
+        run: Any = None,
     ) -> None:
         interval = max(
             _HEARTBEAT_MIN_SECONDS,
@@ -204,6 +237,8 @@ class LocalAgentDispatcher:
                 log.warning("WangH local lease lost for run %s", run_id)
                 execution_task.cancel()
                 return
+            if run is not None:
+                await _report_run_activity(self.app, run)
 
     async def _watch_cancellation(
         self, run_id: str, execution_task: asyncio.Task
@@ -280,6 +315,7 @@ class LocalAgentDispatcher:
                     owner,
                     int(running.lease_generation),
                     execution_task,
+                    running,
                 ),
                 name=f"wangh-heartbeat-{running.id}",
             )
@@ -337,6 +373,12 @@ class LocalAgentDispatcher:
                 with suppress(Exception):
                     await asyncio.to_thread(finish_agent_run, metadata, "completed")
             finally:
+                report = asyncio.create_task(
+                    _report_run_activity(self.app, running, force=True),
+                    name=f"wangh-activity-{running.id}",
+                )
+                self.activity_tasks.add(report)
+                report.add_done_callback(self.activity_tasks.discard)
                 heartbeat.cancel()
                 self.heartbeat_tasks.discard(heartbeat)
                 with suppress(asyncio.CancelledError, Exception):

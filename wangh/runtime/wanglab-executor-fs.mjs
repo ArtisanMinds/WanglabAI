@@ -1,6 +1,6 @@
 import { createHash, createHmac } from 'node:crypto';
 import { posix } from 'node:path';
-import { executionCwd } from './wanglab-executor-workspace.mjs';
+import { executionCwd, executorHomePath } from './wanglab-executor-workspace.mjs';
 import { pathToFileURL } from 'node:url';
 import z from '@deepseek-ai/schemastery';
 import { FileSystem, FsError } from '@deepseek-ai/dsh-fs';
@@ -308,7 +308,7 @@ export class WanglabExecutorFileSystem extends FileSystem {
 	}
 
 	async resolve(path, opts) {
-		return this.request('resolve', { path, ...(opts?.cwd ? { cwd: opts.cwd } : {}) }, opts?.signal);
+		return this.request('resolve', { path: executorHomePath(path), ...(opts?.cwd ? { cwd: opts.cwd } : {}) }, opts?.signal);
 	}
 
 	processPath(target) {
@@ -335,7 +335,7 @@ export class WanglabExecutorFileSystem extends FileSystem {
 	async lstat(path, opts, signal) {
 		return (await this.request(
 			'lstat',
-			{ path, ...(opts?.cwd ? { cwd: opts.cwd } : {}) },
+			{ path: executorHomePath(path), ...(opts?.cwd ? { cwd: opts.cwd } : {}) },
 			signal
 		)).info ?? undefined;
 	}

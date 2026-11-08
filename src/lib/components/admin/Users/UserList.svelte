@@ -21,15 +21,18 @@
 	import ChatBubbles from '$lib/components/icons/ChatBubbles.svelte';
 	import Tooltip from '$lib/components/common/Tooltip.svelte';
 	import Modal from '$lib/components/common/Modal.svelte';
+	import Checkbox from '$lib/components/common/Checkbox.svelte';
 
 	import EditUserModal from '$lib/components/admin/Users/UserList/EditUserModal.svelte';
 	import UserChatsModal from '$lib/components/admin/Users/UserList/UserChatsModal.svelte';
 	import AddUserModal from '$lib/components/admin/Users/UserList/AddUserModal.svelte';
+	import UserTagResetCardsModal from '$lib/components/admin/Users/UserList/UserTagResetCardsModal.svelte';
 
 	import ConfirmDialog from '$lib/components/common/ConfirmDialog.svelte';
 
 	import Badge from '$lib/components/common/Badge.svelte';
 	import Plus from '$lib/components/icons/Plus.svelte';
+	import ArrowPath from '$lib/components/icons/ArrowPath.svelte';
 	import ChevronUp from '$lib/components/icons/ChevronUp.svelte';
 	import ChevronDown from '$lib/components/icons/ChevronDown.svelte';
 	import Spinner from '$lib/components/common/Spinner.svelte';
@@ -62,12 +65,12 @@
 
 	let showDeleteConfirmDialog = false;
 	let showAddUserModal = false;
+	let showUserTagResetCardsModal = false;
 
 	let showUserChatsModal = false;
 	let showEditUserModal = false;
 	let showColumnsModal = false;
 	let draftColumnSettings = [];
-	let selectAllCheckbox = null;
 
 	const ALL_COLUMNS = [
 		{ id: 'role', title: 'Role', sortable: 'role' },
@@ -306,13 +309,9 @@
 		.map((c) => columnById.get(c.id))
 		.filter(Boolean);
 
-	const isDraftAllSelected = () => draftColumnSettings.every((c) => c.visible);
-	const isDraftSomeSelected = () =>
-		draftColumnSettings.some((c) => c.visible) && !draftColumnSettings.every((c) => c.visible);
 
-	$: if (selectAllCheckbox) {
-		selectAllCheckbox.indeterminate = isDraftSomeSelected();
-	}
+	$: allColumnsSelected = draftColumnSettings.every((col) => col.visible);
+	$: someColumnsSelected = !allColumnsSelected && draftColumnSettings.some((col) => col.visible);
 
 	const endsAtLabel = (sub) => {
 		if (!sub?.ends_at) return '-';
@@ -490,6 +489,8 @@
 	}}
 />
 
+<UserTagResetCardsModal bind:show={showUserTagResetCardsModal} onDone={() => getUserList()} />
+
 <EditUserModal
 	bind:show={showEditUserModal}
 	{selectedUser}
@@ -515,11 +516,10 @@
 
 		<div class="mt-4 flex items-center justify-between gap-2 text-sm">
 			<label class="flex items-center gap-2 select-none">
-				<input
-					type="checkbox"
-					bind:this={selectAllCheckbox}
-					checked={isDraftAllSelected()}
-					on:change={(e) => setAllColumns(e.currentTarget.checked)}
+				<Checkbox
+					state={allColumnsSelected ? 'checked' : 'unchecked'}
+					indeterminate={someColumnsSelected}
+					on:change={(e) => setAllColumns(e.detail === 'checked')}
 				/>
 				<span>{$i18n.t('Select all')}</span>
 			</label>
@@ -546,7 +546,10 @@
 						<div class="truncate">{$i18n.t(ALL_COLUMNS.find((c) => c.id === col.id)?.title ?? col.id)}</div>
 					</div>
 
-					<input type="checkbox" checked={col.visible} on:change={() => toggleColumnVisible(col.id)} />
+					<Checkbox
+						state={col.visible ? 'checked' : 'unchecked'}
+						on:change={() => toggleColumnVisible(col.id)}
+					/>
 				</div>
 			{/each}
 		</div>
@@ -629,6 +632,19 @@
 							</button>
 						</Tooltip>
 					</div>
+
+				<div>
+					<Tooltip content={$i18n.t('Reset cards by group')}>
+						<button
+							class=" p-2 rounded-xl hover:bg-gray-100 dark:bg-gray-900 dark:hover:bg-gray-850 transition font-medium text-sm flex items-center space-x-1"
+							type="button"
+							aria-label={$i18n.t('Reset cards by group')}
+							on:click={() => (showUserTagResetCardsModal = true)}
+						>
+							<ArrowPath className="size-3.5" strokeWidth="2" />
+						</button>
+					</Tooltip>
+				</div>
 
 				<div>
 					<Tooltip content={$i18n.t('Add User')}>

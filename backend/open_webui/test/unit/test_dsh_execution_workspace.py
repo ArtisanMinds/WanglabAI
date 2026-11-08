@@ -40,9 +40,7 @@ async def test_prepared_binding_skips_directory_rescan_and_preserves_native_iden
 
 @pytest.mark.asyncio
 async def test_folder_prepare_uses_shared_root_without_import_marker(monkeypatch):
-    scope = agent_files.WorkspaceScope("owner", None, None, FOLDER, "folder", (
-        agent_files.WorkspaceFileSource("chat", "Chat", NATIVE),
-    ))
+    scope = agent_files.WorkspaceScope("owner", None, None, FOLDER, "folder", history_roots=(NATIVE,))
     monkeypatch.setattr(dsh_web, "_current_folder_file_scope", AsyncMock(return_value=scope))
     imported = AsyncMock(return_value={"supported": True, "root": FOLDER, "imports": []})
     marked = Mock(side_effect=AssertionError("new bindings must not be recorded as copied imports"))
@@ -72,9 +70,8 @@ async def test_move_out_allocates_private_execution_without_copying_shared_folde
 
 
 def shared_scope(root=FOLDER):
-    return agent_files.WorkspaceScope("owner", None, None, root, "folder", (
-        agent_files.WorkspaceFileSource("chat", "Chat", NATIVE),
-    ))
+    # The chat ran in its private NATIVE root before joining the folder.
+    return agent_files.WorkspaceScope("owner", None, None, root, "folder", history_roots=(NATIVE,))
 
 
 @pytest.mark.asyncio

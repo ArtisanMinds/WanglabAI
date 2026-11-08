@@ -256,7 +256,7 @@ export class AgentApiError extends Error {
 }
 
 type RequestOptions = {
-	method?: 'GET' | 'POST';
+	method?: 'GET' | 'POST' | 'PUT';
 	signal?: AbortSignal;
 	body?: unknown;
 };
@@ -371,3 +371,57 @@ export const getAgentEvents = (
 		signal: options.signal
 	});
 };
+
+export type SubagentModelOption = {
+	id: string;
+	name: string;
+	reasoning_efforts: string[];
+};
+
+/** The account's default subagent model; runs fall back to the first option when it is unset or unavailable. */
+export type SubagentModelSettings = {
+	model: string | null;
+	reasoning_effort: string | null;
+	available: boolean;
+	options: SubagentModelOption[];
+};
+
+export const getSubagentModelSettings = (
+	token: string,
+	signal?: AbortSignal
+): Promise<SubagentModelSettings> => request(token, '/subagent-model', { signal });
+
+export const updateSubagentModelSettings = (
+	token: string,
+	value: { model: string | null; reasoning_effort: string | null }
+): Promise<SubagentModelSettings> =>
+	request(token, '/subagent-model', { method: 'PUT', body: value });
+
+export type ImageResolution = '1K' | '2K' | '4K';
+
+export type ImageToolModelOption = {
+	id: string;
+	name: string;
+	resolutions: ImageResolution[];
+};
+
+/** The account's image tool model and default resolution; the backend owns both choices. */
+export type ImageToolSettings = {
+	model: string | null;
+	resolution: ImageResolution;
+	available: boolean;
+	/** The model used when none is saved or the saved one is unavailable. */
+	default_model: string | null;
+	options: ImageToolModelOption[];
+};
+
+export const getImageToolSettings = (
+	token: string,
+	signal?: AbortSignal
+): Promise<ImageToolSettings> => request(token, '/image-tool-settings', { signal });
+
+export const updateImageToolSettings = (
+	token: string,
+	value: { model: string | null; resolution: ImageResolution }
+): Promise<ImageToolSettings> =>
+	request(token, '/image-tool-settings', { method: 'PUT', body: value });

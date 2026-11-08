@@ -194,18 +194,15 @@
 
 	const upsertModelHandler = async (model, showToast = true) => {
 		model.base_model_id = null;
+		let res;
 
 		if (workspaceModels.find((m) => m.id === model.id)) {
-			const res = await updateModelById(localStorage.token, model.id, model).catch((error) => {
+			res = await updateModelById(localStorage.token, model.id, model).catch((error) => {
 				toast.error(error);
 				return null;
 			});
-
-			if (res && showToast) {
-				toast.success($i18n.t('Model updated successfully'));
-			}
 		} else {
-			const res = await createNewModel(localStorage.token, {
+			res = await createNewModel(localStorage.token, {
 				meta: {},
 				id: model.id,
 				name: model.name,
@@ -217,14 +214,13 @@
 				toast.error(error);
 				return null;
 			});
-
-			if (res && showToast) {
-				toast.success($i18n.t('Model updated successfully'));
-			}
 		}
+		if (!res) return null;
+		if (showToast) toast.success($i18n.t('Model updated successfully'));
 		await init();
 
 		_models.set(await getModels(localStorage.token));
+		return res;
 	};
 
 	const toggleModelHandler = async (model) => {
@@ -256,7 +252,7 @@
 
 		console.debug(model);
 
-		await upsertModelHandler(model, false);
+		if (!(await upsertModelHandler(model, false))) return;
 
 		toast.success(
 			model.meta.hidden
@@ -309,13 +305,14 @@
 		});
 	};
 
-	onMount(async () => {
-		await Promise.all([init(), loadGroupNames()]);
-		const id = $page.url.searchParams.get('id');
-
-		if (id) {
-			selectedModelId = id;
-		}
+	// onMount ignores cleanup returned by an async callback, so loading runs beside the listeners.
+	onMount(() => {
+		void Promise.all([init(), loadGroupNames()]).then(() => {
+			const id = $page.url.searchParams.get('id');
+			if (id) {
+				selectedModelId = id;
+			}
+		});
 
 		const onKeyDown = (event) => {
 			if (event.key === 'Shift') {
@@ -653,12 +650,12 @@
 	{:else}
 		<ModelEditor
 			edit
+			persisted={workspaceModels.some((m) => m.id === selectedModelId)}
 			model={models.find((m) => m.id === selectedModelId)}
 			preset={false}
 			{modelGroups}
 			onSubmit={async (model) => {
-				await upsertModelHandler(model);
-				selectedModelId = null;
+				if (await upsertModelHandler(model)) selectedModelId = null;
 			}}
 			onBack={async () => {
 				selectedModelId = null;

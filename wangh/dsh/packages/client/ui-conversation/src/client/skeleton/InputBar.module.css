@@ -169,10 +169,10 @@
 }
 
 .expandControls {
-  position: absolute;
-  top: 6px;
-  right: 10px;
-  z-index: 1;
+  position: static;
+  flex: none;
+  padding-right: 10px;
+  margin-bottom: -8px;
   display: flex;
   justify-content: flex-end;
   align-items: center;
@@ -192,11 +192,6 @@
   line-height: 16px;
   user-select: none;
 }
-
-/* Keep text and the placeholder clear of the collapsed corner control. */
-.card:not(.expanded) .input { padding-right: 44px; }
-.card:not(.expanded) .placeholder { right: 44px; }
-.card:not(.expanded) .accessory { padding-right: 44px; }
 
 .expand {
   display: inline-flex;

@@ -251,6 +251,10 @@ body > iframe[id^='imermaid-'] {
 	margin-top: 20px;
 }
 
+#chat-input-container.collapsed-input::-webkit-scrollbar-track {
+	margin-top: 0;
+}
+
 #chat-input-container > .input-prose {
 	min-height: 0;
 }

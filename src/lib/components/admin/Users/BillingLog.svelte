@@ -3,6 +3,7 @@
 	import Spinner from '$lib/components/common/Spinner.svelte';
 	import Tooltip from '$lib/components/common/Tooltip.svelte';
 	import Modal from '$lib/components/common/Modal.svelte';
+	import Checkbox from '$lib/components/common/Checkbox.svelte';
 	import DeleteSubscriptionLogModal from '$lib/components/admin/Users/DeleteSubscriptionLogModal.svelte';
 	import DeleteCreditLogModal from '$lib/components/admin/Users/DeleteCreditLogModal.svelte';
 	import { getContext, onMount } from 'svelte';
@@ -13,7 +14,6 @@
 	import Refresh from '$lib/components/icons/Refresh.svelte';
 	import {
 		formatCredit,
-		subscriptionDisplayNote,
 		formatSubscriptionDateTime,
 		subscriptionEventLabelShort
 	} from '$lib/utils/subscription';
@@ -51,7 +51,6 @@
 	let showDeleteSubLogModal = false;
 	let showDeleteCreditLogModal = false;
 	let showColumnsModal = false;
-	let selectAllCheckbox: HTMLInputElement | null = null;
 	let allUsers: AdminLookupUser[] = [];
 	let searchSuggestions: string[] = [];
 	let usersLoaded = false;
@@ -262,10 +261,6 @@
 		showColumnsModal = false;
 	};
 
-	const isDraftAllSelected = () => draftColumnSettings.every((col) => col.visible);
-	const isDraftSomeSelected = () =>
-		draftColumnSettings.some((col) => col.visible) &&
-		!draftColumnSettings.every((col) => col.visible);
 
 	let visibleColumns: Array<{ id: string; title: string }> = [];
 	$: visibleColumns = (columnSettings[activeTab] || [])
@@ -273,9 +268,8 @@
 		.map((col) => ALL_COLUMNS[activeTab].find((item) => item.id === col.id))
 		.filter(Boolean) as Array<{ id: string; title: string }>;
 
-	$: if (selectAllCheckbox) {
-		selectAllCheckbox.indeterminate = isDraftSomeSelected();
-	}
+	$: allColumnsSelected = draftColumnSettings.every((col) => col.visible);
+	$: someColumnsSelected = !allColumnsSelected && draftColumnSettings.some((col) => col.visible);
 
 	const doQuery = async () => {
 		const currentSeq = ++requestSeq;
@@ -490,11 +484,10 @@
 
 		<div class="mt-4 flex items-center justify-between gap-2 text-sm">
 			<label class="flex items-center gap-2 select-none">
-				<input
-					type="checkbox"
-					bind:this={selectAllCheckbox}
-					checked={isDraftAllSelected()}
-					on:change={(e) => setAllColumns(e.currentTarget.checked)}
+				<Checkbox
+					state={allColumnsSelected ? 'checked' : 'unchecked'}
+					indeterminate={someColumnsSelected}
+					on:change={(e) => setAllColumns(e.detail === 'checked')}
 				/>
 				<span>{$i18n.t('Select all')}</span>
 			</label>
@@ -516,9 +509,8 @@
 					<div class="truncate">
 						{$i18n.t(ALL_COLUMNS[activeTab].find((item) => item.id === col.id)?.title ?? col.id)}
 					</div>
-					<input
-						type="checkbox"
-						checked={col.visible}
+					<Checkbox
+						state={col.visible ? 'checked' : 'unchecked'}
 						on:change={() => toggleColumnVisible(col.id)}
 					/>
 				</div>
@@ -722,12 +714,12 @@
 									>
 								{:else if col.id === 'description'}
 									<td class="px-3 py-2 text-gray-900 dark:text-white">
-										<div>
-											{$i18n.t('Subscription Due')}: {formatEndsAt(log)} · {$i18n.t('Credit')}: {formatQuota(
-												log
-											)}
-										</div>
-										{#if subscriptionDisplayNote(log.note)}<div class="text-gray-400">{subscriptionDisplayNote(log.note)}</div>{/if}
+										{[
+											formatEndsAt(log) !== '-' ? `${$i18n.t('Subscription Due')}: ${formatEndsAt(log)}` : '',
+											formatQuota(log) !== '-' ? `${$i18n.t('Credit')}: ${formatQuota(log)}` : ''
+										]
+											.filter(Boolean)
+											.join(' · ') || '-'}
 									</td>
 								{:else if col.id === 'admin'}
 									<td class="px-3 py-2 text-gray-900 dark:text-white"

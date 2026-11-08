@@ -144,10 +144,18 @@ export function controlDetails(
       if (!detailRecord(json) || typeof json.timedOut !== 'boolean') return null
       if (detailRecord(json.noProgress) && typeof json.noProgress.message === 'string') return detailList([{ title: t('detail.wait.noProgress'), description: json.noProgress.message, fields: [] }], t('detail.wait.noProgress'), t)
       return receipt(t('detail.wait.title'), { label: t(json.timedOut ? 'detail.wait.timeout' : 'detail.wait.changed'), tone: 'neutral' }, t)
-    case 'subagent': {
+    // Fresh and forked children share one tool result shape (tool-subagent render).
+    case 'subagent':
+    case 'subagent_fork': {
+      const prompt = arg(args, 'prompt')
+      const title = arg(args, 'description') || prompt
       const started = /^started (background subagent job|subagent) (\S+)$/u.exec(text)
-      if (started !== null) return receipt(arg(args, 'prompt'), { label: t('detail.receipt.started'), tone: 'info' }, t, [{ label: t(started[1] === 'subagent' ? 'detail.field.agent' : 'detail.field.job'), value: started[2] ?? '' }])
-      return detailList([{ title: t('detail.agent.reply'), markdown: text, fields: [], groups: [{ label: t('detail.field.task'), items: [{ description: arg(args, 'prompt'), fields: [] }] }] }], t('detail.agent.reply'), t)
+      if (started !== null) {
+        return receipt(title, { label: t('detail.receipt.background'), tone: 'info' }, t,
+          [{ label: t(started[1] === 'subagent' ? 'detail.field.agent' : 'detail.field.job'), value: started[2] ?? '' }],
+          prompt === '' || prompt === title ? undefined : prompt)
+      }
+      return detailList([{ title: t('detail.agent.reply'), markdown: text, fields: [], groups: [{ label: t('detail.field.task'), items: [{ description: prompt, fields: [] }] }] }], t('detail.agent.reply'), t)
     }
     case 'list_subagent_models': {
       const items = text.split('\n').map((line) => {

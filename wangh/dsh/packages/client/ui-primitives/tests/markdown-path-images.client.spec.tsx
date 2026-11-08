@@ -9,6 +9,10 @@ afterEach(cleanup)
 
 const LOCAL_IMAGE = '![diagram](/tmp/graph.png)'
 
+/** Drop the per-mount load tag to compare against the resolver's URL. */
+const resolverSrc = (image: Element | null | undefined): string | undefined =>
+  image?.getAttribute('src')?.replace(/[?&]load=\d+$/u, '')
+
 const mapping = (value: string): string | undefined =>
   value === '/tmp/graph.png' ? 'https://cdn.example.com/graph.png' : undefined
 
@@ -43,7 +47,7 @@ describe('MarkdownText local-path images', () => {
     const pathImages: MarkdownPathImages = { resolve: mapping }
     const { container } = render(<MarkdownText text={LOCAL_IMAGE} pathImages={pathImages} />)
     const image = container.querySelector('img')
-    expect(image?.getAttribute('src')).toBe('https://cdn.example.com/graph.png')
+    expect(resolverSrc(image)).toBe('https://cdn.example.com/graph.png')
     expect(image?.getAttribute('alt')).toBe('diagram')
   })
 
@@ -64,7 +68,7 @@ describe('MarkdownText local-path images', () => {
     )
     fireEvent.error(screen.getByRole('img'))
     rerender(<MarkdownText text="![](/tmp/replacement.png)" pathImages={pathImages} />)
-    expect(container.querySelector('img')?.getAttribute('src'))
+    expect(resolverSrc(container.querySelector('img')))
       .toBe('https://example.com/tmp/replacement.png')
   })
 
@@ -100,7 +104,7 @@ describe('MarkdownText local-path images', () => {
     const view = render(<MarkdownText text={LOCAL_IMAGE} streaming pathImages={{ resolve: () => src }} />)
     expect(view.container.querySelector('img')).toBeNull()
     view.rerender(<MarkdownText text={LOCAL_IMAGE} pathImages={{ resolve: () => src }} />)
-    expect(view.getByRole('img').getAttribute('src')).toBe(src)
+    expect(resolverSrc(view.getByRole('img'))).toBe(src)
     for (const result of ['dsh-app://shell/api/file?path=x', 'dsh-app://app/assets/image.png',
       'dsh-app://app/api/file-other?path=x', 'dsh-app://app.example/api/file?path=x']) {
       view.rerender(<MarkdownText text={LOCAL_IMAGE} pathImages={{ resolve: () => result }} />)
@@ -108,6 +112,17 @@ describe('MarkdownText local-path images', () => {
     }
     view.rerender(<MarkdownText text={`![diagram](${src})`} />)
     expect(view.container.querySelector('img')).toBeNull()
+  })
+
+  it('gives each newly mounted image of one path its own source and keeps it across rerenders', () => {
+    const pathImages: MarkdownPathImages = { resolve: () => 'https://example.com/api/file?path=%2Ftmp%2Fgraph.png' }
+    const first = render(<MarkdownText text={LOCAL_IMAGE} pathImages={pathImages} />)
+    const src = first.container.querySelector('img')?.getAttribute('src')
+    expect(src).toMatch(/^https:\/\/example\.com\/api\/file\?path=%2Ftmp%2Fgraph\.png&load=\d+$/u)
+    first.rerender(<MarkdownText text={LOCAL_IMAGE} pathImages={pathImages} />)
+    expect(first.container.querySelector('img')?.getAttribute('src')).toBe(src)
+    const second = render(<MarkdownText text={LOCAL_IMAGE} pathImages={pathImages} />)
+    expect(second.container.querySelector('img')?.getAttribute('src')).not.toBe(src)
   })
 
   it('leaves remote images untouched even when the vocabulary maps them', () => {
@@ -121,7 +136,7 @@ describe('MarkdownText local-path images', () => {
     const reference = ['![diagram][fig]', '', '[fig]: /tmp/graph.png'].join('\n')
     const pathImages: MarkdownPathImages = { resolve: mapping }
     const { container } = render(<MarkdownText text={reference} pathImages={pathImages} />)
-    expect(container.querySelector('img')?.getAttribute('src'))
+    expect(resolverSrc(container.querySelector('img')))
       .toBe('https://cdn.example.com/graph.png')
   })
 
@@ -134,7 +149,7 @@ describe('MarkdownText local-path images', () => {
     // fallback until the settled pass self-heals it.
     expect(container.querySelector('img')).toBeNull()
     rerender(<MarkdownText text={LOCAL_IMAGE} pathImages={pathImages} />)
-    expect(container.querySelector('img')?.getAttribute('src'))
+    expect(resolverSrc(container.querySelector('img')))
       .toBe('https://cdn.example.com/graph.png')
   })
 })

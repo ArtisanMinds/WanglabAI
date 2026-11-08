@@ -12,8 +12,9 @@ import aiohttp
 
 from open_webui.env import (
     AGENT_DEFAULT_TERMINAL_ID,
-    AGENT_MAX_CONCURRENT_JOBS_PER_USER,
+    AGENT_EXECUTOR_MAX_ACTIVE_PER_USER,
     AGENT_TERMINAL_IDLE_TIMEOUT_MINUTES,
+    AGENT_MAX_CONCURRENT_JOBS_PER_USER,
     AGENT_TERMINAL_IMAGE,
     AGENT_TERMINAL_POLICY_AUTOCONFIGURE,
     AGENT_TERMINAL_POLICY_ID,
@@ -203,10 +204,15 @@ def expected_agent_policy() -> dict[str, Any]:
         "AGENT_MAX_CONCURRENT_JOBS_PER_USER": str(
             AGENT_MAX_CONCURRENT_JOBS_PER_USER
         ),
-        # UI terminals and model tool terminals are different PTYs in the same
-        # executor. Both must obey the product's per-user concurrency ceiling.
+        # UI terminal tabs are bounded by the same per-user value as the
+        # dsh_web tab limit.
         "OPEN_TERMINAL_MAX_SESSIONS": str(AGENT_MAX_CONCURRENT_JOBS_PER_USER),
-        "AGENT_EXECUTOR_MAX_TERMINALS": str(AGENT_MAX_CONCURRENT_JOBS_PER_USER),
+        # Model terminals and background processes are admitted by OpenWebUI
+        # (runs per user) and DSH (jobs per Agent session). The executor only
+        # backstops their product; see env.AGENT_EXECUTOR_MAX_ACTIVE_PER_USER.
+        "AGENT_EXECUTOR_MAX_TERMINALS": str(AGENT_EXECUTOR_MAX_ACTIVE_PER_USER),
+        "AGENT_EXECUTOR_MAX_PROCESSES": str(AGENT_EXECUTOR_MAX_ACTIVE_PER_USER),
+        "OPEN_TERMINAL_MAX_PROCESSES": str(AGENT_EXECUTOR_MAX_ACTIVE_PER_USER),
     }
     return {
         "image": AGENT_TERMINAL_IMAGE,
@@ -317,6 +323,106 @@ def invalidate_agent_runtime_route(
         (base_url, workspace_key(user_id), str(policy_id), str(context_id)),
         None,
     )
+
+
+# Activity is reported to Terminals at most this often per user. Terminals adds
+# a matching grace period before reaping, so the throttle can never make an
+# executor die before the DSH session that shares its idle clock.
+AGENT_ACTIVITY_TOUCH_INTERVAL_SECONDS = 30.0
+_activity_touched_at: dict[tuple[str, str, str, str], float] = {}
+
+
+async def touch_agent_runtime_activity(
+    connection: dict,
+    *,
+    user_id: str,
+    policy_id: str,
+    context_id: str = "default",
+    force: bool = False,
+) -> bool:
+    """Advance the shared idle clock of one user's executor.
+
+    Every OpenWebUI entry into a conversation's execution world (a run being
+    dispatched or heartbeating, a DSH session request, a workspace or terminal
+    request) reports here; the DSH worker sees the same requests, so both
+    sides measure idleness from the same activity. The call never provisions:
+    it returns False when Terminals no longer tracks the executor, and the
+    caller's next ``ensure_agent_runtime`` re-provisions through one path.
+    """
+    base_url = str(connection.get("url") or "").rstrip("/")
+    admin_key = str(connection.get("key") or "")
+    if not base_url or not admin_key:
+        return False
+    key = (base_url, workspace_key(user_id), str(policy_id), str(context_id))
+    now = time.monotonic()
+    touched = _activity_touched_at.get(key)
+    if not force and touched is not None and now - touched < AGENT_ACTIVITY_TOUCH_INTERVAL_SECONDS:
+        return True
+    _activity_touched_at[key] = now
+    try:
+        session = await _get_terminal_http_session()
+        async with session.post(
+            f"{base_url}/api/v1/agent-runtime/activity",
+            headers={"Authorization": f"Bearer {admin_key}", "Content-Type": "application/json"},
+            json={"user_id": key[1], "policy_id": key[2], "context_id": key[3]},
+            timeout=aiohttp.ClientTimeout(total=5, connect=2),
+        ) as response:
+            if response.status == 404:
+                # A Terminals build without the activity endpoint: its own
+                # proxy and route discovery still record activity.
+                return True
+            payload = await response.json(content_type=None) if response.status == 200 else {}
+    except (aiohttp.ClientError, asyncio.TimeoutError, ValueError) as error:
+        _activity_touched_at.pop(key, None)
+        log.debug("Agent runtime activity report failed: %s", error)
+        return False
+    tracked = isinstance(payload, dict) and payload.get("tracked") is True
+    if not tracked:
+        # The executor was reaped or replaced; the cached credential is stale.
+        _activity_touched_at.pop(key, None)
+        _route_cache.pop(key, None)
+    return tracked
+
+
+async def ensure_agent_runtime(
+    connection: dict,
+    *,
+    user_id: str,
+    context_id: str = "default",
+    force_refresh: bool = False,
+) -> Optional[tuple[str, str]]:
+    """The one path that provisions or resumes a user's execution world.
+
+    It reconciles the OpenWebUI-owned policy (limits, idle lifetime, workspace
+    root), resolves the per-user route (provisioning the executor when it was
+    reaped) and advances the shared idle clock. Callers must not combine
+    ``ensure_agent_terminal_policy`` and ``resolve_agent_runtime_route``
+    themselves.
+    """
+    await ensure_agent_terminal_policy(connection)
+    config = connection.get("config") if isinstance(connection.get("config"), dict) else {}
+    policy_id = str(config.get("agent_policy_id") or AGENT_TERMINAL_POLICY_ID or "default")
+    route = await resolve_agent_runtime_route(
+        connection,
+        user_id=user_id,
+        policy_id=policy_id,
+        context_id=context_id,
+        force_refresh=force_refresh,
+    )
+    if route is None:
+        return None
+    if not await touch_agent_runtime_activity(
+        connection, user_id=user_id, policy_id=policy_id, context_id=context_id
+    ):
+        # Reaped between the cached route and now: provision a fresh executor.
+        route = await resolve_agent_runtime_route(
+            connection,
+            user_id=user_id,
+            policy_id=policy_id,
+            context_id=context_id,
+            force_refresh=True,
+        )
+    return route
 
 
 def policy_matches(data: Any, expected: dict[str, Any] | None = None) -> bool:

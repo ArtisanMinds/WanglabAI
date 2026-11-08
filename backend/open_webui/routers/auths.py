@@ -75,9 +75,6 @@ from open_webui.utils.webhook import post_webhook
 from open_webui.utils.access_control import get_permissions, has_permission
 from open_webui.utils.groups import apply_default_group_assignment
 
-from open_webui.utils.redis import (
-    get_redis_client,
-)
 from open_webui.utils.rate_limit import RateLimiter
 
 from typing import Optional, List
@@ -86,9 +83,10 @@ router = APIRouter()
 
 log = logging.getLogger(__name__)
 
-signin_rate_limiter = RateLimiter(
-    redis_client=get_redis_client(), limit=5 * 3, window=60 * 3
-)
+# Redis is supplied per request from app.state.redis (async, REDIS_URL or
+# WEBSOCKET_REDIS_URL) so all workers share one budget without blocking the
+# event loop (OpenWebUI d2e62db69).
+signin_rate_limiter = RateLimiter(limit=5 * 3, window=60 * 3)
 
 
 def create_session_response(
@@ -303,6 +301,12 @@ async def update_password(
         )
 
         if user:
+            # Enforce the configured complexity rules on the new password, not
+            # the current one (OpenWebUI bd8aa3b6a).
+            try:
+                validate_password(form_data.new_password)
+            except Exception as e:
+                raise HTTPException(400, detail=str(e))
             hashed = get_password_hash(form_data.new_password)
             return Auths.update_user_password_by_id(user.id, hashed, db=db)
         else:
@@ -390,7 +394,9 @@ async def signin(
                 db=db,
             )
     else:
-        if signin_rate_limiter.is_limited(form_data.email.lower()):
+        if await signin_rate_limiter.is_limited(
+            getattr(request.app.state, "redis", None), form_data.email.lower()
+        ):
             raise HTTPException(
                 status_code=status.HTTP_429_TOO_MANY_REQUESTS,
                 detail=ERROR_MESSAGES.RATE_LIMIT_EXCEEDED,
@@ -478,6 +484,7 @@ async def signup_handler(
                 "message": WEBHOOK_MESSAGES.USER_SIGNUP(user.name),
                 "user": user.model_dump_json(exclude_none=True),
             },
+            allow_private=True,
         )
 
     apply_default_group_assignment(
@@ -981,6 +988,17 @@ async def token_exchange(
             detail="Token missing required email claim",
         )
     email = email.lower()
+
+    # Same domain allowlist as the browser OAuth callback (OpenWebUI fb5ef978b).
+    from open_webui.utils.oauth import auth_manager_config
+
+    allowed_domains = auth_manager_config.OAUTH_ALLOWED_DOMAINS or ["*"]
+    if "*" not in allowed_domains and email.split("@")[-1] not in allowed_domains:
+        log.warning("Token exchange denied: email domain not in allowed domains list")
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=ERROR_MESSAGES.ACCESS_PROHIBITED,
+        )
 
     # Try to find the user by OAuth sub
     user = Users.get_user_by_oauth_sub(provider, sub, db=db)

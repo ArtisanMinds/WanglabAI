@@ -19,7 +19,10 @@ export interface MarkdownDelegate {
     readonly setRender?: ((value: boolean) => void) | undefined
     readonly setWrap: (value: boolean) => void
   } | undefined
-  /** Image previews for decoded local paths in this owner's workspace. */
+  /**
+   * Image previews for decoded local paths in this owner's workspace. The renderer
+   * appends a per-mount `load` query parameter to parsable non-data, non-blob URLs.
+   */
   readonly fileImages?: {
     resolve: (path: string) => string | undefined
     labels: ImageLightboxLabels & { open: string; loading: string; failed: string }

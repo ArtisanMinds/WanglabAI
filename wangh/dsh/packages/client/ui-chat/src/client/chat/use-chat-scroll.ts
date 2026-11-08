@@ -6,10 +6,13 @@ import { useChatNavigation, type ChatNavigation, type ChatNavigationInput } from
 import { useChatReading, type ChatReadingState } from './use-chat-reading.ts'
 import { useChatViewport } from './use-chat-viewport.ts'
 import { dshEmbedded } from '@deepseek-ai/dsh-client-connection/embed'
+import { takeEditLanding } from './edit-landing.ts'
 
 /** Committed content and Session operations used to reconcile scroll ownership. */
 export interface ChatScrollInput extends ChatNavigationInput {
   readonly chatScroll: ChatViewSlotProps['chatScroll']
+  /** Session shown by this view; an accepted edit hands its screen position to this id. */
+  readonly sessionId: string
   readonly ready: boolean
   readonly order: readonly string[]
   readonly lastKey: string | null
@@ -38,7 +41,7 @@ interface ChatScrollState extends ChatReadingState {
 export function useChatScroll(input: ChatScrollInput): ChatScrollState {
   const {
     ready, order, firstSeq, lastKey, lastIsUser, steeringId, submissionId, running,
-    loadedTurns, chatScroll, hasMore, loadingOlder, loadOlder, loadThrough,
+    loadedTurns, chatScroll, hasMore, loadingOlder, loadOlder, loadThrough, sessionId,
   } = input
   const { viewport, listRef, columnRef } = useChatViewport()
   const { reading, state } = useChatReading(viewport, chatScroll, loadedTurns.at(-1)?.turn ?? null)
@@ -91,10 +94,16 @@ export function useChatScroll(input: ChatScrollInput): ChatScrollState {
     if (current.ready && !content.current.opened) {
       content.current.opened = true
       navigation.reset()
-      reading.restore()
+      const landing = takeEditLanding(current.sessionId)
+      if (landing === undefined) reading.restore()
+      else {
+        viewport.pinEditedTurn(landing)
+        reading.followTail()
+      }
       return
     }
     if (ownInput) {
+      if (!viewport.holdsEditedTurn(current.lastKey)) viewport.releaseEditedTurn()
       navigation.cancel()
       reading.followTail()
       return
@@ -111,7 +120,7 @@ export function useChatScroll(input: ChatScrollInput): ChatScrollState {
       navigation.cancel()
       reading.followTail()
     } else navigation.reconcile()
-  }, [reading, navigation])
+  }, [reading, navigation, viewport])
 
   useLayoutEffect(() => {
     const disconnectViewport = viewport.connect({
@@ -141,7 +150,7 @@ export function useChatScroll(input: ChatScrollInput): ChatScrollState {
   useLayoutEffect(() => {
     const previous = content.current.input
     content.current.input = {
-      ready, order, lastKey, lastIsUser, steeringId, submissionId, running, loadedTurns, chatScroll, ...navigationInput,
+      ready, order, lastKey, lastIsUser, steeringId, submissionId, running, loadedTurns, chatScroll, sessionId, ...navigationInput,
     }
     viewport.updateTurns(loadedTurns)
     const layoutChanged = previous.order !== order || previous.ready !== ready
@@ -150,7 +159,7 @@ export function useChatScroll(input: ChatScrollInput): ChatScrollState {
     if (layoutChanged) reading.refreshActiveTurn()
   }, [
     viewport, reading, processContent, navigationInput, ready, order, lastKey, lastIsUser,
-    steeringId, submissionId, running, loadedTurns, chatScroll,
+    steeringId, submissionId, running, loadedTurns, chatScroll, sessionId,
   ])
 
   const returnToBottom = useCallback(() => {

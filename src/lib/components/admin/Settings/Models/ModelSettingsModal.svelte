@@ -9,13 +9,15 @@
 	import { deleteAllModels } from '$lib/apis/models';
 	import { getModelsConfig, setModelsConfig } from '$lib/apis/configs';
 	import { getTaskConfig, updateTaskConfig } from '$lib/apis/tasks';
+	import { getMemoryConfig, updateMemoryConfig } from '$lib/apis/memories';
 
 	import Modal from '$lib/components/common/Modal.svelte';
 	import ConfirmDialog from '$lib/components/common/ConfirmDialog.svelte';
 	import Tooltip from '$lib/components/common/Tooltip.svelte';
 	import ModelGroups from './ModelGroups.svelte';
 	import TitleGeneration from './TitleGeneration.svelte';
-	import { collectModelGroups } from '$lib/utils/model-groups';
+	import MemoryGeneration from './MemoryGeneration.svelte';
+	import { collectModelGroups, retainCatalogModelIds } from '$lib/utils/model-groups';
 	import Spinner from '$lib/components/common/Spinner.svelte';
 	import XMark from '$lib/components/icons/XMark.svelte';
 	import ModelSelector from './ModelSelector.svelte';
@@ -29,6 +31,7 @@
 
 	let config = null;
 	let taskConfig = null;
+	let memoryConfig = null;
 
 	let selectedTab = 'defaults';
 
@@ -53,23 +56,31 @@
 		init();
 	}
 	const init = async () => {
-		[config, taskConfig] = await Promise.all([
+		[config, taskConfig, memoryConfig] = await Promise.all([
 			getModelsConfig(localStorage.token),
-			getTaskConfig(localStorage.token)
+			getTaskConfig(localStorage.token),
+			getMemoryConfig(localStorage.token).catch(() => null)
 		]);
 
+		// Removed models drop out here, so saving does not persist them again.
 		if (config?.DEFAULT_MODELS) {
-			defaultModelIds = (config?.DEFAULT_MODELS).split(',')
-				.filter((id) => id)
+			defaultModelIds = retainCatalogModelIds((config?.DEFAULT_MODELS).split(',').filter((id) => id), catalog)
 				.slice(0, 1);
 		} else {
 			defaultModelIds = [];
 		}
 
 		if (config?.DEFAULT_PINNED_MODELS) {
-			defaultPinnedModelIds = (config?.DEFAULT_PINNED_MODELS).split(',').filter((id) => id);
+			defaultPinnedModelIds = retainCatalogModelIds(
+				(config?.DEFAULT_PINNED_MODELS).split(',').filter((id) => id),
+				catalog
+			);
 		} else {
 			defaultPinnedModelIds = [];
+		}
+
+		if (taskConfig?.TASK_MODEL && retainCatalogModelIds([taskConfig.TASK_MODEL], catalog).length === 0) {
+			taskConfig.TASK_MODEL = '';
 		}
 
 		const modelOrderList = config.MODEL_ORDER_LIST || [];
@@ -103,6 +114,7 @@
 
 			if (res) {
 				await updateTaskConfig(localStorage.token, taskConfig);
+				if (memoryConfig) memoryConfig = await updateMemoryConfig(localStorage.token, memoryConfig);
 				invalidateModelsCache();
 				await Promise.all([
 					getModels(localStorage.token).then((value) => models.set(value)),
@@ -207,6 +219,9 @@
 											class="divide-y divide-gray-100 pr-1 dark:divide-gray-800"
 										>
 											<TitleGeneration models={catalog} bind:config={taskConfig} />
+											{#if memoryConfig}
+												<MemoryGeneration models={catalog} bind:config={memoryConfig} />
+											{/if}
 
 											<ModelSelector
 												title={$i18n.t('Default Pinned Models for New Users')}

@@ -80,6 +80,11 @@ def _workspace_is_referenced(user_id: str, root: str) -> bool:
                 return True  # An unreadable owned row may still reference it.
             if not isinstance(state, dict):
                 return True
+            if state.get("workspace_private_root") == root:
+                return True
+            previous = state.get("workspace_roots")
+            if isinstance(previous, list) and root in previous:
+                return True
             workspace_root = state.get("workspace_root")
             if workspace_root is None:
                 continue

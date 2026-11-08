@@ -327,7 +327,7 @@ export class BasicCompactionEngine extends CompactionEngine {
       }
       const range = selectCompactableRange(agent.session, measurement, 0)
       if (range === null) return null
-      return this.compactRegion(range.start, range.end, agent, signal)
+      return this.compactAutomaticRegion(range.start, range.end, agent, signal)
     }
 
     const info = await this.ctx.llm.resolveModelInfo(target.provider, target.model, signal)
@@ -346,7 +346,12 @@ export class BasicCompactionEngine extends CompactionEngine {
       reservedCompletionTokens(agent, target, info.defaultMaxTokens),
       info.context.compactionThresholdTokens,
     )
-    const pressureConfirmations = trigger === 'pressure' && this.automaticPressureChecks.has(agent)
+    // A model switch is a deliberate route change, not a noisy estimate: the
+    // first request to the newly selected model must already fit its window.
+    const routed = routedTarget(agent.session)
+    const switching = routed !== undefined
+      && (routed.provider !== target.provider || routed.model !== target.model)
+    const pressureConfirmations = trigger === 'pressure' && this.automaticPressureChecks.has(agent) && !switching
       ? this.config.pressureConfirmations
       : 1
     if (measurement.totalTokens < spec.thresholdTokens) {
@@ -383,7 +388,7 @@ export class BasicCompactionEngine extends CompactionEngine {
         /* v8 ignore next -- paired with the defensive post-success branch above. */
         break
       }
-      result = await this.compactRegion(range.start, range.end, agent, signal)
+      result = await this.compactAutomaticRegion(range.start, range.end, agent, signal)
       const previousHeader = agent.session.requestHeader()
       measurement = meter.measure(agent.session, {
         ...previousHeader,
@@ -398,8 +403,28 @@ export class BasicCompactionEngine extends CompactionEngine {
     )
   }
 
+  /** Compact an automatically selected prefix, allowing smaller balanced prefixes on summary overflow. */
+  private async compactAutomaticRegion(
+    start: SessionSeq,
+    end: SessionSeq,
+    agent: Agent,
+    signal?: AbortSignal,
+  ): Promise<CompactionResult> {
+    const result = await compactSurfaceRegion(
+      this.regionDependencies(),
+      agent.session,
+      start,
+      end,
+      agent,
+      { owner: 'current-turn', stability: 'whole-surface', allowSmallerPrefix: true },
+      signal,
+    )
+    this.pressureObservations.delete(agent)
+    return result
+  }
+
   /**
-   * Compact one inclusive positional range from the agent-owned surface using
+   * Compact one exact inclusive positional range from the agent-owned surface using
    * the effective token meter for all retention and shrink pricing.
    * @param start - inclusive first surface-node seq.
    * @param end - inclusive last surface-node seq.
@@ -461,6 +486,7 @@ export class BasicCompactionEngine extends CompactionEngine {
             {
               owner: null,
               stability: 'selected-span',
+              allowSmallerPrefix: true,
               ...sourceCommandId === undefined ? {} : { sourceCommandId },
               flush: async () => {
                 await this.ctx.sessions.flush(agent.session)

@@ -38,7 +38,7 @@ import type { Scoped } from '@deepseek-ai/dsh-scope'
 import { assertObjectJsonSchema } from '@deepseek-ai/dsh-tools'
 import type { ContentBlock, MessageId, MessageSource } from '@deepseek-ai/dsh-llm'
 import type { Agent } from '@deepseek-ai/dsh-agent'
-import type { SessionId } from '@deepseek-ai/dsh-session'
+import type { Session, SessionId } from '@deepseek-ai/dsh-session'
 import { canonicalClientTimeZone } from '@deepseek-ai/dsh-util-time'
 import { Remote, RemoteError, TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
 import {
@@ -142,11 +142,18 @@ declare module '@deepseek-ai/cordis' {
 
   interface Events {
     /**
-     * Authorize delegated model work before admitting it.
-     * @param parent - exact live delegating Agent.
+     * Authenticated run binding replaced one Agent's child model routes.
+     * @param agent - Agent receiving the exact allowed routes.
      * @mode serial
      */
-    'subagent/authorize'(parent: Agent): void | Promise<void>
+    'subagent/model-routes-bound'(agent: Agent): void | Promise<void>
+    /**
+     * Authorize delegated model work before admitting it. Listeners are
+     * synchronous so delegation still captures parent policy before its first await.
+     * @param parent - exact live delegating Agent.
+     * @mode bail
+     */
+    'subagent/authorize'(parent: Agent): void
 
     /**
      * A provider became resolvable in the registry.
@@ -202,6 +209,14 @@ export interface Config {
   maxDepth: Volatile<number>
 }
 
+/** Exact child model route granted by the authenticated run owner. */
+export interface SubagentModelRoute {
+  readonly provider: string
+  readonly model: string
+  /** Account-saved thinking level; honored only on the first (default) route. */
+  readonly reasoningEffort?: string
+}
+
 /** Named provider registry with one-shot runs, durable discovery, and continuable-child operations. */
 export class SubagentRuntime extends TypertRemoteService {
   static Config = z.object({
@@ -209,6 +224,7 @@ export class SubagentRuntime extends TypertRemoteService {
     maxActiveSubagents: z.number().step(1).min(1).max(Number.MAX_SAFE_INTEGER).default(8).volatile(),
   })
   private providers = new Map<string, SubagentProvider>()
+  private readonly modelRoutes = new WeakMap<Session, readonly SubagentModelRoute[]>()
   private continuations: SubagentContinuationManager | undefined
   /**
    * The contained lifecycle-edge publisher. Built here because scoped dispatch
@@ -243,6 +259,28 @@ export class SubagentRuntime extends TypertRemoteService {
   }
 
   /**
+   * Bind child routes for one authenticated run without changing shared settings.
+   * @param agent - Agent whose next delegations receive these routes.
+   * @param routes - Exact routes, with the default route first; an empty list denies child routing.
+   */
+  async bindModelRoutes(agent: Agent, routes: readonly SubagentModelRoute[]): Promise<void> {
+    if (routes.some(route => route.provider === '' || route.model === '' || route.reasoningEffort === '')) {
+      throw new Error('subagent model binding requires non-empty route ids')
+    }
+    this.modelRoutes.set(agent.session, routes.map(route => ({ ...route })))
+    await this.ctx.serial('subagent/model-routes-bound', agent)
+  }
+
+  /**
+   * Read the current run's detached child route grant.
+   * @param session - Session owning the authenticated run.
+   * @returns Exact routes, or undefined for settings-owned composition.
+   */
+  boundModelRoutes(session: Session): readonly SubagentModelRoute[] | undefined {
+    return this.modelRoutes.get(session)?.map(route => ({ ...route }))
+  }
+
+  /**
    * Resolve a delegation tool's depth policy against the current user setting.
    * @param configured - Explicit tool limit, or provider-managed for external delegation.
    * @returns The numeric limit, or undefined when the provider owns depth enforcement.
@@ -265,7 +303,7 @@ export class SubagentRuntime extends TypertRemoteService {
    * @throws when continuation services are unavailable or materialization fails.
    */
   async startContinuable(spec: ContinuableStartSpec): Promise<ContinuableStart> {
-    await this.ctx.serial('subagent/authorize', spec.request.parent)
+    this.ctx.bail('subagent/authorize', spec.request.parent)
     return this.requireContinuations().startContinuable(spec)
   }
 
@@ -289,7 +327,7 @@ export class SubagentRuntime extends TypertRemoteService {
     content: ContentBlock[],
     options: SubagentSendMessageOptions,
   ): Promise<MessageId> {
-    await this.ctx.serial('subagent/authorize', sender)
+    this.ctx.bail('subagent/authorize', sender)
     return this.requireContinuations().sendMessage(sender, targetId, content, options)
   }
 
@@ -313,7 +351,7 @@ export class SubagentRuntime extends TypertRemoteService {
     signal: AbortSignal,
     delivery: SubagentDelivery,
   ): Promise<MessageId> {
-    await this.ctx.serial('subagent/authorize', parent)
+    this.ctx.bail('subagent/authorize', parent)
     return delivery === 'steer'
       ? this.requireContinuations().steerPrompt(parent, childId, content, source, signal)
       : this.requireContinuations().queuePrompt(parent, childId, content, source, signal)
@@ -566,7 +604,7 @@ export class SubagentRuntime extends TypertRemoteService {
    * @returns the published holder-owned run.
    */
   async start(name: string, request: SubagentStartRequest): Promise<SubagentRun> {
-    await this.ctx.serial('subagent/authorize', request.parent)
+    this.ctx.bail('subagent/authorize', request.parent)
     const provider = this.expectProvider(name)
     this.assertCapabilities(provider, request)
     assertSubagentMaxDepth(request.maxDepth)
