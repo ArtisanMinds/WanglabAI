@@ -45,6 +45,7 @@
 }
 
 .card {
+  --dsh-composer-attachment-right-padding: 40px;
   box-sizing: border-box;
   position: relative; /* overlay anchor positioning context */
   isolation: isolate;
@@ -161,6 +162,14 @@
   margin-right: 4px;
 }
 
+.card:not(.expanded) .scroll {
+  margin-right: 40px;
+}
+
+.card:not(.expanded) .accessory {
+  padding-right: 40px;
+}
+
 /* Expanded mode keeps the same editor and selection, giving long drafts a
    taller viewport without introducing a second input surface. */
 .expanded .scroll {
@@ -168,11 +177,15 @@
   max-height: min(400px, max(120px, calc(100dvh - 220px)));
 }
 
+.expanded {
+  --dsh-composer-attachment-right-padding: 10px;
+}
+
 .expandControls {
-  position: static;
-  flex: none;
-  padding-right: 10px;
-  margin-bottom: -8px;
+  position: absolute;
+  top: 8px;
+  right: 10px;
+  z-index: 1;
   display: flex;
   justify-content: flex-end;
   align-items: center;

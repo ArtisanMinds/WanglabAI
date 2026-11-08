@@ -33,7 +33,7 @@
       "expose": [
         "8000"
       ],
-      "image": "wanglabai-dsh-worker:0.9.0-20261108-settings",
+      "image": "wanglabai-dsh-worker:0.9.0-20261108-composer-row",
       "mem_limit": "17179869184",
       "mem_reservation": "8589934592",
       "memswap_limit": "17179869184",
@@ -72,7 +72,7 @@
       "expose": [
         "8000"
       ],
-      "image": "wanglabai-dsh-worker:0.9.0-20261108-settings",
+      "image": "wanglabai-dsh-worker:0.9.0-20261108-composer-row",
       "mem_limit": "17179869184",
       "mem_reservation": "8589934592",
       "memswap_limit": "17179869184",
@@ -111,7 +111,7 @@
       "expose": [
         "8000"
       ],
-      "image": "wanglabai-dsh-worker:0.9.0-20261108-settings",
+      "image": "wanglabai-dsh-worker:0.9.0-20261108-composer-row",
       "mem_limit": "17179869184",
       "mem_reservation": "8589934592",
       "memswap_limit": "17179869184",
@@ -150,7 +150,7 @@
       "expose": [
         "8000"
       ],
-      "image": "wanglabai-dsh-worker:0.9.0-20261108-settings",
+      "image": "wanglabai-dsh-worker:0.9.0-20261108-composer-row",
       "mem_limit": "17179869184",
       "mem_reservation": "8589934592",
       "memswap_limit": "17179869184",
