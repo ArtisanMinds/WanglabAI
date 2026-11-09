@@ -1,5 +1,5 @@
 ---
-description: "ctx.web 的 DeepSeek 搜索提供方：部署方如何通过 Anthropic 兼容 Messages API 挂载 DeepSeek 原生 web 搜索，并逐次解析凭据。"
+description: "面向 ctx.web 的 DeepSeek web 检索：WangH 中按运行授权的 Search/Fetch API，以及逐次解析凭据的 DeepSeek 原生搜索。"
 kind: "package-reference"
 ---
 
@@ -9,7 +9,7 @@ kind: "package-reference"
 
 ## 概述
 
-有了 `dsh-web-search-deepseek`，harness 可以通过 DeepSeek 原生搜索检索 web，使用 DeepSeek 账号登录或部署已有的 `DEEPSEEK_API_KEY`。当部署希望使用 DeepSeek 原生搜索、并接受一次搜索在延迟与 token 上消耗一个完整模型轮次时选择它，因为 DeepSeek 不提供专用搜索端点。结果来自 DeepSeek 返回的结构化搜索块，绝不会从回复文本中抓取。凭据缺失时调用以结构化错误失败；响应缺少搜索结果块时会明确报错，而非降级。面向模型的 `web_search` 工具位于 `dsh-tool-web`。
+有了 `dsh-web-search-deepseek`，WangH 智能体可以使用按运行授权的专用 Search 与 Fetch API，不依赖会话模型。本包也支持通过账号登录或 `DEEPSEEK_API_KEY` 使用 DeepSeek 原生搜索；该路径消耗一个模型轮次。结果来自结构化检索数据，而非从模型文本中提取的 URL。请求失败时返回结构化错误，不会重试或调用其他提供方。面向模型的工具位于 `dsh-tool-web`。
 
 ## 目录
 
@@ -27,7 +27,9 @@ kind: "package-reference"
 
 在已加载 web 服务的组合中挂载本提供方；它以 `deepseek-official` 搜索提供方身份注册，因此当它是唯一可用的搜索后端时，`ctx.web.search()` 会自动解析到它——也可以用 `searchProvider: deepseek-official` 固定。
 
-WangH 组合固定 `searchProvider: model-hosted`。这个额外提供方捕获发起搜索的 `wanglab-run-*` 路由，解析其确定性的 `WANGLAB_SEARCH_` 凭据，并通过 `$AGENT_HARNESS_GATEWAY_URL/api/v1/wanglab/agents/relay/runs/<run-id>` 发送当前模型的原生搜索请求。中转服务验证签名凭据并为该运行计费；`web/hosted-search-request` 记录不含密钥的请求尝试。缺少凭据或模型路由不受支持时明确失败，绝不回退到官方 DeepSeek 密钥或其他模型。官方 DeepSeek 配置仍然独立。
+WangH 组合将两项操作均固定为 `model-hosted`。提供方捕获发起操作的 `wanglab-run-*` 路由，并解析其确定性的 `WANGLAB_SEARCH_` 运行凭据。签名中的 `web_tools` 声明独立授权 `search` 与 `fetch`；获授权的操作向 `$AGENT_HARNESS_GATEWAY_URL/api/v1/wanglab/agents/relay/runs/<run-id>/v1/tools/<operation>` 发送 POST 请求，不携带模型字段或聊天模型密钥。中转服务验证授权并负责计费。专用检索支持任何会话模型。
+
+提供方在派发前完成选择。没有 `search` 能力时，搜索保留当前模型的原生路径及不含密钥的 `web/hosted-search-request` 事件。没有 `fetch` 能力时，抓取显式选择已注册的 `http` 提供方。API 或传输失败绝不会触发回退、重试或第二次计费请求。官方 DeepSeek 配置仍然独立。
 
 Flash 子代理路由在独立凭据引用中保留 `-flash` 后缀，而中转 URL 指向已有的父运行。签名中的 `search_child_model_id` 指定已授权的公开模型，中转服务在每次调用时验证该授权。父、子代理的搜索凭据不能互相替代。
 
@@ -56,6 +58,10 @@ Flash 子代理路由在独立凭据引用中保留 `-flash` 后缀，而中转 
 | `apiVersion` | `2023-06-01` | `anthropic-version` 标头值 |
 | `maxTokens` | `4096` | Messages 请求生成 token 的正整数上限 |
 | `maxUses` | `5` | 每次请求使用 `web_search` 服务器工具的正整数上限 |
+| `toolsCount` | `10` | 专用 Search 结果数量，范围 1 至 50；消费方较小的上限优先 |
+| `toolsMaxResponseBytes` | `5000000` | 完整专用检索 JSON 响应字节上限 |
+| `toolsMaxBodyChars` | `100000` | 专用 Fetch Markdown 字符数上限 |
+| `toolsSendOriginalQuestion` | `true` | 将最近记录的用户问题作为 `ori_question` 发送，限制为 128 个 Unicode 字符 |
 
 生成的[配置目录](../../../docs/config-catalog.zh.md#deepseek-aidsh-web-search-deepseek) 列出所有接受的字段。每次搜索从即时 Config 引用捕获选项。
 
@@ -66,7 +72,9 @@ Flash 子代理路由在独立凭据引用中保留 `-flash` 后缀，而中转 
 
 ### 搜索返回什么
 
-`content` 始终省略：DeepSeek 的提供方文本不作为答案受到信任。`sources[]` 来自 `web_search_tool_result` 块内的 `web_search_result` 条目——`url` 和 `title` 直接取自同名字段，`publishedAt` 取自 `page_age`——snippet 在存在摘录时按 URL 关联的 `cited_text` 条目拼接。结果按 URL 去重，且由于 DeepSeek 不公开结果数量旋钮，服务通过截断并标记来强制执行 `maxResults`。
+专用 Search 保留服务顺序，将 `date`、`summary`、`rerank_score` 与 `authority` 映射为规范化的可选来源元数据，不额外重排。它请求 `need_content: false`，接受 1 至 128 个 Unicode 字符的查询，不返回生成答案。专用 Fetch 将有界 Markdown 作为文本返回，并保留请求 URL；其 `statusCode: 200` 表示 API 成功检索，不代表已观测到目标网站的状态。
+
+在官方原生路径中，`content` 始终省略：DeepSeek 的提供方文本不作为答案受到信任。`sources[]` 来自 `web_search_tool_result` 块内的 `web_search_result` 条目——`url` 和 `title` 直接取自同名字段，`publishedAt` 取自 `page_age`——snippet 在存在摘录时按 URL 关联的 `cited_text` 条目拼接。结果按 URL 去重，且由于 DeepSeek 不公开结果数量旋钮，服务通过截断并标记来强制执行 `maxResults`。
 
 ### 请求日志
 
@@ -100,6 +108,7 @@ Flash 子代理路由在独立凭据引用中保留 `-flash` 后缀，而中转 
 | [`src/index.ts`](src/index.ts) | Config schema 与每次搜索的选项捕获 |
 | [`src/provider.ts`](src/provider.ts) | `DeepSeekSearchProvider`：Messages 请求分发、块解析、引用拼接、凭据解析 |
 | [`src/hosted-provider.ts`](src/hosted-provider.ts) | 绑定 WangH 路由的原生搜索分发与结构化响应映射 |
+| [`src/hosted-tools.ts`](src/hosted-tools.ts) | 按运行授权的专用 Search/Fetch 派发、有界响应读取与来源映射 |
 | [`src/types.ts`](src/types.ts) | 搜索响应的 Anthropic 协议类型 |
 
 ### 请求流程
@@ -135,7 +144,7 @@ Flash 子代理路由在独立凭据引用中保留 `-flash` 后缀，而中转 
 
 #### Token 影响
 
-每次搜索都会产生独立的提供方输入与输出 token；`maxTokens` 限制生成输出，`maxUses` 限制原生搜索次数。
+原生搜索产生独立的提供方输入与输出 token；`maxTokens` 限制生成输出，`maxUses` 限制原生搜索次数。专用检索不发送辅助模型生成请求；响应仍通过工具结果进入会话。
 
 #### KV Cache 影响
 
@@ -162,9 +171,9 @@ Flash 子代理路由在独立凭据引用中保留 `-flash` 后缀，而中转 
 
 这些限制说明提供方在哪些情况下昂贵或不完整。它们是当前包约束。
 
-- **一次搜索消耗一个完整的 Messages 模型轮次**——产生延迟与生成 token，最多执行 `maxUses` 次服务端搜索；DeepSeek 不公开专用检索端点。
+- **原生搜索消耗一个完整模型轮次**：官方 Messages 路径产生延迟与生成 token，最多执行 `maxUses` 次服务端搜索。专用检索需要对应的签名运行能力与已配置的网关支持。
 - **动态凭据的可用性在操作内部解析**——同步可用性检查可以确认解析器存在，但无法查询异步凭据存储，因此选中的无密钥提供方会使搜索以 `WEB_PROVIDER_CREDENTIAL_MISSING` 失败；稳定的 `web_search` schema 仍保持注册。
-- **超量返回的来源仍消耗 token**——协议没有结果数量旋钮，`maxResults` 只能由服务在事后截断。
+- **原生搜索超量返回的来源仍消耗 token**：官方原生路径没有结果数量控制，因此 `maxResults` 在生成后应用。专用 Search 在派发前应用较小的请求数量。
 - **未引用的结果没有 `snippet`**——只有当文本块引用（`cited_text`）匹配其 URL 时，来源才会获得 snippet。
 
 <a id="dev-note"></a>
@@ -175,8 +184,8 @@ Flash 子代理路由在独立凭据引用中保留 `-flash` 后缀，而中转 
 
 本开发备注是维护者的工作上下文：开放问题与尚未决定的探索方向。它明确不具权威性——已交付的行为、限制与既定理由以上文和相关 Agent Note 为准。
 
-#### 未来：专用检索端点
+#### 部署验证
 
-能够避免完整模型轮次的 DeepSeek 原生搜索端点将消除主要成本；在 DeepSeek 公开此类端点之前，本提供方仍是 Messages 调用适配器。
+定向测试通过本地 HTTP fixture 与真实 Loader 组合覆盖专用检索。实时检索质量、网关计费凭据与部署速率限制需要部署验证；这些测试不会调用付费上游 API。
 
 </details>

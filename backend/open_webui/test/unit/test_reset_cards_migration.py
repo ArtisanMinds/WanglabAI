@@ -121,3 +121,35 @@ def test_revision_chains_onto_the_workspace_folder_migration():
     children = [rev.revision for rev in revisions.values() if rev.down_revision == "f1a2b3c4d5e6"]
     assert children in ([], ["a2b3c4d5e6f7"])
     assert len(script.get_heads()) == 1
+
+
+def test_subscription_card_migration_preserves_period_cards_and_existing_receipts():
+    migration = import_module("open_webui.migrations.versions.b4d5e6f7a8b9_add_permanent_subscription_cards")
+    engine = sa.create_engine("sqlite://")
+    credit, _, _ = _legacy_schema(engine)
+    with engine.begin() as conn:
+        conn.execute(sa.text("ALTER TABLE credit ADD COLUMN reset_cards INTEGER NOT NULL DEFAULT 0"))
+        conn.execute(sa.text(
+            "INSERT INTO credit (id, user_id, credit, reset_cards) VALUES ('c', 'u', 12.5, 7)"))
+        with Operations.context(MigrationContext.configure(conn)):
+            migration.upgrade()
+            migration.upgrade()
+        assert tuple(conn.execute(sa.text(
+            "SELECT credit, reset_cards, permanent_reset_cards FROM credit")).one()) == (12.5, 7, 0)
+        conn.execute(sa.text(
+            "UPDATE credit SET permanent_reset_cards=2 WHERE id='c'"))
+        conn.execute(sa.text(
+            "INSERT INTO subscription_admin_operation (id,user_id,request_id,fingerprint,result,created_at) "
+            "VALUES ('o','u','r','fingerprint','{}',1)"))
+        with Operations.context(MigrationContext.configure(conn)):
+            migration.upgrade()
+        assert conn.execute(sa.text("SELECT permanent_reset_cards FROM credit")).scalar_one() == 2
+        assert conn.execute(sa.text("SELECT count(*) FROM subscription_admin_operation")).scalar_one() == 1
+        unique = sa.inspect(conn).get_unique_constraints("subscription_admin_operation")
+        assert any(set(item["column_names"]) == {"user_id", "request_id"} for item in unique)
+        with Operations.context(MigrationContext.configure(conn)):
+            migration.downgrade()
+            migration.downgrade()
+        assert conn.execute(sa.text("SELECT reset_cards FROM credit")).scalar_one() == 7
+        assert "permanent_reset_cards" not in {c["name"] for c in sa.inspect(conn).get_columns("credit")}
+    assert migration.down_revision == "a2b3c4d5e6f7"

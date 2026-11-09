@@ -64,6 +64,8 @@ Both calls accept an optional `AbortSignal` that is forwarded to the provider fo
 
 ### Provider selection
 
+A composite fetch provider can select a registered provider for one call with `ctx.web.fetch(request, signal, providerId)`. The override uses the same availability and error rules and avoids dispatching recursively to the composite itself.
+
 Each call resolves its provider at execution time, and registration or load order never matters. A configured provider id wins when it is registered and usable; without a configured id, the service runs the single usable provider or fails clearly:
 
 | Situation | Outcome |

@@ -26,7 +26,11 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.dialects.postgresql import JSONB
 
 from open_webui.internal.db import Base, get_db
-from open_webui.utils.credit.summary import credit_log_summary
+from open_webui.utils.credit.summary import (
+    WEB_TOOL_MODEL_NAMES,
+    credit_log_summary,
+    credit_model_name,
+)
 from open_webui.utils.new_api_billing import (
     NEW_API_QUOTA_PER_UNIT,
     new_api_billed_cost,
@@ -43,9 +47,9 @@ class Credit(Base):
     id = Column(String, primary_key=True)
     user_id = Column(String, unique=True, nullable=False)
     credit = Column(Numeric(precision=24, scale=12))
-    # Reset cards held now. They all expire with the current subscription
-    # period: each period start sets this to reset_cards_per_period.
+    # Existing balance remains periodic: rollover replaces only this column.
     reset_cards = Column(Integer, nullable=False, default=0, server_default="0")
+    permanent_reset_cards = Column(Integer, nullable=False, default=0, server_default="0")
 
     updated_at = Column(BigInteger)
     created_at = Column(BigInteger)
@@ -78,6 +82,16 @@ class CreditLog(Base):
 def _project_credit_log(mapper, connection, log):
     # The projection commits atomically with its immutable settlement receipt.
     log.summary = credit_log_summary(log.detail)
+
+
+def _display_model_name(model):
+    return case(
+        WEB_TOOL_MODEL_NAMES,
+        value=model["id"].as_string(),
+        else_=func.coalesce(
+            func.nullif(model["name"].as_string(), ""), model["id"].as_string()
+        ),
+    )
 
 
 def billing_records(
@@ -124,6 +138,7 @@ def billing_records(
         1,
     )
     cost = case(
+        (usage["web_tool_billing"]["tool"].as_string().in_(["search", "fetch"]), reported_cost),
         (
             usage["new_api_billing_source"].as_string() == "new_api",
             upstream_cost * multiplier,
@@ -139,7 +154,7 @@ def billing_records(
         CreditLog.user_id,
         CreditLog.created_at,
         canonical_model_id.label("model_id"),
-        func.coalesce(func.nullif(model["name"].as_string(), ""), model_id).label("model_name"),
+        _display_model_name(model).label("model_name"),
         input_tokens.label("input_tokens"),
         output_tokens.label("output_tokens"),
         total_tokens.label("total_tokens"),
@@ -211,6 +226,13 @@ class SimpleModelModel(BaseModel):
     model_config = ConfigDict(from_attributes=True)
     id: Optional[str] = None
     name: Optional[str] = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def show_virtual_tool_name(cls, value):
+        if isinstance(value, dict) and value.get("id") in WEB_TOOL_MODEL_NAMES:
+            return {**value, "name": credit_model_name(value["id"], value.get("name"))}
+        return value
 
 
 class CreditLogSimpleDetailAPIParams(BaseModel):
@@ -439,11 +461,13 @@ class CreditLogTable:
         desc_expr = CreditLog.summary["desc"].as_string()
         model_id_expr = CreditLog.summary["api_params"]["model"]["id"].as_string()
         model_name_expr = CreditLog.summary["api_params"]["model"]["name"].as_string()
+        display_name_expr = _display_model_name(CreditLog.summary["api_params"]["model"])
 
         return or_(
             desc_expr.ilike(like_query),
             model_id_expr.ilike(like_query),
             model_name_expr.ilike(like_query),
+            display_name_expr.ilike(like_query),
         )
 
     def _apply_log_filters(

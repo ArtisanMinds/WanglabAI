@@ -331,15 +331,29 @@ export function updateDshEmbeddedModelMetadata(sessionId: string, model: {
   description?: string | undefined
   iconUrl?: string | undefined
   isImageModel?: boolean | undefined
+  webToolDefaults?: { readonly search?: boolean; readonly fetch?: boolean } | undefined
 }): void {
   const host = globals()
   if (!dshEmbedded() || host.__DSH_SESSION_ID__ !== sessionId) return
   host.__DSH_MODEL_IDENTITY__ = {
     provider: model.provider, model: model.model, name: model.name ?? model.model, isImageModel: model.isImageModel === true,
+    webToolDefaults: model.webToolDefaults,
   }
   host.__DSH_MODEL_DESCRIPTION__ = model.description?.trim() || undefined
   const icons = host.__DSH_MODEL_ICON_BY_ID__
   host.__DSH_MODEL_ICON_URL__ = model.iconUrl ?? (typeof icons === 'object' && icons !== null
     ? (icons as Record<string, unknown>)[model.model] : undefined)
   if (typeof window !== 'undefined') window.dispatchEvent(new Event('wangh:model-metadata'))
+}
+
+/** Read the current embedded model's advisory Fetch default for one visible Session. */
+export function dshEmbeddedWebFetchDefault(sessionId: string): boolean | undefined {
+  const host = globals()
+  if (!dshEmbedded() || host.__DSH_SESSION_ID__ !== sessionId) return undefined
+  const identity = host.__DSH_MODEL_IDENTITY__
+  if (typeof identity !== 'object' || identity === null) return undefined
+  const defaults: unknown = Reflect.get(identity, 'webToolDefaults')
+  if (typeof defaults !== 'object' || defaults === null) return undefined
+  const fetch: unknown = Reflect.get(defaults, 'fetch')
+  return typeof fetch === 'boolean' ? fetch : undefined
 }

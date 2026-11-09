@@ -1,4 +1,5 @@
 import time
+import copy
 from contextlib import contextmanager
 from decimal import Decimal
 from types import SimpleNamespace
@@ -19,6 +20,14 @@ from open_webui.models.credits import (
 from open_webui.models.users import User
 from open_webui.routers import agents as relay
 from open_webui.utils.new_api_billing import NewAPIBillingRecord, merge_new_api_billing_record
+
+@pytest.fixture(autouse=True)
+def billing_catalog(monkeypatch):
+    from open_webui.utils import new_api_billing
+    monkeypatch.setattr(new_api_billing, 'billing_model_metadata', lambda _id, **_kwargs: None)
+    from open_webui.utils.billing_settings import BillingSettings, INITIAL_GROUP_MULTIPLIERS
+    monkeypatch.setattr(new_api_billing, 'load_billing_settings', lambda: (BillingSettings(default_multiplier='1.05', groups=INITIAL_GROUP_MULTIPLIERS), 1))
+
 
 
 @pytest.fixture
@@ -59,7 +68,7 @@ def billing_runtime(monkeypatch):
     monkeypatch.setattr(agent_models, "get_db_context", database)
     monkeypatch.setattr(credit_models, "get_db", database)
     monkeypatch.setattr(relay.Users, "get_user_by_id", lambda _id: user)
-    monkeypatch.setattr(relay.Models, "get_model_by_id", lambda _id: None)
+    monkeypatch.setattr(relay.Models, "get_model_by_id", lambda _id, **_kwargs: None)
     monkeypatch.setattr(relay, "resolve_new_api_usage", resolve)
     monkeypatch.setattr(relay, "_wake_pending_relay_reconcile", lambda: None)
     monkeypatch.setattr(relay, "_RELAY_RECONCILE_MIN_AGE_MS", 0)
@@ -187,6 +196,54 @@ def test_billing_log_displays_the_original_settled_amount():
     assert usage["total_price"] == Decimal("0.0021")
 
 
+@pytest.mark.parametrize("tool,old_name", [("search", "Search"), ("fetch", "Fetch")])
+def test_historical_tool_names_are_projected_without_rewriting_receipts(
+    billing_runtime, tool, old_name,
+):
+    engine, user, _runs, _receipts, _app = billing_runtime
+    model_id = f"deepseek-{tool}"
+    legacy_summary = {
+        "api_params": {"model": {"id": model_id, "name": old_name}},
+        "usage": {
+            "total_price": 0.0125,
+            "total_cost": 0.0125,
+            "new_api_billing_source": "new_api",
+            "new_api_quota": 6250,
+            "new_api_billing_multiplier": "1",
+            "web_tool_billing": {"tool": tool, "pricing_source": "new_api"},
+        },
+    }
+    original = copy.deepcopy(legacy_summary)
+    with Session(engine) as db:
+        db.add(CreditLog(
+            id="historical-tool", user_id=user.id, credit=Decimal("9.9875"),
+            detail=legacy_summary, idempotency_key="provider:historical", created_at=1,
+        ))
+        db.commit()
+        # Simulate the persisted projection written by the previous release.
+        db.execute(CreditLog.__table__.update().values(summary=legacy_summary))
+        db.commit()
+
+    logs = credit_models.CreditLogs.get_credit_log_by_page(
+        user_ids=[user.id], text_query=f"web_{tool}",
+    )
+    assert len(logs) == 1
+    assert logs[0].detail.api_params.model.id == model_id
+    assert logs[0].detail.api_params.model.name == f"web_{tool}"
+    assert logs[0].detail.usage.total_price == Decimal("0.0125")
+    assert credit_models.CreditLogs.count_credit_log(text_query=old_name) == 1
+    with Session(engine) as db:
+        charges = billing_records(user_ids=[user.id])
+        row = db.execute(select(charges.c.model_name, charges.c.total_cost)).one()
+        assert row.model_name == f"web_{tool}"
+        assert row.total_cost == Decimal("0.0125")
+        stored = db.query(CreditLog).one()
+        assert stored.detail == stored.summary == original
+        assert stored.idempotency_key == "provider:historical"
+        assert stored.credit == Decimal("9.9875")
+        assert db.query(CreditLog).count() == 1
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("model", ["gpt-image-2.5", "nano-banana-2", "grok-image"])
 async def test_delayed_image_receipts_keep_upstream_cost(billing_runtime, model):
@@ -202,20 +259,29 @@ async def test_delayed_image_receipts_keep_upstream_cost(billing_runtime, model)
     with Session(engine) as db:
         assert db.query(Credit).one().credit == Decimal("9.5")
         assert db.query(CreditLog).count() == 1
-        assert db.query(AgentUsage).one().cost["new_api_billing_multiplier"] == "1"
+        assert Decimal(db.query(AgentUsage).one().cost["new_api_billing_multiplier"]) == 1
         assert Agents.usage_totals(run.id, db=db)["total_price"] == 0.5
         charges = billing_records(user_ids=[user.id])
         assert db.scalar(select(func.sum(charges.c.total_cost))) == Decimal("0.5")
 
 
 @pytest.mark.asyncio
-async def test_retry_after_policy_change_keeps_the_previously_charged_amount(billing_runtime):
+@pytest.mark.parametrize("model,old_multiplier", [
+    ("gpt-6-sol", None),
+    ("claude-sonnet-5-5", "1.05"),
+    ("gemini-4-argon", "1.05"),
+])
+async def test_retry_after_policy_change_keeps_the_previously_charged_amount(billing_runtime, model, old_multiplier):
     engine, user, runs, receipts, app = billing_runtime
     run = runs["completed"]
     legacy_cost = {
         "new_api_request_id": "before-update", "new_api_billing_source": "new_api",
         "new_api_quota": 500, "total_price": 0.001,
     }
+    old_amount = Decimal("0.001") * Decimal(old_multiplier or "1")
+    legacy_cost["total_price"] = float(old_amount)
+    if old_multiplier is not None:
+        legacy_cost["new_api_billing_multiplier"] = old_multiplier
     assert relay._settle_relay_credit(
         user=user, run=run, model_id="model", usage={}, cost=legacy_cost,
         settlement_key="provider:before-update", api_path="/api/v1/agents/relay/responses",
@@ -223,15 +289,15 @@ async def test_retry_after_policy_change_keeps_the_previously_charged_amount(bil
     # A process can stop after the credit commit, before its usage row is settled.
     await remember(user, run, "before-update")
     receipts["before-update"] = NewAPIBillingRecord.from_log("before-update", {
-        "request_id": "before-update", "model_name": "gpt-6-sol", "quota": 500,
+        "request_id": "before-update", "model_name": model, "quota": 500,
         "prompt_tokens": 10, "completion_tokens": 2,
     })
     assert await relay.reconcile_pending_relay_billing_once(app) == 1
     with Session(engine) as db:
         assert db.query(CreditLog).count() == 1
-        assert db.query(Credit).one().credit == Decimal("9.999")
-        assert Agents.usage_totals(run.id, db=db)["total_price"] == 0.001
-        assert "new_api_billing_multiplier" not in db.query(AgentUsage).one().cost
+        assert db.query(Credit).one().credit == Decimal("10") - old_amount
+        assert Agents.usage_totals(run.id, db=db)["total_price"] == float(old_amount)
+        assert db.query(AgentUsage).one().cost.get("new_api_billing_multiplier") == old_multiplier
 
 
 @pytest.mark.asyncio

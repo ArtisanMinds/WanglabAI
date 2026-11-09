@@ -22,6 +22,9 @@ def model_connection_cache_key(request: Request) -> str:
 async def invalidate_model_directory(request: Request):
     """Invalidate composed model visibility without rediscovering providers."""
 
+    from open_webui.utils.billing_policy import invalidate_billing_model_catalog
+
+    invalidate_billing_model_catalog()
     models_state = getattr(request.app.state, "MODELS", {})
     if isinstance(models_state, RedisDict):
         models_state.set({})

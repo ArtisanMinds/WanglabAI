@@ -29,6 +29,8 @@ follow 首屏可携带 `serverTime`，在历史准备完成、即将发出时采
 <a id="use-this-package"></a>
 ## 使用本包
 
+Fetch 在 Chat 中可独立选择，默认开启，除非绑定模型明确指定默认关闭。Work 必须启用 Fetch，不受模型默认值或已保存的 Chat 选择影响。只有 `SessionSelectToolsRequest.webToolOverrides.fetch` 记录用户对 Chat 中 Fetch 开关的明确选择。未带此可选字段的旧 `tool/selection` 数组沿用模型默认值，即使数组中缺少 `web_fetch` 也是如此。明确的 Chat 选择在模型切换、恢复、其他工具切换以及经过 Work 的模式切换后保留；Work 不会覆盖它。在 Chat 中关闭 Fetch 后移除其 schema，并在托管或 HTTP 抓取开始之前拦截执行。
+
 可选工具 `generate_image` 在首次提示前即出现在列表中，在 Chat 和 Work 中默认关闭。启用选择保存在 Session 中。`session.setTools` 仅为匹配的活动运行和 `builtin:generate_image` 工具 ID 提供执行凭据；凭据不会出现在模型 schema 中，并在释放或销毁时清除。执行要求能力已启用且调用者为所属会话的 Agent，因此继承该工具的子代理无法使用父代理的凭据。模型可从固定预设中选择 `aspect_ratio`；图片模型和清晰度遵循用户的 WangH 设置，结果会报告实际使用的模型、清晰度和宽高比。当前路由声明支持图片输入且已挂载附件存储时，返回的图片字节会保存为 Session 附件，结果在面向用户的 Markdown 之后把每张图片交给模型查看；模型请求会对这些图片应用账户的图片压缩预算，记录的结果值不保留字节。工具关闭时内置 `image-generation` 技能被拒绝；它不可由用户调用，因此不受用户技能选择限制。
 
 历史页与 follow opening 快照为每个持久 Session 事件携带一条 `{ type: 'event', event: SessionWireEvent }` record。Client 把每条已接受 record 保留为一个持久 `SessionEventLikeEntry`；Assistant token 边界保留在 `assistant/message` 或 `assistant/attempt` 的紧凑流内。工具参数、结果内容、失败信息和 `tool/result.data.meta` 原样通过；控制器不解析工具定义、不运行展示转换器，也不附加 UI 数据。

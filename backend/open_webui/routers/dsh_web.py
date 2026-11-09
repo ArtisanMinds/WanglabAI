@@ -136,6 +136,9 @@ from open_webui.utils.models import (
     get_filtered_models,
 )
 from open_webui.utils.model_prices import published_price
+from open_webui.utils.model_capabilities import (
+    is_web_tool_model, model_web_tool_defaults, with_default_web_fetch,
+)
 from open_webui.utils.model_presentation import (
     model_display_tags,
     model_group_icon_url,
@@ -851,6 +854,7 @@ def _embedded_model_directory_scope(
                 "name": str(model.get("name") or ""),
                 "tags": _model_tags(model),
                 "isImageModel": is_image_model(model),
+                "webToolDefaults": model_web_tool_defaults(model),
                 "inputModalities": _declared_input_modalities(model),
                 "outputModalities": _model_output_modalities(model),
                 "price": published_price(_dsh_catalog_model_id(model_id, model)),
@@ -980,6 +984,7 @@ def _embedded_model_metadata(
             "name": name,
             "groupLabel": group_label,
             "isImageModel": is_image_model(current),
+            "webToolDefaults": model_web_tool_defaults(current),
             **({"imageGeneration": _session_image_options(context, current_id, user, current)} if is_image_model(current) else {}),
         },
         "description": _display_model_description(
@@ -2142,6 +2147,11 @@ def _read_managed_model_catalog(request: Request) -> dict[str, dict]:
                         model[key] = configured_entry.get("catalogProvider")
                     else:
                         model[key] = configured_entry.get(key)
+            if is_web_tool_model(model):
+                continue
+            model["info"] = {**info, "meta": with_default_web_fetch(
+                info.get("meta"), enabled=model_web_tool_defaults(model)["fetch"],
+            )}
             # The DSH directory is not a projection of every legacy provider
             # row.  A model with an explicit protocol that WangH cannot
             # relay must stay out of the conversational picker until an
@@ -2466,6 +2476,7 @@ def _project_model_page_display(model_id: str, model: dict, source: dict) -> dic
         projected["inputModalities"] = declared_input
     projected["outputModalities"] = _model_output_modalities(model)
     projected["price"] = published_price(_dsh_catalog_model_id(model_id, model))
+    projected["webToolDefaults"] = model_web_tool_defaults(model)
     return projected
 
 

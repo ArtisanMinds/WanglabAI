@@ -192,7 +192,7 @@ export class ModelDirectory {
     const selection = projected.next ?? catalog.value.default
     const group = catalog.value.groups.find(group => group.id === selection.provider)
     const model = group?.models.find(model => model.id === selection.model)
-    updateDshEmbeddedModelMetadata(this.sessionId, { ...selection, name: model?.name, description: model?.description, iconUrl: model?.iconUrl ?? group?.iconUrl, isImageModel: model?.isImageModel })
+    updateDshEmbeddedModelMetadata(this.sessionId, { ...selection, name: model?.name, description: model?.description, iconUrl: model?.iconUrl ?? group?.iconUrl, isImageModel: model?.isImageModel, webToolDefaults: model?.webToolDefaults })
     const routable = catalog.value.groups.some(group => group.id === selection.provider
       && group.models.some(model => model.id === selection.model))
     this.store.set({

@@ -4,17 +4,32 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { cleanup, fireEvent, render } from '@testing-library/react'
 import { makeTranslate } from '@deepseek-ai/dsh-client-test-runtime'
 import { en as commonEn } from '@deepseek-ai/dsh-client-locale/src/locales/en.ts'
+import { zh as commonZh } from '@deepseek-ai/dsh-client-locale/src/locales/zh.ts'
 import { TurnUsagePanel } from '../src/client/chat/TurnUsagePanel.tsx'
 import { TurnUsageMetric } from '../src/client/chat/TurnUsageMetric.tsx'
 import type { UseBilling } from '../src/client/contract/slots.ts'
 import type { TurnTokenUsage } from '../src/client/contract/chat-nodes.ts'
-import { en } from '../src/client/locale.ts'
+import { en, zh } from '../src/client/locale.ts'
 
 const t = makeTranslate(en, commonEn)
 
 afterEach(cleanup)
 
 describe('TurnUsagePanel', () => {
+  it.each([
+    { translate: t, title: 'Turn usage', cached: 'Cached input', hidden: 'Cache write' },
+    { translate: makeTranslate(zh, commonZh), title: '本轮用量', cached: '缓存读取', hidden: '缓存写入' },
+  ])('hides $hidden while retaining total and cached input', ({ translate, title, cached, hidden }) => {
+    const view = render(<TurnUsagePanel usage={{ uncachedInputTokens: 10, cacheReadTokens: 90,
+      cacheWriteTokens: 100, outputTokens: 7, totalTokens: 207 }} t={translate} />)
+    fireEvent.click(view.getByRole('button'))
+    const dialog = view.getByRole('dialog')
+    expect(dialog.firstChild?.textContent).toBe(`${title}207 toks`)
+    expect(dialog.textContent).toContain(`${cached}90 toks`)
+    expect(dialog.textContent).not.toContain(hidden)
+    expect(dialog.textContent).toContain('45%')
+  })
+
   it.each([undefined, 0, 2])('uses settled receipt reasoning %s instead of coincident native output detail', (reasoningTokens) => {
     const receipt = { uncachedInputTokens: 5, cacheReadTokens: 5, cacheWriteTokens: 0, outputTokens: 4,
       totalTokens: 14, ...(reasoningTokens === undefined ? {} : { reasoningTokens }) }
@@ -60,7 +75,7 @@ describe('TurnUsagePanel', () => {
     expect(details.textContent).toContain('Cache hit49.4%')
     expect(details.textContent).toContain('Uncached input5,060 toks')
     expect(details.textContent).toContain('Cached input4,940 toks')
-    expect(details.textContent).toContain('Cache write0 toks')
+    expect(details.textContent).not.toContain('Cache write')
     expect(details.textContent).toContain('Output5,800 toks (42 toks reasoning)')
     expect(details.textContent).not.toContain('Total')
   })

@@ -162,12 +162,14 @@ export class WebRuntime extends Service {
    * capability cannot run. A non-2xx response is a result, not a throw.
    * @param request - the URL plus retrieval options.
    * @param signal - optional cancellation signal forwarded to the provider.
+   * @param providerId - explicit provider for a composite provider's pre-dispatch selection; omitted uses configuration.
    * @returns the retrieval outcome; non-2xx responses resolve descriptively.
    */
-  async fetch(request: WebFetchRequest, signal?: AbortSignal): Promise<WebFetchResult> {
+  async fetch(request: WebFetchRequest, signal?: AbortSignal, providerId?: string): Promise<WebFetchResult> {
+    const configuredId = providerId ?? this.fetchProviderId
     const provider = resolveProvider({
       providers: this.fetchProviders,
-      ...this.fetchProviderId !== undefined ? { configuredId: this.fetchProviderId } : {},
+      ...configuredId !== undefined ? { configuredId } : {},
     })
     return provider.fetch(request, signal)
   }

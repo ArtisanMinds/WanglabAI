@@ -24,7 +24,9 @@ afterEach(async () => {
 })
 
 /** Load the same pinned search provider used by WangH, without external calls. */
-async function boot(grantCredential: boolean, usesRunModel = true, child: { enabled?: boolean; claim?: boolean } = {}) {
+async function boot(grantCredential: boolean, usesRunModel = true, child: {
+  enabled?: boolean; claim?: boolean; tools?: ('search' | 'fetch')[]; fetch?: boolean; apiOnly?: boolean
+} = {}) {
   const root = await mkdtemp(join(tmpdir(), 'dsh-hosted-search-'))
   const configPath = join(root, 'cordis.yml')
   await writeFile(configPath, [
@@ -35,15 +37,18 @@ async function boot(grantCredential: boolean, usesRunModel = true, child: { enab
     "- name: '@deepseek-ai/dsh-web'",
     '  config:',
     '    searchProvider: model-hosted',
+    '    fetchProvider: model-hosted',
+    '- name: test-http-fetch',
     "- name: '@deepseek-ai/dsh-web-search-deepseek'",
     "- name: '@deepseek-ai/dsh-tool-web'",
     '  config:',
-    '    fetch: false',
+    `    fetch: ${child.fetch === true}`,
     '',
   ].join('\n'))
   const token = ['fixture', Buffer.from(JSON.stringify({
-    search_protocol: 'anthropic-messages', search_model_id: 'deepseek-flash',
-    search_family: 'deepseek', search_uses_run_model: usesRunModel,
+    ...child.apiOnly ? {} : { search_protocol: 'anthropic-messages', search_model_id: 'deepseek-flash',
+      search_family: 'deepseek', search_uses_run_model: usesRunModel },
+    ...child.tools === undefined ? {} : { web_tools: child.tools },
     ...child.enabled && child.claim !== false ? { search_child_model_id: 'Authorized Flash Alias' } : {},
   })).toString('base64url'), 'fixture'].join('.')
   const routeId = `search-run${child.enabled ? '-flash' : ''}`
@@ -58,12 +63,19 @@ async function boot(grantCredential: boolean, usesRunModel = true, child: { enab
   ctx.baseUrl = pathToFileURL(root).href + '/'
   await ctx.plugin(Loader)
   ctx.loader.builtins.include = Include
+  const httpCalls: string[] = []
   const modules = new Map<string, unknown>([
     ['test-agent-services', { name: 'test-agent-services', apply: mountAgentLoopTestDependencies }],
     ['test-agent-loop', AgentLoop],
     ['@deepseek-ai/dsh-web', WebRuntime],
     ['@deepseek-ai/dsh-web-search-deepseek', Search],
     ['@deepseek-ai/dsh-tool-web', ToolWeb],
+    ['test-http-fetch', { name: 'test-http-fetch', inject: ['web'], apply: (c: Context) => {
+      c.web.registerFetchProvider({ id: 'http', available: () => true, fetch: async request => {
+        httpCalls.push(request.url)
+        return { url: request.url, statusCode: 200, body: { kind: 'text', content: 'HTTP page' }, truncated: false }
+      } })
+    } }],
   ])
   const internal: ModuleLoaderV2 = {
     version: 'v2', loadCache: new Map(),
@@ -81,14 +93,15 @@ async function boot(grantCredential: boolean, usesRunModel = true, child: { enab
   await ctx.loader.await()
   for (const entry of ctx.loader.entries()) await entry.fiber?.await()
   const adapter = new MockAdapter([
-    toolCallResponse('search', 'web_search', { queries: ['WangH search'] }), textResponse('Search finished'),
+    child.fetch ? toolCallResponse('fetch', 'web_fetch', { url: 'https://page.test/' })
+      : toolCallResponse('search', 'web_search', { queries: ['WangH search'] }), textResponse('Search finished'),
   ])
   ctx.llm.registerAdapter([provider], adapter)
   const handle = await ctx.agents.create({
     sessionId: SessionId('hosted-search'),
     agentOptions: { provider, model: 'deepseek-flash' },
   })
-  return { agent: handle.agent, adapter, token }
+  return { agent: handle.agent, adapter, token, httpCalls }
 }
 
 async function run(agent: Awaited<ReturnType<typeof boot>>['agent']) {
@@ -98,6 +111,46 @@ async function run(agent: Awaited<ReturnType<typeof boot>>['agent']) {
 }
 
 describe('WangH hosted search registration in cordis.yml', () => {
+  it.each([false, true])('uses direct Search with no native-model identity and logs bounded summaries (child: %s)', async enabled => {
+    const fetchMock = vi.fn<typeof fetch>(async () => new Response(JSON.stringify({ results: [{
+      url: 'https://result.test', title: 'Result', snippet: 'short', summary: 'long '.repeat(400),
+      date: null, rerank_score: 2.5, authority: 3,
+    }] })))
+    vi.stubGlobal('fetch', fetchMock)
+    const { agent, token } = await boot(true, false, { enabled, tools: ['search'], apiOnly: true })
+    const events = await run(agent)
+    expect(fetchMock).toHaveBeenCalledOnce()
+    expect(fetchMock.mock.calls[0]?.[0]).toBe('https://wangh.test/api/v1/wanglab/agents/relay/runs/search-run/v1/tools/search')
+    const result = events.find(event => event.type === 'tool/result')
+    expect(JSON.stringify(result)).toContain('rerankScore')
+    expect(JSON.stringify(result)).toContain('long ')
+    expect(JSON.stringify(result)).not.toContain('long '.repeat(161))
+    expect(events.some(event => event.type === 'web/hosted-search-request')).toBe(false)
+    expect(JSON.stringify(events)).not.toContain(token)
+  })
+
+  it.each([undefined, ['search']] as const)('uses one HTTP fetch when Fetch has no capability (%j)', async tools => {
+    const fetchMock = vi.fn()
+    vi.stubGlobal('fetch', fetchMock)
+    const { agent, httpCalls } = await boot(true, true, { fetch: true, ...tools === undefined ? {} : { tools: [...tools] } })
+    const events = await run(agent)
+    expect(httpCalls).toEqual(['https://page.test/'])
+    expect(fetchMock).not.toHaveBeenCalled()
+    expect(JSON.stringify(events.find(event => event.type === 'tool/result'))).toContain('HTTP page')
+  })
+
+  it.each([200, 500])('uses one authorized Fetch request and never HTTP after dispatch (HTTP %s)', async status => {
+    const fetchMock = vi.fn<typeof fetch>(async () => new Response(JSON.stringify({ title: 'Page', content: '# API page' }), { status }))
+    vi.stubGlobal('fetch', fetchMock)
+    const { agent, token, httpCalls } = await boot(true, false, { fetch: true, tools: ['fetch'], apiOnly: true })
+    const events = await run(agent)
+    expect(fetchMock).toHaveBeenCalledOnce()
+    expect(fetchMock.mock.calls[0]?.[0]).toBe('https://wangh.test/api/v1/wanglab/agents/relay/runs/search-run/v1/tools/fetch')
+    expect(new Headers(fetchMock.mock.calls[0]?.[1]?.headers).get('authorization')).toBe(`Bearer ${token}`)
+    expect(httpCalls).toEqual([])
+    expect(JSON.stringify(events.find(event => event.type === 'tool/result'))).toContain(status === 200 ? '# API page' : 'HTTP 500')
+  })
+
   it.each([false, true])('searches with the exact model through the relay and records the request (Flash child: %s)', async flashChild => {
     const fetchMock = vi.fn<typeof fetch>(async () => new Response(JSON.stringify({ content: [{
       type: 'web_search_tool_result', content: [{

@@ -1002,3 +1002,38 @@ async def test_selected_trash_deletion_keeps_ids_and_owner_scope(monkeypatch):
             _request("POST", {"trash_ids": []}), project_id=None, user=user,
         )
     assert error.value.status_code == 400
+
+
+@pytest.mark.asyncio
+async def test_directory_listing_survives_optional_storage_failure(monkeypatch):
+    scope = agent_files.WorkspaceScope('owner', None, None, '/home/user/workspace/.folders/owned')
+    monkeypatch.setattr(agent_files, '_list', AsyncMock(return_value={'entries': [
+        {'path': 'notes.md', 'name': 'notes.md', 'type': 'file', 'size': 12},
+        {'path': 'reports', 'name': 'reports', 'type': 'directory'},
+    ]}))
+    monkeypatch.setattr(agent_files, '_stored_file_sources', lambda *_: {})
+    monkeypatch.setattr(agent_files, '_storage', AsyncMock(side_effect=HTTPException(500, 'statistics unavailable')))
+    result = await agent_files.list_workspace_directory(_request('GET'), SimpleNamespace(id='owner'), '.', scope, include_storage=True)
+    assert [entry['name'] for entry in result['entries']] == ['notes.md', 'reports']
+    assert result['storage'] is None
+    assert result['entries'][0]['size'] == 12
+
+
+@pytest.mark.asyncio
+async def test_optional_listing_statistics_preserve_authorization_errors():
+    with pytest.raises(HTTPException) as error:
+        await agent_files._listing_storage(AsyncMock(side_effect=HTTPException(403, 'denied'))())
+    assert error.value.status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_personal_files_survive_directory_size_failure(monkeypatch):
+    root = agent_workspace.general_workspace_path('owner')
+    monkeypatch.setattr(agent_files, '_personal_file_sources', lambda *_: ([], {root: None}))
+    monkeypatch.setattr(agent_files, '_existing_chat_roots', AsyncMock(return_value=set()))
+    monkeypatch.setattr(agent_files, '_list_many', AsyncMock(side_effect=[{root: {'entries': [
+        {'path': 'notes', 'name': 'notes', 'type': 'directory'},
+    ]}}, {}]))
+    monkeypatch.setattr(agent_files, '_proxy_json', AsyncMock(side_effect=HTTPException(500, 'statistics unavailable')))
+    result = await agent_files.list_personal_files(_request('GET'), user=SimpleNamespace(id='owner'))
+    assert result['entries'] == [{'path': 'notes', 'name': 'notes', 'type': 'directory', 'size': None, 'chat_id': None}]

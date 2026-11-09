@@ -4,6 +4,7 @@ import uuid
 from decimal import Decimal
 from typing import Optional
 
+from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 import sqlalchemy as sa
 from sqlalchemy import JSON, BigInteger, Column, Integer, Numeric, String, Text
@@ -662,17 +663,219 @@ class SubscriptionEventsTable:
 SubscriptionEvents = SubscriptionEventsTable()
 
 
+class SubscriptionAdminOperation(Base):
+    __tablename__ = "subscription_admin_operation"
+
+    id = Column(String, primary_key=True)
+    user_id = Column(String, nullable=False)
+    request_id = Column(String, nullable=False)
+    fingerprint = Column(String, nullable=False)
+    result = Column(JSON, nullable=False)
+    created_at = Column(BigInteger, nullable=False)
+    __table_args__ = (
+        sa.UniqueConstraint("user_id", "request_id", name="uq_subscription_admin_operation"),
+    )
+
+
+class SubscriptionAdminOperationsTable:
+    """Wallet/subscription writes and their immutable retry receipt commit together."""
+
+    def _receipt(self, db, user_id, request_id, fingerprint):
+        row = db.query(SubscriptionAdminOperation).filter_by(
+            user_id=user_id, request_id=request_id
+        ).first()
+        if row and row.fingerprint != fingerprint:
+            raise HTTPException(status_code=409, detail={
+                "code": "request_id_reused", "message": "Request ID was used with different values."
+            })
+        return row.result if row else None
+
+    def get_result(self, user_id, request_id, fingerprint):
+        with get_db() as db:
+            return self._receipt(db, user_id, request_id, fingerprint)
+
+    def _lock_wallet(self, db, user_id, now):
+        from open_webui.models.credits import Credit
+        from open_webui.models.users import User
+
+        # Acquire a write lock before reading on SQLite, too. It serializes
+        # idempotent admin requests for this user before receipt lookup.
+        exists = db.execute(sa.update(User).where(User.id == user_id).values(id=User.id)).rowcount
+        if not exists:
+            raise HTTPException(status_code=404, detail="User not found")
+        # Match the worker's subscription -> wallet lock order.
+        db.query(UserSubscription).filter_by(user_id=user_id).with_for_update().first()
+        wallet = db.query(Credit).filter_by(user_id=user_id).with_for_update().first()
+        if wallet is None:
+            wallet = Credit(id=uuid.uuid4().hex, user_id=user_id, credit=Decimal("0"),
+                            reset_cards=0, permanent_reset_cards=0, created_at=now, updated_at=now)
+            db.add(wallet)
+            db.flush()
+        return wallet
+
+    def _save(self, db, user_id, request_id, fingerprint, result, now):
+        db.add(SubscriptionAdminOperation(
+            id=uuid.uuid4().hex, user_id=user_id, request_id=request_id,
+            fingerprint=fingerprint, result=result, created_at=now,
+        ))
+        db.commit()
+        return result
+
+    def apply_subscription(self, *, user_id, values, previous, new_period, permanent_cards,
+                           request_id, fingerprint, admin_id, now, action, note=None, event_extra=None):
+        from open_webui.models.credits import CreditLog, CreditLogModel
+        from open_webui.utils.subscription_schedule import get_balance_reset_info
+
+        with get_db() as db:
+            wallet = self._lock_wallet(db, user_id, now)
+            replay = self._receipt(db, user_id, request_id, fingerprint)
+            if replay is not None:
+                return replay
+            row = db.query(UserSubscription).filter_by(user_id=user_id).with_for_update().first()
+            before = UserSubscriptionModel.model_validate(row).model_dump(mode="json") if row else None
+            if before != previous:
+                raise HTTPException(status_code=409, detail={
+                    "code": "subscription_changed", "message": "Subscription changed; refresh and retry."
+                })
+            if row is None:
+                row = UserSubscription(id=uuid.uuid4().hex, user_id=user_id, created_at=now,
+                                       reset_cards_granted_at=None, reset_cards_per_period=0)
+                db.add(row)
+            for key, value in values.items():
+                setattr(row, key, value)
+            row.updated_at = now
+            db.flush()
+            sub = UserSubscriptionModel.model_validate(row)
+            info = get_balance_reset_info(sub, now) or {}
+            ps = int(info.get("period_start_at") or 0)
+            if new_period and ps > 0:
+                quota = Decimal(info.get("reset_credit") or 0)
+                if quota > 0:
+                    wallet.credit = quota
+                    row.balance_reset_last_at = ps
+                    db.add(CreditLog(**CreditLogModel(user_id=user_id, credit=quota, detail={
+                        "desc": "subscription: subscription_applied",
+                        "api_params": {"reason": "subscription_applied", "plan": row.plan,
+                                       "period_start_at": ps, "reset_credit": str(quota)},
+                    }, created_at=now).model_dump()))
+                # A deliberate new period replaces periodic cards even if
+                # its boundary happens to match the previous period's key.
+                old_period = int(wallet.reset_cards or 0)
+                wallet.reset_cards = int(row.reset_cards_per_period or 0)
+                row.reset_cards_granted_at = ps
+                if old_period or wallet.reset_cards:
+                    event = SubscriptionEventModel(user_id=user_id, admin_id=admin_id,
+                        action="reset_cards_granted", old={"reset_cards": old_period},
+                        new={"reset_cards": wallet.reset_cards, "count": wallet.reset_cards,
+                             "source": "subscription_applied", "period_start_at": ps,
+                             "card_type": "period"}, created_at=now)
+                    db.add(SubscriptionEvent(**event.model_dump()))
+            permanent_before = int(wallet.permanent_reset_cards or 0)
+            wallet.permanent_reset_cards = permanent_before + permanent_cards
+            wallet.updated_at = now
+            db.flush()
+            after = UserSubscriptionModel.model_validate(row).model_dump(mode="json")
+            audit_before = before
+            audit_after = after
+            if action == "end_date_set":
+                def schedule_fields(data):
+                    if data is None:
+                        return None
+                    model = UserSubscriptionModel.model_validate(data)
+                    reset_info = get_balance_reset_info(model, now) or {}
+                    return {**data, "anchor_at": model.balance_reset_anchor_at,
+                            "next_reset_at": reset_info.get("next_reset_at")}
+                audit_before = schedule_fields(before)
+                audit_after = schedule_fields(after)
+            event = SubscriptionEventModel(user_id=user_id, admin_id=admin_id, action=action,
+                old=audit_before, new={**audit_after, "permanent_reset_cards_before": permanent_before,
+                               "permanent_reset_cards": wallet.permanent_reset_cards,
+                               "permanent_reset_cards_granted": permanent_cards,
+                               "operation_id": request_id, **(event_extra or {})}, note=note, created_at=now)
+            db.add(SubscriptionEvent(**event.model_dump()))
+            return self._save(db, user_id, request_id, fingerprint,
+                              {"subscription": after}, now)
+
+    def adjust(self, *, user_id, credit_delta, permanent_delta, period_delta, expected_credit,
+               expected_permanent, expected_period, request_id, fingerprint, admin_id, now, note=None):
+        from open_webui.models.credits import Credit, CreditLog, CreditLogModel
+
+        with get_db() as db:
+            wallet = self._lock_wallet(db, user_id, now)
+            replay = self._receipt(db, user_id, request_id, fingerprint)
+            if replay is not None:
+                return {**replay, "replayed": True}
+            sub = db.query(UserSubscription).filter_by(user_id=user_id).with_for_update().first()
+            if period_delta and (sub is None or not sub.starts_at <= now < sub.ends_at):
+                raise HTTPException(status_code=400, detail="Periodic cards require an active subscription.")
+            before_credit = Decimal(wallet.credit or 0)
+            before_permanent = int(wallet.permanent_reset_cards or 0)
+            before_period = int(wallet.reset_cards or 0)
+            changed = ((expected_credit is not None and before_credit != expected_credit)
+                       or (expected_permanent is not None and before_permanent != expected_permanent)
+                       or (expected_period is not None and before_period != expected_period))
+            if changed:
+                raise HTTPException(status_code=409, detail={"code": "balance_changed",
+                    "message": "Balance changed; refresh and confirm again.", "credit": str(before_credit),
+                    "permanent_reset_cards": before_permanent, "period_reset_cards": before_period})
+            after_credit = before_credit + credit_delta
+            after_permanent = before_permanent + permanent_delta
+            after_period = before_period + period_delta
+            if after_permanent < 0 or after_period < 0 or abs(after_credit) >= Decimal("1e12"):
+                raise HTTPException(status_code=400, detail="Adjustment exceeds the available balance or limit.")
+            # Retain the predicates in the write: usage/worker writes do not
+            # acquire the admin lock, and SQLite ignores SELECT FOR UPDATE.
+            changed_rows = db.execute(sa.update(Credit).where(
+                Credit.user_id == user_id, sa.func.coalesce(Credit.credit, 0) == before_credit,
+                Credit.reset_cards == before_period, Credit.permanent_reset_cards == before_permanent,
+            ).values(credit=sa.func.coalesce(Credit.credit, 0) + credit_delta, reset_cards=Credit.reset_cards + period_delta,
+                     permanent_reset_cards=Credit.permanent_reset_cards + permanent_delta,
+                     updated_at=now).execution_options(synchronize_session=False)).rowcount
+            if not changed_rows:
+                raise HTTPException(status_code=409, detail={"code": "balance_changed",
+                    "message": "Balance changed; refresh and confirm again."})
+            adjustment = {
+                "credit_before": str(before_credit), "credit_after": str(after_credit),
+                "credit_delta": str(credit_delta),
+                "permanent_reset_cards_before": before_permanent,
+                "permanent_reset_cards_after": after_permanent,
+                "permanent_reset_cards_delta": permanent_delta,
+                "period_reset_cards_before": before_period, "period_reset_cards_after": after_period,
+                "period_reset_cards_delta": period_delta,
+            }
+            if credit_delta:
+                db.add(CreditLog(**CreditLogModel(user_id=user_id, credit=after_credit, detail={
+                    "desc": note or "subscription: admin balance adjustment",
+                    "api_params": {"reason": "subscription_admin_adjustment", "admin_id": admin_id,
+                                   "request_id": request_id, **adjustment},
+                }, created_at=now).model_dump()))
+            event = SubscriptionEventModel(user_id=user_id, admin_id=admin_id,
+                action="balance_adjusted", old={"credit": str(before_credit), "reset_cards": before_period,
+                                                "period_reset_cards": before_period,
+                                                "permanent_reset_cards": before_permanent},
+                new={**adjustment, "credit": str(after_credit), "period_reset_cards": after_period,
+                     "permanent_reset_cards": after_permanent, "request_id": request_id}, note=note, created_at=now)
+            db.add(SubscriptionEvent(**event.model_dump()))
+            return self._save(db, user_id, request_id, fingerprint,
+                              {"adjustment": adjustment, "replayed": False}, now)
+
+
+SubscriptionAdminOperations = SubscriptionAdminOperationsTable()
+
+
 
 ####################
-# Reset cards (one counter on the wallet row)
+# Reset cards (periodic and subscription balances on the wallet row)
 ####################
 
 
 class ResetCardsTable:
-    """``credit.reset_cards``: cards held now, all expiring with the period.
+    """``credit.reset_cards`` remains the legacy periodic card balance.
 
     Period starts set the counter (``claim_period_reset_cards``); admins add
-    to it; a use spends one. None of these touch the subscription cycle.
+    to it. ``permanent_reset_cards`` is the separate subscription card
+    balance, retained across cycles and held while inactive. A use spends
+    periodic cards first. None of these touch the subscription cycle.
     """
 
     def get(self, user_id: str) -> int:
@@ -685,6 +888,14 @@ class ResetCardsTable:
         except Exception as e:
             logger.exception("[reset_cards.get] failed for user_id=%s: %s", user_id, e)
             return 0
+
+    def get_balances(self, user_id: str) -> dict:
+        from open_webui.models.credits import Credit
+
+        with get_db() as db:
+            row = db.query(Credit.reset_cards, Credit.permanent_reset_cards).filter_by(user_id=user_id).first()
+            return {"period_reset_cards": int(row.reset_cards or 0) if row else 0,
+                    "permanent_reset_cards": int(row.permanent_reset_cards or 0) if row else 0}
 
     def add(self, user_ids: list[str], count: int) -> dict[str, int]:
         """Add ``count`` cards to each user in one transaction; returns the new totals."""
@@ -750,7 +961,7 @@ class ResetCardsTable:
             db.commit()
         return int(held or 0)
 
-    def use_card(self, user_id: str, quota: Decimal, detail) -> dict:
+    def use_card(self, user_id: str, quota: Decimal, detail, *, subscription=None, now=None) -> dict:
         """Spend one card to restore ``quota``.
 
         The wallet row is locked (``SELECT ... FOR UPDATE`` on PostgreSQL;
@@ -767,8 +978,14 @@ class ResetCardsTable:
         Credits.init_credit_by_user_id(user_id=user_id)
         balance = sa.func.coalesce(Credit.credit, 0)
         with get_db() as db:
+            if subscription is not None:
+                current = db.query(UserSubscription).filter_by(user_id=user_id).with_for_update().first()
+                if (current is None or not current.starts_at <= now < current.ends_at or
+                    UserSubscriptionModel.model_validate(current).model_dump(mode="json") !=
+                    subscription.model_dump(mode="json")):
+                    return {"status": "subscription_changed"}
             wallet = (
-                db.query(Credit.credit, Credit.reset_cards)
+                db.query(Credit.credit, Credit.reset_cards, Credit.permanent_reset_cards)
                 .filter(Credit.user_id == user_id)
                 .with_for_update()
                 .first()
@@ -777,7 +994,9 @@ class ResetCardsTable:
                 db.rollback()
                 return {"status": "missing"}
             credit_before = Decimal(wallet.credit or 0)
-            cards_before = int(wallet.reset_cards or 0)
+            period_before = int(wallet.reset_cards or 0)
+            permanent_before = int(wallet.permanent_reset_cards or 0)
+            cards_before = period_before + permanent_before
             if cards_before <= 0:
                 db.rollback()
                 return {"status": "no_card", "credit": credit_before}
@@ -785,12 +1004,27 @@ class ResetCardsTable:
                 db.rollback()
                 return {"status": "full", "credit": credit_before}
 
+            subscription_guard = sa.true()
+            if subscription is not None:
+                subscription_guard = sa.exists(sa.select(UserSubscription.id).where(
+                    UserSubscription.user_id == user_id,
+                    UserSubscription.starts_at <= now, UserSubscription.ends_at > now,
+                    *[getattr(UserSubscription, key) == value for key, value in
+                      subscription.model_dump(exclude={"id", "user_id"}).items()],
+                ))
             spent = db.execute(
                 sa.update(Credit)
-                .where(Credit.user_id == user_id, Credit.reset_cards > 0, balance < quota)
+                .where(Credit.user_id == user_id,
+                       Credit.reset_cards == period_before,
+                       Credit.permanent_reset_cards == permanent_before,
+                       balance == credit_before, subscription_guard,
+                       Credit.reset_cards + Credit.permanent_reset_cards > 0, balance < quota)
                 .values(
                     credit=quota,
-                    reset_cards=Credit.reset_cards - 1,
+                    reset_cards=sa.case((Credit.reset_cards > 0, Credit.reset_cards - 1),
+                                        else_=Credit.reset_cards),
+                    permanent_reset_cards=sa.case((Credit.reset_cards > 0, Credit.permanent_reset_cards),
+                                                  else_=Credit.permanent_reset_cards - 1),
                     updated_at=int(time.time()),
                 )
                 .execution_options(synchronize_session=False)
@@ -798,10 +1032,12 @@ class ResetCardsTable:
             if not spent:
                 # Another request spent the card or filled the balance first.
                 db.rollback()
-                return {"status": "no_card" if self.get(user_id) <= 0 else "full"}
+                if subscription is not None:
+                    return {"status": "subscription_changed"}
+                return {"status": "no_card" if sum(self.get_balances(user_id).values()) <= 0 else "full"}
 
             remaining = int(
-                db.query(Credit.reset_cards).filter(Credit.user_id == user_id).scalar() or 0
+                db.query(Credit.reset_cards + Credit.permanent_reset_cards).filter(Credit.user_id == user_id).scalar() or 0
             )
             log_detail = detail.model_dump()
             log_detail["api_params"] = {
@@ -809,10 +1045,25 @@ class ResetCardsTable:
                 "credit_before": str(credit_before),
                 "reset_cards_before": cards_before,
                 "reset_cards_after": remaining,
+                "card_type": "period" if period_before > 0 else "permanent",
+                "period_reset_cards_before": period_before,
+                "permanent_reset_cards_before": permanent_before,
             }
             db.add(CreditLog(**CreditLogModel(
                 user_id=user_id, credit=quota, detail=log_detail, created_at=int(time.time()),
             ).model_dump()))
+            params = log_detail["api_params"]
+            event = SubscriptionEventModel(user_id=user_id, action="reset_card_used",
+                old={"credit": str(credit_before), "reset_cards": cards_before,
+                     "period_reset_cards": period_before, "permanent_reset_cards": permanent_before},
+                new={"credit": str(quota), "reset_cards": remaining,
+                     "period_reset_cards": period_before - int(period_before > 0),
+                     "permanent_reset_cards": permanent_before - int(period_before <= 0),
+                     "card_type": params["card_type"], "plan": params.get("plan"),
+                     "expires_at": params.get("expires_at") if period_before > 0 else None,
+                     "period_start_at": params.get("period_start_at"),
+                     "next_reset_at": params.get("next_reset_at")})
+            db.add(SubscriptionEvent(**event.model_dump()))
             db.commit()
         return {
             "status": "ok",

@@ -323,6 +323,18 @@ describe('FilesBody', () => {
     expect(script.list).not.toHaveBeenCalled()
   })
 
+  it('keeps embedded files available when the idle session is absent from the catalog', async () => {
+    const { view, script } = mountBody(null, undefined, {
+      useWorkspaceLabels: select => select({ embedded: true, bySession: { [SESSION]: {
+        root: ROOT, label: 'Files', scope: 'owned-chat', folderId: null, folderRoot: null,
+      } } }),
+    })
+    await act(() => script.watches.ready(ROOT))
+    await act(() => script.settle({ ok: true, value: ROOT_LEVEL }))
+    expect(view.container.querySelector('[data-files-state="no-workspace"]')).toBeNull()
+    expect(view.container.querySelector('[data-files-state="tree"]')?.getAttribute('data-files-root')).toBe(ROOT)
+  })
+
   it('lists the root on mount, heads it with its path split at the last segment, and draws directories first with dotfiles kept', async () => {
     const { view, script } = mountBody()
     expect(script.list).not.toHaveBeenCalled()

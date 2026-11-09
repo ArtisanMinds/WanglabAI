@@ -117,7 +117,7 @@ export function apply(ctx: ClientContext): void {
   const inject = (sessionId: Parameters<ReturnType<typeof filesFace>>[0], actions: Parameters<ReturnType<typeof filesFace>>[1]) => ({
     hooks: { workspaceLabels, onScreen: ctx.sidebarRight.mounted, fileChanges: changesFor(sessionId, actions) },
     insertReference: (path: string, directory: boolean, span: TokenSpan, label?: string) =>
-      insertWorkspaceReference(ctx, sessionId, path, directory, span, label),
+      insertWorkspaceReference(ctx, sessionId, path, directory, span, label, workspaceLabels.getSnapshot().bySession[sessionId]?.root),
     ...face(sessionId, actions),
     ...(embedded.__DSH_EMBEDDED__ === true && embedded.__DSH_READ_ONLY__ !== true
       ? { management: { ...createWorkspaceOperations(new URL(document.baseURI), t('file.failed')),

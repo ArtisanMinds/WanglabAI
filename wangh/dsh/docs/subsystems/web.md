@@ -63,6 +63,12 @@ interface WebSearchSource {
   readonly url: string
   readonly title?: string
   readonly snippet?: string
+  /** Longer excerpt for model reading; consumers bound its length. */
+  readonly summary?: string
+  /** Provider quality assessment, preserved without changing provider order. */
+  readonly rerankScore?: number
+  /** Provider authority assessment; -1 denotes unknown. */
+  readonly authority?: number
   /** Publication/crawl timestamp as a provider-supplied ISO-8601 string. */
   readonly publishedAt?: string
 }
@@ -152,7 +158,9 @@ Generated from source by `scripts/gen-cordis-catalog.ts` (verified fresh by `pnp
 
 The web access service. Registered as `ctx.web` (one instance per context).
 
-Selection semantics (resolved at execution time, never order-dependent):
+An explicitly configured search provider owns the request. Without one, search resolves the immutable model route, then the sole neutral provider if no provider claims that route. Provider failures are returned unchanged.
+
+Ordinary selection semantics:
 
 - A configured id that is registered and `available()` → that provider.
 - A configured id not registered → `WEB_PROVIDER_CONFIGURED_MISSING`.
@@ -197,9 +205,10 @@ async search(request: WebSearchRequest, signal?: AbortSignal): Promise<WebSearch
  * capability cannot run. A non-2xx response is a result, not a throw.
  * @param request - the URL plus retrieval options.
  * @param signal - optional cancellation signal forwarded to the provider.
+ * @param providerId - explicit provider for a composite provider's pre-dispatch selection; omitted uses configuration.
  * @returns the retrieval outcome; non-2xx responses resolve descriptively.
  */
-async fetch(request: WebFetchRequest, signal?: AbortSignal): Promise<WebFetchResult>
+async fetch(request: WebFetchRequest, signal?: AbortSignal, providerId?: string): Promise<WebFetchResult>
 ```
 
 Source: [`packages/web/web/src/index.ts`](../../packages/web/web/src/index.ts)

@@ -67,15 +67,18 @@ def sync_connection_model_names(previous_configs, configs, *, groups=(), db=None
             entry = binding[1]
             metadata = {**(row.meta or {}), "catalogModelId": entry["model"]}
             provider = entry.get("catalogProvider") or entry.get("provider_family")
+            previous_provider = (previous[1].get("catalogProvider") or previous[1].get("provider_family")) if previous else None
             if provider:
                 metadata["catalogProvider"] = provider
-                previous_provider = (previous[1].get("catalogProvider") or previous[1].get("provider_family")) if previous else None
-                metadata = with_default_model_group(
-                    metadata, model_id=entry["model"], provider=provider, groups=groups,
-                    reset=previous_provider != provider,
-                )
-            elif previous and (previous[1].get("catalogProvider") or previous[1].get("provider_family")):
+            elif previous_provider:
                 metadata.pop("catalogProvider", None)
+            metadata = with_default_model_group(
+                metadata, model_id=entry["model"], provider=provider or "", groups=groups,
+                api_type=entry.get("provider"),
+                reset=previous_provider != provider or bool(
+                    previous and previous[1].get("provider") == "image" and entry.get("provider") != "image"
+                ),
+            )
             if row.name != entry["name"] or row.meta != metadata:
                 row.name = entry["name"]
                 row.meta = metadata
@@ -124,6 +127,7 @@ def prepare_model_connection_name(configs, form, *, previous=None, groups=()):
         {**form.meta.model_dump(), "catalogModelId": entry["model"],
          **({"catalogProvider": provider} if provider else {})},
         model_id=entry["model"], provider=provider or "", groups=groups,
+        api_type=entry.get("provider"),
     ))
     old_name = previous.name if previous is not None else entry["name"]
     if form.name == old_name:

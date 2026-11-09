@@ -29,8 +29,10 @@ type FilesTitleProps = PropsRuntime<'sidebar.right.pane.tab.title'>
  */
 export function FilesTitle({ useTabInfo, sessionId, useSessions, useWorkspaceLabels, useOnScreen, prepare }: FilesTitleProps): ReactNode {
   const { tab, sidebar } = useTabInfo()
-  const cwd = useSessions(sessions => sessions.byId[sessionId]?.cwd)
-  const scope = useWorkspaceLabels(labels => labels.bySession[sessionId]?.scope)
+  const sessionCwd = useSessions(sessions => sessions.byId[sessionId]?.cwd)
+  const workspace = useWorkspaceLabels(labels => labels.bySession[sessionId])
+  const cwd = sessionCwd ?? workspace?.root
+  const scope = workspace?.scope
   const onScreen = useOnScreen(value => value)
   useEffect(() => {
     if (!sidebar.ready || onScreen !== sessionId || cwd === undefined || tab.signal.aborted) return

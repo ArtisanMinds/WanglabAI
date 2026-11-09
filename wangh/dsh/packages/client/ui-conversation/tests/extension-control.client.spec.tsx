@@ -10,7 +10,7 @@ import type { InputState } from '../src/client/contract/input.ts'
 import { ExtensionControl } from '../src/client/skeleton/ExtensionControl.tsx'
 import { en, zh } from '../src/client/locales.ts'
 
-afterEach(cleanup)
+afterEach(() => { cleanup(); vi.unstubAllGlobals() })
 
 type Props = ComponentProps<typeof ExtensionControl>
 const sessionId = 'image-session' as SessionId
@@ -19,6 +19,7 @@ function mount(preset: 'minimal' | 'standard', locale: 'en' | 'zh' = 'en', enabl
   let catalog: readonly SessionToolChoice[] = [
     { name: 'read', description: '', enabled: true, required: true },
     { name: 'web_search', description: '', enabled: true, required: preset === 'standard' },
+    { name: 'web_fetch', description: '', enabled: true, required: preset === 'standard' },
     { name: 'generate_image', description: '', enabled, required: false },
     ...(preset === 'standard' ? [{ name: 'subagent', description: '', enabled: true, required: false, group: 'subagents' as const }] : []),
   ]
@@ -36,6 +37,7 @@ function mount(preset: 'minimal' | 'standard', locale: 'en' | 'zh' = 'en', enabl
   })
   // Unused framework props are outside this menu's presentation fixture.
   const props = { sessionId, useSession: selector => selector(session), useInput: selector => selector(input),
+    useProjection: (_key, selector) => selector?.(undefined),
     useSessions: selector => selector(state), listTools, selectTools,
     insertGoal: () => true, t: makeTranslate(locale === 'en' ? en : zh) } as Props
   const view = render(<ExtensionControl {...props} />)
@@ -52,7 +54,7 @@ describe('image generation extension', () => {
   it.each(['minimal', 'standard'] as const)('toggles in %s while preserving selected tools and delegation consent', async preset => {
     const fixture = mount(preset)
     fireEvent.click(await fixture.open())
-    const selected = ['read', 'web_search', 'generate_image', ...(preset === 'standard' ? ['subagent'] : [])]
+    const selected = ['read', 'web_search', 'web_fetch', 'generate_image', ...(preset === 'standard' ? ['subagent'] : [])]
     await waitFor(() => { expect(fixture.selectTools).toHaveBeenCalledWith(selected) })
     const item = screen.getByRole<HTMLButtonElement>('menuitemcheckbox', { name: 'Image generation' })
     await waitFor(() => { expect(item.getAttribute('aria-disabled')).toBe('false') })
@@ -65,7 +67,7 @@ describe('image generation extension', () => {
     fixture.view.unmount()
     render(<ExtensionControl {...fixture.props} />)
     fireEvent.click(await fixture.open())
-    await waitFor(() => { expect(fixture.selectTools).toHaveBeenCalledWith(['read', 'web_search']) })
+    await waitFor(() => { expect(fixture.selectTools).toHaveBeenCalledWith(['read', 'web_search', 'web_fetch']) })
   })
 
   it('rolls back a rejected change so retry enables the tool', async () => {
@@ -132,6 +134,80 @@ describe('image generation extension', () => {
     expect(fixture.selectTools).not.toHaveBeenCalled()
     fixture.view.rerender(<ExtensionControl {...fixture.props} />)
     expect(item.getAttribute('aria-disabled')).toBe('false')
+  })
+})
+
+describe('independent Fetch extension', () => {
+  it('shows loaded model defaults before the first binding and follows model metadata changes without requests', async () => {
+    vi.stubGlobal('__DSH_EMBEDDED__', true)
+    vi.stubGlobal('__DSH_SESSION_ID__', sessionId)
+    vi.stubGlobal('__DSH_MODEL_IDENTITY__', { webToolDefaults: { fetch: false } })
+    const fixture = mount('minimal')
+    await fixture.open()
+    const item = screen.getByRole('menuitemcheckbox', { name: 'Fetch' })
+    expect(item.getAttribute('aria-checked')).toBe('false')
+    vi.stubGlobal('__DSH_MODEL_IDENTITY__', { webToolDefaults: { fetch: true } })
+    fireEvent(window, new Event('wangh:model-metadata'))
+    expect(item.getAttribute('aria-checked')).toBe('true')
+    vi.stubGlobal('__DSH_MODEL_IDENTITY__', { webToolDefaults: { fetch: false } })
+    fireEvent(window, new Event('wangh:model-metadata'))
+    expect(item.getAttribute('aria-checked')).toBe('false')
+    expect(fixture.listTools).toHaveBeenCalledOnce()
+    expect(fixture.selectTools).not.toHaveBeenCalled()
+  })
+
+  it('retains an explicit Fetch off choice while loaded model defaults change', async () => {
+    vi.stubGlobal('__DSH_EMBEDDED__', true)
+    vi.stubGlobal('__DSH_SESSION_ID__', sessionId)
+    vi.stubGlobal('__DSH_MODEL_IDENTITY__', { webToolDefaults: { fetch: true } })
+    const fixture = mount('minimal')
+    await fixture.open()
+    const item = screen.getByRole('menuitemcheckbox', { name: 'Fetch' })
+    fireEvent.click(item)
+    await waitFor(() => { expect(item.getAttribute('aria-disabled')).toBe('false') })
+    expect(fixture.selectTools).toHaveBeenCalledWith(['read', 'web_search'], undefined, { fetch: false })
+    for (const fetch of [false, true]) {
+      vi.stubGlobal('__DSH_MODEL_IDENTITY__', { webToolDefaults: { fetch } })
+      fireEvent(window, new Event('wangh:model-metadata'))
+      expect(item.getAttribute('aria-checked')).toBe('false')
+    }
+    expect(fixture.listTools).toHaveBeenCalledOnce()
+    expect(fixture.selectTools).toHaveBeenCalledOnce()
+  })
+
+  it('toggles Fetch in Chat without changing Search and restores the saved off choice', async () => {
+    const fixture = mount('minimal')
+    await fixture.open()
+    const item = screen.getByRole('menuitemcheckbox', { name: 'Fetch' })
+    expect(item.getAttribute('aria-checked')).toBe('true')
+    fireEvent.click(item)
+    const expected = ['read', 'web_search']
+    await waitFor(() => { expect(fixture.selectTools).toHaveBeenCalledWith(expected, undefined, { fetch: false }) })
+    await waitFor(() => { expect(item.getAttribute('aria-disabled')).toBe('false') })
+    expect(item.getAttribute('aria-checked')).toBe('false')
+    fixture.view.unmount()
+    render(<ExtensionControl {...fixture.props} />)
+    await fixture.open()
+    expect(screen.getByRole('menuitemcheckbox', { name: 'Fetch' }).getAttribute('aria-checked')).toBe('false')
+  })
+
+  it.each(['en', 'zh'] as const)('omits the Fetch switch from Work in %s while preserving the required tool', async (locale) => {
+    vi.stubGlobal('__DSH_EMBEDDED__', true)
+    vi.stubGlobal('__DSH_SESSION_ID__', sessionId)
+    vi.stubGlobal('__DSH_MODEL_IDENTITY__', { webToolDefaults: { fetch: false } })
+    const fixture = mount('standard', locale)
+    const image = await fixture.open()
+    expect(screen.queryByRole('menuitemcheckbox', { name: locale === 'en' ? 'Fetch' : '抓取' })).toBeNull()
+    fireEvent.click(image)
+    await waitFor(() => { expect(fixture.selectTools).toHaveBeenCalledWith(['read', 'web_search', 'web_fetch', 'generate_image', 'subagent']) })
+  })
+
+  it('keeps Fetch enabled when Search is switched off', async () => {
+    const fixture = mount('minimal', 'zh')
+    await fixture.open()
+    fireEvent.click(screen.getByRole('menuitemcheckbox', { name: '搜索' }))
+    await waitFor(() => { expect(fixture.selectTools).toHaveBeenCalledWith(['read', 'web_fetch']) })
+    expect(screen.getByRole('menuitemcheckbox', { name: '抓取' }).getAttribute('aria-checked')).toBe('true')
   })
 })
 

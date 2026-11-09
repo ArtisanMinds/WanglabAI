@@ -70,6 +70,17 @@ async function harness() {
 }
 const credential = (runId = 'run-a') => ({ runId, token: `secret-${runId}`, toolId: 'builtin:generate_image', endpoint: 'http://webui:8080/internal/v1/tools/execute' })
 
+it('applies optional model web defaults during the existing server-owned binding', async () => {
+  const { agents, create } = await harness()
+  const { agent } = await create('binding-web-defaults')
+  const defaults = vi.spyOn(agents.capabilities, 'setWebToolDefaults')
+  const selection = { provider: 'fixture', model: 'fixture-model' }
+  await agents.bindModel({ sessionId: agent.id, owner: 'run-a', selection, webToolDefaults: { fetch: false } })
+  expect(defaults).toHaveBeenLastCalledWith(agent, { fetch: false })
+  await agents.bindModel({ sessionId: agent.id, owner: 'run-b', selection })
+  expect(defaults).toHaveBeenLastCalledWith(agent, undefined)
+})
+
 it('classifies rejected run model controls without replacing the active binding', async () => {
   const { ctx, agents, create } = await harness()
   const { agent } = await create('binding-model-controls')

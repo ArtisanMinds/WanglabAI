@@ -125,6 +125,23 @@ const FOLD_PROPS = {
 }
 
 describe('TrajectoryTable', () => {
+  it.each([
+    { translate: t, request: /Request/, input: 'Input', cached: 'Cached', hidden: 'Cache created' },
+    { translate: tZh, request: /请求/, input: '输入', cached: '缓存读取', hidden: '缓存写入' },
+  ])('hides $hidden in request usage while retaining total input', ({ translate, request, input, cached, hidden }) => {
+    const turns: readonly TrajectoryTurnModel[] = [{ turn: 1, groups: [{ title: 'Step 1', cells: [{
+      index: 1, kind: 'message', text: 'Answer', input: 10, cacheRead: 90, cacheWrite: 100,
+      output: 7, timeSeconds: 1,
+    }] }] }]
+    render(<LocalizedTrajectoryTable turns={turns} {...FOLD_PROPS} renderImages={renderImagesStub}
+      requestNumbers={[{ turn: 1, step: 1, group: 'Step 1', number: 1 }]} t={translate} />)
+    fireEvent.click(screen.getByRole('button', { name: request }))
+    const panel = screen.getByRole('tabpanel')
+    expect(panel.textContent).toContain(`${input}200 toks`)
+    expect(panel.textContent).toContain(`${cached}90 toks`)
+    expect(panel.textContent).not.toContain(hidden)
+  })
+
   it('shows known standalone prompt text without a fabricated tool catalog or request options', () => {
     const turns = deriveTrajectoryLayout({
       nodes: [], partial: null, runningCalls: [],

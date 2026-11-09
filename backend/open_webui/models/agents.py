@@ -3644,11 +3644,13 @@ class AgentsTable:
             def total_for(
                 items: list[AgentUsage],
                 model_totals: Optional[dict[str, Decimal]] = None,
+                tool_totals: Optional[dict[str, dict]] = None,
             ) -> tuple[Optional[Decimal], bool]:
                 total = Decimal(0)
                 settled = False
                 pending = False
                 receipts: dict[str, tuple[Optional[Decimal], bool, str]] = {}
+                tool_receipts: dict[str, tuple[str, Decimal]] = {}
                 for item in items:
                     provider_usage = (
                         item.provider_usage
@@ -3668,6 +3670,9 @@ class AgentsTable:
                         or (receipts[request_id][2] if request_id in receipts else None)
                         or run_models[item.run_id]
                     )
+                    if provider_usage.get('wanglab_web_tool_state') == 'free':
+                        receipts[str(request_id or item.id)] = (Decimal(0), False, model)
+                        continue
                     if (
                         provider_usage.get("new_api_billing_pending") is True
                         or cost.get("new_api_billing_pending") is True
@@ -3684,6 +3689,9 @@ class AgentsTable:
                         receipts.setdefault(request_id, (None, True, model))
                         continue
                     receipts[request_id] = (price, False, model)
+                    if (model in {'deepseek-search', 'deepseek-fetch'}
+                            and isinstance(provider_usage.get('wanglab_web_tool'), dict)):
+                        tool_receipts[request_id] = (model, price)
                 for price, waiting, model in receipts.values():
                     pending = pending or waiting
                     if price is None:
@@ -3692,6 +3700,11 @@ class AgentsTable:
                     settled = True
                     if model_totals is not None:
                         model_totals[model] = model_totals.get(model, Decimal(0)) + price
+                if tool_totals is not None:
+                    for model, price in tool_receipts.values():
+                        entry = tool_totals.setdefault(model, {'successfulRequests': 0, 'totalCost': Decimal(0)})
+                        entry['successfulRequests'] += 1
+                        entry['totalCost'] += price
                 return (total if settled else None), pending
 
             rows_by_run: dict[str, list[AgentUsage]] = {}
@@ -3755,7 +3768,8 @@ class AgentsTable:
                     if usage is not None:
                         turn_usages[str(turn)] = usage
             model_totals: dict[str, Decimal] = {}
-            conversation_cost, conversation_pending = total_for(rows, model_totals)
+            tool_totals: dict[str, dict] = {}
+            conversation_cost, conversation_pending = total_for(rows, model_totals, tool_totals)
             model_costs = {
                 model: _decimal_text(cost)
                 for model, cost in model_totals.items()
@@ -3779,6 +3793,8 @@ class AgentsTable:
                 **({"turnOptions": turn_options} if turn_options else {}),
                 "conversationCost": _decimal_text(conversation_cost or Decimal(0)),
                 **({"modelCosts": model_costs} if model_costs else {}),
+                **({'toolUsage': {model: {**entry, 'totalCost': _decimal_text(entry['totalCost'])}
+                                  for model, entry in tool_totals.items()}} if tool_totals else {}),
                 **({"conversationUsage": conversation_usage} if conversation_usage is not None else {}),
                 "currency": "CNY",
             }

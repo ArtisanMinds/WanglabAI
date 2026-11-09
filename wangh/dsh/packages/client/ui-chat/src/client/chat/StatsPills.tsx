@@ -6,7 +6,7 @@
 
 import { Fragment, memo, useMemo, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
-import { IconDatabaseOutlineRegular, IconGaugeOutlineRegular, IconReceiptOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives'
+import { IconDatabaseOutlineRegular, IconGaugeOutlineRegular, IconReceiptOutlineRegular, Tooltip } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { UseProjection } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { InjectFace, SnapshotSelectorHook } from '@deepseek-ai/dsh-client-ui-slots'
 // Type-only: merges the sessionStats key into SessionProjectionMap for useProjection.
@@ -189,26 +189,29 @@ function PlainPill({ stat, icon, label }: PillContent) {
  * state; useStatDialog closes it on Escape or an outside pointerdown or click,
  * so at most one dialog is open across the dock.
  */
-function DialogPill({ stat, icon, label, ariaLabel, title, titleValue, children }: PillContent & {
+function DialogPill({ stat, icon, label, ariaLabel, title, titleValue, tooltip, children }: PillContent & {
   ariaLabel: string
   title: string
   titleValue?: string
+  tooltip?: string
   children: ReactNode
 }) {
   const { open, setOpen, rootRef, panelRef, pos } = useStatDialog()
   return (
     <span ref={rootRef} className={css.anchor} data-composer-stat={stat}>
-      <button
-        type="button"
-        className={css.pill}
-        aria-haspopup="dialog"
-        aria-expanded={open}
-        aria-label={ariaLabel}
-        onClick={() => { setOpen(!open) }}
-      >
-        {icon}
-        <span className={css.label}>{label}</span>
-      </button>
+      <Tooltip label={tooltip ?? ''} disabled={tooltip === undefined || open} portal side="top">
+        <button
+          type="button"
+          className={css.pill}
+          aria-haspopup="dialog"
+          aria-expanded={open}
+          aria-label={ariaLabel}
+          onClick={() => { setOpen(!open) }}
+        >
+          {icon}
+          <span className={css.label}>{label}</span>
+        </button>
+      </Tooltip>
       {open && createPortal(
         <div
           ref={panelRef}
@@ -310,9 +313,7 @@ export const UsagePill = memo(function UsagePill({ useProjection, useBilling, us
     >
       {/* jscpd:ignore-start -- the session-total bucket rows deliberately mirror
           TurnUsagePanel's per-turn dl: same skin, different data contract (the
-          buckets are always present here; per-turn fields are optional). A
-          session that never wrote cache drops the row, as the per-turn panel
-          drops its absent fields. */}
+          buckets are always present here; per-turn fields are optional). */}
       <dl className={dialogCss.details} data-session-stats-usage>
         {cacheHit !== null && (
           <>
@@ -324,12 +325,6 @@ export const UsagePill = memo(function UsagePill({ useProjection, useBilling, us
         <dd>{exactCount(usage.uncachedInputTokens, t)}</dd>
         <dt>{t('message.turnUsage.cacheRead')}</dt>
         <dd>{exactCount(usage.cacheReadTokens, t)}</dd>
-        {usage.cacheWriteTokens !== 0 && (
-          <>
-            <dt>{t('message.turnUsage.cacheWrite')}</dt>
-            <dd>{exactCount(usage.cacheWriteTokens, t)}</dd>
-          </>
-        )}
         <dt>{t('message.turnUsage.output')}</dt>
         <dd>
           {exactCount(usage.outputTokens, t)}
@@ -351,6 +346,15 @@ export const CostPill = memo(function CostPill({ useBilling, t }: StatPillProps)
   const raw = summary?.conversationCost
   const cost = raw === undefined || Number(raw) < 1e-6 ? null : formatCost(raw)
   if (cost === null) return null
+  const toolCosts = (['deepseek-search', 'deepseek-fetch'] as const).flatMap((tool) => {
+    const usage = summary?.toolUsage?.[tool]
+    if (usage === undefined || usage.successfulRequests === 0) return []
+    const formatted = formatCost(usage.totalCost)
+    return formatted === null ? [] : [{ tool,
+      name: tool === 'deepseek-search' ? 'web_search' : 'web_fetch',
+      value: t('stats.dialog.toolUsage', { count: formatExactTokens(usage.successfulRequests, t), cost: formatted }),
+    }]
+  })
   return (
     <DialogPill
       stat="cost"
@@ -359,10 +363,14 @@ export const CostPill = memo(function CostPill({ useBilling, t }: StatPillProps)
       ariaLabel={cost}
       title={t('stats.dialog.costTitle')}
       titleValue={cost}
+      {...toolCosts.length === 0 ? {} : { tooltip: [
+        `${t('stats.dialog.totalCost')} ${cost}`, ...toolCosts.map(tool => `${tool.name} ${tool.value}`),
+      ].join('\n') }}
     >
       <dl className={dialogCss.details} data-session-stats-cost>
         {Object.entries(summary?.modelCosts ?? {})
           .filter(([, value]) => Number.isFinite(Number(value)) && Number(value) >= 1e-6)
+          .filter(([model]) => (model !== 'deepseek-search' && model !== 'deepseek-fetch') || summary?.toolUsage?.[model] === undefined)
           .map(([model, value]) => {
             const formatted = formatCost(value)
             return formatted === null ? null : (
@@ -372,6 +380,12 @@ export const CostPill = memo(function CostPill({ useBilling, t }: StatPillProps)
               </Fragment>
             )
           })}
+        {toolCosts.map((tool) => (
+          <Fragment key={tool.tool}>
+            <dt>{tool.name}</dt>
+            <dd>{tool.value}</dd>
+          </Fragment>
+        ))}
         <dt>{t('stats.dialog.totalCost')}</dt>
         <dd>{cost}</dd>
       </dl>

@@ -16,9 +16,10 @@
 	import Plus from '$lib/components/icons/Plus.svelte';
 
 	import APIConnection from './Connections/APIConnection.svelte';
+	import WebToolsConnection from './Connections/WebToolsConnection.svelte';
 	import AddConnectionModal from '$lib/components/AddConnectionModal.svelte';
 	import type { ModelConnection, ModelConnectionConfig } from '$lib/utils/model-connections';
-	import { connectionApiType, connectionApiLabel, groupModelConnections, splitModelConnectionGroup } from '$lib/utils/model-connections';
+	import { CONNECTION_API_ORDER, connectionApiType, connectionApiLabel, groupModelConnections, splitModelConnectionGroup } from '$lib/utils/model-connections';
 
 	const i18n = getContext('i18n');
 
@@ -37,7 +38,13 @@
 		...new Set(
 			groupedConnections.map(({ connection }) => connectionApiType(connection.config.api_type))
 		)
-	].map((api) => ({
+	].sort((a, b) => {
+		const rank = (api: string) => {
+			const index = CONNECTION_API_ORDER.indexOf(api);
+			return index < 0 ? CONNECTION_API_ORDER.length : index;
+		};
+		return rank(a) - rank(b);
+	}).map((api) => ({
 		api,
 		connections: groupedConnections.filter(({ connection }) => connectionApiType(connection.config.api_type) === api)
 	}));
@@ -48,6 +55,7 @@
 
 	let showAddAPIConnectionModal = false;
 	let saving = false;
+	let webToolsConnection: WebToolsConnection;
 
 	const updateOpenAIHandler = async (
 		next = {
@@ -70,6 +78,7 @@
 			OPENAI_API_BASE_URLS = urls;
 			OPENAI_API_KEYS = keys;
 			OPENAI_API_CONFIGS = next.configs;
+			void webToolsConnection?.refreshConnections().catch((error) => toast.error(String(error)));
 			toast.success($i18n.t('Connections settings updated'));
 			void getModels()
 				.then((nextModels) => models.set(nextModels))
@@ -164,7 +173,7 @@
 	>
 		{#if ENABLE_OPENAI_API !== null && connectionsConfig !== null}
 			<div class="mb-3.5">
-				<div class=" mt-0.5 mb-2.5 text-base font-medium">{$i18n.t('General')}</div>
+				<div class="text-base font-medium mt-0.5 mb-2.5">{$i18n.t('General')}</div>
 
 				<hr class=" border-gray-100/30 dark:border-gray-850/30 my-2" />
 
@@ -205,9 +214,9 @@
 
 								<div class="flex min-w-0 flex-col gap-4 mt-2">
 									{#each connectionGroups as group (group.api)}
-										<section class="min-w-0" aria-label={$i18n.t(connectionApiLabel(group.api))}>
+										<section class="min-w-0" aria-label={connectionApiLabel(group.api)}>
 											<h3 class="mb-1.5 text-xs font-medium text-gray-500">
-												{$i18n.t(connectionApiLabel(group.api))}
+												{connectionApiLabel(group.api)}
 											</h3>
 											<div class="min-w-0 space-y-1.5">
 												{#each group.connections as { indices, connection } (indices[0])}
@@ -251,6 +260,10 @@
 						)}
 					</div>
 				</div>
+			</div>
+			<div class="mb-3.5">
+				<h3 class="mb-1.5 text-xs font-medium text-gray-500">Web_tool</h3>
+				<WebToolsConnection bind:this={webToolsConnection} />
 			</div>
 		{:else}
 			<div class="flex h-full justify-center">

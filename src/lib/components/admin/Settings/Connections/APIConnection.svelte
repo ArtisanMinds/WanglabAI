@@ -7,6 +7,7 @@
 	import GarbageBin from '$lib/components/icons/GarbageBin.svelte';
 	import ConnectionEditor from '$lib/components/ConnectionEditor.svelte';
 	import ConfirmDialog from '$lib/components/common/ConfirmDialog.svelte';
+	import ConnectionCard from './ConnectionCard.svelte';
 	import { connectionModelDrafts } from '$lib/utils/model-connections';
 	import type { ModelConnection, ModelConnectionConfig } from '$lib/utils/model-connections';
 
@@ -59,10 +60,7 @@
 	}}
 />
 
-<section
-	class="min-w-0 rounded-lg border border-gray-200 p-3 dark:border-gray-800"
-	data-model-connection
->
+<ConnectionCard data-model-connection>
 	<div class="flex min-w-0 items-center gap-2">
 		<button
 			type="button"
@@ -132,4 +130,4 @@
 			/>
 		</div>
 	{/if}
-</section>
+</ConnectionCard>

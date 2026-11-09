@@ -4015,7 +4015,7 @@ export interface Config {
 ## `@deepseek-ai/dsh-tool-web`
 
 - `inject`: `tools` · `web` · `systemPrompt`
-- `source`: [`packages/web/tool-web/src/index.ts:37`](../packages/web/tool-web/src/index.ts)
+- `source`: [`packages/web/tool-web/src/index.ts:39`](../packages/web/tool-web/src/index.ts)
 
 ```ts config-catalog
 /** Plugin config: which web tools to register, search bounds, per-tool budgets, and the fetch output cap. */
@@ -4028,6 +4028,10 @@ export interface Config {
   searchMaxResults?: number
   /** Upper bound on queries accepted by one `web_search` call. */
   searchMaxQueries?: number
+  /** Cap on each model-facing source summary, including the truncation marker. Defaults to 800. */
+  searchSummaryMaxChars?: number
+  /** Cap on complete rendered search output, including notices and URLs. Defaults to 20000. */
+  searchMaxOutputChars?: number
   /** Cooperative timeout budget (ms) for `web_fetch`. Defaults to 30000. */
   fetchTimeoutMs?: number
   /** Cooperative timeout budget (ms) for `web_search`. Defaults to 30000. */
@@ -4266,7 +4270,7 @@ export interface Config {
 
 - `inject`: `web`
 - `refs`: `Volatile` (`@deepseek-ai/cordis`)
-- `source`: [`packages/web/web-search-deepseek/src/index.ts:73`](../packages/web/web-search-deepseek/src/index.ts)
+- `source`: [`packages/web/web-search-deepseek/src/index.ts:76`](../packages/web/web-search-deepseek/src/index.ts)
 
 ```ts config-catalog
 /** Plugin config (all optional — `apply` fills env-var and constant defaults). */
@@ -4285,6 +4289,14 @@ export interface Config {
   maxTokens: Volatile<number>
   /** Maximum `web_search` server-tool uses per request. Defaults to 5. */
   maxUses: Volatile<number>
+  /** Direct Search result count, bounded by the tool's source cap. Defaults to 10. */
+  toolsCount: Volatile<number>
+  /** Maximum direct Search/Fetch JSON response bytes. Defaults to 5000000. */
+  toolsMaxResponseBytes: Volatile<number>
+  /** Maximum direct Fetch Markdown characters. Defaults to 100000. */
+  toolsMaxBodyChars: Volatile<number>
+  /** Include up to 128 characters of the recorded human question in direct Search. Defaults to true. */
+  toolsSendOriginalQuestion: Volatile<boolean>
 }
 ```
 <!-- END GENERATED config-catalog:@deepseek-ai/dsh-web-search-deepseek -->

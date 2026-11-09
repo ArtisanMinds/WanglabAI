@@ -452,7 +452,14 @@ class UiWorkspaceService extends Service implements UiWorkspace {
         if (activation === current) activation = undefined
         if (replacingId === id) setReplacing(undefined)
         const message = error instanceof Error ? error.message : String(error)
-        runtimeState(id, { ready: false, error: message })
+        const workspace = (globalThis as { __WANGH_WORKSPACE__?: { chatId?: string } }).__WANGH_WORKSPACE__
+        const resumable = id === loadedId && workspace?.chatId !== undefined
+          && message.startsWith('session/not-found')
+        runtimeState(id, {
+          ready: false,
+          ...(resumable ? { recoverable: true, chatId: workspace.chatId, workspaceRoot: current.cwd } : {}),
+          error: message,
+        })
         if (requestId !== undefined) publish(DSH_EMBEDDED_REBOUND_MESSAGE, {
           requestId, sessionId: id, workspaceRoot: current.cwd, error: message,
         })

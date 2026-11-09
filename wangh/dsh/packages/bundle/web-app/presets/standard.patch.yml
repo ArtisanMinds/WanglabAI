@@ -148,6 +148,7 @@
                   provider: fork
                   toolName: subagent_fork
                   modelSelectionSettings: true
+                  registerModelDiscovery: false
                   backgroundMode: continuable
                   agentOptions:
                     provider: deepseek-official

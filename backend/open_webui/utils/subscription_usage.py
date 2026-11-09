@@ -495,8 +495,8 @@ def build_suggestions(
     elif active and not exhausted and not early and quota_value is not None:
         add(
             "on_track", "success",
-            "按当前速度，本期额度够用到下次自动更新。",
-            "At the current pace, this period's quota lasts until the next automatic update.",
+            "按当前速度，额度够用到下次自动更新。",
+            "At the current pace, the quota lasts until the next automatic update.",
         )
 
     return items[:MAX_SUGGESTIONS]

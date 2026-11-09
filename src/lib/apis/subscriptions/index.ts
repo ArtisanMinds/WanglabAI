@@ -378,11 +378,13 @@ export const previewSubscriptionEndDate = async (
 	token: string,
 	userId: string,
 	endsOn: string,
-	plan?: string
+	plan?: string,
+	upgradeMode?: 'accumulate' | 'reset'
 ) =>
 	postJSON(`/subscriptions/${userId}/end-date/preview`, token, {
 		ends_on: endsOn,
-		plan: plan || undefined
+		plan: plan || undefined,
+		upgrade_mode: upgradeMode
 	});
 
 export const updateUserResetCardPolicy = async (
@@ -416,3 +418,18 @@ export const getUserSubscriptionUsage = async (token: string, userId: string) =>
 
 export const setUserResetCards = async (token: string, userId: string, count: number) =>
 	postJSON('/subscriptions/' + userId + '/reset-cards/set', token, { count });
+
+export const applySubscriptionAdjustment = async (
+	token: string,
+	userId: string,
+	data: {
+		credit_delta?: number | string;
+		permanent_reset_cards_delta?: number;
+		period_reset_cards_delta?: number;
+		expected_credit?: number | string;
+		expected_permanent_reset_cards?: number;
+		expected_period_reset_cards?: number;
+		request_id: string;
+		note?: string;
+	}
+) => postJSON(`/subscriptions/${userId}/adjustments`, token, data);

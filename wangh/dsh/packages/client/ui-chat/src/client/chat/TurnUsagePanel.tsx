@@ -132,12 +132,6 @@ export function TurnUsagePanel({ usage, options, cost, t }: TurnUsagePanelProps)
                 <dd>{formatExactCount(usage.cacheReadTokens, t)}</dd>
               </>
             )}
-            {usage.cacheWriteTokens !== undefined && (
-              <>
-                <dt>{t('message.turnUsage.cacheWrite')}</dt>
-                <dd>{formatExactCount(usage.cacheWriteTokens, t)}</dd>
-              </>
-            )}
             <dt>{t('message.turnUsage.output')}</dt>
             <dd>
               {formatExactCount(usage.outputTokens, t)}

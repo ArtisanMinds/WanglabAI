@@ -9,6 +9,38 @@ export const formatCredit = (value: unknown, decimals: number = 6): string => {
 	return num.toFixed(decimals).replace(/\.?0+$/, '');
 };
 
+export const creditAdjustmentValues = (
+	before: string,
+	amount: string,
+	mode: 'increase' | 'set'
+): { before: string; after: string; delta: string } | null => {
+	const parse = (value: string) => {
+		const match = /^([+-]?)(\d*)(?:\.(\d*))?(?:e([+-]?\d+))?$/i.exec(value.trim());
+		if (!match || !(match[2] || match[3])) return null;
+		const exponent = Number(match[4] || 0);
+		const fraction = match[3] || '';
+		if (Math.abs(exponent) > 24 || match[2].length + fraction.length > 48) return null;
+		const scale = fraction.length - exponent;
+		const coefficient = BigInt((match[1] === '-' ? '-' : '') + (match[2] || '0') + fraction);
+		return { coefficient: coefficient * 10n ** BigInt(Math.max(0, -scale)), scale: Math.max(0, scale) };
+	};
+	const balance = parse(before);
+	const input = parse(amount);
+	if (!balance || !input || input.coefficient < 0n) return null;
+	const scale = Math.max(balance.scale, input.scale);
+	const oldValue = balance.coefficient * 10n ** BigInt(scale - balance.scale);
+	const inputValue = input.coefficient * 10n ** BigInt(scale - input.scale);
+	const newValue = mode === 'set' ? inputValue : oldValue + inputValue;
+	const delta = newValue - oldValue;
+	if ((newValue < 0n ? -newValue : newValue) >= 1000000000000n * 10n ** BigInt(scale) || delta === 0n || (delta < 0n ? -delta : delta) > 1000000n * 10n ** BigInt(scale)) return null;
+	const format = (value: bigint) => {
+		const digits = (value < 0n ? -value : value).toString().padStart(scale + 1, '0');
+		const decimal = scale ? `${digits.slice(0, -scale)}.${digits.slice(-scale)}`.replace(/\.?0+$/, '') : digits;
+		return (value < 0n ? '-' : '') + decimal;
+	};
+	return { before, after: format(newValue), delta: format(delta) };
+};
+
 export const formatTimeOfDay = (seconds: number): string => {
 	const s = Math.max(0, Math.floor(Number(seconds || 0)));
 	const hh = String(Math.floor(s / 3600) % 24).padStart(2, '0');
@@ -98,6 +130,8 @@ export const subscriptionEventLabel = (action: string, t: (key: string) => strin
 			return t('Subscription expired');
 		case 'balance_reset_manual':
 			return t('Reset Credit');
+		case 'balance_adjusted':
+			return t('Balance adjusted');
 		case 'reset_cards_set':
 			return t('Reset card balance updated');
 		case 'reset_cards_granted':
@@ -117,6 +151,33 @@ export const isZhLang = (lang: string | null | undefined): boolean => {
 	return String(lang || '')
 		.toLowerCase()
 		.startsWith('zh');
+};
+
+export const subscriptionEventDetails = (
+	event: { old?: Record<string, unknown> | null; new?: Record<string, unknown> | null },
+	t: (key: string) => string
+): string[] => {
+	const before = event.old ?? {};
+	const after = event.new ?? {};
+	const details: string[] = [];
+	const fields = [
+		['credit', 'Credit'],
+		['period_reset_cards', 'Period reset cards'],
+		['permanent_reset_cards', 'Subscription reset cards'],
+		['reset_cards_per_period', 'Reset cards per period']
+	];
+	if (!('period_reset_cards' in after) && !('permanent_reset_cards' in after)) {
+		fields.push(['reset_cards', 'Reset Cards']);
+	}
+	for (const [key, label] of fields) {
+		const previous = before[key] ?? after[`${key}_before`];
+		const next = after[key];
+		if (previous == null || next == null || previous === '' || next === '') continue;
+		if (!Number.isFinite(Number(previous)) || !Number.isFinite(Number(next))) continue;
+		if (Number(previous) === Number(next)) continue;
+		details.push(`${t(label)} ${formatCredit(previous)} → ${formatCredit(next)}`);
+	}
+	return details;
 };
 
 export const formatSubscriptionSummaryLine = (
@@ -270,6 +331,8 @@ export const subscriptionEventLabelShort = (
 				return '到期';
 			case 'balance_reset_manual':
 				return '重置积分';
+			case 'balance_adjusted':
+				return '调整余额';
 			case 'reset_cards_set':
 				return '修改重置卡';
 			case 'reset_cards_granted':
@@ -298,6 +361,8 @@ export const subscriptionEventLabelShort = (
 			return 'Expired';
 		case 'balance_reset_manual':
 			return 'Credit reset';
+		case 'balance_adjusted':
+			return 'Balance adjusted';
 		case 'reset_cards_set':
 			return 'Cards updated';
 		case 'reset_cards_granted':

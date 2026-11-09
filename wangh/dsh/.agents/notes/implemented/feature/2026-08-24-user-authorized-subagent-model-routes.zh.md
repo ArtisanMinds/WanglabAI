@@ -16,7 +16,7 @@ Host 自有的 `subagent-model-selection` 设置 section 保存显式 `enabled` 
 
 固定的 `list_subagent_models` schema 不会枚举该策略。调用时，提供方和模型列表是 Session 路由列表与适配器实时公布目录的交集。精确 provider/model 查询先要求授权，再解析适配器自有的模型元数据和全部已公布推理强度。委派执行器还会独立拒绝任何生效 provider/model 路由不在 Session 列表内的显式提供方、模型或强度选择，然后才由 `resolveCallConfig()` 校验适配器可用性与强度支持。完全没有选择字段的调用保留配置或继承路由，因为模型没有作出路由选择。
 
-模型选择不再有无限制的静态模式。默认关闭的 Host 设置是唯一授权来源，启用的 Session 始终携带精确允许列表。主 spawn 工具读取该设置；随附 fork 工具仍不公开路由选择，使继承的对话前缀继续符合提供方侧 KV Cache 复用条件。
+模型选择不再有无限制的静态模式。默认关闭的 Host 设置是唯一授权来源，启用的 Session 始终携带精确允许列表。基础配置中的 fork 工具不公开路由选择，使继承的对话前缀继续符合提供方侧 KV Cache 复用条件。Web standard preset 为 spawn 和 fork 都启用模型选择。spawn 负责注册共享查询工具；fork 设置 `registerModelDiscovery: false`，同时保留自身的模型参数和路由授权检查。查询工具由单个实例注册，避免重复注册导致 Session 创建或恢复失败。替换运行授权时，两种委派定义仍然有效，且查询工具不会重复。
 
 ## Alternatives considered
 

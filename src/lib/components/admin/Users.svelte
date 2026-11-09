@@ -10,6 +10,7 @@
 	import BillingLog from '$lib/components/admin/Users/BillingLog.svelte';
 	import Dashboard from './Analytics/Dashboard.svelte';
 	import ChartBar from '$lib/components/icons/ChartBar.svelte';
+	import ClockRotateRight from '$lib/components/icons/ClockRotateRight.svelte';
 
 	const i18n = getContext('i18n');
 
@@ -158,20 +159,7 @@
 				? ''
 				: ' text-gray-300 dark:text-gray-600 hover:text-gray-700 dark:hover:text-white'}"
 		>
-			<div class=" self-center mr-2">
-				<svg
-					xmlns="http://www.w3.org/2000/svg"
-					viewBox="0 0 16 16"
-					fill="currentColor"
-					class="w-4 h-4"
-				>
-					<path
-						fill-rule="evenodd"
-						d="M2 4a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v1h1a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1h-1v1a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V4zm10 0H4v8h8V4zm2 2h-1v4h1V6zm-3 2a1 1 0 1 1-2 0 1 1 0 0 1 2 0z"
-						clip-rule="evenodd"
-					/>
-				</svg>
-			</div>
+			<div class=" self-center mr-2"><ClockRotateRight className="size-4" strokeWidth="2" /></div>
 			<div class=" self-center">{$i18n.t('Billing Log')}</div>
 		</a>
 	</div>

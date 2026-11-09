@@ -1,4 +1,5 @@
 import logging
+from contextlib import nullcontext
 import time
 from typing import Optional
 
@@ -481,17 +482,18 @@ class ModelsTable:
             log.exception(f"Failed to update the model by id {id}: {e}")
             return None
 
-    def rename_model_groups(self, renames: dict[str, str], db: Optional[Session] = None) -> None:
+    def rename_model_groups(self, renames: dict[str, str], db: Optional[Session] = None, *, commit: bool = True) -> None:
         """Rename display groups in one transaction without changing routing or grants."""
         names = {normalize_model_group(source).casefold(): target for source, target in renames.items()}
-        with get_db_context(db) as db:
+        with (nullcontext(db) if db is not None else get_db_context()) as db:
             for model in db.query(Model).all():
                 meta = model.meta or {}
                 target = names.get(model_group_name({"meta": meta}).casefold())
                 if target is not None:
                     model.meta = {**meta, "tags": [{"name": target}, *(meta.get("tags") or [])[1:]]}
                     model.updated_at = int(time.time())
-            db.commit()
+            if commit:
+                db.commit()
 
     def delete_model_by_id(self, id: str, db: Optional[Session] = None) -> bool:
         try:

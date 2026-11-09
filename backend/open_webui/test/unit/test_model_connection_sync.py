@@ -125,9 +125,8 @@ def test_provider_selection_syncs_group_and_preserves_image_group_and_custom_ico
     engine = create_engine(f"sqlite:///{tmp_path / 'provider-groups.db'}")
     Model.__table__.create(engine)
     before = {"0": {"api_type": "responses", "models": {"grok-4.7": {"catalogProvider": "openai"}}}}
-    after = {"0": {"api_type": "responses", "models": {
-        "grok-4.7": {"catalogProvider": "xai"}, "gpt-image-2.5": {"catalogProvider": "openai"},
-    }}}
+    after = {"0": {"api_type": "responses", "models": {"grok-4.7": {"catalogProvider": "xai"}}},
+             "1": {"api_type": "image", "models": {"gpt-image-2.5": {"catalogProvider": "openai"}}}}
     groups = [{"name": "Openai", "icon_url": "/custom/openai.png"}, {"name": "xAI", "icon_url": "/custom/xai.png"}]
     with Session(engine) as db:
         for model_id in ("grok-4.7", "gpt-image-2.5"):
@@ -146,6 +145,48 @@ def test_provider_selection_syncs_group_and_preserves_image_group_and_custom_ico
         assert sync_connection_model_names(after, after, groups=groups, db=db) == 0
         assert row.meta["tags"] == [{"name": "Research"}]
     assert groups[1]["icon_url"] == "/custom/xai.png"
+    engine.dispose()
+
+
+@pytest.mark.parametrize("api_type", ["openai", "responses", "anthropic", "gemini"])
+@pytest.mark.parametrize("provider,expected", [
+    ("anthropic", "Anthropic"), ("google", "Google"), ("moonshotai", "Moonshot AI"),
+])
+def test_all_chat_formats_default_to_selected_provider(api_type, provider, expected):
+    configs = {"0": {"api_type": api_type, "models": [{"id": "native", "catalogProvider": provider}]}}
+    edited = ModelForm(id="native", name="native", meta={}, params={})
+    prepare_model_connection_name(configs, edited)
+    assert edited.meta.model_dump()["tags"] == [{"name": expected}]
+
+
+@pytest.mark.parametrize("provider", ["", "openai", "google", "xai"])
+def test_image_model_edit_uses_image_group_even_with_custom_name_or_previous_group(provider):
+    configs = {"0": {"api_type": "image", "models": [{"id": "custom-painter", "catalogProvider": provider}]}}
+    edited = ModelForm(id="custom-painter", name="custom-painter", meta={
+        "tags": [{"name": "Google"}, {"name": "Lab"}], "profile_image_url": "/custom.png",
+    }, params={"temperature": 0.4})
+    prepare_model_connection_name(configs, edited)
+    assert edited.meta.model_dump()["tags"] == [{"name": "Image"}, {"name": "Lab"}]
+    assert edited.meta.model_dump()["profile_image_url"] == "/custom.png"
+
+
+def test_connection_format_change_and_provider_clear_update_default_group(monkeypatch, tmp_path):
+    engine, _ = _model_db(tmp_path, monkeypatch, "format-groups.db")
+    chat = {"0": {"api_type": "openai", "models": [{"id": "custom-painter", "catalogProvider": "google"}]}}
+    image = deepcopy(chat)
+    image["0"]["api_type"] = "image"
+    custom = {"0": {"api_type": "openai", "models": [{"id": "custom-painter"}]}}
+    with Session(engine) as db:
+        db.add(_row("custom-painter", meta={"catalogModelId": "custom-painter", "catalogProvider": "google",
+                                           "tags": [{"name": "Google"}, {"name": "Lab"}]}))
+        db.commit()
+        for before, after, expected in [(chat, image, "Image"), (image, chat, "Google"), (chat, custom, "Default")]:
+            sync_connection_model_names(before, after, db=db)
+            row = db.get(Model, "custom-painter")
+            assert row.meta["tags"] == [{"name": expected}, {"name": "Lab"}]
+            assert row.user_id == "owner" and row.is_active is True
+            assert sync_connection_model_names(after, after, db=db) == 0
+        assert "catalogProvider" not in row.meta
     engine.dispose()
 
 

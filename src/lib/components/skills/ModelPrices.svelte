@@ -4,7 +4,7 @@
 	import type { Writable } from 'svelte/store';
 	import { WEBUI_API_BASE_URL } from '$lib/constants';
 	import Spinner from '$lib/components/common/Spinner.svelte';
-	import { ArrowRight, Type } from 'lucide-svelte';
+	import { ArrowRight, Search as SearchIcon, Type } from 'lucide-svelte';
 	import Photo from '$lib/components/icons/Photo.svelte';
 
 	type Rates = { input?: number; output?: number };
@@ -19,6 +19,7 @@
 	};
 	const i18n: Writable<I18n> = getContext('i18n');
 	let items: PriceModel[] = [];
+	let tools: { id: string; name: string; price: { mode: 'request' | 'unavailable'; request?: number } }[] = [];
 	let loading = true;
 	let error = false;
 	let controller: AbortController | undefined;
@@ -48,6 +49,7 @@
 			if (!response.ok) throw new Error('Prices unavailable');
 			const data = await response.json();
 			items = data.items;
+			tools = data.tools ?? [];
 		} catch {
 			if (!request.signal.aborted) error = true;
 		} finally {
@@ -66,7 +68,7 @@
 		</p>{/if}
 	<div class="price-list" aria-busy={loading}>
 		{#if loading && !items.length}<div class="price-empty"><Spinner className="size-5" /></div>
-		{:else if !groups.length && !error}<p class="price-empty">{$i18n.t('No results found')}</p>{/if}
+		{:else if !groups.length && !tools.length && !error}<p class="price-empty">{$i18n.t('No results found')}</p>{/if}
 		{#each groups as group (group.name)}
 			<section>
 				<h3><img src={group.models[0].groupIconUrl} alt="" />{group.name}</h3>
@@ -156,6 +158,24 @@
 				</div>
 			</section>
 		{/each}
+		{#if tools.length}
+			<section>
+				<h3><SearchIcon size={18} strokeWidth={1.5} aria-hidden="true" />{$i18n.t('Search services')}</h3>
+				<div class="table-scroll"><table>
+					<colgroup>
+						<col class="model-column" />
+						<col class="modality-column" />
+						<col class="price-column" />
+					</colgroup>
+					<thead><tr><th scope="col" class="model-heading">{$i18n.t('Tool')}</th><th scope="col" aria-hidden="true"></th><th scope="col" class="numeric">{$i18n.t('Price')}</th></tr></thead>
+					<tbody>{#each tools as tool (tool.id)}
+						<tr><th scope="row">{tool.id === 'deepseek-search' ? 'web_search' : tool.id === 'deepseek-fetch' ? 'web_fetch' : tool.name}</th>
+							<td></td>
+							<td class="numeric">{#if tool.price.mode === 'request'}{amount(tool.price.request)} <span class="price-unit">{$i18n.t('per request')}</span>{:else}<span class="price-note">{$i18n.t('Price unavailable')}</span>{/if}</td></tr>
+					{/each}</tbody>
+				</table></div>
+			</section>
+		{/if}
 	</div>
 </div>
 

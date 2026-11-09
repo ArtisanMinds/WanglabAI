@@ -4,6 +4,7 @@
 	import { toast } from 'svelte-sonner';
 	import { verifyOpenAIConnection } from '$lib/apis/openai';
 	import {
+		CONNECTION_API_ORDER,
 		connectionApiLabel,
 		connectionApiType,
 		connectionModelDrafts,
@@ -155,7 +156,7 @@
 				<input
 					class={inputClass}
 					bind:value={name}
-					placeholder={$i18n.t(connectionApiLabel(apiType))}
+					placeholder={connectionApiLabel(apiType)}
 					autocomplete="off"
 				/>
 			</label>
@@ -216,11 +217,11 @@
 					<label class={fieldClass}>
 						<span>{$i18n.t('API format')}</span>
 						<select class={`${inputClass} dark:bg-gray-900`} bind:value={apiType}>
-							{#each ['openai', 'responses', 'anthropic', 'gemini', 'image'] as api}
-								<option value={api}>{$i18n.t(connectionApiLabel(api))}</option>
+							{#each CONNECTION_API_ORDER as api}
+								<option value={api}>{connectionApiLabel(api)}</option>
 							{/each}
-							{#if !['openai', 'responses', 'anthropic', 'gemini', 'image'].includes(apiType)}
-								<option value={apiType}>{$i18n.t(connectionApiLabel(apiType))}</option>
+							{#if !CONNECTION_API_ORDER.includes(apiType)}
+								<option value={apiType}>{connectionApiLabel(apiType)}</option>
 							{/if}
 						</select>
 					</label>

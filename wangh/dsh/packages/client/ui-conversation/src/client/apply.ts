@@ -598,9 +598,10 @@ export function apply(ctx: Context, config: Config = Config({})): void {
         if (!result.ok) throw new Error(result.error.message)
         return result.value.tools
       },
-      selectTools: async (selected: readonly string[], subagentsEnabled?: boolean) => {
+      selectTools: async (selected, subagentsEnabled, webToolOverrides) => {
         const result = await ctx.remote.session.selectTools({ sessionId: targetSession(sessionId), tools: [...selected],
-          ...(subagentsEnabled === undefined ? {} : { subagentsEnabled }) })
+          ...(subagentsEnabled === undefined ? {} : { subagentsEnabled }),
+          ...(webToolOverrides === undefined ? {} : { webToolOverrides }) })
         if (!result.ok) throw new Error(result.error.message)
         return result.value.tools
       },

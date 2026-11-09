@@ -23,6 +23,9 @@ from open_webui.models.users import UserModel
 from open_webui.utils.provider_models import build_connection_model_entries
 from open_webui.utils.image_generation import image_model_family
 from open_webui.utils.model_presentation import with_default_model_group
+from open_webui.utils.model_capabilities import (
+    is_web_tool_model, model_web_tool_defaults, with_default_web_fetch,
+)
 
 logging.basicConfig(stream=sys.stdout, level=GLOBAL_LOG_LEVEL)
 log = logging.getLogger(__name__)
@@ -47,8 +50,8 @@ async def get_all_base_models(
         {"tags": model.get("tags") or [], **(model.get("meta") or {})},
         model_id=model.get("catalogModelId") or model["id"],
         provider=model.get("catalogProvider") or model.get("provider_family") or "",
-        groups=groups,
-    )} for model in models]
+        groups=groups, api_type=model.get("api_type"),
+    )} for model in models if not is_web_tool_model(model)]
 
 
 async def get_all_models(request, refresh: bool = False, user: UserModel = None):
@@ -315,6 +318,7 @@ async def get_all_models(request, refresh: bool = False, user: UserModel = None)
             meta, model_id=model.get("catalogModelId") or meta.get("catalogModelId") or model["id"],
             provider=model.get("catalogProvider") or model.get("provider_family") or meta.get("catalogProvider") or "",
             groups=getattr(config, "MODEL_GROUPS", ()) or (),
+            api_type=model.get("api_type"),
         )
 
     # Apply global model defaults to all models
@@ -339,6 +343,13 @@ async def get_all_models(request, refresh: bool = False, user: UserModel = None)
                     meta["capabilities"] = {**value, **existing}
                 elif meta.get(key) is None:
                     meta[key] = copy.deepcopy(value)
+
+    models = [model for model in models if not is_web_tool_model(model)]
+    for model in models:
+        info = model.setdefault("info", {})
+        info["meta"] = with_default_web_fetch(
+            info.get("meta"), enabled=model_web_tool_defaults(model)["fetch"],
+        )
 
     log.debug(f"get_all_models() returned {len(models)} models")
 

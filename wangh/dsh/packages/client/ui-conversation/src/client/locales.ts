@@ -30,7 +30,7 @@ export const zh = {
   'capabilities.group.image': '生图',
   'capabilities.group.image.hint': '调用生图模型生成或编辑图片',
   'capabilities.group.search.hint': '搜索当前网络信息并返回可引用来源',
-  'capabilities.group.fetch': '网页抓取',
+  'capabilities.group.fetch': '抓取',
   'capabilities.group.fetch.hint': '读取指定网页的正文内容',
   'capabilities.group.code': '代码',
   'capabilities.group.code.hint': '创建、修改并分析工作区代码',

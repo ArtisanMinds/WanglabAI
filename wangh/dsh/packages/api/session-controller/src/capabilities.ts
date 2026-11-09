@@ -9,15 +9,15 @@ import type { ProjectionDefinition } from '@deepseek-ai/dsh-session-projection'
 import { RemoteError } from '@deepseek-ai/dsh-typert-protocol'
 import { z } from 'zod'
 import { IMAGE_GENERATION_SKILL } from './image-tool.ts'
-import type { SessionToolChoice, SessionSelectToolsRequest } from './types.ts'
+import type { SessionToolChoice, SessionSelectToolsRequest, SessionBindModelRequest } from './types.ts'
 
-const CORE = new Set(['bash', 'pwsh', 'read', 'read_image', 'write', 'edit', 'str_replace_editor', 'glob', 'grep', 'web_fetch'])
-const WORK = new Set(['skill', 'web_search', 'lsp', 'todo_write', 'get_goal', 'update_goal', 'job_output', 'job_list', 'job_kill', 'interrupt_agent', 'list_agents', 'ask_user_question', 'exit_plan_mode'])
+const CORE = new Set(['bash', 'pwsh', 'read', 'read_image', 'write', 'edit', 'str_replace_editor', 'glob', 'grep'])
+const WORK = new Set(['skill', 'web_search', 'web_fetch', 'lsp', 'todo_write', 'get_goal', 'update_goal', 'job_output', 'job_list', 'job_kill', 'interrupt_agent', 'list_agents', 'ask_user_question', 'exit_plan_mode'])
 const DELEGATION = new Set(['subagent', 'subagent_fork', 'list_subagent_models', 'send_message', 'workflow', 'ralph'])
 const WORKFLOW = new Set(['workflow', 'ralph'])
 
 function selectable(name: string, preset: string | undefined): boolean {
-  return preset !== 'minimal' || CORE.has(name) || name === 'web_search' || name === 'generate_image'
+  return preset !== 'minimal' || CORE.has(name) || name === 'web_search' || name === 'web_fetch' || name === 'generate_image'
 }
 function required(name: string, preset: string | undefined): boolean {
   return (preset === 'minimal' || preset === 'standard') && (CORE.has(name) || preset === 'standard' && WORK.has(name))
@@ -29,22 +29,32 @@ function enabledByDefault(name: string, preset: string | undefined): boolean {
 type ToolSelection = SessionEventMap['tool/selection'] | null
 type SkillSelection = SessionEventMap['skill/selection'] | null
 
+function selectedTool(name: string, preset: string | undefined, selection: ToolSelection | undefined,
+  defaults: SessionBindModelRequest['webToolDefaults']): boolean {
+  // Older complete selections predate the Fetch switch and cannot express Fetch consent.
+  if (name === 'web_fetch') return selection?.webToolOverrides?.fetch ?? defaults?.fetch ?? true
+  if (selection?.source === 'user') return selection.tools.includes(name)
+  if (name === 'web_search' && defaults?.search !== undefined) return defaults.search
+  return selection === null || selection === undefined ? enabledByDefault(name, preset) : selection.tools.includes(name)
+}
+
 declare module '@deepseek-ai/dsh-session-projection/types' {
   interface SessionProjectionStateMap {
-    enabledTools: ToolSelection
     enabledSkills: SkillSelection
   }
   interface SessionProjectionMap {
-    enabledTools: ToolSelection
     enabledSkills: SkillSelection
   }
 }
 
 const toolSelectionSchema = z.object({
   tools: z.array(z.string()), source: z.literal('user').optional(), subagentsEnabled: z.boolean().optional(),
-}).strict().transform(({ tools, source, subagentsEnabled }) => ({
+  webToolOverrides: z.object({ fetch: z.boolean().optional() }).strict()
+    .transform(({ fetch }) => fetch === undefined ? {} : { fetch }).optional(),
+}).strict().transform(({ tools, source, subagentsEnabled, webToolOverrides }) => ({
   tools, ...source === undefined ? {} : { source },
   ...subagentsEnabled === undefined ? {} : { subagentsEnabled },
+  ...webToolOverrides === undefined ? {} : { webToolOverrides },
 })).nullable()
 const skillSelectionSchema = z.object({ skills: z.array(z.string()), source: z.literal('user').optional() })
   .strict().transform(({ skills, source }) => ({ skills, ...source === undefined ? {} : { source } })).nullable()
@@ -55,6 +65,7 @@ export class SessionCapabilities {
   private readonly toolRestrictions = new WeakMap<Agent, () => void>()
   private readonly skillRestrictions = new WeakMap<Agent, () => void>()
   private readonly imageSkillDenials = new WeakMap<Agent, () => void>()
+  private readonly webToolDefaults = new WeakMap<Agent, SessionBindModelRequest['webToolDefaults']>()
 
   /** @param ctx - official Session Controller context. */
   constructor(private readonly ctx: Context) {
@@ -93,6 +104,16 @@ export class SessionCapabilities {
   }
 
   /**
+   * Apply one admitted model's defaults without replacing an explicit user selection.
+   * @param agent - Agent whose run owns the model binding.
+   * @param defaults - optional search/fetch defaults; omitted Fetch defaults to enabled.
+   */
+  setWebToolDefaults(agent: Agent, defaults: SessionBindModelRequest['webToolDefaults']): void {
+    this.webToolDefaults.set(agent, defaults)
+    this.restore(agent, this.ctx.sessionProjections.stateOf(agent.session, 'agentPreset') ?? undefined)
+  }
+
+  /**
    * Restore choices after initial composition or a committed idle preset change.
    * @param agent - official Agent whose capability scope has been composed.
    * @param preset - composed preset identity.
@@ -115,10 +136,8 @@ export class SessionCapabilities {
       if (selection !== null && selection !== undefined) throw new Error('Session tool selection has no tool registry')
     } else {
       const catalog = tools.selectableSchemas(agent).filter(tool => selectable(tool.name, preset))
-      const requested = selection === null || selection === undefined
-        ? new Set(catalog.filter(tool => enabledByDefault(tool.name, preset)).map(tool => tool.name))
-        : new Set(selection.tools)
-      const selected = catalog.filter(tool => requested.has(tool.name) || required(tool.name, preset)).map(tool => tool.name)
+      const selected = catalog.filter(tool => required(tool.name, preset)
+        || selectedTool(tool.name, preset, selection, this.webToolDefaults.get(agent))).map(tool => tool.name)
       this.replaceTools(agent, selected, false)
     }
     const skills = this.skillRegistry(agent)
@@ -138,11 +157,10 @@ export class SessionCapabilities {
   listTools(agent: Agent): SessionToolChoice[] {
     const preset = this.ctx.sessionProjections.stateOf(agent.session, 'agentPreset') ?? undefined
     const selection = this.ctx.sessionProjections.stateOf(agent.session, 'enabledTools')
-    const enabled = selection === null || selection === undefined ? undefined : new Set(selection.tools)
     return (agent.ctx.get('tools')?.selectableSchemas(agent) ?? [])
       .filter(tool => selectable(tool.name, preset)).map(tool => ({
         name: tool.name, description: tool.description,
-        enabled: required(tool.name, preset) || (enabled?.has(tool.name) ?? enabledByDefault(tool.name, preset)),
+        enabled: required(tool.name, preset) || selectedTool(tool.name, preset, selection, this.webToolDefaults.get(agent)),
         required: required(tool.name, preset),
         ...DELEGATION.has(tool.name) ? { group: WORKFLOW.has(tool.name) ? 'workflow' as const : 'subagents' as const } : {},
       })).sort((left, right) => left.name.localeCompare(right.name))
@@ -164,9 +182,11 @@ export class SessionCapabilities {
       const requested = new Set(request.tools)
       const previous = this.ctx.sessionProjections.stateOf(agent.session, 'enabledTools')
       const consent = request.subagentsEnabled ?? previous?.tools.some(name => DELEGATION.has(name)) ?? false
-      const selected = catalog.filter(tool => (tool.required || requested.has(tool.name))
+      const webToolOverrides = { ...previous?.webToolOverrides, ...request.webToolOverrides }
+      const fetchEnabled = webToolOverrides.fetch ?? this.webToolDefaults.get(agent)?.fetch ?? true
+      const selected = catalog.filter(tool => (tool.required || (tool.name === 'web_fetch' ? fetchEnabled : requested.has(tool.name)))
         && (!DELEGATION.has(tool.name) || consent)).map(tool => tool.name)
-      this.replaceTools(agent, selected, true)
+      this.replaceTools(agent, selected, true, webToolOverrides)
       this.syncImageSkill(agent)
       await this.ctx.sessions.flush(agent.session)
       return selected
@@ -193,13 +213,15 @@ export class SessionCapabilities {
     })
   }
 
-  private replaceTools(agent: Agent, selected: string[], record: boolean): void {
+  private replaceTools(agent: Agent, selected: string[], record: boolean,
+    webToolOverrides?: SessionSelectToolsRequest['webToolOverrides']): void {
     const tools = agent.ctx.get('tools')
     if (tools === undefined) throw new Error('Session has no tools registry')
     const dispose = tools.select(selected)
     try {
       if (record) agent.session.append('tool/selection', {
         tools: selected, source: 'user', subagentsEnabled: selected.some(name => DELEGATION.has(name)),
+        ...webToolOverrides?.fetch === undefined ? {} : { webToolOverrides },
       })
     } catch (error) { dispose(); throw error }
     this.toolRestrictions.get(agent)?.()

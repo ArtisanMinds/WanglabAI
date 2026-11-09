@@ -2,9 +2,11 @@ import { describe, expect, it } from 'vitest';
 
 import {
 	PERMANENT_END_DATE,
+	creditAdjustmentValues,
 	daysUntil,
 	formatResetTime,
 	resetCardBlockReason,
+	subscriptionEventDetails,
 	subscriptionEventLabel,
 	subscriptionEventLabelShort,
 	usageDailySeries,
@@ -35,6 +37,9 @@ describe('reset card event labels', () => {
 		const t = (key: string) => `t:${key}`;
 		expect(subscriptionEventLabel('reset_card_used', t)).toBe('t:Reset card used');
 		expect(subscriptionEventLabel('reset_cards_granted', t)).toBe('t:Reset cards granted');
+		expect(subscriptionEventLabel('balance_adjusted', t)).toBe('t:Balance adjusted');
+		expect(subscriptionEventLabelShort('balance_adjusted', 'zh-CN')).toBe('调整余额');
+		expect(subscriptionEventLabelShort('balance_adjusted', 'en-US')).toBe('Balance adjusted');
 		expect(subscriptionEventLabelShort('reset_card_used', 'zh-CN')).toBe('使用重置卡');
 		expect(subscriptionEventLabelShort('reset_cards_granted', 'zh-CN')).toBe('增加重置卡');
 		expect(subscriptionEventLabelShort('end_date_set', 'zh-CN')).toBe('设定到期日');
@@ -42,6 +47,25 @@ describe('reset card event labels', () => {
 		expect(subscriptionEventLabelShort('reset_cards_policy_updated', 'en-US')).toBe(
 			'Cards per period'
 		);
+	});
+});
+
+describe('subscription event amounts', () => {
+	const t = (key: string) => key;
+	it('shows actual wallet changes without duplicated totals or unrelated audit metadata', () => {
+		expect(subscriptionEventDetails({
+			old: { credit: '12.5000', reset_cards: 4, period_reset_cards: 2, permanent_reset_cards: 2 },
+			new: { credit: '20.5000', reset_cards: 5, period_reset_cards: 2, permanent_reset_cards: 3,
+				request_id: 'internal-operation', permanent_reset_cards_delta: 1 }
+		}, t)).toEqual(['Credit 12.5 → 20.5', 'Subscription reset cards 2 → 3']);
+	});
+	it('supports legacy periodic logs and one-off subscription grants', () => {
+		expect(subscriptionEventDetails({ old: { reset_cards: 0 }, new: { reset_cards: 2 } }, t))
+			.toEqual(['Reset Cards 0 → 2']);
+		expect(subscriptionEventDetails({ new: { permanent_reset_cards_before: 1, permanent_reset_cards: 3 } }, t))
+			.toEqual(['Subscription reset cards 1 → 3']);
+		expect(subscriptionEventDetails({ old: { credit: null }, new: { credit: 'bad' } }, t)).toEqual([]);
+		expect(subscriptionEventDetails({}, t)).toEqual([]);
 	});
 });
 
@@ -83,5 +107,26 @@ describe('card expiry and end date helpers', () => {
 		expect(daysUntil(1790892000, 1790892000 - 16.5 * 86400)).toBe(17);
 		expect(daysUntil(1790892000, 1790892000 + 1)).toBe(0);
 		expect(PERMANENT_END_DATE).toBe('2099-12-31');
+	});
+});
+
+
+describe('exact credit adjustment values', () => {
+	it.each([
+		['0.3', '0.1', 'set', '0.1', '-0.2'],
+		['0.100000000001', '0.200000000002', 'increase', '0.300000000003', '0.200000000002'],
+		['241.16689109123456789', '1', 'increase', '242.16689109123456789', '1'],
+		['10', '0', 'set', '0', '-10'],
+		['0.1', '1e-12', 'increase', '0.100000000001', '0.000000000001'],
+		['-5', '1', 'increase', '-4', '1'],
+		['999999999.999999999999', '999999999.999999999998', 'set', '999999999.999999999998', '-0.000000000001']
+	] as const)('calculates %s %s %s exactly', (before, amount, mode, after, delta) => {
+		expect(creditAdjustmentValues(before, amount, mode)).toEqual({before, after, delta});
+	});
+	it.each(['', '-', 'NaN', 'Infinity', '-1', '1e99', '1000001'])('rejects invalid amount %s', amount => {
+		expect(creditAdjustmentValues('0', amount, 'increase')).toBeNull();
+	});
+	it('skips a set request when the target already matches the balance', () => {
+		expect(creditAdjustmentValues('1.00', '1', 'set')).toBeNull();
 	});
 });

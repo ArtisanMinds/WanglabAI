@@ -1,5 +1,5 @@
 ---
-description: "The DeepSeek-backed search provider for ctx.web: how deployments mount native DeepSeek web search through the Anthropic-compatible Messages API, with per-search credential resolution."
+description: "DeepSeek web retrieval for ctx.web: run-authorized Search/Fetch APIs in WangH and native DeepSeek search with per-operation credential resolution."
 kind: "package-reference"
 ---
 
@@ -9,7 +9,7 @@ English | [中文](README.zh.md)
 
 ## Summary
 
-With `dsh-web-search-deepseek`, the harness searches the web through DeepSeek's native search using the DeepSeek account sign-in or an existing `DEEPSEEK_API_KEY`. Choose it when a deployment wants DeepSeek native search and accepts that one search costs a full model turn in latency and tokens, because DeepSeek exposes no dedicated search endpoint. Results come from the structured search blocks DeepSeek returns, never from scraping text out of a reply. A missing credential fails the call with a structured error; a response without a search-result block fails loudly rather than degrading. The model-facing `web_search` tool lives in `dsh-tool-web`.
+With `dsh-web-search-deepseek`, WangH agents can use dedicated Search and Fetch APIs authorized for their run, independently of the conversation model. The same package supports native DeepSeek search through account sign-in or `DEEPSEEK_API_KEY`; that path costs a model turn. Results come from structured retrieval data rather than URLs scraped from model prose. A failed request returns a structured error without retries or another provider call. The model-facing tools live in `dsh-tool-web`.
 
 ## Table of Contents
 
@@ -27,7 +27,9 @@ With `dsh-web-search-deepseek`, the harness searches the web through DeepSeek's 
 
 Mount the provider in a composition that already loads the web service; it registers as the `deepseek-official` search provider, so `ctx.web.search()` resolves it automatically when it is the only usable search backend — or pin it with `searchProvider: deepseek-official`.
 
-WangH compositions pin `searchProvider: model-hosted`. This additional provider captures the initiating `wanglab-run-*` route, resolves its deterministic `WANGLAB_SEARCH_` credential, and sends the current model's native search request through `$AGENT_HARNESS_GATEWAY_URL/api/v1/wanglab/agents/relay/runs/<run-id>`. The relay verifies the signed credential and bills the run; `web/hosted-search-request` records the secret-free attempted request. Missing credentials or unsupported model routes fail explicitly and never fall back to the official DeepSeek key or another model. Official DeepSeek configuration remains independent.
+WangH compositions pin both operations to `model-hosted`. This provider captures the initiating `wanglab-run-*` route and resolves its deterministic `WANGLAB_SEARCH_` run credential. A signed `web_tools` claim independently authorizes `search` and `fetch`; authorized operations POST to `$AGENT_HARNESS_GATEWAY_URL/api/v1/wanglab/agents/relay/runs/<run-id>/v1/tools/<operation>` without a model field or a chat-model key. The relay verifies authorization and owns billing. Dedicated retrieval works with any conversation model.
+
+Selection happens before dispatch. Without a `search` capability, search retains the current model's native route and its secret-free `web/hosted-search-request` event. Without a `fetch` capability, fetch selects the registered `http` provider explicitly. An API or transport failure never triggers fallback, a retry, or a second billed request. Official DeepSeek configuration remains independent.
 
 Flash child routes keep the `-flash` suffix in their separate credential reference, while the relay URL identifies the existing parent run. Their signed `search_child_model_id` claim names the authorized public model; the relay verifies that authorization for every call. Parent and child search credentials cannot replace one another.
 
@@ -56,6 +58,10 @@ Load the web service and the provider; the key resolves from `ctx.credentials` w
 | `apiVersion` | `2023-06-01` | `anthropic-version` header value |
 | `maxTokens` | `4096` | Positive-integer upper bound on generated tokens for the Messages request |
 | `maxUses` | `5` | Positive-integer maximum `web_search` server-tool uses per request |
+| `toolsCount` | `10` | Dedicated Search count, from 1 to 50; the consumer's smaller cap wins |
+| `toolsMaxResponseBytes` | `5000000` | Complete dedicated retrieval JSON response byte cap |
+| `toolsMaxBodyChars` | `100000` | Dedicated Fetch Markdown character cap |
+| `toolsSendOriginalQuestion` | `true` | Send the latest recorded human question as `ori_question`, bounded to 128 Unicode characters |
 
 The generated [configuration catalog](../../../docs/config-catalog.md#deepseek-aidsh-web-search-deepseek) lists every accepted field. Each search captures options from the live Config references.
 
@@ -66,7 +72,9 @@ A search authenticates with the DeepSeek account when the latest `request/contex
 
 ### What a search returns
 
-`content` is always omitted: DeepSeek's provider prose is not trusted as an answer. `sources[]` comes from `web_search_result` items inside `web_search_tool_result` blocks — `url` and `title` directly, and `publishedAt` from `page_age` — with snippets joined from URL-keyed `cited_text` entries where an excerpt exists. Results are deduplicated by URL, and because DeepSeek exposes no result-count knob, the service enforces `maxResults` by truncating and flagging.
+Dedicated Search preserves service order, maps `date`, `summary`, `rerank_score`, and `authority` to normalized optional source metadata, and performs no additional reranking. It requests `need_content: false`, accepts queries of 1–128 Unicode characters, and returns no generated answer. Dedicated Fetch returns bounded Markdown as text at the requested URL; its `statusCode: 200` denotes successful retrieval by the API, not an observed status from the target website.
+
+On the official native path, `content` is always omitted: DeepSeek's provider prose is not trusted as an answer. `sources[]` comes from `web_search_result` items inside `web_search_tool_result` blocks — `url` and `title` directly, and `publishedAt` from `page_age` — with snippets joined from URL-keyed `cited_text` entries where an excerpt exists. Results are deduplicated by URL, and because DeepSeek exposes no result-count knob, the service enforces `maxResults` by truncating and flagging.
 
 ### Request logging
 
@@ -100,6 +108,7 @@ The provider is built on two commitments:
 | [`src/index.ts`](src/index.ts) | Config schema and per-search option capture |
 | [`src/provider.ts`](src/provider.ts) | The `DeepSeekSearchProvider`: Messages request dispatch, block parsing, citation joining, credential resolution |
 | [`src/hosted-provider.ts`](src/hosted-provider.ts) | Route-bound WangH native search dispatch and structured response mapping |
+| [`src/hosted-tools.ts`](src/hosted-tools.ts) | Run-authorized dedicated Search/Fetch dispatch, bounded response reading, and source mapping |
 | [`src/types.ts`](src/types.ts) | Anthropic wire types for the search response |
 
 ### Request flow
@@ -135,7 +144,7 @@ A separate DeepSeek model receives exactly `Perform a web search for the query: 
 
 #### Token effect
 
-Separate provider input and output tokens are incurred for each search; `maxTokens` caps generated output and `maxUses` caps native search uses.
+Native search incurs separate provider input and output tokens; `maxTokens` caps generated output and `maxUses` caps native search uses. Dedicated retrieval sends no auxiliary model-generation request; its response still enters the conversation through the tool result.
 
 #### KV Cache effect
 
@@ -162,9 +171,9 @@ Append-only; newly visible content follows the reusable request prefix and does 
 
 These limits define when the provider is expensive or incomplete. They are current package constraints.
 
-- **One search costs a full Messages model turn** — latency plus generated tokens, with up to `maxUses` server-side searches; DeepSeek exposes no dedicated retrieval endpoint.
+- **Native search costs a full model turn** — the official Messages path incurs latency plus generated tokens, with up to `maxUses` server-side searches. Dedicated retrieval requires the corresponding signed run capability and configured gateway support.
 - **Dynamic credential availability resolves inside the operation** — the synchronous availability check can establish that a resolver exists but cannot query an asynchronous credential store, so a selected keyless provider fails the search with `WEB_PROVIDER_CREDENTIAL_MISSING`; the stable `web_search` schema stays registered.
-- **Over-returned sources still cost tokens** — with no result-count knob on the wire, `maxResults` is enforced only post-hoc by service truncation.
+- **Native over-returned sources still cost tokens** — the official native path has no result-count knob, so `maxResults` applies after generation. Dedicated Search applies the smaller request count before dispatch.
 - **Uncited results carry no `snippet`** — a source gains one only when a text-block citation (`cited_text`) matches its URL.
 
 <a id="dev-note"></a>
@@ -175,8 +184,8 @@ These limits define when the provider is expensive or incomplete. They are curre
 
 This Dev Note is working context for maintainers: open questions and undecided directions. It is explicitly non-authoritative — shipped behavior, limits, and rationale live in the sections above and the linked Agent Notes.
 
-#### Future: dedicated retrieval endpoint
+#### Deployment verification
 
-A native DeepSeek search endpoint that avoids the full model turn would remove the dominant cost; until DeepSeek exposes one, this provider stays a Messages-call adapter.
+Focused tests exercise dedicated retrieval through local HTTP fixtures and real Loader compositions. Live retrieval quality, gateway billing evidence, and deployment rate limits require deployment verification; these tests do not call a paid upstream API.
 
 </details>

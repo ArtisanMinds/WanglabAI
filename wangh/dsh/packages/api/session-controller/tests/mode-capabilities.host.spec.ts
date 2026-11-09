@@ -1,4 +1,4 @@
-import { createUserMessage } from '@deepseek-ai/dsh-llm'
+import { createUserMessage, ToolCallId } from '@deepseek-ai/dsh-llm'
 import { renderPrompt } from '@deepseek-ai/dsh-system-prompt'
 import { expect, it, onTestFinished } from 'vitest'
 import PlanMode from '../../../plan/plan-mode/src/index.ts'
@@ -46,4 +46,85 @@ it('rebinds idle Chat/Work tools without treating injected context as queued use
   expect(ctx.sessionProjections.stateOf(agent.session, 'agentPreset')).toBe('standard')
   expect(ctx.tools.schemas(agent).map(tool => tool.name)).toContain('subagent')
   expect(() => capabilities.selectTools(agent, { sessionId: agent.id, tools: [] })).toThrow('Finish queued messages')
+})
+
+it('keeps Fetch independently selectable and blocks disabled execution in Chat', async () => {
+  const preset = 'minimal'
+  const ctx = await harness()
+  onTestFinished(() => ctx.fiber.dispose())
+  await declare(ctx, { id: preset, plugins: ['read', 'web_search', 'web_fetch'].map(tool => ({ name: plugin('contribute'), config: { tool } })) })
+  const capabilities = new SessionCapabilities(ctx)
+  const agent = await agentOn(ctx, `fetch-${preset}`, preset)
+  agent.session.append('agent-preset/selected', { agentPreset: preset })
+  expect(capabilities.listTools(agent).find(tool => tool.name === 'web_fetch')).toMatchObject({ enabled: true, required: false })
+  const execute = () => ctx.tools.execute({ agent, signal: new AbortController().signal,
+    callId: ToolCallId('fetch-call'), name: 'web_fetch', arguments: {} })
+  expect((await execute()).value).toBe('web_fetch')
+  await capabilities.selectTools(agent, { sessionId: agent.id, tools: ['web_search'], webToolOverrides: { fetch: false } })
+  expect(capabilities.listTools(agent).find(tool => tool.name === 'web_fetch')?.enabled).toBe(false)
+  expect(ctx.tools.schemas(agent).map(tool => tool.name)).not.toContain('web_fetch')
+  expect((await execute()).isError).toBe(true)
+  capabilities.setWebToolDefaults(agent, { fetch: true })
+  capabilities.restore(agent, preset)
+  expect(capabilities.listTools(agent).find(tool => tool.name === 'web_fetch')?.enabled).toBe(false)
+  await capabilities.selectTools(agent, { sessionId: agent.id, tools: ['web_fetch'], webToolOverrides: { fetch: true } })
+  expect((await execute()).value).toBe('web_fetch')
+  expect(ctx.tools.schemas(agent).map(tool => tool.name)).not.toContain('web_search')
+})
+
+it('requires Fetch in Work without replacing the saved Chat choice across mode changes', async () => {
+  const ctx = await harness()
+  onTestFinished(() => ctx.fiber.dispose())
+  ctx.agentPresets.config.allowIdleSelection = true
+  for (const id of ['minimal', 'standard']) await declare(ctx, { id,
+    plugins: ['read', 'web_search', 'web_fetch'].map(tool => ({ name: plugin('contribute'), config: { tool } })) })
+  const capabilities = new SessionCapabilities(ctx)
+  const agent = await agentOn(ctx, 'work-required-fetch', 'minimal')
+  agent.session.append('agent-preset/selected', { agentPreset: 'minimal' })
+  const execute = () => ctx.tools.execute({ agent, signal: new AbortController().signal,
+    callId: ToolCallId('mode-fetch-call'), name: 'web_fetch', arguments: {} })
+  capabilities.setWebToolDefaults(agent, { fetch: false })
+  await capabilities.selectTools(agent, { sessionId: agent.id, tools: [], webToolOverrides: { fetch: false } })
+  expect((await execute()).isError).toBe(true)
+  await ctx.agentPresets.select(agent, 'standard')
+  expect(capabilities.listTools(agent).find(tool => tool.name === 'web_fetch')).toMatchObject({ enabled: true, required: true })
+  expect((await ctx.systemPrompt.assemble({ agent, scope: agent })).tools.map(tool => tool.name)).toContain('web_fetch')
+  expect((await execute()).value).toBe('web_fetch')
+  await capabilities.selectTools(agent, { sessionId: agent.id, tools: [] })
+  expect(ctx.sessionProjections.stateOf(agent.session, 'enabledTools')?.webToolOverrides).toEqual({ fetch: false })
+  capabilities.setWebToolDefaults(agent, { fetch: false })
+  expect((await execute()).value).toBe('web_fetch')
+  await ctx.agentPresets.select(agent, 'minimal')
+  expect(capabilities.listTools(agent).find(tool => tool.name === 'web_fetch')).toMatchObject({ enabled: false, required: false })
+  expect((await ctx.systemPrompt.assemble({ agent, scope: agent })).tools.map(tool => tool.name)).not.toContain('web_fetch')
+  expect((await execute()).isError).toBe(true)
+})
+
+it.each([undefined, 'user'] as const)('restores legacy Fetch defaults for source %s and persists only an explicit switch', async (source) => {
+  const ctx = await harness()
+  onTestFinished(() => ctx.fiber.dispose())
+  await declare(ctx, { id: 'minimal', plugins: ['read', 'web_search', 'web_fetch'].map(tool => ({ name: plugin('contribute'), config: { tool } })) })
+  const capabilities = new SessionCapabilities(ctx)
+  const agent = await agentOn(ctx, 'fetch-model-defaults', 'minimal')
+  agent.session.append('agent-preset/selected', { agentPreset: 'minimal' })
+  agent.session.append('tool/selection', { tools: ['read'], ...source === undefined ? {} : { source } })
+  capabilities.setWebToolDefaults(agent, undefined)
+  expect(ctx.tools.schemas(agent).map(tool => tool.name)).toContain('web_fetch')
+  capabilities.setWebToolDefaults(agent, { fetch: false })
+  expect(ctx.tools.schemas(agent).map(tool => tool.name)).toEqual(['read'])
+  await capabilities.selectTools(agent, { sessionId: agent.id, tools: ['web_fetch'], webToolOverrides: { fetch: true } })
+  capabilities.setWebToolDefaults(agent, { fetch: false, search: true })
+  expect(ctx.tools.schemas(agent).map(tool => tool.name)).toEqual(['read', 'web_fetch'])
+  await capabilities.selectTools(agent, { sessionId: agent.id, tools: [], webToolOverrides: { fetch: false } })
+  capabilities.setWebToolDefaults(agent, { fetch: true })
+  expect(ctx.tools.schemas(agent).map(tool => tool.name)).toEqual(['read'])
+  await capabilities.selectTools(agent, { sessionId: agent.id, tools: ['web_search', 'web_fetch'] })
+  expect(ctx.tools.schemas(agent).map(tool => tool.name)).toEqual(['read', 'web_search'])
+  const saved = ctx.sessionProjections.stateOf(agent.session, 'enabledTools')!
+  expect(saved.webToolOverrides).toEqual({ fetch: false })
+  const resumed = await agentOn(ctx, `resumed-fetch-${source}`, 'minimal')
+  resumed.session.append('agent-preset/selected', { agentPreset: 'minimal' })
+  resumed.session.append('tool/selection', saved)
+  capabilities.setWebToolDefaults(resumed, undefined)
+  expect(ctx.tools.schemas(resumed).map(tool => tool.name)).toEqual(['read', 'web_search'])
 })

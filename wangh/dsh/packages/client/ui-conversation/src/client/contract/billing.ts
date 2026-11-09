@@ -17,6 +17,15 @@ export interface TurnGenerationOptions {
   readonly imageGeneration?: { readonly resolution: '1K' | '2K' | '4K'; readonly aspectRatio: string }
 }
 
+/** Settled, deduplicated retrieval receipts; their cost is already in the conversation total. */
+export interface BilledToolUsage {
+  readonly successfulRequests: number
+  readonly totalCost: string
+}
+
+/** Independently charged retrieval operations, omitted until authoritative receipts exist. */
+export type BillingToolUsage = Readonly<Partial<Record<'deepseek-search' | 'deepseek-fetch', BilledToolUsage>>>
+
 /** Authoritative WangH billing summary derived from New API receipts. */
 export type BillingSummary =
   | { readonly state: 'empty' }
@@ -32,6 +41,7 @@ export type BillingSummary =
     readonly conversationCost: string
     /** Settled conversation receipts grouped by charged model, including replaced runs. */
     readonly modelCosts?: Readonly<Record<string, string>>
+    readonly toolUsage?: BillingToolUsage
     /** Same chat/user receipts as the cost, including replaced runs and metadata. Pending requests are excluded. */
     readonly conversationUsage?: BilledTurnUsage
     readonly currency: 'CNY'
@@ -45,6 +55,7 @@ export type BillingSummary =
     readonly turnOptions?: Readonly<Record<string, TurnGenerationOptions>>
     readonly conversationCost: string
     readonly modelCosts?: Readonly<Record<string, string>>
+    readonly toolUsage?: BillingToolUsage
     readonly conversationUsage?: BilledTurnUsage
     readonly currency: 'CNY'
   }

@@ -23,7 +23,10 @@ from urllib.parse import urlsplit, urlunsplit
 import aiohttp
 
 from open_webui.env import AIOHTTP_CLIENT_SESSION_SSL, AIOHTTP_CLIENT_TIMEOUT
-from open_webui.utils.billing_policy import model_cost_multiplier
+from open_webui.utils.billing_policy import (
+    billing_model_metadata, model_cost_multiplier,
+)
+from open_webui.utils.billing_settings import BillingSettings, load_billing_settings
 from open_webui.utils.response import USAGE_COST_KEYS
 
 log = logging.getLogger(__name__)
@@ -160,8 +163,22 @@ def new_api_billed_cost(usage: Any) -> Decimal | None:
     if not isinstance(usage, dict):
         return None
     amount = new_api_quota_cost(usage.get("new_api_quota"))
+    tool = usage.get('web_tool_billing')
+    if isinstance(tool, dict):
+        if (amount is None or tool.get('tool') not in {'search', 'fetch'}
+                or tool.get('quantity') != 1):
+            return None
+        if tool.get('pricing_source') == 'new_api':
+            return amount
+        # Preserve historical receipts written by the earlier fixed-price
+        # contract; new requests never populate this local coefficient.
+        coefficient = _as_number(tool.get('coefficient'))
+        if (tool.get('unit_base') != '1'
+                or coefficient is None or coefficient <= 0 or coefficient > 100):
+            return None
+        return coefficient
     multiplier = _as_number(usage.get("new_api_billing_multiplier", 1))
-    if amount is None or multiplier not in {Decimal("1"), Decimal("1.05")}:
+    if amount is None or multiplier is None or multiplier <= 0:
         return None
     return amount * multiplier
 
@@ -200,6 +217,8 @@ def authoritative_new_api_cost(usage: Any) -> dict[str, Any]:
         "new_api_billing_source": "new_api",
         **({"new_api_billing_multiplier": usage["new_api_billing_multiplier"]}
            if "new_api_billing_multiplier" in usage else {}),
+        **({'web_tool_billing': copy.deepcopy(usage['web_tool_billing'])}
+           if isinstance(usage.get('web_tool_billing'), dict) else {}),
         "total_cost": float(billed_amount),
         "total_price": float(billed_amount),
     }
@@ -366,7 +385,7 @@ def select_new_api_log(payload: Any, request_id: str) -> Optional[dict[str, Any]
     return copy.deepcopy(matches[0])
 
 
-def new_api_log_usage(log_entry: dict[str, Any]) -> dict[str, Any]:
+def new_api_log_usage(log_entry: dict[str, Any], *, model: dict | None = None, settings: BillingSettings | None = None) -> dict[str, Any]:
     """Project a raw New API log into disjoint Harness usage buckets.
 
     ``quota`` is retained with the model's billing multiplier. ``usage_semantic``
@@ -506,7 +525,7 @@ def new_api_log_usage(log_entry: dict[str, Any]) -> dict[str, Any]:
     # metadata nested in ``other`` is retained for audit but never billed.
     quota_value = log_entry.get("quota")
     quota = _as_number(quota_value)
-    multiplier = model_cost_multiplier(log_entry.get("model_name"))
+    multiplier = model_cost_multiplier(log_entry.get("model_name"), model, settings=settings)
     billed_cost = new_api_billed_cost({
         "new_api_quota": quota, "new_api_billing_multiplier": multiplier,
     })
@@ -535,6 +554,7 @@ def _discard_unverified_cost(usage: dict[str, Any]) -> None:
         "new_api_quota",
         "new_api_quota_per_unit",
         "new_api_billing_multiplier",
+        "web_tool_billing",
     ):
         usage.pop(key, None)
 
@@ -671,12 +691,13 @@ class NewAPIBillingRecord:
     def from_log(
         cls, request_id: str, log_entry: dict[str, Any]
     ) -> "NewAPIBillingRecord":
-        usage = new_api_log_usage(log_entry)
+        settings, revision = load_billing_settings()
+        usage = new_api_log_usage(log_entry, model=billing_model_metadata(log_entry.get("model_name"), revision=revision), settings=settings)
         return cls(
             request_id=str(request_id),
             log=copy.deepcopy(log_entry),
             usage=usage,
-            cost=new_api_log_cost(log_entry),
+            cost=authoritative_new_api_cost(usage),
         )
 
 

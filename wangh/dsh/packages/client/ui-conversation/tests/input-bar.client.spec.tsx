@@ -77,7 +77,7 @@ interface BenchOptions {
   draft?: string
   running?: boolean
   subagent?: Exclude<SessionSnapshot['subagent'], null>
-  disabled?: boolean
+  removed?: boolean
   inert?: boolean
   blocked?: { readonly reason: string }
   workspacePickerOpen?: boolean
@@ -128,7 +128,7 @@ function bench(over?: BenchOptions) {
   const session = createSnapshotStore<SessionSnapshot>(snapshotOf({
     running: over?.running ?? false,
     subagent: over?.subagent ?? null,
-    removed: over?.disabled ?? false,
+    removed: over?.removed ?? false,
     promptError: over?.promptError ?? null,
   }))
   type ShellDeps = ConstructorParameters<typeof SessionInputShell>[0]
@@ -239,7 +239,7 @@ function bench(over?: BenchOptions) {
   // is the Stop seat). The mirror models plain-phase drafts only: cases
   // that claim a command or freeze the machine query the DOM directly.
   const steeringAvailable = over?.subagent === undefined || over.subagent.address.mode === 'continuable'
-  const composerLocked = over?.disabled === true || over?.inert === true || over?.blocked !== undefined
+  const composerLocked = over?.inert === true || over?.blocked !== undefined
     || (over?.subagent?.address.mode === 'continuable' && over.subagent.parentAvailable !== true)
   const uploadsPending = (over?.attachments ?? []).some(attachment =>
     attachment.kind === 'file' && over?.fileUploads?.[attachment.id]?.status !== 'ready')
@@ -1222,8 +1222,16 @@ describe('running and lock semantics', () => {
     click.mockRestore()
   })
 
+  it('keeps File intake available while a removed Agent can be resumed', () => {
+    const { shell } = bench({ removed: true, addFiles: () => null })
+    const click = vi.spyOn(HTMLInputElement.prototype, 'click')
+    onTestFinished(() => { click.mockRestore() })
+    expect(shell.canPickFiles()).toBe(true)
+    expect(shell.pickFiles()).toBe(true)
+    expect(click).toHaveBeenCalledOnce()
+  })
+
   it.each([
-    ['removed session', { disabled: true }],
     ['inert composer', { inert: true }],
     ['blocked composer', { blocked: { reason: 'waiting' } }],
   ])('%s hides and refuses the File action', (_name, state) => {
@@ -1310,11 +1318,14 @@ describe('running and lock semantics', () => {
     expect(opposite.sink).toHaveBeenCalledWith('opposite', [], 'queue', expect.any(AbortSignal))
   })
 
-  it('disabled (session removed) locks the textarea and chrome', () => {
-    const { textarea, view } = bench({ disabled: true })
-    expect(textarea.getAttribute('aria-disabled')).toBe('true')
-    expect(placeholderOf(view.container)).toBe('会话不可用')
-    expect((view.getByLabelText('添加附件') as HTMLButtonElement).disabled).toBe(true)
+  it('keeps the editor and Send usable when the Agent is removed so the next prompt can resume it', () => {
+    const { textarea, button, sink, view } = bench({ removed: true, draft: 'continue after idle' })
+    expect(textarea.getAttribute('aria-disabled')).toBeNull()
+    expect(placeholderOf(view.container)).toBe('发消息或创建任务，@ 文件或对话')
+    expect((view.getByLabelText('添加附件') as HTMLButtonElement).disabled).toBe(false)
+    expect(button.disabled).toBe(false)
+    fireEvent.click(button)
+    expect(sink).toHaveBeenCalledExactlyOnceWith('continue after idle', [], 'queue', expect.any(AbortSignal))
   })
 
   it('idle primary sends and disables on empty draft', () => {
@@ -1325,15 +1336,13 @@ describe('running and lock semantics', () => {
     expect(empty.button.disabled).toBe(true)
   })
 
-  it('unlock refocuses the surface; mousedown on the button keeps focus', () => {
-    const first = bench({ disabled: true, draft: 'x' })
+  it('mousedown on Send keeps focus when the Agent is removed', () => {
+    const first = bench({ removed: true, draft: 'x' })
     const textarea = first.view.container.querySelector<HTMLDivElement>('[data-composer-input]')!
     const focused: (boolean | undefined)[] = []
     textarea.focus = (options?: FocusOptions) => { focused.push(options?.preventScroll) }
-    act(() => { first.session.set(snapshotOf({ removed: false })) })
-    expect(focused).toEqual([true])
     fireEvent.mouseDown(first.view.container.querySelector('button[aria-label="发送消息"]')!)
-    expect(focused).toEqual([true, true])
+    expect(focused).toEqual([true])
   })
 
   it('a programmatic draft write echoes back through the state and the editor DOM', () => {
@@ -1507,7 +1516,7 @@ describe('running and lock semantics', () => {
     expect(lexicalFocus).not.toHaveBeenCalled()
   })
 
-  it.each([{ inert: true }, { disabled: true }, { blocked: { reason: 'unavailable' } }])(
+  it.each([{ inert: true }, { blocked: { reason: 'unavailable' } }])(
     'does not focus an unavailable composer: %j', (options) => {
       const { view, shell } = bench(options)
       const lexicalFocus = vi.spyOn(shell.editor, 'focus')
@@ -1528,8 +1537,8 @@ describe('running and lock semantics', () => {
     expect(shell.snapshot.draft).toBe('restored\n'.repeat(40))
   })
 
-  it('disabled state shows the unavailable placeholder; custom placeholder wins', () => {
-    expect(bench({ disabled: true }).placeholder).toBe('会话不可用')
+  it('inert state shows the unavailable placeholder; custom placeholder wins', () => {
+    expect(bench({ inert: true }).placeholder).toBe('会话不可用')
     const live = bench()
     expect(live.placeholder).toBe('发消息或创建任务，@ 文件或对话')
     const custom = bench({ placeholder: 'Custom placeholder' })
@@ -1711,7 +1720,7 @@ describe('decorations', () => {
     expect(shell.snapshot.occurrences[0]).toMatchObject({ offset: 3, length: 3 })
   })
 
-  it('keeps the chip decorator mounted when the session becomes disabled', () => {
+  it('keeps the chip decorator mounted and editable when its Agent is removed', () => {
     const { view, shell, session, textarea } = bench()
     act(() => {
       shell.setDraft('@w1')
@@ -1722,7 +1731,7 @@ describe('decorations', () => {
     const chip = view.container.querySelector('[data-composer-chip]')
     expect(chip?.querySelector('svg')).not.toBeNull()
     act(() => { session.set(snapshotOf({ removed: true })) })
-    expect(textarea.getAttribute('aria-disabled')).toBe('true')
+    expect(textarea.getAttribute('aria-disabled')).toBeNull()
     expect(view.container.querySelector('[data-composer-chip]')).toBe(chip)
   })
 
@@ -1968,7 +1977,7 @@ describe('attachment chrome and control seats', () => {
 
   it('a registered entry fills its seat and receives the locked owner prop', () => {
     const { view, slotCalls } = bench({
-      disabled: true,
+      inert: true,
       planEntry: <i data-testid="plan-entry" />,
       permissionEntry: <i data-testid="permission-entry" />,
       modelEntry: <i data-testid="model-entry" />,
@@ -1990,8 +1999,8 @@ describe('attachment chrome and control seats', () => {
     expect(attachmentOwner(live.slotCalls).canAcceptDrop).toBe(true)
   })
 
-  it('disabled locks attachments while running does not', () => {
-    const { view } = bench({ disabled: true })
+  it('inert locks attachments while running does not', () => {
+    const { view } = bench({ inert: true })
     expect((view.getByLabelText('添加附件') as HTMLButtonElement).disabled).toBe(true)
     cleanup()
     const live = bench({ running: true, addFiles: () => null })

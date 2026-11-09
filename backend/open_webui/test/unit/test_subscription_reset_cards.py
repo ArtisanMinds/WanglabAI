@@ -38,6 +38,7 @@ def db_env(tmp_path, monkeypatch):
     for model in (
         users.User, credits.Credit, credits.CreditLog, subscriptions.UserSubscription,
         subscriptions.SubscriptionEvent,
+        subscriptions.SubscriptionAdminOperation,
     ):
         model.__table__.create(engine)
     Session = sessionmaker(bind=engine, expire_on_commit=False)
@@ -80,7 +81,7 @@ def db_env(tmp_path, monkeypatch):
 
 def _subscription(get_db, user_id="alice", *, per_period=0, granted_at=PERIOD_START, last_at=PERIOD_START,
                   interval=1, ends_at=NOW + 20 * DAY, plan="subscription", credit="3",
-                  reset_credit="10", anchor=ANCHOR, cards=0):
+                  reset_credit="10", anchor=ANCHOR, cards=0, permanent=0):
     with get_db() as db:
         db.add(subscriptions.UserSubscription(
             id=f"sub-{user_id}", user_id=user_id, plan=plan, starts_at=ANCHOR - DAY, ends_at=ends_at,
@@ -92,6 +93,7 @@ def _subscription(get_db, user_id="alice", *, per_period=0, granted_at=PERIOD_ST
         ))
         db.add(credits.Credit(
             id=f"credit-{user_id}", user_id=user_id, credit=Decimal(credit), reset_cards=cards,
+            permanent_reset_cards=permanent,
             updated_at=ANCHOR, created_at=ANCHOR,
         ))
         db.commit()
@@ -774,3 +776,315 @@ def test_set_cards_rejects_inactive_and_invalid_count(db_env, client):
     assert api.post("/alice/reset-cards/set", json={"count": -1}).status_code == 422
     assert _cards(db_env.get_db) == 2
     assert not _events(db_env.get_db, "alice", "reset_cards_set")
+
+
+def test_subscription_cards_survive_rollover_expiry_and_renewal(db_env, client):
+    test_client, clock = client
+    _subscription(db_env.get_db, cards=5, permanent=3, per_period=2,
+                  granted_at=PERIOD_START - DAY, last_at=PERIOD_START - DAY)
+    worker.reconcile_subscription_balance_once(NOW)
+    assert subscriptions.ResetCards.get_balances("alice") == {
+        "period_reset_cards": 2, "permanent_reset_cards": 3}
+    response = test_client.post("/alice/expire")
+    assert response.status_code == 200
+    assert response.json()["reset_cards"] == response.json()["permanent_reset_cards"] == 3
+    assert response.json()["period_reset_cards"] == 0
+    assert response.json()["reset_cards_expires_at"] is None
+    assert test_client.post("/me/reset-card/use").status_code == 400
+    clock["now"] += 120
+    response = test_client.post("/alice/extend", json={"days": 365, "operation_id": "annual-no-bonus"})
+    assert response.status_code == 200
+    # Annual duration has no implicit bonus.
+    assert response.json()["permanent_reset_cards"] == 3
+    assert response.json()["period_reset_cards"] == 2
+
+
+def test_spending_prefers_period_then_subscription_cards_with_atomic_audit(db_env, client):
+    test_client, _ = client
+    _subscription(db_env.get_db, cards=1, permanent=2)
+    first = test_client.post("/me/reset-card/use")
+    assert first.status_code == 200
+    assert (first.json()["period_reset_cards"], first.json()["permanent_reset_cards"]) == (0, 2)
+    _set_cards(db_env.get_db, cards=0, credit="4")
+    second = test_client.post("/me/reset-card/use")
+    assert second.status_code == 200
+    assert (second.json()["period_reset_cards"], second.json()["permanent_reset_cards"]) == (0, 1)
+    events = _events(db_env.get_db, "alice", "reset_card_used")
+    assert {e.new["card_type"] for e in events} == {"period", "permanent"}
+    permanent_event = next(e for e in events if e.new["card_type"] == "permanent")
+    assert permanent_event.new["expires_at"] is None
+
+
+@pytest.mark.parametrize("mode", ["accumulate", "reset"])
+def test_subscription_application_grants_once_and_preserves_subscription_cards(db_env, client, mode):
+    test_client, _ = client
+    _subscription(db_env.get_db, cards=4, permanent=5, per_period=1)
+    before = _row(db_env.get_db, subscriptions.UserSubscription, "alice")
+    payload = {"days": 365, "upgrade_mode": mode, "reset_cards_per_period": 2,
+               "permanent_reset_cards": 2, "operation_id": f"apply-{mode}"}
+    first = test_client.post("/alice/extend", json=payload)
+    assert first.status_code == 200, first.text
+    second = test_client.post("/alice/extend", json=payload)
+    assert second.status_code == 200
+    assert second.json()["subscription"]["ends_at"] == first.json()["subscription"]["ends_at"]
+    assert second.json()["permanent_reset_cards"] == 7
+    wallet = _row(db_env.get_db, credits.Credit, "alice")
+    if mode == "accumulate":
+        assert wallet.reset_cards == 4 and wallet.credit == Decimal("3")
+        assert first.json()["subscription"]["balance_reset_anchor_at"] == before.balance_reset_anchor_at
+    else:
+        assert wallet.reset_cards == 2 and wallet.credit == Decimal("256")
+    assert len(_events(db_env.get_db, "alice", "extended")) == 1
+    changed = test_client.post("/alice/extend", json={**payload, "permanent_reset_cards": 3})
+    assert changed.status_code == 409 and changed.json()["detail"]["code"] == "request_id_reused"
+
+
+def test_policy_and_oneoff_without_duration_preserve_running_period(db_env, client):
+    test_client, _ = client
+    _subscription(db_env.get_db, cards=4, permanent=1, per_period=2)
+    before = _cycle(_row(db_env.get_db, subscriptions.UserSubscription, "alice"))
+    result = test_client.post("/alice/extend", json={"reset_cards_per_period": 3,
+        "permanent_reset_cards": 2, "operation_id": "policy-and-bonus", "upgrade_mode": "accumulate"})
+    assert result.status_code == 200, result.text
+    assert _cycle(_row(db_env.get_db, subscriptions.UserSubscription, "alice")) == before
+    assert result.json()["permanent_reset_cards"] == 3
+    assert result.json()["period_reset_cards"] == 4
+    assert Decimal(result.json()["credit"]) == Decimal("3")
+
+
+def test_adjustment_uses_exact_decimals_and_replays_without_double_adding(db_env, client):
+    test_client, _ = client
+    _subscription(db_env.get_db, credit="0.100000000001", permanent=2)
+    payload = {"credit_delta": "0.200000000002", "permanent_reset_cards_delta": 3,
+               "expected_credit": "0.100000000001", "expected_permanent_reset_cards": 2,
+               "request_id": "adjust-once"}
+    first = test_client.post("/alice/adjustments", json=payload)
+    assert first.status_code == 200, first.text
+    assert Decimal(first.json()["status"]["credit"]) == Decimal("0.300000000003")
+    second = test_client.post("/alice/adjustments", json=payload)
+    assert second.status_code == 200 and second.json()["replayed"]
+    assert second.json()["status"]["permanent_reset_cards"] == 5
+    assert len(_logs(db_env.get_db)) == len(_events(db_env.get_db, "alice", "balance_adjusted")) == 1
+    assert test_client.post("/alice/adjustments", json={**payload, "credit_delta": "1"}).status_code == 409
+
+
+def test_stale_adjustment_and_insufficient_card_balance_change_nothing(db_env, client):
+    test_client, _ = client
+    _subscription(db_env.get_db, credit="4", permanent=2)
+    payload = {"credit_delta": "2", "permanent_reset_cards_delta": 1,
+               "expected_credit": "3", "expected_permanent_reset_cards": 2, "request_id": "stale"}
+    response = test_client.post("/alice/adjustments", json=payload)
+    assert response.status_code == 409 and response.json()["detail"]["code"] == "balance_changed"
+    response = test_client.post("/alice/adjustments", json={**payload, "expected_credit": "4",
+        "permanent_reset_cards_delta": -3, "request_id": "insufficient"})
+    assert response.status_code == 400
+    wallet = _row(db_env.get_db, credits.Credit, "alice")
+    assert wallet.credit == Decimal("4") and wallet.permanent_reset_cards == 2
+    assert _logs(db_env.get_db) == [] and _events(db_env.get_db, "alice") == []
+
+
+def test_independent_card_adjustment_works_while_inactive(db_env, client):
+    test_client, _ = client
+    response = test_client.post("/dave/adjustments", json={"permanent_reset_cards_delta": 2,
+        "expected_permanent_reset_cards": 0, "request_id": "inactive-subscription-cards"})
+    assert response.status_code == 200, response.text
+    assert response.json()["status"]["permanent_reset_cards"] == 2
+    assert response.json()["status"]["reset_cards"] == 2
+    response = test_client.post("/dave/adjustments", json={"period_reset_cards_delta": 2,
+        "expected_period_reset_cards": 0, "request_id": "inactive-period-cards"})
+    assert response.status_code == 400
+
+
+def test_adjustment_rolls_back_wallet_log_event_and_receipt_on_error(db_env, client):
+    test_client, _ = client
+    _subscription(db_env.get_db, credit="4", permanent=2)
+
+    @sa.event.listens_for(db_env.engine, "before_cursor_execute")
+    def fail_receipt(conn, cursor, statement, params, context, many):
+        if statement.startswith("INSERT INTO subscription_admin_operation"):
+            raise RuntimeError("receipt failure")
+
+    with pytest.raises(RuntimeError, match="receipt failure"):
+        test_client.post("/alice/adjustments", json={"credit_delta": "2", "permanent_reset_cards_delta": 1,
+            "expected_credit": "4", "expected_permanent_reset_cards": 2, "request_id": "rollback"})
+    sa.event.remove(db_env.engine, "before_cursor_execute", fail_receipt)
+    wallet = _row(db_env.get_db, credits.Credit, "alice")
+    assert wallet.credit == Decimal("4") and wallet.permanent_reset_cards == 2
+    assert _logs(db_env.get_db) == [] and _events(db_env.get_db, "alice") == []
+
+
+def test_concurrent_adjustment_retries_apply_once(db_env):
+    _subscription(db_env.get_db, credit="1", permanent=1)
+    barrier = threading.Barrier(6)
+
+    def apply(_):
+        barrier.wait()
+        return subscriptions.SubscriptionAdminOperations.adjust(user_id="alice", credit_delta=Decimal("2"),
+            permanent_delta=2, period_delta=0, expected_credit=Decimal("1"), expected_permanent=1,
+            expected_period=None, request_id="concurrent", fingerprint="same", admin_id="admin", now=NOW)
+
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        results = list(pool.map(apply, range(6)))
+    assert sum(not r["replayed"] for r in results) == 1
+    wallet = _row(db_env.get_db, credits.Credit, "alice")
+    assert wallet.credit == Decimal("3") and wallet.permanent_reset_cards == 3
+    assert len(_logs(db_env.get_db)) == 1
+
+
+@pytest.mark.parametrize("payload", [
+    {"credit_delta": "NaN", "expected_credit": "0"},
+    {"credit_delta": "Infinity", "expected_credit": "0"},
+    {"credit_delta": "1000001", "expected_credit": "0"},
+    {"credit_delta": "1"}, {"permanent_reset_cards_delta": 1001, "expected_permanent_reset_cards": 0},
+    {},
+])
+def test_adjustment_rejects_invalid_or_unpreviewed_values(client, payload):
+    test_client, _ = client
+    assert test_client.post("/alice/adjustments", json={**payload, "request_id": "invalid"}).status_code == 422
+
+
+def test_first_use_claims_pending_period_cards_without_false_conflict(db_env, client):
+    test_client, _ = client
+    _subscription(db_env.get_db, cards=7, permanent=2, per_period=1,
+                  granted_at=PERIOD_START - DAY, last_at=PERIOD_START)
+    response = test_client.post("/me/reset-card/use")
+    assert response.status_code == 200, response.text
+    assert response.json()["period_reset_cards"] == 0
+    assert response.json()["permanent_reset_cards"] == 2
+    assert response.json()["subscription"]["reset_cards_granted_at"] == PERIOD_START
+
+
+@pytest.mark.parametrize("mode", ["accumulate", "reset"])
+def test_end_date_preview_and_apply_share_mode_and_card_policy(db_env, client, mode):
+    test_client, _ = client
+    _paid(db_env.get_db, per_period=1, cards=4)
+    with db_env.get_db() as db:
+        db.query(credits.Credit).filter_by(user_id="alice").update({"permanent_reset_cards": 2})
+        db.commit()
+    preview = test_client.post("/alice/end-date/preview", json={"ends_on": "2026-12-01",
+        "upgrade_mode": mode}).json()
+    response = test_client.post("/alice/extend", json={"ends_on": "2026-12-01",
+        "upgrade_mode": mode, "reset_cards_per_period": 2, "permanent_reset_cards": 1,
+        "operation_id": f"end-date-{mode}"})
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["subscription"]["ends_at"] == preview["ends_at"]
+    assert body["balance_reset"]["next_reset_at"] == preview["next_reset_at"]
+    assert body["permanent_reset_cards"] == 3
+    assert body["period_reset_cards"] == (2 if mode == "reset" else 4)
+    assert Decimal(body["credit"]) == Decimal("256" if mode == "reset" else "7")
+    assert preview["creates_period"] == (mode == "reset")
+
+
+def test_subscription_application_rolls_back_every_change_if_receipt_fails(db_env, client):
+    test_client, _ = client
+    _subscription(db_env.get_db, credit="4", cards=3, permanent=2)
+    before = _row(db_env.get_db, subscriptions.UserSubscription, "alice").ends_at
+
+    @sa.event.listens_for(db_env.engine, "before_cursor_execute")
+    def fail_receipt(conn, cursor, statement, params, context, many):
+        if statement.startswith("INSERT INTO subscription_admin_operation"):
+            raise RuntimeError("application receipt failure")
+
+    with pytest.raises(RuntimeError, match="application receipt failure"):
+        test_client.post("/alice/extend", json={"days": 365, "upgrade_mode": "reset",
+            "permanent_reset_cards": 2, "reset_cards_per_period": 1, "operation_id": "apply-rollback"})
+    sa.event.remove(db_env.engine, "before_cursor_execute", fail_receipt)
+    wallet = _row(db_env.get_db, credits.Credit, "alice")
+    assert (wallet.credit, wallet.reset_cards, wallet.permanent_reset_cards) == (Decimal("4"), 3, 2)
+    assert _row(db_env.get_db, subscriptions.UserSubscription, "alice").ends_at == before
+    assert _logs(db_env.get_db) == [] and _events(db_env.get_db, "alice") == []
+
+
+def test_pending_subscription_cannot_use_or_receive_period_cards(db_env, client):
+    test_client, _ = client
+    _subscription(db_env.get_db, cards=2, permanent=3)
+    with db_env.get_db() as db:
+        db.query(subscriptions.UserSubscription).filter_by(user_id="alice").update({"starts_at": NOW + DAY})
+        db.commit()
+    body = test_client.get("/me").json()
+    assert body["status"] == "pending" and not body["active"]
+    assert body["period_reset_cards"] == 0 and body["permanent_reset_cards"] == 3
+    assert test_client.post("/me/reset-card/use").status_code == 400
+    result = test_client.post("/alice/adjustments", json={"period_reset_cards_delta": 1,
+        "expected_period_reset_cards": 2, "request_id": "pending"})
+    assert result.status_code == 400
+
+
+def test_subscription_expiring_between_read_and_spend_does_not_consume_card(db_env, client):
+    test_client, _ = client
+    _subscription(db_env.get_db, cards=1, permanent=2)
+    fired = []
+
+    @sa.event.listens_for(db_env.engine, "before_cursor_execute")
+    def expire_between_read_and_write(conn, cursor, statement, params, context, many):
+        if statement.startswith("UPDATE credit SET") and not fired:
+            fired.append(True)
+            with db_env.engine.begin() as other:
+                other.execute(sa.update(subscriptions.UserSubscription).values(ends_at=NOW))
+
+    response = test_client.post("/me/reset-card/use")
+    sa.event.remove(db_env.engine, "before_cursor_execute", expire_between_read_and_write)
+    assert fired and response.status_code == 409
+    wallet = _row(db_env.get_db, credits.Credit, "alice")
+    assert (wallet.credit, wallet.reset_cards, wallet.permanent_reset_cards) == (Decimal("3"), 1, 2)
+    assert _logs(db_env.get_db) == [] and _events(db_env.get_db, "alice") == []
+
+
+def test_legacy_null_credit_is_adjusted_from_zero(db_env, client):
+    test_client, _ = client
+    _subscription(db_env.get_db, permanent=2)
+    with db_env.get_db() as db:
+        db.query(credits.Credit).filter_by(user_id="alice").update({"credit": None})
+        db.commit()
+    response = test_client.post("/alice/adjustments", json={"credit_delta": "0.25",
+        "expected_credit": "0", "request_id": "legacy-null"})
+    assert response.status_code == 200, response.text
+    assert Decimal(response.json()["status"]["credit"]) == Decimal("0.25")
+    assert response.json()["status"]["permanent_reset_cards"] == 2
+
+
+def test_admin_conflicts_return_localized_explanations(db_env, client):
+    test_client, _ = client
+    _subscription(db_env.get_db, credit="4", permanent=2)
+    response = test_client.post("/alice/adjustments?lang=zh-CN", json={"credit_delta": "1",
+        "expected_credit": "3", "request_id": "localized-stale"})
+    assert response.status_code == 409
+    assert response.json()["detail"]["code"] == "balance_changed"
+    assert "重新确认" in response.json()["detail"]["message"]
+
+
+def test_accumulating_time_preserves_custom_period_and_card_claim(db_env, client):
+    test_client, _ = client
+    _subscription(db_env.get_db, cards=4, permanent=2, per_period=1, interval=1, reset_credit="10")
+    response = test_client.post("/alice/extend", json={"days": 30, "upgrade_mode": "accumulate",
+        "operation_id": "preserve-custom-period"})
+    assert response.status_code == 200, response.text
+    sub = response.json()["subscription"]
+    assert sub["balance_reset_interval_days"] == 1
+    assert Decimal(sub["balance_reset_credit"]) == Decimal("10")
+    assert sub["reset_cards_granted_at"] == PERIOD_START
+    result = worker.reconcile_subscription_balance_once(NOW)
+    assert result["card_grant_count"] == result["reset_count"] == 0
+    assert subscriptions.ResetCards.get_balances("alice") == {
+        "period_reset_cards": 4, "permanent_reset_cards": 2}
+
+
+@pytest.mark.parametrize('field,before,delta', [
+    ('credit', '0.300000000003', '-0.300000000003'),
+    ('permanent_reset_cards', 2, -2),
+    ('period_reset_cards', 4, -4),
+])
+def test_adjustment_can_set_a_balance_to_zero_without_touching_the_others(db_env, client, field, before, delta):
+    test_client, _ = client
+    _subscription(db_env.get_db, credit='0.300000000003', permanent=2, cards=4)
+    payload = {f'{field}_delta': delta, f'expected_{field}': before, 'request_id': f'set-zero-{field}'}
+    response = test_client.post('/alice/adjustments', json=payload)
+    assert response.status_code == 200, response.text
+    status = response.json()['status']
+    expected = {'credit': Decimal('0.300000000003'), 'permanent_reset_cards': 2, 'period_reset_cards': 4}
+    expected[field] = 0
+    assert {key: Decimal(str(status[key])) for key in expected} == expected
+    replay = test_client.post('/alice/adjustments', json=payload)
+    assert replay.status_code == 200 and replay.json()['replayed']
+    assert len(_events(db_env.get_db, 'alice', 'balance_adjusted')) == 1

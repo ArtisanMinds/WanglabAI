@@ -1,5 +1,5 @@
 import logging
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, Request, HTTPException
 from pydantic import BaseModel, Field, field_validator, model_validator
 from typing import Optional
 
@@ -7,7 +7,9 @@ from open_webui.utils.auth import get_admin_user, get_verified_user
 from open_webui.config import BannerModel
 from open_webui.utils.model_cache import invalidate_model_directory
 from open_webui.utils.model_presentation import normalize_model_group
-from open_webui.models.models import Models
+from open_webui.utils.billing_settings import BillingSettings, load_billing_settings, save_billing_settings
+from open_webui.utils.web_tools import resolve_web_tool_connection, web_tool_connection_options
+from open_webui.utils.web_tool_prices import get_web_tool_prices
 
 router = APIRouter()
 
@@ -63,6 +65,8 @@ class ModelsConfigForm(BaseModel):
     DEFAULT_PINNED_MODELS: Optional[str]
     MODEL_ORDER_LIST: Optional[list[str]]
     MODEL_GROUPS: Optional[list[ModelGroupConfig]] = None
+    MODEL_BILLING: Optional[BillingSettings] = None
+    WEB_TOOL_CONNECTIONS: list[dict[str, str]] = Field(default_factory=list)
     DEFAULT_MODEL_METADATA: Optional[dict] = None
     DEFAULT_MODEL_PARAMS: Optional[dict] = None
 
@@ -87,6 +91,7 @@ class ModelsConfigForm(BaseModel):
 
 
 class ModelsConfigUpdate(ModelsConfigForm):
+    EXPECTED_MODEL_BILLING: Optional[BillingSettings] = None
     MODEL_GROUP_RENAMES: dict[str, str] = Field(default_factory=dict)
 
     @model_validator(mode="after")
@@ -108,17 +113,33 @@ async def get_models_config(request: Request, user=Depends(get_admin_user)):
         "DEFAULT_PINNED_MODELS": request.app.state.config.DEFAULT_PINNED_MODELS,
         "MODEL_ORDER_LIST": request.app.state.config.MODEL_ORDER_LIST,
         "MODEL_GROUPS": request.app.state.config.MODEL_GROUPS,
+        "MODEL_BILLING": load_billing_settings()[0],
+        "WEB_TOOL_CONNECTIONS": web_tool_connection_options(request.app.state.config),
         "DEFAULT_MODEL_METADATA": request.app.state.config.DEFAULT_MODEL_METADATA,
         "DEFAULT_MODEL_PARAMS": request.app.state.config.DEFAULT_MODEL_PARAMS,
     }
+
+
+@router.get('/models/web-tools/prices')
+async def get_models_web_tool_prices(request: Request, connection_ref: str, user=Depends(get_admin_user)):
+    return {'prices': await get_web_tool_prices(request.app.state.config, connection_ref)}
 
 
 @router.post("/models", response_model=ModelsConfigForm)
 async def set_models_config(
     request: Request, form_data: ModelsConfigUpdate, user=Depends(get_admin_user)
 ):
-    if form_data.MODEL_GROUP_RENAMES:
-        Models.rename_model_groups(form_data.MODEL_GROUP_RENAMES)
+    if form_data.MODEL_BILLING is not None or form_data.MODEL_GROUP_RENAMES:
+        billing = form_data.MODEL_BILLING
+        if billing is not None and (billing.web_tools.search.enabled or (
+                billing.web_tools.connection_ref and billing.web_tools.fetch.enabled)):
+            if resolve_web_tool_connection(request.app.state.config, billing) is None:
+                raise HTTPException(status_code=422, detail="Select an available connection for web tools.")
+        try:
+            save_billing_settings(form_data.MODEL_BILLING, renames=form_data.MODEL_GROUP_RENAMES,
+                                  expected=form_data.EXPECTED_MODEL_BILLING)
+        except ValueError as error:
+            raise HTTPException(status_code=409, detail=str(error)) from error
     request.app.state.config.DEFAULT_MODELS = form_data.DEFAULT_MODELS
     request.app.state.config.DEFAULT_PINNED_MODELS = form_data.DEFAULT_PINNED_MODELS
     request.app.state.config.MODEL_ORDER_LIST = form_data.MODEL_ORDER_LIST
@@ -134,6 +155,8 @@ async def set_models_config(
         "DEFAULT_PINNED_MODELS": request.app.state.config.DEFAULT_PINNED_MODELS,
         "MODEL_ORDER_LIST": request.app.state.config.MODEL_ORDER_LIST,
         "MODEL_GROUPS": request.app.state.config.MODEL_GROUPS,
+        "MODEL_BILLING": load_billing_settings()[0],
+        "WEB_TOOL_CONNECTIONS": web_tool_connection_options(request.app.state.config),
         "DEFAULT_MODEL_METADATA": request.app.state.config.DEFAULT_MODEL_METADATA,
         "DEFAULT_MODEL_PARAMS": request.app.state.config.DEFAULT_MODEL_PARAMS,
     }

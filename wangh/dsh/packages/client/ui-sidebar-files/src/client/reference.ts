@@ -17,9 +17,10 @@ import { relativizeToCwd, workspaceTitleOf } from '@deepseek-ai/dsh-util-workspa
  */
 export function insertWorkspaceReference(
   ctx: Context, sessionId: SessionId, path: string, directory: boolean, span: TokenSpan, displayName?: string,
+  workspaceRoot?: string,
 ): boolean {
   const binding = ctx.sessions.binding(sessionId)
-  const cwd = ctx.sessions.list.getSnapshot().byId[sessionId]?.cwd
+  const cwd = ctx.sessions.list.getSnapshot().byId[sessionId]?.cwd ?? workspaceRoot
   if (binding === undefined || cwd === undefined || path.trim() === '') return false
   const relative = relativizeToCwd(path, cwd)
   const mention = formatFileMention({ path: directory ? `${relative.replace(/[/\\]+$/, '')}/` : relative, kind: 'file' }, false)

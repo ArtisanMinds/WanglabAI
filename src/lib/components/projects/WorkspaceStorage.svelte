@@ -73,7 +73,7 @@
 	let busy = false;
 	let error = '';
 	let request: AbortController | null = null;
-	const directoryCache = new Map<string, { time: number; entries: WorkspaceFile[]; storage?: StorageInfo; unavailable_directories?: number }>();
+	const directoryCache = new Map<string, { time: number; entries: WorkspaceFile[]; storage?: StorageInfo | null; unavailable_directories?: number }>();
 	const preparedFolders = new Map<string, WorkspacePreparation>();
 	let mounted = false;
 	let loadedScope = '';
@@ -264,7 +264,7 @@
 		try {
 			let result: {
 				entries: WorkspaceFile[];
-				storage?: StorageInfo;
+				storage?: StorageInfo | null;
 				unavailable_directories?: number;
 			};
 			if (target.folderId) {
@@ -297,7 +297,7 @@
 				...entry,
 				scope: { ...target, chatId: entry.chat_id === undefined ? target.chatId : entry.chat_id }
 			}));
-			storage = library ? null : (result.storage ?? storage);
+			storage = library ? null : (result.storage === undefined ? storage : result.storage);
 			listedScope = targetKey;
 			listedTab = targetTab;
 			const keys = new Set(entries.map(entryKey));
@@ -715,8 +715,8 @@
 			<IconButton label={$i18n.t('Close')} on:click={() => (showUsage = false)}><XMark className="size-4" /></IconButton>
 		</div>
 		<dl class="grid grid-cols-2 gap-y-3 text-sm mb-5">
-			<dt class="text-gray-500">{$i18n.t('Files on disk')}</dt><dd class="text-right tabular-nums">{usage ? formatFileSize(Math.max(0, usage.used_bytes - usage.deleted_bytes - (personal && chatId === null ? overview?.personal_files.cached_bytes ?? 0 : 0))) : '...'}</dd>
-			<dt class="text-gray-500">{$i18n.t('Trash')}</dt><dd class="text-right tabular-nums">{usage ? formatFileSize(usage.deleted_bytes) : '...'}</dd>
+			<dt class="text-gray-500">{$i18n.t('Files on disk')}</dt><dd class="text-right tabular-nums">{usage ? formatFileSize(Math.max(0, usage.used_bytes - usage.deleted_bytes - (personal && chatId === null ? overview?.personal_files.cached_bytes ?? 0 : 0))) : loading ? '...' : '—'}</dd>
+			<dt class="text-gray-500">{$i18n.t('Trash')}</dt><dd class="text-right tabular-nums">{usage ? formatFileSize(usage.deleted_bytes) : loading ? '...' : '—'}</dd>
 			{#if personal && chatId === null && overview?.personal_files.cached_bytes}
 				<dt class="text-gray-500">{$i18n.t('Attachment cache')}</dt><dd class="text-right tabular-nums">{formatFileSize(overview.personal_files.cached_bytes)}</dd>
 			{/if}
@@ -859,13 +859,13 @@
 		<div>
 			<span class="text-gray-500">{$i18n.t('Storage used')}</span><span
 				class="ml-2 tabular-nums font-medium"
-				>{usage ? formatFileSize(usage.used_bytes) : '...'}</span
+				>{usage ? formatFileSize(usage.used_bytes) : loading ? '...' : '—'}</span
 			>
 		</div>
 		<div>
 			<span class="text-gray-500">{$i18n.t('Trash')}</span><span
 				class="ml-2 tabular-nums font-medium"
-				>{usage ? formatFileSize(usage.deleted_bytes) : '...'}</span
+				>{usage ? formatFileSize(usage.deleted_bytes) : loading ? '...' : '—'}</span
 			>
 		</div>
 		<div class="ml-auto flex items-center gap-2">
@@ -873,7 +873,7 @@
 			{:else}<div>
 					<span class="text-gray-500">{$i18n.t('Available')}</span><span
 						class="ml-2 tabular-nums font-medium"
-						>{overview ? formatFileSize(overview.available_bytes) : '...'}</span
+						>{overview ? formatFileSize(overview.available_bytes) : loading ? '...' : '—'}</span
 					>
 				</div>{/if}
 			<IconButton label={$i18n.t('Storage details')} className="-my-2" on:click={() => (showUsage = true)}><ChartBar className="size-4" /></IconButton>

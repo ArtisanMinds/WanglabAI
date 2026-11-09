@@ -552,6 +552,10 @@ app.state.config.DEFAULT_MODELS = DEFAULT_MODELS
 app.state.config.DEFAULT_PINNED_MODELS = DEFAULT_PINNED_MODELS
 app.state.config.MODEL_ORDER_LIST = MODEL_ORDER_LIST
 app.state.config.MODEL_GROUPS = MODEL_GROUPS
+
+from open_webui.utils.billing_settings import save_billing_settings
+save_billing_settings(initialize=True)
+
 app.state.config.DEFAULT_MODEL_METADATA = DEFAULT_MODEL_METADATA
 app.state.config.DEFAULT_MODEL_PARAMS = DEFAULT_MODEL_PARAMS
 app.state.config.TASK_MODEL = TASK_MODEL
@@ -960,7 +964,7 @@ async def _execute_agent_run(request: Request, run):
         "id": user.id,
         "harness_relay": True,
         "agent_run_id": run.id,
-        **harness_search_route_claims(run, model),
+        **harness_search_route_claims(run, model, config=request.app.state.config),
     }
     request.state.token = HTTPAuthorizationCredentials(
         scheme="Bearer",

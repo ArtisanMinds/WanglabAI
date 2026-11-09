@@ -460,6 +460,29 @@ def _provider_setup_executor(client):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('capabilities,expected', [
+    ({}, {'fetch': True}),
+    ({'web_fetch': False}, {'fetch': False}),
+    ({'web_fetch': True, 'web_search': False}, {'fetch': True, 'search': False}),
+    ({'web_fetch': False, 'web_search': True}, {'fetch': False, 'search': True}),
+])
+async def test_bind_model_projects_independent_web_tool_defaults(monkeypatch, capabilities, expected):
+    calls = []
+
+    class Client:
+        async def rpc(self, method, payload, **kwargs):
+            calls.append((method, payload))
+            return {}
+
+    executor = _provider_setup_executor(Client())
+    executor.model['info'] = {'meta': {'capabilities': capabilities}}
+    monkeypatch.setattr(harness_runtime.Users, 'get_user_by_id', lambda _id: executor.user)
+    await executor._configure_provider('relay-token')
+    binding = next(payload for method, payload in calls if method == 'session.bindModel')
+    assert binding['webToolDefaults'] == expected
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("model_id,effort", [("managed-gpt", "low"), ("other-model", "medium"), ("managed-gpt", None)])
 async def test_edit_replaces_the_fork_choice_with_the_submitted_model_and_effort(monkeypatch, model_id, effort):
     calls = []
@@ -599,6 +622,7 @@ async def test_native_provider_setup_uses_exact_user_effort_without_catalog_rpc(
                 "model": "managed-gpt",
                 "reasoningEffort": "high",
             },
+            "webToolDefaults": {"fetch": True},
             "subagentModels": [],
         }
     ]
@@ -713,12 +737,14 @@ async def test_native_provider_setup_drops_a_stale_exact_model_effort(monkeypatc
                 "model": "managed-gpt",
                 "reasoningEffort": "high",
             },
+            "webToolDefaults": {"fetch": True},
             "subagentModels": [],
         },
         {
             "sessionId": "session-a",
             "owner": "run-a",
             "selection": {"provider": "wanglab-run-test", "model": "managed-gpt"},
+            "webToolDefaults": {"fetch": True},
             "subagentModels": [],
         },
     ]

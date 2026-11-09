@@ -1,7 +1,7 @@
 /** New API receipt reader shared by one retained Session and all of its statistics. */
 import { createSnapshotStore, type ObservableSnapshot } from '@deepseek-ai/dsh-client-store'
 import type { SessionBinding } from '@deepseek-ai/dsh-api-session-controller/client'
-import type { BilledTurnUsage, BillingSummary, TurnGenerationOptions } from '@deepseek-ai/dsh-client-ui-conversation/client'
+import type { BilledTurnUsage, BillingSummary, BillingToolUsage, TurnGenerationOptions } from '@deepseek-ai/dsh-client-ui-conversation/client'
 
 function billedUsage(value: unknown): BilledTurnUsage {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) throw new Error('Invalid billing response')
@@ -40,6 +40,18 @@ export function billingSummary(value: unknown): BillingSummary {
       && typeof cost === 'string' && cost.trim() !== '' && Number.isFinite(Number(cost)) && Number(cost) >= 0))) {
     throw new Error('Invalid billing response')
   }
+  if (candidate.toolUsage !== undefined) {
+    if (typeof candidate.toolUsage !== 'object' || candidate.toolUsage === null
+      || Array.isArray(candidate.toolUsage)) throw new Error('Invalid billing response')
+    for (const [tool, raw] of Object.entries(candidate.toolUsage)) {
+      if (!['deepseek-search', 'deepseek-fetch'].includes(tool)
+        || typeof raw !== 'object' || raw === null || Array.isArray(raw)) throw new Error('Invalid billing response')
+      const item = raw as Record<string, unknown>
+      if (!Number.isSafeInteger(item.successfulRequests) || Number(item.successfulRequests) < 0
+        || typeof item.totalCost !== 'string' || item.totalCost.trim() === ''
+        || !Number.isFinite(Number(item.totalCost)) || Number(item.totalCost) < 0) throw new Error('Invalid billing response')
+    }
+  }
   const turnUsages: Record<string, BilledTurnUsage> = {}
   if (candidate.turnUsages !== undefined) {
     if (typeof candidate.turnUsages !== 'object' || candidate.turnUsages === null
@@ -64,6 +76,7 @@ export function billingSummary(value: unknown): BillingSummary {
   }
   const usageFields = {
     ...candidate.modelCosts === undefined ? {} : { modelCosts: candidate.modelCosts as Record<string, string> },
+    ...candidate.toolUsage === undefined ? {} : { toolUsage: candidate.toolUsage as BillingToolUsage },
     ...candidate.turnUsages === undefined ? {} : { turnUsages },
     ...candidate.turnOptions === undefined ? {} : { turnOptions },
     ...candidate.conversationUsage === undefined ? {} : { conversationUsage: billedUsage(candidate.conversationUsage) },
@@ -127,17 +140,21 @@ export function stableBillingSummary(next: BillingSummary, previous: BillingSumm
   }
   const turnCosts = record(next.turnCosts, previous.turnCosts, value => value)!
   const modelCosts = record(next.modelCosts, previous.modelCosts, value => value)
+  const toolUsage = record(next.toolUsage, previous.toolUsage, (value, old) => old !== undefined
+    && value.successfulRequests === old.successfulRequests && value.totalCost === old.totalCost ? old : value)
   const turnUsages = record(next.turnUsages, previous.turnUsages, usage)
   const turnOptions = record(next.turnOptions, previous.turnOptions, options)
   const conversationUsage = next.conversationUsage === undefined ? undefined : usage(next.conversationUsage, previous.conversationUsage)
   if (next.state === previous.state && next.turn === previous.turn && next.turnCost === previous.turnCost
     && next.conversationCost === previous.conversationCost && turnCosts === previous.turnCosts
     && modelCosts === previous.modelCosts
+    && toolUsage === previous.toolUsage
     && turnUsages === previous.turnUsages && turnOptions === previous.turnOptions
     && conversationUsage === previous.conversationUsage
     && (next.state !== 'pending' || previous.state === 'pending' && next.active === previous.active)) return previous
   return { ...next, turnCosts,
     ...modelCosts === undefined ? {} : { modelCosts },
+    ...toolUsage === undefined ? {} : { toolUsage },
     ...turnUsages === undefined ? {} : { turnUsages },
     ...turnOptions === undefined ? {} : { turnOptions },
     ...conversationUsage === undefined ? {} : { conversationUsage } }

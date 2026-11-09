@@ -7,7 +7,7 @@ import type {
 import type { Branded } from '@deepseek-ai/dsh-brand'
 import type { LlmAttemptId, MessageId } from '@deepseek-ai/dsh-llm/brand'
 import type { TextBlock } from '@deepseek-ai/dsh-llm'
-import type { SessionId, SessionSeqCursor } from '@deepseek-ai/dsh-session/types'
+import type { SessionEventMap, SessionId, SessionSeqCursor } from '@deepseek-ai/dsh-session/types'
 import type {
   SessionProjectionMap, SessionProjectionSummaryExcluded, SessionProjectionSummaryValues,
 } from '@deepseek-ai/dsh-session-projection/types'
@@ -16,6 +16,8 @@ import type { WorkspaceId } from '@deepseek-ai/dsh-workspace/types'
 
 declare module '@deepseek-ai/dsh-session-projection/types' {
   interface SessionProjectionStateMap {
+    /** Complete saved tool choice, including explicit web switches. */
+    enabledTools: SessionEventMap['tool/selection'] | null
     /** Host state persisted for cold Session list summaries. */
     sessionListMetadata: SessionListMetadata
     /** Host state for the boot-constant image-limit view. */
@@ -24,6 +26,8 @@ declare module '@deepseek-ai/dsh-session-projection/types' {
     modelSelection: ModelSelectionProjectionState
   }
   interface SessionProjectionMap {
+    /** Complete saved tool choice, including explicit web switches. */
+    enabledTools: SessionEventMap['tool/selection'] | null
     /** Persisted facts used to summarize a Session without activating it. */
     sessionListMetadata: SessionListMetadata
     /**
@@ -147,6 +151,8 @@ export interface ModelCatalogModel {
   id: string
   /** Provider-supplied display name. */
   name: string
+  /** Host-owned initial web switches; explicit Session choices take precedence. */
+  webToolDefaults?: { readonly search?: boolean; readonly fetch?: boolean }
   /** Optional provider-supplied description. */
   description?: string
   /** Same-origin avatar URL supplied by a host deployment, when available. */
@@ -700,6 +706,8 @@ export interface SessionSelectToolsRequest {
   readonly sessionId: SessionId
   readonly tools: string[]
   readonly subagentsEnabled?: boolean
+  /** Explicit Fetch switch changes; omitted preserves its choice or model default. */
+  readonly webToolOverrides?: { readonly fetch?: boolean }
 }
 
 /** Complete enabled-skill choice for one ordinary Session. */
@@ -714,6 +722,8 @@ export interface SessionBindModelRequest {
   readonly owner: string
   readonly selection: ModelSelection | null
   readonly tools?: string[]
+  /** Model defaults used until the user explicitly changes the corresponding web switch. */
+  readonly webToolDefaults?: { readonly search?: boolean; readonly fetch?: boolean }
   readonly includeRuntimeContext?: boolean
   /** Exact child routes granted by this run; first is the default (with its optional saved effort), empty denies delegation. */
   readonly subagentModels?: { readonly provider: string; readonly model: string; readonly reasoningEffort?: string }[]

@@ -1085,7 +1085,7 @@ def _catalog_model_id(model: dict, model_id: str) -> str:
     return model_id
 
 
-def harness_search_route_claims(run: AgentRunModel, model: dict) -> dict:
+def harness_search_route_claims(run: AgentRunModel, model: dict, *, config=None) -> dict:
     """Bind search to the run model and its provider's native search interface."""
     family = _catalog_provider_for_model(model)
     if family == "openai-codex":
@@ -1093,12 +1093,19 @@ def harness_search_route_claims(run: AgentRunModel, model: dict) -> dict:
     protocol = _harness_protocol(run.protocol)
     if family == "deepseek" and protocol == "openai-completions":
         protocol = "anthropic-messages"
-    return {
+    claims = {
         "search_protocol": protocol,
         "search_model_id": run.model_id,
         "search_family": family or "unknown",
         "search_uses_run_model": True,
     }
+    if config is not None:
+        from open_webui.utils.billing_settings import load_billing_settings
+        from open_webui.utils.web_tools import web_tool_capabilities
+        capabilities = web_tool_capabilities(config, load_billing_settings()[0])
+        if capabilities:
+            claims['web_tools'] = capabilities
+    return claims
 
 
 def _declared_input_modalities(model: dict) -> Optional[list[str]]:
@@ -2810,7 +2817,7 @@ class HarnessRunExecutor:
                     "id": self.user.id,
                     "harness_relay": True,
                     "agent_run_id": self.run.id,
-                    **harness_search_route_claims(child_run, child_model),
+                    **harness_search_route_claims(child_run, child_model, config=self.request.app.state.config),
                     "search_model_id": choice,
                     "search_child_model_id": child_id,
                 })
@@ -2928,6 +2935,9 @@ class HarnessRunExecutor:
             "owner": self.run.id,
             "selection": selected,
         }
+        from open_webui.utils.model_capabilities import model_web_tool_defaults
+        if not is_image_model(self.model):
+            binding['webToolDefaults'] = model_web_tool_defaults(self.model)
         binding["subagentModels"] = order_subagent_routes(child_bindings, reading_user)
         if is_image_model(self.model):
             binding["tools"] = []

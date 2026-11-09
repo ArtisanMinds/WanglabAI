@@ -67,6 +67,12 @@ export interface WebSearchSource {
   readonly url: string
   readonly title?: string
   readonly snippet?: string
+  /** Longer excerpt for model reading; consumers bound its length. */
+  readonly summary?: string
+  /** Provider quality assessment, preserved without changing provider order. */
+  readonly rerankScore?: number
+  /** Provider authority assessment; -1 denotes unknown. */
+  readonly authority?: number
   /** Publication/crawl timestamp as a provider-supplied ISO-8601 string. */
   readonly publishedAt?: string
 }

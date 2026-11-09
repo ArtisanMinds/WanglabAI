@@ -4,6 +4,7 @@ import unicodedata
 from urllib.parse import quote
 
 from open_webui.utils.image_generation import image_model_family
+from open_webui.utils.provider_models import connection_api_type
 
 
 DEFAULT_MODEL_GROUP_ICON = "/static/favicon.png"
@@ -31,19 +32,24 @@ def provider_group_name(provider: str, groups=()) -> str | None:
                  if str(group.get("name", "")).casefold() in aliases), names[0])
 
 
-def with_default_model_group(metadata: dict, *, model_id: str, provider: str, groups=(), reset=False) -> dict:
-    """Fill an unassigned group from the connection, retaining other model metadata."""
+def with_default_model_group(metadata: dict, *, model_id: str, provider: str, groups=(), reset=False, api_type=None) -> dict:
+    """Use the selected provider's default group; image connections always use Image."""
     metadata = dict(metadata)
+    api = connection_api_type(api_type)
     tags = list(metadata.get("tags") or [])
     first = tags[0] if tags else None
     current = first.get("name") if isinstance(first, dict) else first
-    if not reset and str(current or "").strip().casefold() not in {"", "default"}:
+    if api != "image" and not reset and str(current or "").strip().casefold() not in {"", "default"}:
         return metadata
     group = (
-        "Image" if image_model_family(model_id)
-        or (metadata.get("capabilities") or {}).get("is_image_model") is True
+        "Image" if api == "image" or (not api and (
+            image_model_family(model_id)
+            or (metadata.get("capabilities") or {}).get("is_image_model") is True
+        ))
         else provider_group_name(provider, groups)
     )
+    if group is None and reset:
+        group = "Default"
     if group:
         metadata["tags"] = [{"name": group}, *[
             tag for tag in tags[1:]

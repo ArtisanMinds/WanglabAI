@@ -354,7 +354,7 @@ export interface SessionEventMap {
   /** Enabled installed skills for this Session, restored on resume. */
   'skill/selection': { skills: string[]; source?: 'user' }
   /** Enabled tools and explicit delegation consent for this Session. */
-  'tool/selection': { tools: string[]; source?: 'user'; subagentsEnabled?: boolean }
+  'tool/selection': { tools: string[]; source?: 'user'; subagentsEnabled?: boolean; webToolOverrides?: { fetch?: boolean } }
   /** Exact hosted-search wire request for billing and replay. */
   'web/hosted-search-request': { protocol: string; family: string; model: string; endpoint: string; body: Record<string, unknown> }
   /** Exact auxiliary request used by OpenWebUI to generate chat tags. */

@@ -341,12 +341,14 @@ describe('matrix row: submitting', () => {
   })
 })
 
-describe('matrix row: locked (session disabled)', () => {
-  it('disables the textarea and chrome; the machine currency is untouched', () => {
-    const { view, textarea, shell } = bench({ disabled: true })
-    expect(textarea.getAttribute('aria-disabled')).toBe('true')
-    expect(view.queryByLabelText('添加文件或调用指令')).toBeNull()
+describe('matrix row: retired session', () => {
+  it('keeps the resident editor usable and submits through the recovery-aware sink', () => {
+    const { textarea, shell, sink } = bench({ disabled: true })
+    expect(textarea.getAttribute('aria-disabled')).not.toBe('true')
     expect(shell.snapshot.phase).toBe('plain')
+    act(() => { shell.setDraft('继续对话') })
+    fireEvent.keyDown(textarea, { key: 'Enter' })
+    expect(sink).toHaveBeenCalledWith('继续对话', [], 'queue', expect.any(AbortSignal))
   })
 
   it('running does NOT lock: typing and enter-queue stay live', () => {

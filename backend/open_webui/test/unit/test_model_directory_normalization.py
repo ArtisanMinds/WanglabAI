@@ -70,6 +70,25 @@ def test_image_connection_marks_arbitrary_model_as_image(monkeypatch):
     assert model_utils.with_default_model_group(model["info"]["meta"], model_id=model["id"], provider="")["tags"][0]["name"] == "Image"
 
 
+@pytest.mark.parametrize("provider", ["", "openai", "google", "xai"])
+def test_image_connection_group_matches_in_base_and_managed_catalog(monkeypatch, provider):
+    async def fetch(*_args, **_kwargs):
+        return [{"id": "custom-painter", "api_type": "image", "catalogProvider": provider,
+                 "meta": {"tags": [{"name": "Google"}]}}]
+
+    monkeypatch.setattr(model_utils, "fetch_openai_models", fetch)
+    request = _request([{"id": "custom-painter", "catalogProvider": provider}], api_type="image")
+    request.app.state.config.ENABLE_OPENAI_API = True
+    base = asyncio.run(model_utils.get_all_base_models(request))[0]
+    assert base["meta"]["tags"] == [{"name": "Image"}]
+    managed = _managed_model("custom-painter", tags=[{"name": "Google"}])
+    monkeypatch.setattr(model_utils.Models, "get_all_models", lambda: [managed])
+    model = asyncio.run(model_utils.get_all_models(request))[0]
+    assert model["info"]["meta"]["tags"] == [{"name": "Image"}]
+    assert model["info"]["meta"]["capabilities"]["is_image_model"] is True
+    assert model["catalogProvider"] == provider
+
+
 def test_configured_provider_reaches_both_connection_model_endpoints():
     request = _request([{"id": "kimi-k3.1-pro", "catalogProvider": "moonshotai"}])
     request.app.state.config.OPENAI_API_KEYS = ["key"]

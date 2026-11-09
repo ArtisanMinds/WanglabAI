@@ -311,7 +311,9 @@ export function connectionApiType(value: unknown): string {
 	);
 }
 
-/** Translation key shared by connection rows and the connection editor. */
+export const CONNECTION_API_ORDER = ['openai', 'responses', 'anthropic', 'gemini', 'image'];
+
+/** Protocol names shared by connection rows and the connection editor. */
 export function connectionApiLabel(value: unknown): string {
 	const api = connectionApiType(value);
 	return (
@@ -320,7 +322,7 @@ export function connectionApiLabel(value: unknown): string {
 			responses: 'OpenAI Responses',
 			anthropic: 'Claude Message',
 			gemini: 'Google Gemini',
-			image: 'Image generation',
+			image: 'Image Generation',
 			mix_think: 'Mix Think'
 		}[api] ?? api
 	);

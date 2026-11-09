@@ -189,26 +189,45 @@
 	let showResetCardConfirm = false;
 	let resetCardPending = false;
 
-	$: resetCards = Number(subscriptionStatus?.reset_cards ?? 0);
 	$: resetCardBlock = resetCardBlockReason(subscriptionStatus, $user?.credit);
 
-	// One secondary line for every count: the expiry when cards exist, else why none can be used.
-	const resetCardLine = (block: string | null): string => {
-		const at = Number(subscriptionStatus?.reset_cards_expires_at ?? 0);
-		if (resetCards > 0 && Number.isFinite(at) && at > 0) {
-			return $i18n.t('{{count}} reset cards, expire at {{time}}', {
-				count: resetCards,
-				time: formatResetTime(at, getSubscriptionTimezone())
-			});
-		}
-		if (block === 'inactive') return $i18n.t('Reset cards need an active subscription.');
-		return $i18n.t('No reset cards.');
+	const buildResetCardView = (status: any, quota: number, translator: any) => {
+		const cardCount = (value: unknown): number => {
+			const count = Number(value ?? 0);
+			return Number.isFinite(count) ? Math.max(0, Math.floor(count)) : 0;
+		};
+		const permanent = cardCount(status?.permanent_reset_cards);
+		const period = cardCount(
+			status?.period_reset_cards ?? Math.max(0, cardCount(status?.reset_cards) - permanent)
+		);
+		const total = period + permanent;
+		const expiresAt = Number(status?.reset_cards_expires_at ?? 0);
+		return {
+			period,
+			permanent,
+			total,
+			periodExpiry:
+				period > 0 && Number.isFinite(expiresAt) && expiresAt > 0
+					? translator.t('Expire at {{time}}', {
+							time: formatResetTime(expiresAt, status?.timezone || 'Asia/Shanghai')
+						})
+					: '',
+			confirmation:
+				translator.t(
+					period > 0
+						? 'Use 1 period reset card? {{count}} reset cards are currently usable.'
+						: 'Use 1 subscription reset card? {{count}} reset cards are currently usable.',
+					{ count: total }
+				) +
+				'\n\n' +
+				translator.t(
+					"Your balance returns to this period's full quota {{quota}}. The next automatic update time does not change.",
+					{ quota: formatCredit(quota) }
+				)
+		};
 	};
 
-	$: resetCardConfirmText = $i18n.t(
-		"Your balance returns to this period's full quota {{quota}}. The next automatic update time does not change.",
-		{ quota: formatCredit(cycleQuota) }
-	);
+	$: resetCardView = buildResetCardView(subscriptionStatus, cycleQuota, $i18n);
 
 	const useResetCard = async () => {
 		if (resetCardPending || resetCardBlock) return;
@@ -301,9 +320,7 @@
 	$: dailyAverage = Number(usageWindow?.total_cost ?? 0) / Math.max(1, periodDays);
 	$: topModel = usageWindow?.by_model?.find((model: any) => !model.other);
 	$: periodSummary = topModel
-		? $i18n.t(usagePeriod === 'current'
-			? '{{model}} accounts for {{share}}% of spending in this period.'
-			: '{{model}} accounts for {{share}}% of spending in the previous period.', {
+		? $i18n.t('{{model}} accounts for {{share}}% of spending.', {
 				model: topModel.name,
 				share: Math.round(Number(topModel.share ?? 0) * 100)
 			})
@@ -560,42 +577,60 @@
 									</div>
 								</div>
 								<div
-									class="border-t border-gray-100 dark:border-gray-800 pt-3 flex items-center justify-between gap-3"
+									class="border-t border-gray-100 dark:border-gray-800 pt-3 space-y-2.5"
 								>
-									<div class="min-w-0">
+									<div class="flex items-center justify-between gap-3">
 										<Tooltip
 											content={$i18n.t('Restores the balance to the full quota of this period.')}
 											className="w-fit"
 										>
-											<div class="text-xs text-gray-500 mb-1">{$i18n.t('Reset Cards')}</div>
+											<div class="flex flex-wrap items-baseline gap-x-2 gap-y-1">
+												<span class="text-xs text-gray-500">{$i18n.t('Reset Cards')}</span>
+												<span class="text-xl font-semibold text-gray-900 dark:text-gray-100 tabular-nums"
+													>×{resetCardView.total}</span
+												>
+											</div>
 										</Tooltip>
-										<div class="flex items-baseline gap-2 min-w-0">
-											<span class="text-xl font-semibold text-gray-900 dark:text-gray-100 shrink-0"
-												>×{resetCards}</span
-											>
-											<span class="text-xs text-gray-500 truncate"
-												>{resetCardLine(resetCardBlock)}</span
-											>
-										</div>
-									</div>
-									<Tooltip
-										content={resetCardBlock === 'full'
-											? $i18n.t('Balance is already at the full quota.')
-											: ''}
-										className="shrink-0"
-									>
-										<button
-											type="button"
-											class="px-3 py-1.5 text-xs font-medium rounded-full bg-gray-100 text-gray-800 hover:bg-gray-200 dark:bg-gray-850 dark:text-gray-200 dark:hover:bg-gray-800 transition disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-1.5"
-											disabled={!!resetCardBlock || resetCardPending}
-											on:click={() => (showResetCardConfirm = true)}
+										<Tooltip
+											content={resetCardBlock === 'inactive'
+											? $i18n.t('Reset cards need an active subscription.')
+											: resetCardBlock === 'full'
+												? $i18n.t('Balance is already at the full quota.')
+												: ''}
+											className="shrink-0"
 										>
-											{#if resetCardPending}
-												<Spinner className="size-3" />
-											{/if}
-											{$i18n.t('Use')}
-										</button>
-									</Tooltip>
+											<button
+												type="button"
+												class="shrink-0 px-3 py-1.5 text-xs font-medium rounded-full bg-gray-100 text-gray-800 hover:bg-gray-200 dark:bg-gray-850 dark:text-gray-200 dark:hover:bg-gray-800 transition disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-1.5"
+												disabled={!!resetCardBlock || resetCardPending}
+												on:click={() => (showResetCardConfirm = true)}
+											>
+												{#if resetCardPending}
+													<Spinner className="size-3" />
+												{/if}
+												{$i18n.t('Use')}
+											</button>
+										</Tooltip>
+									</div>
+									<dl class="space-y-2" data-reset-card-balances>
+										<div class="flex items-start justify-between gap-3">
+											<dt class="min-w-0 text-xs text-gray-500">
+												{$i18n.t('Period reset cards')}
+												{#if resetCardView.periodExpiry}
+													<span class="block text-[11px] leading-4 break-words mt-0.5">{resetCardView.periodExpiry}</span>
+												{/if}
+											</dt>
+											<dd class="shrink-0 font-medium tabular-nums text-gray-900 dark:text-gray-100">×{resetCardView.period}</dd>
+										</div>
+										<div class="flex items-start justify-between gap-3">
+											<dt class="min-w-0 text-xs text-gray-500">
+												<Tooltip content={$i18n.t('Available during an active subscription.')} className="w-fit">
+													{$i18n.t('Subscription reset cards')}
+												</Tooltip>
+											</dt>
+											<dd class="shrink-0 font-medium tabular-nums text-gray-900 dark:text-gray-100">×{resetCardView.permanent}</dd>
+										</div>
+									</dl>
 								</div>
 							</div>
 						</div>
@@ -634,9 +669,30 @@
 										</div>
 									</div>
 									<div class="flex min-w-0 flex-col gap-1">
-										<div class="text-xs text-gray-500 mb-1">{$i18n.t('Update Interval')}</div>
+										<div class="text-xs text-gray-500 mb-1">{$i18n.t('Next update in')}</div>
 										<div class="text-sm font-medium text-gray-900 dark:text-gray-100">
 											{subscriptionView.updateInterval}
+										</div>
+									</div>
+								</div>
+
+								<div class="mt-auto grid grid-cols-2 gap-3 border-t border-gray-100 dark:border-gray-800 pt-3" data-quota-renewal>
+									<div class="min-w-0">
+										<Tooltip content={$i18n.t('At each update, the balance returns to the period allowance; unused credit does not carry over.')} className="w-fit">
+											<div class="text-xs text-gray-500 mb-1">{$i18n.t('Quota renewal')}</div>
+										</Tooltip>
+										<div class="text-sm font-medium text-gray-900 dark:text-gray-100">
+											{subscriptionStatus.status === 'active' && Number(subscriptionStatus.balance_reset?.interval_days) > 0
+												? $i18n.t('Every {{days}} days', { days: subscriptionStatus.balance_reset.interval_days }) : '—'}
+										</div>
+									</div>
+									<div class="min-w-0">
+										<Tooltip content={$i18n.t('Period cards are replaced at each period start and expire at the period end.')} className="w-fit">
+											<div class="text-xs text-gray-500 mb-1">{$i18n.t('Reset cards per period')}</div>
+										</Tooltip>
+										<div class="text-sm font-medium text-gray-900 dark:text-gray-100 tabular-nums">
+											{subscriptionStatus.status === 'active'
+												? `${Number(subscriptionStatus.subscription?.reset_cards_per_period ?? 0)} ${$i18n.t('cards')}` : '—'}
 										</div>
 									</div>
 								</div>
@@ -758,19 +814,19 @@
 					<div data-period-summary>
 						<div class="text-xs text-gray-500 mb-1">{$i18n.t('Suggestions')}</div>
 						<div
-							class="h-10 text-xs leading-5 text-gray-700 dark:text-gray-300 line-clamp-2"
+							class="text-xs leading-5 text-gray-700 dark:text-gray-300"
 							title={periodSummary}
 						>
 							{periodSummary}
 						</div>
 						<div
-							class="h-10 text-xs leading-5 text-gray-700 dark:text-gray-300 line-clamp-2"
+							class="text-xs leading-5 text-gray-700 dark:text-gray-300"
 							title={periodTotals}
 						>
 							{periodTotals}
 						</div>
 						<div
-							class="h-10 text-xs leading-5 text-gray-700 dark:text-gray-300 line-clamp-2"
+							class="text-xs leading-5 text-gray-700 dark:text-gray-300"
 							title={periodAdvice}
 						>
 							{periodAdvice}
@@ -785,7 +841,7 @@
 <ConfirmDialog
 	bind:show={showResetCardConfirm}
 	title={$i18n.t('Use reset card')}
-	message={resetCardConfirmText}
+	message={resetCardView.confirmation}
 	confirmLabel={$i18n.t('Use')}
 	on:confirm={useResetCard}
 />

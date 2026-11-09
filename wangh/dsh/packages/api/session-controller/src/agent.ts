@@ -421,6 +421,7 @@ export class ApiSessionAgentController {
         }
         await subagents?.bindModelRoutes(agent, request.subagentModels)
       }
+      this.capabilities.setWebToolDefaults(agent, request.webToolDefaults)
       const releaseTools = request.tools === undefined ? undefined : agent.ctx.tools.select(request.tools)
       const releaseContext = request.includeRuntimeContext === false ? agent.ctx.systemPrompt.suppressRuntimeContext() : undefined
       const selection = this.selectionFor(agent)

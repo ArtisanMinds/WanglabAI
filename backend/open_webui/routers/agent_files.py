@@ -573,7 +573,7 @@ async def list_workspace_directory(
         asyncio.to_thread(_stored_file_sources, scope.user_id, scope.root),
     ]
     if include_storage:
-        requests.append(_storage(request, user, scope, directory=path))
+        requests.append(_listing_storage(_storage(request, user, scope, directory=path)))
     listing, stored_sources, *storage_results = await asyncio.gather(*requests)
     entries = []
     for item in listing["entries"]:
@@ -589,11 +589,23 @@ async def list_workspace_directory(
     projected = {"path": path, "entries": entries}
     if include_storage:
         storage = storage_results[0]
-        for entry in entries:
-            if entry["type"] == "directory":
-                entry["size"] = storage.get("directories", {}).get(entry["name"])
+        if storage is not None:
+            for entry in entries:
+                if entry["type"] == "directory":
+                    entry["size"] = storage.get("directories", {}).get(entry["name"])
         projected["storage"] = storage
     return projected
+
+
+async def _listing_storage(operation):
+    """Optional display statistics must not hide an otherwise readable directory."""
+    try:
+        return await operation
+    except HTTPException as error:
+        if error.status_code < 500:
+            raise
+        log.warning("Workspace display statistics unavailable: HTTP %s", error.status_code)
+        return None
 
 
 def _mutable_workspace_path(scope: WorkspaceScope, path: str) -> tuple[WorkspaceScope, str]:
@@ -903,8 +915,9 @@ async def list_personal_files(
         sizes = {}
         if sized_roots:
             proxied = _request_with(request, method="POST", body=json.dumps({"roots": sized_roots}).encode("utf-8"))
-            physical, _ = await _proxy_json(proxied, user, "workspace/storage/batch")
-            sizes = physical.get("scopes", {})
+            result = await _listing_storage(_proxy_json(proxied, user, "workspace/storage/batch"))
+            if result is not None:
+                sizes = result[0].get("scopes", {})
         for scope in scopes:
             for item in found_by_root[scope.root]:
                 absolute = scope.terminal_path(item["path"])

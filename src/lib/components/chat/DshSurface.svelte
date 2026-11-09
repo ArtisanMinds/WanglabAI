@@ -1005,7 +1005,6 @@
 				if (navigationPending || boundChatId !== chatId || runtime.chatId !== chatId ||
 					frameSessionId === null || frameWorkspaceRoot === null ||
 					runtime.workspaceRoot !== frameWorkspaceRoot || hasFatalError()) return;
-				if (!residentDraft) return;
 				frameRuntime = runtime;
 				if (recoveryAttempted) return;
 				recoveryAttempted = true;

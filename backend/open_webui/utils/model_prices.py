@@ -56,6 +56,24 @@ def _linear_tier(expression: str) -> dict | None:
     return {"name": call.args[0].value, **prices}
 
 
+def _fixed_request_price(expression: str):
+    """Read only New API's official tier(\"request\", fixed(number)) form."""
+    try:
+        call = ast.parse(expression.strip(), mode='eval').body
+    except (SyntaxError, ValueError):
+        return None
+    if not (isinstance(call, ast.Call) and isinstance(call.func, ast.Name)
+            and call.func.id == 'tier' and len(call.args) == 2 and not call.keywords
+            and isinstance(call.args[0], ast.Constant) and call.args[0].value == 'request'):
+        return None
+    fixed = call.args[1]
+    if not (isinstance(fixed, ast.Call) and isinstance(fixed.func, ast.Name)
+            and fixed.func.id == 'fixed' and len(fixed.args) == 1 and not fixed.keywords
+            and isinstance(fixed.args[0], ast.Constant)):
+        return None
+    return _number(fixed.args[0].value)
+
+
 def _tiers(expression: str) -> list[dict]:
     parts = expression.split("?")
     if len(parts) != 2:
@@ -92,6 +110,9 @@ def project_price(row: dict) -> dict:
     """Expose the base input/output rates, leaving billing rules in New API."""
     expression = str(row.get("billing_expr") or "").strip()
     if expression:
+        request_price = _fixed_request_price(expression)
+        if request_price is not None:
+            return {'mode': 'request', 'request': float(request_price)}
         tiers = _tiers(expression)
         if not tiers:
             return {"mode": "unavailable"}

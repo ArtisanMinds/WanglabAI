@@ -16,6 +16,7 @@ export const DEFAULT_CAPABILITIES = {
 	text: true,
 	vision: true,
 	file_upload: true,
+	web_fetch: true,
 	is_image_model: false,
 	citations: true,
 	status_updates: true,

@@ -32,7 +32,7 @@ def test_wangh_search_uses_the_current_models_native_provider():
     rows = {row.get("id"): row for row in _runtime_rows()}
 
     assert rows["web"]["config"]["searchProvider"] == "model-hosted"
-    assert rows["web"]["config"]["fetchProvider"] == "http"
+    assert rows["web"]["config"]["fetchProvider"] == "model-hosted"
     assert rows["web-search-deepseek"]["disabled"] is False
     assert "wanglab-web-search-mcp" not in rows
     assert rows["tool-web"]["config"] == {
@@ -46,12 +46,14 @@ def test_wangh_search_uses_the_current_models_native_provider():
 def test_wangh_fetch_uses_the_official_http_provider():
     rows = {row.get("id"): row for row in _runtime_rows()}
     root = Path(__file__).resolve().parents[4]
-    cli_manifest = json.loads(
-        (root / "wangh/dsh/apps/cli/package.json").read_text(encoding="utf-8")
+    # The worker image deploys the python/sdk-runtime closure (Dockerfile
+    # dsh-build stage), so that manifest must carry the fetch provider.
+    runtime_manifest = json.loads(
+        (root / "wangh/dsh/python/sdk-runtime/package.json").read_text(encoding="utf-8")
     )
 
     assert rows["web-fetch-http"]["name"] == "@deepseek-ai/dsh-web-fetch-http"
-    assert cli_manifest["dependencies"]["@deepseek-ai/dsh-web-fetch-http"] == "workspace:^"
+    assert runtime_manifest["dependencies"]["@deepseek-ai/dsh-web-fetch-http"] == "workspace:*"
 
 
 def test_wangh_leaves_time_context_opt_in_to_native_dsh_presets():

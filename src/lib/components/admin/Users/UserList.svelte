@@ -32,7 +32,7 @@
 
 	import Badge from '$lib/components/common/Badge.svelte';
 	import Plus from '$lib/components/icons/Plus.svelte';
-	import ArrowPath from '$lib/components/icons/ArrowPath.svelte';
+	import { Gift } from 'lucide-svelte';
 	import ChevronUp from '$lib/components/icons/ChevronUp.svelte';
 	import ChevronDown from '$lib/components/icons/ChevronDown.svelte';
 	import Spinner from '$lib/components/common/Spinner.svelte';
@@ -641,7 +641,7 @@
 							aria-label={$i18n.t('Reset cards by group')}
 							on:click={() => (showUserTagResetCardsModal = true)}
 						>
-							<ArrowPath className="size-3.5" strokeWidth="2" />
+							<Gift size={14} strokeWidth={2} aria-hidden="true" />
 						</button>
 					</Tooltip>
 				</div>

@@ -76,6 +76,30 @@ async function createAgent(ctx: Context, id: string, options: {
 }
 
 describe('SubagentModelSelectionConfig', () => {
+  it('shares discovery across spawn and fork tools while preserving both model selections', async () => {
+    const ctx = await boot()
+    try {
+      await selectionConfigs.get(ctx)!.update({ enabled: true, allowedModels: ALLOWED_MODELS })
+      await modelSelectionPresets.get(ctx)!.ctx.plugin(tool, {
+        provider: 'spawn', toolName: 'subagent_fork', modelSelectionSettings: true,
+        registerModelDiscovery: false, backgroundMode: 'continuable',
+      })
+      const agent = await createAgent(ctx, 'shared-discovery')
+      for (const routes of [ALLOWED_MODELS, [{ provider: 'beta', model: 'new-model' }]]) {
+        await ctx.subagents.bindModelRoutes(agent, routes)
+        const schemas = ctx.tools.schemas(agent)
+        expect(schemas.filter(row => row.name === 'list_subagent_models')).toHaveLength(1)
+        for (const name of ['subagent', 'subagent_fork']) {
+          expect(schemas.find(row => row.name === name)?.parameters).toMatchObject({
+            properties: { provider: { type: 'string' }, model: { type: 'string' }, reasoning_effort: { type: 'string' } },
+          })
+        }
+      }
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  })
+
   it('uses the composed default without a settings provider', async () => {
     const ctx = new Context()
     await ctx.plugin(SubagentModelSelectionConfig, { enabled: true, allowedModels: ALLOWED_MODELS })

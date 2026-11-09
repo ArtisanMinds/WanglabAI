@@ -298,7 +298,8 @@ it('settles a failed replacement as native error and allows the existing target 
   rejectReplacement?.()
   await expect(acquisition.ready).resolves.toBe(binding)
   await vi.waitFor(() => { expect(postMessage).toHaveBeenCalledWith({ type: 'wangh:dsh:runtime-state',
-    sessionId: ID, ready: false, error: 'session/not-found: replacement unavailable' }, window.location.origin) })
+    sessionId: ID, ready: false, recoverable: true, chatId: 'same-chat', workspaceRoot: '/workspace/chat',
+    error: 'session/not-found: replacement unavailable' }, window.location.origin) })
   expect(binding.session.getSnapshot().openState).toBe('error')
   metadata('retry-existing-history')
   await commitMain(client, navigation)

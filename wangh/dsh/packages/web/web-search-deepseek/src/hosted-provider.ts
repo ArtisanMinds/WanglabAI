@@ -10,6 +10,7 @@ import type {
 } from '@deepseek-ai/dsh-web'
 import type { CredentialRef } from '@deepseek-ai/dsh-credentials'
 import type {} from '@deepseek-ai/dsh-session'
+import { searchHostedTools, type HostedWebToolsOptions } from './hosted-tools.ts'
 
 /** Provider id used by route-aware WangH hosted search. */
 export const HOSTED_SEARCH_PROVIDER_ID = 'model-hosted'
@@ -29,6 +30,11 @@ export interface HostedSearchRoute {
 /** Secret-free native request appended to the initiating session before dispatch. */
 export type HostedSearchRequestRecord = import('@deepseek-ai/dsh-session/types').SessionEventMap['web/hosted-search-request']
 
+/** One session's last explicitly unsupported native-search route; a changed route is tried again. */
+export interface HostedSearchFailureState {
+  unsupported?: { route: string; error: WebError }
+}
+
 /** Operation-scoped credentials, route resolver, endpoint, and request limits. */
 export interface HostedSearchProviderOptions {
   readonly resolveCredential: () => Promise<string | undefined>
@@ -39,6 +45,10 @@ export interface HostedSearchProviderOptions {
   readonly maxTokens: number
   readonly maxUses: number
   readonly recordRequest?: (request: HostedSearchRequestRecord) => void
+  /** Session-owned state released with the session; shared by successive tool calls. */
+  readonly failureState?: HostedSearchFailureState
+  /** Direct retrieval is selected only by an operation allowed in the signed run credential. */
+  readonly webTools?: HostedWebToolsOptions
 }
 
 /** Hosted search provider used only for immutable WangH run routes. */
@@ -67,6 +77,9 @@ export class HostedSearchProvider implements WebSearchProvider {
       throw new WebError('Hosted search is unavailable for this conversation route', 'WEB_ROUTED_PROVIDER_UNAVAILABLE')
     }
     const credential = await resolveCredential(options, signal)
+    if (options.webTools?.capabilities(credential).includes('search')) {
+      return searchHostedTools(options, credential, request, signal)
+    }
     const route = options.resolveRoute(credential)
     const mismatchedRunModel = request.route !== undefined
       && route.model !== request.route.model
@@ -80,6 +93,18 @@ export class HostedSearchProvider implements WebSearchProvider {
         `Hosted search cannot use ${route.family}/${route.protocol} for the exact ${request.route?.provider ?? 'conversation'}/${request.route?.model ?? route.model} route`,
         'WEB_SEARCH_ROUTE_UNSUPPORTED',
       )
+    }
+    const routeKey = JSON.stringify([options.baseURL, route.protocol, route.family, route.model])
+    if (options.failureState?.unsupported?.route === routeKey) throw options.failureState.unsupported.error
+    if (options.failureState !== undefined) delete options.failureState.unsupported
+    const unsupported = (detail: string): WebError => {
+      const error = new WebError(
+        `Native web search is unsupported by the current endpoint for ${route.model}: ${detail}. `
+        + 'Do not retry web_search on this route. Use web_fetch for known public URLs or browser search instead.',
+        'WEB_SEARCH_ROUTE_UNSUPPORTED',
+      )
+      if (options.failureState !== undefined) options.failureState.unsupported = { route: routeKey, error }
+      return error
     }
     let prepared = prepareHostedRequest(route.protocol, route.family, route.model, request, options)
     const responseContent: unknown[] = []
@@ -113,6 +138,7 @@ export class HostedSearchProvider implements WebSearchProvider {
         } catch (error: unknown) {
           if (signal?.aborted === true || isAbortError(error)) throw aborted(signal, error)
         }
+        if ([400, 404, 422].includes(response.status) && rejectsNativeSearch(message)) throw unsupported(message)
         throw new WebError(message, 'WEB_PROVIDER_ERROR')
       }
       try {
@@ -167,7 +193,10 @@ export class HostedSearchProvider implements WebSearchProvider {
         }
       } catch (error: unknown) {
         if (signal?.aborted === true || isAbortError(error)) throw aborted(signal, error)
-        if (error instanceof WebError) throw error
+        if (error instanceof WebError) {
+          if (error.code === 'WEB_SEARCH_ROUTE_UNSUPPORTED') throw unsupported(error.message)
+          throw error
+        }
         throw new WebError(
           `Hosted search (${route.protocol}, model ${route.model}) returned an unprocessable response: ${String(error)}`,
           'WEB_PROVIDER_ERROR',
@@ -176,6 +205,11 @@ export class HostedSearchProvider implements WebSearchProvider {
       }
     }
   }
+}
+
+/** Only explicit tool/protocol rejections disable a route; rate limits and outages remain retryable. */
+function rejectsNativeSearch(message: string): boolean {
+  return /tool name is invalid or duplicated|(?:unsupported|unknown|unrecognized|invalid) (?:tool|function)(?:[\s_.:]|$)|(?:web.?search|builtin_function|google_search|tool type).{0,100}(?:not supported|unsupported|not allowed|invalid)|does not support.{0,60}(?:tool|search)/iu.test(message)
 }
 
 function isHostedProtocol(protocol: string): protocol is HostedSearchProtocol {

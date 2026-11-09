@@ -10,6 +10,7 @@ import z from '@deepseek-ai/schemastery'
 import type {} from '@deepseek-ai/dsh-web'
 import { HttpFetchProvider } from './provider.ts'
 import type { HttpFetchLimits } from './provider.ts'
+import { fakeIpResolver } from './fake-ip-resolver.ts'
 
 const MAX_NODE_TIMER_DELAY_MS = 2_147_483_647
 
@@ -40,6 +41,8 @@ export interface Config {
   maxRedirects?: number
   /** `User-Agent` header sent on every request. */
   userAgent?: string
+  /** Trusted DNS JSON endpoint used only when system DNS returns exclusively Fake-IP addresses. */
+  fakeIpDnsOverHttpsUrl?: string
 }
 
 export const Config: z<Config> = z.object({
@@ -48,10 +51,11 @@ export const Config: z<Config> = z.object({
   timeoutMs: z.number().default(30_000),
   maxRedirects: z.number().default(5),
   userAgent: z.string().default(DEFAULT_USER_AGENT),
+  fakeIpDnsOverHttpsUrl: z.string(),
 })
 
 /** Complete config after schemastery applies every field default. */
-type ResolvedConfig = Required<Config>
+type ResolvedConfig = Required<Omit<Config, 'fakeIpDnsOverHttpsUrl'>> & Pick<Config, 'fakeIpDnsOverHttpsUrl'>
 
 /** A resource limit (byte/char/length/timeout cap) must be a positive finite number. */
 function assertPositiveFinite(name: string, value: number): void {
@@ -90,5 +94,6 @@ export function apply(ctx: Context, config: Config): void {
     maxRedirects: resolved.maxRedirects,
     userAgent: resolved.userAgent,
   }
-  ctx.web.registerFetchProvider(new HttpFetchProvider(limits))
+  ctx.web.registerFetchProvider(new HttpFetchProvider(limits,
+    resolved.fakeIpDnsOverHttpsUrl === undefined ? undefined : fakeIpResolver(resolved.fakeIpDnsOverHttpsUrl)))
 }

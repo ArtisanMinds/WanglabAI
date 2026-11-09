@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { parse, preprocess } from 'svelte/compiler';
 import ts from 'typescript';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { DEFAULT_CAPABILITIES as modelDefaults } from '$lib/constants';
 
 // Run the editor's actual access callback and submit logic without a DOM editor.
 const source = readFileSync(new URL('./ModelEditor.svelte', import.meta.url), 'utf8');
@@ -43,7 +44,7 @@ function editor() {
 	vi.stubGlobal('document', { getElementById: () => null });
 	const deps = {
 		getContext: vi.fn(), onMount: (callback: any) => { deps.mount = callback; },
-		mount: async () => {}, tick: async () => {}, DEFAULT_CAPABILITIES: { text: true, vision: false },
+		mount: async () => {}, tick: async () => {}, DEFAULT_CAPABILITIES: { ...modelDefaults, text: true, vision: false },
 		LEGACY_REASONING_FIELDS: [], modelGroupName: () => 'Default', normalizeModelGroup: (value: string) => value,
 		updateModelAccessGrants: vi.fn(async () => {}), toast: { success: vi.fn(), error: vi.fn() },
 		$i18n: { t: (value: string) => value }, $models: []
@@ -75,5 +76,20 @@ describe('connection model registration', () => {
 		expect(deps.updateModelAccessGrants).toHaveBeenCalledWith('admin-token', catalogModel.id, catalogModel.name, grants);
 		await instance.submit();
 		expect(submit).toHaveBeenCalledWith(expect.objectContaining({ access_grants: null }));
+	});
+
+	it.each([undefined, false, true])('preserves the Fetch default when saving a model (%s)', async (enabled) => {
+		const { instance } = editor();
+		const submit = vi.fn(async () => {});
+		await instance.load({
+			...catalogModel,
+			meta: { capabilities: enabled === undefined ? {} : { web_fetch: enabled } }
+		}, true, submit);
+		await instance.submit();
+		expect(submit).toHaveBeenCalledWith(expect.objectContaining({
+			meta: expect.objectContaining({
+				capabilities: expect.objectContaining({ web_fetch: enabled ?? true })
+			})
+		}));
 	});
 });

@@ -30,6 +30,9 @@ import {
 import type { DeepSeekSearchProviderOptions } from './provider.ts'
 import { HostedSearchProvider } from './hosted-provider.ts'
 import type { HostedSearchProviderOptions, HostedSearchRoute } from './hosted-provider.ts'
+import { fetchHostedTools, optionalHostedCredential, type HostedWebTool } from './hosted-tools.ts'
+
+export { mapDeepSeekToolsSearch } from './hosted-tools.ts'
 
 export {
   DeepSeekSearchProvider,
@@ -85,6 +88,14 @@ export interface Config {
   maxTokens: Volatile<number>
   /** Maximum `web_search` server-tool uses per request. Defaults to 5. */
   maxUses: Volatile<number>
+  /** Direct Search result count, bounded by the tool's source cap. Defaults to 10. */
+  toolsCount: Volatile<number>
+  /** Maximum direct Search/Fetch JSON response bytes. Defaults to 5000000. */
+  toolsMaxResponseBytes: Volatile<number>
+  /** Maximum direct Fetch Markdown characters. Defaults to 100000. */
+  toolsMaxBodyChars: Volatile<number>
+  /** Include up to 128 characters of the recorded human question in direct Search. Defaults to true. */
+  toolsSendOriginalQuestion: Volatile<boolean>
 }
 
 export const Config = z.object({
@@ -98,6 +109,10 @@ export const Config = z.object({
   apiVersion: z.string().default(DEEPSEEK_DEFAULT_API_VERSION).volatile(),
   maxTokens: z.number().step(1).min(1).default(DEEPSEEK_DEFAULT_MAX_TOKENS).volatile(),
   maxUses: z.number().step(1).min(1).default(DEEPSEEK_DEFAULT_MAX_USES).volatile(),
+  toolsCount: z.number().step(1).min(1).max(50).default(10).volatile(),
+  toolsMaxResponseBytes: z.number().step(1).min(1).default(5_000_000).volatile(),
+  toolsMaxBodyChars: z.number().step(1).min(1).default(100_000).volatile(),
+  toolsSendOriginalQuestion: z.boolean().default(true).volatile(),
 })
 
 /**
@@ -125,7 +140,7 @@ export function wanglabSearchCredentialRef(runId: string): string {
 }
 
 /** Read signed routing claims; the WangH relay verifies the JWT before dispatch. */
-function wanglabSearchRoute(token: string, flashChild: boolean): HostedSearchRoute {
+function wanglabSearchClaims(token: string, flashChild: boolean): Record<string, unknown> {
   const encoded = token.split('.')[1]
   if (encoded === undefined) throw new Error('WangH search credential has no JWT payload')
   let claims: unknown
@@ -137,13 +152,19 @@ function wanglabSearchRoute(token: string, flashChild: boolean): HostedSearchRou
   if (typeof claims !== 'object' || claims === null || Array.isArray(claims)) {
     throw new Error('WangH search credential payload is not an object')
   }
-  const protocol = 'search_protocol' in claims ? claims.search_protocol : undefined
-  const model = 'search_model_id' in claims ? claims.search_model_id : undefined
-  const family = 'search_family' in claims ? claims.search_family : undefined
   const childModel = 'search_child_model_id' in claims ? claims.search_child_model_id : undefined
   if (flashChild !== (typeof childModel === 'string' && childModel.trim().length > 0)) {
     throw new Error('WangH search credential does not match the initiating parent or Flash child route')
   }
+  return claims as Record<string, unknown>
+}
+
+/** Read native search identity only after direct-tool capability selection. */
+function wanglabSearchRoute(token: string, flashChild: boolean): HostedSearchRoute {
+  const claims = wanglabSearchClaims(token, flashChild)
+  const protocol = claims.search_protocol
+  const model = claims.search_model_id
+  const family = claims.search_family
   if (typeof protocol !== 'string' || protocol.trim().length === 0) throw new Error('WangH search credential names no protocol')
   if (typeof model !== 'string' || model.trim().length === 0) throw new Error('WangH search credential names no model')
   if (typeof family !== 'string' || family.trim().length === 0) throw new Error('WangH search credential names no model family')
@@ -154,6 +175,8 @@ function wanglabSearchRoute(token: string, flashChild: boolean): HostedSearchRou
 }
 
 /** Capture the current WangH run, credentials, and log before asynchronous search. */
+const hostedSearchFailures = new WeakMap<object, import('./hosted-provider.ts').HostedSearchFailureState>()
+
 function resolveHostedOptions(ctx: Context, config: ResolvedConfig): HostedSearchProviderOptions | undefined {
   const initiator = ctx.get('agents')?.currentInitiator()
   const session = initiator?.session
@@ -168,7 +191,13 @@ function resolveHostedOptions(ctx: Context, config: ResolvedConfig): HostedSearc
   const relayRunId = flashChild ? runId.slice(0, -WANGLAB_FLASH_PROVIDER_SUFFIX.length) : runId
   if (relayRunId.length === 0) return undefined
   const ref = credentialRef(wanglabSearchCredentialRef(runId))
+  let failureState = hostedSearchFailures.get(session)
+  if (failureState === undefined) {
+    failureState = {}
+    hostedSearchFailures.set(session, failureState)
+  }
   return {
+    failureState,
     resolveCredential: async () => {
       const credentials = ctx.get('credentials')
       if (credentials !== undefined) return (await credentials.resolve(ref))?.value
@@ -178,6 +207,24 @@ function resolveHostedOptions(ctx: Context, config: ResolvedConfig): HostedSearc
     resolveRoute: token => wanglabSearchRoute(token, flashChild),
     baseURL: `${gatewayURL.replace(/\/$/u, '')}/api/v1/wanglab/agents/relay/runs/${encodeURIComponent(relayRunId)}`,
     apiVersion: config.apiVersion, maxTokens: config.maxTokens, maxUses: config.maxUses,
+    webTools: {
+      capabilities: token => {
+        const claims = wanglabSearchClaims(token, flashChild)
+        const tools = claims.web_tools
+        if (tools === undefined) return []
+        if (!Array.isArray(tools) || tools.some(tool => tool !== 'search' && tool !== 'fetch')) {
+          throw new Error('WangH search credential has invalid web tool capabilities')
+        }
+        return tools as HostedWebTool[]
+      },
+      count: config.toolsCount,
+      maxResponseBytes: config.toolsMaxResponseBytes,
+      maxBodyChars: config.toolsMaxBodyChars,
+      ...config.toolsSendOriginalQuestion ? {
+        originalQuestion: session.deriveMessages().findLast(message => message.role === 'user' && message.source.kind === 'user')
+          ?.content.flatMap(block => block.type === 'text' ? [block.text] : []).join('\n'),
+      } : {},
+    },
     recordRequest: request => { session.append('web/hosted-search-request', request) },
   }
 }
@@ -235,7 +282,23 @@ export function apply(ctx: Context, config: Config): void {
   const current = (): ResolvedConfig => ({
     apiKey: config.apiKey.get(), apiKeyEnv: config.apiKeyEnv.get(), baseURL: config.baseURL.get(), model: config.model.get(),
     apiVersion: config.apiVersion.get(), maxTokens: config.maxTokens.get(), maxUses: config.maxUses.get(),
+    toolsCount: config.toolsCount.get(), toolsMaxResponseBytes: config.toolsMaxResponseBytes.get(),
+    toolsMaxBodyChars: config.toolsMaxBodyChars.get(), toolsSendOriginalQuestion: config.toolsSendOriginalQuestion.get(),
   })
   ctx.web.registerSearchProvider(new DeepSeekSearchProvider(() => resolveOptions(ctx, current())))
   ctx.web.registerSearchProvider(new HostedSearchProvider(() => resolveHostedOptions(ctx, current())))
+  ctx.web.registerFetchProvider({
+    id: 'model-hosted',
+    available: () => resolveHostedOptions(ctx, current()) !== undefined,
+    async fetch(request, signal) {
+      const options = resolveHostedOptions(ctx, current())
+      if (options !== undefined) {
+        const credential = await optionalHostedCredential(options, signal)
+        if (credential !== undefined && options.webTools?.capabilities(credential).includes('fetch')) {
+          return fetchHostedTools(options, credential, request, signal)
+        }
+      }
+      return ctx.web.fetch(request, signal, 'http')
+    },
+  })
 }

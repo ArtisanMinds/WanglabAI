@@ -22,6 +22,14 @@ from open_webui.utils.new_api_billing import (
 from open_webui.utils.credit.models import CompletionUsage
 from open_webui.utils.credit.usage import CreditDeduct
 
+@pytest.fixture(autouse=True)
+def billing_catalog(monkeypatch):
+    from open_webui.utils import new_api_billing
+    monkeypatch.setattr(new_api_billing, 'billing_model_metadata', lambda _id, **_kwargs: None)
+    from open_webui.utils.billing_settings import BillingSettings, INITIAL_GROUP_MULTIPLIERS
+    monkeypatch.setattr(new_api_billing, 'load_billing_settings', lambda: (BillingSettings(default_multiplier='1.05', groups=INITIAL_GROUP_MULTIPLIERS), 1))
+
+
 
 def test_new_api_missing_reasoning_is_not_a_reported_zero():
     usage = new_api_log_usage({"prompt_tokens": 20, "completion_tokens": 4, "total_tokens": 24})
@@ -41,6 +49,9 @@ def test_new_api_invalid_reasoning_does_not_invent_zero(reasoning):
 
 
 @pytest.mark.parametrize("model,expected", [
+    ("claude-sonnet-5-5", "0.4375"), ("claude-opus-5", "0.4375"),
+    ("gemini-4-argon", "0.3125"), ("gemini-3.8-flash", "0.3125"),
+    ("gpt-image-2.6-flare", "0.25"), ("nano-banana-2.1", "0.25"),
     ("gpt-6-sol", "0.2625"), ("gpt-6.1-sol", "0.2625"), ("deepseek-flash", "0.2625"),
     ("gpt-image-2.5", "0.25"), ("gpt-image-2.5-flare", "0.25"),
     ("gpt-image-2.5-sunburst", "0.25"), ("nano-banana-2", "0.25"),
@@ -71,7 +82,7 @@ def test_historical_receipts_keep_original_amount_and_invalid_multipliers_are_re
     }
     assert authoritative_new_api_cost(receipt)["total_price"] == 0.25
     assert new_api_billed_cost(receipt) == Decimal("0.25")
-    for multiplier in (0, -1, True, "nan", 2):
+    for multiplier in (0, -1, True, "nan", "inf"):
         assert authoritative_new_api_cost({**receipt, "new_api_billing_multiplier": multiplier}) == {}
     pending = mark_new_api_billing_pending({**receipt, "new_api_billing_multiplier": "1.05"}, "original")
     assert "new_api_billing_multiplier" not in pending
@@ -152,7 +163,7 @@ def test_select_prefers_consume_log_and_preserves_raw_quota():
     assert usage["uncached_input_tokens"] == 15
     assert usage["cache_read_tokens"] == 5
     assert usage["new_api_quota"] == 123
-    assert usage["total_cost"] == 0.0002583
+    assert usage["total_cost"] == 0.000246
     assert "total_tokens" not in usage
 
 
@@ -207,7 +218,7 @@ def test_new_api_log_usage_accepts_camel_case_and_nested_other_fields():
     assert usage["total_tokens"] == 65
     assert sum(usage[key] for key in ("uncached_input_tokens", "cache_read_tokens", "cache_write_tokens", "output_tokens")) == 65
     assert usage["new_api_quota"] == 1250
-    assert usage["total_cost"] == 0.002625
+    assert usage["total_cost"] == 0.0025
 
 
 def test_new_api_log_usage_accepts_dsh_native_disjoint_buckets():
@@ -263,7 +274,7 @@ def test_new_api_log_usage_reads_nested_dsh_usage_container():
     assert usage["reasoning_tokens"] == 3
     assert usage["total_tokens"] == 30
     # The top-level quota remains the authoritative monetary value.
-    assert usage["total_cost"] == 0.00441
+    assert usage["total_cost"] == 0.0042
 
 
 def test_new_api_log_usage_reads_nested_gemini_usage_metadata():
@@ -340,7 +351,7 @@ def test_new_api_anthropic_log_keeps_prompt_separate_from_both_cache_buckets(sem
     assert usage["cache_write_tokens"] == 5160
     assert usage["input_tokens"] == 207035
     assert usage["output_tokens"] == 72
-    assert usage["total_cost"] == 0.0105
+    assert usage["total_cost"] == 0.01
     assert "total_tokens" not in usage
 
 

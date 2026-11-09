@@ -281,7 +281,6 @@
 			tokenLine($i18n.t('Input'), input);
 		}
 		tokenLine($i18n.t('Cache read'), cacheRead);
-		tokenLine($i18n.t('Cache write'), cacheWrite);
 		tokenLine($i18n.t('Output'), output);
 		tokenLine($i18n.t('Reasoning'), reasoning);
 		tokenLine($i18n.t('Total'), total);

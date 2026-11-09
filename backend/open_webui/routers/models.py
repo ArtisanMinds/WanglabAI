@@ -73,7 +73,16 @@ async def get_model_prices(request: Request, user=Depends(get_verified_user)):
             "inputModalities": input_modalities if input_modalities is not None else ["text"],
             "outputModalities": _model_output_modalities(model),
         })
-    return {"items": items, "currency": "USD"}
+    from open_webui.utils.billing_settings import load_billing_settings
+    from open_webui.utils.web_tools import WEB_TOOL_MODELS, WEB_TOOL_NAMES, resolve_web_tool_connection
+    from open_webui.utils.web_tool_prices import get_web_tool_prices
+    settings = load_billing_settings()[0]
+    service_names = list(WEB_TOOL_MODELS) if resolve_web_tool_connection(request.app.state.config, settings) else []
+    prices = (await get_web_tool_prices(request.app.state.config, settings.web_tools.connection_ref)) if service_names else {}
+    tools = [{"id": WEB_TOOL_MODELS[name], "name": WEB_TOOL_NAMES[name],
+              "price": prices[name]}
+             for name in service_names]
+    return {"items": items, "currency": "USD", "tools": tools}
 
 
 def is_valid_model_id(model_id: str) -> bool:

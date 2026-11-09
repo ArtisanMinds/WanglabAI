@@ -38,6 +38,12 @@ from open_webui.models.projects import (
     ProjectUpdateForm,
 )
 from open_webui.models.users import Users
+from open_webui.utils.billing_settings import load_billing_settings
+from open_webui.utils.web_tools import (
+    WEB_TOOL_MODELS, WEB_TOOL_NAMES, billable_web_tool_response,
+    resolve_web_tool_connection, resolve_web_tool_connection_ref,
+    web_tool_capabilities, web_tool_request_snapshot,
+)
 from open_webui.utils.agent_runtime import (
     UnsupportedModelProtocol,
     cancel_agent_run,
@@ -992,6 +998,9 @@ def _settle_relay_credit(
         if model is not None
         else {"id": model_id}
     )
+    if model_id in WEB_TOOL_MODELS.values():
+        tool = next(name for name, identity in WEB_TOOL_MODELS.items() if identity == model_id)
+        model_detail = {"id": model_id, "name": WEB_TOOL_NAMES[tool]}
     _credit, created = Credits.add_credit_by_user_id_once(
         AddCreditForm(
             user_id=user.id,
@@ -1193,7 +1202,16 @@ async def reconcile_pending_relay_billing_once(
             endpoint = str(provider_usage.get("new_api_base_url") or "").strip()
             if not endpoint:
                 endpoint = _fallback_new_api_endpoint(app, run.model_id)
-            configured_url, api_key = _new_api_connection_for_endpoint(app, endpoint)
+            tool_snapshot = provider_usage.get('wanglab_web_tool')
+            if isinstance(tool_snapshot, dict):
+                connection = resolve_web_tool_connection_ref(
+                    app.state.config, tool_snapshot.get('connection_ref', ''),
+                )
+                if connection is None or new_api_endpoint_identity(connection['url']) != new_api_endpoint_identity(endpoint):
+                    continue
+                configured_url, api_key = connection['url'], connection['key']
+            else:
+                configured_url, api_key = _new_api_connection_for_endpoint(app, endpoint)
             if not configured_url:
                 log.warning(
                     "Pending New API usage has no configured endpoint: run=%s request=%s endpoint=%s",
@@ -1270,11 +1288,23 @@ async def reconcile_pending_relay_billing_once(
                 provider_usage["new_api_base_url"] = new_api_endpoint_identity(
                     configured_url
                 )
-                # Only monetary fields returned by New API may settle this
-                # receipt. Provider-side/local prices in the pending payload
-                # remain audit metadata and cannot stand in for missing quota.
+                # New API owns receipt identity and price. Tool requests
+                # always use multiplier 1, independent of the chat model.
                 cost = dict(authoritative.cost)
                 cost.pop(NEW_API_BILLING_PENDING, None)
+                tool_snapshot = provider_usage.get('wanglab_web_tool')
+                if isinstance(tool_snapshot, dict):
+                    tool = tool_snapshot.get('tool')
+                    # Bind the exact consume row to the submitted tool.
+                    # Never use a chat-model receipt or current pricing table.
+                    if authoritative.log.get('model_name') != WEB_TOOL_MODELS.get(tool):
+                        continue
+                    cost['web_tool_billing'] = dict(tool_snapshot)
+                    cost['new_api_billing_multiplier'] = '1'
+                    amount = new_api_billed_cost(cost)
+                    if amount is None:
+                        continue
+                    cost['total_cost'] = cost['total_price'] = float(amount)
                 if _relay_total_price(cost) is None:
                     continue
                 provider_response_id = usage_row.provider_response_id
@@ -1398,9 +1428,15 @@ async def _record_relay_usage(
     credit_model_id: str | None = None,
     credit_api_path: str = "",
     request_purpose: str | None = None,
+    web_tool_snapshot: dict | None = None,
 ) -> None:
     provider_request_id = str(provider_request_id or "").strip() or None
     provider_usage = dict(raw_usage) if isinstance(raw_usage, dict) else {}
+    # Tool request metadata is server-owned, never provider usage.
+    provider_usage.pop('wanglab_web_tool', None)
+    provider_usage.pop('wanglab_web_tool_state', None)
+    if web_tool_snapshot is not None:
+        provider_usage['wanglab_web_tool'] = dict(web_tool_snapshot)
     billing_pending = False
     if request_purpose:
         provider_usage["wanglab_request_purpose"] = request_purpose
@@ -1594,6 +1630,99 @@ def _relay_credit_key(run_id: str, receipt_id: str, api_path: str | None) -> str
         else f"agent-relay:{run_id}"
     )
     return f"{prefix}:{receipt_id}"
+
+
+@router.post('/relay/runs/{run_id}/v1/tools/{tool}', include_in_schema=False)
+async def harness_web_tool_relay(
+    request: Request, run_id: str, tool: str, form_data: dict,
+    x_wanglab_agent_run_id: str | None = Header(default=None),
+    user=Depends(get_verified_user),
+):
+    """Forward one authorized Search/Fetch request, independent of the chat model."""
+    if tool not in WEB_TOOL_MODELS:
+        raise HTTPException(status_code=404, detail='Web tool was not found')
+    claims = _relay_claims(request)
+    identity = _relay_run_identity(run_id, x_wanglab_agent_run_id)
+    if claims.get('agent_run_id') != identity or claims.get('id') != user.id:
+        raise HTTPException(status_code=403, detail='Harness relay run identity does not match')
+    capabilities = claims.get('web_tools')
+    if not isinstance(capabilities, list) or tool not in capabilities:
+        raise HTTPException(status_code=403, detail='Web tool is not authorized for this run')
+    run = await asyncio.to_thread(Agents.get_run, run_id, user_id=user.id)
+    if run is None or not relay_run_eligible(run):
+        raise HTTPException(status_code=409, detail='Harness Agent run is not relay-eligible')
+    settings = (await asyncio.to_thread(load_billing_settings))[0]
+    connection = resolve_web_tool_connection(request.app.state.config, settings)
+    if tool not in web_tool_capabilities(request.app.state.config, settings) or connection is None:
+        raise HTTPException(status_code=409, detail='Web tool connection is unavailable')
+    field = 'query' if tool == 'search' else 'url'
+    if not isinstance(form_data.get(field), str) or not form_data[field].strip() or 'model' in form_data:
+        raise HTTPException(status_code=422, detail=f'Web tool requires {field} and does not accept model')
+    ensure_sufficient_credit(str(user.id), request=request, metadata={
+        'chat_id': getattr(run, 'chat_id', None), 'message_id': getattr(run, 'message_id', None),
+    })
+    snapshot = web_tool_request_snapshot(settings, tool)
+    api_path = f'/api/v1/wanglab/agents/relay/runs/{run_id}/v1/tools/{tool}'
+    request_hash = hashlib.sha256(json.dumps(form_data, sort_keys=True).encode()).hexdigest()
+    upstream = None
+    try:
+        session = await _get_relay_http_session()
+        base = connection['url'].rstrip('/')
+        if not base.endswith('/v1'):
+            base += '/v1'
+        upstream = await session.post(
+            f'{base}/tools/{tool}', json=form_data,
+            headers={'Authorization': f"Bearer {connection['key']}",
+                     'Content-Type': 'application/json', 'Accept-Encoding': 'identity'},
+            ssl=AIOHTTP_CLIENT_SESSION_SSL, allow_redirects=False,
+        )
+        request_id = _header_value(upstream.headers, NEW_API_REQUEST_ID_HEADER)
+        async def remember():
+            if request_id and upstream.status == 200:
+                with anyio.CancelScope(shield=True):
+                    await _record_relay_usage(
+                        run=run, user_id=user.id, raw_usage={}, web_tool_snapshot=snapshot,
+                        provider_response_id=None, request_hash=request_hash,
+                        provider_request_id=request_id, billing_base_url=connection['url'],
+                        credit_model_id=WEB_TOOL_MODELS[tool], credit_api_path=api_path,
+                        request_purpose=f'web-{tool}',
+                    )
+        try:
+            raw = await upstream.read()
+        except (aiohttp.ClientError, TimeoutError, asyncio.CancelledError):
+            # A lost response can still have a consume row. Preserve its
+            # request identity for the existing durable reconciler.
+            await remember()
+            raise
+        if upstream.status == 200:
+            try:
+                payload = json.loads(raw)
+            except (ValueError, TypeError):
+                await remember()
+                raise HTTPException(status_code=502, detail='Web tool returned invalid JSON')
+            if billable_web_tool_response(tool, payload):
+                if not request_id:
+                    raise HTTPException(status_code=502, detail='Web tool billing identity is unavailable')
+                await remember()
+            else:
+                # New API refunds empty results and does not create a consume
+                # log. This terminal receipt must never enter reconciliation.
+                receipt_id = request_id or f'free:{time.time_ns()}'
+                await asyncio.to_thread(Agents.record_usage,
+                    run_id=run.id, user_id=user.id, provider='deepseek-tools',
+                    provider_response_id=None, step_key=f'relay:{receipt_id}',
+                    idempotency_key=canonical_usage_key(receipt_id), usage={},
+                    provider_usage={'wanglab_web_tool': snapshot, 'wanglab_web_tool_state': 'free',
+                                    'new_api_request_id': receipt_id,
+                                    'wanglab_credit_model_id': WEB_TOOL_MODELS[tool]},
+                    cost={'web_tool_free': True, 'total_cost': 0, 'total_price': 0},
+                )
+        return Response(content=raw, status_code=upstream.status, headers=_relay_headers(upstream.headers))
+    except (aiohttp.ClientError, TimeoutError) as error:
+        raise HTTPException(status_code=502, detail='Web tool upstream request failed') from error
+    finally:
+        if upstream is not None:
+            upstream.release()
 
 
 def _capture_json_response(response: Any) -> tuple[dict, str | None]:

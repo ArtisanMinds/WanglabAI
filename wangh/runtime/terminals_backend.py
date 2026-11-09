@@ -414,6 +414,33 @@ def _prepare_agent_directory(path: Path, uid: int, gid: int) -> None:
     path.chmod(0o700)
 
 
+def _repair_agent_trash_ownership(workspace: Path, uid: int, gid: int) -> None:
+    """Restore executor access to trash left by old root-run import repairs."""
+    root = workspace / ".wangh-trash"
+    if not root.exists():
+        return
+    with _locked_agent_trash(root) as directory:
+        def repair(fd: int, *, recursive: bool = False) -> None:
+            if os.fstat(fd).st_uid == 0:
+                os.fchown(fd, uid, gid)
+            with os.scandir(fd) as entries:
+                for entry in entries:
+                    info = entry.stat(follow_symlinks=False)
+                    if stat.S_ISLNK(info.st_mode):
+                        continue
+                    if stat.S_ISDIR(info.st_mode):
+                        if not recursive and info.st_uid != 0:
+                            continue
+                        child = os.open(entry.name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+                        try:
+                            repair(child, recursive=True)
+                        finally:
+                            os.close(child)
+                    elif info.st_uid == 0 and stat.S_ISREG(info.st_mode):
+                        os.chown(entry.name, uid, gid, dir_fd=fd, follow_symlinks=False)
+        repair(directory)
+
+
 def _mount_info(path: Path) -> tuple[Path, str, set[str]]:
     resolved = path.resolve()
     best_mount = Path("/")
@@ -1245,6 +1272,7 @@ class DockerBackend(Backend):
             container_uid, container_gid = _agent_container_owner()
             _prepare_agent_directory(home_dir, container_uid, container_gid)
             _prepare_agent_directory(workspace_dir, container_uid, container_gid)
+            await asyncio.to_thread(_repair_agent_trash_ownership, workspace_dir, container_uid, container_gid)
             if s.get("storage"):
                 quota_mode = _workspace_quota_mode()
                 if quota_mode == "off":

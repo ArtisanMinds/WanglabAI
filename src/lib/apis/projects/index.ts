@@ -238,7 +238,7 @@ export const getWorkspaceFiles = async (
 	signal?.throwIfAborted();
 	await prepareWorkspaceFolder(token, scope);
 	signal?.throwIfAborted();
-	return request<{ entries: WorkspaceFile[]; storage?: WorkspaceStorage }>(
+	return request<{ entries: WorkspaceFile[]; storage?: WorkspaceStorage | null }>(
 		token,
 		`${workspacePath('list', scope, path)}&include_storage=${includeStorage}`,
 		{ signal },

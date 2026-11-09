@@ -64,6 +64,8 @@ const page = await ctx.web.fetch({ url: 'https://example.com' })
 
 ### 提供方选择
 
+组合抓取提供方可通过 `ctx.web.fetch(request, signal, providerId)` 为单次调用显式选择已注册的提供方。该覆盖使用相同的可用性与错误规则，避免递归派发到自身。
+
 每次调用都在执行时解析提供方，注册或加载顺序从不影响结果。已配置的提供方 id 在已注册且可用时优先；没有配置 id 时，服务运行唯一可用的提供方，或在情况不明时明确失败：
 
 | 情况 | 结果 |

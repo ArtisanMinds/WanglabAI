@@ -2310,6 +2310,7 @@ def test_embedded_model_metadata_is_ready_before_directory_rpc(monkeypatch):
             "name": "Claude Sonnet",
             "groupLabel": "Default",
             "isImageModel": False,
+            "webToolDefaults": {"fetch": True},
         },
         "description": "Fast coding model",
         "icon_url": icon_url,
@@ -2345,6 +2346,18 @@ def test_embedded_model_metadata_is_ready_before_directory_rpc(monkeypatch):
     assert "wanghEmbeddedFetch" not in html
     assert "wangh:dsh:prompt-accepted" not in html
     assert html.index("window.__DSH_MODEL_IDENTITY__") < html.index("</head>")
+    assert '"webToolDefaults": {"fetch": true}' in html
+
+    model["info"]["meta"]["capabilities"] = {
+        "web_fetch": False,
+        "web_search": True,
+    }
+    expected_defaults = {"fetch": False, "search": True}
+    request = _request({"flash-alias": model})
+    updated = dsh_web._embedded_model_metadata(request, _user(), _model_context())
+    assert updated["identity"]["webToolDefaults"] == expected_defaults
+    projected = dsh_web._project_model_page_display("flash-alias", model, {})
+    assert projected["webToolDefaults"] == expected_defaults
 
 
 def test_directory_scope_preserves_authorized_revision_without_display_work(monkeypatch):
@@ -2374,10 +2387,17 @@ def test_directory_scope_preserves_authorized_revision_without_display_work(monk
     assert reduced["cache_key"] == expected["cache_key"]
     assert reduced["cache_revision"] != expected["cache_revision"]
 
+    authorized["flash-alias"]["info"] = {
+        "meta": {"capabilities": {"web_fetch": False}}
+    }
+    changed_defaults = dsh_web._embedded_model_directory_scope(request, user)
+    assert changed_defaults["cache_key"] == reduced["cache_key"]
+    assert changed_defaults["cache_revision"] != reduced["cache_revision"]
+
     user.id = "user-b"
     other_owner = dsh_web._embedded_model_directory_scope(request, user)
-    assert other_owner["cache_key"] != reduced["cache_key"]
-    assert other_owner["cache_revision"] == reduced["cache_revision"]
+    assert other_owner["cache_key"] != changed_defaults["cache_key"]
+    assert other_owner["cache_revision"] == changed_defaults["cache_revision"]
 
 
 def test_initial_model_selection_uses_managed_route_without_unvalidated_user_effort(

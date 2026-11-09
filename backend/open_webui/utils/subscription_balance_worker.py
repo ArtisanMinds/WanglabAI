@@ -25,7 +25,7 @@ DEFAULT_SUBSCRIPTION_RECONCILE_INTERVAL_SECONDS = 30
 
 
 def reset_cards_expire_at(subscription: UserSubscriptionModel, balance_info: dict | None) -> int | None:
-    """Every card expires when the current period ends (or the subscription, if sooner)."""
+    """Periodic cards expire at the period end (or the subscription, if sooner)."""
     if not balance_info:
         return None
     period_end = balance_info.get("next_reset_at_raw")
@@ -44,8 +44,8 @@ def grant_period_reset_cards(
 ) -> int:
     """Claim the period once and set the card counter to ``reset_cards_per_period``.
 
-    The new count replaces what was left (subscription or admin cards), so
-    cards never carry over into another period. Only the counter and the
+    The new count replaces periodic cards, including periodic admin grants.
+    The separate subscription card balance is preserved. Only the counter and the
     claim marker change; anchor, period, next reset and
     ``balance_reset_last_at`` are left as they are. Returns the new count.
     """
@@ -253,8 +253,8 @@ def reconcile_subscription_balance_once(now: int | None = None) -> dict[str, int
             )
             expired_clear_count += 1
 
-        # Cards end with the subscription (they are unusable without one
-        # anyway, so a failure here must not block the credit clear).
+        # Clear only periodic cards. Subscription cards remain held while
+        # inactive and require an active subscription before use.
         try:
             ResetCards.clear(subscription.user_id)
         except Exception:

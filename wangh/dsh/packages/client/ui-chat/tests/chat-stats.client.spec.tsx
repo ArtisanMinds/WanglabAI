@@ -13,6 +13,7 @@ import { ActivityPill, UsagePill, CostPill, deriveStats, formatDuration, type St
 import { formatTokens } from '../src/client/chat/token-format.ts'
 import { en, zh } from '../src/client/locale.ts'
 import { chatSnapshotFixture } from './chat-snapshot-fixture.client.ts'
+import { billingSummary } from '../src/client/billing.ts'
 
 const t: StatPillProps['t'] = makeTranslate(zh, commonZh)
 const tEn: StatPillProps['t'] = makeTranslate(en, commonEn)
@@ -180,6 +181,58 @@ describe('composer stats pills', () => {
     expect(dialog.textContent).toContain('Total¥0.55')
   })
 
+  it.each([
+    { translate: tEn, title: 'Conversation cost', search: 'web_search', fetch: 'web_fetch', count: '2 requests · ¥0.025', total: 'Total' },
+    { translate: t, title: '会话花费', search: 'web_search', fetch: 'web_fetch', count: '2 次 · ¥0.025', total: '合计' },
+  ])('shows settled tool counts and receipt costs in $title without duplicate charges', ({ translate, title, search, fetch, count, total }) => {
+    const { source } = makeSource()
+    const billing: StatPillProps['useBilling'] = selector => selector({
+      state: 'settled', turn: 1, turnCost: '0.5375', turnCosts: { '1': '0.5375' },
+      conversationCost: '0.5375', currency: 'CNY',
+      modelCosts: { 'chat-model': '0.5', 'deepseek-search': '0.025', 'deepseek-fetch': '0.0125' },
+      toolUsage: {
+        'deepseek-search': { successfulRequests: 2, totalCost: '0.025' },
+        'deepseek-fetch': { successfulRequests: 1, totalCost: '0.0125' },
+      },
+    })
+    const view = render(<CostPill {...props(source)} t={translate} useBilling={billing} />)
+    fireEvent.click(view.getByRole('button', { name: '¥0.5375' }))
+    const dialog = view.getByRole('dialog', { name: title })
+    expect(dialog.textContent).toContain('chat-model¥0.5')
+    expect(dialog.textContent).toContain(search)
+    expect(dialog.textContent).toContain(fetch)
+    expect(dialog.textContent).toContain(count)
+    expect(dialog.textContent).toContain('¥0.0125')
+    expect(dialog.textContent).toContain(`${total}¥0.5375`)
+    expect(dialog.textContent).not.toContain('deepseek-search')
+    expect(dialog.textContent).not.toContain('deepseek-fetch')
+  })
+
+  it.each([
+    { translate: tEn, title: 'Conversation cost', search: 'web_search', requests: '6 requests · ¥0.075' },
+    { translate: t, title: '会话花费', search: 'web_search', requests: '6 次 · ¥0.075' },
+  ])('previews successful Search requests from parsed receipts on hover in $title', async ({ translate, title, search, requests }) => {
+    const { source } = makeSource()
+    const summary = billingSummary({ state: 'settled', turn: 0, turnCost: '0.3257631',
+      turnCosts: { '0': '0.3257631' }, conversationCost: '0.3257631', currency: 'CNY',
+      modelCosts: { 'kimi-k3.1-pro': '0.2507631', 'deepseek-search': '0.075' },
+      toolUsage: { 'deepseek-search': { successfulRequests: 6, totalCost: '0.075' } },
+    })
+    const view = render(<CostPill {...props(source)} t={translate} useBilling={selector => selector(summary)} />)
+    const button = view.getByRole('button', { name: '¥0.325763' })
+    fireEvent.mouseEnter(button)
+    const tooltip = await view.findByRole('tooltip')
+    expect(tooltip.textContent).toContain(search)
+    expect(tooltip.textContent).toContain(requests)
+    expect(view.queryByRole('dialog')).toBeNull()
+    fireEvent.click(button)
+    const dialog = view.getByRole('dialog', { name: title })
+    expect(dialog.textContent).toContain(requests)
+    expect(dialog.textContent).not.toContain('deepseek-search')
+    expect(dialog.textContent).toContain('kimi-k3.1-pro¥0.250763')
+    expect(view.queryByRole('tooltip')).toBeNull()
+  })
+
   /** A step whose timing yields 3.8s LLM, 0.8s TTFT, and 20 toks/s over 60 tokens. */
   const timedStep = (): AssistantMessageNode => ({
     ...assistant(1, 1, { outputTokens: 60 }),
@@ -312,7 +365,6 @@ describe('composer stats pills', () => {
     expect(tokens.textContent).toContain('Cache hit90%')
     expect(tokens.textContent).toContain('Uncached input10 toks')
     expect(tokens.textContent).toContain('Cached input90 toks')
-    // A session that never wrote cache drops the row rather than showing 0.
     expect(tokens.textContent).not.toContain('Cache write')
     expect(tokens.textContent).toContain('Output5 toks')
     // The time split lives on the counts pill's own dialog, not here.
@@ -513,9 +565,12 @@ describe('composer stats pills', () => {
       },
     })} />)
     expect(view.getAllByRole('button')[0]!.textContent).toBe('207 toks·Cache hit 45%')
-    // A session that did write cache keeps the row, exact.
     fireEvent.click(view.getAllByRole('button')[0]!)
-    expect(view.getByRole('dialog').textContent).toContain('Cache write100 toks')
+    const dialog = view.getByRole('dialog')
+    expect(dialog.textContent).not.toContain('Cache write')
+    expect(dialog.textContent).toContain('Token usage207 toks')
+    expect(dialog.textContent).toContain('Cached input90 toks')
+    expect(dialog.textContent).toContain('Uncached input10 toks')
   })
 
   it('renders ZERO times during streaming chunk frames (RFC hard acceptance)', () => {

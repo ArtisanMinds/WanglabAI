@@ -1,5 +1,6 @@
 <script>
 	import { toast } from 'svelte-sonner';
+	import { Percent } from 'lucide-svelte';
 
 	import { getContext } from 'svelte';
 	const i18n = getContext('i18n');
@@ -15,6 +16,7 @@
 	import ConfirmDialog from '$lib/components/common/ConfirmDialog.svelte';
 	import Tooltip from '$lib/components/common/Tooltip.svelte';
 	import ModelGroups from './ModelGroups.svelte';
+	import BillingGroups from './BillingGroups.svelte';
 	import TitleGeneration from './TitleGeneration.svelte';
 	import MemoryGeneration from './MemoryGeneration.svelte';
 	import { collectModelGroups, retainCatalogModelIds } from '$lib/utils/model-groups';
@@ -46,6 +48,9 @@
 	let loading = false;
 	let uploadingIcon = false;
 	let showResetModal = false;
+	let showBillingConfirm = false;
+	let initialBilling = '';
+	let billingConfig = null;
 	$: selectableModels = catalog.filter(
 		(model) =>
 			(model.is_active ?? model.info?.is_active ?? true) &&
@@ -96,6 +101,9 @@
 			...allModelIds.filter((id) => !orderedSet.has(id)).sort((a, b) => a.localeCompare(b))
 		];
 
+			billingConfig = config.MODEL_BILLING ?? { default_multiplier: '1.00', groups: {} };
+			billingConfig.web_tools ??= { connection_ref: '', search: { enabled: false }, fetch: { enabled: true } };
+		initialBilling = JSON.stringify(billingConfig);
 		modelGroups = collectModelGroups(catalog, config.MODEL_GROUPS ?? []);
 		groupRenames = {};
 	};
@@ -107,6 +115,8 @@
 				DEFAULT_PINNED_MODELS: defaultPinnedModelIds.join(','),
 				MODEL_ORDER_LIST: modelIds,
 				MODEL_GROUPS: modelGroups,
+				MODEL_BILLING: billingConfig,
+				EXPECTED_MODEL_BILLING: JSON.parse(initialBilling),
 				MODEL_GROUP_RENAMES: groupRenames,
 				DEFAULT_MODEL_METADATA: config.DEFAULT_MODEL_METADATA,
 				DEFAULT_MODEL_PARAMS: config.DEFAULT_MODEL_PARAMS
@@ -128,7 +138,7 @@
 			}
 		} catch (error) {
 			toast.error(
-				typeof error === 'string' ? error : $i18n.t('Failed to save models configuration')
+				typeof error === 'string' ? $i18n.t(error) : $i18n.t('Failed to save models configuration')
 			);
 		} finally {
 			loading = false;
@@ -147,6 +157,13 @@
 			initHandler();
 		}
 	}}
+/>
+
+<ConfirmDialog
+    title={$i18n.t('Save multipliers?')}
+    message={$i18n.t('Changes apply to newly settled requests. Previously settled bills remain unchanged.')}
+    bind:show={showBillingConfirm}
+    onConfirm={submitHandler}
 />
 
 <Modal size="lg" bind:show>
@@ -171,7 +188,8 @@
 					<form
 						class="flex flex-col w-full"
 						on:submit|preventDefault={() => {
-							submitHandler();
+							if (JSON.stringify(billingConfig) !== initialBilling) showBillingConfirm = true;
+							else submitHandler();
 						}}
 					>
 						<div class="flex flex-col lg:flex-row w-full h-full pb-2 lg:space-x-4">
@@ -210,10 +228,16 @@
 									</div>
 									<div class=" self-center">{$i18n.t('Display')}</div>
 								</button>
+								<button type="button"
+									class="px-0.5 py-1 max-w-fit w-fit rounded-lg flex-1 lg:flex-none flex text-left transition {selectedTab === 'billing' ? '' : 'text-gray-500 dark:text-gray-400 hover:text-gray-900 dark:hover:text-white'}"
+									on:click={() => (selectedTab = 'billing')}>
+									<div class="self-center mr-2"><Percent size={16} strokeWidth={1.5} aria-hidden="true" /></div>
+									<div class="self-center whitespace-nowrap">{$i18n.t('Multipliers')}</div>
+								</button>
 							</div>
 
 							<div class="flex-1 mt-1 lg:mt-1 lg:h-[30rem] lg:max-h-[30rem] flex flex-col min-w-0">
-								<div class="w-full h-full overflow-y-auto overflow-x-hidden scrollbar-hidden">
+								<div class="w-full h-full max-h-[60dvh] lg:max-h-none overflow-y-auto overflow-x-hidden scrollbar-hidden">
 									{#if selectedTab === 'defaults'}
 										<div
 											class="divide-y divide-gray-100 pr-1 dark:divide-gray-800"
@@ -243,6 +267,8 @@
 												multiple={false}
 											/>
 										</div>
+									{:else if selectedTab === 'billing'}
+											<BillingGroups groups={modelGroups} renames={groupRenames} bind:config={billingConfig} />
 									{:else if selectedTab === 'display'}
 										<ModelGroups
 											{catalog}
@@ -256,6 +282,7 @@
 
 								<div class="flex justify-between items-center pt-3 text-sm font-medium gap-1.5">
 									<div>
+										{#if selectedTab !== 'billing'}
 										<Tooltip
 											content={$i18n.t('This will delete all models including custom models')}
 										>
@@ -269,6 +296,7 @@
 												{$i18n.t('Reset')}
 											</button>
 										</Tooltip>
+										{/if}
 									</div>
 									<button
 										class="px-3.5 py-1.5 text-sm font-medium bg-black hover:bg-gray-900 text-white dark:bg-white dark:text-black dark:hover:bg-gray-100 transition rounded-full flex items-center gap-2 whitespace-nowrap {loading

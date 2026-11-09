@@ -22,6 +22,38 @@ function embedded() {
   return base
 }
 describe('receipt statistics', () => {
+  it('preserves tool receipt amounts and counts without adding their cost to the total', () => {
+    const toolUsage = {
+      'deepseek-search': { successfulRequests: 2, totalCost: '0.025' },
+      'deepseek-fetch': { successfulRequests: 1, totalCost: '0.0125' },
+    }
+    const summary = billingSummary({ ...receipt('1.0875'), toolUsage })
+    expect(summary).toMatchObject({ toolUsage, conversationCost: '1.0875' })
+    expect(billingSummary(receipt())).not.toHaveProperty('toolUsage')
+  })
+  it.each([
+    null, [], { unknown: { successfulRequests: 1, totalCost: '1' } },
+    { 'deepseek-search': null },
+    ...[-1, 1.5, Number.MAX_SAFE_INTEGER + 1, '2'].map(successfulRequests => ({ 'deepseek-search': { successfulRequests, totalCost: '0.0125' } })),
+    ...['', '-1', 'NaN', 1].map(totalCost => ({ 'deepseek-fetch': { successfulRequests: 1, totalCost } })),
+  ])('rejects malformed tool receipt detail %j', (toolUsage) => {
+    expect(() => billingSummary({ ...receipt(), toolUsage })).toThrow('Invalid billing response')
+  })
+  it('publishes changed tool receipts while reusing unchanged leaves', () => {
+    const snapshot = (count: number) => billingSummary({ ...receipt(), toolUsage: {
+      'deepseek-search': { successfulRequests: count, totalCost: '0.025' },
+      'deepseek-fetch': { successfulRequests: 1, totalCost: '0.0125' },
+    } })
+    const before = snapshot(1)
+    const after = stableBillingSummary(snapshot(2), before)
+    if (before.state === 'empty' || after.state === 'empty') throw new Error('missing receipt')
+    expect(after).not.toBe(before)
+    expect(after.toolUsage?.['deepseek-search']).not.toBe(before.toolUsage?.['deepseek-search'])
+    expect(after.toolUsage?.['deepseek-fetch']).toBe(before.toolUsage?.['deepseek-fetch'])
+    expect(stableBillingSummary(snapshot(2), after)).toBe(after)
+    expect(stableBillingSummary(billingSummary(receipt()), after)).not.toHaveProperty('toolUsage')
+  })
+
   it.each([undefined, 0, 2])('preserves optional settled reasoning %s without adding it to total', (reasoningTokens) => {
     const turn = { ...receipt().turnUsages['0'], ...(reasoningTokens === undefined ? {} : { reasoningTokens }) }
     const value = billingSummary({ ...receipt(), turnUsages: { '0': turn }, conversationUsage: turn })

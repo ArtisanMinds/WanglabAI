@@ -133,7 +133,7 @@
 - id: web
   config:
     searchProvider: model-hosted
-    fetchProvider: http
+    fetchProvider: model-hosted
 
 - id: tool-web
   config:
@@ -148,6 +148,8 @@
 - insert:
     - id: web-fetch-http
       name: '@deepseek-ai/dsh-web-fetch-http'
+      config:
+        fakeIpDnsOverHttpsUrl: https://cloudflare-dns.com/dns-query
 
 - id: web-runtime
   config:

@@ -88,4 +88,4 @@ declare module '@deepseek-ai/cordis' {
   }
 }
 
-export type { BillingSummary, BilledTurnUsage, TurnGenerationOptions } from './contract/billing.ts'
+export type { BillingSummary, BilledTurnUsage, BilledToolUsage, BillingToolUsage, TurnGenerationOptions } from './contract/billing.ts'

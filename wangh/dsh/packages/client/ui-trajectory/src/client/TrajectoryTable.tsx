@@ -817,12 +817,6 @@ function UsageRows({ usage, t }: { usage: TrajectoryUsage | undefined; t: Trajec
           <dd>{t('unit.tokens', { value: usage.cacheRead })}</dd>
         </div>
       )}
-      {usage.cacheWrite !== undefined && (
-        <div className={css.requestTokenDetail}>
-          <dt>{t('usage.cacheCreated')}</dt>
-          <dd>{t('unit.tokens', { value: usage.cacheWrite })}</dd>
-        </div>
-      )}
       {usage.input !== undefined && (
         <div className={css.requestTokenDetail}>
           <dt>{t('usage.other')}</dt>

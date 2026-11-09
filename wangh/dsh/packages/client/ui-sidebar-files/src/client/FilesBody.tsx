@@ -235,7 +235,8 @@ export function FilesBody({
   const workspaceLabels = useWorkspaceLabels(value => value)
   const workspaceLabel = workspaceLabels.bySession[sessionId]
   const scope = workspaceLabel?.scope
-  const cwd = useSessions(sessions => sessions.byId[sessionId]?.cwd)
+  const sessionCwd = useSessions(sessions => sessions.byId[sessionId]?.cwd)
+  const cwd = sessionCwd ?? workspaceLabel?.root
   const state = useStore(store => store.byTab[tab.id])
   const orderedLevels = useMemo(() => {
     if (state === undefined) return new Map<string, readonly WorkspaceDirectoryEntry[]>()
