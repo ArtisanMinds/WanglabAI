@@ -50,9 +50,26 @@ def frame(seq, event_type, data):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("reason", ["completed", "aborted", "error"])
+@pytest.mark.parametrize("control_wire", ["rc1", "legacy"])
 async def test_native_stream_reaches_turn_end_without_mirroring_partial_replies(
-    executor, reason
+    executor, reason, control_wire
 ):
+    executor._stream_queue.put_nowait(("control", {
+        "type": "baseline", "value": {"projections": {"native-a": {
+            "asOfSeq": -1, "values": {"title": "Isolated carrier test"},
+        }}},
+    }, None))
+    changes = [
+        {"key": "inbox", "val": {"next-turn": [], "next-step": []}},
+        {"key": "sessionListMetadata", "val": {"blank": False, "lastPromptAt": 100_000}},
+    ]
+    controls = [{"type": "projection", "sessionId": "native-a", "seq": 0,
+                 "changes": changes}] if control_wire == "rc1" else [
+        {"type": "projection", "sessionId": "native-a", "seq": 0,
+         "key": change["key"], "value": change["val"]} for change in changes
+    ]
+    for value in controls:
+        executor._stream_queue.put_nowait(("control", value, None))
     chunks = [f"第 {index} 段。" for index in range(2000)]
     frames = [frame(0, "step/start", {}), {"type": "assistant-stream", "frame": {
         "type": "start", "attemptId": "attempt-a", "turn": 1, "step": 1, "startedAfterSeq": 0, "revision": 1}}]
@@ -77,6 +94,9 @@ async def test_native_stream_reaches_turn_end_without_mirroring_partial_replies(
     assert executor.turn_finished is True
     assert executor.turn_reason == {"kind": reason}
     assert executor.target_turn_end_seq == 2003
+    assert executor.projections["title"] == "Isolated carrier test"
+    assert executor.projections["sessionListMetadata"]["blank"] is False
+    assert executor.projection_seqs["inbox"] == executor.projection_seqs["sessionListMetadata"] == 0
     assert len(executor.dsh_event_provenance) == 1
     assert "data" not in next(iter(executor.dsh_event_provenance.values()))
     executor._usage_totals.assert_not_awaited()
@@ -99,6 +119,62 @@ async def test_native_stream_reaches_turn_end_without_mirroring_partial_replies(
         final = executor._append_event.await_args
         assert final.args[0] == "response.completed"
         assert final.args[1]["content"] == "".join(chunks)
+
+
+@pytest.mark.asyncio
+async def test_control_batches_preserve_per_key_watermarks_inbox_and_legacy(executor):
+    await executor._frame("control", {"type": "baseline", "value": {"projections": {
+        "native-a": {"asOfSeq": 5, "values": {"title": "Before", "goal": "Retained"}},
+        "another-session": {"asOfSeq": 99, "values": {"title": "Other session"}},
+    }}})
+    message = {"id": "isolated-queued-message", "content": [],
+               "source": {"kind": "user", "rpcId": "isolated-queued-rpc"}}
+    batch = {"type": "projection", "sessionId": "native-a", "seq": 6, "changes": [
+        {"key": "title", "val": "After"},
+        {"key": "inbox", "val": {"next-turn": [message], "next-step": []}},
+        {"key": "enabledTools", "val": None},
+    ]}
+    await executor._frame("control", batch)
+    # A replay stays idempotent, and all distinct keys at this seq survive.
+    await executor._frame("control", batch)
+    assert executor.projections == {
+        "title": "After", "goal": "Retained",
+        "inbox": {"next-turn": [message], "next-step": []}, "enabledTools": None,
+    }
+    assert executor.projection_seqs == {"title": 6, "goal": 5, "inbox": 6, "enabledTools": 6}
+    assert executor.queue_items == [{"placement": "queued", "message": message}]
+    await executor._frame("control", {**batch, "seq": 4, "changes": [
+        {"key": "title", "val": "Stale"},
+        {"key": "inbox", "val": {"next-turn": [], "next-step": []}},
+    ]})
+    assert executor.projections["title"] == "After"
+    assert len(executor.queue_items) == 1
+    await executor._frame("control", {**batch, "seq": 7, "changes": [
+        {"key": "inbox", "val": {"next-turn": [], "next-step": []}},
+    ]})
+    assert executor.queue_items == []
+    assert executor.projections["title"] == "After"
+    await executor._frame("control", {"type": "projection", "sessionId": "native-a",
+        "seq": 8, "key": "title", "value": "Released worker"})
+    # An explicit empty rc1 batch does not fall back to old key/value fields.
+    await executor._frame("control", {**batch, "seq": 9, "changes": [],
+        "key": "title", "value": "Do not apply"})
+    await executor._frame("control", {**batch, "sessionId": "another-session"})
+    assert executor.projections["title"] == "Released worker"
+    assert executor.projection_seqs["title"] == 8
+    assert executor.projection_seqs["inbox"] == 7
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("invalid", [None, {}, [None], [{"key": "title"}], [{"key": 1, "val": None}]])
+async def test_invalid_control_batch_fails_before_applying_any_change(executor, invalid):
+    changes = ([{"key": "title", "val": "Partial"}] + invalid
+               if isinstance(invalid, list) else invalid)
+    with pytest.raises(harness_runtime.HarnessRuntimeError, match="invalid projection changes"):
+        await executor._frame("control", {"type": "projection", "sessionId": "native-a",
+            "seq": 10, "changes": changes})
+    assert executor.projections == {}
+    assert executor.projection_seqs == {}
 
 
 @pytest.mark.asyncio

@@ -4335,7 +4335,22 @@ class HarnessRunExecutor:
                 for key, value in _as_dict(baseline.get("values")).items():
                     self._projection(key, value, int(baseline.get("asOfSeq", -1)))
             elif kind == "projection" and frame.get("sessionId") == self.run.harness_session_id:
-                self._projection(frame["key"], frame.get("value"), int(frame.get("seq", -1)))
+                if "changes" in frame:
+                    changes = frame["changes"]
+                    if not isinstance(changes, list) or any(
+                        not isinstance(change, dict)
+                        or not isinstance(change.get("key"), str)
+                        or "val" not in change
+                        for change in changes
+                    ):
+                        raise HarnessRuntimeError("Wanglab Harness returned invalid projection changes")
+                    # rc1 publishes one ordered batch at the committed event's seq.
+                    # Watermarks remain per key, including keys sharing this seq.
+                    seq = int(frame.get("seq", -1))
+                    for change in changes:
+                        self._projection(change["key"], change["val"], seq)
+                else:
+                    self._projection(frame["key"], frame.get("value"), int(frame.get("seq", -1)))
         elif stream == "jobs" and kind == "rows":
             await self._sync_jobs([job for job in _as_list(frame.get("jobs")) if isinstance(job, dict)])
             self._jobs_snapshot_ready.set()
