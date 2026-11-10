@@ -31,7 +31,7 @@ from urllib.parse import quote, urlencode, urlsplit
 import aiohttp
 from fastapi import APIRouter, Depends, HTTPException, Request, WebSocket, WebSocketDisconnect, status
 from fastapi.responses import Response, StreamingResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StrictBool
 from open_webui.env import (
     AGENT_DEFAULT_TERMINAL_ID,
     AGENT_HARNESS_PUBLIC_GATEWAY_URL,
@@ -66,6 +66,7 @@ from open_webui.routers.agent_files import (
     shared_folder_workspace_scope, PRIVATE_WORKSPACE_DIRECTORIES,
 )
 from open_webui.utils.dsh_workspace_cache import WorkspaceListingCache
+from open_webui.utils.dsh_static_archive import archived_static_response
 from open_webui.routers.dsh_attachments import router as attachment_router
 from open_webui.routers.dsh_history import router as history_router
 from open_webui.socket.main import get_event_emitter
@@ -159,7 +160,12 @@ BYPASS_ADMIN_ACCESS_CONTROL = (
 )
 
 from open_webui.utils.dsh_wire import remote_request
-from open_webui.utils.dsh_scope_wire import internal_request, session_address_allowed, workspace_path_allowed, ScopedStreams
+from open_webui.utils.dsh_scope_wire import internal_request, session_address_allowed, workspace_path_allowed, scoped_access_baseline, ScopedStreams
+from open_webui.utils.dsh_wire_compat import (
+    DSH_WIRE_HEADER, DSH_WIRE_QUERY, DSH_WIRE_VERSION, LEGACY_DSH_WIRE,
+    browser_wire_version, adapt_browser_stream_open, adapt_browser_stream_item,
+    legacy_projection_baseline,
+)
 from open_webui.utils.dsh_workspace_wire import bounded_integer, file_metadata, text_page, binary_response, MAX_PAGE_BYTES, MAX_LINES
 
 # The scope lasts only as long as its authenticated browser carrier.
@@ -2658,6 +2664,10 @@ def _project_native_model_wire(value, request, user, context) -> None:
         if isinstance(item, dict):
             if item.get("type") == "projection" and item.get("key") == "modelSelection":
                 projection(item.get("value"))
+            if item.get("type") == "projection" and isinstance(item.get("changes"), list):
+                for change in item["changes"]:
+                    if isinstance(change, dict) and change.get("key") == "modelSelection":
+                        projection(change.get("val"))
             if item.get("type") == "model/selection":
                 selection(item.get("data"))
             for key, child in item.items():
@@ -3016,18 +3026,19 @@ def _default_terminal_permission(user) -> str:
 
 
 _OPTIONAL_MODE_CAPABILITIES = {
-    "minimal": ("search", "image"),
+    "minimal": ("fetch", "search", "image"),
     "standard": ("image", "subagents", "workflow", "goal"),
 }
 
 
 def _mode_capability_defaults(document: dict) -> dict[str, dict[str, bool]]:
-    """Return only explicit, user-owned defaults for optional mode capabilities."""
+    """Project account choices over the optional capabilities' initial defaults."""
     raw = document.get("capability_defaults")
     raw = raw if isinstance(raw, dict) else {}
     return {
         mode: {
-            name: isinstance(raw.get(mode), dict) and raw[mode].get(name) is True
+            name: (raw[mode].get(name, name == "fetch") is True
+                   if isinstance(raw.get(mode), dict) else name == "fetch")
             for name in names
         }
         for mode, names in _OPTIONAL_MODE_CAPABILITIES.items()
@@ -3208,11 +3219,14 @@ def _set_default_mode_capability(user, mode: str, capability: str, enabled: bool
         raise ValueError("This mode capability is not configurable")
 
     def save(document: dict) -> dict:
-        defaults = _mode_capability_defaults(document)
-        defaults[mode][capability] = enabled
         saved = document.get("capability_defaults")
         saved = dict(saved) if isinstance(saved, dict) else {}
-        saved[mode] = defaults[mode]
+        # Preserve which defaults the user actually chose. An unrelated image
+        # preference must not replace the model's Fetch default.
+        previous = saved.get(mode)
+        saved[mode] = {
+            **(previous if isinstance(previous, dict) else {}), capability: enabled,
+        }
         return {**document, "capability_defaults": saved}
 
     return _mode_capability_defaults(_update_agent_modes(user, save))
@@ -3417,8 +3431,10 @@ async def _restore_workspace_initialization(target, user, context, pending) -> N
         chosen = values.get(key)
         if isinstance(chosen, dict):
             payload = {"sessionId": context.harness_session_id, domain: chosen[domain]}
-            if domain == "tools" and "subagentsEnabled" in chosen:
-                payload["subagentsEnabled"] = chosen["subagentsEnabled"]
+            if domain == "tools":
+                for name in ("subagentsEnabled", "webToolOverrides"):
+                    if name in chosen:
+                        payload[name] = chosen[name]
             await _target_rpc(target, f"{domain[:-1]}.select", payload,
                 rpc_id=f"workspace-{domain}:{uuid.uuid4().hex}")
     plan = values.get("plan")
@@ -3474,6 +3490,9 @@ async def _apply_agent_mode_capabilities(
         if not isinstance(saved, dict) or not isinstance(saved.get(mode_id), dict):
             return
         defaults = _mode_capability_defaults(document)[mode_id]
+        explicit_fetch = saved[mode_id].get("fetch")
+        if not isinstance(explicit_fetch, bool):
+            defaults.pop("fetch", None)
         catalog = await _target_rpc(
             target, "tool.list", {"sessionId": session_id},
             rpc_id=f"wangh-mode:{mode_id}:tools:list:{uuid.uuid4().hex}",
@@ -3482,14 +3501,18 @@ async def _apply_agent_mode_capabilities(
         delegation_enabled = False
         for tool in catalog["tools"]:
             capability = tool.get("group") or {
-                "web_search": "search", "generate_image": "image", "create_goal": "goal",
+                "web_fetch": "fetch", "web_search": "search",
+                "generate_image": "image", "create_goal": "goal",
             }.get(tool["name"])
             if tool.get("required") or defaults.get(capability, tool.get("enabled", False)):
                 selected.append(tool["name"])
                 delegation_enabled = delegation_enabled or capability in {"subagents", "workflow"}
+        payload = {"sessionId": session_id, "tools": selected, "subagentsEnabled": delegation_enabled}
+        if isinstance(explicit_fetch, bool):
+            payload["webToolOverrides"] = {"fetch": explicit_fetch}
         await _target_rpc(
             target, "tool.select",
-            {"sessionId": session_id, "tools": selected, "subagentsEnabled": delegation_enabled},
+            payload,
             rpc_id=f"wangh-mode:{mode_id}:tools:select:{uuid.uuid4().hex}",
         )
         return
@@ -7276,6 +7299,7 @@ def rewrite_dsh_html(
     model_directory_revision: Optional[str] = None,
     chat_title: Optional[str] = None,
     workspace: Optional[dict[str, object]] = None,
+    access_session_ids: Optional[list[str]] = None,
 ) -> str:
     """Make DSH's root-relative Web entry safe below WangH's proxy prefix.
 
@@ -7307,6 +7331,16 @@ def rewrite_dsh_html(
         )
     if embedded:
         assignments.append("window.__DSH_EMBEDDED__ = true")
+        access = scoped_access_baseline(
+            access_session_ids if access_session_ids is not None else [str(session_id or '')],
+            read_only=read_only,
+        )
+        # Replace the Host-owned injection before any Client module reads it.
+        html = re.sub(
+            r'<script\b[^>]*>\s*(?:globalThis|window)(?:\[\s*[\"\']__DSH_REMOTE_ACCESS__[\"\']\s*\]|\.__DSH_REMOTE_ACCESS__)\s*=.*?</script\s*>',
+            '', html, flags=re.IGNORECASE | re.DOTALL,
+        )
+        assignments.append("window.__DSH_REMOTE_ACCESS__ = " f"{_json_script_value(access)}")
     if read_only:
         assignments.append("window.__DSH_READ_ONLY__ = true")
     if workspace_root:
@@ -7750,6 +7784,14 @@ async def _proxy_http_request(
 ) -> Response:
     # The trailing slash is part of DSH's /plugins/??... batch resource URL.
     wire_path = path.lstrip("/")
+    if _is_static_resource_path(wire_path, request.url.query):
+        archived = await archived_static_response(request, wire_path)
+        if archived is not None:
+            return archived
+    try:
+        wire_version = browser_wire_version(request.headers.get(DSH_WIRE_HEADER))
+    except ValueError as error:
+        raise HTTPException(409, str(error)) from error
     if wire_path == "api/session/uploadFileBinary":
         if context is None:
             raise HTTPException(403, "Upload requires an owned chat")
@@ -7895,6 +7937,8 @@ async def _proxy_http_request(
             if rejected is not None:
                 return rejected
             normalized_path = path.strip("/")
+            if normalized_path == "api/session.attachment":
+                return await _read_scoped_browser_attachment(request, user, context, envelope, wire_version)
             if normalized_path == "api/fileReferences/list":
                 return await _proxy_executor_file_references(request, user, context, envelope)
             if wire_path.startswith("api/officeToPdf/"):
@@ -8000,6 +8044,12 @@ async def _proxy_http_request(
             normalized_envelope = _normalize_scoped_rpc_envelope(
                 context, envelope, user
             )
+            if normalized_path == "api/session.create":
+                model_id = str(_session_value(context.session, "model_id") or "")
+                model = _managed_model_catalog(request).get(model_id, {})
+                normalized_envelope["payload"]["webToolDefaults"] = (
+                    model_web_tool_defaults(model)
+                )
             if normalized_path == "api/session.create" and recovered_create:
                 normalized_envelope["payload"]["agentPreset"] = _wire_dsh_agent_preset(
                     _session_agent_mode(context), user
@@ -8245,6 +8295,7 @@ async def _proxy_http_request(
                     context.storage_namespace if context is not None else None
                 ),
                 embedded=context is not None,
+                access_session_ids=sorted(_dsh_allowed_session_ids(context)) if context is not None else None,
                 workspace_root=context.workspace_root if context is not None else None,
                 model_icon_url=model_metadata.get("icon_url"),
                 model_identity=model_metadata.get("identity"),
@@ -8496,6 +8547,14 @@ async def _proxy_http_request(
         if decoded is not None:
             await asyncio.to_thread(_project_native_model_wire, decoded, request, user, context)
             _project_public_agent_preset_fields(decoded, context)
+            if path.strip("/") == "api/session.projections" and wire_version == LEGACY_DSH_WIRE:
+                result = decoded.get("result") if isinstance(decoded, dict) else None
+                if isinstance(result, dict) and result.get("ok") is True:
+                    try:
+                        result["value"] = legacy_projection_baseline(result.get("value"))
+                    except ValueError as error:
+                        return _rpc_error(decoded.get("rpcId"), code="session/migration-required",
+                            message=str(error), details={"sessionId": envelope["payload"]["sessionId"]})
             body = json.dumps(decoded, ensure_ascii=True, separators=(",", ":")).encode()
         headers["Cache-Control"] = "private, no-store"
         headers["Content-Type"] = content_type
@@ -8617,7 +8676,7 @@ async def set_dsh_default_terminal_permission(
 
 class DshDefaultCapabilityForm(BaseModel):
     mode: Literal["minimal", "standard"]
-    capability: Literal["search", "image", "subagents", "workflow", "goal"]
+    capability: Literal["fetch", "search", "image", "subagents", "workflow", "goal"]
     enabled: bool = Field(strict=True)
 
 
@@ -8675,6 +8734,9 @@ class DshEditModelSelection(BaseModel):
 class DshEditToolSelection(BaseModel):
     tools: list[str]
     subagents_enabled: Optional[bool] = Field(default=None, alias="subagentsEnabled", strict=True)
+    web_tool_overrides: Optional[dict[Literal["fetch", "search"], StrictBool]] = Field(
+        default=None, alias="webToolOverrides"
+    )
 
 
 class DshEditSkillSelection(BaseModel):
@@ -8753,6 +8815,66 @@ def _owned_edit_image_original(user, context, rpc_id, index, reference):
         "name": record.filename, "data": base64.b64encode(data).decode("ascii")}
 
 
+async def _read_scoped_browser_attachment(request, user, context, envelope, wire_version):
+    """Resolve an image only from the history this browser is allowed to read."""
+    payload = envelope["payload"]
+    requested = payload.get("attachment")
+    if wire_version == LEGACY_DSH_WIRE and requested is None:
+        attachment_id = payload.get("attachmentId")
+    else:
+        attachment_id = requested.get("attachmentId") if isinstance(requested, dict) else None
+    if not isinstance(attachment_id, str) or not attachment_id:
+        return _rpc_error(envelope.get("rpcId"), code="session/attachment-invalid",
+            message="A complete image reference is required", details={"reason": "INVALID_REFERENCE"})
+    target = await _resolve_target(request, user, context_id=context.terminal_context_id,
+        affinity_key=context.harness_session_id, agent_session=context.session)
+    session_id = payload["sessionId"]
+    before_seq = None
+    reference = None
+    while reference is None:
+        page = await _target_rpc(target, "session.history", {
+            "sessionId": session_id, "maxMessages": 500,
+            **({"beforeSeq": before_seq} if before_seq is not None else {}),
+        }, rpc_id=f"browser-image-history:{uuid.uuid4().hex}")
+        entries = page.get("events", [])
+        sequences = []
+        for entry in entries:
+            event = entry.get("event") if isinstance(entry, dict) else None
+            if not isinstance(event, dict):
+                continue
+            if type(event.get("seq")) is int:
+                sequences.append(event["seq"])
+            pending = [event.get("data")]
+            while pending:
+                part = pending.pop()
+                if isinstance(part, dict):
+                    image = part.get("attachment") if part.get("type") == "image" else None
+                    if isinstance(image, dict) and image.get("attachmentId") == attachment_id:
+                        reference = image
+                        break
+                    pending.extend(value for value in part.values() if isinstance(value, (dict, list)))
+                elif isinstance(part, list):
+                    pending.extend(part)
+            if reference is not None:
+                break
+        if reference is not None or not page.get("hasMore") or not sequences:
+            break
+        next_before = min(sequences)
+        if before_seq is not None and next_before >= before_seq:
+            break
+        before_seq = next_before
+    identity = ("attachmentId", "mediaType", "bytes", "width", "height")
+    if reference is None or (requested is not None and (
+        not isinstance(requested, dict) or any(requested.get(key) != reference.get(key) for key in identity)
+    )):
+        return _rpc_error(envelope.get("rpcId"), code="session/attachment-invalid",
+            message="The image is not referenced by this conversation", details={"reason": "INVALID_REFERENCE"})
+    value = await _target_rpc(target, "session.attachment", {
+        "sessionId": session_id, "attachment": reference,
+    }, rpc_id=f"browser-image-read:{uuid.uuid4().hex}")
+    return _rpc_response(envelope.get("rpcId"), {"ok": True, "value": value})
+
+
 async def _retained_edit_images(request, user, context, before_seq, content):
     """Keep authorized image originals across native normalization and forks."""
     parts = [part for part in content if part.get("type") == "image"]
@@ -8825,7 +8947,7 @@ async def _retained_edit_images(request, user, context, before_seq, content):
                 # authenticated attachment behavior, including openwebui ids.
                 try:
                     result = await _target_rpc(target, "session.attachment", {
-                        "sessionId": context.harness_session_id, "attachmentId": ref["attachmentId"],
+                        "sessionId": context.harness_session_id, "attachment": ref,
                     }, rpc_id=f"image-edit-fallback:{uuid.uuid4().hex}")
                 except (aiohttp.ClientError, asyncio.TimeoutError, RuntimeError) as error:
                     raise HTTPException(503, "The edited image is temporarily unavailable") from error
@@ -9935,6 +10057,11 @@ async def bind_dsh_chat_workspace(
                         "cwd": next_root,
                         "agentPreset": _wire_dsh_agent_preset(mode_id, user),
                         "permissionPreset": _default_terminal_permission(user),
+                        "webToolDefaults": model_web_tool_defaults(
+                            _managed_model_catalog(request).get(
+                                str(_session_value(context.session, "model_id") or ""), {}
+                            )
+                        ),
                     },
                     rpc_id=f"wangh-workspace-create:{chat_id}:{uuid.uuid4().hex}",
                 )
@@ -10312,6 +10439,7 @@ async def _client_to_upstream(
     streams: Optional[ScopedStreams] = None,
     workspace_watch=None,
     workspace_path_authorizer=None,
+    wire_version: str = DSH_WIRE_VERSION,
 ) -> None:
     watchers: dict[str, asyncio.Task] = {}
 
@@ -10365,7 +10493,7 @@ async def _client_to_upstream(
             if message.get("text") is not None:
                 if streams is not None:
                     try:
-                        frame = json.loads(message["text"])
+                        frame = adapt_browser_stream_open(json.loads(message["text"]), wire_version)
                         admission_frame = frame
                         authorize_path = False
                         if (isinstance(frame, dict) and frame.get("type") == "open"
@@ -10419,7 +10547,8 @@ async def _client_to_upstream(
                                 task.exception()
                         watcher.add_done_callback(watcher_done)
                         continue
-                await upstream.send_str(message["text"])
+                await upstream.send_str(json.dumps(frame, ensure_ascii=True, separators=(",", ":"))
+                    if streams is not None else message["text"])
             elif message.get("bytes") is not None:
                 if streams is not None:
                     await websocket.close(code=1008, reason="DSH Remote requires text frames")
@@ -10564,6 +10693,7 @@ async def _upstream_to_client(
     user_id: Optional[str] = None,
     user=None,
     target: Optional[DshProxyTarget] = None,
+    wire_version: str = DSH_WIRE_VERSION,
 ) -> None:
     async for message in upstream:
         if message.type == aiohttp.WSMsgType.TEXT:
@@ -10601,8 +10731,9 @@ async def _upstream_to_client(
                         _invalidate_workspace_listing(user, context)
                 # Old UTF-16 previews may end in a lone surrogate. Escape only
                 # invalid UTF-8; keep normal Chinese and emoji frames compact.
-                text = json.dumps(frame, ensure_ascii=False, separators=(",", ":"))
-                await websocket.send_text(text.encode("utf-8", "backslashreplace").decode("utf-8"))
+                for outgoing in adapt_browser_stream_item(frame, wire_version):
+                    text = json.dumps(outgoing, ensure_ascii=False, separators=(",", ":"))
+                    await websocket.send_text(text.encode("utf-8", "backslashreplace").decode("utf-8"))
             else:
                 await websocket.send_text(message.data)
         elif message.type == aiohttp.WSMsgType.BINARY:
@@ -10687,8 +10818,16 @@ async def _proxy_websocket(
     if context is None or path.strip("/") != "api/remote.mux":
         await websocket.close(code=1008, reason="DSH Remote requires an owned chat")
         return
+    try:
+        wire_version = browser_wire_version(websocket.query_params.get(DSH_WIRE_QUERY))
+    except ValueError as error:
+        await websocket.close(code=1002, reason=str(error))
+        return
     if streams is None:
-        streams = ScopedStreams(lambda item: _scoped_session_allowed(context, item), context.workspace_root)
+        streams = ScopedStreams(
+            lambda item: _scoped_session_allowed(context, item), context.workspace_root,
+            access_snapshot=lambda: scoped_access_baseline(_dsh_allowed_session_ids(context)),
+        )
     if target is None:
         target = await _resolve_target(
             websocket,
@@ -10756,6 +10895,7 @@ async def _proxy_websocket(
                 session_id=context.harness_session_id if context is not None else None,
                 context=context,
                 streams=streams,
+                wire_version=wire_version,
                 workspace_watch=lambda frame: _watch_executor_workspace(websocket, user, context, streams, frame),
                 workspace_path_authorizer=lambda frame: _scope_workspace_watch_frame(user, context, frame),
             )
@@ -10767,6 +10907,7 @@ async def _proxy_websocket(
                 session_id=context.harness_session_id if context is not None else None,
                 context=context,
                 streams=streams, user_id=str(user.id), user=user, target=target,
+                wire_version=wire_version,
             )
         ),
     }

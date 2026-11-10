@@ -1,3 +1,4 @@
+import { allowAllAccess, contextMenuHook } from '@deepseek-ai/dsh-client-test-runtime'
 // @vitest-environment jsdom
 /**
  * Scenario-chain integration (scenarios A/C/D/H/I): the real per-session
@@ -31,6 +32,7 @@ import { zh as commonZh } from '@deepseek-ai/dsh-client-locale/src/locales/zh.ts
 import type { DraftAttachmentId } from '../src/client/contract/input.ts'
 import { SessionInputShell } from '../src/client/input/facade.ts'
 import { $replaceDetectSpanWithText } from '../src/client/input/editor/span-map.ts'
+import { $composerLayout } from '../src/client/input/editor/projection.ts'
 import { InputBar } from '../src/client/skeleton/InputBar.tsx'
 import type { InputBarProps } from '../src/client/skeleton/InputBar.tsx'
 import { zh } from '../src/client/locales.ts'
@@ -148,6 +150,7 @@ async function scopedBench(register?: (inputTriggers: InputTriggerService) => vo
   const wiring = shell
   const sessionStore = createSnapshotStore<SessionSnapshot>(sessionSnapshot(sessionId))
   const barProps: InputBarProps = {
+    ...allowAllAccess, useContextMenu: contextMenuHook(),
     usePanelInfo: selector => selector({ activePanelId: null }),
     sessionId,
     SessionProvider: ({ children }) => children,
@@ -206,7 +209,17 @@ async function scopedBench(register?: (inputTriggers: InputTriggerService) => vo
   const type = (text: string): void => {
     act(() => { shell.setDraft(text) })
   }
-  return { runtime, inputTriggers, controller, shell, wiring, view, textarea, type, sink, serialize, release }
+  // User edits keep the semantic chip; setDraft is a whole-document restore.
+  const append = (text: string): void => {
+    act(() => { shell.editor.update(() => { $getRoot().selectEnd().insertText(text) }, { discrete: true }) })
+  }
+  const backspace = (): void => {
+    act(() => { shell.editor.update(() => {
+      const end = $composerLayout().detectLength
+      expect($replaceDetectSpanWithText({ start: end - 1, end }, '')).toBe(true)
+    }, { discrete: true }) })
+  }
+  return { runtime, inputTriggers, controller, shell, wiring, view, textarea, type, append, backspace, sink, serialize, release }
 }
 
 async function bench(executeImpl?: (line: string) => Promise<SubmitOutcome>) {
@@ -232,11 +245,11 @@ describe('scenario A: menu-pick /goal, type args, enter submits', () => {
     expect(b.shell.snapshot.phase).toBe('claimed')
     expect(b.shell.snapshot.draft).toBe('/goal ')
     act(() => { b.shell.editor.update(() => {}, { discrete: true }) }) // flush the queued decoration refresh
-    expect(b.view.container.querySelector('[data-lexical-text][style*="business-primary"]')?.textContent).toBe('/goal ')
+    expect(b.view.container.querySelector('[data-composer-command]')?.textContent).toBe('/goal')
     // The zh dictionary owns a hint.goal entry, which overrides the machine's raw hint (production behavior).
     expect(b.textarea.style.getPropertyValue('--dsh-composer-hint')).toBe(JSON.stringify('输入目标，智能体将持续执行'))
     // Continue typing args; hint drops; claim holds.
-    b.type('/goal 发布 v1')
+    b.append('发布 v1')
     expect(b.shell.snapshot.phase).toBe('claimed')
     // Enter: submitting → command execute → commit clears.
     fireEvent.keyDown(b.textarea, { key: 'Enter' })
@@ -285,7 +298,7 @@ describe('scenario D: execute-kind /compact', () => {
     act(() => { b2.shell.setDraft('/compact 现在') })
     fireEvent.keyDown(b2.textarea, { key: 'Enter' })
     // execute with trailing → matchEnter answers undefined → default sink.
-    await vi.waitFor(() => { expect(b2.sink).toHaveBeenCalledWith('/compact 现在', [], 'queue', expect.any(AbortSignal)) })
+    await vi.waitFor(() => { expect(b2.sink).toHaveBeenCalledWith('/compact 现在', [], 'queue', expect.any(AbortSignal), expect.any(Function)) })
     expect(b2.executed).toHaveLength(0)
   })
 })
@@ -325,23 +338,16 @@ describe('scenario H: backspace breaks the token', () => {
     b.type(`/${name}`)
     fireEvent.keyDown(b.textarea, { key: ' ', keyCode: 32 })
     expect(b.shell.snapshot.phase).toBe('claimed')
-    b.type(`/${name} 这是目标`)
-    for (let i = 0; i < 5; i++) {
-      act(() => {
-        b.shell.editor.update(() => {
-          const end = b.shell.snapshot.draft.length
-          $replaceDetectSpanWithText({ start: end - 1, end }, '')
-        }, { discrete: true })
-      })
-    }
+    b.append('这是目标')
+    for (let i = 0; i < 5; i++) b.backspace()
     expect(b.shell.snapshot.draft).toBe(`/${name}`)
     expect(b.shell.snapshot.phase).toBe('claimed')
-    expect(b.view.container.querySelector('[data-lexical-text][style*="business-primary"]')?.textContent).toBe(`/${name}`)
-    b.type(`/${name} `)
+    expect(b.view.container.querySelector('[data-composer-command]')?.textContent).toBe(`/${name}`)
+    b.append(' ')
     await act(async () => {})
     expect(b.shell.snapshot.phase).toBe('claimed')
     expect(b.shell.snapshot.draft).toBe(`/${name} `)
-    expect(b.view.container.querySelector('[data-lexical-text][style*="business-primary"]')?.textContent).toBe(`/${name} `)
+    expect(b.view.container.querySelector('[data-composer-command]')?.textContent).toBe(`/${name}`)
     b.type(`/${name}x`)
     expect(b.shell.snapshot.phase).toBe('plain')
   })
@@ -352,23 +358,23 @@ describe('scenario H: backspace breaks the token', () => {
     await vi.waitFor(() => { expect(b.controller.menu.getSnapshot().open).toBe(true) })
     fireEvent.keyDown(b.textarea, { key: ' ', keyCode: 32 })
     expect(b.shell.snapshot.phase).toBe('claimed')
-    b.type('/goal 发布')
-    // A caret at the token/argument boundary sits at the end of the styled
-    // token node; native insertion writes there and Lexical syncs the DOM
-    // text with setTextContent plus a caret select.
+    b.append('发布')
+    // The rc.1 command is an atomic decorator; native insertion edits the
+    // following argument TextNode, preserving the unselected trailing text.
     act(() => {
       b.shell.editor.update(() => {
         const paragraph = $getRoot().getFirstChild()
-        const token = $isElementNode(paragraph) ? paragraph.getFirstChild() : null
-        if (!$isTextNode(token)) throw new Error('missing token node')
-        token.setTextContent('/goal 立即')
-        token.select(8, 8)
+        const argument = $isElementNode(paragraph) ? paragraph.getLastChild() : null
+        if (!$isTextNode(argument)) throw new Error('missing argument node')
+        expect(argument.getTextContent()).toBe(' 发布')
+        argument.setTextContent(' 立即发布')
+        argument.select(3, 3)
       }, { discrete: true })
     })
     expect(b.shell.snapshot.draft).toBe('/goal 立即发布')
     expect(b.shell.snapshot.phase).toBe('claimed')
     act(() => { b.shell.editor.update(() => {}, { discrete: true }) })
-    expect(b.view.container.querySelector('[data-lexical-text][style*="business-primary"]')?.textContent).toBe('/goal ')
+    expect(b.view.container.querySelector('[data-composer-command]')?.textContent).toBe('/goal')
   })
 
   it('claim releases automatically; the enter after that goes through adjudication again', async () => {
@@ -381,7 +387,7 @@ describe('scenario H: backspace breaks the token', () => {
     // Backspace into the token: watch break → plain, visuals gone.
     b.type('/goa ')
     expect(b.shell.snapshot.phase).toBe('plain')
-    expect(b.view.container.querySelector('[data-lexical-text][style*="business-primary"]')).toBeNull()
+    expect(b.view.container.querySelector('[data-composer-command]')).toBeNull()
   })
 })
 
@@ -435,7 +441,7 @@ describe('scenario I: unknown /xyz + enter', () => {
     const b = await bench()
     act(() => { b.shell.setDraft('/xyz 干点啥') })
     fireEvent.keyDown(b.textarea, { key: 'Enter' })
-    await vi.waitFor(() => { expect(b.sink).toHaveBeenCalledWith('/xyz 干点啥', [], 'queue', expect.any(AbortSignal)) })
+    await vi.waitFor(() => { expect(b.sink).toHaveBeenCalledWith('/xyz 干点啥', [], 'queue', expect.any(AbortSignal), expect.any(Function)) })
     await vi.waitFor(() => { expect(b.shell.snapshot.phase).toBe('plain') })
     expect(b.execute).not.toHaveBeenCalled()
   })

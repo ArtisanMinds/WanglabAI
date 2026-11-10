@@ -9,7 +9,8 @@ import Include from '@deepseek-ai/cordis-plugin-include'
 import LlmRuntime, { LlmAdapter, createAssistantMessage, createUserMessage } from '@deepseek-ai/dsh-llm'
 import type { GenerateOptions, LlmResolvedModelInfo, StreamChunk } from '@deepseek-ai/dsh-llm'
 import SessionStore, { Session, SessionId } from '@deepseek-ai/dsh-session'
-import { agentEvents, installModelSelection, type Agent } from '@deepseek-ai/dsh-agent'
+import { agentEvents, installModelSelectionOverride } from '@deepseek-ai/dsh-agent'
+import { modelAgent } from './model-agent-fixture.ts'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import TokenMeter from '@deepseek-ai/dsh-token-meter'
 import BasicCompactionEngine from '@deepseek-ai/dsh-compaction-basic'
@@ -103,11 +104,12 @@ describe('real Loader composition', () => {
     session.append('step/end', { turn: 1, step: 1 })
     session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
     session.append('turn/start', { turn: 2 })
-    const owner = { ctx: loaded, session, options: { provider: 'current-run', model: 'text-model' } } as Agent
-    installModelSelection(loaded, { current: { provider: 'current-run', model: 'text-model' }, assembled: undefined })
+    const options = { provider: 'current-run', model: 'text-model' }
+    const owner = modelAgent(session, options, loaded)
+    installModelSelectionOverride(loaded, () => ({ provider: 'current-run', model: 'text-model' }))
     expect(loaded.tokenMeter.measure(session)).toMatchObject({ baseline: { kind: 'usage' }, totalTokens: 228001 })
     await agentEvents(loaded, owner).waterfall('agent/pre-step', {
-      turn: 2, step: 1, messages: [], signal: new AbortController().signal,
+      turn: 2, step: 1, messages: [], signal: new AbortController().signal, modelSelection: options,
     }, () => Promise.resolve({ kind: 'enter' as const, messages: [] }))
     expect(calls).toHaveLength(1)
     expect(calls[0]).toMatchObject({ provider: 'current-run', model: 'text-model', purpose: 'compaction', maxTokens: 16384 })
@@ -158,10 +160,11 @@ describe('real Loader composition', () => {
     session.append('step/end', { turn: 1, step: 1 })
     session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
     session.append('turn/start', { turn: 2 })
-    const owner = { ctx: loaded, session, options: { provider: 'current-run', model: 'text-model' } } as Agent
-    installModelSelection(loaded, { current: { provider: 'current-run', model: 'text-model' }, assembled: undefined })
+    const options = { provider: 'current-run', model: 'text-model' }
+    const owner = modelAgent(session, options, loaded)
+    installModelSelectionOverride(loaded, () => ({ provider: 'current-run', model: 'text-model' }))
     await agentEvents(loaded, owner).waterfall('agent/pre-step', {
-      turn: 2, step: 1, messages: [], signal: new AbortController().signal,
+      turn: 2, step: 1, messages: [], signal: new AbortController().signal, modelSelection: options,
     }, () => Promise.resolve({ kind: 'enter' as const, messages: [] }))
     expect(calls).toHaveLength(1)
     expect(calls[0]).toMatchObject({ provider: 'current-run', model: 'text-model', nativeCompaction: true })

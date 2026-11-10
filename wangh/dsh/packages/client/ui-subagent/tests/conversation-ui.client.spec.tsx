@@ -1,5 +1,6 @@
+import { allowAllAccess, contextMenuHook } from '@deepseek-ai/dsh-client-test-runtime'
 // @vitest-environment jsdom
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { bindSnapshotSelector, makeTranslate, RemoteError, sessionSnapshot } from '@deepseek-ai/dsh-client-test-runtime'
@@ -16,7 +17,10 @@ import {
 import { SubagentReadOnlyComposer } from '../src/client/SubagentReadOnlyComposer.tsx'
 import { zh } from '../src/client/locales.ts'
 
+beforeEach(() => { vi.stubGlobal('matchMedia', vi.fn(() => ({ matches: true }))) })
+
 afterEach(() => {
+  vi.unstubAllGlobals()
   cleanup()
   vi.useRealTimers()
   vi.restoreAllMocks()
@@ -87,6 +91,7 @@ function props(
   }
   const unused = (): never => { throw new Error('Subagent header fixture does not provide this slot source or action') }
   const standard = {
+    ...allowAllAccess, useContextMenu: contextMenuHook(),
     usePanelInfo: unused,
     useSessionRetainInfo: unused,
     useWorkspaces: unused,
@@ -98,7 +103,7 @@ function props(
     useTrajectory: unused,
     inputActions: {
       captureInsertion: unused,
-      insertText: unused,
+      insertText: unused, insertQuote: unused,
       setDraft: unused,
       persistDraft: unused,
       addAttachments: unused,
@@ -135,7 +140,7 @@ function summary(id: SessionId, updatedAt: number): SessionSummary {
 
 function hoverCatalog(trigger: HTMLElement): void {
   vi.useFakeTimers()
-  fireEvent.mouseEnter(trigger)
+  fireEvent.pointerEnter(trigger)
   act(() => { vi.advanceTimersByTime(150) })
 }
 
@@ -342,7 +347,7 @@ describe('SubagentHeaderLineage', () => {
     const triggerRect = vi.spyOn(trigger, 'getBoundingClientRect')
       .mockReturnValue({ bottom: 40, left: 50 } as DOMRect)
 
-    fireEvent.mouseEnter(trigger)
+    fireEvent.pointerEnter(trigger)
     await advance(149)
     expect(screen.queryByRole('tree')).toBeNull()
     await advance(1)
@@ -353,19 +358,19 @@ describe('SubagentHeaderLineage', () => {
     fireEvent.resize(window)
     expect(menu.style.top).toBe('65px')
     expect(menu.style.left).toBe('70px')
-    fireEvent.mouseLeave(trigger.parentElement!)
-    fireEvent.mouseEnter(menu)
+    fireEvent.pointerLeave(trigger.parentElement!)
+    fireEvent.pointerEnter(menu)
     await advance(120)
     expect(screen.getByRole('tree')).toBeTruthy()
 
-    fireEvent.mouseLeave(menu)
+    fireEvent.pointerLeave(menu)
     await advance(119)
     expect(screen.getByRole('tree')).toBeTruthy()
     await advance(1)
     expect(screen.queryByRole('tree')).toBeNull()
 
     hoverCatalog(trigger)
-    fireEvent.mouseLeave(trigger.parentElement!)
+    fireEvent.pointerLeave(trigger.parentElement!)
     view.unmount()
     await advance(120)
   })
@@ -381,28 +386,28 @@ describe('SubagentHeaderLineage', () => {
 
     fireEvent.click(trigger)
     const menu = screen.getByRole('tree')
-    fireEvent.mouseEnter(trigger)
-    fireEvent.mouseLeave(root)
+    fireEvent.pointerEnter(trigger)
+    fireEvent.pointerLeave(root)
     await advance(300)
     expect(screen.getByRole('tree')).toBe(menu)
-    fireEvent.mouseEnter(menu.parentElement!)
-    fireEvent.mouseLeave(menu.parentElement!)
+    fireEvent.pointerEnter(menu.parentElement!)
+    fireEvent.pointerLeave(menu.parentElement!)
     await advance(300)
     expect(screen.getByRole('tree')).toBe(menu)
     fireEvent.pointerDown(document.body)
     expect(screen.queryByRole('tree')).toBeNull()
 
-    fireEvent.mouseEnter(trigger)
+    fireEvent.pointerEnter(trigger)
     await advance(150)
     const hovered = screen.getByRole('tree')
     fireEvent.click(trigger)
-    fireEvent.mouseLeave(root)
+    fireEvent.pointerLeave(root)
     await advance(300)
     expect(screen.getByRole('tree')).toBe(hovered)
     fireEvent.keyDown(hovered, { key: 'Escape' })
     expect(screen.queryByRole('tree')).toBeNull()
-    fireEvent.mouseEnter(trigger)
-    fireEvent.mouseLeave(root)
+    fireEvent.pointerEnter(trigger)
+    fireEvent.pointerLeave(root)
     await advance(300)
     expect(screen.queryByRole('tree')).toBeNull()
   })
@@ -411,13 +416,13 @@ describe('SubagentHeaderLineage', () => {
     vi.useFakeTimers()
     render(<HeaderCatalog {...props(catalog())} />)
     const trigger = screen.getByRole('button', { name: /1 个子智能体，正在运行/ })
-    fireEvent.mouseOver(trigger, { relatedTarget: document.body })
+    fireEvent.pointerOver(trigger, { relatedTarget: document.body })
     await act(async () => { await vi.advanceTimersByTimeAsync(150) })
     const menu = screen.getByRole('tree').parentElement!
-    fireEvent.mouseOut(trigger, { relatedTarget: menu })
-    fireEvent.mouseOver(menu, { relatedTarget: trigger })
-    fireEvent.mouseOut(menu, { relatedTarget: trigger })
-    fireEvent.mouseOver(trigger, { relatedTarget: menu })
+    fireEvent.pointerOut(trigger, { relatedTarget: menu })
+    fireEvent.pointerOver(menu, { relatedTarget: trigger })
+    fireEvent.pointerOut(menu, { relatedTarget: trigger })
+    fireEvent.pointerOver(trigger, { relatedTarget: menu })
     await act(async () => { await vi.advanceTimersByTimeAsync(150) })
     expect(screen.getByRole('tree').parentElement).toBe(menu)
   })
@@ -426,9 +431,9 @@ describe('SubagentHeaderLineage', () => {
     vi.useFakeTimers()
     render(<HeaderCatalog {...props(catalog())} />)
     const trigger = screen.getByRole('button', { name: /1 个子智能体，正在运行/ })
-    fireEvent.mouseOver(trigger, { relatedTarget: document.body })
+    fireEvent.pointerOver(trigger, { relatedTarget: document.body })
     await act(async () => { await vi.advanceTimersByTimeAsync(150) })
-    fireEvent.mouseOut(trigger, { relatedTarget: document.body })
+    fireEvent.pointerOut(trigger, { relatedTarget: document.body })
     fireEvent.click(trigger, { detail: 0 })
     await act(async () => { await vi.advanceTimersByTimeAsync(120) })
     expect(screen.getByRole('tree')).toBeTruthy()
@@ -461,7 +466,7 @@ describe('SubagentHeaderLineage', () => {
     const view = render(<HeaderCatalog {...props(catalog())} />)
     const trigger = screen.getByRole('button', { name: /1 个子智能体，正在运行/ })
 
-    fireEvent.mouseEnter(trigger)
+    fireEvent.pointerEnter(trigger)
     await vi.advanceTimersByTimeAsync(149)
     view.rerender(<HeaderCatalog {...props(catalog({ entries: [] }))} />)
     expect(screen.queryByRole('button')).toBeNull()
@@ -907,7 +912,7 @@ describe('SubagentHeaderLineage', () => {
     })
   })
 
-  it('does not derive a subagent address from Session summary lineage', () => {
+  it('uses durable summary lineage to expose a switcher before its catalog arrives', () => {
     const input = {
       ...props(undefined, {}, {
         [CHILD]: {
@@ -919,7 +924,7 @@ describe('SubagentHeaderLineage', () => {
     }
     render(<HeaderCatalog {...input} />)
 
-    expect(screen.queryByRole('button', { name: '切换子智能体：worker' })).toBeNull()
+    expect(screen.getByRole('button', { name: '切换子智能体：worker' })).toBeTruthy()
   })
 
   it('falls back to the catalog session id when the selected row has no label', () => {
@@ -966,7 +971,7 @@ describe('SubagentHeaderLineage', () => {
     expect(switcher.className).toContain('ancestorSwitcherTrigger')
     expect(screen.queryByRole('button', { name: /1 个子智能体/ })).toBeNull()
     vi.useFakeTimers()
-    fireEvent.mouseEnter(switcher.parentElement!)
+    fireEvent.pointerEnter(switcher.parentElement!)
     fireEvent.click(switcher)
     expect(input.openTitle).toHaveBeenCalledOnce()
     act(() => { vi.advanceTimersByTime(150) })

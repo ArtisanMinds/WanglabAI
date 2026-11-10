@@ -71,13 +71,3 @@ export type SessionProjectionSummaryExcludedKey = {
  */
 export type SessionProjectionSummaryValues =
   Omit<SessionProjectionViewValues, SessionProjectionSummaryExcludedKey>
-
-/**
- * Wanglab compatibility: the merge-extensible host fold-state table kept from
- * 0.2.1-alpha.1. Upstream removed it when registration started returning a
- * {@link ProjectionHandle}; local domain packages still declare their host
- * state here so the keyed `stateOf(session, key)` read stays typed. New code
- * reads `handle.stateOf(session)` from an awaited registration instead.
- * @deprecated Pass the state type as `ProjectionDefinition<K, S>` and read through a handle.
- */
-export interface SessionProjectionStateMap {}

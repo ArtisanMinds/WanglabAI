@@ -62,7 +62,8 @@ async def test_session_reads_project_models_and_presets_in_one_decoded_response(
     async def receive():
         return {'type': 'http.request', 'body': incoming}
     request = Request({'type': 'http', 'method': 'POST', 'scheme': 'http',
-        'path': f'/api/session/{method}', 'query_string': b'', 'headers': []}, receive)
+        'path': f'/api/session/{method}', 'query_string': b'',
+        'headers': [(b'x-wanglab-dsh-wire', b'rc1')]}, receive)
     native = json.dumps({'rpcId': 'read', 'result': {'ok': True, 'value': {
         'agentPreset': 'standard', 'nested': [{'agent_preset': 'private-native-mode'}],
         'modelSelection': {'next': {'provider': 'wanglab-run-example', 'model': 'native', 'reasoningEffort': 'low'}},
@@ -233,7 +234,36 @@ async def test_resumed_session_announcement_projects_its_durable_model_before_de
     socket.close.assert_not_awaited()
 
 
-@pytest.mark.parametrize('carrier', ['baseline', 'projection', 'http'])
+@pytest.mark.asyncio
+async def test_rc1_projection_batch_downlink_keeps_batch_order_and_public_model(monkeypatch):
+    model = {'id': 'public-flash', 'catalogProvider': 'deepseek', 'catalogModelId': 'deepseek-flash'}
+    lookup = Mock(return_value={'public-flash': model})
+    monkeypatch.setattr(dsh_web, '_authorized_model_catalog', lookup)
+    monkeypatch.setattr(dsh_web, 'is_image_model', lambda _: False)
+    selection = {'provider': 'wanglab-run-smoke', 'model': 'deepseek-flash', 'reasoningEffort': 'low'}
+    frame = {'type': 'item', 'streamId': 'control', 'value': {
+        'type': 'projection', 'sessionId': 'mine', 'seq': 42, 'changes': [
+            {'key': 'title', 'val': 'Current title'},
+            {'key': 'modelSelection', 'val': {'next': selection, 'lastUsed': None}},
+        ]}}
+    streams = ScopedStreams(lambda identity: identity == 'mine', '/workspace')
+    streams.streams['control'] = 'session/control'
+    socket = SimpleNamespace(send_text=AsyncMock(), close=AsyncMock())
+    await dsh_web._upstream_to_client(socket,
+        chunks(SimpleNamespace(type=aiohttp.WSMsgType.TEXT, data=json.dumps(frame))),
+        streams=streams, context=SimpleNamespace(chat_id='chat'), user=SimpleNamespace(id='owner'))
+    delivered = json.loads(socket.send_text.call_args.args[0])
+    assert delivered == {**frame, 'value': {**frame['value'], 'changes': [
+        {'key': 'title', 'val': 'Current title'},
+        {'key': 'modelSelection', 'val': {'next': {
+            'provider': 'wanglab-group-default', 'model': 'public-flash', 'reasoningEffort': 'low'},
+            'lastUsed': None}},
+    ]}}
+    lookup.assert_called_once()
+    socket.close.assert_not_awaited()
+
+
+@pytest.mark.parametrize('carrier', ['baseline', 'projection', 'projection-batch', 'http'])
 @pytest.mark.parametrize('wire_model', ['public-flash', 'deepseek-v4-flash'])
 def test_native_run_model_projects_to_the_authorized_public_catalog(monkeypatch, carrier, wire_model):
     model = {'id': 'public-flash', 'name': 'DeepSeek Flash',
@@ -249,12 +279,19 @@ def test_native_run_model_projects_to_the_authorized_public_catalog(monkeypatch,
     elif carrier == 'projection':
         frame = {'type': 'item', 'value': {'type': 'projection', 'sessionId': 'session',
             'key': 'modelSelection', 'value': projection, 'seq': 2}}
+    elif carrier == 'projection-batch':
+        frame = {'type': 'item', 'value': {'type': 'projection', 'sessionId': 'session', 'seq': 2,
+            'changes': [{'key': 'title', 'val': 'Current conversation'},
+                        {'key': 'modelSelection', 'val': projection}]}}
     else:
         frame = {'rpcId': 'projection', 'result': {'ok': True, 'value': {
             'asOfSeq': 1, 'values': {'modelSelection': projection}}}}
     dsh_web._project_native_model_wire(frame, None, None, None)
     expected = {'provider': 'wanglab-group-deepseek', 'model': 'public-flash', 'reasoningEffort': 'high'}
     assert projection == {'next': expected, 'lastUsed': expected}
+    if carrier == 'projection-batch':
+        assert frame['value']['seq'] == 2
+        assert frame['value']['changes'][0] == {'key': 'title', 'val': 'Current conversation'}
 
 
 @pytest.mark.parametrize('provider', ['wanglab-run-test', dsh_web.managed_dsh_provider_name('Deepseek v4 flash')])

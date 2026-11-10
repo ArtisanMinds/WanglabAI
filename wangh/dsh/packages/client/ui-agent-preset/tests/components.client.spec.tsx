@@ -7,7 +7,7 @@
  */
 
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { bindSnapshotSelector } from '@deepseek-ai/dsh-client-test-runtime'
 import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
 import type { SessionRetainInfo } from '@deepseek-ai/dsh-api-session-controller/client'
@@ -20,7 +20,8 @@ import type { AgentPresetSettingsState } from '../src/client/settings-store.ts'
 import type { AgentPresetSeatState } from '../src/client/seat-store.ts'
 import { en } from '../src/client/locales.ts'
 
-afterEach(cleanup)
+beforeEach(() => { vi.stubGlobal('matchMedia', vi.fn(() => ({ matches: true }))) })
+afterEach(() => { cleanup(); vi.unstubAllGlobals() })
 
 const ROSTER_READY: AgentPresetSettingsState = {
   status: 'ready',
@@ -165,7 +166,7 @@ describe('the new-session chip', () => {
     await waitFor(() => { expect(actions.load).toHaveBeenCalledTimes(1) })
     expect(screen.getByRole('button').textContent).toContain(en.presetStandardName)
     expect(screen.getByRole('button').getAttribute('title')).toBeNull()
-    fireEvent.mouseEnter(screen.getByRole('button'))
+    fireEvent.pointerEnter(screen.getByRole('button'), { pointerType: 'mouse' })
     expect((await screen.findByRole('tooltip')).textContent).toBe(en.presetStandardDescription)
   })
 
@@ -224,7 +225,7 @@ describe('the new-session chip', () => {
     renderSeat({ error: 'session has already started' })
 
     expect(screen.getByRole('button').getAttribute('title')).toBeNull()
-    fireEvent.mouseEnter(screen.getByRole('button'))
+    fireEvent.pointerEnter(screen.getByRole('button'), { pointerType: 'mouse' })
     expect((await screen.findByRole('tooltip')).textContent).toBe('session has already started')
   })
 

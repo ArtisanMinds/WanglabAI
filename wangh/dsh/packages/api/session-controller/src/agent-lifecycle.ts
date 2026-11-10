@@ -65,7 +65,7 @@ export class SessionAgentLifecycle {
       && agent.status === 'idle' && agent.inbox.nextTurn.length === 0 && agent.inbox.nextStep.length === 0
       && Date.now() - record.lastUsedAt >= this.idleTimeoutMs && !this.hasLease(agent)
       && !(this.ctx.get('jobs')?.list(agent.id).some(job => job.status === 'running' || job.status === 'stopping') ?? false)
-      && (this.ctx.sessionProjections.stateOf(agent.session, 'userQuestions')?.questions.active.length ?? 0) === 0
+      && (this.ctx.sessionProjections.snapshot(agent.session, ['userQuestions']).values.userQuestions?.active.length ?? 0) === 0
       && !this.ctx.agents.list().some(child => child !== agent && this.ctx.agents.isOwnedBy(child.id, agent))
   }
 

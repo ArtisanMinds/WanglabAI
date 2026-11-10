@@ -62,6 +62,8 @@ export function scriptedList(): ScriptedList {
     if (call === undefined) throw new Error('no outstanding listing to settle')
     call.resolve(result)
     await call.result
+    // The face owns cancellation and node settlement after the Remote promise.
+    await new Promise<void>(resolve => { setImmediate(resolve) })
   }
   return {
     watch: watches.watch,

@@ -1,4 +1,6 @@
+import type {} from '@deepseek-ai/dsh-client-ui-context-menu/client'
 /** Register the Chat Conversation target, renderers, stats, and details surface. */
+import type {} from '@deepseek-ai/dsh-client-ui-file-drag/client'
 import type {} from '@deepseek-ai/dsh-client-product-analytics/client'
 import type { Context } from '@deepseek-ai/cordis'
 import { dshEmbedded, dshInjectedSessionId, dshReadOnly } from '@deepseek-ai/dsh-client-connection/embed'
@@ -13,7 +15,7 @@ import type {} from '@deepseek-ai/dsh-client-ui-sidebar-browser/client'
 import type {} from '@deepseek-ai/dsh-client-ui-input-trigger/client'
 // The `file` entry of `SidebarRightResourceParamsMap`, which types `{ params: { line } }` below.
 import type {} from '@deepseek-ai/dsh-client-ui-sidebar-documentpreview/client'
-import { fileAddressFor } from '@deepseek-ai/dsh-util-workspace-path'
+import { fileAddressFor, resolveWorkspacePath } from '@deepseek-ai/dsh-util-workspace-path'
 // Type-only service and declaration merges used by the apply world.
 import type {} from '@deepseek-ai/dsh-client-locale/client'
 import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
@@ -22,22 +24,27 @@ import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
 import type {} from '@deepseek-ai/dsh-client-ui-session/client'
 import type {} from '@deepseek-ai/dsh-client-ui-settings/client'
 import type {} from '@deepseek-ai/dsh-client-ui-workspace/client'
+import type { ConnectionHandle } from '@deepseek-ai/dsh-client-connection/client'
 import type {
-  ChatNodeInjected, ChatScrollPosition, ChatViewInjected, QuotaNoticeInjected, QuotaNoticeState, TurnTailOwnerProps,
+  ChatFlowDataInjected, ChatFlowInjected, ChatNodeInjected, ChatScrollPosition, ChatViewInjected,
+  QuotaNoticeInjected, QuotaNoticeState, TurnTailOwnerProps, UserContentInjected,
 } from './contract/slots.ts'
 import type { ChatSnapshot } from './contract/snapshot.ts'
 import { EMPTY_CHAT_SNAPSHOT } from './contract/snapshot.ts'
 import { ApprovalCommand } from './chat/ApprovalCommand.tsx'
 import { canEditEmbeddedMessage, editEmbeddedMessage } from './embedded-message-edit.ts'
 import { openEmbeddedAttachment } from './embedded-attachment.ts'
+import { sessionFilePath } from './file-path.ts'
 import { ChatView } from './chat/ChatView.tsx'
+import { ChatFlow } from './chat/ChatFlow.tsx'
 import { registerChatNodeRenderers } from './chat/register-node-renderers.ts'
 import { ActivityPill, UsagePill, CostPill } from './chat/StatsPills.tsx'
 import { BillingSource } from './billing.ts'
 import { copyAssistantSelection } from './message-copy.ts'
+import { UserContent } from './chat/UserContent.tsx'
 import { registerConversationNodes } from './conversation-nodes/register.ts'
 import { QuotaNoticeHost } from './chat/QuotaNoticeHost.tsx'
-import { en, NS, zh } from './locale.ts'
+import { en, ja, es, fr, de, ru, pt, NS, zh } from './locale.ts'
 import { TranscriptViewRow, type TranscriptViewRowInjected } from './settings/TranscriptViewRow.tsx'
 import { createChatStore } from './stores.ts'
 import { TranscriptViewPolicy } from './transcript-view.ts'
@@ -48,11 +55,35 @@ import { PerformanceUsageRow, type PerformanceUsageRowInjected } from './setting
 import { PerformanceUsagePolicy } from './performance-usage.ts'
 import { useTurnDataValue } from './chat/use-turn-data.ts'
 import { bindDisclosure } from './chat/use-disclosure.ts'
+import { useFlowHidden, useMotionHidden } from './chat/flow-motion.ts'
+
+/** Bind group and header visibility to the viewport of one flow render. */
+export const CHAT_FLOW_INJECT: ChatFlowInjected = {
+  hooks: {
+    groupAction: (_standard, { motion }) => function useGroupAction(hidden, reveal) {
+      return useFlowHidden(hidden, reveal, motion)
+    },
+    groupHeaderAction: (_standard, { motion }) => function useGroupHeaderAction(ref, hidden) {
+      useMotionHidden(ref, hidden, motion)
+    },
+  },
+}
+
+/** Bind node-local sources and forward the flow's existing visibility hook. */
+export const CHAT_NODE_INJECT: ChatNodeInjected = {
+  hooks: {
+    turnData: (_standard, { turnData }) => function useTurnData(key) {
+      return useTurnDataValue(turnData, key)
+    },
+    disclosure: (_standard, { disclosureReset }) => bindDisclosure(disclosureReset),
+    groupAction: (_standard, { useGroupAction }) => useGroupAction,
+  },
+}
 
 /** Services required by the Chat target and its presentation registrations. */
 export const inject = [
   'slots', 'sessions', 'uiWorkspace', 'uiSession', 'uiConversation', 'conversation', 'locale',
-  'configForms', 'remote', 'remote.session', 'sidebarRight',
+  'configForms', 'connection', 'remote', 'remote.session', 'sidebarRight', 'fileDrag',
 ]
 
 /**
@@ -70,6 +101,7 @@ export function apply(ctx: Context): void {
         return useTurnDataValue(turnData, key)
       },
       disclosure: (_standard, { disclosureReset }) => bindDisclosure(disclosureReset, disclosureDefaults),
+      groupAction: (_standard, { useGroupAction }) => useGroupAction,
     },
   }
 
@@ -138,7 +170,7 @@ export function apply(ctx: Context): void {
     resolve: binding => ({ hooks: { chat: chatSource(binding), billing: billingSource(binding) } }),
   })
 
-  ctx.effect(() => ctx.locale.register(NS, { zh, en }), 'ui-chat: dictionaries')
+  ctx.effect(() => ctx.locale.register(NS, { zh, en, ja, es, fr, de, ru, pt }), 'ui-chat: dictionaries')
   const t = ctx.locale.bind(NS)
   const chatStore = createChatStore()
   const chatScrollPositions = new Map<SessionId, ChatScrollPosition>()
@@ -171,11 +203,23 @@ export function apply(ctx: Context): void {
     }, LinkOpeningRow))
   })
   const transcriptView = new TranscriptViewPolicy(chatSettings, 'dshDesktop' in globalThis ? 'standard' : DEFAULT_TRANSCRIPT_VIEW_MODE)
-  const presentation = derivePresentationPolicy(transcriptView.mode)
+  const presentation = derivePresentationPolicy(transcriptView.mode, transcriptView.collapseTiming, transcriptView.foldedReplies)
   const performancePolicy = new PerformanceUsagePolicy(chatSettings)
   ctx.effect(() => () => { transcriptView.dispose(); performancePolicy.dispose() })
   const performanceUsage = performancePolicy.mode
   registerChatNodeRenderers(ctx, performanceUsage, presentation)
+  ctx.slots.registerFactory({
+    name: 'conversation.chat.user.content', scope: 'session', locale: NS,
+    children: { 'conversation.chat.user.images': { kind: 'single', scope: 'session' } },
+    inject: (sessionId: SessionId): UserContentInjected => ({
+      openAttachment: window.parent === window ? undefined : attachment => {
+        void openEmbeddedAttachment(sessionId, attachment, async path => {
+          const cwd = ctx.sessions.list.getSnapshot().byId[sessionId]?.cwd
+          ctx.sidebarRight.openResource(fileAddressFor(sessionId, cwd, sessionFilePath(ctx, sessionId)(path)))
+        })
+      },
+    }),
+  }, UserContent)
 
   ctx.slots.inject('settings.general.item', () => ctx.slots.register({
     name: 'settings.general.item',
@@ -194,10 +238,42 @@ export function apply(ctx: Context): void {
     order: 12,
     locale: NS,
     inject: (): TranscriptViewRowInjected => ({
-      hooks: { transcriptView: transcriptView.mode },
+      hooks: {
+        transcriptView: transcriptView.mode,
+        collapseTiming: transcriptView.collapseTiming,
+        foldedReplies: transcriptView.foldedReplies,
+      },
       setTranscriptView: (mode) => { transcriptView.setMode(mode) },
+      setCollapseTiming: (timing) => { transcriptView.setCollapseTiming(timing) },
+      setFoldedReplies: (replies) => { transcriptView.setFoldedReplies(replies) },
     }),
   }, TranscriptViewRow))
+
+  const connectionState = (ctx.get('connection') as ConnectionHandle).state
+  const nodeSources = (binding: SessionBinding): Pick<ChatViewInjected, 'keyedHooks'> => {
+    const chat = chatSource(binding)
+    const conversation = ctx.uiConversation.binding(binding)
+    return {
+      keyedHooks: {
+        chatNode: key => chat.getSnapshot().nodes.source(key),
+        chatNodeBottom: key => chat.getSnapshot().nodes.bottomSource(key),
+        chatNodeProcess: key => chat.getSnapshot().nodes.processSource(key),
+        chatGroup: key => conversation.snapshot.getSnapshot().views.grouped('chat')?.groupSource(key as GroupKey),
+      },
+    }
+  }
+
+  ctx.slots.inject('conversation.chat.flow', () => ctx.slots.register({
+    name: 'conversation.chat.flow', locale: NS, store: chatStore,
+    children: {
+      'conversation.chat.node': { kind: 'keyed', scope: 'session', inject: chatNodeInject },
+    },
+    inject: (sessionId: SessionId): ChatFlowDataInjected => {
+      const binding = ctx.sessions.binding(sessionId)
+      if (binding === undefined) throw new Error(`ui-chat: unknown session "${sessionId}"`)
+      return { ...nodeSources(binding), hooks: { presentation, connectionState } }
+    },
+  }, ChatFlow))
 
   ctx.slots.inject('conversation.view', () => {
     const disposeView = ctx.slots.register({
@@ -207,8 +283,8 @@ export function apply(ctx: Context): void {
       label: () => t('view.chat'),
       locale: NS,
       children: {
-        'conversation.chat.node': { kind: 'keyed', scope: 'session', inject: chatNodeInject },
-        'conversation.message.images': { kind: 'single', scope: 'session' },
+        'conversation.chat.flow': { kind: 'single', scope: 'session', inject: CHAT_FLOW_INJECT },
+        'conversation.chat.text-interaction': { kind: 'keyed', scope: 'session' },
       },
       store: chatStore,
       inject: (sessionId: SessionId): ChatViewInjected => {
@@ -216,18 +292,18 @@ export function apply(ctx: Context): void {
         if (binding === undefined) throw new Error(`ui-chat: unknown session "${sessionId}"`)
         const session = binding.session
         const chat = chatSource(binding)
-        const conversation = ctx.uiConversation.binding(binding)
         const sourceInput = ctx.conversation.input.for(binding.ctx)
         let forkPending = false
         const openFile: ChatViewInjected['openFile'] = async (path, options) => {
           const cwd = ctx.sessions.list.getSnapshot().byId[sessionId]?.cwd
-          const url = fileAddressFor(sessionId, cwd, path)
+          const current = session.projections.faceOf('workingDirectory').getSnapshot() as string | null | undefined
+          const url = fileAddressFor(sessionId, cwd, resolveWorkspacePath(current ?? undefined, path))
           if (options?.line === undefined) ctx.sidebarRight.openResource(url)
           else ctx.sidebarRight.openResource(url, { params: { line: options.line } })
           await Promise.resolve()
         }
         return {
-          hooks: { presentation, codePreferences: ctx.configForms.embeddedPreferences },
+          hooks: { presentation, interactionIds: ctx.uiConversation.interactions, codePreferences: ctx.configForms.embeddedPreferences },
           setCodeRender: (value) => {
             ctx.configForms.embeddedPreferences.update((draft) => { draft.renderCodeBlocks = value })
             if (window.parent !== window) window.parent.postMessage({ type: 'wangh:dsh:code-render', renderCodeBlocks: value }, window.location.origin)
@@ -237,20 +313,20 @@ export function apply(ctx: Context): void {
             if (window.parent !== window) window.parent.postMessage({ type: 'wangh:dsh:code-wrap', wrapCodeBlocks: value }, window.location.origin)
           },
           editMessage: canEditEmbeddedMessage() ? message => editEmbeddedMessage(session, message, t('message.editFailed')) : undefined,
-          keyedHooks: {
-            chatNode: key => chat.getSnapshot().nodes.source(key),
-            chatNodeProcess: key => chat.getSnapshot().nodes.processSource(key),
-            chatGroup: key => conversation.snapshot.getSnapshot().views.grouped('chat')?.groupSource(key as GroupKey),
-          },
           fileMentions: (owner: TurnTailOwnerProps) => ctx.get('chatFileMentions')?.forClosing(owner, sessionId),
+          ...nodeSources(binding),
+          fileDrag: ctx.fileDrag.actions,
+          dispatchInteraction: gesture => ctx.uiConversation.interactions.dispatch(sessionId, gesture),
           // Files open in the right Sidebar, not in a desktop application: the
           // content stays in the product, beside the conversation that produced
-          // it. A relative path, or an absolute one inside the session's
-          // workspace, is addressed under this session's scope,
-          // `dsh-resource://file/session/<id>/<path>`; an absolute path
-          // elsewhere keeps its absolute spelling in the same Session's address.
-          // Which tab type claims the
-          // address is the Sidebar's decision, not this call site's.
+          // it. A relative path resolves from the Session's working directory
+          // at click time, which a directory change can move away from the
+          // workspace root; links from earlier Turns follow later changes. A
+          // path inside the workspace is addressed under this
+          // session's scope, `dsh-resource://file/session/<id>/<path>`; an
+          // absolute path elsewhere keeps its absolute spelling in the same
+          // Session's address. Which tab type claims the address is the
+          // Sidebar's decision, not this call site's.
           // A line travels as a navigation parameter, not as part of the
           // address: the file is one piece of content whether it is opened at
           // its top or at line 400, so the same tab is revealed and told where
@@ -259,11 +335,7 @@ export function apply(ctx: Context): void {
           openAttachment: window.parent === window ? undefined : (attachment) => {
             void openEmbeddedAttachment(sessionId, attachment, openFile)
           },
-          openSkill: (name) => {
-            const scope = ctx.sessions.scope(sessionId)
-            if (scope === undefined) return
-            ctx.get('inputTriggers')?.sessionOf(scope).openReference('skill', { ref: `/${name}` })
-          },
+          resolveFilePath: sessionFilePath(ctx, sessionId),
           openExternalLink: (url) => {
             if (linkOpening.getSnapshot() === 'sidebar' && ctx.get('sidebarRightTabs')?.get('browser') !== undefined) {
               ctx.sidebarRight.openTab('browser', { params: { url } })

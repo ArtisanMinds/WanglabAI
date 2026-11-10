@@ -10,7 +10,7 @@ import { LocaleRuntime } from '@deepseek-ai/dsh-client-locale/client'
 import type { ISession } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { PropsRenderSlots } from '@deepseek-ai/dsh-client-ui-slots'
 import {
-  RemoteError, SlotTestRuntime, usePinnedBrowserLanguages, stubConfigForm,
+  RemoteError, SlotTestRuntime, usePinnedBrowserLanguages, stubConfigForm, contextMenuHook,
 } from '@deepseek-ai/dsh-client-test-runtime'
 import { InputHub } from '../src/client/input/hub.ts'
 import { apply, inject, type ConvViewProps, type EmptyWorkspaceOwnerProps } from '@deepseek-ai/dsh-client-ui-conversation/client'
@@ -83,6 +83,7 @@ function WorkspaceProbe({ open }: EmptyWorkspaceOwnerProps) {
 
 async function bench(opts?: { blank?: boolean; loadOlder?: ISession['loadOlder'] }) {
   const runtime = await SlotTestRuntime.create()
+  runtime.slots.provideRoot({ props: { useContextMenu: contextMenuHook() } })
   const openSession = provideWorkspaceNavigation(runtime)
   runtime.remote.provideNamespaces({ session: {} })
   runtime.ctx.provide('configForms', { embeddedPreferences: createEmbeddedPreferences(), developerTools: { enabled: createSnapshotStore(true) }, get: () => stubConfigForm().scope } as never)
@@ -167,6 +168,7 @@ describe('embedded inspection navigation', () => {
 describe('resident composer', () => {
   it('renders the locked view state while no session exists at all', async () => {
     const runtime = await SlotTestRuntime.create()
+  runtime.slots.provideRoot({ props: { useContextMenu: contextMenuHook() } })
     provideWorkspaceNavigation(runtime)
     runtime.remote.provideNamespaces({ session: {} })
     runtime.ctx.provide('configForms', { embeddedPreferences: createEmbeddedPreferences(), developerTools: { enabled: createSnapshotStore(true) }, get: () => stubConfigForm().scope } as never)
@@ -195,6 +197,7 @@ describe('resident composer', () => {
 
   it('keeps the complete Hero tree mounted when the first Workspace session appears', async () => {
     const runtime = await SlotTestRuntime.create()
+  runtime.slots.provideRoot({ props: { useContextMenu: contextMenuHook() } })
     const openSession = provideWorkspaceNavigation(runtime)
     runtime.remote.provideNamespaces({ session: {} })
     runtime.ctx.provide('configForms', { embeddedPreferences: createEmbeddedPreferences(), developerTools: { enabled: createSnapshotStore(true) }, get: () => stubConfigForm().scope } as never)
@@ -263,6 +266,7 @@ describe('resident composer', () => {
 describe('prompt rejection through the assembled composer', () => {
   it('renders the promptError alert strip and keeps the draft in the machine', async () => {
     const runtime = await SlotTestRuntime.create()
+  runtime.slots.provideRoot({ props: { useContextMenu: contextMenuHook() } })
     const openSession = provideWorkspaceNavigation(runtime)
     runtime.remote.provideNamespaces({ session: {} })
     runtime.ctx.provide('configForms', { embeddedPreferences: createEmbeddedPreferences(), developerTools: { enabled: createSnapshotStore(true) }, get: () => stubConfigForm().scope } as never)

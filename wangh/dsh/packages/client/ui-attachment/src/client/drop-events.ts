@@ -1,4 +1,5 @@
 /** Document drag-and-drop listeners owned by one mounted attachment view. */
+import { FILE_DRAG_TOKEN_TYPE } from '@deepseek-ai/dsh-util-file-drag'
 import { uploadItemsFromDrop } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { ComposerAttachmentsProps } from '@deepseek-ai/dsh-client-ui-conversation/client'
 
@@ -26,6 +27,7 @@ function droppedDirectories(dataTransfer: DataTransfer, files: readonly File[]):
  * @param onAddFiles - attachment intake callback.
  * @param dragDepth - the view's retained nested-drag counter.
  * @param setDragActive - publish whether a file drag is active.
+ * @param readFileDrag - resolve a shared drag token to its retained browser file.
  * @returns cleanup for exactly these listeners.
  */
 export function installDocumentDropEvents(
@@ -33,12 +35,15 @@ export function installDocumentDropEvents(
   onAddFiles: ComposerAttachmentsProps['onAddFiles'],
   dragDepth: { current: number },
   setDragActive: (active: boolean) => void,
+  readFileDrag: (transfer: DataTransfer) => File | undefined,
   onError?: (message: string) => void,
 ): () => void {
   const lifetime = new AbortController()
   const fileTransfer = (event: globalThis.DragEvent): DataTransfer | null => {
     const dataTransfer = event.dataTransfer
-    if (dataTransfer === null || !dataTransfer.types.includes('Files')) return null
+    if (dataTransfer === null || (!dataTransfer.types.includes('Files') && !dataTransfer.types.includes(FILE_DRAG_TOKEN_TYPE))) return null
+    if (dataTransfer.types.includes(FILE_DRAG_TOKEN_TYPE)
+      && (!(event.target instanceof Element) || event.target.closest('[data-composer-card]') === null)) return null
     return dataTransfer
   }
   const reset = (): void => {
@@ -47,10 +52,11 @@ export function installDocumentDropEvents(
     setDragActive(false)
   }
   const onDragEnter = (event: globalThis.DragEvent): void => {
-    if (fileTransfer(event) === null) return
+    const dataTransfer = fileTransfer(event)
+    if (dataTransfer === null) return
     event.preventDefault()
     dragDepth.current += 1
-    setDragActive(true)
+    if (!dataTransfer.types.includes(FILE_DRAG_TOKEN_TYPE)) setDragActive(true)
   }
   const onDragOver = (event: globalThis.DragEvent): void => {
     const dataTransfer = fileTransfer(event)
@@ -78,6 +84,11 @@ export function installDocumentDropEvents(
     event.preventDefault()
     reset()
     if (canAcceptDrop) {
+      if (dataTransfer.types.includes(FILE_DRAG_TOKEN_TYPE)) {
+        const image = readFileDrag(dataTransfer)
+        if (image !== undefined) onAddFiles([image], new Set())
+        return
+      }
       if ((globalThis as { __DSH_EMBEDDED__?: boolean }).__DSH_EMBEDDED__ === true) {
         // One extra item lets the intake owner reject an oversized batch without walking the entire folder.
         void uploadItemsFromDrop(dataTransfer, { maxFiles: 21, signal: lifetime.signal }).then(items => {

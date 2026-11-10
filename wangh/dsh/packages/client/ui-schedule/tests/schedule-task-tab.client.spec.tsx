@@ -2,13 +2,15 @@
 /** The task tab renders the one task its navigation parameters name. */
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { makeTranslate } from '@deepseek-ai/dsh-client-test-runtime'
+import { bindSnapshotSelector, makeTranslate } from '@deepseek-ai/dsh-client-test-runtime'
 import type { SessionListState } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { WorkspaceSnapshot } from '@deepseek-ai/dsh-api-workspace-controller/client'
 import type { PaneId, SidebarRightTabActions, SidebarRightTabInfo } from '@deepseek-ai/dsh-client-ui-sidebar-right/client'
 import type { ScheduleCatalogEntry, ScheduleId } from '@deepseek-ai/dsh-schedule/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
-import type { CatalogSnapshot } from '../src/client/catalog-source.ts'
+import type { CatalogDeleteOutcome, CatalogSnapshot } from '../src/client/catalog-source.ts'
+import type { HostTaskActions } from '../src/client/TaskDetail.tsx'
+import { createEditorStore } from '../src/client/editor-store.ts'
 import { ScheduleTaskTab, type ScheduleTaskTabProps } from '../src/client/ScheduleTaskTab.tsx'
 import { ScheduleTaskTabTitle, type ScheduleTaskTabTitleProps } from '../src/client/ScheduleTaskTabTitle.tsx'
 import { TaskTabBindings, type TaskTabPage } from '../src/client/task-tab-bindings.ts'
@@ -19,9 +21,12 @@ const SESSION = 'session-alpha' as SessionId
 /** The persisted layout record of the tab under test: its id, kind, and content identity. */
 const TAB: TaskTabPage = { id: 'tab1', kind: 'scheduleTask', contentId: 'sidebar://scheduleTask' }
 const at: ScheduleCatalogEntry = {
-  id: 'task-detail' as ScheduleId, sessionId: SESSION, kind: 'every', status: 'active',
-  title: 'Check metrics', prompt: 'Check metrics\nSecond line of the instruction', everySeconds: 301,
+  id: 'task-detail' as ScheduleId, kind: 'rrule', status: 'active',
+  title: 'Check metrics', prompt: 'Check metrics\nSecond line of the instruction',
+  rrule: 'DTSTART;TZID=UTC:20261001T093000\nRRULE:FREQ=MINUTELY;INTERVAL=5',
   scheduledAt: '2026-10-01T09:30:00.000Z',
+  target: { kind: 'session', sessionId: SESSION }, involvedSessionIds: [SESSION],
+  createdAt: '2026-09-30T00:00:00.000Z', updatedAt: '2026-09-30T00:00:00.000Z',
 }
 const other: ScheduleCatalogEntry = { ...at, id: 'task-other' as ScheduleId, title: 'Other metrics' }
 const sessions: SessionListState = {
@@ -40,7 +45,7 @@ function sessionsWithTitle(title: string): SessionListState {
   return {
     ...sessions,
     byId: Object.fromEntries(Object.entries(sessions.byId).map(([id, summary]) => [
-      id, id === SESSION ? { ...summary, title } : summary,
+      id, id === SESSION ? { ...summary, title, displayTitle: title } : summary,
     ] as const)),
   }
 }
@@ -65,7 +70,7 @@ function tabInfo(params: unknown, revision = 1): SidebarRightTabInfo {
   }
   return {
     sidebar: { expanded: true, fullscreen: false, ready: true },
-    panel: { id: 'pane-1' as PaneId },
+    panel: { id: 'pane-1' as PaneId, isFloating: false },
     tab: {
       ...TAB,
       title: '',
@@ -82,6 +87,7 @@ function mount(
   sessionState: SessionListState = sessions,
   overrides: Partial<ScheduleTaskTabProps> = {},
 ) {
+  const editor = createEditorStore().create()
   // Model the source: a first read is unsettled, and only a successful read
   // settles the snapshot and advances its revision. A refresh and a failure keep
   // both, which is what separates "no answer yet" from "the last answer stands".
@@ -92,18 +98,21 @@ function mount(
     readRequest: initialStatus === 'ready' ? 1 : 0, readSettled: initialStatus === 'ready' ? 1 : 0,
     ...initial,
   }
-  const updateTiming = vi.fn<NonNullable<ScheduleTaskTabProps['onUpdateTiming']>>(
-    async ({ expected }) => ({ ok: true, value: { id: expected.id, updated: false, record: expected } }),
-  )
+  const updateTiming = vi.fn<HostTaskActions['edit']>(async () => 'saved')
   const info = params === RESTORED ? tabInfo(undefined, 0) : tabInfo(params)
   const props = {
+    useStore: bindSnapshotSelector(editor), actions: editor.actions,
     sessionId: SESSION,
     useTabInfo: () => info,
     useSessions: <T,>(select: (value: SessionListState) => T): T => select(sessionState),
     useWorkspaces: <T,>(select: (value: WorkspaceSnapshot) => T): T => select(workspaces),
     onDelete: vi.fn(async () => 'deleted' as const),
     onRetry: vi.fn(async () => {}),
-    onUpdateTiming: updateTiming,
+    hostActions: {
+      edit: updateTiming,
+      run: vi.fn<HostTaskActions['run']>(async () => 'queued'),
+      loadNewSessionInterval: vi.fn<HostTaskActions['loadNewSessionInterval']>(async () => 7200),
+    },
     loadHistory: vi.fn(async ({ id }: { id: ScheduleId }) => ({
       ok: true, value: {
         id, records: [], earlierRecordsUnavailable: false,
@@ -162,7 +171,7 @@ function boundTo(id: ScheduleId): TaskTabBindings {
 }
 
 describe.each([['English', en], ['Chinese', zh]] as const)('task tab body in %s', (_name, dictionary) => {
-  it('renders the named task rule and its actions without a close control or the hosting Session link', () => {
+  it('renders the editable task rule and Host actions with its target Session and no close control', () => {
     const h = mount({}, { sessionId: SESSION, id: at.id }, dictionary)
     const detail = screen.getByRole('complementary', { name: dictionary['detail.label'] })
     // The strip heads the panel, the editable name follows it, then its next-run line.
@@ -177,16 +186,16 @@ describe.each([['English', en], ['Chinese', zh]] as const)('task tab body in %s'
       .toContain(at.prompt)
     const rule = within(detail).getByRole('region', { name: dictionary['rule.title'] })
     expect(rule).toBeDefined()
-    expect(rule.textContent).toContain(dictionary['rule.everySeconds'])
+    expect(within(rule).getByRole('spinbutton', { name: dictionary['host.interval'] }).getAttribute('value')).toBe('5')
     expect(within(tabs).getAllByRole('tab')).toHaveLength(2)
     fireEvent.click(within(detail).getByRole('button', { name: dictionary['detail.more'] }))
     const menu = screen.getByRole('menu')
-    expect(within(menu).getAllByRole('menuitem')).toHaveLength(1)
+    expect(within(menu).getAllByRole('menuitem').map(item => item.textContent))
+      .toEqual([dictionary['host.run'], dictionary['delete.action']])
     expect(within(menu).getByRole('menuitem', { name: dictionary['delete.action'] })).toBeDefined()
     fireEvent.keyDown(menu, { key: 'Escape' })
-    // The tab already sits in the task's own Session, so the linked-Session entry is redundant.
-    expect(within(detail).queryByRole('button', { name: dictionary['detail.openSession'] })).toBeNull()
-    expect(h.props.onOpenSession).not.toHaveBeenCalled()
+    fireEvent.click(within(detail).getByRole('button', { name: dictionary['detail.openSession'] }))
+    expect(h.props.onOpenSession).toHaveBeenCalledExactlyOnceWith(SESSION)
     // The tab has its own close control in the Sidebar strip, so the detail carries none.
     expect(within(detail).queryByRole('button', { name: dictionary['detail.close'] })).toBeNull()
   })
@@ -222,7 +231,8 @@ describe.each([['English', en], ['Chinese', zh]] as const)('task tab body in %s'
     fireEvent.click(screen.getByRole('menuitem', { name: dictionary['delete.action'] }))
     const dialog = screen.getByRole('dialog', { name: dictionary['delete.title'] })
     expect(dialog.textContent).toContain(at.title)
-    expect(dialog.textContent).not.toContain(at.prompt)
+    expect(dialog.textContent).toContain(at.prompt)
+    expect(dialog.textContent).toContain(dictionary['delete.description'])
     expect(h.props.onDelete).not.toHaveBeenCalled()
     fireEvent.click(within(dialog).getByRole('button', { name: dictionary['delete.cancel'] }))
     expect(screen.queryByRole('dialog')).toBeNull()
@@ -483,27 +493,32 @@ describe('task tab states', () => {
     fireEvent.click(within(detail).getByRole('button', { name: en['detail.more'] }))
     expect(screen.getByRole('menuitem', { name: en['delete.action'] }).hasAttribute('disabled')).toBe(true)
     await act(async () => {
-      pending.resolve({ ok: true, value: { id: at.id, updated: true, record: {
-        id: at.id, title: at.title, prompt: at.prompt, kind: 'daily', time: '09:30:00.000', timeZone: 'UTC',
-        scheduledAt: at.scheduledAt,
-      } } })
+      pending.resolve('saved')
       await pending.promise
     })
     expect(screen.queryByRole('complementary')).toBeNull()
   })
 
-  it('closes the tab once a confirmed deletion leaves the refreshed catalog without the row', () => {
-    const h = mount({}, { sessionId: SESSION, id: at.id })
+  it('retains the task until the Host acknowledges its confirmed deletion after the refresh', async () => {
+    const pending = Promise.withResolvers<CatalogDeleteOutcome>()
+    const h = mount({}, { sessionId: SESSION, id: at.id }, en, sessions, {
+      onDelete: vi.fn<ScheduleTaskTabProps['onDelete']>(() => pending.promise),
+    })
     const close = vi.spyOn(h.props.useTabInfo().tab.actions, 'close')
     fireEvent.click(screen.getByRole('button', { name: en['detail.more'] }))
     fireEvent.click(screen.getByRole('menuitem', { name: en['delete.action'] }))
     fireEvent.click(screen.getByRole('button', { name: en['delete.confirm'] }))
+    expect(h.props.onDelete).toHaveBeenCalledExactlyOnceWith(at.id)
     // The catalog still lists the row while the deletion is in flight, so the tab stays.
     h.update({ deleting: [at.id] })
     expect(close).not.toHaveBeenCalled()
-    // The refreshed catalog reports the row gone; the tab closes itself and the
-    // app-wide toast, not this body, announces the outcome.
     h.update({ records: [], deleting: [] })
+    expect(close).not.toHaveBeenCalled()
+    expect(screen.getByRole('complementary', { name: en['detail.label'] })).toBeDefined()
+    await act(async () => {
+      pending.resolve('deleted')
+      await pending.promise
+    })
     expect(close).toHaveBeenCalledOnce()
   })
 

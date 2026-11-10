@@ -90,7 +90,10 @@
 			work: 'Built in'
 		},
 		{ label: 'Terminal', icon: CommandLine, chat: 'Built in', work: 'Built in' },
-		{ label: 'Web fetch', icon: Link, chat: 'Built in', work: 'Enabled by default' },
+		{
+			label: 'Web fetch', icon: Link, chat: 'Manual', work: 'Enabled by default',
+			option: 'fetch' as OptionalModeCapability
+		},
 		{
 			label: 'Web search',
 			icon: Search,

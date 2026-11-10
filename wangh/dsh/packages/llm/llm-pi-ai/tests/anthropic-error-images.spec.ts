@@ -41,15 +41,19 @@ describe('Anthropic tool result images (patched pi-ai)', () => {
     expect(payload).toMatchObject({ messages: [
       { role: 'user' },
       { role: 'assistant' },
-      { role: 'user', content: [{
-        type: 'tool_result', tool_use_id: 'call_1', is_error: isError,
-        content: isError
-          ? 'Tool output\n[image omitted: error tool results cannot contain images]'
-          : [
+      { role: 'user', content: [
+        {
+          type: 'tool_result', tool_use_id: 'call_1', is_error: isError,
+          content: isError ? 'Tool output\n(image attached after the tool results)' : [
             { type: 'text', text: 'Tool output' },
             { type: 'image', source: { type: 'base64', media_type: 'image/png', data: image.data } },
           ],
-      }] },
+        },
+        ...isError ? [
+          { type: 'text' },
+          { type: 'image', source: { type: 'base64', media_type: 'image/png', data: image.data } },
+        ] : [],
+      ] },
     ] })
     expect(context.messages.at(-1)).toMatchObject({ content: [{ type: 'text' }, image] })
   })

@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import { describe, expect, it, vi } from 'vitest';
 import { chatCompletionOutcome } from '$lib/utils/chatState';
+import { DSH_WIRE_VERSION, recoverDshRuntimeConnection } from '$lib/utils/dshSurface';
 
 const layout = readFileSync(new URL('./+layout.svelte', import.meta.url), 'utf8');
 const setupSocketOwner = layout.slice(
@@ -54,6 +55,61 @@ describe('root socket authentication', () => {
 		expect(socket.set).toHaveBeenCalledOnce();
 		expect(socket.set).toHaveBeenCalledWith(client);
 		expect(getVersion).not.toHaveBeenCalled();
+	});
+});
+
+describe('resident surface socket recovery', () => {
+	async function bench(readVersion: () => Promise<unknown>, compatible = true) {
+		const handlers = new Map<string, (...args: unknown[]) => void>();
+		const client = { connected: true, emit: vi.fn(), on: (event: string, callback: (...args: unknown[]) => void) => handlers.set(event, callback) };
+		const dispatchEvent = vi.fn();
+		const showRuntimeUpdate = vi.fn();
+		const context = {
+			io: () => client, socket: { set: vi.fn() },
+			localStorage: { token: 'fixture-token', getItem: () => 'fixture-token' },
+			getVersion: readVersion, recoverDshRuntimeConnection, DSH_WIRE_VERSION,
+			runtimeWireCompatible: compatible, runtimeVersionCheck: 0,
+			startupController: new AbortController(),
+			window: { dispatchEvent }, Event, CustomEvent,
+			setInterval: vi.fn(), clearInterval: vi.fn(), heartbeatInterval: null,
+			WEBUI_BASE_URL: '', WEBUI_BUILD_HASH: 'old-build',
+			$WEBUI_VERSION: 'old-release', $WEBUI_DEPLOYMENT_ID: 'old-deployment',
+			WEBUI_VERSION: { set: vi.fn() }, WEBUI_DEPLOYMENT_ID: { set: vi.fn() },
+			reconcileChatStates: vi.fn(), showRuntimeUpdate
+		};
+		const setup = runInNewContext(`${setupSocketOwner}; setupSocket;`, context) as (enabled: boolean) => Promise<void>;
+		await setup(true);
+		return { handlers, client, context, events: () => dispatchEvent.mock.calls.map(([event]) => event.type as string) };
+	}
+
+	it('dispatches recovery and rejoins on the actual connect handler before delayed version metadata', async () => {
+		let settle!: (value: unknown) => void;
+		const version = new Promise((resolve) => { settle = resolve; });
+		const b = await bench(() => version);
+		b.handlers.get('connect')!();
+		expect(b.events()).toEqual(['wangh:connection-restored']);
+		expect(b.client.emit).toHaveBeenCalledWith('user-join', { auth: { token: 'fixture-token' } });
+		expect(b.context.setInterval).toHaveBeenCalledOnce();
+		settle({ dsh_wire_version: 'rc1', build_hash: 'new-build' });
+		await vi.waitFor(() => { expect(b.events()).toContain('wangh:runtime-version'); });
+		expect(b.events().filter(event => event === 'wangh:connection-restored')).toHaveLength(1);
+		expect(b.context.showRuntimeUpdate).toHaveBeenCalledOnce();
+	});
+
+	it('keeps recovery dispatched when the version endpoint fails', async () => {
+		const b = await bench(async () => { throw new Error('metadata unavailable'); });
+		b.handlers.get('connect')!();
+		await Promise.resolve();
+		await Promise.resolve();
+		expect(b.events()).toEqual(['wangh:connection-restored']);
+		expect(b.context.runtimeWireCompatible).toBe(true);
+	});
+
+	it('only holds recovery for an explicitly incompatible wire and resumes when it matches', async () => {
+		const b = await bench(async () => ({ dsh_wire_version: 'rc1' }), false);
+		b.handlers.get('connect')!();
+		expect(b.events()).toEqual([]);
+		await vi.waitFor(() => { expect(b.events()).toEqual(['wangh:runtime-version', 'wangh:connection-restored']); });
 	});
 });
 

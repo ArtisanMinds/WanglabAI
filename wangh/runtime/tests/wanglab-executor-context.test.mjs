@@ -2,9 +2,11 @@ import assert from 'node:assert/strict';
 import { posix } from 'node:path';
 import { test } from 'node:test';
 import { Context } from '@deepseek-ai/cordis';
-import { assembleContextFor, installModelSelection } from '@deepseek-ai/dsh-agent';
+import { installModelSelectionOverride } from '@deepseek-ai/dsh-agent';
 import AgentLoop from '@deepseek-ai/dsh-agent-loop';
 import { mountAgentLoopTestDependencies } from '@deepseek-ai/dsh-agent-loop-testkit';
+import { executeToolFixture } from '@deepseek-ai/dsh-tool-testkit';
+import WorkingDirectory from '@deepseek-ai/dsh-working-directory';
 import { ToolCallId } from '@deepseek-ai/dsh-llm';
 import * as Persona from '@deepseek-ai/dsh-persona';
 import SandboxPolicy from '@deepseek-ai/dsh-sandbox-policy';
@@ -16,7 +18,7 @@ import WanglabExecutorFileSystem from '../wanglab-executor-fs.mjs';
 const NATIVE = '/workspace/chat-private';
 const FOLDER = '/workspace/folder-shared';
 
-async function fixture(t, route = { cwd: FOLDER, native_cwd: NATIVE }, mode = 'workspace-write') {
+async function fixture(t, route = { cwd: FOLDER, native_cwd: NATIVE }, mode = 'workspace-write', mountDirectory = true) {
 	const previous = process.env.AGENT_RUNTIME_SECRET;
 	process.env.AGENT_RUNTIME_SECRET = 'context-fixture-secret';
 	t.after(() => {
@@ -25,6 +27,7 @@ async function fixture(t, route = { cwd: FOLDER, native_cwd: NATIVE }, mode = 'w
 	});
 	const routes = [];
 	const files = new Map();
+	const requests = [];
 	t.mock.method(globalThis, 'fetch', async (input, init) => {
 		const url = new URL(input);
 		const body = JSON.parse(init.body);
@@ -34,13 +37,16 @@ async function fixture(t, route = { cwd: FOLDER, native_cwd: NATIVE }, mode = 'w
 			return Response.json({ ...route, url: 'http://executor.test', token: 'signed-fixture', expires_at: 9_999_999_999 });
 		}
 		assert.equal(url.pathname, '/executor/v1/fs');
+		requests.push(body);
 		assert.equal(init.headers.authorization, 'Bearer signed-fixture');
 		if (body.action === 'resolve') {
 			let cwd = body.cwd ?? route.cwd;
 			if (route.workspace_imported && cwd.startsWith(NATIVE)) cwd = `${route.cwd}${cwd.slice(NATIVE.length)}`;
-			const path = posix.resolve(cwd, body.path);
+			let path = posix.resolve(cwd, body.path);
+			if (route.workspace_imported && path.startsWith(NATIVE)) path = `${route.cwd}${path.slice(NATIVE.length)}`;
 			return Response.json({ targetKey: path, displayPath: path });
 		}
+		if (body.action === 'stat') return Response.json({ info: { type: 'directory', version: 'fixture-version' } });
 		assert.equal(body.action, 'writeText');
 		assert.ok(body.target.startsWith(`${route.cwd}/`), 'fixture refuses mutations outside the signed workspace');
 		const before = files.get(body.target) ?? null;
@@ -53,6 +59,7 @@ async function fixture(t, route = { cwd: FOLDER, native_cwd: NATIVE }, mode = 'w
 	await ctx.plugin(AgentLoop, { agents: [] });
 	await ctx.plugin(SandboxPolicy, { mode, workspaceRoot: '/fallback' });
 	await ctx.plugin(WanglabExecutorFileSystem, { gatewayURL: 'http://gateway.test' });
+	if (mountDirectory) await ctx.plugin(WorkingDirectory, { defaultDirectory: NATIVE });
 	await ctx.plugin(ToolFs);
 	const agent = async (id, { work = false, provider = `wanglab-run-${id}`, includeRuntimeContext = true } = {}) => {
 		const selection = { current: { provider, model: 'fixture' } };
@@ -60,19 +67,23 @@ async function fixture(t, route = { cwd: FOLDER, native_cwd: NATIVE }, mode = 'w
 			sessionId: SessionId(id), meta: { cwd: NATIVE },
 			agentOptions: { provider: 'wanglab-run-retired', model: 'fixture' },
 			setup: async agentCtx => {
-				installModelSelection(agentCtx, selection);
-				await agentCtx.plugin(Persona, { prefix: 'WanglabAI fixture.', suffix: work ? 'Your working directory is {{cwd}}.' : '', includeRuntimeContext });
+				installModelSelectionOverride(agentCtx, () => selection.current);
+				await agentCtx.plugin(Persona, { prefix: 'WanglabAI fixture.', suffix: '', includeRuntimeContext });
 			},
 		});
 		return { agent: handle.agent, selection };
 	};
 	let call = 0;
-	const write = (agent, path) => ctx.agents.withInitiator(agent, () => ctx.tools.execute({
-		callId: ToolCallId(`fixture-write-${++call}`), name: 'write',
-		arguments: { file_path: path, content: 'fixture contents' }, agent,
-		signal: new AbortController().signal,
-	}));
-	return { ctx, agent, routes, files, write };
+	const write = (agent, path) => ctx.agents.withInitiator(agent, async () => {
+		const signal = new AbortController().signal;
+		const toolSet = await ctx.tools.resolve({ agent, modelSelection: agent.model.current(), signal });
+		try { return await executeToolFixture(ctx, {
+			callId: ToolCallId(`fixture-write-${++call}`), name: 'write', toolSet,
+			arguments: { file_path: path, content: 'fixture contents' }, agent, signal,
+		}); } finally { toolSet.dispose(); }
+	});
+	const assemble = agent => ctx.agents.withInitiator(agent, () => ctx.systemPrompt.assemble({ agent, scope: agent, modelSelection: agent.model.current() }));
+	return { ctx, agent, routes, requests, files, write, assemble };
 }
 
 for (const [label, route] of [
@@ -86,11 +97,11 @@ for (const [label, route] of [
 			const id = `${label}-${work ? 'work' : 'chat'}`;
 			const { agent } = await h.agent(id, { work });
 			const header = JSON.stringify(agent.session.header);
-			const assembly = await h.ctx.systemPrompt.assemble(assembleContextFor(agent));
+			const assembly = await h.assemble(agent);
 			assert.equal(assembly.contexts.filter(entry => entry.name === 'sandbox:policy').length, 1);
 			assert.ok(renderContextSnapshot(assembly).includes(JSON.stringify(route.cwd)));
-			assert.equal(assembly.variables.cwd, route.cwd);
-			if (work) assert.ok(renderPrompt(assembly).includes(`Your working directory is ${route.cwd}.`));
+			assert.ok(assembly.contexts.some(entry => entry.name === 'working-directory:current' && entry.text.includes(JSON.stringify(route.cwd))));
+			assert.ok(!renderPrompt(assembly).includes('{{cwd}}'));
 			assert.equal(h.ctx.sandboxPolicy.resolve({ session: agent.session }).workspaceRoot, NATIVE);
 			for (const path of ['relative.tex', `${route.cwd}/absolute.tex`]) {
 				assert.equal((await h.write(agent, path)).isError, false);
@@ -103,24 +114,34 @@ for (const [label, route] of [
 				assert.equal(h.files.has(path), false);
 			}
 			assert.equal(JSON.stringify(agent.session.header), header);
-			assert.equal(h.routes.filter(entry => entry.run_id === id && entry.context_only).length, 1);
+			assert.equal(h.routes.filter(entry => entry.run_id === id && entry.context_only).length, 0);
+			assert.ok(h.requests.some(request => request.action === 'resolve' && request.path === (route.workspace_imported ? NATIVE : route.cwd)));
+			assert.ok(h.requests.some(request => request.action === 'stat' && request.target === route.cwd));
 			assert.equal(h.routes.filter(entry => entry.run_id === id && !entry.context_only && entry.target_path === undefined).length, 1);
 		}
 	});
 }
 
-test('image suppression, non-Wanglab providers, and agentless assemblies do not fetch or add runtime context', async t => {
+test('required working-directory validation reuses one route when optional runtime context is suppressed', async t => {
 	const h = await fixture(t);
 	const { agent: image } = await h.agent('image', { includeRuntimeContext: false });
-	const imageAssembly = await h.ctx.systemPrompt.assemble(assembleContextFor(image));
-	assert.deepEqual(imageAssembly.contexts, []);
-	assert.equal(imageAssembly.variables.cwd, NATIVE);
-	const { agent: external } = await h.agent('external', { work: true, provider: 'openai' });
-	const externalAssembly = await h.ctx.systemPrompt.assemble(assembleContextFor(external));
-	assert.equal(externalAssembly.variables.cwd, NATIVE);
-	assert.ok(renderContextSnapshot(externalAssembly).includes(JSON.stringify(NATIVE)));
+	const assembly = await h.assemble(image);
+	assert.deepEqual(assembly.contexts.map(entry => entry.name), ['working-directory:current']);
+	assert.ok(assembly.contexts[0].text.includes(JSON.stringify(FOLDER)));
+	assert.equal(h.routes.length, 1);
+	assert.equal(h.routes[0].context_only, undefined);
+	assert.deepEqual(h.requests.map(request => request.action), ['resolve', 'stat']);
 	const agentless = await h.ctx.systemPrompt.assemble();
 	assert.equal(renderContextSnapshot(agentless), '');
+	assert.equal(h.routes.length, 1);
+	assert.equal(h.requests.length, 2);
+});
+
+test('a non-Wanglab assembly without a remote working-directory consumer makes no route request', async t => {
+	const h = await fixture(t, undefined, undefined, false);
+	const { agent } = await h.agent('external', { provider: 'openai' });
+	const assembly = await h.assemble(agent);
+	assert.ok(renderContextSnapshot(assembly).includes(JSON.stringify(NATIVE)));
 	assert.deepEqual(h.routes, []);
 });
 
@@ -129,8 +150,8 @@ test('current Flash binding wins over the historical request route and reuses it
 	const { agent, selection } = await h.agent('current-flash', { work: true });
 	for (const provider of ['wanglab-run-current-flash', 'wanglab-run-next']) {
 		selection.current = { provider, model: 'fixture' };
-		await h.ctx.systemPrompt.assemble(assembleContextFor(agent));
-		await h.ctx.systemPrompt.assemble(assembleContextFor(agent));
+		await h.assemble(agent);
+		await h.assemble(agent);
 	}
 	assert.deepEqual(h.routes.map(entry => entry.run_id), ['current', 'next']);
 });
@@ -138,9 +159,9 @@ test('current Flash binding wins over the historical request route and reuses it
 test('read-only policy keeps its wording and blocks writes after cwd relocation', async t => {
 	const h = await fixture(t, { cwd: FOLDER, native_cwd: NATIVE }, 'read-only');
 	const { agent } = await h.agent('read-only', { work: true });
-	const assembly = await h.ctx.systemPrompt.assemble(assembleContextFor(agent));
-	assert.equal(assembly.variables.cwd, FOLDER);
-	assert.ok(renderContextSnapshot(assembly).includes('WangH workspace access: read-only.'));
+	const assembly = await h.assemble(agent);
+	assert.ok(assembly.contexts.some(entry => entry.name === 'working-directory:current' && entry.text.includes(JSON.stringify(FOLDER))));
+	assert.ok(renderContextSnapshot(assembly).includes('Current DSH file policy: read-only.'));
 	assert.ok(!renderContextSnapshot(assembly).includes('workspace-write'));
 	const result = await h.write(agent, 'blocked.tex');
 	assert.equal(result.error.info.code, 'FS_SANDBOX_DENIED');

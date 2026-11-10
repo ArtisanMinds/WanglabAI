@@ -87,9 +87,9 @@ async def test_update_still_requires_owner_or_write_access(monkeypatch):
 
 def _directory_request():
     return SimpleNamespace(state=SimpleNamespace(), app=SimpleNamespace(state=SimpleNamespace(
-        MODELS={}, BASE_MODELS=[],
+        MODELS={},
         config=SimpleNamespace(
-            ENABLE_BASE_MODELS_CACHE=False, OPENAI_API_BASE_URLS=["https://provider.test/v1"],
+            OPENAI_API_BASE_URLS=["https://provider.test/v1"],
             OPENAI_API_CONFIGS={"0": {"enable": True, "models": [{"id": "gpt-4o-mini", "name": "ChatGPT 4o mini"}]}},
             MODEL_GROUPS=[], DEFAULT_MODEL_METADATA={},
         ),

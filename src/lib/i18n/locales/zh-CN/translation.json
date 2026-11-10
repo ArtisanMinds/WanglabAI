@@ -1,5 +1,4 @@
 {
-	"Search services": "搜索服务",
 	"Fetch": "抓取",
 	"Search and web fetching": "搜索与网页抓取",
 	"Search and webpage reading": "搜索与网页读取",
@@ -422,7 +421,6 @@
 	"Banners": "公告横幅",
 	"Base Configuration": "基础配置",
 	"Base Model (From)": "基础模型（来自）",
-	"Base Model List Cache speeds up access by fetching base models only at startup or on settings save—faster, but may not show recent base model changes.": "仅在启动或保存设置时获取基础模型列表以提升访问速度，但显示的模型列表可能不是最新的。",
 	"Bearer": "密钥（Bearer）",
 	"Being lazy": "回答不完整或敷衍了事",
 	"Beta": "Beta",
@@ -440,7 +438,6 @@
 	"By {{name}}": "由 {{name}} 提供",
 	"CORS must be properly configured by the provider to allow requests from Open WebUI.": "为允许 Open WebUI 发出的请求，提供商必须正确配置 CORS",
 	"CSV Import": "通过 CSV 文件导入",
-	"Cache Base Model List": "缓存基础模型列表",
 	"Calendar": "日历",
 	"Camera": "摄像头",
 	"Cancel": "取消",

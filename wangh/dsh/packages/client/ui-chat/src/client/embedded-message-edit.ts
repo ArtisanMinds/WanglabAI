@@ -1,6 +1,7 @@
+import type { ModelSelectionProjection } from '@deepseek-ai/dsh-agent/types'
 /** Reuse WangH's owned message replacement route from the migrated Chat view. */
 import type { SessionFace } from '@deepseek-ai/dsh-api-session-controller/client'
-import type { ModelSelectionProjection, SessionSelectSkillsRequest, SessionSelectToolsRequest } from '@deepseek-ai/dsh-api-session-controller/types'
+import type { SessionSelectSkillsRequest, SessionSelectToolsRequest } from '@deepseek-ai/dsh-api-session-controller/types'
 import type { ChatNode } from './contract/chat-nodes.ts'
 import { captureEditLanding } from './chat/edit-landing.ts'
 

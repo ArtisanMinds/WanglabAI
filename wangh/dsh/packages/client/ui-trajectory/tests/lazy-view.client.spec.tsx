@@ -39,6 +39,9 @@ afterEach(async () => {
 async function bench(language: 'en' | 'zh' = 'en') {
   const runtime = await SlotTestRuntime.create()
   runtimes.push(runtime)
+  runtime.remote.provideNamespaces({ toolResults: {
+    watch: () => { throw new Error('This renderer fixture does not open live tool results') },
+  } })
   const locale = new LocaleRuntime(runtime.ctx)
   runtime.ctx.provide('locale', locale)
   runtime.slots.installLocale(locale)

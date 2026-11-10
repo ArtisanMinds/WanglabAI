@@ -15,6 +15,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 import type {} from '@deepseek-ai/dsh-agent'
 import { credentialRef } from '@deepseek-ai/dsh-credentials'
+import type { CredentialRef } from '@deepseek-ai/dsh-credentials'
 import type {} from '@deepseek-ai/dsh-deepseek-account'
 import { launchEnvironmentOf } from '@deepseek-ai/dsh-launch-environment'
 import type {} from '@deepseek-ai/dsh-session'
@@ -127,6 +128,8 @@ const ACCOUNT_PROVIDER = 'deepseek-account'
 /** Settings namespace carrying this provider's endpoint, model, and key reference. */
 export const WEB_SEARCH_DEEPSEEK_SETTINGS_NAMESPACE = 'web-search-deepseek'
 
+type SearchOptions = DeepSeekSearchProviderOptions & { readonly apiKeyEnv: CredentialRef }
+
 type ResolvedConfig = { [K in keyof Config]: ReturnType<Config[K]['get']> }
 
 /**
@@ -175,14 +178,11 @@ function wanglabSearchRoute(token: string, flashChild: boolean): HostedSearchRou
 }
 
 /** Capture the current WangH run, credentials, and log before asynchronous search. */
-const hostedSearchFailures = new WeakMap<object, import('./hosted-provider.ts').HostedSearchFailureState>()
-
-function resolveHostedOptions(ctx: Context, config: ResolvedConfig): HostedSearchProviderOptions | undefined {
+function resolveHostedOptions(ctx: Context, config: ResolvedConfig,
+  hostedSearchFailures: WeakMap<object, import('./hosted-provider.ts').HostedSearchFailureState>): HostedSearchProviderOptions | undefined {
   const initiator = ctx.get('agents')?.currentInitiator()
   const session = initiator?.session
-  const provider = session?.requestHeader()?.config.provider
-    ?? session?.requestContext()?.provider
-    ?? initiator?.options.provider
+  const provider = initiator?.model.current()?.provider
   if (session === undefined || provider === undefined || !provider.startsWith(WANGLAB_PROVIDER_PREFIX)) return undefined
   const runId = provider.slice(WANGLAB_PROVIDER_PREFIX.length)
   const gatewayURL = launchEnvironmentOf(ctx).get(WANGLAB_GATEWAY_URL_ENV)?.value
@@ -239,7 +239,7 @@ function resolveHostedOptions(ctx: Context, config: ResolvedConfig): HostedSearc
  */
 function resolveOptions(
   ctx: Context, config: ResolvedConfig,
-): DeepSeekSearchProviderOptions {
+): SearchOptions {
   const apiKeyEnv = credentialRef(config.apiKeyEnv)
   const literalApiKey = config.apiKey !== undefined && config.apiKey.length > 0
     ? config.apiKey
@@ -247,9 +247,8 @@ function resolveOptions(
   return {
     ...literalApiKey === undefined ? {} : { apiKey: literalApiKey },
     resolveAccountToken: async (endpoint) => {
-      // The latest request context names the route that served the model
-      // request which called this search, as account sign-out reads it.
-      const provider = ctx.get('agents')?.currentInitiator()?.session.requestContext()?.provider
+      // Agent.model includes the current admitted run's scoped route.
+      const provider = ctx.get('agents')?.currentInitiator()?.model.current()?.provider
       if (provider !== ACCOUNT_PROVIDER) return undefined
       return await ctx.get('deepseekAccount')?.resolveToken(endpoint)
     },
@@ -277,21 +276,63 @@ function resolveOptions(
   }
 }
 
-/** Register the DeepSeek search provider with `ctx.web`. */
+/**
+ * Whether the search a model request on `route` would make has a credential, checked in the order
+ * the search resolves them: the account token first on the account route, then the API key. A failed
+ * read answers false, because the search fails on that read instead of trying the next credential.
+ * Only presence is checked: the API key's value is not read and the endpoint is not contacted, so a
+ * wrong key or an endpoint without native search still counts as configured.
+ * @param ctx - plugin context supplying the account, credential, and environment planes.
+ * @param options - options the next search would use.
+ * @param route - provider route of the model request being assembled.
+ * @returns whether the account token or an API key is available to that search.
+ */
+async function searchConfigured(
+  ctx: Context, options: SearchOptions, route: string | undefined,
+): Promise<boolean> {
+  const account = ctx.get('deepseekAccount')
+  if (route === ACCOUNT_PROVIDER && account !== undefined) {
+    let token: string | undefined
+    try { token = await account.resolveToken(`${options.baseURL}/messages`) }
+    catch (_unreadableGrant) { return false /* The search fails on this read before it tries the API key. */ }
+    if (token !== undefined && token.length > 0) return true
+  }
+  if (options.apiKey !== undefined) return true
+  const credentials = ctx.get('credentials')
+  if (credentials === undefined) {
+    const ambient = launchEnvironmentOf(ctx).get(options.apiKeyEnv)
+    return ambient !== undefined && ambient.value.length > 0
+  }
+  try { return (await credentials.describe(options.apiKeyEnv)).configured }
+  catch (_unreadableStore) { return false /* A store that cannot be read supplies no key to the search either. */ }
+}
+
+/**
+ * Register the DeepSeek search provider with `ctx.web`. Its `ready()` answers whether a
+ * search for a model request on the given route would have a credential to send.
+ */
 export function apply(ctx: Context, config: Config): void {
+  const hostedSearchFailures = new WeakMap<object, import('./hosted-provider.ts').HostedSearchFailureState>()
   const current = (): ResolvedConfig => ({
     apiKey: config.apiKey.get(), apiKeyEnv: config.apiKeyEnv.get(), baseURL: config.baseURL.get(), model: config.model.get(),
     apiVersion: config.apiVersion.get(), maxTokens: config.maxTokens.get(), maxUses: config.maxUses.get(),
     toolsCount: config.toolsCount.get(), toolsMaxResponseBytes: config.toolsMaxResponseBytes.get(),
     toolsMaxBodyChars: config.toolsMaxBodyChars.get(), toolsSendOriginalQuestion: config.toolsSendOriginalQuestion.get(),
   })
-  ctx.web.registerSearchProvider(new DeepSeekSearchProvider(() => resolveOptions(ctx, current())))
-  ctx.web.registerSearchProvider(new HostedSearchProvider(() => resolveHostedOptions(ctx, current())))
+  const options = () => resolveOptions(ctx, current())
+  const provider = new DeepSeekSearchProvider(options)
+  ctx.web.registerSearchProvider({
+    id: provider.id,
+    available: () => provider.available(),
+    ready: llmProvider => searchConfigured(ctx, options(), llmProvider),
+    search: (request, signal) => provider.search(request, signal),
+  })
+  ctx.web.registerSearchProvider(new HostedSearchProvider(() => resolveHostedOptions(ctx, current(), hostedSearchFailures)))
   ctx.web.registerFetchProvider({
     id: 'model-hosted',
-    available: () => resolveHostedOptions(ctx, current()) !== undefined,
+    available: () => resolveHostedOptions(ctx, current(), hostedSearchFailures) !== undefined,
     async fetch(request, signal) {
-      const options = resolveHostedOptions(ctx, current())
+      const options = resolveHostedOptions(ctx, current(), hostedSearchFailures)
       if (options !== undefined) {
         const credential = await optionalHostedCredential(options, signal)
         if (credential !== undefined && options.webTools?.capabilities(credential).includes('fetch')) {

@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest'
 import type { SessionEventLikeEntry } from '@deepseek-ai/dsh-api-session-controller/client'
 import { SessionSeq } from '@deepseek-ai/dsh-session/types'
-import type { PtcDispatchEventData } from '@deepseek-ai/dsh-tools/types'
+import type { PtcDispatchEventData } from '@deepseek-ai/dsh-tool-executor-ptc/types'
 import { collectFileChanges } from '../src/client/file-changes.ts'
 
 /** Only the durable fields consumed by the file-history projection are needed in this fixture. */

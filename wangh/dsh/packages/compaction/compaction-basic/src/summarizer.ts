@@ -9,7 +9,7 @@ import { contentHasImage, createUserMessage, BlockAssembler, LlmError, CONTEXT_W
 import type {
   ContentBlock, FinishReason, GenerateOptions, Message, ReasoningEffortId, TokenUsage, ToolSchema,
 } from '@deepseek-ai/dsh-llm'
-import { currentModelSelection, type Agent } from '@deepseek-ai/dsh-agent'
+import type { Agent } from '@deepseek-ai/dsh-agent'
 import { fromMarkdown } from 'mdast-util-from-markdown'
 import { fileOperations } from './file-operations.ts'
 
@@ -125,7 +125,7 @@ export async function summarizeWithLlm(
   agent: Agent,
   signal?: AbortSignal,
 ): Promise<SummaryResult> {
-  const selected = currentModelSelection(agent.ctx)
+  const selected = agent.model.current()
   const latest = agent.session.requestHeader()?.config
   const configured = config.summarizationProvider.length === 0
     ? undefined

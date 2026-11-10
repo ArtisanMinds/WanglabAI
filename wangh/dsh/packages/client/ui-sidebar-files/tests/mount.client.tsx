@@ -22,11 +22,14 @@ import { zh } from '../src/client/locales.ts'
 import { createFilesStore } from '../src/client/store.ts'
 import { scriptedList } from './scripted-list.client.ts'
 import type { ScriptedList } from './scripted-list.client.ts'
-import type { TabId } from '@deepseek-ai/dsh-client-ui-dockkit'
+import type { PaneId, TabId } from '@deepseek-ai/dsh-client-ui-dockkit'
 
 export const SESSION = 's-test' as SessionId
 export const ROOT = '/work/app'
 export const TAB = 'tab-1' as TabId
+export const PANE = 'pane-1' as PaneId
+export { mountNavigator } from './navigator-mount.client.tsx'
+export type { Mounted } from './navigator-mount.client.tsx'
 
 /** Test-local selector hook over a framework-neutral store instance. */
 function hookOf<T>(inst: { subscribe: (fn: () => void) => () => void; getSnapshot: () => T }) {
@@ -47,7 +50,7 @@ interface MockedTabActions {
 }
 
 /** What a spec holds after mounting: the rendered view and every hand on the tree. */
-export interface Mounted {
+export interface BodyMounted {
   readonly view: RenderResult
   readonly instance: FilesStoreInstance
   readonly script: ScriptedList
@@ -63,9 +66,12 @@ export interface Mounted {
 /** One store instance, one face, one owner share. */
 function harness(cwd: string | null, refreshShortcut?: ReturnType<FilesBodyProps['useTabInfo']>['tab']['refreshShortcut']) {
   const script = scriptedList()
-  const bindFace = filesFace(script.list, script.watch)
-  const instance = createFilesStore().create()
-  const face = bindFace(SESSION, instance.actions)
+  const bindFace = filesFace(script.list, script.watch,
+    { getSnapshot: () => () => true, subscribe: () => () => {} },
+    () => ({ getSnapshot: () => ({ address: 'sidebar://files', params: undefined, revision: 0 }), subscribe: () => () => {} }))
+  const handle = createFilesStore()
+  const instance = handle.create(SESSION)
+  const face = bindFace(SESSION, instance, () => () => {})
   const controller = new AbortController()
   onTestFinished(async () => {
     controller.abort()
@@ -81,13 +87,13 @@ function harness(cwd: string | null, refreshShortcut?: ReturnType<FilesBodyProps
   const bind = (next: FilesStoreInstance) => ({
     useStore: hookOf(next),
     actions: next.actions,
-    ...bindFace(SESSION, next.actions),
+    ...bindFace(SESSION, next, () => () => {}),
   })
   const shared = {
     // A page tab's address is the shell's to mint; the body never reads it.
     useTabInfo: () => ({
       sidebar: { expanded: true, fullscreen: false, ready: true },
-      panel: { id: 'pane-1' },
+      panel: { id: PANE, isFloating: false },
       tab: {
         id: TAB, kind: 'files', contentId: 'files', title: zh['type.label'], visible: true,
         navigation: { address: 'files', params: undefined, revision: 1 },
@@ -104,7 +110,7 @@ function harness(cwd: string | null, refreshShortcut?: ReturnType<FilesBodyProps
     ...face,
     t: makeTranslate(zh),
   }
-  return { instance, script, face, controller, tabActions, shared, bind }
+  return { instance, script, face, controller, tabActions, shared, bind, createInstance: () => handle.create(SESSION) }
 }
 
 /**
@@ -112,8 +118,8 @@ function harness(cwd: string | null, refreshShortcut?: ReturnType<FilesBodyProps
  * @param cwd - the session's working directory as `useSessions` reports it; `null` for a session without one.
  * @param refreshShortcut - effective binding advertised by the tab owner.
  */
-export function mountBody(cwd: string | null = ROOT, refreshShortcut?: ReturnType<FilesBodyProps['useTabInfo']>['tab']['refreshShortcut'], overrides: Partial<FilesBodyProps> = {}): Mounted {
-  const { shared: base, bind, ...hands } = harness(cwd, refreshShortcut)
+export function mountBody(cwd: string | null = ROOT, refreshShortcut?: ReturnType<FilesBodyProps['useTabInfo']>['tab']['refreshShortcut'], overrides: Partial<FilesBodyProps> = {}): BodyMounted {
+  const { shared: base, bind, createInstance, ...hands } = harness(cwd, refreshShortcut)
   const draw = (store?: ReturnType<typeof bind>) => {
     const shared = { ...base, ...store }
     return render(<FilesBody {...shared as unknown as FilesBodyProps} {...overrides} />)
@@ -123,7 +129,7 @@ export function mountBody(cwd: string | null = ROOT, refreshShortcut?: ReturnTyp
     view: draw(),
     remount: () => draw(),
     rebind: () => {
-      const instance = createFilesStore().create()
+      const instance = createInstance()
       return { instance, view: draw(bind(instance)) }
     },
   }

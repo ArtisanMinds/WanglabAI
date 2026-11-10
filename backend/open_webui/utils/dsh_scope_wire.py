@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from copy import deepcopy
+from collections.abc import Callable, Iterable
 import posixpath
 
 from open_webui.utils.dsh_wire import _METHODS
@@ -107,6 +108,37 @@ BROWSER_METHODS = frozenset({
     *{f'workspaceFiles/{name}' for name in ('read', 'readBytes', 'stat', 'list')},
 })
 
+# rc1 resolves these calls without a Session; create also accepts a bound Session.
+_GLOBAL_ACCESS_METHODS = frozenset({
+    'officeToPdf/generation', 'session/list', 'session/search', 'session/create',
+    'session/modelCatalog', 'agentPresets/list', 'agentPresets/read',
+    'permissionPresets/catalog', 'settings/describe',
+    'directoryPicker/list', 'directoryPicker/createDirectory', 'directoryPicker/pick',
+})
+_GLOBAL_STREAMS = frozenset({'session/control', 'workspace/follow', 'remoteAccess/follow'})
+_SESSION_STREAMS = frozenset({'session/follow', 'job/list', 'job/follow', 'workspaceFiles/changes'})
+_READ_ACCESS_NAMES = frozenset({
+    'generation', 'list', 'search', 'history', 'page', 'projections', 'modelCatalog',
+    'toolCatalog', 'attachment', 'read', 'readBytes', 'stat', 'catalog', 'describe', 'get',
+})
+
+
+def scoped_access_baseline(session_ids: Iterable[str], *, read_only: bool = False) -> dict:
+    """Describe existing embedded capabilities for only this chat's owned Sessions."""
+    global_actions = (BROWSER_METHODS & _GLOBAL_ACCESS_METHODS) | _GLOBAL_STREAMS
+    session_actions = ((BROWSER_METHODS - _GLOBAL_ACCESS_METHODS)
+        | _SESSION_STREAMS | {'session/create', 'fileUploads/upload'})
+    if read_only:
+        global_actions = {action for action in global_actions
+            if action in _GLOBAL_STREAMS or action.rsplit('/', 1)[-1] in _READ_ACCESS_NAMES}
+        session_actions = {action for action in session_actions
+            if action in _SESSION_STREAMS or action.rsplit('/', 1)[-1] in _READ_ACCESS_NAMES}
+    return {'type': 'baseline', 'owner': False, 'grants': [
+        {'resource': {'kind': 'global'}, 'actions': sorted(global_actions)},
+        *({'resource': {'kind': 'session', 'id': session_id}, 'actions': sorted(session_actions)}
+          for session_id in sorted(set(session_ids)) if session_id),
+    ]}
+
 
 def workspace_path_allowed(root: str, path: object, base_file: object = None) -> bool:
     """Check browser paths lexically; the Executor also resolves real paths."""
@@ -190,9 +222,10 @@ def session_address_allowed(address: object, allowed) -> bool:
 
 class ScopedStreams:
     """Track only authorized logical streams and filter their Host-wide downlinks."""
-    def __init__(self, allowed, workspace_root: str):
+    def __init__(self, allowed, workspace_root: str, *, access_snapshot: Callable[[], dict] | None = None):
         self.allowed = allowed
         self.workspace_root = workspace_root
+        self.access_snapshot = access_snapshot or (lambda: scoped_access_baseline([]))
         self.streams: dict[str, str] = {}
         self.event_clients: set[str] = set()
         self.pending: dict[str, str] = {}
@@ -249,7 +282,8 @@ class ScopedStreams:
         request = args.get('request')
         if endpoint in {'session/follow'}:
             valid = (set(args) == {'request'} and isinstance(request, dict)
-                and set(request) <= {'address', 'maxMessages', 'turnWindow', 'assistantStream'}
+                and set(request) <= {'address', 'maxMessages', 'turnWindow', 'assistantStream', 'activate'}
+                and ('activate' not in request or isinstance(request['activate'], bool))
                 and session_address_allowed(request.get('address'), self.allowed))
         elif endpoint in {'job/list', 'job/follow'}:
             valid = (set(args) == {'request'} and isinstance(request, dict)
@@ -258,7 +292,7 @@ class ScopedStreams:
             valid = (set(args) == {'workspaceFileScopeId', 'path'} and self.allowed(args.get('workspaceFileScopeId'))
                 and workspace_path_allowed(self.workspace_root, args.get('path')))
         else:
-            valid = endpoint in {'session/control', 'workspace/follow', '$events'} and not args
+            valid = endpoint in _GLOBAL_STREAMS | {'$events'} and not args
         if valid:
             self.streams[stream_id] = endpoint
         return valid
@@ -273,7 +307,12 @@ class ScopedStreams:
             return None
         endpoint = self.streams[frame['streamId']]
         value = frame['value']
-        if endpoint == 'session/control':
+        if endpoint == 'remoteAccess/follow':
+            if value.get('type') != 'baseline':
+                return None
+            # The authenticated Worker sees its owner; the browser sees WangH's chat policy.
+            value = self.access_snapshot()
+        elif endpoint == 'session/control':
             if value.get('type') == 'baseline':
                 baseline = value.get('value', {})
                 # A shared Host baseline can contain thousands of sessions.

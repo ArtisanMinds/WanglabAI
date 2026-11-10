@@ -19,7 +19,8 @@ import type { IconProps } from '@deepseek-ai/dsh-client-ui-primitives'
 import { GuideBody } from '../src/client/tabs/guide/GuideBody.tsx'
 import type { GuideBodyProps } from '../src/client/tabs/guide/GuideBody.tsx'
 import type { SidebarRightGuideBox } from '../src/client/tab-registry.ts'
-import { bindSnapshotSelector } from '@deepseek-ai/dsh-client-test-runtime'
+import { allowAllAccess, bindSnapshotSelector, contextMenuHook, makeTranslate } from '@deepseek-ai/dsh-client-test-runtime'
+import { en } from '../src/client/locales.ts'
 import css from '../src/client/tabs/guide/GuideBody.module.css'
 
 afterEach(() => { cleanup(); vi.unstubAllGlobals() })
@@ -31,7 +32,8 @@ const standard: GlobalStandardProps & SessionStandardProps = {
   useInput: unused, useBilling: selector => selector(undefined), useChat: unused, useTrajectory: unused,
   usePanelInfo: unused, useSessions: unused, useSessionStatus: unused,
   useSessionRetainInfo: unused, useResource: unused, useWorkspaces: unused,
-  inputActions: { captureInsertion: unused, insertText: unused, setDraft: unused, persistDraft: unused,
+  ...allowAllAccess, useContextMenu: contextMenuHook(),
+  inputActions: { insertQuote: () => false, captureInsertion: unused, insertText: unused, setDraft: unused, persistDraft: unused,
     addAttachments: unused, removeAttachment: unused, pruneAttachments: unused, submit: unused },
 }
 
@@ -60,16 +62,22 @@ function box(kind: string, order: number, icon?: SidebarRightGuideBox['icon'], d
 function mountGuide(entries: readonly SidebarRightGuideBox[], custom?: (key: string) => ReactNode,
   shortcuts: readonly ShortcutCatalogEntry[] = []) {
   const guideEntries = createSnapshotStore<readonly SidebarRightGuideBox[]>(entries)
+  const entryPins = createSnapshotStore<readonly string[]>([])
+  const entryActions = createSnapshotStore(false)
   const openTab = vi.fn()
   const renderSlot = vi.fn<GuideBodyProps['renderSlotChain']>((_seat, _owner, options) => options?.fallback)
   const props: GuideBodyProps = {
     ...standard, SessionProvider: ({ children }) => children,
     useShortcuts: <T,>(selector: (entries: readonly ShortcutCatalogEntry[]) => T): T => selector(shortcuts),
-    useTabInfo: () => ({ sidebar: { expanded: true, fullscreen: false, ready: true }, panel: { id: 'pane-guide' as PaneId },
+    useTabInfo: () => ({ sidebar: { expanded: true, fullscreen: false, ready: true }, panel: { id: 'pane-guide' as PaneId, isFloating: false },
       tab: { ...TAB, visible: true, signal: new AbortController().signal,
         navigation: { address: TAB.contentId, params: undefined, revision: 0 },
         actions: { bindCommands: vi.fn(() => vi.fn()), openResource: vi.fn(), openTab, close: vi.fn() } } }),
     useGuideEntries: bindSnapshotSelector(guideEntries),
+    useEntryPins: bindSnapshotSelector(entryPins),
+    useEntryActions: bindSnapshotSelector(entryActions),
+    setPinned: vi.fn(),
+    t: makeTranslate(en),
     renderSlotChain: renderSlot,
     renderSlot: vi.fn((_slot: string, _owner: unknown, options?: RenderOpts) =>
       (options?.entryKey === undefined ? undefined : custom?.(options.entryKey)) ?? options?.fallback),

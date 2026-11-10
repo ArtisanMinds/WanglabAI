@@ -23,6 +23,7 @@
 	import { reserveDshHostControls } from '$lib/utils/iframeHostControls';
 	import {
 		DSH_CHAT_REBIND_MESSAGE,
+		DSH_WIRE_VERSION,
 		DSH_CHAT_REBOUND_MESSAGE,
 		DSH_CHAT_TITLE_MESSAGE,
 		DSH_CHAT_FORKED_MESSAGE,
@@ -282,6 +283,7 @@
 				}),
 				fetch(`${WEBUI_BASE_URL}/api/version`, {
 					cache: 'no-store',
+					headers: { 'X-Wanglab-Client-Build': WEBUI_BUILD_HASH },
 					signal: AbortSignal.timeout(5000)
 				})
 			]);
@@ -297,9 +299,7 @@
 				return;
 			}
 			const release = await version.json();
-			if (request === generation && release.build_hash && release.build_hash !== WEBUI_BUILD_HASH) {
-				failSurface($i18n.t('The service has been updated. Refresh this page.'), 'refresh');
-			}
+			if (request === generation) applyRuntimeVersion(release);
 		} catch {
 			if (request === generation && phase !== 'ready') {
 				failSurface($i18n.t('Conversation runtime is unavailable'));
@@ -307,6 +307,22 @@
 		} finally {
 			if (runtimeCheckGeneration === request) runtimeCheckGeneration = null;
 		}
+	};
+	const applyRuntimeVersion = (release: { dsh_wire_version?: unknown; build_hash?: unknown }) => {
+		if (typeof release.dsh_wire_version === 'string' && release.dsh_wire_version !== DSH_WIRE_VERSION) {
+			failSurface($i18n.t('The service has been updated. Refresh this page.'), 'refresh');
+			return;
+		}
+		if (release.build_hash && release.build_hash !== WEBUI_BUILD_HASH) {
+			toast.info($i18n.t('The service has been updated. Refresh this page.'), {
+				id: 'wanglab-runtime-update', duration: Infinity,
+				action: { label: $i18n.t('Refresh'), onClick: () => window.location.reload() }
+			});
+		}
+	};
+	const handleRuntimeVersion = (event: Event) => {
+		const release = (event as CustomEvent<unknown>).detail;
+		if (typeof release === 'object' && release !== null) applyRuntimeVersion(release);
 	};
 
 	const armStartupTimers = (request: number) => {
@@ -1084,6 +1100,7 @@
 		window.addEventListener('message', handleMessage);
 		window.addEventListener('wangh:workspace-bound', handleHostWorkspaceBound);
 		window.addEventListener('wangh:connection-error', handleConnectionError);
+		window.addEventListener('wangh:runtime-version', handleRuntimeVersion);
 		window.addEventListener('wangh:default-mode-changed', handleDefaultModeChanged);
 		void start();
 	});
@@ -1093,6 +1110,7 @@
 		clearPreviews();
 		finishPermissionConfirmation(false);
 		window.removeEventListener('wangh:connection-error', handleConnectionError);
+		window.removeEventListener('wangh:runtime-version', handleRuntimeVersion);
 		window.removeEventListener('wangh:default-mode-changed', handleDefaultModeChanged);
 		shortcutDocument?.removeEventListener('keydown', forwardShortcut);
 		shortcutDocument?.removeEventListener('pointerdown', forwardFramePointer, true);

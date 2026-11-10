@@ -6,7 +6,6 @@
 
 	import { getOpenAIConfig, updateOpenAIConfig } from '$lib/apis/openai';
 	import { getModels as _getModels, getBackendConfig } from '$lib/apis';
-	import { getConnectionsConfig, setConnectionsConfig } from '$lib/apis/configs';
 
 	import { config, models, user } from '$lib/stores';
 
@@ -51,8 +50,6 @@
 
 	let ENABLE_OPENAI_API: null | boolean = null;
 
-	let connectionsConfig = null;
-
 	let showAddAPIConnectionModal = false;
 	let saving = false;
 	let webToolsConnection: WebToolsConnection;
@@ -88,18 +85,6 @@
 		}
 	};
 
-	const updateConnectionsHandler = async () => {
-		const res = await setConnectionsConfig(localStorage.token, connectionsConfig).catch((error) => {
-			toast.error(`${error}`);
-		});
-
-		if (res) {
-			toast.success($i18n.t('Connections settings updated'));
-			await models.set(await getModels());
-			await config.set(await getBackendConfig());
-		}
-	};
-
 	const addAPIConnectionHandler = (connection: ModelConnection) =>
 		updateOpenAIHandler({
 			urls: [...OPENAI_API_BASE_URLS, connection.url],
@@ -129,11 +114,7 @@
 
 	onMount(async () => {
 		if ($user?.role === 'admin') {
-			const [openaiConfig, connectionSettings] = await Promise.all([
-				getOpenAIConfig(localStorage.token),
-				getConnectionsConfig(localStorage.token)
-			]);
-			connectionsConfig = connectionSettings;
+			const openaiConfig = await getOpenAIConfig(localStorage.token);
 
 			ENABLE_OPENAI_API = openaiConfig.ENABLE_OPENAI_API;
 
@@ -171,7 +152,7 @@
 		disabled={saving}
 		class="min-w-0 min-h-0 flex-1 overflow-y-auto overflow-x-hidden scrollbar-hidden p-0"
 	>
-		{#if ENABLE_OPENAI_API !== null && connectionsConfig !== null}
+		{#if ENABLE_OPENAI_API !== null}
 			<div class="mb-3.5">
 				<div class="text-base font-medium mt-0.5 mb-2.5">{$i18n.t('General')}</div>
 
@@ -237,32 +218,10 @@
 						{/if}
 					</div>
 				</div>
-
-				<div class="my-2">
-					<div class="settings-hover-row flex justify-between items-center text-sm">
-						<div class=" text-xs font-medium">{$i18n.t('Cache Base Model List')}</div>
-
-						<div class="flex items-center">
-							<div class="">
-								<Switch
-									bind:state={connectionsConfig.ENABLE_BASE_MODELS_CACHE}
-									on:change={async () => {
-										updateConnectionsHandler();
-									}}
-								/>
-							</div>
-						</div>
-					</div>
-
-					<div class="mt-1 text-xs text-gray-400 dark:text-gray-500">
-						{$i18n.t(
-							'Base Model List Cache speeds up access by fetching base models only at startup or on settings save—faster, but may not show recent base model changes.'
-						)}
-					</div>
-				</div>
 			</div>
 			<div class="mb-3.5">
-				<h3 class="mb-1.5 text-xs font-medium text-gray-500">Web_tool</h3>
+				<div class="text-base font-medium mt-0.5 mb-2.5">{$i18n.t('Tools')}</div>
+				<hr class="border-gray-100/30 dark:border-gray-850/30 my-2" />
 				<WebToolsConnection bind:this={webToolsConnection} />
 			</div>
 		{:else}

@@ -1,3 +1,4 @@
+import { useSearchableHidden } from '../src/client/chat/searchable-hidden.ts'
 // @vitest-environment jsdom
 import { createEmbeddedPreferences } from '../../ui-settings/src/client/embedded-preferences.ts'
 import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
@@ -28,6 +29,7 @@ import type { QuotaNoticeInjected } from '@deepseek-ai/dsh-client-ui-chat/client
 import type { PerformanceUsageRowInjected } from '../src/client/settings/PerformanceUsageRow.tsx'
 import { CHAT_SETTINGS_NAMESPACE, type ChatSettings } from '../src/chat-settings.ts'
 import { ActivityPill, UsagePill, CostPill } from '../src/client/chat/StatsPills.tsx'
+import { TurnUsageMetric } from '../src/client/chat/TurnUsageMetric.tsx'
 
 declare module '@deepseek-ai/dsh-client-ui-conversation/client' {
   interface ConversationTurnDataMap {
@@ -41,6 +43,8 @@ const SID = 'session-1' as SessionId
 
 async function bench() {
   const runtime = await SlotTestRuntime.create()
+  runtime.ctx.provide('fileDrag', { actions: { prepare: async () => ({ start: () => true, release: () => {} }), reportFailure: () => {} }, read: () => undefined })
+  runtime.ctx.provide('connection', { state: createSnapshotStore('connected') } as never)
   const chatSettings = stubConfigForm<ChatSettings>()
   runtime.ctx.provide('configForms', { embeddedPreferences: createEmbeddedPreferences(),
     developerTools: { enabled: createSnapshotStore(true) },
@@ -129,6 +133,9 @@ describe('Chat apply wiring', () => {
     expect(resolveSlotLabel(views[0]?.options.label)).toBe('对话')
     expect(b.runtime.slots.spec('conversation.chat.node'))
       .toMatchObject({ kind: 'keyed', scope: 'session' })
+    expect(b.runtime.slots.spec('conversation.chat.turnUsage'))
+      .toMatchObject({ kind: 'single', scope: 'session' })
+    expect(b.runtime.slots.entries('conversation.chat.turnUsage')[0]?.component).toBe(TurnUsageMetric)
     expect(b.runtime.slots.entries('conversation.composer.dock').map(row => row.options.id))
       .toEqual(['activity', 'usage', 'cost'])
     expect(b.runtime.slots.entries('settings.general.item').map(row => row.options.id))
@@ -264,7 +271,7 @@ describe('Chat apply wiring', () => {
     const useChat = vi.fn(() => { throw new Error('Turn data must not read the Chat snapshot') })
     const useTurnData = spec.inject.hooks.turnData(
       { useChat } as unknown as Parameters<typeof spec.inject.hooks.turnData>[0],
-      { turnData: data, disclosureReset: createSnapshotStore(0) },
+      { turnData: data, disclosureReset: createSnapshotStore(0), useGroupAction: useSearchableHidden },
     )
     const Probe = ({ useData }: { useData: UseChatNodeTurnData }) => (
       <output>{useData('metric') ?? 'missing'}</output>
@@ -282,7 +289,7 @@ describe('Chat apply wiring', () => {
 
     view.rerender(<Probe useData={spec.inject.hooks.turnData(
       { useChat } as unknown as Parameters<typeof spec.inject.hooks.turnData>[0],
-      { turnData: undefined, disclosureReset: createSnapshotStore(0) },
+      { turnData: undefined, disclosureReset: createSnapshotStore(0), useGroupAction: useSearchableHidden },
     )} />)
     expect(view.getByText('missing')).toBeTruthy()
     expect(useChat).not.toHaveBeenCalled()
@@ -298,7 +305,7 @@ describe('Chat apply wiring', () => {
       const reset = createSnapshotStore(0)
       const useDisclosure = spec.inject.hooks.disclosure(
         {} as Parameters<typeof spec.inject.hooks.disclosure>[0],
-        { turnData: undefined, disclosureReset: reset },
+        { turnData: undefined, disclosureReset: reset, useGroupAction: useSearchableHidden },
       )
       function Probe({ useDisclosure }: { useDisclosure: UseDisclosure }) {
         const { expanded, toggle } = useDisclosure()

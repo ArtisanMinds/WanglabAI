@@ -26,8 +26,8 @@ export function saveAssistantText(session: Session, edit: SessionEditAssistantTe
   }
   const block = message.content[edit.blockIndex]
   if (block?.type !== 'text') throw new RemoteError('session/message-not-found', 'This text block is unavailable.', {})
-  if (block.text === edit.text) return { text: edit.text, seq: revisionSeq }
-  if (block.text !== edit.beforeText) throw new RemoteError('session/message-conflict', 'This text changed elsewhere. Reopen the editor.', {})
+  const alreadySaved = block.text === edit.text
+  if (!alreadySaved && block.text !== edit.beforeText) throw new RemoteError('session/message-conflict', 'This text changed elsewhere. Reopen the editor.', {})
   const { replayState: _replayState, ...source } = message.source
   const updated = {
     ...message, source,
@@ -37,13 +37,17 @@ export function saveAssistantText(session: Session, edit: SessionEditAssistantTe
     const event = session.eventAt(seq)
     return event?.type === 'assistant/message' && event.data.message.id === original.data.message.id
   })
-  const correction = session.append('assistant/text-edit', {
+  const correction = alreadySaved ? { seq: revisionSeq } : session.append('assistant/text-edit', {
     turn: original.data.turn, step: original.data.step, messageSeq: original.seq, message: updated,
   })
-  if (currentSeq !== undefined) {
+  const current = currentSeq === undefined ? undefined : session.eventAt(currentSeq)
+  // A retained correction can outlive a failed surface publication. A retry
+  // repairs that exact message without appending another correction.
+  if (current?.type === 'assistant/message' && current.data.textEditSeq !== correction.seq
+    && !(alreadySaved && revisionSeq === original.seq)) {
     session.append('assistant/message', {
       turn: original.data.turn, step: original.data.step, message: updated, textEditSeq: correction.seq, stream: [],
-    }, { surfaceOp: { op: 'replace', startSeq: currentSeq, endSeq: currentSeq } })
+    }, { surfaceOp: { op: 'replace', startSeq: current.seq, endSeq: current.seq } })
   }
   return { text: edit.text, seq: correction.seq }
 }

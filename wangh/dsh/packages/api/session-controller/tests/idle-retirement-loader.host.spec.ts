@@ -9,6 +9,8 @@ import Include from '@deepseek-ai/cordis-plugin-include'
 import AgentRegistry from '@deepseek-ai/dsh-agent'
 import AgentDefaultModel from '@deepseek-ai/dsh-agent-default-model'
 import AgentLoop from '@deepseek-ai/dsh-agent-loop'
+import RemoteAccessService from '@deepseek-ai/dsh-api-remote-access'
+import TypertGatewayService from '@deepseek-ai/dsh-api-gateway'
 import LocalAttachmentStore from '@deepseek-ai/dsh-attachment-local'
 import * as Connection from '@deepseek-ai/dsh-client-connection'
 import FileUploads from '@deepseek-ai/dsh-client-file-upload'
@@ -18,7 +20,7 @@ import LocalFileSystem from '@deepseek-ai/dsh-fs-local'
 import LlmRuntime, { LlmAdapter } from '@deepseek-ai/dsh-llm'
 import type { GenerateOptions, StreamChunk } from '@deepseek-ai/dsh-llm'
 import SessionStore, { SessionId } from '@deepseek-ai/dsh-session'
-import JsonlSessionPersistence from '@deepseek-ai/dsh-session-persistence-jsonl'
+import * as JsonlSessionPersistence from '@deepseek-ai/dsh-session-persistence-jsonl'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import SessionProjectionCache from '@deepseek-ai/dsh-session-projection-cache'
 import SqliteSessionQuery from '@deepseek-ai/dsh-session-query-sqlite'
@@ -27,6 +29,7 @@ import * as StorageDomain from '@deepseek-ai/dsh-storage-domain'
 import * as JsonStorage from '@deepseek-ai/dsh-storage-json'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import ToolRuntime from '@deepseek-ai/dsh-tools'
+import * as NativeToolExecutor from '@deepseek-ai/dsh-tool-executor-native'
 import TypertRegistry from '@deepseek-ai/dsh-typert-registry'
 import WorkspaceRegistry from '@deepseek-ai/dsh-workspace'
 import { describe, expect, it, onTestFinished, vi } from 'vitest'
@@ -65,6 +68,7 @@ async function assembledHost() {
     ['@deepseek-ai/dsh-session-projection', SessionProjectionRegistry],
     ['@deepseek-ai/dsh-system-prompt', SystemPrompt],
     ['@deepseek-ai/dsh-tools', ToolRuntime],
+    ['@deepseek-ai/dsh-tool-executor-native', NativeToolExecutor],
     ['@deepseek-ai/dsh-agent', AgentRegistry],
     ['@deepseek-ai/dsh-storage', Storage],
     ['@deepseek-ai/dsh-storage-json', JsonStorage],
@@ -80,6 +84,8 @@ async function assembledHost() {
     ['@deepseek-ai/dsh-commands', CommandRuntime],
     ['@deepseek-ai/dsh-client-file-upload', FileUploads],
     ['@deepseek-ai/dsh-typert-registry', TypertRegistry],
+    ['@deepseek-ai/dsh-api-remote-access', RemoteAccessService],
+    ['@deepseek-ai/dsh-api-gateway', TypertGatewayService],
     ['@deepseek-ai/dsh-agent-default-model', AgentDefaultModel],
     ['@deepseek-ai/dsh-agent-loop', AgentLoop],
     ['@deepseek-ai/dsh-api-session-controller', SessionController],
@@ -148,6 +154,7 @@ describe('idle retirement real Loader composition', () => {
     await controller.create({ sessionId, cwd: root })
     await controller.selectModel({ sessionId, provider: 'mock', model: 'selected' })
     await controller.prompt(prompt(sessionId, 'first', 'first question'), signal)
+    await expect.poll(() => adapter.requests.length).toBe(1)
     await expect.poll(() => ctx.agents.get(sessionId)?.status).toBe('idle')
     expect(adapter.requests).toHaveLength(1)
     const previous = ctx.agents.get(sessionId)

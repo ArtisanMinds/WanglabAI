@@ -29,7 +29,7 @@ async function runtime(t, respond) {
 		return respond(url, init);
 	});
 	const ctx = new Context();
-	ctx.provide('agents', { currentInitiator: () => ({ session: { requestContext: () => ({ provider: 'wanglab-run-scoped' }) } }) });
+	ctx.provide('agents', { currentInitiator: () => ({ model: { current: () => undefined }, session: { requestContext: () => ({ provider: 'wanglab-run-scoped' }) } }) });
 	await ctx.plugin(Runtime, { gatewayURL: 'http://gateway.test' });
 	t.after(() => ctx.fiber.dispose());
 	return { service: ctx.subprocess, routes, requests };

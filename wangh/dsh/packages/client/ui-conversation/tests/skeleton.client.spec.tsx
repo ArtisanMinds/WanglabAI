@@ -1,3 +1,4 @@
+import { allowAllAccess, contextMenuHook } from '@deepseek-ai/dsh-client-test-runtime'
 // @vitest-environment jsdom
 import type { GlobalStandardProps, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -18,7 +19,8 @@ import { zh as commonZh } from '@deepseek-ai/dsh-client-locale/src/locales/zh.ts
 import { EMPTY_CONVERSATION_SNAPSHOT } from '../src/client/contract/snapshot.ts'
 import type { ConversationSnapshot } from '../src/client/contract/snapshot.ts'
 import { createConversationStore } from '../src/client/stores.ts'
-import { SessionInputShell } from '../src/client/input/facade.ts'
+import { SessionInputShell, type SessionInputDeps } from '../src/client/input/facade.ts'
+import type { SubmitOutcome } from '../src/client/contract/input.ts'
 import { en, zh } from '../src/client/locales.ts'
 import { ConversationContent } from '../src/client/skeleton/ConversationContent.tsx'
 import { ConversationHeader } from '../src/client/skeleton/ConversationHeader.tsx'
@@ -57,7 +59,7 @@ Range.prototype.getBoundingClientRect = () => ({
 
 
 function fakeWiring() {
-  const sink = vi.fn(() => Promise.resolve({ kind: 'success' as const }))
+  const sink = vi.fn<SessionInputDeps['defaultSink']>(() => Promise.resolve({ kind: 'success' as const }))
   const shell = new SessionInputShell({ actx: {} as Context, defaultSink: sink, commandAttachments: { serialize: () => Promise.resolve([]), release: () => {}, unsupportedNotice: (token: string) => `${token.trim()} attachments-unsupported` } })
   return { wiring: shell, sink, shell }
 }
@@ -211,10 +213,11 @@ function mount(
     if (key === 'conversation.session.header') {
       return (
         <ConversationSessionHeader
+          useEntryPins={selector => selector([])} useEntryActions={selector => selector(false)} setPinned={() => {}}
           hideChrome={(owner as Pick<ConversationSessionHeaderSlotProps, 'hideChrome'>).hideChrome}
           sessionId={SID}
           SessionProvider={({ children }) => children}
-          useSession={useSession}
+          {...allowAllAccess} useContextMenu={contextMenuHook()} useSession={useSession}
           useConversation={useConversation} useBilling={useBilling}
           useConversationViews={useConversationViews}
           useChat={useChat}
@@ -242,7 +245,7 @@ function mount(
         <ConversationSession
           sessionId={SID}
           SessionProvider={({ children }) => children}
-          useSession={useSession}
+          {...allowAllAccess} useContextMenu={contextMenuHook()} useSession={useSession}
           useConversation={useConversation} useBilling={useBilling}
           useConversationViews={useConversationViews}
           useInspectCall={selector => selector(undefined)}
@@ -274,7 +277,7 @@ function mount(
           sessionId={SID}
           SessionProvider={({ children }) => children}
           useResource={useResource}
-          useSession={useSession}
+          {...allowAllAccess} useContextMenu={contextMenuHook()} useSession={useSession}
           useConversation={useConversation}
           useSessions={props.useSessions}
           usePanelInfo={props.usePanelInfo}
@@ -328,6 +331,7 @@ function mount(
     slots?: Record<string, (props: never) => ReactNode>
   }) => {
     const common: ConversationViewsProps = {
+      ...allowAllAccess, useContextMenu: contextMenuHook(),
       sessionId: SID,
       SessionProvider,
       useSession,
@@ -361,6 +365,7 @@ function mount(
     )
   }) as ConversationSlotProps['renderFactorySlot']
   const runtimeProps: PropsRuntime<'main.conversation'> & Pick<ConversationSlotProps, 'SessionProvider'> = {
+    ...allowAllAccess, useContextMenu: contextMenuHook(),
     usePanelInfo: selector => selector({ activePanelId: null }),
     sessionId,
     SessionProvider,
@@ -558,14 +563,25 @@ describe('ConversationRoot resident composer', () => {
     expect(modelSeat).toEqual({ locked: true })
   })
 
-  it('keeps composer text in the machine, mirrors to the Conversation store, and submits through the sink', () => {
+  it('keeps the draft until acceptance and preserves subsequent edits across the late sink outcome', async () => {
     const b = mount(sessionSnapshotOf())
     const box = b.view.getByRole('textbox')
     expect(b.wiring.snapshot.draft).toBe('ordinary draft')
     act(() => { b.wiring.setDraft('ordinary revised') })
     expect(b.store.store.getSnapshot().draft).toEqual({ text: 'ordinary revised', references: [] })
+    let settle!: (outcome: SubmitOutcome) => void
+    b.sink.mockImplementationOnce(() => new Promise(resolve => { settle = resolve }))
     fireEvent.keyDown(box, { key: 'Enter' })
-    expect(b.sink).toHaveBeenCalledWith('ordinary revised', [], 'queue', expect.any(AbortSignal))
+    expect(b.sink).toHaveBeenCalledWith('ordinary revised', [], 'queue', expect.any(AbortSignal), expect.any(Function))
+    expect(b.wiring.snapshot.draft).toBe('ordinary revised')
+    expect(b.store.store.getSnapshot().draft).toEqual({ text: 'ordinary revised', references: [] })
+    act(() => { b.sink.mock.calls[0]![4]() })
+    expect(b.wiring.snapshot.draft).toBe('')
+    expect(b.store.store.getSnapshot().draft).toEqual({ text: '', references: [] })
+    act(() => { b.wiring.setDraft('next draft') })
+    await act(async () => { settle({ kind: 'success' }) })
+    expect(b.wiring.snapshot.draft).toBe('next draft')
+    expect(b.store.store.getSnapshot().draft).toEqual({ text: 'next draft', references: [] })
     // The current crumb is plain text (a drag surface on darwin), not a button.
     expect(b.view.queryByRole('button', { name: 'Child' })).toBeNull()
     expect(b.view.getByText('Child').tagName).toBe('SPAN')

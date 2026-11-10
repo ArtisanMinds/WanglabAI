@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 /** File-tree presentation over controlled directory watches and deferred listings. */
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent } from '@testing-library/react'
 import { useSyncExternalStore } from 'react'
 import { Context } from '@deepseek-ai/cordis'
@@ -11,7 +11,7 @@ import { failureLine } from '../src/client/FilesBody.tsx'
 import { DEFAULT_FILE_TREE_SORT, orderEntries } from '../src/client/file-tree-sort.ts'
 import type { DirLevel } from '../src/client/store.ts'
 import { en, zh } from '../src/client/locales.ts'
-import { mountBody, ROOT, SESSION, TAB } from './mount.client.tsx'
+import { mountBody, ROOT, SESSION, PANE } from './mount.client.tsx'
 import { installWorkspaceLabels } from '../src/client/workspace-labels.ts'
 import type { WorkspaceOperations } from '../src/client/workspace-ops.ts'
 import type { WorkspaceEdit } from '@deepseek-ai/dsh-client-ui-primitives'
@@ -28,6 +28,8 @@ const ROOT_LEVEL: DirLevel = {
   ],
   truncated: false,
 }
+
+beforeEach(() => { vi.stubGlobal('matchMedia', () => ({ matches: true, addEventListener() {}, removeEventListener() {} })) })
 
 afterEach(() => { cleanup(); vi.unstubAllGlobals() })
 
@@ -78,7 +80,7 @@ describe('FilesBody', () => {
     expect(view.queryByRole('toolbar', { name: zh['file.selection'] })).toBeNull()
     expect(view.getByRole('button', { name: zh['file.uploadAttachments'] })).toBeTruthy()
     fireEvent.click(view.getByRole('button', { name: zh['file.time'] }))
-    act(() => instance.actions.loaded(TAB, ROOT, { truncated: false, entries: [
+    act(() => instance.actions.loaded(PANE, ROOT, { truncated: false, entries: [
       { name: 'old.md', type: 'file', modified: 100 }, { name: 'new.md', type: 'file', modified: 200 },
     ] }))
     expect(view.queryByText(zh.empty)).toBeNull()
@@ -94,10 +96,10 @@ describe('FilesBody', () => {
       { name: 'new.md', type: 'file', modified: 300 }, { name: 'middle.md', type: 'file', modified: 200 },
     ] } }))
     act(() => {
-      instance.actions.loaded(TAB, `${ROOT}/folder`, { truncated: false, entries: [
+      instance.actions.loaded(PANE, `${ROOT}/folder`, { truncated: false, entries: [
         { name: 'older.txt', type: 'file', modified: 100 }, { name: 'newer.txt', type: 'file', modified: 200 },
       ] })
-      instance.actions.toggled(TAB, `${ROOT}/folder`)
+      instance.actions.toggled(PANE, `${ROOT}/folder`)
     })
     const calls = script.list.mock.calls.length
     fireEvent.click(view.getByRole('button', { name: zh['file.time'] }))
@@ -133,9 +135,9 @@ describe('FilesBody', () => {
       dateStyle: 'short', timeStyle: 'short',
     }).format(new Date(uploadedTime.dateTime)))
     expect(uploaded.getAttribute('aria-description')).toBe(fullTimestamp)
-    fireEvent.mouseEnter(uploadedTime)
+    fireEvent.pointerEnter(uploadedTime, { pointerType: 'mouse' })
     expect((await view.findByRole('tooltip')).textContent).toBe(fullTimestamp)
-    fireEvent.mouseLeave(uploadedTime)
+    fireEvent.pointerLeave(uploadedTime)
     fireEvent.click(uploaded)
     expect(tabActions.openResource).toHaveBeenCalledWith(fileAddressFor(SESSION, ROOT, `${ROOT}/uploaded.md`))
   })
@@ -300,7 +302,7 @@ describe('FilesBody', () => {
     expect(view.container.querySelector('[data-files-body]')).toBe(tree)
     expect(tree.hidden).toBe(false)
     expect(tree.scrollTop).toBe(137)
-    expect(instance.getSnapshot().byTab[TAB]?.expanded).toContain(`${ROOT}/src`)
+    expect(instance.getSnapshot().byPane[PANE]?.tree?.expanded).toContain(`${ROOT}/src`)
     fireEvent.click(view.getByRole('button', { name: zh['file.changes'] }))
     expect(tree.hidden).toBe(true)
     fireEvent.click(view.getByRole('button', { name: zh['file.changes'] }))
@@ -502,8 +504,8 @@ describe('FilesBody', () => {
     act(() => { fireEvent.click(view.container.querySelector(`[data-files-path="${child}"] > button`)!) })
     const childStream = await act(() => script.watches.ready(child))
     await act(() => script.settle({ ok: true, value: ROOT_LEVEL }))
-    act(() => { instance.actions.loaded(TAB, collapsed, ROOT_LEVEL) })
-    const cached = instance.getSnapshot().byTab[TAB]!
+    act(() => { instance.actions.loaded(PANE, collapsed, ROOT_LEVEL) })
+    const cached = instance.getSnapshot().byPane[PANE]!.tree!
     const childRow = view.container.querySelector(`[data-files-path="${child}"]`)
     const cachedRows = names(view.container)
     const body = view.container.querySelector('[data-files-body]')!
@@ -516,7 +518,7 @@ describe('FilesBody', () => {
     expect(script.list.mock.calls.slice(2).map(call => call[1])).toEqual([ROOT, child])
     expect(script.list.mock.calls[2]).toEqual([SESSION, ROOT, rootStream.signal])
     expect(script.list.mock.calls[3]).toEqual([SESSION, child, childStream.signal])
-    expect(instance.getSnapshot().byTab[TAB]!.levels).toEqual({ ...cached.levels,
+    expect(instance.getSnapshot().byPane[PANE]!.tree!.levels).toEqual({ ...cached.levels,
       [ROOT]: { ...cached.levels[ROOT], refreshing: true }, [child]: { ...cached.levels[child], refreshing: true } })
     expect(view.getByRole('button', { name: zh.reload }).getAttribute('aria-busy')).toBe('true')
     expect(view.container.querySelector('[data-files-row="loading"]')).toBeNull()
@@ -528,14 +530,14 @@ describe('FilesBody', () => {
       await script.waitForList(3)
     })
     expect(script.list.mock.calls.slice(2).map(call => call[1])).toEqual([ROOT, child])
-    expect(instance.getSnapshot().byTab[TAB]!.levels).toEqual({ ...cached.levels, [child]: { ...cached.levels[child], refreshing: true } })
+    expect(instance.getSnapshot().byPane[PANE]!.tree!.levels).toEqual({ ...cached.levels, [child]: { ...cached.levels[child], refreshing: true } })
     expect(view.getByRole('button', { name: zh.reload }).getAttribute('aria-busy')).toBe('true')
     await act(() => script.settle({ ok: true, value: ROOT_LEVEL }))
     expect(view.getByRole('button', { name: zh.reload }).getAttribute('aria-busy')).toBe('false')
     expect(names(view.container)).toEqual(cachedRows)
     expect(view.container.querySelector(`[data-files-path="${child}"]`)).toBe(childRow)
     expect(body.scrollTop).toBe(120)
-    expect(instance.getSnapshot().byTab[TAB]!.expanded).toEqual([ROOT, child])
+    expect(instance.getSnapshot().byPane[PANE]!.tree!.expanded).toEqual([ROOT, child])
     expect(script.watches.opened.map(stream => stream.path)).toEqual([ROOT, child])
     expect(view.container.querySelector('[data-files-reload]')?.getAttribute('aria-label')).toBe(zh.reload)
   })
@@ -557,8 +559,8 @@ describe('FilesBody', () => {
     expect(view.container.querySelector(`[data-files-path="${child}"]`)).toBeNull()
     await act(() => script.settle({ ok: true, value: ROOT_LEVEL }))
     expect(names(view.container)).toEqual([])
-    expect(instance.getSnapshot().byTab[TAB]!.levels[ROOT]).toEqual({ kind: 'ready', level: { entries: [], truncated: false } })
-    expect(instance.getSnapshot().byTab[TAB]!.levels[child]).toBeUndefined()
+    expect(instance.getSnapshot().byPane[PANE]!.tree!.levels[ROOT]).toEqual({ kind: 'ready', level: { entries: [], truncated: false } })
+    expect(instance.getSnapshot().byPane[PANE]!.tree!.levels[child]).toBeUndefined()
     expect(view.getByRole('button', { name: zh.reload }).getAttribute('aria-busy')).toBe('false')
     expect(body.scrollTop).toBe(120)
     expect(script.list).toHaveBeenCalledTimes(4)
@@ -580,7 +582,7 @@ describe('FilesBody', () => {
     act(() => { fireEvent.click(view.getByRole('button', { name: zh.reload })) })
     await act(() => script.settle({ ok: true, value: ROOT_LEVEL }))
     expect(script.list).toHaveBeenCalledTimes(2)
-    expect(instance.getSnapshot().byTab[TAB]!.autoRefresh).toBe(false)
+    expect(instance.getSnapshot().byPane[PANE]!.tree!.autoRefresh).toBe(false)
     expect(automatic.getAttribute('aria-pressed')).toBe('false')
   })
 
@@ -590,10 +592,10 @@ describe('FilesBody', () => {
     await act(() => script.settle({ ok: true, value: ROOT_LEVEL }))
     const body = view.container.querySelector('[data-files-body]')!
     fireEvent.scroll(body, { target: { scrollTop: 120 } })
-    // Scrolling writes nothing yet: the store hears the offset once, on unmount.
-    expect(instance.getSnapshot().byTab[TAB]!.scrollTop).toBe(0)
+    // The face records scroll outside React and the pane owner retains it for a later binding.
+    expect(instance.getSnapshot().byPane[PANE]!.scrollTop).toBe(120)
     view.unmount()
-    expect(instance.getSnapshot().byTab[TAB]!.scrollTop).toBe(120)
+    expect(instance.getSnapshot().byPane[PANE]!.scrollTop).toBe(120)
     const back = remount()
     expect(back.container.querySelector('[data-files-body]')!.scrollTop).toBe(120)
   })
@@ -614,7 +616,7 @@ describe('FilesBody', () => {
     expect(childStream.signal.aborted).toBe(true)
     expect(names(back.view.container)).toContain(`${child}/a.ts`)
     expect(back.view.container.querySelector('[data-files-body]')!.scrollTop).toBe(120)
-    expect(back.instance.getSnapshot().byTab[TAB]!.expanded).toEqual([ROOT, child])
+    expect(back.instance.getSnapshot().byPane[PANE]!.tree!.expanded).toEqual([ROOT, child])
     await act(() => script.watches.ready(ROOT, 1))
     await act(() => script.settle({ ok: true, value: ROOT_LEVEL }))
     await act(() => script.watches.ready(child, 1))
@@ -630,15 +632,17 @@ describe('FilesBody', () => {
     fireEvent.scroll(view.container.querySelector('[data-files-body]')!, { target: { scrollTop: 80 } })
     act(() => { controller.abort() })
     view.unmount()
-    expect(instance.getSnapshot().byTab[TAB]).toBeUndefined()
+    await act(() => Promise.resolve())
+    expect(instance.getSnapshot().byPane[PANE]?.tree).toBeUndefined()
   })
 
   it('an aborted record is forgotten and not seeded again while the body is still mounted', async () => {
     const { view, script, controller, instance } = mountBody()
     await act(() => script.watches.ready(ROOT))
     await act(() => script.settle({ ok: true, value: ROOT_LEVEL }))
-    act(() => { controller.abort() })
-    expect(instance.getSnapshot().byTab[TAB]).toBeUndefined()
+    act(() => { controller.abort(); view.unmount() })
+    await act(() => Promise.resolve())
+    expect(instance.getSnapshot().byPane[PANE]?.tree).toBeUndefined()
     expect(view.container.querySelector('[data-files-state="tree"]')).toBeNull()
     expect(script.list).toHaveBeenCalledTimes(1)
   })
@@ -714,7 +718,7 @@ it.each([null, 'Research'])('only displays semantic embedded workspace names (%s
   // The private default workspace explains on hover that it serves only this conversation.
   // It keeps PathLabel's flexible width, so the header tools stay at the right edge.
   expect(header?.className).toMatch(/defaultRoot/)
-  fireEvent.mouseEnter(header!)
+  fireEvent.pointerEnter(header!, { pointerType: 'mouse' })
   expect(view.container.querySelector('[role="tooltip"]')?.textContent).toBe(zh['workspace.default.hint'])
 })
 
@@ -782,7 +786,7 @@ it('expands shared title-labeled directories by their virtual paths and referenc
   expect(tabActions.openResource).toHaveBeenLastCalledWith(fileAddressFor(SESSION, ROOT, `${ROOT}/${child}`))
   fireEvent.click(view.getByRole('button', { name: `${zh['file.reference']}: report.txt` }))
   expect(insertReference).toHaveBeenLastCalledWith(`${originalRoot}/report.txt`, false, span, 'report.txt')
-  act(() => { instance.actions.loaded(TAB, ROOT, { entries: [
+  act(() => { instance.actions.loaded(PANE, ROOT, { entries: [
     { name: 'Renamed conversation', type: 'directory', path: directory, absolute_path: originalRoot, shared: true },
   ], truncated: false }) })
   expect(view.getByRole('button', { name: 'Renamed conversation', expanded: true })).toBe(row)
@@ -806,7 +810,7 @@ it('refreshes a moved active chat in place and retires late reads from its previ
     act(() => { window.dispatchEvent(new CustomEvent('wangh:workspace-bound', { detail: { ...binding, folderId: 'folder' } })) })
     expect(old.signal.aborted).toBe(true)
     expect(view.container.querySelector('[data-files-root]')).toBe(body)
-    expect(instance.getSnapshot().byTab[TAB]?.root).toBe(ROOT)
+    expect(instance.getSnapshot().byPane[PANE]?.tree?.root).toBe(ROOT)
     expect(view.container.querySelector('[data-files-path]')?.textContent).toBe('Research')
     await act(() => script.watches.ready(ROOT, 1))
     await act(() => script.settleLatest({ ok: true, value: { entries: [{ name: 'Shared.txt', type: 'file', path: '.folder-files/Shared.txt' }], truncated: false } }))

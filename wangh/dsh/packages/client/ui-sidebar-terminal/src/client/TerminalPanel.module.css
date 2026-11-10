@@ -51,7 +51,9 @@
   color: var(--dsw-alias-label-primary);
   cursor: pointer;
 }
-
+@media (hover: hover) {
 .failure button:hover {
   background: var(--dsw-alias-interactive-bg-hover-solid);
 }
+}
+

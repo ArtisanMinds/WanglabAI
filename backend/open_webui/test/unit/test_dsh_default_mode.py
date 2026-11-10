@@ -14,7 +14,7 @@ def test_market_lists_only_builtin_and_owned_modes():
     }}})
     result = asyncio.run(dsh_web.get_dsh_agent_modes(user))
     assert result == {"default": "research", "default_permission": "workspace-write", "capability_defaults": {
-        "minimal": {"search": False, "image": False},
+        "minimal": {"fetch": True, "search": False, "image": False},
         "standard": {"image": False, "subagents": False, "workflow": False, "goal": False},
     }, "items": [
         {"id": "minimal", "name": "Chat"}, {"id": "standard", "name": "Work"},
@@ -141,6 +141,55 @@ def test_new_conversation_applies_saved_optional_defaults_with_explicit_consent(
         ("tool.list", {"sessionId": "fresh-conversation"}),
         ("tool.select", {"sessionId": "fresh-conversation", "tools": expected, "subagentsEnabled": consent}),
     ]
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+def test_chat_fetch_default_saves_explicit_choice_and_selects_real_tool(monkeypatch, enabled):
+    document = {"items": {}}
+    user = SimpleNamespace(id="owner", settings={"wangh": {"agent_modes": document}})
+    monkeypatch.setattr(dsh_web.Users, "update_wangh_agent_modes_by_id", lambda _id, mutate: mutate(document))
+    result = asyncio.run(dsh_web.set_dsh_default_mode_capability(
+        dsh_web.DshDefaultCapabilityForm(mode="minimal", capability="fetch", enabled=enabled), user
+    ))
+    assert result["capability_defaults"]["minimal"]["fetch"] is enabled
+    assert user.settings["wangh"]["agent_modes"]["capability_defaults"]["minimal"] == {"fetch": enabled}
+    calls = []
+
+    async def rpc(_target, method, payload, **_kwargs):
+        calls.append((method, payload))
+        return {"tools": [{"name": "web_fetch", "enabled": not enabled, "required": False}]}
+
+    monkeypatch.setattr(dsh_web, "_target_rpc", rpc)
+    asyncio.run(dsh_web._apply_agent_mode_capabilities(None, user, "new-chat", "minimal"))
+    assert calls[-1] == ("tool.select", {
+        "sessionId": "new-chat", "tools": ["web_fetch"] if enabled else [],
+        "subagentsEnabled": False, "webToolOverrides": {"fetch": enabled},
+    })
+
+
+def test_unrelated_market_choice_preserves_model_fetch_default(monkeypatch):
+    user = SimpleNamespace(id="owner", settings={"wangh": {"agent_modes": {"items": {}}}})
+    monkeypatch.setattr(dsh_web.Users, "update_wangh_agent_modes_by_id", lambda _id, mutate: (
+        mutate(user.settings["wangh"]["agent_modes"])
+    ))
+    asyncio.run(dsh_web.set_dsh_default_mode_capability(
+        dsh_web.DshDefaultCapabilityForm(mode="minimal", capability="image", enabled=True), user
+    ))
+    assert user.settings["wangh"]["agent_modes"]["capability_defaults"]["minimal"] == {"image": True}
+    calls = []
+
+    async def rpc(_target, method, payload, **_kwargs):
+        calls.append((method, payload))
+        return {"tools": [
+            {"name": "web_fetch", "enabled": False, "required": False},
+            {"name": "generate_image", "enabled": False, "required": False},
+        ]}
+
+    monkeypatch.setattr(dsh_web, "_target_rpc", rpc)
+    asyncio.run(dsh_web._apply_agent_mode_capabilities(None, user, "new-chat", "minimal"))
+    assert calls[-1] == ("tool.select", {
+        "sessionId": "new-chat", "tools": ["generate_image"], "subagentsEnabled": False,
+    })
 
 
 def test_chat_default_migration_preserves_unrelated_preferences(monkeypatch):

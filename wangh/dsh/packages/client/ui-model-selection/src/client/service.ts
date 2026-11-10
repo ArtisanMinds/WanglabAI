@@ -85,6 +85,7 @@ export class ModelDirectoryResolver extends Service {
       for (const directory of this.live.directories.values) directory.resetConnected()
     })
     ctx.remote.$on('llm/adapters-updated', () => { this.catalog.refresh() })
+    ctx.remote.$on('llm/models-updated', () => { this.catalog.refresh() })
     ctx.remote.$on('settings/document-updated', (namespace) => {
       // Provider topology also publishes llm/adapters-updated; view preferences
       // and permission/preset settings do not change the model directory.

@@ -17,6 +17,8 @@ export const SIDEBAR_MAX = 420
 export const SIDEBAR_DEFAULT = 280
 /** Closed-sidebar rail: a 24px icon column between 16px horizontal paddings. */
 export const SIDEBAR_COLLAPSED = 56
+/** Frame width below which the sidebar overlays the main content without a rail. */
+export const SIDEBAR_DRAWER_BREAKPOINT = 768
 /** Viewport width below which the sidebar auto-collapses to the rail (deepsuite
  * LG breakpoint); a manual toggle below it re-expands over the squeezed center
  * (stores.ts narrowExpanded). */
@@ -46,12 +48,15 @@ export function clampWidth(px: number, min: number, max: number): number {
  * @param rightbar - requested right panel width in px (0 = no track).
  * @param collapsedWidth - track width of the closed sidebar; the default keeps
  *   the icon rail, 0 hides the column entirely (macOS desktop).
+ * @param centeredSidebar - place an expanded sidebar's edge at the frame midpoint.
  * @param preferRightbar - embedded panels can occupy the center when it falls below its minimum.
  * @returns actual widths after shrinking or removing the right track; only
  *   without that track may the center fall below its minimum, down to zero.
  */
-export function computeColumns(viewport: number, sidebar: number, rightbar: number, collapsedWidth = SIDEBAR_COLLAPSED, preferRightbar = false): Columns {
-  const s = sidebar === 0 ? collapsedWidth : clampWidth(sidebar, SIDEBAR_MIN, SIDEBAR_MAX)
+export function computeColumns(
+  viewport: number, sidebar: number, rightbar: number, collapsedWidth = SIDEBAR_COLLAPSED, centeredSidebar = false, preferRightbar = false,
+): Columns {
+  const s = sidebar === 0 ? collapsedWidth : centeredSidebar ? viewport / 2 : clampWidth(sidebar, SIDEBAR_MIN, SIDEBAR_MAX)
   if (preferRightbar && rightbar > 0) {
     const available = Math.max(0, viewport - s)
     const preferred = Math.min(available, Math.max(RIGHTBAR_MIN, Math.round(rightbar)))

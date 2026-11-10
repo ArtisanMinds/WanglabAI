@@ -117,22 +117,22 @@ def _capture(seen):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("settings", [
-    {"wangh": {"image_tool": {"model": "gpt-image-2.5-sunburst", "resolution": "1K"}}},
+    {"wangh": {"image_tool": {"model": "nano-banana-2.1", "resolution": "1K"}}},
     # Saved before the setting moved to the account's model settings.
-    {"ui": {"imageToolModel": "gpt-image-2.5-sunburst"}},
+    {"ui": {"imageToolModel": "nano-banana-2.1"}},
 ])
 async def test_image_tool_uses_account_selected_authorized_model(image_tool, monkeypatch, settings):
     tool = image_tool
     tool.user.settings = settings
-    sunburst = {**tool.model, "id": "gpt-image-2.5-sunburst"}
-    tool.catalog["gpt-image-2.5-sunburst"] = sunburst
-    tool.resolver.return_value = ("gpt-image-2.5-sunburst", sunburst)
+    selected = {**tool.model, "id": "nano-banana-2.1"}
+    tool.catalog["nano-banana-2.1"] = selected
+    tool.resolver.return_value = ("nano-banana-2.1", selected)
     seen = {}
     monkeypatch.setattr(agents, "generate_image_completion", _capture(seen))
     result = await agents.execute_image_generation_tool(tool.request, tool.run, tool.user, {"prompt": "test"}, call_id="c")
-    tool.resolver.assert_awaited_once_with(tool.request, tool.user, "gpt-image-2.5-sunburst")
-    assert seen["model"] == "gpt-image-2.5-sunburst"
-    assert result["model"] == "gpt-image-2.5-sunburst"
+    tool.resolver.assert_awaited_once_with(tool.request, tool.user, "nano-banana-2.1")
+    assert seen["model"] == "nano-banana-2.1"
+    assert result["model"] == "nano-banana-2.1"
     assert "fallback_from" not in result
 
 

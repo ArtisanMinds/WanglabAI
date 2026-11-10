@@ -66,10 +66,12 @@
   background: transparent;
   cursor: pointer;
 }
-
+@media (hover: hover) {
 .action:hover {
   background: var(--dsw-alias-interactive-bg-hover);
 }
+}
+
 
 .action:focus-visible {
   outline: 1px solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));

@@ -54,6 +54,22 @@ export function createDshPreferencesMessage(
  * error page (401/403/5xx) as well.
  */
 export const DSH_READY_MESSAGE = 'wangh:dsh:ready';
+/** The projection and activation wire contract understood by this frontend release. */
+export const DSH_WIRE_VERSION = 'rc1';
+
+/** Restore a resident surface immediately unless a previous response proved its wire incompatible. */
+export async function recoverDshRuntimeConnection<T>(
+	compatible: boolean,
+	restore: () => void,
+	readVersion: () => Promise<T>
+): Promise<T | null> {
+	if (compatible) restore();
+	try {
+		return await readVersion();
+	} catch {
+		return null;
+	}
+}
 export const DSH_RUNTIME_STATE_MESSAGE = 'wangh:dsh:runtime-state';
 export const DSH_PROMPT_ACCEPTED_MESSAGE = 'wangh:dsh:prompt-accepted';
 export const DSH_CHAT_REBIND_MESSAGE = 'wangh:dsh:chat-rebind';

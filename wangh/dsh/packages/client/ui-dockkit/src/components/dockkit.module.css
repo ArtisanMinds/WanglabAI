@@ -573,12 +573,15 @@
   width: 20px;
   height: 20px;
 }
-
 /* Pinned header controls share the embedding host's existing sidebar colors. */
-.tabStrip .iconButton,
+.tabStrip .iconButton {
+  color: var(--dsw-alias-sidebar-control-ink, var(--dsw-alias-label-secondary));
+}
+
 :global([data-wangh-high-contrast]) .tabStrip .iconButton:not(:hover):not(:focus-visible) {
   color: var(--dsw-alias-sidebar-control-ink, var(--dsw-alias-label-secondary));
 }
+
 
 /* Touch input never leaves a hover highlight behind; keyboard focus keeps it. */
 @media (hover: hover) {
@@ -592,16 +595,22 @@
   color: var(--dsw-alias-label-primary);
   background: var(--dsw-alias-interactive-bg-hover);
 }
-
 :global([data-wangh-high-contrast]) .iconButton:not(:hover):not(:focus-visible) {
   color: color-mix(in srgb, var(--dsw-alias-label-primary) 50%, var(--dsw-alias-bg-base));
 }
 
-.tabStrip .iconButton:hover:not(:disabled),
 .tabStrip .iconButton:focus-visible:not(:disabled) {
   color: var(--dsw-alias-sidebar-control-hover-ink, var(--dsw-alias-label-primary));
   background: var(--dsw-alias-sidebar-control-hover, var(--dsw-alias-interactive-bg-hover));
 }
+
+@media (hover: hover) {
+.tabStrip .iconButton:hover:not(:disabled) {
+  color: var(--dsw-alias-sidebar-control-hover-ink, var(--dsw-alias-label-primary));
+  background: var(--dsw-alias-sidebar-control-hover, var(--dsw-alias-interactive-bg-hover));
+}
+}
+
 
 .iconButton:disabled {
   opacity: 0.4;

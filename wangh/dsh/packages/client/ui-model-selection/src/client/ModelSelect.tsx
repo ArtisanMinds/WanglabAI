@@ -41,8 +41,8 @@ import {
   IconCheckOutlineRegular, IconChevronDownOutlineRegular, IconChevronRightOutlineRegular, IconCloseFillRegular,
   IconDataOutlineRegular, IconWarningOutlineRegular, IconAgentPresetOutlineRegular, IconSettingsOutlineRegular, IconImageOutlineRegular, HoverCard, Tooltip, Input, isMobileDevice, rankByName, StateDot, Toast,
 } from '@deepseek-ai/dsh-client-ui-primitives'
-import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
-import type { ModelSelectInjected } from './slots.ts'
+import type { PropsLocale, PropsRenderSlots, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
+import type { ModelLabelOwner, ModelSelectInjected } from './slots.ts'
 import css from './ModelSelect.module.css'
 import { orderModelProviders } from './provider-order.ts'
 
@@ -194,8 +194,9 @@ const MEASURE_STYLE: CSSProperties = { visibility: 'hidden', left: 0, top: 0 }
  * @returns the trigger and, while open, the two-level menu.
  */
 export function ModelSelect(
-  { locked, available, directory, load, select, t }:
-  ModelSelectInjected & { locked: boolean } & PropsLocale<'model'>,
+  { locked, available, directory, load, select, t, renderSlot }:
+  ModelSelectInjected & Pick<PropsRuntime<'conversation.input.model'>, 'locked'> & PropsLocale<'model'>
+    & Omit<PropsRenderSlots<'conversation.input.model.label'>, 'SessionProvider'>,
 ) {
   const state = useSyncExternalStore(
     fn => directory.subscribe(fn),
@@ -609,6 +610,8 @@ export function ModelSelect(
   const modelLabel = waiting
     ? t('trigger.loading')
     : currentChoice?.model.name ?? t('trigger.fallback')
+  const labelFor = (placement: ModelLabelOwner['placement']) => currentChoice === undefined ? modelLabel
+    : renderSlot('conversation.input.model.label', { provider: currentChoice.group, model: currentChoice.model, placement, selected: true }, { fallback: modelLabel })
   const settingLabel = currentChoice?.model.isImageModel === true ? imageLabel : effortLabel
   const triggerLabel = settingLabel === undefined ? modelLabel : `${modelLabel} · ${settingLabel}`
   const triggerAria = waiting
@@ -660,7 +663,7 @@ export function ModelSelect(
         }}
       >
         <IconDataOutlineRegular className={css.triggerIcon} size={16} />
-        <span className={css.triggerLabel}>{modelLabel}</span>
+        <span className={css.triggerLabel}>{labelFor('trigger')}</span>
         {settingLabel !== undefined && <span className={css.triggerEffort}>{settingLabel}</span>}
         {busy
           ? <StateDot state="ongoing" />
@@ -684,7 +687,7 @@ export function ModelSelect(
             <>
               <button ref={itemRef()} type="button" role="menuitem" className={css.cell} onClick={() => { drill('model') }}>
                 <span className={css.cellLabel}>{t('menu.model')}</span>
-                <span className={css.cellValue}>{modelLabel}</span>
+                <span className={css.cellValue}>{labelFor('menu')}</span>
                 <IconChevronRightOutlineRegular className={css.cellChevron} />
               </button>
               {reasoning !== undefined && (
@@ -804,7 +807,7 @@ export function ModelSelect(
                             onClick={() => { choose(selection) }}
                           >
                             <span className={css.optionCopy}>
-                              <span className={css.modelName}>{model.name}</span>
+                              <span className={css.modelName}>{renderSlot('conversation.input.model.label', { provider: group, model, placement: 'option', selected }, { fallback: model.name })}</span>
                             </span>
                             <ModelModalities model={model} t={t} />
                             <span className={css.check}>

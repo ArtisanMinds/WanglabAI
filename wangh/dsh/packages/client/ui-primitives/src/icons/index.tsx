@@ -1761,3 +1761,32 @@ const IconImageOutlineArtwork = ({ size = 16, className, strokeWidth }: Weighted
 export const IconImageOutlineRegular = (props: IconProps) => <IconImageOutlineArtwork {...props} strokeWidth={ICON_REGULAR_STROKE} />
 /** Image capability, medium weight. */
 export const IconImageOutlineMedium = (props: IconProps) => <IconImageOutlineArtwork {...props} strokeWidth={ICON_MEDIUM_STROKE} />
+
+export { ICON_SYMBOLS, type IconSymbolId } from './artwork.ts'
+
+/** Regular floppy-disk save action from the shared rc.1 sprite. */
+export const IconSaveOutlineRegular = ({ size = 16, className }: IconProps) => (
+  <svg width={size} height={size} className={className} data-icon="dsw-icon-save-outline-regular" aria-hidden="true">
+    <use href="#dsw-icon-save-outline-regular" />
+  </svg>
+)
+
+/** Medium floppy-disk save action from the shared rc.1 sprite. */
+export const IconSaveOutlineMedium = ({ size = 16, className }: IconProps) => (
+  <svg width={size} height={size} className={className} data-icon="dsw-icon-save-outline-medium" aria-hidden="true">
+    <use href="#dsw-icon-save-outline-medium" />
+  </svg>
+)
+
+/** Drag handle from the shared rc.1 artwork sprite. */
+export const IconDragHandleOutlineRegular = ({ size = 16, className }: IconProps) => (
+  <svg width={size} height={size} className={className} data-icon="dsw-icon-drag-handle-outline-regular" aria-hidden="true">
+    <use href="#dsw-icon-drag-handle-outline-regular" />
+  </svg>
+)
+
+/** Entry customization glyph from the shared rc.1 artwork sprite. */
+export const IconAppsAddOutlineRegular = ({ size = 16, className, compact = false }: IconProps & { readonly compact?: boolean | undefined }) => {
+  const id = compact ? 'dsw-icon-apps-add-compact-outline-regular' : 'dsw-icon-apps-add-outline-regular'
+  return <svg width={size} height={size} className={className} data-icon={id} aria-hidden="true"><use href={`#${id}`} /></svg>
+}

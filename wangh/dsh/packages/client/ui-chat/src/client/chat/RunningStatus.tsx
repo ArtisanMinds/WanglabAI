@@ -11,6 +11,10 @@ import css from './ChatView.module.css'
 interface RunningStatusProps {
   readonly startTime: number | undefined
   readonly serverClock?: SessionSnapshot['serverClock']
+  /** Freeze the shown duration while the Client cannot observe the Session. */
+  readonly paused?: boolean
+  /** Keep the slot without showing or announcing the status: the Session stopped before its Turn closed. */
+  readonly holding?: boolean
   readonly t: ChatViewSlotProps['t']
   readonly kind?: 'reply' | 'compaction'
 }
@@ -20,7 +24,7 @@ interface RunningStatusProps {
  * @param props - Operation start time, Host clock, presentation kind, and localized copy.
  * @returns the running indicator; mount only while the operation is running.
  */
-export const RunningStatus = memo(function RunningStatus({ startTime, serverClock, t, kind = 'reply' }: RunningStatusProps) {
+export const RunningStatus = memo(function RunningStatus({ startTime, serverClock, paused = false, holding = false, t, kind = 'reply' }: RunningStatusProps) {
   const [now, setNow] = useState(() => performance.now())
   // The opening Host sample and operation start share one clock. Advance it with
   // the browser's monotonic clock so local clock corrections cannot jump the duration.
@@ -34,9 +38,9 @@ export const RunningStatus = memo(function RunningStatus({ startTime, serverCloc
     }
   }, [startTime, serverClock])
   useEffect(() => {
-    if (startTime === undefined) return
+    if (startTime === undefined || paused || holding) return
     return startVisibleTimer(() => { setNow(performance.now()) }, LIVE_RUN_CLOCK_INTERVAL_MS)
-  }, [startTime, serverClock])
+  }, [startTime, serverClock, paused, holding])
   const compaction = kind === 'compaction'
   const status = t(compaction ? 'message.compaction.running' : 'chat.deepDiving')
   const label = startTime === undefined ? status : t(compaction ? 'message.compaction.runningFor' : 'chat.deepDivingFor', {
@@ -44,7 +48,7 @@ export const RunningStatus = memo(function RunningStatus({ startTime, serverCloc
       .map(part => part.text).join(''),
   })
   return (
-    <div className={css.running} data-running-kind={kind} data-chat-running={compaction ? undefined : true} data-state={compaction ? 'running' : undefined}>
+    <div className={css.running} data-holding={holding ? '' : undefined} aria-hidden={holding || undefined} data-running-kind={kind} data-chat-running={compaction ? undefined : true} data-state={compaction ? 'running' : undefined}>
       <span className={a11yCss.visuallyHidden} role="status" aria-live="polite" aria-atomic="true">{status}</span>
       {!compaction && <span className={css.runningDivider} aria-hidden="true" />}
       <span className={css.runningContent}>

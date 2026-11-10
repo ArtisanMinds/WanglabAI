@@ -6,11 +6,21 @@
  * @module dsh-llm/call-config
  */
 
-import type { GenerateOptions } from './types.ts'
+import type { GenerateOptions, LlmResolvedModelInfo } from './types.ts'
 import type { ReasoningEffortId } from './brand.ts'
 
 /** Process-local identities of request objects assembled by dsh-agent-loop. */
 const AGENT_LOOP_REQUESTS = new WeakSet<GenerateOptions>()
+
+/** Concrete generation settings; omitted controls use the selected route's defaults. */
+export interface LlmCallControls {
+  reasoningEffort?: ReasoningEffortId
+  /** Native image choices recorded with the request header. */
+  imageGeneration?: { resolution: '1K' | '2K' | '4K'; aspectRatio: string }
+  temperature?: number
+  maxTokens?: number
+  stop?: string[]
+}
 
 // TODO(call-config-shape): Revisit which fields are epoch-level for cache reuse
 // and where provider-specific request options belong.
@@ -20,16 +30,24 @@ const AGENT_LOOP_REQUESTS = new WeakSet<GenerateOptions>()
  * the loop builds requests from the logged header rather than accepting these
  * per call.
  */
-export interface LlmCallConfig {
+export interface LlmCallConfig extends LlmCallControls {
   provider: string
   model: string
-  reasoningEffort?: ReasoningEffortId
-  /** Native image choices recorded with the request header. */
-  imageGeneration?: { resolution: '1K' | '2K' | '4K'; aspectRatio: string }
-  temperature?: number
-  maxTokens?: number
-  stop?: string[]
 }
+
+/**
+ * Synchronous, pure configuration of one call before defaults and validation.
+ * Compose functions in the desired order; later writes replace earlier ones.
+ * The returned controls cannot change the captured route. Errors reject
+ * preparation before dispatch; only the resolved configuration is recordable.
+ * @param controls - detached, deeply frozen proposed controls, without defaults.
+ * @param model - detached, deeply frozen metadata from the captured adapter generation.
+ * @returns concrete controls; omitted fields receive the route's defaults.
+ */
+export type ConfigureCall = (
+  controls: Readonly<LlmCallControls>,
+  model: Readonly<LlmResolvedModelInfo>,
+) => LlmCallControls
 
 /**
  * Effective config fields supplied by exact-model adapter resolution rather

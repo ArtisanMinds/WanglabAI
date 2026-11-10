@@ -1,5 +1,4 @@
 {
-	"Search services": "Search services",
 	"Fetch": "Fetch",
 	"Search and web fetching": "Search and web fetching",
 	"Search and webpage reading": "Search and webpage reading",
@@ -421,7 +420,6 @@
 	"Banners": "",
 	"Base Configuration": "",
 	"Base Model (From)": "",
-	"Base Model List Cache speeds up access by fetching base models only at startup or on settings save—faster, but may not show recent base model changes.": "",
 	"Bearer": "",
 	"Being lazy": "",
 	"Beta": "",
@@ -439,7 +437,6 @@
 	"By {{name}}": "",
 	"CORS must be properly configured by the provider to allow requests from Open WebUI.": "",
 	"CSV Import": "",
-	"Cache Base Model List": "",
 	"Calendar": "",
 	"Camera": "",
 	"Cancel": "",

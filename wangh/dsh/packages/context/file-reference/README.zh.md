@@ -33,7 +33,7 @@ kind: "package-reference"
 
 ### 获取候选
 
-`ctx.fileReferences.list(agent, query, signal)` 返回指定 agent 工作目录中仅含路径的文件与目录候选，由提供方确定性地排序。目录 mention 呈现时带尾随 `/`，使补全可以继续深入下一层。浏览器消费方通过 Session Controller 适配器的 `ctx.remote.fileReferences.list` 调用同一发现能力；末位 signal 参数可取消慢速自动补全。
+`ctx.fileReferences.list(agent, query, signal)` 返回指定 agent 工作目录中的文件与目录候选，由提供方确定性地排序。候选可带供界面展示的 `label`，mention 始终使用 `path`。目录 mention 呈现时带尾随 `/`，使补全可以继续深入下一层。浏览器消费方通过 Session Controller 适配器的 `ctx.remote.fileReferences.list` 调用同一发现能力；末位 signal 参数可取消慢速自动补全。
 
 ### 搭配提供方
 
@@ -59,7 +59,7 @@ kind: "package-reference"
 |---|---|
 | [`src/index.ts`](src/index.ts) | 抽象 `FileReferenceService` 与 `FILE_REFERENCE_PROMPT` |
 | [`src/grammar.ts`](src/grammar.ts) | `activeAtToken` 识别与 `formatFileMention` 渲染 |
-| [`src/types.ts`](src/types.ts) | 仅含路径的结果类型 `FileReferenceCandidate` |
+| [`src/types.ts`](src/types.ts) | 带 `path`、可选 `label` 与 `kind` 的结果类型 `FileReferenceCandidate` |
 
 ### 主要流程
 

@@ -12,6 +12,10 @@ import pytest
 from open_webui.routers import dsh_web
 
 
+async def _connected_browser_receive():
+    await asyncio.Event().wait()
+
+
 @pytest.fixture
 def draft(monkeypatch):
     user = SimpleNamespace(id="draft-owner")
@@ -246,7 +250,7 @@ async def test_handshake_disconnect_logs_worker_reason_and_elapsed_without_secre
         headers={"Authorization": f"Bearer {secret}"}, connection={}, policy_id="shared-dsh", context_id="test", direct=False)
     client = SimpleNamespace(ws_connect=AsyncMock(side_effect=aiohttp.ServerDisconnectedError(secret)))
     monkeypatch.setattr(dsh_web, "_get_proxy_session", AsyncMock(return_value=client))
-    socket = SimpleNamespace(headers={}, url=SimpleNamespace(query=f"secret={secret}"),
+    socket = SimpleNamespace(receive=_connected_browser_receive, headers={}, url=SimpleNamespace(query=f"secret={secret}"),
         close=AsyncMock(), accept=AsyncMock())
     with caplog.at_level(logging.INFO, logger=dsh_web.__name__):
         await dsh_web._proxy_websocket(socket, "api/remote.mux", SimpleNamespace(id="private-owner"),
@@ -274,7 +278,7 @@ async def test_stalled_upstream_handshake_is_cancelled_at_the_deadline(monkeypat
     context = SimpleNamespace(chat_id="chat", harness_session_id="native", workspace_root="/cwd")
     target = dsh_web.DshProxyTarget(base_url="http://worker/agent", headers={}, connection={},
         policy_id="shared-dsh", context_id="test", direct=False)
-    socket = SimpleNamespace(headers={}, url=SimpleNamespace(query=""), close=AsyncMock(), accept=AsyncMock())
+    socket = SimpleNamespace(receive=_connected_browser_receive, headers={}, url=SimpleNamespace(query=""), close=AsyncMock(), accept=AsyncMock())
     with caplog.at_level(logging.INFO, logger=dsh_web.__name__):
         await asyncio.wait_for(dsh_web._proxy_websocket(socket, "api/remote.mux", SimpleNamespace(id="owner"),
             context=context, streams=SimpleNamespace(), target=target), 1)
@@ -303,7 +307,7 @@ async def test_handshake_deadline_does_not_end_an_established_stream(monkeypatch
     context = SimpleNamespace(chat_id="chat", harness_session_id="native", workspace_root="/cwd")
     target = dsh_web.DshProxyTarget(base_url="http://worker/agent", headers={}, connection={},
         policy_id="shared-dsh", context_id="test", direct=False)
-    socket = SimpleNamespace(headers={}, url=SimpleNamespace(query=""), close=AsyncMock(), accept=AsyncMock())
+    socket = SimpleNamespace(receive=_connected_browser_receive, headers={}, url=SimpleNamespace(query=""), close=AsyncMock(), accept=AsyncMock())
     carrier = asyncio.create_task(dsh_web._proxy_websocket(socket, "api/remote.mux", SimpleNamespace(id="owner"),
         context=context, streams=SimpleNamespace(), target=target))
     try:
@@ -334,7 +338,7 @@ async def test_cancelling_a_pending_handshake_reclaims_the_upstream_wait(monkeyp
     context = SimpleNamespace(chat_id="chat", harness_session_id="native", workspace_root="/cwd")
     target = dsh_web.DshProxyTarget(base_url="http://worker/agent", headers={}, connection={},
         policy_id="shared-dsh", context_id="test", direct=False)
-    socket = SimpleNamespace(headers={}, url=SimpleNamespace(query=""), close=AsyncMock(), accept=AsyncMock())
+    socket = SimpleNamespace(receive=_connected_browser_receive, headers={}, url=SimpleNamespace(query=""), close=AsyncMock(), accept=AsyncMock())
     carrier = asyncio.create_task(dsh_web._proxy_websocket(socket, "api/remote.mux", SimpleNamespace(id="owner"),
         context=context, streams=SimpleNamespace(), target=target))
     await asyncio.wait_for(started.wait(), 1)

@@ -8,8 +8,14 @@
   padding: 7px 10px; text-align: start; cursor: pointer;
   color: var(--dsw-alias-label-secondary); font: inherit;
 }
-.tabs button[aria-selected='true'], .files button[aria-pressed='true'],
-.tabs button:hover, .files button:hover { background: var(--dsw-alias-interactive-bg-hover); color: var(--dsw-alias-label-primary); }
+.tabs button[aria-selected='true'],
+.files button[aria-pressed='true'] { background: var(--dsw-alias-interactive-bg-hover); color: var(--dsw-alias-label-primary); }
+
+@media (hover: hover) {
+.tabs button:hover,
+.files button:hover { background: var(--dsw-alias-interactive-bg-hover); color: var(--dsw-alias-label-primary); }
+}
+
 .review { display: flex; flex: 1 1 auto; flex-direction: column; gap: 8px; min-height: 0; }
 .files { display: flex; flex: 0 0 auto; flex-direction: column; gap: 3px; max-height: 32%; min-height: 64px; overflow: auto; border-bottom: 0.5px solid var(--dsw-alias-border-l3); padding-bottom: 6px; }
 .files button { display: flex; align-items: center; gap: 8px; min-width: 0; }

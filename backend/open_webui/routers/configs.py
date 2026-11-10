@@ -17,37 +17,6 @@ log = logging.getLogger(__name__)
 
 
 ############################
-# Connections Config
-############################
-
-
-class ConnectionsConfigForm(BaseModel):
-    ENABLE_BASE_MODELS_CACHE: bool
-
-
-@router.get("/connections", response_model=ConnectionsConfigForm)
-async def get_connections_config(request: Request, user=Depends(get_admin_user)):
-    return {
-        "ENABLE_BASE_MODELS_CACHE": request.app.state.config.ENABLE_BASE_MODELS_CACHE,
-    }
-
-
-@router.post("/connections", response_model=ConnectionsConfigForm)
-async def set_connections_config(
-    request: Request,
-    form_data: ConnectionsConfigForm,
-    user=Depends(get_admin_user),
-):
-    request.app.state.config.ENABLE_BASE_MODELS_CACHE = (
-        form_data.ENABLE_BASE_MODELS_CACHE
-    )
-
-    return {
-        "ENABLE_BASE_MODELS_CACHE": request.app.state.config.ENABLE_BASE_MODELS_CACHE,
-    }
-
-
-############################
 # SetDefaultModels
 ############################
 class ModelGroupConfig(BaseModel):

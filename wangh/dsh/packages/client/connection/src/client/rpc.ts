@@ -50,7 +50,11 @@ export function createWebConnectionRpc(doFetch?: RpcFetch, openStream?: RpcStrea
         route,
         {
           method: 'POST',
-          headers: { 'content-type': 'application/json' },
+          headers: {
+            'content-type': 'application/json',
+            ...((globalThis as { __DSH_EMBEDDED__?: unknown }).__DSH_EMBEDDED__ === true
+              ? { 'X-Wanglab-DSH-Wire': 'rc1' } : {}),
+          },
           body: JSON.stringify(message),
           ...signal === undefined ? {} : { signal },
         },

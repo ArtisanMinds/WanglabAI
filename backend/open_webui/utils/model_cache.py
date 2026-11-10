@@ -51,5 +51,4 @@ async def invalidate_model_caches(request: Request):
             log.warning(f"Failed to clear {label} model cache: {e}")
 
     request.app.state.OPENAI_MODELS = {}
-    request.app.state.BASE_MODELS = []
     await invalidate_model_directory(request)

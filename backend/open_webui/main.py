@@ -45,7 +45,6 @@ from starlette_compress import CompressMiddleware
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.middleware.sessions import SessionMiddleware
-from starlette.datastructures import Headers
 
 from bs4 import BeautifulSoup
 
@@ -59,6 +58,7 @@ from open_webui.models.credits import Credits
 from open_webui.utils import logger
 from open_webui.utils.audit import AuditLevel, AuditLoggingMiddleware
 from open_webui.utils.chat_id import is_saved_chat_id
+from open_webui.utils.client_release import CLIENT_BUILD_HEADER, client_release_response
 from open_webui.utils.credit.utils import check_credit_by_user_id
 from open_webui.utils.logger import start_logger
 from open_webui.socket.main import (
@@ -109,8 +109,6 @@ from open_webui.config import (
     OPENAI_API_BASE_URLS,
     OPENAI_API_KEYS,
     OPENAI_API_CONFIGS,
-    # Model list
-    ENABLE_BASE_MODELS_CACHE,
     # Thread pool size for FastAPI/AnyIO
     THREAD_POOL_SIZE,
     # Terminal Server
@@ -390,30 +388,6 @@ async def lifespan(app: FastAPI):
 
     asyncio.create_task(periodic_subscription_balance_reconcile())
 
-    if app.state.config.ENABLE_BASE_MODELS_CACHE:
-        try:
-            await get_all_models(
-                Request(
-                    # Creating a mock request object to pass to get_all_models
-                    {
-                        "type": "http",
-                        "asgi.version": "3.0",
-                        "asgi.spec_version": "2.0",
-                        "method": "GET",
-                        "path": "/internal",
-                        "query_string": b"",
-                        "headers": Headers({}).raw,
-                        "client": ("127.0.0.1", 12345),
-                        "server": ("127.0.0.1", 80),
-                        "scheme": "http",
-                        "app": app,
-                    }
-                ),
-                None,
-            )
-        except Exception as e:
-            log.warning(f"Failed to pre-fetch models at startup: {e}")
-
     # The unified candidate image can dispatch new runs directly in this
     # process. PostgreSQL run state remains the recovery source; the local
     # dispatcher removes the avoidable worker/HTTP hop from the hot path.
@@ -523,9 +497,6 @@ app.state.SCIM_TOKEN = SCIM_TOKEN
 # MODELS
 #
 ########################################
-
-app.state.config.ENABLE_BASE_MODELS_CACHE = ENABLE_BASE_MODELS_CACHE
-app.state.BASE_MODELS = []
 
 ########################################
 #
@@ -1720,12 +1691,11 @@ async def update_webhook_url(form_data: UrlForm, user=Depends(get_admin_user)):
 
 
 @app.get("/api/version")
-async def get_app_version():
-    return {
-        "version": VERSION,
-        "deployment_id": DEPLOYMENT_ID or WEBUI_BUILD_HASH,
-        "build_hash": WEBUI_BUILD_HASH,
-    }
+async def get_app_version(request: Request):
+    return client_release_response(
+        VERSION, DEPLOYMENT_ID or WEBUI_BUILD_HASH, WEBUI_BUILD_HASH,
+        request.headers.get(CLIENT_BUILD_HEADER),
+    )
 
 
 @app.get("/api/version/updates")

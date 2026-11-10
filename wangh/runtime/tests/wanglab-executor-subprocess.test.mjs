@@ -20,6 +20,7 @@ async function runtime(t, respond) {
 	});
 	const ctx = new Context();
 	ctx.provide('agents', { currentInitiator: () => ({
+		model: { current: () => undefined },
 		session: { requestContext: () => ({ provider: 'wanglab-run-test' }) }
 	}) });
 	await ctx.plugin(WanglabExecutorSubprocessRuntime, { gatewayURL: 'http://gateway.test' });

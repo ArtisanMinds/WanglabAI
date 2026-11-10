@@ -45,6 +45,7 @@
 	import { bestMatchingLanguage, removeDetails } from '$lib/utils';
 	import { setTextScale } from '$lib/utils/text-scale';
 	import { completionNotificationContent } from '$lib/utils/chatNotification';
+	import { DSH_WIRE_VERSION, recoverDshRuntimeConnection } from '$lib/utils/dshSurface';
 	import {
 		applyChatActivity,
 		applyChatOutcome,
@@ -75,11 +76,26 @@
 		return false;
 	};
 
-	// handle frontend updates (https://svelte.dev/docs/kit/configuration#version)
-	beforeNavigate(async ({ willUnload, to }) => {
-		if (updated.current && !willUnload && to?.url) {
-			await unregisterServiceWorkers();
-			location.href = to.url.href;
+	const showRuntimeUpdate = (destination = location.href) => {
+		toast.info($i18n.t('The service has been updated. Refresh this page.'), {
+			id: 'wanglab-runtime-update', duration: Infinity,
+			action: {
+				label: $i18n.t('Refresh'),
+				onClick: async () => {
+					await unregisterServiceWorkers();
+					location.href = destination;
+				}
+			}
+		});
+	};
+
+	// Keep resident drafts, Files and inline editors until the user chooses a new document.
+	let runtimeWireCompatible = true;
+	let runtimeVersionCheck = 0;
+	beforeNavigate(({ willUnload, to, cancel }) => {
+		if (!willUnload && to?.url && (!runtimeWireCompatible || updated.current)) {
+			if (!runtimeWireCompatible) cancel();
+			showRuntimeUpdate(to.url.href);
 		}
 	});
 
@@ -115,12 +131,26 @@
 			window.dispatchEvent(new Event('wangh:connection-error'));
 		});
 
-		_socket.on('connect', async () => {
+		_socket.on('connect', () => {
 			if (startupController.signal.aborted) return;
 			console.log('connected', _socket.id);
-			window.dispatchEvent(new Event('wangh:connection-restored'));
-			const res = await getVersion(localStorage.token);
-			if (startupController.signal.aborted) return;
+			const versionCheck = ++runtimeVersionCheck;
+			void recoverDshRuntimeConnection(
+				runtimeWireCompatible,
+				() => window.dispatchEvent(new Event('wangh:connection-restored')),
+				() => getVersion(localStorage.token)
+			).then((res) => {
+			if (startupController.signal.aborted || versionCheck !== runtimeVersionCheck) return;
+			const wasBlocked = !runtimeWireCompatible;
+			if (res !== null) {
+				if (typeof res.dsh_wire_version === 'string') {
+					runtimeWireCompatible = res.dsh_wire_version === DSH_WIRE_VERSION;
+				}
+				window.dispatchEvent(new CustomEvent('wangh:runtime-version', { detail: res }));
+				if (runtimeWireCompatible && wasBlocked) {
+					window.dispatchEvent(new Event('wangh:connection-restored'));
+				} else if (!runtimeWireCompatible) showRuntimeUpdate();
+			}
 
 			const deploymentId = res?.deployment_id ?? null;
 			const buildHash = res?.build_hash ?? null;
@@ -132,19 +162,9 @@
 					($WEBUI_DEPLOYMENT_ID !== null && deploymentId !== $WEBUI_DEPLOYMENT_ID) ||
 					(buildHash !== null && buildHash !== WEBUI_BUILD_HASH)
 				) {
-					await unregisterServiceWorkers();
-					location.href = location.href;
-					return;
+					showRuntimeUpdate();
 				}
 			}
-
-			// Send heartbeat every 30 seconds
-			heartbeatInterval = setInterval(() => {
-				if (_socket.connected) {
-					console.log('Sending heartbeat');
-					_socket.emit('heartbeat', {});
-				}
-			}, 30000);
 
 			if (deploymentId !== null) {
 				WEBUI_DEPLOYMENT_ID.set(deploymentId);
@@ -155,6 +175,15 @@
 			}
 
 			console.log('version', version);
+			});
+
+			// Send heartbeat every 30 seconds without waiting for release metadata.
+			heartbeatInterval = setInterval(() => {
+				if (_socket.connected) {
+					console.log('Sending heartbeat');
+					_socket.emit('heartbeat', {});
+				}
+			}, 30000);
 
 			if (localStorage.getItem('token')) {
 				// Emit user-join event with auth token

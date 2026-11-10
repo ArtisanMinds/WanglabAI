@@ -66,24 +66,23 @@ export class ConfigFormController<T> implements ConfigForm<T> {
    * namespace carries this form's writes (reads ride the mirror).
    * @param spec - namespace identity and optional narrowing decoder.
    * @param mirror - the shared describe mirror this form derives from.
-   * @param persistence - client-selected Host persistence; non-loopback pages may remain process-local.
    * @param schema - settings-owned schema operations.
    */
   constructor(
     private readonly ctx: Context,
     private readonly spec: ConfigFormSpec<T>,
     private readonly mirror: SettingsDescribeMirror,
-    private readonly persistence: 'host' | 'memory',
     private readonly schema: SettingsSchemaService,
+    private readonly persistence: 'host' | 'memory' = 'host',
   ) {
     this.store = createSnapshotStore<ConfigFormSnapshot<T>>({
       status: persistence === 'host' ? 'loading' : 'unavailable',
+      ...(persistence === 'memory' ? { mode: 'memory' as const } : {}),
       value: undefined,
       base: undefined,
       user: undefined,
       revision: undefined,
       writable: false,
-      mode: persistence,
     })
     if (persistence === 'host') {
       this.unsubscribe = mirror.subscribe(() => { this.derive() })
@@ -263,19 +262,18 @@ export class ConfigForms extends Service {
 
   /**
    * @param ctx - the providing plugin's context.
-   * @param config - the shared describe mirror every shared form derives from,
-   * the settings-owned schema operations, and the Host persistence the provider
-   * resolved from `remote.$host`.
+   * @param config - the shared describe mirror every shared form derives from
+   * and the settings-owned schema operations.
    */
   constructor(ctx: Context, config: {
     mirror: SettingsDescribeMirror
     schema: SettingsSchemaService
-    persistence: 'host' | 'memory'
+    persistence?: 'host' | 'memory'
   }) {
     super(ctx, 'configForms')
     this.mirror = config.mirror
     this.schema = config.schema
-    this.persistence = config.persistence
+    this.persistence = config.persistence ?? 'host'
     this.owner = ctx
     this.developerTools = new DeveloperToolsPreference(this.get(DEVELOPER_TOOLS_NAMESPACE))
     ctx.effect(() => async () => {
@@ -303,7 +301,7 @@ export class ConfigForms extends Service {
     const existing = this.forms.get(entryId)
     if (existing !== undefined) return existing as ConfigFormController<T>
     const form = new ConfigFormController<T>(
-      this.owner, { namespace: entryId }, this.mirror, this.persistence, this.schema,
+      this.owner, { namespace: entryId }, this.mirror, this.schema, this.persistence,
     )
     this.forms.set(entryId, form)
     const embedded = this.embeddedSections.get(entryId)

@@ -5,7 +5,14 @@ import type { InboxState } from '@deepseek-ai/dsh-agent/types'
 import type { GlobalStandardProps } from '@deepseek-ai/dsh-client-ui-slots'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
-import { useEffect } from 'react'
+import { useEffect, useMemo } from 'react'
+import { ChatFlow } from '../src/client/chat/ChatFlow.tsx'
+import { CHAT_FLOW_INJECT } from '../src/client/apply.ts'
+import { createUserContentFixture } from './user-content-component-fixture.tsx'
+import { renderReasoningSlot } from './reasoning-component-fixture.tsx'
+import type { UserContentInjected, ChatFlowHookContext, ChatFlowSlotProps, ChatFlowOwnerProps, UserContentInput } from '../src/client/contract/slots.ts'
+import { contextMenuHook, allowAllAccess } from '@deepseek-ai/dsh-client-test-runtime'
+import type { PropsRenderSlots, PropsRenderFactories } from '@deepseek-ai/dsh-client-ui-slots'
 import type {
   AssistantMessageNode, ChatNode, ChatNodeHookContext, ChatNodeOwnerProps, ChatSnapshot,
   ChatViewSlotProps, CommandNode, CompactionSummaryNode, ContextMessageNode, ConversationNode,
@@ -31,7 +38,7 @@ import { en as commonEn } from '@deepseek-ai/dsh-client-locale/src/locales/en.ts
 import { zh as commonZh } from '@deepseek-ai/dsh-client-locale/src/locales/zh.ts'
 import { PartialArguments } from '@deepseek-ai/dsh-util-values'
 import { createChatStore } from '../src/client/stores.ts'
-import { derivePresentationPolicy } from '../src/client/presentation-policy.ts'
+import { derivePresentationPolicy, type CollapseTiming, type FoldedReplies } from '../src/client/presentation-policy.ts'
 import { ChatView } from '../src/client/chat/ChatView.tsx'
 import { ChatNodeSeat } from '../src/client/chat/ChatNodeSeat.tsx'
 import { useTurnDataValue } from '../src/client/chat/use-turn-data.ts'
@@ -44,6 +51,7 @@ import {
   TurnMaxTokensNodeView, UnknownNodeView, UserMessageNodeView,
 } from '../src/client/chat/MessageItem.tsx'
 import { TurnTailNodeView } from '../src/client/chat/TurnTailNodeView.tsx'
+import { TurnUsageMetric } from '../src/client/chat/TurnUsageMetric.tsx'
 import { TurnProcessNodeView } from '../src/client/chat/TurnProcessNodeView.tsx'
 import { SystemPromptNodeView } from '../src/client/chat/SystemPromptRow.tsx'
 import { formatRunDuration as durationParts } from '../src/client/chat/message-chrome.ts'
@@ -255,6 +263,22 @@ function bindKeyedSnapshotSelector<Value>(
   }) as KeyedSnapshotSelectorHook<Value>
 }
 
+type HarnessStandardProps = ChatViewSlotProps & PropsRenderFactories & Pick<React.ComponentProps<typeof UserMessageNodeView>, 'renderSlotChain'>
+
+function HarnessChatFlow({ standard, owner, hookContext, renderSlot }: {
+  standard: HarnessStandardProps
+  owner: ChatFlowOwnerProps
+  hookContext: ChatFlowHookContext
+  renderSlot: ChatFlowSlotProps['renderSlot']
+}) {
+  const hooks = useMemo(() => ({
+    useGroupAction: CHAT_FLOW_INJECT.hooks.groupAction(standard, hookContext),
+    useGroupHeaderAction: CHAT_FLOW_INJECT.hooks.groupHeaderAction(standard, hookContext),
+  }), [standard, hookContext])
+  const { renderSlot: _rootRenderSlot, __renders: _rootRenders, ...shared } = standard
+  return <ChatFlow {...shared} {...owner} {...hooks} renderSlot={renderSlot} useConnectionState={selector => selector('connected')} />
+}
+
 function makeHarness(
   init: HarnessUpdate = {},
   sessionOverrides: Partial<TestSessionSnapshot> = {},
@@ -310,6 +334,7 @@ function makeHarness(
   // Rows and the harness must observe the same chat-store instance.
   const chat = createChatStore().create()
   const transcriptView = createSnapshotStore<TranscriptViewMode>('compact')
+  const foldedReplies = createSnapshotStore<FoldedReplies>('all')
   const performanceUsage = createSnapshotStore<'compact' | 'detailed'>('detailed')
   const t = makeTranslate(zh, commonZh)
   const toolOwners: Array<{
@@ -319,22 +344,30 @@ function makeHarness(
     openFile: ChatNodeOwnerProps['openFile']
     inspectCall: ChatNodeOwnerProps['inspectCall']
   }> = []
+  const renderUserContent = createUserContentFixture({ openFile, openSkill })
   const renderCommandSlot = ((_key: string, _owner: object, opts?: { fallback?: React.ReactNode }) =>
     opts?.fallback ?? null) as React.ComponentProps<typeof CommandNodeView>['renderSlot']
-  const renderTurnTailSlot = (() => null) as
+  const renderTurnTailSlot = ((key: string, owner: object) => key === 'conversation.chat.turnUsage'
+    ? <TurnUsageMetric {...props} {...owner as React.ComponentProps<typeof TurnUsageMetric>} /> : null) as
     React.ComponentProps<typeof TurnTailNodeView>['renderSlot']
+  let openAttachment: UserContentInjected['openAttachment']
+  let imageSlotOverride: PropsRenderSlots<'conversation.chat.user.images'>['renderSlot'] | undefined
   let nodeSlotOverride: React.ComponentProps<typeof ChatNodeSeat>['renderSlot'] | undefined
   const renderNodeSlot = ((key: string, owner: object, opts?: {
     fallback?: React.ReactNode
     hookContext?: unknown
   }) => {
+    if (key === 'conversation.chat.user.images' || key === 'conversation.chat.message.images') return imageSlotOverride?.(key as never, owner as never, opts as never) ?? null
+    if (key === 'conversation.chat.flow') return <HarnessChatFlow standard={props} owner={owner as ChatFlowOwnerProps}
+      hookContext={opts?.hookContext as ChatFlowHookContext} renderSlot={renderNodeSlot} />
+    if (key === 'conversation.chat.reasoning.body') return renderReasoningSlot(key, owner as never)
     if (nodeSlotOverride !== undefined) return nodeSlotOverride(key as never, owner as never, opts as never)
     if (key !== 'conversation.chat.node') return opts?.fallback ?? null
     const nodeOwner = owner as RoutedChatNodeOwner
-    const { turnData, disclosureReset } = opts?.hookContext as ChatNodeHookContext
+    const { turnData, disclosureReset, useGroupAction } = opts?.hookContext as ChatNodeHookContext
     const useTurnData: UseChatNodeTurnData = dataKey => useTurnDataValue(turnData, dataKey)
     const useDisclosure = bindDisclosure(disclosureReset)
-    const nodeProps = { ...props, ...nodeOwner, openAttachment: nodeOwner.openAttachment, useTurnData, useDisclosure, __renders: undefined }
+    const nodeProps = { ...props, renderSlot: renderNodeSlot, ...nodeOwner, openAttachment: nodeOwner.openAttachment, useTurnData, useDisclosure, useGroupAction, __renders: undefined }
     switch (nodeOwner.node.kind) {
       case 'user':
         return <UserMessageNodeView {...nodeProps} node={nodeOwner.node} />
@@ -403,12 +436,24 @@ function makeHarness(
       default:
         return opts?.fallback ?? null
     }
-  }) as React.ComponentProps<typeof ChatNodeSeat>['renderSlot']
-  const renderSlot = renderNodeSlot
+  }) as PropsRenderSlots<'conversation.chat.node' | 'conversation.chat.flow' | 'conversation.chat.reasoning.body' | 'conversation.chat.message.images' | 'conversation.chat.user.images'>['renderSlot']
+  const renderSlot = renderNodeSlot as unknown as ChatViewSlotProps['renderSlot']
   // SessionProvider seat arrives with the session-scope child declaration;
   // ChatView never invokes it (pass-through stub).
   const SessionProviderStub: ChatViewSlotProps['SessionProvider'] = ({ children }) => <>{children}</>
-  const props: ChatViewSlotProps = {
+  const props: HarnessStandardProps = {
+    ...allowAllAccess,
+    useContextMenu: contextMenuHook(),
+    fileDrag: { prepare: async () => ({ start: () => true, release: () => {} }), reportFailure: () => {} },
+    resolveFilePath: path => path,
+    renderSlotChain: (_key, _owner, opts) => opts?.fallback ?? null,
+    renderFactorySlot: (name, input) => {
+      if (name !== 'conversation.chat.user.content') throw new Error(`Unexpected Chat Factory: ${name}`)
+      return renderUserContent(input as UserContentInput, renderNodeSlot as never, props.t, openAttachment)
+    },
+    useChatNodeBottom: bindKeyedSnapshotSelector(key => chatSource.source.getSnapshot().nodes.bottomSource(key)),
+    useInteractionIds: bindSnapshotSelector(createSnapshotStore<readonly string[]>([])),
+    dispatchInteraction: () => null,
     usePanelInfo: selector => selector({ activePanelId: null }),
     sessionId: SID,
     useSession: bindSnapshotSelector(session.source),
@@ -433,6 +478,7 @@ function makeHarness(
     inputActions: {
       captureInsertion: () => ({ start: 0, end: 0, draftRev: 0 }),
       insertText: () => false,
+      insertQuote: () => false,
       setDraft: () => {},
       persistDraft: () => {},
       addAttachments: () => true,
@@ -442,9 +488,10 @@ function makeHarness(
     },
     useStore: bindSnapshotSelector(chat),
     actions: chat.actions,
-    usePresentation: bindSnapshotSelector(derivePresentationPolicy(transcriptView)),
+    usePresentation: bindSnapshotSelector(derivePresentationPolicy(transcriptView, createSnapshotStore<CollapseTiming>('completion'), foldedReplies)),
     useCodePreferences: selector => selector({ wrapCodeBlocks: false, renderCodeBlocks: false, collapseCodeBlocks: false }),
     setCodeWrap: vi.fn(),
+    setCodeRender: vi.fn(),
     renderSlot,
     SessionProvider: SessionProviderStub,
     inspectCall: (callId: string) => { openView('trajectory', callId) },
@@ -452,7 +499,6 @@ function makeHarness(
     openView,
     completeViewRequest: () => {},
     openFile,
-    openSkill,
     openExternalLink: vi.fn(),
     loadOlder,
     loadThrough,
@@ -492,6 +538,9 @@ function makeHarness(
       conversation.set({ ...conversation.getSnapshot() })
     },
     setTranscriptView: (mode: TranscriptViewMode) => { transcriptView.set(mode) },
+    setFoldedReplies: (replies: FoldedReplies) => { foldedReplies.set(replies) },
+    setAttachmentOpener: (opener: UserContentInjected['openAttachment']) => { openAttachment = opener },
+    setImageRenderer: (renderer: NonNullable<typeof imageSlotOverride>) => { imageSlotOverride = renderer },
     setNodeRenderer: (renderer: React.ComponentProps<typeof ChatNodeSeat>['renderSlot']) => {
       nodeSlotOverride = renderer
     },
@@ -505,7 +554,7 @@ it('opens sent attachments through the routed chat seat and keeps the current ho
   } } satisfies UserMessageNode['content'][number]
   const h = makeHarness({ nodes: [{ ...user(1, 'Read this'), content: [file] }] })
   const openAttachment = vi.fn()
-  h.props.openAttachment = openAttachment
+  h.setAttachmentOpener(openAttachment)
   const view = render(<h.ChatView {...h.props} />)
   const card = screen.getByRole('button', { name: /retained-note.txt/ })
   expect((card as HTMLButtonElement).disabled).toBe(false)
@@ -513,7 +562,9 @@ it('opens sent attachments through the routed chat seat and keeps the current ho
   expect(openAttachment).toHaveBeenCalledExactlyOnceWith(file.attachment)
 
   const nextOpenAttachment = vi.fn()
-  view.rerender(<h.ChatView {...h.props} openAttachment={nextOpenAttachment} />)
+  h.setAttachmentOpener(nextOpenAttachment)
+  act(() => { h.setChat({ nodes: [{ ...user(1, 'Read this again'), content: [file] }] }) })
+  view.rerender(<h.ChatView {...h.props} />)
   fireEvent.click(screen.getByRole('button', { name: /retained-note.txt/ }))
   expect(nextOpenAttachment).toHaveBeenCalledExactlyOnceWith(file.attachment)
   expect(openAttachment).toHaveBeenCalledTimes(1)
@@ -1657,7 +1708,7 @@ describe('ChatView', () => {
     expect(turnProcessControl(view.container)).toBeNull()
     expect(runningContent(view.container)?.textContent).toMatch(/^正在回复，用时 \d+秒 ···$/)
     expect(view.getByRole('status').compareDocumentPosition(view.getByText('interrupt now'))
-      & Node.DOCUMENT_POSITION_PRECEDING).not.toBe(0)
+      & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0)
 
     act(() => {
       h.setSession({ testInbox: { 'next-turn': [queued], 'next-step': [] } })
@@ -2033,9 +2084,8 @@ describe('ChatView', () => {
         }],
       },
     )
-    const baseRenderSlot = h.props.renderSlot
     const renderSlot = ((key: string, owner: object, opts?: { fallback?: React.ReactNode }) => {
-      if (key !== 'conversation.message.images') return baseRenderSlot(key as never, owner as never, opts as never)
+      if (key !== 'conversation.chat.user.images') return opts?.fallback ?? null
       const { images, compact } = owner as { images: readonly unknown[]; compact?: boolean }
       return (
         <div
@@ -2046,7 +2096,8 @@ describe('ChatView', () => {
         />
       )
     }) as ChatViewSlotProps['renderSlot']
-    const view = render(<h.ChatView {...{ ...h.props, renderSlot }} />)
+    h.setImageRenderer(renderSlot as never)
+    const view = render(<h.ChatView {...h.props} />)
     const images = view.getAllByTestId('echo-image')
     expect(images).toHaveLength(2)
     expect(images.every(image => image.getAttribute('data-count') === '1')).toBe(true)
@@ -2077,9 +2128,8 @@ describe('ChatView', () => {
         }],
       },
     )
-    const baseRenderSlot = h.props.renderSlot
     const renderSlot = ((key: string, owner: object, opts?: { fallback?: React.ReactNode }) => {
-      if (key !== 'conversation.message.images') return baseRenderSlot(key as never, owner as never, opts as never)
+      if (key !== 'conversation.chat.user.images') return opts?.fallback ?? null
       const { images, compact } = owner as {
         images: ReadonlyArray<{ preview?: { name?: string } }>
         compact?: boolean
@@ -2091,7 +2141,8 @@ describe('ChatView', () => {
         />
       )
     }) as ChatViewSlotProps['renderSlot']
-    const view = render(<h.ChatView {...{ ...h.props, renderSlot }} />)
+    h.setImageRenderer(renderSlot as never)
+    const view = render(<h.ChatView {...h.props} />)
     const first = view.getByTestId('images-first.png')
     const file = view.getByTitle('notes.txt')
     const last = view.getByTestId('images-last.png')
@@ -2246,6 +2297,7 @@ describe('ChatView', () => {
       turnTimings: new Map([[1, { startTime: 1_000, endTime: 5_000 }]]),
       turnEnds: new Map([[1, 6]]),
     })
+    h.setFoldedReplies('final')
     const view = render(<h.ChatView {...h.props} />)
     const toggle = view.getByRole('button', { name: '已完成，用时 4秒' })
     expect(toggle.getAttribute('aria-expanded')).toBe('false')
@@ -2410,7 +2462,7 @@ describe('ChatView', () => {
     const answer = view.container.querySelector<HTMLElement>('[data-chat-flow-kind="assistant-step"]:not([hidden])')
 
     expect(view.getByText('also mention safety')).toBeTruthy()
-    expect(answer?.hasAttribute('data-turn-process-answer')).toBe(false)
+    expect(answer?.hasAttribute('hidden')).toBe(false)
   })
 
   it.each(['compact', 'standard', 'detailed'] as const)(
@@ -2488,9 +2540,9 @@ describe('ChatView', () => {
     const answer = view.container.querySelector<HTMLElement>('[data-chat-flow-kind="assistant-step"]:not([hidden])')
 
     expect(view.getByText('also mention safety')).toBeTruthy()
-    expect(answer?.hasAttribute('data-turn-process-answer')).toBe(true)
+    expect(answer?.hasAttribute('hidden')).toBe(false)
     fireEvent.click(turnProcessControl(view.container)!)
-    expect(answer?.hasAttribute('data-turn-process-answer')).toBe(false)
+    expect(answer?.hasAttribute('hidden')).toBe(false)
   })
 
   it('stops the running indicator at the durable Turn end before the Host idle relay', () => {
@@ -2559,6 +2611,7 @@ describe('ChatView', () => {
       running: true,
       turnTimings: new Map([[1, { startTime: 0 }]]),
     })
+    h.setFoldedReplies('final')
     const view = render(<h.ChatView {...h.props} />)
     expect(turnProcessControl(view.container)).toBeNull()
     expect(runningContent(view.container)?.textContent).toMatch(/^正在回复，用时 \d+秒 ···$/)
@@ -2593,6 +2646,7 @@ describe('ChatView', () => {
       turnEnds: new Map([[1, 5]]),
       turnTimings: new Map([[1, { startTime: 0, endTime: 5_000 }]]),
     })
+    h.setFoldedReplies('final')
     const view = render(<h.ChatView {...h.props} />)
     const processRow = view.getByText('inspect').closest('[data-chat-flow-kind="assistant-step"]') as HTMLElement
 
@@ -2670,6 +2724,7 @@ describe('ChatView', () => {
       nodes: [user(1, 'question'), first], running: true,
       turnTimings: new Map([[1, { startTime: 0 }]]),
     })
+    h.setFoldedReplies('final')
     const view = render(<h.ChatView {...h.props} />)
     const scroller = view.container.querySelector('[data-chat-flow]')!.parentElement as HTMLDivElement
     Object.defineProperty(scroller, 'scrollHeight', { value: 1_000, writable: true })
@@ -2762,6 +2817,7 @@ describe('ChatView', () => {
       turnEnds: new Map([[1, 5]]),
       hasMore: true,
     })
+    h.setFoldedReplies('final')
     const view = render(<h.ChatView {...h.props} />)
     const row = view.container.querySelector<HTMLElement>('[data-chat-node-key="fixture:assistant:3"]')!
     const toggle = turnProcessControl(view.container)!
@@ -2902,6 +2958,7 @@ describe('ChatView', () => {
       nodes: [user(9, 'visible question'), assistant(10, 'visible answer', 2)],
       hasMore: true,
     })
+    h.setFoldedReplies('final')
     const view = render(<h.ChatView {...h.props} />)
     expect(turnProcessControl(view.container)).toBeNull()
 
@@ -2959,6 +3016,7 @@ describe('ChatView', () => {
       timeline: source.timeline,
     })
     const h = makeHarness({ chat: partial, hasMore: true })
+    h.setFoldedReplies('final')
     const view = render(<h.ChatView {...h.props} />)
     const toggle = turnProcessControl(view.container)!
     const processRow = view.getByText('working').closest('[data-chat-flow-kind="assistant-step"]')!
@@ -3007,7 +3065,8 @@ describe('ChatView', () => {
         turnEnds: new Map([[1, 5]]),
         turnTimings: new Map([[1, { startTime: 0, endTime: 5_000 }]]),
       })
-      const view = render(<h.ChatView {...h.props} />, { container: host })
+      h.setFoldedReplies('final')
+    const view = render(<h.ChatView {...h.props} />, { container: host })
       fireEvent.click(turnProcessControl(view.container)!)
       expect(turnProcessControl(view.container)?.getAttribute('aria-expanded')).toBe('true')
 
@@ -3354,12 +3413,12 @@ describe('ChatView', () => {
       nodes: [user(1, 'q'), assistant(4, 'later')],
       runningCalls: [runningCall('r1')],
     }, { running: true })
-    h.props.renderSlot = ((key: string, owner: object, opts?: { fallback?: React.ReactNode }) => {
+    h.setNodeRenderer(((key: string, owner: object, opts?: { fallback?: React.ReactNode }) => {
       const routed = owner as RoutedChatNodeOwner
       return key === 'conversation.chat.node' && routed.node.kind === 'tool-call'
         ? <StatefulToolNode node={routed.node} />
         : opts?.fallback ?? null
-    }) as React.ComponentProps<typeof ChatNodeSeat>['renderSlot']
+    }) as React.ComponentProps<typeof ChatNodeSeat>['renderSlot'])
     const view = render(<h.ChatView {...h.props} />)
     const tool = view.getByTestId('stateful-tool')
     const row = view.container.querySelector('[data-chat-flow-key="fixture:tool:r1"]')
@@ -4282,12 +4341,14 @@ describe('ChatView', () => {
     expect(failedView.container.querySelector('[data-state="error"]')).not.toBeNull()
   })
 
-  it('appends the running status at the transcript bottom only while the Session runs', () => {
+  it('keeps the running status at the transcript tail and holds its seat until the durable Turn closes', () => {
     const h = makeHarness({ nodes: [user(1, 'do the thing'), assistant(2, 'working')] }, { running: true })
     const view = render(<h.ChatView {...h.props} />)
     const column = view.container.querySelector('[data-chat-flow]')!
     const status = column.querySelector('[data-chat-running]')
-    expect(column.lastElementChild).toBe(status)
+    const transcriptChildren = [...status!.parentElement!.children].filter(child => !child.hasAttribute('data-text-interaction-surface'))
+    expect(transcriptChildren.at(-1)).toBe(status)
+    expect(status?.nextElementSibling?.hasAttribute('data-text-interaction-surface')).toBe(true)
     expect(within(status as HTMLElement).getByRole('status').textContent).toBe('正在回复')
     expect(status?.lastElementChild?.textContent).toBe('正在回复')
     const icon = status?.querySelector('svg')?.parentElement
@@ -4295,6 +4356,11 @@ describe('ChatView', () => {
     expect(icon?.getAttribute('style')).toBeNull()
     expect(status?.querySelector('animate')).toBeNull()
     act(() => { h.setSession({ running: false }) })
+    expect(column.querySelector('[data-chat-running]')).toBe(status)
+    expect(status?.getAttribute('data-holding')).toBe('')
+    expect(status?.getAttribute('aria-hidden')).toBe('true')
+    expect(view.queryByRole('status')).toBeNull()
+    act(() => { h.setChat({ turnEnds: new Map([[1, 3]]) }) })
     expect(column.querySelector('[data-chat-running]')).toBeNull()
   })
 })

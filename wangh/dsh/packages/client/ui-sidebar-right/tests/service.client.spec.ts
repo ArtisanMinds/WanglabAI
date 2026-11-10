@@ -245,7 +245,7 @@ describe('SidebarRightController — opening', () => {
     expect(Object.values(layout().tabs).map(tab => tab.title)).not.toContain('c.txt')
   })
 
-  it('still closes the replaced tab when the address is already open elsewhere', () => {
+  it('reveals an already open address and keeps the named replacement tab', () => {
     const { controller, publish, layout, tabOf, titles } = harness()
     publish()
     controller.openResource('dsh-resource://file/session/s-test/a.txt')
@@ -254,7 +254,7 @@ describe('SidebarRightController — opening', () => {
     publish()
     const spare = tabOf('b.txt')
     controller.openResource('dsh-resource://file/session/s-test/a.txt', { replaceTab: spare })
-    expect(layout().tabs[spare]).toBeUndefined()
+    expect(layout().tabs[spare]?.title).toBe('b.txt')
     expect(titles().filter(title => title === 'a.txt')).toHaveLength(1)
     expect(getPane(layout(), layout().activePaneId).activeTabId).toBe(tabOf('a.txt'))
   })
@@ -409,7 +409,7 @@ describe('SidebarRightController — the two opens', () => {
     expect(entries()).toBe(before)
   })
 
-  it('replaceTab opens in the named tab\'s place and closes it, as one entry', () => {
+  it('reveals an existing page and keeps the named replacement tab, as one entry', () => {
     const { controller, instance, publish, layout, tabOf, entries, expand } = harness()
     instance.actions.open(SESSION)
     expand()
@@ -418,7 +418,8 @@ describe('SidebarRightController — the two opens', () => {
     publish()
     const before = entries()
     controller.openTab('guide', { replaceTab: tabOf('a.txt') })
-    expect(Object.values(layout().tabs).map(tab => tab.title)).toEqual(['seed'])
+    expect(Object.values(layout().tabs).map(tab => tab.title)).toEqual(['seed', 'a.txt'])
+    expect(controller.active()?.kind).toBe('guide')
     expect(entries()).toBe(before + 1)
   })
 })

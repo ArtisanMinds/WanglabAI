@@ -65,9 +65,9 @@ export function imageToolContent(value: unknown): ContentBlock[] {
 
 /** Whether the calling route declares image input; an unresolved route receives Markdown only. */
 async function routeReadsImages(ctx: Context, exec: ToolRunContext): Promise<boolean> {
-  const routed = exec.agent?.session.requestHeader()?.config
-  const provider = routed?.provider ?? exec.agent?.options.provider
-  const model = routed?.model ?? exec.agent?.options.model
+  const selection = exec.agent?.model.current()
+  const provider = selection?.provider
+  const model = selection?.model
   const llm = ctx.get('llm')
   if (provider === undefined || model === undefined || llm === undefined) return false
   let info: Awaited<ReturnType<typeof llm.resolveModelInfo>>

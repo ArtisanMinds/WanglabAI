@@ -57,16 +57,8 @@ async def get_all_base_models(
 async def get_all_models(request, refresh: bool = False, user: UserModel = None):
     connection_key = model_connection_cache_key(request)
     refresh = refresh or getattr(request.app.state, "MODEL_CONNECTION_CACHE_KEY", None) != connection_key
-    if (
-        request.app.state.MODELS
-        and request.app.state.BASE_MODELS
-        and (request.app.state.config.ENABLE_BASE_MODELS_CACHE and not refresh)
-    ):
-        base_models = request.app.state.BASE_MODELS
-    else:
-        base_models = await get_all_base_models(request, user=user, refresh=refresh)
-        request.app.state.BASE_MODELS = base_models
-        request.app.state.MODEL_CONNECTION_CACHE_KEY = connection_key
+    base_models = await get_all_base_models(request, user=user, refresh=refresh)
+    request.app.state.MODEL_CONNECTION_CACHE_KEY = connection_key
 
     # deep copy the base models to avoid modifying the original list
     models = [model.copy() for model in base_models]

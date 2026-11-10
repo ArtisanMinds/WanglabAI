@@ -11,7 +11,7 @@ import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
-import { stubConfigForm } from '@deepseek-ai/dsh-client-test-runtime'
+import { stubConfigForm, TestRemote } from '@deepseek-ai/dsh-client-test-runtime'
 import { afterEach, describe, expect, it } from 'vitest'
 import { UiConversation } from '@deepseek-ai/dsh-client-ui-conversation/client'
 import { SlotRegistry } from '@deepseek-ai/dsh-client-ui-renderer/client'
@@ -25,7 +25,7 @@ function readBundle(): string | undefined {
   try {
     // import.meta.url is http-scheme in the jsdom pool; vitest runs from the
     // repo root, so resolve the artifact repo-relatively instead.
-    return readFileSync(resolve('packages/client/ui-trajectory/lib/client.js'), 'utf8')
+    return readFileSync(resolve(process.env.DSH_TRAJECTORY_BUNDLE_DIR ?? 'packages/client/ui-trajectory/lib', 'client.js'), 'utf8')
   } catch {
     return undefined
   }
@@ -67,7 +67,7 @@ describe('tsdown client artifact', () => {
     expect(handoff.id).toBe(PLUGIN_ID)
     expect(exports.apply).toBeTypeOf('function')
     expect(exports.inject).toEqual([
-      'slots', 'sessions', 'uiSession', 'uiConversation', 'locale',
+      'slots', 'sessions', 'uiSession', 'uiConversation', 'locale', 'remote', 'remote.toolResults',
     ])
   })
 
@@ -90,7 +90,9 @@ describe('tsdown client artifact', () => {
     const uiConversation = new UiConversation(ctx, sessions as never)
     const { events, views } = uiConversation
     ctx.provide('connection', { api: { settings: {} }, isLoopback: false } as never)
-    ctx.provide('remote', { $on: () => () => {} } as never)
+    new TestRemote(ctx, { toolResults: {
+      watch: () => { throw new Error('This registration fixture does not open live tool results') },
+    } })
     ctx.provide('configForms', { embeddedPreferences: createEmbeddedPreferences(), developerTools: { enabled: createSnapshotStore(true) }, get: () => stubConfigForm().scope } as never)
     const locale = await import('@deepseek-ai/dsh-client-locale/client')
     await ctx.plugin({ inject: [...locale.inject], apply: locale.apply }).await()

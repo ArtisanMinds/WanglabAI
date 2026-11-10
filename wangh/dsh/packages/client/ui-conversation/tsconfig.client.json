@@ -107,6 +107,10 @@
     },
     {
       "path": "../connection/tsconfig.client.json"
+
+    },
+    {
+      "path": "../ui-context-menu"
     }
   ],
   "exclude": [

@@ -1,4 +1,5 @@
 /** Lazy journal projection for the open file-changes view. */
+import type {} from '@deepseek-ai/dsh-tool-executor-ptc/types'
 import type { SessionEventLikeEntry, SessionEventSource } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { WorkspaceEdit } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { ObservableSnapshot } from '@deepseek-ai/dsh-client-store'

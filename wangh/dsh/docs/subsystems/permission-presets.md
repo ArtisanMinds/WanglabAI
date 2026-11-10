@@ -27,6 +27,8 @@ interface PresetSpec {
 ```ts type-equiv
 /** The {@link PermissionPresetService} config: preset table and composition default. */
 interface Config {
+  /** Maximum wait in milliseconds for a Session's execution resources to stop. */
+  cleanupTimeoutMs?: number
   /**
    * The preset table: name → knob bundle. Defaults to `workspace-write`
    * (workspace-write + ask) and `danger-full-access` (danger-full-access +
@@ -138,9 +140,19 @@ optionOf(name: string): PresetOption
  * @param name - the preset to switch to; unknown names throw.
  */
 set(session: Session, name: string): void
+
+/**
+ * Switch one idle conversation after its execution resources have stopped.
+ * @param agent - exact live owner of the conversation.
+ * @param name - requested permission preset.
+ * @param confirmed - user consent to stop this conversation's remaining work.
+ * @param signal - request cancellation; cleanup already started still settles.
+ * @returns false when stopping live resources needs confirmation.
+ */
+async change(agent: Agent, name: string, confirmed: boolean = false, signal?: AbortSignal): Promise<boolean>
 ```
 
-Types: [Session](session.md)
+Types: [Agent](core.md) · [Session](session.md)
 
 Source: [`packages/interaction/permission-presets/src/index.ts`](../../packages/interaction/permission-presets/src/index.ts)
 

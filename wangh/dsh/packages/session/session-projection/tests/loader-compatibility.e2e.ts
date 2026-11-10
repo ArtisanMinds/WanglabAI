@@ -3,8 +3,7 @@ import { fileURLToPath } from 'node:url'
 import { expect, it } from 'vitest'
 import { LOADER_SMOKE_TEST_TIMEOUT_MS, runLoaderSmoke } from '@deepseek-ai/dsh-loader-smoke'
 
-// Wanglab: keyed stateOf() stays silent (see src/index.ts stateOf).
-it('loads a legacy projection plugin and reads Session state without a keyed-read warning', async () => {
+it('loads a legacy projection plugin, reads Session state, and warns once for its deprecated keyed read', async () => {
   const driver = fileURLToPath(new URL('./fixtures/driver.ts', import.meta.url))
   const { stdout } = await runLoaderSmoke({
     label: 'legacy projection registration',
@@ -19,6 +18,6 @@ it('loads a legacy projection plugin and reads Session state without a keyed-rea
     second: 2,
     values: { 'fixture/legacy-projection': 2 },
     released: null,
-    warnings: [],
+    warnings: ['sessionProjections.stateOf(session, "fixture/legacy-projection") is deprecated; read handle.stateOf(session) from an awaited registration, or use the owning domain service'],
   }))
 }, LOADER_SMOKE_TEST_TIMEOUT_MS)

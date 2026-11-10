@@ -35,6 +35,8 @@ export interface MeterSurfaceNode {
   readonly images: readonly ImageBlock[]
   /** Durable file occurrences in message order; empty for file-free nodes. */
   readonly files: readonly FileAttachmentRef[]
+  /** Native checkpoint message retained only in the rebuildable price cache. */
+  readonly nativeContext?: Message
 }
 
 /** One validated surface transition that has not mutated the priced surface yet. */
@@ -88,6 +90,7 @@ export function analyzeNode(seq: SessionSeq, message: Message | null): MeterSurf
   return {
     seq,
     heuristicTokens,
+    ...message.content.some(block => block.type === 'native-context') ? { nativeContext: message } : {},
     imageStructuralTokens: structural.imageTokens,
     fileStructuralTokens: structural.fileTokens,
     images,

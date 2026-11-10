@@ -11,8 +11,6 @@ English | [中文](README.zh.md)
 
 `dsh-session-format-v1-to-v2` converts a released-v1 Session into the released-v2 event model through one stateful event stage. It consumes top-level `assistant/chunk` events, embeds their exact timed stream in the matching `assistant/message`, and records an `assistant/attempt` when a failed, retried, cancelled, or stream-error attempt reached settlement without a surface message. The edge densely remaps surviving events and every declared same-Session sequence reference, while the v2 codec stores one event per row and derives the inherited cut from a tagged `session/end-seed` marker.
 
-WangH image responses can have standalone usage chunks followed by a message without stream references. The migration retains those usage-only chunks in a log-only attempt and preserves the separate response with an empty stream; missing references to content-bearing chunks still refuse migration.
-
 ## Table of Contents
 
 - [Use this package](#use-this-package)
@@ -32,6 +30,8 @@ WangH image responses can have standalone usage chunks followed by a message wit
 Persistence obtains this edge through `dsh-session-format-catalog`; feature compositions do not mount it. Import it directly only when assembling or testing the static released-format catalog or inspecting the exact v1-to-v2 transformation.
 
 ### Entry point
+
+WangH image responses can have standalone usage chunks followed by a message without stream references. The migration retains those usage-only chunks in a log-only attempt and preserves the separate response with an empty stream; missing references to content-bearing chunks still refuse migration.
 
 ```text
 const decoder = releasedV1SessionFormatCodec.createDecoder(physicalHeader, 'strict')

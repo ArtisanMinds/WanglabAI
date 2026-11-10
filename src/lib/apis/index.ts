@@ -1,4 +1,4 @@
-import { WEBUI_BASE_URL } from '$lib/constants';
+import { WEBUI_BASE_URL, WEBUI_BUILD_HASH } from '$lib/constants';
 import { toast } from 'svelte-sonner';
 
 type UnknownError = {
@@ -286,6 +286,7 @@ export const getVersion = async (token: string) => {
 		signal: AbortSignal.timeout(5000),
 		headers: {
 			'Content-Type': 'application/json',
+			'X-Wanglab-Client-Build': WEBUI_BUILD_HASH,
 			Authorization: `Bearer ${token}`
 		}
 	})

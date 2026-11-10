@@ -44,11 +44,13 @@
   cursor: pointer;
   font: var(--dsw-font-xxs-12);
 }
-
+@media (hover: hover) {
 .toggle:hover {
   color: var(--dsw-alias-label-primary);
   background: var(--dsw-alias-interactive-bg-hover);
 }
+}
+
 
 .toggle[aria-pressed='true'] {
   color: var(--dsw-alias-label-primary);
@@ -91,12 +93,17 @@
 .control[hidden] {
   display: none;
 }
-
-.control:hover:not(:disabled),
 .control[aria-checked='true'],
 .control[aria-pressed='true'] {
   color: var(--dsw-alias-label-primary);
 }
+
+@media (hover: hover) {
+.control:hover:not(:disabled) {
+  color: var(--dsw-alias-label-primary);
+}
+}
+
 
 .control:focus-visible {
   outline: 1px solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
@@ -153,11 +160,13 @@
   cursor: pointer;
   font: var(--dsw-font-xxs-12);
 }
-
+@media (hover: hover) {
 .action:hover {
   color: var(--dsw-alias-label-primary);
   background: var(--dsw-alias-interactive-bg-hover);
 }
+}
+
 
 .action:focus-visible {
   outline: 1px solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
@@ -183,10 +192,12 @@
   color: var(--dsw-alias-label-caption);
   background: var(--dsw-alias-bg-layer-2);
 }
-
+@media (hover: hover) {
 .search:hover {
   border-color: var(--dsw-alias-label-caption);
 }
+}
+
 
 .search:focus-within {
   border-color: var(--dsw-alias-state-business-primary);

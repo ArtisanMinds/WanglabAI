@@ -155,8 +155,10 @@ describe('ConversationController', () => {
     await b.runtime.dispose()
   })
 
-  it('releases an unsettled send preview during structural Session teardown', async () => {
+  it.each(['accepts', 'rejects'] as const)('releases an unsettled send preview during structural Session teardown when the prompt later %s', async settlement => {
     const b = await bench()
+    const pending = Promise.withResolvers<Awaited<ReturnType<typeof b.prompt>>>()
+    b.prompt.mockReturnValueOnce(pending.promise)
     const created = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:detached')
     const revoked = vi.spyOn(URL, 'revokeObjectURL').mockReturnValue(undefined)
     try {
@@ -164,10 +166,24 @@ describe('ConversationController', () => {
         new File([Uint8Array.of(1)], 'detached.png', { type: 'image/png' }),
       ])
       if (attachment === undefined) throw new Error('draft attachment missing')
+      b.shell.setDraft('detached pending draft')
       b.shell.addAttachments([attachment.id])
       b.shell.submit()
-      expect(b.shell.snapshot.attachmentIds).toEqual([])
+      expect(b.shell.snapshot.phase).toBe('sending')
+      expect(b.shell.snapshot.attachmentIds).toEqual([attachment.id])
+      await vi.waitFor(() => { expect(b.prompt).toHaveBeenCalledOnce() })
+      const retain = vi.spyOn(b.runtime.sessions, 'retain')
       await b.runtime.sessions.disposeScopes()
+      expect(b.shell.snapshot.phase).toBe('plain')
+      const disposed = b.shell.snapshot
+      if (settlement === 'accepts') pending.resolve({ ok: true, value: { accepted: true } })
+      else pending.reject(new Error('late prompt failure'))
+      await b.runtime.flush()
+      expect(b.runtime.sessions.binding('s1')).toBeUndefined()
+      expect(retain).not.toHaveBeenCalled()
+      expect(b.shell.snapshot).toBe(disposed)
+      expect(b.shell.notices.getSnapshot()).toBeNull()
+      retain.mockRestore()
       expect(b.root.resolveDraftAttachments([attachment.id])).toEqual([])
       expect(revoked).toHaveBeenCalledWith('blob:detached')
     } finally {
@@ -398,7 +414,7 @@ describe('ConversationController', () => {
     await b.runtime.sessions.add({ id: 's2', session: target })
     using _target = b.runtime.sessions.retain('s2' as SessionId)
     await _target.ready
-    b.root.rebindDraftFiles(b.runtime.sessions.binding('s2')!.session.sessionId, [attachment.id])
+    b.root.rebindDraftFiles(b.runtime.sessions.binding('s2')!.session.sessionId, [attachment.id], true)
 
     expect(sourceSignal?.aborted).toBe(true)
     await vi.waitFor(() => {
@@ -930,7 +946,7 @@ it('captures run mode and queue intent at submission before later projection cha
     b.shell.setDraft('private prompt')
     b.shell.submit('queue', 'click')
     expect(track).toHaveBeenCalledExactlyOnceWith('send_button_click', {
-      session_id: 's1', model_name: 'fixture/model', thinking_effort: 'high', run_mode: 'plan', msg_type: 'queue',
+      session_id: 's1', model_name: 'fixture/model', thinking_effort: 'high', run_mode: 'plan', msg_type: 'queue', is_new_session: false,
     }, expect.any(Number))
     await b.runtime.sessions.setProjection('s1', 'plan', { active: false, pending: false })
     expect(track).toHaveBeenCalledTimes(1)
@@ -949,6 +965,6 @@ it.each([
     await b.runtime.sessions.updateSessionSnapshot('s1', (state) => { state.running = running; state.blank = true })
     b.shell.setDraft('message')
     b.shell.submit(mode, 'enter')
-    expect(track).toHaveBeenCalledExactlyOnceWith('send_button_click', { run_mode: 'default', msg_type: expected }, expect.any(Number))
+    expect(track).toHaveBeenCalledExactlyOnceWith('send_button_click', { run_mode: 'default', msg_type: expected, is_new_session: true }, expect.any(Number))
   } finally { await b.runtime.dispose() }
 })

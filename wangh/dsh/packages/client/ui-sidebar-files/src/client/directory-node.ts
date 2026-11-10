@@ -99,6 +99,7 @@ export class DirectoryNode {
 
   /** Queue a reread, coalescing with active work. @returns completion of the active read and its coalesced rereads. */
   refresh(): Promise<void> {
+    if (this.signal.aborted) return Promise.resolve()
     this.dirty = true
     this.reading ??= this.read()
     return this.reading

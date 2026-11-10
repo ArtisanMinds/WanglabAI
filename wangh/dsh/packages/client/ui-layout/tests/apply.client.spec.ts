@@ -102,7 +102,7 @@ describe('ui-layout client apply', () => {
     const fiber = ctx.plugin({ inject: [...inject], apply })
     await fiber.await()
     const entry = slots.entries('root')[0]!
-    expect(entry.inject?.()).toEqual({ embedded: false })
+    expect(entry.inject?.()).toMatchObject({ embedded: false, hooks: { foldedLandscape: { getSnapshot: expect.any(Function), subscribe: expect.any(Function) } } })
     const handle = entry.store as ReturnType<typeof createLayoutStore>
     const instance = handle.create()
     expect(handle.create()).toBe(instance)

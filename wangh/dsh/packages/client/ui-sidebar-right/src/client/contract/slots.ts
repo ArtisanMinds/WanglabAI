@@ -89,6 +89,8 @@ declare module '@deepseek-ai/dsh-client-ui-slots' {
       hookContext: UseSidebarRightTabInfo
       inject: { hooks: { tabInfo: SlotHookFactory<'sidebar.right.tab.guide', UseSidebarRightTabInfo> } }
     }
+    /** Rows of the guide's More menu; the guide shows More only while this list has registrations. */
+    'sidebar.right.tab.guide.actions': { kind: 'list'; scope: 'root'; owner: SidebarRightGuideActionsOwnerProps }
     /** One provider's guide card, with the standard card as the owner's fallback. */
     'sidebar.right.tab.guide.entry': {
       kind: 'keyed'
@@ -120,6 +122,13 @@ export interface SidebarRightTabNavigation {
   readonly revision: number
 }
 
+/**
+ * The host a resource open settles in: `'sidebar'` is the default docked pane
+ * and expands the column; `'float'` is a floating panel and leaves the column
+ * as it is.
+ */
+export type SidebarRightDestination = 'sidebar' | 'float'
+
 /** Where an open from a tab lands. Without any of these it lands in the pane holding the tab at call time. */
 export interface SidebarRightTabPlacement {
   /** Land a new tab in this pane instead. */
@@ -128,7 +137,14 @@ export interface SidebarRightTabPlacement {
   readonly preferNewPane?: boolean
   /** Resource tabs reveal existing content by default; `false` permits duplicates. Pages always deduplicate within the target pane. */
   readonly revealIfOpened?: boolean
-  /** `true` opens in this tab's place — its pane and strip slot — and closes this tab in the same step. */
+  /**
+   * `true` lands new content in this tab's place and closes this tab: a docked
+   * tab lends its pane and strip slot; a floating tab is replaced in its panel,
+   * and the new tab keeps the panel's pane id, rectangle, and stacking order,
+   * takes focus, and leaves the column as it is. Content already open is
+   * revealed as any open reveals it, and this tab stays open. Where new
+   * content lands, it takes precedence over `paneId` and `preferNewPane`.
+   */
   readonly replaceTab?: boolean
 }
 
@@ -147,11 +163,16 @@ export interface SidebarRightTabActions {
    */
   bindCommands(commands: SidebarRightTabCommands): () => void
   /**
-   * Open a resource from this tab; see `ISidebarRight.openResource`.
+   * Open a resource from this tab; see `ISidebarRight.openResource`. With
+   * `destination`, the open ignores this tab's pane and every placement field,
+   * and never closes this tab.
    * @param address - a `dsh-resource://` address.
-   * @param options - placement and the resource's navigation parameters.
+   * @param options - placement, an explicit host, and the resource's navigation parameters.
    */
-  openResource(address: string, options?: SidebarRightTabPlacement & { readonly params?: SidebarRightResourceParams }): void
+  openResource(address: string, options?: SidebarRightTabPlacement & {
+    readonly params?: SidebarRightResourceParams
+    readonly destination?: SidebarRightDestination
+  }): void
   /**
    * Open a page type from this tab; see `ISidebarRight.openTab`.
    * @param kind - the page type's kind.
@@ -171,7 +192,11 @@ export interface SidebarRightTabInfo {
     /** Whether this Session view may prepare content, including a collapsed directory tab. */
     readonly ready: boolean
   }
-  readonly panel: { readonly id: PaneId }
+  readonly panel: {
+    readonly id: PaneId
+    /** Whether this pane is hosted in a floating panel rather than the docked sidebar. */
+    readonly isFloating: boolean
+  }
   readonly tab: TabRecord & {
     /** Effective refresh binding for this page's controls. */
     readonly refreshShortcut?: ShortcutCatalogEntry | undefined
@@ -218,4 +243,33 @@ export interface SidebarRightGuideEntryOwnerProps {
   readonly kind: string
   readonly title: string
   readonly description?: string
+}
+
+/** One customizable guide card listed in the More menu. */
+export interface SidebarRightGuideActionEntry {
+  /** Card id, `kind:entry id`. */
+  readonly id: string
+  /** Resolved card title. */
+  readonly label: string
+  /** False while the card is unpinned from the guide. */
+  readonly pinned: boolean
+}
+
+/** Owner share of the guide's More menu rows. */
+export interface SidebarRightGuideActionsOwnerProps {
+  /** Guide cards in registry order; cards of kind `files` are never listed. */
+  readonly entries: readonly SidebarRightGuideActionEntry[]
+  /**
+   * Open a card's tab type in the guide's place without changing its pin state.
+   * @param id - Listed card id.
+   */
+  readonly onOpen: (id: string) => void
+  /**
+   * Show (true) or unpin (false) a guide card.
+   * @param id - Listed card id.
+   * @param pinned - Whether the card shows on the guide.
+   */
+  readonly onPinnedChange: (id: string, pinned: boolean) => void
+  /** Close the More menu. */
+  readonly onDismiss: () => void
 }

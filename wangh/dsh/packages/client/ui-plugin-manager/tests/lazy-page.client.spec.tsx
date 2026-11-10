@@ -6,7 +6,7 @@ import { Context, Service } from '@deepseek-ai/cordis'
 import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
 import { LocaleRuntime } from '@deepseek-ai/dsh-client-locale/client'
 import { SlotRegistry } from '@deepseek-ai/dsh-client-ui-renderer/client'
-import { bindSnapshotSelector, TestRemote } from '@deepseek-ai/dsh-client-test-runtime'
+import { allowAllAccess, allowAllAccessPlugin, bindSnapshotSelector, contextMenuHook, TestRemote } from '@deepseek-ai/dsh-client-test-runtime'
 import * as settings from '@deepseek-ai/dsh-client-ui-settings/client'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -17,6 +17,7 @@ import type { PluginManagerPageProps } from '../src/client/PluginManagerPage.tsx
 import type { PluginManagerPageHelpers } from '../src/client/page-helpers.ts'
 import type { PluginManagerFace } from '../src/client/manager-store.ts'
 import type { createNavigationStore } from '../src/client/navigation-store.ts'
+import type { PluginHeaderLayoutFace } from '../src/client/header-scroll.ts'
 
 const ID = '@deepseek-ai/dsh-client-ui-plugin-manager'
 const CHUNK = 'client.PluginManagerPage.js'
@@ -41,6 +42,7 @@ async function bench(language: 'en' | 'zh' = 'en', realPage = false) {
   const ctx = new Context()
   contexts.push(ctx)
   await ctx.plugin(SlotRegistry).await()
+  await ctx.plugin(allowAllAccessPlugin).await()
   const slots = ctx.get('slots') as SlotRegistry
   const locale = new LocaleRuntime(ctx)
   locale.setLocale(language)
@@ -116,15 +118,18 @@ async function bench(language: 'en' | 'zh' = 'en', realPage = false) {
   await fiber.await()
   const entry = slots.entries('main')[0]!
   const Page = entry.component as ComponentType<PluginManagerPageProps>
-  const face = entry.inject!() as PluginManagerFace & Record<string, unknown>
+  const face = entry.inject!() as PluginManagerFace & PluginHeaderLayoutFace & Record<string, unknown>
   const navigation = (entry.store as ReturnType<typeof createNavigationStore>).create()
   const unusedHook = (): never => { throw new Error('page does not consume conversation state') }
   const props: PluginManagerPageProps = {
-    ...face, t: locale.bind('pluginManager'), renderSlot: () => null,
+    ...face, ...allowAllAccess, useContextMenu: contextMenuHook(), t: locale.bind('pluginManager'), renderSlot: () => null,
     useStore: bindSnapshotSelector(navigation), actions: navigation.actions,
     usePluginManager: bindSnapshotSelector(face.hooks.pluginManager),
     useConfigLedger: bindSnapshotSelector(face.hooks.configLedger),
     useConfigurations: bindSnapshotSelector(face.hooks.configurations),
+    usePluginTabs: bindSnapshotSelector(face.hooks.pluginTabs),
+    useBundleDetails: bindSnapshotSelector(face.hooks.bundleDetails),
+    useLocale: bindSnapshotSelector(face.hooks.locale),
     usePanelInfo: unusedHook, useWorkspaces: unusedHook, useSessions: unusedHook,
     useSessionStatus: unusedHook, useSessionRetainInfo: unusedHook, useResource: unusedHook,
   }

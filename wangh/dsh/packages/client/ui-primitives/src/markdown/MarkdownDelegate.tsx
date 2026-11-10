@@ -1,6 +1,7 @@
 /** Consumer-owned navigation for Markdown links. */
 import { createContext, useContext, useMemo } from 'react'
-import type { ReactNode } from 'react'
+import type { HTMLAttributes, ReactNode } from 'react'
+import type { FileDragActions } from '../file-drag-actions.ts'
 import type { ImageLightboxLabels } from '../ImageLightbox.tsx'
 
 /**
@@ -8,6 +9,12 @@ import type { ImageLightboxLabels } from '../ImageLightbox.tsx'
  * @param href - destination URL.
  */
 export type MarkdownExternalLinkHandler = (href: string) => void
+
+/** Explicit object and viewport coordinates from the element owning a context gesture. */
+export type MarkdownMenuTarget =
+  | { kind: 'file'; path: string; line?: number }
+  | { kind: 'url'; url: string }
+  | { kind: 'image'; url: string; path?: string; name?: string; mediaType?: string }
 
 /** Navigation capabilities supplied by the nearest Markdown owner. */
 export interface MarkdownDelegate {
@@ -19,12 +26,16 @@ export interface MarkdownDelegate {
     readonly setRender?: ((value: boolean) => void) | undefined
     readonly setWrap: (value: boolean) => void
   } | undefined
+  /** Open an object menu without executing its normal activation. */
+  readonly getTriggerProps?: ((target: MarkdownMenuTarget) => Pick<HTMLAttributes<HTMLElement>, 'onContextMenu' | 'onKeyDown' | 'tabIndex'>) | undefined
   /**
    * Image previews for decoded local paths in this owner's workspace. The renderer
    * appends a per-mount `load` query parameter to parsable non-data, non-blob URLs.
    */
   readonly fileImages?: {
+    fileDrag?: FileDragActions
     resolve: (path: string) => string | undefined
+    resourceAddress?: ((path: string) => string) | undefined
     labels: ImageLightboxLabels & { open: string; loading: string; failed: string }
   } | undefined
   /** Ordinary HTTP(S) activation; absent handlers retain native anchor behavior. */
@@ -56,8 +67,10 @@ export function MarkdownDelegateProvider({
   openFile,
   fileImages,
   codePreferences,
+  getTriggerProps,
 }: MarkdownDelegateProviderProps): ReactNode {
-  const delegate = useMemo(() => ({ openExternalLink, openFile, fileImages, codePreferences }), [openExternalLink, openFile, fileImages, codePreferences])
+  const delegate = useMemo(() => ({ openExternalLink, openFile, fileImages, codePreferences, getTriggerProps }),
+    [openExternalLink, openFile, fileImages, codePreferences, getTriggerProps])
   return (
     <MarkdownDelegateContext.Provider value={delegate}>
       {children}

@@ -1,3 +1,4 @@
+import { allowAllAccess, contextMenuHook } from '@deepseek-ai/dsh-client-test-runtime'
 // @vitest-environment jsdom
 import type { GlobalStandardProps } from '@deepseek-ai/dsh-client-ui-slots'
 import { useSyncExternalStore } from 'react'
@@ -74,6 +75,7 @@ const chatState: ChatState = {
   nodes: {
     get: () => undefined,
     source: () => emptyNodeSource,
+    bottomSource: () => ({ getSnapshot: () => false, subscribe: () => () => {} }),
     turnDataSource: () => { throw new Error('unused') },
     processSource: () => emptyNodeSource,
     values: () => [],
@@ -110,6 +112,7 @@ const inputState: InputState = {
  *  the composed props type mandates delivery of the rest (framework hooks are
  *  plain stubs per the client testing discipline). */
 const kitBase: Omit<QuestionComposerProps, 'matched' | 'useStore' | 'useQuestionCard' | 'actions'> = {
+  ...allowAllAccess, useContextMenu: contextMenuHook(),
   renderSlot: () => null,
   SessionProvider: ({ children }) => children,
   session: undefined,
@@ -128,7 +131,7 @@ const kitBase: Omit<QuestionComposerProps, 'matched' | 'useStore' | 'useQuestion
   useInput: selector => selector(inputState),
   inputActions: {
     captureInsertion: () => ({ start: 0, end: 0, draftRev: 0 }),
-    insertText: () => false,
+    insertText: () => false, insertQuote: () => false,
     setDraft: () => { throw new Error('unused') },
     persistDraft: () => { throw new Error('unused') },
     addAttachments: () => { throw new Error('unused') },

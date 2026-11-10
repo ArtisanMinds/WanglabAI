@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, onTestFinished } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import LlmRuntime from '@deepseek-ai/dsh-llm'
+import type { StreamChunk } from '@deepseek-ai/dsh-llm'
 import { Type, validateToolArguments } from '@earendil-works/pi-ai'
 import { parseToolCallArguments } from '@earendil-works/pi-ai/utils/json-parse'
 import { PiAiAdapter } from '../src/adapter.ts'
@@ -31,6 +32,12 @@ function completion(delta: Record<string, unknown>, finish: string | null = null
   return JSON.stringify({ choices: [{ delta, index: 0, finish_reason: finish }] })
 }
 
+async function collect(chunks: AsyncIterable<StreamChunk>): Promise<StreamChunk[]> {
+  const result: StreamChunk[] = []
+  for await (const chunk of chunks) result.push(chunk)
+  return result
+}
+
 describe('final tool-call argument validation', () => {
   // earendil-works/pi#10897: a valid prefix must never become executable arguments.
   it.each(['{"key":"prefix", broken}', '{"key":', 'null', '[]', '42', '"text"'])('rejects complete malformed arguments: %s', (raw) => {
@@ -52,19 +59,16 @@ describe('final tool-call argument validation', () => {
     expect(parseToolCallArguments('{"text":"unterminated').argumentsError).toContain('Received arguments:')
   })
 
-  it('keeps malformed completions arguments in the assembled call instead of executing a parsed prefix', async () => {
+  it('rejects malformed completions arguments before an executable call is assembled', async () => {
     const raw = '{"key":"prefix", broken}'
     const server = await mockServer([{ events: [
       completion({ tool_calls: [{ index: 0, id: 'call-one', type: 'function', function: { name: 'lookup', arguments: raw } }] }),
       completion({}, 'tool_calls'), '[DONE]',
     ] }])
-    const result = await assemble(await harness('openai-completions', server.url), { provider, model, messages: [] })
-    expect(result.finish).toEqual({ kind: 'tool-calls' })
-    const block = result.message.content[0]
-    expect(block?.type).toBe('tool-call')
-    if (block?.type !== 'tool-call') throw new Error('missing call')
-    expect(block.arguments).toContain(`Received arguments:\n${raw}`)
-    expect(() => { JSON.parse(block.arguments) }).toThrow()
+    const ctx = await harness('openai-completions', server.url)
+    const chunks = await collect(ctx.llm.stream({ provider, model, messages: [] }))
+    expect(chunks.at(-1)).toMatchObject({ type: 'finish', reason: { kind: 'error', failure: { code: 'MALFORMED_RESPONSE', message: expect.stringContaining(raw) } } })
+    expect(chunks.filter(chunk => chunk.type === 'block-end' && chunk.block.type === 'tool-call')).toEqual([])
   })
 
   it.each(['{"key":"prefix"}', ''])('rejects malformed Responses final arguments even when the streamed prefix was %s', async (prefix) => {
@@ -76,13 +80,10 @@ describe('final tool-call argument validation', () => {
       { type: 'response.output_item.done', output_index: 0, item: { ...tool, arguments: raw } },
       { type: 'response.completed', response: { id: 'resp-tool', status: 'completed', output: [] } },
     ].map(event => JSON.stringify(event)) }])
-    const result = await assemble(await harness('openai-responses', server.url), { provider, model, messages: [] })
-    const block = result.message.content[0]
-    expect(result.finish).toEqual({ kind: 'tool-calls' })
-    expect(block?.type).toBe('tool-call')
-    if (block?.type !== 'tool-call') throw new Error('missing call')
-    expect(block.arguments).toContain(`Received arguments:\n${raw}`)
-    expect(() => { JSON.parse(block.arguments) }).toThrow()
+    const ctx = await harness('openai-responses', server.url)
+    const chunks = await collect(ctx.llm.stream({ provider, model, messages: [] }))
+    expect(chunks.at(-1)).toMatchObject({ type: 'finish', reason: { kind: 'error', failure: { code: 'MALFORMED_RESPONSE', message: expect.stringContaining(raw) } } })
+    expect(chunks.filter(chunk => chunk.type === 'block-end' && chunk.block.type === 'tool-call')).toEqual([])
   })
 
   // earendil-works/pi#10926: proxies can combine reasoning and answer in one delta.

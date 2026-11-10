@@ -4,8 +4,8 @@
     "dsh": {
       "upstream_url": "https://github.com/deepseek-ai/deepseek-harness.git",
       "tracking_ref": "refs/heads/master",
-      "commit": "5badb15009ae1756c3afe0ae0cef1faafc290ccc",
-      "version": "0.2.1-alpha.1",
+      "commit": "66491b05e3f05ad35bcdd4f6cd7ed26041d9e3db",
+      "version": "0.2.2-rc.1",
       "version_file": "apps/cli/package.json",
       "version_format": "json",
       "destination": "wangh/dsh",

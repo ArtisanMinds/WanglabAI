@@ -19,10 +19,12 @@
   font-weight: 400;
   cursor: pointer;
 }
-
+@media (hover: hover) {
 .trigger:hover:not(:disabled) {
   background: var(--dsw-alias-interactive-bg-hover);
 }
+}
+
 
 .fullAccess,
 .trigger[data-full-access],

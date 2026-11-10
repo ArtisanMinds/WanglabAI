@@ -28,10 +28,12 @@
   font-weight: 400;
   cursor: pointer;
 }
-
+@media (hover: hover) {
 .trigger:hover:not(:disabled) {
   background: var(--dsw-alias-interactive-bg-hover);
 }
+}
+
 
 .trigger:focus-visible:not([data-selection-focus]) {
   box-shadow: 0 0 0 2px var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
@@ -194,12 +196,18 @@
   color: var(--dsw-alias-label-secondary);
   cursor: pointer;
 }
-
-.searchClear:hover,
 .searchClear:focus-visible {
   outline: none;
   background: var(--dsw-alias-interactive-bg-hover);
 }
+
+@media (hover: hover) {
+.searchClear:hover {
+  outline: none;
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+}
+
 
 .searchRow .search:focus-within {
   border-color: transparent;
@@ -237,12 +245,17 @@
   text-align: left;
   cursor: pointer;
 }
-
-.option:not(.modelOption):hover:not(:disabled),
 .option:focus-visible,
 .optionActive:not(:disabled) {
   background: var(--dsw-alias-interactive-bg-hover);
 }
+
+@media (hover: hover) {
+.option:not(.modelOption):hover:not(:disabled) {
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+}
+
 
 /* Selection marker is the trailing check, not a fill — matches the Menu
  * primitive's selected treatment. */
@@ -304,11 +317,16 @@
   text-align: left;
   outline: none;
 }
-
-.cell:hover,
 .cell:focus-visible {
   background: var(--dsw-alias-interactive-bg-hover);
 }
+
+@media (hover: hover) {
+.cell:hover {
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+}
+
 
 .cellLabel {
   flex: 0 0 auto;
@@ -418,10 +436,12 @@
   cursor: pointer;
   text-align: left;
 }
-
+@media (hover: hover) {
 .cell:hover {
   background: var(--dsw-alias-interactive-bg-hover);
 }
+}
+
 
 .cellLabel {
   flex: 0 0 auto;
@@ -465,12 +485,18 @@
   color: var(--dsw-alias-label-tertiary);
   cursor: pointer;
 }
-
-.manage:hover,
 .manage:focus-visible {
   background: var(--dsw-alias-interactive-bg-hover);
   color: var(--dsw-alias-label-primary);
 }
+
+@media (hover: hover) {
+.manage:hover {
+  background: var(--dsw-alias-interactive-bg-hover);
+  color: var(--dsw-alias-label-primary);
+}
+}
+
 
 .cell:disabled { color: var(--dsw-alias-label-dimmed); cursor: default; background: transparent; }
 .cell:disabled .cellValue,

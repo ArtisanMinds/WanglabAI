@@ -49,10 +49,12 @@
   font-family: var(--dsw-font-family);
   text-align: left;
 }
-
+@media (hover: hover) {
 .fileCard:hover {
   background: var(--dsw-alias-interactive-bg-hover);
 }
+}
+
 
 .fileOpen {
   display: flex;
@@ -133,18 +135,30 @@
   opacity: 0;
   pointer-events: none;
 }
-
-.pastedCard:hover .restoreInline,
 .pastedCard:focus-within .restoreInline {
   visibility: visible;
   opacity: 1;
   pointer-events: auto;
 }
 
-.pastedCard:hover .fileType,
+@media (hover: hover) {
+.pastedCard:hover .restoreInline {
+  visibility: visible;
+  opacity: 1;
+  pointer-events: auto;
+}
+}
+
 .pastedCard:focus-within .fileType {
   opacity: 0;
 }
+
+@media (hover: hover) {
+.pastedCard:hover .fileType {
+  opacity: 0;
+}
+}
+
 
 .restoreInline:focus-visible {
   outline: 2px solid var(--dsw-focus-ring-color);
@@ -252,10 +266,12 @@
   color: var(--dsw-alias-label-secondary);
   cursor: pointer;
 }
-
+@media (hover: hover) {
 .retry:hover {
   background: var(--dsw-alias-interactive-bg-hover);
 }
+}
+
 
 .retry:focus-visible {
   outline: 2px solid var(--dsw-focus-ring-color);
@@ -311,12 +327,17 @@
   opacity: 0;
   transition: opacity 0.2s ease-in-out;
 }
-
-.item:hover .remove,
 .fileItem .remove,
 .remove:focus-visible {
   opacity: 1;
 }
+
+@media (hover: hover) {
+.item:hover .remove {
+  opacity: 1;
+}
+}
+
 
 .remove:disabled {
   opacity: 0.4;
@@ -364,10 +385,12 @@
   cursor: pointer;
   transform: translateY(-50%);
 }
-
+@media (hover: hover) {
 .arrow:hover {
   background: var(--dsw-alias-interactive-bg-hover-solid);
 }
+}
+
 
 .arrowLeft {
   left: 4px;

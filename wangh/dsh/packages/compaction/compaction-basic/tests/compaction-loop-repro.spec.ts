@@ -5,8 +5,8 @@ import { toolPairingBalancedAfter, toolPairingBalancedBefore } from '@deepseek-a
 import { createUserMessage, createSystemMessage, CONTEXT_WINDOW_EXCEEDED_CODE, LlmError, resolveRetryPolicy , createMessage } from '@deepseek-ai/dsh-llm'
 import type { ContentBlock, GenerateOptions, LlmResolvedModelInfo, ResolvedRetryPolicy, StreamChunk } from '@deepseek-ai/dsh-llm'
 import { ToolCallId, LlmAdapter } from '@deepseek-ai/dsh-llm'
-import { defineContentToolFixture } from '@deepseek-ai/dsh-tools'
-import { installModelSelection, type Agent } from '@deepseek-ai/dsh-agent'
+import { defineContentToolFixture } from '@deepseek-ai/dsh-tool-testkit'
+import { installModelSelectionOverride, type Agent } from '@deepseek-ai/dsh-agent'
 import AgentLoop from '@deepseek-ai/dsh-agent-loop'
 import { mountAgentLoopTestDependencies } from '@deepseek-ai/dsh-agent-loop-testkit'
 import { BasicCompactionEngine } from '@deepseek-ai/dsh-compaction-basic'
@@ -34,7 +34,8 @@ class ReproCompactionEngine extends BasicCompactionEngine {
 /** Each call emits one tool-call until exhausted, then a final text answer. */
 class StepwiseToolAdapter extends LlmAdapter {
   calls = 0
-  constructor(private toolSteps: number) {
+  readonly requests: GenerateOptions[] = []
+  constructor(private toolSteps: number, private contextWindow = 400) {
     super()
   }
 
@@ -43,11 +44,12 @@ class StepwiseToolAdapter extends LlmAdapter {
       provider,
       id: model,
       name: model,
-      context: { contextWindow: 400 },
+      context: { contextWindow: this.contextWindow },
     })
   }
 
-  async * stream(_options: GenerateOptions): AsyncIterable<StreamChunk> {
+  async * stream(options: GenerateOptions): AsyncIterable<StreamChunk> {
+    this.requests.push(options)
     const n = this.calls
     this.calls += 1
     if (n < this.toolSteps) {
@@ -136,12 +138,13 @@ class OverflowRecoveryAdapter extends LlmAdapter {
   }
 }
 
-async function harness(toolSteps: number): Promise<{ ctx: Context; compact: ReproCompactionEngine }> {
+async function harness(toolSteps: number, contextWindow = 400): Promise<{ ctx: Context; compact: ReproCompactionEngine; adapter: StepwiseToolAdapter }> {
   const ctx = new Context()
   await mountAgentLoopTestDependencies(ctx)
   await ctx.plugin(AgentLoop, { agents: [] })
   await ctx.plugin(TokenMeter)
-  ctx.llm.registerAdapter(['mock'], new StepwiseToolAdapter(toolSteps))
+  const adapter = new StepwiseToolAdapter(toolSteps, contextWindow)
+  ctx.llm.registerAdapter(['mock'], adapter)
   ctx.tools.register(defineContentToolFixture({
     name: 'work',
     description: 'does work',
@@ -161,7 +164,7 @@ async function harness(toolSteps: number): Promise<{ ctx: Context; compact: Repr
     compactionRetries: 1,
     pressureConfirmations: 1,
   })
-  return { ctx, compact }
+  return { ctx, compact, adapter }
 }
 
 function waitForIdle(ctx: Context, agent: Agent): Promise<void> {
@@ -208,7 +211,7 @@ function overflowHistorySeed(): readonly SessionEvent[] {
 
 describe('CBR-001: a real-loop checkpoint is a valid boundary on both sides', () => {
   it('compacts restored history before sending through a replacement run route', async () => {
-    const { ctx } = await harness(0)
+    const { ctx, adapter } = await harness(0, 2048)
     try {
       const seed = Session.create(SessionId('retired-run-history'), overflowHistorySeed())
       seed.append('request/header', {
@@ -218,7 +221,7 @@ describe('CBR-001: a real-loop checkpoint is a valid boundary on both sides', ()
         sessionId: SessionId('replacement-run'), seed: seed.snapshotEvents(),
         agentOptions: { provider: 'mock', model: 'mock' },
       })
-      installModelSelection(owner.ctx, { current: { provider: 'mock', model: 'mock' }, assembled: undefined })
+      installModelSelectionOverride(owner.ctx, () => ({ provider: 'mock', model: 'mock' }))
       owner.followup(createUserMessage({ content: [{ type: 'text', text: 'continue the task' }], source: { kind: 'user' } }))
       await waitForIdle(ctx, owner)
       const events = owner.session.snapshotEvents()
@@ -227,21 +230,25 @@ describe('CBR-001: a real-loop checkpoint is a valid boundary on both sides', ()
       expect(summary).toBeDefined()
       expect(summary!.seq).toBeLessThan(request!.seq)
       expect(request?.type === 'request/header' && request.data.header.config.provider).toBe('mock')
+      expect(events.filter(event => event.type === 'compaction/summary')).toHaveLength(1)
+      expect(adapter.requests).toHaveLength(1)
+      expect(adapter.requests[0]).toMatchObject({ provider: 'mock', model: 'mock' })
+      expect(adapter.requests[0]?.maxTokens).not.toBe(100000)
+      expect(adapter.requests[0]?.messages.some(message => message.source?.kind === 'compact-checkpoint')).toBe(true)
+      expect(JSON.stringify(adapter.requests[0]?.messages)).not.toContain('OLD HISTORY SENTINEL')
       expect(events.at(-1)).toMatchObject({ type: 'turn/end', data: { reason: { kind: 'completed' } } })
     } finally {
       await ctx.fiber.dispose()
     }
   })
-  it('uses the model actually routed by agent/request for post-step pressure', async () => {
+  it('uses the recorded model selection for post-step pressure', async () => {
     const { ctx } = await harness(8)
-    ctx.on('agent/request', async (_payload, next) => ({
-      ...await next(), provider: 'mock', model: 'mock',
-    }))
     try {
       const agent = await ctx.agentLoop.create(SessionId('routed-pressure'), {
         provider: 'unconfigured-agent-fallback',
         model: 'unconfigured-agent-fallback',
       })
+      agent.model.select({ provider: 'mock', model: 'mock' })
       agent.followup(createUserMessage({ content: [{ type: 'text', text: 'do a routed multi-step task' }], source: { kind: 'user' } }))
       await waitForIdle(ctx, agent)
 
@@ -407,9 +414,6 @@ describe('context-overflow recovery across the real loop and compaction-basic', 
       await ctx.plugin(AgentLoop, { agents: [] })
       await ctx.plugin(TokenMeter)
       ctx.llm.registerAdapter(['mock'], adapter)
-      ctx.on('agent/request', async (_payload, next) => ({
-        ...await next(), provider: 'mock', model: 'mock',
-      }))
       await ctx.plugin(BasicCompactionEngine, {
         headroomTokens: 0,
         thresholdRatio: 1,
@@ -429,6 +433,7 @@ describe('context-overflow recovery across the real loop and compaction-basic', 
           },
         })
 
+        agent.model.select({ provider: 'mock', model: 'mock' })
         agent.followup(createUserMessage({ content: [{ type: 'text', text: 'continue from history' }], source: { kind: 'user' } }))
         await agent.whenIdle()
 

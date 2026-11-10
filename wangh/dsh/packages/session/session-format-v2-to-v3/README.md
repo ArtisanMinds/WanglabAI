@@ -11,8 +11,6 @@ English | [中文](README.zh.md)
 
 Restore supported released V2 Sessions as V3 without changing historical request meaning. This page is the single specification for this adjacent edge: what it transforms, preserves, and refuses, followed separately by native V3 admission. The library promotes system prompts into messages, remaps local event references, translates PTC and preset names, and canonicalizes envelopes. Persistence consumes it through the static catalog; the library does not read or publish files.
 
-WangH imported history and its minimal-preset forks can contain user messages before their first model step. Migration gives these messages an empty preparation step and system head, preserves their content and timestamps, and remaps inherited cuts with the existing sequence mapper.
-
 ## Table of Contents
 
 - [Use this package](#use-this-package)
@@ -66,6 +64,8 @@ This conversion does not inspect installed presets or rewrite other occurrences 
 
 <a id="system-head"></a>
 ### System head and message identities
+
+WangH imported history and its minimal-preset forks can contain user messages before their first model step. Migration gives these messages an empty preparation step and system head, preserves their content and timestamps, and remaps inherited cuts with the existing sequence mapper.
 
 The first `step/start` is followed immediately by an empty `system/message` append, even if the step aborts without a request. Later steps do not create another head. A log with no step and no surface receives no head or invented request.
 

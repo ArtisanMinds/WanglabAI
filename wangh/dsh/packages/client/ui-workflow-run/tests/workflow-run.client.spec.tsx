@@ -17,11 +17,11 @@ import { SlotRegistry } from '@deepseek-ai/dsh-client-ui-renderer/client'
 import type {
   SessionListState, SessionLiveEventEntry,
 } from '@deepseek-ai/dsh-api-session-controller/client'
-import type { SessionEvent, SessionId } from '@deepseek-ai/dsh-session/types'
+import type { SessionEvent, SessionId, SessionSeq } from '@deepseek-ai/dsh-session/types'
 import { apply as applyLocale, inject as localeInject } from '@deepseek-ai/dsh-client-locale/client'
 import {
   chatSnapshot as emptyChatSnapshot, conversationSnapshot, makeTranslate, sessionSnapshot,
-  stubConfigForm, TestSessions, workspaceSnapshot,
+  stubConfigForm, TestSessions, workspaceSnapshot, allowAllAccess, contextMenuHook,
 } from '@deepseek-ai/dsh-client-test-runtime'
 import {
   WorkflowRunPanel, type WorkflowRunInjected, type WorkflowRunPanelProps,
@@ -329,14 +329,18 @@ const listState = (overrides: Partial<SessionListState> = {}): SessionListState 
     },
   },
   phase: 'ready',
-  projectionsBySession: { [PARENT_ID]: { state: 'ready', error: null, values: { subagentCatalog: [
-    { createdAt: 1, id: CHILD_ID, mode: 'one-shot' },
-  ] } } },
+  projectionsBySession: {
+    [PARENT_ID]: { state: 'ready', error: null, values: { subagentCatalog: [
+      { createdAt: 1, id: CHILD_ID, mode: 'one-shot' },
+    ] } },
+    [CHILD_ID]: { state: 'ready', error: null, values: { subagent: { mode: 'one-shot', seq: 1 as SessionSeq } } },
+  },
   ...overrides,
 })
 
 function panelProps(data: WorkflowRunChatData, sessions = listState(), openSession = vi.fn()): WorkflowRunPanelProps {
   return {
+    ...allowAllAccess, useContextMenu: contextMenuHook(),
     node: node(data),
     sessionId: PARENT_ID,
     useSessions: selector => selector(sessions),
@@ -351,7 +355,7 @@ function panelProps(data: WorkflowRunChatData, sessions = listState(), openSessi
     useInput: () => { throw new Error('unused') },
     inputActions: {
       captureInsertion: () => ({ start: 0, end: 0, draftRev: 0 }),
-      insertText: () => false,
+      insertText: () => false, insertQuote: () => false,
       setDraft: () => {},
       persistDraft: () => {},
       addAttachments: () => false,
@@ -362,13 +366,11 @@ function panelProps(data: WorkflowRunChatData, sessions = listState(), openSessi
     useWorkspaces: selector => selector(panelWorkspace),
     useTurnData: () => undefined,
     useDisclosure: () => { throw new Error('unused') },
-    openSkill: vi.fn(),
+    useGroupAction: () => { throw new Error('unused') },
     openFile: () => {},
     inspectCall: () => {},
     forkAt: () => {},
     loadImage: () => Promise.reject(new Error('not used')),
-    renderMessageImages: () => null,
-    fileMentions: () => undefined,
     openSession,
     t: makeTranslate(zh),
   }
@@ -694,10 +696,14 @@ describe('WorkflowRunPanel', () => {
   it('defers normal completion collapse until focused member content loses focus', () => {
     const sessions = listState({
       ids: [PARENT_ID, CHILD_ID, SECOND_ID],
-      projectionsBySession: { [PARENT_ID]: { state: 'ready', error: null, values: { subagentCatalog: [
-        { createdAt: 1, id: CHILD_ID, mode: 'one-shot' },
-        { createdAt: 1, id: SECOND_ID, mode: 'one-shot' },
-      ] } } },
+      projectionsBySession: {
+        ...listState().projectionsBySession,
+        [PARENT_ID]: { state: 'ready', error: null, values: { subagentCatalog: [
+          { createdAt: 1, id: CHILD_ID, mode: 'one-shot' },
+          { createdAt: 1, id: SECOND_ID, mode: 'one-shot' },
+        ] } },
+        [SECOND_ID]: { state: 'ready', error: null, values: { subagent: { mode: 'one-shot', seq: 1 as SessionSeq } } },
+      },
       byId: {
         ...listState().byId,
         [SECOND_ID]: {
@@ -859,12 +865,12 @@ describe('WorkflowRunPanel', () => {
     expect(screen.getByRole('button', { name: /未分阶段/ }).getAttribute('aria-expanded')).toBe('true')
   })
 
-  it('opens a running member confirmed by the direct parent catalog', () => {
+  it('opens a running member with its own identity and direct parent summary without a parent catalog', () => {
     const data: WorkflowRunChatData = {
       name: 'audit', status: 'running', phases: [phase()],
     }
     const openSession = vi.fn()
-    const sessions = listState()
+    const sessions = listState({ projectionsBySession: { [CHILD_ID]: listState().projectionsBySession[CHILD_ID]! } })
     render(<WorkflowRunPanel {...panelProps(data, sessions, openSession)} />)
     fireEvent.click(screen.getByRole('button', { name: '打开 worker' }))
     expect(openSession).toHaveBeenCalledWith({
@@ -874,7 +880,7 @@ describe('WorkflowRunPanel', () => {
     })
   })
 
-  it('uses observed running state for a catalog-only member', () => {
+  it('uses observed running state for an identified member outside the visible list', () => {
     const data: WorkflowRunChatData = { name: 'audit', status: 'running', phases: [phase()] }
     const sessions = listState({
       ids: [PARENT_ID],
@@ -893,7 +899,7 @@ describe('WorkflowRunPanel', () => {
     expect(screen.queryByRole('button', { name: '打开 worker' })).toBeNull()
   })
 
-  it('promotes a running member when its parent catalog arrives', () => {
+  it('promotes a running member when its own identity arrives', () => {
     const data: WorkflowRunChatData = {
       name: 'audit', status: 'running', phases: [phase()],
     }
@@ -904,9 +910,9 @@ describe('WorkflowRunPanel', () => {
   })
 
   it.each([
-    ['catalog absent', listState({ projectionsBySession: {} }), 'running'],
-    ['catalog empty', listState({ projectionsBySession: { [PARENT_ID]: { state: 'ready', error: null, values: { subagentCatalog: [] } } } }), 'running'],
-    ['wrong parent', listState({ projectionsBySession: { ['other' as SessionId]: { state: 'ready', error: null, values: { subagentCatalog: [{ createdAt: 1, id: CHILD_ID, mode: 'one-shot' }] } } } }), 'running'],
+    ['identity absent', listState({ projectionsBySession: { [PARENT_ID]: listState().projectionsBySession[PARENT_ID]! } }), 'running'],
+    ['identity null', listState({ projectionsBySession: { ...listState().projectionsBySession, [CHILD_ID]: { state: 'ready', error: null, values: { subagent: null } } } }), 'running'],
+    ['wrong parent', listState({ byId: { ...listState().byId, [CHILD_ID]: { ...listState().byId[CHILD_ID]!, parentId: 'other' as SessionId } } }), 'running'],
     ['child inactive', listState({ byId: { ...listState().byId, [CHILD_ID]: { ...listState().byId[CHILD_ID]!, running: false } } }), 'running'],
     ['member terminal', listState(), 'completed'],
   ] as const)('does not navigate when %s', (_name, sessions, memberStatus) => {

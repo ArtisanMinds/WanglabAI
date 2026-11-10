@@ -4,7 +4,7 @@
 
 ## Source
 
-Reuses [linhut/gongwen-skill](https://github.com/linhut/gongwen-skill), version 2.12.0, commit `1e27b7738477fdc91959cba1fd91a46754930b72`, from `subproject/gongwen-skill`. Copyright (c) 2026 Jose AI, https://www.linhut.cn. The original MIT license is included.
+Reuses [linhut/gongwen-skill](https://github.com/linhut/gongwen-skill), version 2.15.0, commit `6a41282aa5ae3ed3bbc55ad9adc33bcff80c7353`, from `subproject/skill/gongwen-skill`. Copyright (c) 2026 Jose AI, https://www.linhut.cn. The original MIT license is included. [UPSTREAM.json](UPSTREAM.json) records the imported files and preserved local adaptations.
 
 The bundle contains all 25 document-type rule files, the common rule file, writing-style references, document models, Markdown conversion, Chinese font helpers, and Word rendering. The local entry point uses the application's existing model and document tools. Upstream LLM discovery, standalone plugin settings, update commands, global data directories, and automatic temporary-directory cleanup are not installed.
 

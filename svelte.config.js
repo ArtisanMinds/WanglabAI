@@ -1,7 +1,5 @@
 import adapter from '@sveltejs/adapter-static';
-import * as child_process from 'node:child_process';
 import { vitePreprocess } from '@sveltejs/vite-plugin-svelte';
-import fs from 'node:fs';
 
 /** @type {import('@sveltejs/kit').Config} */
 const config = {
@@ -17,33 +15,12 @@ const config = {
 			assets: 'build',
 			fallback: 'index.html'
 		}),
-		// poll for new version name every 60 seconds (to trigger reload mechanic in +layout.svelte)
+		// Poll compatibility identity; release/build identity is published separately.
 		version: {
-			name: (() => {
-				if (process.env.APP_BUILD_HASH) {
-					return process.env.APP_BUILD_HASH;
-				}
-
-				try {
-					return child_process
-						.execFileSync('git', ['rev-parse', 'HEAD'], {
-							stdio: ['ignore', 'pipe', 'ignore']
-						})
-						.toString()
-						.trim();
-				} catch {
-					// if git is not available, fallback to package.json version
-					// or current timestamp
-					try {
-						return (
-							JSON.parse(fs.readFileSync(new URL('./package.json', import.meta.url), 'utf8'))
-								?.version || Date.now().toString()
-						);
-					} catch {
-						return Date.now().toString();
-					}
-				}
-			})(),
+			// Keep the deployed compatibility identity while old tabs remain active.
+			// Advance only for an intentional incompatible release after drafts migrate.
+			// webui-build.json and /api/version retain the real APP_BUILD_HASH.
+			name: process.env.APP_SVELTE_COMPAT_VERSION || '0.9.0-20261110-web-prompt-054830',
 			pollInterval: 60000
 		}
 	},

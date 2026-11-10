@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest'
 import { fileChangePaths, normalizedChangePath } from '../src/client/file-change-paths.ts'
-import type { FilesTabState } from '../src/client/store.ts'
+import type { FilesTreeState } from '../src/client/store.ts'
 
 it.each([
   ['/work', './src/../report.md', '/work/report.md'],
@@ -14,7 +14,7 @@ it.each([
 })
 
 it('uses existing shared-directory labels for virtual and original paths and a generic label when uncached', () => {
-  const state: FilesTabState = { root: '/work', expanded: [], scrollTop: 0, autoRefresh: true, sort: { key: 'name', direction: 'asc' },
+  const state: FilesTreeState = { root: '/work', expanded: [], autoRefresh: true, sort: { key: 'name', direction: 'asc' },
     levels: { '/work': { kind: 'ready', level: { truncated: false, entries: [{ type: 'directory',
       name: 'Previous conversation', path: '.folder-files/.conversation-files/id', absolute_path: '/storage/.folder/uuid', shared: true }] } } } }
   const label = fileChangePaths(state, 'Shared files').labelFor
@@ -28,7 +28,7 @@ it('uses existing shared-directory labels for virtual and original paths and a g
 const nativeRoot = '/home/user/workspace/.wangh/chats/0123456789abcdef'
 const folderRoot = '/home/user/workspace/.folders/00000000-1111-4222-8333-444444444444'
 const workspace = { root: nativeRoot, label: 'patent', folderId: 'folder', folderRoot, scope: 'chat-folder' }
-const state: FilesTabState = { root: nativeRoot, expanded: [], scrollTop: 0, autoRefresh: true, sort: { key: 'name', direction: 'asc' }, levels: {
+const state: FilesTreeState = { root: nativeRoot, expanded: [], autoRefresh: true, sort: { key: 'name', direction: 'asc' }, levels: {
   [nativeRoot]: { kind: 'ready', level: { truncated: false, entries: [
     { name: 'report.md', type: 'file', path: '.folder-files/report.md', absolute_path: `${folderRoot}/report.md` },
     { name: 'Earlier conversation', type: 'directory', path: '.folder-files/.conversation-files/chat-id', absolute_path: '/private/source' },
@@ -98,10 +98,10 @@ it('omits only the selected folder title and retains a real child directory with
 it('excludes an old named-folder cwd after the current selection becomes private', () => {
   const root = '/home/user/workspace/.folders/old-folder'
   const currentRoot = '/home/user/workspace/.wangh/chats/current-private-chat'
-  const state: FilesTabState = { root, levels: { [root]: { kind: 'ready', level: { truncated: false, entries: [
+  const state: FilesTreeState = { root, levels: { [root]: { kind: 'ready', level: { truncated: false, entries: [
     { name: 'report.md', type: 'file', path: '.folder-files/report.md', absolute_path: `${currentRoot}/report.md` },
     { name: 'drafts', type: 'directory', path: '.folder-files/drafts', absolute_path: `${currentRoot}/drafts` },
-  ] } } }, expanded: [], scrollTop: 0, autoRefresh: true, sort: { key: 'name', direction: 'asc' } }
+  ] } } }, expanded: [], autoRefresh: true, sort: { key: 'name', direction: 'asc' } }
   const paths = fileChangePaths(state, 'Shared files', { embedded: true, rootLabel: 'Default workspace',
     workspace: { root, label: null, folderId: null, folderRoot: null, scope: 'private' } })
   expect(paths.choices(`${root}/report.md`)).toEqual([

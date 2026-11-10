@@ -270,7 +270,7 @@ export function CodeBlock({
           onWrap={wrap !== undefined ? undefined : preferences === undefined ? () => { setWrapped(value => !value) } : () => { preferences.setWrap(!wrapped) }}
           extraActions={<>{previewActions}{editorActions}</>} status={saving ? editing?.labels.saving : undefined}
         /> : <div className={css.banner} data-code-block-banner>
-          <div className={css.infostring}>{lang ?? ''}</div>
+          <div className={css.infostring} data-text-interaction-exclude="">{lang ?? ''}</div>
           <div className={css.action}>
             <button type="button" className={css.copyButton} onClick={onCopy}>
               {copied ? copiedLabel : copyLabel}

@@ -1,4 +1,7 @@
 import { createEmbeddedPreferences } from '../../ui-settings/src/client/embedded-preferences.ts'
+import { apply as applySkill, inject as injectSkill } from '../../ui-skill/src/client/index.ts'
+import type { SkillReferenceInjected } from '../../ui-skill/src/client/SkillReference.tsx'
+import type { InputTriggerSource } from '@deepseek-ai/dsh-client-ui-input-trigger/client'
 import { MessageId } from '@deepseek-ai/dsh-llm/brand'
 // @vitest-environment jsdom
 /** Chat inject factories exercised over independently mounted Conversation and Chat plugins. */
@@ -55,6 +58,8 @@ function sessionFakeFor() {
 
 async function bench(initialSettings?: ChatSettings, withBrowserRegistry = true, withProcessGroups = true) {
   const runtime = await SlotTestRuntime.create()
+  runtime.ctx.provide('fileDrag', { actions: { prepare: async () => ({ start: () => true, release: () => {} }), reportFailure: () => {} }, read: () => undefined })
+  runtime.ctx.provide('connection', { state: createSnapshotStore('connected') } as never)
   const chatSettings = stubConfigForm<ChatSettings>()
   if (initialSettings !== undefined) chatSettings.publish({ value: initialSettings })
   runtime.ctx.provide('configForms', { embeddedPreferences: createEmbeddedPreferences(),
@@ -443,16 +448,22 @@ describe('Chat inject API', () => {
     }
   })
 
-  it('routes sent skill previews through the viewed Session source and tolerates an absent provider', async () => {
+  it('routes sent skill previews through the reference renderer’s Session and ignores an absent scope', async () => {
     const b = await bench()
-    const { injected } = b.chatViewApi(b.rootReference)
+    let source: InputTriggerSource | undefined
+    b.runtime.ctx.provide('inputTriggers', { registerSource: (value: InputTriggerSource) => {
+      source = value
+      return () => {}
+    } } as never)
+    b.runtime.remote.provideNamespaces({ skills: { list: async () => ({ ok: true as const, value: { skills: [] } }) } })
+    await b.runtime.mount({ inject: [...injectSkill], apply: applySkill })
+    const entry = b.runtime.slots.entries('conversation.user.text.node').find(row => row.options.key === 'skill')
+    if (entry?.inject === undefined || source === undefined) throw new Error('Skill renderer source was not registered')
+    const injectReference = entry.inject as unknown as (sessionId: SessionId) => SkillReferenceInjected
+    const injected = injectReference(ROOT)
+    const openReference = vi.spyOn(source, 'openReference')
     injected.openSkill('review')
-    const openReference = vi.fn(() => true)
-    const sessionOf = vi.fn(() => ({ openReference }))
-    b.runtime.ctx.provide('inputTriggers', { sessionOf } as never)
-    injected.openSkill('review')
-    expect(sessionOf).toHaveBeenCalledWith(b.runtime.sessions.scope(ROOT))
-    expect(openReference).toHaveBeenCalledWith('skill', { ref: '/review' })
+    expect(openReference).toHaveBeenCalledWith({ sessionId: ROOT }, { ref: '/review' })
     vi.spyOn(b.runtime.sessions, 'scope').mockReturnValueOnce(undefined)
     injected.openSkill('review')
     expect(openReference).toHaveBeenCalledTimes(1)
@@ -515,7 +526,7 @@ describe('Chat inject API', () => {
 
     const loaded = await injected.loadImage(ATTACHMENT)
     expect(loaded).toEqual(expect.any(String))
-    expect(b.session.readAttachment).toHaveBeenCalledWith(ATTACHMENT.attachmentId)
+    expect(b.session.readAttachment).toHaveBeenCalledWith(ATTACHMENT)
     expect(injected.loadImage.peek?.(ATTACHMENT)).toBe(loaded)
     await b.runtime.dispose()
   })

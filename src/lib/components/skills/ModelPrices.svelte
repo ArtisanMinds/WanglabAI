@@ -160,7 +160,7 @@
 		{/each}
 		{#if tools.length}
 			<section>
-				<h3><SearchIcon size={18} strokeWidth={1.5} aria-hidden="true" />{$i18n.t('Search services')}</h3>
+				<h3><SearchIcon size={18} strokeWidth={1.5} aria-hidden="true" />Search</h3>
 				<div class="table-scroll"><table>
 					<colgroup>
 						<col class="model-column" />

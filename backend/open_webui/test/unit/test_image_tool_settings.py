@@ -103,12 +103,10 @@ def test_unauthorized_models_and_invalid_resolutions_are_rejected(accounts, body
     assert "image_tool" not in db.get(User, "other").settings["wangh"]
 
 
-def test_resolution_must_be_offered_by_the_chosen_model(accounts):
+def test_resolution_is_clamped_to_the_chosen_models_supported_values(accounts):
     db, users, _catalogs = accounts
-    with pytest.raises(HTTPException) as error:
-        put(users["member"], model="gpt-image-2.6-flare", resolution="4K")
-    assert error.value.status_code == 400
-    assert "image_tool" not in db.get(User, "member").settings["wangh"]
+    assert put(users["member"], model="gpt-image-2.6-flare", resolution="4K")["resolution"] == "2K"
+    assert db.get(User, "member").settings["wangh"]["image_tool"]["resolution"] == "2K"
     assert put(users["member"], model="gpt-image-2.6-flare", resolution="2K")["resolution"] == "2K"
 
 

@@ -1,6 +1,6 @@
 /** Successful file changes from the loaded native Session journal. */
 import type { SessionEventLikeEntry } from '@deepseek-ai/dsh-api-session-controller/client'
-import type {} from '@deepseek-ai/dsh-tools/types'
+import type {} from '@deepseek-ai/dsh-tool-executor-ptc/types'
 import type { DiffHunk, WorkspaceEdit } from '@deepseek-ai/dsh-client-ui-primitives'
 
 /**

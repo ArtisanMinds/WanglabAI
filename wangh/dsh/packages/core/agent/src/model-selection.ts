@@ -1,57 +1,177 @@
-/**
- * Agent-scoped model selection shared by runtime entry points.
+/** Agent-owned model selection, its durable projection, and scoped switch notices.
  * @module @deepseek-ai/dsh-agent/model-selection
  */
-
 import type { Context } from '@deepseek-ai/cordis'
-import {
-  boundContextSummary,
-  createUserMessage,
-  type LlmCallConfig,
-  type ReasoningEffortId,
-} from '@deepseek-ai/dsh-llm'
-import type { PreStepDecision } from './runtime-types.ts'
-import type { ContextFormed } from '@deepseek-ai/dsh-llm'
+import type { Model, AgentOptions, PreStepDecision } from './runtime-types.ts'
+import type { ModelSelection } from './types.ts'
+import { boundContextSummary, createUserMessage, type ContextFormed } from '@deepseek-ai/dsh-llm'
+import { ReasoningEffortId } from '@deepseek-ai/dsh-llm/brand'
+import type { Session, EpochHeader } from '@deepseek-ai/dsh-session'
+import type { ProjectionDefinition } from '@deepseek-ai/dsh-session-projection'
+import { z } from 'zod'
+
+/**
+ * Durable model-selection state for one Session. An effort the adapter
+ * defaulted on a recorded request is omitted, so later requests resolve the
+ * default again instead of pinning it as a choice.
+ */
+export interface ModelSelectionProjectionState {
+  /** Selection used by the latest recorded model request. */
+  readonly lastUsed: ModelSelection | null
+  /** Later recorded selection not yet used by a matching model request. */
+  readonly pending: ModelSelection | null
+}
+
+/**
+ * Build a detached selection, omitting an absent effort.
+ * @param provider - provider route.
+ * @param model - provider-owned model id.
+ * @param reasoningEffort - explicit effort; omission follows adapter defaults.
+ * @param imageGeneration - native image options owned by this selection.
+ * @returns a detached selection.
+ */
+function toSelection(
+  provider: string,
+  model: string,
+  reasoningEffort: ReasoningEffortId | undefined,
+  imageGeneration?: ModelSelection['imageGeneration'],
+): ModelSelection {
+  return {
+    provider,
+    model,
+    ...reasoningEffort === undefined ? {} : { reasoningEffort },
+    ...imageGeneration === undefined ? {} : { imageGeneration: { ...imageGeneration } },
+  }
+}
+
+/**
+ * Compare provider and model without comparing reasoning effort.
+ * @param left - first selection.
+ * @param right - second selection.
+ * @returns whether both selections name the same route.
+ */
+function sameRoute(left: ModelSelection, right: ModelSelection): boolean {
+  return left.provider === right.provider && left.model === right.model
+}
+
+/**
+ * Compare complete selections, treating absent effort as its own value.
+ * @param left - first selection, or no recorded selection.
+ * @param right - second selection, or no recorded selection.
+ * @returns whether both selections agree.
+ */
+function sameModelSelection(left: ModelSelection | null, right: ModelSelection | null): boolean {
+  return left === right || (left !== null && right !== null
+    && sameRoute(left, right) && left.reasoningEffort === right.reasoningEffort
+    && left.imageGeneration?.resolution === right.imageGeneration?.resolution
+    && left.imageGeneration?.aspectRatio === right.imageGeneration?.aspectRatio)
+}
+
+/** Selection a recorded request used, omitting an effort the adapter defaulted. */
+function selectionOfHeader({ config, adapterDefaults }: EpochHeader): ModelSelection {
+  return toSelection(config.provider, config.model, adapterDefaults?.reasoningEffort === true ? undefined : config.reasoningEffort, config.imageGeneration)
+}
+
+const selectionSchema = z.object({
+  provider: z.string().min(1),
+  model: z.string().min(1),
+  reasoningEffort: z.string().min(1).transform(ReasoningEffortId).exactOptional(),
+  imageGeneration: z.object({ resolution: z.enum(['1K', '2K', '4K']), aspectRatio: z.string() }).exactOptional(),
+}).nullable()
+
+/**
+ * Session selection fold: recorded selections become
+ * the pending choice, and each request header retires a matching one.
+ */
+export const modelSelectionProjectionDefinition: Required<ProjectionDefinition<'modelSelection', ModelSelectionProjectionState>> = {
+  key: 'modelSelection',
+  stateVersion: 4,
+  stateSchema: z.object({ lastUsed: selectionSchema, pending: selectionSchema }),
+  init: () => ({ lastUsed: null, pending: null }),
+  apply: (state, event) => {
+    if (event.type === 'model/selection') {
+      return sameModelSelection(state.pending, event.data) ? state : { ...state, pending: event.data }
+    }
+    if (event.type !== 'request/header') return state
+    const lastUsed = selectionOfHeader(event.data.header)
+    const pending = sameModelSelection(state.pending, lastUsed) ? null : state.pending
+    return sameModelSelection(state.lastUsed, lastUsed) && pending === state.pending ? state : { lastUsed, pending }
+  },
+  wire: {
+    viewSchema: z.object({ lastUsed: selectionSchema, next: selectionSchema }),
+    view: state => ({ lastUsed: state.lastUsed, next: state.pending ?? state.lastUsed }),
+  },
+}
+
+const HOST_MODEL_SELECTION = Symbol('Host model selection')
+
+declare module '@deepseek-ai/cordis' {
+  interface Events {
+    /**
+     * Read one Agent scope's trusted run selection.
+     * @mode bail
+     */
+    [HOST_MODEL_SELECTION](this: Context): Readonly<ModelSelection> | undefined
+  }
+}
+
+/**
+ * Install a Host-owned run selection above a Session's recorded model choice.
+ * The reader is process-local and applies only while its Agent scope is live.
+ * @param agentCtx - Agent scope owned by the trusted entry point.
+ * @param readSelection - Current authorized run selection, or no override.
+ * @returns disposer that removes this reader.
+ */
+export function installModelSelectionOverride(
+  agentCtx: Context,
+  readSelection: () => Readonly<ModelSelection> | undefined,
+): () => void {
+  return agentCtx.on(HOST_MODEL_SELECTION, function (this: Context) {
+    return this === agentCtx ? readSelection() : undefined
+  }, { prepend: true })
+}
+
+/**
+ * Read and record one Agent's model choices without resolving adapter defaults.
+ * @param readState - driver-owned reader for this Session's selection projection.
+ * @param session - Session receiving durable model selections.
+ * @param options - live route fallback until a selection or request is recorded.
+ * @param agentCtx - optional Agent scope containing a Host-owned run override.
+ */
+export class AgentModel implements Model {
+  constructor(
+    private readonly readState: () => ModelSelectionProjectionState,
+    private readonly session: Session,
+    private readonly options: AgentOptions,
+    private readonly agentCtx?: Context,
+  ) {}
+
+  current(): Readonly<ModelSelection> | undefined {
+    const override = this.agentCtx === undefined ? undefined : this.agentCtx.bail(this.agentCtx, HOST_MODEL_SELECTION)
+    if (override !== undefined) {
+      return toSelection(override.provider, override.model, override.reasoningEffort, override.imageGeneration)
+    }
+    const recorded = this.recordedSelection()
+    if (recorded !== null) return toSelection(recorded.provider, recorded.model, recorded.reasoningEffort, recorded.imageGeneration)
+    const { provider, model, reasoningEffort } = this.options
+    return provider && model ? toSelection(provider, model, reasoningEffort) : undefined
+  }
+
+  select(selection: Readonly<ModelSelection>): void {
+    if (sameModelSelection(this.recordedSelection(), selection)) return
+    this.session.append('model/selection', toSelection(selection.provider, selection.model, selection.reasoningEffort, selection.imageGeneration))
+  }
+
+  private recordedSelection(): ModelSelection | null {
+    const state = this.readState()
+    return state.pending ?? state.lastUsed
+  }
+}
+
 declare module '@deepseek-ai/dsh-llm' {
   interface MessageSourceMap {
     'model-selection': { kind: 'model-selection' } & ContextFormed
   }
-}
-
-/** Complete provider, model, and optional reasoning effort selected for one live Agent. */
-export interface ModelSelection {
-  /** Registered provider route. */
-  provider: string
-  /** Provider-owned model id. */
-  model: string
-  /** Adapter-owned reasoning effort, or provider/default behavior when absent. */
-  reasoningEffort?: ReasoningEffortId
-  /** Native image options owned by the selected route. */
-  imageGeneration?: NonNullable<LlmCallConfig['imageGeneration']>
-}
-
-/** Mutable model selection plus the value captured for the current step. */
-export interface ModelSelectionRef {
-  /** Model selected for the next step that enters prompt assembly. */
-  current: ModelSelection | undefined
-  /** Selection captured when the current step entered prompt assembly. */
-  assembled: ModelSelection | undefined
-}
-
-const selections = new WeakMap<Context, ModelSelectionRef>()
-
-/**
- * Read the live selection owned by the Agent's entry point, including unsent changes.
- * @param agentCtx - The selected Agent's scoped context.
- * @returns a detached selection, or undefined when no entry point selected a model.
- */
-export function currentModelSelection(agentCtx: Context): ModelSelection | undefined {
-  const selected = selections.get(agentCtx)?.current
-  return selected === undefined ? undefined : { ...selected }
-}
-
-function sameRoute(left: ModelSelection, right: ModelSelection): boolean {
-  return left.provider === right.provider && left.model === right.model
 }
 
 function routeLabel(route: ModelSelection, other: ModelSelection): string {
@@ -63,7 +183,7 @@ function modelSwitchNotice(previous: ModelSelection, selected: ModelSelection) {
   const to = routeLabel(selected, previous)
   return createUserMessage({
     content: [{
-      type: 'text' as const,
+      type: 'text',
       text: `[model changed: assistant turns above this point were generated by ${from}; the session continues with ${to}]`,
     }],
     source: {
@@ -75,78 +195,28 @@ function modelSwitchNotice(previous: ModelSelection, selected: ModelSelection) {
 }
 
 /**
- * Couple one mutable selection to Agent-scoped prompt assembly and request routing.
- * Prompt assembly snapshots the selected model before delegating, then applies
- * its provider/model pair and effort to request config so a
- * concurrent switch takes effect on a later step instead of splitting the two
- * surfaces. An absent selected effort clears any inherited effort, restoring
- * the selected model's provider/default behavior.
- *
- * A provider/model change appends a durable user-role notice to the next
- * admitted request. It compares the assembled selection with the latest
- * request header; effort-only changes and empty no-request decisions add no
- * notice. Failure before header persistence repeats the notice on the next
- * request.
- *
+ * Append a model-switch notice when the step's fixed route differs from the
+ * last request header. Effort-only changes and empty no-request decisions add
+ * no notice; a failure before header persistence repeats it on the next step.
+ * Install in the selected Agent's unpublished setup scope.
  * @param agentCtx - The selected Agent's scoped context.
- * @param selection - Mutable selection owned by the calling entry point.
- * @returns Disposer for all scoped waterfall listeners.
+ * @returns Disposer for the scoped pre-step listener.
  */
-export function installModelSelection(agentCtx: Context, selection: ModelSelectionRef): () => void {
-  const disposeSelection = agentCtx.effect(() => {
-    selections.set(agentCtx, selection)
-    return () => { selections.delete(agentCtx) }
-  }, 'agent model selection')
-  const disposeAssembly = agentCtx.on('system-prompt/assemble', async (_assembly, _context, next) => {
-    const selected = selection.current
-    const assembled = await next()
-    selection.assembled = selected
-    if (selected === undefined) return assembled
-    return {
-      ...assembled,
-      variables: {
-        ...assembled.variables,
-        provider: selected.provider,
-        model: selected.model,
-      },
-    }
-  })
-  const disposeRequest = agentCtx.on(
-    'agent/request',
-    async (_payload, next): Promise<LlmCallConfig> => {
-      const resolved = await next()
-      const selected = selection.assembled
-      if (selected === undefined) return resolved
-      const { reasoningEffort: _inheritedEffort, ...withoutInheritedEffort } = resolved
-      return {
-        ...withoutInheritedEffort,
-        provider: selected.provider,
-        model: selected.model,
-        ...selected.imageGeneration === undefined ? {} : { imageGeneration: selected.imageGeneration },
-        ...selected.reasoningEffort === undefined
-          ? {}
-          : { reasoningEffort: selected.reasoningEffort },
-      }
-    },
-  )
-  const disposeNotice = agentCtx.on(
+export function installModelSelection(agentCtx: Context): () => void {
+  return agentCtx.on(
     'agent/pre-step',
-    async ({ agent, messages, signal, step }, next): Promise<PreStepDecision> => {
+    async ({ agent, messages, signal, step, modelSelection }, next): Promise<PreStepDecision> => {
       const decision = await next()
       if (decision.kind === 'reject' || signal.aborted) return decision
       // The loop skips an empty first step and an emptied offered continuation.
       if (decision.messages.length === 0 && (step === 1 || messages.length > 0)) return decision
-      const selected = selection.assembled
       const previous = agent.session.requestHeader()?.config
-      if (selected === undefined || previous === undefined || sameRoute(selected, previous)) return decision
-      return { ...decision, messages: [...decision.messages, modelSwitchNotice(previous, selected)] }
+      if (
+        previous === undefined
+        || (modelSelection.provider === previous.provider && modelSelection.model === previous.model)
+      ) return decision
+      return { ...decision, messages: [...decision.messages, modelSwitchNotice(previous, modelSelection)] }
     },
     { prepend: true },
   )
-  return () => {
-    disposeAssembly()
-    disposeRequest()
-    disposeNotice()
-    void disposeSelection()
-  }
 }

@@ -84,8 +84,7 @@ describe('projection registration compatibility', () => {
     expect(warning).not.toHaveBeenCalled()
   })
 
-  // Wanglab: keyed stateOf() stays typed and silent; the overlay still has many keyed readers.
-  it('loads an unawaited legacy registration and serves keyed reads without warning', async () => {
+  it('loads an unawaited legacy registration and warns once per key for keyed reads', async () => {
     const { ctx, warning, session } = await setup()
     const mount = () => ctx.plugin({
       inject: ['sessionProjections'],
@@ -99,12 +98,15 @@ describe('projection registration compatibility', () => {
     expect(ctx.sessionProjections.stateOf(session, 'test/legacy')).toBe(1)
     expect(ctx.sessionProjections.stateOf(session, 'test/legacy')).toBe(1)
     expect(ctx.sessionProjections.stateOf(session, 'test/missing-legacy')).toBeUndefined()
-    expect(warning).not.toHaveBeenCalled()
+    expect(warning.mock.calls).toEqual([
+      ['sessionProjections.stateOf(session, "test/legacy") is deprecated; read handle.stateOf(session) from an awaited registration, or use the owning domain service'],
+      ['sessionProjections.stateOf(session, "test/missing-legacy") is deprecated; read handle.stateOf(session) from an awaited registration, or use the owning domain service'],
+    ])
     await first.dispose()
     expect(ctx.sessionProjections.stateOf(session, 'test/legacy')).toBe(1)
     await second.dispose()
     expect(ctx.sessionProjections.stateOf(session, 'test/legacy')).toBeUndefined()
-    expect(warning).not.toHaveBeenCalled()
+    expect(warning).toHaveBeenCalledTimes(2)
   })
 
   it('materializes every registered unit on a legacy keyed read without producing unrelated wire views', async () => {
@@ -292,20 +294,20 @@ describe('projection registration compatibility', () => {
     expect(warning).not.toHaveBeenCalled()
   })
 
-  it('keeps keyed reads silent and independent across registry instances', async () => {
+  it('warns again for a new registry instance without sharing warning state between applications', async () => {
     const { ctx, warning, session } = await setup()
     await ctx.sessionProjections.register(definition)
     expect(ctx.sessionProjections.stateOf(session, 'test/legacy')).toBe(0)
     expect(ctx.sessionProjections.stateOf(session, 'test/legacy')).toBe(0)
-    expect(warning).not.toHaveBeenCalled()
+    expect(warning).toHaveBeenCalledOnce()
     const second = new Context()
     onTestFinished(async () => { await second.fiber.dispose() })
     const secondWarning = vi.spyOn(second.logger, 'warn').mockImplementation(() => {})
     onTestFinished(() => { secondWarning.mockRestore() })
     await second.plugin(SessionProjectionRegistry)
     expect(second.sessionProjections.stateOf(session, 'test/legacy')).toBeUndefined()
-    expect(secondWarning).not.toHaveBeenCalled()
-    expect(warning).not.toHaveBeenCalled()
+    expect(secondWarning).toHaveBeenCalledOnce()
+    expect(warning).toHaveBeenCalledOnce()
   })
 
   it('drops an ignored rejection when its plugin unloads before handoff', async () => {

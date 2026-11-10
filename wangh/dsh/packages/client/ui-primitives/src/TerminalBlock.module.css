@@ -193,10 +193,12 @@
   font: inherit;
   text-align: left;
 }
-
+@media (hover: hover) {
 .expand:hover {
   color: var(--dsw-alias-label-secondary);
 }
+}
+
 
 .empty {
   padding: 12px 14px 12px 0;

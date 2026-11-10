@@ -8,11 +8,11 @@ import { createEmbeddedPreferences } from '../../ui-settings/src/client/embedded
  * event ledger with its timing overview, and fiber disposal removes the tab.
  * Timeline projection and inclusive focus edge cases ride along.
  */
-import type { GlobalStandardProps } from '@deepseek-ai/dsh-client-ui-slots'
+import type { GlobalStandardProps, PropsRenderSlots } from '@deepseek-ai/dsh-client-ui-slots'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { createElement, type ComponentProps, type FC, type ReactNode } from 'react'
-import { bindSnapshotSelector, SlotTestRuntime, stubConfigForm } from '@deepseek-ai/dsh-client-test-runtime'
+import { allowAllAccess, contextMenuHook, bindSnapshotSelector, SlotTestRuntime, stubConfigForm } from '@deepseek-ai/dsh-client-test-runtime'
 import { resolveSlotLabel } from '@deepseek-ai/dsh-client-ui-slots'
 import {
   EMPTY_CONVERSATION_SNAPSHOT, UiConversation,
@@ -42,7 +42,6 @@ import { createConversationStore } from '@deepseek-ai/dsh-client-ui-conversation
 import { zh as conversationZh } from '@deepseek-ai/dsh-client-ui-conversation/src/client/locales.ts'
 import * as localePlugin from '@deepseek-ai/dsh-client-locale/client'
 import { apply, inject } from '@deepseek-ai/dsh-client-ui-trajectory/client'
-import { apply as nodeApply } from '@deepseek-ai/dsh-client-ui-trajectory'
 import { PartialArguments } from '@deepseek-ai/dsh-util-values'
 import type { TrajectoryTurnModel } from '../src/client/layout.ts'
 import { TrajectoryTimeline as LocalizedTrajectoryTimeline } from '../src/client/TrajectoryTimeline.tsx'
@@ -219,6 +218,7 @@ function standaloneProps(
   const inputActions: InputActions = {
     captureInsertion: () => ({ start: 0, end: 0, draftRev: 0 }),
     insertText: () => false,
+    insertQuote: () => false,
     setDraft: () => {},
     persistDraft: () => {},
     addAttachments: () => false,
@@ -232,6 +232,8 @@ function standaloneProps(
     useChat: bindSnapshotSelector(createSnapshotStore(EMPTY_CHAT_SNAPSHOT)),
     useSessions: emptySessions(),
     usePanelInfo, useResource,
+    ...allowAllAccess,
+    useContextMenu: contextMenuHook(),
     useSessionStatus: bindSnapshotSelector(
       createSnapshotStore<SessionStatusSnapshot>(new Map()),
     ),
@@ -247,7 +249,6 @@ function standaloneProps(
     completeViewRequest: () => {},
     // Image seats the outlet would bake: standalone renders omit the gallery.
     renderSlot: () => null,
-    SessionProvider: ({ children }) => <>{children}</>,
     loadImage: () => Promise.reject(new Error('standalone views load no images')),
     // The locale seat the outlet would inject for the declared namespace.
     t: tZh,
@@ -262,6 +263,7 @@ type ConversationTargetSources = {
 /** Real-stack bench: root Context + real SlotRegistry ring + the plugin fiber. */
 async function bench(snapshot = historySnapshot(NODES)) {
   const runtime = await SlotTestRuntime.create()
+  runtime.remote.provideNamespaces({ toolResults: {} })
   runtimes.push(runtime)
   const ctx = runtime.ctx
   const slots = runtime.slots
@@ -355,6 +357,7 @@ function mount(fixture: Awaited<ReturnType<typeof bench>>) {
   const inputActions: InputActions = {
     captureInsertion: () => ({ start: 0, end: 0, draftRev: 0 }),
     insertText: () => false,
+    insertQuote: () => false,
     setDraft: vi.fn(),
     persistDraft: vi.fn(),
     addAttachments: vi.fn(() => false),
@@ -372,6 +375,8 @@ function mount(fixture: Awaited<ReturnType<typeof bench>>) {
     useConversationViews,
     useSessions,
     usePanelInfo, useResource,
+    ...allowAllAccess,
+    useContextMenu: contextMenuHook(),
     useSessionStatus,
     useSessionRetainInfo: () => undefined,
     useWorkspaces,
@@ -396,13 +401,14 @@ function mount(fixture: Awaited<ReturnType<typeof bench>>) {
         const trajectory = injected as TrajectoryViewInjected
         return {
           loadOlder: trajectory.loadOlder,
+          loadImage: trajectory.loadImage,
           setActualDuration: trajectory.setActualDuration,
           useDuration: bindSnapshotSelector(trajectory.hooks.duration),
           t: tZh,
         }
       })()
       : injected
-    const viewProps: ConvViewProps = { ...owner, ...standardProps }
+    const viewProps: ConvViewProps & Pick<PropsRenderSlots<'conversation.trajectory.images'>, 'renderSlot'> = { ...owner, ...standardProps, renderSlot: () => null }
     return (
       <View
         {...viewProps}
@@ -415,6 +421,9 @@ function mount(fixture: Awaited<ReturnType<typeof bench>>) {
     <>
       <ConversationSessionHeader
         hideChrome={false}
+        useEntryPins={selector => selector([])}
+        useEntryActions={selector => selector(false)}
+        setPinned={vi.fn()}
         {...standardProps}
         SessionProvider={({ children }) => children}
         useStore={bindSnapshotSelector(conversation)}
@@ -852,7 +861,7 @@ describe('timeline projection', () => {
       expect(span?.getAttribute('data-assistant-timing')).toBe('true')
       expect(span?.style.getPropertyValue('--trajectory-assistant-ttft')).toBe('25%')
 
-      fireEvent.mouseEnter(span as HTMLElement)
+      fireEvent.pointerEnter(span as HTMLElement)
       act(() => { vi.advanceTimersByTime(499) })
       expect(view.container.querySelector('[role="tooltip"]')).toBeNull()
       act(() => { vi.advanceTimersByTime(1) })
@@ -1334,6 +1343,116 @@ describe('timeline projection', () => {
 })
 
 describe('TrajectoryView state', () => {
+  const nestedCallNodes: LegacyConversationSlice['nodes'] = [
+    { kind: 'user', seq: 1, time: 1_000, content: [], source: null },
+    {
+      kind: 'assistant', seq: 2, time: 2_000, turn: 1, step: 1,
+      blocks: [
+        { kind: 'text', text: 'parent assistant' },
+        { kind: 'tool-call', callId: 'root', name: 'run_code', argsRaw: '{}' },
+        { kind: 'tool-call', callId: 'sibling', name: 'write', argsRaw: '{}' },
+      ],
+    },
+    {
+      kind: 'tool-result', seq: 3, time: 4_000, callId: 'root',
+      name: 'run_code', args: PartialArguments.fromText('{}'),
+      call: { name: 'run_code', argsRaw: '{}' }, callTime: 2_100,
+      content: [], isError: false,
+      subCalls: [{
+        phase: 'start', args: PartialArguments.fromText('{}'),
+        callId: 'first-child', parentCallId: 'root', name: 'bash', argsRaw: '{}',
+        turn: 1, step: 1, time: 2_200, subCalls: [],
+      }, {
+        phase: 'start', args: PartialArguments.fromText('{}'),
+        callId: 'child', parentCallId: 'root', name: 'read', argsRaw: '{}',
+        turn: 1, step: 1, time: 2_300,
+        subCalls: [{
+          phase: 'start', args: PartialArguments.fromText('{}'),
+          callId: 'grandchild', parentCallId: 'child', name: 'grep', argsRaw: '{}',
+          turn: 1, step: 1, time: 2_400, subCalls: [],
+        }],
+      }],
+    },
+    {
+      kind: 'tool-result', seq: 4, time: 5_000, callId: 'sibling',
+      name: 'write', args: PartialArguments.fromText('{}'),
+      call: { name: 'write', argsRaw: '{}' }, callTime: 2_100,
+      content: [], isError: false, subCalls: [],
+    },
+  ]
+
+  it('folds only descendants, searches them, and reveals a requested grandchild through every fold', () => {
+    const nodes = nestedCallNodes
+    const props = {
+      ...standaloneProps(nodes),
+      ...standaloneHistory(historySnapshot(nodes)),
+      ...standaloneDuration(),
+    }
+    const view = render(<TrajectoryView {...props} />)
+    const collapse = screen.getByRole('button', { name: '收起所有子调用' })
+    expect(screen.getByRole('button', { name: '收起所有调用' }).nextElementSibling).toBe(collapse)
+    expect(screen.getByRole('row', { name: /子工具.*bash/ })).toBeTruthy()
+    fireEvent.click(collapse)
+    expect(screen.queryByRole('row', { name: /子工具.*bash/ })).toBeNull()
+    expect(screen.getByRole('row', { name: /工具.*run_code/ })).toBeTruthy()
+    expect(screen.getByRole('row', { name: /工具.*write/ })).toBeTruthy()
+    expect(screen.getByRole('row', { name: /收起的子调用/ }).textContent).toBe('…3 个工具调用 · bash, read, grep')
+    fireEvent.click(screen.getByRole('button', { name: '展开所有子调用' }))
+    expect(screen.getByRole('row', { name: /子工具.*bash/ })).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: '收起所有子调用' }))
+    fireEvent.keyDown(screen.getByRole('row', { name: /收起的子调用/ }), { key: 'Enter' })
+    expect(screen.getByRole('row', { name: /子工具.*bash/ })).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: '收起所有子调用' }))
+    fireEvent.change(screen.getByRole('searchbox', { name: '搜索轨迹' }), { target: { value: 'bash' } })
+    expect(screen.getByRole('row', { name: /子工具.*bash/ })).toBeTruthy()
+    fireEvent.change(screen.getByRole('searchbox', { name: '搜索轨迹' }), { target: { value: '' } })
+    expect(screen.queryByRole('row', { name: /子工具.*bash/ })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: '收起所有调用' }))
+    fireEvent.click(screen.getByRole('button', { name: '收起所有轮次' }))
+    view.rerender(<TrajectoryView {...props} viewRequest={{ view: 'trajectory', focus: 'grandchild' }} />)
+    expect(screen.getByRole('row', { name: /子工具.*grep/ }).getAttribute('aria-selected')).toBe('true')
+    expect(screen.queryByRole('row', { name: /收起的/ })).toBeNull()
+  })
+
+  it.each(['click', 'Enter', ' '])('expands a subcall summary with %j', (activation) => {
+    render(<TrajectoryView
+      {...standaloneProps(nestedCallNodes)}
+      {...standaloneHistory(historySnapshot(nestedCallNodes))}
+      {...standaloneDuration()}
+    />)
+    fireEvent.click(screen.getByRole('button', { name: '收起所有子调用' }))
+    const summary = screen.getByRole('row', { name: /收起的子调用.*3 个工具调用/ })
+    expect(summary.tabIndex).toBe(0)
+    if (activation === 'click') fireEvent.click(summary)
+    else fireEvent.keyDown(summary, { key: activation })
+    expect(screen.getAllByRole('row', { name: /子工具/ })).toHaveLength(3)
+    expect(screen.queryByRole('row', { name: /收起的子调用/ })).toBeNull()
+  })
+
+  it.each([
+    { outer: ['轮次'] },
+    { outer: ['调用'] },
+    { outer: ['调用', '轮次'] },
+  ])('preserves subcall folding through outer folds $outer', ({ outer }) => {
+    render(<TrajectoryView
+      {...standaloneProps(nestedCallNodes)}
+      {...standaloneHistory(historySnapshot(nestedCallNodes))}
+      {...standaloneDuration()}
+    />)
+    fireEvent.click(screen.getByRole('button', { name: '收起所有子调用' }))
+    for (const kind of outer) {
+      fireEvent.click(screen.getByRole('button', { name: `收起所有${kind}` }))
+    }
+    expect(screen.getAllByRole('row', { name: /收起的/ })).toHaveLength(1)
+    expect(screen.queryByRole('row', { name: /收起的子调用/ })).toBeNull()
+    for (const kind of outer.toReversed()) {
+      fireEvent.click(screen.getByRole('button', { name: `展开所有${kind}` }))
+    }
+    expect(screen.getByRole('row', { name: /收起的子调用/ })).toBeTruthy()
+    expect(screen.getByRole('row', { name: /工具.*write/ })).toBeTruthy()
+    expect(screen.queryByRole('row', { name: /子工具/ })).toBeNull()
+  })
+
   it.each([
     { interrupted: true, status: '失败' },
     { interrupted: false, status: '已完成' },
@@ -1600,8 +1719,3 @@ describe('TrajectoryView state', () => {
 
 })
 
-describe('node half', () => {
-  it('node apply is an intentional no-op (loader-managed lifecycle only)', () => {
-    expect(() => { nodeApply() }).not.toThrow()
-  })
-})

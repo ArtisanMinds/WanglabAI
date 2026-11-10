@@ -1073,16 +1073,6 @@ except Exception:
 OPENAI_API_BASE_URL = "https://api.openai.com/v1"
 
 ####################################
-# MODELS
-####################################
-
-ENABLE_BASE_MODELS_CACHE = PersistentConfig(
-    "ENABLE_BASE_MODELS_CACHE",
-    "models.base_models_cache",
-    os.environ.get("ENABLE_BASE_MODELS_CACHE", "False").lower() == "true",
-)
-
-####################################
 # TERMINAL_SERVER
 ####################################
 

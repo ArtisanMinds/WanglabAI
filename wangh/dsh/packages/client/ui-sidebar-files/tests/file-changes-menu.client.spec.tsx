@@ -1,15 +1,17 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react'
-import { afterEach, expect, it, vi } from 'vitest'
+import { beforeEach, afterEach, expect, it, vi } from 'vitest'
 import { makeTranslate } from '@deepseek-ai/dsh-client-test-runtime'
 import { FileChangesMenu } from '../src/client/FileChangesMenu.tsx'
 import { en, zh } from '../src/client/locales.ts'
 import type { WorkspaceEdit } from '@deepseek-ai/dsh-client-ui-primitives'
-import type { FilesTabState } from '../src/client/store.ts'
+import type { FilesTreeState } from '../src/client/store.ts'
 
-const state: FilesTabState = { root: '/work', levels: {}, expanded: [], scrollTop: 0, autoRefresh: true, sort: { key: 'name', direction: 'asc' } }
+const state: FilesTreeState = { root: '/work', levels: {}, expanded: [], autoRefresh: true, sort: { key: 'name', direction: 'asc' } }
 
-afterEach(cleanup)
+beforeEach(() => { vi.stubGlobal('matchMedia', () => ({ matches: true, addEventListener() {}, removeEventListener() {} })) })
+
+afterEach(() => { cleanup(); vi.unstubAllGlobals() })
 
 it.each([zh, en])('shows available changes and distinguishes missing history from preview limits', (dictionary) => {
   const openFile = vi.fn()
@@ -46,7 +48,7 @@ it('groups absolute and relative targets, keeps filename tails visible, and reus
     { id: 'absolute', time: 2, path, diffs: [{ path, oldText: 'before', newText: 'after' }] },
     { id: 'relative', time: 1, path: '.folder-files/.conversation-files/hash-id/./report_with_a_long_distinctive_filename.md' },
   ]
-  const shared: FilesTabState = { ...state, levels: { '/work': { kind: 'ready', level: { truncated: false,
+  const shared: FilesTreeState = { ...state, levels: { '/work': { kind: 'ready', level: { truncated: false,
     entries: [{ name: 'Previous conversation', path: '.folder-files/.conversation-files/hash-id',
       absolute_path: '/store/.folder/uuid', type: 'directory', shared: true }] } } } }
   const openFile = vi.fn()
@@ -71,7 +73,7 @@ it('keeps equal filenames in distinct labeled directories separate and conceals 
     { id: 'b', time: 2, path: '/work/b/report.md' },
     { id: 'legacy', time: 1, path: '/work/.folders/00000000-1111-4222-8333-444444444444/摘要_修订稿.md' },
   ]
-  const labeled: FilesTabState = { ...state, levels: { '/work': { kind: 'ready', level: { truncated: false, entries: [
+  const labeled: FilesTreeState = { ...state, levels: { '/work': { kind: 'ready', level: { truncated: false, entries: [
     { name: 'First conversation', type: 'directory', path: 'a' },
     { name: 'Second conversation', type: 'directory', path: 'b' },
   ] } } } }
@@ -91,7 +93,7 @@ it.each([zh, en])('keeps selected-file comparisons cancelable, supports form sub
     signals.push(signal)
     return new Promise<never>(() => {})
   })
-  const comparisonState: FilesTabState = { ...state, levels: { '/work': { kind: 'ready', level: { truncated: false,
+  const comparisonState: FilesTreeState = { ...state, levels: { '/work': { kind: 'ready', level: { truncated: false,
     entries: [{ name: 'original.md', type: 'file' }, { name: 'revised.md', type: 'file' }] } } } }
   const view = render(<FileChangesMenu useFileChanges={select => select(changes)} state={comparisonState}
     compareFiles={compareFiles} openFile={vi.fn()}
@@ -120,7 +122,7 @@ it('shows only current-folder choices across a different native cwd and sends or
   const other = '/home/user/workspace/.folders/another-uuid/report.md'
   const workspace = { root, label: 'patent', folderId: 'folder', folderRoot, scope: 'scope' }
   const changes: WorkspaceEdit[] = [{ id: 'legacy', time: 1, path: original }, { id: 'outside', time: 2, path: other }]
-  const bound: FilesTabState = { ...state, root, levels: {
+  const bound: FilesTreeState = { ...state, root, levels: {
     [root]: { kind: 'ready', level: { truncated: false, entries: [
       { name: 'draft', type: 'directory', path: '.folder-files/draft' },
       { name: 'review', type: 'directory', path: '.folder-files/review' },
@@ -155,7 +157,7 @@ it('shows only current-folder choices across a different native cwd and sends or
 it('leaves unknown out-of-scope history unselected instead of matching its filename', () => {
   const workspace = { root: '/work', label: 'patent', scope: 'scope', folderId: 'folder', folderRoot: '/folder' }
   const changes: WorkspaceEdit[] = [{ id: 'outside', time: 1, path: '/other-folder/report.md' }]
-  const bound: FilesTabState = { ...state, levels: { '/work': { kind: 'ready', level: { truncated: false, entries: [
+  const bound: FilesTreeState = { ...state, levels: { '/work': { kind: 'ready', level: { truncated: false, entries: [
     { name: 'report.md', type: 'file', path: '.folder-files/report.md', absolute_path: '/folder/report.md' },
   ] } } } }
   const view = render(<FileChangesMenu useFileChanges={select => select(changes)} state={bound} embedded workspace={workspace}
@@ -172,7 +174,7 @@ it.each([zh, en])('retains complete relative long names for selection, menu and 
   const original = `/folder/draft/${name}`
   const revised = `/folder/review/${name}`
   const changes: WorkspaceEdit[] = [{ id: 'long', time: 1, path: original }]
-  const bound: FilesTabState = { ...state, levels: {
+  const bound: FilesTreeState = { ...state, levels: {
     '/work': { kind: 'ready', level: { truncated: false, entries: [
       { name: 'draft', type: 'directory', path: '.folder-files/draft' },
       { name: 'review', type: 'directory', path: '.folder-files/review' },
@@ -189,9 +191,9 @@ it.each([zh, en])('retains complete relative long names for selection, menu and 
   fireEvent.click(view.getByRole('tab', { name: dictionary['file.compare'] }))
   const originalPicker = view.getByRole('button', { name: `${dictionary['file.original']} draft/${name}` })
   expect(originalPicker.textContent).toBe(`draft/${name}`)
-  fireEvent.mouseEnter(originalPicker)
+  fireEvent.pointerEnter(originalPicker, { pointerType: 'mouse' })
   expect(view.baseElement.querySelector('[role="tooltip"]')?.textContent).toBe(`draft/${name}`)
-  fireEvent.mouseLeave(originalPicker)
+  fireEvent.pointerLeave(originalPicker)
   fireEvent.click(view.container.querySelector('[data-file-comparison-picker="revised"]')!)
   const option = view.getByRole('menuitem', { name: `review/${name}` })
   expect(option.getAttribute('aria-description')).toBe(`review/${name}`)

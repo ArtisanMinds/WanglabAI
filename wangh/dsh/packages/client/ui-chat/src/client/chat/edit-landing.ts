@@ -34,7 +34,7 @@ export function captureEditLanding(sessionId: string): void {
  * @returns the edit landing for this Session, or undefined when none was captured.
  */
 export function takeEditLanding(sessionId: string): EditLanding | undefined {
-  if (pending?.sessionId !== sessionId) return undefined
+  if (pending === undefined || pending.sessionId !== sessionId) return undefined
   const { landing } = pending
   pending = undefined
   return landing

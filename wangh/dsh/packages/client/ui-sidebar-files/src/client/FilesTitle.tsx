@@ -28,7 +28,7 @@ type FilesTitleProps = PropsRuntime<'sidebar.right.pane.tab.title'>
  * @returns the workspace folder glyph followed by the tab's title text.
  */
 export function FilesTitle({ useTabInfo, sessionId, useSessions, useWorkspaceLabels, useOnScreen, prepare }: FilesTitleProps): ReactNode {
-  const { tab, sidebar } = useTabInfo()
+  const { tab, sidebar, panel } = useTabInfo()
   const sessionCwd = useSessions(sessions => sessions.byId[sessionId]?.cwd)
   const workspace = useWorkspaceLabels(labels => labels.bySession[sessionId])
   const cwd = sessionCwd ?? workspace?.root
@@ -37,9 +37,9 @@ export function FilesTitle({ useTabInfo, sessionId, useSessions, useWorkspaceLab
   useEffect(() => {
     if (!sidebar.ready || onScreen !== sessionId || cwd === undefined || tab.signal.aborted) return
     const controller = new AbortController()
-    prepare(tab.id, cwd, tab.signal, controller.signal, scope)
+    prepare(panel.id, cwd, tab.signal, controller.signal, scope)
     return () => { controller.abort() }
-  }, [tab.id, sidebar.ready, tab.signal, sessionId, cwd, scope, onScreen, prepare])
+  }, [panel.id, tab.id, sidebar.ready, tab.signal, sessionId, cwd, scope, onScreen, prepare])
   return (
     <>
       <IconFolderCloseRegular size={16} className={css.titleIcon} />

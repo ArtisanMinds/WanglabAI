@@ -40,9 +40,9 @@ def _request(entries, *, models=None, api_type="openai"):
         app=SimpleNamespace(
             state=SimpleNamespace(
                 MODELS=models or {},
-                BASE_MODELS=[],
+
                 config=SimpleNamespace(
-                    ENABLE_BASE_MODELS_CACHE=False,
+
                     OPENAI_API_BASE_URLS=["https://provider.test/v1"],
                     OPENAI_API_CONFIGS={
                         "0": {

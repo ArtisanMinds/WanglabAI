@@ -1,5 +1,7 @@
 // @vitest-environment jsdom
 
+import { createUserContentFixture } from './user-content-component-fixture.tsx'
+import type { UserContentInput } from '../src/client/contract/slots.ts'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
@@ -16,8 +18,10 @@ import {
   CompactionNodeView, ContextMessageNodeView, RetryNodeView, UnknownNodeView,
   UserMessageNodeView,
 } from '../src/client/chat/MessageItem.tsx'
-import { AssistantMarkdown, type AssistantMarkdownProps } from '../src/client/chat/AssistantMarkdown.tsx'
+import { renderReasoningSlot as renderSlot, unusedImageLoader } from './reasoning-component-fixture.tsx'
+import { AssistantMarkdown } from '../src/client/chat/AssistantMarkdown.tsx'
 import { useDetailedPresentation } from './presentation-fixture.client.ts'
+import { useSearchableHidden } from '../src/client/chat/searchable-hidden.ts'
 import { useDisclosure } from '../src/client/chat/use-disclosure.ts'
 import { ActivityPill, UsagePill, type StatPillProps } from '../src/client/chat/StatsPills.tsx'
 import { zh } from '../src/client/locale.ts'
@@ -30,7 +34,7 @@ afterEach(() => {
 })
 
 const t: ChatNodeViewProps['t'] = makeTranslate(zh, commonZh)
-const renderMessageImages: AssistantMarkdownProps['renderMessageImages'] = () => null
+
 const RETRY_ID = 'retry-fixture' as Extract<ConversationNode, { kind: 'model-retry' }>['retryId']
 
 // Recency scans the whole transcript; a detached fixture is its own latest row.
@@ -67,13 +71,19 @@ function MessageItem({ node, t: translate, referenceLabels, skillNames }: Messag
         }
         : node,
   }
+  const renderUserContent = createUserContentFixture({ openFile: vi.fn(), openSkill: vi.fn() })
   const props = {
-    node: viewNode, t: translate, renderMessageImages, useSession: bindSnapshotSelector(createSnapshotStore({ running: false })), openFile: vi.fn(), openSkill: vi.fn(), useBilling: bindSnapshotSelector(createSnapshotStore(undefined)), useChat: useDetachedChat,
+    renderSlotChain: (_key: string, _owner: object, opts?: { fallback?: React.ReactNode }) => opts?.fallback ?? null,
+    renderFactorySlot: (name: string, input: object) => {
+      if (name !== 'conversation.chat.user.content') throw new Error(`Unexpected Factory: ${name}`)
+      return renderUserContent(input as UserContentInput, () => null, translate)
+    }, loadImage: unusedImageLoader,
+    node: viewNode, t: translate, renderSlot, useSession: bindSnapshotSelector(createSnapshotStore({ running: false })), openFile: vi.fn(), openSkill: vi.fn(), useBilling: bindSnapshotSelector(createSnapshotStore(undefined)), useChat: useDetachedChat,
   } as unknown as ChatNodeViewProps
   switch (node.kind) {
     case 'user':
     case 'steering':
-      return <UserMessageNodeView {...props as ChatNodeViewProps<'user' | 'steering'>} />
+      return <UserMessageNodeView {...props as ChatNodeViewProps<'user' | 'steering'>} renderSlotChain={(_key, _owner, opts) => opts?.fallback ?? null} />
     case 'context':
       return <ContextMessageNodeView {...props as ChatNodeViewProps<'context'>} />
     case 'compaction':
@@ -1052,7 +1062,7 @@ describe('small branch tails', () => {
         t={t}
         blocks={[{ kind: 'reasoning', text: 'one-liner' }]}
         streaming={false}
-        renderMessageImages={renderMessageImages}
+        renderSlot={renderSlot} useGroupAction={useSearchableHidden} loadImage={unusedImageLoader}
       />,
     )
     expect(view.getByText('one-liner')).toBeTruthy()

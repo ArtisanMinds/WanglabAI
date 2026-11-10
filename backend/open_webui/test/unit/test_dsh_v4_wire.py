@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from open_webui.utils.dsh_wire import GatewayMux, remote_request
-from open_webui.utils.dsh_scope_wire import ScopedStreams, internal_request
+from open_webui.utils.dsh_scope_wire import ScopedStreams, internal_request, scoped_access_baseline
 from open_webui.utils import harness_runtime
 from open_webui.routers import dsh_web
 
@@ -69,6 +69,72 @@ def test_projection_reads_use_the_native_session_identity(identity, allowed):
 
 def open_frame(stream, endpoint, args):
     return {'type': 'open', 'streamId': stream, 'endpoint': endpoint, 'payload': {'args': args}}
+
+
+def test_chat_access_snapshot_drives_existing_session_controls():
+    baseline = scoped_access_baseline(['mine'])
+    assert baseline['type'] == 'baseline' and baseline['owner'] is False
+    grants = {grant['resource']['kind']: grant for grant in baseline['grants']}
+    assert grants['session']['resource'] == {'kind': 'session', 'id': 'mine'}
+    assert {
+        'session/prompt', 'session/cancel', 'session/fork', 'fileUploads/upload',
+        'session/selectModel', 'agentPresets/select', 'skills/list',
+        'session/toolCatalog', 'session/selectTools', 'session/selectSkills',
+        'workspaceFiles/list', 'workspaceFiles/changes', 'workspaceFiles/read',
+        'workspaceFiles/readBytes', 'workspaceFiles/stat',
+    } <= set(grants['session']['actions'])
+    assert {'session/create', 'session/modelCatalog', 'agentPresets/list', 'agentPresets/read'} <= set(grants['global']['actions'])
+    assert 'session/prompt' not in grants['global']['actions']
+    assert 'workspace/create' not in grants['global']['actions']
+    assert 'settings/mutate' not in grants['global']['actions']
+
+
+def test_embedded_html_and_live_access_share_the_chat_snapshot():
+    source = '<html><head><script>globalThis["__DSH_REMOTE_ACCESS__"] = {"type":"baseline","owner":true}</script><script>window.boot = true</script></head></html>'
+    rendered = dsh_web.rewrite_dsh_html(source, '/chat/mine', session_id='mine', embedded=True)
+    assignment = rendered.split('window.__DSH_REMOTE_ACCESS__ = ', 1)[1]
+    initial, _ = json.JSONDecoder().raw_decode(assignment)
+    guard = ScopedStreams(lambda value: value == 'mine', '/workspace/mine',
+        access_snapshot=lambda: scoped_access_baseline(['mine']))
+    assert guard.admit(open_frame('access', 'remoteAccess/follow', {}))
+    upstream = {'type': 'item', 'streamId': 'access', 'value': {'type': 'baseline', 'owner': True}}
+    assert guard.filter(upstream)['value'] == initial == scoped_access_baseline(['mine'])
+    assert upstream['value'] == {'type': 'baseline', 'owner': True}
+    assert guard.streams == {'access': 'remoteAccess/follow'}
+    assert 'globalThis["__DSH_REMOTE_ACCESS__"]' not in rendered
+    assert 'window.boot = true' in rendered
+
+
+def test_readonly_page_access_retains_history_and_file_reading():
+    baseline = scoped_access_baseline(['mine'], read_only=True)
+    session = next(grant for grant in baseline['grants'] if grant['resource']['kind'] == 'session')
+    assert {'session/history', 'session/follow', 'workspaceFiles/read', 'workspaceFiles/stat'} <= set(session['actions'])
+    assert not {'session/prompt', 'session/cancel', 'session/fork', 'fileUploads/upload', 'session/selectModel'} & set(session['actions'])
+    rendered = dsh_web.rewrite_dsh_html('<head></head>', '/viewer/mine',
+        session_id='mine', embedded=True, read_only=True)
+    initial, _ = json.JSONDecoder().raw_decode(rendered.split('window.__DSH_REMOTE_ACCESS__ = ', 1)[1])
+    assert initial == baseline
+
+
+@pytest.mark.parametrize('activate', [True, False])
+def test_follow_preserves_explicit_rc1_activation_choice(activate):
+    guard = ScopedStreams(lambda value: value == 'mine', '/workspace/mine')
+    frame = open_frame('history', 'session/follow', {'request': {
+        'address': {'kind': 'session', 'sessionId': 'mine'},
+        'assistantStream': True, 'activate': activate,
+    }})
+    assert guard.admit(frame)
+    assert frame['payload']['args']['request']['activate'] is activate
+    assert guard.streams == {'history': 'session/follow'}
+
+
+@pytest.mark.parametrize('activate', [None, 0, 1, 'true', [], {}])
+def test_follow_activation_field_requires_a_boolean(activate):
+    guard = ScopedStreams(lambda value: value == 'mine', '/workspace/mine')
+    assert not guard.admit(open_frame('history', 'session/follow', {'request': {
+        'address': {'kind': 'session', 'sessionId': 'mine'}, 'activate': activate,
+    }}))
+    assert guard.streams == {}
 
 
 @pytest.mark.asyncio

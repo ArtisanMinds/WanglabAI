@@ -9,7 +9,7 @@
   en: 3ba5f9e37ab36328
   zh: 2390a55415d4c27b
 /deepseek-ai-dsh-compaction-basic/summary:
-  en: 14356a1ccef2ed36
+  en: 31202d573182cc31
   zh: e0a0c96f67a9c1ba
 /deepseek-ai-dsh-compaction-basic/table-of-contents:
   en: d152484eb41ac6b4
@@ -27,8 +27,11 @@
   en: 37b6feafc828f6b8
   zh: 30766b24a28f0902
 /deepseek-ai-dsh-compaction-basic/use-this-package/what-happens-when-condensation-runs:
-  en: 399bce86e63b8e19
-  zh: 727c023210085f5c
+  en: 4e97345516e7fcc4
+  zh: b8e426cbd9803861
+/deepseek-ai-dsh-compaction-basic/use-this-package/switching-models:
+  en: 7899551f07c6f66b
+  zh: ec837a1308951fb2
 /deepseek-ai-dsh-compaction-basic/use-this-package/on-demand-condensation-with-compact:
   en: 4c5067e4c57ca708
   zh: 1c0e70319b9b2112
@@ -39,11 +42,11 @@
   en: deb655b3b1860576
   zh: 79f56e41a9dfe01f
 /deepseek-ai-dsh-compaction-basic/understand-the-implementation/design-philosophy:
-  en: 54945a18965f12a8
-  zh: fecd5d4fc2f2e6d6
+  en: ed2d43610d4eaa83
+  zh: b46a1eaad396cdd7
 /deepseek-ai-dsh-compaction-basic/understand-the-implementation/automatic-triggers-and-overflow-recovery:
-  en: ebf78b1b83c07dfc
-  zh: 61ccae032bc2799c
+  en: 8e95c1f41dc007fc
+  zh: eff6a7ce0159da12
 /deepseek-ai-dsh-compaction-basic/understand-the-implementation/summarization-mechanics:
   en: 3d191429adf2413c
   zh: bea25140d274caf0
@@ -54,8 +57,8 @@
   en: fc09ec559f210db3
   zh: 39290293d086001a
 /deepseek-ai-dsh-compaction-basic/understand-the-implementation/source-map:
-  en: 3f1d7a55b790e623
-  zh: 39e878c0785a885c
+  en: 747bad235fbb04ad
+  zh: 02e6562f3d745d4f
 /deepseek-ai-dsh-compaction-basic/further-exploration:
   en: 84b5b81eb9b5965d
   zh: 7000af0fa502fcc1
@@ -93,8 +96,8 @@
   en: d31d3e3d46542c91
   zh: 5a42f873993e0c79
 /deepseek-ai-dsh-compaction-basic/known-limitations-and-deferred-work:
-  en: 8f459fa26e079883
-  zh: 4acdcefa71ebb409
+  en: e2514d868dd5abbb
+  zh: a84fd6428d5c245a
 /deepseek-ai-dsh-compaction-basic/known-limitations-and-deferred-work/dev-note:
   en: 1fec7b90c3b68c49
   zh: ad9ae54a598846d0

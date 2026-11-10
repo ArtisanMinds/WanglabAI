@@ -23,8 +23,8 @@ def _row(model_id, native_id=None, fetch=None):
 
 def _request(entries, *, models=None):
     return SimpleNamespace(state=SimpleNamespace(), app=SimpleNamespace(state=SimpleNamespace(
-        MODELS=models or {}, BASE_MODELS=[], config=SimpleNamespace(
-            ENABLE_OPENAI_API=True, ENABLE_BASE_MODELS_CACHE=False,
+        MODELS=models or {}, config=SimpleNamespace(
+            ENABLE_OPENAI_API=True,
             OPENAI_API_BASE_URLS=['https://gateway.test/v1'],
             OPENAI_API_CONFIGS={'0': {'enable': True, 'api_type': 'openai', 'models': entries}},
             DEFAULT_MODEL_METADATA={}, DEFAULT_MODELS=None,

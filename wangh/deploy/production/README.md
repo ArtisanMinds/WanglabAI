@@ -54,10 +54,72 @@ Deploying only the CLI omits Host capability peers that dynamically loaded
 plugins need, even when `dsh --version` succeeds. A plugin added to the runtime
 patch must also be added to the closure manifest (preflight enforces this).
 
+The Worker entrypoint supplies the non-secret `WANGLAB_DSH_CATALOG_ONLY`
+marker to DSH so managed model routes remain visible in the native catalog.
+It grants no relay access: inference still needs WangH admission and the
+resulting run-scoped credential. The isolated Worker smoke covers catalog
+enumeration and model selection without issuing a provider request.
+
+Embedded pages and `remoteAccess/follow` use the same non-owner access snapshot,
+limited to existing WangH capabilities and that chat's owned Session identities.
+The BFF replaces the Worker's initial owner snapshot before Client code loads;
+the live stream keeps the native idle lifetime and reconnection behavior.
+
 `Dockerfile.runtime` is the fast path: it overlays WebUI, Worker and Executor
 code onto existing runtime images. Pass explicit `WORKER_RUNTIME_IMAGE`,
 `EXECUTOR_RUNTIME_IMAGE`, `WEBUI_RUNTIME_IMAGE` and `BUILD_VERSION`; its
-defaults are historical. Dependency changes need the full Dockerfile build.
+defaults are historical. A DSH dependency update can use this path only with a
+complete, newly deployed pnpm runtime closure: the Worker removes the inherited
+`/opt/dsh-runtime` before copying the replacement, so old and new modules cannot
+mix. A Node requirement change also needs an explicitly pinned Node overlay,
+with its exact version, native-module loading and real Loader startup verified
+inside the resulting image. OS, native ABI and Python dependency changes need
+the full Dockerfile build unless a separately pinned overlay has been verified
+for those changes. A successful `dsh --version` alone is insufficient.
+
+For a compatible DSH upgrade, capture the running Workers' advertised browser
+URLs before replacing them. For each subsequent release in the same browser
+compatibility period (including 0.2.3 after 0.2.2-rc.1), first copy the archive
+already published by WebUI:
+
+```bash
+docker cp wanglabai-webui:/opt/wangh/dsh-static-archive /path/to/previous-dsh-static-archive
+```
+
+Pass that directory with `--previous-archive` in the following capture command;
+omit this option only for the first release of the compatibility period:
+
+```bash
+python3 wangh/deploy/production/archive-dsh-static.py \
+  --previous-archive /path/to/previous-dsh-static-archive \
+  --worker-container wanglabai-dsh-worker-1 \
+  --worker-container wanglabai-dsh-worker-2 \
+  --worker-container wanglabai-dsh-worker-3 \
+  --worker-container wanglabai-dsh-worker-4 \
+  --output /path/to/dsh-static-archive
+python3 wangh/deploy/production/archive-dsh-static.py \
+  --output /path/to/dsh-static-archive --check
+```
+
+Pass `--build-context dsh-static-archive=/path/to/dsh-static-archive` when
+building the WebUI runtime overlay. Its image build verifies every blob's
+SHA-256. The archive contains exact startup combos, individual browser
+factories, lazy chunks, maps, and hashed DSH web assets; it excludes Node
+factories and runtime dependencies. Existing archive inputs are hash-verified
+and unioned with current captures, so a new manifest retains pages from earlier
+releases. Sources disagreeing on the same exact URL stop capture and produce a
+conflict record with both hashes. Old HTML and boot graphs remain
+beside the archive as browser acceptance evidence, outside the image context.
+
+The BFF serves retained bytes after its existing user authentication, from
+`/opt/wangh/dsh-static-archive` (`DSH_STATIC_ARCHIVE_DIR` can override this for
+local acceptance). Both the path and raw query must match; misses retain the
+current upstream route. Archives stay outside public `/app/build` and do not
+keep an old Worker running. Keep the retained URLs and their wire adapter
+together throughout the browser compatibility period. Remove old entries only
+when an upgrade explicitly ends their wire compatibility, changes the Svelte
+compatibility identity, and handles the affected pages' refresh. Replacing an
+archive requires restarting WebUI.
 
 Executor images: new Executors use the new image; running ones switch on idle
 replacement. Adding executor environment variables makes running Executors
@@ -76,6 +138,18 @@ docker compose --env-file wangh/deploy/production/.env -f wangh/deploy/productio
   user request may relax this (`--conversations-only`).
 - Validate with `smoke-worker.py` / `smoke-executor.py` and
   `check-client-artifacts.mjs <deployed runtime>` before marking a build releasable.
+
+For a release without a database migration, omit the release record's
+`migration` field. `update-when-idle.py` attempts automatic image rollback only
+when that field is present; do not invent migration or backup metadata to enable
+it. Keep the previous Compose configuration and image IDs in the release
+evidence, and provide an explicit recovery procedure for failed health checks.
+Before the new DSH runtime writes session logs, recovery can restore those
+previous images and configuration. After rc.1 writes a newer log generation,
+the alpha runtime is not guaranteed to read it. Prefer a forward fix; restoring
+an earlier consistent data snapshot requires explicit authorization and an
+account of the writes that would be lost. Record recovery commands and outcomes
+after execution.
 
 ## Configuration invariants
 

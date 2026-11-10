@@ -102,7 +102,12 @@ def verify_deployment(release):
         role = 'webui' if name == 'wanglabai-webui' else 'worker'
         assert info['Image'] == release['images'][role]['id']
         assert info['State']['Health']['Status'] == 'healthy'
-    program = "import json,urllib.request; print(json.dumps(json.load(urllib.request.urlopen('http://127.0.0.1:8080/api/version',timeout=5))))"
+    program = (
+        "import json,urllib.request; "
+        "request=urllib.request.Request('http://127.0.0.1:8080/api/version',"
+        f"headers={{'X-Wanglab-Client-Build':{release['build_hash']!r}}}); "
+        "print(json.dumps(json.load(urllib.request.urlopen(request,timeout=5))))"
+    )
     version = command_json(['docker', 'exec', 'wanglabai-webui', 'python3', '-c', program])
     assert version['version'] == release['version']
     assert version['build_hash'] == version['deployment_id'] == release['build_hash']

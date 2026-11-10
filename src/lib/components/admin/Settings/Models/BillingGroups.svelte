@@ -56,8 +56,8 @@
 		</div>
 		<div class="flex shrink-0 items-center gap-2 text-sm">
 			<span class="text-gray-500" aria-hidden="true">×</span>
-			<output aria-label="Web_tool ×1"
-				class="w-24 rounded-lg bg-gray-50 dark:bg-gray-850 px-3 py-1.5 text-right tabular-nums">1</output>
+			<output aria-label="Web_tool ×1.00"
+				class="w-24 rounded-lg bg-gray-50 dark:bg-gray-850 px-3 py-1.5 text-right tabular-nums">1.00</output>
 		</div>
 	</div>
 </div>

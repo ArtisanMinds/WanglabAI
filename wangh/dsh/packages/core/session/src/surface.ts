@@ -446,12 +446,13 @@ function assertAssistantTextRewrite(
   const previous = shadowedSeqs.length === 1 ? events[shadowedSeqs[0]! - baseSeq] : undefined
   const previousEdit = previous?.type === 'assistant/message' && previous.data.textEditSeq !== undefined
     ? events[previous.data.textEditSeq - baseSeq] : undefined
-  if (!isEventSeq(event.data.textEditSeq) || event.data.textEditSeq >= event.seq
+  if (event.surfaceOp === 'append' || !isEventSeq(event.data.textEditSeq) || event.data.textEditSeq >= event.seq
     || edit?.type !== 'assistant/text-edit' || previous?.type !== 'assistant/message'
     || (previous.seq !== edit.data.messageSeq
       && !(previousEdit?.type === 'assistant/text-edit' && previousEdit.data.messageSeq === edit.data.messageSeq))
     || event.data.turn !== edit.data.turn || event.data.step !== edit.data.step
     || event.data.usage !== undefined || event.data.interrupted !== undefined
+    || !Array.isArray(event.data.stream) || event.data.stream.length !== 0
     || !deepEqualJson(event.data.message, edit.data.message)) {
     throw new Error('assistant text replacement must apply its saved correction to exactly one current response')
   }
@@ -585,12 +586,16 @@ function planSurfaceEvent(
   }
   if (surfaceOp === undefined) return
   if (surfaceOp === 'append') {
+    assertAssistantTextRewrite(event, [], events, baseSeq)
     return { kind: 'append', seq: event.seq }
   }
   const range = replacementRange(state, surfaceOp)
-  assertSourceEventReferences(event, range.shadowedSeqs)
-  assertToolResultRewrite(event, range.shadowedSeqs, events, baseSeq)
   assertAssistantTextRewrite(event, range.shadowedSeqs, events, baseSeq)
+  // A saved text edit names exactly one response through its checked correction
+  // chain. Assistant messages continue to omit source-event reference fields.
+  const corrected = event.type === 'assistant/message' && event.data.textEditSeq !== undefined
+  assertSourceEventReferences(event, corrected ? [] : range.shadowedSeqs)
+  assertToolResultRewrite(event, range.shadowedSeqs, events, baseSeq)
   assertSystemHeadRewrite(event, state, range.startIdx, range.shadowedSeqs, events, baseSeq)
   return {
     kind: 'replace',

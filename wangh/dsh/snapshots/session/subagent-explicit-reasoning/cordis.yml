@@ -1,0 +1,14 @@
+# Use per-Session delegation and deterministic model metadata for this scenario.
+- id: tool-subagent
+  disabled: true
+
+- insert:
+    - id: subagent-model-selection-settings
+      name: '@deepseek-ai/dsh-tool-subagent/model-selection-settings'
+      config:
+        enabled: true
+        allowedModels:
+          - provider: deepseek-official
+            model: deepseek-v4-flash
+    - id: snapshot-explicit-subagent-reasoning
+      name: '../../../packages/subagent/tool-subagent/tests/fixtures/explicit-reasoning.ts'

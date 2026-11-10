@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { apply as applyMenus, inject as injectMenus } from '@deepseek-ai/dsh-client-ui-context-menu/client'
 /** Sidebar presentation and tab subscriptions through the production slot renderer. */
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { act, fireEvent, waitFor } from '@testing-library/react'
@@ -80,9 +81,11 @@ async function mountSeat(viewportWidth = 1440, canShow = true, entryCount = 0, o
   const catalog = createSnapshotStore<readonly ShortcutCatalogEntry[]>([])
   runtime.ctx.provide('shortcuts', { register: () => () => {}, catalog } as never)
   runtime.slots.installLocale(locale)
+  await runtime.mount({ inject: [...injectMenus], apply: applyMenus })
   await runtime.declare({
     'sidebar-right.test.opener': { kind: 'single', scope: 'session' },
     'rightbar': { kind: 'single', scope: 'root' },
+    'shell.overlay': { kind: 'list', scope: 'root' },
     'conversation.session.header.corner': { kind: 'single', scope: 'session' },
   })
   await runtime.sessions.add({ id: SESSION })
@@ -145,6 +148,7 @@ async function mountSeat(viewportWidth = 1440, canShow = true, entryCount = 0, o
     runtime.slots.register({ name: 'sidebar.right.pane.tab.title', key: 'test/text' }, Title)
   })
   const view = runtime.renderSlot('rightbar', { width: 420, viewportWidth, canShow })
+  runtime.renderSlot('shell.overlay', {})
   await waitFor(() => {
     expect(view.container.querySelector<HTMLElement>(`[data-sidebar-right-session="${SESSION}"]`)
       ?.dataset.sidebarRightContentReady).toBe('true')
@@ -181,7 +185,7 @@ it('keeps duplicate Session Tabs independent and preserves a body through dockin
   act(() => { h.controller.openTab('shared') })
   const tab = h.controller.active()!
   const body = document.querySelector<HTMLInputElement>('[data-page-input]')!
-  const cell = body.closest('[data-dockkit-host]')
+  const cell = body.closest<HTMLElement>('[data-dockkit-host]')
   const close = vi.fn()
   h.runtime.ctx.effect(() => h.controller.registerCloseHandler('shared', close))
   act(() => { h.controller.openTab('shared', { replaceTab: tab.id, revealIfOpened: false }) })
@@ -209,8 +213,11 @@ it('keeps duplicate Session Tabs independent and preserves a body through dockin
   expect(h.controller.focusedTarget()?.tabId).toBe(tab.id)
   act(() => { h.controller.dock(floating.paneId) })
   expect(document.querySelector('[data-page-input]')).toBe(body)
-  expect(body.closest('[aria-hidden="true"]')).not.toBeNull()
+  expect(h.layout().expanded).toBe(true)
+  expect(body.closest('[aria-hidden="true"]')).toBeNull()
   act(() => { h.controller.toggleExpanded() })
+  await waitFor(() => { expect(body.closest('[aria-hidden="true"]')).not.toBeNull() })
+  expect(body.closest<HTMLElement>('[aria-hidden="true"]')?.inert).toBe(true)
   expect(body.closest('[data-dockkit-host]')).toBe(cell)
 })
 
@@ -1012,9 +1019,10 @@ describe('slot-owned useTabInfo', () => {
     expect(h.view.container.querySelector('[data-sidebar-right-unavailable]')).not.toBeNull()
     const chip = element(h.view.container, '[data-dockkit-tab]')
     fireEvent.contextMenu(chip)
-    expect(menu?.tab.id).toBe(chip.getAttribute('data-dockkit-tab'))
+    await waitFor(() => { expect(menu?.tab.id).toBe(chip.getAttribute('data-dockkit-tab')) })
+    expect(document.querySelector('[role="menu"]')).not.toBeNull()
     act(() => { menu?.dismiss() })
-    expect(document.querySelector('[data-dockkit-tab-menu]')).toBeNull()
+    await waitFor(() => { expect(document.querySelector('[role="menu"]')).toBeNull() })
   })
 
   it('keeps the current binding in the disabled split tooltip when it changes or is cleared', async () => {

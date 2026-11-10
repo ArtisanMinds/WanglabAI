@@ -1,10 +1,9 @@
 import { createHash, createHmac } from 'node:crypto';
 import { posix } from 'node:path';
-import { executionCwd, executorHomePath } from './wanglab-executor-workspace.mjs';
+import { executionCwd, executionPath, executorHomePath } from './wanglab-executor-workspace.mjs';
 import { pathToFileURL } from 'node:url';
 import z from '@deepseek-ai/schemastery';
 import { FileSystem, FsError } from '@deepseek-ai/dsh-fs';
-import { currentModelSelection } from '@deepseek-ai/dsh-agent';
 import { ExecutorAttachmentPaths, executorRunId } from './wanglab-executor-attachments.mjs';
 
 const RUN_PROVIDER_PREFIX = 'wanglab-run-';
@@ -29,7 +28,7 @@ function runtimeToken() {
 function currentRunId(ctx) {
 	const agent = ctx.get('agents')?.currentInitiator();
 	const provider =
-		(agent?.ctx ? currentModelSelection(agent.ctx)?.provider : undefined) ??
+		agent?.model.current()?.provider ??
 		agent?.session.requestContext()?.provider ??
 		agent?.session.requestHeader()?.config?.provider ??
 		agent?.options?.provider;
@@ -73,16 +72,18 @@ export class WanglabExecutorFileSystem extends FileSystem {
 				return route;
 			},
 			(runId, mode, files, signal) => this.verifyAttachmentPaths(runId, mode, files, signal));
-		ctx.on('system-prompt/assemble', async (_assembly, context, next) => {
+		ctx.inject(['workingDirectory'], directoryCtx => directoryCtx.on('system-prompt/assemble', async (_assembly, context, next) => {
 			const agent = context.agent;
-			const selected = agent?.ctx ? currentModelSelection(agent.ctx) : undefined;
+			const selected = context.modelSelection ?? agent?.model.current();
 			const assembly = await next();
 			const policyContext = assembly.contexts.find(entry => entry.name === 'sandbox:policy');
-			if (!agent || !policyContext) return assembly;
-			const provider = assembly.variables.provider ?? selected?.provider ?? agent.options?.provider;
+			const directoryContext = assembly.contexts.find(entry => entry.name === 'working-directory:current');
+			if (!agent || (!policyContext && !directoryContext)) return assembly;
+			const provider = selected?.provider ?? assembly.variables.provider ?? agent.options?.provider;
 			const runId = executorRunId(provider);
 			if (!runId) return assembly;
 			const policy = ctx.sandboxPolicy.resolve({ session: agent.session });
+			const directory = directoryCtx.workingDirectory.get(agent.session);
 			context.signal?.throwIfAborted();
 			const route = await this.route(runId, policy.mode, false, undefined, true);
 			context.signal?.throwIfAborted();
@@ -96,11 +97,13 @@ export class WanglabExecutorFileSystem extends FileSystem {
 				...assembly,
 				contexts: assembly.contexts.map(entry => entry === policyContext
 					? { ...entry, text: entry.text.replace(JSON.stringify(policy.workspaceRoot), JSON.stringify(route.cwd)) }
-					: entry),
+					: entry === directoryContext && directory !== undefined
+						? { ...entry, text: entry.text.replace(JSON.stringify(directory), JSON.stringify(executionPath(directory, route))) }
+						: entry),
 				variables: assembly.variables.cwd === undefined ? assembly.variables
 					: { ...assembly.variables, cwd: route.cwd },
 			};
-		}, { prepend: true });
+		}, { prepend: true }));
 	}
 
 	get sandboxMode() {
@@ -269,11 +272,15 @@ export class WanglabExecutorFileSystem extends FileSystem {
 		const policy = sandboxPolicy ?? this.ctx.sandboxPolicy.resolve({ session });
 		const original = await this.route(runId, policy.mode);
 		if (payload.cwd !== undefined) payload = { ...payload, cwd: executionCwd(payload.cwd, original) };
+		if (action === 'resolve' && typeof payload.path === 'string') {
+			payload = { ...payload, path: executionCwd(payload.path, original) };
+		}
 		const path = payload.target ?? payload.path;
 		const base = payload.cwd ?? original.cwd;
-		const targetPath = typeof path === 'string' && posix.isAbsolute(path) ? path
+		const requestedTarget = typeof path === 'string' && posix.isAbsolute(path) ? path
 			: typeof path === 'string' && typeof base === 'string'
 				? `${posix.isAbsolute(base) ? base : `${original.cwd}/${base}`}/${path}` : undefined;
+		const targetPath = executionPath(requestedTarget, original);
 		for (let attempt = 0; attempt < 2; attempt++) {
 			const route = await this.route(runId, policy.mode, attempt > 0, targetPath);
 			const scopedPath = route.cwd !== original.cwd && typeof payload.path === 'string' && targetPath !== undefined

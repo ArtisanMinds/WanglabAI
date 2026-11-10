@@ -30,6 +30,31 @@ import {
 	createDshPreferencesMessage,
 	normalizeTranscriptView
 } from './dshSurface';
+import { recoverDshRuntimeConnection } from './dshSurface';
+
+describe('resident runtime recovery', () => {
+	it('restores immediately while release metadata is delayed', async () => {
+		const restore = vi.fn();
+		let resolve!: (value: { dsh_wire_version: string }) => void;
+		const check = new Promise<{ dsh_wire_version: string }>((done) => { resolve = done; });
+		const pending = recoverDshRuntimeConnection(true, restore, () => check);
+		expect(restore).toHaveBeenCalledOnce();
+		resolve({ dsh_wire_version: 'rc1' });
+		await expect(pending).resolves.toEqual({ dsh_wire_version: 'rc1' });
+		expect(restore).toHaveBeenCalledOnce();
+	});
+	it('keeps recovery available when version lookup fails', async () => {
+		const restore = vi.fn();
+		await expect(recoverDshRuntimeConnection(true, restore, async () => { throw new Error('offline'); }))
+			.resolves.toBeNull();
+		expect(restore).toHaveBeenCalledOnce();
+	});
+	it('does not resume a wire already proven incompatible', async () => {
+		const restore = vi.fn();
+		await recoverDshRuntimeConnection(false, restore, async () => ({ dsh_wire_version: 'future' }));
+		expect(restore).not.toHaveBeenCalled();
+	});
+});
 
 describe('draft workspace selection', () => {
   it('retains the existing model directory scope only when both metadata fields are present', () => {

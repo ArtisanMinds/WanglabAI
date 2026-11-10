@@ -7,7 +7,7 @@ license: MIT
 compatibility: "Python 3.12, ffmpeg, ffprobe, and Chinese fonts are installed in the WanglabAI Executor."
 metadata:
   author: zenstory-ai
-  version: 0.9.2
+  version: 0.11.2
 ---
 
 # Drama Skills
@@ -32,6 +32,7 @@ Read the applicable upstream entry before starting. All paths below are relative
 | Analyze a novel or other long source | [Source analysis](skills/short-drama-novel-analyze/SKILL.md) |
 | Develop an idea, adaptation, or episode outline | [Story development](skills/short-drama-develop/SKILL.md) |
 | Write or revise episode scripts | [Script writing](skills/short-drama-write/SKILL.md) |
+| Break down a script into production scenes and shot requirements | [Production breakdown](skills/short-drama-breakdown/SKILL.md) |
 | Define characters, costumes, locations, and props | [Visual continuity](skills/short-drama-assets/SKILL.md) |
 | Write image prompts | [Image prompts](skills/short-drama-image-prompts/SKILL.md) |
 | Plan shots and keyframes | [Storyboards](skills/short-drama-storyboard/SKILL.md) |
@@ -60,4 +61,4 @@ The upstream production adapters are optional resources, not a configured Wangla
 
 ## Provenance
 
-The `skills/` directory copies Drama Skills v0.9.2 without source changes. [UPSTREAM.json](UPSTREAM.json) records the commit and file hashes; [LICENSE](LICENSE) retains the upstream MIT license. The runtime mapping above replaces desktop-specific installation and Dashboard instructions.
+The `skills/` directory copies Drama Skills v0.11.2 without source changes. [UPSTREAM.json](UPSTREAM.json) records the commit and file hashes; [LICENSE](LICENSE) retains the upstream MIT license. The runtime mapping above replaces desktop-specific installation and Dashboard instructions.

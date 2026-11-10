@@ -3,7 +3,7 @@ import { createEmbeddedPreferences } from '../../ui-settings/src/client/embedded
 import { render, cleanup } from '@testing-library/react'
 import { Context, Service } from '@deepseek-ai/cordis'
 import { $getRoot, $isTextNode, PASTE_COMMAND } from 'lexical'
-import { projectUserText } from '@deepseek-ai/dsh-client-ui-primitives'
+import { createUserTextFixture } from './user-text-component-fixture.client.tsx'
 import { registerComposerKeymap } from '../src/client/input/editor/keymap.ts'
 import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
 import { describe, expect, it, onTestFinished, vi } from 'vitest'
@@ -541,14 +541,15 @@ describe('Conversation inject API', () => {
 
     actions.setDraft('hello')
     actions.submit()
-    // Optimistic commit clears the draft at enter; the prompt lands after the
-    // paint-yield inside the send pipeline.
-    expect(state.getSnapshot().draft).toBe('')
+    // The Host owns acceptance: draft survives the asynchronous preparation.
+    expect(state.getSnapshot().draft).toBe('hello')
     await vi.waitFor(() => {
       expect(b.sessionFake.prompt).toHaveBeenCalledWith(
         [{ type: 'text', text: 'hello' }], 'queue', expect.any(AbortSignal), expect.any(String),
       )
     })
+
+    await vi.waitFor(() => { expect(state.getSnapshot().draft).toBe('') })
 
     b.sessionFake.prompt.mockResolvedValueOnce({
       ok: false, error: new RemoteError('session/agent-busy', 'busy', { reason: 'busy' }),
@@ -662,7 +663,7 @@ describe('Conversation inject API', () => {
     } })
     editor.update(() => { editor.dispatchCommand(PASTE_COMMAND, event) }, { discrete: true })
     expect(state.getSnapshot().draft).toBe('读取 @a.txt @"my project/" @b.txt ')
-    const view = render(<div>{projectUserText(state.getSnapshot().draft, [])}</div>)
+    const view = render(<div>{createUserTextFixture()({ text: state.getSnapshot().draft, facts: {} })}</div>)
     expect(view.container.querySelector('[data-ref-chip="folder"]')?.textContent).toBe('my project')
     expect(view.container.querySelector('[data-ref-chip="folder"]')?.getAttribute('title')).toBe('@"my project/"')
   })

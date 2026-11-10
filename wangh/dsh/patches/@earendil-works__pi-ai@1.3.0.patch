@@ -1,0 +1,183 @@
+diff --git a/dist/api/anthropic-messages.js b/dist/api/anthropic-messages.js
+index befb18b..7b7da85 100644
+--- a/dist/api/anthropic-messages.js
++++ b/dist/api/anthropic-messages.js
+@@ -588,7 +588,6 @@ export const stream = (model, context, options) => {
+                         const block = blocks[index];
+                         if (block && block.type === "toolCall") {
+                             block.partialJson += event.delta.partial_json;
+-                            block.arguments = parseStreamingJson(block.partialJson);
+                             stream.push({
+                                 type: "toolcall_delta",
+                                 contentIndex: index,
+diff --git a/dist/api/bedrock-converse-stream.js b/dist/api/bedrock-converse-stream.js
+index 6ec62d0..abe5eee 100644
+--- a/dist/api/bedrock-converse-stream.js
++++ b/dist/api/bedrock-converse-stream.js
+@@ -461,7 +461,6 @@ function handleContentBlockDelta(event, blocks, output, stream) {
+     }
+     else if (delta?.toolUse && block?.type === "toolCall") {
+         block.partialJson = (block.partialJson || "") + (delta.toolUse.input || "");
+-        block.arguments = parseStreamingJson(block.partialJson);
+         stream.push({ type: "toolcall_delta", contentIndex: index, delta: delta.toolUse.input || "", partial: output });
+     }
+     else if (delta?.reasoningContent) {
+diff --git a/dist/api/google-shared.js b/dist/api/google-shared.js
+index 4fab46b..da6a5e8 100644
+--- a/dist/api/google-shared.js
++++ b/dist/api/google-shared.js
+@@ -253,7 +253,7 @@ export function convertMessages(model, context) {
+             const imageContent = model.input.includes("image")
+                 ? msg.content.filter((c) => c.type === "image")
+                 : [];
+-            const hasText = textResult.length > 0;
++            const hasText = textResult.trim().length > 0;
+             const hasImages = imageContent.length > 0;
+             // Gemini 3+ models support multimodal function responses with images nested inside
+             // functionResponse.parts. Claude and other non-Gemini models behind Cloud Code Assist /
+@@ -450,4 +450,4 @@ export function retryGoogleRequest(request, options) {
+         signal: options?.signal,
+     });
+ }
+-//# sourceMappingURL=google-shared.js.map
+\ No newline at end of file
++//# sourceMappingURL=google-shared.js.map
+diff --git a/dist/api/mistral-conversations.js b/dist/api/mistral-conversations.js
+index 9038a1c..afda5ea 100644
+--- a/dist/api/mistral-conversations.js
++++ b/dist/api/mistral-conversations.js
+@@ -570,7 +570,6 @@ async function consumeChatStream(model, output, stream, mistralStream, onProvide
+                 ? toolCall.function.arguments
+                 : JSON.stringify(toolCall.function.arguments || {});
+             block.partialArgs = (block.partialArgs || "") + argsDelta;
+-            block.arguments = parseStreamingJson(block.partialArgs);
+             stream.push({
+                 type: "toolcall_delta",
+                 contentIndex: toolBlocksByKey.get(key),
+diff --git a/dist/api/openai-completions.js b/dist/api/openai-completions.js
+index 0eeaffa..2d34101 100644
+--- a/dist/api/openai-completions.js
++++ b/dist/api/openai-completions.js
+@@ -449,11 +449,15 @@ export const stream = (model, context, options) => {
+                             if (!block.name && name) {
+                                 block.name = name;
+                             }
++                            // Gemini OpenAI-compatible endpoints require this signature on replay.
++                            const geminiThoughtSignature = toolCall.extra_content?.google?.thought_signature;
++                            if (typeof geminiThoughtSignature === "string" && geminiThoughtSignature.length > 0) {
++                                block.thoughtSignature = geminiThoughtSignature;
++                            }
+                             let delta = "";
+                             if (toolCall.function?.arguments) {
+                                 delta = toolCall.function.arguments;
+                                 block.partialArgs = (block.partialArgs ?? "") + toolCall.function.arguments;
+-                                block.arguments = parseStreamingJson(block.partialArgs);
+                             }
+                             else if (toolCall.custom?.input) {
+                                 const nextInput = getCustomToolCallInput(block) + toolCall.custom.input;
+@@ -1033,6 +1037,9 @@ export function convertMessages(model, context, compat, options) {
+                             },
+                         };
+                     }
++                    const geminiThoughtSignature = tc.thoughtSignature && !parseLegacyEncryptedReasoningDetail(tc.thoughtSignature)
++                        ? tc.thoughtSignature
++                        : undefined;
+                     return {
+                         id: tc.id,
+                         type: "function",
+@@ -1040,6 +1047,7 @@ export function convertMessages(model, context, compat, options) {
+                             name: tc.name,
+                             arguments: JSON.stringify(tc.arguments),
+                         },
++                        ...(geminiThoughtSignature && { extra_content: { google: { thought_signature: geminiThoughtSignature } } }),
+                     };
+                 });
+             }
+@@ -1076,7 +1084,7 @@ export function convertMessages(model, context, compat, options) {
+                     .join("\n");
+                 const hasImages = toolMsg.content.some((c) => c.type === "image");
+                 // Always send tool result with text (or placeholder if only images)
+-                const hasText = textResult.length > 0;
++                const hasText = textResult.trim().length > 0;
+                 const toolResultText = hasText ? textResult : hasImages ? "(see attached image)" : "(no tool output)";
+                 // Some providers require the 'name' field in tool results
+                 const toolResultMsg = {
+@@ -1344,4 +1352,4 @@ function getCompat(model) {
+         vllmPriority: model.compat.vllmPriority,
+     };
+ }
+-//# sourceMappingURL=openai-completions.js.map
+\ No newline at end of file
++//# sourceMappingURL=openai-completions.js.map
+diff --git a/dist/api/openai-responses-shared.js b/dist/api/openai-responses-shared.js
+index af5f042..65b4c5d 100644
+--- a/dist/api/openai-responses-shared.js
++++ b/dist/api/openai-responses-shared.js
+@@ -40,7 +40,7 @@ function convertToolResultOutput(model, content) {
+         .map((c) => c.text)
+         .join("\n");
+     const images = content.filter((c) => c.type === "image");
+-    const hasText = textResult.length > 0;
++    const hasText = textResult.trim().length > 0;
+     if (images.length === 0 || !model.input.includes("image")) {
+         return sanitizeSurrogates(hasText ? textResult : images.length > 0 ? "(see attached image)" : "(no tool output)");
+     }
+@@ -422,6 +422,21 @@ export async function processResponsesStream(openaiStream, output, stream, model
+         return undefined;
+     };
+     const getOrCreateSlot = (outputIndex, item) => {
++        if (item.type === "function_call" || item.type === "custom_tool_call") {
++            const id = `${item.call_id}|${item.id}`;
++            for (const [previousIndex, slot] of outputSlots) {
++                if (slot.type !== "toolCall" || slot.block.id !== id)
++                    continue;
++                // Some Responses gateways renumber the final output item.
++                // Match both wire identities so the original partial call is
++                // finalized once, without weakening unfinished-call checks.
++                if (previousIndex !== outputIndex) {
++                    outputSlots.delete(previousIndex);
++                    outputSlots.set(outputIndex, slot);
++                }
++                return slot;
++            }
++        }
+         return outputSlots.get(outputIndex) ?? createSlot(outputIndex, item);
+     };
+     // Azure OpenAI can omit reasoning.encrypted_content from response.output_item.done
+@@ -561,7 +576,6 @@ export async function processResponsesStream(openaiStream, output, stream, model
+             if (!slot || slot.block.partialJson === undefined)
+                 continue;
+             slot.block.partialJson += event.delta;
+-            slot.block.arguments = parseStreamingJson(slot.block.partialJson);
+             pushToolCallDelta(slot, event.delta);
+         }
+         else if (event.type === "response.function_call_arguments.done") {
+@@ -651,6 +665,8 @@ export async function processResponsesStream(openaiStream, output, stream, model
+         }
+         else if (event.type === "response.completed" || event.type === "response.incomplete") {
+             finalizeResponse(event.response);
++            // Terminal events include final usage even when the HTTP body remains open.
++            break;
+         }
+         else if (event.type === "error") {
+             throw new Error(`Error Code ${event.code}: ${event.message}` || "Unknown error");
+@@ -714,4 +730,4 @@ function mapStopReason(status, incompleteReason) {
+         }
+     }
+ }
+-//# sourceMappingURL=openai-responses-shared.js.map
+\ No newline at end of file
++//# sourceMappingURL=openai-responses-shared.js.map
+diff --git a/dist/api/pi-messages.js b/dist/api/pi-messages.js
+index 7da1c45..296d131 100644
+--- a/dist/api/pi-messages.js
++++ b/dist/api/pi-messages.js
+@@ -155,8 +155,6 @@ function createEventConverter(model) {
+             case "toolcall_delta": {
+                 const json = `${toolJson.get(event.contentIndex) ?? ""}${event.delta}`;
+                 toolJson.set(event.contentIndex, json);
+-                partial.content[event.contentIndex].arguments =
+-                    parseStreamingJson(json);
+                 break;
+             }
+             case "toolcall_end":

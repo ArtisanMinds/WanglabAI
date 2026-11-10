@@ -1,6 +1,6 @@
 /** File-change identities and current-folder choices derived from host facts and the tree. */
 import { pathPartsOf, resolveWorkspacePath } from '@deepseek-ai/dsh-util-workspace-path'
-import type { FilesTabState } from './store.ts'
+import type { FilesTreeState } from './store.ts'
 import type { WorkspaceLabel } from './workspace-labels.ts'
 import { entryPath } from './entry-path.ts'
 
@@ -38,7 +38,7 @@ const internal = /(?:^|\/)(?:\.folders?(?:\/|$)|\.wangh(?:\/|$)|\.conversation-f
  * @param context - existing host binding and localized root title; no catalog requests are made.
  * @returns history labels and folder-relative choices retaining their original addresses.
  */
-export function fileChangePaths(state: FilesTabState, sharedLabel: string, context?: {
+export function fileChangePaths(state: FilesTreeState, sharedLabel: string, context?: {
   embedded: boolean
   workspace?: WorkspaceLabel | undefined
   rootLabel: string

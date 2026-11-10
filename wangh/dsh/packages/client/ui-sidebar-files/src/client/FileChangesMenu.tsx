@@ -6,7 +6,7 @@ import { pathPartsOf, resolveWorkspacePath } from '@deepseek-ai/dsh-util-workspa
 import type { TranslateNS, InjectFace } from '@deepseek-ai/dsh-client-ui-slots'
 import type { createFileChangesSource } from './file-changes-source.ts'
 import type { CompareWorkspaceFiles } from './file-comparison.ts'
-import type { FilesTabState } from './store.ts'
+import type { FilesTreeState } from './store.ts'
 import { fileChangePaths, normalizedChangePath } from './file-change-paths.ts'
 import type { WorkspaceLabel } from './workspace-labels.ts'
 import { FileComparisonPanel } from './FileComparisonPanel.tsx'
@@ -22,7 +22,7 @@ export type FileChangesInjected = InjectFace<{ hooks: { fileChanges: ReturnType<
  */
 export function FileChangesMenu({ useFileChanges, compareFiles, state, embedded, workspace, openFile, back, t }: FileChangesInjected & {
   compareFiles: CompareWorkspaceFiles
-  state: FilesTabState
+  state: FilesTreeState
   embedded?: boolean
   workspace?: WorkspaceLabel | undefined
   openFile: (path: string) => void

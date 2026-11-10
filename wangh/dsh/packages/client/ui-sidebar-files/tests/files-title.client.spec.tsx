@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, render } from '@testing-library/react'
 import type { ComponentProps } from 'react'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
-import type { TabId } from '@deepseek-ai/dsh-client-ui-dockkit'
+import type { PaneId, TabId } from '@deepseek-ai/dsh-client-ui-dockkit'
 import { IconFolderCloseRegular } from '@deepseek-ai/dsh-client-ui-primitives'
 import { FilesTitle } from '../src/client/FilesTitle.tsx'
 
@@ -12,10 +12,11 @@ afterEach(cleanup)
 
 const SESSION = 'title-session' as SessionId
 const TAB = 'title-tab' as TabId
+const PANE = 'title-pane' as PaneId
 
 function props(title: string, ready = true, selected?: SessionId): ComponentProps<typeof FilesTitle> {
   return {
-    useTabInfo: () => ({ sidebar: { ready }, tab: { id: TAB, title, visible: false, signal: new AbortController().signal } }),
+    useTabInfo: () => ({ sidebar: { ready }, panel: { id: PANE }, tab: { id: TAB, title, visible: false, signal: new AbortController().signal } }),
     sessionId: SESSION,
     useSessions: <S,>(select: (value: { byId: Record<string, { cwd: string }> }) => S) => select({ byId: { [SESSION]: { cwd: '/work/app' } } }),
     useWorkspaceLabels: <S,>(select: (value: { bySession: Record<string, { scope: string }> }) => S) => select({ bySession: { [SESSION]: { scope: 'folder' } } }),
@@ -38,7 +39,7 @@ describe('FilesTitle', () => {
   it('prepares the foreground root and cancels preparation when its title unmounts', () => {
     const input = props('Files', true, SESSION)
     const view = render(<FilesTitle {...input} />)
-    expect(input.prepare).toHaveBeenCalledWith(TAB, '/work/app', expect.any(AbortSignal), expect.any(AbortSignal), 'folder')
+    expect(input.prepare).toHaveBeenCalledWith(PANE, '/work/app', expect.any(AbortSignal), expect.any(AbortSignal), 'folder')
     const preparation = vi.mocked(input.prepare).mock.calls[0]![3]
     expect(preparation.aborted).toBe(false)
     view.unmount()

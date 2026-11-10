@@ -1,0 +1,28 @@
+# Bilingual-pair consistency record for 2026-11-10-wanglab-rc1-local-extensions.md (docs/i18n/README.md): per heading
+# section, a hash of its English and Chinese blocks outside code blocks and generated regions.
+# After editing either side, bring the other along and re-record with:
+#   pnpm run verify-translation-pairing --write docs/persistence-changes/2026-11-10-wanglab-rc1-local-extensions.md
+/:
+  en: 3d5a424ae7d7e46b
+  zh: c22a8e4a62d8cc1a
+/2026-11-10-wanglab-rc1-local-extensions:
+  en: 93a811bbf3eeaa81
+  zh: 456795bbc46c904d
+/2026-11-10-wanglab-rc1-local-extensions/summary:
+  en: a6aa1e575faad0f7
+  zh: ac09e6f55a00597b
+/2026-11-10-wanglab-rc1-local-extensions/table-of-contents:
+  en: 6cf314a069ceb451
+  zh: 9adff678e9ecab3b
+/2026-11-10-wanglab-rc1-local-extensions/declaration:
+  en: 6907136f28e48c90
+  zh: 02f8298485f3d8e7
+/2026-11-10-wanglab-rc1-local-extensions/compatibility:
+  en: a8dc9a5e303cb7de
+  zh: 6d4d28039ab923fb
+/2026-11-10-wanglab-rc1-local-extensions/verification:
+  en: f0cb027c7011eb0e
+  zh: 4e208e0ba6e8406f
+/2026-11-10-wanglab-rc1-local-extensions/dev-note:
+  en: b75c8458928b72b9
+  zh: 003ba4e17b4b5269

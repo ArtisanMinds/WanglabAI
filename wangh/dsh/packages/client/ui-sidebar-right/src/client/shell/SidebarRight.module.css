@@ -143,12 +143,18 @@
   width: 20px;
   height: 20px;
 }
-
-.panel .iconButton:hover:not(:disabled),
 .panel .iconButton:focus-visible:not(:disabled) {
   color: var(--dsw-alias-sidebar-control-hover-ink, var(--dsw-alias-label-primary));
   background: var(--dsw-alias-sidebar-control-hover, var(--dsw-alias-interactive-bg-hover));
 }
+
+@media (hover: hover) {
+.panel .iconButton:hover:not(:disabled) {
+  color: var(--dsw-alias-sidebar-control-hover-ink, var(--dsw-alias-label-primary));
+  background: var(--dsw-alias-sidebar-control-hover, var(--dsw-alias-interactive-bg-hover));
+}
+}
+
 
 /* The expand button's glyph, so collapse and expand share one affordance. */
 .collapseGlyph {

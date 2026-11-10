@@ -73,13 +73,20 @@
   margin-left: -3px;
   margin-right: -3px;
 }
-
-.markdown a:hover,
 .markdown a:focus {
   outline: none;
   text-decoration: underline dotted var(--dsw-alias-link);
   text-underline-offset: 3px;
 }
+
+@media (hover: hover) {
+.markdown a:hover {
+  outline: none;
+  text-decoration: underline dotted var(--dsw-alias-link);
+  text-underline-offset: 3px;
+}
+}
+
 
 .markdown a:focus-visible,
 .fileMention:focus-visible {
@@ -294,11 +301,16 @@
   gap: 2px;
   opacity: 0;
 }
-
-.tableBlock:hover .tableActions,
 .tableBlock:focus-within .tableActions {
   opacity: 1;
 }
+
+@media (hover: hover) {
+.tableBlock:hover .tableActions {
+  opacity: 1;
+}
+}
+
 
 .tableActions .tableAction {
   min-width: 24px;
@@ -357,13 +369,20 @@
   max-width: 100%;
   text-align: inherit;
 }
-
-.fileMention:hover,
 .fileMention:focus {
   outline: none;
   text-decoration: underline dotted var(--dsw-alias-link);
   text-underline-offset: 3px;
 }
+
+@media (hover: hover) {
+.fileMention:hover {
+  outline: none;
+  text-decoration: underline dotted var(--dsw-alias-link);
+  text-underline-offset: 3px;
+}
+}
+
 
 .compact {
   max-width: 100%;
@@ -410,13 +429,18 @@
   color: inherit;
   text-decoration: underline dotted;
 }
-
-.compact a:hover,
 .compact a:focus,
-.compact .fileMention:hover,
 .compact .fileMention:focus {
   text-decoration-color: currentColor;
 }
+
+@media (hover: hover) {
+.compact a:hover,
+.compact .fileMention:hover {
+  text-decoration-color: currentColor;
+}
+}
+
 
 .compact :not(pre) > code {
   display: inline;

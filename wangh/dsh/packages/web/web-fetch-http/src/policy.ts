@@ -1,14 +1,15 @@
 /**
- * URL validation and content-type classification for the local HTTP(S) fetch
- * provider — the pure, network-free half. The provider's `fetch()` composes
- * these with transport (redirect following, byte caps, decoding).
+ * URL validation, content-type classification, and charset resolution for the
+ * local HTTP(S) fetch provider — the pure, network-free half. The provider's
+ * `fetch()` composes these with transport (redirect following, byte caps,
+ * decoding).
  *
  * @module @deepseek-ai/dsh-web-fetch-http/policy
  */
 
 import { WebError } from '@deepseek-ai/dsh-web'
 
-/** Maximum accepted request URL length enforced by the public fetch provider. */
+/** Maximum accepted request URL length enforced by the fetch provider. */
 export const WEB_FETCH_MAX_URL_LENGTH = 2048
 
 /** The body kinds this provider decodes. */
@@ -55,8 +56,7 @@ export function validateFetchUrl(input: string): URL {
 
 /**
  * Two URLs are same-origin when scheme, hostname, and port match. A redirect
- * that crosses origins is refused so each new origin requires a fresh tool call
- * and public-address validation.
+ * that crosses origins is refused so each new origin requires a fresh tool call.
  *
  * @param a - one of the two URLs to compare.
  * @param b - the other URL to compare.
@@ -98,14 +98,10 @@ export function classifyContentType(contentType: string | null): FetchableKind |
 }
 
 /**
- * Extract the `charset` parameter from a response `Content-Type`, lower-cased,
- * or `undefined` when absent. The provider feeds this label to `TextDecoder`
- * so a non-UTF-8 response is decoded with its declared encoding rather than
- * silently mangled into replacement characters.
+ * Extract the lower-cased `charset` parameter from a response `Content-Type`.
  *
- * @param contentType - the raw `Content-Type` header, or `null` when the
- *   response carries none.
- * @returns the lower-cased charset label, or `undefined` when none is declared.
+ * @param contentType - the raw header, or `null` when absent.
+ * @returns the charset parameter, or `undefined` when none is declared.
  */
 export function parseCharset(contentType: string | null): string | undefined {
   const match = /;\s*charset\s*=\s*"?([^";]+)"?/i.exec(contentType ?? '')

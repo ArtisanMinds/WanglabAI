@@ -1,6 +1,6 @@
 import { clientBundle } from '../tsdown.client.ts'
 
-const bundle = clientBundle('@deepseek-ai/dsh-client-ui-trajectory', ['lib/types/index.js'])
+const bundle = clientBundle(import.meta.dirname, ['lib/types/index.js'], { hostPhase: true })
 
 export default (options: Parameters<typeof bundle>[0]) => bundle(options).map(config =>
   config.name?.endsWith('/client') === true ? {

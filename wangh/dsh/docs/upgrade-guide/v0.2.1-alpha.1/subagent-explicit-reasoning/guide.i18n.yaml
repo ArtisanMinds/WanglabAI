@@ -1,0 +1,16 @@
+# Bilingual-pair consistency record for guide.md (docs/i18n/README.md): per heading
+# section, a hash of its English and Chinese blocks outside code blocks and generated regions.
+# After editing either side, bring the other along and re-record with:
+#   pnpm run verify-translation-pairing --write docs/upgrade-guide/v0.2.1-alpha.1/subagent-explicit-reasoning/guide.md
+/:
+  en: 92e348298e871cb0
+  zh: 0935f12fb37b5c7d
+/explicit-subagent-reasoning-selection:
+  en: a40fe367477f7f25
+  zh: 0cc3073fb95cfb3f
+/explicit-subagent-reasoning-selection/change:
+  en: ae3985028e1e545b
+  zh: e37e3ce040812e3d
+/explicit-subagent-reasoning-selection/migration:
+  en: ba7f2bf3d95b37c4
+  zh: db61aad77564037d

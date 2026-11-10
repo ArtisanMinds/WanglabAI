@@ -2,7 +2,9 @@
 
 import { afterEach, describe, expect, it } from 'vitest'
 import { cleanup, fireEvent, render } from '@testing-library/react'
-import { makeTranslate } from '@deepseek-ai/dsh-client-test-runtime'
+import { allowAllAccess, contextMenuHook, makeTranslate } from '@deepseek-ai/dsh-client-test-runtime'
+import type { StandardPropsOf } from '@deepseek-ai/dsh-client-ui-slots'
+import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import { en as commonEn } from '@deepseek-ai/dsh-client-locale/src/locales/en.ts'
 import { zh as commonZh } from '@deepseek-ai/dsh-client-locale/src/locales/zh.ts'
 import { TurnUsagePanel } from '../src/client/chat/TurnUsagePanel.tsx'
@@ -12,6 +14,16 @@ import type { TurnTokenUsage } from '../src/client/contract/chat-nodes.ts'
 import { en, zh } from '../src/client/locale.ts'
 
 const t = makeTranslate(en, commonEn)
+const unused = (): never => { throw new Error('Turn usage does not consume this framework hook') }
+const standard: StandardPropsOf<'conversation.chat.turnUsage'> = {
+  ...allowAllAccess, useContextMenu: contextMenuHook(),
+  sessionId: 'turn-usage-session' as SessionId, useSession: unused, useProjection: unused,
+  useConversation: unused, useInput: unused, useBilling: selector => selector(undefined),
+  useChat: unused, useTrajectory: unused, usePanelInfo: unused, useSessions: unused,
+  useSessionStatus: unused, useSessionRetainInfo: unused, useResource: unused, useWorkspaces: unused,
+  inputActions: { captureInsertion: unused, insertText: unused, insertQuote: unused, setDraft: unused, persistDraft: unused,
+    addAttachments: unused, removeAttachment: unused, pruneAttachments: unused, submit: unused },
+}
 
 afterEach(cleanup)
 
@@ -35,7 +47,7 @@ describe('TurnUsagePanel', () => {
       totalTokens: 14, ...(reasoningTokens === undefined ? {} : { reasoningTokens }) }
     const useBilling: UseBilling = selector => selector({ state: 'settled', turn: 1, turnCost: '0.01',
       turnCosts: { '1': '0.01' }, turnUsages: { '1': receipt }, conversationCost: '0.01', currency: 'CNY' })
-    const view = render(<TurnUsageMetric turn={1} usage={{ uncachedInputTokens: 7, outputTokens: 4,
+    const view = render(<TurnUsageMetric {...standard} turn={1} usage={{ uncachedInputTokens: 7, outputTokens: 4,
       reasoningTokens: 3, totalTokens: 11 }} useBilling={useBilling} t={t} />)
     expect(view.getByRole('button').textContent).toBe('Usage 14 toks')
     fireEvent.click(view.getByRole('button'))

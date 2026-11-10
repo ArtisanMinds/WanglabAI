@@ -3,7 +3,7 @@
 ARG OPEN_TERMINAL_BASE_IMAGE=ghcr.io/open-webui/open-terminal@sha256:ee855702c25308da58d036880e6a33f2be630123c44c58dbd874c20425b012f2
 ARG BUILD_HASH
 
-FROM node:22-bookworm-slim AS node-runtime
+FROM node:24.12.0-bookworm-slim AS node-runtime
 
 FROM ${OPEN_TERMINAL_BASE_IMAGE} AS open-terminal-source
 
@@ -35,7 +35,7 @@ RUN apt-get update \
         git \
         musl-tools \
         python3 \
-    && npm install --global pnpm@11.7.0 \
+    && npm install --global pnpm@11.28.5 \
     && find /var/lib/apt/lists -mindepth 1 -delete
 
 COPY wangh/dsh/package.json \

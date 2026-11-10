@@ -15,7 +15,7 @@
   config:
     thresholdRatio: 0.99
     retainTokens: 20
-    maxTokens: 512
+    maxTokens: 32
 
 - insert:
     - id: llm-replay
@@ -27,3 +27,8 @@
             models:
               - id: deepseek-v4-flash
                 contextWindow: 128000
+
+# Fixed-budget compaction scenario: keep the recorded tool set, whose token counts the thresholds were tuned to.
+- id: tool-fs
+  config:
+    applyPatch: false

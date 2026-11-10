@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { Context } from '@deepseek-ai/cordis';
-import { installModelSelection } from '@deepseek-ai/dsh-agent';
+import { AgentModel, installModelSelectionOverride, modelSelectionProjectionDefinition } from '@deepseek-ai/dsh-agent';
+import { Session, SessionId } from '@deepseek-ai/dsh-session';
 import { WanglabExecutorFileSystem } from '../wanglab-executor-fs.mjs';
 import WanglabExecutorSubprocessRuntime from '../wanglab-executor-subprocess.mjs';
 
@@ -26,15 +27,15 @@ for (const historical of [undefined, 'wanglab-run-retired']) {
 		});
 		const ctx = new Context();
 		const selection = { current: { provider: 'wanglab-run-current', model: 'fixture' }, assembled: undefined };
-		const dispose = installModelSelection(ctx, selection);
+		const dispose = installModelSelectionOverride(ctx, () => selection.current);
+		const session = Session.create(SessionId('binding-session'));
+		if (historical) session.append('request/header', { header: { config: { provider: historical, model: 'fixture' } }, reason: 'initial' });
+		const options = { provider: 'wanglab-run-original', model: 'fixture' };
+		const model = new AgentModel(() => session.snapshotEvents().reduce(modelSelectionProjectionDefinition.apply, modelSelectionProjectionDefinition.init()), session, options, ctx);
 		t.after(async () => { dispose(); await ctx.fiber.dispose(); });
 		ctx.provide('agents', { currentInitiator: () => ({
 			ctx,
-			session: {
-				requestContext: () => historical ? { provider: historical } : undefined,
-				requestHeader: () => historical ? { config: { provider: historical } } : undefined
-			},
-			options: { provider: 'wanglab-run-original' }
+			session, model, options
 		}) });
 		ctx.provide('sandboxPolicy', { defaultMode: 'workspace-write', resolve: () => ({ mode: 'workspace-write' }) });
 		await ctx.plugin(WanglabExecutorFileSystem, { gatewayURL: 'http://gateway.test' });
@@ -68,9 +69,8 @@ test('requested paths expand only a leading ~ to the Executor home', async t => 
 		return Response.json(body.action === 'lstat' ? { info: { type: 'directory', version: 'v' } } : { targetKey: body.path, displayPath: body.path });
 	});
 	const ctx = new Context();
-	const dispose = installModelSelection(ctx, { current: { provider: 'wanglab-run-current', model: 'fixture' }, assembled: undefined });
-	t.after(async () => { dispose(); await ctx.fiber.dispose(); });
-	ctx.provide('agents', { currentInitiator: () => ({ ctx, session: { requestContext: () => undefined, requestHeader: () => undefined } }) });
+	t.after(async () => { await ctx.fiber.dispose(); });
+	ctx.provide('agents', { currentInitiator: () => ({ ctx, model: { current: () => ({ provider: 'wanglab-run-current', model: 'fixture' }) }, session: { requestContext: () => undefined, requestHeader: () => undefined } }) });
 	ctx.provide('sandboxPolicy', { defaultMode: 'danger-full-access', resolve: () => ({ mode: 'danger-full-access' }) });
 	await ctx.plugin(WanglabExecutorFileSystem, { gatewayURL: 'http://gateway.test' });
 	await ctx.fs.resolve('~/notes/a.md');

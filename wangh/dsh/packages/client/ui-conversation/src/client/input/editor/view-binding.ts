@@ -45,6 +45,7 @@ interface DraftViewGate {
   steeringAvailable: boolean
   busyEnter: BusyEnterBehavior
   intakeFiles: (files: readonly File[], directories?: ReadonlySet<File>) => void
+  uploadsHeldText?: string
   uploadsPending: boolean
   showToast: (text: string) => void
   t: ComposerBarProps['t']
@@ -162,7 +163,7 @@ export function installDraftKeymap(
         return
       }
       if (g.uploadsPending) {
-        g.showToast(g.t('file.stillUploading'))
+        g.showToast(g.uploadsHeldText ?? g.t('file.stillUploading'))
         return
       }
       keyboard.submit(resolveSubmitMode(

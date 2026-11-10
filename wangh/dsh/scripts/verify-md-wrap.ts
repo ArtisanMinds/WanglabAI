@@ -22,6 +22,7 @@ const PATTERNS = [
   'docs/**/*.md',
   'packages/*/*.md',
   'packages/*/*/*.md',
+  'packages/*/*/docs/*.md',
   'snapshots/**/system-prompt.expected.md',
   'packages/**/system-prompt.expected.md',
   'AGENTS.md',
@@ -70,7 +71,9 @@ function findViolations(absPath: string): Violation[] {
   return out
 }
 
-const files = uniqueRepoFiles(root, PATTERNS, isArchivedAgentNotePath)
+const files = uniqueRepoFiles(root, PATTERNS, path => isArchivedAgentNotePath(path)
+  // Preserve the upstream license text, including its original line wrapping.
+  || path === 'packages/client/ui-primitives/MESSAGE_COPY_LICENSE.md')
 const all = files.flatMap(file => findViolations(file.abs))
 const checked = files.length
 

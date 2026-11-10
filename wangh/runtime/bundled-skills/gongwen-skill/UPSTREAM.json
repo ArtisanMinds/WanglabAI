@@ -1,0 +1,275 @@
+{
+  "repository": "https://github.com/linhut/gongwen-skill",
+  "commit": "6a41282aa5ae3ed3bbc55ad9adc33bcff80c7353",
+  "version": "2.15.0",
+  "source_directory": "subproject/skill/gongwen-skill",
+  "adaptations": "Local package and logger shims avoid CLI/LLM configuration. Markdown rendering preserves reference notices and user-supplied authors. The root workflow and entry script use the existing WanglabAI model and workspace.",
+  "files": [
+    {
+      "source": "LICENSE",
+      "local": "LICENSE",
+      "upstream_sha256": "ba39b1be77e842895d67cdfe98baf8ed09e4752317d6a3b063ad61bdea926dd7",
+      "local_sha256": "ba39b1be77e842895d67cdfe98baf8ed09e4752317d6a3b063ad61bdea926dd7",
+      "adapted": false
+    },
+    {
+      "source": "prompts/style-prompts.md",
+      "local": "reference/style-prompts.md",
+      "upstream_sha256": "79a683f6220e5b3fda6d4ae26fa5f424d3ef90dfec883c185f48019449db9b7f",
+      "local_sha256": "79a683f6220e5b3fda6d4ae26fa5f424d3ef90dfec883c185f48019449db9b7f",
+      "adapted": false
+    },
+    {
+      "source": "rules/official/_common.yaml",
+      "local": "rules/official/_common.yaml",
+      "upstream_sha256": "1ae8f0154bce9cf39aab672a03e13fde942340313a94bb2f6024adb24b0557ba",
+      "local_sha256": "1ae8f0154bce9cf39aab672a03e13fde942340313a94bb2f6024adb24b0557ba",
+      "adapted": false
+    },
+    {
+      "source": "rules/official/announcement.yaml",
+      "local": "rules/official/announcement.yaml",
+      "upstream_sha256": "3a7a351039679a4dd48c9a6f0a800681aa48a658ce1726a348a99c5ff91f5095",
+      "local_sha256": "3a7a351039679a4dd48c9a6f0a800681aa48a658ce1726a348a99c5ff91f5095",
+      "adapted": false
+    },
+    {
+      "source": "rules/official/bill.yaml",
+      "local": "rules/official/bill.yaml",
+      "upstream_sha256": "0e6ebf9a7c621cfc6c5d5b9acab4e2485f675ce99c4cd8a48c624b11b004349c",
+      "local_sha256": "0e6ebf9a7c621cfc6c5d5b9acab4e2485f675ce99c4cd8a48c624b11b004349c",
+      "adapted": false
+    },
+    {
+      "source": "rules/official/bulletin.yaml",
+      "local": "rules/official/bulletin.yaml",
+      "upstream_sha256": "e92f7b6a77d5f561cbd435fbc1e8817e594aa8c8bb90ee882fce500c0f957abe",
+      "local_sha256": "e92f7b6a77d5f561cbd435fbc1e8817e594aa8c8bb90ee882fce500c0f957abe",
+      "adapted": false
+    },
+    {
+      "source": "rules/official/command.yaml",
+      "local": "rules/official/command.yaml",
+      "upstream_sha256": "05244b0b16283163cd662da6cdb4ce439838c4d3fcc427635557de48b3e4dc15",
+      "local_sha256": "05244b0b16283163cd662da6cdb4ce439838c4d3fcc427635557de48b3e4dc15",
+      "adapted": false
+    },
+    {
+      "source": "rules/official/communique.yaml",
+      "local": "rules/official/communique.yaml",
+      "upstream_sha256": "7f4595b2fb885f9e06d9480f8db27ceabf5629f0452e644b8b8840d9766de55c",
+      "local_sha256": "7f4595b2fb885f9e06d9480f8db27ceabf5629f0452e644b8b8840d9766de55c",
+      "adapted": false
+    },
+    {
+      "source": "rules/official/decision.yaml",
+      "local": "rules/official/decision.yaml",
+      "upstream_sha256": "6c8fa59490ca45a67aaba12d50df17312fdf34cf9013119fc29699425d6d2688",
+      "local_sha256": "6c8fa59490ca45a67aaba12d50df17312fdf34cf9013119fc29699425d6d2688",
+      "adapted": false
+    },
+    {
+      "source": "rules/official/host_speech.yaml",
+      "local": "rules/official/host_speech.yaml",
+      "upstream_sha256": "5a55699992b5555e23558a5ac1e086839e94ce498121a2556918528cbbc06f26",
+      "local_sha256": "5a55699992b5555e23558a5ac1e086839e94ce498121a2556918528cbbc06f26",
+      "adapted": false
+    },
+    {
+      "source": "rules/official/instruction.yaml",
+      "local": "rules/official/instruction.yaml",
+      "upstream_sha256": "b4715e84cf46c07f844293909aa17bc744651838758b7936e09878937509f626",
+      "local_sha256": "b4715e84cf46c07f844293909aa17bc744651838758b7936e09878937509f626",
+      "adapted": false
+    },
+    {
+      "source": "rules/official/letter.yaml",
+      "local": "rules/official/letter.yaml",
+      "upstream_sha256": "8adf95c163fef526217e183f972885fa87c219345bb4279a3494ea1b424e216c",
+      "local_sha256": "8adf95c163fef526217e183f972885fa87c219345bb4279a3494ea1b424e216c",
+      "adapted": false
+    },
+    {
+      "source": "rules/official/meeting.yaml",
+      "local": "rules/official/meeting.yaml",
+      "upstream_sha256": "062cd4f7b4d68254ccbf513b8b4188ecd8454b21ae6f905049562610de278988",
+      "local_sha256": "062cd4f7b4d68254ccbf513b8b4188ecd8454b21ae6f905049562610de278988",
+      "adapted": false
+    },
+    {
+      "source": "rules/official/minutes.yaml",
+      "local": "rules/official/minutes.yaml",
+      "upstream_sha256": "fc1c3afe8195ad67c24edef57528cc3b4fd799b6825f10a9f7c39f9d4bffb34c",
+      "local_sha256": "fc1c3afe8195ad67c24edef57528cc3b4fd799b6825f10a9f7c39f9d4bffb34c",
+      "adapted": false
+    },
+    {
+      "source": "rules/official/news.yaml",
+      "local": "rules/official/news.yaml",
+      "upstream_sha256": "fb190402d4f97afc661a1bb377750dc58d6ffdbab79bd7dcaf1e586d50ce8f2f",
+      "local_sha256": "fb190402d4f97afc661a1bb377750dc58d6ffdbab79bd7dcaf1e586d50ce8f2f",
+      "adapted": false
+    },
+    {
+      "source": "rules/official/notice.yaml",
+      "local": "rules/official/notice.yaml",
+      "upstream_sha256": "4ef85f16c434caa1445809a8184e904abe45b4d37846964aee28ba3fb7b7fe11",
+      "local_sha256": "4ef85f16c434caa1445809a8184e904abe45b4d37846964aee28ba3fb7b7fe11",
+      "adapted": false
+    },
+    {
+      "source": "rules/official/notice_public.yaml",
+      "local": "rules/official/notice_public.yaml",
+      "upstream_sha256": "2d32b94facdc7ab9942a8ec3b0875b46d60ae4d5d9751fdadffec4883fe505f0",
+      "local_sha256": "2d32b94facdc7ab9942a8ec3b0875b46d60ae4d5d9751fdadffec4883fe505f0",
+      "adapted": false
+    },
+    {
+      "source": "rules/official/opinion.yaml",
+      "local": "rules/official/opinion.yaml",
+      "upstream_sha256": "465fe9b8d94474c0d0a89d88280d7ca3413ff2c995d5183b962ac19f0eeb7514",
+      "local_sha256": "465fe9b8d94474c0d0a89d88280d7ca3413ff2c995d5183b962ac19f0eeb7514",
+      "adapted": false
+    },
+    {
+      "source": "rules/official/regulation.yaml",
+      "local": "rules/official/regulation.yaml",
+      "upstream_sha256": "072aa298091ce021771318c99124b65678849cae289057a4dc24e5700a9e5fc9",
+      "local_sha256": "072aa298091ce021771318c99124b65678849cae289057a4dc24e5700a9e5fc9",
+      "adapted": false
+    },
+    {
+      "source": "rules/official/reply.yaml",
+      "local": "rules/official/reply.yaml",
+      "upstream_sha256": "0deb2eb48c5c156f63368d8260ec1da2b7ff28291523436f8e6ea284e16df813",
+      "local_sha256": "0deb2eb48c5c156f63368d8260ec1da2b7ff28291523436f8e6ea284e16df813",
+      "adapted": false
+    },
+    {
+      "source": "rules/official/report.yaml",
+      "local": "rules/official/report.yaml",
+      "upstream_sha256": "2c925d0fc0a4208ef16ed08fd6beb8d42a7307187972efd57c9f20eb94dfec78",
+      "local_sha256": "2c925d0fc0a4208ef16ed08fd6beb8d42a7307187972efd57c9f20eb94dfec78",
+      "adapted": false
+    },
+    {
+      "source": "rules/official/request.yaml",
+      "local": "rules/official/request.yaml",
+      "upstream_sha256": "55e29501aa9a5a2bf8a9798e3bd0d8578a746e0b59c6bd63b14e27ca85ebf9ea",
+      "local_sha256": "55e29501aa9a5a2bf8a9798e3bd0d8578a746e0b59c6bd63b14e27ca85ebf9ea",
+      "adapted": false
+    },
+    {
+      "source": "rules/official/resolution.yaml",
+      "local": "rules/official/resolution.yaml",
+      "upstream_sha256": "b0c51fd697a6ed29e2227762f03f420b197730c568d99e3a75599c3195ff25c8",
+      "local_sha256": "b0c51fd697a6ed29e2227762f03f420b197730c568d99e3a75599c3195ff25c8",
+      "adapted": false
+    },
+    {
+      "source": "rules/official/speech.yaml",
+      "local": "rules/official/speech.yaml",
+      "upstream_sha256": "c7e5a0efe6ac55e888a27d080715eacdae1aa1c19e995e517c58dbb5ab4876e0",
+      "local_sha256": "c7e5a0efe6ac55e888a27d080715eacdae1aa1c19e995e517c58dbb5ab4876e0",
+      "adapted": false
+    },
+    {
+      "source": "rules/official/summary.yaml",
+      "local": "rules/official/summary.yaml",
+      "upstream_sha256": "1b691aa829d3b67bc72b31e132dc56a3a305b12537a2ce1d3f0094932976a1d5",
+      "local_sha256": "1b691aa829d3b67bc72b31e132dc56a3a305b12537a2ce1d3f0094932976a1d5",
+      "adapted": false
+    },
+    {
+      "source": "rules/official/table_sign.yaml",
+      "local": "rules/official/table_sign.yaml",
+      "upstream_sha256": "abd0272c68702a231cb6d835bd84ae55a924e3f8d912124cc0638bbb398e07d6",
+      "local_sha256": "abd0272c68702a231cb6d835bd84ae55a924e3f8d912124cc0638bbb398e07d6",
+      "adapted": false
+    },
+    {
+      "source": "rules/official/technical_proposal.yaml",
+      "local": "rules/official/technical_proposal.yaml",
+      "upstream_sha256": "5498d15dc76494016ef9f6c72ba967c5a83e3ba66937b3ab4d7b73d3b0b828de",
+      "local_sha256": "5498d15dc76494016ef9f6c72ba967c5a83e3ba66937b3ab4d7b73d3b0b828de",
+      "adapted": false
+    },
+    {
+      "source": "rules/official/work_plan.yaml",
+      "local": "rules/official/work_plan.yaml",
+      "upstream_sha256": "8be5424e6a7d3447fbc3256b5c2efb69393283f797deef6d6cf11724ecf10cb9",
+      "local_sha256": "8be5424e6a7d3447fbc3256b5c2efb69393283f797deef6d6cf11724ecf10cb9",
+      "adapted": false
+    },
+    {
+      "source": "engine/__init__.py",
+      "local": "source/engine/__init__.py",
+      "upstream_sha256": "ca90cf130ffb89a04f041abf66fedc0935d07609ef462a880ededb3280e0c74b",
+      "local_sha256": "b02937236d47335c0fca2b30f87429b8fbb3ed231a0a7e3f427ff48da5af51aa",
+      "adapted": true
+    },
+    {
+      "source": "engine/core/__init__.py",
+      "local": "source/engine/core/__init__.py",
+      "upstream_sha256": "33687944a002f3ffbf84df81c5b07a4a1d27c101ae2598bfd3b15ccbe27ce20b",
+      "local_sha256": "2439ceba2fc374f0214d2c547aadfb4464053f047f9fee5f9cbc8bcfdb2f7176",
+      "adapted": true
+    },
+    {
+      "source": "engine/core/document/__init__.py",
+      "local": "source/engine/core/document/__init__.py",
+      "upstream_sha256": "b71f09dca3c645ad70b976afd915ba85547c63434bc3121dcdf5dc86bc80fadc",
+      "local_sha256": "862470b1362eb020832e1aef46a263a3b5017d56d5d9313aab82fa1d13184cc3",
+      "adapted": true
+    },
+    {
+      "source": "engine/core/document/font_utils.py",
+      "local": "source/engine/core/document/font_utils.py",
+      "upstream_sha256": "3f7337fc1c9e88b848cd2dc8e520c3d4c3bdc13215fb36ac32a921cb06919780",
+      "local_sha256": "3f7337fc1c9e88b848cd2dc8e520c3d4c3bdc13215fb36ac32a921cb06919780",
+      "adapted": false
+    },
+    {
+      "source": "engine/core/document/markdown_converter.py",
+      "local": "source/engine/core/document/markdown_converter.py",
+      "upstream_sha256": "542b1b67f2bfca48df45aa58f3384302e219870699d8c63af1dda01e04b36cb7",
+      "local_sha256": "542b1b67f2bfca48df45aa58f3384302e219870699d8c63af1dda01e04b36cb7",
+      "adapted": false
+    },
+    {
+      "source": "engine/core/document/models.py",
+      "local": "source/engine/core/document/models.py",
+      "upstream_sha256": "6de40e0f419310f99915625ed23101cd8bb32013711178b82141263b5d42c373",
+      "local_sha256": "6de40e0f419310f99915625ed23101cd8bb32013711178b82141263b5d42c373",
+      "adapted": false
+    },
+    {
+      "source": "engine/utils/__init__.py",
+      "local": "source/engine/utils/__init__.py",
+      "upstream_sha256": "64113e42d06a3548fa1d7f50eb6fd78165d745e2aadc94b44d69d354b2c69cff",
+      "local_sha256": "d0c10e5b3052ac8628d1d18ba062afd8fc4e007c4f1dc7d1c6b632e224607246",
+      "adapted": true
+    },
+    {
+      "source": "engine/utils/logger.py",
+      "local": "source/engine/utils/logger.py",
+      "upstream_sha256": "c3a1519cba9a0e584dc90731b62e8b61a8c41b1333e93ce1d978e7f50a426fdd",
+      "local_sha256": "79d831377d86c67a1a6b15db515486daf0be11e284d05fd810dc9189ffdfe6ea",
+      "adapted": true
+    },
+    {
+      "source": "gongwen/__init__.py",
+      "local": "source/gongwen/__init__.py",
+      "upstream_sha256": "d7b51741b58b6f58ba85c28bcd4e5f5e7eeb6a538635528b5c6d16341d7272fb",
+      "local_sha256": "11d5dc2821341d8ecbf64a5697a90acf537f8d9dd0480a32635a6929b8e84420",
+      "adapted": true
+    },
+    {
+      "source": "gongwen/md2docx_render.py",
+      "local": "source/gongwen/md2docx_render.py",
+      "upstream_sha256": "ea31241055c0ad0f32f2d348ac54624591957ed4e5da1d7fa264fc90e3c93223",
+      "local_sha256": "d314211fe16d0b315e54db2b39f1389e424f398c409f90cba7157db9b81f1c95",
+      "adapted": true
+    }
+  ]
+}

@@ -35,13 +35,11 @@ declare module '@deepseek-ai/cordis' {
 
 import type {
   SessionProjectionMap,
-  SessionProjectionStateMap,
   SessionProjectionViewValue,
 } from './types.ts'
 
 export type {
   SessionProjectionMap,
-  SessionProjectionStateMap,
   SessionProjectionSummaryExcluded,
   SessionProjectionSummaryExcludedKey,
   SessionProjectionSummaryValues,
@@ -73,14 +71,6 @@ export interface ProjectionHandle<S> {
    */
   dispose(): Promise<void>
 }
-
-/**
- * Wanglab compatibility: the value returned by `register()`. Awaiting it yields the
- * retained {@link ProjectionHandle}; calling it releases the registration like the
- * 0.2.1-alpha.1 synchronous disposer did. Upstream exposes only the Promise face.
- * @deprecated Call `handle.dispose()` on the awaited handle instead of the result.
- */
-export type ProjectionRegistration<S> = Promise<ProjectionHandle<S>> & (() => Promise<void>)
 
 /**
  * One domain's state-driven computation unit: a pure synchronous fold plus
@@ -134,10 +124,10 @@ export interface ProjectionDefinition<K extends string, S> {
     summary?: boolean
   } : never
   /**
-   * Non-negative persisted-cache invalidation version. Bump when state fields or fold
-   * semantics change, except for optional additions whose absence preserves historical
-   * meaning and whose old-checkpoint suffix replay matches full replay. Test that
-   * equivalence before retaining a version; schema acceptance alone is insufficient.
+   * Persisted-cache invalidation version: bump whenever the serialized state fields or the
+   * fold semantics change, so persisted `(sessionId, key, ver, seq, val)`
+   * rows from an older unit are discarded instead of being forward-applied
+   * into garbage. Non-negative integer.
    */
   stateVersion: number
 }
@@ -295,6 +285,8 @@ export class SessionProjectionRegistry extends Service {
   private summaryKeySet: ReadonlySet<Extract<keyof SessionProjectionMap, string>> | undefined
   private readonly listeners = new Set<ProjectionChangeListener>()
   private readonly eventListeners = new Set<ProjectionEventChangeListener>()
+  /** Keys whose deprecated registry-level read has already been reported. */
+  private readonly deprecatedStateOfKeys = new Set<string>()
 
   /**
    * Create and install the registry as `ctx.sessionProjections`.
@@ -331,7 +323,7 @@ export class SessionProjectionRegistry extends Service {
     definition: Omit<ProjectionDefinition<K, S>, 'wire'> & {
       wire: NonNullable<ProjectionDefinition<K, S>['wire']>
     },
-  ): ProjectionRegistration<S>
+  ): Promise<ProjectionHandle<S>>
   /**
    * Register one host-only unit. Its state is omitted from client snapshots
    * and always checkpointed like every other unit.
@@ -341,11 +333,11 @@ export class SessionProjectionRegistry extends Service {
    */
   register<K extends string, S>(
     definition: ProjectionDefinition<K, S> & { key: Exclude<K, keyof SessionProjectionMap> },
-  ): ProjectionRegistration<S>
+  ): Promise<ProjectionHandle<S>>
   /** Legacy runtime behavior: [plugin compatibility](../README.md#deprecated-plugin-compatibility). */
   register<K extends string, S>(
     definition: ProjectionDefinition<K, S>,
-  ): ProjectionRegistration<S> {
+  ): Promise<ProjectionHandle<S>> {
     const owner = this.ctx
     // Replaced by the effect disposer unless registration fails before its effect exists.
     let dispose: () => Promise<void> = () => Promise.resolve()
@@ -380,7 +372,7 @@ export class SessionProjectionRegistry extends Service {
     // Return the effect disposer itself, as the synchronous API did, so a composing effect adopts it.
     // The assigned then() replaces the disposer's own awaitable disposal: awaiting yields the handle.
     // The toStringTag completes the Promise members, so Object.prototype.toString reports a Promise.
-    return Object.assign(dispose, promise) as ProjectionRegistration<S>
+    return Object.assign(dispose, promise)
   }
 
   /** Install one unit; `onEffect` receives its release before the asynchronous handoff. */
@@ -455,19 +447,17 @@ export class SessionProjectionRegistry extends Service {
    * Read a currently registered unit after materializing every registered
    * unit at the Session cursor. Unrelated wire views are not produced.
    * The returned state is live; do not mutate it. A released key has no value.
-   * Wanglab keeps the 0.2.1-alpha.1 typed overload and does not log the upstream
-   * per-key deprecation warning; new owners read through their retained handle.
+   * The first read of each key logs one deprecation warning per registry.
    * @param session - Session whose committed events are folded.
    * @param key - key of the registered projection.
    * @returns the current state, or `undefined` when the unit is not registered.
    * @deprecated Use an awaited registration's `handle.stateOf(session)` or the owning domain service.
    */
-  stateOf<K extends keyof SessionProjectionStateMap>(
-    session: Session,
-    key: K,
-  ): SessionProjectionStateMap[K] | undefined
-  stateOf(session: Session, key: string): unknown
   stateOf(session: Session, key: string): unknown {
+    if (!this.deprecatedStateOfKeys.has(key)) {
+      this.deprecatedStateOfKeys.add(key)
+      this.ctx.logger.warn(`sessionProjections.stateOf(session, ${JSON.stringify(key)}) is deprecated; read handle.stateOf(session) from an awaited registration, or use the owning domain service`)
+    }
     const registration = this.registrations.get(key)
     if (registration === undefined || registration.refs === 0) return undefined
     this.materializeCells(session)

@@ -1,18 +1,14 @@
 // @vitest-environment jsdom
 
-import type { GlobalStandardProps } from '@deepseek-ai/dsh-client-ui-slots'
+import type { ComponentProps } from 'react'
+import type { FactoryComponentPropsOf } from '@deepseek-ai/dsh-client-ui-slots'
+import { contextMenuHook } from '@deepseek-ai/dsh-client-test-runtime'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react'
 import { AttachmentId } from '@deepseek-ai/dsh-attachment'
-import { EMPTY_CHAT_SNAPSHOT, type MessageImagesProps } from '@deepseek-ai/dsh-client-ui-chat/client'
-import { EMPTY_CONVERSATION_SNAPSHOT } from '@deepseek-ai/dsh-client-ui-conversation/client'
 import { ImageGallery, MessageImage } from '../src/MessageImage.tsx'
 import type { MessageImageLabels } from '../src/MessageImage.tsx'
-import { MessageImages } from '../src/client/MessageImages.tsx'
-
-// Every session-scope fixture carries the resource hook the resources plugin merges into GlobalStandardProps.
-const useResource = (() => ({ status: 'none' as const, value: undefined, failure: undefined, reload: () => {} })) as GlobalStandardProps['useResource']
-const usePanelInfo: GlobalStandardProps['usePanelInfo'] = selector => selector({ activePanelId: null })
+import { MessageImages, MessageImagesContent } from '../src/client/MessageImages.tsx'
 
 afterEach(cleanup)
 
@@ -34,30 +30,35 @@ const attachment = {
   name: 'history.png',
 }
 
-type AttentionSnapshot = Parameters<Parameters<MessageImagesProps['useSessionStatus']>[0]>[0]
-type TrajectorySnapshot = Parameters<Parameters<MessageImagesProps['useTrajectory']>[0]>[0]
-
-const noAttention: AttentionSnapshot = new Map()
-const emptyTrajectory: TrajectorySnapshot = {
-  eventNodes: [],
-  eventLocations: new Map(),
-  requests: [],
-  callSchemas: new Map(),
-  partial: null,
-  runningCalls: [],
-}
-const useSessionStatus: MessageImagesProps['useSessionStatus'] = selector => selector(noAttention)
-const useConversation: MessageImagesProps['useConversation'] = selector => selector(EMPTY_CONVERSATION_SNAPSHOT)
-const useBilling: MessageImagesProps['useBilling'] = selector => selector(undefined)
-const useChat: MessageImagesProps['useChat'] = selector => selector(EMPTY_CHAT_SNAPSHOT)
-const useTrajectory: MessageImagesProps['useTrajectory'] = selector => selector(emptyTrajectory)
+const fileDrag = { prepare: vi.fn(async () => ({ start: () => true, release: () => {} })), reportFailure: vi.fn() }
+const useContextMenu = contextMenuHook(() => {})
+const imageBindings = { fileDrag, getTriggerProps: useContextMenu().getTriggerProps }
 
 describe('MessageImage', () => {
+  it('opens the shared image menu from the loaded thumbnail and its lightbox', async () => {
+    const openMenu = vi.fn()
+    const getTriggerProps = contextMenuHook(openMenu)().getTriggerProps
+    const load = vi.fn(async () => 'blob:authorized-original')
+    const view = render(<MessageImage {...imageBindings} getTriggerProps={getTriggerProps}
+      image={{ attachment }} load={load} variant="single" labels={labels} />)
+    const frame = view.getByRole('button', { name: 'history.png，点击查看原图' })
+    fireEvent.contextMenu(frame)
+    expect(openMenu).not.toHaveBeenCalled()
+    await waitFor(() => { expect(view.getByAltText('history.png')).toBeTruthy() })
+    fireEvent.contextMenu(frame)
+    const target = { kind: 'image', value: { url: 'blob:authorized-original', name: 'history.png', mediaType: 'image/png' } }
+    expect(openMenu).toHaveBeenLastCalledWith(target, expect.anything())
+    fireEvent.click(frame)
+    fireEvent.contextMenu(view.getByRole('dialog', { name: '原图预览' }).querySelector('img')!)
+    expect(openMenu).toHaveBeenCalledTimes(2)
+    expect(openMenu).toHaveBeenLastCalledWith(target, expect.anything())
+  })
+
   it('renders a cached URL on the first frame while refreshing it', () => {
     const load = Object.assign(vi.fn(() => new Promise<string>(() => {})), {
       peek: vi.fn(() => 'blob:seeded'),
     })
-    const view = render(<MessageImage image={{ attachment }} load={load} variant="single" labels={labels} />)
+    const view = render(<MessageImage {...imageBindings} image={{ attachment }} load={load} variant="single" labels={labels} />)
     expect(view.queryByText('图片加载中…')).toBeNull()
     expect((view.getByAltText('history.png') as HTMLImageElement).src).toContain('blob:seeded')
     expect(load).toHaveBeenCalledWith(attachment)
@@ -65,7 +66,7 @@ describe('MessageImage', () => {
 
   it('loads a session-authorized URL, bounds the thumbnail, and clicks into the original', async () => {
     const load = vi.fn().mockResolvedValue('blob:history')
-    const view = render(<MessageImage image={{ attachment }} load={load} variant="single" labels={labels} />)
+    const view = render(<MessageImage {...imageBindings} image={{ attachment }} load={load} variant="single" labels={labels} />)
     const frame = view.getByRole('button', { name: 'history.png，点击查看原图' })
     expect(frame.getAttribute('style')).toContain('width: 240px')
     expect(frame.getAttribute('style')).toContain('height: 120px')
@@ -81,22 +82,22 @@ describe('MessageImage', () => {
   it('keeps one pending read when the same attachment is reconstructed', async () => {
     const pending = Promise.withResolvers<string>()
     const load = vi.fn(() => pending.promise)
-    const view = render(<MessageImage image={{ attachment }} load={load} variant="single" labels={labels} />)
-    view.rerender(<MessageImage image={{ attachment: { ...attachment, name: 'renamed.png' } }} load={load} variant="single" labels={labels} />)
+    const view = render(<MessageImage {...imageBindings} image={{ attachment }} load={load} variant="single" labels={labels} />)
+    view.rerender(<MessageImage {...imageBindings} image={{ attachment: { ...attachment, name: 'renamed.png' } }} load={load} variant="single" labels={labels} />)
     expect(load).toHaveBeenCalledTimes(1)
     await act(async () => { pending.resolve('blob:history') })
     expect(view.getByAltText('renamed.png').getAttribute('src')).toBe('blob:history')
-    view.rerender(<MessageImage image={{ attachment: { ...attachment } }} load={load} variant="single" labels={labels} />)
+    view.rerender(<MessageImage {...imageBindings} image={{ attachment: { ...attachment } }} load={load} variant="single" labels={labels} />)
     expect(load).toHaveBeenCalledTimes(1)
     expect(view.getByAltText('history.png').getAttribute('src')).toBe('blob:history')
   })
 
   it('keeps a failed read until Retry and uses the current attachment reference', async () => {
     const load = vi.fn().mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce('blob:retry')
-    const view = render(<MessageImage image={{ attachment }} load={load} variant="single" labels={labels} />)
+    const view = render(<MessageImage {...imageBindings} image={{ attachment }} load={load} variant="single" labels={labels} />)
     await view.findByRole('button', { name: labels.loadFailed })
     const reconstructed = { ...attachment, name: 'renamed.png' }
-    view.rerender(<MessageImage image={{ attachment: reconstructed }} load={load} variant="single" labels={labels} />)
+    view.rerender(<MessageImage {...imageBindings} image={{ attachment: reconstructed }} load={load} variant="single" labels={labels} />)
     expect(load).toHaveBeenCalledTimes(1)
     fireEvent.click(view.getByRole('button', { name: labels.loadFailed }))
     await view.findByAltText('renamed.png')
@@ -107,14 +108,14 @@ describe('MessageImage', () => {
   it('starts a new read when the attachment identity or authorized loader changes', async () => {
     const original = Promise.withResolvers<string>()
     const load = vi.fn().mockReturnValueOnce(original.promise).mockResolvedValueOnce('blob:replacement')
-    const view = render(<MessageImage image={{ attachment }} load={load} variant="single" labels={labels} />)
+    const view = render(<MessageImage {...imageBindings} image={{ attachment }} load={load} variant="single" labels={labels} />)
     const replacement = { ...attachment, attachmentId: AttachmentId(`sha256:${'b'.repeat(64)}`) }
-    view.rerender(<MessageImage image={{ attachment: replacement }} load={load} variant="single" labels={labels} />)
+    view.rerender(<MessageImage {...imageBindings} image={{ attachment: replacement }} load={load} variant="single" labels={labels} />)
     await view.findByAltText('history.png')
     await act(async () => { original.resolve('blob:retired') })
     expect(view.getByAltText('history.png').getAttribute('src')).toBe('blob:replacement')
     const nextLoad = vi.fn().mockResolvedValue('blob:next-session')
-    view.rerender(<MessageImage image={{ attachment: { ...replacement } }} load={nextLoad} variant="single" labels={labels} />)
+    view.rerender(<MessageImage {...imageBindings} image={{ attachment: { ...replacement } }} load={nextLoad} variant="single" labels={labels} />)
     await waitFor(() => { expect(view.getByAltText('history.png').getAttribute('src')).toBe('blob:next-session') })
     expect(load).toHaveBeenCalledTimes(2)
     expect(nextLoad).toHaveBeenCalledExactlyOnceWith(replacement)
@@ -122,7 +123,7 @@ describe('MessageImage', () => {
 
   it('ignores a click while the thumbnail is still loading', () => {
     const load = vi.fn(() => new Promise<string>(() => {}))
-    const view = render(<MessageImage image={{ attachment }} load={load} variant="single" labels={labels} />)
+    const view = render(<MessageImage {...imageBindings} image={{ attachment }} load={load} variant="single" labels={labels} />)
     const frame = view.getByRole('button', { name: 'history.png，点击查看原图' })
     expect(view.getByText('图片加载中…')).toBeTruthy()
     fireEvent.click(frame)
@@ -132,7 +133,7 @@ describe('MessageImage', () => {
   it('falls back to the image label for an unnamed attachment', async () => {
     const { name: _named, ...unnamed } = attachment
     const load = vi.fn().mockResolvedValue('blob:unnamed')
-    const view = render(<MessageImage image={{ attachment: unnamed }} load={load} variant="single" labels={labels} />)
+    const view = render(<MessageImage {...imageBindings} image={{ attachment: unnamed }} load={load} variant="single" labels={labels} />)
     await waitFor(() => { expect(view.getByAltText('图片')).toBeTruthy() })
     expect(view.getByRole('button', { name: '图片，点击查看原图' })).toBeTruthy()
   })
@@ -142,7 +143,7 @@ describe('MessageImage', () => {
       .mockRejectedValueOnce(new Error('offline'))
       .mockRejectedValueOnce(new Error('still offline'))
       .mockResolvedValueOnce('blob:retry')
-    const view = render(<MessageImage image={{ attachment }} load={load} variant="single" labels={labels} />)
+    const view = render(<MessageImage {...imageBindings} image={{ attachment }} load={load} variant="single" labels={labels} />)
     const retry = await view.findByRole('button', { name: '图片加载失败，点击重试' })
     fireEvent.click(retry)
     const retryAgain = await view.findByRole('button', { name: '图片加载失败，点击重试' })
@@ -154,7 +155,7 @@ describe('MessageImage', () => {
   it('clamps extreme aspect ratios and anchors the crop toward the informative edge', async () => {
     const load = vi.fn().mockResolvedValue('blob:ratio')
     const tall = render(
-      <MessageImage image={{ attachment: { ...attachment, width: 100, height: 2000 } }} load={load} variant="single" labels={labels} />,
+      <MessageImage {...imageBindings} image={{ attachment: { ...attachment, width: 100, height: 2000 } }} load={load} variant="single" labels={labels} />,
     )
     const tallFrame = tall.getByRole('button', { name: 'history.png，点击查看原图' })
     expect(tallFrame.getAttribute('style')).toContain('width: 60px')
@@ -163,7 +164,7 @@ describe('MessageImage', () => {
     expect(tall.getByAltText('history.png').style.objectPosition).toBe('center top')
     tall.unmount()
     const wide = render(
-      <MessageImage image={{ attachment: { ...attachment, width: 4000, height: 100 } }} load={load} variant="single" labels={labels} />,
+      <MessageImage {...imageBindings} image={{ attachment: { ...attachment, width: 4000, height: 100 } }} load={load} variant="single" labels={labels} />,
     )
     const wideFrame = wide.getByRole('button', { name: 'history.png，点击查看原图' })
     expect(wideFrame.getAttribute('style')).toContain('width: 240px')
@@ -172,7 +173,7 @@ describe('MessageImage', () => {
     expect(wide.getByAltText('history.png').style.objectPosition).toBe('left center')
     wide.unmount()
     const small = render(
-      <MessageImage image={{ attachment: { ...attachment, width: 100, height: 100 } }} load={load} variant="single" labels={labels} />,
+      <MessageImage {...imageBindings} image={{ attachment: { ...attachment, width: 100, height: 100 } }} load={load} variant="single" labels={labels} />,
     )
     const smallFrame = small.getByRole('button', { name: 'history.png，点击查看原图' })
     expect(smallFrame.getAttribute('style')).toContain('width: 100px')
@@ -181,7 +182,7 @@ describe('MessageImage', () => {
 
   it('renders a tile at the fixed square without inline sizing', () => {
     const load = vi.fn(() => new Promise<string>(() => {}))
-    const view = render(<MessageImage image={{ attachment }} load={load} variant="tile" labels={labels} />)
+    const view = render(<MessageImage {...imageBindings} image={{ attachment }} load={load} variant="tile" labels={labels} />)
     const frame = view.getByRole('button', { name: 'history.png，点击查看原图' })
     expect(frame.getAttribute('data-variant')).toBe('tile')
     expect(frame.getAttribute('style')).toBeNull()
@@ -189,7 +190,7 @@ describe('MessageImage', () => {
 
   it.each(['tile', 'thumbnail'] as const)('keeps the %s variant on the failed-load retry control', async (variant) => {
     const load = vi.fn().mockRejectedValue(new Error('offline'))
-    const view = render(<MessageImage image={{ attachment }} load={load} variant={variant} labels={labels} />)
+    const view = render(<MessageImage {...imageBindings} image={{ attachment }} load={load} variant={variant} labels={labels} />)
     const retry = await view.findByRole('button', { name: '图片加载失败，点击重试' })
     expect(retry.getAttribute('data-variant')).toBe(variant)
   })
@@ -200,7 +201,7 @@ describe('MessageImage', () => {
   ] as const)('labels thumbnail status icons and retries a failed read in %s', async (_locale, statusLabels) => {
     const pending = Promise.withResolvers<string>()
     const load = vi.fn().mockReturnValueOnce(pending.promise).mockResolvedValue('blob:retry')
-    const view = render(<MessageImage image={{ attachment }} load={load} variant="thumbnail" labels={statusLabels} />)
+    const view = render(<MessageImage {...imageBindings} image={{ attachment }} load={load} variant="thumbnail" labels={statusLabels} />)
     const loading = view.getByRole('button', { name: statusLabels.loading })
     expect(loading.getAttribute('title')).toBe(statusLabels.loading)
     expect(loading.getAttribute('aria-busy')).toBe('true')
@@ -224,7 +225,7 @@ describe('MessageImage', () => {
   it('uses the owner display name for an unnamed thumbnail and its original-image viewer', async () => {
     const { name: _name, ...unnamed } = attachment
     const load = vi.fn().mockRejectedValueOnce(new Error('offline')).mockResolvedValue('blob:thumbnail')
-    const view = render(<ImageGallery images={[{ attachment: unnamed, label: 'Image 2' }]} load={load} align="start" thumbnail labels={labels} />)
+    const view = render(<ImageGallery {...imageBindings} images={[{ attachment: unnamed, label: 'Image 2' }]} load={load} align="start" thumbnail labels={labels} />)
     fireEvent.click(await view.findByRole('button', { name: labels.loadFailed }))
     const image = await view.findByAltText('Image 2')
     expect(image.closest('button')?.getAttribute('data-variant')).toBe('thumbnail')
@@ -242,13 +243,13 @@ describe('MessageImage', () => {
   it('ignores a load settling after unmount', async () => {
     let resolve: ((url: string) => void) | undefined
     const load = vi.fn(() => new Promise<string>((r) => { resolve = r }))
-    const view = render(<MessageImage image={{ attachment }} load={load} variant="single" labels={labels} />)
+    const view = render(<MessageImage {...imageBindings} image={{ attachment }} load={load} variant="single" labels={labels} />)
     view.unmount()
     resolve?.('blob:late')
     await Promise.resolve()
     let reject: ((error: Error) => void) | undefined
     const failing = vi.fn(() => new Promise<string>((_r, rej) => { reject = rej }))
-    const second = render(<MessageImage image={{ attachment }} load={failing} variant="single" labels={labels} />)
+    const second = render(<MessageImage {...imageBindings} image={{ attachment }} load={failing} variant="single" labels={labels} />)
     second.unmount()
     reject?.(new Error('late failure'))
     await Promise.resolve()
@@ -259,7 +260,7 @@ describe('MessageImage preview arm', () => {
   it('displays a local preview immediately, without the loader, sized by its probed dimensions', () => {
     const load = vi.fn()
     const view = render(
-      <MessageImage
+      <MessageImage {...imageBindings}
         image={{ preview: { url: 'blob:echo', name: 'echo.png', width: 640, height: 320 } }}
         load={load}
         variant="single"
@@ -277,7 +278,7 @@ describe('MessageImage preview arm', () => {
   it('sizes an unprobed lone preview as a square crop and falls back to the image label', () => {
     const load = vi.fn()
     const view = render(
-      <MessageImage image={{ preview: { url: 'blob:unprobed' } }} load={load} variant="single" labels={labels} />,
+      <MessageImage {...imageBindings} image={{ preview: { url: 'blob:unprobed' } }} load={load} variant="single" labels={labels} />,
     )
     const img = view.getByAltText('图片') as HTMLImageElement
     const frame = img.closest('button') as HTMLButtonElement
@@ -287,7 +288,7 @@ describe('MessageImage preview arm', () => {
 
   it('opens the lightbox from a preview thumbnail', () => {
     const view = render(
-      <MessageImage image={{ preview: { url: 'blob:box' } }} load={vi.fn(async () => '')} variant="tile" labels={labels} />,
+      <MessageImage {...imageBindings} image={{ preview: { url: 'blob:box' } }} load={vi.fn(async () => '')} variant="tile" labels={labels} />,
     )
     fireEvent.click(view.getByRole('button', { name: '图片，点击查看原图' }))
     expect(view.getByRole('dialog', { name: '原图预览' })).toBeTruthy()
@@ -297,10 +298,10 @@ describe('MessageImage preview arm', () => {
 describe('ImageGallery', () => {
   it('renders nothing without images and an aligned wrapping group with them', async () => {
     const load = vi.fn().mockResolvedValue('blob:gallery')
-    const empty = render(<ImageGallery images={[]} load={load} align="start" labels={labels} />)
+    const empty = render(<ImageGallery {...imageBindings} images={[]} load={load} align="start" labels={labels} />)
     expect(empty.container.firstChild).toBeNull()
     const view = render(
-      <ImageGallery
+      <ImageGallery {...imageBindings}
         images={[{ attachment }, { preview: { url: 'blob:echo', name: 'echo.png' } }, { attachment }]}
         load={load}
         align="end"
@@ -314,16 +315,16 @@ describe('ImageGallery', () => {
 
   it('renders a lone image large and compact or grouped images as square tiles', () => {
     const load = vi.fn(() => new Promise<string>(() => {}))
-    const lone = render(<ImageGallery images={[{ attachment }]} load={load} align="start" labels={labels} />)
+    const lone = render(<ImageGallery {...imageBindings} images={[{ attachment }]} load={load} align="start" labels={labels} />)
     expect(lone.container.querySelectorAll('[data-variant="single"]')).toHaveLength(1)
     lone.unmount()
     const compact = render(
-      <ImageGallery images={[{ attachment }]} load={load} align="end" compact labels={labels} />,
+      <ImageGallery {...imageBindings} images={[{ attachment }]} load={load} align="end" compact labels={labels} />,
     )
     expect(compact.container.querySelectorAll('[data-variant="tile"]')).toHaveLength(1)
     compact.unmount()
     const several = render(
-      <ImageGallery images={[{ attachment }, { attachment }, { attachment }]} load={load} align="end" labels={labels} />,
+      <ImageGallery {...imageBindings} images={[{ attachment }, { attachment }, { attachment }]} load={load} align="end" labels={labels} />,
     )
     expect(several.container.querySelectorAll('[data-variant="tile"]')).toHaveLength(3)
   })
@@ -343,51 +344,19 @@ describe('ImageGallery', () => {
         return `${typeof label === 'string' ? label : ''}，点击查看原图`
       }
       return translated[key] ?? key
-    }) as MessageImagesProps['t']
+    }) as FactoryComponentPropsOf<'conversation.images.content'>['t']
     const loadImage = vi.fn().mockResolvedValue('blob:slot-image')
-    const useSession: MessageImagesProps['useSession'] = () => {
-      throw new Error('MessageImages does not read the session snapshot')
-    }
-    const useInput: MessageImagesProps['useInput'] = () => {
-      throw new Error('MessageImages does not read the input snapshot')
-    }
-    const useSessions: MessageImagesProps['useSessions'] = () => {
-      throw new Error('MessageImages does not read the session list snapshot')
-    }
-    const useWorkspaces: MessageImagesProps['useWorkspaces'] = () => {
-      throw new Error('MessageImages does not read the workspace list snapshot')
-    }
-    const props: MessageImagesProps = {
-      sessionId: 'message-images-test' as MessageImagesProps['sessionId'],
-      useSession,
-      useSessions,
-      usePanelInfo, useSessionRetainInfo: () => undefined, useResource,
-      useSessionStatus,
-      useWorkspaces,
-      useProjection: () => undefined,
-      useConversation,
-      useBilling,
-      useChat,
-      useTrajectory,
-      useInput,
-      inputActions: {
-        captureInsertion: () => ({ start: 0, end: 0, draftRev: 0 }),
-        insertText: () => false,
-        setDraft: vi.fn(),
-        persistDraft: vi.fn(),
-        addAttachments: vi.fn(() => true),
-        removeAttachment: vi.fn(),
-        pruneAttachments: vi.fn(),
-        submit: vi.fn(),
-      },
-      images: [{ attachment }],
-      loadImage,
-      align: 'end',
-      t,
+    const renderFactorySlot = vi.fn((name, owner) => {
+      expect(name).toBe('conversation.images.content')
+      return <MessageImagesContent {...owner} t={t} fileDrag={fileDrag} useContextMenu={useContextMenu} />
+    }) as ComponentProps<typeof MessageImages>['renderFactorySlot']
+    const props: ComponentProps<typeof MessageImages> = {
+      images: [{ attachment }], loadImage, align: 'end', renderFactorySlot,
     }
     const view = render(<MessageImages {...props} />)
     await waitFor(() => { expect(view.getByAltText('history.png')).toBeTruthy() })
     expect(view.getByRole('button', { name: 'history.png，点击查看原图' })).toBeTruthy()
     expect(view.container.querySelector('[data-align="end"]')).not.toBeNull()
+    expect(renderFactorySlot).toHaveBeenCalledExactlyOnceWith('conversation.images.content', { images: [{ attachment }], loadImage, align: 'end' })
   })
 })

@@ -135,6 +135,17 @@ async spawn(owner: Agent, request: TerminalSpawnRequest, signal?: AbortSignal): 
 hasOwnerActivity(owner: Agent): boolean
 
 /**
+ * Close one owner's terminals before committing an execution-policy change.
+ * Live or unpublished terminals require confirmation because a quiet shell
+ * can still own background processes. New spawns and sends cannot race cleanup.
+ * @param owner - exact live execution owner.
+ * @param confirmed - whether the user accepted stopping this owner's terminals.
+ * @param commit - synchronous policy commit after all owned resources stop.
+ * @returns false when confirmation is required; true after the commit.
+ */
+async withClosedOwner(owner: Agent, confirmed: boolean, commit: () => void): Promise<boolean>
+
+/**
  * Start one exclusive interactive send.
  * @param owner - exact session owner.
  * @param id - target PTY identity.

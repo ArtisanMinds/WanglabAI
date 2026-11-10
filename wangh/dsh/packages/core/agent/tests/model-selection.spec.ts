@@ -1,29 +1,46 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, onTestFinished } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
-import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import {
   agentEvents,
   installModelSelection,
+  installModelSelectionOverride,
   type Agent,
+  type AgentOptions,
   type ModelSelection,
-  type ModelSelectionRef,
-} from '../src/index.ts'
-import {
-  createUserMessage,
-  ReasoningEffortId,
-  type LlmCallConfig,
-  type UserMessage,
-} from '@deepseek-ai/dsh-llm'
-import { Session, SessionId } from '@deepseek-ai/dsh-session'
+} from '@deepseek-ai/dsh-agent'
+import { createUserMessage, ReasoningEffortId, type UserMessage } from '@deepseek-ai/dsh-llm'
+import SessionStore, { Session, SessionId, type EpochHeader } from '@deepseek-ai/dsh-session'
+import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
+import { AgentModel, modelSelectionProjectionDefinition } from '../src/model-selection.ts'
 
+const INITIAL = { provider: 'alpha', model: 'a0' }
 const SIGNAL = new AbortController().signal
 const INPUT = createUserMessage({
   content: [{ type: 'text', text: 'continue' }],
   source: { kind: 'user' },
 })
 
-function createAgent(): Agent {
-  return { session: Session.create(SessionId('model-selection')) } as Agent
+async function harness(options: AgentOptions = INITIAL) {
+  const ctx = new Context()
+  onTestFinished(() => ctx.fiber.dispose())
+  await ctx.plugin(SessionStore)
+  await ctx.plugin(SessionProjectionRegistry)
+  const projection = await ctx.sessionProjections.register(modelSelectionProjectionDefinition)
+  const session = ctx.sessions.create(SessionId('model-selection'))
+  const model = new AgentModel(() => projection.stateOf(session), session, options, ctx)
+  const unused = (): never => { throw new Error('model-selection fixture does not drive the Agent') }
+  const agent: Agent = {
+    id: session.id, session, ctx, options, model, status: 'idle',
+    get inbox() { return unused() },
+    cancel: unused, whenIdle: unused, runMaintenance: unused,
+    send: unused, followup: unused, steer: unused, inject: unused,
+  }
+  const current = () => agent.model.current()
+  const record = (selection: ModelSelection) => { agent.model.select(selection) }
+  const header = (config: ModelSelection, adapterDefaults?: EpochHeader['adapterDefaults']) => session.append('request/header', {
+    header: { config, ...adapterDefaults === undefined ? {} : { adapterDefaults } }, reason: 'initial',
+  })
+  return { ctx, agent, session, current, record, header, state: () => projection.stateOf(session) }
 }
 
 function expectedNotice(from: string, to: string) {
@@ -36,156 +53,193 @@ function expectedNotice(from: string, to: string) {
   }
 }
 
-async function switchHarness(current: ModelSelection, previous?: ModelSelection) {
-  const ctx = new Context()
-  await ctx.plugin(SystemPrompt)
-  const selection: ModelSelectionRef = { current, assembled: undefined }
-  const dispose = installModelSelection(ctx, selection)
-  const agent = createAgent()
-  if (previous !== undefined) {
-    agent.session.append('request/header', { header: { config: previous }, reason: 'initial' })
-  }
-  await ctx.systemPrompt.assemble()
-  return { agent, ctx, dispose, selection }
-}
-
 async function preStep(
-  ctx: Context,
   agent: Agent,
+  modelSelection: ModelSelection,
   {
-    messages = [INPUT],
-    offered = [INPUT],
-    step = 1,
-    signal = SIGNAL,
-  }: {
-    messages?: UserMessage[]
-    offered?: UserMessage[]
-    step?: number
-    signal?: AbortSignal
-  } = {},
+    messages = [INPUT], offered = [INPUT], step = 1, signal = SIGNAL,
+  }: { messages?: UserMessage[]; offered?: UserMessage[]; step?: number; signal?: AbortSignal } = {},
 ) {
-  return agentEvents(ctx, agent).waterfall(
+  return agentEvents(agent.ctx, agent).waterfall(
     'agent/pre-step',
-    { turn: 1, step, messages: offered, signal },
-    () => Promise.resolve({ kind: 'enter' as const, messages }),
+    { turn: 1, step, messages: offered, signal, modelSelection },
+    () => Promise.resolve({ kind: 'enter' as const, messages, startsRequestSeries: true as const }),
   )
 }
 
-describe('installModelSelection()', () => {
-  it('snapshots prompt variables and request routing together, then disposes its listeners', async () => {
-    const ctx = new Context()
-    await ctx.plugin(SystemPrompt)
-    const selection: ModelSelectionRef = { current: undefined, assembled: undefined }
-    const dispose = installModelSelection(ctx, selection)
-    const agent = createAgent()
-    const seed: LlmCallConfig = { provider: 'seed', model: 'seed', temperature: 0.2 }
-    const signal = new AbortController().signal
+describe('Session model selection', () => {
+  it('uses initial options only until a selection or request is recorded and returns detached values', async () => {
+    const h = await harness({})
+    expect(h.current()).toBeUndefined()
+    h.agent.options.provider = 'alpha'
+    expect(h.current()).toBeUndefined()
+    h.agent.options.model = 'a0'
+    expect(h.current()).toEqual(INITIAL)
+    expect(h.ctx.sessionProjections.snapshot(h.session).values.modelSelection).toEqual({ lastUsed: null, next: null })
 
-    expect((await ctx.systemPrompt.assemble()).variables).toEqual({})
-    await expect(agentEvents(ctx, agent).waterfall(
-      'agent/request', { turn: 1, step: 0, signal }, () => Promise.resolve(seed),
-    )).resolves.toBe(seed)
-
-    selection.current = {
-      provider: 'alpha',
-      model: 'a1',
-      reasoningEffort: ReasoningEffortId('high'),
-    }
-    expect((await ctx.systemPrompt.assemble()).variables).toMatchObject({ provider: 'alpha', model: 'a1' })
-    selection.current = { provider: 'beta', model: 'b1' }
-    await expect(agentEvents(ctx, agent).waterfall(
-      'agent/request', { turn: 1, step: 0, signal }, () => Promise.resolve(seed),
-    )).resolves.toEqual({
-      provider: 'alpha',
-      model: 'a1',
-      reasoningEffort: ReasoningEffortId('high'),
-      temperature: 0.2,
-    })
-
-    expect((await ctx.systemPrompt.assemble()).variables).toMatchObject({ provider: 'beta', model: 'b1' })
-    const inherited: LlmCallConfig = {
-      provider: 'alpha',
-      model: 'a1',
-      reasoningEffort: ReasoningEffortId('max'),
-      temperature: 0.2,
-    }
-    await expect(agentEvents(ctx, agent).waterfall(
-      'agent/request', { turn: 1, step: 1, signal }, () => Promise.resolve(inherited),
-    )).resolves.toEqual({ provider: 'beta', model: 'b1', temperature: 0.2 })
-
-    dispose()
-    expect((await ctx.systemPrompt.assemble()).variables).toEqual({})
-    await expect(agentEvents(ctx, agent).waterfall(
-      'agent/request', { turn: 2, step: 0, signal }, () => Promise.resolve(seed),
-    )).resolves.toBe(seed)
-    await ctx.fiber.dispose()
+    h.record(INITIAL)
+    expect(h.session.snapshotEvents()).toMatchObject([{ type: 'model/selection', data: INITIAL }])
+    const selected = { provider: 'beta', model: 'b1', reasoningEffort: ReasoningEffortId('high') }
+    h.record(selected)
+    selected.model = 'mutated'
+    const read: ModelSelection = h.current()!
+    read.model = 'also mutated'
+    expect(h.current()).toEqual({ provider: 'beta', model: 'b1', reasoningEffort: 'high' })
+    h.record(h.current()!)
+    expect(h.session.snapshotEvents()).toHaveLength(2)
+    h.agent.options.model = 'other initial model'
+    expect(h.current()?.model).toBe('b1')
   })
 
-  it('announces same-provider and cross-provider route changes from the assembled selection', async () => {
-    const { agent, ctx, dispose, selection } = await switchHarness(
-      { provider: 'alpha', model: 'a1' },
-      { provider: 'alpha', model: 'a0' },
-    )
-    await expect(preStep(ctx, agent)).resolves.toMatchObject({
-      messages: [INPUT, expectedNotice('a0', 'a1')],
-    })
-
-    selection.current = { provider: 'beta', model: 'b1' }
-    await ctx.systemPrompt.assemble()
-    selection.current = { provider: 'alpha', model: 'a2' }
-    await expect(preStep(ctx, agent)).resolves.toMatchObject({
-      messages: [INPUT, expectedNotice('alpha/a0', 'beta/b1')],
-    })
-    await ctx.systemPrompt.assemble()
-    await expect(preStep(ctx, agent)).resolves.toMatchObject({
-      messages: [INPUT, expectedNotice('a0', 'a2')],
-    })
-
+  it('uses the live Host selection above old pending history, detaches image choices, and restores history on release', async () => {
+    const h = await harness()
+    const historical = { provider: 'old', model: 'retired' }
+    h.header(historical)
+    h.record({ ...historical, model: 'pending' })
+    const selected: ModelSelection = {
+      provider: 'authorized', model: 'current',
+      imageGeneration: { resolution: '2K', aspectRatio: '16:9' },
+    }
+    let override: ModelSelection | undefined = selected
+    const dispose = installModelSelectionOverride(h.ctx, () => override)
+    expect(h.current()).toEqual(selected)
+    h.current()!.imageGeneration!.aspectRatio = 'mutated'
+    expect(h.current()?.imageGeneration?.aspectRatio).toBe('16:9')
+    override = undefined
+    expect(h.current()).toEqual({ ...historical, model: 'pending' })
+    override = selected
     dispose()
-    await ctx.fiber.dispose()
+    expect(h.current()).toEqual({ ...historical, model: 'pending' })
+  })
+
+  it('keeps Host readers isolated between Agent scopes and removes them on disposal', async () => {
+    const first = await harness()
+    const second = await harness()
+    installModelSelectionOverride(first.ctx, () => ({ provider: 'host', model: 'bound' }))
+    expect(first.current()?.provider).toBe('host')
+    expect(second.current()).toEqual(INITIAL)
+    await first.ctx.fiber.dispose()
+    expect(first.current()).toEqual(INITIAL)
+  })
+
+  it('persists image choices in selection/header folds and clears choices omitted by a later selection', async () => {
+    const h = await harness()
+    const selected: ModelSelection = { ...INITIAL, imageGeneration: { resolution: '4K', aspectRatio: '1:1' } }
+    h.record(selected)
+    h.header(selected)
+    expect(h.state()).toEqual({ pending: null, lastUsed: selected })
+    const restored = Session.create(SessionId('restored-image'), h.session.snapshotEvents())
+    const projection = await h.ctx.sessionProjections.register(modelSelectionProjectionDefinition)
+    expect(new AgentModel(() => projection.stateOf(restored), restored, {}).current()).toEqual(selected)
+    h.record(INITIAL)
+    expect(h.current()).toEqual(INITIAL)
+  })
+
+  it('retires only a matching pending selection and reconstructs it from the log', async () => {
+    const h = await harness()
+    h.header(INITIAL)
+    const selected = { provider: 'beta', model: 'b1', reasoningEffort: ReasoningEffortId('high') }
+    h.record(selected)
+    for (const config of [
+      { ...selected, provider: 'other' },
+      { ...selected, model: 'other' },
+      { ...selected, reasoningEffort: ReasoningEffortId('low') },
+    ]) {
+      h.header(config)
+      expect(h.state()?.pending).toEqual(selected)
+    }
+    const restored = Session.create(SessionId('restored'), h.session.snapshotEvents())
+    const projection = await h.ctx.sessionProjections.register(modelSelectionProjectionDefinition)
+    const restoredModel = new AgentModel(() => projection.stateOf(restored), restored, {})
+    expect(restoredModel.current()).toEqual(selected)
+    h.header(selected)
+    expect(h.state()).toEqual({ lastUsed: selected, pending: null })
+    expect(h.current()).toEqual(selected)
+    const state = h.state()
+    h.header(selected)
+    expect(h.state()).toBe(state)
+  })
+
+  it('leaves adapter-defaulted reasoning unselected while retaining explicit effort', async () => {
+    const h = await harness()
+    const selected = { provider: 'beta', model: 'b1' }
+    h.record(selected)
+    h.header({ ...selected, reasoningEffort: ReasoningEffortId('high') }, { reasoningEffort: true })
+    expect(h.state()).toEqual({ lastUsed: selected, pending: null })
+    expect(h.current()).toEqual(selected)
+    expect(h.ctx.sessionProjections.snapshot(h.session).values.modelSelection).toEqual({ lastUsed: selected, next: selected })
+    h.header({ ...selected, reasoningEffort: ReasoningEffortId('low') })
+    expect(h.current()).toEqual({ ...selected, reasoningEffort: 'low' })
+  })
+
+  it('reuses fold state for duplicate recorded selections and unrelated events', async () => {
+    const h = await harness()
+    const selected = { provider: 'beta', model: 'b1' }
+    h.record(selected)
+    const state = h.state()
+    h.session.append('model/selection', selected)
+    h.session.append('user/message', INPUT, { surfaceOp: 'append' })
+    expect(h.state()).toBe(state)
+  })
+
+  it('replaces the complete selection and clears an omitted explicit effort', async () => {
+    const h = await harness()
+    h.record({ ...INITIAL, reasoningEffort: ReasoningEffortId('high') })
+    h.record(INITIAL)
+    expect(h.current()).toEqual(INITIAL)
+    expect(h.session.snapshotEvents()).toHaveLength(2)
+    h.record(INITIAL)
+    expect(h.session.snapshotEvents()).toHaveLength(2)
+  })
+})
+
+describe('installModelSelection()', () => {
+  it('announces the fixed step route, preserves request-series declarations, and repeats before a header commits', async () => {
+    const h = await harness()
+    h.header(INITIAL)
+    installModelSelection(h.ctx)
+    h.record({ provider: 'alpha', model: 'future' })
+    const selected = { provider: 'beta', model: 'b1' }
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      await expect(preStep(h.agent, selected)).resolves.toMatchObject({
+        startsRequestSeries: true,
+        messages: [INPUT, expectedNotice('alpha/a0', 'beta/b1')],
+      })
+    }
+    h.header(selected)
+    await expect(preStep(h.agent, selected)).resolves.toMatchObject({ messages: [INPUT] })
+    await expect(preStep(h.agent, { provider: 'beta', model: 'b2' })).resolves.toMatchObject({
+      messages: [INPUT, expectedNotice('b1', 'b2')],
+    })
   })
 
   it('does not announce initial, same-route, effort-only, rejected, aborted, or disposed steps', async () => {
-    const { agent, ctx, dispose, selection } = await switchHarness({ provider: 'alpha', model: 'a0' })
-    await expect(preStep(ctx, agent)).resolves.toMatchObject({ kind: 'enter', messages: [INPUT] })
-    agent.session.append('request/header', {
-      header: { config: { provider: 'alpha', model: 'a0' } }, reason: 'initial',
-    })
-    selection.current = {
-      provider: 'alpha',
-      model: 'a0',
-      reasoningEffort: ReasoningEffortId('high'),
-    }
-    await ctx.systemPrompt.assemble()
-    await expect(preStep(ctx, agent)).resolves.toMatchObject({ kind: 'enter', messages: [INPUT] })
-
-    selection.current = { provider: 'alpha', model: 'a1' }
-    await ctx.systemPrompt.assemble()
-    const rejected = await agentEvents(ctx, agent).waterfall(
-      'agent/pre-step',
-      { turn: 1, step: 1, messages: [], signal: SIGNAL },
+    const h = await harness()
+    const dispose = installModelSelection(h.ctx)
+    await expect(preStep(h.agent, INITIAL)).resolves.toMatchObject({ messages: [INPUT] })
+    h.header(INITIAL)
+    await expect(preStep(h.agent, INITIAL)).resolves.toMatchObject({ messages: [INPUT] })
+    await expect(preStep(h.agent, { ...INITIAL, reasoningEffort: ReasoningEffortId('high') }))
+      .resolves.toMatchObject({ messages: [INPUT] })
+    const selected = { provider: 'alpha', model: 'a1' }
+    await expect(agentEvents(h.ctx, h.agent).waterfall(
+      'agent/pre-step', { turn: 1, step: 1, messages: [], signal: SIGNAL, modelSelection: selected },
       () => Promise.resolve({ kind: 'reject' as const }),
-    )
-    expect(rejected).toEqual({ kind: 'reject' })
-    const aborted = new AbortController()
-    aborted.abort()
-    await expect(preStep(ctx, agent, { signal: aborted.signal })).resolves.toMatchObject({ messages: [INPUT] })
-
+    )).resolves.toEqual({ kind: 'reject' })
+    await expect(preStep(h.agent, selected, { signal: AbortSignal.abort() })).resolves.toMatchObject({ messages: [INPUT] })
     dispose()
-    await expect(preStep(ctx, agent)).resolves.toMatchObject({ kind: 'enter', messages: [INPUT] })
-    await ctx.fiber.dispose()
+    await expect(preStep(h.agent, selected)).resolves.toMatchObject({ messages: [INPUT] })
   })
 
   it('preserves empty no-call decisions and announces an empty tool continuation', async () => {
-    const { agent, ctx } = await switchHarness(
-      { provider: 'alpha', model: 'a1' },
-      { provider: 'alpha', model: 'a0' },
-    )
-    await expect(preStep(ctx, agent, { messages: [] })).resolves.toEqual({ kind: 'enter', messages: [] })
-    await expect(preStep(ctx, agent, { messages: [], step: 2 })).resolves.toEqual({ kind: 'enter', messages: [] })
-    await expect(preStep(ctx, agent, { messages: [], offered: [], step: 2 })).resolves.toMatchObject({
-      messages: [{ source: { summary: 'a0 → a1' } }],
+    const h = await harness()
+    h.header(INITIAL)
+    installModelSelection(h.ctx)
+    const selected = { provider: 'alpha', model: 'a1' }
+    await expect(preStep(h.agent, selected, { messages: [] })).resolves.toMatchObject({ messages: [] })
+    await expect(preStep(h.agent, selected, { messages: [], step: 2 })).resolves.toMatchObject({ messages: [] })
+    await expect(preStep(h.agent, selected, { messages: [], offered: [], step: 2 })).resolves.toMatchObject({
+      messages: [expectedNotice('a0', 'a1')],
     })
-    await ctx.fiber.dispose()
   })
 })

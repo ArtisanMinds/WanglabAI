@@ -1,0 +1,11 @@
+version: 1
+scenario: subagent-explicit-reasoning
+profile: headless
+composition: subagent-explicit-reasoning
+recording: authored
+# Child completion starts the parent's second turn and fourth recorded model call.
+header:
+  class: subagent-explicit-reasoning
+  pin: true
+  childSystemPrompts: [1]
+  childToolSchemas: [1]

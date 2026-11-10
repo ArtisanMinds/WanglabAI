@@ -136,8 +136,14 @@ class Relationships {
     const last = this.surface.indexOf(earlier(operation['endSeq'], event.seq, 'replacement end'))
     if (first < 0 || last < first) throw new SessionFormatError(`${event.type} replacement range is not on the current surface`)
     const removed = this.surface.slice(first, last + 1)
-    const sources = array(event['sourceEventSeqs'], 'replacement sourceEventSeqs')
-    if (removed.some(seq => !sources.includes(seq))) throw new SessionFormatError('replacement sourceEventSeqs omit a shadowed surface node')
+    const data = record(event.data, 'surface event data')
+    if (event.type === 'assistant/message' && data['textEditSeq'] !== undefined) {
+      // The saved correction chain supplies the exact single-response coverage.
+      this.correction(event, data)
+    } else {
+      const sources = array(event['sourceEventSeqs'], 'replacement sourceEventSeqs')
+      if (removed.some(seq => !sources.includes(seq))) throw new SessionFormatError('replacement sourceEventSeqs omit a shadowed surface node')
+    }
     if (this.protectedHead !== undefined && removed.includes(this.protectedHead)) {
       if (event.type !== 'system/message' || removed.length !== 1) throw new SessionFormatError('surface replacement cannot shadow the protected system head')
       this.protectedHead = event.seq

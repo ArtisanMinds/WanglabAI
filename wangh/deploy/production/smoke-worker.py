@@ -42,6 +42,29 @@ async def verify_stream(key):
         await (await websocket.ping())
 
 
+def verify_managed_catalog(rpc):
+    """Enumerate one isolated catalog-only route without contacting a provider."""
+    namespace = next(item for item in rpc("settings/describe", {})["namespaces"]
+                     if item["ns"] == "llm-pi-ai")
+    provider = "wanglab-model-isolated-smoke"
+    model = "isolated-catalog-no-inference"
+    rpc("settings/mutate", {
+        "ns": "llm-pi-ai", "expectedRevision": namespace["revision"],
+        "ops": [{"op": "set", "path": ["providers", provider], "value": {
+            "displayName": "Isolated catalog smoke",
+            "api": "openai-completions", "baseURL": "http://127.0.0.1:9/catalog-only",
+            "apiKeyEnv": "WANGLAB_DSH_CATALOG_ONLY",
+            "models": [{"id": model, "name": "Isolated catalog smoke",
+                        "contextWindow": 65536, "maxTokens": 4096,
+                        "input": ["text"], "reasoningEfforts": False}],
+        }}],
+    })
+    catalog = rpc("session/modelCatalog", {})
+    group = next(item for item in catalog["groups"] if item["id"] == provider)
+    assert [item["id"] for item in group["models"]] == [model]
+    return {"provider": provider, "model": model}
+
+
 def main():
     with tempfile.TemporaryDirectory(prefix="wangh-worker-smoke-") as directory:
         root = Path(directory)
@@ -95,11 +118,16 @@ def main():
                 assert result["ok"] is True, (method, result)
                 return result.get("value")
 
-            rpc("session/modelCatalog", {})
+            selection = verify_managed_catalog(rpc)
             created = rpc("session/create", {"request": {
                 "cwd": str(root / "workspace"), "permissionPreset": "read-only",
             }})
             session_id = created["sessionId"]
+            selected = rpc("session/selectModel", {"request": {
+                "sessionId": session_id, **selection,
+            }})
+            assert selected["selected"]["provider"] == selection["provider"]
+            assert selected["selected"]["model"] == selection["model"]
             renamed = rpc("session/rename", {"request": {"sessionId": session_id, "title": "隔离启动验证"}})
             assert renamed["title"] == "隔离启动验证"
             rows = rpc("session/list", {"request": {}})
@@ -109,7 +137,8 @@ def main():
             assert searched["items"] == [] and searched["hasMore"] is False
             asyncio.run(verify_stream(key))
             print(json.dumps({"worker_smoke": "passed", "boot_seconds": boot_seconds,
-                              "checks": ["entrypoint", "health", "auth", "html", "session_create", "rename", "history", "search", "stream"]}))
+                              "provider_inference_requests": 0,
+                              "checks": ["entrypoint", "health", "auth", "html", "managed_catalog", "session_create", "select_model", "rename", "history", "search", "stream"]}))
         except Exception:
             print(log_path.read_text()[-18000:])
             for diagnostic in (root / "state" / "logs").glob("startup*.log"):

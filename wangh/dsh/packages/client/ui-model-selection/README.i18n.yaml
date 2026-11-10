@@ -9,17 +9,20 @@
   en: 4cb6feb12e46f3a0
   zh: eea39dd76fe1fa8b
 /deepseek-ai-dsh-client-ui-model-selection/summary:
-  en: a40d691588a9f3cf
-  zh: 993bf40b75b84284
+  en: dcb91f709a1c7697
+  zh: 76a40a2b171829e6
 /deepseek-ai-dsh-client-ui-model-selection/table-of-contents:
   en: d152484eb41ac6b4
   zh: 09388d293f9be9cb
 /deepseek-ai-dsh-client-ui-model-selection/use-this-package:
-  en: b9f05f9ffc691acf
-  zh: 41b28c603fc42e98
+  en: 0c37f1bf2ec57f0d
+  zh: 9b37340912421999
 /deepseek-ai-dsh-client-ui-model-selection/use-this-package/model-and-effort:
-  en: 48f8157ffdfe6e69
-  zh: 64ec9a533e2aa8f4
+  en: cead8d55a9508a8f
+  zh: d1ef63a880cbec55
+/deepseek-ai-dsh-client-ui-model-selection/use-this-package/model-label-extensions:
+  en: 23610fb9daf9918a
+  zh: 9f63a97901be100c
 /deepseek-ai-dsh-client-ui-model-selection/use-this-package/unroutable-sessions:
   en: 6c4ccf30466e2cb6
   zh: 064e4d98e2c30f03
@@ -27,8 +30,8 @@
   en: 261bbf42296243af
   zh: 72779fb7b8fbc473
 /deepseek-ai-dsh-client-ui-model-selection/understand-the-implementation:
-  en: 6900628d50399cde
-  zh: d00d17e77ff28925
+  en: d7d7de2ffd1cf662
+  zh: 5fc972c43b3dfd3e
 /deepseek-ai-dsh-client-ui-model-selection/further-exploration:
   en: 14acd4692e923480
   zh: ff89aed852aa0da8
@@ -39,8 +42,8 @@
   en: 68e54c00412a40d1
   zh: 0ac96f57fd194d96
 /deepseek-ai-dsh-client-ui-model-selection/known-limitations-and-deferred-work:
-  en: 75b37954ceacd92a
-  zh: a49d0361486e35c4
+  en: 7003aff3aa57e40c
+  zh: 450d88a5e9332f05
 /deepseek-ai-dsh-client-ui-model-selection/known-limitations-and-deferred-work/dev-note:
   en: e67f633dc6fe7773
   zh: 3bb0c20c93f16f98

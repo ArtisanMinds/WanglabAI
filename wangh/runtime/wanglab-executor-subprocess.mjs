@@ -4,7 +4,6 @@ import { posix } from 'node:path';
 import { executionSpec } from './wanglab-executor-workspace.mjs';
 import z from '@deepseek-ai/schemastery';
 import { SubprocessRuntime } from '@deepseek-ai/dsh-subprocess';
-import { currentModelSelection } from '@deepseek-ai/dsh-agent';
 import { executorRunId } from './wanglab-executor-attachments.mjs';
 
 const RUN_PROVIDER_PREFIX = 'wanglab-run-';
@@ -33,7 +32,7 @@ function internalRuntimeToken() {
 function initiatingRunId(ctx) {
 	const agent = ctx.get('agents')?.currentInitiator();
 	const provider =
-		(agent?.ctx ? currentModelSelection(agent.ctx)?.provider : undefined) ??
+		agent?.model.current()?.provider ??
 		agent?.session.requestContext()?.provider ??
 		agent?.session.requestHeader()?.config?.provider ??
 		agent?.options?.provider;

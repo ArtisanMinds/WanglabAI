@@ -1,15 +1,20 @@
 /** Mobile-device detection and automatic focus presentation. */
 const releases = new WeakMap<HTMLElement, () => void>()
 const navigationKeys = new Set(['Tab', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Home', 'End'])
+let mobileDevice: boolean | undefined
 
 /**
- * Identify phones and tablets, where focusing a text input opens the on-screen keyboard.
- * Android and iOS user agents identify phones and tablets; MacIntel with multiple touch points identifies desktop-mode iPads.
- * @returns true for identified phones and tablets; false for other devices, including touchscreen Windows and Macs without touch.
+ * Identify iOS and Android phones and tablets from the current browser's device information.
+ * MacIntel with multiple touch points identifies desktop-mode iPads.
+ * The first result is shared by all callers until the page reloads.
+ * @returns true for recognized mobile devices; false for other devices, including unrecognized UAs.
  */
 export function isMobileDevice(): boolean {
+  if (mobileDevice !== undefined) return mobileDevice
   const { userAgent, platform, maxTouchPoints } = navigator
-  return /Android|iPhone|iPad|iPod/i.test(userAgent) || (platform === 'MacIntel' && maxTouchPoints > 1)
+  mobileDevice = /Android|iPhone|iPad|iPod/i.test(userAgent)
+    || (platform === 'MacIntel' && maxTouchPoints > 1)
+  return mobileDevice
 }
 
 /**

@@ -73,11 +73,20 @@
   padding-left: 8px;
   border-left: 0.5px solid var(--dsw-alias-border-l3);
 }
-.sortButton[aria-pressed='true'], .sortButton:hover { color: var(--dsw-alias-label-secondary); }
+.sortButton[aria-pressed='true'] { color: var(--dsw-alias-label-secondary); }
+
+@media (hover: hover) {
+.sortButton:hover { color: var(--dsw-alias-label-secondary); }
+}
+
 .sortDirection { display: inline-flex; flex: none; width: 14px; height: 14px; align-items: center; justify-content: center; opacity: 0; }
 .sortButton[aria-pressed='true'] .sortDirection,
-.sortButton:hover .sortDirection,
 .sortButton:focus-visible .sortDirection { opacity: 1; }
+
+@media (hover: hover) {
+.sortButton:hover .sortDirection { opacity: 1; }
+}
+
 
 .body {
   flex: 1 1 auto;
@@ -148,10 +157,12 @@
   border-radius: var(--dsw-radius-md);
   cursor: pointer;
 }
-
+@media (hover: hover) {
 .row:hover {
   background: var(--dsw-alias-interactive-bg-hover);
 }
+}
+
 
 /* The folder glyph rides the tertiary ink, as the workspace tree's does (ui-workspace Rows `.slot`). */
 .icon {
@@ -177,10 +188,12 @@
   color: var(--dsw-alias-label-tertiary);
   cursor: default;
 }
-
+@media (hover: hover) {
 .other:hover {
   background: transparent;
 }
+}
+
 
 .note {
   margin: 0;
@@ -224,11 +237,13 @@
   width: 15px;
   height: 15px;
 }
-
+@media (hover: hover) {
 .tool:hover {
   color: var(--dsw-alias-label-primary);
   background: var(--dsw-alias-interactive-bg-hover);
 }
+}
+
 
 .tool[aria-pressed='true'] {
   color: var(--dsw-alias-label-primary);
@@ -243,9 +258,13 @@
 }
 
 .entryTool { position: absolute; right: 4px; top: 3px; display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; padding: 4px; opacity: 0; color: var(--dsw-alias-label-secondary); background: var(--dsw-alias-bg-base); border: none; border-radius: var(--dsw-radius-sm); cursor: pointer; }
-.item:hover > :is(.selectEntry, .entryTool),
 .item:has(> :focus-visible:not([data-dsh-automatic-focus]), > .selectEntry :focus-visible) > :is(.selectEntry, .entryTool),
 .root[data-files-selecting] .selectEntry { opacity: 1; }
+
+@media (hover: hover) {
+.item:hover > :is(.selectEntry, .entryTool) { opacity: 1; }
+}
+
 .item:has(> .entryTool) > .row { padding-right: 32px; }
 
 .details { display: flex; flex: 1; min-width: 0; }
@@ -289,7 +308,10 @@
   padding: 0;
   color: var(--dsw-alias-label-secondary);
 }
+@media (hover: hover) {
 .selectionAction:hover:not(:disabled) { color: var(--dsw-alias-label-primary); }
+}
+
 .selectionActions { display: flex; flex: none; align-items: center; gap: 2px; }
 .batchError { margin: 0 0 6px; color: var(--dsw-alias-state-error-primary); font-size: 12px; overflow-wrap: anywhere; }
 

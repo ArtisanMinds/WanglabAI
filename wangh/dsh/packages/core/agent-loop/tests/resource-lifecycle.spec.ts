@@ -1,10 +1,16 @@
+import { executeToolFixture } from '@deepseek-ai/dsh-tool-testkit'
 import { setImmediate } from 'node:timers/promises'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { expect, it, onTestFinished, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
+import type { Agent } from '@deepseek-ai/dsh-agent'
 import AgentLoop from '@deepseek-ai/dsh-agent-loop'
 import { mountAgentLoopTestDependencies } from '@deepseek-ai/dsh-agent-loop-testkit'
 import { SessionId } from '@deepseek-ai/dsh-session'
-import { ToolCallId } from '@deepseek-ai/dsh-llm'
+import * as JsonlSessionPersistence from '@deepseek-ai/dsh-session-persistence-jsonl'
+import { createUserMessage, ToolCallId } from '@deepseek-ai/dsh-llm'
 import SubagentRuntime from '@deepseek-ai/dsh-subagent'
 import LocalJobRegistry from '@deepseek-ai/dsh-jobs-local'
 import * as SubagentSpawn from '@deepseek-ai/dsh-subagent-spawn-in-process'
@@ -33,9 +39,17 @@ it.each([0, 1, 2])('retains Agent resources until all work exits with %i failed 
   const aborted = Promise.withResolvers<undefined>()
   let workExited = false
   let scopeDisposedBeforeWorkExit = false
-  let projectionPresentAtWorkExit = false
   let scopeDisposed = false
+  let abortHandled = 0
+  const controller = new AbortController()
+  controller.signal.addEventListener('abort', () => {
+    agent.cancel({ kind: 'parent' })
+    agent.cancel({ kind: 'parent' })
+    abortHandled++
+  }, { once: true })
   agent.ctx.effect(() => () => {
+    controller.abort()
+    controller.abort()
     scopeDisposed = true
     scopeDisposedBeforeWorkExit = !workExited
   })
@@ -43,8 +57,6 @@ it.each([0, 1, 2])('retains Agent resources until all work exits with %i failed 
   const work = agent.runMaintenance(async (signal) => {
     signal.addEventListener('abort', () => { aborted.resolve(undefined) }, { once: true })
     await release.promise
-    projectionPresentAtWorkExit = projections.stateOf(agent.session, 'inbox') !== undefined
-      && projections.stateOf(agent.session, 'turnBoundary') !== undefined
     workExited = true
   })
   const disposal = loop.dispose()
@@ -57,59 +69,84 @@ it.each([0, 1, 2])('retains Agent resources until all work exits with %i failed 
   await Promise.all([disposal, ownerDisposal])
   for (const { handle, error } of failed) await expect(handle.dispose()).rejects.toBe(error)
   expect(scopeDisposedBeforeWorkExit).toBe(false)
-  expect(projectionPresentAtWorkExit).toBe(true)
   expect(scopeDisposed).toBe(true)
-  expect(projections.stateOf(agent.session, 'inbox')).toBeUndefined()
-  expect(projections.stateOf(agent.session, 'turnBoundary')).toBeUndefined()
+  expect(abortHandled).toBe(1)
+  // The released inbox unit keeps this Session's last row; a Session created after the unload gets none.
+  expect(projections.checkpoint(agent.session)).toHaveProperty('inbox')
+  expect(projections.checkpoint(ctx.sessions.create())).not.toHaveProperty('inbox')
+  expect(projections.checkpoint(agent.session).turnBoundary).toBeDefined()
   expect(ctx.agents.get(agent.id)).toBeUndefined()
   expect(ctx.sessions.get(agent.session.id)).toBeUndefined()
 })
 
-it.each(['loop', 'root'] as const)('unloads %s while a background one-shot child is stopping', async (owner) => {
+it.each(['loop', 'root'] as const)('unloads %s while a background child is stopping', async (owner) => {
   const ctx = new Context()
   const release = Promise.withResolvers<undefined>()
+  const root = mkdtempSync(join(tmpdir(), 'dsh-resource-lifecycle-'))
   onTestFinished(async () => {
     release.resolve(undefined)
     await ctx.fiber.dispose()
+    rmSync(root, { recursive: true, force: true })
   })
-  await mountAgentLoopTestDependencies(ctx)
+  await mountAgentLoopTestDependencies(ctx, { workingDirectory: true })
+  await ctx.plugin(JsonlSessionPersistence, { root })
   const loop = await ctx.plugin(AgentLoop, { agents: [] })
   await ctx.plugin(SubagentRuntime)
   await ctx.plugin(LocalJobRegistry)
   await ctx.plugin(SubagentSpawn)
-  await ctx.plugin(ToolSubagent, { provider: 'spawn', backgroundMode: 'one-shot' })
+  await ctx.plugin(ToolSubagent, { provider: 'spawn' })
   ctx.jobs.attachController('resource-lifecycle')
-  const parentCancelObserved = Promise.withResolvers<undefined>()
+  const parentId = SessionId('background-parent')
+  const childCancelObserved = Promise.withResolvers<undefined>()
   ctx.on('agent/created', ({ agent }) => {
     const cancel = agent.cancel.bind(agent)
     vi.spyOn(agent, 'cancel').mockImplementation((cause, options) => {
-      if (cause.kind === 'parent') parentCancelObserved.resolve(undefined)
+      if (agent.id !== parentId) childCancelObserved.resolve(undefined)
       cancel(cause, options)
     })
   })
   ctx.llm.registerAdapter(['mock'], new MockAdapter([textResponse('unused')]))
   const { agent: parent } = await ctx.agents.create({
-    sessionId: SessionId('background-parent'), agentOptions: { provider: 'mock', model: 'mock' },
+    sessionId: parentId, agentOptions: { provider: 'mock', model: 'mock' },
   })
-  const requestEntered = Promise.withResolvers<undefined>()
+  const requestEntered = Promise.withResolvers<Agent>()
   ctx.on('agent/request', async (event, next) => {
     expect(event.agent).not.toBe(parent)
-    requestEntered.resolve(undefined)
+    requestEntered.resolve(event.agent)
     await release.promise
     return next()
   })
-  const started = await ctx.tools.execute({
+  const started = await executeToolFixture(ctx, {
     agent: parent, signal: new AbortController().signal,
     callId: ToolCallId('background-start'), name: 'subagent',
-    arguments: { description: 'child', prompt: 'wait', run_in_background: true },
+    arguments: { description: 'child', prompt: 'wait' },
   })
   expect(started.isError).toBe(false)
-  await requestEntered.promise
+  const child = await requestEntered.promise
+  for (const target of ['next-step', 'next-turn'] as const) {
+    child.send(createUserMessage({ content: [{ type: 'text', text: target }], source: { kind: 'user' } }), target, false)
+  }
   const disposal = owner === 'loop' ? loop.dispose() : ctx.fiber.dispose()
-  // Job teardown aborts its controller while the child is still in agent/request.
-  await parentCancelObserved.promise
+  // Teardown cancels the in-flight child while it is still inside agent/request.
+  await childCancelObserved.promise
   release.resolve(undefined)
   await disposal
+  expect(child.status).toBe('idle')
+  const events = child.session.snapshotEvents()
+  expect(events.at(-1)).toMatchObject({ type: 'turn/end', data: { reason: { kind: 'aborted' } } })
+  expect(events.filter(event => event.type === 'agent/inbox/spliced' && event.data.outcome === 'canceled'))
+    .toMatchObject([
+      { data: { target: 'next-step', removedCount: 1 } },
+      { data: { target: 'next-turn', removedCount: 1 } },
+    ])
+  if (owner === 'loop') {
+    const verify = new Context()
+    onTestFinished(async () => { await verify.fiber.dispose() })
+    await verify.plugin(JsonlSessionPersistence, { root })
+    const reader = await verify.sessionPersistence.open(child.id, 'read')
+    expect((await reader.read()).events).toEqual(events)
+    await reader.close()
+  }
 })
 
 it.each([false, true])('releases the Agent scope after cancel failure with scope failure %s', async (failScope) => {

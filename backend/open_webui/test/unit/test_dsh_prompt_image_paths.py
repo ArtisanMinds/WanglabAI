@@ -269,6 +269,7 @@ def edit_source(monkeypatch, uploads, references, *, rpc_id="initial-request", s
             assert payload == {"sessionId": uploads.context.harness_session_id, "beforeSeq": 8, "maxMessages": 1}
             return {"events": [{"event": event}]}
         assert method == "session.attachment" and fallback is not None
+        assert payload == {"sessionId": uploads.context.harness_session_id, "attachment": references[0]}
         return {"attachment": references[0], "data": fallback["data"]}
 
     call = AsyncMock(side_effect=rpc)
@@ -374,7 +375,7 @@ async def test_image_without_exact_original_mapping_uses_authenticated_historica
         [{"type": "image", "attachment": ref}])
     assert content == [normalized] and retained == {}
     assert calls.await_count == 2
-    assert calls.await_args.args[1:] == ("session.attachment", {"sessionId": "session-a", "attachmentId": ref["attachmentId"]})
+    assert calls.await_args.args[1:] == ("session.attachment", {"sessionId": "session-a", "attachment": ref})
 
 
 @pytest.mark.asyncio

@@ -151,11 +151,13 @@
   color: var(--dsw-alias-label-tertiary);
   cursor: pointer;
 }
-
+@media (hover: hover) {
 .iconButton:hover:not(:disabled) {
   background: var(--dsw-alias-interactive-bg-hover);
   color: var(--dsw-alias-label-primary);
 }
+}
+
 
 .iconButton:disabled {
   color: var(--dsw-alias-label-dimmed);
@@ -203,11 +205,16 @@
   cursor: pointer;
   transition: background-color 120ms ease, border-color 120ms ease;
 }
-
-.option:hover:not(:disabled),
 .optionSelected {
   background: var(--dsw-alias-interactive-bg-hover);
 }
+
+@media (hover: hover) {
+.option:hover:not(:disabled) {
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+}
+
 
 .optionSelected {
   border-color: var(--dsw-alias-border-l2);
@@ -340,12 +347,17 @@
   border-radius: var(--dsw-radius-md);
   transition: background-color 120ms ease, border-color 120ms ease;
 }
-
-.customRow:hover,
 .customRow:focus-within:not(.customRowYielded),
 .customRowActive {
   background: var(--dsw-alias-interactive-bg-hover);
 }
+
+@media (hover: hover) {
+.customRow:hover {
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+}
+
 
 .customRow:focus-within:not(.customRowYielded),
 .customRowActive {

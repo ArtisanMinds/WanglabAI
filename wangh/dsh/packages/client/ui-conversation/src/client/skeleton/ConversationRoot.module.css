@@ -95,7 +95,18 @@
   align-items: center;
   gap: 10px;
   min-width: 0;
+  --title-cluster-fade: 20px;
+  margin: -4px calc(-1 * var(--title-cluster-fade)) -4px -4px;
+  padding: 4px var(--title-cluster-fade) 4px 4px;
+  overflow: clip;
+  mask-image: linear-gradient(to left, transparent calc(0.3 * var(--title-cluster-fade)), #000 var(--title-cluster-fade));
 }
+
+/* Keep the overflow fade inside the available gap before the next control. */
+.titleCluster:has(+ .headerUtilities:empty) {
+  --title-cluster-fade: 8px;
+}
+
 
 /* The auto grid column collapses with an empty or CSS-hidden occupant.
    The occupant owns its trailing gap so hidden controls reserve no space. */
@@ -151,10 +162,12 @@
   font-size: 12px;
   line-height: 18px;
 }
-
+@media (hover: hover) {
 button.crumb:hover {
   background: var(--dsw-alias-interactive-bg-hover);
 }
+}
+
 
 .crumbCurrent {
   font-weight: 500;
@@ -204,9 +217,26 @@ button.crumb:hover {
   position: relative;
   z-index: 1;
   display: flex;
-  gap: 36px;
+  gap: 16px 20px;
+  align-items: flex-start;
+  flex-wrap: wrap;
   margin-top: 10px;
   padding-left: 8px;
+}
+
+/* Keep the local 36px view rhythm inside rc.1's separate entry/menu row. */
+.viewTabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 36px;
+  min-width: 0;
+  min-height: 25px;
+}
+
+@media (max-width: 767px) {
+  :global(html:not([data-platform])) .tabs {
+    padding-left: 0;
+  }
 }
 
 .headerEmbedded .tabs {
@@ -223,6 +253,7 @@ button.crumb:hover {
 
   position: relative;
   box-sizing: border-box;
+  min-height: 35px;
   margin: -10px calc(-1 * var(--dsh-tab-hit-inline)) 0;
   padding: 10px var(--dsh-tab-hit-inline) 9px;
   border: none;
@@ -364,23 +395,15 @@ button.crumb:hover {
 .embeddedBody[data-content-phase='active'] .composerSeat {
   position: sticky;
   bottom: 0;
-  /* Above markdown CodeBlock sticky banners (z-index 6) so the footer never
-     paints under a sticking code header while scrolling. The pinned compaction
-     header (MessageItem.module.css, ui-chat) and the turn-navigation rail slot
-     (TurnNavigator.module.css, ui-chat) also take 7 to clear the same banners.
-     Among elements of equal rank the later one in DOM order wins, so the
-     composer stays above the pinned header on the extreme small-viewport
-     overlap and the pinned header stays above the rail. */
-  z-index: 7;
-}
-
-/* An open @/slash menu (data-trigger-menu, ui-input-trigger) renders inside
-   the input card, so the seat's stacking context caps its z-index; lift the
-   seat above the back-to-bottom control (z-index 8, ui-chat ChatView) while
-   the menu is open. The steady state stays 7 so the control keeps painting
-   over the card. */
-.root[data-phase='active'] .composerSeat:has([data-trigger-menu]) {
+  /* Short views still leave the composer at the column floor. */
+  margin-top: auto;
+  /* Stable precedence above code banners, turn rail, and back-to-bottom;
+     opening a menu never changes the composer's stacking context. */
   z-index: 9;
+  /* Keep the layer stable while the transcript scrolls underneath. Fixed
+     descendants use rc.1's document-body portals. */
+  will-change: transform;
+  overflow-anchor: none;
 }
 
 /* Views may opt into a composer overlay while ConversationRoot retains

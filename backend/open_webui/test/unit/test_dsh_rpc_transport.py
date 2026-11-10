@@ -98,7 +98,8 @@ async def test_pending_workspace_authorization_does_not_block_conversation_follo
             await asyncio.wait_for(carrier, 1)
         assert watching.is_set() is (finish in {"authorized", "cancel-reopen"})
         assert websocket.send_json.await_count == (1 if watching.is_set() else 0)
-        upstream.send_str.assert_awaited_once_with(json.dumps(follow))
+        upstream.send_str.assert_awaited_once()
+        assert json.loads(upstream.send_str.await_args.args[0]) == follow
         websocket.close.assert_not_awaited()
     finally:
         release.set()
@@ -368,7 +369,7 @@ async def test_remote_carrier_reclaims_both_pumps_when_stopped(monkeypatch, fini
     monkeypatch.setattr(dsh_web, "_get_proxy_session", AsyncMock(return_value=client))
     async def handshake_receive():
         await asyncio.Event().wait()
-    websocket = SimpleNamespace(headers={}, url=SimpleNamespace(query=""), receive=handshake_receive,
+    websocket = SimpleNamespace(headers={}, query_params={}, url=SimpleNamespace(query=""), receive=handshake_receive,
         accept=AsyncMock(), close=AsyncMock(side_effect=lambda **_: closed.set()))
     context = SimpleNamespace(workspace_root="/workspace", harness_session_id="native", chat_id="chat")
     target = dsh_web.DshProxyTarget(base_url="http://worker/agent", headers={}, connection={},

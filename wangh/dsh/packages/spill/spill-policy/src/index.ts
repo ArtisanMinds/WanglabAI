@@ -5,6 +5,7 @@
  * content and reports the reason through the logger.
  * @module @deepseek-ai/dsh-spill-policy
  */
+import type {} from '@deepseek-ai/dsh-tool-executor-ptc'
 import type { Context } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 import { createUserMessage, resolveImageAttachmentAccess } from '@deepseek-ai/dsh-llm'
@@ -57,7 +58,7 @@ export function apply(ctx: Context, config: Config): void {
   function pricing(exec: ToolExecution, images: ImageBlock[]): (block: RetainableBlock) => number {
     const costs = new Map<ImageBlock, number>()
     if (images.length > 0) {
-      const routed = exec.agent?.session.requestHeader()?.config
+      const routed = exec.agent?.model.current()
       const provider = routed?.provider ?? exec.agent?.options.provider
       const model = routed?.model ?? exec.agent?.options.model
       const calculator = provider === undefined || model === undefined

@@ -8,7 +8,7 @@
  * anything else is shown but refuses to open. The header uses the shared
  * PathLabel for the root, followed by reload and workspace directory actions.
  */
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import clsx from 'clsx'
 import type { RemoteFailure } from '@deepseek-ai/dsh-api-remotes/client'
@@ -28,7 +28,7 @@ import { orderEntries, entryTimestamp, nextFileTreeSort } from './file-tree-sort
 import type { installWorkspaceLabels } from './workspace-labels.ts'
 import type { FilesInjected } from './face.ts'
 import type {} from './locales.ts'
-import type { FilesTabState, createFilesStore } from './store.ts'
+import type { FilesTreeState, createFilesStore } from './store.ts'
 import { FileChangesMenu } from './FileChangesMenu.tsx'
 import type { FileChangesInjected } from './FileChangesMenu.tsx'
 import { WorkspaceActions } from './WorkspaceActions.tsx'
@@ -43,7 +43,7 @@ export type FilesBodyProps =
   & PropsRuntime<'sidebar.right.pane.tab'>
   & PropsRenderSlots<'sidebar.right.tab.files.actions'>
   & PropsStore<ReturnType<typeof createFilesStore>>
-  & FilesInjected
+  & InjectFace<FilesInjected>
   & FileChangesInjected
   & InjectFace<{ hooks: { workspaceLabels: ReturnType<typeof installWorkspaceLabels> } }>
   & PropsLocale<'sidebarFiles'>
@@ -80,14 +80,14 @@ interface TreeContext {
   readonly selection: ReadonlyMap<string, SelectableEntry>
   readonly selectionEnabled: boolean
   readonly selectionBusy: boolean
-  readonly state: FilesTabState
+  readonly state: FilesTreeState
   readonly onToggle: (parent: string, path: string) => void
   readonly onOpen: (path: string) => void
   readonly t: TranslateNS<'sidebarFiles'>
 }
 
 /** Flatten only currently expanded, successfully listed rows for Shift selection. */
-function visibleSelectableEntries(state: FilesTabState, orderedLevels: TreeContext['orderedLevels']): SelectableEntry[] {
+function visibleSelectableEntries(state: FilesTreeState, orderedLevels: TreeContext['orderedLevels']): SelectableEntry[] {
   const rows: SelectableEntry[] = []
   const visit = (parent: string): void => {
     for (const entry of orderedLevels.get(parent) ?? []) {
@@ -206,14 +206,15 @@ function Level({ path, tree }: { path: string; tree: TreeContext }): ReactNode {
 /** The file tree's body: the workspace root and whatever the reader has opened under it. */
 export function FilesBody({
   useTabInfo, sessionId, useSessions, useStore, actions,
-  start, refresh, setAutoRefresh, toggle, retain, t, renderSlot, management, useWorkspaceLabels, useFileChanges, insertReference, inputActions,
+  attach, hold, bodyDrawn, scrolled, refresh, setAutoRefresh, toggle, t, renderSlot, management, useWorkspaceLabels, useFileChanges, insertReference, inputActions,
 }: FilesBodyProps): ReactNode {
   const timeLocale = t('file.timeLocale')
   const timeFormats = useMemo(() => ({
     full: new Intl.DateTimeFormat(timeLocale, { dateStyle: 'short', timeStyle: 'short' }),
     compact: new Intl.DateTimeFormat(timeLocale, { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' }),
   }), [timeLocale])
-  const { tab } = useTabInfo()
+  const { tab, panel } = useTabInfo()
+  const paneId = panel.id
   const reportedFailures = useRef(new WeakSet<RemoteFailure>())
   const [failureToast, setFailureToast] = useState<{ text: string; sequence: number }>()
   const [referenceError, setReferenceError] = useState<string>()
@@ -228,16 +229,16 @@ export function FilesBody({
   const acceptDrop = useRef<((transfer: DataTransfer) => void) | undefined>(undefined)
   const bindDrop = useCallback((accept: ((transfer: DataTransfer) => void) | undefined) => { acceptDrop.current = accept }, [])
   useEffect(() => tab.actions.bindCommands({ refresh: () => {
-    refresh(tab.id)
+    refresh(paneId)
     if (changesOpen) management?.listChanges?.()
-  } }), [tab.actions, tab.id, refresh, changesOpen, management])
+  } }), [tab.actions, paneId, refresh, changesOpen, management])
   const { signal, actions: tabActions } = tab
   const workspaceLabels = useWorkspaceLabels(value => value)
   const workspaceLabel = workspaceLabels.bySession[sessionId]
   const scope = workspaceLabel?.scope
   const sessionCwd = useSessions(sessions => sessions.byId[sessionId]?.cwd)
   const cwd = sessionCwd ?? workspaceLabel?.root
-  const state = useStore(store => store.byTab[tab.id])
+  const state = useStore(store => store.byPane[paneId]?.tree)
   const orderedLevels = useMemo(() => {
     if (state === undefined) return new Map<string, readonly WorkspaceDirectoryEntry[]>()
     return new Map(Object.entries(state.levels).flatMap(([path, level]) =>
@@ -262,37 +263,11 @@ export function FilesBody({
       setFailureToast(previous => ({ text: failureLine(t, failure), sequence: (previous?.sequence ?? 0) + 1 }))
     }
   }, [state?.levels, t])
-  const bodyRef = useRef<HTMLDivElement>(null)
-  const scrollTopRef = useRef(0)
-  // Come back where the reader was: loaded levels outlive the body in the
-  // store, or in the face's retained tree once the Session's store was
-  // released, so a remounted tree lays out at its full height before this runs
-  // and the stored offset re-lands exactly. A fresh tree stores 0.
-  const seeded = state !== undefined
-  useLayoutEffect(() => {
-    const body = bodyRef.current
-    if (seeded && body !== null) {
-      body.scrollTop = state.scrollTop
-      scrollTopRef.current = body.scrollTop
-    }
-  }, [seeded])
-  const treeRef = useRef(state)
-  useEffect(() => { treeRef.current = state }, [state])
-  // Scrolling only moves the ref; the store and the face hear about it once,
-  // on unmount, so a scroll neither re-renders the tree nor writes after the
-  // owner's abort has forgotten the bucket.
-  useEffect(() => () => {
-    const tree = treeRef.current
-    if (tree === undefined || signal.aborted) return
-    actions.scrolled(tab.id, scrollTopRef.current)
-    retain(tab.id, { ...tree, scrollTop: scrollTopRef.current })
-  }, [signal, tab.id, actions, retain])
-  useEffect(() => {
-    // A bucket gone because the record aborted must not be re-seeded by a
-    // component that has not unmounted yet.
-    if (cwd === undefined || signal.aborted) return
-    start(tab.id, cwd, signal, scope)
-  }, [cwd, tab.id, signal, start, scope])
+  const bodyRef = useCallback((body: HTMLDivElement | null) => { bodyDrawn(paneId, tab.contentId, body) },
+    [bodyDrawn, paneId, tab.contentId])
+  useEffect(() => attach(paneId, tab.id, signal), [attach, paneId, tab.id, signal])
+  useEffect(() => cwd === undefined || signal.aborted ? undefined : hold(paneId, cwd, scope),
+    [cwd, scope, paneId, signal, hold])
 
   if (cwd === undefined) {
     return (
@@ -341,7 +316,7 @@ export function FilesBody({
       })
     },
     state,
-    onToggle: (parent, path) => { toggle(tab.id, parent, path, state.expanded, signal) },
+    onToggle: (parent, path) => { toggle(paneId, parent, path, state.expanded) },
     // Every row is under the tree's root, so its address is session-relative.
     onOpen: (path) => { tabActions.openResource(fileAddressFor(sessionId, state.root, path)) },
     t,
@@ -351,7 +326,7 @@ export function FilesBody({
   const rootLabel = !workspaceLabels.embedded ? state.root : folderLabel ?? t('workspace.default')
   const refreshing = Object.values(state.levels).some(level => level.kind === 'loading' || level.kind === 'ready' && level.refreshing)
   const reload = (): void => {
-    refresh(tab.id)
+    refresh(paneId)
     if (changesOpen) management?.listChanges?.()
   }
   const entries = [...selectedEntries.values()]
@@ -404,7 +379,7 @@ export function FilesBody({
           <button type="button" className={css.tool} aria-label={t('autoRefresh')}
             aria-pressed={state.autoRefresh} data-files-auto-refresh
             title={t(state.autoRefresh ? 'autoRefresh.disable' : 'autoRefresh.enable')}
-            onClick={() => { setAutoRefresh(tab.id, !state.autoRefresh) }}>
+            onClick={() => { setAutoRefresh(paneId, !state.autoRefresh) }}>
             {state.autoRefresh ? <IconPauseOutlineRegular /> : <IconPlayOutlineRegular />}
           </button>
         </span>
@@ -439,7 +414,7 @@ export function FilesBody({
           label={t(nextFileTreeSort(state.sort, key).direction === 'asc' ? 'file.sortAscending' : 'file.sortDescending')}
           side="bottom" portal>
           <Button size="sm" variant="ghost" className={css.sortButton} aria-pressed={state.sort.key === key}
-            onClick={() => { selectionAnchor.current = undefined; actions.sort(tab.id, key) }}>
+            onClick={() => { selectionAnchor.current = undefined; actions.sort(paneId, key) }}>
             {t(key === 'name' ? 'file.name' : 'file.time')}
             <span className={css.sortDirection} aria-hidden="true">{(state.sort.key === key
               ? state.sort.direction : nextFileTreeSort(state.sort, key).direction) === 'asc'
@@ -452,7 +427,7 @@ export function FilesBody({
         className={clsx(css.body, changesOpen && css.hiddenBody)}
         hidden={changesOpen}
         data-files-body
-        onScroll={(event) => { scrollTopRef.current = event.currentTarget.scrollTop }}
+        onScroll={(event) => { scrolled(paneId, event.currentTarget.scrollTop) }}
       >
         {batchError !== undefined && <p className={css.batchError} role="alert">{batchError}</p>}
         <ul className={css.level}><Level path={state.root} tree={tree} /></ul>

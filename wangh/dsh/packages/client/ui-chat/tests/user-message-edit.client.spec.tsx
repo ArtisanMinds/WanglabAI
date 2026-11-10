@@ -2,6 +2,8 @@
 import type { ComponentProps } from 'react'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { createUserContentFixture } from './user-content-component-fixture.tsx'
+import type { UserContentInput } from '../src/client/contract/slots.ts'
 import { makeTranslate } from '@deepseek-ai/dsh-client-test-runtime'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import type { AttachmentIdType } from '@deepseek-ai/dsh-attachment'
@@ -31,7 +33,14 @@ it('recognizes only exact host context adjacent to its matching native file', ()
   expect(isWorkspaceFileContext({ type: 'text', text: 'User text' + context.text }, file)).toBe(false)
 })
 function mount({ latest = 1, running = false, latestStatus = 'open', edit = vi.fn(async () => {}), openAttachment = vi.fn(), content = [{ type: 'text', text: '@notes.txt\nOriginal' }] as UserMessageNode['content'] } = {}) {
-  const props = { node: { data: { kind: 'user', seq: 2, content, time: 0 }, location: { kind: 'turn', turn: { turn: 1 } } },
+  const renderUserContent = createUserContentFixture({ openFile: vi.fn(), openSkill: vi.fn() })
+  const t = makeTranslate(en)
+  const props = { renderSlotChain: (_key: string, _owner: object, options?: { fallback?: React.ReactNode }) => options?.fallback ?? null,
+    renderFactorySlot: (name: string, input: object) => {
+      if (name !== 'conversation.chat.user.content') throw new Error(`Unexpected Factory: ${name}`)
+      return renderUserContent(input as UserContentInput, () => null, t, openAttachment)
+    },
+    loadImage: vi.fn(async () => ''), node: { data: { kind: 'user', seq: 2, content, time: 0 }, location: { kind: 'turn', turn: { turn: 1 } } },
     useSession: (selector: (s: unknown) => unknown) => selector({ running }),
     useChat: (selector: (s: unknown) => unknown) => selector({ timeline: { turnOrder: [latest], turns: new Map([[latest, { turn: latest, status: latestStatus }]]) } }),
     editMessage: edit, openAttachment, renderMessageImages: () => null, openFile: vi.fn(), openSkill: vi.fn(), t: makeTranslate(en),

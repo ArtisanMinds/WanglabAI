@@ -38,11 +38,13 @@
 }
 
 .control > * { visibility: hidden; }
-
+@media (hover: hover) {
 .checkbox:hover:not(:has(input:disabled)) .control {
   border-color: var(--dsw-alias-label-tertiary);
   background: var(--dsw-alias-interactive-bg-hover);
 }
+}
+
 
 .checkbox input:checked + .control,
 .checkbox input:indeterminate + .control {

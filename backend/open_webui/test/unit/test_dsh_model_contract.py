@@ -18,7 +18,7 @@ async def test_workspace_retarget_carries_existing_catalog_scope_off_event_loop(
     owner_thread = threading.get_ident()
     user = SimpleNamespace(id="owner-a")
     context = _model_context()
-    request = SimpleNamespace()
+    request = _surface_request()
 
     async def resolve(*_args):
         return context
@@ -162,6 +162,14 @@ def _request(models, *, connections=None):
     )
 
 
+def _surface_request(*, model=None, **fields):
+    """HTTP fixtures carry the same catalog context as the real application request."""
+    request = _request({"flash-alias": {"urlIdx": 1, **(model or {"id": "flash-alias", "api_type": "responses"})}})
+    for name, value in fields.items():
+        setattr(request, name, value)
+    return request
+
+
 def _user():
     return SimpleNamespace(id="user-a", role="user")
 
@@ -231,7 +239,7 @@ def test_shared_dsh_resolution_never_falls_back_to_a_user_executor(monkeypatch):
 
 def test_initial_model_prefers_explicit_and_rejects_unknown_explicit_model():
     authorized = {"catalog-first": {}, "admin-default": {}, "requested": {}}
-    request = SimpleNamespace(
+    request = _surface_request(
         app=SimpleNamespace(
             state=SimpleNamespace(
                 config=SimpleNamespace(DEFAULT_MODELS="missing, admin-default")
@@ -248,7 +256,7 @@ def test_initial_model_prefers_explicit_and_rejects_unknown_explicit_model():
 
 def test_initial_model_uses_admin_default_without_an_explicit_model():
     authorized = {"catalog-first": {}, "admin-default": {}}
-    request = SimpleNamespace(
+    request = _surface_request(
         app=SimpleNamespace(
             state=SimpleNamespace(
                 config=SimpleNamespace(DEFAULT_MODELS="missing, admin-default")
@@ -307,7 +315,7 @@ def test_initial_model_alias_cannot_bypass_model_availability(monkeypatch, rejec
 
 
 def test_initial_model_falls_back_to_catalog_order_without_admin_default():
-    request = SimpleNamespace(
+    request = _surface_request(
         app=SimpleNamespace(
             state=SimpleNamespace(config=SimpleNamespace(DEFAULT_MODELS=None))
         )
@@ -412,7 +420,7 @@ def test_warm_draft_catalog_lookup_keeps_initial_deadline_responsive(monkeypatch
             return {"canonical": {"api_type": "responses", "_wangh_alias_ids": ["old-alias"]}}
 
         monkeypatch.setattr(dsh_web, "_authorized_model_catalog", catalog)
-        request = SimpleNamespace(query_params={model_parameter: "canonical"})
+        request = _surface_request(query_params={model_parameter: "canonical"})
         task = asyncio.create_task(dsh_web.dsh_web_chat_proxy(request, route, "api/session/create", user))
         try:
             await asyncio.wait_for(entered.wait(), 1)
@@ -524,7 +532,7 @@ def test_initial_draft_budget_covers_complete_recovery(monkeypatch, stage):
     monkeypatch.setattr(dsh_web, "_select_initial_context_model", stalled)
     body = json.dumps({"type": "client-request", "rpcId": "bounded-create",
         "method": "session/create", "payload": {"args": {"request": {}}}}).encode()
-    request = SimpleNamespace(method="POST", headers={}, url=SimpleNamespace(query=""),
+    request = _surface_request(method="POST", headers={}, url=SimpleNamespace(query=""),
         body=lambda: asyncio.sleep(0, result=body))
     with pytest.raises(HTTPException) as timeout:
         asyncio.run(dsh_web._proxy_http(request, "api/session/create", user, context=context))
@@ -686,7 +694,7 @@ def test_plain_draft_recovers_only_owned_preset_conflict_without_normal_rpcs(mon
     monkeypatch.setattr(dsh_web, "_get_proxy_session", proxy)
     body = json.dumps({"type": "client-request", "rpcId": "conflict-create", "method": "session/create",
         "payload": {"args": {"request": {"agentPreset": "minimal"}}}}).encode()
-    request = SimpleNamespace(method="POST", headers={}, url=SimpleNamespace(query=""),
+    request = _surface_request(method="POST", headers={}, url=SimpleNamespace(query=""),
         body=lambda: asyncio.sleep(0, result=body))
     if outcome.endswith("timeout"):
         with pytest.raises(HTTPException) as timeout:
@@ -933,7 +941,7 @@ def test_historical_chat_of_a_removed_model_opens_on_a_valid_model(monkeypatch, 
     monkeypatch.setattr(dsh_web.Agents, "get_or_create_session",
                         lambda **values: created.append(values) or SimpleNamespace(
                             id="session-a", user_id="user-a", chat_id="chat-a", harness_session_id="chat-a", project_id=None))
-    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(config=SimpleNamespace(DEFAULT_MODELS=defaults))))
+    request = _surface_request(app=SimpleNamespace(state=SimpleNamespace(config=SimpleNamespace(DEFAULT_MODELS=defaults))))
 
     dsh_web._resolve_chat_context(_user(), "chat-a", request)
 
@@ -960,7 +968,7 @@ def test_workspace_bind_uses_owned_project_and_deterministic_session(
     rebound = _model_context()
     rebound.session.project_id = 42
     rebound.session.harness_session_id = next_id
-    request = SimpleNamespace(json=lambda: asyncio.sleep(0, result={"projectId": 42}))
+    request = _surface_request(json=lambda: asyncio.sleep(0, result={"projectId": 42}))
     calls = []
     rpc_calls = []
     user = _user()
@@ -1037,6 +1045,7 @@ def test_workspace_bind_uses_owned_project_and_deterministic_session(
                 "cwd": rebound.workspace_root,
                 "agentPreset": "minimal",
                 "permissionPreset": "workspace-write",
+                "webToolDefaults": {"fetch": True},
             },
         ),
         *([
@@ -1070,7 +1079,7 @@ def test_draft_workspace_bind_defers_native_session_creation(
             }
         ),
     )
-    request = SimpleNamespace(json=lambda: asyncio.sleep(0, result={"projectId": 42}))
+    request = _surface_request(json=lambda: asyncio.sleep(0, result={"projectId": 42}))
     calls = []
     rpc_calls = []
     monkeypatch.setattr(
@@ -1146,7 +1155,7 @@ def test_draft_workspace_bind_defers_native_session_creation(
 def test_ephemeral_draft_workspace_bind_stays_on_hero(monkeypatch, _workspace_project):
     monkeypatch.setattr(dsh_web.Agents, "has_run_for_chat", lambda *_args: False)
     draft_id = "draft-" + "e" * 32
-    request = SimpleNamespace(json=lambda: asyncio.sleep(0, result={"projectId": 42}))
+    request = _surface_request(json=lambda: asyncio.sleep(0, result={"projectId": 42}))
     monkeypatch.setattr(
         dsh_web,
         "_draft_contexts",
@@ -1237,7 +1246,7 @@ def test_persisted_blank_draft_folder_binding_keeps_native_root_and_settings(mon
         return context.session
 
     monkeypatch.setattr(dsh_web.Agents, "bind_draft_session_to_project", bind)
-    request = SimpleNamespace(json=lambda: asyncio.sleep(0, result={"folderId": "folder-project"}))
+    request = _surface_request(json=lambda: asyncio.sleep(0, result={"folderId": "folder-project"}))
     result = asyncio.run(dsh_web.bind_dsh_chat_workspace(request, draft_id, _user()))
     assert result["sessionId"] == "dsh-a"
     assert result["root"] == original["workspace_root"]
@@ -1256,7 +1265,7 @@ def test_workspace_create_failure_does_not_change_database_binding(
 ):
     context = _model_context()
     context.session.project_id = None
-    request = SimpleNamespace(json=lambda: asyncio.sleep(0, result={"projectId": 42}))
+    request = _surface_request(json=lambda: asyncio.sleep(0, result={"projectId": 42}))
     binds = []
 
     monkeypatch.setattr(dsh_web, "_resolve_chat_context", lambda *_args: context)
@@ -1289,7 +1298,7 @@ def test_new_workspace_failure_discards_the_unbound_project(
 ):
     context = _model_context()
     context.session.project_id = None
-    request = SimpleNamespace(
+    request = _surface_request(
         json=lambda: asyncio.sleep(0, result={"create": {"name": "Research"}})
     )
     events = []
@@ -1339,7 +1348,7 @@ def test_workspace_database_failure_archives_unpublished_session(
 ):
     context = _model_context()
     context.session.project_id = None
-    request = SimpleNamespace(json=lambda: asyncio.sleep(0, result={"projectId": 42}))
+    request = _surface_request(json=lambda: asyncio.sleep(0, result={"projectId": 42}))
     next_id = dsh_web._workspace_harness_session_id("user-a", "chat-a", 42, "dsh-a")
     rpc_calls = []
 
@@ -1374,6 +1383,7 @@ def test_workspace_database_failure_archives_unpublished_session(
                 "cwd": "/home/user/workspace/.projects/42",
                 "agentPreset": "minimal",
                 "permissionPreset": "workspace-write",
+                "webToolDefaults": {"fetch": True},
             },
         ),
         ("workspace.archiveSession", {"sessionId": next_id}),
@@ -1385,7 +1395,7 @@ def test_workspace_old_archive_failure_does_not_delay_committed_switch(
 ):
     context = _model_context()
     context.session.project_id = None
-    request = SimpleNamespace(json=lambda: asyncio.sleep(0, result={"projectId": 42}))
+    request = _surface_request(json=lambda: asyncio.sleep(0, result={"projectId": 42}))
     next_id = dsh_web._workspace_harness_session_id("user-a", "chat-a", 42, "dsh-a")
     binds = []
     rpc_calls = []
@@ -1458,6 +1468,7 @@ def test_workspace_old_archive_failure_does_not_delay_committed_switch(
                 "cwd": "/home/user/workspace/.projects/42",
                 "agentPreset": "minimal",
                 "permissionPreset": "workspace-write",
+                "webToolDefaults": {"fetch": True},
             },
         ),
         ("workspace.archiveSession", {"sessionId": "dsh-a"}),
@@ -1484,7 +1495,7 @@ def test_same_directory_group_change_skips_all_dsh_rpc(monkeypatch, _workspace_p
         parent_id=None,
         meta={dsh_web._WANGH_PROJECT_FOLDER_KEY: 42},
     )
-    request = SimpleNamespace(
+    request = _surface_request(
         json=lambda: asyncio.sleep(
             0, result={"projectId": 42, "folderId": "folder-child"}
         )
@@ -1576,7 +1587,7 @@ def test_create_native_child_folder_passes_parent_to_folder_table(monkeypatch):
     folders = [parent]
     inserted = []
     bound = []
-    request = SimpleNamespace(
+    request = _surface_request(
         json=lambda: asyncio.sleep(
             0,
             result={"createFolder": {"name": "Child", "parentId": parent.id}},
@@ -1657,6 +1668,7 @@ def test_create_native_child_folder_passes_parent_to_folder_table(monkeypatch):
             "cwd": next_root,
             "agentPreset": "minimal",
             "permissionPreset": "workspace-write",
+            "webToolDefaults": {"fetch": True},
         },
     )
 
@@ -1669,7 +1681,7 @@ def test_prompt_admission_conflict_happens_before_draft_materialization(monkeypa
         session=context.session,
     )
     materialized = []
-    request = SimpleNamespace(
+    request = _surface_request(
         app=SimpleNamespace(state=SimpleNamespace(local_agent_dispatcher=object()))
     )
     envelope = {
@@ -1729,7 +1741,7 @@ def test_prompt_enqueue_failure_invokes_exact_draft_rollback(monkeypatch):
     )
     run = SimpleNamespace(id="run-a", current_turn=1)
     rolled_back = []
-    request = SimpleNamespace(
+    request = _surface_request(
         app=SimpleNamespace(state=SimpleNamespace(local_agent_dispatcher=object()))
     )
     envelope = {
@@ -1815,7 +1827,7 @@ def test_first_prompt_waits_for_native_admission_after_one_enqueue(monkeypatch):
         session=context.session,
     )
     run = SimpleNamespace(id="run-title", current_turn=1, chat_id=context.chat_id)
-    request = SimpleNamespace(
+    request = _surface_request(
         app=SimpleNamespace(state=SimpleNamespace(local_agent_dispatcher=object()))
     )
     envelope = {
@@ -2668,8 +2680,9 @@ def test_draft_create_overlaps_catalog_but_waits_for_model_and_capabilities(
     asyncio.run(exercise())
 
 
+@pytest.mark.parametrize("fetch_enabled", [True, False])
 @pytest.mark.parametrize("kind", ["fresh", "resumed", "resumed-initialized", "history", "restored", "native-defaults", "custom", "retry", "retry-custom", "retry-restarted"])
-def test_session_create_selects_model_but_applies_defaults_only_to_fresh_chats(monkeypatch, kind):
+def test_session_create_selects_model_but_applies_defaults_only_to_fresh_chats(monkeypatch, kind, fetch_enabled):
     context = _model_context()
     user = _user()
     user.settings = {"wangh": {"agent_modes": {
@@ -2698,7 +2711,8 @@ def test_session_create_selects_model_but_applies_defaults_only_to_fresh_chats(m
             "payload": {"args": {"request": {}}},
         }
     ).encode()
-    request = SimpleNamespace(
+    request = _surface_request(
+        model={"id": "flash-alias", "api_type": "responses", "info": {"meta": {"capabilities": {"web_fetch": fetch_enabled}}}},
         method="POST",
         headers={},
         url=SimpleNamespace(query=""),
@@ -2747,6 +2761,8 @@ def test_session_create_selects_model_but_applies_defaults_only_to_fresh_chats(m
         async def request(self, *_args, **_kwargs):
             nonlocal native_exists
             forwarded = json.loads(_kwargs["data"])["payload"]["args"]["request"]
+            expected_fetch = fetch_enabled if context.session.model_id == "flash-alias" else True
+            assert forwarded["webToolDefaults"] == {"fetch": expected_fetch}
             if kind == "restored":
                 assert forwarded["agentPreset"] == "standard"
             if kind == "history" or draft.get("native_harness_session_id") == "dsh-a":
@@ -2880,7 +2896,7 @@ def test_mode_switch_preserves_native_choices_but_applies_custom_template(monkey
     request_body = json.dumps(remote_request("agentPreset.select", {
         "sessionId": context.harness_session_id, "agentPreset": mode_id,
     }, "mode-1")).encode()
-    request = SimpleNamespace(
+    request = _surface_request(
         method="POST", headers={}, url=SimpleNamespace(query=""),
         body=lambda: asyncio.sleep(0, result=request_body),
     )
@@ -3445,6 +3461,7 @@ def test_drawing_model_projects_declared_outputs_from_its_managed_adapter():
         "inputModalities": ["text", "image"],
         "outputModalities": ["image"],
         "price": {"mode": "unavailable"},
+        "webToolDefaults": {"fetch": True},
     }]
 
 
@@ -5033,7 +5050,7 @@ def test_workspace_replacement_restores_choices_and_keeps_retry_state(monkeypatc
         "permissions": {"currentValue": "read-only"},
         "plan": {"active": False, "pending": mode == "standard"},
         "modelSelection": {"next": {"provider": "managed", "model": "flash-alias", "reasoningEffort": "high"}},
-        "enabledTools": {"tools": ["read", "web_search"], "source": "user", "subagentsEnabled": False},
+        "enabledTools": {"tools": ["read", "web_search"], "source": "user", "subagentsEnabled": False, "webToolOverrides": {"fetch": False}},
         "enabledSkills": {"skills": [], "source": "user"},
     }
     pending = {"session_id": context.harness_session_id, "values": values}
@@ -5071,7 +5088,7 @@ def test_workspace_replacement_restores_choices_and_keeps_retry_state(monkeypatc
     assert calls[:3] == [
         ("session.selectModel", {"sessionId": "dsh-a", "provider": "managed", "model": "flash-alias", "reasoningEffort": "high"}),
         ("skill.select", {"sessionId": "dsh-a", "skills": []}),
-        ("tool.select", {"sessionId": "dsh-a", "tools": ["read", "web_search"], "subagentsEnabled": False}),
+        ("tool.select", {"sessionId": "dsh-a", "tools": ["read", "web_search"], "subagentsEnabled": False, "webToolOverrides": {"fetch": False}}),
     ]
     assert len(calls) == (4 if mode == "standard" else 3)
     if mode == "standard":
@@ -5112,7 +5129,7 @@ def test_draft_folder_switch_preserves_native_settings(monkeypatch, _workspace_p
         return {"asOfSeq": 3, "values": values} if method == "session.projections" else {}
 
     monkeypatch.setattr(dsh_web, "_target_rpc", rpc)
-    request = SimpleNamespace(json=lambda: asyncio.sleep(0, result={"folderId": folder_id, "projectId": None}))
+    request = _surface_request(json=lambda: asyncio.sleep(0, result={"folderId": folder_id, "projectId": None}))
 
     async def exercise():
         result = await dsh_web.bind_dsh_chat_workspace(request, draft_id, user)
@@ -5154,7 +5171,7 @@ def test_concurrent_draft_folder_selection_reuses_the_committed_binding(monkeypa
     monkeypatch.setattr(dsh_web.Chats, "get_chat_owner_id", lambda *_a: None)
     monkeypatch.setattr(dsh_web.Agents, "has_run_for_chat", lambda *_a: False)
     monkeypatch.setattr(dsh_web, "_resolve_target", lambda *_a, **_k: asyncio.sleep(0, result=None))
-    request = SimpleNamespace(json=lambda: asyncio.sleep(0, result={"folderId": "folder-project", "projectId": None}))
+    request = _surface_request(json=lambda: asyncio.sleep(0, result={"folderId": "folder-project", "projectId": None}))
     values = {
         "permissions": {"currentValue": "read-only"},
         "modelSelection": {"next": {"provider": "managed", "model": "flash-alias", "reasoningEffort": "high"}},
@@ -5222,7 +5239,7 @@ def test_first_prompt_and_folder_binding_cannot_replace_an_admitted_root(monkeyp
     folders = dsh_web.Folders.get_folders_by_user_id(user.id)
     folders.append(SimpleNamespace(id="folder-owned", name="Owned", parent_id=None, meta={}))
     monkeypatch.setattr(dsh_web.Folders, "get_folders_by_user_id", lambda *_a: folders)
-    binding_request = SimpleNamespace(json=lambda: asyncio.sleep(0, result={"folderId": folder_id, "projectId": None}))
+    binding_request = _surface_request(json=lambda: asyncio.sleep(0, result={"folderId": folder_id, "projectId": None}))
 
     async def exercise():
         files_entered = asyncio.Event()

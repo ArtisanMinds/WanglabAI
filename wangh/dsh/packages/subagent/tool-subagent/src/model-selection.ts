@@ -22,7 +22,7 @@ export const AllowedModelRouteSchema: z<AllowedModelRoute> = z.object({
   model: z.string().min(1).required(),
 })
 
-/** Route-selection authority captured by one delegation definition. */
+/** Exact routes authorized for one Session. */
 export interface ModelSelectionPolicy {
   /** Exact provider/model routes authorized for explicit selection. */
   readonly routes: readonly AllowedModelRoute[]
@@ -91,16 +91,14 @@ function assertNonEmpty(value: string | undefined, field: keyof DelegationModelR
 
 /**
  * Merge model-supplied selection fields over configured child defaults.
- * Provider and model form one route and must be supplied together. Changing
- * that route without an effort clears the configured route-owned effort.
- * @param parentOptions - Current parent values that supply missing child values.
+ * Explicit selection requires both provider and model; an omitted effort then
+ * uses the selected model's default, even when the route is unchanged.
  * @param configured - Tool-instance child defaults.
  * @param request - Model-facing route override.
  * @param enabled - Whether this tool instance permits model-facing selection.
  * @returns Child Agent options, preserving omission when no layer contributes one.
  */
 export function requestedAgentOptions(
-  parentOptions: AgentOptions,
   configured: AgentOptions | undefined,
   request: DelegationModelRequest,
   enabled: boolean,
@@ -112,21 +110,18 @@ export function requestedAgentOptions(
   assertNonEmpty(request.provider, 'provider')
   assertNonEmpty(request.model, 'model')
   assertNonEmpty(request.reasoning_effort, 'reasoning_effort')
-  if ((request.provider === undefined) !== (request.model === undefined)) {
-    throw new Error('child LLM `provider` and `model` must be supplied together')
+  if (request.provider === undefined || request.model === undefined) {
+    throw new Error(request.reasoning_effort === undefined
+      ? 'child LLM `provider` and `model` must be supplied together'
+      : 'child LLM `reasoning_effort` requires both `provider` and `model`; supply both or omit all three fields')
   }
 
-  const baselineProvider = configured?.provider ?? parentOptions.provider
-  const baselineModel = configured?.model ?? parentOptions.model
-  const routeChanged = request.provider !== undefined
-    && (request.provider !== baselineProvider || request.model !== baselineModel)
-  const { reasoningEffort: _configuredReasoningEffort, ...configuredWithoutReasoning } = configured ?? {}
+  const { reasoningEffort: _configuredEffort, ...configuredWithoutEffort } = configured ?? {}
   return {
-    ...routeChanged && request.reasoning_effort === undefined ? configuredWithoutReasoning : configured,
-    ...request.provider === undefined ? {} : { provider: request.provider, model: request.model },
-    ...request.reasoning_effort === undefined
-      ? {}
-      : { reasoningEffort: ReasoningEffortId(request.reasoning_effort) },
+    ...configuredWithoutEffort,
+    provider: request.provider,
+    model: request.model,
+    ...request.reasoning_effort === undefined ? {} : { reasoningEffort: ReasoningEffortId(request.reasoning_effort) },
   }
 }
 
@@ -134,7 +129,7 @@ export function requestedAgentOptions(
  * Enforce a settings-owned route list at the operation that creates the child.
  * Pure inheritance remains outside this policy because no model-facing choice
  * occurred; any explicit route or effort field must resolve to an allowed route.
- * @param policy - Selection authority captured for this Session.
+ * @param policy - Session allowlist; omission permits only the current parent route.
  * @param parentOptions - Current parent values that supply missing child values.
  * @param requested - Effective child options after request/config merging.
  * @param request - Model-facing selection fields from the tool call.
@@ -145,14 +140,20 @@ export function assertAllowedModelSelection(
   requested: AgentOptions | undefined,
   request: DelegationModelRequest,
 ): void {
-  if (policy === undefined || !hasDelegationModelRequest(request)) return
+  if (!hasDelegationModelRequest(request)) return
   const provider = requested?.provider ?? parentOptions.provider
   const model = requested?.model ?? parentOptions.model
   if (provider === undefined || model === undefined) {
     throw new Error('cannot select child LLM values without an effective provider and model')
   }
-  if (policy.routes.some(route => route.provider === provider && route.model === model)) return
-  throw new Error(`child LLM route "${provider}/${model}" is not allowed for this Session`)
+  const allowed = policy === undefined
+    ? provider === parentOptions.provider && model === parentOptions.model
+    : policy.routes.some(route => route.provider === provider && route.model === model)
+  if (allowed) return
+  throw new Error(`child LLM route "${provider}/${model}" is not allowed for this Session`
+    + (policy === undefined
+      ? '; without a recorded model-selection policy, explicit selection (including reasoning_effort) is limited to the parent route'
+      : ''))
 }
 
 /**
