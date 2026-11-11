@@ -10,6 +10,8 @@ export interface WorkspaceTrashEntry {
 export interface WorkspaceTrashResult {
   entry: WorkspaceTrashEntry
   ok: boolean
+  /** Recycle-bin id of a successful move, used to undo it. */
+  trashId?: string
   error?: unknown
 }
 
@@ -25,9 +27,9 @@ export async function trashWorkspaceEntries(
       if (index >= entries.length) return
       const entry = entries[index]!
       try {
-        await operations.change(entry.path, 'trash', '', signal)
+        const trashId = await operations.change(entry.path, 'trash', '', signal)
         if (signal.aborted) return
-        results[index] = { entry, ok: true }
+        results[index] = trashId === undefined ? { entry, ok: true } : { entry, ok: true, trashId }
       } catch (error) {
         if (signal.aborted) return
         results[index] = { entry, ok: false, error }

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 /** Workspace upload availability and its visible refusal share the existing menu. */
-import { act, cleanup, fireEvent, render, waitFor, within } from '@testing-library/react'
+import { cleanup, fireEvent, render, waitFor } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 import { makeTranslate } from '@deepseek-ai/dsh-client-test-runtime'
 import { WorkspaceActions } from '../src/client/WorkspaceActions.tsx'
@@ -16,13 +16,25 @@ it('allows uploads for an authorized default conversation workspace', async () =
   await expect(operations.binding(new AbortController().signal)).resolves.toEqual({ root: '/chats/private', uploadEnabled: true })
 })
 
+it('returns the recycle-bin id of a trash and restores it through the same entry route', async () => {
+  const fetch = vi.fn().mockResolvedValueOnce({ ok: true, json: async () => ({ action: 'trash', trash_id: 'a'.repeat(32) }) })
+    .mockResolvedValueOnce({ ok: true, json: async () => ({ action: 'restore' }) })
+  vi.stubGlobal('fetch', fetch)
+  const operations = createWorkspaceOperations(new URL('https://chat.example/chat/'), 'failed')
+  const signal = new AbortController().signal
+  await expect(operations.change('/work/a.md', 'trash', '', signal)).resolves.toBe('a'.repeat(32))
+  await operations.restore('/work/a.md', 'a'.repeat(32), signal)
+  expect(JSON.parse(fetch.mock.calls[1][1].body)).toEqual({ path: '/work/a.md', action: 'restore', trash_id: 'a'.repeat(32) })
+  expect(String(fetch.mock.calls[1][0])).toBe('https://chat.example/chat/_wangh/workspace/entry')
+})
+
 it.each([
   [{ root: '/work', uploadEnabled: false }, zh['file.uploadUnavailable']],
   [{ root: '/other', uploadEnabled: true }, zh['file.workspaceChanged']],
 ] as const)('explains why upload menu items cannot be used', async (binding, reason) => {
-  const operations: WorkspaceOperations = { binding: async () => binding, mkdir: vi.fn(), change: vi.fn(), upload: vi.fn(),
-    download: () => '', compare: vi.fn() }
-  const view = render(<WorkspaceActions root="/work" operations={operations} scope="s" selected={undefined} onDismiss={vi.fn()}
+  const operations: WorkspaceOperations = { binding: async () => binding, mkdir: vi.fn(), change: vi.fn(), restore: vi.fn(),
+    upload: vi.fn(), download: () => '', compare: vi.fn() }
+  const view = render(<WorkspaceActions root="/work" operations={operations} scope="s" selected={undefined} onDismiss={vi.fn()} onTrash={vi.fn()}
     onDropReady={vi.fn()} refresh={vi.fn()} t={makeTranslate(zh)} />)
   await waitFor(() => { expect(view.queryByText(zh['file.checkingWorkspace'])).toBeNull() })
   fireEvent.click(view.getByRole('button', { name: zh['file.uploadAttachments'] }))
@@ -32,11 +44,11 @@ it.each([
 })
 
 it('keeps the synthetic shared conversation root immutable while allowing operations inside it', async () => {
-  const operations: WorkspaceOperations = { binding: async () => ({ root: '/work', uploadEnabled: true }), mkdir: vi.fn(), change: vi.fn(), upload: vi.fn(),
+  const operations: WorkspaceOperations = { binding: async () => ({ root: '/work', uploadEnabled: true }), mkdir: vi.fn(), change: vi.fn(), restore: vi.fn(), upload: vi.fn(),
     download: () => '', compare: vi.fn() }
   const selected = { path: '/work/.folder-files/.conversation-files/hash-id', name: 'Previous conversation', directory: true, shared: true,
     rect: { left: 0, top: 0, right: 30, bottom: 20, width: 30, height: 20 } }
-  const view = render(<WorkspaceActions root="/work" operations={operations} scope="s" selected={selected} onDismiss={vi.fn()}
+  const view = render(<WorkspaceActions root="/work" operations={operations} scope="s" selected={selected} onDismiss={vi.fn()} onTrash={vi.fn()}
     onDropReady={vi.fn()} refresh={vi.fn()} t={makeTranslate(zh)} />)
   await waitFor(() => { expect((view.getByRole('menuitem', { name: zh['file.upload'] }) as HTMLButtonElement).disabled).toBe(false) })
   expect(view.queryByRole('menuitem', { name: zh['file.rename'] })).toBeNull()
@@ -49,10 +61,10 @@ it('keeps the synthetic shared conversation root immutable while allowing operat
 
 it('uses shared child virtual paths for rename and displays their listed names', async () => {
   const path = '/work/.folder-files/.conversation-files/hash-id/report.txt'
-  const operations: WorkspaceOperations = { binding: async () => ({ root: '/work', uploadEnabled: true }), mkdir: vi.fn(), change: vi.fn(), upload: vi.fn(),
+  const operations: WorkspaceOperations = { binding: async () => ({ root: '/work', uploadEnabled: true }), mkdir: vi.fn(), change: vi.fn(), restore: vi.fn(), upload: vi.fn(),
     download: () => '', compare: vi.fn() }
   const selected = { path, name: 'report.txt', directory: false, rect: { left: 0, top: 0, right: 30, bottom: 20, width: 30, height: 20 } }
-  const view = render(<WorkspaceActions root="/work" operations={operations} scope="s" selected={selected} onDismiss={vi.fn()}
+  const view = render(<WorkspaceActions root="/work" operations={operations} scope="s" selected={selected} onDismiss={vi.fn()} onTrash={vi.fn()}
     onDropReady={vi.fn()} refresh={vi.fn()} t={makeTranslate(zh)} />)
   fireEvent.click(view.getByRole('menuitem', { name: zh['file.rename'] }))
   expect((view.getByRole('textbox', { name: zh['file.name'] }) as HTMLInputElement).value).toBe('report.txt')
@@ -62,19 +74,17 @@ it('uses shared child virtual paths for rename and displays their listed names',
   expect(view.container.textContent).not.toContain('hash-id')
 })
 
-it('uses the shared trash confirmation and keeps a failed operation available to retry', async () => {
-  const change = vi.fn().mockRejectedValue(new Error('File is busy'))
+it('hands a menu trash to the owner without a confirmation dialog', () => {
+  const change = vi.fn()
+  const onTrash = vi.fn()
   const operations: WorkspaceOperations = { binding: async () => ({ root: '/work', uploadEnabled: true }),
-    mkdir: vi.fn(), change, upload: vi.fn(), download: () => '', compare: vi.fn() }
+    mkdir: vi.fn(), change, restore: vi.fn(), upload: vi.fn(), download: () => '', compare: vi.fn() }
   const selected = { path: '/work/report.md', name: 'report.md', directory: false,
     rect: { left: 0, top: 0, right: 30, bottom: 20, width: 30, height: 20 } }
   const view = render(<WorkspaceActions root="/work" operations={operations} scope="s" selected={selected}
-    onDismiss={vi.fn()} onDropReady={vi.fn()} refresh={vi.fn()} t={makeTranslate(zh)} />)
+    onDismiss={vi.fn()} onTrash={onTrash} onDropReady={vi.fn()} refresh={vi.fn()} t={makeTranslate(zh)} />)
   fireEvent.click(view.getByRole('menuitem', { name: zh['file.trash'] }))
-  const dialog = within(view.getByRole('dialog', { name: zh['file.trash'] }))
-  expect(dialog.getByText(zh['file.trashConfirm'].replace('{name}', 'report.md'))).toBeTruthy()
-  await act(async () => { fireEvent.click(dialog.getByRole('button', { name: zh['file.confirm'] })) })
-  expect(change).toHaveBeenCalledWith('/work/report.md', 'trash', 'report.md', expect.any(AbortSignal))
-  expect(dialog.getByRole('alert').textContent).toBe('File is busy')
-  expect((dialog.getByRole('button', { name: zh['file.confirm'] }) as HTMLButtonElement).disabled).toBe(false)
+  expect(onTrash).toHaveBeenCalledWith(selected)
+  expect(view.queryByRole('dialog')).toBeNull()
+  expect(change).not.toHaveBeenCalled()
 })

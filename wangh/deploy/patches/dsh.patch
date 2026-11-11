@@ -74814,7 +74814,7 @@ index 0000000000..2093f80053
 +  expect(h.head).not.toHaveBeenCalled()
 +})
 diff --git a/packages/client/ui-sidebar-files/README.i18n.yaml b/packages/client/ui-sidebar-files/README.i18n.yaml
-index d420350ecc..35b991539a 100644
+index d420350ecc..9f7e88a49d 100644
 --- a/packages/client/ui-sidebar-files/README.i18n.yaml
 +++ b/packages/client/ui-sidebar-files/README.i18n.yaml
 @@ -15,17 +15,17 @@
@@ -74831,8 +74831,8 @@ index d420350ecc..35b991539a 100644
  /deepseek-ai-dsh-client-ui-sidebar-files/the-tree:
 -  en: c6d5d2d068bdec7b
 -  zh: dd41bcfa3e9080ad
-+  en: a8da55421068d35d
-+  zh: 13563a477823c28e
++  en: 166361a6c18ab77d
++  zh: 9d56ea039588d217
  /deepseek-ai-dsh-client-ui-sidebar-files/reusable-tree-factory:
 -  en: 0a3e9645426b4203
 -  zh: 0478669e4157f15c
@@ -74854,7 +74854,7 @@ index d420350ecc..35b991539a 100644
 +  en: 48072de1a86780a6
    zh: c4f7883934307c3c
 diff --git a/packages/client/ui-sidebar-files/README.md b/packages/client/ui-sidebar-files/README.md
-index 7443828930..ab95e6245c 100644
+index 7443828930..4c11465a31 100644
 --- a/packages/client/ui-sidebar-files/README.md
 +++ b/packages/client/ui-sidebar-files/README.md
 @@ -29,11 +29,8 @@ Browse a Session's workspace tree beside the files you preview. Each pane, docke
@@ -74882,7 +74882,7 @@ index 7443828930..ab95e6245c 100644
 +
 +File rows show a compact date beside the filename, using the recorded upload time when available and the filesystem modification time otherwise. Hovering the date reveals the full localized record; missing times stay hidden. Both values travel with the existing directory listing. The filename remains the row's accessible name; the full time is its description.
 +
-+File selection uses the shared Checkbox and compact Button controls. Desktop row controls appear on hover or visible keyboard focus; an active selection also keeps checkboxes visible. Mouse clicks and automatic menu focus restoration do not pin them open after the pointer leaves. Touch controls remain visible. A single fixed bar below the scrolling tree provides select-all, partial selection, count, trash and clear actions. Ordinary clicks still open files or toggle folders; Ctrl/Cmd toggles and Shift selects visible ranges. Single-file and batch trash share one confirmation dialog. A batch confirms its captured targets once, excludes immutable shared entries, removes selected descendants with their parent and retains failures for retry.
++File selection uses the shared Checkbox and compact Button controls. Desktop row controls appear on hover or visible keyboard focus; an active selection also keeps checkboxes visible. Mouse clicks and automatic menu focus restoration do not pin them open after the pointer leaves. Touch controls remain visible. A single fixed bar below the scrolling tree provides select-all, partial selection, count, trash and clear actions. Ordinary clicks still open files or toggle folders; Ctrl/Cmd toggles and Shift selects visible ranges. Moving to trash is recoverable, so the row menu, the selection bar and the Delete or Backspace key act at once without a confirmation. A text field keeps its own Delete and Backspace. A batch acts on its captured targets once, excludes immutable shared entries, removes selected descendants with their parent and retains failures for retry. A toast reports the count and offers Undo, which restores each moved entry to its original path through the same entry route; permanent deletion stays in the project storage trash.
 +
 +The header's file-changes action toggles between the tree and its history and comparison view. History, Compare files, and the right-aligned Back button share one row; returning restores the existing tree and scroll position. Records group equivalent absolute and relative paths, emphasize the filename, and use the host-confirmed current folder name and loaded directory titles in rows and diff headers. Unknown sources use a localized fallback without private storage prefixes or identifiers. Display labels never replace file addresses; Open current file uses the native preview and editor route.
 +
@@ -74940,7 +74940,7 @@ index 7443828930..ab95e6245c 100644
 +
 +Embedded WanglabAI file operations keep the conversation URL captured for the tab lifetime. The file tree reuses the native renderer; uploads retain the existing two-transfer queue and byte progress, cancellation and failed-file retry. File and folder management use account-scoped BFF routes. Source edits are available only after the complete text has loaded and save to the original file through the Executor.
 diff --git a/packages/client/ui-sidebar-files/README.zh.md b/packages/client/ui-sidebar-files/README.zh.md
-index 69e40033ca..2041499537 100644
+index 69e40033ca..e4a5395402 100644
 --- a/packages/client/ui-sidebar-files/README.zh.md
 +++ b/packages/client/ui-sidebar-files/README.zh.md
 @@ -29,11 +29,8 @@ kind: "package-reference"
@@ -74968,7 +74968,7 @@ index 69e40033ca..2041499537 100644
 +
 +文件行在文件名旁显示简短日期，优先使用上传记录时间，否则使用文件系统修改时间；悬浮日期可查看跟随界面语言的完整记录，没有时间数据时不展示。两种时间均随现有目录列表返回。文件名仍作为行的无障碍名称，完整时间作为其描述。
 +
-+文件选择复用共享 Checkbox 和紧凑 Button。桌面行控件在悬停或可见键盘聚焦时显示；已有选择也会保持选择框可见。鼠标点击和菜单自动恢复焦点不会让控件在指针移开后继续显示。触摸设备保持控件可见。滚动树下方固定一条操作栏，提供全选、半选状态、数量、回收站和取消选择。普通点击仍打开文件或展开文件夹；Ctrl/Cmd 切换选择，Shift 选择可见范围。单文件与批量移入回收站共用确认弹窗。批量操作仅确认并处理捕获的目标，排除不可修改的共享条目，随选中父目录一起移除其子项，并保留失败项供重试。
++文件选择复用共享 Checkbox 和紧凑 Button。桌面行控件在悬停或可见键盘聚焦时显示；已有选择也会保持选择框可见。鼠标点击和菜单自动恢复焦点不会让控件在指针移开后继续显示。触摸设备保持控件可见。滚动树下方固定一条操作栏，提供全选、半选状态、数量、回收站和取消选择。普通点击仍打开文件或展开文件夹；Ctrl/Cmd 切换选择，Shift 选择可见范围。移入回收站可以恢复，因此行菜单、操作栏以及 Delete 或 Backspace 键直接执行，不再确认。文本输入框中的 Delete 和 Backspace 保持原有作用。批量操作只处理一次捕获的目标，排除不可修改的共享条目，随选中父目录一起移除其子项，并保留失败项供重试。提示条显示数量并提供“撤销”，通过同一个条目路由把每个条目恢复到原路径；永久删除仍在项目存储的回收站中进行。
 +
 +标题栏的文件改动入口切换目录树与历史记录和文件比较视图。改动记录、比较文件和最右侧的返回按钮位于同一行；返回时恢复原有目录树和滚动位置。记录合并等价的绝对与相对路径，突出文件名，并在列表和差异标题中使用 host 已确认的当前文件夹名称及已加载的目录标题。未知来源使用本地化回退名称，不显示私有存储前缀或标识。显示标签不替换文件地址；打开当前文件沿用原生预览和编辑路径。
 +
@@ -75808,10 +75808,10 @@ index c250c5d4ae..9b27f3c1f9 100644
 +  .selectionAction { width: 36px; height: 36px; }
 +}
 diff --git a/packages/client/ui-sidebar-files/src/client/FilesBody.tsx b/packages/client/ui-sidebar-files/src/client/FilesBody.tsx
-index b1361cf415..0c2bda1c95 100644
+index b1361cf415..23344d0bb6 100644
 --- a/packages/client/ui-sidebar-files/src/client/FilesBody.tsx
 +++ b/packages/client/ui-sidebar-files/src/client/FilesBody.tsx
-@@ -1,60 +1,273 @@
+@@ -1,60 +1,272 @@
  /**
 - * The `files` page: a file browser with no file chosen yet.
 + * The file tree's body: the session's workspace root, listed one level at a time.
@@ -75862,7 +75862,6 @@ index b1361cf415..0c2bda1c95 100644
 +import type { EntrySelection } from './WorkspaceActions.tsx'
 +import { trashWorkspaceEntries } from './workspace-batch.ts'
 +import type { WorkspaceTrashEntry } from './workspace-batch.ts'
-+import { TrashConfirmation } from './TrashConfirmation.tsx'
  import css from './FilesBody.module.css'
  
 -/** The page's composed props: the tab it draws, its directory-actions seat, the pane records and the tree's face, and copy. */
@@ -76069,8 +76068,8 @@ index b1361cf415..0c2bda1c95 100644
 +  const [referenceError, setReferenceError] = useState<string>()
 +  const [selectedEntry, setSelectedEntry] = useState<EntrySelection>()
 +  const [selectedEntries, setSelectedEntries] = useState<Map<string, SelectableEntry>>(() => new Map())
-+  const [confirmTrash, setConfirmTrash] = useState<WorkspaceTrashEntry[]>()
 +  const [trashing, setTrashing] = useState(false)
++  const [undoToast, setUndoToast] = useState<{ sequence: number; count: number; restore: { path: string; trashId: string }[] }>()
 +  const [batchError, setBatchError] = useState<string>()
 +  const selectionAnchor = useRef<string | undefined>(undefined)
 +  const batchAbort = useRef<AbortController | undefined>(undefined)
@@ -76100,7 +76099,7 @@ index b1361cf415..0c2bda1c95 100644
 +    batchAbort.current?.abort()
 +    batchAbort.current = undefined
 +    selectionAnchor.current = undefined
-+    setSelectedEntries(new Map()); setConfirmTrash(undefined); setTrashing(false); setBatchError(undefined)
++    setSelectedEntries(new Map()); setUndoToast(undefined); setTrashing(false); setBatchError(undefined)
 +    setSelectedEntry(undefined); setChangesOpen(false)
 +  }, [tab.id, sessionId, scope, state?.root])
 +  useEffect(() => () => { batchAbort.current?.abort() }, [])
@@ -76120,7 +76119,7 @@ index b1361cf415..0c2bda1c95 100644
  
    if (cwd === undefined) {
      return (
-@@ -63,19 +276,111 @@ export function FilesBody(props: FilesBodyProps): ReactNode {
+@@ -63,19 +275,133 @@ export function FilesBody(props: FilesBodyProps): ReactNode {
        </div>
      )
    }
@@ -76194,16 +76193,19 @@ index b1361cf415..0c2bda1c95 100644
 +    selectionAnchor.current = undefined
 +    setSelectedEntries(current => new Map([...current].filter(([path]) => !inserted.has(path))))
 +  }
-+  const trashSelected = async (): Promise<void> => {
-+    const armed = confirmTrash
-+    if (!management || !armed?.length || batchAbort.current !== undefined) return
++  // Moving to trash is recoverable, so it runs at once and offers undo instead of a confirmation.
++  const trash = async (armed: readonly WorkspaceTrashEntry[]): Promise<void> => {
++    if (!management || armed.length === 0 || batchAbort.current !== undefined) return
 +    const controller = new AbortController()
 +    batchAbort.current = controller
-+    setTrashing(true); setBatchError(undefined)
++    setTrashing(true); setBatchError(undefined); setUndoToast(undefined)
 +    const results = await trashWorkspaceEntries(armed, management, controller.signal, 3)
 +    if (controller.signal.aborted) return
 +    batchAbort.current = undefined
-+    setTrashing(false); setConfirmTrash(undefined)
++    setTrashing(false)
++    const restore = results.flatMap(result => result.ok && result.trashId !== undefined
++      ? [{ path: result.entry.path, trashId: result.trashId }] : [])
++    if (restore.length > 0) setUndoToast(previous => ({ sequence: (previous?.sequence ?? 0) + 1, count: restore.length, restore }))
 +    const failed = results.filter(result => !result.ok)
 +    const removed = new Set(results.filter(result => result.ok).map(result => result.entry.path))
 +    setSelectedEntries(current => new Map([...current].filter(([path]) => !removed.has(path)
@@ -76214,10 +76216,29 @@ index b1361cf415..0c2bda1c95 100644
 +      message: failed[0]?.error instanceof Error ? failed[0].error.message : t('file.failed'),
 +    }))
 +  }
++  const undoTrash = async (restore: readonly { path: string; trashId: string }[]): Promise<void> => {
++    if (!management) return
++    setUndoToast(undefined)
++    const controller = new AbortController()
++    const failed = (await Promise.allSettled(restore.map(({ path, trashId }) => management.restore(path, trashId, controller.signal))))
++      .filter(result => result.status === 'rejected')
++    reload()
++    if (failed.length > 0) setBatchError(t('file.undoTrashFailed', {
++      failed: failed.length, total: restore.length,
++      message: failed[0]?.reason instanceof Error ? failed[0].reason.message : t('file.failed'),
++    }))
++  }
    return (
 -    <div className={css.page} data-files-page>
 +    <div className={css.root} data-files-state="tree" data-files-root={state.root}
 +      data-files-selecting={selectedEntries.size > 0 || undefined}
++      onKeyDown={(event) => {
++        // Delete (and Backspace on macOS) acts on the checked rows, never on text being edited.
++        if ((event.key !== 'Delete' && event.key !== 'Backspace') || batchSelection.length === 0 || trashing
++          || event.target instanceof HTMLInputElement && event.target.type !== 'checkbox' || event.target instanceof HTMLTextAreaElement) return
++        event.preventDefault()
++        void trash(batchSelection)
++      }}
 +      onDragOver={(event) => { if (event.dataTransfer.types.includes('Files')) { event.preventDefault(); event.stopPropagation() } }}
 +      onDrop={(event) => { if (event.dataTransfer.types.includes('Files')) { event.preventDefault(); event.stopPropagation(); acceptDrop.current?.(event.dataTransfer) } }}>
        <div className={css.header}>
@@ -76241,7 +76262,7 @@ index b1361cf415..0c2bda1c95 100644
            </button>
          </span>
          <Tooltip label={t('reload')} shortcutKeys={tab.refreshShortcut?.keys} side="bottom" delayMs={500}>
-@@ -85,14 +390,83 @@ export function FilesBody(props: FilesBodyProps): ReactNode {
+@@ -85,14 +411,86 @@ export function FilesBody(props: FilesBodyProps): ReactNode {
              aria-label={t('reload')}
              aria-keyshortcuts={tab.refreshShortcut?.aria}
              data-files-reload
@@ -76259,13 +76280,19 @@ index b1361cf415..0c2bda1c95 100644
 +          aria-label={t('file.changes')} aria-pressed={changesOpen} onClick={() => { setChangesOpen(value => !value) }}><IconDiffOutlineRegular /></button></Tooltip>}
 +        {management !== undefined && <WorkspaceActions root={state.root} operations={management}
 +          scope={`${sessionId}:${tab.id}:${state.root}:${scope ?? ''}`}
-+          onDropReady={bindDrop} selected={selectedEntry} onDismiss={() => { setSelectedEntry(undefined) }} refresh={reload} t={t} />}
++          onDropReady={bindDrop} selected={selectedEntry} onDismiss={() => { setSelectedEntry(undefined) }}
++          onTrash={(entry) => { void trash([{ path: entry.path, name: entry.name ?? entry.path.split('/').at(-1) ?? '', directory: entry.directory }]) }}
++          refresh={reload} t={t} />}
 +        {renderSlot('sidebar.right.tab.files.actions', {
 +          absolutePath: state.root,
 +        })}
 +      </div>
 +      {failureToast !== undefined && <Toast key={failureToast.sequence} text={failureToast.text}
 +        onDone={() => { setFailureToast(undefined) }} />}
++      {undoToast !== undefined && <Toast key={`undo-${String(undoToast.sequence)}`} tone="success" holdMs={6000}
++        text={t('file.trashed', { count: undoToast.count })}
++        actions={[{ label: t('file.undo'), prefix: ' · ', onClick: () => { void undoTrash(undoToast.restore) } }]}
++        onDone={() => { setUndoToast(undefined) }} />}
 +      {referenceError !== undefined && <p className={css.note} role="alert">{referenceError}</p>}
 +      <div className={css.sortBar} hidden={changesOpen} role="toolbar" aria-label={t('file.sort')}>
 +        {(['name', 'time'] as const).map(key => <Tooltip key={key}
@@ -76308,7 +76335,7 @@ index b1361cf415..0c2bda1c95 100644
 +            <Tooltip label={t('file.trashSelected')} side="top" portal>
 +              <Button variant="ghost" size="sm" className={css.selectionAction} icon={<IconTrashOutlineRegular />}
 +                aria-label={t('file.trashSelected')} disabled={trashing}
-+                onClick={() => { setConfirmTrash([...batchSelection]) }} />
++                onClick={() => { void trash(batchSelection) }} />
 +            </Tooltip>
 +            <Tooltip label={t('file.clearSelection')} side="top" portal>
 +              <Button variant="ghost" size="sm" className={css.selectionAction} icon={<IconCloseOutlineRegular />}
@@ -76318,9 +76345,6 @@ index b1361cf415..0c2bda1c95 100644
 +          </div>
 +        </>}
 +      </div>}
-+      <TrashConfirmation open={confirmTrash !== undefined} busy={trashing}
-+        description={t('file.trashSelectedConfirm', { count: confirmTrash?.length ?? 0 })}
-+        onClose={() => { setConfirmTrash(undefined) }} onConfirm={() => { void trashSelected() }} t={t} />
 +      {changesOpen && tab.visible && management !== undefined && <FileChangesMenu
 +        useFileChanges={useFileChanges} compareFiles={management.compare} state={state}
 +        embedded={workspaceLabels.embedded} workspace={workspaceLabel?.root === state.root ? workspaceLabel : undefined}
@@ -76393,37 +76417,6 @@ index f02456b8ce..d54a9b8b19 100644
        {tab.title}
      </>
    )
-diff --git a/packages/client/ui-sidebar-files/src/client/TrashConfirmation.tsx b/packages/client/ui-sidebar-files/src/client/TrashConfirmation.tsx
-new file mode 100644
-index 0000000000..2ac590a18a
---- /dev/null
-+++ b/packages/client/ui-sidebar-files/src/client/TrashConfirmation.tsx
-@@ -0,0 +1,25 @@
-+import type { ReactNode } from 'react'
-+import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
-+import { Button, Modal, StateDot } from '@deepseek-ai/dsh-client-ui-primitives'
-+
-+/**
-+ * Shared confirmation for the file menu and the selected file batch.
-+ * @param props - localized target description and the existing operation's busy/confirm/close callbacks.
-+ * @returns the shared Modal with the file manager's existing confirmation actions.
-+ */
-+export function TrashConfirmation({ open, busy, description, onClose, onConfirm, children, t }: {
-+  open: boolean
-+  busy: boolean
-+  description: string
-+  onClose: () => void
-+  onConfirm: () => void
-+  children?: ReactNode
-+  t: TranslateNS<'sidebarFiles'>
-+}): ReactNode {
-+  return <Modal open={open} title={t('file.trash')} description={description} closeLabel={t('file.cancel')}
-+    onClose={() => { if (!busy) onClose() }} footer={<>
-+      <Button variant="outline" disabled={busy} onClick={onClose}>{t('file.cancel')}</Button>
-+      <Button variant="primary" disabled={busy} icon={busy ? <StateDot state="ongoing" /> : undefined}
-+        onClick={onConfirm}>{busy ? t('file.movingToTrash') : t('file.confirm')}</Button>
-+    </>}>{children}</Modal>
-+}
 diff --git a/packages/client/ui-sidebar-files/src/client/UploadProgressList.module.css b/packages/client/ui-sidebar-files/src/client/UploadProgressList.module.css
 new file mode 100644
 index 0000000000..fad8e83abb
@@ -76620,10 +76613,10 @@ index 0000000000..51b2462720
 +.error { color: var(--dsw-alias-state-error-primary); font-size: 12px; }
 diff --git a/packages/client/ui-sidebar-files/src/client/WorkspaceActions.tsx b/packages/client/ui-sidebar-files/src/client/WorkspaceActions.tsx
 new file mode 100644
-index 0000000000..cab414d23c
+index 0000000000..4ca030f86c
 --- /dev/null
 +++ b/packages/client/ui-sidebar-files/src/client/WorkspaceActions.tsx
-@@ -0,0 +1,134 @@
+@@ -0,0 +1,135 @@
 +/** Existing upload queue, shared menus and dialogs around the native file tree. */
 +import { useEffect, useRef, useState } from 'react'
 +import type { ReactNode } from 'react'
@@ -76635,7 +76628,6 @@ index 0000000000..cab414d23c
 +import type { WorkspaceOperations } from './workspace-ops.ts'
 +import { useUploadQueue } from './useUploadQueue.ts'
 +import { UploadProgressList } from './UploadProgressList.tsx'
-+import { TrashConfirmation } from './TrashConfirmation.tsx'
 +import css from './WorkspaceActions.module.css'
 +
 +/** One file-tree gesture, carrying its path and menu anchor. */
@@ -76647,16 +76639,22 @@ index 0000000000..cab414d23c
 +  rect: { left: number; top: number; right: number; bottom: number; width: number; height: number }
 +}
 +
-+/** File management for one tab; a remount or scope change cancels every transfer. */
-+export function WorkspaceActions({ root, operations, scope, selected, onDismiss, refresh, t, onDropReady }: {
-+  root: string; operations: WorkspaceOperations; scope: string; selected: EntrySelection | undefined;
-+  onDropReady: (accept: ((transfer: DataTransfer) => void) | undefined) => void;
-+  onDismiss: () => void; refresh: () => void; t: TranslateNS<'sidebarFiles'>
++/** File management for one tab; a remount or scope change cancels every transfer. Trash is the owner's undoable batch. */
++export function WorkspaceActions({ root, operations, scope, selected, onDismiss, onTrash, refresh, t, onDropReady }: {
++  root: string
++  operations: WorkspaceOperations
++  scope: string
++  selected: EntrySelection | undefined
++  onDropReady: (accept: ((transfer: DataTransfer) => void) | undefined) => void
++  onDismiss: () => void
++  onTrash: (entry: EntrySelection) => void
++  refresh: () => void
++  t: TranslateNS<'sidebarFiles'>
 +}): ReactNode {
 +  const lifetime = useRef<AbortController | null>(null)
 +  const [binding, setBinding] = useState<{ root: string; uploadEnabled: boolean; availableBytes?: number }>()
 +  const [open, setOpen] = useState(false)
-+  const [edit, setEdit] = useState<{ path: string; action: 'mkdir' | 'rename' | 'trash'; name: string }>()
++  const [edit, setEdit] = useState<{ path: string; action: 'mkdir' | 'rename'; name: string }>()
 +  const [busy, setBusy] = useState(false)
 +  const [error, setError] = useState<string>()
 +  const input = useRef<HTMLInputElement>(null), folder = useRef<HTMLInputElement>(null)
@@ -76665,8 +76663,8 @@ index 0000000000..cab414d23c
 +  useEffect(() => {
 +    const controller = new AbortController(); lifetime.current = controller
 +    setBinding(undefined); setOpen(false); setEdit(undefined); setError(undefined); setBusy(false)
-+    void operations.binding(controller.signal).then(value => { if (!controller.signal.aborted) setBinding(value) },
-+      error => { if (!controller.signal.aborted) setError(error instanceof Error ? error.message : t('file.failed')) })
++    void operations.binding(controller.signal).then((value) => { if (!controller.signal.aborted) setBinding(value) },
++      (error) => { if (!controller.signal.aborted) setError(error instanceof Error ? error.message : t('file.failed')) })
 +    return () => { controller.abort() }
 +  }, [operations, scope, root, t])
 +  const canUpload = binding?.root === root && binding.uploadEnabled
@@ -76687,11 +76685,11 @@ index 0000000000..cab414d23c
 +  useEffect(() => {
 +    const controller = lifetime.current
 +    if (!canUpload || controller === null) { onDropReady(undefined); return }
-+    onDropReady(transfer => {
++    onDropReady((transfer) => {
 +      destination.current = root
-+      void uploadItemsFromDrop(transfer, { signal: controller.signal }).then(items => {
++      void uploadItemsFromDrop(transfer, { signal: controller.signal }).then((items) => {
 +        if (!controller.signal.aborted) upload(items)
-+      }, reason => {
++      }, (reason) => {
 +        if (!controller.signal.aborted) setError(reason instanceof Error ? reason.message : t('file.failed'))
 +      })
 +    })
@@ -76700,8 +76698,8 @@ index 0000000000..cab414d23c
 +  const save = async (): Promise<void> => {
 +    const controller = lifetime.current, task = edit
 +    if (!task || !controller || controller.signal.aborted || busy) return
-+    if (task.action !== 'trash' && (!task.name.trim() || task.name.split(/[\\/]/).some(part => !part || part === '.' || part === '..')
-+      || task.action === 'rename' && /[\\/]/.test(task.name))) { setError(t('file.invalidName')); return }
++    if (!task.name.trim() || task.name.split(/[\\/]/).some(part => !part || part === '.' || part === '..')
++      || task.action === 'rename' && /[\\/]/.test(task.name)) { setError(t('file.invalidName')); return }
 +    setBusy(true); setError(undefined)
 +    try {
 +      if (task.action === 'mkdir') await operations.mkdir(task.path, task.name.trim(), controller.signal)
@@ -76729,31 +76727,27 @@ index 0000000000..cab414d23c
 +          { id: 'trash', label: t('file.trash'), icon: <IconTrashOutlineRegular /> },
 +        ]),
 +        ...(binding?.availableBytes === undefined ? [] : [{ id: 'quota', label: t('file.remaining', { size: fileSizeText(binding.availableBytes) }), disabled: true }]),
-+      ]} onSelect={id => {
++      ]} onSelect={(id) => {
 +        if (id === 'files' || id === 'folder') { destination.current = menuPath; if (canUpload) (id === 'files' ? input : folder).current?.click() }
 +        else if (id === 'download') { const anchor = document.createElement('a'); anchor.href = operations.download(menuPath); anchor.download = selected?.name ?? menuPath.split('/').at(-1) ?? ''; anchor.click() }
-+        else if (id === 'mkdir' || id === 'rename' || id === 'trash') { setError(undefined); setEdit({ path: menuPath, action: id, name: id === 'mkdir' ? '' : selected?.name ?? menuPath.split('/').at(-1) ?? '' }) }
++        else if (id === 'trash') { if (selected !== undefined) onTrash(selected) }
++        else if (id === 'mkdir' || id === 'rename') { setError(undefined); setEdit({ path: menuPath, action: id, name: id === 'mkdir' ? '' : selected?.name ?? menuPath.split('/').at(-1) ?? '' }) }
 +        close()
 +      }} />
-+    <input hidden ref={input} type="file" multiple onChange={event => { upload(uploadItemsFromFiles(event.currentTarget.files ?? [])); event.currentTarget.value = '' }} />
-+    <input hidden ref={folder} type="file" multiple {...{ webkitdirectory: '' }} onChange={event => { upload(uploadItemsFromFiles(event.currentTarget.files ?? [])); event.currentTarget.value = '' }} />
++    <input hidden ref={input} type="file" multiple onChange={(event) => { upload(uploadItemsFromFiles(event.currentTarget.files ?? [])); event.currentTarget.value = '' }} />
++    <input hidden ref={folder} type="file" multiple {...{ webkitdirectory: '' }} onChange={(event) => { upload(uploadItemsFromFiles(event.currentTarget.files ?? [])); event.currentTarget.value = '' }} />
 +    <div className={css.uploads}>
 +      <UploadProgressList rows={queue.rows} retry={queue.retry} remove={queue.remove} t={t} />
 +    </div>
 +    {error !== undefined && edit === undefined && <span className={css.error} role="alert">{error}</span>}
-+    <TrashConfirmation open={edit?.action === 'trash'} busy={busy}
-+      description={t('file.trashConfirm', { name: edit?.name ?? '' })}
-+      onClose={() => { setEdit(undefined) }} onConfirm={() => { void save() }} t={t}>
-+      {error !== undefined && <p className={css.error} role="alert">{error}</p>}
-+    </TrashConfirmation>
-+    <Modal open={edit !== undefined && edit.action !== 'trash'} title={t(edit?.action === 'mkdir' ? 'file.newFolder' : 'file.rename')}
++    <Modal open={edit !== undefined} title={t(edit?.action === 'mkdir' ? 'file.newFolder' : 'file.rename')}
 +      closeLabel={t('file.cancel')} onClose={() => { if (!busy) setEdit(undefined) }} footer={<>
 +        <Button variant="outline" disabled={busy} onClick={() => { setEdit(undefined) }}>{t('file.cancel')}</Button>
 +        <Button variant="primary" disabled={busy} onClick={() => { void save() }}>{t('file.confirm')}</Button>
 +      </>}>
 +      <Input data-modal-autofocus aria-label={t('file.name')} value={edit?.name ?? ''} disabled={busy}
-+          onChange={event => { if (edit) setEdit({ ...edit, name: event.currentTarget.value }) }}
-+          onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); void save() } }} />
++        onChange={(event) => { if (edit) setEdit({ ...edit, name: event.currentTarget.value }) }}
++        onKeyDown={(event) => { if (event.key === 'Enter') { event.preventDefault(); void save() } }} />
 +      {error !== undefined && <p className={css.error} role="alert">{error}</p>}
 +    </Modal>
 +  </>
@@ -77537,7 +77531,7 @@ index 050f59caae..5f3f3d413b 100644
    )), 'ui-sidebar-files: files tab title')
  }
 diff --git a/packages/client/ui-sidebar-files/src/client/locales.ts b/packages/client/ui-sidebar-files/src/client/locales.ts
-index 065d408e65..e8aae063a2 100644
+index 065d408e65..bbb39c1ed3 100644
 --- a/packages/client/ui-sidebar-files/src/client/locales.ts
 +++ b/packages/client/ui-sidebar-files/src/client/locales.ts
 @@ -20,7 +20,86 @@ declare module '@deepseek-ai/dsh-client-ui-slots' {
@@ -77598,15 +77592,15 @@ index 065d408e65..e8aae063a2 100644
 +  'file.sortAscending': '升序排列',
 +  'file.sortDescending': '降序排列',
 +  'file.invalidName': '请输入有效的相对路径',
-+  'file.trashConfirm': '将 {name} 移入回收站？',
 +  'file.select': '选择',
 +  'file.selection': '文件选择',
 +  'file.selectAll': '全选',
 +  'file.clearSelection': '取消选择',
 +  'file.selectedCount': '已选择 {count} 项',
 +  'file.trashSelected': '移入回收站',
-+  'file.trashSelectedConfirm': '将选中的 {count} 项移入回收站？',
-+  'file.movingToTrash': '正在移入回收站…',
++  'file.trashed': '已将 {count} 项移入回收站',
++  'file.undo': '撤销',
++  'file.undoTrashFailed': '{total} 项中有 {failed} 项未能恢复：{message}',
 +  'file.batchTrashFailed': '{total} 项中有 {failed} 项未能移入回收站：{message}',
 +  'file.remaining': '剩余容量：{size}',
 +  'file.workspaceTooLarge': '单个文件不能超过 512 MB',
@@ -77685,15 +77679,15 @@ index 065d408e65..e8aae063a2 100644
 +  'file.sortAscending': 'Sort ascending',
 +  'file.sortDescending': 'Sort descending',
 +  'file.invalidName': 'Enter a valid relative path',
-+  'file.trashConfirm': 'Move {name} to trash?',
 +  'file.select': 'Select',
 +  'file.selection': 'File selection',
 +  'file.selectAll': 'Select all',
 +  'file.clearSelection': 'Clear selection',
 +  'file.selectedCount': '{count} selected',
 +  'file.trashSelected': 'Move to trash',
-+  'file.trashSelectedConfirm': 'Move the {count} selected items to trash?',
-+  'file.movingToTrash': 'Moving to trash…',
++  'file.trashed': 'Moved {count} to trash',
++  'file.undo': 'Undo',
++  'file.undoTrashFailed': '{failed} of {total} items could not be restored: {message}',
 +  'file.batchTrashFailed': '{failed} of {total} items could not be moved to trash: {message}',
 +  'file.remaining': 'Available storage: {size}',
 +  'file.workspaceTooLarge': 'Each file must be 512 MB or smaller',
@@ -78115,10 +78109,10 @@ index 0000000000..e83277b103
 +}
 diff --git a/packages/client/ui-sidebar-files/src/client/workspace-batch.ts b/packages/client/ui-sidebar-files/src/client/workspace-batch.ts
 new file mode 100644
-index 0000000000..46e3d65b80
+index 0000000000..8ae8d39430
 --- /dev/null
 +++ b/packages/client/ui-sidebar-files/src/client/workspace-batch.ts
-@@ -0,0 +1,39 @@
+@@ -0,0 +1,41 @@
 +import type { WorkspaceOperations } from './workspace-ops.ts'
 +
 +export interface WorkspaceTrashEntry {
@@ -78131,6 +78125,8 @@ index 0000000000..46e3d65b80
 +export interface WorkspaceTrashResult {
 +  entry: WorkspaceTrashEntry
 +  ok: boolean
++  /** Recycle-bin id of a successful move, used to undo it. */
++  trashId?: string
 +  error?: unknown
 +}
 +
@@ -78146,9 +78142,9 @@ index 0000000000..46e3d65b80
 +      if (index >= entries.length) return
 +      const entry = entries[index]!
 +      try {
-+        await operations.change(entry.path, 'trash', '', signal)
++        const trashId = await operations.change(entry.path, 'trash', '', signal)
 +        if (signal.aborted) return
-+        results[index] = { entry, ok: true }
++        results[index] = trashId === undefined ? { entry, ok: true } : { entry, ok: true, trashId }
 +      } catch (error) {
 +        if (signal.aborted) return
 +        results[index] = { entry, ok: false, error }
@@ -78234,10 +78230,10 @@ index 0000000000..9873a13305
 +}
 diff --git a/packages/client/ui-sidebar-files/src/client/workspace-ops.ts b/packages/client/ui-sidebar-files/src/client/workspace-ops.ts
 new file mode 100644
-index 0000000000..596e3777bd
+index 0000000000..b77fc01dab
 --- /dev/null
 +++ b/packages/client/ui-sidebar-files/src/client/workspace-ops.ts
-@@ -0,0 +1,70 @@
+@@ -0,0 +1,77 @@
 +/** Account-scoped file operations use the existing BFF and Executor routes. */
 +import type { WorkspaceEdit } from '@deepseek-ai/dsh-client-ui-primitives'
 +import type { CompareWorkspaceFiles } from './file-comparison.ts'
@@ -78250,7 +78246,10 @@ index 0000000000..596e3777bd
 +  compare: CompareWorkspaceFiles
 +  binding: (signal: AbortSignal) => Promise<{ root: string; uploadEnabled: boolean; availableBytes?: number }>
 +  mkdir: (path: string, name: string, signal: AbortSignal) => Promise<void>
-+  change: (path: string, action: 'rename' | 'trash', name: string, signal: AbortSignal) => Promise<void>
++  /** @returns the recycle-bin id when `action` is `trash`, for {@link WorkspaceOperations.restore}. */
++  change: (path: string, action: 'rename' | 'trash', name: string, signal: AbortSignal) => Promise<string | undefined>
++  /** Undo one move to trash, returning the entry to `path`. */
++  restore: (path: string, trashId: string, signal: AbortSignal) => Promise<void>
 +  upload: (path: string, file: File, signal: AbortSignal, progress: (loaded: number, total: number) => void) => Promise<void>
 +  download: (path: string) => string
 +}
@@ -78275,10 +78274,9 @@ index 0000000000..596e3777bd
 +    }
 +    return value
 +  }
-+  const post = async (path: string, body: object, signal: AbortSignal): Promise<void> => {
-+    await check(await fetch(endpoint(path), { method: 'POST', credentials: 'same-origin',
++  const post = async (path: string, body: object, signal: AbortSignal): Promise<unknown> =>
++    check(await fetch(endpoint(path), { method: 'POST', credentials: 'same-origin',
 +      headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal }))
-+  }
 +  return {
 +    compare: async (original, revised, ignoreWhitespace, signal) => {
 +      const value = await check(await fetch(endpoint('compare'), { method: 'POST', credentials: 'same-origin', signal,
@@ -78287,7 +78285,7 @@ index 0000000000..596e3777bd
 +      if (result === null) throw new Error(failed)
 +      return result
 +    },
-+    binding: async signal => {
++    binding: async (signal) => {
 +      checkAccount()
 +      const value = await check(await fetch(new URL('_wangh/workspace', base), { credentials: 'same-origin', signal }))
 +      if (value === null || typeof value !== 'object' || !('root' in value) || typeof value.root !== 'string') throw new Error(failed)
@@ -78298,14 +78296,19 @@ index 0000000000..596e3777bd
 +        && 'metered' in quota && quota.metered === true) result.availableBytes = quota.available_bytes
 +      return result
 +    },
-+    mkdir: (path, name, signal) => post('mkdir', { path, name }, signal),
-+    change: (path, action, name, signal) => post('entry', { path, action, name }, signal),
++    mkdir: async (path, name, signal) => { await post('mkdir', { path, name }, signal) },
++    change: async (path, action, name, signal) => {
++      const value = await post('entry', { path, action, name }, signal)
++      return value !== null && typeof value === 'object' && 'trash_id' in value && typeof value.trash_id === 'string'
++        ? value.trash_id : undefined
++    },
++    restore: async (path, trashId, signal) => { await post('entry', { path, action: 'restore', trash_id: trashId }, signal) },
 +    upload: async (directory, file, signal, progress) => {
 +      if (file.size > MAX_UPLOAD_BYTES) throw new Error(failed)
 +      const url = endpoint('upload'); url.searchParams.set('directory', directory)
 +      await check(await uploadRequest(url.href, file, signal, progress))
 +    },
-+    download: path => { const url = endpoint('download'); url.searchParams.set('path', path); return url.href },
++    download: (path) => { const url = endpoint('download'); url.searchParams.set('path', path); return url.href },
 +  }
 +}
 diff --git a/packages/client/ui-sidebar-files/src/client/workspace-tree.ts b/packages/client/ui-sidebar-files/src/client/workspace-tree.ts
@@ -79138,17 +79141,16 @@ index aaebe5e72b..c201155619 100644
    loading: en.loading, empty: en.empty, truncated: en.truncated, noViewer: en['entry.noViewer'], other: en['entry.other'],
  }
 diff --git a/packages/client/ui-sidebar-files/tests/files-body.client.spec.tsx b/packages/client/ui-sidebar-files/tests/files-body.client.spec.tsx
-index ddb3dd2dfa..e6998cb0bc 100644
+index ddb3dd2dfa..9fb9b7fe5b 100644
 --- a/packages/client/ui-sidebar-files/tests/files-body.client.spec.tsx
 +++ b/packages/client/ui-sidebar-files/tests/files-body.client.spec.tsx
 @@ -1,14 +1,23 @@
  // @vitest-environment jsdom
 -/** The files page and its tree, over controlled directory watches and deferred listings. */
 -import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
--import { act, cleanup, fireEvent, within } from '@testing-library/react'
 +/** File-tree presentation over controlled directory watches and deferred listings. */
 +import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest'
-+import { act, cleanup, fireEvent } from '@testing-library/react'
+ import { act, cleanup, fireEvent, within } from '@testing-library/react'
 +import { useSyncExternalStore } from 'react'
 +import { Context } from '@deepseek-ai/cordis'
  import { makeTranslate, RemoteError } from '@deepseek-ai/dsh-client-test-runtime'
@@ -79180,14 +79182,14 @@ index ddb3dd2dfa..e6998cb0bc 100644
 +
 +afterEach(() => { cleanup(); vi.unstubAllGlobals() })
 +
-+function fileManagement(change = vi.fn()): WorkspaceOperations {
++function fileManagement(change = vi.fn(), restore = vi.fn()): WorkspaceOperations {
 +  return { compare: vi.fn(), binding: async () => ({ root: ROOT, uploadEnabled: true }),
-+    mkdir: vi.fn(), change, upload: vi.fn(), download: () => '' }
++    mkdir: vi.fn(), change, restore, upload: vi.fn(), download: () => '' }
 +}
  
  /** Row labels in document order. */
  function names(root: HTMLElement): string[] {
-@@ -28,9 +44,277 @@ function names(root: HTMLElement): string[] {
+@@ -28,9 +44,305 @@ function names(root: HTMLElement): string[] {
  }
  
  describe('FilesBody', () => {
@@ -79258,7 +79260,7 @@ index ddb3dd2dfa..e6998cb0bc 100644
 +    expect(script.list).toHaveBeenCalledTimes(calls)
 +  })
 +
-+  it.each([zh, en])('shows compact file dates with full localized timestamps on hover', async dictionary => {
++  it.each([zh, en])('shows compact file dates with full localized timestamps on hover', async (dictionary) => {
 +    const { view, script, tabActions } = mountBody(ROOT, undefined, { t: makeTranslate(dictionary) })
 +    await act(() => script.watches.ready(ROOT))
 +    await act(() => script.settle({ ok: true, value: { truncated: false, entries: [
@@ -79380,8 +79382,8 @@ index ddb3dd2dfa..e6998cb0bc 100644
 +    expect(view.getAllByRole('checkbox').every(input => !(input as HTMLInputElement).checked)).toBe(true)
 +  })
 +
-+  it('trashes a selected directory once, clears its selected descendants, and keeps shared rows readable', async () => {
-+    const change = vi.fn().mockResolvedValue(undefined)
++  it('trashes a selected directory once without confirmation, clears its selected descendants, and keeps shared rows readable', async () => {
++    const change = vi.fn().mockResolvedValue('a'.repeat(32))
 +    const { view, script, tabActions } = mountBody(ROOT, undefined, { management: fileManagement(change) })
 +    await act(() => script.watches.ready(ROOT))
 +    await act(() => script.settle({ ok: true, value: { truncated: false, entries: [
@@ -79395,9 +79397,8 @@ index ddb3dd2dfa..e6998cb0bc 100644
 +    await act(() => script.settle({ ok: true, value: { truncated: false, entries: [{ name: 'a.ts', type: 'file' }] } }))
 +    fireEvent.click(view.getByRole('checkbox', { name: `${zh['file.select']}: src` }))
 +    fireEvent.click(view.getByRole('checkbox', { name: `${zh['file.select']}: a.ts` }))
-+    fireEvent.click(view.getByRole('button', { name: zh['file.trashSelected'] }))
-+    expect(view.getByRole('dialog').textContent).toContain('1')
-+    await act(async () => { fireEvent.click(view.getByRole('button', { name: zh['file.confirm'] })) })
++    await act(async () => { fireEvent.click(view.getByRole('button', { name: zh['file.trashSelected'] })) })
++    expect(view.queryByRole('dialog')).toBeNull()
 +    expect(change).toHaveBeenCalledOnce()
 +    expect(change).toHaveBeenCalledWith(`${ROOT}/src`, 'trash', '', expect.any(AbortSignal))
 +    expect((view.getByRole('checkbox', { name: `${zh['file.select']}: src` }) as HTMLInputElement).checked).toBe(false)
@@ -79405,22 +79406,51 @@ index ddb3dd2dfa..e6998cb0bc 100644
 +    expect(view.queryByRole('button', { name: zh['file.trashSelected'] })).toBeNull()
 +  })
 +
-+  it('freezes the confirmed batch and does not repeat a request on double submission', async () => {
-+    let finish!: () => void
-+    const pending = new Promise<void>(resolve => { finish = resolve })
++  it('undoes a trash from its toast by restoring each moved entry', async () => {
++    const ids = new Map<string, string>()
++    const change = vi.fn(async (path: string) => { const id = String(ids.size).repeat(32); ids.set(path, id); return id })
++    const restore = vi.fn().mockResolvedValue(undefined)
++    const { view, script } = mountBody(ROOT, undefined, { management: fileManagement(change, restore) })
++    await act(() => script.watches.ready(ROOT))
++    await act(() => script.settle({ ok: true, value: ROOT_LEVEL }))
++    fireEvent.click(view.getByRole('checkbox', { name: zh['file.selectAll'] }))
++    await act(async () => { fireEvent.click(view.getByRole('button', { name: zh['file.trashSelected'] })) })
++    const toast = view.getByRole('alert')
++    expect(toast.textContent).toContain(zh['file.trashed'].replace('{count}', String(ids.size)))
++    await act(async () => { fireEvent.click(within(toast).getByRole('button', { name: zh['file.undo'] })) })
++    expect(new Map(restore.mock.calls.map(([path, id]) => [path, id]))).toEqual(ids)
++    expect(view.queryByRole('button', { name: zh['file.undo'] })).toBeNull()
++  })
++
++  it('moves the checked rows to trash with the Delete key but leaves text fields alone', async () => {
++    const change = vi.fn().mockResolvedValue('a'.repeat(32))
++    const { view, script } = mountBody(ROOT, undefined, { management: fileManagement(change) })
++    await act(() => script.watches.ready(ROOT))
++    await act(() => script.settle({ ok: true, value: ROOT_LEVEL }))
++    const readme = view.getByRole('checkbox', { name: `${zh['file.select']}: README.md` })
++    fireEvent.click(readme)
++    const input = document.createElement('input')
++    view.container.querySelector('[data-files-state="tree"]')!.append(input)
++    fireEvent.keyDown(input, { key: 'Delete' })
++    expect(change).not.toHaveBeenCalled()
++    await act(async () => { fireEvent.keyDown(readme, { key: 'Delete' }) })
++    expect(change).toHaveBeenCalledOnce()
++    expect(change).toHaveBeenCalledWith(`${ROOT}/README.md`, 'trash', '', expect.any(AbortSignal))
++  })
++
++  it('does not repeat a request while a trash is still running', async () => {
++    let finish!: (id: string) => void
++    const pending = new Promise<string>((resolve) => { finish = resolve })
 +    const change = vi.fn(() => pending)
 +    const { view, script } = mountBody(ROOT, undefined, { management: fileManagement(change) })
 +    await act(() => script.watches.ready(ROOT))
 +    await act(() => script.settle({ ok: true, value: ROOT_LEVEL }))
 +    fireEvent.click(view.getByRole('checkbox', { name: `${zh['file.select']}: README.md` }))
-+    fireEvent.click(view.getByRole('button', { name: zh['file.trashSelected'] }))
-+    fireEvent.click(view.getByRole('checkbox', { name: `${zh['file.select']}: .env` }))
-+    const confirm = view.getByRole('button', { name: zh['file.confirm'] })
-+    act(() => { fireEvent.click(confirm); fireEvent.click(confirm) })
++    const trash = view.getByRole('button', { name: zh['file.trashSelected'] })
++    act(() => { fireEvent.click(trash); fireEvent.click(trash) })
 +    expect(change).toHaveBeenCalledOnce()
 +    expect(change).toHaveBeenCalledWith(`${ROOT}/README.md`, 'trash', '', expect.any(AbortSignal))
-+    await act(async () => { finish(); await pending })
-+    expect((view.getByRole('checkbox', { name: `${zh['file.select']}: .env` }) as HTMLInputElement).checked).toBe(true)
++    await act(async () => { finish('a'.repeat(32)); await pending })
 +  })
 +
 +  it('opens changes in the Files pane, reloads records with the existing control, and returns to the same expanded tree', async () => {
@@ -79429,7 +79459,7 @@ index ddb3dd2dfa..e6998cb0bc 100644
 +    const useFileChanges: SnapshotSelectorHook<WorkspaceEdit[]> = (select) => { readChanges(); return select(changes) }
 +    const listChanges = vi.fn(() => changes)
 +    const management: WorkspaceOperations = { listChanges, compare: vi.fn(), binding: async () => ({ root: ROOT, uploadEnabled: true }),
-+      mkdir: vi.fn(), change: vi.fn(), upload: vi.fn(), download: () => '' }
++      mkdir: vi.fn(), change: vi.fn(), restore: vi.fn(), upload: vi.fn(), download: () => '' }
 +    const { view, script, instance, tabActions } = mountBody(ROOT, undefined, { management, useFileChanges })
 +    await act(() => script.watches.ready(ROOT))
 +    await act(() => script.settle({ ok: true, value: ROOT_LEVEL }))
@@ -79467,7 +79497,7 @@ index ddb3dd2dfa..e6998cb0bc 100644
      await act(() => script.watches.ready(ROOT))
      await act(() => script.settle({ ok: true, value: ROOT_LEVEL }))
      expect(view.getByRole('button', { name: zh.reload }).getAttribute('aria-keyshortcuts')).toBe('Control+R')
-@@ -41,34 +325,16 @@ describe('FilesBody', () => {
+@@ -41,34 +353,16 @@ describe('FilesBody', () => {
      expect(script.list).not.toHaveBeenCalled()
    })
  
@@ -79511,7 +79541,7 @@ index ddb3dd2dfa..e6998cb0bc 100644
    })
  
    it('lists the root on mount, heads it with its path split at the last segment, and draws directories first with dotfiles kept', async () => {
-@@ -99,12 +365,12 @@ describe('FilesBody', () => {
+@@ -99,12 +393,12 @@ describe('FilesBody', () => {
  
    it('marks the root path clipped while its text is wider than its box, re-reading on resize', async () => {
      class FakeResizeObserver implements ResizeObserver {
@@ -79526,7 +79556,7 @@ index ddb3dd2dfa..e6998cb0bc 100644
        }
  
        fire(): void {
-@@ -124,8 +390,7 @@ describe('FilesBody', () => {
+@@ -124,8 +418,7 @@ describe('FilesBody', () => {
        const path = view.container.querySelector<HTMLElement>('[data-files-path]')
        const text = path?.firstElementChild
        expect(path?.hasAttribute('data-path-clipped')).toBe(false)
@@ -79536,7 +79566,7 @@ index ddb3dd2dfa..e6998cb0bc 100644
        if (observer === undefined) throw new Error('expected the path to observe its size')
        expect(observer.observe).toHaveBeenCalledWith(path)
        expect(observer.observe).toHaveBeenCalledWith(text)
-@@ -152,7 +417,7 @@ describe('FilesBody', () => {
+@@ -152,7 +445,7 @@ describe('FilesBody', () => {
      const { view, script } = mountBody()
      await act(() => script.watches.ready(ROOT))
      await act(() => script.settle({ ok: true, value: ROOT_LEVEL }))
@@ -79545,7 +79575,7 @@ index ddb3dd2dfa..e6998cb0bc 100644
      act(() => { fireEvent.click(dir) })
      expect(script.list).toHaveBeenCalledTimes(1)
      const childStream = await act(() => script.watches.ready(`${ROOT}/src`))
-@@ -176,18 +441,14 @@ describe('FilesBody', () => {
+@@ -176,18 +469,14 @@ describe('FilesBody', () => {
      expect(names(view.container)).not.toContain(`${ROOT}/src/a.ts`)
    })
  
@@ -79569,7 +79599,7 @@ index ddb3dd2dfa..e6998cb0bc 100644
      const other = view.container.querySelector(`[data-files-path="${ROOT}/pipe"]`)!
      expect(other.querySelector('button')).toBeNull()
      expect(other.querySelector('[aria-disabled="true"]')?.getAttribute('title')).toBe(zh['entry.other'])
-@@ -198,21 +459,22 @@ describe('FilesBody', () => {
+@@ -198,21 +487,22 @@ describe('FilesBody', () => {
      await act(() => script.watches.ready(ROOT))
      await act(() => script.settle({ ok: true, value: { entries: [{ name: 'd', type: 'directory' }], truncated: true } }))
      expect(view.container.querySelector('[data-files-row="truncated"]')?.textContent).toBe(zh.truncated)
@@ -79596,7 +79626,7 @@ index ddb3dd2dfa..e6998cb0bc 100644
    })
  
    it('shows a refresh failure beside the existing directory rows and clears it on retry', async () => {
-@@ -239,12 +501,13 @@ describe('FilesBody', () => {
+@@ -239,12 +529,13 @@ describe('FilesBody', () => {
      const collapsed = `${ROOT}/docs`
      const rootStream = await act(() => script.watches.ready(ROOT))
      await act(() => script.settle({ ok: true, value: ROOT_LEVEL }))
@@ -79612,7 +79642,7 @@ index ddb3dd2dfa..e6998cb0bc 100644
      const body = view.container.querySelector('[data-files-body]')!
      fireEvent.scroll(body, { target: { scrollTop: 120 } })
  
-@@ -252,20 +515,26 @@ describe('FilesBody', () => {
+@@ -252,20 +543,26 @@ describe('FilesBody', () => {
        if (source === 'button') fireEvent.click(view.container.querySelector('[data-files-reload]')!)
        else tabActions.bindCommands.mock.calls.at(-1)![0].refresh!()
      })
@@ -79646,7 +79676,7 @@ index ddb3dd2dfa..e6998cb0bc 100644
      expect(view.container.querySelector(`[data-files-path="${child}"]`)).toBe(childRow)
      expect(body.scrollTop).toBe(120)
      expect(instance.getSnapshot().byPane[PANE]!.tree!.expanded).toEqual([ROOT, child])
-@@ -273,6 +542,30 @@ describe('FilesBody', () => {
+@@ -273,6 +570,30 @@ describe('FilesBody', () => {
      expect(view.container.querySelector('[data-files-reload]')?.getAttribute('aria-label')).toBe(zh.reload)
    })
  
@@ -79677,7 +79707,7 @@ index ddb3dd2dfa..e6998cb0bc 100644
    it('keeps the automatic control hidden and enabled by default, with manual reload independent of its setting', async () => {
      const { view, script, instance } = mountBody()
      const stream = await act(() => script.watches.ready(ROOT))
-@@ -292,6 +585,87 @@ describe('FilesBody', () => {
+@@ -292,6 +613,87 @@ describe('FilesBody', () => {
      expect(instance.getSnapshot().byPane[PANE]!.tree!.autoRefresh).toBe(false)
      expect(automatic.getAttribute('aria-pressed')).toBe('false')
    })
@@ -79765,7 +79795,7 @@ index ddb3dd2dfa..e6998cb0bc 100644
  })
  
  describe('failureLine', () => {
-@@ -312,25 +686,152 @@ describe('failureLine', () => {
+@@ -312,25 +714,152 @@ describe('failureLine', () => {
  })
  
  
@@ -79792,19 +79822,8 @@ index ddb3dd2dfa..e6998cb0bc 100644
 +  expect(insertReference).toHaveBeenLastCalledWith(`${ROOT}/src`, true, span, 'src')
 +  expect(view.getByRole('alert').textContent).toBe(zh['file.referenceUnavailable'])
 +  expect(view.getByRole('button', { name: 'src', expanded: false })).toBeTruthy()
- })
- 
--it('opens menus for a collapsed folder and the root without expanding or activating a file', async () => {
--  const h = mountBody()
--  await act(() => h.script.watches.ready(ROOT))
--  await act(() => h.script.settle({ ok: true, value: ROOT_LEVEL }))
--  const folder = h.view.getByRole('button', { name: 'src' })
--  fireEvent.contextMenu(folder, { clientX: 20, clientY: 30 })
--  expect(h.shared.openMenu).toHaveBeenLastCalledWith({ kind: 'directory', value: { sessionId: SESSION, path: `${ROOT}/src` } }, { x: 20, y: 30 })
--  expect(folder.getAttribute('aria-expanded')).toBe('false')
--  fireEvent.contextMenu(h.view.container.querySelector('[data-path-label]')!, { clientX: 10, clientY: 15 })
--  expect(h.shared.openMenu).toHaveBeenLastCalledWith({ kind: 'directory', value: { sessionId: SESSION, path: ROOT } }, { x: 10, y: 15 })
--  expect(h.tabActions.openResource).not.toHaveBeenCalled()
++})
++
 +it.each([null, 'Research'])('only displays semantic embedded workspace names (%s)', async (label) => {
 +  const { view, script } = mountBody(ROOT, undefined, {
 +    useWorkspaceLabels: select => select({ embedded: true, bySession: { [SESSION]: { root: ROOT, label, scope: 'folder', folderId: 'folder', folderRoot: '/private/folder' } } }),
@@ -79831,7 +79850,7 @@ index ddb3dd2dfa..e6998cb0bc 100644
 +    folders: [{ id: 'folder', name: 'patent', root: folderRoot }] }
 +  const changes: WorkspaceEdit[] = [{ id: 'legacy', time: 1, path: `${folderRoot}/report.md` }]
 +  const management: WorkspaceOperations = { listChanges: () => changes, compare: vi.fn(),
-+    binding: async () => ({ root, uploadEnabled: true }), mkdir: vi.fn(), change: vi.fn(), upload: vi.fn(), download: () => '' }
++    binding: async () => ({ root, uploadEnabled: true }), mkdir: vi.fn(), change: vi.fn(), restore: vi.fn(), upload: vi.fn(), download: () => '' }
 +  vi.stubGlobal('__DSH_EMBEDDED__', true)
 +  vi.stubGlobal('__WANGH_WORKSPACE__', binding)
 +  const ctx = new Context()
@@ -79860,8 +79879,19 @@ index ddb3dd2dfa..e6998cb0bc 100644
 +    expect(view.container.querySelector('[data-files-path]')?.textContent).toBe('patent-renamed')
 +    expect(labels.getSnapshot().bySession[SESSION]?.folderRoot).toBe(folderRoot)
 +  } finally { await ctx.fiber.dispose() }
-+})
-+
+ })
+ 
+-it('opens menus for a collapsed folder and the root without expanding or activating a file', async () => {
+-  const h = mountBody()
+-  await act(() => h.script.watches.ready(ROOT))
+-  await act(() => h.script.settle({ ok: true, value: ROOT_LEVEL }))
+-  const folder = h.view.getByRole('button', { name: 'src' })
+-  fireEvent.contextMenu(folder, { clientX: 20, clientY: 30 })
+-  expect(h.shared.openMenu).toHaveBeenLastCalledWith({ kind: 'directory', value: { sessionId: SESSION, path: `${ROOT}/src` } }, { x: 20, y: 30 })
+-  expect(folder.getAttribute('aria-expanded')).toBe('false')
+-  fireEvent.contextMenu(h.view.container.querySelector('[data-path-label]')!, { clientX: 10, clientY: 15 })
+-  expect(h.shared.openMenu).toHaveBeenLastCalledWith({ kind: 'directory', value: { sessionId: SESSION, path: ROOT } }, { x: 10, y: 15 })
+-  expect(h.tabActions.openResource).not.toHaveBeenCalled()
 +it('expands shared title-labeled directories by their virtual paths and references their original files', async () => {
 +  const directory = '.folder-files/.conversation-files/old-chat'
 +  const child = `${directory}/report.txt`
@@ -80889,13 +80919,13 @@ index cadf73fe6e..f728e21918 100644
  
 diff --git a/packages/client/ui-sidebar-files/tests/workspace-actions.client.spec.tsx b/packages/client/ui-sidebar-files/tests/workspace-actions.client.spec.tsx
 new file mode 100644
-index 0000000000..04dabd9911
+index 0000000000..b6feb6893a
 --- /dev/null
 +++ b/packages/client/ui-sidebar-files/tests/workspace-actions.client.spec.tsx
-@@ -0,0 +1,80 @@
+@@ -0,0 +1,90 @@
 +// @vitest-environment jsdom
 +/** Workspace upload availability and its visible refusal share the existing menu. */
-+import { act, cleanup, fireEvent, render, waitFor, within } from '@testing-library/react'
++import { cleanup, fireEvent, render, waitFor } from '@testing-library/react'
 +import { afterEach, expect, it, vi } from 'vitest'
 +import { makeTranslate } from '@deepseek-ai/dsh-client-test-runtime'
 +import { WorkspaceActions } from '../src/client/WorkspaceActions.tsx'
@@ -80911,13 +80941,25 @@ index 0000000000..04dabd9911
 +  await expect(operations.binding(new AbortController().signal)).resolves.toEqual({ root: '/chats/private', uploadEnabled: true })
 +})
 +
++it('returns the recycle-bin id of a trash and restores it through the same entry route', async () => {
++  const fetch = vi.fn().mockResolvedValueOnce({ ok: true, json: async () => ({ action: 'trash', trash_id: 'a'.repeat(32) }) })
++    .mockResolvedValueOnce({ ok: true, json: async () => ({ action: 'restore' }) })
++  vi.stubGlobal('fetch', fetch)
++  const operations = createWorkspaceOperations(new URL('https://chat.example/chat/'), 'failed')
++  const signal = new AbortController().signal
++  await expect(operations.change('/work/a.md', 'trash', '', signal)).resolves.toBe('a'.repeat(32))
++  await operations.restore('/work/a.md', 'a'.repeat(32), signal)
++  expect(JSON.parse(fetch.mock.calls[1][1].body)).toEqual({ path: '/work/a.md', action: 'restore', trash_id: 'a'.repeat(32) })
++  expect(String(fetch.mock.calls[1][0])).toBe('https://chat.example/chat/_wangh/workspace/entry')
++})
++
 +it.each([
 +  [{ root: '/work', uploadEnabled: false }, zh['file.uploadUnavailable']],
 +  [{ root: '/other', uploadEnabled: true }, zh['file.workspaceChanged']],
 +] as const)('explains why upload menu items cannot be used', async (binding, reason) => {
-+  const operations: WorkspaceOperations = { binding: async () => binding, mkdir: vi.fn(), change: vi.fn(), upload: vi.fn(),
-+    download: () => '', compare: vi.fn() }
-+  const view = render(<WorkspaceActions root="/work" operations={operations} scope="s" selected={undefined} onDismiss={vi.fn()}
++  const operations: WorkspaceOperations = { binding: async () => binding, mkdir: vi.fn(), change: vi.fn(), restore: vi.fn(),
++    upload: vi.fn(), download: () => '', compare: vi.fn() }
++  const view = render(<WorkspaceActions root="/work" operations={operations} scope="s" selected={undefined} onDismiss={vi.fn()} onTrash={vi.fn()}
 +    onDropReady={vi.fn()} refresh={vi.fn()} t={makeTranslate(zh)} />)
 +  await waitFor(() => { expect(view.queryByText(zh['file.checkingWorkspace'])).toBeNull() })
 +  fireEvent.click(view.getByRole('button', { name: zh['file.uploadAttachments'] }))
@@ -80927,11 +80969,11 @@ index 0000000000..04dabd9911
 +})
 +
 +it('keeps the synthetic shared conversation root immutable while allowing operations inside it', async () => {
-+  const operations: WorkspaceOperations = { binding: async () => ({ root: '/work', uploadEnabled: true }), mkdir: vi.fn(), change: vi.fn(), upload: vi.fn(),
++  const operations: WorkspaceOperations = { binding: async () => ({ root: '/work', uploadEnabled: true }), mkdir: vi.fn(), change: vi.fn(), restore: vi.fn(), upload: vi.fn(),
 +    download: () => '', compare: vi.fn() }
 +  const selected = { path: '/work/.folder-files/.conversation-files/hash-id', name: 'Previous conversation', directory: true, shared: true,
 +    rect: { left: 0, top: 0, right: 30, bottom: 20, width: 30, height: 20 } }
-+  const view = render(<WorkspaceActions root="/work" operations={operations} scope="s" selected={selected} onDismiss={vi.fn()}
++  const view = render(<WorkspaceActions root="/work" operations={operations} scope="s" selected={selected} onDismiss={vi.fn()} onTrash={vi.fn()}
 +    onDropReady={vi.fn()} refresh={vi.fn()} t={makeTranslate(zh)} />)
 +  await waitFor(() => { expect((view.getByRole('menuitem', { name: zh['file.upload'] }) as HTMLButtonElement).disabled).toBe(false) })
 +  expect(view.queryByRole('menuitem', { name: zh['file.rename'] })).toBeNull()
@@ -80944,10 +80986,10 @@ index 0000000000..04dabd9911
 +
 +it('uses shared child virtual paths for rename and displays their listed names', async () => {
 +  const path = '/work/.folder-files/.conversation-files/hash-id/report.txt'
-+  const operations: WorkspaceOperations = { binding: async () => ({ root: '/work', uploadEnabled: true }), mkdir: vi.fn(), change: vi.fn(), upload: vi.fn(),
++  const operations: WorkspaceOperations = { binding: async () => ({ root: '/work', uploadEnabled: true }), mkdir: vi.fn(), change: vi.fn(), restore: vi.fn(), upload: vi.fn(),
 +    download: () => '', compare: vi.fn() }
 +  const selected = { path, name: 'report.txt', directory: false, rect: { left: 0, top: 0, right: 30, bottom: 20, width: 30, height: 20 } }
-+  const view = render(<WorkspaceActions root="/work" operations={operations} scope="s" selected={selected} onDismiss={vi.fn()}
++  const view = render(<WorkspaceActions root="/work" operations={operations} scope="s" selected={selected} onDismiss={vi.fn()} onTrash={vi.fn()}
 +    onDropReady={vi.fn()} refresh={vi.fn()} t={makeTranslate(zh)} />)
 +  fireEvent.click(view.getByRole('menuitem', { name: zh['file.rename'] }))
 +  expect((view.getByRole('textbox', { name: zh['file.name'] }) as HTMLInputElement).value).toBe('report.txt')
@@ -80957,21 +80999,19 @@ index 0000000000..04dabd9911
 +  expect(view.container.textContent).not.toContain('hash-id')
 +})
 +
-+it('uses the shared trash confirmation and keeps a failed operation available to retry', async () => {
-+  const change = vi.fn().mockRejectedValue(new Error('File is busy'))
++it('hands a menu trash to the owner without a confirmation dialog', () => {
++  const change = vi.fn()
++  const onTrash = vi.fn()
 +  const operations: WorkspaceOperations = { binding: async () => ({ root: '/work', uploadEnabled: true }),
-+    mkdir: vi.fn(), change, upload: vi.fn(), download: () => '', compare: vi.fn() }
++    mkdir: vi.fn(), change, restore: vi.fn(), upload: vi.fn(), download: () => '', compare: vi.fn() }
 +  const selected = { path: '/work/report.md', name: 'report.md', directory: false,
 +    rect: { left: 0, top: 0, right: 30, bottom: 20, width: 30, height: 20 } }
 +  const view = render(<WorkspaceActions root="/work" operations={operations} scope="s" selected={selected}
-+    onDismiss={vi.fn()} onDropReady={vi.fn()} refresh={vi.fn()} t={makeTranslate(zh)} />)
++    onDismiss={vi.fn()} onTrash={onTrash} onDropReady={vi.fn()} refresh={vi.fn()} t={makeTranslate(zh)} />)
 +  fireEvent.click(view.getByRole('menuitem', { name: zh['file.trash'] }))
-+  const dialog = within(view.getByRole('dialog', { name: zh['file.trash'] }))
-+  expect(dialog.getByText(zh['file.trashConfirm'].replace('{name}', 'report.md'))).toBeTruthy()
-+  await act(async () => { fireEvent.click(dialog.getByRole('button', { name: zh['file.confirm'] })) })
-+  expect(change).toHaveBeenCalledWith('/work/report.md', 'trash', 'report.md', expect.any(AbortSignal))
-+  expect(dialog.getByRole('alert').textContent).toBe('File is busy')
-+  expect((dialog.getByRole('button', { name: zh['file.confirm'] }) as HTMLButtonElement).disabled).toBe(false)
++  expect(onTrash).toHaveBeenCalledWith(selected)
++  expect(view.queryByRole('dialog')).toBeNull()
++  expect(change).not.toHaveBeenCalled()
 +})
 diff --git a/packages/client/ui-sidebar-files/tests/workspace-batch.client.spec.ts b/packages/client/ui-sidebar-files/tests/workspace-batch.client.spec.ts
 new file mode 100644

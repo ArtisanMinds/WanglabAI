@@ -306,7 +306,10 @@ async def delete_folder_by_id(
             status_code=status.HTTP_403_FORBIDDEN,
             detail=ERROR_MESSAGES.ACCESS_PROHIBITED,
         )
-    binding = folder_workspace_bindings(Folders.get_folders_by_user_id(user.id, db=db) or []).get(id)
+    owned = Folders.get_folders_by_user_id(user.id, db=db) or []
+    binding = folder_workspace_bindings(owned).get(id)
+    # Kept conversations move up one level, like the folder's subfolders.
+    parent_id = folder.parent_id if any(item.id == folder.parent_id for item in owned) else None
     try:
         from open_webui.routers.agent_files import trash_folder_workspace
 
@@ -321,7 +324,7 @@ async def delete_folder_by_id(
         settled = Chats.delete_chats_by_user_id_and_folder_id(user.id, id, db=db)
     else:
         settled = Chats.move_chats_by_user_id_and_folder_id(
-            user.id, id, None, db=db,
+            user.id, id, parent_id, db=db,
             released_root=binding.root if binding is not None else None,
         )
     if not settled:
@@ -335,7 +338,7 @@ async def delete_folder_by_id(
         )
     # A chat moved in meanwhile is released, never deleted with the contents.
     Chats.move_chats_by_user_id_and_folder_id(
-        user.id, id, None, db=db,
+        user.id, id, parent_id, db=db,
         released_root=binding.root if binding is not None else None,
     )
     return True

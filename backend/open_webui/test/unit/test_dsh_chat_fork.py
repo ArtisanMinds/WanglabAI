@@ -89,6 +89,17 @@ def test_folder_release_never_leaves_a_stale_session_folder(database, monkeypatc
     assert "workspace_folder_id" not in state and state["workspace_roots"] == [INVOICES_ROOT]
 
 
+def test_deleting_a_subfolder_runs_its_chats_in_the_parent_folder(database, monkeypatch):
+    monkeypatch.setattr(chat_models, "get_db_context", lambda _db=None: nullcontext(database))
+    assert Chats.move_chats_by_user_id_and_folder_id(
+        "owner", "invoices", "finance", db=database, released_root=INVOICES_ROOT)
+    database.expire_all()
+    state = database.get(AgentSession, "parent").context_state
+    assert database.get(Chat, "source").folder_id == "finance"
+    assert state["workspace_folder_id"] == "finance" and state["workspace_folder_selected"] is True
+    assert state["workspace_roots"] == [INVOICES_ROOT]
+
+
 @pytest.mark.parametrize("archived", [False, True])
 def test_archive_toggle_releases_the_folder_binding_once(database, monkeypatch, archived):
     from open_webui.utils.agent_workspace import conversation_execution_root, conversation_workspace_path

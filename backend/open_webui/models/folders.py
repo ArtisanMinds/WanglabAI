@@ -439,11 +439,13 @@ class FolderTable:
                 bindings = folder_workspace_bindings(owned)
                 for child in owned:
                     if child.parent_id == id:
+                        # Subfolders move up one level; their pinned root keeps
+                        # their files where they are.
                         child.meta = {
                             **(child.meta or {}),
                             **bindings[child.id].metadata(),
                         }
-                        child.parent_id = None
+                        child.parent_id = folder.parent_id
                 db.delete(folder)
                 db.commit()
                 return [id]

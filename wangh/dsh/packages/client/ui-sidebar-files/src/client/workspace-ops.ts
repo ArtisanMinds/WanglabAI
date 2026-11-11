@@ -10,7 +10,10 @@ export interface WorkspaceOperations {
   compare: CompareWorkspaceFiles
   binding: (signal: AbortSignal) => Promise<{ root: string; uploadEnabled: boolean; availableBytes?: number }>
   mkdir: (path: string, name: string, signal: AbortSignal) => Promise<void>
-  change: (path: string, action: 'rename' | 'trash', name: string, signal: AbortSignal) => Promise<void>
+  /** @returns the recycle-bin id when `action` is `trash`, for {@link WorkspaceOperations.restore}. */
+  change: (path: string, action: 'rename' | 'trash', name: string, signal: AbortSignal) => Promise<string | undefined>
+  /** Undo one move to trash, returning the entry to `path`. */
+  restore: (path: string, trashId: string, signal: AbortSignal) => Promise<void>
   upload: (path: string, file: File, signal: AbortSignal, progress: (loaded: number, total: number) => void) => Promise<void>
   download: (path: string) => string
 }
@@ -35,10 +38,9 @@ export function createWorkspaceOperations(base: URL, failed: string): WorkspaceO
     }
     return value
   }
-  const post = async (path: string, body: object, signal: AbortSignal): Promise<void> => {
-    await check(await fetch(endpoint(path), { method: 'POST', credentials: 'same-origin',
+  const post = async (path: string, body: object, signal: AbortSignal): Promise<unknown> =>
+    check(await fetch(endpoint(path), { method: 'POST', credentials: 'same-origin',
       headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal }))
-  }
   return {
     compare: async (original, revised, ignoreWhitespace, signal) => {
       const value = await check(await fetch(endpoint('compare'), { method: 'POST', credentials: 'same-origin', signal,
@@ -47,7 +49,7 @@ export function createWorkspaceOperations(base: URL, failed: string): WorkspaceO
       if (result === null) throw new Error(failed)
       return result
     },
-    binding: async signal => {
+    binding: async (signal) => {
       checkAccount()
       const value = await check(await fetch(new URL('_wangh/workspace', base), { credentials: 'same-origin', signal }))
       if (value === null || typeof value !== 'object' || !('root' in value) || typeof value.root !== 'string') throw new Error(failed)
@@ -58,13 +60,18 @@ export function createWorkspaceOperations(base: URL, failed: string): WorkspaceO
         && 'metered' in quota && quota.metered === true) result.availableBytes = quota.available_bytes
       return result
     },
-    mkdir: (path, name, signal) => post('mkdir', { path, name }, signal),
-    change: (path, action, name, signal) => post('entry', { path, action, name }, signal),
+    mkdir: async (path, name, signal) => { await post('mkdir', { path, name }, signal) },
+    change: async (path, action, name, signal) => {
+      const value = await post('entry', { path, action, name }, signal)
+      return value !== null && typeof value === 'object' && 'trash_id' in value && typeof value.trash_id === 'string'
+        ? value.trash_id : undefined
+    },
+    restore: async (path, trashId, signal) => { await post('entry', { path, action: 'restore', trash_id: trashId }, signal) },
     upload: async (directory, file, signal, progress) => {
       if (file.size > MAX_UPLOAD_BYTES) throw new Error(failed)
       const url = endpoint('upload'); url.searchParams.set('directory', directory)
       await check(await uploadRequest(url.href, file, signal, progress))
     },
-    download: path => { const url = endpoint('download'); url.searchParams.set('path', path); return url.href },
+    download: (path) => { const url = endpoint('download'); url.searchParams.set('path', path); return url.href },
   }
 }

@@ -259,7 +259,6 @@
 		};
 	});
 
-	let showDeleteConfirm = false;
 
 	const chatTitleInputKeydownHandler = (e: KeyboardEvent) => {
 		if (e.isComposing || e.keyCode === 229) return;
@@ -306,19 +305,6 @@
 />
 {/if}
 
-{#if showDeleteConfirm}
-<ConfirmDialog
-	bind:show={showDeleteConfirm}
-	title={$i18n.t('Delete chat?')}
-	on:confirm={() => {
-		deleteChatHandler(id);
-	}}
->
-	<div class=" text-sm text-gray-500 flex-1 line-clamp-3">
-		{$i18n.t('This will delete')} <span class="  font-semibold">{displayTitle}</span>.
-	</div>
-</ConfirmDialog>
-{/if}
 
 {#if dragged && x && y}
 	<DragGhost {x} {y}>
@@ -530,7 +516,7 @@
 					}}
 					{renameHandler}
 					deleteHandler={() => {
-						showDeleteConfirm = true;
+						deleteChatHandler(id);
 					}}
 					onClose={() => {
 						dispatch('unselect');
@@ -572,7 +558,7 @@
 			type="button"
 			aria-label={$i18n.t('Delete Chat')}
 			on:click={() => {
-				showDeleteConfirm = true;
+				deleteChatHandler(id);
 			}}
 		></button>
 	{/if}

@@ -240,6 +240,19 @@ async def test_delete_grouping_keeps_chats_without_requiring_chat_delete(monkeyp
 
 
 @pytest.mark.asyncio
+async def test_delete_subfolder_moves_its_chats_up_one_level(monkeypatch):
+    parent, child = folder("app"), folder("src", "app")
+    monkeypatch.setattr(folder_routes.Folders, "get_folder_by_id_and_user_id", lambda *_a, **_k: child)
+    monkeypatch.setattr(folder_routes.Folders, "get_folders_by_user_id", lambda *_a, **_k: [parent, child])
+    monkeypatch.setattr(folder_routes.Folders, "delete_folder_by_id_and_user_id", lambda *_a, **_k: ["src"])
+    move = MagicMock(return_value=True)
+    monkeypatch.setattr(folder_routes.Chats, "move_chats_by_user_id_and_folder_id", move)
+    assert await folder_routes.delete_folder_by_id(
+        SimpleNamespace(), "src", False, SimpleNamespace(id="owner", role="user"), db=None)
+    assert [call.args for call in move.call_args_list] == [("owner", "src", "app"), ("owner", "src", "app")]
+
+
+@pytest.mark.asyncio
 async def test_delete_keeps_the_folder_when_its_chats_cannot_be_released(monkeypatch):
     monkeypatch.setattr(folder_routes.Folders, "get_folder_by_id_and_user_id",
         lambda *_args, **_kwargs: folder("root"))
@@ -277,6 +290,15 @@ def test_delete_parent_preserves_child_directory_and_group(database):
     assert after["src"].root == "/home/user/workspace/.projects/7/src"
     assert after["src"].project_id == 7
     database.commit.assert_called_once()
+
+
+def test_delete_middle_folder_moves_its_subfolders_up_one_level(database):
+    top, middle, leaf = folder("app"), folder("src", "app"), folder("lib", "src")
+    database.query.return_value.all.return_value = [top, middle, leaf]
+    before = folder_models.folder_workspace_bindings([top, middle, leaf])
+    assert folder_models.Folders.delete_folder_by_id_and_user_id("src", "owner", db=database) == ["src"]
+    assert leaf.parent_id == "app"
+    assert folder_models.folder_workspace_bindings([top, leaf])["lib"] == before["lib"]
 
 
 def test_folder_search_does_not_include_descendant_groups(database):

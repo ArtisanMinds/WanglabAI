@@ -9604,14 +9604,14 @@ async def change_dsh_chat_workspace_entry(
     chat_id: str,
     user=Depends(get_verified_user),
 ) -> dict[str, object]:
-    """Rename or recycle one entry in the current conversation directory."""
+    """Rename, recycle, or undo recycling one entry in the current conversation directory."""
 
     context = await _resolve_scoped_surface_context(request, user, chat_id)
     try:
         body = await request.json()
     except (TypeError, ValueError):
         raise HTTPException(status_code=400, detail="Workspace entry is required")
-    if not isinstance(body, dict) or body.get("action") not in ("rename", "trash"):
+    if not isinstance(body, dict) or body.get("action") not in ("rename", "trash", "restore"):
         raise HTTPException(status_code=400, detail="Invalid workspace entry action")
     folder_scope = await _current_folder_file_scope(user, context)
     resource = _folder_resource_path(context, user, folder_scope, body.get("path"))
@@ -9630,6 +9630,8 @@ async def change_dsh_chat_workspace_entry(
         raise HTTPException(status_code=409, detail="Historical workspace files are read-only")
     path = resource.path
     action = body["action"]
+    if action == "restore":
+        return await _restore_dsh_chat_workspace_entry(request, user, context, resource.scope, body.get("trash_id"))
     destination = None
     if action == "rename":
         name = body.get("name")
@@ -9720,7 +9722,31 @@ async def change_dsh_chat_workspace_entry(
             path=str(PurePosixPath(path).relative_to(resource.scope.root)),
             metadata={"trash_id": trash_id, "trash_root_path": resource.relative})
     _invalidate_workspace_listing(user, context)
-    return {"path": destination or path, "action": action}
+    return {"path": destination or path, "action": action, **({"trash_id": trash_id} if trash_id else {})}
+
+
+async def _restore_dsh_chat_workspace_entry(request, user, context, scope, trash_id) -> dict[str, object]:
+    """Undo a recent move to trash; the caller resolved the entry's original path."""
+    if not isinstance(trash_id, str) or not re.fullmatch(r"[0-9a-f]{32}", trash_id):
+        raise HTTPException(status_code=400, detail="Trash entry is required")
+    target = await _resolve_terminal_target(request, user, context_id=context.terminal_context_id)
+    status_code, response_body = await _terminal_http(
+        target, "POST", "files/trash/restore",
+        _terminal_session_id(str(user.id), context.chat_id, context.workspace_root),
+        payload={"trash_id": trash_id, "workspace_root": scope.root},
+    )
+    if status_code >= 400:
+        raise HTTPException(status_code=status_code,
+            detail=_terminal_failure(response_body, "Workspace entry could not be restored"))
+    result = _terminal_json_object(response_body)
+    if result is None:
+        raise HTTPException(status_code=502, detail="Invalid workspace entry response")
+    if scope.project_id is not None:
+        StorageLedger.restore_trash(user_id=str(user.id),
+            workspace_id=f"{workspace_key(str(user.id))}:project:{int(scope.project_id)}", trash_id=trash_id)
+    await asyncio.to_thread(_workspace_upload_lifecycle, scope, "restore_trash", trash_id=trash_id)
+    _invalidate_workspace_listing(user, context)
+    return {"action": "restore"}
 
 
 async def _resolve_workspace_directory(

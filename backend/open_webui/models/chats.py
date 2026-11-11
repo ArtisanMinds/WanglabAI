@@ -1252,12 +1252,14 @@ class ChatTable:
     def _release_folder_sessions(
         self, db: Session, user_id: str, folders: dict[str, str],
         released_roots: Optional[dict[str, Optional[str]]] = None,
+        target_folder_id: Optional[str] = None,
     ) -> None:
         """Detach chats leaving a folder from its shared root, without copying files.
 
         ``folders`` maps chat id to the folder it is leaving. Afterwards each
-        chat runs in its private directory and keeps the old folder and native
-        roots as read-only history, exactly like a manual move out.
+        chat runs in ``target_folder_id``'s root, or its private directory when
+        that is ``None``, and keeps the old folder and native roots as
+        read-only history, exactly like a manual move.
         """
         if not folders:
             return
@@ -1286,7 +1288,10 @@ class ChatTable:
                     continue
             state["workspace_roots"] = list(dict.fromkeys(roots))
             state["workspace_folder_selected"] = True
-            state.pop("workspace_folder_id", None)
+            if target_folder_id is None:
+                state.pop("workspace_folder_id", None)
+            else:
+                state["workspace_folder_id"] = target_folder_id
             state.pop("workspace_imported_root", None)
             session.context_state = state
             session.context_version += 1
@@ -2358,13 +2363,14 @@ class ChatTable:
                 db.query(Chat).filter_by(user_id=user_id, folder_id=folder_id).update(
                     {"folder_id": new_folder_id}
                 )
-                if new_folder_id is None and ids:
-                    # Released chats run in their own directories, like a
-                    # manual move out; the old folder root stays readable
-                    # for their history. Chat.folder_id is authoritative, so
-                    # a stale session folder never survives the release.
+                if ids:
+                    # Released chats run in their new folder's root, or their
+                    # own directories at the top level; the old folder root
+                    # stays readable for their history. Chat.folder_id is
+                    # authoritative, so a stale session folder never survives.
                     self._release_folder_sessions(
                         db, user_id, dict.fromkeys(ids, folder_id), {folder_id: released_root},
+                        target_folder_id=new_folder_id,
                     )
                 db.commit()
 

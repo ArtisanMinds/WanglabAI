@@ -40,7 +40,7 @@
 
 	import ChatItem from './ChatItem.svelte';
 	import FolderMenu from './Folders/FolderMenu.svelte';
-	import DeleteConfirmDialog from '$lib/components/common/ConfirmDialog.svelte';
+	import FolderDeleteDialog from './Folders/FolderDeleteDialog.svelte';
 	import FolderModal from './Folders/FolderModal.svelte';
 	import Emoji from '$lib/components/common/Emoji.svelte';
 	import Spinner from '$lib/components/common/Spinner.svelte';
@@ -57,7 +57,6 @@
 	/** Full path shown for this folder in the flat sidebar list. */
 	export let label = '';
 
-	export let deleteFolderContents = false;
 
 	export let onDelete = (e) => {};
 
@@ -273,8 +272,8 @@
 
 	let showDeleteConfirm = false;
 
-	const deleteHandler = async () => {
-		const res = await deleteFolderById(localStorage.token, folderId, deleteFolderContents).catch(
+	const deleteHandler = async (deleteContents) => {
+		const res = await deleteFolderById(localStorage.token, folderId, deleteContents).catch(
 			(error) => {
 				toast.error(`${error}`);
 				return null;
@@ -449,31 +448,12 @@
 	};
 </script>
 
-<DeleteConfirmDialog
+<FolderDeleteDialog
 	bind:show={showDeleteConfirm}
-	title={$i18n.t('Delete folder?')}
-	on:confirm={() => {
-		deleteHandler();
-	}}
->
-	<div class=" text-sm text-gray-700 dark:text-gray-300 flex-1 line-clamp-3 mb-2">
-		<!-- {$i18n.t('This will delete <strong>{{NAME}}</strong> and <strong>all its contents</strong>.', {
-				NAME: folders[folderId].name
-			})} -->
-
-		{$i18n.t(`Are you sure you want to delete "{{NAME}}"?`, {
-			NAME: folders[folderId].name
-		})}
-	</div>
-
-	<div class="flex items-center gap-1.5">
-		<input type="checkbox" bind:checked={deleteFolderContents} />
-
-		<div class="text-xs text-gray-500">
-			{$i18n.t('Delete conversations in this group')}
-		</div>
-	</div>
-</DeleteConfirmDialog>
+	name={folders[folderId]?.name ?? ''}
+	chatCount={folders[folderId]?.chat_count ?? 0}
+	onConfirm={deleteHandler}
+/>
 
 <FolderModal bind:show={showFolderModal} edit={true} {folderId} onSubmit={updateHandler} />
 

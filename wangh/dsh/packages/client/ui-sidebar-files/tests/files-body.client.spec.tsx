@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 /** File-tree presentation over controlled directory watches and deferred listings. */
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest'
-import { act, cleanup, fireEvent } from '@testing-library/react'
+import { act, cleanup, fireEvent, within } from '@testing-library/react'
 import { useSyncExternalStore } from 'react'
 import { Context } from '@deepseek-ai/cordis'
 import { makeTranslate, RemoteError } from '@deepseek-ai/dsh-client-test-runtime'
@@ -33,9 +33,9 @@ beforeEach(() => { vi.stubGlobal('matchMedia', () => ({ matches: true, addEventL
 
 afterEach(() => { cleanup(); vi.unstubAllGlobals() })
 
-function fileManagement(change = vi.fn()): WorkspaceOperations {
+function fileManagement(change = vi.fn(), restore = vi.fn()): WorkspaceOperations {
   return { compare: vi.fn(), binding: async () => ({ root: ROOT, uploadEnabled: true }),
-    mkdir: vi.fn(), change, upload: vi.fn(), download: () => '' }
+    mkdir: vi.fn(), change, restore, upload: vi.fn(), download: () => '' }
 }
 
 /** Row labels in document order. */
@@ -111,7 +111,7 @@ describe('FilesBody', () => {
     expect(script.list).toHaveBeenCalledTimes(calls)
   })
 
-  it.each([zh, en])('shows compact file dates with full localized timestamps on hover', async dictionary => {
+  it.each([zh, en])('shows compact file dates with full localized timestamps on hover', async (dictionary) => {
     const { view, script, tabActions } = mountBody(ROOT, undefined, { t: makeTranslate(dictionary) })
     await act(() => script.watches.ready(ROOT))
     await act(() => script.settle({ ok: true, value: { truncated: false, entries: [
@@ -233,8 +233,8 @@ describe('FilesBody', () => {
     expect(view.getAllByRole('checkbox').every(input => !(input as HTMLInputElement).checked)).toBe(true)
   })
 
-  it('trashes a selected directory once, clears its selected descendants, and keeps shared rows readable', async () => {
-    const change = vi.fn().mockResolvedValue(undefined)
+  it('trashes a selected directory once without confirmation, clears its selected descendants, and keeps shared rows readable', async () => {
+    const change = vi.fn().mockResolvedValue('a'.repeat(32))
     const { view, script, tabActions } = mountBody(ROOT, undefined, { management: fileManagement(change) })
     await act(() => script.watches.ready(ROOT))
     await act(() => script.settle({ ok: true, value: { truncated: false, entries: [
@@ -248,9 +248,8 @@ describe('FilesBody', () => {
     await act(() => script.settle({ ok: true, value: { truncated: false, entries: [{ name: 'a.ts', type: 'file' }] } }))
     fireEvent.click(view.getByRole('checkbox', { name: `${zh['file.select']}: src` }))
     fireEvent.click(view.getByRole('checkbox', { name: `${zh['file.select']}: a.ts` }))
-    fireEvent.click(view.getByRole('button', { name: zh['file.trashSelected'] }))
-    expect(view.getByRole('dialog').textContent).toContain('1')
-    await act(async () => { fireEvent.click(view.getByRole('button', { name: zh['file.confirm'] })) })
+    await act(async () => { fireEvent.click(view.getByRole('button', { name: zh['file.trashSelected'] })) })
+    expect(view.queryByRole('dialog')).toBeNull()
     expect(change).toHaveBeenCalledOnce()
     expect(change).toHaveBeenCalledWith(`${ROOT}/src`, 'trash', '', expect.any(AbortSignal))
     expect((view.getByRole('checkbox', { name: `${zh['file.select']}: src` }) as HTMLInputElement).checked).toBe(false)
@@ -258,22 +257,51 @@ describe('FilesBody', () => {
     expect(view.queryByRole('button', { name: zh['file.trashSelected'] })).toBeNull()
   })
 
-  it('freezes the confirmed batch and does not repeat a request on double submission', async () => {
-    let finish!: () => void
-    const pending = new Promise<void>(resolve => { finish = resolve })
+  it('undoes a trash from its toast by restoring each moved entry', async () => {
+    const ids = new Map<string, string>()
+    const change = vi.fn(async (path: string) => { const id = String(ids.size).repeat(32); ids.set(path, id); return id })
+    const restore = vi.fn().mockResolvedValue(undefined)
+    const { view, script } = mountBody(ROOT, undefined, { management: fileManagement(change, restore) })
+    await act(() => script.watches.ready(ROOT))
+    await act(() => script.settle({ ok: true, value: ROOT_LEVEL }))
+    fireEvent.click(view.getByRole('checkbox', { name: zh['file.selectAll'] }))
+    await act(async () => { fireEvent.click(view.getByRole('button', { name: zh['file.trashSelected'] })) })
+    const toast = view.getByRole('alert')
+    expect(toast.textContent).toContain(zh['file.trashed'].replace('{count}', String(ids.size)))
+    await act(async () => { fireEvent.click(within(toast).getByRole('button', { name: zh['file.undo'] })) })
+    expect(new Map(restore.mock.calls.map(([path, id]) => [path, id]))).toEqual(ids)
+    expect(view.queryByRole('button', { name: zh['file.undo'] })).toBeNull()
+  })
+
+  it('moves the checked rows to trash with the Delete key but leaves text fields alone', async () => {
+    const change = vi.fn().mockResolvedValue('a'.repeat(32))
+    const { view, script } = mountBody(ROOT, undefined, { management: fileManagement(change) })
+    await act(() => script.watches.ready(ROOT))
+    await act(() => script.settle({ ok: true, value: ROOT_LEVEL }))
+    const readme = view.getByRole('checkbox', { name: `${zh['file.select']}: README.md` })
+    fireEvent.click(readme)
+    const input = document.createElement('input')
+    view.container.querySelector('[data-files-state="tree"]')!.append(input)
+    fireEvent.keyDown(input, { key: 'Delete' })
+    expect(change).not.toHaveBeenCalled()
+    await act(async () => { fireEvent.keyDown(readme, { key: 'Delete' }) })
+    expect(change).toHaveBeenCalledOnce()
+    expect(change).toHaveBeenCalledWith(`${ROOT}/README.md`, 'trash', '', expect.any(AbortSignal))
+  })
+
+  it('does not repeat a request while a trash is still running', async () => {
+    let finish!: (id: string) => void
+    const pending = new Promise<string>((resolve) => { finish = resolve })
     const change = vi.fn(() => pending)
     const { view, script } = mountBody(ROOT, undefined, { management: fileManagement(change) })
     await act(() => script.watches.ready(ROOT))
     await act(() => script.settle({ ok: true, value: ROOT_LEVEL }))
     fireEvent.click(view.getByRole('checkbox', { name: `${zh['file.select']}: README.md` }))
-    fireEvent.click(view.getByRole('button', { name: zh['file.trashSelected'] }))
-    fireEvent.click(view.getByRole('checkbox', { name: `${zh['file.select']}: .env` }))
-    const confirm = view.getByRole('button', { name: zh['file.confirm'] })
-    act(() => { fireEvent.click(confirm); fireEvent.click(confirm) })
+    const trash = view.getByRole('button', { name: zh['file.trashSelected'] })
+    act(() => { fireEvent.click(trash); fireEvent.click(trash) })
     expect(change).toHaveBeenCalledOnce()
     expect(change).toHaveBeenCalledWith(`${ROOT}/README.md`, 'trash', '', expect.any(AbortSignal))
-    await act(async () => { finish(); await pending })
-    expect((view.getByRole('checkbox', { name: `${zh['file.select']}: .env` }) as HTMLInputElement).checked).toBe(true)
+    await act(async () => { finish('a'.repeat(32)); await pending })
   })
 
   it('opens changes in the Files pane, reloads records with the existing control, and returns to the same expanded tree', async () => {
@@ -282,7 +310,7 @@ describe('FilesBody', () => {
     const useFileChanges: SnapshotSelectorHook<WorkspaceEdit[]> = (select) => { readChanges(); return select(changes) }
     const listChanges = vi.fn(() => changes)
     const management: WorkspaceOperations = { listChanges, compare: vi.fn(), binding: async () => ({ root: ROOT, uploadEnabled: true }),
-      mkdir: vi.fn(), change: vi.fn(), upload: vi.fn(), download: () => '' }
+      mkdir: vi.fn(), change: vi.fn(), restore: vi.fn(), upload: vi.fn(), download: () => '' }
     const { view, script, instance, tabActions } = mountBody(ROOT, undefined, { management, useFileChanges })
     await act(() => script.watches.ready(ROOT))
     await act(() => script.settle({ ok: true, value: ROOT_LEVEL }))
@@ -729,7 +757,7 @@ it('uses host folder roots for history and comparison labels when cwd differs an
     folders: [{ id: 'folder', name: 'patent', root: folderRoot }] }
   const changes: WorkspaceEdit[] = [{ id: 'legacy', time: 1, path: `${folderRoot}/report.md` }]
   const management: WorkspaceOperations = { listChanges: () => changes, compare: vi.fn(),
-    binding: async () => ({ root, uploadEnabled: true }), mkdir: vi.fn(), change: vi.fn(), upload: vi.fn(), download: () => '' }
+    binding: async () => ({ root, uploadEnabled: true }), mkdir: vi.fn(), change: vi.fn(), restore: vi.fn(), upload: vi.fn(), download: () => '' }
   vi.stubGlobal('__DSH_EMBEDDED__', true)
   vi.stubGlobal('__WANGH_WORKSPACE__', binding)
   const ctx = new Context()

@@ -140,6 +140,34 @@ async def test_native_rename_trash_and_restore_keep_upload_time(upload_database,
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["private", "shared"])
+async def test_file_area_undo_restores_the_trashed_entry_in_its_own_root(upload_database, monkeypatch, kind):
+    selected = scope(kind)
+    owner = SimpleNamespace(id="owner")
+    agent_files._record_workspace_upload(selected, "notes.md", 12, 123)
+    monkeypatch.setattr(dsh_web, "_resolve_scoped_surface_context", AsyncMock(return_value=context(selected)))
+    monkeypatch.setattr(dsh_web, "_current_folder_file_scope", AsyncMock(return_value=selected if kind == "shared" else None))
+    monkeypatch.setattr(dsh_web, "_prepare_execution_workspace", AsyncMock(return_value=selected.root))
+    monkeypatch.setattr(dsh_web, "_resolve_terminal_target", AsyncMock(return_value=object()))
+    terminal = AsyncMock(return_value=(200, b'{}'))
+    monkeypatch.setattr(dsh_web, "_terminal_http", terminal)
+
+    trashed = await dsh_web.change_dsh_chat_workspace_entry(request({"action": "trash", "path": "notes.md"}), "chat", owner)
+    assert trashed["trash_id"] == terminal.call_args.kwargs["payload"]["trash_id"]
+    assert agent_files._stored_file_sources("owner", selected.root) == {}
+    restored = await dsh_web.change_dsh_chat_workspace_entry(
+        request({"action": "restore", "path": "notes.md", "trash_id": trashed["trash_id"]}), "chat", owner)
+    assert restored == {"action": "restore"}
+    assert terminal.call_args.args[2] == "files/trash/restore"
+    assert terminal.call_args.kwargs["payload"] == {"trash_id": trashed["trash_id"], "workspace_root": selected.root}
+    assert agent_files._stored_file_sources("owner", selected.root) == {"notes.md": {"id": None, "created_at": 123}}
+    with pytest.raises(HTTPException) as invalid:
+        await dsh_web.change_dsh_chat_workspace_entry(
+            request({"action": "restore", "path": "notes.md", "trash_id": "../x"}), "chat", owner)
+    assert invalid.value.status_code == 400
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("permanent", [False, True])
 async def test_management_delete_and_purge_clear_metadata_after_success(upload_database, monkeypatch, permanent):
     selected = scope("shared")

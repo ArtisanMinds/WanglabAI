@@ -7,7 +7,7 @@
 
 	import { toast } from 'svelte-sonner';
 
-	import { selectedFolder } from '$lib/stores';
+	import { folders, selectedFolder } from '$lib/stores';
 
 	import { deleteFolderById, getFolderById, updateFolderById } from '$lib/apis/folders';
 	import { getChatsByFolderId } from '$lib/apis/chats';
@@ -17,7 +17,7 @@
 	import Folder from '$lib/components/icons/Folder.svelte';
 	import FolderMenu from '$lib/components/layout/Sidebar/Folders/FolderMenu.svelte';
 	import EllipsisHorizontal from '$lib/components/icons/EllipsisHorizontal.svelte';
-	import DeleteConfirmDialog from '$lib/components/common/ConfirmDialog.svelte';
+	import FolderDeleteDialog from '$lib/components/layout/Sidebar/Folders/FolderDeleteDialog.svelte';
 	import Emoji from '$lib/components/common/Emoji.svelte';
 	import EmojiPicker from '$lib/components/common/EmojiPicker.svelte';
 
@@ -28,7 +28,6 @@
 
 	let showFolderModal = false;
 	let showDeleteConfirm = false;
-	let deleteFolderContents = false;
 
 	const updateHandler = async ({ name, meta, data }) => {
 		if (name === '') {
@@ -95,8 +94,8 @@
 		}
 	};
 
-	const deleteHandler = async () => {
-		const res = await deleteFolderById(localStorage.token, folder.id, deleteFolderContents).catch(
+	const deleteHandler = async (deleteContents: boolean) => {
+		const res = await deleteFolderById(localStorage.token, folder.id, deleteContents).catch(
 			(error) => {
 				toast.error(`${error}`);
 				return null;
@@ -134,27 +133,12 @@
 		onSubmit={updateHandler}
 	/>
 
-	<DeleteConfirmDialog
+	<FolderDeleteDialog
 		bind:show={showDeleteConfirm}
-		title={$i18n.t('Delete folder?')}
-		on:confirm={() => {
-			deleteHandler();
-		}}
-	>
-		<div class=" text-sm text-gray-700 dark:text-gray-300 flex-1 line-clamp-3 mb-2">
-			{$i18n.t(`Are you sure you want to delete "{{NAME}}"?`, {
-				NAME: folder.name
-			})}
-		</div>
-
-		<div class="flex items-center gap-1.5">
-			<input type="checkbox" bind:checked={deleteFolderContents} />
-
-			<div class="text-xs text-gray-500">
-				{$i18n.t('Delete conversations in this group')}
-			</div>
-		</div>
-	</DeleteConfirmDialog>
+		name={folder.name}
+		chatCount={$folders.find((item) => item.id === folder.id)?.chat_count ?? 0}
+		onConfirm={deleteHandler}
+	/>
 
 	<div class="mb-3 px-6 @md:max-w-3xl justify-between w-full flex relative group items-center">
 		<div class="min-w-0 text-center flex gap-3.5 items-center">

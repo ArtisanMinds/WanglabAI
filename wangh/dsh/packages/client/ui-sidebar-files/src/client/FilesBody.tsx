@@ -35,7 +35,6 @@ import { WorkspaceActions } from './WorkspaceActions.tsx'
 import type { EntrySelection } from './WorkspaceActions.tsx'
 import { trashWorkspaceEntries } from './workspace-batch.ts'
 import type { WorkspaceTrashEntry } from './workspace-batch.ts'
-import { TrashConfirmation } from './TrashConfirmation.tsx'
 import css from './FilesBody.module.css'
 
 /** The body's composed props: the tab it draws, its store, its face, and its copy. */
@@ -220,8 +219,8 @@ export function FilesBody({
   const [referenceError, setReferenceError] = useState<string>()
   const [selectedEntry, setSelectedEntry] = useState<EntrySelection>()
   const [selectedEntries, setSelectedEntries] = useState<Map<string, SelectableEntry>>(() => new Map())
-  const [confirmTrash, setConfirmTrash] = useState<WorkspaceTrashEntry[]>()
   const [trashing, setTrashing] = useState(false)
+  const [undoToast, setUndoToast] = useState<{ sequence: number; count: number; restore: { path: string; trashId: string }[] }>()
   const [batchError, setBatchError] = useState<string>()
   const selectionAnchor = useRef<string | undefined>(undefined)
   const batchAbort = useRef<AbortController | undefined>(undefined)
@@ -251,7 +250,7 @@ export function FilesBody({
     batchAbort.current?.abort()
     batchAbort.current = undefined
     selectionAnchor.current = undefined
-    setSelectedEntries(new Map()); setConfirmTrash(undefined); setTrashing(false); setBatchError(undefined)
+    setSelectedEntries(new Map()); setUndoToast(undefined); setTrashing(false); setBatchError(undefined)
     setSelectedEntry(undefined); setChangesOpen(false)
   }, [tab.id, sessionId, scope, state?.root])
   useEffect(() => () => { batchAbort.current?.abort() }, [])
@@ -344,16 +343,19 @@ export function FilesBody({
     selectionAnchor.current = undefined
     setSelectedEntries(current => new Map([...current].filter(([path]) => !inserted.has(path))))
   }
-  const trashSelected = async (): Promise<void> => {
-    const armed = confirmTrash
-    if (!management || !armed?.length || batchAbort.current !== undefined) return
+  // Moving to trash is recoverable, so it runs at once and offers undo instead of a confirmation.
+  const trash = async (armed: readonly WorkspaceTrashEntry[]): Promise<void> => {
+    if (!management || armed.length === 0 || batchAbort.current !== undefined) return
     const controller = new AbortController()
     batchAbort.current = controller
-    setTrashing(true); setBatchError(undefined)
+    setTrashing(true); setBatchError(undefined); setUndoToast(undefined)
     const results = await trashWorkspaceEntries(armed, management, controller.signal, 3)
     if (controller.signal.aborted) return
     batchAbort.current = undefined
-    setTrashing(false); setConfirmTrash(undefined)
+    setTrashing(false)
+    const restore = results.flatMap(result => result.ok && result.trashId !== undefined
+      ? [{ path: result.entry.path, trashId: result.trashId }] : [])
+    if (restore.length > 0) setUndoToast(previous => ({ sequence: (previous?.sequence ?? 0) + 1, count: restore.length, restore }))
     const failed = results.filter(result => !result.ok)
     const removed = new Set(results.filter(result => result.ok).map(result => result.entry.path))
     setSelectedEntries(current => new Map([...current].filter(([path]) => !removed.has(path)
@@ -364,9 +366,28 @@ export function FilesBody({
       message: failed[0]?.error instanceof Error ? failed[0].error.message : t('file.failed'),
     }))
   }
+  const undoTrash = async (restore: readonly { path: string; trashId: string }[]): Promise<void> => {
+    if (!management) return
+    setUndoToast(undefined)
+    const controller = new AbortController()
+    const failed = (await Promise.allSettled(restore.map(({ path, trashId }) => management.restore(path, trashId, controller.signal))))
+      .filter(result => result.status === 'rejected')
+    reload()
+    if (failed.length > 0) setBatchError(t('file.undoTrashFailed', {
+      failed: failed.length, total: restore.length,
+      message: failed[0]?.reason instanceof Error ? failed[0].reason.message : t('file.failed'),
+    }))
+  }
   return (
     <div className={css.root} data-files-state="tree" data-files-root={state.root}
       data-files-selecting={selectedEntries.size > 0 || undefined}
+      onKeyDown={(event) => {
+        // Delete (and Backspace on macOS) acts on the checked rows, never on text being edited.
+        if ((event.key !== 'Delete' && event.key !== 'Backspace') || batchSelection.length === 0 || trashing
+          || event.target instanceof HTMLInputElement && event.target.type !== 'checkbox' || event.target instanceof HTMLTextAreaElement) return
+        event.preventDefault()
+        void trash(batchSelection)
+      }}
       onDragOver={(event) => { if (event.dataTransfer.types.includes('Files')) { event.preventDefault(); event.stopPropagation() } }}
       onDrop={(event) => { if (event.dataTransfer.types.includes('Files')) { event.preventDefault(); event.stopPropagation(); acceptDrop.current?.(event.dataTransfer) } }}>
       <div className={css.header}>
@@ -401,13 +422,19 @@ export function FilesBody({
           aria-label={t('file.changes')} aria-pressed={changesOpen} onClick={() => { setChangesOpen(value => !value) }}><IconDiffOutlineRegular /></button></Tooltip>}
         {management !== undefined && <WorkspaceActions root={state.root} operations={management}
           scope={`${sessionId}:${tab.id}:${state.root}:${scope ?? ''}`}
-          onDropReady={bindDrop} selected={selectedEntry} onDismiss={() => { setSelectedEntry(undefined) }} refresh={reload} t={t} />}
+          onDropReady={bindDrop} selected={selectedEntry} onDismiss={() => { setSelectedEntry(undefined) }}
+          onTrash={(entry) => { void trash([{ path: entry.path, name: entry.name ?? entry.path.split('/').at(-1) ?? '', directory: entry.directory }]) }}
+          refresh={reload} t={t} />}
         {renderSlot('sidebar.right.tab.files.actions', {
           absolutePath: state.root,
         })}
       </div>
       {failureToast !== undefined && <Toast key={failureToast.sequence} text={failureToast.text}
         onDone={() => { setFailureToast(undefined) }} />}
+      {undoToast !== undefined && <Toast key={`undo-${String(undoToast.sequence)}`} tone="success" holdMs={6000}
+        text={t('file.trashed', { count: undoToast.count })}
+        actions={[{ label: t('file.undo'), prefix: ' · ', onClick: () => { void undoTrash(undoToast.restore) } }]}
+        onDone={() => { setUndoToast(undefined) }} />}
       {referenceError !== undefined && <p className={css.note} role="alert">{referenceError}</p>}
       <div className={css.sortBar} hidden={changesOpen} role="toolbar" aria-label={t('file.sort')}>
         {(['name', 'time'] as const).map(key => <Tooltip key={key}
@@ -449,7 +476,7 @@ export function FilesBody({
             <Tooltip label={t('file.trashSelected')} side="top" portal>
               <Button variant="ghost" size="sm" className={css.selectionAction} icon={<IconTrashOutlineRegular />}
                 aria-label={t('file.trashSelected')} disabled={trashing}
-                onClick={() => { setConfirmTrash([...batchSelection]) }} />
+                onClick={() => { void trash(batchSelection) }} />
             </Tooltip>
             <Tooltip label={t('file.clearSelection')} side="top" portal>
               <Button variant="ghost" size="sm" className={css.selectionAction} icon={<IconCloseOutlineRegular />}
@@ -459,9 +486,6 @@ export function FilesBody({
           </div>
         </>}
       </div>}
-      <TrashConfirmation open={confirmTrash !== undefined} busy={trashing}
-        description={t('file.trashSelectedConfirm', { count: confirmTrash?.length ?? 0 })}
-        onClose={() => { setConfirmTrash(undefined) }} onConfirm={() => { void trashSelected() }} t={t} />
       {changesOpen && tab.visible && management !== undefined && <FileChangesMenu
         useFileChanges={useFileChanges} compareFiles={management.compare} state={state}
         embedded={workspaceLabels.embedded} workspace={workspaceLabel?.root === state.root ? workspaceLabel : undefined}
