@@ -15,10 +15,11 @@ describe('trashWorkspaceEntries', () => {
     const pending = new Map<string, ReturnType<typeof deferred<void>>>()
     let active = 0
     let maximum = 0
-    const change = vi.fn(async (path: string) => {
+    const change = vi.fn(async (path: string): Promise<string | undefined> => {
       active += 1; maximum = Math.max(maximum, active)
       const wait = deferred<void>(); pending.set(path, wait)
       try { await wait.promise } finally { active -= 1 }
+      return undefined
     })
     const result = trashWorkspaceEntries(entries, { change }, new AbortController().signal, 2)
     await vi.waitFor(() => expect(change).toHaveBeenCalledTimes(2))
@@ -37,12 +38,12 @@ describe('trashWorkspaceEntries', () => {
 
   it('stops scheduling remaining entries after the scope is cancelled', async () => {
     const controller = new AbortController()
-    const wait = deferred<void>()
+    const wait = deferred<string | undefined>()
     const change = vi.fn(() => wait.promise)
     const result = trashWorkspaceEntries(entries, { change }, controller.signal, 1)
     await vi.waitFor(() => expect(change).toHaveBeenCalledTimes(1))
     controller.abort()
-    wait.resolve()
+    wait.resolve(undefined)
     expect(await result).toEqual([])
     expect(change).toHaveBeenCalledTimes(1)
   })

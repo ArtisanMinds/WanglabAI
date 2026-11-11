@@ -24,8 +24,9 @@ it('returns the recycle-bin id of a trash and restores it through the same entry
   const signal = new AbortController().signal
   await expect(operations.change('/work/a.md', 'trash', '', signal)).resolves.toBe('a'.repeat(32))
   await operations.restore('/work/a.md', 'a'.repeat(32), signal)
-  expect(JSON.parse(fetch.mock.calls[1][1].body)).toEqual({ path: '/work/a.md', action: 'restore', trash_id: 'a'.repeat(32) })
-  expect(String(fetch.mock.calls[1][0])).toBe('https://chat.example/chat/_wangh/workspace/entry')
+  expect(fetch).toHaveBeenNthCalledWith(2, new URL('https://chat.example/chat/_wangh/workspace/entry'), expect.objectContaining({
+    body: JSON.stringify({ path: '/work/a.md', action: 'restore', trash_id: 'a'.repeat(32) }),
+  }))
 })
 
 it.each([

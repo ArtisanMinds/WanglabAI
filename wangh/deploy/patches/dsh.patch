@@ -80919,10 +80919,10 @@ index cadf73fe6e..f728e21918 100644
  
 diff --git a/packages/client/ui-sidebar-files/tests/workspace-actions.client.spec.tsx b/packages/client/ui-sidebar-files/tests/workspace-actions.client.spec.tsx
 new file mode 100644
-index 0000000000..b6feb6893a
+index 0000000000..8a47f335fc
 --- /dev/null
 +++ b/packages/client/ui-sidebar-files/tests/workspace-actions.client.spec.tsx
-@@ -0,0 +1,90 @@
+@@ -0,0 +1,91 @@
 +// @vitest-environment jsdom
 +/** Workspace upload availability and its visible refusal share the existing menu. */
 +import { cleanup, fireEvent, render, waitFor } from '@testing-library/react'
@@ -80949,8 +80949,9 @@ index 0000000000..b6feb6893a
 +  const signal = new AbortController().signal
 +  await expect(operations.change('/work/a.md', 'trash', '', signal)).resolves.toBe('a'.repeat(32))
 +  await operations.restore('/work/a.md', 'a'.repeat(32), signal)
-+  expect(JSON.parse(fetch.mock.calls[1][1].body)).toEqual({ path: '/work/a.md', action: 'restore', trash_id: 'a'.repeat(32) })
-+  expect(String(fetch.mock.calls[1][0])).toBe('https://chat.example/chat/_wangh/workspace/entry')
++  expect(fetch).toHaveBeenNthCalledWith(2, new URL('https://chat.example/chat/_wangh/workspace/entry'), expect.objectContaining({
++    body: JSON.stringify({ path: '/work/a.md', action: 'restore', trash_id: 'a'.repeat(32) }),
++  }))
 +})
 +
 +it.each([
@@ -81015,10 +81016,10 @@ index 0000000000..b6feb6893a
 +})
 diff --git a/packages/client/ui-sidebar-files/tests/workspace-batch.client.spec.ts b/packages/client/ui-sidebar-files/tests/workspace-batch.client.spec.ts
 new file mode 100644
-index 0000000000..16a4599306
+index 0000000000..f0172b6f2f
 --- /dev/null
 +++ b/packages/client/ui-sidebar-files/tests/workspace-batch.client.spec.ts
-@@ -0,0 +1,49 @@
+@@ -0,0 +1,50 @@
 +import { describe, expect, it, vi } from 'vitest'
 +import { trashWorkspaceEntries } from '../src/client/workspace-batch.ts'
 +
@@ -81036,10 +81037,11 @@ index 0000000000..16a4599306
 +    const pending = new Map<string, ReturnType<typeof deferred<void>>>()
 +    let active = 0
 +    let maximum = 0
-+    const change = vi.fn(async (path: string) => {
++    const change = vi.fn(async (path: string): Promise<string | undefined> => {
 +      active += 1; maximum = Math.max(maximum, active)
 +      const wait = deferred<void>(); pending.set(path, wait)
 +      try { await wait.promise } finally { active -= 1 }
++      return undefined
 +    })
 +    const result = trashWorkspaceEntries(entries, { change }, new AbortController().signal, 2)
 +    await vi.waitFor(() => expect(change).toHaveBeenCalledTimes(2))
@@ -81058,12 +81060,12 @@ index 0000000000..16a4599306
 +
 +  it('stops scheduling remaining entries after the scope is cancelled', async () => {
 +    const controller = new AbortController()
-+    const wait = deferred<void>()
++    const wait = deferred<string | undefined>()
 +    const change = vi.fn(() => wait.promise)
 +    const result = trashWorkspaceEntries(entries, { change }, controller.signal, 1)
 +    await vi.waitFor(() => expect(change).toHaveBeenCalledTimes(1))
 +    controller.abort()
-+    wait.resolve()
++    wait.resolve(undefined)
 +    expect(await result).toEqual([])
 +    expect(change).toHaveBeenCalledTimes(1)
 +  })

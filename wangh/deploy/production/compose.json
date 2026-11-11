@@ -33,7 +33,7 @@
       "expose": [
         "8000"
       ],
-      "image": "wanglabai-dsh-worker:0.9.0-20261112-033723",
+      "image": "wanglabai-dsh-worker:0.9.0-20261112-064658",
       "mem_limit": "17179869184",
       "mem_reservation": "8589934592",
       "memswap_limit": "17179869184",
@@ -72,7 +72,7 @@
       "expose": [
         "8000"
       ],
-      "image": "wanglabai-dsh-worker:0.9.0-20261112-033723",
+      "image": "wanglabai-dsh-worker:0.9.0-20261112-064658",
       "mem_limit": "17179869184",
       "mem_reservation": "8589934592",
       "memswap_limit": "17179869184",
@@ -111,7 +111,7 @@
       "expose": [
         "8000"
       ],
-      "image": "wanglabai-dsh-worker:0.9.0-20261112-033723",
+      "image": "wanglabai-dsh-worker:0.9.0-20261112-064658",
       "mem_limit": "17179869184",
       "mem_reservation": "8589934592",
       "memswap_limit": "17179869184",
@@ -150,7 +150,7 @@
       "expose": [
         "8000"
       ],
-      "image": "wanglabai-dsh-worker:0.9.0-20261112-033723",
+      "image": "wanglabai-dsh-worker:0.9.0-20261112-064658",
       "mem_limit": "17179869184",
       "mem_reservation": "8589934592",
       "memswap_limit": "17179869184",
@@ -353,14 +353,14 @@
         "WANGLAB_ROLE": "control-plane",
         "WEBSOCKET_REDIS_URL": "redis://redis:6379/0",
         "WEBUI_SECRET_KEY": "${WANGLAB_WEBUI_SECRET_KEY:?required in production .env}",
-        "BUILD_HASH": "0.9.0-20261112-033723",
-        "WEBUI_BUILD_HASH": "0.9.0-20261112-033723",
-        "DEPLOYMENT_ID": "0.9.0-20261112-033723"
+        "BUILD_HASH": "0.9.0-20261112-064658",
+        "WEBUI_BUILD_HASH": "0.9.0-20261112-064658",
+        "DEPLOYMENT_ID": "0.9.0-20261112-064658"
       },
       "extra_hosts": [
         "host.docker.internal=host-gateway"
       ],
-      "image": "wanglabai:0.9.0-20261112-033723",
+      "image": "wanglabai:0.9.0-20261112-064658",
       "networks": {
         "wanglabai": null,
         "wanglabai-data": null

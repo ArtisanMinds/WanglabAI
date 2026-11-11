@@ -5,8 +5,8 @@
   "upstream_commit": "66491b05e3f05ad35bcdd4f6cd7ed26041d9e3db",
   "version": "0.2.2-rc.1",
   "patch_level": "wanglab-1",
-  "patch_sha256": "6af9aead2e0f3e838653d6af116be35520e831b69f557db54933bc947377765b",
-  "source_fingerprint": "d6217ab061dca7a4fbf75535cb64c0398e485064a233934585dd88aea942ca72",
+  "patch_sha256": "07d7aa5450fdcaee50a9e629dd0ebd16b87dd0a45c06d5fa23bb323d6e7a4dd9",
+  "source_fingerprint": "90be19627f7ed8d6ac67f1d66f7f96eecbe5d8e56a7261bce485d2c1d6a255c3",
   "files": [
     "THIRD_PARTY_NOTICES.md",
     "apps/cli/package.json",
