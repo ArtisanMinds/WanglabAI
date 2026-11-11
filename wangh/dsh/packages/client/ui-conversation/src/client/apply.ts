@@ -198,7 +198,10 @@ export function apply(ctx: Context, config: Config = Config({})): void {
     const folders = installEmbeddedWorkspace(ctx, () => t('workspace.bindingFailed'))
     slots.inject('conversation.hero.workspace', () => slots.register({
       name: 'conversation.hero.workspace', locale: NS,
-      inject: (): EmbeddedWorkspaceInjected => ({ hooks: { folderBinding: folders.state }, selectFolder: folders.select, createFolder: folders.create }),
+      inject: (): EmbeddedWorkspaceInjected => ({
+        hooks: { folderBinding: folders.state }, selectFolder: folders.select, createFolder: folders.create,
+        listSubdirectories: folders.subdirectories, selectSubdirectory: folders.selectSubdirectory,
+      }),
     }, EmbeddedWorkspaceSeat))
   }
   const conversationStore = createConversationStore()

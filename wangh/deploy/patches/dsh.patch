@@ -36017,7 +36017,7 @@ index ddfc9e2c98..f69cccf494 100644
    "files": [
      "locale/*.json",
 diff --git a/packages/client/ui-conversation/src/client/apply.ts b/packages/client/ui-conversation/src/client/apply.ts
-index 3328e1e5da..fb7389d8bb 100644
+index 3328e1e5da..2195bffd8f 100644
 --- a/packages/client/ui-conversation/src/client/apply.ts
 +++ b/packages/client/ui-conversation/src/client/apply.ts
 @@ -6,6 +6,7 @@ import z from '@deepseek-ai/schemastery'
@@ -36068,7 +36068,7 @@ index 3328e1e5da..fb7389d8bb 100644
    openSession(sessionId: SessionId): void
    openWorkspace(
      workspaceId: Parameters<ConversationInjected['selectWorkspace']>[0],
-@@ -188,6 +194,13 @@ export function apply(ctx: Context, config: Config = Config({})): void {
+@@ -188,6 +194,16 @@ export function apply(ctx: Context, config: Config = Config({})): void {
  
    ctx.effect(() => ctx.locale.register(NS, { zh, en, ja, es, fr, de, ru, pt }), 'ui-conversation: dictionaries')
    const t = ctx.locale.bind(NS)
@@ -36076,13 +36076,16 @@ index 3328e1e5da..fb7389d8bb 100644
 +    const folders = installEmbeddedWorkspace(ctx, () => t('workspace.bindingFailed'))
 +    slots.inject('conversation.hero.workspace', () => slots.register({
 +      name: 'conversation.hero.workspace', locale: NS,
-+      inject: (): EmbeddedWorkspaceInjected => ({ hooks: { folderBinding: folders.state }, selectFolder: folders.select, createFolder: folders.create }),
++      inject: (): EmbeddedWorkspaceInjected => ({
++        hooks: { folderBinding: folders.state }, selectFolder: folders.select, createFolder: folders.create,
++        listSubdirectories: folders.subdirectories, selectSubdirectory: folders.selectSubdirectory,
++      }),
 +    }, EmbeddedWorkspaceSeat))
 +  }
    const conversationStore = createConversationStore()
    const submissionPolicy = new ComposerSubmissionPolicy(
      ctx.configForms.get<ConversationSettings>(CONVERSATION_SETTINGS_NAMESPACE),
-@@ -211,7 +224,7 @@ export function apply(ctx: Context, config: Config = Config({})): void {
+@@ -211,7 +227,7 @@ export function apply(ctx: Context, config: Config = Config({})): void {
      for (const entry of slots.entries('conversation.view')) {
        /* v8 ignore next -- list registration validates id at load. */
        if (entry.options.id === undefined) continue
@@ -36091,7 +36094,7 @@ index 3328e1e5da..fb7389d8bb 100644
        tabs.push({
          id: entry.options.id,
          label: resolveSlotLabel(entry.options.label) ?? entry.options.id,
-@@ -278,8 +291,6 @@ export function apply(ctx: Context, config: Config = Config({})): void {
+@@ -278,8 +294,6 @@ export function apply(ctx: Context, config: Config = Config({})): void {
        { id: 'fixed.complementary' as ShortcutCommandId, label: () => t('shortcut.complementary'),
          keys: scope.shortcuts.describeBinding({ code: 'Enter', modifiers: ['primary'] }).keys,
          bindings: [{ code: 'Enter', modifiers: ['control'] }, { code: 'Enter', modifiers: ['meta'] }], group: 'input' },
@@ -36100,7 +36103,7 @@ index 3328e1e5da..fb7389d8bb 100644
        { id: 'fixed.mention' as ShortcutCommandId, label: () => t('shortcut.mention'), keys: ['@'],
          bindings: [{ code: 'Digit2', modifiers: ['shift'] }], group: 'input' },
      ]
-@@ -301,6 +312,21 @@ export function apply(ctx: Context, config: Config = Config({})): void {
+@@ -301,6 +315,21 @@ export function apply(ctx: Context, config: Config = Config({})): void {
  
    const inputHub = new InputHub(ctx, t)
    const composerBlocks = new ComposerBlockRegistry()
@@ -36122,7 +36125,7 @@ index 3328e1e5da..fb7389d8bb 100644
  
    ctx.inject(['commandUi'], (scope) => {
      const commands = scope.get('commandUi') as FileCommandRegistry
-@@ -321,6 +347,7 @@ export function apply(ctx: Context, config: Config = Config({})): void {
+@@ -321,6 +350,7 @@ export function apply(ctx: Context, config: Config = Config({})): void {
      resolve: (binding) => {
        trackBinding(binding)
        const shell = inputHub.shellFor(binding)
@@ -36130,7 +36133,7 @@ index 3328e1e5da..fb7389d8bb 100644
        const conversation = uiConversation.binding(binding)
        restoreView(binding.sessionId)
        return {
-@@ -338,6 +365,11 @@ export function apply(ctx: Context, config: Config = Config({})): void {
+@@ -338,6 +368,11 @@ export function apply(ctx: Context, config: Config = Config({})): void {
      children: {
        'conversation.header': { kind: 'single', scope: 'session-maybe' },
      },
@@ -36142,7 +36145,7 @@ index 3328e1e5da..fb7389d8bb 100644
    }, ConversationRoot)
  
    const registerConversationContent = () => slots.registerFactory({
-@@ -485,6 +517,7 @@ export function apply(ctx: Context, config: Config = Config({})): void {
+@@ -485,6 +520,7 @@ export function apply(ctx: Context, config: Config = Config({})): void {
            stop: undefined,
            hooks: {
              stopShortcut,
@@ -36150,7 +36153,7 @@ index 3328e1e5da..fb7389d8bb 100644
              busyEnter: submissionPolicy.busyEnter,
              fileUploads: ABSENT_FILE_UPLOADS,
              notices: ABSENT_NOTICES,
-@@ -499,12 +532,18 @@ export function apply(ctx: Context, config: Config = Config({})): void {
+@@ -499,12 +535,18 @@ export function apply(ctx: Context, config: Config = Config({})): void {
        const bridge = hostPathBridge()
        return {
          keyboard: shell,
@@ -36169,7 +36172,7 @@ index 3328e1e5da..fb7389d8bb 100644
            const uploads: File[] = []
            const references: ReferenceInsert[] = []
            const cwd = sessions.list.getSnapshot().byId[sessionId]?.cwd
-@@ -562,8 +601,16 @@ export function apply(ctx: Context, config: Config = Config({})): void {
+@@ -562,8 +604,16 @@ export function apply(ctx: Context, config: Config = Config({})): void {
              })
            },
          stop: () => { stop(sessionId) },
@@ -36186,7 +36189,7 @@ index 3328e1e5da..fb7389d8bb 100644
            busyEnter: submissionPolicy.busyEnter,
            fileUploads: conversation.fileUploads,
            notices: shell.notices,
-@@ -574,6 +621,108 @@ export function apply(ctx: Context, config: Config = Config({})): void {
+@@ -574,6 +624,108 @@ export function apply(ctx: Context, config: Config = Config({})): void {
      },
    }, InputBar)
  
@@ -36733,15 +36736,17 @@ index 0000000000..4d494fb0c8
 +}
 diff --git a/packages/client/ui-conversation/src/client/embedded-workspace.ts b/packages/client/ui-conversation/src/client/embedded-workspace.ts
 new file mode 100644
-index 0000000000..7c7465695d
+index 0000000000..9ac6e8b15c
 --- /dev/null
 +++ b/packages/client/ui-conversation/src/client/embedded-workspace.ts
-@@ -0,0 +1,109 @@
+@@ -0,0 +1,133 @@
 +/** OpenWebUI owns folder choices and applies their resident conversation binding. */
 +import type { Context } from '@deepseek-ai/cordis'
 +import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
 +
 +interface Folder { id: string; name: string; label?: string }
++/** A directory inside a Folder's workspace that has no Folder of its own. */
++export interface Subdirectory { parentId: string; name: string }
 +interface Binding {
 +  chatId: string; sessionId: string; root: string; chatPath: string
 +  folderId: string | null; locked: boolean; folders: readonly Folder[]
@@ -36807,6 +36812,35 @@ index 0000000000..7c7465695d
 +    }
 +  }, 'ui-conversation: embedded folder catalog')
 +
++  async function bind(selection: Record<string, unknown>): Promise<void> {
++    const current = state.getSnapshot()
++    const binding = current.binding
++    if (binding === null || current.pending || binding.locked) return
++    const basePath = host.__DSH_BASE_PATH__
++    if (basePath === undefined || !basePath.startsWith('/') || basePath.startsWith('//')) throw new Error(failed())
++    const controller = new AbortController()
++    request = controller
++    state.set({ ...current, pending: true })
++    try {
++      const response = await fetch(`${basePath}/_wangh/workspace`, {
++        method: 'PUT', credentials: 'same-origin', signal: controller.signal,
++        headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
++        body: JSON.stringify(selection),
++      })
++      const value: unknown = await response.json()
++      if (!response.ok) {
++        const detail = typeof value === 'object' && value !== null ? (value as { detail?: unknown }).detail : undefined
++        throw new Error(typeof detail === 'string' ? detail : failed())
++      }
++      const next = bindingFrom(value)
++      controller.signal.throwIfAborted()
++      if (next === null || next.chatId !== binding.chatId) throw new Error(failed())
++      parent.dispatchEvent(new CustomEvent('wangh:workspace-bound', { detail: value }))
++    } catch (error) {
++      if (!controller.signal.aborted) { state.set({ ...current, pending: false }); throw error }
++    }
++  }
++
 +  return {
 +    state,
 +    create(): void {
@@ -36815,34 +36849,27 @@ index 0000000000..7c7465695d
 +      parent.postMessage({ type: 'wangh:dsh:create-folder',
 +        chatId: binding.chatId, sessionId: binding.sessionId }, host.location.origin)
 +    },
-+    async select(folderId: string | null): Promise<void> {
-+      const current = state.getSnapshot()
-+      const binding = current.binding
-+      if (binding === null || current.pending || binding.locked || binding.folderId === folderId) return
-+      if (folderId !== null && !binding.folders.some(folder => folder.id === folderId)) throw new Error(failed())
++    /** Directories inside Folder workspaces that are not Folders yet; empty when unavailable. */
++    async subdirectories(signal: AbortSignal): Promise<readonly Subdirectory[]> {
 +      const basePath = host.__DSH_BASE_PATH__
-+      if (basePath === undefined || !basePath.startsWith('/') || basePath.startsWith('//')) throw new Error(failed())
-+      const controller = new AbortController()
-+      request = controller
-+      state.set({ ...current, pending: true })
-+      try {
-+        const response = await fetch(`${basePath}/_wangh/workspace`, {
-+          method: 'PUT', credentials: 'same-origin', signal: controller.signal,
-+          headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
-+          body: JSON.stringify({ folderId, projectId: null }),
-+        })
-+        const value: unknown = await response.json()
-+        if (!response.ok) {
-+          const detail = typeof value === 'object' && value !== null ? (value as { detail?: unknown }).detail : undefined
-+          throw new Error(typeof detail === 'string' ? detail : failed())
-+        }
-+        const next = bindingFrom(value)
-+        controller.signal.throwIfAborted()
-+        if (next === null || next.chatId !== binding.chatId) throw new Error(failed())
-+        parent.dispatchEvent(new CustomEvent('wangh:workspace-bound', { detail: value }))
-+      } catch (error) {
-+        if (!controller.signal.aborted) { state.set({ ...current, pending: false }); throw error }
-+      }
++      if (basePath === undefined || !basePath.startsWith('/') || basePath.startsWith('//')) return []
++      const response = await fetch(`${basePath}/_wangh/workspace/subdirectories`, { credentials: 'same-origin', signal })
++      if (!response.ok) return []
++      const value: unknown = await response.json()
++      const rows = typeof value === 'object' && value !== null ? (value as { directories?: unknown }).directories : undefined
++      return Array.isArray(rows) ? rows.filter((row): row is Subdirectory => typeof row === 'object' && row !== null
++        && typeof (row as Subdirectory).parentId === 'string' && typeof (row as Subdirectory).name === 'string') : []
++    },
++    /** Make an existing subdirectory its own Folder and run this conversation there. */
++    async selectSubdirectory(directory: Subdirectory): Promise<void> {
++      await bind({ createFolder: { name: directory.name, parentId: directory.parentId } })
++      parent.dispatchEvent(new CustomEvent('wangh:folders-changed'))
++    },
++    async select(folderId: string | null): Promise<void> {
++      const { binding, pending } = state.getSnapshot()
++      if (binding === null || pending || binding.locked || binding.folderId === folderId) return
++      if (folderId !== null && !binding.folders.some(folder => folder.id === folderId)) throw new Error(failed())
++      await bind({ folderId, projectId: null })
 +    },
 +  }
 +}
@@ -38556,7 +38583,7 @@ index 674b644a9f..4c004439ba 100644
    return (
      <div className={css.root} data-phase={phase}>
 diff --git a/packages/client/ui-conversation/src/client/skeleton/ConversationRoot.module.css b/packages/client/ui-conversation/src/client/skeleton/ConversationRoot.module.css
-index cfe0953095..5b444d768f 100644
+index cfe0953095..90d1b35ed5 100644
 --- a/packages/client/ui-conversation/src/client/skeleton/ConversationRoot.module.css
 +++ b/packages/client/ui-conversation/src/client/skeleton/ConversationRoot.module.css
 @@ -10,9 +10,8 @@
@@ -38653,7 +38680,7 @@ index cfe0953095..5b444d768f 100644
  .crumbCurrent {
    font-weight: 500;
    color: var(--dsw-alias-label-primary);
-@@ -201,42 +210,44 @@
+@@ -201,42 +210,51 @@
    display: none;
  }
  
@@ -38697,6 +38724,7 @@ index cfe0953095..5b444d768f 100644
 -  min-width: 0;
 -  min-height: 25px;
 +.headerEmbedded .tabs {
++  margin-top: 16px;
 +  padding-inline-start: max(8px, calc(var(--wangh-host-controls-start-inset, 0px) + 8px - 20px));
  }
  
@@ -38706,6 +38734,12 @@ index cfe0953095..5b444d768f 100644
 -   margins keep the layout box at its 25px row and text width. The active bar
 -   spans the text and reaches 1px past the tab box to sit over the header
 -   rule. */
++/* Embedded tabs share the host controls' and the Sidebar strip's 24px center line
++   (16px top + 16px text), and the 38px strip height, so both header rules meet. */
++.headerEmbedded .viewTabs {
++  min-height: 22px;
++}
++
 +/* figma .Tab 34:11442: 13/16 text (figma wt510, rendered 500). The 2px bar
 +   reaches 1px past the tab's box to end flush with the header's bottom edge,
 +   sitting over the rule. The press target extends 10px above the text into
@@ -38714,7 +38748,7 @@ index cfe0953095..5b444d768f 100644
  .tab {
    --dsh-tab-hit-inline: 10px;
  
-@@ -276,32 +287,6 @@
+@@ -276,30 +294,10 @@
    background: var(--dsw-alias-state-business-primary);
  }
  
@@ -38742,12 +38776,14 @@ index cfe0953095..5b444d768f 100644
 -.viewsMoreMenu {
 -  width: 288px;
 -  max-width: calc(100vw - 24px);
--}
--
++/* Embedded press target: 10px above the text, 6px below it to the 38px rule. */
++.headerEmbedded .tab {
++  min-height: 32px;
++  padding-bottom: 6px;
+ }
+ 
  .viewArea {
-   display: flex;
-   flex: 1;
-@@ -309,91 +294,6 @@
+@@ -309,91 +307,6 @@
    min-height: 0;
  }
  
@@ -38839,7 +38875,7 @@ index cfe0953095..5b444d768f 100644
  /* Composer context stack (Figma 9:937): standalone dock cards share one
     rhythm above the input card. */
  .composerStack {
-@@ -456,8 +356,8 @@
+@@ -456,8 +369,8 @@
  
  .embeddedBody {
    overflow: hidden;
@@ -38850,7 +38886,7 @@ index cfe0953095..5b444d768f 100644
    --dsh-composer-side-clearance: 8px;
    --dsh-composer-dock-inset: 8px;
  }
-@@ -495,38 +395,15 @@
+@@ -495,38 +408,15 @@
  .embeddedBody[data-content-phase='active'] .composerSeat {
    position: sticky;
    bottom: 0;
@@ -38894,7 +38930,7 @@ index cfe0953095..5b444d768f 100644
  }
  
  /* Views may opt into a composer overlay while ConversationRoot retains
-@@ -587,28 +464,22 @@
+@@ -587,28 +477,22 @@
  
  .heroWorkspaceRow {
    display: flex;
@@ -39321,20 +39357,23 @@ index 782aacfe0a..fbf4432153 100644
  }
 diff --git a/packages/client/ui-conversation/src/client/skeleton/EmbeddedWorkspaceSeat.tsx b/packages/client/ui-conversation/src/client/skeleton/EmbeddedWorkspaceSeat.tsx
 new file mode 100644
-index 0000000000..2ce279832f
+index 0000000000..3902c98458
 --- /dev/null
 +++ b/packages/client/ui-conversation/src/client/skeleton/EmbeddedWorkspaceSeat.tsx
-@@ -0,0 +1,50 @@
+@@ -0,0 +1,73 @@
 +/** The host Folder selector is separate from the permission preset control. */
-+import { useState } from 'react'
++import { useEffect, useState } from 'react'
 +import { IconFolderCloseRegular, IconPlusOutlineRegular, Menu, Tooltip } from '@deepseek-ai/dsh-client-ui-primitives'
 +import type { PropsRuntime, PropsLocale, InjectFace } from '@deepseek-ai/dsh-client-ui-slots'
-+import type { installEmbeddedWorkspace } from '../embedded-workspace.ts'
++import type { installEmbeddedWorkspace, Subdirectory } from '../embedded-workspace.ts'
 +import { WorkspaceChip } from './EmptyHero.tsx'
 +
 +export interface EmbeddedWorkspaceInjected {
 +  hooks: { folderBinding: ReturnType<typeof installEmbeddedWorkspace>['state'] }
 +  selectFolder: (folderId: string | null) => Promise<void>
++  /** Existing directories inside Folders that can become Folders; read when the menu opens. */
++  listSubdirectories: (signal: AbortSignal) => Promise<readonly Subdirectory[]>
++  selectSubdirectory: (directory: Subdirectory) => Promise<void>
 +  createFolder: () => void
 +}
 +type Props = PropsRuntime<'conversation.hero.workspace'> & PropsLocale<'conversation'> & InjectFace<EmbeddedWorkspaceInjected>
@@ -39343,10 +39382,19 @@ index 0000000000..2ce279832f
 + * @param props - binding, Session state, selection callback, and locale.
 + * @returns the composer folder selector and any selection failure.
 + */
-+export function EmbeddedWorkspaceSeat({ useFolderBinding, selectFolder, createFolder, disabled = false, t }: Props) {
++export function EmbeddedWorkspaceSeat({
++  useFolderBinding, selectFolder, listSubdirectories, selectSubdirectory, createFolder, disabled = false, t,
++}: Props) {
 +  const { binding, pending } = useFolderBinding(state => state)
 +  const [open, setOpen] = useState(false)
 +  const [error, setError] = useState<string | null>(null)
++  const [subdirectories, setSubdirectories] = useState<readonly Subdirectory[]>([])
++  useEffect(() => {
++    if (!open) return
++    const controller = new AbortController()
++    listSubdirectories(controller.signal).then(setSubdirectories, () => { /* Optional choices: the menu keeps its Folders. */ })
++    return () => { controller.abort() }
++  }, [open, listSubdirectories])
 +  if (binding === null) return null
 +  const selected = binding.folders.find(folder => folder.id === binding.folderId)
 +  const label = selected?.label ?? selected?.name ?? t('workspace.conversationScope')
@@ -39362,15 +39410,26 @@ index 0000000000..2ce279832f
 +      </Tooltip>}
 +      items={[
 +        { id: 'none', label: t('workspace.conversationScope'), icon: <IconFolderCloseRegular /> },
-+        ...binding.folders.map(folder => ({ id: `folder:${folder.id}`, label: folder.label ?? folder.name, icon: <IconFolderCloseRegular /> })),
++        ...binding.folders.flatMap(folder => [
++          { id: `folder:${folder.id}`, label: folder.label ?? folder.name, icon: <IconFolderCloseRegular /> },
++          ...subdirectories.filter(directory => directory.parentId === folder.id).map((directory, index) => ({
++            id: `directory:${folder.id}:${index}`, label: `${folder.label ?? folder.name} / ${directory.name}`, icon: <IconFolderCloseRegular />,
++          })),
++        ]),
 +        { id: 'create', label: t('workspace.createFolder'), icon: <IconPlusOutlineRegular /> },
 +      ]}
-+      onSelect={id => {
++      onSelect={(id) => {
 +        if (unavailable) return
 +        setOpen(false)
 +        if (id === 'create') { createFolder(); return }
-+        void selectFolder(id === 'none' ? null : id.slice('folder:'.length))
-+          .catch((reason: unknown) => { setError(reason instanceof Error ? reason.message : String(reason)) })
++        const fail = (reason: unknown): void => { setError(reason instanceof Error ? reason.message : String(reason)) }
++        if (id.startsWith('directory:')) {
++          const [, parentId, index] = id.split(':')
++          const directory = subdirectories.filter(item => item.parentId === parentId)[Number(index)]
++          if (directory !== undefined) void selectSubdirectory(directory).catch(fail)
++          return
++        }
++        void selectFolder(id === 'none' ? null : id.slice('folder:'.length)).catch(fail)
 +      }} />
 +    {error !== null && <span role="alert">{error}</span>}
 +  </>
@@ -42320,10 +42379,10 @@ index 0000000000..b5d498be02
 +})
 diff --git a/packages/client/ui-conversation/tests/embedded-workspace.client.spec.ts b/packages/client/ui-conversation/tests/embedded-workspace.client.spec.ts
 new file mode 100644
-index 0000000000..55dc247075
+index 0000000000..4eefaf1392
 --- /dev/null
 +++ b/packages/client/ui-conversation/tests/embedded-workspace.client.spec.ts
-@@ -0,0 +1,78 @@
+@@ -0,0 +1,100 @@
 +// @vitest-environment jsdom
 +import { Context } from '@deepseek-ai/cordis'
 +import { afterEach, expect, it, vi } from 'vitest'
@@ -42400,6 +42459,28 @@ index 0000000000..55dc247075
 +  const folders = installEmbeddedWorkspace(ctx, () => message)
 +  message = '无法切换文件夹'
 +  await expect(folders.select('missing')).rejects.toThrow(message)
++  await ctx.fiber.dispose()
++})
++
++it('lists unbound subdirectories and turns one into its own folder for this conversation', async () => {
++  Object.assign(window, { __WANGH_WORKSPACE__: initial, __DSH_BASE_PATH__: '/api/v1/wanglab/dsh/chats/draft' })
++  const next = { ...initial, sessionId: 'next', root: '/folder/Slides', folderId: 'created' }
++  const fetch = vi.fn()
++    .mockResolvedValueOnce({ ok: true, json: async () => ({ directories: [{ parentId: 'folder', name: 'Slides' }, { name: 'bad' }] }) })
++    .mockResolvedValueOnce({ ok: true, json: async () => next })
++  vi.stubGlobal('fetch', fetch)
++  const changed = vi.fn()
++  window.addEventListener('wangh:folders-changed', changed)
++  const ctx = new Context()
++  const folders = installEmbeddedWorkspace(ctx, () => 'Failed')
++  const directories = await folders.subdirectories(new AbortController().signal)
++  expect(directories).toEqual([{ parentId: 'folder', name: 'Slides' }])
++  expect(String(fetch.mock.calls[0]?.[0])).toBe('/api/v1/wanglab/dsh/chats/draft/_wangh/workspace/subdirectories')
++  await folders.selectSubdirectory(directories[0]!)
++  expect(JSON.parse(fetch.mock.calls[1]?.[1].body as string)).toEqual({ createFolder: { name: 'Slides', parentId: 'folder' } })
++  expect(folders.state.getSnapshot().binding).toMatchObject({ folderId: 'created', root: '/folder/Slides' })
++  expect(changed).toHaveBeenCalledOnce()
++  window.removeEventListener('wangh:folders-changed', changed)
 +  await ctx.fiber.dispose()
 +})
 diff --git a/packages/client/ui-conversation/tests/extension-control.client.spec.tsx b/packages/client/ui-conversation/tests/extension-control.client.spec.tsx

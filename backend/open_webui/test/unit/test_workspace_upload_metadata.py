@@ -228,3 +228,26 @@ async def test_failed_executor_mutation_does_not_change_upload_metadata(upload_d
             await agent_files.delete_workspace_entry(request(), path="notes.md", purge=operation == "purge",
                 project_id=None, user=SimpleNamespace(id="owner"), chat_id="chat", folder_id=None)
     assert agent_files._stored_file_sources("owner", selected.root) == {"notes.md": {"id": None, "created_at": 123}}
+
+
+@pytest.mark.asyncio
+async def test_folder_picker_offers_plain_subdirectories_that_are_not_folders_yet(monkeypatch):
+    parent = SimpleNamespace(id="robot", name="industrial_robot", parent_id=None,
+        meta={"workspace_root": "/home/user/workspace/.folders/robot"})
+    child = SimpleNamespace(id="child", name="drawings", parent_id="robot", meta={})
+    monkeypatch.setattr(dsh_web, "_resolve_scoped_surface_context", AsyncMock(return_value=context(scope())))
+    monkeypatch.setattr(dsh_web.Folders, "get_folders_by_user_id", lambda _user: [parent, child])
+    monkeypatch.setattr(dsh_web, "folder_workspace_bindings", lambda folders: {
+        "robot": SimpleNamespace(root="/home/user/workspace/.folders/robot"),
+        "child": SimpleNamespace(root="/home/user/workspace/.folders/robot/drawings")})
+    monkeypatch.setattr(dsh_web, "_resolve_terminal_target", AsyncMock(return_value=object()))
+    listings = {
+        "/home/user/workspace/.folders/robot": [
+            {"name": "两页PPT设计", "type": "directory"}, {"name": "drawings", "type": "directory"},
+            {"name": ".wangh", "type": "directory"}, {"name": "notes.md", "type": "file"}],
+        "/home/user/workspace/.folders/robot/drawings": [],
+    }
+    terminal = AsyncMock(side_effect=lambda _t, _m, _p, _id, query: (200, json.dumps({"entries": listings[query["directory"]]}).encode()))
+    monkeypatch.setattr(dsh_web, "_terminal_http", terminal)
+    result = await dsh_web.dsh_workspace_subdirectories(request(), "chat", SimpleNamespace(id="owner"))
+    assert result == {"directories": [{"parentId": "robot", "name": "两页PPT设计"}]}

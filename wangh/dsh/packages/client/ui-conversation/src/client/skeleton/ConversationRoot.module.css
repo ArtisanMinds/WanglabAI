@@ -240,7 +240,14 @@ button.crumb:hover {
 }
 
 .headerEmbedded .tabs {
+  margin-top: 16px;
   padding-inline-start: max(8px, calc(var(--wangh-host-controls-start-inset, 0px) + 8px - 20px));
+}
+
+/* Embedded tabs share the host controls' and the Sidebar strip's 24px center line
+   (16px top + 16px text), and the 38px strip height, so both header rules meet. */
+.headerEmbedded .viewTabs {
+  min-height: 22px;
 }
 
 /* figma .Tab 34:11442: 13/16 text (figma wt510, rendered 500). The 2px bar
@@ -285,6 +292,12 @@ button.crumb:hover {
 
 .tabActive::after {
   background: var(--dsw-alias-state-business-primary);
+}
+
+/* Embedded press target: 10px above the text, 6px below it to the 38px rule. */
+.headerEmbedded .tab {
+  min-height: 32px;
+  padding-bottom: 6px;
 }
 
 .viewArea {

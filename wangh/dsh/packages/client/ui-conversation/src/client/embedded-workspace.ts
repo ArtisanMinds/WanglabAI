@@ -3,6 +3,8 @@ import type { Context } from '@deepseek-ai/cordis'
 import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
 
 interface Folder { id: string; name: string; label?: string }
+/** A directory inside a Folder's workspace that has no Folder of its own. */
+export interface Subdirectory { parentId: string; name: string }
 interface Binding {
   chatId: string; sessionId: string; root: string; chatPath: string
   folderId: string | null; locked: boolean; folders: readonly Folder[]
@@ -68,6 +70,35 @@ export function installEmbeddedWorkspace(ctx: Context, failed: () => string) {
     }
   }, 'ui-conversation: embedded folder catalog')
 
+  async function bind(selection: Record<string, unknown>): Promise<void> {
+    const current = state.getSnapshot()
+    const binding = current.binding
+    if (binding === null || current.pending || binding.locked) return
+    const basePath = host.__DSH_BASE_PATH__
+    if (basePath === undefined || !basePath.startsWith('/') || basePath.startsWith('//')) throw new Error(failed())
+    const controller = new AbortController()
+    request = controller
+    state.set({ ...current, pending: true })
+    try {
+      const response = await fetch(`${basePath}/_wangh/workspace`, {
+        method: 'PUT', credentials: 'same-origin', signal: controller.signal,
+        headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+        body: JSON.stringify(selection),
+      })
+      const value: unknown = await response.json()
+      if (!response.ok) {
+        const detail = typeof value === 'object' && value !== null ? (value as { detail?: unknown }).detail : undefined
+        throw new Error(typeof detail === 'string' ? detail : failed())
+      }
+      const next = bindingFrom(value)
+      controller.signal.throwIfAborted()
+      if (next === null || next.chatId !== binding.chatId) throw new Error(failed())
+      parent.dispatchEvent(new CustomEvent('wangh:workspace-bound', { detail: value }))
+    } catch (error) {
+      if (!controller.signal.aborted) { state.set({ ...current, pending: false }); throw error }
+    }
+  }
+
   return {
     state,
     create(): void {
@@ -76,34 +107,27 @@ export function installEmbeddedWorkspace(ctx: Context, failed: () => string) {
       parent.postMessage({ type: 'wangh:dsh:create-folder',
         chatId: binding.chatId, sessionId: binding.sessionId }, host.location.origin)
     },
-    async select(folderId: string | null): Promise<void> {
-      const current = state.getSnapshot()
-      const binding = current.binding
-      if (binding === null || current.pending || binding.locked || binding.folderId === folderId) return
-      if (folderId !== null && !binding.folders.some(folder => folder.id === folderId)) throw new Error(failed())
+    /** Directories inside Folder workspaces that are not Folders yet; empty when unavailable. */
+    async subdirectories(signal: AbortSignal): Promise<readonly Subdirectory[]> {
       const basePath = host.__DSH_BASE_PATH__
-      if (basePath === undefined || !basePath.startsWith('/') || basePath.startsWith('//')) throw new Error(failed())
-      const controller = new AbortController()
-      request = controller
-      state.set({ ...current, pending: true })
-      try {
-        const response = await fetch(`${basePath}/_wangh/workspace`, {
-          method: 'PUT', credentials: 'same-origin', signal: controller.signal,
-          headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
-          body: JSON.stringify({ folderId, projectId: null }),
-        })
-        const value: unknown = await response.json()
-        if (!response.ok) {
-          const detail = typeof value === 'object' && value !== null ? (value as { detail?: unknown }).detail : undefined
-          throw new Error(typeof detail === 'string' ? detail : failed())
-        }
-        const next = bindingFrom(value)
-        controller.signal.throwIfAborted()
-        if (next === null || next.chatId !== binding.chatId) throw new Error(failed())
-        parent.dispatchEvent(new CustomEvent('wangh:workspace-bound', { detail: value }))
-      } catch (error) {
-        if (!controller.signal.aborted) { state.set({ ...current, pending: false }); throw error }
-      }
+      if (basePath === undefined || !basePath.startsWith('/') || basePath.startsWith('//')) return []
+      const response = await fetch(`${basePath}/_wangh/workspace/subdirectories`, { credentials: 'same-origin', signal })
+      if (!response.ok) return []
+      const value: unknown = await response.json()
+      const rows = typeof value === 'object' && value !== null ? (value as { directories?: unknown }).directories : undefined
+      return Array.isArray(rows) ? rows.filter((row): row is Subdirectory => typeof row === 'object' && row !== null
+        && typeof (row as Subdirectory).parentId === 'string' && typeof (row as Subdirectory).name === 'string') : []
+    },
+    /** Make an existing subdirectory its own Folder and run this conversation there. */
+    async selectSubdirectory(directory: Subdirectory): Promise<void> {
+      await bind({ createFolder: { name: directory.name, parentId: directory.parentId } })
+      parent.dispatchEvent(new CustomEvent('wangh:folders-changed'))
+    },
+    async select(folderId: string | null): Promise<void> {
+      const { binding, pending } = state.getSnapshot()
+      if (binding === null || pending || binding.locked || binding.folderId === folderId) return
+      if (folderId !== null && !binding.folders.some(folder => folder.id === folderId)) throw new Error(failed())
+      await bind({ folderId, projectId: null })
     },
   }
 }

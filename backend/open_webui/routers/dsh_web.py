@@ -9302,6 +9302,31 @@ async def dsh_workspace_storage(request: Request, chat_id: str, user=Depends(get
     return await _storage(request, user, scope or _dsh_file_scope(user, context))
 
 
+@router.get("/chats/{chat_id}/_wangh/workspace/subdirectories")
+async def dsh_workspace_subdirectories(request: Request, chat_id: str, user=Depends(get_verified_user)):
+    """Directories inside each Folder's workspace that are not yet Folders themselves."""
+    context = await _resolve_scoped_surface_context(request, user, chat_id)
+    folders = Folders.get_folders_by_user_id(str(user.id)) or []
+    roots = {folder_id: binding.root for folder_id, binding in folder_workspace_bindings(folders).items()}
+    taken = set(roots.values())
+    target = await _resolve_terminal_target(request, user, context_id=context.terminal_context_id)
+    terminal_id = _terminal_session_id(str(user.id), context.chat_id, context.workspace_root)
+    limit = asyncio.Semaphore(8)
+
+    async def read(folder_id: str, root: str) -> list[dict[str, str]]:
+        async with limit:
+            code, body = await _terminal_http(target, "GET", "files/list", terminal_id, query={"directory": root})
+        entries = (_terminal_json_object(body) or {}).get("entries") if code < 400 else None
+        return [{"parentId": folder_id, "name": entry["name"]} for entry in entries or []
+                if isinstance(entry, dict) and entry.get("type") == "directory"
+                and _workspace_name_is_safe(entry.get("name")) and not entry["name"].startswith(".")
+                and entry["name"] not in PRIVATE_WORKSPACE_DIRECTORIES
+                and os.path.join(root, entry["name"]) not in taken]
+
+    found = await asyncio.gather(*(read(folder_id, root) for folder_id, root in roots.items()))
+    return {"directories": [item for items in found for item in items]}
+
+
 @router.post("/chats/{chat_id}/_wangh/workspace/mkdir")
 async def dsh_workspace_mkdir(request: Request, chat_id: str, user=Depends(get_verified_user)):
     context = await _resolve_scoped_surface_context(request, user, chat_id)
