@@ -153,8 +153,33 @@ def test_workspace_payload_lists_native_folders_and_legacy_ownership(monkeypatch
             "parentId": None,
             "projectId": 7,
             "root": "/home/user/workspace/.projects/7/API",
-            "label": "API",
+            "label": "Research / API",
         },
+    ]
+
+
+def test_workspace_payload_lists_empty_and_nested_folders_by_full_path(monkeypatch):
+    course = _folder("course", "Course")
+    week = _folder("week", "Week 3", parent_id="course")
+    notes = _folder("notes", "Notes", parent_id="week")
+    other = _folder("other", "Notes")
+    context = dsh_web.DshChatContext(
+        chat_id="chat-a",
+        chat=SimpleNamespace(user_id="user-a", folder_id=None, chat={}),
+        session=SimpleNamespace(user_id="user-a", harness_session_id="dsh-a", project_id=None),
+    )
+    monkeypatch.setattr(dsh_web.Agents, "has_run_for_chat", lambda *_args: False)
+    monkeypatch.setattr(
+        dsh_web.Folders, "get_folders_by_user_id", lambda _user_id: [notes, other, week, course]
+    )
+
+    payload = dsh_web._workspace_binding_payload(SimpleNamespace(id="user-a"), context)
+
+    assert [(item["id"], item["label"]) for item in payload["folders"]] == [
+        ("course", "Course"),
+        ("week", "Course / Week 3"),
+        ("notes", "Course / Week 3 / Notes"),
+        ("other", "Notes"),
     ]
 
 

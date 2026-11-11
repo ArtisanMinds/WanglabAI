@@ -50,7 +50,9 @@ export class SessionSkillCatalog extends TypertRemoteService {
         ?? this.ctx.workingDirectory.defaultDirectory
       agentPreset = observation.projections.values.agentPreset ?? undefined
       const live = this.ctx.agents.get(sessionId)
-      if (live !== undefined) cwd = await this.ctx.workingDirectory.ensure(live, signal)
+      // Catalog metadata must remain readable after the run route is released.
+      // The next execution validates the committed directory in its own run scope.
+      if (live !== undefined) cwd = this.ctx.workingDirectory.get(live.session)
     } catch (error: unknown) {
       if (error instanceof SessionQueryError
         && error.code === 'SESSION_QUERY_SESSION_NOT_FOUND') {
@@ -78,7 +80,8 @@ export class SessionSkillCatalog extends TypertRemoteService {
     await using lease = live === undefined ? await this.scopeFor(agentPreset) : undefined
     const scope = live ?? lease?.key
     try {
-      const skills = (await skillRegistry.list({ cwd, scope, includeRestricted: true })).filter(isUserInvocable)
+      const list = () => skillRegistry.list({ cwd, scope, signal, includeRestricted: true })
+      const skills = (await (live === undefined ? list() : this.ctx.agents.withInitiator(live, list))).filter(isUserInvocable)
       return {
         skills: skills.map(skill => ({
           name: skill.name,

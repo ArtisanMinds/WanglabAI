@@ -4,10 +4,17 @@ import re
 from collections.abc import Iterable
 
 
+# Titles that mean "not named yet"; auto titling replaces only these.
+PLACEHOLDER_CHAT_TITLES = frozenset({"", "New Chat", "New Conversation", "\u65b0\u5bf9\u8bdd"})
+
+
 def next_branch_title(
     source_title: str, existing_titles: Iterable[str], source_is_branch: bool = False
 ) -> str:
-    base_title = source_title.strip() or "New Chat"
+    # A branch of an unnamed chat stays unnamed, so its first answer names it.
+    if source_title.strip() in PLACEHOLDER_CHAT_TITLES:
+        return "New Chat"
+    base_title = source_title.strip()
     if source_is_branch:
         base_title = re.sub(
             r"(?:\s+-\s+(?:\(\d+\)|branch|\u5206\u652f))+$", "", base_title,

@@ -15,7 +15,7 @@ function activity(name: string): ProcessActivity {
   if (['bash', 'pwsh', 'exec_command', 'write_stdin'].includes(name) || name.startsWith('terminal_')) return 'commands'
   if (name === 'run_code') return 'code'
   if (name === 'web_search') return 'webSearch'
-  if (name === 'web_fetch') return 'webFetch'
+  if (name === 'web_fetch') return 'webSearch'
   if (name === 'subagent' || name.startsWith('subagent_')) return 'subagents'
   if (['todo_write', 'create_goal', 'update_goal', 'get_goal'].includes(name)) return 'plan'
   if (name === 'ask_user_question' || name === 'request_user_input') return 'questions'

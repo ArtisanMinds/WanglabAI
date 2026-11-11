@@ -326,3 +326,47 @@ async def test_reconciliation_wake_bypasses_periodic_recovery_interval(monkeypat
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
+
+
+@pytest.mark.parametrize("entry,expected", [
+    ({"created_at": 1_762_900_000}, 1_762_900_000),
+    ({}, None),
+])
+def test_usage_log_time_follows_the_new_api_consume_log(entry, expected):
+    assert agents_router._new_api_log_time(entry) == expected
+
+
+def test_pending_receipts_retry_on_a_short_schedule(monkeypatch):
+    async def scenario():
+        calls = []
+
+        async def reconcile(_app):
+            # New API has not committed the consume row yet.
+            calls.append(asyncio.get_running_loop().time())
+            return 0
+
+        monkeypatch.setattr(agents_router, "reconcile_pending_relay_billing_once", reconcile)
+        monkeypatch.setattr(agents_router, "_RELAY_RECONCILE_INTERVAL_SECONDS", 60)
+        monkeypatch.setattr(agents_router, "_RELAY_RECONCILE_RETRY_SECONDS", (0.01, 0.02))
+        monkeypatch.setattr(agents_router, "_RELAY_RECONCILE_MIN_AGE_MS", 0)
+        task = asyncio.create_task(
+            agents_router.periodic_pending_relay_billing_reconcile(SimpleNamespace())
+        )
+        try:
+            await asyncio.sleep(0.01)
+            agents_router._wake_pending_relay_reconcile()  # A stream ends with a receipt.
+            for _ in range(100):
+                if len(calls) >= 4:
+                    break
+                await asyncio.sleep(0.01)
+            # Wake pass, then two short retries; the next waits the full interval.
+            assert len(calls) == 4
+            assert calls[3] - calls[1] < 1
+            await asyncio.sleep(0.1)
+            assert len(calls) == 4
+        finally:
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+
+    asyncio.run(scenario())

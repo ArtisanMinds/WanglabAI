@@ -86,23 +86,27 @@ def test_grok_47_uses_one_reasoning_policy_for_selection_dispatch_and_search(mon
     }
 
 
-def test_argon_native_route_shares_the_channel_efforts_with_dispatch(monkeypatch):
+@pytest.mark.parametrize("native_id", ["gemini-4-argon", "gemini-4-carbon"])
+def test_gemini_4_native_route_shares_the_channel_efforts_with_dispatch(monkeypatch, native_id):
     compose = json.loads((Path(__file__).resolve().parents[4] / "wangh/deploy/production/compose.json").read_text())
     configured = json.loads(compose["services"]["webui"]["environment"]["WANGLAB_MODEL_REASONING_OVERRIDES"])
     monkeypatch.setattr(model_reasoning, "MODEL_REASONING_OVERRIDES", configured)
     model = {
-        "id": "gemini-4-argon", "api_type": "gemini", "catalogProvider": "google",
-        "catalogModelId": "gemini-4-argon",
+        "id": native_id, "api_type": "gemini", "catalogProvider": "google",
+        "catalogModelId": native_id,
         "info": {"meta": {"capabilities": {"text": True, "vision": True}}},
     }
     directory = dsh_web._managed_catalog_profile(model["id"], model)
     dispatched = harness_runtime._dsh_profile_overrides(model)[1]
     assert directory["api"] == "google-generative-ai"
     assert directory["baseURL"].endswith("/relay/v1beta")
+    assert directory["models"][0]["requestModelId"] == native_id
     assert directory["models"][0]["reasoningEfforts"] == dispatched["reasoningEfforts"] == {
         "low": "LOW", "medium": "MEDIUM", "high": "HIGH",
     }
     assert directory["models"][0]["input"] == ["text", "image"]
+    assert "compat" not in directory["models"][0]
+    assert "compat" not in dispatched
     for effort, level in {"low": "LOW", "medium": "MEDIUM", "high": "HIGH"}.items():
         assert gemini._gemini_thinking_config(model["id"], effort) == {
             "includeThoughts": True, "thinkingLevel": level,
@@ -120,12 +124,42 @@ def test_discovery_reasoning_flags_are_not_profile_defaults(reasoning):
     })[0]
 
 
+def test_fable_native_adaptive_efforts_are_shared_by_directory_and_dispatch(monkeypatch):
+    efforts = {level: level for level in ("low", "medium", "high", "xhigh", "max")}
+    monkeypatch.setattr(model_reasoning, "MODEL_REASONING_OVERRIDES", {
+        "anthropic/claude-fable-5-2": efforts,
+    })
+    model = {
+        "id": "claude-fable-5-2", "api_type": "anthropic",
+        "catalogProvider": "anthropic", "catalogModelId": "claude-fable-5-2",
+        "info": {"meta": {
+            "max_context_tokens": 256000,
+            "compaction_threshold_tokens": 220000,
+            "capabilities": {"text": True, "vision": True},
+            "dsh": {
+                "compat": {"forceAdaptiveThinking": True},
+            },
+        }},
+    }
+    directory = dsh_web._managed_catalog_profile(model["id"], model)
+    dispatched = harness_runtime._dsh_profile_overrides(model)[1]
+    assert directory["api"] == "anthropic-messages"
+    entry = directory["models"][0]
+    assert entry["requestModelId"] == entry["catalogModelId"] == "claude-fable-5-2"
+    assert entry["reasoningEfforts"] == dispatched["reasoningEfforts"] == efforts
+    assert entry["compat"] == dispatched["compat"] == {"forceAdaptiveThinking": True}
+    assert entry["input"] == ["text", "image"]
+    assert entry["contextWindow"] == 256000
+    assert entry["compactionThresholdTokens"] == 220000
+
+
 @pytest.mark.parametrize("model,effort,field,value", [
     ("gemini-3.8-flash", "medium", "thinkingLevel", "MEDIUM"),
     ("gemini-3-pro-preview", "medium", "thinkingLevel", "HIGH"),
     ("gemini-3.0-pro", "medium", "thinkingLevel", "HIGH"),
     ("gemini-3-flash-preview", "minimal", "thinkingLevel", "MINIMAL"),
     ("gemini-4-argon", "medium", "thinkingLevel", "MEDIUM"),
+    ("gemini-4-carbon", "medium", "thinkingLevel", "MEDIUM"),
     ("gemini-2.5-pro", "high", "thinkingBudget", 32768),
     ("gemini-2.5-flash-lite", "minimal", "thinkingBudget", 512),
 ])

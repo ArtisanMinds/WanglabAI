@@ -712,7 +712,8 @@ async def _fetch_payload(
     if owns_session:
         session = aiohttp.ClientSession(
             trust_env=True,
-            timeout=aiohttp.ClientTimeout(total=AIOHTTP_CLIENT_TIMEOUT),
+            # This lookup runs under the reconciliation lock; never wait unbounded.
+            timeout=aiohttp.ClientTimeout(total=min(AIOHTTP_CLIENT_TIMEOUT or 30, 30)),
         )
     try:
         assert session is not None

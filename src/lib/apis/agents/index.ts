@@ -131,9 +131,7 @@ export type AgentRun = {
 	current_turn: number;
 	current_step: number;
 	cancel_requested: boolean;
-	lease_owner: string | null;
 	lease_expires_at: number | null;
-	config?: Record<string, unknown>;
 	error: Record<string, unknown> | string | null;
 	created_at: number;
 	started_at: number | null;

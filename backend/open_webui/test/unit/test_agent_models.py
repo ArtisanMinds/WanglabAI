@@ -1,3 +1,4 @@
+import time
 import os
 from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
@@ -1544,6 +1545,118 @@ def test_usage_totals_can_exclude_metadata_cost_from_turn_usage():
         assert all_totals["total_price"] == pytest.approx(0.00035)
         assert turn_totals["new_api_quota"] == 100
         assert turn_totals["total_price"] == pytest.approx(0.0002)
+
+
+def test_usage_totals_uses_exact_native_tokens_until_receipt_settles():
+    from open_webui.utils.new_api_billing import authoritative_new_api_cost, new_api_log_usage
+
+    engine = _database()
+    with Session(engine, expire_on_commit=False) as session:
+        session.add(_chat("chat-a", "user-a"))
+        session.commit()
+        run = _run(session, user_id="user-a", chat_id="chat-a", message_id="main")
+        _record_token_receipt(session, run, "earlier-request", (10, 90, 5))
+        native, _ = Agents.record_usage(
+            run_id=run.id, user_id=run.user_id, provider="relay",
+            provider_response_id="response-final", step_key="9:13",
+            idempotency_key="usage:response-final",
+            usage={
+                "uncached_input_tokens": 4621, "cache_read_tokens": 114352,
+                "output_tokens": 2330, "reasoning_tokens": 12, "total_tokens": 121303,
+            },
+            cost={"total_price": 99}, db=session,
+        )
+        receipt, _ = Agents.record_usage(
+            run_id=run.id, user_id=run.user_id, provider="relay",
+            provider_response_id="response-final", step_key="relay:response-final",
+            idempotency_key="usage:request-final", usage={},
+            provider_usage={
+                "new_api_request_id": "request-final", "new_api_billing_pending": True,
+            }, db=session,
+        )
+        Agents.finish_run(run.id, "completed", db=session)
+
+        pending = Agents.usage_totals(run.id, db=session)
+        assert pending["uncached_input_tokens"] == 4631
+        assert pending["cache_read_tokens"] == 114442
+        assert pending["output_tokens"] == 2335
+        assert pending["reasoning_tokens"] == 12
+        assert pending["new_api_billing_pending"] is True
+        assert "total_price" not in pending
+        assert pending["new_api_quota"] == 5000
+        assert session.get(AgentUsage, receipt.id).output_tokens == 0
+        assert session.query(AgentUsage).count() == 3
+        bill = Agents.billing_summary(run.session_id, run.user_id, db=session)
+        assert bill["state"] == "pending"
+        assert bill["conversationCost"] == "0.01"
+        assert "turnUsages" not in bill
+
+        log = {
+            "request_id": "request-final", "prompt_tokens": 118973,
+            "completion_tokens": 2331, "total_tokens": 121304, "quota": 10000,
+            "prompt_tokens_details": {"cached_tokens": 114352},
+        }
+        usage = new_api_log_usage(log)
+        settled, created = Agents.record_usage(
+            run_id=run.id, user_id=run.user_id, provider="relay",
+            provider_response_id="response-final", step_key="relay:response-final",
+            idempotency_key="usage:request-final", usage=usage,
+            provider_usage={**usage["provider_usage"], "new_api_request_id": "request-final",
+                            "new_api_billing_source": "new_api"},
+            cost=authoritative_new_api_cost(usage), db=session,
+        )
+        assert not created and settled.id == receipt.id
+
+        totals = Agents.usage_totals(run.id, db=session)
+        assert totals["output_tokens"] == 2336
+        assert totals["uncached_input_tokens"] == pending["uncached_input_tokens"]
+        assert totals["cache_read_tokens"] == pending["cache_read_tokens"]
+        assert totals["reasoning_tokens"] == 0
+        assert "new_api_billing_pending" not in totals
+        assert totals["total_price"] == pytest.approx(0.02)
+        assert totals["new_api_quota"] == 15000
+        assert session.get(AgentUsage, native.id).output_tokens == 2330
+        assert session.query(AgentUsage).count() == 3
+        bill = Agents.billing_summary(run.session_id, run.user_id, db=session)
+        assert bill["state"] == "settled"
+        assert bill["conversationCost"] == "0.03"
+        assert bill["turnUsages"]["1"]["outputTokens"] == 2336
+
+
+@pytest.mark.parametrize("case", [
+    "missing", "different-response", "different-provider", "duplicate-native", "duplicate-receipt",
+])
+def test_pending_usage_does_not_guess_native_receipt_matches(case):
+    engine = _database()
+    with Session(engine, expire_on_commit=False) as session:
+        session.add(_chat("chat-a", "user-a"))
+        session.commit()
+        run = _run(session, user_id="user-a", chat_id="chat-a", message_id="main")
+        for index in range(2 if case == "duplicate-native" else 1):
+            Agents.record_usage(
+                run_id=run.id, user_id=run.user_id,
+                provider="other-provider" if case == "different-provider" else "relay",
+                provider_response_id=(
+                    None if case == "missing" else
+                    "other-response" if case == "different-response" else "response-final"
+                ),
+                step_key=f"1:{index + 1}", idempotency_key=f"native:{index}",
+                usage={"output_tokens": 2330}, cost={"total_price": 99}, db=session,
+            )
+        for index in range(2 if case == "duplicate-receipt" else 1):
+            Agents.record_usage(
+                run_id=run.id, user_id=run.user_id, provider="relay",
+                provider_response_id="response-final", step_key=f"relay:{index}",
+                idempotency_key=f"receipt:{index}", usage={},
+                provider_usage={"new_api_request_id": f"request:{index}",
+                                "new_api_billing_pending": True}, db=session,
+            )
+
+        totals = Agents.usage_totals(run.id, db=session)
+
+        assert totals["output_tokens"] == 0
+        assert totals["new_api_billing_pending"] is True
+        assert "total_price" not in totals
 
 
 def test_billing_summary_uses_one_settled_price_alias_per_receipt():
@@ -3329,3 +3442,22 @@ def test_runtime_restart_interrupts_only_matching_session_provider_jobs():
             assert stored.finished_at is not None
         for job in (other_session, other_user, ordinary):
             assert session.get(AgentJob, job.id).status == "running"
+
+
+def test_finished_run_records_the_native_turn_end_not_the_write_time():
+    engine = _database()
+    with Session(engine, expire_on_commit=False) as session:
+        session.add(_chat("chat-end", "user-a"))
+        session.commit()
+        run = _run(session, user_id="user-a", chat_id="chat-end", message_id="main")
+        # DSH closed the turn just after the run began; the write comes later.
+        turn_end = int(run.created_at)
+        time.sleep(0.01)
+        finished = Agents.finish_run(run.id, "completed", finished_at=turn_end, db=session)
+        assert finished.finished_at == turn_end
+        assert finished.updated_at > turn_end
+
+        # A turn end can never be later than the write that records it.
+        other = _run(session, user_id="user-a", chat_id="chat-end", message_id="other")
+        finished = Agents.finish_run(other.id, "completed", finished_at=10**15, db=session)
+        assert finished.finished_at == finished.updated_at

@@ -1,4 +1,4 @@
-"""Published New API base prices; image prices synchronized on 2026-11-05."""
+"""Published New API base prices; Gemini prices synchronized on 2026-11-12."""
 
 import ast
 import json

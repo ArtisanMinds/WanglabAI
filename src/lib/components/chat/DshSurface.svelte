@@ -216,8 +216,10 @@
 	$: if (
 		frameSource && frameSessionId === null &&
 		(phase === 'loading' || phase === 'error') && errorAction === 'retry' &&
-		frameStartTargetKey === targetKey && modelId && modelId !== frameStartModelId
+		frameStartTargetKey === targetKey && frameStartModelId && modelId && modelId !== frameStartModelId
 	) {
+		// A frame started without a model lets the server use the chat's own;
+		// only a stale explicit initial model needs this repair.
 		// Repair a stale initial model without replacing an initialized editor.
 		start(true);
 	}
@@ -372,6 +374,8 @@
 	};
 
 	export const hasError = () => phase === 'error';
+	/** Reload the frame after the host changed what the server will serve for it. */
+	export const restart = () => start(true);
 
 	const flushSkillUse = () => {
 		if (
@@ -396,6 +400,16 @@
 			window.origin
 		);
 	};
+
+	// Opening the market reads the Session's skill catalog in the background, so
+	// a skill chosen after a long idle does not wait for a cold catalog.
+	let marketWarmed = false;
+	$: if (!$showSkillMarket) marketWarmed = false;
+	$: if ($showSkillMarket && !marketWarmed && phase === 'ready' && !workspaceRebinding &&
+		frameSessionId !== null && boundChatId === chatId && frame?.contentWindow) {
+		marketWarmed = true;
+		frame.contentWindow.postMessage({ type: 'wangh:dsh:market-prewarm', sessionId: frameSessionId }, window.origin);
+	}
 
 	export const useSkillInDraft = (request: SkillDraftRequest & { chatId: string }) => {
 		pendingSkillUse = request;
@@ -651,6 +665,17 @@
 			window.location.assign('/auth');
 			return;
 		}
+		// Boot can fail before its first ready message. Recover the identity
+		// already injected into this document so retry retains its service tree.
+		if (frameSessionId === null) {
+			const binding = residentWorkspaceBinding();
+			if (binding !== null) {
+				frameSessionId = binding.sessionId;
+				frameWorkspaceRoot = binding.root;
+				frameFolderId = binding.folderId ?? null;
+				residentDraft = binding.chatPath === '/';
+			}
+		}
 		if (frameSource && frameSessionId !== null) {
 			void rebind(undefined, residentDraft && frameWorkspaceRoot !== null
 				? { sessionId: frameSessionId, root: frameWorkspaceRoot, agentPreset: frameRuntime?.agentPreset,
@@ -659,18 +684,22 @@
 		} else if (!recoverInitialDraft()) start(true);
 	};
 
+	const residentWorkspaceBinding = (): DshWorkspaceBinding | null => {
+		try {
+			const residentWindow = frame?.contentWindow as (Window & { __WANGH_WORKSPACE__?: unknown }) | null;
+			const binding = parseDshWorkspaceBinding(residentWindow?.__WANGH_WORKSPACE__);
+			return binding?.chatId === chatId ? binding : null;
+		} catch {
+			return null;
+		}
+	};
+
 	const recoverInitialDraft = (runtime?: NonNullable<typeof frameRuntime>): boolean => {
 		if (
 			navigationPending || hasFatalError() || boundChatId !== '' || rebindTargetKey !== '' ||
 			frameStartTargetKey !== chatId || initialRecoveryTarget === chatId
 		) return false;
-		let binding: DshWorkspaceBinding | null;
-		try {
-			const residentWindow = frame?.contentWindow as (Window & { __WANGH_WORKSPACE__?: unknown }) | null;
-			binding = parseDshWorkspaceBinding(residentWindow?.__WANGH_WORKSPACE__);
-		} catch {
-			return false;
-		}
+		const binding = residentWorkspaceBinding();
 		if (
 			binding === null || binding.chatPath !== '/' || binding.chatId !== chatId ||
 			(runtime !== undefined && runtime.sessionId !== binding.sessionId)
@@ -680,8 +709,9 @@
 		frameWorkspaceRoot = binding.root;
 		frameFolderId = binding.folderId ?? null;
 		residentDraft = true;
-		// Retry the same native identity in the resident editor, keeping its draft and files.
-		void rebind(binding);
+		// Reinitialize the original binding before retrying it in the resident editor.
+		void rebind(undefined, { sessionId: binding.sessionId, root: binding.root,
+			agentPreset: runtime?.agentPreset, imageGeneration: runtime?.imageGeneration });
 		return true;
 	};
 
@@ -1048,7 +1078,10 @@
 			typeof readyData.workspaceRoot === 'string' && readyData.workspaceRoot.trim() !== ''
 				? readyData.workspaceRoot
 				: null;
-		frameFolderId = folderId ?? null;
+		const bootWorkspace = residentWorkspaceBinding();
+		frameFolderId = bootWorkspace?.sessionId === frameSessionId && bootWorkspace.root === frameWorkspaceRoot
+			? bootWorkspace.folderId ?? null
+			: new URL(frameSource, window.origin).searchParams.get('folderId');
 		boundChatId = frameLocation?.chatId ?? chatId;
 		boundTargetKey = frameStartTargetKey || targetKey;
 		finishStartup();

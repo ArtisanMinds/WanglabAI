@@ -1,12 +1,12 @@
 import type { Context } from '@deepseek-ai/cordis'
-import { useEffect, useId, useMemo, useState } from 'react'
+import { useEffect, useId, useMemo, useState, useRef } from 'react'
 import type { FileAttachmentRef, ImageAttachmentRef } from '@deepseek-ai/dsh-attachment'
 import type { PropsLocale, PropsRenderFactories, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import {
   IconCheckOutlineRegular, IconChevronDownOutlineRegular, IconChevronUpOutlineRegular, IconCloseOutlineRegular,
   FileTypeIcon, fileSizeText, IconEditOutlineRegular, InlineEditor, IconQueueOutlineRegular, IconSendOutlineRegular,
-  IconTrashOutlineRegular, Tooltip,
+  IconTrashOutlineRegular, IconDragHandleOutlineRegular, Tooltip,
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { InboxState } from '@deepseek-ai/dsh-agent/types'
 import type { QueueAction } from '@deepseek-ai/dsh-api-session-controller/types'
@@ -127,6 +127,7 @@ export function QueueDock({ useSession, useProjection, updateQueue, notify, load
   const [busy, setBusy] = useState<MessageId | null>(null)
   const [collapsed, setCollapsed] = useState(true)
   const listId = useId()
+  const dragging = useRef<MessageId | null>(null)
 
   useEffect(() => {
     if (rowCount === 0 && !collapsed) setCollapsed(true)
@@ -187,12 +188,50 @@ export function QueueDock({ useSession, useProjection, updateQueue, notify, load
             </span>
           </button>
         )}
-        <ul id={listId} className={css.list} hidden={!listVisible}>
+        <ul id={listId} className={css.list} hidden={!listVisible}
+          onDragOver={event => { if (dragging.current !== null) event.preventDefault() }}
+          onDrop={event => {
+            const itemId = dragging.current
+            dragging.current = null
+            if (itemId === null || !queueMutable || busy !== null || editing !== null) return
+            event.preventDefault()
+            void applyAction(itemId, { kind: 'move', before: null }, t('queue.reorderFailed'))
+          }}>
           {listVisible && queue.map((row) => {
             const attachments = queueAttachments(row.content)
             const text = textOf(row.content)
             return (
-              <li key={row.id} className={css.row}>
+              <li key={row.id} className={css.row}
+                onDragOver={event => { if (dragging.current !== null) event.preventDefault() }}
+                onDrop={event => {
+                  const itemId = dragging.current
+                  dragging.current = null
+                  if (itemId === null || !queueMutable || busy !== null || editing !== null) return
+                  event.preventDefault()
+                  event.stopPropagation()
+                  if (itemId !== row.id) void applyAction(itemId, { kind: 'move', before: row.id }, t('queue.reorderFailed'))
+                }}>
+                {queueMutable && queue.length > 1 && <Tooltip portal label={t('queue.reorder')}>
+                  <button type="button" className={css.action} aria-label={t('queue.reorder')}
+                    disabled={busy !== null || editing !== null} draggable={busy === null && editing === null}
+                    onDragStart={event => {
+                      dragging.current = row.id
+                      event.dataTransfer.effectAllowed = 'move'
+                      event.dataTransfer.setData('text/plain', row.id)
+                    }}
+                    onDragEnd={() => { dragging.current = null }}
+                    onKeyDown={event => {
+                      if (!event.altKey || busy !== null || editing !== null) return
+                      const index = queue.findIndex(item => item.id === row.id)
+                      if (event.key === 'ArrowUp' && index > 0) {
+                        event.preventDefault()
+                        void applyAction(row.id, { kind: 'move', before: queue[index - 1]!.id }, t('queue.reorderFailed'))
+                      } else if (event.key === 'ArrowDown' && index < queue.length - 1) {
+                        event.preventDefault()
+                        void applyAction(row.id, { kind: 'move', before: queue[index + 2]?.id ?? null }, t('queue.reorderFailed'))
+                      }
+                    }}><IconDragHandleOutlineRegular size={14} /></button>
+                </Tooltip>}
                 {/* Single-item strip has no count header, so the row itself carries the queue glyph. */}
                 {rowCount === 1 && <span className={css.lead} aria-hidden><IconQueueOutlineRegular /></span>}
                 {editing?.id === row.id

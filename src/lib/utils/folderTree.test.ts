@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { folderTree } from './folderTree';
+import { folderTree, sidebarFolderRows } from './folderTree';
 
 describe('workspace folder hierarchy', () => {
 	it('keeps three levels together and treats an unowned parent as the main directory', () => {
@@ -15,5 +15,21 @@ describe('workspace folder hierarchy', () => {
 		expect(rows.at(-1)?.path).toEqual(['Research', 'Drafts', 'Notes']);
 		expect(rows.at(-1)?.ancestors).toEqual(['root', 'child']);
 		expect(rows[1].hasChildren).toBe(true);
+	});
+});
+
+describe('sidebar folder rows', () => {
+	const folders = [
+		{ id: 'course', name: 'Course', chat_count: 0 },
+		{ id: 'week', name: 'Week 3', parent_id: 'course', chat_count: 2 },
+		{ id: 'notes', name: 'Notes', parent_id: 'week', chat_count: 0 },
+		{ id: 'empty', name: 'Empty' },
+		{ id: 'fresh', name: 'Fresh', chat_count: 0 }
+	];
+	it('lists every top-level folder and nested folders with conversations, flat, by full path', () => {
+		expect(sidebarFolderRows(folders, new Set()).map(row => row.label)).toEqual(['Course', 'Course / Week 3', 'Empty', 'Fresh']);
+	});
+	it('keeps a new, selected or current nested folder visible while it is empty', () => {
+		expect(sidebarFolderRows(folders, new Set(['notes'])).map(row => row.label)).toContain('Course / Week 3 / Notes');
 	});
 });

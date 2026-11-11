@@ -54,6 +54,8 @@
 	export let locatedChat = null;
 
 	export let className = '';
+	/** Full path shown for this folder in the flat sidebar list. */
+	export let label = '';
 
 	export let deleteFolderContents = false;
 
@@ -67,7 +69,6 @@
 	let draggedOver = false;
 
 	let name = '';
-	$: childFolders = Object.values(folders).filter((folder) => folder.parent_id === folderId).sort((a, b) => a.name.localeCompare(b.name, $i18n.language, { numeric: true }));
 	$: visibleChats = withChatRecency(withLocatedChat(chats ?? [], locatedChat?.folder_id === folderId && !locatedChat.pinned && !locatedChat.archived ? locatedChat : null).filter(chat => !$pendingChatActions.has(chat.id)), $chatUpdatedAtUpdates);
 
 	const selectFolder = async ({ newChat = false } = {}) => {
@@ -222,6 +223,7 @@
 		open = folders[folderId].is_expanded;
 		folderRegistry[folderId] = {
 			setFolderItems,
+			hasChat: (id) => chats?.some(chat => chat.id === id) ?? false,
 			removeChat: (id) => {
 				chats = chats?.filter(chat => chat.id !== id) ?? null;
 				pendingUpsertChats = pendingUpsertChats.filter(chat => chat.id !== id);
@@ -553,7 +555,7 @@
 
 				<div
 					class="min-w-0 flex-1 text-start truncate"
-					title={folders[folderId].meta?.workspace_label ?? folders[folderId].name}
+					title={label || (folders[folderId].meta?.workspace_label ?? folders[folderId].name)}
 				>
 					{#if edit}
 						<input
@@ -582,7 +584,7 @@
 							class="w-full h-full bg-transparent outline-hidden"
 						/>
 					{:else}
-						{folders[folderId].meta?.workspace_label ?? folders[folderId].name}
+						{label || (folders[folderId].meta?.workspace_label ?? folders[folderId].name)}
 					{/if}
 				</div>
 
@@ -608,14 +610,6 @@
 		</div>
 
 		<div slot="content" class="w-full">
-			{#if open}
-				{#each childFolders as child (child.id)}
-					<svelte:self className="ml-3 min-w-0" bind:folderRegistry {folders} folderId={child.id} {shiftKey} {locatedChat} {onDelete}
-						on:import={(event) => dispatch('import', event.detail)}
-						on:update={(event) => dispatch('update', event.detail)}
-						on:change={(event) => dispatch('change', event.detail)} />
-				{/each}
-			{/if}
 			{#if visibleChats.length > 0 || hasMoreChats}
 				<div
 					class="ml-6 pl-1 mt-[1px] min-w-0 flex flex-col border-s border-gray-200 dark:border-gray-850"

@@ -9,6 +9,7 @@ def test_published_prices_preserve_upstream_snapshot():
     assert model_prices.published_price("gpt-6-sol") == {"mode": "tokens", "input": 2, "output": 10}
     assert model_prices.published_price("gpt-6.1-sol") == {"mode": "tokens", "input": 2, "output": 10}
     assert model_prices.published_price("gemini-4-argon") == {"mode": "tokens", "input": 2, "output": 10}
+    assert model_prices.published_price("gemini-4-carbon") == {"mode": "tokens", "input": 2, "output": 10}
     assert model_prices.published_price("nano-banana-2.1") == {"mode": "request", "request": 0.6}
     assert model_prices.published_price("nano-banana-pro") == {"mode": "request", "request": 0.75}
     assert model_prices.published_price("seedream-5-pro") == {"mode": "request", "request": 0.75}
@@ -18,6 +19,7 @@ def test_published_prices_preserve_upstream_snapshot():
     assert model_prices.published_price("gpt-image-2.5-sunburst") == {"mode": "request", "request": 0.5}
     assert model_prices.published_price("claude-opus-5-5") == {"mode": "tokens", "input": 4, "output": 20}
     assert model_prices.published_price("claude-sonnet-5-5") == {"mode": "tokens", "input": 2, "output": 10}
+    assert model_prices.published_price("claude-fable-5-2") == {"mode": "tokens", "input": 8, "output": 40}
     assert model_prices.published_price("kimi-k3.1-pro") == {"mode": "tokens", "input": 13, "output": 68}
     assert model_prices.published_price("glm-5.3-flash") == {"mode": "tokens", "input": 1, "output": 3.2}
     assert model_prices.published_price("ChatGPT 4o mini") == {"mode": "tokens", "input": 0, "output": 0}
@@ -27,7 +29,7 @@ def test_published_prices_preserve_upstream_snapshot():
     assert model_prices.published_price("grok-image") == {"mode": "request", "request": 0.1}
     assert model_prices.published_price("gpt-5.5") == {"mode": "unavailable"}
     assert model_prices.published_price("grok-4.5") == {"mode": "unavailable"}
-    for removed_model in ("nano-banana-2",):
+    for removed_model in ("nano-banana-2", "claude-opus-5", "claude-sonnet-5"):
         assert model_prices.published_price(removed_model) == {"mode": "unavailable"}
     assert model_prices.published_price("gemini-3.1-pro") == {"mode": "unavailable"}
     assert model_prices._PUBLISHED_PRICES["gpt-6-sol"]["input"] == 2

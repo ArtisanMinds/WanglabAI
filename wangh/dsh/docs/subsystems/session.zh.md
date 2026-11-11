@@ -886,7 +886,7 @@ interface SessionSelectToolsRequest {
   readonly sessionId: SessionId
   readonly tools: string[]
   readonly subagentsEnabled?: boolean
-  /** Explicit Fetch switch changes; omitted preserves its choice or model default. */
+  /** Combined Search switch; the persisted fetch key controls both web tools. Omitted preserves its choice. */
   readonly webToolOverrides?: { readonly fetch?: boolean }
 }
 ```

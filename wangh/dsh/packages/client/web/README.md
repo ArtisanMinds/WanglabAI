@@ -72,6 +72,8 @@ The kernel owns exactly three things: the module system, the Cordis Loader, and 
 
 `run()` calls the Host-installed `window.__ModuleLoader__.create({ boot, staticModules, ...seams })`; the facade returns the constructed module system and parsed manifest after adopting the parser-loaded bootstrap batch. The module stage prefetches the `immediately` tier through the one shared application-batch URL. The plugin stage mounts the Loader, assigns `loader.internal = modules`, creates every graph entry uniformly, awaits quiescence, then audits activation: any entry that failed import, stayed pending on a missing service, or landed in another non-active state throws one aggregated error naming every failing entry.
 
+An embedded Host rebind received before mounting is retained until boot settles. After failed activation, the kernel retries failed Loader entries in place, replays the original request through the navigation bridge, and mounts only after the activation audit passes. Healthy services and the page root retain their identities; an unrecoverable retry reports failure to the Host.
+
 ### Boot page mechanics
 
 The boot page is plain DOM with local CSS whose fallback fonts and colors match the theme tokens that arrive during loading. `internal/status` events drive one spinner node and per-entry labels; hydration preserves the node and animation phase through the application commit, and `fail()` renders the thrown reason. React mounting, slot rendering, and assembly live in `ui-renderer`; `ui-layout` owns the assembled browser-title projection.

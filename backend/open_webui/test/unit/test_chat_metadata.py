@@ -260,3 +260,18 @@ def test_accepted_activity_advances_only_the_owned_timestamp_without_parsing_his
         Chat.created_at, Chat.updated_at, Chat.folder_id, Chat.pinned,
     )).one()) == (10, 40, "folder-a", True)
     assert chat_database.execute(text("SELECT chat FROM chat WHERE id = 'chat-a'")).scalar_one() == "invalid JSON sentinel"
+
+
+def test_folder_chat_counts_match_the_sidebar_folder_list(chat_database):
+    def add(chat_id, folder_id, *, user_id="owner", pinned=False, archived=False):
+        chat_database.add(Chat(id=chat_id, user_id=user_id, title=chat_id, chat={}, created_at=1, updated_at=1,
+                               archived=archived, pinned=pinned, meta={}, folder_id=folder_id))
+
+    add("a", "course")
+    add("b", "course")
+    add("pinned", "course", pinned=True)
+    add("archived", "notes", archived=True)
+    add("loose", None)
+    add("other-user", "course", user_id="someone-else")
+    chat_database.commit()
+    assert Chats.count_chats_by_folder_id("owner", db=chat_database) == {"course": 2}

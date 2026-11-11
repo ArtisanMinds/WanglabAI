@@ -362,7 +362,7 @@ describe('QueueDock', () => {
     fireEvent.click(header)
     expect(header.getAttribute('aria-expanded')).toBe('true')
     // Expanded renders one Edit/Remove/Steer group per row, plus the header.
-    expect(view.getAllByRole('button')).toHaveLength(1 + 2 * 3)
+    expect(view.getAllByRole('button')).toHaveLength(1 + 2 * 4)
     expect(view.getByText('one')).toBeTruthy()
     expect(view.getByText('two')).toBeTruthy()
 
@@ -515,7 +515,7 @@ describe('QueueDock', () => {
     fireEvent.click(getByRole('button', { name: '2 条排队消息' }))
     expect([...container.querySelectorAll('li')].map(item => item.textContent))
       .toEqual(['第一条排队消息', 'image'])
-    expect(container.querySelectorAll('button')).toHaveLength(7)
+    expect(container.querySelectorAll('button')).toHaveLength(9)
     expect(container.querySelectorAll('[aria-label="编辑排队消息"]')).toHaveLength(2)
     expect(container.querySelectorAll('[aria-label="删除排队消息"]')).toHaveLength(2)
     expect(container.querySelectorAll('[aria-label="插话发送"]')).toHaveLength(2)
@@ -797,4 +797,23 @@ describe('QueueDock', () => {
       QueueDock,
     )
   })
+})
+
+
+it('reorders by native drag or keyboard without locally deleting queued messages', async () => {
+  const state = snapshotWith([row('a', 'First'), row('b', 'Second')])
+  const updateQueue = vi.fn(() => Promise.resolve())
+  const source = liveSession(state)
+  const view = render(<QueueDock {...kitFor(state, { updateQueue })} useSession={source.useSession} useProjection={source.useProjection} />)
+  fireEvent.click(view.getByRole('button', { expanded: false }))
+  const handles = view.getAllByRole('button', { name: '拖动排序（Alt + 上下方向键）' })
+  const dataTransfer = { effectAllowed: '', setData: vi.fn() }
+  fireEvent.dragStart(handles[1]!, { dataTransfer })
+  fireEvent.drop(handles[0]!.closest('li')!)
+  await waitFor(() => { expect(updateQueue).toHaveBeenCalledWith(iid('b'), { kind: 'move', before: iid('a') }) })
+  await waitFor(() => { expect(handles[0]!.hasAttribute('disabled')).toBe(false) })
+  fireEvent.keyDown(handles[0]!, { key: 'ArrowDown', altKey: true })
+  await waitFor(() => { expect(updateQueue).toHaveBeenLastCalledWith(iid('a'), { kind: 'move', before: null }) })
+  expect(view.getByText('First')).toBeTruthy()
+  expect(view.getByText('Second')).toBeTruthy()
 })

@@ -12,8 +12,6 @@
             name: '@deepseek-ai/dsh-persona'
             config:
               suffix: |-
-                Your working directory is {{cwd}}.
-
                 Wanglab environment:
                 - The workspace belongs to the current user only. Keep inputs, intermediate files and deliverables inside the working directory; do not write elsewhere except the runtime temporary directory.
                 - When the user writes Chinese, write deliverable content, chart labels, slide text and file names in Simplified Chinese unless asked otherwise. Keep code, commands, paths and quoted source text unchanged.

@@ -74,7 +74,7 @@ kind: "package-reference"
 | `maxTokens` | `headroomTokens`（`65536`） | 正数摘要输出上限，包含提供方计入的推理 token。显式模型上限覆盖显式全局上限；否则跟随解析后的余量。 |
 | `compactionRetries` | `1` | 压力仍高于阈值时，在首次压缩后进行的额外尝试次数。 |
 | `maxOverflowRetries` | `1` | 已确认上下文窗口溢出后的最大重试次数；`0` 只禁用恢复。 |
-| `pressureConfirmations` | `3` | 自动压缩前连续超出阈值的观察次数；出现一次低于阈值的观察后会清零。切换模型后的第一个步骤只需一次观察。 |
+| `pressureConfirmations` | `3` | 同一提供方与模型路由上连续超出阈值的步骤数，切换模型也遵循此规则；出现一次低于阈值的步骤或路由变化后会清零。 |
 | `modelPolicies` | `[]` | 针对个别模型路由的精确 `{ provider, model, ...partialPolicy }` 覆盖。 |
 | `auto` | `true` | 启用自动压缩与溢出恢复；设为 `false` 则仅手动执行。 |
 
@@ -90,7 +90,9 @@ kind: "package-reference"
 
 ### 切换模型
 
-在提供方或模型发生变化的请求写入日志前，自动压缩会按目标模型的容量、输出预留和压力策略测量现有历史。需要压缩时，使用原路由模型及其摘要设置；当前可信运行选择优先，配置的摘要路由仅作回退。只有历史降到目标阈值以下，才会继续目标请求。失败会报告 `MODEL_SWITCH_COMPACTION_FAILED`，并保留原请求头；可选择更大窗口的模型，或修正报告的原因后重试。即使后续尝试失败，已经完成的裁剪或压缩仍保留在会话中。检查在下次请求准备时执行，`auto: false` 会禁用它。
+提供方或模型变化后，自动压缩会按目标模型的容量、输出预留和压力策略重新累计压力确认。连续 `pressureConfirmations` 个步骤超出阈值后才压缩；同一步骤中的预检查、请求检查和重试只计一次。确认完成前允许继续请求；提供方确认的上下文溢出会独立触发恢复。摘要优先使用当前可信运行选择，其次使用原路由模型，最后才使用配置的回退目标。
+
+请求准备阶段的模型切换检查触发压缩后，只有历史降到目标阈值以下，才会继续该请求。失败会报告 `MODEL_SWITCH_COMPACTION_FAILED`，并保留原请求头；可选择更大窗口的模型，或修正报告的原因后重试。即使后续尝试失败，已经完成的裁剪或压缩仍保留在会话中。检查在下次请求准备时执行，`auto: false` 会禁用它。
 
 即使历史很短，目标也必须有已注册的适配器、已声明的上下文容量和有效的压力预算。默认 65,536 token 的余量无法适配同等或更小的窗口；请按上例为该路由设置 `modelPolicies[].headroomTokens`。迁移方法见[升级指南](../../../docs/upgrade-guide/v0.2.1-alpha.4/model-switch-compaction/guide.zh.md)。
 
@@ -125,7 +127,7 @@ kind: "package-reference"
 
 `agent/request` listener 等待路由 listener 选定目标，再在新 header 记入日志前检查其压力。它直接使用 `compactPressure`，因为 `compactIfNeeded` 读取的是已提交的 header；两条路径都通过 `summarize()` 生成摘要。
 
-当 `auto: true` 时，串行 `agent/pre-step` listener 会在请求派生前检查压力：它通过 `ctx.tokenMeter` 为最新持久路由请求 envelope 定价，连续观察到 `pressureConfirmations` 次超阈值后，才会先剪枝并摘要最旧的平衡范围，同时保留已定价近期尾部。任何一次低于阈值的观察都会清零计数。每个选定范围都从第一个不是 `system/message` 的 surface 节点开始，因此位于 surface 节点 0 的系统提示词永不会被遮蔽；由历史内提示词更新追加的后续 `system/message` 是普通历史，范围可以遮蔽它，agent loop（智能体循环）的投影随后会在二者文本不同时用当前提示词替换节点 0（[决策规则](../../core/agent-loop/README.zh.md#understand-the-implementation)）。`agent/request-error` listener 响应提供方确认的 `CONTEXT_WINDOW_EXCEEDED`：它绕过常规阈值与确认次数，尝试一次最大平衡头部缩减，并且只在表层替换 generation 前进后才授权重试。取消全程保持最终决定权。
+当 `auto: true` 时，串行 `agent/pre-step` listener 会在请求派生前检查压力：它通过 `ctx.tokenMeter` 为最新持久路由请求 envelope 定价，同一路由上连续 `pressureConfirmations` 个步骤超阈值后，才会先剪枝并摘要最旧的平衡范围，同时保留已定价近期尾部。任何一次低于阈值的观察或路由变化都会清零计数。每个选定范围都从第一个不是 `system/message` 的 surface 节点开始，因此位于 surface 节点 0 的系统提示词永不会被遮蔽；由历史内提示词更新追加的后续 `system/message` 是普通历史，范围可以遮蔽它，agent loop（智能体循环）的投影随后会在二者文本不同时用当前提示词替换节点 0（[决策规则](../../core/agent-loop/README.zh.md#understand-the-implementation)）。`agent/request-error` listener 响应提供方确认的 `CONTEXT_WINDOW_EXCEEDED`：它绕过常规阈值与确认次数，尝试一次最大平衡头部缩减，并且只在表层替换 generation 前进后才授权重试。取消全程保持最终决定权。
 
 压力策略从当前模型选择解析容量，没有选择时才回退到持久路由。测量保留持久 envelope 作为用量锚点，因此替换运行期路由不会丢弃已报告的压力。压力压缩完成后，测量保留该 envelope 的工具和调用配置，并使用当前选择的路由，避免通过已退出的运行路由展开新的原生检查点。溢出恢复仍使用失败的持久路由。容量缺失、输出预留与余量耗尽窗口，或保留预算不小于阈值时，手动压力路径会抛出目标特定配置错误。自动 listener 会对该精确目标警告一次，并在配置修正前跳过主动压缩；提供方确认溢出后的恢复仍然可用。
 

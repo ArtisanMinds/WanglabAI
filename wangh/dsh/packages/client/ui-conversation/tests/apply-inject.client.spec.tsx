@@ -265,15 +265,39 @@ describe('embedded market draft bridge', () => {
     expect(b.sessionFake.prompt).not.toHaveBeenCalled()
   })
 
-  it.each(['origin', 'source', 'session'] as const)('ignores a market request from another %s', async (mismatch) => {
+  it.each(['origin', 'source'] as const)('ignores a market request from another %s', async (mismatch) => {
     const b = await marketBench()
-    b.receive({ ...b.request, ...(mismatch === 'session' ? { sessionId: 'another-session' } : {}) },
+    b.receive(b.request,
       mismatch === 'origin' ? 'https://other.invalid' : window.location.origin,
       mismatch === 'source' ? null : window.parent)
     await b.runtime.flush()
     expect(b.listSkills).not.toHaveBeenCalled()
     expect(b.postMessage).not.toHaveBeenCalled()
     expect(b.draft()).toBe('')
+  })
+
+  it('rejects a request for another Session at once without touching the draft', async () => {
+    const b = await marketBench()
+    b.receive({ ...b.request, sessionId: 'another-session' })
+    await b.expectReply(false, b.request.requestId, 'another-session' as SessionId)
+    expect(b.listSkills).not.toHaveBeenCalled()
+    expect(b.draft()).toBe('')
+  })
+
+  it('reads the catalog once when the market opens, without touching the draft', async () => {
+    const b = await marketBench()
+    b.receive({ type: 'wangh:dsh:market-prewarm', sessionId: ROOT })
+    await vi.waitFor(() => { expect(b.listSkills).toHaveBeenCalledOnce() })
+    expect(b.postMessage).not.toHaveBeenCalled()
+    expect(b.draft()).toBe('')
+  })
+
+  it('ignores a warm-up for another Session', async () => {
+    const b = await marketBench()
+    b.receive({ type: 'wangh:dsh:market-prewarm', sessionId: 'another-session' })
+    await b.runtime.flush()
+    expect(b.listSkills).not.toHaveBeenCalled()
+    expect(b.postMessage).not.toHaveBeenCalled()
   })
 
   it('aborts an outstanding catalog read and removes the listener on disposal', async () => {

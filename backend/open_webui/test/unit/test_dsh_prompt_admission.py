@@ -227,7 +227,7 @@ def test_attachment_intake_accepts_up_to_twenty_mib(size, reason):
 async def test_browser_cannot_bind_an_execution_model(context):
     with pytest.raises(HTTPException) as refused:
         await dsh_web._proxy_http(
-            SimpleNamespace(method="POST", body=AsyncMock(return_value=b'{}')), "api/session.bindModel", SimpleNamespace(id="fixture-user"), context=context
+            SimpleNamespace(method="POST", headers={}, url=SimpleNamespace(query=""), body=AsyncMock(return_value=b'{}')), "api/session.bindModel", SimpleNamespace(id="fixture-user"), context=context
         )
     assert refused.value.status_code == 403
 

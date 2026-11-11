@@ -13,6 +13,7 @@
 	import localizedFormat from 'dayjs/plugin/localizedFormat';
 	import calendar from 'dayjs/plugin/calendar';
 	import Loader from '../common/Loader.svelte';
+	import { displayChatTitle } from '$lib/utils/chatState';
 	dayjs.extend(calendar);
 	dayjs.extend(localizedFormat);
 
@@ -254,7 +255,7 @@
 					{/if}
 
 					{#each chatList as chat, idx (chat.id)}
-						{@const displayTitle = $chatTitleUpdates[chat.id] ?? chat.title ?? $i18n.t('New Chat')}
+						{@const displayTitle = displayChatTitle($chatTitleUpdates[chat.id] ?? chat.title, $i18n.t('New Chat'))}
 						{@const updatedAt = chat.updated_at ?? chat.created_at}
 						{#if idx === 0 || (idx > 0 && chat.time_range !== chatList[idx - 1].time_range)}
 							<div
@@ -369,7 +370,7 @@
 								onClose();
 							}}
 						>
-							{$chatTitleUpdates[selectedChat.id] ?? selectedChat.title ?? $i18n.t('New Chat')}
+							{displayChatTitle($chatTitleUpdates[selectedChat.id] ?? selectedChat.title, $i18n.t('New Chat'))}
 						</a>
 					</div>
 					{#if show && !$mobile}

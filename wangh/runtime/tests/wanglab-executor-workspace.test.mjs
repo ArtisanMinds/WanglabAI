@@ -40,3 +40,13 @@ test('only a requested path that is ~ or starts with ~/ begins at the Executor h
 		assert.equal(executorHomePath(literal), literal);
 	}
 });
+
+test('moves bwrap workspace binds after a folder move, leaving the system mounts and command', () => {
+	const route = { native_cwd: '/workspace/chat', cwd: '/workspace/folder' };
+	const spec = { cwd: '/workspace/chat', argv: ['/usr/bin/bwrap', '--ro-bind', '/', '/', '--dev', '/dev', '--tmpfs', '/tmp',
+		'--bind', '/workspace/chat', '/workspace/chat', '--', 'bash', '-c', 'ls /workspace/chat'] };
+	const effective = executionSpec(spec, route);
+	assert.equal(effective.cwd, '/workspace/folder');
+	assert.deepEqual(effective.argv, ['/usr/bin/bwrap', '--ro-bind', '/', '/', '--dev', '/dev', '--tmpfs', '/tmp',
+		'--bind', '/workspace/folder', '/workspace/folder', '--', 'bash', '-c', 'ls /workspace/chat']);
+});

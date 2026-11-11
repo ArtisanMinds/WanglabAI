@@ -14,7 +14,7 @@ def test_market_lists_only_builtin_and_owned_modes():
     }}})
     result = asyncio.run(dsh_web.get_dsh_agent_modes(user))
     assert result == {"default": "research", "default_permission": "workspace-write", "capability_defaults": {
-        "minimal": {"fetch": True, "search": False, "image": False},
+        "minimal": {"fetch": True, "image": False},
         "standard": {"image": False, "subagents": False, "workflow": False, "goal": False},
     }, "items": [
         {"id": "minimal", "name": "Chat"}, {"id": "standard", "name": "Work"},
@@ -94,7 +94,7 @@ def test_optional_capability_defaults_are_user_scoped_and_keep_other_preferences
     assert user.settings["ui"] == {"textScale": 1.25}
 
 
-@pytest.mark.parametrize("mode,capability", [("minimal", "workflow"), ("standard", "search"), ("standard", "terminal")])
+@pytest.mark.parametrize("mode,capability", [("minimal", "workflow"), ("minimal", "search"), ("standard", "fetch"), ("standard", "terminal")])
 def test_market_cannot_change_required_or_unavailable_capabilities(monkeypatch, mode, capability):
     save = []
     monkeypatch.setattr(dsh_web.Users, "update_wangh_agent_modes_by_id", lambda *_: save.append(True))
@@ -104,7 +104,7 @@ def test_market_cannot_change_required_or_unavailable_capabilities(monkeypatch, 
 
 
 @pytest.mark.parametrize("mode,chosen,expected,consent", [
-    ("minimal", {"search": True}, ["read", "web_search"], False),
+    ("minimal", {"fetch": True}, ["read", "web_search"], False),
     ("minimal", {"image": True}, ["read", "generate_image"], False),
     ("standard", {"image": True}, ["read", "web_search", "generate_image"], False),
     ("standard", {"subagents": True}, ["read", "web_search", "subagent"], True),
@@ -139,7 +139,8 @@ def test_new_conversation_applies_saved_optional_defaults_with_explicit_consent(
     ))
     assert calls == [
         ("tool.list", {"sessionId": "fresh-conversation"}),
-        ("tool.select", {"sessionId": "fresh-conversation", "tools": expected, "subagentsEnabled": consent}),
+        ("tool.select", {"sessionId": "fresh-conversation", "tools": expected, "subagentsEnabled": consent,
+            **({"webToolOverrides": {"fetch": chosen["fetch"]}} if "fetch" in chosen else {})}),
     ]
 
 
@@ -157,12 +158,16 @@ def test_chat_fetch_default_saves_explicit_choice_and_selects_real_tool(monkeypa
 
     async def rpc(_target, method, payload, **_kwargs):
         calls.append((method, payload))
-        return {"tools": [{"name": "web_fetch", "enabled": not enabled, "required": False}]}
+        return {"tools": [
+            {"name": "web_search", "enabled": not enabled, "required": False},
+            {"name": "web_fetch", "enabled": not enabled, "required": False},
+        ]}
 
     monkeypatch.setattr(dsh_web, "_target_rpc", rpc)
     asyncio.run(dsh_web._apply_agent_mode_capabilities(None, user, "new-chat", "minimal"))
+    # The single Search switch selects or clears both web tools together.
     assert calls[-1] == ("tool.select", {
-        "sessionId": "new-chat", "tools": ["web_fetch"] if enabled else [],
+        "sessionId": "new-chat", "tools": ["web_search", "web_fetch"] if enabled else [],
         "subagentsEnabled": False, "webToolOverrides": {"fetch": enabled},
     })
 

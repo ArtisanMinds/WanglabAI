@@ -100,6 +100,9 @@ def test_folder_list_preserves_owned_hierarchy_and_directory_paths_without_write
     monkeypatch.setattr(
         folder_routes.Folders, "update_folder_parent_id_by_id_and_user_id", forbidden
     )
+    # One grouped count, not a query per folder.
+    counts = MagicMock(return_value={"child": 3})
+    monkeypatch.setattr(folder_routes.Chats, "count_chats_by_folder_id", counts)
     request = SimpleNamespace(
         app=SimpleNamespace(
             state=SimpleNamespace(config=SimpleNamespace(ENABLE_FOLDERS=True))
@@ -117,7 +120,9 @@ def test_folder_list_preserves_owned_hierarchy_and_directory_paths_without_write
     assert result[1].meta.workspace_root == result[0].meta.workspace_root + "/child"
     assert result[2].meta.workspace_root == result[1].meta.workspace_root + "/nested"
     assert result[1].meta.workspace_label == "child"
+    assert [item.chat_count for item in result] == [0, 3, 0, 0]
     load.assert_called_once_with("owner", db=None)
+    counts.assert_called_once_with("owner", db=None)
 
 
 def test_rename_uses_folder_name_and_preserves_workspace_files(database):

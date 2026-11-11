@@ -389,3 +389,23 @@ describe('Session attachment reads', () => {
     }
   })
 })
+
+
+it('moves pending messages atomically without changing attachments, identity or prompt correlation', async () => {
+  const { ctx, controller, agent, inbox } = await commandHarness()
+  try {
+    const messages = ['first', 'second', 'third'].map(text => createUserMessage({
+      content: [{ type: 'text', text }], source: { kind: 'user' },
+    }))
+    for (const message of messages) inbox.append('next-turn', message)
+    await controller.updateQueue({ sessionId: agent.id, itemId: messages[2]!.id,
+      action: { kind: 'move', before: messages[0]!.id } })
+    expect(inbox.nextTurn).toEqual([messages[2], messages[0], messages[1]])
+    await controller.updateQueue({ sessionId: agent.id, itemId: messages[2]!.id,
+      action: { kind: 'move', before: null } })
+    expect(inbox.nextTurn).toEqual(messages)
+    await expect(controller.updateQueue({ sessionId: agent.id, itemId: messages[0]!.id,
+      action: { kind: 'move', before: MessageId('already-consumed') } })).rejects.toThrow('no longer pending')
+    expect(inbox.nextTurn).toEqual(messages)
+  } finally { await ctx.fiber.dispose() }
+})

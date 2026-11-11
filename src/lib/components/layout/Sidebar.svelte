@@ -106,12 +106,15 @@
 			setFolderItems?: () => unknown;
 			upsertChat?: (chat: unknown) => unknown;
 			removeChat?: (id: string) => void;
+			hasChat?: (id: string) => boolean;
 			reveal?: () => unknown;
 		}
 	> = {};
 	let wanghSidebarRefresh: Promise<void> = Promise.resolve();
 
 	let newFolderId = null;
+	const CHAT_LIST_FRESH_MS = 60_000;
+	let chatListLoadedAt = 0;
 	let folderLoadGeneration = 0;
 	let folderMoveRevision = 0;
 	const confirmedFolderMoves = new Map<string, { revision: number; chat: ChatLocation }>();
@@ -196,6 +199,7 @@
 	};
 
 	const initChatList = async () => {
+		chatListLoadedAt = Date.now();
 		locatedChat = null;
 		pausePagination = false;
 		removedChatIds = new Set();
@@ -323,6 +327,11 @@
 		};
 		const revision = ++folderMoveRevision;
 		confirmedFolderMoves.set(chat.id, { revision, chat });
+		// Keep the sidebar's "folders with conversations" view current without a reload.
+		const previousFolderId = locatedChat?.id === chat.id ? locatedChat.folder_id
+			: Object.keys(folderRegistry).find(id => folderRegistry[id]?.hasChat?.(chat.id));
+		if (previousFolderId && folders[previousFolderId]) folders[previousFolderId].chat_count = Math.max(0, (folders[previousFolderId].chat_count ?? 1) - 1);
+		if (chat.folder_id && folders[chat.folder_id] && !chat.pinned && !chat.archived) folders[chat.folder_id].chat_count = (folders[chat.folder_id].chat_count ?? 0) + 1;
 		const inChats = inChatList(chat);
 		if (inChats) removedChatIds.delete(chat.id);
 		else removedChatIds.add(chat.id);
@@ -347,6 +356,8 @@
 		if (!folderId) return;
 		wanghSidebarRefresh = wanghSidebarRefresh.then(async () => {
 			if (!folders[folderId]) await initFolders();
+			// A new conversation saved in this folder makes it a folder with conversations.
+			if (folders[folderId] && !(folders[folderId].chat_count > 0)) folders[folderId].chat_count = 1;
 			showFolders = true;
 			await tick();
 			await folderRegistry[folderId]?.reveal?.();
@@ -564,9 +575,13 @@
 				}
 
 				if (value) {
-					await initChatList();
+					// Reopening keeps the loaded pages and scroll position; socket
+					// events keep the list current. Reload only when it is stale.
+					if ($chats === null || Date.now() - chatListLoadedAt > CHAT_LIST_FRESH_MS) {
+						await initChatList();
+					}
 
-					const allChatIds = [...$chats.map((c) => c.id), ...$pinnedChats.map((c) => c.id)];
+					const allChatIds = [...($chats ?? []).map((c) => c.id), ...$pinnedChats.map((c) => c.id)];
 					reconcileChatStates(allChatIds);
 				}
 			})

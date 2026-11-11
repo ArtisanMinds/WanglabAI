@@ -68,6 +68,8 @@ class FolderNameIdResponse(BaseModel):
     meta: Optional[FolderMetadataResponse] = None
     parent_id: Optional[str] = None
     is_expanded: bool = False
+    # Visible (unarchived, unpinned) conversations directly in this folder.
+    chat_count: int = 0
     created_at: int
     updated_at: int
 

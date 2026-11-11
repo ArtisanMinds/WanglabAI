@@ -52,6 +52,7 @@
 		applyChatTitle,
 		applyChatUpdatedAt,
 		chatCompletionOutcome,
+		displayChatTitle,
 		markChatSeen,
 		reconcileChatStates,
 		resetChatState
@@ -278,8 +279,8 @@
 			audio.onerror = finished;
 			void audio.play().catch(finished);
 		}
-		const displayTitle =
-			data.title || $chats?.find((chat) => chat.id === event.chat_id)?.title || $i18n.t('New Chat');
+		const displayTitle = displayChatTitle(
+			data.title || $chats?.find((chat) => chat.id === event.chat_id)?.title, $i18n.t('New Chat'));
 		const displayContent = completionNotificationContent(removeDetails(data.content ?? '', [
 			'reasoning',
 			'code_interpreter',

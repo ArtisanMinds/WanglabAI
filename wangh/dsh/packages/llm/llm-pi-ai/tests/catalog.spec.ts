@@ -728,6 +728,29 @@ describe('per-model reasoning efforts', () => {
     expect(getSupportedThinkingLevels(model)).toEqual(['off', 'low', 'high', 'max'])
   })
 
+  it('offers carbon native reasoning levels from its explicit channel declaration', async () => {
+    const providers: Record<string, LlmPiAi.PiAiProviderProfile> = {
+      google: {
+        api: 'google-generative-ai',
+        baseURL: 'https://example.invalid/v1beta',
+        models: [{
+          id: 'gemini-4-carbon', input: ['text', 'image'], contextWindow: 256_000,
+          reasoningEfforts: { low: 'LOW', medium: 'MEDIUM', high: 'HIGH' },
+        }],
+      },
+    }
+    const ctx = await harness({ providers })
+    const info = await ctx.llm.resolveModelInfo('google', 'gemini-4-carbon')
+    expect(info.reasoning?.efforts.map(effort => effort.id)).toEqual(['low', 'medium', 'high'])
+    expect(info.inputModalities).toEqual(['text', 'image'])
+    const model = modelOf(providers, 'google')
+    expect(model.api).toBe('google-generative-ai')
+    expect(model.compat).toBeUndefined()
+    expect(model.thinkingLevelMap).toEqual({
+      off: null, minimal: null, low: 'LOW', medium: 'MEDIUM', high: 'HIGH', xhigh: null, max: null,
+    })
+  })
+
   it('keeps a declared off value in the map for dispatch to send', () => {
     const model = modelOf(declared([{ id: 'm', reasoningEfforts: { off: 'none', high: 'high' } }]))
     expect(model.thinkingLevelMap?.off).toBe('none')

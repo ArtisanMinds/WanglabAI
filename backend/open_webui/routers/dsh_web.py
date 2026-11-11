@@ -111,6 +111,7 @@ from open_webui.utils.dsh_presets import (
     DSH_WIRE_AGENT_PRESETS,
     normalize_dsh_agent_preset,
 )
+from open_webui.utils.dsh_session_lifecycle import DshSessionIdentityError, dsh_session_preset, ensure_dsh_session
 from open_webui.utils.dsh_image_admission import (
     CONVERTIBLE_IMAGE_MEDIA_TYPES,
     NativeImageNormalizationError,
@@ -124,6 +125,7 @@ from open_webui.utils.harness_pool import (
     select_harness_worker,
 )
 from open_webui.utils.harness_runtime import (
+    HarnessRpcError,
     _catalog_model_id,
     _catalog_provider_for_model,
     _declared_input_modalities,
@@ -138,7 +140,7 @@ from open_webui.utils.models import (
 )
 from open_webui.utils.model_prices import published_price
 from open_webui.utils.model_capabilities import (
-    is_web_tool_model, model_web_tool_defaults, with_default_web_fetch,
+    is_web_tool_model, session_web_tool_defaults,
 )
 from open_webui.utils.model_presentation import (
     model_display_tags,
@@ -338,6 +340,10 @@ _MANAGED_MODEL_CATALOG_CACHE_SECONDS = 1.0
 _MANAGED_MODEL_CATALOG_SHARED_CACHE_SECONDS = 15.0
 _MANAGED_MODEL_CATALOG_GENERATION_KEY = f"{REDIS_KEY_PREFIX}:wangh:model-catalog:generation"
 _managed_model_catalog_generation: str | None = None
+# Per-user authorized catalogs, reused across requests (opening a chat issues
+# several model reads). Keyed by the same generation, so any model, grant or
+# group-membership change in any worker discards them.
+_authorized_model_catalog_cache: dict[tuple[str, bool], tuple[int, float, dict[str, dict]]] = {}
 _terminal_locks: weakref.WeakValueDictionary[tuple[int, str, str], asyncio.Lock] = (
     weakref.WeakValueDictionary()
 )
@@ -419,6 +425,7 @@ def invalidate_managed_model_catalog_cache() -> None:
     with _managed_model_catalog_lock:
         _managed_model_catalog_cache = None
         _managed_model_catalog_generation = None
+        _authorized_model_catalog_cache.clear()
     client = _model_catalog_redis()
     if client is None:
         return
@@ -521,11 +528,24 @@ class DshChatContext:
         )
 
 
+def _folder_path(folder, by_id: dict) -> list[str]:
+    """Owned ancestor names down to ``folder``, as the host folder catalog labels it."""
+    path, seen = [], set()
+    while folder is not None and folder.id not in seen:
+        seen.add(folder.id)
+        path.insert(0, str(_chat_value(folder, "name") or ""))
+        folder = by_id.get(_chat_value(folder, "parent_id"))
+    return path
+
+
 def _workspace_binding_payload(user, context: DshChatContext) -> dict[str, object]:
     """Return the current execution root and the user's native Folders."""
     current_id = _session_value(context.session, "project_id")
     folders = Folders.get_folders_by_user_id(str(user.id)) or []
     by_id = {str(_chat_value(folder, "id")): folder for folder in folders}
+    # Every owned folder, empty or nested, is a picker choice; the full path
+    # keeps same-named subfolders apart, matching the host catalog.
+    paths = {folder.id: _folder_path(folder, by_id) for folder in folders}
     directories = folder_workspace_bindings(folders)
     chat_folder_id = _workspace_folder_id(context, folders)
     if chat_folder_id not in by_id:
@@ -566,9 +586,11 @@ def _workspace_binding_payload(user, context: DshChatContext) -> dict[str, objec
                 "parentId": None,
                 "projectId": directories[folder.id].project_id,
                 "root": directories[folder.id].root,
-                "label": directories[folder.id].label,
+                "label": " / ".join(paths[folder.id]),
             }
-            for folder in folders
+            for folder in sorted(
+                folders, key=lambda item: [name.casefold() for name in paths[item.id]]
+            )
         ],
     }
 
@@ -710,7 +732,9 @@ def _new_proxy_session() -> aiohttp.ClientSession:
         connector=aiohttp.TCPConnector(
             limit=128,
             limit_per_host=64,
-            ttl_dns_cache=300,
+            # Worker replacement can assign its old IP to another container.
+            # Resolve each new connection through Docker's current service DNS.
+            use_dns_cache=False,
             # Expire idle connections before Node's five-second keep-alive timeout.
             keepalive_timeout=4,
             enable_cleanup_closed=True,
@@ -860,7 +884,7 @@ def _embedded_model_directory_scope(
                 "name": str(model.get("name") or ""),
                 "tags": _model_tags(model),
                 "isImageModel": is_image_model(model),
-                "webToolDefaults": model_web_tool_defaults(model),
+                "webToolDefaults": session_web_tool_defaults(),
                 "inputModalities": _declared_input_modalities(model),
                 "outputModalities": _model_output_modalities(model),
                 "price": published_price(_dsh_catalog_model_id(model_id, model)),
@@ -990,7 +1014,7 @@ def _embedded_model_metadata(
             "name": name,
             "groupLabel": group_label,
             "isImageModel": is_image_model(current),
-            "webToolDefaults": model_web_tool_defaults(current),
+            "webToolDefaults": session_web_tool_defaults(),
             **({"imageGeneration": _session_image_options(context, current_id, user, current)} if is_image_model(current) else {}),
         },
         "description": _display_model_description(
@@ -2155,9 +2179,6 @@ def _read_managed_model_catalog(request: Request) -> dict[str, dict]:
                         model[key] = configured_entry.get(key)
             if is_web_tool_model(model):
                 continue
-            model["info"] = {**info, "meta": with_default_web_fetch(
-                info.get("meta"), enabled=model_web_tool_defaults(model)["fetch"],
-            )}
             # The DSH directory is not a projection of every legacy provider
             # row.  A model with an explicit protocol that WangH cannot
             # relay must stay out of the conversational picker until an
@@ -2213,6 +2234,19 @@ def _authorized_model_catalog(
         return cache[cache_key]
 
     managed = _managed_model_catalog(request)
+    # The managed fill above is the only one that read a fresh generation; reuse
+    # the user's filtered view while that exact fill is current.
+    shared = _authorized_model_catalog_cache.get(cache_key)
+    ttl = (_MANAGED_MODEL_CATALOG_SHARED_CACHE_SECONDS if _managed_model_catalog_generation is not None
+           else _MANAGED_MODEL_CATALOG_CACHE_SECONDS)
+    if shared is not None and shared[0] == id(managed) and time.monotonic() - shared[1] < ttl:
+        authorized = shared[2]
+        if request_state is not None:
+            if not isinstance(cache, dict):
+                cache = {}
+                setattr(request_state, "_wangh_authorized_model_catalogs", cache)
+            cache[cache_key] = authorized
+        return authorized
     filtered = get_filtered_models(
         [model for model in managed.values() if include_images or not is_image_model(model)],
         user,
@@ -2230,6 +2264,9 @@ def _authorized_model_catalog(
             cache = {}
             setattr(request_state, "_wangh_authorized_model_catalogs", cache)
         cache[cache_key] = authorized
+    if len(_authorized_model_catalog_cache) > 4096:
+        _authorized_model_catalog_cache.clear()
+    _authorized_model_catalog_cache[cache_key] = (id(managed), time.monotonic(), authorized)
     return authorized
 
 
@@ -2482,7 +2519,7 @@ def _project_model_page_display(model_id: str, model: dict, source: dict) -> dic
         projected["inputModalities"] = declared_input
     projected["outputModalities"] = _model_output_modalities(model)
     projected["price"] = published_price(_dsh_catalog_model_id(model_id, model))
-    projected["webToolDefaults"] = model_web_tool_defaults(model)
+    projected["webToolDefaults"] = session_web_tool_defaults()
     return projected
 
 
@@ -2641,6 +2678,13 @@ def _project_native_model_selection(selection: dict, request, user, context=None
         )
     else:
         selection.pop("imageGeneration", None)
+
+
+def _may_carry_model_selection(raw: str | bytes) -> bool:
+    """Cheap pre-check: can this raw wire frame contain a model selection?"""
+    if isinstance(raw, (bytes, bytearray)):
+        return b"modelSelection" in raw or b"model/selection" in raw
+    return "modelSelection" in raw or "model/selection" in raw
 
 
 def _project_native_model_wire(value, request, user, context) -> None:
@@ -3025,8 +3069,10 @@ def _default_terminal_permission(user) -> str:
     return _agent_mode_document(user)["default_permission"]
 
 
+# Chat's single Search switch controls web_search and web_fetch together. It is
+# saved under "fetch", the key the native session already persists.
 _OPTIONAL_MODE_CAPABILITIES = {
-    "minimal": ("fetch", "search", "image"),
+    "minimal": ("fetch", "image"),
     "standard": ("image", "subagents", "workflow", "goal"),
 }
 
@@ -3500,10 +3546,10 @@ async def _apply_agent_mode_capabilities(
         selected = []
         delegation_enabled = False
         for tool in catalog["tools"]:
-            capability = tool.get("group") or {
-                "web_fetch": "fetch", "web_search": "search",
+            capability = {
+                "web_fetch": "fetch", "web_search": "fetch",
                 "generate_image": "image", "create_goal": "goal",
-            }.get(tool["name"])
+            }.get(tool["name"]) or tool.get("group")
             if tool.get("required") or defaults.get(capability, tool.get("enabled", False)):
                 selected.append(tool["name"])
                 delegation_enabled = delegation_enabled or capability in {"subagents", "workflow"}
@@ -3571,17 +3617,26 @@ async def _new_draft_mode_defaults(
     return mode_id
 
 
-async def _recover_draft_create_mode(target: DshProxyTarget, user, context: DshChatContext) -> None:
+async def _recover_draft_create_mode(target: DshProxyTarget, user, context: DshChatContext, *, preset_state=None) -> None:
     """Read authoritative native choices only when an existing draft needs recovery."""
-    projection = await _target_rpc(
-        target, "session.projections", {"sessionId": context.harness_session_id},
-        rpc_id=f"wangh-draft-projections:{context.chat_id}:{uuid.uuid4().hex}",
-    )
-    values = projection.get("values") if isinstance(projection, dict) else None
+    if preset_state is None:
+        projection = await _target_rpc(
+            target, "session.projections", {"sessionId": context.harness_session_id},
+            rpc_id=f"wangh-draft-projections:{context.chat_id}:{uuid.uuid4().hex}",
+        )
+    async def session_rpc(method, payload, *, rpc_id):
+        return await _target_rpc(target, method, payload, rpc_id=rpc_id)
+
     try:
-        preset = normalize_dsh_agent_preset(values.get("agentPreset") if isinstance(values, dict) else None)
-    except ValueError as error:
+        actual, recorded = preset_state if preset_state is not None else await dsh_session_preset(
+            session_rpc, projection, rpc_id=f"wangh-draft-mode:{context.chat_id}:{uuid.uuid4().hex}")
+        preset = normalize_dsh_agent_preset(actual)
+    except (ValueError, DshSessionIdentityError) as error:
         raise HTTPException(status_code=409, detail="WanglabAI conversation mode is unavailable") from error
+    if not recorded:
+        # Reading the effective default does not commit a Session mode.
+        _draft_contexts[(str(user.id), context.chat_id)].pop("pending_mode_defaults", None)
+        return
     mode_id = _session_agent_mode(context)
     try:
         if _wire_dsh_agent_preset(mode_id, user) != preset:
@@ -3754,7 +3809,9 @@ async def _target_rpc(
             rpc_error.get("code") if isinstance(rpc_error, dict) else "invalid-response"
         )
         message = rpc_error.get("message") if isinstance(rpc_error, dict) else ""
-        raise RuntimeError(f"DSH {method} failed: {code}: {message}")
+        raise HarnessRpcError(method, rpc_error if isinstance(rpc_error, dict) else {
+            "code": code, "message": message,
+        })
     value = result.get("value")
     return value
 
@@ -5008,7 +5065,9 @@ async def _handoff_scoped_prompt(
         prompt_content = (
             await _commit_retained_edit_files(request, user, context, prompt_content, retained_files)
             if retained_files
-            else await _commit_native_prompt_files(request, user, context, requested_session, prompt_content)
+            else await _commit_native_prompt_files(
+                request, user, context, requested_session, prompt_content, request_id=request_id,
+            )
         )
         prompt_content = await _commit_native_prompt_images(
             request, user, context, requested_session, prompt_content,
@@ -5414,18 +5473,19 @@ async def _handoff_scoped_compaction(
     except (PermissionError, UnsupportedModelProtocol) as error:
         return _rpc_error(rpc_id, code="model-unavailable", message=str(error))
     except Exception as error:
+        log.exception("DSH compaction could not start")
         if created:
             finish_agent_run(
                 {"agent_run_id": run.id, "agent_turn": run.current_turn},
                 "failed",
-                error={"message": str(error)},
+                error={"message": "Compaction could not start"},
             )
         return _rpc_error(
             rpc_id,
             code="internal",
-            message=(
-                str(error.detail) if isinstance(error, HTTPException) else str(error)
-            ),
+            # HTTPException details here are WangH's own messages; other
+            # exceptions can carry internal addresses and stay in the log.
+            message=str(error.detail) if isinstance(error, HTTPException) else "Compaction could not start",
         )
 
     while True:
@@ -5528,13 +5588,14 @@ def _report_execution_activity(request: Request | WebSocket, user, context_id: s
     session share one idle clock. Throttled in agent_terminal and run in the
     background: it never provisions and never delays the DSH request.
     """
-    try:
-        connection = get_agent_terminal_connection(request, user)
-    except Exception:
-        # No executor connection for this user or request: nothing to keep alive.
-        return
-
     async def report() -> None:
+        try:
+            # The connection lookup reads group membership from the database.
+            # Keep it off the request's event loop and out of its latency.
+            connection = await asyncio.to_thread(get_agent_terminal_connection, request, user)
+        except Exception:
+            # No executor connection for this user or request: nothing to keep alive.
+            return
         with suppress(Exception):
             await touch_agent_runtime_activity(
                 connection,
@@ -7494,9 +7555,29 @@ async def _release_response(response: aiohttp.ClientResponse) -> None:
     response.release()
 
 
+def _valid_native_upload_image(value) -> bool:
+    """Check RC1's normalized image receipt without equating it to original bytes."""
+    def integer(number):
+        return type(number) is int and 0 <= number <= 2**53 - 1
+
+    if not isinstance(value, dict):
+        return False
+    dimensions = value.get("originalDimensions")
+    return (
+        isinstance(value.get("attachmentId"), str)
+        and re.fullmatch(r"sha256:[0-9a-f]{64}", value["attachmentId"]) is not None
+        and isinstance(value.get("mediaType"), str)
+        and value.get("mediaType") in _DSH_IMAGE_MEDIA_TYPES
+        and all(integer(value.get(key)) for key in ("bytes", "width", "height"))
+        and ("name" not in value or isinstance(value["name"], str))
+        and ("originalDimensions" not in value or isinstance(dimensions, dict)
+             and all(integer(dimensions.get(key)) for key in ("width", "height")))
+    )
+
+
 async def _proxy_native_file_upload(request, user, context):
     """Use the existing draft store and stream the same bytes to DSH's receipt owner."""
-    from starlette.datastructures import UploadFile
+    from starlette.datastructures import Headers, UploadFile
     from open_webui.routers.dsh_attachments import stage_attachment, discard_attachment
     from open_webui.models.files import File as FileRecord, Files
     from open_webui.internal.db import get_db
@@ -7505,6 +7586,7 @@ async def _proxy_native_file_upload(request, user, context):
 
     session_id = request.query_params.get("sessionId")
     name = request.query_params.get("name") or "file"
+    media_type = request.query_params.get("mediaType")
     if request.method != "POST" or not _scoped_session_allowed(context, session_id):
         raise HTTPException(403, "Upload requires an owned session")
     if request.headers.get("content-type", "").split(";", 1)[0].lower() != "application/octet-stream":
@@ -7535,31 +7617,49 @@ async def _proxy_native_file_upload(request, user, context):
             if declared is not None and declared != size:
                 raise HTTPException(400, "Upload size changed during transfer")
             spool.seek(0)
-            staged = await stage_attachment(request, UploadFile(spool, size=size, filename=name), user)
+            staged = await stage_attachment(request, UploadFile(spool, size=size, filename=name,
+                headers=Headers({"content-type": media_type}) if media_type is not None else None), user)
         stored = await asyncio.to_thread(Files.get_file_by_id, staged["id"])
         target = await _resolve_target(request, user, context_id=context.terminal_context_id,
             affinity_key=context.harness_session_id, agent_session=context.session)
         session = await _get_proxy_session()
+        upload_query = {"sessionId": session_id, "name": name}
+        if media_type is not None:
+            upload_query["mediaType"] = media_type
         with open(stored.path, "rb") as source:
             async def chunks():
                 while chunk := await asyncio.to_thread(source.read, 64 * 1024):
                     yield chunk
             async with session.post(_upstream_url(target, "api/session/uploadFileBinary",
-                urlencode({"sessionId": session_id, "name": name})), data=chunks(),
+                urlencode(upload_query)), data=chunks(),
                 headers={**target.headers, "Content-Type": "application/octet-stream", "Content-Length": str(size),
                     "Accept-Encoding": "identity"}, auto_decompress=True) as upstream:
                 result = await upstream.json()
-                if upstream.status != 200 or not isinstance(result, dict) or result.get("ok") is not True:
+                if upstream.status != 200 or not isinstance(result, dict):
+                    raise HTTPException(502, "Attachment receipt could not be created")
+                error = result.get("error")
+                if result.get("ok") is False and isinstance(error, dict) and (
+                    isinstance(error.get("code"), str) and isinstance(error.get("message"), str)
+                    and isinstance(error.get("details"), dict)
+                ):
+                    await discard_attachment(staged["id"], user)
+                    staged = None
+                    return Response(json.dumps(result, ensure_ascii=True, separators=(",", ":")),
+                        media_type="application/json", headers={"Cache-Control": "private, no-store"})
+                if result.get("ok") is not True:
                     raise HTTPException(502, "Attachment receipt could not be created")
         value = result.get("value")
-        if not isinstance(value, dict) or not isinstance(value.get("file"), dict):
+        if not isinstance(value, dict):
             raise HTTPException(502, "Invalid attachment receipt")
-        receipt_id, file = value.get("receiptId"), value["file"]
+        receipt_id = value.get("receiptId")
         from open_webui.utils.dsh_file_attachments import native_file_reference
 
-        file_ref = native_file_reference(file)
-        if (not isinstance(receipt_id, str) or not receipt_id or file.get("attachmentId") != "sha256:" + digest.hexdigest()
-            or file_ref is None or file_ref["bytes"] != size):
+        original_ref = {"attachmentId": "sha256:" + digest.hexdigest(), "name": name, "bytes": size}
+        image_ref = value.get("image") if media_type is not None else None
+        file_ref = native_file_reference(value.get("file") if media_type is None else original_ref)
+        if (not isinstance(receipt_id, str) or not receipt_id or file_ref is None
+            or media_type is None and (file_ref["attachmentId"] != original_ref["attachmentId"] or file_ref["bytes"] != size)
+            or media_type is not None and not _valid_native_upload_image(image_ref)):
             raise HTTPException(502, "Invalid attachment receipt")
         def bind_receipt():
             with get_db() as db:
@@ -7567,6 +7667,8 @@ async def _proxy_native_file_upload(request, user, context):
                 meta = dict(record.meta)
                 meta["data"] = {**meta["data"], "native_receipt_id": receipt_id,
                     "native_session_id": session_id, "native_file_ref": file_ref}
+                if image_ref is not None:
+                    meta["data"]["native_image_ref"] = image_ref
                 record.meta = meta
                 db.commit()
         await asyncio.to_thread(bind_receipt)
@@ -7620,6 +7722,20 @@ def _bind_prompt_image_source(user_id, file_id, source_key):
         db.commit()
 
 
+def _owned_native_prompt_files(user, session_id, receipt_ids):
+    from open_webui.models.files import File as FileRecord
+    from open_webui.internal.db import get_db
+
+    with get_db() as db:
+        return {record.meta["data"]["native_receipt_id"]: (record.id,
+            (record.meta["data"].get("native_file_ref") or {}).get("name") or record.filename,
+            isinstance(record.meta["data"].get("native_image_ref"), dict))
+            for record in db.query(FileRecord).filter(
+            FileRecord.user_id == str(user.id),
+            FileRecord.meta["data"]["native_session_id"].as_string() == session_id,
+            FileRecord.meta["data"]["native_receipt_id"].as_string().in_(receipt_ids)).all()}
+
+
 async def _commit_native_prompt_images(
     request, user, context, session_id, content, *, request_id=None, retained_images=None,
 ):
@@ -7638,18 +7754,25 @@ async def _commit_native_prompt_images(
     from open_webui.internal.db import get_db
 
     stage_request = Request({**request.scope, "query_string": b""})
+    receipt_ids = [part["receiptId"] for part in content
+        if part["type"] == "file" and "receiptId" in part] if request_id else []
+    receipt_files = await asyncio.to_thread(_owned_native_prompt_files, user, session_id, receipt_ids) if receipt_ids else {}
+    image_receipts = {receipt_id for receipt_id, record in receipt_files.items() if record[2]}
     output = []
-    image_index = 0
+    image_index, source_image_index = 0, 0
     for part in content:
         if part["type"] != "image":
+            if part["type"] == "file" and part.get("receiptId") in image_receipts:
+                source_image_index += 1
             output.append(part)
             continue
         name = _prompt_image_name(part)
         data = base64.b64decode(part["data"], validate=True)
         identity = _prompt_image_identity(user.id, session_id, part, data)
         retained = (retained_images or {}).get(image_index)
-        source_key = _prompt_image_source(context.chat_id, session_id, request_id, image_index) if request_id else None
+        source_key = _prompt_image_source(context.chat_id, session_id, request_id, source_image_index) if request_id else None
         image_index += 1
+        source_image_index += 1
 
         def retained_id():
             with get_db() as db:
@@ -7694,31 +7817,29 @@ async def _commit_native_prompt_images(
     return output
 
 
-async def _commit_native_prompt_files(request, user, context, session_id, content):
+async def _commit_native_prompt_files(request, user, context, session_id, content, *, request_id=None):
     """Keep native file references and reuse the existing workspace commit path."""
     from open_webui.routers.dsh_attachments import commit_attachment
-    from open_webui.models.files import File as FileRecord
-    from open_webui.internal.db import get_db
     receipt_ids = [part["receiptId"] for part in content if part["type"] == "file"]
     if not receipt_ids:
         return content
-    def owned_files():
-        with get_db() as db:
-            return {record.meta["data"]["native_receipt_id"]: (record.id,
-                (record.meta["data"].get("native_file_ref") or {}).get("name") or record.filename)
-                for record in db.query(FileRecord).filter(
-                FileRecord.user_id == str(user.id),
-                FileRecord.meta["data"]["native_session_id"].as_string() == session_id,
-                FileRecord.meta["data"]["native_receipt_id"].as_string().in_(receipt_ids)).all()}
-    owned = await asyncio.to_thread(owned_files)
+    owned = await asyncio.to_thread(_owned_native_prompt_files, user, session_id, receipt_ids)
     if set(owned) != set(receipt_ids):
         raise HTTPException(403, "File receipt does not belong to this conversation")
     output = []
+    image_index = 0
     for part in content:
         output.append(part)
+        if part["type"] == "image":
+            image_index += 1
         if part["type"] == "file":
-            file_id, name = owned[part["receiptId"]]
+            file_id, name, is_image = owned[part["receiptId"]]
             committed = await commit_attachment(request, context.chat_id, file_id, user)
+            if is_image:
+                if request_id:
+                    source_key = _prompt_image_source(context.chat_id, session_id, request_id, image_index)
+                    await asyncio.to_thread(_bind_prompt_image_source, user.id, file_id, source_key)
+                image_index += 1
             path = committed["absolute_path"]
             output.append({"type": "text", "text": "\n<wangh-workspace-file>" + json.dumps(
                 {"name": name, "path": path}, ensure_ascii=False,
@@ -8045,15 +8166,65 @@ async def _proxy_http_request(
                 context, envelope, user
             )
             if normalized_path == "api/session.create":
-                model_id = str(_session_value(context.session, "model_id") or "")
-                model = _managed_model_catalog(request).get(model_id, {})
-                normalized_envelope["payload"]["webToolDefaults"] = (
-                    model_web_tool_defaults(model)
-                )
+                normalized_envelope["payload"]["webToolDefaults"] = session_web_tool_defaults()
             if normalized_path == "api/session.create" and recovered_create:
                 normalized_envelope["payload"]["agentPreset"] = _wire_dsh_agent_preset(
                     _session_agent_mode(context), user
                 )
+            if normalized_path == "api/session.create":
+                # RC1 create starts a conversation; it must never restore a
+                # nonempty bound identity. Read it first, then let the normal
+                # model selection below synchronously resolve the stored Agent.
+                async def session_rpc(method, payload, *, rpc_id):
+                    return await _target_rpc(target, method, payload, rpc_id=rpc_id)
+
+                try:
+                    ready = await ensure_dsh_session(
+                        session_rpc, normalized_envelope["payload"],
+                        rpc_id=str(normalized_envelope["rpcId"]),
+                        allow_create=initial_draft_create or _workspace_initialization(user, context) is not None,
+                        preserve_preset=True,
+                    )
+                except HarnessRpcError as error:
+                    return _rpc_error(normalized_envelope["rpcId"],
+                        code=str(error.error.get("code") or "internal"),
+                        message=str(error.error.get("message") or "DSH session is unavailable"),
+                        details=error.error.get("details"))
+                except DshSessionIdentityError as error:
+                    return _rpc_error(normalized_envelope["rpcId"], code="internal", message=str(error), details={})
+                except (aiohttp.ClientError, asyncio.TimeoutError) as error:
+                    raise HTTPException(status_code=503, detail="WanglabAI conversation runtime is starting") from error
+                if catalog_task is not None:
+                    await catalog_task
+                if not ready.created and initial_mode_defaults is None and isinstance(draft, dict):
+                    await _recover_draft_create_mode(target, user, context,
+                        preset_state=(ready.value["agentPreset"], ready.preset_recorded))
+                try:
+                    pending = _workspace_initialization(user, context)
+                    initialized_model = (
+                        isinstance(draft, dict)
+                        and draft.get("native_harness_session_id") == context.harness_session_id
+                        and draft.get("initialized_model_id")
+                        == str(_session_value(context.session, "model_id") or _chat_model_id(context.chat))
+                    )
+                    if not initialized_model and (pending is None or not isinstance(pending["values"].get("modelSelection", {}).get("next"), dict)):
+                        await _select_initial_context_model(target, request, user, context)
+                    if initial_mode_defaults is not None:
+                        await _apply_agent_mode_capabilities(target, user, context.harness_session_id, initial_mode_defaults)
+                    if pending is not None:
+                        await _restore_workspace_initialization(target, user, context, pending)
+                except Exception as error:
+                    log.warning("Could not select initial DSH model for chat %s: %s", context.chat_id, error)
+                    return _rpc_error(normalized_envelope["rpcId"], code="model-unavailable",
+                        message="WanglabAI could not select the conversation model",
+                        details={"model": _session_value(context.session, "model_id")})
+                _update_ephemeral_draft(str(user.id), context.chat_id,
+                    native_harness_session_id=context.harness_session_id)
+                if isinstance(draft, dict):
+                    draft.pop("pending_mode_defaults", None)
+                value = dict(ready.value)
+                _project_public_agent_preset_fields(value, context)
+                return _rpc_response(normalized_envelope["rpcId"], {"ok": True, "value": value})
             if (
                 envelope.get("method")
                 in {
@@ -8182,66 +8353,6 @@ async def _proxy_http_request(
         upstream.release()
         if path.strip("/") == "api/llm.models":
             body = await asyncio.to_thread(_project_llm_models_response, body, request, user, context)
-        elif path.strip("/") == "api/session.create":
-            if catalog_task is not None:
-                await catalog_task
-            try:
-                decoded = json.loads(body.decode("utf-8"))
-            except (UnicodeDecodeError, json.JSONDecodeError):
-                decoded = None
-            result = decoded.get("result") if isinstance(decoded, dict) else None
-            error = result.get("error") if isinstance(result, dict) else None
-            if (
-                initial_draft_create and not recovered_create
-                and isinstance(result, dict) and result.get("ok") is False
-                and isinstance(error, dict) and error.get("code") == "agent-preset/conflict"
-                and isinstance(error.get("details"), dict)
-                and error["details"].get("sessionId") == context.harness_session_id
-            ):
-                await _recover_draft_create_mode(target, user, context)
-                return await _proxy_http_impl(
-                    request, wire_path, user, context=context, recovered_create=True,
-                )
-            if isinstance(result, dict) and result.get("ok") is True:
-                try:
-                    pending = _workspace_initialization(user, context)
-                    draft = _draft_contexts.get((str(user.id), context.chat_id))
-                    initialized_model = (
-                        isinstance(draft, dict)
-                        and draft.get("native_harness_session_id") == context.harness_session_id
-                        and draft.get("initialized_model_id")
-                        == str(_session_value(context.session, "model_id") or _chat_model_id(context.chat))
-                    )
-                    if not initialized_model and (pending is None or not isinstance(pending["values"].get("modelSelection", {}).get("next"), dict)):
-                        await _select_initial_context_model(target, request, user, context)
-                    if initial_mode_defaults is not None:
-                        await _apply_agent_mode_capabilities(
-                            target, user, context.harness_session_id, initial_mode_defaults
-                        )
-                    if pending is not None:
-                        await _restore_workspace_initialization(target, user, context, pending)
-                except Exception as error:
-                    log.warning(
-                        "Could not select initial DSH model for chat %s: %s",
-                        context.chat_id,
-                        error,
-                    )
-                    return _rpc_error(
-                        decoded.get("rpcId"),
-                        code="model-unavailable",
-                        message="WanglabAI could not select the conversation model",
-                        details={"model": _session_value(context.session, "model_id")},
-                    )
-                _update_ephemeral_draft(
-                    str(user.id), context.chat_id,
-                    native_harness_session_id=context.harness_session_id,
-                )
-                draft = _draft_contexts.get((str(user.id), context.chat_id))
-                if draft is not None and draft.get("harness_session_id") == context.harness_session_id:
-                    draft.pop("pending_mode_defaults", None)
-                rewritten = _rewrite_public_agent_preset_fields(body, context)
-                if rewritten is not None:
-                    body = rewritten
         elif path.strip("/") == "api/session.models":
             body = await asyncio.to_thread(_project_llm_models_response, body, request, user, context)
         else:
@@ -8438,7 +8549,8 @@ async def _proxy_http_request(
             and isinstance(selected, list)
         ):
             try:
-                _save_agent_mode_selection(
+                await asyncio.to_thread(
+                    _save_agent_mode_selection,
                     user,
                     context,
                     domain,
@@ -8545,7 +8657,8 @@ async def _proxy_http_request(
         except (UnicodeDecodeError, json.JSONDecodeError):
             decoded = None
         if decoded is not None:
-            await asyncio.to_thread(_project_native_model_wire, decoded, request, user, context)
+            if _may_carry_model_selection(body):
+                await asyncio.to_thread(_project_native_model_wire, decoded, request, user, context)
             _project_public_agent_preset_fields(decoded, context)
             if path.strip("/") == "api/session.projections" and wire_version == LEGACY_DSH_WIRE:
                 result = decoded.get("result") if isinstance(decoded, dict) else None
@@ -8676,7 +8789,7 @@ async def set_dsh_default_terminal_permission(
 
 class DshDefaultCapabilityForm(BaseModel):
     mode: Literal["minimal", "standard"]
-    capability: Literal["fetch", "search", "image", "subagents", "workflow", "goal"]
+    capability: Literal["fetch", "image", "subagents", "workflow", "goal"]
     enabled: bool = Field(strict=True)
 
 
@@ -8764,10 +8877,18 @@ def _owned_edit_image_original(user, context, rpc_id, index, reference):
     with get_db() as db:
         rows = db.query(FileRecord).filter(
             FileRecord.user_id == str(user.id),
-            FileRecord.meta["data"]["native_prompt_image_identity"].as_string().isnot(None),
             FileRecord.meta["data"]["native_prompt_image_sources"][source_key].as_boolean().is_(True),
         ).all()
         records = [FileModel.model_validate(row) for row in rows]
+    if not records:
+        with get_db() as db:
+            rows = db.query(FileRecord).filter(
+                FileRecord.user_id == str(user.id),
+                FileRecord.meta["data"]["native_session_id"].as_string() == context.harness_session_id,
+                FileRecord.meta["data"]["native_image_ref"]["attachmentId"].as_string() == reference.get("attachmentId"),
+            ).all()
+            records = [FileModel.model_validate(row) for row in rows
+                if (row.meta.get("data") or {}).get("native_image_ref") == reference]
     if not records:
         # Earlier deployments kept the exact admission input in this run, but
         # did not yet bind normalized references to their upload originals.
@@ -10057,11 +10178,7 @@ async def bind_dsh_chat_workspace(
                         "cwd": next_root,
                         "agentPreset": _wire_dsh_agent_preset(mode_id, user),
                         "permissionPreset": _default_terminal_permission(user),
-                        "webToolDefaults": model_web_tool_defaults(
-                            _managed_model_catalog(request).get(
-                                str(_session_value(context.session, "model_id") or ""), {}
-                            )
-                        ),
+                        "webToolDefaults": session_web_tool_defaults(),
                     },
                     rpc_id=f"wangh-workspace-create:{chat_id}:{uuid.uuid4().hex}",
                 )
@@ -10723,7 +10840,11 @@ async def _upstream_to_client(
                     value.get("type") in {"snapshot", "baseline", "projection", "event"}
                     or (value.get("type") == "emit" and value.get("event") == "api-session/added")
                 ):
-                    await asyncio.to_thread(_project_native_model_wire, frame, websocket, user, context)
+                    # Only model selections are rewritten. Most stream frames
+                    # (text deltas, tool output) carry none; skip the thread hop
+                    # and the recursive walk for them.
+                    if _may_carry_model_selection(message.data):
+                        await asyncio.to_thread(_project_native_model_wire, frame, websocket, user, context)
                     event = value.get("event")
                     if value.get("type") == "event" and isinstance(event, dict) and event.get("type") in {
                         "step/end", "turn/end", "workspace/changes"

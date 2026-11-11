@@ -78,18 +78,21 @@ describe('connection model registration', () => {
 		expect(submit).toHaveBeenCalledWith(expect.objectContaining({ access_grants: null }));
 	});
 
-	it.each([undefined, false, true])('preserves the Fetch default when saving a model (%s)', async (enabled) => {
-		const { instance } = editor();
-		const submit = vi.fn(async () => {});
-		await instance.load({
-			...catalogModel,
-			meta: { capabilities: enabled === undefined ? {} : { web_fetch: enabled } }
-		}, true, submit);
-		await instance.submit();
-		expect(submit).toHaveBeenCalledWith(expect.objectContaining({
-			meta: expect.objectContaining({
-				capabilities: expect.objectContaining({ web_fetch: enabled ?? true })
-			})
-		}));
-	});
+	it.each([{}, { web_fetch: false }, { web_search: false }, { web_fetch: true, web_search: false }])(
+		'saves models without adding web-tool settings (%o)',
+		async (webCapabilities: Record<string, boolean>) => {
+			const { instance } = editor();
+			const submit = vi.fn(async () => {});
+			await instance.load({
+				...catalogModel,
+				meta: { capabilities: webCapabilities }
+			}, true, submit);
+			await instance.submit();
+			const saved = submit.mock.calls[0][0].meta.capabilities;
+			for (const key of ['web_fetch', 'web_search']) {
+				if (key in webCapabilities) expect(saved[key]).toBe(webCapabilities[key]);
+				else expect(saved).not.toHaveProperty(key);
+			}
+		}
+	);
 });

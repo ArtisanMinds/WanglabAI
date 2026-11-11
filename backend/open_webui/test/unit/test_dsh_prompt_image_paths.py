@@ -15,6 +15,7 @@ from fastapi import HTTPException
 from PIL import Image
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
+from starlette.datastructures import Headers
 from starlette.requests import Request
 
 from open_webui.internal import db as internal_db
@@ -280,6 +281,130 @@ def edit_source(monkeypatch, uploads, references, *, rpc_id="initial-request", s
 async def admit_image(uploads, part, request_id, *, retained=None):
     return await dsh_web._commit_native_prompt_images(uploads.request, uploads.user, uploads.context,
         uploads.context.harness_session_id, [part], request_id=request_id, retained_images=retained)
+
+
+async def stage_image_receipt(uploads, original, normalized, receipt_id="image-receipt"):
+    """Retain the original and RC1's independently normalized upload receipt."""
+    raw = base64.b64decode(original["data"])
+    upload = dsh_attachments.UploadFile(io.BytesIO(raw), size=len(raw), filename=original["name"],
+        headers=Headers({"content-type": original["mediaType"]}))
+    try:
+        staged = await dsh_attachments.stage_attachment(
+            Request({"type": "http", "query_string": b""}), upload, uploads.user,
+        )
+    finally:
+        await upload.close()
+    reference = image_reference(normalized)
+    with Image.open(io.BytesIO(raw)) as decoded:
+        width, height = decoded.size
+    reference["originalDimensions"] = {"width": width, "height": height}
+    with uploads.get_db() as db:
+        record = db.get(files.File, staged["id"])
+        record.meta = {**record.meta, "data": {**record.meta["data"],
+            "native_receipt_id": receipt_id, "native_session_id": uploads.context.harness_session_id,
+            "native_file_ref": record.meta["data"]["original_file_ref"], "native_image_ref": reference}}
+        db.commit()
+    return staged["id"], reference
+
+
+@pytest.mark.asyncio
+async def test_receipt_image_edit_and_fork_reuse_full_resolution_original(monkeypatch, uploads):
+    original, normalized = io.BytesIO(), io.BytesIO()
+    Image.new("RGB", (4096, 4096), "navy").save(original, format="PNG")
+    Image.new("RGB", (2048, 2048), "navy").save(normalized, format="JPEG")
+    source = {"type": "image", "name": "large.png", "mediaType": "image/png",
+        "data": base64.b64encode(original.getvalue()).decode()}
+    visual = {**source, "mediaType": "image/jpeg", "data": base64.b64encode(normalized.getvalue()).decode()}
+    file_id, ref = await stage_image_receipt(uploads, source, visual)
+    content = [{"type": "file", "receiptId": "image-receipt"}]
+    sent = await dsh_web._commit_native_prompt_files(
+        uploads.request, uploads.user, uploads.context, "session-a", content,
+    )
+    assert sent[0] == content[0]
+    assert uploads.transferred[0]["data"] == original.getvalue()
+    for request_id, source_id in [("first-edit", "initial-request"), ("second-edit", "first-edit")]:
+        calls = edit_source(monkeypatch, uploads, [ref], rpc_id=source_id)
+        edited, retained = await dsh_web._retained_edit_images(
+            uploads.request, uploads.user, uploads.context, 7, [{"type": "image", "attachment": ref}],
+        )
+        assert edited == [source] and retained == {0: file_id}
+        assert calls.await_count == 1
+        resent = await admit_image(uploads, edited[0], request_id, retained=retained)
+        assert marker(resent[1]) == marker(sent[1])
+        uploads.context.harness_session_id = "fork-" + request_id
+        dsh_web._bind_prompt_image_source(uploads.user.id, file_id, dsh_web._prompt_image_source(
+            uploads.context.chat_id, uploads.context.harness_session_id, request_id, 0))
+    assert len(uploads.records()) == len(uploads.transferred) == 1
+    assert Image.open(uploads.records()[0].path).size == (4096, 4096)
+
+
+@pytest.mark.asyncio
+async def test_receipt_image_with_removed_original_keeps_historical_fallback(monkeypatch, uploads):
+    source, normalized = image(), image(color="red")
+    file_id, ref = await stage_image_receipt(uploads, source, normalized)
+    original = next(record for record in uploads.records() if record.id == file_id)
+    Path(original.path).unlink()
+    calls = edit_source(monkeypatch, uploads, [ref], fallback=normalized)
+    content, retained = await dsh_web._retained_edit_images(
+        uploads.request, uploads.user, uploads.context, 7, [{"type": "image", "attachment": ref}],
+    )
+    assert content == [normalized] and retained == {}
+    assert calls.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_repeated_receipt_uploads_recover_the_original_for_each_accepted_prompt(monkeypatch, uploads):
+    from PIL.PngImagePlugin import PngInfo
+
+    normalized = image()
+    sources, references, file_ids = [], [], []
+    for index in range(2):
+        output, info = io.BytesIO(), PngInfo()
+        info.add_text("capture", str(index))
+        Image.new("RGB", (36, 183), "navy").save(output, format="PNG", pnginfo=info)
+        source = {**normalized, "data": base64.b64encode(output.getvalue()).decode()}
+        file_id, ref = await stage_image_receipt(uploads, source, normalized, f"receipt-{index}")
+        envelope, forward, _ = handoff(monkeypatch, uploads)
+        envelope["rpcId"] = envelope["payload"]["requestId"] = f"source-{index}"
+        envelope["payload"]["content"] = [{"type": "file", "receiptId": f"receipt-{index}"}]
+        response = await dsh_web._handoff_scoped_prompt(uploads.request, uploads.user, uploads.context, envelope)
+        assert b'"accepted":true' in response.body
+        assert forward.await_args.args[3]["payload"]["content"][0] == envelope["payload"]["content"][0]
+        sources.append(source)
+        references.append(ref)
+        file_ids.append(file_id)
+    assert references[0] == references[1] and sources[0]["data"] != sources[1]["data"]
+    for index in range(2):
+        calls = edit_source(monkeypatch, uploads, [references[index]], rpc_id=f"source-{index}")
+        content, retained = await dsh_web._retained_edit_images(
+            uploads.request, uploads.user, uploads.context, 7, [{"type": "image", "attachment": references[index]}],
+        )
+        assert content == [sources[index]] and retained == {0: file_ids[index]}
+        assert calls.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_receipt_and_inline_images_keep_history_order_when_editing_a_queued_prompt(monkeypatch, uploads):
+    receipt_original, receipt_visual, inline = image("receipt.png"), image("receipt.png", "red"), image("inline.png")
+    receipt_id, receipt_ref = await stage_image_receipt(uploads, receipt_original, receipt_visual)
+    envelope, forward, _ = handoff(monkeypatch, uploads)
+    envelope["payload"]["content"] = [
+        {"type": "file", "receiptId": "image-receipt"}, {"type": "text", "text": "Compare"}, inline,
+    ]
+    response = await dsh_web._handoff_scoped_prompt(uploads.request, uploads.user, uploads.context, envelope)
+    assert b'"accepted":true' in response.body
+    sent = forward.await_args.args[3]["payload"]["content"]
+    assert [part["type"] for part in sent] == ["file", "text", "text", "image", "text"]
+    inline_id = next(record.id for record in uploads.records() if record.filename == "inline.png")
+    inline_ref = image_reference(inline)
+    calls = edit_source(monkeypatch, uploads, [receipt_ref, inline_ref], rpc_id="prompt-a")
+    content, retained = await dsh_web._retained_edit_images(
+        uploads.request, uploads.user, uploads.context, 7,
+        [{"type": "image", "attachment": receipt_ref}, {"type": "image", "attachment": inline_ref}],
+    )
+    assert content == [receipt_original, inline]
+    assert retained == {0: receipt_id, 1: inline_id}
+    assert calls.await_count == 1
 
 
 @pytest.mark.asyncio

@@ -277,6 +277,122 @@ def executor(monkeypatch):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('replay_state', [
+    {'responseId': 'response-a'},
+    {'response': {'kind': 'pi-ai', 'version': 3, 'responseId': 'response-a'}, 'blocks': []},
+])
+async def test_native_usage_keeps_exact_provider_response_identity(executor, monkeypatch, replay_state):
+    recorded = []
+
+    def record_usage(**kwargs):
+        recorded.append(kwargs)
+        return SimpleNamespace(cost={}), True
+
+    monkeypatch.setattr(harness_runtime.Agents, 'record_usage', record_usage)
+    message = {'source': {'provider': executor.provider, 'replayState': replay_state}}
+    await harness_runtime.HarnessRunExecutor._record_usage(
+        executor, {'seq': 557, 'data': {'usage': {'outputTokens': 2330}}}, 9, 13, message,
+    )
+
+    assert recorded[0]['provider_response_id'] == 'response-a'
+    assert recorded[0]['idempotency_key'] == 'usage:response-a'
+    assert recorded[0]['step_key'] == '9:13'
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('saved_run,saved_session,baseline_session,expected', [
+    ('previous-run', 'old-native', 'old-native', 72),
+    ('run', 'old-native', 'old-native', 72),
+    ('previous-run', 'mine', 'mine', 74),
+    ('run', 'mine', 'mine', 60),
+    ('run', 'mine', None, 72),
+])
+async def test_projection_baseline_uses_only_its_native_session_prefix(
+    executor, monkeypatch, saved_run, saved_session, baseline_session, expected
+):
+    executor.run.config = {'harness_session': {'mode': 'continue'}}
+    executor.projections = {'sessionStats': {'steps': 72}}
+    harness = {
+        'run_id': saved_run, 'session_id': saved_session,
+        'projection_baseline_session_id': baseline_session,
+        'projection_baseline': {'sessionStats': {'steps': 60}},
+        'projections': {'sessionStats': {'steps': 74}},
+    }
+    monkeypatch.setattr(harness_runtime.Agents, 'get_session',
+        lambda *a: SimpleNamespace(context_state={'harness': harness}))
+
+    await executor._initialize_projection_baseline([])
+
+    assert executor.projection_baseline['sessionStats']['steps'] == expected
+    executor.projections = {'sessionStats': {'steps': 85}}
+    assert executor._projection_delta('sessionStats', ('steps',)) == {'steps': 85 - expected}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('saved_run', ['run', None])
+async def test_legacy_recovery_checkpoint_cannot_supply_its_own_prefix(executor, monkeypatch, saved_run):
+    executor.run.config = {'harness_session': {'mode': 'continue'}}
+    executor.projections = {'sessionStats': {'steps': 85}}
+    monkeypatch.setattr(harness_runtime.Agents, 'get_session', lambda *a: SimpleNamespace(
+        context_state={'harness': {
+            'run_id': saved_run, 'session_id': executor.run.harness_session_id,
+            'projection_baseline': {'sessionStats': {'steps': 74}},
+            'projections': {'sessionStats': {'steps': 80}},
+        }}))
+    events = [
+        {'type': 'turn/start', 'data': {'turn': 9}},
+        {'type': 'user/message', 'data': {'source': {'rpcId': executor.prompt_rpc_id}}},
+    ]
+
+    await executor._initialize_projection_baseline(events)
+
+    assert executor.projection_baseline == {}
+    assert executor._projection_delta('sessionStats', ('steps',)) == {}
+
+
+@pytest.mark.asyncio
+async def test_checkpoint_preserves_native_baseline_identity_for_recovery(executor, monkeypatch):
+    executor.run.config = {'harness_session': {'mode': 'continue'}}
+    executor.projection_baseline = {'sessionStats': {'steps': 72}}
+    executor.projections = {'sessionStats': {'steps': 80}}
+    session = SimpleNamespace(context_state={}, context_source_seq=-1, context_version=0)
+    monkeypatch.setattr(harness_runtime.Agents, 'get_session', lambda *a: session)
+
+    def update_context(*args, **kwargs):
+        session.context_state = kwargs['state']
+        return session
+
+    monkeypatch.setattr(harness_runtime.Agents, 'update_context', update_context)
+    await harness_runtime.HarnessRunExecutor._checkpoint_context(executor)
+    executor.projection_baseline = {}
+    executor.projections = {'sessionStats': {'steps': 85}}
+    events = [
+        {'type': 'turn/start', 'data': {'turn': 9}},
+        {'type': 'user/message', 'data': {'source': {'rpcId': executor.prompt_rpc_id}}},
+    ]
+
+    await executor._initialize_projection_baseline(events)
+
+    assert executor._projection_delta('sessionStats', ('steps',)) == {'steps': 13}
+
+
+@pytest.mark.asyncio
+async def test_binding_another_native_session_discards_cumulative_state(executor, monkeypatch):
+    executor.projection_baseline = {'sessionStats': {'steps': 74}}
+    executor.projections = {'sessionStats': {'steps': 85}}
+    executor.projection_seqs = {'sessionStats': 900}
+    executor.client.headers = {}
+    monkeypatch.setattr(harness_runtime.Agents, 'bind_harness_session',
+        lambda *a, **k: SimpleNamespace(**{**vars(executor.run), 'harness_session_id': 'new-native'}))
+
+    await executor._bind_harness_session('new-native')
+
+    assert executor.projection_baseline == executor.projections == executor.projection_seqs == {}
+    executor._projection('sessionStats', {'steps': 72}, 100)
+    assert executor.projections['sessionStats']['steps'] == 72
+
+
+@pytest.mark.asyncio
 async def test_live_stream_and_durable_commit_do_not_duplicate_text_or_usage(executor):
     await executor._frame('mux', {'type': 'assistant-stream', 'frame': {'type': 'start', 'attemptId': 'attempt', 'turn': 1, 'step': 1, 'startedAfterSeq': 0, 'revision': 1}})
     for index, text in enumerate(['hello', ' world']):
@@ -298,6 +414,101 @@ async def test_failed_attempt_retains_usage_without_a_fake_visible_reply(executo
     assert executor.steps[(1, 1)].first_token_ms == 120
     executor._record_usage.assert_awaited_once()
     assert executor._append_event.await_args.args[0] == 'provider.attempt.completed'
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('target_known', [False, True])
+async def test_first_step_timing_survives_prompt_admission_and_event_replay(executor, target_known):
+    executor.target_turn = 1 if target_known else None
+    executor.latest_turn = None
+    executor._emit = AsyncMock()
+    recorded_boundaries = []
+
+    async def record_boundary(*args, **kwargs):
+        recorded_boundaries.append(executor.dsh_event_provenance.copy())
+
+    executor._append_event.side_effect = record_boundary
+    events = [
+        {'type': 'turn/start', 'seq': 1, 'time': 10, 'data': {'turn': 0}},
+        {'type': 'step/start', 'seq': 2, 'time': 20, 'data': {'turn': 0, 'step': 1}},
+        {'type': 'turn/start', 'seq': 3, 'time': 90, 'data': {'turn': 1}},
+        {'type': 'step/start', 'seq': 4, 'time': 100, 'data': {'turn': 1, 'step': 1}},
+        {'type': 'user/message', 'seq': 5, 'time': 101, 'data': {
+            'source': {'rpcId': executor.prompt_rpc_id},
+        }},
+        {'type': 'assistant/chunk', 'seq': 6, 'time': 120, 'data': {
+            'turn': 1, 'step': 1, 'chunk': {'type': 'text-delta', 'index': 0, 'text': 'reply'},
+        }},
+        {'type': 'turn/start', 'seq': 7, 'time': 200, 'data': {'turn': 2}},
+        {'type': 'step/start', 'seq': 8, 'time': 210, 'data': {'turn': 2, 'step': 1}},
+        {'type': 'user/message', 'seq': 9, 'time': 211, 'data': {
+            'source': {'rpcId': 'another-request'},
+        }},
+    ]
+    for event in events:
+        await executor._session_event(event)
+    first_pass = executor._append_event.await_args_list[:]
+    for event in events:
+        await executor._session_event(event)
+    assert executor._append_event.await_args_list == first_pass
+    assert [call.args[0] for call in first_pass] == [
+        'turn.started', 'provider.started', 'prompt.accepted',
+    ]
+    assert [call.kwargs['dedupe_key'] for call in first_pass] == [
+        'harness:event:3', 'harness:event:4', 'harness:event:5',
+    ]
+    assert recorded_boundaries == [
+        {'harness:event:3': {'seq': 3, 'time': 90}},
+        {'harness:event:4': {'seq': 4, 'time': 100}},
+        {'harness:event:5': {'seq': 5, 'time': 101}},
+    ]
+    assert set(executor.steps) == {(1, 1)}
+    assert executor.steps[(1, 1)].started_ms == 100
+    executor.projection_baseline = {'sessionStats': {'ttftMs': 0, 'ttftSteps': 0}}
+    executor.projections = {'sessionStats': {'ttftMs': 600, 'ttftSteps': 2}}
+    assert executor._timing_usage({})['time_to_first_token_ms'] == 20
+
+
+@pytest.mark.parametrize('record,expected', [
+    ({'type': 'tool-call-chunks', 'time0': 100, 'dt': [], 'args': [''], 'name': 'bash'}, 100),
+    ({'type': 'tool-call-chunks', 'time0': 100, 'dt': [20], 'args': ['', '{}']}, 120),
+    ({'type': 'chunk', 'time': 100, 'chunk': {
+        'type': 'tool-call-delta', 'index': 0, 'name': 'bash', 'argumentsDelta': '',
+    }}, 100),
+    ({'type': 'tool-call-chunks', 'time0': 100, 'dt': [], 'args': ['']}, 150),
+])
+def test_durable_stream_counts_the_first_tool_token(executor, record, expected):
+    step = executor._step(1, 1)
+    executor._embedded_stream_stats(step, [record, {
+        'type': 'text-chunks', 'time0': 150, 'dt': [], 'texts': ['later text'],
+    }])
+    assert step.first_token_ms == expected
+    # A retry must preserve the first attempt's original token boundary.
+    executor._embedded_stream_stats(step, [{
+        'type': 'tool-call-chunks', 'time0': 200, 'dt': [], 'args': ['{}'],
+    }])
+    assert step.first_token_ms == expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('transport', ['assistant-stream', 'session-event'])
+async def test_live_tool_token_timing_ignores_other_turns_and_survives_retry(executor, transport):
+    async def send(turn, seq, time, chunk):
+        if transport == 'assistant-stream':
+            await executor._assistant_chunk(turn, 1, time, chunk)
+        else:
+            await executor._session_event({'type': 'assistant/chunk', 'seq': seq, 'time': time,
+                'data': {'turn': turn, 'step': 1, 'chunk': chunk}})
+
+    chunk = {'type': 'tool-call-delta', 'index': 0, 'name': 'bash', 'argumentsDelta': ''}
+    await send(2, 1, 50, chunk)
+    assert executor.steps == {}
+    await send(1, 2, 100, {'type': 'tool-call-delta', 'index': 0, 'argumentsDelta': ''})
+    assert executor.steps[(1, 1)].first_token_ms is None
+    await send(1, 3, 120, chunk)
+    await executor._assistant_stream({'type': 'start', 'attemptId': 'retry', 'turn': 1, 'step': 1})
+    await send(1, 4, 200, {**chunk, 'argumentsDelta': '{}'})
+    assert executor.steps[(1, 1)].first_token_ms == 120
 
 
 @pytest.mark.asyncio

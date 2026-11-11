@@ -23,9 +23,7 @@ from open_webui.models.users import UserModel
 from open_webui.utils.provider_models import build_connection_model_entries
 from open_webui.utils.image_generation import image_model_family
 from open_webui.utils.model_presentation import with_default_model_group
-from open_webui.utils.model_capabilities import (
-    is_web_tool_model, model_web_tool_defaults, with_default_web_fetch,
-)
+from open_webui.utils.model_capabilities import is_web_tool_model
 
 logging.basicConfig(stream=sys.stdout, level=GLOBAL_LOG_LEVEL)
 log = logging.getLogger(__name__)
@@ -337,11 +335,6 @@ async def get_all_models(request, refresh: bool = False, user: UserModel = None)
                     meta[key] = copy.deepcopy(value)
 
     models = [model for model in models if not is_web_tool_model(model)]
-    for model in models:
-        info = model.setdefault("info", {})
-        info["meta"] = with_default_web_fetch(
-            info.get("meta"), enabled=model_web_tool_defaults(model)["fetch"],
-        )
 
     log.debug(f"get_all_models() returned {len(models)} models")
 

@@ -38,7 +38,7 @@ async function capture(api: GoogleApi, id: string, reasoning?: ThinkingLevel): P
 }
 
 describe.each(['google-generative-ai', 'google-vertex'] as const)('%s declared thinking levels', (api) => {
-  it.each(['gemini-3.8-flash', 'gemini-4-argon'])(
+  it.each(['gemini-3.8-flash', 'gemini-4-argon', 'gemini-4-carbon'])(
     'preserves the declared medium level for %s', async (id) => {
       expect(await capture(api, id, 'medium')).toMatchObject({
         config: { thinkingConfig: { includeThoughts: true, thinkingLevel: 'MEDIUM' } },
@@ -46,9 +46,25 @@ describe.each(['google-generative-ai', 'google-vertex'] as const)('%s declared t
     },
   )
 
-  it('uses the lowest declared level when reasoning is omitted', async () => {
-    expect(await capture(api, 'gemini-4-argon')).toMatchObject({
-      config: { thinkingConfig: { thinkingLevel: 'LOW' } },
-    })
-  })
+  it.each(['gemini-4-argon', 'gemini-4-carbon'])(
+    'uses the lowest declared level for %s when reasoning is omitted', async (id) => {
+      expect(await capture(api, id)).toMatchObject({
+        config: { thinkingConfig: { thinkingLevel: 'LOW' } },
+      })
+    },
+  )
+
+  it.each(['low', 'medium', 'high'] as const)(
+    'sends carbon %s through native content and thinking fields', async (reasoning) => {
+      const payload = await capture(api, 'gemini-4-carbon', reasoning)
+      expect(payload).toMatchObject({
+        model: 'gemini-4-carbon',
+        contents: [{ role: 'user', parts: [{ text: 'Hello' }] }],
+        config: { thinkingConfig: { includeThoughts: true, thinkingLevel: reasoning.toUpperCase() } },
+      })
+      expect(payload).not.toHaveProperty('messages')
+      expect(payload).not.toHaveProperty('reasoning_effort')
+      expect(payload).not.toHaveProperty('config.thinkingConfig.thinkingBudget')
+    },
+  )
 })

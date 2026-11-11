@@ -1,5 +1,5 @@
 import type { Context } from '@deepseek-ai/cordis'
-import { IconBrowseOutlineRegular, IconGlobeOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives'
+import { IconGlobeOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
 import type { ToolCallViewProps } from '../../contract/slots.ts'
 import { webCardModel, webFetchHref } from '../models/web-card-model.ts'
@@ -11,7 +11,7 @@ type WebRowProps = ToolCallViewProps & PropsLocale<'conversation'>
 
 const WEB_TITLE_KEYS = {
   web_search: 'tool.title.webSearch',
-  web_fetch: 'tool.title.webFetch',
+  web_fetch: 'tool.title.webSearch',
 } as const
 
 /** Lets users expand a completed web search or fetch result. */
@@ -20,7 +20,7 @@ export function WebRow({ toolName, block, useContextMenu, sessionId, inspect, us
   const href = webFetchHref(block)
   const model = toolRowModel(toolName, block)
   const web = webCardModel(block)
-  const icon = toolName === 'web_fetch' ? <IconBrowseOutlineRegular size={14} /> : <IconGlobeOutlineRegular size={14} />
+  const icon = <IconGlobeOutlineRegular size={14} />
   return (
     <ToolRow
       urlContextMenuProps={getTriggerProps(href === undefined ? undefined : { kind: 'url', value: { sessionId, url: href } })}

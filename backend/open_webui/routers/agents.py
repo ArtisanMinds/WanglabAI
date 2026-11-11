@@ -179,6 +179,9 @@ _RELAY_RECONCILE_BATCH_SIZE = min(
 _RELAY_RECONCILE_MIN_AGE_MS = _env_nonnegative_int(
     "WANGLAB_NEW_API_BILLING_RECONCILE_MIN_AGE_MS", 1000
 )
+# New API commits its consume row shortly after a stream ends. While a pass
+# leaves receipts unsettled, the next passes follow this short schedule.
+_RELAY_RECONCILE_RETRY_SECONDS = (2.0, 5.0, 10.0, 30.0)
 _RELAY_RECONCILE_LOCK = asyncio.Lock()
 _RELAY_RECONCILE_WAKE_EVENTS: dict[asyncio.AbstractEventLoop, asyncio.Event] = {}
 _RELAY_RECONCILE_WAKE_TIMERS: dict[asyncio.AbstractEventLoop, asyncio.TimerHandle] = {}
@@ -976,6 +979,7 @@ def _settle_relay_credit(
     settlement_key: str,
     api_path: str,
     request_purpose: str | None = None,
+    occurred_at: int | None = None,
 ) -> bool:
     """Persist one authoritative relay charge.
 
@@ -1006,6 +1010,7 @@ def _settle_relay_credit(
             user_id=user.id,
             amount=-total_price,
             idempotency_key=settlement_key,
+            occurred_at=occurred_at,
             detail=SetCreditFormDetail(
                 api_path=api_path,
                 api_params={"model": model_detail, "agent_run_id": run.id},
@@ -1029,6 +1034,12 @@ def _settle_relay_credit(
             cost.clear()
             cost.update(original)
     return created
+
+
+def _new_api_log_time(entry: dict) -> int | None:
+    """Return a New API consume log's ``created_at`` (epoch seconds), if present."""
+    value = entry.get("created_at")
+    return value if isinstance(value, int) and value > 0 else None
 
 
 def _relay_usage_shape(
@@ -1358,6 +1369,8 @@ async def reconcile_pending_relay_billing_once(
                             if provider_usage.get("wanglab_request_purpose")
                             else None
                         ),
+                        # New API's consume time, so both logs show one time.
+                        occurred_at=_new_api_log_time(authoritative.log),
                     )
                     await asyncio.to_thread(
                         Agents.record_usage,
@@ -1388,6 +1401,7 @@ async def periodic_pending_relay_billing_reconcile(app: Any) -> None:
     loop = asyncio.get_running_loop()
     wake = asyncio.Event()
     _RELAY_RECONCILE_WAKE_EVENTS[loop] = wake
+    retry = len(_RELAY_RECONCILE_RETRY_SECONDS)
     try:
         while True:
             wake.clear()
@@ -1399,10 +1413,14 @@ async def periodic_pending_relay_billing_reconcile(app: Any) -> None:
                 raise
             except Exception:
                 log.exception("Pending New API billing reconciliation pass failed")
+            # A woken pass starts the short schedule for its new receipt; once
+            # it is exhausted, older unresolved rows use the full interval.
+            timeout = (_RELAY_RECONCILE_RETRY_SECONDS[retry]
+                if retry < len(_RELAY_RECONCILE_RETRY_SECONDS) else _RELAY_RECONCILE_INTERVAL_SECONDS)
+            retry += 1
             try:
-                await asyncio.wait_for(
-                    wake.wait(), timeout=_RELAY_RECONCILE_INTERVAL_SECONDS
-                )
+                await asyncio.wait_for(wake.wait(), timeout=timeout)
+                retry = 0
             except TimeoutError:
                 pass
     finally:
@@ -3121,7 +3139,9 @@ async def harness_openai_compaction_relay(
 
 
 def _run_summary(run) -> dict:
-    return run.model_dump(exclude={"config", "task_id", "user_id"})
+    # config holds the internal worker URL and executor paths; lease_owner names
+    # the server process. Neither belongs in a browser response.
+    return run.model_dump(exclude={"config", "task_id", "user_id", "lease_owner"})
 
 
 def _session_summary(session) -> dict:
@@ -3600,7 +3620,7 @@ async def list_agent_runs(
     limit: int = Query(default=50, ge=1, le=200),
     user=Depends(get_verified_user),
 ):
-    return {"items": Agents.list_runs(user.id, chat_id=chat_id, limit=limit)}
+    return {"items": [_run_summary(run) for run in Agents.list_runs(user.id, chat_id=chat_id, limit=limit)]}
 
 
 @router.get("/runs/{run_id}")
@@ -3608,7 +3628,7 @@ async def get_agent_run(run_id: str, user=Depends(get_verified_user)):
     run = Agents.get_run(run_id, user_id=user.id)
     if run is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND)
-    return {**run.model_dump(), "usage": _run_usage(run, user_id=user.id)}
+    return {**_run_summary(run), "usage": _run_usage(run, user_id=user.id)}
 
 
 @router.get("/runs/{run_id}/jobs")

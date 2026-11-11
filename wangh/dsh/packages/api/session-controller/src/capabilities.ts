@@ -31,10 +31,11 @@ type SkillSelection = SessionEventMap['skill/selection'] | null
 
 function selectedTool(name: string, preset: string | undefined, selection: ToolSelection | undefined,
   defaults: SessionBindModelRequest['webToolDefaults']): boolean {
-  // Older complete selections predate the Fetch switch and cannot express Fetch consent.
-  if (name === 'web_fetch') return selection?.webToolOverrides?.fetch ?? true
+  // Retain the persisted switch key so existing conversations need no log rewrite.
+  if (name === 'web_fetch' || name === 'web_search') {
+    return selection?.webToolOverrides?.fetch ?? defaults?.search ?? defaults?.fetch ?? true
+  }
   if (selection?.source === 'user') return selection.tools.includes(name)
-  if (name === 'web_search' && defaults?.search !== undefined) return defaults.search
   return selection === null || selection === undefined ? enabledByDefault(name, preset) : selection.tools.includes(name)
 }
 
@@ -107,14 +108,14 @@ export class SessionCapabilities {
   }
 
   /**
-   * Pin a new conversation's initial Fetch choice in the existing tool selection.
+   * Pin a new conversation's combined web choice in the existing tool selection.
    * @param agent - newly created or reusable blank conversation.
    * @param defaults - initial model defaults sampled by the embedding Host.
    */
   pinInitialWebTools(agent: Agent, defaults: SessionBindModelRequest['webToolDefaults']): void {
     const previous = this.toolSelection.stateOf(agent.session)
     if (previous?.webToolOverrides?.fetch !== undefined) return
-    const fetch = defaults?.fetch ?? true
+    const fetch = defaults?.search ?? defaults?.fetch ?? true
     const tools = previous?.tools ?? this.listTools(agent).filter(tool => tool.enabled).map(tool => tool.name)
     agent.session.append('tool/selection', {
       ...previous, tools,
@@ -126,7 +127,7 @@ export class SessionCapabilities {
   /**
    * Apply one admitted model's defaults without replacing an explicit user selection.
    * @param agent - Agent whose run owns the model binding.
-   * @param defaults - optional search/fetch defaults; omitted Fetch defaults to enabled.
+   * @param defaults - optional combined web default; omitted defaults to enabled.
    */
   setWebToolDefaults(agent: Agent, defaults: SessionBindModelRequest['webToolDefaults']): void {
     this.webToolDefaults.set(agent, defaults)
@@ -203,8 +204,9 @@ export class SessionCapabilities {
       const previous = this.toolSelection.stateOf(agent.session)
       const consent = request.subagentsEnabled ?? previous?.tools.some(name => DELEGATION.has(name)) ?? false
       const webToolOverrides = { ...previous?.webToolOverrides, ...request.webToolOverrides }
-      const fetchEnabled = webToolOverrides.fetch ?? true
-      const selected = catalog.filter(tool => (tool.required || (tool.name === 'web_fetch' ? fetchEnabled : requested.has(tool.name)))
+      const fetchEnabled = webToolOverrides.fetch ?? this.webToolDefaults.get(agent)?.search
+        ?? this.webToolDefaults.get(agent)?.fetch ?? true
+      const selected = catalog.filter(tool => (tool.required || (tool.name === 'web_fetch' || tool.name === 'web_search' ? fetchEnabled : requested.has(tool.name)))
         && (!DELEGATION.has(tool.name) || consent)).map(tool => tool.name)
       this.replaceTools(agent, selected, true, webToolOverrides)
       this.syncImageSkill(agent)

@@ -677,3 +677,11 @@ def test_image_title_skips_a_removed_default_and_uses_the_next_listed_one():
             SimpleNamespace(id="owner", role="user"),
         ))
     assert completion.await_args.args[1]["model"] == "listed-second"
+
+
+def test_branch_of_an_unnamed_chat_stays_unnamed_for_auto_titling():
+    from open_webui.utils.chat_titles import PLACEHOLDER_CHAT_TITLES, next_branch_title
+
+    assert next_branch_title("New Chat", ["New Chat - (1)"]) in PLACEHOLDER_CHAT_TITLES
+    assert next_branch_title("新对话", []) in PLACEHOLDER_CHAT_TITLES
+    assert next_branch_title("Report", ["Report - (1)"]) == "Report - (2)"

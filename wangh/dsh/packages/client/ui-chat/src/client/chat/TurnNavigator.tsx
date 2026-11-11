@@ -204,7 +204,7 @@ function TurnNavigatorRail(
     anchorKey: previewTurn, side: embedded ? 'right' : 'left', align: 'center', gap: 8, margin: 12,
   })
   const previewText = useMemo(() => ({
-    prompt: extractMarkdownPlainText(preview?.prompt ?? '', { mode: 'first-line' }),
+    prompt: extractMarkdownPlainText(preview?.prompt ?? ''),
     response: extractMarkdownPlainText(preview?.response ?? ''),
   }), [preview?.prompt, preview?.response])
 
@@ -343,6 +343,10 @@ function TurnNavigatorRail(
             className={[css.preview, embedded ? css.previewEmbedded : ''].join(' ')}
             style={previewPosition ?? { visibility: 'hidden' }}
           >
+            <div className={css.previewMeta}>
+              {t('chat.turnNavigation.position', { index: (previewIndex ?? 0) + 1, total: items.length })}
+              {preview.anchor.kind === 'unloaded' && <span>{t('chat.turnNavigation.unloaded')}</span>}
+            </div>
             <div className={css.previewPrompt}>
               {previewText.prompt || t('chat.turnNavigation.turn', { turn: preview.turn })}
             </div>

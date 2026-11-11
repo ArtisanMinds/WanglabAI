@@ -616,6 +616,19 @@ async def import_history(
         _workspace_rebind_locks,
     )
 
+    # Opening an already bound chat is a read. Answer it without waiting behind
+    # a workspace rebind of the same chat; only a legacy import takes the lock.
+    metadata = await asyncio.to_thread(
+        Chats.get_chat_metadata_by_id_and_user_id, chat_id, str(user.id)
+    )
+    if metadata is None:
+        raise HTTPException(status_code=404, detail="WanglabAI chat not found")
+    if has_explicit_dsh_binding(metadata.chat):
+        context = await asyncio.to_thread(
+            _resolve_chat_context, user, chat_id, metadata=metadata
+        )
+        return await _opened_chat(request, user, context)
+
     lock_key = (id(asyncio.get_running_loop()), str(user.id), chat_id)
     lock = _workspace_rebind_locks.setdefault(lock_key, asyncio.Lock())
     async with lock:
@@ -679,7 +692,8 @@ async def import_history(
             protocol=protocol_for_model(catalog[model_id]) if model_id else "openai-completions",
             files=files,
         )
-        return await _opened_chat(request, user, context)
+        # A frame started before this import saw no binding; the host restarts it.
+        return {**await _opened_chat(request, user, context), "imported": True}
 
 
 async def _opened_chat(request: Request, user, context) -> dict:

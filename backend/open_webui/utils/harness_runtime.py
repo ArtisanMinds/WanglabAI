@@ -19,6 +19,7 @@ import aiohttp
 from fastapi import Request
 
 from open_webui.utils.dsh_wire import GatewayMux, RemoteStreamFailure, remote_request
+from open_webui.utils.dsh_session_lifecycle import DshSessionIdentityError, ensure_dsh_session
 
 from open_webui.env import (
     AGENT_DEFAULT_TERMINAL_ID,
@@ -230,6 +231,9 @@ async def _get_harness_http_session() -> aiohttp.ClientSession:
     connector = aiohttp.TCPConnector(
         limit=_HARNESS_HTTP_MAX_CONNECTIONS,
         limit_per_host=_HARNESS_HTTP_MAX_KEEPALIVE,
+        # Worker replacement can assign its old IP to another container.
+        # Resolve each new connection through Docker's current service DNS.
+        use_dns_cache=False,
         keepalive_timeout=_HARNESS_HTTP_KEEPALIVE_SECONDS,
         enable_cleanup_closed=True,
     )
@@ -329,6 +333,15 @@ class HarnessStep:
     completed_ms: Optional[float] = None
     blocks: dict[int, dict[str, Any]] = field(default_factory=dict)
     usage: Optional[dict[str, int]] = None
+
+
+def _stream_chunk_has_token(chunk: dict) -> bool:
+    """Match DSH's first text, reasoning, or tool-call token boundary."""
+    if chunk.get("type") in {"text-delta", "reasoning-delta"}:
+        return bool(chunk.get("text"))
+    return chunk.get("type") == "tool-call-delta" and (
+        bool(chunk.get("argumentsDelta")) or chunk.get("name") is not None
+    )
 
 
 def _stable_id(prefix: str, *parts: object) -> str:
@@ -1634,8 +1647,12 @@ def _model_cache_retention(model: dict, protocol: str) -> Optional[str]:
 def _provider_response_id(message: Any) -> Optional[str]:
     source = _as_dict(_as_dict(message).get("source"))
     replay_state = _as_dict(source.get("replayState"))
-    value = replay_state.get("responseId")
-    return str(value) if value not in {None, ""} else None
+    # Current replay envelopes separate response metadata from block metadata.
+    # Keep the historical flat form for sessions recorded by older adapters.
+    value = _as_dict(replay_state.get("response")).get("responseId")
+    if value is None:
+        value = replay_state.get("responseId")
+    return value if isinstance(value, str) and value else None
 
 
 def _source_rpc_id(message: Any) -> Optional[str]:
@@ -1944,7 +1961,7 @@ class HarnessClient:
                 url = "ws://" + url[7:]
             self.gateway_mux = GatewayMux(self._active_session(), url, self.headers)
         endpoint, args = {
-            "mux": ("session/follow", {"request": {"address": self.follow_address, "assistantStream": True, "maxMessages": _HISTORY_PAGE_SIZE}}),
+            "mux": ("session/follow", {"request": {"address": self.follow_address, "activate": True, "assistantStream": True, "maxMessages": _HISTORY_PAGE_SIZE}}),
             "control": ("session/control", {}),
             "host": ("$events", {}),
             "jobs": ("job/list", {"request": {"sessionId": self.follow_address["sessionId"]}}),
@@ -2181,8 +2198,8 @@ class HarnessRunExecutor:
         self.credential_ref = ""
         self.harness_epoch = ""
         self._harness_epoch_unchanged = False
-        # DSH session.create is idempotent, but it is still a network round
-        # trip on every continuation.  This marker is hydrated from the
+        # Session discovery is a network round trip on every continuation.
+        # This marker is hydrated from the
         # WangH session context after an epoch probe and is persisted by the
         # normal context checkpoint once the first turn is accepted.
         self._session_ready = False
@@ -2219,6 +2236,7 @@ class HarnessRunExecutor:
         self.last_dsh_seq = -1
         self.last_local_seq = -1
         self.seen_dsh_seqs: set[int] = set()
+        self._pending_turn_boundaries: dict[str, dict] = {}
         self.dsh_event_provenance: dict[str, dict] = {}
         self.steps: dict[tuple[int, int], HarnessStep] = {}
         self.committed_output: list[dict] = []
@@ -2568,7 +2586,7 @@ class HarnessRunExecutor:
             harness = _as_dict(state.get("harness")).copy()
             harness["runtime_epoch"] = epoch
             # A changed epoch means the DSH process may have lost all live
-            # session state.  Force the next run through session.create.
+            # session state. Force the next run to rediscover its stored identity.
             for key in (
                 "session_ready_epoch",
                 "session_ready_id",
@@ -2935,9 +2953,9 @@ class HarnessRunExecutor:
             "owner": self.run.id,
             "selection": selected,
         }
-        from open_webui.utils.model_capabilities import model_web_tool_defaults
+        from open_webui.utils.model_capabilities import session_web_tool_defaults
         if not is_image_model(self.model):
-            binding['webToolDefaults'] = model_web_tool_defaults(self.model)
+            binding['webToolDefaults'] = session_web_tool_defaults()
         binding["subagentModels"] = order_subagent_routes(child_bindings, reading_user)
         if is_image_model(self.model):
             binding["tools"] = []
@@ -3069,7 +3087,16 @@ class HarnessRunExecutor:
         if saved_subagents:
             self.subagents = copy.deepcopy(saved_subagents)
         saved_baseline = _as_dict(harness.get("projection_baseline"))
-        if harness.get("run_id") == self.run.id and saved_baseline:
+        same_session = harness.get("session_id") == self.run.harness_session_id
+        # Legacy checkpoints may contain a baseline inherited from another
+        # native log. Only restore a baseline carrying its own session identity.
+        if (
+            same_session
+            and harness.get("run_id") == self.run.id
+            and harness.get("projection_baseline_session_id")
+            == self.run.harness_session_id
+            and saved_baseline
+        ):
             self.projection_baseline = copy.deepcopy(saved_baseline)
             return
 
@@ -3078,7 +3105,13 @@ class HarnessRunExecutor:
             _as_dict(_as_dict(self.run.config).get("harness_session")).get("mode")
             or "new"
         )
-        if plan_mode == "continue" and previous:
+        if (
+            same_session
+            and harness.get("run_id")
+            and harness.get("run_id") != self.run.id
+            and plan_mode == "continue"
+            and previous
+        ):
             self.projection_baseline = copy.deepcopy(previous)
             return
 
@@ -3554,6 +3587,7 @@ class HarnessRunExecutor:
                     "credential_ref": self.credential_ref,
                     "runtime_epoch": self.harness_epoch,
                     "projection_baseline": copy.deepcopy(self.projection_baseline),
+                    "projection_baseline_session_id": self.run.harness_session_id,
                     "projections": copy.deepcopy(self.projections),
                     "projection_seqs": copy.deepcopy(self.projection_seqs),
                     **(
@@ -3649,6 +3683,18 @@ class HarnessRunExecutor:
             self.prompt_admitted = True
             if event_rpc_id:
                 self._queued_prompt_rpc_ids.discard(event_rpc_id)
+            # DSH records the first step before admitting its user message.
+            # Only that message identifies the request's owning turn.
+            boundaries = getattr(self, "_pending_turn_boundaries", {})
+            self._pending_turn_boundaries = {}
+            prompt_provenance = self.dsh_event_provenance
+            try:
+                for boundary in boundaries.values():
+                    if _as_dict(boundary.get("data")).get("turn") == self.target_turn:
+                        self.seen_dsh_seqs.discard(int(boundary["seq"]))
+                        await self._session_event(boundary)
+            finally:
+                self.dsh_event_provenance = prompt_provenance
 
         turn = _positive_int(data.get("turn")) if data.get("turn") is not None else None
         if owned_prompt:
@@ -3727,6 +3773,10 @@ class HarnessRunExecutor:
             )
 
         if not in_target:
+            if event_type == "turn/start":
+                self._pending_turn_boundaries = {event_type: copy.deepcopy(event)}
+            elif event_type == "step/start" and turn == self.latest_turn:
+                self._pending_turn_boundaries[event_type] = copy.deepcopy(event)
             return
 
         if event_type == "turn/start":
@@ -3761,6 +3811,8 @@ class HarnessRunExecutor:
             chunk = _as_dict(data.get("chunk"))
             chunk_type = chunk.get("type")
             index = _positive_int(chunk.get("index"))
+            if step.first_token_ms is None and _stream_chunk_has_token(chunk):
+                step.first_token_ms = event_time
             if chunk_type == "block-start":
                 step.blocks[index] = {"type": chunk.get("blockType"), "text": ""}
             elif chunk_type in {"text-delta", "reasoning-delta"}:
@@ -3772,8 +3824,6 @@ class HarnessRunExecutor:
                     chunk.get("text") or ""
                 )
                 step.blocks[index] = existing
-                if chunk.get("text") and step.first_token_ms is None:
-                    step.first_token_ms = event_time
                 await self._emit()
             elif chunk_type == "block-end" and isinstance(chunk.get("block"), dict):
                 step.blocks[index] = copy.deepcopy(chunk["block"])
@@ -3950,6 +4000,10 @@ class HarnessRunExecutor:
             )
         elif event_type == "turn/end":
             self.turn_reason = _as_dict(data.get("reason"))
+            metadata = getattr(self, "metadata", None)
+            if isinstance(metadata, dict) and not self._replaying_history:
+                # The run ends when DSH closes the turn, not after the grace below.
+                metadata["agent_finished_at"] = int(event_time)
             normal_end = self.turn_reason.get("kind") in {"completed", "max-tokens"}
             self._followup_turn_pending = (
                 normal_end
@@ -4221,11 +4275,16 @@ class HarnessRunExecutor:
     def _embedded_stream_stats(step: HarnessStep, records: Any) -> None:
         for record in _as_list(records):
             record = _as_dict(record)
-            if record.get("type") in {"text-chunks", "reasoning-chunks"}:
+            if record.get("type") in {"text-chunks", "reasoning-chunks", "tool-call-chunks"}:
                 if step.first_token_ms is None:
                     timestamp = float(record.get("time0") or 0)
+                    tool_call = record.get("type") == "tool-call-chunks"
+                    if tool_call and record.get("name") is not None:
+                        step.first_token_ms = timestamp
+                        continue
                     deltas = _as_list(record.get("dt"))
-                    for index, text in enumerate(_as_list(record.get("texts"))):
+                    fragments = _as_list(record.get("args" if tool_call else "texts"))
+                    for index, text in enumerate(fragments):
                         if index:
                             timestamp += float(deltas[index - 1])
                         if text:
@@ -4233,6 +4292,8 @@ class HarnessRunExecutor:
                             break
             elif record.get("type") == "chunk":
                 chunk = _as_dict(record.get("chunk"))
+                if step.first_token_ms is None and _stream_chunk_has_token(chunk):
+                    step.first_token_ms = float(record.get("time") or 0)
                 if chunk.get("type") == "usage":
                     step.usage = normalize_harness_usage(chunk.get("usage"))
 
@@ -4265,14 +4326,14 @@ class HarnessRunExecutor:
         step = self._step(turn, number)
         kind = chunk.get("type")
         index = _positive_int(chunk.get("index"))
+        if step.first_token_ms is None and _stream_chunk_has_token(chunk):
+            step.first_token_ms = timestamp
         if kind == "block-start":
             step.blocks[index] = {"type": chunk.get("blockType"), "text": ""}
         elif kind in {"text-delta", "reasoning-delta"}:
             block_type = "text" if kind == "text-delta" else "reasoning"
             block = step.blocks.setdefault(index, {"type": block_type, "text": ""})
             block["text"] = str(block.get("text") or "") + str(chunk.get("text") or "")
-            if chunk.get("text") and step.first_token_ms is None:
-                step.first_token_ms = timestamp
             await self._emit()
         elif kind == "block-end" and isinstance(chunk.get("block"), dict):
             step.blocks[index] = copy.deepcopy(chunk["block"])
@@ -4508,6 +4569,11 @@ class HarnessRunExecutor:
             publish_session="dsh_edit_before_seq" not in self.metadata,
             **self.lease_kwargs,
         )
+        # Cumulative values and their sequence watermarks belong to one native
+        # log. A fork/replacement must establish its own pre-turn baseline.
+        self.projection_baseline.clear()
+        self.projections.clear()
+        self.projection_seqs.clear()
         self.client.headers["X-Session-Id"] = self.run.harness_session_id
 
     async def _store_agent_preset(self, agent_preset: str) -> None:
@@ -4536,40 +4602,29 @@ class HarnessRunExecutor:
         permission_preset = self.metadata.get("permission_preset")
         if permission_preset in ("read-only", "workspace-write", "danger-full-access"):
             payload["permissionPreset"] = permission_preset
-        created_session = True
+        plan = _as_dict(run_config.get("harness_session"))
+        allow_create = (
+            str(plan.get("mode") or "new") == "new"
+            or (plan.get("mode") == "continue" and self.metadata.get("dsh_unmaterialized_draft") is True)
+        )
         try:
-            created = await self.client.rpc(
-                "session.create",
-                payload,
-                rpc_id=f"agent-run:{self.run.id}:session-create",
+            ready = await ensure_dsh_session(
+                self.client.rpc, payload, allow_create=allow_create,
+                rpc_id=f"agent-run:{self.run.id}:session",
             )
-        except HarnessRpcError as error:
-            if not agent_preset or error.error.get("code") not in {"agent-preset/conflict", "agent-preset-conflict"}:
-                raise
-            # The native selector owns mode-change admission for the current
-            # Session and preserves its existing history and capabilities.
-            created_session = False
-            created = await self.client.rpc(
-                "agentPreset.select",
-                {
-                    "sessionId": self.run.harness_session_id,
-                    "agentPreset": agent_preset,
-                },
-                rpc_id=f"agent-run:{self.run.id}:agent-preset-select",
-            )
-
-        if created_session and (not isinstance(created, dict) or created.get("sessionId") != self.run.harness_session_id):
-            raise HarnessRuntimeError(
-                "DSH session.create returned a different session identity"
-            )
+        except DshSessionIdentityError as error:
+            raise HarnessRuntimeError(str(error)) from error
+        created = ready.value
         actual = created.get("agentPreset") if isinstance(created, dict) else created if isinstance(created, str) else None
         if agent_preset and actual != agent_preset:
             raise HarnessRuntimeError(
                 "DSH did not commit the requested agent preset " f"{agent_preset!r}"
             )
-        if isinstance(actual, str) and actual:
+        if isinstance(actual, str) and actual and ready.preset_recorded:
             await self._store_agent_preset(actual)
-        self._session_ready = True
+        # Unrecorded native presets follow the worker default. Rediscover that
+        # default next time instead of pinning a transient value in WangH.
+        self._session_ready = ready.preset_recorded
         self._session_ready_epoch = getattr(self, "harness_epoch", "")
         self._session_ready_preset = str(actual or agent_preset or "")
 

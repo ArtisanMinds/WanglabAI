@@ -26,6 +26,13 @@ log = logging.getLogger(__name__)
 
 router = APIRouter()
 
+
+def _invalidate_model_access() -> None:
+    """Group membership decides model access; drop every worker's cached catalog."""
+    from open_webui.routers import dsh_web
+
+    dsh_web.invalidate_managed_model_catalog_cache()
+
 ############################
 # GetFunctions
 ############################
@@ -219,6 +226,7 @@ async def add_user_to_group(
 
         group = Groups.add_users_to_group(id, form_data.user_ids, db=db)
         if group:
+            _invalidate_model_access()
             return GroupResponse(
                 **group.model_dump(),
                 member_count=Groups.get_group_member_count_by_id(group.id, db=db),
@@ -246,6 +254,7 @@ async def remove_users_from_group(
     try:
         group = Groups.remove_users_from_group(id, form_data.user_ids, db=db)
         if group:
+            _invalidate_model_access()
             return GroupResponse(
                 **group.model_dump(),
                 member_count=Groups.get_group_member_count_by_id(group.id, db=db),
@@ -275,6 +284,7 @@ async def delete_group_by_id(
     try:
         result = Groups.delete_group_by_id(id, db=db)
         if result:
+            _invalidate_model_access()
             return result
         else:
             raise HTTPException(

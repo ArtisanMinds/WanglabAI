@@ -299,3 +299,41 @@ it('draws the shared boot page before Host injections and resumes without replac
     vi.unstubAllGlobals()
   }
 })
+
+
+it('retries a failed resident plugin graph and replays the same host binding before mounting', async () => {
+  vi.spyOn(console, 'error').mockImplementation(() => {})
+  const frame = document.createElement('iframe')
+  document.body.append(frame)
+  const child = frame.contentWindow!
+  const container = frame.contentDocument!.body
+  const target = installFacade()
+  let attempts = 0
+  const events: string[] = []
+  const entries = ['recoverable', 'renderer'].map(id => ({ id, url: `/${id}.js`, rev: '1' }))
+  win.__DSH_BOOT__ = { rev: 'graph', entries,
+    batches: [{ phase: 'application', url: '/application.js', rev: '1', entries: entries.map(row => row.id) }] }
+  const listener = (event: MessageEvent) => { if (event.data.type === 'wangh:dsh:chat-rebind') events.push(event.data.requestId) }
+  const entry = new AppWebEntry(container, { loadBundle: async () => {
+    target.load({ id: 'recoverable', factory: () => ({ apply(ctx: Context) {
+      attempts++
+      if (attempts === 1) throw new Error('initial activation failed')
+      child.addEventListener('message', listener)
+      ctx.effect(() => () => child.removeEventListener('message', listener))
+    } }) })
+    target.load({ id: 'renderer', factory: () => ({ apply(ctx: Context) {
+      ctx.reflect.provide('uiRenderer', { mount: (_element: HTMLElement, ready: () => void) => {
+        events.push('mounted'); ready(); return () => {}
+      } })
+    } }) })
+  } })
+  try {
+    const failure = vi.fn()
+    await entry.run(failure)
+    expect(failure).toHaveBeenCalledOnce()
+    child.dispatchEvent(new MessageEvent('message', { origin: child.location.origin, source: child.parent,
+      data: { type: 'wangh:dsh:chat-rebind', requestId: 'same-request', sessionId: 'same-session' } }))
+    await vi.waitFor(() => { expect({ events, attempts, failures: failure.mock.calls.map(row => String(row[0])) }).toEqual({ events: ['same-request', 'mounted'], attempts: 2, failures: expect.any(Array) }) })
+    expect(attempts).toBe(2)
+  } finally { await entry.dispose(); frame.remove() }
+})

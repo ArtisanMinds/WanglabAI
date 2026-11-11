@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import { describe, expect, it, vi } from 'vitest';
-import { chatCompletionOutcome } from '$lib/utils/chatState';
+import { chatCompletionOutcome, displayChatTitle } from '$lib/utils/chatState';
 import { DSH_WIRE_VERSION, recoverDshRuntimeConnection } from '$lib/utils/dshSurface';
 
 const layout = readFileSync(new URL('./+layout.svelte', import.meta.url), 'utf8');
@@ -142,6 +142,7 @@ describe('completion notifications while the sidebar loads', () => {
 				reconcileChatStates,
 				applyChatOutcome,
 				chatCompletionOutcome,
+				displayChatTitle,
 				removeDetails: (content: string) => content,
 				completionNotificationContent: (content: string) => content,
 				toast: { custom },

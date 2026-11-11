@@ -85,14 +85,15 @@ def test_structured_deepseek_preserves_alias_and_native_id(provider_config_modul
 
 
 @pytest.mark.parametrize("api_type", ["responses", "openai", "openai-responses"])
+@pytest.mark.parametrize("native_id", ["gemini-4-argon", "gemini-4-carbon"])
 def test_gemini_retires_openai_routes_without_using_display_names(
-    provider_config_module, api_type,
+    provider_config_module, api_type, native_id,
 ):
     configs = {
         "2": {
             "api_type": api_type,
             "models": [
-                {"id": "gemini-4-argon", "name": "Managed Argon",
+                {"id": native_id, "name": "Managed Gemini",
                  "catalogProvider": "google", "contextWindow": 1000000},
                 {"id": "gpt-6-sol", "name": "Gemini display label"},
             ],
@@ -105,7 +106,7 @@ def test_gemini_retires_openai_routes_without_using_display_names(
     assert configs["2"]["models"] == [{"id": "gpt-6-sol", "name": "Gemini display label"}]
     assert configs["3"]["models"] == [
         "Flash;gemini-3.8-flash",
-        {"id": "gemini-4-argon", "name": "Managed Argon",
+        {"id": native_id, "name": "Managed Gemini",
          "catalogProvider": "google", "provider_family": "google", "contextWindow": 1000000},
     ]
     snapshot = copy.deepcopy(configs)

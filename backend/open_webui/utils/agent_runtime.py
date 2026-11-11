@@ -1470,6 +1470,7 @@ def finish_agent_run(
     terminal_status = "cancelled" if status in {"cancelled", "canceled"} else status
     if terminal_status not in {"completed", "failed", "cancelled"}:
         terminal_status = "failed"
+    finished_at = metadata.get("agent_finished_at") if terminal_status == "completed" else None
     return Agents.finish_run(
         run_id,
         terminal_status,
@@ -1477,5 +1478,6 @@ def finish_agent_run(
         event_data={"error": _json_value(error)} if error else {},
         turn=int(metadata.get("agent_turn") or 1),
         step=int(metadata.get("agent_step") or 0),
+        finished_at=finished_at,
         **agent_lease_kwargs(metadata),
     )

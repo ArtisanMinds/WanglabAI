@@ -14,6 +14,11 @@ import {
 } from '$lib/stores';
 
 const placeholderTitles = new Set(['', 'New Chat', 'New Conversation', '\u65b0\u5bf9\u8bdd']);
+
+/** Show an unnamed chat in the user's language; named chats keep their own title. */
+export function displayChatTitle(title: string | null | undefined, newChat: string): string {
+	return title == null || placeholderTitles.has(title.trim()) ? newChat : title;
+}
 const titleRetryDelays = [1500, 3000, 6000, 10000, 15000, 30000];
 const titleRevisions = new Map<string, number>();
 const activityRevisions = new Map<string, number>();

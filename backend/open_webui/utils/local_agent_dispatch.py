@@ -370,8 +370,13 @@ class LocalAgentDispatcher:
                         error={"message": str(error)},
                     )
             else:
+                # The executor records the native turn end on the run's payload metadata.
+                metadata["agent_finished_at"] = getattr(request.state, "metadata", {}).get("agent_finished_at")
                 with suppress(Exception):
                     await asyncio.to_thread(finish_agent_run, metadata, "completed")
+                # Wake edit/prompt waiters now instead of after their poll timeout.
+                with suppress(Exception):
+                    await publish_agent_event(running.id)
             finally:
                 report = asyncio.create_task(
                     _report_run_activity(self.app, running, force=True),

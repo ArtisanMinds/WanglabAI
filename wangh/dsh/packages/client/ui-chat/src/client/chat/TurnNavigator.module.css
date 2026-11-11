@@ -155,7 +155,7 @@
   z-index: 100;
   box-sizing: border-box;
   width: min(300px, calc(100vw - 24px));
-  max-height: 100px;
+  max-height: 136px;
   overflow: hidden;
   padding: 10px 12px;
   border: 0;
@@ -174,9 +174,18 @@
   -webkit-box-orient: vertical;
 }
 
+.previewMeta {
+  display: flex;
+  gap: 6px;
+  margin-bottom: 2px;
+  color: var(--dsw-alias-label-caption);
+  font: var(--dsw-font-xxs-12);
+  white-space: nowrap;
+}
+
 .previewPrompt {
   font: var(--dsw-font-xs-strong-13);
-  -webkit-line-clamp: 1;
+  -webkit-line-clamp: 2;
 }
 
 .previewResponse {

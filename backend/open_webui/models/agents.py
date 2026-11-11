@@ -2104,6 +2104,7 @@ class AgentsTable:
         event_data: Optional[dict] = None,
         turn: Optional[int] = None,
         step: Optional[int] = None,
+        finished_at: Optional[int] = None,
         db: Optional[Session] = None,
     ) -> Optional[AgentRunModel]:
         if status not in TERMINAL_RUN_STATUSES:
@@ -2171,7 +2172,9 @@ class AgentsTable:
             run.error = error
             run.lease_owner = None
             run.lease_expires_at = None
-            run.finished_at = now
+            # The native turn end is when the reply finished; this write can
+            # follow it by the follow-up grace window and bookkeeping.
+            run.finished_at = min(int(finished_at), now) if finished_at else now
             run.updated_at = now
             if agent_session and agent_session.current_run_id == run.id:
                 agent_session.status = "idle" if status == "completed" else status
@@ -3536,6 +3539,24 @@ class AgentsTable:
                     if request_id not in receipts or rank >= receipts[request_id][0]:
                         receipts[request_id] = (rank, item)
             # A relay receipt and its native assistant event represent one call.
+            # Until settlement, a cost-only receipt can use the exact native
+            # response's counters for presentation. Never use native money or
+            # infer a match from ordering/step numbers, and reject ambiguous IDs.
+            native_responses: dict[tuple[str, str], list[AgentUsage]] = {}
+            receipt_responses: dict[tuple[str, str], list[AgentUsage]] = {}
+            for item in items:
+                if (
+                    item.provider_response_id
+                    and not item.step_key.startswith("relay:")
+                    and not (item.provider_usage or {}).get("new_api_request_id")
+                    and not (item.cost or {}).get("new_api_request_id")
+                ):
+                    identity = (item.provider, item.provider_response_id)
+                    native_responses.setdefault(identity, []).append(item)
+            for _, item in receipts.values():
+                if item.provider_response_id:
+                    identity = (item.provider, item.provider_response_id)
+                    receipt_responses.setdefault(identity, []).append(item)
             # Keep the native-only fallback for historical non-relay sessions.
             items = [item for _, item in receipts.values()] if receipts else items
             fields = ("uncached_input_tokens", "cache_read_tokens", "cache_write_tokens", "output_tokens", "reasoning_tokens")
@@ -3543,11 +3564,23 @@ class AgentsTable:
             reported_totals = []
             for item in items:
                 cost = item.cost or {}
+                settled = bool(authoritative_new_api_cost(cost))
+                pending = not settled and (
+                    (item.provider_usage or {}).get("new_api_billing_pending") is True
+                    or cost.get("new_api_billing_pending") is True
+                )
+                token_source = item
+                if pending:
+                    totals["new_api_billing_pending"] = True
+                    identity = (item.provider, item.provider_response_id)
+                    native = native_responses.get(identity, [])
+                    if len(native) == 1 and len(receipt_responses.get(identity, [])) == 1:
+                        token_source = native[0]
                 log = stored_new_api_log(item.provider_usage)
                 usage = (
                     new_api_log_usage(log)
-                    if isinstance(log, dict) and authoritative_new_api_cost(cost)
-                    else {field: getattr(item, field) for field in (*fields, "total_tokens")}
+                    if isinstance(log, dict) and settled
+                    else {field: getattr(token_source, field) for field in (*fields, "total_tokens")}
                 )
                 for field in fields:
                     totals[field] += int(usage.get(field) or 0)

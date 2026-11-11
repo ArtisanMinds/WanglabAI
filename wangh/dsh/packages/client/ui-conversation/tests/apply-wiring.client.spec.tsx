@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { createEmbeddedPreferences } from '../../ui-settings/src/client/embedded-preferences.ts'
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import {
   SlotTestRuntime, stubConfigForm, usePinnedBrowserLanguages,
 } from '@deepseek-ai/dsh-client-test-runtime'
@@ -13,10 +13,10 @@ usePinnedBrowserLanguages('zh-CN')
 
 const SID = 'session-1' as SessionId
 
-async function bench(options: { declareConversation?: boolean } = {}) {
+async function bench(options: { declareConversation?: boolean; developerTools?: boolean } = {}) {
   const runtime = await SlotTestRuntime.create()
   runtime.remote.provideNamespaces({ session: {} })
-  const developerTools = createSnapshotStore(true)
+  const developerTools = createSnapshotStore(options.developerTools ?? true)
   runtime.ctx.provide('uiWorkspace', {
     mainRendered: vi.fn(),
     openWorkspace: vi.fn(async (_workspaceId: unknown, beforeOpen: (id: SessionId) => void) => {
@@ -47,6 +47,22 @@ function entry(
 }
 
 describe('target-neutral Conversation apply wiring', () => {
+  it('keeps embedded Chat and Trajectory available without enabling developer tools', async () => {
+    vi.stubGlobal('__DSH_EMBEDDED__', true)
+    onTestFinished(() => { vi.unstubAllGlobals() })
+    const b = await bench({ developerTools: false })
+    onTestFinished(() => b.runtime.dispose())
+    const header = b.runtime.slots.entries('conversation.session.header')[0]!
+    const source = (header.inject!() as { hooks: { conversationViews: ObservableSnapshot<readonly ViewTab[]> } }).hooks.conversationViews
+    for (const id of ['chat', 'trajectory']) {
+      b.runtime.slots.register({ name: 'conversation.view', id, label: id }, (() => null) as never)
+    }
+    await vi.waitFor(() => { expect(source.getSnapshot().map(tab => tab.id)).toEqual(['chat', 'trajectory']) })
+    b.developerTools.set(true)
+    b.developerTools.set(false)
+    expect(source.getSnapshot().map(tab => tab.id)).toEqual(['chat', 'trajectory'])
+  })
+
   it('hides only the Trajectory View while developer tools are disabled and restores it when enabled', async () => {
     const b = await bench()
     const header = b.runtime.slots.entries('conversation.session.header')[0]!

@@ -14,7 +14,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path, PurePosixPath
 from urllib.parse import quote, urlencode
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, WebSocket, status
 from fastapi.responses import FileResponse, Response
 from starlette.background import BackgroundTask
 from sqlalchemy import and_, cast, func, literal, String, or_
@@ -294,7 +294,7 @@ def _workspace_scope(
 
 
 def _request_with(
-    request: Request,
+    request: Request | WebSocket,
     *,
     method: str | None = None,
     query: dict[str, object] | None = None,
@@ -302,6 +302,17 @@ def _request_with(
     headers: dict[str, str] | None = None,
 ) -> Request:
     scope = dict(request.scope)
+    if scope["type"] == "websocket":
+        # Workspace watchers also schedule file operations.  Derive an HTTP
+        # request without consuming their WebSocket receive channel.
+        scope["type"] = "http"
+        scope["method"] = "GET"
+        scope["scheme"] = {"ws": "http", "wss": "https"}.get(
+            scope.get("scheme"), scope.get("scheme", "http")
+        )
+        scope.pop("subprotocols", None)
+        if body is None:
+            body = b""
     if method is not None:
         scope["method"] = method.upper()
     scope["query_string"] = urlencode(
@@ -407,14 +418,13 @@ async def _proxy_json(request: Request, user, terminal_path: str) -> tuple[dict,
         payload = None
 
     if response.status_code >= 400:
-        if not isinstance(payload, dict):
-            payload = {"detail": body.decode("utf-8", errors="replace")[:1000]}
-        raise HTTPException(
-            status_code=response.status_code,
-            detail=payload.get("detail")
-            or payload.get("error")
-            or "Wanglab Harness request failed",
-        )
+        # Forward the service's own short message; a proxy page or traceback
+        # (non-JSON body) is logged, never shown to the user.
+        detail = payload.get("detail") or payload.get("error") if isinstance(payload, dict) else None
+        if not isinstance(detail, str):
+            log.warning("Workspace service returned HTTP %s: %.500r", response.status_code, body)
+            detail = "Workspace request failed"
+        raise HTTPException(status_code=response.status_code, detail=detail)
     if not isinstance(payload, dict):
         raise HTTPException(status_code=502, detail="Invalid Wanglab Harness response")
     return payload, response.status_code
@@ -1261,8 +1271,8 @@ async def _download_workspace_archive(
             try:
                 if response.status_code != 200:
                     body = await _response_body(response)
-                    detail = body.decode("utf-8", errors="replace")[:500] or "Workspace file download failed"
-                    raise HTTPException(status_code=response.status_code, detail=detail)
+                    log.warning("Workspace download returned HTTP %s: %.500r", response.status_code, body)
+                    raise HTTPException(status_code=response.status_code, detail="Workspace file download failed")
 
                 destination = await asyncio.to_thread(archive.open, info, "w", force_zip64=True)
 

@@ -1,7 +1,6 @@
 <script lang="ts">
 	import { getContext } from 'svelte';
 	import Checkbox from '$lib/components/common/Checkbox.svelte';
-	import GlobeAlt from '$lib/components/icons/GlobeAlt.svelte';
 
 	const i18n = getContext('i18n');
 
@@ -9,7 +8,6 @@
 		text?: boolean;
 		vision?: boolean;
 		file_upload?: boolean;
-		web_fetch?: boolean;
 		is_image_model?: boolean;
 		output_text?: boolean;
 		usage?: boolean;
@@ -21,7 +19,6 @@
 	} = {};
 
 	$: {
-		capabilities.web_fetch ??= true;
 		capabilities.image_quality_selection ??= true;
 		capabilities.image_aspect_ratio_selection ??= true;
 		capabilities.image_resolutions ??= ['1K'];
@@ -75,18 +72,6 @@
 				</label>
 			{/each}
 		</div>
-	</fieldset>
-	<fieldset class="min-w-0">
-		<legend class="mb-2 text-xs font-medium text-gray-500">{$i18n.t('Capabilities')}</legend>
-		<label class="inline-flex items-center gap-2">
-			<Checkbox
-				state={capabilities.web_fetch ? 'checked' : 'unchecked'}
-				ariaLabel={$i18n.t('Web fetch')}
-				on:change={(event) => (capabilities.web_fetch = event.detail === 'checked')}
-			/>
-			<GlobeAlt className="size-4" />
-			<span>{$i18n.t('Web fetch')}</span>
-		</label>
 	</fieldset>
 	<fieldset class="min-w-0">
 		<legend class="mb-2 text-xs font-medium text-gray-500">{$i18n.t('Image Options')}</legend>

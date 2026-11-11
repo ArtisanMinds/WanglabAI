@@ -212,7 +212,7 @@ async def test_other_image_providers_keep_their_existing_request_format(transpor
     (["1K", "4K"], "4K", "4K"),
     (["1K", "4K"], "2K", "1K"),
     (["4K"], "1K", "4K"),
-    (["1K", "2K"], "4K", "1K"),
+    (["1K", "2K"], "4K", "2K"),
 ])
 def test_model_quality_checkboxes_control_catalog_and_selection(qualities, remembered, selected):
     model = {"info": {"meta": {"capabilities": {"is_image_model": True, "image_quality_selection": True, "image_resolutions": qualities}}}}

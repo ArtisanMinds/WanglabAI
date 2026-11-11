@@ -224,7 +224,7 @@ export function apply(ctx: Context, config: Config = Config({})): void {
     for (const entry of slots.entries('conversation.view')) {
       /* v8 ignore next -- list registration validates id at load. */
       if (entry.options.id === undefined) continue
-      if (!ctx.configForms.developerTools.enabled.getSnapshot() && entry.options.id === TRAJECTORY_VIEW_ID) continue
+      if (!dshEmbedded() && !ctx.configForms.developerTools.enabled.getSnapshot() && entry.options.id === TRAJECTORY_VIEW_ID) continue
       tabs.push({
         id: entry.options.id,
         label: resolveSlotLabel(entry.options.label) ?? entry.options.id,
@@ -626,6 +626,29 @@ export function apply(ctx: Context, config: Config = Config({})): void {
     if (target === undefined) throw new Error('Session is not ready')
     return target
   }
+  interface MarketPrewarm {
+    readonly type: 'wangh:dsh:market-prewarm'
+    readonly sessionId: string
+  }
+  interface MarketUse {
+    readonly type: 'wangh:dsh:market-use'
+    readonly sessionId: string
+    readonly skillId: string
+    readonly requestId: string
+    readonly prompt?: string
+  }
+  type MarketMessage = MarketPrewarm | MarketUse
+  /** Parse one Host market message; anything else is not addressed to the bridge. */
+  const marketMessage = (value: unknown): MarketMessage | undefined => {
+    if (typeof value !== 'object' || value === null) return undefined
+    const data = value as Record<string, unknown>
+    const { type, sessionId, skillId, requestId, prompt } = data
+    if (typeof sessionId !== 'string') return undefined
+    if (type === 'wangh:dsh:market-prewarm') return { type, sessionId }
+    if (type !== 'wangh:dsh:market-use' || typeof skillId !== 'string' || typeof requestId !== 'string'
+      || (prompt !== undefined && typeof prompt !== 'string')) return undefined
+    return { type, sessionId, skillId, requestId, ...prompt === undefined ? {} : { prompt } }
+  }
   const insertCommand = (sessionId: SessionId, name: string, prompt = ''): boolean => {
     const shell = inputHub.shell(sessionId)
     const { phase, draftRev } = shell.snapshot
@@ -658,11 +681,23 @@ export function apply(ctx: Context, config: Config = Config({})): void {
       const lifetime = new AbortController()
       const receive = (event: MessageEvent): void => {
         if (event.origin !== window.location.origin || event.source !== window.parent) return
-        const data = event.data
         const target = ctx.uiSession.adapter.current.getSnapshot().key as SessionId | undefined
-        if (typeof data !== 'object' || data === null || target === undefined || data.sessionId !== target
-          || data.type !== 'wangh:dsh:market-use' || typeof data.skillId !== 'string' || typeof data.requestId !== 'string'
-          || (data.prompt !== undefined && typeof data.prompt !== 'string')) return
+        const message = marketMessage(event.data)
+        if (message === undefined || target === undefined) return
+        if (message.type === 'wangh:dsh:market-prewarm') {
+          // Opening the market reads the catalog once so the Host's skill
+          // registry is warm before the user picks a skill.
+          if (message.sessionId === target) void market.remote.skills.list({ sessionId: target }, lifetime.signal)
+          return
+        }
+        const data = message
+        if (data.sessionId !== target) {
+          // The Host addressed a Session this document has left. Answer at once
+          // so the market can retry instead of waiting for its timeout.
+          window.parent.postMessage({ type: 'wangh:dsh:market-use-result', sessionId: data.sessionId,
+            requestId: data.requestId, ok: false, error: t('capabilities.skill.notReady') }, window.location.origin)
+          return
+        }
         const current = (): boolean => !lifetime.signal.aborted && ctx.uiSession.adapter.current.getSnapshot().key === target
         const reply = (ok: boolean, error?: string): void => {
           if (current()) window.parent.postMessage({ type: 'wangh:dsh:market-use-result', sessionId: target,

@@ -18,7 +18,8 @@
 	import { resolveNewChatModelSelection, wanghFolderIdFromFolder, wanghProjectIdFromFolder } from '$lib/utils/wangh';
 	import { DshDraftWorkspaceSelection, parseDshWorkspaceBinding, type DshPanel, type DshWorkspaceBinding } from '$lib/utils/dshSurface';
 	import type { SkillDraftRequest } from '$lib/utils/skill-market';
-	import { applyChatUpdatedAt, watchChatState } from '$lib/utils/chatState';
+	import { applyChatUpdatedAt, watchChatState, withLocatedChat } from '$lib/utils/chatState';
+	import { getTimeRange } from '$lib/utils/chatTime';
 	import Navbar from './Navbar.svelte';
 	import DshSurface from './DshSurface.svelte';
 	import Spinner from '../common/Spinner.svelte';
@@ -67,6 +68,8 @@
 		failed: () => { toast.error($i18n.t('Failed to change workspace')); }
 	});
 	let restoreHomeDraft = false;
+	/** Saved chat whose frame starts before its open request answers (first open only). */
+	let coldOpenId = '';
 	let startingSkillDraft = false;
 	let sidebarRefresh: Promise<void> | null = null;
 	let refreshAgain = false;
@@ -133,7 +136,14 @@
 		const key = `wangh:dsh:home-draft:${$user.id}`;
 		if (sessionStorage.getItem(key) === id) sessionStorage.removeItem(key);
 		void goto(`/c/${encodeURIComponent(id)}`, { replaceState: true, noScroll: true, keepFocus: true });
-		void refreshSidebar(target.folderId);
+		if (target.folderId) {
+			void refreshSidebar(target.folderId);
+		} else {
+			// Show the new row at once instead of reloading the list (which drops
+			// scrolled pages); its title arrives through the normal title event.
+			const now = Math.floor(Date.now() / 1000);
+			chats.update(list => withLocatedChat(list ?? [], { id, title: '', updated_at: now, created_at: now, time_range: getTimeRange(now) }));
+		}
 		return true;
 	}
 
@@ -353,6 +363,14 @@
 		loading = true;
 		loadError = '';
 		chatId.set(id);
+		// First open on this page: start the conversation frame now instead of
+		// after the open request. The server serves a bound chat's own model and
+		// workspace; a legacy chat imported below restarts the frame once.
+		const coldStart = !surface;
+		if (coldStart) {
+			coldOpenId = id;
+			target = { id, modelId: '', isImageModel: false, projectId: null, folderId: null, workspace: null };
+		}
 		try {
 			const chat = await openNativeChat(localStorage.token, id, controller.signal);
 			if (controller.signal.aborted || destroyed) return;
@@ -363,6 +381,7 @@
 			chatTitle.set($chatTitleUpdates[id] ?? chat.title);
 			watchChatState(id, $chatTitleUpdates[id] ?? chat.title);
 			target = { id, modelId, isImageModel: isImageModel(modelId), projectId: workspace.projectId, folderId: workspace.folderId ?? null, workspace };
+			if (coldStart && chat.imported) surface?.restart();
 		} catch (error) {
 			if (controller.signal.aborted || destroyed) return;
 			console.error('Could not open conversation', error);
@@ -430,7 +449,7 @@
 		onOpenDshPanel={openPanel} {initNewChat}
 	/>
 	<div id="chat-pane" class="relative flex min-h-0 flex-1 flex-col overflow-hidden">
-		{#if target?.modelId}
+		{#if target?.modelId || (target && target.id === coldOpenId)}
 			<div class="flex min-h-0 flex-1 flex-col" class:invisible={Boolean(loadError)} inert={loading || Boolean(loadError)}>
 				<DshSurface bind:this={surface} chatId={target.id} modelId={target.modelId} isImageModel={target.isImageModel}
 					navigationPending={loading}
@@ -444,7 +463,7 @@
 				<p>{loadError}</p>
 				<button type="button" class="rounded-lg px-3 py-1.5 hover:bg-gray-100 dark:hover:bg-gray-800" on:click={() => loadChat(chatIdProp)}>{$i18n.t('Retry')}</button>
 			</div>
-		{:else if !loading && target && !target.modelId && $modelCatalogStatus !== 'loading'}
+		{:else if !loading && target && !target.modelId && target.id !== coldOpenId && $modelCatalogStatus !== 'loading'}
 			<div class="absolute inset-0 flex flex-col items-center justify-center gap-3 px-4 text-center text-sm text-gray-500" role="alert">
 				<p>{$i18n.t($modelCatalogStatus === 'unauthorized' ? 'Your session has expired. Sign in again.' : $modelCatalogStatus === 'error' ? 'Failed to load models' : 'No models available')}</p>
 				<button type="button" class="rounded-lg px-3 py-1.5 hover:bg-gray-100 dark:hover:bg-gray-800" on:click={() => {
@@ -454,7 +473,7 @@
 					} else window.location.reload();
 				}}>{$i18n.t($modelCatalogStatus === 'unauthorized' ? 'Sign in' : 'Refresh')}</button>
 			</div>
-		{:else if !target?.modelId && (loading || target)}
+		{:else if !target?.modelId && target?.id !== coldOpenId && (loading || target)}
 			<div class="absolute inset-0 flex items-center justify-center gap-2 text-sm text-gray-500" role="status"><Spinner className="size-4" />{$i18n.t('Loading conversation')}</div>
 		{/if}
 	</div>

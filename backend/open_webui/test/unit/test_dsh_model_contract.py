@@ -47,6 +47,7 @@ def _allow_test_catalog_models(monkeypatch):
         dsh_web, "get_filtered_models", lambda models, _user: list(models)
     )
     _persisted_catalog_rows.clear()
+    dsh_web._authorized_model_catalog_cache.clear()
     monkeypatch.setattr(dsh_web.Models, "get_all_models", lambda: list(_persisted_catalog_rows))
 
 
@@ -481,7 +482,7 @@ def test_initial_draft_budget_covers_complete_recovery(monkeypatch, stage):
     context = _model_context()
     context.session.id = None
     user = _user()
-    user.settings = {"wangh": {"agent_modes": {"capability_defaults": {"minimal": {"search": True}}}}}
+    user.settings = {"wangh": {"agent_modes": {"capability_defaults": {"minimal": {"fetch": True}}}}}
     draft = {"harness_session_id": context.harness_session_id}
     monkeypatch.setattr(dsh_web, "_draft_contexts", {(_user().id, context.chat_id): draft})
     monkeypatch.setattr(dsh_web, "_DSH_DRAFT_INITIALIZATION_TIMEOUT_SECONDS", 0.01)
@@ -494,7 +495,7 @@ def test_initial_draft_budget_covers_complete_recovery(monkeypatch, stage):
             await stalled()
         if method == "session.list":
             return {"items": [{"sessionId": context.harness_session_id}]}
-        return {"values": {"agentPreset": "standard"}}
+        return {"kind": "sequenced", "values": {"agentPreset": "standard"}}
 
     target = dsh_web.DshProxyTarget(
         base_url="http://dsh.test", headers={}, connection={}, policy_id="policy-a",
@@ -630,69 +631,44 @@ def test_initial_draft_caller_cancellation_propagates(monkeypatch, path):
     asyncio.run(exercise())
 
 
-@pytest.mark.parametrize("outcome", ["healthy", "conflict", "foreign", "other-error", "repeated-conflict", "projection-timeout", "retry-timeout"])
-def test_plain_draft_recovers_only_owned_preset_conflict_without_normal_rpcs(monkeypatch, outcome):
+@pytest.mark.parametrize("outcome", ["existing", "new", "missing-old", "projection-error", "projection-timeout", "create-timeout", "foreign-create"])
+def test_scoped_create_restores_existing_identity_and_only_creates_new_drafts(monkeypatch, outcome):
     context = _model_context()
-    context.session.id = None
+    if outcome != "missing-old":
+        context.session.id = None
     user = _user()
     user.settings = {}
     draft = {"harness_session_id": context.harness_session_id}
-    monkeypatch.setattr(dsh_web, "_draft_contexts", {(user.id, context.chat_id): draft})
+    monkeypatch.setattr(dsh_web, "_draft_contexts", {(user.id, context.chat_id): draft} if outcome != "missing-old" else {})
     monkeypatch.setattr(dsh_web, "_DSH_DRAFT_INITIALIZATION_TIMEOUT_SECONDS", 0.02)
     target = dsh_web.DshProxyTarget(base_url="http://dsh.test", headers={}, connection={},
         policy_id="policy-a", context_id="default", direct=False)
-    forwarded, queried, selected = [], [], []
+    queried, selected = [], []
 
     async def ensure(*_args, **_kwargs):
         return target
 
     async def rpc(_target, method, payload, *, rpc_id):
         queried.append((method, payload))
-        assert method == "session.projections"
-        if outcome == "projection-timeout":
+        if method == "session.projections":
+            if outcome == "projection-timeout":
+                await asyncio.Future()
+            if outcome == "existing":
+                return {"kind": "sequenced", "values": {"agentPreset": "standard"}}
+            raise dsh_web.HarnessRpcError(method, {"code": "gateway/internal" if outcome == "projection-error" else "session/not-found", "message": "unavailable", "details": {}})
+        assert method == "session.create"
+        if outcome == "create-timeout":
             await asyncio.Future()
-        return {"values": {"agentPreset": "standard"}}
+        return {"sessionId": "different-id" if outcome == "foreign-create" else context.harness_session_id, "agentPreset": "minimal"}
 
     async def select(*_args):
         selected.append(True)
-
-    class Upstream:
-        status = 200
-        headers = {"content-type": "application/json"}
-
-        def __init__(self, result):
-            self.result = result
-
-        async def read(self):
-            return json.dumps({"rpcId": "conflict-create", "result": self.result}).encode()
-
-        def release(self):
-            pass
-
-    class Proxy:
-        async def request(self, *_args, **kwargs):
-            args = json.loads(kwargs["data"])["payload"]["args"]["request"]
-            forwarded.append(args)
-            assert args["sessionId"] == context.harness_session_id
-            if len(forwarded) == 2 and outcome == "retry-timeout":
-                await asyncio.Future()
-            if outcome == "healthy" or (len(forwarded) == 2 and outcome != "repeated-conflict"):
-                return Upstream({"ok": True, "value": {"sessionId": context.harness_session_id}})
-            return Upstream({"ok": False, "error": {
-                "code": "gateway/bad-request" if outcome == "other-error" else "agent-preset/conflict",
-                "details": {"sessionId": "foreign-id" if outcome == "foreign" else context.harness_session_id,
-                    "existingPreset": "minimal"},
-            }})
-
-    async def proxy():
-        return Proxy()
 
     monkeypatch.setattr(dsh_web, "_ensure_model_catalog", ensure)
     monkeypatch.setattr(dsh_web, "_resolve_target", ensure)
     monkeypatch.setattr(dsh_web, "_target_rpc", rpc)
     monkeypatch.setattr(dsh_web, "_select_initial_context_model", select)
-    monkeypatch.setattr(dsh_web, "_get_proxy_session", proxy)
-    body = json.dumps({"type": "client-request", "rpcId": "conflict-create", "method": "session/create",
+    body = json.dumps({"type": "client-request", "rpcId": "scoped-create", "method": "session/create",
         "payload": {"args": {"request": {"agentPreset": "minimal"}}}}).encode()
     request = _surface_request(method="POST", headers={}, url=SimpleNamespace(query=""),
         body=lambda: asyncio.sleep(0, result=body))
@@ -702,15 +678,14 @@ def test_plain_draft_recovers_only_owned_preset_conflict_without_normal_rpcs(mon
         assert timeout.value.status_code == 503
     else:
         response = asyncio.run(dsh_web._proxy_http(request, "api/session/create", user, context=context))
-        assert json.loads(response.body)["result"]["ok"] is (outcome in {"healthy", "conflict"})
-    recover = outcome not in {"healthy", "foreign", "other-error"}
-    assert queried == ([("session.projections", {"sessionId": context.harness_session_id})] if recover else [])
-    assert len(forwarded) == (2 if recover and outcome != "projection-timeout" else 1)
-    if len(forwarded) == 2:
-        assert forwarded[0]["agentPreset"] == "minimal"
-        assert forwarded[1]["agentPreset"] == "standard"
-    assert selected == ([True] if outcome in {"healthy", "conflict"} else [])
-    assert ("native_harness_session_id" in draft) is (outcome in {"healthy", "conflict"})
+        result = json.loads(response.body)["result"]
+        assert result["ok"] is (outcome in {"existing", "new"})
+        if result["ok"]:
+            assert result["value"]["sessionId"] == context.harness_session_id
+    creates = [payload for method, payload in queried if method == "session.create"]
+    assert len(creates) == (1 if outcome in {"new", "create-timeout", "foreign-create"} else 0)
+    assert selected == ([True] if outcome in {"existing", "new"} else [])
+    assert ("native_harness_session_id" in draft) is (outcome in {"existing", "new"})
 
 
 def test_opening_draft_keeps_agent_tables_untouched(monkeypatch):
@@ -973,7 +948,7 @@ def test_workspace_bind_uses_owned_project_and_deterministic_session(
     rpc_calls = []
     user = _user()
     if saved_defaults:
-        user.settings = {"wangh": {"agent_modes": {"capability_defaults": {"minimal": {"search": True}}}}}
+        user.settings = {"wangh": {"agent_modes": {"capability_defaults": {"minimal": {"fetch": True}}}}}
 
     monkeypatch.setattr(
         dsh_web,
@@ -1050,7 +1025,8 @@ def test_workspace_bind_uses_owned_project_and_deterministic_session(
         ),
         *([
             ("tool.list", {"sessionId": next_id}),
-            ("tool.select", {"sessionId": next_id, "tools": ["read", "web_search"], "subagentsEnabled": False}),
+            ("tool.select", {"sessionId": next_id, "tools": ["read", "web_search"], "subagentsEnabled": False,
+                "webToolOverrides": {"fetch": True}}),
         ] if saved_defaults else []),
         ("workspace.archiveSession", {"sessionId": "dsh-a"}),
     ]
@@ -2364,7 +2340,7 @@ def test_embedded_model_metadata_is_ready_before_directory_rpc(monkeypatch):
         "web_fetch": False,
         "web_search": True,
     }
-    expected_defaults = {"fetch": False, "search": True}
+    expected_defaults = {"fetch": True}
     request = _request({"flash-alias": model})
     updated = dsh_web._embedded_model_metadata(request, _user(), _model_context())
     assert updated["identity"]["webToolDefaults"] == expected_defaults
@@ -2404,7 +2380,7 @@ def test_directory_scope_preserves_authorized_revision_without_display_work(monk
     }
     changed_defaults = dsh_web._embedded_model_directory_scope(request, user)
     assert changed_defaults["cache_key"] == reduced["cache_key"]
-    assert changed_defaults["cache_revision"] != reduced["cache_revision"]
+    assert changed_defaults["cache_revision"] == reduced["cache_revision"]
 
     user.id = "user-b"
     other_owner = dsh_web._embedded_model_directory_scope(request, user)
@@ -2540,7 +2516,7 @@ def test_draft_create_overlaps_catalog_but_waits_for_model_and_capabilities(
     context.session.id = None
     user = _user()
     user.settings = ({"wangh": {"agent_modes": {
-        "capability_defaults": {"minimal": {"search": True}},
+        "capability_defaults": {"minimal": {"fetch": True}},
     }}} if saved_defaults else {})
     draft = {"harness_session_id": context.harness_session_id, "model_id": "flash-alias"}
     monkeypatch.setattr(dsh_web, "_draft_contexts", {(user.id, context.chat_id): draft})
@@ -2578,6 +2554,17 @@ def test_draft_create_overlaps_catalog_but_waits_for_model_and_capabilities(
 
         async def rpc(_target, method, payload, *, rpc_id):
             calls.append(method)
+            if method == "session.projections":
+                return None
+            if method == "session.create":
+                assert payload["sessionId"] == context.harness_session_id
+                assert payload["agentPreset"] == "minimal"
+                assert payload["permissionPreset"] == "workspace-write"
+                await wait("create")
+                if outcome == "upstream-failure":
+                    raise dsh_web.aiohttp.ClientConnectionError("create transport failed")
+                create_read.set()
+                return {"sessionId": context.harness_session_id}
             if method == "session.list":
                 return {"items": []}
             if method == "session.selectModel":
@@ -2686,7 +2673,7 @@ def test_session_create_selects_model_but_applies_defaults_only_to_fresh_chats(m
     context = _model_context()
     user = _user()
     user.settings = {"wangh": {"agent_modes": {
-        "capability_defaults": {"minimal": {"search": True}},
+        "capability_defaults": {"minimal": {"fetch": True}},
         "items": {"research": {"base": "minimal", "tools": ["read"]}},
     }}}
     if kind == "native-defaults":
@@ -2736,11 +2723,20 @@ def test_session_create_selects_model_but_applies_defaults_only_to_fresh_chats(m
     selected = []
     applied = []
     checked = []
-    native_exists = kind == "restored"
+    native_exists = kind in {"restored", "resumed", "resumed-initialized", "history"}
+    native_preset = "standard" if kind == "restored" else "minimal"
 
     async def target_rpc(_target, method, payload, *, rpc_id):
+        nonlocal native_exists
         if method == "session.projections":
-            return {"asOfSeq": 4, "values": {"agentPreset": "standard"}}
+            if not native_exists:
+                return None
+            return {"kind": "sequenced", "asOfSeq": 4, "values": {"agentPreset": native_preset}}
+        if method == "session.create":
+            assert not native_exists
+            assert payload["webToolDefaults"] == {"fetch": True}
+            native_exists = True
+            return {"sessionId": payload["sessionId"]}
         assert method == "session.list"
         checked.append(payload)
         return {"items": [{"sessionId": "dsh-a", "projections": {
@@ -2761,8 +2757,7 @@ def test_session_create_selects_model_but_applies_defaults_only_to_fresh_chats(m
         async def request(self, *_args, **_kwargs):
             nonlocal native_exists
             forwarded = json.loads(_kwargs["data"])["payload"]["args"]["request"]
-            expected_fetch = fetch_enabled if context.session.model_id == "flash-alias" else True
-            assert forwarded["webToolDefaults"] == {"fetch": expected_fetch}
+            assert forwarded["webToolDefaults"] == {"fetch": True}
             if kind == "restored":
                 assert forwarded["agentPreset"] == "standard"
             if kind == "history" or draft.get("native_harness_session_id") == "dsh-a":
@@ -2830,7 +2825,7 @@ def test_session_create_selects_model_but_applies_defaults_only_to_fresh_chats(m
     checks_existing = kind not in {"resumed", "resumed-initialized", "history", "native-defaults"}
     assert checked == ([{"sessionIds": ["dsh-a"]}] if checks_existing else [])
     assert response.status_code == 200
-    assert json.loads(response.body) == json.loads(upstream_body)
+    assert json.loads(response.body)["result"]["value"]["sessionId"] == "dsh-a"
     # Reopening the same initialized draft never replays account defaults.
     asyncio.run(dsh_web._proxy_http(request, "api/session/create", user, context=context))
     assert applied == ([("dsh-a", mode_id)] if kind in {"fresh", "custom"} else [])
@@ -2887,7 +2882,7 @@ def test_mode_switch_preserves_native_choices_but_applies_custom_template(monkey
     user = _user()
     user.settings = {"wangh": {"agent_modes": {
         "capability_defaults": {
-            "minimal": {"search": False, "image": False},
+            "minimal": {"fetch": False, "image": False},
             "standard": {"image": False, "subagents": False},
         },
         "items": {"research": {"base": "standard", "tools": ["read"]}},
@@ -5247,7 +5242,7 @@ def test_first_prompt_and_folder_binding_cannot_replace_an_admitted_root(monkeyp
         materializing = asyncio.Event()
         release_materialization = asyncio.Event()
 
-        async def commit(_request, _user, _context, _session_id, content):
+        async def commit(_request, _user, _context, _session_id, content, *, request_id=None):
             files_entered.set()
             if winner == "binding":
                 await release_files.wait()
@@ -5305,3 +5300,38 @@ def test_first_prompt_and_folder_binding_cannot_replace_an_admitted_root(monkeyp
             await asyncio.gather(*dsh_web._workspace_archive_tasks)
 
     asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("raw,expected", [
+    ('{"value":{"type":"event","event":{"type":"assistant/delta"}}}', False),
+    ('{"value":{"type":"projection","key":"modelSelection"}}', True),
+    (b'{"type":"model/selection"}', True),
+    (b'{"type":"text"}', False),
+])
+def test_wire_projection_runs_only_for_frames_with_model_selection(raw, expected):
+    assert dsh_web._may_carry_model_selection(raw) is expected
+
+
+def test_authorized_catalog_is_reused_across_requests_until_access_changes(monkeypatch):
+    models = {"visible": {"id": "visible", "urlIdx": 0, "api_type": "chat_completions"}}
+    calls = []
+
+    def filter_models(candidates, user):
+        calls.append(user.id)
+        return list(candidates)
+
+    monkeypatch.setattr(dsh_web, "get_filtered_models", filter_models)
+    app = _request(models).app
+
+    def request():
+        return SimpleNamespace(state=SimpleNamespace(), app=app)
+
+    dsh_web.invalidate_managed_model_catalog_cache()
+    first = dsh_web._authorized_model_catalog(request(), _user())
+    # A later request (opening a chat issues several) reuses the filtered view.
+    second = dsh_web._authorized_model_catalog(request(), _user())
+    assert second is first and calls == ["user-a"]
+    # A model, grant or group change re-filters for every user.
+    dsh_web.invalidate_managed_model_catalog_cache()
+    dsh_web._authorized_model_catalog(request(), _user())
+    assert calls == ["user-a", "user-a"]

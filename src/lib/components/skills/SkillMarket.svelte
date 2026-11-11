@@ -32,7 +32,6 @@
 	import Share from '$lib/components/icons/Share.svelte';
 	import PencilSquare from '$lib/components/icons/PencilSquare.svelte';
 	import CommandLine from '$lib/components/icons/CommandLine.svelte';
-	import Link from '$lib/components/icons/Link.svelte';
 	import Search from '$lib/components/icons/Search.svelte';
 	import Photo from '$lib/components/icons/Photo.svelte';
 	import Users from '$lib/components/icons/Users.svelte';
@@ -91,15 +90,12 @@
 		},
 		{ label: 'Terminal', icon: CommandLine, chat: 'Built in', work: 'Built in' },
 		{
-			label: 'Web fetch', icon: Link, chat: 'Manual', work: 'Enabled by default',
-			option: 'fetch' as OptionalModeCapability
-		},
-		{
-			label: 'Web search',
+			// One Search switch covers web search and page reading; its saved key stays `fetch`.
+			label: 'Search',
 			icon: Search,
 			chat: 'Manual',
 			work: 'Enabled by default',
-			option: 'search' as OptionalModeCapability
+			option: 'fetch' as OptionalModeCapability
 		},
 		{
 			label: 'Image generation',

@@ -91,7 +91,7 @@ describe('SessionSkillCatalog', () => {
     expect(resume).not.toHaveBeenCalled()
     expect(ensureDirectory).not.toHaveBeenCalled()
     expect(ctx.agents.list()).toEqual([])
-    expect(list).toHaveBeenCalledWith({ cwd: '/cold/project', includeRestricted: true, scope: undefined })
+    expect(list).toHaveBeenCalledWith({ cwd: '/cold/project', includeRestricted: true, signal: expect.any(AbortSignal), scope: undefined })
   })
 
   it.each([
@@ -115,7 +115,7 @@ describe('SessionSkillCatalog', () => {
       const resume = vi.spyOn(ctx.agents, 'resume')
       await expect(new SessionSkillCatalog(ctx).list({ sessionId }, new AbortController().signal))
         .resolves.toEqual({ skills: [] })
-      expect(list).toHaveBeenCalledWith({ cwd: expected, includeRestricted: true, scope: undefined })
+      expect(list).toHaveBeenCalledWith({ cwd: expected, includeRestricted: true, signal: expect.any(AbortSignal), scope: undefined })
       expect(ensure).not.toHaveBeenCalled()
       expect(resume).not.toHaveBeenCalled()
     } finally {
@@ -129,7 +129,7 @@ describe('SessionSkillCatalog', () => {
     const session = ctx.sessions.create(sessionId, { meta: { cwd: '/live/project' } })
     const agent = { id: sessionId, session, status: 'idle', ctx } as Agent
     await ctx.agents.register(agent)
-    const ensureDirectory = vi.spyOn(ctx.workingDirectory, 'ensure').mockResolvedValue('/live/current')
+    const ensureDirectory = vi.spyOn(ctx.workingDirectory, 'ensure').mockRejectedValue(new Error('no active Wanglab AgentRun route'))
     ctx.provide('sessionQuery', {
       observeSession: () => Promise.resolve(observation(sessionId, { cwd: '/live/project' })),
     } as never)
@@ -153,8 +153,8 @@ describe('SessionSkillCatalog', () => {
         modelInvocable: false,
       }],
     })
-    expect(scopedList).toHaveBeenCalledWith({ cwd: '/live/current', includeRestricted: true, scope: agent })
-    expect(ensureDirectory).toHaveBeenCalledWith(agent, expect.any(AbortSignal))
+    expect(scopedList).toHaveBeenCalledWith({ cwd: '/live/project', includeRestricted: true, signal: expect.any(AbortSignal), scope: agent })
+    expect(ensureDirectory).not.toHaveBeenCalled()
     expect(session.header.cwd).toBe('/live/project')
     expect(acquireScope).not.toHaveBeenCalled()
   })
@@ -177,7 +177,7 @@ describe('SessionSkillCatalog', () => {
 
     await expect(catalog.list({ sessionId }, new AbortController().signal)).resolves.toEqual({ skills: [] })
     expect(acquireScope).toHaveBeenCalledWith('minimal')
-    expect(list).toHaveBeenCalledWith({ cwd: '/cold/project', includeRestricted: true, scope })
+    expect(list).toHaveBeenCalledWith({ cwd: '/cold/project', includeRestricted: true, signal: expect.any(AbortSignal), scope })
     expect(ctx.agents.list()).toEqual([])
   })
 
@@ -198,7 +198,7 @@ describe('SessionSkillCatalog', () => {
     const catalog = new SessionSkillCatalog(ctx)
 
     await expect(catalog.list({ sessionId }, new AbortController().signal)).resolves.toEqual({ skills: [] })
-    expect(list).toHaveBeenCalledWith({ cwd: '/cold/project', includeRestricted: true, scope: undefined })
+    expect(list).toHaveBeenCalledWith({ cwd: '/cold/project', includeRestricted: true, signal: expect.any(AbortSignal), scope: undefined })
   })
 
   it.each([

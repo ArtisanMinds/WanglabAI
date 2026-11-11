@@ -460,13 +460,13 @@ def _provider_setup_executor(client):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('capabilities,expected', [
-    ({}, {'fetch': True}),
-    ({'web_fetch': False}, {'fetch': False}),
-    ({'web_fetch': True, 'web_search': False}, {'fetch': True, 'search': False}),
-    ({'web_fetch': False, 'web_search': True}, {'fetch': False, 'search': True}),
+@pytest.mark.parametrize('capabilities', [
+    {},
+    {'web_fetch': False},
+    {'web_fetch': True, 'web_search': False},
+    {'web_fetch': False, 'web_search': True},
 ])
-async def test_bind_model_projects_independent_web_tool_defaults(monkeypatch, capabilities, expected):
+async def test_bind_model_ignores_legacy_model_web_tool_flags(monkeypatch, capabilities):
     calls = []
 
     class Client:
@@ -479,7 +479,7 @@ async def test_bind_model_projects_independent_web_tool_defaults(monkeypatch, ca
     monkeypatch.setattr(harness_runtime.Users, 'get_user_by_id', lambda _id: executor.user)
     await executor._configure_provider('relay-token')
     binding = next(payload for method, payload in calls if method == 'session.bindModel')
-    assert binding['webToolDefaults'] == expected
+    assert binding['webToolDefaults'] == {'fetch': True}
 
 
 @pytest.mark.asyncio
@@ -639,6 +639,7 @@ async def test_image_provider_binding_suppresses_tools_and_runtime_context(monke
 
     executor = _provider_setup_executor(Client())
     executor.model["is_image_model"] = True
+    executor.model["info"] = {"meta": {"capabilities": {"web_fetch": True, "web_search": True}}}
     executor.run.protocol = "openai-completions"
     monkeypatch.setattr(
         harness_runtime.Users, "get_user_by_id", lambda _user_id: executor.user
@@ -776,15 +777,14 @@ async def test_native_provider_setup_reloads_revision_after_concurrent_settings_
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("conflict_code", ["agent-preset-conflict", "agent-preset/conflict"])
-async def test_native_session_creation_recovers_the_committed_work_mode(monkeypatch, conflict_code):
+async def test_native_session_recovery_selects_the_committed_work_mode(monkeypatch):
     calls = []
 
     class Client:
         async def rpc(self, method, payload, **kwargs):
             calls.append((method, payload))
-            if method == "session.create":
-                raise harness_runtime.HarnessRpcError(method, {"code": conflict_code})
+            if method == "session.projections":
+                return {"kind": "sequenced", "values": {"agentPreset": "minimal"}}
             assert method == "agentPreset.select"
             return "standard"
 
@@ -793,7 +793,7 @@ async def test_native_session_creation_recovers_the_committed_work_mode(monkeypa
     monkeypatch.setattr(harness_runtime.Agents, "set_session_agent_preset", lambda *_args, **_kwargs: object())
     await executor._create_or_select_harness_session()
     assert calls == [
-        ("session.create", {"sessionId": "session-a", "cwd": "/workspace", "agentPreset": "standard"}),
+        ("session.projections", {"sessionId": "session-a"}),
         ("agentPreset.select", {"sessionId": "session-a", "agentPreset": "standard"}),
     ]
     assert executor._session_ready_preset == "standard"

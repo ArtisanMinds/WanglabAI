@@ -7,7 +7,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
-from fastapi import HTTPException
+from fastapi import HTTPException, Request
 from sqlalchemy import create_engine, event
 from sqlalchemy.orm import Session
 from PIL import Image
@@ -596,13 +596,20 @@ def test_history_image_read_reuses_file_permissions_and_internal_auth(monkeypatc
 
 
 def test_browser_cannot_supply_native_history_over_rpc():
+    request = Request(
+        {"type": "http", "method": "POST", "path": "/api/session/importHistory", "headers": [], "query_string": b""},
+        receive=AsyncMock(return_value={
+            "type": "http.request",
+            "body": json.dumps({
+                "type": "client-request", "rpcId": "import-history", "method": "session/importHistory",
+                "payload": {"args": {"request": {"sessionId": "owned", "events": []}}},
+            }).encode(),
+        }),
+    )
     with pytest.raises(HTTPException) as error:
         asyncio.run(
             dsh_web._proxy_http(
-                SimpleNamespace(method="POST", body=AsyncMock(return_value=json.dumps({
-                    "type": "client-request", "rpcId": "import-history", "method": "session/importHistory",
-                    "payload": {"args": {"request": {"sessionId": "owned", "events": []}}},
-                }).encode())),
+                request,
                 "api/session/importHistory",
                 SimpleNamespace(id="owner"),
             )
@@ -617,3 +624,20 @@ def test_browser_cannot_supply_native_history_over_rpc():
         ),
         "owned",
     )
+
+
+@pytest.mark.asyncio
+async def test_opening_a_bound_chat_does_not_wait_for_a_workspace_rebind(route, monkeypatch):
+    context = route.binding.return_value
+    route.metadata.return_value = context.chat
+    monkeypatch.setattr(dsh_web, "_resolve_chat_context", Mock(return_value=context))
+    user = SimpleNamespace(id="owner", role="user")
+    lock = asyncio.Lock()
+    monkeypatch.setattr(dsh_web, "_workspace_rebind_locks", {(id(asyncio.get_running_loop()), "owner", "old-image"): lock})
+    async with lock:  # A folder move of this chat is in flight.
+        opened = await asyncio.wait_for(history.import_history(SimpleNamespace(), "old-image", user), timeout=0.5)
+    assert opened["id"] == "old-image" and "imported" not in opened
+
+
+def test_a_legacy_import_tells_the_host_to_restart_its_early_frame(route):
+    assert invoke()["imported"] is True

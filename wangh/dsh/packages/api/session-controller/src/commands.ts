@@ -495,6 +495,20 @@ export class SessionCommandController {
       throw new RemoteError('session/steer-unavailable', 'current turn no longer accepts steering', { itemId: request.itemId })
     }
     switch (request.action.kind) {
+      case 'move': {
+        const before = request.action.before
+        const pending = agent.inbox.nextTurn
+        const destination = before === null ? undefined : pending.find(item => item.id === before)
+        if (target !== 'next-turn' || message.source.kind !== 'user'
+          || before !== null && (destination === undefined || destination.source.kind !== 'user')) {
+          throw new RemoteError('session/queue-item-not-found', 'queued item is no longer pending', { itemId: request.itemId })
+        }
+        if (before === message.id) break
+        const reordered = pending.filter(item => item.id !== message.id)
+        reordered.splice(before === null ? reordered.length : reordered.findIndex(item => item.id === before), 0, message)
+        agent.inbox.splice('next-turn', 0, pending.length, reordered)
+        break
+      }
       case 'edit':
         agent.inbox.replace(request.itemId, freezeMessage<UserMessage>({
           ...message,

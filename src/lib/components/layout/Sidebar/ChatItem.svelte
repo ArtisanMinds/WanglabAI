@@ -45,7 +45,7 @@
 	import Document from '$lib/components/icons/Document.svelte';
 	import Spinner from '$lib/components/common/Spinner.svelte';
 	import { pendingChatActions, queueChatAction } from '$lib/utils/chatActions';
-	import { applyChatTitle, chatIndicator } from '$lib/utils/chatState';
+	import { applyChatTitle, chatIndicator, displayChatTitle } from '$lib/utils/chatState';
 
 	export let className = '';
 
@@ -54,7 +54,7 @@
 	export let createdAt: number | null = null;
 	export let updatedAt: number | null = null;
 	export let now = Date.now();
-	$: displayTitle = $chatTitleUpdates[id] ?? title;
+	$: displayTitle = displayChatTitle($chatTitleUpdates[id] ?? title, $i18n.t('New Chat'));
 	$: indicator = chatIndicator($activeChatIds.has(id), $chatAttention[id]);
 
 	export let selected = false;
@@ -289,8 +289,12 @@
 	};
 </script>
 
-<ShareChatModal bind:show={showShareChatModal} chatId={id} />
+<!-- Dialogs mount on first use: a long list must not build three per row. -->
+{#if showShareChatModal}
+	<ShareChatModal bind:show={showShareChatModal} chatId={id} />
+{/if}
 
+{#if showTitleSaveConfirm}
 <ConfirmDialog
 	bind:show={showTitleSaveConfirm}
 	title={$i18n.t('Save title changes?')}
@@ -300,7 +304,9 @@
 	on:confirm={saveTitle}
 	on:cancel={closeTitleEdit}
 />
+{/if}
 
+{#if showDeleteConfirm}
 <ConfirmDialog
 	bind:show={showDeleteConfirm}
 	title={$i18n.t('Delete chat?')}
@@ -312,6 +318,7 @@
 		{$i18n.t('This will delete')} <span class="  font-semibold">{displayTitle}</span>.
 	</div>
 </ConfirmDialog>
+{/if}
 
 {#if dragged && x && y}
 	<DragGhost {x} {y}>

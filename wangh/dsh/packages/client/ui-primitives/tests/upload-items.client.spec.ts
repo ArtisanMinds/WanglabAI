@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from 'vitest'
-import { uploadItemsFromDrop } from '../src/upload-items.ts'
+import { uploadDirectory, uploadItemsFromDrop } from '../src/upload-items.ts'
 
 function entry(name: string): FileSystemEntry {
   return { name, isFile: true, isDirectory: false, file: (resolve: (file: File) => void) => resolve(new File([name], name)) } as FileSystemFileEntry
@@ -29,5 +29,17 @@ describe('bounded folder collection', () => {
   it('abandons traversal when the attachment view ends', async () => {
     const controller = new AbortController(); controller.abort()
     await expect(uploadItemsFromDrop(transfer([entry('file.txt')]), { signal: controller.signal })).rejects.toThrow()
+  })
+})
+
+describe('folder upload targets', () => {
+  it.each([
+    ['.', 'photo.png', '.'],
+    ['.', 'folder/photo.png', 'folder'],
+    ['.', 'folder/child/photo.png', 'folder/child'],
+    ['docs', 'folder/child/photo.png', 'docs/folder/child'],
+    ['docs/', 'folder/photo.png', 'docs/folder'],
+  ])('places %s + %s under %s, never "./…"', (base, relativePath, expected) => {
+    expect(uploadDirectory(base, relativePath)).toBe(expected)
   })
 })

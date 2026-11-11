@@ -71,11 +71,17 @@ export async function uploadItemsFromDrop(data: DataTransfer | undefined, option
   return items
 }
 
-/** Keep each uploaded file under its selected target while preserving its folder path. */
+/**
+ * Keep each uploaded file under its selected target while preserving its folder path.
+ * The workspace root is `.`; a nested target never starts with `./`, which the host rejects.
+ */
 export function uploadDirectory(base: string, relativePath: string): string {
   const path = sanitizeRelativePath(relativePath)
   if (path === undefined) throw new Error('Invalid upload path')
   const normalized = path.replaceAll('\\', '/')
   const slash = normalized.lastIndexOf('/')
-  return slash < 0 ? base : `${base.replace(/[\\\\/]+$/, '')}/${normalized.slice(0, slash)}`
+  if (slash < 0) return base
+  const parent = base.replace(/[\\/]+$/, '')
+  const folder = normalized.slice(0, slash)
+  return parent === '' || parent === '.' ? folder : `${parent}/${folder}`
 }

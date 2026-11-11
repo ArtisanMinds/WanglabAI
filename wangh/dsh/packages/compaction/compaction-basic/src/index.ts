@@ -45,8 +45,14 @@ export type {
   ResolvedTargetPolicy,
 } from './types.ts'
 
-interface PressureObservation {
-  readonly targetKey: string
+interface PressureCheck {
+  readonly turn: number
+  readonly step: number
+}
+
+interface PressureObservation extends PressureCheck {
+  readonly provider: string
+  readonly model: string
   readonly thresholdTokens: number
   readonly count: number
 }
@@ -140,7 +146,7 @@ export class BasicCompactionEngine extends CompactionEngine {
   private readonly warnedPressureConfigTargets = new Set<string>()
   private readonly overflowRetries = new WeakMap<Agent, number>()
   private readonly pressureObservations = new WeakMap<Agent, PressureObservation>()
-  private readonly automaticPressureChecks = new WeakSet<Agent>()
+  private readonly automaticPressureChecks = new WeakMap<Agent, PressureCheck>()
   private readonly overflowAgents = new WeakMap<Session, Agent>()
 
   constructor(ctx: Context, config: BasicCompactionConfig = {}) {
@@ -165,18 +171,18 @@ export class BasicCompactionEngine extends CompactionEngine {
     }
 
     ctx.on('agent/pre-step', async (
-      { agent, signal },
+      { agent, signal, turn, step },
       next,
     ): Promise<PreStepDecision> => {
       if (!signal.aborted) {
         try {
-          this.automaticPressureChecks.add(agent)
+          this.automaticPressureChecks.set(agent, { turn, step })
           const result = await this.compactIfNeeded(agent, 'pressure', signal)
           if (result !== null) logResult(result, 'step pressure')
         } catch (error: unknown) {
           this.pressureObservations.delete(agent)
           if (error instanceof TargetPressureConfigError) {
-            if (this.warnedPressureConfigTargets.has(error.targetKey)) return next()
+            if (this.warnedPressureConfigTargets.has(error.targetKey)) return await next()
             this.warnedPressureConfigTargets.add(error.targetKey)
           }
           const message = error instanceof Error ? error.message : String(error)
@@ -194,14 +200,14 @@ export class BasicCompactionEngine extends CompactionEngine {
 
     // Prepend wraps routing listeners: await their final selection while the
     // committed header still identifies the model that can summarize the history.
-    ctx.on('agent/request', async ({ agent, signal }, next) => {
+    ctx.on('agent/request', async ({ agent, signal, turn, step }, next) => {
       const config = await next()
       const previous = agent.session.requestHeader()
       if (signal.aborted || previous === undefined || config.provider === '' || config.model === ''
         || (previous.config.provider === config.provider && previous.config.model === config.model)) return config
       try {
         const header = { ...previous, config }
-        const result = await this.compactPressure(agent, header, signal, true)
+        const result = await this.compactPressure(agent, header, signal, true, { turn, step })
         if (result !== null) logResult(result, 'model switch')
       } catch (error: unknown) {
         signal.throwIfAborted()
@@ -323,7 +329,7 @@ export class BasicCompactionEngine extends CompactionEngine {
     const header = selected === undefined ? previous : { ...previous, config: { ...controls, ...selected } }
     switch (trigger) {
       case 'pressure':
-        return this.compactPressure(agent, header, signal, false)
+        return this.compactPressure(agent, header, signal, false, this.automaticPressureChecks.get(agent))
       case 'context-overflow': {
         this.ctx.get('toolResultPruner')?.pruneSession(agent.session)
         const measurement = this.ctx.tokenMeter.measure(agent.session)
@@ -337,12 +343,13 @@ export class BasicCompactionEngine extends CompactionEngine {
     }
   }
 
-  /** Price the proposed header; switch checks require history below its threshold. */
+  /** Confirm automatic pressure once per step and route; qualified switch checks must shrink below threshold. */
   private async compactPressure(
     agent: Agent,
     header: EpochHeader,
     signal: AbortSignal,
     requireBelowThreshold: boolean,
+    check?: PressureCheck,
   ): Promise<CompactionResult | null> {
     const target = header.config
     const policy = resolveTargetPolicy(this.config, target)
@@ -370,26 +377,28 @@ export class BasicCompactionEngine extends CompactionEngine {
       reservedCompletionTokens(header, info.defaultMaxTokens),
       info.context.compactionThresholdTokens,
     )
-    // A model switch is a deliberate route change, not a noisy estimate: the
-    // first request to the newly selected model must already fit its window.
-    const routed = routedTarget(agent.session)
-    const switching = routed !== undefined
-      && (routed.provider !== target.provider || routed.model !== target.model)
-    const pressureConfirmations = !requireBelowThreshold && this.automaticPressureChecks.has(agent) && !switching
-      ? this.config.pressureConfirmations
-      : 1
+    const pressureConfirmations = check === undefined ? 1 : this.config.pressureConfirmations
     if (measurement.totalTokens < spec.thresholdTokens) {
       if (pressureConfirmations > 1) this.pressureObservations.delete(agent)
       return null
     }
-    if (pressureConfirmations > 1) {
+    if (check !== undefined && pressureConfirmations > 1) {
       const previous = this.pressureObservations.get(agent)
-      const count = previous?.targetKey === targetKey
+      const sameTarget = previous?.provider === target.provider && previous.model === target.model
         && previous.thresholdTokens === spec.thresholdTokens
-        ? previous.count + 1
+      const count = sameTarget
+        ? previous.count + (previous.turn === check.turn && previous.step === check.step ? 0 : 1)
         : 1
       if (count < pressureConfirmations) {
-        this.pressureObservations.set(agent, { targetKey, thresholdTokens: spec.thresholdTokens, count })
+        // Multiple request hooks and retries in one step share one observation.
+        this.pressureObservations.set(agent, {
+          provider: target.provider,
+          model: target.model,
+          thresholdTokens: spec.thresholdTokens,
+          count,
+          turn: check.turn,
+          step: check.step,
+        })
         return null
       }
       this.pressureObservations.delete(agent)

@@ -15,6 +15,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 from starlette.requests import Request
+from starlette.websockets import WebSocket
 
 from open_webui.models import chats as chat_models
 from open_webui.models.agents import AgentRun, AgentSession
@@ -383,6 +384,74 @@ async def test_legacy_migration_moves_filed_chat_files_once(legacy):
     # Idempotent: a second pass (another worker, another listing) does nothing.
     assert await legacy.migrate() == {"migrated": 0, "moved": 0, "skipped": 0, "failed": 0}
     assert legacy.executor.calls.count("files/move") == moves
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("scheme", ["ws", "wss"])
+async def test_background_migration_from_websocket_preserves_authenticated_scope(legacy, monkeypatch, scheme):
+    import asyncio
+
+    app = SimpleNamespace(state=SimpleNamespace())
+    auth = object()
+    state = {"tenant": USER.id}
+    scope = {
+        "type": "websocket", "scheme": scheme, "http_version": "1.1",
+        "path": "/api/remote.mux", "root_path": "", "query_string": b"session=source",
+        "headers": [(b"authorization", b"Bearer fixture-token"), (b"cookie", b"session=fixture"),
+                    (b"x-session-id", b"native-fixture")],
+        "app": app, "state": state, "auth": auth, "user": USER,
+        "server": ("testserver", 443), "client": ("127.0.0.1", 1234), "subprotocols": [],
+    }
+    receive = AsyncMock(side_effect=AssertionError("File migration must not consume the WebSocket"))
+    websocket = WebSocket(scope, receive, AsyncMock())
+    original_scope = dict(scope)
+    executor = legacy.executor
+
+    async def proxy(proxied, user, endpoint):
+        assert proxied.scope["type"] == "http"
+        assert proxied.url.scheme == ("https" if scheme == "wss" else "http")
+        assert proxied.method == ("POST" if endpoint in {"files/move", "files/mkdir"} else "GET")
+        assert proxied.app is app and proxied.scope["state"] is state
+        assert proxied.scope["auth"] is auth and proxied.scope["user"] is USER
+        assert user is USER
+        assert proxied.headers["authorization"] == "Bearer fixture-token"
+        assert proxied.headers["cookie"] == "session=fixture"
+        assert proxied.headers["x-session-id"] == "native-fixture"
+        return await executor(proxied, user, endpoint)
+
+    monkeypatch.setattr(agent_files, "_proxy_json", proxy)
+    monkeypatch.setattr(file_move, "_background", set())
+    monkeypatch.setattr(file_move, "_running", set())
+    monkeypatch.setattr(file_move, "_next_attempt", {})
+    real_schedule(websocket, USER, "work")
+    await asyncio.wait_for(asyncio.gather(*file_move._background), timeout=2)
+
+    assert legacy.state("b")[file_move.MIGRATED_KEY] is True
+    assert executor.calls.count("files/move") == 2
+    assert websocket.scope == original_scope
+    receive.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_internal_http_upload_request_keeps_the_original_stream():
+    receive = AsyncMock(side_effect=[
+        {"type": "http.request", "body": b"first", "more_body": True},
+        {"type": "http.request", "body": b"second", "more_body": False},
+    ])
+    upload = Request({
+        "type": "http", "scheme": "https", "method": "POST", "path": "/files/upload",
+        "server": ("testserver", 443),
+        "query_string": b"old=value", "headers": [(b"content-type", b"multipart/form-data; boundary=fixture")],
+    }, receive)
+
+    proxied = agent_files._request_with(upload, query={"directory": WORK})
+
+    assert proxied.receive is upload.receive
+    assert proxied.method == "POST" and proxied.url.scheme == "https"
+    assert proxied.headers["content-type"] == "multipart/form-data; boundary=fixture"
+    assert proxied.query_params["directory"] == WORK
+    assert await proxied.body() == b"firstsecond"
+    assert receive.await_count == 2
 
 
 @pytest.mark.asyncio

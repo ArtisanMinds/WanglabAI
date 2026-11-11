@@ -36,13 +36,18 @@ export function executionSpec(spec, route) {
 	const argv = [...spec.argv];
 	// DSH's sandbox runner has already built its grants from the native header.
 	// Keep the same grants and move only their workspace path, never command text.
-	if (argv[0]?.split('/').at(-1) === 'landlock-run') {
-		for (let index = 1; index < argv.length && argv[index] !== '--'; index++) {
-			if (argv[index] === '--rw' && index + 1 < argv.length) {
-				argv[index + 1] = executionPath(argv[index + 1], route);
-				index++;
-			}
+	// bwrap binds the workspace as `--bind SRC DEST`; a stale SRC after a folder
+	// move makes bwrap fail before the shell starts ("PTY shell exited during startup").
+	const runner = argv[0]?.split('/').at(-1);
+	const pathOperands = runner === 'landlock-run' ? { '--rw': 1 }
+		: runner === 'bwrap' ? { '--bind': 2, '--ro-bind': 2, '--chdir': 1 } : {};
+	for (let index = 1; index < argv.length && argv[index] !== '--'; index++) {
+		const count = pathOperands[argv[index]];
+		if (count === undefined) continue;
+		for (let operand = 1; operand <= count && index + operand < argv.length; operand++) {
+			argv[index + operand] = executionPath(argv[index + operand], route);
 		}
+		index += count;
 	}
 	return { ...spec, cwd, argv };
 }

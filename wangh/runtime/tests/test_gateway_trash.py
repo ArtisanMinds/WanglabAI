@@ -1,5 +1,6 @@
 import os
 import asyncio
+import errno
 import json
 from io import BytesIO
 from pathlib import Path
@@ -170,7 +171,8 @@ def test_workspace_upload_http_checks_size_and_space_before_commit(workspace, mo
 
 
 @pytest.mark.parametrize("directory", [False, True])
-def test_moving_into_a_metered_folder_checks_quota_before_moving(workspace, monkeypatch, directory):
+@pytest.mark.parametrize("cross_device", [False, True])
+def test_moving_into_a_metered_folder_checks_quota_before_moving(workspace, monkeypatch, directory, cross_device):
     monkeypatch.setenv("AGENT_WORKSPACE_QUOTA_SCOPE", "projects")
     monkeypatch.setenv("AGENT_WORKSPACE_QUOTA_BYTES", "3")
     monkeypatch.delenv("OPEN_TERMINAL_API_KEY", raising=False)
@@ -185,6 +187,14 @@ def test_moving_into_a_metered_folder_checks_quota_before_moving(workspace, monk
     else:
         source.write_bytes(b"new")
     destination = folder / "moved"
+    rename = gateway.os.rename
+
+    def move_between_mounts(src, dst, *args, **kwargs):
+        if cross_device and Path(src) == source and Path(dst) == destination:
+            raise OSError(errno.EXDEV, "Invalid cross-device link")
+        return rename(src, dst, *args, **kwargs)
+
+    monkeypatch.setattr(gateway.os, "rename", move_between_mounts)
 
     async def body():
         return {"source": str(source), "destination": str(destination)}
@@ -197,6 +207,106 @@ def test_moving_into_a_metered_folder_checks_quota_before_moving(workspace, monk
     monkeypatch.setenv("AGENT_WORKSPACE_QUOTA_BYTES", "6")
     asyncio.run(gateway.move_workspace_entry(request))
     assert not source.exists() and destination.exists()
+    assert (destination / "file.txt" if directory else destination).read_bytes() == b"new"
+
+
+@pytest.mark.parametrize("directory", [False, True])
+def test_cross_device_move_preserves_source_when_copy_fails(workspace, monkeypatch, directory):
+    monkeypatch.delenv("OPEN_TERMINAL_API_KEY", raising=False)
+    monkeypatch.setenv("AGENT_WORKSPACE_QUOTA_BYTES", "0")
+    source = workspace / "source"
+    if directory:
+        source.mkdir()
+        original = source / "file.txt"
+    else:
+        original = source
+    original.write_bytes(b"retained original")
+    destination = workspace / "destination"
+    rename = gateway.os.rename
+    copyfile = gateway.shutil.copyfile
+
+    def move_between_mounts(src, dst, *args, **kwargs):
+        if Path(src) == source and Path(dst) == destination:
+            raise OSError(errno.EXDEV, "Invalid cross-device link")
+        return rename(src, dst, *args, **kwargs)
+
+    def fail_copy(_src, dst, **_kwargs):
+        Path(dst).write_bytes(b"partial")
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(gateway.os, "rename", move_between_mounts)
+    monkeypatch.setattr(gateway.shutil, "copyfile", fail_copy)
+
+    async def body():
+        return {"source": str(source), "destination": str(destination)}
+
+    with pytest.raises(OSError):
+        asyncio.run(gateway.move_workspace_entry(SimpleNamespace(headers={}, json=body)))
+    assert original.read_bytes() == b"retained original"
+    assert not destination.exists()
+    assert not list(workspace.glob(".wangh-move-*"))
+
+    monkeypatch.setattr(gateway.shutil, "copyfile", copyfile)
+    asyncio.run(gateway.move_workspace_entry(SimpleNamespace(headers={}, json=body)))
+    assert (destination / "file.txt" if directory else destination).read_bytes() == b"retained original"
+    assert not source.exists()
+    assert not list(workspace.glob(".wangh-move-*"))
+
+
+@pytest.mark.parametrize("directory", [False, True])
+def test_cross_device_move_preserves_source_when_publication_fails(workspace, monkeypatch, directory):
+    source = workspace / "source"
+    if directory:
+        source.mkdir()
+    original = source / "file.txt" if directory else source
+    original.write_bytes(b"retained original")
+    destination = workspace / "destination"
+    rename = gateway.os.rename
+    fail_publication = True
+
+    def move_between_mounts(src, dst, *args, **kwargs):
+        if Path(src) == source:
+            raise OSError(errno.EXDEV, "Invalid cross-device link")
+        if Path(dst) == destination and fail_publication:
+            raise OSError(errno.EIO, "Publication failed")
+        return rename(src, dst, *args, **kwargs)
+
+    monkeypatch.setattr(gateway.os, "rename", move_between_mounts)
+    with pytest.raises(OSError, match="Publication failed"):
+        gateway._move_workspace_path(source, destination)
+    assert original.read_bytes() == b"retained original"
+    assert not destination.exists()
+    assert not list(workspace.glob(".wangh-move-*"))
+
+    fail_publication = False
+    gateway._move_workspace_path(source, destination)
+    assert (destination / "file.txt" if directory else destination).read_bytes() == b"retained original"
+    assert not source.exists()
+
+
+def test_cross_device_move_retains_complete_destination_when_source_removal_fails(workspace, monkeypatch):
+    source = workspace / "source"
+    source.write_bytes(b"complete copy")
+    destination = workspace / "destination"
+    rename = gateway.os.rename
+    unlink = Path.unlink
+
+    def move_between_mounts(src, dst, *args, **kwargs):
+        if Path(src) == source:
+            raise OSError(errno.EXDEV, "Invalid cross-device link")
+        return rename(src, dst, *args, **kwargs)
+
+    def fail_source_removal(path, *args, **kwargs):
+        if path == source:
+            raise OSError(errno.EIO, "Source removal failed")
+        return unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(gateway.os, "rename", move_between_mounts)
+    monkeypatch.setattr(Path, "unlink", fail_source_removal)
+    with pytest.raises(OSError, match="Source removal failed"):
+        gateway._move_workspace_path(source, destination)
+    assert source.read_bytes() == destination.read_bytes() == b"complete copy"
+    assert not list(workspace.glob(".wangh-move-*"))
 
 
 def test_scoped_trash_purge_preserves_other_workspaces(workspace):

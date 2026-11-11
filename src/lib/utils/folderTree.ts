@@ -23,3 +23,18 @@ export function folderTree<T extends FolderNode>(folders: readonly T[], locale?:
 	for (const root of children.get(null) ?? []) visit(root, [], []);
 	return rows;
 }
+
+/**
+ * Sidebar rows, flat and labelled by full path: every top-level folder the user
+ * created, plus nested folders that hold conversations. `keep` names nested
+ * folders that must stay visible anyway (a new folder, the open chat's folder,
+ * the selected folder). Empty nested folders remain reachable from the
+ * conversation's workspace picker, which lists every folder.
+ */
+export function sidebarFolderRows<T extends FolderNode & { chat_count?: number }>(
+	folders: readonly T[], keep: ReadonlySet<string>, locale?: string
+) {
+	return folderTree(folders, locale)
+		.filter(({ folder, depth }) => depth === 0 || (folder.chat_count ?? 0) > 0 || keep.has(folder.id))
+		.map(({ folder, path }) => ({ id: folder.id, label: path.join(' / ') }));
+}

@@ -898,6 +898,7 @@ async def execute_run(
         result = await execution
         current = Agents.get_run(run.id)
         if current and current.status not in {"completed", "failed", "cancelled"}:
+            metadata["agent_finished_at"] = getattr(request.state, "metadata", {}).get("agent_finished_at")
             current = finish_agent_run(metadata, "completed")
         await _cleanup_finished_harness_run(request, current)
         return result if result is not None else {"status": True}

@@ -265,6 +265,9 @@ class AddCreditForm(BaseModel):
     amount: Decimal
     detail: SetCreditFormDetail
     idempotency_key: Optional[str] = None
+    # Seconds since the epoch at which the charged request happened. Settlement
+    # can run later than the request; the usage log shows the request time.
+    occurred_at: Optional[int] = None
 
 
 class SetCreditForm(BaseModel):
@@ -412,6 +415,11 @@ class CreditsTable:
                     credit=balance,
                     detail=form_data.detail.model_dump(),
                     idempotency_key=settlement_key,
+                    **(
+                        {"created_at": form_data.occurred_at}
+                        if form_data.occurred_at and form_data.occurred_at > 0
+                        else {}
+                    ),
                 )
                 db.add(CreditLog(**log.model_dump()))
                 db.commit()

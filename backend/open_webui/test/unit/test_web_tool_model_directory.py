@@ -1,4 +1,4 @@
-"""Tool services stay out of chat selection; model Fetch preferences survive projection."""
+"""Tool services stay out of chat selection; web choices belong to sessions."""
 
 import asyncio
 from types import SimpleNamespace
@@ -9,7 +9,7 @@ from open_webui.models.models import ModelModel
 from open_webui.routers import dsh_web
 from open_webui.utils import models as model_utils
 from open_webui.utils.model_capabilities import (
-    is_web_tool_model, model_web_tool_defaults, with_default_web_fetch,
+    is_web_tool_model, session_web_tool_defaults,
 )
 
 
@@ -32,17 +32,8 @@ def _request(entries, *, models=None):
     )))
 
 
-def test_fetch_defaults_preserve_configured_false_without_mutating_model_metadata():
-    metadata = {'capabilities': {'web_fetch': False, 'web_search': True}}
-    projected = with_default_web_fetch(metadata)
-    projected['capabilities']['web_search'] = False
-    assert metadata['capabilities'] == {'web_fetch': False, 'web_search': True}
-    assert with_default_web_fetch({})['capabilities']['web_fetch'] is True
-    assert model_web_tool_defaults({}) == {'fetch': True}
-    assert model_web_tool_defaults({
-        'meta': {'capabilities': {'web_fetch': True, 'web_search': False}},
-        'info': {'meta': metadata},
-    }) == {'fetch': False, 'search': True}
+def test_new_chat_sessions_default_to_web_tools_without_model_configuration():
+    assert session_web_tool_defaults() == {'fetch': True}
 
 
 @pytest.mark.parametrize('tool', ['deepseek-search', 'deepseek-fetch'])
@@ -78,7 +69,8 @@ def test_composed_chat_directory_filters_service_aliases_and_preserves_fetch_fal
     request = _request([{'id': row.id, 'model': row.meta.model_dump()['catalogModelId']} for row in rows])
     result = asyncio.run(model_utils.get_all_models(request))
     assert [row['id'] for row in result] == ['Chat', 'Chat without Fetch']
-    assert [row['info']['meta']['capabilities']['web_fetch'] for row in result] == [True, False]
+    assert 'web_fetch' not in (result[0]['info']['meta'].get('capabilities') or {})
+    assert result[1]['info']['meta']['capabilities']['web_fetch'] is False
     assert set(request.app.state.MODELS) == {'Chat', 'Chat without Fetch'}
 
 
@@ -91,5 +83,5 @@ def test_dsh_chat_catalog_filters_tool_aliases_even_before_composed_directory_lo
     request = _request([{'id': row.id, 'model': row.meta.model_dump()['catalogModelId']} for row in rows])
     catalog = dsh_web._authorized_model_catalog(request, SimpleNamespace(id='viewer'))
     assert set(catalog) == {'Chat', 'Chat without Fetch'}
-    assert catalog['Chat']['info']['meta']['capabilities']['web_fetch'] is True
+    assert 'web_fetch' not in (catalog['Chat']['info']['meta'].get('capabilities') or {})
     assert catalog['Chat without Fetch']['info']['meta']['capabilities']['web_fetch'] is False

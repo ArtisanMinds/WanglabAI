@@ -5,7 +5,6 @@ import { dshEmbeddedWebFetchDefault } from '@deepseek-ai/dsh-client-connection/e
 import {
   IconChevronDownOutlineRegular, IconGoalOutlineRegular, IconPluginPinwheelOutlineRegular,
   IconSearchOutlineRegular, IconImageOutlineRegular, IconMarketOutlineRegular,
-  IconBrowseOutlineRegular,
   IconUsersOutlineRegular, IconWorkflowOutlineRegular, IconRefreshOutlineRegular, Menu, Tooltip,
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { MenuEntry } from '@deepseek-ai/dsh-client-ui-primitives'
@@ -24,7 +23,7 @@ type ExtensionControlProps = PropsRuntime<'conversation.input.left'> &
   PropsLocale<'conversation'> & InjectFace<ExtensionControlInjected>
 
 /**
- * Independent web and image switches, delegation choices, and Work actions.
+ * Combined web and image switches, delegation choices, and Work actions.
  * @param props - session, actions, and localized labels from the composer slot.
  * @returns the extension menu.
  */
@@ -47,7 +46,7 @@ export function ExtensionControl({
   const [modelFetchDefault, setModelFetchDefault] = useState(() => dshEmbeddedWebFetchDefault(target))
   const [localFetchOverride, setLocalFetchOverride] = useState<boolean | undefined>(undefined)
   const effectiveFetch = localFetchOverride ?? explicitFetch ?? modelFetchDefault
-  const tools = catalog?.map(tool => !tool.required && tool.name === 'web_fetch' && effectiveFetch !== undefined
+  const tools = catalog?.map(tool => !tool.required && (tool.name === 'web_fetch' || tool.name === 'web_search') && effectiveFetch !== undefined
     ? { ...tool, enabled: effectiveFetch } : tool) ?? null
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -91,15 +90,16 @@ export function ExtensionControl({
   }
 
   const searchEnabled = tools?.some(tool => tool.name === 'web_search' && tool.enabled) ?? false
-  const fetchEnabled = tools?.some(tool => tool.name === 'web_fetch' && tool.enabled) ?? false
   const imageEnabled = tools?.some(tool => tool.name === 'generate_image' && tool.enabled) ?? false
   const subagentsEnabled = tools?.some(tool => tool.group === 'subagents' && tool.enabled) ?? false
   const workflowEnabled = tools?.some(tool => tool.group === 'workflow' && tool.enabled) ?? false
-  const toggleTools = async (group: 'search' | 'fetch' | 'image' | 'subagents' | 'workflow'): Promise<void> => {
+  const toggleTools = async (group: 'search' | 'image' | 'subagents' | 'workflow'): Promise<void> => {
     if (mutationBlocked || busy || tools === null) return
     const controller = request.current
-    const toolName = group === 'search' ? 'web_search' : group === 'fetch' ? 'web_fetch' : group === 'image' ? 'generate_image' : undefined
-    const matches = (tool: SessionToolChoice): boolean => toolName === undefined ? tool.group === group : tool.name === toolName
+    const toolName = group === 'search' ? 'web_search' : group === 'image' ? 'generate_image' : undefined
+    const matches = (tool: SessionToolChoice): boolean => group === 'search'
+      ? tool.name === 'web_search' || tool.name === 'web_fetch'
+      : toolName === undefined ? tool.group === group : tool.name === toolName
     if (!tools.some(matches)) return
     const wasEnabled = tools.some(tool => matches(tool) && tool.enabled)
     const previous = tools
@@ -108,12 +108,12 @@ export function ExtensionControl({
       enabled: matches(tool) ? !wasEnabled : tool.enabled,
     }))
     setTools(nextTools)
-    if (group === 'fetch') setLocalFetchOverride(!wasEnabled)
+    if (group === 'search') setLocalFetchOverride(!wasEnabled)
     setBusy(true)
     try {
       const enabledTools = nextTools.filter(tool => tool.enabled)
       const names = enabledTools.map(tool => tool.name)
-      const selected = await (group === 'fetch' ? selectTools(names, undefined, { fetch: !wasEnabled })
+      const selected = await (group === 'search' ? selectTools(names, undefined, { fetch: !wasEnabled })
         : toolName !== undefined ? selectTools(names) : selectTools(names,
         enabledTools.some(tool => tool.group === 'subagents' || tool.group === 'workflow')))
       if (controller?.signal.aborted) return
@@ -123,7 +123,7 @@ export function ExtensionControl({
     } catch (reason) {
       if (!controller?.signal.aborted) {
         setTools(previous)
-        if (group === 'fetch') setLocalFetchOverride(previousFetchOverride)
+        if (group === 'search') setLocalFetchOverride(previousFetchOverride)
         setError(reason instanceof Error ? reason.message : String(reason))
       }
     } finally {
@@ -137,8 +137,7 @@ export function ExtensionControl({
     if (tools === null) return error ?? t('capabilities.loading')
     return available ? description : t('capabilities.unavailable')
   }
-  const hasSearch = tools?.some(tool => tool.name === 'web_search') ?? false
-  const hasFetch = tools?.some(tool => tool.name === 'web_fetch') ?? false
+  const hasSearch = tools?.some(tool => tool.name === 'web_search' || tool.name === 'web_fetch') ?? false
   const hasImage = tools?.some(tool => tool.name === 'generate_image') ?? false
   const hasSubagents = tools?.some(tool => tool.group === 'subagents') ?? false
   const hasWorkflow = tools?.some(tool => tool.group === 'workflow') ?? false
@@ -147,8 +146,6 @@ export function ExtensionControl({
   const entries: MenuEntry[] = [
     ...(chat ? [{ id: 'search', toggle: true, label: t('capabilities.group.search'), icon: <IconSearchOutlineRegular size={14} />,
       hint: hint(t('capabilities.group.search.hint'), hasSearch), disabled: disabled || !hasSearch }] : []),
-    ...(chat ? [{ id: 'fetch', toggle: true, label: t('capabilities.group.fetch'), icon: <IconBrowseOutlineRegular size={14} />,
-      hint: hint(t('capabilities.group.fetch.hint'), hasFetch), disabled: disabled || !hasFetch }] : []),
     ...(preset !== undefined ? [{ id: 'image', toggle: true, label: t('capabilities.group.image'), icon: <IconImageOutlineRegular size={14} />,
       hint: hint(t('capabilities.group.image.hint'), hasImage), disabled: disabled || !hasImage }] : []),
     ...(preset !== undefined && !chat ? [{ id: 'subagents', toggle: true, label: t('capabilities.group.agents'),
@@ -166,10 +163,10 @@ export function ExtensionControl({
   return (
     <div className={css.controls}>
       {entries.length > 0 && <Menu open={open} onClose={() => { setOpen(false) }} items={entries}
-        selectedIds={[...(searchEnabled && chat ? ['search'] : []), ...(fetchEnabled ? ['fetch'] : []), ...(imageEnabled ? ['image'] : []), ...(subagentsEnabled ? ['subagents'] : []), ...(workflowEnabled ? ['workflow'] : [])]}
+        selectedIds={[...(searchEnabled && chat ? ['search'] : []), ...(imageEnabled ? ['image'] : []), ...(subagentsEnabled ? ['subagents'] : []), ...(workflowEnabled ? ['workflow'] : [])]}
         onSelect={(id) => {
           if (id === 'retry') loadTools()
-          if (id === 'search' || id === 'fetch' || id === 'image' || id === 'subagents' || id === 'workflow') void toggleTools(id)
+          if (id === 'search' || id === 'image' || id === 'subagents' || id === 'workflow') void toggleTools(id)
           if (id === 'market') { setOpen(false); openMarket?.() }
           if (id === 'goal') {
             if (insertGoal()) setOpen(false)

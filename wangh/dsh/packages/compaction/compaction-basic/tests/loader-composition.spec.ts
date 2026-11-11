@@ -61,13 +61,13 @@ async function loadYaml(lines: readonly string[]): Promise<Context> {
 }
 
 describe('real Loader composition', () => {
-  it('automatically summarizes restored native history using current routing and reported pressure', async () => {
+  it.each([1, 3])('summarizes restored native history after %s routed pressure confirmations', async (confirmations) => {
     const loaded = await loadYaml([
       "- name: '@deepseek-ai/dsh-llm'", "- name: '@deepseek-ai/dsh-session'",
       "- name: '@deepseek-ai/dsh-session-projection'", "- name: '@deepseek-ai/dsh-token-meter'",
       "- name: '@deepseek-ai/dsh-compaction-basic'", '  config:',
       '    headroomTokens: 16384', '    maxTokens: 16384', '    retainTokens: 20000',
-      '    pressureConfirmations: 1',
+      `    pressureConfirmations: ${confirmations}`,
     ])
     const calls: GenerateOptions[] = []
     class SummaryProvider extends LlmAdapter {
@@ -108,9 +108,12 @@ describe('real Loader composition', () => {
     const owner = modelAgent(session, options, loaded)
     installModelSelectionOverride(loaded, () => ({ provider: 'current-run', model: 'text-model' }))
     expect(loaded.tokenMeter.measure(session)).toMatchObject({ baseline: { kind: 'usage' }, totalTokens: 228001 })
-    await agentEvents(loaded, owner).waterfall('agent/pre-step', {
-      turn: 2, step: 1, messages: [], signal: new AbortController().signal, modelSelection: options,
-    }, () => Promise.resolve({ kind: 'enter' as const, messages: [] }))
+    for (let step = 1; step <= confirmations; step += 1) {
+      await agentEvents(loaded, owner).waterfall('agent/pre-step', {
+        turn: 2, step, messages: [], signal: new AbortController().signal, modelSelection: options,
+      }, () => Promise.resolve({ kind: 'enter' as const, messages: [] }))
+      expect(calls).toHaveLength(step < confirmations ? 0 : 1)
+    }
     expect(calls).toHaveLength(1)
     expect(calls[0]).toMatchObject({ provider: 'current-run', model: 'text-model', purpose: 'compaction', maxTokens: 16384 })
     expect(session.snapshotEvents().findLast(event => event.type === 'compaction/end')?.data).not.toHaveProperty('error')

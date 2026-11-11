@@ -20,7 +20,7 @@ for (const location of [path.join(repo, 'package.json'), '/tmp/wanglab020-browse
 }
 assert(chromium, 'Reuse the existing Playwright installation; this check does not install a browser');
 const mocks = {
- '$lib/stores': `import {writable} from 'svelte/store'; export const settings=writable({}),theme=writable('light'),showSkillMarket=writable(false),showSettings=writable(false),folders=writable([]),user=writable({id:'test-user'}),chatId=writable(''),chats=writable([]),config=writable({default_models:'test-model'}),models=writable([{id:'test-model',info:{id:'test-model'},urlIdx:0}]),modelCatalogStatus=writable('ready'),showSidebar=writable(false),WEBUI_NAME=writable('Test'),banners=writable([]),socket=writable(null),showControls=writable(false),currentChatPage=writable(1),mobile=writable(false),chatTitle=writable(''),chatTitleUpdates=writable({}),chatUpdatedAtUpdates=writable({}),activeChatIds=writable(new Set()),tags=writable([]),showArtifacts=writable(false),selectedFolder=writable(null),pendingSkillDraft=writable(null),pinnedChats=writable([]),showSearch=writable(false),showArchivedChats=writable(false),scrollPaginationEnabled=writable(false),isApp=writable(false),sidebarWidth=writable(260); export const refreshFolderChatLists=async()=>{},registerFolderRefreshHandler=()=>()=>{};`,
+ '$lib/stores': `import {writable} from 'svelte/store'; export const settings=writable({}),theme=writable('light'),showSkillMarket=writable(false),showSettings=writable(false),folders=writable([]),user=writable({id:'test-user'}),chatId=writable(''),chats=writable([]),config=writable({default_models:'test-model'}),models=writable([{id:'test-model',info:{id:'test-model'},urlIdx:0}]),modelCatalogStatus=writable('ready'),showSidebar=writable(false),WEBUI_NAME=writable('Test'),banners=writable([]),socket=writable(null),showControls=writable(false),currentChatPage=writable(1),mobile=writable(false),chatTitle=writable(''),chatTitleUpdates=writable({}),chatAttention=writable({}),chatUpdatedAtUpdates=writable({}),activeChatIds=writable(new Set()),tags=writable([]),showArtifacts=writable(false),selectedFolder=writable(null),pendingSkillDraft=writable(null),pinnedChats=writable([]),showSearch=writable(false),showArchivedChats=writable(false),scrollPaginationEnabled=writable(false),isApp=writable(false),sidebarWidth=writable(260); export const refreshFolderChatLists=async()=>{},registerFolderRefreshHandler=()=>()=>{};`,
  '$lib/constants': `export const WEBUI_API_BASE_URL='/api/v1', WEBUI_BASE_URL='', WEBUI_BUILD_HASH='test', PASTED_TEXT_CHARACTER_LIMIT=512;`,
  '$lib/utils/uiSettings': 'export const saveUISettings=async()=>true;',
  '$lib/utils/dshOfficePreviewBridge': 'export const createDshOfficePreviewBridge=()=>({clear(){},handle(){},readDocx(){},readPptx(){}});',
@@ -394,15 +394,25 @@ try {
   const saved=id=>({id,title:'History',chat:{models:['test-model']},workspace:{chatId:id,sessionId:`native-${id}`,root:'/execution-original',projectId:null,folderId:null,locked:true,chatPath:`/c/${id}`,folders:[]}});
   window.openNativeChatFixture=(_token,id)=>new Promise(resolve=>{window.resolveHistoryOpen=()=>resolve(saved(id));});
   window.chatComponent=new Chat({target:document.body,props:{chatIdProp:'slow-history'},context:new Map([['i18n',writable({t:x=>x,language:'en'})]])});await settle();
+  const frame=document.querySelector('iframe'),source=frame?.getAttribute('src');
+  const startedBeforeOpen=Boolean(frame)&&source.includes('slow-history');
   const move=async folderId=>{const chat={...saved('slow-history'),folder_id:folderId,workspace:{...saved('slow-history').workspace,folderId}};
    window.dispatchEvent(new CustomEvent('wangh:chat-folder-moved',{detail:{chat}}));await settle();};
   await move('folder-a');await move('folder-b');window.resolveHistoryOpen();await settle();
-  const latestWins=get(stores.selectedFolder)?.id==='folder-b'&&get(stores.chatId)==='slow-history'&&document.querySelector('iframe').getAttribute('src').includes('folderId=folder-b');
+  if(frame.contentDocument?.readyState!=='complete')await new Promise(resolve=>frame.addEventListener('load',resolve,{once:true}));
+  frame.contentWindow.__WANGH_WORKSPACE__=saved('slow-history').workspace;
+  const sent=[];frame.contentWindow.postMessage=message=>sent.push(message);
+  const post=(type,extra={})=>window.dispatchEvent(new MessageEvent('message',{origin:window.origin,source:frame.contentWindow,data:{type,sessionId:'native-slow-history',...extra}}));
+  post('wangh:dsh:runtime-state',{ready:true});post('wangh:dsh:ready',{workspaceRoot:'/execution-original'});await settle();
+  const requests=sent.filter(message=>message.type==='wangh:dsh:chat-rebind');
+  const latestWins=get(stores.selectedFolder)?.id==='folder-b'&&get(stores.chatId)==='slow-history'&&requests.length===1&&requests[0].workspace.folderId==='folder-b';
+  const retainedColdFrame=frame===document.querySelector('iframe')&&source===frame.getAttribute('src');
+  post('wangh:dsh:chat-rebound',{requestId:requests[0]?.requestId,workspaceRoot:'/execution-original'});await settle();
   window.openNativeChatFixture=async(_token,id)=>saved(id);
   window.chatComponent.$set({chatIdProp:'next-history'});await settle();await move('folder-c');
   const navigationRetiresMove=get(stores.chatId)==='next-history'&&get(stores.selectedFolder)===null;
   window.chatComponent.$destroy();delete window.chatComponent;delete window.openNativeChatFixture;
-  return {latestWins,navigationRetiresMove};
+  return {startedBeforeOpen,latestWins,retainedColdFrame,navigationRetiresMove};
  });
  for(const [scenario,passed] of Object.entries(openingMove))assert.equal(passed,true,`opening history move: ${scenario}`);
  assert.deepEqual(errors,[]);
@@ -431,6 +441,10 @@ try {
   window.chatListFixture=()=>new Promise(resolve=>{window.resolveNormalList=()=>resolve([normal]);});
   window.pinnedListFixture=()=>new Promise(resolve=>{window.resolvePinnedList=()=>resolve([pinned]);});
   stores.showSidebar.set(false);await settle();stores.showSidebar.set(true);await settle();
+  const freshReopenNoReload=window.chatListRequests===initialChats;
+  stores.showSidebar.set(false);await settle();
+  const now=Date.now;
+  try{Date.now=()=>now()+60_001;stores.showSidebar.set(true);await settle();}finally{Date.now=now;}
   const beforeMoves=window.chatListRequests;
   move(chat,null);move(pinned,'folder-b');await settle();
   window.resolveNormalList();window.resolvePinnedList();await settle();
@@ -439,7 +453,7 @@ try {
   const noExtraLists=window.chatListRequests===beforeMoves&&window.folderListRequests===initialFolders;
   component.$destroy();stores.showSidebar.set(false);localStorage.sidebar='false';
   delete window.chatListFixture;delete window.pinnedListFixture;delete window.folderListFixture;
-  return {latestFolderOnly,cachedNoReload,movedOutSurvivesOldList,unpinnedSurvivesOldList,noExtraLists};
+  return {latestFolderOnly,cachedNoReload,freshReopenNoReload,movedOutSurvivesOldList,unpinnedSurvivesOldList,noExtraLists};
  });
  for(const [scenario,passed] of Object.entries(sidebarMove))assert.equal(passed,true,`sidebar move lifecycle: ${scenario}`);
  assert.deepEqual(errors,[]);
@@ -490,4 +504,55 @@ try {
  for (const [scenario,passed] of Object.entries(inspection)) assert.equal(passed,true,`inspection: ${scenario}`);
  assert.deepEqual(errors,[]);
  console.log('PASS: search inspection cold/failure replacement, stale messages, locale reuse, ready + rebind handshake');
+
+ await page.evaluate(async()=>{
+  const {Surface,tick,writable}=window.testSurface;
+  window.coldDraftBinding={chatId:'draft-restart',sessionId:'native-injected',root:'/owned-workspace',projectId:null,folderId:null,locked:false,chatPath:'/',folders:[]};
+  window.coldDraftRequests=[];window.coldDraftContextReady=false;window.coldDraftOriginalFetch=window.fetch;
+  window.fetch=async(url,options)=>{
+   if(!String(url).includes('/_wangh/workspace'))return window.coldDraftOriginalFetch(url,options);
+   window.coldDraftRequests.push(String(url));window.coldDraftContextReady=true;
+   return {ok:true,status:200,json:async()=>window.coldDraftBinding};
+  };
+  window.coldDraftComponent=new Surface({target:document.body,props:{chatId:'draft-restart',modelId:'test-model',locale:'en'},context:new Map([['i18n',writable({t:x=>x,language:'en'})]])});
+  await tick();window.coldDraftFrame=document.querySelector('iframe');
+ });
+ await page.waitForFunction(()=>window.coldDraftFrame.contentDocument?.readyState==='complete');
+ const coldDraft=await page.evaluate(async()=>{
+  const {tick}=window.testSurface;
+  const component=window.coldDraftComponent,frame=window.coldDraftFrame;
+  const binding=window.coldDraftBinding,requests=window.coldDraftRequests;
+  frame.contentWindow.__WANGH_WORKSPACE__=binding;
+  frame.contentDocument.body.innerHTML='<textarea id="restart-draft">Unsent draft survives</textarea>';
+  const files=frame.contentWindow.unsentFiles=[new File(['keep'],'unsent.txt')];
+  const source=frame.getAttribute('src'),sent=[];
+  const post=(type,extra={})=>window.dispatchEvent(new MessageEvent('message',{origin:window.origin,source:frame.contentWindow,data:{type,sessionId:binding.sessionId,...extra}}));
+  const settle=async()=>{for(let i=0;i<15;i++){await Promise.resolve();await tick();}};
+  frame.contentWindow.postMessage=message=>{
+   if(message.type!=='wangh:dsh:chat-rebind')return;
+   sent.push(message);
+   queueMicrotask(()=>post('wangh:dsh:chat-rebound',{requestId:message.requestId,workspaceRoot:binding.root,...(window.coldDraftContextReady?{}:{error:'Synthetic missing ephemeral context'})}));
+  };
+  const normalWorkspaceGets=requests.length;
+  post('wangh:dsh:runtime-state',{ready:false,error:'Synthetic first initialization failure',agentPreset:'preset-default'});
+  await settle();
+  window.dispatchEvent(new Event('wangh:connection-restored'));
+  await settle();
+  const recoveryUrl=requests[0]===undefined?null:new URL(requests[0],window.origin);
+  const result={normalWorkspaceGets,recoveryWorkspaceGets:requests.length,rebinds:sent.length,
+   sessionUnchanged:sent[0]?.sessionId===binding.sessionId,rootUnchanged:sent[0]?.workspaceRoot===binding.root,
+   recoverySession:recoveryUrl?.searchParams.get('recoverSessionId')??null,recoveryRoot:recoveryUrl?.searchParams.get('recoverWorkspaceRoot')??null,
+   recoveryPreset:recoveryUrl?.searchParams.get('recoverAgentPreset')??null,
+   ready:document.querySelector('[data-dsh-surface]').getAttribute('aria-busy')==='false'&&!document.querySelector('.surface-error'),
+   failed:!!document.querySelector('.surface-error'),resident:frame===document.querySelector('iframe')&&source===frame.getAttribute('src'),
+   unsentText:frame.contentDocument.querySelector('#restart-draft').value==='Unsent draft survives',unsentFiles:frame.contentWindow.unsentFiles===files};
+  window.fetch=window.coldDraftOriginalFetch;component.$destroy();
+  for(const key of ['coldDraftBinding','coldDraftRequests','coldDraftContextReady','coldDraftOriginalFetch','coldDraftComponent','coldDraftFrame'])delete window[key];
+  return result;
+ });
+ console.log('COLD_DRAFT_RECEIPT '+JSON.stringify(coldDraft));
+ assert.deepEqual(coldDraft,{normalWorkspaceGets:0,recoveryWorkspaceGets:1,rebinds:1,sessionUnchanged:true,rootUnchanged:true,
+  recoverySession:'native-injected',recoveryRoot:'/owned-workspace',recoveryPreset:'preset-default',ready:true,failed:false,resident:true,unsentText:true,unsentFiles:true});
+ assert.deepEqual(errors,[]);
+ console.log('PASS: initial draft failure reconstructs HTTP context once before the resident rebind and preserves its original session, root, input, and files');
 } finally {await browser.close()}

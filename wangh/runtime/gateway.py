@@ -5,6 +5,7 @@ import errno
 import hashlib
 import hmac
 import json
+import logging
 import os
 import re
 import shutil
@@ -41,6 +42,8 @@ from fastapi import (
 )
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from starlette.background import BackgroundTask
+
+logger = logging.getLogger(__name__)
 from starlette.datastructures import UploadFile as StarletteUploadFile
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.formparsers import MultiPartException
@@ -953,6 +956,14 @@ def _executor_info(path: Path, *, follow: bool = True) -> dict[str, object] | No
     }
 
 
+def _not_text_message(path: Path) -> str:
+    """Tell the model the file is binary and how to read it instead."""
+    return (
+        f'file is not UTF-8 text: "{path}". For PDF, Office or image files, use the '
+        "matching document skill or a terminal command instead of read"
+    )
+
+
 def _executor_read_text(path: Path) -> str:
     try:
         content = path.read_bytes()
@@ -961,11 +972,11 @@ def _executor_read_text(path: Path) -> str:
     except PermissionError as exc:
         _executor_fs_error("FS_PERMISSION_DENIED", str(exc), 403)
     if b"\x00" in content:
-        _executor_fs_error("FS_NOT_TEXT", f'file is not UTF-8 text: "{path}"', 415)
+        _executor_fs_error("FS_NOT_TEXT", _not_text_message(path), 415)
     try:
         return content.decode("utf-8")
     except UnicodeDecodeError:
-        _executor_fs_error("FS_NOT_TEXT", f'file is not UTF-8 text: "{path}"', 415)
+        _executor_fs_error("FS_NOT_TEXT", _not_text_message(path), 415)
 
 
 def _executor_open_text_stream(claims: dict[str, object], target: object) -> tuple[BinaryIO, os.stat_result]:
@@ -3161,9 +3172,11 @@ async def _store_upload(
                 status_code=status.HTTP_413_CONTENT_TOO_LARGE,
                 detail="Harness workspace quota exceeded",
             ) from exc
+        # The OS message names container paths; keep it in the server log.
+        logger.warning("Workspace upload failed: %s", exc)
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail=str(exc),
+            detail="The file could not be saved",
         ) from exc
     finally:
         if handle is not None:
@@ -3258,6 +3271,28 @@ async def trash_workspace_entry(request: Request) -> dict[str, object]:
         return await asyncio.to_thread(_trash_workspace_entry, body["path"], trash_id, body.get("workspace_root"))
 
 
+def _move_workspace_path(source: Path, destination: Path) -> None:
+    """Publish a complete cross-device copy before removing its source."""
+    try:
+        source.rename(destination)
+        return
+    except OSError as error:
+        if error.errno != errno.EXDEV:
+            raise
+    with tempfile.TemporaryDirectory(prefix=".wangh-move-", dir=destination.parent) as staging:
+        copied = Path(staging) / "entry"
+        directory = source.is_dir() and not source.is_symlink()
+        if directory:
+            shutil.copytree(source, copied, symlinks=True)
+        else:
+            shutil.copy2(source, copied, follow_symlinks=False)
+        copied.rename(destination)
+        if directory:
+            shutil.rmtree(source)
+        else:
+            source.unlink()
+
+
 @app.post("/files/move")
 async def move_workspace_entry(request: Request) -> dict[str, str]:
     """Move an entry with the same conflict semantics as OpenTerminal."""
@@ -3283,7 +3318,7 @@ async def move_workspace_entry(request: Request) -> dict[str, str]:
             size = _directory_sizes([source])[source][0] if source.is_dir() else source.stat().st_size
             if _quota_used_bytes() + size > quota:
                 raise HTTPException(status_code=413, detail="Harness workspace quota exceeded")
-        source.rename(destination)
+        _move_workspace_path(source, destination)
         return {"source": str(source), "destination": str(destination)}
 
     async with _workspace_upload_lock, _workspace_trash_lock:

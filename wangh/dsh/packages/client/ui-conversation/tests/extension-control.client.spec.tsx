@@ -137,77 +137,43 @@ describe('image generation extension', () => {
   })
 })
 
-describe('independent Fetch extension', () => {
-  it('shows loaded model defaults before the first binding and follows model metadata changes without requests', async () => {
-    vi.stubGlobal('__DSH_EMBEDDED__', true)
-    vi.stubGlobal('__DSH_SESSION_ID__', sessionId)
-    vi.stubGlobal('__DSH_MODEL_IDENTITY__', { webToolDefaults: { fetch: false } })
-    const fixture = mount('minimal')
+describe('combined Search extension', () => {
+  it.each(['en', 'zh'] as const)('controls both web tools with one switch in %s and preserves the saved choice', async locale => {
+    const fixture = mount('minimal', locale)
     await fixture.open()
-    const item = screen.getByRole('menuitemcheckbox', { name: 'Fetch' })
-    expect(item.getAttribute('aria-checked')).toBe('false')
-    vi.stubGlobal('__DSH_MODEL_IDENTITY__', { webToolDefaults: { fetch: true } })
-    fireEvent(window, new Event('wangh:model-metadata'))
-    expect(item.getAttribute('aria-checked')).toBe('true')
-    vi.stubGlobal('__DSH_MODEL_IDENTITY__', { webToolDefaults: { fetch: false } })
-    fireEvent(window, new Event('wangh:model-metadata'))
-    expect(item.getAttribute('aria-checked')).toBe('false')
-    expect(fixture.listTools).toHaveBeenCalledOnce()
-    expect(fixture.selectTools).not.toHaveBeenCalled()
-  })
-
-  it('retains an explicit Fetch off choice while loaded model defaults change', async () => {
-    vi.stubGlobal('__DSH_EMBEDDED__', true)
-    vi.stubGlobal('__DSH_SESSION_ID__', sessionId)
-    vi.stubGlobal('__DSH_MODEL_IDENTITY__', { webToolDefaults: { fetch: true } })
-    const fixture = mount('minimal')
-    await fixture.open()
-    const item = screen.getByRole('menuitemcheckbox', { name: 'Fetch' })
-    fireEvent.click(item)
-    await waitFor(() => { expect(item.getAttribute('aria-disabled')).toBe('false') })
-    expect(fixture.selectTools).toHaveBeenCalledWith(['read', 'web_search'], undefined, { fetch: false })
-    for (const fetch of [false, true]) {
-      vi.stubGlobal('__DSH_MODEL_IDENTITY__', { webToolDefaults: { fetch } })
-      fireEvent(window, new Event('wangh:model-metadata'))
-      expect(item.getAttribute('aria-checked')).toBe('false')
-    }
-    expect(fixture.listTools).toHaveBeenCalledOnce()
-    expect(fixture.selectTools).toHaveBeenCalledOnce()
-  })
-
-  it('toggles Fetch in Chat without changing Search and restores the saved off choice', async () => {
-    const fixture = mount('minimal')
-    await fixture.open()
-    const item = screen.getByRole('menuitemcheckbox', { name: 'Fetch' })
+    const label = locale === 'en' ? 'Search' : '搜索'
+    const item = screen.getByRole('menuitemcheckbox', { name: label })
+    expect(screen.queryByRole('menuitemcheckbox', { name: locale === 'en' ? 'Fetch' : '抓取' })).toBeNull()
     expect(item.getAttribute('aria-checked')).toBe('true')
     fireEvent.click(item)
-    const expected = ['read', 'web_search']
-    await waitFor(() => { expect(fixture.selectTools).toHaveBeenCalledWith(expected, undefined, { fetch: false }) })
+    await waitFor(() => { expect(fixture.selectTools).toHaveBeenCalledWith(['read'], undefined, { fetch: false }) })
     await waitFor(() => { expect(item.getAttribute('aria-disabled')).toBe('false') })
     expect(item.getAttribute('aria-checked')).toBe('false')
     fixture.view.unmount()
     render(<ExtensionControl {...fixture.props} />)
     await fixture.open()
-    expect(screen.getByRole('menuitemcheckbox', { name: 'Fetch' }).getAttribute('aria-checked')).toBe('false')
+    const restored = screen.getByRole('menuitemcheckbox', { name: label })
+    expect(restored.getAttribute('aria-checked')).toBe('false')
+    fireEvent.click(restored)
+    await waitFor(() => { expect(fixture.selectTools).toHaveBeenLastCalledWith(['read', 'web_search', 'web_fetch'], undefined, { fetch: true }) })
   })
 
-  it.each(['en', 'zh'] as const)('omits the Fetch switch from Work in %s while preserving the required tool', async (locale) => {
-    vi.stubGlobal('__DSH_EMBEDDED__', true)
-    vi.stubGlobal('__DSH_SESSION_ID__', sessionId)
-    vi.stubGlobal('__DSH_MODEL_IDENTITY__', { webToolDefaults: { fetch: false } })
-    const fixture = mount('standard', locale)
-    const image = await fixture.open()
-    expect(screen.queryByRole('menuitemcheckbox', { name: locale === 'en' ? 'Fetch' : '抓取' })).toBeNull()
-    fireEvent.click(image)
-    await waitFor(() => { expect(fixture.selectTools).toHaveBeenCalledWith(['read', 'web_search', 'web_fetch', 'generate_image', 'subagent']) })
-  })
-
-  it('keeps Fetch enabled when Search is switched off', async () => {
-    const fixture = mount('minimal', 'zh')
+  it('restores both tools after a rejected switch without losing unrelated choices', async () => {
+    const fixture = mount('minimal', 'en', true)
     await fixture.open()
-    fireEvent.click(screen.getByRole('menuitemcheckbox', { name: '搜索' }))
-    await waitFor(() => { expect(fixture.selectTools).toHaveBeenCalledWith(['read', 'web_fetch']) })
-    expect(screen.getByRole('menuitemcheckbox', { name: '抓取' }).getAttribute('aria-checked')).toBe('true')
+    fixture.selectTools.mockRejectedValueOnce(new Error('Save failed'))
+    fireEvent.click(screen.getByRole('menuitemcheckbox', { name: 'Search' }))
+    await screen.findByRole('menuitem', { name: 'Save failed' })
+    expect(screen.getByRole('menuitemcheckbox', { name: 'Search' }).getAttribute('aria-checked')).toBe('true')
+    expect(screen.getByRole('menuitemcheckbox', { name: 'Image generation' }).getAttribute('aria-checked')).toBe('true')
+  })
+
+  it('omits web switches in Work and retains both required tools', async () => {
+    const fixture = mount('standard')
+    fireEvent.click(await fixture.open())
+    expect(screen.queryByRole('menuitemcheckbox', { name: 'Search' })).toBeNull()
+    expect(screen.queryByRole('menuitemcheckbox', { name: 'Fetch' })).toBeNull()
+    await waitFor(() => { expect(fixture.selectTools).toHaveBeenCalledWith(['read', 'web_search', 'web_fetch', 'generate_image', 'subagent']) })
   })
 })
 

@@ -2,37 +2,35 @@
 	import { createEventDispatcher } from 'svelte';
 	const dispatch = createEventDispatcher();
 
+	import { getContext } from 'svelte';
 	import RecursiveFolder from './RecursiveFolder.svelte';
 	import type { ChatLocation } from '$lib/apis/chats';
+	import { sidebarFolderRows, type FolderNode } from '$lib/utils/folderTree';
+	import { selectedFolder } from '$lib/stores';
+
+	const i18n = getContext('i18n');
 
 	export let folderRegistry = {};
 
-	export let folders = {};
+	export let folders: Record<string, FolderNode & { chat_count?: number; new?: boolean }> = {};
 	export let shiftKey = false;
 	export let locatedChat: ChatLocation | null = null;
 
 	export let onDelete = (folderId) => {};
 
-	let folderList = [];
-	// Each project folder owns its conversations and workspace binding.
-	$: folderList = Object.keys(folders).filter((id) => !folders[folders[id].parent_id]).sort((a, b) =>
-		(folders[a].meta?.workspace_label ?? folders[a].name).localeCompare(
-			folders[b].meta?.workspace_label ?? folders[b].name,
-			undefined,
-			{
-				numeric: true,
-				sensitivity: 'base'
-			}
-		)
-	);
+	$: folderList = sidebarFolderRows(Object.values(folders), new Set([
+		...Object.values(folders).filter((folder) => folder.new).map((folder) => folder.id),
+		locatedChat?.folder_id, $selectedFolder?.id
+	].filter(Boolean)), $i18n.language);
 </script>
 
-{#each folderList as folderId (folderId)}
+{#each folderList as { id: folderId, label } (folderId)}
 	<RecursiveFolder
 		className=""
 		bind:folderRegistry
 		{folders}
 		{folderId}
+		{label}
 		{shiftKey}
 		{locatedChat}
 		{onDelete}

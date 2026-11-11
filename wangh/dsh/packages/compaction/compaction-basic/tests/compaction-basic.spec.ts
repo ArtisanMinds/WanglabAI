@@ -1791,7 +1791,7 @@ describe('model-switch pressure', () => {
     ctx.llm.registerAdapter(['small'], new ContextAdapter(1_000))
     ctx.llm.registerAdapter([MODEL], adapter)
     const compact = new BasicCompactionEngine(ctx, {
-      headroomTokens: 0, maxTokens: 32, thresholdRatio: 0.5, retainTokens: 100, ...config,
+      headroomTokens: 0, maxTokens: 32, thresholdRatio: 0.5, retainTokens: 100, pressureConfirmations: 1, ...config,
     })
     return { ctx, adapter, compact }
   }
@@ -2089,7 +2089,7 @@ describe('automatic listener and loader composition', () => {
     expect(compact.calls).toHaveLength(1)
   })
 
-  it('compacts on the first pre-step after a model switch instead of waiting for confirmations', async () => {
+  it('confirms switched-model pressure once per step across pre-step and request hooks', async () => {
     const ctx = createContext()
     const compact = new TestCompactionEngine(ctx, {
       headroomTokens: 0,
@@ -2102,15 +2102,76 @@ describe('automatic listener and loader composition', () => {
       header: { config: { provider: 'previous-provider', model: 'previous-model' } },
       reason: 'change',
     })
-    const owner = { ...agent(pressured, MODEL, ctx), ctx } as Agent
+    const owner = agent(pressured, MODEL, ctx)
+    const selected = { provider: MODEL, model: MODEL }
     const dispose = installModelSelectionOverride(ctx, () => ({ provider: MODEL, model: MODEL }))
     try {
-      await preStep(ctx, owner, SIGNAL, 1, 1)
+      for (const step of [1, 2]) {
+        await preStep(ctx, owner, SIGNAL, 1, step)
+        for (let retry = 0; retry < 2; retry += 1) {
+          await expect(agentEvents(ctx, owner).waterfall(
+            'agent/request', { turn: 1, step, signal: SIGNAL }, () => Promise.resolve(selected),
+          )).resolves.toEqual(selected)
+        }
+        expect(compact.calls).toHaveLength(0)
+      }
+      await preStep(ctx, owner, SIGNAL, 1, 3)
       expect(pressured.snapshotEvents().some(event => event.type === 'compaction/summary')).toBe(true)
       expect(compact.calls).toHaveLength(1)
     } finally {
       dispose()
     }
+  })
+
+  it('starts new confirmations when the selected provider changes at the same pressure threshold', async () => {
+    const ctx = createContext()
+    ctx.llm.registerAdapter(['replacement'], new ContextAdapter(1_000))
+    const compact = new TestCompactionEngine(ctx, {
+      headroomTokens: 0, maxTokens: 32, thresholdRatio: 0.5, retainTokens: 180,
+    })
+    const pressured = conversation(4)
+    const owner = agent(pressured, MODEL, ctx)
+    let selected = { provider: MODEL, model: MODEL }
+    const dispose = installModelSelectionOverride(ctx, () => selected)
+    try {
+      await preStep(ctx, owner, SIGNAL, 1, 1)
+      await preStep(ctx, owner, SIGNAL, 1, 2)
+      selected = { provider: 'replacement', model: MODEL }
+      await preStep(ctx, owner, SIGNAL, 1, 3)
+      await preStep(ctx, owner, SIGNAL, 1, 4)
+      expect(compact.calls).toHaveLength(0)
+      await preStep(ctx, owner, SIGNAL, 1, 5)
+      expect(compact.calls).toHaveLength(1)
+    } finally {
+      dispose()
+    }
+  })
+
+  it('resets a one-response usage spike after the next successful response reports normal usage', async () => {
+    const ctx = createContext()
+    const compact = new TestCompactionEngine(ctx, {
+      headroomTokens: 0, maxTokens: 32, thresholdRatio: 0.5, retainTokens: 180,
+    })
+    const session = conversation(2, 'short history')
+    const owner = agent(session, MODEL)
+    const appendResponse = (step: number, inputTokens: number): void => {
+      session.append('step/start', { turn: 3, step })
+      session.append('assistant/message', {
+        turn: 3, step, stream: [], usage: { inputTokens, outputTokens: 1 },
+        message: createMessage({ role: 'assistant', content: [{ type: 'text', text: 'response' }],
+          source: { kind: 'model', provider: MODEL, model: MODEL } }),
+      }, { surfaceOp: 'append' })
+      session.append('step/end', { turn: 3, step })
+    }
+    appendResponse(1, 2_000)
+    await preStep(ctx, owner, SIGNAL, 3, 2)
+    appendResponse(2, 100)
+    await preStep(ctx, owner, SIGNAL, 3, 3)
+    appendResponse(3, 2_000)
+    await preStep(ctx, owner, SIGNAL, 3, 4)
+    await preStep(ctx, owner, SIGNAL, 3, 5)
+    expect(compact.calls).toHaveLength(0)
+    expect(session.snapshotEvents().some(event => event.type === 'compaction/start')).toBe(false)
   })
 
   it('skips pre-step pressure when the step signal is already aborted', async () => {

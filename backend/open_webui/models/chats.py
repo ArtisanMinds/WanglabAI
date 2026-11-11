@@ -16,7 +16,7 @@ from open_webui.models.files import File as FileRecord
 from open_webui.models.agents import AgentSession
 from open_webui.utils.misc import sanitize_data_for_db, sanitize_text_for_db
 from open_webui.utils.chat_ownership import has_explicit_dsh_binding
-from open_webui.utils.chat_titles import next_branch_title
+from open_webui.utils.chat_titles import PLACEHOLDER_CHAT_TITLES, next_branch_title
 from open_webui.utils.chat_search import parse_chat_search, literal_like
 
 from pydantic import BaseModel, ConfigDict
@@ -40,7 +40,7 @@ from sqlalchemy.sql import exists
 
 log = logging.getLogger(__name__)
 
-PLACEHOLDER_CHAT_TITLES = frozenset({"", "New Chat", "New Conversation", "新对话"})
+
 
 
 def _chat_search_scope(db: Session, user_id: str, parsed, include_archived=False):
@@ -1950,6 +1950,19 @@ class ChatTable:
 
             all_chats = query.all()
             return [ChatModel.model_validate(chat) for chat in all_chats]
+
+    def count_chats_by_folder_id(self, user_id: str, db: Optional[Session] = None) -> dict[str, int]:
+        """Count each folder's sidebar conversations (same filter as the folder list)."""
+        with get_db_context(db) as db:
+            rows = (
+                db.query(Chat.folder_id, func.count(Chat.id))
+                .filter(Chat.user_id == user_id, Chat.folder_id.isnot(None))
+                .filter(or_(Chat.pinned == False, Chat.pinned == None))
+                .filter_by(archived=False)
+                .group_by(Chat.folder_id)
+                .all()
+            )
+            return {folder_id: count for folder_id, count in rows}
 
     def get_chats_by_folder_ids_and_user_id(
         self, folder_ids: list[str], user_id: str, db: Optional[Session] = None

@@ -1,7 +1,7 @@
 # Search and Fetch
 
-In **Administration → Settings → Models → Multipliers → Search and web
-fetching**, choose an existing New API connection and enable Search and Fetch
+In **Administration → Settings → Connections → Search**, choose an existing
+New API connection and enable Search and Fetch
 independently. Search defaults to off and Fetch to on; an explicit saved off
 setting is preserved, and neither tool is available without a selected valid
 connection. A single available connection is preselected when opening the
@@ -14,10 +14,11 @@ against `v1.0.0-rc.49`, revision
 `48a6c87f9e7757fdc58e5be9bcb4f8281ad0dfd0`). Add `deepseek-search` and
 `deepseek-fetch` to enabled official DeepSeek channels and to the connection
 token's model limits if applicable. No chat-model entries or additional saved
-API keys are needed. Chat-model metadata `meta.capabilities.web_fetch` defaults
-to true when missing and preserves explicit false. The model default is passed
-to the session; an explicit user tool selection takes priority. This default
-does not grant a connection or change the independent Search switch.
+API keys are needed. Models have no Search or Fetch settings; legacy model
+flags are ignored. Chat has one Search switch, initially on, that controls both
+tools and preserves the session's saved choice. Work always requires both tools
+in the backend and exposes no user switch; returning to Chat restores its saved
+choice. Tool execution uses the shared service connection configured above.
 
 New API owns the service prices. Settings and the market's **Search services**
 section read the selected connection's `/api/pricing` on demand. The price
@@ -49,14 +50,15 @@ keep their original opaque connection reference.
 
 ## 搜索与抓取
 
-在 **管理面板 → 设置 → 模型 → 倍率 → 搜索与网页抓取** 中选择已有 New API
+在 **管理面板 → 设置 → 连接 → Search** 中选择已有 New API
 连接，分别启用搜索、抓取；搜索默认关闭，抓取默认开启，已有明确关闭设置保留。
 未选定可用连接时不授权工具。只有一个可用连接时设置页预填，仍需保存；复用后台
 保存的密钥。为官方渠道添加
 `deepseek-search`、`deepseek-fetch`，若令牌限制模型也需允许这两个 ID。
-无需创建聊天模型或重复连接。模型的 `meta.capabilities.web_fetch` 缺省为开启，
-明确关闭则保留；聊天中用户明确选择优先于模型默认。该默认不授予连接权限，
-也不改变独立的搜索开关。
+无需创建聊天模型或重复连接。模型不配置搜索或抓取，历史模型字段不再生效。
+Chat 只有一个默认开启的搜索开关，联动搜索与抓取，并保留会话中保存的选择。
+Work 在后台固定启用两个工具，不提供用户开关；切回 Chat 恢复原有选择。
+工具执行统一使用上面配置的服务连接。
 
 价格由 New API 唯一维护。设置页与市场模型信息的 **搜索服务** 区块按需读取
 同一连接的最新每次价格，缓存 30 秒并合并并发读取；打开对话不查询价格。

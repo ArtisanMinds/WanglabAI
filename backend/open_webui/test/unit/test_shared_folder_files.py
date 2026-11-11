@@ -550,7 +550,7 @@ async def test_draft_folder_changes_keep_native_identity_and_route_files_uploads
     monkeypatch.setattr(dsh_web, "ensure_sufficient_credit", lambda *_a, **_k: None)
     monkeypatch.setattr(dsh_web, "_active_dsh_run_for_context", lambda *_a: None)
     monkeypatch.setattr(dsh_web, "_model_for_chat", lambda *_a: ("chosen-model", {}))
-    monkeypatch.setattr(dsh_web, "_commit_native_prompt_files", AsyncMock(side_effect=lambda _r, _u, _c, _s, content: content))
+    monkeypatch.setattr(dsh_web, "_commit_native_prompt_files", AsyncMock(side_effect=lambda _r, _u, _c, _s, content, **_kwargs: content))
     monkeypatch.setattr(dsh_web, "_materialize_dsh_draft", AsyncMock(side_effect=lambda context, *_a: context))
     monkeypatch.setattr(dsh_web, "_wait_for_prompt_admission", AsyncMock(return_value=dsh_web._rpc_ok("prompt", {})))
     admitted = Mock(return_value=(SimpleNamespace(id="run"), False))

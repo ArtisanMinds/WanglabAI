@@ -79,12 +79,14 @@ def get_folders(
 
     bindings = folder_workspace_bindings(folders)
     owned_ids = {folder.id for folder in folders}
+    chat_counts = Chats.count_chats_by_folder_id(user.id, db=db)
     return [
         FolderNameIdResponse(
             **{
                 **folder.model_dump(),
                 "parent_id": folder.parent_id if folder.parent_id in owned_ids else None,
                 "meta": {**(folder.meta or {}), **bindings[folder.id].metadata()},
+                "chat_count": chat_counts.get(folder.id, 0),
             }
         )
         for folder in folders

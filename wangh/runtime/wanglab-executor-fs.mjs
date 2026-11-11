@@ -7,6 +7,9 @@ import { FileSystem, FsError } from '@deepseek-ai/dsh-fs';
 import { ExecutorAttachmentPaths, executorRunId } from './wanglab-executor-attachments.mjs';
 
 const RUN_PROVIDER_PREFIX = 'wanglab-run-';
+// Same remedy as the gateway's non-text read error, so the model switches tools
+// instead of concluding the file is damaged.
+const NOT_TEXT_REMEDY = 'For PDF, Office or image files, use the matching document skill or a terminal command instead of read';
 const ROUTE_REFRESH_SKEW_SECONDS = 15;
 
 export const name = 'wanglab-executor-fs';
@@ -372,7 +375,7 @@ export class WanglabExecutorFileSystem extends FileSystem {
 				try {
 					return decoder.decode(value, { stream });
 				} catch (error) {
-					throw new FsError(`cannot read "${target.displayPath}": invalid UTF-8 text`, 'FS_NOT_TEXT', { cause: error });
+					throw new FsError(`cannot read "${target.displayPath}": invalid UTF-8 text. ${NOT_TEXT_REMEDY}`, 'FS_NOT_TEXT', { cause: error });
 				}
 			};
 			let completed = false;
@@ -384,7 +387,7 @@ export class WanglabExecutorFileSystem extends FileSystem {
 						completed = true;
 						break;
 					}
-					if (value.includes(0)) throw new FsError(`cannot read "${target.displayPath}": binary file`, 'FS_NOT_TEXT');
+					if (value.includes(0)) throw new FsError(`cannot read "${target.displayPath}": binary file. ${NOT_TEXT_REMEDY}`, 'FS_NOT_TEXT');
 					yield decode(value, true);
 				}
 				yield decode(undefined, false);
