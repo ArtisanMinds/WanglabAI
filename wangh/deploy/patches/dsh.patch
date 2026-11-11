@@ -25748,7 +25748,7 @@ index 4efdb94142..733ca92e8a 100644
        data-chat-flow-kind={routedNode.kind}
        data-chat-turn={turn}
 diff --git a/packages/client/ui-chat/src/client/chat/ChatView.module.css b/packages/client/ui-chat/src/client/chat/ChatView.module.css
-index 9929770b35..65e33b22f3 100644
+index 9929770b35..f14a71660f 100644
 --- a/packages/client/ui-chat/src/client/chat/ChatView.module.css
 +++ b/packages/client/ui-chat/src/client/chat/ChatView.module.css
 @@ -30,11 +30,6 @@
@@ -25799,9 +25799,9 @@ index 9929770b35..65e33b22f3 100644
    line-height: calc(22px + var(--dsh-content-font-delta, 0px));
  }
  
++/* Compaction shares the reply's live blue shimmer; its settled row returns to the regular label color. */
 +.running[data-running-kind="compaction"] {
 +  padding: 2px 0;
-+  color: var(--dsw-alias-label-primary);
 +}
 +
  /* After the Session stops running and before the Turn's actions row arrives, the status keeps its slot
@@ -26871,10 +26871,10 @@ index a91ef3a198..8f2de819e2 100644
      const text = reasoningText(rawText)
      return { text, hidden: text !== rawText && text.trim() === '' }
 diff --git a/packages/client/ui-chat/src/client/chat/RunningStatus.tsx b/packages/client/ui-chat/src/client/chat/RunningStatus.tsx
-index 33dfba7c35..dedf183fa2 100644
+index 33dfba7c35..82ec5f04a3 100644
 --- a/packages/client/ui-chat/src/client/chat/RunningStatus.tsx
 +++ b/packages/client/ui-chat/src/client/chat/RunningStatus.tsx
-@@ -1,47 +1,62 @@
+@@ -1,47 +1,61 @@
 -/** Running Turn clock isolated from the transcript's render cycle. */
 -import { memo, useEffect, useState } from 'react'
 -import { TextShimmer } from '@deepseek-ai/dsh-client-ui-primitives'
@@ -26956,8 +26956,7 @@ index 33dfba7c35..dedf183fa2 100644
 +        <span className={css.runningIcon} aria-hidden="true" data-compaction-icon={compaction ? 'context' : undefined}>
 +          {compaction ? <IconCompactOutlineRegular /> : <IconEditOutlineRegular />}
 +        </span>
-+        {compaction ? <span className={css.runningText}>{label}</span>
-+          : <TextShimmer active className={css.runningText}>{label}</TextShimmer>}
++        <TextShimmer active className={css.runningText}>{label}</TextShimmer>
        </span>
      </div>
    )
@@ -34751,7 +34750,7 @@ index 6494ce61c5..4ced2445ed 100644
 +  })
  })
 diff --git a/packages/client/ui-chat/tests/running-status.client.spec.tsx b/packages/client/ui-chat/tests/running-status.client.spec.tsx
-index c7e5f0f0b2..94d5694802 100644
+index c7e5f0f0b2..deb34a5865 100644
 --- a/packages/client/ui-chat/tests/running-status.client.spec.tsx
 +++ b/packages/client/ui-chat/tests/running-status.client.spec.tsx
 @@ -2,38 +2,103 @@
@@ -34818,14 +34817,14 @@ index c7e5f0f0b2..94d5694802 100644
 +    expect(vi.getTimerCount()).toBe(0)
 +  })
 +
-+  it('keeps compaction elapsed time across background suspension without animated text or tick announcements', () => {
++  it('keeps compaction elapsed time across background suspension with the reply shimmer and no tick announcements', () => {
 +    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false)
 +    const view = render(<RunningStatus kind="compaction" startTime={500_000}
 +      serverClock={{ serverTime: 505_000, monotonicTime: performance.now() }} t={t} />)
 +    expect(view.getByText('正在压缩，用时 5秒')).toBeTruthy()
 +    const status = view.getByRole('status')
 +    expect(status.textContent).toBe('正在压缩')
-+    expect(view.container.querySelector('[data-shimmer]')).toBeNull()
++    expect(view.container.querySelector('[data-running-kind="compaction"] [data-shimmer]')).not.toBeNull()
 +    expect(view.container.textContent).not.toMatch(/[.·…]/)
 +    const expectedIcon = render(<IconCompactOutlineRegular />)
 +    expect(view.container.querySelector('[data-compaction-icon="context"] path')?.getAttribute('d'))

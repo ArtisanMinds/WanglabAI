@@ -229,9 +229,9 @@
   line-height: calc(22px + var(--dsh-content-font-delta, 0px));
 }
 
+/* Compaction shares the reply's live blue shimmer; its settled row returns to the regular label color. */
 .running[data-running-kind="compaction"] {
   padding: 2px 0;
-  color: var(--dsw-alias-label-primary);
 }
 
 /* After the Session stops running and before the Turn's actions row arrives, the status keeps its slot

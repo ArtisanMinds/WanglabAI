@@ -55,8 +55,7 @@ export const RunningStatus = memo(function RunningStatus({ startTime, serverCloc
         <span className={css.runningIcon} aria-hidden="true" data-compaction-icon={compaction ? 'context' : undefined}>
           {compaction ? <IconCompactOutlineRegular /> : <IconEditOutlineRegular />}
         </span>
-        {compaction ? <span className={css.runningText}>{label}</span>
-          : <TextShimmer active className={css.runningText}>{label}</TextShimmer>}
+        <TextShimmer active className={css.runningText}>{label}</TextShimmer>
       </span>
     </div>
   )

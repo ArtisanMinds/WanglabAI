@@ -57,14 +57,14 @@ describe('RunningStatus', () => {
     expect(vi.getTimerCount()).toBe(0)
   })
 
-  it('keeps compaction elapsed time across background suspension without animated text or tick announcements', () => {
+  it('keeps compaction elapsed time across background suspension with the reply shimmer and no tick announcements', () => {
     const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false)
     const view = render(<RunningStatus kind="compaction" startTime={500_000}
       serverClock={{ serverTime: 505_000, monotonicTime: performance.now() }} t={t} />)
     expect(view.getByText('正在压缩，用时 5秒')).toBeTruthy()
     const status = view.getByRole('status')
     expect(status.textContent).toBe('正在压缩')
-    expect(view.container.querySelector('[data-shimmer]')).toBeNull()
+    expect(view.container.querySelector('[data-running-kind="compaction"] [data-shimmer]')).not.toBeNull()
     expect(view.container.textContent).not.toMatch(/[.·…]/)
     const expectedIcon = render(<IconCompactOutlineRegular />)
     expect(view.container.querySelector('[data-compaction-icon="context"] path')?.getAttribute('d'))
