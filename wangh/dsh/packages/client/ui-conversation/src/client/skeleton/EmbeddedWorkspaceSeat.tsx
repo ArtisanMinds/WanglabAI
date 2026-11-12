@@ -1,9 +1,13 @@
 /** The host Folder selector is separate from the permission preset control. */
 import { useEffect, useState } from 'react'
-import { IconFolderCloseRegular, IconPlusOutlineRegular, Menu, Tooltip } from '@deepseek-ai/dsh-client-ui-primitives'
+import {
+  IconCheckOutlineRegular, IconCloseOutlineRegular, IconFolderCloseRegular, IconPlusOutlineRegular, IconSearchOutlineRegular,
+  Menu, MenuItemButton, Tooltip,
+} from '@deepseek-ai/dsh-client-ui-primitives'
 import type { PropsRuntime, PropsLocale, InjectFace } from '@deepseek-ai/dsh-client-ui-slots'
 import type { installEmbeddedWorkspace, Subdirectory } from '../embedded-workspace.ts'
 import { WorkspaceChip } from './EmptyHero.tsx'
+import css from './EmbeddedWorkspaceSeat.module.css'
 
 export interface EmbeddedWorkspaceInjected {
   hooks: { folderBinding: ReturnType<typeof installEmbeddedWorkspace>['state'] }
@@ -15,7 +19,11 @@ export interface EmbeddedWorkspaceInjected {
 }
 type Props = PropsRuntime<'conversation.hero.workspace'> & PropsLocale<'conversation'> & InjectFace<EmbeddedWorkspaceInjected>
 
-/** Render host-owned folder choices before the first admitted prompt.
+/** One picker row: a Folder, or a plain directory inside one that becomes a Folder when chosen. */
+type Choice = { key: string; label: string; folderId: string } | { key: string; label: string; directory: Subdirectory }
+
+/** Render host-owned folder choices before the first admitted prompt: a searchable, scrolling
+ * folder list with "New folder" and "Don't use a folder" pinned below it.
  * @param props - binding, Session state, selection callback, and locale.
  * @returns the composer folder selector and any selection failure.
  */
@@ -24,6 +32,7 @@ export function EmbeddedWorkspaceSeat({
 }: Props) {
   const { binding, pending } = useFolderBinding(state => state)
   const [open, setOpen] = useState(false)
+  const [query, setQuery] = useState('')
   const [error, setError] = useState<string | null>(null)
   const [subdirectories, setSubdirectories] = useState<readonly Subdirectory[]>([])
   useEffect(() => {
@@ -38,36 +47,59 @@ export function EmbeddedWorkspaceSeat({
   const locked = binding.locked
   const unavailable = disabled || locked || pending
   const menuOpen = open && !unavailable
-  const selectedId = binding.folderId === null ? 'none' : `folder:${binding.folderId}`
+  const close = (): void => { setOpen(false); setQuery('') }
+  const fail = (reason: unknown): void => { setError(reason instanceof Error ? reason.message : String(reason)) }
+  const choices: Choice[] = binding.folders.flatMap((folder) => {
+    const name = folder.label ?? folder.name
+    return [
+      { key: `folder:${folder.id}`, label: name, folderId: folder.id },
+      ...subdirectories.filter(directory => directory.parentId === folder.id)
+        .map(directory => ({ key: `directory:${folder.id}/${directory.name}`, label: `${name} / ${directory.name}`, directory })),
+    ]
+  })
+  const needle = query.trim().toLocaleLowerCase()
+  const visible = needle === '' ? choices : choices.filter(choice => choice.label.toLocaleLowerCase().includes(needle))
+  const choose = (choice: Choice): void => {
+    close()
+    if ('directory' in choice) void selectSubdirectory(choice.directory).catch(fail)
+    else void selectFolder(choice.folderId).catch(fail)
+  }
   return <>
-    <Menu open={menuOpen} onClose={() => { setOpen(false) }} side="top" portal selectedId={selectedId}
+    <Menu open={menuOpen} onClose={close} side="top" portal listClassName={css.menu}
       anchor={<Tooltip label={locked ? t('workspace.bindingLocked') : label} side="top">
         <WorkspaceChip label={label} disabled={unavailable} menuOpen={menuOpen}
-          onClick={() => { setError(null); setOpen(value => !value) }} t={t} />
+          onClick={() => { setError(null); if (menuOpen) close(); else setOpen(true) }} t={t} />
       </Tooltip>}
-      items={[
-        { id: 'none', label: t('workspace.conversationScope'), icon: <IconFolderCloseRegular /> },
-        ...binding.folders.flatMap(folder => [
-          { id: `folder:${folder.id}`, label: folder.label ?? folder.name, icon: <IconFolderCloseRegular /> },
-          ...subdirectories.filter(directory => directory.parentId === folder.id).map((directory, index) => ({
-            id: `directory:${folder.id}:${index}`, label: `${folder.label ?? folder.name} / ${directory.name}`, icon: <IconFolderCloseRegular />,
-          })),
-        ]),
+      footer={[
         { id: 'create', label: t('workspace.createFolder'), icon: <IconPlusOutlineRegular /> },
+        ...binding.folderId === null ? [] : [{ id: 'none', label: t('workspace.workWithoutFolder'), icon: <IconCloseOutlineRegular /> }],
       ]}
       onSelect={(id) => {
         if (unavailable) return
-        setOpen(false)
-        if (id === 'create') { createFolder(); return }
-        const fail = (reason: unknown): void => { setError(reason instanceof Error ? reason.message : String(reason)) }
-        if (id.startsWith('directory:')) {
-          const [, parentId, index] = id.split(':')
-          const directory = subdirectories.filter(item => item.parentId === parentId)[Number(index)]
-          if (directory !== undefined) void selectSubdirectory(directory).catch(fail)
-          return
-        }
-        void selectFolder(id === 'none' ? null : id.slice('folder:'.length)).catch(fail)
-      }} />
+        close()
+        if (id === 'create') createFolder()
+        else void selectFolder(null).catch(fail)
+      }}>
+      <label className={css.search}>
+        <IconSearchOutlineRegular size={16} aria-hidden />
+        <input type="search" value={query} placeholder={t('workspace.searchFolders')} aria-label={t('workspace.searchFolders')}
+          autoFocus onChange={(event) => { setQuery(event.target.value) }} />
+      </label>
+      <div className={css.choices} role="presentation">
+        {visible.map((choice) => {
+          const current = 'folderId' in choice && choice.folderId === binding.folderId
+          return (
+            <MenuItemButton key={choice.key} icon={<IconFolderCloseRegular />} current={current} onSelect={() => { choose(choice) }}>
+              <span className={css.choice}>
+                <span className={css.choiceName}>{choice.label}</span>
+                {current && <IconCheckOutlineRegular size={14} aria-hidden />}
+              </span>
+            </MenuItemButton>
+          )
+        })}
+        {visible.length === 0 && <div className={css.empty}>{t('workspace.noFolderMatches')}</div>}
+      </div>
+    </Menu>
     {error !== null && <span role="alert">{error}</span>}
   </>
 }

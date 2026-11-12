@@ -1,0 +1,52 @@
+// @vitest-environment jsdom
+import type { ComponentProps } from 'react'
+import { afterEach, expect, it, vi } from 'vitest'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { makeTranslate } from '@deepseek-ai/dsh-client-test-runtime'
+import { EmbeddedWorkspaceSeat } from '../src/client/skeleton/EmbeddedWorkspaceSeat.tsx'
+import { en } from '../src/client/locales.ts'
+
+afterEach(() => { cleanup() })
+
+type Props = ComponentProps<typeof EmbeddedWorkspaceSeat>
+const folders = [
+  { id: 'robot', name: 'industrial_robot' },
+  { id: 'patent', name: 'patent' },
+]
+
+function mount(folderId: string | null = null) {
+  const state = { binding: { chatId: 'draft', sessionId: 's', root: '/r', chatPath: '/', folderId, locked: false, folders }, pending: false }
+  // Only the folder-picker injection is under test; the remaining slot props are unused here.
+  const props: Pick<Props, 'useFolderBinding' | 'selectFolder' | 'listSubdirectories' | 'selectSubdirectory' | 'createFolder' | 't'> = {
+    useFolderBinding: selector => selector(state),
+    selectFolder: vi.fn(async () => {}),
+    listSubdirectories: vi.fn(async () => [{ parentId: 'robot', name: '两页PPT设计' }]),
+    selectSubdirectory: vi.fn(async () => {}),
+    createFolder: vi.fn(),
+    t: makeTranslate(en),
+  }
+  render(<EmbeddedWorkspaceSeat {...props as Props} />)
+  fireEvent.click(screen.getByRole('button', { name: en['hero.chooseWorkspace'] }))
+  return props
+}
+
+it('searches folders and their subdirectories and pins the folder actions below the list', async () => {
+  const props = mount('robot')
+  await waitFor(() => { expect(screen.getByRole('menuitem', { name: 'industrial_robot / 两页PPT设计' })).toBeTruthy() })
+  expect(screen.getByRole('menuitem', { name: en['workspace.createFolder'] })).toBeTruthy()
+  expect(screen.getByRole('menuitem', { name: en['workspace.workWithoutFolder'] })).toBeTruthy()
+  fireEvent.change(screen.getByRole('searchbox', { name: en['workspace.searchFolders'] }), { target: { value: 'PPT' } })
+  expect(screen.queryByRole('menuitem', { name: 'patent' })).toBeNull()
+  fireEvent.click(screen.getByRole('menuitem', { name: 'industrial_robot / 两页PPT设计' }))
+  expect(props.selectSubdirectory).toHaveBeenCalledWith({ parentId: 'robot', name: '两页PPT设计' })
+})
+
+it('offers no "don\'t use a folder" row while the conversation already has none', async () => {
+  const props = mount(null)
+  await waitFor(() => { expect(screen.getByRole('menuitem', { name: 'patent' })).toBeTruthy() })
+  expect(screen.queryByRole('menuitem', { name: en['workspace.workWithoutFolder'] })).toBeNull()
+  fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'zzz' } })
+  expect(screen.getByText(en['workspace.noFolderMatches'])).toBeTruthy()
+  fireEvent.click(screen.getByRole('menuitem', { name: en['workspace.createFolder'] }))
+  expect(props.createFolder).toHaveBeenCalledOnce()
+})

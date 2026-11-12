@@ -37325,7 +37325,7 @@ index 9018592b8b..81b9382387 100644
    })
  }
 diff --git a/packages/client/ui-conversation/src/client/locales.ts b/packages/client/ui-conversation/src/client/locales.ts
-index 2918c177a0..5591e7b660 100644
+index 2918c177a0..7a20f4c556 100644
 --- a/packages/client/ui-conversation/src/client/locales.ts
 +++ b/packages/client/ui-conversation/src/client/locales.ts
 @@ -9,6 +9,52 @@ const PLAN_NEXT_ACTION_EN = 'describe your task to generate plan'
@@ -37381,7 +37381,7 @@ index 2918c177a0..5591e7b660 100644
    'quote.remove': '移除引用',
    'shortcut.newline': '换行',
    'shortcut.complementary': '使用互补的 Queue／Steer 方式',
-@@ -18,24 +64,37 @@ export const zh = {
+@@ -18,24 +64,40 @@ export const zh = {
    'hint.goal': '输入目标，智能体将持续执行',
    'hint.goal.active': '当前目标进行中。可输入 edit 修改 / pause 暂停 / resume 继续 / clear 清除',
    'placeholder.plan': PLAN_NEXT_ACTION_ZH,
@@ -37397,7 +37397,10 @@ index 2918c177a0..5591e7b660 100644
 +  'input.attachments': '添加附件',
 +  'workspace.conversationScope': '无文件夹',
 +  'workspace.selectFolder': '选择文件夹',
-+  'workspace.createFolder': '创建文件夹',
++  'workspace.createFolder': '新建文件夹',
++  'workspace.searchFolders': '搜索文件夹',
++  'workspace.noFolderMatches': '没有匹配的文件夹',
++  'workspace.workWithoutFolder': '不使用文件夹',
 +  'workspace.bindingLocked': '首条消息发送后不能更改文件夹',
 +  'workspace.bindingFailed': '无法切换文件夹',
    'input.file': '文件',
@@ -37422,7 +37425,7 @@ index 2918c177a0..5591e7b660 100644
    'attachment.dropBlocked': '当前无法添加文件或图片',
    'attachment.directoryDesktopOnly': '只有桌面端支持添加文件夹，浏览器里请添加单个文件',
    'attachment.pathUnavailable': '无法获取文件夹路径，请重新拖入',
-@@ -66,17 +125,32 @@ export const zh = {
+@@ -66,17 +128,32 @@ export const zh = {
    'file.stillUploading': '文件还在上传，请等待上传完成后发送',
    'file.sessionUnavailable': '会话不可用，无法上传文件',
    'file.notStaged': '文件尚未上传成功，请重新添加后再试',
@@ -37456,7 +37459,7 @@ index 2918c177a0..5591e7b660 100644
    'hero.preview': '预览版',
    'hero.chooseWorkspace': '选择工作区',
    'session.hierarchy': '会话层级',
-@@ -156,6 +230,7 @@ export const zh = {
+@@ -156,6 +233,7 @@ export const zh = {
    'tool.title.queryRuntime': '查询运行时',
    'tool.title.inspectPlugins': '检查动态插件',
    'tool.title.workflow': '运行工作流',
@@ -37464,7 +37467,7 @@ index 2918c177a0..5591e7b660 100644
    'tool.title.ralph': '运行循环工作流',
    'tool.title.readEvent': '读取事件',
    'tool.title.searchEvents': '搜索事件',
-@@ -164,6 +239,7 @@ export const zh = {
+@@ -164,6 +242,7 @@ export const zh = {
    'tool.title.traceSession': '追踪会话',
    'tool.title.listModels': '查看可用模型',
    'tool.title.subagent': '创建子智能体',
@@ -37472,7 +37475,7 @@ index 2918c177a0..5591e7b660 100644
    'tool.title.listAgents': '查看子智能体',
    'tool.title.sendMessage': '发送消息',
    'tool.title.interruptAgent': '中断智能体',
-@@ -195,7 +271,7 @@ export const zh = {
+@@ -195,7 +274,7 @@ export const zh = {
    'detail.status.running': '运行中',
    'detail.status.idle': '空闲',
    'detail.status.ready': '就绪',
@@ -37481,7 +37484,7 @@ index 2918c177a0..5591e7b660 100644
    'detail.status.provisioning': '准备中',
    'detail.status.failed': '失败',
    'detail.status.completed': '已完成',
-@@ -255,6 +331,7 @@ export const zh = {
+@@ -255,6 +334,7 @@ export const zh = {
    'detail.field.target': '目标事件',
    'detail.field.surface': '记录状态',
    'detail.agents.count': '{count} 个智能体',
@@ -37489,7 +37492,7 @@ index 2918c177a0..5591e7b660 100644
    'detail.jobs.count': '{count} 个后台任务',
    'detail.terminals.count': '{count} 个终端',
    'detail.tasks.count': '{count} 个团队任务',
-@@ -264,6 +341,7 @@ export const zh = {
+@@ -264,6 +344,7 @@ export const zh = {
    'detail.receipt.delivered': '消息已送达',
    'detail.receipt.interrupt': '已请求中断',
    'detail.receipt.started': '已启动',
@@ -37497,7 +37500,7 @@ index 2918c177a0..5591e7b660 100644
    'detail.receipt.cancel': '已请求取消',
    'detail.receipt.alreadyFinished': '任务已结束',
    'detail.receipt.signal': '信号已发送',
-@@ -274,6 +352,7 @@ export const zh = {
+@@ -274,6 +355,7 @@ export const zh = {
    'detail.wait.timeout': '等待超时',
    'detail.wait.changed': '检测到变化',
    'detail.agent.reply': '智能体回复',
@@ -37505,7 +37508,7 @@ index 2918c177a0..5591e7b660 100644
    'detail.models.title': '可用模型',
    'detail.output.lines': '第 {begin}–{end} 行，共 {total} 行',
    'detail.output.truncated': '输出已截断',
-@@ -339,7 +418,7 @@ export const zh = {
+@@ -339,7 +421,7 @@ export const zh = {
    'tool.title.readImage': '读取图片',
    'tool.title.grep': '搜索文件内容',
    'tool.title.glob': '查找文件',
@@ -37514,7 +37517,7 @@ index 2918c177a0..5591e7b660 100644
    'tool.title.webFetch': '网页获取',
    'tool.autoReviewRejected': 'Auto review 已拒绝',
    'tool.autoReviewNotExecuted': '工具未执行。原因：{reason}',
-@@ -375,7 +454,9 @@ export const zh = {
+@@ -375,7 +457,9 @@ export const zh = {
    'queue.remove': '删除排队消息',
    'queue.steer': '插话发送',
    'queue.steer.unavailable': '仅运行中可插话发送',
@@ -37525,7 +37528,7 @@ index 2918c177a0..5591e7b660 100644
    'queue.editFailed': '编辑失败：这条消息可能已经开始发送。',
    'queue.removeFailed': '删除失败：这条消息可能已经开始发送。',
    'queue.steerFailed': '插话发送失败，请重试。',
-@@ -399,6 +480,52 @@ export type ConversationKey = keyof typeof zh
+@@ -399,6 +483,52 @@ export type ConversationKey = keyof typeof zh
  
  /** English dictionary, checked complete against the zh key set. */
  export const en = {
@@ -37578,7 +37581,7 @@ index 2918c177a0..5591e7b660 100644
    'quote.remove': 'Remove quote',
    'shortcut.newline': 'New line',
    'shortcut.complementary': 'Use the complementary Queue / Steer action',
-@@ -408,24 +535,37 @@ export const en = {
+@@ -408,24 +538,40 @@ export const en = {
    'hint.goal': 'describe the objective for a long-running task',
    'hint.goal.active': 'goal active — edit / pause / resume / clear',
    'placeholder.plan': PLAN_NEXT_ACTION_EN,
@@ -37594,7 +37597,10 @@ index 2918c177a0..5591e7b660 100644
 +  'input.attachments': 'Add attachments',
 +  'workspace.conversationScope': 'No folder',
 +  'workspace.selectFolder': 'Select folder',
-+  'workspace.createFolder': 'Create folder',
++  'workspace.createFolder': 'New folder',
++  'workspace.searchFolders': 'Search folders',
++  'workspace.noFolderMatches': 'No matching folders',
++  'workspace.workWithoutFolder': "Don't use a folder",
 +  'workspace.bindingLocked': 'The folder cannot change after the first message',
 +  'workspace.bindingFailed': 'Could not switch folders',
    'input.file': 'File',
@@ -37619,7 +37625,7 @@ index 2918c177a0..5591e7b660 100644
    'attachment.dropBlocked': 'Files and images cannot be added right now',
    'attachment.directoryDesktopOnly': 'Folders can only be added in the desktop app; add individual files in the browser',
    'attachment.pathUnavailable': 'Could not obtain the folder path; drag it in again',
-@@ -456,17 +596,32 @@ export const en = {
+@@ -456,17 +602,32 @@ export const en = {
    'file.stillUploading': 'Files are still uploading; send after they finish',
    'file.sessionUnavailable': 'Session unavailable; files cannot be uploaded',
    'file.notStaged': 'The file has not finished uploading; re-add it and try again',
@@ -37653,7 +37659,7 @@ index 2918c177a0..5591e7b660 100644
    'hero.preview': 'Preview',
    'hero.chooseWorkspace': 'Choose workspace',
    'session.hierarchy': 'Session hierarchy',
-@@ -546,6 +701,7 @@ export const en = {
+@@ -546,6 +707,7 @@ export const en = {
    'tool.title.queryRuntime': 'Query runtime',
    'tool.title.inspectPlugins': 'Inspect plugins',
    'tool.title.workflow': 'Run workflow',
@@ -37661,7 +37667,7 @@ index 2918c177a0..5591e7b660 100644
    'tool.title.ralph': 'Run ralph loop',
    'tool.title.readEvent': 'Read event',
    'tool.title.searchEvents': 'Search events',
-@@ -554,6 +710,7 @@ export const en = {
+@@ -554,6 +716,7 @@ export const en = {
    'tool.title.traceSession': 'Trace session',
    'tool.title.listModels': 'List models',
    'tool.title.subagent': 'Create subagent',
@@ -37669,7 +37675,7 @@ index 2918c177a0..5591e7b660 100644
    'tool.title.listAgents': 'List subagents',
    'tool.title.sendMessage': 'Send message',
    'tool.title.interruptAgent': 'Interrupt agent',
-@@ -645,6 +802,7 @@ export const en = {
+@@ -645,6 +808,7 @@ export const en = {
    'detail.field.target': 'Target event',
    'detail.field.surface': 'Record status',
    'detail.agents.count': '{count} agents',
@@ -37677,7 +37683,7 @@ index 2918c177a0..5591e7b660 100644
    'detail.jobs.count': '{count} background jobs',
    'detail.terminals.count': '{count} terminals',
    'detail.tasks.count': '{count} team tasks',
-@@ -654,6 +812,7 @@ export const en = {
+@@ -654,6 +818,7 @@ export const en = {
    'detail.receipt.delivered': 'Message delivered',
    'detail.receipt.interrupt': 'Interrupt requested',
    'detail.receipt.started': 'Started',
@@ -37685,7 +37691,7 @@ index 2918c177a0..5591e7b660 100644
    'detail.receipt.cancel': 'Cancellation requested',
    'detail.receipt.alreadyFinished': 'Already finished',
    'detail.receipt.signal': 'Signal delivered',
-@@ -664,6 +823,7 @@ export const en = {
+@@ -664,6 +829,7 @@ export const en = {
    'detail.wait.timeout': 'Wait timed out',
    'detail.wait.changed': 'Change detected',
    'detail.agent.reply': 'Agent response',
@@ -37693,7 +37699,7 @@ index 2918c177a0..5591e7b660 100644
    'detail.models.title': 'Available models',
    'detail.output.lines': 'Lines {begin}–{end} of {total}',
    'detail.output.truncated': 'Output truncated',
-@@ -765,7 +925,9 @@ export const en = {
+@@ -765,7 +931,9 @@ export const en = {
    'queue.remove': 'Remove queued message',
    'queue.steer': 'Steer queued message',
    'queue.steer.unavailable': 'Steering is available only while the agent is running',
@@ -37704,7 +37710,7 @@ index 2918c177a0..5591e7b660 100644
    'queue.editFailed': 'Edit failed: this message may have already started sending.',
    'queue.removeFailed': 'Removal failed: this message may have already started sending.',
    'queue.steerFailed': 'Steering failed. Try again.',
-@@ -788,6 +950,7 @@ export const en = {
+@@ -788,6 +956,7 @@ export const en = {
  
  /** Japanese copy, checked against the English keys. */
  export const ja = {
@@ -37712,7 +37718,7 @@ index 2918c177a0..5591e7b660 100644
    'quote.remove': '引用を削除',
    'shortcut.newline': '改行',
    'shortcut.complementary': '補助のキュー / 実行中の指示変更を使用',
-@@ -803,7 +966,6 @@ export const ja = {
+@@ -803,7 +972,6 @@ export const ja = {
    'placeholder.hero': '作りたいものを説明してください。/ コマンド、@ ファイルやセッション',
    'placeholder.workspace': '開始するワークスペースを選択',
    'placeholder.steerQueue': 'Cmd/Ctrl+Enterでキュー内のすべてのメッセージを実行中の指示に追加',
@@ -37720,7 +37726,7 @@ index 2918c177a0..5591e7b660 100644
    'input.file': 'ファイル',
    'input.stop': '生成を停止',
    'input.send': 'メッセージを送信',
-@@ -1155,6 +1317,8 @@ export const ja = {
+@@ -1155,6 +1323,8 @@ export const ja = {
    'queue.steer': 'キュー内のメッセージを実行中の指示に追加',
    'queue.steer.unavailable': '指示の変更はエージェントの実行中のみ利用できます',
    'error.sessionInUse': 'このセッションはすでに使用中です。別の実行中のDSHインスタンス（dsh webやデスクトップアプリなど）が使用している可能性があります。他のDSHインスタンスを終了して再試行してください。',
@@ -37729,7 +37735,7 @@ index 2918c177a0..5591e7b660 100644
    'queue.editFailed': '編集に失敗しました。このメッセージはすでに送信が開始されている可能性があります。',
    'queue.removeFailed': '削除に失敗しました。このメッセージはすでに送信が開始されている可能性があります。',
    'queue.steerFailed': '指示の変更に失敗しました。再試行してください。',
-@@ -1175,6 +1339,7 @@ export const ja = {
+@@ -1175,6 +1345,7 @@ export const ja = {
  
  /** Spanish dictionary, checked against the English keys. */
  export const es = {
@@ -37737,7 +37743,7 @@ index 2918c177a0..5591e7b660 100644
    'quote.remove': 'Eliminar cotización',
    'shortcut.newline': 'Nueva linea',
    'shortcut.complementary': 'Usar la acción alternativa de poner en cola o redirigir',
-@@ -1190,7 +1355,6 @@ export const es = {
+@@ -1190,7 +1361,6 @@ export const es = {
    'placeholder.hero': 'Describe lo que quieres construir, / comandos, @ archivos o sesiones',
    'placeholder.workspace': 'Elija un espacio de trabajo para comenzar',
    'placeholder.steerQueue': 'Cmd/Ctrl+Enter dirige todos los mensajes en cola',
@@ -37745,7 +37751,7 @@ index 2918c177a0..5591e7b660 100644
    'input.file': 'Archivo',
    'input.stop': 'Detener generación',
    'input.send': 'Enviar mensaje',
-@@ -1537,6 +1701,8 @@ export const es = {
+@@ -1537,6 +1707,8 @@ export const es = {
    'queue.steer': 'Redirigir mensaje en cola',
    'queue.steer.unavailable': 'La dirección solo está disponible mientras el agente está en ejecución',
    'error.sessionInUse': 'Esta sesión ya está en uso, posiblemente por otra instancia de DSH en ejecución (como la web dsh o la aplicación de escritorio). Salga de otras instancias de DSH en ejecución y vuelva a intentarlo.',
@@ -37754,7 +37760,7 @@ index 2918c177a0..5591e7b660 100644
    'queue.editFailed': 'Error de edición: es posible que este mensaje ya haya comenzado a enviarse.',
    'queue.removeFailed': 'Error al eliminar: es posible que este mensaje ya haya comenzado a enviarse.',
    'queue.steerFailed': 'La dirección falló. Intentar otra vez.',
-@@ -1564,6 +1730,7 @@ export const es = {
+@@ -1564,6 +1736,7 @@ export const es = {
  
  /** French dictionary, checked against the English keys. */
  export const fr = {
@@ -37762,7 +37768,7 @@ index 2918c177a0..5591e7b660 100644
    'quote.remove': 'Supprimer le devis',
    'shortcut.newline': 'Nouvelle ligne',
    'shortcut.complementary': 'Utiliser l’action alternative de mise en attente ou de guidage',
-@@ -1579,7 +1746,6 @@ export const fr = {
+@@ -1579,7 +1752,6 @@ export const fr = {
    'placeholder.hero': 'Décrivez ce que vous souhaitez construire, / commandes, @ fichiers ou sessions',
    'placeholder.workspace': 'Choisissez un espace de travail pour commencer',
    'placeholder.steerQueue': "Cmd/Ctrl+Entrée dirige tous les messages en file d'attente",
@@ -37770,7 +37776,7 @@ index 2918c177a0..5591e7b660 100644
    'input.file': 'Fichier',
    'input.stop': 'Arrêter la génération',
    'input.send': 'Envoyer le message',
-@@ -1926,6 +2092,8 @@ export const fr = {
+@@ -1926,6 +2098,8 @@ export const fr = {
    'queue.steer': 'Guider avec le message en attente',
    'queue.steer.unavailable': "Le pilotage est disponible uniquement lorsque l'agent est en cours d'exécution",
    'error.sessionInUse': "Cette session est déjà utilisée, éventuellement par une autre instance DSH en cours d'exécution (telle que le Web dsh ou l'application de bureau). Quittez les autres instances DSH en cours d'exécution et réessayez.",
@@ -37779,7 +37785,7 @@ index 2918c177a0..5591e7b660 100644
    'queue.editFailed': "Échec de la modification : l'envoi de ce message a peut-être déjà commencé.",
    'queue.removeFailed': "Échec de la suppression : l'envoi de ce message a peut-être déjà commencé.",
    'queue.steerFailed': 'La direction a échoué. Essayer à nouveau.',
-@@ -1953,6 +2121,7 @@ export const fr = {
+@@ -1953,6 +2127,7 @@ export const fr = {
  
  /** German dictionary, checked against the English keys. */
  export const de = {
@@ -37787,7 +37793,7 @@ index 2918c177a0..5591e7b660 100644
    'quote.remove': 'Zitat entfernen',
    'shortcut.newline': 'Neue Zeile',
    'shortcut.complementary': 'Die alternative Aktion zum Vormerken oder Lenken verwenden',
-@@ -1968,7 +2137,6 @@ export const de = {
+@@ -1968,7 +2143,6 @@ export const de = {
    'placeholder.hero': 'Beschreiben Sie, was Sie erstellen möchten: /-Befehle, @-Dateien oder Sitzungen',
    'placeholder.workspace': 'Wählen Sie einen Arbeitsbereich zum Starten aus',
    'placeholder.steerQueue': 'Cmd/Strg+Enter steuert alle Nachrichten in der Warteschlange',
@@ -37795,7 +37801,7 @@ index 2918c177a0..5591e7b660 100644
    'input.file': 'Datei',
    'input.stop': 'Generierung stoppen',
    'input.send': 'Nachricht senden',
-@@ -2315,6 +2483,8 @@ export const de = {
+@@ -2315,6 +2489,8 @@ export const de = {
    'queue.steer': 'Mit vorgemerkter Nachricht lenken',
    'queue.steer.unavailable': 'Die Steuerung ist nur verfügbar, während der Agent ausgeführt wird',
    'error.sessionInUse': 'Diese Sitzung wird bereits verwendet, möglicherweise von einer anderen laufenden DSH-Instanz (z. B. dsh Web oder der Desktop-App). Beenden Sie andere laufende DSH-Instanzen und versuchen Sie es erneut.',
@@ -37804,7 +37810,7 @@ index 2918c177a0..5591e7b660 100644
    'queue.editFailed': 'Bearbeitung fehlgeschlagen: Der Versand dieser Nachricht wurde möglicherweise bereits gestartet.',
    'queue.removeFailed': 'Fehler beim Entfernen: Der Versand dieser Nachricht wurde möglicherweise bereits gestartet.',
    'queue.steerFailed': 'Lenkung versagt. Versuchen Sie es erneut.',
-@@ -2342,6 +2512,7 @@ export const de = {
+@@ -2342,6 +2518,7 @@ export const de = {
  
  /** Russian dictionary, checked against the English keys. */
  export const ru = {
@@ -37812,7 +37818,7 @@ index 2918c177a0..5591e7b660 100644
    'quote.remove': 'Удалить цитату',
    'shortcut.newline': 'Новая линия',
    'shortcut.complementary': 'Использовать альтернативное действие: поставить в очередь или направить',
-@@ -2357,7 +2528,6 @@ export const ru = {
+@@ -2357,7 +2534,6 @@ export const ru = {
    'placeholder.hero': 'Опишите, что вы хотите построить: /команды, @файлы или сеансы.',
    'placeholder.workspace': 'Выберите рабочее пространство для начала',
    'placeholder.steerQueue': 'Cmd/Ctrl+Enter управляет всеми сообщениями в очереди.',
@@ -37820,7 +37826,7 @@ index 2918c177a0..5591e7b660 100644
    'input.file': 'Файл',
    'input.stop': 'Остановить генерацию',
    'input.send': 'Отправить сообщение',
-@@ -2704,6 +2874,8 @@ export const ru = {
+@@ -2704,6 +2880,8 @@ export const ru = {
    'queue.steer': 'Направить сообщение из очереди',
    'queue.steer.unavailable': 'Управление доступно только во время работы агента.',
    'error.sessionInUse': 'Этот сеанс уже используется, возможно, другим работающим экземпляром DSH (например, веб-сайтом dsh или настольным приложением). Закройте другие работающие экземпляры DSH и повторите попытку.',
@@ -37829,7 +37835,7 @@ index 2918c177a0..5591e7b660 100644
    'queue.editFailed': 'Не удалось изменить: возможно, это сообщение уже начало отправляться.',
    'queue.removeFailed': 'Удаление не удалось: возможно, это сообщение уже начало отправляться.',
    'queue.steerFailed': 'Рулевое управление не удалось. Попробуйте еще раз.',
-@@ -2731,6 +2903,7 @@ export const ru = {
+@@ -2731,6 +2909,7 @@ export const ru = {
  
  /** Portuguese dictionary, checked against the English keys. */
  export const pt = {
@@ -37837,7 +37843,7 @@ index 2918c177a0..5591e7b660 100644
    'quote.remove': 'Remover cotação',
    'shortcut.newline': 'Nova linha',
    'shortcut.complementary': 'Usar a ação alternativa de enfileirar ou orientar',
-@@ -2746,7 +2919,6 @@ export const pt = {
+@@ -2746,7 +2925,6 @@ export const pt = {
    'placeholder.hero': 'Descreva o que você deseja construir, / comandos, @ arquivos ou sessões',
    'placeholder.workspace': 'Escolha um espaço de trabalho para começar',
    'placeholder.steerQueue': 'Cmd/Ctrl+Enter direciona todas as mensagens na fila',
@@ -37845,7 +37851,7 @@ index 2918c177a0..5591e7b660 100644
    'input.file': 'Arquivo',
    'input.stop': 'Parar geração',
    'input.send': 'Enviar mensagem',
-@@ -3093,6 +3265,8 @@ export const pt = {
+@@ -3093,6 +3271,8 @@ export const pt = {
    'queue.steer': 'Orientar com mensagem da fila',
    'queue.steer.unavailable': 'A direção está disponível apenas enquanto o agente está em execução',
    'error.sessionInUse': 'Esta sessão já está em uso, possivelmente por outra instância DSH em execução (como dsh web ou aplicativo de desktop). Saia de outras instâncias DSH em execução e tente novamente.',
@@ -39355,18 +39361,92 @@ index 782aacfe0a..fbf4432153 100644
 -  ))
 +  return null
  }
+diff --git a/packages/client/ui-conversation/src/client/skeleton/EmbeddedWorkspaceSeat.module.css b/packages/client/ui-conversation/src/client/skeleton/EmbeddedWorkspaceSeat.module.css
+new file mode 100644
+index 0000000000..a2706736de
+--- /dev/null
++++ b/packages/client/ui-conversation/src/client/skeleton/EmbeddedWorkspaceSeat.module.css
+@@ -0,0 +1,64 @@
++/* Folder picker card: search on top, about eight folder rows that scroll, actions pinned below. */
++.menu {
++  width: min(320px, var(--dsh-anchored-max-width, 100vw));
++}
++
++.search {
++  display: flex;
++  align-items: center;
++  gap: 8px;
++  margin: 2px 2px 4px;
++  padding: 6px 8px;
++  border-radius: var(--dsw-radius-md);
++  color: var(--dsw-alias-label-tertiary);
++}
++
++.search input {
++  flex: 1;
++  min-width: 0;
++  border: none;
++  outline: none;
++  background: transparent;
++  color: var(--dsw-alias-label-primary);
++  font: inherit;
++  font-size: 14px;
++  line-height: 20px;
++}
++
++.search input::placeholder {
++  color: var(--dsw-alias-label-tertiary);
++}
++
++.search input::-webkit-search-cancel-button {
++  display: none;
++}
++
++/* 34px menu rows: eight are visible, the rest scroll. */
++.choices {
++  display: flex;
++  flex-direction: column;
++  max-height: calc(34px * 8);
++  overflow-y: auto;
++  overscroll-behavior: contain;
++}
++
++.choice {
++  display: flex;
++  align-items: center;
++  gap: 8px;
++  min-width: 0;
++}
++
++.choiceName {
++  flex: 1;
++  min-width: 0;
++  overflow: hidden;
++  text-overflow: ellipsis;
++  white-space: nowrap;
++}
++
++.empty {
++  padding: 8px;
++  font-size: 13px;
++  color: var(--dsw-alias-label-tertiary);
++}
 diff --git a/packages/client/ui-conversation/src/client/skeleton/EmbeddedWorkspaceSeat.tsx b/packages/client/ui-conversation/src/client/skeleton/EmbeddedWorkspaceSeat.tsx
 new file mode 100644
-index 0000000000..3902c98458
+index 0000000000..ac78a98e76
 --- /dev/null
 +++ b/packages/client/ui-conversation/src/client/skeleton/EmbeddedWorkspaceSeat.tsx
-@@ -0,0 +1,73 @@
+@@ -0,0 +1,105 @@
 +/** The host Folder selector is separate from the permission preset control. */
 +import { useEffect, useState } from 'react'
-+import { IconFolderCloseRegular, IconPlusOutlineRegular, Menu, Tooltip } from '@deepseek-ai/dsh-client-ui-primitives'
++import {
++  IconCheckOutlineRegular, IconCloseOutlineRegular, IconFolderCloseRegular, IconPlusOutlineRegular, IconSearchOutlineRegular,
++  Menu, MenuItemButton, Tooltip,
++} from '@deepseek-ai/dsh-client-ui-primitives'
 +import type { PropsRuntime, PropsLocale, InjectFace } from '@deepseek-ai/dsh-client-ui-slots'
 +import type { installEmbeddedWorkspace, Subdirectory } from '../embedded-workspace.ts'
 +import { WorkspaceChip } from './EmptyHero.tsx'
++import css from './EmbeddedWorkspaceSeat.module.css'
 +
 +export interface EmbeddedWorkspaceInjected {
 +  hooks: { folderBinding: ReturnType<typeof installEmbeddedWorkspace>['state'] }
@@ -39378,7 +39458,11 @@ index 0000000000..3902c98458
 +}
 +type Props = PropsRuntime<'conversation.hero.workspace'> & PropsLocale<'conversation'> & InjectFace<EmbeddedWorkspaceInjected>
 +
-+/** Render host-owned folder choices before the first admitted prompt.
++/** One picker row: a Folder, or a plain directory inside one that becomes a Folder when chosen. */
++type Choice = { key: string; label: string; folderId: string } | { key: string; label: string; directory: Subdirectory }
++
++/** Render host-owned folder choices before the first admitted prompt: a searchable, scrolling
++ * folder list with "New folder" and "Don't use a folder" pinned below it.
 + * @param props - binding, Session state, selection callback, and locale.
 + * @returns the composer folder selector and any selection failure.
 + */
@@ -39387,6 +39471,7 @@ index 0000000000..3902c98458
 +}: Props) {
 +  const { binding, pending } = useFolderBinding(state => state)
 +  const [open, setOpen] = useState(false)
++  const [query, setQuery] = useState('')
 +  const [error, setError] = useState<string | null>(null)
 +  const [subdirectories, setSubdirectories] = useState<readonly Subdirectory[]>([])
 +  useEffect(() => {
@@ -39401,36 +39486,59 @@ index 0000000000..3902c98458
 +  const locked = binding.locked
 +  const unavailable = disabled || locked || pending
 +  const menuOpen = open && !unavailable
-+  const selectedId = binding.folderId === null ? 'none' : `folder:${binding.folderId}`
++  const close = (): void => { setOpen(false); setQuery('') }
++  const fail = (reason: unknown): void => { setError(reason instanceof Error ? reason.message : String(reason)) }
++  const choices: Choice[] = binding.folders.flatMap((folder) => {
++    const name = folder.label ?? folder.name
++    return [
++      { key: `folder:${folder.id}`, label: name, folderId: folder.id },
++      ...subdirectories.filter(directory => directory.parentId === folder.id)
++        .map(directory => ({ key: `directory:${folder.id}/${directory.name}`, label: `${name} / ${directory.name}`, directory })),
++    ]
++  })
++  const needle = query.trim().toLocaleLowerCase()
++  const visible = needle === '' ? choices : choices.filter(choice => choice.label.toLocaleLowerCase().includes(needle))
++  const choose = (choice: Choice): void => {
++    close()
++    if ('directory' in choice) void selectSubdirectory(choice.directory).catch(fail)
++    else void selectFolder(choice.folderId).catch(fail)
++  }
 +  return <>
-+    <Menu open={menuOpen} onClose={() => { setOpen(false) }} side="top" portal selectedId={selectedId}
++    <Menu open={menuOpen} onClose={close} side="top" portal listClassName={css.menu}
 +      anchor={<Tooltip label={locked ? t('workspace.bindingLocked') : label} side="top">
 +        <WorkspaceChip label={label} disabled={unavailable} menuOpen={menuOpen}
-+          onClick={() => { setError(null); setOpen(value => !value) }} t={t} />
++          onClick={() => { setError(null); if (menuOpen) close(); else setOpen(true) }} t={t} />
 +      </Tooltip>}
-+      items={[
-+        { id: 'none', label: t('workspace.conversationScope'), icon: <IconFolderCloseRegular /> },
-+        ...binding.folders.flatMap(folder => [
-+          { id: `folder:${folder.id}`, label: folder.label ?? folder.name, icon: <IconFolderCloseRegular /> },
-+          ...subdirectories.filter(directory => directory.parentId === folder.id).map((directory, index) => ({
-+            id: `directory:${folder.id}:${index}`, label: `${folder.label ?? folder.name} / ${directory.name}`, icon: <IconFolderCloseRegular />,
-+          })),
-+        ]),
++      footer={[
 +        { id: 'create', label: t('workspace.createFolder'), icon: <IconPlusOutlineRegular /> },
++        ...binding.folderId === null ? [] : [{ id: 'none', label: t('workspace.workWithoutFolder'), icon: <IconCloseOutlineRegular /> }],
 +      ]}
 +      onSelect={(id) => {
 +        if (unavailable) return
-+        setOpen(false)
-+        if (id === 'create') { createFolder(); return }
-+        const fail = (reason: unknown): void => { setError(reason instanceof Error ? reason.message : String(reason)) }
-+        if (id.startsWith('directory:')) {
-+          const [, parentId, index] = id.split(':')
-+          const directory = subdirectories.filter(item => item.parentId === parentId)[Number(index)]
-+          if (directory !== undefined) void selectSubdirectory(directory).catch(fail)
-+          return
-+        }
-+        void selectFolder(id === 'none' ? null : id.slice('folder:'.length)).catch(fail)
-+      }} />
++        close()
++        if (id === 'create') createFolder()
++        else void selectFolder(null).catch(fail)
++      }}>
++      <label className={css.search}>
++        <IconSearchOutlineRegular size={16} aria-hidden />
++        <input type="search" value={query} placeholder={t('workspace.searchFolders')} aria-label={t('workspace.searchFolders')}
++          autoFocus onChange={(event) => { setQuery(event.target.value) }} />
++      </label>
++      <div className={css.choices} role="presentation">
++        {visible.map((choice) => {
++          const current = 'folderId' in choice && choice.folderId === binding.folderId
++          return (
++            <MenuItemButton key={choice.key} icon={<IconFolderCloseRegular />} current={current} onSelect={() => { choose(choice) }}>
++              <span className={css.choice}>
++                <span className={css.choiceName}>{choice.label}</span>
++                {current && <IconCheckOutlineRegular size={14} aria-hidden />}
++              </span>
++            </MenuItemButton>
++          )
++        })}
++        {visible.length === 0 && <div className={css.empty}>{t('workspace.noFolderMatches')}</div>}
++      </div>
++    </Menu>
 +    {error !== null && <span role="alert">{error}</span>}
 +  </>
 +}
@@ -42376,6 +42484,64 @@ index 0000000000..b5d498be02
 +  expect(restore.mock.calls[0]![1].draft.text).toBe('@C:\\old\\notes.txt')
 +  expect(parseStoredDraft(restore.mock.calls[0]![1].draft)).toEqual(restore.mock.calls[0]![1].draft)
 +  bridge.dispose()
++})
+diff --git a/packages/client/ui-conversation/tests/embedded-workspace-seat.client.spec.tsx b/packages/client/ui-conversation/tests/embedded-workspace-seat.client.spec.tsx
+new file mode 100644
+index 0000000000..b26a5cb069
+--- /dev/null
++++ b/packages/client/ui-conversation/tests/embedded-workspace-seat.client.spec.tsx
+@@ -0,0 +1,52 @@
++// @vitest-environment jsdom
++import type { ComponentProps } from 'react'
++import { afterEach, expect, it, vi } from 'vitest'
++import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
++import { makeTranslate } from '@deepseek-ai/dsh-client-test-runtime'
++import { EmbeddedWorkspaceSeat } from '../src/client/skeleton/EmbeddedWorkspaceSeat.tsx'
++import { en } from '../src/client/locales.ts'
++
++afterEach(() => { cleanup() })
++
++type Props = ComponentProps<typeof EmbeddedWorkspaceSeat>
++const folders = [
++  { id: 'robot', name: 'industrial_robot' },
++  { id: 'patent', name: 'patent' },
++]
++
++function mount(folderId: string | null = null) {
++  const state = { binding: { chatId: 'draft', sessionId: 's', root: '/r', chatPath: '/', folderId, locked: false, folders }, pending: false }
++  // Only the folder-picker injection is under test; the remaining slot props are unused here.
++  const props: Pick<Props, 'useFolderBinding' | 'selectFolder' | 'listSubdirectories' | 'selectSubdirectory' | 'createFolder' | 't'> = {
++    useFolderBinding: selector => selector(state),
++    selectFolder: vi.fn(async () => {}),
++    listSubdirectories: vi.fn(async () => [{ parentId: 'robot', name: '两页PPT设计' }]),
++    selectSubdirectory: vi.fn(async () => {}),
++    createFolder: vi.fn(),
++    t: makeTranslate(en),
++  }
++  render(<EmbeddedWorkspaceSeat {...props as Props} />)
++  fireEvent.click(screen.getByRole('button', { name: en['hero.chooseWorkspace'] }))
++  return props
++}
++
++it('searches folders and their subdirectories and pins the folder actions below the list', async () => {
++  const props = mount('robot')
++  await waitFor(() => { expect(screen.getByRole('menuitem', { name: 'industrial_robot / 两页PPT设计' })).toBeTruthy() })
++  expect(screen.getByRole('menuitem', { name: en['workspace.createFolder'] })).toBeTruthy()
++  expect(screen.getByRole('menuitem', { name: en['workspace.workWithoutFolder'] })).toBeTruthy()
++  fireEvent.change(screen.getByRole('searchbox', { name: en['workspace.searchFolders'] }), { target: { value: 'PPT' } })
++  expect(screen.queryByRole('menuitem', { name: 'patent' })).toBeNull()
++  fireEvent.click(screen.getByRole('menuitem', { name: 'industrial_robot / 两页PPT设计' }))
++  expect(props.selectSubdirectory).toHaveBeenCalledWith({ parentId: 'robot', name: '两页PPT设计' })
++})
++
++it('offers no "don\'t use a folder" row while the conversation already has none', async () => {
++  const props = mount(null)
++  await waitFor(() => { expect(screen.getByRole('menuitem', { name: 'patent' })).toBeTruthy() })
++  expect(screen.queryByRole('menuitem', { name: en['workspace.workWithoutFolder'] })).toBeNull()
++  fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'zzz' } })
++  expect(screen.getByText(en['workspace.noFolderMatches'])).toBeTruthy()
++  fireEvent.click(screen.getByRole('menuitem', { name: en['workspace.createFolder'] }))
++  expect(props.createFolder).toHaveBeenCalledOnce()
 +})
 diff --git a/packages/client/ui-conversation/tests/embedded-workspace.client.spec.ts b/packages/client/ui-conversation/tests/embedded-workspace.client.spec.ts
 new file mode 100644

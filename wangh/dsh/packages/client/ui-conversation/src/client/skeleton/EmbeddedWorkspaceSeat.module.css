@@ -1,0 +1,64 @@
+/* Folder picker card: search on top, about eight folder rows that scroll, actions pinned below. */
+.menu {
+  width: min(320px, var(--dsh-anchored-max-width, 100vw));
+}
+
+.search {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 2px 2px 4px;
+  padding: 6px 8px;
+  border-radius: var(--dsw-radius-md);
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.search input {
+  flex: 1;
+  min-width: 0;
+  border: none;
+  outline: none;
+  background: transparent;
+  color: var(--dsw-alias-label-primary);
+  font: inherit;
+  font-size: 14px;
+  line-height: 20px;
+}
+
+.search input::placeholder {
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.search input::-webkit-search-cancel-button {
+  display: none;
+}
+
+/* 34px menu rows: eight are visible, the rest scroll. */
+.choices {
+  display: flex;
+  flex-direction: column;
+  max-height: calc(34px * 8);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.choice {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.choiceName {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.empty {
+  padding: 8px;
+  font-size: 13px;
+  color: var(--dsw-alias-label-tertiary);
+}
