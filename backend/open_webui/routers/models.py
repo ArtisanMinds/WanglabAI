@@ -82,6 +82,11 @@ async def get_model_prices(request: Request, user=Depends(get_verified_user)):
     tools = [{"id": WEB_TOOL_MODELS[name], "name": WEB_TOOL_NAMES[name],
               "price": prices[name]}
              for name in service_names]
+    from open_webui.utils.professional_search import load_professional_search
+    professional = load_professional_search()
+    if professional.enabled:
+        tools.append({"id": "web_research", "name": "web_research",
+                      "price": {"mode": "request", "request": float(professional.price)}})
     return {"items": items, "currency": "USD", "tools": tools}
 
 

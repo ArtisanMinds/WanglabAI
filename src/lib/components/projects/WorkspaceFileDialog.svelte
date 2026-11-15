@@ -3,6 +3,7 @@
 	import { folders as workspaceFolders } from '$lib/stores';
 	import {
 		createWorkspaceDirectory,
+		uploadWorkspaceFile,
 		getWorkspaceFiles,
 		renameWorkspaceEntry,
 		type WorkspaceFile,
@@ -17,7 +18,7 @@
 	import XMark from '$lib/components/icons/XMark.svelte';
 
 	export let show = false;
-	export let action: 'mkdir' | 'rename' | 'move' = 'mkdir';
+	export let action: 'create' | 'mkdir' | 'rename' | 'move' = 'mkdir';
 	export let scope: WorkspaceScope;
 	export let directory = '.';
 	export let location = '';
@@ -34,7 +35,7 @@
 	let listing = false;
 	let request: AbortController | null = null;
 	let opened = false;
-	$: title = action === 'mkdir' ? 'New folder' : action === 'rename' ? 'Rename' : 'Move to folder';
+	$: title = action === 'create' ? 'New file' : action === 'mkdir' ? 'New folder' : action === 'rename' ? 'Rename' : 'Move to folder';
 	$: targetName = targetLocation === 'source' ? location : targetLocation === 'personal'
 		? $i18n.t('Conversation files') : $workspaceFolders.find(folder => folder.id === targetLocation)?.name ?? '';
 	$: validName =
@@ -93,13 +94,15 @@
 			const parent = action === 'move' ? targetDirectory : directory;
 			const name = action === 'move' ? entry!.name : filename.trim();
 			const destination = parent === '.' ? name : `${parent}/${name}`;
-			if (action === 'mkdir')
+			if (action === 'create')
+				await uploadWorkspaceFile(localStorage.token, target, parent, new File([], name), { createOnly: true });
+			else if (action === 'mkdir')
 				await createWorkspaceDirectory(localStorage.token, target, destination);
 			else await renameWorkspaceEntry(localStorage.token, target, entry!.path, destination, action === 'move' ? destinationScope() : target, entry?.file_id);
 			show = false;
 			dispatch('complete', target);
 		} catch (reason) {
-			error = reason instanceof Error ? reason.message : String(reason);
+			error = $i18n.t(reason instanceof Error ? reason.message : String(reason));
 		} finally {
 			busy = false;
 		}

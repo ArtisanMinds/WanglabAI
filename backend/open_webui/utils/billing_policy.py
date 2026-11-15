@@ -6,9 +6,10 @@ from decimal import Decimal
 from threading import Lock
 
 from open_webui.utils.image_generation import image_model_family
-from open_webui.utils.model_presentation import model_group_name
+from open_webui.utils.model_presentation import model_group_name, provider_for_group_name
 
 from open_webui.utils.billing_settings import BillingSettings
+from open_webui.utils.provider_models import infer_catalog_provider
 
 _catalog_lock = Lock()
 _catalog_expires_at = 0.0
@@ -59,21 +60,39 @@ def billing_model_metadata(model_id: object, *, revision: int | None = None) -> 
 
 
 def model_cost_multiplier(model_id: object, model: dict | None = None, *, settings: BillingSettings | None = None) -> Decimal:
-    if str(model_id or '') in {'deepseek-search', 'deepseek-fetch'}:
+    if str(model_id or '') in {'deepseek-search', 'deepseek-fetch', 'web_search', 'web_fetch', 'web_research'}:
         return Decimal(1)
     settings = settings or BillingSettings()
     model = model or {}
-    group = model_group_name(model)
-    if group.casefold() != 'default' or (model and 'default' in settings.groups):
-        return settings.for_group(group)
     meta = (model.get('info') or {}).get('meta') or model.get('meta') or {}
     names = (model_id, model.get('id'), model.get('base_model_id'),
              model.get('catalogModelId'), meta.get('catalogModelId'))
-    if any(image_model_family(name) for name in names) or (meta.get('capabilities') or {}).get('is_image_model') is True:
+    # Known image-model IDs must stay in Image even when a connection's
+    # provider family or a stale group tag says Doubao/OpenAI.
+    if any(image_model_family(name) for name in names):
         return settings.for_group('Image')
-    provider = str(meta.get('catalogProvider') or model.get('catalogProvider') or '').casefold()
+    if (meta.get('capabilities') or {}).get('is_image_model') is True:
+        return settings.for_group('Image')
+    # The model namespace is authoritative for known provider-owned IDs. This
+    # repairs stale catalog metadata saved when an OpenAI-compatible connection
+    # was mistaken for the upstream provider.
+    namespace_provider = next(
+        (provider for name in names if (provider := infer_catalog_provider(name))),
+        '',
+    )
+    provider = namespace_provider or str(
+        meta.get('catalogProvider') or model.get('catalogProvider') or ''
+    ).casefold()
+    group = model_group_name(model)
+    group_provider = provider_for_group_name(group)
+    if group.casefold() not in {'', 'default'}:
+        if provider and group_provider and group_provider != provider:
+            return settings.for_group(provider)
+        return settings.for_group(group)
     if provider in settings.groups:
         return settings.for_group(provider)
+    if provider == 'doubao':
+        return settings.for_group('Doubao')
     name = _model_key(model_id)
     if name.startswith('claude-'):
         return settings.for_group('Anthropic')

@@ -3,7 +3,7 @@ import { WEBUI_API_BASE_URL } from '$lib/constants';
 export type TerminalPermission = 'read-only' | 'workspace-write' | 'danger-full-access';
 export type BuiltinAgentMode = 'minimal' | 'standard';
 /** `fetch` is the saved key of the combined Search switch (web search and page reading). */
-export type OptionalModeCapability = 'fetch' | 'image' | 'subagents' | 'workflow' | 'goal';
+export type OptionalModeCapability = 'fetch' | 'image' | 'professional_search' | 'subagents' | 'workflow' | 'goal';
 export type ModeCapabilityDefaults = {
 	minimal: { fetch: boolean; image: boolean };
 	standard: { image: boolean; subagents: boolean; workflow: boolean; goal: boolean };

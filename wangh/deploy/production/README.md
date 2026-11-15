@@ -132,7 +132,9 @@ docker compose --env-file wangh/deploy/production/.env -f wangh/deploy/productio
 ```
 
 - Never use `--remove-orphans`; another service shares the project label.
-- Scheduled deployments use `update-when-idle.py` with its defaults: no user
+- Scheduled deployments use `update-when-idle.py` against this directory’s
+  canonical `compose.json`; update it to the selected release before starting
+  the helper. Cached Compose copies are release evidence only. Its defaults: no user
   activity for 180 s, no active runs or unfinished jobs, no running Worker
   sessions, three idle observations plus a final recheck. Only an explicit
   user request may relax this (`--conversations-only`).

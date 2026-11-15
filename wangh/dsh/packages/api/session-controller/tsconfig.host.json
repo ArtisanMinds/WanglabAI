@@ -29,6 +29,7 @@
     "src/agent-lifecycle.ts",
     "src/capabilities.ts",
     "src/image-tool.ts",
+    "src/professional-search-tool.ts",
     "src/wangh-tools.ts",
     "src/assistant-text-edit.ts",
     "src/history-import.ts"

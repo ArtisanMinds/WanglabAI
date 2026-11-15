@@ -83,6 +83,7 @@ describe('Markdown implementation registration', () => {
     const view = runtime.renderRoot()
     expect(view.getByRole('heading', { name: 'Notes' })).toBeDefined()
     expect(view.getByRole('button', { name: 'Copy' })).toBeDefined()
+    expect(view.getByRole('button', { name: 'Table of contents' })).toBeDefined()
     await waitFor(() => {
       expect(new URL(view.getByAltText('diagram').getAttribute('src')!).searchParams.get('path'))
         .toBe('/work/guide/images/a.png')
@@ -92,10 +93,12 @@ describe('Markdown implementation registration', () => {
     await act(async () => { locale.setLocale('zh') })
     expect(locale.bind('documentMarkdown')).toBe(t)
     expect(view.getByRole('button', { name: '复制' })).toBeDefined()
+    expect(view.getByRole('button', { name: '标题目录' })).toBeDefined()
     expect(useTabInfo).not.toHaveBeenCalled()
 
     await act(async () => { preferences.update(draft => { draft.renderMarkdownInPreviews = false }) })
     expect(view.queryByRole('heading', { name: 'Notes' })).toBeNull()
+    expect(view.queryByRole('button', { name: '标题目录' })).toBeNull()
     expect(view.queryByAltText('diagram')).toBeNull()
     expect(view.container.querySelector('[data-document-markdown-source] pre')?.textContent)
       .toBe('# Notes\n\n```ts\nconst value = 1\n```\n\n![diagram](images/a.png)')

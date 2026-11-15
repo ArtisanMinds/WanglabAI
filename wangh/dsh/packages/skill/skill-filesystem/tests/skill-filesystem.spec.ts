@@ -219,7 +219,31 @@ describe('FileSystemSkillProvider', () => {
 
     const noGit = await tempDir('skill-no-git')
     await writeSkill(join(noGit, '.dsh/skills'), 'fallback-root', 'Fallback root')
+    // Host ancestors may themselves be repositories; this fixture owns a Git-free view.
+    await ctx.plugin(TestFileSystem)
+    const fs = ctx.fs as TestFileSystem
+    let ancestor = dirname(noGit)
+    while (true) {
+      fs.failResolvePaths.add(join(ancestor, '.git'))
+      const parent = dirname(ancestor)
+      if (parent === ancestor) break
+      ancestor = parent
+    }
     expect((await ctx.skills.list({ cwd: noGit })).map(skill => skill.name)).toContain('fallback-root')
+  })
+
+  it('reports an unreadable trusted-host skill file as SKILL_READ_FAILED', async () => {
+    const home = await tempDir('skill-unreadable-home')
+    const bundled = await tempDir('skill-unreadable-bundled')
+    await writeSkill(bundled, 'bundled-only', 'bundled skill')
+    const ctx = await setupLocal(home, { bundledSkillDir: bundled })
+    expect((await ctx.skills.list()).map(skill => skill.name)).toEqual(['bundled-only'])
+    const file = join(bundled, 'bundled-only/SKILL.md')
+    await rm(file)
+    await mkdir(file)
+    await expect(ctx.skills.get('bundled-only')).rejects.toMatchObject({
+      name: 'SkillError', code: 'SKILL_READ_FAILED', cause: { code: 'EISDIR' },
+    })
   })
 
   it('serves bundled skills while a cold executor is unavailable and retries project discovery', async () => {

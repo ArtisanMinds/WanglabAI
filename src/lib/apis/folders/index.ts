@@ -36,6 +36,14 @@ export const createNewFolder = async (token: string, folderForm: FolderForm) => 
 	return res;
 };
 
+export const syncWorkspaceFolders = async (token: string, signal?: AbortSignal) => {
+	const response = await fetch(`${WEBUI_API_BASE_URL}/wanglab/agents/workspace/folders/sync`, {
+		method: 'POST', signal, headers: { authorization: `Bearer ${token}` }
+	});
+	if (!response.ok) throw await response.json();
+	return response.json();
+};
+
 export const getFolders = async (token: string = '', signal?: AbortSignal) => {
 	let error = null;
 

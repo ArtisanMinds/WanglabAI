@@ -7,6 +7,8 @@ kind: "package-library"
 
 [English](README.md) | 中文
 
+`compactTokenCount` 统一用量和上下文的 token 展示：小于 1,000 显示整数，千位使用 K，百万位使用 M，缩放后小于 100 时保留一位小数。调用方提供本地化单位模板；999.5K 向上取整为 1M，底层数值保持不变。
+
 ## 概述
 
 使用 `dsh-client-ui-primitives`，通过共享 React UI 构建 Web 客户端控件并渲染 agent 输出。它提供标准控件、图标、锚定浮层，以及用于带 TeX 公式的 Markdown、终端输出、文件读取、差异、搜索、网页检索和 JSON 的渲染器。这些渲染器会丢弃原始 HTML、限制链接并解析 ANSI 转义序列，以处理不受信任的模型输出。组件不 import Cordis 运行时；调用方提供本地化 label，主题相关颜色使用 `--dsw-*` 设计 token。
@@ -113,6 +115,8 @@ kind: "package-library"
 
 ### 渲染 agent 输出
 
+`CodeBlock` 接受可选的文件编辑回调和本地化标签。调用方可以直接进入编辑模式，并在保存或取消后收到完成回调；保存失败时保留草稿。Ctrl/Cmd+S 通过同一回调保存。
+
 共享语法高亮器仅在代码首次需要高亮时初始化。空白或纯文本对话不会在启动时编译语法；首次可见的代码内容承担一次性初始化开销。Markdown 代码块继续按视口激活，并保留逐行扫描预算。
 
 可选的 LaTeX 代码预览复用消息的 Markdown 与 KaTeX 渲染器，仅在代码块首次进入视口后转换已完成且需要预览的内容，并沿用文档预览的 Worker 和缓存。收起的代码块不挂载预览；预览和编辑模式跳过源码高亮。标题显示为标题，行内公式保留在段落内，独立公式保留原有数学环境。文档中的宏定义（`\newcommand`、`\DeclareMathOperator`、无参数 `\def`）会被展开，公式内同样生效。引用按首次出现或 `thebibliography` 顺序显示为 `[n]`，并在 `\bibliography` 处列出编号与键名；`\ref` 类引用解析为章节、图表和公式编号，无法解析时显示 `??`；图表标题加上 `图 n`/`表 n`（英文源码为 `Figure n`/`Table n`）前缀；`tabular` 转为不含横线行的 Markdown 表格；脚注以内联括号显示。预览是格式转换而非 TeX 编译，不支持的宏包和版式只做近似呈现。复制和编辑使用原始源码。流式与已完成回复中的 Markdown 均将单个波浪号视为普通文本，双波浪号表示删除线。
@@ -158,7 +162,7 @@ kind: "package-library"
 
 `Menu.listClassName` 独立控制菜单卡片样式，不影响入口容器，也适用于 portal 模式。前置图标使用 `--dsw-alias-menu-icon` 文本色；破坏性操作图标保留错误色。
 
-`MenuItem.toggle` 使用 `menuitemcheckbox` 行与共享紧凑开关指示，不嵌套可交互控件。`hint` 将共享 Tooltip 应用于整行，同时提供无障碍描述。禁用的开关仍可通过键盘聚焦以查看说明，但拒绝切换。聚焦开关时按 Tab 只退出，不更改状态；普通操作行保留原有选择行为。
+`MenuItem.toggle` 使用 `menuitemcheckbox` 行与共享紧凑开关指示，不嵌套可交互控件。`hint` 将共享 Tooltip 应用于整行，同时提供无障碍描述。禁用的开关仍可通过键盘聚焦以查看说明，但拒绝切换。聚焦开关时按 Tab 只退出，不更改状态；普通操作行保留原有选择行为。可选的 `info` 操作以独立按钮紧跟行名称；开关保持统一的右侧对齐。
 
 `Menu` 将卡片材质交给 `MenuSurface`，自定义菜单也使用该组件。`MenuSurface` 转发 div 属性和 ref，采用透明填充及模糊，`compact` 使用较小圆角。默认相对定位使材质层限制在容器内；调用方的类可以设置 fixed 或 absolute 定位。macOS 上，不接收交互的底层通过 CSS 锚点跟随卡片，并随卡片卸载；该底层要求 Web 外壳隔离 body 的层叠上下文。功能类控制布局和层级，组件负责材质和外圆角（[菜单规则](../../../docs/web-styling.zh.md#component-rules)）。 模态遮罩保留黑色半透明填充，不模糊背景。
 

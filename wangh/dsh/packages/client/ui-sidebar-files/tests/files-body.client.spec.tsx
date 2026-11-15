@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 /** File-tree presentation over controlled directory watches and deferred listings. */
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest'
-import { act, cleanup, fireEvent, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, waitFor, within } from '@testing-library/react'
 import { useSyncExternalStore } from 'react'
 import { Context } from '@deepseek-ai/cordis'
 import { makeTranslate, RemoteError } from '@deepseek-ai/dsh-client-test-runtime'
@@ -35,7 +35,7 @@ afterEach(() => { cleanup(); vi.unstubAllGlobals() })
 
 function fileManagement(change = vi.fn(), restore = vi.fn()): WorkspaceOperations {
   return { compare: vi.fn(), binding: async () => ({ root: ROOT, uploadEnabled: true }),
-    mkdir: vi.fn(), change, restore, upload: vi.fn(), download: () => '' }
+    createFile: vi.fn(), mkdir: vi.fn(), change, restore, upload: vi.fn(), download: () => '', downloadEntries: vi.fn() }
 }
 
 /** Row labels in document order. */
@@ -44,6 +44,43 @@ function names(root: HTMLElement): string[] {
 }
 
 describe('FilesBody', () => {
+  it.each(['create', 'mkdir'] as const)('creates through the empty workspace menu: %s', async action => {
+    const management = fileManagement()
+    const { view, script } = mountBody(ROOT, undefined, { management })
+    await act(() => script.watches.ready(ROOT))
+    await act(() => script.settle({ ok: true, value: { truncated: false, entries: [] } }))
+    fireEvent.contextMenu(view.container.querySelector('[data-files-body]')!, { clientX: 15, clientY: 20 })
+    const label = zh[action === 'create' ? 'file.newFile' : 'file.newFolder']
+    await waitFor(() => expect((view.getByRole('menuitem', { name: label }) as HTMLButtonElement).disabled).toBe(false))
+    fireEvent.click(view.getByRole('menuitem', { name: label }))
+    fireEvent.change(view.getByRole('textbox', { name: zh['file.name'] }), { target: { value: 'new-entry' } })
+    fireEvent.click(view.getByRole('button', { name: zh['file.confirm'] }))
+    await waitFor(() => expect(action === 'create' ? management.createFile : management.mkdir)
+      .toHaveBeenCalledWith(ROOT, 'new-entry', expect.any(AbortSignal)))
+  })
+  it('shows the actual drop destination only inside Files and uploads into the hovered folder', async () => {
+    const management = fileManagement()
+    const { view, script } = mountBody(ROOT, undefined, { management })
+    await act(() => script.watches.ready(ROOT))
+    await act(() => script.settle({ ok: true, value: { truncated: false, entries: [{ name: 'papers', type: 'directory' }] } }))
+    const region = view.container.querySelector('[data-files-root]')!
+    const folder = view.getByRole('button', { name: 'papers' })
+    const dataTransfer = { types: ['Files'], files: [new File(['test'], 'synthetic.txt')], items: [], dropEffect: 'none' }
+    fireEvent.dragEnter(folder, { dataTransfer })
+    expect(folder.closest('li')?.hasAttribute('data-files-drop-target')).toBe(true)
+    expect(view.getByRole('status').textContent).toBe(zh['file.dropHere'].replace('{name}', 'papers'))
+    fireEvent.dragOver(document.body, { dataTransfer })
+    expect(folder.closest('li')?.hasAttribute('data-files-drop-target')).toBe(false)
+    expect(view.queryByText(zh['file.dropHere'].replace('{name}', 'papers'))).toBeNull()
+    fireEvent.dragOver(region, { dataTransfer })
+    expect(view.getByRole('status').textContent).toContain(ROOT)
+    fireEvent.dragOver(folder, { dataTransfer })
+    expect(dataTransfer.dropEffect).toBe('copy')
+    fireEvent.drop(folder, { dataTransfer })
+    await waitFor(() => { expect(management.upload).toHaveBeenCalledWith(`${ROOT}/papers`, dataTransfer.files[0], expect.any(AbortSignal), expect.any(Function), 'synthetic.txt') })
+    expect(view.queryByText(zh['file.dropHere'].replace('{name}', 'papers'))).toBeNull()
+  })
+
   it('sorts loaded rows locally in either direction and preserves the order after remount and refresh', async () => {
     const { view, script, remount } = mountBody()
     await act(() => script.watches.ready(ROOT))
@@ -78,7 +115,7 @@ describe('FilesBody', () => {
     await act(() => script.settle({ ok: true, value: { truncated: false, entries: [] } }))
     expect(view.getByText(zh.empty)).toBeTruthy()
     expect(view.queryByRole('toolbar', { name: zh['file.selection'] })).toBeNull()
-    expect(view.getByRole('button', { name: zh['file.uploadAttachments'] })).toBeTruthy()
+    expect(view.getByRole('button', { name: zh['file.actions'] })).toBeTruthy()
     fireEvent.click(view.getByRole('button', { name: zh['file.time'] }))
     act(() => instance.actions.loaded(PANE, ROOT, { truncated: false, entries: [
       { name: 'old.md', type: 'file', modified: 100 }, { name: 'new.md', type: 'file', modified: 200 },
@@ -310,7 +347,7 @@ describe('FilesBody', () => {
     const useFileChanges: SnapshotSelectorHook<WorkspaceEdit[]> = (select) => { readChanges(); return select(changes) }
     const listChanges = vi.fn(() => changes)
     const management: WorkspaceOperations = { listChanges, compare: vi.fn(), binding: async () => ({ root: ROOT, uploadEnabled: true }),
-      mkdir: vi.fn(), change: vi.fn(), restore: vi.fn(), upload: vi.fn(), download: () => '' }
+      createFile: vi.fn(), mkdir: vi.fn(), change: vi.fn(), restore: vi.fn(), upload: vi.fn(), download: () => '', downloadEntries: vi.fn() }
     const { view, script, instance, tabActions } = mountBody(ROOT, undefined, { management, useFileChanges })
     await act(() => script.watches.ready(ROOT))
     await act(() => script.settle({ ok: true, value: ROOT_LEVEL }))
@@ -757,7 +794,7 @@ it('uses host folder roots for history and comparison labels when cwd differs an
     folders: [{ id: 'folder', name: 'patent', root: folderRoot }] }
   const changes: WorkspaceEdit[] = [{ id: 'legacy', time: 1, path: `${folderRoot}/report.md` }]
   const management: WorkspaceOperations = { listChanges: () => changes, compare: vi.fn(),
-    binding: async () => ({ root, uploadEnabled: true }), mkdir: vi.fn(), change: vi.fn(), restore: vi.fn(), upload: vi.fn(), download: () => '' }
+    binding: async () => ({ root, uploadEnabled: true }), createFile: vi.fn(), mkdir: vi.fn(), change: vi.fn(), restore: vi.fn(), upload: vi.fn(), download: () => '', downloadEntries: vi.fn() }
   vi.stubGlobal('__DSH_EMBEDDED__', true)
   vi.stubGlobal('__WANGH_WORKSPACE__', binding)
   const ctx = new Context()
@@ -863,3 +900,66 @@ it('shows busy feedback and a shared error toast when manual refresh fails', asy
   expect(view.getAllByRole('alert').some(alert => alert.parentElement === document.body && alert.textContent === zh['error.notFound'])).toBe(true)
   expect(view.getByRole('button', { name: 'README.md' })).toBeTruthy()
 })
+
+it('downloads selected directories once, keeps selection on failure, and locks batch actions until settled', async () => {
+  let reject: ((error: Error) => void) | undefined
+  const management = fileManagement()
+  management.downloadEntries = vi.fn(() => new Promise<void>((_resolve, fail) => { reject = fail }))
+  const { view, script, instance } = mountBody(ROOT, undefined, { management })
+  await act(() => script.watches.ready(ROOT))
+  await act(() => script.settle({ ok: true, value: { truncated: false, entries: [{ name: '资料', type: 'directory' }, { name: 'report.txt', type: 'file' }] } }))
+  act(() => {
+    instance.actions.loaded(PANE, `${ROOT}/资料`, { truncated: false, entries: [{ name: '中文 file.txt', type: 'file' }] })
+    instance.actions.toggled(PANE, `${ROOT}/资料`)
+  })
+  fireEvent.click(view.getByRole('checkbox', { name: zh['file.selectAll'] }))
+  const download = view.getByRole('button', { name: zh['file.downloadSelected'] })
+  fireEvent.click(download)
+  expect(download.getAttribute('aria-busy')).toBe('true')
+  expect((view.getByRole('button', { name: zh['file.trashSelected'] }) as HTMLButtonElement).disabled).toBe(true)
+  expect(management.downloadEntries).toHaveBeenCalledWith([
+    expect.objectContaining({ path: `${ROOT}/资料`, directory: true }),
+    expect.objectContaining({ path: `${ROOT}/report.txt`, directory: false }),
+  ], expect.any(AbortSignal))
+  await act(async () => { reject!(new Error('offline')) })
+  expect(view.getByRole('alert').textContent).toBe(zh['file.downloadFailed'])
+  expect(download.getAttribute('aria-busy')).toBe('false')
+  expect(view.getByText(zh['file.selectedCount'].replace('{count}', '3'))).toBeTruthy()
+  management.downloadEntries = vi.fn().mockResolvedValue(undefined)
+  fireEvent.click(download)
+  await waitFor(() => { expect(management.downloadEntries).toHaveBeenCalledTimes(1) })
+})
+
+it('shows dotfiles after remount even when a retained tree contains an old hidden-file preference', async () => {
+  const { view, script, instance, remount } = mountBody(ROOT, undefined, { management: fileManagement() })
+  await act(() => script.watches.ready(ROOT))
+  await act(() => script.settle({ ok: true, value: { truncated: false, entries: [{ name: '.env', type: 'file' }] } }))
+  const current = instance.getSnapshot()
+  const pane = current.byPane[PANE]!
+  const legacyTree = { ...pane.tree!, showHidden: false }
+  act(() => instance.store.set({ ...current, byPane: { ...current.byPane, [PANE]: { ...pane, tree: legacyTree } } }))
+  expect(names(view.container)).toEqual([`${ROOT}/.env`])
+  expect(view.getAllByRole('toolbar').map(toolbar => toolbar.getAttribute('aria-label')))
+    .toEqual([zh['file.sort'], zh['file.selection']])
+  view.unmount()
+  const back = remount()
+  expect(names(back.container)).toEqual([`${ROOT}/.env`])
+  fireEvent.click(back.getByRole('checkbox', { name: zh['file.selectAll'] }))
+  expect(back.getByRole('button', { name: zh['file.referenceSelected'] })).toBeTruthy()
+  expect(back.getByRole('button', { name: zh['file.downloadSelected'] })).toBeTruthy()
+  expect(back.getByRole('button', { name: zh['file.trashSelected'] })).toBeTruthy()
+})
+
+ it('moves existing files into a folder by dragging and does not upload them', async () => {
+  const management = fileManagement()
+  const { view, script } = mountBody(ROOT, undefined, { management })
+  await act(() => script.watches.ready(ROOT))
+  await act(() => script.settle({ ok: true, value: ROOT_LEVEL }))
+  const dataTransfer = { types: ['application/x-wanglab-workspace-entries'], setData: vi.fn(), effectAllowed: '', dropEffect: '' }
+  fireEvent.dragStart(view.getByRole('button', { name: 'README.md' }), { dataTransfer })
+  fireEvent.dragOver(view.getByRole('button', { name: 'src' }), { dataTransfer })
+  expect(dataTransfer.dropEffect).toBe('move')
+  fireEvent.drop(view.getByRole('button', { name: 'src' }), { dataTransfer })
+  await waitFor(() => expect(management.change).toHaveBeenCalledWith(`${ROOT}/README.md`, 'move', `${ROOT}/src`, expect.any(AbortSignal)))
+  expect(management.upload).not.toHaveBeenCalled()
+ })

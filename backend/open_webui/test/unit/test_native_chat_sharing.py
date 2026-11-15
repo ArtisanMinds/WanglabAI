@@ -267,6 +267,8 @@ def test_shared_native_image_is_readable_only_through_exact_active_manifest(shar
         "attachmentId": attachment_id,
         "mediaType": "image/png",
         "bytes": len(data),
+        "width": 1,
+        "height": 1,
         "name": "picture.png",
     }
     events = text_history()
@@ -275,9 +277,7 @@ def test_shared_native_image_is_readable_only_through_exact_active_manifest(shar
     async def rpc(_chat, _session, method, params):
         if method == "session.history":
             return {"events": events, "hasMore": False}
-        assert method == "session.attachment" and params == {
-            "attachmentId": attachment_id
-        }
+        assert method == "session.attachment" and params == {"attachment": image}
         return {"attachment": image, "data": base64.b64encode(data).decode()}
 
     sharing.rpc.side_effect = rpc

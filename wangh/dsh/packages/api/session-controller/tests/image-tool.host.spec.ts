@@ -297,18 +297,21 @@ it('returns Markdown only when the route cannot read images or storage refuses t
   expect((await execute()).content).toEqual([{ type: 'text', text: generated.content }])
 })
 
-it('lists the image skill only while the image tool is enabled', async () => {
+it('gates each bundled tool skill on its matching enabled tool', async () => {
   const fixture = await harness()
   const disposals: ReturnType<typeof vi.fn>[] = []
-  const restrict = vi.fn(() => { const dispose = vi.fn(); disposals.push(dispose); return dispose })
+  const restrict = vi.fn((..._args: unknown[]) => { const dispose = vi.fn(); disposals.push(dispose); return dispose })
   fixture.ctx.provide('skills', { restrict, list: () => Promise.resolve([]) } as never)
   const { agent } = await fixture.create('image-skill', 'standard')
-  expect(restrict).toHaveBeenLastCalledWith({ deny: [IMAGE_GENERATION_SKILL] }, agent.ctx)
+  expect(restrict).toHaveBeenLastCalledWith({ deny: [IMAGE_GENERATION_SKILL, 'professional-search'] }, agent.ctx)
   await fixture.agents.capabilities.selectTools(agent, { sessionId: agent.session.id, tools: ['generate_image'] })
-  expect(disposals.at(-1)).toHaveBeenCalledOnce()
-  expect(restrict).toHaveBeenCalledTimes(1)
+  expect(disposals[0]).toHaveBeenCalledOnce()
+  expect(restrict.mock.calls.at(-1)?.[0]).toEqual({ deny: ['professional-search'] })
+  expect(restrict).toHaveBeenCalledTimes(2)
   await fixture.agents.capabilities.selectTools(agent, { sessionId: agent.session.id, tools: [] })
+  expect(restrict).toHaveBeenLastCalledWith({ deny: [IMAGE_GENERATION_SKILL, 'professional-search'] }, agent.ctx)
+  await fixture.agents.capabilities.selectTools(agent, { sessionId: agent.session.id, tools: ['web_research'] })
   expect(restrict).toHaveBeenLastCalledWith({ deny: [IMAGE_GENERATION_SKILL] }, agent.ctx)
   await fixture.agents.capabilities.selectSkills(agent, [])
-  expect(restrict).toHaveBeenLastCalledWith({ allow: [IMAGE_GENERATION_SKILL] }, agent.ctx)
+  expect(restrict).toHaveBeenLastCalledWith({ allow: [IMAGE_GENERATION_SKILL, 'professional-search'] }, agent.ctx)
 })

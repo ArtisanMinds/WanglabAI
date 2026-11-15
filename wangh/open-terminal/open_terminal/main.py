@@ -35,6 +35,8 @@ from starlette.datastructures import MutableHeaders
 from starlette.formparsers import MultiPartParser, MultiPartException, parse_options_header
 from starlette.requests import ClientDisconnect
 
+from open_terminal.agents import discovery as agent_discovery, sessions as agent_sessions
+from open_terminal.agents.router import router as agent_router
 from open_terminal.dependencies import get_filesystem, matches_api_key, verify_api_key
 from open_terminal.env import API_KEY, BINARY_FILE_MIME_PREFIXES, CORS_ALLOWED_ORIGINS, ENABLE_BROWSER, ENABLE_DESKTOP, ENABLE_NOTEBOOKS, ENABLE_SYSTEM_PROMPT, ENABLE_TERMINAL, EXECUTE_DESCRIPTION, EXECUTE_TIMEOUT, FILE_BROWSER_ROOT, LOG_DIR, MAX_PROCESSES, MAX_TERMINAL_SESSIONS, MULTI_USER, OPEN_TERMINAL_INFO, PROCESS_LOG_RETENTION, SESSION_CWD_TTL, SYSTEM_PROMPT, TERMINAL_TERM
 from open_terminal.utils.runner import PipeRunner, ProcessRunner, create_runner, read_pty, write_pty, PtyRunner
@@ -44,9 +46,11 @@ from open_terminal.utils.fs import UserFS, FullFileResponse, TemporaryFileRespon
 from open_terminal.utils.limits import CHUNK_SIZE, NormalizeNullQueryMiddleware, run_io, run_worker
 from open_terminal.utils.office_preview import OFFICE_EXTENSIONS, MAX_PREVIEW_BYTES, cached_office_preview, render_office_preview
 from open_terminal.utils.git import GitRepository
+from open_terminal.utils.system import collect_system_info, foreground_process
 from open_terminal.utils.events import system_events
 from open_terminal.utils.search import search_entries, matching_files, ranked_page
 from open_terminal.utils.skills import join_skill_path, list_skill_resources, parse_skill_frontmatter
+from open_terminal.utils.setup import setup_status, start_directory
 
 MATCH_PAGE_SIZE = 100
 MAX_CONTENT_MATCHES_PER_FILE = 3
@@ -189,6 +193,8 @@ async def lifespan(app):
     finally:
         maintenance.cancel()
         await asyncio.gather(maintenance, return_exceptions=True)
+        await agent_discovery.shutdown()
+        await agent_sessions.shutdown()
         for process in list(_processes.values()):
             if process.finished_at is None:
                 process.runner.kill(force=True)
@@ -203,7 +209,7 @@ async def lifespan(app):
             from open_terminal.browser.router import shutdown as shutdown_browsers
             await shutdown_browsers()
         if ENABLE_DESKTOP:
-            from open_terminal.desktop import shutdown as shutdown_desktops
+            from open_terminal.desktop.router import shutdown as shutdown_desktops
             await shutdown_desktops()
         global _port_proxy_client
         if _port_proxy_client is not None:
@@ -217,6 +223,7 @@ app = FastAPI(
     description="A remote computer API.",
     version=_pkg_version("open-terminal"),
 )
+app.include_router(agent_router)
 app.add_middleware(NormalizeNullQueryMiddleware)
 app.add_middleware(
     BrowserCORSMiddleware,
@@ -397,14 +404,14 @@ def _expire_session_cwds():
 
 
 def _get_session_cwd(session_id: str | None, fs: "UserFS") -> str:
-    """Return the tracked cwd for *session_id*, or ``fs.home`` as default."""
+    """Return the tracked cwd for *session_id*, or the start directory as default."""
     _expire_session_cwds()
     key = (fs.home, session_id)
     if session_id and key in _session_cwds:
         cwd, _ = _session_cwds[key]
         _session_cwds[key] = (cwd, time.time())  # refresh TTL
         return cwd
-    return fs.home
+    return start_directory(fs.home)
 
 
 def _set_session_cwd(session_id: str | None, path: str, fs: "UserFS"):
@@ -446,6 +453,7 @@ def _cleanup_log_files(active_paths):
 
 async def _maintenance_loop():
     while True:
+        await agent_sessions.maintain()
         _cleanup_expired()
         _expire_session_cwds()
         if ENABLE_TERMINAL:
@@ -506,10 +514,22 @@ async def get_config():
             "system": ENABLE_SYSTEM_PROMPT,
             "git": shutil.which("git") is not None,
             "events": True,
+            "agents": True,
             "browser": ENABLE_BROWSER,
             "desktop": ENABLE_DESKTOP and desktop_available(),
         },
     }
+
+
+@app.get("/system/info", dependencies=[Depends(verify_api_key)], include_in_schema=False)
+async def system_info(http_request: Request, fs: UserFS = Depends(get_filesystem)):
+    directory = _get_session_cwd(http_request.headers.get("x-session-id"), fs) or fs.home
+    fs._check_path(os.path.realpath(directory))
+    info = await run_io(collect_system_info, directory, fs.username)
+    setup = await run_io(setup_status, fs.home)
+    if setup:
+        info["setup"] = setup
+    return JSONResponse(info, headers={"Cache-Control": "no-store"})
 
 
 if ENABLE_SYSTEM_PROMPT:
@@ -819,9 +839,9 @@ async def git_worktrees(http_request: Request, root: str = ".", fs: UserFS = Dep
 
 @app.get("/git/pr/{view}", dependencies=[Depends(verify_api_key)], include_in_schema=False)
 async def git_pull_requests(http_request: Request, view: str, root: str = ".", number: int = 0,
-                            state: str = "open", fs: UserFS = Depends(get_filesystem)):
+                            state: str = "open", search: str = "", fs: UserFS = Depends(get_filesystem)):
     cwd = _get_session_cwd(http_request.headers.get("x-session-id"), fs)
-    return await GitRepository(fs, root, cwd).pull_requests(view, number, state)
+    return await GitRepository(fs, root, cwd).pull_requests(view, number, state, search)
 
 
 class PullRequestAction(BaseModel):
@@ -845,6 +865,27 @@ async def git_pull_request_action(http_request: Request, action: str, payload: P
             raise HTTPException(400, "Invalid review event")
         action = {"approve": "approve", "comment": "review-comment", "request_changes": "request-changes"}[payload.event]
     return await GitRepository(fs, payload.root, cwd).pull_request_action(action, method=payload.strategy, **fields)
+
+
+@app.get("/git/issue/{view}", dependencies=[Depends(verify_api_key)], include_in_schema=False)
+async def git_issues(http_request: Request, view: str, root: str = ".", number: int = 0,
+                     state: str = "open", search: str = "", fs: UserFS = Depends(get_filesystem)):
+    cwd = _get_session_cwd(http_request.headers.get("x-session-id"), fs)
+    return await GitRepository(fs, root, cwd).issues(view, number, state, search)
+
+
+class IssueAction(BaseModel):
+    root: str = "."
+    number: int = 0
+    title: str = ""
+    body: str = ""
+    reason: str = "completed"
+
+
+@app.post("/git/issue/{action}", dependencies=[Depends(verify_api_key)], include_in_schema=False)
+async def git_issue_action(http_request: Request, action: str, payload: IssueAction, fs: UserFS = Depends(get_filesystem)):
+    cwd = _get_session_cwd(http_request.headers.get("x-session-id"), fs)
+    return await GitRepository(fs, payload.root, cwd).issue_action(action, **payload.model_dump(exclude={"root"}))
 
 
 class GitActionRequest(BaseModel):
@@ -1150,7 +1191,9 @@ async def get_document_preview(key: str = Query(..., pattern=r"^[a-f0-9]{64}$"))
 )
 async def serve_file(path: str, fs: UserFS = Depends(get_filesystem)):
     """Path-based alias for view_file — enables relative URL resolution in iframes."""
-    return await view_file(path=f"/{path}", preview=False, fs=fs)
+    if not path.startswith("/") and not os.path.isabs(path):
+        path = f"/{path}"
+    return await view_file(path=path, preview=False, fs=fs)
 
 
 @app.post(
@@ -1676,6 +1719,7 @@ async def upload_file(
     http_request: Request,
     directory: str = Query(..., description="Destination directory for the file."),
     fs: UserFS = Depends(get_filesystem),
+    overwrite: bool = True,
 ):
     try:
         content_type, _ = parse_options_header(http_request.headers.get("content-type"))
@@ -1707,7 +1751,9 @@ async def upload_file(
     try:
         fs._check_path(path)
         await fs.mkdir(directory)
-        size = await fs.write_chunks(path, chunks())
+        size = await fs.write_chunks(path, chunks(), overwrite=overwrite)
+    except FileExistsError as e:
+        raise HTTPException(status_code=409, detail="A file with this name already exists") from e
     except PermissionError as e:
         raise HTTPException(status_code=403, detail=str(e))
     except OSError as e:
@@ -1717,11 +1763,38 @@ async def upload_file(
     return {"path": path, "size": size}
 
 
+@app.post("/files/create", include_in_schema=False, dependencies=[Depends(verify_api_key)])
+async def create_file(http_request: Request, directory: str, fs: UserFS = Depends(get_filesystem)):
+    """Reuse upload handling while refusing to replace an existing file."""
+    return await upload_file(http_request, directory, fs, overwrite=False)
+
+
 class ArchiveRequest(BaseModel):
     paths: list[str] = Field(
         ...,
         description="List of file or directory paths to include in the ZIP archive.",
     )
+    roots: list[str] | None = None
+    names: list[str] | None = None
+    exclude: list[str] = Field(default_factory=list)
+
+
+@app.post("/files/workspace/archive", include_in_schema=False, dependencies=[Depends(verify_api_key)])
+async def archive_workspace_paths(request: ArchiveRequest, fs: UserFS = Depends(get_filesystem)):
+    """Require per-selection workspace roots before using the existing ZIP builder."""
+    if request.roots is None or request.names is None or not 1 <= len(request.paths) <= 500:
+        raise HTTPException(400, "Workspace archive roots and names are required")
+    try:
+        return await archive_paths(request, fs)
+    except HTTPException as error:
+        # A 404 on this dedicated endpoint means an executor needs updating.
+        if error.status_code == 404:
+            raise HTTPException(422, "A selected workspace entry is unavailable") from error
+        raise
+    except PermissionError as error:
+        raise HTTPException(403, "A selected entry is outside the workspace") from error
+    except (ValueError, FileNotFoundError, NotADirectoryError) as error:
+        raise HTTPException(422, "A selected workspace entry is unavailable") from error
 
 
 @app.post(
@@ -1738,16 +1811,29 @@ async def archive_paths(
 
     if not request.paths:
         raise HTTPException(status_code=400, detail="No paths provided")
+    scoped = request.roots is not None
+    if scoped and (len(request.roots) != len(request.paths) or request.names is None or len(request.names) != len(request.paths)):
+        raise HTTPException(400, "Archive selections do not match their workspace roots")
 
     resolved = []
-    for p in request.paths:
+    roots = []
+    for index, p in enumerate(request.paths):
         target = fs.resolve_path(p)
+        if scoped:
+            root = fs.resolve_path(request.roots[index])
+            fs._check_path(root)
+            fs._check_path(target)
+            if (not os.path.isabs(request.roots[index]) or os.path.commonpath((root, target)) != root
+                    or os.path.realpath(root, strict=True) != root
+                    or os.path.commonpath((root, os.path.realpath(target, strict=True))) != root):
+                raise PermissionError("Archive path is outside the workspace")
+            roots.append(root)
         if not await fs.exists(target):
             raise HTTPException(status_code=404, detail=f"Path not found: {p}")
         resolved.append(target)
 
     # Derive a meaningful archive name from the input paths.
-    if len(resolved) == 1:
+    if len(resolved) == 1 and not scoped:
         archive_name = os.path.basename(resolved[0].rstrip("/\\")) or "archive"
     else:
         archive_name = "download"
@@ -1756,28 +1842,57 @@ async def archive_paths(
     os.close(fd)
     stop = threading.Event()
 
-    def archive_files(target):
+    def archive_files(target, root=None):
         if os.path.isfile(target):
             yield target
         elif os.path.isdir(target):
+            if scoped:
+                descriptor = fs.open_workspace_directory(target, root)
+                try:
+                    for directory, dirs, files, _directory_fd in os.fwalk('.', dir_fd=descriptor, follow_symlinks=False):
+                        full_directory = os.path.normpath(os.path.join(target, directory))
+                        dirs[:] = [name for name in dirs if name not in request.exclude]
+                        yield full_directory
+                        for name in files:
+                            if name not in request.exclude:
+                                yield os.path.join(full_directory, name)
+                finally:
+                    os.close(descriptor)
+                return
             for directory, dirs, files in os.walk(target):
-                dirs[:] = [name for name in dirs if fs.is_path_allowed(os.path.join(directory, name))]
+                dirs[:] = [name for name in dirs if fs.is_path_allowed(os.path.join(directory, name))
+                           and (not scoped or name not in request.exclude and not os.path.islink(os.path.join(directory, name)))]
+                if scoped:
+                    yield directory
                 for name in files:
                     full = os.path.join(directory, name)
-                    if fs.is_path_allowed(full):
+                    if fs.is_path_allowed(full) and (not scoped or name not in request.exclude):
                         yield full
 
     def _build_zip():
         with zipfile.ZipFile(temporary, "w", zipfile.ZIP_DEFLATED) as archive:
-            for target in resolved:
+            used_names = set()
+            for index, target in enumerate(resolved):
                 fs._check_path(target)
-                for full in archive_files(target):
+                name = request.names[index] if scoped else os.path.basename(target.rstrip("/\\")) or "dir"
+                if scoped and (name in (".", "..") or not name or any(part in name for part in ("/", "\\", "\x00"))):
+                    raise ValueError("Invalid archive name")
+                original_name = name
+                number = 2
+                while name in used_names:
+                    name = f"{original_name} ({number})"
+                    number += 1
+                used_names.add(name)
+                for full in archive_files(target, roots[index] if scoped else None):
                     if stop.is_set():
                         return
-                    arcname = os.path.basename(full) if full == target else os.path.join(os.path.basename(target.rstrip("/\\")) or "dir", os.path.relpath(full, target))
+                    arcname = name if full == target else os.path.join(name, os.path.relpath(full, target))
+                    if scoped and os.path.isdir(full):
+                        archive.writestr(arcname.rstrip("/") + "/", b"")
+                        continue
                     info = zipfile.ZipInfo.from_file(full, arcname)
                     info.compress_type = zipfile.ZIP_DEFLATED
-                    with open(full, "rb") as source, archive.open(info, "w") as destination:
+                    with (fs.open_workspace_download(full, roots[index]) if scoped else open(full, "rb")) as source, archive.open(info, "w") as destination:
                         while chunk := source.read(CHUNK_SIZE):
                             if stop.is_set():
                                 return
@@ -1953,9 +2068,22 @@ async def execute(
     fs = get_filesystem(http_request)
     session_id = http_request.headers.get("x-session-id")
     session_cwd = _get_session_cwd(session_id, fs) if session_id else None
-    cwd = fs.resolve_path(request.cwd, cwd=session_cwd) if request.cwd else (session_cwd or fs.home)
+    cwd = (
+        fs.resolve_path(request.cwd, cwd=session_cwd)
+        if request.cwd
+        else (session_cwd or start_directory(fs.home))
+    )
 
-    subprocess_env = {**subprocess_environment(), **(request.env or {})}
+    env = request.env
+    if ENABLE_DESKTOP:
+        from open_terminal.desktop.router import desktops
+
+        desktop = desktops.get((http_request.headers.get("x-user-id", ""), fs.home))
+        if desktop is not None and hasattr(desktop, "command_env"):
+            # Lets windows opened by commands appear on the user's running desktop.
+            env = {**desktop.command_env, **(request.env or {})}
+
+    subprocess_env = {**subprocess_environment(), **(env or {})}
     _process_starts_pending += 1
     try:
         runner = await create_runner(
@@ -2358,10 +2486,10 @@ if ENABLE_TERMINAL:
                         f"sudo -i -u {fs.username}",
                         "/dev/null",
                     ]
-                    cwd = session_cwd or fs.home
+                    cwd = session_cwd or start_directory(fs.home)
                 else:
                     shell_cmd = [os.environ.get("SHELL", "/bin/sh")]
-                    cwd = session_cwd or os.getcwd()
+                    cwd = session_cwd or start_directory(fs.home)
 
                 if WORKSPACE_TERMINAL:
                     shell_cmd = workspace_terminal_command(
@@ -2614,6 +2742,9 @@ if ENABLE_TERMINAL:
         ``{"type": "ack", "cursor": <output end>}`` to release more data.
         Reads pause when the attached viewer falls behind; detached shells keep
         running with bounded history.
+
+        Set ``process_info`` to true in auth to receive foreground process
+        changes as ``{"type": "process", "pid": ..., "name": ...}`` on Unix.
         """
         session = _terminal_sessions.get(session_id)
         if session is None or not _owns_terminal(session, ws):
@@ -2668,6 +2799,13 @@ if ENABLE_TERMINAL:
 
         async def _pty_reader():
             nonlocal cursor
+            # shortcut: winpty needs separate console foreground detection for Windows.
+            process_info = payload.get("process_info") is True and backend == "pty"
+            # Reset stale titles from retained output before following the live process.
+            replay_end = session["output_offset"]
+            last_process = None
+            last_group = None
+            sampled_at = 0.0
             if flow_control:
                 await ws.send_json({"type": "flow_control"})
             while not stop_event.is_set():
@@ -2675,6 +2813,18 @@ if ENABLE_TERMINAL:
                     session["output_consumed"].clear()
                     await session["output_consumed"].wait()
                 session["output_changed"].clear()
+                if process_info and cursor >= replay_end:
+                    try:
+                        group = os.tcgetpgrp(master_fd)
+                    except OSError:
+                        group = None
+                    now = time.monotonic()
+                    if group != last_group or now - sampled_at >= 0.5:
+                        current = await asyncio.to_thread(foreground_process, master_fd)
+                        last_group, sampled_at = group, now
+                        if current is not None and current != last_process:
+                            await ws.send_json({"type": "process", **current})
+                            last_process = current
                 oldest = session["output_offset"] - len(session["output"])
                 start = max(cursor, oldest)
                 end = min(session["output_offset"], start + 64 * 1024)
@@ -2690,7 +2840,13 @@ if ENABLE_TERMINAL:
                     continue
                 if session["reader_done"]:
                     return
-                await session["output_changed"].wait()
+                if process_info:
+                    try:
+                        await asyncio.wait_for(session["output_changed"].wait(), timeout=0.5)
+                    except asyncio.TimeoutError:
+                        pass
+                else:
+                    await session["output_changed"].wait()
 
         input_queue = asyncio.Queue(maxsize=64)
         input_bytes = 0
@@ -2783,5 +2939,5 @@ if ENABLE_BROWSER:
     app.include_router(browser_router)
 
 if ENABLE_DESKTOP:
-    from open_terminal.desktop import router as desktop_router, available as desktop_available
+    from open_terminal.desktop.router import router as desktop_router, available as desktop_available
     app.include_router(desktop_router, include_in_schema=desktop_available())

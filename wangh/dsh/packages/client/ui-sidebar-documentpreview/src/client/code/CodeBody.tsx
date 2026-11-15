@@ -9,11 +9,13 @@ import css from './CodeBody.module.css'
 
 /** Document owner props and this renderer's localized controls. */
 export type CodeBodyProps = DocumentPreviewProps & PropsLocale<'sidebarCodePreview'> & {
+  initialEditing?: boolean | undefined
+  onEditEnd?: (() => void) | undefined
   saveFile?: ((path: string, text: string, previousText: string) => Promise<void>) | undefined
 }
 
 /** @param props - accumulated document contents and framework props. @returns one stable CodeBlock, or no body for byte contents. */
-export function CodeBody({ resourceAddress, content, wrap, reload, scrollportRef, saveFile, t }: CodeBodyProps): ReactNode {
+export function CodeBody({ resourceAddress, content, wrap, reload, scrollportRef, saveFile, initialEditing, onEditEnd, t }: CodeBodyProps): ReactNode {
   if (content.kind !== 'text') return null
   const file = parseFileAddress(resourceAddress)
   if (file === undefined) throw new Error(`ui-sidebar-documentpreview: not a file address "${resourceAddress}"`)
@@ -30,6 +32,7 @@ export function CodeBody({ resourceAddress, content, wrap, reload, scrollportRef
         wrap={wrap}
         lineNumbers
         editing={!content.eof || saveFile === undefined ? undefined : {
+          initial: initialEditing, onEnd: onEditEnd,
           labels: { edit: t('edit'), save: t('save'), cancel: t('cancel'), saving: t('saving'), failed: t('failed') },
           save: async text => {
             // Textareas normalize CRLF. Retain the original file's convention

@@ -491,7 +491,9 @@ class Backend(ABC):
                 shared_wall = shared_last_active.replace(tzinfo=timezone.utc).timestamp()
                 if shared_wall > self._activity_wall.get(key, 0):
                     self._activity_wall[key] = shared_wall
-                    self._activity[key] = now
+                    # Another worker may have recorded this heartbeat long
+                    # before this sweep. Preserve its elapsed idle time.
+                    self._activity[key] = now - max(0.0, time.time() - shared_wall)
 
             last_active = self._activity.get(key, now)
             idle_seconds = now - last_active

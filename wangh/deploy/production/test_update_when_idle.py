@@ -125,6 +125,7 @@ class MigrationCutoverTests(unittest.TestCase):
         self.verify_images = self.stack.enter_context(patch.object(release, 'verify_images'))
         self.verify_deployment = self.stack.enter_context(patch.object(release, 'verify_deployment', return_value={'version': 'candidate'}))
         self.run = self.stack.enter_context(patch.object(release.subprocess, 'run'))
+        self.copyfile = self.stack.enter_context(patch.object(release.shutil, 'copyfile'))
 
     def save_record(self):
         (self.directory / 'release.json').write_text(json.dumps(self.record))
@@ -134,7 +135,9 @@ class MigrationCutoverTests(unittest.TestCase):
 
     def assert_rollback(self):
         command = self.run.call_args_list[-1].args[0]
-        self.assertIn(str(self.directory / 'compose.previous.json'), command)
+        canonical = str(Path(release.__file__).with_name('compose.json').resolve())
+        self.assertIn(canonical, command)
+        self.copyfile.assert_called_once_with(self.directory / 'compose.previous.json', Path(canonical))
         self.assertIn('--wait', command)
         self.assertEqual(command[-5:], ['dsh-worker-1', 'dsh-worker-2', 'dsh-worker-3', 'dsh-worker-4', 'webui'])
         self.assertEqual(self.status()['state'], 'deployment_failed')
@@ -157,7 +160,7 @@ class MigrationCutoverTests(unittest.TestCase):
         with self.assertRaises(subprocess.CalledProcessError):
             release.main()
         self.assertEqual(self.run.call_count, 3)
-        self.assertIn(str(self.directory / 'compose.release.json'), self.run.call_args_list[1].args[0])
+        self.assertIn(str(Path(release.__file__).with_name('compose.json').resolve()), self.run.call_args_list[1].args[0])
         self.assert_rollback()
         self.verify_deployment.assert_not_called()
 
@@ -209,6 +212,11 @@ class MigrationCutoverTests(unittest.TestCase):
         release.main()
         self.assertEqual(self.status()['state'], 'deployed')
         self.assertTrue(json.loads((self.directory / 'release.json').read_text())['deployed'])
+        command = self.run.call_args_list[-1].args[0]
+        self.assertIn(str(Path(release.__file__).with_name('compose.json').resolve()), command)
+        self.assertNotIn(str(self.directory / 'compose.release.json'), command)
+        self.assertIn('--no-deps', command)
+        self.copyfile.assert_not_called()
 
 
 if __name__ == '__main__':

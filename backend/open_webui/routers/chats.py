@@ -737,8 +737,56 @@ async def _conversation_snapshot(
     }
 
 
+async def _conversation_image_reference(chat, session, attachment_id: str) -> dict:
+    """Resolve an image reference from this conversation before reading it."""
+    before_seq = None
+    while True:
+        params = {"maxMessages": 500}
+        if before_seq is not None:
+            params["beforeSeq"] = before_seq
+        history = await _conversation_history_rpc(chat, session, "session.history", params)
+        events = history.get("events", [])
+        sequences = []
+        reference = None
+        for entry in events:
+            event = entry.get("event") if isinstance(entry, dict) else None
+            if not isinstance(event, dict):
+                continue
+            if type(event.get("seq")) is int:
+                sequences.append(event["seq"])
+            pending = [event.get("data")]
+            while pending:
+                part = pending.pop()
+                if isinstance(part, dict):
+                    image = part.get("attachment") if part.get("type") == "image" else None
+                    if isinstance(image, dict) and image.get("attachmentId") == attachment_id:
+                        reference = image
+                        break
+                    pending.extend(value for value in part.values() if isinstance(value, (dict, list)))
+                elif isinstance(part, list):
+                    pending.extend(part)
+            if reference is not None:
+                break
+        if reference is not None:
+            return reference
+        if not history.get("hasMore") or not sequences:
+            break
+        next_before = min(sequences)
+        if before_seq is not None and next_before >= before_seq:
+            break
+        before_seq = next_before
+    raise HTTPException(status_code=404, detail="Image not found in this conversation")
+
+
+async def _conversation_attachment_data(chat, session, attachment_id: str) -> dict:
+    reference = await _conversation_image_reference(chat, session, attachment_id)
+    return await _conversation_history_rpc(
+        chat, session, "session.attachment", {"attachment": reference}
+    )
+
+
 async def _conversation_attachment(chat, session, attachment_id: str):
-    result = await _conversation_history_rpc(chat, session, "session.attachment", {"attachmentId": attachment_id})
+    result = await _conversation_attachment_data(chat, session, attachment_id)
     media_type = result["attachment"]["mediaType"]
     if media_type not in {"image/png", "image/jpeg", "image/webp", "image/gif"}:
         raise HTTPException(status_code=415, detail="Unsupported image type")

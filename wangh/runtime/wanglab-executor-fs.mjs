@@ -31,9 +31,9 @@ function runtimeToken() {
 function currentRunId(ctx) {
 	const agent = ctx.get('agents')?.currentInitiator();
 	const provider =
-		agent?.model.current()?.provider ??
-		agent?.session.requestContext()?.provider ??
-		agent?.session.requestHeader()?.config?.provider ??
+		agent?.model?.current()?.provider ??
+		agent?.session?.requestContext?.()?.provider ??
+		agent?.session?.requestHeader?.()?.config?.provider ??
 		agent?.options?.provider;
 	if (typeof provider !== 'string' || !provider.startsWith(RUN_PROVIDER_PREFIX)) {
 		throw new Error('wanglab-executor-fs: no active Wanglab AgentRun route');
@@ -77,7 +77,7 @@ export class WanglabExecutorFileSystem extends FileSystem {
 			(runId, mode, files, signal) => this.verifyAttachmentPaths(runId, mode, files, signal));
 		ctx.inject(['workingDirectory'], directoryCtx => directoryCtx.on('system-prompt/assemble', async (_assembly, context, next) => {
 			const agent = context.agent;
-			const selected = context.modelSelection ?? agent?.model.current();
+			const selected = context.modelSelection ?? agent?.model?.current();
 			const assembly = await next();
 			const policyContext = assembly.contexts.find(entry => entry.name === 'sandbox:policy');
 			const directoryContext = assembly.contexts.find(entry => entry.name === 'working-directory:current');

@@ -29,7 +29,8 @@
   "license": "MIT",
   "peerDependencies": {
     "@deepseek-ai/dsh-tools": "workspace:*",
-    "@deepseek-ai/cordis": "workspace:~"
+    "@deepseek-ai/cordis": "workspace:~",
+    "@deepseek-ai/dsh-llm": "workspace:*"
   },
   "devDependencies": {
     "@deepseek-ai/dsh-tool-executor-native": "workspace:*",

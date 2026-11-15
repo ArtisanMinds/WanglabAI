@@ -194,12 +194,16 @@ function modelFields(value: unknown, api: string, sourceId?: string): ModelField
 	if (value !== null && typeof value === 'object' && !Array.isArray(value)) {
 		const model = value as Record<string, unknown>;
 		const id = String(sourceId ?? model.id ?? model.model ?? '').trim();
+		const rawProvider = String(
+			model.catalogProvider ?? model.catalog_provider ?? model.provider_family ?? model.family ?? ''
+		).trim();
+		const provider = ['zhipu', 'zhipu-ai', 'zhipu ai', 'z.ai', 'z-ai', 'glm'].includes(rawProvider.toLowerCase())
+			? 'zai'
+			: rawProvider;
 		return {
 			id,
 			name: String(model.name ?? model.display_name ?? ''),
-			catalogProvider: String(
-				model.catalogProvider ?? model.catalog_provider ?? model.provider_family ?? model.family ?? ''
-			).trim(),
+			catalogProvider: provider,
 			contextWindow: capacity(model.contextWindow ?? model.context_window ?? model.context_length),
 			maxTokens: capacity(model.maxTokens ?? model.max_tokens ?? model.max_output_tokens)
 		};

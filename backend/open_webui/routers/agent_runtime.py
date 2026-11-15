@@ -538,21 +538,24 @@ async def execute_harness_tool(
             status_code=status.HTTP_409_CONFLICT, detail="Invalid Agent run payload"
         )
     image_tool = form_data.tool_id == "builtin:generate_image"
-    if image_tool:
+    professional_tool = form_data.tool_id == "builtin:web_research"
+    builtin_tool = image_tool or professional_tool
+    expected_name = "generate_image" if image_tool else "web_research"
+    if builtin_tool:
         authorization_event = await asyncio.to_thread(
             Agents.get_event_by_dedupe_key, run.id, "tools:authorization", user_id=user.id
         )
         authorization_data = getattr(authorization_event, "data", None)
         if (
-            form_data.name != "generate_image"
+            form_data.name != expected_name
             or not isinstance(authorization_data, dict)
             or authorization_data.get("session_id") != run.harness_session_id
-            or "generate_image" not in authorization_data.get("tools", [])
+            or expected_name not in authorization_data.get("tools", [])
         ):
-            raise HTTPException(403, detail="Image generation is not enabled for this run")
-    elif form_data.name == "generate_image":
-        raise HTTPException(403, detail="Image generation requires its session capability")
-    raw_tool_ids = [form_data.tool_id] if image_tool else form_payload.get("tool_ids")
+            raise HTTPException(403, detail="This tool is not enabled for this run")
+    elif form_data.name in {"generate_image", "web_research"}:
+        raise HTTPException(403, detail="This tool requires its session capability")
+    raw_tool_ids = [form_data.tool_id] if builtin_tool else form_payload.get("tool_ids")
     if not isinstance(raw_tool_ids, list) or any(
         not isinstance(value, str) or not value for value in raw_tool_ids
     ):
@@ -636,7 +639,14 @@ async def execute_harness_tool(
             )
             return await _with_generated_image_data(response, user) if image_tool else response
 
-        if image_tool:
+        if professional_tool:
+            from open_webui.utils.professional_search import execute_professional_search
+
+            async def professional_search(**arguments):
+                return await execute_professional_search(request, run, user, arguments, call_id=form_data.call_id)
+
+            loaded = {form_data.name: {"tool_id": form_data.tool_id, "callable": professional_search}}
+        elif image_tool:
             from open_webui.routers.agents import execute_image_generation_tool
 
             async def generate_image(**arguments):
@@ -686,13 +696,19 @@ async def execute_harness_tool(
             "session_id": run.harness_session_id,
             "arguments_digest": arguments_digest,
         }
-        if image_tool:
+        if builtin_tool:
             started_key = f"tool-executor:{form_data.call_id}:started"
             started = await asyncio.to_thread(
                 Agents.get_event_by_dedupe_key, run.id, started_key, user_id=user.id
             )
             if started is not None:
-                raise HTTPException(409, detail="Image generation was already submitted; retrying this call cannot create another charge")
+                if any(started.data.get(key) != value for key, value in receipt_data.items()):
+                    raise HTTPException(409, detail="Tool call identity conflicts with the submitted request")
+                professional_result = await asyncio.to_thread(
+                    Agents.get_event_by_dedupe_key, run.id, f"professional-search:{run.id}:{form_data.call_id}", user_id=user.id
+                ) if professional_tool else None
+                if professional_result is None:
+                    raise HTTPException(409, detail="Tool call was already submitted; retrying cannot create another charge")
             await asyncio.to_thread(
                 Agents.append_event, run.id, "tool.executor.started", receipt_data,
                 dedupe_key=started_key, ignorable=True,
@@ -715,7 +731,16 @@ async def execute_harness_tool(
                 "WangH tool %s failed for run %s: %s", form_data.name, run.id, error
             )
             detail = "Tool execution failed"
-            if image_tool and isinstance(error, HTTPException) and isinstance(error.detail, str) and error.detail:
+            if professional_tool:
+                completed = await asyncio.to_thread(
+                    Agents.get_event_by_dedupe_key, run.id,
+                    f"professional-search:{run.id}:{form_data.call_id}", user_id=user.id
+                )
+                if completed is not None:
+                    # Retain the successful result so settlement can retry without
+                    # issuing another paid query or persisting a terminal failure.
+                    raise HTTPException(503, detail="Professional search result saved; usage settlement is pending") from error
+            if builtin_tool and isinstance(error, HTTPException) and isinstance(error.detail, str) and error.detail:
                 detail = error.detail[:500]
             receipt_data.update({"ok": False, "error": detail})
             await asyncio.to_thread(

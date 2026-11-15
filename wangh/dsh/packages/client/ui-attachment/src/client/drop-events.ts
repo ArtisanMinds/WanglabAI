@@ -37,9 +37,11 @@ export function installDocumentDropEvents(
   setDragActive: (active: boolean) => void,
   readFileDrag: (transfer: DataTransfer) => File | undefined,
   onError?: (message: string) => void,
+  region?: HTMLElement,
 ): () => void {
   const lifetime = new AbortController()
   const fileTransfer = (event: globalThis.DragEvent): DataTransfer | null => {
+    if (region !== undefined && (!(event.target instanceof Node) || !region.contains(event.target))) return null
     const dataTransfer = event.dataTransfer
     if (dataTransfer === null || (!dataTransfer.types.includes('Files') && !dataTransfer.types.includes(FILE_DRAG_TOKEN_TYPE))) return null
     if (dataTransfer.types.includes(FILE_DRAG_TOKEN_TYPE)
@@ -62,7 +64,14 @@ export function installDocumentDropEvents(
     const dataTransfer = fileTransfer(event)
     if (dataTransfer === null) return
     event.preventDefault()
+    if (dragDepth.current === 0 && !dataTransfer.types.includes(FILE_DRAG_TOKEN_TYPE)) {
+      dragDepth.current = 1
+      setDragActive(true)
+    }
     dataTransfer.dropEffect = canAcceptDrop ? 'copy' : 'none'
+  }
+  const outsideRegion = (event: globalThis.DragEvent): void => {
+    if (region !== undefined && (!(event.target instanceof Node) || !region.contains(event.target))) reset()
   }
   const onDragLeave = (event: globalThis.DragEvent): void => {
     if (dragDepth.current === 0) return
@@ -72,6 +81,7 @@ export function installDocumentDropEvents(
       || event.clientX >= window.innerWidth || event.clientY >= window.innerHeight
     )
     if (leftDocument) { reset(); return }
+    if (region !== undefined && event.relatedTarget instanceof Node && !region.contains(event.relatedTarget)) { reset(); return }
     if (fileTransfer(event) === null) return
     dragDepth.current = Math.max(0, dragDepth.current - 1)
     if (dragDepth.current === 0) setDragActive(false)
@@ -106,6 +116,8 @@ export function installDocumentDropEvents(
   document.addEventListener('drop', onDrop)
   // An upload region can own the drop and stop it before document intake.
   window.addEventListener('drop', reset, true)
+  window.addEventListener('dragenter', outsideRegion, true)
+  window.addEventListener('dragover', outsideRegion, true)
   window.addEventListener('dragend', reset)
   window.addEventListener('blur', reset)
   window.addEventListener('pointermove', reset)
@@ -119,6 +131,8 @@ export function installDocumentDropEvents(
     document.removeEventListener('dragleave', onDragLeave)
     document.removeEventListener('drop', onDrop)
     window.removeEventListener('drop', reset, true)
+    window.removeEventListener('dragenter', outsideRegion, true)
+    window.removeEventListener('dragover', outsideRegion, true)
     window.removeEventListener('dragend', reset)
     window.removeEventListener('blur', reset)
     window.removeEventListener('pointermove', reset)

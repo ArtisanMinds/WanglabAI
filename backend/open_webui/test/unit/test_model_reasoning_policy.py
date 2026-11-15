@@ -11,6 +11,24 @@ from open_webui.routers import agents, dsh_web, gemini
 from open_webui.utils import harness_runtime, model_reasoning
 
 
+def test_doubao_seed_21_reasoning_uses_ark_efforts_and_thinking_switch(monkeypatch):
+    monkeypatch.setattr(model_reasoning, "MODEL_REASONING_OVERRIDES", {})
+    model = {
+        "id": "doubao-seed-2.1-pro",
+        "catalogProvider": "doubao",
+        "catalogModelId": "doubao-seed-2.1-pro",
+        "api_type": "openai",
+    }
+    expected = {"off": None, "low": "low", "medium": "medium", "high": "high"}
+    assert model_reasoning.model_reasoning_efforts("doubao", model["id"]) == expected
+    dispatched = harness_runtime._dsh_profile_overrides(model)[1]
+    assert dispatched["reasoningEfforts"] == expected
+    assert dispatched["compat"] == {
+        "supportsReasoningEffort": True,
+        "thinkingFormat": "deepseek",
+    }
+
+
 @pytest.mark.parametrize("provider,native_id", [
     ("moonshotai", "kimi-k3"), ("moonshotai", "kimi-k3.1-pro"),
     (None, "kimi-k3.1-pro"), ("zai", "glm-5.3"), ("zai", "glm-5.3-flash"),
@@ -86,7 +104,7 @@ def test_grok_47_uses_one_reasoning_policy_for_selection_dispatch_and_search(mon
     }
 
 
-@pytest.mark.parametrize("native_id", ["gemini-4-argon", "gemini-4-carbon"])
+@pytest.mark.parametrize("native_id", ["gemini-4-argon", "gemini-4-carbon", "gemini-4-hydrogen"])
 def test_gemini_4_native_route_shares_the_channel_efforts_with_dispatch(monkeypatch, native_id):
     compose = json.loads((Path(__file__).resolve().parents[4] / "wangh/deploy/production/compose.json").read_text())
     configured = json.loads(compose["services"]["webui"]["environment"]["WANGLAB_MODEL_REASONING_OVERRIDES"])
@@ -160,6 +178,7 @@ def test_fable_native_adaptive_efforts_are_shared_by_directory_and_dispatch(monk
     ("gemini-3-flash-preview", "minimal", "thinkingLevel", "MINIMAL"),
     ("gemini-4-argon", "medium", "thinkingLevel", "MEDIUM"),
     ("gemini-4-carbon", "medium", "thinkingLevel", "MEDIUM"),
+    ("gemini-4-hydrogen", "medium", "thinkingLevel", "MEDIUM"),
     ("gemini-2.5-pro", "high", "thinkingBudget", 32768),
     ("gemini-2.5-flash-lite", "minimal", "thinkingBudget", 512),
 ])

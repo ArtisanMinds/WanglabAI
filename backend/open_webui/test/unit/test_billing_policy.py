@@ -27,6 +27,13 @@ from open_webui.utils.new_api_billing import NewAPIBillingRecord, new_api_billed
     ('gpt-6.1-sol', 'OpenAI', '1.05'),
     ('glm-5.3-flash', 'Zhipu', '1.05'),
     ('deepseek-flash', 'DeepSeek', '1.05'),
+    ('doubao-seed-2.1-pro', '', '1.05'),
+    ('doubao-seed-2.1-pro', 'Doubao', '1.05'),
+    ('doubao-seed-2.1-pro', 'OpenAI', '1.05'),
+    ('doubao-seed-2.1-pro', 'Default', '1.05'),
+    ('doubao-seedream-5.0-pro', '', '1'),
+    ('doubao-seedream-5.0-pro', 'Doubao', '1'),
+    ('seedream-5-pro', 'OpenAI', '1'),
     ('drawing-alias', 'Image', '1'),
     ('drawing-alias', 'Image Generation', '1'),
     ('nano-banana-2.1', 'Image', '1'),
@@ -47,6 +54,21 @@ def test_assigned_group_applies_even_when_provider_or_model_name_is_different():
     assert policy.model_cost_multiplier('custom-drawing', {'meta': {
         'tags': [{'name': 'Research'}], 'catalogProvider': 'anthropic',
     }}, settings=BillingSettings(groups={'research': '1.2345'})) == Decimal('1.2345')
+
+
+def test_doubao_namespace_overrides_stale_openai_catalog_provider_for_billing():
+    model = {'catalogProvider': 'openai', 'meta': {
+        'catalogProvider': 'openai', 'tags': [{'name': 'OpenAI'}],
+    }}
+    settings = BillingSettings(groups={'openai': '1.05', 'doubao': '1.25'})
+    assert policy.model_cost_multiplier('doubao-seed-2.1-pro', model, settings=settings) == Decimal('1.25')
+
+
+def test_doubao_catalog_model_id_overrides_alias_and_stale_provider_for_billing():
+    model = {'id': 'Doubao 2.1 Pro', 'catalogModelId': 'doubao-seed-2.1-pro',
+             'catalogProvider': 'openai', 'meta': {'tags': [{'name': 'OpenAI'}]}}
+    settings = BillingSettings(groups={'openai': '1.05', 'doubao': '1.25'})
+    assert policy.model_cost_multiplier('Doubao 2.1 Pro', model, settings=settings) == Decimal('1.25')
 
 
 def test_group_alias_lookup_reuses_metadata_and_invalidates_after_edit(monkeypatch, tmp_path):

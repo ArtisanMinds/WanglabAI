@@ -35,6 +35,7 @@ from terminals.utils.context import (
     normalize_context_id,
 )
 from terminals.utils.env import build_terminal_env
+from terminals.utils.image_pull import ensure_docker_image
 from terminals.utils.docker_mounts import parse_docker_mounts
 from terminals.utils.network_profiles import resolve_network_profile
 from terminals.utils.parsing import parse_cpu_nanos, parse_memory, parse_size
@@ -1124,35 +1125,148 @@ def _agent_container_config(
     return config
 
 
-# Executor service processes started by executor-entrypoint.sh. Anything else
-# inside an Agent container (bwrap sandboxes, background jobs, shells, Chromium,
-# LibreOffice, dev servers) is user work and keeps the executor alive.
+# Executor service processes started by executor-entrypoint.sh. User jobs keep
+# the executor alive, but retained interactive prompts are not running work.
+_EXECUTOR_ENTRYPOINT_COMMAND = re.compile(r"^(/usr/bin/env )?(\S*/)?bash /app/executor-entrypoint\.sh$")
 _EXECUTOR_BASELINE_COMMANDS = (
     re.compile(r"^(/usr/bin/)?tini( |$)"),
-    re.compile(r"^(/usr/bin/env )?(\S*/)?bash /app/executor-entrypoint\.sh$"),
+    _EXECUTOR_ENTRYPOINT_COMMAND,
     re.compile(r"^(/usr/bin/env )?(\S*/)?(ba)?sh /app/open-terminal-entrypoint\.sh run "),
     re.compile(r"^(\S*/)?python3?(\.\d+)? /opt/wangh/browser_egress_proxy\.py$"),
     re.compile(r"^(\S*/)?python3?(\.\d+)? (\S*/)?open-terminal run --host 127\.0\.0\.1 --port 8001 "),
     re.compile(r"^(\S*/)?python3?(\.\d+)? (\S*/)?uvicorn gateway:app --host 0\.0\.0\.0 --port 8000 "),
-    re.compile(r"^sleep 1$"),
 )
+_EXECUTOR_TOP_PS_ARGS = "-eo pid,ppid,stat,wchan:40,comm,args"
+_EXECUTOR_PROMPT_WAIT_CHANNELS = {"do_select", "core_sys_select", "do_pselect", "n_tty_read"}
+_EXECUTOR_WRAPPER_WAIT_CHANNELS = {"do_wait", "do_sys_poll"}
+
+
+@dataclass(frozen=True)
+class _ExecutorProcess:
+    pid: str
+    ppid: str
+    state: str
+    wchan: str
+    comm: str
+    command: str
+
+
+def _executor_prompt_shell(process: _ExecutorProcess) -> bool:
+    """Recognise shell startup forms without accepting scripts or -c commands."""
+    try:
+        argv = shlex.split(process.command)
+    except ValueError:
+        return False
+    if not argv:
+        return False
+    shell = posixpath.basename(argv[0]).removeprefix("-")
+    if shell not in {"bash", "sh", "dash", "ash", "zsh", "ksh"} or process.comm != shell:
+        return False
+    if argv[0] not in {shell, f"-{shell}", f"/bin/{shell}", f"/usr/bin/{shell}"}:
+        return False
+    interactive = False
+    for option in argv[1:]:
+        if shell == "bash" and option in {"--noprofile", "--norc", "--login"}:
+            continue
+        if not option.startswith("-") or len(option) < 2 or not set(option[1:]) <= {"i", "l"}:
+            return False
+        interactive = interactive or "i" in option[1:]
+    return len(argv) == 1 or interactive
+
+
+def _executor_bwrap(process: _ExecutorProcess) -> bool:
+    try:
+        argv = shlex.split(process.command)
+    except ValueError:
+        return False
+    return bool(argv) and process.comm == "bwrap" and argv[0] in {
+        "bwrap", "/bin/bwrap", "/usr/bin/bwrap",
+    }
 
 
 def _executor_user_processes(top: dict) -> list[str]:
     """Return command lines of user work from a ``docker top`` result."""
-    titles = [str(title).upper() for title in top.get("Titles") or []]
-    try:
-        column = next(i for i, title in enumerate(titles) if title in ("CMD", "COMMAND"))
-    except StopIteration:
+    if not isinstance(top, dict) or not isinstance(top.get("Titles"), (list, tuple)) or not isinstance(
+        top.get("Processes"), (list, tuple)
+    ):
         return ["<unrecognised docker top output>"]
-    work = []
-    for row in top.get("Processes") or []:
-        if len(row) <= column:
-            continue
+    titles = [str(title).strip().upper() for title in top["Titles"]]
+    command_columns = [i for i, title in enumerate(titles) if title in {"CMD", "COMMAND", "ARGS"}]
+    if not command_columns:
+        return ["<unrecognised docker top output>"]
+    # ps labels both comm and args as COMMAND; args is the final column.
+    column = command_columns[-1]
+    columns = {title: i for i, title in enumerate(titles)}
+    comm_column = columns.get("COMM")
+    if comm_column is None and len(command_columns) > 1:
+        comm_column = command_columns[-2]
+    tree_columns = [columns.get(title) for title in ("PID", "PPID", "STAT", "WCHAN")]
+    full_tree = comm_column is not None and all(index is not None for index in tree_columns)
+
+    def value(row, index):
+        return str(row[index]).strip() if index is not None else ""
+
+    processes = []
+    for row in top["Processes"]:
+        if not isinstance(row, (list, tuple)) or len(row) <= max(
+            index for index in [column, comm_column, *tree_columns] if index is not None
+        ):
+            return ["<unrecognised docker top output>"]
         command = " ".join(str(part) for part in row[column:]).strip()
-        if command and not any(pattern.search(command) for pattern in _EXECUTOR_BASELINE_COMMANDS):
-            work.append(command)
-    return work
+        if not command:
+            return ["<unrecognised docker top output>"]
+        processes.append(_ExecutorProcess(
+            *(value(row, index) for index in tree_columns),
+            value(row, comm_column), command,
+        ))
+    by_pid = {process.pid: index for index, process in enumerate(processes)}
+    valid_tree = len(by_pid) == len(processes) and all(
+        process.pid.isdigit() and int(process.pid) > 0 and process.ppid.isdigit()
+        for process in processes
+    )
+    full_tree = full_tree and valid_tree
+    ignored = {
+        index for index, process in enumerate(processes)
+        if process.state.startswith("Z") or any(
+            pattern.search(process.command) for pattern in _EXECUTOR_BASELINE_COMMANDS
+        )
+    }
+    # The service retry loop also uses sleep 1. Protect user sleeps with the
+    # same argv by requiring their parent to be the service entrypoint.
+    for index, process in enumerate(processes):
+        parent_index = by_pid.get(process.ppid)
+        if (
+            valid_tree and process.command == "sleep 1" and parent_index is not None
+            and _EXECUTOR_ENTRYPOINT_COMMAND.search(processes[parent_index].command)
+        ):
+            ignored.add(index)
+    if full_tree:
+        children = {}
+        for index, process in enumerate(processes):
+            if not process.state.startswith("Z"):
+                children.setdefault(process.ppid, []).append(index)
+        idle_tree = {
+            index for index, process in enumerate(processes)
+            if process.state.startswith("S") and "+" in process.state
+            and process.wchan in _EXECUTOR_PROMPT_WAIT_CHANNELS
+            and not children.get(process.pid) and _executor_prompt_shell(process)
+        }
+        # bwrap can add multiple sleeping parent processes. Ignore a wrapper
+        # only after every live child has been proven to be an idle prompt tree.
+        while True:
+            wrappers = {
+                index for index, process in enumerate(processes)
+                if index not in idle_tree and process.state.startswith("S")
+                and process.wchan in _EXECUTOR_WRAPPER_WAIT_CHANNELS
+                and children.get(process.pid)
+                and all(child in idle_tree for child in children[process.pid])
+                and _executor_bwrap(process)
+            }
+            if not wrappers:
+                break
+            idle_tree.update(wrappers)
+        ignored.update(idle_tree)
+    return [process.command for index, process in enumerate(processes) if index not in ignored]
 
 
 def _agent_idle_grace_seconds() -> float:
@@ -1181,7 +1295,7 @@ class DockerBackend(Backend):
         try:
             docker = await self._get_docker()
             container = await docker.containers.get(info["instance_id"])
-            top = await container.top()
+            top = await container.top(ps_args=_EXECUTOR_TOP_PS_ARGS)
         except aiodocker.exceptions.DockerError as exc:
             if exc.status in (404, 409):
                 return False  # gone or not running: nothing left to protect
@@ -1418,6 +1532,11 @@ class DockerBackend(Backend):
             network_name or "default",
         )
 
+        # Executor images are built locally; never consult a registry for them,
+        # even with a moving tag or a generic Always pull policy.
+        if not agent_workspace_mode:
+            await ensure_docker_image(docker, image)
+
         max_conflict_retries = 3
         container = None
         expected_image_id = None
@@ -1425,8 +1544,8 @@ class DockerBackend(Backend):
             try:
                 expected_image_id = (await docker.images.inspect(image)).get("Id")
             except aiodocker.exceptions.DockerError as exc:
-                raise RuntimeError(
-                    f"Unable to inspect Agent image {image}: {exc}"
+                raise ProvisioningError(
+                    f"Unable to inspect local Agent image {image}: {exc}"
                 ) from exc
         for attempt in range(max_conflict_retries + 1):
             try:

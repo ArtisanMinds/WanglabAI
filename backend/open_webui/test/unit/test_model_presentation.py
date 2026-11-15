@@ -1,6 +1,29 @@
 from open_webui.utils.model_presentation import (
-    model_group_name, model_is_hidden, sort_model_directory
+    model_group_name, model_is_hidden, normalize_model_group, sort_model_directory,
+    with_default_model_group,
 )
+
+
+def test_doubao_connection_defaults_chat_to_provider_and_drawing_to_image():
+    assert with_default_model_group({}, model_id="doubao-seed-2.1-pro", provider="doubao",
+                                    api_type="openai")["tags"] == [{"name": "ByteDance"}]
+    assert with_default_model_group({}, model_id="doubao-seedream-5.0-pro", provider="doubao",
+                                    api_type="image")["tags"] == [{"name": "Image"}]
+    assert with_default_model_group({"tags": [{"name": "Doubao"}]}, model_id="doubao-seedream-5.0-pro",
+                                    provider="doubao", api_type="openai")["tags"] == [{"name": "Image"}]
+    assert with_default_model_group({"tags": [{"name": "OpenAI"}]}, model_id="doubao-seed-2.1-pro",
+                                    provider="openai")["tags"] == [{"name": "ByteDance"}]
+    assert with_default_model_group({"tags": [{"name": "Video"}]}, model_id="doubao-seed-2.1-pro",
+                                    provider="doubao", api_type="openai")["tags"] == [{"name": "ByteDance"}]
+    assert with_default_model_group({"tags": [{"name": "视频"}]}, model_id="doubao-seed-2.1-pro",
+                                    provider="doubao", api_type="openai")["tags"] == [{"name": "ByteDance"}]
+    assert with_default_model_group({"tags": [{"name": "Research"}]}, model_id="doubao-seed-2.1-pro",
+                                    provider="doubao")["tags"] == [{"name": "Research"}]
+    assert with_default_model_group({}, model_id="doubao-seed-2.1-pro", provider="doubao",
+                                    groups=[{"name": "豆包"}])["tags"] == [{"name": "ByteDance"}]
+    assert with_default_model_group({}, model_id="doubao-seed-2.1-pro", provider="")["tags"] == [{"name": "ByteDance"}]
+    assert normalize_model_group("Doubao") == "ByteDance"
+    assert normalize_model_group("豆包") == "ByteDance"
 
 
 def test_group_assignment_is_admin_owned_and_unassigned_models_use_default():
@@ -13,6 +36,14 @@ def test_group_assignment_is_admin_owned_and_unassigned_models_use_default():
     model["info"]["meta"]["tags"] = []
     assert model_group_name(model) == "Default"
     assert model_group_name({"id": "gpt-6", "provider_family": "openai"}) == "Default"
+
+
+def test_zai_is_the_canonical_group_for_legacy_zhipu_and_glm_labels():
+    assert normalize_model_group("Zhipu") == "Z.AI"
+    assert normalize_model_group("GLM") == "Z.AI"
+    assert with_default_model_group({}, model_id="glm-5.3-flash", provider="zai")['tags'] == [
+        {"name": "Z.AI"}
+    ]
 
 
 def test_image_output_uses_image_group_and_visibility_does_not_rewrite_grants():

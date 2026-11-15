@@ -336,10 +336,12 @@ def test_billing_totals_combine_shared_models_and_multiple_users(analytics_data,
     assert users["alice"]["total_credit"] == pytest.approx(0.16)
     assert users["bob"]["total_tokens"] == 230
     assert users["bob"]["total_credit"] == pytest.approx(0.100001)
-    assert CreditLogs.get_statistics_by_time(START, START + 7201, []) == {
+    empty = CreditLogs.get_statistics_by_time(START, START + 7201, [])
+    assert {key: empty[key] for key in ("total_tokens", "total_credit", "model_token_pie", "model_cost_pie", "user_rows")} == {
         "total_tokens": 0, "total_credit": 0,
         "model_token_pie": [], "model_cost_pie": [], "user_rows": [],
     }
+    assert empty["usage"]["requests"] == 0
 
 
 def test_deleted_users_are_excluded_without_erasing_their_ledger(analytics_data, monkeypatch):

@@ -113,6 +113,21 @@ def test_untracked_executor_drops_the_cached_route(terminals):
     assert key not in agent_terminal._route_cache
 
 
+def test_passive_route_lookup_reuses_expired_route_without_discovery(terminals):
+    session = terminals((404, {}))
+    key = ("http://terminals.test", agent_terminal.workspace_key(USER), "wanglabai", "default")
+    agent_terminal._route_cache[key] = (0, "http://existing", "existing-key")
+    assert asyncio.run(agent_terminal.existing_agent_runtime_route(
+        CONNECTION, user_id=USER, policy_id="wanglabai"
+    )) == ("http://existing", "existing-key")
+    assert not session.calls
+    agent_terminal._route_cache.clear()
+    assert asyncio.run(agent_terminal.existing_agent_runtime_route(
+        CONNECTION, user_id=USER, policy_id="wanglabai"
+    )) is None
+    assert session.calls[0][1]["provision"] is False
+
+
 def test_older_terminals_without_activity_endpoint_is_not_a_reprovision(terminals):
     terminals((404, {}))
     assert touch()

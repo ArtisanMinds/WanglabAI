@@ -58,7 +58,7 @@ from open_webui.models.credits import Credits
 from open_webui.utils import logger
 from open_webui.utils.audit import AuditLevel, AuditLoggingMiddleware
 from open_webui.utils.chat_id import is_saved_chat_id
-from open_webui.utils.client_release import CLIENT_BUILD_HEADER, client_release_response
+from open_webui.utils.client_release import CLIENT_BUILD_HEADER, client_release_response, frontend_release_metadata
 from open_webui.utils.credit.utils import check_credit_by_user_id
 from open_webui.utils.logger import start_logger
 from open_webui.socket.main import (
@@ -1695,6 +1695,7 @@ async def get_app_version(request: Request):
     return client_release_response(
         VERSION, DEPLOYMENT_ID or WEBUI_BUILD_HASH, WEBUI_BUILD_HASH,
         request.headers.get(CLIENT_BUILD_HEADER),
+        frontend_release=frontend_release_metadata(FRONTEND_BUILD_DIR),
     )
 
 

@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import Sortable from 'sortablejs'
 import { contextMenuHook } from '@deepseek-ai/dsh-client-test-runtime'
 /**
  * QueueDock rendering and operations: authoritative rows, inline editing,
@@ -31,7 +32,7 @@ import { createUserTextFixture } from './user-text-component-fixture.client.tsx'
 // Every session-scope fixture carries the resource hook the resources plugin merges into GlobalStandardProps.
 const useResource = (() => ({ status: 'none' as const, value: undefined, failure: undefined })) as GlobalStandardProps['useResource']
 
-afterEach(cleanup)
+afterEach(() => { cleanup(); vi.unstubAllGlobals() })
 
 
 const SID = 's1' as SessionId
@@ -800,20 +801,63 @@ describe('QueueDock', () => {
 })
 
 
-it('reorders by native drag or keyboard without locally deleting queued messages', async () => {
+it('reorders through the shared sorting library or keyboard without deleting queued messages', async () => {
   const state = snapshotWith([row('a', 'First'), row('b', 'Second')])
   const updateQueue = vi.fn(() => Promise.resolve())
   const source = liveSession(state)
   const view = render(<QueueDock {...kitFor(state, { updateQueue })} useSession={source.useSession} useProjection={source.useProjection} />)
   fireEvent.click(view.getByRole('button', { expanded: false }))
   const handles = view.getAllByRole('button', { name: '拖动排序（Alt + 上下方向键）' })
-  const dataTransfer = { effectAllowed: '', setData: vi.fn() }
-  fireEvent.dragStart(handles[1]!, { dataTransfer })
-  fireEvent.drop(handles[0]!.closest('li')!)
+  const first = handles[0]!.closest('li')!
+  const item = handles[1]!.closest('li')!
+  const list = item.parentElement!
+  const sortable = Sortable.get(list)!
+  act(() => {
+    sortable.option('onStart')!.call(sortable, Object.assign(new Event('start'), { item }) as unknown as Sortable.SortableEvent)
+    list.insertBefore(item, first)
+    sortable.option('onEnd')!.call(sortable, Object.assign(new Event('end'), { item, oldDraggableIndex: 1, newDraggableIndex: 0 }) as unknown as Sortable.SortableEvent)
+  })
   await waitFor(() => { expect(updateQueue).toHaveBeenCalledWith(iid('b'), { kind: 'move', before: iid('a') }) })
+  act(() => { source.push(snapshotWith([row('b', 'Second'), row('a', 'First')])) })
   await waitFor(() => { expect(handles[0]!.hasAttribute('disabled')).toBe(false) })
-  fireEvent.keyDown(handles[0]!, { key: 'ArrowDown', altKey: true })
-  await waitFor(() => { expect(updateQueue).toHaveBeenLastCalledWith(iid('a'), { kind: 'move', before: null }) })
+  fireEvent.keyDown(handles[1]!, { key: 'ArrowDown', altKey: true })
+  await waitFor(() => { expect(updateQueue).toHaveBeenLastCalledWith(iid('b'), { kind: 'move', before: null }) })
   expect(view.getByText('First')).toBeTruthy()
   expect(view.getByText('Second')).toBeTruthy()
+})
+
+
+it('restores queue order when reordering fails and never submits a consumed row again', async () => {
+  const state = snapshotWith([row('a', 'First'), row('b', 'Second'), row('c', 'Third')])
+  let reject: (error: Error) => void = () => {}
+  const updateQueue = vi.fn(() => new Promise<void>((_resolve, fail) => { reject = fail }))
+  const notify = vi.fn()
+  const source = liveSession(state)
+  const view = render(<QueueDock {...kitFor(state, { updateQueue, notify })} useSession={source.useSession} useProjection={source.useProjection} />)
+  fireEvent.click(view.getByRole('button', { expanded: false }))
+  const handles = view.getAllByRole('button', { name: zh['queue.reorder'] })
+  fireEvent.keyDown(handles[0]!, { key: 'ArrowDown', altKey: true })
+  expect([...view.container.querySelectorAll('[data-queue-id]')].map(row => row.getAttribute('data-queue-id'))).toEqual(['b', 'a', 'c'])
+  await act(async () => { reject(new Error('failed')) })
+  expect(notify).toHaveBeenCalledWith('error', zh['queue.reorderFailed'])
+  expect([...view.container.querySelectorAll('[data-queue-id]')].map(row => row.getAttribute('data-queue-id'))).toEqual(['a', 'b', 'c'])
+  const first = handles[0]!.closest('li')!
+  const list = first.parentElement!
+  const sortable = Sortable.get(list)!
+  act(() => { sortable.option('onStart')!.call(sortable, Object.assign(new Event('start'), { item: first }) as unknown as Sortable.SortableEvent) })
+  act(() => { source.push(snapshotWith([row('b', 'Second'), row('c', 'Third')])) })
+  act(() => { sortable.option('onEnd')!.call(sortable, Object.assign(new Event('end'), { item: first, oldDraggableIndex: 0, newDraggableIndex: 1 }) as unknown as Sortable.SortableEvent) })
+  expect(updateQueue).toHaveBeenCalledOnce()
+  expect(view.queryByText('First')).toBeNull()
+})
+
+it('shows the full queued message in the existing hover preview without an API read', async () => {
+  vi.stubGlobal('matchMedia', (query: string) => ({ matches: query === '(any-hover: hover)' }))
+  const message = 'First line\nSecond line with more details'
+  const state = snapshotWith([row('a', message)])
+  const source = liveSession(state)
+  const view = render(<QueueDock {...kitFor(state)} useSession={source.useSession} useProjection={source.useProjection} />)
+  const text = view.container.querySelector('[tabindex="0"]')!
+  fireEvent.pointerEnter(text, { pointerType: 'mouse' })
+  await waitFor(() => expect(document.querySelector('[class*=hoverText]')?.textContent).toContain(message))
 })

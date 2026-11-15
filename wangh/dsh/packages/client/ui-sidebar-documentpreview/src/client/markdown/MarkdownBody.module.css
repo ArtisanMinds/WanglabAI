@@ -17,6 +17,10 @@
   overflow-wrap: anywhere;
 }
 
+.document :is(h1, h2, h3, h4, h5, h6) {
+  scroll-margin-top: 12px;
+}
+
 /* Leading YAML frontmatter: a bordered metadata box above the body, never heading text. */
 .frontmatter {
   margin: 0 0 16px;
@@ -40,3 +44,8 @@
   font-family: var(--ds-font-family-code);
   white-space: inherit;
 }
+
+.editorTools { display: flex; justify-content: flex-end; margin-bottom: 8px; }
+.editorAction { display: inline-flex; align-items: center; gap: 6px; padding: 4px 8px; border: 0; border-radius: var(--dsw-radius-sm); background: transparent; color: var(--dsw-alias-label-secondary); font: inherit; font-size: 12px; cursor: pointer; }
+.editorAction:hover { background: var(--dsw-alias-interactive-bg-hover); }
+.editorAction:disabled { opacity: .45; cursor: default; }

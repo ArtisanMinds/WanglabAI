@@ -2,6 +2,14 @@ import { describe, expect, it } from 'vitest';
 import { collectModelGroups, groupModelDirectory, modelGroupIconUrl, modelGroupName, retainCatalogModelIds } from './model-groups';
 
 describe('administrator model groups', () => {
+	it('normalizes legacy Zhipu and GLM groups to Z.AI while retaining the icon', () => {
+		const groups = collectModelGroups(
+			[{ id: 'glm-5.3', meta: { tags: [{ name: 'Zhipu' }] } }],
+			[{ name: 'GLM', icon_url: '/zai.png' }]
+		);
+		expect(groups).toEqual([{ name: 'Z.AI', icon_url: '/zai.png' }]);
+	});
+
 	it('uses the Wanglab AI icon until the administrator selects a group image', () => {
 		for (const name of ['OpenAI', 'Anthropic', 'Moonshot AI', 'Image', 'Default']) {
 			expect(modelGroupIconUrl({ name })).toBe('/static/favicon.png');

@@ -4551,14 +4551,14 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
       },
       {
         signature: 'ensure(agent: Agent, signal?: AbortSignal): Promise<string>',
-        description: 'Validate the current directory and restore the original project when it disappeared.',
+        description: 'Validate the current directory and restore the original project when it disappeared. Filesystem inspection runs under the supplied Agent\'s initiator scope.',
         parameters: [{ name: 'agent', description: 'live or unpublished Agent owning the Session.' }, { name: 'signal', description: 'cancellation for filesystem inspection.' }],
         returns: 'the existing directory; recovery is committed before fulfillment. A notice failure is warned without reverting the committed state.',
         throws: ['when the original project is also unavailable.'],
       },
       {
         signature: 'set(agent: Agent, path: string, signal?: AbortSignal): Promise<string>',
-        description: 'Change one Session\'s directory without changing existing processes or permissions.',
+        description: 'Change one Session\'s directory without changing existing processes or permissions. Filesystem inspection runs under the supplied Agent\'s initiator scope.',
         parameters: [{ name: 'agent', description: 'live or unpublished Agent owning the Session.' }, { name: 'path', description: 'absolute path or a path relative to its current directory.' }, { name: 'signal', description: 'cancellation before the durable change.' }],
         returns: 'the canonical absolute directory, committed before fulfillment. A notice failure is warned; the next request still receives the committed directory.',
         throws: ['when the requested path is not an existing directory.'],
@@ -7894,7 +7894,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'QueueAction',
-    declaration: 'export type QueueAction = {\n    readonly kind: \'edit\';\n    readonly content: readonly TextBlock[];\n} | {\n    readonly kind: \'remove\';\n} | {\n    readonly kind: \'steer\';\n};',
+    declaration: 'export type QueueAction = {\n    readonly kind: \'edit\';\n    readonly content: readonly TextBlock[];\n} | {\n    readonly kind: \'remove\';\n} | {\n    readonly kind: \'steer\';\n} | {\n    readonly kind: \'move\';\n    readonly before: MessageId | null;\n};',
   },
   {
     name: 'ReadFileLine',
@@ -8874,7 +8874,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'SessionSetToolsRequest',
-    declaration: 'export interface SessionSetToolsRequest {\n    readonly sessionId: SessionId;\n    readonly tools: SessionToolDefinition[];\n    readonly imageExecutor?: SessionToolDefinition[\'executor\'];\n}',
+    declaration: 'export interface SessionSetToolsRequest {\n    readonly sessionId: SessionId;\n    readonly tools: SessionToolDefinition[];\n    readonly imageExecutor?: SessionToolDefinition[\'executor\'];\n    readonly professionalSearchExecutor?: SessionToolDefinition[\'executor\'];\n}',
   },
   {
     name: 'SessionStartInput',

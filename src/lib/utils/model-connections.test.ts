@@ -146,6 +146,13 @@ describe('connection model editing', () => {
 		expect(connectionModelDrafts(saved)[0].catalogProvider).toBe('xai');
 	});
 
+	it('shows legacy Zhipu and GLM manufacturer values as Z.AI', () => {
+		for (const value of ['zhipu', 'GLM', 'Zhipu AI']) {
+			expect(connectionModelDrafts({ models: [{ id: 'glm-5.3', catalogProvider: value }] })[0].catalogProvider)
+				.toBe('zai');
+		}
+	});
+
 	it('changes or clears a provider without retaining a conflicting legacy family', () => {
 		const config = {
 			models: [{ id: 'native', catalog_provider: 'openai', provider_family: 'openai' }]

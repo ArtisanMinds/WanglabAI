@@ -76,6 +76,10 @@
   color: var(--dsw-alias-label-tertiary);
 }
 
+.details + .details {
+  margin-top: 6px;
+}
+
 .details dt,
 .details dd {
   min-width: 0;

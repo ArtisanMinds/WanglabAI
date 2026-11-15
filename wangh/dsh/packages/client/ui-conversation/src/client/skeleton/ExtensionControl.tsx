@@ -4,7 +4,7 @@ import type { SessionSelectToolsRequest, SessionToolChoice } from '@deepseek-ai/
 import { dshEmbeddedWebFetchDefault } from '@deepseek-ai/dsh-client-connection/embed'
 import {
   IconChevronDownOutlineRegular, IconGoalOutlineRegular, IconPluginPinwheelOutlineRegular,
-  IconSearchOutlineRegular, IconImageOutlineRegular, IconMarketOutlineRegular,
+  IconSearchOutlineRegular, IconDatabaseOutlineRegular, IconImageOutlineRegular, IconMarketOutlineRegular,
   IconUsersOutlineRegular, IconWorkflowOutlineRegular, IconRefreshOutlineRegular, Menu, Tooltip,
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { MenuEntry } from '@deepseek-ai/dsh-client-ui-primitives'
@@ -12,7 +12,7 @@ import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-cli
 import css from './ExtensionControl.module.css'
 
 export interface ExtensionControlInjected {
-  openMarket?: () => void
+  openMarket?: (skillId?: string) => void
   insertGoal: () => boolean
   listTools: (signal: AbortSignal) => Promise<readonly SessionToolChoice[]>
   selectTools: (tools: readonly string[], subagentsEnabled?: boolean,
@@ -45,10 +45,11 @@ export function ExtensionControl({
   const [catalog, setTools] = useState<readonly SessionToolChoice[] | null>(null)
   const [modelFetchDefault, setModelFetchDefault] = useState(() => dshEmbeddedWebFetchDefault(target))
   const [localFetchOverride, setLocalFetchOverride] = useState<boolean | undefined>(undefined)
+  const [busy, setBusy] = useState(false)
   const effectiveFetch = localFetchOverride ?? explicitFetch ?? modelFetchDefault
   const tools = catalog?.map(tool => !tool.required && (tool.name === 'web_fetch' || tool.name === 'web_search') && effectiveFetch !== undefined
-    ? { ...tool, enabled: effectiveFetch } : tool) ?? null
-  const [busy, setBusy] = useState(false)
+    ? { ...tool, enabled: effectiveFetch }
+    : tool) ?? null
   const [error, setError] = useState<string | null>(null)
   const request = useRef<AbortController | null>(null)
 
@@ -89,14 +90,27 @@ export function ExtensionControl({
     if (!open && tools === null) loadTools()
   }
 
+  useEffect(() => {
+    const onMessage = (event: MessageEvent): void => {
+      if (event.origin !== window.location.origin || event.source !== window.parent
+        || event.data?.type !== 'wangh:dsh:open-extensions'
+        || event.data?.sessionId !== target) return
+      setOpen(true)
+      if (tools === null) loadTools()
+    }
+    window.addEventListener('message', onMessage)
+    return () => { window.removeEventListener('message', onMessage) }
+  }, [target, catalog, busy, listTools])
+
   const searchEnabled = tools?.some(tool => tool.name === 'web_search' && tool.enabled) ?? false
+  const professionalEnabled = tools?.some(tool => tool.name === 'web_research' && tool.enabled) ?? false
   const imageEnabled = tools?.some(tool => tool.name === 'generate_image' && tool.enabled) ?? false
   const subagentsEnabled = tools?.some(tool => tool.group === 'subagents' && tool.enabled) ?? false
   const workflowEnabled = tools?.some(tool => tool.group === 'workflow' && tool.enabled) ?? false
-  const toggleTools = async (group: 'search' | 'image' | 'subagents' | 'workflow'): Promise<void> => {
+  const toggleTools = async (group: 'search' | 'professional' | 'image' | 'subagents' | 'workflow'): Promise<void> => {
     if (mutationBlocked || busy || tools === null) return
     const controller = request.current
-    const toolName = group === 'search' ? 'web_search' : group === 'image' ? 'generate_image' : undefined
+    const toolName = group === 'search' ? 'web_search' : group === 'image' ? 'generate_image' : group === 'professional' ? 'web_research' : undefined
     const matches = (tool: SessionToolChoice): boolean => group === 'search'
       ? tool.name === 'web_search' || tool.name === 'web_fetch'
       : toolName === undefined ? tool.group === group : tool.name === toolName
@@ -138,6 +152,7 @@ export function ExtensionControl({
     return available ? description : t('capabilities.unavailable')
   }
   const hasSearch = tools?.some(tool => tool.name === 'web_search' || tool.name === 'web_fetch') ?? false
+  const hasProfessional = tools?.some(tool => tool.name === 'web_research') ?? false
   const hasImage = tools?.some(tool => tool.name === 'generate_image') ?? false
   const hasSubagents = tools?.some(tool => tool.group === 'subagents') ?? false
   const hasWorkflow = tools?.some(tool => tool.group === 'workflow') ?? false
@@ -146,6 +161,9 @@ export function ExtensionControl({
   const entries: MenuEntry[] = [
     ...(chat ? [{ id: 'search', toggle: true, label: t('capabilities.group.search'), icon: <IconSearchOutlineRegular size={14} />,
       hint: hint(t('capabilities.group.search.hint'), hasSearch), disabled: disabled || !hasSearch }] : []),
+    ...(preset !== undefined ? [{ id: 'professional', toggle: true, label: t('capabilities.group.professional'), icon: <IconDatabaseOutlineRegular size={14} />,
+      info: { label: t('capabilities.group.professional.hint'), onSelect: () => { setOpen(false); openMarket?.('professional-search') } },
+      hint: hint(t('capabilities.group.professional.hint'), hasProfessional), disabled: disabled || !hasProfessional }] : []),
     ...(preset !== undefined ? [{ id: 'image', toggle: true, label: t('capabilities.group.image'), icon: <IconImageOutlineRegular size={14} />,
       hint: hint(t('capabilities.group.image.hint'), hasImage), disabled: disabled || !hasImage }] : []),
     ...(preset !== undefined && !chat ? [{ id: 'subagents', toggle: true, label: t('capabilities.group.agents'),
@@ -163,10 +181,10 @@ export function ExtensionControl({
   return (
     <div className={css.controls}>
       {entries.length > 0 && <Menu open={open} onClose={() => { setOpen(false) }} items={entries}
-        selectedIds={[...(searchEnabled && chat ? ['search'] : []), ...(imageEnabled ? ['image'] : []), ...(subagentsEnabled ? ['subagents'] : []), ...(workflowEnabled ? ['workflow'] : [])]}
+        selectedIds={[...(searchEnabled && chat ? ['search'] : []), ...(professionalEnabled ? ['professional'] : []), ...(imageEnabled ? ['image'] : []), ...(subagentsEnabled ? ['subagents'] : []), ...(workflowEnabled ? ['workflow'] : [])]}
         onSelect={(id) => {
           if (id === 'retry') loadTools()
-          if (id === 'search' || id === 'image' || id === 'subagents' || id === 'workflow') void toggleTools(id)
+          if (id === 'search' || id === 'professional' || id === 'image' || id === 'subagents' || id === 'workflow') void toggleTools(id)
           if (id === 'market') { setOpen(false); openMarket?.() }
           if (id === 'goal') {
             if (insertGoal()) setOpen(false)

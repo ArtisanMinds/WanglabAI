@@ -135,6 +135,7 @@ describe('search formatting', () => {
     expect(parseSearchArgs({ queries: ['one', 'one', ' two '] }, WEB_SEARCH_MAX_QUERIES))
       .toEqual(['one', ' two '])
     expect(() => parseSearchArgs({ queries: [] }, WEB_SEARCH_MAX_QUERIES)).toThrow('at least one query')
+    expect(() => parseSearchArgs({ queries: [] }, WEB_SEARCH_MAX_QUERIES)).toThrow(expect.objectContaining({ name: 'ToolArgsError', code: 'INVALID_ARGS' }))
     expect(() => parseSearchArgs({ queries: ['one', 'two'] }, 1)).toThrow('at most 1 query')
     expect(() => parseSearchArgs({ queries: ['one', 'two', 'three'] }, 2)).toThrow('at most 2 queries')
     expect(() => parseSearchArgs({ queries: ['ok', ' '] }, WEB_SEARCH_MAX_QUERIES)).toThrow('each query must be a non-empty string')
@@ -418,6 +419,7 @@ describe('fetch formatting', () => {
 
   it('validates url (non-empty), no timeout parameter', () => {
     expect(() => parseFetchArgs({ url: ' ' })).toThrow('non-empty')
+    expect(() => parseFetchArgs({ url: ' ' })).toThrow(expect.objectContaining({ name: 'ToolArgsError', code: 'INVALID_ARGS' }))
     expect(parseFetchArgs({ url: 'https://a.test' })).toEqual({ url: 'https://a.test' })
   })
 
@@ -835,6 +837,30 @@ describe('tool-web execution through the real registry', () => {
     expect('default' in ToolWeb).toBe(false)
   })
 
+  it.each([
+    ['web_search', { queries: [] }, 'queries must contain at least one query'],
+    ['web_search', { queries: [' '] }, 'each query must be a non-empty string'],
+    ['web_search', { queries: ['one', 'two', 'three', 'four', 'five'] }, 'queries must contain at most 4 queries'],
+    ['web_fetch', { url: ' ' }, 'url must be a non-empty string'],
+  ])('reports hand-checked %s value constraints as INVALID_ARGS: %j', async (name, args, detail) => {
+    const search = vi.fn(() => Promise.resolve({ sources: [], truncated: false }))
+    const { fiber, call } = await mountTools({
+      webConfig: { searchProvider: 'stub-search' },
+      search: { id: 'stub-search', available: () => available, search },
+    })
+    try {
+      const out = await call(name, args)
+      expect(out.isError).toBe(true)
+      expect(out.error).toEqual({
+        message: `invalid arguments: ${detail}`, info: { name: 'ToolArgsError', code: 'INVALID_ARGS' },
+      })
+      expect(out.content).toEqual([{ type: 'text', text: `Error: invalid arguments: ${detail}` }])
+      expect(search).not.toHaveBeenCalled()
+    } finally {
+      await fiber.dispose()
+    }
+  })
+
   it('executes web_fetch, forwarding the url (no timeout param) and the abort signal to the seam', async () => {
     const seen: { request?: { url: string }; signal?: AbortSignal | undefined } = {}
     const fetchProvider = {
@@ -1030,7 +1056,7 @@ describe('searchMaxQueries is plugin config', () => {
     expect(JSON.stringify(schema?.parameters)).toContain('1–2 search queries')
     const out = await call('web_search', { queries: ['one', 'two', 'three'] })
     expect(out.isError).toBe(true)
-    expect(out.content).toEqual([{ type: 'text', text: 'Error: queries must contain at most 2 queries' }])
+    expect(out.content).toEqual([{ type: 'text', text: 'Error: invalid arguments: queries must contain at most 2 queries' }])
     expect(seen).toEqual([])
     await fiber.dispose()
   })

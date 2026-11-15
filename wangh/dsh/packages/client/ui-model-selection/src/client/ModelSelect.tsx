@@ -816,7 +816,7 @@ export function ModelSelect(
                                 : selected ? <IconCheckOutlineRegular /> : null}
                             </span>
                           </button>
-                          )} content={<div className={css.preview}><strong className={css.previewName}>{model.name}</strong>{model.description && <p className={css.previewDescription}>{model.description}</p>}<div className={css.previewFooter}><ModelPrice model={model} t={t} /><ImageCapabilities model={model} t={t} /></div></div>} />
+                          )} content={<div className={css.preview}><strong className={css.previewName}>{model.name}</strong>{model.description && <p className={css.previewDescription} title={model.description}>{model.description}</p>}<div className={css.previewFooter}><ModelPrice model={model} t={t} /><ImageCapabilities model={model} t={t} /></div></div>} />
                         )
                       })}
                     </MenuGroup>

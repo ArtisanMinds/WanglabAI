@@ -83,6 +83,7 @@ async def _generate(transport, family, *, options=None, references=(), config=No
     ("gpt-image-2.5-flare", "openai"), ("nano-banana-pro", "gemini"),
     ("nano-banana-2", "gemini"), ("grok-image", "xai"),
     ("Seedream-5-Pro", "openai"), ("gemini-3.1-flash-image", "gemini"),
+    ("doubao-seedream-5.0-pro", "openai"),
     ("nano-banana-2.1", "openai"), ("Nano Banana 2.1", "openai"),
     ("google/nano-banana-2.1", "openai"),
     ("gpt-image-2.6-flare", "openai"), ("gpt-image-2.6-sunburst", "openai"),

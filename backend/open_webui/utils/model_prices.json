@@ -25,5 +25,7 @@
   "gpt-image-2.6-flare": {"mode": "request", "request": 0.25},
   "gpt-image-2.6-sunburst": {"mode": "request", "request": 0.5},
   "grok-image": {"mode": "request", "request": 0.1},
-  "seedream-5-pro": {"mode": "request", "request": 0.75}
+  "seedream-5-pro": {"mode": "request", "request": 0.5},
+  "doubao-seed-2.1-pro": {"mode": "tokens", "input": 6, "output": 30},
+  "doubao-seedream-5.0-pro": {"mode": "request", "request": 0.5}
 }

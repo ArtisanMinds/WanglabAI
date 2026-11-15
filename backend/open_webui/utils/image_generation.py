@@ -29,7 +29,7 @@ def image_model_family(model_id: object) -> Optional[str]:
     # Explicit image_api metadata can still select a different provider route.
     if name == "nano-banana-2.1":
         return "openai"
-    if name.startswith(("gpt-image-", "seedream-")):
+    if name.startswith(("gpt-image-", "seedream-", "doubao-seedream-")):
         return "openai"
     if name.startswith("nano-banana-") or (name.startswith("gemini-") and "image" in name):
         return "gemini"

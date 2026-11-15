@@ -16,6 +16,7 @@
 	import { toast } from 'svelte-sonner';
 	import Spinner from '$lib/components/common/Spinner.svelte';
 	import FullAccessConfirmation from './FullAccessConfirmation.svelte';
+	import { skillMarketSelection } from '$lib/stores';
 	import type { SkillDraftRequest } from '$lib/utils/skill-market';
 	import { saveUISettings } from '$lib/utils/uiSettings';
 	import { freezeDuringSidebarResize } from '$lib/utils/iframeResize';
@@ -905,6 +906,7 @@
 			event.data?.sessionId === frameSessionId
 		) {
 			if (event.data.type === 'wangh:dsh:market-open') {
+				if (event.data.skillId === 'professional-search') skillMarketSelection.set('professional-search');
 				showSkillMarket.set(true);
 				return;
 			}
@@ -912,6 +914,12 @@
 				window.dispatchEvent(
 					new CustomEvent('wangh:skill-market-use-result', { detail: event.data })
 				);
+				if (event.data.ok === true && event.data.openExtensions === true) {
+					frame?.contentWindow?.postMessage(
+						{ type: 'wangh:dsh:open-extensions', sessionId: frameSessionId },
+						window.origin
+					);
+				}
 				return;
 			}
 		}

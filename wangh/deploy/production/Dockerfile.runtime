@@ -78,7 +78,11 @@ COPY wangh/runtime/bundled-skills/smart-charts/requirements.txt /opt/wangh/smart
 RUN python3 -m pip install --no-cache-dir -r /opt/wangh/smart-charts-requirements.txt
 COPY wangh/open-terminal/pyproject.toml wangh/open-terminal/README.md /tmp/wangh-open-terminal/
 COPY wangh/open-terminal/open_terminal /tmp/wangh-open-terminal/open_terminal/
-RUN rm -r /usr/local/lib/python3.12/site-packages/open_terminal \
+RUN python3 -m pip install --no-cache-dir --no-deps \
+        mss==10.2.0 PyAutoGUI==0.9.54 pyperclip==1.11.0 dbus-next==0.2.3 \
+        MouseInfo==0.1.3 PyGetWindow==0.0.9 PyMsgBox==2.0.1 PyRect==0.2.0 \
+        PyScreeze==1.0.1 python3-xlib==0.15 pytweening==1.2.0 \
+    && rm -r /usr/local/lib/python3.12/site-packages/open_terminal \
     && python3 -m pip install --no-cache-dir --no-deps /tmp/wangh-open-terminal \
     && rm -r /tmp/wangh-open-terminal
 # Match Worker/WebUI after installing inherited Executor additions, without resolving other packages.
@@ -119,6 +123,12 @@ LABEL org.opencontainers.image.title="WanglabAI Executor" \
       org.opencontainers.image.version=${BUILD_VERSION} \
       org.opencontainers.image.revision=${BUILD_HASH}
 
+FROM node:22-alpine3.20 AS agent-worker-build
+WORKDIR /src/agent-runtime
+COPY agent-runtime/package.json agent-runtime/package-lock.json ./
+RUN --mount=type=cache,target=/root/.npm npm ci --omit=dev --ignore-scripts
+COPY agent-runtime/src ./src
+
 FROM ${WEBUI_RUNTIME_IMAGE} AS webui-runtime-source
 
 FROM scratch AS webui
@@ -134,11 +144,12 @@ ENV PATH=/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin \
     AGENT_HARNESS_GATEWAY_URL=http://webui:8080
 USER root
 WORKDIR /app/backend
-RUN rm -r /app/backend /app/build
+RUN rm -r /app/backend /app/build /app/agent-runtime
 COPY --chown=user:user --from=web-artifacts / /app/build/
 COPY --chmod=0644 wangh/dsh/packages/client/ui-primitives/MESSAGE_COPY_LICENSE.md /usr/local/share/licenses/dsh-message-copy-enhance/LICENSE
 RUN chmod 0755 /usr/local/share/licenses /usr/local/share/licenses/dsh-message-copy-enhance
 COPY --chown=user:user backend /app/backend
+COPY --chown=user:user --from=agent-worker-build /src/agent-runtime /app/agent-runtime
 # Exact old browser URLs stay authenticated by the BFF, outside public /app/build.
 COPY --chown=root:root --from=dsh-static-archive / /opt/wangh/dsh-static-archive/
 RUN python3 -c 'from open_webui.utils.dsh_static_archive import verify_archive; print("Verified DSH legacy static URLs:", verify_archive("/opt/wangh/dsh-static-archive"))'

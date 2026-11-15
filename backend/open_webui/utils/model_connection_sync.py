@@ -11,6 +11,7 @@ from open_webui.utils.model_presentation import with_default_model_group
 from open_webui.utils.provider_models import (
     build_connection_model_entries,
     connection_model_source,
+    connection_api_type,
     has_configured_connection_models,
     parse_connection_model_entry,
 )
@@ -45,7 +46,7 @@ def _binding(model, entries):
     return None
 
 
-def sync_connection_model_names(previous_configs, configs, *, groups=(), db=None):
+def sync_connection_model_names(previous_configs, configs, *, previous_urls=(), urls=(), groups=(), db=None):
     """Sync direct model names, catalog providers and display groups, and remove
     managed models the admin dropped from their connection."""
     previous_entries, entries = _entries(previous_configs), _entries(configs)
@@ -61,7 +62,9 @@ def sync_connection_model_names(previous_configs, configs, *, groups=(), db=None
                 binding = next((item for item in matches if item[0] == previous[0]), next(iter(matches), None))
             binding = binding or _binding(row, entries)
             if binding is None:
-                if previous and _removed_from_connections(previous, previous_configs, configs):
+                if previous and _removed_from_connections(
+                    previous, previous_configs, configs, previous_urls=previous_urls, urls=urls
+                ):
                     removed.append(row.id)
                 continue
             entry = binding[1]
@@ -102,13 +105,36 @@ def sync_connection_model_names(previous_configs, configs, *, groups=(), db=None
     return changed
 
 
-def _removed_from_connections(previous, previous_configs, configs):
+def _connection_identity(url, config):
+    return (
+        str(url or "").strip().rstrip("/").casefold(),
+        connection_api_type(config.get("api_type")),
+    )
+
+
+def _config_for(configs, index, url=""):
+    return configs.get(str(index), configs.get(url, {}))
+
+
+def _removed_from_connections(previous, previous_configs, configs, *, previous_urls=(), urls=()):
     """Whether an explicitly listed model was dropped by the admin.
 
     A connection with no explicit model list serves the provider's full
     directory, so emptying a list is not a removal; deleting the connection is.
     """
     index = previous[0]
+    if index < len(previous_urls):
+        previous_url = previous_urls[index]
+        previous_config = _config_for(previous_configs, index, previous_url)
+        identity = _connection_identity(previous_url, previous_config)
+        remaining = [
+            _config_for(configs, new_index, url)
+            for new_index, url in enumerate(urls)
+            if _connection_identity(url, _config_for(configs, new_index, url)) == identity
+        ]
+        if not remaining:
+            return True
+        return all(has_configured_connection_models(config) for config in remaining)
     if index not in configs:
         return index in previous_configs
     return has_configured_connection_models(configs[index])

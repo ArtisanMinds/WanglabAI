@@ -21,6 +21,7 @@ import type {} from '@deepseek-ai/dsh-system-prompt'
 import type {} from '@deepseek-ai/dsh-permission-presets'
 import { validateSessionToolWireDefinition, wanghToolDefinition } from './wangh-tools.ts'
 import { imageGenerationTool } from './image-tool.ts'
+import { professionalSearchTool } from './professional-search-tool.ts'
 import type { SessionBindModelRequest, SessionSetToolsRequest, SessionToolDefinition } from './types.ts'
 
 interface RunBinding {
@@ -28,6 +29,7 @@ interface RunBinding {
   readonly selection: Readonly<ModelSelection>
   readonly release: () => void
   imageExecutor?: SessionToolDefinition['executor']
+  professionalSearchExecutor?: SessionToolDefinition['executor']
 }
 
 /** Cold Session identity absent from persistence. */
@@ -419,7 +421,7 @@ export class ApiSessionAgentController {
       const definitions = new Map<string, ReturnType<typeof wanghToolDefinition>>()
       for (const tool of request.tools) {
         validateSessionToolWireDefinition(tool)
-        if (tool.name === 'generate_image') throw new RemoteError('gateway/bad-request', 'The image tool is configured through its session capability.', {})
+        if (tool.name === 'generate_image' || tool.name === 'web_research') throw new RemoteError('gateway/bad-request', `The ${tool.name} tool is configured through its session capability.`, {})
         if (definitions.has(tool.name)) throw new RemoteError('gateway/bad-request', `Duplicate tool "${tool.name}".`, {})
         definitions.set(tool.name, wanghToolDefinition(tool))
       }
@@ -428,6 +430,11 @@ export class ApiSessionAgentController {
         && (binding === undefined || binding.owner !== request.imageExecutor.runId
           || request.imageExecutor.toolId !== 'builtin:generate_image')) {
         throw new RemoteError('gateway/bad-request', 'Image tool credential does not match the active run.', {})
+      }
+      if (request.professionalSearchExecutor !== undefined
+        && (binding === undefined || binding.owner !== request.professionalSearchExecutor.runId
+          || request.professionalSearchExecutor.toolId !== 'builtin:web_research')) {
+        throw new RemoteError('gateway/bad-request', 'Professional search credential does not match the active run.', {})
       }
       for (const dispose of this.functionTools.get(agent) ?? []) dispose()
       const installed: (() => void)[] = []
@@ -442,11 +449,15 @@ export class ApiSessionAgentController {
       if (binding !== undefined) {
         if (request.imageExecutor === undefined) delete binding.imageExecutor
         else binding.imageExecutor = request.imageExecutor
+        if (request.professionalSearchExecutor === undefined) delete binding.professionalSearchExecutor
+        else binding.professionalSearchExecutor = request.professionalSearchExecutor
       }
       return {
         count: installed.length,
-        builtinTools: request.imageExecutor !== undefined && agent.ctx.tools.get('generate_image', agent) !== undefined
-          ? ['generate_image'] : [],
+        builtinTools: [
+          ...(request.imageExecutor !== undefined && agent.ctx.tools.get('generate_image', agent) !== undefined ? ['generate_image'] : []),
+          ...(request.professionalSearchExecutor !== undefined && agent.ctx.tools.get('web_research', agent) !== undefined ? ['web_research'] : []),
+        ],
       }
     })
   }
@@ -460,6 +471,16 @@ export class ApiSessionAgentController {
       this.functionTools.delete(agent)
     }, 'session-controller: run lease')
     this.installImageTool(agent)
+    const tools = agent.ctx.get('tools')
+    if (tools !== undefined) tools.register(professionalSearchTool((exec) => {
+      if (!this.capabilities.listTools(agent).some(tool => tool.name === 'web_research' && tool.enabled)) {
+        throw new Error('Enable professional search before calling this tool.')
+      }
+      if (exec.agent !== agent) throw new Error('Professional search is available only in its owning conversation.')
+      const executor = this.bindings.get(agent)?.professionalSearchExecutor
+      if (executor === undefined) throw new Error('Professional search is unavailable for this run.')
+      return executor
+    }))
   }
 
   private installImageTool(agent: Agent): void {

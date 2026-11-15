@@ -1,3 +1,4 @@
+import asyncio
 import base64
 import logging
 import mimetypes
@@ -293,6 +294,9 @@ class OAuthManager:
                 log.error(f"Failed to refresh token for session {session.id}")
                 return None
 
+        except (aiohttp.ClientError, asyncio.TimeoutError):
+            # Keep the persisted grant when the provider is temporarily unavailable.
+            raise
         except Exception as e:
             log.error(f"Error refreshing token for session {session.id}: {e}")
             return None
@@ -331,6 +335,8 @@ class OAuthManager:
                         log.error(
                             f"Failed to fetch OpenID configuration for provider {provider}"
                         )
+                        if r.status == 429 or r.status >= 500:
+                            r.raise_for_status()
             if not token_endpoint:
                 log.error(f"No token endpoint found for provider {provider}")
                 return None
@@ -400,8 +406,12 @@ class OAuthManager:
                         log.error(
                             f"Token refresh failed for provider {provider}: {r.status} - {error_text}"
                         )
+                        if r.status == 429 or r.status >= 500:
+                            r.raise_for_status()
                         return None
 
+        except (aiohttp.ClientError, asyncio.TimeoutError):
+            raise
         except Exception as e:
             log.error(f"Exception during token refresh for provider {provider}: {e}")
             return None

@@ -98,3 +98,26 @@ it('lists unbound subdirectories and turns one into its own folder for this conv
   window.removeEventListener('wangh:folders-changed', changed)
   await ctx.fiber.dispose()
 })
+
+
+it('notifies the host only when directory synchronization changed its catalog', async () => {
+  Object.assign(window, { __WANGH_WORKSPACE__: initial, __DSH_BASE_PATH__: '/api/v1/wanglab/dsh/chats/draft' })
+  const fetch = vi.fn()
+    .mockResolvedValueOnce({ ok: true, json: async () => ({ folders: initial.folders, directories: [], changed: false }) })
+    .mockResolvedValueOnce({ ok: true, json: async () => ({ folders: [...initial.folders, { id: 'new', name: 'New' }], directories: [], changed: true }) })
+  vi.stubGlobal('fetch', fetch)
+  const changed = vi.fn()
+  window.addEventListener('wangh:folders-changed', changed)
+  const ctx = new Context()
+  try {
+    const folders = installEmbeddedWorkspace(ctx, () => 'Failed')
+    await folders.subdirectories(new AbortController().signal)
+    expect(changed).not.toHaveBeenCalled()
+    await folders.subdirectories(new AbortController().signal)
+    expect(changed).toHaveBeenCalledOnce()
+    expect(folders.state.getSnapshot().binding?.folders.map(folder => folder.id)).toEqual(['folder', 'new'])
+  } finally {
+    window.removeEventListener('wangh:folders-changed', changed)
+    await ctx.fiber.dispose()
+  }
+})

@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { formatTokenCount } from '$lib/utils/tokenEstimation';
 	import { getContext, onMount } from 'svelte';
 	import { getCreditStats } from '$lib/apis/credit';
 	import { toast } from 'svelte-sonner';
@@ -84,7 +85,8 @@
 	const drawBarChart = (
 		chart: EChartsType,
 		title: string,
-		data: Array<ChartItem>
+		data: Array<ChartItem>,
+		formatValue?: (value: number) => string
 	) => {
 		const merged = mergeData(data);
 		chart.setOption({
@@ -97,7 +99,8 @@
 			},
 			tooltip: {
 				show: true,
-				trigger: 'axis'
+				trigger: 'axis',
+				valueFormatter: formatValue
 			},
 			xAxis: {
 				data: merged.map((item) => item.name),
@@ -112,7 +115,7 @@
 					verticalAlign: 'middle'
 				}
 			},
-			yAxis: {},
+			yAxis: { axisLabel: { formatter: formatValue } },
 			series: [
 				{
 					type: 'bar',
@@ -128,7 +131,8 @@
 					colorBy: 'data',
 					label: {
 						show: true,
-						position: 'top'
+						position: 'top',
+						formatter: formatValue ? (item: { value: number }) => formatValue(item.value) : undefined
 					}
 				}
 			]
@@ -138,7 +142,8 @@
 	const drawDonutChart = (
 		chart: EChartsType,
 		title: string,
-		data: Array<ChartItem>
+		data: Array<ChartItem>,
+		formatValue?: (value: number) => string
 	) => {
 		chart.setOption({
 			title: {
@@ -155,7 +160,8 @@
 				right: '10px'
 			},
 			tooltip: {
-				show: true
+				show: true,
+				valueFormatter: formatValue
 			},
 			series: [
 				{
@@ -184,9 +190,9 @@
 			userCostPieChart = echarts.init(userCostPie, echartsTheme);
 		}
 
-		drawDonutChart(modelTokenPieChart, $i18n.t('Model Tokens Cost'), data.model_token_pie);
+		drawDonutChart(modelTokenPieChart, $i18n.t('Model Tokens Cost'), data.model_token_pie, formatTokenCount);
 		drawDonutChart(modelCostPieChart, $i18n.t('Model Credit Cost'), data.model_cost_pie);
-		drawBarChart(userTokenPieChart, $i18n.t('User Tokens Cost'), data.user_token_pie);
+		drawBarChart(userTokenPieChart, $i18n.t('User Tokens Cost'), data.user_token_pie, formatTokenCount);
 		drawBarChart(userCostPieChart, $i18n.t('User Credit Cost'), data.user_cost_pie);
 	};
 
@@ -269,7 +275,7 @@
 	</div>
 	<div class="flex flex-col items-center border-l border-gray-200 w-full">
 		<span class="text-gray-500 text-xs mb-1">{$i18n.t('Total Token Cost')}</span>
-		<div class="text-purple-600 font-medium">{statsData.total_tokens ?? 0}</div>
+		<div class="text-purple-600 font-medium">{formatTokenCount(statsData.total_tokens)}</div>
 	</div>
 </div>
 

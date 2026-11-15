@@ -150,7 +150,7 @@ def test_workspace_payload_lists_native_folders_and_legacy_ownership(monkeypatch
         {
             "id": child.id,
             "name": "API",
-            "parentId": None,
+            "parentId": root.id,
             "projectId": 7,
             "root": "/home/user/workspace/.projects/7/API",
             "label": "Research / API",

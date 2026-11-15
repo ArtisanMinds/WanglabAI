@@ -272,3 +272,27 @@ async def test_query_middleware_preserves_application_cancellation(terminal):
             {"type": "http", "query_string": b"key=null"}, AsyncMock(), AsyncMock(),
         )
     assert raised.value is failure
+
+
+@pytest.mark.asyncio
+async def test_create_empty_file_never_replaces_an_existing_entry(terminal, tmp_path):
+    import httpx
+    from open_terminal.utils.fs import UserFS
+
+    fs = UserFS(home=str(tmp_path))
+    terminal.app.dependency_overrides[terminal.get_filesystem] = lambda: fs
+    try:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=terminal.app), base_url="http://terminal") as client:
+            headers = {"Authorization": f"Bearer {terminal.API_KEY}"}
+            params = {"directory": str(tmp_path)}
+            response = await client.post("/files/create", params=params, headers=headers,
+                                         files={"file": ("new.txt", b"")})
+            assert response.status_code == 200 and (tmp_path / "new.txt").read_bytes() == b""
+            (tmp_path / "new.txt").write_text("keep this")
+            response = await client.post("/files/create", params=params, headers=headers,
+                                         files={"file": ("new.txt", b"")})
+            assert response.status_code == 409
+            assert (tmp_path / "new.txt").read_text() == "keep this"
+            assert list(tmp_path.glob(".upload-*")) == []
+    finally:
+        terminal.app.dependency_overrides.clear()

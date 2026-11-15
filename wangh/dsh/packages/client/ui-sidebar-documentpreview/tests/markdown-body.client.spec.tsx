@@ -1,12 +1,13 @@
 // @vitest-environment jsdom
 /** Markdown preview uses one accumulated document across page arrivals and EOF. */
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { act, cleanup, fireEvent, render } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react'
 import { makeTranslate } from '@deepseek-ai/dsh-client-test-runtime'
 import { clipboardHtml } from '@deepseek-ai/dsh-client-ui-primitives'
 import { MarkdownBody, type MarkdownBodyProps } from '../src/client/markdown/MarkdownBody.tsx'
 import { en, zh } from '../src/client/markdown/locales.ts'
 import type { DocumentContent } from '../src/client/document/contract.ts'
+import { en as codeEn } from '../src/client/code/locales.ts'
 
 afterEach(() => { cleanup(); vi.restoreAllMocks() })
 
@@ -35,6 +36,46 @@ function props(value: DocumentContent, t: MarkdownBodyProps['t'] = makeTranslate
 }
 
 describe('MarkdownBody', () => {
+  it('opens the original Markdown in the existing editor directly from its preview and saves', async () => {
+    const source = '---\r\ntitle: original\r\n---\r\n\r\n# Notes\r\n'
+    const saveFile = vi.fn(async () => {}), reload = vi.fn()
+    const value = { ...props(content([source], true)), saveFile, reload, sourceT: makeTranslate(codeEn) }
+    const view = render(<MarkdownBody {...value} />)
+    fireEvent.click(view.getByRole('button', { name: 'Edit' }))
+    expect((view.getByRole('textbox') as HTMLTextAreaElement).value).toContain('title: original')
+    fireEvent.change(view.getByRole('textbox'), { target: { value: source.replace(/\r\n/g, '\n').replace('original', 'edited') } })
+    fireEvent.click(view.getByRole('button', { name: 'Save' }))
+    await waitFor(() => { expect(saveFile).toHaveBeenCalledWith('notes.md', source.replace('original', 'edited'), source) })
+    expect(reload).toHaveBeenCalledOnce()
+    expect(view.queryByRole('textbox')).toBeNull()
+  })
+
+  it('keeps an empty Markdown file editable and cancel leaves it unchanged', () => {
+    const saveFile = vi.fn(async () => {})
+    const view = render(<MarkdownBody {...props(content([''], true))} saveFile={saveFile} sourceT={makeTranslate(codeEn)} />)
+    fireEvent.click(view.getByRole('button', { name: 'Edit' }))
+    fireEvent.change(view.getByRole('textbox'), { target: { value: '# Draft' } })
+    fireEvent.click(view.getByRole('button', { name: 'Cancel' }))
+    expect(saveFile).not.toHaveBeenCalled()
+    expect(view.queryByRole('textbox')).toBeNull()
+  })
+
+  it('keeps a different file open for editing when the preceding save completes', async () => {
+    const pending = Promise.withResolvers<void>()
+    const saveFile = vi.fn(() => pending.promise)
+    const value = { ...props(content(['# First'], true)), saveFile, sourceT: makeTranslate(codeEn) }
+    const view = render(<MarkdownBody {...value} />)
+    fireEvent.click(view.getByRole('button', { name: 'Edit' }))
+    fireEvent.change(view.getByRole('textbox'), { target: { value: '# Saved first' } })
+    fireEvent.click(view.getByRole('button', { name: 'Save' }))
+    view.rerender(<MarkdownBody {...value} resourceAddress="dsh-resource://file/session/markdown/second.md" content={content(['# Second'], true)} />)
+    fireEvent.click(view.getByRole('button', { name: 'Edit' }))
+    fireEvent.change(view.getByRole('textbox'), { target: { value: '# Second draft' } })
+    await act(async () => { pending.resolve(); await pending.promise })
+    expect((view.getByRole('textbox') as HTMLTextAreaElement).value).toBe('# Second draft')
+    expect(saveFile).toHaveBeenCalledWith('notes.md', '# Saved first', '# First')
+  })
+
   it('shows complete literal source while preview is disabled and follows the document wrap choice', () => {
     const text = '---\r\nname: notes\r\n---\r\n# Notes\r\n\r\n**Literal** <script>ignored()</script>\r\n'
     const value = props(content([text], true))
@@ -52,11 +93,13 @@ describe('MarkdownBody', () => {
 
   it.each(['http://localhost/', 'dsh-app://app/'])('loads document images and failure text under %s', (base) => {
     vi.spyOn(document, 'baseURI', 'get').mockReturnValue(base)
-    const text = '![relative](images/a.png) ![absolute](/tmp/a.png) ![external](https://example.test/a.png)'
+    const text = '![relative](images/a.png) ![absolute](/tmp/a.png) ![file](file:///tmp/local.png) ![data](data:image/png;base64,AAAA) ![external](https://example.test/a.png)'
     const view = render(<MarkdownBody {...props(content([text], true), undefined, '/work/guide/notes.md')} />)
     expect(new URL(view.getByAltText('relative').getAttribute('src')!).searchParams.get('path'))
       .toBe('/work/guide/images/a.png')
     expect(new URL(view.getByAltText('absolute').getAttribute('src')!).searchParams.get('path')).toBe('/tmp/a.png')
+    expect(new URL(view.getByAltText('file').getAttribute('src')!).searchParams.get('path')).toBe('/tmp/local.png')
+    expect(view.getByAltText('data').getAttribute('src')).toBe('data:image/png;base64,AAAA')
     expect(new URL(view.getByAltText('relative').getAttribute('src')!).protocol).toBe(new URL(base).protocol)
     expect(view.getByAltText('external').getAttribute('src')).toBe('https://example.test/a.png')
     fireEvent.error(view.getByAltText('relative'))
@@ -96,6 +139,62 @@ describe('MarkdownBody', () => {
     expect(view.getByRole('button', { name: 'Copy' })).toBeDefined()
     expect(view.getByRole('heading', { name: 'Footnotes' })).toBeDefined()
     expect(view.container.querySelector('pre')?.textContent).toBe('const answer = 42')
+  })
+
+  it('navigates the rendered heading hierarchy without including code fences or generated footnote headings', async () => {
+    const text = '# Guide\n\n## **Setup**\n\nDetails\n-------\n\n```md\n# Example only\n```\n\nNote[^one].\n\n[^one]: Detail.'
+    const view = render(<MarkdownBody {...props(content([text], true))} />)
+    const target = view.getByRole('heading', { name: 'Setup' })
+    target.id = 'existing-setup-anchor'
+    const scroll = vi.fn()
+    Object.defineProperty(target, 'scrollIntoView', { value: scroll })
+    const trigger = view.getByRole('button', { name: 'Table of contents' })
+    fireEvent.click(trigger)
+    expect(view.getAllByRole('menuitem').map(item => item.textContent)).toEqual(['1Guide', '2Setup', '2Details'])
+    expect([...document.querySelectorAll('[data-document-outline-item]')].map(item => item.getAttribute('data-level')))
+      .toEqual(['1', '2', '2'])
+    fireEvent.click(view.getByRole('menuitem', { name: 'Setup' }))
+    expect(scroll).toHaveBeenCalledWith({ block: 'start', behavior: 'auto' })
+    expect(target.id).toBe('existing-setup-anchor')
+    expect(view.queryByRole('menu')).toBeNull()
+    expect(trigger.getAttribute('aria-expanded')).toBe('false')
+    await act(async () => { await Promise.resolve() })
+    expect(document.activeElement).toBe(trigger)
+    expect(window.location.hash).toBe('')
+  })
+
+  it('reopens the outline from the latest loaded page and closes stale entries when source changes', () => {
+    const first = '# First\n\nIntroduction.'
+    const second = '\n## Next page\n\nDetails.'
+    const view = render(<MarkdownBody {...props(content([first], false))} />)
+    const trigger = view.getByRole('button', { name: 'Table of contents' })
+    fireEvent.click(trigger)
+    expect(view.getAllByRole('menuitem')).toHaveLength(1)
+    view.rerender(<MarkdownBody {...props(content([first, second], false))} />)
+    expect(view.queryByRole('menu')).toBeNull()
+    fireEvent.click(trigger)
+    expect(view.getAllByRole('menuitem').map(item => item.textContent)).toEqual(['1First', '2Next page'])
+    fireEvent.click(trigger)
+    expect(view.queryByRole('menu')).toBeNull()
+  })
+
+  it('keeps headings scoped to their document and supports empty outlines, dismissal, and locale changes', () => {
+    const view = render(<>
+      <MarkdownBody {...props(content(['# Other document'], true))} />
+      <MarkdownBody {...props(content(['Only a paragraph.'], true), makeTranslate(zh))} />
+    </>)
+    fireEvent.click(view.getByRole('button', { name: '标题目录' }))
+    expect(view.getByText('已加载内容中没有标题')).toBeDefined()
+    expect(view.queryByRole('menuitem')).toBeNull()
+    fireEvent.keyDown(view.getByRole('menu'), { key: 'Escape' })
+    expect(view.queryByRole('menu')).toBeNull()
+    fireEvent.click(view.getByRole('button', { name: 'Table of contents' }))
+    expect(view.getByRole('menuitem', { name: 'Other document' })).toBeDefined()
+    fireEvent.pointerDown(document.body)
+    expect(view.queryByRole('menu')).toBeNull()
+    view.rerender(<MarkdownBody {...props(content(['# 本文'], true), makeTranslate(zh))} />)
+    fireEvent.click(view.getByRole('button', { name: '标题目录' }))
+    expect(view.getByRole('menuitem', { name: '本文' })).toBeDefined()
   })
 
   it('retains the Markdown and highlighted fence elements as pages extend and close a fence', () => {

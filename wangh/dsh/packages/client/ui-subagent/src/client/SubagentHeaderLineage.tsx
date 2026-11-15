@@ -1,3 +1,4 @@
+import { compactTokenCount } from '@deepseek-ai/dsh-client-ui-primitives'
 import { useMemo, useEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent } from 'react'
 import { createPortal } from 'react-dom'
 import {
@@ -55,12 +56,7 @@ function treeItems(root: HTMLDivElement | null): HTMLElement[] {
 
 /** Compact token count shared in shape with the conversation stats strip. */
 function formatTokens(value: number, t: TranslateNS<typeof NS>): string {
-  const scaled = (next: number): string => next >= 100
-    ? String(Math.round(next))
-    : String(Math.round(next * 10) / 10)
-  if (value < 1_000) return String(value)
-  if (value < 1_000_000) return t('tokens.thousand', { value: scaled(value / 1_000) })
-  return t('tokens.million', { value: scaled(value / 1_000_000) })
+  return compactTokenCount(value, (unit, count) => t(`tokens.${unit}`, { value: count }))
 }
 
 /** Sum the four disjoint durable provider-usage buckets. */

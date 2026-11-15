@@ -153,3 +153,7 @@ No direct effect; model requests remain owned by the Agent and LLM packages.
 None.
 
 </details>
+
+Professional search (`web_research`) is optional in Chat and Work. The host supplies its run credential only when configured; session tool selection controls availability. Turn and conversation usage retain separate retrieval receipts and group ordinary search and fetch for display.
+
+The professional-search tool description and bundled skill guide one retrieval intent per query, reuse of returned fields and periods, and focused follow-ups for material gaps. A refinement that adds no relevant evidence ends that line of inquiry. These are model instructions, not an enforced call limit; ordinary web tools remain subject to the user's selection.

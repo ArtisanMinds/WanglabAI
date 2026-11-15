@@ -1,4 +1,4 @@
-"""Environment helpers for Open Terminal instances."""
+"""Environment helpers for Open Terminal environments."""
 
 import os
 from collections.abc import Mapping

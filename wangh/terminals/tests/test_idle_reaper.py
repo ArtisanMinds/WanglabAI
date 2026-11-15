@@ -1,5 +1,6 @@
 import asyncio
 import time
+from datetime import datetime, timezone
 
 import pytest
 
@@ -82,3 +83,33 @@ async def test_idle_reaper_removes_runtime_but_keeps_failed_teardown_tracked(mon
     await backend._reap_idle()
     assert key not in backend._instances
     assert backend.teardowns == ["executor-user-a", "executor-user-a"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("shared_idle_seconds, reaped", [(61, True), (20, False)])
+async def test_shared_heartbeat_preserves_elapsed_idle_time(
+    monkeypatch, shared_idle_seconds, reaped
+):
+    backend = FakeBackend()
+    await backend.ensure_terminal("user-a", spec={"idle_timeout_minutes": 1})
+    key = backend._key("user-a")
+    wall_now = time.time()
+    backend._activity[key] = time.monotonic() - 120
+    backend._activity_wall[key] = wall_now - 120
+
+    async def no_reset(*_args, **_kwargs):
+        return False
+
+    async def shared_activity(*_args, **_kwargs):
+        return datetime.fromtimestamp(wall_now - shared_idle_seconds, timezone.utc)
+
+    monkeypatch.setattr(backend_base, "reset_due_for", no_reset)
+    monkeypatch.setattr(backend_base, "terminal_last_active_at", shared_activity)
+
+    await backend._reap_idle()
+
+    assert (key not in backend._instances) is reaped
+    if not reaped:
+        assert time.monotonic() - backend._activity[key] == pytest.approx(
+            shared_idle_seconds, abs=1
+        )

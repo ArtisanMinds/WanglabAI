@@ -246,3 +246,16 @@
   cursor: default;
   opacity: 0.45;
 }
+
+.handle { cursor: grab; touch-action: none; }
+.handle:active, .dragging .handle { cursor: grabbing; }
+.dragging { background: var(--dsw-specific-menu); }
+.dropTarget { opacity: 0.35; background: var(--dsw-alias-interactive-bg-hover); }
+.preview :focus-visible {
+  outline: var(--dsw-focus-ring-width) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  border-radius: var(--dsw-radius-xs);
+}
+.list { overscroll-behavior: contain; }
+
+.hoverText { padding: 8px; white-space: pre-wrap; overflow-wrap: anywhere; font: var(--dsw-font-xs-13); }
+.hoverAttachment { margin-top: 4px; color: var(--dsw-alias-label-secondary); }

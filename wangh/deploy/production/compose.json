@@ -33,7 +33,7 @@
       "expose": [
         "8000"
       ],
-      "image": "wanglabai-dsh-worker:0.9.0-20261112-064658",
+      "image": "wanglabai-dsh-worker:0.9.1-20261116-063437-workspace",
       "mem_limit": "17179869184",
       "mem_reservation": "8589934592",
       "memswap_limit": "17179869184",
@@ -72,7 +72,7 @@
       "expose": [
         "8000"
       ],
-      "image": "wanglabai-dsh-worker:0.9.0-20261112-064658",
+      "image": "wanglabai-dsh-worker:0.9.1-20261116-063437-workspace",
       "mem_limit": "17179869184",
       "mem_reservation": "8589934592",
       "memswap_limit": "17179869184",
@@ -111,7 +111,7 @@
       "expose": [
         "8000"
       ],
-      "image": "wanglabai-dsh-worker:0.9.0-20261112-064658",
+      "image": "wanglabai-dsh-worker:0.9.1-20261116-063437-workspace",
       "mem_limit": "17179869184",
       "mem_reservation": "8589934592",
       "memswap_limit": "17179869184",
@@ -150,7 +150,7 @@
       "expose": [
         "8000"
       ],
-      "image": "wanglabai-dsh-worker:0.9.0-20261112-064658",
+      "image": "wanglabai-dsh-worker:0.9.1-20261116-063437-workspace",
       "mem_limit": "17179869184",
       "mem_reservation": "8589934592",
       "memswap_limit": "17179869184",
@@ -299,7 +299,7 @@
         "AGENT_RUNTIME_WORKER": "false",
         "AGENT_SHARED_CPU_CORES": "32",
         "AGENT_SHARED_MEMORY_BYTES": "137438953472",
-        "AGENT_TERMINAL_IMAGE": "wanglabai-executor:0.9.0-20261112-033723",
+        "AGENT_TERMINAL_IMAGE": "wanglabai-executor:0.9.1-20261116-063437-workspace",
         "AGENT_TERMINAL_POLICY_AUTOCONFIGURE": "true",
         "AGENT_TERMINAL_POLICY_ID": "wanglabai",
         "AGENT_USER_CPU_CORES": "16",
@@ -338,7 +338,7 @@
         "TERMINALS_DOCKER_NETWORK": "wanglabai",
         "TERMINALS_ENABLE_UI": "false",
         "TERMINALS_HOST": "127.0.0.1",
-        "TERMINALS_IMAGE": "wanglabai-executor:0.9.0-20261112-033723",
+        "TERMINALS_IMAGE": "wanglabai-executor:0.9.1-20261115-094356-reading-queue",
         "TERMINALS_INSTANCE_NAMESPACE": "wanglabai",
         "TERMINALS_MAX_CPU": "16",
         "TERMINALS_MAX_MEMORY": "32Gi",
@@ -349,18 +349,18 @@
         "UVICORN_WORKERS": "1",
         "WANGLAB_NEW_API_BILLING_RECONCILE_INTERVAL": "5",
         "WANGLAB_ENFORCE_NEW_API_CONFIG": "true",
-        "WANGLAB_MODEL_REASONING_OVERRIDES": "{\"google/gemini-3.8-flash\":{\"low\":\"LOW\",\"medium\":\"MEDIUM\",\"high\":\"HIGH\"},\"xai/grok-4.7\":{\"low\":\"low\",\"medium\":\"medium\",\"high\":\"high\",\"xhigh\":\"xhigh\"},\"google/gemini-4-argon\":{\"low\":\"LOW\",\"medium\":\"MEDIUM\",\"high\":\"HIGH\"},\"moonshotai/kimi-k3\":{\"low\":\"low\",\"high\":\"high\",\"max\":\"max\"},\"moonshotai/kimi-k3.1-pro\":{\"low\":\"low\",\"high\":\"high\",\"max\":\"max\"},\"None/kimi-k3.1-pro\":{\"low\":\"low\",\"high\":\"high\",\"max\":\"max\"},\"zai/glm-5.3\":{\"low\":\"low\",\"high\":\"high\",\"max\":\"max\"},\"zai/glm-5.3-flash\":{\"low\":\"low\",\"high\":\"high\",\"max\":\"max\"},\"google/gemini-4-carbon\":{\"low\":\"LOW\",\"medium\":\"MEDIUM\",\"high\":\"HIGH\"},\"anthropic/claude-fable-5-2\":{\"low\":\"low\",\"medium\":\"medium\",\"high\":\"high\",\"xhigh\":\"xhigh\",\"max\":\"max\"}}",
+        "WANGLAB_MODEL_REASONING_OVERRIDES": "{\"google/gemini-3.8-flash\":{\"low\":\"LOW\",\"medium\":\"MEDIUM\",\"high\":\"HIGH\"},\"xai/grok-4.7\":{\"low\":\"low\",\"medium\":\"medium\",\"high\":\"high\",\"xhigh\":\"xhigh\"},\"google/gemini-4-argon\":{\"low\":\"LOW\",\"medium\":\"MEDIUM\",\"high\":\"HIGH\"},\"moonshotai/kimi-k3\":{\"low\":\"low\",\"high\":\"high\",\"max\":\"max\"},\"moonshotai/kimi-k3.1-pro\":{\"low\":\"low\",\"high\":\"high\",\"max\":\"max\"},\"None/kimi-k3.1-pro\":{\"low\":\"low\",\"high\":\"high\",\"max\":\"max\"},\"zai/glm-5.3\":{\"low\":\"low\",\"high\":\"high\",\"max\":\"max\"},\"zai/glm-5.3-flash\":{\"low\":\"low\",\"high\":\"high\",\"max\":\"max\"},\"google/gemini-4-carbon\":{\"low\":\"LOW\",\"medium\":\"MEDIUM\",\"high\":\"HIGH\"},\"google/gemini-4-hydrogen\":{\"low\":\"LOW\",\"medium\":\"MEDIUM\",\"high\":\"HIGH\"},\"anthropic/claude-fable-5-2\":{\"low\":\"low\",\"medium\":\"medium\",\"high\":\"high\",\"xhigh\":\"xhigh\",\"max\":\"max\"}}",
         "WANGLAB_ROLE": "control-plane",
         "WEBSOCKET_REDIS_URL": "redis://redis:6379/0",
         "WEBUI_SECRET_KEY": "${WANGLAB_WEBUI_SECRET_KEY:?required in production .env}",
-        "BUILD_HASH": "0.9.0-20261112-064658",
-        "WEBUI_BUILD_HASH": "0.9.0-20261112-064658",
-        "DEPLOYMENT_ID": "0.9.0-20261112-064658"
+        "BUILD_HASH": "0.9.1-20261116-063437-workspace",
+        "WEBUI_BUILD_HASH": "0.9.1-20261116-063437-workspace",
+        "DEPLOYMENT_ID": "0.9.1-20261116-063437-workspace"
       },
       "extra_hosts": [
         "host.docker.internal=host-gateway"
       ],
-      "image": "wanglabai:0.9.0-20261112-064658",
+      "image": "wanglabai:0.9.1-20261116-063437-workspace",
       "networks": {
         "wanglabai": null,
         "wanglabai-data": null

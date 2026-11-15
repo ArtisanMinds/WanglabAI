@@ -92,7 +92,7 @@
 	let pendingDelete: Entry[] | null = null;
 	let purgeScopes: WorkspaceScope[] = [];
 	let showForm = false;
-	let formAction: 'mkdir' | 'rename' | 'move' = 'mkdir';
+	let formAction: 'create' | 'mkdir' | 'rename' | 'move' = 'mkdir';
 	let formEntry: Entry | null = null;
 	let formScope: WorkspaceScope = { projectId: null };
 	let formDirectory = '.';
@@ -101,6 +101,7 @@
 	let folderUploadInput: HTMLInputElement;
 	let uploadQueue: WorkspaceUploads;
 	let dragDepth = 0;
+	let dropEntry: Entry | null = null;
 	let dropTarget: HTMLElement;
 	let Preview: typeof import('$lib/components/common/FileItemModal.svelte').default | null = null;
 	let previewItem;
@@ -545,6 +546,7 @@
 		event.preventDefault();
 		event.stopPropagation();
 		dragDepth = 0;
+		dropEntry = null;
 		if (entry?.read_only || personal || tab === 'trash' || loading || busy) return;
 		const target = { ...(entry?.scope ?? scope) };
 		const path = entry?.type === 'directory' ? entry.path : directory;
@@ -564,7 +566,7 @@
 
 	onMount(() => {
 		mounted = true;
-		const resetDrag = () => { dragDepth = 0; };
+		const resetDrag = () => { dragDepth = 0; dropEntry = null; };
 		const leaveWindow = (event: DragEvent) => {
 			if (event.relatedTarget === null && (event.target === document.documentElement
 				|| event.target === document.body || event.target === document
@@ -763,11 +765,15 @@
 			event.preventDefault();
 			event.stopPropagation();
 			event.dataTransfer.dropEffect = personal || tab === 'trash' || loading || busy ? 'none' : 'copy';
+			const row = event.target instanceof Element ? event.target.closest('[data-workspace-file]') : null;
+			dropEntry = event.dataTransfer.dropEffect === 'none' ? null : visible.find(entry => entry.type === 'directory' && !entry.read_only
+				&& entryKey(entry) === row?.getAttribute('data-workspace-key')) ?? null;
 		}
 	}}
 	on:dragleave={(event) => {
 		dragDepth = Math.max(0, dragDepth - 1);
 		if (event.relatedTarget instanceof Node && !dropTarget.contains(event.relatedTarget)) dragDepth = 0;
+		if (dragDepth === 0) dropEntry = null;
 	}}
 	on:drop={(event) => dropFiles(event)}
 >
@@ -827,6 +833,7 @@
 			{#if tab === 'files'}
 				<AttachmentUploadMenu disabled={personal || busy || loading}
 					disabledReason={personal ? $i18n.t('Conversation files collects files from your chats. Upload in a chat or open a folder to add files.') : ''}
+					onNewFile={() => edit('create')} onNewFolder={() => edit('mkdir')}
 					onFiles={() => uploadInput.click()} onFolder={() => folderUploadInput.click()} />
 			{/if}
 			<IconButton
@@ -1069,7 +1076,9 @@
 					<tr
 						class="group hover:bg-gray-50 dark:hover:bg-gray-850"
 						class:chosen={selected.has(entryKey(entry))}
+						class:drop-destination={dropEntry === entry}
 						data-workspace-file={entry.name}
+						data-workspace-key={entryKey(entry)}
 						on:drop={(event) => dropFiles(event, entry)}
 					>
 						<td class="select-cell"
@@ -1186,14 +1195,22 @@
 	</footer>
 	{#if dragDepth > 0 && tab === 'files'}
 		<div
-			class="pointer-events-none absolute inset-2 z-20 flex flex-col items-center justify-center gap-3 rounded-lg border-2 border-dashed border-blue-400 bg-white/95 text-blue-600 dark:bg-gray-900/95 dark:text-blue-400"
+			class="pointer-events-none absolute inset-2 z-20 rounded-lg border-2 border-dashed border-blue-400"
 		>
-			<ArrowUpTray className="size-8" /><span>{$i18n.t('Upload files')}</span>
+			<div class="absolute inset-x-3 bottom-3 flex items-center justify-center gap-2 rounded-lg bg-white/95 p-3 text-gray-700 shadow-sm dark:bg-gray-900/95 dark:text-gray-200" role="status">
+				<ArrowUpTray className="size-4 shrink-0" /><span>{$i18n.t('Drop to upload to {{name}}', { name: dropEntry?.name ?? crumbs.at(-1)?.name ?? name })}</span>
+			</div>
 		</div>
 	{/if}
 </section>
 
 <style>
+	.drop-destination {
+		background: var(--color-gray-100, #f3f4f6);
+		outline: 1px solid currentColor;
+		outline-offset: -1px;
+	}
+	:global(.dark) .drop-destination { background: var(--color-gray-800, #1f2937); }
 	.storage {
 		position: relative;
 		display: flex;

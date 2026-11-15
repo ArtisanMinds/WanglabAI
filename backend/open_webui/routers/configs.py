@@ -184,3 +184,21 @@ async def set_usage_config(
     return {
         "CREDIT_DEFAULT_CREDIT": request.app.state.config.CREDIT_DEFAULT_CREDIT,
     }
+
+
+from open_webui.utils.professional_search import (
+    ProfessionalSearchConfig, load_professional_search, save_professional_search,
+)
+
+
+@router.get('/tools/professional-search')
+async def get_professional_search_config(user=Depends(get_admin_user)):
+    return load_professional_search().public()
+
+
+@router.post('/tools/professional-search')
+async def set_professional_search_config(form_data: ProfessionalSearchConfig, user=Depends(get_admin_user)):
+    try:
+        return save_professional_search(form_data).public()
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error

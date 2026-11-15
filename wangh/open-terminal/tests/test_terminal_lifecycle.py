@@ -630,3 +630,49 @@ async def test_execute_caps_running_background_processes(terminal, monkeypatch, 
     next(iter(terminal._processes.values())).finished_at = 1.0
     await terminal.execute(request, terminal.ExecRequest(command="true"), wait=None, tail=None)
     assert create_runner.await_count == 3
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("flow_control", [False, True])
+async def test_slow_viewer_bounds_pending_output_without_blocking_input(terminal, monkeypatch, flow_control):
+    session = {
+        "user_id": "user-a", "chat_id": "chat-a", "backend": "pty", "master_fd": -1,
+        "process": SimpleNamespace(poll=lambda: None), "connected": False,
+        "output": bytearray(b"x" * (1024 * 1024)), "output_offset": 1024 * 1024,
+        "output_changed": asyncio.Event(), "output_consumed": asyncio.Event(), "reader_done": False,
+    }
+    terminal._terminal_sessions["chat-a"] = session
+    monkeypatch.setattr(terminal, "_authenticate_websocket", AsyncMock(return_value={
+        "resume": flow_control, "flow_control": flow_control,
+    }))
+    incoming = asyncio.Queue()
+    entered = asyncio.Event()
+    output = bytearray()
+    advanced = asyncio.Event()
+
+    async def write(_session, data):
+        assert data == b"ls\r"
+        entered.set()
+
+    async def send(data):
+        output.extend(data)
+        if len(output) > 256 * 1024:
+            advanced.set()
+
+    monkeypatch.setattr(terminal, "_write_terminal", write)
+    socket = SimpleNamespace(headers={"x-user-id": "user-a", "x-session-id": "chat-a"},
+        send_bytes=send, send_json=AsyncMock(), receive=incoming.get, close=AsyncMock())
+    incoming.put_nowait({"type": "websocket.receive", "bytes": b"ls\r"})
+    serving = asyncio.create_task(terminal.ws_terminal(socket, "chat-a"))
+    try:
+        await asyncio.wait_for(entered.wait(), 1)
+        assert len(output) == (256 * 1024 if flow_control else 1024 * 1024)
+        if flow_control:
+            incoming.put_nowait({"type": "websocket.receive", "text": json.dumps({"type": "ack", "cursor": 256 * 1024})})
+            await asyncio.wait_for(advanced.wait(), 1)
+            assert len(output) == 512 * 1024
+        incoming.put_nowait({"type": "websocket.disconnect"})
+        await asyncio.wait_for(serving, 1)
+    finally:
+        serving.cancel()
+        await asyncio.gather(serving, return_exceptions=True)

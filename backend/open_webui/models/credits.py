@@ -118,6 +118,17 @@ def billing_records(
         tokens("prompt_tokens"),
         0,
     )
+    uncached_input_tokens = func.coalesce(
+        tokens("uncached_input_tokens"),
+        tokens("input_tokens"),
+        tokens("prompt_tokens"),
+        0,
+    )
+    cache_read_tokens = func.coalesce(tokens("cache_read_tokens"), 0)
+    cache_write_tokens = func.coalesce(tokens("cache_write_tokens"), 0)
+    cache_read_unreported = case(
+        (tokens("cache_read_tokens").is_(None) & (input_tokens > 0), 1), else_=0,
+    )
     output_tokens = func.coalesce(tokens("output_tokens"), tokens("completion_tokens"), 0)
     # Older merged receipts retained a provider total after New API replaced
     # its input/output counts. Display the sum of the settled buckets instead.
@@ -141,7 +152,7 @@ def billing_records(
         (usage["web_tool_billing"]["tool"].as_string().in_(["search", "fetch"]), reported_cost),
         (
             usage["new_api_billing_source"].as_string() == "new_api",
-            upstream_cost * multiplier,
+            func.coalesce(upstream_cost * multiplier, reported_cost),
         ),
         else_=reported_cost,
     )
@@ -156,6 +167,10 @@ def billing_records(
         canonical_model_id.label("model_id"),
         _display_model_name(model).label("model_name"),
         input_tokens.label("input_tokens"),
+        uncached_input_tokens.label("uncached_input_tokens"),
+        cache_read_tokens.label("cache_read_tokens"),
+        cache_write_tokens.label("cache_write_tokens"),
+        cache_read_unreported.label("cache_read_unreported"),
         output_tokens.label("output_tokens"),
         total_tokens.label("total_tokens"),
         cost.label("total_cost"),
@@ -485,10 +500,13 @@ class CreditLogTable:
         *,
         user_ids: Optional[List[str]] = None,
         text_query: Optional[str] = None,
+        exact_user_id: Optional[str] = None,
     ):
         from open_webui.models.users import User
 
         query = query.filter(CreditLog.user_id.in_(select(User.id)))
+        if exact_user_id is not None:
+            query = query.filter(CreditLog.user_id == exact_user_id)
         text_filter = self._build_text_query_filter(db, text_query)
 
         if user_ids and text_filter is not None:
@@ -506,82 +524,16 @@ class CreditLogTable:
         end_time: int,
         user_ids: Optional[List[str]] = None,
     ) -> dict:
-        from open_webui.utils.conversation_analytics import analytics_model_catalog
+        from open_webui.utils.subscription_usage import build_billing_report
 
         with get_db() as db:
-            aliases, presentation = analytics_model_catalog(db)
-            records = billing_records(
-                start_time=start_time, end_time=end_time, user_ids=user_ids, model_aliases=aliases,
-            )
-
-            rows = (
-                db.query(
-                    records.c.model_id,
-                    records.c.user_id,
-                    func.max(records.c.model_name).label("model_name"),
-                    func.coalesce(func.sum(records.c.total_cost), 0).label(
-                        "total_credit"
-                    ),
-                    func.coalesce(func.sum(records.c.total_tokens), 0).label(
-                        "total_tokens"
-                    ),
-                )
-                .group_by(records.c.model_id, records.c.user_id)
-                .all()
-            )
-
-            total_tokens = 0
-            total_credit = Decimal("0")
-            model_totals = {}
-            user_totals = {}
-            for row in rows:
-                tokens = int(row.total_tokens or 0)
-                cost = row.total_credit or Decimal("0")
-                total_tokens += tokens
-                total_credit += cost
-                name = presentation.get(row.model_id, {}).get("name") or row.model_name or row.model_id
-                model = model_totals.setdefault(row.model_id, {
-                    "name": name, "total_credit": Decimal("0"), "total_tokens": 0,
-                })
-                model["name"] = max(model["name"], name)
-                model["total_credit"] += cost
-                model["total_tokens"] += tokens
-                user = user_totals.setdefault(row.user_id, {
-                    "user_id": row.user_id, "total_credit": Decimal("0"), "total_tokens": 0,
-                })
-                user["total_credit"] += cost
-                user["total_tokens"] += tokens
-
-            return {
-                "total_tokens": total_tokens,
-                "total_credit": float(total_credit),
-                "model_cost_pie": [
-                    {
-                        "name": model["name"],
-                        "value": float(model["total_credit"]),
-                    }
-                    for model in model_totals.values()
-                ],
-                "model_token_pie": [
-                    {
-                        "name": model["name"],
-                        "value": model["total_tokens"],
-                    }
-                    for model in model_totals.values()
-                ],
-                "user_rows": [
-                    {
-                        **user,
-                        "total_credit": float(user["total_credit"]),
-                    }
-                    for user in user_totals.values()
-                ],
-            }
+            return build_billing_report(start_time, end_time, user_ids, db=db)
 
     def count_credit_log(
         self,
         user_ids: Optional[list[str]] = None,
         text_query: Optional[str] = None,
+        exact_user_id: Optional[str] = None,
     ) -> int:
         with get_db() as db:
             query = self._apply_log_filters(
@@ -589,6 +541,7 @@ class CreditLogTable:
                 db.query(func.count(CreditLog.id)),
                 user_ids=user_ids,
                 text_query=text_query,
+                exact_user_id=exact_user_id,
             )
             return query.scalar()
 
@@ -596,6 +549,7 @@ class CreditLogTable:
         self,
         user_ids: Optional[list[str]] = None,
         text_query: Optional[str] = None,
+        exact_user_id: Optional[str] = None,
         offset: Optional[int] = None,
         limit: Optional[int] = None,
     ) -> list[CreditLogSimpleModel]:
@@ -605,6 +559,7 @@ class CreditLogTable:
                 self._list_query(db).order_by(CreditLog.created_at.desc(), CreditLog.id.desc()),
                 user_ids=user_ids,
                 text_query=text_query,
+                exact_user_id=exact_user_id,
             )
             if offset:
                 query = query.offset(offset)
@@ -638,6 +593,7 @@ class CreditLogTable:
         end_time: int,
         user_ids: Optional[List[str]] = None,
         text_query: Optional[str] = None,
+        exact_user_id: Optional[str] = None,
         offset: int = 0,
         limit: int = 30,
     ) -> list[CreditLogSimpleModel]:
@@ -649,6 +605,7 @@ class CreditLogTable:
                 .filter(CreditLog.created_at < end_time),
                 user_ids=user_ids,
                 text_query=text_query,
+                exact_user_id=exact_user_id,
             )
             query = query.order_by(CreditLog.created_at.desc(), CreditLog.id.desc())
             if offset:
@@ -663,6 +620,7 @@ class CreditLogTable:
         end_time: int,
         user_ids: Optional[List[str]] = None,
         text_query: Optional[str] = None,
+        exact_user_id: Optional[str] = None,
     ) -> int:
         with get_db() as db:
             query = self._apply_log_filters(
@@ -672,6 +630,7 @@ class CreditLogTable:
                 .filter(CreditLog.created_at < end_time),
                 user_ids=user_ids,
                 text_query=text_query,
+                exact_user_id=exact_user_id,
             )
             return query.scalar()
 

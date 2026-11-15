@@ -117,6 +117,17 @@ class AuditContext:
             )
 
 
+def redact_secrets(body: str) -> str:
+    # Secrets cut off by the size limit have no closing quote.
+    quoted = r'"(?:[^"\\]|\\.)*\\?(?:"|$)'
+    return re.sub(
+        rf'"(\w*(?:password|secret|token|key|authorization)s?)"\s*:\s*(?:{quoted}|\[(?:{quoted}|[^\]"])*(?:\]|$))',
+        r'"\1": "********"',
+        body,
+        flags=re.IGNORECASE,
+    )
+
+
 class AuditLoggingMiddleware:
     """
     ASGI middleware that intercepts HTTP requests and responses to perform audit logging. It captures request/response bodies (depending on audit level), headers, HTTP methods, and user information, then logs a structured audit entry at the end of the request cycle.
@@ -276,12 +287,8 @@ class AuditLoggingMiddleware:
             response_body = context.response_body.decode("utf-8", errors="replace")
 
             # Redact sensitive information
-            if "password" in request_body:
-                request_body = re.sub(
-                    r'"password":\s*"(.*?)"',
-                    '"password": "********"',
-                    request_body,
-                )
+            request_body = redact_secrets(request_body)
+            response_body = redact_secrets(response_body)
 
             entry = AuditLogEntry(
                 id=str(uuid.uuid4()),

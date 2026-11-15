@@ -1,4 +1,7 @@
 WEB_TOOL_MODEL_NAMES = {
+    "web_search": "web_search",
+    "web_fetch": "web_fetch",
+    "web_research": "web_research",
     "deepseek-search": "web_search",
     "deepseek-fetch": "web_fetch",
 }

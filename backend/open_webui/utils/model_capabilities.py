@@ -1,6 +1,6 @@
 """Chat-model visibility and shared session web-tool defaults."""
 
-WEB_TOOL_MODEL_IDS = frozenset({'deepseek-search', 'deepseek-fetch'})
+WEB_TOOL_MODEL_IDS = frozenset({'deepseek-search', 'deepseek-fetch', 'web_search', 'web_fetch', 'web_research'})
 
 
 def is_web_tool_model(model: dict) -> bool:

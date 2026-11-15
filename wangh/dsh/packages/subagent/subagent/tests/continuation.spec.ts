@@ -772,7 +772,7 @@ describe('SubagentRuntime.startActivation', () => {
       delivery: 'parent',
       ...startSpec(parent),
       request: { prompt: message('deep'), parent, maxDepth: 0 },
-    })).rejects.toThrow(/exceeds maxDepth 0/)
+    })).rejects.toMatchObject({ name: 'SubagentDepthError', code: 'DEPTH_EXCEEDED' })
     expect(ctx.agents.list().map(agent => agent.id)).toEqual([SessionId('parent')])
   })
 
@@ -1178,6 +1178,31 @@ describe('direct-child Queue residency routing', () => {
       message: `subagent "${childId}" has no supported continuation state and cannot be resumed; choose a different target`,
     })
     expect(String(rejection)).not.toContain('send_message')
+  })
+
+  it('rejects a cold target whose persisted descriptor is corrupt as not resumable', async () => {
+    const { ctx, parent } = await setup([])
+    const childId = SessionId('child-with-corrupt-descriptor')
+    const child = await ctx.agents.create({
+      sessionId: childId,
+      meta: { origin: 'subagent', parentSession: parent.id },
+      agentOptions: { provider: 'mock', model: 'mock' },
+      setup: (_childCtx, agent) => {
+        agent.session.append('subagent/descriptor', {
+          version: SUBAGENT_DESCRIPTOR_VERSION, mode: 'continuable', provider: 'spawn', label: 7,
+        } as never)
+      },
+    })
+    await ctx.sessions.flush(child.agent.session)
+    await child.dispose()
+
+    await expect(queuePrompt(ctx, parent, childId, message('continue'))).rejects.toMatchObject({
+      name: 'SubagentError',
+      code: 'NOT_RESUMABLE',
+      message: `subagent "${childId}" has a corrupt continuation descriptor and cannot be resumed; choose a different target`,
+      cause: expect.objectContaining({ message: 'persisted subagent descriptor label must be a string' }) as Error,
+    })
+    expect(ctx.agents.list().map(agent => agent.id)).toEqual([parent.id])
   })
 
   it('reports an unknown child id as unavailable', async () => {
@@ -3908,6 +3933,118 @@ describe('continuable errors', () => {
     expect(resumed.events.flatMap(event => event.type === 'request/header'
       ? [event.data.header.config.reasoningEffort]
       : [])).toEqual([effort, effort])
+  })
+
+  it('records an explicit fork route and effort over inherited selection through cold resume', async () => {
+    const parentEffort = ReasoningEffortId('high')
+    const childEffort = ReasoningEffortId('low')
+    const adapter = new MockAdapter([
+      textResponse('parent answer'),
+      textResponse('child answer'),
+      textResponse('continued child answer'),
+    ], {
+      efforts: [
+        { id: parentEffort, name: 'High' },
+        { id: childEffort, name: 'Low' },
+      ],
+      defaultEffort: parentEffort,
+    })
+    const { ctx, parent } = await setupWith(adapter)
+    parent.model.select({ provider: 'mock', model: 'parent-model', reasoningEffort: parentEffort })
+    parent.followup(createUserMessage({
+      content: message('completed parent context'),
+      source: { kind: 'user' },
+    }))
+    await parent.whenIdle()
+
+    const started = await ctx.subagents.startActivation({
+      delivery: 'caller',
+      ...startSpec(parent, 'fork'),
+      request: {
+        prompt: message('child work'),
+        parent,
+        agentOptions: {
+          provider: 'mock',
+          model: 'child-model',
+          reasoningEffort: childEffort,
+        },
+      },
+    })
+    await started.result
+    const initial = await loadStoredSession(ctx.sessionPersistence, started.childId)
+    const ownSelection = initial.events.slice(initial.inheritedEventCount)
+      .find(event => event.type === 'model/selection')
+    expect(ownSelection).toMatchObject({
+      type: 'model/selection',
+      data: { provider: 'mock', model: 'child-model', reasoningEffort: childEffort },
+    })
+    expect(initial.events.slice(0, initial.inheritedEventCount).at(-1)?.type).toBe('turn/end')
+
+    await queuePrompt(ctx, parent, started.childId, message('continue child work'))
+    await waitNoActivation(ctx, started.childId)
+    const resumed = await loadStoredSession(ctx.sessionPersistence, started.childId)
+
+    const childRequests = adapter.requests.filter(request => request.model === 'child-model')
+    expect(childRequests.map(request => [request.provider, request.model, request.reasoningEffort]))
+      .toEqual([
+        ['mock', 'child-model', childEffort],
+        ['mock', 'child-model', childEffort],
+      ])
+    const parentRequests = adapter.requests.filter(request => request.model === 'parent-model')
+    expect(parentRequests.length).toBeGreaterThan(0)
+    expect(parentRequests.every(request => request.provider === 'mock' && request.reasoningEffort === parentEffort)).toBe(true)
+    expect(resumed.events.flatMap(event => event.type === 'request/header'
+      ? [[event.data.header.config.provider, event.data.header.config.model, event.data.header.config.reasoningEffort]]
+      : [])).toEqual([
+      ['mock', 'parent-model', parentEffort],
+      ['mock', 'child-model', childEffort],
+      ['mock', 'child-model', childEffort],
+    ])
+    expect(resumed.events.some(event => event.type === 'user/message'
+      && event.data.content.some(block => block.type === 'text' && block.text === 'completed parent context'))).toBe(true)
+    expect(parent.session.snapshotEvents().filter(event => event.type === 'request/header')
+      .map(event => [event.data.header.config.provider, event.data.header.config.model, event.data.header.config.reasoningEffort]))
+      .toEqual([['mock', 'parent-model', parentEffort]])
+    expect(parent.model.current()).toMatchObject({
+      provider: 'mock', model: 'parent-model', reasoningEffort: parentEffort,
+    })
+  })
+
+  it('keeps a fork on the inherited parent route when no child route is requested', async () => {
+    const effort = ReasoningEffortId('high')
+    const imageGeneration = { resolution: '1K' as const, aspectRatio: '1:1' }
+    const adapter = new MockAdapter([
+      textResponse('parent answer'),
+      textResponse('child answer'),
+    ], {
+      efforts: [{ id: effort, name: 'High' }],
+      defaultEffort: effort,
+    })
+    const { ctx, parent } = await setupWith(adapter)
+    parent.model.select({ provider: 'mock', model: 'parent-model', reasoningEffort: effort, imageGeneration })
+    parent.followup(createUserMessage({ content: message('parent context'), source: { kind: 'user' } }))
+    await parent.whenIdle()
+
+    const started = await ctx.subagents.startActivation({
+      delivery: 'caller',
+      ...startSpec(parent, 'fork'),
+    })
+    await started.result
+    const child = await loadStoredSession(ctx.sessionPersistence, started.childId)
+    const ownEvents = child.events.slice(child.inheritedEventCount)
+
+    expect(adapter.requests.map(request => [request.provider, request.model, request.reasoningEffort]))
+      .toEqual([
+        ['mock', 'parent-model', effort],
+        ['mock', 'parent-model', effort],
+      ])
+    expect(adapter.requests.map(request => request.imageGeneration)).toEqual([imageGeneration, imageGeneration])
+    expect(ownEvents.some(event => event.type === 'model/selection')).toBe(false)
+    expect(child.events.some(event => event.type === 'user/message'
+      && event.data.content.some(block => block.type === 'text' && block.text === 'parent context'))).toBe(true)
+    expect(parent.session.snapshotEvents().filter(event => event.type === 'request/header')
+      .map(event => [event.data.header.config.provider, event.data.header.config.model, event.data.header.config.reasoningEffort]))
+      .toEqual([['mock', 'parent-model', effort]])
   })
 
   it('unloading the manager drains its live activations', async () => {

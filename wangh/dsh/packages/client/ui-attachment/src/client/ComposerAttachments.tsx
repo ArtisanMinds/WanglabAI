@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import type {
   ComposerAttachment, ComposerAttachmentsProps, ComposerImageAttachment,
 } from '@deepseek-ai/dsh-client-ui-conversation/client'
@@ -37,13 +38,15 @@ export function ComposerAttachments({
   const [preview, setPreview] = useState<ComposerImageAttachment | null>(null)
   const [dragActive, setDragActive] = useState(false)
   const dragDepth = useRef(0)
+  const host = useRef<HTMLDivElement>(null)
   const closePreview = useCallback(() => { setPreview(null) }, [])
   useEffect(() => {
     if (preview !== null && !attachments.some(attachment => attachment.id === preview.id)) setPreview(null)
   }, [attachments, preview])
 
   useEffect(() => {
-    return installDocumentDropEvents(canAcceptDrop, onAddFiles, dragDepth, setDragActive, readFileDrag, onDropError)
+    const region = host.current?.closest<HTMLElement>('[data-conversation-content]') ?? undefined
+    return installDocumentDropEvents(canAcceptDrop, onAddFiles, dragDepth, setDragActive, readFileDrag, onDropError, region)
   }, [canAcceptDrop, onAddFiles, readFileDrag, onDropError])
 
   const railItems = useMemo<ComposerRailItem[]>(() => attachments.map(attachment => ({
@@ -51,14 +54,18 @@ export function ComposerAttachments({
     attachment,
   })), [attachments])
 
+  const dropRegion = host.current?.closest<HTMLElement>('[data-conversation-content]')
+  const dropOverlay = dragActive && (
+    <DropOverlay
+      disabled={!canAcceptDrop}
+      labels={dropOverlayLabels(t, canAcceptDrop, dropLimits)}
+      contained={dropRegion !== null && dropRegion !== undefined}
+    />
+  )
+
   return (
-    <>
-      {dragActive && (
-        <DropOverlay
-          disabled={!canAcceptDrop}
-          labels={dropOverlayLabels(t, canAcceptDrop, dropLimits)}
-        />
-      )}
+    <div ref={host} className={css.host}>
+      {dropRegion ? createPortal(dropOverlay, dropRegion) : dropOverlay}
       {railItems.length > 0 && (
         <div className={css.rail}>
           <AttachmentRail
@@ -169,6 +176,6 @@ export function ComposerAttachments({
           onClose={closePreview}
         />
       )}
-    </>
+    </div>
   )
 }

@@ -264,6 +264,13 @@ class UserFS:
 
     def open_workspace_download(self, path: str, root: str) -> BinaryIO:
         """Open a regular file inside an executor-resolved workspace root."""
+        return os.fdopen(self._open_workspace_descriptor(path, root, directory=False), "rb")
+
+    def open_workspace_directory(self, path: str, root: str) -> int:
+        """Return an owned directory descriptor for a workspace-confined walk."""
+        return self._open_workspace_descriptor(path, root, directory=True)
+
+    def _open_workspace_descriptor(self, path: str, root: str, *, directory: bool) -> int:
         if not path or not os.path.isabs(root) or "\x00" in path or "\x00" in root:
             raise ValueError("Invalid workspace file path")
         if os.open not in os.supports_dir_fd or not hasattr(os, "O_NOFOLLOW"):
@@ -286,7 +293,7 @@ class UserFS:
         self._check_path(target)
         if os.path.commonpath((root, target)) != root:
             raise PermissionError("File is outside the selected workspace")
-        if target == root:
+        if target == root and not directory:
             raise FileNotFoundError("Path is not a regular file")
 
         # Walk the resolved path using directory descriptors so a symlink
@@ -301,13 +308,13 @@ class UserFS:
                 directory_fd = child_fd
             file_fd = os.open(
                 parts[-1],
-                os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW | os.O_CLOEXEC,
+                os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW | os.O_CLOEXEC | (os.O_DIRECTORY if directory else 0),
                 dir_fd=directory_fd,
             )
             try:
-                if not stat.S_ISREG(os.fstat(file_fd).st_mode):
+                if not directory and not stat.S_ISREG(os.fstat(file_fd).st_mode):
                     raise FileNotFoundError("Path is not a regular file")
-                return os.fdopen(file_fd, "rb")
+                return file_fd
             except BaseException:
                 os.close(file_fd)
                 raise
@@ -461,8 +468,8 @@ class UserFS:
             await f.write(data)
         await self._chown(path)
 
-    async def write_chunks(self, path: str, chunks: AsyncIterable[bytes]) -> int:
-        """Publish complete binary chunks atomically; failed uploads retain the target."""
+    async def write_chunks(self, path: str, chunks: AsyncIterable[bytes], *, overwrite: bool = True) -> int:
+        """Publish complete chunks atomically; overwrite=False requires an absent target."""
         self._check_path(path)
         parent = os.path.dirname(path)
         if parent:
@@ -485,7 +492,10 @@ class UserFS:
             if previous is not None:
                 await asyncio.to_thread(os.chmod, temporary, stat.S_IMODE(previous.st_mode))
             await self._chown(temporary)
-            os.replace(temporary, path)
+            if overwrite:
+                os.replace(temporary, path)
+            else:
+                os.link(temporary, path)
             return size
         finally:
             try:

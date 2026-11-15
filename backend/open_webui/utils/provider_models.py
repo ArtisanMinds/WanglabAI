@@ -53,6 +53,9 @@ _CATALOG_PROVIDER_ALIASES = {
     "deepseek": "deepseek",
     "deepseek-ai": "deepseek",
     "deepseek-official": "deepseek",
+    "doubao": "doubao",
+    "volcengine": "doubao",
+    "bytedance": "doubao",
     "gemini": "google",
     "google": "google",
     "gpt": "openai",
@@ -66,6 +69,8 @@ _CATALOG_PROVIDER_ALIASES = {
     "glm": "zai",
     "z-ai": "zai",
     "zai": "zai",
+    "zhipu": "zai",
+    "zhipu-ai": "zai",
 }
 
 _KNOWN_PROVIDER_FAMILIES = frozenset(_CATALOG_PROVIDER_ALIASES.values()) | {
@@ -81,6 +86,15 @@ _KNOWN_PROVIDER_FAMILIES = frozenset(_CATALOG_PROVIDER_ALIASES.values()) | {
 def _catalog_provider(value: Any) -> str:
     text = _clean_part(value).lower().replace("_", "-")
     return _CATALOG_PROVIDER_ALIASES.get(text, text)
+
+
+def infer_catalog_provider(model_id: Any) -> str:
+    """Infer only provider families with unambiguous model-id namespaces."""
+    name = _clean_part(model_id).lower().replace("_", "-")
+    name = "-".join(name.split()).rsplit("/", 1)[-1]
+    if name.startswith(("doubao-", "seedream-")):
+        return "doubao"
+    return ""
 
 
 def _positive_int(*values: Any) -> Optional[int]:
@@ -120,14 +134,17 @@ def _build_structured_entry(
 
     model_name = _split_model_name(_clean_part(raw.get("id") or raw.get("model")))
     display_name = _clean_part(raw.get("name") or raw.get("display_name") or model_name)
-    catalog_provider = _catalog_provider(
+    namespace_provider = infer_catalog_provider(model_name)
+    catalog_provider = namespace_provider or _catalog_provider(
         raw.get("catalogProvider") or raw.get("catalog_provider")
     )
     family = _clean_part(raw.get("family") or raw.get("provider_family"))
     family = _catalog_provider(family) if family else ""
     if family not in _KNOWN_PROVIDER_FAMILIES:
         family = ""
-    if not family:
+    if namespace_provider:
+        family = namespace_provider
+    elif not family:
         family = catalog_provider
     if not model_name or not display_name:
         return None
@@ -272,7 +289,7 @@ def parse_connection_model_entry(
         "display_name": display_name,
         "id": display_name,
         "name": display_name,
-        "provider_family": _legacy_provider_family(provider),
+        "provider_family": _legacy_provider_family(provider) or infer_catalog_provider(model_name),
         "model": model_name,
     }
 

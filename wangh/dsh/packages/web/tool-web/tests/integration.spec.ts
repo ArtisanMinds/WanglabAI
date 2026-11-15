@@ -101,6 +101,36 @@ describe('web_fetch integration over the real backend', () => {
     expect(out.error?.info?.code).toBe('WEB_INVALID_URL')
   })
 
+  it('reports a blank URL as INVALID_ARGS before contacting a provider', async () => {
+    const fetch = vi.spyOn(ctx.web, 'fetch')
+    const out = await call('web_fetch', { url: ' ' })
+    expect(out.error).toEqual({
+      message: 'invalid arguments: url must be a non-empty string',
+      info: { name: 'ToolArgsError', code: 'INVALID_ARGS' },
+    })
+    expect(fetch).not.toHaveBeenCalled()
+  })
+
+  it('surfaces a safe transport diagnostic without serializing its private cause', async () => {
+    const failure = new TypeError('fetch failed', {
+      cause: Object.assign(new Error('https://user:synthetic-secret@proxy.test/ /synthetic/private/key'), { code: 'ECONNREFUSED' }),
+    })
+    vi.spyOn(publicHttpNetwork, 'request').mockRejectedValue(failure)
+    const out = await call('web_fetch', { url: base })
+    expect(out.isError).toBe(true)
+    expect(out.error).toEqual({
+      message: 'web fetch failed: the server refused the connection (ECONNREFUSED). Check the server address and port, or use another source.',
+      info: { name: 'WebError', code: 'WEB_FETCH_CONNECTION_REFUSED' },
+    })
+    expect(out.content).toEqual([{
+      type: 'text',
+      text: 'Error: web fetch failed: the server refused the connection (ECONNREFUSED). Check the server address and port, or use another source.',
+    }])
+    expect(JSON.stringify(out)).not.toContain('synthetic-secret')
+    expect(JSON.stringify(out)).not.toContain('/synthetic/private')
+    expect(ctx.tools.get('web_fetch')?.presentResult?.({ url: base }, out)).toBeUndefined()
+  })
+
   it('surfaces a blocked cross-origin redirect as WEB_REDIRECT_BLOCKED', async () => {
     handler = (_req, res) => { res.writeHead(302, { location: 'https://example.com/' }); res.end() }
     const out = await call('web_fetch', { url: base })

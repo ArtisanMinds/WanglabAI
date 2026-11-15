@@ -1,52 +1,37 @@
 <script lang="ts">
-	import { BILLING_CHART_COLORS } from '$lib/utils/billingStyle';
-	import { getContext, onMount, tick } from 'svelte';
+	import { formatTokenCount } from '$lib/utils/tokenEstimation';
+	import { getContext, onMount } from 'svelte';
 	import { getCreditStats } from '$lib/apis/credit';
 	import { getSubscriptionStats } from '$lib/apis/subscriptions';
 	import { getAllUsers } from '$lib/apis/users';
 	import { toast } from 'svelte-sonner';
-	import type { EChartsType } from 'echarts/core';
 	import { theme } from '$lib/stores';
 	import 'flatpickr/dist/flatpickr.css';
 	import Spinner from '$lib/components/common/Spinner.svelte';
 	import Tooltip from '$lib/components/common/Tooltip.svelte';
+	import UsageInsights from '$lib/components/common/UsageInsights.svelte';
+	import Pagination from '$lib/components/common/Pagination.svelte';
+	import { formatCredit, type UsageMetric } from '$lib/utils/subscription';
+	import { billingLogUrl } from '$lib/utils/billingStyle';
 	import ArrowPath from '$lib/components/icons/ArrowPath.svelte';
 
-	const maxDimensions = 20;
 	const echartsTheme = $theme.includes('dark') ? 'dark' : 'light';
-
-	type EChartsModule = typeof import('echarts/core');
-
-	let echarts: EChartsModule | null = null;
 	let flatpickr: typeof import('flatpickr').default | null = null;
-
-	let modelTokenPie: HTMLDivElement;
-	let modelTokenPieChart: EChartsType | null = null;
-
-	let modelCostPie: HTMLDivElement;
-	let modelCostPieChart: EChartsType | null = null;
-
-	let userTokenPie: HTMLDivElement;
-	let userTokenPieChart: EChartsType | null = null;
-
-	let userCostPie: HTMLDivElement;
-	let userCostPieChart: EChartsType | null = null;
-
 	const i18n = getContext<any>('i18n');
-
-	type ChartItem = {
-		name: string;
-		value: number;
+	type AccountUsage = {
+		user_id: string; name?: string; email?: string; aliases?: string;
+		total_credit: number; total_tokens: number; requests: number; cache_hit_rate: number | null;
 	};
-
-	type Data = {
-		total_tokens: number;
-		total_credit: number;
-		model_cost_pie: Array<ChartItem>;
-		model_token_pie: Array<ChartItem>;
-		user_cost_pie: Array<ChartItem>;
-		user_token_pie: Array<ChartItem>;
-	};
+	type Data = { usage: any; users: AccountUsage[] };
+	let selectedDay: number | null = null;
+	let usageMetric: UsageMetric = 'cost';
+	let userPage = 1;
+	$: rankedUsers = [...statsData.users].sort((a, b) => {
+		const field = usageMetric === 'cost' ? 'total_credit' : usageMetric === 'tokens' ? 'total_tokens' : 'requests';
+		return b[field] - a[field] || a.user_id.localeCompare(b.user_id);
+	});
+	$: if (statsData && usageMetric) userPage = 1;
+	$: selectedRange = selectedDay === null ? statsData.usage : statsData.usage?.by_day?.[selectedDay];
 
 	type AdminLookupUser = {
 		id: string;
@@ -61,14 +46,7 @@
 		total?: number;
 	};
 
-	const EMPTY_STATS: Data = {
-		total_tokens: 0,
-		total_credit: 0,
-		model_cost_pie: [],
-		model_token_pie: [],
-		user_cost_pie: [],
-		user_token_pie: []
-	};
+	const EMPTY_STATS: Data = { usage: null, users: [] };
 
 	const EMPTY_SUBSCRIPTION_STATS = {
 		status_counts: { active: 0, trial: 0, pending: 0, expired: 0, none: 0 },
@@ -90,14 +68,6 @@
 	let liveRange = true;
 	let startTime = new Date();
 	startTime.setDate(endTime.getDate() - 30);
-
-	const mergeData = (data: Array<ChartItem>) => {
-		const sorted = [...(data || [])].sort((a, b) => b.value - a.value);
-		const topItems = sorted.slice(0, maxDimensions);
-		const rest = sorted.slice(maxDimensions);
-		const restSum = rest.reduce((sum, item) => sum + item.value, 0);
-		return [...topItems, ...(restSum > 0 ? [{ name: $i18n.t('Other'), value: restSum }] : [])];
-	};
 
 	let dateRangeInput: HTMLInputElement;
 	let fp: any;
@@ -125,235 +95,6 @@
 		searchSuggestions = Array.from(values);
 	}
 
-	const formatTokensM = (value: number): string => {
-		return value < 1_000_000
-			? value.toLocaleString($i18n.language)
-			: (value / 1_000_000).toLocaleString($i18n.language, { maximumFractionDigits: 6 }) + ' M';
-	};
-
-	const formatCost = (value: number): string => {
-		return value.toLocaleString($i18n.language, {
-			style: 'currency',
-			currency: 'CNY',
-			maximumFractionDigits: 12
-		});
-	};
-
-	const hasChartData = (data: Array<ChartItem> | undefined): boolean => {
-		return Array.isArray(data) && data.length > 0;
-	};
-
-	const disposeCharts = () => {
-		modelTokenPieChart?.dispose();
-		modelCostPieChart?.dispose();
-		userTokenPieChart?.dispose();
-		userCostPieChart?.dispose();
-		modelTokenPieChart = null;
-		modelCostPieChart = null;
-		userTokenPieChart = null;
-		userCostPieChart = null;
-	};
-
-	const ensureChart = (
-		element: HTMLDivElement | undefined,
-		chart: EChartsType | null
-	): EChartsType | null => {
-		if (!echarts || !element) return chart;
-
-		if (chart && chart.getDom() !== element) {
-			chart.dispose();
-			chart = null;
-		}
-
-		if (!chart) {
-			chart = echarts.init(element, echartsTheme);
-		}
-
-		return chart;
-	};
-
-	const drawChart = (data: Data) => {
-		if (!echarts) return;
-
-		const isDark = echartsTheme === 'dark';
-
-		const colors = BILLING_CHART_COLORS;
-
-		const textColor = isDark ? '#9CA3AF' : '#6B7280';
-		const borderColor = isDark ? '#374151' : '#F3F4F6';
-
-		modelTokenPieChart = ensureChart(modelTokenPie, modelTokenPieChart);
-		modelCostPieChart = ensureChart(modelCostPie, modelCostPieChart);
-		userTokenPieChart = ensureChart(userTokenPie, userTokenPieChart);
-		userCostPieChart = ensureChart(userCostPie, userCostPieChart);
-
-		if (modelTokenPieChart) {
-			modelTokenPieChart.setOption(
-				{
-					color: colors,
-					title: {
-						text: $i18n.t('Model Tokens Cost'),
-						left: 'center',
-						textStyle: { fontSize: 13, fontWeight: '500', color: textColor }
-					},
-					legend: {
-						type: 'scroll',
-						bottom: 0,
-						left: 'center',
-						textStyle: { fontSize: 11, color: textColor }
-					},
-					tooltip: {
-						trigger: 'item',
-						valueFormatter: (value: number) => value.toLocaleString($i18n.language)
-					},
-					series: [
-						{
-							type: 'pie',
-							data: mergeData(data.model_token_pie),
-							radius: ['40%', '65%'],
-							center: ['50%', '45%'],
-							label: { show: false },
-							itemStyle: { borderRadius: 6, borderColor: borderColor, borderWidth: 2 },
-							emphasis: { itemStyle: { shadowBlur: 10, shadowColor: 'rgba(0,0,0,0.2)' } }
-						}
-					]
-				},
-				true
-			);
-			modelTokenPieChart.resize();
-		}
-
-		if (modelCostPieChart) {
-			modelCostPieChart.setOption(
-				{
-					color: colors,
-					title: {
-						text: $i18n.t('Model Credit Cost'),
-						left: 'center',
-						textStyle: { fontSize: 13, fontWeight: '500', color: textColor }
-					},
-					legend: {
-						type: 'scroll',
-						bottom: 0,
-						left: 'center',
-						textStyle: { fontSize: 11, color: textColor }
-					},
-					tooltip: { trigger: 'item', valueFormatter: formatCost },
-					series: [
-						{
-							type: 'pie',
-							data: mergeData(data.model_cost_pie),
-							radius: ['40%', '65%'],
-							center: ['50%', '45%'],
-							label: { show: false },
-							itemStyle: { borderRadius: 6, borderColor: borderColor, borderWidth: 2 },
-							emphasis: { itemStyle: { shadowBlur: 10, shadowColor: 'rgba(0,0,0,0.2)' } }
-						}
-					]
-				},
-				true
-			);
-			modelCostPieChart.resize();
-		}
-
-		if (userTokenPieChart) {
-			const mergedData = mergeData(data.user_token_pie);
-			userTokenPieChart.setOption(
-				{
-					color: colors,
-					title: {
-						text: $i18n.t('User Tokens Cost'),
-						left: 'center',
-						textStyle: { fontSize: 13, fontWeight: '500', color: textColor }
-					},
-					tooltip: {
-						trigger: 'axis',
-						axisPointer: { type: 'shadow' },
-						valueFormatter: (value: number) => value.toLocaleString($i18n.language)
-					},
-					grid: { left: 50, right: 20, bottom: 70, top: 50 },
-					xAxis: {
-						data: mergedData.map((item) => item.name),
-						type: 'category',
-						axisLine: { lineStyle: { color: borderColor } },
-						axisLabel: {
-							interval: 0,
-							rotate: 40,
-							fontSize: 10,
-							color: textColor,
-							margin: 8
-						}
-					},
-					yAxis: {
-						axisLine: { show: false },
-						axisTick: { show: false },
-						splitLine: { lineStyle: { color: borderColor, type: 'dashed' } },
-						axisLabel: { color: textColor, fontSize: 10, formatter: formatTokensM }
-					},
-					series: [
-						{
-							type: 'bar',
-							data: mergedData.map((item) => item.value),
-							barMaxWidth: 28,
-							itemStyle: { borderRadius: [4, 4, 0, 0] },
-							colorBy: 'data'
-						}
-					]
-				},
-				true
-			);
-			userTokenPieChart.resize();
-		}
-
-		if (userCostPieChart) {
-			const mergedData = mergeData(data.user_cost_pie);
-			userCostPieChart.setOption(
-				{
-					color: colors,
-					title: {
-						text: $i18n.t('User Credit Cost'),
-						left: 'center',
-						textStyle: { fontSize: 13, fontWeight: '500', color: textColor }
-					},
-					tooltip: {
-						trigger: 'axis',
-						axisPointer: { type: 'shadow' },
-						valueFormatter: formatCost
-					},
-					grid: { left: 50, right: 20, bottom: 70, top: 50 },
-					xAxis: {
-						data: mergedData.map((item) => item.name),
-						type: 'category',
-						axisLine: { lineStyle: { color: borderColor } },
-						axisLabel: {
-							interval: 0,
-							rotate: 40,
-							fontSize: 10,
-							color: textColor,
-							margin: 8
-						}
-					},
-					yAxis: {
-						axisLine: { show: false },
-						axisTick: { show: false },
-						splitLine: { lineStyle: { color: borderColor, type: 'dashed' } },
-						axisLabel: { color: textColor, fontSize: 10 }
-					},
-					series: [
-						{
-							type: 'bar',
-							data: mergedData.map((item) => item.value),
-							barMaxWidth: 28,
-							itemStyle: { borderRadius: [4, 4, 0, 0] },
-							colorBy: 'data'
-						}
-					]
-				},
-				true
-			);
-			userCostPieChart.resize();
-		}
-	};
 
 	const doQuery = async (silent = false) => {
 		if (silent && queryController) return;
@@ -364,7 +105,10 @@
 		const isCurrent = () => currentSeq === requestSeq && !controller.signal.aborted;
 		if (!silent) {
 			loading = true;
+			selectedDay = null;
 			subscriptionLoading = true;
+			statsData = { ...EMPTY_STATS };
+			subscriptionStats = { ...EMPTY_SUBSCRIPTION_STATS };
 		}
 		if (liveRange) {
 			endTime = new Date();
@@ -376,12 +120,10 @@
 
 		await Promise.all([
 			getCreditStats(localStorage.token, filters, controller.signal)
-				.then(async (data) => {
+				.then((data) => {
 					if (!isCurrent() || !data) return;
 					statsData = data;
 					loading = false;
-					await tick();
-					if (isCurrent()) drawChart(statsData);
 				})
 				.catch((error) => {
 					if (isCurrent() && !silent) toast.error(`${error}`);
@@ -445,28 +187,8 @@
 		document.addEventListener('visibilitychange', refresh);
 
 		(async () => {
-			const [echartsCore, echartsCharts, echartsComponents, echartsRenderers, flatpickrMod] =
-				await Promise.all([
-					import('echarts/core'),
-					import('echarts/charts'),
-					import('echarts/components'),
-					import('echarts/renderers'),
-					import('flatpickr')
-				]);
-
+			const flatpickrMod = await import('flatpickr');
 			if (destroyed) return;
-
-			echartsCore.use([
-				echartsCharts.PieChart,
-				echartsCharts.BarChart,
-				echartsComponents.TitleComponent,
-				echartsComponents.TooltipComponent,
-				echartsComponents.LegendComponent,
-				echartsComponents.GridComponent,
-				echartsRenderers.CanvasRenderer
-			]);
-
-			echarts = echartsCore;
 			flatpickr = flatpickrMod.default;
 
 			if (echartsTheme === 'dark') {
@@ -512,10 +234,6 @@
 				});
 			}
 
-			if (!loading) {
-				await tick();
-				drawChart(statsData);
-			}
 		})();
 
 		return () => {
@@ -526,7 +244,6 @@
 			document.removeEventListener('visibilitychange', refresh);
 			if (queryDebounceTimeout) clearTimeout(queryDebounceTimeout);
 			fp?.destroy();
-			disposeCharts();
 		};
 	});
 </script>
@@ -645,62 +362,43 @@
 				<Spinner className="size-5" />
 			</div>
 		{/if}
-		<div class="flex justify-between items-center bg-gray-50 dark:bg-gray-850 rounded-lg mb-3">
-			<div class="flex flex-col items-center w-full py-3">
-				<span class="text-gray-500 text-xs mb-1">{$i18n.t('Total Credit Cost')}</span>
-				<div class="text-gray-900 dark:text-white font-medium">{statsData.total_credit ?? 0}</div>
+		{#if statsData.usage}
+			<div class="flex items-center justify-between gap-2">
+				<div class="text-sm font-medium">{$i18n.t('Usage Analysis')}</div>
+				<a class="text-xs text-gray-500 hover:text-gray-900 dark:hover:text-white rounded-lg px-2 py-1 hover:bg-gray-100 dark:hover:bg-gray-800" href={billingLogUrl(selectedRange, { query })}>
+					{$i18n.t('Billing Log')}{selectedDay !== null ? ` · ${selectedRange?.date ?? ''}` : ''}
+				</a>
 			</div>
-			<div
-				class="flex flex-col items-center border-l border-gray-200 dark:border-gray-700 w-full py-3"
-			>
-				<span class="text-gray-500 text-xs mb-1">{$i18n.t('Total Token Cost')}</span>
-				<div class="text-gray-900 dark:text-white font-medium">
-					{formatTokensM(statsData.total_tokens ?? 0)}
+			<UsageInsights usageWindow={statsData.usage} bind:selectedDay bind:usageMetric />
+			<div class="border-t border-gray-100 dark:border-gray-800 pt-3">
+				<div class="flex items-center justify-between text-xs text-gray-500 mb-2">
+					<span>{$i18n.t('User usage')}</span>
+					<span>{$i18n.t('Users with activity')}: {rankedUsers.length}</span>
 				</div>
+				<div class="overflow-x-auto">
+					<table class="w-full text-sm text-left whitespace-nowrap">
+						<thead class="text-xs text-gray-500 border-b border-gray-100 dark:border-gray-800">
+							<tr><th class="font-medium py-2 pr-3">{$i18n.t('User')}</th><th class="font-medium p-2 text-right">{$i18n.t('Requests')}</th><th class="font-medium p-2 text-right">{$i18n.t('Billed tokens')}</th><th class="font-medium p-2 text-right">{$i18n.t('Cache hit rate')}</th><th class="font-medium py-2 pl-3 text-right">{$i18n.t('Spend')}</th></tr>
+						</thead>
+						<tbody>
+							{#each rankedUsers.slice((userPage - 1) * 20, userPage * 20) as account (account.user_id)}
+								<tr class="border-b border-gray-100/50 dark:border-gray-800/50 hover:bg-gray-50 dark:hover:bg-gray-850 tabular-nums">
+									<td class="py-2 pr-3"><a class="block max-w-64 truncate hover:underline" href={billingLogUrl(statsData.usage, { userId: account.user_id, userName: account.name || account.user_id })} title={account.email}>{account.name || account.user_id}{account.aliases ? ` · ${account.aliases}` : ''}</a></td>
+									<td class="p-2 text-right">{account.requests.toLocaleString($i18n.language)}</td>
+									<td class="p-2 text-right">{formatTokenCount(account.total_tokens)}</td>
+									<td class="p-2 text-right">{account.cache_hit_rate === null ? '—' : `${(account.cache_hit_rate * 100).toFixed(1)}%`}</td>
+									<td class="py-2 pl-3 text-right">{formatCredit(account.total_credit, 6)}</td>
+								</tr>
+							{:else}
+								<tr><td colspan="5" class="py-6 text-center text-xs text-gray-400">{$i18n.t('No records')}</td></tr>
+							{/each}
+						</tbody>
+					</table>
+				</div>
+				{#if rankedUsers.length > 20}<Pagination bind:page={userPage} count={rankedUsers.length} perPage={20} />{/if}
 			</div>
-		</div>
-
-		<div class="grid grid-cols-1 lg:grid-cols-2 gap-3">
-			<div class="relative bg-gray-50 dark:bg-gray-850 rounded-lg">
-				<div bind:this={modelCostPie} style="width: 100%; height: 300px;"></div>
-				{#if !loading && !hasChartData(statsData.model_cost_pie)}
-					<div
-						class="absolute inset-0 flex items-center justify-center text-xs text-gray-400 pointer-events-none"
-					>
-						{$i18n.t('No data')}
-					</div>
-				{/if}
-			</div>
-			<div class="relative bg-gray-50 dark:bg-gray-850 rounded-lg">
-				<div bind:this={modelTokenPie} style="width: 100%; height: 300px;"></div>
-				{#if !loading && !hasChartData(statsData.model_token_pie)}
-					<div
-						class="absolute inset-0 flex items-center justify-center text-xs text-gray-400 pointer-events-none"
-					>
-						{$i18n.t('No data')}
-					</div>
-				{/if}
-			</div>
-			<div class="relative bg-gray-50 dark:bg-gray-850 rounded-lg">
-				<div bind:this={userCostPie} style="width: 100%; height: 300px;"></div>
-				{#if !loading && !hasChartData(statsData.user_cost_pie)}
-					<div
-						class="absolute inset-0 flex items-center justify-center text-xs text-gray-400 pointer-events-none"
-					>
-						{$i18n.t('No data')}
-					</div>
-				{/if}
-			</div>
-			<div class="relative bg-gray-50 dark:bg-gray-850 rounded-lg">
-				<div bind:this={userTokenPie} style="width: 100%; height: 300px;"></div>
-				{#if !loading && !hasChartData(statsData.user_token_pie)}
-					<div
-						class="absolute inset-0 flex items-center justify-center text-xs text-gray-400 pointer-events-none"
-					>
-						{$i18n.t('No data')}
-					</div>
-				{/if}
-			</div>
-		</div>
+		{:else if !loading}
+			<div class="py-6 text-center text-xs text-gray-400">{$i18n.t('No records')}</div>
+		{/if}
 	</div>
 </div>

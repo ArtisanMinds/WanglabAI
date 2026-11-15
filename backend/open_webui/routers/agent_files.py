@@ -17,6 +17,7 @@ from urllib.parse import quote, urlencode
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, WebSocket, status
 from fastapi.responses import FileResponse, Response
 from starlette.background import BackgroundTask
+from starlette.datastructures import UploadFile
 from sqlalchemy import and_, cast, func, literal, String, or_
 from open_webui.internal.db import get_db
 from open_webui.models.agents import AgentSession
@@ -28,9 +29,9 @@ from open_webui.models.storage import StorageLedger, StorageLedgerTable, Storage
 from open_webui.storage.provider import Storage, LocalStorageProvider
 from open_webui.routers.terminals import proxy_terminal
 from open_webui.env import DATA_DIR
-from open_webui.utils.upload_limits import MAX_WORKSPACE_UPLOAD_BYTES, validate_upload_headers
+from open_webui.utils.upload_limits import MAX_WORKSPACE_UPLOAD_BYTES, bounded_upload_request, validate_upload_headers
 from open_webui.utils.auth import get_verified_user
-from open_webui.utils.agent_terminal import get_agent_terminal_connection
+from open_webui.utils.agent_terminal import get_agent_terminal_connection, mint_executor_route_token
 from open_webui.utils.agent_workspace import (
     AGENT_WORKSPACE_ATTACHMENTS_DIRECTORY,
     AGENT_WORKSPACE_ROOT,
@@ -974,11 +975,13 @@ async def _existing_chat_roots(request: Request, user) -> set[str]:
 
 
 @router.post("/upload")
+@router.post("/create")
 async def upload_workspace_file(
     request: Request,
     directory: str = Query(
         default=DEFAULT_UPLOAD_DIRECTORY, min_length=1, max_length=4096
     ),
+    relative_path: str | None = None,
     project_id: int | None = Query(default=None, ge=1),
     user=Depends(get_verified_user),
     folder_id: str | None = None,
@@ -988,7 +991,110 @@ async def upload_workspace_file(
     directory = _relative_path(directory, allow_root=True)
     if scope.folder_id is not None and directory == DEFAULT_UPLOAD_DIRECTORY:
         directory = "."
-    return await upload_to_workspace(request, user, directory, scope)
+    if relative_path is not None:
+        relative_path = _relative_path(relative_path)
+        if any(part in PRIVATE_WORKSPACE_DIRECTORIES for part in relative_path.split("/")):
+            raise HTTPException(status_code=400, detail="Invalid upload path")
+        parent = str(PurePosixPath(relative_path).parent)
+        if parent != ".":
+            directory = parent if directory == "." else f"{directory}/{parent}"
+    result = await upload_to_workspace(request, user, directory, scope)
+    if relative_path is not None and "/" in relative_path:
+        result["folders_changed"] = await asyncio.to_thread(
+            Folders.register_workspace_directories, scope.user_id, scope.root, [directory], scope.project_id)
+    return result
+
+
+@router.post("/folders/sync")
+async def sync_uploaded_workspace_folders(request: Request, user=Depends(get_verified_user)):
+    """Expose earlier directory uploads through the same native folder catalog."""
+    user_id = str(user.id)
+    owned = await asyncio.to_thread(Folders.get_folders_by_user_id, user_id)
+    bindings = folder_workspace_bindings(owned)
+    scopes = {binding.root: WorkspaceScope(user_id, binding.project_id, None, binding.root, folder_id)
+              for folder_id, binding in bindings.items()}
+    scopes.setdefault(general_workspace_path(user_id), WorkspaceScope(user_id, None, None, general_workspace_path(user_id)))
+    def read_upload_metadata():
+        with get_db() as db:
+            sessions = db.query(AgentSession.chat_id, AgentSession.context_state).filter(AgentSession.user_id == user_id).all()
+            uploads = db.query(StorageObject.workspace_id, StorageObject.path).filter(
+                StorageObject.user_id == user_id, StorageObject.status == "ready",
+                StorageObject.workspace_id.like("workspace-uploads:%")).all()
+        return sessions, uploads
+
+    sessions, uploads = await asyncio.to_thread(read_upload_metadata)
+    for session in sessions:
+        if not session.chat_id:
+            continue
+        state = session.context_state or {}
+        root = conversation_execution_root(None, user_id, session.chat_id, state)
+        scopes.setdefault(root, WorkspaceScope(user_id, None, None, root))
+    namespaces = {_workspace_upload_namespace(root): scope for root, scope in scopes.items()}
+    candidates = {}
+    for namespace, path in uploads:
+        scope = namespaces.get(namespace)
+        directory = str(PurePosixPath(path).parent)
+        if scope is None or directory == "." or any(part.startswith(".") or part in PRIVATE_WORKSPACE_DIRECTORIES for part in directory.split("/")):
+            continue
+        absolute = scope.terminal_path(directory)
+        if absolute not in scopes:
+            candidates[absolute] = (scope, directory)
+    # Only catalog directories that still exist; a shell deletion must not resurrect them.
+    parents = {(scope.root, str(PurePosixPath(directory).parent)): scope for scope, directory in candidates.values()}
+    listings = await _list_many(request, user, [(scope, parent) for (_, parent), scope in parents.items()]) if parents else {}
+    grouped = {}
+    for scope, directory in candidates.values():
+        parent = scope.terminal_path(str(PurePosixPath(directory).parent))
+        if any(entry["type"] == "directory" and entry["name"] == PurePosixPath(directory).name
+               for entry in listings.get(parent, {}).get("entries", [])):
+            grouped.setdefault(scope.root, []).append(directory)
+    changed = False
+    for root, directories in grouped.items():
+        scope = scopes[root]
+        changed = await asyncio.to_thread(Folders.register_workspace_directories,
+            user_id, root, directories, scope.project_id) or changed
+    return {"changed": changed}
+
+
+async def _create_empty_workspace_file(
+    request: Request, user, directory: str, scope: WorkspaceScope, *, session_id: str | None,
+) -> dict:
+    """Use the established exclusive writer, including in retained Executors."""
+    from open_webui.routers.dsh_web import (
+        _resolve_terminal_target, _terminal_auth_token, _terminal_http, _terminal_json_object,
+    )
+
+    async with bounded_upload_request(request).form(max_files=1, max_fields=0) as form:
+        file = form.get("file")
+        if not isinstance(file, UploadFile) or not file.filename:
+            raise HTTPException(status_code=400, detail="File name is required")
+        name = _relative_path(file.filename)
+        if "/" in name:
+            raise HTTPException(status_code=400, detail="Invalid workspace path")
+        if await file.read(1):
+            raise HTTPException(status_code=400, detail="New files must be empty")
+    path = scope.terminal_path(name if directory == "." else f"{directory}/{name}")
+    target = await _resolve_terminal_target(request, user)
+    if not target.direct:
+        raise HTTPException(status_code=503, detail="A direct workspace route is required")
+    identity = session_id or f"workspace:{scope.storage_id}"
+    capability = mint_executor_route_token(
+        _terminal_auth_token(target), run_id=f"workspace:{scope.storage_id}",
+        session_id=identity, cwd=scope.root, expires_at=int(time.time()) + 60,
+    )
+    code, body = await _terminal_http(
+        replace(target, headers={"Authorization": f"Bearer {capability}"}),
+        "POST", "executor/v1/fs", identity,
+        payload={"action": "writeText", "target": path, "content": "", "expected": {"kind": "createIfAbsent"}},
+    )
+    if code >= 400:
+        raise HTTPException(status_code=code, detail=(
+            "A file with this name already exists" if code == 409 else "Workspace file could not be created"
+        ))
+    result = _terminal_json_object(body)
+    if not result or result.get("operation") != "create":
+        raise HTTPException(status_code=502, detail="Invalid workspace file response")
+    return {"path": path, "size": 0}
 
 
 async def upload_to_workspace(
@@ -1006,12 +1112,15 @@ async def upload_to_workspace(
         await _ensure_workspace_root(request, user, scope, session_id=session_id)
     else:
         await _ensure_workspace_root(request, user, scope)
-    proxied = _request_with(
-        request,
-        query={"directory": scope.terminal_path(directory)},
-        headers={"X-Session-Id": session_id} if session_id else None,
-    )
-    payload, _ = await _proxy_json(proxied, user, "files/upload")
+    if request.url.path.endswith("/create"):
+        payload = await _create_empty_workspace_file(request, user, directory, scope, session_id=session_id)
+    else:
+        proxied = _request_with(
+            request,
+            query={"directory": scope.terminal_path(directory)},
+            headers={"X-Session-Id": session_id} if session_id else None,
+        )
+        payload, _ = await _proxy_json(proxied, user, "files/upload")
     path = scope.relative_path(payload.get("path"))
     size = int(payload.get("size") or 0)
     entry = {
@@ -1337,6 +1446,8 @@ async def create_workspace_directory(
     )
     result, _ = await _proxy_json(proxied, user, "files/mkdir")
     normalized_result_path = scope.relative_path(result.get("path"))
+    await asyncio.to_thread(Folders.register_workspace_directories,
+        scope.user_id, scope.root, [normalized_result_path], scope.project_id)
     if scope.project_id is not None:
         StorageLedger.record_file(
             user_id=scope.user_id,
@@ -1513,6 +1624,17 @@ def move_file_locations(user_id: str, source_root: str, source: str, target_root
         StorageLedgerTable().move_prefix(user_id=user_id,
             workspace_id=_workspace_upload_namespace(source_root), source=source, destination=destination,
             destination_workspace_id=_workspace_upload_namespace(target_root), db=db)
+        moved_roots = Folders.relocate_workspace_directories(user_id, str(old_path), str(new_path), db=db)
+        for previous, current in moved_roots:
+            namespace = _workspace_upload_namespace(previous)
+            # Uploads made while a child folder was selected have their own namespace.
+            prefixes = {row[0].split("/")[0] for row in db.query(StorageObject.path).filter(
+                StorageObject.user_id == user_id, StorageObject.workspace_id == namespace,
+                StorageObject.status == "ready").all()}
+            for prefix in prefixes:
+                StorageLedgerTable().move_prefix(user_id=user_id, workspace_id=namespace,
+                    source=prefix, destination=prefix,
+                    destination_workspace_id=_workspace_upload_namespace(current), db=db)
         db.commit()
 
 

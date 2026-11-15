@@ -22,7 +22,10 @@ export const creditAdjustmentValues = (
 		if (Math.abs(exponent) > 24 || match[2].length + fraction.length > 48) return null;
 		const scale = fraction.length - exponent;
 		const coefficient = BigInt((match[1] === '-' ? '-' : '') + (match[2] || '0') + fraction);
-		return { coefficient: coefficient * 10n ** BigInt(Math.max(0, -scale)), scale: Math.max(0, scale) };
+		return {
+			coefficient: coefficient * 10n ** BigInt(Math.max(0, -scale)),
+			scale: Math.max(0, scale)
+		};
 	};
 	const balance = parse(before);
 	const input = parse(amount);
@@ -32,10 +35,17 @@ export const creditAdjustmentValues = (
 	const inputValue = input.coefficient * 10n ** BigInt(scale - input.scale);
 	const newValue = mode === 'set' ? inputValue : oldValue + inputValue;
 	const delta = newValue - oldValue;
-	if ((newValue < 0n ? -newValue : newValue) >= 1000000000000n * 10n ** BigInt(scale) || delta === 0n || (delta < 0n ? -delta : delta) > 1000000n * 10n ** BigInt(scale)) return null;
+	if (
+		(newValue < 0n ? -newValue : newValue) >= 1000000000000n * 10n ** BigInt(scale) ||
+		delta === 0n ||
+		(delta < 0n ? -delta : delta) > 1000000n * 10n ** BigInt(scale)
+	)
+		return null;
 	const format = (value: bigint) => {
 		const digits = (value < 0n ? -value : value).toString().padStart(scale + 1, '0');
-		const decimal = scale ? `${digits.slice(0, -scale)}.${digits.slice(-scale)}`.replace(/\.?0+$/, '') : digits;
+		const decimal = scale
+			? `${digits.slice(0, -scale)}.${digits.slice(-scale)}`.replace(/\.?0+$/, '')
+			: digits;
 		return (value < 0n ? '-' : '') + decimal;
 	};
 	return { before, after: format(newValue), delta: format(delta) };
@@ -381,10 +391,7 @@ export const subscriptionEventLabelShort = (
 export type ResetCardBlock = 'inactive' | 'no_card' | 'full' | null;
 
 /** Why a reset card cannot be used now (mirrors the server checks), or null. */
-export const resetCardBlockReason = (
-	statusObj: any,
-	credit: unknown
-): ResetCardBlock => {
+export const resetCardBlockReason = (statusObj: any, credit: unknown): ResetCardBlock => {
 	if (statusObj?.status !== 'active') return 'inactive';
 	const quota = Number(statusObj?.balance_reset?.reset_credit ?? 0);
 	if (!Number.isFinite(quota) || quota <= 0) return 'inactive';
@@ -394,30 +401,65 @@ export const resetCardBlockReason = (
 	return null;
 };
 
-export type UsageModelSlice = { name: string; value: number; requests: number };
+export type UsageMetric = 'cost' | 'tokens' | 'requests';
 
-/** Pie data: named slices sorted by cost; the server's "other" bucket gets a label. */
+export type UsageModelSlice = {
+	name: string;
+	value: number;
+	cost: number;
+	requests: number;
+	tokens: number;
+	input_tokens: number;
+	output_tokens: number;
+	cache_hit_rate: number | null;
+};
+
+/** The server ranks and folds each metric independently before sending it. */
 export const usageModelSlices = (
 	byModel: Array<any> | null | undefined,
-	otherLabel: string
+	otherLabel: string,
+	metric: UsageMetric = 'cost'
 ): UsageModelSlice[] =>
 	(byModel ?? [])
-		.filter((item) => Number(item?.cost ?? 0) > 0)
+		.filter((item) => Number.isFinite(Number(item?.[metric])) && Number(item?.[metric]) > 0)
 		.map((item) => ({
 			name: item?.other ? otherLabel : String(item?.name || item?.id || '-'),
-			value: Number(item.cost),
-			requests: Number(item?.requests ?? 0)
-		}));
+			value: Number(item[metric]),
+			cost: Number(item?.cost ?? 0),
+			requests: Number(item?.requests ?? 0),
+			tokens: Number(item?.tokens ?? 0),
+			input_tokens: Number(item?.input_tokens ?? 0),
+			output_tokens: Number(item?.output_tokens ?? 0),
+			cache_hit_rate: item?.cache_hit_rate ?? null
+		}))
+		.sort((a, b) => b.value - a.value);
+
+/** Only report the three requested categories when cache buckets are complete. */
+export const usageTokenParts = (
+	usage: any,
+	labels: Record<string, string>
+): Array<{ key: string; name: string; value: number; share: number }> => {
+	if (usage?.token_breakdown_available !== true) return [];
+	const parts = ['uncached_input_tokens', 'cache_read_tokens', 'output_tokens'].map((key) => ({
+		key,
+		name: labels[key] ?? key,
+		value: Math.max(0, Number(usage?.[key] ?? 0))
+	}));
+	if (parts.some((part) => !Number.isFinite(part.value))) return [];
+	const total = parts.reduce((sum, part) => sum + part.value, 0);
+	return total > 0 ? parts.map((part) => ({ ...part, share: part.value / total })) : [];
+};
 
 /** Daily trend axes: short local date labels (MM-DD) and costs. */
 export const usageDailySeries = (
 	byDay: Array<any> | null | undefined
-): { labels: string[]; costs: number[]; requests: number[] } => {
+): { labels: string[]; costs: number[]; requests: number[]; tokens: number[] } => {
 	const days = byDay ?? [];
 	return {
 		labels: days.map((day) => String(day?.date ?? '').slice(5)),
 		costs: days.map((day) => Number(day?.cost ?? 0)),
-		requests: days.map((day) => Number(day?.requests ?? 0))
+		requests: days.map((day) => Number(day?.requests ?? 0)),
+		tokens: days.map((day) => Number(day?.tokens ?? 0))
 	};
 };
 

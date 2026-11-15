@@ -95,6 +95,7 @@ export type SettingsModalRequest = {
 export const showSidebar = writable(false);
 export const showSearch = writable(false);
 export const showSkillMarket = writable(false);
+export const skillMarketSelection = writable<string | null>(null);
 export const pendingSkillDraft = writable<import('$lib/utils/skill-market').SkillDraftRequest | null>(null);
 export const showSettings: Writable<boolean | string | SettingsModalRequest> = writable(false);
 export const showShortcuts = writable(false);

@@ -125,7 +125,7 @@ class ExistingExecutor:
     async def show(self):
         return copy.deepcopy(self.info)
 
-    async def top(self):
+    async def top(self, *, ps_args: str | None = None):
         # Only executor service processes: idle for the reaper.
         return {"Titles": ["PID", "CMD"], "Processes": [["1", "/usr/bin/tini -- /app/executor-entrypoint.sh"]]}
 

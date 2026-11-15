@@ -3,6 +3,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-client-ui-settings/client'
 import type {} from '../index.ts'
 import type { DocumentPreviewDefinition } from '../document/registry.ts'
+import { workspaceWriter } from '../document/workspace-writer.ts'
 import { MarkdownBody, type MarkdownBodyInjected } from './MarkdownBody.tsx'
 import { en, zh } from './locales.ts'
 
@@ -30,6 +31,8 @@ export function apply(ctx: Context): void {
     {
       name: 'sidebar.right.tab.document', key: MARKDOWN_BODY_ID, locale: 'documentMarkdown',
       inject: (): MarkdownBodyInjected => ({
+        ...workspaceWriter(() => ctx.locale.bind('sidebarCodePreview')('failed')),
+        sourceT: ctx.locale.bind('sidebarCodePreview'),
         hooks: { markdownPreview: {
           getSnapshot: () => ctx.configForms.embeddedPreferences.getSnapshot().renderMarkdownInPreviews,
           subscribe: listener => ctx.configForms.embeddedPreferences.subscribe(listener),

@@ -39,7 +39,9 @@ export const listAllCreditLog = async (
 	limit: number,
 	query: string,
 	start_time?: number,
-	end_time?: number
+	end_time?: number,
+	userId?: string,
+	signal?: AbortSignal
 ) => {
 	let error = null;
 
@@ -47,11 +49,13 @@ export const listAllCreditLog = async (
 	searchParams.set('page', `${page}`);
 	searchParams.set('limit', `${limit}`);
 	if (query) searchParams.set('query', query);
+	if (userId) searchParams.set('user_id', userId);
 	if (typeof start_time === 'number') searchParams.set('start_time', `${start_time}`);
 	if (typeof end_time === 'number') searchParams.set('end_time', `${end_time}`);
 
 	const res = await fetch(`${WEBUI_API_BASE_URL}/credit/all_logs?${searchParams.toString()}`, {
 		method: 'GET',
+		signal,
 		headers: {
 			Authorization: `Bearer ${token}`
 		}
@@ -61,6 +65,7 @@ export const listAllCreditLog = async (
 			return res.json();
 		})
 		.catch((err) => {
+			if (signal?.aborted) throw err;
 			console.log(err);
 			error = err.detail;
 			return null;

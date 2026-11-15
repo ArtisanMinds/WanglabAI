@@ -12,7 +12,7 @@
 	import Markdown from '$lib/components/chat/Messages/Markdown.svelte';
 	import { copyMarkdownSelection } from '$lib/utils/markdown-copy';
 
-	const i18n = getContext('i18n');
+	const i18n = getContext<any>('i18n');
 
 	const CONTENT_PREVIEW_LIMIT = 10000;
 	let expandedContent = false;
@@ -53,6 +53,7 @@
 		isSourceDocument && !originalMissing && !loading && !contentError;
 	const beginEdit = () => {
 		if (!canEdit) return;
+		selectedTab = '';
 		savedSource = item.file.data.content;
 		draft = savedSource;
 		saveError = '';
@@ -582,7 +583,7 @@
 							}}>{$i18n.t('Preview')}</button
 						>
 						{/if}
-						{#if isSourceDocument && selectedTab === ''}
+						{#if isSourceDocument}
 							{#if canEdit}
 								{#if editing}
 									<button type="button" class="rounded-lg px-3 py-1.5 hover:bg-gray-100 dark:hover:bg-gray-800 disabled:opacity-50" disabled={saving} on:click={saveSource}>{#if saving}<Spinner className="size-4" />{/if}{$i18n.t('Save')}</button>

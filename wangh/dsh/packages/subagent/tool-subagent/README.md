@@ -99,7 +99,7 @@ One instance is one provider plus one tool name. The plugin registers its defini
 
 ### Activation ownership
 
-The tool calls `ctx.subagents.startActivation()` with parent delivery selected. The runtime owns startup cancellation, execution, outcome reporting, and cleanup. A startup failure is an errored tool result; failures after publication arrive through the completion notice, with diagnostics and partial output preserved by the runtime.
+The tool calls `ctx.subagents.startActivation()` with parent delivery selected. The runtime owns startup cancellation, execution, outcome reporting, and cleanup. A startup failure is an errored tool result. Missing callers, required services, or effective parent routes use `ToolContextUnavailableError` (`TOOL_CONTEXT_UNAVAILABLE`); empty or unpaired selection fields use `ToolArgsError` (`INVALID_ARGS`). `SubagentError` distinguishes disabled model or preset selection (`MODEL_SELECTION_DISABLED`, `PRESET_SELECTION_DISABLED`), a preset outside the allowlist (`PRESET_NOT_ALLOWED`), a denied or empty authorized model route set (`MODEL_ROUTE_NOT_ALLOWED`), an unregistered discovery LLM provider (`LLM_PROVIDER_NOT_FOUND`), and a provider replaced during preflight (`PROVIDER_CHANGED`). Caller ownership failures retain `UNAUTHORIZED`; missing subagent providers retain `NO_PROVIDER`. Failures after publication arrive through the completion notice, with diagnostics and partial output preserved by the runtime.
 
 ### Result acknowledgement
 

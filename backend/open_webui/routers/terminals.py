@@ -76,6 +76,7 @@ ALLOWED_WORKSPACE_PATHS = frozenset(
         "files/trash/purge",
         "files/trash/restore",
         "files/upload",
+        "files/create",
         "files/view",
         "files/write",
     }

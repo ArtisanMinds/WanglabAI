@@ -2,6 +2,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '../index.ts'
 import type { DocumentPreviewDefinition } from '../document/registry.ts'
+import { workspaceWriter } from '../document/workspace-writer.ts'
 import { TextBody } from './TextBody.tsx'
 
 /** Stable plain-text implementation identity within this package. */
@@ -21,6 +22,9 @@ export function apply(ctx: Context): void {
   const t = ctx.locale.bind('sidebarDocumentPreview')
   ctx.effect(() => ctx.documentPreviews.register(textBodyDefinition(() => t('viewer.text'))))
   ctx.effect(() => ctx.slots.inject('sidebar.right.tab.document', () => ctx.slots.register(
-    { name: 'sidebar.right.tab.document', key: PLAIN_BODY_ID }, TextBody,
+    { name: 'sidebar.right.tab.document', key: PLAIN_BODY_ID, inject: () => {
+      const sourceT = ctx.locale.bind('sidebarCodePreview')
+      return { ...workspaceWriter(() => sourceT('failed')), sourceT }
+    } }, TextBody,
   )))
 }

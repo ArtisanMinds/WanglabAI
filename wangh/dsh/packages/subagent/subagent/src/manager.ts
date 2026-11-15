@@ -889,8 +889,34 @@ export class SubagentManager {
           }
           child.session.append('subagent/descriptor', create.descriptor)
           appendDelegatedPolicyOverrides(child.session, create.delegatedPolicies)
+          if (create.seed !== undefined
+            && inputs.agentOptions.provider !== undefined
+            && inputs.agentOptions.model !== undefined) {
+            const { provider, model, reasoningEffort } = inputs.agentOptions
+            const inheritedSelection = child.model.current()
+            if (inheritedSelection?.provider !== provider
+              || inheritedSelection.model !== model
+              || inheritedSelection.reasoningEffort !== reasoningEffort) {
+              // A seeded request header outranks Agent creation defaults;
+              // record the child's resolved route in its own log before turn 1.
+              // Keep same-route image options, which AgentOptions cannot carry.
+              const imageGeneration = inheritedSelection === undefined
+                ? undefined
+                : inheritedSelection.provider === provider && inheritedSelection.model === model
+                  ? inheritedSelection.imageGeneration
+                  : undefined
+              child.model.select({
+                provider,
+                model,
+                ...reasoningEffort === undefined ? {} : { reasoningEffort },
+                ...imageGeneration === undefined ? {} : { imageGeneration },
+              })
+            }
+          }
           const workingDirectory = childCtx.get('workingDirectory')
-          if (workingDirectory === undefined) throw new Error('local subagents require the working-directory service')
+          if (workingDirectory === undefined) {
+            throw new SubagentError('local subagents require the working-directory service', 'WORKING_DIRECTORY_UNAVAILABLE')
+          }
           await workingDirectory.set(child, create.cwd, inputs.signal)
         }
         if (inputs.composition.agentPreset === undefined) await applyChildComposition(childCtx, parent, inputs.composition)
@@ -1366,7 +1392,16 @@ export class SubagentManager {
     this.assertAdmitting(parent)
     this.authorizeLineage(parent, childId, source.header.parentSession)
     const ownEvents = source.events.slice(source.inheritedEventCount)
-    const descriptor = foldSubagentDescriptor(ownEvents)
+    let descriptor: ReturnType<typeof foldSubagentDescriptor>
+    try {
+      descriptor = foldSubagentDescriptor(ownEvents)
+    } catch (error: unknown) {
+      throw new SubagentError(
+        `subagent "${childId}" has a corrupt continuation descriptor and cannot be resumed; choose a different target`,
+        'NOT_RESUMABLE',
+        { cause: error },
+      )
+    }
     if (descriptor === undefined || descriptor.mode !== 'continuable') {
       throw new SubagentError(
         `subagent "${childId}" has no supported continuation state and cannot be resumed; choose a different target`,

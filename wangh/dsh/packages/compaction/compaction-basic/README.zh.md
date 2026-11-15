@@ -33,17 +33,18 @@ kind: "package-reference"
 
 ### 最小可用组合
 
-挂载会话存储、token 测量、可选修剪器、本后端，以及可选的按需命令：
+挂载会话存储、会话投影、token 测量、可选修剪器、本后端，以及可选的按需命令：
 
 ```yaml
 - name: '@deepseek-ai/dsh-session'
+- name: '@deepseek-ai/dsh-session-projection'
 - name: '@deepseek-ai/dsh-token-meter'
 - name: '@deepseek-ai/dsh-compaction-tool-result-pruner'
 - name: '@deepseek-ai/dsh-compaction-basic'
 - name: '@deepseek-ai/dsh-command-compact'
 ```
 
-你可以通过观察会话越过本来会溢出的位置继续工作、以及运行 `/compact` 立即压缩一次来确认成功。如果组合缺少 LLM、会话存储或 token 测量，插件会加载失败。同一个后端可以服务上下文大小不同的模型；用按模型覆盖为每条路由设置各自的阈值与保留：
+你可以通过观察会话越过本来会溢出的位置继续工作、以及运行 `/compact` 立即压缩一次来确认成功。如果组合缺少 LLM、会话存储、会话投影或 token 测量，插件会加载失败。同一个后端可以服务上下文大小不同的模型；用按模型覆盖为每条路由设置各自的阈值与保留：
 
 ```yaml
 - name: '@deepseek-ai/dsh-compaction-basic'
@@ -88,9 +89,10 @@ kind: "package-reference"
 
 自动选区或 `/compact` 的摘要收到 `CONTEXT_WINDOW_EXCEEDED` 时，压缩会重试所选完整历史单元的前一半，每个工具调用及其结果保持在一起。每次再次超限都会将剩余单元折半；单个单元仍超限时失败。成功检查点只替换实际完成摘要的前缀，其余消息和图片保持不变。显式 `compactRegion(start, end)` 调用保持精确选区，并向调用方报告摘要超限。
 
+<a id="switching-models"></a>
 ### 切换模型
 
-提供方或模型变化后，自动压缩会按目标模型的容量、输出预留和压力策略重新累计压力确认。连续 `pressureConfirmations` 个步骤超出阈值后才压缩；同一步骤中的预检查、请求检查和重试只计一次。确认完成前允许继续请求；提供方确认的上下文溢出会独立触发恢复。摘要优先使用当前可信运行选择，其次使用原路由模型，最后才使用配置的回退目标。
+提供方或模型变化后，自动压缩会按目标模型的容量、输出预留和压力策略重新累计压力确认。连续 `pressureConfirmations` 个步骤超出阈值后才压缩；同一步骤中的预检查、请求检查和重试只计一次。确认完成前允许继续请求；提供方确认的上下文溢出会独立触发恢复。摘要优先使用最新已提交助手消息中记录的提供方／模型，即使后续请求溢出或用户选中了其他模型也保持该路由。如果历史提供方已不再注册，或尚无助手消息，则依次沿用当前可信选择、原请求路由、agent 选项和配置的摘要回退目标。
 
 请求准备阶段的模型切换检查触发压缩后，只有历史降到目标阈值以下，才会继续该请求。失败会报告 `MODEL_SWITCH_COMPACTION_FAILED`，并保留原请求头；可选择更大窗口的模型，或修正报告的原因后重试。即使后续尝试失败，已经完成的裁剪或压缩仍保留在会话中。检查在下次请求准备时执行，`auto: false` 会禁用它。
 
@@ -125,7 +127,7 @@ kind: "package-reference"
 
 ### 自动触发与溢出恢复
 
-`agent/request` listener 等待路由 listener 选定目标，再在新 header 记入日志前检查其压力。它直接使用 `compactPressure`，因为 `compactIfNeeded` 读取的是已提交的 header；两条路径都通过 `summarize()` 生成摘要。
+`agent/request` listener 等待路由 listener 选定目标，再在新 header 记入日志前检查其压力。它直接使用 `compactPressure`，因为 `compactIfNeeded` 读取的是已提交的 header；两条路径都通过 `summarize()` 生成摘要。私有宿主投影 `compactionAnsweredRoute` 用固定大小的状态记录最新助手消息的提供方／模型，从检查点或历史事件恢复，并随插件卸载释放注册。未获应答的请求头和失败尝试不会替换该路由。
 
 当 `auto: true` 时，串行 `agent/pre-step` listener 会在请求派生前检查压力：它通过 `ctx.tokenMeter` 为最新持久路由请求 envelope 定价，同一路由上连续 `pressureConfirmations` 个步骤超阈值后，才会先剪枝并摘要最旧的平衡范围，同时保留已定价近期尾部。任何一次低于阈值的观察或路由变化都会清零计数。每个选定范围都从第一个不是 `system/message` 的 surface 节点开始，因此位于 surface 节点 0 的系统提示词永不会被遮蔽；由历史内提示词更新追加的后续 `system/message` 是普通历史，范围可以遮蔽它，agent loop（智能体循环）的投影随后会在二者文本不同时用当前提示词替换节点 0（[决策规则](../../core/agent-loop/README.zh.md#understand-the-implementation)）。`agent/request-error` listener 响应提供方确认的 `CONTEXT_WINDOW_EXCEEDED`：它绕过常规阈值与确认次数，尝试一次最大平衡头部缩减，并且只在表层替换 generation 前进后才授权重试。取消全程保持最终决定权。
 
@@ -135,7 +137,7 @@ kind: "package-reference"
 
 ### 摘要机制
 
-直接 `ctx.llm.stream()` 调用使用当前模型选择，再依次回退到最新已记录请求目标、`AgentOptions` 对和配置的摘要模型对，而不运行仅用于 agent loop 的 `agent/request` 扩展点。该调用将 surface 节点 0 处派生的 `system/message` 作为 `messages` 的首项回放，后接已遮蔽区域消息（包括位于其 surface 位置的被遮蔽历史内 `system/message`），并提供 header 的有效工具供路由特定投影使用。所选适配器必须解析回放消息中的图片引用或明确拒绝它们。调用将压缩指令作为最后一条 user 消息追加，在投影允许时保留提供方的热前缀 cache。空内容系统头节点不贡献消息，但仍处于压缩范围之外。最终指令是冻结的 `RequestUserInput`，不含持久身份或来源；回放历史和持久化检查点仍然使用持久消息。调用将 `GenerateOptions.purpose` 设为 `compaction`；只有返回文本进入检查点，推理与工具调用都会被排除。图片输出会以 `UNSUPPORTED_CONTENT` 失败，而不是消失。替换 user 消息用 `<compacted-summary>` 标签框定摘要；原始摘要保留在 `compaction/summary` 事件上。 调用还携带 `Session.toolHistory()`，供运行时投影延迟和保留定义；若前缀缺少更新消息，则使用有效声明且不发送 developer 更新。
+直接 `ctx.llm.stream()` 调用使用[切换模型](#switching-models)中说明的路由及其摘要预算策略，不修改模型选择或已提交的请求头，也不运行仅用于 agent loop 的 `agent/request` 扩展点。该调用将 surface 节点 0 处派生的 `system/message` 作为 `messages` 的首项回放，后接已遮蔽区域消息（包括位于其 surface 位置的被遮蔽历史内 `system/message`），并提供 header 的有效工具供路由特定投影使用。所选适配器必须解析回放消息中的图片引用或明确拒绝它们。调用将压缩指令作为最后一条 user 消息追加，在投影允许时保留提供方的热前缀 cache。空内容系统头节点不贡献消息，但仍处于压缩范围之外。最终指令是冻结的 `RequestUserInput`，不含持久身份或来源；回放历史和持久化检查点仍然使用持久消息。调用将 `GenerateOptions.purpose` 设为 `compaction`；只有返回文本进入检查点，推理与工具调用都会被排除。图片输出会以 `UNSUPPORTED_CONTENT` 失败，而不是消失。替换 user 消息用 `<compacted-summary>` 标签框定摘要；原始摘要保留在 `compaction/summary` 事件上。 调用还携带 `Session.toolHistory()`，供运行时投影延迟和保留定义；若前缀缺少更新消息，则使用有效声明且不发送 developer 更新。
 
 ### 区域事务
 
@@ -152,6 +154,7 @@ kind: "package-reference"
 | 文件 | 职责 |
 |---|---|
 | [`src/index.ts`](src/index.ts) | 插件入口：`BasicCompactionEngine`、自动 listener、入口点分发 |
+| [`src/answered-route.ts`](src/answered-route.ts) | 仅供宿主使用的投影，保存最新已提交助手消息的提供方／模型 |
 | [`src/region.ts`](src/region.ts) | 保留选择与共享的先记录标记压缩事务 |
 | [`src/summarizer.ts`](src/summarizer.ts) | 默认 `ctx.llm.stream()` 摘要、检查点框定、安全摘要投影 |
 | [`src/config.ts`](src/config.ts) | 加载时验证与路由模型策略解析 |

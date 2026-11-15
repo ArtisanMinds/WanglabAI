@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from open_webui.utils.client_release import client_release_response
+from open_webui.utils.client_release import client_release_response, frontend_release_metadata
 
 
 @pytest.mark.parametrize("client_build", [None, "", "  "])
@@ -31,7 +31,41 @@ def test_negotiated_clients_and_deployment_checks_receive_real_release(client_bu
     assert response["dsh_wire_version"] == "rc1"
 
 
-def test_deployment_verifies_negotiated_real_release(monkeypatch):
+@pytest.mark.parametrize("client_build", [None, "frontend-old", "frontend-current"])
+def test_backend_patch_compares_browser_artifacts_without_masking_real_deployment(tmp_path, client_build):
+    (tmp_path / "webui-build.json").write_text(json.dumps({
+        "version": "0.9.0", "build_hash": "frontend-current",
+    }))
+    frontend = frontend_release_metadata(tmp_path)
+    first = client_release_response("0.9.0", "backend-1", "backend-1", client_build,
+        frontend_release=frontend)
+    second = client_release_response("0.9.0", "backend-2", "backend-2", client_build,
+        frontend_release=frontend)
+    for key in ("version", "deployment_id", "build_hash"):
+        assert first[key] == second[key] == (frontend[key] if client_build else None)
+    assert second["release"]["build_hash"] == "backend-2"
+    assert second["dsh_wire_version"] == "rc1"
+    if client_build == "frontend-old":
+        assert second["build_hash"] != client_build
+    elif client_build == "frontend-current":
+        assert second["build_hash"] == client_build
+
+
+@pytest.mark.parametrize("content", [None, "broken", "null", "[]", '{}',
+    '{"version":"0.9.0","build_hash":""}'])
+def test_missing_or_invalid_frontend_manifest_falls_back_to_release(tmp_path, content):
+    if content is not None:
+        (tmp_path / "webui-build.json").write_text(content)
+    frontend = frontend_release_metadata(tmp_path)
+    assert frontend is None
+    response = client_release_response("0.9.0", "backend", "backend", "client",
+        frontend_release=frontend)
+    assert response["build_hash"] == "backend"
+
+
+@pytest.mark.parametrize("frontend_release", [None,
+    {"version": "new-version", "deployment_id": "unchanged-ui", "build_hash": "unchanged-ui"}])
+def test_deployment_verifies_negotiated_real_release(monkeypatch, frontend_release):
     """Run the actual container-side probe without starting Docker or HTTP."""
     path = Path(__file__).resolve().parents[4] / "wangh/deploy/production/update-when-idle.py"
     spec = importlib.util.spec_from_file_location("release_idle_check", path)
@@ -50,6 +84,7 @@ def test_deployment_verifies_negotiated_real_release(monkeypatch):
         return io.BytesIO(json.dumps(client_release_response(
             release["version"], release["build_hash"], release["build_hash"],
             request.get_header("X-wanglab-client-build"),
+            frontend_release=frontend_release,
         )).encode())
 
     def command_json(command, program=None):

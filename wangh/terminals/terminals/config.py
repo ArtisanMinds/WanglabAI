@@ -35,6 +35,15 @@ class Settings(BaseSettings):
 
     # Docker settings
     image: str = "ghcr.io/open-webui/open-terminal:latest"
+    image_pull_policy: str = ""
+    image_pull_interval_seconds: int = 3600
+
+    @field_validator("image_pull_policy")
+    @classmethod
+    def _validate_image_pull_policy(cls, value: str) -> str:
+        from terminals.utils.image_pull import normalize_policy
+        return normalize_policy(value)
+
     docker_network: str = Field(
         default="",
         validation_alias=AliasChoices("TERMINALS_DOCKER_NETWORK", "TERMINALS_NETWORK"),

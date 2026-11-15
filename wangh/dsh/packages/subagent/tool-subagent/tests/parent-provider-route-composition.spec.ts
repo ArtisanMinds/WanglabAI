@@ -12,6 +12,7 @@ import { mountAgentLoopTestDependencies } from '@deepseek-ai/dsh-agent-loop-test
 import { SessionId } from '@deepseek-ai/dsh-session'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import SubagentRuntime from '@deepseek-ai/dsh-subagent'
+import * as JsonlSessionPersistence from '@deepseek-ai/dsh-session-persistence-jsonl'
 import * as Spawn from '@deepseek-ai/dsh-subagent-spawn-in-process'
 import * as Fork from '@deepseek-ai/dsh-subagent-fork-in-process'
 import { MockAdapter, textResponse, toolCallResponse } from '../../../core/agent-loop/tests/mock-adapter.ts'
@@ -27,11 +28,14 @@ async function boot(grantFlash: boolean, toolName = 'subagent') {
   const root = await mkdtemp(join(tmpdir(), 'dsh-child-route-'))
   const standard = await readFile(new URL('../../../bundle/web-app/presets/standard.patch.yml', import.meta.url), 'utf8')
   const start = standard.indexOf(`              - id: tool-${toolName === 'subagent' ? 'subagent' : 'subagent-fork'}\n`)
-  const end = standard.indexOf(`              - id: tool-${toolName === 'subagent' ? 'subagent-fork' : 'subagent-codex'}\n`, start)
-  const stanza = standard.slice(start, end).split('\n')
+  expect(start).toBeGreaterThanOrEqual(0)
+  // Stop at the next sibling even when the shipped composition changes its order.
+  const tail = standard.slice(start).split('\n')
+  const nextSibling = tail.findIndex((line, index) => index > 0 && /^ {14}- id: /.test(line))
+  const stanza = tail.slice(0, nextSibling < 0 ? undefined : nextSibling)
     .map(line => line.startsWith('              ') ? line.slice(14) : line)
   const toolFilter = stanza.indexOf('    toolFilter:')
-  const toolRows = stanza.slice(0, toolFilter).filter(line => !line.includes('modelSelectionSettings:'))
+  const toolRows = stanza.slice(0, toolFilter < 0 ? undefined : toolFilter).filter(line => !line.includes('modelSelectionSettings:'))
   const configPath = join(root, 'cordis.yml')
   await writeFile(configPath, [
     '- name: test-agent-services',
@@ -39,6 +43,7 @@ async function boot(grantFlash: boolean, toolName = 'subagent') {
     '  config:',
     '    agents: []',
     '- name: test-subagent-runtime',
+    '- name: test-session-persistence',
     '- name: test-spawn',
     '  config:',
     `    providerName: ${toolName === 'subagent' ? 'spawn' : 'fork'}`,
@@ -51,9 +56,16 @@ async function boot(grantFlash: boolean, toolName = 'subagent') {
   await ctx.plugin(Loader)
   ctx.loader.builtins.include = Include
   const modules = new Map<string, unknown>([
-    ['test-agent-services', { name: 'test-agent-services', apply: mountAgentLoopTestDependencies }],
+    ['test-agent-services', {
+      name: 'test-agent-services',
+      apply: (ctx: Context) => mountAgentLoopTestDependencies(ctx, { workingDirectory: true }),
+    }],
     ['test-agent-loop', AgentLoop],
     ['test-subagent-runtime', SubagentRuntime],
+    ['test-session-persistence', {
+      name: 'test-session-persistence',
+      apply: async (ctx: Context) => { await ctx.plugin(JsonlSessionPersistence, { root: join(root, 'sessions') }) },
+    }],
     ['test-spawn', toolName === 'subagent' ? Spawn : Fork],
     ['@deepseek-ai/dsh-tool-subagent', ToolSubagent],
   ])
@@ -72,29 +84,36 @@ async function boot(grantFlash: boolean, toolName = 'subagent') {
   await ctx.loader.create({ name: 'cordis:include', config: { path: pathToFileURL(configPath).href } })
   await ctx.loader.await()
   for (const entry of ctx.loader.entries()) await entry.fiber?.await()
+  expect(ctx.tools.get(toolName)).toBeDefined()
+  const childFinished = Promise.withResolvers<void>()
+  ctx.on('subagent/end', () => { childFinished.resolve() })
   const parentAdapter = new MockAdapter([
     ...toolName === 'subagent' ? [] : [textResponse('first turn done')],
-    toolCallResponse('delegate', toolName, { description: 'Flash task', prompt: 'Reply child done', run_in_background: false }),
+    toolCallResponse('delegate', toolName, { description: 'Flash task', prompt: 'Reply child done' }),
     textResponse('parent done'),
+    // A settlement arriving after the parent's reply starts another turn.
+    textResponse('child result received'),
   ])
   const childAdapter = new MockAdapter([textResponse('child done')])
   ctx.llm.registerAdapter(['wanglab-run-parent'], parentAdapter)
   if (grantFlash) ctx.llm.registerAdapter(['wanglab-run-parent-flash'], childAdapter)
-  return { ctx, parentAdapter, childAdapter }
+  return { ctx, parentAdapter, childAdapter, childFinished: childFinished.promise }
 }
 
 describe('standard default child route through cordis.yml', () => {
   it('routes a completed-context fork to Flash without changing the parent', async () => {
-    const { ctx, parentAdapter, childAdapter } = await boot(true, 'subagent_fork')
+    const { ctx, parentAdapter, childAdapter, childFinished } = await boot(true, 'subagent_fork')
     const handle = await ctx.agents.create({
       sessionId: SessionId('fork-parent'), agentOptions: { provider: 'wanglab-run-parent', model: 'gpt-6-astra' },
     })
     handle.agent.followup(createUserMessage({ content: [{ type: 'text', text: 'first turn' }], source: { kind: 'user' } }))
     await handle.agent.whenIdle()
     handle.agent.followup(createUserMessage({ content: [{ type: 'text', text: 'fork now' }], source: { kind: 'user' } }))
+    await childFinished
     await handle.agent.whenIdle()
+    expect(parentAdapter.requests.length).toBeGreaterThanOrEqual(3)
     expect(parentAdapter.requests.map(request => [request.provider, request.model]))
-      .toEqual(Array(3).fill(['wanglab-run-parent', 'gpt-6-astra']))
+      .toEqual(Array(parentAdapter.requests.length).fill(['wanglab-run-parent', 'gpt-6-astra']))
     expect(childAdapter.requests.map(request => [request.provider, request.model]))
       .toEqual([['wanglab-run-parent-flash', 'deepseek-flash']])
     expect(childAdapter.requests[0]?.messages.some(message => message.content.some(block =>
@@ -102,14 +121,16 @@ describe('standard default child route through cordis.yml', () => {
   })
 
   it.each(['claude-opus-5.5', 'deepseek-pro'])('keeps %s on the parent while the child records DeepSeek Flash', async model => {
-    const { ctx, parentAdapter, childAdapter } = await boot(true)
+    const { ctx, parentAdapter, childAdapter, childFinished } = await boot(true)
     const handle = await ctx.agents.create({
       sessionId: SessionId('parent'), agentOptions: { provider: 'wanglab-run-parent', model },
     })
     handle.agent.followup(createUserMessage({ content: [{ type: 'text', text: 'delegate now' }], source: { kind: 'user' } }))
+    await childFinished
     await handle.agent.whenIdle()
+    expect(parentAdapter.requests.length).toBeGreaterThanOrEqual(2)
     expect(parentAdapter.requests.map(request => [request.provider, request.model]))
-      .toEqual([['wanglab-run-parent', model], ['wanglab-run-parent', model]])
+      .toEqual(Array(parentAdapter.requests.length).fill(['wanglab-run-parent', model]))
     expect(childAdapter.requests.map(request => [request.provider, request.model]))
       .toEqual([['wanglab-run-parent-flash', 'deepseek-flash']])
     expect(handle.agent.session.snapshotEvents().filter(event => event.type === 'request/header')

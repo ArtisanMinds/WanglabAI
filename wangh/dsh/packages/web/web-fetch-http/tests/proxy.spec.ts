@@ -1,9 +1,10 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { installProxyFromEnvironment } from '@deepseek-ai/dsh-http-proxy'
 import { HttpFetchProvider } from '@deepseek-ai/dsh-web-fetch-http'
 import type { HttpFetchLimits } from '@deepseek-ai/dsh-web-fetch-http'
+import { publicHttpNetwork } from '../src/network.ts'
 
 const limits: HttpFetchLimits = {
   maxResponseBytes: 5_000_000,
@@ -39,6 +40,7 @@ function respond(_request: IncomingMessage, response: ServerResponse, body: stri
 }
 
 beforeEach(async () => {
+  vi.spyOn(publicHttpNetwork, 'resolve').mockResolvedValue([{ address: '127.0.0.1', family: 4 }])
   proxied = []
   proxy = createServer((request, response) => {
     proxied.push(request.url ?? '')
@@ -53,6 +55,7 @@ beforeEach(async () => {
 afterEach(async () => {
   await disposeProxy?.()
   disposeProxy = undefined
+  vi.restoreAllMocks()
   await Promise.all([
     new Promise<void>((resolve) => { proxy.close(() => { resolve() }) }),
     new Promise<void>((resolve) => { origin.close(() => { resolve() }) }),
@@ -63,8 +66,8 @@ afterEach(async () => {
  * Install the policy of a user who exported one proxy for both schemes; the fixture disposes it
  * after every case.
  */
-async function installProxy(): Promise<() => Promise<void>> {
-  const env = { get: (name: string) => (name === 'HTTP_PROXY' || name === 'HTTPS_PROXY' ? { value: proxyUrl } : undefined) }
+async function installProxy(url = proxyUrl): Promise<() => Promise<void>> {
+  const env = { get: (name: string) => (name === 'HTTP_PROXY' || name === 'HTTPS_PROXY' ? { value: url } : undefined) }
   return await installProxyFromEnvironment(env, () => undefined)
 }
 
@@ -107,5 +110,17 @@ describe('fetching through a proxy', () => {
     await expect(new HttpFetchProvider(limits).fetch({ url: 'ftp://example.com/x' }))
       .rejects.toThrow(expect.objectContaining({ code: 'WEB_INVALID_URL' }))
     expect(proxied).toEqual([])
+  })
+
+  it('classifies a proxy failure without exposing its credentials', async () => {
+    proxy.removeAllListeners('request')
+    proxy.on('request', (request) => { request.socket.end() })
+    disposeProxy = await installProxy(proxyUrl.replace('http://', 'http://proxy-user:proxy-secret@'))
+
+    await expect(new HttpFetchProvider(limits).fetch({ url: proxyTarget })).rejects.toThrow(expect.objectContaining({
+      code: 'WEB_FETCH_CONNECTION_INTERRUPTED',
+      message: 'web fetch failed: the connection was interrupted (UND_ERR_SOCKET). Check network or proxy settings, retry later, or use another source.',
+    }))
+    expect(publicHttpNetwork.resolve).not.toHaveBeenCalled()
   })
 })

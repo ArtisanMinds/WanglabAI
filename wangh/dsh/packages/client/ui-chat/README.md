@@ -8,7 +8,10 @@ English | [中文](README.zh.md)
 
 Desktop product events use the optional [product analytics service](../product-analytics/README.md); ordinary Web interactions are excluded.
 
+Session and Turn token totals and details use the same compact K/M display as the context meter; exact quantities remain in the usage data.
+
 ## Summary
+
 
 Render recorded conversations with historical images, localized actions, restored scroll position, and immediate local submissions. Work-details modes control reasoning and process visibility while keeping Assistant replies visible. Embedded sessions support branching, message editing, and workspace-aware file previews without changing model-request assembly.
 
@@ -31,11 +34,13 @@ Render recorded conversations with historical images, localized actions, restore
 <a id="reference-previews"></a>
 ## Reference previews
 
+Turn timing details localize image-reading and image-generation tool names through the same Chinese and English dictionaries as the elapsed-time trigger.
+
 Use this package to render a browser chat from recorded Session conversations, including historical images, localized actions, and restored scroll position. Work-details modes control reasoning previews and process visibility without hiding Assistant replies; Verbose keeps completed-turn process rows visible. Local transcript and steering submissions appear immediately, remain in their original surface, and disappear atomically when authoritative Session records arrive, while queued submissions stay outside Chat. The package does not assemble or modify model requests.
 
 File-mention providers receive the viewed Session ID with the closing-turn owner, so links into inherited history can address the fork itself.
 
-The live response clock reads the latest durable Turn in the timeline, including a Turn without a visible navigation anchor. It advances the follow-opening Host time with the browser's monotonic clock, so local wall-clock changes do not jump the displayed duration. Hidden tabs suspend display refresh and catch up immediately on return; switching Sessions resets the clock, and a durable Turn end removes it before a delayed idle relay. Older Hosts fall back to a browser wall-clock sample taken once per Turn. Completed durations continue to use the recorded start/end difference.
+The live response clock reads the latest durable Turn in the timeline, including a Turn without a visible navigation anchor. It advances the follow-opening Host time with the browser's monotonic clock, so local wall-clock changes do not jump the displayed duration. Hidden tabs suspend display refresh and catch up immediately on return; switching Sessions resets the clock, and a durable Turn end removes it before a delayed idle relay. Older Hosts fall back to a browser wall-clock sample taken once per Turn. Completed durations continue to use the recorded start/end difference. The Turn-time dialog combines tools that share a localized label, so Search and Fetch appear in one row with their combined count.
 
 An embedded branch asks the host to open the persisted child chat, preserving its independent URL, title and Session binding. Repeated clicks share the pending fork, failures appear on the source composer, and switching away prevents a late fork result from navigating the new view. Message edits also discard submission or rebind work after a Session switch. Editing the latest user message preserves its stored file cards and text references; cancelling changes no transcript, and the host reuses each owned original when admitting the edited turn. Resubmitting an edit carries the current model and reasoning selection, which the host restores after the historical prefix is forked.
 
@@ -242,3 +247,5 @@ None; Chat presentation does not assemble or mutate provider requests.
 None.
 
 </details>
+
+Professional search (`web_research`) is optional in Chat and Work. The host supplies its run credential only when configured; session tool selection controls availability. Turn and conversation usage retain separate retrieval receipts and group ordinary search and fetch for display. Usage rows show each group’s settled price only, with the same spacing as token rows; request counts remain in billing records.

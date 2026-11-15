@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { formatTokenCount } from '$lib/utils/tokenEstimation';
 	import { toast } from 'svelte-sonner';
 	import dayjs from 'dayjs';
 
@@ -224,11 +225,6 @@
 		return null;
 	};
 
-	const formatUsageTokens = (value: number) =>
-		new Intl.NumberFormat(undefined, {
-			notation: value >= 10_000 ? 'compact' : 'standard',
-			maximumFractionDigits: 1
-		}).format(value);
 
 	const getUsageSummary = (usage: MessageType['usage']) => {
 		if (!usage) {
@@ -272,7 +268,7 @@
 					(billedInput !== null && cacheRead !== null ? cacheRead / billedInput : null));
 		const lines: string[] = [];
 		const tokenLine = (label: string, value: number | null) => {
-			if (value !== null) lines.push(`${label}: ${formatUsageTokens(value)}`);
+			if (value !== null) lines.push(`${label}: ${formatTokenCount(value)}`);
 		};
 
 		if (uncachedInput !== null) {
@@ -292,8 +288,8 @@
 		if (tokensPerSecond !== null) lines.push(`TPS: ${tokensPerSecond.toFixed(1)}`);
 		if (llmTime !== null) lines.push(`${$i18n.t('LLM time')}: ${formatDurationMs(llmTime)}`);
 		if (toolTime !== null) lines.push(`${$i18n.t('Tool time')}: ${formatDurationMs(toolTime)}`);
-		if (turns !== null) lines.push(`${$i18n.t('Turn')}: ${formatUsageTokens(turns)}`);
-		if (steps !== null) lines.push(`${$i18n.t('Steps')}: ${formatUsageTokens(steps)}`);
+		if (turns !== null) lines.push(`${$i18n.t('Turn')}: ${formatTokenCount(turns)}`);
+		if (steps !== null) lines.push(`${$i18n.t('Steps')}: ${formatTokenCount(steps)}`);
 		if (totalTime !== null) {
 			lines.push(`${$i18n.t('Total Time')}: ${formatDurationMs(totalTime)}`);
 		}

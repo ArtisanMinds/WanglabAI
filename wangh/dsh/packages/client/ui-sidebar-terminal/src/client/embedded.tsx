@@ -50,7 +50,7 @@ export function applyEmbeddedTerminal(ctx: Context, theme: HostObservable<ThemeS
   }
   ctx.effect(() => () => { for (const path of leases) closeTerminal(path); routes.clear(); slots.clear() }, 'embedded terminal: cleanup')
   ctx.effect(() => ctx.locale.register(namespace, { zh, en }), 'embedded terminal: dictionaries')
-  ctx.effect(() => ctx.sidebarRightTabs.register({ id, kind: 'terminal', multiple: true, priority: 'builtin', title: () => t('title'),
+  ctx.effect(() => ctx.sidebarRightTabs.register({ id, kind: 'terminal', multiple: true, keepMounted: true, priority: 'builtin', title: () => t('title'),
     guide: [{ id: 'new', order: 20, title: () => t('new'), description: () => t('description'), icon: PluginArtworkTerminal }],
   }), 'embedded terminal: type')
   ctx.effect(() => ctx.sidebarRight.registerCloseHandler('terminal', (sessionId, tab) => {
@@ -138,6 +138,7 @@ export function applyEmbeddedTerminal(ctx: Context, theme: HostObservable<ThemeS
         const url = leaseURL(path, 'ws')
         if (url === undefined || globals.__DSH_STORAGE_NAMESPACE__ !== account) throw new Error(t('unavailable'))
         url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:'
+        url.searchParams.set('flow_control', 'true')
         return new WebSocket(url.href)
       },
       closeTerminal,

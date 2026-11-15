@@ -1,3 +1,4 @@
+import Sortable from 'sortablejs'
 import type { Context } from '@deepseek-ai/cordis'
 import { useEffect, useId, useMemo, useState, useRef } from 'react'
 import type { FileAttachmentRef, ImageAttachmentRef } from '@deepseek-ai/dsh-attachment'
@@ -6,7 +7,7 @@ import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import {
   IconCheckOutlineRegular, IconChevronDownOutlineRegular, IconChevronUpOutlineRegular, IconCloseOutlineRegular,
   FileTypeIcon, fileSizeText, IconEditOutlineRegular, InlineEditor, IconQueueOutlineRegular, IconSendOutlineRegular,
-  IconTrashOutlineRegular, IconDragHandleOutlineRegular, Tooltip,
+  IconTrashOutlineRegular, IconDragHandleOutlineRegular, Tooltip, HoverCard,
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { InboxState } from '@deepseek-ai/dsh-agent/types'
 import type { QueueAction } from '@deepseek-ai/dsh-api-session-controller/types'
@@ -127,7 +128,48 @@ export function QueueDock({ useSession, useProjection, updateQueue, notify, load
   const [busy, setBusy] = useState<MessageId | null>(null)
   const [collapsed, setCollapsed] = useState(true)
   const listId = useId()
-  const dragging = useRef<MessageId | null>(null)
+  const listRef = useRef<HTMLUListElement>(null)
+  const sortableRef = useRef<Sortable | null>(null)
+  const [dragging, setDragging] = useState(false)
+  const [reorderPreview, setReorderPreview] = useState<{ source: typeof queue; rows: typeof queue } | null>(null)
+  const reorderRef = useRef<(id: MessageId, before: MessageId | null) => void>(() => {})
+  const interactionActive = queueMutable && (editing !== null || busy !== null || dragging)
+  const expanded = !collapsed || interactionActive
+  const listVisible = rowCount === 1 || expanded
+  const displayQueue = reorderPreview?.source === queue ? reorderPreview.rows : queue
+  const orderRef = useRef(displayQueue)
+  orderRef.current = displayQueue
+
+  useEffect(() => {
+    const list = listRef.current
+    if (!listVisible || list === null || !queueMutable) return
+    const sortable = new Sortable(list, {
+      draggable: '[data-queue-id]', handle: '[data-queue-handle]', direction: 'vertical',
+      animation: window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 0 : 150,
+      ghostClass: css.dropTarget, chosenClass: css.dragging,
+      delay: 150, delayOnTouchOnly: true, touchStartThreshold: 4,
+      scroll: true, scrollSensitivity: 32, scrollSpeed: 8,
+      onStart: () => { setDragging(true) },
+      onEnd: ({ item, oldDraggableIndex, newDraggableIndex }) => {
+        const id = item.dataset.queueId as MessageId
+        const before = (item.nextElementSibling?.getAttribute('data-queue-id') ?? null) as MessageId | null
+        // React owns row order. Restore Sortable's DOM move before publishing
+        // the same move through the existing Session queue operation.
+        if (item.parentElement !== list) { setDragging(false); return }
+        const nextId = orderRef.current[orderRef.current.findIndex(row => row.id === id) + 1]?.id
+        const next = [...list.children].find(element => nextId === undefined
+          ? !element.hasAttribute('data-queue-id') : element.getAttribute('data-queue-id') === nextId)
+        list.insertBefore(item, next ?? null)
+        setDragging(false)
+        if (oldDraggableIndex !== newDraggableIndex) reorderRef.current(id, before)
+      },
+    })
+    sortableRef.current = sortable
+    return () => { sortable.destroy(); sortableRef.current = null }
+  }, [listVisible, queueMutable, rowCount === 0])
+  useEffect(() => {
+    sortableRef.current?.option('disabled', busy !== null || editing !== null || queue.length < 2)
+  }, [busy, editing, queue.length, listVisible])
 
   useEffect(() => {
     if (rowCount === 0 && !collapsed) setCollapsed(true)
@@ -135,10 +177,6 @@ export function QueueDock({ useSession, useProjection, updateQueue, notify, load
   }, [collapsed, editing, queue, queueMutable, rowCount])
 
   if (rowCount === 0) return null
-
-  const interactionActive = queueMutable && (editing !== null || busy !== null)
-  const expanded = !collapsed || interactionActive
-  const listVisible = rowCount === 1 || expanded
 
   const applyAction = async (
     itemId: MessageId,
@@ -155,6 +193,17 @@ export function QueueDock({ useSession, useProjection, updateQueue, notify, load
     } finally {
       setBusy(current => current === itemId ? null : current)
     }
+  }
+
+  reorderRef.current = (id, before) => {
+    if (!queueMutable || busy !== null || editing !== null) return
+    const item = queue.find(row => row.id === id)
+    if (item === undefined || (before !== null && !queue.some(row => row.id === before))) return
+    const rows = displayQueue.filter(row => row.id !== id)
+    rows.splice(before === null ? rows.length : rows.findIndex(row => row.id === before), 0, item)
+    if (rows.every((row, index) => row.id === displayQueue[index]?.id)) return
+    setReorderPreview({ source: queue, rows })
+    void applyAction(id, { kind: 'move', before }, t('queue.reorderFailed')).then(success => { if (!success) setReorderPreview(null) })
   }
 
   const saveEdit = async (): Promise<void> => {
@@ -188,47 +237,24 @@ export function QueueDock({ useSession, useProjection, updateQueue, notify, load
             </span>
           </button>
         )}
-        <ul id={listId} className={css.list} hidden={!listVisible}
-          onDragOver={event => { if (dragging.current !== null) event.preventDefault() }}
-          onDrop={event => {
-            const itemId = dragging.current
-            dragging.current = null
-            if (itemId === null || !queueMutable || busy !== null || editing !== null) return
-            event.preventDefault()
-            void applyAction(itemId, { kind: 'move', before: null }, t('queue.reorderFailed'))
-          }}>
-          {listVisible && queue.map((row) => {
+        <ul ref={listRef} id={listId} className={css.list} hidden={!listVisible}>
+          {listVisible && displayQueue.map((row) => {
             const attachments = queueAttachments(row.content)
             const text = textOf(row.content)
             return (
-              <li key={row.id} className={css.row}
-                onDragOver={event => { if (dragging.current !== null) event.preventDefault() }}
-                onDrop={event => {
-                  const itemId = dragging.current
-                  dragging.current = null
-                  if (itemId === null || !queueMutable || busy !== null || editing !== null) return
-                  event.preventDefault()
-                  event.stopPropagation()
-                  if (itemId !== row.id) void applyAction(itemId, { kind: 'move', before: row.id }, t('queue.reorderFailed'))
-                }}>
+              <li key={row.id} className={css.row} data-queue-id={row.id}>
                 {queueMutable && queue.length > 1 && <Tooltip portal label={t('queue.reorder')}>
-                  <button type="button" className={css.action} aria-label={t('queue.reorder')}
-                    disabled={busy !== null || editing !== null} draggable={busy === null && editing === null}
-                    onDragStart={event => {
-                      dragging.current = row.id
-                      event.dataTransfer.effectAllowed = 'move'
-                      event.dataTransfer.setData('text/plain', row.id)
-                    }}
-                    onDragEnd={() => { dragging.current = null }}
+                  <button type="button" className={`${css.action} ${css.handle}`} aria-label={t('queue.reorder')}
+                    data-queue-handle="" disabled={busy !== null || editing !== null}
                     onKeyDown={event => {
                       if (!event.altKey || busy !== null || editing !== null) return
-                      const index = queue.findIndex(item => item.id === row.id)
+                      const index = displayQueue.findIndex(item => item.id === row.id)
                       if (event.key === 'ArrowUp' && index > 0) {
                         event.preventDefault()
-                        void applyAction(row.id, { kind: 'move', before: queue[index - 1]!.id }, t('queue.reorderFailed'))
-                      } else if (event.key === 'ArrowDown' && index < queue.length - 1) {
+                        reorderRef.current(row.id, displayQueue[index - 1]!.id)
+                      } else if (event.key === 'ArrowDown' && index < displayQueue.length - 1) {
                         event.preventDefault()
-                        void applyAction(row.id, { kind: 'move', before: queue[index + 2]?.id ?? null }, t('queue.reorderFailed'))
+                        reorderRef.current(row.id, displayQueue[index + 2]?.id ?? null)
                       }
                     }}><IconDragHandleOutlineRegular size={14} /></button>
                 </Tooltip>}
@@ -266,11 +292,23 @@ export function QueueDock({ useSession, useProjection, updateQueue, notify, load
                             ))}
                         </span>
                       )}
-                      <span className={css.preview}>{renderFactorySlot('conversation.user.text', {
-                        text: row.content.filter(block => block.type === 'text').map(block => block.text).join(''),
-                        facts: QUEUE_TEXT_FACTS,
-                        interactive: false, ellipsis: true,
-                      })}</span>
+                      <span className={css.preview}>
+                        <HoverCard variant="preview" inline widthAnchorRef={listRef} openDelayMs={400}
+                          disabled={dragging || busy !== null}
+                          anchor={<span tabIndex={0}>{renderFactorySlot('conversation.user.text', {
+                            text: row.content.filter(block => block.type === 'text').map(block => block.text).join(''),
+                            facts: QUEUE_TEXT_FACTS, interactive: false, ellipsis: true,
+                          })}</span>}
+                          content={<div className={css.hoverText}>
+                            {renderFactorySlot('conversation.user.text', {
+                              text: row.content.filter(block => block.type === 'text').map(block => block.text).join(''),
+                              facts: {}, interactive: false,
+                            })}
+                            {attachments.map((item, index) => <div key={index} className={css.hoverAttachment}>
+                              {item.type === 'file' ? item.attachment.name : t('queue.image')}
+                            </div>)}
+                          </div>} />
+                      </span>
                     </>
                   )}
                 {queueMutable && <div className={css.actions}>
@@ -384,11 +422,15 @@ export function QueueDock({ useSession, useProjection, updateQueue, notify, load
                       ))}
                   </span>
                 )}
-                <span className={css.preview}>{renderFactorySlot('conversation.user.text', {
-                  text: submission.text,
-                  facts: QUEUE_TEXT_FACTS,
-                  interactive: false, ellipsis: true,
-                })}</span>
+                <span className={css.preview}>
+                  <HoverCard variant="preview" inline widthAnchorRef={listRef} openDelayMs={400} disabled={dragging}
+                    anchor={<span tabIndex={0}>{renderFactorySlot('conversation.user.text', {
+                      text: submission.text, facts: QUEUE_TEXT_FACTS, interactive: false, ellipsis: true,
+                    })}</span>}
+                    content={<div className={css.hoverText}>{renderFactorySlot('conversation.user.text', {
+                      text: submission.text, facts: {}, interactive: false,
+                    })}</div>} />
+                </span>
                 <span className={css.status} role="status">{t('queue.sending')}</span>
                 {queueMutable && <div className={css.actions}>
                   <button

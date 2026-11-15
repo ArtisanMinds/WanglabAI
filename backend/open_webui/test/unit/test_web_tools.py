@@ -151,8 +151,8 @@ def test_defaults_validation_and_independent_capabilities():
     assert snapshot == {'tool': 'search', 'quantity': 1, 'pricing_source': 'new_api',
                         'connection_ref': settings.web_tools.connection_ref}
     assert BillingSettings(web_tools={'search': {'coefficient': '0.025'}}).web_tools.search.model_dump() == {'enabled': False}
-    assert billing_policy.model_cost_multiplier('deepseek-search', settings=settings) == 1
-    assert billing_policy.model_cost_multiplier('deepseek-fetch', settings=settings) == 1
+    assert billing_policy.model_cost_multiplier('web_search', settings=settings) == 1
+    assert billing_policy.model_cost_multiplier('web_fetch', settings=settings) == 1
 
 
 def test_connection_reorder_key_rotation_delete_and_ambiguous_ids():
@@ -301,7 +301,7 @@ async def test_success_passthrough_uses_receipt_price_and_zero_token_billing(run
         assert db.query(CreditLog).count() == 0
     save_billing_settings(BillingSettings(default_multiplier='99', web_tools=runtime.settings.web_tools))
     runtime.receipts['receipt'] = NewAPIBillingRecord.from_log('receipt', {
-        'request_id': 'receipt', 'model_name': f'deepseek-{tool}', 'quota': 6250,
+        'request_id': 'receipt', 'model_name': f'web_{tool}', 'quota': 6250,
         'prompt_tokens': 0, 'completion_tokens': 0,
     })
     assert await relay.reconcile_pending_relay_billing_once(runtime.app) == 1
@@ -315,14 +315,14 @@ async def test_success_passthrough_uses_receipt_price_and_zero_token_billing(run
         assert db.query(Credit).one().credit == Decimal('9.9875')
         log = db.query(CreditLog).one()
         assert log.idempotency_key == 'provider:receipt'
-        assert log.summary['api_params']['model']['id'] == f'deepseek-{tool}'
+        assert log.summary['api_params']['model']['id'] == f'web_{tool}'
         assert log.summary['api_params']['model']['name'] == f'web_{tool}'
         assert CreditLogSimpleModel.model_validate({'user_id': 'owner', 'detail': log.summary}).detail.usage.total_price == Decimal('0.0125')
         charges = billing_records(user_ids=['owner'])
         assert db.scalar(select(func.sum(charges.c.total_cost))) == Decimal('0.0125')
         summary = Agents.billing_summary('session', 'owner', db=db)
         assert summary['state'] == 'settled' and summary['conversationCost'] == '0.0125'
-        assert summary['toolUsage'] == {f'deepseek-{tool}': {'successfulRequests': 1, 'totalCost': '0.0125'}}
+        assert summary['toolUsage'] == {f'web_{tool}': {'successfulRequests': 1, 'totalCost': '0.0125'}}
     # Replayed response and a later price change cannot overwrite or charge this receipt again.
     await runtime.invoke(tool, body)
     assert await relay.reconcile_pending_relay_billing_once(runtime.app) == 0
@@ -332,14 +332,14 @@ async def test_success_passthrough_uses_receipt_price_and_zero_token_billing(run
     # A later upstream price affects only its own new consume receipt.
     runtime.upstream.headers['X-Oneapi-Request-Id'] = 'new-price'
     runtime.receipts['new-price'] = NewAPIBillingRecord.from_log('new-price', {
-        'request_id': 'new-price', 'model_name': f'deepseek-{tool}', 'quota': 12500,
+        'request_id': 'new-price', 'model_name': f'web_{tool}', 'quota': 12500,
         'prompt_tokens': 0, 'completion_tokens': 0,
     })
     await runtime.invoke(tool, body)
     assert await relay.reconcile_pending_relay_billing_once(runtime.app) == 1
     with Session(runtime.engine) as db:
         assert db.query(Credit).one().credit == Decimal('9.9625')
-        assert Agents.billing_summary('session', 'owner', db=db)['toolUsage'][f'deepseek-{tool}'] == {
+        assert Agents.billing_summary('session', 'owner', db=db)['toolUsage'][f'web_{tool}'] == {
             'successfulRequests': 2, 'totalCost': '0.0375'}
 
 
@@ -386,7 +386,7 @@ async def test_lost_response_preserves_recoverable_request_identity(runtime, fai
         assert pending.provider_usage['wanglab_web_tool']['pricing_source'] == 'new_api'
         assert db.query(CreditLog).count() == 0
     runtime.receipts['receipt'] = NewAPIBillingRecord.from_log('receipt', {
-        'request_id': 'receipt', 'model_name': 'deepseek-search', 'quota': 6250,
+        'request_id': 'receipt', 'model_name': 'web_search', 'quota': 6250,
     })
     assert await relay.reconcile_pending_relay_billing_once(runtime.app) == 1
 
@@ -418,14 +418,14 @@ async def test_distinct_http_queries_and_retries_each_have_one_charge(runtime):
         runtime.upstream.headers['X-Oneapi-Request-Id'] = request_id
         await runtime.invoke(body={'query': query, 'count': 1 if index == 0 else 20})
         runtime.receipts[request_id] = NewAPIBillingRecord.from_log(request_id, {
-            'request_id': request_id, 'model_name': 'deepseek-search', 'quota': 6250,
+            'request_id': request_id, 'model_name': 'web_search', 'quota': 6250,
         })
     assert await relay.reconcile_pending_relay_billing_once(runtime.app) == 3
     with Session(runtime.engine) as db:
         assert db.query(AgentUsage).count() == db.query(CreditLog).count() == 3
         assert db.query(Credit).one().credit == Decimal('9.9625')
         assert Agents.billing_summary('session', 'owner', db=db)['toolUsage'] == {
-            'deepseek-search': {'successfulRequests': 3, 'totalCost': '0.0375'}}
+            'web_search': {'successfulRequests': 3, 'totalCost': '0.0375'}}
 
 
 @pytest.mark.asyncio
@@ -447,11 +447,11 @@ async def test_price_catalog_has_separate_available_tools_without_chat_entries(r
     result = await models.get_model_prices(runtime.request, runtime.user)
     assert result['items'] == []
     assert result['tools'] == [
-        {'id': 'deepseek-search', 'name': 'web_search', 'price': {'mode': 'request', 'request': 0.0125}},
-        {'id': 'deepseek-fetch', 'name': 'web_fetch', 'price': {'mode': 'request', 'request': 0.0125}},
+        {'id': 'web_search', 'name': 'web_search', 'price': {'mode': 'request', 'request': 0.0125}},
+        {'id': 'web_fetch', 'name': 'web_fetch', 'price': {'mode': 'request', 'request': 0.0125}},
     ]
     save_billing_settings(enabled_settings(runtime.cfg, search=False))
-    assert [x['id'] for x in (await models.get_model_prices(runtime.request, runtime.user))['tools']] == ['deepseek-search', 'deepseek-fetch']
+    assert [x['id'] for x in (await models.get_model_prices(runtime.request, runtime.user))['tools']] == ['web_search', 'web_fetch']
     runtime.cfg.OPENAI_API_KEYS.clear()
     assert (await models.get_model_prices(runtime.request, runtime.user))['tools'] == []
 
@@ -459,7 +459,7 @@ async def test_price_catalog_has_separate_available_tools_without_chat_entries(r
 def test_tool_price_projection_reads_only_fixed_request_prices_and_known_groups():
     def payload(expression='tier("request", fixed(0.0125))'):
         return {'success': True, 'group_ratio': {'default': 1}, 'data': [
-            {'model_name': f'deepseek-{tool}', 'enable_groups': ['default'],
+            {'model_name': f'web_{tool}', 'enable_groups': ['default'],
              'quota_type': 1, 'model_price': 0.0125, 'billing_expr': expression}
             for tool in ('search', 'fetch')]}
     assert web_tool_prices.project_tool_prices(payload()) == {

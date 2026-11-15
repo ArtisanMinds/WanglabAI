@@ -7,6 +7,8 @@ kind: "package-library"
 
 English | [中文](README.zh.md)
 
+`compactTokenCount` shares the token display precision across usage and context views: integers below 1,000, K below one million, and M above, with one decimal below 100 scaled units. Callers supply localized unit templates. Rounding carries 999.5K to 1M; underlying quantities remain unchanged.
+
 ## Summary
 
 Use `dsh-client-ui-primitives` to build web-client controls and render agent output with shared React UI. It includes standard controls, icons, anchored overlays, and renderers for Markdown with TeX, terminal output, file reads, diffs, search, web retrieval, and JSON. The renderers handle untrusted model output by dropping raw HTML, restricting links, and parsing ANSI escape sequences. The components import no Cordis runtime; callers supply localized labels, and theme-facing colors use `--dsw-*` design tokens.
@@ -113,6 +115,8 @@ An open hover card closes immediately when an ancestor of its anchor becomes ine
 
 ### Rendering agent output
 
+`CodeBlock` accepts optional file editing callbacks and localized labels. An owner can open directly in edit mode and receive a completion callback after save or cancel; failed saves retain the draft. Ctrl/Cmd+S saves through the same callback.
+
 The shared syntax highlighter initializes when code first needs highlighting. Blank and prose-only conversations do not compile grammars during startup. A visible code surface pays the one-time initialization; Markdown code blocks retain their viewport activation and per-line scanning budget.
 
 Optional LaTeX code previews reuse the message Markdown and KaTeX renderer. Conversion runs only for completed, requested previews after the block first enters the viewport and retains the document-preview worker and cache. Collapsed blocks do not mount previews; preview and editor modes skip source highlighting. Titles render as headings, inline formulas remain within paragraphs, and display equations retain their math environments. Document macro definitions (`\newcommand`, `\DeclareMathOperator`, parameterless `\def`) are expanded, including inside math. Citations become `[n]` in first-use or `thebibliography` order, with a numbered key list at `\bibliography`; `\ref`-style references resolve to section, float, and equation numbers or `??`; float captions gain `Figure n`/`Table n` prefixes (`图`/`表` for Chinese sources); `tabular` becomes a Markdown table without rule rows; footnotes render inline in parentheses. The preview is a conversion, not a TeX compilation: unsupported packages and layout are approximated. Copying and editing use the original source. Markdown treats single tildes as text and double tildes as strikethrough in both streaming and completed replies.
@@ -160,7 +164,7 @@ Portalled menus close when their anchor becomes inert or hidden; contextual menu
 
 `Menu.listClassName` styles the menu card independently of the anchor wrapper, including in portal mode. Leading icons use the `--dsw-alias-menu-icon` color; destructive icons retain their error color.
 
-`MenuItem.toggle` uses a `menuitemcheckbox` row and the shared compact switch indicator, with no nested interactive control. `hint` uses the shared Tooltip on the whole row and provides its accessible description. Disabled toggles retain keyboard focus so their explanation remains available, but refuse activation. Tab exits a focused toggle without changing its state; ordinary action rows retain their selection behavior.
+`MenuItem.toggle` uses a `menuitemcheckbox` row and the shared compact switch indicator, with no nested interactive control. `hint` uses the shared Tooltip on the whole row and provides its accessible description. Disabled toggles retain keyboard focus so their explanation remains available, but refuse activation. Tab exits a focused toggle without changing its state; ordinary action rows retain their selection behavior. Optional `info` actions sit immediately after the label as independent buttons; the switch keeps the shared trailing alignment.
 
 `Menu` delegates its card material to `MenuSurface`; custom menus use the same component. `MenuSurface` forwards div props and refs, uses translucent fill and blur, and accepts `compact` for the smaller radius. Its default relative positioning contains the material layer; caller classes can supply fixed or absolute placement. On macOS, its non-interactive backing follows the card through CSS anchors and unmounts with it; the backing requires the Web shell’s isolated body. Feature classes control layout and elevation, while the component owns material and outer radius ([menu rules](../../../docs/web-styling.md#component-rules)). Modal masks retain their dark translucent fill without background blur.
 

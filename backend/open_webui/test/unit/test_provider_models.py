@@ -44,6 +44,24 @@ def test_single_model_entry_remains_a_direct_provider_id():
     assert entry["model"] == "gpt-4o"
 
 
+@pytest.mark.parametrize("model_id", ["doubao-seed-2.1-pro", "Doubao 2.0 pro", "seedream-5-pro"])
+def test_doubao_model_namespace_supplies_provider_family_without_connection_metadata(model_id):
+    structured = parse_connection_model_entry("openai", {"id": model_id})
+    legacy = parse_connection_model_entry("openai", model_id)
+
+    assert structured["provider_family"] == "doubao"
+    assert structured["catalogProvider"] == "doubao"
+    assert legacy["provider_family"] == "doubao"
+
+
+def test_doubao_namespace_overrides_stale_openai_catalog_provider():
+    entry = parse_connection_model_entry("openai", {
+        "id": "doubao-seed-2.1-pro", "catalogProvider": "openai", "family": "openai",
+    })
+    assert entry["catalogProvider"] == "doubao"
+    assert entry["provider_family"] == "doubao"
+
+
 def test_structured_models_use_stable_provider_ids_and_display_names():
     config = {
         "api_type": "responses",
@@ -118,7 +136,19 @@ def test_structured_catalog_provider_is_canonical_and_not_derived_from_label():
     assert "catalog_provider" not in entry
 
 
-@pytest.mark.parametrize("family,provider", [("kimi", "moonshotai"), ("glm", "zai")])
+def test_legacy_zhipu_manufacturer_is_canonicalized_to_zai_without_changing_api_format():
+    entry = parse_connection_model_entry(
+        "openai", {"id": "glm-5.3-flash", "catalogProvider": "zhipu"}
+    )
+    assert entry["provider"] == "openai"
+    assert entry["catalogProvider"] == "zai"
+    assert entry["provider_family"] == "zai"
+
+
+@pytest.mark.parametrize("family,provider", [
+    ("kimi", "moonshotai"), ("glm", "zai"),
+    ("doubao", "doubao"), ("volcengine", "doubao"), ("bytedance", "doubao"),
+])
 def test_completions_family_is_independent_of_connection_protocol(family, provider):
     entry = parse_connection_model_entry(
         "openai", {"id": "exact-upstream-id", "family": family, "owned_by": "openai"}

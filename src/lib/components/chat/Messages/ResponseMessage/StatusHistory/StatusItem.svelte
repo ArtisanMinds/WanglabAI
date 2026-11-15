@@ -1,4 +1,5 @@
 <script>
+	import { formatTokenCount } from '$lib/utils/tokenEstimation';
 	import { getContext } from 'svelte';
 	const i18n = getContext('i18n');
 	import WebSearchResults from '../WebSearchResults.svelte';
@@ -39,7 +40,7 @@
 							{#if src.status === 'dropped'}
 								「{src.name}」{$i18n.t('dropped')}
 							{:else}
-								「{src.name}」{src.kept_tokens}/{src.original_tokens} {$i18n.t('tokens')}
+								「{src.name}」{formatTokenCount(src.kept_tokens)}/{formatTokenCount(src.original_tokens)} {$i18n.t('tokens')}
 							{/if}
 						</span>
 					{/each}

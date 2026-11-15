@@ -406,10 +406,8 @@ def test_native_image_metadata_and_hash_are_verified(context, monkeypatch):
     data = b"native image bytes"
     attachment_id = "sha256:" + hashlib.sha256(data).hexdigest()
 
-    async def rpc(chat, session, method, params):
-        assert method == "session.attachment" and params == {
-            "attachmentId": attachment_id
-        }
+    async def rpc(chat, session, image_id):
+        assert image_id == attachment_id
         return {
             "attachment": {"attachmentId": attachment_id, "mediaType": "image/png"},
             "data": base64.b64encode(data).decode(),
@@ -418,7 +416,7 @@ def test_native_image_metadata_and_hash_are_verified(context, monkeypatch):
     monkeypatch.setitem(
         sys.modules,
         "open_webui.routers.chats",
-        SimpleNamespace(_conversation_history_rpc=rpc),
+        SimpleNamespace(_conversation_attachment_data=rpc),
     )
     url = f"/api/v1/chats/chat/preview/attachments/{attachment_id}"
     payload, metadata = prepare(
@@ -438,7 +436,7 @@ def test_native_image_metadata_and_hash_are_verified(context, monkeypatch):
     monkeypatch.setitem(
         sys.modules,
         "open_webui.routers.chats",
-        SimpleNamespace(_conversation_history_rpc=changed),
+        SimpleNamespace(_conversation_attachment_data=changed),
     )
     with pytest.raises(HTTPException) as error:
         prepare(

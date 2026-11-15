@@ -7,6 +7,7 @@ import type { WatchToolResult } from './watch-tool-result.ts'
 import { useVirtualizer } from '@tanstack/react-virtual'
 import {
   CodeBlock,
+  compactTokenCount,
   FileTypeIcon,
   fileExtension,
   fileSizeText,
@@ -793,18 +794,18 @@ function TokenRows({ cell, t }: { cell: TrajectoryCellProps; t: TrajectoryTransl
     <>
       <div>
         <dt>{t('usage.tokens')}</dt>
-        <dd>{cell.output === undefined ? '—' : t('unit.tokens', { value: cell.output })}</dd>
+        <dd>{cell.output === undefined ? '—' : t('unit.tokens', { value: compactTokenCount(cell.output, (unit, value) => t(`number.${unit}`, { value })) })}</dd>
       </div>
       {cell.think !== undefined && (
         <div className={css.requestTokenDetail}>
           <dt>{t('usage.reasoning')}</dt>
-          <dd>{t('unit.tokens', { value: cell.think })}</dd>
+          <dd>{t('unit.tokens', { value: compactTokenCount(cell.think, (unit, value) => t(`number.${unit}`, { value })) })}</dd>
         </div>
       )}
       {content !== undefined && (
         <div className={css.requestTokenDetail}>
           <dt>{t('usage.content')}</dt>
-          <dd>{t('unit.tokens', { value: content })}</dd>
+          <dd>{t('unit.tokens', { value: compactTokenCount(content, (unit, value) => t(`number.${unit}`, { value })) })}</dd>
         </div>
       )}
     </>
@@ -829,33 +830,33 @@ function UsageRows({ usage, t }: { usage: TrajectoryUsage | undefined; t: Trajec
   return (
     <dl className={css.overview}>
       {totalInput !== undefined && (
-        <div><dt>{t('usage.input')}</dt><dd>{t('unit.tokens', { value: totalInput })}</dd></div>
+        <div><dt>{t('usage.input')}</dt><dd>{t('unit.tokens', { value: compactTokenCount(totalInput, (unit, value) => t(`number.${unit}`, { value })) })}</dd></div>
       )}
       {usage.cacheRead !== undefined && (
         <div className={css.requestTokenDetail}>
           <dt>{t('usage.cached')}</dt>
-          <dd>{t('unit.tokens', { value: usage.cacheRead })}</dd>
+          <dd>{t('unit.tokens', { value: compactTokenCount(usage.cacheRead, (unit, value) => t(`number.${unit}`, { value })) })}</dd>
         </div>
       )}
       {usage.input !== undefined && (
         <div className={css.requestTokenDetail}>
           <dt>{t('usage.other')}</dt>
-          <dd>{t('unit.tokens', { value: usage.input })}</dd>
+          <dd>{t('unit.tokens', { value: compactTokenCount(usage.input, (unit, value) => t(`number.${unit}`, { value })) })}</dd>
         </div>
       )}
       {usage.output !== undefined && (
-        <div><dt>{t('usage.output')}</dt><dd>{t('unit.tokens', { value: usage.output })}</dd></div>
+        <div><dt>{t('usage.output')}</dt><dd>{t('unit.tokens', { value: compactTokenCount(usage.output, (unit, value) => t(`number.${unit}`, { value })) })}</dd></div>
       )}
       {usage.reasoning !== undefined && (
         <div className={css.requestTokenDetail}>
           <dt>{t('usage.reasoning')}</dt>
-          <dd>{t('unit.tokens', { value: usage.reasoning })}</dd>
+          <dd>{t('unit.tokens', { value: compactTokenCount(usage.reasoning, (unit, value) => t(`number.${unit}`, { value })) })}</dd>
         </div>
       )}
       {otherOutput !== undefined && (
         <div className={css.requestTokenDetail}>
           <dt>{t('usage.content')}</dt>
-          <dd>{t('unit.tokens', { value: otherOutput })}</dd>
+          <dd>{t('unit.tokens', { value: compactTokenCount(otherOutput, (unit, value) => t(`number.${unit}`, { value })) })}</dd>
         </div>
       )}
     </dl>

@@ -1,3 +1,4 @@
+import { compactTokenCount } from '@deepseek-ai/dsh-client-ui-primitives'
 /** Composer context-occupancy meter: a ring beside the send button fed by the
  * `contextPressure` projection, with a click-open panel of the heuristic
  * `contextBreakdown` composition (system prompt, tools, conversation).
@@ -39,12 +40,7 @@ const ROWS = [
  * @returns Compact localized count using K or M when needed.
  */
 function formatTokens(value: number, t: ComposerBarProps['t']): string {
-  const scaled = (candidate: number): string => candidate >= 100
-    ? String(Math.round(candidate))
-    : String(Math.round(candidate * 10) / 10)
-  if (value < 1_000) return String(value)
-  if (value < 1_000_000) return t('number.thousand', { value: scaled(value / 1_000) })
-  return t('number.million', { value: scaled(value / 1_000_000) })
+  return compactTokenCount(value, (unit, count) => t(`number.${unit}`, { value: count }))
 }
 
 export interface ContextMeterProps {

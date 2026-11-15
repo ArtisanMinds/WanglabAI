@@ -83,6 +83,7 @@ from open_webui.utils.agent_runtime import (
     protocol_for_model,
 )
 from open_webui.utils.agent_terminal import (
+    existing_agent_runtime_route,
     ensure_agent_runtime,
     get_agent_terminal_connection,
     mint_executor_route_token,
@@ -147,6 +148,7 @@ from open_webui.utils.model_presentation import (
     model_group_icon_url,
     model_group_name,
     sort_model_directory,
+    with_default_model_group,
 )
 from open_webui.utils.provider_models import (
     build_connection_model_entries,
@@ -538,6 +540,19 @@ def _folder_path(folder, by_id: dict) -> list[str]:
     return path
 
 
+def _workspace_folder_catalog(folders, directories) -> list[dict[str, object]]:
+    """Project an already loaded folder catalog without reading chat or run state."""
+    by_id = {str(folder.id): folder for folder in folders}
+    paths = {folder.id: _folder_path(folder, by_id) for folder in folders}
+    return [
+        {"id": str(folder.id), "name": str(folder.name or ""),
+         "parentId": folder.parent_id if folder.parent_id in by_id else None,
+         "projectId": directories[folder.id].project_id,
+         "root": directories[folder.id].root, "label": " / ".join(paths[folder.id])}
+        for folder in sorted(folders, key=lambda item: [name.casefold() for name in paths[item.id]])
+    ]
+
+
 def _workspace_binding_payload(user, context: DshChatContext) -> dict[str, object]:
     """Return the current execution root and the user's native Folders."""
     current_id = _session_value(context.session, "project_id")
@@ -545,7 +560,6 @@ def _workspace_binding_payload(user, context: DshChatContext) -> dict[str, objec
     by_id = {str(_chat_value(folder, "id")): folder for folder in folders}
     # Every owned folder, empty or nested, is a picker choice; the full path
     # keeps same-named subfolders apart, matching the host catalog.
-    paths = {folder.id: _folder_path(folder, by_id) for folder in folders}
     directories = folder_workspace_bindings(folders)
     chat_folder_id = _workspace_folder_id(context, folders)
     if chat_folder_id not in by_id:
@@ -579,19 +593,7 @@ def _workspace_binding_payload(user, context: DshChatContext) -> dict[str, objec
         "sessionId": context.harness_session_id,
         "folderId": chat_folder_id,
         "chatPath": "/" if browser_draft else f"/c/{quote(chat_id, safe='')}",
-        "folders": [
-            {
-                "id": str(_chat_value(folder, "id")),
-                "name": str(_chat_value(folder, "name") or ""),
-                "parentId": None,
-                "projectId": directories[folder.id].project_id,
-                "root": directories[folder.id].root,
-                "label": " / ".join(paths[folder.id]),
-            }
-            for folder in sorted(
-                folders, key=lambda item: [name.casefold() for name in paths[item.id]]
-            )
-        ],
+        "folders": _workspace_folder_catalog(folders, directories),
     }
 
 
@@ -2484,13 +2486,39 @@ def _find_authorized_dsh_model(
     return None
 
 
-def _project_model_page_display(model_id: str, model: dict, source: dict) -> dict:
+def _project_model_page_display(
+    model_id: str,
+    model: dict,
+    source: dict,
+    model_groups: list[dict] | None = None,
+) -> dict:
     """Overlay model-page presentation while leaving DSH capabilities intact."""
 
     projected = dict(source)
     projected["id"] = model_id
     display_name = str(model.get("name") or model_id).strip() or model_id
     projected["name"] = display_name
+    info = model.get("info") if isinstance(model.get("info"), dict) else {}
+    meta = info.get("meta") or model.get("meta")
+    meta = meta if isinstance(meta, dict) else {}
+    presentation_model = {
+        **model,
+        "info": {
+            **info,
+            "meta": with_default_model_group(
+                meta,
+                model_id=_dsh_catalog_model_id(model_id, model),
+                provider=str(
+                    _model_value(model, "catalogProvider")
+                    or _model_value(model, "provider_family")
+                    or meta.get("catalogProvider")
+                    or ""
+                ),
+                groups=model_groups or (),
+                api_type=str(_model_value(model, "api_type") or ""),
+            ),
+        },
+    }
     description = _display_model_description(
         display_name, _model_value(model, "description")
     )
@@ -2498,12 +2526,12 @@ def _project_model_page_display(model_id: str, model: dict, source: dict) -> dic
         projected["description"] = description
     else:
         projected.pop("description", None)
-    tags = _model_tags(model)
+    tags = _model_tags(presentation_model)
     if tags:
         projected["tags"] = tags
     else:
         projected.pop("tags", None)
-    projected["groupLabel"] = model_group_name(model)
+    projected["groupLabel"] = model_group_name(presentation_model)
     projected["isImageModel"] = is_image_model(model)
     if is_image_model(model):
         from open_webui.utils.image_generation import image_generation_catalog
@@ -2618,7 +2646,9 @@ def _project_model_groups(
         model_id = str(model.get("id") or "").strip()
         if not model_id:
             continue
-        projected = _project_model_page_display(model_id, model, raw_model)
+        projected = _project_model_page_display(
+            model_id, model, raw_model, model_groups=model_groups
+        )
         projected["groupLabel"] = group_labels.get(
             projected["groupLabel"].casefold(), projected["groupLabel"]
         )
@@ -3072,8 +3102,8 @@ def _default_terminal_permission(user) -> str:
 # Chat's single Search switch controls web_search and web_fetch together. It is
 # saved under "fetch", the key the native session already persists.
 _OPTIONAL_MODE_CAPABILITIES = {
-    "minimal": ("fetch", "image"),
-    "standard": ("image", "subagents", "workflow", "goal"),
+    "minimal": ("fetch", "image", "professional_search"),
+    "standard": ("image", "professional_search", "subagents", "workflow", "goal"),
 }
 
 
@@ -3548,7 +3578,7 @@ async def _apply_agent_mode_capabilities(
         for tool in catalog["tools"]:
             capability = {
                 "web_fetch": "fetch", "web_search": "fetch",
-                "generate_image": "image", "create_goal": "goal",
+                "generate_image": "image", "create_goal": "goal", "web_research": "professional_search",
             }.get(tool["name"]) or tool.get("group")
             if tool.get("required") or defaults.get(capability, tool.get("enabled", False)):
                 selected.append(tool["name"])
@@ -5529,17 +5559,25 @@ async def _resolve_terminal_target(
     *,
     context_id: str = "default",
     force_refresh: bool = False,
+    polling: bool = False,
 ) -> DshProxyTarget:
     """Resolve one user's private execution gateway without exposing credentials."""
 
     connection = get_agent_terminal_connection(request, user)
     policy_id = _policy_id(connection)
-    direct_route = await ensure_agent_runtime(
-        connection,
-        user_id=user.id,
-        context_id=context_id,
-        force_refresh=force_refresh,
-    )
+    if polling:
+        direct_route = await existing_agent_runtime_route(
+            connection, user_id=user.id, policy_id=policy_id, context_id=context_id
+        )
+        if direct_route is None:
+            raise _WorkspaceExecutorIdle()
+    else:
+        direct_route = await ensure_agent_runtime(
+            connection,
+            user_id=user.id,
+            context_id=context_id,
+            force_refresh=force_refresh,
+        )
     if direct_route is not None:
         route_url, route_key = direct_route
         return DshProxyTarget(
@@ -5581,7 +5619,7 @@ async def _resolve_terminal_target(
 _activity_reports: set[asyncio.Task] = set()
 
 
-def _report_execution_activity(request: Request | WebSocket, user, context_id: str) -> None:
+def _report_execution_activity(request: Request | WebSocket, user, context_id: str, *, connection=None) -> None:
     """Advance the executor's idle clock for a DSH session request.
 
     DSH retires a live Agent from the same requests, so the executor and the
@@ -5592,15 +5630,16 @@ def _report_execution_activity(request: Request | WebSocket, user, context_id: s
         try:
             # The connection lookup reads group membership from the database.
             # Keep it off the request's event loop and out of its latency.
-            connection = await asyncio.to_thread(get_agent_terminal_connection, request, user)
+            resolved_connection = (connection if connection is not None else
+                await asyncio.to_thread(get_agent_terminal_connection, request, user))
         except Exception:
             # No executor connection for this user or request: nothing to keep alive.
             return
         with suppress(Exception):
             await touch_agent_runtime_activity(
-                connection,
+                resolved_connection,
                 user_id=user.id,
-                policy_id=_policy_id(connection),
+                policy_id=_policy_id(resolved_connection),
                 context_id=context_id,
             )
 
@@ -6267,7 +6306,11 @@ def _folder_resource_path(context, user, scope, value, *, list_root=False):
         candidate = os.path.normpath(raw)
         virtual = f"{native}/{_FOLDER_FILES_NAMESPACE}"
         legacy = f"{virtual}/.conversation-files/"
-        if moved is not None:
+        if list_root and candidate == native:
+            # The Files root follows the selected folder. Apply this before
+            # translating fork history to the now-vacated private directory.
+            raw = scope.root
+        elif moved is not None:
             raw = moved[0]
         elif (absolute := os.path.normpath(os.path.join(native, candidate))).startswith(legacy):
             # Before 0.9 a folder listed member chat dirs read-only under
@@ -6447,7 +6490,7 @@ def _workspace_directory_entries(
         kind = item.get("type")
         if not _workspace_name_is_safe(name) or kind not in {"directory", "file"}:
             continue
-        if name == ".wangh-runtime":
+        if name in PRIVATE_WORKSPACE_DIRECTORIES:
             continue
         child = os.path.normpath(os.path.join(parent, name))
         if not _workspace_path_is_scoped(context, child):
@@ -6517,10 +6560,10 @@ def _invalidate_workspace_listing(user, context):
     _workspace_listing_cache.invalidate(_terminal_session_id(str(user.id), context.chat_id, context.workspace_root))
 
 
-async def _terminal_workspace_listing(target, terminal_id, context, path):
-    key = (terminal_id, str(target.base_url), str(target.context_id), context.workspace_root, path)
+async def _terminal_workspace_listing(target, terminal_id, context, path, *, polling=False):
+    key = (terminal_id, str(target.base_url), str(target.context_id), context.workspace_root, path, polling)
     return await _workspace_listing_cache.read(key,
-        lambda: _uncached_terminal_workspace_listing(target, terminal_id, context, path))
+        lambda: _uncached_terminal_workspace_listing(target, terminal_id, context, path, polling=polling))
 
 
 async def _uncached_terminal_workspace_listing(
@@ -6528,6 +6571,8 @@ async def _uncached_terminal_workspace_listing(
     terminal_id: str,
     context: DshChatContext,
     path: str,
+    *,
+    polling: bool = False,
 ) -> tuple[int, bytes]:
     status_code, body = await _terminal_http(
         target,
@@ -6536,7 +6581,7 @@ async def _uncached_terminal_workspace_listing(
         terminal_id,
         query={"directory": path},
     )
-    if status_code != status.HTTP_404_NOT_FOUND or os.path.normpath(
+    if polling or status_code != status.HTTP_404_NOT_FOUND or os.path.normpath(
         path
     ) != os.path.normpath(context.workspace_root):
         return status_code, body
@@ -6558,18 +6603,32 @@ async def _uncached_terminal_workspace_listing(
     )
 
 
+class _WorkspaceExecutorIdle(Exception):
+    """A passive observer has no reachable executor and waits for active use."""
+
+
+def _forget_passive_workspace_route(target, user):
+    invalidate_agent_runtime_route(target.connection, user_id=user.id,
+        policy_id=target.policy_id, context_id=target.context_id)
+
+
 async def _executor_workspace_read_with_route_retry(
     request: Request,
     user,
     context: DshChatContext,
     target: DshProxyTarget,
     operation,
+    *,
+    polling: bool = False,
 ) -> tuple[DshProxyTarget, int, bytes]:
     """Refresh one stale direct executor route and replay one read operation."""
 
     try:
         status_code, body = await operation(target)
     except (aiohttp.ClientError, asyncio.TimeoutError):
+        if polling:
+            _forget_passive_workspace_route(target, user)
+            raise _WorkspaceExecutorIdle() from None
         if not target.direct:
             raise
     else:
@@ -6578,6 +6637,10 @@ async def _executor_workspace_read_with_route_retry(
             status.HTTP_403_FORBIDDEN,
         }:
             return target, status_code, body
+
+    if polling:
+        _forget_passive_workspace_route(target, user)
+        raise _WorkspaceExecutorIdle()
 
     invalidate_agent_runtime_route(
         target.connection,
@@ -6610,9 +6673,10 @@ async def _executor_workspace_read_with_route_retry(
     return refreshed_target, status_code, body
 
 
-async def _open_scoped_workspace_download(request, user, context, path, *, method="GET", byte_range=None, max_bytes=None, preview=False, workspace_root=None):
+async def _open_scoped_workspace_download(request, user, context, path, *, method="GET", byte_range=None, max_bytes=None, preview=False, workspace_root=None, polling=False):
     """Open the Executor's existing no-follow, workspace-confined byte stream."""
-    target = await _resolve_terminal_target(request, user, context_id=context.terminal_context_id)
+    target = await _resolve_terminal_target(request, user, context_id=context.terminal_context_id,
+        **({"polling": True} if polling else {}))
     session = await _get_proxy_session()
     terminal_id = _terminal_session_id(str(user.id), context.chat_id, context.workspace_root)
 
@@ -6627,9 +6691,18 @@ async def _open_scoped_workspace_download(request, user, context, path, *, metho
             # Conversion can queue for 10 seconds before its 60-second process deadline.
             timeout=aiohttp.ClientTimeout(total=None, connect=15, sock_read=90 if preview else 60), allow_redirects=False)
 
-    upstream = await open_file(target)
+    try:
+        upstream = await open_file(target)
+    except (aiohttp.ClientError, asyncio.TimeoutError):
+        if polling:
+            _forget_passive_workspace_route(target, user)
+            raise _WorkspaceExecutorIdle() from None
+        raise
     if target.direct and upstream.status in {401, 403}:
         upstream.release()
+        if polling:
+            _forget_passive_workspace_route(target, user)
+            raise _WorkspaceExecutorIdle()
         invalidate_agent_runtime_route(target.connection, user_id=user.id,
             policy_id=target.policy_id, context_id=target.context_id)
         target = await _resolve_terminal_target(request, user,
@@ -6878,7 +6951,7 @@ async def _shared_folder_file_references(request, user, context, envelope, scope
     return _rpc_ok(envelope["rpcId"], candidates)
 
 
-async def _proxy_workspace_resource(request, user, context, envelope):
+async def _proxy_workspace_resource(request, user, context, envelope, *, polling=False):
     """Adapt the native DSH resource reader to this account's Executor."""
     context = await _current_draft_workspace_context(user, context)
     rpc_id, payload = envelope["rpcId"], envelope["payload"]
@@ -6894,15 +6967,17 @@ async def _proxy_workspace_resource(request, user, context, envelope):
         if base_resource is None or not isinstance(raw_path, str) or os.path.isabs(raw_path):
             return _rpc_error(rpc_id, code="workspace-file/outside-workspace", message="Invalid base file", details={"path": raw_path})
         raw_path = os.path.join(os.path.dirname(base_resource.path), raw_path)
-    resource = await _resolved_folder_resource_path(request, context, user, scope,
-        raw_path or (context.workspace_root if method == "list" else None), list_root=method == "list")
+    requested_path = raw_path or (context.workspace_root if method == "list" else None)
+    resource = (_folder_resource_path(context, user, scope, requested_path, list_root=method == "list")
+        if polling else await _resolved_folder_resource_path(request, context, user, scope,
+            requested_path, list_root=method == "list"))
     if resource is None:
         return _rpc_error(rpc_id, code="workspace-file/outside-workspace", message="File path is outside this workspace", details={"path": raw_path})
     path = resource.path
     upstream = None
     try:
         if method == "list":
-            if scope is not None and resource.scope.root == scope.root:
+            if not polling and scope is not None and resource.scope.root == scope.root:
                 relative = resource.view_path[len(_FOLDER_FILES_NAMESPACE):].lstrip("/") or "."
                 listing = await list_workspace_directory(request, user, relative, scope)
                 entries = [{**child,
@@ -6914,7 +6989,8 @@ async def _proxy_workspace_resource(request, user, context, envelope):
                     "truncated": len(entries) > _WORKSPACE_DIRECTORY_MAX_ENTRIES})
             file_context = replace(context, executor_root=resource.scope.root)
             previous = await _proxy_executor_host_rpc(request, user, file_context, {
-                **envelope, "method": "host.listDirectory", "payload": {"path": path}})
+                **envelope, "method": "host.listDirectory", "payload": {"path": path}},
+                **({"polling": True} if polling else {}))
             result = json.loads(previous.body)["result"]
             if not result["ok"]:
                 return previous
@@ -6930,7 +7006,8 @@ async def _proxy_workspace_resource(request, user, context, envelope):
                     source = stored.get(relative) if entry["type"] == "file" else None
                     if source is not None and source["created_at"] is not None:
                         entry["uploaded_at"] = source["created_at"]
-            private_selection = resource.scope.root != context.workspace_root
+            private_selection = (resource.scope.root != context.workspace_root
+                or (polling and scope is not None and resource.scope.root == scope.root))
             if private_selection:
                 for entry in entries:
                     entry["path"] = os.path.normpath(f"{resource.view_path}/{entry['name']}")
@@ -6957,7 +7034,7 @@ async def _proxy_workspace_resource(request, user, context, envelope):
         upstream = await _open_scoped_workspace_download(request, user, context, path,
             method="HEAD" if method == "stat" else "GET", byte_range=byte_range,
             max_bytes=MAX_UPLOAD_BYTES if method == "readBytes" and byte_range is None else None,
-            workspace_root=resource.scope.root)
+            workspace_root=resource.scope.root, **({"polling": True} if polling else {}))
         if upstream.status not in {200, 206, 416}:
             code = {404: "not-found", 403: "not-regular-file", 413: "too-large"}.get(upstream.status)
             if code is None:
@@ -6997,6 +7074,8 @@ async def _proxy_executor_host_rpc(
     user,
     context: DshChatContext,
     envelope: dict,
+    *,
+    polling: bool = False,
 ) -> Response:
     """Serve DSH's chat filesystem RPCs from the user's executor."""
 
@@ -7032,6 +7111,7 @@ async def _proxy_executor_host_rpc(
             request,
             user,
             context_id=context.terminal_context_id,
+            **({"polling": True} if polling else {}),
         )
         terminal_id = _terminal_session_id(
             str(user.id), context.chat_id, context.workspace_root
@@ -7044,8 +7124,10 @@ async def _proxy_executor_host_rpc(
                     context,
                     target,
                     lambda current_target: _terminal_workspace_listing(
-                        current_target, terminal_id, context, path
+                        current_target, terminal_id, context, path,
+                        **({"polling": True} if polling else {}),
                     ),
+                    **({"polling": True} if polling else {}),
                 )
             )
             if list_status >= 400:
@@ -7213,6 +7295,8 @@ async def _proxy_executor_host_rpc(
                     "size": len(content),
                 },
             )
+    except _WorkspaceExecutorIdle:
+        raise
     except Exception as error:
         log.info(
             "Executor workspace RPC %s unavailable for user %s: %s",
@@ -8789,7 +8873,7 @@ async def set_dsh_default_terminal_permission(
 
 class DshDefaultCapabilityForm(BaseModel):
     mode: Literal["minimal", "standard"]
-    capability: Literal["fetch", "image", "subagents", "workflow", "goal"]
+    capability: Literal["fetch", "image", "professional_search", "subagents", "workflow", "goal"]
     enabled: bool = Field(strict=True)
 
 
@@ -9258,6 +9342,7 @@ async def edit_dsh_chat_message(
 
 
 @router.post("/chats/{chat_id}/_wangh/workspace/upload")
+@router.post("/chats/{chat_id}/_wangh/workspace/create")
 async def upload_dsh_chat_workspace_file(
     request: Request,
     chat_id: str,
@@ -9303,28 +9388,52 @@ async def dsh_workspace_storage(request: Request, chat_id: str, user=Depends(get
 
 
 @router.get("/chats/{chat_id}/_wangh/workspace/subdirectories")
+@router.post("/chats/{chat_id}/_wangh/workspace/subdirectories")
 async def dsh_workspace_subdirectories(request: Request, chat_id: str, user=Depends(get_verified_user)):
     """Directories inside each Folder's workspace that are not yet Folders themselves."""
     context = await _resolve_scoped_surface_context(request, user, chat_id)
-    folders = Folders.get_folders_by_user_id(str(user.id)) or []
-    roots = {folder_id: binding.root for folder_id, binding in folder_workspace_bindings(folders).items()}
+    changed = False
+    if request.method == "POST":
+        from open_webui.routers.agent_files import sync_uploaded_workspace_folders
+        changed = (await sync_uploaded_workspace_folders(request, user))["changed"]
+    folders = await asyncio.to_thread(Folders.get_folders_by_user_id, str(user.id)) or []
+    bindings = folder_workspace_bindings(folders)
+    catalog = _workspace_folder_catalog(folders, bindings)
+    roots = {folder_id: binding.root for folder_id, binding in bindings.items()}
+    if not roots:
+        return {"directories": [], "folders": catalog, "changed": changed}
     taken = set(roots.values())
     target = await _resolve_terminal_target(request, user, context_id=context.terminal_context_id)
     terminal_id = _terminal_session_id(str(user.id), context.chat_id, context.workspace_root)
     limit = asyncio.Semaphore(8)
 
-    async def read(folder_id: str, root: str) -> list[dict[str, str]]:
+    async def read(root: str):
         async with limit:
             code, body = await _terminal_http(target, "GET", "files/list", terminal_id, query={"directory": root})
-        entries = (_terminal_json_object(body) or {}).get("entries") if code < 400 else None
-        return [{"parentId": folder_id, "name": entry["name"]} for entry in entries or []
-                if isinstance(entry, dict) and entry.get("type") == "directory"
-                and _workspace_name_is_safe(entry.get("name")) and not entry["name"].startswith(".")
-                and entry["name"] not in PRIVATE_WORKSPACE_DIRECTORIES
-                and os.path.join(root, entry["name"]) not in taken]
+        return root, (_terminal_json_object(body) or {}) if code < 400 else {}
 
-    found = await asyncio.gather(*(read(folder_id, root) for folder_id, root in roots.items()))
-    return {"directories": [item for items in found for item in items]}
+    listings = {}
+    paths = list(dict.fromkeys(roots.values()))
+    for start in range(0, len(paths), 256):
+        batch = paths[start:start + 256]
+        code, body = await _terminal_http(target, "POST", "files/list/batch", terminal_id, payload={"directories": batch})
+        values = (_terminal_json_object(body) or {}).get("directories") if code < 400 else None
+        if isinstance(values, dict) and all(isinstance(values.get(path), dict) for path in batch):
+            listings.update(values)
+        else:
+            # Retained executors may predate batching. A failed root must also
+            # not hide the other roots that the individual reader can list.
+            listings.update(await asyncio.gather(*(read(path) for path in batch)))
+    found = [
+        {"parentId": folder_id, "name": entry["name"]}
+        for folder_id, root in roots.items()
+        for entry in listings.get(root, {}).get("entries", [])
+        if isinstance(entry, dict) and entry.get("type") == "directory"
+        and _workspace_name_is_safe(entry.get("name")) and not entry["name"].startswith(".")
+        and entry["name"] not in PRIVATE_WORKSPACE_DIRECTORIES
+        and os.path.join(root, entry["name"]) not in taken
+    ]
+    return {"directories": found, "folders": catalog, "changed": changed}
 
 
 @router.post("/chats/{chat_id}/_wangh/workspace/mkdir")
@@ -9362,6 +9471,8 @@ async def dsh_workspace_mkdir(request: Request, chat_id: str, user=Depends(get_v
             object_type="directory",
             metadata={"source": "web.mkdir"},
         )
+    await asyncio.to_thread(Folders.register_workspace_directories,
+        str(user.id), resource.scope.root, [os.path.relpath(path, resource.scope.root)], resource.scope.project_id)
     _invalidate_workspace_listing(user, context)
     return {"path": path}
 
@@ -9378,6 +9489,20 @@ async def _upload_dsh_workspace_file(
         raise HTTPException(status_code=400, detail="Invalid workspace directory")
     if resource.history:
         raise HTTPException(status_code=409, detail="Historical workspace files are read-only")
+    relative_path = request.query_params.get("relative_path")
+    if relative_path is not None:
+        from open_webui.routers.agent_files import _relative_path
+
+        relative_path = _relative_path(relative_path)
+        if any(part in PRIVATE_WORKSPACE_DIRECTORIES for part in relative_path.split("/")):
+            raise HTTPException(status_code=400, detail="Invalid upload path")
+        parent = str(PurePosixPath(relative_path).parent)
+        if parent != ".":
+            # Resolve the selected Files directory before appending new folder
+            # names: the native Session cwd may now be a historical directory.
+            resource = replace(resource,
+                relative=os.path.normpath(os.path.join(resource.relative, parent)),
+                view_path=f"{resource.view_path}/{parent}")
     directory = resource.path
 
     scope = (resource.scope if folder_scope is not None or resource.scope.root != context.workspace_root
@@ -9389,6 +9514,9 @@ async def _upload_dsh_workspace_file(
         scope,
         session_id=context.harness_session_id,
     )
+    if relative_path is not None and "/" in relative_path:
+        uploaded["folders_changed"] = await asyncio.to_thread(Folders.register_workspace_directories,
+            str(user.id), scope.root, [os.path.relpath(directory, scope.root)], scope.project_id)
     absolute_path = scope.terminal_path(uploaded["path"])
     uploaded["path"] = (f"{resource.view_path}/{os.path.basename(absolute_path)}" if folder_scope is not None
                         else os.path.relpath(absolute_path, resource.scope.root))
@@ -9623,6 +9751,59 @@ async def download_dsh_chat_workspace_file(
     return _WorkspaceDownloadResponse(upstream, os.path.basename(path), inline_pdf=inline_pdf)
 
 
+class DshWorkspaceArchiveEntry(BaseModel):
+    path: str = Field(min_length=1, max_length=8192)
+    name: str = Field(min_length=1, max_length=512)
+
+
+class DshWorkspaceArchiveForm(BaseModel):
+    entries: list[DshWorkspaceArchiveEntry] = Field(min_length=1, max_length=500)
+
+
+@router.post("/chats/{chat_id}/_wangh/workspace/archive")
+async def archive_dsh_workspace_files(
+    request: Request, chat_id: str, form: DshWorkspaceArchiveForm,
+    user=Depends(get_verified_user),
+) -> Response:
+    """Stream one ZIP after authorizing every selection in the current Files view."""
+    context = await _resolve_scoped_surface_context(request, user, chat_id)
+    folder_scope = await _current_folder_file_scope(user, context)
+    resources = []
+    for entry in form.entries:
+        if not _workspace_name_is_safe(entry.name) or entry.name in PRIVATE_WORKSPACE_DIRECTORIES:
+            raise HTTPException(400, "Invalid archive entry name")
+        resource = await _resolved_folder_resource_path(request, context, user, folder_scope, entry.path)
+        if (resource is None or resource.relative == "." or resource.history
+                or any(part in PRIVATE_WORKSPACE_DIRECTORIES for part in resource.relative.split("/"))):
+            raise HTTPException(400, "Invalid workspace archive path")
+        resources.append((resource, entry.name))
+    # A selected parent already contains its descendants. Repeat the client
+    # reduction after resolving virtual aliases to the executor's real paths.
+    selected = []
+    for resource, name in resources:
+        if any(resource.path.startswith(f"{parent.path}/") for parent, _ in resources):
+            continue
+        if not any(resource.path == previous.path for previous, _ in selected):
+            selected.append((resource, name))
+    target = _terminal_target(await _resolve_terminal_target(request, user, context_id=context.terminal_context_id))
+    terminal_id = _terminal_session_id(str(user.id), context.chat_id, context.workspace_root)
+    session = await _get_proxy_session()
+    upstream = await session.request("POST", _upstream_url(target, "files/workspace/archive", ""),
+        json={"paths": [resource.path for resource, _ in selected],
+              "roots": [resource.scope.root for resource, _ in selected],
+              "names": [name for _, name in selected],
+              "exclude": sorted(PRIVATE_WORKSPACE_DIRECTORIES)},
+        headers={**target.headers, "X-Session-Id": terminal_id},
+        timeout=aiohttp.ClientTimeout(total=None, connect=15, sock_read=600))
+    if upstream.status != 200:
+        upstream.release()
+        if upstream.status == 404:
+            raise HTTPException(503, {"code": "workspace-updating"})
+        raise HTTPException(upstream.status if upstream.status in {400, 403, 413, 422, 429, 503, 504} else 502,
+                            "Workspace files could not be downloaded")
+    return _WorkspaceDownloadResponse(upstream, "download.zip")
+
+
 @router.post("/chats/{chat_id}/_wangh/workspace/entry")
 async def change_dsh_chat_workspace_entry(
     request: Request,
@@ -9636,7 +9817,7 @@ async def change_dsh_chat_workspace_entry(
         body = await request.json()
     except (TypeError, ValueError):
         raise HTTPException(status_code=400, detail="Workspace entry is required")
-    if not isinstance(body, dict) or body.get("action") not in ("rename", "trash", "restore"):
+    if not isinstance(body, dict) or body.get("action") not in ("rename", "move", "trash", "restore"):
         raise HTTPException(status_code=400, detail="Invalid workspace entry action")
     folder_scope = await _current_folder_file_scope(user, context)
     resource = _folder_resource_path(context, user, folder_scope, body.get("path"))
@@ -9663,6 +9844,18 @@ async def change_dsh_chat_workspace_entry(
         if not _workspace_name_is_safe(name) or name in PRIVATE_WORKSPACE_DIRECTORIES:
             raise HTTPException(status_code=400, detail="Invalid workspace entry name")
         destination = os.path.join(os.path.dirname(path), name)
+    elif action == "move":
+        parent = await _resolved_folder_resource_path(
+            request, context, user, folder_scope, body.get("destination"), list_root=True)
+        if parent is None or parent.history or parent.scope.root != resource.scope.root:
+            raise HTTPException(status_code=400, detail="Invalid destination directory")
+        if any(part in PRIVATE_WORKSPACE_DIRECTORIES for part in parent.relative.split("/")):
+            raise HTTPException(status_code=400, detail="Invalid destination directory")
+        destination = os.path.join(parent.path, os.path.basename(path))
+        if destination == path:
+            return {"path": path, "action": action}
+        if parent.path == path or parent.path.startswith(f"{path}/"):
+            raise HTTPException(status_code=400, detail="A folder cannot be moved into itself")
 
     target = await _resolve_terminal_target(
         request, user, context_id=context.terminal_context_id
@@ -9700,7 +9893,7 @@ async def change_dsh_chat_workspace_entry(
         storage_root = project_workspace_path(int(project_id))
         relative = os.path.relpath(path, storage_root)
         try:
-            if action == "rename":
+            if action in ("rename", "move"):
                 StorageLedger.move_prefix(
                     user_id=str(user.id),
                     workspace_id=workspace_id,
@@ -9731,7 +9924,7 @@ async def change_dsh_chat_workspace_entry(
                 ),
             )
             raise
-    if action == "rename":
+    if action in ("rename", "move"):
         from open_webui.routers.agent_files import move_file_locations
 
         await asyncio.to_thread(
@@ -10608,6 +10801,7 @@ async def _client_to_upstream(
     workspace_watch=None,
     workspace_path_authorizer=None,
     wire_version: str = DSH_WIRE_VERSION,
+    input_activity=None,
 ) -> None:
     watchers: dict[str, asyncio.Task] = {}
 
@@ -10722,6 +10916,8 @@ async def _client_to_upstream(
                     await websocket.close(code=1008, reason="DSH Remote requires text frames")
                     return
                 await upstream.send_bytes(message["bytes"])
+                if message["bytes"] and input_activity is not None:
+                    input_activity()
     finally:
         for watcher in watchers.values():
             watcher.cancel()
@@ -10739,6 +10935,7 @@ async def _watch_executor_workspace(websocket, user, context, streams, frame):
     args = frame["payload"]["args"]
     path = args["path"]
     previous = None
+    ready_sent = False
     preferred_method = "list"
     interval = 1.5
     wakeup = asyncio.Event()
@@ -10750,21 +10947,36 @@ async def _watch_executor_workspace(websocket, user, context, streams, frame):
             invalidated = wakeup.is_set()
             wakeup.clear()
             method = preferred_method
-            response = await _proxy_workspace_resource(websocket, user, context, {
-                "rpcId": stream_id, "method": f"workspaceFiles.{method}",
-                "payload": {"sessionId": args["workspaceFileScopeId"], "path": path}})
-            if stream_id not in streams.streams or asyncio.current_task().cancelling():
-                return
-            result = json.loads(response.body)["result"]
-            stat_result = result if method == "stat" else None
-            if not result["ok"]:
-                method = "stat" if method == "list" else "list"
+            try:
                 response = await _proxy_workspace_resource(websocket, user, context, {
                     "rpcId": stream_id, "method": f"workspaceFiles.{method}",
-                    "payload": {"sessionId": args["workspaceFileScopeId"], "path": path}})
+                    "payload": {"sessionId": args["workspaceFileScopeId"], "path": path}}, polling=True)
+                if stream_id not in streams.streams or asyncio.current_task().cancelling():
+                    return
                 result = json.loads(response.body)["result"]
-                if method == "stat":
-                    stat_result = result
+                stat_result = result if method == "stat" else None
+                if not result["ok"]:
+                    method = "stat" if method == "list" else "list"
+                    response = await _proxy_workspace_resource(websocket, user, context, {
+                        "rpcId": stream_id, "method": f"workspaceFiles.{method}",
+                        "payload": {"sessionId": args["workspaceFileScopeId"], "path": path}}, polling=True)
+                    result = json.loads(response.body)["result"]
+                    if method == "stat":
+                        stat_result = result
+            except _WorkspaceExecutorIdle:
+                # Preserve the current tree while the executor sleeps. An
+                # active request will replace the cached route and wake us.
+                if stream_id not in streams.streams or asyncio.current_task().cancelling():
+                    return
+                if not ready_sent:
+                    await websocket.send_json({"type": "item", "streamId": stream_id,
+                        "value": {"kind": "ready"}})
+                    ready_sent = True
+                try:
+                    await asyncio.wait_for(wakeup.wait(), timeout=6.0)
+                except asyncio.TimeoutError:
+                    pass
+                continue
             if stream_id not in streams.streams or asyncio.current_task().cancelling():
                 return
             if result["ok"]:
@@ -10782,8 +10994,9 @@ async def _watch_executor_workspace(websocket, user, context, streams, frame):
             else:
                 current = {"absolutePath": path, "version": hashlib.sha256(
                     json.dumps(result["value"], sort_keys=True, separators=(",", ":")).encode()).hexdigest()}
-            if previous is None:
+            if not ready_sent:
                 value = {"kind": "ready"}
+                ready_sent = True
             elif current != previous:
                 value = {"kind": "change", "change": current}
             else:
@@ -11167,7 +11380,9 @@ async def dsh_chat_terminal_websocket(
         # authenticate the Terminals proxy, which performs the container auth.
         await upstream.send_str(
             json.dumps(
-                {"type": "auth", "token": _terminal_auth_token(target)},
+                {"type": "auth", "token": _terminal_auth_token(target),
+                 **({"resume": True, "cursor": 0, "flow_control": True}
+                    if websocket.query_params.get("flow_control") == "true" else {})},
                 ensure_ascii=True,
                 separators=(",", ":"),
             )
@@ -11179,7 +11394,9 @@ async def dsh_chat_terminal_websocket(
         _cancel_terminal_expiry(key)
         await websocket.accept()
         tasks = {
-            asyncio.create_task(_client_to_upstream(websocket, upstream)),
+            asyncio.create_task(_client_to_upstream(websocket, upstream,
+                input_activity=lambda: _report_execution_activity(
+                    websocket, user, context.terminal_context_id, connection=target.connection))),
             asyncio.create_task(_upstream_to_client(websocket, upstream)),
             asyncio.create_task(
                 _monitor_terminal_lease(websocket, redis, key, terminal_id, lease)

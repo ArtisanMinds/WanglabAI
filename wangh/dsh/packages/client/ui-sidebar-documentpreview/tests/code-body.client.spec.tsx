@@ -8,6 +8,7 @@ import { cleanup, fireEvent, render, waitFor } from '@testing-library/react'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import { absoluteFileAddress, sessionFileAddress } from '@deepseek-ai/dsh-util-workspace-path'
 import { CodeBody } from '../src/client/code/CodeBody.tsx'
+import { TextBody } from '../src/client/text/TextBody.tsx'
 import type { CodeBodyProps } from '../src/client/code/CodeBody.tsx'
 import type { DocumentContent } from '../src/client/document/contract.ts'
 import { en, zh } from '../src/client/code/locales.ts'
@@ -72,6 +73,33 @@ function installStyles(): void {
 }
 
 describe('CodeBody', () => {
+  it.each(['notes.txt', 'README', 'script.py'])('saves %s through the plain-text renderer with the shared editor', async path => {
+    const saveFile = vi.fn(async () => {}), reload = vi.fn()
+    const value = props(contents(['original\n'], true), {
+      resourceAddress: sessionFileAddress(SESSION, path), saveFile, reload,
+      useTabInfo: () => ({ tab: { navigation: { revision: 0 } } }) as ReturnType<CodeBodyProps['useTabInfo']>,
+    })
+    const view = render(<TextBody {...value} sourceT={value.t} />)
+    fireEvent.click(view.getByRole('button', { name: en.edit }))
+    fireEvent.change(view.getByRole('textbox'), { target: { value: 'changed\n' } })
+    fireEvent.keyDown(view.getByRole('textbox'), { key: 's', ctrlKey: true })
+    await waitFor(() => { expect(saveFile).toHaveBeenCalledWith(path, 'changed\n', 'original\n') })
+    expect(reload).toHaveBeenCalledOnce()
+  })
+
+  it('keeps the draft after a failed write and permits saving it again', async () => {
+    const saveFile = vi.fn().mockRejectedValueOnce(new Error('Write failed')).mockResolvedValueOnce(undefined)
+    const view = render(<CodeBody {...props(contents(['original\n'], true), { saveFile })} />)
+    fireEvent.click(view.getByRole('button', { name: en.edit }))
+    fireEvent.change(view.getByRole('textbox'), { target: { value: 'changed\n' } })
+    fireEvent.click(view.getByRole('button', { name: en.save }))
+    await waitFor(() => { expect(view.getByText('Write failed')).toBeTruthy() })
+    expect((view.getByRole('textbox') as HTMLTextAreaElement).value).toBe('changed\n')
+    fireEvent.click(view.getByRole('button', { name: en.save }))
+    await waitFor(() => { expect(view.queryByRole('textbox')).toBeNull() })
+    expect(saveFile).toHaveBeenLastCalledWith('source.ts', 'changed\n', 'original\n')
+  })
+
   it('preserves BOM, CRLF and final blank lines through textarea edits', async () => {
     const source = '\ufeff---\r\ntitle: original\r\n---\r\n\r\n'
     const saveFile = vi.fn(async () => {})

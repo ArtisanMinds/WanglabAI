@@ -1,0 +1,49 @@
+/* The outline stays at the viewport edge without reserving document space. */
+.bar {
+  position: sticky;
+  top: 8px;
+  z-index: 2;
+  display: flex;
+  justify-content: flex-end;
+  height: 0;
+  pointer-events: none;
+}
+
+.menu {
+  pointer-events: auto;
+}
+
+.button {
+  width: 28px;
+  padding: 0;
+  box-shadow: 0 0 0 0.5px var(--dsw-alias-border-l2);
+}
+
+.list {
+  width: min(300px, var(--dsh-anchored-max-width, 100vw));
+}
+
+.item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.item[data-level='2'] { padding-left: 8px; }
+.item[data-level='3'] { padding-left: 16px; }
+.item[data-level='4'] { padding-left: 24px; }
+.item[data-level='5'] { padding-left: 32px; }
+.item[data-level='6'] { padding-left: 40px; }
+
+.level {
+  flex: none;
+  color: var(--dsw-alias-label-tertiary);
+  font: var(--dsw-font-markdown-small);
+}
+
+.text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

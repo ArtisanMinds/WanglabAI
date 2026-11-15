@@ -33,8 +33,148 @@ def top(*extra):
     return {"Titles": ["UID", "PID", "PPID", "CMD"], "Processes": [*BASELINE, *extra]}
 
 
+def process(pid, ppid, comm, command, *, state="S", wchan="do_wait"):
+    return [str(pid), str(ppid), state, wchan, comm, command]
+
+
+def detailed_top(*extra):
+    return {
+        # Real ps headers name both comm and args COMMAND.
+        "Titles": ["PID", "PPID", "STAT", "WCHAN", "COMMAND", "COMMAND"],
+        "Processes": [
+            process(row[1], row[2], comm, row[3])
+            for row, comm in zip(BASELINE, ["tini", "bash", "bash", "python3", "bash", "open-terminal", "uvicorn"])
+        ] + list(extra),
+    }
+
+
+PROMPT = "/bin/bash --noprofile --norc -i"
+WRAPPER = "/usr/bin/bwrap --ro-bind / / --unshare-pid --proc /proc -- /bin/bash --noprofile --norc -i"
+
+
+def idle_prompt_tree(pid=50):
+    return [
+        process(pid, 12, "bwrap", WRAPPER, state="Ss", wchan="do_sys_poll"),
+        process(pid + 1, pid, "bwrap", WRAPPER),
+        process(pid + 2, pid + 1, "bash", PROMPT, state="S+", wchan="do_select"),
+    ]
+
+
 def test_service_processes_alone_are_idle():
     assert backend._executor_user_processes(top()) == []
+    assert backend._executor_user_processes(detailed_top()) == []
+
+
+def test_retained_prompt_trees_are_idle():
+    rows = [row for pid in range(50, 140, 3) for row in idle_prompt_tree(pid)]
+    assert backend._executor_user_processes(detailed_top(*rows)) == []
+    # Session leaders and reversed ps ordering do not change the process tree.
+    rows[-1][2] = "Ss+"
+    assert backend._executor_user_processes(detailed_top(*reversed(rows))) == []
+
+
+@pytest.mark.parametrize("command,comm", [
+    ("bash", "bash"), ("/bin/sh", "sh"), ("-bash", "bash"),
+    ("/usr/bin/bash -il", "bash"), ("/bin/bash --norc -i", "bash"),
+])
+def test_known_prompt_shell_forms_are_idle(command, comm):
+    row = process(50, 12, comm, command, state="S+", wchan="do_select")
+    assert backend._executor_user_processes(detailed_top(row)) == []
+
+
+@pytest.mark.parametrize("command,comm,state,wchan", [
+    (PROMPT, "bash", "R+", "-"),  # CPU-bound shell builtin
+    (PROMPT, "bash", "S+", "do_wait"),  # child/builtin wait is not a prompt
+    (PROMPT, "bash", "S+", "hrtimer_nanosleep"),
+    (PROMPT, "bash", "S", "do_select"),  # background shell
+    (PROMPT, "bash", "T+", "do_select"),  # stopped job
+    (PROMPT, "bash", "S+", "-"),  # unavailable kernel metadata
+    ("bash -c 'while :; do :; done'", "bash", "S+", "do_select"),
+    ("bash -ic 'read -t 600 value'", "bash", "S+", "do_select"),
+    ("bash -i train.sh", "bash", "S+", "do_select"),
+    ("bash train.sh", "bash", "S+", "do_select"),
+    ("bash -s", "bash", "S+", "do_select"),
+    ("bash --noprofile --norc", "bash", "S+", "do_select"),
+    ("bash -l", "bash", "S+", "do_select"),
+    ("bash --rcfile /tmp/custom -i", "bash", "S+", "do_select"),
+    ("/tmp/bash -i", "bash", "S+", "do_select"),
+    (PROMPT, "other-program", "S+", "do_select"),
+    ("bash -i '", "bash", "S+", "do_select"),
+    ("sleep 600", "sleep", "S+", "do_select"),
+    ("sleep 1", "sleep", "S", "hrtimer_nanosleep"),
+    ("python3 train.py", "python3", "S", "futex_wait_queue"),
+    ("node server.js", "node", "S", "do_epoll_wait"),
+])
+def test_sleeping_or_shell_shaped_work_is_protected(command, comm, state, wchan):
+    row = process(99, 12, comm, command, state=state, wchan=wchan)
+    assert backend._executor_user_processes(detailed_top(row)) == [command]
+
+
+def test_live_child_keeps_prompt_and_all_wrappers_busy():
+    tree = idle_prompt_tree()
+    job = process(53, 52, "python3", "python3 train.py", wchan="futex_wait_queue")
+    assert backend._executor_user_processes(detailed_top(*tree, job)) == [
+        WRAPPER, WRAPPER, PROMPT, "python3 train.py",
+    ]
+
+
+def test_wrapper_with_idle_prompt_and_background_job_is_busy():
+    tree = idle_prompt_tree()
+    job = process(53, 51, "node", "node server.js", wchan="do_epoll_wait")
+    assert backend._executor_user_processes(detailed_top(*tree, job)) == [
+        WRAPPER, WRAPPER, "node server.js",
+    ]
+
+
+@pytest.mark.parametrize("state,wchan,comm,command,has_prompt", [
+    ("S", "do_wait", "bwrap", WRAPPER, False),  # no surviving idle child
+    ("R", "-", "bwrap", WRAPPER, True),
+    ("S", "-", "bwrap", WRAPPER, True),
+    ("S", "do_wait", "bash", "bash -c 'wait'", True),
+    ("S", "do_wait", "bwrap", "/tmp/bwrap -- bash -i", True),
+])
+def test_wrapper_pruning_requires_known_sleeping_wrapper(state, wchan, comm, command, has_prompt):
+    row = process(50, 12, comm, command, state=state, wchan=wchan)
+    prompt = process(52, 50, "bash", PROMPT, state="S+", wchan="do_select")
+    extra = [prompt] if has_prompt else []
+    assert backend._executor_user_processes(detailed_top(row, *extra)) == [command]
+
+
+def test_zombie_child_does_not_keep_prompt_tree_alive():
+    zombie = process(53, 52, "python3", "[python3] <defunct>", state="Z", wchan="-")
+    assert backend._executor_user_processes(detailed_top(*idle_prompt_tree(), zombie)) == []
+
+
+def test_only_service_retry_sleep_is_baseline():
+    retry = process(50, 8, "sleep", "sleep 1", wchan="hrtimer_nanosleep")
+    assert backend._executor_user_processes(detailed_top(retry)) == []
+    assert backend._executor_user_processes(top(["1000", "50", "12", "sleep 1"])) == ["sleep 1"]
+
+
+def test_old_top_shape_cannot_prove_a_shell_is_idle():
+    assert backend._executor_user_processes(top(["1000", "50", "12", PROMPT])) == [PROMPT]
+
+
+@pytest.mark.parametrize("missing", ["PID", "PPID", "STAT", "WCHAN"])
+def test_missing_process_metadata_protects_prompt_tree(missing):
+    snapshot = detailed_top(*idle_prompt_tree())
+    column = snapshot["Titles"].index(missing)
+    snapshot["Titles"].pop(column)
+    for row in snapshot["Processes"]:
+        row.pop(column)
+    assert backend._executor_user_processes(snapshot) == [WRAPPER, WRAPPER, PROMPT]
+
+
+@pytest.mark.parametrize("malformation", ["missing-command", "missing-pid", "duplicate-pid"])
+def test_incomplete_tree_is_treated_as_busy(malformation):
+    snapshot = detailed_top(*idle_prompt_tree())
+    if malformation == "missing-command":
+        snapshot["Processes"].append(["60", "52", "S", "do_wait", "python3"])
+    elif malformation == "missing-pid":
+        snapshot["Processes"][-1][0] = "?"
+    else:
+        snapshot["Processes"][-1][0] = snapshot["Processes"][-2][0]
+    assert backend._executor_user_processes(snapshot)
 
 
 @pytest.mark.parametrize(
@@ -55,6 +195,11 @@ def test_unknown_docker_top_layout_is_treated_as_busy():
     assert backend._executor_user_processes({"Titles": ["PID"], "Processes": [["1"]]})
 
 
+@pytest.mark.parametrize("snapshot", [None, {}, {"Titles": ["CMD"]}, {"Titles": ["CMD"], "Processes": None}])
+def test_missing_process_output_is_treated_as_busy(snapshot):
+    assert backend._executor_user_processes(snapshot)
+
+
 @pytest.fixture
 def service(monkeypatch):
     monkeypatch.setenv("TERMINALS_AGENT_IDLE_GRACE_SECONDS", "60")
@@ -70,8 +215,10 @@ def service(monkeypatch):
     monkeypatch.setattr(base, "reset_due_for", AsyncMock(return_value=False))
     processes = {"top": top()}
 
+    processes["top_mock"] = AsyncMock(side_effect=lambda **kwargs: processes["top"])
+
     async def get(_id):
-        return SimpleNamespace(top=AsyncMock(side_effect=lambda: processes["top"]))
+        return SimpleNamespace(top=processes["top_mock"])
 
     instance._docker = SimpleNamespace(containers=SimpleNamespace(get=get))
     return instance, key, processes
@@ -89,6 +236,17 @@ def test_grace_keeps_the_executor_behind_its_dsh_session(service):
     idle_for(instance, key, 15 * 60 + 61)
     asyncio.run(instance._reap_idle())
     instance.teardown.assert_awaited_once()
+
+
+def test_idle_prompt_tree_can_be_reaped_using_detailed_top(service):
+    instance, key, processes = service
+    processes["top"] = detailed_top(*idle_prompt_tree())
+    idle_for(instance, key, 16 * 60 + 1)
+    asyncio.run(instance._reap_idle())
+    instance.teardown.assert_awaited_once()
+    processes["top_mock"].assert_awaited_once_with(
+        ps_args="-eo pid,ppid,stat,wchan:40,comm,args"
+    )
 
 
 def test_running_background_job_is_activity_not_idleness(service):
@@ -169,3 +327,34 @@ def test_activity_endpoint_touches_only_tracked_executors(monkeypatch):
     assert touched == [("a" * 64,)]
     with pytest.raises(terminals_proxy.HTTPException):
         call("not-a-key")
+
+
+def test_passive_route_discovery_only_reads_tracked_runtime(monkeypatch):
+    from wangh.runtime import terminals_proxy
+
+    key = ("a" * 64, "wanglabai", "default")
+    state = SimpleNamespace(
+        _key=lambda user, policy, context: (user, policy, context),
+        _instances={key: {"instance_id": "executor", "host": "executor", "port": 8000, "api_key": "key"}},
+        _specs={key: {"storage_mode": "workspace"}},
+        status=AsyncMock(return_value="running"),
+        touch_activity=AsyncMock(side_effect=AssertionError("passive discovery cannot touch")),
+    )
+    resolve = AsyncMock(side_effect=AssertionError("passive discovery cannot provision"))
+    monkeypatch.setattr(terminals_proxy, "_resolve_instance", resolve)
+    monkeypatch.setattr(terminals_proxy, "_resolve_policy_spec", resolve)
+    monkeypatch.setattr(terminals_proxy.settings, "docker_network", "wanglabai")
+    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(backend=state)))
+
+    def call(user):
+        return asyncio.run(terminals_proxy.resolve_agent_runtime_route(request, {
+            "user_id": user, "policy_id": "wanglabai", "context_id": "chat:x", "provision": False,
+        }))
+
+    assert call("a" * 64) == {"direct": True, "url": "http://executor:8000", "api_key": "key",
+        "instance_id": "executor", "policy_id": "wanglabai", "context_id": "default"}
+    with pytest.raises(terminals_proxy.HTTPException) as error:
+        call("b" * 64)
+    assert error.value.status_code == 404
+    resolve.assert_not_awaited()
+    state.touch_activity.assert_not_awaited()

@@ -6,3 +6,8 @@
 .uploads:empty { display: none; }
 .uploads { position: absolute; inset: 38px 0 auto; z-index: 1; }
 .error { color: var(--dsw-alias-state-error-primary); font-size: 12px; }
+.headerError { order: -1; flex: 0 1 auto; min-width: 0; max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.destinations { display: flex; flex-direction: column; gap: 4px; max-height: 320px; overflow-y: auto; }
+.destinationPath { color: var(--dsw-alias-label-secondary); padding: 4px 8px 8px; overflow-wrap: anywhere; }
+.destinationName { flex: 1; min-width: 0; text-align: start; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

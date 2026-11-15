@@ -95,3 +95,62 @@ async def test_refresh_authenticates_with_the_configured_method_and_keeps_the_se
             assert authorization is None
     finally:
         await runner.cleanup()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stage", ["discovery", "token"])
+@pytest.mark.parametrize("status", [400, 401, 429, 500, 503])
+async def test_refresh_retains_grant_only_for_transient_http_failures(monkeypatch, stage, status):
+    base_url = ""
+
+    async def discovery(_request):
+        if stage == "discovery":
+            return web.json_response({"error": "unavailable"}, status=status)
+        return web.json_response({"token_endpoint": f"{base_url}/token"})
+
+    async def token(_request):
+        return web.json_response({"error": "unavailable"}, status=status)
+
+    app = web.Application()
+    app.router.add_get("/discovery", discovery)
+    app.router.add_post("/token", token)
+    runner = web.AppRunner(app)
+    await runner.setup()
+    site = web.TCPSite(runner, "127.0.0.1", 0)
+    await site.start()
+    try:
+        base_url = f"http://127.0.0.1:{runner.addresses[0][1]}"
+        manager = object.__new__(oauth.OAuthManager)
+        manager._clients = {"provider": SimpleNamespace(
+            client_id="client", client_secret=None, client_kwargs={},
+            _server_metadata_url=f"{base_url}/discovery",
+        )}
+        session = SimpleNamespace(id="session", provider="provider", expires_at=0,
+                                  token={"refresh_token": "only-saved-grant"})
+        monkeypatch.setattr(oauth.OAuthSessions, "get_session_by_id_and_user_id", Mock(return_value=session))
+        delete, update = Mock(), Mock()
+        monkeypatch.setattr(oauth.OAuthSessions, "delete_session_by_id", delete)
+        monkeypatch.setattr(oauth.OAuthSessions, "update_session_by_id", update)
+        assert await manager.get_oauth_token("user", session.id) is None
+        update.assert_not_called()
+        if status == 429 or status >= 500:
+            delete.assert_not_called()
+        else:
+            delete.assert_called_once_with(session.id)
+    finally:
+        await runner.cleanup()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", [aiohttp.ClientConnectionError("offline"), TimeoutError()])
+async def test_refresh_transport_failure_keeps_session(monkeypatch, failure):
+    from unittest.mock import AsyncMock
+
+    manager = object.__new__(oauth.OAuthManager)
+    session = SimpleNamespace(id="session", provider="provider", expires_at=0)
+    monkeypatch.setattr(oauth.OAuthSessions, "get_session_by_id_and_user_id", Mock(return_value=session))
+    delete = Mock()
+    monkeypatch.setattr(oauth.OAuthSessions, "delete_session_by_id", delete)
+    monkeypatch.setattr(manager, "_perform_token_refresh", AsyncMock(side_effect=failure))
+    assert await manager.get_oauth_token("user", session.id) is None
+    delete.assert_not_called()

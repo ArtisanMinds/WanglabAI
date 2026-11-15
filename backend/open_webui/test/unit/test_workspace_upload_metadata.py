@@ -1,5 +1,5 @@
 import json
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -10,23 +10,27 @@ from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 from starlette.requests import Request
 
+from open_webui.models import folders as folder_models
+from open_webui.models.users import User
+from open_webui.models.agents import AgentSession
+from open_webui.models.folders import Folder
 from open_webui.models.files import File
 from open_webui.models.storage import StorageLedgerEntry, StorageObject
 from open_webui.models import storage as storage_models
 from open_webui.routers import agent_files, dsh_web
 
 
-def request(body=None, *, directory=None):
+def request(body=None, *, directory=None, path="/workspace"):
     async def receive():
         return {"type": "http.request", "body": json.dumps(body or {}).encode(), "more_body": False}
-    return Request({"type": "http", "method": "POST", "path": "/workspace",
+    return Request({"type": "http", "method": "POST", "path": path,
         "headers": [], "query_string": ("directory=" + directory).encode() if directory else b""}, receive)
 
 
 @pytest.fixture
 def upload_database(monkeypatch):
     engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
-    for model in (File, StorageObject, StorageLedgerEntry):
+    for model in (User, AgentSession, File, Folder, StorageObject, StorageLedgerEntry):
         model.__table__.create(engine)
 
     @contextmanager
@@ -35,6 +39,8 @@ def upload_database(monkeypatch):
             yield db
 
     monkeypatch.setattr(agent_files, "get_db", database)
+    monkeypatch.setattr(folder_models, "get_db", database)
+    monkeypatch.setattr(folder_models, "get_db_context", lambda db=None: nullcontext(db) if db is not None else database())
     queries = []
     event.listen(engine, "before_cursor_execute", lambda _c, _cur, sql, *_a: queries.append(sql))
     yield SimpleNamespace(db=database, queries=queries)
@@ -54,7 +60,8 @@ def context(selected):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("kind", ["private", "shared"])
-async def test_tree_upload_persists_timestamp_and_listing_keeps_generated_modification_time(upload_database, monkeypatch, kind):
+@pytest.mark.parametrize("create", [False, True])
+async def test_tree_upload_persists_timestamp_and_listing_keeps_generated_modification_time(upload_database, monkeypatch, kind, create):
     selected = scope(kind)
     current = context(selected)
     owner = SimpleNamespace(id=selected.user_id)
@@ -63,6 +70,8 @@ async def test_tree_upload_persists_timestamp_and_listing_keeps_generated_modifi
     monkeypatch.setattr(dsh_web, "_current_folder_file_scope", AsyncMock(return_value=selected if kind == "shared" else None))
     monkeypatch.setattr(dsh_web, "_prepare_execution_workspace", AsyncMock(return_value=selected.root))
     monkeypatch.setattr(dsh_web, "_current_draft_workspace_context", AsyncMock(return_value=current))
+
+    monkeypatch.setattr(agent_files, "_create_empty_workspace_file", AsyncMock(return_value={"path": selected.root + "/notes.md", "size": 0}))
 
     async def proxy(_request, _user, endpoint):
         if endpoint == "files/upload":
@@ -76,7 +85,7 @@ async def test_tree_upload_persists_timestamp_and_listing_keeps_generated_modifi
         "entries": [{"name": "notes.md", "kind": "file", "modified": 200},
             {"name": "generated.tex", "kind": "file", "modified": 300}], "truncated": False})))
 
-    uploaded = await dsh_web._upload_dsh_workspace_file(request(), owner, current)
+    uploaded = await dsh_web._upload_dsh_workspace_file(request(path="/workspace/create" if create else "/workspace/upload"), owner, current)
     assert uploaded["uploaded_at"] == 123
     response = await dsh_web._proxy_workspace_resource(request(), owner, current,
         {"rpcId": "list", "method": "workspaceFiles.list", "payload": {"path": selected.root}})
@@ -231,15 +240,16 @@ async def test_failed_executor_mutation_does_not_change_upload_metadata(upload_d
 
 
 @pytest.mark.asyncio
-async def test_folder_picker_offers_plain_subdirectories_that_are_not_folders_yet(monkeypatch):
+@pytest.mark.parametrize("batch_status", [200, 404, 503])
+async def test_folder_picker_offers_plain_subdirectories_that_are_not_folders_yet(monkeypatch, batch_status):
     parent = SimpleNamespace(id="robot", name="industrial_robot", parent_id=None,
         meta={"workspace_root": "/home/user/workspace/.folders/robot"})
     child = SimpleNamespace(id="child", name="drawings", parent_id="robot", meta={})
     monkeypatch.setattr(dsh_web, "_resolve_scoped_surface_context", AsyncMock(return_value=context(scope())))
     monkeypatch.setattr(dsh_web.Folders, "get_folders_by_user_id", lambda _user: [parent, child])
     monkeypatch.setattr(dsh_web, "folder_workspace_bindings", lambda folders: {
-        "robot": SimpleNamespace(root="/home/user/workspace/.folders/robot"),
-        "child": SimpleNamespace(root="/home/user/workspace/.folders/robot/drawings")})
+        "robot": SimpleNamespace(root="/home/user/workspace/.folders/robot", project_id=None),
+        "child": SimpleNamespace(root="/home/user/workspace/.folders/robot/drawings", project_id=None)})
     monkeypatch.setattr(dsh_web, "_resolve_terminal_target", AsyncMock(return_value=object()))
     listings = {
         "/home/user/workspace/.folders/robot": [
@@ -247,7 +257,89 @@ async def test_folder_picker_offers_plain_subdirectories_that_are_not_folders_ye
             {"name": ".wangh", "type": "directory"}, {"name": "notes.md", "type": "file"}],
         "/home/user/workspace/.folders/robot/drawings": [],
     }
-    terminal = AsyncMock(side_effect=lambda _t, _m, _p, _id, query: (200, json.dumps({"entries": listings[query["directory"]]}).encode()))
+    def terminal_reply(_t, _m, endpoint, _id, *, query=None, payload=None):
+        if endpoint == "files/list/batch":
+            assert set(payload["directories"]) == set(listings)
+            return batch_status, json.dumps({"directories": {path: {"entries": entries} for path, entries in listings.items()}}).encode()
+        return 200, json.dumps({"entries": listings[query["directory"]]}).encode()
+    terminal = AsyncMock(side_effect=terminal_reply)
     monkeypatch.setattr(dsh_web, "_terminal_http", terminal)
+    monkeypatch.setattr(agent_files, "sync_uploaded_workspace_folders", AsyncMock(return_value={"changed": False}))
+    monkeypatch.setattr(dsh_web, "_workspace_binding_payload", lambda *_a: pytest.fail("Must reuse the loaded catalog"))
     result = await dsh_web.dsh_workspace_subdirectories(request(), "chat", SimpleNamespace(id="owner"))
-    assert result == {"directories": [{"parentId": "robot", "name": "两页PPT设计"}]}
+    assert result["directories"] == [{"parentId": "robot", "name": "两页PPT设计"}]
+    assert result["changed"] is False
+    assert [folder["id"] for folder in result["folders"]] == ["robot", "child"]
+    assert terminal.await_count == (1 if batch_status == 200 else 3)
+
+
+@pytest.mark.asyncio
+async def test_move_into_folder_and_back_preserves_upload_metadata(upload_database, monkeypatch):
+    selected = scope()
+    owner = SimpleNamespace(id="owner")
+    current = context(selected)
+    agent_files._record_workspace_upload(selected, "notes.md", 12, 123)
+    monkeypatch.setattr(dsh_web, "_resolve_scoped_surface_context", AsyncMock(return_value=current))
+    monkeypatch.setattr(dsh_web, "_current_folder_file_scope", AsyncMock(return_value=None))
+    monkeypatch.setattr(dsh_web, "_resolve_terminal_target", AsyncMock(return_value=object()))
+    terminal = AsyncMock(return_value=(200, b'{}'))
+    monkeypatch.setattr(dsh_web, "_terminal_http", terminal)
+    await dsh_web.change_dsh_chat_workspace_entry(request({"action": "move", "path": "notes.md", "destination": selected.root + "/docs"}), "chat", owner)
+    assert terminal.call_args.kwargs["payload"] == {"source": selected.root + "/notes.md", "destination": selected.root + "/docs/notes.md", "workspace_root": selected.root}
+    assert agent_files._stored_file_sources("owner", selected.root) == {"docs/notes.md": {"id": None, "created_at": 123}}
+    await dsh_web.change_dsh_chat_workspace_entry(request({"action": "move", "path": "docs/notes.md", "destination": selected.root}), "chat", owner)
+    assert agent_files._stored_file_sources("owner", selected.root) == {"notes.md": {"id": None, "created_at": 123}}
+    with pytest.raises(HTTPException) as error:
+        await dsh_web.change_dsh_chat_workspace_entry(request({"action": "move", "path": "docs", "destination": selected.root + "/docs/nested"}), "chat", owner)
+    assert error.value.status_code == 400
+
+
+def test_uploaded_folder_catalog_is_idempotent_and_tracks_moves(upload_database):
+    root = scope().root
+    assert agent_files.Folders.register_workspace_directories("owner", root, ["papers/figures"])
+    assert not agent_files.Folders.register_workspace_directories("owner", root, ["papers/figures", "papers"])
+    folders = agent_files.Folders.get_folders_by_user_id("owner")
+    parent = next(folder for folder in folders if folder.name == "papers")
+    child = next(folder for folder in folders if folder.name == "figures")
+    assert parent.parent_id is None and child.parent_id == parent.id
+    assert child.meta["workspace_root"] == root + "/papers/figures"
+    assert agent_files.Folders.get_folders_by_user_id("other") == []
+    agent_files.Folders.register_workspace_directories("owner", root, ["archive"])
+    nested = agent_files.WorkspaceScope("owner", None, None, root + "/papers/figures")
+    agent_files._record_workspace_upload(nested, "chart.svg", 12, 123)
+    agent_files.move_file_locations("owner", root, "papers", root, "archive/papers")
+    folders = agent_files.Folders.get_folders_by_user_id("owner")
+    archive = next(folder for folder in folders if folder.name == "archive")
+    parent = next(folder for folder in folders if folder.name == "papers")
+    child = next(folder for folder in folders if folder.name == "figures")
+    assert parent.parent_id == archive.id
+    assert child.meta["workspace_root"] == root + "/archive/papers/figures"
+    assert agent_files._stored_file_sources("owner", root + "/archive/papers/figures") == {"chart.svg": {"id": None, "created_at": 123}}
+
+
+@pytest.mark.asyncio
+async def test_sync_previous_uploads_lists_existing_directories_only(upload_database, monkeypatch):
+    root = agent_files.general_workspace_path("owner")
+    selected = agent_files.WorkspaceScope("owner", None, None, root)
+    agent_files._record_workspace_upload(selected, "papers/figures/chart.svg", 12, 123)
+    agent_files._record_workspace_upload(selected, "deleted/file.txt", 12, 123)
+    agent_files._record_workspace_upload(selected, ".attachments/private.txt", 12, 123)
+    monkeypatch.setattr(agent_files, "_list_many", AsyncMock(return_value={
+        root + "/papers": {"entries": [{"name": "figures", "type": "directory"}]}, root: {"entries": []}}))
+    result = await agent_files.sync_uploaded_workspace_folders(request(), SimpleNamespace(id="owner"))
+    assert result["changed"] is True
+    folders = agent_files.Folders.get_folders_by_user_id("owner")
+    assert {folder.name for folder in folders} == {"papers", "figures"}
+    assert (await agent_files.sync_uploaded_workspace_folders(request(), SimpleNamespace(id="owner")))["changed"] is False
+
+
+@pytest.mark.asyncio
+async def test_empty_folder_catalog_does_not_start_terminal(monkeypatch):
+    monkeypatch.setattr(dsh_web, "_resolve_scoped_surface_context", AsyncMock(return_value=context(scope())))
+    monkeypatch.setattr(dsh_web.Folders, "get_folders_by_user_id", lambda _user: [])
+    monkeypatch.setattr(agent_files, "sync_uploaded_workspace_folders", AsyncMock(return_value={"changed": False}))
+    target = AsyncMock()
+    monkeypatch.setattr(dsh_web, "_resolve_terminal_target", target)
+    result = await dsh_web.dsh_workspace_subdirectories(request(), "chat", SimpleNamespace(id="owner"))
+    assert result == {"directories": [], "folders": [], "changed": False}
+    target.assert_not_awaited()

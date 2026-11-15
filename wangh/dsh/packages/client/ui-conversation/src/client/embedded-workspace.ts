@@ -2,7 +2,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
 
-interface Folder { id: string; name: string; label?: string }
+interface Folder { id: string; name: string; label?: string; parentId?: string | null }
 /** A directory inside a Folder's workspace that has no Folder of its own. */
 export interface Subdirectory { parentId: string; name: string }
 interface Binding {
@@ -27,7 +27,7 @@ function bindingFrom(value: unknown): Binding | null {
     if (typeof value !== 'object' || value === null) return null
     const folder = value as Record<string, unknown>
     if (typeof folder.id !== 'string' || typeof folder.name !== 'string') return null
-    folders.push({ id: folder.id, name: folder.name,
+    folders.push({ id: folder.id, name: folder.name, parentId: typeof folder.parentId === 'string' ? folder.parentId : null,
       ...(typeof folder.label === 'string' ? { label: folder.label } : {}) })
   }
   return { chatId: row.chatId, sessionId: row.sessionId, root: row.root,
@@ -111,9 +111,15 @@ export function installEmbeddedWorkspace(ctx: Context, failed: () => string) {
     async subdirectories(signal: AbortSignal): Promise<readonly Subdirectory[]> {
       const basePath = host.__DSH_BASE_PATH__
       if (basePath === undefined || !basePath.startsWith('/') || basePath.startsWith('//')) return []
-      const response = await fetch(`${basePath}/_wangh/workspace/subdirectories`, { credentials: 'same-origin', signal })
+      const response = await fetch(`${basePath}/_wangh/workspace/subdirectories`, { method: 'POST', credentials: 'same-origin', signal })
       if (!response.ok) return []
       const value: unknown = await response.json()
+      const current = state.getSnapshot()
+      if (current.binding !== null && typeof value === 'object' && value !== null && 'folders' in value) {
+        const binding = bindingFrom({ ...current.binding, folders: value.folders })
+        if (binding !== null) state.set({ ...current, binding })
+        if ('changed' in value && value.changed === true) parent.dispatchEvent(new CustomEvent('wangh:folders-changed'))
+      }
       const rows = typeof value === 'object' && value !== null ? (value as { directories?: unknown }).directories : undefined
       return Array.isArray(rows) ? rows.filter((row): row is Subdirectory => typeof row === 'object' && row !== null
         && typeof (row as Subdirectory).parentId === 'string' && typeof (row as Subdirectory).name === 'string') : []

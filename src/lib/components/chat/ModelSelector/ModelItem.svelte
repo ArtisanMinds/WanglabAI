@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { formatTokenCount } from '$lib/utils/tokenEstimation';
 	import { getContext } from 'svelte';
 
 	import { fetchContextLimits, getContextLimits } from '$lib/stores/contextLimits';
@@ -49,20 +50,9 @@
 		);
 	};
 
-	const getLocaleNumber = (value: number, lang: string, maxFractionDigits: number) =>
-		new Intl.NumberFormat(lang || 'en-US', {
-			maximumFractionDigits: maxFractionDigits,
-			useGrouping: false
-		}).format(value);
-
-	const formatContextTooltip = (maxTokens: number, lang: string) => {
-		if (!Number.isFinite(maxTokens) || maxTokens <= 0) {
-			return '';
-		}
-
-		return $i18n.t('{{count}}K context', {
-			count: getLocaleNumber(maxTokens / 1_000, lang, 0)
-		});
+	const formatContextTooltip = (maxTokens: number) => {
+		if (!Number.isFinite(maxTokens) || maxTokens <= 0) return '';
+		return $i18n.t('{{count}} context', { count: formatTokenCount(maxTokens) });
 	};
 
 	const loadContextLimit = async () => {
@@ -176,7 +166,7 @@
 	);
 	$: lang = $i18n.language ?? 'en-US';
 	$: contextMax = getContextLimits(item?.model?.id ?? item?.value ?? '').max;
-	$: contextTooltip = formatContextTooltip(contextMax, lang);
+	$: contextTooltip = formatContextTooltip(contextMax);
 </script>
 
 <button

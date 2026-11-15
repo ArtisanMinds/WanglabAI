@@ -17,13 +17,13 @@ const DELEGATION = new Set(['subagent', 'subagent_fork', 'list_subagent_models',
 const WORKFLOW = new Set(['workflow', 'ralph'])
 
 function selectable(name: string, preset: string | undefined): boolean {
-  return preset !== 'minimal' || CORE.has(name) || name === 'web_search' || name === 'web_fetch' || name === 'generate_image'
+  return preset !== 'minimal' || CORE.has(name) || name === 'web_search' || name === 'web_fetch' || name === 'generate_image' || name === 'web_research'
 }
 function required(name: string, preset: string | undefined): boolean {
   return (preset === 'minimal' || preset === 'standard') && (CORE.has(name) || preset === 'standard' && WORK.has(name))
 }
 function enabledByDefault(name: string, preset: string | undefined): boolean {
-  return name !== 'generate_image' && !DELEGATION.has(name) && ((preset !== 'minimal' && preset !== 'standard') || required(name, preset))
+  return name !== 'generate_image' && name !== 'web_research' && !DELEGATION.has(name) && ((preset !== 'minimal' && preset !== 'standard') || required(name, preset))
 }
 
 type ToolSelection = SessionEventMap['tool/selection'] | null
@@ -64,7 +64,7 @@ export class SessionCapabilities {
   private readonly owned = new WeakSet<Agent>()
   private readonly toolRestrictions = new WeakMap<Agent, () => void>()
   private readonly skillRestrictions = new WeakMap<Agent, () => void>()
-  private readonly imageSkillDenials = new WeakMap<Agent, () => void>()
+  private readonly capabilitySkillDenials = new WeakMap<Agent, () => void>()
   private readonly webToolDefaults = new WeakMap<Agent, SessionBindModelRequest['webToolDefaults']>()
 
   /** @param ctx - official Session Controller context. */
@@ -145,10 +145,10 @@ export class SessionCapabilities {
       agent.ctx.effect(() => () => {
         this.toolRestrictions.get(agent)?.()
         this.skillRestrictions.get(agent)?.()
-        this.imageSkillDenials.get(agent)?.()
+        this.capabilitySkillDenials.get(agent)?.()
         this.toolRestrictions.delete(agent)
         this.skillRestrictions.delete(agent)
-        this.imageSkillDenials.delete(agent)
+        this.capabilitySkillDenials.delete(agent)
       }, 'session-controller: capability choices')
     }
     const tools = agent.ctx.get('tools')
@@ -167,7 +167,7 @@ export class SessionCapabilities {
       if (skills === undefined) throw new Error('Session skill selection has no skill registry')
       this.replaceSkills(agent, skillSelection.skills, false)
     }
-    this.syncImageSkill(agent)
+    this.syncCapabilitySkills(agent)
   }
 
   /**
@@ -209,7 +209,7 @@ export class SessionCapabilities {
       const selected = catalog.filter(tool => (tool.required || (tool.name === 'web_fetch' || tool.name === 'web_search' ? fetchEnabled : requested.has(tool.name)))
         && (!DELEGATION.has(tool.name) || consent)).map(tool => tool.name)
       this.replaceTools(agent, selected, true, webToolOverrides)
-      this.syncImageSkill(agent)
+      this.syncCapabilitySkills(agent)
       await this.ctx.sessions.flush(agent.session)
       return selected
     })
@@ -254,13 +254,18 @@ export class SessionCapabilities {
     this.toolRestrictions.set(agent, dispose)
   }
 
-  /** Hide the bundled image skill whenever this Agent's image tool is disabled. */
-  private syncImageSkill(agent: Agent): void {
-    this.imageSkillDenials.get(agent)?.()
-    this.imageSkillDenials.delete(agent)
+  /** Keep each bundled tool skill available only while its capability is enabled. */
+  private syncCapabilitySkills(agent: Agent): void {
+    this.capabilitySkillDenials.get(agent)?.()
+    this.capabilitySkillDenials.delete(agent)
     const registry = this.skillRegistry(agent)
-    if (registry === undefined || this.listTools(agent).some(tool => tool.name === 'generate_image' && tool.enabled)) return
-    this.imageSkillDenials.set(agent, registry.restrict({ deny: [IMAGE_GENERATION_SKILL] }, agent.ctx))
+    if (registry === undefined) return
+    const enabled = new Set(this.listTools(agent).filter(tool => tool.enabled).map(tool => tool.name))
+    const deny = [
+      ...enabled.has('generate_image') ? [] : [IMAGE_GENERATION_SKILL],
+      ...enabled.has('web_research') ? [] : ['professional-search'],
+    ]
+    if (deny.length > 0) this.capabilitySkillDenials.set(agent, registry.restrict({ deny }, agent.ctx))
   }
 
   private skillRegistry(agent: Agent): Context['skills'] | undefined {
@@ -269,8 +274,8 @@ export class SessionCapabilities {
   private replaceSkills(agent: Agent, selected: string[], record: boolean): void {
     const registry = this.skillRegistry(agent)
     if (registry === undefined) throw new Error('Session has no skill registry')
-    // The image skill is not user-selectable; syncImageSkill gates it on the image tool.
-    const dispose = registry.restrict({ allow: [...selected, IMAGE_GENERATION_SKILL] }, agent.ctx)
+    // The image skill is not user-selectable; syncCapabilitySkills gates it on the image tool.
+    const dispose = registry.restrict({ allow: [...selected, IMAGE_GENERATION_SKILL, 'professional-search'] }, agent.ctx)
     try { if (record) agent.session.append('skill/selection', { skills: selected, source: 'user' }) }
     catch (error) { dispose(); throw error }
     this.skillRestrictions.get(agent)?.()

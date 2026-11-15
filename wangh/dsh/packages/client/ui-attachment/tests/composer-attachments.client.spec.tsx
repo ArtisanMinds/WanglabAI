@@ -91,6 +91,38 @@ function props(overrides: Partial<ComposerAttachmentsOwnerProps> = {}): Paramete
 }
 
 describe('ComposerAttachments', () => {
+  it('keeps embedded conversation drops inside the conversation while the workspace owns its own files', () => {
+    const onAddFiles = vi.fn()
+    const view = render(<><div data-conversation-content><ComposerAttachments {...props({ onAddFiles })} /></div>
+      <div data-testid="workspace"><div data-testid="folder">Folder</div></div></>)
+    const conversation = view.container.querySelector('[data-conversation-content]')!
+    const workspace = view.getByTestId('workspace')
+    const folder = view.getByTestId('folder')
+    const image = attachment('scoped').file
+    const dataTransfer = { types: ['Files'], files: [image], items: [], dropEffect: 'none' }
+
+    fireEvent.dragEnter(workspace, { dataTransfer })
+    expect(view.queryByRole('status')).toBeNull()
+    fireEvent.dragOver(folder, { dataTransfer })
+    expect(view.queryByRole('status')).toBeNull()
+    fireEvent.drop(folder, { dataTransfer })
+    expect(onAddFiles).not.toHaveBeenCalled()
+
+    fireEvent.dragEnter(conversation, { dataTransfer })
+    expect(view.getByRole('status').parentElement).toBe(conversation)
+    // Even a workspace handler stopping propagation must clear the composer hint.
+    const stop = (event: Event) => { event.preventDefault(); event.stopPropagation() }
+    workspace.addEventListener('dragover', stop)
+    fireEvent.dragOver(workspace, { dataTransfer })
+    expect(view.queryByRole('status')).toBeNull()
+    workspace.removeEventListener('dragover', stop)
+    fireEvent.dragOver(conversation, { dataTransfer })
+    expect(view.getByRole('status')).toBeTruthy()
+    fireEvent.drop(conversation, { dataTransfer })
+    expect(onAddFiles).toHaveBeenCalledOnce()
+    expect(onAddFiles).toHaveBeenCalledWith([image], new Set())
+  })
+
   it('opens the picked file through the existing host preview without restoring or removing it', () => {
     const parent = { postMessage: vi.fn() }
     vi.stubGlobal('parent', parent)

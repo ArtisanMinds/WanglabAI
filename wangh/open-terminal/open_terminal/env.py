@@ -1,5 +1,6 @@
 import os
 import re
+import sys
 
 from open_terminal import config
 
@@ -12,6 +13,8 @@ def sanitized_environ(extra: dict[str, str] | None = None) -> dict[str, str]:
         if not key.startswith("OPEN_TERMINAL_")
         and not re.search(r"KEY|PASSWORD|SECRET|TOKEN", key, re.IGNORECASE)
     }
+    if BROWSER_NO_SANDBOX:
+        env["OPEN_TERMINAL_BROWSER_NO_SANDBOX"] = "true"
     if extra:
         env.update(extra)
     return env
@@ -189,6 +192,18 @@ ENABLE_DESKTOP = os.environ.get(
     str(config.get("enable_desktop", True)),
 ).lower() not in ("false", "0", "no")
 
+DESKTOP_MODE = os.environ.get(
+    "OPEN_TERMINAL_DESKTOP_MODE",
+    config.get("desktop_mode", "virtual" if sys.platform == "linux" else "host"),
+).lower()
+if DESKTOP_MODE not in ("virtual", "host"):
+    raise ValueError("OPEN_TERMINAL_DESKTOP_MODE must be 'virtual' or 'host'")
+DESKTOP_ENVIRONMENT = os.environ.get(
+    "OPEN_TERMINAL_DESKTOP_ENVIRONMENT", config.get("desktop_environment", "auto")
+).lower()
+if DESKTOP_ENVIRONMENT not in ("auto", "gnome", "xfce"):
+    raise ValueError("OPEN_TERMINAL_DESKTOP_ENVIRONMENT must be 'auto', 'gnome', or 'xfce'")
+
 ENABLE_SYSTEM_PROMPT = os.environ.get(
     "OPEN_TERMINAL_ENABLE_SYSTEM_PROMPT",
     str(config.get("enable_system_prompt", True)),
@@ -231,6 +246,19 @@ FILE_BROWSER_ROOT = os.environ.get(
     "OPEN_TERMINAL_FILE_BROWSER_ROOT",
     config.get("file_browser_root", "home"),
 ).strip()
+
+# Where every session, shell, and command starts unless a request names a directory.
+# "~", "~/path", or a path relative to home; folders outside home are ignored.
+START_DIR = os.environ.get(
+    "OPEN_TERMINAL_START_DIR",
+    config.get("start_dir", ""),
+).strip()
+
+# Shell script run in START_DIR each time the server starts, before it accepts requests.
+SETUP_SCRIPT = os.environ.get(
+    "OPEN_TERMINAL_SETUP_SCRIPT",
+    config.get("setup_script", ""),
+)
 
 # How long (in seconds) to keep per-session cwd entries in memory.
 # Sliding window — refreshed on every access.

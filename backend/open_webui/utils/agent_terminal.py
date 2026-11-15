@@ -232,6 +232,7 @@ async def resolve_agent_runtime_route(
     policy_id: str,
     context_id: str = "default",
     force_refresh: bool = False,
+    provision: bool = True,
 ) -> Optional[tuple[str, str]]:
     """Return a direct per-user Agent URL and key when the backend supports it.
 
@@ -250,7 +251,7 @@ async def resolve_agent_runtime_route(
     cache_key = (base_url, workspace_key(user_id), str(policy_id), str(context_id))
     now = time.monotonic()
     cached = _route_cache.get(cache_key)
-    if not force_refresh and cached is not None and cached[0] > now:
+    if not force_refresh and cached is not None and (cached[0] > now or not provision):
         return cached[1], cached[2]
 
     # Route discovery used to open a new HTTP connection for every agent run.
@@ -262,7 +263,7 @@ async def resolve_agent_runtime_route(
     async with lock:
         now = time.monotonic()
         cached = _route_cache.get(cache_key)
-        if not force_refresh and cached is not None and cached[0] > now:
+        if not force_refresh and cached is not None and (cached[0] > now or not provision):
             return cached[1], cached[2]
 
         endpoint = f"{base_url}/api/v1/agent-runtime/route"
@@ -279,6 +280,7 @@ async def resolve_agent_runtime_route(
                     "user_id": workspace_key(user_id),
                     "policy_id": policy_id,
                     "context_id": context_id,
+                    **({"provision": False} if not provision else {}),
                 },
                 timeout=timeout,
             ) as response:
@@ -306,6 +308,13 @@ async def resolve_agent_runtime_route(
             route_key,
         )
         return route_url, route_key
+
+
+async def existing_agent_runtime_route(connection: dict, *, user_id: str, policy_id: str,
+                                       context_id: str = "default") -> Optional[tuple[str, str]]:
+    """Discover only an already tracked executor, without resetting its idle clock."""
+    return await resolve_agent_runtime_route(connection, user_id=user_id, policy_id=policy_id,
+        context_id=context_id, provision=False)
 
 
 def invalidate_agent_runtime_route(

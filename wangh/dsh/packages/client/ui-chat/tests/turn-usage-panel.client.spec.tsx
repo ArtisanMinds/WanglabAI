@@ -7,7 +7,7 @@ import type { StandardPropsOf } from '@deepseek-ai/dsh-client-ui-slots'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import { en as commonEn } from '@deepseek-ai/dsh-client-locale/src/locales/en.ts'
 import { zh as commonZh } from '@deepseek-ai/dsh-client-locale/src/locales/zh.ts'
-import { TurnUsagePanel } from '../src/client/chat/TurnUsagePanel.tsx'
+import { TurnTimePanel, TurnUsagePanel } from '../src/client/chat/TurnUsagePanel.tsx'
 import { TurnUsageMetric } from '../src/client/chat/TurnUsageMetric.tsx'
 import type { UseBilling } from '../src/client/contract/slots.ts'
 import type { TurnTokenUsage } from '../src/client/contract/chat-nodes.ts'
@@ -80,15 +80,15 @@ describe('TurnUsagePanel', () => {
     expect(dialog.getAttribute('aria-label')).toBe('Turn usage')
     // Portaled out of the trigger's row, with a heading row carrying the total.
     expect(dialog.parentElement).toBe(document.body)
-    expect(dialog.firstChild?.textContent).toBe('Turn usage15,800 toks')
+    expect(dialog.firstChild?.textContent).toBe('Turn usage15.8K toks')
     const details = dialog.querySelector('[data-turn-usage-details]') as HTMLElement
     expect(details).toBeTruthy()
     expect(details.textContent).toContain('Modeldeepseek-chat')
     expect(details.textContent).toContain('Cache hit49.4%')
-    expect(details.textContent).toContain('Uncached input5,060 toks')
-    expect(details.textContent).toContain('Cached input4,940 toks')
+    expect(details.textContent).toContain('Uncached input5.1K toks')
+    expect(details.textContent).toContain('Cached input4.9K toks')
     expect(details.textContent).not.toContain('Cache write')
-    expect(details.textContent).toContain('Output5,800 toks (42 toks reasoning)')
+    expect(details.textContent).toContain('Output5.8K toks (42 toks reasoning)')
     expect(details.textContent).not.toContain('Total')
   })
 
@@ -119,7 +119,7 @@ describe('TurnUsagePanel', () => {
     }
     const view = render(<TurnUsagePanel usage={usage} t={t} />)
     const trigger = view.getByRole('button')
-    // The pill carries the compact total; cache-hit rate and exact token
+    // The pill carries the compact total; cache-hit rate and token
     // counts stay in the dialog.
     expect(trigger.textContent).toBe('Usage 1.1K toks')
 
@@ -147,3 +147,28 @@ describe('TurnUsagePanel', () => {
     expect(view.queryByRole('dialog')).toBeNull()
   })
 })
+
+describe('TurnTimePanel tool counts', () => {
+  it('combines web search and fetch under their shared visible label', () => {
+    const translate = makeTranslate(zh, commonZh)
+    const view = render(<TurnTimePanel runMs={33_000} t={translate} toolUsage={{ calls: 5, failed: 0, unfinished: 0,
+      durationMs: 12_000, tools: [
+        { name: 'web_search', calls: 1 }, { name: 'run_command', calls: 1 }, { name: 'web_fetch', calls: 3 },
+      ] }} />)
+    fireEvent.click(view.getByRole('button'))
+    const details = view.getByRole('dialog').querySelector('[data-turn-time-details]')
+    expect(details?.textContent).toContain('联网搜索4')
+    expect(details?.textContent).toContain('运行命令1')
+    expect(details?.textContent).not.toContain('联网搜索1')
+    expect(details?.textContent).not.toContain('联网搜索3')
+  })
+})
+
+ it.each([[zh, commonZh, '读取图片', '用时 1分38秒'], [en, commonEn, 'Read image', 'Time 1m 38s']])('localizes image tools and the time trigger', (dictionary, common, label, duration) => {
+  const view = render(<TurnTimePanel runMs={98_000} t={makeTranslate(dictionary, common)} toolUsage={{ calls: 4, failed: 0, unfinished: 0,
+    durationMs: 13_000, tools: [{ name: 'read_image', calls: 4 }] }} />)
+  expect(view.getByRole('button').textContent).toBe(duration)
+  fireEvent.click(view.getByRole('button'))
+  expect(view.getByRole('dialog').textContent).toContain(label)
+  expect(view.getByRole('dialog').textContent).not.toContain('read_image')
+ })

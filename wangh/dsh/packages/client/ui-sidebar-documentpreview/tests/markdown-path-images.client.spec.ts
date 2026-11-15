@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { markdownImageUrl } from '../src/client/markdown/path-images.ts'
+import { fileUrlToLocalPath, markdownImageUrl } from '../src/client/markdown/path-images.ts'
 
 const BASE = 'https://example.test/tools/dsh/'
 
@@ -26,13 +26,39 @@ describe('Markdown preview image URLs', () => {
     expect(new URL(markdownImageUrl(BASE, documentPath, destination)!).searchParams.get('path')).toBe(path)
   })
 
+  it.each([
+    ['file:///tmp/a.png', '/tmp/a.png'],
+    ['file:///work/link%2F..%2Fa.png', '/work/link/../a.png'],
+    ['file://localhost/tmp/a%20b.png?size=2#detail', '/tmp/a b.png'],
+    ['file:///C:/work/a.png', 'C:\\work\\a.png'],
+    ['file://C:/work/a.png', 'C:\\work\\a.png'],
+  ])('converts %s to an authenticated local path', (destination, path) => {
+    expect(fileUrlToLocalPath(destination)).toBe(path)
+    const url = new URL(markdownImageUrl(BASE, undefined, destination)!)
+    expect(url.searchParams.get('path')).toBe(path)
+  })
+
+  it('parses UNC file URLs but leaves them unavailable to the workspace route', () => {
+    expect(fileUrlToLocalPath('file://server/share/a.png')).toBe('//server/share/a.png')
+    expect(markdownImageUrl(BASE, undefined, 'file://server/share/a.png')).toBeUndefined()
+  })
+
+  it.each(['file:///tmp/a%ZZ.png', 'file:///'])('does not expose malformed or empty file URLs %s', (destination) => {
+    expect(fileUrlToLocalPath(destination)).toBeUndefined()
+  })
+
+  it('passes image data URIs through without a file request', () => {
+    const value = 'data:image/png;base64,AAAA'
+    expect(markdownImageUrl(BASE, '/work/notes.md', value)).toBe(value)
+  })
+
   it('waits for document metadata only for relative images', () => {
     expect(markdownImageUrl(BASE, undefined, 'a.png')).toBeUndefined()
     expect(new URL(markdownImageUrl(BASE, undefined, '/tmp/a.png')!).searchParams.get('path')).toBe('/tmp/a.png')
   })
 
-  it.each(['', '#figure', '?size=2', '//cdn.test/a.png', '\\\\server\\a.png', 'file:///tmp/a.png',
-    'javascript:alert(1)', 'data:image/png;base64,AAAA', 'https://example.test/a.png', 'C:a.png', '%ZZ.png', 'a%00.png',
+  it.each(['', '#figure', '?size=2', '//cdn.test/a.png', '\\\\server\\a.png',
+    'javascript:alert(1)', 'data:text/html;base64,AAAA', 'https://example.test/a.png', 'C:a.png', '%ZZ.png', 'a%00.png',
   ])('does not rewrite unsupported destination %j', (destination) => {
     expect(markdownImageUrl(BASE, '/work/notes.md', destination)).toBeUndefined()
   })

@@ -17,7 +17,7 @@ import { IconEditOutlineRegular, IconCheckOutlineRegular, IconCloseOutlineRegula
 import cardCss from '../CodeCard.module.css'
 
 export interface CodeBlockProps {
-  editing?: { labels: { edit: string; save: string; cancel: string; saving: string; failed: string }; save: (code: string) => Promise<void> } | undefined
+  editing?: { initial?: boolean | undefined; onEnd?: (() => void) | undefined; labels: { edit: string; save: string; cancel: string; saving: string; failed: string }; save: (code: string) => Promise<void> } | undefined
   renderPreview?: { label: string; loading: string; source?: string; failed?: string; expand?: string; collapse?: string; labels: MarkdownLabels } | undefined
   /** The source text, rendered verbatim (trailing newline trimmed for display). */
   code: string
@@ -83,11 +83,11 @@ export function CodeBlock({
   const [savedCode, setSavedCode] = useState<{ source: string; value: string } | null>(null)
   const displayedCode = savedCode?.source === code ? savedCode.value : code
   const editorRef = useRef<HTMLTextAreaElement>(null)
-  const editRequest = useRef<{ source: string; save: (code: string) => Promise<void> } | null>(null)
+  const editRequest = useRef<{ source: string; save: (code: string) => Promise<void> } | null>(editing?.initial && !streaming ? { source: code, save: editing.save } : null)
   const savingRef = useRef(false)
   const [previewOverride, setPreviewOverride] = useState<boolean | null>(null)
   const [collapsed, setCollapsed] = useState(preferences?.collapse ?? false)
-  const [draft, setDraft] = useState<string | null>(null)
+  const [draft, setDraft] = useState<string | null>(editing?.initial && !streaming ? code : null)
   const [saving, setSaving] = useState(false)
   const [saveError, setSaveError] = useState<string | null>(null)
   const [previewFailed, setPreviewFailed] = useState(false)
@@ -194,6 +194,7 @@ export function CodeBlock({
   const cancelEdit = (): void => {
     if (savingRef.current) return
     setDraft(null); setSaveError(null); editRequest.current = null
+    editing?.onEnd?.()
   }
   const save = async (): Promise<void> => {
     const request = editRequest.current
@@ -204,6 +205,7 @@ export function CodeBlock({
       await request.save(draft)
       setSavedCode({ source: request.source, value: draft })
       setDraft(null); setPreviewFailed(false); editRequest.current = null
+      editing?.onEnd?.()
     } catch (error: unknown) {
       setSaveError(error instanceof Error ? error.message : editing?.labels.failed ?? '')
     } finally { savingRef.current = false; setSaving(false) }

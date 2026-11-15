@@ -2,7 +2,7 @@
 	import { createEventDispatcher, getContext, onDestroy } from 'svelte';
 	import { uploadWorkspaceFile, type WorkspaceScope } from '$lib/apis/projects';
 	import { formatFileSize } from '$lib/utils';
-	import { uploadDirectory, type UploadItem } from '$lib/utils/workspaceUploadItems';
+	import type { UploadItem } from '$lib/utils/workspaceUploadItems';
 	import FileTypeIcon from '$lib/components/common/FileTypeIcon.svelte';
 	import IconButton from '$lib/components/common/IconButton.svelte';
 	import Spinner from '$lib/components/common/Spinner.svelte';
@@ -16,6 +16,7 @@
 		scope: WorkspaceScope;
 		directory: string;
 		location: string;
+		relativePath: string;
 		status: 'queued' | 'uploading' | 'complete' | 'error' | 'cancelled';
 		progress: number;
 		error: string;
@@ -38,7 +39,8 @@
 				({ file, relativePath }): Upload => ({
 					file,
 					scope: { ...scope },
-					directory: uploadDirectory(directory, relativePath),
+					directory,
+					relativePath,
 					location,
 					status: 'queued',
 					progress: 0,
@@ -59,6 +61,7 @@
 		uploads = [...uploads];
 		try {
 			await uploadWorkspaceFile(localStorage.token, item.scope, item.directory, item.file, {
+				relativePath: item.relativePath,
 				signal: item.controller.signal,
 				onUploadProgress: ({ percent }) => {
 					item.progress = percent;
@@ -77,6 +80,7 @@
 				void next();
 				if (active === 0) {
 					dispatch('complete', completedTargets);
+					if (completedTargets.length) window.dispatchEvent(new CustomEvent('wangh:folders-changed'));
 					completedTargets = [];
 				}
 			}

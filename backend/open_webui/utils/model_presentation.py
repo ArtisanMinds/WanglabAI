@@ -4,7 +4,7 @@ import unicodedata
 from urllib.parse import quote
 
 from open_webui.utils.image_generation import image_model_family
-from open_webui.utils.provider_models import connection_api_type
+from open_webui.utils.provider_models import connection_api_type, infer_catalog_provider
 
 
 DEFAULT_MODEL_GROUP_ICON = "/static/favicon.png"
@@ -13,13 +13,16 @@ _PROVIDER_GROUP_NAMES = {
     "openai": ("OpenAI",),
     "anthropic": ("Anthropic", "Claude"),
     "deepseek": ("DeepSeek",),
+    "doubao": ("ByteDance", "Doubao", "豆包", "Volcengine"),
     "google": ("Google", "Gemini"),
     "xai": ("xAI", "Grok"),
     "moonshotai": ("Moonshot AI", "Kimi"),
-    "zai": ("Zhipu", "Z.AI", "GLM"),
+    "zai": ("Z.AI", "Zhipu", "Zhipu AI", "GLM"),
     "mistral": ("Mistral",),
     "minimax": ("MiniMax",),
 }
+
+_LEGACY_MODES_AS_GROUPS = {"video", "视频"}
 
 
 def provider_group_name(provider: str, groups=()) -> str | None:
@@ -28,8 +31,15 @@ def provider_group_name(provider: str, groups=()) -> str | None:
     if not names:
         return None
     aliases = {name.casefold() for name in names}
-    return next((group["name"] for group in groups
+    return next((normalize_model_group(group["name"]) for group in groups
                  if str(group.get("name", "")).casefold() in aliases), names[0])
+
+
+def provider_for_group_name(name: str) -> str | None:
+    """Return the provider for a built-in provider group label."""
+    value = normalize_model_group(name).casefold()
+    return next((provider for provider, labels in _PROVIDER_GROUP_NAMES.items()
+                 if value in {label.casefold() for label in labels}), None)
 
 
 def with_default_model_group(metadata: dict, *, model_id: str, provider: str, groups=(), reset=False, api_type=None) -> dict:
@@ -39,13 +49,43 @@ def with_default_model_group(metadata: dict, *, model_id: str, provider: str, gr
     tags = list(metadata.get("tags") or [])
     first = tags[0] if tags else None
     current = first.get("name") if isinstance(first, dict) else first
-    if api != "image" and not reset and str(current or "").strip().casefold() not in {"", "default"}:
+    is_image_model = (
+        api == "image"
+        or bool(image_model_family(model_id))
+        or (metadata.get("capabilities") or {}).get("is_image_model") is True
+    )
+    inferred_provider = infer_catalog_provider(model_id)
+    # An unambiguous model namespace is more reliable than an API protocol or
+    # an old catalog label inherited from a generic OpenAI-compatible gateway.
+    provider = inferred_provider or provider
+    current_provider = provider_for_group_name(str(current or ""))
+    stale_provider_group = (
+        not is_image_model
+        and current_provider is not None
+        and bool(provider)
+        and current_provider != provider
+    )
+    stale_mode_group = (
+        not is_image_model
+        and str(current or "").strip().casefold() in _LEGACY_MODES_AS_GROUPS
+        and provider_group_name(provider, groups) is not None
+    )
+    stale_image_group = (
+        not is_image_model
+        and str(current or "").strip().casefold() in {"image", "image generation"}
+        and provider_group_name(provider, groups) is not None
+    )
+    if (
+        not is_image_model
+        and not reset
+        and not stale_provider_group
+        and not stale_mode_group
+        and not stale_image_group
+        and str(current or "").strip().casefold() not in {"", "default"}
+    ):
         return metadata
     group = (
-        "Image" if api == "image" or (not api and (
-            image_model_family(model_id)
-            or (metadata.get("capabilities") or {}).get("is_image_model") is True
-        ))
+        "Image" if is_image_model
         else provider_group_name(provider, groups)
     )
     if group is None and reset:
@@ -59,7 +99,12 @@ def with_default_model_group(metadata: dict, *, model_id: str, provider: str, gr
 
 
 def normalize_model_group(value: str) -> str:
-    return " ".join(unicodedata.normalize("NFKC", value).split()) or "Default"
+    normalized = " ".join(unicodedata.normalize("NFKC", value).split()) or "Default"
+    if normalized.casefold() in {"doubao", "豆包", "volcengine", "bytedance"}:
+        return "ByteDance"
+    if normalized.casefold() in {"zhipu", "z.ai", "zai", "glm", "zhipu ai"}:
+        return "Z.AI"
+    return normalized
 
 
 def model_display_tags(model: dict) -> list[str]:

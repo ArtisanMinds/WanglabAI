@@ -710,3 +710,22 @@ describe('childPath', () => {
     expect(childPath('C:\\work\\', 'src')).toBe('C:\\work/src')
   })
 })
+
+it('keeps a completed reveal collapsed after toggling its directory and remounting the body', async () => {
+  const h = mount()
+  const src = `${ROOT}/src`
+  const address = sessionFileAddress(SESSION, 'src/a.ts')
+  const body = { scrollTop: 0, contains: () => false, ownerDocument: {} as Document } as Partial<HTMLElement> as HTMLElement
+  h.attach()
+  h.face.hold(PANE, ROOT)
+  await h.watches.ready(ROOT)
+  await h.settle({ ok: true, value: LEVEL })
+  h.face.bodyDrawn(PANE, address, body)
+  await h.watches.ready(src)
+  await h.settle({ ok: true, value: { entries: [{ name: 'a.ts', type: 'file' }], truncated: false } })
+  h.face.toggle(PANE, ROOT, src, h.snapshot()!.expanded)
+  h.face.bodyDrawn(PANE, address, null)
+  h.face.bodyDrawn(PANE, address, body)
+  expect(h.snapshot()!.expanded).toEqual([ROOT])
+  expect(h.watches.opened.filter(stream => stream.path === src)).toHaveLength(1)
+})

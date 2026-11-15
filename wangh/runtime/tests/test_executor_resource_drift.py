@@ -166,7 +166,7 @@ class Executor:
     async def show(self):
         return copy.deepcopy(self.info)
 
-    async def top(self):
+    async def top(self, *, ps_args: str | None = None):
         # Only executor service processes: idle for the reaper.
         return {"Titles": ["PID", "CMD"], "Processes": [["1", "/usr/bin/tini -- /app/executor-entrypoint.sh"]]}
 
@@ -262,3 +262,30 @@ def test_unknown_network_profile_is_a_provisioning_error(configured, monkeypatch
     monkeypatch.setattr(backend.settings, "network_profiles", {}, raising=False)
     with pytest.raises(backend.ProvisioningError, match="Unknown network profile"):
         _config({**NEW_SPEC, "network_profile": "lab-intranet"})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("image", ["wanglabai-executor:latest", "wanglabai-executor"])
+async def test_executor_moving_tag_never_pulls(drifted_executor, monkeypatch, image):
+    service, _, store = drifted_executor
+    store.clear()
+    pull = AsyncMock()
+    monkeypatch.setattr(backend, "ensure_docker_image", pull)
+    monkeypatch.setattr(backend.settings, "image_pull_policy", "Always")
+    info = await service.provision("first-user", policy_id=POLICY, spec={**NEW_SPEC, "image": image})
+    assert info["instance_id"]
+    service._docker.images.inspect.assert_awaited_with(image)
+    pull.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_missing_local_executor_fails_without_pull(drifted_executor, monkeypatch):
+    service, _, store = drifted_executor
+    store.clear()
+    pull = AsyncMock()
+    monkeypatch.setattr(backend, "ensure_docker_image", pull)
+    service._docker.images.inspect.side_effect = backend.aiodocker.exceptions.DockerError(404, {"message": "missing"})
+    with pytest.raises(backend.ProvisioningError, match="local Agent image"):
+        await service.provision("first-user", policy_id=POLICY, spec={**NEW_SPEC, "image": "wanglabai-executor:latest"})
+    pull.assert_not_awaited()
+    assert not store

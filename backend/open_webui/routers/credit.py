@@ -68,6 +68,7 @@ async def delete_credit_logs(
 @router.get('/all_logs')
 def get_all_logs(
 	query: Optional[str] = None,
+	user_id: Optional[str] = None,
 	page: Optional[int] = None,
 	limit: Optional[int] = None,
 	start_time: Optional[int] = None,
@@ -93,6 +94,7 @@ def get_all_logs(
 			end_time=effective_end,
 			user_ids=user_ids,
 			text_query=text_query,
+			exact_user_id=user_id,
 			offset=offset,
 			limit=limit,
 		)
@@ -101,12 +103,13 @@ def get_all_logs(
 			end_time=effective_end,
 			user_ids=user_ids,
 			text_query=text_query,
+			exact_user_id=user_id,
 		)
 	else:
 		results = CreditLogs.get_credit_log_by_page(
-			user_ids=user_ids, text_query=text_query, offset=offset, limit=limit
+			user_ids=user_ids, text_query=text_query, exact_user_id=user_id, offset=offset, limit=limit
 		)
-		total = CreditLogs.count_credit_log(user_ids=user_ids, text_query=text_query)
+		total = CreditLogs.count_credit_log(user_ids=user_ids, text_query=text_query, exact_user_id=user_id)
 
 	user_map = _get_user_lookup_map(
 		[result.user_id for result in results if getattr(result, 'user_id', None)]
@@ -149,15 +152,8 @@ def get_statistics(
 		users_result = Users.get_users(filter=user_filter)
 		user_ids = [user.id for user in users_result.get('users', [])]
 
-	if user_filter and not user_ids:
-		return {
-			'total_tokens': 0,
-			'total_credit': 0,
-			'model_cost_pie': [],
-			'model_token_pie': [],
-			'user_cost_pie': [],
-			'user_token_pie': []
-		}
+	if form_data.end_time <= form_data.start_time:
+		raise HTTPException(status_code=422, detail="Invalid time range")
 
 	aggregated = CreditLogs.get_statistics_by_time(
 		form_data.start_time, form_data.end_time, user_ids
@@ -171,6 +167,11 @@ def get_statistics(
 	)
 
 	return {
+		'usage': aggregated['usage'],
+		'users': [
+			{**row, **user_map.get(row['user_id'], {})}
+			for row in aggregated.get('user_rows', [])
+		],
 		'total_tokens': aggregated.get('total_tokens', 0),
 		'total_credit': aggregated.get('total_credit', 0),
 		'model_cost_pie': aggregated.get('model_cost_pie', []),

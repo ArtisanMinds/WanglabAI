@@ -99,7 +99,7 @@ kind: "package-reference"
 
 ### Activation 所有权
 
-工具调用 `ctx.subagents.startActivation()`，并选择向父任务交付。运行时拥有启动取消、执行、结果汇报与清理。启动失败产生出错的工具结果；发布后的失败通过完成通知到达，运行时保留诊断和部分输出。
+工具调用 `ctx.subagents.startActivation()`，并选择向父任务交付。运行时拥有启动取消、执行、结果汇报与清理。启动失败产生出错的工具结果。缺少调用方、必需服务或有效父级路由时，使用 `ToolContextUnavailableError`（`TOOL_CONTEXT_UNAVAILABLE`）；选择字段为空或未成对提供时，使用 `ToolArgsError`（`INVALID_ARGS`）。`SubagentError` 区分模型或 preset 选择被禁用（`MODEL_SELECTION_DISABLED`、`PRESET_SELECTION_DISABLED`）、preset 不在允许列表中（`PRESET_NOT_ALLOWED`）、模型路由被拒绝或授权路由集合为空（`MODEL_ROUTE_NOT_ALLOWED`）、发现查询的 LLM 提供方未注册（`LLM_PROVIDER_NOT_FOUND`），以及预检期间提供方被替换（`PROVIDER_CHANGED`）。调用方归属校验失败保留 `UNAUTHORIZED`；缺少子代理提供方保留 `NO_PROVIDER`。发布后的失败通过完成通知到达，运行时保留诊断和部分输出。
 
 ### 结果确认
 

@@ -3,6 +3,7 @@
 import argparse
 import fcntl
 import json
+import shutil
 import subprocess
 import time
 from pathlib import Path
@@ -109,6 +110,9 @@ def verify_deployment(release):
         "print(json.dumps(json.load(urllib.request.urlopen(request,timeout=5))))"
     )
     version = command_json(['docker', 'exec', 'wanglabai-webui', 'python3', '-c', program])
+    # Browser refresh fields describe static assets; deployment identity lives
+    # under release, including when a patch reuses those same assets.
+    version = version.get('release', version)
     assert version['version'] == release['version']
     assert version['build_hash'] == version['deployment_id'] == release['build_hash']
     return version
@@ -166,7 +170,8 @@ def main():
                     pass
                 observations = 0
             time.sleep(30)
-        compose = ['docker', 'compose', '--env-file', str(args.env_file.resolve()), '-f', str(directory / 'compose.release.json')]
+        compose_path = Path(__file__).with_name('compose.json').resolve()
+        compose = ['docker', 'compose', '--env-file', str(args.env_file.resolve()), '-f', str(compose_path)]
         services = ['dsh-worker-1', 'dsh-worker-2', 'dsh-worker-3', 'dsh-worker-4', 'webui']
         write_json(directory / 'idle-update-status.json', {'state': 'deploying', 'started_at': int(time.time())})
         with (directory / 'deploy.log').open('w') as output:
@@ -180,10 +185,9 @@ def main():
             except Exception as error:
                 rollback = 'not_requested'
                 if migration:
-                    previous_compose = ['docker', 'compose', '--env-file', str(args.env_file.resolve()),
-                                        '-f', str(directory / 'compose.previous.json')]
                     try:
-                        subprocess.run(previous_compose + ['up', '-d', '--no-deps', '--wait', '--wait-timeout', '180'] + services,
+                        shutil.copyfile(directory / 'compose.previous.json', compose_path)
+                        subprocess.run(compose + ['up', '-d', '--no-deps', '--wait', '--wait-timeout', '180'] + services,
                                        stdout=output, stderr=subprocess.STDOUT, check=True, timeout=240)
                         rollback = 'healthy'
                     except Exception as rollback_error:

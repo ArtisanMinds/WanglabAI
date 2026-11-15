@@ -14,6 +14,35 @@
   line-height: 1.5;
 }
 
+.root[data-files-drop-active] {
+  outline: 1px dashed var(--dsw-alias-brand-primary);
+  outline-offset: -2px;
+}
+
+.item[data-files-drop-target] > .row {
+  background: var(--dsw-alias-interactive-bg-hover);
+  outline: 1px solid var(--dsw-alias-brand-primary);
+  outline-offset: -1px;
+  border-radius: var(--dsw-radius-sm);
+}
+
+.dropHint {
+  position: absolute;
+  right: 16px;
+  bottom: 8px;
+  left: 16px;
+  z-index: 2;
+  padding: 8px 12px;
+  border: 0.5px solid var(--dsw-alias-border-l3);
+  border-radius: var(--dsw-radius-xl);
+  background: var(--dsw-alias-interactive-bg-hover);
+  backdrop-filter: blur(10px);
+  color: var(--dsw-alias-label-primary);
+  text-align: center;
+  overflow-wrap: anywhere;
+  pointer-events: none;
+}
+
 /* One 38px row flush under the pane's strip: the root's path, then reload at
    its end. With the strip's 38px above, its rule lies where the conversation
    header's does (ui-conversation ConversationRoot `.header`, 76px with the
@@ -33,6 +62,7 @@
 
 /* The margin plus the header's gap keeps the path 16px clear of reload. */
 .path {
+  order: -2;
   min-width: 0;
   margin-right: 12px;
 }

@@ -1,8 +1,11 @@
+import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
+from urllib.parse import urlencode
 
 import pytest
 from fastapi import HTTPException
+from starlette.requests import Request
 
 from open_webui.routers import agent_files, dsh_web
 
@@ -72,6 +75,99 @@ async def test_move_out_allocates_private_execution_without_copying_shared_folde
 def shared_scope(root=FOLDER):
     # The chat ran in its private NATIVE root before joining the folder.
     return agent_files.WorkspaceScope("owner", None, None, root, "folder", history_roots=(NATIVE,))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("folder", [False, True])
+@pytest.mark.parametrize("parent", ["", "/.folder-files/docs"])
+async def test_folder_upload_resolves_selected_directory_before_adding_new_subdirectories(monkeypatch, folder, parent):
+    owner = SimpleNamespace(id="owner")
+    original = context("folder" if folder else None)
+    selected = shared_scope() if folder else None
+    if not folder and parent:
+        parent = "/docs"
+    query = {"directory": NATIVE + parent, "relative_path": "papers/nested/synthetic.pdf"}
+    request = Request({"type": "http", "method": "POST", "path": "/workspace/upload",
+        "headers": [], "query_string": urlencode(query).encode()})
+    monkeypatch.setattr(dsh_web, "_current_draft_workspace_context", AsyncMock(return_value=original))
+    monkeypatch.setattr(dsh_web, "_current_folder_file_scope", AsyncMock(return_value=selected))
+    expected_root = FOLDER if folder else NATIVE
+    expected_directory = "docs/papers/nested" if parent else "papers/nested"
+    upload = AsyncMock(return_value={"path": expected_directory + "/synthetic.pdf", "size": 12})
+    monkeypatch.setattr(dsh_web, "upload_to_workspace", upload)
+
+    result = await dsh_web._upload_dsh_workspace_file(request, owner, original)
+
+    assert upload.await_args.args[2] == expected_directory
+    assert upload.await_args.args[3].root == expected_root
+    assert result["path"] == (".folder-files/" if folder else "") + expected_directory + "/synthetic.pdf"
+    if folder:
+        assert result["absolute_path"] == FOLDER + "/" + expected_directory + "/synthetic.pdf"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("relative", ["../elsewhere/file.pdf", "/outside/file.pdf", "p/../../file.pdf", "p//file.pdf", ".wangh/private/file.pdf"])
+async def test_folder_upload_rejects_invalid_relative_paths_before_streaming(monkeypatch, relative):
+    original = context("folder")
+    monkeypatch.setattr(dsh_web, "_current_draft_workspace_context", AsyncMock(return_value=original))
+    monkeypatch.setattr(dsh_web, "_current_folder_file_scope", AsyncMock(return_value=shared_scope()))
+    upload = AsyncMock()
+    monkeypatch.setattr(dsh_web, "upload_to_workspace", upload)
+    request = Request({"type": "http", "method": "POST", "path": "/workspace/upload", "headers": [],
+        "query_string": urlencode({"directory": NATIVE, "relative_path": relative}).encode()})
+    with pytest.raises(HTTPException) as failure:
+        await dsh_web._upload_dsh_workspace_file(request, SimpleNamespace(id="owner"), original)
+    assert failure.value.status_code == 400
+    upload.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_moved_branch_lists_selected_folder_and_preserves_history_links(monkeypatch):
+    private = "/home/user/workspace/.wangh/chats/branch"
+    original = context("folder", {"workspace_private_root": private,
+        "workspace_folder_selected": True, "workspace_folder_id": "folder"})
+    scope = agent_files.WorkspaceScope("owner", None, None, FOLDER, "folder",
+        history_roots=(NATIVE, private),
+        moves=((private + "/notes.md", FOLDER + "/notes (2).md", FOLDER),))
+    owner = SimpleNamespace(id="owner")
+    listing = AsyncMock(return_value={"entries": [
+        {"name": "notes (2).md", "path": "notes (2).md", "type": "file", "size": 12},
+        {"name": "docs", "path": "docs", "type": "directory"},
+    ]})
+    monkeypatch.setattr(dsh_web, "_current_folder_file_scope", AsyncMock(return_value=scope))
+    monkeypatch.setattr(dsh_web, "_prepare_execution_workspace", AsyncMock(return_value=FOLDER))
+    monkeypatch.setattr(dsh_web, "list_workspace_directory", listing)
+    monkeypatch.setattr(agent_files, "resolve_imported_workspace_path",
+        AsyncMock(side_effect=AssertionError("current folder needs no legacy import lookup")))
+    monkeypatch.setattr(dsh_web, "_proxy_executor_host_rpc",
+        AsyncMock(side_effect=AssertionError("must not list the vacated branch directory")))
+    request = SimpleNamespace()
+    response = await dsh_web._proxy_workspace_resource(request, owner, original, {
+        "rpcId": "files", "method": "workspaceFiles.list", "payload": {"path": NATIVE},
+    })
+    result = json.loads(response.body)["result"]
+    assert result["ok"] is True
+    assert [entry["name"] for entry in result["value"]["entries"]] == ["notes (2).md", "docs"]
+    listing.assert_awaited_once_with(request, owner, ".", scope)
+    directory = dsh_web._folder_resource_path(original, owner, scope,
+        NATIVE + "/" + result["value"]["entries"][1]["path"], list_root=True)
+    assert directory.path == FOLDER + "/docs"
+    history = dsh_web._folder_resource_path(original, owner, scope, NATIVE + "/notes.md")
+    assert history.path == FOLDER + "/notes (2).md"
+    frame = {"payload": {"args": {"path": NATIVE}}}
+    watched = await dsh_web._scope_workspace_watch_frame(owner, original, frame)
+    assert watched["payload"]["args"]["path"] == NATIVE + "/.folder-files"
+
+
+def test_private_import_receipts_are_not_exposed_as_browsable_directories():
+    original = context()
+    entries, _ = dsh_web._workspace_directory_entries(original, NATIVE, [
+        {"name": ".wangh", "type": "directory"},
+        {"name": ".wangh-runtime", "type": "directory"},
+        {"name": "docs", "type": "directory"},
+        {"name": ".gitignore", "type": "file"},
+    ])
+    assert [entry["name"] for entry in entries] == ["docs", ".gitignore"]
 
 
 @pytest.mark.asyncio

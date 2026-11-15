@@ -53,10 +53,11 @@
 	const modelProviders = {
 		openai: 'OpenAI',
 		anthropic: 'Anthropic',
-		deepseek: 'DeepSeek',
 		google: 'Google',
 		xai: 'xAI',
+		deepseek: 'DeepSeek',
 		moonshotai: 'Moonshot AI',
+		doubao: 'ByteDance',
 		zai: 'Z.AI'
 	};
 
@@ -238,7 +239,7 @@
 						<div class="model-row model-columns text-xs text-gray-500 dark:text-gray-400" aria-hidden="true">
 							<span>{$i18n.t('Upstream model ID')}</span>
 							<span>{$i18n.t('Display name (optional)')}</span>
-							{#if !direct}<span>{$i18n.t('Model provider')}</span>{/if}
+							{#if !direct}<span>{$i18n.t('Manufacturer tag')}</span>{/if}
 						</div>
 						{#each modelRows as model, index}
 							<div
@@ -268,11 +269,11 @@
 									</label>
 									{#if !direct}
 										<label class="model-provider min-w-0">
-											<span class="model-mobile-label">{$i18n.t('Model provider')}</span>
+											<span class="model-mobile-label">{$i18n.t('Manufacturer tag')}</span>
 											<select
 												class={`${inputClass} dark:bg-gray-900`}
 												bind:value={model.catalogProvider}
-												aria-label={`${$i18n.t('Model provider')} ${index + 1}`}
+												aria-label={`${$i18n.t('Manufacturer tag')} ${index + 1}`}
 											>
 												<option value="">{$i18n.t('Custom')}</option>
 												{#each Object.entries(modelProviders) as [provider, label]}

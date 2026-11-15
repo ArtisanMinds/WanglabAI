@@ -17,12 +17,13 @@ export interface DropOverlayLabels {
  * @param props.labels - resolved title and limits strings.
  * @returns the overlay layer.
  */
-export function DropOverlay({ disabled, labels }: {
+export function DropOverlay({ disabled, labels, contained = false }: {
   disabled: boolean
   labels: DropOverlayLabels
+  contained?: boolean
 }) {
   return (
-    <div className={css.mask} role="status">
+    <div className={contained ? `${css.mask} ${css.contained}` : css.mask} role="status">
       <div className={css.wrap}>
         <div className={css.illustration} aria-hidden="true">
           {disabled ? <UploadDisabledIllustration /> : <UploadIllustration />}

@@ -33,6 +33,8 @@ Before dispatch, a named model call appears as one non-expandable row with its t
 
 File and URL toolview Slots obtain `useContextMenu` directly and supply bound `fileContextMenuProps` or `urlContextMenuProps` to `ToolRow`. File registrations inject a gesture-time path resolver for the originating Session’s working directory, falling back to its workspace root. `ToolCallTree` supplies an explicit file adapter to its plain `GenericToolCard` fallback, including nested calls. No Markdown provider is required. Mouse and keyboard gestures retain the captured path, line, URL, and Session without expanding the row or opening the file.
 
+Classified fetch transport failures show a localized summary in the existing collapsed row; expanding it retains the recorded diagnostic. Search and fetch keep the shared Search title and icon.
+
 ### Registering a business tool view
 
 An owning business package registers its wire Tool name into `tool.call.toolview`:

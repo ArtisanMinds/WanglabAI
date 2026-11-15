@@ -1,5 +1,5 @@
 import { checkpoint } from './checkpoint-fixture.ts'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, onTestFinished } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import { toolPairingBalancedAfter, toolPairingBalancedBefore } from '@deepseek-ai/dsh-compaction'
 import { createUserMessage, createSystemMessage, CONTEXT_WINDOW_EXCEEDED_CODE, LlmError, resolveRetryPolicy , createMessage } from '@deepseek-ai/dsh-llm'
@@ -138,7 +138,10 @@ class OverflowRecoveryAdapter extends LlmAdapter {
   }
 }
 
-async function harness(toolSteps: number, contextWindow = 400): Promise<{ ctx: Context; compact: ReproCompactionEngine; adapter: StepwiseToolAdapter }> {
+async function harness(
+  toolSteps: number,
+  contextWindow = 400,
+): Promise<{ ctx: Context; compact: ReproCompactionEngine; adapter: StepwiseToolAdapter }> {
   const ctx = new Context()
   await mountAgentLoopTestDependencies(ctx)
   await ctx.plugin(AgentLoop, { agents: [] })
@@ -325,6 +328,124 @@ describe('CBR-001: a real-loop checkpoint is a valid boundary on both sides', ()
     } finally {
       await ctx.fiber.dispose()
     }
+  })
+})
+
+const SMALL_WINDOW = 4_000
+
+/** `small` deliberately counts CJK text above the heuristic estimate and rejects oversized requests. */
+class TwoWindowAdapter extends LlmAdapter {
+  readonly requests: Array<{ kind: 'chat' | 'summary'; model: string; overflow: boolean }> = []
+
+  override resolveModel(provider: string, model: string): Promise<LlmResolvedModelInfo> {
+    return Promise.resolve({ provider, id: model, name: model,
+      context: { contextWindow: model === 'small' ? SMALL_WINDOW : 1_000_000 } })
+  }
+
+  override async * stream(options: GenerateOptions): AsyncIterable<StreamChunk> {
+    const characters = options.messages.reduce((total, message) => total + message.content
+      .reduce((sum, block) => sum + (block.type === 'text' ? block.text.length : 0), 0), 0)
+    const kind = options.purpose === 'compaction' ? 'summary' : 'chat'
+    const overflow = options.model === 'small' && characters > SMALL_WINDOW
+    this.requests.push({ kind, model: options.model, overflow })
+    if (overflow) {
+      yield { type: 'finish', reason: { kind: 'error', failure: {
+        message: `prompt is too long: ${characters} tokens > ${SMALL_WINDOW} maximum`,
+        code: CONTEXT_WINDOW_EXCEEDED_CODE,
+      } } }
+      return
+    }
+    yield { type: 'block-start', index: 0, blockType: 'text' }
+    yield { type: 'block-end', index: 0, block: { type: 'text',
+      text: kind === 'summary' ? checkpoint.replace('Continue the requested task.', 'SWITCH CHECKPOINT') : 'answer' } }
+    yield { type: 'finish', reason: { kind: 'stop' } }
+  }
+}
+
+describe('summary routing after a smaller model rejects the history', () => {
+  /** CJK history fits the heuristic switch budget but exceeds the smaller provider's actual limit. */
+  async function switchedHistory(maxOverflowRetries: number, historyTurns = 4): Promise<{
+    adapter: TwoWindowAdapter
+    compact: BasicCompactionEngine
+    agent: Agent
+    prompt: (text: string) => Promise<void>
+  }> {
+    const ctx = new Context()
+    onTestFinished(() => ctx.fiber.dispose())
+    await mountAgentLoopTestDependencies(ctx)
+    await ctx.plugin(AgentLoop, { agents: [] })
+    await ctx.plugin(TokenMeter)
+    const adapter = new TwoWindowAdapter()
+    ctx.llm.registerAdapter(['big', 'small', 'other'], adapter)
+    await ctx.plugin(BasicCompactionEngine, {
+      headroomTokens: 0, maxTokens: 1024, retainTokens: 0, maxOverflowRetries, pressureConfirmations: 1,
+    })
+    const compact = ctx.compaction as BasicCompactionEngine
+    const agent = await ctx.agentLoop.create(SessionId(`switch-${maxOverflowRetries}`), { provider: 'big', model: 'big' })
+    const prompt = async (text: string): Promise<void> => {
+      agent.followup(createUserMessage({ content: [{ type: 'text', text }], source: { kind: 'user' } }))
+      await agent.whenIdle()
+    }
+    for (let turn = 0; turn < historyTurns; turn += 1) await prompt('上下文'.repeat(667))
+    adapter.requests.length = 0
+    agent.model.select({ provider: 'small', model: 'small' })
+    return { adapter, compact, agent, prompt }
+  }
+
+  it('summarizes on the answering model when estimated destination pressure already requires compaction', async () => {
+    const { adapter, agent, prompt } = await switchedHistory(1, 8)
+
+    await prompt('继续')
+
+    expect(adapter.requests).toEqual([
+      { kind: 'summary', model: 'big', overflow: false },
+      { kind: 'chat', model: 'small', overflow: false },
+    ])
+    expect(agent.session.requestHeader()?.config.model).toBe('small')
+    expect(agent.session.snapshotEvents().at(-1)).toMatchObject({
+      type: 'turn/end', data: { reason: { kind: 'completed' } },
+    })
+  })
+
+  it('summarizes on the last answering model and retries the smaller selected model', async () => {
+    const { adapter, agent, prompt } = await switchedHistory(1)
+
+    await prompt('继续')
+
+    expect(adapter.requests).toEqual([
+      { kind: 'chat', model: 'small', overflow: true },
+      { kind: 'summary', model: 'big', overflow: false },
+      { kind: 'chat', model: 'small', overflow: false },
+    ])
+    const events = agent.session.snapshotEvents()
+    expect(events.findLast(event => event.type === 'compaction/summary')?.data)
+      .toMatchObject({ provider: 'big', model: 'big', llmStreamCall: true })
+    expect(events.at(-1)).toMatchObject({ type: 'turn/end', data: { reason: { kind: 'completed' } } })
+    expect(agent.session.requestHeader()?.config.model).toBe('small')
+    expect(agent.model.current()).toMatchObject({ provider: 'small', model: 'small' })
+    expect(events.some(event => event.type === 'assistant/attempt')).toBe(true)
+  })
+
+  it('routes manual compaction to the last answer while preserving the failed header and a pending selection', async () => {
+    const { adapter, compact, agent, prompt } = await switchedHistory(0)
+    await prompt('继续')
+    expect(adapter.requests).toEqual([{ kind: 'chat', model: 'small', overflow: true }])
+    expect(agent.session.snapshotEvents().at(-1)).toMatchObject({
+      type: 'turn/end', data: { reason: { kind: 'error', error: { code: CONTEXT_WINDOW_EXCEEDED_CODE } } },
+    })
+    const header = agent.session.requestHeader()
+    expect(header?.config.model).toBe('small')
+
+    adapter.requests.length = 0
+    agent.model.select({ provider: 'other', model: 'other' })
+    const result = await compact.compactNow(agent, new AbortController().signal)
+
+    expect(adapter.requests).toEqual([{ kind: 'summary', model: 'big', overflow: false }])
+    expect(result?.summary).toEqual([{ type: 'text', text: checkpoint.replace('Continue the requested task.', 'SWITCH CHECKPOINT') }])
+    expect(agent.model.current()).toMatchObject({ provider: 'other', model: 'other' })
+    expect(agent.session.requestHeader()).toEqual(header)
+    await prompt('resume after manual compaction')
+    expect(adapter.requests.at(-1)).toEqual({ kind: 'chat', model: 'other', overflow: false })
   })
 })
 

@@ -8,8 +8,13 @@ type DisplayModel = {
 	info?: { meta?: { tags?: { name: string }[]; capabilities?: { is_image_model?: boolean } } };
 };
 
-export const normalizeModelGroup = (value: string) =>
-	value.normalize('NFKC').replace(/\s+/gu, ' ').trim() || 'Default';
+export const normalizeModelGroup = (value: string) => {
+	const normalized = value.normalize('NFKC').replace(/\s+/gu, ' ').trim() || 'Default';
+	if (['doubao', '豆包', 'volcengine', 'bytedance'].includes(normalized.toLowerCase())) return 'ByteDance';
+	return ['zhipu', 'z.ai', 'zai', 'glm', 'zhipu ai'].includes(normalized.toLowerCase())
+		? 'Z.AI'
+		: normalized;
+};
 
 export const modelGroupKey = (name: string) => normalizeModelGroup(name).toLocaleLowerCase();
 

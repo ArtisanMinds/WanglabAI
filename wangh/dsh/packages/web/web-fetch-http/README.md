@@ -67,7 +67,11 @@ A malformed comma- or whitespace-joined charset declaration containing a UTF-8 l
 
 ### Failures and recovery
 
-Failures throw `WebError` with a machine-routable code: `WEB_INVALID_URL`, `WEB_BLOCKED_URL`, `WEB_FETCH_TOO_LARGE`, `WEB_FETCH_TIMEOUT`, `WEB_REDIRECT_BLOCKED`, `WEB_UNSUPPORTED_CONTENT_TYPE`, `WEB_ABORTED`, or `WEB_PROVIDER_ERROR`. `WEB_UNSUPPORTED_CONTENT_TYPE` covers unsupported media types, unsupported charset declarations, and invalid UTF-8 during malformed-declaration recovery. Direct callers can route on the code; the model-facing `web_fetch` tool surfaces the failure text to the model under its own error wrapper.
+Failures throw `WebError` with a machine-routable code: `WEB_INVALID_URL`, `WEB_BLOCKED_URL`, `WEB_FETCH_TOO_LARGE`, `WEB_FETCH_TIMEOUT`, `WEB_REDIRECT_BLOCKED`, `WEB_UNSUPPORTED_CONTENT_TYPE`, `WEB_ABORTED`, a transport error code, or `WEB_PROVIDER_ERROR`. `WEB_UNSUPPORTED_CONTENT_TYPE` covers unsupported media types, unsupported charset declarations, and invalid UTF-8 during malformed-declaration recovery.
+
+Network failures before or during the response use `WEB_FETCH_DNS_FAILED`, `WEB_FETCH_CONNECTION_REFUSED`, `WEB_FETCH_CONNECTION_TIMEOUT`, `WEB_FETCH_CERTIFICATE_INVALID`, `WEB_FETCH_CONNECTION_INTERRUPTED`, or `WEB_FETCH_NETWORK_UNREACHABLE`; missing, unknown or mixed system codes use `WEB_FETCH_NETWORK_ERROR`. Messages include a controlled summary, known system codes and a safe next action; raw transport messages, arbitrary code strings, URLs, credentials and local paths are omitted. For example: `web fetch failed: could not resolve the host name (ENOTFOUND). Check the URL and DNS or proxy settings, or use another source.`
+
+Cause inspection stops after four hops and four aggregate attempts; deeper nested aggregates are not expanded, and uninspected attempts are counted and keep classification generic. Aggregate detail, including the omission count, is capped at 500 characters. The original rejection remains the internal `cause`; tool results expose only the safe message and error identity. Direct callers can route on the code; the model-facing `web_fetch` tool surfaces the failure text through its existing error wrapper and presenter.
 
 -----
 
@@ -92,6 +96,7 @@ The package is built on one separation and one layered timeout:
 |---|---|
 | [`src/index.ts`](src/index.ts) | Plugin entry: config schema, limit validation, provider registration |
 | [`src/provider.ts`](src/provider.ts) | The `HttpFetchProvider`: transport, redirect following, capped reads, charset decoding |
+| [`src/transport-failure.ts`](src/transport-failure.ts) | Bounded cause classification, safe system-code summaries and recovery advice |
 | [`src/network.ts`](src/network.ts) | Public-address validation, DNS64 discovery, DNS answer pinning, and proxy-aware transport |
 | [`src/policy.ts`](src/policy.ts) | URL validation, same-origin checks, content-type classification, charset parsing |
 

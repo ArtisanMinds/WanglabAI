@@ -661,7 +661,7 @@ export function apply(ctx: Context, config: Config = Config({})): void {
   slots.inject('conversation.input.left', () => slots.register({
     name: 'conversation.input.left', id: 'extensions', order: -10, locale: NS,
     inject: (sessionId: SessionId): ExtensionControlInjected => ({
-      openMarket: () => window.parent.postMessage({ type: 'wangh:dsh:market-open', sessionId: targetSession(sessionId) }, window.location.origin),
+      openMarket: (skillId) => window.parent.postMessage({ type: 'wangh:dsh:market-open', skillId, sessionId: targetSession(sessionId) }, window.location.origin),
       insertGoal: () => insertCommand(targetSession(sessionId), 'goal'),
       listTools: async (signal: AbortSignal) => {
         signal.throwIfAborted()
@@ -679,7 +679,7 @@ export function apply(ctx: Context, config: Config = Config({})): void {
     }),
   }, ExtensionControl))
   if ((globalThis as { __DSH_EMBEDDED__?: boolean }).__DSH_EMBEDDED__ === true) {
-    // A market choice only fills the current composer; it never changes the Session's mode.
+    // Market choices preserve the Session mode; professional search only enables its tool.
     ctx.inject(['remote', 'remote.skills'], (market) => market.effect(() => {
       const lifetime = new AbortController()
       const receive = (event: MessageEvent): void => {
@@ -702,11 +702,24 @@ export function apply(ctx: Context, config: Config = Config({})): void {
           return
         }
         const current = (): boolean => !lifetime.signal.aborted && ctx.uiSession.adapter.current.getSnapshot().key === target
-        const reply = (ok: boolean, error?: string): void => {
+        const reply = (ok: boolean, error?: string, openExtensions = false): void => {
           if (current()) window.parent.postMessage({ type: 'wangh:dsh:market-use-result', sessionId: target,
-            requestId: data.requestId, ok, error }, window.location.origin)
+            requestId: data.requestId, ok, error, openExtensions }, window.location.origin)
         }
         void (async () => {
+          if (data.skillId === 'professional-search') {
+            const catalog = await ctx.remote.session.toolCatalog({ sessionId: target })
+            if (!catalog.ok) throw new Error(catalog.error.message)
+            if (!catalog.value.tools.some(tool => tool.name === 'web_research')) throw new Error(t('capabilities.unavailable'))
+            if (!current()) return
+            const selected = await ctx.remote.session.selectTools({ sessionId: target,
+              tools: catalog.value.tools.filter(tool => tool.enabled || tool.name === 'web_research').map(tool => tool.name),
+              subagentsEnabled: catalog.value.tools.some(tool => tool.enabled && (tool.group === 'subagents' || tool.group === 'workflow')),
+            })
+            if (!selected.ok) throw new Error(selected.error.message)
+            reply(true, undefined, true)
+            return
+          }
           const result = await market.remote.skills.list({ sessionId: target }, lifetime.signal)
           if (!result.ok) throw new Error(result.error.message)
           const skill = result.value.skills.find(item => item.name === data.skillId)

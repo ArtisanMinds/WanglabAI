@@ -357,10 +357,14 @@ export const uploadWorkspaceFile = (
 	scope: WorkspaceScope,
 	directory: string,
 	file: File,
-	options?: UploadOptions
+	options?: UploadOptions & { relativePath?: string; createOnly?: boolean }
 ) => {
 	const data = new FormData();
 	data.append('file', file);
-	const path = workspacePath('upload', scope) + `&directory=${encodeURIComponent(directory)}`;
-	return uploadFormData<WorkspaceFile>(`${WORKSPACE_API}${path}`, token, data, options);
+	const path = workspacePath(options?.createOnly ? 'create' : 'upload', scope) + `&directory=${encodeURIComponent(directory)}`;
+	const relativePath = options?.relativePath;
+	const uploadPath = relativePath === undefined
+		? path
+		: `${path}&relative_path=${encodeURIComponent(relativePath)}`;
+	return uploadFormData<WorkspaceFile>(`${WORKSPACE_API}${uploadPath}`, token, data, options);
 };

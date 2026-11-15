@@ -9,7 +9,7 @@
  * PathLabel for the root, followed by reload and workspace directory actions.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import type { ReactNode } from 'react'
+import type { DragEvent, ReactNode } from 'react'
 import clsx from 'clsx'
 import type { RemoteFailure } from '@deepseek-ai/dsh-api-remotes/client'
 import type {
@@ -18,7 +18,7 @@ import type {
 import {
   Checkbox, FileTypeIcon, IconFolderCloseRegular, IconFolderOpenRegular, IconRefreshOutlineRegular, Tooltip, Toast, classifyFileType,
   StateDot, IconEllipsisOutlineRegular, IconPauseOutlineRegular, IconPlayOutlineRegular, IconDiffOutlineRegular, PathLabel,
-  Button, IconTrashOutlineRegular, IconCloseOutlineRegular,
+  Button, IconTrashOutlineRegular, IconCloseOutlineRegular, IconDownloadOutlineRegular,
   IconChevronUpOutlineRegular, IconChevronDownOutlineRegular,
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import { fileAddressFor } from '@deepseek-ai/dsh-util-workspace-path'
@@ -35,6 +35,7 @@ import { WorkspaceActions } from './WorkspaceActions.tsx'
 import type { EntrySelection } from './WorkspaceActions.tsx'
 import { trashWorkspaceEntries } from './workspace-batch.ts'
 import type { WorkspaceTrashEntry } from './workspace-batch.ts'
+import { WorkspaceUpdatingError } from './workspace-ops.ts'
 import css from './FilesBody.module.css'
 
 /** The body's composed props: the tab it draws, its store, its face, and its copy. */
@@ -70,15 +71,19 @@ interface SelectableEntry extends WorkspaceTrashEntry {
 }
 
 /** What every level shares: the tab's tree and the two gestures. */
+const WORKSPACE_DRAG_TYPE = 'application/x-wanglab-workspace-entries'
+
 interface TreeContext {
   readonly orderedLevels: ReadonlyMap<string, readonly WorkspaceDirectoryEntry[]>
   readonly timeFormats: { full: Intl.DateTimeFormat; compact: Intl.DateTimeFormat }
+  readonly onDragStart: (event: DragEvent, entry: SelectableEntry) => void
   readonly onReference: (path: string, directory: boolean, label: string) => void
   readonly onManage?: (selection: EntrySelection) => void
   readonly onSelect: (entry: SelectableEntry, mode: 'toggle' | 'range') => void
   readonly selection: ReadonlyMap<string, SelectableEntry>
   readonly selectionEnabled: boolean
   readonly selectionBusy: boolean
+  readonly dropTarget: string | undefined
   readonly state: FilesTreeState
   readonly onToggle: (parent: string, path: string) => void
   readonly onOpen: (path: string) => void
@@ -130,9 +135,11 @@ function Entry({ parent, entry, tree }: { parent: string; entry: WorkspaceDirect
   if (entry.type === 'directory') {
     const expanded = tree.state.expanded.includes(path)
     return (
-      <li className={clsx(css.item, selected && css.selectedItem)} data-files-entry="directory" data-files-path={path}>
+      <li className={clsx(css.item, selected && css.selectedItem)} data-files-entry="directory" data-files-path={path}
+        data-files-name={entry.name} data-files-drop-target={tree.dropTarget === path || undefined}>
         {selection}
-        <button type="button" className={css.row} aria-expanded={expanded} onClick={(event) => {
+        <button type="button" className={css.row} draggable={tree.selectionEnabled && !selectable.shared && !tree.selectionBusy}
+          onDragStart={(event) => { tree.onDragStart(event, selectable) }} aria-expanded={expanded} onClick={(event) => {
           if (tree.selectionEnabled && !selectable.shared && (event.ctrlKey || event.metaKey)) { tree.onSelect(selectable, 'toggle'); return }
           if (tree.selectionEnabled && !selectable.shared && event.shiftKey) { tree.onSelect(selectable, 'range'); return }
           tree.onToggle(parent, path)
@@ -150,7 +157,8 @@ function Entry({ parent, entry, tree }: { parent: string; entry: WorkspaceDirect
     return (
       <li className={clsx(css.item, selected && css.selectedItem)} data-files-entry="file" data-files-path={path}>
         {selection}
-        <button type="button" className={css.row} aria-label={entry.name} aria-description={timeLabel} onClick={(event) => {
+        <button type="button" className={css.row} draggable={tree.selectionEnabled && !selectable.shared && !tree.selectionBusy}
+          onDragStart={(event) => { tree.onDragStart(event, selectable) }} aria-label={entry.name} aria-description={timeLabel} onClick={(event) => {
           if (tree.selectionEnabled && !selectable.shared && (event.ctrlKey || event.metaKey)) { tree.onSelect(selectable, 'toggle'); return }
           if (tree.selectionEnabled && !selectable.shared && event.shiftKey) { tree.onSelect(selectable, 'range'); return }
           tree.onOpen(path)
@@ -220,13 +228,38 @@ export function FilesBody({
   const [selectedEntry, setSelectedEntry] = useState<EntrySelection>()
   const [selectedEntries, setSelectedEntries] = useState<Map<string, SelectableEntry>>(() => new Map())
   const [trashing, setTrashing] = useState(false)
+  const [downloading, setDownloading] = useState(false)
+  const selectionBusy = trashing || downloading
   const [undoToast, setUndoToast] = useState<{ sequence: number; count: number; restore: { path: string; trashId: string }[] }>()
   const [batchError, setBatchError] = useState<string>()
   const selectionAnchor = useRef<string | undefined>(undefined)
   const batchAbort = useRef<AbortController | undefined>(undefined)
   const [changesOpen, setChangesOpen] = useState(false)
-  const acceptDrop = useRef<((transfer: DataTransfer) => void) | undefined>(undefined)
-  const bindDrop = useCallback((accept: ((transfer: DataTransfer) => void) | undefined) => { acceptDrop.current = accept }, [])
+  const acceptDrop = useRef<((transfer: DataTransfer, directory?: string) => void) | undefined>(undefined)
+  const bindDrop = useCallback((accept: ((transfer: DataTransfer, directory?: string) => void) | undefined) => { acceptDrop.current = accept }, [])
+  const draggedEntries = useRef<readonly SelectableEntry[]>([])
+  const dropRegion = useRef<HTMLDivElement>(null)
+  const [dropTarget, setDropTarget] = useState<{ path: string; name: string }>()
+  useEffect(() => {
+    const reset = (): void => { setDropTarget(undefined) }
+    const outside = (event: globalThis.DragEvent): void => {
+      if (!(event.target instanceof Node) || !dropRegion.current?.contains(event.target)) reset()
+    }
+    const key = (event: KeyboardEvent): void => { if (event.key === 'Escape') reset() }
+    window.addEventListener('dragover', outside, true)
+    window.addEventListener('drop', reset, true)
+    const end = (): void => { reset(); draggedEntries.current = [] }
+    window.addEventListener('dragend', end)
+    window.addEventListener('blur', reset)
+    window.addEventListener('keydown', key)
+    return () => {
+      window.removeEventListener('dragover', outside, true)
+      window.removeEventListener('drop', reset, true)
+      window.removeEventListener('dragend', end)
+      window.removeEventListener('blur', reset)
+      window.removeEventListener('keydown', key)
+    }
+  }, [])
   useEffect(() => tab.actions.bindCommands({ refresh: () => {
     refresh(paneId)
     if (changesOpen) management?.listChanges?.()
@@ -250,8 +283,8 @@ export function FilesBody({
     batchAbort.current?.abort()
     batchAbort.current = undefined
     selectionAnchor.current = undefined
-    setSelectedEntries(new Map()); setUndoToast(undefined); setTrashing(false); setBatchError(undefined)
-    setSelectedEntry(undefined); setChangesOpen(false)
+    setSelectedEntries(new Map()); setUndoToast(undefined); setTrashing(false); setDownloading(false); setBatchError(undefined)
+    setSelectedEntry(undefined); setChangesOpen(false); draggedEntries.current = []
   }, [tab.id, sessionId, scope, state?.root])
   useEffect(() => () => { batchAbort.current?.abort() }, [])
   useEffect(() => {
@@ -284,13 +317,19 @@ export function FilesBody({
   const tree: TreeContext = {
     orderedLevels,
     timeFormats,
+    onDragStart: (event, entry) => {
+      draggedEntries.current = selectedEntries.has(entry.path) ? [...selectedEntries.values()] : [entry]
+      event.dataTransfer.setData(WORKSPACE_DRAG_TYPE, sessionId)
+      event.dataTransfer.effectAllowed = 'move'
+    },
     onReference: referenceEntry,
     ...(management === undefined ? {} : { onManage: setSelectedEntry }),
     selection: selectedEntries,
     selectionEnabled: management !== undefined,
-    selectionBusy: trashing,
+    selectionBusy,
+    dropTarget: dropTarget?.path,
     onSelect: (entry, mode) => {
-      if (entry.shared || management === undefined || trashing) return
+      if (entry.shared || management === undefined || selectionBusy) return
       setBatchError(undefined)
       setSelectedEntries((current) => {
         const next = new Map(current)
@@ -323,6 +362,28 @@ export function FilesBody({
   const folderLabel = workspaceLabels.embedded && workspaceLabel?.root === state.root ? workspaceLabel.label ?? undefined : undefined
   const defaultRoot = workspaceLabels.embedded && folderLabel === undefined
   const rootLabel = !workspaceLabels.embedded ? state.root : folderLabel ?? t('workspace.default')
+  const dropDestination = (event: DragEvent<HTMLDivElement>): { path: string; name: string } => {
+    const row = event.target instanceof Element
+      ? event.target.closest<HTMLElement>('[data-files-entry="directory"]')
+      : null
+    return row && event.currentTarget.contains(row)
+      ? { path: row.dataset.filesPath!, name: row.dataset.filesName ?? rootLabel }
+      : { path: state.root, name: rootLabel }
+  }
+  const dragFiles = (event: DragEvent<HTMLDivElement>): void => {
+    if (event.dataTransfer.types.includes(WORKSPACE_DRAG_TYPE) && draggedEntries.current.length > 0) {
+      event.preventDefault(); event.stopPropagation()
+      const target = dropDestination(event)
+      const valid = management !== undefined && !selectionBusy && !draggedEntries.current.some(entry => entry.path === target.path || target.path.startsWith(`${entry.path}/`))
+      event.dataTransfer.dropEffect = valid ? 'move' : 'none'
+      setDropTarget(valid ? target : undefined)
+      return
+    }
+    if (!event.dataTransfer.types.includes('Files')) return
+    event.preventDefault(); event.stopPropagation()
+    event.dataTransfer.dropEffect = acceptDrop.current === undefined ? 'none' : 'copy'
+    setDropTarget(acceptDrop.current === undefined ? undefined : dropDestination(event))
+  }
   const refreshing = Object.values(state.levels).some(level => level.kind === 'loading' || level.kind === 'ready' && level.refreshing)
   const reload = (): void => {
     refresh(paneId)
@@ -366,6 +427,39 @@ export function FilesBody({
       message: failed[0]?.error instanceof Error ? failed[0].error.message : t('file.failed'),
     }))
   }
+  const download = async (): Promise<void> => {
+    if (!management || batchSelection.length === 0 || batchAbort.current !== undefined) return
+    const controller = new AbortController()
+    batchAbort.current = controller
+    setDownloading(true); setBatchError(undefined)
+    try { await management.downloadEntries(batchSelection, controller.signal) }
+    catch (error) {
+      if (!controller.signal.aborted) setBatchError(t(error instanceof WorkspaceUpdatingError
+        ? 'file.workspaceUpdating' : 'file.downloadFailed'))
+    } finally {
+      if (!controller.signal.aborted) { batchAbort.current = undefined; setDownloading(false) }
+    }
+  }
+  const move = async (armed: readonly SelectableEntry[], destination: string): Promise<void> => {
+    if (!management || selectionBusy || batchAbort.current !== undefined) return
+    const controller = new AbortController(); batchAbort.current = controller
+    setTrashing(true); setBatchError(undefined)
+    const entries = armed.filter(entry => !armed.some(parent => parent.directory && entry.path.startsWith(`${parent.path}/`)))
+    const moved = new Set<string>()
+    try {
+      for (const entry of entries) {
+        await management.change(entry.path, 'move', destination, controller.signal)
+        controller.signal.throwIfAborted(); moved.add(entry.path)
+      }
+    } catch (error) { if (!controller.signal.aborted) setBatchError(error instanceof Error ? error.message : t('file.failed')) }
+    finally {
+      if (!controller.signal.aborted) {
+        batchAbort.current = undefined; setTrashing(false)
+        setSelectedEntries(current => new Map([...current].filter(([path]) => !entries.some(entry => moved.has(entry.path) && (path === entry.path || path.startsWith(`${entry.path}/`))))))
+        reload()
+      }
+    }
+  }
   const undoTrash = async (restore: readonly { path: string; trashId: string }[]): Promise<void> => {
     if (!management) return
     setUndoToast(undefined)
@@ -379,17 +473,33 @@ export function FilesBody({
     }))
   }
   return (
-    <div className={css.root} data-files-state="tree" data-files-root={state.root}
+    <div ref={dropRegion} className={css.root} data-files-state="tree" data-files-root={state.root}
+      data-files-drop-active={dropTarget !== undefined || undefined}
       data-files-selecting={selectedEntries.size > 0 || undefined}
       onKeyDown={(event) => {
         // Delete (and Backspace on macOS) acts on the checked rows, never on text being edited.
-        if ((event.key !== 'Delete' && event.key !== 'Backspace') || batchSelection.length === 0 || trashing
+        if ((event.key !== 'Delete' && event.key !== 'Backspace') || batchSelection.length === 0 || selectionBusy
           || event.target instanceof HTMLInputElement && event.target.type !== 'checkbox' || event.target instanceof HTMLTextAreaElement) return
         event.preventDefault()
         void trash(batchSelection)
       }}
-      onDragOver={(event) => { if (event.dataTransfer.types.includes('Files')) { event.preventDefault(); event.stopPropagation() } }}
-      onDrop={(event) => { if (event.dataTransfer.types.includes('Files')) { event.preventDefault(); event.stopPropagation(); acceptDrop.current?.(event.dataTransfer) } }}>
+      onDragEnter={dragFiles}
+      onDragOver={dragFiles}
+      onDragLeave={(event) => {
+        if (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget)) setDropTarget(undefined)
+      }}
+      onDrop={(event) => {
+        if (event.dataTransfer.types.includes(WORKSPACE_DRAG_TYPE)) {
+          event.preventDefault(); event.stopPropagation(); setDropTarget(undefined)
+          const entries = draggedEntries.current; draggedEntries.current = []
+          if (entries.length) void move(entries, dropDestination(event).path)
+          return
+        }
+        if (!event.dataTransfer.types.includes('Files')) return
+        event.preventDefault(); event.stopPropagation(); setDropTarget(undefined)
+        acceptDrop.current?.(event.dataTransfer, dropDestination(event).path)
+      }}>
+      {dropTarget !== undefined && <div className={css.dropHint} role="status">{t(draggedEntries.current.length > 0 ? 'file.moveDrop' : 'file.dropHere', { name: dropTarget.name })}</div>}
       <div className={css.header}>
         {defaultRoot
           ? <Tooltip label={t('workspace.default.hint')} side="bottom">
@@ -422,6 +532,9 @@ export function FilesBody({
           aria-label={t('file.changes')} aria-pressed={changesOpen} onClick={() => { setChangesOpen(value => !value) }}><IconDiffOutlineRegular /></button></Tooltip>}
         {management !== undefined && <WorkspaceActions root={state.root} operations={management}
           scope={`${sessionId}:${tab.id}:${state.root}:${scope ?? ''}`}
+          directories={[...orderedLevels].flatMap(([parent, entries]) => entries.filter(entry => entry.type === 'directory' && !entry.shared)
+            .map(entry => ({ parent, path: entryPath(state.root, parent, entry), name: entry.name })))}
+          onBrowse={(path) => { if (path !== state.root && !state.expanded.includes(path)) toggle(paneId, path.slice(0, path.lastIndexOf('/')), path, state.expanded) }}
           onDropReady={bindDrop} selected={selectedEntry} onDismiss={() => { setSelectedEntry(undefined) }}
           onTrash={(entry) => { void trash([{ path: entry.path, name: entry.name ?? entry.path.split('/').at(-1) ?? '', directory: entry.directory }]) }}
           refresh={reload} t={t} />}
@@ -454,15 +567,24 @@ export function FilesBody({
         className={clsx(css.body, changesOpen && css.hiddenBody)}
         hidden={changesOpen}
         data-files-body
+        onContextMenu={(event) => {
+          if (management === undefined || selectionBusy) return
+          event.preventDefault()
+          const row = event.target instanceof Element ? event.target.closest<HTMLElement>('[data-files-entry]') : null
+          const entry = row === null ? undefined : visibleEntries.find(entry => entry.path === row.dataset.filesPath)
+          setSelectedEntry({ path: entry?.path ?? state.root, name: entry?.name ?? rootLabel,
+            directory: entry?.directory ?? true, shared: entry?.shared ?? false,
+            rect: { left: event.clientX, top: event.clientY, right: event.clientX, bottom: event.clientY, width: 0, height: 0 } })
+        }}
         onScroll={(event) => { scrolled(paneId, event.currentTarget.scrollTop) }}
       >
         {batchError !== undefined && <p className={css.batchError} role="alert">{batchError}</p>}
         <ul className={css.level}><Level path={state.root} tree={tree} /></ul>
       </div>
-      {!changesOpen && management !== undefined && selectableEntries.length > 0 && <div className={css.selectionBar} role="toolbar" aria-label={t('file.selection')}>
+      {!changesOpen && management !== undefined && (selectableEntries.length > 0 || selectedEntries.size > 0) && <div className={css.selectionBar} role="toolbar" aria-label={t('file.selection')}>
         <Checkbox className={css.selectAll} label={t('file.selectAll')} checked={allVisibleSelected}
           indeterminate={!allVisibleSelected && selectableEntries.some(entry => selectedEntries.has(entry.path))}
-          disabled={trashing}
+          disabled={selectionBusy}
           onChange={(checked) => { selectionAnchor.current = undefined; setSelectedEntries(checked
             ? new Map(selectableEntries.map(entry => [entry.path, entry])) : new Map()) }} />
         {batchSelection.length > 0 && <>
@@ -470,17 +592,23 @@ export function FilesBody({
           <div className={css.selectionActions}>
             <Tooltip label={t('file.referenceSelected')} side="top" portal>
               <Button variant="ghost" size="sm" className={css.selectionAction} icon={<span className={css.referenceGlyph} aria-hidden="true">@</span>}
-                aria-label={t('file.referenceSelected')} disabled={trashing}
+                aria-label={t('file.referenceSelected')} disabled={selectionBusy}
                 onMouseDown={(event) => { event.preventDefault() }} onClick={referenceSelected} />
+            </Tooltip>
+            <Tooltip label={t(downloading ? 'file.downloading' : 'file.downloadSelected')} side="top" portal>
+              <Button variant="ghost" size="sm" className={css.selectionAction}
+                icon={downloading ? <StateDot state="ongoing" /> : <IconDownloadOutlineRegular />}
+                aria-label={t('file.downloadSelected')} aria-busy={downloading} disabled={selectionBusy}
+                onClick={() => { void download() }} />
             </Tooltip>
             <Tooltip label={t('file.trashSelected')} side="top" portal>
               <Button variant="ghost" size="sm" className={css.selectionAction} icon={<IconTrashOutlineRegular />}
-                aria-label={t('file.trashSelected')} disabled={trashing}
+                aria-label={t('file.trashSelected')} disabled={selectionBusy}
                 onClick={() => { void trash(batchSelection) }} />
             </Tooltip>
             <Tooltip label={t('file.clearSelection')} side="top" portal>
               <Button variant="ghost" size="sm" className={css.selectionAction} icon={<IconCloseOutlineRegular />}
-                aria-label={t('file.clearSelection')} disabled={trashing}
+                aria-label={t('file.clearSelection')} disabled={selectionBusy}
                 onClick={() => { selectionAnchor.current = undefined; setSelectedEntries(new Map()) }} />
             </Tooltip>
           </div>

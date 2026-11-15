@@ -1,11 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
-import { AddressInfo } from 'node:net'
+import { AddressInfo, createServer as createNetServer } from 'node:net'
 import { Context } from '@deepseek-ai/cordis'
 import WebRuntime from '@deepseek-ai/dsh-web'
 import { HttpFetchProvider, LOCAL_FETCH_PROVIDER_ID } from '@deepseek-ai/dsh-web-fetch-http'
 import type { HttpFetchLimits } from '@deepseek-ai/dsh-web-fetch-http'
 import * as fetchPlugin from '@deepseek-ai/dsh-web-fetch-http'
+import { publicHttpNetwork } from '../src/network.ts'
 import {
   classifyContentType,
   decoderForCharset,
@@ -31,6 +32,8 @@ let base: string
 let handler: Handler
 
 beforeEach(async () => {
+  // Only this fixture's loopback destination bypasses production public-address resolution.
+  vi.spyOn(publicHttpNetwork, 'resolve').mockResolvedValue([{ address: '127.0.0.1', family: 4 }])
   handler = (_req, res) => { res.writeHead(200, { 'content-type': 'text/plain' }); res.end('default') }
   server = createServer((req, res) => { handler(req, res) })
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
@@ -452,10 +455,18 @@ describe('HttpFetchProvider invalid URLs and abort', () => {
       .rejects.toThrow(expect.objectContaining({ code: 'WEB_FETCH_TIMEOUT' }))
   })
 
-  it('maps a connection failure to WEB_PROVIDER_ERROR', async () => {
-    // Port 1 on loopback is not listening: a real connection failure (not abort).
-    await expect(provider().fetch({ url: 'http://127.0.0.1:1/' }))
-      .rejects.toThrow(expect.objectContaining({ code: 'WEB_PROVIDER_ERROR' }))
+  it('classifies an owned listener closing the connection before responding', async () => {
+    const closing = createNetServer(socket => socket.once('data', () => socket.end()))
+    await new Promise<void>(resolve => closing.listen(0, '127.0.0.1', resolve))
+    const { port } = closing.address() as AddressInfo
+    try {
+      await expect(provider().fetch({ url: `http://127.0.0.1:${port}/` })).rejects.toThrow(expect.objectContaining({
+        code: 'WEB_FETCH_CONNECTION_INTERRUPTED',
+        message: 'web fetch failed: the connection was interrupted (UND_ERR_SOCKET). Check network or proxy settings, retry later, or use another source.',
+      }))
+    } finally {
+      await new Promise<void>(resolve => closing.close(() => { resolve() }))
+    }
   })
 })
 

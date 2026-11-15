@@ -16,6 +16,7 @@
 
 	import APIConnection from './Connections/APIConnection.svelte';
 	import WebToolsConnection from './Connections/WebToolsConnection.svelte';
+	import ProfessionalSearchConnection from './Connections/ProfessionalSearchConnection.svelte';
 	import AddConnectionModal from '$lib/components/AddConnectionModal.svelte';
 	import type { ModelConnection, ModelConnectionConfig } from '$lib/utils/model-connections';
 	import { CONNECTION_API_ORDER, connectionApiType, connectionApiLabel, groupModelConnections, splitModelConnectionGroup } from '$lib/utils/model-connections';
@@ -222,7 +223,7 @@
 			<div class="mb-3.5">
 				<div class="text-base font-medium mt-0.5 mb-2.5">{$i18n.t('Tools')}</div>
 				<hr class="border-gray-100/30 dark:border-gray-850/30 my-2" />
-				<WebToolsConnection bind:this={webToolsConnection} />
+				<div class="space-y-2"><WebToolsConnection bind:this={webToolsConnection} /><ProfessionalSearchConnection /></div>
 			</div>
 		{:else}
 			<div class="flex h-full justify-center">

@@ -3,7 +3,7 @@
 	import { folders } from '$lib/stores';
 	import { formatFileSize } from '$lib/utils';
 	import { folderTree } from '$lib/utils/folderTree';
-	import { createNewFolder, getFolders } from '$lib/apis/folders';
+	import { createNewFolder, getFolders, syncWorkspaceFolders } from '$lib/apis/folders';
 	import {
 		getWorkspaceOverview,
 		type WorkspaceOverview,
@@ -91,17 +91,21 @@
 	onMount(() => {
 		void refreshUsage();
 		const controller = new AbortController();
-		getFolders(localStorage.token, controller.signal)
-			.then((folderList) => {
-				if (controller.signal.aborted) return;
-				folders.set(folderList);
-			})
+		const token = localStorage.token;
+		const sync = syncWorkspaceFolders(token, controller.signal)
 			.catch((reason) => {
-				if (!controller.signal.aborted) error = String(reason);
-			})
-			.finally(() => {
-				if (!controller.signal.aborted) loading = false;
+				if (!controller.signal.aborted) error = String(reason?.detail ?? reason);
+				return null;
 			});
+		const initial = getFolders(token, controller.signal)
+			.then((folderList) => { if (!controller.signal.aborted) folders.set(folderList); })
+			.catch((reason) => { if (!controller.signal.aborted) error = String(reason); })
+			.finally(() => { if (!controller.signal.aborted) loading = false; });
+		void Promise.all([initial, sync]).then(async ([, result]) => {
+			if (!result?.changed || controller.signal.aborted) return;
+			const folderList = await getFolders(token, controller.signal);
+			if (!controller.signal.aborted) folders.set(folderList);
+		}).catch((reason) => { if (!controller.signal.aborted) error = String(reason); });
 		return () => {
 			controller.abort();
 			usageRequest?.abort();

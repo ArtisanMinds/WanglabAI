@@ -30,14 +30,14 @@ def _sub(**overrides):
     return subscriptions.UserSubscriptionModel(**values)
 
 
-def _charge(log_id, user_id, model_id, cost, at, name=None):
+def _charge(log_id, user_id, model_id, cost, at, name=None, usage=None):
     model = {"id": model_id} if model_id else {}
     if name:
         model["name"] = name
     return credits.CreditLog(
         id=log_id, user_id=user_id, credit=Decimal("0"), created_at=at,
         detail={"api_params": {"model": model} if model_id else {}, "desc": "charge",
-                "usage": {"total_price": cost, "input_tokens": 10, "output_tokens": 5}},
+                "usage": {"total_price": cost, **(usage or {"input_tokens": 10, "output_tokens": 5})}},
     )
 
 
@@ -123,6 +123,49 @@ def test_window_falls_back_to_the_calendar_month(subscription):
 # --------------------------------------------------------------------------
 
 
+def test_admin_and_personal_usage_share_the_same_settled_totals(ledger):
+    report = usage.build_billing_report(ANCHOR, ANCHOR + 30 * DAY, ["alice"])
+    personal = usage.build_usage_report(
+        user_id="alice", subscription=_sub(), balance=Decimal("3.8"), reset_cards=0, now=NOW,
+    )["current"]
+    assert report["usage"] == {key: value for key, value in personal.items() if key != "projection"}
+    assert report["user_rows"][0]["requests"] == personal["requests"]
+    assert report["user_rows"][0]["total_tokens"] == personal["tokens"]
+    all_users = usage.build_billing_report(ANCHOR, ANCHOR + 30 * DAY)
+    assert all_users["usage"]["requests"] == personal["requests"] + 1
+    assert all_users["total_credit"] == pytest.approx(11.2)
+
+
+def test_exact_account_drilldown_does_not_include_other_users_matching_model(ledger):
+    logs = credits.CreditLogs.get_log_by_time_paged(
+        ANCHOR, ANCHOR + 30 * DAY, text_query="gpt-big", exact_user_id="bob",
+    )
+    assert [log.id for log in logs] == ["bob"]
+    assert credits.CreditLogs.count_credit_log_by_time(
+        ANCHOR, ANCHOR + 30 * DAY, text_query="gpt-big", exact_user_id="bob",
+    ) == 1
+    assert credits.CreditLogs.count_credit_log(exact_user_id="missing") == 0
+
+
+def test_admin_cache_rate_is_weighted_by_input_and_keeps_unknown_cache_unavailable(ledger):
+    with ledger() as db:
+        db.add_all([
+            _charge("cached-a", "alice", "cached", 0.1, NOW, usage={
+                "uncached_input_tokens": 10, "cache_read_tokens": 90, "output_tokens": 5,
+            }),
+            _charge("cached-b", "bob", "cached", 0.2, NOW, usage={
+                "uncached_input_tokens": 100, "cache_read_tokens": 0, "output_tokens": 5,
+            }),
+        ])
+        db.commit()
+    report = usage.build_billing_report(NOW, NOW + 1)
+    assert report["usage"]["cache_hit_rate"] == pytest.approx(0.45)
+    by_user = {row["user_id"]: row for row in report["user_rows"]}
+    assert by_user["alice"]["cache_hit_rate"] == pytest.approx(0.9)
+    assert by_user["bob"]["cache_hit_rate"] == 0
+    assert usage.build_billing_report(ANCHOR, NOW + 1)["usage"]["cache_hit_rate"] is None
+
+
 def test_report_aggregates_only_this_users_settled_charges(ledger):
     report = usage.build_usage_report(
         user_id="alice", subscription=_sub(), balance=Decimal("3.8"), reset_cards=1, now=NOW, lang="en",
@@ -131,6 +174,9 @@ def test_report_aggregates_only_this_users_settled_charges(ledger):
     assert report["basis"] == "subscription" and report["quota"] == 10.0 and report["reset_cards"] == 1
     assert current["total_cost"] == pytest.approx(6.2) and current["requests"] == 10
     assert current["tokens"] == 150
+    assert current["token_requests"] == 10
+    assert current["token_request_tokens"] == 150
+    assert current["active_days"] == 3
     assert [(m["id"], m["name"], m["requests"]) for m in current["by_model"]] == [
         ("gpt-big", "GPT Big", 6), ("mini", "Mini", 4),
     ]
@@ -151,6 +197,88 @@ def test_report_aggregates_only_this_users_settled_charges(ledger):
     assert previous["total_cost"] == pytest.approx(3.0) and previous["requests"] == 3
     assert len(previous["by_day"]) == 31 and previous["by_day"][20]["requests"] == 3
     assert "_cost" not in current and "_models" not in previous
+
+
+def test_exact_token_buckets_and_cache_rate_come_from_settled_receipt(ledger):
+    with ledger() as db:
+        db.add(_charge(
+            "bucketed", "alice", "gpt-big", 0.25, ANCHOR + 4 * DAY + 80,
+            usage={
+                "total_price": 0.25,
+                "input_tokens": 55,
+                "uncached_input_tokens": 30,
+                "cache_read_tokens": 20,
+                "cache_write_tokens": 5,
+                "output_tokens": 15,
+                "total_tokens": 70,
+            },
+        ))
+        db.commit()
+
+    current = usage.build_usage_report(
+        user_id="alice", subscription=_sub(), balance=Decimal("3.8"), reset_cards=0, now=NOW,
+    )["current"]
+    day = current["by_day"][4]
+    assert day["tokens"] == 70
+    assert day["input_tokens"] == 55
+    assert day["uncached_input_tokens"] == 30
+    assert day["cache_read_tokens"] == 20
+    assert day["cache_write_tokens"] == 5
+    assert day["output_tokens"] == 15
+    assert day["cache_hit_rate"] == pytest.approx(20 / 55)
+    assert day["token_breakdown_available"] is True
+    model = next(item for item in day["by_model"] if item["id"] == "gpt-big")
+    assert model["input_tokens"] == 55
+    assert model["uncached_input_tokens"] == 30
+    assert model["cache_read_tokens"] == 20
+    assert model["cache_write_tokens"] == 5
+    assert model["output_tokens"] == 15
+    assert model["cache_hit_rate"] == pytest.approx(20 / 55)
+    assert next(item for item in current["by_model"] if item["id"] == "gpt-big")["cache_hit_rate"] is None
+    # Existing legacy receipts lack cache-read buckets, so the combined rate
+    # remains unavailable instead of presenting missing data as a zero rate.
+    assert current["cache_hit_rate"] is None
+    assert current["token_breakdown_available"] is False
+
+
+def test_other_model_bucket_preserves_token_buckets_and_unknown_cache_rate():
+    rows = []
+    for index in range(13):
+        rows.append({
+            "day": 0,
+            "model_id": f"model-{index:02d}",
+            "model_name": f"Model {index}",
+            "requests": 1,
+            "cost": Decimal("1"),
+            "tokens": 100,
+            "input_tokens": 80,
+            "uncached_input_tokens": 50,
+            "cache_read_tokens": 30,
+            "cache_write_tokens": 2,
+            "cache_read_unreported": 1 if index == 12 else 0,
+            "output_tokens": 20,
+            "images": 0,
+            "unknown_images": 0,
+        })
+
+    report = usage.summarize_window(
+        rows,
+        (ANCHOR, ANCHOR + DAY),
+        origin=ANCHOR,
+        tz_name="Asia/Shanghai",
+    )
+    other = report["by_model"][-1]
+    day_other = report["by_day"][0]["by_model"][-1]
+    for item in (other, day_other):
+        assert item["other"] is True
+        assert item["requests"] == 2
+        assert item["tokens"] == 200
+        assert item["input_tokens"] == 160
+        assert item["uncached_input_tokens"] == 100
+        assert item["cache_read_tokens"] == 60
+        assert item["cache_write_tokens"] == 4
+        assert item["output_tokens"] == 40
+        assert item["cache_hit_rate"] is None
 
 
 def test_usage_of_a_removed_model_keeps_its_logged_name_or_id(ledger):
@@ -352,3 +480,81 @@ def test_legacy_images_without_counts_are_unknown_not_zero(ledger):
         db.commit()
     report = usage.build_usage_report(user_id='alice', subscription=_sub(), balance=Decimal('3'), reset_cards=0, now=NOW)
     assert report['current']['images'] is None
+
+
+def test_each_model_metric_ranks_before_folding_and_keeps_totals():
+    rows = [{
+        "day": 0, "model_id": f"model-{index:02d}", "model_name": f"Model {index}",
+        "requests": index + 1, "cost": Decimal(20 - index), "tokens": 1000 if index == 12 else index,
+    } for index in range(13)]
+    report = usage.summarize_window(rows, (ANCHOR, ANCHOR + DAY), origin=ANCHOR, tz_name="Asia/Shanghai")
+    assert report["by_model"][0]["id"] == "model-00"
+    assert not any(model["id"] == "model-12" for model in report["by_model"])
+    for scope in (report, report["by_day"][0]):
+        for metric in ("tokens", "requests"):
+            models = scope["by_model_metrics"][metric]
+            assert models[0]["id"] == "model-12"
+            assert models[-1]["other"] is True
+            assert len(models) == usage.MAX_MODELS
+            assert sum(model[metric] for model in models) == sum(row[metric] for row in rows)
+            assert sum(model["cost"] for model in models) == sum(row["cost"] for row in rows)
+
+
+def test_tool_usage_uses_settled_receipt_prices_and_local_days(ledger):
+    with ledger() as db:
+        db.add_all([
+            _charge("search-a", "alice", "deepseek-search", 0.01, ANCHOR + DAY, usage={"total_tokens": 7}),
+            _charge("search-b", "alice", "web_search", 0.03, ANCHOR + DAY, usage={"total_tokens": 8}),
+            _charge("fetch-free", "alice", "web_fetch", 0, ANCHOR + DAY, usage={"total_tokens": 2}),
+            _charge("research", "alice", "web_research", 0.08, ANCHOR + 2 * DAY),
+            _charge("image", "alice", "gpt-image-2.5-flare", 0.5, ANCHOR + 2 * DAY, usage={"image_count": 3, "total_tokens": 100}),
+            _charge("previous-fetch", "alice", "web_fetch", 0.02, ANCHOR - DAY),
+            _charge("bob-search", "bob", "web_search", 9, ANCHOR + DAY),
+        ])
+        db.commit()
+    report = usage.build_usage_report(user_id="alice", subscription=_sub(), balance=Decimal("1"), reset_cards=0, now=NOW)
+    tools = {tool["id"]: tool for tool in report["current"]["by_tool"]}
+    assert tools == {
+        "web_search": {"id": "web_search", "requests": 2, "cost": 0.04},
+        "web_fetch": {"id": "web_fetch", "requests": 1, "cost": 0},
+        "web_research": {"id": "web_research", "requests": 1, "cost": 0.08},
+        "image": {"id": "image", "requests": 1, "cost": 0.5},
+    }
+    assert {tool["id"] for tool in report["current"]["by_day"][1]["by_tool"]} == {"web_search", "web_fetch"}
+    assert {tool["id"] for tool in report["current"]["by_day"][2]["by_tool"]} == {"web_research", "image"}
+    assert report["current"]["by_day"][3]["by_tool"] == []
+    assert report["previous"]["by_tool"] == [{"id": "web_fetch", "requests": 1, "cost": 0.02}]
+    assert report["current"]["images"] == 3
+    # Tool receipts can carry provider tokens; both average operands exclude them.
+    assert report["current"]["token_requests"] == 10
+    assert report["current"]["token_request_tokens"] == 150
+    assert report["current"]["by_day"][1]["token_requests"] == 2
+    assert report["current"]["by_day"][1]["token_request_tokens"] == 30
+
+
+def test_tool_classification_preserves_receipt_metadata_across_aliases(ledger, monkeypatch):
+    from open_webui.utils import conversation_analytics
+
+    monkeypatch.setattr(conversation_analytics, "analytics_model_catalog", lambda db: (
+        {"deepseek-search": "custom-search", "custom-image": "canonical-image"}, {},
+    ))
+    with ledger() as db:
+        db.add(Model(id="custom-image", meta={"capabilities": {"is_image_model": True}}))
+        db.add_all([
+            _charge("aliased-search", "alice", "deepseek-search", 0.12, ANCHOR + DAY),
+            _charge("metadata-fetch", "alice", "service-v2", 0.07, ANCHOR + DAY, usage={
+                "web_tool_billing": {"tool": "fetch"}, "total_tokens": 20,
+            }),
+            _charge("catalog-image", "alice", "custom-image", 0.8, ANCHOR + DAY),
+            _charge("route-image", "alice", "retired-image", 0.9, ANCHOR + DAY, usage={
+                "wanglab_credit_api_path": "/api/v1/agents/relay/images", "total_tokens": 200,
+            }),
+        ])
+        db.commit()
+    report = usage.build_usage_report(user_id="alice", subscription=_sub(), balance=Decimal("1"), reset_cards=0, now=NOW)
+    assert {tool["id"]: (tool["requests"], tool["cost"]) for tool in report["current"]["by_tool"]} == {
+        "web_search": (1, 0.12), "web_fetch": (1, 0.07), "image": (2, 1.7),
+    }
+    assert report["current"]["images"] is None
+    assert report["current"]["token_requests"] == 10
+    assert report["current"]["token_request_tokens"] == 150

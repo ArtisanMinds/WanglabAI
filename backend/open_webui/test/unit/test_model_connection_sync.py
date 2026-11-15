@@ -190,6 +190,25 @@ def test_connection_format_change_and_provider_clear_update_default_group(monkey
     engine.dispose()
 
 
+@pytest.mark.parametrize("stale_group", ["OpenAI", "Video", "视频", "Image"])
+def test_sync_repairs_stale_group_for_doubao_namespace(monkeypatch, tmp_path, stale_group):
+    engine, _ = _model_db(tmp_path, monkeypatch, f"doubao-group-{stale_group}.db")
+    config = {"0": {"api_type": "openai", "models": [{
+        "id": "doubao-seed-2.1-pro", "catalogProvider": "openai",
+    }]}}
+    with Session(engine) as db:
+        db.add(_row("doubao-seed-2.1-pro", meta={
+            "catalogModelId": "doubao-seed-2.1-pro", "catalogProvider": "openai",
+            "tags": [{"name": stale_group}],
+        }))
+        db.commit()
+        assert sync_connection_model_names(config, config, db=db) == 1
+        row = db.get(Model, "doubao-seed-2.1-pro")
+        assert row.meta["catalogProvider"] == "doubao"
+        assert row.meta["tags"] == [{"name": "ByteDance"}]
+    engine.dispose()
+
+
 def _model_db(tmp_path, monkeypatch, name):
     from open_webui.models.access_grants import AccessGrant
 
@@ -242,4 +261,23 @@ def test_emptying_a_model_list_or_moving_a_model_keeps_its_definition(monkeypatc
         db.commit()
         sync_connection_model_names(before, after, db=db)
         assert {m.id for m in db.query(Model).all()} == {"gpt-6-sol", "kimi-k3", "pipe-model"}
+    engine.dispose()
+
+
+def test_deleting_connection_after_index_compaction_removes_its_models(monkeypatch, tmp_path):
+    engine, _ = _model_db(tmp_path, monkeypatch, "deleted-connection-compacted.db")
+    before = {
+        "0": {"api_type": "openai", "models": [{"id": "old-connection-model"}]},
+        "1": {"api_type": "openai"},
+    }
+    after = {"0": {"api_type": "openai"}}
+    previous_urls = ["https://removed.example/v1", "https://kept.example/v1"]
+    urls = ["https://kept.example/v1"]
+    with Session(engine) as db:
+        db.add(_row("old-connection-model", meta={"catalogModelId": "old-connection-model"}))
+        db.commit()
+        assert sync_connection_model_names(
+            before, after, previous_urls=previous_urls, urls=urls, db=db
+        ) == 1
+        assert db.get(Model, "old-connection-model") is None
     engine.dispose()

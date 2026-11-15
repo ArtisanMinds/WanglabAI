@@ -38,8 +38,8 @@
     "terminals": {
       "upstream_url": "https://github.com/open-webui/terminals.git",
       "tracking_ref": "refs/heads/main",
-      "commit": "16a96e1f68eef4027613f394d845f1d28cb56f43",
-      "version": "0.3.1",
+      "commit": "8201ec7b079efb609c0a87a29a5abf493b428d0b",
+      "version": "0.4.2",
       "version_file": "pyproject.toml",
       "version_format": "toml",
       "destination": "wangh/terminals",
@@ -60,8 +60,8 @@
     "open-terminal": {
       "upstream_url": "https://github.com/open-webui/open-terminal.git",
       "tracking_ref": "refs/heads/main",
-      "commit": "5c6c2f8aab97a84b7730a0e416fa03c048f9daa1",
-      "version": "0.16.6",
+      "commit": "9c31278f195ecc825c19e967b27389cabc77367a",
+      "version": "0.17.13",
       "version_file": "pyproject.toml",
       "version_format": "toml",
       "destination": "wangh/open-terminal",

@@ -1,9 +1,9 @@
 diff --git a/.github/workflows/docker.yml b/.github/workflows/docker.yml
 deleted file mode 100644
-index f060b32..0000000
+index 661f6e4..0000000
 --- a/.github/workflows/docker.yml
 +++ /dev/null
-@@ -1,167 +0,0 @@
+@@ -1,189 +0,0 @@
 -name: Build Docker Image
 -
 -on:
@@ -30,6 +30,16 @@ index f060b32..0000000
 -            file: Dockerfile
 -            suffix: ""
 -            short_tag: "latest"
+-          - name: agents
+-            file: Dockerfile
+-            target: agents
+-            suffix: "-agents"
+-            short_tag: "agents"
+-          - name: cuda
+-            file: Dockerfile
+-            target: cuda
+-            suffix: "-cuda"
+-            short_tag: "cuda"
 -          - name: slim
 -            file: Dockerfile.slim
 -            suffix: "-slim"
@@ -48,6 +58,10 @@ index f060b32..0000000
 -
 -    steps:
 -      - uses: actions/checkout@v4
+-
+-      - name: Free disk space for CUDA build
+-        if: matrix.variant.name == 'cuda'
+-        run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc
 -
 -      - uses: docker/setup-qemu-action@v3
 -
@@ -70,6 +84,8 @@ index f060b32..0000000
 -        with:
 -          context: .
 -          file: ${{ matrix.variant.file }}
+-          target: ${{ matrix.variant.target }}
+-          no-cache-filters: ${{ matrix.variant.target }}
 -          platforms: ${{ matrix.platform }}
 -          labels: ${{ steps.meta.outputs.labels }}
 -          outputs: type=image,name=${{ env.REGISTRY }}/${{ env.IMAGE_NAME }},push-by-digest=true,name-canonical=true,push=${{ github.event_name != 'pull_request' }}
@@ -101,6 +117,12 @@ index f060b32..0000000
 -          - name: default
 -            suffix: ""
 -            short_tag: "latest"
+-          - name: agents
+-            suffix: "-agents"
+-            short_tag: "agents"
+-          - name: cuda
+-            suffix: "-cuda"
+-            short_tag: "cuda"
 -          - name: slim
 -            suffix: "-slim"
 -            short_tag: "slim"
@@ -256,394 +278,143 @@ index 0000000..ca21a28
 +ENTRYPOINT ["/usr/bin/tini", "--", "/app/entrypoint.sh"]
 +CMD ["run"]
 diff --git a/README.md b/README.md
-index bab88cb..1043455 100644
+index 0e8b8d0..1043455 100644
 --- a/README.md
 +++ b/README.md
-@@ -1,394 +1,15 @@
--# ⚡ Open Terminal
+@@ -1,140 +1,15 @@
+-# Open Terminal
 +# WangH OpenTerminal integration
  
--A lightweight, self-hosted terminal that gives AI agents and automation tools a dedicated environment to run commands, manage files, and execute code — all through a simple API.
+-**A computer for your AI agents.** Run commands, search and manage files, execute code, and work with browsers and desktops through a self-hosted REST API. Connect it to [Open WebUI](https://github.com/open-webui/open-webui), or use it with your own tools.
 +This directory contains the OpenTerminal executor used by WangH. The HTTP API requires the executor's API key; WangH resolves the authenticated user and chat before forwarding requests.
  
--## Why Open Terminal?
+-[Documentation](https://docs.openwebui.com/features/open-terminal/) · [Changelog](CHANGELOG.md) · [Report an issue](https://github.com/open-webui/open-terminal/issues)
 +## Process and terminal ownership
  
--AI assistants are great at writing code, but they need somewhere to *run* it. Open Terminal is that place — a remote shell with file management, search, and more, accessible over a simple REST API.
+-[![Open Terminal in Open WebUI](https://docs.openwebui.com/assets/images/open-terminal-file-browser-54b7cab404a39c11532ca356b40ff6ed.png)](https://docs.openwebui.com/features/open-terminal/)
 +Background processes and browser PTYs retain their `X-User-Id` and `X-Session-Id` owners. Listing, reading, writing, killing, and WebSocket attachment require the same identifiers. Private per-user executors omit `X-User-Id` consistently on HTTP and WebSocket requests; `X-Session-Id` still separates conversations sharing project files. Recreating a live PTY identifier returns 409 instead of replacing its process. Model subprocesses and browser terminals retain their separate lifecycle APIs.
  
--You can run it two ways:
+-[![PyPI](https://img.shields.io/pypi/v/open-terminal)](https://pypi.org/project/open-terminal/)
+-[![License](https://img.shields.io/github/license/open-webui/open-terminal)](LICENSE)
+-[![GitHub stars](https://img.shields.io/github/stars/open-webui/open-terminal?style=social)](https://github.com/open-webui/open-terminal)
 +## File comparison
  
--- **Docker (sandboxed)** — runs in an isolated container with a full toolkit pre-installed: Python, Node.js, git, build tools, data science libraries, ffmpeg, and more. Great for giving AI agents a safe playground without touching your host system.
--- **Bare metal** — install it with `pip` and run it anywhere Python runs. Commands run directly on your machine with access to your real files, your real tools, and your real environment, perfect for local development, personal automation, or giving an AI assistant full access to your actual projects.
+-## Installation
 +The internal `POST /files/compare` operation accepts `original`, `revised`, optional `root`, and `ignore_whitespace`. WangH supplies the authorized workspace root and checks both paths before provisioning an executor. OpenTerminal checks filesystem permissions and real paths again, including symbolic-link escapes. The operation reads files and never rewrites them.
  
--## Getting Started
+-### Docker
 +Comparison reuses [upstream OpenTerminal's implementation](../../subproject/open-terminal/open_terminal/utils/file_compare.py) at commit `542094a`. A separate Python process extracts text or spreadsheet cell values and returns line differences. Formatting, images, layout, and formula expressions are outside its comparison scope. Empty extraction and unsupported binary formats return an error rather than a misleading empty comparison.
  
--### Docker (recommended)
--
 -```bash
--docker run -d --name open-terminal --restart unless-stopped -p 8000:8000 -v open-terminal:/home/user -e OPEN_TERMINAL_API_KEY=your-secret-key ghcr.io/open-webui/open-terminal
--```
--
--That's it — you're up and running at `http://localhost:8000`.
--
--> [!TIP]
--> If you don't set an API key, one is generated automatically. Grab it with `docker logs open-terminal`.
--
--#### Image Variants
--
--| | `latest` | `slim` | `alpine` | `openshift` |
--|---|---|---|---|---|
--| **Best for** | AI agent sandboxes | Production / hardened | Edge / CI / minimal footprint | OpenShift restricted SCC |
--| **Size** | ~4 GB | ~430 MB | ~230 MB | ~430 MB |
--| **Bundled tooling** | Node.js, gcc, ffmpeg, LibreOffice, LaTeX, Docker CLI, data science libs | git, curl, jq | git, curl, jq | git, curl, jq |
--| **Install packages at runtime** | ✔ (has `sudo`) | ✘ | ✘ | ✘ |
--| **Multi-user mode** | ✔ | ✘ | ✘ | ✘ |
--| **Egress firewall** | ✔ | ✔ | ✔ | ✘ |
--
--**`slim`** and **`alpine`** have the same feature set. Slim uses Debian (glibc) for broader binary compatibility; Alpine uses musl libc and is smaller, but some C-extension pip packages may need to compile from source.
--
--```bash
--docker run -d -p 8000:8000 -e OPEN_TERMINAL_API_KEY=secret ghcr.io/open-webui/open-terminal:slim
--docker run -d -p 8000:8000 -e OPEN_TERMINAL_API_KEY=secret ghcr.io/open-webui/open-terminal:alpine
--docker run -d -p 8000:8000 -e OPEN_TERMINAL_API_KEY=secret ghcr.io/open-webui/open-terminal:openshift
--```
--
--> [!NOTE]
--> Slim and Alpine don't support `OPEN_TERMINAL_PACKAGES` / `OPEN_TERMINAL_PIP_PACKAGES` / `OPEN_TERMINAL_NPM_PACKAGES`. To add packages, extend [Dockerfile.slim](Dockerfile.slim) or [Dockerfile.alpine](Dockerfile.alpine).
--
--> [!NOTE]
--> The default `latest` image includes LibreOffice for Word, Excel, and PowerPoint to PDF conversions. The `slim`, `alpine`, and `openshift` images stay minimal; build a custom image if those variants need Office conversion tools.
--
--> [!NOTE]
--> The OpenShift image is for restricted non-root pod policies. It does not support runtime package installs, Docker socket access, the iptables egress firewall, or `OPEN_TERMINAL_MULTI_USER=true`. Build a custom image ahead of time when OpenShift users need extra tools.
--
--#### Updating
--
--```bash
--docker pull ghcr.io/open-webui/open-terminal
--docker rm -f open-terminal
--```
--
--Then re-run the `docker run` command above.
--
--### Bare Metal
--
--No Docker? No problem. Open Terminal is a standard Python package:
--
--```bash
--# One-liner with uvx (no install needed)
--uvx open-terminal run --host 0.0.0.0 --port 8000 --api-key your-secret-key
--
--# Or install globally with pip
--pip install open-terminal
--open-terminal run --host 0.0.0.0 --port 8000 --api-key your-secret-key
--```
--
--> [!CAUTION]
--> On bare metal, commands run directly on your machine with your user's permissions. Use Docker if you want sandboxed execution.
--
--#### Temporary public access with Cloudflare
--
--Add `--cftunnel` to publish the REST API at a temporary HTTPS URL:
--
--```bash
--# Set OPEN_TERMINAL_API_KEY securely, or set api_key in your TOML config first.
--uvx open-terminal run --cftunnel
--
--# Approve downloading cloudflared when running without an interactive terminal.
--uvx open-terminal run --cftunnel --yes
--```
--
--An explicitly configured API key is required: use `OPEN_TERMINAL_API_KEY`,
--`OPEN_TERMINAL_API_KEY_FILE`, TOML `api_key`, or `--api-key`. Environment variables
--and TOML avoid exposing the key in command arguments. Unlike ordinary `run`, this
--mode does not generate or print a key. The key is for Open Terminal; no Cloudflare
--account, domain, or Cloudflare API key is needed.
--
--On first use, Open Terminal uses `cloudflared` from `PATH` if available. Otherwise,
--it offers to download a pinned official release after showing its source and
--Cloudflare's license/terms links. The prompt defaults to no. `--yes` approves that
--download and is valid only with `--cftunnel`. In noninteractive sessions, install
--`cloudflared` yourself or supply `--yes`. Verified cached installations are reused
--without prompting or checking for a newer release.
--
--Managed downloads support macOS and Linux on x86-64/ARM64, and Windows on x86-64.
--Other platforms need an executable on `PATH`. Both download and executable hashes
--are checked; cached executables are verified on every launch. An executable found
--on `PATH` is managed by you and does not receive this checksum verification.
--The managed version and hashes are updated with Open Terminal releases.
--
--Caches contain version/platform subdirectories under:
--
--| Platform | Cache location |
--|---|---|
--| Linux | `$XDG_CACHE_HOME/open-terminal`, or `~/.cache/open-terminal` |
--| macOS | `~/Library/Caches/open-terminal` |
--| Windows | `%LOCALAPPDATA%\open-terminal\Cache`, or the corresponding `AppData\Local` directory under your home |
--
--The server defaults to `127.0.0.1` in this mode. An explicit `--host` or configured
--`host` still takes precedence. Use a fixed port between 1 and 65535. Once the
--public health check succeeds, the console prints `Public: https://….trycloudflare.com`.
--Point your client at that URL and configure its existing bearer API key separately.
--Terminal WebSockets retain first-message authentication.
--
--Press Ctrl+C to stop both the API and tunnel. If tunnel startup fails or the
--connector exits, Open Terminal stops instead of silently continuing locally.
--Transient connection failures are handled by `cloudflared`'s own reconnection.
--The connector uses HTTP/2 so this HTTP API does not depend on QUIC/UDP connectivity.
--Existing Cloudflare configuration and tunnel environment overrides are isolated
--from this launch. No browser, background service, or persistent hostname is created.
--
--> [!CAUTION]
--> This publishes the API running on your machine. Anyone holding the key can run
--> commands and access files with your permissions. Health, capability discovery,
--> and API documentation remain public; the OpenAPI schema includes some host
--> metadata. CORS remains configurable with `--cors-allowed-origins` and is not a
--> replacement for API-key authentication.
--
--[Quick Tunnels](https://developers.cloudflare.com/tunnel/get-started/quick-tunnels/)
--are for temporary development use: hostnames change on each launch, there is no
--uptime guarantee, at most 200 requests can be in flight, and SSE is unsupported.
--Command-output polling works without SSE; proxied applications using SSE remain
--subject to this limitation. The local machine and both processes must stay running.
--This option applies to `run`, not the MCP command.
--
--If setup fails:
--
--- **Download blocked or cache unwritable:** check network access to official
--  GitHub release downloads and cache permissions, or
--  [install cloudflared manually](https://developers.cloudflare.com/tunnel/downloads/).
--- **Checksum mismatch:** nothing unverified is executed. Retry the verified
--  download; do not bypass verification. A corrupt cache requires download consent
--  again.
--- **Installed executable incompatible:** update `cloudflared` on `PATH`, or remove
--  that installation from `PATH` to use the managed version.
--- **Startup timeout:** inspect the displayed connector diagnostics and local port
--  binding. Ensure outbound Cloudflare Tunnel connectivity is allowed. A public URL
--  is not announced until its HTTPS health check succeeds. The last health-check
--  error identifies DNS/TLS failures; the assigned `trycloudflare.com` hostname must
--  resolve from this machine. A DNS resolver may briefly cache a not-yet-published
--  hostname as missing even after the connector has registered successfully.
--
--#### Customizing the Docker Environment
--
--The easiest way to add extra packages is with environment variables — no fork needed:
--
--```bash
--docker run -d --name open-terminal -p 8000:8000 \
--  -e OPEN_TERMINAL_PACKAGES="cowsay figlet" \
--  -e OPEN_TERMINAL_PIP_PACKAGES="httpx polars" \
--  -e OPEN_TERMINAL_NPM_PACKAGES="typescript tsx" \
--  ghcr.io/open-webui/open-terminal
--```
--
--| Variable | Description |
--|---|---|
--| `OPEN_TERMINAL_PACKAGES` | Space-separated list of **apt** packages to install at startup |
--| `OPEN_TERMINAL_PIP_PACKAGES` | Space-separated list of **pip** packages to install at startup |
--| `OPEN_TERMINAL_NPM_PACKAGES` | Space-separated list of **npm** packages to install globally at startup |
--
--> [!NOTE]
--> Packages are installed each time the container starts, so startup will take longer with large package lists. For heavy customization, build a custom image instead.
--
--#### Docker Access
--
--The image includes the Docker CLI, Compose, and Buildx. To let agents build images, run containers, etc., mount the host's Docker socket:
--
--```bash
--docker run -d --name open-terminal -p 8000:8000 \
--  -v /var/run/docker.sock:/var/run/docker.sock \
+-docker run -d --name open-terminal --restart unless-stopped \
+-  -p 8000:8000 \
 -  -v open-terminal:/home/user \
--  ghcr.io/open-webui/open-terminal
+-  -e OPEN_TERMINAL_API_KEY=your-secret-key \
+-  ghcr.io/open-webui/open-terminal:latest
 -```
 -
--> [!CAUTION]
--> Mounting the Docker socket gives the container **full control over the host's Docker daemon**, which is effectively root access on the host machine. Anyone with access to the terminal can pull/run arbitrary containers (including `--privileged` ones), mount host directories, access host networking, and manage all containers on the host. Only do this in fully trusted environments.
+-The API is available at `http://localhost:8000`, with interactive docs at [/docs](http://localhost:8000/docs). The volume keeps your files between container updates. Replace `your-secret-key` with your own key.
 -
--For full control, fork the repo, edit the [Dockerfile](Dockerfile), and build your own image:
+-| Image tag | Includes |
+-| --- | --- |
+-| `latest` | Full toolkit: Python, Node.js, build tools, browser, desktop, and document tools |
+-| `agents` | Everything in `latest`, plus the latest Codex and Claude Code CLIs |
+-| `cuda` | Full environment with CUDA toolkit and GPU-enabled PyTorch |
+-| `slim` | Minimal Debian environment with git, curl, and jq |
+-| `alpine` | Minimal Alpine environment with git, curl, and jq |
+-| `openshift` | Minimal image for OpenShift restricted non-root policies |
+-
+-Use `:agents` to run `codex` or `claude` from a terminal, signing in with your own account. See the [deployment guide](docs/deployment.md) for agent setup, image capabilities, custom packages, and updates.
+-
+-### Python
+-
+-Requires Python 3.11+.
 -
 -```bash
--docker build -t my-terminal .
--docker run -d --name open-terminal -p 8000:8000 my-terminal
+-# uv (replace your-secret-key)
+-uvx open-terminal@latest run --host 0.0.0.0 --port 8000 --api-key your-secret-key
+-
+-# Or pip
+-pip install open-terminal
+-open-terminal run --host 0.0.0.0 --port 8000
 -```
 -
+-Linux defaults to a separate desktop, preferring GNOME and falling back to XFCE. Both use the noVNC viewer, including GNOME on Wayland-only systems such as Ubuntu 26.04. GNOME Wayland additionally requires `x11vnc` for its VNC transport; see [desktop setup](docs/configuration.md#desktop) for all required packages. Keep your existing display manager if prompted during installation. Docker `latest` includes XFCE and its dependencies. Sharing your actual logged-in desktop requires `--desktop-mode host`.
+-
+-If no API key is configured, one is generated and printed at startup. For Docker, find it with `docker logs open-terminal`.
+-
+-> [!CAUTION]
+-> The API key grants command and file access. On bare metal, commands run with your user's permissions. Give access only to people and agents you trust.
+-
+-### Private local IPC
+-
+-Desktop clients can use the existing HTTP/WebSocket API without opening a TCP listener:
+-
+-```bash
+-# macOS/Linux: use a socket inside a directory owned by the current user (mode 0700).
+-open-terminal run --isolated --ipc /path/to/private-directory/api.sock
+-```
+-
+-On Windows, use a local named pipe, for example
+-`open-terminal run --isolated --ipc \\.\pipe\open-terminal-private`.
+-API-key authentication still applies. `--port 8000` adds a TCP listener;
+-it binds to `127.0.0.1` unless `--host 0.0.0.0` is explicitly supplied.
+-Use port `0` to select an available port. The bind address and port are logged at startup.
+-With `--ipc`, `--host` requires an explicit `--port`; `--cftunnel` is not supported.
+-
+-## Connect to Open WebUI
+-
+-1. Open **Settings → Admin → Integrations → Open Terminal**.
+-2. Add a URL reachable from the Open WebUI server and your API key.
+-3. Enable the connection and select the terminal in chat.
+-
+-Use the dedicated **Open Terminal** section to get the file browser and terminal panel. Compare [connection modes](docs/deployment.md#connecting-to-open-webui), or see the [connection guide](https://docs.openwebui.com/features/open-terminal/setup/connecting/) for Docker networking and personal connections.
 -
 -## Configuration
 -
--Open Terminal can be configured via a TOML config file, environment variables, and CLI flags. Settings are resolved in this order (highest priority wins):
+-### Coding agents in chat
 -
--1. **CLI flags** (`--host`, `--port`, `--api-key`, etc.)
--2. **Environment variables** (`OPEN_TERMINAL_API_KEY`, etc.)
--3. **User config** — `$XDG_CONFIG_HOME/open-terminal/config.toml` (defaults to `~/.config/open-terminal/config.toml`)
--4. **System config** — `/etc/open-terminal/config.toml`
--5. **Built-in defaults**
+-Install and sign in to the agent CLIs as the user running Open Terminal. In a compatible Open WebUI checkout, selecting this terminal adds its discovered models to the existing model selector as `<agent>/<model>`. Agent conversations run in the terminal's current directory, with streaming output, native tool/extension approvals, attachments, Stop, and conversation continuation.
 -
--Create a config file at either location with any of these keys (all optional):
+-| Agent | Native interface | Executable override |
+-| --- | --- | --- |
+-| Codex | `codex app-server --listen stdio://` | `OPEN_TERMINAL_CODEX_COMMAND` |
+-| Claude Code | `claude --input-format stream-json --output-format stream-json` | `OPEN_TERMINAL_CLAUDE_COMMAND` |
+-| Cursor | `agent acp` | `OPEN_TERMINAL_CURSOR_COMMAND` |
+-| Grok | `grok --no-auto-update agent stdio` | `OPEN_TERMINAL_GROK_COMMAND` |
+-| OpenCode | `opencode acp` | `OPEN_TERMINAL_OPENCODE_COMMAND` |
+-| Cline | `cline --acp` | `OPEN_TERMINAL_CLINE_COMMAND` |
+-| Gemini CLI | `gemini --acp` | `OPEN_TERMINAL_GEMINI_COMMAND` |
+-| Pi | `pi --mode rpc` | `OPEN_TERMINAL_PI_COMMAND` |
 -
--```toml
--host = "0.0.0.0"
--port = 8000
--api_key = "sk-my-secret-key"
--cors_allowed_origins = "*"
--log_dir = "/var/log/open-terminal"
--binary_mime_prefixes = "image,audio"
--execute_timeout = 5  # seconds to wait for command output (unset by default)
--file_browser_root = "home"
--enable_browser = true
--enable_desktop = true
--```
+-These adapters target current CLI protocols. ACP model discovery prefers session config options and also reads the native `models` field still advertised by current agents such as Gemini. Pi requires the current RPC `agent_settled` completion event and `--session-id` support. There are no hardcoded model lists. Log in through the CLI before using WebUI; the integration does not run interactive login flows. ACP agents execute their own filesystem and terminal tools in this environment. Pi follows its native tool policy; WebUI forwards extension confirmation dialogs but does not add a separate per-tool permission layer.
 -
--Browser and desktop support are enabled by default. Set `OPEN_TERMINAL_ENABLE_BROWSER=false`
--or `OPEN_TERMINAL_ENABLE_DESKTOP=false` to disable their HTTP and WebSocket endpoints
--and advertise them as disabled in `/api/config`. Values `false`, `0`, and `no`
--(case-insensitive) disable the feature. Restart the server after changing these settings.
--Desktop support still requires its platform dependencies to be available.
+-ACP history replay is suppressed when resuming an already saved WebUI conversation. If an agent does not advertise native resume, the next turn receives the saved conversation text instead. Agent-specific editor extensions beyond ACP's standard permissions and form elicitation are not implemented.
 -
--### Use your running Chrome
+-The same flow works through Tether's saved connection and outbound relay; the hosted server does not need to reach the local machine's IP. All three applications need the agent-capable changes. Provider CLIs and their login credentials stay in the terminal environment; no provider SDK is required in WebUI. Executable overrides above accept a path to the installed CLI.
 -
--Browser defaults to `managed`: Open Terminal launches a separate Chrome profile.
--To open tabs in your running Chrome with its signed-in sessions, select `personal`:
+-The authenticated `/agents` catalog advertises installed providers and models. `POST /agents/{provider}/sessions` starts an owned process; `/agents/sessions/{id}` inspects or deletes it. Its `/connect` WebSocket carries native JSONL inside sequenced input/output frames with acknowledgements and replay. Sessions require `X-User-Id` and `X-Session-Id` ownership headers (single-user clients may omit `X-User-Id`). WebSocket clients send an initial `{ "type": "auth", "token": "<API key>", "cursor": 0 }` frame. Agent turns use a single backend task and resume the provider's saved conversation on the next turn; branching/regeneration requires a new chat.
 -
--```sh
--export OPEN_TERMINAL_BROWSER_MODE=personal
--```
+-### Server settings
 -
--In Chrome 144+, enable debugging at `chrome://inspect/#remote-debugging` and approve
--the connection when Chrome asks. Open Terminal reads `DevToolsActivePort` from the
--current OS user's normal Chrome data directory. To select another instance, set
--one of these optional overrides:
+-Configure Open Terminal with CLI flags, environment variables, or a TOML file. CLI flags take precedence.
 -
--```sh
--export OPEN_TERMINAL_BROWSER_USER_DATA_DIR="/path/to/chrome-user-data"
--# Or connect to an explicit HTTP debugging address or ws:// / wss:// endpoint:
--export OPEN_TERMINAL_BROWSER_CDP_URL="http://127.0.0.1:9222"
--```
+-| Guide | Covers |
+-| --- | --- |
+-| [Configuration](docs/configuration.md) | Config files, browser sessions, storage, and file previews |
+-| [Deployment](docs/deployment.md) | Docker variants, coding agents, custom packages, updates, and multi-user setup |
+-| [Temporary public access](docs/tunnels.md) | Cloudflare tunnels and troubleshooting |
+-| [API reference](http://localhost:8000/docs) | Interactive endpoints on your running instance |
 -
--An explicit CDP URL takes precedence over the data directory. If the selected
--instance is unavailable, Open Terminal returns an error rather than launching or
--choosing another browser. The equivalent TOML keys are `browser_mode`,
--`browser_user_data_dir`, and `browser_cdp_url`. Restart Open Terminal after changes.
+-## Multi-user deployments
 -
--Use Chrome mode in WebUI as usual. Open Terminal creates a tab in the configured
--browser using the same session API, tools, and viewer. No WebUI changes are needed.
--Closing the session or stopping Open Terminal closes the tabs it created, leaving
--your browser and other tabs open. Personal mode requires single-user operation.
+-Built-in multi-user mode separates workspaces inside one shared container; it does **not** isolate users and is intended for small, trusted deployments.
 -
--Chromium's sandbox is enabled by default outside Docker. All published Docker image
--variants set `OPEN_TERMINAL_BROWSER_NO_SANDBOX=true` so Browser can start under
--Docker's default security restrictions when Chromium is installed. This applies to
--both managed Browser tabs and Chromium launched from the Linux Desktop in the full
--Docker image. Container isolation remains unchanged, but Chromium's own sandbox
--no longer protects files and processes inside the container from a browser exploit.
+-For separate containers per user, use [Terminals](https://github.com/open-webui/terminals). Production use requires an [Open WebUI Enterprise License](https://docs.openwebui.com/enterprise/). See the [security policy](SECURITY.md) for the trust model.
 -
--To enable Chromium's sandbox in Docker, pass
--`-e OPEN_TERMINAL_BROWSER_NO_SANDBOX=false` when creating the container; the runtime
--must permit Chromium's sandbox operations. Outside Docker, set the variable to
--`true` only if your deployment cannot support the sandbox. Values `true`, `1`, and
--`yes` (case-insensitive) disable the sandbox. Restart or recreate Open Terminal
--after changing this setting.
+-## Support
 -
--> [!TIP]
--> Use the system config at `/etc/open-terminal/config.toml` to set site-wide defaults for host and port, and the user config for personal settings like the API key — this keeps the key out of `ps` / `htop`.
--
--You can also point to a specific config file:
--
--```bash
--open-terminal run --config /path/to/my-config.toml
--```
--
--### Memory management
--
--File and command-output responses stream from disk, uploads are copied in chunks,
--and generated ZIP/PDF files are removed after sending or cancellation. Log rotation
--keeps the original newest-half behavior without loading the entire log into memory.
--Search listings and ranking use temporary disk storage while preserving full matches.
--
--Process, terminal, notebook, and document-worker cleanup releases readers, file
--handles, and child processes on completion, cancellation, or server shutdown.
--The existing command-log retention and notebook idle timeout still apply.
--
--### File Browser Root
--
--Open Terminal reports file-browser root metadata from `GET /files/cwd` so clients can hide parent navigation above a friendly starting point.
--
--Set `OPEN_TERMINAL_FILE_BROWSER_ROOT` to:
--
--| Value | Behavior |
--|---|---|
--| `home` | Default. Report the current user's home directory as `Home` |
--| `/workspace` | Report an explicit path as the visual root |
--| `{{home}}/project` | Report a path under the current user's home |
--| `filesystem` | Opt out and report no visual root metadata |
--
--This is a UI hint for clients. It does not restrict terminal commands or file APIs.
--
--### External Workspace Storage
--
--Open Terminal uses the filesystem it is mounted on. To store workspace files
--externally, mount that storage into the container:
--
--- Single-user: `/home/user`
--- Multi-user: `/home`
--
--This can be a Docker volume, Kubernetes persistent volume, NFS/Azure Files
--mount, or FUSE mount such as blobfuse, s3fs, or rclone.
--
--### Office Previews
--
--`GET /files/view?path=...` always returns the original file by default. Clients
--that want a rendered preview can add `preview=true`; when LibreOffice is
--available the server can return DOCX and PPTX previews as PDF. When rendered
--preview support is not available, the same endpoint falls back to returning the
--original file bytes.
--
--## Using with Open WebUI
--
--Open Terminal integrates with [Open WebUI](https://github.com/open-webui/open-webui), giving your AI assistants the ability to run commands, manage files, and interact with a terminal right from the AI interface. Make sure to add it under **Open Terminal** in the integrations settings, not as a tool server. Adding it as an Open Terminal connection gives you a built-in file navigation sidebar where you can browse directories, upload, download, and edit files. There are two ways to connect:
--
--### Direct Connection
--
--Users can connect their own Open Terminal instance from their user settings. This is useful when the terminal is running on their local machine or a network only they can reach, since requests go directly from the **browser**.
--
--1. Go to **User Settings → Integrations → Open Terminal**
--2. Add the terminal **URL** and **API key**
--3. Enable the connection
--
--### System-Level Connection (Multi-User)
--
--Admins can configure Open Terminal connections for all their users from the admin panel. No additional services required. Multiple terminals can be set up with access controlled at the user or group level. Requests are proxied through the Open WebUI **backend**, so the terminal only needs to be reachable from the server.
--
--1. Go to **Admin Settings → Integrations → Open Terminal**
--2. Add the terminal **URL** and **API key**
--3. Enable the connection
--
--#### Built-in Multi-User Mode
--
--> [!CAUTION]
--> **Multi-user mode separates workspaces. It does not create a security boundary between users, and it is not designed for production multi-user deployments.**
--> Everyone shares one container: one kernel, one process list, one network stack, one temp directory. Users can watch each other's running commands, reach ports other users open, exhaust CPU, memory and disk for everyone, and interfere with shared system state. Provisioning accounts requires elevated privileges inside the container, so a user who sets out to reach root inside that container will find a way. Run this mode only where every user on the instance is trusted at the same level, and give each user their own instance whenever that trust does not hold. See [SECURITY.md](SECURITY.md) for how reports about this mode are handled.
--
--For small, trusted deployments you can give each user their own workspace inside a single container:
--
--```bash
--docker run -d --name open-terminal -p 8000:8000 \
--  -v open-terminal:/home \
--  -e OPEN_TERMINAL_MULTI_USER=true \
--  -e OPEN_TERMINAL_API_KEY=your-secret-key \
--  ghcr.io/open-webui/open-terminal
--```
--
--Each user automatically gets a dedicated Linux account with its own home directory, so files, commands, and terminals stay in their own workspace and users do not walk over each other's work. Standard Unix permissions keep the workspaces apart in day-to-day use. They do not protect users from each other, and they are not meant to.
--
--In multi-user mode, requests that access a user's workspace must include `X-User-Id` alongside the API key. Missing user IDs return HTTP 400. `X-Session-Id` tracks the working directory separately for each user, so users can reuse a session ID without changing each other's working directory. Single-user mode does not require `X-User-Id`.
--
--## API Docs
--
--Full interactive API documentation is available at [http://localhost:8000/docs](http://localhost:8000/docs) once your instance is running.
+-[Open an issue](https://github.com/open-webui/open-terminal/issues) for bugs or setup problems. Report vulnerabilities privately through [GitHub Security Advisories](https://github.com/open-webui/open-terminal/security/advisories/new).
 -
 -## Star History
 -
@@ -655,20 +426,18 @@ index bab88cb..1043455 100644
 -  </picture>
 -</a>
 -
--> [!TIP]
--> **Need real isolation between users?** **[Terminals](https://github.com/open-webui/terminals)** provisions and manages a separate Open Terminal container per user, with its own files, processes, resource limits and network boundary. That is the setup to use when users must be protected from each other. Terminals requires an [Open WebUI Enterprise License](https://docs.openwebui.com/enterprise/) for production use, see the [Terminals documentation](https://docs.openwebui.com/features/open-terminal/terminals/) for deployment and licensing details. Built-in multi-user mode (`OPEN_TERMINAL_MULTI_USER=true`) only gives each user their own workspace inside one shared container.
--
 -## License
 -
--MIT — see [LICENSE](LICENSE) for details.
+-[MIT](LICENSE). Bundled third-party tools retain their own licenses and terms.
 +Each input is limited to 50 MiB, two million extracted characters, and 50,000 lines. Extraction and diffing share a 60-second timeout; at most two comparisons run per executor. WangH accepts serialized results up to 16 MiB. Timeout or disconnect kills and awaits the child process. The gateway and Terminals policy proxy propagate cancellation before response headers arrive, including a response racing with cancellation. The frontend displays a bounded subset of rows while keeping the complete difference counts.
 diff --git a/open_terminal/env.py b/open_terminal/env.py
-index 085ef25..7023c91 100644
+index b98886d..9dec1b1 100644
 --- a/open_terminal/env.py
 +++ b/open_terminal/env.py
-@@ -1,11 +1,17 @@
+@@ -1,14 +1,19 @@
  import os
 +import re
+ import sys
  
  from open_terminal import config
  
@@ -683,10 +452,12 @@ index 085ef25..7023c91 100644
 +        if not key.startswith("OPEN_TERMINAL_")
 +        and not re.search(r"KEY|PASSWORD|SECRET|TOKEN", key, re.IGNORECASE)
 +    }
+     if BROWSER_NO_SANDBOX:
+-        # The Docker image's Chromium launcher reads this to add --no-sandbox.
+         env["OPEN_TERMINAL_BROWSER_NO_SANDBOX"] = "true"
      if extra:
          env.update(extra)
-     return env
-@@ -74,6 +80,15 @@ MAX_TERMINAL_SESSIONS = int(
+@@ -78,6 +83,15 @@ MAX_TERMINAL_SESSIONS = int(
      )
  )
  
@@ -702,7 +473,7 @@ index 085ef25..7023c91 100644
  ENABLE_TERMINAL = os.environ.get(
      "OPEN_TERMINAL_ENABLE_TERMINAL",
      str(config.get("enable_terminal", True)),
-@@ -84,6 +99,10 @@ TERMINAL_TERM = os.environ.get(
+@@ -88,6 +102,10 @@ TERMINAL_TERM = os.environ.get(
      config.get("term", "xterm-256color"),
  )
  
@@ -714,7 +485,7 @@ index 085ef25..7023c91 100644
  _execute_timeout = os.environ.get(
      "OPEN_TERMINAL_EXECUTE_TIMEOUT",
 diff --git a/open_terminal/main.py b/open_terminal/main.py
-index da24679..e5e5eeb 100644
+index bce63b1..97ab5ba 100644
 --- a/open_terminal/main.py
 +++ b/open_terminal/main.py
 @@ -1,4 +1,5 @@
@@ -723,7 +494,7 @@ index da24679..e5e5eeb 100644
  from importlib.metadata import version as _pkg_version
  import fnmatch
  import heapq
-@@ -21,23 +22,27 @@ import sys
+@@ -21,25 +22,29 @@ import sys
  import time
  import uuid
  from dataclasses import dataclass, field
@@ -743,6 +514,8 @@ index da24679..e5e5eeb 100644
 +from starlette.formparsers import MultiPartParser, MultiPartException, parse_options_header
 +from starlette.requests import ClientDisconnect
  
+ from open_terminal.agents import discovery as agent_discovery, sessions as agent_sessions
+ from open_terminal.agents.router import router as agent_router
  from open_terminal.dependencies import get_filesystem, matches_api_key, verify_api_key
 -from open_terminal.env import API_KEY, BINARY_FILE_MIME_PREFIXES, CORS_ALLOWED_ORIGINS, ENABLE_BROWSER, ENABLE_DESKTOP, ENABLE_NOTEBOOKS, ENABLE_SYSTEM_PROMPT, ENABLE_TERMINAL, EXECUTE_DESCRIPTION, EXECUTE_TIMEOUT, FILE_BROWSER_ROOT, LOG_DIR, MAX_TERMINAL_SESSIONS, MULTI_USER, OPEN_TERMINAL_INFO, PROCESS_LOG_RETENTION, SESSION_CWD_TTL, SYSTEM_PROMPT, TERMINAL_TERM
 -from open_terminal.env import sanitized_environ
@@ -757,9 +530,9 @@ index da24679..e5e5eeb 100644
 +from open_terminal.utils.limits import CHUNK_SIZE, NormalizeNullQueryMiddleware, run_io, run_worker
 +from open_terminal.utils.office_preview import OFFICE_EXTENSIONS, MAX_PREVIEW_BYTES, cached_office_preview, render_office_preview
  from open_terminal.utils.git import GitRepository
+ from open_terminal.utils.system import collect_system_info, foreground_process
  from open_terminal.utils.events import system_events
- from open_terminal.utils.search import search_entries, matching_files, ranked_page
-@@ -71,6 +76,23 @@ except ImportError:
+@@ -75,6 +80,23 @@ except ImportError:
      _PTY_AVAILABLE = False  # Windows
  
  
@@ -783,7 +556,7 @@ index da24679..e5e5eeb 100644
  def get_system_info() -> str:
      """Gather runtime system metadata for the OpenAPI description."""
      shell = os.environ.get("SHELL", "/bin/sh")
-@@ -159,31 +181,6 @@ def get_file_browser_root(fs: UserFS) -> dict[str, str] | None:
+@@ -163,31 +185,6 @@ def get_file_browser_root(fs: UserFS) -> dict[str, str] | None:
      return {"path": root_path, "label": label}
  
  
@@ -815,7 +588,7 @@ index da24679..e5e5eeb 100644
  @asynccontextmanager
  async def lifespan(app):
      maintenance = asyncio.create_task(_maintenance_loop())
-@@ -352,14 +349,14 @@ class BackgroundProcess:
+@@ -359,14 +356,14 @@ class BackgroundProcess:
      id: str
      command: str
      runner: ProcessRunner
@@ -832,7 +605,7 @@ index da24679..e5e5eeb 100644
      changed: asyncio.Event = field(default_factory=asyncio.Event, repr=False)
  
      def notify_output(self):
-@@ -368,6 +365,7 @@ class BackgroundProcess:
+@@ -375,6 +372,7 @@ class BackgroundProcess:
  
  
  _processes: dict[str, BackgroundProcess] = {}
@@ -840,7 +613,7 @@ index da24679..e5e5eeb 100644
  _process_list_changed = asyncio.Event()
  
  
-@@ -578,6 +576,24 @@ async def _list_skills_in_dir(fs: UserFS, root: str, scope: str) -> list[SkillSu
+@@ -598,6 +596,24 @@ async def _list_skills_in_dir(fs: UserFS, root: str, scope: str) -> list[SkillSu
  # Files
  # ---------------------------------------------------------------------------
  
@@ -865,7 +638,7 @@ index da24679..e5e5eeb 100644
  
  @app.get(
      "/files/cwd",
-@@ -698,6 +714,31 @@ async def list_files(
+@@ -718,6 +734,31 @@ async def list_files(
      return {"dir": target, "writable": await fs.is_writable(target), "entries": entries}
  
  
@@ -897,7 +670,7 @@ index da24679..e5e5eeb 100644
  @app.websocket("/events")
  async def ws_events(ws: WebSocket):
      payload = await _authenticate_websocket(ws)
-@@ -840,13 +881,6 @@ async def git_action(http_request: Request, action: str, payload: GitActionReque
+@@ -881,13 +922,6 @@ async def git_action(http_request: Request, action: str, payload: GitActionReque
      return await GitRepository(fs, payload.root, cwd).action(action, payload.files, payload.message, branch, target)
  
  
@@ -911,7 +684,7 @@ index da24679..e5e5eeb 100644
  @app.get(
      "/files/read",
      operation_id="read_file",
-@@ -903,7 +937,7 @@ async def read_file(
+@@ -944,7 +978,7 @@ async def read_file(
          finally:
              os.unlink(extracted_path)
      if any(mime.startswith(prefix) for prefix in BINARY_FILE_MIME_PREFIXES):
@@ -920,7 +693,7 @@ index da24679..e5e5eeb 100644
      raise HTTPException(415, f"Unsupported binary file type: {mime} ({os.path.getsize(target)} bytes)")
  
  
-@@ -936,8 +970,109 @@ async def display_file(
+@@ -977,8 +1011,109 @@ async def display_file(
      return {"path": target, "exists": exists}
  
  
@@ -1031,7 +804,7 @@ index da24679..e5e5eeb 100644
      include_in_schema=False,
      dependencies=[Depends(verify_api_key)],
  )
-@@ -957,27 +1092,59 @@ async def view_file(
+@@ -998,27 +1133,59 @@ async def view_file(
  
      if preview:
          ext = os.path.splitext(target)[1].lower()
@@ -1103,7 +876,15 @@ index da24679..e5e5eeb 100644
      include_in_schema=False,
      dependencies=[Depends(verify_api_key)],
  )
-@@ -1532,27 +1699,19 @@ async def upload_file(
+@@ -1552,6 +1719,7 @@ async def upload_file(
+     http_request: Request,
+     directory: str = Query(..., description="Destination directory for the file."),
+     fs: UserFS = Depends(get_filesystem),
++    overwrite: bool = True,
+ ):
+     try:
+         content_type, _ = parse_options_header(http_request.headers.get("content-type"))
+@@ -1575,37 +1743,58 @@ async def upload_file(
      filename = os.path.basename(file.filename or "upload")
      directory = fs.resolve_path(directory)
      path = os.path.normpath(os.path.join(directory, filename))
@@ -1133,7 +914,9 @@ index da24679..e5e5eeb 100644
 -        raise HTTPException(403, str(exc))
 -    except OSError as exc:
 -        raise HTTPException(400, str(exc))
-+        size = await fs.write_chunks(path, chunks())
++        size = await fs.write_chunks(path, chunks(), overwrite=overwrite)
++    except FileExistsError as e:
++        raise HTTPException(status_code=409, detail="A file with this name already exists") from e
 +    except PermissionError as e:
 +        raise HTTPException(status_code=403, detail=str(e))
 +    except OSError as e:
@@ -1141,7 +924,141 @@ index da24679..e5e5eeb 100644
      finally:
          await form.close()
      return {"path": path, "size": size}
-@@ -1650,7 +1809,7 @@ async def archive_paths(
+ 
+ 
++@app.post("/files/create", include_in_schema=False, dependencies=[Depends(verify_api_key)])
++async def create_file(http_request: Request, directory: str, fs: UserFS = Depends(get_filesystem)):
++    """Reuse upload handling while refusing to replace an existing file."""
++    return await upload_file(http_request, directory, fs, overwrite=False)
++
++
+ class ArchiveRequest(BaseModel):
+     paths: list[str] = Field(
+         ...,
+         description="List of file or directory paths to include in the ZIP archive.",
+     )
++    roots: list[str] | None = None
++    names: list[str] | None = None
++    exclude: list[str] = Field(default_factory=list)
++
++
++@app.post("/files/workspace/archive", include_in_schema=False, dependencies=[Depends(verify_api_key)])
++async def archive_workspace_paths(request: ArchiveRequest, fs: UserFS = Depends(get_filesystem)):
++    """Require per-selection workspace roots before using the existing ZIP builder."""
++    if request.roots is None or request.names is None or not 1 <= len(request.paths) <= 500:
++        raise HTTPException(400, "Workspace archive roots and names are required")
++    try:
++        return await archive_paths(request, fs)
++    except HTTPException as error:
++        # A 404 on this dedicated endpoint means an executor needs updating.
++        if error.status_code == 404:
++            raise HTTPException(422, "A selected workspace entry is unavailable") from error
++        raise
++    except PermissionError as error:
++        raise HTTPException(403, "A selected entry is outside the workspace") from error
++    except (ValueError, FileNotFoundError, NotADirectoryError) as error:
++        raise HTTPException(422, "A selected workspace entry is unavailable") from error
+ 
+ 
+ @app.post(
+@@ -1622,16 +1811,29 @@ async def archive_paths(
+ 
+     if not request.paths:
+         raise HTTPException(status_code=400, detail="No paths provided")
++    scoped = request.roots is not None
++    if scoped and (len(request.roots) != len(request.paths) or request.names is None or len(request.names) != len(request.paths)):
++        raise HTTPException(400, "Archive selections do not match their workspace roots")
+ 
+     resolved = []
+-    for p in request.paths:
++    roots = []
++    for index, p in enumerate(request.paths):
+         target = fs.resolve_path(p)
++        if scoped:
++            root = fs.resolve_path(request.roots[index])
++            fs._check_path(root)
++            fs._check_path(target)
++            if (not os.path.isabs(request.roots[index]) or os.path.commonpath((root, target)) != root
++                    or os.path.realpath(root, strict=True) != root
++                    or os.path.commonpath((root, os.path.realpath(target, strict=True))) != root):
++                raise PermissionError("Archive path is outside the workspace")
++            roots.append(root)
+         if not await fs.exists(target):
+             raise HTTPException(status_code=404, detail=f"Path not found: {p}")
+         resolved.append(target)
+ 
+     # Derive a meaningful archive name from the input paths.
+-    if len(resolved) == 1:
++    if len(resolved) == 1 and not scoped:
+         archive_name = os.path.basename(resolved[0].rstrip("/\\")) or "archive"
+     else:
+         archive_name = "download"
+@@ -1640,28 +1842,57 @@ async def archive_paths(
+     os.close(fd)
+     stop = threading.Event()
+ 
+-    def archive_files(target):
++    def archive_files(target, root=None):
+         if os.path.isfile(target):
+             yield target
+         elif os.path.isdir(target):
++            if scoped:
++                descriptor = fs.open_workspace_directory(target, root)
++                try:
++                    for directory, dirs, files, _directory_fd in os.fwalk('.', dir_fd=descriptor, follow_symlinks=False):
++                        full_directory = os.path.normpath(os.path.join(target, directory))
++                        dirs[:] = [name for name in dirs if name not in request.exclude]
++                        yield full_directory
++                        for name in files:
++                            if name not in request.exclude:
++                                yield os.path.join(full_directory, name)
++                finally:
++                    os.close(descriptor)
++                return
+             for directory, dirs, files in os.walk(target):
+-                dirs[:] = [name for name in dirs if fs.is_path_allowed(os.path.join(directory, name))]
++                dirs[:] = [name for name in dirs if fs.is_path_allowed(os.path.join(directory, name))
++                           and (not scoped or name not in request.exclude and not os.path.islink(os.path.join(directory, name)))]
++                if scoped:
++                    yield directory
+                 for name in files:
+                     full = os.path.join(directory, name)
+-                    if fs.is_path_allowed(full):
++                    if fs.is_path_allowed(full) and (not scoped or name not in request.exclude):
+                         yield full
+ 
+     def _build_zip():
+         with zipfile.ZipFile(temporary, "w", zipfile.ZIP_DEFLATED) as archive:
+-            for target in resolved:
++            used_names = set()
++            for index, target in enumerate(resolved):
+                 fs._check_path(target)
+-                for full in archive_files(target):
++                name = request.names[index] if scoped else os.path.basename(target.rstrip("/\\")) or "dir"
++                if scoped and (name in (".", "..") or not name or any(part in name for part in ("/", "\\", "\x00"))):
++                    raise ValueError("Invalid archive name")
++                original_name = name
++                number = 2
++                while name in used_names:
++                    name = f"{original_name} ({number})"
++                    number += 1
++                used_names.add(name)
++                for full in archive_files(target, roots[index] if scoped else None):
+                     if stop.is_set():
+                         return
+-                    arcname = os.path.basename(full) if full == target else os.path.join(os.path.basename(target.rstrip("/\\")) or "dir", os.path.relpath(full, target))
++                    arcname = name if full == target else os.path.join(name, os.path.relpath(full, target))
++                    if scoped and os.path.isdir(full):
++                        archive.writestr(arcname.rstrip("/") + "/", b"")
++                        continue
+                     info = zipfile.ZipInfo.from_file(full, arcname)
+                     info.compress_type = zipfile.ZIP_DEFLATED
+-                    with open(full, "rb") as source, archive.open(info, "w") as destination:
++                    with (fs.open_workspace_download(full, roots[index]) if scoped else open(full, "rb")) as source, archive.open(info, "w") as destination:
+                         while chunk := source.read(CHUNK_SIZE):
+                             if stop.is_set():
+                                 return
+@@ -1693,7 +1924,7 @@ async def archive_paths(
          401: {"description": "Invalid or missing API key."},
      },
  )
@@ -1150,7 +1067,7 @@ index da24679..e5e5eeb 100644
      _cleanup_expired()
      return [
          {
-@@ -1661,8 +1820,8 @@ async def list_processes(http_request: Request):
+@@ -1704,8 +1935,8 @@ async def list_processes(http_request: Request):
              "log_path": background_process.log_path,
          }
          for background_process in _processes.values()
@@ -1161,7 +1078,7 @@ index da24679..e5e5eeb 100644
      ]
  
  
-@@ -1780,13 +1939,30 @@ async def execute(
+@@ -1823,7 +2054,17 @@ async def execute(
          ge=1,
      ),
  ):
@@ -1179,10 +1096,12 @@ index da24679..e5e5eeb 100644
      fs = get_filesystem(http_request)
      session_id = http_request.headers.get("x-session-id")
      session_cwd = _get_session_cwd(session_id, fs) if session_id else None
-     cwd = fs.resolve_path(request.cwd, cwd=session_cwd) if request.cwd else (session_cwd or fs.home)
+@@ -1842,7 +2083,14 @@ async def execute(
+             # Lets windows opened by commands appear on the user's running desktop.
+             env = {**desktop.command_env, **(request.env or {})}
  
--    runner = await create_runner(request.command, cwd, request.env, run_as_user=fs.username)
-+    subprocess_env = {**subprocess_environment(), **(request.env or {})}
+-    runner = await create_runner(request.command, cwd, env, run_as_user=fs.username)
++    subprocess_env = {**subprocess_environment(), **(env or {})}
 +    _process_starts_pending += 1
 +    try:
 +        runner = await create_runner(
@@ -1193,7 +1112,7 @@ index da24679..e5e5eeb 100644
  
      process_id = time.strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:6]
      log_path = os.path.join(LOG_DIR, "processes", f"{process_id}.jsonl")
-@@ -1832,7 +2008,7 @@ async def execute(
+@@ -1888,7 +2136,7 @@ async def execute(
  )
  async def get_status(
      process_id: str,
@@ -1202,7 +1121,7 @@ index da24679..e5e5eeb 100644
      wait: Optional[float] = Query(
          None,
          description="Seconds to wait for the process to finish before returning. Returns early if the process exits. Null to return immediately.",
-@@ -1850,7 +2026,7 @@ async def get_status(
+@@ -1906,7 +2154,7 @@ async def get_status(
          ge=1,
      ),
  ):
@@ -1211,7 +1130,7 @@ index da24679..e5e5eeb 100644
  
      if wait is None and EXECUTE_TIMEOUT:
          wait = EXECUTE_TIMEOUT
-@@ -1883,8 +2059,8 @@ async def get_status(
+@@ -1939,8 +2187,8 @@ async def get_status(
          401: {"description": "Invalid or missing API key."},
      },
  )
@@ -1222,7 +1141,7 @@ index da24679..e5e5eeb 100644
      if background_process.status != "running":
          raise HTTPException(status_code=400, detail="Process has already exited")
  
-@@ -1919,16 +2095,14 @@ async def send_input(process_id: str, body: InputRequest, http_request: Request)
+@@ -1975,16 +2223,14 @@ async def send_input(process_id: str, body: InputRequest, http_request: Request)
  )
  async def kill_process(
      process_id: str,
@@ -1242,7 +1161,7 @@ index da24679..e5e5eeb 100644
      return {"status": "killed"}
  
  
-@@ -2083,8 +2257,9 @@ if ENABLE_TERMINAL:
+@@ -2139,8 +2385,9 @@ if ENABLE_TERMINAL:
      async def _cleanup_session(session_id: str):
          """Clean up a terminal session's resources.
  
@@ -1254,7 +1173,7 @@ index da24679..e5e5eeb 100644
          that background jobs started inside the terminal (e.g. ``sleep 999 &``)
          are also reaped, and always call ``process.wait()`` to avoid zombies.
          """
-@@ -2132,6 +2307,9 @@ if ENABLE_TERMINAL:
+@@ -2188,6 +2435,9 @@ if ENABLE_TERMINAL:
      @app.post("/api/terminals", dependencies=[Depends(verify_api_key)], include_in_schema=False)
      async def create_terminal(request: Request):
          """Create a new terminal session and return its ID."""
@@ -1264,7 +1183,7 @@ index da24679..e5e5eeb 100644
          if _TERMINAL_BACKEND is None:
              return JSONResponse(
                  {"error": "PTY not available on this platform (install pywinpty on Windows)"},
-@@ -2152,7 +2330,9 @@ if ENABLE_TERMINAL:
+@@ -2208,7 +2458,9 @@ if ENABLE_TERMINAL:
                  status_code=429,
              )
  
@@ -1275,9 +1194,9 @@ index da24679..e5e5eeb 100644
  
          if _TERMINAL_BACKEND == "pty":
              try:
-@@ -2183,7 +2363,11 @@ if ENABLE_TERMINAL:
+@@ -2239,7 +2491,11 @@ if ENABLE_TERMINAL:
                      shell_cmd = [os.environ.get("SHELL", "/bin/sh")]
-                     cwd = session_cwd or os.getcwd()
+                     cwd = session_cwd or start_directory(fs.home)
  
 -                spawn_env = sanitized_environ()
 +                if WORKSPACE_TERMINAL:
@@ -1288,16 +1207,18 @@ index da24679..e5e5eeb 100644
                  spawn_env.setdefault("TERM", TERMINAL_TERM)
                  process = subprocess.Popen(
                      shell_cmd,
-@@ -2192,7 +2376,7 @@ if ENABLE_TERMINAL:
+@@ -2248,9 +2504,7 @@ if ENABLE_TERMINAL:
                      stderr=slave_fd,
                      cwd=cwd,
                      env=spawn_env,
 -                    start_new_session=True,
+-                    # after setsid, so the pty becomes the controlling terminal
+-                    preexec_fn=lambda: fcntl.ioctl(slave_fd, termios.TIOCSCTTY, 0),
 +                    preexec_fn=_pty_child_setup(slave_fd),
                  )
              except Exception:
                  os.close(slave_fd)
-@@ -2214,7 +2398,7 @@ if ENABLE_TERMINAL:
+@@ -2272,7 +2526,7 @@ if ENABLE_TERMINAL:
  
          else:  # winpty
              shell = os.environ.get("COMSPEC", "cmd.exe")
@@ -1306,7 +1227,7 @@ index da24679..e5e5eeb 100644
              spawn_env.setdefault("TERM", TERMINAL_TERM)
              pty_proc = _WinPtyProcess.spawn(
                  [shell],
-@@ -2233,6 +2417,7 @@ if ENABLE_TERMINAL:
+@@ -2291,6 +2545,7 @@ if ENABLE_TERMINAL:
          session.update(
              user_id=request.headers.get("x-user-id", ""),
              chat_id=request.headers.get("x-session-id", ""),
@@ -1314,7 +1235,7 @@ index da24679..e5e5eeb 100644
              output=bytearray(),
              connected=False,
              input_lock=asyncio.Lock(),
-@@ -2247,9 +2432,18 @@ if ENABLE_TERMINAL:
+@@ -2305,9 +2560,18 @@ if ENABLE_TERMINAL:
              "id": session_id,
              "created_at": session["created_at"],
              "pid": session["pid"],
@@ -1333,7 +1254,7 @@ index da24679..e5e5eeb 100644
      async def _read_terminal_output(session: dict):
          """Drain the PTY even while no viewer is attached."""
          try:
-@@ -2288,13 +2482,6 @@ if ENABLE_TERMINAL:
+@@ -2346,13 +2610,6 @@ if ENABLE_TERMINAL:
              return session["pty_process"].isalive()
  
  
@@ -1347,7 +1268,7 @@ index da24679..e5e5eeb 100644
      def _set_terminal_active(session: dict, active: bool):
          if active and not session.get("active", False):
              session["last_active"] = time.monotonic_ns()
-@@ -2302,9 +2489,11 @@ if ENABLE_TERMINAL:
+@@ -2360,9 +2617,11 @@ if ENABLE_TERMINAL:
  
  
      def _user_terminal(request: Request) -> dict:
@@ -1360,7 +1281,7 @@ index da24679..e5e5eeb 100644
          ]
          if sessions:
              return max(sessions, key=lambda session: (session.get("active", False), session.get("last_active", 0)))
-@@ -2316,7 +2505,9 @@ if ENABLE_TERMINAL:
+@@ -2374,7 +2633,9 @@ if ENABLE_TERMINAL:
              if session["backend"] == "pty":
                  await write_pty(session["master_fd"], data)
              else:
@@ -1371,7 +1292,7 @@ index da24679..e5e5eeb 100644
  
  
      @app.get("/api/terminals/user/output", operation_id="read_user_terminal", dependencies=[Depends(verify_api_key)])
-@@ -2376,13 +2567,15 @@ if ENABLE_TERMINAL:
+@@ -2434,13 +2695,15 @@ if ENABLE_TERMINAL:
              "id": session_id,
              "created_at": session["created_at"],
              "pid": session["pid"],
@@ -1388,8 +1309,8 @@ index da24679..e5e5eeb 100644
              return JSONResponse({"error": "Session not found"}, status_code=404)
          await _cleanup_session(session_id)
          return {"status": "deleted"}
-@@ -2423,7 +2616,7 @@ if ENABLE_TERMINAL:
-         running with bounded history.
+@@ -2484,7 +2747,7 @@ if ENABLE_TERMINAL:
+         changes as ``{"type": "process", "pid": ..., "name": ...}`` on Unix.
          """
          session = _terminal_sessions.get(session_id)
 -        if session is None:
@@ -1397,7 +1318,7 @@ index da24679..e5e5eeb 100644
              await ws.close(code=4004, reason="Session not found")
              return
  
-@@ -2435,13 +2628,6 @@ if ENABLE_TERMINAL:
+@@ -2496,13 +2759,6 @@ if ENABLE_TERMINAL:
          payload = await _authenticate_websocket(ws)
          if payload is None:
              return
@@ -1428,32 +1349,39 @@ index ac6c1c7..d8c1043 100644
  
      doc = DocxDocument(file_path)
 diff --git a/open_terminal/utils/events.py b/open_terminal/utils/events.py
-index 5d1415d..ed83d18 100644
+index 129e29d..a614cdb 100644
 --- a/open_terminal/utils/events.py
 +++ b/open_terminal/utils/events.py
 @@ -7,7 +7,6 @@ import threading
  
  import anyio
  from fastapi import HTTPException, WebSocket, WebSocketDisconnect
--from watchfiles import awatch
+-import watchfiles
  
  from open_terminal.utils.git import GitRepository
  
-@@ -50,6 +49,10 @@ async def system_events(ws: WebSocket, fs, cwd, ports):
-     async def send_changes(paths, recursive):
-         ready = False
+@@ -45,6 +44,8 @@ class _FSWatcher:
+     def _watch(self):
+         paths, recursive = self.key
          try:
-+            # Wanglab: import lazily so a missing optional watcher only closes
-+            # this subscription instead of preventing Open Terminal startup.
-+            from watchfiles import awatch
++            import watchfiles
 +
              # The first yield happens after the native watcher is installed. Refreshing
              # then closes the race between the initial status request and subscribing.
-             async for changes in awatch(
-@@ -63,7 +66,7 @@ async def system_events(ws: WebSocket, fs, cwd, ports):
-                 elif changes:
-                     # No filenames are exposed; clients only need to invalidate status.
-                     await ws.send_json({"type": "fs:change"})
+             for changes in watchfiles.watch(
+@@ -53,7 +54,7 @@ class _FSWatcher:
+                 stop_event=self.stop, recursive=recursive,
+             ):
+                 self.loop.call_soon_threadsafe(self._notify, changes)
+-        except (OSError, RuntimeError) as exc:
++        except (ImportError, OSError, RuntimeError) as exc:
+             if not self.loop.is_closed():
+                 self.loop.call_soon_threadsafe(self._fail, exc)
+ 
+@@ -134,7 +135,7 @@ async def system_events(ws: WebSocket, fs, cwd, ports):
+         try:
+             async for event in watch_filesystem(paths, recursive):
+                 await ws.send_json({"type": event})
 -        except (OSError, RuntimeError):
 +        except (ImportError, OSError, RuntimeError):
              await ws.close(code=1011, reason="Filesystem watcher unavailable")
@@ -1494,7 +1422,7 @@ index 7b614a5..fdca1fc 100644
                  raise HTTPException(404, f"{Path(path).name}: File not found.")
          except PermissionError as exc:
 diff --git a/open_terminal/utils/fs.py b/open_terminal/utils/fs.py
-index 3afb0f5..518a14c 100644
+index 3afb0f5..f2bf85a 100644
 --- a/open_terminal/utils/fs.py
 +++ b/open_terminal/utils/fs.py
 @@ -18,7 +18,11 @@ import json
@@ -1509,12 +1437,19 @@ index 3afb0f5..518a14c 100644
  
  import aiofiles
  import aiofiles.os
-@@ -258,6 +262,58 @@ class UserFS:
+@@ -258,6 +262,65 @@ class UserFS:
      # Read operations
      # ------------------------------------------------------------------
  
 +    def open_workspace_download(self, path: str, root: str) -> BinaryIO:
 +        """Open a regular file inside an executor-resolved workspace root."""
++        return os.fdopen(self._open_workspace_descriptor(path, root, directory=False), "rb")
++
++    def open_workspace_directory(self, path: str, root: str) -> int:
++        """Return an owned directory descriptor for a workspace-confined walk."""
++        return self._open_workspace_descriptor(path, root, directory=True)
++
++    def _open_workspace_descriptor(self, path: str, root: str, *, directory: bool) -> int:
 +        if not path or not os.path.isabs(root) or "\x00" in path or "\x00" in root:
 +            raise ValueError("Invalid workspace file path")
 +        if os.open not in os.supports_dir_fd or not hasattr(os, "O_NOFOLLOW"):
@@ -1537,7 +1472,7 @@ index 3afb0f5..518a14c 100644
 +        self._check_path(target)
 +        if os.path.commonpath((root, target)) != root:
 +            raise PermissionError("File is outside the selected workspace")
-+        if target == root:
++        if target == root and not directory:
 +            raise FileNotFoundError("Path is not a regular file")
 +
 +        # Walk the resolved path using directory descriptors so a symlink
@@ -1552,13 +1487,13 @@ index 3afb0f5..518a14c 100644
 +                directory_fd = child_fd
 +            file_fd = os.open(
 +                parts[-1],
-+                os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW | os.O_CLOEXEC,
++                os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW | os.O_CLOEXEC | (os.O_DIRECTORY if directory else 0),
 +                dir_fd=directory_fd,
 +            )
 +            try:
-+                if not stat.S_ISREG(os.fstat(file_fd).st_mode):
++                if not directory and not stat.S_ISREG(os.fstat(file_fd).st_mode):
 +                    raise FileNotFoundError("Path is not a regular file")
-+                return os.fdopen(file_fd, "rb")
++                return file_fd
 +            except BaseException:
 +                os.close(file_fd)
 +                raise
@@ -1568,7 +1503,7 @@ index 3afb0f5..518a14c 100644
      async def read(self, path: str) -> bytes:
          """Read raw bytes from *path*."""
          self._check_path(path)
-@@ -318,22 +374,24 @@ class UserFS:
+@@ -318,22 +381,24 @@ class UserFS:
          self._check_path(path)
          def _list_sync():
              entries = []
@@ -1609,12 +1544,12 @@ index 3afb0f5..518a14c 100644
              # Python's Unix stat lacks birth time on Linux; ask GNU stat in batches.
              if entries and entries[0]["created"] is None:
                  for offset in range(0, len(entries), 256):
-@@ -403,6 +461,38 @@ class UserFS:
+@@ -403,6 +468,41 @@ class UserFS:
              await f.write(data)
          await self._chown(path)
  
-+    async def write_chunks(self, path: str, chunks: AsyncIterable[bytes]) -> int:
-+        """Publish complete binary chunks atomically; failed uploads retain the target."""
++    async def write_chunks(self, path: str, chunks: AsyncIterable[bytes], *, overwrite: bool = True) -> int:
++        """Publish complete chunks atomically; overwrite=False requires an absent target."""
 +        self._check_path(path)
 +        parent = os.path.dirname(path)
 +        if parent:
@@ -1637,7 +1572,10 @@ index 3afb0f5..518a14c 100644
 +            if previous is not None:
 +                await asyncio.to_thread(os.chmod, temporary, stat.S_IMODE(previous.st_mode))
 +            await self._chown(temporary)
-+            os.replace(temporary, path)
++            if overwrite:
++                os.replace(temporary, path)
++            else:
++                os.link(temporary, path)
 +            return size
 +        finally:
 +            try:
@@ -2319,10 +2257,10 @@ index 0000000..72903e5
 +    assert output.closed
 diff --git a/tests/test_streaming_upload.py b/tests/test_streaming_upload.py
 new file mode 100644
-index 0000000..169662a
+index 0000000..7119a05
 --- /dev/null
 +++ b/tests/test_streaming_upload.py
-@@ -0,0 +1,274 @@
+@@ -0,0 +1,298 @@
 +import asyncio
 +import importlib
 +import importlib.metadata
@@ -2597,12 +2535,36 @@ index 0000000..169662a
 +            {"type": "http", "query_string": b"key=null"}, AsyncMock(), AsyncMock(),
 +        )
 +    assert raised.value is failure
++
++
++@pytest.mark.asyncio
++async def test_create_empty_file_never_replaces_an_existing_entry(terminal, tmp_path):
++    import httpx
++    from open_terminal.utils.fs import UserFS
++
++    fs = UserFS(home=str(tmp_path))
++    terminal.app.dependency_overrides[terminal.get_filesystem] = lambda: fs
++    try:
++        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=terminal.app), base_url="http://terminal") as client:
++            headers = {"Authorization": f"Bearer {terminal.API_KEY}"}
++            params = {"directory": str(tmp_path)}
++            response = await client.post("/files/create", params=params, headers=headers,
++                                         files={"file": ("new.txt", b"")})
++            assert response.status_code == 200 and (tmp_path / "new.txt").read_bytes() == b""
++            (tmp_path / "new.txt").write_text("keep this")
++            response = await client.post("/files/create", params=params, headers=headers,
++                                         files={"file": ("new.txt", b"")})
++            assert response.status_code == 409
++            assert (tmp_path / "new.txt").read_text() == "keep this"
++            assert list(tmp_path.glob(".upload-*")) == []
++    finally:
++        terminal.app.dependency_overrides.clear()
 diff --git a/tests/test_terminal_lifecycle.py b/tests/test_terminal_lifecycle.py
 new file mode 100644
-index 0000000..de41e90
+index 0000000..f5a37ef
 --- /dev/null
 +++ b/tests/test_terminal_lifecycle.py
-@@ -0,0 +1,632 @@
+@@ -0,0 +1,678 @@
 +import asyncio
 +import importlib
 +import importlib.metadata
@@ -3235,12 +3197,58 @@ index 0000000..de41e90
 +    next(iter(terminal._processes.values())).finished_at = 1.0
 +    await terminal.execute(request, terminal.ExecRequest(command="true"), wait=None, tail=None)
 +    assert create_runner.await_count == 3
++
++
++@pytest.mark.asyncio
++@pytest.mark.parametrize("flow_control", [False, True])
++async def test_slow_viewer_bounds_pending_output_without_blocking_input(terminal, monkeypatch, flow_control):
++    session = {
++        "user_id": "user-a", "chat_id": "chat-a", "backend": "pty", "master_fd": -1,
++        "process": SimpleNamespace(poll=lambda: None), "connected": False,
++        "output": bytearray(b"x" * (1024 * 1024)), "output_offset": 1024 * 1024,
++        "output_changed": asyncio.Event(), "output_consumed": asyncio.Event(), "reader_done": False,
++    }
++    terminal._terminal_sessions["chat-a"] = session
++    monkeypatch.setattr(terminal, "_authenticate_websocket", AsyncMock(return_value={
++        "resume": flow_control, "flow_control": flow_control,
++    }))
++    incoming = asyncio.Queue()
++    entered = asyncio.Event()
++    output = bytearray()
++    advanced = asyncio.Event()
++
++    async def write(_session, data):
++        assert data == b"ls\r"
++        entered.set()
++
++    async def send(data):
++        output.extend(data)
++        if len(output) > 256 * 1024:
++            advanced.set()
++
++    monkeypatch.setattr(terminal, "_write_terminal", write)
++    socket = SimpleNamespace(headers={"x-user-id": "user-a", "x-session-id": "chat-a"},
++        send_bytes=send, send_json=AsyncMock(), receive=incoming.get, close=AsyncMock())
++    incoming.put_nowait({"type": "websocket.receive", "bytes": b"ls\r"})
++    serving = asyncio.create_task(terminal.ws_terminal(socket, "chat-a"))
++    try:
++        await asyncio.wait_for(entered.wait(), 1)
++        assert len(output) == (256 * 1024 if flow_control else 1024 * 1024)
++        if flow_control:
++            incoming.put_nowait({"type": "websocket.receive", "text": json.dumps({"type": "ack", "cursor": 256 * 1024})})
++            await asyncio.wait_for(advanced.wait(), 1)
++            assert len(output) == 512 * 1024
++        incoming.put_nowait({"type": "websocket.disconnect"})
++        await asyncio.wait_for(serving, 1)
++    finally:
++        serving.cancel()
++        await asyncio.gather(serving, return_exceptions=True)
 diff --git a/tests/test_workspace_download.py b/tests/test_workspace_download.py
 new file mode 100644
-index 0000000..c78f3cd
+index 0000000..5d496ad
 --- /dev/null
 +++ b/tests/test_workspace_download.py
-@@ -0,0 +1,335 @@
+@@ -0,0 +1,418 @@
 +import asyncio
 +import importlib
 +import importlib.metadata
@@ -3576,3 +3584,86 @@ index 0000000..c78f3cd
 +        assert part.status_code == 206 and part.content == pdf.read_bytes()[:8]
 +        assert part.headers["content-type"] == "application/pdf"
 +        assert (await client.get("/files/preview", params={"key": "b" * 64})).status_code == 404
++
++@pytest.mark.asyncio
++async def test_workspace_archive_preserves_chinese_folders_empty_dirs_and_distinct_duplicate_names(terminal, filesystem, workspace):
++    import zipfile
++
++    folder = workspace / '中文 资料'
++    folder.mkdir()
++    (folder / 'empty').mkdir()
++    (folder / '中文 file.txt').write_bytes(b'original bytes')
++    second = workspace / 'second'
++    second.mkdir()
++    (second / '中文 file.txt').write_bytes(b'second bytes')
++    response = await terminal.archive_workspace_paths(terminal.ArchiveRequest(
++        paths=[str(folder), str(second / '中文 file.txt'), str(folder / '中文 file.txt')],
++        roots=[str(workspace)] * 3, names=['中文 资料', 'same.txt', 'same.txt']), filesystem)
++    try:
++        assert response.headers['content-disposition'] == 'attachment; filename="download.zip"'
++        with zipfile.ZipFile(response.path) as archive:
++            assert archive.read('中文 资料/中文 file.txt') == b'original bytes'
++            assert '中文 资料/empty/' in archive.namelist()
++            assert archive.read('same.txt') == b'second bytes'
++            assert archive.read('same.txt (2)') == b'original bytes'
++    finally:
++        os.unlink(response.path)
++
++
++@pytest.mark.asyncio
++async def test_workspace_archive_single_chinese_directory_builds_a_valid_response(terminal, filesystem, workspace):
++    directory = workspace / '目录 空格'
++    directory.mkdir()
++    response = await terminal.archive_workspace_paths(terminal.ArchiveRequest(
++        paths=[str(directory)], roots=[str(workspace)], names=['目录 空格']), filesystem)
++    try:
++        assert response.headers['content-disposition'] == 'attachment; filename="download.zip"'
++    finally:
++        os.unlink(response.path)
++
++
++@pytest.mark.asyncio
++@pytest.mark.parametrize('kind', ['file', 'directory', 'selected-directory'])
++async def test_workspace_archive_never_includes_a_link_outside_its_root(terminal, filesystem, workspace, kind):
++    import zipfile
++
++    target = workspace / 'nested'
++    if kind == 'file':
++        (target / 'escape.bin').symlink_to(workspace.parent / 'private.bin')
++    elif kind == 'directory':
++        (target / 'escape').symlink_to(workspace.parent, target_is_directory=True)
++    else:
++        target = workspace / 'escape'
++        target.symlink_to(workspace.parent, target_is_directory=True)
++    request = terminal.ArchiveRequest(paths=[str(target)], roots=[str(workspace)], names=['selected'])
++    if kind != 'directory':
++        with pytest.raises(terminal.HTTPException) as error:
++            await terminal.archive_workspace_paths(request, filesystem)
++        assert error.value.status_code == 403
++    else:
++        response = await terminal.archive_workspace_paths(request, filesystem)
++        try:
++            with zipfile.ZipFile(response.path) as archive:
++                assert archive.namelist() == ['selected/', 'selected/report.bin']
++                assert archive.read('selected/report.bin') == b'original\x00\xff\xfe'
++        finally:
++            os.unlink(response.path)
++
++
++@pytest.mark.asyncio
++async def test_workspace_archive_requires_roots_and_excludes_private_directories(terminal, filesystem, workspace):
++    import zipfile
++
++    with pytest.raises(terminal.HTTPException) as error:
++        await terminal.archive_workspace_paths(terminal.ArchiveRequest(paths=[str(workspace)]), filesystem)
++    assert error.value.status_code == 400
++    private = workspace / 'nested' / '.dsh'
++    private.mkdir()
++    (private / 'internal.txt').write_bytes(b'private')
++    response = await terminal.archive_workspace_paths(terminal.ArchiveRequest(
++        paths=[str(workspace / 'nested')], roots=[str(workspace)], names=['nested'], exclude=['.dsh']), filesystem)
++    try:
++        with zipfile.ZipFile(response.path) as archive:
++            assert archive.namelist() == ['nested/', 'nested/report.bin']
++    finally:
++        os.unlink(response.path)

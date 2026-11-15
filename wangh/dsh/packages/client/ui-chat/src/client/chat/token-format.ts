@@ -1,3 +1,4 @@
+import { compactTokenCount } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { ChatViewSlotProps } from '../contract/slots.ts'
 
 /**
@@ -7,26 +8,7 @@ import type { ChatViewSlotProps } from '../contract/slots.ts'
  * @returns locale-owned compact display string.
  */
 export function formatTokens(value: number, t: ChatViewSlotProps['t']): string {
-  const scaled = (candidate: number): string =>
-    candidate >= 100 ? String(Math.round(candidate)) : String(Math.round(candidate * 10) / 10)
-  if (value < 1_000) return String(value)
-  if (value < 1_000_000) return t('number.thousand', { value: scaled(value / 1_000) })
-  return t('number.million', { value: scaled(value / 1_000_000) })
-}
-
-/**
- * Exact integer token count with locale-owned digit grouping.
- * @param value - non-negative safe integer token count.
- * @param t - Chat locale seat.
- * @returns an unrounded display string.
- */
-export function formatExactTokens(value: number, t: ChatViewSlotProps['t']): string {
-  const digits = String(value)
-  const groups: string[] = []
-  for (let end = digits.length; end > 0; end -= 3) {
-    groups.unshift(digits.slice(Math.max(0, end - 3), end))
-  }
-  return groups.join(t('number.groupSeparator'))
+  return compactTokenCount(value, (unit, count) => t(`number.${unit}`, { value: count }))
 }
 
 /** Round a cache-read ratio to exact percentage units, with positive ties rounded up. */

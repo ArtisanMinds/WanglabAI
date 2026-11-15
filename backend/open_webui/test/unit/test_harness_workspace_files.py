@@ -745,6 +745,45 @@ async def test_scoped_upload_routes_to_the_bound_dsh_session(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_folder_upload_keeps_relative_directory_inside_the_bound_workspace(monkeypatch):
+    user = SimpleNamespace(id="user-a")
+    root = agent_workspace.conversation_workspace_path(None, user.id, "chat-a")
+    scope = agent_files.WorkspaceScope(user.id, None, None, root)
+    calls = []
+
+    async def proxy_json(proxied, _user, terminal_path):
+        calls.append(proxied.query_params.get("directory"))
+        return {"path": f"{root}/papers/2027/ICRA.pdf", "size": 12}, 201
+
+    monkeypatch.setattr(agent_files, "_ensure_workspace_root", AsyncMock())
+    monkeypatch.setattr(agent_files, "_workspace_scope", lambda *_args, **_kwargs: scope)
+    monkeypatch.setattr(agent_files, "_proxy_json", proxy_json)
+    monkeypatch.setattr(agent_files.Folders, "register_workspace_directories", lambda *_args: True)
+    result = await agent_files.upload_workspace_file(
+        _request("POST"), directory=".", relative_path="papers/2027/ICRA.pdf",
+        project_id=None, user=user, chat_id="chat-a",
+    )
+
+    assert calls == [f"{root}/papers/2027"]
+    assert result["path"] == "papers/2027/ICRA.pdf"
+
+
+@pytest.mark.asyncio
+async def test_folder_upload_rejects_traversal_before_forwarding(monkeypatch):
+    upload = AsyncMock()
+    monkeypatch.setattr(agent_files, "upload_to_workspace", upload)
+    scope = agent_files.WorkspaceScope("user-a", None, None, "/home/user/workspace/.wangh/chats/chat-a")
+    monkeypatch.setattr(agent_files, "_workspace_scope", lambda *_args, **_kwargs: scope)
+    with pytest.raises(HTTPException) as error:
+        await agent_files.upload_workspace_file(
+            _request("POST"), directory=".", relative_path="../outside/file.pdf",
+            project_id=None, user=SimpleNamespace(id="user-a"), chat_id="chat-a",
+        )
+    assert error.value.status_code == 400
+    upload.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_general_root_is_created_with_one_terminal_call(monkeypatch):
     user = SimpleNamespace(id="user-a")
     calls = []

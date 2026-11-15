@@ -11,7 +11,7 @@ import type { ChatViewSlotProps } from '../contract/slots.ts'
 import type { TurnGenerationOptions } from '@deepseek-ai/dsh-client-ui-conversation/client'
 import { formatDuration } from './StatsPills.tsx'
 import { formatRunDuration, formatTokensPerSecond } from './message-chrome.ts'
-import { formatCacheHitPercent, formatExactTokens, formatTokens } from './token-format.ts'
+import { formatCacheHitPercent, formatTokens } from './token-format.ts'
 import { MEASURE_STYLE, useStatDialog } from './stat-dialog.ts'
 import css from './TurnUsagePanel.module.css'
 import dialogCss from './stat-dialog.module.css'
@@ -40,20 +40,21 @@ function formatCompactCount(value: number, t: ChatViewSlotProps['t']): string {
   return t('message.turnUsage.count', { count: formatTokens(value, t) })
 }
 
-function formatExactCount(value: number, t: ChatViewSlotProps['t']): string {
-  return t('message.turnUsage.count', { count: formatExactTokens(value, t) })
-}
+
 
 function toolLabel(name: string, t: ChatViewSlotProps['t']): string {
   switch (name.toLowerCase()) {
     case 'shell': case 'bash': case 'run_command': case 'terminal': return t('message.tool.shell')
     case 'glob': case 'list_files': return t('message.tool.findFiles')
     case 'grep': case 'search_files': return t('message.tool.searchFiles')
+    case 'read_image': return t('message.tool.readImage')
+    case 'image_generation': case 'generate_image': return t('message.tool.imageGeneration')
     case 'read': case 'read_file': case 'fs_read': return t('message.tool.readFile')
     case 'write': case 'write_file': case 'fs_write': return t('message.tool.writeFile')
     case 'edit': case 'str_replace_editor': case 'apply_patch': return t('message.tool.editFile')
-    case 'web_search': return t('message.tool.search')
-    case 'web_fetch': return t('message.tool.fetch')
+    case 'web_search': return t('message.tool.webSearch')
+    case 'web_fetch': return t('message.tool.webSearch')
+    case 'web_research': return t('message.tool.professionalSearch')
     default: return name
   }
 }
@@ -102,7 +103,7 @@ export function TurnUsagePanel({ usage, options, cost, t }: TurnUsagePanelProps)
               <IconDatabaseOutlineRegular />
               {t('message.turnUsage.title')}
             </span>
-            {usage !== undefined && image === undefined && <span className={dialogCss.titleValue}>{formatExactCount(usage.totalTokens, t)}</span>}
+            {usage !== undefined && image === undefined && <span className={dialogCss.titleValue}>{formatCompactCount(usage.totalTokens, t)}</span>}
           </div>
           <div className={dialogCss.titleRule} aria-hidden />
           {usage === undefined && options === undefined ? <span>{t('message.turnUsage.unavailable')}</span> : <dl className={dialogCss.details} data-turn-usage-details>
@@ -125,19 +126,19 @@ export function TurnUsagePanel({ usage, options, cost, t }: TurnUsagePanelProps)
               </>
             )}
             <dt>{t('message.turnUsage.input')}</dt>
-            <dd>{formatExactCount(usage.uncachedInputTokens, t)}</dd>
+            <dd>{formatCompactCount(usage.uncachedInputTokens, t)}</dd>
             {usage.cacheReadTokens !== undefined && (
               <>
                 <dt>{t('message.turnUsage.cacheRead')}</dt>
-                <dd>{formatExactCount(usage.cacheReadTokens, t)}</dd>
+                <dd>{formatCompactCount(usage.cacheReadTokens, t)}</dd>
               </>
             )}
             <dt>{t('message.turnUsage.output')}</dt>
             <dd>
-              {formatExactCount(usage.outputTokens, t)}
+              {formatCompactCount(usage.outputTokens, t)}
               {usage.reasoningTokens !== undefined && (
                 <span className={dialogCss.reasoning}>
-                  {t('message.turnUsage.reasoning', { tokens: formatExactCount(usage.reasoningTokens, t) })}
+                  {t('message.turnUsage.reasoning', { tokens: formatCompactCount(usage.reasoningTokens, t) })}
                 </span>
               )}
             </dd>
@@ -159,6 +160,11 @@ export function TurnUsagePanel({ usage, options, cost, t }: TurnUsagePanelProps)
  */
 export function TurnTimePanel({ runMs, tokensPerSecond, ttftMs, toolUsage, t }: TurnTimePanelProps) {
   const { open, setOpen, rootRef, panelRef, pos } = useStatDialog()
+  const groupedTools = new Map<string, number>()
+  for (const tool of toolUsage?.tools ?? []) {
+    const label = toolLabel(tool.name, t)
+    groupedTools.set(label, (groupedTools.get(label) ?? 0) + tool.calls)
+  }
   return (
     <span ref={rootRef} className={css.root}>
       <button
@@ -208,8 +214,8 @@ export function TurnTimePanel({ runMs, tokensPerSecond, ttftMs, toolUsage, t }: 
                 <dt>{t('message.turnTime.toolDuration')}</dt><dd>{formatRunDuration(toolUsage.durationMs, t).map(part => part.text).join('')}</dd>
                 {toolUsage.failed > 0 && <><dt>{t('message.turnTime.failed')}</dt><dd>{toolUsage.failed}</dd></>}
                 {toolUsage.unfinished > 0 && <><dt>{t('message.turnTime.unfinished')}</dt><dd>{toolUsage.unfinished}</dd></>}
-                {toolUsage.tools.map(tool => <Fragment key={tool.name}>
-                  <dt>{toolLabel(tool.name, t)}</dt><dd>{tool.calls}</dd>
+                {[...groupedTools].map(([label, calls]) => <Fragment key={label}>
+                  <dt>{label}</dt><dd>{calls}</dd>
                 </Fragment>)}
               </>}
             </>}

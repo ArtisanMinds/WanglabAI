@@ -179,3 +179,21 @@ it.each([true, false])('pins initial Fetch %s once and inherits the saved choice
   expect(ctx.tools.schemas(fork).some(tool => tool.name === 'web_fetch')).toBe(fetch)
   expect(ctx.sessionProjections.snapshot(fork.session, ['enabledTools']).values.enabledTools?.webToolOverrides).toEqual({ fetch })
 })
+
+it.each(['minimal', 'standard'])('professional search is opt-in and independent of required web tools in %s', async preset => {
+  const ctx = await harness()
+  onTestFinished(() => ctx.fiber.dispose())
+  await declare(ctx, { id: preset, plugins: ['read', 'web_search', 'web_fetch', 'web_research']
+    .map(tool => ({ name: plugin('contribute'), config: { tool } })) })
+  const capabilities = new SessionCapabilities(ctx)
+  await capabilities.initialize()
+  const agent = await agentOn(ctx, `research-${preset}`, preset)
+  agent.session.append('agent-preset/selected', { agentPreset: preset })
+  capabilities.restore(agent, preset)
+  expect(capabilities.listTools(agent).find(tool => tool.name === 'web_research')).toMatchObject({ enabled: false, required: false })
+  await capabilities.selectTools(agent, { sessionId: agent.id, tools: ['web_research'] })
+  expect(ctx.tools.schemas(agent).map(tool => tool.name)).toContain('web_research')
+  await capabilities.selectTools(agent, { sessionId: agent.id, tools: [], webToolOverrides: { fetch: false } })
+  expect(ctx.tools.schemas(agent).map(tool => tool.name)).not.toContain('web_research')
+  if (preset === 'standard') expect(ctx.tools.schemas(agent).map(tool => tool.name)).toEqual(expect.arrayContaining(['web_search', 'web_fetch']))
+})

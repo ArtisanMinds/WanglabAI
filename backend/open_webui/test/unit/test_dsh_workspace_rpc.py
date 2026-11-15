@@ -905,7 +905,9 @@ async def test_session_candidates_never_scan_shared_worker_history(monkeypatch, 
         "type": "client-request", "rpcId": "references", "method": "sessionReferenceResolver/candidates",
         "payload": {"args": {"agentId": "dsh-a", "query": "report"}},
     }
-    request = SimpleNamespace(method="POST", body=AsyncMock(return_value=b"broken" if malformed else json.dumps(envelope).encode()))
+    request = _rpc_request(envelope["method"], envelope["payload"], envelope["rpcId"])
+    if malformed:
+        request.body = AsyncMock(return_value=b"broken")
     target = AsyncMock(side_effect=AssertionError("reference discovery must not contact a shared worker"))
     monkeypatch.setattr(dsh_web, "_resolve_target", target)
     if malformed:
@@ -1569,6 +1571,7 @@ def test_terminal_http_encodes_query_and_stops_oversized_responses(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_nested_directory_creation_records_the_owned_project_and_invalidates_listing(monkeypatch):
+    monkeypatch.setattr(dsh_web.Folders, "register_workspace_directories", lambda *_args: True)
     context = _context()
     request = SimpleNamespace(json=AsyncMock(return_value={"path": ".", "name": "docs/drafts"}))
     monkeypatch.setattr(dsh_web, "_resolve_scoped_surface_context", AsyncMock(return_value=context))
@@ -1642,7 +1645,7 @@ async def test_workspace_watch_file_reuses_stat_and_detects_type_and_absence_cha
     ]
     calls = []
 
-    async def read(_request, _user, _context, envelope):
+    async def read(_request, _user, _context, envelope, **kwargs):
         method, value = outcomes[len(calls)]
         calls.append(envelope["method"])
         assert envelope["method"] == "workspaceFiles." + method
@@ -1677,6 +1680,103 @@ async def test_workspace_watch_directory_backoff_is_bounded_and_resets_on_change
     assert read.await_count == 6
     assert all(call.args[3]["method"] == "workspaceFiles.list" for call in read.call_args_list)
     assert [call.args[0]["value"]["kind"] for call in websocket.send_json.call_args_list] == ["ready", "change"]
+
+
+@pytest.mark.asyncio
+async def test_passive_workspace_poll_uses_existing_route_without_preparing_or_touching(monkeypatch):
+    context = _context()
+    scope = SimpleNamespace(root=context.workspace_root)
+    resource = SimpleNamespace(path=context.workspace_root, view_path=".folder-files", scope=scope)
+    monkeypatch.setattr(dsh_web, "_current_folder_file_scope", AsyncMock(return_value=scope))
+    monkeypatch.setattr(dsh_web, "_folder_resource_path", Mock(return_value=resource))
+    prepare = AsyncMock(side_effect=AssertionError("passive reads cannot prepare a workspace"))
+    monkeypatch.setattr(dsh_web, "_resolved_folder_resource_path", prepare)
+    monkeypatch.setattr(dsh_web, "get_agent_terminal_connection", Mock(return_value={"config": {}}))
+    monkeypatch.setattr(dsh_web, "existing_agent_runtime_route", AsyncMock(return_value=("http://existing", "key")))
+    ensure = AsyncMock(side_effect=AssertionError("passive reads cannot ensure a runtime"))
+    monkeypatch.setattr(dsh_web, "ensure_agent_runtime", ensure)
+    upstream = AsyncMock(return_value=(200, b'{"entries":[{"name":"notes.md","type":"file","size":12}]}'))
+    monkeypatch.setattr(dsh_web, "_terminal_http", upstream)
+    monkeypatch.setattr(dsh_web, "_stored_file_sources", Mock(return_value={}))
+    shared_list = AsyncMock(side_effect=AssertionError("shared-folder proxy provisions"))
+    monkeypatch.setattr(dsh_web, "list_workspace_directory", shared_list)
+
+    result = _result(await dsh_web._proxy_workspace_resource(SimpleNamespace(), _user(), context, {
+        "rpcId": "watch", "method": "workspaceFiles.list", "payload": {"path": context.workspace_root},
+    }, polling=True))
+
+    assert result["ok"] and result["value"]["entries"] == [{"name": "notes.md", "type": "file",
+        "size": 12, "path": ".folder-files/notes.md", "absolute_path": context.workspace_root + "/notes.md"}]
+    assert upstream.await_args.args[0].base_url == "http://existing/agent"
+    ensure.assert_not_awaited()
+    prepare.assert_not_awaited()
+    shared_list.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("initially_idle", [False, True])
+async def test_workspace_watch_waits_quietly_for_idle_executor_and_recovers(monkeypatch, initially_idle):
+    context = _context()
+    streams, websocket, frame = _watch_fixture(context)
+    intervals = _watch_timeout_ticks(monkeypatch, streams, 4)
+    read = AsyncMock(side_effect=[
+        *([dsh_web._WorkspaceExecutorIdle()] if initially_idle else [dsh_web._rpc_ok("watch-a", {"entries": []})]),
+        dsh_web._WorkspaceExecutorIdle(),
+        dsh_web._rpc_ok("watch-a", {"entries": [{"name": "new"}]}),
+        dsh_web._rpc_ok("watch-a", {"entries": [{"name": "new"}]}),
+    ])
+    monkeypatch.setattr(dsh_web, "_proxy_workspace_resource", read)
+
+    await dsh_web._watch_executor_workspace(websocket, _user(), context, streams, frame)
+
+    assert intervals[1] == 6.0
+    assert all(call.kwargs == {"polling": True} for call in read.await_args_list)
+    frames = [call.args[0] for call in websocket.send_json.await_args_list]
+    assert [value["value"]["kind"] for value in frames] == ["ready", "change"]
+    streams.close_stream.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_passive_route_failure_does_not_reprovision(monkeypatch):
+    context = _context()
+    target = SimpleNamespace(direct=True, connection={}, policy_id="test", context_id="default")
+    ensure = AsyncMock()
+    monkeypatch.setattr(dsh_web, "_resolve_terminal_target", ensure)
+    import aiohttp
+    for operation in (AsyncMock(side_effect=aiohttp.ClientConnectionError()),
+                      AsyncMock(return_value=(401, b""))):
+        with pytest.raises(dsh_web._WorkspaceExecutorIdle):
+            await dsh_web._executor_workspace_read_with_route_retry(
+                SimpleNamespace(), _user(), context, target, operation, polling=True)
+    ensure.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_passive_listing_never_recreates_a_missing_workspace_root(monkeypatch):
+    context = _context()
+    upstream = AsyncMock(return_value=(404, b""))
+    monkeypatch.setattr(dsh_web, "_terminal_http", upstream)
+    assert await dsh_web._uncached_terminal_workspace_listing(
+        object(), "terminal", context, context.workspace_root, polling=True
+    ) == (404, b"")
+    upstream.assert_awaited_once()
+    assert upstream.await_args.args[1:3] == ("GET", "files/list")
+
+
+@pytest.mark.asyncio
+async def test_terminal_input_reports_activity_but_resize_and_ack_do_not():
+    messages = [
+        {"type": "websocket.receive", "text": '{"type":"resize","cols":80,"rows":24}'},
+        {"type": "websocket.receive", "text": '{"type":"ack","cursor":1}'},
+        {"type": "websocket.receive", "bytes": b""},
+        {"type": "websocket.receive", "bytes": b"ls\r"},
+        {"type": "websocket.disconnect"},
+    ]
+    websocket = SimpleNamespace(receive=AsyncMock(side_effect=messages))
+    upstream = SimpleNamespace(send_str=AsyncMock(), send_bytes=AsyncMock())
+    report = Mock()
+    await dsh_web._client_to_upstream(websocket, upstream, input_activity=report)
+    report.assert_called_once_with()
 
 
 @pytest.mark.asyncio
@@ -1734,7 +1834,7 @@ async def test_workspace_watch_cancelled_read_cannot_publish_late_state(monkeypa
     streams, websocket, frame = _watch_fixture(context)
     entered, release, cancelled = asyncio.Event(), asyncio.Event(), asyncio.Event()
 
-    async def finish_after_cancel(*_args):
+    async def finish_after_cancel(*_args, **_kwargs):
         entered.set()
         try:
             await release.wait()
@@ -1799,3 +1899,56 @@ async def test_workspace_watch_tool_completion_wakes_only_authorized_retained_st
         assert websocket.send_text.await_count == int(retained)
     finally:
         dispose()
+
+@pytest.mark.asyncio
+async def test_workspace_archive_authorizes_each_path_and_deduplicates_parent_selections(monkeypatch):
+    context = _context()
+    monkeypatch.setattr(dsh_web, '_resolve_scoped_surface_context', AsyncMock(return_value=context))
+    monkeypatch.setattr(dsh_web, '_resolve_terminal_target', AsyncMock(return_value=_executor_target()))
+    resources = {path: SimpleNamespace(path=context.workspace_root + '/' + path, relative=path,
+        scope=SimpleNamespace(root=context.workspace_root), history=False) for path in ['中文 目录', '中文 目录/child.txt', 'file.txt']}
+    resolved = AsyncMock(side_effect=lambda _request, _context, _user, _scope, path: resources.get(path))
+    monkeypatch.setattr(dsh_web, '_resolved_folder_resource_path', resolved)
+    upstream = MagicMock(status=200, headers={'content-type': 'application/zip'})
+    upstream.content.iter_chunked.return_value = iter(())
+    session = SimpleNamespace(request=AsyncMock(return_value=upstream))
+    monkeypatch.setattr(dsh_web, '_get_proxy_session', AsyncMock(return_value=session))
+    form = dsh_web.DshWorkspaceArchiveForm(entries=[{'path': path, 'name': path.rsplit('/', 1)[-1]} for path in resources])
+    response = await dsh_web.archive_dsh_workspace_files(SimpleNamespace(), context.chat_id, form, _user())
+    assert resolved.await_count == 3
+    assert urlsplit(session.request.call_args.args[1]).path == '/files/workspace/archive'
+    payload = session.request.call_args.kwargs['json']
+    assert payload['paths'] == [context.workspace_root + '/中文 目录', context.workspace_root + '/file.txt']
+    assert payload['roots'] == [context.workspace_root] * 2
+    assert payload['names'] == ['中文 目录', 'file.txt']
+    assert '.dsh' in payload['exclude']
+    assert response.headers['content-disposition'] == "attachment; filename*=UTF-8''download.zip"
+    upstream.release()
+
+
+@pytest.mark.asyncio
+async def test_workspace_archive_refuses_foreign_paths_before_contacting_executor(monkeypatch):
+    context = _context()
+    monkeypatch.setattr(dsh_web, '_resolve_scoped_surface_context', AsyncMock(return_value=context))
+    target = AsyncMock()
+    monkeypatch.setattr(dsh_web, '_resolve_terminal_target', target)
+    form = dsh_web.DshWorkspaceArchiveForm(entries=[{'path': '../../foreign/file.txt', 'name': 'file.txt'}])
+    with pytest.raises(HTTPException) as error:
+        await dsh_web.archive_dsh_workspace_files(SimpleNamespace(), context.chat_id, form, _user())
+    assert error.value.status_code == 400
+    target.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_workspace_archive_reports_old_executor_and_releases_response(monkeypatch):
+    context = _context()
+    monkeypatch.setattr(dsh_web, '_resolve_scoped_surface_context', AsyncMock(return_value=context))
+    monkeypatch.setattr(dsh_web, '_resolve_terminal_target', AsyncMock(return_value=_executor_target()))
+    upstream = MagicMock(status=404)
+    monkeypatch.setattr(dsh_web, '_get_proxy_session', AsyncMock(return_value=SimpleNamespace(request=AsyncMock(return_value=upstream))))
+    form = dsh_web.DshWorkspaceArchiveForm(entries=[{'path': 'file.txt', 'name': 'file.txt'}])
+    with pytest.raises(HTTPException) as error:
+        await dsh_web.archive_dsh_workspace_files(SimpleNamespace(), context.chat_id, form, _user())
+    assert error.value.status_code == 503
+    assert error.value.detail == {'code': 'workspace-updating'}
+    upstream.release.assert_called_once()

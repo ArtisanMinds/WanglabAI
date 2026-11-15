@@ -40,16 +40,24 @@ export function billingSummary(value: unknown): BillingSummary {
       && typeof cost === 'string' && cost.trim() !== '' && Number.isFinite(Number(cost)) && Number(cost) >= 0))) {
     throw new Error('Invalid billing response')
   }
-  if (candidate.toolUsage !== undefined) {
-    if (typeof candidate.toolUsage !== 'object' || candidate.toolUsage === null
-      || Array.isArray(candidate.toolUsage)) throw new Error('Invalid billing response')
-    for (const [tool, raw] of Object.entries(candidate.toolUsage)) {
-      if (!['deepseek-search', 'deepseek-fetch'].includes(tool)
+  function validateToolUsage(value: unknown): void {
+    if (typeof value !== 'object' || value === null
+      || Array.isArray(value)) throw new Error('Invalid billing response')
+    for (const [tool, raw] of Object.entries(value)) {
+      if (!['deepseek-search', 'deepseek-fetch', 'web_search', 'web_fetch', 'web_research'].includes(tool)
         || typeof raw !== 'object' || raw === null || Array.isArray(raw)) throw new Error('Invalid billing response')
       const item = raw as Record<string, unknown>
       if (!Number.isSafeInteger(item.successfulRequests) || Number(item.successfulRequests) < 0
         || typeof item.totalCost !== 'string' || item.totalCost.trim() === ''
         || !Number.isFinite(Number(item.totalCost)) || Number(item.totalCost) < 0) throw new Error('Invalid billing response')
+    }
+  }
+  if (candidate.toolUsage !== undefined) validateToolUsage(candidate.toolUsage)
+  if (candidate.turnToolUsage !== undefined) {
+    if (typeof candidate.turnToolUsage !== 'object' || candidate.turnToolUsage === null || Array.isArray(candidate.turnToolUsage)) throw new Error('Invalid billing response')
+    for (const [turn, value] of Object.entries(candidate.turnToolUsage)) {
+      if (!/^(0|[1-9]\d*)$/u.test(turn)) throw new Error('Invalid billing response')
+      validateToolUsage(value)
     }
   }
   const turnUsages: Record<string, BilledTurnUsage> = {}
@@ -75,6 +83,7 @@ export function billingSummary(value: unknown): BillingSummary {
     }
   }
   const usageFields = {
+    ...candidate.turnToolUsage === undefined ? {} : { turnToolUsage: candidate.turnToolUsage as Record<string, BillingToolUsage> },
     ...candidate.modelCosts === undefined ? {} : { modelCosts: candidate.modelCosts as Record<string, string> },
     ...candidate.toolUsage === undefined ? {} : { toolUsage: candidate.toolUsage as BillingToolUsage },
     ...candidate.turnUsages === undefined ? {} : { turnUsages },
@@ -142,17 +151,20 @@ export function stableBillingSummary(next: BillingSummary, previous: BillingSumm
   const modelCosts = record(next.modelCosts, previous.modelCosts, value => value)
   const toolUsage = record(next.toolUsage, previous.toolUsage, (value, old) => old !== undefined
     && value.successfulRequests === old.successfulRequests && value.totalCost === old.totalCost ? old : value)
+  const turnToolUsage = record(next.turnToolUsage, previous.turnToolUsage, (value, old) =>
+    old !== undefined && JSON.stringify(value) === JSON.stringify(old) ? old : value)
   const turnUsages = record(next.turnUsages, previous.turnUsages, usage)
   const turnOptions = record(next.turnOptions, previous.turnOptions, options)
   const conversationUsage = next.conversationUsage === undefined ? undefined : usage(next.conversationUsage, previous.conversationUsage)
   if (next.state === previous.state && next.turn === previous.turn && next.turnCost === previous.turnCost
     && next.conversationCost === previous.conversationCost && turnCosts === previous.turnCosts
     && modelCosts === previous.modelCosts
-    && toolUsage === previous.toolUsage
+    && toolUsage === previous.toolUsage && turnToolUsage === previous.turnToolUsage
     && turnUsages === previous.turnUsages && turnOptions === previous.turnOptions
     && conversationUsage === previous.conversationUsage
     && (next.state !== 'pending' || previous.state === 'pending' && next.active === previous.active)) return previous
   return { ...next, turnCosts,
+    ...turnToolUsage === undefined ? {} : { turnToolUsage },
     ...modelCosts === undefined ? {} : { modelCosts },
     ...toolUsage === undefined ? {} : { toolUsage },
     ...turnUsages === undefined ? {} : { turnUsages },

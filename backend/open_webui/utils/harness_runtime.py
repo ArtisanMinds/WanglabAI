@@ -167,6 +167,9 @@ _DSH_CATALOG_PROVIDER_ALIASES = {
     "deepseek": "deepseek",
     "deepseek-ai": "deepseek",
     "deepseek-official": "deepseek",
+    "doubao": "doubao",
+    "volcengine": "doubao",
+    "bytedance": "doubao",
     "openai": "openai",
     "chatgpt": "openai",
     "gpt": "openai",
@@ -181,6 +184,8 @@ _DSH_CATALOG_PROVIDER_ALIASES = {
     "glm": "zai",
     "z-ai": "zai",
     "zai": "zai",
+    "zhipu": "zai",
+    "zhipu-ai": "zai",
 }
 _HARNESS_HTTP_MAX_CONNECTIONS = 128
 _HARNESS_HTTP_MAX_KEEPALIVE = 64
@@ -1616,6 +1621,10 @@ def _dsh_profile_overrides(
             if provider != "zai":
                 compat.setdefault("thinkingFormat", "openai")
                 compat.setdefault("requiresReasoningContentOnAssistantMessages", True)
+        if (provider, native_id) == ("doubao", "doubao-seed-2.1-pro") and protocol_for_model(model) == "openai-completions":
+            compat = model_fields.setdefault("compat", {})
+            compat.setdefault("supportsReasoningEffort", True)
+            compat.setdefault("thinkingFormat", "deepseek")
     if is_image_model(model):
         from open_webui.utils.image_generation import IMAGE_RELAY_TIMEOUT_MS
 
@@ -2314,7 +2323,7 @@ class HarnessRunExecutor:
             name_text = str(name or "").strip()
             if not name_text:
                 return
-            if name_text == "generate_image":
+            if name_text in {"generate_image", "web_research"}:
                 # This built-in is selected in DSH and cannot be replaced by
                 # a caller schema or a persisted Python tool with the same name.
                 return
@@ -4855,6 +4864,9 @@ class HarnessRunExecutor:
             # Register request-scoped function tools in DSH before admitting
             # the prompt.  The registration is idempotent per retry and keeps
             # all tool calls/results inside DSH's own agent loop.
+            from open_webui.utils.professional_search import load_professional_search
+            professional_config = await asyncio.to_thread(load_professional_search)
+            professional_enabled = professional_config.enabled and bool(professional_config.key.get_secret_value())
             registered_tools = {} if preserve_session_binding else await self.client.rpc(
                 "session.setTools",
                 {
@@ -4872,6 +4884,12 @@ class HarnessRunExecutor:
                             "endpoint": f"{AGENT_HARNESS_PUBLIC_GATEWAY_URL.rstrip('/')}/internal/v1/tools/execute",
                         }
                     } if not is_image_model(self.model) and self.metadata.get("dsh_native") is True else {}),
+                    **({"professionalSearchExecutor": {
+                        "token": internal_runtime_token(), "runId": self.run.id,
+                        "toolId": "builtin:web_research",
+                        "endpoint": f"{AGENT_HARNESS_PUBLIC_GATEWAY_URL.rstrip('/')}/internal/v1/tools/execute",
+                    }} if professional_enabled and not is_image_model(self.model)
+                        and self.metadata.get("dsh_native") is True else {}),
                 },
                 rpc_id=f"agent-run:{self.run.id}:session-tools",
                 attempts=3,
@@ -4881,20 +4899,19 @@ class HarnessRunExecutor:
                 if edited_tools is not None:
                     # setTools installs the image executor even when the fork's
                     # old tool selection hides it. Authorize the restored choice.
-                    registered_tools["builtinTools"] = ["generate_image"] if (
-                        "generate_image" in edited_tools and not is_image_model(self.model)
-                        and self.metadata.get("dsh_native") is True
-                    ) else []
-            if "generate_image" in _as_list(_as_dict(registered_tools).get("builtinTools")):
-                # The native registry owns the user's selection. Save its
-                # admission result before a model can issue a paid tool call.
+                    registered_tools["builtinTools"] = [name for name in edited_tools
+                        if name in {"generate_image", "web_research"}
+                        and (name != "web_research" or professional_enabled)
+                        and not is_image_model(self.model) and self.metadata.get("dsh_native") is True]
+            builtin_tools = [name for name in _as_list(_as_dict(registered_tools).get("builtinTools"))
+                             if name in {"generate_image", "web_research"}]
+            if builtin_tools:
                 await self._append_event(
                     "tool.executor.authorization",
-                    {"session_id": self.run.harness_session_id, "tools": ["generate_image"]},
-                    dedupe_key="tools:authorization",
-                    ignorable=True,
+                    {"session_id": self.run.harness_session_id, "tools": builtin_tools},
+                    dedupe_key="tools:authorization", ignorable=True,
                 )
-                self.server_tool_names.add("generate_image")
+                self.server_tool_names.update(builtin_tools)
 
             if not self.turn_finished:
                 already_accepted = (

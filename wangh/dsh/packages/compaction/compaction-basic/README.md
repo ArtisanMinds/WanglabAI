@@ -33,17 +33,18 @@ With the default settings you get four behaviors: automatic condensation as the 
 
 ### Smallest working composition
 
-Mount session storage, token measurement, the optional pruner, this backend, and optionally the on-demand command:
+Mount session storage, Session projections, token measurement, the optional pruner, this backend, and optionally the on-demand command:
 
 ```yaml
 - name: '@deepseek-ai/dsh-session'
+- name: '@deepseek-ai/dsh-session-projection'
 - name: '@deepseek-ai/dsh-token-meter'
 - name: '@deepseek-ai/dsh-compaction-tool-result-pruner'
 - name: '@deepseek-ai/dsh-compaction-basic'
 - name: '@deepseek-ai/dsh-command-compact'
 ```
 
-You can verify success by watching the conversation continue past the point where it would otherwise overflow, and by running `/compact` for an immediate condensation. If the composition lacks an LLM, session storage, or token measurement, the plugin fails to load. One backend can serve models with different context sizes; give each route its own threshold and retention with a per-model override:
+You can verify success by watching the conversation continue past the point where it would otherwise overflow, and by running `/compact` for an immediate condensation. If the composition lacks an LLM, session storage, Session projections, or token measurement, the plugin fails to load. One backend can serve models with different context sizes; give each route its own threshold and retention with a per-model override:
 
 ```yaml
 - name: '@deepseek-ai/dsh-compaction-basic'
@@ -88,9 +89,10 @@ The oldest balanced span is replaced by one summary message and the recent tail 
 
 If an automatically selected or `/compact` summary receives `CONTEXT_WINDOW_EXCEEDED`, condensation retries the first half of the selected complete history units, keeping each tool call with its results. Each further overflow halves the remaining units; a single unit that still overflows fails. A successful checkpoint replaces only the prefix actually summarized, leaving the remaining messages and images intact. Explicit `compactRegion(start, end)` calls keep their exact selection and propagate summary overflow.
 
+<a id="switching-models"></a>
 ### Switching models
 
-Changing provider/model starts a new pressure-confirmation sequence against the destination model's capacity, output reservation, and pressure policy. Automatic condensation requires `pressureConfirmations` consecutive above-threshold steps; pre-step checks, request checks, and retries within one step count once. Requests may proceed before confirmation completes; a confirmed context-window overflow independently triggers recovery. The current trusted run selection takes precedence for summarization, followed by the previous routed model and configured fallback.
+Changing provider/model starts a new pressure-confirmation sequence against the destination model's capacity, output reservation, and pressure policy. Automatic condensation requires `pressureConfirmations` consecutive above-threshold steps; pre-step checks, request checks, and retries within one step count once. Requests may proceed before confirmation completes; a confirmed context-window overflow independently triggers recovery. Summaries prefer the provider/model recorded on the latest committed assistant message, even after a later request overflows or a different model is selected. If that historical provider is no longer registered, or no assistant message exists, the current trusted selection, previous request route, agent options, and configured summary fallback retain their precedence.
 
 When a request-time switch check triggers condensation, history must fall below the destination threshold before that request proceeds. Failure reports `MODEL_SWITCH_COMPACTION_FAILED` and leaves the previous request header intact; select a larger model or retry after correcting the reported cause. Completed pruning or condensation remains in the session even when a later attempt fails. The check runs when the next request is prepared, and `auto: false` disables it.
 
@@ -125,7 +127,7 @@ The backend is built on four commitments:
 
 ### Automatic triggers and overflow recovery
 
-The `agent/request` listener waits for routing listeners to select the destination, then checks its pressure before the new header is logged. It uses `compactPressure` directly because `compactIfNeeded` reads the committed header; both paths generate summaries through `summarize()`.
+The `agent/request` listener waits for routing listeners to select the destination, then checks its pressure before the new header is logged. It uses `compactPressure` directly because `compactIfNeeded` reads the committed header; both paths generate summaries through `summarize()`. The private host-only `compactionAnsweredRoute` projection records the latest assistant message’s provider/model in constant space, restores it from checkpoints or historical events, and releases its registration with the plugin. Unanswered request headers and failed attempts do not replace that route.
 
 With `auto: true`, a serial `agent/pre-step` listener checks pressure before request derivation: it prices the latest durable routed request envelope through `ctx.tokenMeter`, waits for `pressureConfirmations` consecutive above-threshold steps on the same route, then prunes and summarizes the oldest balanced span while keeping a priced recent tail. Any below-threshold observation or route change resets the count. Every selected range starts at the first surface node that is not a `system/message`, so a system prompt at surface node 0 is never shadowed; a later `system/message` appended by an in-history prompt update is ordinary history that the range may shadow, and the agent loop's projection then replaces node 0 with the current prompt when their text differs ([decision rule](../../core/agent-loop/README.md#understand-the-implementation)). The `agent/request-error` listener reacts to a provider-confirmed `CONTEXT_WINDOW_EXCEEDED`: it bypasses the normal threshold and confirmation policy, attempts one maximal balanced head reduction, and authorizes a retry only after the surface replacement generation advances. Cancellation stays authoritative throughout.
 
@@ -135,7 +137,7 @@ Model-switch checks reject with `MODEL_SWITCH_COMPACTION_FAILED` on failure and 
 
 ### Summarization mechanics
 
-A direct `ctx.llm.stream()` call uses the current model selection, falling back to the latest logged request target, the `AgentOptions` pair, and finally the configured summarization pair, without running the loop-only `agent/request` extension point. The call replays the derived `system/message` at surface node 0 as the leading entry of `messages`, followed by the shadowed-region messages (including a shadowed in-history `system/message` in its surface position), and supplies the header's active tools for route-specific projection. The selected adapter must resolve image references in the replayed messages or explicitly reject them. The call appends the compaction instruction as the final user message, preserving the provider's warm prefix where projection permits. An empty-content system head contributes no message but remains outside the compacted range. The final instruction is a frozen `RequestUserInput` without durable identity or source; the replayed history and persisted checkpoint remain durable messages. The call sets `GenerateOptions.purpose` to `compaction`; only returned text enters the checkpoint, excluding reasoning and tool calls. Image output fails with `UNSUPPORTED_CONTENT` rather than disappearing. The replacement user message frames the summary with `<compacted-summary>` tags; the raw summary remains on the `compaction/summary` event. The call also carries `Session.toolHistory()` so the runtime can project deferred and retained definitions; a prefix missing update messages uses active declarations without developer updates.
+A direct `ctx.llm.stream()` call uses the route described under [Switching models](#switching-models) and its summary-budget policy, without changing model selection or the committed request header or running the loop-only `agent/request` extension point. The call replays the derived `system/message` at surface node 0 as the leading entry of `messages`, followed by the shadowed-region messages (including a shadowed in-history `system/message` in its surface position), and supplies the header's active tools for route-specific projection. The selected adapter must resolve image references in the replayed messages or explicitly reject them. The call appends the compaction instruction as the final user message, preserving the provider's warm prefix where projection permits. An empty-content system head contributes no message but remains outside the compacted range. The final instruction is a frozen `RequestUserInput` without durable identity or source; the replayed history and persisted checkpoint remain durable messages. The call sets `GenerateOptions.purpose` to `compaction`; only returned text enters the checkpoint, excluding reasoning and tool calls. Image output fails with `UNSUPPORTED_CONTENT` rather than disappearing. The replacement user message frames the summary with `<compacted-summary>` tags; the raw summary remains on the `compaction/summary` event. The call also carries `Session.toolHistory()` so the runtime can project deferred and retained definitions; a prefix missing update messages uses active declarations without developer updates.
 
 ### The region transaction
 
@@ -152,6 +154,7 @@ The transaction validates the surface span and the durable lock, appends `compac
 | File | Role |
 |---|---|
 | [`src/index.ts`](src/index.ts) | Plugin entry: `BasicCompactionEngine`, automatic listeners, entry-point dispatch |
+| [`src/answered-route.ts`](src/answered-route.ts) | Host-only projection of the latest committed assistant message’s provider/model |
 | [`src/region.ts`](src/region.ts) | Retention selection and the shared bracket-first compaction transaction |
 | [`src/summarizer.ts`](src/summarizer.ts) | Default `ctx.llm.stream()` summarization, checkpoint framing, safe-summary projection |
 | [`src/config.ts`](src/config.ts) | Load-time validation and routed-model policy resolution |

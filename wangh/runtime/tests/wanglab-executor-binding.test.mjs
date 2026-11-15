@@ -7,7 +7,8 @@ import { WanglabExecutorFileSystem } from '../wanglab-executor-fs.mjs';
 import WanglabExecutorSubprocessRuntime from '../wanglab-executor-subprocess.mjs';
 
 for (const historical of [undefined, 'wanglab-run-retired']) {
-	test(`executor routing follows root and Flash bindings with ${historical ? 'old history' : 'no request header'}`, async t => {
+	for (const legacyContext of [false, true]) {
+	test(`executor routing follows root and Flash bindings with ${historical ? 'old history' : 'no request header'} (${legacyContext ? 'session context' : 'model selection'})`, async t => {
 		const previous = process.env.AGENT_RUNTIME_SECRET;
 		process.env.AGENT_RUNTIME_SECRET = 'binding-fixture-secret';
 		t.after(() => {
@@ -33,10 +34,10 @@ for (const historical of [undefined, 'wanglab-run-retired']) {
 		const options = { provider: 'wanglab-run-original', model: 'fixture' };
 		const model = new AgentModel(() => session.snapshotEvents().reduce(modelSelectionProjectionDefinition.apply, modelSelectionProjectionDefinition.init()), session, options, ctx);
 		t.after(async () => { dispose(); await ctx.fiber.dispose(); });
-		ctx.provide('agents', { currentInitiator: () => ({
-			ctx,
-			session, model, options
-		}) });
+		ctx.provide('agents', { currentInitiator: () => legacyContext
+			? { ctx, session: { requestContext: () => selection.current }, options }
+			: { ctx, session, model, options }
+		});
 		ctx.provide('sandboxPolicy', { defaultMode: 'workspace-write', resolve: () => ({ mode: 'workspace-write' }) });
 		await ctx.plugin(WanglabExecutorFileSystem, { gatewayURL: 'http://gateway.test' });
 		await ctx.plugin(WanglabExecutorSubprocessRuntime, { gatewayURL: 'http://gateway.test' });
@@ -49,6 +50,7 @@ for (const historical of [undefined, 'wanglab-run-retired']) {
 		}
 		assert.deepEqual(routes, ['current', 'current', 'next', 'next']);
 	});
+	}
 }
 
 test('requested paths expand only a leading ~ to the Executor home', async t => {

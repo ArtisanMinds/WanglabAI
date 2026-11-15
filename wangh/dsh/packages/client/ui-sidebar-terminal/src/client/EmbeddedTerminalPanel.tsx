@@ -44,6 +44,9 @@ export function EmbeddedTerminalPanel({
     let disposed = false
     let socket: WebSocket | undefined
     let closePath: string | undefined
+    let outputEnd: number | undefined
+    let flowControl = false
+    let sentSize = ''
     const terminal = new Terminal({
       allowTransparency: true,
       convertEol: true,
@@ -70,6 +73,9 @@ export function EmbeddedTerminalPanel({
         return
       }
       if (socket?.readyState === WebSocket.OPEN) {
+        const size = `${terminal.cols}:${terminal.rows}`
+        if (size === sentSize) return
+        sentSize = size
         socket.send(JSON.stringify({ type: 'resize', cols: terminal.cols, rows: terminal.rows }))
       }
     }
@@ -81,8 +87,9 @@ export function EmbeddedTerminalPanel({
       ? undefined
       : new ResizeObserver(sendSize)
     observer?.observe(element)
+    const encoder = new TextEncoder()
     const data = terminal.onData((value) => {
-      if (socket?.readyState === WebSocket.OPEN) socket.send(new TextEncoder().encode(value))
+      if (socket?.readyState === WebSocket.OPEN) socket.send(encoder.encode(value))
     })
     const binary = terminal.onBinary((value) => {
       if (socket?.readyState !== WebSocket.OPEN) return
@@ -107,11 +114,28 @@ export function EmbeddedTerminalPanel({
       }
       socket.onmessage = (event) => {
         if (disposed) return
-        if (typeof event.data === 'string') terminal.write(event.data)
-        else if (event.data instanceof ArrayBuffer) terminal.write(new Uint8Array(event.data))
+        if (typeof event.data === 'string') {
+          let control: unknown
+          try { control = JSON.parse(event.data) }
+          catch (nonJsonOutput) { /* Older executors may send plain terminal text. */ }
+          if (control !== null && typeof control === 'object' && 'type' in control) {
+            if (control.type === 'flow_control') { flowControl = true; return }
+            if (control.type === 'output' && 'end' in control && typeof control.end === 'number'
+              && Number.isSafeInteger(control.end) && control.end >= 0) { outputEnd = control.end; return }
+          }
+          terminal.write(event.data)
+          return
+        }
+        const end = outputEnd
+        outputEnd = undefined
+        const written = (): void => {
+          if (!disposed && flowControl && end !== undefined && socket?.readyState === WebSocket.OPEN)
+            socket.send(JSON.stringify({ type: 'ack', cursor: end }))
+        }
+        if (event.data instanceof ArrayBuffer) terminal.write(new Uint8Array(event.data), written)
         else if (event.data instanceof Blob) {
           void event.data.arrayBuffer().then((value) => {
-            if (!disposed) terminal.write(new Uint8Array(value))
+            if (!disposed) terminal.write(new Uint8Array(value), written)
           })
         }
       }

@@ -3,7 +3,7 @@
 	import { goto } from '$app/navigation';
 	import type { i18n as I18n } from 'i18next';
 	import type { Writable } from 'svelte/store';
-	import { pendingSkillDraft, selectedFolder, user } from '$lib/stores';
+	import { pendingSkillDraft, selectedFolder, user, skillMarketSelection } from '$lib/stores';
 	import { MARKET_CATEGORIES, MARKET_SKILLS, searchMarketSkills } from '$lib/utils/skill-market';
 	import {
 		getAgentModes,
@@ -15,6 +15,7 @@
 	import Modal from '$lib/components/common/Modal.svelte';
 	import Tooltip from '$lib/components/common/Tooltip.svelte';
 	import Checkbox from '$lib/components/common/Checkbox.svelte';
+	import Spinner from '$lib/components/common/Spinner.svelte';
 	import BookOpen from '$lib/components/icons/BookOpen.svelte';
 	import FileTypeIcon from '$lib/components/common/FileTypeIcon.svelte';
 	import DocumentCheck from '$lib/components/icons/DocumentCheck.svelte';
@@ -33,6 +34,7 @@
 	import PencilSquare from '$lib/components/icons/PencilSquare.svelte';
 	import CommandLine from '$lib/components/icons/CommandLine.svelte';
 	import Search from '$lib/components/icons/Search.svelte';
+	import Database from '$lib/components/icons/Database.svelte';
 	import Photo from '$lib/components/icons/Photo.svelte';
 	import Users from '$lib/components/icons/Users.svelte';
 	import QueueList from '$lib/components/icons/QueueList.svelte';
@@ -56,7 +58,8 @@
 		charts: ChartBar,
 		video: Camera,
 		drama: Clapperboard,
-		report: DocumentChartBar
+		report: DocumentChartBar,
+		research: Database
 	};
 	let tab: 'skills' | 'capabilities' | 'prices' = 'skills';
 	let selectedId: string = 'ppt-gen';
@@ -91,11 +94,16 @@
 		{ label: 'Terminal', icon: CommandLine, chat: 'Built in', work: 'Built in' },
 		{
 			// One Search switch covers web search and page reading; its saved key stays `fetch`.
-			label: 'Search',
+			label: 'Web search',
 			icon: Search,
 			chat: 'Manual',
 			work: 'Enabled by default',
 			option: 'fetch' as OptionalModeCapability
+		},
+		{
+			label: 'Professional search', icon: Database, chat: 'Manual', work: 'Manual',
+			option: 'professional_search' as OptionalModeCapability,
+			hint: 'Search academic, financial, company and legal datasets. Charged per request.'
 		},
 		{
 			label: 'Image generation',
@@ -232,6 +240,11 @@
 		}
 	}
 
+	$: if ($skillMarketSelection) {
+		selectedId = $skillMarketSelection; tab = 'skills'; query = ''; mobileDetail = true;
+		skillMarketSelection.set(null);
+	}
+
 	$: searching = query.trim() !== '';
 	$: skills = searching
 		? searchMarketSkills(query, (key) => $i18n.t(key))
@@ -264,7 +277,7 @@
 			error = $i18n.t('The composer is unavailable. Try again shortly.');
 		}, USE_TIMEOUT_MS);
 		error = '';
-		const detail = { skillId: id, prompt, requestId, folder: $selectedFolder };
+		const detail = { skillId: id, prompt: id === 'professional-search' ? '' : prompt, requestId, folder: $selectedFolder };
 		try {
 			const event = new CustomEvent('wangh:skill-draft', { detail, cancelable: true });
 			window.dispatchEvent(event);
@@ -397,7 +410,21 @@
 								><svelte:component this={icons[selected.icon]} className="size-6" /></span
 							>
 							<div class="min-w-0 flex-1">
-								<h3 class="text-xl font-semibold">{$i18n.t(selected.name)}</h3>
+								<div class="flex items-center justify-between gap-3">
+									<h3 class="min-w-0 text-xl font-semibold">{$i18n.t(selected.name)}</h3>
+									{#if selected.id === 'professional-search'}
+										<button
+											type="button"
+											disabled={busy}
+											aria-busy={invoking === selected.id}
+											class="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full bg-gray-100 px-3 py-1.5 text-xs font-medium text-gray-800 transition hover:bg-gray-200 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-gray-400 disabled:cursor-not-allowed disabled:opacity-50 dark:bg-gray-850 dark:text-gray-200 dark:hover:bg-gray-800"
+											on:click={() => useSkill(selected.id)}
+										>
+											{$i18n.t('Enable')}
+											{#if invoking === selected.id}<Spinner className="size-3.5" />{:else}<ArrowRight className="size-3.5" />{/if}
+										</button>
+									{/if}
+								</div>
 								<p class="mt-2 text-sm leading-6 text-gray-500 dark:text-gray-400">
 									{$i18n.t(selected.description)}
 								</p>
@@ -425,6 +452,7 @@
 											{$i18n.t(example.prompt)}
 										</p>
 									</div>
+									{#if selected.id !== 'professional-search'}
 									<Tooltip content={$i18n.t('Use example')}>
 										<button
 											type="button"
@@ -435,6 +463,7 @@
 											><ArrowRight className="size-4" /></button
 										>
 									</Tooltip>
+									{/if}
 								</div>
 							{/each}
 						</div>

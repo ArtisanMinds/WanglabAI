@@ -32,9 +32,9 @@ function internalRuntimeToken() {
 function initiatingRunId(ctx) {
 	const agent = ctx.get('agents')?.currentInitiator();
 	const provider =
-		agent?.model.current()?.provider ??
-		agent?.session.requestContext()?.provider ??
-		agent?.session.requestHeader()?.config?.provider ??
+		agent?.model?.current()?.provider ??
+		agent?.session?.requestContext?.()?.provider ??
+		agent?.session?.requestHeader?.()?.config?.provider ??
 		agent?.options?.provider;
 	if (typeof provider !== 'string' || !provider.startsWith(RUN_PROVIDER_PREFIX)) {
 		throw new Error('wanglab-executor-subprocess: no active Wanglab AgentRun route');

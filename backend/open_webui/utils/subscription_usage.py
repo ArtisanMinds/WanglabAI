@@ -8,6 +8,7 @@ Suggestions are deterministic rules; no model is called.
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Any, Iterable, Optional
@@ -115,14 +116,18 @@ def calendar_buckets(window: tuple[int, int], tz_name: str) -> list[tuple[int, i
     return buckets
 
 
-def query_usage_rows(user_id: str, start: int, end: int, *, buckets=None) -> tuple[list[dict], dict[str, str], dict]:
+def query_usage_rows(
+    user_id: Optional[str], start: int, end: int, *, buckets=None,
+    user_ids: Optional[list[str]] = None, by_user: bool = False, db=None,
+) -> tuple[list[dict], dict[str, str], dict]:
     """Aggregate settled charges by day offset (from ``start``) and model."""
     from open_webui.utils.conversation_analytics import analytics_model_catalog
 
-    with get_db() as db:
+    with get_db() if db is None else nullcontext(db) as db:
         aliases, presentation = analytics_model_catalog(db)
         records = billing_records(
-            start_time=int(start), end_time=int(end), user_ids=[user_id], model_aliases=aliases,
+            start_time=int(start), end_time=int(end),
+            user_ids=[user_id] if user_id is not None else user_ids, model_aliases=aliases,
         )
         # Integer division; offsets are non-negative so truncation == floor.
         day_index = (
@@ -135,31 +140,67 @@ def query_usage_rows(user_id: str, start: int, end: int, *, buckets=None) -> tup
         from open_webui.models.models import Model
         image_ids = [aliases.get(row.id, row.id) for row in db.execute(select(Model.id, Model.meta))
                      if ((row.meta or {}).get("capabilities") or {}).get("is_image_model") is True]
-        unknown_images = case((image_count.is_(None) & or_(
+        is_image = or_(
             image_route, records.c.model_id.in_(image_ids),
+            image_count.isnot(None),
             records.c.model_id.like("%gpt-image-%"), records.c.model_id.like("%nano-banana-%"),
-        ), 1), else_=0)
+        )
+        unknown_images = case((image_count.is_(None) & is_image, 1), else_=0)
+        # Classify from receipt metadata and historical IDs, before catalog
+        # aliases can turn a tool ID into an ordinary display-model ID.
+        receipt_model = CreditLog.summary["api_params"]["model"]["id"].as_string()
+        receipt_tool = receipt_usage["web_tool_billing"]["tool"].as_string()
+        tool_id = case(
+            (or_(receipt_tool == "search", receipt_model.in_(["web_search", "deepseek-search"])), "web_search"),
+            (or_(receipt_tool == "fetch", receipt_model.in_(["web_fetch", "deepseek-fetch"])), "web_fetch"),
+            (receipt_model == "web_research", "web_research"),
+            (is_image, "image"),
+            else_=None,
+        )
+        token_request = (records.c.total_tokens > 0) & tool_id.is_(None)
         rows = db.execute(
             select(
                 day_index.label("day"),
+                *([records.c.user_id] if by_user else []),
                 records.c.model_id,
+                tool_id.label("tool_id"),
                 func.max(records.c.model_name).label("model_name"),
                 func.count().label("requests"),
+                func.sum(case((token_request, 1), else_=0)).label("token_requests"),
+                func.sum(case((token_request, records.c.total_tokens), else_=0)).label("token_request_tokens"),
                 func.coalesce(func.sum(records.c.total_cost), 0).label("cost"),
                 func.coalesce(func.sum(records.c.total_tokens), 0).label("tokens"),
+                func.coalesce(func.sum(records.c.input_tokens), 0).label("input_tokens"),
+                func.coalesce(func.sum(records.c.uncached_input_tokens), 0).label("uncached_input_tokens"),
+                func.coalesce(func.sum(records.c.cache_read_tokens), 0).label("cache_read_tokens"),
+                func.coalesce(func.sum(records.c.cache_write_tokens), 0).label("cache_write_tokens"),
+                func.coalesce(func.sum(records.c.cache_read_unreported), 0).label("cache_read_unreported"),
+                func.coalesce(func.sum(records.c.output_tokens), 0).label("output_tokens"),
                 func.coalesce(func.sum(image_count), 0).label("images"),
                 func.coalesce(func.sum(unknown_images), 0).label("unknown_images"),
-            ).select_from(records.join(CreditLog, CreditLog.id == records.c.id)).group_by(day_index, records.c.model_id)
+            ).select_from(records.join(CreditLog, CreditLog.id == records.c.id)).group_by(
+                day_index, records.c.model_id, tool_id, *([records.c.user_id] if by_user else []),
+            )
         ).all()
     return (
         [
             {
                 "day": int(row.day or 0),
+                **({"user_id": row.user_id} if by_user else {}),
                 "model_id": row.model_id,
                 "model_name": row.model_name,
+                "tool_id": row.tool_id,
                 "requests": int(row.requests or 0),
+                "token_requests": int(row.token_requests or 0),
+                "token_request_tokens": int(row.token_request_tokens or 0),
                 "cost": Decimal(str(row.cost or 0)),
                 "tokens": int(row.tokens or 0),
+                "input_tokens": int(row.input_tokens or 0),
+                "uncached_input_tokens": int(row.uncached_input_tokens or 0),
+                "cache_read_tokens": int(row.cache_read_tokens or 0),
+                "cache_write_tokens": int(row.cache_write_tokens or 0),
+                "cache_read_unreported": int(row.cache_read_unreported or 0),
+                "output_tokens": int(row.output_tokens or 0),
                 "images": int(row.images or 0),
                 "unknown_images": int(row.unknown_images or 0),
             }
@@ -168,6 +209,45 @@ def query_usage_rows(user_id: str, start: int, end: int, *, buckets=None) -> tup
         aliases,
         presentation,
     )
+
+
+def build_billing_report(start: int, end: int, user_ids: Optional[list[str]] = None, *, db=None) -> dict:
+    """Admin totals and account ranking from the same aggregates as personal usage."""
+    tz_name = DEFAULT_SUBSCRIPTION_TIMEZONE
+    buckets = calendar_buckets((start, end), tz_name)
+    rows, _, presentation = query_usage_rows(
+        None, start, end, buckets=buckets, user_ids=user_ids, by_user=True, db=db,
+    )
+    usage = summarize_window(
+        rows, (start, end), origin=start, tz_name=tz_name,
+        presentation=presentation, buckets=buckets,
+    )
+    models = usage.pop("_models")
+    total_cost = usage.pop("_cost")
+    users: dict[str, dict] = {}
+    for row in rows:
+        account = users.setdefault(row["user_id"], {
+            "user_id": row["user_id"], "total_credit": Decimal("0"),
+            "total_tokens": 0, "requests": 0, "input_tokens": 0,
+            "cache_read_tokens": 0, "cache_read_unreported": 0,
+        })
+        account["total_credit"] += row["cost"]
+        account["total_tokens"] += row["tokens"]
+        for field in ("requests", "input_tokens", "cache_read_tokens", "cache_read_unreported"):
+            account[field] += row[field]
+    for account in users.values():
+        account["total_credit"] = float(account["total_credit"])
+        account["cache_hit_rate"] = (
+            account["cache_read_tokens"] / account["input_tokens"]
+            if account["input_tokens"] > 0 and not account["cache_read_unreported"] else None
+        )
+    return {
+        "total_tokens": usage["tokens"], "total_credit": float(total_cost),
+        "model_cost_pie": [{"name": model["name"], "value": float(model["cost"])} for model in models],
+        "model_token_pie": [{"name": model["name"], "value": model["tokens"]} for model in models],
+        "user_rows": sorted(users.values(), key=lambda account: (-account["total_credit"], account["user_id"])),
+        "usage": usage,
+    }
 
 
 def _money(value: Decimal) -> float:
@@ -200,10 +280,19 @@ def summarize_window(
 
     total_cost = Decimal("0")
     total_requests = 0
+    total_token_requests = 0
+    total_request_tokens = 0
     total_tokens = 0
+    total_input_tokens = 0
+    total_uncached_input_tokens = 0
+    total_cache_read_tokens = 0
+    total_cache_write_tokens = 0
+    total_cache_read_unreported = 0
+    total_output_tokens = 0
     total_images = 0
     unknown_images = 0
     models: dict[str, dict] = {}
+    tools: dict[str, dict] = {}
     days: dict[int, dict] = {}
     for row in rows:
         if not (first_day <= row["day"] <= last_day):
@@ -211,7 +300,15 @@ def summarize_window(
         cost = Decimal(row["cost"])
         total_cost += cost
         total_requests += row["requests"]
+        total_token_requests += row.get("token_requests", 0)
+        total_request_tokens += row.get("token_request_tokens", 0)
         total_tokens += row["tokens"]
+        total_input_tokens += row.get("input_tokens", 0)
+        total_uncached_input_tokens += row.get("uncached_input_tokens", 0)
+        total_cache_read_tokens += row.get("cache_read_tokens", 0)
+        total_cache_write_tokens += row.get("cache_write_tokens", 0)
+        total_cache_read_unreported += row.get("cache_read_unreported", 0)
+        total_output_tokens += row.get("output_tokens", 0)
         total_images += row.get("images", 0)
         unknown_images += row.get("unknown_images", 0)
         model_id = row["model_id"]
@@ -219,33 +316,99 @@ def summarize_window(
             "id": model_id,
             "name": (presentation.get(model_id) or {}).get("name") or row.get("model_name") or model_id,
             "cost": Decimal("0"), "requests": 0, "tokens": 0,
+            "input_tokens": 0, "uncached_input_tokens": 0,
+            "cache_read_tokens": 0, "cache_write_tokens": 0, "output_tokens": 0,
+            "cache_read_unreported": 0,
         })
         model["cost"] += cost
         model["requests"] += row["requests"]
         model["tokens"] += row["tokens"]
-        day = days.setdefault(row["day"], {"cost": Decimal("0"), "requests": 0, "models": {}})
+        model["input_tokens"] += row.get("input_tokens", 0)
+        model["uncached_input_tokens"] += row.get("uncached_input_tokens", 0)
+        model["cache_read_tokens"] += row.get("cache_read_tokens", 0)
+        model["cache_write_tokens"] += row.get("cache_write_tokens", 0)
+        model["cache_read_unreported"] += row.get("cache_read_unreported", 0)
+        model["output_tokens"] += row.get("output_tokens", 0)
+        day = days.setdefault(row["day"], {
+            "cost": Decimal("0"), "requests": 0, "tokens": 0,
+            "input_tokens": 0, "uncached_input_tokens": 0,
+            "cache_read_tokens": 0, "cache_write_tokens": 0, "output_tokens": 0,
+            "cache_read_unreported": 0,
+            "models": {},
+            "tools": {},
+            "token_requests": 0,
+            "token_request_tokens": 0,
+        })
         day["cost"] += cost
         day["requests"] += row["requests"]
+        day["token_requests"] += row.get("token_requests", 0)
+        day["token_request_tokens"] += row.get("token_request_tokens", 0)
+        day["tokens"] += row["tokens"]
+        day["input_tokens"] += row.get("input_tokens", 0)
+        day["uncached_input_tokens"] += row.get("uncached_input_tokens", 0)
+        day["cache_read_tokens"] += row.get("cache_read_tokens", 0)
+        day["cache_write_tokens"] += row.get("cache_write_tokens", 0)
+        day["cache_read_unreported"] += row.get("cache_read_unreported", 0)
+        day["output_tokens"] += row.get("output_tokens", 0)
+        if row.get("tool_id"):
+            for totals in (tools, day["tools"]):
+                tool = totals.setdefault(row["tool_id"], {
+                    "id": row["tool_id"], "requests": 0, "cost": Decimal("0"),
+                })
+                tool["requests"] += row["requests"]
+                tool["cost"] += cost
         day_model = day["models"].setdefault(model_id, {
             "id": model_id, "name": model["name"], "cost": Decimal("0"), "requests": 0, "tokens": 0,
+            "input_tokens": 0, "uncached_input_tokens": 0,
+            "cache_read_tokens": 0, "cache_write_tokens": 0, "output_tokens": 0,
+            "cache_read_unreported": 0,
         })
         day_model["cost"] += cost
         day_model["requests"] += row["requests"]
         day_model["tokens"] += row["tokens"]
+        day_model["input_tokens"] += row.get("input_tokens", 0)
+        day_model["uncached_input_tokens"] += row.get("uncached_input_tokens", 0)
+        day_model["cache_read_tokens"] += row.get("cache_read_tokens", 0)
+        day_model["cache_write_tokens"] += row.get("cache_write_tokens", 0)
+        day_model["cache_read_unreported"] += row.get("cache_read_unreported", 0)
+        day_model["output_tokens"] += row.get("output_tokens", 0)
 
     by_day = []
     for index in range(first_day, last_day + 1):
         bucket_start = buckets[index][0] if buckets is not None else max(start, origin + index * DAY)
         bucket_end = buckets[index][1] if buckets is not None else min(end, origin + (index + 1) * DAY)
-        values = days.get(index, {"cost": Decimal("0"), "requests": 0, "models": {}})
+        values = days.get(index, {
+            "cost": Decimal("0"), "requests": 0, "tokens": 0,
+            "input_tokens": 0, "uncached_input_tokens": 0,
+            "cache_read_tokens": 0, "cache_write_tokens": 0, "output_tokens": 0,
+            "cache_read_unreported": 0,
+            "models": {},
+            "tools": {},
+            "token_requests": 0,
+            "token_request_tokens": 0,
+        })
         by_day.append({
             "date": _local(bucket_start, tz_name).strftime("%Y-%m-%d"),
             "start": bucket_start,
             "end": bucket_end,
             "cost": _money(values["cost"]),
             "requests": values["requests"],
-            "tokens": sum(model["tokens"] for model in values["models"].values()),
+            "token_requests": values["token_requests"],
+            "token_request_tokens": values["token_request_tokens"],
+            "tokens": values["tokens"],
+            "input_tokens": values["input_tokens"],
+            "uncached_input_tokens": values["uncached_input_tokens"],
+            "cache_read_tokens": values["cache_read_tokens"],
+            "cache_write_tokens": values["cache_write_tokens"],
+            "token_breakdown_available": not bool(values["cache_read_unreported"]),
+            "cache_hit_rate": (
+                values["cache_read_tokens"] / values["input_tokens"]
+                if values["input_tokens"] > 0 and not values["cache_read_unreported"] else None
+            ),
+            "output_tokens": values["output_tokens"],
             "by_model": _model_split(values["models"].values(), values["cost"])[1],
+            "by_model_metrics": _model_metrics(values["models"].values(), values["cost"]),
+            "by_tool": _tool_split(values["tools"].values()),
         })
 
     ordered, by_model = _model_split(models.values(), total_cost)
@@ -255,39 +418,92 @@ def summarize_window(
         "end": end,
         "total_cost": _money(total_cost),
         "requests": total_requests,
+        "token_requests": total_token_requests,
+        "token_request_tokens": total_request_tokens,
         "tokens": total_tokens,
+        "input_tokens": total_input_tokens,
+        "uncached_input_tokens": total_uncached_input_tokens,
+        "cache_read_tokens": total_cache_read_tokens,
+        "cache_write_tokens": total_cache_write_tokens,
+        "output_tokens": total_output_tokens,
+        "token_breakdown_available": not bool(total_cache_read_unreported),
+        "cache_hit_rate": (
+            total_cache_read_tokens / total_input_tokens
+            if total_input_tokens > 0 and not total_cache_read_unreported else None
+        ),
         "images": None if unknown_images else total_images,
         "by_model": by_model,
+        "by_model_metrics": _model_metrics(models.values(), total_cost),
+        "by_tool": _tool_split(tools.values()),
+        "active_days": sum(day["requests"] > 0 for day in by_day),
         "by_day": by_day,
         "_cost": total_cost,
         "_models": ordered,
     }
 
 
-def _model_split(models, total_cost: Decimal) -> tuple[list[dict], list[dict]]:
-    """Order model totals by cost and fold the tail beyond MAX_MODELS into "other"."""
-    ordered = sorted(models, key=lambda item: (-item["cost"], -item["requests"], str(item["id"])))
-    by_model = [
-        {
+def _model_metrics(models, total_cost: Decimal) -> dict[str, list[dict]]:
+    return {metric: _model_split(models, total_cost, metric=metric)[1] for metric in ("tokens", "requests")}
+
+
+def _tool_split(tools) -> list[dict]:
+    """A tool request is one settled receipt, independent of image count."""
+    ordered = sorted(tools, key=lambda item: (-item["cost"], item["id"]))
+    return [{"id": tool["id"], "requests": tool["requests"], "cost": _money(tool["cost"])} for tool in ordered]
+
+
+def _model_split(models, total_cost: Decimal, *, metric: str = "cost") -> tuple[list[dict], list[dict]]:
+    """Rank before folding, so Token/request leaders are never lost in a cost tail."""
+    ordered = sorted(models, key=lambda item: (-item.get(metric, 0), -item["cost"], -item["requests"], str(item["id"])))
+
+    def serialize(item: dict) -> dict:
+        input_tokens = int(item.get("input_tokens", 0) or 0)
+        cache_read_tokens = int(item.get("cache_read_tokens", 0) or 0)
+        item_cost = item["cost"]
+        return {
             "id": item["id"],
             "name": item["name"],
-            "cost": _money(item["cost"]),
+            "cost": _money(item_cost),
             "requests": item["requests"],
-            "tokens": item["tokens"],
-            "share": float(round(item["cost"] / total_cost, 4)) if total_cost > 0 else 0.0,
-            "avg_cost": _money(item["cost"] / item["requests"]) if item["requests"] else 0.0,
+            "tokens": item.get("tokens", 0),
+            "input_tokens": input_tokens,
+            "uncached_input_tokens": int(item.get("uncached_input_tokens", 0) or 0),
+            "cache_read_tokens": cache_read_tokens,
+            "cache_write_tokens": int(item.get("cache_write_tokens", 0) or 0),
+            "output_tokens": int(item.get("output_tokens", 0) or 0),
+            "cache_hit_rate": (
+                cache_read_tokens / input_tokens
+                if input_tokens > 0 and not item.get("cache_read_unreported", 0) else None
+            ),
+            "share": float(round(item_cost / total_cost, 4)) if total_cost > 0 else 0.0,
+            "avg_cost": _money(item_cost / item["requests"]) if item["requests"] else 0.0,
         }
-        for item in ordered
-    ]
-    if len(by_model) > MAX_MODELS:
+
+    by_model = [serialize(item) for item in ordered]
+    if len(ordered) > MAX_MODELS:
         rest = by_model[MAX_MODELS - 1:]
+        rest_cost = sum((Decimal(str(item["cost"])) for item in rest), Decimal("0"))
+        rest_requests = sum(item["requests"] for item in rest)
+        rest_input = sum(int(item.get("input_tokens", 0) or 0) for item in rest)
+        rest_cache_read = sum(int(item.get("cache_read_tokens", 0) or 0) for item in rest)
         by_model = by_model[: MAX_MODELS - 1] + [{
             "id": None,
             "name": None,
             "other": True,
-            "cost": _money(sum(Decimal(str(item["cost"])) for item in rest)),
-            "requests": sum(item["requests"] for item in rest),
-            "tokens": sum(item["tokens"] for item in rest),
+            "cost": _money(rest_cost),
+            "requests": rest_requests,
+            "tokens": sum(item.get("tokens", 0) for item in rest),
+            "input_tokens": rest_input,
+            "uncached_input_tokens": sum(int(item.get("uncached_input_tokens", 0) or 0) for item in rest),
+            "cache_read_tokens": rest_cache_read,
+            "cache_write_tokens": sum(int(item.get("cache_write_tokens", 0) or 0) for item in rest),
+            "output_tokens": sum(int(item.get("output_tokens", 0) or 0) for item in rest),
+            "cache_hit_rate": (
+                rest_cache_read / rest_input
+                if rest_input > 0 and not any(
+                    item.get("cache_read_unreported", 0) for item in ordered[MAX_MODELS - 1:]
+                ) else None
+            ),
             "share": float(round(sum(Decimal(str(item["share"])) for item in rest), 4)),
             "avg_cost": 0.0,
         }]
@@ -474,15 +690,15 @@ def build_suggestions(
             if change >= PACE_CHANGE_RATIO:
                 add(
                     "pace_faster", "info",
-                    f"本期到目前的花费比上期同期多约 {percent}%。",
-                    f"Spend so far is about {percent}% higher than at the same point last period.",
+                    f"按上期平均花费速度计算，本期到目前的花费高约 {percent}%。",
+                    f"Spend so far is about {percent}% above the previous period's average pace.",
                     change=float(round(change, 4)),
                 )
             elif change <= -PACE_CHANGE_RATIO:
                 add(
                     "pace_slower", "info",
-                    f"本期到目前的花费比上期同期少约 {percent}%。",
-                    f"Spend so far is about {percent}% lower than at the same point last period.",
+                    f"按上期平均花费速度计算，本期到目前的花费低约 {percent}%。",
+                    f"Spend so far is about {percent}% below the previous period's average pace.",
                     change=float(round(change, 4)),
                 )
 

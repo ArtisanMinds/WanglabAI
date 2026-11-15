@@ -32,7 +32,8 @@ function mount(folderId: string | null = null) {
 
 it('searches folders and their subdirectories and pins the folder actions below the list', async () => {
   const props = mount('robot')
-  await waitFor(() => { expect(screen.getByRole('menuitem', { name: 'industrial_robot / 两页PPT设计' })).toBeTruthy() })
+  await waitFor(() => { expect(screen.getByRole('menuitem', { name: 'Open industrial_robot' })).toBeTruthy() })
+  expect(screen.queryByRole('menuitem', { name: '两页PPT设计' })).toBeNull()
   expect(screen.getByRole('menuitem', { name: en['workspace.createFolder'] })).toBeTruthy()
   expect(screen.getByRole('menuitem', { name: en['workspace.workWithoutFolder'] })).toBeTruthy()
   fireEvent.change(screen.getByRole('searchbox', { name: en['workspace.searchFolders'] }), { target: { value: 'PPT' } })
@@ -50,3 +51,18 @@ it('offers no "don\'t use a folder" row while the conversation already has none'
   fireEvent.click(screen.getByRole('menuitem', { name: en['workspace.createFolder'] }))
   expect(props.createFolder).toHaveBeenCalledOnce()
 })
+
+ it('opens children with the arrow and returns to the root without selecting a folder', async () => {
+  const props = mount()
+  await waitFor(() => expect(screen.getByRole('menuitem', { name: 'Open industrial_robot' })).toBeTruthy())
+  const list = screen.getByRole('menuitem', { name: 'patent' }).closest('[role=presentation]')!
+  list.scrollTop = 80
+  fireEvent.click(screen.getByRole('menuitem', { name: 'Open industrial_robot' }))
+  expect(document.activeElement).toBe(screen.getByRole('searchbox'))
+  expect(screen.getByRole('menuitem', { name: '两页PPT设计' })).toBeTruthy()
+  expect(screen.queryByRole('menuitem', { name: 'patent' })).toBeNull()
+  expect(props.selectFolder).not.toHaveBeenCalled()
+  fireEvent.click(screen.getByRole('menuitem', { name: 'Back' }))
+  expect(screen.getByRole('menuitem', { name: 'patent' }).closest('[role=presentation]')!.scrollTop).toBe(80)
+  expect(document.activeElement).toBe(screen.getByRole('searchbox'))
+ })

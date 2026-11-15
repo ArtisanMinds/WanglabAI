@@ -48,6 +48,9 @@
   box-sizing: border-box;
   position: relative; /* overlay anchor positioning context */
   isolation: isolate;
+  /* The hero description has z-index: 1. Keep the later composer above it
+     so text behind reference menus is sampled by their frosted background. */
+  z-index: 1;
   display: flex;
   flex-direction: column;
   /* figma Input 75:8208: 12px between the text area and the button row; the

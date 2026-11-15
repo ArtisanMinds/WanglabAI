@@ -30,7 +30,7 @@ function meter(values: Record<string, unknown>, translate: ContextMeterProps['t'
 describe('ContextMeter', () => {
   it('computes occupancy only when both a numerator and capacity are known', () => {
     expect(contextOccupancy({ pressureTokens: 32_000, projectedTokens: 6_000, contextWindow: 128_000 }))
-      .toEqual({ percent: 5, usedTokens: 6_000, contextWindow: 128_000 })
+      .toEqual({ percent: 4.7, usedTokens: 6_000, contextWindow: 128_000 })
     expect(contextOccupancy({ pressureTokens: 32_000, contextWindow: 128_000 }))
       .toEqual({ percent: 25, usedTokens: 32_000, contextWindow: 128_000 })
     expect(contextOccupancy({ pressureTokens: 32_000 })).toBeNull()
@@ -38,6 +38,28 @@ describe('ContextMeter', () => {
     expect(contextOccupancy(undefined)).toBeNull()
     expect(contextOccupancy({ pressureTokens: 300_000, contextWindow: 128_000 })?.percent).toBe(100)
   })
+
+  it('preserves small occupancy rather than rounding it to an empty context', () => {
+    const view = meter({ contextPressure: { projectedTokens: 1_000, contextWindow: 1_000_000 } })
+    fireEvent.click(view.getByRole('button', { name: '上下文已用 0.1%' }))
+    const panel = view.getByRole('dialog')
+    expect(panel.textContent).toContain('~1K / 1M')
+    expect(panel.getElementsByClassName(segmentClass)).toHaveLength(1)
+  })
+
+  it.each([0, -1, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY])(
+    'hides a context reading with invalid capacity %s', (contextWindow) => {
+      expect(contextOccupancy({ projectedTokens: 1_000, contextWindow })).toBeNull()
+      expect(meter({ contextPressure: { projectedTokens: 1_000, contextWindow } }).container.textContent).toBe('')
+    },
+  )
+
+  it.each([-1, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY])(
+    'hides invalid token reading %s instead of falling back to a stale sample', (projectedTokens) => {
+      expect(contextOccupancy({ projectedTokens, pressureTokens: 32_000, contextWindow: 128_000 })).toBeNull()
+      expect(contextOccupancy({ pressureTokens: projectedTokens, contextWindow: 128_000 })).toBeNull()
+    },
+  )
 
   it('renders nothing until both pressure and capacity are known', () => {
     expect(meter({}).container.textContent).toBe('')
@@ -89,7 +111,7 @@ describe('ContextMeter', () => {
       contextPressure: { projectedTokens: 22_300, contextWindow: 256_000 },
       contextBreakdown: { systemTokens: 752, toolsTokens: 2_000, messageTokens: 22_600 },
     })
-    fireEvent.click(view.getByRole('button', { name: '上下文已用 9%' }))
+    fireEvent.click(view.getByRole('button', { name: '上下文已用 8.7%' }))
     const panel = view.getByRole('dialog')
     expect(panel.textContent).toContain('~22.3K / 256K')
     expect(panel.textContent).toContain('组成估算')
@@ -106,7 +128,7 @@ describe('ContextMeter', () => {
     }
     const useProjection: ContextMeterProps['useProjection'] = (key: string) => values[key]
     const view = render(<ContextMeter useProjection={useProjection} t={t} onCompact={onCompact} compacting />)
-    const trigger = view.getByRole('button', { name: '上下文已用 9%' })
+    const trigger = view.getByRole('button', { name: '上下文已用 8.7%' })
     expect(trigger.getAttribute('aria-busy')).toBe('true')
     expect(view.getByRole('status').textContent).toBe('正在压缩对话历史')
     fireEvent.click(trigger)
@@ -149,7 +171,7 @@ describe('ContextMeter', () => {
       contextPressure: { pressureTokens: 32_000, projectedTokens: 3_000, contextWindow: 128_000 },
       contextBreakdown: BREAKDOWN,
     })
-    const trigger = view.getByRole('button', { name: '上下文已用 2%' })
+    const trigger = view.getByRole('button', { name: '上下文已用 2.3%' })
     fireEvent.click(trigger)
     expect(view.queryByRole('dialog')!.textContent).toContain('~3K / 128K')
   })
@@ -170,14 +192,14 @@ describe('ContextMeter', () => {
 
     values = { ...values, contextPressure: { projectedTokens: 22_000, contextWindow: 128_000 } }
     view.rerender(<ContextMeter useProjection={useProjection} t={t} />)
-    expect(view.getByRole('button', { name: '上下文已用 17%' })).toBeTruthy()
+    expect(view.getByRole('button', { name: '上下文已用 17.2%' })).toBeTruthy()
     expect(view.getByRole('dialog').textContent).toContain('~22K / 128K')
     expect(view.getByRole('dialog').textContent).toContain('剩余容量~106K toks')
   })
 
   it.each([
-    [t, '上下文已用 76%', '剩余容量~62K toks', '最近完成的压缩', '减少~172K toks'],
-    [tEn, '76% of context used', 'Remaining capacity~62K toks', 'Last completed compaction', 'Reduced by~172K toks'],
+    [t, '上下文已用 75.8%', '剩余容量~62K toks', '最近完成的压缩', '减少~172K toks'],
+    [tEn, '75.8% of context used', 'Remaining capacity~62K toks', 'Last completed compaction', 'Reduced by~172K toks'],
   ])('updates remaining space and the last successful compaction while open (%s)', (translate, name, remaining, title, saved) => {
     let values: Record<string, unknown> = { contextPressure: { projectedTokens: 194_000, contextWindow: 256_000 } }
     const useProjection: ContextMeterProps['useProjection'] = (key: string) => values[key]

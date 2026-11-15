@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { getContext, onMount } from 'svelte';
+	import { WEBUI_API_BASE_URL } from '$lib/constants';
 	import { toast } from 'svelte-sonner';
 	import { getModelsConfig, setModelsConfig } from '$lib/apis/configs';
 	import { invalidateModelsCache } from '$lib/apis';
@@ -21,6 +22,17 @@
 	const tools = ['search', 'fetch'] as const;
 	const inputClass =
 		'w-full min-w-0 rounded-lg border border-gray-200 bg-transparent px-2.5 py-2 text-sm text-gray-900 outline-hidden focus:border-gray-400 dark:border-gray-700 dark:text-gray-100 dark:focus:border-gray-500';
+	let prices: Record<string, { mode: string; request?: number }> = {};
+	let priceLoadRevision = 0;
+	async function loadPrices(ref: string) {
+		const revision = ++priceLoadRevision;
+		prices = {};
+		if (!ref) { prices = {}; return; }
+		try { const response = await fetch(`${WEBUI_API_BASE_URL}/configs/models/web-tools/prices?connection_ref=${encodeURIComponent(ref)}`, { headers: { Authorization: `Bearer ${localStorage.token}` } });
+			if (response.ok && revision === priceLoadRevision) prices = (await response.json()).prices;
+		} catch { if (revision === priceLoadRevision) prices = {}; }
+	}
+	$: if (editing) void loadPrices(draft.connection_ref);
 	let connections: { ref: string; label: string }[] = [];
 	let initialBilling: Record<string, unknown> | null = null;
 	let savedTools: WebTools = {
@@ -141,6 +153,9 @@
 							{:else}<GlobeAlt className="size-4 text-gray-500" />{/if}
 							<span>{tool === 'search' ? 'web_search' : 'web_fetch'}</span>
 						</label>
+						<Tooltip content={$i18n.t('Prices follow New API')}>
+							<span class="ml-auto text-xs tabular-nums text-gray-500">{prices[tool]?.mode === 'request' ? `${prices[tool].request} / ${$i18n.t('per request')}` : $i18n.t('Price unavailable')}</span>
+						</Tooltip>
 						<Switch id={`web-tool-${tool}-enabled`} ariaLabelledbyId={`web-tool-${tool}`}
 							bind:state={draft[tool].enabled} />
 					</div>

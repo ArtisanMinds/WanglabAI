@@ -4,6 +4,8 @@ import { ReasoningEffortId } from '@deepseek-ai/dsh-llm'
 import type { LlmRuntime } from '@deepseek-ai/dsh-llm'
 import type { AgentOptions } from '@deepseek-ai/dsh-agent'
 import z from '@deepseek-ai/schemastery'
+import { SubagentError } from '@deepseek-ai/dsh-subagent'
+import { ToolArgsError, ToolContextUnavailableError } from '@deepseek-ai/dsh-tools'
 
 export { configuredAgentOptions } from '@deepseek-ai/dsh-subagent'
 export type { ParentProviderRoute } from '@deepseek-ai/dsh-subagent'
@@ -85,7 +87,7 @@ export function hasDelegationModelRequest(request: DelegationModelRequest): bool
 /** Reject an empty model-facing route value at the tool JSON boundary. */
 function assertNonEmpty(value: string | undefined, field: keyof DelegationModelRequest): void {
   if (value !== undefined && value.length === 0) {
-    throw new Error(`child LLM \`${field}\` must be non-empty`)
+    throw new ToolArgsError([`child LLM \`${field}\` must be non-empty`])
   }
 }
 
@@ -97,6 +99,8 @@ function assertNonEmpty(value: string | undefined, field: keyof DelegationModelR
  * @param request - Model-facing route override.
  * @param enabled - Whether this tool instance permits model-facing selection.
  * @returns Child Agent options, preserving omission when no layer contributes one.
+ * @throws {SubagentError} `MODEL_SELECTION_DISABLED` when this tool instance forbids selection.
+ * @throws {ToolArgsError} when a field is empty or `provider` and `model` are not supplied together.
  */
 export function requestedAgentOptions(
   configured: AgentOptions | undefined,
@@ -105,15 +109,15 @@ export function requestedAgentOptions(
 ): AgentOptions | undefined {
   if (!hasDelegationModelRequest(request)) return configured
   if (!enabled) {
-    throw new Error('child model selection is disabled for this tool instance')
+    throw new SubagentError('child model selection is disabled for this tool instance', 'MODEL_SELECTION_DISABLED')
   }
   assertNonEmpty(request.provider, 'provider')
   assertNonEmpty(request.model, 'model')
   assertNonEmpty(request.reasoning_effort, 'reasoning_effort')
   if (request.provider === undefined || request.model === undefined) {
-    throw new Error(request.reasoning_effort === undefined
+    throw new ToolArgsError([request.reasoning_effort === undefined
       ? 'child LLM `provider` and `model` must be supplied together'
-      : 'child LLM `reasoning_effort` requires both `provider` and `model`; supply both or omit all three fields')
+      : 'child LLM `reasoning_effort` requires both `provider` and `model`; supply both or omit all three fields'])
   }
 
   const { reasoningEffort: _configuredEffort, ...configuredWithoutEffort } = configured ?? {}
@@ -133,6 +137,8 @@ export function requestedAgentOptions(
  * @param parentOptions - Current parent values that supply missing child values.
  * @param requested - Effective child options after request/config merging.
  * @param request - Model-facing selection fields from the tool call.
+ * @throws {SubagentError} `MODEL_ROUTE_NOT_ALLOWED` when the Session does not allow the route.
+ * @throws {ToolContextUnavailableError} when no effective provider and model exist.
  */
 export function assertAllowedModelSelection(
   policy: ModelSelectionPolicy | undefined,
@@ -144,16 +150,16 @@ export function assertAllowedModelSelection(
   const provider = requested?.provider ?? parentOptions.provider
   const model = requested?.model ?? parentOptions.model
   if (provider === undefined || model === undefined) {
-    throw new Error('cannot select child LLM values without an effective provider and model')
+    throw new ToolContextUnavailableError('cannot select child LLM values without an effective provider and model')
   }
   const allowed = policy === undefined
     ? provider === parentOptions.provider && model === parentOptions.model
     : policy.routes.some(route => route.provider === provider && route.model === model)
   if (allowed) return
-  throw new Error(`child LLM route "${provider}/${model}" is not allowed for this Session`
+  throw new SubagentError(`child LLM route "${provider}/${model}" is not allowed for this Session`
     + (policy === undefined
       ? '; without a recorded model-selection policy, explicit selection (including reasoning_effort) is limited to the parent route'
-      : ''))
+      : ''), 'MODEL_ROUTE_NOT_ALLOWED')
 }
 
 /**
@@ -187,7 +193,7 @@ export async function preflightChildLlmRoute(
   const provider = requested?.provider ?? parentOptions.provider
   const model = requested?.model ?? parentOptions.model
   if (provider === undefined || model === undefined) {
-    throw new Error('cannot select child LLM values without an effective provider and model')
+    throw new ToolContextUnavailableError('cannot select child LLM values without an effective provider and model')
   }
   const routeChanged = provider !== parentOptions.provider || model !== parentOptions.model
   const reasoningEffort = requested?.reasoningEffort

@@ -1,3 +1,4 @@
+import { toolCostRows } from './tool-costs.ts'
 // Composer statistics pills, each its own 'conversation.composer.dock' list
 // entry (activity, usage) so a plugin can replace or add one pill by id.
 // Compact keeps speed and cache hit as plain readings; Detailed adds counts,
@@ -18,7 +19,7 @@ import { formatCost } from '../billing.ts'
 import type { ChatSnapshot } from '../contract/snapshot.ts'
 import { formatTokensPerSecond } from './message-chrome.ts'
 import { assistantStepReading } from '../contract/turn-metrics.ts'
-import { formatCacheHitPercent, formatExactTokens, formatTokens } from './token-format.ts'
+import { formatCacheHitPercent, formatTokens } from './token-format.ts'
 import { MEASURE_STYLE, useStatDialog } from './stat-dialog.ts'
 import css from './StatsPills.module.css'
 import dialogCss from './stat-dialog.module.css'
@@ -143,8 +144,8 @@ interface PillContent {
   text: string
 }
 
-function exactCount(value: number, t: Translate): string {
-  return t('message.turnUsage.count', { count: formatExactTokens(value, t) })
+function compactCount(value: number, t: Translate): string {
+  return t('message.turnUsage.count', { count: formatTokens(value, t) })
 }
 
 /** One or two reading segments, visually joined by a separator glyph. */
@@ -321,7 +322,7 @@ export const UsagePill = memo(function UsagePill({ useProjection, useBilling, us
       icon={icon}
       {...reading(totalText, cacheHitText)}
       title={t('stats.dialog.usageTitle')}
-      titleValue={exactCount(total, t)}
+      titleValue={compactCount(total, t)}
     >
       {/* jscpd:ignore-start -- the session-total bucket rows deliberately mirror
           TurnUsagePanel's per-turn dl: same skin, different data contract (the
@@ -334,15 +335,15 @@ export const UsagePill = memo(function UsagePill({ useProjection, useBilling, us
           </>
         )}
         <dt>{t('message.turnUsage.input')}</dt>
-        <dd>{exactCount(usage.uncachedInputTokens, t)}</dd>
+        <dd>{compactCount(usage.uncachedInputTokens, t)}</dd>
         <dt>{t('message.turnUsage.cacheRead')}</dt>
-        <dd>{exactCount(usage.cacheReadTokens, t)}</dd>
+        <dd>{compactCount(usage.cacheReadTokens, t)}</dd>
         <dt>{t('message.turnUsage.output')}</dt>
         <dd>
-          {exactCount(usage.outputTokens, t)}
+          {compactCount(usage.outputTokens, t)}
           {usage.reasoningTokens !== undefined && (
             <span className={dialogCss.reasoning}>
-              {t('message.turnUsage.reasoning', { tokens: exactCount(usage.reasoningTokens, t) })}
+              {t('message.turnUsage.reasoning', { tokens: compactCount(usage.reasoningTokens, t) })}
             </span>
           )}
         </dd>
@@ -358,15 +359,7 @@ export const CostPill = memo(function CostPill({ useBilling, t }: StatPillProps)
   const raw = summary?.conversationCost
   const cost = raw === undefined || Number(raw) < 1e-6 ? null : formatCost(raw)
   if (cost === null) return null
-  const toolCosts = (['deepseek-search', 'deepseek-fetch'] as const).flatMap((tool) => {
-    const usage = summary?.toolUsage?.[tool]
-    if (usage === undefined || usage.successfulRequests === 0) return []
-    const formatted = formatCost(usage.totalCost)
-    return formatted === null ? [] : [{ tool,
-      name: tool === 'deepseek-search' ? 'web_search' : 'web_fetch',
-      value: t('stats.dialog.toolUsage', { count: formatExactTokens(usage.successfulRequests, t), cost: formatted }),
-    }]
-  })
+  const toolCosts = toolCostRows(summary?.toolUsage, t)
   return (
     <DialogPill
       stat="cost"
@@ -382,7 +375,7 @@ export const CostPill = memo(function CostPill({ useBilling, t }: StatPillProps)
       <dl className={dialogCss.details} data-session-stats-cost>
         {Object.entries(summary?.modelCosts ?? {})
           .filter(([, value]) => Number.isFinite(Number(value)) && Number(value) >= 1e-6)
-          .filter(([model]) => (model !== 'deepseek-search' && model !== 'deepseek-fetch') || summary?.toolUsage?.[model] === undefined)
+          .filter(([model]) => !['deepseek-search', 'deepseek-fetch', 'web_search', 'web_fetch', 'web_research'].includes(model) || !Object.hasOwn(summary?.toolUsage ?? {}, model))
           .map(([model, value]) => {
             const formatted = formatCost(value)
             return formatted === null ? null : (

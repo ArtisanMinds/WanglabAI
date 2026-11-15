@@ -67,7 +67,11 @@ const page = await ctx.web.fetch({ url: 'https://example.com' })
 
 ### 失败与恢复
 
-失败会抛出 `WebError`，其中包含可供程序路由的错误码：`WEB_INVALID_URL`、`WEB_BLOCKED_URL`、`WEB_FETCH_TOO_LARGE`、`WEB_FETCH_TIMEOUT`、`WEB_REDIRECT_BLOCKED`、`WEB_UNSUPPORTED_CONTENT_TYPE`、`WEB_ABORTED` 或 `WEB_PROVIDER_ERROR`。`WEB_UNSUPPORTED_CONTENT_TYPE` 涵盖不支持的媒体类型、不支持的 charset 声明，以及畸形声明恢复过程中遇到的非法 UTF-8。直接调用方可以按错误码路由；面向模型的 `web_fetch` 工具会在自己的错误包装层内把失败文本呈现给模型。
+失败会抛出 `WebError`，其中包含可供程序路由的错误码：`WEB_INVALID_URL`、`WEB_BLOCKED_URL`、`WEB_FETCH_TOO_LARGE`、`WEB_FETCH_TIMEOUT`、`WEB_REDIRECT_BLOCKED`、`WEB_UNSUPPORTED_CONTENT_TYPE`、`WEB_ABORTED`、某个传输错误码或 `WEB_PROVIDER_ERROR`。`WEB_UNSUPPORTED_CONTENT_TYPE` 涵盖不支持的媒体类型、不支持的 charset 声明，以及畸形声明恢复过程中遇到的非法 UTF-8。
+
+响应之前或读取期间的网络故障使用 `WEB_FETCH_DNS_FAILED`、`WEB_FETCH_CONNECTION_REFUSED`、`WEB_FETCH_CONNECTION_TIMEOUT`、`WEB_FETCH_CERTIFICATE_INVALID`、`WEB_FETCH_CONNECTION_INTERRUPTED` 或 `WEB_FETCH_NETWORK_UNREACHABLE`；系统错误码缺失、无法识别或相互混杂时使用 `WEB_FETCH_NETWORK_ERROR`。消息包含受控摘要、已知系统错误码和安全的下一步建议，省略原始传输消息、任意错误码字符串、URL、凭据和本地路径。例如：`web fetch failed: could not resolve the host name (ENOTFOUND). Check the URL and DNS or proxy settings, or use another source.`
+
+原因检查最多跟随四跳并检查四次聚合尝试，不展开更深层的聚合错误；未检查的尝试只计数，并使分类保持为通用网络错误。聚合详情连同省略数量最多保留 500 个字符。原始拒绝值保留为内部 `cause`，工具结果只暴露安全消息和错误标识。直接调用方可以按错误码路由；面向模型的 `web_fetch` 工具通过既有错误包装层与呈现器显示失败文本。
 
 -----
 
@@ -92,6 +96,7 @@ const page = await ctx.web.fetch({ url: 'https://example.com' })
 |---|---|
 | [`src/index.ts`](src/index.ts) | 插件入口：配置 schema、上限验证、提供方注册 |
 | [`src/provider.ts`](src/provider.ts) | `HttpFetchProvider`：传输、重定向跟随、有界读取、charset 解码 |
+| [`src/transport-failure.ts`](src/transport-failure.ts) | 有界原因分类、安全的系统错误码摘要与恢复建议 |
 | [`src/network.ts`](src/network.ts) | 公网地址校验、DNS64 发现、DNS 结果固定与适配代理的传输 |
 | [`src/policy.ts`](src/policy.ts) | URL 校验、同源检查、内容类型分类、charset 解析 |
 

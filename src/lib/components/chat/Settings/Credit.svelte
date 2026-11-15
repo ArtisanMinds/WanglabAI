@@ -1,6 +1,5 @@
 <script lang="ts">
-	import { getContext, onMount, onDestroy, tick } from 'svelte';
-	import type { EChartsType } from 'echarts/core';
+	import { getContext, onMount, onDestroy } from 'svelte';
 	import { user } from '$lib/stores';
 	import {
 		getMySubscriptionStatus,
@@ -11,8 +10,9 @@
 	import { getSessionUser } from '$lib/apis/auths';
 	import Spinner from '$lib/components/common/Spinner.svelte';
 	import SegmentedControl from '$lib/components/common/SegmentedControl.svelte';
-	import { BILLING_CHART_COLORS, usageProgressColor } from '$lib/utils/billingStyle';
+	import { usageProgressColor } from '$lib/utils/billingStyle';
 	import Tooltip from '$lib/components/common/Tooltip.svelte';
+	import UsageInsights from '$lib/components/common/UsageInsights.svelte';
 	import ConfirmDialog from '$lib/components/common/ConfirmDialog.svelte';
 	import {
 		formatCredit,
@@ -23,9 +23,7 @@
 		getSubscriptionNextUpdateAt,
 		getSubscriptionRemainingClass,
 		formatResetTime,
-		resetCardBlockReason,
-		usageDailySeries,
-		usageModelSlices
+		resetCardBlockReason
 	} from '$lib/utils/subscription';
 
 	const i18n = getContext<any>('i18n');
@@ -249,35 +247,24 @@
 	let usageLoading = false;
 	let usagePeriod: UsagePeriod = 'current';
 	let usageRequest = 0;
+	let usageController: AbortController | null = null;
 
-	let echarts: typeof import('echarts/core') | null = null;
-	let trendEl: HTMLDivElement;
-	let modelEl: HTMLDivElement;
-	let trendChart: EChartsType | null = null;
-	let modelChart: EChartsType | null = null;
-	let resizeObserver: ResizeObserver | null = null;
 	let destroyed = false;
-
+	let selectedDay: number | null = null;
 	$: usageWindow = usageReport?.[usagePeriod] ?? null;
 
-	// A clicked trend bar narrows the model split to that day; null shows the whole window.
-	let selectedDay: number | null = null;
-	$: selectedDayData = selectedDay === null ? null : (usageWindow?.by_day?.[selectedDay] ?? null);
-	$: modelSlices = usageModelSlices(
-		selectedDayData ? selectedDayData.by_model : usageWindow?.by_model,
-		$i18n.t('Other')
-	);
-	$: dailySeries = usageDailySeries(usageWindow?.by_day);
-	$: usageHasData = Number(usageWindow?.requests ?? 0) > 0;
-
 	const loadUsage = async () => {
+		usageController?.abort();
+		const controller = new AbortController();
+		usageController = controller;
 		const request = ++usageRequest;
 		usageLoading = true;
-		const res = await getMySubscriptionUsage(localStorage.token, 'subscription').catch((error) => {
-			if (request === usageRequest) toast.error(`${error}`);
+		const res = await getMySubscriptionUsage(localStorage.token, 'subscription', controller.signal).catch((error) => {
+			if (request === usageRequest && !controller.signal.aborted) toast.error(`${error}`);
 			return null;
 		});
-		if (request !== usageRequest || destroyed) return;
+		if (request !== usageRequest || destroyed || controller.signal.aborted) return;
+		usageController = null;
 		usageLoading = false;
 		if (res) usageReport = res;
 	};
@@ -303,14 +290,7 @@
 	};
 
 	const count = (value: unknown): string => Number(value ?? 0).toLocaleString($i18n.language);
-	const dayTokens = (day: any): number =>
-		Number(
-			day?.tokens ??
-				(day?.by_model ?? []).reduce(
-					(total: number, model: any) => total + Number(model.tokens ?? 0),
-					0
-				)
-		);
+
 	$: periodDays =
 		Math.max(
 			1,
@@ -325,12 +305,14 @@
 				share: Math.round(Number(topModel.share ?? 0) * 100)
 			})
 		: $i18n.t('No billed usage in this period.');
-	$: periodTotals = $i18n.t(
-		'{{requests}} requests, with an average daily spend of {{cost}}.',
-		{ requests: count(usageWindow?.requests), cost: formatUsageCost(dailyAverage) }
-	);
+	$: periodTotals = $i18n.t('{{requests}} requests, with an average daily spend of {{cost}}.', {
+		requests: count(usageWindow?.requests),
+		cost: formatUsageCost(dailyAverage)
+	});
 	$: perRequestSummary = $i18n.t('Average spend per request: {{cost}}.', {
-		cost: formatUsageCost(Number(usageWindow?.total_cost ?? 0) / Math.max(1, Number(usageWindow?.requests ?? 0)))
+		cost: formatUsageCost(
+			Number(usageWindow?.total_cost ?? 0) / Math.max(1, Number(usageWindow?.requests ?? 0))
+		)
 	});
 	$: periodAdvice =
 		usagePeriod === 'current'
@@ -338,163 +320,9 @@
 					['balance_exhausted', 'projected_early_exhaustion', 'on_track'].includes(item.code)
 				)?.message ?? perRequestSummary)
 			: perRequestSummary;
-	const trendColor = BILLING_CHART_COLORS[0];
-
-	const isDarkMode = (): boolean =>
-		typeof document !== 'undefined' && document.documentElement.classList.contains('dark');
-
-	const ensureChart = (element: HTMLDivElement | undefined, chart: EChartsType | null) => {
-		if (chart && (!element || chart.getDom() !== element)) {
-			chart.dispose();
-			chart = null;
-		}
-		if (!echarts || !element) return chart;
-		return chart ?? echarts.init(element);
-	};
-
-	const onTrendClick = (params: any) => {
-		const index = Number(params?.dataIndex);
-		if (Number.isInteger(index)) selectDay(selectedDay === index ? null : index);
-	};
-
-	const onTrendBackgroundClick = (event: any) => {
-		if (!event?.target && selectedDay !== null) selectDay(null);
-	};
-
-	const drawUsageCharts = () => {
-		if (!echarts || destroyed) return;
-		const textColor = isDarkMode() ? '#9CA3AF' : '#6B7280';
-		const borderColor = isDarkMode() ? '#374151' : '#F3F4F6';
-
-		trendChart = ensureChart(trendEl, trendChart);
-		modelChart = ensureChart(modelEl, modelChart);
-
-		trendChart?.setOption(
-			{
-				animation: false,
-				backgroundColor: 'transparent',
-				color: BILLING_CHART_COLORS,
-				tooltip: {
-					trigger: 'axis',
-					triggerOn: 'mousemove|click',
-					axisPointer: { type: 'shadow' },
-					formatter: (params: any) => {
-						const item = Array.isArray(params) ? params[0] : params;
-						const index = Number(item?.dataIndex ?? 0);
-						const day = usageWindow?.by_day?.[index];
-						return `${day?.date ?? ''}<br/>${$i18n.t('Spend')}: ${formatUsageCost(
-							day?.cost ?? 0
-						)}<br/>${$i18n.t('Requests')}: ${day?.requests ?? 0}<br/>toks: ${count(dayTokens(day))}`;
-					}
-				},
-				grid: { left: 44, right: 12, top: 16, bottom: 28 },
-				xAxis: {
-					type: 'category',
-					data: dailySeries.labels,
-					axisLine: { lineStyle: { color: borderColor } },
-					axisTick: { show: false },
-					axisLabel: { fontSize: 10, color: textColor }
-				},
-				yAxis: {
-					type: 'value',
-					axisLine: { show: false },
-					axisTick: { show: false },
-					splitLine: { lineStyle: { color: borderColor, type: 'dashed' } },
-					axisLabel: { fontSize: 10, color: textColor }
-				},
-				series: [
-					{
-						type: 'bar',
-						data: dailySeries.costs.map((value, index) => ({
-							value,
-							itemStyle: { opacity: selectedDay === null || selectedDay === index ? 1 : 0.35 }
-						})),
-						barMaxWidth: 18,
-						itemStyle: { borderRadius: [4, 4, 0, 0], color: trendColor }
-					}
-				]
-			},
-			true
-		);
-		trendChart?.off('click', onTrendClick);
-		trendChart?.on('click', onTrendClick);
-		trendChart?.getZr().off('click', onTrendBackgroundClick);
-		trendChart?.getZr().on('click', onTrendBackgroundClick);
-		trendChart?.resize();
-
-		modelChart?.setOption(
-			{
-				animation: false,
-				backgroundColor: 'transparent',
-				color: BILLING_CHART_COLORS,
-				tooltip: {
-					trigger: 'item',
-					formatter: (item: any) =>
-						`${item.name}<br/>${formatUsageCost(item.value)} (${item.percent}%)<br/>${$i18n.t(
-							'Requests'
-						)}: ${item.data?.requests ?? 0}`
-				},
-				legend: {
-					type: 'scroll',
-					bottom: 0,
-					left: 'center',
-					textStyle: { fontSize: 11, color: textColor }
-				},
-				series: [
-					{
-						type: 'pie',
-						data: modelSlices,
-						radius: ['40%', '65%'],
-						center: ['50%', '42%'],
-						label: { show: false },
-						itemStyle: { borderRadius: 6, borderColor, borderWidth: 2 }
-					}
-				]
-			},
-			true
-		);
-		modelChart?.resize();
-	};
-
-	$: if (echarts) {
-		usageWindow;
-		trendColor;
-		usageHasData;
-		modelSlices;
-		dailySeries;
-		selectedDay;
-		tick().then(drawUsageCharts);
-	}
-
-	const loadEcharts = async () => {
-		const [core, charts, components, renderers] = await Promise.all([
-			import('echarts/core'),
-			import('echarts/charts'),
-			import('echarts/components'),
-			import('echarts/renderers')
-		]);
-		if (destroyed) return;
-		core.use([
-			charts.BarChart,
-			charts.PieChart,
-			components.TooltipComponent,
-			components.GridComponent,
-			components.LegendComponent,
-			renderers.CanvasRenderer
-		]);
-		echarts = core;
-		if (typeof ResizeObserver !== 'undefined') {
-			resizeObserver = new ResizeObserver(() => {
-				trendChart?.resize();
-				modelChart?.resize();
-			});
-		}
-	};
-
-	$: if (resizeObserver && trendEl) resizeObserver.observe(trendEl);
-	$: if (resizeObserver && modelEl) resizeObserver.observe(modelEl);
 
 	const doInit = async () => {
+		const usagePending = loadUsage();
 		const [status, sessionUser] = await Promise.all([
 			getMySubscriptionStatus(localStorage.token).catch((error) => {
 				toast.error(`${error}`);
@@ -510,32 +338,27 @@
 				return null;
 			})
 		]);
+		if (destroyed) return;
 
 		subscriptionStatus = status;
 
 		if (sessionUser) {
 			await user.set(sessionUser);
 		}
-
-		await loadUsage();
+		await usagePending;
 	};
 
 	let _refreshTimer: ReturnType<typeof setInterval> | null = null;
 
 	onDestroy(() => {
 		destroyed = true;
+		usageController?.abort();
 		animationId++;
 		if (rafId !== null) cancelAnimationFrame(rafId);
 		if (_refreshTimer !== null) clearInterval(_refreshTimer);
-		resizeObserver?.disconnect();
-		trendChart?.dispose();
-		modelChart?.dispose();
-		trendChart = null;
-		modelChart = null;
 	});
 
 	onMount(async () => {
-		void loadEcharts().catch((error) => console.error(error));
 		await doInit();
 		if (!destroyed) _refreshTimer = setInterval(doInit, 30 * 60 * 1000);
 	});
@@ -576,9 +399,7 @@
 										</div>
 									</div>
 								</div>
-								<div
-									class="border-t border-gray-100 dark:border-gray-800 pt-3 space-y-2.5"
-								>
+								<div class="border-t border-gray-100 dark:border-gray-800 pt-3 space-y-2.5">
 									<div class="flex items-center justify-between gap-3">
 										<Tooltip
 											content={$i18n.t('Restores the balance to the full quota of this period.')}
@@ -586,17 +407,18 @@
 										>
 											<div class="flex flex-wrap items-baseline gap-x-2 gap-y-1">
 												<span class="text-xs text-gray-500">{$i18n.t('Reset Cards')}</span>
-												<span class="text-xl font-semibold text-gray-900 dark:text-gray-100 tabular-nums"
+												<span
+													class="text-xl font-semibold text-gray-900 dark:text-gray-100 tabular-nums"
 													>×{resetCardView.total}</span
 												>
 											</div>
 										</Tooltip>
 										<Tooltip
 											content={resetCardBlock === 'inactive'
-											? $i18n.t('Reset cards need an active subscription.')
-											: resetCardBlock === 'full'
-												? $i18n.t('Balance is already at the full quota.')
-												: ''}
+												? $i18n.t('Reset cards need an active subscription.')
+												: resetCardBlock === 'full'
+													? $i18n.t('Balance is already at the full quota.')
+													: ''}
 											className="shrink-0"
 										>
 											<button
@@ -617,18 +439,31 @@
 											<dt class="min-w-0 text-xs text-gray-500">
 												{$i18n.t('Period reset cards')}
 												{#if resetCardView.periodExpiry}
-													<span class="block text-[11px] leading-4 break-words mt-0.5">{resetCardView.periodExpiry}</span>
+													<span class="block text-[11px] leading-4 break-words mt-0.5"
+														>{resetCardView.periodExpiry}</span
+													>
 												{/if}
 											</dt>
-											<dd class="shrink-0 font-medium tabular-nums text-gray-900 dark:text-gray-100">×{resetCardView.period}</dd>
+											<dd
+												class="shrink-0 font-medium tabular-nums text-gray-900 dark:text-gray-100"
+											>
+												×{resetCardView.period}
+											</dd>
 										</div>
 										<div class="flex items-start justify-between gap-3">
 											<dt class="min-w-0 text-xs text-gray-500">
-												<Tooltip content={$i18n.t('Available during an active subscription.')} className="w-fit">
+												<Tooltip
+													content={$i18n.t('Available during an active subscription.')}
+													className="w-fit"
+												>
 													{$i18n.t('Subscription reset cards')}
 												</Tooltip>
 											</dt>
-											<dd class="shrink-0 font-medium tabular-nums text-gray-900 dark:text-gray-100">×{resetCardView.permanent}</dd>
+											<dd
+												class="shrink-0 font-medium tabular-nums text-gray-900 dark:text-gray-100"
+											>
+												×{resetCardView.permanent}
+											</dd>
 										</div>
 									</dl>
 								</div>
@@ -676,23 +511,43 @@
 									</div>
 								</div>
 
-								<div class="mt-auto grid grid-cols-2 gap-3 border-t border-gray-100 dark:border-gray-800 pt-3" data-quota-renewal>
+								<div
+									class="mt-auto grid grid-cols-2 gap-3 border-t border-gray-100 dark:border-gray-800 pt-3"
+									data-quota-renewal
+								>
 									<div class="min-w-0">
-										<Tooltip content={$i18n.t('At each update, the balance returns to the period allowance; unused credit does not carry over.')} className="w-fit">
+										<Tooltip
+											content={$i18n.t(
+												'At each update, the balance returns to the period allowance; unused credit does not carry over.'
+											)}
+											className="w-fit"
+										>
 											<div class="text-xs text-gray-500 mb-1">{$i18n.t('Quota renewal')}</div>
 										</Tooltip>
 										<div class="text-sm font-medium text-gray-900 dark:text-gray-100">
-											{subscriptionStatus.status === 'active' && Number(subscriptionStatus.balance_reset?.interval_days) > 0
-												? $i18n.t('Every {{days}} days', { days: subscriptionStatus.balance_reset.interval_days }) : '—'}
+											{subscriptionStatus.status === 'active' &&
+											Number(subscriptionStatus.balance_reset?.interval_days) > 0
+												? $i18n.t('Every {{days}} days', {
+														days: subscriptionStatus.balance_reset.interval_days
+													})
+												: '—'}
 										</div>
 									</div>
 									<div class="min-w-0">
-										<Tooltip content={$i18n.t('Period cards are replaced at each period start and expire at the period end.')} className="w-fit">
-											<div class="text-xs text-gray-500 mb-1">{$i18n.t('Reset cards per period')}</div>
+										<Tooltip
+											content={$i18n.t(
+												'Period cards are replaced at each period start and expire at the period end.'
+											)}
+											className="w-fit"
+										>
+											<div class="text-xs text-gray-500 mb-1">
+												{$i18n.t('Reset cards per period')}
+											</div>
 										</Tooltip>
 										<div class="text-sm font-medium text-gray-900 dark:text-gray-100 tabular-nums">
 											{subscriptionStatus.status === 'active'
-												? `${Number(subscriptionStatus.subscription?.reset_cards_per_period ?? 0)} ${$i18n.t('cards')}` : '—'}
+												? `${Number(subscriptionStatus.subscription?.reset_cards_per_period ?? 0)} ${$i18n.t('cards')}`
+												: '—'}
 										</div>
 									</div>
 								</div>
@@ -736,99 +591,16 @@
 				{:else if !usageWindow}
 					<div class="text-xs text-gray-400">{$i18n.t('No records')}</div>
 				{:else}
-					<div class="grid grid-cols-2 md:grid-cols-4 gap-3">
-						<div class="rounded-lg bg-gray-50/50 dark:bg-gray-850/30 p-2.5">
-							<div class="text-xs text-gray-500 mb-1">{$i18n.t('Spend')}</div>
-							<div class="text-base font-semibold text-gray-900 dark:text-gray-100">
-								{formatUsageCost(usageWindow.total_cost)}
-							</div>
-						</div>
-						<div class="rounded-lg bg-gray-50/50 dark:bg-gray-850/30 p-2.5">
-							<div class="text-xs text-gray-500 mb-1">{$i18n.t('Requests')}</div>
-							<div class="text-base font-semibold text-gray-900 dark:text-gray-100">
-								{Number(usageWindow.requests ?? 0).toLocaleString($i18n.language)}
-							</div>
-						</div>
-						<div class="rounded-lg bg-gray-50/50 dark:bg-gray-850/30 p-2.5 min-w-0">
-							<div class="text-xs text-gray-500 mb-1">{$i18n.t('Daily average')}</div>
-							<div class="text-base font-semibold text-gray-900 dark:text-gray-100 tabular-nums">
-								{formatUsageCost(dailyAverage)}
-							</div>
-						</div>
-						<div class="rounded-lg bg-gray-50/50 dark:bg-gray-850/30 p-2.5 min-w-0">
-							<div class="text-xs text-gray-500 mb-1">{$i18n.t('Total toks / images')}</div>
-							<div
-								class="text-base font-semibold text-gray-900 dark:text-gray-100 tabular-nums truncate"
-								title={count(usageWindow.tokens) +
-									' / ' +
-									(usageWindow.images === null || usageWindow.images === undefined
-										? '—'
-										: count(usageWindow.images))}
-							>
-								{count(usageWindow.tokens)} / {usageWindow.images === null ||
-								usageWindow.images === undefined
-									? '—'
-									: count(usageWindow.images)}
-							</div>
-						</div>
-					</div>
-
-					<div class="grid grid-cols-1 md:grid-cols-5 gap-3" data-usage-charts>
-						<div class="md:col-span-3 min-w-0">
-							<div class="text-xs text-gray-500 h-6 flex items-center">
-								{$i18n.t('Daily trend')}
-							</div>
-							<div class="h-16 text-xs leading-5 tabular-nums" data-day-detail aria-live="polite">
-								{#if selectedDayData}
-									<div class="text-gray-500">{selectedDayData.date}</div>
-									<div class="text-gray-700 dark:text-gray-300">
-										{$i18n.t('Spend')}
-										{formatUsageCost(selectedDayData.cost)} · {$i18n.t('Requests')}
-										{count(selectedDayData.requests)}
-									</div>
-									<div class="text-gray-700 dark:text-gray-300">
-										{count(dayTokens(selectedDayData))} toks
-									</div>
-								{/if}
-							</div>
-							<div
-								bind:this={trendEl}
-								class="h-44 w-full"
-								role="img"
-								aria-label={$i18n.t('Daily trend')}
-							></div>
-						</div>
-						<div class="md:col-span-2 min-w-0">
-							<div class="text-xs text-gray-500 h-6 flex items-center truncate">
-								{$i18n.t('Model distribution')}
-							</div>
-							<div class="h-16 text-xs text-gray-500 leading-5">{selectedDayData?.date ?? ''}</div>
-							<div
-								bind:this={modelEl}
-								class="h-44 w-full"
-								role="img"
-								aria-label={$i18n.t('Model distribution')}
-							></div>
-						</div>
-					</div>
+					<UsageInsights {usageWindow} now={usageReport?.now} bind:selectedDay />
 					<div data-period-summary>
 						<div class="text-xs text-gray-500 mb-1">{$i18n.t('Suggestions')}</div>
-						<div
-							class="text-xs leading-5 text-gray-700 dark:text-gray-300"
-							title={periodSummary}
-						>
+						<div class="text-xs leading-5 text-gray-700 dark:text-gray-300" title={periodSummary}>
 							{periodSummary}
 						</div>
-						<div
-							class="text-xs leading-5 text-gray-700 dark:text-gray-300"
-							title={periodTotals}
-						>
+						<div class="text-xs leading-5 text-gray-700 dark:text-gray-300" title={periodTotals}>
 							{periodTotals}
 						</div>
-						<div
-							class="text-xs leading-5 text-gray-700 dark:text-gray-300"
-							title={periodAdvice}
-						>
+						<div class="text-xs leading-5 text-gray-700 dark:text-gray-300" title={periodAdvice}>
 							{periodAdvice}
 						</div>
 					</div>

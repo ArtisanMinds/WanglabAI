@@ -20,6 +20,7 @@ function mount(preset: 'minimal' | 'standard', locale: 'en' | 'zh' = 'en', enabl
     { name: 'read', description: '', enabled: true, required: true },
     { name: 'web_search', description: '', enabled: true, required: preset === 'standard' },
     { name: 'web_fetch', description: '', enabled: true, required: preset === 'standard' },
+        { name: 'web_research', description: '', enabled: false, required: false },
     { name: 'generate_image', description: '', enabled, required: false },
     ...(preset === 'standard' ? [{ name: 'subagent', description: '', enabled: true, required: false, group: 'subagents' as const }] : []),
   ]
@@ -35,6 +36,9 @@ function mount(preset: 'minimal' | 'standard', locale: 'en' | 'zh' = 'en', enabl
     catalog = catalog.map(tool => ({ ...tool, enabled: names.includes(tool.name) }))
     return names
   })
+  const enableProfessional = (): void => {
+    catalog = catalog.map(tool => tool.name === 'web_research' ? { ...tool, enabled: true } : tool)
+  }
   // Unused framework props are outside this menu's presentation fixture.
   const props = { sessionId, useSession: selector => selector(session), useInput: selector => selector(input),
     useProjection: (_key, selector) => selector?.(undefined),
@@ -43,11 +47,11 @@ function mount(preset: 'minimal' | 'standard', locale: 'en' | 'zh' = 'en', enabl
   const view = render(<ExtensionControl {...props} />)
   const open = async () => {
     fireEvent.click(screen.getByRole('button', { name: locale === 'en' ? 'Extensions' : '拓展' }))
-    const item = screen.getByRole<HTMLButtonElement>('menuitemcheckbox', { name: locale === 'en' ? 'Image generation' : '生图' })
+    const item = screen.getByRole<HTMLButtonElement>('menuitemcheckbox', { name: locale === 'en' ? 'Image generation' : '智能生图' })
     await waitFor(() => { expect(item.getAttribute('aria-disabled')).toBe('false') })
     return item
   }
-  return { view, props, selectTools, listTools, open }
+  return { view, props, selectTools, listTools, open, enableProfessional }
 }
 
 describe('image generation extension', () => {
@@ -141,7 +145,7 @@ describe('combined Search extension', () => {
   it.each(['en', 'zh'] as const)('controls both web tools with one switch in %s and preserves the saved choice', async locale => {
     const fixture = mount('minimal', locale)
     await fixture.open()
-    const label = locale === 'en' ? 'Search' : '搜索'
+    const label = locale === 'en' ? 'Search' : '联网搜索'
     const item = screen.getByRole('menuitemcheckbox', { name: label })
     expect(screen.queryByRole('menuitemcheckbox', { name: locale === 'en' ? 'Fetch' : '抓取' })).toBeNull()
     expect(item.getAttribute('aria-checked')).toBe('true')
@@ -178,6 +182,18 @@ describe('combined Search extension', () => {
 })
 
 describe('market extension', () => {
+  it('opens Extensions and shows professional search enabled after market activation', async () => {
+    const fixture = mount('minimal')
+    fixture.enableProfessional()
+    fireEvent(window, new MessageEvent('message', { origin: window.location.origin, source: window.parent,
+      data: { type: 'wangh:dsh:open-extensions', sessionId } }))
+    const menu = await screen.findByRole('menu')
+    expect(menu).toBeTruthy()
+    const item = await screen.findByRole('menuitemcheckbox', { name: 'Professional search' })
+    await waitFor(() => { expect(item.getAttribute('aria-checked')).toBe('true') })
+    expect(fixture.listTools).toHaveBeenCalledOnce()
+  })
+
   it.each(['minimal', 'standard'] as const)('uses the host navigation four-square glyph and opens the market in %s', (preset) => {
     const fixture = mount(preset)
     const openMarket = vi.fn()

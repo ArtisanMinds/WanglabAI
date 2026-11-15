@@ -10,6 +10,7 @@ import type { MessageId } from '@deepseek-ai/dsh-llm'
 import { SessionId } from '@deepseek-ai/dsh-session'
 import SubagentRuntime, {
   SubagentError,
+  type SubagentErrorCode,
   type SubagentPromptRequestId,
 } from '@deepseek-ai/dsh-subagent'
 import { deliverSubagentPrompt, type HostPromptDeliverer } from '@deepseek-ai/dsh-subagent/internal'
@@ -268,7 +269,7 @@ describe('subagent prompt Remote', () => {
   it('maps each admission failure onto its stable code and hides the rest', async () => {
     const { subagents } = await bench({ [PARENT]: { status: 'idle' } })
     const delivery = promptDelivery(subagents)
-    const cases: readonly [string, string][] = [
+    const cases: readonly [SubagentErrorCode, string][] = [
       ['NOT_RESUMABLE', 'subagent/not-resumable'],
       ['UNAUTHORIZED', 'subagent/unauthorized'],
       ['DRAINING', 'subagent/delivery-unavailable'],

@@ -68,13 +68,11 @@ def _file_details(record):
 
 
 async def _native_image_details(chat, session, attachment_id):
-    from open_webui.routers.chats import _conversation_history_rpc
+    from open_webui.routers.chats import _conversation_attachment_data
 
     if not _NATIVE_ID.fullmatch(attachment_id):
         raise HTTPException(400, "Invalid shared image reference")
-    result = await _conversation_history_rpc(
-        chat, session, "session.attachment", {"attachmentId": attachment_id}
-    )
+    result = await _conversation_attachment_data(chat, session, attachment_id)
     image = result.get("attachment") if isinstance(result, dict) else None
     if not isinstance(image, dict) or image.get("attachmentId") != attachment_id:
         raise HTTPException(404, "A shared image is unavailable")

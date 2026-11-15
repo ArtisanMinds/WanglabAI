@@ -61,6 +61,72 @@ async function loadYaml(lines: readonly string[]): Promise<Context> {
 }
 
 describe('real Loader composition', () => {
+  it('records the last answering route when a restored session has a later unanswered header', async () => {
+    const loaded = await loadYaml([
+      "- name: '@deepseek-ai/dsh-llm'", "- name: '@deepseek-ai/dsh-session'",
+      "- name: '@deepseek-ai/dsh-session-projection'", "- name: '@deepseek-ai/dsh-token-meter'",
+      "- name: '@deepseek-ai/dsh-compaction-basic'", '  config:', '    auto: false', '    maxTokens: 1024',
+    ])
+    const calls: Array<{ provider: string; model: string; purpose: GenerateOptions['purpose'] }> = []
+    class SummaryProvider extends LlmAdapter {
+      override async * stream(options: GenerateOptions): AsyncIterable<StreamChunk> {
+        calls.push({ provider: options.provider, model: options.model, purpose: options.purpose })
+        yield { type: 'block-start', index: 0, blockType: 'text' }
+        yield { type: 'block-end', index: 0, block: { type: 'text', text: checkpoint } }
+        yield { type: 'finish', reason: { kind: 'stop' } }
+      }
+    }
+    loaded.llm.registerAdapter(['big', 'small'], new SummaryProvider())
+    const recorded = Session.create(SessionId('loader-answered-recording'))
+    recorded.append('turn/start', { turn: 1 })
+    recorded.append('user/message', createUserMessage({ source: { kind: 'user' },
+      content: [{ type: 'text', text: 'synthetic historical detail '.repeat(500) }] }), { surfaceOp: 'append' })
+    recorded.append('step/start', { turn: 1, step: 1 })
+    recorded.append('request/header', { header: { config: { provider: 'big', model: 'big' } }, reason: 'initial' })
+    recorded.append('assistant/message', { stream: [], turn: 1, step: 1,
+      message: createAssistantMessage({ content: [{ type: 'text', text: 'earlier answer' }],
+        source: { provider: 'big', model: 'big' } }),
+    }, { surfaceOp: 'append' })
+    recorded.append('step/end', { turn: 1, step: 1 })
+    recorded.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
+    recorded.append('request/header', { header: { config: { provider: 'small', model: 'small' } }, reason: 'change' })
+    const restored = Session.create(SessionId('loader-answered-restored'), recorded.snapshotEvents())
+    restored.append('turn/start', { turn: 2 })
+    const owner = modelAgent(restored, { provider: 'small', model: 'small' }, loaded)
+    const nodes = [...restored.surface.nodes]
+
+    await loaded.compaction.compactRegion(nodes[0]!, nodes[1]!, owner)
+
+    const summary = restored.snapshotEvents().findLast(event => event.type === 'compaction/summary')
+    if (summary?.type !== 'compaction/summary') throw new Error('expected a committed summary')
+    expect({ calls, summary: { provider: summary.data.provider, model: summary.data.model, llmStreamCall: summary.data.llmStreamCall },
+      header: restored.requestHeader()?.config, selected: owner.model.current(),
+    }).toMatchInlineSnapshot(`
+      {
+        "calls": [
+          {
+            "model": "big",
+            "provider": "big",
+            "purpose": "compaction",
+          },
+        ],
+        "header": {
+          "model": "small",
+          "provider": "small",
+        },
+        "selected": {
+          "model": "small",
+          "provider": "small",
+        },
+        "summary": {
+          "llmStreamCall": true,
+          "model": "big",
+          "provider": "big",
+        },
+      }
+    `)
+  })
+
   it.each([1, 3])('summarizes restored native history after %s routed pressure confirmations', async (confirmations) => {
     const loaded = await loadYaml([
       "- name: '@deepseek-ai/dsh-llm'", "- name: '@deepseek-ai/dsh-session'",

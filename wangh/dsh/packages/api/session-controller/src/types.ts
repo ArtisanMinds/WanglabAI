@@ -829,6 +829,8 @@ export interface SessionSetToolsRequest {
   readonly tools: SessionToolDefinition[]
   /** Run credential for the selectable image tool; never part of its model schema. */
   readonly imageExecutor?: SessionToolDefinition['executor']
+  /** Run credential for optional professional search; excluded from model schemas. */
+  readonly professionalSearchExecutor?: SessionToolDefinition['executor']
 }
 
 /** A permission change affecting only this ordinary Session. */

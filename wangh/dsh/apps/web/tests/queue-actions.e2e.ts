@@ -81,6 +81,65 @@ describe('web e2e: queue row actions', () => {
     await expect.poll(() => row.getByRole('button', { name: 'Remove queued message' }).isEnabled()).toBe(true)
   }
 
+  it.skipIf(MODE === 'record')('reorders queued prompts by dragging up and down and previews their full text', async () => {
+    overrideDir = await mkdtemp(join(tmpdir(), 'dsh-web-queue-sorting-'))
+    const readyFile = join(overrideDir, '.hang-ready')
+    const overridePath = join(overrideDir, 'replay.override.json')
+    await writeFile(overridePath, JSON.stringify([{ kind: 'hang', readyFile }]))
+    scaffold = await launchWebScaffold({ replayFixture: FIXTURE, replayOverride: overridePath, compareReplaySession: false })
+    browser = await chromium.launch()
+    page = await newEnglishPage(browser)
+    const tripwire = watchConsole(page)
+    await page.goto(scaffold.authenticatedUrl, { waitUntil: 'load' })
+    await page.waitForSelector('[class*="frame"]', { timeout: 30_000 })
+    await connectFreshWorkspace(page, scaffold.workspaceCwd)
+    onTestFailed(() => saveFailureShot(page, 'web-e2e-queue-sorting'))
+    const input = page.locator('[data-composer-input]').first()
+    await input.fill(ACTIVE_PROMPT)
+    await input.press('Enter')
+    await expect.poll(() => existsSync(readyFile), { timeout: 15_000 }).toBe(true)
+    for (const text of ['Queued first', 'Queued second', 'Queued third\nAdditional details']) {
+      await input.fill(text)
+      await input.press('Enter')
+      await expect.poll(() => input.textContent()).toBe('')
+    }
+    await page.getByRole('button', { name: '3 queued messages' }).click()
+    const rows = page.locator('[data-queue-id]')
+    const original = await rows.evaluateAll(elements => elements.map(row => row.getAttribute('data-queue-id')))
+    expect(original).toHaveLength(3)
+    const move = async (source: number, target: number) => {
+      const handle = rows.nth(source).locator('[data-queue-handle]')
+      const from = (await handle.boundingBox())!
+      const to = (await rows.nth(target).boundingBox())!
+      const response = page.waitForResponse('**/api/session/updateQueue')
+      await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2)
+      await page.mouse.down()
+      await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2 + (source > target ? -8 : 8), { steps: 4 })
+      const x = from.x + from.width / 2
+      const y = to.y + to.height * (source > target ? 0.2 : 0.8)
+      await page.mouse.move(x, y, { steps: 12 })
+      // Let each insertion animation settle before crossing the next row.
+      await page.waitForTimeout(180)
+      await page.mouse.move(x, y + (source > target ? -2 : 2), { steps: 3 })
+      await page.waitForTimeout(180)
+      await page.mouse.up()
+      expect((await response).ok()).toBe(true)
+    }
+    await move(2, 0)
+    await expect.poll(() => rows.evaluateAll(elements => elements.map(row => row.getAttribute('data-queue-id'))))
+      .toEqual([original[2], original[0], original[1]])
+    await expect.poll(() => rows.first().locator('[data-queue-handle]').isEnabled()).toBe(true)
+    await move(0, 2)
+    await expect.poll(() => rows.evaluateAll(elements => elements.map(row => row.getAttribute('data-queue-id')))).toEqual(original)
+    await rows.last().locator('[tabindex="0"]').first().hover()
+    const preview = page.locator('[class*="hoverText"]')
+    await preview.waitFor()
+    expect(await preview.textContent()).toContain('Additional details')
+    expect((await preview.boundingBox())!.height).toBeGreaterThan(0)
+    expect(tripwire.pageErrors).toEqual([])
+    expect(tripwire.warnings).toEqual([])
+  })
+
   it.skipIf(MODE === 'record').each(['button', 'keyboard'] as const)('edits and removes exact occurrences and preserves Queue across %s stop', async (method) => {
     overrideDir = await mkdtemp(join(tmpdir(), 'dsh-web-queue-actions-'))
     const readyFile = join(overrideDir, '.hang-ready')

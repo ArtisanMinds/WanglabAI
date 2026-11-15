@@ -23,6 +23,7 @@ from terminals.utils.context import (
     normalize_context_id,
 )
 from terminals.utils.env import build_terminal_env
+from terminals.utils.image_pull import ensure_docker_image
 from terminals.utils.docker_mounts import parse_docker_mounts
 from terminals.utils.parsing import parse_cpu_nanos, parse_memory, parse_size
 from terminals.utils.network_profiles import resolve_network_profile
@@ -176,6 +177,8 @@ class DockerBackend(Backend):
             context_id,
             network_name or "default",
         )
+
+        await ensure_docker_image(docker, image)
 
         max_conflict_retries = 3
         container = None

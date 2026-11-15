@@ -26,7 +26,9 @@ def billing_catalog(monkeypatch):
     from open_webui.utils import new_api_billing
     monkeypatch.setattr(new_api_billing, 'billing_model_metadata', lambda _id, **_kwargs: None)
     from open_webui.utils.billing_settings import BillingSettings, INITIAL_GROUP_MULTIPLIERS
-    monkeypatch.setattr(new_api_billing, 'load_billing_settings', lambda: (BillingSettings(default_multiplier='1.05', groups=INITIAL_GROUP_MULTIPLIERS), 1))
+    from open_webui.utils.model_presentation import normalize_model_group
+    groups = {normalize_model_group(name).casefold(): rate for name, rate in INITIAL_GROUP_MULTIPLIERS.items()}
+    monkeypatch.setattr(new_api_billing, 'load_billing_settings', lambda: (BillingSettings(default_multiplier='1.05', groups=groups), 1))
 
 
 

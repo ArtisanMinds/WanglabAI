@@ -336,11 +336,12 @@ const postJSON = async (path: string, token: string, data?: object) => {
 	return res;
 };
 
-const getJSON = async (path: string, token: string) => {
+const getJSON = async (path: string, token: string, signal?: AbortSignal) => {
 	let error = null;
 
 	const res = await fetch(`${WEBUI_API_BASE_URL}${path}`, {
 		method: 'GET',
+		signal,
 		headers: {
 			Authorization: `Bearer ${token}`,
 			...getLangHeader()
@@ -348,6 +349,7 @@ const getJSON = async (path: string, token: string) => {
 	})
 		.then(parseJSON)
 		.catch((err) => {
+			if (signal?.aborted) throw err;
 			console.log(err);
 			error = err?.detail ?? err;
 			return null;
@@ -410,8 +412,8 @@ export const setResetCardPolicyByUserTag = async (
 	data: { tag: string; reset_cards_per_period: number; expected_users?: number }
 ) => postJSON('/subscriptions/admin/user-tags/reset-cards/policy', token, data);
 
-export const getMySubscriptionUsage = async (token: string, basis: 'subscription' | 'calendar_month' = 'subscription') =>
-	getJSON(`/subscriptions/me/usage?basis=${basis}`, token);
+export const getMySubscriptionUsage = async (token: string, basis: 'subscription' | 'calendar_month' = 'subscription', signal?: AbortSignal) =>
+	getJSON(`/subscriptions/me/usage?basis=${basis}`, token, signal);
 
 export const getUserSubscriptionUsage = async (token: string, userId: string) =>
 	getJSON(`/subscriptions/${userId}/usage`, token);

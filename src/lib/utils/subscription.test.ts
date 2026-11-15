@@ -10,7 +10,8 @@ import {
 	subscriptionEventLabel,
 	subscriptionEventLabelShort,
 	usageDailySeries,
-	usageModelSlices
+	usageModelSlices,
+	usageTokenParts
 } from './subscription';
 
 const active = (cards: number, quota = 256) => ({
@@ -53,18 +54,41 @@ describe('reset card event labels', () => {
 describe('subscription event amounts', () => {
 	const t = (key: string) => key;
 	it('shows actual wallet changes without duplicated totals or unrelated audit metadata', () => {
-		expect(subscriptionEventDetails({
-			old: { credit: '12.5000', reset_cards: 4, period_reset_cards: 2, permanent_reset_cards: 2 },
-			new: { credit: '20.5000', reset_cards: 5, period_reset_cards: 2, permanent_reset_cards: 3,
-				request_id: 'internal-operation', permanent_reset_cards_delta: 1 }
-		}, t)).toEqual(['Credit 12.5 → 20.5', 'Subscription reset cards 2 → 3']);
+		expect(
+			subscriptionEventDetails(
+				{
+					old: {
+						credit: '12.5000',
+						reset_cards: 4,
+						period_reset_cards: 2,
+						permanent_reset_cards: 2
+					},
+					new: {
+						credit: '20.5000',
+						reset_cards: 5,
+						period_reset_cards: 2,
+						permanent_reset_cards: 3,
+						request_id: 'internal-operation',
+						permanent_reset_cards_delta: 1
+					}
+				},
+				t
+			)
+		).toEqual(['Credit 12.5 → 20.5', 'Subscription reset cards 2 → 3']);
 	});
 	it('supports legacy periodic logs and one-off subscription grants', () => {
-		expect(subscriptionEventDetails({ old: { reset_cards: 0 }, new: { reset_cards: 2 } }, t))
-			.toEqual(['Reset Cards 0 → 2']);
-		expect(subscriptionEventDetails({ new: { permanent_reset_cards_before: 1, permanent_reset_cards: 3 } }, t))
-			.toEqual(['Subscription reset cards 1 → 3']);
-		expect(subscriptionEventDetails({ old: { credit: null }, new: { credit: 'bad' } }, t)).toEqual([]);
+		expect(
+			subscriptionEventDetails({ old: { reset_cards: 0 }, new: { reset_cards: 2 } }, t)
+		).toEqual(['Reset Cards 0 → 2']);
+		expect(
+			subscriptionEventDetails(
+				{ new: { permanent_reset_cards_before: 1, permanent_reset_cards: 3 } },
+				t
+			)
+		).toEqual(['Subscription reset cards 1 → 3']);
+		expect(subscriptionEventDetails({ old: { credit: null }, new: { credit: 'bad' } }, t)).toEqual(
+			[]
+		);
 		expect(subscriptionEventDetails({}, t)).toEqual([]);
 	});
 });
@@ -74,15 +98,42 @@ describe('usage chart data', () => {
 		expect(
 			usageModelSlices(
 				[
-					{ id: 'gpt', name: 'GPT', cost: 6, requests: 6 },
+					{
+						id: 'gpt',
+						name: 'GPT',
+						cost: 6,
+						requests: 6,
+						tokens: 800,
+						input_tokens: 600,
+						output_tokens: 200,
+						cache_hit_rate: 0.5
+					},
 					{ id: 'free', name: 'Free', cost: 0, requests: 3 },
 					{ id: null, name: null, other: true, cost: 0.5, requests: 2 }
 				],
 				'Other'
 			)
 		).toEqual([
-			{ name: 'GPT', value: 6, requests: 6 },
-			{ name: 'Other', value: 0.5, requests: 2 }
+			{
+				name: 'GPT',
+				value: 6,
+				cost: 6,
+				requests: 6,
+				tokens: 800,
+				input_tokens: 600,
+				output_tokens: 200,
+				cache_hit_rate: 0.5
+			},
+			{
+				name: 'Other',
+				value: 0.5,
+				cost: 0.5,
+				requests: 2,
+				tokens: 0,
+				input_tokens: 0,
+				output_tokens: 0,
+				cache_hit_rate: null
+			}
 		]);
 		expect(usageModelSlices(undefined, 'Other')).toEqual([]);
 	});
@@ -93,7 +144,53 @@ describe('usage chart data', () => {
 				{ date: '2026-09-16', cost: 1.5, requests: 2 },
 				{ date: '2026-09-17', cost: 0, requests: 0 }
 			])
-		).toEqual({ labels: ['09-16', '09-17'], costs: [1.5, 0], requests: [2, 0] });
+		).toEqual({ labels: ['09-16', '09-17'], costs: [1.5, 0], requests: [2, 0], tokens: [0, 0] });
+	});
+
+	it('includes free token/request leaders and selects the requested metric', () => {
+		const models = [
+			{ id: 'paid', cost: 10, requests: 2, tokens: 30 },
+			{ id: 'free', cost: 0, requests: 8, tokens: 500 },
+			{ other: true, cost: 1, requests: 4, tokens: 10 }
+		];
+		expect(
+			usageModelSlices(models, 'Other', 'tokens').map(({ name, value }) => ({ name, value }))
+		).toEqual([
+			{ name: 'free', value: 500 },
+			{ name: 'paid', value: 30 },
+			{ name: 'Other', value: 10 }
+		]);
+		expect(usageModelSlices(models, 'Other', 'requests').map((item) => item.value)).toEqual([
+			8, 4, 2
+		]);
+		expect(usageModelSlices(models, 'Other', 'cost').map((item) => item.name)).toEqual([
+			'paid',
+			'Other'
+		]);
+	});
+
+	it('does not turn missing cache reporting into a zero share, or display cache writes', () => {
+		const labels = {
+			uncached_input_tokens: 'Input',
+			cache_read_tokens: 'Cache',
+			output_tokens: 'Output'
+		};
+		const data = {
+			token_breakdown_available: true,
+			uncached_input_tokens: 40,
+			cache_read_tokens: 50,
+			output_tokens: 10,
+			cache_write_tokens: 100
+		};
+		const parts = usageTokenParts(data, labels);
+		expect(parts.map((part) => [part.name, part.value, part.share])).toEqual([
+			['Input', 40, 0.4],
+			['Cache', 50, 0.5],
+			['Output', 10, 0.1]
+		]);
+		expect(usageTokenParts({ ...data, token_breakdown_available: false }, labels)).toEqual([]);
+		expect(usageTokenParts({ uncached_input_tokens: 20 }, labels)).toEqual([]);
+		expect(usageTokenParts({ token_breakdown_available: true }, labels)).toEqual([]);
 	});
 });
 
@@ -110,7 +207,6 @@ describe('card expiry and end date helpers', () => {
 	});
 });
 
-
 describe('exact credit adjustment values', () => {
 	it.each([
 		['0.3', '0.1', 'set', '0.1', '-0.2'],
@@ -119,13 +215,22 @@ describe('exact credit adjustment values', () => {
 		['10', '0', 'set', '0', '-10'],
 		['0.1', '1e-12', 'increase', '0.100000000001', '0.000000000001'],
 		['-5', '1', 'increase', '-4', '1'],
-		['999999999.999999999999', '999999999.999999999998', 'set', '999999999.999999999998', '-0.000000000001']
+		[
+			'999999999.999999999999',
+			'999999999.999999999998',
+			'set',
+			'999999999.999999999998',
+			'-0.000000000001'
+		]
 	] as const)('calculates %s %s %s exactly', (before, amount, mode, after, delta) => {
-		expect(creditAdjustmentValues(before, amount, mode)).toEqual({before, after, delta});
+		expect(creditAdjustmentValues(before, amount, mode)).toEqual({ before, after, delta });
 	});
-	it.each(['', '-', 'NaN', 'Infinity', '-1', '1e99', '1000001'])('rejects invalid amount %s', amount => {
-		expect(creditAdjustmentValues('0', amount, 'increase')).toBeNull();
-	});
+	it.each(['', '-', 'NaN', 'Infinity', '-1', '1e99', '1000001'])(
+		'rejects invalid amount %s',
+		(amount) => {
+			expect(creditAdjustmentValues('0', amount, 'increase')).toBeNull();
+		}
+	);
 	it('skips a set request when the target already matches the balance', () => {
 		expect(creditAdjustmentValues('1.00', '1', 'set')).toBeNull();
 	});

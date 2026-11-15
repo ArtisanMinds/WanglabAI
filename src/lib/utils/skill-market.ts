@@ -4,6 +4,22 @@
  */
 export const MARKET_SKILLS = [
 	{
+		id: 'professional-search', category: 'diagrams', icon: 'research',
+		keywords: ['专业搜索', '金融', '企业', '学术', '法律', '宏观', '汽车', '装修', 'professional', 'research'],
+		name: 'Professional search',
+		description: 'Search specialist datasets for financial, company, academic, automotive, macroeconomic, legal and renovation questions.',
+		input: 'A specific question, exact entity names, requested indicators and time range.',
+		output: 'Relevant data and source references, retaining dates, units and data definitions.',
+		examples: [
+			{ title: 'Financial and macroeconomic data', prompt: 'Retrieve financial indicators and market data, or macroeconomic indicators such as GDP, CPI, employment and trade. Specify the entities, region and time range.' },
+			{ title: 'Company information and risks', prompt: 'Look up company registration, operations, intellectual property, litigation and penalties using full company names or registration codes.' },
+			{ title: 'Academic literature', prompt: 'Find overseas English academic papers on a specific topic, with titles, authors, abstracts, publication dates and source links.' },
+			{ title: 'Vehicle specifications and sales', prompt: 'Compare vehicle specifications, or retrieve sales by brand, series, region and month.' },
+			{ title: 'Laws, cases and citation verification', prompt: 'Find laws and court cases, check legal validity, or verify the accuracy of citations in a legal document.' },
+			{ title: 'Home renovation', prompt: 'Find renovation diaries, design examples, practical guides, questions and answers, or local renovation companies.' }
+		]
+	},
+	{
 		id: 'drawio-diagram',
 		category: 'diagrams',
 		keywords: ['流程图', '架构图', '系统图', '结构图', '示意图', '方法图', '框图', '拓扑图', '时序图', '技术路线图', '画图', 'flowchart', 'diagram', 'architecture', 'drawio', 'draw.io', 'uml'],

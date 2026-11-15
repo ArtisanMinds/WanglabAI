@@ -1,8 +1,30 @@
 # WangH upstream synchronization
 
-`wangh/dsh`, `wangh/open-terminal`, and `wangh/terminals` are the only source
-trees used by the WanglabAI image. `subproject/` and `agent-loop/` are historical
-inputs and are intentionally outside the synchronization path.
+The synchronizer manages the vendored DSH, Open Terminal and Terminals source
+trees under wangh/. OpenWebUI is built from the root src/, backend/ and
+agent-runtime/ trees; its selective upstream backports are recorded in audits/.
+subproject/ supplies reference implementations for reuse and localization; it
+is not a production runtime source tree.
+
+The deployed behavior also includes the overrides in wangh/runtime/. Review
+those overrides alongside each Terminal or DSH update so an upstream change
+actually reaches the runtime without replacing our integration.
+
+## Integration retained during synchronization
+
+Preserve the OpenWebUI conversation/trace views, settings, market and file
+management. Check user identity, session routing, workspace paths, file
+operations and HTTP/WebSocket streaming across all three modules. Manufacturer
+metadata controls labels and default groups; the selected API type controls the
+request protocol.
+
+OpenWebUI backport records identify individual upstream commits. The vendored
+source records below identify an upstream baseline plus our compatibility
+overlay; a baseline version does not imply that incompatible upstream APIs or
+database migrations have been adopted.
+
+See audits/2026-11-15-three-module-sync.md for the current source update and
+the separately reviewed plugin opportunities.
 
 ## Source records
 

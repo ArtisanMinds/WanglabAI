@@ -38,6 +38,7 @@ get(session: Session): string
 
 /**
  * Validate the current directory and restore the original project when it disappeared.
+ * Filesystem inspection runs under the supplied Agent's initiator scope.
  * @param agent - live or unpublished Agent owning the Session.
  * @param signal - cancellation for filesystem inspection.
  * @returns the existing directory; recovery is committed before fulfillment.
@@ -48,6 +49,7 @@ ensure(agent: Agent, signal?: AbortSignal): Promise<string>
 
 /**
  * Change one Session's directory without changing existing processes or permissions.
+ * Filesystem inspection runs under the supplied Agent's initiator scope.
  * @param agent - live or unpublished Agent owning the Session.
  * @param path - absolute path or a path relative to its current directory.
  * @param signal - cancellation before the durable change.

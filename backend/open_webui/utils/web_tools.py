@@ -7,7 +7,7 @@ from urllib.parse import urlsplit
 from open_webui.utils.billing_settings import BillingSettings
 from open_webui.utils.credit.summary import WEB_TOOL_MODEL_NAMES
 
-WEB_TOOL_MODELS = {'search': 'deepseek-search', 'fetch': 'deepseek-fetch'}
+WEB_TOOL_MODELS = {'search': 'web_search', 'fetch': 'web_fetch'}
 WEB_TOOL_NAMES = {tool: WEB_TOOL_MODEL_NAMES[model] for tool, model in WEB_TOOL_MODELS.items()}
 
 

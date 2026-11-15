@@ -333,3 +333,86 @@ async def test_office_draft_cache_supports_authorized_head_and_ranges(terminal, 
         assert part.status_code == 206 and part.content == pdf.read_bytes()[:8]
         assert part.headers["content-type"] == "application/pdf"
         assert (await client.get("/files/preview", params={"key": "b" * 64})).status_code == 404
+
+@pytest.mark.asyncio
+async def test_workspace_archive_preserves_chinese_folders_empty_dirs_and_distinct_duplicate_names(terminal, filesystem, workspace):
+    import zipfile
+
+    folder = workspace / '中文 资料'
+    folder.mkdir()
+    (folder / 'empty').mkdir()
+    (folder / '中文 file.txt').write_bytes(b'original bytes')
+    second = workspace / 'second'
+    second.mkdir()
+    (second / '中文 file.txt').write_bytes(b'second bytes')
+    response = await terminal.archive_workspace_paths(terminal.ArchiveRequest(
+        paths=[str(folder), str(second / '中文 file.txt'), str(folder / '中文 file.txt')],
+        roots=[str(workspace)] * 3, names=['中文 资料', 'same.txt', 'same.txt']), filesystem)
+    try:
+        assert response.headers['content-disposition'] == 'attachment; filename="download.zip"'
+        with zipfile.ZipFile(response.path) as archive:
+            assert archive.read('中文 资料/中文 file.txt') == b'original bytes'
+            assert '中文 资料/empty/' in archive.namelist()
+            assert archive.read('same.txt') == b'second bytes'
+            assert archive.read('same.txt (2)') == b'original bytes'
+    finally:
+        os.unlink(response.path)
+
+
+@pytest.mark.asyncio
+async def test_workspace_archive_single_chinese_directory_builds_a_valid_response(terminal, filesystem, workspace):
+    directory = workspace / '目录 空格'
+    directory.mkdir()
+    response = await terminal.archive_workspace_paths(terminal.ArchiveRequest(
+        paths=[str(directory)], roots=[str(workspace)], names=['目录 空格']), filesystem)
+    try:
+        assert response.headers['content-disposition'] == 'attachment; filename="download.zip"'
+    finally:
+        os.unlink(response.path)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('kind', ['file', 'directory', 'selected-directory'])
+async def test_workspace_archive_never_includes_a_link_outside_its_root(terminal, filesystem, workspace, kind):
+    import zipfile
+
+    target = workspace / 'nested'
+    if kind == 'file':
+        (target / 'escape.bin').symlink_to(workspace.parent / 'private.bin')
+    elif kind == 'directory':
+        (target / 'escape').symlink_to(workspace.parent, target_is_directory=True)
+    else:
+        target = workspace / 'escape'
+        target.symlink_to(workspace.parent, target_is_directory=True)
+    request = terminal.ArchiveRequest(paths=[str(target)], roots=[str(workspace)], names=['selected'])
+    if kind != 'directory':
+        with pytest.raises(terminal.HTTPException) as error:
+            await terminal.archive_workspace_paths(request, filesystem)
+        assert error.value.status_code == 403
+    else:
+        response = await terminal.archive_workspace_paths(request, filesystem)
+        try:
+            with zipfile.ZipFile(response.path) as archive:
+                assert archive.namelist() == ['selected/', 'selected/report.bin']
+                assert archive.read('selected/report.bin') == b'original\x00\xff\xfe'
+        finally:
+            os.unlink(response.path)
+
+
+@pytest.mark.asyncio
+async def test_workspace_archive_requires_roots_and_excludes_private_directories(terminal, filesystem, workspace):
+    import zipfile
+
+    with pytest.raises(terminal.HTTPException) as error:
+        await terminal.archive_workspace_paths(terminal.ArchiveRequest(paths=[str(workspace)]), filesystem)
+    assert error.value.status_code == 400
+    private = workspace / 'nested' / '.dsh'
+    private.mkdir()
+    (private / 'internal.txt').write_bytes(b'private')
+    response = await terminal.archive_workspace_paths(terminal.ArchiveRequest(
+        paths=[str(workspace / 'nested')], roots=[str(workspace)], names=['nested'], exclude=['.dsh']), filesystem)
+    try:
+        with zipfile.ZipFile(response.path) as archive:
+            assert archive.namelist() == ['nested/', 'nested/report.bin']
+    finally:
+        os.unlink(response.path)

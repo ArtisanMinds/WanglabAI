@@ -3715,6 +3715,13 @@ class AgentsTable:
                         else:
                             pending = True
                         continue
+                    configured_id = provider_usage.get("configured_tool_request_id")
+                    if (provider_usage.get("configured_tool_billing_source") == "configured_tool"
+                            and configured_id and model == "web_research"):
+                        price = Decimal(str(cost.get("total_price", "0")))
+                        receipts[configured_id] = (price, False, model)
+                        tool_receipts[configured_id] = (model, price)
+                        continue
                     if source != "new_api" or not request_id:
                         continue
                     price = _settled_usage_price(cost)
@@ -3722,7 +3729,7 @@ class AgentsTable:
                         receipts.setdefault(request_id, (None, True, model))
                         continue
                     receipts[request_id] = (price, False, model)
-                    if (model in {'deepseek-search', 'deepseek-fetch'}
+                    if (model in {'deepseek-search', 'deepseek-fetch', 'web_search', 'web_fetch', 'web_research'}
                             and isinstance(provider_usage.get('wanglab_web_tool'), dict)):
                         tool_receipts[request_id] = (model, price)
                 for price, waiting, model in receipts.values():
@@ -3773,6 +3780,7 @@ class AgentsTable:
                     visible_runs.popitem()
                 visible_runs[turn] = run
             turn_costs = {}
+            turn_tool_usages = {}
             turn_usages = {}
             turn_options = {}
             turn_cost, turn_pending = total_for(rows_by_run.get(latest.id, []))
@@ -3793,7 +3801,11 @@ class AgentsTable:
                             pass
                     turn_options[str(turn)] = projected
                 turn_rows = rows_by_run.get(run.id, [])
-                cost, _ = total_for(turn_rows)
+                turn_tools = {}
+                cost, _ = total_for(turn_rows, tool_totals=turn_tools)
+                if turn_tools:
+                    turn_tool_usages[str(turn)] = {model: {**entry, 'totalCost': _decimal_text(entry['totalCost'])}
+                                                   for model, entry in turn_tools.items()}
                 if cost is not None:
                     turn_costs[str(turn)] = _decimal_text(cost)
                 if run.status not in ACTIVE_RUN_STATUSES:
@@ -3822,6 +3834,7 @@ class AgentsTable:
                 **({"active": active} if pending else {}),
                 "turnCost": _decimal_text(turn_cost or Decimal(0)),
                 "turnCosts": turn_costs,
+                **({"turnToolUsage": turn_tool_usages} if turn_tool_usages else {}),
                 **({"turnUsages": turn_usages} if turn_usages else {}),
                 **({"turnOptions": turn_options} if turn_options else {}),
                 "conversationCost": _decimal_text(conversation_cost or Decimal(0)),

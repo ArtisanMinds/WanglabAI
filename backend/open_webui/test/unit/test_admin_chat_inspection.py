@@ -327,18 +327,31 @@ def test_search_preview_rejects_other_owners_before_reading_history(inspection, 
 def test_search_preview_images_use_the_owned_attachment_route(inspection):
     client, identity, rpc, _, _ = inspection
     identity.id, identity.role = "owner", "user"
+    reference = {
+        "attachmentId": "image/a", "mediaType": "image/png", "bytes": 5,
+        "width": 1, "height": 1, "name": "Photo",
+    }
     rpc.return_value = {"events": [entry(1, "user/message", {
         "id": "image-message", "source": {"kind": "user"},
-        "content": [{"type": "image", "attachment": {"attachmentId": "image/a", "name": "Photo"}}],
+        "content": [{"type": "image", "attachment": reference}],
     })], "hasMore": False}
     result = client.get("/chat/preview").json()
     assert result["messages"][0]["files"][0]["url"] == "/api/v1/chats/chat/preview/attachments/image%2Fa"
-    rpc.return_value = {"attachment": {"mediaType": "image/png"}, "data": "aW1hZ2U="}
+    rpc.side_effect = [
+        {"events": [entry(1, "user/message", {
+            "id": "image-message", "source": {"kind": "user"},
+            "content": [{"type": "image", "attachment": reference}],
+        })], "hasMore": False},
+        {"attachment": reference, "data": "aW1hZ2U="},
+    ]
     response = client.get("/chat/preview/attachments/image%2Fa")
     assert response.status_code == 200
     assert response.content == b"image"
-    assert rpc.await_args.args[1:] == (
-        "session.attachment", {"sessionId": "native", "attachmentId": "image/a"},
+    assert rpc.await_args_list[-2].args[1:] == (
+        "session.history", {"sessionId": "native", "maxMessages": 500},
+    )
+    assert rpc.await_args_list[-1].args[1:] == (
+        "session.attachment", {"sessionId": "native", "attachment": reference},
     )
 
 
@@ -386,15 +399,35 @@ def test_worker_failure_is_retryable_and_does_not_fall_back_to_stale_legacy_hist
 
 def test_native_image_read_is_scoped_to_the_saved_session(inspection):
     client, _, rpc, _, _ = inspection
-    rpc.return_value = {"attachment": {"mediaType": "image/png"}, "data": "aW1hZ2U="}
+    reference = {
+        "attachmentId": "image-id", "mediaType": "image/png", "bytes": 5,
+        "width": 1, "height": 1,
+    }
+    rpc.side_effect = [
+        {"events": [entry(20, "user/message", {
+            "id": "image-message", "content": [{"type": "image", "attachment": reference}],
+        })], "hasMore": False},
+        {"attachment": reference, "data": "aW1hZ2U="},
+    ]
     response = client.get("/admin/chat/attachments/image-id")
     assert response.status_code == 200
     assert response.content == b"image"
     assert response.headers["cache-control"] == "private, no-store"
-    assert rpc.await_args.args[1:] == (
-        "session.attachment",
-        {"sessionId": "native", "attachmentId": "image-id"},
+    assert rpc.await_args_list[0].args[1:] == (
+        "session.history", {"sessionId": "native", "maxMessages": 500},
     )
+    assert rpc.await_args_list[1].args[1:] == (
+        "session.attachment", {"sessionId": "native", "attachment": reference},
+    )
+
+
+def test_native_image_read_rejects_an_attachment_not_referenced_by_the_conversation(inspection):
+    client, _, rpc, _, _ = inspection
+    rpc.return_value = {"events": [], "hasMore": False}
+    response = client.get("/admin/chat/attachments/unreferenced-image")
+    assert response.status_code == 404
+    assert rpc.await_count == 1
+    assert rpc.await_args.args[1] == "session.history"
 
 
 @pytest.mark.parametrize("path", ["/admin/chat", "/chat/preview"])

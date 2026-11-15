@@ -73,6 +73,8 @@ kind: "package-reference"
 
 ### 失败与恢复
 
+每个 `SubagentError` 都携带 [`src/error.ts`](src/error.ts) 中封闭联合类型 `SubagentErrorCode` 的一个 code，该文件逐条说明各条件。子代超出请求深度时以 `SubagentDepthError` 和 `DEPTH_EXCEEDED` 拒绝；无效运行时深度使用 `INVALID_DEPTH`。无法加入父级 preset 版本时使用 `PRESET_UNAVAILABLE`，并保留原始原因。缺少本地工作目录服务时使用 `WORKING_DIRECTORY_UNAVAILABLE`；进程外 cwd 为相对路径或不可访问时使用 `INVALID_CWD`。冷继续执行 descriptor 损坏时，在恢复子代之前以 `NOT_RESUMABLE` 拒绝；输入或委派任务尚待处理时，以 `STRUCTURED_OUTPUT_PENDING_INPUT` 拒绝结构化完成。继续执行和持久化失败保留既有的 `CONTINUATION_UNAVAILABLE` 与 `PERSISTENCE_UNAVAILABLE` code。已存储的工具错误 code 仍为字符串，无需会话迁移。
+
 缺少 `agents` 服务时，启动请求以 `CONTINUATION_UNAVAILABLE` 拒绝；运行时可用但父级缺失或被替换时，以 `UNAUTHORIZED` 拒绝。未实现任何执行方法的提供方会在注册时以 `UNSUPPORTED_CAPABILITY` 被拒绝；请求不受支持的能力会以同一码使创建失败。调用方信号仅取消尚未发布的工作；发布后通过 `dispose()` 取消该次 activation，并等待其后代（包括正在启动的后代）及其资源清理完成。`result` 在清理与通知结束后完成，携带输出、可选结构化数据与停止原因；结果捕获故障在清理后使其拒绝。清理失败使 `dispose()` 拒绝，并将生命周期结束事件标记为失败；结果 promise 与父级通知保留已捕获的执行结果。
 
 -----

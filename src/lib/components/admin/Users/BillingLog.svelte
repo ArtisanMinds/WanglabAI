@@ -6,6 +6,8 @@
 	import Checkbox from '$lib/components/common/Checkbox.svelte';
 	import DeleteSubscriptionLogModal from '$lib/components/admin/Users/DeleteSubscriptionLogModal.svelte';
 	import DeleteCreditLogModal from '$lib/components/admin/Users/DeleteCreditLogModal.svelte';
+	import { page as routePage } from '$app/stores';
+	import XMark from '$lib/components/icons/XMark.svelte';
 	import { getContext, onMount } from 'svelte';
 	import { toast } from 'svelte-sonner';
 	import { listAllSubscriptionEvents } from '$lib/apis/subscriptions';
@@ -42,6 +44,9 @@
 	let limit = 30;
 	let total: number | null = null;
 	let query = '';
+	let exactUserId = '';
+	let exactUserName = '';
+	let queryController: AbortController | null = null;
 	let queryDebounceTimeout: ReturnType<typeof setTimeout> | null = null;
 	let logs: any[] = [];
 	let loading = false;
@@ -99,6 +104,7 @@
 	let draftColumnSettings: Array<{ id: string; visible: boolean }> = [];
 
 	let endTime = new Date();
+	let liveRange = true;
 	let startTime = new Date();
 	startTime.setDate(endTime.getDate() - 30);
 	startTime.setHours(0, 0, 0, 0);
@@ -272,6 +278,9 @@
 	$: someColumnsSelected = !allColumnsSelected && draftColumnSettings.some((col) => col.visible);
 
 	const doQuery = async () => {
+		queryController?.abort();
+		const controller = new AbortController();
+		queryController = controller;
 		const currentSeq = ++requestSeq;
 		loading = true;
 
@@ -303,8 +312,11 @@
 				limit,
 				query,
 				start_time,
-				end_time
+				end_time,
+				exactUserId || undefined,
+				controller.signal
 			).catch((e) => {
+				if (controller.signal.aborted || currentSeq !== requestSeq) return null;
 				toast.error(`${e}`);
 				return null;
 			});
@@ -316,10 +328,11 @@
 		}
 		if (currentSeq !== requestSeq) return;
 		loading = false;
+		queryController = null;
 	};
 
 	const refreshLogs = async () => {
-		endTime = new Date();
+		if (liveRange) endTime = new Date();
 		fp?.setDate([startTime, endTime], false);
 
 		if (page !== 1) {
@@ -331,6 +344,8 @@
 	};
 
 	const queryInputHandler = () => {
+		queryController?.abort();
+		requestSeq += 1;
 		if (queryDebounceTimeout) clearTimeout(queryDebounceTimeout);
 		queryDebounceTimeout = setTimeout(() => {
 			if (page === 1) {
@@ -343,6 +358,7 @@
 
 	const switchTab = (tab: 'subscription' | 'credit') => {
 		if (activeTab !== tab) {
+			if (tab === 'subscription') { exactUserId = ''; exactUserName = ''; }
 			activeTab = tab;
 			total = null;
 			logs = [];
@@ -379,9 +395,19 @@
 
 	onMount(() => {
 		let destroyed = false;
+		const params = $routePage.url.searchParams;
+		query = params.get('query') ?? '';
+		exactUserId = params.get('user_id') ?? '';
+		exactUserName = params.get('user_name') || exactUserId;
+		const start = Number(params.get('start_time'));
+		const end = Number(params.get('end_time'));
+		if (Number.isFinite(start) && Number.isFinite(end) && start > 0 && end > start) {
+			startTime = new Date(start * 1000);
+			endTime = new Date(end * 1000);
+			liveRange = false;
+		}
 		loadColumnSettings();
 		initialized = true;
-		ensureAllUsersLoaded();
 
 		(async () => {
 			const flatpickrMod = await import('flatpickr');
@@ -424,6 +450,7 @@
 						if (selectedDates.length === 2) {
 							startTime = selectedDates[0];
 							endTime = selectedDates[1];
+							liveRange = false;
 							if (page === 1) {
 								await doQuery();
 								return;
@@ -437,6 +464,8 @@
 
 		return () => {
 			destroyed = true;
+			queryController?.abort();
+			requestSeq += 1;
 			if (queryDebounceTimeout) clearTimeout(queryDebounceTimeout);
 			fp?.destroy();
 		};
@@ -446,6 +475,13 @@
 		doQuery();
 	}
 </script>
+
+{#if exactUserId}
+	<div class="mb-2 flex items-center gap-2 text-xs text-gray-500">
+		<span>{$i18n.t('User')}: {exactUserName}</span>
+		<button type="button" class="p-1 rounded-lg hover:bg-gray-100 dark:hover:bg-gray-800" aria-label={$i18n.t('Clear')} on:click={() => { exactUserId = ''; exactUserName = ''; if (page === 1) void doQuery(); else page = 1; }}><XMark className="size-3" /></button>
+	</div>
+{/if}
 
 <DeleteSubscriptionLogModal
 	bind:show={showDeleteSubLogModal}

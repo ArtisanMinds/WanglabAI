@@ -185,35 +185,36 @@ describe('composer stats pills', () => {
   })
 
   it.each([
-    { translate: tEn, title: 'Conversation cost', search: 'web_search', fetch: 'web_fetch', count: '2 requests · ¥0.025', total: 'Total' },
-    { translate: t, title: '会话花费', search: 'web_search', fetch: 'web_fetch', count: '2 次 · ¥0.025', total: '合计' },
-  ])('shows settled tool counts and receipt costs in $title without duplicate charges', ({ translate, title, search, fetch, count, total }) => {
+    { translate: tEn, title: 'Conversation cost', search: 'Web search', professional: 'Professional search', count: '3 requests · ¥0.0375', professionalCount: '2 requests · ¥0.15', total: 'Total' },
+    { translate: t, title: '会话花费', search: '联网搜索', professional: '专业搜索', count: '3 次 · ¥0.0375', professionalCount: '2 次 · ¥0.15', total: '合计' },
+  ])('shows settled tool counts and receipt costs in $title without duplicate charges', ({ translate, title, search, professional, count, professionalCount, total }) => {
     const { source } = makeSource()
     const billing: StatPillProps['useBilling'] = selector => selector({
       state: 'settled', turn: 1, turnCost: '0.5375', turnCosts: { '1': '0.5375' },
       conversationCost: '0.5375', currency: 'CNY',
-      modelCosts: { 'chat-model': '0.5', 'deepseek-search': '0.025', 'deepseek-fetch': '0.0125' },
+      modelCosts: { 'chat-model': '0.35', 'deepseek-search': '0.025', 'deepseek-fetch': '0.0125', 'web_research': '0.15' },
       toolUsage: {
         'deepseek-search': { successfulRequests: 2, totalCost: '0.025' },
         'deepseek-fetch': { successfulRequests: 1, totalCost: '0.0125' },
+        'web_research': { successfulRequests: 2, totalCost: '0.15' },
       },
     })
     const view = render(<CostPill {...props(source)} t={translate} useBilling={billing} />)
     fireEvent.click(view.getByRole('button', { name: '¥0.5375' }))
     const dialog = view.getByRole('dialog', { name: title })
-    expect(dialog.textContent).toContain('chat-model¥0.5')
+    expect(dialog.textContent).toContain('chat-model¥0.35')
     expect(dialog.textContent).toContain(search)
-    expect(dialog.textContent).toContain(fetch)
+    expect(dialog.textContent).toContain(professional)
     expect(dialog.textContent).toContain(count)
-    expect(dialog.textContent).toContain('¥0.0125')
+    expect(dialog.textContent).toContain(professionalCount)
     expect(dialog.textContent).toContain(`${total}¥0.5375`)
     expect(dialog.textContent).not.toContain('deepseek-search')
     expect(dialog.textContent).not.toContain('deepseek-fetch')
   })
 
   it.each([
-    { translate: tEn, title: 'Conversation cost', search: 'web_search', requests: '6 requests · ¥0.075' },
-    { translate: t, title: '会话花费', search: 'web_search', requests: '6 次 · ¥0.075' },
+    { translate: tEn, title: 'Conversation cost', search: 'Web search', requests: '6 requests · ¥0.075' },
+    { translate: t, title: '会话花费', search: '联网搜索', requests: '6 次 · ¥0.075' },
   ])('previews successful Search requests from parsed receipts on hover in $title', async ({ translate, title, search, requests }) => {
     const { source } = makeSource()
     const summary = billingSummary({ state: 'settled', turn: 0, turnCost: '0.3257631',

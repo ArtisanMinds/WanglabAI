@@ -643,19 +643,33 @@ async def resolve_agent_runtime_route(request: Request, body: dict):
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-    resolved_policy, spec = await _resolve_policy_spec(policy_id)
-    if not isinstance(spec, dict) or spec.get("storage_mode") != "workspace":
-        raise HTTPException(
-            status_code=409,
-            detail="The requested policy is not an isolated Agent workspace",
+    if body.get("provision") is False:
+        backend = request.app.state.backend
+        resolved_policy = policy_id
+        context_id = DEFAULT_CONTEXT_ID
+        key = backend._key(user_id, resolved_policy, context_id)
+        existing = backend._instances.get(key)
+        if existing is None or await backend.status(existing["instance_id"]) != "running":
+            raise HTTPException(status_code=404, detail="Executor is idle")
+        if (backend._specs.get(key) or {}).get("storage_mode") != "workspace":
+            raise HTTPException(status_code=409, detail="The requested runtime is not an Agent workspace")
+        info = InstanceInfo(instance_id=existing["instance_id"], host=existing["host"],
+            port=existing["port"], api_key=existing["api_key"])
+    else:
+        resolved_policy, spec = await _resolve_policy_spec(policy_id)
+        if not isinstance(spec, dict) or spec.get("storage_mode") != "workspace":
+            raise HTTPException(
+                status_code=409,
+                detail="The requested policy is not an isolated Agent workspace",
+            )
+        context_id = _runtime_context_id(context_id, spec)
+        info = await _resolve_instance(
+            request,
+            user_id,
+            policy_id=resolved_policy,
+            context_id=context_id,
+            spec=spec,
         )
-    info = await _resolve_instance(
-        request,
-        user_id,
-        policy_id=resolved_policy,
-        context_id=context_id,
-        spec=spec,
-    )
     # With no shared Docker network the advertised host is the Terminals
     # service's Docker host and is not necessarily reachable from WebUI.
     direct = bool(settings.docker_network.strip())

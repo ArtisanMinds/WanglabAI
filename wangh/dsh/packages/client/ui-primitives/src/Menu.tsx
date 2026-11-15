@@ -2,7 +2,7 @@ import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from
 import type { CSSProperties, ReactNode, SyntheticEvent } from 'react'
 import { createPortal } from 'react-dom'
 import clsx from 'clsx'
-import { IconCheckOutlineRegular } from './icons/index.tsx'
+import { IconCheckOutlineRegular, IconInfoOutlineRegular } from './icons/index.tsx'
 import { useAnchoredPosition } from './useAnchoredPosition.ts'
 import { usePointerGrace } from './pointer-grace.ts'
 import { isBehindModal } from './useModalLayer.ts'
@@ -27,6 +27,8 @@ export interface MenuItem {
   toggle?: boolean
   /** Localized whole-row hover/focus explanation, including an unavailable reason. */
   hint?: string
+  /** Optional sibling action opening help without toggling the row. */
+  info?: { label: string; onSelect: () => void }
   /** Destructive row: error-colored text/icon and danger hover fill. */
   danger?: boolean
   /** Nested card opened to the right on hover/focus. */
@@ -502,7 +504,7 @@ export function Menu({ open, anchor, items = [], children, selectedId, selectedI
     const content = (
       <div
         key={entry.id}
-        className={css.itemWrap}
+        className={clsx(css.itemWrap, entry.info !== undefined && css.withInfo)}
         onMouseEnter={hasSub ? () => { setOpenSubmenuId(entry.id) } : undefined}
         onMouseLeave={() => { setOpenSubmenuId(null) }}
       >
@@ -535,6 +537,10 @@ export function Menu({ open, anchor, items = [], children, selectedId, selectedI
             ? <SwitchIndicator checked={selected} />
             : selected && selection === 'check' && <IconCheckOutlineRegular className={css.check} />}
         </button>
+        {entry.info !== undefined && <button type="button" className={css.infoAction}
+          role="menuitem" aria-label={entry.info.label} onClick={entry.info.onSelect}>
+          <IconInfoOutlineRegular size={14} />
+        </button>}
         {subOpen && entry.submenu !== undefined && (
           <MenuSurface compact={compact} className={clsx(css.submenu, compact && css.compactList)} role="menu">
             {entry.submenu.map(sub => isSeparator(sub)

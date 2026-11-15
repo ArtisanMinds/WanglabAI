@@ -1,15 +1,13 @@
 <script>
 	import { getContext, onMount } from 'svelte';
 	import { goto } from '$app/navigation';
-	import { user, config } from '$lib/stores';
+	import { user } from '$lib/stores';
 	import { page } from '$app/stores';
 
 	import UserList from './Users/UserList.svelte';
 	import Groups from './Users/Groups.svelte';
 	import Billing from './Users/Billing.svelte';
 	import BillingLog from '$lib/components/admin/Users/BillingLog.svelte';
-	import Dashboard from './Analytics/Dashboard.svelte';
-	import ChartBar from '$lib/components/icons/ChartBar.svelte';
 	import ClockRotateRight from '$lib/components/icons/ClockRotateRight.svelte';
 
 	const i18n = getContext('i18n');
@@ -19,7 +17,7 @@
 		const pathParts = $page.url.pathname.split('/');
 		const tabFromPath = pathParts[pathParts.length - 1];
 		selectedTab = ['overview', 'analytics', 'groups', 'billing', 'billingLog'].includes(tabFromPath)
-			? tabFromPath
+			? tabFromPath === 'analytics' ? 'billing' : tabFromPath
 			: 'overview';
 	}
 
@@ -109,20 +107,6 @@
 			<div class=" self-center">{$i18n.t('Groups')}</div>
 		</a>
 
-		{#if $config?.features.enable_admin_analytics ?? true}
-			<a
-				id="analytics"
-				href="/admin/users/analytics"
-				draggable="false"
-				class="px-0.5 py-1 min-w-fit rounded-lg lg:flex-none flex text-right transition select-none {selectedTab ===
-				'analytics'
-					? ''
-					: 'text-gray-300 dark:text-gray-600 hover:text-gray-700 dark:hover:text-white'}"
-			>
-				<div class="self-center mr-2"><ChartBar className="size-4" /></div>
-				<div class="self-center">{$i18n.t('Analytics')}</div>
-			</a>
-		{/if}
 
 		<a
 			id="billing"
@@ -167,8 +151,6 @@
 	<div class="flex-1 min-w-0 mt-1 lg:mt-0 px-[16px] lg:pr-[16px] lg:pl-0 overflow-y-scroll">
 		{#if selectedTab === 'overview'}
 			<UserList />
-		{:else if selectedTab === 'analytics' && ($config?.features.enable_admin_analytics ?? true)}
-			<Dashboard />
 		{:else if selectedTab === 'groups'}
 			<Groups />
 		{:else if selectedTab === 'billing'}

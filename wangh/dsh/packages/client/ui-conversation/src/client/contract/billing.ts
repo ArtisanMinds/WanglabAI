@@ -24,7 +24,7 @@ export interface BilledToolUsage {
 }
 
 /** Independently charged retrieval operations, omitted until authoritative receipts exist. */
-export type BillingToolUsage = Readonly<Partial<Record<'deepseek-search' | 'deepseek-fetch', BilledToolUsage>>>
+export type BillingToolUsage = Readonly<Partial<Record<'deepseek-search' | 'deepseek-fetch' | 'web_search' | 'web_fetch' | 'web_research', BilledToolUsage>>>
 
 /** Authoritative WangH billing summary derived from New API receipts. */
 export type BillingSummary =
@@ -42,6 +42,7 @@ export type BillingSummary =
     /** Settled conversation receipts grouped by charged model, including replaced runs. */
     readonly modelCosts?: Readonly<Record<string, string>>
     readonly toolUsage?: BillingToolUsage
+    readonly turnToolUsage?: Readonly<Record<string, BillingToolUsage>>
     /** Same chat/user receipts as the cost, including replaced runs and metadata. Pending requests are excluded. */
     readonly conversationUsage?: BilledTurnUsage
     readonly currency: 'CNY'
@@ -56,6 +57,7 @@ export type BillingSummary =
     readonly conversationCost: string
     readonly modelCosts?: Readonly<Record<string, string>>
     readonly toolUsage?: BillingToolUsage
+    readonly turnToolUsage?: Readonly<Record<string, BillingToolUsage>>
     readonly conversationUsage?: BilledTurnUsage
     readonly currency: 'CNY'
   }

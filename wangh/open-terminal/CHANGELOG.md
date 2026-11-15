@@ -4,6 +4,153 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.17.13] - 2026-11-15
+
+### Changed
+
+- Separate GNOME Wayland desktops now use the noVNC viewer through LibVNCServer's raw-framebuffer backend. Install `x11vnc` in addition to the existing GNOME Wayland dependencies. Browser paste requires an updated Open WebUI. The VNC transport uses private sockets and opens no network listening port.
+- Desktop implementation modules now live together in `open_terminal/desktop/`.
+
+## [0.17.12] - 2026-11-15
+
+### Fixed
+
+- Fixed separate GNOME Wayland desktops getting stuck on "Connecting" when Open Terminal is started over SSH. The virtual desktop now excludes the inherited SSH connection marker that could deadlock GNOME's audio initialization on Xwayland.
+
+## [0.17.11] - 2026-11-15
+
+### Added
+
+- You can now start a separate GNOME desktop on Ubuntu 26.04 and other GNOME installations that only support Wayland. Use `open-terminal run --desktop-environment gnome` after installing the packages in the [desktop setup guide](docs/configuration.md#desktop). It works over SSH without a graphical login or on-screen approval. Once the desktop is open, apps launched by assistant commands open there too. This requires single-user mode and does not share sound; use XFCE if you need multiple users or sound sharing.
+- The startup banner now shows the installed Open Terminal version. You can also check it with `open-terminal --version`.
+
+### Fixed
+
+- Fixed sharing your existing Wayland desktop failing because Open Terminal looked for it inside the SSH session. It now finds the same user's logged-in desktop. Someone must still approve sharing on that desktop.
+- Fixed missed replies from the desktop's permission service that could leave sharing waiting until it timed out. Startup errors now identify the failed step and include the screen capture error when available. If approval times out, the message tells you to unlock the desktop and approve its sharing dialog, which does not appear in the SSH terminal.
+
+## [0.17.10] - 2026-11-15
+
+### Added
+
+- You can now share and control your actual logged-in Linux desktop, including its open windows, with `open-terminal run --desktop-mode host`. Supports X11 and compatible Wayland desktops such as Ubuntu GNOME. Run Open Terminal as the desktop's user in single-user mode. On Wayland, approve screen, keyboard, and mouse access on that desktop; you can stop sharing from its sharing indicator. Starting through SSH still requires someone logged in to the graphical desktop to approve access. Sound sharing is not available in host mode.
+
+### Changed
+
+- The separate Linux desktop now uses GNOME when a compatible GNOME X11 session is installed, otherwise XFCE. You can choose explicitly with `--desktop-environment gnome` or `--desktop-environment xfce`. Linux still opens a separate desktop by default, and the full Docker image still includes XFCE.
+- Added [Linux desktop setup instructions](docs/configuration.md#desktop) for both modes, including the packages needed when installing with uv or pip. Missing desktop dependencies now point to those instructions, and startup failures include the underlying error.
+
+## [0.17.9] - 2026-11-14
+
+### Added
+
+- Added support for choosing thinking effort in Claude Code, Pi, and compatible agents such as OpenCode from Open WebUI's model controls. Available choices match the selected model, and models without supported effort settings leave the control hidden. Requires an updated Open WebUI.
+
+### Fixed
+
+- Fixed file requests getting stuck when many tabs or connected clients were watching folders for changes. Opening the same folder in several views now shares the work of detecting changes, and watching folders no longer ties up the resources needed to read files.
+
+### Changed
+
+- Updated the README with a one-line `uvx open-terminal@latest` command that starts the latest release and shows where to set your API key.
+
+## [0.17.8] - 2026-11-13
+
+### Added
+
+- Added support for managing GitHub issues from Open WebUI's Git panel. You can browse and search issues, read their comments, create or edit an issue, add a comment, close it as completed or not planned, and reopen it. Requires an updated Open WebUI and GitHub CLI signed in to an account with access to the repository.
+- Pull-request and issue searches now search GitHub, including matches outside the first 50 items shown. The Git panel can show the repository's total open issue and pull-request counts, and pull-request lists can show labels, last-updated times, and check results. Requires an updated Open WebUI.
+- Terminal tab titles can now show the running program, such as Python or Node, and return to the shell name when it exits, even when the program does not set its own title. Available on Mac and Linux with an updated Open WebUI.
+
+### Fixed
+
+- Fixed coding-agent chats refusing system prompts longer than 65,536 characters. Open Terminal no longer imposes that limit. Claude Code and Pi still have a system-dependent limit; when it is exceeded, the error now says "Agent instructions are too long" instead of "Internal Server Error".
+
+## [0.17.7] - 2026-11-10
+
+### Added
+
+- You can set where every session starts with `OPEN_TERMINAL_START_DIR`, such as `~/app`. New shells and commands open there, and so does the file browser, unless a client picks another folder for the session. The folder must be inside home, and it's created at startup if it's missing.
+- You can run a setup script each time the terminal starts with `OPEN_TERMINAL_SETUP_SCRIPT`, for example to clone a repository and install its dependencies. It runs in the start directory before the server accepts requests. If it fails, the terminal still starts, and system info shows the exit code and the end of `~/.open-terminal/setup.log`.
+
+## [0.17.6] - 2026-11-09
+
+### Fixed
+
+- Fixed HTML previews showing "File not found" on Windows even when the assistant could read the same file. Pages stored on Windows drives now load from the correct location, along with their linked stylesheets and images. If you use Tether, update its Open Terminal installation to get this fix.
+
+## [0.17.5] - 2026-11-08
+
+### Added
+
+- Added a `cuda` Docker image with the full Open Terminal toolkit, CUDA development tools, and GPU-enabled PyTorch. You can compile GPU programs and run PyTorch workloads on a compatible NVIDIA GPU when Docker has access to it.
+- The full, agents, and cuda Docker images now include GitHub CLI (`gh`) for working with repositories, issues, and pull requests, plus `uv` and `uvx` for installing Python packages and running Python tools. Rebuild or update your image to get them.
+- Apps launched by assistant commands can now open windows on your running Linux Desktop. For example, asking the assistant to launch a browser can show its window in the Desktop tab. Open the desktop first; running a command does not start it automatically.
+
+### Fixed
+
+- Fixed Chromium closing immediately when launched from a command in the Docker image, even though it worked from the Desktop. Commands, notebooks, and coding agents now honor the same browser setting already used by the Desktop.
+
+## [0.17.4] - 2026-11-07
+
+### Added
+
+- Added support for the System info window in Open WebUI's terminal menu. Open it beside a terminal connection to check CPU and memory use, used and free disk space, how long the machine has been running, network addresses, and the programs using the most CPU or memory. Requires an updated Open WebUI.
+- System info uses detected container CPU and memory limits when available. Disk space is measured on the drive containing the terminal's current folder. In multi-user mode, the program list shows only the current user's processes.
+
+## [0.17.3] - 2026-11-07
+
+### Added
+
+- Added support for Tether to run Open Terminal without opening a directly accessible HTTP address. Your connected Open WebUI can still use the terminal through Tether. Direct HTTP access can be enabled for just your computer or for other computers on your network, and still requires an API key. Requires an updated Tether.
+- Other desktop apps can use the same connection mode through `--ipc`. See the [local connection setup](README.md#private-local-ipc).
+
+### Changed
+
+- The Linux Desktop now uses the Open WebUI homepage image as its default wallpaper in the full and agents Docker images. The image is bundled with Open Terminal. Update or rebuild your Docker image to get it.
+
+### Fixed
+
+- Fixed Docker's allowed-site restrictions being bypassed through IPv6 connections. When allowed-site restrictions or the block-all setting are enabled, new outgoing IPv6 connections are now blocked, including connections to allowed sites. Allowed sites remain reachable over IPv4.
+
+## [0.17.2] - 2026-11-06
+
+### Fixed
+
+- Fixed Discard in the Git panel leaving changes that were already marked for the next commit. Discard now returns selected existing files to their last committed version, including restoring deleted files and undoing renames. Changes to other files are kept. An updated Open WebUI is required to show Discard for every changed file.
+- Discard can now delete selected new files, whether or not they were marked for the next commit, including in projects with no commits yet. This permanently removes those files. Previously, Discard could not remove new files.
+- Fixed Discard leaving a file missing when its deletion or rename was marked for commit and another file was created with the original name. The last committed version is now restored.
+- Discard now reports a clear error when a selected folder contains its own Git repository, before changing any selected files. Previously, it reported success while leaving that folder on disk.
+
+## [0.17.1] - 2026-11-06
+
+### Added
+
+- Added support for showing Codex's reasoning effort and service tier options in Open WebUI's model controls, so you can choose how much effort it spends thinking and which service tier to use. Available choices and defaults come from your installed Codex version; options it does not report stay hidden. Requires an updated Open WebUI.
+
+### Fixed
+
+- Fixed repeated pauses before agent replies when checking which models are available. Previously, sending a Codex message could wait for another agent's slow startup or login check after the model list expired. Known models now remain available while the list refreshes in the background. With an updated Open WebUI, sending a message checks only the selected agent, so other agents cannot hold it up even on the first check.
+
+## [0.17.0] - 2026-11-06
+
+### Added
+
+- Added support for chatting with Codex, Claude Code, Cursor, Grok, OpenCode, Cline, Gemini CLI, and Pi through Open WebUI. Select your terminal in chat to see the models offered by its installed agents in the model selector. Requires an Open WebUI version with agent support. Install and sign in to each agent from the terminal first; the `agents` Docker image already includes Codex and Claude Code.
+- Agent chats work in the terminal's current folder. You can attach files, watch replies and tool activity as they happen, answer the agent's approval requests, stop a running reply, and continue the conversation with a follow-up message. Available approval prompts depend on the agent. Branching or regenerating an agent conversation requires a new chat.
+- Agent connections can recover from a brief interruption, catch up on unread output, and avoid sending the same input twice. Disconnecting does not immediately stop the agent; sessions left disconnected for more than an hour are closed during cleanup.
+- Added support for running local agents through Tether's saved Open WebUI connections. Your hosted Open WebUI can reach the agents on your computer through Tether without a public address for your computer. Requires Tether and Open WebUI versions with agent support; agent logins stay in the terminal environment.
+
+### Changed
+
+- Shortened the README around installation and connecting to Open WebUI. Moved detailed instructions for settings, Docker images, agent login, storage, multi-user setup, and temporary public access into linked guides, keeping the existing command examples.
+
+## [0.16.7] - 2026-11-06
+
+### Added
+
+- Added an `agents` Docker image with the latest Codex and Claude Code releases installed at build time alongside the full Open Terminal toolkit, with authentication configured per user at runtime. Includes AMD64 and ARM64 publishing and versioned `-agents` tags.
+
 ## [0.16.6] - 2026-11-05
 
 ### Fixed
@@ -32,7 +179,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
-- The Browser tab can now open pages in your running Chrome using your existing website logins. Set `OPEN_TERMINAL_BROWSER_MODE=personal`, enable debugging in Chrome at `chrome://inspect/#remote-debugging`, restart Open Terminal, and approve the connection when Chrome asks. This requires single-user mode and works with Open WebUI's existing Chrome controls, without a WebUI update. See [setup instructions](README.md#use-your-running-chrome).
+- The Browser tab can now open pages in your running Chrome using your existing website logins. Set `OPEN_TERMINAL_BROWSER_MODE=personal`, enable debugging in Chrome at `chrome://inspect/#remote-debugging`, restart Open Terminal, and approve the connection when Chrome asks. This requires single-user mode and works with Open WebUI's existing Chrome controls, without a WebUI update. See [setup instructions](docs/configuration.md#use-your-running-chrome).
 - When using your Chrome, Open Terminal opens its own tabs. Closing a Browser session or stopping Open Terminal closes those tabs while leaving Chrome and your other tabs open. If it cannot connect to the Chrome instance you selected, it reports the problem instead of opening a different browser.
 
 ### Fixed

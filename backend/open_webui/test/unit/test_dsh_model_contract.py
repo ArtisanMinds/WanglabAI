@@ -3460,6 +3460,24 @@ def test_drawing_model_projects_declared_outputs_from_its_managed_adapter():
     }]
 
 
+def test_doubao_chat_projection_replaces_legacy_video_group():
+    model = {
+        "id": "doubao-seed-2.1-pro",
+        "name": "Doubao Seed 2.1 Pro",
+        "api_type": "openai",
+        "catalogProvider": "doubao",
+        "catalogModelId": "doubao-seed-2.1-pro",
+        "info": {"meta": {"tags": [{"name": "Video"}]}},
+    }
+
+    displayed = dsh_web._project_model_page_display(
+        "doubao-seed-2.1-pro", model, {}, model_groups=[{"name": "豆包"}]
+    )
+
+    assert displayed["groupLabel"] == "豆包"
+    assert displayed["tags"] == ["豆包"]
+
+
 @pytest.mark.parametrize("vision,expected", [(True, ["text", "image"]), (False, ["text"])])
 def test_directory_and_runtime_catalog_use_the_same_declared_input_modalities(vision, expected):
     model = {
