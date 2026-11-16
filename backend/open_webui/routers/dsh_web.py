@@ -1612,6 +1612,10 @@ def _resolve_chat_context(
                     agent_preset=mode["base"],
                     agent_mode=agent_mode,
                 )
+                if getattr(request.app.state, "enable_library", False):
+                    from open_webui.utils.library.tools import initialize_library_session_context
+
+                    session = initialize_library_session_context(str(user.id), chat_id, session)
             except PermissionError as error:
                 raise HTTPException(
                     status_code=status.HTTP_404_NOT_FOUND,
@@ -5280,6 +5284,12 @@ async def _handoff_scoped_prompt(
             # admitted may a draft become a visible OpenWebUI sidebar row;
             # the worker claims the separate per-user execution slot later.
             context = await _materialize_dsh_draft(context, user, model_id)
+            if created and was_draft and getattr(request.app.state, "enable_library", False):
+                from open_webui.utils.library.tools import initialize_library_session_context
+
+                context = replace(context, session=initialize_library_session_context(
+                    str(user.id), context.chat_id, context.session,
+                ))
             if created:
                 if (
                     getattr(request.app.state, "local_agent_dispatcher", None)

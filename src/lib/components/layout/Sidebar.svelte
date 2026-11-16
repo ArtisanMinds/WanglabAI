@@ -49,6 +49,7 @@
 	import ArchivedChatsModal from './ArchivedChatsModal.svelte';
 	import Grid from '$lib/components/icons/Grid.svelte';
 	import FolderOpen from '$lib/components/icons/FolderOpen.svelte';
+	import BookOpen from '$lib/components/icons/BookOpen.svelte';
 	import UserMenu from './Sidebar/UserMenu.svelte';
 	import ChatItem from './Sidebar/ChatItem.svelte';
 	import Spinner from '../common/Spinner.svelte';
@@ -794,6 +795,9 @@
 					<Tooltip content={$i18n.t('Workspace')} placement="right">
 						<a href="/workspace" class="flex rounded-lg hover:bg-gray-100 dark:hover:bg-gray-850" aria-label={$i18n.t('Workspace')}><span class="flex size-9 items-center justify-center"><FolderOpen className="size-4.5" /></span></a>
 					</Tooltip>
+					{#if $config?.features?.enable_library && $config?.features?.library_visible !== false}
+						<Tooltip content={$i18n.t('Library')} placement="right"><a href="/library" class="flex rounded-lg hover:bg-gray-100 dark:hover:bg-gray-850" aria-label={$i18n.t('Library')}><span class="flex size-9 items-center justify-center"><BookOpen className="size-4.5" /></span></a></Tooltip>
+					{/if}
 				</div>
 			</div>
 		</button>
@@ -973,6 +977,9 @@
 				<div class="px-[0.4375rem] flex justify-center text-gray-800 dark:text-gray-200">
 					<a href="/workspace" class="grow flex items-center gap-3 rounded-2xl px-2.5 py-2 hover:bg-gray-100 dark:hover:bg-gray-900" aria-label={$i18n.t('Workspace')}><FolderOpen className="size-4.5 shrink-0" /><span class="text-sm font-primary">{$i18n.t('Workspace')}</span></a>
 				</div>
+				{#if $config?.features?.enable_library && $config?.features?.library_visible !== false}
+					<div class="px-[0.4375rem] flex justify-center text-gray-800 dark:text-gray-200"><a href="/library" class="grow flex items-center gap-3 rounded-2xl px-2.5 py-2 hover:bg-gray-100 dark:hover:bg-gray-900"><BookOpen className="size-4.5 shrink-0" /><span class="text-sm font-primary">{$i18n.t('Library')}</span></a></div>
+				{/if}
 			</div>
 
 			<div

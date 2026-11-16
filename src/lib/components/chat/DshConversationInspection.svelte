@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { v4 as uuidv4 } from 'uuid';
 	import { getContext, onDestroy, onMount } from 'svelte';
 	import type { i18n as I18n } from 'i18next';
 	import type { Writable } from 'svelte/store';
@@ -73,7 +74,7 @@
 		} else if (nextSource !== requestedSource && documentReady && nextBinding) {
 			resetFrame();
 			requestedSource = nextSource;
-			rebindRequestId = crypto.randomUUID();
+			rebindRequestId = uuidv4();
 			frame.contentWindow?.postMessage({
 				type: DSH_CHAT_REBIND_MESSAGE, requestId: rebindRequestId,
 				basePath: nextSource.replace(/\/$/, ''), sessionId: nextBinding.sessionId,

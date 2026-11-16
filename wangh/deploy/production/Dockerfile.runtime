@@ -153,7 +153,7 @@ COPY --chown=user:user --from=agent-worker-build /src/agent-runtime /app/agent-r
 # Exact old browser URLs stay authenticated by the BFF, outside public /app/build.
 COPY --chown=root:root --from=dsh-static-archive / /opt/wangh/dsh-static-archive/
 RUN python3 -c 'from open_webui.utils.dsh_static_archive import verify_archive; print("Verified DSH legacy static URLs:", verify_archive("/opt/wangh/dsh-static-archive"))'
-RUN python3 -m pip install --no-cache-dir --only-binary=:all: --no-deps pillow-heif==1.8.0 \
+RUN python3 -m pip install --no-cache-dir --only-binary=:all: --no-deps pillow-heif==1.8.0 PyMuPDF==1.26.7 \
     && python3 -c 'import PIL, pillow_heif; assert PIL.__version__ == "12.1.1"; assert pillow_heif.__version__ == "1.8.0"'
 COPY --chown=user:user package.json VERSION_NOTES.md /app/
 COPY --chmod=0755 wangh/runtime/unified-entrypoint.sh /app/unified-entrypoint.sh

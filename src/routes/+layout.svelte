@@ -317,6 +317,15 @@
 	};
 
 	onMount(async () => {
+		// The embedded reader receives authorized bytes from its parent; it needs no app session or socket.
+		if (location.pathname === '/pdf-reader' && window.parent !== window) {
+			initI18n(localStorage.locale);
+			window.applyTheme?.();
+			theme.set(localStorage.theme ?? 'system');
+			document.getElementById('splash-screen')?.remove();
+			loaded = true;
+			return;
+		}
 		let touchstartY = 0;
 
 		function isNavOrDescendant(el) {

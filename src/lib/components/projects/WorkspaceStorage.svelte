@@ -9,6 +9,7 @@
 	import { uploadItemsFromFiles, uploadItemsFromDrop, type UploadItem } from '$lib/utils/workspaceUploadItems';
 	import FolderIcon from '$lib/components/icons/Folder.svelte';
 	import { deleteFileById } from '$lib/apis/files';
+	import { importLibraryWorkspaceFile, type LibraryPaper } from '$lib/apis/library';
 	import {
 		emptyWorkspaceTrash,
 		getPersonalFiles,
@@ -106,6 +107,7 @@
 	let Preview: typeof import('$lib/components/common/FileItemModal.svelte').default | null = null;
 	let previewItem;
 	let previewSave: ((content: string, signal: AbortSignal) => Promise<void>) | undefined;
+	let previewImport: (() => Promise<LibraryPaper>) | undefined;
 	let showPreview = false;
 	let unavailableDirectories = 0;
 	let sourceEntry: Entry | null = null;
@@ -331,6 +333,9 @@
 			const targetScope = { ...entry.scope };
 			const targetPath = entry.path;
 			const token = localStorage.token;
+			previewImport = !entry.file_id && !entry.trash_id && targetScope.chatId && entry.content_available !== false
+				? () => importLibraryWorkspaceFile(token, targetScope.chatId!, targetPath)
+				: undefined;
 			previewSave = !entry.file_id && !entry.trash_id && entry.type === 'workspace_file' && entry.content_available !== false
 				? async (content, signal) => {
 					if (scopeKey !== targetKey || localStorage.token !== token || !showPreview || previewItem.url !== item.url)
@@ -746,6 +751,7 @@
 		bind:show={showPreview}
 		item={previewItem}
 		saveContent={previewSave}
+		importToLibrary={previewImport}
 	/>{/if}
 
 <section

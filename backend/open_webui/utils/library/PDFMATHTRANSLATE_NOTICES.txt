@@ -1,0 +1,11 @@
+PDFMathTranslate (https://github.com/Byaidu/PDFMathTranslate)
+Source revision: adb34842a3fd
+License: GNU Affero General Public License version 3; full text in PDFMATHTRANSLATE_LICENSE.txt.
+
+Adaptations in this directory:
+- paragraphs.py: paragraph gap/indentation and soft-hyphen reconstruction rules from pdf2zh/ocr.py, applied to native PDF spans; CJK joining, font/style boundaries, original coordinates and local table exclusion added.
+- parse.py: mathematical font classification from pdf2zh/converter.py.
+- text_spacing.py: CJK/Latin spacing from pdf2zh/text_spacing.py.
+
+The original files are retained under subproject/library/PDFMathTranslate/.
+The product uses the adapted components with its existing reader, model gateway and saved translations. It does not bundle or run the full pdf2zh converter.

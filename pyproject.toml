@@ -64,6 +64,7 @@ dependencies = [
     "ftfy==6.3.1",
     "chardet==5.2.0",
     "fpdf2==2.8.7",
+    "pymupdf==1.26.7",
     "pymdown-extensions==10.21",
     "Markdown==3.10.2",
     "psutil",

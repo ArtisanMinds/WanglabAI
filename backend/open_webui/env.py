@@ -269,6 +269,9 @@ ENABLE_STAR_SESSIONS_MIDDLEWARE = (
 
 ENABLE_EASTER_EGGS = os.environ.get("ENABLE_EASTER_EGGS", "True").lower() == "true"
 
+# Library is developed separately and enabled when its complete release is ready.
+ENABLE_LIBRARY = os.environ.get("ENABLE_LIBRARY", "False").lower() == "true"
+
 ####################################
 # WEBUI_BUILD_HASH
 ####################################

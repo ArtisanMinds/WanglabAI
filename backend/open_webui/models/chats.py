@@ -444,8 +444,11 @@ class ChatTable:
         form_data: ChatForm,
         db: Optional[Session] = None,
         chat_id: Optional[str] = None,
+        commit: bool = True,
     ) -> Optional[ChatModel]:
-        with get_db_context(db) as db:
+        if not commit and db is None:
+            raise ValueError("A session is required for transactional chat creation")
+        with (nullcontext(db) if not commit else get_db_context(db)) as db:
             id = str(chat_id or uuid.uuid4())
             existing = db.get(Chat, id)
             if existing is not None:
@@ -472,14 +475,17 @@ class ChatTable:
             chat_item = Chat(**chat.model_dump())
             db.add(chat_item)
             _retain_composer_images(db, chat_item)
-            db.commit()
+            if commit:
+                db.commit()
+            else:
+                db.flush()
             db.refresh(chat_item)
 
             # Dual-write initial messages to chat_message table
             try:
                 history = form_data.chat.get("history", {})
                 messages = history.get("messages", {})
-                ChatMessages.upsert_messages(id, user_id, messages, db=db)
+                ChatMessages.upsert_messages(id, user_id, messages, db=db, commit=commit)
             except Exception as e:
                 log.warning(
                     f"Failed to write initial messages to chat_message table: {e}"
@@ -543,7 +549,7 @@ class ChatTable:
                 for key, value in (parent.context_state or {}).items()
                 if key in {"workspace_root", "workspace_private_root", "workspace_folder_id", "workspace_folder_selected",
                            "workspace_roots", "workspace_moves", "workspace_imported_root", "project",
-                           "agent_preset", "agent_mode"}
+                           "agent_preset", "agent_mode", "library"}
             }
             state["harness"] = {"worker_url": harness_worker_url}
             state["workspace_root"] = workspace_root

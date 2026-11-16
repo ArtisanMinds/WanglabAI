@@ -446,6 +446,8 @@ export class ApiSessionAgentController {
         throw error
       }
       this.functionTools.set(agent, installed)
+      // Run-owned Library retrieval joins the existing mode without a separate switch.
+      this.capabilities.restore(agent, this.ctx.get('agentPresets')?.presetForSession(agent.session) ?? undefined)
       if (binding !== undefined) {
         if (request.imageExecutor === undefined) delete binding.imageExecutor
         else binding.imageExecutor = request.imageExecutor

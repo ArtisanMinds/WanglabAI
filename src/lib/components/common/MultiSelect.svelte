@@ -16,10 +16,10 @@
 	let triggerEl;
 	let contentEl;
 
-	$: items = options.map((option) =>
-		typeof option === 'object' && option !== null
-			? { value: option.value, label: option.label ?? option.value }
-			: { value: option, label: option }
+	$: items = options.map((option): { value: string; label: string } =>
+		typeof option === 'string'
+			? { value: option, label: option }
+			: { value: option.value, label: option.label ?? option.value }
 	);
 	$: selectedValues = Array.isArray(value) ? value : [];
 	$: selectedLabels = items
@@ -52,6 +52,7 @@
 		contentEl.style.top = `${rect.bottom + 4}px`;
 		contentEl.style.left = `${rect.left}px`;
 		contentEl.style.minWidth = `${rect.width}px`;
+		contentEl.style.width = `${rect.width}px`;
 	}
 
 	async function toggleOpen() {

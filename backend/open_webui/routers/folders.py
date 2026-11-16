@@ -77,6 +77,18 @@ def get_folders(
 
     folders = Folders.get_folders_by_user_id(user.id, db=db)
 
+    if getattr(request.app.state, "enable_library", False):
+        from open_webui.utils.library.workspace import is_library_folder, library_enabled
+
+        if not library_enabled(user.id, db):
+            hidden_ids = {folder.id for folder in folders if is_library_folder(folder)}
+            while True:
+                descendants = {folder.id for folder in folders if folder.parent_id in hidden_ids}
+                if descendants <= hidden_ids:
+                    break
+                hidden_ids.update(descendants)
+            folders = [folder for folder in folders if folder.id not in hidden_ids]
+
     bindings = folder_workspace_bindings(folders)
     owned_ids = {folder.id for folder in folders}
     chat_counts = Chats.count_chats_by_folder_id(user.id, db=db)

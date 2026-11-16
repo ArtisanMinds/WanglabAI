@@ -1,3 +1,4 @@
+import { hostDraftInsertion, appendedDraftContext } from './input/host-draft.ts'
 import type {} from '@deepseek-ai/dsh-client-ui-context-menu/client'
 /** Registers the target-neutral Conversation assembly, shell, input, and docks. */
 import type {} from '@deepseek-ai/dsh-client-product-analytics/client'
@@ -685,6 +686,22 @@ export function apply(ctx: Context, config: Config = Config({})): void {
       const receive = (event: MessageEvent): void => {
         if (event.origin !== window.location.origin || event.source !== window.parent) return
         const target = ctx.uiSession.adapter.current.getSnapshot().key as SessionId | undefined
+        const insertion = hostDraftInsertion(event.data)
+        if (insertion !== undefined) {
+          let ok = false
+          if (target !== undefined && insertion.sessionId === target) {
+            const shell = inputHub.shell(target)
+            const { phase, draft, draftRev } = shell.snapshot
+            if (phase !== 'adjudicating' && phase !== 'submitting') {
+              ok = shell.insertText(appendedDraftContext(draft, insertion.text), {
+                start: draft.length, end: draft.length, draftRev,
+              })
+            }
+          }
+          window.parent.postMessage({ type: 'wangh:dsh:insert-draft-result', sessionId: insertion.sessionId,
+            requestId: insertion.requestId, ok }, window.location.origin)
+          return
+        }
         const message = marketMessage(event.data)
         if (message === undefined || target === undefined) return
         if (message.type === 'wangh:dsh:market-prewarm') {

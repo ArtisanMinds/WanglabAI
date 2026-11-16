@@ -1625,6 +1625,10 @@ def move_file_locations(user_id: str, source_root: str, source: str, target_root
             workspace_id=_workspace_upload_namespace(source_root), source=source, destination=destination,
             destination_workspace_id=_workspace_upload_namespace(target_root), db=db)
         moved_roots = Folders.relocate_workspace_directories(user_id, str(old_path), str(new_path), db=db)
+        from open_webui.env import ENABLE_LIBRARY
+        if ENABLE_LIBRARY:
+            from open_webui.utils.library.workspace import relocate_papers
+            relocate_papers(db, user_id, str(old_path), str(new_path))
         for previous, current in moved_roots:
             namespace = _workspace_upload_namespace(previous)
             # Uploads made while a child folder was selected have their own namespace.

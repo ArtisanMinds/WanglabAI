@@ -28,6 +28,7 @@ Read only the reference for the current task. Its formatting examples guide the 
 | References and synthesis | [references](reference/references.md), [merge](reference/merge.md) |
 | Shortening and expansion | [abbreviate](reference/abbreviate.md), [expand](reference/expand.md) |
 | Translation | [Chinese to English](reference/zh-to-en.md), [English to Chinese](reference/en-to-zh.md) |
+| Faithful PDF translation and bilingual reading | [PDF reading translation](reference/pdf-reading-translation.md) |
 | Structure and format checks | [check-issues-and-format.md](reference/check-issues-and-format.md) |
 | Presentation material | [extract-structured.md](reference/extract-structured.md) |
 

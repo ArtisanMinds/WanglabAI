@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { getContext, tick } from 'svelte';
 	import { folders } from '$lib/stores';
-	import { folderTree } from '$lib/utils/folderTree';
+	import { folderTree, type FolderNode } from '$lib/utils/folderTree';
 	import { getFolderById } from '$lib/apis/folders';
 	import Spinner from '$lib/components/common/Spinner.svelte';
 	import Modal from '$lib/components/common/Modal.svelte';
@@ -16,6 +16,8 @@
 	export let folderId: string | null = null;
 	export let parentId: string | null = null;
 	export let edit = false;
+	export let availableFolders: FolderNode[] | null = null;
+	export let rootId: string | null = null;
 	let name = '';
 	let meta: Record<string, unknown> = {};
 	let data: Record<string, unknown> = {};
@@ -28,10 +30,11 @@
 	let opened = false;
 	let generation = 0;
 	let input: HTMLInputElement;
-	$: rows = folderTree($folders, $i18n.language);
+	$: rows = folderTree(availableFolders ?? $folders, $i18n.language);
+	$: rootLabel = rows.find((row) => row.folder.id === rootId)?.folder.name ?? $i18n.t('Main directory');
 	$: parent = rows.find((row) => row.folder.id === targetParent);
 	$: children = rows.filter((row) => (row.folder.parent_id ?? null) === targetParent);
-	$: breadcrumbs = parent ? [...parent.ancestors, parent.folder.id].map((id) => rows.find((row) => row.folder.id === id)!.folder) : [];
+	$: breadcrumbs = parent ? [...parent.ancestors, parent.folder.id].filter((id) => id !== rootId).map((id) => rows.find((row) => row.folder.id === id)!.folder) : [];
 	$: validName = Boolean(name.trim()) && !/[/\\\x00]/.test(name) && !['.', '..'].includes(name.trim());
 	$: if (show && !opened) {
 		opened = true;
@@ -50,7 +53,7 @@
 		name = '';
 		meta = {};
 		data = {};
-		targetParent = parentId;
+		targetParent = parentId ?? rootId;
 		initializing = edit;
 		try {
 			if (edit) {
@@ -101,7 +104,7 @@
 		{#if !edit}
 			<div class="mb-2 text-xs text-gray-500">{$i18n.t('Create in')}</div>
 			<nav class="mb-2 flex min-h-9 flex-wrap items-center gap-1 text-xs" aria-label={$i18n.t('Folder location')}>
-				<button type="button" class="rounded-md px-2 py-1.5 hover:bg-gray-100 dark:hover:bg-gray-800" disabled={loading} on:click={() => (targetParent = null)}>{$i18n.t('Main directory')}</button>
+				<button type="button" class="rounded-md px-2 py-1.5 hover:bg-gray-100 dark:hover:bg-gray-800" disabled={loading} on:click={() => (targetParent = rootId)}>{rootLabel}</button>
 				{#each breadcrumbs as crumb (crumb.id)}
 					<ChevronRight className="size-3 shrink-0 text-gray-400" />
 					<button type="button" class="max-w-full truncate rounded-md px-2 py-1.5 hover:bg-gray-100 dark:hover:bg-gray-800" disabled={loading} title={crumb.name} on:click={() => (targetParent = crumb.id)}>{crumb.name}</button>

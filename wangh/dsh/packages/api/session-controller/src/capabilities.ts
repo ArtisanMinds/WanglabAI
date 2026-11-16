@@ -17,10 +17,10 @@ const DELEGATION = new Set(['subagent', 'subagent_fork', 'list_subagent_models',
 const WORKFLOW = new Set(['workflow', 'ralph'])
 
 function selectable(name: string, preset: string | undefined): boolean {
-  return preset !== 'minimal' || CORE.has(name) || name === 'web_search' || name === 'web_fetch' || name === 'generate_image' || name === 'web_research'
+  return name === 'library_search' || preset !== 'minimal' || CORE.has(name) || name === 'web_search' || name === 'web_fetch' || name === 'generate_image' || name === 'web_research'
 }
 function required(name: string, preset: string | undefined): boolean {
-  return (preset === 'minimal' || preset === 'standard') && (CORE.has(name) || preset === 'standard' && WORK.has(name))
+  return name === 'library_search' || (preset === 'minimal' || preset === 'standard') && (CORE.has(name) || preset === 'standard' && WORK.has(name))
 }
 function enabledByDefault(name: string, preset: string | undefined): boolean {
   return name !== 'generate_image' && name !== 'web_research' && !DELEGATION.has(name) && ((preset !== 'minimal' && preset !== 'standard') || required(name, preset))

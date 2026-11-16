@@ -57,6 +57,7 @@ class FolderModel(BaseModel):
 
 class FolderMetadataResponse(BaseModel):
     icon: Optional[str] = None
+    system: Optional[str] = None
     workspace_root: Optional[str] = None
     workspace_label: Optional[str] = None
     workspace_project_id: Optional[int] = None

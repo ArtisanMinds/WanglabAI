@@ -7,6 +7,23 @@ import { MarkdownText } from './markdown-test-components.tsx'
 afterEach(cleanup)
 
 describe('Markdown file links', () => {
+  it('opens Library page citations in the WebUI host without the file or browser delegates', () => {
+    const openFile = vi.fn()
+    const openExternalLink = vi.fn()
+    const href = '/library/papers/8a624819-da96-4717-b3bb-d7eab8bb3243?page=1'
+    const view = render(
+      <MarkdownDelegateProvider openFile={openFile} openExternalLink={openExternalLink}>
+        <MarkdownText text={`[viewer](${href})`} />
+      </MarkdownDelegateProvider>,
+    )
+    const link = view.getByRole('link', { name: 'viewer' })
+    expect(link.getAttribute('href')).toBe(href)
+    expect(link.getAttribute('target')).toBe('_blank')
+    expect(link.getAttribute('rel')).toBe('noopener noreferrer')
+    expect(openFile).not.toHaveBeenCalled()
+    expect(openExternalLink).not.toHaveBeenCalled()
+  })
+
   it.each([
     ['src/index.ts', 'src/index.ts', undefined],
     ['src/index.ts:24', 'src/index.ts', { line: 24 }],

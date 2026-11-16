@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { getContext } from 'svelte';
 	import { toast } from 'svelte-sonner';
-	import { settings } from '$lib/stores';
+	import { settings, config } from '$lib/stores';
 	import type { SettingsModalRequest } from '$lib/stores';
 	import { saveUISettings } from '$lib/utils/uiSettings';
 
@@ -21,6 +21,8 @@
 	import UserCircle from '../icons/UserCircle.svelte';
 	import Map from '../icons/Map.svelte';
 	import LightBulb from '../icons/LightBulb.svelte';
+	import BookOpen from '../icons/BookOpen.svelte';
+	import Library from './Settings/Library.svelte';
 
 	const i18n = getContext('i18n');
 
@@ -104,6 +106,7 @@
 			keywords: ['Archived Chats', 'Export Chats', 'Import Chats', 'Delete All Chats', 'Usage Log']
 		},
 		{ id: 'credit', title: 'Subscription', keywords: ['Credit', 'Subscription'] },
+		{ id: 'library', title: 'Library', keywords: ['PDF', 'Translation model', 'Graph indexing model', 'Glossary'] },
 		{ id: 'updates', title: 'View Updates', keywords: ['Release Notes'] }
 	];
 	const tabIcons = {
@@ -113,6 +116,7 @@
 		personalization: LightBulb,
 		data_controls: DatabaseSettings,
 		credit: UserCircle,
+		library: BookOpen,
 		updates: Map
 	};
 
@@ -121,7 +125,7 @@
 
 	let search = '';
 
-	$: availableSettings = allSettings;
+	$: availableSettings = allSettings.filter((tab) => tab.id !== 'library' || $config?.features?.enable_library);
 	$: {
 		const query = search.trim().toLocaleLowerCase();
 		filteredSettings = availableSettings
@@ -246,6 +250,8 @@
 					<DataControls {saveSettings} />
 				{:else if selectedTab === 'credit'}
 					<Credit />
+				{:else if selectedTab === 'library'}
+					<Library />
 				{/if}
 			</div>
 		</div>

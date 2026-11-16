@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { v4 as uuidv4 } from 'uuid';
 	import { toast } from 'svelte-sonner';
 	import dayjs from 'dayjs';
 	import { createEventDispatcher } from 'svelte';
@@ -459,7 +460,7 @@
 		}
 		const signature = JSON.stringify({ userId: selectedUser.id, ...payload });
 		if (subscriptionOperation?.signature !== signature) {
-			subscriptionOperation = { signature, id: crypto.randomUUID() };
+			subscriptionOperation = { signature, id: uuidv4() };
 		}
 		payload.operation_id = subscriptionOperation.id;
 		const userId = selectedUser.id;
@@ -576,7 +577,7 @@
 			kind, mode, cardType: resetCardAdjustmentType, userId: selectedUser.id,
 			before, after: Number(draft.after), afterRaw: draft.after, delta, deltaRaw: draft.delta,
 			...(kind === 'credit' ? { expectedCredit: creditBalanceRaw } : {}),
-			requestId: unchanged ? previous.requestId : crypto.randomUUID()
+			requestId: unchanged ? previous.requestId : uuidv4()
 		};
 		showAdjustmentConfirm = true;
 	};

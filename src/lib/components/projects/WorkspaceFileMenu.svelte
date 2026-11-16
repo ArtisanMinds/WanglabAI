@@ -16,6 +16,7 @@
 	export let readOnly = false;
 	export let trash = false;
 	export let disabled = false;
+	export let allowMove = true;
 	const i18n = getContext('i18n');
 	const dispatch = createEventDispatcher();
 	let open = false;
@@ -31,7 +32,7 @@
 							{ id: 'rename', label: 'Rename', icon: Pencil }
 						]
 					: []),
-				...(!readOnly ? [{ id: 'move', label: 'Move to folder', icon: Folder }] : []),
+				...(!readOnly && allowMove ? [{ id: 'move', label: 'Move to folder', icon: Folder }] : []),
 				...(!readOnly ? [{ id: 'delete', label: 'Delete', icon: GarbageBin }] : [])
 			];
 </script>

@@ -1,5 +1,6 @@
 /** Successful manual edits retained in the account-scoped browser view, not model context. */
 import { structuredPatch } from 'diff'
+import { randomUUID } from '@deepseek-ai/dsh-util-crypto'
 import type { DiffHunk } from './DiffBlock.tsx'
 
 export interface WorkspaceEdit {
@@ -52,7 +53,7 @@ export function readWorkspaceEdits(key: string): WorkspaceEdit[] {
 /** Record only a successful save; bound each comparison to 64 KiB and the latest 20 records to 256 KiB. */
 export function rememberWorkspaceEdit(key: string, path: string, oldText: string, newText: string): void {
   if (oldText === newText) return
-  const entry: WorkspaceEdit = { id: crypto.randomUUID(), path, time: Date.now(), source: 'manual', diffs: [{ path, oldText, newText }] }
+  const entry: WorkspaceEdit = { id: randomUUID(), path, time: Date.now(), source: 'manual', diffs: [{ path, oldText, newText }] }
   if (oldText.length + newText.length > MAX_EDIT_BYTES || encodeSize(entry) > MAX_EDIT_BYTES) {
     const diffs = contextualDiffs(path, oldText, newText)
     if (diffs === undefined) {

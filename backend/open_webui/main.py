@@ -79,6 +79,7 @@ from open_webui.routers import (
     configs,
     groups,
     files,
+    library,
     models,
     users,
     utils,
@@ -222,6 +223,7 @@ from open_webui.env import (
     WEBUI_ADMIN_PASSWORD,
     WEBUI_ADMIN_NAME,
     ENABLE_EASTER_EGGS,
+    ENABLE_LIBRARY,
     LOG_FORMAT,
     ENABLE_AGENT_RUNTIME,
     AGENT_WORKSPACE_QUOTA_BYTES,
@@ -401,7 +403,12 @@ async def lifespan(app: FastAPI):
     from open_webui.utils.file_cleanup import periodic_file_cleanup
     app.state.file_cleanup_worker = asyncio.create_task(periodic_file_cleanup(app))
 
+    from open_webui.utils.library.dispatcher import start_library_dispatcher, stop_library_dispatcher
+    await start_library_dispatcher(app)
+
     yield
+
+    await stop_library_dispatcher(app)
 
     app.state.file_cleanup_worker.cancel()
     try:
@@ -450,6 +457,7 @@ app.state.config = AppConfig(
 app.state.redis = None
 
 app.state.WEBUI_NAME = WEBUI_NAME
+app.state.enable_library = ENABLE_LIBRARY
 
 ########################################
 #
@@ -741,6 +749,17 @@ app.include_router(models.router, prefix="/api/v1/models", tags=["models"])
 app.include_router(folders.router, prefix="/api/v1/folders", tags=["folders"])
 app.include_router(groups.router, prefix="/api/v1/groups", tags=["groups"])
 app.include_router(files.router, prefix="/api/v1/files", tags=["files"])
+
+
+async def require_library_enabled():
+    if not app.state.enable_library:
+        raise HTTPException(status_code=404, detail="Not found")
+
+
+app.include_router(
+    library.router, prefix="/api/v1/library", tags=["library"],
+    dependencies=[Depends(require_library_enabled)],
+)
 if ENABLE_ADMIN_ANALYTICS:
     app.include_router(analytics.router, prefix="/api/v1/analytics", tags=["analytics"])
 app.include_router(utils.router, prefix="/api/v1/utils", tags=["utils"])
@@ -1591,6 +1610,12 @@ async def get_app_config(request: Request):
     if user is None:
         onboarding = user_count == 0
 
+    library_visible = False
+    if user is not None and app.state.enable_library:
+        from open_webui.utils.library.workspace import library_enabled
+
+        library_visible = await asyncio.to_thread(library_enabled, user.id)
+
     return {
         **({"onboarding": True} if onboarding else {}),
         "status": True,
@@ -1616,6 +1641,8 @@ async def get_app_config(request: Request):
             **(
                 {
                     "enable_folders": app.state.config.ENABLE_FOLDERS,
+                    "enable_library": app.state.enable_library,
+                    "library_visible": library_visible,
                     "enable_user_webhooks": app.state.config.ENABLE_USER_WEBHOOKS,
                     "enable_admin_export": ENABLE_ADMIN_EXPORT,
                     "enable_admin_chat_access": ENABLE_ADMIN_CHAT_ACCESS,

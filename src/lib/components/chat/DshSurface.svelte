@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { createDshOfficePreviewBridge } from '$lib/utils/dshOfficePreviewBridge';
 	import { getContext, onDestroy, onMount } from 'svelte';
+	import { v4 as uuidv4 } from 'uuid';
 	import { matchShortcut } from '$lib/shortcuts';
 	import type { i18n as I18n } from 'i18next';
 	import type { Writable } from 'svelte/store';
@@ -352,6 +353,7 @@
 		clearRecovery();
 		clearStartupTimers();
 		flushSkillUse();
+		flushDraftInsertion();
 		if (pendingPanel !== null) {
 			const panel = pendingPanel;
 			pendingPanel = null;
@@ -400,6 +402,33 @@
 			},
 			window.origin
 		);
+	};
+
+	let pendingDraftInsertion: { chatId: string; requestId: string; text: string; sent: boolean;
+		resolve: (ok: boolean) => void; timer: ReturnType<typeof setTimeout> } | null = null;
+	const finishDraftInsertion = (ok: boolean) => {
+		if (!pendingDraftInsertion) return;
+		clearTimeout(pendingDraftInsertion.timer);
+		pendingDraftInsertion.resolve(ok);
+		pendingDraftInsertion = null;
+	};
+	const flushDraftInsertion = () => {
+		const pending = pendingDraftInsertion;
+		if (!pending || pending.sent || phase !== 'ready' || workspaceRebinding || !frame?.contentWindow ||
+			boundChatId !== pending.chatId || chatId !== pending.chatId) return;
+		pending.sent = true;
+		frame.contentWindow.postMessage({ type: 'wangh:dsh:insert-draft', sessionId: frameSessionId,
+			requestId: pending.requestId, text: pending.text }, window.origin);
+	};
+	/** Append Library or other host context to the existing composer; never sends it. */
+	export const insertPromptInDraft = (text: string): Promise<boolean> => {
+		if (!text.trim() || text.length > 32_000) return Promise.resolve(false);
+		finishDraftInsertion(false);
+		return new Promise((resolve) => {
+			pendingDraftInsertion = { chatId, text, requestId: uuidv4(), sent: false, resolve,
+				timer: setTimeout(() => finishDraftInsertion(false), 30_000) };
+			flushDraftInsertion();
+		});
 	};
 
 	// Opening the market reads the Session's skill catalog in the background, so
@@ -628,7 +657,7 @@
 				throw new Error('Conversation binding changed during recovery');
 			}
 			if (request !== generation || frame?.contentWindow !== target || hasFatalError()) return;
-			const requestId = crypto.randomUUID();
+			const requestId = uuidv4();
 			rebindRequestId = requestId;
 			rebindSessionId = workspace.sessionId;
 			rebindWorkspaceRoot = workspace.root;
@@ -757,6 +786,12 @@
 	};
 
 	const handleMessage = async (event: MessageEvent) => {
+		if (event.origin === window.origin && event.source === frame?.contentWindow &&
+			event.data?.type === 'wangh:dsh:insert-draft-result' &&
+			event.data.sessionId === frameSessionId && event.data.requestId === pendingDraftInsertion?.requestId) {
+			finishDraftInsertion(event.data.ok === true);
+			return;
+		}
 		if (
 			event.origin === window.origin &&
 			event.source === frame?.contentWindow &&
@@ -1147,6 +1182,7 @@
 	});
 
 	onDestroy(() => {
+		finishDraftInsertion(false);
 		recoveryAttempted = false;
 		clearPreviews();
 		finishPermissionConfirmation(false);

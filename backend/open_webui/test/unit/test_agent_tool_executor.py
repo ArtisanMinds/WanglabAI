@@ -400,3 +400,33 @@ def test_external_tool_server_capability_is_not_resolved():
         )
 
     assert loaded == {}
+
+
+def test_library_tool_uses_run_authorization_and_replays_the_saved_result():
+    from open_webui.utils.library import tools as library_tools
+    request = _request()
+    request.app.state.enable_library = True
+    receipts = {"tools:authorization": SimpleNamespace(data={
+        "session_id": "harness-1", "tools": ["library_search"],
+    })}
+    def append(_run_id, _event_type, data, **kwargs):
+        event = SimpleNamespace(data=data)
+        receipts[kwargs["dedupe_key"]] = event
+        return event
+    patches = _patch_runtime(tools={})
+    with (patches[0], patches[1], patches[2], patches[3], patches[4], patches[5] as get_tools,
+          patches[6], patch.object(agent_runtime.Agents, "get_event_by_dedupe_key",
+                                  side_effect=lambda _run, key, **_kwargs: receipts.get(key)),
+          patch.object(agent_runtime.Agents, "append_event", side_effect=append),
+          patch.object(library_tools, "execute_library_search", new=AsyncMock(return_value={"results": []})) as retrieve):
+        form = _form(name="library_search", tool_id="builtin:library_search")
+        first = asyncio.run(agent_runtime.execute_harness_tool(request, form, authorization="Bearer runtime-token"))
+        second = asyncio.run(agent_runtime.execute_harness_tool(request, form, authorization="Bearer runtime-token"))
+        assert first == second == {"ok": True, "result": {"results": []}}
+        retrieve.assert_awaited_once()
+        assert retrieve.call_args.args[0] == "user-1"
+        get_tools.assert_not_awaited()
+        request.app.state.enable_library = False
+        with pytest.raises(HTTPException) as failure:
+            asyncio.run(agent_runtime.execute_harness_tool(request, form, authorization="Bearer runtime-token"))
+        assert failure.value.status_code == 404

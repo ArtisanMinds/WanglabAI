@@ -1,4 +1,5 @@
 import type { ModelSelectionProjection } from '@deepseek-ai/dsh-agent/types'
+import { randomUUID } from '@deepseek-ai/dsh-util-crypto'
 /** Reuse WangH's owned message replacement route from the migrated Chat view. */
 import type { SessionFace } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { SessionSelectSkillsRequest, SessionSelectToolsRequest } from '@deepseek-ai/dsh-api-session-controller/types'
@@ -37,7 +38,7 @@ export async function editEmbeddedMessage(session: SessionFace, message: ChatNod
   if (host.__DSH_SESSION_ID__ !== session.sessionId || host.__DSH_BASE_PATH__ !== basePath) return
   const response = await fetch(`${basePath}/_wangh/edit`, {
     method: 'POST', credentials: 'same-origin', headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
-    body: JSON.stringify({ sessionId: session.sessionId, beforeSeq: message.seq, requestId: crypto.randomUUID(),
+    body: JSON.stringify({ sessionId: session.sessionId, beforeSeq: message.seq, requestId: randomUUID(),
       clientTimeZone: new Intl.DateTimeFormat().resolvedOptions().timeZone, content,
       ...selection == null ? {} : { selection },
       ...enabledTools == null ? {} : { enabledTools },

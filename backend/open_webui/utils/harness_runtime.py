@@ -2323,7 +2323,7 @@ class HarnessRunExecutor:
             name_text = str(name or "").strip()
             if not name_text:
                 return
-            if name_text in {"generate_image", "web_research"}:
+            if name_text in {"generate_image", "web_research", "library_search"}:
                 # This built-in is selected in DSH and cannot be replaced by
                 # a caller schema or a persisted Python tool with the same name.
                 return
@@ -2362,6 +2362,15 @@ class HarnessRunExecutor:
                 server_tool_names.add(name_text)
             else:
                 caller_tool_names.add(name_text)
+
+        request = getattr(self, "request", None)
+        library_enabled = bool(getattr(getattr(getattr(request, "app", None), "state", None), "enable_library", False))
+        if library_enabled and _as_dict(getattr(self, "metadata", {})).get("dsh_native") is True:
+            from open_webui.utils.library.tools import library_tool_definition
+
+            definitions.append(library_tool_definition(capability))
+            seen.add("library_search")
+            server_tool_names.add("library_search")
 
         # The UI's legacy tool picker still submits tool_ids.  Resolve those
         # modules once here and let the internal endpoint invoke the callable
@@ -4905,6 +4914,8 @@ class HarnessRunExecutor:
                         and not is_image_model(self.model) and self.metadata.get("dsh_native") is True]
             builtin_tools = [name for name in _as_list(_as_dict(registered_tools).get("builtinTools"))
                              if name in {"generate_image", "web_research"}]
+            if "library_search" in self.server_tool_names and not preserve_session_binding:
+                builtin_tools.append("library_search")
             if builtin_tools:
                 await self._append_event(
                     "tool.executor.authorization",

@@ -5,8 +5,10 @@
 
 	import { copyToClipboard, formatFileSize, getLineCount } from '$lib/utils';
 	import { WEBUI_API_BASE_URL } from '$lib/constants';
-	import { settings } from '$lib/stores';
+	import { config, settings } from '$lib/stores';
 	import { getFileById } from '$lib/apis/files';
+	import { importLibraryFile, type LibraryPaper } from '$lib/apis/library';
+	import { toast } from 'svelte-sonner';
 
 	import LazyCodeEditor from './LazyCodeEditor.svelte';
 	import Markdown from '$lib/components/chat/Messages/Markdown.svelte';
@@ -25,6 +27,7 @@
 	import Spinner from './Spinner.svelte';
 	import PDFViewer from './PDFViewer.svelte';
 	import Reset from '../icons/Reset.svelte';
+	import BookOpen from '../icons/BookOpen.svelte';
 
 	import panzoom, { type PanZoom } from 'panzoom';
 
@@ -34,6 +37,25 @@
 	export let saveContent: ((content: string, signal: AbortSignal) => Promise<void>) | undefined = undefined;
 	export let renderDocx: typeof import('$lib/utils/docxPreview').convertDocxPreview | undefined = undefined;
 	export let renderPptx: typeof import('$lib/utils/pptxToHtml').pptxToImages | undefined = undefined;
+	export let importToLibrary: (() => Promise<LibraryPaper>) | undefined = undefined;
+	let importingPaper = false;
+	let importedPaperId = '';
+	$: canImportPaper = $config?.features?.enable_library && isPDF && !originalMissing &&
+		!loading && !contentError && (importToLibrary || (item?.type === 'file' && item?.id));
+	const importPaper = async () => {
+		if (!canImportPaper || importingPaper) return;
+		const key = previewKey;
+		importingPaper = true;
+		try {
+			const paper = await (importToLibrary ? importToLibrary() : importLibraryFile(localStorage.token, item.id));
+			if (previewKey === key) importedPaperId = paper.id;
+			toast.success($i18n.t('Added to Library'));
+		} catch (reason) {
+			toast.error(reason instanceof Error ? reason.message : $i18n.t('Failed to add to Library'));
+		} finally {
+			if (previewKey === key) importingPaper = false;
+		}
+	};
 
 	$: void edit;
 
@@ -385,6 +407,8 @@
 	};
 
 	const openPreview = (key: string | null) => {
+		importingPaper = false;
+		importedPaperId = '';
 		saveRequest?.abort();
 		saveRequest = null;
 		editing = false;
@@ -469,7 +493,20 @@
 					</div>
 				</div>
 
-				<div class="shrink-0">
+				<div class="shrink-0 flex items-center gap-2">
+					{#if canImportPaper}
+						<Tooltip content={$i18n.t(importedPaperId ? 'Open in Library' : 'Add to Library')}>
+							{#if importedPaperId}
+								<a class="flex size-7 items-center justify-center rounded-lg hover:bg-gray-100 dark:hover:bg-gray-800"
+									href={`/library/papers/${encodeURIComponent(importedPaperId)}`} aria-label={$i18n.t('Open in Library')}><BookOpen /></a>
+							{:else}
+								<button type="button" class="flex size-7 items-center justify-center rounded-lg hover:bg-gray-100 dark:hover:bg-gray-800 disabled:opacity-50"
+									disabled={importingPaper} aria-label={$i18n.t('Add to Library')} on:click={importPaper}>
+									{#if importingPaper}<Spinner className="size-4" />{:else}<BookOpen />{/if}
+								</button>
+							{/if}
+						</Tooltip>
+					{/if}
 					<button
 						type="button"
 						aria-label={$i18n.t('Close file preview')}
