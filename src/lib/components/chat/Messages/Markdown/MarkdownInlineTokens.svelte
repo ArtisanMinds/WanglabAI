@@ -83,6 +83,8 @@
 		{#if token.text}
 			<KatexRenderer content={token.text} displayMode={false} />
 		{/if}
+	{:else if token.type === 'scientificScript'}
+		{#if token.tag === 'sup'}<sup>{token.text}</sup>{:else if token.tag === 'sub'}<sub>{token.text}</sub>{/if}
 	{:else if token.type === 'iframe'}
 		<iframe
 			src="{WEBUI_BASE_URL}/api/v1/files/{token.fileId}/content"

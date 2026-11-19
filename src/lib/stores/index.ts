@@ -212,6 +212,8 @@ type Config = {
 		enable_admin_export: boolean;
 		enable_admin_chat_access: boolean;
 		enable_admin_analytics: boolean;
+		enable_library?: boolean;
+		library_visible?: boolean;
 		enable_version_update_check: boolean;
 	};
 	oauth: {

@@ -539,8 +539,15 @@ async def execute_harness_tool(
         )
     image_tool = form_data.tool_id == "builtin:generate_image"
     professional_tool = form_data.tool_id == "builtin:web_research"
-    builtin_tool = image_tool or professional_tool
-    expected_name = "generate_image" if image_tool else "web_research"
+    from open_webui.utils.library.tools import LIBRARY_TOOL_NAMES
+
+    library_names = {f"builtin:{name}": name for name in LIBRARY_TOOL_NAMES}
+    library_tool = form_data.tool_id in library_names
+    if library_tool and not getattr(request.app.state, "enable_library", False):
+        raise HTTPException(404, detail="Library is not enabled")
+    builtin_tool = image_tool or professional_tool or library_tool
+    expected_name = ("generate_image" if image_tool else "web_research" if professional_tool
+                     else library_names.get(form_data.tool_id, ""))
     if builtin_tool:
         authorization_event = await asyncio.to_thread(
             Agents.get_event_by_dedupe_key, run.id, "tools:authorization", user_id=user.id
@@ -553,7 +560,7 @@ async def execute_harness_tool(
             or expected_name not in authorization_data.get("tools", [])
         ):
             raise HTTPException(403, detail="This tool is not enabled for this run")
-    elif form_data.name in {"generate_image", "web_research"}:
+    elif form_data.name in {"generate_image", "web_research", *library_names.values()}:
         raise HTTPException(403, detail="This tool requires its session capability")
     raw_tool_ids = [form_data.tool_id] if builtin_tool else form_payload.get("tool_ids")
     if not isinstance(raw_tool_ids, list) or any(
@@ -639,7 +646,14 @@ async def execute_harness_tool(
             )
             return await _with_generated_image_data(response, user) if image_tool else response
 
-        if professional_tool:
+        if library_tool:
+            from open_webui.utils.library.tools import execute_library_tool
+
+            async def library_call(**arguments):
+                return await execute_library_tool(form_data.name, user.id, session, arguments)
+
+            loaded = {form_data.name: {"tool_id": form_data.tool_id, "callable": library_call}}
+        elif professional_tool:
             from open_webui.utils.professional_search import execute_professional_search
 
             async def professional_search(**arguments):
@@ -696,7 +710,7 @@ async def execute_harness_tool(
             "session_id": run.harness_session_id,
             "arguments_digest": arguments_digest,
         }
-        if builtin_tool:
+        if builtin_tool and not library_tool:
             started_key = f"tool-executor:{form_data.call_id}:started"
             started = await asyncio.to_thread(
                 Agents.get_event_by_dedupe_key, run.id, started_key, user_id=user.id

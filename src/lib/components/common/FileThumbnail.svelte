@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { v4 as uuidv4 } from 'uuid';
 	import { onMount } from 'svelte';
 	import { WEBUI_API_BASE_URL } from '$lib/constants';
 	import FileTypeIcon from './FileTypeIcon.svelte';
@@ -14,7 +15,7 @@
 	let previewSource = '';
 	let previewLoading = false;
 	let controller: AbortController | undefined;
-	const previewId = `file-preview-${crypto.randomUUID()}`;
+	const previewId = `file-preview-${uuidv4()}`;
 	$: previewable = Boolean(fileId && !directory && available && /\.(png|jpe?g|webp|gif)$/i.test(name));
 
 	async function load(size: number) {

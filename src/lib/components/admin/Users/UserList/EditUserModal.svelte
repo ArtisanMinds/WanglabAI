@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { v4 as uuidv4 } from 'uuid';
 	import { toast } from 'svelte-sonner';
 	import dayjs from 'dayjs';
 	import { createEventDispatcher } from 'svelte';
@@ -25,6 +26,8 @@
 	import SensitiveInput from '$lib/components/common/SensitiveInput.svelte';
 	import UserProfileImage from '$lib/components/chat/Settings/Account/UserProfileImage.svelte';
 	import Spinner from '$lib/components/common/Spinner.svelte';
+	import ResearchGroupMemberships from './ResearchGroupMemberships.svelte';
+	import { config } from '$lib/stores';
 	import {
 		formatCredit,
 		creditAdjustmentValues,
@@ -266,13 +269,15 @@
 	};
 
 	const loadUserGroups = async () => {
-		if (!selectedUser?.id) return;
+		const userId = selectedUser?.id;
+		if (!userId) return;
 		userGroups = null;
 
-		userGroups = await getUserGroupsById(localStorage.token, selectedUser.id).catch((error) => {
+		const groups = await getUserGroupsById(localStorage.token, userId).catch((error) => {
 			toast.error(String((error as any)?.message ?? error));
 			return null;
 		});
+		if (userId === selectedUser?.id) userGroups = groups;
 	};
 
 	const loadSubscription = async () => {
@@ -459,7 +464,7 @@
 		}
 		const signature = JSON.stringify({ userId: selectedUser.id, ...payload });
 		if (subscriptionOperation?.signature !== signature) {
-			subscriptionOperation = { signature, id: crypto.randomUUID() };
+			subscriptionOperation = { signature, id: uuidv4() };
 		}
 		payload.operation_id = subscriptionOperation.id;
 		const userId = selectedUser.id;
@@ -576,7 +581,7 @@
 			kind, mode, cardType: resetCardAdjustmentType, userId: selectedUser.id,
 			before, after: Number(draft.after), afterRaw: draft.after, delta, deltaRaw: draft.delta,
 			...(kind === 'credit' ? { expectedCredit: creditBalanceRaw } : {}),
-			requestId: unchanged ? previous.requestId : crypto.randomUUID()
+			requestId: unchanged ? previous.requestId : uuidv4()
 		};
 		showAdjustmentConfirm = true;
 	};
@@ -741,6 +746,12 @@
 										</div>
 									{/if}
 
+									{#if sessionUser?.role === 'admin' && $config?.features?.enable_library && selectedUser?.id}
+										{#key selectedUser.id}
+											<ResearchGroupMemberships userId={selectedUser.id} userTags={_user.user_tags} onChanged={loadUserGroups} />
+										{/key}
+									{/if}
+
 									<div class="flex gap-3 w-full">
 										<div class="flex flex-col flex-1">
 											<div class=" mb-1 text-xs text-gray-500">{$i18n.t('User Tags')}</div>
@@ -770,7 +781,7 @@
 
 									<div class="flex gap-3 w-full">
 										<div class="flex flex-col flex-1">
-											<div class=" mb-1 text-xs text-gray-500">{$i18n.t('Role')}</div>
+											<div class=" mb-1 text-xs text-gray-500">{$i18n.t('Platform role')}</div>
 											<div class="flex-1">
 												<select
 													class="w-full dark:bg-gray-900 text-sm bg-transparent disabled:text-gray-500 dark:disabled:text-gray-500 outline-hidden"

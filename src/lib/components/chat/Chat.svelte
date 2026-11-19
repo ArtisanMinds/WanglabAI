@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { v4 as uuidv4 } from 'uuid';
 	import { getContext, onDestroy, onMount, tick } from 'svelte';
 	import type { Writable } from 'svelte/store';
 	import type { i18n as I18n } from 'i18next';
@@ -338,7 +339,7 @@
 		const available = options.work ? $models.filter(model => !isImageModel(model.id)) : $models;
 		const modelId = resolveNewChatModelSelection(selected, available, defaults)[0] ?? '';
 		restoreHomeDraft = false;
-		const id = saved && /^draft-[a-f0-9]{32}$/.test(saved) ? saved : `draft-${crypto.randomUUID().replaceAll('-', '')}`;
+		const id = saved && /^draft-[a-f0-9]{32}$/.test(saved) ? saved : `draft-${uuidv4().replaceAll('-', '')}`;
 		sessionStorage.setItem(key, id);
 		chatId.set('');
 		chatTitle.set('');

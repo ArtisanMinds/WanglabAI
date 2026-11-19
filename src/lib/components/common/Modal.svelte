@@ -60,8 +60,9 @@
 		show = false;
 	};
 
+	// Escape first closes a dropdown open inside the modal, then the modal.
 	const handleKeyDown = (event: KeyboardEvent) => {
-		if (event.key === 'Escape' && isTopModal()) {
+		if (event.key === 'Escape' && isTopModal() && !modalElement?.querySelector('[role="listbox"], [role="menu"]')) {
 			console.log('Escape');
 			show = false;
 		}

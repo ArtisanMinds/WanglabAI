@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { randomUUID } from '@deepseek-ai/dsh-util-crypto'
 
 /** User-visible state of one file transfer; failed files retain their own retry. */
 export interface UploadRow {
@@ -76,7 +77,7 @@ export function useUploadQueue(scopeKey: string) {
     // Completed transfers are represented by the file tree or attachment rail.
     for (const [id, job] of scope.jobs) if (job.row.phase === 'done') scope.jobs.delete(id)
     for (const task of tasks) {
-      const id = crypto.randomUUID()
+      const id = randomUUID()
       scope.jobs.set(id, { task, row: { id, name: task.name, phase: 'pending', percent: 0 }, controller: new AbortController() })
       scope.pending.push(id)
     }

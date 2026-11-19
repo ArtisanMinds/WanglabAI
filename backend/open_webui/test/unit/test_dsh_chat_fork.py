@@ -156,6 +156,16 @@ def test_branch_titles_increment_across_repeated_and_nested_forks(database):
     assert fork(database).title == first.title
 
 
+def test_reading_chat_fork_keeps_its_paper_scope(database):
+    parent = database.get(AgentSession, "parent")
+    parent.context_state = {**parent.context_state, "library": {"paper_ids": ["paper-a"]}}
+    database.commit()
+    result = fork(database)
+    child = database.query(AgentSession).filter_by(chat_id=result.id).one()
+    assert child.context_state["library"] == {"paper_ids": ["paper-a"]}
+    assert child.context_state["library"] is not parent.context_state["library"]
+
+
 def test_fork_rejects_other_user_without_publishing_a_chat(database):
     with pytest.raises(ValueError, match="source is unavailable"):
         fork(database, user_id="other")

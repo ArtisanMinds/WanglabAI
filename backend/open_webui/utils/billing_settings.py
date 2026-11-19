@@ -12,7 +12,7 @@ Multiplier = Annotated[Decimal, Field(gt=0, le=100, decimal_places=4, allow_inf_
 INITIAL_GROUP_MULTIPLIERS = {
     'anthropic': Decimal('1.75'), 'claude': Decimal('1.75'),
     'google': Decimal('1.25'), 'gemini': Decimal('1.25'),
-    'doubao': Decimal('1.05'), 'bytedance': Decimal('1.05'),
+    'bytedance': Decimal('1.05'),
     'image': Decimal('1.00'), 'images': Decimal('1.00'), 'image generation': Decimal('1.00'),
 }
 

@@ -87,13 +87,17 @@ def find_seeds(graph: NavigationGraph, query: str) -> list[str]:
     )
 
 
-def personalized_pagerank(graph: NavigationGraph, seeds: list[str], candidates: set[str]) -> dict[str, float]:
-    valid = [seed for seed in dict.fromkeys(seeds) if seed in graph.adj]
+def personalized_pagerank(graph: NavigationGraph, seeds: list[str] | dict[str, float],
+                          candidates: set[str]) -> dict[str, float]:
+    """Seeds teleport uniformly, or in proportion to their weights when given as a mapping."""
+    weights = seeds if isinstance(seeds, dict) else dict.fromkeys(seeds, 1.0)
+    valid = [seed for seed, weight in weights.items() if seed in graph.adj and weight > 0]
     if not valid:
         return {}
     nodes = [node for node in graph.adj if node in candidates]
     node_set = set(nodes)
-    teleport = {seed: 1.0 / len(valid) for seed in valid}
+    total = sum(weights[seed] for seed in valid)
+    teleport = {seed: weights[seed] / total for seed in valid}
     rank = {node: teleport.get(node, 0.0) for node in nodes}
     for _ in range(PAGERANK_ITERATIONS):
         nxt = {node: (1 - PAGERANK_DAMPING) * teleport.get(node, 0.0) for node in nodes}

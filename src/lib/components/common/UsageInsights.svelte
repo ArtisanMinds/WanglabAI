@@ -234,21 +234,8 @@
 	}
 
 	const loadEcharts = async () => {
-		const [core, charts, components, renderers] = await Promise.all([
-			import('echarts/core'),
-			import('echarts/charts'),
-			import('echarts/components'),
-			import('echarts/renderers')
-		]);
+		const core = await import('$lib/utils/echarts');
 		if (destroyed) return;
-		core.use([
-			charts.BarChart,
-			charts.PieChart,
-			components.TooltipComponent,
-			components.GridComponent,
-			components.LegendComponent,
-			renderers.CanvasRenderer
-		]);
 		echarts = core;
 		if (typeof ResizeObserver !== 'undefined') {
 			resizeObserver = new ResizeObserver(() => {

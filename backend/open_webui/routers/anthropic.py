@@ -163,7 +163,10 @@ def _manual_thinking_budget(effort: str, max_tokens: int) -> tuple[int, int]:
 
 def _provider_family(value: Optional[str]) -> str:
     text = str(value or "").strip()
-    return text.split()[0].lower() if text else ""
+    name = text.split()[0].lower() if text else ""
+    if name in {"deepseek-flash", "deepseek-v4-flash", "deepseek-v4-pro"}:
+        return "deepseek"
+    return name
 
 
 def _resolve_anthropic_target_model(

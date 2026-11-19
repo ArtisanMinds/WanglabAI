@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { v4 as uuidv4 } from 'uuid';
 	import { getContext, onMount, tick } from 'svelte';
 	import { goto } from '$app/navigation';
 	import type { i18n as I18n } from 'i18next';
@@ -267,7 +268,7 @@
 
 	async function useSkill(id: string, prompt = '', enableSubagents = false) {
 		if (busy) return;
-		const current = crypto.randomUUID();
+		const current = uuidv4();
 		requestId = current;
 		invoking = id;
 		clearTimeout(useTimer);

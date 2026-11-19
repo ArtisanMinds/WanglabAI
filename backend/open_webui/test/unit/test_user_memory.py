@@ -130,9 +130,10 @@ def test_migration_chain_has_single_head():
     root = open_webui.__path__[0]
     config = Config()
     config.set_main_option("script_location", f"{root}/migrations")
-    heads = ScriptDirectory.from_config(config).get_heads()
-    assert "a2b3c4d5e6f7" in heads
+    script = ScriptDirectory.from_config(config)
+    heads = script.get_heads()
     assert len(heads) == 1, heads
+    assert "a2b3c4d5e6f7" in {rev.revision for rev in script.iterate_revisions(heads[0], "base")}
 
 
 # ----------------------------------------------------------------- isolation

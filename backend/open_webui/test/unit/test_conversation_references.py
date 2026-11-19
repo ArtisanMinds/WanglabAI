@@ -116,7 +116,8 @@ async def test_unreadable_reference_rejects_instead_of_sending_without_it(owned,
 async def test_candidates_route_answers_from_folder_rows(owned, monkeypatch):
     envelope = {"type": "client-request", "rpcId": "refs", "method": "sessionReferenceResolver/candidates",
         "payload": {"args": {"agentId": "native-current", "query": ""}}}
-    request = SimpleNamespace(method="POST", body=AsyncMock(return_value=json.dumps(envelope).encode()))
+    request = SimpleNamespace(method="POST", headers={}, url=SimpleNamespace(query=""),
+        body=AsyncMock(return_value=json.dumps(envelope).encode()))
     monkeypatch.setattr(dsh_web, "_resolve_target", AsyncMock(side_effect=AssertionError("no worker")))
     context = dsh_web.DshChatContext(chat_id="current", chat={"folder_id": "root"},
         session={"user_id": "owner", "harness_session_id": "native-current", "context_state": {}})

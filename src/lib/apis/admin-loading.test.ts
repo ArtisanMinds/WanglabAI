@@ -1,14 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { getSummary, getUserAnalytics, getDailyStats, getTokenUsage } from './analytics';
 import { getCreditStats } from './credit';
 import { getSubscriptionStats } from './subscriptions';
 
 const requests: [string, (signal: AbortSignal) => Promise<unknown>][] = [
-	['summary', (signal) => getSummary('token', 10, 20, 'group', signal)],
-	['users', (signal) => getUserAnalytics('token', 10, 20, 50, 'group', signal)],
-	['daily', (signal) => getDailyStats('token', 10, 20, 'daily', 'group', signal)],
-	['tokens', (signal) => getTokenUsage('token', 10, 20, 'group', signal)],
 	['billing', (signal) => getCreditStats('token', { start_time: 10, end_time: 20 }, signal)],
 	[
 		'subscriptions',
@@ -16,7 +11,9 @@ const requests: [string, (signal: AbortSignal) => Promise<unknown>][] = [
 	]
 ];
 
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+	vi.unstubAllGlobals();
+});
 
 describe('admin data loading', () => {
 	it.each(requests)(

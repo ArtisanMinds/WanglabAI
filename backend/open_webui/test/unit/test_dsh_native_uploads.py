@@ -19,7 +19,7 @@ from sqlalchemy.orm import Session
 from starlette.requests import Request
 
 from open_webui.internal import db as internal_db
-from open_webui.models import files
+from open_webui.models import cleanup, files
 from open_webui.routers import dsh_attachments, dsh_web
 
 
@@ -37,6 +37,7 @@ def image_bytes(media_type, size=(96, 72)):
 def uploads(monkeypatch, tmp_path):
     engine = create_engine("sqlite:///" + str(tmp_path / "files.db"))
     files.File.__table__.create(engine)
+    cleanup.CleanupJob.__table__.create(engine)
 
     @contextmanager
     def get_db():
@@ -55,8 +56,12 @@ def uploads(monkeypatch, tmp_path):
         with get_db() as db:
             return [files.FileModel.model_validate(record) for record in db.query(files.File).all()]
 
+    def queued():
+        with get_db() as db:
+            return [Path(job.payload["path"]) for job in db.query(cleanup.CleanupJob).filter_by(kind="file")]
+
     yield SimpleNamespace(user=SimpleNamespace(id="owner", role="user"), context=context,
-        records=records, directory=tmp_path / ".composer")
+        records=records, queued=queued, directory=tmp_path / ".composer")
     engine.dispose()
 
 
@@ -168,7 +173,7 @@ async def test_upload_preserves_host_business_failure_and_discards_unaccepted_or
     async with upload_host(monkeypatch, host):
         response, _ = await upload(uploads, image_bytes("image/png"), "paste.png", "image/png")
     assert response.status_code == 200 and json.loads(response.body) == result
-    assert uploads.records() == [] and list(uploads.directory.iterdir()) == []
+    assert uploads.records() == [] and uploads.queued() == list(uploads.directory.iterdir())
 
 
 @pytest.mark.asyncio
@@ -189,4 +194,4 @@ async def test_upload_rejects_invalid_receipt_and_discards_original(monkeypatch,
         with pytest.raises(HTTPException) as error:
             await upload(uploads, data, "paste.png", "image/png" if invalid == "image-shape" else None)
     assert error.value.status_code == 502
-    assert uploads.records() == [] and list(uploads.directory.iterdir()) == []
+    assert uploads.records() == [] and uploads.queued() == list(uploads.directory.iterdir())

@@ -1,0 +1,140 @@
+import time
+
+import pytest
+
+from open_webui.models import library as models
+from open_webui.test.unit.test_library_api import setup, upload  # noqa: F401  (fixture reuse)
+from open_webui.test.unit.test_library_groups import act, client, lab  # noqa: F401
+from open_webui.test.unit.test_library_group_upload import direct_upload, fund, guided, pdf_bytes  # noqa: F401
+from open_webui.utils.library import supplements
+
+
+def process(lab, paper_id, *, translations=("补充方法",), guide=True):
+    """Finish the group's processing of a supplement paper: text, translations and the AI guide."""
+    with lab.db() as db:
+        paper = db.get(models.LibraryPaper, paper_id)
+        document = db.get(models.LibraryDocument, paper.document_id)
+        document.status, document.parse_version, document.page_count = "ready", "v1", 2
+        version = f"{document.sha256}:v1"
+        if not db.query(models.LibraryBlock).filter_by(document_id=document.id).count():
+            for index, text in enumerate(["Supplementary methods describe the workload task.", "Table S1 lists scores."]):
+                db.add(models.LibraryBlock(id=f"{paper_id}-b{index}", document_id=document.id, user_id=paper.user_id,
+                                           page_index=index, block_index=0, text=text, kind="text", meta={},
+                                           parse_version="v1"))
+        for index, text in enumerate(translations):
+            db.add(models.LibraryArtifact(id=f"{paper_id}-t{index}-{time.time_ns()}", paper_id=paper_id,
+                document_id=document.id, user_id=paper.user_id, kind="translation", cache_key=f"k{index}{time.time_ns()}",
+                model_id="vision-model", source_version=version,
+                data={"block_id": f"{paper_id}-b{index}", "page_index": index, "translation": text,
+                      "target_language": "zh-CN"}, created_at=int(time.time())))
+        if guide:
+            paper.metadata_json = {**{k: v for k, v in paper.metadata_json.items() if k != "auto_guide"},
+                "bib": {"summary": "Methods and scores behind the main results."},
+                "guide": {"sections": [{"title": "Methods", "content": "Workload task."}], "source_version": version,
+                          "status": "ready", "complete": True, "created_at": 1}}
+        db.query(models.LibraryJob).filter_by(paper_id=paper_id).update({"status": "completed"})
+        db.commit()
+
+
+def jobs_of(lab, user_id):
+    with lab.db() as db:
+        return db.query(models.LibraryJob).filter_by(user_id=user_id).count()
+
+
+@pytest.mark.asyncio
+async def test_members_read_the_groups_processed_supplement_without_processing_it_again(guided):
+    lab = guided
+    async with client(lab) as http:
+        await fund(lab, http)
+        share = (await direct_upload(http, pdf_bytes(), collection="output", role="led")).json()
+        base = f"/library/groups/shares/{share['id']}/supplements"
+        item = (await http.post(base, params={"name": "Supplementary Information.pdf"},
+                                content=pdf_bytes("Supplementary methods."))).json()
+        with lab.db() as db:
+            processed = db.query(models.LibraryPaper).filter(models.LibraryPaper.user_id == "root",
+                models.LibraryPaper.title == "Supplementary Information").one().id
+        process(lab, processed)
+
+        act(lab, "bob")
+        [listed] = (await http.get(base)).json()["items"]
+        assert (listed["state"], listed["paper_id"]) == ("done", None)
+        assert listed["summary"] == "Methods and scores behind the main results."
+        before, scheduled = jobs_of(lab, "bob"), len(lab.scheduled)
+        opened = (await http.post(f"{base}/{item['id']}/paper")).json()
+        assert opened["job"] is None and opened["metadata"]["guide"]["sections"][0]["title"] == "Methods"
+        assert opened["metadata"]["supplement_of"]["share_id"] == share["id"]
+        assert opened["status"] == "ready" and opened["parse_version"] == "v1"
+        translations = (await http.get(f"/library/papers/{opened['id']}/artifacts", params={"kind": "translation"})).json()
+        assert [entry["data"]["translation"] for entry in translations["items"]] == ["补充方法"]
+        assert jobs_of(lab, "bob") == before and len(lab.scheduled) == scheduled
+        # Not on a bookshelf; my reading shows in the list.
+        assert (await http.get("/library/papers")).json()["items"] == []
+        assert (await http.get(base)).json()["items"][0]["paper_id"] == opened["id"]
+
+        # Opening again reuses the copy; results the group adds later come along once.
+        again = (await http.post(f"{base}/{item['id']}/paper")).json()
+        assert again["id"] == opened["id"]
+        process(lab, processed, translations=("补充方法", "表 S1 列出得分"), guide=False)
+        (await http.post(f"{base}/{item['id']}/paper")).json()
+        (await http.post(f"{base}/{item['id']}/paper")).json()
+        translations = (await http.get(f"/library/papers/{opened['id']}/artifacts", params={"kind": "translation"})).json()
+        assert sorted(entry["data"]["translation"] for entry in translations["items"]) == ["补充方法", "表 S1 列出得分"]
+        assert jobs_of(lab, "bob") == before and len(lab.scheduled) == scheduled
+
+        # The manager who processes it reads their own paper.
+        act(lab, "root")
+        assert (await http.post(f"{base}/{item['id']}/paper")).json()["id"] == processed
+
+
+@pytest.mark.asyncio
+async def test_group_search_finds_supplements_by_name_and_processed_text(guided):
+    lab = guided
+    async with client(lab) as http:
+        await fund(lab, http)
+        share = (await direct_upload(http, pdf_bytes(), name="main.pdf")).json()
+        other = (await direct_upload(http, pdf_bytes("Unrelated study."), name="other.pdf")).json()
+        base = f"/library/groups/shares/{share['id']}/supplements"
+        item = (await http.post(base, params={"name": "Appendix.pdf"}, content=pdf_bytes("Appendix text."))).json()
+        video = (await http.post(base, params={"name": "Movie S1 treadmill.mp4"}, content=b"v" * 64)).json()
+        with lab.db() as db:
+            processed = db.query(models.LibraryPaper).filter(models.LibraryPaper.user_id == "root",
+                models.LibraryPaper.title == "Appendix").one().id
+        process(lab, processed)
+
+        act(lab, "bob")
+        found = (await http.get("/library/groups/lab/shares", params={"query": "workload task"})).json()["items"]
+        assert [entry["id"] for entry in found] == [share["id"]]
+        assert found[0]["supplement_hit"] == {"supplement_id": item["id"], "name": "Appendix.pdf", "page": 1,
+                                              "text": "Supplementary methods describe the workload task."}
+        named = (await http.post("/library/groups/lab/shares/search", json={"query": "TREADMILL"})).json()["items"]
+        assert [(entry["id"], entry["supplement_hit"]["supplement_id"]) for entry in named] == [(share["id"], video["id"])]
+        everything = (await http.get("/library/groups/lab/shares")).json()["items"]
+        assert all("supplement_hit" not in entry for entry in everything)
+        summary = next(entry for entry in everything if entry["id"] == share["id"])["supplement_summary"]
+        assert summary == {"count": 2, "size": item["size"] + 64, "kinds": {"video": 1, "pdf": 1}, "state": "done"}
+        assert next(entry for entry in everything if entry["id"] == other["id"])["supplement_summary"] is None
+
+
+@pytest.mark.asyncio
+async def test_bookshelf_lists_a_supplement_summary_and_media_durations(lab, monkeypatch):
+    measured = []
+
+    def probe(path):
+        measured.append(path)
+        return 83.4
+
+    monkeypatch.setattr(supplements, "probe_duration", probe)
+    async with client(lab) as http:
+        act(lab, "alice")
+        paper = await upload(http)
+        base = f"/library/papers/{paper['id']}/supplements"
+        await http.post(base, params={"name": "clip.mp4"}, content=b"v" * 100)
+        await http.post(base, params={"name": "data.csv"}, content=b"a,b\n")
+        await http.post(base, params={"name": "SI.pdf", "processing": "translate"}, content=b"%PDF-1.7\nsi\n%%EOF")
+        [listed] = (await http.get("/library/papers")).json()["items"]
+        assert listed["supplement_summary"] == {"count": 3, "size": 100 + 4 + 17,
+                                                "kinds": {"video": 1, "pdf": 1, "data": 1}, "state": "running"}  # parsing
+        items = (await http.get(base)).json()["items"]
+        assert [entry["duration"] for entry in items] == [83.4, None, None]
+        (await http.get(base)).json()
+        assert len(measured) == 1  # measured once, when added

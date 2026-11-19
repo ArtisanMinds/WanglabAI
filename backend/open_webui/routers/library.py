@@ -1,0 +1,1273 @@
+"""Private Library HTTP API; reading does not provision a chat or workspace."""
+
+import asyncio
+import json
+import logging
+import math
+import tempfile
+import time
+import uuid
+from pathlib import Path
+from typing import Annotated, Literal
+
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request, UploadFile
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+from sqlalchemy import func
+
+from open_webui.internal.db import get_db
+from open_webui.models.files import Files
+from open_webui.models.library import (
+    LibraryAnnotation, LibraryArtifact, LibraryBlock, LibraryDocument,
+    LibraryJob, LibraryNote, LibraryPaper, LibrarySetting,
+)
+from open_webui.routers.dsh_attachments import _composer_upload
+from open_webui.utils.auth import get_verified_user
+from open_webui.utils.library import service, storage, supplements, workspace
+from open_webui.utils.opened_file_response import OpenedFileResponse
+from open_webui.utils.upload_limits import MAX_UPLOAD_BYTES, UPLOAD_TOO_LARGE
+
+log = logging.getLogger(__name__)
+
+router = APIRouter()
+MAX_FILTER_TAGS = 1000
+PAPER_SORT_PATTERN = r"^(updated|added|title|year|journal|impact)(:(asc|desc))?$"
+
+from open_webui.routers.library_mcp import router as _mcp_router
+router.include_router(_mcp_router)
+
+
+class PaperUpdate(BaseModel):
+    title: str | None = Field(None, min_length=1, max_length=1000)
+    tags: list[str] | None = Field(None, max_length=100)
+    favorite: bool | None = None
+    read_progress: dict | None = None
+    metadata: dict | None = None
+    folder_id: str | None = Field(None, max_length=200)
+
+    @field_validator("tags")
+    @classmethod
+    def validate_tags(cls, tags):
+        if tags is None:
+            return None
+        if any(not tag.strip() or len(tag) > 100 for tag in tags):
+            raise ValueError("Tags must contain 1–100 characters")
+        return list(dict.fromkeys(tag.strip() for tag in tags))
+
+    @field_validator("metadata", "read_progress")
+    @classmethod
+    def validate_json(cls, value):
+        if value is not None and len(json.dumps(value)) > 32_768:
+            raise ValueError("Metadata is too large")
+        return value
+
+
+class FolderCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=200)
+    parent_id: str | None = Field(None, max_length=200)
+
+
+class FolderUpdate(BaseModel):
+    name: str | None = Field(None, min_length=1, max_length=200)
+    parent_id: str | None = Field(None, max_length=200)
+
+
+class FileImport(BaseModel):
+    file_id: str = Field(min_length=1, max_length=200)
+    folder_id: str | None = Field(None, max_length=200)
+    duplicate_policy: Literal["reuse", "confirm", "add"] = "reuse"
+
+
+class WorkspaceImport(BaseModel):
+    chat_id: str = Field(min_length=1, max_length=200)
+    path: str = Field(min_length=1, max_length=4096)
+    folder_id: str | None = Field(None, max_length=200)
+    duplicate_policy: Literal["reuse", "confirm", "add"] = "reuse"
+
+
+class PaperFilters(BaseModel):
+    folder_id: str | None = Field(None, max_length=200)
+    tags: list[str] | None = Field(None, max_length=MAX_FILTER_TAGS)
+    favorite: bool | None = None
+
+    @field_validator("tags")
+    @classmethod
+    def validate_tags(cls, tags):
+        return PaperUpdate.validate_tags(tags)
+
+
+class CatalogFilters(PaperFilters):
+    tag: str | None = Field(None, max_length=100)
+
+
+class SearchForm(CatalogFilters):
+    query: str = Field(min_length=1, max_length=2000)
+    paper_ids: list[str] | None = Field(None, max_length=100)
+    limit: int = Field(8, ge=1, le=20)
+
+
+class PaperListForm(CatalogFilters):
+    model_config = ConfigDict(extra="forbid")
+    page: int = Field(1, ge=1)
+    page_size: int = Field(30, ge=1, le=100)
+    timeline: bool = False
+    query: str | None = Field(None, max_length=500)
+    sort: str = Field("updated", pattern=PAPER_SORT_PATTERN)
+
+
+class ConversationCreate(BaseModel):
+    model_id: str | None = Field(None, max_length=300)
+
+
+class NoteCreate(BaseModel):
+    title: str = Field("", max_length=1000)
+    content: str = Field("", max_length=1_000_000)
+
+
+class NoteUpdate(BaseModel):
+    title: str | None = Field(None, max_length=1000)
+    content: str | None = Field(None, max_length=1_000_000)
+    revision: int = Field(ge=1)
+
+
+class AnnotationCreate(BaseModel):
+    page_index: int = Field(ge=0)
+    kind: Literal["highlight", "note"] = "highlight"
+    anchor: dict
+    content: str = Field("", max_length=50_000)
+    color: Literal["yellow", "green", "blue", "pink", "purple"] = "yellow"
+
+    @field_validator("anchor")
+    @classmethod
+    def validate_anchor(cls, value):
+        if len(json.dumps(value)) > 65_536:
+            raise ValueError("Annotation anchor is too large")
+        if not isinstance(value.get("quote", ""), str):
+            raise ValueError("Annotation quote must be text")
+        rects = value.get("rects", [])
+        if not isinstance(rects, list) or len(rects) > 500:
+            raise ValueError("Invalid annotation rectangles")
+        for rect in rects:
+            if not isinstance(rect, dict) or not isinstance(rect.get("page"), int) or rect["page"] < 1:
+                raise ValueError("Invalid annotation page")
+            for name in ("x", "y", "width", "height"):
+                coordinate = rect.get(name)
+                if not isinstance(coordinate, (int, float)) or not math.isfinite(coordinate) or not 0 <= coordinate <= 1:
+                    raise ValueError("Annotation coordinates must be normalized")
+            if rect["x"] + rect["width"] > 1.001 or rect["y"] + rect["height"] > 1.001:
+                raise ValueError("Annotation rectangle extends beyond the page")
+        return value
+
+
+class AnnotationUpdate(BaseModel):
+    content: str | None = Field(None, max_length=50_000)
+    color: Literal["yellow", "green", "blue", "pink", "purple"] | None = None
+    revision: int = Field(ge=1)
+
+
+class TranslationUpdate(BaseModel):
+    translation: str = Field(min_length=1, max_length=1_000_000)
+    revision: int = Field(ge=1)
+
+    @field_validator("translation")
+    @classmethod
+    def validate_translation(cls, value):
+        if not value.strip():
+            raise ValueError("Translation must contain text")
+        return value
+
+
+class JobCreate(BaseModel):
+    kind: Literal["parse", "layout", "recognize", "translate", "index", "embed", "render", "metadata", "guide"]
+    model_id: str | None = Field(None, max_length=300)
+    options: dict = Field(default_factory=dict)
+    idempotency_key: str | None = Field(None, min_length=1, max_length=200)
+
+    @field_validator("options")
+    @classmethod
+    def validate_options(cls, value):
+        if len(json.dumps(value)) > 1_048_576:
+            raise ValueError("Task options are too large")
+        if "reasoning_effort" in value and (
+            not isinstance(value["reasoning_effort"], str)
+            or value["reasoning_effort"] not in {"off", "low", "high", "max"}
+        ):
+            raise ValueError("Unsupported reasoning effort")
+        # One AI guide run may choose its term tables; the terms themselves stay on the server.
+        tables = value.get("glossary_tables_off")
+        if tables is not None and (not isinstance(tables, list) or len(tables) > 400 or any(
+                not isinstance(item, str) or len(item) > 140 or ":" not in item for item in tables)):
+            raise ValueError("Unknown term table")
+        if not isinstance(value.get("personal_glossary", True), bool):
+            raise ValueError("Unsupported glossary choice")
+        return value
+
+
+class SettingsUpdate(BaseModel):
+    enabled: bool | None = None
+    # A hidden Library folder keeps its files but no longer counts toward the workspace quota.
+    folder_visible: bool | None = None
+    translation_model_id: str | None = Field(None, max_length=300)
+    conversation_model_id: str | None = Field(None, max_length=300)
+    index_model_id: str | None = Field(None, max_length=300)
+    recognition_model_id: str | None = Field(None, max_length=300)
+    auto_recognize: bool = False
+    target_language: str = Field("zh-CN", min_length=2, max_length=40)
+    glossary: dict[str, str] = Field(default_factory=dict)
+    translation_instructions: str | None = Field(None, max_length=4000)
+    # Group term tables ("group_id:table_id") this user leaves out; new tables apply until turned off.
+    glossary_tables_off: list[str] | None = Field(None, max_length=400)
+    # Whether my own glossary applies to my translations (group tables are chosen above).
+    personal_glossary: bool | None = None
+
+    @field_validator("glossary_tables_off")
+    @classmethod
+    def validate_tables_off(cls, value):
+        if value is not None and any(len(item) > 140 or ":" not in item for item in value):
+            raise ValueError("Unknown term table")
+        return value
+
+    @field_validator("glossary")
+    @classmethod
+    def validate_glossary(cls, value):
+        if len(value) > 300 or any(not key.strip() or len(key) > 200 or len(item) > 500
+                                   for key, item in value.items()):
+            raise ValueError("Glossary exceeds the supported size")
+        return value
+
+
+def _schedule(background_tasks, request, user, job):
+    if job["status"] == "queued":
+        dispatcher = getattr(request.app.state, "library_dispatcher", None)
+        if dispatcher is not None:
+            dispatcher.notify()
+            return
+        from open_webui.utils.library.jobs import run_job
+        background_tasks.add_task(run_job, request, user, job["id"])
+
+
+def _parse_job(db, user_id, paper, document):
+    """The parse task for a new PDF; one already running for the same document is reused."""
+    if document.status != "uploaded":
+        return None
+    existing = db.query(LibraryJob).filter(
+        LibraryJob.user_id == user_id, LibraryJob.paper_id.in_(db.query(LibraryPaper.id).filter_by(
+            user_id=user_id, document_id=document.id, deleted_at=None)),
+        LibraryJob.kind == "parse", LibraryJob.status.in_(("queued", "running")),
+    ).first()
+    return existing or service.enqueue_job(db, user_id, paper.id, "parse")
+
+
+def _page_count(document) -> int | None:
+    import pymupdf
+
+    try:
+        with pymupdf.open(storage.get_document_path(document)) as pdf:
+            return pdf.page_count
+    except RuntimeError:
+        return None  # Parsing reports the damage; the estimate then covers the paper call only.
+
+
+def _auto_guide(request, user, db, paper, document, *, uploader=None, group_id: str | None = None, payer=None) -> dict:
+    """Ask for the user's AI guide on a new paper, started once its text is ready (service.start_auto_guides).
+
+    Uses the AI guide model from the payer's Library settings, and is skipped, like the reader's guide
+    start, without a model or when the balance is below the estimate's upper bound. Language and terms are
+    the uploader's defaults, fixed now: a direct upload to a group (`group_id`) is paid by the group's
+    main manager but uses the uploader's own terms and the uploader's chosen tables of that group.
+    `payer` (a group PI) pays for a member's own paper shared to the group; the job stays the member's.
+    """
+    from open_webui.routers.library_metadata import _estimate
+    from open_webui.utils.library.group_analysis import balance, over_budget
+    from open_webui.utils.library.model_gateway import (
+        DEFAULT_MODEL_TASKS, default_library_model, library_model_catalog, library_reasoning_effort,
+    )
+
+    if ((paper.metadata_json or {}).get("guide") or {}).get("sections"):
+        return {"guide": "ready"}
+    user_id = str(user.id)
+    settings = service.settings_dict(db, user_id)
+    catalog = library_model_catalog(request, user)
+    model_id = settings.get(DEFAULT_MODEL_TASKS["guide"]) or default_library_model(catalog, "guide")
+    if not model_id:
+        return {"guide": "skipped", "guide_reason": "no_model"}
+    from open_webui.utils.library.groups import effective_translation
+    reader = str((uploader or user).id)
+    language = service.settings_dict(db, reader).get("target_language") or "zh-CN"
+    terms = effective_translation(db, reader, None if group_id else paper.id, group_id=group_id)
+    cost = _estimate(db, paper, document, model_id, language, pages=document.page_count or _page_count(document), terms=terms)
+    credit = balance(str(payer.id) if payer else user_id)
+    if over_budget(cost, credit):
+        return {"guide": "skipped", "guide_reason": "insufficient_balance", "estimate": cost, "balance": credit}
+    paper.metadata_json = {**(paper.metadata_json or {}), "auto_guide": {
+        "model_id": model_id, "target_language": language, "mode": "parallel",
+        "glossary": terms["glossary"], "instructions": terms["instructions"],
+        **({"payer_id": str(payer.id)} if payer else {}),
+        "reasoning_effort": library_reasoning_effort(catalog.get(model_id, {}), model_id, user=user)}}
+    return {"guide": "started"}
+
+
+def _retain(stored, user_id, *, source=None, folder_id=None, duplicate_policy="reuse", workspace_path=None):
+    try:
+        with get_db() as db:
+            paper, document, reused = service.create_paper(db, user_id, stored, source=source, folder_id=folder_id,
+                                                          duplicate_policy=duplicate_policy, workspace_path=workspace_path)
+            job = _parse_job(db, user_id, paper, document)
+            result = {**service.paper_dict(paper, document), "duplicate": reused,
+                      "job": service.record_dict(job) if job is not None else None}
+            db.commit()
+            return result
+    except BaseException:
+        # A failed transaction must not leave its unreferenced original behind.
+        # A reused document has a different key, so this cannot remove that PDF.
+        storage.discard_staged_pdf(stored)
+        raise
+
+
+@router.get("/papers")
+def list_papers(page: int = Query(1, ge=1), page_size: int = Query(30, ge=1, le=100),
+                timeline: bool = False,
+                query: str | None = Query(None, max_length=500), favorite: bool | None = None,
+                folder_id: str | None = Query(None, max_length=200),
+                tag: str | None = Query(None, max_length=100),
+                tags: list[str] | None = Query(None, max_length=MAX_FILTER_TAGS),
+                sort: str = Query("updated", pattern=PAPER_SORT_PATTERN),
+                user=Depends(get_verified_user)):
+    try:
+        tags = PaperUpdate.validate_tags(tags)
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+    return _list_papers(str(user.id), page=page, page_size=page_size, query=query, favorite=favorite,
+                        folder_id=folder_id, tag=tag, tags=tags, sort=sort, timeline=timeline)
+
+
+@router.post("/papers/search")
+def find_papers(form: PaperListForm, user=Depends(get_verified_user)):
+    return _list_papers(str(user.id), **form.model_dump())
+
+
+def _list_papers(user_id, **filters):
+    from open_webui.utils.library.groups import own_shared_groups, processing_state, translation_progress
+
+    with get_db() as db:
+        result = service.list_papers(db, user_id, **filters)
+        pairs = db.query(LibraryPaper, LibraryDocument).join(
+            LibraryDocument, LibraryDocument.id == LibraryPaper.document_id).filter(
+            LibraryPaper.id.in_([item["id"] for item in result["items"]])).all()
+        progress = translation_progress(db, user_id, pairs,
+                                        target_language=service.settings_dict(db, user_id)["target_language"])
+        shared = own_shared_groups(db, user_id, [item["document_id"] for item in result["items"]])
+        for item in result["items"]:
+            item["translation"] = progress.get(item["id"])
+            item["processing"] = processing_state(item["metadata"].get("guide"), item["translation"], item["source_version"])
+            item["shared_group_ids"] = shared.get(item["document_id"], [])
+        summaries = supplements.summaries(db, user_id, {item["id"]: item["metadata"].get("supplements") or []
+                                                        for item in result["items"]})
+        for item in result["items"]:
+            item["supplement_summary"] = summaries[item["id"]]
+        return result
+
+
+@router.get("/tags")
+def list_library_tags(folder_id: str | None = Query(None, max_length=200), user=Depends(get_verified_user)):
+    with get_db() as db:
+        return service.list_tags(db, str(user.id), folder_id=folder_id)
+
+
+@router.get("/folders")
+async def list_library_folders(request: Request, user=Depends(get_verified_user)):
+    with get_db() as db:
+        result = workspace.list_folders(db, str(user.id))
+        db.commit()
+    if result["items"]:
+        await workspace.prepare_folder(request, user, result["root_id"])
+    return result
+
+
+@router.get("/storage")
+async def library_storage(request: Request, user=Depends(get_verified_user)):
+    from open_webui.routers.agent_files import _folder_workspace_scope, _proxy_json, _request_with
+
+    scope = await asyncio.to_thread(_folder_workspace_scope, user, workspace.library_folder_id(str(user.id)))
+    query = _request_with(request, method="POST", body=json.dumps({"roots": [scope.root]}).encode())
+    usage, _ = await _proxy_json(query, user, "workspace/storage/batch")
+    exempt = usage.get("exempt_roots") or []
+    counted = await asyncio.to_thread(lambda: service.folder_visible(str(user.id)))
+    if counted == (scope.root in exempt) and await _apply_folder_quota(request, user, counted=counted, current=exempt):
+        usage, _ = await _proxy_json(_request_with(request, method="POST", body=json.dumps({"roots": [scope.root]}).encode()),
+                                     user, "workspace/storage/batch")
+    library_bytes = usage["scopes"][scope.root]["used_bytes"]
+    hidden = scope.root in (usage.get("exempt_roots") or [])
+    return {"library_bytes": library_bytes, "library_counted": not hidden,
+            "other_bytes": usage["quota_used_bytes"] if hidden else max(0, usage["quota_used_bytes"] - library_bytes),
+            "quota_bytes": usage["quota_bytes"], "available_bytes": usage["available_bytes"] if usage["quota_bytes"] else None}
+
+
+@router.post("/folders")
+async def create_library_folder(request: Request, form: FolderCreate, user=Depends(get_verified_user)):
+    return await workspace.create_folder(request, user, form.name, form.parent_id)
+
+
+@router.patch("/folders/{folder_id}")
+async def update_library_folder(request: Request, folder_id: str, form: FolderUpdate, user=Depends(get_verified_user)):
+    return await workspace.update_folder(request, user, folder_id, form.model_dump(exclude_unset=True, exclude_none=True))
+
+
+@router.delete("/folders/{folder_id}")
+async def delete_library_folder(request: Request, folder_id: str, user=Depends(get_verified_user)):
+    return await workspace.delete_folder(request, user, folder_id)
+
+
+async def _mirror(request: Request, user, paper_id: str) -> dict:
+    """Mirror the PDF into the workspace folder; if the workspace is offline, moving the paper retries it."""
+    try:
+        return await workspace.publish_pdf(request, user, paper_id)
+    except HTTPException as error:
+        if error.status_code < 500:
+            raise
+        log.warning("Library paper %s not mirrored to the workspace yet: %s", paper_id, error.detail)
+        return {"workspace_pending": True}
+
+
+@router.post("/papers")
+async def upload_paper(request: Request, background_tasks: BackgroundTasks,
+                       file: UploadFile = Depends(_composer_upload),
+                       folder_id: str | None = Query(None, max_length=200),
+                       duplicate_policy: Literal["reuse", "confirm", "add"] = "reuse", user=Depends(get_verified_user)):
+    stored = await asyncio.to_thread(storage.store_pdf, file.file, file.filename)
+    result = await asyncio.to_thread(_retain, stored, str(user.id), folder_id=folder_id, duplicate_policy=duplicate_policy)
+    result.update(await _mirror(request, user, result["id"]))
+    if result["job"]:
+        _schedule(background_tasks, request, user, result["job"])
+    return result
+
+
+@router.post("/papers/import-file")
+async def import_paper(request: Request, form: FileImport, background_tasks: BackgroundTasks,
+                       user=Depends(get_verified_user)):
+    def retain_owned_file():
+        file = Files.get_file_by_id_and_user_id(form.file_id, str(user.id))
+        if file is None or not file.path:
+            raise HTTPException(404, "File not found")
+        # This copy is intentionally independent of chat/attachment cleanup.
+        from open_webui.storage.provider import Storage
+        path = Storage.get_file(file.path)
+        try:
+            with open(path, "rb") as source:
+                stored = storage.store_pdf(source, file.filename)
+        except FileNotFoundError as error:
+            raise HTTPException(404, "File not found") from error
+        return _retain(stored, str(user.id), source={"kind": "file", "file_id": file.id}, folder_id=form.folder_id,
+                       duplicate_policy=form.duplicate_policy)
+
+    result = await asyncio.to_thread(retain_owned_file)
+    result.update(await _mirror(request, user, result["id"]))
+    if result["job"]:
+        _schedule(background_tasks, request, user, result["job"])
+    return result
+
+
+@router.post("/papers/{paper_id}/replace")
+async def replace_paper(request: Request, paper_id: str, background_tasks: BackgroundTasks,
+                        file: UploadFile = Depends(_composer_upload),
+                        duplicate_policy: Literal["confirm", "add"] = "confirm", user=Depends(get_verified_user)):
+    """A new version of the PDF; the AI guide is not started, so its cost can be confirmed first."""
+    stored = await asyncio.to_thread(storage.store_pdf, file.file, file.filename)
+
+    def replace():
+        try:
+            with get_db() as db:
+                paper, document, _, shared = service.replace_paper(db, str(user.id), paper_id, stored,
+                                                                   duplicate_policy=duplicate_policy)
+                job = service.enqueue_job(db, str(user.id), paper.id, "parse") if document.status == "uploaded" else None
+                result = {**service.paper_dict(paper, document), "shared_group_ids": [],
+                          "job": service.record_dict(job) if job else None, "shared_previous_version": shared}
+                db.commit()
+                return result
+        except BaseException:
+            storage.discard_staged_pdf(stored)
+            raise
+
+    result = await asyncio.to_thread(replace)
+    if result["job"]:
+        _schedule(background_tasks, request, user, result["job"])
+    return result
+
+
+@router.api_route("/papers/{paper_id}/versions/{document_id}/content", methods=["GET", "HEAD"])
+def paper_version_content(paper_id: str, document_id: str, user=Depends(get_verified_user)):
+    with get_db() as db:
+        paper = service.require_paper(db, str(user.id), paper_id)
+        if not any(item.get("document_id") == document_id for item in (paper.metadata_json or {}).get("versions") or []):
+            raise HTTPException(404, "Version not found")
+        document = db.query(LibraryDocument).filter_by(id=document_id, user_id=str(user.id)).first()
+        if document is None:
+            raise HTTPException(404, "Version not found")
+        return _pdf_response(document, "attachment")
+
+
+@router.delete("/papers/{paper_id}/orphaned-corrections")
+def clear_orphaned_corrections(paper_id: str, user=Depends(get_verified_user)):
+    with get_db() as db:
+        paper = service.require_paper(db, str(user.id), paper_id, lock=True)
+        paper.metadata_json = {key: value for key, value in (paper.metadata_json or {}).items()
+                               if key != "orphaned_corrections"}
+        db.commit()
+    return {"deleted": True}
+
+
+@router.get("/papers/{paper_id}")
+def get_paper(paper_id: str, user=Depends(get_verified_user)):
+    from open_webui.utils.library.groups import own_shared_groups
+
+    with get_db() as db:
+        paper = service.require_paper(db, str(user.id), paper_id)
+        document = service.require_document(db, paper)
+        shared = {} if (paper.metadata_json or {}).get("group_share_id") else own_shared_groups(db, str(user.id), [document.id])
+        return {**service.paper_dict(paper, document), "shared_group_ids": shared.get(document.id, [])}
+
+
+@router.post("/papers/import-workspace")
+async def import_workspace_paper(request: Request, form: WorkspaceImport, background_tasks: BackgroundTasks,
+                                 user=Depends(get_verified_user)):
+    from open_webui.routers.dsh_web import (
+        _resolve_scoped_surface_context, _current_draft_workspace_context,
+        _current_folder_file_scope, _resolved_folder_resource_path, _open_scoped_workspace_download,
+    )
+    context = await _resolve_scoped_surface_context(request, user, form.chat_id)
+    context = await _current_draft_workspace_context(user, context)
+    scope = await _current_folder_file_scope(user, context)
+    resource = await _resolved_folder_resource_path(request, context, user, scope, form.path)
+    if resource is None:
+        raise HTTPException(403, "File path is outside this workspace")
+    filename = Path(resource.path).name
+    if Path(filename).suffix.lower() != ".pdf":
+        raise HTTPException(415, "Choose a PDF file")
+    upstream = await _open_scoped_workspace_download(request, user, context, resource.path,
+        workspace_root=resource.scope.root, max_bytes=MAX_UPLOAD_BYTES)
+    try:
+        if upstream.status != 200:
+            raise HTTPException(upstream.status if upstream.status in {400, 403, 404, 413} else 502,
+                                "Workspace file could not be read")
+        staging = storage.library_root() / "staging"
+        await asyncio.to_thread(staging.mkdir, parents=True, exist_ok=True, mode=0o700)
+        with tempfile.TemporaryFile(dir=staging) as temporary:
+            size = 0
+            async for chunk in upstream.content.iter_chunked(1024 * 1024):
+                size += len(chunk)
+                if size > MAX_UPLOAD_BYTES:
+                    raise HTTPException(413, UPLOAD_TOO_LARGE)
+                await asyncio.to_thread(temporary.write, chunk)
+            await asyncio.to_thread(temporary.seek, 0)
+            stored = await asyncio.to_thread(storage.store_pdf, temporary, filename)
+        result = await asyncio.to_thread(_retain, stored, str(user.id),
+            source={"kind": "workspace", "chat_id": form.chat_id, "path": resource.view_path}, folder_id=form.folder_id,
+            duplicate_policy=form.duplicate_policy, workspace_path=resource.path)
+    finally:
+        upstream.release()
+    if form.folder_id is None and form.duplicate_policy == "reuse":
+        await asyncio.to_thread(workspace.bind_existing_pdf, str(user.id), result["id"], resource.path)
+    result.update(await _mirror(request, user, result["id"]))
+    if result["job"]:
+        _schedule(background_tasks, request, user, result["job"])
+    return result
+
+
+@router.patch("/papers/{paper_id}")
+async def update_paper(request: Request, paper_id: str, form: PaperUpdate, user=Depends(get_verified_user)):
+    if "folder_id" in form.model_fields_set:
+        await workspace.move_paper(request, user, paper_id, form.folder_id or workspace.library_folder_id(str(user.id)))
+    with get_db() as db:
+        paper = service.require_paper(db, str(user.id), paper_id, lock=True)
+        document = service.require_document(db, paper)
+        for name, value in form.model_dump(exclude_unset=True, exclude_none=True).items():
+            if name == "folder_id":
+                continue
+            if name == "read_progress":
+                page = value.get("page")
+                if page is not None and (not isinstance(page, int) or page < 1 or
+                                         (document.page_count and page > document.page_count)):
+                    raise HTTPException(422, "Invalid reading page")
+                scale = value.get("scale")
+                if scale not in (None, "page-width") and (isinstance(scale, bool) or not isinstance(scale, (int, float))
+                                                          or not math.isfinite(scale) or scale <= 0):
+                    raise HTTPException(422, "Invalid reading scale")
+                for coordinate in ("left", "top"):
+                    item = value.get(coordinate)
+                    if item is not None and (isinstance(item, bool) or not isinstance(item, (int, float)) or not math.isfinite(item)):
+                        raise HTTPException(422, "Invalid reading position")
+            if name == "tags":
+                # A deliberate edit replaces the unified list; removed legacy categories must stay removed.
+                metadata = paper.metadata_json or {}
+                bib = metadata.get("bib") or {}
+                if bib.get("categories"):
+                    paper.metadata_json = {**metadata, "bib": {**bib, "categories": [],
+                        "edited": list(dict.fromkeys([*(bib.get("edited") or []), "categories"]))}}
+            if name == "metadata":
+                reserved = {"library_chat_id", "library_chat_model_id", "workspace", "group_share_id",
+                            "bib", "links", "reading_status", "guide", "supplements", "supplement_of", "supplement_copy",
+                            "versions", "orphaned_corrections"}
+                if reserved.intersection(value):
+                    raise HTTPException(422, "Conversation links are managed by the Library")
+                value = {**value, **{key: item for key, item in (paper.metadata_json or {}).items() if key in reserved}}
+            setattr(paper, "metadata_json" if name == "metadata" else name, value)
+        service.refresh_search(paper)
+        paper.updated_at = int(time.time())
+        db.commit()
+        return service.paper_dict(paper, document)
+
+
+@router.delete("/papers/{paper_id}")
+def delete_paper(paper_id: str, user=Depends(get_verified_user)):
+    with get_db() as db:
+        service.delete_paper(db, str(user.id), paper_id)
+        db.commit()
+    return {"deleted": True}
+
+
+class SupplementUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    name: str | None = Field(None, min_length=1, max_length=255)
+    note: str | None = Field(None, max_length=2000)
+    processing: Literal["translate", "archive"] | None = None
+
+
+def process_supplement(request, user, item: dict, origin: dict, *, folder_id=None) -> tuple[dict, list[dict]]:
+    """(guide status, jobs to schedule). A PDF to translate gets the user's linked paper, kept off the
+    bookshelves: parsed and indexed for search (free), then translated by the AI guide (billed to this
+    user). Archived files get nothing."""
+    if item["kind"] != "pdf" or supplements.processing_of(item) != "translate":
+        return {}, []
+    with get_db() as db:
+        paper, document, job, _ = supplements.open_as_paper(db, str(user.id), item, origin, folder_id=folder_id)
+        guide = _auto_guide(request, user, db, paper, document)
+        db.commit()
+        job = service.record_dict(job) if job else None
+    return guide, [queued for queued in [job, *service.start_auto_guides(str(user.id), document.id)] if queued]
+
+
+@router.get("/papers/{paper_id}/supplements")
+def list_supplements(paper_id: str, background_tasks: BackgroundTasks, user=Depends(get_verified_user)):
+    with get_db() as db:
+        paper = service.require_paper(db, str(user.id), paper_id)
+        items = supplements.items_of(paper)
+        if supplements.unmeasured(items):
+            background_tasks.add_task(supplements.measure, LibraryPaper, paper.id)
+        return {"items": supplements.public_items(db, str(user.id), items),
+                "can_edit": not (paper.metadata_json or {}).get("group_share_id")}
+
+
+def _paper_supplement(request, user, paper_id, item, *, process=True):
+    guide, jobs = {}, []
+    if process:
+        with get_db() as db:
+            paper = service.require_paper(db, str(user.id), paper_id)
+            origin, folder_id = {"paper_id": paper_id, "supplement_id": item["id"], "title": paper.title}, paper.folder_id
+        guide, jobs = process_supplement(request, user, item, origin, folder_id=folder_id)
+    with get_db() as db:
+        return {**supplements.public_items(db, str(user.id), [item])[0], **guide}, jobs
+
+
+@router.post("/papers/{paper_id}/supplements")
+async def upload_supplement(request: Request, paper_id: str, background_tasks: BackgroundTasks,
+                            name: str = Query(min_length=1, max_length=255),
+                            processing: Literal["translate", "archive"] | None = None, user=Depends(get_verified_user)):
+    """The raw request body is the file; it streams to disk and is stored once by content."""
+    def admit():
+        with get_db() as db:
+            service.require_paper(db, str(user.id), paper_id)
+
+    def commit():
+        with get_db() as db:
+            item = supplements.add_to_paper(db, str(user.id), paper_id, staged, processing)
+            db.commit()
+            return item
+
+    await asyncio.to_thread(admit)
+    staged = await supplements.stage(request, name)
+    item = await asyncio.to_thread(supplements.retain, staged, commit)
+    result, jobs = await asyncio.to_thread(_paper_supplement, request, user, paper_id, item)
+    for job in jobs:
+        _schedule(background_tasks, request, user, job)
+    if supplements.unmeasured([item]):
+        background_tasks.add_task(supplements.measure, LibraryPaper, paper_id)
+    return result
+
+
+@router.patch("/papers/{paper_id}/supplements/{supplement_id}")
+async def update_supplement(request: Request, paper_id: str, supplement_id: str, form: SupplementUpdate,
+                            background_tasks: BackgroundTasks, user=Depends(get_verified_user)):
+    """Switching to "translate" starts the processing; switching back keeps finished results."""
+    def update():
+        with get_db() as db:
+            item = supplements.update_on_paper(db, str(user.id), paper_id, supplement_id, form.model_dump(exclude_none=True))
+            db.commit()
+            return item
+
+    item = await asyncio.to_thread(update)
+    result, jobs = await asyncio.to_thread(_paper_supplement, request, user, paper_id, item,
+                                           process=form.processing == "translate")
+    for job in jobs:
+        _schedule(background_tasks, request, user, job)
+    return result
+
+
+@router.delete("/papers/{paper_id}/supplements/{supplement_id}")
+def delete_supplement(paper_id: str, supplement_id: str, user=Depends(get_verified_user)):
+    with get_db() as db:
+        sha256 = supplements.remove_from_paper(db, str(user.id), paper_id, supplement_id)
+        db.commit()
+        supplements.release(db, [sha256])
+    return {"deleted": True}
+
+
+@router.api_route("/papers/{paper_id}/supplements/{supplement_id}/content", methods=["GET", "HEAD"])
+def supplement_content(paper_id: str, supplement_id: str, download: bool = False, user=Depends(get_verified_user)):
+    """Streams with Range support; media elements authenticate with the session cookie."""
+    with get_db() as db:
+        paper = service.require_paper(db, str(user.id), paper_id)
+        return supplements.response(supplements.find(supplements.items_of(paper), supplement_id), download=download)
+
+
+@router.post("/papers/{paper_id}/supplements/{supplement_id}/paper")
+async def open_supplement(request: Request, paper_id: str, supplement_id: str, background_tasks: BackgroundTasks,
+                          user=Depends(get_verified_user)):
+    """The reader for a PDF supplementary material: its processed paper, kept beside the paper (created
+    on first opening, parsed only; translation stays opt-in)."""
+    def create():
+        with get_db() as db:
+            paper = service.require_paper(db, str(user.id), paper_id)
+            item = supplements.find(supplements.items_of(paper), supplement_id)
+            opened, document, job, created = supplements.open_as_paper(
+                db, str(user.id), item, {"paper_id": paper_id, "supplement_id": supplement_id, "title": paper.title},
+                folder_id=paper.folder_id)
+            db.commit()
+            return {**service.paper_dict(opened, document), "job": service.record_dict(job) if job else None}
+
+    # The supplement's paper sits beside its paper, not on a bookshelf, so it is not mirrored to the workspace.
+    result = await asyncio.to_thread(create)
+    if result["job"]:
+        _schedule(background_tasks, request, user, result["job"])
+    return result
+
+
+@router.post("/papers/{paper_id}/conversation")
+def paper_conversation(request: Request, paper_id: str, form: ConversationCreate,
+                       user=Depends(get_verified_user)):
+    from open_webui.models.agents import AgentRun, AgentSession
+    from open_webui.models.chats import Chat
+    from open_webui.models.storage import _begin_sqlite_write
+    from open_webui.routers.dsh_web import _authorized_model_catalog, _initial_authorized_model_id, _is_dsh_draft_id
+
+    # The ordinary chat catalog and defaults, not the user's translation/index model.
+    authorized = _authorized_model_catalog(request, user, include_images=False)
+    if form.model_id and form.model_id not in authorized:
+        raise HTTPException(404, "Conversation model not found")
+    def paid_by(db, paper) -> dict:
+        """A conversation about a group's shared paper is paid by the group's PI; the reader says so."""
+        from open_webui.models.users import User
+        from open_webui.utils.library.funding import share_payer
+        payer = share_payer(db, (paper.metadata_json or {}).get("group_share_id"), str(user.id))
+        return {"paid_by_name": db.query(User.name).filter_by(id=payer).scalar() or ""} if payer else {}
+
+    def existing_conversation(db, paper):
+        metadata = paper.metadata_json or {}
+        linked_id = metadata.get("library_chat_id")
+        linked = db.query(Chat.id, Chat.folder_id).filter_by(id=linked_id, user_id=str(user.id)).first() if linked_id else None
+        # Replace only the empty association from early preview builds.
+        if linked and not _is_dsh_draft_id(linked_id):
+            admitted = db.query(AgentRun.id).filter_by(user_id=str(user.id), chat_id=linked_id).first()
+            if admitted is None:
+                return None
+        if not linked and not _is_dsh_draft_id(linked_id):
+            return None
+        session_model = db.query(AgentSession.model_id).filter_by(
+            user_id=str(user.id), chat_id=linked_id,
+        ).first()
+        candidate = (session_model[0] if session_model else None) or metadata.get("library_chat_model_id")
+        model_id = _initial_authorized_model_id(request, authorized, candidate or "")
+        if not model_id:
+            model_id = _initial_authorized_model_id(request, authorized, form.model_id or "")
+        return {"chat_id": linked_id, "model_id": model_id or None, **paid_by(db, paper),
+                "folder_id": linked.folder_id if linked else paper.folder_id or workspace.library_folder_id(str(user.id))}
+
+    # Reopening is a read: it must not queue behind a Library parse/job writer.
+    with get_db() as db:
+        paper = service.require_paper(db, str(user.id), paper_id)
+        existing = existing_conversation(db, paper)
+        if existing is not None:
+            return existing
+    with get_db() as db:
+        _begin_sqlite_write(db)
+        paper = service.require_paper(db, str(user.id), paper_id, lock=True)
+        # A concurrent first open may have committed while this writer waited.
+        existing = existing_conversation(db, paper)
+        if existing is not None:
+            return existing
+        preferred = form.model_id or ""
+        model_id = (_initial_authorized_model_id(request, authorized, preferred)
+                    or (_initial_authorized_model_id(request, authorized) if not form.model_id else ""))
+        if not model_id:
+            raise HTTPException(409, "No conversation model is available")
+        folder = workspace.ensure_library_folder(db, str(user.id))
+        chat_id = f"draft-{uuid.uuid4().hex}"
+        paper.metadata_json = {**(paper.metadata_json or {}), "library_chat_id": chat_id, "library_chat_model_id": model_id}
+        paper.updated_at = int(time.time())
+        db.commit()
+        return {"chat_id": chat_id, "model_id": model_id, "folder_id": paper.folder_id or folder.id, **paid_by(db, paper)}
+
+
+def _pdf_response(document, disposition="inline"):
+    try:
+        source = open(storage.get_document_path(document), "rb")
+    except FileNotFoundError as error:
+        raise HTTPException(404, "Document file not found") from error
+    try:
+        return OpenedFileResponse(source, media_type="application/pdf", filename=document.filename,
+            content_disposition_type=disposition,
+            headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"})
+    except BaseException:
+        source.close()
+        raise
+
+
+@router.api_route("/papers/{paper_id}/content", methods=["GET", "HEAD"])
+def paper_content(paper_id: str, user=Depends(get_verified_user)):
+    with get_db() as db:
+        paper = service.require_paper(db, str(user.id), paper_id)
+        return _pdf_response(service.require_document(db, paper))
+
+
+@router.get("/papers/{paper_id}/blocks")
+def list_blocks(paper_id: str, page_index: int | None = Query(None, ge=0),
+                 offset: int = Query(0, ge=0), limit: int = Query(200, ge=1, le=500),
+                 user=Depends(get_verified_user)):
+    with get_db() as db:
+        paper = service.require_paper(db, str(user.id), paper_id)
+        document = service.require_document(db, paper)
+        rows = db.query(LibraryBlock).filter_by(user_id=str(user.id), document_id=document.id,
+                                               parse_version=document.parse_version)
+        if page_index is not None:
+            rows = rows.filter_by(page_index=page_index)
+        total = rows.count()
+        items = rows.order_by(LibraryBlock.page_index, LibraryBlock.block_index).offset(offset).limit(limit).all()
+        return {"items": [service.block_dict(row, paper_id=paper_id) for row in items], "total": total,
+                "offset": offset, "limit": limit, "parse_version": document.parse_version}
+
+
+@router.get("/papers/{paper_id}/notes")
+def list_notes(paper_id: str, user=Depends(get_verified_user)):
+    with get_db() as db:
+        service.require_paper(db, str(user.id), paper_id)
+        rows = db.query(LibraryNote).filter_by(user_id=str(user.id), paper_id=paper_id).order_by(LibraryNote.updated_at.desc())
+        return {"items": [service.record_dict(row) for row in rows]}
+
+
+@router.post("/papers/{paper_id}/notes")
+def create_note(paper_id: str, form: NoteCreate, user=Depends(get_verified_user)):
+    with get_db() as db:
+        service.require_paper(db, str(user.id), paper_id)
+        now = int(time.time())
+        row = LibraryNote(id=str(uuid.uuid4()), paper_id=paper_id, user_id=str(user.id),
+                          **form.model_dump(), revision=1, created_at=now, updated_at=now)
+        db.add(row)
+        db.commit()
+        return service.record_dict(row)
+
+
+def _owned_child(db, model, user_id, child_id):
+    row = db.query(model).filter_by(id=child_id, user_id=user_id).first()
+    if row is None:
+        raise HTTPException(404, "Record not found")
+    service.require_paper(db, user_id, row.paper_id)
+    return row
+
+
+def _update_child(model, record_id, form, user):
+    with get_db() as db:
+        row = _owned_child(db, model, str(user.id), record_id)
+        fields = form.model_dump(exclude_unset=True, exclude_none=True)
+        expected = fields.pop("revision")
+        fields.update(revision=expected + 1, updated_at=int(time.time()))
+        count = db.query(model).filter_by(id=record_id, user_id=str(user.id), revision=expected).update(
+            fields, synchronize_session=False)
+        if count != 1:
+            raise HTTPException(409, "This record changed in another tab. Reload before saving")
+        db.commit()
+        db.refresh(row)
+        return service.record_dict(row)
+
+
+@router.patch("/notes/{note_id}")
+def update_note(note_id: str, form: NoteUpdate, user=Depends(get_verified_user)):
+    return _update_child(LibraryNote, note_id, form, user)
+
+
+@router.delete("/notes/{note_id}")
+def delete_note(note_id: str, user=Depends(get_verified_user)):
+    with get_db() as db:
+        db.delete(_owned_child(db, LibraryNote, str(user.id), note_id))
+        db.commit()
+    return {"deleted": True}
+
+
+@router.get("/papers/{paper_id}/annotations")
+def list_annotations(paper_id: str, user=Depends(get_verified_user)):
+    with get_db() as db:
+        service.require_paper(db, str(user.id), paper_id)
+        rows = db.query(LibraryAnnotation).filter_by(user_id=str(user.id), paper_id=paper_id).order_by(
+            LibraryAnnotation.page_index, LibraryAnnotation.created_at)
+        return {"items": [service.record_dict(row) for row in rows]}
+
+
+@router.post("/papers/{paper_id}/annotations")
+def create_annotation(paper_id: str, form: AnnotationCreate, user=Depends(get_verified_user)):
+    with get_db() as db:
+        paper = service.require_paper(db, str(user.id), paper_id)
+        document = service.require_document(db, paper)
+        if document.page_count is not None and form.page_index >= document.page_count:
+            raise HTTPException(422, "Invalid annotation page")
+        if document.page_count is not None and any(
+                rect["page"] > document.page_count for rect in form.anchor.get("rects", [])):
+            raise HTTPException(422, "Invalid annotation page")
+        now = int(time.time())
+        data = form.model_dump()
+        data["anchor"] = {**data["anchor"], "source_revision": document.sha256}
+        row = LibraryAnnotation(id=str(uuid.uuid4()), paper_id=paper_id, document_id=document.id,
+            user_id=str(user.id), **data, revision=1, created_at=now, updated_at=now)
+        db.add(row)
+        db.commit()
+        return service.record_dict(row)
+
+
+@router.patch("/annotations/{annotation_id}")
+def update_annotation(annotation_id: str, form: AnnotationUpdate, user=Depends(get_verified_user)):
+    return _update_child(LibraryAnnotation, annotation_id, form, user)
+
+
+@router.delete("/annotations/{annotation_id}")
+def delete_annotation(annotation_id: str, user=Depends(get_verified_user)):
+    with get_db() as db:
+        db.delete(_owned_child(db, LibraryAnnotation, str(user.id), annotation_id))
+        db.commit()
+    return {"deleted": True}
+
+
+@router.get("/papers/{paper_id}/artifacts")
+def list_artifacts(paper_id: str, kind: str | None = Query(None, max_length=40),
+                    page_index: int | None = Query(None, ge=0), offset: int = Query(0, ge=0),
+                    current_translation: bool = False, reading: bool = False,
+                    limit: int = Query(100, ge=1, le=500), user=Depends(get_verified_user)):
+    with get_db() as db:
+        paper = service.require_paper(db, str(user.id), paper_id)
+        document = service.require_document(db, paper)
+        rows = db.query(LibraryArtifact).filter_by(user_id=str(user.id), paper_id=paper_id,
+            source_version=f"{document.sha256}:{document.parse_version}")
+        if kind:
+            rows = rows.filter_by(kind=kind)
+        rows = rows.filter(LibraryArtifact.data["translation_stale"].as_boolean().is_not(True))
+        if page_index is not None:
+            rows = rows.filter(LibraryArtifact.data["page_index"].as_integer() == page_index)
+        if current_translation:
+            from open_webui.utils.library.groups import effective_translation
+            from open_webui.utils.library.model_gateway import cache_key, TRANSLATION_VERSION
+            settings = {**service.settings_dict(db, str(user.id)), **effective_translation(db, str(user.id), paper_id)}
+            rows = rows.filter(
+                LibraryArtifact.kind == ("pdf_export" if kind == "pdf_export" else "translation"),
+                LibraryArtifact.model_id == settings["translation_model_id"],
+                LibraryArtifact.data["target_language"].as_string() == settings["target_language"],
+                LibraryArtifact.data["glossary_hash"].as_string() == cache_key(settings["glossary"]),
+                LibraryArtifact.data["translation_version" if kind == "pdf_export" else "version"].as_string() == TRANSLATION_VERSION,
+            )
+        order = [LibraryArtifact.created_at.desc(), LibraryArtifact.id]
+        if reading and kind == "translation" and not current_translation:
+            # Readers see every saved translation in their language, including copies
+            # shared by a group; the current model and terms are listed first per block.
+            from sqlalchemy import case
+            from open_webui.utils.library.groups import effective_translation
+            from open_webui.utils.library.model_gateway import cache_key
+            settings = service.settings_dict(db, str(user.id))
+            rows = rows.filter(LibraryArtifact.data["target_language"].as_string() == settings["target_language"])
+            current = (LibraryArtifact.model_id == settings["translation_model_id"]) & (
+                LibraryArtifact.data["glossary_hash"].as_string() == cache_key(effective_translation(db, str(user.id), paper_id)["glossary"]))
+            order = [case((LibraryArtifact.data["manually_edited"].as_boolean().is_(True), 0), (current, 1), else_=2),
+                     *order]
+        total = rows.count()
+        rows = rows.order_by(*order).offset(offset).limit(limit)
+        return {"items": [service.record_dict(row) for row in rows], "total": total,
+                "offset": offset, "limit": limit}
+
+
+@router.patch("/papers/{paper_id}/artifacts/{artifact_id}")
+def update_translation(paper_id: str, artifact_id: str, form: TranslationUpdate,
+                       user=Depends(get_verified_user)):
+    with get_db() as db:
+        paper = service.require_paper(db, str(user.id), paper_id, lock=True)
+        document = service.require_document(db, paper)
+        rows = db.query(LibraryArtifact).filter_by(
+            id=artifact_id, paper_id=paper_id, user_id=str(user.id), kind="translation",
+            document_id=document.id, source_version=f"{document.sha256}:{document.parse_version}",
+        )
+        artifact = rows.first()
+        if artifact is None:
+            raise HTTPException(404, "Translation not found")
+        data = {**artifact.data, "translation": form.translation, "revision": form.revision + 1,
+                "manually_edited": True, "updated_at": int(time.time())}
+        # Compare in the UPDATE itself so simultaneous editors cannot lose changes.
+        changed = rows.filter(func.coalesce(LibraryArtifact.data["revision"].as_integer(), 1)
+                              == form.revision).update({LibraryArtifact.data: data}, synchronize_session=False)
+        if not changed:
+            raise HTTPException(409, "Translation changed; reload the latest translation before saving")
+        exports = db.query(LibraryArtifact).filter_by(
+            user_id=str(user.id), paper_id=paper_id, kind="pdf_export",
+        ).all()
+        for export in exports:
+            if artifact_id in (export.data or {}).get("translation_artifact_ids", []):
+                export.data = {**export.data, "translation_stale": True}
+        # Corrections made while reading a group share apply to the group's translation.
+        from open_webui.utils.library.groups import publish_translation_correction
+        publish_translation_correction(db, str(user.id), paper, document, data)
+        db.commit()
+        db.refresh(artifact)
+        return service.record_dict(artifact)
+
+
+@router.api_route("/papers/{paper_id}/artifacts/{artifact_id}/pdf", methods=["GET", "HEAD"])
+def artifact_pdf(paper_id: str, artifact_id: str, mode: Literal["mono", "dual"] = "dual",
+                   user=Depends(get_verified_user)):
+    with get_db() as db:
+        paper = service.require_paper(db, str(user.id), paper_id)
+        document = service.require_document(db, paper)
+        artifact = db.query(LibraryArtifact).filter_by(
+            id=artifact_id, paper_id=paper_id, user_id=str(user.id), kind="pdf_export",
+            document_id=document.id, source_version=f"{document.sha256}:{document.parse_version}",
+        ).first()
+        if artifact is None or (artifact.data or {}).get("translation_stale"):
+            raise HTTPException(404, "PDF export not found")
+        key = (artifact.data or {}).get(f"{mode}_key")
+        if not isinstance(key, str):
+            raise HTTPException(404, "PDF export not found")
+        try:
+            source = open(storage.artifact_path(key), "rb")
+        except (ValueError, FileNotFoundError) as error:
+            raise HTTPException(404, "PDF export not found") from error
+        try:
+            return OpenedFileResponse(source, media_type="application/pdf",
+                filename=f"{Path(document.filename).stem}-{mode}.pdf", content_disposition_type="inline",
+                headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"})
+        except BaseException:
+            source.close()
+            raise
+
+
+@router.post("/papers/{paper_id}/jobs")
+async def create_job(request: Request, paper_id: str, form: JobCreate, background_tasks: BackgroundTasks,
+                      user=Depends(get_verified_user)):
+    def enqueue():
+        from open_webui.utils.library.model_gateway import (
+            DEFAULT_MODEL_TASKS, default_library_model, library_model_catalog, library_reasoning_effort,
+        )
+
+        with get_db() as db:
+            values = form.model_dump()
+            if form.kind in DEFAULT_MODEL_TASKS:
+                effort = form.options.get("reasoning_effort")
+                previous = db.query(LibraryJob).filter_by(user_id=str(user.id),
+                    idempotency_key=form.idempotency_key).first() if form.idempotency_key else None
+                if previous is not None:
+                    values["model_id"] = form.model_id or previous.model_id
+                else:
+                    settings = service.settings_dict(db, str(user.id))
+                    catalog = library_model_catalog(request, user)
+                    model_id = (form.model_id or settings.get(DEFAULT_MODEL_TASKS[form.kind])
+                                or default_library_model(catalog, form.kind))
+                    values["model_id"] = model_id
+                    # Persist the resolved effort before the background worker can claim the task.
+                    resolved = library_reasoning_effort(catalog.get(model_id, {}), model_id, effort, user=user)
+                    if effort is not None and resolved is None:
+                        raise HTTPException(422, "Unsupported reasoning effort for this model")
+                    values["reasoning_effort"] = resolved
+            if form.kind in {"translate", "guide"}:
+                # Terms and guidance come from server-side settings, never the client payload.
+                from open_webui.utils.library.groups import effective_translation
+                options = dict(values["options"])
+                effective = effective_translation(db, str(user.id), paper_id,
+                                                  tables_off=options.pop("glossary_tables_off", None),
+                                                  personal_glossary=options.pop("personal_glossary", None))
+                values["options"] = {**options, "glossary": effective["glossary"],
+                                     "instructions": effective["instructions"]}
+            job = service.enqueue_job(db, str(user.id), paper_id, **values)
+            db.commit()
+            return service.record_dict(job)
+    result = await asyncio.to_thread(enqueue)
+    _schedule(background_tasks, request, user, result)
+    return result
+
+
+@router.get("/papers/{paper_id}/jobs")
+def list_jobs(paper_id: str, user=Depends(get_verified_user)):
+    with get_db() as db:
+        service.require_paper(db, str(user.id), paper_id)
+        service.recover_interrupted_jobs(db, str(user.id), paper_id=paper_id)
+        db.commit()
+        rows = db.query(LibraryJob).filter_by(user_id=str(user.id), paper_id=paper_id).order_by(
+            LibraryJob.created_at.desc(), LibraryJob.id).limit(50)
+        return {"items": [service.record_dict(row) for row in rows]}
+
+
+@router.get("/jobs")
+def list_library_jobs(active: bool = False, limit: int = Query(50, ge=1, le=200), user=Depends(get_verified_user)):
+    """Library-wide task overview; research reports keep their own list."""
+    with get_db() as db:
+        service.recover_interrupted_jobs(db, str(user.id))
+        db.commit()
+        rows = db.query(LibraryJob, LibraryPaper.title).join(LibraryPaper, LibraryPaper.id == LibraryJob.paper_id).filter(
+            LibraryJob.user_id == str(user.id), LibraryPaper.deleted_at.is_(None), LibraryJob.kind != "research")
+        if active:
+            rows = rows.filter(LibraryJob.status.in_(("queued", "running")))
+        rows = rows.order_by(LibraryJob.updated_at.desc(), LibraryJob.id).limit(limit).all()
+        return {"items": [{**{key: value for key, value in service.record_dict(job).items()
+                              if key not in {"options", "lease_token", "idempotency_key"}},
+                           "paper_title": title, "page_count": len((job.options or {}).get("page_indices") or []) or None}
+                          for job, title in rows]}
+
+
+@router.get("/jobs/{job_id}")
+def get_job(job_id: str, user=Depends(get_verified_user)):
+    with get_db() as db:
+        service.recover_interrupted_jobs(db, str(user.id))
+        db.commit()
+        return service.record_dict(service.require_job(db, str(user.id), job_id))
+
+
+@router.post("/jobs/{job_id}/cancel")
+def cancel_job(job_id: str, user=Depends(get_verified_user)):
+    with get_db() as db:
+        job = service.cancel_job(db, str(user.id), job_id)
+        db.commit()
+        return service.record_dict(job)
+
+
+def _settings_response(db, user_id, paper_id=None, *, catalog=None):
+    from open_webui.utils.library.groups import effective_translation
+    from open_webui.utils.library.model_gateway import TRANSLATION_PROMPT, default_library_model
+
+    return {**service.settings_dict(db, user_id), "default_translation_prompt": TRANSLATION_PROMPT,
+            "default_guide_model_id": default_library_model(catalog or {}, "guide"),
+            "group_translation": effective_translation(db, user_id, paper_id)["groups"]}
+
+
+@router.get("/settings")
+def get_settings(request: Request, paper_id: str | None = None, user=Depends(get_verified_user)):
+    from open_webui.utils.library.model_gateway import library_model_catalog
+
+    catalog = library_model_catalog(request, user)
+    with get_db() as db:
+        return _settings_response(db, str(user.id), paper_id, catalog=catalog)
+
+
+@router.put("/settings")
+async def put_settings(request: Request, form: SettingsUpdate, paper_id: str | None = None, user=Depends(get_verified_user)):
+    from open_webui.utils.library.model_gateway import library_model_catalog
+
+    catalog = await asyncio.to_thread(library_model_catalog, request, user)
+    with get_db() as db:
+        if paper_id:
+            service.require_paper(db, str(user.id), paper_id)
+        was_visible = service.folder_visible(str(user.id), db)
+        record = db.get(LibrarySetting, str(user.id))
+        if record is None:
+            record = LibrarySetting(user_id=str(user.id))
+            db.add(record)
+        changes = form.model_dump(exclude_unset=True)
+        for name in ("enabled", "folder_visible", "translation_instructions", "glossary_tables_off", "personal_glossary"):
+            if name in changes and changes[name] is None:
+                changes.pop(name)
+        record.data = {**(record.data or {}), **changes}
+        record.updated_at = int(time.time())
+        if form.enabled is True:
+            workspace.ensure_library_folder(db, str(user.id))
+        db.commit()
+        result = _settings_response(db, str(user.id), paper_id, catalog=catalog)
+    if form.enabled is True:
+        await workspace.prepare_folder(request, user, result["folder_id"])
+    if result["folder_visible"] != was_visible:
+        # Until set on its own, the folder follows the Library switch.
+        await _apply_folder_quota(request, user, counted=result["folder_visible"])
+    return result
+
+
+async def _apply_folder_quota(request: Request, user, *, counted: bool, current: list | None = None) -> bool:
+    """Leave the hidden Library folder out of the workspace quota (or count it again). False when the
+    workspace is offline; the next storage reading retries."""
+    from open_webui.routers.agent_files import _folder_workspace_scope, _proxy_json, _request_with
+
+    try:
+        scope = await asyncio.to_thread(_folder_workspace_scope, user, workspace.library_folder_id(str(user.id)))
+        roots = [root for root in (current or []) if root != scope.root] + ([] if counted else [scope.root])
+        query = _request_with(request, method="PUT", body=json.dumps({"roots": roots}).encode())
+        await _proxy_json(query, user, "workspace/quota-exempt")
+        return True
+    except HTTPException as error:
+        log.warning("Library folder quota not updated yet: %s", error.detail)
+        return False
+
+
+@router.post("/search")
+def search_papers(form: SearchForm, user=Depends(get_verified_user)):
+    with get_db() as db:
+        return service.search(db, str(user.id), **form.model_dump())
+
+
+@router.get("/papers/{paper_id}/evidence/{block_id}")
+def get_evidence(paper_id: str, block_id: str, user=Depends(get_verified_user)):
+    from open_webui.utils.library.graph_analysis import citation
+
+    with get_db() as db:
+        paper = service.require_paper(db, str(user.id), paper_id)
+        document = service.require_document(db, paper)
+        block = db.query(LibraryBlock).filter_by(id=block_id, user_id=str(user.id),
+            document_id=document.id, parse_version=document.parse_version).first()
+        if block is None:
+            raise HTTPException(404, "Source passage not found")
+        return citation({**service.block_dict(block, paper_id=paper_id), "title": paper.title})
+
+
+@router.get("/papers/{paper_id}/graph")
+def get_paper_graph(paper_id: str, user=Depends(get_verified_user)):
+    from open_webui.utils.library.graph_analysis import graph_evidence
+
+    with get_db() as db:
+        service.require_paper(db, str(user.id), paper_id)
+        return graph_evidence(db, str(user.id), [paper_id])
+
+
+class GraphScope(PaperFilters):
+    paper_ids: list[str] = Field(default_factory=list, max_length=100)
+    query: str | None = Field(None, max_length=1000)
+    tags: list[str] = Field(default_factory=list, max_length=MAX_FILTER_TAGS)
+    group_id: str | None = Field(None, max_length=200)
+    author: str | None = Field(None, max_length=300)
+    sharer: Annotated[str, Field(max_length=200)] | Annotated[list[Annotated[str, Field(max_length=200)]], Field(max_length=200)] | None = None
+    days: int | None = Field(None, ge=1, le=366)
+    collection: Literal["shared", "output", "all"] = "shared"
+    role: Literal["led", "participated"] | None = None
+
+
+@router.post("/graph")
+def analyze_graph(form: GraphScope, user=Depends(get_verified_user)):
+    from open_webui.utils.library.graph_analysis import analyze
+    with get_db() as db:
+        result = analyze(db, str(user.id), **form.model_dump())
+        if form.group_id:
+            # Shares whose sharer finished processing are filled while reading.
+            db.commit()
+        return result
+
+
+from open_webui.routers.library_groups import router as _groups_router  # noqa: E402
+
+router.include_router(_groups_router)
+
+from open_webui.routers.library_metadata import router as _metadata_router  # noqa: E402
+
+router.include_router(_metadata_router)

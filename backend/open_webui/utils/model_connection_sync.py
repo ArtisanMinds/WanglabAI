@@ -123,8 +123,9 @@ def _removed_from_connections(previous, previous_configs, configs, *, previous_u
     directory, so emptying a list is not a removal; deleting the connection is.
     """
     index = previous[0]
-    if index < len(previous_urls):
-        previous_url = previous_urls[index]
+    position = int(index) if str(index).isdigit() else len(previous_urls)
+    if position < len(previous_urls):
+        previous_url = previous_urls[position]
         previous_config = _config_for(previous_configs, index, previous_url)
         identity = _connection_identity(previous_url, previous_config)
         remaining = [

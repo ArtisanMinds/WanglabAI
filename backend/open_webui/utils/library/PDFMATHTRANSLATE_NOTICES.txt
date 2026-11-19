@@ -1,0 +1,14 @@
+PDFMathTranslate (https://github.com/Byaidu/PDFMathTranslate)
+Source revision: adb34842a3fd
+License: GNU Affero General Public License version 3; full text in PDFMATHTRANSLATE_LICENSE.txt.
+
+Adaptations in this directory:
+- paragraphs.py: paragraph gap/indentation and soft-hyphen reconstruction rules from pdf2zh/ocr.py, applied to native PDF spans; CJK joining, font/style boundaries, original coordinates and local table exclusion added.
+- parse.py: mathematical font classification from pdf2zh/converter.py.
+- text_spacing.py: CJK/Latin spacing from pdf2zh/text_spacing.py.
+- structure_runtime.py: ONNX letterboxing, BGR normalization and bounding-box rescaling from pdf2zh/doclayout.py. The isolated CUDA runtime uses the published DocLayout-YOLO model directly, without importing pdf2zh or replacing PyMuPDF.
+
+Layout weights: wybxc/DocLayout-YOLO-DocStructBench-onnx, revision ee7c3d744e5c47c58e267044ac825f95abe69653, derived from juliozhao/DocLayout-YOLO-DocStructBench. Both published model cards declare Apache-2.0. Model cards and checksummed weights are installed outside the application image on the explicitly selected local data volume.
+
+The original files are retained under subproject/library/PDFMathTranslate/.
+The product uses the adapted components with its existing reader, model gateway and saved translations. It does not bundle or run the full pdf2zh converter.

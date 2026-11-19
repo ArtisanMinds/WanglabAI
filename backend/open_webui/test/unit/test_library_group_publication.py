@@ -1,0 +1,234 @@
+"""Normal application calls against isolated, synthetic research-group publications."""
+
+import pytest
+
+from open_webui.models import library as models
+from open_webui.test.unit.test_library_groups import act, client, lab, parsed_paper, setup  # noqa: F401
+
+
+@pytest.fixture(autouse=True)
+def isolate_metadata_db(lab, monkeypatch):
+    from open_webui.routers import library_metadata
+
+    monkeypatch.setattr(library_metadata, "get_db", lab.db)
+
+
+@pytest.mark.asyncio
+async def test_personal_bibliography_edits_do_not_change_group_list_discussion_or_reader(lab):
+    async with client(lab) as http:
+        act(lab, "alice")
+        paper = await parsed_paper(lab, http)
+        saved = await http.put(f"/library/papers/{paper['id']}/bibliography", json={
+            "bib": {"title": "Published title", "summary": "Published summary", "year": 2026}})
+        assert saved.status_code == 200
+        with lab.db() as db:
+            row = db.get(models.LibraryPaper, paper["id"])
+            row.metadata_json = {**row.metadata_json, "guide": {
+                "sections": [{"title": "Overview", "content": "Published guide", "instructions": "Private context"}],
+                "paper_key": "private-cache", "instructions": "Private context", "cost": 10,
+                "pipeline": {"paper": {"status": "ready", "job_id": "private-job", "tokens": 20}},
+            }}
+            db.commit()
+        share = (await http.post("/library/groups/lab/shares", json={"paper_id": paper["id"]})).json()
+        changed = await http.put(f"/library/papers/{paper['id']}/bibliography", json={
+            "bib": {"title": "Private corrected title", "summary": "Private corrected summary", "year": 2030}})
+        assert changed.status_code == 200
+        with lab.db() as db:
+            row = db.get(models.LibraryPaper, paper["id"])
+            row.metadata_json = {**row.metadata_json, "guide": {"sections": [
+                {"title": "Private run", "content": "Private later guide"}]}}
+            db.commit()
+        for user_id in ("alice", "bob", "root"):
+            act(lab, user_id)
+            listed = (await http.get("/library/groups/lab/shares")).json()["items"][0]
+            assert listed["bib"]["summary"] == "Published summary"
+            assert listed["bib"]["year"] == 2026
+            assert listed["title"] == "Published title"
+        act(lab, "bob")
+        entry = (await http.post(f"/library/groups/shares/{share['id']}/library")).json()
+        assert entry["metadata"]["bib"]["summary"] == "Published summary"
+        assert entry["metadata"]["guide"]["sections"] == [{"title": "Overview", "content": "Published guide"}]
+        assert entry["metadata"]["guide"]["pipeline"] == {"paper": {"status": "ready"}}
+        assert "private-" not in str(entry["metadata"]["guide"])
+        discussion = (await http.get(f"/library/papers/{entry['id']}/discussion")).json()["items"][0]
+        assert discussion["bib"]["summary"] == "Published summary"
+        assert "Private corrected" not in str(discussion)
+
+
+@pytest.mark.asyncio
+async def test_duplicate_publications_keep_separate_reading_entries_on_one_stored_document(lab):
+    async with client(lab) as http:
+        act(lab, "alice")
+        paper = await parsed_paper(lab, http)
+        await http.put(f"/library/papers/{paper['id']}/bibliography", json={"bib": {"summary": "First publication"}})
+        first = (await http.post("/library/groups/lab/shares", json={"paper_id": paper["id"], "tags": ["First"]})).json()
+        await http.put(f"/library/papers/{paper['id']}/bibliography", json={"bib": {"summary": "Second publication"}})
+        second = (await http.post("/library/groups/lab/shares", json={
+            "paper_id": paper["id"], "tags": ["Second"], "duplicate_policy": "add"})).json()
+        act(lab, "bob")
+        opened = []
+        for share in (first, second, first, second):
+            response = await http.post(f"/library/groups/shares/{share['id']}/library")
+            assert response.status_code == 200, response.text
+            opened.append(response.json())
+        assert opened[0]["id"] == opened[2]["id"] != opened[1]["id"] == opened[3]["id"]
+        assert len({item["document_id"] for item in opened}) == 1
+        assert [item["metadata"]["group_share_id"] for item in opened] == [first["id"], second["id"]] * 2
+        assert [item["metadata"]["bib"]["summary"] for item in opened] == ["First publication", "Second publication"] * 2
+        assert (await http.get("/library/papers")).json()["items"] == []
+        listed = (await http.get("/library/groups/lab/shares")).json()["items"]
+        assert {item["library_paper_id"] for item in listed} == {opened[0]["id"], opened[1]["id"]}
+        with lab.db() as db:
+            assert db.query(models.LibraryDocument).filter_by(user_id="bob").count() == 1
+            assert db.query(models.LibraryJob).filter(models.LibraryJob.user_id == "bob",
+                models.LibraryJob.kind.in_(("guide", "translate", "recognize"))).count() == 0
+
+
+@pytest.mark.asyncio
+async def test_removed_members_lose_group_surfaces_and_cannot_publish_a_pending_term(lab):
+    async with client(lab) as http:
+        act(lab, "alice")
+        paper = await parsed_paper(lab, http)
+        share = (await http.post("/library/groups/lab/shares", json={"paper_id": paper["id"]})).json()
+        act(lab, "bob")
+        entry = (await http.post(f"/library/groups/shares/{share['id']}/library")).json()
+        proposal = (await http.post("/library/groups/lab/proposals", json={"term": "attention", "translation": "注意"})).json()
+        act(lab, "root")
+        assert (await http.delete("/library/groups/lab/members/bob")).status_code == 200
+        assert (await http.post(f"/library/groups/lab/proposals/{proposal['id']}", json={"approve": True})).status_code == 409
+        for user_id in ("bob", "carol"):
+            act(lab, user_id)
+            for path in ("/groups/lab", "/groups/lab/shares", "/groups/lab/stats", "/groups/lab/settings",
+                         "/groups/lab/proposals", "/groups/lab/members", f"/groups/shares/{share['id']}/comments"):
+                assert (await http.get("/library" + path)).status_code == 404
+            assert (await http.post(f"/library/groups/shares/{share['id']}/library")).status_code == 404
+            assert (await http.post(f"/library/groups/shares/{share['id']}/comments", json={"content": "Synthetic comment"})).status_code == 404
+            assert (await http.get("/library/notifications")).json()["items"] == []
+        act(lab, "bob")
+        assert (await http.get(f"/library/papers/{entry['id']}")).status_code == 200
+        assert (await http.get(f"/library/papers/{entry['id']}/discussion")).json()["items"] == []
+
+
+@pytest.mark.asyncio
+async def test_revoked_share_does_not_keep_comment_text_in_notifications(lab):
+    async with client(lab) as http:
+        act(lab, "alice")
+        paper = await parsed_paper(lab, http)
+        share = (await http.post("/library/groups/lab/shares", json={"paper_id": paper["id"]})).json()
+        await http.post(f"/library/groups/shares/{share['id']}/comments", json={
+            "content": "Published group discussion", "mentions": ["bob"], "page_index": 1})
+        act(lab, "root")
+        assert (await http.delete(f"/library/groups/shares/{share['id']}")).status_code == 200
+        act(lab, "bob")
+        notice = (await http.get("/library/notifications")).json()["items"][0]
+        assert notice["available"] is False and notice["excerpt"] == "" and notice["page_index"] is None
+        assert (await http.get(f"/library/groups/shares/{share['id']}/comments")).status_code == 404
+        assert (await http.post(f"/library/groups/shares/{share['id']}/library")).status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_pending_source_uses_completed_generated_cache_without_private_metadata_or_paid_rerun(lab):
+    async with client(lab) as http:
+        act(lab, "alice")
+        paper = await parsed_paper(lab, http)
+        with lab.db() as db:
+            source = db.get(models.LibraryDocument, paper["document_id"])
+            source.parse_version, source.status = None, "uploaded"
+            db.commit()
+        share = (await http.post("/library/groups/lab/shares", json={"paper_id": paper["id"]})).json()
+        # Synthetic completion of the already authorized source pipeline.
+        with lab.db() as db:
+            source = db.get(models.LibraryDocument, paper["document_id"])
+            source.parse_version, source.status = "v1", "ready"
+            owner = db.get(models.LibraryPaper, paper["id"])
+            owner.metadata_json = {**owner.metadata_json, "bib": {"summary": "Private later summary"},
+                                   "guide": {"sections": [{"content": "Private later guide"}]}}
+            db.add(models.LibraryArtifact(id="generated-publication", paper_id=owner.id, document_id=source.id,
+                user_id="alice", kind="guide_paper", cache_key="generated", model_id="m",
+                source_version=f"{source.sha256}:v1", data={"bib": {"summary": "Generated source summary"},
+                    "guide": [{"title": "Overview", "content": "Generated source guide"}]}, created_at=1))
+            db.commit()
+        act(lab, "bob")
+        entry = (await http.post(f"/library/groups/shares/{share['id']}/library")).json()
+        assert entry["status"] == "ready"
+        assert entry["metadata"]["bib"]["summary"] == "Generated source summary"
+        assert entry["metadata"]["guide"]["sections"][0]["content"] == "Generated source guide"
+        with lab.db() as db:
+            assert db.get(models.LibraryGroupShare, share["id"]).data["published_complete"] is True
+            assert db.query(models.LibraryJob).filter(models.LibraryJob.user_id == "bob",
+                models.LibraryJob.kind.in_(("guide", "translate", "recognize"))).count() == 0
+
+
+@pytest.mark.asyncio
+async def test_legacy_record_never_falls_back_to_current_private_bibliography(lab):
+    async with client(lab) as http:
+        act(lab, "alice")
+        paper = await parsed_paper(lab, http)
+        share = (await http.post("/library/groups/lab/shares", json={"paper_id": paper["id"]})).json()
+        with lab.db() as db:
+            row = db.get(models.LibraryGroupShare, share["id"])
+            row.data = {"include_translations": True, "bib": {"summary": "Existing published snapshot"}}
+            owner = db.get(models.LibraryPaper, paper["id"])
+            owner.metadata_json = {"bib": {"summary": "Unpublished current summary"},
+                                   "guide": {"sections": [{"content": "Unpublished current guide"}]}}
+            translation = db.get(models.LibraryArtifact, "t0")
+            translation.data = {**translation.data, "translation": "Private revision", "manually_edited": True}
+            db.commit()
+        act(lab, "bob")
+        entry = (await http.post(f"/library/groups/shares/{share['id']}/library")).json()
+        assert entry["metadata"]["bib"]["summary"] == "Existing published snapshot"
+        assert not entry["metadata"].get("guide")
+        with lab.db() as db:
+            assert db.query(models.LibraryArtifact).filter_by(user_id="bob", kind="translation").count() == 0
+
+
+@pytest.mark.asyncio
+async def test_private_source_reparse_keeps_the_published_extraction_without_new_parse_or_guide(lab):
+    async with client(lab) as http:
+        act(lab, "alice")
+        paper = await parsed_paper(lab, http)
+        share = (await http.post("/library/groups/lab/shares", json={"paper_id": paper["id"]})).json()
+        with lab.db() as db:
+            source = db.get(models.LibraryDocument, paper["document_id"])
+            source.parse_version, source.status, source.meta = "private-next-parse", "uploaded", {"private": "new processing"}
+            db.commit()
+        act(lab, "bob")
+        response = await http.post(f"/library/groups/shares/{share['id']}/library")
+        assert response.status_code == 200, response.text
+        entry = response.json()
+        assert entry["status"] == "ready" and entry["parse_version"] == "v1"
+        with lab.db() as db:
+            assert db.get(models.LibraryDocument, entry["document_id"]).meta == {}
+            assert db.query(models.LibraryBlock).filter_by(user_id="bob", parse_version="v1").count() == 2
+            assert db.query(models.LibraryArtifact).filter_by(user_id="bob", kind="translation").one().data["translation"] == "注意与负荷"
+            assert db.query(models.LibraryJob).filter(models.LibraryJob.user_id == "bob",
+                models.LibraryJob.kind.in_(("parse", "guide", "translate", "recognize"))).count() == 0
+
+
+@pytest.mark.asyncio
+async def test_comment_withdrawal_and_pi_moderation_remove_quote_and_page_associations(lab):
+    async with client(lab) as http:
+        act(lab, "alice")
+        paper = await parsed_paper(lab, http)
+        share = (await http.post("/library/groups/lab/shares", json={"paper_id": paper["id"]})).json()
+        comment = (await http.post(f"/library/groups/shares/{share['id']}/comments", json={
+            "content": "Synthetic authored comment", "quote": "Attention and workload", "page_index": 1,
+            "mentions": ["bob"]})).json()
+        act(lab, "bob")
+        assert (await http.delete(f"/library/groups/comments/{comment['id']}")).status_code == 403
+        act(lab, "carol", "admin")
+        assert (await http.delete(f"/library/groups/comments/{comment['id']}")).status_code == 404
+        act(lab, "alice")
+        assert (await http.delete(f"/library/groups/comments/{comment['id']}")).status_code == 200
+        act(lab, "bob")
+        listed = (await http.get(f"/library/groups/shares/{share['id']}/comments")).json()["items"][0]
+        assert listed["deleted"] is True and listed["content"] == ""
+        assert listed["anchor"] is None and listed["page_index"] is None
+        notification = (await http.get("/library/notifications")).json()["items"][0]
+        assert notification["excerpt"] == "" and notification["page_index"] is None
+        second = (await http.post(f"/library/groups/shares/{share['id']}/comments", json={
+            "content": "Synthetic member comment", "quote": "Situation awareness", "page_index": 0})).json()
+        act(lab, "root")
+        assert (await http.delete(f"/library/groups/comments/{second['id']}")).status_code == 200
+        deleted = (await http.get(f"/library/groups/shares/{share['id']}/comments")).json()["items"]
+        assert all(item["content"] == "" and item["anchor"] is None and item["page_index"] is None for item in deleted)

@@ -235,10 +235,15 @@ select {
 	display: none;
 }
 
-/* Hide leaked Mermaid temp containers if render cleanup misses */
+/* Mermaid measures these containers before removing them. */
 body > div[id^='dmermaid-'],
 body > iframe[id^='imermaid-'] {
-	display: none !important;
+	position: fixed !important;
+	left: -10000px !important;
+	top: 0 !important;
+	width: 100vw !important;
+	visibility: hidden !important;
+	pointer-events: none !important;
 }
 
 .scrollbar-hidden:active::-webkit-scrollbar-thumb,

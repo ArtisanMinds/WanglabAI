@@ -529,15 +529,18 @@ async def workspace_storage_batch(request: Request) -> dict[str, object]:
         raise HTTPException(status_code=400, detail="Workspace roots are required")
     directories = [_workspace_entry(root)[0] for root in dict.fromkeys(roots)]
     quota_roots = _quota_accounting_roots()
+    exempt = tuple(root for root in _quota_exempt_roots() if any(root.is_relative_to(base) for base in quota_roots))
     async with _workspace_trash_lock:
         sizes, trash = await asyncio.gather(
-            asyncio.to_thread(_directory_sizes, [*directories, *quota_roots]),
+            asyncio.to_thread(_directory_sizes, [*directories, *quota_roots, *exempt]),
             asyncio.to_thread(_workspace_trash, str(_workspace_root())),
         )
     deleted = [(Path(_workspace_root() / entry["path"]), entry) for entry in trash]
-    quota_used = sum(sizes.get(root, (0, 0))[0] for root in quota_roots)
+    quota_used = sum(sizes.get(root, (0, 0))[0] for root in quota_roots) - sum(sizes.get(root, (0, 0))[0] for root in exempt)
     if _workspace_quota_scope() == "projects":
-        quota_used += sum(entry["size"] for path, entry in deleted if any(path.is_relative_to(root) for root in quota_roots))
+        quota_used += sum(entry["size"] for path, entry in deleted
+                          if any(path.is_relative_to(root) for root in quota_roots) and not _exempt(path, exempt))
+    quota_used = max(0, quota_used)
     scopes = {}
     for directory in directories:
         active_bytes, count = sizes.get(directory, (0, 0))
@@ -553,7 +556,25 @@ async def workspace_storage_batch(request: Request) -> dict[str, object]:
     return {
         "quota_bytes": quota, "quota_used_bytes": quota_used,
         "available_bytes": max(0, quota - quota_used), "scopes": scopes,
+        "exempt_roots": [str(root) for root in exempt],
     }
+
+
+@app.put("/workspace/quota-exempt")
+async def workspace_quota_exempt(request: Request) -> dict[str, object]:
+    """Replace the folders left out of the quota; their files are kept as they are."""
+    _verify_terminal_key(request)
+    body = await request.json()
+    roots = body.get("roots") if isinstance(body, dict) else None
+    if not isinstance(roots, list) or len(roots) > 20 or any(not isinstance(root, str) for root in roots):
+        raise HTTPException(status_code=400, detail="Workspace roots are required")
+    paths = [_workspace_entry(root)[0] for root in dict.fromkeys(roots)]
+    target = _quota_exempt_file()
+    target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    staged = target.with_suffix(".tmp")
+    staged.write_text(json.dumps({"roots": [str(path) for path in paths]}))
+    os.replace(staged, target)
+    return {"roots": [str(path) for path in paths]}
 
 
 @app.get("/workspace/storage")
@@ -624,12 +645,37 @@ def _quota_accounting_roots() -> tuple[Path, ...]:
     ).resolve(),)
 
 
+def _quota_exempt_file() -> Path:
+    return _workspace_root() / ".wangh" / "quota-exempt.json"
+
+
+def _quota_exempt_roots() -> tuple[Path, ...]:
+    """Folders the user hid (the Library folder): their files stay, but do not count toward the quota."""
+    try:
+        values = json.loads(_quota_exempt_file().read_text()).get("roots") or []
+    except (FileNotFoundError, ValueError, AttributeError):
+        return ()
+    roots = []
+    for value in values[:20]:
+        try:
+            roots.append(_workspace_entry(str(value))[0])
+        except HTTPException:
+            continue
+    return tuple(roots)
+
+
+def _exempt(path: Path, exempt: tuple[Path, ...]) -> bool:
+    return any(path.is_relative_to(root) for root in exempt)
+
+
 def _quota_used_bytes() -> int:
     roots = _quota_accounting_roots()
-    used = sum(_workspace_used_bytes(root) for root in roots)
+    exempt = tuple(root for root in _quota_exempt_roots() if any(root.is_relative_to(base) for base in roots))
+    used = sum(_workspace_used_bytes(root) for root in roots) - sum(_workspace_used_bytes(root) for root in exempt)
     if _workspace_quota_scope() == "projects":
-        used += sum(entry["size"] for root in roots for entry in _workspace_trash(str(root)))
-    return used
+        used += sum(entry["size"] for root in roots for entry in _workspace_trash(str(root))
+                    if not _exempt(_workspace_root() / str(entry["path"]), exempt))
+    return max(0, used)
 
 
 def _workspace_project_id() -> int | None:

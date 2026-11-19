@@ -1,0 +1,13 @@
+impact_factor.2026.sqlite3 is copied unchanged (renamed from impact_factor.sqlite3, labelled 2026 data upstream) from:
+
+impact_factor — impact_factor/data/impact_factor.sqlite3
+https://github.com/suqingdong/impact_factor (version 1.1.4, commit 7fe45c2)
+Copyright (c) suqingdong <suqingdong1114@gmail.com>
+License: MIT License (declared in the project's setup.py; the repository ships no separate LICENSE file)
+sha256: 1f20d89f758c36b17721385c90a4ad8797280a6696fe1475a48fb8bce6eaacb8
+
+Table `factor`: journal (primary key), journal_abbr, issn, eissn, nlm_id, factor (impact factor),
+jcr (JCR quartile Q1-Q4), zky (CAS / 中科院 partition "1 区"-"4 区"); "." marks a missing value.
+Journal Impact Factor and JCR quartiles are compiled from Clarivate Journal Citation Reports and the
+CAS partitions from the National Science Library, Chinese Academy of Sciences; they are shown as
+reference information only.

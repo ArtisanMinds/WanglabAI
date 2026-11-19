@@ -1,0 +1,59 @@
+"""Real PDF/OCR line and word geometry for the reader's selection layer.
+
+The image-only path follows PDFMathTranslate's pdf2zh/high_level.py OCR flow:
+MuPDF's local Tesseract engine returns a text page with measured word boxes.
+Unlike upstream's optional first-use download, requests here only use language
+data already installed by the operator. Original PDF bytes are never rewritten.
+"""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+import re
+
+
+def ocr_textpage(page):
+    """Recognize an image-only page with local language data, or leave it unlocated."""
+    if page.get_text().strip() or not page.get_image_info():
+        return None
+    language = os.environ.get("LIBRARY_OCR_LANGUAGE", "eng")
+    if not re.fullmatch(r"[A-Za-z0-9_]+(?:\+[A-Za-z0-9_]+)*", language):
+        return None
+    configured = os.environ.get("LIBRARY_OCR_TESSDATA") or os.environ.get("TESSDATA_PREFIX")
+    if not configured:
+        from open_webui.env import DATA_DIR
+        configured = str(Path(DATA_DIR) / "library/models/tessdata")
+    directory = Path(configured)
+    if not all((directory / f"{code}.traineddata").is_file() for code in language.split("+")):
+        return None
+    try:
+        return page.get_textpage_ocr(language=language, dpi=300, full=True, tessdata=str(directory))
+    except (RuntimeError, ValueError):
+        return None
+
+
+def raw_source_blocks(page, *, textpage=None):
+    """Attach native/OCR words to the existing MuPDF lines without synthesizing text."""
+    import pymupdf
+    from open_webui.utils.library.parse import _bbox
+
+    width, height = page.cropbox.width, page.cropbox.height
+    words = {}
+    for word in page.get_text("words", textpage=textpage):
+        if word[4].strip():
+            words.setdefault((word[5], word[6]), []).append(
+                {"text": word[4], "bbox": _bbox(word[:4], width, height)})
+    blocks = page.get_text("dict", sort=False, textpage=textpage,
+                           flags=pymupdf.TEXTFLAGS_DICT & ~pymupdf.TEXT_PRESERVE_IMAGES)["blocks"]
+    for block in blocks:
+        for index, line in enumerate(block.get("lines", [])):
+            line["source_words"] = words.get((block.get("number"), index), [])
+    return blocks
+
+
+def source_line(line, width, height):
+    from open_webui.utils.library.parse import _bbox
+
+    return {"text": "".join(span.get("text", "") for span in line["spans"]),
+            "bbox": _bbox(line["bbox"], width, height), "words": line.get("source_words", [])}

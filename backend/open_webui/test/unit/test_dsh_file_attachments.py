@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
 from open_webui.models.files import File
+from open_webui.models.folders import Folder
 from open_webui.models.storage import StorageObject
 from open_webui.utils import dsh_file_attachments as attachments
 from open_webui.routers import dsh_attachments, agent_files, dsh_web
@@ -20,6 +21,7 @@ def uploaded_originals(monkeypatch, tmp_path):
     engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
     File.__table__.create(engine)
     StorageObject.__table__.create(engine)
+    Folder.__table__.create(engine)
 
     @contextmanager
     def get_db():

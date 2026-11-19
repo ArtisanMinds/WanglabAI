@@ -1,0 +1,222 @@
+"""AI content only gets a precise source box when local PDF evidence confirms it."""
+
+import base64
+from copy import deepcopy
+
+import pymupdf
+import pytest
+
+from open_webui.utils.library import guide, layout
+
+
+def _region(kind, text, *, label="", bbox=None):
+    return {"kind": kind, "text": text, "translation": "译文" + text,
+            "bbox": bbox or [.7, .8, .9, .95], "bbox_source": "model",
+            "label": label, "material": kind in guide.MATERIAL_KINDS}
+
+
+def _align(path, regions, structure=None):
+    return guide.calibrate_page_regions(path, {"page_index": 0, "structure_regions": structure or []}, regions)
+
+
+def test_native_text_corrects_bad_model_boxes_without_changing_evidence_or_bilingual_content(tmp_path):
+    path = tmp_path / "columns.pdf"
+    with pymupdf.open() as pdf:
+        page = pdf.new_page(width=400, height=500)
+        page.insert_text((25, 50), "LEFT source evidence.")
+        page.insert_text((225, 50), "RIGHT source evidence.")
+        pdf.save(path)
+    regions = [_region("paragraph", "LEFT source evidence."), _region("paragraph", "RIGHT source evidence.")]
+    original = deepcopy(regions)
+    ids = {r["text"]: r["region_id"] for r in guide._anchor_regions(regions, 0)}
+    aligned = _align(path, regions)
+    assert regions == original
+    assert [r["text"] for r in aligned] == [r["text"] for r in regions]
+    for item in aligned:
+        assert item["region_id"] == ids[item["text"]]
+        assert item["translation"] == "译文" + item["text"]
+        assert item["geometry_status"] == "verified" and item["bbox_source"] == "text_layer"
+        assert item["bbox"][1] < .11 and item["bbox"][3] < .11
+        assert item["model_bbox"] == original[0]["bbox"]
+        assert item["source_text_extraction"] == "text_layer"
+        assert item["source_lines"][0]["text"] == item["text"]
+        assert all(word["bbox"][1] < .11 for word in item["source_lines"][0]["words"])
+    recognized = guide.recognized({"id": "source", "user_id": "owner"}, {0: {"regions": aligned}}, "vision-test")
+    assert recognized["blocks"][0]["meta"]["source_lines"] == aligned[0]["source_lines"]
+    assert _align(path, aligned) == aligned
+
+
+def test_native_table_uses_original_cell_borders_and_retains_numbers(tmp_path):
+    path = tmp_path / "table.pdf"
+    with pymupdf.open() as pdf:
+        page = pdf.new_page(width=400, height=500)
+        for x in (30, 180, 320):
+            page.draw_line((x, 100), (x, 190))
+        for y in (100, 130, 160, 190):
+            page.draw_line((30, y), (320, y))
+        for index, (name, value) in enumerate((("Method", "mm"), ("Baseline", "2.0"), ("Ours", "1.5"))):
+            page.insert_text((40, 120 + index * 30), name)
+            page.insert_text((190, 120 + index * 30), value)
+        pdf.save(path)
+    table = _region("table", "| Method | mm |\n|---|---|\n| Baseline | 2.0 |\n| Ours | 1.5 |")
+    item = _align(path, [table])[0]
+    assert item["bbox"] == [.075, .2, .8, .38]
+    assert item["crop_available"] and item["text"] == table["text"]
+    crop = layout.crop_page(path, 0, item["bbox"], max_pixels=600)
+    image = pymupdf.Pixmap(base64.b64decode(crop["image"].split(",", 1)[1]))
+    # The middle horizontal table border survives in the original PDF crop.
+    assert max(image.pixel(image.width // 4, round(image.height / 3))) < 100
+
+
+def test_two_equal_size_native_images_keep_their_own_caption_and_crop(tmp_path):
+    path = tmp_path / "images.pdf"
+    with pymupdf.open() as pdf:
+        page = pdf.new_page(width=400, height=500)
+        for x, color, number in ((20, (255, 0, 0), 1), (220, (0, 0, 255), 2)):
+            image = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 10, 10), False)
+            image.set_rect(image.irect, color)
+            page.insert_image(pymupdf.Rect(x, 80, x + 150, 180), stream=image.tobytes("png"))
+            page.insert_text((x, 195), f"Fig. {number}. Original image.")
+        pdf.save(path)
+    regions = []
+    for number in (1, 2):
+        regions += [_region("figure", "", label=f"Fig. {number}"),
+                    _region("caption", f"Fig. {number}. Original image.", label=f"Fig. {number}")]
+    aligned = _align(path, regions)
+    figures = {r["label"]: r for r in aligned if r["kind"] == "figure"}
+    assert all(item["crop_available"] for item in figures.values())
+    assert figures["Fig. 1"]["bbox"][2] < figures["Fig. 2"]["bbox"][0]
+    for label, color in (("Fig. 1", (255, 0, 0)), ("Fig. 2", (0, 0, 255))):
+        crop = layout.crop_page(path, 0, figures[label]["bbox"], max_pixels=200)
+        image = pymupdf.Pixmap(base64.b64decode(crop["image"].split(",", 1)[1]))
+        assert image.pixel(image.width // 2, image.height // 2) == color
+
+
+def test_equation_numbers_select_source_formulas_even_when_model_order_is_wrong(tmp_path):
+    path = tmp_path / "formulas.pdf"
+    with pymupdf.open() as pdf:
+        page = pdf.new_page(width=400, height=500)
+        page.insert_text((310, 130), "(1)")
+        page.insert_text((310, 270), "(2)")
+        pdf.save(path)
+    regions = [_region("formula", r"\\sum x_i \\tag{2}", label="(2)"),
+               _region("formula", r"\\int f(x) \\tag{1}", label="(1)")]
+    source = [{"kind": "formula", "bbox": [.2, .22, .7, .28], "confidence": .99},
+              {"kind": "formula", "bbox": [.2, .50, .7, .56], "confidence": .99}]
+    aligned = _align(path, regions, source)
+    assert [r["label"] for r in aligned] == ["(1)", "(2)"]
+    assert aligned[0]["bbox"][1] == .22 and aligned[1]["bbox"][1] == .50
+    assert all(r["crop_available"] and r["bbox"][2] > .8 for r in aligned)
+
+
+def test_unmatched_or_ambiguous_materials_use_page_links_without_unverified_crops(tmp_path):
+    path = tmp_path / "scan.pdf"
+    with pymupdf.open() as pdf:
+        page = pdf.new_page(width=400, height=500)
+        image = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 20, 25), False)
+        image.clear_with(255)
+        page.insert_image(page.rect, stream=image.tobytes("png"))
+        pdf.save(path)
+    regions = [_region("figure", "", label="Fig. 1"), _region("algorithm", "Unmatched algorithm")]
+    aligned = _align(path, regions)
+    assert all(r["bbox"] == [0, 0, 1, 1] and r["bbox_source"] == "page" for r in aligned)
+    assert all(not r["crop_available"] for r in aligned)
+    assert all(not m["crop_available"] for m in guide.materials({0: {"regions": aligned}}))
+    ambiguous = _align(path, [_region("figure", "", label="Fig. 1"), _region("figure", "", label="Fig. 2")],
+                       [{"kind": "figure", "bbox": [.1, .1, .4, .3], "confidence": .99},
+                        {"kind": "figure", "bbox": [.6, .5, .9, .8], "confidence": .99}])
+    assert all(not r["crop_available"] for r in ambiguous)
+
+
+def test_text_alignment_uses_unrotated_cropbox_coordinates(tmp_path):
+    path = tmp_path / "rotated.pdf"
+    with pymupdf.open() as pdf:
+        page = pdf.new_page(width=400, height=500)
+        page.insert_text((100, 150), "CropBox original evidence.")
+        page.set_cropbox(pymupdf.Rect(50, 75, 350, 475))
+        page.set_rotation(90)
+        pdf.save(path)
+    item = _align(path, [_region("paragraph", "CropBox original evidence.")])[0]
+    assert item["bbox_source"] == "text_layer"
+    assert item["bbox"][0] == pytest.approx(1 / 6, abs=1e-6)
+    assert .15 < item["bbox"][1] < .19
+    with pymupdf.open(path) as pdf:
+        assert pdf[0].rotation == 90
+
+
+def test_one_paragraph_matches_across_bold_lead_in_and_native_greek_math(tmp_path):
+    path = tmp_path / "fragmented.pdf"
+    with pymupdf.open() as pdf:
+        page = pdf.new_page(width=400, height=500)
+        page.insert_text((30, 70), "Example 1. A bold lead-in.", fontname="hebo")
+        page.insert_text((30, 86), "The method continues with normal text.")
+        page.insert_text((30, 110), "The parameter is ", fontname="helv")
+        page.insert_text((115, 110), "l", fontname="symb")
+        page.insert_text((122, 110), ".", fontname="helv")
+        pdf.save(path)
+    source = [{"kind": "paragraph", "bbox": [.05, .11, .9, .19], "confidence": .99}]
+    item = _align(path, [_region("paragraph", "Example 1. A bold lead-in. The method continues with normal text.")], source)[0]
+    assert item["geometry_status"] == "verified" and len(item["source_lines"]) == 2
+    from open_webui.utils.library.geometry import _key
+    assert _key(r"The parameter is $\lambda$.") == _key("The parameter is λ.")
+
+
+def test_graph_axes_are_not_published_as_a_sparse_table(tmp_path):
+    from open_webui.utils.library.parse import page_tables
+
+    path = tmp_path / "graph.pdf"
+    with pymupdf.open() as pdf:
+        page = pdf.new_page(width=400, height=500)
+        for y in (100, 140, 180):
+            page.draw_line((30, y), (250, y))
+        for x in (30, 140, 250):
+            page.draw_line((x, 100), (x, 180))
+        page.insert_text((35, 120), "x axis")
+        pdf.save(path)
+    with pymupdf.open(path) as pdf:
+        tables, _ = page_tables(pdf[0], [], 400, 500)
+        assert tables == []
+
+
+def test_formula_detail_builder_increases_resolution_with_no_extra_model_request(tmp_path):
+    import asyncio
+    import json
+
+    path = tmp_path / "tiny-equation.pdf"
+    with pymupdf.open() as pdf:
+        page = pdf.new_page(width=400, height=500)
+        page.insert_text((100, 200), "x2 = x1 squared", fontsize=8)
+        pdf.save(path)
+    page = {"page_index": 0, "width": 400, "height": 500,
+            "structure_regions": [{"kind": "formula", "bbox": [.24, .38, .6, .41], "confidence": .99}]}
+    calls = []
+
+    async def complete(_model, _system, payload, *, images):
+        calls.append((json.loads(payload), images))
+        return {"text": json.dumps({"regions": [{"kind": "formula", "bbox": [240, 380, 600, 410],
+                                                 "text": "x_2 = x_1^2", "translation": "x_2 = x_1^2"}]}), "usage": {}}
+
+    asyncio.run(guide._read(path, page, [[0, 0, 1, 1]], model_id="test", system="test", complete=complete, receipts=[]))
+    assert len(calls) == 1 and len(calls[0][1]) == 2
+    assert calls[0][0]["formula_details"][0]["native_glyphs"] == "x2 = x1 squared"
+    detail = pymupdf.Pixmap(base64.b64decode(calls[0][1][1].split(",", 1)[1]))
+    assert detail.width > 1000
+
+
+def test_formula_details_select_small_glyphs_and_bound_supplemental_input(tmp_path):
+    path = tmp_path / "several-equations.pdf"
+    regions = []
+    with pymupdf.open() as pdf:
+        page = pdf.new_page(width=400, height=500)
+        for index, size in enumerate((6, 7, 8, 18)):
+            baseline = 100 + index * 80
+            page.insert_text((100, baseline), f"x = {index}", fontsize=size)
+            regions.append({"kind": "formula", "bbox": [.24, (baseline - 20) / 500, .6, (baseline + 5) / 500],
+                            "confidence": .99})
+        pdf.save(path)
+    details = guide.page_formula_details(path, {"page_index": 0, "structure_regions": regions}, [0, 0, 1, 1])
+    assert len(details) == 2
+    assert [detail["native_glyphs"] for detail in details] == ["x = 0", "x = 1"]
+    assert sum(detail["pixels"] for detail in details) <= 1_000_000
+    assert sum(detail["bytes"] for detail in details) <= 1024 * 1024
+    assert all(detail["encoding"] == "png" and detail["pixel_exact"] for detail in details)

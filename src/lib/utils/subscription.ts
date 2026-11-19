@@ -9,6 +9,12 @@ export const formatCredit = (value: unknown, decimals: number = 6): string => {
 	return num.toFixed(decimals).replace(/\.?0+$/, '');
 };
 
+export function formatCreditEstimate(value: number, high = value) {
+	const format = (n: number) => n > 0 && n < 0.005 ? '<0.01' : n.toFixed(2);
+	const lowLabel = format(value), highLabel = format(high);
+	return lowLabel === highLabel ? lowLabel : `${lowLabel}–${highLabel}`;
+}
+
 export const creditAdjustmentValues = (
 	before: string,
 	amount: string,

@@ -1,3 +1,4 @@
+import { hostDraftInsertion, hostImageFile, hostPassageReference, appendedDraftContext, type HostDraftInsertion } from './input/host-draft.ts'
 import type {} from '@deepseek-ai/dsh-client-ui-context-menu/client'
 /** Registers the target-neutral Conversation assembly, shell, input, and docks. */
 import type {} from '@deepseek-ai/dsh-client-product-analytics/client'
@@ -6,7 +7,7 @@ import z from '@deepseek-ai/schemastery'
 import type { ISessions, SessionBinding } from '@deepseek-ai/dsh-api-session-controller/client'
 import { IconPaperclipOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives'
 import { createSnapshotStore, type BoundActions } from '@deepseek-ai/dsh-client-store'
-import { dshEmbedded, dshReadOnly } from '@deepseek-ai/dsh-client-connection/embed'
+import { dshEmbedded, dshEmbeddedPaperConversation, dshReadOnly } from '@deepseek-ai/dsh-client-connection/embed'
 import { resolveSlotLabel } from '@deepseek-ai/dsh-client-ui-slots'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 // Type-only service and declaration merges used by this assembly.
@@ -196,7 +197,8 @@ export function apply(ctx: Context, config: Config = Config({})): void {
   const t = ctx.locale.bind(NS)
   if (dshEmbedded() && !dshReadOnly()) {
     const folders = installEmbeddedWorkspace(ctx, () => t('workspace.bindingFailed'))
-    slots.inject('conversation.hero.workspace', () => slots.register({
+    // A Library paper conversation stays in the paper's own folder.
+    if (!dshEmbeddedPaperConversation()) slots.inject('conversation.hero.workspace', () => slots.register({
       name: 'conversation.hero.workspace', locale: NS,
       inject: (): EmbeddedWorkspaceInjected => ({
         hooks: { folderBinding: folders.state }, selectFolder: folders.select, createFolder: folders.create,
@@ -494,6 +496,59 @@ export function apply(ctx: Context, config: Config = Config({})): void {
     }),
   }, ConversationSessionHeader)
 
+  /** Attach browser files to one Session's composer draft. @returns a localized refusal, or null once attached. */
+  const addComposerFiles = (sessionId: SessionId, files: readonly File[], directories: ReadonlySet<File> = new Set(),
+    contextReferences: readonly ReferenceInsert[] = []): string | null => {
+    const conversation = concreteConversation(ctx)
+    const shell = inputHub.shell(sessionId)
+    const bridge = hostPathBridge()
+    if (sessions.binding(sessionId) === undefined) return t('file.sessionUnavailable')
+    const { phase } = shell.snapshot
+    if (phase === 'adjudicating' || phase === 'submitting' || phase === 'sending') {
+      return t('attachment.dropBlocked')
+    }
+    if ((globalThis as { __DSH_EMBEDDED__?: boolean }).__DSH_EMBEDDED__ === true) {
+      const current = conversation.resolveDraftAttachments(shell.snapshot.attachmentIds)
+      if (current.length + files.length > 20) return t('file.tooMany', { count: 20 })
+      if (files.some(file => file.size > 50 * 1024 * 1024)) return t('file.tooLarge', { size: '50 MB' })
+    }
+    const uploads: File[] = []
+    const references: ReferenceInsert[] = [...contextReferences]
+    const cwd = sessions.list.getSnapshot().byId[sessionId]?.cwd
+    for (const file of files) {
+      const directory = directories.has(file)
+      if (bridge === undefined && directory) return t('attachment.directoryDesktopOnly')
+      const path = bridge?.pathFor(file) ?? ''
+      if (directory && path === '') return t('attachment.pathUnavailable')
+      if (path === '' || (!directory && isImageMediaType(file.type))) {
+        uploads.push(file)
+        continue
+      }
+      const relative = relativizeToCwd(path, cwd)
+      // A completed directory chip needs closed quotes; the directory grammar keeps them open for drill.
+      const mention = formatFileMention({ path: directory ? `${relative}/` : relative, kind: 'file' }, false)
+      if (mention === undefined) return t('attachment.pathUnsupported')
+      const label = workspaceTitleOf(path) || file.name
+      references.push({
+        source: 'reference', ref: mention, label: directory ? `${label}/` : label,
+        appearance: directory ? 'folder' : 'file', clipboardText: mention,
+      })
+    }
+    try {
+      // The Host stages uploads for ordinary Sessions only; a subagent continuation's images travel inline.
+      const ordinary = sessions.binding(sessionId)?.session.getSnapshot().subagent === null
+      const drafts = conversation.createDrafts(sessionId, uploads, ordinary)
+      if (!shell.addFiles(references, drafts.map(draft => draft.id))) {
+        conversation.releaseDraftAttachments(drafts)
+        return t('attachment.dropBlocked')
+      }
+      return null
+    } catch (error: unknown) {
+      if (error instanceof UnsupportedImageMediaTypeError) return t('image.unsupportedType')
+      return error instanceof Error ? error.message : String(error)
+    }
+  }
+
   const registerComposerBar = () => slots.register({
     name: 'conversation.composer.bar',
     locale: NS,
@@ -532,57 +587,10 @@ export function apply(ctx: Context, config: Config = Config({})): void {
       const conversation = concreteConversation(ctx)
       const shell = inputHub.shell(sessionId)
       const inputTriggers = inputHub.inputTriggers(sessionId)
-      const bridge = hostPathBridge()
       return {
         keyboard: shell,
         preferences: () => ctx.configForms.embeddedPreferences.getSnapshot(),
-        addFiles: (files, directories = new Set()) => {
-          if (sessions.binding(sessionId) === undefined) return t('file.sessionUnavailable')
-          const { phase } = shell.snapshot
-          if (phase === 'adjudicating' || phase === 'submitting' || phase === 'sending') {
-            return t('attachment.dropBlocked')
-          }
-          if ((globalThis as { __DSH_EMBEDDED__?: boolean }).__DSH_EMBEDDED__ === true) {
-            const current = conversation.resolveDraftAttachments(shell.snapshot.attachmentIds)
-            if (current.length + files.length > 20) return t('file.tooMany', { count: 20 })
-            if (files.some(file => file.size > 50 * 1024 * 1024)) return t('file.tooLarge', { size: '50 MB' })
-          }
-          const uploads: File[] = []
-          const references: ReferenceInsert[] = []
-          const cwd = sessions.list.getSnapshot().byId[sessionId]?.cwd
-          for (const file of files) {
-            const directory = directories.has(file)
-            if (bridge === undefined && directory) return t('attachment.directoryDesktopOnly')
-            const path = bridge?.pathFor(file) ?? ''
-            if (directory && path === '') return t('attachment.pathUnavailable')
-            if (path === '' || (!directory && isImageMediaType(file.type))) {
-              uploads.push(file)
-              continue
-            }
-            const relative = relativizeToCwd(path, cwd)
-            // A completed directory chip needs closed quotes; the directory grammar keeps them open for drill.
-            const mention = formatFileMention({ path: directory ? `${relative}/` : relative, kind: 'file' }, false)
-            if (mention === undefined) return t('attachment.pathUnsupported')
-            const label = workspaceTitleOf(path) || file.name
-            references.push({
-              source: 'reference', ref: mention, label: directory ? `${label}/` : label,
-              appearance: directory ? 'folder' : 'file', clipboardText: mention,
-            })
-          }
-          try {
-            // The Host stages uploads for ordinary Sessions only; a subagent continuation's images travel inline.
-            const ordinary = sessions.binding(sessionId)?.session.getSnapshot().subagent === null
-            const drafts = conversation.createDrafts(sessionId, uploads, ordinary)
-            if (!shell.addFiles(references, drafts.map(draft => draft.id))) {
-              conversation.releaseDraftAttachments(drafts)
-              return t('attachment.dropBlocked')
-            }
-            return null
-          } catch (error: unknown) {
-            if (error instanceof UnsupportedImageMediaTypeError) return t('image.unsupportedType')
-            return error instanceof Error ? error.message : String(error)
-          }
-        },
+        addFiles: (files, directories) => addComposerFiles(sessionId, files, directories),
         removeAttachment: (id) => {
           if (shell.removeAttachment(id)) conversation.releaseDraftAttachment(id)
         },
@@ -679,6 +687,45 @@ export function apply(ctx: Context, config: Config = Config({})): void {
       },
     }),
   }, ExtensionControl))
+  if (dshEmbedded()) {
+    // Host context (a Library passage or region capture) lands in the draft as soon as the
+    // Session is current; it never waits for optional services such as the skill market.
+    // The Host resends an unanswered request, so each request id is applied once.
+    const answered = new Map<string, boolean>()
+    ctx.effect(() => {
+      const receive = (event: MessageEvent): void => {
+        if (event.origin !== window.location.origin || event.source !== window.parent) return
+        const insertion = hostDraftInsertion(event.data)
+        if (insertion === undefined) return
+        let ok = answered.get(insertion.requestId)
+        if (ok === undefined) {
+          ok = insertHostDraft(insertion)
+          if (ok) answered.set(insertion.requestId, true)
+          if (answered.size > 32) answered.delete(answered.keys().next().value as string)
+        }
+        window.parent.postMessage({ type: 'wangh:dsh:insert-draft-result', sessionId: insertion.sessionId,
+          requestId: insertion.requestId, ok }, window.location.origin)
+      }
+      window.addEventListener('message', receive)
+      return () => { window.removeEventListener('message', receive) }
+    }, 'ui-conversation: host draft bridge')
+  }
+  /** Apply one Host draft insertion to the current Session's idle composer. @returns whether it landed. */
+  function insertHostDraft(insertion: HostDraftInsertion): boolean {
+    const target = ctx.uiSession.adapter.current.getSnapshot().key as SessionId | undefined
+    if (target === undefined || insertion.sessionId !== target) return false
+    const shell = inputHub.shell(target)
+    if (shell.snapshot.phase === 'adjudicating' || shell.snapshot.phase === 'submitting') return false
+    if (insertion.passage !== undefined) {
+      const references = [hostPassageReference(insertion.passage)]
+      return insertion.image === undefined ? shell.addFiles(references, [])
+        : addComposerFiles(target, [hostImageFile(insertion.image)], undefined, references) === null
+    }
+    if (insertion.image !== undefined && addComposerFiles(target, [hostImageFile(insertion.image)]) !== null) return false
+    if (insertion.text.trim() === '') return true
+    const { draft, draftRev } = shell.snapshot
+    return shell.insertText(appendedDraftContext(draft, insertion.text), { start: draft.length, end: draft.length, draftRev })
+  }
   if ((globalThis as { __DSH_EMBEDDED__?: boolean }).__DSH_EMBEDDED__ === true) {
     // Market choices preserve the Session mode; professional search only enables its tool.
     ctx.inject(['remote', 'remote.skills'], (market) => market.effect(() => {

@@ -76,6 +76,9 @@
     },
     {
       "path": "../ui-context-menu"
+    },
+    {
+      "path": "../../util/crypto"
     }
   ]
 }

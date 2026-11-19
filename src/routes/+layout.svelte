@@ -29,7 +29,6 @@
 	import { goto } from '$app/navigation';
 	import { page } from '$app/stores';
 	import { beforeNavigate } from '$app/navigation';
-	import { updated } from '$app/state';
 
 	import i18n, { initI18n, getLanguages, changeLanguage } from '$lib/i18n';
 
@@ -41,7 +40,7 @@
 	import { getSessionUser, SessionUserRequestError, userSignOut } from '$lib/apis/auths';
 	import { getAllTags } from '$lib/apis/chats';
 
-	import { WEBUI_BASE_URL, WEBUI_BUILD_HASH } from '$lib/constants';
+	import { WEBUI_BASE_URL } from '$lib/constants';
 	import { bestMatchingLanguage, removeDetails } from '$lib/utils';
 	import { setTextScale } from '$lib/utils/text-scale';
 	import { completionNotificationContent } from '$lib/utils/chatNotification';
@@ -94,8 +93,8 @@
 	let runtimeWireCompatible = true;
 	let runtimeVersionCheck = 0;
 	beforeNavigate(({ willUnload, to, cancel }) => {
-		if (!willUnload && to?.url && (!runtimeWireCompatible || updated.current)) {
-			if (!runtimeWireCompatible) cancel();
+		if (!willUnload && to?.url && !runtimeWireCompatible) {
+			cancel();
 			showRuntimeUpdate(to.url.href);
 		}
 	});
@@ -149,23 +148,13 @@
 				}
 				window.dispatchEvent(new CustomEvent('wangh:runtime-version', { detail: res }));
 				if (runtimeWireCompatible && wasBlocked) {
+					toast.dismiss('wanglab-runtime-update');
 					window.dispatchEvent(new Event('wangh:connection-restored'));
 				} else if (!runtimeWireCompatible) showRuntimeUpdate();
 			}
 
 			const deploymentId = res?.deployment_id ?? null;
-			const buildHash = res?.build_hash ?? null;
 			const version = res?.version ?? null;
-
-			if (version !== null || deploymentId !== null || buildHash !== null) {
-				if (
-					($WEBUI_VERSION !== null && version !== $WEBUI_VERSION) ||
-					($WEBUI_DEPLOYMENT_ID !== null && deploymentId !== $WEBUI_DEPLOYMENT_ID) ||
-					(buildHash !== null && buildHash !== WEBUI_BUILD_HASH)
-				) {
-					showRuntimeUpdate();
-				}
-			}
 
 			if (deploymentId !== null) {
 				WEBUI_DEPLOYMENT_ID.set(deploymentId);
@@ -317,6 +306,15 @@
 	};
 
 	onMount(async () => {
+		// The embedded reader receives authorized bytes from its parent; it needs no app session or socket.
+		if (location.pathname === '/pdf-reader' && window.parent !== window) {
+			initI18n(localStorage.locale);
+			window.applyTheme?.();
+			theme.set(localStorage.theme ?? 'system');
+			document.getElementById('splash-screen')?.remove();
+			loaded = true;
+			return;
+		}
 		let touchstartY = 0;
 
 		function isNavOrDescendant(el) {

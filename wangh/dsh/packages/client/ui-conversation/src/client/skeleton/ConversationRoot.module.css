@@ -503,6 +503,18 @@ button.crumb:hover {
   overflow-y: auto;
 }
 
+/* The Library owns the paper heading; its existing composer stays at the panel floor. */
+.embeddedBody[data-paper-conversation] .scrollBody {
+  justify-content: flex-start;
+}
+
+.embeddedBody[data-paper-conversation] .composerSeat {
+  position: sticky;
+  bottom: 0;
+  margin-top: auto;
+  z-index: 9;
+}
+
 /* Settling (session replaying, hero/docked unknown): keep the composer seat
    mounted but invisible so no wrong layout flashes before the phase lands. */
 .root[data-phase='settling'] .composerSeat,

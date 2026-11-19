@@ -23,6 +23,7 @@ interface DshEmbedGlobals {
   __DSH_MODEL_ICON_URL__?: unknown
   __DSH_MODEL_ICON_BY_ID__?: unknown
   __WANGH_CHAT_TITLE__?: unknown
+  __DSH_CONVERSATION_HEADING__?: unknown
   __DSH_EMBED_HOST__?: Window
 }
 
@@ -321,6 +322,16 @@ export function publishDshEmbeddedPromptAccepted(sessionId: SessionId): void {
  */
 export function dshEmbedded(): boolean {
   return globals().__DSH_EMBEDDED__ === true
+}
+
+/**
+ * Whether WangH embeds this conversation beside a Library paper. Such a panel shows no hero
+ * headline, brand mark, or folder choice; the paper and its Library folder are host-owned.
+ * @returns `true` only in an embed whose host supplied the paper heading.
+ */
+export function dshEmbeddedPaperConversation(): boolean {
+  const heading = globals().__DSH_CONVERSATION_HEADING__
+  return dshEmbedded() && typeof heading === 'string' && heading.trim() !== ''
 }
 
 /** Update the existing embedded model projection for the currently visible session. */

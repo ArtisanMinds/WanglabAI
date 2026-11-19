@@ -1,7 +1,7 @@
 <script>
 	import { WEBUI_API_BASE_URL } from '$lib/constants';
 	import { config, user } from '$lib/stores';
-	import { getContext, onMount, tick, onDestroy } from 'svelte';
+	import { getContext, onMount, onDestroy } from 'svelte';
 	import { page as pageStore } from '$app/stores';
 
 	import dayjs from 'dayjs';
@@ -10,7 +10,6 @@
 	dayjs.extend(relativeTime);
 	dayjs.extend(localizedFormat);
 
-	import Sortable from 'sortablejs';
 
 	import { toast } from 'svelte-sonner';
 
@@ -20,8 +19,8 @@
 	import Pagination from '$lib/components/common/Pagination.svelte';
 	import ChatBubbles from '$lib/components/icons/ChatBubbles.svelte';
 	import Tooltip from '$lib/components/common/Tooltip.svelte';
-	import Modal from '$lib/components/common/Modal.svelte';
-	import Checkbox from '$lib/components/common/Checkbox.svelte';
+	import ColumnSettingsModal from '$lib/components/common/ColumnSettingsModal.svelte';
+	import ColumnSettingsButton from '$lib/components/common/ColumnSettingsButton.svelte';
 
 	import EditUserModal from '$lib/components/admin/Users/UserList/EditUserModal.svelte';
 	import UserChatsModal from '$lib/components/admin/Users/UserList/UserChatsModal.svelte';
@@ -70,7 +69,6 @@
 	let showUserChatsModal = false;
 	let showEditUserModal = false;
 	let showColumnsModal = false;
-	let draftColumnSettings = [];
 
 	const ALL_COLUMNS = [
 		{ id: 'role', title: 'Role', sortable: 'role' },
@@ -110,15 +108,6 @@
 		}));
 
 	let columnSettings = makeDefaultColumnSettings();
-
-	let columnsSortable = null;
-	let columnsListElement = null;
-
-	const cleanupColumnsDraggingState = () => {
-		document.body.style.cursor = '';
-		document.body.style.userSelect = '';
-		document.documentElement.style.cursor = '';
-	};
 
 	let subscriptionStatusFilter = '';
 	let subscriptionSoonDaysFilter = null;
@@ -216,91 +205,7 @@
 		}
 	};
 
-	const destroyColumnsSortable = () => {
-		if (columnsSortable) {
-			columnsSortable.destroy();
-			columnsSortable = null;
-		}
-		cleanupColumnsDraggingState();
-	};
-
-	const initColumnsSortable = () => {
-		destroyColumnsSortable();
-		if (!columnsListElement) return;
-
-		columnsSortable = new Sortable(columnsListElement, {
-			animation: 150,
-			handle: '.column-item-handle',
-			sort: true,
-			forceFallback: true,
-			fallbackOnBody: true,
-			fallbackTolerance: 4,
-			ghostClass: 'column-item-ghost',
-			chosenClass: 'column-item-chosen',
-			dragClass: 'column-item-drag',
-			onStart: () => {
-				document.body.style.cursor = 'grabbing';
-				document.body.style.userSelect = 'none';
-				document.documentElement.style.cursor = 'grabbing';
-			},
-			onEnd: (evt) => {
-				cleanupColumnsDraggingState();
-				const { oldIndex, newIndex } = evt;
-				if (oldIndex == null || newIndex == null || oldIndex === newIndex) return;
-
-				// Reset DOM order to the pre-drag layout so Svelte can reconcile based on state.
-				const item = evt.item;
-				const parent = item.parentNode;
-				if (parent) {
-					parent.removeChild(item);
-					const ref = parent.children[oldIndex];
-					if (ref) {
-						parent.insertBefore(item, ref);
-					} else {
-						parent.appendChild(item);
-					}
-				}
-
-				const updated = [...draftColumnSettings];
-				const [moved] = updated.splice(oldIndex, 1);
-				updated.splice(newIndex, 0, moved);
-				draftColumnSettings = updated;
-			}
-		});
-	};
-
-	const openColumnsModal = () => {
-		draftColumnSettings = columnSettings.map((c) => ({ ...c }));
-		showColumnsModal = true;
-	};
-
-	const toggleColumnVisible = (id) => {
-		const next = draftColumnSettings.map((c) => (c.id === id ? { ...c, visible: !c.visible } : c));
-		const visibleCount = next.reduce((acc, c) => acc + (c.visible ? 1 : 0), 0);
-		if (visibleCount <= 0) return;
-		draftColumnSettings = next;
-	};
-
-	const resetColumns = () => {
-		draftColumnSettings = makeDefaultColumnSettings();
-	};
-
-	const setAllColumns = (checked) => {
-		if (checked) {
-			draftColumnSettings = ALL_COLUMNS.map((c) => ({ id: c.id, visible: true }));
-			return;
-		}
-
-		draftColumnSettings = ALL_COLUMNS.map((c) => ({ id: c.id, visible: c.id === 'name' }));
-	};
-
-	const applyColumns = () => {
-		const visibleCount = draftColumnSettings.reduce((acc, c) => acc + (c.visible ? 1 : 0), 0);
-		if (visibleCount <= 0) return;
-		columnSettings = draftColumnSettings.map((c) => ({ ...c }));
-		saveColumnSettings();
-		showColumnsModal = false;
-	};
+	const applyColumns = (event) => { columnSettings = event.detail.settings; saveColumnSettings(); };
 
 	const columnById = new Map(ALL_COLUMNS.map((c) => [c.id, c]));
 	let visibleColumns = [];
@@ -309,9 +214,6 @@
 		.map((c) => columnById.get(c.id))
 		.filter(Boolean);
 
-
-	$: allColumnsSelected = draftColumnSettings.every((col) => col.visible);
-	$: someColumnsSelected = !allColumnsSelected && draftColumnSettings.some((col) => col.visible);
 
 	const endsAtLabel = (sub) => {
 		if (!sub?.ends_at) return '-';
@@ -462,17 +364,8 @@
 
 	onDestroy(() => {
 		if (queryDebounceTimeout) clearTimeout(queryDebounceTimeout);
-		destroyColumnsSortable();
 	});
 
-	$: if (showColumnsModal) {
-		(async () => {
-			await tick();
-			initColumnsSortable();
-		})();
-	} else {
-		destroyColumnsSortable();
-	}
 </script>
 
 <ConfirmDialog
@@ -500,78 +393,8 @@
 	}}
 />
 
-<Modal size="sm" bind:show={showColumnsModal}>
-	<div class="px-5 pt-4 pb-4 dark:text-gray-200">
-		<div class="flex items-center justify-between">
-			<div class="text-lg font-medium">{$i18n.t('Column Settings')}</div>
-			<button
-				class="text-gray-500 hover:text-gray-800 dark:hover:text-gray-100"
-				type="button"
-				aria-label={$i18n.t('Close')}
-				on:click={() => (showColumnsModal = false)}
-			>
-				X
-			</button>
-		</div>
-
-		<div class="mt-4 flex items-center justify-between gap-2 text-sm">
-			<label class="flex items-center gap-2 select-none">
-				<Checkbox
-					state={allColumnsSelected ? 'checked' : 'unchecked'}
-					indeterminate={someColumnsSelected}
-					on:change={(e) => setAllColumns(e.detail === 'checked')}
-				/>
-				<span>{$i18n.t('Select all')}</span>
-			</label>
-
-			<button
-				class="px-3 py-1.5 text-sm rounded-full bg-gray-100 hover:bg-gray-200 dark:bg-gray-850 dark:hover:bg-gray-800 transition"
-				type="button"
-				on:click={() => resetColumns()}
-			>
-				{$i18n.t('Reset')}
-			</button>
-		</div>
-
-		<div class="mt-3 space-y-1" bind:this={columnsListElement}>
-			{#each draftColumnSettings as col (col.id)}
-				<div
-					id="column-item-{col.id}"
-					class="flex items-center justify-between gap-3 text-sm px-2.5 py-2 rounded-xl hover:bg-gray-50 dark:hover:bg-gray-850"
-				>
-					<div class="flex items-center gap-2 min-w-0">
-						<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor" class="size-4 cursor-move column-item-handle shrink-0">
-							<path fill-rule="evenodd" d="M2 4.75A.75.75 0 0 1 2.75 4h14.5a.75.75 0 0 1 0 1.5H2.75A.75.75 0 0 1 2 4.75ZM2 10a.75.75 0 0 1 .75-.75h14.5a.75.75 0 0 1 0 1.5H2.75A.75.75 0 0 1 2 10Zm0 5.25a.75.75 0 0 1 .75-.75h14.5a.75.75 0 0 1 0 1.5H2.75a.75.75 0 0 1-.75-.75Z" clip-rule="evenodd" />
-						</svg>
-						<div class="truncate">{$i18n.t(ALL_COLUMNS.find((c) => c.id === col.id)?.title ?? col.id)}</div>
-					</div>
-
-					<Checkbox
-						state={col.visible ? 'checked' : 'unchecked'}
-						on:change={() => toggleColumnVisible(col.id)}
-					/>
-				</div>
-			{/each}
-		</div>
-
-		<div class="mt-4 flex justify-end gap-2">
-			<button
-				class="px-3 py-1.5 text-sm rounded-full bg-gray-100 hover:bg-gray-200 dark:bg-gray-850 dark:hover:bg-gray-800 transition"
-				type="button"
-				on:click={() => (showColumnsModal = false)}
-			>
-				{$i18n.t('Cancel')}
-			</button>
-			<button
-				class="px-3 py-1.5 text-sm rounded-full bg-black text-white hover:bg-black/90 dark:bg-white dark:text-black dark:hover:bg-white/90 transition"
-				type="button"
-				on:click={() => applyColumns()}
-			>
-				{$i18n.t('Apply')}
-			</button>
-		</div>
-	</div>
-</Modal>
+<ColumnSettingsModal bind:show={showColumnsModal} columns={ALL_COLUMNS} settings={columnSettings}
+	defaults={makeDefaultColumnSettings()} fallbackColumn="name" on:apply={applyColumns} />
 
 {#if selectedUser}
 	<UserChatsModal bind:show={showUserChatsModal} user={selectedUser} />
@@ -615,23 +438,7 @@
 					/>
 				</div>
 
-						<div>
-							<Tooltip content={$i18n.t('Column Settings')}>
-								<button
-									class=" p-2 rounded-xl hover:bg-gray-100 dark:bg-gray-900 dark:hover:bg-gray-850 transition font-medium text-sm flex items-center space-x-1"
-									type="button"
-									aria-label={$i18n.t('Column Settings')}
-									title={$i18n.t('Column Settings')}
-									on:click={() => {
-										openColumnsModal();
-									}}
-								>
-								<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor" class="size-3.5">
-									<path d="M10 3.75a2 2 0 1 0-4 0 2 2 0 0 0 4 0ZM17.25 4.5a.75.75 0 0 0 0-1.5h-5.5a.75.75 0 0 0 0 1.5h5.5ZM5 3.75a.75.75 0 0 1-.75.75h-1.5a.75.75 0 0 1 0-1.5h1.5a.75.75 0 0 1 .75.75ZM4.25 17a.75.75 0 0 0 0-1.5H2.75a.75.75 0 0 0 0 1.5h1.5ZM17.25 17a.75.75 0 0 0 0-1.5h-5.5a.75.75 0 0 0 0 1.5h5.5ZM9 10a.75.75 0 0 1-.75.75h-5.5a.75.75 0 0 1 0-1.5h5.5A.75.75 0 0 1 9 10ZM17.25 10.75a.75.75 0 0 0 0-1.5h-1.5a.75.75 0 0 0 0 1.5h1.5ZM14 10a2 2 0 1 0-4 0 2 2 0 0 0 4 0ZM10 16.25a2 2 0 1 0-4 0 2 2 0 0 0 4 0Z" />
-								</svg>
-							</button>
-						</Tooltip>
-					</div>
+				<div><ColumnSettingsButton on:open={() => showColumnsModal = true} /></div>
 
 				<div>
 					<Tooltip content={$i18n.t('Reset cards by group')}>

@@ -131,6 +131,9 @@
     },
     {
       "path": "../ui-context-menu"
+    },
+    {
+      "path": "../../util/crypto"
     }
   ],
   "exclude": [

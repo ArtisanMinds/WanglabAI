@@ -1,11 +1,13 @@
 <script>
 	import { getContext, onMount } from 'svelte';
 	import { goto } from '$app/navigation';
-	import { user } from '$lib/stores';
+	import { config, user } from '$lib/stores';
 	import { page } from '$app/stores';
 
 	import UserList from './Users/UserList.svelte';
 	import Groups from './Users/Groups.svelte';
+	import ResearchGroups from './Users/ResearchGroups.svelte';
+	import BookOpen from '$lib/components/icons/BookOpen.svelte';
 	import Billing from './Users/Billing.svelte';
 	import BillingLog from '$lib/components/admin/Users/BillingLog.svelte';
 	import ClockRotateRight from '$lib/components/icons/ClockRotateRight.svelte';
@@ -16,7 +18,7 @@
 	$: {
 		const pathParts = $page.url.pathname.split('/');
 		const tabFromPath = pathParts[pathParts.length - 1];
-		selectedTab = ['overview', 'analytics', 'groups', 'billing', 'billingLog'].includes(tabFromPath)
+		selectedTab = ['overview', 'analytics', 'groups', 'research-groups', 'billing', 'billingLog'].includes(tabFromPath)
 			? tabFromPath === 'analytics' ? 'billing' : tabFromPath
 			: 'overview';
 	}
@@ -107,6 +109,20 @@
 			<div class=" self-center">{$i18n.t('Groups')}</div>
 		</a>
 
+		{#if $config?.features?.enable_library}
+			<a
+				id="research-groups"
+				href="/admin/users/research-groups"
+				draggable="false"
+				class="px-0.5 py-1 min-w-fit rounded-lg lg:flex-none flex text-right transition select-none {selectedTab ===
+				'research-groups'
+					? ''
+					: ' text-gray-300 dark:text-gray-600 hover:text-gray-700 dark:hover:text-white'}"
+			>
+				<div class=" self-center mr-2"><BookOpen className="size-4" strokeWidth="2" /></div>
+				<div class=" self-center">{$i18n.t('Research groups')}</div>
+			</a>
+		{/if}
 
 		<a
 			id="billing"
@@ -153,6 +169,8 @@
 			<UserList />
 		{:else if selectedTab === 'groups'}
 			<Groups />
+		{:else if selectedTab === 'research-groups'}
+			<ResearchGroups />
 		{:else if selectedTab === 'billing'}
 			<Billing />
 		{:else if selectedTab === 'billingLog'}

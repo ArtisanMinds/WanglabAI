@@ -993,6 +993,11 @@ def _embedded_model_metadata(
             elif model_alias not in icon_by_id:
                 icon_by_id[model_alias] = icon_url
 
+    conversation_heading = None
+    if getattr(request.app.state, "enable_library", False):
+        from open_webui.utils.library.service import paper_conversation_heading
+
+        conversation_heading = paper_conversation_heading(str(user.id), context.chat_id)
     current_id = str(
         _session_value(context.session, "model_id") or ""
     ).strip() or _chat_model_id(context.chat)
@@ -1001,6 +1006,7 @@ def _embedded_model_metadata(
         return {
             "identity": None,
             "description": None,
+            **({"conversation_heading": conversation_heading} if conversation_heading else {}),
             "icon_url": None,
             "icon_urls": icon_urls,
             "icon_by_id": icon_by_id,
@@ -1019,6 +1025,7 @@ def _embedded_model_metadata(
             "webToolDefaults": session_web_tool_defaults(),
             **({"imageGeneration": _session_image_options(context, current_id, user, current)} if is_image_model(current) else {}),
         },
+        **({"conversation_heading": conversation_heading} if conversation_heading else {}),
         "description": _display_model_description(
             name, _model_value(current, "description")
         ),
@@ -1612,6 +1619,10 @@ def _resolve_chat_context(
                     agent_preset=mode["base"],
                     agent_mode=agent_mode,
                 )
+                if getattr(request.app.state, "enable_library", False):
+                    from open_webui.utils.library.tools import initialize_library_session_context
+
+                    session = initialize_library_session_context(str(user.id), chat_id, session)
             except PermissionError as error:
                 raise HTTPException(
                     status_code=status.HTTP_404_NOT_FOUND,
@@ -5280,6 +5291,12 @@ async def _handoff_scoped_prompt(
             # admitted may a draft become a visible OpenWebUI sidebar row;
             # the worker claims the separate per-user execution slot later.
             context = await _materialize_dsh_draft(context, user, model_id)
+            if created and was_draft and getattr(request.app.state, "enable_library", False):
+                from open_webui.utils.library.tools import initialize_library_session_context
+
+                context = replace(context, session=initialize_library_session_context(
+                    str(user.id), context.chat_id, context.session,
+                ))
             if created:
                 if (
                     getattr(request.app.state, "local_agent_dispatcher", None)
@@ -7438,6 +7455,7 @@ def rewrite_dsh_html(
     model_icon_url: Optional[str] = None,
     model_identity: Optional[dict[str, object]] = None,
     model_description: Optional[str] = None,
+    conversation_heading: Optional[str] = None,
     model_icon_urls: Optional[dict[str, str]] = None,
     model_icon_by_id: Optional[dict[str, str]] = None,
     model_directory_cache_key: Optional[str] = None,
@@ -7506,6 +7524,10 @@ def rewrite_dsh_html(
         assignments.append(
             "window.__DSH_MODEL_DESCRIPTION__ = "
             f"{_json_script_value(str(model_description))}"
+        )
+    if conversation_heading:
+        assignments.append(
+            "window.__DSH_CONVERSATION_HEADING__ = " f"{_json_script_value(conversation_heading)}"
         )
     if model_icon_urls is not None:
         assignments.append(
@@ -8495,6 +8517,7 @@ async def _proxy_http_request(
                 model_icon_url=model_metadata.get("icon_url"),
                 model_identity=model_metadata.get("identity"),
                 model_description=model_metadata.get("description"),
+                conversation_heading=model_metadata.get("conversation_heading"),
                 model_icon_urls=model_metadata.get("icon_urls"),
                 model_icon_by_id=model_metadata.get("icon_by_id"),
                 model_directory_cache_key=model_metadata.get("cache_key"),

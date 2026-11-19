@@ -2323,7 +2323,7 @@ class HarnessRunExecutor:
             name_text = str(name or "").strip()
             if not name_text:
                 return
-            if name_text in {"generate_image", "web_research"}:
+            if name_text in {"generate_image", "web_research", "library_search", "library_paper", "library_update_paper"}:
                 # This built-in is selected in DSH and cannot be replaced by
                 # a caller schema or a persisted Python tool with the same name.
                 return
@@ -2362,6 +2362,16 @@ class HarnessRunExecutor:
                 server_tool_names.add(name_text)
             else:
                 caller_tool_names.add(name_text)
+
+        request = getattr(self, "request", None)
+        library_enabled = bool(getattr(getattr(getattr(request, "app", None), "state", None), "enable_library", False))
+        if library_enabled and _as_dict(getattr(self, "metadata", {})).get("dsh_native") is True:
+            from open_webui.utils.library.tools import library_tool_definitions
+
+            for definition in library_tool_definitions(capability):
+                definitions.append(definition)
+                seen.add(definition["name"])
+                server_tool_names.add(definition["name"])
 
         # The UI's legacy tool picker still submits tool_ids.  Resolve those
         # modules once here and let the internal endpoint invoke the callable
@@ -4867,6 +4877,11 @@ class HarnessRunExecutor:
             from open_webui.utils.professional_search import load_professional_search
             professional_config = await asyncio.to_thread(load_professional_search)
             professional_enabled = professional_config.enabled and bool(professional_config.key.get_secret_value())
+            if professional_enabled and getattr(getattr(getattr(getattr(self, "request", None), "app", None), "state", None), "enable_library", False):
+                # Paper Q&A answers from the user's Library; it never offers paid professional search.
+                from open_webui.utils.library.service import paper_scope_for_chat
+                scope = await asyncio.to_thread(paper_scope_for_chat, str(self.user.id), self.run.chat_id)
+                professional_enabled = not scope.get("paper_ids")
             registered_tools = {} if preserve_session_binding else await self.client.rpc(
                 "session.setTools",
                 {
@@ -4905,6 +4920,10 @@ class HarnessRunExecutor:
                         and not is_image_model(self.model) and self.metadata.get("dsh_native") is True]
             builtin_tools = [name for name in _as_list(_as_dict(registered_tools).get("builtinTools"))
                              if name in {"generate_image", "web_research"}]
+            if not preserve_session_binding:
+                from open_webui.utils.library.tools import LIBRARY_TOOL_NAMES
+
+                builtin_tools.extend(name for name in LIBRARY_TOOL_NAMES if name in self.server_tool_names)
             if builtin_tools:
                 await self._append_event(
                     "tool.executor.authorization",

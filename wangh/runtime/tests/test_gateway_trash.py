@@ -422,3 +422,26 @@ def test_recycling_an_internal_symlink_preserves_its_target(workspace: Path):
     assert not link.is_symlink()
     gateway._restore_workspace_entry("f" * 32)
     assert link.is_symlink()
+
+
+def test_hidden_folders_keep_their_files_but_leave_the_quota(workspace, monkeypatch):
+    monkeypatch.setenv("AGENT_WORKSPACE_QUOTA_SCOPE", "projects")
+    monkeypatch.setenv("AGENT_WORKSPACE_QUOTA_BYTES", "10")
+    monkeypatch.delenv("OPEN_TERMINAL_API_KEY", raising=False)
+    library = workspace / ".folders/library"
+    notes = workspace / ".folders/notes"
+    library.mkdir(parents=True)
+    notes.mkdir(parents=True)
+    (library / "paper.pdf").write_bytes(b"12345678")
+    (notes / "a.txt").write_bytes(b"ab")
+    assert gateway._quota_used_bytes() == 10
+    with TestClient(gateway.app) as client:
+        assert client.put("/workspace/quota-exempt", json={"roots": [str(library)]}).status_code == 200
+        assert gateway._quota_used_bytes() == 2
+        usage = client.post("/workspace/storage/batch", json={"roots": [str(library)]}).json()
+        assert usage["quota_used_bytes"] == 2 and usage["scopes"][str(library)]["used_bytes"] == 8
+        # The files are untouched; uploads elsewhere now fit.
+        assert (library / "paper.pdf").read_bytes() == b"12345678"
+        asyncio.run(gateway._store_upload(str(notes), UploadFile(filename="b.txt", file=BytesIO(b"1234"))))
+        assert client.put("/workspace/quota-exempt", json={"roots": []}).status_code == 200
+        assert gateway._quota_used_bytes() == 14

@@ -72,10 +72,9 @@ describe('resident surface socket recovery', () => {
 			startupController: new AbortController(),
 			window: { dispatchEvent }, Event, CustomEvent,
 			setInterval: vi.fn(), clearInterval: vi.fn(), heartbeatInterval: null,
-			WEBUI_BASE_URL: '', WEBUI_BUILD_HASH: 'old-build',
-			$WEBUI_VERSION: 'old-release', $WEBUI_DEPLOYMENT_ID: 'old-deployment',
+			WEBUI_BASE_URL: '',
 			WEBUI_VERSION: { set: vi.fn() }, WEBUI_DEPLOYMENT_ID: { set: vi.fn() },
-			reconcileChatStates: vi.fn(), showRuntimeUpdate
+			reconcileChatStates: vi.fn(), showRuntimeUpdate, toast: { dismiss: vi.fn() }
 		};
 		const setup = runInNewContext(`${setupSocketOwner}; setupSocket;`, context) as (enabled: boolean) => Promise<void>;
 		await setup(true);
@@ -93,7 +92,7 @@ describe('resident surface socket recovery', () => {
 		settle({ dsh_wire_version: 'rc1', build_hash: 'new-build' });
 		await vi.waitFor(() => { expect(b.events()).toContain('wangh:runtime-version'); });
 		expect(b.events().filter(event => event === 'wangh:connection-restored')).toHaveLength(1);
-		expect(b.context.showRuntimeUpdate).toHaveBeenCalledOnce();
+		expect(b.context.showRuntimeUpdate).not.toHaveBeenCalled();
 	});
 
 	it('keeps recovery dispatched when the version endpoint fails', async () => {
@@ -110,6 +109,7 @@ describe('resident surface socket recovery', () => {
 		b.handlers.get('connect')!();
 		expect(b.events()).toEqual([]);
 		await vi.waitFor(() => { expect(b.events()).toEqual(['wangh:runtime-version', 'wangh:connection-restored']); });
+		expect(b.context.toast.dismiss).toHaveBeenCalledWith('wanglab-runtime-update');
 	});
 });
 

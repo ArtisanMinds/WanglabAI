@@ -1,0 +1,517 @@
+"""Reference cards: abstracts for a paper's bibliography, fetched once and cached with the paper.
+
+The reference entries themselves come from AI 导读. Abstracts are not printed in the paper, so code
+asks free, keyless public indexes, most authoritative first, and only for entries still missing one:
+
+1. Crossref by DOI (the publisher's deposited abstract), batched with ORed DOI filters.
+2. OpenAlex by DOI, 50 per request.
+3. Semantic Scholar's batch endpoint by DOI, arXiv ID or PMID (one request a second without a key).
+4. arXiv by arXiv ID and PubMed efetch by PMID, including IDs the indexes above reported.
+5. Entries without a DOI are found by title on OpenAlex, else by Crossref's match of the printed
+   entry, and accepted only when the normalized title, the year (±1) and the first author's family
+   name agree. Such a match also supplies the missing DOI/PMID, and steps 1-4 run again for those
+   entries; Semantic Scholar's title match is the last resort for entries still without any ID.
+
+A source that rate limits is paused for as long as it asks (OpenAlex pauses anonymous search under
+load), so a run falls through to the next source instead of hammering it.
+
+Each abstract keeps its source. An entry that is still missing one gets ``abstract_retry_at``:
+soon after a network failure, then a day, a week and a month after every source answered without
+one. Values already on an entry are never replaced. Nothing is sent but the entry's own
+identifiers, title or printed citation, plus the admin's OpenAlex or Semantic Scholar key to that
+index only (``reference_sources``). An entry no index knows can still get an abstract from the paper
+conversation, whose model searches the web and saves it with ``library_update_paper``.
+"""
+from __future__ import annotations
+
+import asyncio
+import contextvars
+import html
+import re
+import time
+import unicodedata
+import xml.etree.ElementTree as ET
+from collections import OrderedDict
+from dataclasses import dataclass, field
+from difflib import SequenceMatcher
+
+import httpx
+
+from open_webui.utils.library import bibliography
+
+CROSSREF = "https://api.crossref.org/works"
+OPENALEX = "https://api.openalex.org/works"
+SEMANTIC_SCHOLAR = "https://api.semanticscholar.org/graph/v1/paper/batch"
+SEMANTIC_SCHOLAR_MATCH = "https://api.semanticscholar.org/graph/v1/paper/search/match"
+ARXIV = "https://export.arxiv.org/api/query"
+PUBMED = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/efetch.fcgi"
+OPENALEX_FIELDS = "id,doi,title,publication_year,authorships,abstract_inverted_index,cited_by_count,ids,type"
+BATCH = {"crossref": 20, "openalex": 50, "semanticscholar": 100, "arxiv": 50, "pubmed": 100}
+MAX_TITLE_SEARCHES = 120
+MAX_TITLE_MATCHES = 10  # Semantic Scholar's last-resort title match, one a second
+CONCURRENCY = 3
+S2_INTERVAL = 1.05
+TIMEOUT = httpx.Timeout(10, connect=4)
+SLOW_TIMEOUT = httpx.Timeout(25, connect=4)  # arXiv's export API often takes 10 s or more
+CACHE_TTL = 24 * 60 * 60
+MISS_TTL = 60 * 60  # entries checked before retry markers existed
+RETRY_SOON = 30 * 60  # a source was unreachable or kept rate limiting
+RETRY_LATER = (24 * 60 * 60, 7 * 24 * 60 * 60, 30 * 24 * 60 * 60)  # every source answered without one
+FOUND = ("abstract", "abstract_source", "abstract_url", "doi", "doi_source", "pmid", "arxiv_id", "year", "openalex_id", "cited_by_count")
+MARKERS = ("abstract_checked_at", "abstract_retry_at", "abstract_attempts")
+# Records that carry a work's title but describe something else (e.g. a review of the cited book).
+NOT_THE_WORK = {"book-review", "peer-review", "erratum", "retraction", "paratext", "editorial", "letter"}
+REVIEW_DOIS = ("10.5860/choice.",)  # Choice Reviews, indexed under the reviewed book's title and authors
+_PMID = re.compile(r"\bPMID\s*:?\s*(\d{1,9})\b", re.I)
+_cache: OrderedDict[str, tuple[float, dict]] = OrderedDict()
+_s2_next = 0.0
+_paused: dict[str, float] = {}  # source -> monotonic time its rate limit ends
+_keys: contextvars.ContextVar[dict] = contextvars.ContextVar("library_reference_keys", default={})
+
+
+@dataclass(eq=False)
+class _Ref:
+    item: dict
+    doi: str | None = None
+    arxiv: str | None = None
+    pmid: str | None = None
+    found: dict = field(default_factory=dict)
+    asked: set = field(default_factory=set)
+    failed: bool = False
+
+    def __post_init__(self):
+        item = self.item
+        printed = bibliography.find_identifiers(" ".join(str(item.get(key) or "") for key in ("text", "venue")))
+        self.doi = bibliography.clean_doi(item.get("doi")) or printed["doi"]
+        self.arxiv = bibliography.clean_arxiv(item.get("arxiv_id")) or printed["arxiv_id"]
+        if not self.arxiv and self.doi and self.doi.startswith("10.48550/arxiv."):
+            self.arxiv = bibliography.clean_arxiv(self.doi.split("arxiv.", 1)[1])
+        pmid = re.fullmatch(r"\d{1,9}", str(item.get("pmid") or "")) or _PMID.search(str(item.get("text") or ""))
+        self.pmid = pmid.group(pmid.re.groups) if pmid else None
+        # Identifiers printed in the entry but missing from its parsed fields are kept too.
+        for key, value in (("doi", self.doi), ("arxiv_id", self.arxiv), ("pmid", self.pmid)):
+            if value and not item.get(key):
+                self.found.setdefault(key, value)
+        if self.doi and not item.get("doi"):
+            self.found.setdefault("doi_source", "printed")
+
+    @property
+    def done(self) -> bool:
+        return bool(self.found.get("abstract"))
+
+    def add(self, source: str, abstract=None, **ids):
+        """Record what a source returned; the first abstract and the first value of each id win."""
+        abstract = clean_abstract(abstract)
+        if abstract and not self.done:
+            self.found.update(abstract=abstract, abstract_source=source)
+        for key, value in ids.items():
+            if value in (None, "") or self.found.get(key) or self.item.get(key) or \
+                    (key == "doi" and str(value).startswith(REVIEW_DOIS)):
+                continue
+            self.found[key] = value
+            if key == "doi" and not self.doi:
+                self.doi, self.found["doi_source"] = value, source
+            elif key == "pmid":
+                self.pmid = self.pmid or value
+            elif key == "arxiv_id":
+                self.arxiv = self.arxiv or value
+
+
+def clean_abstract(value) -> str:
+    """Plain text from JATS/HTML markup; a heading word or a placeholder line is not an abstract."""
+    if not isinstance(value, str):
+        return ""
+    value = re.sub(r"<(jats:)?title>.*?</(jats:)?title>", " ", value, flags=re.S | re.I)
+    value = html.unescape(re.sub(r"<[^>]+>", " ", re.sub(r"</(jats:)?p>", "\n\n", value, flags=re.I)))
+    value = "\n\n".join(" ".join(part.split()) for part in re.split(r"\n\s*\n", value) if part.strip())
+    value = re.sub(r"^(abstract|summary)\s*[:.]?\s+", "", value, flags=re.I)
+    return value[:12000] if len(value.split()) >= 8 else ""
+
+
+def _abstract(inverted: dict | None) -> str:
+    if not isinstance(inverted, dict):
+        return ""
+    words = sorted((position, word) for word, positions in inverted.items() if isinstance(word, str) and isinstance(positions, list)
+                   for position in positions if isinstance(position, int) and not isinstance(position, bool) and position >= 0)
+    return " ".join(word for _, word in words)
+
+
+def normalize_title(value) -> str:
+    value = unicodedata.normalize("NFKD", html.unescape(re.sub(r"<[^>]+>", "", str(value or ""))))
+    value = "".join(char for char in value if not unicodedata.combining(char)).casefold()
+    return " ".join(re.findall(r"[^\W_]+", value))
+
+
+def same_title(a, b) -> bool:
+    """Normalized titles agree, allowing a few changed characters or a subtitle after ":", "—", "(" or "."."""
+    left, right = normalize_title(a), normalize_title(b)
+    if not left or not right:
+        return False
+    if left == right or SequenceMatcher(None, left, right).ratio() >= 0.92:
+        return True
+    (short, _), (_, raw) = sorted(((left, a), (right, b)), key=lambda pair: len(pair[0]))
+    return len(short.split()) >= 3 and any(normalize_title(str(raw)[:separator.start()]) == short
+                                           for separator in re.finditer(r"\s*[:—–(.?]|\s+-\s+", str(raw)))
+
+
+def _letters(value) -> str:
+    return "".join(char for char in normalize_title(value) if char.isalpha())
+
+
+def first_family(authors) -> str:
+    """The first printed author's family name: "Y. LeCun", "LeCun Y", "LeCun, Y." or "Vaswani et al."."""
+    first = re.split(r",|;|\band\b|&|\bet al\b", str(authors or ""), maxsplit=1)[0]
+    words = [word for word in re.findall(r"[^\W\d_]+(?:[-‐'’][^\W\d_]+)*", first) if len(word) > 1]
+    return _letters(max(words, key=len)) if words else ""
+
+
+def same_work(item: dict, *, title, year=None, authors=()) -> bool:
+    """A title-search hit is the cited work only when title, year (±1) and first author agree.
+
+    Short titles such as "Biologically inspired robots" match many different works on title alone, so
+    an entry without year and author must match its title exactly.
+    """
+    if not same_title(title, item.get("title")):
+        return False
+    printed = re.search(r"\d{4}", str(item.get("year") or ""))
+    if printed and year and abs(int(printed.group(0)) - int(year)) > 1:
+        return False
+    family = first_family(item.get("authors"))
+    names = [_letters(name) for name in authors if name][:3]
+    # A name printed in another script (e.g. 王浩 for "Hao Wang") cannot be compared letter by letter.
+    if family and family.isascii() and names and not any(family in name for name in names):
+        return False
+    return bool(printed or family) or normalize_title(title) == normalize_title(item.get("title"))
+
+
+def due(item: dict, now: float | None = None) -> bool:
+    """Missing an abstract and past its retry marker."""
+    if item.get("abstract"):
+        return False
+    retry = item.get("abstract_retry_at")
+    if retry is None and item.get("abstract_checked_at"):
+        retry = item["abstract_checked_at"] + MISS_TTL
+    return (retry or 0) <= (time.time() if now is None else now)
+
+
+def merge_found(target: dict, source: dict) -> dict:
+    """target plus source's lookup results: found values only fill gaps; retry markers follow source."""
+    merged = {**target, **{key: source[key] for key in FOUND
+                           if source.get(key) not in (None, "") and target.get(key) in (None, "")}}
+    for key in MARKERS:
+        if key in source:
+            merged[key] = source[key]
+        else:
+            merged.pop(key, None)
+    return merged
+
+
+def keep_known(items: list[dict], known: list[dict]) -> list[dict]:
+    """Carry abstracts and retry markers from an earlier run over to the same entries, so a rerun
+    neither empties filled cards nor asks again for entries that are waiting out a miss."""
+    found = {(entry.get("label"), entry.get("title")): entry for entry in known
+             if entry.get("abstract") or entry.get("abstract_checked_at")}
+    return [merge_found(item, found[(item.get("label"), item.get("title"))])
+            if not item.get("abstract") and (item.get("label"), item.get("title")) in found else item
+            for item in items]
+
+
+# ---------------------------------------------------------------- sources
+
+async def _request(client: httpx.AsyncClient, method: str, url: str, *, source: str, **kwargs) -> httpx.Response | None:
+    """The response, or None when the source is unreachable or rate limited.
+
+    429/503 are retried twice after the advertised wait; a source that asks for longer than 8 s, or
+    still refuses, is paused for that long (at least a minute) and not asked again until then.
+    """
+    if _paused.get(source, 0) > time.monotonic():
+        return None
+    keys = _keys.get()
+    if source.startswith("openalex") and keys.get("openalex"):
+        kwargs["params"] = {**kwargs.get("params", {}), "api_key": keys["openalex"]}
+    elif source == "semanticscholar" and keys.get("semantic_scholar"):
+        kwargs["headers"] = {**kwargs.get("headers", {}), "x-api-key": keys["semantic_scholar"]}
+    for attempt in range(3):
+        try:
+            response = await client.request(method, url, timeout=SLOW_TIMEOUT if source == "arxiv" else TIMEOUT, **kwargs)
+        except httpx.HTTPError:
+            return None
+        if response.status_code not in (429, 503):
+            return None if response.status_code >= 500 else response
+        try:
+            delay = max(0.0, float(response.headers.get("retry-after") or 1.5 * 2 ** attempt))
+        except ValueError:
+            delay = 1.5 * 2 ** attempt
+        if attempt == 2 or delay > 8:
+            _paused[source] = time.monotonic() + min(15 * 60, max(60.0, delay))
+            return None
+        await asyncio.sleep(delay)
+    return None
+
+
+def _json(response: httpx.Response, *path):
+    try:
+        value = response.json()
+        for key in path:
+            value = value[key]
+        return value
+    except (ValueError, KeyError, TypeError, IndexError):
+        return None
+
+
+def _chunks(values: list, size: int):
+    return (values[start:start + size] for start in range(0, len(values), size))
+
+
+def _bare_doi(value) -> str:
+    return re.sub(r"^https?://(dx\.)?doi\.org/", "", str(value or ""), flags=re.I).lower()
+
+
+def _openalex_work(ref: _Ref, work: dict):
+    ref.asked.add("openalex")
+    ids = work.get("ids") or {}
+    year = work.get("publication_year")
+    ref.add("openalex", _abstract(work.get("abstract_inverted_index")), doi=_bare_doi(work.get("doi")) or None,
+            pmid=str(ids.get("pmid") or "").rstrip("/").rsplit("/", 1)[-1] or None,
+            openalex_id=work.get("id"), cited_by_count=work.get("cited_by_count"),
+            year=str(year) if year else None)
+
+
+async def _crossref(client, refs: list[_Ref]):
+    pending = [ref for ref in refs if ref.doi and not ref.done and "crossref" not in ref.asked and "," not in ref.doi]
+    for chunk in _chunks(pending, BATCH["crossref"]):
+        # Crossref ORs repeated filters of the same name.
+        response = await _request(client, "GET", CROSSREF, source="crossref", params={
+            "filter": ",".join(f"doi:{ref.doi}" for ref in chunk), "rows": len(chunk), "select": "DOI,abstract"})
+        for ref in chunk:
+            ref.asked.add("crossref")
+            ref.failed |= response is None
+        works = {str(work.get("DOI") or "").lower(): work for work in (_json(response, "message", "items") or [])
+                 if isinstance(work, dict)} if response is not None and response.status_code == 200 else {}
+        for ref in chunk:
+            if ref.doi in works:
+                ref.add("crossref", works[ref.doi].get("abstract"))
+
+
+async def _openalex(client, refs: list[_Ref]):
+    pending = [ref for ref in refs if ref.doi and not ref.done and "openalex" not in ref.asked and not re.search(r"[|,]", ref.doi)]
+    for chunk in _chunks(pending, BATCH["openalex"]):
+        response = await _request(client, "GET", OPENALEX, source="openalex", params={
+            "filter": "doi:" + "|".join(ref.doi for ref in chunk), "per-page": BATCH["openalex"], "select": OPENALEX_FIELDS})
+        for ref in chunk:
+            ref.asked.add("openalex")
+            ref.failed |= response is None
+        works = {_bare_doi(work.get("doi")): work for work in (_json(response, "results") or [])
+                 if isinstance(work, dict)} if response is not None and response.status_code == 200 else {}
+        for ref in chunk:
+            if ref.doi in works:
+                _openalex_work(ref, works[ref.doi])
+
+
+async def _s2_turn():
+    """Without a key Semantic Scholar allows about one request a second."""
+    global _s2_next
+    now = time.monotonic()
+    wait, _s2_next = max(0.0, _s2_next - now), max(now, _s2_next) + S2_INTERVAL
+    if wait:
+        await asyncio.sleep(wait)
+
+
+def _s2_paper(ref: _Ref, paper: dict):
+    ids = paper.get("externalIds") or {}
+    ref.add("semanticscholar", paper.get("abstract"), doi=bibliography.clean_doi(ids.get("DOI")),
+            pmid=str(ids.get("PubMed") or "") or None, arxiv_id=bibliography.clean_arxiv(ids.get("ArXiv")))
+
+
+async def _semantic_scholar(client, refs: list[_Ref]):
+    pending = []
+    for ref in refs:
+        if ref.done or "semanticscholar" in ref.asked:
+            continue
+        key = f"DOI:{ref.doi}" if ref.doi and not ref.doi.startswith("10.48550/") else \
+            f"ARXIV:{re.sub(r'v[0-9]+$', '', ref.arxiv)}" if ref.arxiv else f"PMID:{ref.pmid}" if ref.pmid else None
+        if key:
+            pending.append((key, ref))
+    for chunk in _chunks(pending, BATCH["semanticscholar"]):
+        await _s2_turn()
+        response = await _request(client, "POST", SEMANTIC_SCHOLAR, source="semanticscholar", params={"fields": "title,abstract,externalIds,year"},
+                                  json={"ids": [key for key, _ in chunk]})
+        papers = _json(response) if response is not None and response.status_code == 200 else None
+        for position, (_, ref) in enumerate(chunk):
+            ref.asked.add("semanticscholar")
+            ref.failed |= response is None
+            paper = papers[position] if isinstance(papers, list) and position < len(papers) else None
+            if isinstance(paper, dict):
+                _s2_paper(ref, paper)
+
+
+_ATOM = "{http://www.w3.org/2005/Atom}"
+
+
+async def _arxiv(client, refs: list[_Ref]):
+    pending = [ref for ref in refs if ref.arxiv and not ref.done and "arxiv" not in ref.asked]
+    for chunk in _chunks(pending, BATCH["arxiv"]):
+        response = await _request(client, "GET", ARXIV, source="arxiv", params={
+            "id_list": ",".join(ref.arxiv for ref in chunk), "max_results": len(chunk)})
+        summaries = {}
+        if response is not None and response.status_code == 200:
+            try:
+                for entry in ET.fromstring(response.content).findall(f"{_ATOM}entry"):
+                    found = re.search(r"arxiv\.org/abs/(.+?)(v\d+)?$", entry.findtext(f"{_ATOM}id") or "")
+                    if found:
+                        summaries[found.group(1).lower()] = entry.findtext(f"{_ATOM}summary")
+            except ET.ParseError:
+                response = None
+        for ref in chunk:
+            ref.asked.add("arxiv")
+            ref.failed |= response is None
+            ref.add("arxiv", summaries.get(re.sub(r"v[0-9]+$", "", ref.arxiv).lower()))
+
+
+async def _pubmed(client, refs: list[_Ref]):
+    pending = [ref for ref in refs if ref.pmid and not ref.done and "pubmed" not in ref.asked]
+    for chunk in _chunks(pending, BATCH["pubmed"]):
+        response = await _request(client, "GET", PUBMED, source="pubmed", params={
+            "db": "pubmed", "id": ",".join(ref.pmid for ref in chunk), "retmode": "xml", "tool": "WanglabAI-Library"})
+        abstracts = {}
+        if response is not None and response.status_code == 200:
+            try:
+                for article in ET.fromstring(response.content).iter("PubmedArticle"):
+                    parts = [(part.get("Label") or "", " ".join("".join(part.itertext()).split()))
+                             for part in article.iterfind("MedlineCitation/Article/Abstract/AbstractText")]
+                    abstracts[article.findtext("MedlineCitation/PMID") or ""] = "\n\n".join(
+                        f"{label.capitalize()}: {text}" if label else text for label, text in parts if text)
+            except ET.ParseError:
+                response = None
+        for ref in chunk:
+            ref.asked.add("pubmed")
+            ref.failed |= response is None
+            ref.add("pubmed", abstracts.get(ref.pmid))
+
+
+async def _by_title(client, ref: _Ref, crossref_slot: asyncio.Semaphore):
+    """OpenAlex title search, then Crossref's match of the printed entry when no DOI was found."""
+    query = re.sub(r"[,|:]", " ", ref.item["title"])[:300]
+    response = await _request(client, "GET", OPENALEX, source="openalex-search", params={
+        "filter": f"title.search:{query}", "per-page": 5, "select": OPENALEX_FIELDS})
+    ref.failed |= response is None
+    works = [work for work in (_json(response, "results") or []) if isinstance(work, dict)
+             and work.get("type") not in NOT_THE_WORK and same_work(
+                 ref.item, title=work.get("title"), year=work.get("publication_year"),
+                 authors=[(entry.get("author") or {}).get("display_name") for entry in work.get("authorships") or []])] \
+        if response is not None and response.status_code == 200 else []
+    # IDs from the published version over a preprint; the abstract from any matching record.
+    works.sort(key=lambda work: (work.get("type") == "preprint", not work.get("doi"), not work.get("abstract_inverted_index")))
+    for work in works[:1]:
+        _openalex_work(ref, work)
+    for work in works[1:]:
+        ref.add("openalex", _abstract(work.get("abstract_inverted_index")))
+    if ref.done or ref.doi:
+        return
+    async with crossref_slot:
+        response = await _request(client, "GET", CROSSREF, source="crossref", params={
+            "query.bibliographic": (ref.item.get("text") or ref.item["title"])[:500], "rows": 5,
+            "select": "DOI,title,author,issued,abstract,type"})
+    ref.failed |= response is None
+    works = _json(response, "message", "items") if response is not None and response.status_code == 200 else None
+    for work in [work for work in works or [] if isinstance(work, dict) and work.get("type") not in NOT_THE_WORK]:
+        issued = ((work.get("issued") or {}).get("date-parts") or [[None]])[0] or [None]
+        authors = [" ".join(filter(None, (person.get("given"), person.get("family") or person.get("name"))))
+                   for person in work.get("author") or [] if isinstance(person, dict)]
+        if same_work(ref.item, title=(work.get("title") or [""])[0], year=issued[0], authors=authors):
+            ref.asked.add("crossref")
+            ref.add("crossref", work.get("abstract"), doi=bibliography.clean_doi(work.get("DOI")))
+            return
+
+
+async def _s2_title(client, ref: _Ref):
+    await _s2_turn()
+    response = await _request(client, "GET", SEMANTIC_SCHOLAR_MATCH, source="semanticscholar", params={
+        "query": ref.item["title"][:300], "fields": "title,abstract,externalIds,year,authors"})
+    ref.failed |= response is None
+    papers = _json(response, "data") if response is not None and response.status_code == 200 else None
+    for paper in [paper for paper in papers or [] if isinstance(paper, dict)][:1]:
+        if same_work(ref.item, title=paper.get("title"), year=paper.get("year"),
+                     authors=[author.get("name") for author in paper.get("authors") or [] if isinstance(author, dict)]):
+            _s2_paper(ref, paper)
+
+
+async def _by_ids(client, refs: list[_Ref]):
+    for source in (_crossref, _openalex, _semantic_scholar, _arxiv, _pubmed):
+        await source(client, refs)
+
+
+async def _resolve(client, refs: list[_Ref]):
+    await _by_ids(client, refs)
+    titled = [ref for ref in refs if not ref.done and not ref.doi and ref.item.get("title")][:MAX_TITLE_SEARCHES]
+    slots, crossref_slot = asyncio.Semaphore(CONCURRENCY), asyncio.Semaphore(1)
+
+    async def search(ref):
+        async with slots:
+            await _by_title(client, ref, crossref_slot)
+    await asyncio.gather(*(search(ref) for ref in titled))
+    # A title match can supply a DOI or PMID that the ID sources know an abstract for.
+    await _by_ids(client, [ref for ref in titled if not ref.done])
+    matched = [ref for ref in titled if not (ref.done or ref.doi or ref.arxiv or ref.pmid)][:MAX_TITLE_MATCHES]
+    for ref in matched:
+        await _s2_title(client, ref)
+    await _by_ids(client, [ref for ref in matched if not ref.done])
+
+
+def _finish(ref: _Ref, now: int) -> dict:
+    found = {key: value for key, value in ref.found.items() if value not in (None, "")}
+    if ref.done:
+        return merge_found(ref.item, {**found, "abstract_checked_at": now})
+    attempts = int(ref.item.get("abstract_attempts") or 0) + (0 if ref.failed else 1)
+    delay = RETRY_SOON if ref.failed else RETRY_LATER[min(attempts, len(RETRY_LATER)) - 1]
+    return merge_found(ref.item, {**found, "abstract_checked_at": now, "abstract_retry_at": now + delay,
+                                  "abstract_attempts": attempts})
+
+
+def _key(item: dict) -> str:
+    """The cache key: the DOI, else title|year|authors; "" (not cached) for an entry with neither."""
+    doi = bibliography.clean_doi(item.get("doi"))
+    return doi or ("|".join(str(item.get(field) or "").strip().casefold() for field in ("title", "year", "authors"))
+                   if item.get("title") else "")
+
+
+async def with_abstracts(items: list[dict], *, client: httpx.AsyncClient | None = None,
+                         cache: OrderedDict | None = None, keys: dict | None = None) -> list[dict]:
+    """items with abstracts filled where a public index has one; entries that are not due stay as they are.
+
+    A function-owned client uses the process cache and the admin's index keys; an injected client
+    (tests) uses ``cache`` and ``keys`` if given.
+    """
+    now, owned = int(time.time()), client is None
+    cache = _cache if owned and cache is None else cache
+    out, refs = list(items), []
+    for position, item in enumerate(items):
+        if not due(item, now):
+            continue
+        cached = cache.get(_key(item)) if cache is not None and _key(item) else None
+        if cached and cached[0] > time.monotonic():
+            out[position] = _finish(_Ref(item, found=dict(cached[1])), now)
+        else:
+            refs.append((position, _Ref(item)))
+    if not refs:
+        return out
+    if keys is None and owned:
+        from open_webui.utils.library import reference_sources
+        keys = await asyncio.to_thread(reference_sources.load_keys)
+    client = client or httpx.AsyncClient(timeout=TIMEOUT, follow_redirects=True,
+                                         headers={"User-Agent": bibliography.USER_AGENT})
+    token = _keys.set(keys or {})
+    try:
+        await _resolve(client, [ref for _, ref in refs])
+    finally:
+        _keys.reset(token)
+        if owned:
+            await client.aclose()
+    for position, ref in refs:
+        out[position] = _finish(ref, now)
+        if cache is not None and _key(ref.item) and (ref.done or not ref.failed):
+            cache[_key(ref.item)] = (time.monotonic() + (CACHE_TTL if ref.done else MISS_TTL), dict(ref.found))
+            cache.move_to_end(_key(ref.item))
+            while len(cache) > 2048:
+                cache.popitem(last=False)
+    return out

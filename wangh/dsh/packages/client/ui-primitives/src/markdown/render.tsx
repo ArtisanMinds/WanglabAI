@@ -631,6 +631,10 @@ function MarkdownAnchor({ href, glyph, children }: {
 /** Local destinations use the scoped file delegate after settlement. */
 function renderAnchor(url: string, children: ReactNode[], key: Key, glyph = true, streaming = false): ReactNode {
   if (isWebFileContent(url)) return <a key={key} href={url}>{children}</a>
+  // Library citations belong to the WebUI host, not the session filesystem or browser panel.
+  if (/^\/library\/papers\/[a-zA-Z0-9_-]+(?:\?page=[1-9]\d*)?$/u.test(url)) {
+    return <a key={key} href={url} target="_blank" rel="noopener noreferrer">{children}</a>
+  }
   const file = parseFileLink(url)
   if (file !== undefined) {
     if (streaming) return <Fragment key={key}>{children}</Fragment>

@@ -43,8 +43,8 @@ def test_executor_idle_is_rounded_and_never_shorter_than_the_dsh_session(raw, se
 
 def test_compose_passes_both_openwebui_owned_lifetimes():
     compose = (_ROOT / "wangh/deploy/production/compose.json").read_text()
-    assert compose.count('"AGENT_IDLE_TIMEOUT_MINUTES": "${WANGLAB_AGENT_IDLE_TIMEOUT_MINUTES:-15}"') == 5
-    assert compose.count('"AGENT_TERMINAL_IDLE_TIMEOUT_MINUTES": "${WANGLAB_TERMINALS_IDLE_TIMEOUT_MINUTES:-30}"') == 1
+    assert compose.count('"AGENT_IDLE_TIMEOUT_MINUTES": "${WANGLAB_AGENT_IDLE_TIMEOUT_MINUTES:-15}"') == 6
+    assert compose.count('"AGENT_TERMINAL_IDLE_TIMEOUT_MINUTES": "${WANGLAB_TERMINALS_IDLE_TIMEOUT_MINUTES:-30}"') == 2
     entrypoint = (_ROOT / "wangh/runtime/unified-entrypoint.sh").read_text()
     assert entrypoint.count("${AGENT_TERMINAL_IDLE_TIMEOUT_MINUTES:-30}") == 2
 

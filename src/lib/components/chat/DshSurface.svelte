@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { createDshOfficePreviewBridge } from '$lib/utils/dshOfficePreviewBridge';
 	import { getContext, onDestroy, onMount } from 'svelte';
+	import { v4 as uuidv4 } from 'uuid';
 	import { matchShortcut } from '$lib/shortcuts';
 	import type { i18n as I18n } from 'i18next';
 	import type { Writable } from 'svelte/store';
@@ -18,6 +19,7 @@
 	import FullAccessConfirmation from './FullAccessConfirmation.svelte';
 	import { skillMarketSelection } from '$lib/stores';
 	import type { SkillDraftRequest } from '$lib/utils/skill-market';
+	import type { LibraryPassage } from '$lib/utils/libraryConversation';
 	import { saveUISettings } from '$lib/utils/uiSettings';
 	import { freezeDuringSidebarResize } from '$lib/utils/iframeResize';
 	import { resolveDshFileAttachment } from '$lib/apis/files';
@@ -97,6 +99,12 @@
 	let recoveryTimer: ReturnType<typeof setTimeout> | null = null;
 	let recoveryAttempt = 0;
 	const RECOVERY_DELAYS_MS = [1_000, 2_000, 4_000, 8_000, 15_000];
+	// A first start that fails transiently (busy server, workspace still starting) retries
+	// quietly a few times before the error is shown; a successful start resets the budget.
+	const STARTUP_RETRY_DELAYS_MS = [1_000, 2_500, 5_000];
+	let startupRetry = 0;
+	let startupRetryTarget = '';
+	let startupRetrying = false;
 	let initialRecoveryTarget = '';
 	let residentDraft = false;
 	let boundChatId = '';
@@ -255,9 +263,26 @@
 	const clearRecovery = () => {
 		if (recoveryTimer !== null) clearTimeout(recoveryTimer);
 		recoveryTimer = null;
+		startupRetrying = false;
 	};
 	const scheduleRecovery = () => {
 		clearRecovery();
+		if (!readyOnce && phase === 'error' && errorAction === 'retry' && !navigationPending) {
+			if (startupRetryTarget !== chatId) {
+				startupRetryTarget = chatId;
+				startupRetry = 0;
+			}
+			if (startupRetry >= STARTUP_RETRY_DELAYS_MS.length) return;
+			const delay = STARTUP_RETRY_DELAYS_MS[startupRetry];
+			startupRetry += 1;
+			startupRetrying = true;
+			recoveryTimer = setTimeout(() => {
+				recoveryTimer = null;
+				startupRetrying = false;
+				if (!readyOnce && phase === 'error' && errorAction === 'retry' && startupRetryTarget === chatId) retry();
+			}, delay);
+			return;
+		}
 		if (!readyOnce || phase !== 'error' || errorAction !== 'retry') return;
 		const delay = RECOVERY_DELAYS_MS[Math.min(recoveryAttempt, RECOVERY_DELAYS_MS.length - 1)];
 		recoveryAttempt += 1;
@@ -297,16 +322,17 @@
 				failSurface($i18n.t('Your session has expired. Sign in again.'), 'signin');
 				return;
 			}
-			if (!auth?.ok || !version?.ok) {
+			// A slow or interrupted probe says nothing about the frame still loading;
+			// the startup timeout remains the bound for a runtime that never answers.
+			if (auth === null || version === null) return;
+			if (!auth.ok || !version.ok) {
 				if (phase !== 'ready') failSurface($i18n.t('Conversation runtime is unavailable'));
 				return;
 			}
 			const release = await version.json();
 			if (request === generation) applyRuntimeVersion(release);
 		} catch {
-			if (request === generation && phase !== 'ready') {
-				failSurface($i18n.t('Conversation runtime is unavailable'));
-			}
+			// An unreadable version body is as inconclusive as a timeout.
 		} finally {
 			if (runtimeCheckGeneration === request) runtimeCheckGeneration = null;
 		}
@@ -315,12 +341,6 @@
 		if (typeof release.dsh_wire_version === 'string' && release.dsh_wire_version !== DSH_WIRE_VERSION) {
 			failSurface($i18n.t('The service has been updated. Refresh this page.'), 'refresh');
 			return;
-		}
-		if (release.build_hash && release.build_hash !== WEBUI_BUILD_HASH) {
-			toast.info($i18n.t('The service has been updated. Refresh this page.'), {
-				id: 'wanglab-runtime-update', duration: Infinity,
-				action: { label: $i18n.t('Refresh'), onClick: () => window.location.reload() }
-			});
 		}
 	};
 	const handleRuntimeVersion = (event: Event) => {
@@ -349,9 +369,11 @@
 		phase = 'ready';
 		readyOnce = true;
 		recoveryAttempt = 0;
+		startupRetry = 0;
 		clearRecovery();
 		clearStartupTimers();
 		flushSkillUse();
+		flushDraftInsertion();
 		if (pendingPanel !== null) {
 			const panel = pendingPanel;
 			pendingPanel = null;
@@ -402,6 +424,73 @@
 			window.origin
 		);
 	};
+
+	type DraftImage = { name: string; dataUrl: string };
+	let pendingDraftInsertion: { chatId: string; requestId: string; text: string; image?: DraftImage; passage?: LibraryPassage;
+		sent: boolean; attempts: number; resolve: (ok: boolean) => void; timer: ReturnType<typeof setTimeout>;
+		resend: ReturnType<typeof setTimeout> | null } | null = null;
+	// The frame answers at once; an unanswered or refused insertion (editor still mounting,
+	// a send in flight) is sent again under the same request id, which the frame applies once.
+	const DRAFT_RESEND_MS = 1_500;
+	const DRAFT_REFUSED_RETRY_MS = 600;
+	const DRAFT_ATTEMPTS = 10;
+	const finishDraftInsertion = (ok: boolean) => {
+		if (!pendingDraftInsertion) return;
+		clearTimeout(pendingDraftInsertion.timer);
+		if (pendingDraftInsertion.resend !== null) clearTimeout(pendingDraftInsertion.resend);
+		pendingDraftInsertion.resolve(ok);
+		pendingDraftInsertion = null;
+	};
+	const resendDraftInsertion = (delay: number) => {
+		const pending = pendingDraftInsertion;
+		if (!pending) return;
+		if (pending.resend !== null) clearTimeout(pending.resend);
+		pending.resend = setTimeout(() => {
+			if (pendingDraftInsertion !== pending) return;
+			pending.resend = null;
+			if (pending.attempts >= DRAFT_ATTEMPTS) {
+				finishDraftInsertion(false);
+				return;
+			}
+			pending.sent = false;
+			flushDraftInsertion();
+		}, delay);
+	};
+	const flushDraftInsertion = () => {
+		const pending = pendingDraftInsertion;
+		if (!pending || pending.sent || phase !== 'ready' || workspaceRebinding || !frame?.contentWindow ||
+			boundChatId !== pending.chatId || chatId !== pending.chatId) return;
+		pending.sent = true;
+		pending.attempts += 1;
+		frame.contentWindow.postMessage({ type: 'wangh:dsh:insert-draft', sessionId: frameSessionId,
+			requestId: pending.requestId, text: pending.text, ...(pending.image ? { image: pending.image } : {}),
+			...(pending.passage ? { passage: pending.passage } : {}) },
+			window.origin);
+		resendDraftInsertion(DRAFT_RESEND_MS);
+	};
+	const receiveDraftInsertionResult = (ok: boolean) => {
+		if (ok || (pendingDraftInsertion?.attempts ?? DRAFT_ATTEMPTS) >= DRAFT_ATTEMPTS) finishDraftInsertion(ok);
+		else resendDraftInsertion(DRAFT_REFUSED_RETRY_MS);
+	};
+	/**
+	 * Append Library or other host context to the existing composer; never sends it.
+	 * Waits through the conversation's startup, including its quiet retries.
+	 * @param text - draft context; may be empty when an image is attached.
+	 * @param image - optional PNG or JPEG data URL attached like a pasted image.
+	 * @returns whether the composer accepted the text and image.
+	 */
+	const insertInDraft = (text: string, image?: DraftImage, passage?: LibraryPassage): Promise<boolean> => {
+		finishDraftInsertion(false);
+		return new Promise((resolve) => {
+			pendingDraftInsertion = { chatId, text, image, passage, requestId: uuidv4(), sent: false, attempts: 0, resolve,
+				timer: setTimeout(() => finishDraftInsertion(false), 60_000), resend: null };
+			flushDraftInsertion();
+		});
+	};
+	export const insertPromptInDraft = (text: string, image?: DraftImage): Promise<boolean> =>
+		((!text.trim() && !image) || text.length > 32_000) ? Promise.resolve(false) : insertInDraft(text, image);
+	export const insertPassageInDraft = (passage: LibraryPassage, image?: DraftImage): Promise<boolean> =>
+		passage.text.trim() || image ? insertInDraft('', image, passage) : Promise.resolve(false);
 
 	// Opening the market reads the Session's skill catalog in the background, so
 	// a skill chosen after a long idle does not wait for a cold catalog.
@@ -629,7 +718,7 @@
 				throw new Error('Conversation binding changed during recovery');
 			}
 			if (request !== generation || frame?.contentWindow !== target || hasFatalError()) return;
-			const requestId = crypto.randomUUID();
+			const requestId = uuidv4();
 			rebindRequestId = requestId;
 			rebindSessionId = workspace.sessionId;
 			rebindWorkspaceRoot = workspace.root;
@@ -758,6 +847,12 @@
 	};
 
 	const handleMessage = async (event: MessageEvent) => {
+		if (event.origin === window.origin && event.source === frame?.contentWindow &&
+			event.data?.type === 'wangh:dsh:insert-draft-result' &&
+			event.data.sessionId === frameSessionId && event.data.requestId === pendingDraftInsertion?.requestId) {
+			receiveDraftInsertionResult(event.data.ok === true);
+			return;
+		}
 		if (
 			event.origin === window.origin &&
 			event.source === frame?.contentWindow &&
@@ -1148,6 +1243,7 @@
 	});
 
 	onDestroy(() => {
+		finishDraftInsertion(false);
 		recoveryAttempted = false;
 		clearPreviews();
 		finishPermissionConfirmation(false);
@@ -1213,7 +1309,7 @@
 					src={frameSource}
 					title={surfaceLabel}
 					data-dsh-conversation
-					class:invisible={view.hidden}
+					class:invisible={view.hidden || startupRetrying}
 					inert={view.inert}
 					bind:this={frame}
 					allow="clipboard-read; clipboard-write"
@@ -1224,7 +1320,7 @@
 			{/key}
 		{/if}
 
-		{#if view.hidden}
+		{#if view.hidden || startupRetrying}
 			<div class="surface-state surface-progress" role="status">
 				<Spinner className="size-5" />
 				<span>{$i18n.t('Loading conversation')}</span>

@@ -8,6 +8,9 @@ MAX_COMPOSER_FILES = 20
 MAX_WORKSPACE_UPLOAD_BYTES = 512 * 1024 * 1024
 MAX_MULTIPART_BYTES = MAX_UPLOAD_BYTES + 1024 * 1024
 UPLOAD_TOO_LARGE = "File exceeds the 50 MiB upload limit"
+# Library supplementary materials (videos, datasets) stream to disk; nginx admits 2048M.
+MAX_SUPPLEMENT_BYTES = 1024 ** 3
+SUPPLEMENT_TOO_LARGE = "Supplementary materials are limited to 1 GB per file"
 
 
 def validate_upload_headers(request: Request, *, max_bytes: int = MAX_UPLOAD_BYTES) -> int | None:

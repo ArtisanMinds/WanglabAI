@@ -1,525 +1,839 @@
 <script lang="ts">
 	import { getContext, onMount, onDestroy } from 'svelte';
+	import { autoUpdate, computePosition, flip, offset, shift } from '@floating-ui/dom';
+	import type { i18n as I18n } from 'i18next';
+	import type { Writable } from 'svelte/store';
+	import type { PDFDocumentLoadingTask, PDFDocumentProxy } from 'pdfjs-dist';
+	import { positionTextSelectionToolbar } from '$lib/utils/textSelectionToolbar';
+	import type { PDFViewer as PdfViewer, EventBus, PDFLinkService } from 'pdfjs-dist/web/pdf_viewer.mjs';
 	import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.mjs?url';
-	import type { PDFDocumentProxy } from 'pdfjs-dist/types/src/display/api';
-	import panzoom, { type PanZoom } from 'panzoom';
+	import 'pdfjs-dist/web/pdf_viewer.css';
+	import { PdfCMapReader, PdfFontReader, PdfWasmReader } from '$lib/utils/pdfReader/assets';
+	import { TextRange } from '$lib/utils/pdfReader/hypothesis/text-range';
+	import { pdfHighlightLines, pdfPageNumber, pdfSelectionRect, pdfSelectionAnchor, pdfHighlightAtPoint, pdfMaterialAtPoint, pdfDisplayRect, pdfTextReadingOrder, type PdfSelectionRect, type PdfTextSelection, type PdfReadingProgress, type PdfViewState, type PdfHighlight, type PdfReadingPosition, type PdfSourceRegion, type PdfSourceTextLine, type PdfMaterialRegion } from '$lib/utils/pdfReader';
+	import { pdfCitationAtPoint, pdfCitationTextLayer, pdfStructuralLink } from '$lib/utils/libraryReferences';
+	import type { LibraryReference } from '$lib/apis/library';
 	import Spinner from './Spinner.svelte';
 	import Tooltip from './Tooltip.svelte';
 	import ChevronLeft from '$lib/components/icons/ChevronLeft.svelte';
 	import ChevronRight from '$lib/components/icons/ChevronRight.svelte';
 	import Minus from '$lib/components/icons/Minus.svelte';
 	import Plus from '$lib/components/icons/Plus.svelte';
-	import Reset from '$lib/components/icons/Reset.svelte';
+	import ListBullet from '$lib/components/icons/ListBullet.svelte';
+	import Search from '$lib/components/icons/Search.svelte';
+	import XMark from '$lib/components/icons/XMark.svelte';
 
 	export let url: string | null = null;
 	export let data: ArrayBuffer | Uint8Array | null = null;
+	export let documentId = '';
 	export let className = 'w-full h-[70vh]';
-	const i18n = getContext('i18n');
+	export let initialPage = 1;
+	export let initialView: Partial<PdfViewState> | null = null;
+	export let highlights: PdfHighlight[] = [];
+	export let sourceRegions: PdfSourceRegion[] = [];
+	export let sourceTextLines: PdfSourceTextLine[] = [];
+	export let materialRegions: PdfMaterialRegion[] = [];
+	export let onMaterialSelect: ((region: PdfMaterialRegion | null, dismissed?: boolean) => void) | undefined = undefined;
+	export let page: number | undefined = undefined;
+	export let onPageChange: ((progress: PdfReadingProgress) => void) | undefined = undefined;
+	export let onTextSelection: ((selection: PdfTextSelection) => void) | undefined = undefined;
+	export let onSelectionClear: (() => void) | undefined = undefined;
+	export let onHighlightClick: ((highlight: PdfHighlight) => void) | undefined = undefined;
+	export let selectedHighlightId = '';
+	export let readingMode: 'continuous' | 'page' = 'continuous';
+	export let onPositionChange: ((position: PdfReadingPosition) => void) | undefined = undefined;
+	export let citationNumbers: number[] = [];
+	export let citationReferences: LibraryReference[] = [];
+	export let onCitationHover: ((citation: { numbers: number[]; items?: LibraryReference[]; anchor: HTMLElement; rect: DOMRect } | null) => void) | undefined = undefined;
+	$: knownCitations = new Set(citationNumbers);
+	let lastCitationCheck = 0;
+	function citationHovered(event: PointerEvent) {
+		if (!onCitationHover || pointerStart || window.getSelection()?.toString() || performance.now() - lastCitationCheck < 70) return;
+		lastCitationCheck = performance.now();
+		const layer = pdfCitationTextLayer(event.target instanceof Element ? event.target : null);
+		if (!layer) { if (pdfStructuralLink(event.target as Element)) onCitationHover(null); return; }
+		const found = pdfCitationAtPoint(layer, { x: event.clientX, y: event.clientY }, knownCitations, citationReferences, event.target as Element);
+		if (found) onCitationHover({ ...found, anchor: event.target as HTMLElement });
+	}
+	/** Move existing nodes only: PDF.js search and accessibility retain their span mappings. */
+	function orderTextLayer(pageNumber: number) {
+		const pageView = viewer?.getPageView(pageNumber - 1);
+		if (!pageView || pageView.viewport.rotation % 360) return;
+		const layer = (pageView.div as HTMLElement).querySelector<HTMLElement>('.textLayer');
+		if (!layer || layer.dataset.libraryReadingOrder) return;
+		const bounds = layer.getBoundingClientRect();
+		if (!bounds.width || !bounds.height) return;
+		const arrange = (parent: HTMLElement) => {
+			const nodes = Array.from(parent.children).filter((node): node is HTMLElement => node instanceof HTMLElement && node.tagName === 'SPAN');
+			for (const node of nodes) if (node.classList.contains('markedContent')) arrange(node);
+			if (nodes.length < 8 || nodes.some(node => node.dir === 'rtl')) return;
+			const rects = nodes.map(node => {
+				const children = node.classList.contains('markedContent') ? Array.from(node.querySelectorAll<HTMLElement>('span:not(.markedContent)')) : [node];
+				const boxes = children.map(child => child.getBoundingClientRect());
+				const left = Math.min(...boxes.map(box => box.left)); const top = Math.min(...boxes.map(box => box.top));
+				return { x: (left - bounds.left) / bounds.width, y: (top - bounds.top) / bounds.height,
+					width: (Math.max(...boxes.map(box => box.right)) - left) / bounds.width, height: (Math.max(...boxes.map(box => box.bottom)) - top) / bounds.height };
+			});
+			const order = pdfTextReadingOrder(rects);
+			if (order.every((index, position) => index === position)) return;
+			const breaks = new Map(nodes.map(node => [node, node.nextElementSibling?.tagName === 'BR' ? node.nextElementSibling : null]));
+			const fragment = document.createDocumentFragment();
+			for (const index of order) { fragment.append(nodes[index]); const lineBreak = breaks.get(nodes[index]); if (lineBreak) fragment.append(lineBreak); }
+			parent.insertBefore(fragment, parent.querySelector(':scope > .endOfContent'));
+		};
+		arrange(layer); layer.dataset.libraryReadingOrder = 'true';
+	}
+	const renderedTextPages = new Set<number>();
+	/** Scanned pages receive only measured OCR words; native PDF.js spans remain authoritative. */
+	function renderSourceTextLayers() {
+		if (!canvasHost || !viewer) return;
+		const measure = document.createElement('canvas').getContext('2d');
+		if (!measure) return;
+		for (const number of renderedTextPages) {
+			const pageView = viewer.getPageView(number - 1);
+			const pageNode = pageView?.div as HTMLElement | undefined;
+			if (!pageNode) continue;
+			const existing = pageNode.querySelector<HTMLElement>('[data-library-ocr]');
+			if (pageNode.querySelector('.textLayer')?.textContent?.trim()) { existing?.remove(); continue; }
+			const lines = sourceTextLines.filter(line => line.page === number && line.words.length);
+			if (!lines.length) { existing?.remove(); continue; }
+			const rotation = ((pageView.viewport.rotation % 360) + 360) % 360;
+			const width = rotation % 180 ? pageNode.clientHeight : pageNode.clientWidth;
+			const height = rotation % 180 ? pageNode.clientWidth : pageNode.clientHeight;
+			if (!width || !height) continue;
+			const key = JSON.stringify([width, height, rotation, lines]);
+			if (existing?.dataset.libraryOcrKey === key) continue;
+			existing?.remove();
+			const layer = document.createElement('div');
+			layer.dataset.libraryOcr = '';
+			layer.dataset.libraryOcrKey = key;
+			layer.style.width = `${width}px`; layer.style.height = `${height}px`;
+			if (rotation === 90) layer.style.transform = `translateX(${pageNode.clientWidth}px) rotate(90deg)`;
+			if (rotation === 180) layer.style.transform = `translate(${width}px, ${height}px) rotate(180deg)`;
+			if (rotation === 270) layer.style.transform = `translateY(${pageNode.clientHeight}px) rotate(270deg)`;
+			const order = pdfTextReadingOrder(lines.map(line => ({ x: line.bbox[0], y: line.bbox[1], width: line.bbox[2] - line.bbox[0], height: line.bbox[3] - line.bbox[1] })));
+			const seen = new Set<string>();
+			for (const index of order) {
+				for (const word of lines[index].words) {
+					const key = `${word.bbox.join(':')}:${word.text}`;
+					if (seen.has(key)) continue;
+					seen.add(key);
+					const [left, top, right, bottom] = word.bbox;
+					const size = (bottom - top) * height;
+					measure.font = `${size}px sans-serif`;
+					const textWidth = measure.measureText(word.text).width;
+					if (!textWidth) continue;
+					const span = document.createElement('span');
+					span.textContent = word.text;
+					span.dataset.sourceBbox = word.bbox.join(',');
+					span.style.cssText = `left:${left * width}px;top:${top * height}px;font-size:${size}px;transform:scaleX(${(right - left) * width / textWidth})`;
+					layer.append(span, document.createTextNode(' '));
+				}
+				layer.append(document.createTextNode('\n'));
+			}
+			pageNode.append(layer);
+		}
+	}
+	$: if (mounted && sourceTextLines) renderSourceTextLayers();
+	let appliedReadingMode = readingMode;
+	let syncUntil = 0;
+	let positionRequest = 0;
+	let deferredPosition: PdfReadingPosition | null = null;
 
-	let outerContainer: HTMLDivElement;
-	let sceneElement: HTMLDivElement;
+	const i18n = getContext<Writable<I18n>>('i18n');
+	let container: HTMLDivElement;
+	let canvasHost: HTMLDivElement;
+	let readerRoot: HTMLDivElement;
+	let textSelection: PdfTextSelection | null = null;
+	let selectionRange: Range | null = null;
+	let selectionPoint: { x: number; y: number } | undefined;
+	let activeHighlight: PdfHighlight | null = null;
+	let activeSource: PdfSourceRegion | null = null;
+	let activeMaterial: PdfMaterialRegion | null = null;
+	let materialAnchor: HTMLElement | null = null;
+	let sourceAnchor: DOMRect | null = null;
+	let highlightAnchor: HTMLElement | null = null;
+	let focusHighlightActions = false;
+	let focusMaterialActions = false;
+	let pointerStart: { x: number; y: number } | null = null;
+	let selectionTimer: ReturnType<typeof setTimeout> | undefined;
 	let loading = true;
 	let error = '';
-	let pdfDoc: PDFDocumentProxy | null = null;
-	let pzInstance: PanZoom | null = null;
-	let zoomLevel = 1;
-	let rerenderTimer: ReturnType<typeof setTimeout> | null = null;
-	type PageView = { canvas: HTMLCanvasElement; rendered: string };
-	let pages: PageView[] = [];
-	const nearby = new Set<number>();
-	let pageObserver: IntersectionObserver | null = null;
-	let renderRevision = 0;
-	let renderController: AbortController | null = null;
-	let renderingView: PageView | null = null;
-	let rendering = false;
-	let renderFrame: number | null = null;
-	let observedWidth = 0;
-	const MAX_CANVAS_PIXELS = 16_777_216;
-
-	const cancelRender = () => {
-		renderRevision++;
-		renderController?.abort();
-	};
-	const queueRender = () => {
-		if (renderFrame !== null) return;
-		renderFrame = requestAnimationFrame(() => {
-			renderFrame = null;
-			void renderNearbyPages();
-		});
-	};
 	let pageCount = 0;
 	let activePage = 1;
-	let loadGeneration = 0;
-	let loadRequest: AbortController | null = null;
-	let resizeObserver: ResizeObserver | null = null;
+	let pageInput = 1;
+	let zoom = 1;
+	let fitScale = 1;
+	let query = '';
+	let showSearch = false;
+	let showOutline = false;
+	let matches = { current: 0, total: 0 };
+	type OutlineEntry = { title: string; depth: number; dest: string | unknown[] | null };
+	let outline: OutlineEntry[] = [];
+	let viewer: PdfViewer | null = null;
+	let eventBus: EventBus | null = null;
+	let links: PDFLinkService | null = null;
+	let pdf: PDFDocumentProxy | null = null;
+	let task: PDFDocumentLoadingTask | null = null;
+	let lifetime: AbortController | null = null;
+	let generation = 0;
 	let mounted = false;
-	let previousUrl: string | null = null;
-	let previousData: ArrayBuffer | Uint8Array | null = null;
-
-	const disposeDocument = async (document: PDFDocumentProxy | null) => {
-		if (!document) return;
-		try {
-			await document.destroy();
-		} catch {
-			// PDF.js can reject destroy while a page is already being torn down.
-			// The generation guard below still prevents stale pixels from landing.
+	let previousUrl: typeof url;
+	let previousData: typeof data;
+	let previousId: string;
+	let requestedPage: number | undefined;
+	let resize: ResizeObserver | null = null;
+	let resizeFrame = 0;
+	let lastProgress = '';
+	let restoringView = false;
+	let viewWidth = 0;
+	let lastLocation: { pageNumber: number; left: number; top: number } | null = null;
+	let layoutOnly = false;
+	const resumeProgress = () => { layoutOnly = false; syncUntil = 0; positionRequest++; };
+	const clearSelection = () => {
+		if (textSelection) onSelectionClear?.();
+		textSelection = null;
+		selectionRange = null;
+	};
+	export const clearTextSelection = () => {
+		clearSelection();
+		const selection = window.getSelection();
+		if (selection?.anchorNode && canvasHost?.contains(selection.anchorNode)) selection.removeAllRanges();
+	};
+	const markMaterialSelection = () => {
+		for (const mark of canvasHost?.querySelectorAll<HTMLElement>('[data-material-id]') ?? []) {
+			const selected = mark.dataset.materialId === activeMaterial?.id;
+			mark.dataset.selected = String(selected);
+			mark.setAttribute('aria-pressed', String(selected));
 		}
 	};
-
-	const initPanzoom = () => {
-		if (pzInstance) {
-			pzInstance.dispose();
-		}
-		if (sceneElement) {
-			pzInstance = panzoom(sceneElement, {
-				bounds: true,
-				boundsPadding: 0.1,
-				zoomSpeed: 0.065,
-				maxZoom: 3,
-				minZoom: 0.5,
-				beforeWheel: (e) => {
-					// Only zoom on pinch (ctrlKey / metaKey); let normal scroll pass through
-					if (!e.ctrlKey && !e.metaKey) {
-						return true; // returning true cancels the panzoom wheel handling
-					}
-					return false;
-				},
-				beforeMouseDown: () => {
-					// Only allow drag-to-pan when zoomed in (not at default scale)
-					const transform = pzInstance?.getTransform();
-					if (transform && Math.abs(transform.scale - 1) < 0.01) {
-						return true; // cancel panzoom mouse handling at 1x — allow text selection / normal interaction
-					}
-					return false;
-				}
+	const clearMaterial = (dismissed = false) => {
+		if (activeMaterial || dismissed) onMaterialSelect?.(null, dismissed);
+		activeMaterial = null; materialAnchor = null; focusMaterialActions = false;
+		markMaterialSelection();
+	};
+	const closeActions = (dismissMaterial = false) => {
+		clearSelection();
+		clearMaterial(dismissMaterial);
+		activeHighlight = null;
+		activeSource = null; sourceAnchor = null;
+		highlightAnchor = null;
+		focusHighlightActions = false;
+	};
+	/** Keep the action slot outside document flow and inside the visible reading area. */
+	const floatingActions = (node: HTMLElement, _state: unknown) => {
+		let disposed = false;
+		const getAnchor = () => {
+			const viewport = container.getBoundingClientRect();
+			const rects = activeMaterial && materialAnchor?.isConnected ? [materialAnchor.getBoundingClientRect()]
+				: activeSource && sourceAnchor ? [sourceAnchor] : highlightAnchor?.isConnected ? [highlightAnchor.getBoundingClientRect()] : [];
+			return pdfSelectionAnchor(rects, viewport, selectionPoint);
+		};
+		const reference = {
+			contextElement: container,
+			getBoundingClientRect: () => {
+				const rect = getAnchor();
+				return rect ? new DOMRect(rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top) : new DOMRect();
+			}
+		};
+		const update = async () => {
+			if (!getAnchor()) { node.style.visibility = 'hidden'; return; }
+			const position = await computePosition(reference, node, {
+				placement: 'top', middleware: [offset(8), flip({ boundary: container, padding: 8 }), shift({ boundary: container, padding: 8 })]
 			});
-			pzInstance.on('zoom', () => {
-				zoomLevel = pzInstance?.getTransform()?.scale ?? 1;
-				cancelRender();
-				// Debounced re-render at new resolution so text stays crisp
-				if (rerenderTimer) clearTimeout(rerenderTimer);
-				rerenderTimer = setTimeout(() => {
-					rerenderTimer = null;
-					queueRender();
-				}, 300);
-			});
-		}
+			if (disposed) return;
+			node.style.left = `${position.x}px`;
+			node.style.top = `${position.y}px`;
+			node.style.visibility = getAnchor() ? 'visible' : 'hidden';
+			if (focusHighlightActions && activeHighlight && node.style.visibility === 'visible') {
+				focusHighlightActions = false;
+				node.querySelector<HTMLElement>('button:not(:disabled), [href], input, [tabindex="0"]')?.focus();
+			}
+			if (focusMaterialActions && activeMaterial && node.style.visibility === 'visible') {
+				focusMaterialActions = false;
+				node.querySelector<HTMLElement>('button:not(:disabled), [href], [tabindex="0"]')?.focus();
+			}
+		};
+		const stop = autoUpdate(reference, node, update);
+		return { update, destroy: () => { disposed = true; stop(); } };
 	};
 
-	const zoomIn = () => {
-		if (!pzInstance || !outerContainer) return;
-		const cx = outerContainer.clientWidth / 2;
-		const cy = outerContainer.clientHeight / 2;
-		const current = pzInstance.getTransform().scale;
-		if (current >= 3) return;
-		pzInstance.zoomTo(cx, cy, Math.min(1.25, 3 / current)); // +25%, capped at 300%
-		zoomLevel = pzInstance.getTransform().scale;
-	};
-
-	const zoomOut = () => {
-		if (!pzInstance || !outerContainer) return;
-		const cx = outerContainer.clientWidth / 2;
-		const cy = outerContainer.clientHeight / 2;
-		const current = pzInstance.getTransform().scale;
-		if (current <= 0.5) return;
-		pzInstance.zoomTo(cx, cy, Math.max(0.8, 0.5 / current)); // -20%, capped at 50%
-		zoomLevel = pzInstance.getTransform().scale;
-	};
-
-	const scrollToPage = (pageNumber: number) => {
-		const target = Math.min(pageCount, Math.max(1, Math.round(pageNumber)));
-		const canvas = sceneElement?.querySelector<HTMLCanvasElement>(`canvas[data-page="${target}"]`);
-		if (!canvas || !outerContainer) return;
-		outerContainer.scrollTo({ top: Math.max(0, canvas.offsetTop - 12), behavior: 'smooth' });
-		activePage = target;
-	};
-
-	const previousPage = () => scrollToPage(activePage - 1);
-	const nextPage = () => scrollToPage(activePage + 1);
-
-	const updateActivePage = () => {
-		if (!outerContainer || !sceneElement || pageCount === 0) return;
-		const viewport = outerContainer.getBoundingClientRect();
-		let closest = activePage;
-		let distance = Number.POSITIVE_INFINITY;
-		for (const number of nearby) {
-			const canvas = pages[number - 1]?.canvas;
-			if (!canvas) continue;
-			const rect = canvas.getBoundingClientRect();
-			const nextDistance = Math.abs(rect.top - viewport.top - 12);
-			if (nextDistance < distance) {
-				distance = nextDistance;
-				closest = number;
+	const publishView = (location: { pageNumber: number; left: number; top: number }) => {
+		if (!pageCount || !viewer || restoringView || layoutOnly || !container.clientWidth || !container.clientHeight || container.clientWidth !== viewWidth) return;
+		lastLocation = { pageNumber: location.pageNumber, left: location.left, top: location.top };
+		const progress: PdfReadingProgress = {
+			documentId, page: location.pageNumber, pageCount, progress: location.pageNumber / pageCount,
+			scale: viewer.currentScaleValue === 'page-width' ? 'page-width' : Math.round(viewer.currentScale * 10000) / 10000,
+			left: location.left, top: location.top
+		};
+		const current = JSON.stringify(progress);
+		if (current === lastProgress) return;
+		lastProgress = current;
+		onPageChange?.(progress);
+		if (performance.now() >= syncUntil && onPositionChange) {
+			const viewport = container.getBoundingClientRect();
+			const pageNode = Array.from(canvasHost.querySelectorAll<HTMLElement>('.page'))
+				.find(node => node.getBoundingClientRect().bottom > viewport.top + 12);
+			if (pageNode) {
+				const bounds = pageNode.getBoundingClientRect();
+				onPositionChange({ page: Number(pageNode.dataset.pageNumber),
+					x: Math.max(0, Math.min(1, (viewport.left + 16 - bounds.left) / bounds.width)),
+					y: Math.max(0, Math.min(1, (viewport.top + 12 - bounds.top) / bounds.height)) });
 			}
 		}
-		activePage = closest;
 	};
-
+	const jump = (number: number) => {
+		resumeProgress();
+		if (viewer && pageCount) viewer.currentPageNumber = pdfPageNumber(number, pageCount);
+	};
 	export const resetView = () => {
-		if (pzInstance) {
-			pzInstance.moveTo(0, 0);
-			pzInstance.zoomAbs(0, 0, 1);
-			zoomLevel = 1;
-			if (rerenderTimer) clearTimeout(rerenderTimer);
-			rerenderTimer = null;
-			cancelRender();
-			queueRender();
-		}
+		if (viewer) { viewer.currentScaleValue = 'page-width'; fitScale = viewer.currentScale; }
 	};
-
-	// Preserve page geometry while only rasterizing the viewport and near pages.
-	// The native sidebar uses the same observer/lookahead and 16 MP budget.
-	const renderNearbyPages = async () => {
-		if (rendering || rerenderTimer !== null || !pdfDoc || nearby.size === 0) return;
-		rendering = true;
-		const document = pdfDoc;
-		const generation = loadGeneration;
-		let interrupted = false;
-		try {
-			while (generation === loadGeneration && document === pdfDoc) {
-				const width = Math.max(1, outerContainer.clientWidth);
-				const zoom = zoomLevel;
-				const dpr = window.devicePixelRatio || 1;
-				const key = `${width}:${zoom}:${dpr}`;
-				const bounds = outerContainer.getBoundingClientRect();
-				const candidates = [...nearby].filter(number => pages[number - 1]?.rendered !== key);
-				const distance = (number: number) => {
-					const rect = pages[number - 1].canvas.getBoundingClientRect();
-					if (rect.bottom > bounds.top && rect.top < bounds.bottom) return -1;
-					return Math.max(bounds.top - rect.bottom, rect.top - bounds.bottom, 0);
-				};
-				candidates.sort((a, b) => distance(a) - distance(b));
-				const number = candidates[0];
-				if (number === undefined) break;
-				const view = pages[number - 1];
-				const revision = renderRevision;
-				const controller = new AbortController();
-				renderController = controller;
-				renderingView = view;
-				let page: Awaited<ReturnType<PDFDocumentProxy['getPage']>> | undefined;
-				try {
-					page = await document.getPage(number);
-					controller.signal.throwIfAborted();
-					if (generation !== loadGeneration || !nearby.has(number)) continue;
-					const original = page.getViewport({ scale: 1 });
-					const aspect = original.width / original.height;
-					view.canvas.style.aspectRatio = String(aspect);
-					const ratio = Math.min(zoom * dpr, Math.sqrt(MAX_CANVAS_PIXELS / (width * width / aspect)));
-					const viewport = page.getViewport({ scale: width / original.width * ratio });
-					// Resizing a canvas clears its bitmap. Clear the cache marker before
-					// starting so an aborted render cannot leave a blank canvas marked as
-					// complete when a later zoom/resize returns to this key.
-					view.rendered = '';
-					view.canvas.width = Math.max(1, Math.floor(viewport.width));
-					view.canvas.height = Math.max(1, Math.floor(viewport.height));
-					const context = view.canvas.getContext('2d');
-					if (!context) throw new Error('PDF canvas has no 2D context');
-					const task = page.render({ canvas: view.canvas, canvasContext: context, viewport });
-					const cancel = () => task.cancel();
-					controller.signal.addEventListener('abort', cancel, { once: true });
-					try { await task.promise; } finally { controller.signal.removeEventListener('abort', cancel); }
-					controller.signal.throwIfAborted();
-					view.rendered = key;
-				} catch {
-					if (!controller.signal.aborted && generation === loadGeneration) {
-						view.rendered = key; // Do not spin on a malformed page.
-						error = $i18n.t('Failed to load file');
-					}
-				} finally {
-					page?.cleanup();
-					if (generation !== loadGeneration || !nearby.has(number)) {
-						view.canvas.width = view.canvas.height = 0;
-						view.rendered = '';
-					}
-					if (renderController === controller) renderController = null;
-					if (renderingView === view) renderingView = null;
-				}
-				if (revision !== renderRevision) { interrupted = true; break; }
+	/** Scroll a bilingual partner position without publishing it back to the partner. */
+	export const syncPosition = async (position: PdfReadingPosition): Promise<void> => {
+		const request = ++positionRequest;
+		const currentViewer = viewer; const currentPdf = pdf;
+		if (!currentViewer || !currentPdf) return;
+		if (!container.clientWidth || !container.clientHeight) { deferredPosition = position; return; }
+		deferredPosition = null;
+		const number = pdfPageNumber(position.page, pageCount);
+		const pageView = currentViewer.getPageView(number - 1);
+		if (!pageView.pdfPage) {
+			const page = await currentPdf.getPage(number);
+			if (viewer !== currentViewer || pdf !== currentPdf || request !== positionRequest) return;
+			if (!pageView.pdfPage) pageView.setPdfPage(page);
+		}
+		if (request !== positionRequest) return;
+		syncUntil = performance.now() + 250;
+		layoutOnly = false;
+		const [left, top] = pageView.viewport.convertToPdfPoint(
+			Math.max(0, Math.min(1, position.x)) * pageView.viewport.width,
+			Math.max(0, Math.min(1, position.y)) * pageView.viewport.height - 12);
+		currentViewer.scrollPageIntoView({ pageNumber: number,
+			destArray: [null, { name: 'XYZ' }, left, top, null],
+			allowNegativeOffset: true, ignoreDestinationZoom: true });
+	};
+	/** Reveal a source passage using PDF.js coordinates at the current zoom. */
+	export const revealRegion = async (rect: PdfSelectionRect): Promise<void> => {
+		const currentViewer = viewer;
+		const currentPdf = pdf;
+		if (!currentViewer || !currentPdf || !Number.isFinite(rect.x) || !Number.isFinite(rect.y)) return;
+		const number = pdfPageNumber(rect.page, pageCount);
+		const pageView = currentViewer.getPageView(number - 1);
+		if (!pageView.pdfPage) {
+			const pdfPage = await currentPdf.getPage(number);
+			if (viewer !== currentViewer || pdf !== currentPdf) return;
+			if (!pageView.pdfPage) pageView.setPdfPage(pdfPage);
+		}
+		const region = pdfDisplayRect(rect, pageView.viewport.rotation);
+		const [left, top] = pageView.viewport.convertToPdfPoint(
+			Math.max(0, Math.min(1, region.x)) * pageView.viewport.width,
+			Math.max(0, Math.min(1, region.y) * pageView.viewport.height - 32)
+		);
+		resumeProgress();
+		closeActions();
+		currentViewer.scrollPageIntoView({ pageNumber: number,
+			destArray: [null, { name: 'XYZ' }, left, top, null],
+			allowNegativeOffset: true, ignoreDestinationZoom: true });
+	};
+	const zoomBy = (factor: number) => {
+		resumeProgress();
+		if (viewer) viewer.currentScale = Math.max(0.25 * fitScale, Math.min(4 * fitScale, viewer.currentScale * factor));
+	};
+	const search = (again = false, backwards = false) => eventBus?.dispatch('find', {
+		source: viewer, type: again ? 'again' : '', query, phraseSearch: true,
+		caseSensitive: false, entireWord: false, highlightAll: true, findPrevious: backwards, matchDiacritics: false
+	});
+	const closeSearch = () => {
+		showSearch = false;
+		eventBus?.dispatch('findbarclose', { source: viewer });
+	};
+	const activateHighlight = (highlight: PdfHighlight, anchor: HTMLElement | null, keyboard = false) => {
+		closeActions();
+		selectionPoint = undefined;
+		activeHighlight = highlight;
+		highlightAnchor = anchor;
+		focusHighlightActions = keyboard;
+		onHighlightClick?.(highlight);
+	};
+	const activateMaterial = (region: PdfMaterialRegion, anchor: HTMLElement, keyboard = false) => {
+		clearSelection();
+		activeHighlight = null; highlightAnchor = null; focusHighlightActions = false;
+		activeSource = null; sourceAnchor = null; selectionPoint = undefined;
+		const changed = activeMaterial?.id !== region.id;
+		activeMaterial = region; materialAnchor = anchor; focusMaterialActions = keyboard;
+		markMaterialSelection();
+		if (changed) onMaterialSelect?.(region);
+	};
+	/** Passive buttons provide keyboard access while native text receives every pointer gesture. */
+	const renderMaterialRegions = () => {
+		if (!canvasHost || !pdf || !$$slots.materialActions) return;
+		const selected = activeMaterial && materialRegions.find(region => region.id === activeMaterial?.id);
+		if (activeMaterial && !selected) clearMaterial();
+		else if (selected) activeMaterial = selected;
+		const focused = document.activeElement instanceof HTMLElement ? document.activeElement.dataset.materialId : undefined;
+		let anchor: HTMLElement | null = null;
+		for (const pageNode of canvasHost.querySelectorAll<HTMLElement>('.page')) {
+			pageNode.querySelector('[data-library-materials]')?.remove();
+			const number = Number(pageNode.dataset.pageNumber);
+			const layer = document.createElement('div');
+			layer.dataset.libraryMaterials = '';
+			const rotation = viewer?.getPageView(number - 1)?.viewport.rotation ?? 0;
+			for (const region of materialRegions.filter(region => region.page === number)) {
+				const rect = pdfDisplayRect(region.hitRect ?? region.rect, rotation);
+				const mark = document.createElement('button');
+				mark.type = 'button'; mark.dataset.materialId = region.id;
+				mark.setAttribute('aria-label', `${region.label} · ${$i18n.t('Reading page {{number}}', { number })}`);
+				mark.addEventListener('focus', () => {
+					activateMaterial(region, mark);
+					// Tab can first scroll an offscreen region into view; show actions after that scroll.
+					requestAnimationFrame(() => { if (mark.isConnected && document.activeElement === mark) activateMaterial(region, mark); });
+				});
+				mark.addEventListener('click', event => activateMaterial(region, mark, event.detail === 0));
+				mark.style.cssText = `left:${rect.x * 100}%;top:${rect.y * 100}%;width:${rect.width * 100}%;height:${rect.height * 100}%`;
+				layer.append(mark);
+				if (activeMaterial?.id === region.id) anchor = mark;
 			}
-		} finally {
-			rendering = false;
-			if (pdfDoc && (interrupted || generation !== loadGeneration)) queueRender();
+			if (layer.childNodes.length) pageNode.append(layer);
 		}
+		materialAnchor = anchor;
+		markMaterialSelection();
+		if (focused) Array.from(canvasHost.querySelectorAll<HTMLElement>('[data-material-id]')).find(mark => mark.dataset.materialId === focused)?.focus({ preventScroll: true });
 	};
-
-	const preparePages = async (generation: number) => {
-		const document = pdfDoc;
-		if (!document || !sceneElement) return;
-		const first = await document.getPage(1);
-		const viewport = first.getViewport({ scale: 1 });
-		first.cleanup();
-		if (generation !== loadGeneration) return;
-		pageCount = document.numPages;
-		activePage = 1;
-		const fragment = window.document.createDocumentFragment();
-		pages = Array.from({ length: pageCount }, (_, index) => {
-			const canvas = window.document.createElement('canvas');
-			canvas.dataset.page = String(index + 1);
-			canvas.width = canvas.height = 0;
-			canvas.style.cssText = `display:block;width:100%;height:auto;aspect-ratio:${viewport.width / viewport.height};margin-top:${index ? 4 : 0}px`;
-			fragment.appendChild(canvas);
-			return { canvas, rendered: '' };
+	const renderHighlights = () => {
+		if (!canvasHost || !pdf) return;
+		if (activeHighlight) activeHighlight = highlights.find(mark => mark.id === activeHighlight?.id && mark.interactive !== false) ?? null;
+		const anchorPage = highlightAnchor?.closest<HTMLElement>('.page')?.dataset.pageNumber;
+		let nextHighlightAnchor: HTMLElement | null = null;
+		const keyboardHighlights = new Set<string>();
+		for (const pageNode of canvasHost.querySelectorAll<HTMLElement>('.page')) {
+			pageNode.querySelector('[data-library-highlights]')?.remove();
+			const number = Number(pageNode.dataset.pageNumber);
+			const layer = document.createElement('div');
+			layer.dataset.libraryHighlights = '';
+			const rotation = viewer?.getPageView(number - 1)?.viewport.rotation ?? 0;
+			for (const highlight of highlights) for (const rect of pdfHighlightLines(highlight.rects.map(source => pdfDisplayRect(source, rotation)))) {
+				if (rect.page !== number) continue;
+				const mark = document.createElement(highlight.interactive !== false && (onHighlightClick || $$slots.highlightActions) ? 'button' : 'span');
+				mark.dataset.highlightId = highlight.id;
+				mark.dataset.color = highlight.color ?? 'yellow';
+				mark.dataset.selected = String(highlight.id === selectedHighlightId);
+				if (mark instanceof HTMLButtonElement) {
+					mark.type = 'button';
+					mark.tabIndex = keyboardHighlights.has(highlight.id) ? -1 : 0;
+					keyboardHighlights.add(highlight.id);
+					mark.setAttribute('aria-label', `${$i18n.t('Highlight')} ${highlights.indexOf(highlight) + 1}`);
+					mark.addEventListener('click', (event) => activateHighlight(highlight, mark, event.detail === 0));
+				}
+				mark.style.cssText = `left:${rect.x * 100}%;top:${rect.y * 100}%;width:${rect.width * 100}%;height:${rect.height * 100}%`;
+				layer.append(mark);
+				if (activeHighlight?.id === highlight.id && !nextHighlightAnchor && (!anchorPage || number === Number(anchorPage))) nextHighlightAnchor = mark;
+			}
+			if (layer.childNodes.length) pageNode.append(layer);
+		}
+		highlightAnchor = nextHighlightAnchor;
+		renderMaterialRegions();
+	};
+	const readSelection = (point?: { x: number; y: number }) => {
+		if ((!onTextSelection && !$$slots.selectionActions) || !pdf) return false;
+		const selection = window.getSelection();
+		if (!selection?.rangeCount || selection.isCollapsed || !selection.toString().trim()) { clearSelection(); return false; }
+		let range = selection.getRangeAt(0);
+		const inTextLayer = (node: Node) => (node instanceof Element ? node : node.parentElement)?.closest('.textLayer, [data-library-ocr]');
+		if (!canvasHost.contains(range.startContainer) || !canvasHost.contains(range.endContainer)
+			|| !inTextLayer(range.startContainer) || !inTextLayer(range.endContainer)) { clearSelection(); return false; }
+		try { range = TextRange.trimmedRange(range); } catch { return false; }
+		const selectedRects = Array.from(new Map(Array.from(range.getClientRects(),
+			(rect) => [`${rect.left}:${rect.top}:${rect.right}:${rect.bottom}`, rect] as const)).values());
+		const rects = Array.from(canvasHost.querySelectorAll<HTMLElement>('.page')).flatMap((node) => {
+			if (!range.intersectsNode(node)) return [];
+			const number = Number(node.dataset.pageNumber);
+			const ocr = node.querySelector('[data-library-ocr]');
+			if (ocr) return Array.from(ocr.querySelectorAll<HTMLElement>('[data-source-bbox]')).filter(span => range.intersectsNode(span)).map(span => {
+				const [left, top, right, bottom] = span.dataset.sourceBbox!.split(',').map(Number);
+				return pdfDisplayRect({ page: number, x: left, y: top, width: right - left, height: bottom - top, coordinateSpace: 'pdf' }, viewer?.getPageView(number - 1)?.viewport.rotation ?? 0);
+			});
+			const bounds = node.getBoundingClientRect();
+			return selectedRects.map(rect => pdfSelectionRect(number, rect, bounds)).filter(rect => rect !== null);
 		});
-		sceneElement.appendChild(fragment);
-		pageObserver = new IntersectionObserver(entries => {
-			if (generation !== loadGeneration) return;
-			cancelRender();
-			for (const entry of entries) {
-				const canvas = entry.target as HTMLCanvasElement;
-				const number = Number(canvas.dataset.page);
-				if (entry.isIntersecting) nearby.add(number);
-				else {
-					nearby.delete(number);
-					// The active PDF.js task releases this bitmap after cancellation.
-					if (renderingView?.canvas !== canvas) canvas.width = canvas.height = 0;
-					pages[number - 1].rendered = '';
-				}
-			}
-			queueRender();
-			updateActivePage();
-		}, { root: outerContainer, rootMargin: '100% 0px' });
-		for (const { canvas } of pages) pageObserver.observe(canvas);
-		nearby.add(1);
-		zoomLevel = 1;
-		initPanzoom();
-		queueRender();
+		if (!rects.length) return false;
+		clearMaterial();
+		activeHighlight = null;
+		activeSource = null; sourceAnchor = null;
+		highlightAnchor = null;
+		selectionRange = range.cloneRange();
+		selectionPoint = point;
+		textSelection = { documentId, page: rects[0].page, endPage: rects.at(-1)!.page, text: range.toString(), rects: pdfHighlightLines(rects) };
+		onTextSelection?.(textSelection);
+		return true;
 	};
-
-	const loadPdf = async () => {
-		const request = ++loadGeneration;
-		cancelRender();
-		pageObserver?.disconnect();
-		nearby.clear();
-		pages = [];
-		if (rerenderTimer) clearTimeout(rerenderTimer);
-		rerenderTimer = null;
-		loadRequest?.abort();
-		const controller = new AbortController();
-		loadRequest = controller;
-		const sourceUrl = url;
-		const sourceData = data;
-		loading = true;
-		error = '';
-		pageCount = 0;
-		activePage = 1;
-		pzInstance?.dispose();
-		pzInstance = null;
-		if (sceneElement) sceneElement.innerHTML = '';
-		const oldDocument = pdfDoc;
-		pdfDoc = null;
-		await disposeDocument(oldDocument);
-		if (controller.signal.aborted) return;
-
-		if (!sourceUrl && !sourceData) {
-			loading = false;
-			return;
-		}
-
-		try {
-			const pdfjs = await import('pdfjs-dist');
-			controller.signal.throwIfAborted();
-			pdfjs.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
-
-			let pdfData: ArrayBuffer | Uint8Array;
-			if (sourceData) {
-				pdfData = sourceData;
-			} else {
-				// Fetch with credentials so auth cookies are sent
-				const res = await fetch(sourceUrl!, { credentials: 'include', signal: controller.signal });
-				if (!res.ok) throw new Error(`HTTP ${res.status}`);
-				pdfData = await res.arrayBuffer();
-			}
-			controller.signal.throwIfAborted();
-			const task = pdfjs.getDocument({ data: pdfData });
-			const cancel = () => { void task.destroy().catch(() => {}); };
-			controller.signal.addEventListener('abort', cancel, { once: true });
-			let nextDoc: PDFDocumentProxy;
-			try {
-				nextDoc = await task.promise;
-			} finally {
-				controller.signal.removeEventListener('abort', cancel);
-			}
-			if (request !== loadGeneration) {
-				await disposeDocument(nextDoc);
+	const onPointerUp = (event: PointerEvent) => {
+		if (event.button !== 0) { pointerStart = null; return; }
+		const point = { x: event.clientX, y: event.clientY };
+		const dragged = pointerStart && Math.hypot(point.x - pointerStart.x, point.y - pointerStart.y) > 4;
+		pointerStart = null;
+		// The browser finishes touch/native selection after pointerup.
+		clearTimeout(selectionTimer);
+		selectionTimer = setTimeout(() => {
+			if (readSelection(point) || dragged) return;
+			activeHighlight = null;
+			activeSource = null; sourceAnchor = null;
+			const pageNode = event.target instanceof Element ? event.target.closest<HTMLElement>('.page') : null;
+			if (!pageNode) return;
+			const bounds = pageNode.getBoundingClientRect();
+			const number = Number(pageNode.dataset.pageNumber);
+			const layer = pageNode.querySelector<HTMLElement>('[data-library-ocr]') ?? pageNode.querySelector<HTMLElement>('.textLayer');
+			if (pdfStructuralLink(event.target instanceof Element ? event.target : null)) { onCitationHover?.(null); return; }
+			const citation = layer && pdfCitationAtPoint(layer, point, knownCitations, citationReferences, event.target as Element);
+			if (citation && onCitationHover) { onCitationHover({ ...citation, anchor: event.target as HTMLElement }); return; }
+			// PDF.js retains its native link click/navigation; only our source actions stop here.
+			if (event.target instanceof Element && event.target.closest('a')) return;
+			const x = (point.x - bounds.left) / bounds.width; const y = (point.y - bounds.top) / bounds.height;
+			const rotation = viewer?.getPageView(number - 1)?.viewport.rotation ?? 0;
+			const highlight = pdfHighlightAtPoint(highlights, number,
+				x, y, rotation);
+			if (!highlight) {
+				const material = $$slots.materialActions && pdfMaterialAtPoint(materialRegions, number, x, y, rotation);
+				if (material) {
+					const anchor = Array.from(pageNode.querySelectorAll<HTMLElement>('[data-material-id]')).find(mark => mark.dataset.materialId === material.id);
+					if (anchor) activateMaterial(material, anchor);
+					return;
+				}
+				if (!$$slots.sourceActions) return;
+				const candidates = sourceRegions.filter(region => {
+					const rect = pdfDisplayRect(region.rect, rotation);
+					return region.page === number && x >= rect.x && x <= rect.x + rect.width && y >= rect.y && y <= rect.y + rect.height;
+				});
+				activeSource = candidates.sort((a, b) => a.rect.width * a.rect.height - b.rect.width * b.rect.height)[0] ?? null;
+				if (activeSource) { sourceAnchor = new DOMRect(point.x - 3, point.y - 3, 6, 6); selectionPoint = point; }
 				return;
 			}
-			pdfDoc = nextDoc;
-			await preparePages(request);
+			const marks = Array.from(pageNode.querySelectorAll<HTMLElement>('[data-highlight-id]'));
+			const anchor = marks.find(mark => {
+				const rect = mark.getBoundingClientRect();
+				return mark.dataset.highlightId === highlight.id && point.x >= rect.left && point.x <= rect.right && point.y >= rect.top && point.y <= rect.bottom;
+			}) ?? null;
+			activateHighlight(highlight, anchor);
+		}, 0);
+	};
+
+	const dispose = async () => {
+		closeActions();
+		clearTimeout(selectionTimer);
+		lifetime?.abort();
+		lifetime = null;
+		viewer?.setDocument(null);
+		links?.setDocument(null);
+		viewer = null;
+		links = null;
+		eventBus = null;
+		pdf = null;
+		renderedTextPages.clear();
+		const previous = task;
+		task = null;
+		try { await previous?.destroy(); } catch { /* A superseded loading worker may already be destroyed. */ }
+	};
+
+	const load = async () => {
+		const current = ++generation;
+		positionRequest++; deferredPosition = null;
+		const source = { url, data, documentId, page: page ?? initialPage, view: initialView };
+		loading = true;
+		restoringView = true;
+		lastProgress = '';
+		lastLocation = null;
+		layoutOnly = false;
+		error = '';
+		pageCount = 0;
+		outline = [];
+		matches = { current: 0, total: 0 };
+		query = '';
+		await dispose();
+		if (current !== generation) return;
+		if (!source.url && !source.data) { loading = false; return; }
+		try {
+			const engine = await import('pdfjs-dist');
+			const library = await import('pdfjs-dist/web/pdf_viewer.mjs');
+			if (current !== generation) return;
+			engine.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
+			lifetime = new AbortController();
+			const bus = new library.EventBus();
+			eventBus = bus;
+			const linkService = new library.PDFLinkService({ eventBus: bus, externalLinkTarget: 2, externalLinkRel: 'noopener noreferrer', ignoreDestinationZoom: true });
+			links = linkService;
+			const find = new library.PDFFindController({ eventBus: bus, linkService });
+			const viewerOptions = {
+				container, viewer: canvasHost, eventBus: bus, linkService, findController: find,
+				textLayerMode: 1, annotationMode: 1, maxCanvasPixels: 16_777_216,
+				removePageBorders: true, abortSignal: lifetime.signal
+			};
+			const nextViewer = new library.PDFViewer(viewerOptions);
+			viewer = nextViewer;
+			nextViewer.scrollMode = readingMode === 'page' ? 3 : 0;
+			appliedReadingMode = readingMode;
+			linkService.setViewer(nextViewer);
+			bus.on('pagesinit', async () => {
+				if (current !== generation) return;
+				const number = pdfPageNumber(source.page, pageCount);
+				activePage = number; pageInput = number;
+				try {
+					// Load the target page's own dimensions before restoring its PDF coordinates.
+					const pageView = nextViewer.getPageView(number - 1);
+					if (!pageView.pdfPage) {
+						const pdfPage = await pdf!.getPage(number);
+						if (current !== generation) return;
+						if (!pageView.pdfPage) pageView.setPdfPage(pdfPage);
+					}
+					nextViewer.currentPageNumber = number;
+					nextViewer.currentScaleValue = 'page-width';
+					fitScale = nextViewer.currentScale;
+					const scale = source.view?.scale;
+					if (typeof scale === 'number' && Number.isFinite(scale) && scale > 0) nextViewer.currentScale = scale;
+					if (Number.isFinite(source.view?.left) && Number.isFinite(source.view?.top)) {
+						nextViewer.scrollPageIntoView({ pageNumber: number,
+							destArray: [null, { name: 'XYZ' }, source.view!.left, source.view!.top, null],
+							allowNegativeOffset: true, ignoreDestinationZoom: true });
+					} else nextViewer.currentPageNumber = number;
+				} catch {
+					if (current === generation) error = $i18n.t('Failed to load file');
+				} finally {
+					if (current === generation) { viewWidth = container.clientWidth; restoringView = false; nextViewer.update(); }
+				}
+			});
+			bus.on('pagerendered', renderHighlights);
+			bus.on('textlayerrendered', ({ pageNumber }: { pageNumber: number }) => {
+				if (current !== generation) return;
+				orderTextLayer(pageNumber); renderedTextPages.add(pageNumber); renderSourceTextLayers();
+			});
+			bus.on('pagechanging', ({ pageNumber }: { pageNumber: number }) => {
+				if (current !== generation) return;
+				activePage = pageNumber;
+				pageInput = pageNumber;
+				// PAGE mode attaches its page after this event, including cached pages.
+				queueMicrotask(() => { if (current === generation) renderHighlights(); });
+			});
+			bus.on('updateviewarea', ({ location }: { location: { pageNumber: number; left: number; top: number } }) => {
+				if (current === generation) publishView(location);
+			});
+			bus.on('scalechanging', ({ scale }: { scale: number }) => { if (current === generation) { zoom = scale; closeActions(); } });
+			bus.on('updatefindmatchescount', ({ matchesCount }: { matchesCount: typeof matches }) => {
+				if (current === generation) matches = matchesCount;
+			});
+			bus.on('updatefindcontrolstate', ({ matchesCount }: { matchesCount: typeof matches }) => {
+				if (current === generation && matchesCount) matches = matchesCount;
+			});
+			const loadingTask = engine.getDocument({
+				...(source.data ? { data: new Uint8Array(source.data instanceof ArrayBuffer ? source.data.slice(0) : source.data.slice()) }
+					: { url: source.url!, withCredentials: true,
+					httpHeaders: new URL(source.url!, window.location.href).origin === window.origin && localStorage.token
+						? { Authorization: `Bearer ${localStorage.token}` } : undefined }),
+				CMapReaderFactory: PdfCMapReader, StandardFontDataFactory: PdfFontReader, WasmFactory: PdfWasmReader,
+				useWorkerFetch: false, isEvalSupported: false
+			});
+			task = loadingTask;
+			const loaded = await loadingTask.promise;
+			if (current !== generation) return;
+			pdf = loaded;
+			pageCount = loaded.numPages;
+			linkService.setDocument(loaded);
+			nextViewer.setDocument(loaded);
+			loading = false;
+			const entries = await loaded.getOutline().catch(() => null);
+			if (current !== generation) return;
+			const flatten = (items: NonNullable<typeof entries>, depth = 0): OutlineEntry[] => items.flatMap(item => [
+				{ title: item.title, depth, dest: item.dest }, ...flatten(item.items, depth + 1)
+			]);
+			outline = flatten(entries ?? []);
 		} catch {
-			if (request !== loadGeneration) return;
-			console.error('PDF render error');
+			if (current !== generation) return;
 			error = $i18n.t('Failed to load file');
-		} finally {
-			if (request === loadGeneration) loading = false;
+			loading = false;
 		}
 	};
 
-	// Project files can switch without remounting the preview component. Track
-	// the source identity so a new URL/blob always gets a fresh PDF document.
-	$: if (mounted && (url !== previousUrl || data !== previousData)) {
+	$: if (mounted && (url !== previousUrl || data !== previousData || documentId !== previousId)) {
 		previousUrl = url;
 		previousData = data;
-		void loadPdf();
+		previousId = documentId;
+		void load();
 	}
-
+	$: if (mounted && viewer && readingMode !== appliedReadingMode) {
+		appliedReadingMode = readingMode;
+		const number = viewer.currentPageNumber;
+		viewer.scrollMode = readingMode === 'page' ? 3 : 0;
+		viewer.currentPageNumber = number;
+		viewer.update();
+		// Switching modes can reattach cached page DOM without a pagerendered event.
+		queueMicrotask(renderHighlights);
+	}
+	$: if (mounted && highlights && selectedHighlightId !== undefined) renderHighlights();
+	$: if (mounted && materialRegions) renderMaterialRegions();
+	$: if (mounted && page !== undefined && page !== requestedPage) {
+		requestedPage = page;
+		jump(page);
+	}
 	onMount(() => {
 		mounted = true;
 		previousUrl = url;
 		previousData = data;
-		void loadPdf();
-		resizeObserver = new ResizeObserver(() => {
-			if (!pdfDoc || loading || outerContainer.clientWidth === observedWidth) return;
-			observedWidth = outerContainer.clientWidth;
-			cancelRender();
-			if (rerenderTimer) clearTimeout(rerenderTimer);
-			rerenderTimer = setTimeout(() => { rerenderTimer = null; queueRender(); }, 120);
+		previousId = documentId;
+		void load();
+		const onSelectionChange = () => {
+			if (!pointerStart && (textSelection || document.activeElement === container)) readSelection();
+		};
+		const onOutsidePointerDown = (event: PointerEvent) => {
+			if (event.target instanceof Node && !readerRoot.contains(event.target)) closeActions();
+		};
+		const onOutsidePointerUp = (event: PointerEvent) => {
+			if (pointerStart && event.target instanceof Node && !container.contains(event.target)) onPointerUp(event);
+		};
+		document.addEventListener('selectionchange', onSelectionChange);
+		document.addEventListener('pointerdown', onOutsidePointerDown);
+		document.addEventListener('pointerup', onOutsidePointerUp);
+		resize = new ResizeObserver(() => {
+			cancelAnimationFrame(resizeFrame);
+			resizeFrame = requestAnimationFrame(() => {
+				if (restoringView || !container.clientWidth || !container.clientHeight) return;
+				const widthChanged = viewWidth !== container.clientWidth;
+				viewWidth = container.clientWidth;
+				if (viewer?.currentScaleValue === 'page-width' && widthChanged) {
+					const location = lastLocation;
+					// A smaller viewport can clamp the final page. Layout changes must not
+					// replace the user's saved position with that temporary clamped location.
+					layoutOnly = Boolean(location);
+					restoringView = true;
+					resetView();
+					if (location) viewer.scrollPageIntoView({ pageNumber: location.pageNumber,
+						destArray: [null, { name: 'XYZ' }, location.left, location.top, null],
+						allowNegativeOffset: true, ignoreDestinationZoom: true });
+					restoringView = false;
+				}
+				viewer?.update();
+				if (deferredPosition) void syncPosition(deferredPosition);
+			});
 		});
-		if (outerContainer) resizeObserver.observe(outerContainer);
+		resize.observe(container);
+		return () => {
+			document.removeEventListener('selectionchange', onSelectionChange);
+			document.removeEventListener('pointerdown', onOutsidePointerDown);
+			document.removeEventListener('pointerup', onOutsidePointerUp);
+		};
 	});
-
 	onDestroy(() => {
-		loadGeneration += 1;
-		cancelRender();
-		pageObserver?.disconnect();
-		nearby.clear();
-		if (renderFrame !== null) cancelAnimationFrame(renderFrame);
-		loadRequest?.abort();
-		if (rerenderTimer) clearTimeout(rerenderTimer);
-		resizeObserver?.disconnect();
-		pzInstance?.dispose();
-		const document = pdfDoc;
-		pdfDoc = null;
-		void disposeDocument(document);
+		generation++;
+		resize?.disconnect();
+		cancelAnimationFrame(resizeFrame);
+		void dispose();
 	});
 </script>
 
-<div class="relative {className}">
-	{#if loading}
-		<div class="absolute inset-0 flex items-center justify-center">
-			<Spinner className="size-5" />
-		</div>
-	{:else if error}
-		<div class="absolute inset-0 flex items-center justify-center text-sm text-red-500">
-			{error}
-		</div>
-	{/if}
-
-	<div class="overflow-y-auto h-full" bind:this={outerContainer} on:scroll={updateActivePage}>
-		<div bind:this={sceneElement} class="w-full"></div>
+<!-- svelte-ignore a11y-no-static-element-interactions -->
+<div class="pdf-reader relative flex flex-col overflow-hidden {className}" bind:this={readerRoot} data-pdf-document={documentId} on:pointerdown={resumeProgress} on:keydown={(event) => { resumeProgress(); if (event.key === 'Escape') closeActions(true); }} on:wheel|passive={resumeProgress} on:touchstart|passive={resumeProgress}>
+	<div class="pdf-toolbar" role="toolbar" aria-label={$i18n.t('PDF controls')}>
+		<Tooltip content={$i18n.t('Table of contents')}>
+			<button class="pdf-action" class:active={showOutline} disabled={!outline.length} aria-label={$i18n.t('Table of contents')} aria-expanded={showOutline} on:click={() => showOutline = !showOutline}><ListBullet className="size-4" /></button>
+		</Tooltip>
+		<Tooltip content={$i18n.t('Search in document')}>
+			<button class="pdf-action" class:active={showSearch} disabled={!pageCount} aria-label={$i18n.t('Search in document')} aria-expanded={showSearch} on:click={() => showSearch ? closeSearch() : showSearch = true}><Search className="size-4" /></button>
+		</Tooltip>
+		<span class="pdf-divider"></span>
+		<button class="pdf-action" on:click={() => jump(activePage - 1)} disabled={activePage <= 1} aria-label={$i18n.t('Previous page')}><ChevronLeft className="size-3.5" /></button>
+		<input class="pdf-page-input" type="number" min="1" max={pageCount || 1} bind:value={pageInput} disabled={!pageCount} aria-label={$i18n.t('Page number')} on:change={() => jump(pageInput)} on:keydown={(event) => { if (event.key === 'Enter') jump(pageInput); }} />
+		<span class="pdf-page-count">/ {pageCount || '–'}</span>
+		<button class="pdf-action" on:click={() => jump(activePage + 1)} disabled={activePage >= pageCount} aria-label={$i18n.t('Next page')}><ChevronRight className="size-3.5" /></button>
+		<span class="pdf-toolbar-space"></span>
+		<button class="pdf-action" on:click={() => zoomBy(0.8)} disabled={!pageCount || zoom / fitScale <= 0.25} aria-label={$i18n.t('Zoom out')}><Minus className="size-3.5" /></button>
+		<Tooltip content={$i18n.t('Fit to width')}><button class="pdf-scale" disabled={!pageCount} on:click={resetView}>{Math.round(zoom / fitScale * 100)}%</button></Tooltip>
+		<button class="pdf-action" on:click={() => zoomBy(1.25)} disabled={!pageCount || zoom / fitScale >= 4} aria-label={$i18n.t('Zoom in')}><Plus className="size-3.5" /></button>
 	</div>
-
-	{#if !loading && !error && pdfDoc}
-		<div
-			class="pdf-dock absolute bottom-3 left-1/2 z-10 flex -translate-x-1/2 items-center gap-0.5 rounded-xl border px-1 py-0.5 shadow-lg backdrop-blur-sm"
-			role="toolbar"
-			aria-label="PDF controls"
-		>
-			<Tooltip content="Previous page">
-				<button
-					class="pdf-action"
-					on:click={previousPage}
-					disabled={activePage <= 1}
-					aria-label="Previous page"
-				>
-					<ChevronLeft className="size-3.5" />
-				</button>
-			</Tooltip>
-			<span class="pdf-page" aria-live="polite">{activePage} / {pageCount}</span>
-			<Tooltip content="Next page">
-				<button
-					class="pdf-action"
-					on:click={nextPage}
-					disabled={activePage >= pageCount}
-					aria-label="Next page"
-				>
-					<ChevronRight className="size-3.5" />
-				</button>
-			</Tooltip>
-			<span class="pdf-divider" aria-hidden="true"></span>
-			<Tooltip content="Zoom out">
-				<button
-					class="pdf-action"
-					on:click={zoomOut}
-					disabled={zoomLevel <= 0.5}
-					aria-label="Zoom out"
-				>
-					<Minus className="size-3.5" />
-				</button>
-			</Tooltip>
-			<button class="pdf-page pdf-zoom" on:click={resetView} aria-label="Reset zoom">
-				{Math.round(zoomLevel * 100)}%
-			</button>
-			<Tooltip content="Zoom in">
-				<button class="pdf-action" on:click={zoomIn} disabled={zoomLevel >= 3} aria-label="Zoom in">
-					<Plus className="size-3.5" />
-				</button>
-			</Tooltip>
-			<Tooltip content="Reset view">
-				<button class="pdf-action" on:click={resetView} aria-label="Reset view">
-					<Reset className="size-3.5" />
-				</button>
-			</Tooltip>
+	{#if showSearch}
+		<div class="pdf-search">
+			<input type="search" placeholder={$i18n.t('Search in document')} aria-label={$i18n.t('Search in document')} bind:value={query} on:input={() => search()} on:keydown={(event) => { if (event.key === 'Enter') search(true, event.shiftKey); if (event.key === 'Escape') closeSearch(); }} />
+			<span class="pdf-matches" aria-live="polite">{matches.current} / {matches.total}</span>
+			<button class="pdf-action" on:click={() => search(true, true)} disabled={!query} aria-label={$i18n.t('Previous match')}><ChevronLeft className="size-3.5" /></button>
+			<button class="pdf-action" on:click={() => search(true)} disabled={!query} aria-label={$i18n.t('Next match')}><ChevronRight className="size-3.5" /></button>
+			<button class="pdf-action" on:click={closeSearch} aria-label={$i18n.t('Close')}><XMark className="size-3.5" /></button>
 		</div>
 	{/if}
+	<div class="pdf-body">
+		{#if showOutline && outline.length}
+			<nav class="pdf-outline" aria-label={$i18n.t('Table of contents')}>
+				{#each outline as entry}
+					<button style:padding-left={`${12 + Math.min(entry.depth, 6) * 12}px`} on:click={() => { if (entry.dest) void links?.goToDestination(entry.dest); }}>{entry.title}</button>
+				{/each}
+			</nav>
+		{/if}
+		<div class="pdf-pages-wrapper">
+			<!-- Selection stays native at every zoom level. -->
+			<!-- svelte-ignore a11y-no-static-element-interactions -->
+			<div class="pdf-scrollport" bind:this={container} on:pointermove={citationHovered} on:scroll={() => { onCitationHover?.(null); activeSource = null; sourceAnchor = null; clearMaterial(); }} on:pointerdown={(event) => { pointerStart = { x: event.clientX, y: event.clientY }; closeActions(); }} on:pointerup={onPointerUp} on:pointercancel={() => { pointerStart = null; }} on:keyup={(event) => { if (event.key !== 'Escape') readSelection(); }}>
+				<div class="pdfViewer" bind:this={canvasHost}></div>
+			</div>
+			{#if textSelection && $$slots.selectionActions}
+				<!-- Keep a mouse click on an action from collapsing the native selection. -->
+				<!-- svelte-ignore a11y-no-static-element-interactions -->
+				<div class="pdf-context-actions pdf-selection-actions" data-pdf-selection-actions role="toolbar" tabindex="-1" aria-label={$i18n.t('Selected text')} use:positionTextSelectionToolbar={{ range: selectionRange, viewport: container }} on:mousedown|preventDefault>
+					<slot name="selectionActions" selection={textSelection} />
+				</div>
+			{:else if activeHighlight && $$slots.highlightActions}
+				<div class="pdf-context-actions" data-pdf-highlight-actions role="toolbar" tabindex="-1" aria-label={$i18n.t('Highlight')} use:floatingActions={activeHighlight}>
+					<slot name="highlightActions" highlight={activeHighlight} />
+				</div>
+			{:else if activeMaterial && $$slots.materialActions}
+				<div class="pdf-context-actions" data-pdf-material-actions role="toolbar" aria-label={activeMaterial.label} use:floatingActions={activeMaterial}>
+					<slot name="materialActions" region={activeMaterial} />
+				</div>
+			{:else if activeSource && $$slots.sourceActions}
+				<div class="pdf-context-actions" role="toolbar" aria-label={$i18n.t('Source')} use:floatingActions={activeSource}>
+					<slot name="sourceActions" region={activeSource} />
+				</div>
+			{/if}
+			{#if loading}<div class="pdf-status" role="status"><Spinner className="size-5" /></div>
+			{:else if error}<div class="pdf-status" role="alert"><span>{error}</span><button class="rounded-lg px-3 py-1.5 text-sm hover:bg-gray-100 dark:hover:bg-gray-800" on:click={load}>{$i18n.t('Retry')}</button></div>{/if}
+		</div>
+	</div>
 </div>
 
 <style>
-	.pdf-dock {
-		border-color: rgb(229 231 235 / 0.85);
-		background: rgb(255 255 255 / 0.94);
-		color: rgb(107 114 128);
-	}
-
-	.pdf-action,
-	.pdf-zoom {
-		display: grid;
-		height: 1.75rem;
-		width: 1.75rem;
-		place-items: center;
-		border: 0;
-		border-radius: 9999px;
-		background: transparent;
-		color: inherit;
-		font-size: 0.6875rem;
-		font-variant-numeric: tabular-nums;
-	}
-
-	.pdf-action:hover:not(:disabled),
-	.pdf-zoom:hover {
-		background: rgb(243 244 246);
-		color: rgb(31 41 55);
-	}
-
-	.pdf-action:disabled {
-		cursor: default;
-		opacity: 0.35;
-	}
-
-	.pdf-page {
-		min-width: 2.75rem;
-		text-align: center;
-	}
-
-	.pdf-divider {
-		height: 1rem;
-		width: 1px;
-		margin: 0 0.125rem;
-		background: rgb(229 231 235);
-	}
-
-	:global(.dark) .pdf-dock {
-		border-color: rgb(75 85 99 / 0.8);
-		background: rgb(32 32 35 / 0.94);
-		color: rgb(156 163 175);
-	}
-
-	:global(.dark) .pdf-action:hover:not(:disabled),
-	:global(.dark) .pdf-zoom:hover {
-		background: rgb(55 65 81);
-		color: rgb(229 231 235);
-	}
-
-	:global(.dark) .pdf-divider {
-		background: rgb(75 85 99);
-	}
+	.pdf-reader { color: var(--color-gray-600, #4b5563); background: rgb(243 244 246 / 0.6); }
+	.pdf-toolbar, .pdf-search { display: flex; flex-wrap: nowrap; flex: none; align-items: center; gap: 2px; height: 36px; overflow-x: auto; scrollbar-width: none; padding: 3px 6px; border-bottom: 1px solid rgb(229 231 235 / 0.8); background: rgb(255 255 255 / 0.94); }
+	.pdf-toolbar-space { flex: 1; }
+	.pdf-action, .pdf-scale { display: grid; flex: none; place-items: center; height: 28px; min-width: 28px; border: 0; border-radius: 8px; background: transparent; color: inherit; font-size: 11px; font-variant-numeric: tabular-nums; }
+	.pdf-action:hover:not(:disabled), .pdf-action.active, .pdf-scale:hover:not(:disabled) { background: rgb(243 244 246); color: rgb(31 41 55); }
+	.pdf-action:disabled { opacity: 0.35; cursor: default; }
+	.pdf-scale { min-width: 40px; }
+	.pdf-divider { width: 1px; height: 16px; margin: 0 3px; background: rgb(229 231 235); }
+	.pdf-page-input { width: 34px; padding: 2px; border: 0; border-radius: 4px; text-align: center; font-size: 12px; background: transparent; appearance: textfield; -moz-appearance: textfield; }
+	.pdf-page-input::-webkit-inner-spin-button, .pdf-page-input::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
+	.pdf-page-count, .pdf-matches { font-size: 12px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+	.pdf-search input { flex: 1; min-width: 0; padding: 4px 6px; border: 0; border-radius: 6px; background: transparent; font-size: 12px; }
+	.pdf-matches { padding: 0 4px; }
+	.pdf-body { display: flex; flex: 1; min-height: 0; position: relative; }
+	.pdf-outline { width: min(40%, 240px); flex: none; overflow: auto; border-right: 1px solid rgb(229 231 235); padding: 6px 0; background: rgb(255 255 255 / 0.8); }
+	.pdf-outline button { display: block; width: 100%; padding: 7px 10px; text-align: left; font-size: 12px; line-height: 1.4; overflow-wrap: anywhere; }
+	.pdf-outline button:hover { background: rgb(243 244 246); }
+	.pdf-pages-wrapper { position: relative; flex: 1; min-width: 0; }
+	.pdf-scrollport { position: absolute; inset: 0; overflow: auto; overscroll-behavior: contain; }
+	.pdf-scrollport :global(.pdfViewer) { --page-margin: 4px auto; --page-border: 0; --spreadHorizontalWrapped-margin-LR: 0; }
+	.pdf-scrollport :global([data-library-ocr]) { position: absolute; top: 0; left: 0; z-index: 2; overflow: clip; transform-origin: 0 0; pointer-events: none; user-select: text; line-height: 1; text-size-adjust: none; }
+	.pdf-scrollport :global([data-library-ocr] > span) { position: absolute; color: transparent; white-space: pre; font-family: sans-serif; line-height: 1; transform-origin: 0 0; cursor: text; pointer-events: auto; }
+	.pdf-scrollport :global([data-library-ocr] > span::selection) { background: Highlight; }
+	.pdf-scrollport :global([data-library-highlights]) { position: absolute; inset: 0; pointer-events: none; z-index: 4; }
+	.pdf-scrollport :global([data-library-highlights] > *) { position: absolute; padding: 0; border: 0; border-radius: 2px; background: #facc15; opacity: 0.3; mix-blend-mode: multiply; pointer-events: none; }
+	.pdf-scrollport :global([data-library-highlights] [data-selected='true']), .pdf-scrollport :global([data-library-highlights] button:focus-visible) { box-shadow: inset 0 -2px 0 rgb(113 63 18 / .65); opacity: 0.48; }
+	.pdf-scrollport :global([data-library-highlights] [data-color='green']) { background: #4ade80; }
+	.pdf-scrollport :global([data-library-highlights] [data-color='blue']) { background: #60a5fa; }
+	.pdf-scrollport :global([data-library-highlights] [data-color='pink']) { background: #f472b6; }
+	.pdf-scrollport :global([data-library-highlights] [data-color='purple']) { background: #c084fc; }
+	.pdf-scrollport :global([data-library-materials]) { position: absolute; inset: 0; pointer-events: none; z-index: 5; }
+	.pdf-scrollport :global([data-library-materials] > button) { position: absolute; padding: 0; border: 0; border-radius: 3px; background: transparent; pointer-events: none; }
+	.pdf-scrollport :global([data-library-materials] [data-selected='true']), .pdf-scrollport :global([data-library-materials] > button:focus-visible) { outline: 2px solid rgb(96 165 250 / .8); outline-offset: 2px; background: rgb(96 165 250 / .04); }
+	.pdf-status { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; gap: 8px; background: inherit; font-size: 13px; }
+	.pdf-context-actions { position: absolute; z-index: 20; display: flex; align-items: center; flex-wrap: wrap; gap: 3px; max-width: calc(100% - 16px); padding: 4px; border: 1px solid rgb(229 231 235 / .8); border-radius: 10px; background: rgb(255 255 255 / .86); backdrop-filter: blur(14px); color: rgb(55 65 81); box-shadow: 0 4px 18px rgb(0 0 0 / 0.12); visibility: hidden; }
+	.pdf-selection-actions { position: fixed; width: max-content; }
+	:global(.dark) .pdf-context-actions { background: rgb(32 32 35 / .86); color: rgb(229 231 235); border-color: rgb(75 85 99 / .8); }
+	:global(.dark) .pdf-reader { color: rgb(156 163 175); background: rgb(24 24 27); }
+	:global(.dark) .pdf-toolbar, :global(.dark) .pdf-search, :global(.dark) .pdf-outline { background: rgb(32 32 35 / 0.96); border-color: rgb(75 85 99 / 0.6); }
+	:global(.dark) .pdf-action:hover:not(:disabled), :global(.dark) .pdf-action.active, :global(.dark) .pdf-scale:hover:not(:disabled), :global(.dark) .pdf-outline button:hover { background: rgb(55 65 81); color: rgb(229 231 235); }
+	:global(.dark) .pdf-divider { background: rgb(75 85 99); }
 </style>

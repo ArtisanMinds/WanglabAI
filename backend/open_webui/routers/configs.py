@@ -1,3 +1,4 @@
+import asyncio
 import logging
 from fastapi import APIRouter, Depends, Request, HTTPException
 from pydantic import BaseModel, Field, field_validator, model_validator
@@ -202,3 +203,16 @@ async def set_professional_search_config(form_data: ProfessionalSearchConfig, us
         return save_professional_search(form_data).public()
     except ValueError as error:
         raise HTTPException(422, str(error)) from error
+
+
+from open_webui.utils.library import reference_sources
+
+
+@router.get('/library/reference-sources')
+async def get_reference_sources(user=Depends(get_admin_user)):
+    return await asyncio.to_thread(reference_sources.public)
+
+
+@router.post('/library/reference-sources')
+async def set_reference_sources(form_data: reference_sources.ReferenceSourcesUpdate, user=Depends(get_admin_user)):
+    return await asyncio.to_thread(reference_sources.save, form_data)

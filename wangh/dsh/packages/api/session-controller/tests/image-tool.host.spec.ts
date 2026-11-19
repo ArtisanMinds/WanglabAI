@@ -315,3 +315,22 @@ it('gates each bundled tool skill on its matching enabled tool', async () => {
   await fixture.agents.capabilities.selectSkills(agent, [])
   expect(restrict).toHaveBeenLastCalledWith({ allow: [IMAGE_GENERATION_SKILL, 'professional-search'] }, agent.ctx)
 })
+
+
+it.each(['minimal', 'standard'])('keeps run-owned Library retrieval enabled without a user toggle in %s', async preset => {
+  const { ctx, agents, create } = await harness()
+  const { agent } = await create(`library-${preset}`, preset, true)
+  await agents.bindModel({ sessionId: agent.id, owner: 'run-a', selection: { provider: 'fixture', model: 'fixture-model' } })
+  const names = ['library_search', 'library_paper', 'library_update_paper', 'library_graph']
+  await agents.setTools({ sessionId: agent.id, tools: names.map(name => ({
+    name, description: `Library tool ${name}`, parameters: { type: 'object' },
+    executor: { ...credential(), toolId: `builtin:${name}` },
+  })) })
+  for (const name of names) {
+    expect(ctx.tools.get(name, agent)).toBeDefined()
+    expect(agents.capabilities.listTools(agent)).toContainEqual(expect.objectContaining({ name, enabled: true, required: true }))
+  }
+  expect(ctx.tools.get('generate_image', agent)).toBeDefined()
+  await agents.setTools({ sessionId: agent.id, tools: [] })
+  expect(ctx.tools.get('library_search', agent)).toBeUndefined()
+})

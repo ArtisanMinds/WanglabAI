@@ -1,0 +1,9 @@
+# Optional, isolated Library retrieval runtime. CUDA 12.4 wheels run separately
+# from the WebUI environment and do not install or replace a system driver.
+--extra-index-url https://download.pytorch.org/whl/cu124
+torch==2.6.0+cu124
+sentence-transformers==3.4.1
+transformers==4.49.0
+numpy==2.2.6
+fastapi==0.115.7
+uvicorn==0.34.0

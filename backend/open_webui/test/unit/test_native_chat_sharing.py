@@ -556,5 +556,6 @@ def test_overlapping_updates_clean_the_actual_replaced_version(sharing):
     with sharing.database() as db:
         assert db.get(File, "A") is None
         assert db.get(File, "B") is not None
-    assert not (sharing.path / "A").exists()
+        queued = [job.payload["path"] for job in db.query(CleanupJob).filter_by(kind="file")]
+    assert queued == [str(sharing.path / "A")]
     assert (sharing.path / "B").read_bytes() == b"B"

@@ -49,6 +49,7 @@
 	import ArchivedChatsModal from './ArchivedChatsModal.svelte';
 	import Grid from '$lib/components/icons/Grid.svelte';
 	import FolderOpen from '$lib/components/icons/FolderOpen.svelte';
+	import BookOpen from '$lib/components/icons/BookOpen.svelte';
 	import UserMenu from './Sidebar/UserMenu.svelte';
 	import ChatItem from './Sidebar/ChatItem.svelte';
 	import Spinner from '../common/Spinner.svelte';
@@ -794,6 +795,9 @@
 					<Tooltip content={$i18n.t('Workspace')} placement="right">
 						<a href="/workspace" class="flex rounded-lg hover:bg-gray-100 dark:hover:bg-gray-850" aria-label={$i18n.t('Workspace')}><span class="flex size-9 items-center justify-center"><FolderOpen className="size-4.5" /></span></a>
 					</Tooltip>
+					{#if $config?.features?.enable_library && $config?.features?.library_visible !== false}
+						<Tooltip content={$i18n.t('Library')} placement="right"><a href="/library" class="flex rounded-lg hover:bg-gray-100 dark:hover:bg-gray-850" aria-label={$i18n.t('Library')}><span class="flex size-9 items-center justify-center"><BookOpen className="size-4.5" strokeWidth="1.5" /></span></a></Tooltip>
+					{/if}
 				</div>
 			</div>
 		</button>
@@ -854,7 +858,7 @@
 				: 'invisible'}"
 		>
 			<div
-				class="sidebar shrink-0 px-[0.5625rem] pt-2 pb-1.5 flex justify-between space-x-1 text-gray-600 dark:text-gray-400 sticky top-0 z-10 -mb-3"
+				class="sidebar-header shrink-0 px-[0.5625rem] pt-2 pb-1.5 flex justify-between space-x-1 text-gray-600 dark:text-gray-400 sticky top-0 z-10 -mb-3"
 			>
 				<a
 					class="flex items-center rounded-xl size-8.5 h-full justify-center hover:bg-gray-100/50 dark:hover:bg-gray-850/50 transition no-drag-region"
@@ -973,6 +977,9 @@
 				<div class="px-[0.4375rem] flex justify-center text-gray-800 dark:text-gray-200">
 					<a href="/workspace" class="grow flex items-center gap-3 rounded-2xl px-2.5 py-2 hover:bg-gray-100 dark:hover:bg-gray-900" aria-label={$i18n.t('Workspace')}><FolderOpen className="size-4.5 shrink-0" /><span class="text-sm font-primary">{$i18n.t('Workspace')}</span></a>
 				</div>
+				{#if $config?.features?.enable_library && $config?.features?.library_visible !== false}
+					<div class="px-[0.4375rem] flex justify-center text-gray-800 dark:text-gray-200"><a href="/library" class="grow flex items-center gap-3 rounded-2xl px-2.5 py-2 hover:bg-gray-100 dark:hover:bg-gray-900" aria-label={$i18n.t('Library')}><BookOpen className="size-4.5 shrink-0" strokeWidth="1.5" /><span class="text-sm font-primary">{$i18n.t('Library')}</span></a></div>
+				{/if}
 			</div>
 
 			<div
