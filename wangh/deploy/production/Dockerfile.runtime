@@ -59,7 +59,7 @@ HEALTHCHECK --interval=15s --timeout=5s --start-period=30s --retries=5 \
     CMD curl --silent --fail http://127.0.0.1:8000/health >/dev/null
 ENTRYPOINT ["/usr/bin/tini", "--", "/app/dsh-worker-entrypoint.sh"]
 ARG BUILD_HASH
-ARG BUILD_VERSION=0.8.1
+ARG BUILD_VERSION=0.10.0
 LABEL org.opencontainers.image.title="WanglabAI DSH Worker" \
       org.opencontainers.image.description="Shared native DSH worker and WangH gateway" \
       org.opencontainers.image.version=${BUILD_VERSION} \
@@ -115,7 +115,7 @@ HEALTHCHECK --interval=15s --timeout=5s --start-period=20s --retries=5 \
     CMD curl --silent --fail http://127.0.0.1:8000/health >/dev/null
 ENTRYPOINT ["/usr/bin/tini", "--", "/app/executor-entrypoint.sh"]
 ARG BUILD_HASH
-ARG BUILD_VERSION=0.8.1
+ARG BUILD_VERSION=0.10.0
 LABEL org.opencontainers.image.title="WanglabAI Executor" \
       org.opencontainers.image.description="Per-user OpenTerminal and WangH execution gateway" \
       org.opencontainers.image.source="https://github.com/ArtisanMinds/WanglabAI" \
@@ -175,7 +175,7 @@ RUN mkdir -p /app/backend/data \
     && chown user:user /app/backend/data \
     && chmod -R a+rX /app/backend /app/build
 ARG BUILD_HASH
-ARG BUILD_VERSION=0.8.1
+ARG BUILD_VERSION=0.10.0
 ENV BUILD_HASH=${BUILD_HASH} \
     WEBUI_BUILD_HASH=${BUILD_HASH}
 RUN python -c 'import json, os; artifact = json.load(open("/app/build/webui-build.json")); expected = {"version": os.environ["BUILD_VERSION"], "build_hash": os.environ["BUILD_HASH"]}; assert artifact == expected and expected["build_hash"] != "dev-build", f"Frontend/backend build mismatch: {artifact!r} != {expected!r}"'
