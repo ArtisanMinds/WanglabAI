@@ -240,6 +240,7 @@ COPY static ./static
 COPY scripts/browser-compat-entry.js scripts/build-browser-compat.mjs ./scripts/
 COPY svelte.config.js vite.config.ts tsconfig.json tailwind.config.js postcss.config.js VERSION_NOTES.md ./
 COPY wangh/dsh/packages/client/ui-primitives/src/ ./wangh/dsh/packages/client/ui-primitives/src/
+COPY wangh/dsh/packages/client/ui-chat/src/client/chat/stat-dialog.module.css ./wangh/dsh/packages/client/ui-chat/src/client/chat/
 ARG BUILD_HASH
 ENV APP_BUILD_HASH=${BUILD_HASH}
 RUN test -n "$BUILD_HASH" && test "$BUILD_HASH" != dev-build && npm run build
