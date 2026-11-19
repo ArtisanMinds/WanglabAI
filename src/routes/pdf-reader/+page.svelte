@@ -1,14 +1,11 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import PDFViewer from '$lib/components/common/PDFViewer.svelte';
-	import { pdfReaderMessage, type PdfReadingProgress, type PdfTextSelection } from '$lib/utils/pdfReader';
+	import { pdfReaderMessage, type PdfReadingProgress } from '$lib/utils/pdfReader';
 	let data: Uint8Array | null = null;
 	let documentId = '';
 	let initialPage = 1;
 	let channel = '';
-	const textSelected = (selection: PdfTextSelection) => {
-		window.parent.postMessage({ type: 'wangh:pdf:selection', channel, ...selection }, window.origin);
-	};
 	const pageChanged = (progress: PdfReadingProgress) => {
 		window.parent.postMessage({ type: 'wangh:pdf:page', channel, ...progress }, window.origin);
 	};
@@ -30,5 +27,5 @@
 
 <svelte:head><title>PDF</title></svelte:head>
 <div class="h-dvh w-full overflow-hidden">
-	<PDFViewer {data} {documentId} {initialPage} onPageChange={pageChanged} onTextSelection={textSelected} className="h-full w-full" />
+	<PDFViewer {data} {documentId} {initialPage} onPageChange={pageChanged} className="h-full w-full" />
 </div>
