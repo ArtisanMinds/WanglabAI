@@ -2366,9 +2366,9 @@ class HarnessRunExecutor:
         request = getattr(self, "request", None)
         library_enabled = bool(getattr(getattr(getattr(request, "app", None), "state", None), "enable_library", False))
         if library_enabled and _as_dict(getattr(self, "metadata", {})).get("dsh_native") is True:
-            from open_webui.utils.library.tools import library_tool_definitions
+            from open_webui.utils.library.tools import dsh_library_tools
 
-            for definition in library_tool_definitions(capability):
+            for definition in dsh_library_tools(capability):
                 definitions.append(definition)
                 seen.add(definition["name"])
                 server_tool_names.add(definition["name"])

@@ -313,6 +313,19 @@ def library_tool_definitions(capability: dict) -> list[dict]:
     ]
 
 
+def dsh_library_tools(capability: dict) -> list[dict]:
+    """DSH accepts structural JSON Schema. Argument models enforce bounds at execution."""
+    def wire_schema(schema):
+        result = {k: v for k, v in schema.items() if k not in {"minimum", "maximum", "maxLength", "maxItems"}}
+        if "properties" in result:
+            result["properties"] = {key: wire_schema(child) for key, child in result["properties"].items()}
+        if "items" in result:
+            result["items"] = wire_schema(result["items"])
+        return result
+
+    return [{**tool, "parameters": wire_schema(tool["parameters"])} for tool in library_tool_definitions(capability)]
+
+
 def _scoped_paper(session, paper_id: Optional[str], *, write: bool) -> str:
     scope = _reading_scope(session)
     if write and not scope:
