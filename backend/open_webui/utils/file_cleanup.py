@@ -133,10 +133,52 @@ async def _process_job(app, job: dict) -> None:
         raise RuntimeError("No workspace cleanup connection is configured")
 
 
+def reconcile_retired_uploads(*, apply: bool = False, limit: int = 128) -> dict:
+    """Retire old native upload receipts after their owning session is gone.
+
+    Unsubmitted browser drafts, workspace copies and uncertain fork originals
+    stay available. Only ownership metadata is read, never message bodies.
+    """
+    from sqlalchemy import select
+    from open_webui.models.agents import AgentSession
+    from open_webui.models.chats import Chat, ChatFile
+    from open_webui.models.cleanup import remove_unreferenced_files
+    from open_webui.models.files import File
+
+    cutoff = int(time.time()) - 7 * 24 * 60 * 60
+    with get_db() as db:
+        chats = {row.id: row for row in db.query(Chat.id, Chat.user_id, Chat.meta)}
+        uncertain = {row.user_id for row in chats.values()
+                     if (row.meta or {}).get("fork_source_chat_id")
+                     and row.meta["fork_source_chat_id"] not in chats}
+        native = File.meta["data"]["native_session_id"].as_string()
+        linked = select(ChatFile.id).join(Chat, Chat.id == ChatFile.chat_id).where(
+            ChatFile.file_id == File.id).exists()
+        metadata_linked = select(Chat.id).where(
+            Chat.id == File.meta["data"]["chat_id"].as_string()).exists()
+        session_linked = select(AgentSession.id).where(
+            AgentSession.user_id == File.user_id, AgentSession.harness_session_id == native).exists()
+        candidates = [row.id for row in db.query(File.id).filter(
+            native.isnot(None), native != "", ~linked, ~metadata_linked, ~session_linked,
+            File.meta["data"]["wangh_draft_attachment"].as_boolean().is_(True),
+            File.meta["data"]["destinations"].as_string().is_(None),
+            File.meta["library"].as_string().is_(None),
+            File.meta["workspace"].as_string().is_(None),
+            File.created_at < cutoff, (File.updated_at.is_(None) | (File.updated_at < cutoff)),
+            ~File.user_id.in_(uncertain),
+        ).order_by(File.id).limit(limit).with_for_update(skip_locked=True)]
+        removed = remove_unreferenced_files(db, file_ids=candidates) if apply else 0
+        if apply:
+            db.commit()
+        return {"candidates": len(candidates), "removed": removed,
+                "uncertain_fork_owners": len(uncertain)}
+
+
 async def periodic_file_cleanup(app) -> None:
     """Database leases coordinate cleanup across WebUI processes and restarts."""
     semaphore = asyncio.Semaphore(4)
     next_retention_schedule = 0.0
+    next_upload_reconcile = 0.0
 
     async def process(job):
         async with semaphore:
@@ -153,6 +195,9 @@ async def periodic_file_cleanup(app) -> None:
 
     while True:
         try:
+            if time.monotonic() >= next_upload_reconcile:
+                await asyncio.to_thread(reconcile_retired_uploads, apply=True)
+                next_upload_reconcile = time.monotonic() + 3600
             if time.monotonic() >= next_retention_schedule:
                 from open_webui.utils.trash_retention import schedule_trash_retention_jobs
                 try:

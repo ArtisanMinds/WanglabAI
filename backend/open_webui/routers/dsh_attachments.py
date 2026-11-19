@@ -348,7 +348,10 @@ async def discard_attachment(attachment_id: str, user=Depends(get_verified_user)
                 raise HTTPException(status_code=409, detail="Attachment is being sent") from error
             if record is None or not (record.meta or {}).get("data", {}).get(_DRAFT_MARKER):
                 raise HTTPException(status_code=404, detail="Attachment not found")
-            Path(record.path).unlink(missing_ok=True)
+            from open_webui.models.cleanup import enqueue_cleanup
+
+            if record.path:
+                enqueue_cleanup(db, "file", {"path": record.path})
             db.delete(record)
             db.commit()
         return {"removed": True}

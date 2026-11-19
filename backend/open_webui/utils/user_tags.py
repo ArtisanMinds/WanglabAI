@@ -53,3 +53,13 @@ def find_users_with_tag(db, tag: str, user_ids: Optional[Iterable[str]] = None) 
         query = query.filter(User.id.in_(list(user_ids)))
     rows = query.order_by(User.name, User.id).all()
     return [row for row in rows if has_user_tag(row.user_tags, tag)]
+
+
+def replace_user_tag(value: Optional[str], old: str, new: str) -> str:
+    """Replace the 分组 equal to ``old`` with ``new``, keeping the others and their separators."""
+    raw = value or ""
+    if raw.strip() == old:
+        return new
+    parts = re.split(f"({USER_TAG_SEPARATORS.pattern})", raw)
+    return "".join(part.replace(old, new, 1) if index % 2 == 0 and part.strip() == old else part
+                   for index, part in enumerate(parts))

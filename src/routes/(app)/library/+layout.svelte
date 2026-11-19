@@ -4,6 +4,7 @@
 	import { getContext } from 'svelte';
 	import { config, showSidebar, showSettings, WEBUI_NAME } from '$lib/stores';
 	import SidebarIcon from '$lib/components/icons/Sidebar.svelte';
+	import LibraryNotifications from '$lib/components/library/LibraryNotifications.svelte';
 	const i18n = getContext<Writable<I18n>>('i18n');
 </script>
 
@@ -14,6 +15,7 @@
 		<header class="flex h-12 shrink-0 items-center gap-2 border-b border-gray-100 px-3 dark:border-gray-850">
 			<button class="rounded-lg p-1.5 hover:bg-gray-100 dark:hover:bg-gray-850 md:hidden" aria-label={$i18n.t('Open Sidebar')} on:click={() => showSidebar.set(!$showSidebar)}><SidebarIcon /></button>
 			<a href="/library" class="text-sm font-semibold">{$i18n.t('Library')}</a>
+			{#if $config?.features?.library_visible !== false}<div class="ml-auto"><LibraryNotifications /></div>{/if}
 		</header>
 		{#if $config?.features?.library_visible !== false}
 			<main class="min-h-0 flex-1 overflow-hidden"><slot /></main>

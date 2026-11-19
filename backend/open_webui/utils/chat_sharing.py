@@ -265,9 +265,8 @@ def _cleanup_copied_asset(snapshot, asset):
             if isinstance(item, dict)
         ):
             return
-    if record.path:
-        Storage.delete_file(record.path)
-    Files.delete_file_by_id(record.id)
+    if not Files.delete_file_by_id(record.id):
+        raise RuntimeError("Could not schedule shared snapshot file cleanup")
 
 
 async def cleanup_shared_snapshot_assets(metadata):

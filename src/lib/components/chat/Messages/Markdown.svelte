@@ -1,5 +1,5 @@
 <script context="module">
-	import { marked } from 'marked';
+	import { marked, Marked } from 'marked';
 
 	import markedExtension from '$lib/utils/marked/extension';
 	import markedKatexExtension from '$lib/utils/marked/katex-extension';
@@ -8,25 +8,22 @@
 	import colonFenceExtension from '$lib/utils/marked/colon-fence-extension';
 	import footnoteExtension from '$lib/utils/marked/footnote-extension';
 	import citationExtension from '$lib/utils/marked/citation-extension';
+	import scientificScriptExtension from '$lib/utils/marked/scientific-script-extension';
 
 	const options = {
 		throwOnError: false,
 		breaks: true
 	};
 
-	marked.use(markedKatexExtension(options));
-	marked.use(markedExtension(options));
-	marked.use(citationExtension(options));
-	marked.use(footnoteExtension(options));
-	marked.use(colonFenceExtension());
-	marked.use(disableSingleTilde);
-	marked.use({
-		extensions: [
-			mentionExtension({ triggerChar: '@' }),
-			mentionExtension({ triggerChar: '#' }),
-			mentionExtension({ triggerChar: '$' })
-		]
-	});
+	const markdownExtensions = [
+		markedKatexExtension(options), markedExtension(options), citationExtension(options),
+		footnoteExtension(options), colonFenceExtension(), disableSingleTilde,
+		{ extensions: [mentionExtension({ triggerChar: '@' }), mentionExtension({ triggerChar: '#' }), mentionExtension({ triggerChar: '$' })] }
+	];
+	marked.use(...markdownExtensions);
+	// Library paper text accepts only complete, attribute-free numeric sup/sub tokens.
+	// The ordinary chat lexer keeps its existing HTML policy.
+	const scientificMarked = new Marked(...markdownExtensions, scientificScriptExtension());
 </script>
 
 <script>
@@ -42,6 +39,7 @@
 	export let model = null;
 	export let save = false;
 	export let preview = false;
+	export let scientificText = false;
 
 	export let paragraphTag = 'p';
 	export let editCodeBlock = true;
@@ -61,19 +59,22 @@
 	let pendingUpdate = null;
 	let lastContent = '';
 	let lastParsedContent = '';
+	let lastScientificText = false;
 
 	const parseTokens = () => {
-		if (content === lastContent) return;
+		const scientificChanged = scientificText !== lastScientificText;
+		if (content === lastContent && !scientificChanged) return;
 		lastContent = content;
+		lastScientificText = scientificText;
 
 		const processed = replaceTokens(processResponseContent(content), model?.name, $user?.name);
-		if (processed === lastParsedContent) return;
+		if (processed === lastParsedContent && !scientificChanged) return;
 		lastParsedContent = processed;
 
-		tokens = marked.lexer(processed);
+		tokens = (scientificText ? scientificMarked : marked).lexer(processed);
 	};
 
-	const updateHandler = (content) => {
+	const updateHandler = (content, _scientificText) => {
 		if (content && !pendingUpdate) {
 			pendingUpdate = requestAnimationFrame(() => {
 				pendingUpdate = null;
@@ -82,7 +83,7 @@
 		}
 	};
 
-	$: updateHandler(content);
+	$: updateHandler(content, scientificText);
 
 	onDestroy(() => {
 		cancelAnimationFrame(pendingUpdate);

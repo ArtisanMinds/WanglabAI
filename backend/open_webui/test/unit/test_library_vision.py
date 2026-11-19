@@ -113,10 +113,10 @@ def test_crop_duplicate_merge_and_page_coordinate_mapping():
 
 def test_table_translation_retains_numeric_cells_and_formula_costs_no_call():
     table={'id':'t','text':'| Method | Count |\n| Hybrid | 18 |','kind':'table','meta':{},'page_index':0,'bbox':[0,0,1,1]}
-    good=AsyncMock(return_value={'text':'{"translation":"| 方法 | 数量 |\\n| 混合 | 18 |"}'})
+    good=AsyncMock(return_value={'text':'{"cells":{"0:0":"方法","0:1":"数量","1:0":"混合"}}'})
     result=asyncio.run(model_gateway.translate_block(table,model_id='m',target_language='zh',glossary={},complete=good))
     assert '18' in result['translation']
-    bad=AsyncMock(return_value={'text':'{"translation":"| 方法 | 数量 |\\n| 混合 | 19 |"}'})
+    bad=AsyncMock(return_value={'text':'{"cells":{"0:0":"方法","0:1":"数量","1:0":"混合19"}}'})
     with pytest.raises(ValueError,match='table_values_changed'):
         asyncio.run(model_gateway.translate_block(table,model_id='m',target_language='zh',glossary={},complete=bad))
     formula={**table,'kind':'formula','text':'E=mc^2','meta':{'formulas':[{'text':'E=mc^2','bbox':[0,0,1,1]}]}}

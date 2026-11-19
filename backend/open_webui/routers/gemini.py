@@ -521,6 +521,7 @@ async def _gemini_stream_to_openai(
     decoder = codecs.getincrementaldecoder("utf-8")()
     buffer = ""
     tool_call_index = -1
+    image_count = 0
     upstream_finish_reason: Optional[str] = None
 
     async for raw in response.content.iter_any():
@@ -581,6 +582,7 @@ async def _gemini_stream_to_openai(
                         ).encode()
                     image_markdown = _gemini_image_markdown(part)
                     if image_markdown:
+                        image_count += 1
                         yield _openai_chunk(stream_id, model, content=image_markdown).encode()
 
                     if "functionCall" in part:
@@ -613,6 +615,7 @@ async def _gemini_stream_to_openai(
                 completion_tokens = int(usage_metadata.get("candidatesTokenCount") or 0)
                 thoughts_tokens = int(usage_metadata.get("thoughtsTokenCount") or 0)
                 usage = {
+                    "image_count": image_count,
                     "prompt_tokens": prompt_tokens,
                     "completion_tokens": completion_tokens,
                     "prompt_tokens_details": {

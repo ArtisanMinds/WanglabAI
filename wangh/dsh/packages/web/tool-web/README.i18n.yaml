@@ -9,8 +9,8 @@
   en: cdabe4ab4c0906c3
   zh: 8a63cab0d0e813bb
 /deepseek-ai-dsh-tool-web/summary:
-  en: 348972eec4647ede
-  zh: 482c342858fc949e
+  en: 928a2702b133a9bd
+  zh: e8f8d7a9e1d0a200
 /deepseek-ai-dsh-tool-web/table-of-contents:
   en: d152484eb41ac6b4
   zh: 09388d293f9be9cb
@@ -90,8 +90,8 @@
   en: 3039bc5e7a796b21
   zh: 6b7a9eaf69c9ea53
 /deepseek-ai-dsh-tool-web/model-experience/tool-schemas/what-the-model-sees:
-  en: 1d30b997ee27dbcc
-  zh: 6553a79a7c80f69f
+  en: 9c35ab1f3d057634
+  zh: b81f29c2abaf99c8
 /deepseek-ai-dsh-tool-web/model-experience/tool-schemas/token-effect:
   en: bb21ae48e420c8d8
   zh: 7acd2a1798de0e80
@@ -159,11 +159,11 @@
   en: f5d5f97a153f7c70
   zh: f681f89596f500f5
 /deepseek-ai-dsh-tool-web/known-limitations-and-deferred-work:
-  en: 7cd86ef1db2f6743
-  zh: b4cf681add3837d6
+  en: 9097e0039a7f9b40
+  zh: 50c85c5af980c427
 /deepseek-ai-dsh-tool-web/known-limitations-and-deferred-work/dev-note:
   en: 7f775cc79dbce94b
   zh: 12b8f68f9e7c48ca
-/deepseek-ai-dsh-tool-web/known-limitations-and-deferred-work/dev-note/future-model-facing-result-count-argument:
-  en: 3d3b2ccb34883308
-  zh: 53f1a846631d68e4
+/deepseek-ai-dsh-tool-web/known-limitations-and-deferred-work/dev-note/search-count-ownership:
+  en: 6e6cf5f5a88ff24e
+  zh: bb02e39ecf3fb52a

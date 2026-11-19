@@ -8,6 +8,8 @@
 	export let tags = [];
 	export let suggestionTags = [];
 	export let disabled = false;
+	export let placeholder = '';
+	export let allowSpaces = false;
 
 	$: void suggestionTags;
 
@@ -37,9 +39,9 @@
 			class="flex-1 min-w-24 {tags.length > 0
 				? 'px-0.5'
 				: ''} text-xs bg-transparent outline-hidden placeholder:text-gray-400 dark:placeholder:text-gray-500"
-			placeholder={$i18n.t('Add a tag...')}
+			placeholder={placeholder || $i18n.t('Add a tag...')}
 			on:keydown={(event) => {
-				if (event.key === 'Enter' || event.key === ' ') {
+				if (event.key === 'Enter' || (event.key === ' ' && !allowSpaces)) {
 					event.preventDefault();
 					addTag();
 				}

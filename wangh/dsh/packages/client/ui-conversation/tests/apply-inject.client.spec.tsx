@@ -363,6 +363,82 @@ describe('embedded market draft bridge', () => {
   })
 })
 
+describe('embedded host draft bridge', () => {
+  it('adds a cropped figure and its compact reference together, once, without sending', async () => {
+    const b = await marketBench({ missing: 'skills' })
+    const input = b.inputApi(ROOT)
+    input.actions.setDraft('Explain this result')
+    const insertion = { type: 'wangh:dsh:insert-draft', sessionId: ROOT, requestId: 'material-1', text: '',
+      passage: { paperId: 'paper-a', filename: 'paper.pdf', page: 5, endPage: 5, label: 'Figure 1 · p. 5',
+        text: 'Detailed evidence', translated: false, regionId: 'page-5/fig-1', documentId: 'doc-a' },
+      image: { name: 'figure.png', dataUrl: 'data:image/png;base64,iVBORw0KGgo=' } }
+    b.receive(insertion)
+    b.receive(insertion)
+    await vi.waitFor(() => expect(b.postMessage).toHaveBeenCalledWith(expect.objectContaining({
+      requestId: 'material-1', ok: true }), window.location.origin))
+    expect(b.draft()).toBe('Explain this result @Figure 1 · p. 5 ')
+    expect(input.state.getSnapshot().attachmentIds).toHaveLength(1)
+    expect(b.sessionFake.prompt).not.toHaveBeenCalled()
+  })
+
+  it('appends host context once per request id, before the skill market is available', async () => {
+    const b = await marketBench({ missing: 'skills' })
+    const insertion = { type: 'wangh:dsh:insert-draft', sessionId: ROOT, requestId: 'paper-1', text: 'Paper A, page 4' }
+    b.receive(insertion)
+    b.receive(insertion)
+    await vi.waitFor(() => {
+      expect(b.postMessage.mock.calls.filter(([message]) =>
+        (message as { type?: string }).type === 'wangh:dsh:insert-draft-result')).toHaveLength(2)
+    })
+    expect(b.postMessage).toHaveBeenCalledWith({ type: 'wangh:dsh:insert-draft-result', sessionId: ROOT,
+      requestId: 'paper-1', ok: true }, window.location.origin)
+    expect(b.draft()).toBe('Paper A, page 4\n\n')
+    expect(b.sessionFake.prompt).not.toHaveBeenCalled()
+  })
+
+  it('refuses context addressed to another Session', async () => {
+    const b = await marketBench()
+    b.receive({ type: 'wangh:dsh:insert-draft', sessionId: 'other', requestId: 'paper-2', text: 'Paper B' })
+    await vi.waitFor(() => {
+      expect(b.postMessage).toHaveBeenCalledWith({ type: 'wangh:dsh:insert-draft-result', sessionId: 'other',
+        requestId: 'paper-2', ok: false }, window.location.origin)
+    })
+    expect(b.draft()).toBe('')
+  })
+
+  it('inserts a single compact passage reference and expands its evidence only on send', async () => {
+    const b = await marketBench({ missing: 'skills' })
+    const input = b.inputApi(ROOT)
+    const { injected } = b.conversationApi(ROOT)
+    const persist = vi.fn()
+    const unbind = injected.bindDraftPersistence(persist)
+    input.actions.setDraft('What does this show?')
+    const insertion = { type: 'wangh:dsh:insert-draft', sessionId: ROOT, requestId: 'paper-passage', text: '',
+      passage: { paperId: 'paper-42', filename: 'Paper [A].pdf', page: 4, endPage: 5,
+        label: 'Translation · pp. 4–5', text: 'Selected evidence\nSecond line', translated: true } }
+    b.receive(insertion)
+    b.receive(insertion)
+    await vi.waitFor(() => {
+      expect(b.postMessage).toHaveBeenCalledWith({ type: 'wangh:dsh:insert-draft-result', sessionId: ROOT,
+        requestId: insertion.requestId, ok: true }, window.location.origin)
+    })
+    expect(b.draft()).toBe('What does this show? @Translation · pp. 4–5 ')
+    expect(b.sessionFake.prompt).not.toHaveBeenCalled()
+    const stored = persist.mock.lastCall?.[0]
+    expect(stored?.references).toHaveLength(1)
+    unbind()
+    input.actions.setDraft('')
+    input.actions.setDraft(JSON.parse(JSON.stringify(stored)))
+    expect(b.draft()).toBe('What does this show? @Translation · pp. 4–5 ')
+    input.actions.submit()
+    await vi.waitFor(() => {
+      expect(b.sessionFake.prompt).toHaveBeenCalledWith([{
+        type: 'text', text: 'What does this show? \n\nTranslated passage from [Paper \\[A\\].pdf (pp. 4-5)](/library/papers/paper-42?page=4)\n\n> Selected evidence\n> Second line',
+      }], 'queue', expect.any(AbortSignal), expect.any(String))
+    })
+  })
+})
+
 describe('Conversation inject API', () => {
   it('owns the File action, reads its mounted composer availability, and unregisters on disposal', async () => {
     const b = await bench()

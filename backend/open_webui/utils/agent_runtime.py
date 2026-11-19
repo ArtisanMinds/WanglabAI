@@ -927,6 +927,10 @@ def prepare_agent_run(
         )
         if execution_workspace_root is not None else native_cwd
     )
+    from open_webui.utils.library.funding import chat_payer
+
+    # Decided once per run, so every settlement of this run charges the same account.
+    credit_payer = chat_payer(resolved_chat_id, user_id)
     run, created = Agents.create_run(
         session_id=agent_session.id,
         user_id=user_id,
@@ -950,6 +954,7 @@ def prepare_agent_run(
             "agent_preset": agent_preset,
             "harness_worker_url": harness_worker_url,
             "harness_session": harness_session,
+            **({"credit_payer_id": credit_payer} if credit_payer else {}),
             "generation_options": {
                 "model": model_id,
                 **({"imageGeneration": dict(metadata["image_generation"])}

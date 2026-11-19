@@ -37,7 +37,7 @@
       "expose": [
         "8000"
       ],
-      "image": "wanglabai-dsh-worker:0.9.1-20261116-063437-workspace",
+      "image": "wanglabai-dsh-worker:0.9.1-20261118-workspace-editor",
       "mem_limit": "17179869184",
       "mem_reservation": "8589934592",
       "memswap_limit": "17179869184",
@@ -76,7 +76,7 @@
       "expose": [
         "8000"
       ],
-      "image": "wanglabai-dsh-worker:0.9.1-20261116-063437-workspace",
+      "image": "wanglabai-dsh-worker:0.9.1-20261118-workspace-editor",
       "mem_limit": "17179869184",
       "mem_reservation": "8589934592",
       "memswap_limit": "17179869184",
@@ -115,7 +115,7 @@
       "expose": [
         "8000"
       ],
-      "image": "wanglabai-dsh-worker:0.9.1-20261116-063437-workspace",
+      "image": "wanglabai-dsh-worker:0.9.1-20261118-workspace-editor",
       "mem_limit": "17179869184",
       "mem_reservation": "8589934592",
       "memswap_limit": "17179869184",
@@ -154,7 +154,7 @@
       "expose": [
         "8000"
       ],
-      "image": "wanglabai-dsh-worker:0.9.1-20261116-063437-workspace",
+      "image": "wanglabai-dsh-worker:0.9.1-20261118-workspace-editor",
       "mem_limit": "17179869184",
       "mem_reservation": "8589934592",
       "memswap_limit": "17179869184",
@@ -357,14 +357,14 @@
         "WANGLAB_ROLE": "control-plane",
         "WEBSOCKET_REDIS_URL": "redis://redis:6379/0",
         "WEBUI_SECRET_KEY": "${WANGLAB_WEBUI_SECRET_KEY:?required in production .env}",
-        "BUILD_HASH": "0.9.1-20261116-063437-workspace",
-        "WEBUI_BUILD_HASH": "0.9.1-20261116-063437-workspace",
-        "DEPLOYMENT_ID": "0.9.1-20261116-063437-workspace"
+        "BUILD_HASH": "0.9.1-20261118-workspace-editor",
+        "WEBUI_BUILD_HASH": "0.9.1-20261118-workspace-editor",
+        "DEPLOYMENT_ID": "0.9.1-20261118-workspace-editor"
       },
       "extra_hosts": [
         "host.docker.internal=host-gateway"
       ],
-      "image": "wanglabai:0.9.1-20261116-063437-workspace",
+      "image": "wanglabai:0.9.1-20261118-workspace-editor",
       "networks": {
         "wanglabai": null,
         "wanglabai-data": null
@@ -476,7 +476,7 @@
       },
       "restart": "unless-stopped",
       "container_name": "wanglabai-library-dsh",
-      "image": "wanglabai-dsh-worker:${LIBRARY_BUILD_TAG:-library-preview}",
+      "image": "wanglabai-dsh-worker:0.9.1-library-preview-20261118-timeline",
       "environment": {
         "AGENT_HARNESS_DSH_KEY": "${LIBRARY_DSH_KEY:-disabled}",
         "AGENT_HARNESS_GATEWAY_URL": "http://library-webui:8080",
@@ -507,7 +507,7 @@
       },
       "restart": "unless-stopped",
       "container_name": "wanglabai-library-webui",
-      "image": "wanglabai:${LIBRARY_BUILD_TAG:-library-preview}",
+      "image": "wanglabai:0.9.1-library-preview-20261119-research-groups",
       "environment": {
         "AGENT_DEFAULT_TERMINAL_ID": "library-terminal",
         "AGENT_HARNESS_DSH_KEY": "${LIBRARY_DSH_KEY:-disabled}",
@@ -527,7 +527,7 @@
         "AGENT_RUNTIME_WORKER": "false",
         "AGENT_SHARED_CPU_CORES": "32",
         "AGENT_SHARED_MEMORY_BYTES": "137438953472",
-        "AGENT_TERMINAL_IMAGE": "wanglabai-executor:${LIBRARY_BUILD_TAG:-library-preview}",
+        "AGENT_TERMINAL_IMAGE": "wanglabai-executor:0.9.1-library-preview-20261119-pi-funding",
         "AGENT_TERMINAL_POLICY_AUTOCONFIGURE": "true",
         "AGENT_TERMINAL_POLICY_ID": "library-preview",
         "AGENT_USER_CPU_CORES": "16",
@@ -565,7 +565,7 @@
         "TERMINALS_DOCKER_NETWORK": "wanglabai-library-preview",
         "TERMINALS_ENABLE_UI": "false",
         "TERMINALS_HOST": "127.0.0.1",
-        "TERMINALS_IMAGE": "wanglabai-executor:${LIBRARY_BUILD_TAG:-library-preview}",
+        "TERMINALS_IMAGE": "wanglabai-executor:0.9.1-library-preview-20261119-pi-funding",
         "TERMINALS_INSTANCE_NAMESPACE": "library-preview",
         "TERMINALS_MAX_CPU": "16",
         "TERMINALS_MAX_MEMORY": "32Gi",
@@ -578,15 +578,18 @@
         "WANGLAB_ROLE": "control-plane",
         "WEBSOCKET_REDIS_URL": "redis://library-redis:6379/0",
         "WEBUI_SECRET_KEY": "${LIBRARY_WEBUI_SECRET:-disabled}",
-        "BUILD_HASH": "${LIBRARY_BUILD_TAG:-library-preview}",
-        "WEBUI_BUILD_HASH": "${LIBRARY_BUILD_TAG:-library-preview}",
-        "DEPLOYMENT_ID": "${LIBRARY_BUILD_TAG:-library-preview}",
+        "BUILD_HASH": "0.9.1-library-preview-20261119-research-groups",
+        "WEBUI_BUILD_HASH": "0.9.1-library-preview-20261119-research-groups",
+        "DEPLOYMENT_ID": "0.9.1-library-preview-20261119-research-groups",
         "ENABLE_LIBRARY": "true",
         "WEBUI_ADMIN_EMAIL": "${LIBRARY_ADMIN_EMAIL:-library-preview@wanglab.local}",
         "WEBUI_ADMIN_PASSWORD": "${LIBRARY_ADMIN_PASSWORD:-disabled}",
         "WEBUI_ADMIN_NAME": "Library Preview",
         "LIBRARY_SEMANTIC_URL": "http://host.docker.internal:5176",
-        "LIBRARY_SEMANTIC_TOKEN": "${LIBRARY_SEMANTIC_TOKEN:-disabled}"
+        "LIBRARY_SEMANTIC_TOKEN": "${LIBRARY_SEMANTIC_TOKEN:-disabled}",
+        "LIBRARY_STRUCTURE_URL": "http://host.docker.internal:5177",
+        "LIBRARY_STRUCTURE_TOKEN": "${LIBRARY_SEMANTIC_TOKEN:-disabled}",
+        "LIBRARY_OCR_TESSDATA": "/app/backend/data/library/models/tessdata"
       },
       "ports": [
         {

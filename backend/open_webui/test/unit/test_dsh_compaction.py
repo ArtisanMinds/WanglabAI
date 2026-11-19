@@ -51,7 +51,8 @@ def test_generated_commands_enforce_the_bound_conversation(method, agent_id):
 
 @pytest.mark.asyncio
 async def test_unscoped_command_cannot_start_model_execution():
-    request = SimpleNamespace(method="POST", body=AsyncMock(return_value=json.dumps(command_request()).encode()))
+    request = SimpleNamespace(method="POST", headers={}, url=SimpleNamespace(query=""),
+        body=AsyncMock(return_value=json.dumps(command_request()).encode()))
     with pytest.raises(HTTPException) as error:
         await dsh_web._proxy_http(request, "api/commands/execute", SimpleNamespace(id="user-a"))
     assert error.value.status_code == 403
@@ -64,6 +65,8 @@ async def test_generated_compaction_enters_durable_admission_before_proxying(
     envelope = command_request()
     request = SimpleNamespace(
         method="POST",
+        headers={},
+        url=SimpleNamespace(query=""),
         body=AsyncMock(return_value=json.dumps(envelope).encode()),
     )
     result = dsh_web._rpc_ok("compact-rpc", {"queued": True})

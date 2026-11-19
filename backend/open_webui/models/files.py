@@ -408,7 +408,13 @@ class FilesTable:
     def delete_file_by_id(self, id: str, db: Optional[Session] = None) -> bool:
         with get_db_context(db) as db:
             try:
-                db.query(File).filter_by(id=id).delete()
+                from open_webui.models.cleanup import enqueue_cleanup
+
+                record = db.query(File).filter_by(id=id).with_for_update().first()
+                if record is not None:
+                    if record.path:
+                        enqueue_cleanup(db, "file", {"path": record.path})
+                    db.delete(record)
                 db.commit()
 
                 return True
@@ -418,6 +424,11 @@ class FilesTable:
     def delete_all_files(self, db: Optional[Session] = None) -> bool:
         with get_db_context(db) as db:
             try:
+                from open_webui.models.cleanup import enqueue_cleanup
+
+                for record in db.query(File.path).with_for_update():
+                    if record.path:
+                        enqueue_cleanup(db, "file", {"path": record.path})
                 db.query(File).delete()
                 db.commit()
 

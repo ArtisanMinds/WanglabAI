@@ -234,54 +234,14 @@ def test_gateway_keeps_requester_and_isolates_state_per_call(monkeypatch):
 def test_translation_output_budget_handles_long_blocks_without_accepting_truncated_results():
     prompt = json.dumps({"paragraph": "An important scientific result. " * 300})
     assert model_gateway.output_budget("translate", prompt) > 4096
-    assert model_gateway.output_budget("index", prompt) == 4096
-    research = json.dumps({"evidence": [{"paper_id": str(index), "text": "Evidence. " * 1000} for index in range(8)]})
-    assert model_gateway.output_budget("research", research) == 16384
+    assert model_gateway.output_budget("index", prompt) == 16384
+    assert model_gateway.output_budget("metadata", prompt) == 4096
     for response in ({"choices": [{"finish_reason": "length"}]},
                      {"stop_reason": "max_tokens"},
                      {"status": "incomplete", "incomplete_details": {"reason": "max_output_tokens"}}):
         with pytest.raises(ValueError, match="model_output_truncated"):
             model_gateway.require_complete_response(response)
     model_gateway.require_complete_response({"choices": [{"finish_reason": "stop"}]})
-
-
-def test_research_effort_uses_confirmed_capability_and_respects_explicit_override(monkeypatch):
-    from open_webui.utils import model_reasoning
-
-    # A display alias and its group are presentation only. Native identity and
-    # the shared DSH effort policy determine whether this parameter is valid.
-    known = {"id": "research-alias", "api_type": "openai", "info": {"meta": {
-        "catalogModelId": "deepseek-flash", "catalogProvider": "deepseek",
-        "tags": [{"name": "Custom group"}],
-    }}}
-    assert model_gateway.research_reasoning_options(known) == {"reasoning_effort": "low"}
-    assert model_gateway.research_reasoning_options({"id": "unknown-model"}) == {}
-    monkeypatch.setitem(model_reasoning.MODEL_REASONING_OVERRIDES, "deepseek/deepseek-flash", False)
-    assert model_gateway.research_reasoning_options(known) == {}
-    monkeypatch.setitem(model_reasoning.MODEL_REASONING_OVERRIDES, "deepseek/deepseek-flash", {"high": "high"})
-    assert model_gateway.research_reasoning_options(known) == {}
-
-
-def test_research_gateway_bounds_reasoning_without_changing_other_tasks(monkeypatch):
-    import sys
-    from starlette.requests import Request
-
-    calls = []
-    async def generate(request, payload, user, **kwargs):
-        calls.append(payload)
-        return {"id": "receipt", "choices": [{"finish_reason": "stop", "message": {"content": "{}"}}]}
-    monkeypatch.setitem(sys.modules, "open_webui.routers.openai", SimpleNamespace(generate_chat_completion=generate))
-    monkeypatch.setitem(sys.modules, "open_webui.utils.agent_runtime", SimpleNamespace(is_image_model=lambda model: False))
-    monkeypatch.setattr(model_gateway, "research_reasoning_options", lambda model: {"reasoning_effort": "low"})
-    app = SimpleNamespace(state=SimpleNamespace(MODELS={"model": {"id": "model"}}))
-    request = Request({"type": "http", "app": app})
-    user = SimpleNamespace(id="payer")
-    async def run():
-        for purpose in ("research", "translate", "recognize", "index"):
-            await model_gateway.openwebui_complete(request, user, job_id=purpose, purpose=purpose)("model", "rules", "{}")
-    asyncio.run(run())
-    assert calls[0]["reasoning_effort"] == "low"
-    assert all("reasoning_effort" not in call for call in calls[1:])
 
 
 @pytest.mark.parametrize("rotation", [90, 180, 270])
@@ -377,3 +337,72 @@ def test_export_groups_continuations_with_page_label_and_footnotes_last(tmp_path
         text = output[1].get_text()
         assert label in text.replace(" ", "") if language.startswith("zh") else label in text
         assert text.index("Translated Caption.") < text.index("Translated Footer.")
+
+
+def test_table_cells_preserve_cjk_adjacent_numbers_grid_and_wrapped_text():
+    source = block(kind='table', text=(
+        '| 项目 | 说明 | 金额 |\n| --- | --- | --- |\n'
+        '| 建站 | 12页×600元/页 | 7200 |\n| 服务 | 套餐含2026年维护<br>覆盖率99.5% | 19,400 |\n'
+        '| 合计 | | 26600 |'))
+    async def complete(model, system, prompt):
+        payload = json.loads(prompt)
+        cells = payload['cells']
+        assert '1:2' not in cells and '3:1' not in cells
+        assert '12' not in cells['1:1'] and '600' not in cells['1:1']
+        return {'text': json.dumps({'cells': {
+            **cells, '0:0': 'Item', '0:1': 'Description', '0:2': 'Amount',
+            '1:0': 'Website', '1:1': cells['1:1'].replace('页', 'pages').replace('元', 'CNY'),
+            '2:0': 'Service', '2:1': cells['2:1'].replace('<br>', '\n'), '3:0': 'Total',
+        }}), 'usage': {'total_tokens': 45}}
+    result = asyncio.run(model_gateway.translate_block(source, model_id='text', target_language='en', glossary={}, complete=complete))
+    rows = model_gateway.table_rows(result['translation'])
+    assert len(rows) == 4 and all(len(row) == 3 for row in rows)
+    assert rows[1] == ['Website', '12pages×600CNY/pages', '7200']
+    assert rows[-1] == ['Total', '', '26600']
+    assert '2026' in rows[2][1] and '99.5%' in rows[2][1]
+    assert result['receipt']['usage']['total_tokens'] == 45
+
+
+def test_table_rejects_missing_or_changed_placeholders_without_paid_retry():
+    source = block(kind='table', text='| Label | Detail |\n| --- | --- |\n| Sample | 12页×600元/页 |')
+    for replacement in ('12 pages at 601 CNY per page', '⟪value:1:1:0⟫ pages', '⟪value:1:1:0⟫ pages ⟪value:1:1:1⟫ CNY plus 5'):
+        complete = AsyncMock(return_value={'text': json.dumps({'cells': {
+            '0:0': 'Label', '0:1': 'Detail', '1:0': 'Sample', '1:1': replacement}})})
+        with pytest.raises(ValueError, match='translation_table_values_changed'):
+            asyncio.run(model_gateway.translate_block(source, model_id='text', target_language='en', glossary={}, complete=complete))
+        assert complete.await_count == 1
+
+
+def test_table_preserves_empty_cells_pipes_and_has_no_call_for_numeric_grid():
+    assert model_gateway.table_rows('| | A \\| B | |\n| --- | --- | --- |\n| 2 | | 3 |') == [['', 'A | B', ''], ['2', '', '3']]
+    complete = AsyncMock()
+    source = block(kind='table', text='| 1 | 2 |\n| --- | --- |\n| 7200 | 26,600 |')
+    value = asyncio.run(model_gateway.translate_block(source, model_id='text', target_language='en', glossary={}, complete=complete))
+    assert model_gateway.table_rows(value['translation']) == [['1', '2'], ['7200', '26,600']]
+    complete.assert_not_called()
+
+
+def test_graph_merges_repeated_entity_names_so_their_relations_survive():
+    b1, b2 = block(), block("b2", "Alpha  improves recall on DatasetBeta.")
+    payload = graph_payload()
+    payload["entities"].append({"name": "alpha", "type": "concept", "block_ids": ["b2"]})
+    payload["relations"].append({"source": "ALPHA", "target": "DatasetBeta", "predicate": " Uses ",
+                                 "evidence": [{"block_id": "b2", "quote": "Alpha  improves recall on DatasetBeta"}]})
+    graph = graph_index.validate_graph(payload, [b1, b2], user_id="owner", document_id="doc", parse_version="v1")
+    alpha = next(entity for entity in graph["entities"] if entity["label"] == "Alpha")
+    assert len(graph["entities"]) == 2 and alpha["type"] == "method" and alpha["block_ids"] == ["b1", "b2"]
+    [relation] = graph["relations"]
+    assert [proof["block_id"] for proof in relation["evidence"]] == ["b1", "b2"]
+
+
+def test_retrieval_refills_the_per_paper_cap_and_centers_long_excerpts():
+    blocks = [block(f"a{i}", f"Alpha result number {i} on DatasetBeta.", document_id="doc-a") for i in range(6)]
+    blocks.append(block("b0", "Alpha and DatasetBeta are named once in a much longer note about other topics.", document_id="doc-b"))
+    found = search.search_library("Alpha DatasetBeta", blocks, user_id="owner", limit=6)["results"]
+    assert len(found) == 6 and {item["document_id"] for item in found} == {"doc-a", "doc-b"}
+    assert all(0 < item["score"] <= 1 for item in found)
+    long_text = "Background sentence. " * 200 + "The Koopman embedding reaches 0.91 accuracy." + " Tail." * 600
+    [hit] = search.search_library("Koopman embedding", [block(text=long_text)], user_id="owner")["results"]
+    assert hit["text"].startswith("…") and hit["text"].endswith("…")
+    assert "Koopman embedding reaches 0.91" in hit["text"] and len(hit["text"]) <= search.EXCERPT_CHARS + 2
+

@@ -642,6 +642,16 @@ async def test_main_html_decodes_forced_gzip_and_assets_keep_original_bytes(monk
         assert session.auto_decompress is False
 
 
+def test_paper_heading_bootstrap_is_optional_and_script_safe():
+    ordinary = dsh_web.rewrite_dsh_html("<head></head>", embedded=True)
+    assert "__DSH_CONVERSATION_HEADING__" not in ordinary
+    title = "Paper </script><script>unexpected()</script>"
+    paper = dsh_web.rewrite_dsh_html("<head></head>", embedded=True, conversation_heading=title)
+    assert "window.__DSH_CONVERSATION_HEADING__" in paper
+    assert title not in paper
+    assert paper.index("window.__DSH_CONVERSATION_HEADING__") < paper.index("</head>")
+
+
 def test_readonly_html_maps_vite_dot_relative_assets_to_shared_static_route():
     html = '''<html><head>
       <script type="module" crossorigin src="./assets/index-Td6ENb4J.js"></script>

@@ -35,7 +35,7 @@
 
 	export let name = '';
 	export let description = '';
-	export let data = {};
+	export let data: Record<string, any> = {};
 
 	export let permissions = DEFAULT_PERMISSIONS;
 

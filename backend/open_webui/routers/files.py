@@ -452,15 +452,6 @@ async def delete_file_by_id(
     ):
         result = Files.delete_file_by_id(id, db=db)
         if result:
-            try:
-                Storage.delete_file(file.path)
-            except Exception as e:
-                log.exception(e)
-                log.error("Error deleting files")
-                raise HTTPException(
-                    status_code=status.HTTP_400_BAD_REQUEST,
-                    detail=ERROR_MESSAGES.DEFAULT("Error deleting files"),
-                )
             return {"message": "File deleted successfully"}
         else:
             raise HTTPException(

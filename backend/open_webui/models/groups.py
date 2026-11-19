@@ -141,26 +141,26 @@ class GroupTable:
             group_data["data"]["config"]["share"] = DEFAULT_GROUP_SHARE_PERMISSION
         return group_data
 
+    def stage_new_group(
+        self, db: Session, user_id: str, form_data: GroupForm, *, group_id: str | None = None
+    ) -> Group:
+        now = int(time.time())
+        group = Group(
+            **self._ensure_default_share_config(form_data.model_dump()),
+            id=group_id or str(uuid.uuid4()),
+            user_id=user_id,
+            created_at=now,
+            updated_at=now,
+        )
+        db.add(group)
+        return group
+
     def insert_new_group(
         self, user_id: str, form_data: GroupForm, db: Optional[Session] = None
     ) -> Optional[GroupModel]:
         with get_db_context(db) as db:
-            group_data = self._ensure_default_share_config(
-                form_data.model_dump(exclude_none=True)
-            )
-            group = GroupModel(
-                **{
-                    **group_data,
-                    "id": str(uuid.uuid4()),
-                    "user_id": user_id,
-                    "created_at": int(time.time()),
-                    "updated_at": int(time.time()),
-                }
-            )
-
             try:
-                result = Group(**group.model_dump())
-                db.add(result)
+                result = self.stage_new_group(db, user_id, form_data)
                 db.commit()
                 db.refresh(result)
                 if result:

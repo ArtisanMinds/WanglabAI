@@ -164,6 +164,19 @@ def test_relay_credit_requires_joined_new_api_receipt(monkeypatch):
     assert calls[0].detail.usage["price_source"] == "new_api"
 
 
+def test_relay_credit_charges_the_runs_payer(monkeypatch):
+    calls = []
+    monkeypatch.setattr(agents_router.Models, "get_model_by_id", lambda *_args: None)
+    monkeypatch.setattr(agents_router.Credits, "add_credit_by_user_id_once", lambda form_data: (calls.append(form_data), (None, True))[1])
+    cost = {"total_price": 0.5, "new_api_quota": 250000, "new_api_request_id": "req-relay", "new_api_billing_source": "new_api"}
+    # A conversation about a research group's shared paper: the run names the group's PI as payer.
+    args = {**_settlement_args(dict(cost)), "run": SimpleNamespace(id="run-relay", config={"credit_payer_id": "pi"})}
+    assert agents_router._settle_relay_credit(**args)
+    assert calls[0].user_id == "pi" and calls[0].detail.api_params["used_by"] == "user-relay"
+    assert agents_router._settle_relay_credit(**_settlement_args(dict(cost)))
+    assert calls[1].user_id == "user-relay" and "used_by" not in calls[1].detail.api_params
+
+
 def test_image_reconciliation_uses_the_native_adapter_settlement_key():
     assert agents_router._relay_credit_key(
         "run-a", "receipt-a", "/api/v1/agents/relay/images"

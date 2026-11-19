@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import clsx from 'clsx'
 import type { WorkspaceId } from '@deepseek-ai/dsh-workspace/types'
 import { workspaceDisplayTitle } from '@deepseek-ai/dsh-api-workspace-controller/default-workspace'
-import { dshEmbedded, dshInjectedWorkspaceRoot, dshReadOnly } from '@deepseek-ai/dsh-client-connection/embed'
+import { dshEmbedded, dshEmbeddedPaperConversation, dshInjectedWorkspaceRoot, dshReadOnly } from '@deepseek-ai/dsh-client-connection/embed'
 import type { ConversationContentProps, ConversationViewsProps, InputZone } from '../contract/slots.ts'
 import { HeroShell, WorkspaceChip, workspaceLabel } from './EmptyHero.tsx'
 import css from './ConversationRoot.module.css'
@@ -21,6 +21,7 @@ function NoConversationWidthControls() {
  * @returns the Conversation view, Composer, and optional width controls.
  */
 export function ConversationContent(props: ConversationContentProps) {
+  const paperConversation = dshEmbeddedPaperConversation()
   const {
     sessionId, phase, hero, useSession, useSessions, useSessionStatus,
     useWorkspaces, useInput, useComposerBlock, renderSlot, renderSlotChain,
@@ -173,10 +174,10 @@ export function ConversationContent(props: ConversationContentProps) {
   })
 
   const composerBar = (
-    <div className={clsx(css.composerStack, hero && css.composerHero)}>
-      {hero && <HeroShell t={t} renderSlot={renderSlot} />}
+    <div className={clsx(css.composerStack, hero && !paperConversation && css.composerHero)}>
+      {hero && !paperConversation && <HeroShell t={t} renderSlot={renderSlot} />}
       {hero && !embedded && heroWorkspaceRow}
-      {hero && embedded && <div className={css.heroWorkspaceRow}><div className={css.heroWorkspaceControls}>
+      {hero && embedded && !paperConversation && <div className={css.heroWorkspaceRow}><div className={css.heroWorkspaceControls}>
         {renderSlot('conversation.hero.workspace', {
           open: pickerOpen,
           disabled: session?.running === true || (session?.pendingSubmissions.length ?? 0) > 0
@@ -215,6 +216,7 @@ export function ConversationContent(props: ConversationContentProps) {
       data-conversation-session={sessionId}
       data-conversation-region="chat"
       data-content-phase={phase}
+      data-paper-conversation={paperConversation ? '' : undefined}
     >
       <div className={css.scrollBody} data-conversation-scroll="">
         {sessionId === undefined ? null : <Views />}

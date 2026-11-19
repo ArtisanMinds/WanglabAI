@@ -2,7 +2,7 @@
 	import { getContext, onMount, onDestroy } from 'svelte';
 	import type { Writable } from 'svelte/store';
 	import type { i18n as I18n } from 'i18next';
-	import { Download } from 'lucide-svelte';
+	import Download from '$lib/components/icons/ArrowDownTray.svelte';
 	import { toast } from 'svelte-sonner';
 	import Spinner from '$lib/components/common/Spinner.svelte';
 	import { libraryTaskError } from '$lib/utils/library';
@@ -69,7 +69,7 @@
 </script>
 
 <div class="space-y-4 p-4 text-sm">
-	<div class="flex flex-wrap gap-2">{#each ['mono', 'dual'] as mode}<button class="flex items-center gap-2 rounded-xl bg-gray-900 px-3 py-2 text-white disabled:opacity-50 dark:bg-white dark:text-gray-900" disabled={busy || preparing || Boolean(downloading)} on:click={() => exports[0] ? download(exports[0], mode as 'mono' | 'dual') : prepare(mode as 'mono' | 'dual')}><Download size={15} />{$i18n.t(mode === 'mono' ? 'Translated PDF' : 'Bilingual PDF')}</button>{/each}</div>
+	<div class="flex flex-wrap gap-2">{#each ['mono', 'dual'] as mode}<button class="flex items-center gap-2 rounded-xl bg-gray-900 px-3 py-2 text-white disabled:opacity-50 dark:bg-white dark:text-gray-900" disabled={busy || preparing || Boolean(downloading)} on:click={() => exports[0] ? download(exports[0], mode as 'mono' | 'dual') : prepare(mode as 'mono' | 'dual')}><Download  className="size-[15px]" />{$i18n.t(mode === 'mono' ? 'Translated PDF' : 'Bilingual PDF')}</button>{/each}</div>
 	{#if busy || preparing}<div class="flex items-center gap-2 text-xs text-gray-500"><Spinner className="size-3.5" />{$i18n.t('Preparing your download')}</div>{/if}
 	{#if needsTranslation}<div class="space-y-2"><p class="text-xs text-gray-500">{$i18n.t('Translate a page before exporting')}</p><button class="rounded-lg bg-gray-100 px-3 py-2 text-xs dark:bg-gray-850" on:click={onTranslate}>{$i18n.t('Translate')}</button></div>{/if}
 	{#if error || (failed && !busy && !exports.length)}<p class="text-xs text-red-500" role="alert">{$i18n.t(error || libraryTaskError(failed?.error))}</p>{/if}
@@ -78,7 +78,7 @@
 		<div class="space-y-2 border-t border-gray-100 pt-3 dark:border-gray-850">
 			<div class="flex items-center justify-between gap-2 text-xs text-gray-500"><time>{new Date(artifact.created_at * 1000).toLocaleString($i18n.language)}</time><span>{artifact.data.target_language === 'zh-CN' ? '简体中文' : artifact.data.target_language === 'en' ? 'English' : String(artifact.data.target_language ?? '')}</span></div>
 			<div class="truncate text-xs text-gray-500">{artifact.model_id || String(artifact.data.model_id ?? '')}</div>
-			<div class="flex flex-wrap gap-2">{#each ['mono', 'dual'] as mode}<button class="flex items-center gap-1.5 rounded-lg bg-gray-50 px-3 py-2 text-xs disabled:opacity-50 dark:bg-gray-850" disabled={Boolean(downloading)} on:click={() => download(artifact, mode as 'mono' | 'dual')}><Download size={14} />{$i18n.t(mode === 'mono' ? 'Translated PDF' : 'Bilingual PDF')}</button>{/each}</div>
+			<div class="flex flex-wrap gap-2">{#each ['mono', 'dual'] as mode}<button class="flex items-center gap-1.5 rounded-lg bg-gray-50 px-3 py-2 text-xs disabled:opacity-50 dark:bg-gray-850" disabled={Boolean(downloading)} on:click={() => download(artifact, mode as 'mono' | 'dual')}><Download  className="size-[14px]" />{$i18n.t(mode === 'mono' ? 'Translated PDF' : 'Bilingual PDF')}</button>{/each}</div>
 		</div>
 	{/each}<button disabled={busy || preparing} class="text-xs text-gray-500" on:click={() => prepare('dual')}>{$i18n.t('Update PDF with saved translations')}</button></details>{/if}
 </div>

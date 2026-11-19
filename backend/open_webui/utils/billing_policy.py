@@ -98,4 +98,6 @@ def model_cost_multiplier(model_id: object, model: dict | None = None, *, settin
         return settings.for_group('Anthropic')
     if name.startswith('gemini-'):
         return settings.for_group('Google')
+    if model and 'default' in settings.groups:
+        return settings.for_group('Default')
     return settings.default_multiplier

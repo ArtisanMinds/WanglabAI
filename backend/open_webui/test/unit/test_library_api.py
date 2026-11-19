@@ -4,7 +4,7 @@ from importlib.util import module_from_spec, spec_from_file_location
 from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import httpx
 import pytest
@@ -17,15 +17,18 @@ from sqlalchemy.orm import Session
 from open_webui.models import library as models
 from open_webui.models.folders import Folder
 from open_webui.models.chats import Chat
+from open_webui.models.groups import Group, GroupMember
+from open_webui.models.users import User
 from open_webui.routers import library
 from open_webui.utils.library import service, storage, workspace
 from open_webui.utils.library import semantic
 from open_webui.utils.library import dispatcher
-from open_webui.utils.library import research
 
 PDF = b"%PDF-1.7\n" + b"0123456789" * 50 + b"\n%%EOF"
 TABLES = (models.LibraryDocument, models.LibraryPaper, models.LibraryBlock, models.LibraryArtifact,
-          models.LibraryNote, models.LibraryAnnotation, models.LibraryJob, models.LibrarySetting, models.LibraryEmbedding)
+          models.LibraryNote, models.LibraryAnnotation, models.LibraryJob, models.LibrarySetting, models.LibraryEmbedding,
+          models.LibraryGroupMember, models.LibraryGroupShare, models.LibraryGroupComment, models.LibraryGroupSetting,
+          models.LibraryGroupNotification)
 
 
 @pytest.fixture
@@ -33,7 +36,7 @@ def setup(monkeypatch, tmp_path):
     engine = create_engine(f"sqlite:///{tmp_path / 'library.db'}", connect_args={"check_same_thread": False})
     for model in TABLES:
         model.__table__.create(engine)
-    for model in (Folder, Chat):
+    for model in (Folder, Chat, Group, GroupMember, User):
         model.__table__.create(engine)
 
     @contextmanager
@@ -46,7 +49,6 @@ def setup(monkeypatch, tmp_path):
     monkeypatch.setattr(dispatcher, "get_db", get_db)
     monkeypatch.setattr(workspace, "get_db", get_db)
     monkeypatch.setattr(semantic, "get_db", get_db)
-    monkeypatch.setattr(research, "get_db", get_db)
     monkeypatch.delenv("LIBRARY_SEMANTIC_URL", raising=False)
     monkeypatch.delenv("LIBRARY_SEMANTIC_TOKEN", raising=False)
     monkeypatch.setattr(storage, "DATA_DIR", tmp_path)
@@ -120,6 +122,64 @@ async def upload(client, content=PDF, filename="paper.pdf"):
 
 
 @pytest.mark.asyncio
+async def test_guide_job_resolves_default_once_and_preserves_explicit_library_preferences(setup, monkeypatch):
+    from open_webui.utils.library import model_gateway
+
+    flash = {"catalogProvider": "deepseek", "catalogModelId": "deepseek-flash"}
+    catalog = {"library-flash": flash}
+    monkeypatch.setattr(model_gateway, "library_model_catalog", lambda *_args: catalog)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=setup.app), base_url="http://library") as client:
+        uploaded = await upload(client)
+        with service.get_db() as db:
+            document = db.query(models.LibraryDocument).one()
+            document.status, document.parse_version = "ready", "test-parser"
+            db.query(models.LibraryJob).update({"status": "completed"})
+            db.commit()
+        path = f"/library/papers/{uploaded['id']}/jobs"
+        request = {"kind": "guide", "idempotency_key": "same-guide"}
+        settings = (await client.get("/library/settings")).json()
+        assert settings["translation_model_id"] is None
+        assert settings["default_guide_model_id"] == "library-flash"
+        initial = (await client.post(path, json=request)).json()
+        assert initial["model_id"] == "library-flash"
+        assert initial["options"]["_reasoning_effort"] == "high"
+
+        await client.put("/library/settings", json={"translation_model_id": "chosen-vision"})
+        catalog.clear()
+        replay = (await client.post(path, json=request)).json()
+        assert replay["id"] == initial["id"]
+        assert replay["options"]["_reasoning_effort"] == "high"
+        chosen = (await client.post(path, json={"kind": "guide"})).json()
+        assert chosen["model_id"] == "chosen-vision"
+        assert "_reasoning_effort" not in chosen["options"]
+
+
+@pytest.mark.asyncio
+async def test_guide_job_takes_validated_term_choices_and_resolves_terms_on_the_server(setup, monkeypatch):
+    from open_webui.utils.library import model_gateway
+
+    monkeypatch.setattr(model_gateway, "library_model_catalog", lambda *_args: {"vision": {}})
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=setup.app), base_url="http://library") as client:
+        uploaded = await upload(client)
+        with service.get_db() as db:
+            document = db.query(models.LibraryDocument).one()
+            document.status, document.parse_version = "ready", "test-parser"
+            db.query(models.LibraryJob).update({"status": "completed"})
+            db.commit()
+        await client.put("/library/settings", json={"glossary": {"gaze": "注视"}, "translation_instructions": "Formal"})
+        path = f"/library/papers/{uploaded['id']}/jobs"
+        saved = (await client.post(path, json={"kind": "guide", "model_id": "vision", "options": {"target_language": "en"}})).json()
+        assert saved["options"]["glossary"] == {"gaze": "注视"} and saved["options"]["target_language"] == "en"
+        run = (await client.post(path, json={"kind": "guide", "model_id": "vision", "options": {
+            "glossary_tables_off": ["lab:devices"], "personal_glossary": False, "glossary": {"x": "injected"}}})).json()
+        assert run["options"]["glossary"] == {} and run["options"]["instructions"] == "Formal"
+        assert "glossary_tables_off" not in run["options"] and "personal_glossary" not in run["options"]
+        for options in ({"glossary_tables_off": ["no-colon"]}, {"glossary_tables_off": "lab:devices"},
+                        {"glossary_tables_off": [1]}, {"personal_glossary": "no"}):
+            assert (await client.post(path, json={"kind": "guide", "model_id": "vision", "options": options})).status_code == 422
+
+
+@pytest.mark.asyncio
 async def test_private_upload_deduplicates_and_reads_ranges_without_workspace(setup, monkeypatch):
     from open_webui.routers import dsh_web
     monkeypatch.setattr(dsh_web, "_resolve_scoped_surface_context", AsyncMock(side_effect=AssertionError("No workspace needed")))
@@ -142,6 +202,86 @@ async def test_private_upload_deduplicates_and_reads_ranges_without_workspace(se
         assert (await client.get("/library/papers")).json()["items"] == []
         other = await upload(client)
         assert other["document_id"] != first["document_id"]
+
+
+@pytest.mark.asyncio
+async def test_confirmed_upload_reuses_document_and_safe_processing_across_shelves(setup):
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=setup.app), base_url="http://library") as client:
+        first = await upload(client)
+        original = f"/library/papers/{first['id']}"
+        await client.post(f"{original}/notes", json={"content": "Original notes"})
+        folder = (await client.post("/library/folders", json={"name": "Reading", "parent_id": first["folder_id"]})).json()
+        path = "/library/papers"
+        pdf = {"file": ("renamed.pdf", PDF, "application/pdf")}
+        params = {"folder_id": folder["id"], "duplicate_policy": "confirm"}
+        rejected = await client.post(path, params=params, files=pdf)
+        assert rejected.status_code == 409 and rejected.json() == {"detail": {"code": "library_duplicate", "own": True, "groups": []}}
+        assert (await client.get(path)).json()["total"] == 1
+        assert len(list((setup.tmp_path / "library" / "objects").glob("*.pdf"))) == 1
+        with setup.db() as db:
+            document = db.get(models.LibraryDocument, first["document_id"])
+            document.status, document.parse_version = "ready", "v1"
+            version = f"{document.sha256}:v1"
+            source = db.get(models.LibraryPaper, first["id"])
+            source.metadata_json = {**source.metadata_json, "library_chat_id": "original-chat",
+                "bib": {"title": "Original title"}, "guide": {"source_version": version, "sections": [],
+                "job_id": "old-job", "pipeline": {"embedding": {"status": "ready", "job_id": "embed"}}}}
+            for kind, data, current in [
+                ("translation", {"translation": "Saved text", "receipt": {"cost": 5}}, True),
+                ("references", {"items": []}, False),
+                ("pdf_export", {"path": "/private/rendered.pdf"}, True),
+            ]:
+                db.add(models.LibraryArtifact(id=kind, user_id="alice", paper_id=source.id, document_id=document.id,
+                    kind=kind, cache_key=kind, source_version=version if current else f"{document.sha256}:old",
+                    data=data, created_at=1))
+            db.commit()
+        params["duplicate_policy"] = "add"
+        continued = await client.post(path, params=params, files=pdf)
+        assert continued.status_code == 200, continued.text
+        added = continued.json()
+        assert added["id"] != first["id"] and added["document_id"] == first["document_id"]
+        assert added["folder_id"] == folder["id"] and added["job"] is None
+        assert added["metadata"]["bib"]["title"] == "Original title"
+        assert added["metadata"]["guide"]["pipeline"] == {"embedding": {"status": "ready"}}
+        assert not {"library_chat_id", "job_id"} & added["metadata"].keys()
+        copy = f"/library/papers/{added['id']}"
+        assert (await client.get(f"{copy}/notes")).json()["items"] == []
+        assert (await client.get(f"{original}/notes")).json()["items"][0]["content"] == "Original notes"
+        assert (await client.post(path, params=params, files=pdf)).json()["id"] == added["id"]
+        assert (await client.post(path, params={"duplicate_policy": "add"}, files=pdf)).json()["id"] == first["id"]
+        with setup.db() as db:
+            artifacts = db.query(models.LibraryArtifact).filter_by(paper_id=added["id"]).all()
+            assert [(row.kind, row.data) for row in artifacts] == [("translation", {"translation": "Saved text"})]
+            assert db.get(models.LibraryPaper, first["id"]).metadata_json["guide"]["job_id"] == "old-job"
+        assert len(setup.scheduled) == 1
+        setup.user.id = "bob"
+        other = await client.post(path, params={"duplicate_policy": "confirm"}, files=pdf)
+        assert other.status_code == 200 and other.json()["document_id"] != first["document_id"]
+
+
+@pytest.mark.asyncio
+async def test_owned_attachment_import_confirms_existing_pdf(setup, monkeypatch):
+    from open_webui.storage.provider import Storage
+
+    retained = setup.tmp_path / "attachment.pdf"
+    retained.write_bytes(PDF)
+    attachment = SimpleNamespace(id="pdf-attachment", filename=retained.name, path=str(retained))
+    monkeypatch.setattr(library.Files, "get_file_by_id_and_user_id", lambda file_id, user_id:
+        attachment if file_id == attachment.id and user_id == "alice" else None)
+    monkeypatch.setattr(Storage, "get_file", lambda path: path)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=setup.app), base_url="http://library") as client:
+        first = await upload(client)
+        endpoint = "/library/papers/import-file"
+        request = {"file_id": attachment.id, "duplicate_policy": "confirm"}
+        duplicate = await client.post(endpoint, json=request)
+        assert duplicate.status_code == 409 and duplicate.json() == {"detail": {"code": "library_duplicate", "own": True, "groups": []}}
+        request["duplicate_policy"] = "add"
+        continued = await client.post(endpoint, json=request)
+        assert continued.status_code == 200 and continued.json()["id"] == first["id"]
+        assert retained.read_bytes() == PDF
+        setup.user.id = "bob"
+        denied = await client.post(endpoint, json=request)
+        assert denied.status_code == 404 and denied.json() == {"detail": "File not found"}
 
 
 @pytest.mark.asyncio
@@ -185,7 +325,7 @@ async def test_notes_keep_latest_revision_and_annotations_keep_original_anchor(s
         assert (await client.delete(base)).json()["deleted"]
         assert (await client.get(base + "/content")).status_code == 404
         with setup.db() as db:
-            assert db.get(models.LibraryNote, note["id"]).content == "latest"
+            assert db.get(models.LibraryNote, note["id"]) is None
             assert db.get(models.LibraryJob, paper["job"]["id"]).status == "cancelled"
 
 
@@ -266,9 +406,26 @@ async def test_import_workspace_uses_existing_scope_and_retains_independent_copy
         assert response.json()["metadata"]["source"]["path"] == "research/paper.pdf"
         assert released == [True] and resolve.await_count == 1
         assert download.call_args.kwargs["workspace_root"] == "/workspace"
+        first = response.json()
+        shelf = (await client.post("/library/folders", json={"name": "Workspace source", "parent_id": first["folder_id"]})).json()
+        resource.scope.root = shelf["workspace_root"]
+        resource.path = f"{shelf['workspace_root']}/paper.pdf"
+        request = {"chat_id": "chat", "path": "paper.pdf", "duplicate_policy": "confirm"}
+        duplicate = await client.post("/library/papers/import-workspace", json=request)
+        assert duplicate.status_code == 409 and duplicate.json() == {"detail": {"code": "library_duplicate", "own": True, "groups": []}}
+        request["duplicate_policy"] = "add"
+        copied = await client.post("/library/papers/import-workspace", json=request)
+        assert copied.status_code == 200, copied.text
+        new = copied.json()
+        assert new["id"] != first["id"] and new["document_id"] == first["document_id"]
+        assert new["folder_id"] == shelf["id"] and new["metadata"]["workspace"]["path"] == "paper.pdf"
+        original = (await client.get(f"/library/papers/{first['id']}")).json()
+        assert original["metadata"]["workspace"] == first["metadata"]["workspace"]
+        assert new["job"]["id"] == first["job"]["id"]
+        assert (await client.post("/library/papers/import-workspace", json=request)).json()["id"] == new["id"]
         resource_resolver.return_value = None
         denied = await client.post("/library/papers/import-workspace", json={"chat_id": "chat", "path": "../../secret.pdf"})
-        assert denied.status_code == 403 and download.await_count == 1
+        assert denied.status_code == 403 and download.await_count == 4
         assert (await client.get(f"/library/papers/{response.json()['id']}/content")).content == PDF
 
 
@@ -289,22 +446,26 @@ def test_import_from_library_tree_binds_existing_file_without_second_copy(setup)
 
 
 def test_migration_matches_models_and_is_additive(tmp_path):
-    path = Path(__file__).parents[2] / "migrations/versions/c5e6f7a8b9d0_add_personal_library.py"
-    spec = spec_from_file_location("library_migration", path)
-    migration = module_from_spec(spec)
-    spec.loader.exec_module(migration)
+    migrations = []
+    for name in ("c5e6f7a8b9d0_add_personal_library.py", "d7e8f9a0b1c2_add_library_research_groups.py",
+                 "e8f9a0b1c2d3_add_library_search_text_and_mentions.py"):
+        spec = spec_from_file_location(name[:-3], Path(__file__).parents[2] / "migrations/versions" / name)
+        migrations.append(module_from_spec(spec))
+        spec.loader.exec_module(migrations[-1])
+    assert [m.down_revision for m in migrations[1:]] == [m.revision for m in migrations[:-1]]
     engine = create_engine(f"sqlite:///{tmp_path / 'migration.db'}")
     with engine.begin() as connection:
         connection.exec_driver_sql("CREATE TABLE preserved (value TEXT)")
         connection.exec_driver_sql("INSERT INTO preserved VALUES ('unchanged')")
         with Operations.context(MigrationContext.configure(connection)):
-            migration.upgrade()
-            migration.upgrade()
+            for migration in migrations * 2:
+                migration.upgrade()
             inspector = inspect(connection)
             for model in TABLES:
                 columns = {column["name"] for column in inspector.get_columns(model.__tablename__)}
                 assert columns == {column.name for column in model.__table__.columns}
-            migration.downgrade()
+            for migration in reversed(migrations):
+                migration.downgrade()
         assert connection.exec_driver_sql("SELECT value FROM preserved").scalar() == "unchanged"
         assert inspect(connection).get_table_names() == ["preserved"]
     engine.dispose()
@@ -428,8 +589,16 @@ async def test_paper_conversation_uses_owned_draft_and_preserves_first_prompt_bi
         with setup.db() as db:
             assert db.query(Chat).count() == 0
         first = (await client.post(base + "/conversation", json={"model_id": "chat-model"})).json()
-        again = (await client.post(base + "/conversation", json={})).json()
+        from open_webui.models import storage as model_storage
+        writer = Mock(wraps=model_storage._begin_sqlite_write)
+        monkeypatch.setattr(model_storage, "_begin_sqlite_write", writer)
+        with setup.db() as pending_writer:
+            pending_writer.connection().exec_driver_sql("BEGIN IMMEDIATE")
+            again = (await client.post(base + "/conversation", json={})).json()
+        writer.assert_not_called()
         assert first == again and first["model_id"] == "chat-model"
+        assert service.paper_conversation_heading("alice", first["chat_id"]) == paper["title"]
+        assert service.paper_conversation_heading("bob", first["chat_id"]) is None
         assert dsh_web._is_dsh_draft_id(first["chat_id"])
         assert first["folder_id"] == paper["folder_id"]
         assert service.paper_scope_for_chat("alice", first["chat_id"]) == {"paper_ids": [paper["id"]]}
@@ -754,7 +923,6 @@ async def test_native_library_tree_moves_preserve_paper_notes_and_original(setup
         saved = await client.patch(base, json={"read_progress": progress})
         assert saved.json()["read_progress"] == progress
         assert (await client.patch(base, json={"read_progress": {"scale": -1}})).status_code == 422
-        assert (await client.delete(f"/library/folders/{nested['id']}")).status_code == 409
         assert (await client.patch(f"/library/folders/{first['id']}", json={"parent_id": nested["id"]})).status_code == 422
         renamed = await client.patch(f"/library/folders/{first['id']}", json={"name": "Evidence"})
         assert renamed.status_code == 200, renamed.text
@@ -773,7 +941,11 @@ async def test_native_library_tree_moves_preserve_paper_notes_and_original(setup
 
 
 @pytest.mark.asyncio
-async def test_personal_library_toggle_preserves_tree_and_settings(setup):
+async def test_personal_library_toggle_preserves_tree_and_settings(setup, monkeypatch):
+    async def apply(*_args, **_kwargs):
+        return True
+
+    monkeypatch.setattr(library, "_apply_folder_quota", apply)
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=setup.app), base_url="http://library") as client:
         enabled = await client.put("/library/settings", json={"enabled": True})
         root_id = enabled.json()["folder_id"]
@@ -793,6 +965,34 @@ async def test_personal_library_toggle_preserves_tree_and_settings(setup):
         assert len((await client.get("/library/folders")).json()["items"]) == 1
         cleared = (await client.put("/library/settings", json={"translation_model_id": None})).json()
         assert cleared["translation_model_id"] is None and cleared["target_language"] == "en"
+
+
+@pytest.mark.asyncio
+async def test_hiding_the_library_folder_keeps_it_and_leaves_the_quota(setup, monkeypatch):
+    from open_webui.routers import library as library_router
+
+    calls = []
+
+    async def apply(_request, _user, *, counted, current=None):
+        calls.append(counted)
+        return True
+
+    monkeypatch.setattr(library_router, "_apply_folder_quota", apply)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=setup.app), base_url="http://library") as client:
+        assert (await client.put("/library/settings", json={"enabled": True})).json()["folder_visible"]
+        paper = await upload(client)
+        hidden = (await client.put("/library/settings", json={"folder_visible": False})).json()
+        # The Library stays in the sidebar; only its folder leaves the folder list and the quota.
+        assert hidden["enabled"] and not hidden["folder_visible"]
+        assert (await client.get(f"/library/papers/{paper['id']}/content")).content == PDF
+        shown = (await client.put("/library/settings", json={"folder_visible": True})).json()
+        assert shown["folder_visible"]
+    assert calls == [False, True]
+    with setup.db() as db:
+        # Before the folder had its own switch, hiding the Library hid its folder too.
+        db.get(models.LibrarySetting, "alice").data = {"enabled": False}
+        db.commit()
+        assert not service.folder_visible("alice", db)
 
 
 @pytest.mark.asyncio
@@ -920,6 +1120,9 @@ async def test_parse_queues_free_embedding_without_entering_paid_gateway(setup, 
         embedded = db.query(models.LibraryJob).filter_by(kind="embed").one()
         assert parse.status == "completed" and embedded.status == "queued" and embedded.model_id is None
         assert semantic.readiness(db, "alice")["status"] == "pending"
+        catalog_search = service.search(db, "alice", "Scientific", paper_ids=[])
+        assert catalog_search["semantic_index"]["status"] == "pending"
+        assert catalog_search["semantic_index"]["total_blocks"] > 0
         embed_id = embedded.id
     assert dispatcher.pending_jobs(3) == [{"id": embed_id, "user_id": "alice"}]
     assert calls == []

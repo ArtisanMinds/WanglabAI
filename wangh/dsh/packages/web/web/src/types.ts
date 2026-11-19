@@ -15,6 +15,8 @@ import { HarnessError } from '@deepseek-ai/dsh-llm'
  */
 export interface WebSearchRequest {
   readonly query: string
+  /** Explicit requested result count; omitted delegates to the hosted administrator default. */
+  readonly count?: number
   /**
    * Exact conversation route that produced this tool call. Consumers capture
    * it once before dispatching any parallel searches; providers must not read

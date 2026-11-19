@@ -1,0 +1,365 @@
+"""Graph navigation reuses saved evidence and the catalog's permission scope."""
+import time
+import uuid
+
+import httpx
+import pytest
+
+from test_library_api import setup
+from test_library_management import _paper, _folder
+from test_library_groups import act, client, lab, parsed_paper  # noqa: F401
+from open_webui.models.library import LibraryPaper, LibraryBlock, LibraryDocument, LibraryArtifact
+from open_webui.utils.library.graph_analysis import graph_evidence
+
+
+@pytest.mark.asyncio
+async def test_graph_scope_matches_bookshelves_tags_and_favorites_without_foreign_access(setup):
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=setup.app), base_url='http://library') as client:
+        parent = await _folder(client, 'Scope')
+        child = await _folder(client, 'Nested', parent['id'])
+        chosen = await _paper(client, setup, 'Chosen', folder_id=child['id'], tags=['a', 'b'], favorite=True)
+        await _paper(client, setup, 'Wrong tag', folder_id=parent['id'], tags=['a'], favorite=True)
+        await _paper(client, setup, 'Outside', tags=['a', 'b'], favorite=True)
+        form = {'folder_id': parent['id'], 'tags': ['a', 'b'], 'favorite': True}
+        result = await client.post('/library/graph', json=form)
+        assert result.status_code == 200, result.text
+        assert [p['id'] for p in result.json()['papers']] == [chosen['id']]
+        setup.user.id = 'bob'
+        assert (await client.post('/library/graph', json={'paper_ids': [chosen['id']]})).status_code == 404
+        assert (await client.post('/library/graph', json=form)).status_code == 404
+        assert (await client.post('/library/graph', json={})).json()['papers'] == []
+
+
+@pytest.mark.asyncio
+async def test_author_homonyms_stay_separate_orcid_links_and_doi_citations_are_grounded(setup):
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=setup.app), base_url='http://library') as client:
+        papers = [await _paper(client, setup, f'Paper {i}') for i in range(2)]
+        with setup.db() as db:
+            for i, item in enumerate(papers):
+                p = db.get(LibraryPaper, item['id'])
+                p.metadata_json = {'bib': {'doi': f'10.1000/paper{i}', 'year': 2020 + i, 'authors': [
+                    {'name': 'Alex Smith'}, {'name': 'Known Researcher', 'orcid': '0000-0002-1825-0097', 'affiliation': ['Example Institute']}],
+                    'references': [{'doi': '10.1000/external'}, {'doi':'10.1000/external'}]
+                                  + ([{'doi': '10.1000/paper1'}] if i == 0 else [])}}
+            db.commit()
+        result = (await client.post('/library/graph', json={})).json()
+        assert len([n for n in result['nodes'] if n['name'] == 'Alex Smith']) == 2
+        known = [n for n in result['nodes'] if n['name'] == 'Known Researcher']
+        assert len(known) == 1 and len(known[0]['paper_ids']) == 2
+        cites = [e for e in result['edges'] if e['kind'] == 'citation']
+        assert len(cites) == 1
+        assert cites[0]['source'] == 'paper:' + papers[0]['id']
+        assert cites[0]['target'] == 'paper:' + papers[1]['id']
+        assert not any(e['kind'] == 'knowledge' for e in result['edges'])
+        works = {p['id']: p for p in result['papers']}
+        assert works[papers[0]['id']]['year'] == 2020
+        assert works[papers[0]['id']]['related'] == [{'paper_id': papers[1]['id'], 'shared_references': 1}]
+
+
+@pytest.mark.asyncio
+async def test_co_citation_is_scoped_and_counts_each_citing_paper_once(setup):
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=setup.app), base_url='http://library') as client:
+        first, second, citing = [await _paper(client, setup, title) for title in ('First', 'Second', 'Citing')]
+        with setup.db() as db:
+            for item, doi in ((first, '10.1000/first'), (second, '10.1000/second')):
+                db.get(LibraryPaper, item['id']).metadata_json = {'bib': {'doi': doi}}
+            paper = db.get(LibraryPaper, citing['id'])
+            doc = db.get(LibraryDocument, paper.document_id)
+            paper.metadata_json = {'bib': {'references': [{'doi': '10.1000/first'}, {'doi': '10.1000/second'}]}}
+            db.add(LibraryArtifact(id=str(uuid.uuid4()), user_id='alice', paper_id=paper.id,
+                document_id=doc.id, kind='references', cache_key='saved-references',
+                source_version=f'{doc.sha256}:{doc.parse_version}',
+                data={'items': [{'doi': '10.1000/first', 'page_index': 0}]}, created_at=1))
+            db.commit()
+        result = (await client.post('/library/graph', json={})).json()
+        edge, = [edge for edge in result['edges'] if edge['kind'] == 'co_citation']
+        assert edge['weight'] == 1 and edge['paper_ids'] == [citing['id']]
+        assert {edge['source'], edge['target']} == {f"paper:{first['id']}", f"paper:{second['id']}"}
+        direct = next(edge for edge in result['edges'] if edge['kind'] == 'citation' and edge['target'] == f"paper:{first['id']}")
+        assert direct['sources'][0]['viewer_url'] == f"/library/papers/{citing['id']}?page=1"
+        scoped = (await client.post('/library/graph', json={'paper_ids': [first['id'], second['id']]})).json()
+        assert not scoped['edges']
+
+
+@pytest.mark.asyncio
+async def test_graph_discards_old_revisions_and_unsupported_relations(setup):
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=setup.app), base_url='http://library') as client:
+        paper = await _paper(client, setup, 'Evidence')
+        with setup.db() as db:
+            document = db.get(LibraryDocument, paper['document_id'])
+            block = db.query(LibraryBlock).filter_by(document_id=document.id).first()
+            block.text = 'Alpha uses Beta.'
+            raw = {'entities': [{'id': 'alpha', 'label': 'Alpha', 'block_ids': [block.id]},
+                                {'id': 'beta', 'label': 'Beta', 'block_ids': [block.id]}],
+                   'relations': [{'source': 'alpha', 'target': 'beta', 'predicate': 'uses',
+                                  'evidence': [{'block_id': block.id, 'quote': 'Alpha uses Beta'}]},
+                                 {'source': 'alpha', 'target': 'beta', 'predicate': 'causes',
+                                  'evidence': [{'block_id': block.id, 'quote': 'Invented cause'}]}]}
+            db.add(LibraryArtifact(id=str(uuid.uuid4()), user_id='alice', paper_id=paper['id'],
+                document_id=document.id, kind='graph', cache_key='synthetic', model_id='fixture',
+                source_version=f'{document.sha256}:{document.parse_version}', data=raw, created_at=int(time.time())))
+            db.commit()
+            graph = graph_evidence(db, 'alice', [paper['id']])
+            assert len(graph['relations']) == 1 and graph['relations'][0]['predicate'] == 'uses'
+            from open_webui.utils.library.graph_analysis import analyze
+            result = analyze(db, 'alice', paper_ids=[paper['id']])
+            assert {n['name'] for n in result['nodes'] if n['kind'] == 'knowledge'} == {'Alpha', 'Beta'}
+            assert graph_evidence(db, 'bob', [paper['id']])['entities'] == []
+            document.parse_version = 'new-version'
+            db.commit()
+            assert graph_evidence(db, 'alice', [paper['id']])['entities'] == []
+
+
+@pytest.mark.asyncio
+async def test_graph_resolves_affiliation_ids_and_current_saved_reference_items(setup):
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=setup.app), base_url='http://library') as client:
+        first, second, stale_target = [await _paper(client, setup, f'Reference fixture {i}') for i in range(3)]
+        with setup.db() as db:
+            source = db.get(LibraryPaper, first['id'])
+            source.metadata_json = {'bib': {'authors': [{'name': 'Ada', 'affiliation_ids': ['lab-a'],
+                'affiliation': ['Lab A']}], 'affiliations': [{'id': 'lab-a', 'name': 'Lab A'},
+                {'id': 'unrelated', 'name': 'Unrelated Institute'}], 'references': [{'doi': '10.1000/current'}]}}
+            db.get(LibraryPaper, second['id']).metadata_json = {'bib': {'doi': '10.1000/current'}}
+            db.get(LibraryPaper, stale_target['id']).metadata_json = {'bib': {'doi': '10.1000/stale'}}
+            document = db.get(LibraryDocument, first['document_id'])
+            for version, items, stamp in [(f'{document.sha256}:{document.parse_version}',
+                    [{'doi': '10.1000/current'}], 1), ('old:version', [{'doi': '10.1000/stale'}], 2)]:
+                db.add(LibraryArtifact(id=str(uuid.uuid4()), user_id='alice', paper_id=source.id,
+                    document_id=document.id, kind='references', cache_key=str(uuid.uuid4()),
+                    source_version=version, data={'items': items}, created_at=stamp))
+            db.commit()
+        result = (await client.post('/library/graph', json={})).json()
+        assert [node['name'] for node in result['nodes'] if node['kind'] == 'institution'] == ['Lab A']
+        assert len([edge for edge in result['edges'] if edge['kind'] == 'affiliation']) == 1
+        citations = [edge for edge in result['edges'] if edge['kind'] == 'citation']
+        assert len(citations) == 1 and citations[0]['target'] == 'paper:' + second['id']
+        # The saved guide references work independently of publisher metadata.
+        with setup.db() as db:
+            source = db.get(LibraryPaper, first['id'])
+            source.metadata_json = {'bib': {}}
+            db.commit()
+        result = (await client.post('/library/graph', json={})).json()
+        assert [edge['target'] for edge in result['edges'] if edge['kind'] == 'citation'] == ['paper:' + second['id']]
+
+
+@pytest.mark.asyncio
+async def test_relation_keeps_its_distinct_current_source_block(setup):
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=setup.app), base_url='http://library') as client:
+        paper = await _paper(client, setup, 'Distinct relation evidence')
+        with setup.db() as db:
+            document = db.get(LibraryDocument, paper['document_id'])
+            original = db.query(LibraryBlock).filter_by(document_id=document.id).one()
+            original.text = 'Alpha and Beta.'
+            proof = LibraryBlock(id='separate-proof', document_id=document.id, user_id='alice', page_index=0,
+                block_index=1, text='Alpha uses Beta.', kind='paragraph', bbox=[.1, .3, .8, .4], meta={},
+                parse_version=document.parse_version)
+            db.add(proof)
+            db.add(LibraryArtifact(id=str(uuid.uuid4()), user_id='alice', paper_id=paper['id'],
+                document_id=document.id, kind='graph', cache_key='distinct',
+                source_version=f'{document.sha256}:{document.parse_version}', created_at=1,
+                data={'entities': [{'id': 'alpha', 'label': 'Alpha', 'block_ids': [original.id]},
+                                   {'id': 'beta', 'label': 'Beta', 'block_ids': [original.id]}],
+                      'relations': [{'source': 'alpha', 'target': 'beta', 'predicate': 'uses',
+                        'evidence': [{'block_id': proof.id, 'quote': 'Alpha uses Beta.'}]}]}))
+            db.commit()
+            graph = graph_evidence(db, 'alice', [paper['id']])
+            assert graph['relations'][0]['evidence'][0]['block_id'] == proof.id
+            assert graph['relations'][0]['evidence'][0]['paper_id'] == paper['id']
+
+
+@pytest.mark.asyncio
+async def test_dense_knowledge_graph_preserves_all_three_views_with_accurate_truncation(setup, monkeypatch):
+    from open_webui.utils.library import graph_analysis
+
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=setup.app), base_url='http://library') as client:
+        papers = [await _paper(client, setup, f'Dense {i}') for i in range(35)]
+        with setup.db() as db:
+            for i, paper in enumerate(papers):
+                db.get(LibraryPaper, paper['id']).metadata_json = {'bib': {'doi': f'10.1000/dense{i}',
+                    'authors': [{'name': 'Ada', 'affiliation': ['Lab A']}],
+                    'references': [{'doi': f'10.1000/dense{(i + 1) % len(papers)}'}]}}
+            db.commit()
+        entities = [{'id': f'entity-{paper["id"]}-{i}', 'label': f'Entity {n}-{i}', 'paper_id': paper['id']}
+                    for n, paper in enumerate(papers) for i in range(24)]
+        relations = [{'source': entities[k % len(entities)]['id'], 'target': entities[(k + 1) % len(entities)]['id'],
+                      'predicate': f'uses {k // len(entities)}', 'evidence': [{'paper_id': papers[0]['id']}]}
+                     for k in range(1700)]
+        monkeypatch.setattr(graph_analysis, 'graph_evidence', lambda *args, **kwargs:
+                            {'entities': entities, 'relations': relations})
+        result = (await client.post('/library/graph', json={})).json()
+        assert len(result['nodes']) == 800 and len(result['edges']) == 1500
+        assert {'paper', 'author', 'institution', 'knowledge'} == {node['kind'] for node in result['nodes']}
+        assert {'citation', 'authorship', 'affiliation', 'knowledge'} == {edge['kind'] for edge in result['edges']}
+        assert len([node for node in result['nodes'] if node['kind'] == 'paper']) == len(papers)
+        assert result['summary']['truncated'] is True
+        assert result['summary']['total_nodes'] > len(result['nodes'])
+        assert result['summary']['total_edges'] > len(result['edges'])
+
+
+def _graph_artifact(db, paper, document, entities, relations, *, artifact_id, created_at=1):
+    db.add(LibraryArtifact(id=artifact_id, user_id=document.user_id, paper_id=paper['id'], document_id=document.id,
+        kind='graph', cache_key=artifact_id, model_id='fixture', created_at=created_at,
+        source_version=f'{document.sha256}:{document.parse_version}',
+        data={'user_id': document.user_id, 'document_id': document.id, 'parse_version': document.parse_version,
+              'entities': entities, 'relations': relations}))
+
+
+@pytest.mark.asyncio
+async def test_same_entity_across_papers_is_one_concept_with_merged_relations(setup):
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=setup.app), base_url='http://library') as client:
+        papers = [await _paper(client, setup, f'Merged {i}') for i in range(2)]
+        with setup.db() as db:
+            for i, paper in enumerate(papers):
+                document = db.get(LibraryDocument, paper['document_id'])
+                block = db.query(LibraryBlock).filter_by(document_id=document.id).first()
+                block.text = 'Situation awareness predicts mental workload in the cockpit.'
+                label = 'Situation  Awareness' if i else 'situation awareness'
+                _graph_artifact(db, paper, document, [
+                    {'id': f'sa{i}', 'label': label, 'type': 'concept', 'block_ids': [block.id]},
+                    {'id': f'mw{i}', 'label': 'Mental workload', 'type': 'metric', 'block_ids': [block.id]}],
+                    [{'source': f'sa{i}', 'target': f'mw{i}', 'predicate': 'predicts',
+                      'evidence': [{'block_id': block.id, 'quote': 'Situation awareness predicts mental workload'}]}],
+                    artifact_id=f'merged-{i}')
+                db.get(LibraryPaper, paper['id']).metadata_json = {'bib': {'authors': [
+                    {'name': 'Known Researcher', 'orcid': '0000-0002-1825-0097', 'affiliation': ['Example Institute']}]}}
+            db.commit()
+        result = (await client.post('/library/graph', json={})).json()
+        knowledge = [node for node in result['nodes'] if node['kind'] == 'knowledge']
+        assert len(knowledge) == 2
+        concept = next(node for node in knowledge if node['entity_type'] == 'concept')
+        assert sorted(concept['paper_ids']) == sorted(p['id'] for p in papers)
+        assert concept['evidence'][0]['quote'].startswith('Situation awareness') and 'text' not in concept['evidence'][0]
+        edge, = [edge for edge in result['edges'] if edge['kind'] == 'knowledge']
+        assert edge['label'] == 'predicts' and edge['weight'] == 2 and len(edge['paper_ids']) == 2
+        assert {edge['source'], edge['target']} == {node['id'] for node in knowledge}
+        # One ORCID author at one institution is one affiliation, however many papers repeat it.
+        assert len([edge for edge in result['edges'] if edge['kind'] == 'affiliation']) == 1
+
+
+@pytest.mark.asyncio
+async def test_group_graph_reads_only_active_published_shares_for_members(lab):
+    async with client(lab) as http:
+        act(lab, 'alice')
+        paper = await parsed_paper(lab, http, translated=False)
+        with lab.db() as db:
+            document = db.get(LibraryDocument, paper['document_id'])
+            db.get(LibraryBlock, 'b0').text = 'Attention shapes workload in control rooms.'
+            db.get(LibraryPaper, paper['id']).metadata_json = {'bib': {
+                'doi': '10.1000/shared', 'year': 2024, 'authors': [{'name': 'Ada'}]}}
+            _graph_artifact(db, paper, document, [
+                {'id': 'a', 'label': 'Attention', 'type': 'concept', 'block_ids': ['b0']},
+                {'id': 'w', 'label': 'Workload', 'type': 'metric', 'block_ids': ['b0']}],
+                [{'id': 'r', 'source': 'a', 'target': 'w', 'predicate': 'shapes',
+                  'evidence': [{'block_id': 'b0', 'quote': 'Attention shapes workload'}]}], artifact_id='published')
+            db.commit()
+        created = await http.post('/library/groups/lab/shares', json={'paper_id': paper['id'], 'tags': ['hf']})
+        assert created.status_code == 200, created.text
+        share = created.json()
+        with lab.db() as db:
+            # Later private work in the sharer's own library stays private.
+            document = db.get(LibraryDocument, paper['document_id'])
+            _graph_artifact(db, paper, document, [
+                {'id': 'p', 'label': 'Private idea', 'type': 'concept', 'block_ids': ['b1']}], [],
+                artifact_id='private-later', created_at=2)
+            db.get(LibraryPaper, paper['id']).metadata_json = {'bib': {'authors': [{'name': 'Private Coauthor'}]}}
+            db.commit()
+
+        act(lab, 'bob')
+        response = await http.post('/library/graph', json={'group_id': 'lab'})
+        assert response.status_code == 200, response.text
+        result = response.json()
+        work, = result['papers']
+        assert work['id'] == work['share_id'] == share['id'] and work['year'] == 2024 and work['graph_ready']
+        assert paper['id'] not in str(result)
+        assert {n['name'] for n in result['nodes'] if n['kind'] == 'knowledge'} == {'Attention', 'Workload'}
+        assert [n['name'] for n in result['nodes'] if n['kind'] == 'author'] == ['Ada']
+        assert 'Private' not in str(result)
+        edge, = [edge for edge in result['edges'] if edge['kind'] == 'knowledge']
+        assert edge['evidence'][0]['share_id'] == share['id'] and edge['evidence'][0]['page'] == 1
+        assert set(edge['evidence'][0]) == {'source_id', 'paper_id', 'share_id', 'title', 'page', 'viewer_url', 'quote'}
+        theme, = result['communities']
+        assert theme['size'] == 2 and theme['paper_ids'] == [share['id']]
+        assert result['summary']['semantic_index']['total_blocks'] == 2
+        assert (await http.post('/library/graph', json={'group_id': 'lab', 'tags': ['other']})).json()['papers'] == []
+        for query, count in ((share['title'][:4], 1), ('absent title', 0)):
+            scoped = (await http.post('/library/graph', json={'group_id': 'lab', 'tags': ['hf'], 'query': query})).json()
+            assert len(scoped['papers']) == count
+
+        act(lab, 'carol')
+        assert (await http.post('/library/graph', json={'group_id': 'lab'})).status_code == 404
+
+        act(lab, 'root', 'admin')
+        assert (await http.delete(f"/library/groups/shares/{share['id']}")).status_code == 200
+        act(lab, 'bob')
+        assert (await http.post('/library/graph', json={'group_id': 'lab'})).json()['papers'] == []
+
+
+def _saved(*papers):
+    """A synthetic saved graph: papers of (paper_id, [(name, type, aliases)], [(source, target, predicate)])."""
+    entities, relations, sources = [], [], {}
+    for paper_id, items, links in papers:
+        for name, kind, aliases in items:
+            source_id = f'library:{paper_id}:{name}'
+            sources[source_id] = {'source_id': source_id, 'block_id': name, 'paper_id': paper_id, 'title': paper_id,
+                                  'page_index': 0, 'page': 1, 'bbox': [0, 0, 1, 1], 'text': 'x' * 5000,
+                                  'viewer_url': f'/library/papers/{paper_id}?page=1'}
+            entities.append({'id': f'{paper_id}:{name}', 'label': name, 'type': kind, 'paper_id': paper_id,
+                             'source_ids': [source_id], **({'aliases': aliases} if aliases else {})})
+        relations.extend({'source': f'{paper_id}:{a}', 'target': f'{paper_id}:{b}', 'predicate': predicate,
+                          'evidence': [{**sources[f'library:{paper_id}:{a}'], 'quote': 'q' * 900}]}
+                         for a, b, predicate in links)
+    return {'entities': entities, 'relations': relations, 'sources': sources}
+
+
+@pytest.mark.asyncio
+async def test_concepts_merge_by_name_or_same_type_alias_with_slim_evidence_and_themes(setup, monkeypatch):
+    from open_webui.utils.library import graph_analysis
+
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=setup.app), base_url='http://library') as client:
+        ids = [(await _paper(client, setup, f'Concepts {i}'))['id'] for i in range(3)]
+    a, b, c = ids
+    saved = _saved(
+        (a, [('Long short-term memory', 'method', ['LSTM']), ('Situation awareness', 'concept', ['SA']),
+             ('GRU', 'method', [])], [('Long short-term memory', 'GRU', 'outperforms')]),
+        (b, [('LSTM', 'method', []), ('GRU', 'concept', []), ('Kalman filter', 'method', ['KF'])],
+         [('LSTM', 'GRU', 'outperforms'), ('LSTM', 'Kalman filter', 'replaces')]),
+        (c, [('Simulated annealing', 'method', ['SA']), ('Kalman filter', 'method', []), ('Tabu search', 'method', [])],
+         [('Simulated annealing', 'Tabu search', 'extends')]))
+    monkeypatch.setattr(graph_analysis, 'graph_evidence', lambda *args, **kwargs: saved)
+    with setup.db() as db:
+        result = graph_analysis.analyze(db, 'alice', paper_ids=ids)
+    knowledge = {node['name']: node for node in result['nodes'] if node['kind'] == 'knowledge'}
+    # LSTM joins through a same-type alias; GRU joins across types by name; "SA" names two concepts.
+    assert set(knowledge) == {'Long short-term memory', 'GRU', 'Kalman filter', 'Situation awareness',
+                              'Simulated annealing', 'Tabu search'}
+    lstm = knowledge['Long short-term memory']
+    assert lstm['aliases'] == ['LSTM'] and sorted(lstm['paper_ids']) == sorted([a, b])
+    assert knowledge['GRU']['entity_type'] in {'method', 'concept'} and len(knowledge['GRU']['paper_ids']) == 2
+    assert knowledge['Kalman filter']['aliases'] == ['KF']
+    edges = [edge for edge in result['edges'] if edge['kind'] == 'knowledge']
+    merged, = [edge for edge in edges if edge['label'] == 'outperforms']
+    assert merged['weight'] == 2 and merged['source'] == lstm['id']
+    for proof in [*merged['evidence'], *lstm['evidence']]:
+        assert set(proof) == {'source_id', 'paper_id', 'title', 'page', 'viewer_url', 'quote'}
+        assert len(proof['quote']) <= 300
+    assert all('weight' in edge for edge in result['edges'])
+    themes = {community['label']: community for community in result['communities']}
+    assert all(set(item) == {'id', 'label', 'size', 'entities', 'paper_ids'} for item in themes.values())
+    numbered = {node['name']: node.get('community') for node in knowledge.values()}
+    assert numbered['Long short-term memory'] == numbered['GRU'] == numbered['Kalman filter'] is not None
+    assert numbered['Simulated annealing'] == numbered['Tabu search'] != numbered['GRU']
+    assert numbered['Situation awareness'] is None
+    family = next(item for item in result['communities'] if item['id'] == numbered['GRU'])
+    assert lstm['id'] in family['entities'] and family['paper_ids'][0] in ids
+    # Stable across requests: a fixed seed over sorted input.
+    with setup.db() as db:
+        assert graph_analysis.analyze(db, 'alice', paper_ids=ids)['communities'] == result['communities']
+
+
+@pytest.mark.asyncio
+async def test_explicit_scope_checks_every_paper_in_one_query(setup):
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=setup.app), base_url='http://library') as client:
+        papers = [(await _paper(client, setup, f'Scope {i}'))['id'] for i in range(3)]
+        assert len((await client.post('/library/graph', json={'paper_ids': papers})).json()['papers']) == 3
+        missing = await client.post('/library/graph', json={'paper_ids': [*papers, 'absent']})
+        assert missing.status_code == 404

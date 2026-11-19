@@ -12,7 +12,7 @@ Multiplier = Annotated[Decimal, Field(gt=0, le=100, decimal_places=4, allow_inf_
 INITIAL_GROUP_MULTIPLIERS = {
     'anthropic': Decimal('1.75'), 'claude': Decimal('1.75'),
     'google': Decimal('1.25'), 'gemini': Decimal('1.25'),
-    'doubao': Decimal('1.05'), 'bytedance': Decimal('1.05'),
+    'bytedance': Decimal('1.05'),
     'image': Decimal('1.00'), 'images': Decimal('1.00'), 'image generation': Decimal('1.00'),
 }
 
@@ -50,10 +50,15 @@ class WebFetchSettings(WebToolSettings):
     enabled: bool = True
 
 
+class WebSearchSettings(WebToolSettings):
+    result_count: int = Field(default=8, ge=1, le=20, strict=True)
+    timeout_seconds: int = Field(default=45, ge=5, le=180, strict=True)
+
+
 class WebToolsSettings(BaseModel):
     # Opaque connection identity, never a mutable list index or an API key.
     connection_ref: str = Field(default='', max_length=256)
-    search: WebToolSettings = Field(default_factory=WebToolSettings)
+    search: WebSearchSettings = Field(default_factory=WebSearchSettings)
     fetch: WebFetchSettings = Field(default_factory=WebFetchSettings)
 
 

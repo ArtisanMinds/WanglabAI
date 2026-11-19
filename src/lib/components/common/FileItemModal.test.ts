@@ -26,7 +26,7 @@ const assignments = reactive.filter((line) => !line.startsWith('previewKey ='));
 const declared = new Set([...script.matchAll(/\b(?:let|const)\s+(\w+)/g)].map(match => match[1]));
 const names = reactive.map((line) => line.split('=')[0].trim()).filter(name => !declared.has(name));
 const createInstance = new Function('dependencies', `
-const { getContext, onDestroy, WEBUI_API_BASE_URL, getFileById, copyToClipboard, $i18n } = dependencies;
+const { getContext, onDestroy, WEBUI_API_BASE_URL, getFileById, copyToClipboard, $i18n, $config } = dependencies;
 let ${names.join(',')};
 const tick = async () => { update(); };
 ${instance}
@@ -48,7 +48,7 @@ beforeEach(() => {
 	vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, arrayBuffer: async () => new TextEncoder().encode(bytes).buffer })));
 	modal = createInstance({ getContext: vi.fn(), onDestroy: vi.fn(), WEBUI_API_BASE_URL: '/api',
 		getFileById: vi.fn(async () => ({ filename: 'notes.md', meta: {}, data: {} })),
-		copyToClipboard: vi.fn(), $i18n: { t: (value: string) => value } });
+		copyToClipboard: vi.fn(), $i18n: { t: (value: string) => value }, $config: {} });
 });
 afterEach(() => { vi.unstubAllGlobals(); });
 

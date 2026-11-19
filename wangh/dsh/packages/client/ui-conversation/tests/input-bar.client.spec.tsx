@@ -1987,6 +1987,27 @@ describe('attachment chrome and control seats', () => {
     expect(pickFolder).toHaveBeenCalledTimes(1)
   })
 
+  it('opens an unrestricted file picker on mobile and accepts documents', () => {
+    const userAgent = vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue(
+      'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Version/18.0 Mobile Safari/604.1',
+    )
+    onTestFinished(() => { userAgent.mockRestore() })
+    const addFiles = vi.fn(() => null)
+    const { view } = bench({ addFiles })
+    const input = view.container.querySelector<HTMLInputElement>('input[type="file"]:not([webkitdirectory])')!
+    expect(input.accept).toBe('*/*')
+    expect(input.hasAttribute('capture')).toBe(false)
+    const pick = vi.spyOn(input, 'click')
+    fireEvent.click(view.getByLabelText('添加附件'))
+    fireEvent.click(view.getByRole('menuitem', { name: '上传文件' }))
+    expect(pick).toHaveBeenCalledOnce()
+    const files = [new File(['%PDF-1.7'], 'paper.pdf', { type: 'application/pdf' }),
+      new File(['print(1)'], 'script.py', { type: '' })]
+    fireEvent.change(input, { target: { files } })
+    expect(addFiles).toHaveBeenCalledWith(files, undefined)
+    expect(input.value).toBe('')
+  })
+
   it('a registered entry fills its seat and receives the locked owner prop', () => {
     const { view, slotCalls } = bench({
       inert: true,

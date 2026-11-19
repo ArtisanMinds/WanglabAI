@@ -35,6 +35,7 @@ def remove_unreferenced_files(db, *, file_ids=(), chat_ids=(), user_id=None) -> 
     """Drop file records only after their final surviving chat link is gone."""
     from open_webui.models.chats import Chat, ChatFile
     from open_webui.models.files import File
+    from open_webui.models.agents import AgentSession
 
     candidates = []
     if file_ids:
@@ -47,8 +48,12 @@ def remove_unreferenced_files(db, *, file_ids=(), chat_ids=(), user_id=None) -> 
         return 0
     linked = select(ChatFile.id).join(Chat, Chat.id == ChatFile.chat_id).where(ChatFile.file_id == File.id).exists()
     metadata_linked = select(Chat.id).where(Chat.id == File.meta["data"]["chat_id"].as_string()).exists()
+    native_linked = select(AgentSession.id).where(
+        AgentSession.user_id == File.user_id,
+        AgentSession.harness_session_id == File.meta["data"]["native_session_id"].as_string(),
+    ).exists()
     records = db.query(File.id, File.path).filter(
-        or_(*candidates), ~linked, ~metadata_linked,
+        or_(*candidates), ~linked, ~metadata_linked, ~native_linked,
     ).with_for_update().all()
     for record in records:
         if record.path:

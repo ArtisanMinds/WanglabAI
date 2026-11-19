@@ -14,6 +14,7 @@ import {
   createSnapshotStore, type ObservableSnapshot, type SnapshotStore,
 } from '@deepseek-ai/dsh-client-store'
 import type { LexicalEditor } from 'lexical'
+import { $addUpdateTag, $getSelection, $isRangeSelection } from 'lexical'
 import type {
   CommandClaim, ConsumeTokenRequest, DraftAttachmentId, DraftInitializationOptions, DraftInitializationResult,
   InputActions, InputEffect, InputNotice, InputState, InputTriggerController, PickOutcome,
@@ -28,6 +29,11 @@ import { SubmitMachine } from './machine.ts'
 import { resolveDraftInput, snapshotDraft } from '../draft.ts'
 import { DraftEditorRuntime } from './editor/runtime.ts'
 import type { EditorProjection } from './editor/projection.ts'
+import { $composerLayout, $detectOffsetOfPoint } from './editor/projection.ts'
+import { $selectDetectSpan } from './editor/span-map.ts'
+import { loadPromptHistory, rememberPrompt, stepPromptHistory, type PromptHistorySession } from './prompt-history.ts'
+
+const HISTORY_RECALL_TAG = 'dsh-history-recall'
 
 /** Popup face the shell needs (dismissal only; typed structurally to avoid a value import). */
 export interface PopupDismissFace {
@@ -176,10 +182,12 @@ export class SessionInputShell implements SessionInput {
   /** The mounted composer's file-picker opener (scoped pick-files event target). */
   private filePicker: Parameters<ComposerKeyboard['bindFilePicker']>[0] | undefined
   private readonly unsubscribeInbox: (() => void) | undefined
+  private historySession: PromptHistorySession<{ draft: DraftSnapshot; caret: number }> | null = null
+  private historyEntries: readonly string[] = []
 
   constructor(private readonly deps: SessionInputDeps) {
     this.draftEditor = new DraftEditorRuntime({
-      onUpdate: () => { this.onEditorUpdate() },
+      onUpdate: tags => { this.onEditorUpdate(tags) },
       quoteLabels: () => ({ remove: this.deps.quoteRemoveLabel?.() ?? '' }),
       openReference: (source, reference) =>
         this.deps.inputTriggers?.()?.openReference(source, reference) ?? false,
@@ -194,13 +202,14 @@ export class SessionInputShell implements SessionInput {
   // ---- editor plumbing ----
 
   /** Re-project, sync the claim with the leading command chip, publish, and feed trigger tracking after every editor commit. */
-  private onEditorUpdate(): void {
+  private onEditorUpdate(tags: ReadonlySet<string>): void {
     const prev = this.draftEditor.refreshProjection()
     // Selection-only commits advance neither the revision nor the published
     // state: menus still track the caret below, while draftRev moves only
     // with content so a snapshot-built span (apply.ts) stays CAS-valid across
     // caret motion and subscribers do not re-render per caret move.
     if (projectionContentChanged(prev, this.projection)) {
+      if (!tags.has(HISTORY_RECALL_TAG)) this.historySession = null
       this.rev += 1
       this.dispatchRun(({ type: 'draft-changed', command: this.projection.command }))
     }
@@ -430,6 +439,41 @@ export class SessionInputShell implements SessionInput {
    */
   arbitrate(key: ArbitrateKey, composing: boolean): ArbitrateOutcome {
     return this.deps.inputTriggers?.()?.arbitrate(key, composing) ?? 'pass'
+  }
+
+  recallHistory(direction: 'prev' | 'next'): boolean {
+    if (this.disposed || this.snapshot.phase !== 'plain') return false
+    const selection = $getSelection()
+    if (!$isRangeSelection(selection) || !selection.isCollapsed()) return false
+    const layout = $composerLayout()
+    const caret = $detectOffsetOfPoint(layout, selection.anchor)
+    if (caret === null) return false
+    let firstLine = !layout.detectText.slice(0, caret).includes('\n')
+    let lastLine = !layout.detectText.slice(caret).includes('\n')
+    // Soft wraps also keep native movement until the first/last displayed line.
+    const root = this.editor.getRootElement()
+    const domSelection = root?.ownerDocument.getSelection()
+    if (root !== null && domSelection?.rangeCount && root.contains(domSelection.anchorNode)) {
+      const range = domSelection.getRangeAt(0)
+      const cursor = range.getBoundingClientRect()
+      if (cursor.height > 0) {
+        const content = root.ownerDocument.createRange()
+        content.selectNodeContents(root)
+        const lines = Array.from(content.getClientRects()).filter(rect => rect.height > 0)
+        firstLine &&= lines.every(rect => rect.bottom > cursor.top + 1)
+        lastLine &&= lines.every(rect => rect.top < cursor.bottom - 1)
+      }
+    }
+    const step = stepPromptHistory({ direction, session: this.historySession,
+      caretOnFirstLine: firstLine, caretOnLastLine: lastLine,
+      loadEntries: () => loadPromptHistory(this.historyEntries), makeStash: () => ({ draft: this.draftSnapshot, caret }) })
+    if (step.type === 'pass') return false
+    if (step.type === 'consume') return true
+    this.historySession = step.type === 'apply' ? step.session : null
+    $addUpdateTag(HISTORY_RECALL_TAG)
+    this.setDraft(step.type === 'apply' ? step.text : step.stash.draft)
+    if (step.type === 'restore') $selectDetectSpan({ start: step.stash.caret, end: step.stash.caret })
+    return true
   }
 
   /**
@@ -761,6 +805,9 @@ export class SessionInputShell implements SessionInput {
 
   private applySinkOutcome(attempt: SubmitAttempt, outcome: SubmitOutcome): void {
     const accepted = outcome.kind === 'success'
+    if (accepted && this.core.sendingAttempt === attempt) {
+      this.historyEntries = rememberPrompt(attempt.draftSnapshot, this.historyEntries)
+    }
     if (accepted && attempt.attachmentIds.length > 0) {
       const sent = new Set(attempt.attachmentIds)
       this.attachmentIds = this.attachmentIds.filter(id => !sent.has(id))

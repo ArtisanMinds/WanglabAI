@@ -54,7 +54,7 @@ describe('run-authorized direct retrieval', () => {
     const p = new HostedSearchProvider(() => ({ ...config, webTools: {
       ...config.webTools!, originalQuestion: '😀'.repeat(140),
     } }))
-    const result = await p.search({ query: 'question', maxResults: 3, route: { provider: 'wanglab-run-any', model: 'any-chat-model' } })
+    const result = await p.search({ query: 'question', count: 3, maxResults: 3, route: { provider: 'wanglab-run-any', model: 'any-chat-model' } })
     expect(result.sources[0]?.url).toBe('https://a.test')
     expect(fetchMock).toHaveBeenCalledOnce()
     const [url, init] = fetchMock.mock.calls[0]!
@@ -64,6 +64,13 @@ describe('run-authorized direct retrieval', () => {
     expect(JSON.parse(String(init?.body))).toEqual({
       query: 'question', count: 3, need_content: false, ori_question: '😀'.repeat(128),
     })
+  })
+
+  it('omits count when the model delegates to the administrator default', async () => {
+    const fetchMock = vi.fn<typeof fetch>(async () => json(searchResponse()))
+    vi.stubGlobal('fetch', fetchMock)
+    await new HostedSearchProvider(options).search({ query: 'question', maxResults: 20 })
+    expect(JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body))).toEqual({ query: 'question', need_content: false })
   })
 
   it.each([401, 429, 500, 504])('does not retry or start native search after HTTP %s', async status => {

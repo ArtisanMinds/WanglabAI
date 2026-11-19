@@ -60,7 +60,7 @@ Load the web service and the provider; the key resolves from `ctx.credentials` w
 | `apiVersion` | `2023-06-01` | `anthropic-version` header value |
 | `maxTokens` | `4096` | Positive-integer upper bound on generated tokens for the Messages request |
 | `maxUses` | `5` | Positive-integer maximum `web_search` server-tool uses per request |
-| `toolsCount` | `10` | Dedicated Search count, from 1 to 50; the consumer's smaller cap wins |
+| `toolsCount` | `10` | Retained configuration field; hosted Search delegates its default count to the gateway administrator. An explicit tool `count` is capped there |
 | `toolsMaxResponseBytes` | `5000000` | Complete dedicated retrieval JSON response byte cap |
 | `toolsMaxBodyChars` | `100000` | Dedicated Fetch Markdown character cap |
 | `toolsSendOriginalQuestion` | `true` | Send the latest recorded human question as `ori_question`, bounded to 128 Unicode characters |

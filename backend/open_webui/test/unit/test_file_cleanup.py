@@ -430,3 +430,87 @@ def test_deleting_chat_does_not_use_another_users_same_chat_id_session(database)
     assert [row.payload for row in database.query(CleanupJob).filter_by(kind="workspace")] == [
         {"user_id": "owner", "root": own},
     ]
+
+
+@pytest.mark.asyncio
+async def test_explicit_file_delete_retries_physical_failure(database, tmp_path, monkeypatch):
+    upload = tmp_path / "original.pdf"
+    upload.write_bytes(b"document")
+    database.add(File(id="explicit", user_id="owner", filename="original.pdf", path=str(upload)))
+    database.commit()
+    assert Files.delete_file_by_id("explicit", db=database)
+    assert database.get(File, "explicit") is None
+    assert upload.exists()
+    job, = file_cleanup._claim_jobs()
+
+    def unavailable(_):
+        raise OSError("storage unavailable")
+
+    monkeypatch.setattr(provider.Storage, "delete_file", unavailable)
+    with pytest.raises(OSError, match="storage unavailable"):
+        await file_cleanup._process_job(None, job)
+    file_cleanup._finish_job(job, False)
+    assert upload.exists()
+    assert database.query(CleanupJob).count() == 1
+
+    now = file_cleanup.time.time()
+    monkeypatch.setattr(file_cleanup.time, "time", lambda: now + 61)
+    monkeypatch.setattr(provider.Storage, "delete_file", lambda path: upload.unlink())
+    retry, = file_cleanup._claim_jobs()
+    await file_cleanup._process_job(None, retry)
+    file_cleanup._finish_job(retry, True)
+    assert not upload.exists()
+    assert database.query(CleanupJob).count() == 0
+
+
+def test_chat_delete_includes_pending_native_receipts_and_preserves_shared_files(database):
+    database.add(AgentSession(id="native-owner", user_id="owner", chat_id="first",
+        harness_session_id="native", context_state={}, created_at=1, updated_at=1))
+    for id, owner in (("pending", "owner"), ("shared-native", "owner"), ("foreign", "another")):
+        database.add(File(id=id, user_id=owner, filename=id, path="/uploads/" + id,
+            meta={"data": {"wangh_draft_attachment": True, "native_session_id": "native"}}))
+    database.flush()
+    database.add(ChatFile(id="branch-link", user_id="owner", chat_id="second",
+        file_id="shared-native", created_at=1, updated_at=1))
+    database.commit()
+    assert Chats.delete_chat_by_id("first", db=database)
+    assert database.get(File, "pending") is None
+    assert database.get(File, "shared-native") is not None
+    assert database.get(File, "foreign") is not None
+    assert {job.payload["path"] for job in database.query(CleanupJob).filter_by(kind="file")} == {"/uploads/pending"}
+    assert Chats.delete_chat_by_id("second", db=database)
+    assert database.get(File, "shared-native") is None
+
+
+def test_retired_receipt_reconciliation_preserves_live_drafts_branches_and_workspace_copies(database):
+    now = int(file_cleanup.time.time())
+    database.add(AgentSession(id="active", user_id="owner", harness_session_id="active",
+        context_state={}, created_at=1, updated_at=1))
+    database.add(Chat(id="uncertain-fork", user_id="another", title="fork", chat={},
+        meta={"fork_source_chat_id": "missing-parent"}, created_at=1, updated_at=1))
+    for id, owner, data, extra, updated in (
+        ("retired", "owner", {"native_session_id": "gone"}, {}, 1),
+        ("live-chat", "owner", {"native_session_id": "gone", "chat_id": "first"}, {}, 1),
+        ("live-session", "owner", {"native_session_id": "active"}, {}, 1),
+        ("unsubmitted", "owner", {}, {}, 1),
+        ("linked", "owner", {"native_session_id": "gone"}, {}, 1),
+        ("workspace-copy", "owner", {"native_session_id": "gone", "destinations": {"workspace:/folder": {}}}, {}, 1),
+        ("library", "owner", {"native_session_id": "gone"}, {"library": {"root": "/folder"}}, 1),
+        ("recent", "owner", {"native_session_id": "gone"}, {}, now),
+        ("uncertain", "another", {"native_session_id": "gone"}, {}, 1),
+    ):
+        database.add(File(id=id, user_id=owner, filename=id, path="/uploads/" + id,
+            meta={**extra, "data": {"wangh_draft_attachment": True, **data}}, created_at=1, updated_at=updated))
+    database.flush()
+    database.add(ChatFile(id="keep-link", user_id="owner", chat_id="second", file_id="linked", created_at=1, updated_at=1))
+    database.commit()
+    preview = file_cleanup.reconcile_retired_uploads()
+    assert preview["candidates"] == 1
+    assert database.query(File).count() == 9
+    assert database.query(CleanupJob).count() == 0
+    applied = file_cleanup.reconcile_retired_uploads(apply=True)
+    assert applied["removed"] == 1
+    assert database.get(File, "retired") is None
+    assert database.query(File).count() == 8
+    assert [job.payload for job in database.query(CleanupJob)] == [{"path": "/uploads/retired"}]
+    assert file_cleanup.reconcile_retired_uploads(apply=True)["removed"] == 0

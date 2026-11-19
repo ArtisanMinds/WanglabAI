@@ -1,8 +1,9 @@
-"""CPU page segmentation and anchors shared by text extraction, OCR and export.
+"""Page segmentation and source anchors shared by extraction, OCR and export.
 
 Reading order uses recursive whitespace cuts. Crops keep the original page
 coordinates, as PDFMathTranslate's OCR paragraph reconstruction does. This
-module never downloads a model or creates a CUDA session.
+module never downloads a model or creates a CUDA session; configured structure
+recognition runs in the isolated local GPU service.
 """
 
 from __future__ import annotations
@@ -12,17 +13,17 @@ import json
 from pathlib import Path
 import sys
 
-LAYOUT_VERSION = "cpu-regions-v2"
+LAYOUT_VERSION = "doclayout-regions-v3"
 
 
-def reading_order(items: list[dict], *, key="bbox") -> list[dict]:
+def reading_order(items: list[dict], *, key="bbox", separate_footers=True) -> list[dict]:
     """Recursive XY cut: separate headings, then read each column top to bottom."""
     if len(items) <= 1:
         return items
     footer = [item for item in items if item[key][1] > 0.88 and item[key][3] - item[key][1] < 0.06]
     body = [item for item in items if item not in footer]
-    if footer and body and any(item[key][3] < 0.8 for item in body):
-        return reading_order(body, key=key) + sorted(footer, key=lambda item: (item[key][1], item[key][0]))
+    if separate_footers and footer and body and any(item[key][3] < 0.8 for item in body):
+        return reading_order(body, key=key, separate_footers=separate_footers) + sorted(footer, key=lambda item: (item[key][1], item[key][0]))
     def gaps(axis, members=items):
         intervals = sorted((item[key][axis], item[key][axis + 2]) for item in members)
         if not intervals:
@@ -56,7 +57,8 @@ def reading_order(items: list[dict], *, key="bbox") -> list[dict]:
     second = [item for item in items if item[key][axis] >= cut]
     if not first or not second or len(first) + len(second) != len(items):
         return sorted(items, key=lambda item: (item[key][1], item[key][0]))
-    return reading_order(first, key=key) + reading_order(second, key=key)
+    return (reading_order(first, key=key, separate_footers=separate_footers)
+            + reading_order(second, key=key, separate_footers=separate_footers))
 
 
 def overlap_fraction(a, b):
@@ -65,7 +67,7 @@ def overlap_fraction(a, b):
     return width * height / max(1e-12, (a[2] - a[0]) * (a[3] - a[1]))
 
 
-def merge_crop_regions(regions: list[dict]) -> list[dict]:
+def merge_crop_regions(regions: list[dict], *, ordered=True) -> list[dict]:
     """Merge the same evidence seen in adjacent overlapping OCR crops."""
     import re
     merged = []
@@ -73,6 +75,7 @@ def merge_crop_regions(regions: list[dict]) -> list[dict]:
         normalized = re.sub(r"\s+", "", region.get("text", "")).casefold()
         duplicate = next((old for old in merged
             if old.get("kind") == region.get("kind")
+            and old.get("label") == region.get("label")
             and re.sub(r"\s+", "", old.get("text", "")).casefold() == normalized
             and max(overlap_fraction(old["bbox"], region["bbox"]),
                     overlap_fraction(region["bbox"], old["bbox"])) > 0.45), None)
@@ -93,7 +96,20 @@ def merge_crop_regions(regions: list[dict]) -> list[dict]:
                                     if left[-size:] == right[:size]), 0)
                     if not overlap:
                         continue
+                    translation = None
+                    if "translation" in old or "translation" in region:
+                        first, last = old.get("translation", ""), region.get("translation", "")
+                        translated_overlap = next((size for size in range(min(len(first), len(last)), 3, -1)
+                                                   if first[-size:] == last[:size]), 0)
+                        # A joined source must still have its complete matching translation.
+                        # If independently translated halves have no verbatim overlap, keep
+                        # both anchored pairs rather than silently losing the second half.
+                        if (first or last) and not translated_overlap:
+                            continue
+                        translation = first + last[translated_overlap:] if translated_overlap else ""
                     old["text"] = left + right[overlap:]
+                    if translation is not None:
+                        old["translation"] = translation
                     old["bbox"] = [min(old["bbox"][0], region["bbox"][0]), min(old["bbox"][1], region["bbox"][1]),
                                    max(old["bbox"][2], region["bbox"][2]), max(old["bbox"][3], region["bbox"][3])]
                     old["formulas"] = [*old.get("formulas", []), *region.get("formulas", [])]
@@ -101,10 +117,10 @@ def merge_crop_regions(regions: list[dict]) -> list[dict]:
                     break
             if not joined:
                 merged.append(dict(region))
-    return reading_order(merged)
+    return reading_order(merged) if ordered else merged
 
 
-def crop_page(path, page_index: int, bbox=None, *, max_pixels=2200) -> dict:
+def crop_page(path, page_index: int, bbox=None, *, max_pixels=2200, max_scale=3.0, max_area=None) -> dict:
     """Render an unrotated original-page region; nothing is written to disk."""
     import base64
     import pymupdf
@@ -116,11 +132,84 @@ def crop_page(path, page_index: int, bbox=None, *, max_pixels=2200) -> dict:
         rect = pymupdf.Rect(bbox[0] * width, bbox[1] * height, bbox[2] * width, bbox[3] * height)
         if rect.is_empty or not all(0 <= x <= 1 for x in bbox):
             raise ValueError("invalid_recognition_crop")
-        scale = min(3.0, max_pixels / max(rect.width, rect.height))
+        scale = min(max_scale, max_pixels / max(rect.width, rect.height))
+        if max_area:
+            scale = min(scale, (max_area / (rect.width * rect.height)) ** .5 * .999)
         pixmap = page.get_pixmap(matrix=pymupdf.Matrix(scale, scale), clip=rect,
                                  colorspace=pymupdf.csRGB, alpha=False, annots=False)
         return {"bbox": bbox, "width": pixmap.width, "height": pixmap.height,
                 "image": "data:image/png;base64," + base64.b64encode(pixmap.tobytes("png")).decode()}
+
+
+def encode_vision_image(crop: dict, *, max_bytes=4 * 1024 * 1024, allow_jpeg=True) -> dict:
+    """Compress a request copy, preserving resolution and lossless pixels when practical.
+
+    Scientific line art often compresses better as PNG. JPEG is considered only
+    at high quality with full chroma resolution, and must save at least 15%.
+    A byte ceiling reduces dimensions only after both encoders have been tried;
+    it never repeatedly lowers JPEG quality. Source evidence remains untouched.
+    """
+    import base64
+    from io import BytesIO
+    from PIL import Image, ImageChops
+
+    raw = base64.b64decode(crop["image"].split(",", 1)[1])
+    with Image.open(BytesIO(raw)) as opened:
+        original_format, original_mode = opened.format, opened.mode
+        transparent = "A" in opened.getbands() or "transparency" in opened.info
+        if transparent:
+            rgba = opened.convert("RGBA")
+            picture = Image.new("RGB", rgba.size, "white")
+            picture.paste(rgba, mask=rgba.getchannel("A"))
+        else:
+            picture = opened.convert("RGB")
+    original_size = picture.size
+    for attempt in range(5):
+        candidates = []
+        if attempt == 0 and original_format == "PNG" and original_mode in {"RGB", "L"} and not transparent:
+            candidates.append((raw, "png"))
+        # Exact grayscale conversion only: colored figure channels must survive.
+        red, green, blue = picture.split()
+        if ImageChops.difference(red, green).getbbox() is None and ImageChops.difference(red, blue).getbbox() is None:
+            png_picture = red
+        else:
+            png_picture = picture
+        for codec in ("png", "jpeg") if allow_jpeg else ("png",):
+            try:
+                buffer = BytesIO()
+                if codec == "png":
+                    png_picture.save(buffer, format="PNG", optimize=True, compress_level=9)
+                else:
+                    picture.save(buffer, format="JPEG", quality=94, subsampling=0)
+                candidates.append((buffer.getvalue(), codec))
+            except (OSError, ValueError):
+                # One unavailable encoder must not discard a usable PNG.
+                continue
+        if not candidates:
+            raise ValueError("vision_image_encoding_failed")
+        lossless = min((candidate for candidate in candidates if candidate[1] == "png"),
+                       key=lambda candidate: len(candidate[0]), default=None)
+        smallest = min(candidates, key=lambda candidate: len(candidate[0]))
+        selected = (lossless if lossless and len(lossless[0]) <= max_bytes
+                    and len(smallest[0]) >= .85 * len(lossless[0]) else smallest)
+        if len(selected[0]) <= max_bytes:
+            encoded, codec = selected
+            return {**crop, "width": picture.width, "height": picture.height,
+                    "bytes": len(encoded), "pixels": picture.width * picture.height,
+                    "encoding": codec, "pixel_exact": codec == "png" and picture.size == original_size,
+                    "image": "data:image/" + codec + ";base64," + base64.b64encode(encoded).decode()}
+        # Keep high codec quality; cap oversized photographic/scan inputs by area.
+        scale = min(.9, (max_bytes / len(smallest[0])) ** .5 * .95)
+        picture = picture.resize((max(1, int(picture.width * scale)), max(1, int(picture.height * scale))),
+                                 Image.Resampling.LANCZOS)
+    raise ValueError("vision_image_byte_limit")
+
+
+def vision_crop(path, page_index: int, bbox=None, *, max_pixels=2200, max_scale=3.0,
+                max_area=4_000_000, max_bytes=4 * 1024 * 1024, allow_jpeg=True) -> dict:
+    """Bound model inputs independently from the original lossless source crops."""
+    crop = crop_page(path, page_index, bbox, max_pixels=max_pixels, max_scale=max_scale, max_area=max_area)
+    return encode_vision_image(crop, max_bytes=max_bytes, allow_jpeg=allow_jpeg)
 
 
 def page_crops(page: dict) -> list[list[float]]:
@@ -140,8 +229,11 @@ def extract_layout(path: Path, models_root=None, page_indices=None) -> dict:
     selected = set(page_indices) if page_indices is not None else set(range(parsed["page_count"]))
     if not selected or any(index < 0 or index >= parsed["page_count"] for index in selected):
         raise ValueError("invalid_layout_page_selection")
-    return {"version": LAYOUT_VERSION, "device": "cpu", "pages": [
-        {"page_index": page["page_index"], "regions": page.get("regions", [])}
+    gpu = any((page.get("structure") or {}).get("device") == "cuda:0" for page in parsed["pages"])
+    return {"version": LAYOUT_VERSION, "device": "cuda:0" if gpu else "cpu",
+            "structure_status": parsed["metadata"].get("structure_status"), "pages": [
+        {"page_index": page["page_index"], "regions": page.get("structure_regions", page.get("regions", [])),
+         **({"structure": page["structure"]} if page.get("structure") else {})}
         for page in parsed["pages"] if page["page_index"] in selected]}
 
 

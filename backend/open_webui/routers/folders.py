@@ -78,9 +78,10 @@ def get_folders(
     folders = Folders.get_folders_by_user_id(user.id, db=db)
 
     if getattr(request.app.state, "enable_library", False):
-        from open_webui.utils.library.workspace import is_library_folder, library_enabled
+        from open_webui.utils.library.service import folder_visible
+        from open_webui.utils.library.workspace import is_library_folder
 
-        if not library_enabled(user.id, db):
+        if not folder_visible(user.id, db):
             hidden_ids = {folder.id for folder in folders if is_library_folder(folder)}
             while True:
                 descendants = {folder.id for folder in folders if folder.parent_id in hidden_ids}

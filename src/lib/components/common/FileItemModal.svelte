@@ -7,7 +7,7 @@
 	import { WEBUI_API_BASE_URL } from '$lib/constants';
 	import { config, settings } from '$lib/stores';
 	import { getFileById } from '$lib/apis/files';
-	import { importLibraryFile, type LibraryPaper } from '$lib/apis/library';
+	import { importLibraryFile, isLibraryDuplicate, type LibraryDuplicatePolicy, type LibraryPaper } from '$lib/apis/library';
 	import { toast } from 'svelte-sonner';
 
 	import LazyCodeEditor from './LazyCodeEditor.svelte';
@@ -37,23 +37,29 @@
 	export let saveContent: ((content: string, signal: AbortSignal) => Promise<void>) | undefined = undefined;
 	export let renderDocx: typeof import('$lib/utils/docxPreview').convertDocxPreview | undefined = undefined;
 	export let renderPptx: typeof import('$lib/utils/pptxToHtml').pptxToImages | undefined = undefined;
-	export let importToLibrary: (() => Promise<LibraryPaper>) | undefined = undefined;
+	export let importToLibrary: ((policy: LibraryDuplicatePolicy) => Promise<LibraryPaper>) | undefined = undefined;
 	let importingPaper = false;
 	let importedPaperId = '';
+	let duplicatePaper = false;
 	$: canImportPaper = $config?.features?.enable_library && isPDF && !originalMissing &&
 		!loading && !contentError && (importToLibrary || (item?.type === 'file' && item?.id));
-	const importPaper = async () => {
+	const importPaper = async (policy: LibraryDuplicatePolicy) => {
 		if (!canImportPaper || importingPaper) return;
 		const key = previewKey;
+		const signal = previewRequest?.signal;
 		importingPaper = true;
 		try {
-			const paper = await (importToLibrary ? importToLibrary() : importLibraryFile(localStorage.token, item.id));
-			if (previewKey === key) importedPaperId = paper.id;
+			const paper = await (importToLibrary ? importToLibrary(policy) : importLibraryFile(localStorage.token, item.id, policy));
+			if (signal?.aborted || previewKey !== key) return;
+			duplicatePaper = false;
+			importedPaperId = paper.id;
 			toast.success($i18n.t('Added to Library'));
 		} catch (reason) {
-			toast.error(reason instanceof Error ? reason.message : $i18n.t('Failed to add to Library'));
+			if (signal?.aborted || previewKey !== key) return;
+			if (isLibraryDuplicate(reason)) duplicatePaper = true;
+			else toast.error(reason instanceof Error ? reason.message : $i18n.t('Failed to add to Library'));
 		} finally {
-			if (previewKey === key) importingPaper = false;
+			if (!signal?.aborted && previewKey === key) importingPaper = false;
 		}
 	};
 
@@ -409,6 +415,7 @@
 	const openPreview = (key: string | null) => {
 		importingPaper = false;
 		importedPaperId = '';
+		duplicatePaper = false;
 		saveRequest?.abort();
 		saveRequest = null;
 		editing = false;
@@ -501,7 +508,7 @@
 									href={`/library/papers/${encodeURIComponent(importedPaperId)}`} aria-label={$i18n.t('Open in Library')}><BookOpen /></a>
 							{:else}
 								<button type="button" class="flex size-7 items-center justify-center rounded-lg hover:bg-gray-100 dark:hover:bg-gray-800 disabled:opacity-50"
-									disabled={importingPaper} aria-label={$i18n.t('Add to Library')} on:click={importPaper}>
+									disabled={importingPaper || duplicatePaper} aria-label={$i18n.t('Add to Library')} on:click={() => importPaper('confirm')}>
 									{#if importingPaper}<Spinner className="size-4" />{:else}<BookOpen />{/if}
 								</button>
 							{/if}
@@ -518,6 +525,16 @@
 					</button>
 				</div>
 			</div>
+
+			{#if duplicatePaper}
+				<div class="flex flex-wrap items-center justify-between gap-2 py-2 text-sm">
+					<span role="status">{$i18n.t('Already in your library')}</span>
+					<div class="flex gap-2">
+						<button type="button" class="rounded-lg px-2 py-1 hover:bg-gray-100 dark:hover:bg-gray-850" disabled={importingPaper} on:click={() => duplicatePaper = false}>{$i18n.t('Cancel')}</button>
+						<button type="button" class="rounded-lg bg-gray-900 px-2 py-1 text-white disabled:opacity-50 dark:bg-white dark:text-gray-900" disabled={importingPaper} on:click={() => importPaper('add')}>{$i18n.t('Continue anyway')}</button>
+					</div>
+				</div>
+			{/if}
 
 			<div>
 				<div class="flex flex-col items-center md:flex-row gap-1 justify-between w-full">

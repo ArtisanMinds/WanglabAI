@@ -2142,6 +2142,7 @@ def _record_token_receipt(session, run, request_id, counts, *, pending=False, pu
 
 @pytest.mark.parametrize("model,expected", [("gpt-6-sol", "1.05"), ("gpt-6.1-sol", "1.05"), ("gpt-image-2.5", "1")])
 def test_billing_summary_matches_the_settled_receipt(model, expected):
+    from open_webui.utils.billing_settings import BillingSettings
     from open_webui.utils.new_api_billing import authoritative_new_api_cost, new_api_log_usage
 
     engine = _database()
@@ -2152,7 +2153,7 @@ def test_billing_summary_matches_the_settled_receipt(model, expected):
         receipt = new_api_log_usage({
             "request_id": "settled", "model_name": model, "quota": 500_000,
             "prompt_tokens": 100, "completion_tokens": 10,
-        })
+        }, settings=BillingSettings(default_multiplier="1.05"))
         Agents.record_usage(
             run_id=run.id, user_id="user-a", provider="relay",
             step_key="relay:settled", idempotency_key="receipt:settled",

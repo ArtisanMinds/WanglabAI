@@ -15,12 +15,14 @@ const CORE = new Set(['bash', 'pwsh', 'read', 'read_image', 'write', 'edit', 'st
 const WORK = new Set(['skill', 'web_search', 'web_fetch', 'lsp', 'todo_write', 'get_goal', 'update_goal', 'job_output', 'job_list', 'job_kill', 'interrupt_agent', 'list_agents', 'ask_user_question', 'exit_plan_mode'])
 const DELEGATION = new Set(['subagent', 'subagent_fork', 'list_subagent_models', 'send_message', 'workflow', 'ralph'])
 const WORKFLOW = new Set(['workflow', 'ralph'])
+/** Run-owned Library tools installed by the embedding Host for a reading conversation; always on. */
+const LIBRARY = new Set(['library_search', 'library_paper', 'library_update_paper', 'library_graph'])
 
 function selectable(name: string, preset: string | undefined): boolean {
-  return name === 'library_search' || preset !== 'minimal' || CORE.has(name) || name === 'web_search' || name === 'web_fetch' || name === 'generate_image' || name === 'web_research'
+  return LIBRARY.has(name) || preset !== 'minimal' || CORE.has(name) || name === 'web_search' || name === 'web_fetch' || name === 'generate_image' || name === 'web_research'
 }
 function required(name: string, preset: string | undefined): boolean {
-  return name === 'library_search' || (preset === 'minimal' || preset === 'standard') && (CORE.has(name) || preset === 'standard' && WORK.has(name))
+  return LIBRARY.has(name) || (preset === 'minimal' || preset === 'standard') && (CORE.has(name) || preset === 'standard' && WORK.has(name))
 }
 function enabledByDefault(name: string, preset: string | undefined): boolean {
   return name !== 'generate_image' && name !== 'web_research' && !DELEGATION.has(name) && ((preset !== 'minimal' && preset !== 'standard') || required(name, preset))

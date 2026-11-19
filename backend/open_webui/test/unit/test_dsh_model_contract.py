@@ -875,7 +875,7 @@ def test_marked_historical_chat_initializes_its_missing_session(monkeypatch):
 
     monkeypatch.setattr(dsh_web.Agents, "get_or_create_session", create_session)
 
-    context = dsh_web._resolve_chat_context(_user(), "chat-a", SimpleNamespace())
+    context = dsh_web._resolve_chat_context(_user(), "chat-a", SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace())))
 
     assert context.session is session
     assert created == [
@@ -3447,6 +3447,7 @@ def test_drawing_model_projects_declared_outputs_from_its_managed_adapter():
     assert groups[0]["models"] == [{
         "id": "drawing",
         "name": "Image creator",
+        "tags": ["Image"],
         "groupLabel": "Image",
         "isImageModel": True,
         "imageGeneration": {
@@ -3474,8 +3475,8 @@ def test_doubao_chat_projection_replaces_legacy_video_group():
         "doubao-seed-2.1-pro", model, {}, model_groups=[{"name": "豆包"}]
     )
 
-    assert displayed["groupLabel"] == "豆包"
-    assert displayed["tags"] == ["豆包"]
+    assert displayed["groupLabel"] == "ByteDance"
+    assert displayed["tags"] == ["ByteDance"]
 
 
 @pytest.mark.parametrize("vision,expected", [(True, ["text", "image"]), (False, ["text"])])

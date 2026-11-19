@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import ts from 'typescript';
+import { v4 as uuidv4 } from 'uuid';
 import { creditAdjustmentValues } from '$lib/utils/subscription';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -35,7 +36,7 @@ const instance = ts
 const createInstance = new Function(
 	'dependencies',
 	`
-const { getContext, createEventDispatcher, dayjs, localizedFormat, toast, $i18n,
+const { getContext, createEventDispatcher, dayjs, localizedFormat, toast, $i18n, uuidv4,
  updateUserById, getUserById, getUserGroupsById, getUserSubscriptionStatus,
  listUserSubscriptionEvents, applySubscriptionAdjustment, extendSubscription,
  previewSubscriptionEndDate, creditAdjustmentValues } = dependencies;
@@ -82,6 +83,7 @@ function modal(status = activeStatus()) {
 	vi.stubGlobal('localStorage', { token: 'admin-token' });
 	const deps = {
 		creditAdjustmentValues,
+		uuidv4,
 		getContext: vi.fn(),
 		createEventDispatcher: () => vi.fn(),
 		dayjs: { extend: vi.fn() },

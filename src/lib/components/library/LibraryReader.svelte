@@ -4,51 +4,138 @@
 	import { getContext, onMount, onDestroy, tick } from 'svelte';
 	import { beforeNavigate } from '$app/navigation';
 	import { toast } from 'svelte-sonner';
-	import { ArrowLeft, BookmarkPlus, Settings2, Languages, Network, ScanText, NotebookPen, X, Download, Search, MessageSquare, Trash2, Plus, Pencil } from 'lucide-svelte';
+	import LibraryGraph from './LibraryGraph.svelte';
+	import Star from '$lib/components/icons/Star.svelte';
+	import GraphIcon from '$lib/components/icons/PaperGraph.svelte';
+	import ArrowLeft from '$lib/components/icons/ArrowLeft.svelte';
+	import BookmarkPlus from '$lib/components/icons/Bookmark.svelte';
+	import Settings2 from '$lib/components/icons/AdjustmentsHorizontal.svelte';
+	import Sparkles from '$lib/components/icons/Sparkles.svelte';
+	import Photo from '$lib/components/icons/Photo.svelte';
+	import NotebookPen from '$lib/components/icons/BookOpen.svelte';
+	import X from '$lib/components/icons/XMark.svelte';
+	import Download from '$lib/components/icons/ArrowDownTray.svelte';
+	import Search from '$lib/components/icons/Search.svelte';
+	import MessageSquare from '$lib/components/icons/ChatBubbleOval.svelte';
+	import Trash2 from '$lib/components/icons/GarbageBin.svelte';
+	import Pencil from '$lib/components/icons/Pencil.svelte';
 	import PDFViewer from '$lib/components/common/PDFViewer.svelte';
+	import PanelResizeHandle from '$lib/components/common/PanelResizeHandle.svelte';
 	import Spinner from '$lib/components/common/Spinner.svelte';
 	import SegmentedControl from '$lib/components/common/SegmentedControl.svelte';
 	import Tooltip from '$lib/components/common/Tooltip.svelte';
-	import ConfirmDialog from '$lib/components/common/ConfirmDialog.svelte';
+	import LibraryNotes from './LibraryNotes.svelte';
 	import LibraryModelSettings from './LibraryModelSettings.svelte';
 	import LibraryConversation from './LibraryConversation.svelte';
 	import LibraryPdfExports from './LibraryPdfExports.svelte';
-	import LibraryResearch from './LibraryResearch.svelte';
+	import LibraryGuide from './LibraryGuide.svelte';
+	import LibraryMaterialActions from './LibraryMaterialActions.svelte';
+	import LibraryMaterials from './LibraryMaterials.svelte';
+	import LibraryReferenceHover from './LibraryReferenceHover.svelte';
+	import WorkspaceFileMenu from '$lib/components/projects/WorkspaceFileMenu.svelte';
 	import LibraryTranslationPane from './LibraryTranslationPane.svelte';
+	import LibraryDiscussion from './LibraryDiscussion.svelte';
+	import LibraryPaperInfo from './LibraryPaperInfo.svelte';
+	import LibrarySupplements from './LibrarySupplements.svelte';
+	import LibraryReplacePdf from './LibraryReplacePdf.svelte';
+	import DocumentArrowUp from '$lib/components/icons/DocumentArrowUp.svelte';
+	import Clipboard from '$lib/components/icons/Clipboard.svelte';
+	import { copyToClipboard } from '$lib/utils';
+	import { Paperclip } from 'lucide-svelte';
+	import InfoCircle from '$lib/components/icons/InfoCircle.svelte';
+	import LibraryShareDialog from './LibraryShareDialog.svelte';
+	import LibrarySaveShareDialog from './LibrarySaveShareDialog.svelte';
+	import LibraryIcon from '$lib/components/icons/ArchiveBox.svelte';
+	import Modal from '$lib/components/common/Modal.svelte';
+	import ChatBubbles from '$lib/components/icons/ChatBubbles.svelte';
+	import Users from '$lib/components/icons/Users.svelte';
+	import UsersSolid from '$lib/components/icons/UsersSolid.svelte';
+	import { user } from '$lib/stores';
 	import { libraryTaskError } from '$lib/utils/library';
-	import type { PdfHighlight, PdfReadingProgress, PdfViewState } from '$lib/utils/pdfReader';
-	import { pdfDisplayRect } from '$lib/utils/pdfReader';
+	import { confirmedMaterialRegion, imageDataUrl, materialPassage, materialRegionId } from '$lib/utils/libraryMaterials';
+	import type { PdfHighlight, PdfReadingProgress, PdfViewState, PdfReadingPosition, PdfSourceRegion, PdfMaterialRegion } from '$lib/utils/pdfReader';
+	import { pdfDisplayRect, pdfSourceTextLines, pdfSourceTextRect, pdfTextColumns } from '$lib/utils/pdfReader';
 	import {
-		getPaper, updatePaper, paperContentUrl, getLibrarySettings, listNotes, saveNote,
+		getPaper, updatePaper, paperContentUrl, getLibrarySettings, listNotes,
 		listAnnotations, addAnnotation, listArtifacts, listJobs, createLibraryJob, cancelLibraryJob,
-		listBlocks, searchLibrary, deleteAnnotation, updateAnnotation, deleteNote,
+		listBlocks, listReferences, listMaterials, materialImage, searchLibrary, deleteAnnotation, updateAnnotation, getPaperDiscussion, listResearchGroups,
+		clearOrphanedCorrections, type LibraryOrphanedCorrection, type LibraryDiscussion as Discussion, type LibraryGroup,
 		type LibraryPaper, type LibrarySettings, type LibraryNote, type LibraryAnnotation,
-		type LibraryArtifact, type LibraryJob, type LibraryBlock, type LibrarySearchHit
+		type LibraryArtifact, type LibraryJob, type LibraryBlock, type LibrarySearchHit, type LibraryReference, type LibraryMaterial
 	} from '$lib/apis/library';
 	export let paperId: string;
 	export let initialPage: number | undefined = undefined;
+	export let initialPanel: string | null = null;
+	export let originGroup = '';
+	export let originShare = '';
+	/** Where a supplementary material's translation was opened from (its paper or group), to lead back there. */
+	export let returnTo = '';
+	$: groupName = myGroups.find(group => group.id === originGroup)?.name;
+	$: backUrl = originGroup ? `/library?group=${encodeURIComponent(originGroup)}` : '/library';
 	const i18n = getContext<Writable<I18n>>('i18n');
 	let paper: LibraryPaper | null = null;
 	let settings: LibrarySettings | null = null;
 	let notes: LibraryNote[] = [];
+	let notesLoading = true;
 	let annotations: LibraryAnnotation[] = [];
 	let translations: LibraryArtifact[] = [];
+	let references: LibraryReference[] = [];
+	let referencesRevision: string | null = null;
+	let materials: LibraryMaterial[] = [];
+	let loadedMaterialsRevision: string | null = null;
+	let materialsController: AbortController | null = null;
+	const materialDraftController = new AbortController();
+	let askingMaterial = '';
+	async function loadMaterialRegions(revision: string) {
+		loadedMaterialsRevision = revision;
+		materialsController?.abort();
+		const request = new AbortController(); materialsController = request;
+		try {
+			const result = await listMaterials(localStorage.token, paperId, request.signal);
+			if (!disposed && !request.signal.aborted) materials = result.items;
+		} catch { if (!disposed && !request.signal.aborted) materials = []; }
+	}
+	let pdfCitation: { anchor: HTMLElement; rect: DOMRect; numbers: number[]; items?: LibraryReference[]; key: string } | null = null;
+	let sourceHighlight: PdfHighlight | null = null;
+	let sourceHighlightTimer: ReturnType<typeof setTimeout>;
+	async function loadReferences(revision: string) {
+		referencesRevision = revision;
+		try { const result = await listReferences(localStorage.token, paperId); if (!disposed && referencesRevision === revision) references = result.items; }
+		catch { if (!disposed && referencesRevision === revision) references = []; }
+	}
+	function citationHovered(citation: { anchor: HTMLElement; rect: DOMRect; numbers: number[]; items?: LibraryReference[] } | null) {
+		if (!citation) { pdfCitation = null; return; }
+		const key = citation.items?.map(item => item.doi ?? item.label).join(',') || citation.numbers.join(',');
+		if (pdfCitation?.anchor !== citation.anchor || pdfCitation.key !== key) pdfCitation = { ...citation, key };
+	}
 	let jobs: LibraryJob[] = [];
 	let blocks: LibraryBlock[] = [];
 	let blocksLoading = false;
+	let readingMode: 'continuous' | 'page' = 'continuous';
+	let sourcePosition: PdfReadingPosition | null = null;
+	let pageCache: Record<number, { blocks: LibraryBlock[]; translations: LibraryArtifact[] }> = {};
+	let cacheRevision = '';
+	const pageRequests = new Map<number, AbortController>();
+	let readerPages: HTMLDivElement;
+	let readerWorkspace: HTMLDivElement;
+	let sourceShare = 50;
+	let panelWidth = 400;
+	let pagesWidth = 800;
+	let workspaceWidth = 1200;
+	function rememberWidths() { localStorage.setItem('libraryReaderWidths', JSON.stringify({ sourceShare, panelWidth })); }
+	function sourceMoved(position: PdfReadingPosition) { currentPage = position.page; sourcePosition = position; }
+	function translationMoved(position: PdfReadingPosition) {
+		currentPage = position.page; sourcePosition = null;
+		void pdfViewer?.syncPosition(position);
+	}
 	let translationDirty = false;
 	let translationRevision = 0;
 	let mobilePane: 'original' | 'translation' = 'translation';
 	let selectedHighlightId = '';
-	let sourceFocus: PdfHighlight | null = null;
 	let pdfViewer: PDFViewer;
-	let selectedNote: LibraryNote | null = null;
-	let noteText = '';
-	let noteTitle = '';
 	let noteDirty = false;
-	let noteSection: 'notes' | 'annotations' = 'notes';
-	let confirmDeleteNote = false;
-	let deletingNote = false;
+	let noteQueue: { text: string; page: number }[] = [];
+	let annotationsSection: HTMLElement;
 	let annotationDraft: Partial<LibraryAnnotation> | null = null;
 	let annotationText = '';
 	let annotationColor = 'yellow';
@@ -65,15 +152,49 @@
 	let startingPage = initialPage ?? 1;
 	let startingView: Partial<PdfViewState> | null = null;
 	let view: 'original' | 'translation' | 'bilingual' = 'original';
-	let panel: 'notes' | 'settings' | 'search' | 'exports' | 'conversation' | 'translation' | 'recognition' | 'research' | null = null;
+	let translationOpened = false;
+	$: if (view !== 'original') translationOpened = true;
+	let panel: 'notes' | 'settings' | 'search' | 'exports' | 'conversation' | 'guide' | 'materials' | 'discussion' | 'info' | 'graph' | 'supplements' | null = null;
+	// A group reading shows the share's published files; my own paper shows mine.
+	$: supplementShare = originShare || String(paper?.metadata?.group_share_id ?? '');
+	$: supplementOf = paper?.metadata?.supplement_of as { paper_id?: string; title?: string } | undefined;
+	$: supplementBack = returnTo.startsWith('/library') ? returnTo : supplementOf?.paper_id ? `/library/papers/${encodeURIComponent(supplementOf.paper_id)}` : '';
+	let discussions: Discussion[] = [];
+	let myGroups: LibraryGroup[] = [];
+	let discussionQuote = '';
+	let showShare = false;
+	let showSave = false;
+	let replacer: LibraryReplacePdf;
+	let replacing = false;
+	let replacedHint = false;
+	let showCorrections = false;
+	let correctionsHidden = false;
+	$: orphanedCorrections = (paper?.metadata?.orphaned_corrections ?? []) as LibraryOrphanedCorrection[];
+	// Annotations made on an earlier PDF whose text is no longer at the same place are listed, not drawn.
+	$: previousVersion = (annotation: LibraryAnnotation) => Boolean(annotation.document_id && annotation.document_id !== paper?.document_id);
+	let savedShare = false;
+	let shareRevision = 0;
+	function paperShared(groupId: string) {
+		shareRevision++;
+		if (disposed) return;
+		paper = { ...paper, shared_group_ids: [...new Set([...(paper.shared_group_ids ?? []), groupId])] };
+		void loadDiscussion();
+	}
+	// Group discussion belongs to a group share's reading, never to my own copy of the PDF.
+	async function loadDiscussion() {
+		const share = supplementShare;
+		try {
+			if (!share) { discussions = []; myGroups = (await listResearchGroups(localStorage.token)).items; return; }
+			const result = await getPaperDiscussion(localStorage.token, paperId);
+			discussions = result.items.filter((item) => item.id === share); myGroups = result.groups;
+		}
+		catch { discussions = []; myGroups = []; }
+	}
 	let conversationOpened = false;
 	let conversation: LibraryConversation;
 	let openingConversation = false;
-	let editedTitle = '';
-	let editedTags = '';
 	let error = '';
 	let loading = true;
-	let saving = false;
 	let starting = false;
 	let query = '';
 	let hits: LibrarySearchHit[] = [];
@@ -87,33 +208,89 @@
 	let pendingProgress: LibraryPaper['read_progress'] | null = null;
 	let progressWrite: Promise<void> = Promise.resolve();
 	$: needsRecognition = paper?.status === 'no_text' || (Array.isArray(paper?.metadata?.needs_ocr_pages) && paper.metadata.needs_ocr_pages.length > 0);
-	$: failedRecognition = Array.isArray(paper?.metadata?.failed_pages) && paper.metadata.failed_pages.length > 0;
 	$: activeJobs = jobs.filter((job) => ['queued', 'running'].includes(job.status));
-	$: pageTranslations = translations.filter((item) => item.data.page_index === currentPage - 1 && item.data.target_language === settings?.target_language && item.model_id === settings?.translation_model_id);
+	// The status line follows only the AI guide skill: its pages, then the knowledge graph it starts.
+	$: guideJob = activeJobs.find((job) => job.kind === 'guide') ?? activeJobs.find((job) => job.kind === 'index') ?? null;
+	$: guideProgress = (guideJob?.result ?? {}) as { stage?: string; done?: number[]; total?: number; cost?: number; completed?: number };
+	$: lastGuide = jobs.find((job) => job.kind === 'guide') ?? null;
+	$: materialsRevision = JSON.stringify([paper?.source_version ?? paper?.parse_version,
+		jobs.filter((job) => job.kind === 'guide' && job.status === 'completed').map((job) => job.id)]);
+	$: if (mounted && materialsRevision !== referencesRevision) void loadReferences(materialsRevision);
+	$: if (mounted && materialsRevision !== loadedMaterialsRevision) void loadMaterialRegions(materialsRevision);
+	$: materialColumns = new Map(Object.entries(pageCache).map(([number, data]) => [Number(number), pdfTextColumns(data.blocks
+		.filter(block => !block.kind || ['text', 'paragraph', 'body'].includes(block.kind))
+		.flatMap(block => pdfSourceTextLines(block.meta?.source_lines, Number(number)).map(line => pdfSourceTextRect(line.page, line.bbox))))]));
+	$: materialRegions = materials.map(item => confirmedMaterialRegion(item, $i18n.t, materialColumns.get(item.page_index + 1))).filter((region): region is PdfMaterialRegion => region !== null);
+	$: referenceByNumber = new Map(references.filter(item => item.number !== null).map(item => [item.number as number, item]));
+	$: canShare = myGroups.some((group) => group.can_share);
+	$: sharedByMe = Boolean(paper?.shared_group_ids?.length);
+	$: shareLabel = $i18n.t(sharedByMe ? 'Already shared' : 'Share to research group');
+	$: moreActions = [
+		{ id: 'exports', label: 'Export PDF', icon: Download },
+		{ id: 'settings', label: 'Translation settings', icon: Settings2 },
+		...(paper?.metadata?.group_share_id ? [] : [{ id: 'replace', label: 'Replace PDF', icon: DocumentArrowUp }])
+	];
+	$: pageTranslations = translations.filter((item) => item.data.target_language === settings?.target_language);
+	$: blocks = pageCache[currentPage]?.blocks ?? [];
+	$: translations = Object.values(pageCache).flatMap(page => page.translations);
+	$: blocksLoading = !pageCache[currentPage];
+	$: pageRotations = Object.fromEntries((Array.isArray(paper?.metadata?.pages) ? paper.metadata.pages : []).map(page => [page.page_index + 1, Number(page.rotation ?? 0)]));
+	$: pageAspects = Object.fromEntries((Array.isArray(paper?.metadata?.pages) ? paper.metadata.pages : [])
+		.filter(page => page.width > 0 && page.height > 0).map(page => [page.page_index + 1, Number(page.width) / Number(page.height)]));
 	$: translationKey = JSON.stringify([settings?.translation_model_id, settings?.target_language, settings?.glossary]);
-	$: highlights = [...annotations.map((item): PdfHighlight => ({ id: item.id, rects: item.anchor.rects ?? [], color: ['yellow','green','blue','pink','purple'].includes(item.color) ? item.color as PdfHighlight['color'] : 'yellow' })), ...(sourceFocus ? [sourceFocus] : [])];
-	$: jobRevision = jobs.map((job) => `${job.id}:${job.status}:${job.result?.completed ?? ''}`).join('|');
-	$: translatedPageKey = view === 'original' && panel !== 'recognition' ? '' : JSON.stringify([currentPage, translationKey, jobRevision, view, panel === 'recognition']);
+	$: highlights = [...annotations.filter((item) => !previousVersion(item)).map((item): PdfHighlight => ({ id: item.id, rects: item.anchor.rects ?? [], color: ['yellow','green','blue','pink','purple'].includes(item.color) ? item.color as PdfHighlight['color'] : 'yellow' })), ...(sourceHighlight ? [sourceHighlight] : []) ];
+	$: sourceRegions = Object.values(pageCache).flatMap(page => page.blocks.flatMap(block =>
+		pdfSourceTextLines(block.meta?.source_lines, block.page_index + 1).map((line, index): PdfSourceRegion => ({
+			id: `${block.id}:${index}`, page: line.page, text: line.text, rect: pdfSourceTextRect(line.page, line.bbox)
+		}))));
+	$: sourceTextLines = Object.values(pageCache).flatMap(page => page.blocks
+		.filter(block => block.meta?.source_text_extraction === 'ocr')
+		.flatMap(block => pdfSourceTextLines(block.meta?.source_lines, block.page_index + 1)));
+	$: jobRevision = JSON.stringify([paper?.source_version ?? paper?.parse_version,
+		jobs.map((job) => `${job.id}:${job.status}:${job.result?.completed ?? ''}`)]);
+	$: translatedPageKey = JSON.stringify([currentPage, translationKey, jobRevision, view, readingMode]);
 	$: if (mounted && translatedPageKey) void loadBlocks(currentPage);
-	$: if (view === 'original' && panel !== 'recognition') blockController?.abort();
 	$: if (mounted && initialPage !== undefined) jump(initialPage);
 
 	async function loadBlocks(page: number) {
-		blockController?.abort(); const request = new AbortController(); blockController = request;
-		blocksLoading = true;
-		try {
-			const [response, artifacts] = await Promise.all([listBlocks(localStorage.token, paperId, page - 1, request.signal), view === 'original' ? Promise.resolve({ items: [] }) : listArtifacts(localStorage.token, paperId, 'translation', page - 1, request.signal)]);
-			if (!request.signal.aborted) { blocks = response.items; translations = artifacts.items; error = ''; }
-		} catch (reason) { if (!request.signal.aborted) error = message(reason); }
-		finally { if (!request.signal.aborted) blocksLoading = false; }
+		const revision = JSON.stringify([translationKey, jobRevision, view === 'original']);
+		if (revision !== cacheRevision) {
+			cacheRevision = revision;
+			for (const request of pageRequests.values()) request.abort();
+			pageRequests.clear(); pageCache = {};
+		}
+		const numbers = readingMode === 'continuous' && view !== 'original' ? [page, page - 1, page + 1] : [page];
+		await Promise.all(numbers.filter(number => number >= 1 && number <= (paper?.page_count ?? 1)).map(async number => {
+			if (pageCache[number] || pageRequests.has(number)) return;
+			const request = new AbortController(); pageRequests.set(number, request);
+			try {
+				const [response, artifacts] = await Promise.all([listBlocks(localStorage.token, paperId, number - 1, request.signal), view === 'original' ? Promise.resolve({ items: [] }) : listArtifacts(localStorage.token, paperId, 'translation', number - 1, request.signal, 0, true)]);
+				if (!request.signal.aborted && revision === cacheRevision) {
+					pageCache = { ...pageCache, [number]: { blocks: response.items, translations: artifacts.items.filter(item => item.data.target_language === settings?.target_language) } };
+					if (number === currentPage) error = '';
+				}
+			} catch (reason) { if (!request.signal.aborted && number === currentPage) error = message(reason); }
+			finally { if (pageRequests.get(number) === request) pageRequests.delete(number); }
+		}));
 	}
 	const message = (reason: unknown) => reason instanceof Error ? reason.message : String(reason);
+	async function prepareConversation() {
+		if (disposed) return;
+		conversationOpened = true;
+		await tick();
+		if (!disposed) void conversation?.prepare();
+	}
 	async function refresh() {
+		const revision = shareRevision;
 		const [updatedPaper, taskList] = await Promise.all([
 			getPaper(localStorage.token, paperId), listJobs(localStorage.token, paperId)
 		]);
 		if (disposed) return;
-		paper = updatedPaper; jobs = taskList.items;
+		// Annotations follow a newly extracted PDF text when their quote is still in place.
+		if (updatedPaper.source_version !== paper?.source_version) void listAnnotations(localStorage.token, paperId)
+			.then((value) => { if (!disposed) annotations = value.items; }).catch(() => {});
+		paper = revision === shareRevision ? updatedPaper : { ...updatedPaper, shared_group_ids: paper.shared_group_ids };
+		jobs = taskList.items;
 		if (poll) clearTimeout(poll); poll = null;
 		if (jobs.some((job) => ['running', 'queued'].includes(job.status))) poll = setTimeout(checkJobs, 2500);
 	}
@@ -136,25 +313,11 @@
 		if (progressTimer) clearTimeout(progressTimer);
 		progressTimer = setTimeout(persistProgress, 600);
 	}
-	function jump(page: number) { currentPage = page; targetPage = page; }
-	function selectBlock(block: LibraryBlock) {
-		const box = block.bbox;
-		const pages = Array.isArray(paper?.metadata?.pages) ? paper.metadata.pages : [];
-		const rotation = Number(pages.find((page) => page.page_index === block.page_index)?.rotation ?? 0);
-		selection = { page: block.page, text: block.text, rects: box ? [pdfDisplayRect({ page: block.page, x: box[0], y: box[1], width: box[2] - box[0], height: box[3] - box[1], coordinateSpace: 'pdf' }, rotation)] : [] };
-	}
-	async function showOriginal(block: LibraryBlock) {
-		const box = block.bbox;
-		if (!box) return;
-		sourceFocus = { id: 'library-source-passage', color: 'blue', interactive: false, rects: [{ page: block.page, x: box[0], y: box[1], width: box[2] - box[0], height: box[3] - box[1], coordinateSpace: 'pdf' }] };
-		selectedHighlightId = '';
-		if (view === 'translation') view = 'bilingual';
-		mobilePane = 'original'; jump(block.page);
-		await tick();
-		await pdfViewer?.revealRegion(sourceFocus.rects[0]);
-	}
+	function jump(page: number) { currentPage = page; sourcePosition = { page, x: 0, y: 0 }; void pdfViewer?.syncPosition(sourcePosition); }
 	function translationSaved(artifact: LibraryArtifact) {
-		translations = [artifact, ...translations.filter((item) => item.id !== artifact.id)];
+		const number = (artifact.data.page_index ?? 0) + 1;
+		const cached = pageCache[number];
+		if (cached) pageCache = { ...pageCache, [number]: { ...cached, translations: [artifact, ...cached.translations.filter(item => item.id !== artifact.id)] } };
 		translationRevision += 1;
 	}
 	async function changeHighlightColor(id: string, color: string) {
@@ -168,33 +331,102 @@
 		} catch (reason) { toast.error(message(reason)); }
 		finally { savingAnnotation = false; }
 	}
-	async function start(kind: 'parse' | 'translate' | 'index' | 'recognize', full = false) {
-		const model = kind === 'translate' ? settings?.translation_model_id : kind === 'recognize' ? settings?.recognition_model_id : settings?.index_model_id;
-		if (kind !== 'parse' && !model) { panel = kind === 'recognize' ? 'recognition' : kind === 'translate' ? 'translation' : 'settings'; return; }
+	async function refreshExtraction() {
 		starting = true;
-		try {
-			await createLibraryJob(localStorage.token, paperId, kind, kind === 'parse' ? null : model ?? null,
-				kind === 'translate' ? { target_language: settings?.target_language, glossary: settings?.glossary, ...(full ? {} : { page_indices: [currentPage - 1] }) } : kind === 'recognize' && !full ? { page_indices: [currentPage - 1] } : {});
-			if (kind === 'translate') { view = 'bilingual'; panel = null; }
-			if (poll) clearTimeout(poll); await refresh();
-		} catch (reason) { toast.error(message(reason)); }
+		try { await createLibraryJob(localStorage.token, paperId, 'parse', null); if (poll) clearTimeout(poll); await refresh(); }
+		catch (reason) { toast.error(message(reason)); }
 		finally { starting = false; }
 	}
-	async function ask(selected = false) {
-		if (openingConversation) return;
+	async function guideStarted() { view = view === 'original' ? 'bilingual' : view; if (poll) clearTimeout(poll); await refresh(); }
+	async function ask(quote?: { text: string; page: number; endPage: number; translated: boolean }) {
+		if (openingConversation || askingMaterial) return;
 		openingConversation = true;
-		const quote = selected ? selection : null;
 		try {
 			conversationOpened = true; panel = 'conversation';
 			await tick();
-			const text = quote ? `${$i18n.t('Help me understand this passage.')}\n\n${paper?.title}\n${$i18n.t('Reading page {{number}}', { number: quote.page })}\n/library/papers/${paperId}?page=${quote.page}\n\n${quote.text.slice(0, 16000)}` : '';
-			if (!(await conversation.open(text)) && text) toast.error($i18n.t('Could not add the passage to the draft. Try again.'));
+			if (!quote || !paper) { await conversation.open(); return; }
+			const number = quote.endPage === quote.page ? String(quote.page) : `${quote.page}–${quote.endPage}`;
+			const label = `${$i18n.t(quote.translated ? 'Translation' : 'Selected text')} · ${$i18n.t('Reading page {{number}}', { number })}`;
+			const accepted = await conversation.openWithPassage({ ...quote, paperId, filename: paper.filename || paper.title, label });
+			if (!accepted) toast.error($i18n.t('Could not add the passage to the draft. Try again.'));
 		} finally { openingConversation = false; }
 	}
-	function chooseNote(note: LibraryNote | null) {
-		if (saving || deletingNote) return;
-		if (noteDirty && !window.confirm($i18n.t('Leave without saving your notes?'))) return;
-		selectedNote = note; noteText = note?.content ?? ''; noteTitle = note?.title ?? ''; noteDirty = false;
+	async function askReference(item: LibraryReference) {
+		if (openingConversation) return;
+		openingConversation = true;
+		try {
+			conversationOpened = true; panel = 'conversation';
+			await tick();
+			const number = String(item.number ?? (item.label || '')).replace(/^\[|\]$/g, '');
+			const citation = item.text?.trim() || [item.title, item.authors, item.year, item.doi && `doi:${item.doi}`].filter(Boolean).join(' · ');
+			const accepted = await conversation.open($i18n.t('Search the web for the abstract of reference [{{number}}] and save it to its reference card: {{citation}}', { number, citation }));
+			if (!accepted) toast.error($i18n.t('Could not add the passage to the draft. Try again.'));
+		} finally { openingConversation = false; }
+	}
+	async function askMaterial(item: LibraryMaterial | undefined) {
+		if (askingMaterial || openingConversation) return;
+		if (!paper || !item || !confirmedMaterialRegion(item, $i18n.t)) return;
+		askingMaterial = materialRegionId(item);
+		const passage = materialPassage(item, $i18n.t, {paperId, documentId: paper.document_id, filename: paper.filename || paper.title});
+		let crop = '';
+		try {
+			let image: string | undefined;
+			if (item.kind === 'figure' || !item.text.trim()) {
+				crop = await materialImage(localStorage.token, paperId, item.index, materialDraftController.signal, [item.page_index, ...item.bbox].join(','));
+				image = await imageDataUrl(crop);
+			}
+			if (disposed || paperId !== passage.paperId) return;
+			conversationOpened = true; panel = 'conversation'; await tick();
+			const accepted = await conversation.openWithPassage(passage, image);
+			if (!accepted && !disposed) toast.error($i18n.t('Could not add the passage to the draft. Try again.'));
+		} catch (reason) { if (!disposed) toast.error(message(reason)); }
+		finally { if (crop) URL.revokeObjectURL(crop); askingMaterial = ''; }
+	}
+	async function locateSource(page: number, bbox?: number[], blockId?: string) {
+		if (view === 'translation') view = 'bilingual';
+		mobilePane = 'original';
+		jump(page);
+		clearTimeout(sourceHighlightTimer); sourceHighlight = null;
+		if (!bbox || bbox.length !== 4 || bbox.some(value => !Number.isFinite(value))) return;
+		const [left, top, right, bottom] = bbox;
+		if (right <= left || bottom <= top || (right - left) * (bottom - top) >= .95) return;
+		const block = blockId ? pageCache[page]?.blocks.find(block => block.id === blockId) : null;
+		const rects = blockId ? pdfSourceTextLines(block?.meta?.source_lines, page).map(line => pdfSourceTextRect(page, line.bbox))
+			: [pdfSourceTextRect(page, bbox)];
+		if (rects.length) sourceHighlight = { id: 'library-source-region', interactive: false, color: 'blue', rects };
+		clearTimeout(sourceHighlightTimer); sourceHighlightTimer = setTimeout(() => sourceHighlight = null, 4500);
+		await tick();
+		const rect = pdfDisplayRect(rects[0] ?? pdfSourceTextRect(page, bbox), pageRotations[page] ?? 0);
+		await pdfViewer?.syncPosition({ page, x: rect.x, y: Math.max(0, rect.y - .025) });
+	}
+	function askText(text: string, page: number) { void ask({ text, page, endPage: page, translated: false }); }
+	function askTranslation(text: string, page: number, endPage: number) {
+		void ask({ text, page: Math.min(page, endPage), endPage: Math.max(page, endPage), translated: true });
+	}
+	function addToNotes(text: string, page: number) {
+		noteQueue = [...noteQueue, { text: text.slice(0, 8000), page }];
+		panel = 'notes'; selection = null; pdfViewer?.clearTextSelection();
+	}
+	function moreAction(id: string) {
+		if (id !== 'replace') { panel = id as typeof panel; return; }
+		if (translationDirty || annotationDirty) toast.info($i18n.t('Save your changes first'));
+		else if (activeJobs.length) toast.info($i18n.t('Wait for the current task to finish before replacing the PDF'));
+		else replacer.open();
+	}
+	async function pdfReplaced() {
+		startingPage = currentPage; startingView = null;
+		replacedHint = true; correctionsHidden = false;
+		if (poll) clearTimeout(poll);
+		await refresh();
+		panel = 'guide';
+	}
+	async function clearCorrections() {
+		try {
+			await clearOrphanedCorrections(localStorage.token, paperId);
+			const { orphaned_corrections: _, ...metadata } = paper?.metadata ?? {};
+			paper = { ...paper, metadata };
+			showCorrections = false;
+		} catch (reason) { toast.error(message(reason)); }
 	}
 	async function removeHighlight(annotation: LibraryAnnotation) {
 		if (savingAnnotation || (annotationDraft?.id === annotation.id && annotationDirty && !window.confirm($i18n.t('Discard unsaved annotation?')))) return;
@@ -206,7 +438,7 @@
 		if (!annotation && !selection) return;
 		annotationDraft = annotation ?? { page_index: selection!.page - 1, anchor: { quote: selection!.text, rects: selection!.rects }, kind: 'note' };
 		annotationText = annotation?.content ?? ''; annotationColor = annotation?.color ?? 'yellow'; annotationDirty = false;
-		noteSection = 'annotations'; panel = 'notes';
+		panel = 'notes'; void tick().then(() => annotationsSection?.scrollIntoView({ block: 'nearest' }));
 	}
 	async function saveAnnotation() {
 		if (!annotationDraft || savingAnnotation) return;
@@ -222,33 +454,7 @@
 		} catch (reason) { toast.error(message(reason)); }
 		finally { savingAnnotation = false; }
 	}
-	async function removeCurrentNote() {
-		if (!selectedNote || saving || deletingNote) return;
-		const id = selectedNote.id; deletingNote = true;
-		try {
-			await deleteNote(localStorage.token, id); notes = notes.filter((note) => note.id !== id);
-			selectedNote = notes[0] ?? null; noteText = selectedNote?.content ?? ''; noteTitle = selectedNote?.title ?? ''; noteDirty = false;
-		} catch (reason) { toast.error(message(reason)); }
-		finally { deletingNote = false; }
-	}
-	async function saveDetails() {
-		try {
-			paper = await updatePaper(localStorage.token, paperId, { title: editedTitle.trim(), tags: editedTags.split(/[,，]/).map((tag) => tag.trim()).filter(Boolean) });
-			toast.success($i18n.t('Saved'));
-		} catch (reason) { toast.error(message(reason)); }
-	}
-	async function saveCurrentNote() {
-		if (saving || deletingNote) return;
-		saving = true;
-		const submittedText = noteText;
-		const submittedTitle = noteTitle;
-		try {
-			const saved = await saveNote(localStorage.token, paperId, { ...selectedNote, title: submittedTitle.trim() || paper?.title || '', content: submittedText });
-			selectedNote = saved; notes = [saved, ...notes.filter((note) => note.id !== saved.id)]; noteDirty = noteText !== submittedText || noteTitle !== submittedTitle;
-			toast.success($i18n.t('Saved'));
-		} catch (reason) { toast.error(message(reason)); }
-		finally { saving = false; }
-	}
+
 	async function bookmark() {
 		if (!selection || savingAnnotation) return;
 		savingAnnotation = true;
@@ -258,11 +464,6 @@
 			selection = null; pdfViewer?.clearTextSelection(); toast.success($i18n.t('Saved'));
 		} catch (reason) { toast.error(message(reason)); }
 		finally { savingAnnotation = false; }
-	}
-	function exportNotes() {
-		const content = `# ${paper?.title || ''}\n\n${noteText}\n\n${annotations.map((item) => `> ${item.anchor.quote}\n\n${$i18n.t('Reading page {{number}}', { number: item.page_index + 1 })}\n${item.content}`).join('\n\n')}`;
-		const url = URL.createObjectURL(new Blob([content], { type: 'text/markdown;charset=utf-8' }));
-		const link = document.createElement('a'); link.href = url; link.download = `${paper?.title || 'notes'}.md`; link.click(); setTimeout(() => URL.revokeObjectURL(url), 1000);
 	}
 	async function search() {
 		searchController?.abort(); const request = new AbortController(); searchController = request;
@@ -275,29 +476,42 @@
 	function preventLoss(event: BeforeUnloadEvent) { persistProgress(); if (noteDirty || annotationDirty || translationDirty) { event.preventDefault(); event.returnValue = ''; } }
 	beforeNavigate(({ cancel, willUnload }) => { if (!willUnload && (noteDirty || annotationDirty || translationDirty) && !window.confirm($i18n.t(translationDirty ? 'Leave without saving your translation?' : 'Leave without saving your notes?'))) cancel(); });
 	onMount(() => {
+		try {
+			const widths = JSON.parse(localStorage.getItem('libraryReaderWidths') ?? '{}');
+			if (Number.isFinite(widths.sourceShare)) sourceShare = Math.max(25, Math.min(75, widths.sourceShare));
+			if (Number.isFinite(widths.panelWidth)) panelWidth = Math.max(280, widths.panelWidth);
+		} catch { /* Invalid saved widths use the default layout. */ }
 		window.addEventListener('beforeunload', preventLoss);
 		window.addEventListener('pagehide', persistProgress);
 		document.addEventListener('visibilitychange', visibilityChanged);
 		void (async () => {
 			try {
-				const [value, preferences, noteList, annotationList, taskList] = await Promise.all([
-					getPaper(localStorage.token, paperId), getLibrarySettings(localStorage.token), listNotes(localStorage.token, paperId), listAnnotations(localStorage.token, paperId), listJobs(localStorage.token, paperId)
-				]);
+				// The PDF only needs the paper record; side panels load independently.
+				void getLibrarySettings(localStorage.token, paperId).then(value => { if (!disposed) settings = value; }).catch(reason => { if (!disposed) error = message(reason); });
+				void listNotes(localStorage.token, paperId).then(value => { if (!disposed) notes = value.items; }).catch(reason => { if (!disposed) error = message(reason); }).finally(() => notesLoading = false);
+				void listAnnotations(localStorage.token, paperId).then(value => { if (!disposed) annotations = value.items; }).catch(reason => { if (!disposed) error = message(reason); });
+				void listJobs(localStorage.token, paperId).then(value => {
+					if (disposed) return;
+					jobs = value.items;
+					if (jobs.some(job => ['running', 'queued'].includes(job.status))) poll = setTimeout(checkJobs, 2500);
+				}).catch(reason => { if (!disposed) error = message(reason); });
+				const value = await getPaper(localStorage.token, paperId);
 				if (disposed) return;
-				paper = value; settings = preferences; notes = noteList.items; annotations = annotationList.items;
-				editedTitle = value.title; editedTags = value.tags.join(', ');
-				selectedNote = notes[0] ?? null; noteText = selectedNote?.content ?? ''; noteTitle = selectedNote?.title ?? '';
+				paper = value;
 				startingPage = initialPage ?? (value.read_progress.page || 1); currentPage = startingPage;
 				startingView = initialPage !== undefined ? { scale: value.read_progress.scale } : { ...value.read_progress };
-				jobs = taskList.items;
-				if (jobs.some((job) => ['running', 'queued'].includes(job.status))) poll = setTimeout(checkJobs, 2500);
 				mounted = true;
+				if (['guide', 'info', 'notes', 'graph', 'supplements'].includes(initialPanel ?? '')) panel = initialPanel as typeof panel;
+				void loadDiscussion().then(() => { if (initialPanel === 'discussion' && discussions.length) panel = 'discussion'; });
 			} catch (reason) { error = message(reason); }
 			finally { loading = false; }
 		})();
 	});
 	onDestroy(() => {
 		disposed = true; blockController?.abort(); searchController?.abort();
+		materialsController?.abort(); materialDraftController.abort();
+		clearTimeout(sourceHighlightTimer);
+		for (const request of pageRequests.values()) request.abort();
 		if (poll) clearTimeout(poll); if (progressTimer) clearTimeout(progressTimer);
 		if (typeof window !== 'undefined') {
 			window.removeEventListener('beforeunload', preventLoss); window.removeEventListener('pagehide', persistProgress);
@@ -306,97 +520,137 @@
 	});
 </script>
 
-<ConfirmDialog bind:show={confirmDeleteNote} title={$i18n.t('Delete note')} message={$i18n.t('Delete this reading note?')} confirmLabel={$i18n.t('Delete')} onConfirm={removeCurrentNote} />
+{#if pdfCitation}{#key pdfCitation.anchor}{#key pdfCitation.key}<LibraryReferenceHover {paperId} anchor={pdfCitation.anchor} rect={pdfCitation.rect} items={pdfCitation.items ?? pdfCitation.numbers.flatMap(number => referenceByNumber.get(number) ?? [])} missing={pdfCitation.numbers.filter(number => !referenceByNumber.has(number))} onSearch={askReference} onClose={() => pdfCitation = null} />{/key}{/key}{/if}
+
+{#if showShare && paper && canShare}<LibraryShareDialog bind:show={showShare} groups={myGroups.filter(group => group.can_share)} paper={paper} onClose={() => showShare = false} onShared={paperShared} />{/if}
+<LibraryReplacePdf bind:this={replacer} bind:busy={replacing} {paperId} onReplaced={pdfReplaced} />
+<Modal bind:show={showCorrections} size="md">
+	<div class="flex max-h-[80dvh] flex-col">
+		<div class="flex shrink-0 items-center justify-between gap-3 border-b border-gray-100 px-4 py-3 dark:border-gray-850"><h2 class="text-sm font-medium">{$i18n.t('Edited translations to reapply')}</h2><button class="reader-action" aria-label={$i18n.t('Close')} on:click={() => showCorrections = false}><X className="size-4" /></button></div>
+		<p class="shrink-0 px-4 pt-3 text-xs leading-relaxed text-gray-500">{$i18n.t('The text of these paragraphs changed when the PDF text was extracted again. Copy your translation into the paragraph’s translation to keep it.')}</p>
+		<div class="min-h-0 flex-1 divide-y divide-gray-100 overflow-y-auto px-4 dark:divide-gray-850">
+			{#each orphanedCorrections as item, index (index)}
+				<div class="space-y-2 py-3 text-sm">
+					<div class="flex items-center gap-2 text-xs text-gray-500">
+						{#if item.page_index !== null}<button class="hover:text-gray-900 dark:hover:text-white" on:click={() => { showCorrections = false; jump((item.page_index ?? 0) + 1); }}>{$i18n.t('Reading page {{number}}', { number: item.page_index + 1 })}</button>{/if}
+						<Tooltip content={$i18n.t('Copy')}><button class="reader-action ml-auto" aria-label={$i18n.t('Copy')} on:click={async () => { if (await copyToClipboard(item.translation)) toast.success($i18n.t('Copied to clipboard')); }}><Clipboard className="size-3.5" /></button></Tooltip>
+					</div>
+					<p class="line-clamp-4 whitespace-pre-wrap text-xs text-gray-500">{item.source}</p>
+					<p class="whitespace-pre-wrap">{item.translation}</p>
+				</div>
+			{/each}
+		</div>
+		<div class="flex shrink-0 justify-end border-t border-gray-100 px-4 py-3 dark:border-gray-850"><button class="reader-primary text-xs text-gray-500" on:click={clearCorrections}>{$i18n.t('Clear this list')}</button></div>
+	</div>
+</Modal>
+<Modal bind:show={showSave} size="sm">{#if showSave && paper}<LibrarySaveShareDialog shareId={originShare} title={paper.title} onClose={() => showSave = false} onSaved={() => savedShare = true} />{/if}</Modal>
 
 {#if loading}<div class="flex h-full items-center justify-center"><Spinner /></div>
 {:else if paper}
-	<div class="flex h-full min-h-0 flex-col">
-		<div class="flex shrink-0 flex-wrap items-center gap-2 border-b border-gray-100 px-3 py-2 dark:border-gray-850">
-			<a href="/library" aria-label={$i18n.t('Back')} class="rounded-lg p-1.5 hover:bg-gray-100 dark:hover:bg-gray-850"><ArrowLeft size={16} /></a>
+	<div class="reader-shell flex h-full min-h-0 flex-col overflow-hidden">
+		<div class="reader-titlebar flex h-12 shrink-0 items-center gap-2 border-b border-gray-100 px-3 dark:border-gray-850">
+			<a href={backUrl} aria-label={$i18n.t('Back')} class="rounded-lg p-1.5 hover:bg-gray-100 dark:hover:bg-gray-850"><ArrowLeft className="w-[16px] h-[16px]" /></a>
+			<a href={backUrl} class="max-w-40 truncate text-xs text-gray-500 hover:text-gray-900 dark:hover:text-white">{originGroup ? groupName || $i18n.t('Research group') : $i18n.t('My Library')}</a>
 			<span class="min-w-20 flex-1 truncate text-sm font-medium" title={paper.title}>{paper.title}</span>
+			{#if supplementOf?.title}<svelte:element this={supplementBack ? 'a' : 'span'} href={supplementBack || undefined} style="flex-shrink:1" class="hidden min-w-0 max-w-56 truncate text-xs text-gray-500 hover:text-gray-900 md:block dark:hover:text-white" title={supplementOf.title}>{$i18n.t('Supplementary material of {{title}}', { title: supplementOf.title })}</svelte:element>{/if}
 
-			<Tooltip content={$i18n.t('Notes')}><button class="reader-action" aria-label={$i18n.t('Notes')} aria-pressed={panel === 'notes'} on:click={() => panel = panel === 'notes' ? null : 'notes'}><NotebookPen size={17} /></button></Tooltip>
-			<Tooltip content={$i18n.t('Evidence')}><button class="reader-action" aria-label={$i18n.t('Evidence')} aria-pressed={panel === 'search'} on:click={() => panel = panel === 'search' ? null : 'search'}><Search size={17} /></button></Tooltip>
-			<Tooltip content={$i18n.t('Export PDF')}><button class="reader-action" aria-label={$i18n.t('Export PDF')} aria-pressed={panel === 'exports'} on:click={() => panel = panel === 'exports' ? null : 'exports'}><Download size={17} /></button></Tooltip>
-			<Tooltip content={$i18n.t('Reading settings')}><button class="reader-action" aria-label={$i18n.t('Reading settings')} aria-pressed={panel === 'settings'} on:click={() => panel = panel === 'settings' ? null : 'settings'}><Settings2 size={17} /></button></Tooltip>
+			{#if discussions.length}<Tooltip content={$i18n.t('Group discussion')}><button class="reader-action" aria-label={$i18n.t('Group discussion')} aria-pressed={panel === 'discussion'} on:click={() => panel = panel === 'discussion' ? null : 'discussion'}><ChatBubbles className="w-[17px] h-[17px]" /></button></Tooltip>{/if}
+			<Tooltip content={$i18n.t('Evidence')}><button class="reader-action" aria-label={$i18n.t('Evidence')} aria-pressed={panel === 'search'} on:click={() => panel = panel === 'search' ? null : 'search'}><Search className="w-[17px] h-[17px]" /></button></Tooltip>
+			{#if !originGroup && !paper.metadata?.group_share_id && (myGroups.length || sharedByMe)}<Tooltip content={shareLabel}><button class="reader-action {sharedByMe ? 'text-blue-600 dark:text-blue-400' : ''}" disabled={!canShare} aria-label={shareLabel} on:click={() => showShare = true}>{#if sharedByMe}<UsersSolid className="size-[17px]" />{:else}<Users className="size-[17px]" />{/if}</button></Tooltip>{/if}
+			{#if originShare && !savedShare && paper.metadata?.group_share_id === originShare}<Tooltip content={$i18n.t('Add to my bookshelf')}><button class="reader-action" aria-label={$i18n.t('Add to my bookshelf')} on:click={() => showSave = true}><LibraryIcon className="size-[17px]" /></button></Tooltip>{/if}
+			<Tooltip content={$i18n.t(paper.favorite ? 'Remove from favorites' : 'Add to favorites')}><button class="reader-action" class:text-amber-500={paper.favorite} aria-label={$i18n.t(paper.favorite ? 'Remove from favorites' : 'Add to favorites')} aria-pressed={paper.favorite} on:click={async () => { try { const updated = await updatePaper(localStorage.token, paperId, { favorite: !paper.favorite }); paper = { ...paper, ...updated }; } catch (reason) { toast.error(message(reason)); } }}><Star className="w-[17px] h-[17px]" /></button></Tooltip>
+			<Tooltip content={$i18n.t('Graph')}><button class="reader-action" aria-label={$i18n.t('Graph')} aria-pressed={panel === 'graph'} on:click={() => panel = panel === 'graph' ? null : 'graph'}><GraphIcon className="w-[17px] h-[17px]" /></button></Tooltip>
+			<Tooltip content={$i18n.t('Supplementary materials')}><button class="reader-action" aria-label={$i18n.t('Supplementary materials')} aria-pressed={panel === 'supplements'} on:click={() => panel = panel === 'supplements' ? null : 'supplements'}><Paperclip class="w-[17px] h-[17px]" /></button></Tooltip>
+			<Tooltip content={$i18n.t('Paper information')}><button class="reader-action" aria-label={$i18n.t('Paper information')} aria-pressed={panel === 'info'} on:click={() => panel = panel === 'info' ? null : 'info'}><InfoCircle className="w-[17px] h-[17px]" /></button></Tooltip>
+			<WorkspaceFileMenu name={paper.title} baseActions={false} extraActions={moreActions} on:action={(event) => moreAction(event.detail)} />
 		</div>
-		<div class="flex shrink-0 flex-wrap items-center gap-2 px-3 pt-2 text-xs">
+		<div class="reader-modebar flex h-11 shrink-0 items-center gap-2 overflow-x-auto px-3 text-xs">
 			<SegmentedControl>{#each ['original','translation','bilingual'] as mode}<button aria-pressed={view === mode} on:click={() => view = mode as typeof view}>{$i18n.t({ original: 'Original', translation: 'Translation', bilingual: 'Bilingual' }[mode])}</button>{/each}</SegmentedControl>
+			<SegmentedControl>{#each ['continuous', 'page'] as mode}<button aria-pressed={readingMode === mode} on:click={() => readingMode = mode as typeof readingMode}>{$i18n.t(mode === 'continuous' ? 'Continuous scroll' : 'Paginated')}</button>{/each}</SegmentedControl>
 			{#if translationDirty}<button class="reader-primary text-xs text-gray-500" on:click={() => { view = 'translation'; mobilePane = 'translation'; }}>{$i18n.t('Editing translation')}</button>{/if}
 			<div class="ml-auto flex items-center gap-1">
-				<button class="reader-primary" aria-pressed={panel === 'translation'} on:click={() => panel = panel === 'translation' ? null : 'translation'}><Languages size={15} />{$i18n.t('Translate')}</button>
-				<button class="reader-primary" disabled={openingConversation} aria-pressed={panel === 'conversation'} on:click={() => panel === 'conversation' ? panel = null : ask()}><MessageSquare size={15} />{$i18n.t('Ask')}</button>
-				<button class="reader-primary" aria-pressed={panel === 'research'} on:click={() => panel = panel === 'research' ? null : 'research'}><Network size={15} />{$i18n.t('Research')}</button>
+					<button class="reader-primary" aria-pressed={panel === 'guide'} on:click={() => panel = panel === 'guide' ? null : 'guide'}><Sparkles className="w-[15px] h-[15px]" />{$i18n.t('AI guide')}</button>
+					<button class="reader-primary" disabled={openingConversation} aria-pressed={panel === 'conversation'} on:pointerenter={prepareConversation} on:focus={prepareConversation} on:click={() => panel === 'conversation' ? panel = null : ask()}><MessageSquare className="w-[15px] h-[15px]" />{$i18n.t('Q&A')}</button>
+					<button class="reader-primary" aria-pressed={panel === 'notes'} on:click={() => panel = panel === 'notes' ? null : 'notes'}><NotebookPen className="w-[15px] h-[15px]" />{$i18n.t('Notes')}</button>
+					<button class="reader-primary" aria-pressed={panel === 'materials'} on:click={() => panel = panel === 'materials' ? null : 'materials'}><Photo className="w-[15px] h-[15px]" />{$i18n.t('Materials')}</button>
 			</div>
 		</div>
+		{#if error || guideJob || lastGuide?.status === 'failed' || (orphanedCorrections.length && !correctionsHidden) || (needsRecognition && !paper.metadata?.guide)}
 		<div class="flex h-8 shrink-0 items-center gap-2 overflow-hidden px-3 text-xs text-gray-500" aria-live="polite">
-			{#if error}<span class="truncate text-red-500" title={error}>{error}</span>
-			{:else if activeJobs.length}<Spinner className="size-3" /><span>{$i18n.t(activeJobs[0].kind === 'translate' ? 'Translating' : activeJobs[0].kind === 'index' ? 'Preparing research' : activeJobs[0].kind === 'embed' ? 'Preparing search' : activeJobs[0].kind === 'recognize' ? 'Recognizing text' : activeJobs[0].kind === 'research' ? 'Analyzing your papers' : 'Processing PDF')}</span><span>{activeJobs[0].result?.completed ?? ''}{activeJobs[0].result?.total ? ` / ${activeJobs[0].result.total}` : ''}</span><button class="ml-auto" on:click={async () => { try { await cancelLibraryJob(localStorage.token, activeJobs[0].id); if (poll) clearTimeout(poll); await refresh(); } catch (reason) { error = message(reason); } }}>{$i18n.t('Cancel')}</button>
-			{:else if jobs[0]?.status === 'failed'}<span class="truncate" title={$i18n.t(libraryTaskError(jobs[0].error))}>{$i18n.t(libraryTaskError(jobs[0].error))}</span>{#if jobs[0].kind === 'recognize'}<button class="ml-auto shrink-0" on:click={() => panel = 'recognition'}>{$i18n.t('Recognize text')}</button>{/if}
-			{:else if needsRecognition}<span class="truncate" title={$i18n.t(failedRecognition ? 'Some pages could not be recognized. Retry them or choose another model.' : 'Some pages need text recognition')}>{$i18n.t(failedRecognition ? 'Some pages could not be recognized. Retry them or choose another model.' : 'Some pages need text recognition')}</span><button class="ml-auto flex shrink-0 items-center gap-1" on:click={() => panel = 'recognition'}><ScanText size={14} />{$i18n.t('Recognize text')}</button>
-			{/if}
+				{#if error}<span class="truncate text-red-500" title={error}>{error}</span>
+				{:else if guideJob}<Spinner className="size-3" /><button class="truncate" on:click={() => panel = 'guide'}>{$i18n.t('AI guide')} · {$i18n.t(guideJob.status === 'queued' ? 'Queued' : guideJob.kind === 'index' ? 'Building the knowledge graph for research' : guideProgress.stage === 'paper' ? 'Writing the record, summary and guide' : guideProgress.stage === 'references' ? 'Collecting reference abstracts' : 'Reading and translating pages')}</button>{#if guideJob.kind === 'guide' && guideProgress.total}<span class="tabular-nums">{guideProgress.done?.length ?? 0} / {guideProgress.total}</span>{/if}<button class="ml-auto" on:click={async () => { try { if (guideJob) await cancelLibraryJob(localStorage.token, guideJob.id); if (poll) clearTimeout(poll); await refresh(); } catch (reason) { error = message(reason); } }}>{$i18n.t('Cancel')}</button>
+				{:else if lastGuide?.status === 'failed'}<span class="truncate" title={$i18n.t(libraryTaskError(lastGuide.error))}>{$i18n.t('AI guide')} · {$i18n.t(libraryTaskError(lastGuide.error))}</span><button class="ml-auto shrink-0" on:click={() => panel = 'guide'}>{$i18n.t('Retry')}</button>
+				{:else if orphanedCorrections.length && !correctionsHidden}<span class="truncate">{$i18n.t('{{count}} of your edited translations are in paragraphs that changed', { count: orphanedCorrections.length })}</span><button class="ml-auto shrink-0" on:click={() => showCorrections = true}>{$i18n.t('View')}</button><button class="shrink-0 rounded p-0.5" aria-label={$i18n.t('Dismiss')} on:click={() => correctionsHidden = true}><X className="size-3.5" /></button>
+				{:else if needsRecognition && !paper.metadata?.guide}<span class="truncate">{$i18n.t('Some pages have no text layer. AI guide reads them from the page images.')}</span><button class="ml-auto flex shrink-0 items-center gap-1" on:click={() => panel = 'guide'}><Sparkles className="w-[14px] h-[14px]" />{$i18n.t('AI guide')}</button>
+				{/if}
 		</div>
-		<div class="relative flex min-h-0 flex-1">
-			<div class:reader-bilingual={view === 'bilingual'} class="reader-pages grid min-h-0 min-w-0 flex-1 {view === 'bilingual' ? 'lg:grid-cols-2' : 'grid-cols-1'}">
+		{/if}
+		<div bind:this={readerWorkspace} bind:clientWidth={workspaceWidth} class="reader-workspace relative flex min-h-0 flex-1 overflow-hidden" style:--reader-panel-width={`${panelWidth}px`}>
+			<div bind:this={readerPages} bind:clientWidth={pagesWidth} style:--reader-source-share={`${sourceShare}%`} class:reader-bilingual={view === 'bilingual'} class="reader-pages relative grid min-h-0 min-w-0 flex-1 grid-cols-1">
 				{#if view === 'bilingual'}
 					<div class="col-span-full flex shrink-0 items-center justify-center border-b border-gray-100 py-1.5 dark:border-gray-850 lg:hidden"><SegmentedControl><button aria-pressed={mobilePane === 'original'} on:click={() => mobilePane = 'original'}>{$i18n.t('Original')}</button><button aria-pressed={mobilePane === 'translation'} on:click={() => mobilePane = 'translation'}>{$i18n.t('Translation')}</button></SegmentedControl></div>
 				{/if}
 				<div class="min-h-0 min-w-0 {view === 'translation' ? 'hidden' : view === 'bilingual' && mobilePane !== 'original' ? 'hidden lg:block' : ''}">
-					<PDFViewer bind:this={pdfViewer} url={paperContentUrl(paperId)} documentId={paper.document_id} initialPage={startingPage} initialView={startingView} page={targetPage} {highlights} {selectedHighlightId} className="h-full w-full" onPageChange={pageChanged} onTextSelection={(event) => { selection = event.text.trim() ? event : null; sourceFocus = null; }} onSelectionClear={() => selection = null} onHighlightClick={(highlight) => selectedHighlightId = annotations.some((item) => item.id === highlight.id) ? highlight.id : ''}>
-						<div slot="selectionActions" let:selection={selectedText} class="flex items-center gap-1">
-							<button class="reader-context-action" disabled={openingConversation} on:click={() => { selection = selectedText; void ask(true); }}><MessageSquare size={14} />{$i18n.t('Ask')}</button>
-							<button class="reader-context-action" disabled={savingAnnotation} on:click={() => { selection = selectedText; void bookmark(); }}><BookmarkPlus size={14} />{$i18n.t('Highlight')}</button>
-							<button class="reader-context-action" disabled={savingAnnotation} on:click={() => { selection = selectedText; editAnnotation(); }}><Pencil size={14} />{$i18n.t('Annotate')}</button>
+					<PDFViewer bind:this={pdfViewer} url={paperContentUrl(paperId)} documentId={paper.document_id} initialPage={startingPage} initialView={startingView} {readingMode} onPositionChange={sourceMoved} citationNumbers={[...referenceByNumber.keys()]} citationReferences={references} onCitationHover={citationHovered} page={targetPage} {materialRegions} {sourceRegions} {sourceTextLines} {highlights} {selectedHighlightId} className="h-full w-full" onPageChange={pageChanged} onTextSelection={(event) => { selection = event.text.trim() ? event : null; }} onSelectionClear={() => selection = null} onHighlightClick={(highlight) => selectedHighlightId = annotations.some((item) => item.id === highlight.id) ? highlight.id : ''}>
+						<div slot="selectionActions" let:selection={selectedText} class="flex flex-wrap items-center gap-1">
+							<button class="reader-context-action" disabled={openingConversation || !!askingMaterial} on:click={() => { void ask({ text: selectedText.text, page: selectedText.page, endPage: selectedText.endPage, translated: false }); pdfViewer?.clearTextSelection(); }}><MessageSquare className="w-[14px] h-[14px]" />{$i18n.t('Q&A')}</button>
+							<button class="reader-context-action" disabled={savingAnnotation} on:click={() => { selection = selectedText; void bookmark(); }}><BookmarkPlus className="w-[14px] h-[14px]" />{$i18n.t('Highlight')}</button>
+							<button class="reader-context-action" disabled={savingAnnotation} on:click={() => { selection = selectedText; editAnnotation(); }}><Pencil className="w-[14px] h-[14px]" />{$i18n.t('Annotate')}</button>
+							<button class="reader-context-action" on:click={() => addToNotes(selectedText.text, selectedText.page)}><NotebookPen className="w-[14px] h-[14px]" />{$i18n.t('Add to notes')}</button>
+							{#if discussions.length}<button class="reader-context-action" on:click={() => { discussionQuote = selectedText.text.trim().slice(0, 4000); panel = 'discussion'; pdfViewer?.clearTextSelection(); }}><ChatBubbles className="w-[14px] h-[14px]" />{$i18n.t('Discuss')}</button>{/if}
+						</div>
+						<div slot="materialActions" let:region class="min-w-0">
+							<LibraryMaterialActions label={region.label} page={region.page} busy={askingMaterial === region.id} disabled={openingConversation || !!askingMaterial}
+								onAsk={() => askMaterial(materials.find(item => materialRegionId(item) === region.id))} />
+						</div>
+						<div slot="sourceActions" let:region class="flex items-center gap-1">
+							<span class="px-2 text-xs text-gray-500">{$i18n.t('Reading page {{number}}', { number: region.page })}</span>
+							<button class="reader-context-action" disabled={openingConversation || !!askingMaterial} on:click={() => askText(region.text, region.page)}><MessageSquare className="w-[14px] h-[14px]" />{$i18n.t('Q&A')}</button>
+							<button class="reader-context-action" on:click={() => addToNotes(region.text, region.page)}><NotebookPen className="w-[14px] h-[14px]" />{$i18n.t('Add to notes')}</button>
 						</div>
 						<div slot="highlightActions" let:highlight class="flex items-center gap-1">
 							{@const annotation = annotations.find((item) => item.id === highlight.id)}
 							{#if annotation}
-								<Tooltip content={$i18n.t('Edit annotation')}><button class="reader-action" disabled={savingAnnotation} aria-label={$i18n.t('Edit annotation')} on:click={() => editAnnotation(annotation)}><Pencil size={15} /></button></Tooltip>
+								<Tooltip content={$i18n.t('Edit annotation')}><button class="reader-action" disabled={savingAnnotation} aria-label={$i18n.t('Edit annotation')} on:click={() => editAnnotation(annotation)}><Pencil className="w-[15px] h-[15px]" /></button></Tooltip>
 								<div class="mx-1 flex items-center gap-1" role="group" aria-label={$i18n.t('Highlight color')}>{#each annotationColors as color}<Tooltip content={$i18n.t(color.label)}><button class="reader-swatch" style:--swatch={color.color} aria-label={$i18n.t(color.label)} aria-pressed={annotation.color === color.value} disabled={savingAnnotation} on:click={() => changeHighlightColor(annotation.id, color.value)}><span></span></button></Tooltip>{/each}</div>
-								<Tooltip content={$i18n.t('Delete annotation')}><button class="reader-action" disabled={savingAnnotation} aria-label={$i18n.t('Delete annotation')} on:click={() => removeHighlight(annotation)}><Trash2 size={15} /></button></Tooltip>
+								<Tooltip content={$i18n.t('Delete annotation')}><button class="reader-action" disabled={savingAnnotation} aria-label={$i18n.t('Delete annotation')} on:click={() => removeHighlight(annotation)}><Trash2 className="w-[15px] h-[15px]" /></button></Tooltip>
 							{/if}
 						</div>
 					</PDFViewer>
 				</div>
 				<div class="min-h-0 min-w-0 border-gray-100 dark:border-gray-850 {view === 'bilingual' ? 'lg:border-l' : ''} {view === 'original' ? 'hidden' : view === 'bilingual' && mobilePane !== 'translation' ? 'hidden lg:block' : ''}">
-					<LibraryTranslationPane {paperId} page={currentPage} pageCount={paper.page_count ?? 1} {blocks} translations={pageTranslations} loading={blocksLoading} busy={starting || activeJobs.some((job) => job.kind === 'translate')} bind:dirty={translationDirty} onPageChange={jump} onTranslate={() => panel = 'translation'} onSaved={translationSaved} onShowOriginal={showOriginal} />
+					{#if translationOpened}<LibraryTranslationPane {references} onLocate={locateSource} {readingMode} pages={pageCache} {sourcePosition} {materialsRevision} {pageAspects} onAskMaterial={askMaterial} {askingMaterial} materialAskDisabled={openingConversation} onAskText={askTranslation} onSearchReference={askReference} onNoteText={addToNotes} onPositionChange={translationMoved} {paperId} page={currentPage} pageCount={paper.page_count ?? 1} {blocks} translations={pageTranslations} loading={blocksLoading} busy={starting || !!guideJob} bind:dirty={translationDirty} onPageChange={jump} onTranslate={() => panel = 'guide'} onSaved={translationSaved} />{/if}
 				</div>
+				{#if view === 'bilingual'}<PanelResizeHandle className="hidden lg:block" label={$i18n.t('Resize reading panes')} position="calc(var(--reader-source-share) - 6px)" value={pagesWidth * sourceShare / 100} min={pagesWidth * .25} max={pagesWidth * .75} defaultValue={pagesWidth / 2} onResize={width => sourceShare = width / pagesWidth * 100} onCommit={rememberWidths} />{/if}
 			</div>
 			{#if conversationOpened}
-				<aside style:display={panel === 'conversation' ? 'flex' : 'none'} class="absolute inset-y-0 right-0 z-20 w-full flex-col border-l border-gray-100 bg-white dark:border-gray-850 dark:bg-gray-900 xl:static xl:w-[min(50%,40rem)] xl:shrink-0">
-					<div class="flex h-10 shrink-0 items-center justify-between px-4"><span class="text-sm font-medium">{$i18n.t('Conversation')}</span><button class="reader-action" aria-label={$i18n.t('Close')} on:click={() => panel = null}><X size={16} /></button></div>
+				<aside style:display={panel === 'conversation' ? 'flex' : 'none'} class="reader-side-panel reader-conversation-panel min-h-0 overflow-hidden absolute inset-y-0 right-0 z-20 w-full flex-col border-l border-gray-100 bg-white dark:border-gray-850 dark:bg-gray-900 xl:relative xl:shrink-0">
+					<PanelResizeHandle className="hidden lg:block" label={$i18n.t('Resize side panel')} value={Math.min(panelWidth, workspaceWidth * .65)} min={280} max={workspaceWidth * .65} defaultValue={400} direction={-1} onResize={width => panelWidth = width} onCommit={rememberWidths} />
+					<div class="flex h-10 shrink-0 items-center justify-between px-4"><span class="text-sm font-medium">{$i18n.t('Q&A')}</span><button class="reader-action" aria-label={$i18n.t('Close')} on:click={() => panel = null}><X className="w-[16px] h-[16px]" /></button></div>
 					<LibraryConversation bind:this={conversation} {paperId} title={paper.title} />
 				</aside>
 			{/if}
 			{#if panel && panel !== 'conversation'}
-				<aside class="absolute inset-y-0 right-0 z-10 flex w-full flex-col border-l border-gray-100 bg-white dark:border-gray-850 dark:bg-gray-900 lg:static lg:shrink-0 {panel === 'research' ? 'lg:w-[min(52%,44rem)]' : 'max-w-sm lg:w-80'}">
-					<div class="flex h-10 shrink-0 items-center justify-between px-4"><span class="text-sm font-medium">{$i18n.t(panel === 'notes' ? 'Notes' : panel === 'search' ? 'Evidence' : panel === 'exports' ? 'Export PDF' : panel === 'translation' ? 'Translate' : panel === 'recognition' ? 'Recognize text' : panel === 'research' ? 'Research' : 'Reading settings')}</span><button class="reader-action" aria-label={$i18n.t('Close')} on:click={() => panel = null}><X size={16} /></button></div>
-					<div class="min-h-0 flex-1 overflow-y-auto">
-						{#if panel === 'research'}<LibraryResearch {paper} />
-						{:else if panel === 'translation'}
-							{#if paper.status === 'no_text'}<div class="space-y-3 p-4 text-sm"><p class="text-gray-500">{$i18n.t('Recognize the text in this PDF first')}</p><button class="rounded-lg bg-gray-100 px-3 py-2 dark:bg-gray-850" on:click={() => panel = 'recognition'}>{$i18n.t('Recognize text')}</button></div>{:else}<LibraryModelSettings bind:value={settings} purpose="translation" disabled={starting || activeJobs.some(job => job.kind === 'translate' || job.kind === 'recognize' || job.kind === 'parse')} onStart={(full) => start('translate', full)} />{/if}
-						{:else if panel === 'recognition'}
-							<LibraryModelSettings bind:value={settings} purpose="recognition" disabled={starting || activeJobs.some(job => job.kind === 'recognize' || job.kind === 'parse')} onStart={(full) => start('recognize', full)} />
-							{#if blocks.length}<div class="space-y-4 border-t border-gray-100 p-4 dark:border-gray-850"><div class="flex items-center justify-between text-xs text-gray-500"><span>{$i18n.t('Recognized text')} · {$i18n.t('Reading page {{number}}', { number: currentPage })}</span><div class="flex gap-3"><button disabled={currentPage <= 1} on:click={() => jump(currentPage - 1)}>{$i18n.t('Previous')}</button><button disabled={currentPage >= (paper.page_count ?? 1)} on:click={() => jump(currentPage + 1)}>{$i18n.t('Next')}</button></div></div>{#each blocks as block (block.id)}<section class="space-y-2"><p class="whitespace-pre-wrap text-sm leading-relaxed">{block.text}</p><div class="flex gap-3 text-xs text-gray-500"><button class="flex items-center gap-1" disabled={openingConversation} on:click={() => { selectBlock(block); void ask(true); }}><MessageSquare size={14} />{$i18n.t('Ask')}</button><button class="flex items-center gap-1" disabled={savingAnnotation} on:click={() => { selectBlock(block); void bookmark(); }}><BookmarkPlus size={14} />{$i18n.t('Highlight')}</button></div></section>{/each}</div>{/if}
+				<aside class="reader-side-panel min-h-0 overflow-hidden absolute inset-y-0 right-0 z-10 flex w-full flex-col border-l border-gray-100 bg-white dark:border-gray-850 dark:bg-gray-900 lg:relative lg:shrink-0">
+					<PanelResizeHandle className="hidden lg:block" label={$i18n.t('Resize side panel')} value={Math.min(panelWidth, workspaceWidth * .65)} min={280} max={workspaceWidth * .65} defaultValue={400} direction={-1} onResize={width => panelWidth = width} onCommit={rememberWidths} />
+					<div class="flex h-10 shrink-0 items-center justify-between px-4"><span class="text-sm font-medium">{$i18n.t(panel === 'graph' ? 'Graph' : panel === 'supplements' ? 'Supplementary materials' : panel === 'info' ? 'Paper information' : panel === 'discussion' ? 'Group discussion' : panel === 'notes' ? 'Notes' : panel === 'search' ? 'Evidence' : panel === 'exports' ? 'Export PDF' : panel === 'guide' ? 'AI guide' : panel === 'materials' ? 'Materials' : 'Translation settings')}</span><button class="reader-action" aria-label={$i18n.t('Close')} on:click={() => panel = null}><X className="w-[16px] h-[16px]" /></button></div>
+					<div class="reader-panel-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain" class:pb-12={panel !== 'guide'}>
+						{#if panel === 'graph'}<LibraryGraph paperIds={[paperId]} {originGroup} onAsk={askText} />
+						{:else if panel === 'supplements'}<div class="p-4">{#key supplementShare}<LibrarySupplements owner={supplementShare ? { shareId: supplementShare } : { paperId }} />{/key}</div>
+						{:else if panel === 'info'}<LibraryPaperInfo {paperId} compact={true} onSaved={(saved) => paper = { ...paper, ...saved }} onReplaced={pdfReplaced} />
+						{:else if panel === 'discussion'}<LibraryDiscussion bind:items={discussions} bind:quote={discussionQuote} initialShareId={supplementShare} managerGroupIds={myGroups.filter(group => group.role === 'manager').map(group => group.id)} {currentPage} currentUserId={$user?.id ?? ''} onJump={jump} />
+						{:else if panel === 'guide'}{#if replacedHint}<p class="mx-4 mt-4 rounded-xl bg-gray-50 p-3 text-xs leading-relaxed text-gray-600 dark:bg-gray-850 dark:text-gray-300">{$i18n.t('This is a new version of the PDF. Saved AI guide pages belong to the exact PDF file, so every page of the new version is read and billed again. Check the estimate before you start.')}</p>{/if}<LibraryGuide {paperId} {paper} bind:settings {jobs} onStarted={guideStarted} onJump={jump} />
+						{:else if panel === 'materials'}<LibraryMaterials {paperId} revision={materialsRevision} onJump={locateSource} onStartGuide={() => panel = 'guide'} />
 						{:else if panel === 'settings'}
-							<form class="space-y-3 border-b border-gray-100 p-4 dark:border-gray-850" on:submit|preventDefault={saveDetails}>
-								<label class="block text-xs text-gray-500">{$i18n.t('Title')}<input bind:value={editedTitle} required maxlength="500" class="mt-1 w-full rounded-lg bg-gray-50 p-2 text-sm text-gray-900 outline-none dark:bg-gray-850 dark:text-gray-100" /></label>
-								<label class="block text-xs text-gray-500">{$i18n.t('Tags')}<input bind:value={editedTags} class="mt-1 w-full rounded-lg bg-gray-50 p-2 text-sm text-gray-900 outline-none dark:bg-gray-850 dark:text-gray-100" placeholder={$i18n.t('Separate tags with commas')} /></label>
-								<button class="rounded-lg bg-gray-100 px-3 py-1.5 text-xs dark:bg-gray-850">{$i18n.t('Save')}</button>
-							</form>
-							<LibraryModelSettings bind:value={settings} />
+							<LibraryModelSettings {paperId} bind:value={settings} />
 								{#if paper.parse_version && Array.isArray(paper.metadata?.pages) && paper.metadata.pages.some((page) => page.extraction === 'text_layer')}
-									<div class="space-y-2 border-t border-gray-100 p-4 dark:border-gray-850"><p class="text-xs leading-relaxed text-gray-500">{$i18n.t('Refresh paragraph and table layout from the original PDF. Your saved annotations are retained.')}</p><button class="reader-primary bg-gray-100 text-xs dark:bg-gray-850" disabled={starting || activeJobs.length > 0 || translationDirty} on:click={() => start('parse')}>{$i18n.t('Refresh text extraction')}</button></div>
+									<div class="space-y-2 border-t border-gray-100 p-4 dark:border-gray-850"><p class="text-xs leading-relaxed text-gray-500">{$i18n.t('Refresh paragraph and table layout from the original PDF. Annotations and edited translations are kept; an edit whose paragraph text changes is listed for you to reapply.')}</p><button class="reader-primary bg-gray-100 text-xs dark:bg-gray-850" disabled={starting || activeJobs.length > 0 || translationDirty} on:click={refreshExtraction}>{$i18n.t('Refresh text extraction')}</button></div>
 								{/if}
-								<div class="flex flex-wrap gap-3 px-4 pb-4 text-xs text-gray-500"><button on:click={() => panel = 'recognition'}>{$i18n.t('Recognize text')}</button><button disabled={starting || activeJobs.some(job => job.kind === 'index')} on:click={() => start('index')}>{$i18n.t('Build knowledge index')}</button></div>
-						{:else if panel === 'exports'}<LibraryPdfExports {paperId} title={paper.title} {settings} jobs={jobs.filter(job => job.kind === 'render')} onTranslate={() => panel = 'translation'} busy={activeJobs.some((job) => job.kind === 'render')} revision={`${jobRevision}:${translationRevision}`} onStarted={refresh} />
+						{:else if panel === 'exports'}<LibraryPdfExports {paperId} title={paper.title} {settings} jobs={jobs.filter(job => job.kind === 'render')} onTranslate={() => panel = 'guide'} busy={activeJobs.some((job) => job.kind === 'render')} revision={`${jobRevision}:${translationRevision}`} onStarted={refresh} />
 						{:else if panel === 'notes'}
-							<div class="px-4 pb-3"><SegmentedControl><button aria-pressed={noteSection === 'notes'} on:click={() => noteSection = 'notes'}>{$i18n.t('Notes')}</button><button aria-pressed={noteSection === 'annotations'} on:click={() => noteSection = 'annotations'}>{$i18n.t('Annotations')}</button></SegmentedControl></div>
-							{#if noteSection === 'notes'}
-							<div class="flex flex-wrap gap-2 px-4 pb-3">{#each notes as note (note.id)}<button class="max-w-40 truncate rounded-lg px-2 py-1 text-xs hover:bg-gray-100 dark:hover:bg-gray-850" aria-pressed={selectedNote?.id === note.id} on:click={() => chooseNote(note)}>{note.title}</button>{/each}<button class="reader-action" aria-label={$i18n.t('New note')} on:click={() => chooseNote(null)}><Plus size={14} /></button></div>
-							<div class="px-4 pb-4"><input class="mb-3 w-full bg-transparent text-sm font-medium outline-none" bind:value={noteTitle} on:input={() => noteDirty = true} maxlength="1000" aria-label={$i18n.t('Note title')} placeholder={$i18n.t('Note title')} />{#await import('$lib/components/common/RichTextInput.svelte')}<div class="flex min-h-40 items-center justify-center"><Spinner className="size-4" /></div>{:then module}{#key selectedNote?.id}<svelte:component this={module.default} value={noteText} onChange={(value) => { if (typeof value?.md === 'string' && value.md !== noteText) { noteText = value.md; noteDirty = true; } }} documentId={`library-note:${paperId}:${selectedNote?.id ?? 'new'}`} className="input-prose min-h-40 text-sm" placeholder={$i18n.t('Write your reading notes')} />{/key}{/await}
-							<div class="mt-3 flex items-center gap-2"><button class="mr-auto rounded-lg bg-gray-900 px-3 py-1.5 text-xs text-white dark:bg-white dark:text-gray-900" disabled={saving || deletingNote} on:click={saveCurrentNote}>{$i18n.t('Save')}</button>{#if selectedNote}<button class="reader-action text-gray-500" disabled={saving || deletingNote} aria-label={$i18n.t('Delete note')} on:click={() => confirmDeleteNote = true}><Trash2 size={16} /></button>{/if}<button class="reader-action" aria-label={$i18n.t('Export notes')} on:click={exportNotes}><Download size={16} /></button></div></div>
-							{:else}
+							{#if notesLoading}<div class="flex justify-center py-6"><Spinner className="size-4" /></div>{:else}<LibraryNotes {paperId} paperTitle={paper.title} bind:notes {annotations} bind:queue={noteQueue} bind:dirty={noteDirty} onSaved={(note) => { notes = [note, ...notes.filter((item) => item.id !== note.id)]; if (panel !== 'notes') noteDirty = false; }} />{/if}
+							<section bind:this={annotationsSection} class="border-t border-gray-100 pt-3 dark:border-gray-850" aria-label={$i18n.t('Annotations')}>
+								<h3 class="px-4 pb-2 text-xs font-medium text-gray-500">{$i18n.t('Annotations')}{#if annotations.length} · {annotations.length}{/if}</h3>
 								{#if annotationDraft}
 									<form class="space-y-3 px-4 pb-4" on:submit|preventDefault={saveAnnotation}>
 										<button type="button" class="block w-full border-l-2 border-gray-200 pl-3 text-left text-xs text-gray-500 dark:border-gray-700" on:click={() => jump((annotationDraft?.page_index ?? 0) + 1)}><span>{$i18n.t('Reading page {{number}}', { number: (annotationDraft.page_index ?? 0) + 1 })}</span><span class="mt-1 block max-h-24 overflow-y-auto whitespace-pre-wrap">{annotationDraft.anchor?.quote}</span></button>
@@ -409,13 +663,13 @@
 								{/if}
 								{#each annotations as annotation (annotation.id)}
 									<div class="border-t border-gray-100 p-4 dark:border-gray-850">
-										<div class="flex items-start gap-2"><button class="min-w-0 flex-1 text-left" on:click={() => jump(annotation.page_index + 1)}><span class="flex items-center gap-2 text-xs text-gray-500"><span class="size-2 rounded-full" style:background={annotationColors.find(item => item.value === annotation.color)?.color}></span>{$i18n.t('Reading page {{number}}', { number: annotation.page_index + 1 })}</span><p class="mt-2 line-clamp-5 whitespace-pre-wrap text-sm">{annotation.anchor.quote}</p></button><button class="reader-action" disabled={savingAnnotation} aria-label={$i18n.t('Edit annotation')} on:click={() => editAnnotation(annotation)}><Pencil size={14} /></button><button class="reader-action" disabled={savingAnnotation} aria-label={$i18n.t('Delete annotation')} on:click={() => removeHighlight(annotation)}><Trash2 size={14} /></button></div>
+										<div class="flex items-start gap-2"><button class="min-w-0 flex-1 text-left" on:click={() => jump(annotation.page_index + 1)}><span class="flex items-center gap-2 text-xs text-gray-500"><span class="size-2 rounded-full" style:background={annotationColors.find(item => item.value === annotation.color)?.color}></span>{$i18n.t('Reading page {{number}}', { number: annotation.page_index + 1 })}{#if previousVersion(annotation)}<span class="rounded bg-gray-100 px-1.5 py-0.5 dark:bg-gray-850">{$i18n.t('From the previous version')}</span>{/if}</span><p class="mt-2 line-clamp-5 whitespace-pre-wrap text-sm">{annotation.anchor.quote}</p></button><button class="reader-action" disabled={savingAnnotation} aria-label={$i18n.t('Edit annotation')} on:click={() => editAnnotation(annotation)}><Pencil className="w-[14px] h-[14px]" /></button><button class="reader-action" disabled={savingAnnotation} aria-label={$i18n.t('Delete annotation')} on:click={() => removeHighlight(annotation)}><Trash2 className="w-[14px] h-[14px]" /></button></div>
 										{#if annotation.content}<p class="mt-3 whitespace-pre-wrap text-sm text-gray-600 dark:text-gray-300">{annotation.content}</p>{/if}
 									</div>
-								{:else}{#if !annotationDraft}<p class="px-4 py-6 text-center text-xs text-gray-500">{$i18n.t('Select text in the PDF to highlight or annotate')}</p>{/if}{/each}
-							{/if}
+								{:else}{#if !annotationDraft}<p class="px-4 py-6 text-center text-xs text-gray-500">{$i18n.t('Select text to highlight, annotate or add to notes')}</p>{/if}{/each}
+							</section>
 						{:else}
-							<form class="flex gap-2 p-4" on:submit|preventDefault={search}><input class="min-w-0 flex-1 rounded-xl bg-gray-50 px-3 py-2 text-sm outline-none dark:bg-gray-850" bind:value={query} placeholder={$i18n.t('Search this paper')} /><button disabled={searching || !query.trim()} aria-label={$i18n.t('Search')}><Search size={16} /></button></form>
+							<form class="flex gap-2 p-4" on:submit|preventDefault={search}><input class="min-w-0 flex-1 rounded-xl bg-gray-50 px-3 py-2 text-sm outline-none dark:bg-gray-850" bind:value={query} placeholder={$i18n.t('Search this paper')} /><button disabled={searching || !query.trim()} aria-label={$i18n.t('Search')}><Search className="w-[16px] h-[16px]" /></button></form>
 							{#each hits as hit (hit.source_id)}<button class="block w-full border-t border-gray-100 p-4 text-left dark:border-gray-850" on:click={() => jump(hit.page)}><span class="text-xs text-gray-500">{$i18n.t('Reading page {{number}}', { number: hit.page })}</span><p class="mt-2 text-sm">{hit.text}</p></button>{/each}
 						{/if}
 					</div>
@@ -426,9 +680,18 @@
 {:else}<p class="p-6 text-sm text-red-500" role="alert">{error}</p>{/if}
 
 <style>
+	.reader-titlebar > :global(*) { flex-shrink: 0; }
+	.reader-titlebar > span { flex-shrink: 1; }
+	.reader-modebar { scrollbar-width: none; }
+	.reader-modebar > :global(*) { flex-shrink: 0; white-space: nowrap; }
+	.reader-panel-scroll { scroll-padding-block: 16px; }
 	.reader-pages { grid-template-rows: minmax(0, 1fr); }
 	.reader-bilingual { grid-template-rows: auto minmax(0, 1fr); }
-	@media (min-width: 1024px) { .reader-bilingual { grid-template-rows: minmax(0, 1fr); } }
+	@media (min-width: 1024px) {
+		.reader-bilingual { grid-template-rows: minmax(0, 1fr); grid-template-columns: minmax(0, var(--reader-source-share)) minmax(0, 1fr); }
+		.reader-side-panel:not(.reader-conversation-panel) { width: min(65%, var(--reader-panel-width)); }
+	}
+	@media (min-width: 1280px) { .reader-conversation-panel { width: min(65%, var(--reader-panel-width)); } }
 	.reader-primary { display:flex; align-items:center; justify-content:center; gap:6px; padding:7px 9px; border-radius:8px; }
 	.reader-primary:hover,.reader-primary[aria-pressed='true'] { background:rgb(128 128 128 / .12); }
 	.reader-primary:disabled { opacity:.4; }

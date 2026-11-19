@@ -321,14 +321,15 @@ it.each(['minimal', 'standard'])('keeps run-owned Library retrieval enabled with
   const { ctx, agents, create } = await harness()
   const { agent } = await create(`library-${preset}`, preset, true)
   await agents.bindModel({ sessionId: agent.id, owner: 'run-a', selection: { provider: 'fixture', model: 'fixture-model' } })
-  await agents.setTools({ sessionId: agent.id, tools: [{
-    name: 'library_search', description: 'Search the personal Library', parameters: { type: 'object' },
-    executor: { ...credential(), toolId: 'builtin:library_search' },
-  }] })
-  expect(ctx.tools.get('library_search', agent)).toBeDefined()
-  expect(agents.capabilities.listTools(agent)).toContainEqual(expect.objectContaining({
-    name: 'library_search', enabled: true, required: true,
-  }))
+  const names = ['library_search', 'library_paper', 'library_update_paper', 'library_graph']
+  await agents.setTools({ sessionId: agent.id, tools: names.map(name => ({
+    name, description: `Library tool ${name}`, parameters: { type: 'object' },
+    executor: { ...credential(), toolId: `builtin:${name}` },
+  })) })
+  for (const name of names) {
+    expect(ctx.tools.get(name, agent)).toBeDefined()
+    expect(agents.capabilities.listTools(agent)).toContainEqual(expect.objectContaining({ name, enabled: true, required: true }))
+  }
   expect(ctx.tools.get('generate_image', agent)).toBeDefined()
   await agents.setTools({ sessionId: agent.id, tools: [] })
   expect(ctx.tools.get('library_search', agent)).toBeUndefined()

@@ -85,3 +85,22 @@ def test_columns_and_finished_paragraphs_do_not_merge(tmp_path):
         "Left column includes a long continuation with evidence.", "New paragraph remains separate.",
         "Right column includes a long continuation with evidence.", "New paragraph remains separate.",
     ]
+
+
+def test_bold_run_in_sentence_and_regular_prose_share_one_paragraph(tmp_path):
+    path = tmp_path / "run-in.pdf"
+    lead = "Deep learning to identify eigenfunctions."
+    with pymupdf.open() as pdf:
+        page = pdf.new_page(width=600, height=700)
+        page.insert_text((40, 100), lead, fontname="hebo", fontsize=11)
+        x = 40 + pymupdf.get_text_length(lead, fontname="hebo", fontsize=11) + 3
+        page.insert_text((x, 100), "The goal is compact", fontsize=11)
+        page.insert_text((40, 115), "representations that preserve the full dynamics.", fontsize=11)
+        page.insert_text((40, 160), "Results", fontname="hebo", fontsize=15)
+        page.insert_text((40, 185), "A separate section remains separate.", fontsize=11)
+        pdf.save(path)
+    parsed = parse_pdf(path, document_id="run-in", user_id="test")
+    assert [item["text"] for item in parsed["blocks"]] == [
+        lead + " The goal is compact representations that preserve the full dynamics.",
+        "Results", "A separate section remains separate.",
+    ]

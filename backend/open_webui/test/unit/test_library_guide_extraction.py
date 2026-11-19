@@ -1,0 +1,259 @@
+"""Page-image extraction keeps reading order, bilingual pairs and original PDF evidence."""
+
+import base64
+from copy import deepcopy
+
+import pymupdf
+
+from open_webui.utils.library import guide, layout
+
+
+def region(kind, text, bbox, **extra):
+    return {"kind": kind, "text": text, "translation": f"译文：{text}" if text else "", "bbox": bbox, **extra}
+
+
+def test_two_column_body_is_continuous_while_publication_and_affiliation_notes_are_metadata():
+    source = {"regions": [
+        region("heading", "Paper title", [70, 30, 930, 90]),
+        region("paragraph", "Left introduction", [70, 140, 480, 310]),
+        region("paragraph", "Right continuation", [520, 140, 930, 510]),
+        region("paragraph", "Left explanation", [70, 380, 480, 640]),
+        # A short paragraph at the bottom of the LEFT column must still precede the right.
+        region("paragraph", "Left conclusion", [70, 900, 480, 950]),
+        region("paragraph", "Right results", [520, 550, 930, 940]),
+        # This note spans the page and overlaps the body vertically: it is not a column cut.
+        region("footnote", "A. Author is with the Department of Robotics, Example University.", [70, 700, 930, 850]),
+        region("paragraph", "Manuscript received June 1, 2025; revised July 2, 2025.", [70, 650, 930, 690]),
+        region("footnote", "A scientific qualification about the experiment.", [520, 960, 930, 990]),
+        # Models sometimes append equations after all paragraphs.
+        region("formula", r"x = Ay \tag{1}", [90, 320, 470, 365], label="(1)"),
+    ]}
+    regions = guide.page_regions(source, [0, 0, 1, 1])
+    body = guide.text_regions(regions)
+    assert [item["text"] for item in body] == [
+        "Paper title", "Left introduction", r"x = Ay \tag{1}", "Left explanation", "Left conclusion",
+        "Right continuation", "Right results", "A scientific qualification about the experiment.",
+    ]
+    notes = [item for item in regions if item.get("role") == "metadata"]
+    assert {item["metadata_type"] for item in notes} == {"affiliations", "publication"}
+    assert all(item["translation"] == "" for item in notes)
+    assert next(item for item in body if item["text"] == "Left explanation")["bbox"] == [.07, .38, .48, .64]
+
+
+def test_crop_coordinates_and_missing_boxes_are_distinguished_without_losing_bilingual_association():
+    regions = guide.page_regions({"regions": [
+        region("paragraph", "A small source paragraph", [120, 250, 900, 280]),
+        {"kind": "paragraph", "text": "No position supplied", "translation": "未提供位置"},
+    ]}, [.5, .1, 1, .9])
+    assert regions[0]["bbox"] == [.56, .3, .95, .324]
+    assert regions[0]["bbox_source"] == "model"
+    assert regions[1]["bbox"] == [.5, .1, 1, .9] and regions[1]["bbox_source"] == "page"
+    assert [item["translation"] for item in regions] == ["译文：A small source paragraph", "未提供位置"]
+    assert "_position" not in regions[0]
+
+
+def test_overlap_merge_never_drops_the_second_translation_or_merges_different_figure_labels():
+    first = {"kind": "paragraph", "text": "First clause. Overlapping evidence sentence.",
+             "translation": "第一句。重叠的证据句。", "bbox": [0, 0, .4, .55]}
+    last = {"kind": "paragraph", "text": "Overlapping evidence sentence. Last clause.",
+            "translation": "重复证据采用另一种措辞。最后一句。", "bbox": [0, .5, .4, 1]}
+    pairs = layout.merge_crop_regions([first, last], ordered=False)
+    assert [(item["text"], item["translation"]) for item in pairs] == [
+        (first["text"], first["translation"]), (last["text"], last["translation"])]
+    last["translation"] = "重叠的证据句。最后一句。"
+    merged = layout.merge_crop_regions([deepcopy(first), last], ordered=False)
+    assert len(merged) == 1
+    assert merged[0]["text"] == "First clause. Overlapping evidence sentence. Last clause."
+    assert merged[0]["translation"] == "第一句。重叠的证据句。最后一句。"
+    assert len(layout.merge_crop_regions([
+        {"kind": "figure", "text": "", "label": "Fig. 1", "bbox": [.1, .1, .8, .6]},
+        {"kind": "figure", "text": "", "label": "Fig. 2", "bbox": [.11, .1, .81, .6]},
+    ])) == 2
+
+
+def test_materials_use_the_same_pages_caption_and_keep_formula_algorithm_and_region_links():
+    pages = {}
+    for index in (0, 1):
+        pages[index] = {"regions": guide.page_regions({"regions": [
+            region("heading", f"Heading {index}", [60, 10, 940, 60]),
+            region("figure", "", [60, 100, 480, 360], label="Fig. 1"),
+            region("caption", f"Fig. 1. Page {index + 1} apparatus.", [60, 370, 480, 410], label="Figure 1"),
+            region("table", "| Method | Value |\n|---|---|\n| A | 1.25 |", [520, 100, 940, 300], label="Table I"),
+            region("caption", f"Table I. Page {index + 1} results.", [520, 70, 940, 95], label="Table I"),
+            region("formula", r"\sum_{i=1}^{n} x_i = y \tag{2}", [60, 450, 480, 510], label="(2)"),
+            region("pseudocode", "```\n1: for t = 1 to T\n2:   update(x)\n```", [520, 450, 940, 650], label="Algorithm 1"),
+            region("caption", "Algorithm 1. Estimation.", [520, 420, 940, 445], label="Algorithm 1"),
+        ]}, [0, 0, 1, 1])}
+    items = guide.materials(pages)
+    figures = [item for item in items if item["kind"] == "figure"]
+    assert [item["caption"] for item in figures] == ["Fig. 1. Page 1 apparatus.", "Fig. 1. Page 2 apparatus."]
+    assert figures[0]["caption_bbox"] == [.06, .37, .48, .41]
+    assert figures[0]["caption_translation"] == "译文：Fig. 1. Page 1 apparatus."
+    assert figures[0]["bbox"] == [.06, .1, .48, .36]
+    formulas = [item for item in items if item["kind"] == "formula"]
+    assert formulas[0]["text"] == formulas[0]["translation"] == r"\sum_{i=1}^{n} x_i = y \tag{2}"
+    assert any(item["kind"] == "algorithm" for item in items)
+    recognized = guide.recognized({"id": "doc", "user_id": "owner"}, pages, "test-vision")
+    caption = next(block for block in recognized["blocks"] if block["text"] == figures[0]["caption"])
+    assert caption["meta"]["region_id"] == figures[0]["caption_region_id"]
+    assert caption["meta"]["material_region_ids"] == [figures[0]["region_id"]]
+    assert caption["bbox"] == figures[0]["caption_bbox"]
+    assert figures[0]["heading_id"].startswith("page-1-region-")
+    assert recognized["pages"][0]["regions"][0]["region_id"].startswith("page-1-region-")
+
+
+def test_evidence_ids_survive_translation_changes_and_metadata_stays_available_to_cataloguing():
+    regions = guide.page_regions({"regions": [
+        region("paragraph", "The method reduces error by 12%.", [60, 200, 480, 300]),
+        region("metadata", "*Corresponding author: A. Author.", [60, 800, 480, 850], metadata_type="correspondence"),
+    ]}, [0, 0, 1, 1])
+    pages = {2: {"regions": regions}}
+    first = guide.recognized({"id": "doc", "user_id": "owner"}, pages, "test-vision")
+    assert len(first["blocks"]) == 1
+    assert first["pages"][0]["metadata_regions"][0]["text"] == "*Corresponding author: A. Author."
+    text = guide.paper_text(pages)
+    assert f"region_id={first['blocks'][0]['meta']['region_id']}" in text
+    assert "role=metadata; metadata_type=correspondence" in text
+    assert "*Corresponding author: A. Author." in text and "page_index=2" in text
+    regions[0]["translation"] = "该方法将误差降低 12%。"
+    second = guide.recognized({"id": "another-doc", "user_id": "other-owner"}, pages, "test-vision")
+    assert second["blocks"][0]["meta"]["region_id"] == first["blocks"][0]["meta"]["region_id"]
+    assert first["blocks"][0]["id"] != second["blocks"][0]["id"]
+
+
+def test_unlabelled_material_does_not_take_a_nearby_caption_of_another_kind():
+    regions = guide.page_regions({"regions": [
+        region("figure", "", [60, 100, 480, 360]),
+        region("caption", "TABLE I. Results.", [60, 370, 480, 410], label="Table I"),
+        region("caption", "Fig. 1. Apparatus.", [60, 420, 480, 455], label="Fig. 1"),
+    ]}, [0, 0, 1, 1])
+    material = guide.materials({0: {"regions": regions}})[0]
+    assert material["caption"] == "Fig. 1. Apparatus."
+
+
+def test_author_roles_use_printed_matching_symbols_and_validated_source_evidence_with_language_keywords():
+    regions = guide.page_regions({"regions": [
+        region("metadata", "+These authors contributed equally. *Corresponding author: B. Author.",
+               [60, 800, 940, 900], metadata_type="contribution"),
+    ]}, [0, 0, 1, 1])
+    anchored = guide._anchor_regions(regions, 0)
+    evidence = {"page_index": 0, "region_id": anchored[0]["region_id"], "text": anchored[0]["text"]}
+    value = {"authors": [
+        {"id": "author-a", "name": "A. Author", "markers": ["+"], "co_first": True, "corresponding": False,
+         "affiliation": ["Example Institute"], "affiliation_ids": ["aff-1"], "evidence": [{**evidence, "role": "co_first"}]},
+        {"id": "author-b", "name": "B. Author", "markers": ["*"], "corresponding": True,
+         "email": "b@example.edu", "evidence": [{**evidence, "role": "corresponding"}]},
+        {"name": "Last Author", "markers": ["*"], "co_first": True, "corresponding": True},
+        {"name": "Invented Author", "co_first": True,
+         "evidence": [{**evidence, "text": "Invented Author contributed equally."}]},
+    ], "affiliations": [{"id": "aff-1", "name": "Example Institute", "markers": ["1"], "evidence": [evidence]}],
+        "keywords_en": ["shape estimation", "continuum robot"], "keywords_zh": ["形状估计", "连续体机器人"],
+        "graph": {"entities": [], "relations": []}}
+    record = guide.paper_record(value, pages={0: {"regions": regions}})
+    authors = record["bib"]["authors"]
+    assert authors[0]["co_first"] and authors[0]["markers"] == ["+"]
+    assert authors[1]["corresponding"] and authors[1]["email"] == "b@example.edu"
+    assert not authors[2]["co_first"] and not authors[2]["corresponding"]
+    assert not authors[3]["co_first"] and "evidence" not in authors[3]
+    assert record["bib"]["affiliations"][0]["id"] == authors[0]["affiliation_ids"][0]
+    assert record["bib"]["keywords_en"] == ["shape estimation", "continuum robot"]
+    assert record["bib"]["keywords_zh"] == ["形状估计", "连续体机器人"]
+    assert record["graph"] == {"entities": [], "relations": []}
+
+
+def test_funding_metadata_keeps_grants_and_recipient_with_exact_source_and_rejects_invented_evidence():
+    statement = "Supported by Example Foundation under grant 123456789012345678901234 to A. Author."
+    regions = guide.page_regions({"regions": [region("metadata", statement, [60, 800, 940, 900], metadata_type="funding")]}, [0, 0, 1, 1])
+    anchored = guide._anchor_regions(regions, 0)
+    evidence = {"page_index": 0, "region_id": anchored[0]["region_id"], "text": statement}
+    record = guide.paper_record({"funding": [
+        {"funder": "Example Foundation", "award_numbers": ["123456789012345678901234"], "recipient": "A. Author", "text": statement, "evidence": [evidence]},
+        {"funder": "Imaginary Foundation", "evidence": [{**evidence, "text": "Invented grant"}]},
+        {"funder": "No evidence"},
+    ]}, pages={0: {"regions": regions}})
+    assert len(record["bib"]["funding"]) == 1
+    item = record["bib"]["funding"][0]
+    assert item["award_numbers"] == ["123456789012345678901234"]
+    assert item["funder"] == "Example Foundation" and item["recipient"] == "A. Author"
+    assert item["evidence"] == [evidence]
+
+
+def test_original_material_crop_uses_unrotated_cropbox_coordinates(tmp_path):
+    path = tmp_path / "source.pdf"
+    pdf = pymupdf.open()
+    page = pdf.new_page(width=400, height=500)
+    page.draw_rect(pymupdf.Rect(100, 125, 200, 225), color=None, fill=(1, 0, 0))
+    page.set_cropbox(pymupdf.Rect(50, 75, 350, 475))
+    page.set_rotation(90)
+    pdf.save(path)
+    pdf.close()
+    # Normalized against the original unrotated CropBox (300 x 400), not the MediaBox.
+    crop = layout.crop_page(path, 0, [1 / 6, .125, .5, .375], max_pixels=200)
+    encoded = crop["image"].split(",", 1)[1]
+    image = pymupdf.Pixmap(base64.b64decode(encoded))
+    center = image.pixel(image.width // 2, image.height // 2)
+    assert center == (255, 0, 0)
+    assert image.width == image.height == 200
+
+
+def test_a_figure_only_page_is_valid_and_keeps_a_crop():
+    regions = guide.page_regions({"regions": [region("figure", "", [100, 100, 900, 900], label="Fig. 5")]}, [0, 0, 1, 1])
+    assert len(regions) == 1 and regions[0]["material"] and guide.text_regions(regions) == []
+
+
+def test_guide_sections_are_not_repeated_and_author_year_labels_are_not_numbers():
+    record = guide.paper_record({"guide": [
+        {"title": "实验与结果", "content": "在三个系统上检验。"},
+        {"title": "实验与结果", "content": "在三个系统上重复检验。"},
+        {"title": "另一节", "content": "在三个系统上检验。"},
+        {"title": "局限与启发", "content": "仅覆盖给定的系统。"},
+    ]})
+    assert [part["title"] for part in record["guide"]] == ["实验与结果", "局限与启发"]
+    refs = guide.references({0: {"regions": [{"kind": "reference", "label": "Smith (2020)", "text": "Smith (2020). A paper."}]}})
+    assert refs[0]["number"] is None
+
+
+def test_summary_rewrite_receives_year_verified_authors_and_affiliations():
+    import asyncio
+    import json
+    bib = {"summary": "本文提出一种方法。", "year": "2018", "venue": "Nature Communications",
+           "authors": [{"name": "Bethany Lusch", "family": "Lusch", "affiliation": ["University of Washington"]},
+                       {"name": "Steven L. Brunton", "family": "Brunton", "corresponding": True,
+                        "affiliation": ["University of Washington"]}],
+           "affiliations": [{"name": "University of Washington"}]}
+    rewritten = ("2018年，University of Washington 的 Lusch 与通讯作者 Brunton 在 Nature Communications 发表了这一研究。"
+                 "研究针对非线性动力学难以获得简洁表示的问题，利用深度学习寻找可由线性动力学演化的坐标，并通过多个动力系统检验所学表示的重构和预测能力。")
+    calls = []
+    async def complete(model, system, payload):
+        calls.append(json.loads(payload))
+        return {"text": json.dumps({"summary": rewritten}), "usage": {"total_cost": .001}}
+    record, cost = asyncio.run(guide.fixed_summary({"bib": bib}, model_id="synthetic", target_language="zh-CN", complete=complete))
+    assert calls[0]["year"] == "2018" and calls[0]["affiliations"] == bib["affiliations"]
+    assert calls[0]["authors"][1]["corresponding"] is True
+    assert record["bib"]["summary"] == rewritten and cost == .001
+    assert guide.summary_problems(rewritten, "zh-CN", bib) == []
+
+
+def test_ai_guide_translation_contract_preserves_terms_and_never_duplicates_source_prose():
+    prompt = guide.prompt("page", target_language="zh-CN", glossary={"Koopman operator": "库普曼算子"})
+    assert "bold lead-in" in prompt and "one semantic paragraph" in prompt
+    assert "target-language version" in prompt and "personal terms take priority" in prompt
+    assert "specific entries take priority" in prompt and "Koopman operator → 库普曼算子" in prompt
+
+
+def test_translation_requirements_are_applied_and_separate_nonempty_page_caches():
+    ordinary = guide.page_key("source", "model", "zh-CN", {}, 0)
+    assert ordinary == guide.page_key("source", "model", "zh-CN", {}, 0, "  ")
+    assert ordinary != guide.page_key("source", "model", "zh-CN", {}, 0, "Use concise prose")
+    system = guide.prompt("page", target_language="zh-CN", instructions="Use concise prose")
+    assert "Use concise prose" in system and "exact glossary terms" in system
+
+
+def test_paper_summary_version_refreshes_only_paper_cache(monkeypatch):
+    page = guide.page_key("source", "model", "zh-CN", {}, 0)
+    paper = guide.paper_key("source", "model", "zh-CN", ["recognized-page"])
+    legacy = guide.cache_key("guide-paper", guide.GUIDE_VERSION, "source", "model", "zh-CN", ["recognized-page"])
+    assert paper != legacy
+    monkeypatch.setattr(guide, "PAPER_VERSION", "future-summary-requirements")
+    assert page == guide.page_key("source", "model", "zh-CN", {}, 0)
+    assert paper != guide.paper_key("source", "model", "zh-CN", ["recognized-page"])

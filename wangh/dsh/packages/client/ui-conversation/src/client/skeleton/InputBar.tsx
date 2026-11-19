@@ -309,8 +309,9 @@ export const InputBar = memo(function InputBar({
   }
 
   // A press on the card's blank padding keeps the caret and selection: the
-  // browser would otherwise blur the editor. Controls, the editor's own
-  // scrollport, and slot overlays keep their native focus behavior.
+  // browser would otherwise blur the editor. It keeps the draft where the
+  // reader left it; typing reveals the caret natively. Controls, the editor's
+  // own scrollport, and slot overlays keep their native focus behavior.
   const onCardMouseDown = (e: MouseEvent<HTMLDivElement>): void => {
     if (!editable || editor === null || e.button !== 0 || e.defaultPrevented) return
     const target = e.target
@@ -322,7 +323,7 @@ export const InputBar = memo(function InputBar({
     e.preventDefault()
     // Native caret moves can precede Lexical's selectionchange listener, so a
     // focused editor is left alone rather than restoring an older selection.
-    if (document.activeElement !== editor.getRootElement()) focusDraftEditor(editor, revealSelection)
+    if (document.activeElement !== editor.getRootElement()) focusDraftEditor(editor, () => {})
   }
 
   // The no-session Workspace trigger: the resident editable div acts as the
@@ -533,6 +534,7 @@ export const InputBar = memo(function InputBar({
             <input
               ref={fileInputRef}
               type="file"
+              accept="*/*"
               multiple
               disabled={subagent !== null}
               hidden

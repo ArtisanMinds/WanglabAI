@@ -29,7 +29,7 @@ type Lexicon = ReadonlyMap<'/' | '@', readonly string[]>
 
 /** Model callbacks read at the same editor registration and update points. */
 interface DraftEditorRuntimeDeps {
-  readonly onUpdate: () => void
+  readonly onUpdate: (tags: ReadonlySet<string>) => void
   readonly quoteLabels: () => QuoteNodeLabels
   readonly openReference: (source: string | undefined, reference: Pick<ReferenceInsert, 'ref' | 'appearance'>) => boolean
   readonly lexicon: () => Lexicon
@@ -118,7 +118,7 @@ export class DraftEditorRuntime {
       registerReferenceActivation(this.editor, (source, reference) =>
         this.deps.openReference(source, reference)),
       registerHistory(this.editor, createEmptyHistoryState(), HISTORY_MERGE_DELAY_MS),
-      this.editor.registerUpdateListener(() => { this.deps.onUpdate() }),
+      this.editor.registerUpdateListener(({ tags }) => { this.deps.onUpdate(tags) }),
       registerCommandChipSeat(this.editor),
       registerCommandChipSelection(this.editor),
       registerTextRefDecoration(this.editor, () => this.deps.lexicon()),
@@ -200,10 +200,10 @@ export class DraftEditorRuntime {
   setDraft(text: string): void {
     const clean = text.replace(REFERENCE_PLACEHOLDER_RE, '')
     if (clean === this.projection.clipboardText && this.projection.occurrences.length === 0 && this.projection.quotes.length === 0) return
-    this.editor.update(() => {
+    this.applyEdit(() => {
       $getRoot().clear()
       $appendParagraphs(clean)
-    }, { discrete: true, tag: HISTORY_MERGE_TAG })
+    }, HISTORY_MERGE_TAG)
   }
 
   /**
@@ -427,7 +427,7 @@ export class DraftEditorRuntime {
    * @param labels - localized quote controls.
    */
   restoreDraft(draft: string, occurrences: readonly DraftReference[], quotes: readonly DraftQuote[] = [], labels: QuoteNodeLabels = { remove: '' }): void {
-    this.editor.update(() => {
+    this.applyEdit(() => {
       const root = $getRoot()
       root.clear()
       let paragraph = $createParagraphNode()
@@ -468,7 +468,7 @@ export class DraftEditorRuntime {
       }
       appendText(draft.slice(cursor))
       root.selectEnd()
-    }, { discrete: true, tag: HISTORY_MERGE_TAG })
+    }, HISTORY_MERGE_TAG)
   }
 
   /** Cut the editor's undo history after a committed clear or restoration. */

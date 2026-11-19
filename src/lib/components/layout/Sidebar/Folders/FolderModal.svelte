@@ -18,6 +18,8 @@
 	export let edit = false;
 	export let availableFolders: FolderNode[] | null = null;
 	export let rootId: string | null = null;
+	export let createLabel = 'Create Folder';
+	export let editLabel = 'Edit Folder';
 	let name = '';
 	let meta: Record<string, unknown> = {};
 	let data: Record<string, unknown> = {};
@@ -98,7 +100,7 @@
 <Modal size="sm" bind:show>
 	<form class="p-5 text-sm text-gray-700 dark:text-gray-200" on:submit|preventDefault={submitHandler}>
 		<div class="mb-4 flex items-center justify-between gap-3">
-			<h2 class="text-base font-medium">{$i18n.t(edit ? 'Edit Folder' : 'Create Folder')}</h2>
+			<h2 class="text-base font-medium">{$i18n.t(edit ? editLabel : createLabel)}</h2>
 			<IconButton label={$i18n.t('Close')} disabled={loading} on:click={() => (show = false)}><XMark className="size-4" /></IconButton>
 		</div>
 		{#if !edit}

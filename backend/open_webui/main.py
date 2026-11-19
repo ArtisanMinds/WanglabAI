@@ -406,7 +406,13 @@ async def lifespan(app: FastAPI):
     from open_webui.utils.library.dispatcher import start_library_dispatcher, stop_library_dispatcher
     await start_library_dispatcher(app)
 
-    yield
+    if app.state.enable_library:
+        from open_webui.utils.library.mcp import create_manager
+        app.state.library_mcp = create_manager()
+        async with app.state.library_mcp.run():
+            yield
+    else:
+        yield
 
     await stop_library_dispatcher(app)
 

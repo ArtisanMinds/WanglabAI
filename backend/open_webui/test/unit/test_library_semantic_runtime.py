@@ -50,3 +50,40 @@ def test_worker_health_does_not_load_and_auth_precedes_inference():
         assert client.post("/embed", json={"texts": [" "]}, headers=headers).status_code == 422
         assert client.post("/embed", json={"texts": ["x"] * 65}, headers=headers).status_code == 422
         assert calls == [["text"]]
+
+
+def test_query_encoder_stays_warm_while_idle_reranker_is_released(monkeypatch):
+    import sys
+    import time
+    from types import SimpleNamespace
+
+    from open_webui.utils.library import semantic_runtime
+
+    monkeypatch.setitem(sys.modules, "torch", SimpleNamespace(cuda=SimpleNamespace(is_initialized=lambda: False)))
+    runtime = RetrievalRuntime(Path("/unused"), idle_seconds=60, embed_idle_seconds=1200)
+    released = []
+    runtime.gpu_lock = SimpleNamespace(close=lambda: released.append("lock"))
+    now = time.monotonic()
+    runtime.models = {"embed": object(), "rerank": object()}
+    runtime.used = {"embed": now - 300, "rerank": now - 300}
+    runtime.last_used = now - 300
+    assert runtime.expire() and list(runtime.models) == ["embed"] and released == []
+    assert not runtime.expire()
+    runtime.used["embed"] = runtime.last_used = now - 1300
+    assert runtime.expire() and runtime.models == {} and released == ["lock"]
+
+    process = semantic_runtime.RetrievalProcess(Path("/unused"), idle_seconds=60, embed_idle_seconds=1200)
+    calls = []
+    process.process = SimpleNamespace()
+    process.models = {"embed": None, "rerank": None}
+    process.used = {"embed": now - 300, "rerank": now - 300}
+    process.last_used = now - 300
+
+    def call(kind, *args):
+        calls.append(kind)
+        process.models = {"embed": None}
+        return True
+
+    process._call = call
+    assert process.unload(only_if_idle=True) and calls == ["expire"]
+    assert not process.unload(only_if_idle=True) and calls == ["expire"]

@@ -67,7 +67,7 @@ function page({ saved = true, resident = true, mobile = false, pathname = saved 
 		folderId: originalFolder.id, projectId: 1, workspace: binding
 	};
 	const residentSurface = { hasError: () => false, resetWorkspace: vi.fn() };
-	const randomUUID = vi.fn(() => '11111111-2222-4333-8444-555555555555');
+	const uuidv4 = vi.fn(() => '11111111-2222-4333-8444-555555555555');
 	const fetch = vi.fn(async (_url: string, init: RequestInit) => ({
 		ok: true,
 		json: async () => ({ ...binding, ...JSON.parse(init.body as string), root: '/selected' })
@@ -79,7 +79,7 @@ function page({ saved = true, resident = true, mobile = false, pathname = saved 
 		pageStore.url = window.location;
 	});
 	const context: Record<string, any> = {
-		window, initialTarget, residentSurface, fetch, goto, crypto: { randomUUID },
+		window, initialTarget, residentSurface, fetch, goto, uuidv4,
 		AbortController, URLSearchParams, CustomEvent, DshDraftWorkspaceSelection, parseDshWorkspaceBinding,
 		resolveNewChatModelSelection, wanghFolderIdFromFolder, wanghProjectIdFromFolder,
 		WEBUI_API_BASE_URL: '/api/v1', localStorage: { token: 'test-token' },
@@ -119,7 +119,7 @@ function page({ saved = true, resident = true, mobile = false, pathname = saved 
 	return {
 		...senders, state: actions.state, folderDeleted: actions.folderDeleted, clearTarget: actions.clearTarget,
 		initialTarget, residentSurface, context,
-		goto, fetch, randomUUID, showSidebar,
+		goto, fetch, uuidv4, showSidebar,
 		settled: () => Promise.all(pending)
 	};
 }
@@ -135,7 +135,7 @@ describe('sidebar folder selection ownership', () => {
 		expect(p.state().navigationId).toBe('saved-chat');
 		expect(p.context.$chatId).toBe('saved-chat');
 		expect(p.goto).not.toHaveBeenCalled();
-		expect(p.randomUUID).not.toHaveBeenCalled();
+		expect(p.uuidv4).not.toHaveBeenCalled();
 		expect(p.fetch).not.toHaveBeenCalled();
 		expect(p.context.chatId.set).not.toHaveBeenCalled();
 		expect(p.residentSurface.resetWorkspace).not.toHaveBeenCalled();
@@ -154,7 +154,7 @@ describe('sidebar folder selection ownership', () => {
 			'/api/v1/wanglab/dsh/chats/draft-existing/_wangh/workspace?model=chosen-model',
 			expect.objectContaining({ method: 'PUT', body: JSON.stringify({ projectId: 2, folderId: chosenFolder.id }) })
 		);
-		expect(p.randomUUID).not.toHaveBeenCalled();
+		expect(p.uuidv4).not.toHaveBeenCalled();
 		expect(p.context.chatId.set).not.toHaveBeenCalled();
 		expect(p.goto).not.toHaveBeenCalled();
 	});
@@ -163,7 +163,7 @@ describe('sidebar folder selection ownership', () => {
 		const p = page({ saved });
 		await p.newChat();
 		await p.settled();
-		expect(p.randomUUID).toHaveBeenCalledOnce();
+		expect(p.uuidv4).toHaveBeenCalledOnce();
 		expect(p.state().target).toMatchObject({
 			id: 'draft-11111111222243338444555555555555', folderId: chosenFolder.id, projectId: 2,
 			modelId: 'chosen-model', workspace: null
@@ -179,7 +179,7 @@ describe('sidebar folder selection ownership', () => {
 		await p.selectFolder();
 		expect(p.goto).toHaveBeenCalledWith('/');
 		expect(p.context.$selectedFolder).toEqual(chosenFolder);
-		expect(p.randomUUID).not.toHaveBeenCalled();
+		expect(p.uuidv4).not.toHaveBeenCalled();
 	});
 
 	it('closes the mobile sidebar after selection without toggling it open', async () => {
@@ -199,7 +199,7 @@ describe('sidebar folder selection ownership', () => {
 		expect(p.context.$selectedFolder).toEqual(chosenFolder);
 		expect(p.state().target).toBe(p.initialTarget);
 		expect(p.goto).not.toHaveBeenCalled();
-		expect(p.randomUUID).not.toHaveBeenCalled();
+		expect(p.uuidv4).not.toHaveBeenCalled();
 		expect(p.fetch).not.toHaveBeenCalled();
 		expect(p.showSidebar.set).toHaveBeenCalledWith(false);
 	});
@@ -210,7 +210,7 @@ describe('sidebar folder selection ownership', () => {
 		await p.settled();
 		expect(p.state().target).toMatchObject({ id: 'draft-existing', folderId: chosenFolder.id, projectId: 2 });
 		expect(p.fetch).toHaveBeenCalledOnce();
-		expect(p.randomUUID).not.toHaveBeenCalled();
+		expect(p.uuidv4).not.toHaveBeenCalled();
 		expect(p.goto).not.toHaveBeenCalled();
 	});
 
@@ -232,7 +232,7 @@ describe('sidebar folder selection ownership', () => {
 		expect(p.state().target).toBe(p.initialTarget);
 		expect(p.context.$chatId).toBe('saved-chat');
 		expect(p.residentSurface.resetWorkspace).not.toHaveBeenCalled();
-		expect(p.randomUUID).not.toHaveBeenCalled();
+		expect(p.uuidv4).not.toHaveBeenCalled();
 		expect(p.goto).not.toHaveBeenCalled();
 	});
 
@@ -249,7 +249,7 @@ describe('sidebar folder selection ownership', () => {
 		expect(p.state().target).toBe(p.initialTarget);
 		expect(p.context.$chatId).toBe('saved-chat');
 		expect(p.residentSurface.resetWorkspace).not.toHaveBeenCalled();
-		expect(p.randomUUID).not.toHaveBeenCalled();
+		expect(p.uuidv4).not.toHaveBeenCalled();
 		expect(p.goto).not.toHaveBeenCalled();
 	});
 
@@ -262,7 +262,7 @@ describe('sidebar folder selection ownership', () => {
 		expect(p.context.$selectedFolder).toBeNull();
 		expect(p.context.$chatId).toBe('');
 		expect(p.residentSurface.resetWorkspace).toHaveBeenCalledOnce();
-		expect(p.randomUUID).toHaveBeenCalledOnce();
+		expect(p.uuidv4).toHaveBeenCalledOnce();
 		expect(p.state().target).toMatchObject({ folderId: null, projectId: null, workspace: null });
 		expect(p.state().target.id).not.toBe(p.initialTarget.id);
 		expect(p.goto).toHaveBeenCalledOnce();
@@ -276,7 +276,7 @@ describe('sidebar folder selection ownership', () => {
 		await p.deleteHandler();
 		expect(p.context.$selectedFolder).toBeNull();
 		expect(p.residentSurface.resetWorkspace).toHaveBeenCalledOnce();
-		expect(p.randomUUID).toHaveBeenCalledOnce();
+		expect(p.uuidv4).toHaveBeenCalledOnce();
 		expect(p.state().target).toMatchObject({ folderId: null, projectId: null, workspace: null });
 		expect(p.state().target.id).not.toBe('draft-existing');
 		expect(p.goto).not.toHaveBeenCalled();
@@ -289,7 +289,7 @@ describe('sidebar folder selection ownership', () => {
 		await p.deleteHandler();
 		expect(p.context.$selectedFolder).toBeNull();
 		expect(p.residentSurface.resetWorkspace).toHaveBeenCalledOnce();
-		expect(p.randomUUID).toHaveBeenCalledOnce();
+		expect(p.uuidv4).toHaveBeenCalledOnce();
 		expect(p.state().target).toMatchObject({ folderId: null, projectId: null, workspace: null });
 	});
 });

@@ -912,7 +912,7 @@
 										{screenCaptureHandler}
 										{inputFilesHandler}
 										uploadFilesHandler={() => {
-											filesInputElement.accept = isImageModel ? 'image/*' : '';
+											filesInputElement.accept = isImageModel ? 'image/*' : '*/*';
 											filesInputElement.click();
 										}}
 										onClose={async () => {

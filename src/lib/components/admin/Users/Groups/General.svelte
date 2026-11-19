@@ -6,7 +6,7 @@
 
 	export let name = '';
 	export let description = '';
-	export let data = {};
+	export let data: Record<string, any> = {};
 
 	export let edit = false;
 	export let onDelete: Function = () => {};

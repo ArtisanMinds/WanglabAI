@@ -108,8 +108,12 @@ def ensure_sufficient_credit(
 
     New API remains the pricing authority. Admission uses the recorded balance
     without estimating the model price; missing or unreadable balances fail closed.
+    A conversation about a research group's shared paper is admitted on the
+    balance of the group's main manager, who pays for it.
     """
+    from open_webui.utils.library.funding import chat_payer
 
+    user_id = chat_payer(_coerce_dict(metadata).get("chat_id"), user_id) or user_id
     credit = Credits.get_credit_by_user_id(user_id=user_id)
     try:
         balance = Decimal(str(credit.credit)) if credit is not None else Decimal(0)

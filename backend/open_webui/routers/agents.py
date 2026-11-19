@@ -996,6 +996,8 @@ def _settle_relay_credit(
     total_price = _relay_total_price(cost)
     if total_price is None:
         return False
+    # A conversation about a group's shared paper is paid by the group's main manager.
+    payer_id = str((getattr(run, "config", None) or {}).get("credit_payer_id") or user.id)
     model = Models.get_model_by_id(model_id)
     model_detail = (
         model.model_dump(exclude_unset=True, exclude_none=True)
@@ -1007,13 +1009,14 @@ def _settle_relay_credit(
         model_detail = {"id": model_id, "name": WEB_TOOL_NAMES[tool]}
     _credit, created = Credits.add_credit_by_user_id_once(
         AddCreditForm(
-            user_id=user.id,
+            user_id=payer_id,
             amount=-total_price,
             idempotency_key=settlement_key,
             occurred_at=occurred_at,
             detail=SetCreditFormDetail(
                 api_path=api_path,
-                api_params={"model": model_detail, "agent_run_id": run.id},
+                api_params={"model": model_detail, "agent_run_id": run.id,
+                            **({"used_by": str(user.id)} if payer_id != str(user.id) else {})},
                 usage={
                     **usage,
                     **cost,
@@ -1028,7 +1031,7 @@ def _settle_relay_credit(
     )
     if not created:
         original = Credits.get_settled_new_api_cost(
-            user.id, str(cost["new_api_request_id"]), settlement_key,
+            payer_id, str(cost["new_api_request_id"]), settlement_key,
         )
         if original:
             cost.clear()
@@ -1676,6 +1679,11 @@ async def harness_web_tool_relay(
     field = 'query' if tool == 'search' else 'url'
     if not isinstance(form_data.get(field), str) or not form_data[field].strip() or 'model' in form_data:
         raise HTTPException(status_code=422, detail=f'Web tool requires {field} and does not accept model')
+    if tool == 'search':
+        requested_count = form_data.get('count', settings.web_tools.search.result_count)
+        if isinstance(requested_count, bool) or not isinstance(requested_count, int) or not 1 <= requested_count <= 20:
+            raise HTTPException(status_code=422, detail='Search count must be an integer between 1 and 20')
+        form_data = {**form_data, 'count': min(requested_count, settings.web_tools.search.result_count)}
     ensure_sufficient_credit(str(user.id), request=request, metadata={
         'chat_id': getattr(run, 'chat_id', None), 'message_id': getattr(run, 'message_id', None),
     })
@@ -1693,6 +1701,9 @@ async def harness_web_tool_relay(
             headers={'Authorization': f"Bearer {connection['key']}",
                      'Content-Type': 'application/json', 'Accept-Encoding': 'identity'},
             ssl=AIOHTTP_CLIENT_SESSION_SSL, allow_redirects=False,
+            **({'timeout': aiohttp.ClientTimeout(total=settings.web_tools.search.timeout_seconds,
+                                                connect=min(10, settings.web_tools.search.timeout_seconds))}
+               if tool == 'search' else {}),
         )
         request_id = _header_value(upstream.headers, NEW_API_REQUEST_ID_HEADER)
         async def remember():

@@ -2249,6 +2249,7 @@ class ChatTable:
             return
         rows = db.query(
             Chat.id, Chat.user_id, Chat.project_id, AgentSession.context_state,
+            AgentSession.harness_session_id,
         ).outerjoin(AgentSession, and_(AgentSession.chat_id == Chat.id, AgentSession.user_id == Chat.user_id)).filter(
             or_(Chat.id.in_(chat_ids), Chat.user_id.in_([f"shared-{id}" for id in chat_ids]))
         ).order_by(Chat.id).with_for_update(of=Chat).all()
@@ -2261,6 +2262,14 @@ class ChatTable:
         # Only its copied artifacts may be deleted when that link is revoked.
         file_ids = [row.file_id for row in retained
                     if not row.user_id.startswith("shared-") or row.file_owner == row.user_id]
+        # Native upload receipts can exist before a prompt creates a ChatFile.
+        # Capture their ownership before chat deletion cascades to the sessions.
+        for row in rows:
+            if row.harness_session_id and not row.user_id.startswith("shared-"):
+                file_ids.extend(record.id for record in db.query(FileRecord.id).filter(
+                    FileRecord.user_id == row.user_id,
+                    FileRecord.meta["data"]["native_session_id"].as_string() == row.harness_session_id,
+                ))
         for offset in range(0, len(ids), 500):
             batch = ids[offset:offset + 500]
             db.query(ChatFile).filter(ChatFile.chat_id.in_(batch)).delete(synchronize_session=False)

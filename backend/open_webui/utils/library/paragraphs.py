@@ -51,7 +51,17 @@ def _continues(previous, line, first):
     height = median([a[3] - a[1], b[3] - b[1]])
     if any(abs(v - expected) > 0.05 for v, expected in zip(line.get("dir", (1, 0)), (1, 0))):
         return False
-    if abs(_font_size(previous) - _font_size(line)) > size * 0.12 or _style(previous) != _style(line):
+    if abs(_font_size(previous) - _font_size(line)) > size * 0.12:
+        return False
+    # PDFMathTranslate groups words on a shared baseline before applying paragraph gaps.
+    # MuPDF can instead emit the bold lead-in and regular body as different lines/blocks.
+    same_baseline = abs((a[1] + a[3] - b[1] - b[3]) / 2) <= height * 0.35
+    if same_baseline and -size * 0.2 <= b[0] - a[2] <= size * 1.5:
+        return previous.get("layout_kind") not in {"caption", "formula", "footnote"} and line.get("layout_kind") not in {"caption", "formula", "footnote"}
+    if previous.get("layout_region") != line.get("layout_region"):
+        return False
+    # A font change inside one body block is emphasis, not a new paragraph.
+    if _style(previous) != _style(line) and previous.get("source_block") != line.get("source_block"):
         return False
     if b[1] < a[3] - height * 0.25 or b[1] - a[3] > height * 0.8:
         return False
@@ -64,7 +74,7 @@ def _continues(previous, line, first):
     if re.match(r"^(?:[•●▪◦]|\d+[.)、]\s|[-*]\s)", _text(line)):
         return False
     # Short headings and finished paragraphs must not absorb the next block.
-    if previous.get("source_block") != line.get("source_block"):
+    if previous.get("source_block") != line.get("source_block") and line.get("layout_region") is None:
         if re.search(r"[。！？.!?:：][\"'”’）)]?$", _text(previous)):
             return False
         if a[2] - a[0] < (b[2] - b[0]) * 0.55:
@@ -72,9 +82,9 @@ def _continues(previous, line, first):
     return True
 
 
-def reconstruct_paragraphs(raw_blocks, tables, width, height, max_chars):
+def reconstruct_paragraphs(raw_blocks, tables, width, height, max_chars, layout_regions=None):
     import pymupdf
-    from open_webui.utils.library.layout import reading_order
+    from open_webui.utils.library.layout import reading_order, overlap_fraction
 
     lines = []
     for source_block, raw in enumerate(raw_blocks):
@@ -86,16 +96,38 @@ def reconstruct_paragraphs(raw_blocks, tables, width, height, max_chars):
             rect = pymupdf.Rect(line["bbox"])
             if any((rect & pymupdf.Rect(table["bbox"])).get_area() >= rect.get_area() * 0.7 for table in tables):
                 continue
-            lines.append({**line, "source_block": source_block,
-                          "order_bbox": [rect.x0 / width, rect.y0 / height, rect.x1 / width, rect.y1 / height]})
-    ordered = reading_order(lines, key="order_bbox")
+            box = [rect.x0 / width, rect.y0 / height, rect.x1 / width, rect.y1 / height]
+            candidates = [(i, region) for i, region in enumerate(layout_regions or [])
+                          if region["kind"] != "figure" and overlap_fraction(box, region["bbox"]) >= 0.55]
+            # Prefer the smallest confident region when visual classes overlap.
+            match = min(candidates, key=lambda pair: (pair[1]["bbox"][2] - pair[1]["bbox"][0]) *
+                        (pair[1]["bbox"][3] - pair[1]["bbox"][1]), default=(None, {}))
+            lines.append({**line, "source_block": source_block, "order_bbox": box,
+                          "layout_region": match[0], "layout_kind": match[1].get("kind")})
+    if layout_regions:
+        groups = {}
+        for index, line in enumerate(lines):
+            identity = ("region", line["layout_region"]) if line["layout_region"] is not None else ("line", index)
+            if identity not in groups:
+                groups[identity] = {"bbox": (layout_regions[line["layout_region"]]["bbox"]
+                    if line["layout_region"] is not None else line["order_bbox"]), "lines": []}
+            groups[identity]["lines"].append(line)
+        ordered = [line for group in reading_order(list(groups.values()))
+                   for line in reading_order(group["lines"], key="order_bbox")]
+    else:
+        ordered = reading_order(lines, key="order_bbox")
     paragraphs, batch, length = [], [], 0
 
     def flush():
         rect = pymupdf.Rect(batch[0]["bbox"])
         for member in batch[1:]:
             rect |= pymupdf.Rect(member["bbox"])
-        paragraphs.append({"type": 0, "lines": list(batch), "bbox": list(rect)})
+        layout_kind = batch[0].get("layout_kind")
+        if layout_kind == "heading" and any(member.get("layout_kind") != "heading" for member in batch[1:]):
+            layout_kind = "paragraph"
+        paragraphs.append({"type": 0, "lines": list(batch), "bbox": list(rect),
+                           "layout_kind": layout_kind,
+                           "layout_region": batch[0].get("layout_region")})
 
     for line in ordered:
         count = len(_text(line))

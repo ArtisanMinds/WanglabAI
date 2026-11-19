@@ -89,7 +89,7 @@ export interface Config {
   maxTokens: Volatile<number>
   /** Maximum `web_search` server-tool uses per request. Defaults to 5. */
   maxUses: Volatile<number>
-  /** Direct Search result count, bounded by the tool's source cap. Defaults to 10. */
+  /** Retained configuration field; hosted Search delegates the default count to the gateway. */
   toolsCount: Volatile<number>
   /** Maximum direct Search/Fetch JSON response bytes. Defaults to 5000000. */
   toolsMaxResponseBytes: Volatile<number>

@@ -41,6 +41,8 @@ class LibraryPaper(Base):
     created_at = Column(BigInteger, nullable=False)
     updated_at = Column(BigInteger, nullable=False)
     deleted_at = Column(BigInteger, nullable=True)
+    # Lowercase title/translation/authors/venue/keywords/DOI/tags; JSON escapes CJK.
+    search_text = Column(Text, nullable=True)
     __table_args__ = (
         Index("ix_library_paper_owner_updated", "user_id", "deleted_at", "updated_at"),
         Index("ix_library_paper_document", "document_id"),
@@ -148,6 +150,84 @@ class LibrarySetting(Base):
     user_id = Column(String, primary_key=True)
     data = Column(JSON, nullable=False, default=dict)
     updated_at = Column(BigInteger, nullable=False)
+
+
+class LibraryGroupMember(Base):
+    """Research-group role and profile; OpenWebUI GroupMember remains membership truth."""
+    __tablename__ = "library_group_member"
+
+    id = Column(String, primary_key=True)
+    group_id = Column(String, nullable=False)
+    user_id = Column(String, nullable=False)
+    role = Column(String, nullable=False, default="member")
+    profile = Column(JSON, nullable=False, default=dict)
+    created_at = Column(BigInteger, nullable=False)
+    updated_at = Column(BigInteger, nullable=False)
+    __table_args__ = (UniqueConstraint("group_id", "user_id", name="uq_library_group_member"),
+                      Index("ix_library_group_member_user", "user_id"))
+
+
+class LibraryGroupShare(Base):
+    """A member's explicit publication of one immutable document revision to a group."""
+    __tablename__ = "library_group_share"
+
+    id = Column(String, primary_key=True)
+    group_id = Column(String, nullable=False)
+    user_id = Column(String, nullable=False)
+    paper_id = Column(String, nullable=False)
+    document_id = Column(String, nullable=False)
+    sha256 = Column(String, nullable=False)
+    title = Column(Text, nullable=False)
+    note = Column(Text, nullable=False, default="")
+    data = Column(JSON, nullable=False, default=dict)
+    created_at = Column(BigInteger, nullable=False)
+    updated_at = Column(BigInteger, nullable=False)
+    revoked_at = Column(BigInteger, nullable=True)
+    __table_args__ = (Index("ix_library_group_share_group", "group_id", "revoked_at", "created_at"),
+                      Index("ix_library_group_share_paper", "user_id", "paper_id"))
+
+
+class LibraryGroupComment(Base):
+    __tablename__ = "library_group_comment"
+
+    id = Column(String, primary_key=True)
+    share_id = Column(String, nullable=False)
+    group_id = Column(String, nullable=False)
+    user_id = Column(String, nullable=False)
+    parent_id = Column(String, nullable=True)
+    page_index = Column(Integer, nullable=True)
+    anchor = Column(JSON, nullable=True)
+    content = Column(Text, nullable=False)
+    created_at = Column(BigInteger, nullable=False)
+    updated_at = Column(BigInteger, nullable=False)
+    deleted_at = Column(BigInteger, nullable=True)
+    __table_args__ = (Index("ix_library_group_comment_share", "share_id", "created_at"),)
+
+
+class LibraryGroupSetting(Base):
+    """Group glossary and translation guidance maintained by its managers."""
+    __tablename__ = "library_group_setting"
+
+    group_id = Column(String, primary_key=True)
+    data = Column(JSON, nullable=False, default=dict)
+    updated_at = Column(BigInteger, nullable=False)
+    updated_by = Column(String, nullable=True)
+
+
+class LibraryGroupNotification(Base):
+    """@mentions, replies and manager announcements addressed to one member."""
+    __tablename__ = "library_group_notification"
+
+    id = Column(String, primary_key=True)
+    user_id = Column(String, nullable=False)
+    group_id = Column(String, nullable=False)
+    kind = Column(String, nullable=False)
+    actor_id = Column(String, nullable=False)
+    share_id = Column(String, nullable=True)
+    comment_id = Column(String, nullable=True)
+    created_at = Column(BigInteger, nullable=False)
+    read_at = Column(BigInteger, nullable=True)
+    __table_args__ = (Index("ix_library_group_notification_user", "user_id", "read_at", "created_at"),)
 
 
 class LibraryEmbedding(Base):

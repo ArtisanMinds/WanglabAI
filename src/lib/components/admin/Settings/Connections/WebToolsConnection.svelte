@@ -15,7 +15,7 @@
 
 	type WebTools = {
 		connection_ref: string;
-		search: { enabled: boolean };
+		search: { enabled: boolean; result_count: number; timeout_seconds: number };
 		fetch: { enabled: boolean };
 	};
 	const i18n = getContext('i18n');
@@ -36,7 +36,7 @@
 	let connections: { ref: string; label: string }[] = [];
 	let initialBilling: Record<string, unknown> | null = null;
 	let savedTools: WebTools = {
-		connection_ref: '', search: { enabled: false }, fetch: { enabled: true }
+		connection_ref: '', search: { enabled: false, result_count: 8, timeout_seconds: 45 }, fetch: { enabled: true }
 	};
 	let draft = structuredClone(savedTools);
 	let editing = false;
@@ -50,6 +50,7 @@
 		connections = settings.WEB_TOOL_CONNECTIONS ?? [];
 		initialBilling = structuredClone(settings.MODEL_BILLING);
 		savedTools = structuredClone(settings.MODEL_BILLING.web_tools ?? savedTools);
+		savedTools.search = { result_count: 8, timeout_seconds: 45, ...savedTools.search };
 		draft = structuredClone(savedTools);
 	};
 
@@ -159,6 +160,18 @@
 						<Switch id={`web-tool-${tool}-enabled`} ariaLabelledbyId={`web-tool-${tool}`}
 							bind:state={draft[tool].enabled} />
 					</div>
+					{#if tool === 'search'}
+						<div class="grid grid-cols-2 gap-3">
+							<label class="flex min-w-0 flex-col gap-1.5 text-xs text-gray-500 dark:text-gray-400">
+								<Tooltip content={$i18n.t('Maximum results for each query. The model may request fewer.')}><span>{$i18n.t('Results per search')}</span></Tooltip>
+								<input class={inputClass} type="number" min="1" max="20" step="1" required bind:value={draft.search.result_count} />
+							</label>
+							<label class="flex min-w-0 flex-col gap-1.5 text-xs text-gray-500 dark:text-gray-400">
+								<Tooltip content={$i18n.t('Maximum waiting time for each search request.')}><span>{$i18n.t('Search timeout (seconds)')}</span></Tooltip>
+								<input class={inputClass} type="number" min="5" max="180" step="1" required bind:value={draft.search.timeout_seconds} />
+							</label>
+						</div>
+					{/if}
 				{/each}
 				{#if error}<div class="text-xs text-red-500" role="alert">{error}</div>{/if}
 				<div class="flex justify-end gap-2 pt-1">

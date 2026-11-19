@@ -19,7 +19,9 @@ from pathlib import Path
 import secrets
 import time
 
-MEMORY_BYTES = 20 * 1024**3
+MEMORY_BYTES = 18 * 1024**3  # with structure (6 GiB): 24 GiB (25.8 GB) on GPU 0, within the 28 GB ceiling
+# The query encoder stays warm between questions (cold start ~4.8 s); the reranker keeps the short budget.
+EMBED_IDLE_SECONDS = int(os.environ.get("LIBRARY_SEMANTIC_EMBED_IDLE_SECONDS", "1200"))
 DIMENSION = 1024
 WINDOW_TOKENS = 1024
 MODELS = {
@@ -96,11 +98,19 @@ def aggregate_rerank(scores, indices, count):
     return reduced
 
 
+def expired_models(runtime):
+    now = time.monotonic()
+    return [kind for kind in runtime.models
+            if now - runtime.used.get(kind, 0) >= runtime.keep.get(kind, runtime.idle_seconds)]
+
+
 class RetrievalRuntime:
-    def __init__(self, models_root: Path, *, idle_seconds: int = 60):
+    def __init__(self, models_root: Path, *, idle_seconds: int = 60, embed_idle_seconds: int = EMBED_IDLE_SECONDS):
         self.models_root = models_root
         self.idle_seconds = max(1, idle_seconds)
+        self.keep = {"embed": max(self.idle_seconds, embed_idle_seconds), "rerank": self.idle_seconds}
         self.models = {}
+        self.used = {}
         self.last_used = 0.0
         self.gpu_lock = None
 
@@ -108,7 +118,7 @@ class RetrievalRuntime:
         import torch
         from sentence_transformers import CrossEncoder, SentenceTransformer
 
-        self.last_used = time.monotonic()
+        self.last_used = self.used[kind] = time.monotonic()
         if kind in self.models:
             return self.models[kind]
         path = model_path(self.models_root, kind)
@@ -167,7 +177,7 @@ class RetrievalRuntime:
             return {"model_id": MODELS["embed"]["model_id"], "revision": MODELS["embed"]["revision"],
                     "dimension": DIMENSION, "vectors": merged.tolist()}
         finally:
-            self.last_used = time.monotonic()
+            self.last_used = self.used["embed"] = time.monotonic()
 
     def rerank(self, query, texts):
         import numpy as np
@@ -189,27 +199,32 @@ class RetrievalRuntime:
             return {"model_id": MODELS["rerank"]["model_id"], "revision": MODELS["rerank"]["revision"],
                     "scores": aggregate_rerank(scores, indices, len(texts))}
         finally:
-            self.last_used = time.monotonic()
+            self.last_used = self.used["rerank"] = time.monotonic()
 
     def unload(self, *, only_if_idle=False):
-        if only_if_idle and time.monotonic() - self.last_used < self.idle_seconds:
+        released = expired_models(self) if only_if_idle else list(self.models)
+        if only_if_idle and not released and (self.models or time.monotonic() - self.last_used < self.idle_seconds):
             return False
         if not self.models and self.gpu_lock is None:
             return False
         import torch
-        self.models.clear()
+        for kind in released:
+            self.models.pop(kind, None)
         gc.collect()
         if torch.cuda.is_initialized():
             torch.cuda.synchronize(0)
             torch.cuda.empty_cache()
-        if self.gpu_lock is not None:
+        if not self.models and self.gpu_lock is not None:
             self.gpu_lock.close()
             self.gpu_lock = None
         return True
 
+    def expire(self):
+        return self.unload(only_if_idle=True)
 
-def _runtime_process(connection, models_root):
-    runtime = RetrievalRuntime(Path(models_root))
+
+def _runtime_process(connection, models_root, idle_seconds=60, embed_idle_seconds=EMBED_IDLE_SECONDS):
+    runtime = RetrievalRuntime(Path(models_root), idle_seconds=idle_seconds, embed_idle_seconds=embed_idle_seconds)
     try:
         while True:
             kind, arguments = connection.recv()
@@ -231,22 +246,27 @@ def _runtime_process(connection, models_root):
 class RetrievalProcess:
     """Keep HTTP lightweight; end the CUDA process after the idle interval."""
 
-    def __init__(self, models_root: Path, *, idle_seconds: int = 60):
+    def __init__(self, models_root: Path, *, idle_seconds: int = 60, embed_idle_seconds: int = EMBED_IDLE_SECONDS):
         self.models_root = models_root
         self.idle_seconds = max(1, idle_seconds)
+        self.keep = {"embed": max(self.idle_seconds, embed_idle_seconds), "rerank": self.idle_seconds}
         self.models = {}
+        self.used = {}
         self.last_used = 0.0
         self.process = None
         self.connection = None
 
     def _call(self, kind, *args):
-        self.last_used = time.monotonic()
+        inference = kind in self.keep
+        if inference:
+            self.last_used = time.monotonic()
         if self.process is None or not self.process.is_alive():
             self.unload()
             context = multiprocessing.get_context("spawn")
             parent, child = context.Pipe()
             self.process = context.Process(target=_runtime_process,
-                args=(child, str(self.models_root)), daemon=True, name="library-gpu-retrieval")
+                args=(child, str(self.models_root), self.idle_seconds, self.keep["embed"]),
+                daemon=True, name="library-gpu-retrieval")
             self.process.start()
             child.close()
             self.connection = parent
@@ -266,7 +286,8 @@ class RetrievalProcess:
             self.unload()
             raise
         finally:
-            self.last_used = time.monotonic()
+            if inference:
+                self.last_used = self.used[kind] = time.monotonic()
 
     def embed(self, texts):
         return self._call("embed", texts)
@@ -279,6 +300,14 @@ class RetrievalProcess:
             return False
         if self.process is None:
             return False
+        if only_if_idle:
+            expired = expired_models(self)
+            if len(expired) < len(self.models):
+                # A warm query encoder keeps the process; only the idle reranker is released.
+                try:
+                    return bool(expired) and self._call("expire")
+                except ValueError:
+                    return True
         if self.connection is not None:
             self.connection.close()
             self.connection = None
@@ -377,11 +406,13 @@ if __name__ == "__main__":
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", default=5176, type=int)
     parser.add_argument("--idle-seconds", default=60, type=int)
+    parser.add_argument("--embed-idle-seconds", default=EMBED_IDLE_SECONDS, type=int)
     args = parser.parse_args()
     if args.command == "download":
         download_models(args.models_root)
     else:
         import uvicorn
-        runtime = RetrievalProcess(args.models_root, idle_seconds=args.idle_seconds)
+        runtime = RetrievalProcess(args.models_root, idle_seconds=args.idle_seconds,
+                                   embed_idle_seconds=args.embed_idle_seconds)
         uvicorn.run(create_app(runtime, os.environ.get("LIBRARY_SEMANTIC_TOKEN", "")),
                     host=args.host, port=args.port, access_log=False)

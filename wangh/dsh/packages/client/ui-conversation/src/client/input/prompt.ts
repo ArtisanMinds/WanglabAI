@@ -1,6 +1,7 @@
 /** Serialize semantic draft spans without turning quoted references into gestures. */
 import { formatQuoteText } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { DraftSnapshot } from '../contract/draft-editor.ts'
+import { LIBRARY_PASSAGE_SOURCE } from './host-draft.ts'
 
 type DraftToken = { readonly kind: 'text'; text: string } | { readonly kind: 'quote'; readonly text: string }
 interface DraftSpan {
@@ -83,6 +84,7 @@ export function serializeDraftPrompt(
   if (draft.references.length === 0) return build([])
   return Promise.all(draft.references.map(async reference => ({
     offset: reference.offset, length: reference.length,
-    token: { kind: 'text' as const, text: await serializeReference(reference.source, reference.ref) },
+    token: { kind: 'text' as const, text: reference.source === LIBRARY_PASSAGE_SOURCE
+      ? `\n\n${reference.ref}` : await serializeReference(reference.source, reference.ref) },
   }))).then(build)
 }

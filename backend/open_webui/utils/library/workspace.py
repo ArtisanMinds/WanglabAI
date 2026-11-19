@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import logging
 import time
 import uuid
 from pathlib import PurePosixPath
@@ -14,6 +15,8 @@ from sqlalchemy.exc import IntegrityError
 from open_webui.internal.db import get_db
 from open_webui.models.folders import Folder, folder_workspace_bindings
 from open_webui.models.library import LibraryPaper, LibrarySetting
+
+log = logging.getLogger(__name__)
 
 
 def library_folder_id(user_id: str) -> str:
@@ -77,13 +80,15 @@ def require_library_folder(db, user_id: str, folder_id: str):
     return by_id[folder_id]
 
 
-def folder_dict(folder, binding, *, count=0):
+def folder_dict(folder, binding, *, count=0, direct_count=0):
     return {"id": folder.id, "parent_id": None if is_library_folder(folder) else folder.parent_id,
             "name": folder.name, "is_default": is_library_folder(folder),
-            "workspace_root": binding.root, "paper_count": count}
+            "workspace_root": binding.root, "paper_count": count, "direct_paper_count": direct_count}
 
 
 def list_folders(db, user_id: str):
+    from open_webui.utils.library.service import personal_papers
+
     if not library_enabled(user_id, db):
         return {"root_id": library_folder_id(user_id), "items": []}
     root, by_id, included, bindings = library_tree(db, user_id)
@@ -91,8 +96,17 @@ def list_folders(db, user_id: str):
         if not (paper.metadata_json or {}).get("workspace"):
             paper.folder_id = root.id
     counts = dict(db.query(LibraryPaper.folder_id, func.count(LibraryPaper.id)).filter_by(
-        user_id=user_id, deleted_at=None).group_by(LibraryPaper.folder_id).all())
-    return {"root_id": root.id, "items": [folder_dict(by_id[identity], bindings[identity], count=counts.get(identity, 0))
+        user_id=user_id, deleted_at=None).filter(
+        *personal_papers(),
+    ).group_by(LibraryPaper.folder_id).all())
+    subtree_counts = {identity: 0 for identity in included}
+    for identity in included:
+        count, current, visited = counts.get(identity, 0), identity, set()
+        while current in included and current not in visited:
+            visited.add(current)
+            subtree_counts[current] += count
+            current = by_id[current].parent_id
+    return {"root_id": root.id, "items": [folder_dict(by_id[identity], bindings[identity], count=subtree_counts[identity], direct_count=counts.get(identity, 0))
         for identity in sorted(included, key=lambda identity: (identity != root.id, by_id[identity].name.casefold(), identity))]}
 
 
@@ -198,24 +212,74 @@ async def update_folder(request: Request, user, folder_id: str, changes: dict):
 
 
 async def delete_folder(request: Request, user, folder_id: str):
+    """Delete a folder; its papers, subfolders, conversations and files move to the parent folder."""
     from open_webui.routers import agent_files
     from open_webui.models.chats import Chat
     with get_db() as db:
         _, by_id, included, bindings = library_tree(db, str(user.id))
         if folder_id not in included:
             raise HTTPException(404, "Library folder not found")
-        if (any(folder.parent_id == folder_id for folder in by_id.values())
+        if is_library_folder(by_id[folder_id]):
+            raise HTTPException(409, "The Library root cannot be deleted")
+        parent_id = by_id[folder_id].parent_id
+        children = [folder.id for folder in by_id.values() if folder.parent_id == folder_id]
+        papers = [row.id for row in db.query(LibraryPaper.id).filter_by(user_id=str(user.id), folder_id=folder_id, deleted_at=None)]
+        chats = [row.id for row in db.query(Chat.id).filter_by(user_id=str(user.id), folder_id=folder_id)]
+    for child in children:
+        await update_folder(request, user, child, {"parent_id": parent_id})
+    for paper_id in papers:
+        await move_paper(request, user, paper_id, parent_id)
+    for chat_id in chats:
+        await move_chat(request, user, chat_id, parent_id)
+    with get_db() as db:
+        _, by_id, included, bindings = library_tree(db, str(user.id))
+        scope = workspace_scope(str(user.id), by_id[folder_id], bindings)
+    listing = await agent_files._list(request, user, ".", scope)
+    for entry in listing.get("entries", []):
+        # Files someone placed in the folder directory follow its papers to the parent.
+        if not entry.get("name"):
+            continue
+        move = agent_files._request_with(request, method="POST", body=json.dumps({
+            "folder_id": folder_id, "source": entry["name"], "destination": entry["name"],
+            "destination_scope": {"folder_id": parent_id}}).encode())
+        await agent_files.move_workspace_entry(move, user)
+    with get_db() as db:
+        folder = db.query(Folder).filter_by(id=folder_id, user_id=str(user.id)).first()
+        if (db.query(Folder.id).filter_by(user_id=str(user.id), parent_id=folder_id).first()
                 or db.query(LibraryPaper.id).filter_by(user_id=str(user.id), folder_id=folder_id, deleted_at=None).first()
                 or db.query(Chat.id).filter_by(user_id=str(user.id), folder_id=folder_id).first()):
             raise HTTPException(409, "Move the contents out before deleting this folder")
-        scope = workspace_scope(str(user.id), by_id[folder_id], bindings)
-        listing = await agent_files._list(request, user, ".", scope)
-        if listing.get("entries"):
-            raise HTTPException(409, "Move the contents out before deleting this folder")
-        db.delete(by_id[folder_id])
-        db.commit()
+        if folder is not None:
+            db.delete(folder)
+            db.commit()
     # Ordinary folder deletion also leaves an empty directory to existing orphan cleanup.
-    return {"deleted": True}
+    return {"deleted": True, "parent_id": parent_id}
+
+
+async def move_chat(request: Request, user, chat_id: str, folder_id: str):
+    """Move one conversation through the ordinary chat folder move (files and working directory included)."""
+    from open_webui.routers import chats
+    with get_db() as db:
+        try:
+            await chats.update_chat_folder_id_by_id(chat_id, chats.ChatFolderIdForm(folder_id=folder_id), request, user, db)
+        except HTTPException as error:
+            if error.status_code != 409:
+                raise
+            # A conversation that is still replying stays where it is; the paper still moves.
+            log.info("Library conversation %s not moved while replying", chat_id)
+
+
+async def move_linked_conversation(request: Request, user, paper_id: str, folder_id: str):
+    """The paper's Q&A conversation follows the paper, unless the reader filed it outside the Library."""
+    from open_webui.models.chats import Chat
+    with get_db() as db:
+        paper = db.query(LibraryPaper).filter_by(id=paper_id, user_id=str(user.id)).first()
+        chat_id = (paper.metadata_json or {}).get("library_chat_id") if paper is not None else None
+        chat = db.query(Chat.id, Chat.folder_id).filter_by(id=chat_id, user_id=str(user.id)).first() if chat_id else None
+        _, _, included, _ = library_tree(db, str(user.id))
+    if chat is None or chat.folder_id == folder_id or chat.folder_id not in included:
+        return
+    await move_chat(request, user, chat.id, folder_id)
 
 
 async def publish_pdf(request: Request, user, paper_id: str):
@@ -258,6 +322,17 @@ async def publish_pdf(request: Request, user, paper_id: str):
         return service.paper_dict(paper, document)
 
 
+def existing_pdf_location(db, user_id: str, path: str):
+    _, _, included, bindings = library_tree(db, user_id)
+    absolute = PurePosixPath(path)
+    candidates = sorted(((identity, bindings[identity]) for identity in included),
+                        key=lambda pair: len(pair[1].root), reverse=True)
+    return next(({"folder_id": identity, "root": binding.root,
+                  "path": str(absolute.relative_to(binding.root))}
+                 for identity, binding in candidates
+                 if absolute.is_relative_to(binding.root) and str(absolute) != binding.root), None)
+
+
 def bind_existing_pdf(user_id: str, paper_id: str, path: str) -> None:
     """An import already inside Library keeps that file, rather than adding a copy beside it."""
     from open_webui.utils.library import service
@@ -265,20 +340,13 @@ def bind_existing_pdf(user_id: str, paper_id: str, path: str) -> None:
         paper = service.require_paper(db, user_id, paper_id, lock=True)
         if (paper.metadata_json or {}).get("workspace"):
             return
-        _, _, included, bindings = library_tree(db, user_id)
-        absolute = PurePosixPath(path)
-        candidates = sorted(((identity, bindings[identity]) for identity in included),
-                            key=lambda pair: len(pair[1].root), reverse=True)
-        containing = next(((identity, binding) for identity, binding in candidates
-                           if absolute.is_relative_to(binding.root) and str(absolute) != binding.root), None)
-        if containing is None:
+        location = existing_pdf_location(db, user_id, path)
+        if location is None:
             return
-        identity, binding = containing
         document = service.require_document(db, paper)
-        paper.folder_id = identity
+        paper.folder_id = location["folder_id"]
         paper.metadata_json = {**(paper.metadata_json or {}), "workspace": {
-            "folder_id": identity, "root": binding.root, "path": str(absolute.relative_to(binding.root)),
-            "sha256": document.sha256}}
+            **location, "sha256": document.sha256}}
         paper.updated_at = int(time.time())
         db.commit()
 
@@ -301,6 +369,7 @@ async def move_paper(request: Request, user, paper_id: str, folder_id: str):
         "folder_id": location["folder_id"], "source": location["path"], "destination": name,
         "destination_scope": {"folder_id": folder_id}}).encode())
     await agent_files.move_workspace_entry(move, user)
+    await move_linked_conversation(request, user, paper_id, folder_id)
 
 
 def relocate_papers(db, user_id: str, source: str, destination: str):

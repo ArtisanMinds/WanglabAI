@@ -14,8 +14,8 @@ def test_market_lists_only_builtin_and_owned_modes():
     }}})
     result = asyncio.run(dsh_web.get_dsh_agent_modes(user))
     assert result == {"default": "research", "default_permission": "workspace-write", "capability_defaults": {
-        "minimal": {"fetch": True, "image": False},
-        "standard": {"image": False, "subagents": False, "workflow": False, "goal": False},
+        "minimal": {"fetch": True, "image": False, "professional_search": False},
+        "standard": {"image": False, "professional_search": False, "subagents": False, "workflow": False, "goal": False},
     }, "items": [
         {"id": "minimal", "name": "Chat"}, {"id": "standard", "name": "Work"},
         {"id": "research", "name": "Research"},
@@ -83,7 +83,9 @@ def test_optional_capability_defaults_are_user_scoped_and_keep_other_preferences
     result = asyncio.run(dsh_web.set_dsh_default_mode_capability(
         dsh_web.DshDefaultCapabilityForm(mode="standard", capability="subagents", enabled=False), user
     ))
-    assert result["capability_defaults"]["standard"] == {"image": False, "subagents": False, "workflow": True, "goal": True}
+    assert result["capability_defaults"]["standard"] == {
+        "image": False, "professional_search": False, "subagents": False, "workflow": True, "goal": True,
+    }
     reloaded = SimpleNamespace(id="owner", settings={"wangh": {"agent_modes": documents["owner"]}})
     assert asyncio.run(dsh_web.get_dsh_agent_modes(reloaded))["capability_defaults"] == result["capability_defaults"]
     assert dsh_web._default_terminal_permission(reloaded) == "read-only"
