@@ -52,7 +52,8 @@ function hostPassage(value: unknown): HostLibraryPassage | null | undefined {
     || (regionId !== undefined && (typeof regionId !== 'string' || !regionId.trim() || regionId.length > 512))
     || (documentId !== undefined && (typeof documentId !== 'string' || documentId.length > 512))
     || typeof translated !== 'boolean') return null
-  return { paperId, filename, page, endPage, label, text, translated, regionId, documentId }
+  return { paperId, filename, page, endPage, label, text, translated,
+    ...(regionId === undefined ? {} : { regionId }), ...(documentId === undefined ? {} : { documentId }) }
 }
 
 /** @param passage - validated Library evidence. @returns an atomic draft chip carrying its full submission text. */
