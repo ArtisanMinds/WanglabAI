@@ -33,7 +33,7 @@ Lead with the concrete purpose and structure the document for its readers. Prese
 
 For an existing Word document, inspect its paragraphs, tables, and styles before editing. Retain the source and save a new revision. Preserve the user's house template when provided. Make substantive changes reviewable with Word revisions or a concise before-and-after record. Do not reconstruct a complex supplied template through the Markdown renderer.
 
-For a new document, write a Markdown draft using one `#` document title, numbered section headings, complete paragraphs, and tables where useful. Read the example below for front matter. The local renderer reuses upstream Chinese type, headings, spacing, and table formatting; it does not verify facts or certify a final official issue.
+For a new document, write a Markdown draft using one `#` document title, numbered section headings, complete paragraphs, and tables where useful. Read the example below for front matter. Verify facts and issuing details before rendering.
 
 ## Generate Word
 
@@ -52,4 +52,4 @@ Use the supplied house template when exact institutional layout is required. The
 
 Check that the Word file opens, headings and tables are readable, and supplied facts remain intact. Return links to the editable Word file and source draft. For revisions, include the change record. Provide a PDF only when requested, using the existing document conversion tools. Put unresolved facts in the handoff rather than adding them to the formal body as if confirmed.
 
-See `examples/meeting-notice.md` for a runnable input. Copyright and upstream provenance are in `LICENSE` and `README.md`.
+See `examples/meeting-notice.md` for a runnable input.

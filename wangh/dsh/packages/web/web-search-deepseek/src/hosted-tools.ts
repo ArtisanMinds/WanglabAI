@@ -10,7 +10,7 @@ export type HostedWebTool = 'search' | 'fetch'
 export interface HostedWebToolsOptions {
   /** Read the signed capabilities; the gateway independently verifies the credential. */
   readonly capabilities: (credential: string) => readonly HostedWebTool[]
-  /** Maximum Search results requested; the consumer's smaller cap wins. */
+  /** Retained configuration field; hosted Search uses the gateway administrator default. */
   readonly count: number
   /** Maximum JSON response bytes, including wrapper and metadata. */
   readonly maxResponseBytes: number
@@ -68,7 +68,7 @@ export async function searchHostedTools(
   const question = tools.originalQuestion?.replace(/\s+/gu, ' ').trim()
   const payload = await dispatch(options.baseURL, 'search', credential, {
     query: request.query,
-    count: Math.min(tools.count, request.maxResults ?? tools.count),
+    ...request.count === undefined ? {} : { count: Math.min(request.count, request.maxResults ?? request.count) },
     need_content: false,
     ...question === undefined || question.length === 0 ? {} : { ori_question: Array.from(question).slice(0, 128).join('') },
   }, tools.maxResponseBytes, signal)

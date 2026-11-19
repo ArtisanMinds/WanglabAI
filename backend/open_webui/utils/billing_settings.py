@@ -50,10 +50,15 @@ class WebFetchSettings(WebToolSettings):
     enabled: bool = True
 
 
+class WebSearchSettings(WebToolSettings):
+    result_count: int = Field(default=8, ge=1, le=20, strict=True)
+    timeout_seconds: int = Field(default=45, ge=5, le=180, strict=True)
+
+
 class WebToolsSettings(BaseModel):
     # Opaque connection identity, never a mutable list index or an API key.
     connection_ref: str = Field(default='', max_length=256)
-    search: WebToolSettings = Field(default_factory=WebToolSettings)
+    search: WebSearchSettings = Field(default_factory=WebSearchSettings)
     fetch: WebFetchSettings = Field(default_factory=WebFetchSettings)
 
 

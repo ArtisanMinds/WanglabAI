@@ -1,7 +1,7 @@
 # Bundled Runtime Skills
 
 These Skills reuse upstream workflows and their reference resources.
-Users choose a task example in market to open a Work draft in the current folder.
+Users choose a task example in the market to open a conversation draft in the current folder.
 Sending its command loads the workflow. Each workflow entry sets
 `disable-model-invocation: true` and `user-invocable: true`; ordinary document
 tools do not depend on loading one of these workflows. Image Generation and
@@ -11,6 +11,8 @@ Professional Search are the exceptions described under Runtime Adaptations.
 
 | Skill | Local upstream repository | Source commit | Imported directory |
 | --- | --- | --- | --- |
+| `investment-assistant` | `subproject/plugin/ai-app-lab` | `88c983d70a098110fc839f8cd05e29fa7715e6ce` | `demohouse/personal-investment-assistant` (v0.3.1, evidence policy and fingerprint comparison) |
+| `investment-assistant` financial analysis | `subproject/plugin/laborany` | `e05f3946c4905a9b7c7352465f8c109086617a33` | `skills/financial-report` (statement analysis, peer comparison, ratios and investment guidance) |
 | `drawio-diagram` | `subproject/skill/best-skills` | `9aa4e555950da6e43e7d98c5f0c7b70264204850` | `skills/drawio-diagram` |
 | `excalidraw-diagram` | `subproject/skill/best-skills` | `9aa4e555950da6e43e7d98c5f0c7b70264204850` | `skills/excalidraw-diagram` |
 | `smart-charts` | `subproject/plugin/dsh-smart-charts` | `0595787f346e53c81d617ce3f86888ebbd58b5d8` | `skills/smart-charts` (8.4.1) |
@@ -31,6 +33,10 @@ The presentation workflow is named `PPT_Gen`, displayed as `PPT Generator` in
 English and `PPT 生成` in Chinese; its command is `/ppt-gen`.
 
 ## Runtime Adaptations
+
+Keep upstream attribution, licenses and synchronization history in maintenance files. Market skill instructions and their model-facing references should contain only guidance relevant to completing the task.
+
+- Personal Investment Assistant (个人投资助手, `/investment-assistant`) combines financial statement analysis, peer comparisons, personal investment guidance and an on-demand watchlist. The current model uses enabled `web_research` for financial fields and `web_search` / `web_fetch` for public disclosures. The workspace terminal computes ratios, compares evidence and renders HTML reports with optional printable PDF. For upstream updates, review the pinned evidence rules and financial analysis methods, retain platform retrieval and manual refresh, and record each revised source in the table above. The bundle includes both upstream licenses.
 
 - Image Generation (`image-generation`) is a local, model-invoked Skill; it is not user-invocable. It is listed only while the conversation's image generation tool is enabled, and covers prompt writing, `aspect_ratio` presets, in-image text, edits and the single result check for `generate_image`. The image model and resolution follow the user's settings in 设置 → 模型, and each result reports which were used.
 

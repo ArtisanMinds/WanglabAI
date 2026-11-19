@@ -9,15 +9,15 @@ Compose `query` in the user's language with one clear retrieval intent: name the
 
 | Dataset | Useful query details |
 | --- | --- |
-| Financial | Standard security name or exchange-qualified code, indicators and reporting periods; up to 3 entities |
-| Company registration | Recognized company short name or unified social credit code, specific registration/ownership fields; list up to 5 companies explicitly |
-| Company risks | Company short name or credit code, specific risk such as litigation, penalties or enforcement, requested dates; up to 5 companies |
+| Financial | Name the financial database, exchange-qualified code or listed name, instruments, indicators and comparable reporting or trading periods. Up to 3 securities or entities per call. |
+| Company registration | For mainland Chinese companies use the full registered name or unified social credit code. Ask for the specific registration, operations, or intellectual property fields needed. Up to 5 companies per call. |
+| Company risks | Use full registered names or unified social credit codes of mainland Chinese companies, risk event type (litigation, administrative penalties, enforcement), and time range. Up to 5 companies per call. |
 | Academic | Precise topic, author, journal or DOI; include date range for topic searches; verify the returned source and coverage |
 | Vehicle specifications | Brand, manufacturer, series or model, optional model year and requested configuration fields |
 | Vehicle sales | Brand/manufacturer/series, national/province/city scope, months or time range; configuration fields require a separate query |
-| Macroeconomic | Country/region, indicators, period, frequency and units; up to 10 indicators |
+| Macroeconomic | Name the macroeconomic database, countries, provinces or cities, industry or supply chain if relevant, indicators, period, frequency and units. Up to 10 indicators per call across multiple regions and periods. |
 | Laws and regulations | Law/article, legal issue, jurisdiction and current or historical validity |
-| Court cases | Dispute, cause of action, court or exact case number; request summaries or full details as needed |
+| Court cases | Name the Yuandian judicial case dataset and a case number, legal issue, court or cause of action. Request up to 10 case summaries and at most 3 full decisions per call. Retrieve full text only for relevant cases. Cite the case number, court and decision date; distinguish analogous decisions from proceedings involving the named company. |
 | Legal citation verification | Explicit verification request with 50–20,000 characters of relevant text containing law names, articles or case numbers |
 | Home renovation | Style, room, budget or renovation question; company rankings need a city; split different cities or ranking lists |
 

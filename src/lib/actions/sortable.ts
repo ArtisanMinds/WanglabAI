@@ -7,6 +7,7 @@ type SortableOptions = {
 
 /** Restore Sortable's DOM move so keyed Svelte rows remain owned by Svelte. */
 export function sortableList(node: HTMLElement, options: SortableOptions) {
+	let originalNextSibling: ChildNode | null = null;
 	const sortable = new Sortable(node, {
 		animation: 150,
 		draggable: '> [data-sort-item]',
@@ -16,11 +17,17 @@ export function sortableList(node: HTMLElement, options: SortableOptions) {
 		forceFallback: true,
 		fallbackOnBody: true,
 		fallbackTolerance: 4,
-		onEnd: ({ oldIndex, newIndex, item }) => {
-			if (oldIndex == null || newIndex == null || oldIndex === newIndex) return;
-			item.remove();
-			node.insertBefore(item, node.children[oldIndex] ?? null);
-			options.move(oldIndex, newIndex);
+		onStart: ({ item }) => {
+			originalNextSibling = item.nextSibling;
+		},
+		onEnd: ({ oldDraggableIndex, newDraggableIndex, item }) => {
+			// Keep Svelte's text/comment anchors in place, including the end of a keyed each block.
+			// Restoring by element index can put the last row after that anchor.
+			node.insertBefore(item, originalNextSibling);
+			originalNextSibling = null;
+			if (oldDraggableIndex == null || newDraggableIndex == null ||
+				oldDraggableIndex < 0 || newDraggableIndex < 0 || oldDraggableIndex === newDraggableIndex) return;
+			options.move(oldDraggableIndex, newDraggableIndex);
 		}
 	});
 	return {

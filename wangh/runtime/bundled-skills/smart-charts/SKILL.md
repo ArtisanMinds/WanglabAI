@@ -3,11 +3,7 @@ name: smart-charts
 disable-model-invocation: true
 user-invocable: true
 description: "Intelligent chart generation and data analysis skill. Reads user-supplied data files (CSV/Excel/JSON), analyzes data characteristics with LLM assistance, auto-recommends and generates interactive ECharts visualizations. Use when the user asks to analyze data, generate charts, create visualizations, or work with tabular data files."
-license: MIT
 compatibility: "Python 3.12; pandas, numpy, openpyxl and xlrd are installed in the WanglabAI Executor. ECharts is bundled for offline use."
-metadata:
-  author: smart-charts
-  version: 8.4.0
 permissions:
   file_read: true
   file_write: true

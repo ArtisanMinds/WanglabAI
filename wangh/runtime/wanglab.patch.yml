@@ -143,6 +143,7 @@
     fetch: true
     fetchTimeoutMs: 60000
     searchMaxQueries: 4
+    searchMaxResults: 20
     searchTimeoutMs: 180000
 
 - id: web-search-deepseek

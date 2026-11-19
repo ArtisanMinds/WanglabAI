@@ -60,7 +60,7 @@ Flash 子代理路由在独立凭据引用中保留 `-flash` 后缀，而中转 
 | `apiVersion` | `2023-06-01` | `anthropic-version` 标头值 |
 | `maxTokens` | `4096` | Messages 请求生成 token 的正整数上限 |
 | `maxUses` | `5` | 每次请求使用 `web_search` 服务器工具的正整数上限 |
-| `toolsCount` | `10` | 专用 Search 结果数量，范围 1 至 50；消费方较小的上限优先 |
+| `toolsCount` | `10` | 保留的配置字段；托管 Search 的默认数量由网关管理员设置，工具显式指定的 `count` 也受该上限约束 |
 | `toolsMaxResponseBytes` | `5000000` | 完整专用检索 JSON 响应字节上限 |
 | `toolsMaxBodyChars` | `100000` | 专用 Fetch Markdown 字符数上限 |
 | `toolsSendOriginalQuestion` | `true` | 将最近记录的用户问题作为 `ori_question` 发送，限制为 128 个 Unicode 字符 |

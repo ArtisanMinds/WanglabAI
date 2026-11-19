@@ -1676,6 +1676,11 @@ async def harness_web_tool_relay(
     field = 'query' if tool == 'search' else 'url'
     if not isinstance(form_data.get(field), str) or not form_data[field].strip() or 'model' in form_data:
         raise HTTPException(status_code=422, detail=f'Web tool requires {field} and does not accept model')
+    if tool == 'search':
+        requested_count = form_data.get('count', settings.web_tools.search.result_count)
+        if isinstance(requested_count, bool) or not isinstance(requested_count, int) or not 1 <= requested_count <= 20:
+            raise HTTPException(status_code=422, detail='Search count must be an integer between 1 and 20')
+        form_data = {**form_data, 'count': min(requested_count, settings.web_tools.search.result_count)}
     ensure_sufficient_credit(str(user.id), request=request, metadata={
         'chat_id': getattr(run, 'chat_id', None), 'message_id': getattr(run, 'message_id', None),
     })
@@ -1693,6 +1698,9 @@ async def harness_web_tool_relay(
             headers={'Authorization': f"Bearer {connection['key']}",
                      'Content-Type': 'application/json', 'Accept-Encoding': 'identity'},
             ssl=AIOHTTP_CLIENT_SESSION_SSL, allow_redirects=False,
+            **({'timeout': aiohttp.ClientTimeout(total=settings.web_tools.search.timeout_seconds,
+                                                connect=min(10, settings.web_tools.search.timeout_seconds))}
+               if tool == 'search' else {}),
         )
         request_id = _header_value(upstream.headers, NEW_API_REQUEST_ID_HEADER)
         async def remember():

@@ -45,6 +45,8 @@ export interface ComposerKeymapHandlers {
   intakeFiles(files: readonly File[], directories?: ReadonlySet<File>): void
   /** Pasted plain text (sanitized insertion through the shell). */
   pasteText(text: string): void
+  /** Browse sent text after menu arbitration; false preserves ordinary caret movement. */
+  recallHistory?(direction: 'prev' | 'next'): boolean
 }
 
 /** Composition state a keydown can trust (see the module doc's Safari note). */
@@ -89,6 +91,11 @@ export function registerComposerKeymap(editor: LexicalEditor, handlers: Composer
     const inComposition = event !== null && isComposingEvent(event, recentlyComposing)
     if (handlers.arbitrate(key, inComposition) !== 'pass') {
       event?.preventDefault()
+      return true
+    }
+    if ((key === 'up' || key === 'down') && event !== null && !inComposition && !hasModifier(event)
+      && handlers.recallHistory?.(key === 'up' ? 'prev' : 'next') === true) {
+      event.preventDefault()
       return true
     }
     return false

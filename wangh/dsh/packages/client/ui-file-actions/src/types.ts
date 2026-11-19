@@ -4,6 +4,8 @@ export interface FileActionSource {
   readonly url: string
   /** Read through the resource owner's authorized carrier when the source is not a browser URL. */
   readonly read?: (signal: AbortSignal) => Promise<Blob>
+  /** Browser-owned streaming download, independent of bounded preview/clipboard reads. */
+  readonly download?: (signal: AbortSignal) => Promise<void>
   readonly name?: string
   readonly mediaType?: string
 }

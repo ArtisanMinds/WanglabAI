@@ -20,6 +20,25 @@ export const MARKET_SKILLS = [
 		]
 	},
 	{
+		id: 'investment-assistant',
+		category: 'diagrams',
+		icon: 'charts',
+		keywords: ['投资助手', '财报', '财务报表', '研报', '投资建议', '同行对比', '投研', '个股', '股票', '证券', '自选股', '自选清单', '盘后', 'financial report', 'financial statements', 'earnings', 'investment', 'watchlist', 'stock', 'ticker'],
+		name: 'Personal Investment Assistant',
+		description: 'Look up financial statements, compare companies, and review investments against your own goals.',
+		input: 'A security, reporting period, watchlist, or personal investment question.',
+		output: 'A sourced answer or an HTML research report, with PDF available for print.',
+		examples: [
+			{ enableSubagents: true, title: 'Analyze financial statements', prompt: "Analyze the company's five most recent annual reports for asset quality, liabilities, cash flows, profitability and operating efficiency. Explain major changes with comparable figures and filing references, including the financial impact of material legal matters." },
+			{ enableSubagents: true, title: 'Compare industry peers', prompt: 'Compare the companies I name over the same reporting period. Explain the most important differences in profitability, cash flow and valuation, and produce a sourced HTML report.' },
+			{ title: 'Research a company', prompt: 'Research the domestic or overseas company I name. Identify its legal entity and jurisdiction, then check its business, disclosures and material risks using dated sources.' },
+			{ title: 'Discuss my investment choices', prompt: 'Help me assess my investment choices using my goals, time horizon and tolerance for losses. Explain which financial evidence supports each option and what would change your view.' },
+			{ title: 'Set up my watchlist', prompt: 'Help me set up my watchlist in this folder. Use the securities and topics I provide and prepare a first brief for the one I choose.' },
+			{ title: 'Update a stock brief', prompt: 'Update the brief for the security I choose. Compare the latest disclosures and figures with the previous brief and link the sources of any changes.' },
+			{ title: 'Review the market close', prompt: 'Review the last trading session for the securities I choose. Separate price moves, new disclosures, and earlier context, and show the actual trading date.' }
+		]
+	},
+	{
 		id: 'drawio-diagram',
 		category: 'diagrams',
 		keywords: ['流程图', '架构图', '系统图', '结构图', '示意图', '方法图', '框图', '拓扑图', '时序图', '技术路线图', '画图', 'flowchart', 'diagram', 'architecture', 'drawio', 'draw.io', 'uml'],
@@ -394,6 +413,7 @@ export function searchMarketSkills(
 }
 
 export type SkillDraftRequest = {
+	enableSubagents?: boolean;
 	skillId: string;
 	prompt: string;
 	requestId: string;

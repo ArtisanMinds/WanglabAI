@@ -8,6 +8,13 @@ const ids = (query: string, translate = chinese) =>
 	searchMarketSkills(query, translate).map((skill) => skill.id);
 
 describe('skill market search', () => {
+	it('places the two financial analysis actions first and requests subagents only for them', () => {
+		const skill = MARKET_SKILLS.find((item) => item.id === 'investment-assistant')!;
+		const reports = skill.examples.filter((item) => 'enableSubagents' in item && item.enableSubagents);
+		expect(reports).toEqual(skill.examples.slice(0, 2));
+		expect(reports.map((item) => item.title)).toEqual(['Analyze financial statements', 'Compare industry peers']);
+	});
+
 	it('places every skill in exactly one known section', () => {
 		const known = new Set(MARKET_CATEGORIES.map((category) => category.id));
 		expect(MARKET_SKILLS.every((skill) => known.has(skill.category))).toBe(true);
@@ -17,6 +24,10 @@ describe('skill market search', () => {
 		['流程图', 'drawio-diagram'],
 		['思维导图', 'excalidraw-diagram'],
 		['柱状图', 'smart-charts'],
+		['自选股', 'investment-assistant'],
+		['watchlist', 'investment-assistant'],
+		['财报', 'investment-assistant'],
+		['financial report', 'investment-assistant'],
 		['答辩', 'ppt-gen'],
 		['幻灯片', 'ppt-gen'],
 		['文献综述', 'paper-write'],

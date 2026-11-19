@@ -31,6 +31,7 @@ export const WEB_SEARCH_MAX_OUTPUT_CHARS = 20_000
 /** Model-facing `web_search` arguments. */
 interface WebSearchArgs {
   queries: string[]
+  count?: number
 }
 
 /**
@@ -54,6 +55,9 @@ export function parseSearchArgs(
     throw new ToolArgsError([`queries must contain at most ${maxQueries} ${noun}`])
   }
   if (queries.some(query => query.trim().length === 0)) throw new ToolArgsError(['each query must be a non-empty string'])
+  if (args.count !== undefined && (!Number.isInteger(args.count) || args.count < 1 || args.count > 20)) {
+    throw new ToolArgsError(['count must be an integer from 1 to 20'])
+  }
   return [...new Set(queries)]
 }
 
@@ -285,10 +289,12 @@ async function runSearchQueries(
   maxResults: number,
   signal: AbortSignal,
   route: import('@deepseek-ai/dsh-web').WebSearchRoute | undefined,
+  count?: number,
 ): Promise<WebSearchResult> {
   const requestFor = (query: string) => ({
     query,
     maxResults,
+    ...count === undefined ? {} : { count },
     ...route === undefined ? {} : { route },
   })
   if (queries.length === 1) {
@@ -396,6 +402,10 @@ export function applyWebSearchTool(
         items: { type: 'string' },
         description: `1–${maxQueries} search queries; their results are merged.`,
       },
+      count: {
+        type: 'integer',
+        description: 'Optional result count from 1 to 20. Omit to use the administrator default; the administrator limit applies.',
+      },
     },
     output: {
       schema: {
@@ -438,7 +448,7 @@ export function applyWebSearchTool(
       const route = selection === undefined
         ? undefined
         : Object.freeze({ provider: selection.provider, model: selection.model })
-      const result = await runSearchQueries(ctx, queries, maxResults, exec.signal, route)
+      const result = await runSearchQueries(ctx, queries, Math.min(maxResults, args.count ?? maxResults), exec.signal, route, args.count)
       return {
         ...result.content !== undefined ? { content: result.content } : {},
         sources: result.sources.map(source => modelSource(source, summaryMaxChars)),

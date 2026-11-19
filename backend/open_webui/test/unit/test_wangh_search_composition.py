@@ -39,6 +39,7 @@ def test_wangh_search_uses_the_current_models_native_provider():
         "fetch": True,
         "fetchTimeoutMs": 60_000,
         "searchMaxQueries": 4,
+        "searchMaxResults": 20,
         "searchTimeoutMs": 180_000,
     }
 

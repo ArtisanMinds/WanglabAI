@@ -50,6 +50,10 @@ export class BrowserFileActions implements FileActions {
       } finally { if (blob !== undefined) URL.revokeObjectURL(url) }
     }
     if (mode === 'saveAs') throw new Error('Save as requires Desktop')
+    if (source.download !== undefined) {
+      await source.download(this.lifetime.signal)
+      return { status: 'requested' }
+    }
     const suggested = source.name ?? (URL.canParse(source.url) ? new URL(source.url).pathname.split('/').pop() : undefined)
     const blob = await this.read(source)
     this.lifetime.signal.throwIfAborted()

@@ -7,8 +7,6 @@ description: 基于文字说明或结构信息，生成可直接在 Excalidraw �
 
 # Excalidraw 手绘图
 
-本 Skill 指导 Agent 生成**标准的 Excalidraw 图表文件**（`.excalidraw` JSON），在浏览器、Obsidian、VSCode 等集成了 [Excalidraw](https://github.com/excalidraw/excalidraw) 的环境中可直接打开和继续编辑。
-
 ## 使用时机
 
 - 用户希望生成「手绘风」的系统架构图、模块依赖图、业务流程图、数据流图等。
@@ -76,7 +74,7 @@ description: 基于文字说明或结构信息，生成可直接在 Excalidraw �
 
    - 顶层应符合 Excalidraw 官方 `.excalidraw` JSON 结构，至少包含：  
      - `type: "excalidraw"`  
-     - `version` 与 `source`（可标注为 `"cursor-skill-excalidraw-diagram"`）  
+     - `version` 与 `source`
      - `elements`: 图元数组  
      - `appState` 与 `files`（若无图片等，可给出合理的默认空结构）
    - 所有元素 id 必须唯一，推荐使用简单的前缀 + 递增数字或 UUID 风格字符串。

@@ -671,6 +671,19 @@ describe('catalog routes with per-model configuration', () => {
 })
 
 describe('per-model reasoning efforts', () => {
+  it.each(['gpt-6.2-astra', 'gpt-6.2-sol'])('resolves %s through Responses with five thinking levels', async (id) => {
+    const ctx = await harness({ providers: { openai: {} } })
+    const info = await ctx.llm.resolveModelInfo('openai', id)
+    expect(info.context).toEqual({ contextWindow: 1_050_000 })
+    expect(info.reasoning?.efforts.map(effort => effort.id)).toEqual(['low', 'medium', 'high', 'xhigh', 'max'])
+    expect(catalogModels('openai').get(id)).toMatchObject({
+      api: 'openai-responses', input: ['text', 'image'], maxTokens: 128_000,
+      thinkingLevelMap: {
+        off: null, minimal: null, low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh', max: 'max',
+      },
+    })
+  })
+
   /** One hand-declared route holding exactly the given models. */
   function declared(models: LlmPiAi.PiAiModelProfile[]): Record<string, LlmPiAi.PiAiProviderProfile> {
     return { 'acme-gateway': { api: 'openai-completions', baseURL: 'https://acme.test', models } }

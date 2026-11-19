@@ -96,7 +96,7 @@ export function ExtensionControl({
         || event.data?.type !== 'wangh:dsh:open-extensions'
         || event.data?.sessionId !== target) return
       setOpen(true)
-      if (tools === null) loadTools()
+      loadTools()
     }
     window.addEventListener('message', onMessage)
     return () => { window.removeEventListener('message', onMessage) }

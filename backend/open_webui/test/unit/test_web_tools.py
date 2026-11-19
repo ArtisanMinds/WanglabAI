@@ -134,7 +134,7 @@ def runtime(monkeypatch):
 def test_defaults_validation_and_independent_capabilities():
     defaults = BillingSettings()
     assert not defaults.web_tools.search.enabled and defaults.web_tools.fetch.enabled
-    assert defaults.web_tools.search.model_dump() == {'enabled': False}
+    assert defaults.web_tools.search.model_dump() == {'enabled': False, 'result_count': 8, 'timeout_seconds': 45}
     cfg = connection_config()
     settings = enabled_settings(cfg, fetch=False)
     assert web_tool_capabilities(cfg, defaults) == []
@@ -150,9 +150,42 @@ def test_defaults_validation_and_independent_capabilities():
     snapshot = web_tool_request_snapshot(settings, 'search')
     assert snapshot == {'tool': 'search', 'quantity': 1, 'pricing_source': 'new_api',
                         'connection_ref': settings.web_tools.connection_ref}
-    assert BillingSettings(web_tools={'search': {'coefficient': '0.025'}}).web_tools.search.model_dump() == {'enabled': False}
+    assert BillingSettings(web_tools={'search': {'coefficient': '0.025'}}).web_tools.search.model_dump() == {'enabled': False, 'result_count': 8, 'timeout_seconds': 45}
     assert billing_policy.model_cost_multiplier('web_search', settings=settings) == 1
     assert billing_policy.model_cost_multiplier('web_fetch', settings=settings) == 1
+
+
+@pytest.mark.parametrize('field,value', [('result_count', 0), ('result_count', 21), ('result_count', True),
+    ('result_count', 1.5), ('timeout_seconds', 4), ('timeout_seconds', 181), ('timeout_seconds', False)])
+def test_search_limits_reject_invalid_administrator_values(field, value):
+    from pydantic import ValidationError
+    with pytest.raises(ValidationError):
+        BillingSettings(web_tools={'search': {field: value}})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('requested,expected', [(None, 6), (3, 3), (20, 6)])
+async def test_search_uses_admin_default_clamps_model_count_and_sets_request_timeout(runtime, requested, expected):
+    runtime.settings.web_tools.search.result_count = 6
+    runtime.settings.web_tools.search.timeout_seconds = 17
+    save_billing_settings(runtime.settings)
+    body = {'query': 'offline query', 'need_content': False}
+    if requested is not None:
+        body['count'] = requested
+    await runtime.invoke(body=body)
+    assert runtime.post.call_args.kwargs['json'] == {**body, 'count': expected}
+    timeout = runtime.post.call_args.kwargs['timeout']
+    assert timeout.total == 17 and timeout.connect == 10
+    runtime.post.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('count', [0, 21, True, 2.5, '8'])
+async def test_search_invalid_model_count_never_calls_upstream(runtime, count):
+    with pytest.raises(HTTPException) as error:
+        await runtime.invoke(body={'query': 'offline query', 'count': count})
+    assert error.value.status_code == 422
+    runtime.post.assert_not_awaited()
 
 
 def test_connection_reorder_key_rotation_delete_and_ambiguous_ids():
@@ -279,7 +312,7 @@ async def test_relay_denies_invalid_identity_capability_and_body(runtime, mutati
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('tool,body,payload', [
-    ('search', {'query': 'one query', 'count': 25}, b'{"results":[{"url":"https://result.test"}]}'),
+    ('search', {'query': 'one query', 'count': 5}, b'{"results":[{"url":"https://result.test"}]}'),
     ('fetch', {'url': 'https://page.test'}, b'{"url":"https://page.test","content":"hello"}'),
 ])
 async def test_success_passthrough_uses_receipt_price_and_zero_token_billing(runtime, tool, body, payload):

@@ -7,9 +7,17 @@ import { SlotTestRuntime } from '@deepseek-ai/dsh-client-test-runtime'
 import { apply } from '../src/client/index.ts'
 import type { FileActionSource } from '../src/types.ts'
 
-afterEach(() => { vi.unstubAllGlobals() })
+afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks() })
 
-it('contributes file and image operations without open-in-app and withdraws them on unload', async () => {
+it.each([false, true])('contributes original downloads without open-in-app (embedded: %s)', async (embedded) => {
+  const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+  const fetch = vi.fn(async () => new Response(null, { headers: { 'content-length': String(128 * 1024 * 1024) } }))
+  if (embedded) {
+    vi.stubGlobal('__DSH_SESSION_ID__', 'files')
+    vi.stubGlobal('__DSH_BASE_PATH__', '/api/v1/dsh/chats/owned-chat')
+    vi.stubGlobal('__DSH_STORAGE_NAMESPACE__', 'owned-account')
+    vi.stubGlobal('fetch', fetch)
+  }
   const runtime = await SlotTestRuntime.create()
   onTestFinished(() => runtime.dispose())
   const { ctx } = runtime
@@ -42,7 +50,8 @@ it('contributes file and image operations without open-in-app and withdraws them
     ])
     expect(file.source.getSnapshot().find(action => action.id.endsWith('/download'))?.disabled).toBe(false)
     const save = vi.spyOn(ctx.fileActions, 'save').mockImplementation(async (source: FileActionSource) => {
-      await source.read!(new AbortController().signal)
+      if (source.download !== undefined) await source.download(new AbortController().signal)
+      else await source.read!(new AbortController().signal)
       return { status: 'requested' }
     })
     const downloading = registry.resolve({ kind: 'file', value: { sessionId: SessionId('files'), path: 'report.txt' } })
@@ -51,7 +60,17 @@ it('contributes file and image operations without open-in-app and withdraws them
     downloading.select('file-actions.file/download')
     await vi.waitFor(() => { expect(notify).toHaveBeenCalledWith('menu.downloadStarted', true, undefined) })
     expect(save).toHaveBeenCalledOnce()
-    expect(readBytes).toHaveBeenCalledWith(SessionId('files'), 'report.txt', {}, expect.any(AbortSignal))
+    if (embedded) {
+      expect(readBytes).not.toHaveBeenCalled()
+      expect(fetch).toHaveBeenCalledWith(new URL('/api/v1/dsh/chats/owned-chat/_wangh/workspace/download?path=report.txt', location.origin).href,
+        expect.objectContaining({ method: 'HEAD', credentials: 'same-origin' }))
+      expect(click).toHaveBeenCalledOnce()
+      const source = save.mock.calls[0]![0]
+      vi.stubGlobal('__DSH_STORAGE_NAMESPACE__', 'another-account')
+      await expect(source.download!(new AbortController().signal)).rejects.toThrow('File context changed')
+      expect(click).toHaveBeenCalledOnce()
+      vi.stubGlobal('__DSH_STORAGE_NAMESPACE__', 'owned-account')
+    } else expect(readBytes).toHaveBeenCalledWith(SessionId('files'), 'report.txt', {}, expect.any(AbortSignal))
     save.mockRestore()
     const image = registry.resolve({ kind: 'image', value: { url: 'https://example.com/image.png' } })
     await image.ready

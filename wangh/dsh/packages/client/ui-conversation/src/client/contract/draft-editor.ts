@@ -85,6 +85,8 @@ export interface ComposerKeyboard {
   steerQueue(): void
   /** Insert pasted plain text over the current editor selection (reference-placeholder-sanitized). */
   paste(text: string): void
+  /** Recall accepted text at the first/last line, or restore the unsent draft. */
+  recallHistory(direction: 'prev' | 'next'): boolean
   /**
    * The live selection as a detect-coordinate span (menu-launcher synthetic
    * hits replace it on pick); an absent selection answers a collapsed span at

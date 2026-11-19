@@ -177,6 +177,12 @@ async function marketBench(options: { missing?: 'skills'; enabled?: boolean } = 
     return { ok: true, value: { skills: request.skills } }
   })
   const namespaces = { skills: { list: listSkills } }
+  const toolCatalog = vi.fn(async () => ({ ok: true, value: { tools: [
+    { name: 'web_research', enabled: false }, { name: 'web_search', enabled: false },
+    { name: 'terminal', enabled: true, group: undefined as string | undefined },
+    { name: 'subagent', enabled: false, group: 'subagents' }, { name: 'workflow', enabled: false, group: 'workflow' },
+  ] } }))
+  const selectTools = vi.fn(async ({ tools }: { tools: string[] }) => ({ ok: true, value: { tools } }))
   const b = await bench(async (runtime) => {
     class TracedRemote extends Service {
       readonly $host = runtime.remote.$host
@@ -194,7 +200,7 @@ async function marketBench(options: { missing?: 'skills'; enabled?: boolean } = 
     const remoteOwner = new Context()
     runtime.ctx.set('remote', new TracedRemote(remoteOwner) as never)
     onTestFinished(() => remoteOwner.fiber.dispose())
-    await provideMarketNamespaces(runtime, { session: { selectSkills },
+    await provideMarketNamespaces(runtime, { session: { selectSkills, toolCatalog, selectTools },
       ...(options.missing === 'skills' ? {} : { skills: namespaces.skills }),
     })
   })
@@ -218,11 +224,50 @@ async function marketBench(options: { missing?: 'skills'; enabled?: boolean } = 
   }
   const draft = () => b.inputApi(ROOT).state.getSnapshot().draft
   const editorText = () => b.composerApi(ROOT).keyboard!.editor.getEditorState().read(() => $getRoot().getTextContent())
-  return { ...b, catalog, calls, listSkills, selectSkills, namespaces,
+  return { ...b, catalog, calls, listSkills, selectSkills, toolCatalog, selectTools, namespaces,
     request, receive, postMessage, expectReply, draft, editorText }
 }
 
 describe('embedded market draft bridge', () => {
+  it('enables available subagents together with professional search for a financial report example', async () => {
+    const b = await marketBench()
+    b.catalog.skills.push({ name: 'investment-assistant', enabled: true })
+    b.receive({ ...b.request, skillId: 'investment-assistant', enableSubagents: true, prompt: 'Read this annual report' })
+    await b.expectReply(true)
+    expect(b.selectTools).toHaveBeenCalledExactlyOnceWith({ sessionId: ROOT,
+      tools: ['web_research', 'terminal', 'subagent'], subagentsEnabled: true })
+    expect(b.draft()).toContain('Read this annual report')
+    expect(b.sessionFake.prompt).not.toHaveBeenCalled()
+  })
+
+  it.each([true, false])('enables investment research once and prepares an unsent draft (already on: %s)', async (enabled) => {
+    const b = await marketBench()
+    const skillId = 'investment-assistant'
+    b.catalog.skills.push({ name: skillId, enabled: false })
+    if (enabled) b.toolCatalog.mockResolvedValueOnce({ ok: true, value: { tools: [{ name: 'web_research', enabled }] } })
+    b.receive({ ...b.request, skillId, prompt: 'Compare two companies' })
+    await b.expectReply(true)
+    expect(b.selectSkills).toHaveBeenCalledOnce()
+    if (enabled) expect(b.selectTools).not.toHaveBeenCalled()
+    else expect(b.selectTools).toHaveBeenCalledExactlyOnceWith({ sessionId: ROOT,
+      tools: ['web_research', 'terminal'], subagentsEnabled: false })
+    expect(b.postMessage).toHaveBeenCalledWith(expect.objectContaining({ openExtensions: true }), window.location.origin)
+    expect(b.draft()).toBe('/investment-assistant Compare two companies\n\n')
+    expect(b.sessionFake.prompt).not.toHaveBeenCalled()
+  })
+
+  it('keeps the investment draft usable for uploaded reports without a professional dataset service', async () => {
+    const b = await marketBench()
+    const skillId = 'investment-assistant'
+    b.catalog.skills.push({ name: skillId, enabled: true })
+    b.toolCatalog.mockResolvedValueOnce({ ok: true, value: { tools: [] } })
+    b.receive({ ...b.request, skillId, prompt: 'Read this filing' })
+    await b.expectReply(true)
+    expect(b.selectTools).not.toHaveBeenCalled()
+    expect(b.draft()).toContain('Read this filing')
+    expect(b.postMessage).toHaveBeenCalledWith(expect.objectContaining({ openExtensions: false }), window.location.origin)
+  })
+
   it.each([true, false])('inserts the requested skill with enabled=%s without changing the mode', async (enabled) => {
     const b = await marketBench({ enabled })
     b.receive({ ...b.request, newWorkDraft: true })

@@ -100,6 +100,16 @@ describe('CodeBody', () => {
     expect(saveFile).toHaveBeenLastCalledWith('source.ts', 'changed\n', 'original\n')
   })
 
+  it('numbers draft lines, including blank and trailing lines, while editing a workspace file', () => {
+    const view = render(<CodeBody {...props(contents(['first\r\nsecond\r\n'], true), {
+      initialEditing: true, saveFile: vi.fn(), wrap: true,
+    })} />)
+    const lines = () => [...view.container.querySelectorAll('pre[aria-hidden="true"] .line')].map(row => row.textContent)
+    expect(lines()).toEqual(['first', 'second', ''])
+    fireEvent.change(view.getByRole('textbox'), { target: { value: 'first\n\nlast\n' } })
+    expect(lines()).toEqual(['first', '', 'last', ''])
+  })
+
   it('preserves BOM, CRLF and final blank lines through textarea edits', async () => {
     const source = '\ufeff---\r\ntitle: original\r\n---\r\n\r\n'
     const saveFile = vi.fn(async () => {})

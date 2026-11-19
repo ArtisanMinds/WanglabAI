@@ -533,6 +533,7 @@ export const InputBar = memo(function InputBar({
             <input
               ref={fileInputRef}
               type="file"
+              accept="*/*"
               multiple
               disabled={subagent !== null}
               hidden

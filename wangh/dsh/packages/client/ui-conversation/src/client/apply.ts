@@ -639,6 +639,7 @@ export function apply(ctx: Context, config: Config = Config({})): void {
     readonly skillId: string
     readonly requestId: string
     readonly prompt?: string
+    readonly enableSubagents?: boolean
   }
   type MarketMessage = MarketPrewarm | MarketUse
   /** Parse one Host market message; anything else is not addressed to the bridge. */
@@ -650,7 +651,7 @@ export function apply(ctx: Context, config: Config = Config({})): void {
     if (type === 'wangh:dsh:market-prewarm') return { type, sessionId }
     if (type !== 'wangh:dsh:market-use' || typeof skillId !== 'string' || typeof requestId !== 'string'
       || (prompt !== undefined && typeof prompt !== 'string')) return undefined
-    return { type, sessionId, skillId, requestId, ...prompt === undefined ? {} : { prompt } }
+    return { type, sessionId, skillId, requestId, enableSubagents: data.enableSubagents === true, ...prompt === undefined ? {} : { prompt } }
   }
   const insertCommand = (sessionId: SessionId, name: string, prompt = ''): boolean => {
     const shell = inputHub.shell(sessionId)
@@ -706,17 +707,23 @@ export function apply(ctx: Context, config: Config = Config({})): void {
           if (current()) window.parent.postMessage({ type: 'wangh:dsh:market-use-result', sessionId: target,
             requestId: data.requestId, ok, error, openExtensions }, window.location.origin)
         }
+        const enableMarketTools = async (includeSubagents = false): Promise<boolean> => {
+          const catalog = await ctx.remote.session.toolCatalog({ sessionId: target })
+          if (!catalog.ok) throw new Error(catalog.error.message)
+          if (!current()) return false
+          const requested = catalog.value.tools.filter(tool => tool.name === 'web_research' || (includeSubagents && tool.group === 'subagents'))
+          if (requested.every(tool => tool.enabled)) return requested.length > 0
+          const tools = catalog.value.tools.filter(tool => tool.enabled || requested.includes(tool))
+          const selected = await ctx.remote.session.selectTools({ sessionId: target,
+            tools: tools.map(tool => tool.name),
+            subagentsEnabled: tools.some(tool => tool.group === 'subagents' || tool.group === 'workflow'),
+          })
+          if (!selected.ok) throw new Error(selected.error.message)
+          return requested.every(tool => selected.value.tools.includes(tool.name))
+        }
         void (async () => {
           if (data.skillId === 'professional-search') {
-            const catalog = await ctx.remote.session.toolCatalog({ sessionId: target })
-            if (!catalog.ok) throw new Error(catalog.error.message)
-            if (!catalog.value.tools.some(tool => tool.name === 'web_research')) throw new Error(t('capabilities.unavailable'))
-            if (!current()) return
-            const selected = await ctx.remote.session.selectTools({ sessionId: target,
-              tools: catalog.value.tools.filter(tool => tool.enabled || tool.name === 'web_research').map(tool => tool.name),
-              subagentsEnabled: catalog.value.tools.some(tool => tool.enabled && (tool.group === 'subagents' || tool.group === 'workflow')),
-            })
-            if (!selected.ok) throw new Error(selected.error.message)
+            if (!await enableMarketTools()) throw new Error(t('capabilities.unavailable'))
             reply(true, undefined, true)
             return
           }
@@ -730,8 +737,11 @@ export function apply(ctx: Context, config: Config = Config({})): void {
               skills: result.value.skills.filter(item => item.enabled !== false || item.name === data.skillId).map(item => item.name) })
             if (!selection.ok) throw new Error(selection.error.message)
           }
-          if (current() && !insertCommand(target, data.skillId, data.prompt)) throw new Error(t('capabilities.skill.notReady'))
-          reply(true)
+          if (!current()) return
+          const showExtensions = data.skillId === 'investment-assistant' && await enableMarketTools(data.enableSubagents)
+          if (!current()) return
+          if (!insertCommand(target, data.skillId, data.prompt)) throw new Error(t('capabilities.skill.notReady'))
+          reply(true, undefined, showExtensions)
         })().catch((error: unknown) => { reply(false, error instanceof Error ? error.message : String(error)) })
       }
       window.addEventListener('message', receive)

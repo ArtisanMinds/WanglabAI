@@ -8,8 +8,13 @@ from open_webui.utils import model_prices
 def test_published_prices_preserve_upstream_snapshot():
     assert model_prices.published_price("gpt-6-sol") == {"mode": "tokens", "input": 2, "output": 10}
     assert model_prices.published_price("gpt-6.1-sol") == {"mode": "tokens", "input": 2, "output": 10}
+    assert model_prices.published_price("gpt-6.2-sol") == {"mode": "tokens", "input": 2, "output": 10}
+    assert model_prices.published_price("gpt-6.2-astra") == {"mode": "tokens", "input": 8, "output": 40}
+    for retired in ("gpt-5.6-sol", "gpt-5.6-terra"):
+        assert model_prices.published_price(retired) == {"mode": "unavailable"}
     assert model_prices.published_price("gemini-4-argon") == {"mode": "tokens", "input": 2, "output": 10}
     assert model_prices.published_price("gemini-4-carbon") == {"mode": "tokens", "input": 2, "output": 10}
+    assert model_prices.published_price("gemini-4-hydrogen") == {"mode": "tokens", "input": 1.5, "output": 7.5}
     assert model_prices.published_price("nano-banana-2.1") == {"mode": "request", "request": 0.6}
     assert model_prices.published_price("nano-banana-pro") == {"mode": "request", "request": 0.75}
     assert model_prices.published_price("seedream-5-pro") == {"mode": "request", "request": 0.5}

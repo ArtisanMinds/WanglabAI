@@ -53,6 +53,19 @@ describe('original filenames', () => {
 })
 
 describe('file actions', () => {
+  it('uses the streaming download carrier without reading a preview or buffering a Blob', async () => {
+    const actions = new BrowserFileActions(undefined)
+    const download = vi.fn(async () => {})
+    const read = vi.fn(async () => { throw new Error('File exceeds the 50 MB limit') })
+    await expect(actions.save({ url: 'workspace:large.bin', name: 'large.bin', read, download }, 'download'))
+      .resolves.toEqual({ status: 'requested' })
+    expect(download).toHaveBeenCalledWith(expect.any(AbortSignal))
+    expect(read).not.toHaveBeenCalled()
+    download.mockRejectedValueOnce(new Error('Original file unavailable'))
+    await expect(actions.save({ url: 'workspace:large.bin', read, download }, 'download')).rejects.toThrow('Original file unavailable')
+    expect(read).not.toHaveBeenCalled()
+    actions.dispose()
+  })
   it('saves original encoded bytes and returns each completed destination without retaining history', async () => {
     vi.stubGlobal('Blob', NodeBlob)
     const bridge = native(), actions = new BrowserFileActions(bridge)

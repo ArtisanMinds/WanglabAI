@@ -366,23 +366,43 @@ def _extract_logs(payload: Any) -> list[dict[str, Any]]:
 def select_new_api_log(payload: Any, request_id: str) -> Optional[dict[str, Any]]:
     """Select the newest consume log with an exact request ID match."""
 
-    matches = [
-        entry
-        for entry in _extract_logs(payload)
-        if _as_int(entry.get("type")) == 2 and log_matches_request_id(entry, request_id)
-    ]
-    if not matches:
-        return None
-    # A request can have more than one consume row after an upstream retry.
-    # The newest durable row is the authoritative one.
-    matches.sort(
-        key=lambda entry: (
-            _as_int(entry.get("created_at")),
-            _as_int(entry.get("id")),
-        ),
-        reverse=True,
-    )
-    return copy.deepcopy(matches[0])
+    target = str(request_id or "").strip()
+    return select_new_api_logs(payload, {target}).get(target)
+
+
+def select_new_api_logs(
+    payload: Any, request_ids: Iterable[str]
+) -> dict[str, dict[str, Any]]:
+    """Match a batch in one pass, parsing each log's structured IDs once."""
+
+    targets = {str(value or "").strip() for value in request_ids}
+    targets.discard("")
+    if not targets:
+        return {}
+    selected: dict[str, dict[str, Any]] = {}
+    for entry in _extract_logs(payload):
+        if _as_int(entry.get("type")) != 2:
+            continue
+        matched = set()
+        for key in ("request_id", "upstream_request_id", "requestId", "upstreamRequestId"):
+            value = entry.get(key)
+            if isinstance(value, (str, int)) and not isinstance(value, bool):
+                candidate = str(value).strip()
+                if candidate in targets:
+                    matched.add(candidate)
+        if matched != targets:
+            matched.update(targets.intersection(
+                _iter_request_id_values(_parse_other(entry.get("other")))
+            ))
+        rank = (_as_int(entry.get("created_at")), _as_int(entry.get("id")))
+        for target in matched:
+            previous = selected.get(target)
+            if previous is None or rank > (
+                _as_int(previous.get("created_at")), _as_int(previous.get("id"))
+            ):
+                selected[target] = entry
+    # Copy only winning rows; callers may enrich a receipt independently.
+    return {target: copy.deepcopy(entry) for target, entry in selected.items()}
 
 
 def new_api_log_usage(log_entry: dict[str, Any], *, model: dict | None = None, settings: BillingSettings | None = None) -> dict[str, Any]:
@@ -701,6 +721,20 @@ class NewAPIBillingRecord:
         )
 
 
+def _records_from_snapshot(
+    payload: Any, request_ids: Iterable[str]
+) -> dict[str, NewAPIBillingRecord]:
+    """Run matching and receipt metadata reads in the same worker thread.
+
+    Billing settings/model reads open their own database sessions; no live
+    session, HTTP client or resolver lock crosses the thread boundary.
+    """
+    return {
+        target: NewAPIBillingRecord.from_log(target, entry)
+        for target, entry in select_new_api_logs(payload, request_ids).items()
+    }
+
+
 async def _fetch_payload(
     *,
     url: str,
@@ -859,12 +893,11 @@ class NewAPIBillingResolver:
         cached = await self._cached(key)
         if cached is not None:
             return cached
-        selected = select_new_api_log(
-            await self._snapshot(root, str(api_key or ""), session), target
-        )
-        if selected is None:
+        payload = await self._snapshot(root, str(api_key or ""), session)
+        records = await asyncio.to_thread(_records_from_snapshot, payload, {target})
+        record = records.get(target)
+        if record is None:
             return None
-        record = NewAPIBillingRecord.from_log(target, selected)
         await self._store(key, record)
         return record
 
@@ -895,11 +928,8 @@ class NewAPIBillingResolver:
         if not missing:
             return result
         payload = await self._snapshot(root, str(api_key or ""), session)
-        for target in missing:
-            selected = select_new_api_log(payload, target)
-            if selected is None:
-                continue
-            record = NewAPIBillingRecord.from_log(target, selected)
+        records = await asyncio.to_thread(_records_from_snapshot, payload, missing)
+        for target, record in records.items():
             result[target] = record
             await self._store(self._key(root, api_key, target), record)
         return result

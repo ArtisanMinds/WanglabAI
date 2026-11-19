@@ -149,6 +149,36 @@
   background: transparent; color: var(--dsw-alias-label-primary);
   font: var(--dsl-code-block-content-font); }
 
+/* The numbered lines size the editing surface. The textarea and its gutter
+   share the document scrollport, including when long lines wrap. */
+.numberedEditor {
+  position: relative;
+  box-sizing: border-box;
+  min-width: 100%;
+  min-height: 100%;
+}
+.block[data-wrapped="false"] .numberedEditor { width: max-content; }
+.numberedEditor .editorMeasure {
+  padding: 16px;
+  color: transparent;
+  pointer-events: none;
+  user-select: none;
+}
+.numberedEditor .editor {
+  position: absolute;
+  inset: 0;
+  height: 100%;
+  min-height: 0;
+  padding: 16px;
+  padding-inline-start: calc(16px + var(--dsl-code-block-line-number-width) + 12px);
+  resize: none;
+  overflow: hidden;
+  background: transparent;
+  white-space: var(--dsl-code-block-line-white-space, pre-wrap);
+  overflow-wrap: anywhere;
+  tab-size: inherit;
+}
+
 .error { padding: 8px 16px; color: var(--dsw-alias-state-error-primary); font: var(--dsw-font-xs-13); }
 .previewBody { padding: 4px 16px 16px; }
 .previewStatus { padding: 12px 16px; color: var(--dsw-alias-label-secondary); font: var(--dsw-font-xs-13); }

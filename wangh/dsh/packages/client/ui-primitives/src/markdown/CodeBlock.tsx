@@ -100,7 +100,9 @@ export function CodeBlock({
   useEffect(() => { setCollapsed(preferences?.collapse ?? false) }, [preferences?.collapse])
   useEffect(() => { setPreviewFailed(false) }, [code, lang])
   useEffect(() => { if (draft !== null) editorRef.current?.focus() }, [draft === null])
-  const sourceLines = lineNumbers ? trimmed.split('\n') : undefined
+  const sourceLines = useMemo(() => lineNumbers
+    ? (draft === null ? trimmed : draft.replace(/\r\n?/g, '\n')).split('\n')
+    : undefined, [lineNumbers, draft, trimmed])
   const rootRef = useRef<HTMLDivElement>(null)
   const activated = useViewportHighlighting(rootRef, lang, canPreview)
   // Preview and source share one visible surface; hidden source needs no grammar work.
@@ -226,13 +228,14 @@ export function CodeBlock({
   // shiki's HTML output is a static span tree it generated from `code` (no
   // user HTML passes through), the sanctioned innerHTML consumption path per
   // shiki's own docs.
-  const body = streamedBody !== undefined
+  const plainSource = () => sourceLines === undefined ? trimmed : sourceLines.map((line, index) => (
+    <Fragment key={index}>{index > 0 && '\n'}<span className="line">{line}</span></Fragment>
+  ))
+  const body = draft !== null ? null : streamedBody !== undefined
     ? streamedBody
     : html === undefined
       ? (
-        <pre className={css.plain}><code>{sourceLines === undefined ? trimmed : sourceLines.map((line, index) => (
-          <Fragment key={index}>{index > 0 && '\n'}<span className="line">{line}</span></Fragment>
-        ))}</code></pre>
+        <pre className={css.plain}><code>{plainSource()}</code></pre>
       )
 
       : (
@@ -283,13 +286,15 @@ export function CodeBlock({
       {saveError !== null && <div role="alert" className={css.previewStatus}>{saveError}</div>}
       {previewFailed && <div className={css.previewStatus} role="status">{renderPreview?.failed}</div>}
       <div hidden={collapsed && draft === null} ref={contentRef} className={css.content} data-code-block-content>
-        {draft !== null ? <textarea ref={editorRef} className={css.editor} aria-label={editing?.labels.edit}
+        {draft !== null ? <div className={lineNumbers ? css.numberedEditor : undefined}>
+          {lineNumbers && <pre aria-hidden="true" className={css.editorMeasure}><code>{plainSource()}</code></pre>}
+          <textarea ref={editorRef} className={css.editor} aria-label={editing?.labels.edit}
           value={draft} disabled={saving} onChange={event => { setDraft(event.target.value) }} wrap={wrapped ? 'soft' : 'off'} spellCheck={false}
-          rows={Math.min(24, Math.max(4, draft.split('\n').length))}
+          rows={lineNumbers ? 1 : Math.min(24, Math.max(4, draft.split('\n').length))}
           onKeyDown={event => {
             if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') { event.preventDefault(); event.stopPropagation(); void save() }
             else if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); cancelEdit() }
-          }} />
+          }} /></div>
           : showPreview && activated && !collapsed && previewLanguage !== undefined && renderPreview !== undefined ? <CodePreview code={trimmed} language={previewLanguage} label={renderPreview.label}
               loadingLabel={renderPreview.loading} wrap={wrapped} labels={renderPreview.labels} onFailure={previewFailure} /> : body}
       </div>

@@ -388,7 +388,7 @@
 			chatId !== pendingSkillUse.chatId
 		)
 			return;
-		const { skillId, prompt, requestId } = pendingSkillUse;
+		const { skillId, prompt, requestId, enableSubagents } = pendingSkillUse;
 		pendingSkillUse = null;
 		frame.contentWindow.postMessage(
 			{
@@ -396,6 +396,7 @@
 				sessionId: frameSessionId,
 				skillId,
 				prompt,
+				enableSubagents,
 				requestId
 			},
 			window.origin

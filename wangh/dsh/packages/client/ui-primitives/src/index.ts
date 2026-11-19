@@ -141,6 +141,7 @@ export * from './upload-items.ts'
 export * from './pasted-file.ts'
 
 export { uploadRequest, MAX_UPLOAD_BYTES } from './upload-request.ts'
+export { downloadFile, requestBrowserDownload } from './download-file.ts'
 
 export { readWorkspaceEdits, rememberWorkspaceEdit } from './workspace-edits.ts'
 export type { WorkspaceEdit } from './workspace-edits.ts'

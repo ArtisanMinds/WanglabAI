@@ -2,7 +2,7 @@
 import type { WorkspaceEdit } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { CompareWorkspaceFiles } from './file-comparison.ts'
 import { parseFileComparison } from './file-comparison.ts'
-import { MAX_UPLOAD_BYTES, uploadRequest } from '@deepseek-ai/dsh-client-ui-primitives'
+import { downloadFile, requestBrowserDownload, MAX_UPLOAD_BYTES, uploadRequest } from '@deepseek-ai/dsh-client-ui-primitives'
 
 /** A live executor still needs the workspace archive endpoint. */
 export class WorkspaceUpdatingError extends Error {}
@@ -54,11 +54,6 @@ export function createWorkspaceOperations(base: URL, failed: string): WorkspaceO
     check(await fetch(endpoint(path), { method: 'POST', credentials: 'same-origin',
       headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal }))
   const downloadUrl = (path: string): string => { const url = endpoint('download'); url.searchParams.set('path', path); return url.href }
-  const handoff = (url: string, name: string): void => {
-    const anchor = document.createElement('a')
-    anchor.href = url; anchor.download = name
-    document.body.append(anchor); anchor.click(); anchor.remove()
-  }
   return {
     compare: async (original, revised, ignoreWhitespace, signal) => {
       const value = await check(await fetch(endpoint('compare'), { method: 'POST', credentials: 'same-origin', signal,
@@ -105,10 +100,7 @@ export function createWorkspaceOperations(base: URL, failed: string): WorkspaceO
       const only = entries.length === 1 ? entries[0] : undefined
       if (only !== undefined && !only.directory) {
         const url = downloadUrl(only.path)
-        const response = await fetch(url, { method: 'HEAD', credentials: 'same-origin', signal })
-        checkAccount(); signal.throwIfAborted()
-        if (!response.ok) throw new Error(failed)
-        handoff(url, only.name)
+        await downloadFile(url, only.name, signal, checkAccount, failed)
         return
       }
       const response = await fetch(endpoint('archive'), { method: 'POST', credentials: 'same-origin', signal,
@@ -117,7 +109,7 @@ export function createWorkspaceOperations(base: URL, failed: string): WorkspaceO
       const blob = await response.blob()
       checkAccount(); signal.throwIfAborted()
       const url = URL.createObjectURL(blob)
-      handoff(url, 'download.zip')
+      requestBrowserDownload(url, 'download.zip')
       // The browser takes ownership asynchronously after the anchor gesture.
       setTimeout(() => { URL.revokeObjectURL(url) }, 60_000)
     },

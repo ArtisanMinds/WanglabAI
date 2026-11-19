@@ -6,6 +6,7 @@ import type {} from '@deepseek-ai/dsh-api-session-controller/remote'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { FileActions, FileActionSource } from '../types.ts'
 import { fileMediaUrl } from '@deepseek-ai/dsh-util-workspace-path'
+import { downloadFile } from '@deepseek-ai/dsh-client-ui-primitives'
 import mime from 'mime'
 import type { FileActionKey } from './locales.ts'
 
@@ -22,6 +23,20 @@ export function registerFileMenus(ctx: Context, actions: FileActions, t: (key: F
     const result = await ctx.remote.workspaceFiles.readBytes(sessionId, path, {}, signal)
     if (!result.ok) throw new Error(error)
     return new Blob([new Uint8Array(result.value.data)], { type: mediaType })
+  }
+  const download = (sessionId: SessionId | undefined, path: string | undefined, name: string): Pick<FileActionSource, 'download'> => {
+    const host = window as Window & { __DSH_BASE_PATH__?: string; __DSH_SESSION_ID__?: string; __DSH_STORAGE_NAMESPACE__?: string }
+    const base = host.__DSH_BASE_PATH__, account = host.__DSH_STORAGE_NAMESPACE__
+    if (actions.canSaveAs || path === undefined || sessionId === undefined || host.__DSH_SESSION_ID__ !== sessionId
+      || base === undefined || !base.startsWith('/') || base.startsWith('//')) return {}
+    const url = new URL(`${base.replace(/\/$/, '')}/_wangh/workspace/download`, location.origin)
+    url.searchParams.set('path', path)
+    const checkCurrent = () => {
+      lifetime.signal.throwIfAborted()
+      if (host.__DSH_BASE_PATH__ !== base || host.__DSH_SESSION_ID__ !== sessionId || host.__DSH_STORAGE_NAMESPACE__ !== account)
+        throw new Error('File context changed')
+    }
+    return { download: signal => downloadFile(url.href, name, signal, checkCurrent, 'Original file unavailable') }
   }
   const save = async (source: FileActionSource, mode: 'download' | 'saveAs'): Promise<void> => {
     const result = await actions.save(source, mode)
@@ -59,11 +74,13 @@ export function registerFileMenus(ctx: Context, actions: FileActions, t: (key: F
       signal.throwIfAborted()
       const available = absolutePath !== undefined
       const mediaType = mime.getType(path) ?? ''
+      const name = path.slice(Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\')) + 1)
       const source: FileActionSource = {
         url: fileMediaUrl(document.baseURI, absolutePath ?? path) ?? path,
-        name: path.slice(Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\')) + 1),
+        name,
         mediaType,
         read: read(sessionId, path, mediaType, 'Original file unavailable'),
+        ...download(sessionId, path, name),
       }
       return [
         ...mediaType.startsWith('image/') ? [
@@ -89,6 +106,7 @@ export function registerFileMenus(ctx: Context, actions: FileActions, t: (key: F
       const mediaType = target.mediaType || mime.getType(name ?? target.url) || undefined
       const source: FileActionSource = {
         ...target,
+        ...download(sessionId, path, name ?? 'image'),
         ...(name === undefined ? {} : { name }),
         ...(mediaType === undefined ? {} : { mediaType }),
         ...(path === undefined || sessionId === undefined ? {} : {

@@ -14,6 +14,8 @@ Desktop product events use the optional [product analytics service](../product-a
 
 Use one conversation shell for Session history, drafts, attachments, and interchangeable views such as Chat. Embedded conversations use the workspace bound by OpenWebUI and respect its chat-width preference. Historical images share a Session-authorized URL cache, which releases its URLs when the Session binding ends.
 
+The composer recalls accepted plain text with ↑ on the first displayed line and ↓ on the last. Moving past the newest entry restores the unsent semantic draft and caret; editing recalled text starts a new draft. IME, modified arrows, selections and open completion menus keep their existing behavior. The bounded browser history follows the existing account namespace and is read when recall starts, so another conversation or window on the same site can reuse it. Attachments, including pasted text files, are not recalled; current draft attachments remain in place. Navigation is adapted from the authorized LiveAgent implementation, with DSH draft and storage handling.
+
 ## Table of Contents
 
 - [Conversation assembly](#conversation-assembly)

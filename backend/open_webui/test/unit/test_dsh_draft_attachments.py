@@ -357,7 +357,7 @@ async def test_attachment_move_out_uses_owned_original_and_distinct_physical_rec
 
 
 @pytest.mark.asyncio
-async def test_discard_removes_only_the_cache_and_refuses_regular_uploads(monkeypatch, cache, tmp_path):
+async def test_discard_queues_only_the_cache_and_refuses_regular_uploads(monkeypatch, cache, tmp_path):
     user, records = cache
     staged = await _stage(user)
     record = records[staged["id"]]
@@ -367,7 +367,11 @@ async def test_discard_removes_only_the_cache_and_refuses_regular_uploads(monkey
     db.query.return_value.filter_by.return_value.with_for_update.return_value.first.return_value = record
     monkeypatch.setattr(dsh_attachments, "get_db", lambda: nullcontext(db))
     assert await dsh_attachments.discard_attachment(record.id, user) == {"removed": True}
-    assert not Path(record.path).exists()
+    assert Path(record.path).exists()  # Physical deletion runs after commit.
+    job = db.add.call_args.args[0]
+    assert job.kind == "file" and job.payload == {"path": record.path}
+    db.delete.assert_called_once_with(record)
+    db.commit.assert_called_once()
     assert workspace_copy.read_text() == "sent file"
     record.meta = {"data": {}}
     record.path = str(workspace_copy)

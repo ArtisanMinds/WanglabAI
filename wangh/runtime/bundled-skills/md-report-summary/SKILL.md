@@ -21,7 +21,7 @@ Identify the reporting period, audience, topic, and available material from the 
 | Retrospective | Goals versus results, evidence, contributing causes, corrective actions |
 | Introduction | Purpose, audience, current capabilities, evidence, relevant use cases |
 
-Read the relevant section of [the upstream templates](reference/templates.md). For a weekly report, default to the results-oriented APB structure; use 3P when the user requests a progress-oriented team update. Do not make a separate selection question when the request already supplies enough direction.
+Read the relevant section of [the templates](reference/templates.md). For a weekly report, default to the results-oriented APB structure; use 3P when the user requests a progress-oriented team update. Do not make a separate selection question when the request already supplies enough direction.
 
 ## Work from Evidence
 

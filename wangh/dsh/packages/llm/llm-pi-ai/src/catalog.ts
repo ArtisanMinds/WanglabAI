@@ -252,6 +252,8 @@ export function catalogModels(provider: string): Map<string, Model<Api>> {
   for (const [id, name, off] of [
     ['gpt-6-sol', 'GPT-6 Sol', 'none'],
     ['gpt-6.1-sol', 'GPT-6.1 Sol', null],
+    ['gpt-6.2-sol', 'GPT-6.2 Sol', null],
+    ['gpt-6.2-astra', 'GPT-6.2 Astra', null],
   ] as const) {
     if (provider !== 'openai' || catalog.has(id)) continue
     catalog.set(id, {

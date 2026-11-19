@@ -1,4 +1,5 @@
 import asyncio
+import threading
 from contextlib import suppress
 from decimal import Decimal
 
@@ -18,6 +19,7 @@ from open_webui.utils.new_api_billing import (
     normalize_new_api_base_url,
     resolve_new_api_usage,
     select_new_api_log,
+    select_new_api_logs,
 )
 from open_webui.utils.credit.models import CompletionUsage
 from open_webui.utils.credit.usage import CreditDeduct
@@ -26,8 +28,10 @@ from open_webui.utils.credit.usage import CreditDeduct
 def billing_catalog(monkeypatch):
     from open_webui.utils import new_api_billing
     monkeypatch.setattr(new_api_billing, 'billing_model_metadata', lambda _id, **_kwargs: None)
-    from open_webui.utils.billing_settings import BillingSettings, INITIAL_GROUP_MULTIPLIERS
-    monkeypatch.setattr(new_api_billing, 'load_billing_settings', lambda: (BillingSettings(default_multiplier='1.05', groups=INITIAL_GROUP_MULTIPLIERS), 1))
+    from open_webui.utils.billing_settings import BillingSettings
+    # for_group already applies initial multipliers; aliases in that fallback
+    # table are intentionally not a valid administrator groups document.
+    monkeypatch.setattr(new_api_billing, 'load_billing_settings', lambda: (BillingSettings(default_multiplier='1.05'), 1))
 
 
 
@@ -641,6 +645,71 @@ async def test_missing_log_returns_none_without_synthesizing_billing():
         request_id="req-missing",
     )
     assert result is None
+
+
+def test_batch_selection_preserves_exact_aliases_latest_row_and_copy(monkeypatch):
+    from open_webui.utils import new_api_billing
+
+    payload = {"data": [
+        {"id": 1, "created_at": 2, "type": 2, "request_id": "req-a", "quota": 1},
+        {"id": 2, "created_at": 2, "type": 2, "request_id": "req-a", "quota": 2,
+         "other": {"usage": [{"upstream_request_id": "req-b"}]}},
+        {"id": 3, "created_at": 2, "type": 5, "request_id": "req-a", "quota": 99},
+        {"id": 4, "type": 2, "request_id": "req-ab", "quota": 99,
+         "other": {"message": "req-missing", "request_id": True}},
+    ]}
+    original = new_api_billing._parse_other
+    parsed = []
+
+    def parse_once(value):
+        parsed.append(value)
+        return original(value)
+
+    monkeypatch.setattr(new_api_billing, "_parse_other", parse_once)
+    selected = select_new_api_logs(payload, ["req-a", "req-b", "req-missing"])
+    assert set(selected) == {"req-a", "req-b"}
+    assert selected["req-a"]["quota"] == selected["req-b"]["quota"] == 2
+    assert len(parsed) == 3  # One per consume row, independent of target count.
+    selected["req-a"]["other"]["usage"][0]["upstream_request_id"] = "changed"
+    assert selected["req-b"]["other"]["usage"][0]["upstream_request_id"] == "req-b"
+    assert payload["data"][1]["other"]["usage"][0]["upstream_request_id"] == "req-b"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("batch", [False, True])
+async def test_receipt_matching_and_metadata_leave_event_loop_responsive(monkeypatch, batch):
+    from open_webui.utils import new_api_billing
+
+    loop = asyncio.get_running_loop()
+    main_thread = threading.get_ident()
+    started = asyncio.Event()
+    release = threading.Event()
+    original = new_api_billing._records_from_snapshot
+
+    def slow_receipt_work(payload, targets):
+        assert threading.get_ident() != main_thread
+        loop.call_soon_threadsafe(started.set)
+        assert release.wait(2), "event loop could not release the receipt worker"
+        return original(payload, targets)
+
+    monkeypatch.setattr(new_api_billing, "_records_from_snapshot", slow_receipt_work)
+
+    async def fetcher(**_kwargs):
+        return {"data": [{"type": 2, "request_id": "req-worker", "quota": 7}]}
+
+    resolver = NewAPIBillingResolver(fetcher=fetcher)
+    options = {"base_url": "http://new-api:3000/v1", "api_key": "sk-synthetic"}
+    operation = (resolver.lookup_many(**options, request_ids=["req-worker"]) if batch
+                 else resolver.lookup(**options, request_id="req-worker"))
+    task = asyncio.create_task(operation)
+    try:
+        await asyncio.wait_for(started.wait(), timeout=2)
+        assert not task.done()
+    finally:
+        release.set()
+    result = await task
+    record = result["req-worker"] if batch else result
+    assert record.cost["new_api_quota"] == 7
 
 
 @pytest.mark.asyncio

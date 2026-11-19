@@ -265,7 +265,7 @@
 		detailPane?.scrollTo({ top: 0 });
 	}
 
-	async function useSkill(id: string, prompt = '') {
+	async function useSkill(id: string, prompt = '', enableSubagents = false) {
 		if (busy) return;
 		const current = crypto.randomUUID();
 		requestId = current;
@@ -277,7 +277,7 @@
 			error = $i18n.t('The composer is unavailable. Try again shortly.');
 		}, USE_TIMEOUT_MS);
 		error = '';
-		const detail = { skillId: id, prompt: id === 'professional-search' ? '' : prompt, requestId, folder: $selectedFolder };
+		const detail = { skillId: id, prompt: id === 'professional-search' ? '' : prompt, enableSubagents, requestId, folder: $selectedFolder };
 		try {
 			const event = new CustomEvent('wangh:skill-draft', { detail, cancelable: true });
 			window.dispatchEvent(event);
@@ -459,7 +459,7 @@
 											class="icon-button example-use"
 											aria-label={$i18n.t('Use example') + ': ' + $i18n.t(example.title)}
 											disabled={busy}
-											on:click={() => useSkill(selected.id, $i18n.t(example.prompt))}
+									on:click={() => useSkill(selected.id, $i18n.t(example.prompt), 'enableSubagents' in example && example.enableSubagents === true)}
 											><ArrowRight className="size-4" /></button
 										>
 									</Tooltip>

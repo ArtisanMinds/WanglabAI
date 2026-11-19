@@ -100,6 +100,8 @@ A provider pi-ai ships a login for can be signed into through the harness author
 
 ### Resolve the model catalog
 
+GPT-6.2 Astra and Sol use Responses with low, medium, high, xhigh, and max reasoning. Both accept text and images; neither offers off or minimal reasoning.
+
 A profile's `models` list replaces the route's installed catalog rather than extending it; each entry defaults its unset fields from the installed model of the same id, so narrowing a route to two models, correcting one capacity, or adding a model newer than the installed catalog are one-line edits. `modelOverrides` reshapes individual installed-catalog models without that cost — correct one model, keep the other thirty-seven — and is refused when set beside a `models` list, on a hand-declared route, or naming a model the catalog does not describe, because a silently unchanged model would be a typo someone hunts for later.
 
 The adapter includes verified model entries ahead of its installed pi-ai release on catalog routes; installed entries take precedence when that release includes the same id. These entries support the same `models` and `modelOverrides` configuration as other catalog models.

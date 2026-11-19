@@ -3,11 +3,7 @@ name: video-production
 disable-model-invocation: true
 user-invocable: true
 description: "Create product promos, explainers, kinetic typography, and short motion videos with editable HTML, storyboards, frame previews, and locally rendered MP4. Edit existing footage with the installed media tools."
-license: MIT
 compatibility: "WanglabAI Executor: Node 22, agent-browser, Chromium, ffmpeg, ffprobe, and CJK fonts. No additional API key or task-time package installation is needed for local motion videos."
-metadata:
-  author: WanglabAI
-  version: 0.8.1
 ---
 
 # Video Production
@@ -35,7 +31,7 @@ node /opt/wangh/bundled-skills/video-production/scripts/video.mjs init ./my-vide
 
 This creates a **new** project directory with `index.html`, `storyboard.md`, and `audio.mjs`. Choose a new path for revisions; existing directories are preserved. When an output path exists, choose a numbered revision such as `my-video-delivery-2`; never delete an existing project, review, or delivery directory to reuse its name. Replace the template's demo `plate('title', ...)` with scenes for the actual brief. Read `reference/framewright/guide.md` before modifying the engine; `reference/framewright/styles.md` supplies visual systems when needed.
 
-The copied references describe upstream tools and optional painting/world engines that are not bundled here. Use their scene design and timing guidance; use the `video.mjs` commands in this entry for initialization, previews, and rendering. Keep patches focused on the scene block instead of rewriting the engine.
+Use the references for scene design and timing. Use the `video.mjs` commands in this entry for initialization, previews, and rendering. Keep patches focused on the scene block instead of rewriting the engine.
 
 Keep the engine and boot section, `window.__ready`, and the `window.RISO` API intact. `RISO.frame(frame,width,seed)` returns a PNG, `RISO.contact(...)` a contact sheet, and `RISO.curves()` the audio timeline. Frame rendering must depend only on the frame number, seed, and width. Use the provided seeded random generators. Do not use clocks, `Math.random`, persistent drawing state, CSS animation, or live animation time inside scene drawing. The template's `requestAnimationFrame` playback loop is only for interactive preview.
 
@@ -65,7 +61,3 @@ Supported aspect ratios: `16:9`, `9:16`, `1:1`, and `4:5`. Use an even width fro
 The output includes `video.mp4` (H.264, optional AAC audio), `cover.png` from the middle of the first scene, `contact-sheet.png`, `encoded-frame.png` extracted from the actual MP4, `curves.json`, `report.json`, and frame PNGs. Audio is padded or trimmed to the intended video duration. `report.json` records actual ffprobe streams, frame count, dimensions, and duration; mismatched frame count or duration fails the command. Open the encoded frame as well as the contact sheet and correct visible defects before delivery.
 
 Deliver links to the MP4, editable HTML, storyboard, and cover. State actual duration and dimensions, whether audio is included, and any missing media or visual limitations. Preserve previous projects, inputs, outputs, and review evidence. An MP4's technical verification does not replace visual or audio review.
-
-## Sources
-
-The catalog and its license come from a local community catalog checkout. The Framewright engine, soundtrack template, storyboard template, and selected references are copied unchanged from its MIT source. `UPSTREAM.json` records exact commits and SHA-256 hashes. The local `scripts/video.mjs` adapts rendering to the browser and ffmpeg already installed in WanglabAI.
