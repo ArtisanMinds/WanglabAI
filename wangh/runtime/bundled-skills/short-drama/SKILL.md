@@ -37,6 +37,8 @@ Read the applicable stage before starting. All paths below are relative to this 
 | Edit media that already exists in the workspace | [Editing](skills/short-drama-edit/SKILL.md) |
 | Prepare or collect explicitly requested media production | [Production](skills/short-drama-produce/SKILL.md) |
 
+When reconstructing a script from an existing clip, use the breakdown tool's `measure`, `subtitle-sheet` and `subtitles` commands to review representative frames and numbered subtitle crops. Check the text against the audio and attach it with `transcript --subtitles`. Export individual shot clips only when the task needs them.
+
 ## Project files
 
 Each episode maintains its script, visual decisions, storyboard, image prompts, and video prompts as needed. Keep existing names and stable IDs. Do not invent missing source material, references, or completed production. Read only the current episode and its direct inputs; use the indexing tools for long novels or multi-episode scripts.

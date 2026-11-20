@@ -36,6 +36,7 @@
 	import Chat from '$lib/components/chat/Chat.svelte';
 	import { Shortcut, matchShortcut } from '$lib/shortcuts';
 	import { queueChatAction } from '$lib/utils/chatActions';
+	import { loadSkillMarket } from '$lib/utils/load-skill-market';
 
 	const i18n = getContext('i18n');
 
@@ -270,7 +271,7 @@
 	{/await}
 {/if}
 {#if $showSkillMarket}
-	{#await loadOverlay(() => import('$lib/components/skills/SkillMarket.svelte'), () => showSkillMarket.set(false)) then module}
+	{#await loadOverlay(loadSkillMarket, () => showSkillMarket.set(false)) then module}
 		{#if module}<svelte:component this={module.default} bind:show={$showSkillMarket} />{/if}
 	{/await}
 {/if}

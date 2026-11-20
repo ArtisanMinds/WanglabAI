@@ -40,6 +40,7 @@ import argparse
 import hashlib
 import json
 import math
+import os
 import re
 import shutil
 import statistics
@@ -112,7 +113,7 @@ SHOT_CLIP_SHORT_SIDE = 720
 LAST_FRAME_LEAD_FRAMES = 1.5
 SUBTITLE_SUFFIX = ".subtitles.json"
 # The bottom-centre strip where burned-in subtitles sit: left, top, right, bottom.
-DEFAULT_SUBTITLE_BAND = (0.15, 0.86, 0.85, 0.96)
+DEFAULT_SUBTITLE_BAND = (0.08, 0.78, 0.92, 0.99)
 DEFAULT_SUBTITLE_FPS = 10.0
 # Subtitle glyphs are near-white; outlines and most backgrounds are darker.
 DEFAULT_SUBTITLE_BRIGHT = 225
@@ -120,11 +121,12 @@ SUBTITLE_SAMPLE_WIDTH = 720
 # Glyph outlines: a pixel this dark exactly this many pixels left or right of a bright one.
 SUBTITLE_DARK = 80
 SUBTITLE_OUTLINE_REACH = 2
-# A frame shows text when this share of the band is bright.
-SUBTITLE_MIN_SHARE = 0.002
+# A frame shows text when this share of the band is bright; single-character cues ("是", "嗯") are small.
+SUBTITLE_MIN_SHARE = 0.0007
 # The text changed when this share of its bright pixels moved between frames.
 SUBTITLE_CHANGE_SHARE = 0.5
 SUBTITLE_MIN_SECONDS = 0.2
+SUBTITLE_SHEET_PAGE_SIZE = 40
 # --color: a pixel is the glyph colour when no channel is further off than this.
 DEFAULT_COLOR_TOLERANCE = 60
 # Calibration sheet: frames scanned per second, frames shown, picture width,
@@ -140,10 +142,36 @@ SUBTITLE_ROW_MIN_SHARE = 0.01
 # Measured shots: frame-difference candidates at this lower threshold are
 # listed inside each shot for the per-shot pass to confirm.
 DEFAULT_INNER_THRESHOLD = 0.1
+TAIL_CANDIDATE_THRESHOLD = 0.05
 # A candidate this close to a shot's edge is the measured cut itself.
 INNER_EDGE_SECONDS = 0.1
 # Candidates closer than this belong to one flicker run.
 CANDIDATE_RUN_SECONDS = 0.3
+
+_GLYPH_5X7: Dict[str, Tuple[str, ...]] = {
+    "0": ("01110", "10001", "10011", "10101", "11001", "10001", "01110"),
+    "1": ("00100", "01100", "00100", "00100", "00100", "00100", "01110"),
+    "2": ("01110", "10001", "00001", "00110", "01000", "10000", "11111"),
+    "3": ("11110", "00001", "00001", "01110", "00001", "00001", "11110"),
+    "4": ("00010", "00110", "01010", "10010", "11111", "00010", "00010"),
+    "5": ("11111", "10000", "11110", "00001", "00001", "10001", "01110"),
+    "6": ("00110", "01000", "10000", "11110", "10001", "10001", "01110"),
+    "7": ("11111", "00001", "00010", "00100", "01000", "01000", "01000"),
+    "8": ("01110", "10001", "10001", "01110", "10001", "10001", "01110"),
+    "9": ("01110", "10001", "10001", "01111", "00001", "00010", "01100"),
+    "D": ("11110", "10001", "10001", "10001", "10001", "10001", "11110"),
+    "E": ("11111", "10000", "10000", "11110", "10000", "10000", "11111"),
+    "N": ("10001", "11001", "10101", "10011", "10001", "10001", "10001"),
+    "O": ("01110", "10001", "10001", "10001", "10001", "10001", "01110"),
+    "P": ("11110", "10001", "10001", "11110", "10000", "10000", "10000"),
+    "S": ("01111", "10000", "10000", "01110", "00001", "00001", "11110"),
+    "T": ("11111", "00100", "00100", "00100", "00100", "00100", "00100"),
+    "s": ("00000", "00000", "01111", "10000", "01110", "00001", "11110"),
+    ":": ("00000", "00100", "00100", "00000", "00100", "00100", "00000"),
+    ".": ("00000", "00000", "00000", "00000", "00000", "00110", "00110"),
+    "-": ("00000", "00000", "00000", "11111", "00000", "00000", "00000"),
+    " ": ("00000", "00000", "00000", "00000", "00000", "00000", "00000"),
+}
 
 
 class BreakdownError(Exception):
@@ -155,18 +183,96 @@ class BreakdownError(Exception):
 
 def _require(name: str) -> str:
     found = shutil.which(name)
+    if found is None and os.environ.get("PATH", ""):
+        for folder in (
+            Path.home() / ".local" / "bin",
+            Path("/opt/homebrew/bin"),
+            Path("/usr/local/bin"),
+        ):
+            candidate = shutil.which(name, path=str(folder))
+            if candidate is not None:
+                return candidate
     if found is None:
         raise BreakdownError(
-            f"PATH 上没有 {name}。测量真实视频需要 ffmpeg 与 ffprobe；没有它就没有可报告的数字，"
-            "先安装，不用别的手段近似。"
+            f"PATH 上没有 {name}。请先安装 ffmpeg 与 ffprobe 后再测量真实视频。"
         )
     return found
+
+
+def _format_stamp_clock(seconds: float) -> str:
+    total = max(0.0, float(seconds))
+    minutes = int(total // 60)
+    rem = total - minutes * 60
+    if rem >= 59.95:
+        minutes += 1
+        rem = 0.0
+    return f"{minutes:02d}:{rem:04.1f}"
+
+
+def _draw_bitmap_text(
+    buf: bytearray,
+    width: int,
+    height: int,
+    x: int,
+    y: int,
+    text: str,
+    scale: int = 2,
+    color: bytes = b"\xff\xd4\x00",
+) -> None:
+    stride = width * 3
+    cursor_x = x
+    for char in text:
+        glyph = _GLYPH_5X7.get(char, _GLYPH_5X7[" "])
+        for gy, row_bits in enumerate(glyph):
+            for gx, bit in enumerate(row_bits):
+                if bit != "1":
+                    continue
+                for dy in range(scale):
+                    py = y + gy * scale + dy
+                    if not 0 <= py < height:
+                        continue
+                    row_offset = py * stride
+                    for dx in range(scale):
+                        px = cursor_x + gx * scale + dx
+                        if 0 <= px < width:
+                            at = row_offset + px * 3
+                            buf[at : at + 3] = color
+        cursor_x += 6 * scale
+
+
+def _write_ppm_jpeg(ffmpeg: str, width: int, height: int, rgb: bytes, out: Path) -> bool:
+    header = f"P6\n{width} {height}\n255\n".encode("ascii")
+    if out.exists():
+        out.unlink()
+    result = subprocess.run(
+        [
+            ffmpeg,
+            "-v",
+            "error",
+            "-f",
+            "image2pipe",
+            "-vcodec",
+            "ppm",
+            "-i",
+            "-",
+            "-frames:v",
+            "1",
+            "-q:v",
+            "3",
+            "-y",
+            str(out),
+        ],
+        input=header + rgb,
+        capture_output=True,
+        check=False,
+    )
+    return result.returncode == 0 and out.is_file()
 
 
 def probe(video: Path) -> Dict[str, Any]:
     result = subprocess.run(
         [_require("ffprobe"), "-v", "error", "-select_streams", "v:0",
-         "-show_entries", "stream=width,height:stream_tags=rotate:stream_side_data=rotation:format=duration",
+         "-show_streams", "-show_format",
          "-of", "json", str(video)],
         capture_output=True, text=True, check=False,
     )
@@ -213,27 +319,125 @@ def shot_lengths(duration: float, cuts: Iterable[float]) -> List[float]:
     return [round(bounds[index + 1] - bounds[index], 3) for index in range(len(bounds) - 1)]
 
 
-def contact_sheet(video: Path, lengths: Sequence[float], out: Path, columns: int = 8) -> None:
-    ffmpeg = _require("ffmpeg")
-    with tempfile.TemporaryDirectory() as tmp:
-        start = 0.0
-        for index, length in enumerate(lengths):
-            middle = start + length / 2
-            start += length
-            subprocess.run(
-                [ffmpeg, "-v", "error", "-ss", f"{middle:.3f}", "-i", str(video), "-map", "0:v:0",
-                 "-frames:v", "1", "-vf", "scale=320:-2", "-y", f"{tmp}/{index:04d}.jpg"],
-                check=False,
-            )
-        frames = sorted(Path(tmp).glob("*.jpg"))
-        if not frames:
-            return
-        rows = (len(frames) + columns - 1) // columns
-        subprocess.run(
-            [ffmpeg, "-v", "error", "-framerate", "1", "-i", f"{tmp}/%04d.jpg",
-             "-vf", f"tile={columns}x{rows}:padding=2", "-frames:v", "1", "-y", str(out)],
-            check=False,
+def _detect_tail_candidates(
+    video: Path, start: float, duration: float, threshold: float = TAIL_CANDIDATE_THRESHOLD
+) -> List[float]:
+    if duration - start <= 1.5:
+        return []
+    result = subprocess.run(
+        [
+            _require("ffmpeg"),
+            "-hide_banner",
+            "-nostats",
+            "-ss",
+            f"{start:.3f}",
+            "-i",
+            str(video),
+            "-map",
+            "0:v:0",
+            "-vf",
+            f"scale=256:-2,select='gt(scene,{threshold})',showinfo",
+            "-f",
+            "null",
+            "-",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if result.returncode != 0:
+        return []
+    raw = [round(start + float(value), 3) for value in re.findall(r"pts_time:([\d.]+)", result.stderr)]
+    return [
+        run["at"]
+        for run in candidate_runs(
+            [cut for cut in raw if start + INNER_EDGE_SECONDS < cut < duration - INNER_EDGE_SECONDS]
         )
+    ]
+
+
+def contact_sheet(video: Path, lengths: Sequence[float], out: Path, columns: int = 8) -> None:
+    if not lengths:
+        return
+    ffmpeg = _require("ffmpeg")
+    info = probe(video)
+    src_w = int(info.get("width") or 320)
+    src_h = int(info.get("height") or 180)
+    tile_w = 320
+    tile_h = max(36, (int(round(tile_w * src_h / max(1, src_w))) // 2) * 2)
+    frame_bytes = tile_w * tile_h * 3
+    total = sum(lengths)
+    digits = max(2, len(str(len(lengths))))
+    moments: List[Tuple[float, str]] = []
+    if lengths[0] >= 2.0:
+        open_at = min(0.2, lengths[0] / 4)
+        moments.append((open_at, f"OPEN {open_at:.1f}s"))
+    start = 0.0
+    for index, length in enumerate(lengths, 1):
+        middle = start + length / 2
+        moments.append((middle, f"S{index:0{digits}d} {start:.1f}-{start + length:.1f}s"))
+        start += length
+    if lengths[-1] >= 2.0:
+        tail_at = max(0.0, total - 0.3)
+        moments.append((tail_at, f"END {tail_at:.1f}s"))
+
+    tiles: List[bytes] = []
+    for moment, label in moments:
+        raw = subprocess.run(
+            [
+                ffmpeg,
+                "-v",
+                "error",
+                "-ss",
+                f"{moment:.3f}",
+                "-i",
+                str(video),
+                "-map",
+                "0:v:0",
+                "-frames:v",
+                "1",
+                "-vf",
+                f"scale={tile_w}:{tile_h}",
+                "-f",
+                "rawvideo",
+                "-pix_fmt",
+                "rgb24",
+                "-",
+            ],
+            capture_output=True,
+            check=False,
+        ).stdout
+        if len(raw) != frame_bytes:
+            continue
+        tile = bytearray(raw)
+        bar_h = min(tile_h, 18)
+        bar_w = min(tile_w, 8 + len(label) * 12)
+        for py in range(bar_h):
+            row_start = py * tile_w * 3
+            for px in range(bar_w):
+                at = row_start + px * 3
+                tile[at] //= 3
+                tile[at + 1] //= 3
+                tile[at + 2] //= 3
+        _draw_bitmap_text(tile, tile_w, tile_h, 4, 2, label, scale=2)
+        tiles.append(bytes(tile))
+    if not tiles:
+        return
+    cols = min(columns, len(tiles))
+    rows = (len(tiles) + cols - 1) // cols
+    pad = 2
+    grid_w = cols * tile_w + (cols - 1) * pad
+    grid_h = rows * tile_h + (rows - 1) * pad
+    canvas = bytearray(grid_w * grid_h * 3)
+    for idx, tile_bytes in enumerate(tiles):
+        r, c = divmod(idx, cols)
+        ox = c * (tile_w + pad)
+        oy = r * (tile_h + pad)
+        for py in range(tile_h):
+            dst = ((oy + py) * grid_w + ox) * 3
+            src = py * tile_w * 3
+            canvas[dst : dst + tile_w * 3] = tile_bytes[src : src + tile_w * 3]
+    _write_ppm_jpeg(ffmpeg, grid_w, grid_h, bytes(canvas), out)
 
 
 def file_sha256(path: Path) -> str:
@@ -248,6 +452,9 @@ def measure_video(video: Path, out_dir: Path, threshold: float, sheet: bool) -> 
     info = probe(video)
     cuts = detect_cuts(video, threshold)
     lengths = shot_lengths(info["duration"], cuts)
+    inner_cuts = [cut for cut in cuts if EDGE_IGNORE_SECONDS < cut < info["duration"] - EDGE_IGNORE_SECONDS]
+    last_start = inner_cuts[-1] if inner_cuts else 0.0
+    tail_candidates = _detect_tail_candidates(video, last_start, info["duration"])
     record = {
         "source": video.name,
         "episode": episode_number(video.stem),
@@ -255,8 +462,9 @@ def measure_video(video: Path, out_dir: Path, threshold: float, sheet: bool) -> 
         **info,
         "source_sha256": file_sha256(video),
         "scene_threshold": threshold,
-        "cuts": [cut for cut in cuts if EDGE_IGNORE_SECONDS < cut < info["duration"] - EDGE_IGNORE_SECONDS],
+        "cuts": inner_cuts,
         "shot_seconds": lengths,
+        "tail_candidate_cuts": tail_candidates,
         "segments": None,
     }
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -648,22 +856,110 @@ def overlap_seconds(spans: Iterable[Sequence[float]], others: Iterable[Sequence[
                for start, end in spans for other_start, other_end in others)
 
 
+def _write_subtitle_sheets(
+    ffmpeg: str,
+    video_stem: str,
+    out_dir: Path,
+    events: Sequence[Dict[str, Any]],
+    aspect_w: float,
+    aspect_h: float,
+) -> List[str]:
+    sheet_re = re.compile(rf"{re.escape(video_stem)}\.subtitles\.sheet(?:-\d{{2,}})?\.jpg")
+    _clear(out_dir, sheet_re)
+    cropped = [event for event in events if event.get("crop")]
+    if not cropped:
+        return []
+    crop_w = 640
+    raw_h = int(round(crop_w * aspect_h / max(0.01, aspect_w)))
+    row_h = max(42, (min(120, raw_h) // 2) * 2)
+    gutter_w = 200
+    total_w = gutter_w + crop_w
+    frame_bytes = crop_w * row_h * 3
+    pages = [
+        cropped[idx : idx + SUBTITLE_SHEET_PAGE_SIZE]
+        for idx in range(0, len(cropped), SUBTITLE_SHEET_PAGE_SIZE)
+    ]
+    written: List[str] = []
+    for page_index, page in enumerate(pages, 1):
+        rows_rgb: List[Tuple[Dict[str, Any], bytes]] = []
+        for event in page:
+            crop_file = out_dir / str(event["crop"])
+            if not crop_file.is_file():
+                continue
+            raw = subprocess.run(
+                [
+                    ffmpeg,
+                    "-v",
+                    "error",
+                    "-i",
+                    str(crop_file),
+                    "-frames:v",
+                    "1",
+                    "-vf",
+                    f"scale={crop_w}:{row_h}",
+                    "-f",
+                    "rawvideo",
+                    "-pix_fmt",
+                    "rgb24",
+                    "-",
+                ],
+                capture_output=True,
+                check=False,
+            ).stdout
+            if len(raw) == frame_bytes:
+                rows_rgb.append((event, raw))
+        if not rows_rgb:
+            continue
+        sep = 2
+        sheet_h = len(rows_rgb) * row_h + (len(rows_rgb) - 1) * sep
+        canvas = bytearray(total_w * sheet_h * 3)
+        for idx in range(0, len(canvas), 3):
+            canvas[idx : idx + 3] = b"\x38\x3c\x48"
+        for row_idx, (event, pic_bytes) in enumerate(rows_rgb):
+            oy = row_idx * (row_h + sep)
+            for py in range(row_h):
+                line_start = (oy + py) * total_w * 3
+                for px in range(gutter_w):
+                    at = line_start + px * 3
+                    canvas[at : at + 3] = b"\x18\x1a\x20"
+                dst = line_start + gutter_w * 3
+                src = py * crop_w * 3
+                canvas[dst : dst + crop_w * 3] = pic_bytes[src : src + crop_w * 3]
+            span_label = f"{_format_stamp_clock(event['start'])}-{_format_stamp_clock(event['end'])}"
+            _draw_bitmap_text(canvas, total_w, sheet_h, 8, oy + 5, str(event["id"]), scale=2, color=b"\xff\xd4\x00")
+            _draw_bitmap_text(canvas, total_w, sheet_h, 8, oy + 23, span_label, scale=2, color=b"\xe6\xe8\xec")
+        name = (
+            f"{video_stem}.subtitles.sheet.jpg"
+            if len(pages) == 1
+            else f"{video_stem}.subtitles.sheet-{page_index:02d}.jpg"
+        )
+        if _write_ppm_jpeg(ffmpeg, total_w, sheet_h, bytes(canvas), out_dir / name):
+            written.append(name)
+    return written
+
+
 def scan_subtitles(video: Path, out_dir: Path, band: Tuple[float, float, float, float],
                    fps: float = DEFAULT_SUBTITLE_FPS, bright: int = DEFAULT_SUBTITLE_BRIGHT,
                    crops: bool = True, color: Optional[Tuple[int, int, int]] = None,
-                   tolerance: int = DEFAULT_COLOR_TOLERANCE, audio: Optional[Path] = None) -> Path:
+                   tolerance: int = DEFAULT_COLOR_TOLERANCE, audio: Optional[Path] = None,
+                   min_share: float = SUBTITLE_MIN_SHARE,
+                   change_share: float = SUBTITLE_CHANGE_SHARE) -> Path:
     left, top, right, bottom = band
     if not (0 <= left < right <= 1 and 0 <= top < bottom <= 1):
         raise BreakdownError("--band 要写成 左,上,右,下 四个 0–1 之间的比例，且左<右、上<下")
     if fps <= 0:
         raise BreakdownError("--fps 要大于 0")
+    if not 0 < min_share <= 1:
+        raise BreakdownError("--min-share 要在 (0, 1] 之间")
+    if not 0 < change_share <= 1:
+        raise BreakdownError("--change-share 要在 (0, 1] 之间")
     info = probe(video)
     crop = (f"crop=trunc(iw*{right - left:.4f}/2)*2:trunc(ih*{bottom - top:.4f}/2)*2:"
             f"trunc(iw*{left:.4f}):trunc(ih*{top:.4f})")
     size = len(_band_frames(video, crop, None))
     data = _band_frames(video, crop, fps, color, tolerance)
     masks = glyph_masks(data, size, bright, SUBTITLE_DARK, SUBTITLE_OUTLINE_REACH, hue=color is not None)
-    events = subtitle_events(masks, size, fps, info["duration"], SUBTITLE_MIN_SHARE, SUBTITLE_CHANGE_SHARE,
+    events = subtitle_events(masks, size, fps, info["duration"], min_share, change_share,
                              SUBTITLE_MIN_SECONDS)
     shown = round(sum(event["end"] - event["start"] for event in events), 2)
     voiced_shown: Optional[float] = None
@@ -675,6 +971,7 @@ def scan_subtitles(video: Path, out_dir: Path, band: Tuple[float, float, float, 
             spans = [(event["start"], event["end"]) for event in events]
             voiced_shown = round(overlap_seconds(voiced, spans) / voiced_total, 3)
     out_dir.mkdir(parents=True, exist_ok=True)
+    sheets: List[str] = []
     if crops:
         ffmpeg = _require("ffmpeg")
         folder = out_dir / f"{video.stem}.subtitles"
@@ -684,6 +981,9 @@ def scan_subtitles(video: Path, out_dir: Path, band: Tuple[float, float, float, 
             name = f"{event['id']}.png"
             kept = _extract_frame(ffmpeg, video, (event["start"] + event["end"]) / 2, crop, folder / name)
             event["crop"] = f"{folder.name}/{name}" if kept else None
+        pic_w = float(info.get("width") or 1920) * (right - left)
+        pic_h = float(info.get("height") or 1080) * (bottom - top)
+        sheets = _write_subtitle_sheets(ffmpeg, video.stem, out_dir, events, pic_w, pic_h)
     record = {
         "source": video.name,
         "episode": episode_number(video.stem),
@@ -693,13 +993,15 @@ def scan_subtitles(video: Path, out_dir: Path, band: Tuple[float, float, float, 
         "method": {"band": list(band), "fps": fps, "bright": None if color else bright,
                    "color": "{:02X}{:02X}{:02X}".format(*color) if color else None,
                    "color_tolerance": tolerance if color else None,
-                   "dark": SUBTITLE_DARK, "min_share": SUBTITLE_MIN_SHARE,
-                   "change_share": SUBTITLE_CHANGE_SHARE, "min_seconds": SUBTITLE_MIN_SECONDS},
-        "blind_spot": ("只测字幕区里带深色描边的亮字（或指定颜色的字）何时出现、何时换；不认字，文字要读 crop。"
-                       "字幕区里的白衣、亮背景、系统面板会多出事件；同一句字幕跨镜头不断开；字幕时间不等于开口时间"),
+                   "dark": SUBTITLE_DARK, "min_share": min_share,
+                   "change_share": change_share, "min_seconds": SUBTITLE_MIN_SECONDS},
+        "blind_spot": ("只测字幕区里带深色描边的亮字（或指定颜色的字）何时出现、何时换；不认字，文字读 sheets 拼版或 crop。"
+                       "字幕区里的白衣、亮背景、系统面板会多出事件；跨切镜背景明暗突变可能把同一句拆成相邻两条，"
+                       "连说两句无空隙或同屏合排也可能并成一条；极小单字仍可能漏检；字幕时间不等于开口时间"),
         "shown_seconds": shown,
         "shown_share": round(shown / info["duration"], 3) if info["duration"] else None,
         "voiced_shown_share": voiced_shown,
+        "sheets": sheets,
         "events": events,
     }
     target = out_dir / f"{video.stem}{SUBTITLE_SUFFIX}"
@@ -788,6 +1090,64 @@ def ruler_filter() -> str:
     return ",".join(boxes)
 
 
+def suggest_subtitle_band(
+    rows: Sequence[int],
+    height: int,
+    width: int,
+    profile: Sequence[Dict[str, float]],
+) -> Optional[List[float]]:
+    """Suggest [left, top, right, bottom] around the active lower-half subtitle rows."""
+
+    if height <= 0 or width <= 0 or not profile:
+        return None
+    lower = [band for band in profile if band["top"] >= 0.5 and band["changed"] > 0]
+    if not lower:
+        return None
+    peak = max(lower, key=lambda item: (item["changed"], item["shown"]))
+    peak_mid = (peak["top"] + peak["bottom"]) / 2
+    active = [
+        band
+        for band in lower
+        if abs((band["top"] + band["bottom"]) / 2 - peak_mid) <= 0.12
+        and band["changed"] >= max(0.01, peak["changed"] * 0.15)
+    ] or [peak]
+    raw_top = min(band["top"] for band in active)
+    raw_bottom = max(band["bottom"] for band in active)
+    top = round(max(0.5, raw_top - 0.03), 3)
+    bottom = round(min(1.0, raw_bottom + 0.03), 3)
+
+    r_start = max(0, int(math.floor(raw_top * height)))
+    r_end = min(height, int(math.ceil(raw_bottom * height)))
+    least = max(1, int(width * SUBTITLE_ROW_MIN_SHARE))
+    frames = len(rows) // height
+    x_lefts: List[int] = []
+    x_rights: List[int] = []
+    for frame in range(frames):
+        base = frame * height
+        frame_mask = 0
+        for row_idx in range(r_start, r_end):
+            mask = rows[base + row_idx]
+            if _bits(mask) >= least:
+                frame_mask |= mask
+        if frame_mask > 0:
+            x_lefts.append(max(0, width - frame_mask.bit_length()))
+            trailing = (frame_mask & -frame_mask).bit_length() - 1
+            x_rights.append(min(width - 1, width - 1 - trailing))
+    if x_lefts:
+        x_lefts.sort()
+        x_rights.sort()
+        trim = min(len(x_lefts) - 1, max(2, len(x_lefts) // 20)) if len(x_lefts) >= 6 else 0
+        x_min = x_lefts[trim]
+        x_max = x_rights[len(x_rights) - 1 - trim]
+        left = round(max(0.0, min(DEFAULT_SUBTITLE_BAND[0], x_min / width - 0.03)), 3)
+        right = round(min(1.0, max(DEFAULT_SUBTITLE_BAND[2], (x_max + 1) / width + 0.03)), 3)
+    else:
+        left, right = DEFAULT_SUBTITLE_BAND[0], DEFAULT_SUBTITLE_BAND[2]
+    if left >= right or top >= bottom:
+        return None
+    return [left, top, right, bottom]
+
+
 def subtitle_sheet(videos: Sequence[Path], out_dir: Path, frames: int = SUBTITLE_SHEET_FRAMES,
                    bright: int = DEFAULT_SUBTITLE_BRIGHT) -> Path:
     if frames < 1:
@@ -797,6 +1157,7 @@ def subtitle_sheet(videos: Sequence[Path], out_dir: Path, frames: int = SUBTITLE
     per_video = max(1, math.ceil(frames / len(videos)))
     picked: List[Tuple[Path, float]] = []
     sources: List[Dict[str, Any]] = []
+    suggestions: List[List[float]] = []
     portrait = False
     for video in videos:
         info = probe(video)
@@ -807,11 +1168,14 @@ def subtitle_sheet(videos: Sequence[Path], out_dir: Path, frames: int = SUBTITLE
         data = _band_frames(video, whole, SUBTITLE_SHEET_FPS)
         rows = glyph_masks(data, SUBTITLE_SAMPLE_WIDTH, bright, SUBTITLE_DARK, SUBTITLE_OUTLINE_REACH)
         profile, totals = row_profile(rows, height, SUBTITLE_SAMPLE_WIDTH)
+        suggested = suggest_subtitle_band(rows, height, SUBTITLE_SAMPLE_WIDTH, profile)
+        if suggested is not None:
+            suggestions.append(suggested)
         moments = [index / SUBTITLE_SHEET_FPS
                    for index in pick_frames(totals, SUBTITLE_SHEET_FPS, per_video, SUBTITLE_SHEET_SPACING_SECONDS)]
         picked.extend((video, moment) for moment in moments)
         sources.append({"source": video.name, "source_sha256": file_sha256(video), "frames_at": moments,
-                        "rows": profile})
+                        "suggested_band": suggested, "rows": profile})
     picked = picked[:frames]
     grid = f"scale={SUBTITLE_SHEET_WIDTH}:-2," + ruler_filter()
     sheet = out_dir / "subtitle-sheet.jpg"
@@ -829,14 +1193,24 @@ def subtitle_sheet(videos: Sequence[Path], out_dir: Path, frames: int = SUBTITLE
                  "-vf", f"tile={columns}x{math.ceil(kept / columns)}:padding=8:color=white", "-y", str(sheet)],
                 capture_output=True, check=False,
             )
+    merged_band: Optional[List[float]] = None
+    if suggestions:
+        merged_band = [
+            round(min(item[0] for item in suggestions), 3),
+            round(min(item[1] for item in suggestions), 3),
+            round(max(item[2] for item in suggestions), 3),
+            round(max(item[3] for item in suggestions), 3),
+        ]
     record = {
         "evidence": "measured",
         "sheet": sheet.name if sheet.is_file() else None,
+        "suggested_band": merged_band,
         "grid": "四边红色刻度：短的每 0.05，长的每 0.1；淡红横线每 0.1 画面高。最上沿、最左沿是 0",
         "method": {"fps": SUBTITLE_SHEET_FPS, "bright": bright, "dark": SUBTITLE_DARK,
                    "row_min_share": SUBTITLE_ROW_MIN_SHARE, "change_share": SUBTITLE_CHANGE_SHARE},
         "blind_spot": ("只认带深色描边的亮字；黄字、彩字、无描边字可能整段不出现，要看图。"
-                       "shown 高、changed 近 0 的多是水印或台标；名条、系统面板也会出现在这里"),
+                       "shown 高、changed 近 0 的多是水印或台标；名条、系统面板也会出现在这里；"
+                       "suggested_band 按下半屏描边亮字位置给出候选框，跑 subtitles 前要对照 subtitle-sheet.jpg 确认"),
         "videos": sources,
     }
     target = out_dir / "subtitle-rows.json"
@@ -860,23 +1234,35 @@ def _seconds(hours: Optional[str], minutes: str, seconds: str, fraction: str) ->
 
 
 def parse_transcript(text: str, suffix: str) -> List[Dict[str, Any]]:
-    """Timed segments ``{"s", "e", "t"}`` from SRT, WebVTT or JSON."""
+    """Timed segments ``{"s", "e", "t"}`` from SRT, WebVTT, JSON segments or annotated ``*.subtitles.json``."""
 
     suffix = suffix.lower()
     if suffix == ".json":
         data = json.loads(text)
-        items = data.get("segments", data) if isinstance(data, dict) else data
-        segments = []
+        from_subtitles = isinstance(data, dict) and "events" in data and "segments" not in data
+        items = (data.get("events") if from_subtitles else data.get("segments", data)) if isinstance(data, dict) else data
+        if not isinstance(items, list):
+            raise BreakdownError("JSON 转写须为列表，或包含 segments / events 列表的对象")
+        raw_segments: List[Dict[str, Any]] = []
+        any_text_field = False
         for item in items:
+            if not isinstance(item, dict):
+                raise BreakdownError("JSON 转写的每段都须为对象")
             start = item.get("s", item.get("start"))
             end = item.get("e", item.get("end"))
+            if "t" in item or "text" in item:
+                any_text_field = True
             words = item.get("t", item.get("text", ""))
             if start is None or end is None:
                 raise BreakdownError("JSON 转写的每段都要有 start/end（或 s/e）秒数")
-            segments.append({"s": float(start), "e": float(end), "t": str(words).strip()})
-        segments = [segment for segment in segments if segment["t"]]
-        _check_intervals(segments)
-        return segments
+            raw_segments.append({"s": float(start), "e": float(end), "t": str(words).strip()})
+        if from_subtitles and items and not any_text_field:
+            raise BreakdownError(
+                "这份 *.subtitles.json 只有时间轴和裁图，还没有填写 text 台词文本；"
+                "先对照字幕拼版填入每条事件的 text（跨镜碎段合并或非台词留空），再挂接"
+            )
+        segments = [segment for segment in raw_segments if segment["t"]]
+        return _filter_valid_intervals(segments)
     pattern = SRT_TIME if suffix == ".srt" else VTT_TIME
     segments = []
     for block in re.split(r"\n\s*\n", text.replace("\r\n", "\n")):
@@ -894,20 +1280,91 @@ def parse_transcript(text: str, suffix: str) -> List[Dict[str, Any]]:
             break
     if not segments:
         raise BreakdownError("没有读出任何带时间的字幕段；支持 .srt、.vtt 与 JSON segments")
-    _check_intervals(segments)
-    return segments
+    return _filter_valid_intervals(segments)
 
 
-def _check_intervals(segments: List[Dict[str, Any]]) -> None:
+def _filter_valid_intervals(segments: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    if not segments:
+        return []
+    valid: List[Dict[str, Any]] = []
     for segment in segments:
         start, end = segment["s"], segment["e"]
-        if not (math.isfinite(start) and math.isfinite(end) and 0 <= start < end):
-            raise BreakdownError(f"转写里有一段时间不成立（{start}–{end} 秒）：开始要不小于 0 且早于结束；先修正这段再挂接")
+        if not (math.isfinite(start) and math.isfinite(end)):
+            raise BreakdownError(
+                f"转写里有一段时间不成立（{start}–{end} 秒）：开始与结束须为有限秒数"
+            )
+        if start < 0 or start >= end:
+            print(
+                f"注意：转写里有一段时间不成立（{start}–{end} 秒），已跳过该字幕行",
+                file=sys.stderr,
+            )
+            continue
+        valid.append(segment)
+    if not valid:
+        raise BreakdownError("转写里没有有效时间段（开始要不小于 0 且早于结束）；先修正字幕再挂接")
+    return valid
 
 
-def attach_transcript(measure: Path, transcript: Path) -> None:
+_CUE_MAP_LINE_RE = re.compile(
+    r"^T0*(\d+)(?:\s*[-–~]\s*T0*(\d+))?(?:[ \t\u3000]+|[ \t\u3000]*[：:][ \t\u3000]*)(.*)$",
+    re.IGNORECASE,
+)
+
+
+def parse_subtitle_cue_map(cue_text: str, subtitles_data: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """Build timed segments from ``T001 台词`` / ``T005-T010 合并台词`` lines against ``*.subtitles.json``."""
+
+    events = subtitles_data.get("events") if isinstance(subtitles_data, dict) else None
+    if not isinstance(events, list):
+        raise BreakdownError("--subtitles 需要传入 subtitles 子命令生成的 *.subtitles.json")
+    by_number: Dict[int, Dict[str, Any]] = {}
+    for item in events:
+        if not isinstance(item, dict):
+            continue
+        found_id = re.fullmatch(r"T0*(\d+)", str(item.get("id") or "").strip(), re.IGNORECASE)
+        if found_id and item.get("start") is not None and item.get("end") is not None:
+            by_number[int(found_id.group(1))] = item
+
+    segments: List[Dict[str, Any]] = []
+    for line_no, raw_line in enumerate(cue_text.lstrip("\ufeff").splitlines(), 1):
+        stripped = raw_line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        bare_id = re.fullmatch(r"T0*(\d+)(?:\s*[-–~]\s*T0*(\d+))?", stripped, re.IGNORECASE)
+        if bare_id is not None:
+            continue
+        matched = _CUE_MAP_LINE_RE.match(stripped)
+        if matched is None:
+            raise BreakdownError(
+                f"第 {line_no} 行格式不认得（应写为 'T001 台词' 或 'T005-T010 合并台词'）：{stripped}"
+            )
+        first_num = int(matched.group(1))
+        last_num = int(matched.group(2) or first_num)
+        if first_num > last_num:
+            raise BreakdownError(f"第 {line_no} 行编号范围倒挂：T{first_num:03d}-T{last_num:03d}")
+        missing = [num for num in range(first_num, last_num + 1) if num not in by_number]
+        if missing:
+            raise BreakdownError(
+                f"第 {line_no} 行引用的字幕事件不存在：T{missing[0]:03d}"
+            )
+        words = matched.group(3).strip()
+        if not words:
+            continue
+        span_events = [by_number[num] for num in range(first_num, last_num + 1)]
+        start = min(float(item["start"]) for item in span_events)
+        end = max(float(item["end"]) for item in span_events)
+        segments.append({"s": round(start, 3), "e": round(end, 3), "t": words})
+    return _filter_valid_intervals(segments)
+
+
+def attach_transcript(measure: Path, transcript: Path, subtitles: Optional[Path] = None) -> None:
     record = json.loads(measure.read_text(encoding="utf-8"))
-    segments = parse_transcript(transcript.read_text(encoding="utf-8"), transcript.suffix)
+    raw_text = transcript.read_text(encoding="utf-8")
+    if subtitles is not None:
+        subtitles_data = json.loads(subtitles.read_text(encoding="utf-8"))
+        segments = parse_subtitle_cue_map(raw_text, subtitles_data)
+    else:
+        segments = parse_transcript(raw_text, transcript.suffix)
     record["segments"] = sorted(segments, key=lambda segment: segment["s"])
     record["transcript_source"] = transcript.name
     if transcript_overrun(record):
@@ -1424,8 +1881,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     transcript = sub.add_parser("transcript", help="把带时间的转写挂到已测量的一集上")
     transcript.add_argument("measure", type=Path)
     transcript.add_argument("transcript", type=Path)
+    transcript.add_argument("--subtitles", type=Path,
+                            help="配 T001/T005-T010 文本映射文件时传入同集 *.subtitles.json，自动合并区间起止时间")
 
-    plan = sub.add_parser("plan", help="读项目自己的分镜与剧本，按同一口径记录计划值")
+    plan = sub.add_parser("plan", help="读项目自己的分镜与剧本，按同一把尺子记录计划值")
     plan.add_argument("project", type=Path)
     plan.add_argument("--out", type=Path, required=True)
     plan.add_argument("--speaker", action="append", default=[],
@@ -1452,7 +1911,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     shots.add_argument("--out", type=Path, help="默认 <REF-ID>/shots/<集名>/，与 measure 目录同级")
     shots.add_argument("--inner-threshold", type=float, default=DEFAULT_INNER_THRESHOLD,
                        help=f"列镜内候选切点用的低阈值（默认 {DEFAULT_INNER_THRESHOLD:g}；不低于测量阈值时不列）")
-    subs = sub.add_parser("subtitles", help="扫烧录字幕区：每句字幕的出现与消失时间，并各存一张字幕裁图")
+    subs = sub.add_parser("subtitles", help="扫烧录字幕区：每句字幕的出现与消失时间，并存字幕裁图与分页拼版")
     subs.add_argument("videos", nargs="+", type=Path)
     subs.add_argument("--out", type=Path, required=True)
     subs.add_argument("--band", default=",".join(f"{value:g}" for value in DEFAULT_SUBTITLE_BAND),
@@ -1464,9 +1923,13 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     subs.add_argument("--color", help="字色，六位十六进制（如黄字 FFD400）；给了就按颜色找字形，不再看 --bright")
     subs.add_argument("--color-tolerance", type=int, default=DEFAULT_COLOR_TOLERANCE,
                       help=f"每个通道与字色最多差多少仍算字形（默认 {DEFAULT_COLOR_TOLERANCE}）")
+    subs.add_argument("--min-share", type=float, default=SUBTITLE_MIN_SHARE,
+                      help=f"描边亮像素占裁剪框比例下限（默认 {SUBTITLE_MIN_SHARE:g}；单字仍漏检时可再调低）")
+    subs.add_argument("--change-share", type=float, default=SUBTITLE_CHANGE_SHARE,
+                      help=f"相邻帧字形像素变动超过这个比例算换句（默认 {SUBTITLE_CHANGE_SHARE:g}）")
     subs.add_argument("--audio", type=Path,
                       help="audio 子命令的输出目录；给了就记下有声时间里有字幕的比例 voiced_shown_share")
-    subs.add_argument("--no-crops", action="store_true", help="不存字幕裁图")
+    subs.add_argument("--no-crops", action="store_true", help="不存字幕裁图与字幕拼版")
 
     sheet = sub.add_parser("subtitle-sheet",
                            help="字幕区校准图：描边字最多的几帧叠比例网格，加各高度出现与变化描边字的比例")
@@ -1482,17 +1945,19 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             for video in args.videos:
                 print(measure_video(video, args.out, args.scene_threshold, not args.no_sheet))
         elif args.command == "transcript":
-            attach_transcript(args.measure, args.transcript)
+            attach_transcript(args.measure, args.transcript, args.subtitles)
             print(args.measure)
         elif args.command == "plan":
-            if (args.project / "分镜.md").is_file() or (args.project / "剧本.md").is_file():
-                episodes = [args.project]
+            project = args.project.resolve()
+            if (project / "分镜.md").is_file() or (project / "剧本.md").is_file():
+                episodes = [project]
             else:
-                episodes = sorted(path for path in (args.project / "剧集").glob("*") if path.is_dir())
+                episodes = sorted(path.resolve() for path in (project / "剧集").glob("*") if path.is_dir())
             if not episodes:
                 raise BreakdownError(f"{args.project} 既不是一集的目录，{args.project / '剧集'} 下也没有分集目录")
             args.out.mkdir(parents=True, exist_ok=True)
             for episode in episodes:
+                episode = episode.resolve()
                 target = args.out / f"{episode.name}{MEASURE_SUFFIX}"
                 target.write_text(
                     json.dumps(plan_episode(episode, args.speaker), ensure_ascii=False, indent=1), encoding="utf-8"
@@ -1516,13 +1981,13 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             if not 0 <= args.bright <= 255:
                 raise BreakdownError("--bright 要在 0–255 之间")
             if len(band) != 4:
-                raise BreakdownError("--band 要写成 左,上,右,下 四个 0–1 之间的比例，例如 0.15,0.86,0.85,0.96")
+                raise BreakdownError("--band 要写成 左,上,右,下 四个 0–1 之间的比例，例如 0.08,0.78,0.92,0.99")
             color = parse_color(args.color) if args.color else None
             if not 0 <= args.color_tolerance <= 255:
                 raise BreakdownError("--color-tolerance 要在 0–255 之间")
             for video in args.videos:
                 print(scan_subtitles(video, args.out, band, args.fps, args.bright, not args.no_crops,
-                                     color, args.color_tolerance, args.audio))
+                                     color, args.color_tolerance, args.audio, args.min_share, args.change_share))
         elif args.command == "subtitle-sheet":
             if not 0 <= args.bright <= 255:
                 raise BreakdownError("--bright 要在 0–255 之间")

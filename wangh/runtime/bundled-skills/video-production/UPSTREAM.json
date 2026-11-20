@@ -1,9 +1,9 @@
 {
   "catalog": {
     "repository": "https://github.com/zhuyansen/awesome-claude-video-skills",
-    "commit": "366da94c737a0517856017b1248109e02622ac18",
+    "commit": "b6e11b5c3f34afdc11a2b918214149dd95fa4395",
     "source": "data/skills.json",
-    "sha256": "02f709f5105cce6151cfa287dfb25726efb5df451704517a4a5349b25d63779b"
+    "sha256": "36727a98cdfb19bb817dd79d61635528e062bccc77dabb0046f1d52c44aaa6ff"
   },
   "implementation": {
     "repository": "https://github.com/smwbev/framewright",

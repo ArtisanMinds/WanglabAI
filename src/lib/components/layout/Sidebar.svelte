@@ -26,6 +26,7 @@
 	} from '$lib/stores';
 	import { reconcileChatStates, withChatRecency, withLocatedChat } from '$lib/utils/chatState';
 	import { pendingChatActions } from '$lib/utils/chatActions';
+	import { preloadSkillMarket } from '$lib/utils/load-skill-market';
 	import { onMount, getContext, tick } from 'svelte';
 
 	const i18n = getContext('i18n');
@@ -788,7 +789,7 @@
 				</div>
 				<div>
 					<Tooltip content={$i18n.t('Skill Market')} placement="right">
-						<button type="button" class="flex rounded-lg hover:bg-gray-100 dark:hover:bg-gray-850" aria-label={$i18n.t('Skill Market')} on:click|stopPropagation={() => showSkillMarket.set(true)}>
+						<button type="button" class="flex rounded-lg hover:bg-gray-100 dark:hover:bg-gray-850" aria-label={$i18n.t('Skill Market')} on:pointerenter={preloadSkillMarket} on:focus={preloadSkillMarket} on:click|stopPropagation={() => showSkillMarket.set(true)}>
 							<span class="flex size-9 items-center justify-center"><Grid className="size-4.5" /></span>
 						</button>
 					</Tooltip>
@@ -969,7 +970,7 @@
 					</div>
 				</div>
 				<div class="px-[0.4375rem] flex justify-center text-gray-800 dark:text-gray-200">
-					<button type="button" class="group grow flex items-center gap-3 rounded-2xl px-2.5 py-2 hover:bg-gray-100 dark:hover:bg-gray-900" aria-label={$i18n.t('Skill Market')} on:click={() => showSkillMarket.set(true)}>
+					<button type="button" class="group grow flex items-center gap-3 rounded-2xl px-2.5 py-2 hover:bg-gray-100 dark:hover:bg-gray-900" aria-label={$i18n.t('Skill Market')} on:pointerenter={preloadSkillMarket} on:focus={preloadSkillMarket} on:click={() => showSkillMarket.set(true)}>
 						<Grid className="size-4.5 shrink-0" />
 						<span class="text-sm font-primary">{$i18n.t('Skill Market')}</span>
 					</button>

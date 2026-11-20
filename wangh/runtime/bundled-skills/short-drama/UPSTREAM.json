@@ -4,7 +4,7 @@
   "version": "0.11.2",
   "source_directory": "skills",
   "local_directory": "skills",
-  "adaptations": "Original skill resources are unchanged. SKILL.md at the bundle root maps the suite to the existing WanglabAI market and workspace.",
+  "adaptations": "The root SKILL.md integrates the suite with the market and workspace. See backports for selectively updated stage resources.",
   "sha256": {
     "short-drama/SKILL.md": "937416036506f436d6b0a4346964509923eb9e7e4eb576ba09fbcd564d14d2cc",
     "short-drama/agents/openai.yaml": "03d7f48f0a161861e16ea6676b878e8408756412bcb26bb04d629d8da00b71fe",
@@ -57,7 +57,7 @@
     "short-drama-breakdown/references/measure-and-read.md": "fd539e64f470b67535c9098cab050fe22a781b01c824f63ae333567ee864658f",
     "short-drama-breakdown/references/reconstruct.md": "89daa28a82d003127ee503e523d5555e627c9bd0d4923f76f014ca7075b5dca8",
     "short-drama-breakdown/references/stage-contract.md": "6ccc76f3b413bfd8dc9f9426a4d423310a90ff0dded5412981fb04069d60352d",
-    "short-drama-breakdown/scripts/breakdown_tool.py": "258b0cde1e03b3e474dff88e2b3047e0614a2703845d437fb2bf2b86f67aa211",
+    "short-drama-breakdown/scripts/breakdown_tool.py": "c11c3c9b5215bbc76bd4d734a74f8b0e38f5384cdc0e3a4d277bc6ebf1064809",
     "short-drama-breakdown/scripts/selftest.py": "a53d5cc59591f6434906c194a6e550597fb5cdb46bc19bd31543be182bc9de6e",
     "short-drama-develop/SKILL.md": "f8be5016b86865179cbb2694ef5bde5c0aff64144ea8d358ceb07f2d7563011f",
     "short-drama-develop/agents/openai.yaml": "dd9ce7fba536ff5a48a735d104e6a6e7ec52dbfc0c98313901303fa791a8e6a3",
@@ -214,5 +214,13 @@
     "short-drama-write/scripts/duration_estimate.py": "cb272a56e2123b09517ea4c3987d6591a9b322b426b2134d5c6a3480f2468fb4",
     "short-drama-write/scripts/screenplay_index.py": "5d346f3e7097dec654b27c00d555d10f7f293ce6442db3ac456e811c8a72e4cb",
     "short-drama-write/scripts/selftest.py": "f7f461dc9d23d3ecee8080079f4c5b362136a3b4760aeb0e0ad1f7248877ecce"
-  }
+  },
+  "backports": [
+    {
+      "commit": "71078642cc86e64505f0a09e8d3db60f36b75a0a",
+      "version": "0.12.1",
+      "path": "short-drama-breakdown/scripts/breakdown_tool.py",
+      "scope": "Media measurements, numbered subtitle sheets and transcript intervals; project planning uses the 0.11.2 document schema."
+    }
+  ]
 }

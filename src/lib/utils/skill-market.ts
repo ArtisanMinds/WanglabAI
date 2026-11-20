@@ -376,18 +376,11 @@ const normalize = (value: string) => value.normalize('NFKC').toLocaleLowerCase()
  * Rank skills for a search query. Every space-separated term must match the
  * skill's English source text, its translation, or a keyword; name and keyword
  * matches rank above description and example matches.
- * @param query - user input; blank returns no results.
- * @param translate - current UI translation for catalog strings.
- * @returns matching skills, best match first, catalog order for ties.
+ * Build the translated index on first use. Create a new search when the locale changes.
  */
-export function searchMarketSkills(
-	query: string,
-	translate: (key: string) => string
-): MarketSkill[] {
-	const terms = normalize(query).split(/\s+/u).filter(Boolean);
-	if (terms.length === 0) return [];
+function marketIndex(translate: (key: string) => string) {
 	const both = (key: string) => normalize(`${key}\n${translate(key)}`);
-	const scored = MARKET_SKILLS.map((skill, index) => {
+	return MARKET_SKILLS.map((skill) => {
 		const fields: [string, number][] = [
 			[both(skill.name), 8],
 			[normalize(skill.keywords.join('\n')), 6],
@@ -395,21 +388,28 @@ export function searchMarketSkills(
 			[skill.examples.map((example) => both(example.title)).join('\n'), 2],
 			[skill.examples.map((example) => both(example.prompt)).join('\n'), 1]
 		];
-		let score = 0;
-		for (const term of terms) {
-			const best = Math.max(
-				0,
-				...fields.filter(([text]) => text.includes(term)).map(([, weight]) => weight)
-			);
-			if (best === 0) return { skill, index, score: 0 };
-			score += best;
-		}
-		return { skill, index, score };
+		return { skill, fields };
 	});
-	return scored
-		.filter((item) => item.score > 0)
-		.sort((left, right) => right.score - left.score || left.index - right.index)
-		.map((item) => item.skill);
+}
+
+export function createMarketSearch(translate: (key: string) => string) {
+	let index: ReturnType<typeof marketIndex>;
+	return (query: string): MarketSkill[] => {
+		const terms = normalize(query).split(/\s+/u).filter(Boolean);
+		if (!terms.length) return [];
+		index ??= marketIndex(translate);
+		const matches = [];
+		for (const { skill, fields } of index) {
+			let score = 0;
+			for (const term of terms) {
+				const best = fields.find(([text]) => text.includes(term));
+				if (!best) { score = 0; break; }
+				score += best[1];
+			}
+			if (score) matches.push({ skill, score });
+		}
+		return matches.sort((a, b) => b.score - a.score).map(({ skill }) => skill);
+	};
 }
 
 export type SkillDraftRequest = {

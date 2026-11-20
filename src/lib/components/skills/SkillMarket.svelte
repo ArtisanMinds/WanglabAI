@@ -5,7 +5,7 @@
 	import type { i18n as I18n } from 'i18next';
 	import type { Writable } from 'svelte/store';
 	import { pendingSkillDraft, selectedFolder, user, skillMarketSelection } from '$lib/stores';
-	import { MARKET_CATEGORIES, MARKET_SKILLS, searchMarketSkills } from '$lib/utils/skill-market';
+	import { MARKET_CATEGORIES, MARKET_SKILLS, createMarketSearch } from '$lib/utils/skill-market';
 	import {
 		getAgentModes,
 		setDefaultModeCapability,
@@ -247,8 +247,9 @@
 	}
 
 	$: searching = query.trim() !== '';
+	$: search = createMarketSearch($i18n.getFixedT($i18n.language));
 	$: skills = searching
-		? searchMarketSkills(query, (key) => $i18n.t(key))
+		? search(query)
 		: MARKET_CATEGORIES.flatMap(({ id }) => MARKET_SKILLS.filter((skill) => skill.category === id));
 	$: sections = searching
 		? [{ id: 'results', label: '', skills }]

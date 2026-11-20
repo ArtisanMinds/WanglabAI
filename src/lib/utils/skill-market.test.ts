@@ -1,13 +1,24 @@
 import { describe, expect, it } from 'vitest';
 import zh from '$lib/i18n/locales/zh-CN/translation.json';
-import { MARKET_CATEGORIES, MARKET_SKILLS, searchMarketSkills } from './skill-market';
+import { MARKET_CATEGORIES, MARKET_SKILLS, createMarketSearch } from './skill-market';
 
 const english = (key: string) => key;
 const chinese = (key: string) => (zh as Record<string, string>)[key] || key;
 const ids = (query: string, translate = chinese) =>
-	searchMarketSkills(query, translate).map((skill) => skill.id);
+	createMarketSearch(translate)(query).map((skill) => skill.id);
 
 describe('skill market search', () => {
+	it('translates the catalogue only on the first nonblank query', () => {
+		let calls = 0;
+		const search = createMarketSearch(key => { calls++; return chinese(key); });
+		search(' ');
+		expect(calls).toBe(0);
+		search('财报');
+		const firstQuery = calls;
+		expect(firstQuery).toBeGreaterThan(0);
+		search('同行');
+		expect(calls).toBe(firstQuery);
+	});
 	it('places the two financial analysis actions first and requests subagents only for them', () => {
 		const skill = MARKET_SKILLS.find((item) => item.id === 'investment-assistant')!;
 		const reports = skill.examples.filter((item) => 'enableSubagents' in item && item.enableSubagents);
