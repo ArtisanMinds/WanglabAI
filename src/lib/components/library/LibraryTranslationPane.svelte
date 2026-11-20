@@ -11,7 +11,7 @@
 	import MessageSquare from '$lib/components/icons/ChatBubbleOval.svelte';
 	import NotebookPen from '$lib/components/icons/BookOpen.svelte';
 	import { normalizeMath } from '$lib/utils/libraryMath';
-	import { bibliographyText, pageNoteText, pageTranslationContent, pageTranslationFlow, translationFragmentText, translationParagraph, type TranslationFragment } from '$lib/utils/libraryTranslation';
+	import { bibliographyText, pageNoteText, pageTranslationContent, pageTranslationFlow, translatedNoteText, translationFragmentText, translationParagraph, type TranslationFragment } from '$lib/utils/libraryTranslation';
 	import LibraryMaterialCard from './LibraryMaterialCard.svelte';
 	import { confirmedMaterialRegion, materialRegionId } from '$lib/utils/libraryMaterials';
 	import LibraryReferenceHover from './LibraryReferenceHover.svelte';
@@ -267,7 +267,7 @@
 				<section class="page-notes" aria-label={$i18n.t('Footnotes')}>
 					<h3 class="mb-2 font-medium">{$i18n.t('Footnotes')}</h3>
 					{#each content.footnotes as block (block.id)}
-						<div class="translation-paragraph">{@render translationBlock({ block, page: number }, true)}</div>
+						<div class="translation-paragraph">{@render translationBlock({ block, page: number })}</div>
 					{/each}
 				</section>
 			{/if}
@@ -297,6 +297,7 @@
 {#snippet translationBlock(fragment: TranslationFragment, showSource = false)}
 	{@const block = fragment.block}
 	{@const translated = translationByBlock.get(block.id)}
+	{@const text = block.kind === 'footnote' ? translatedNoteText(translated?.data.translation ?? '', block.meta?.label) : translated?.data.translation ?? ''}
 	<section data-translation-block={block.id} data-region-id={block.meta?.region_id} class="translation-block text-sm leading-7" class:section-heading={block.kind === 'heading'} data-source-page={fragment.page}>
 		<div class="block-actions" role="group" aria-label={$i18n.t('Source')}>
 			<Tooltip content={$i18n.t('Locate in original')} placement="left"><button class="pane-action" aria-label={$i18n.t('Locate in original')} on:click={() => onLocate(fragment.page, block.bbox, block.id)}><DocumentPage className="w-[14px] h-[14px]" /></button></Tooltip>
@@ -315,7 +316,7 @@
 		{:else if translated}
 			<!-- svelte-ignore a11y-click-events-have-key-events a11y-no-static-element-interactions -->
 			<div class="translation-content min-w-0" on:pointerover={openCitation} on:focusin={openCitation} on:click|capture={openCitation}>
-				{#await import('$lib/components/chat/Messages/Markdown.svelte')}<p class="whitespace-pre-wrap">{translated.data.translation ?? ''}</p>{:then module}<svelte:component this={module.default} content={translationWithCitations(translationFragmentText(translated.data.translation ?? '', fragment.runIn, translationParagraph(block)), translated.data.source ?? block.text, kindOf(block), knownReferences, references, citationStyles)} scientificText={true} preview={true} />{/await}
+				{#await import('$lib/components/chat/Messages/Markdown.svelte')}<p class="whitespace-pre-wrap">{text}</p>{:then module}<svelte:component this={module.default} content={translationWithCitations(translationFragmentText(text, fragment.runIn, translationParagraph(block)), translated.data.source ?? block.text, kindOf(block), knownReferences, references, citationStyles)} scientificText={true} preview={true} />{/await}
 			</div>
 		{:else if showSource}<p class="whitespace-pre-line break-words">{pageNoteText(block)}</p>
 		{:else if block.kind === 'reference'}<p class="select-text break-words text-sm leading-6">{bibliographyText(block)}</p>

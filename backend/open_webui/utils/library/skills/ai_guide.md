@@ -128,7 +128,8 @@ Kinds: paragraph, heading, caption, table, formula, algorithm, figure, footnote,
   metadata_type to authors, affiliations, correspondence, contribution, publication, funding or
   publisher. Give an empty translation. These are source evidence for the paper record, separate
   from its flowing body. Keep scientific footnotes on their printed page in separate footnote
-  regions, with their markers and translation. A note below a rule or a block of numbered
+  regions. Put the printed marker in the label and translate the note body once, without
+  appending its source-language sentence or formatting the marker as an equation. A note below a rule or a block of numbered
   affiliations does not continue a paragraph onto the next page. Resume the preceding body there.
 - figure: a diagram, plot or photo. text is empty; give "label" as printed in its caption (e.g. "Fig. 3").
   Match each physical figure to its own caption and enclose all its panels, axes and legends.

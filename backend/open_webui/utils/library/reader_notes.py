@@ -16,6 +16,7 @@ AFFILIATION = re.compile(r"\b(?:university|institute|department|laboratory|schoo
 CORRESPONDENCE = re.compile(r"\b(?:correspondence(?: should be addressed to)?|corresponding author|e-?mail)\s*[:\u2014]", re.I)
 CONTRIBUTION = re.compile(r"\b(?:contributed equally|equal contribution|co-first authors?)\b", re.I)
 FOOTNOTE_MARKER = re.compile(r"^([*\u2020\u2021\u00a7]+|[\u00b9\u00b2\u00b3\u2070\u2074-\u2079]+|\[\d{1,3}\]|\d{1,3}[.)])\s*\S")
+TEX_NOTE_MARKER = re.compile(r"^\$\s*(?:\{\})?\^\{(\d{1,3})\}\s*\$")
 PRINTED_FOOTER = re.compile(r"(?:\d{1,6}\s*\|.*\bvol\.?\s*\d|\bvol\.?\s*\d.*\|\s*\d{1,6}$|^(?:page\s+)?\d{1,6}(?:\s+of\s+\d{1,6})?$)", re.I)
 _NATIVE_LOCK = Lock()
 
@@ -128,16 +129,22 @@ def partition_page(document, page_index, blocks, page_meta):
             continue
         key = _key(text)
         note = native_by_text.get(key)
-        marker = FOOTNOTE_MARKER.match(text)
+        marker = (TEX_NOTE_MARKER.match(text) if block.kind == "footnote" else None) or FOOTNOTE_MARKER.match(text)
         if note is None and marker:
-            note = native_by_text.get(_key(text[marker.end(1):]))
+            body_start = marker.end() if marker.re is TEX_NOTE_MARKER else marker.end(1)
+            candidates = [item for item in native if item["id"] not in matched
+                          and _key(item["text"]) == _key(text[body_start:])
+                          and (not item.get("marker") or _key(item["marker"]) == _key(marker[1]))]
+            if len(candidates) == 1:
+                note = candidates[0]
         if note is None and block.kind == "footnote" and key in metadata_keys:
             continue
         if note and note["kind"] == "metadata":
             continue
         if block.kind == "footnote" or note and block.kind == "paragraph":
             bbox = note.get("bbox") if note else block.bbox if (block.meta or {}).get("bbox_source") != "page" else None
-            stored_notes.append(_note(block.id, page_index, text, bbox=bbox, marker=marker[1] if marker else None))
+            label = (note or {}).get("marker") or (marker[1] if marker else (block.meta or {}).get("label"))
+            stored_notes.append(_note(block.id, page_index, text, bbox=bbox, marker=label))
             if note:
                 matched.add(note["id"])
         else:

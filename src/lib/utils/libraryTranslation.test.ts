@@ -1,9 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import type { LibraryBlock } from '$lib/apis/library';
-import { bibliographyText, libraryTranslationFlow, pageTranslationContent, pageTranslationFlow, translationFragmentText } from './libraryTranslation';
+import { bibliographyText, libraryTranslationFlow, pageTranslationContent, pageTranslationFlow, translatedNoteText, translationFragmentText } from './libraryTranslation';
 const block = (id: string, kind: string, text: string, bbox: [number, number, number, number], page = 1): LibraryBlock => ({ id, kind, text, bbox, page, page_index: page - 1, paper_id: 'synthetic', source_id: id });
 
 describe('source-preserving translation flow', () => {
+	it('formats the printed footnote marker and preserves math inside the translation', () => {
+		expect(translatedNoteText('$^{12}$C++ 计算 $x^{2}$')).toBe('¹² C++ 计算 $x^{2}$');
+		expect(translatedNoteText('单核计算', '1')).toBe('¹ 单核计算');
+		expect(translatedNoteText('保留 $^{1}$ 形式')).toBe('保留 $^{1}$ 形式');
+	});
 	it('shows verbatim reference entries and prints a separate source label only once', () => {
 		const ref = { ...block('ref', 'reference', 'Cross et al.', [.1,.2,.5,.3]), meta: {label: '2.'} };
 		expect(bibliographyText(ref)).toBe('2. Cross et al.');

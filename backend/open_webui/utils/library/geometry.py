@@ -11,8 +11,8 @@ from difflib import SequenceMatcher
 import re
 import unicodedata
 
-GEOMETRY_VERSION = "source-geometry-v4"
-FIGURE_CROP_VERSION = "figure-crops-v2"
+GEOMETRY_VERSION = "source-geometry-v5"
+FIGURE_CROP_VERSION = "figure-crops-v3"
 MATERIAL_KINDS = {"figure", "table", "formula", "algorithm"}
 
 
@@ -270,12 +270,24 @@ def _figure_match(page, region, caption, structural, images, peers, sources=()):
             if distance is None:
                 continue
             gap, direction = distance
+            def width_fit(caption_box):
+                left, _, right, _ = item["bbox"]
+                return max(0, min(right, caption_box[2]) - max(left, caption_box[0])) / max(
+                    right - left, caption_box[2] - caption_box[0])
+
             # An intervening caption can be near two stacked figures. A figure
             # adjacent to its own printed caption must not compete for its neighbour.
-            if any(other and other[0] + .005 < gap and (direction != "below" or other[1] == "below")
-                   for other in (_figure_caption_distance(item["bbox"], neighbour) for neighbour in other_captions)):
-                continue
-            ranked.append((gap, item))
+            for neighbour in other_captions:
+                other = _figure_caption_distance(item["bbox"], neighbour)
+                if other is None:
+                    continue
+                if other[0] + .005 < gap and (direction != "below" or other[1] == "below"):
+                    break
+                if (direction == "above" and other[1] == "below" and other[0] <= gap + .005
+                        and width_fit(neighbour) > width_fit(box) + .15):
+                    break
+            else:
+                ranked.append((gap, item))
         ranked.sort(key=lambda pair: pair[0])
         return ranked
 

@@ -17,6 +17,16 @@ export function pageNoteText(block: LibraryBlock): string {
 	return !marker || text.startsWith(marker) ? text : `${marker} ${text}`;
 }
 
+/** Keep a printed footnote number readable while Markdown loads and after rendering. */
+export function translatedNoteText(text: string, label?: string): string {
+	const tex = /^\s*\$\s*(?:\{\})?\^\{(\d{1,3})\}\s*\$\s*/.exec(text);
+	const digits = tex?.[1] ?? label?.trim();
+	if (!digits || !/^\d{1,3}$/.test(digits)) return text;
+	const marker = Array.from(digits, digit => '⁰¹²³⁴⁵⁶⁷⁸⁹'[Number(digit)]).join('');
+	if (!tex && (text.startsWith(marker) || text.startsWith(digits + ' '))) return text;
+	return marker + ' ' + (tex ? text.slice(tex[0].length) : text);
+}
+
 const authorMetadata = new Set(['authors', 'affiliations', 'correspondence', 'contribution', 'funding']);
 
 function noteKind(block: LibraryBlock): 'footnote' | 'metadata' | 'hidden' | undefined {

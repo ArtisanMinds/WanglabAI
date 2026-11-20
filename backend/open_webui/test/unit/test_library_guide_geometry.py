@@ -164,6 +164,30 @@ def test_stacked_figures_keep_each_printed_caption_when_both_are_close(tmp_path)
         "Fig. 1": figures[0], "Fig. 2": figures[1]}
 
 
+def test_full_width_flowchart_and_next_column_figure_have_independent_captions():
+    from open_webui.utils.library.geometry import _figure_match
+
+    wide = {"kind": "figure", "bbox": [.09, .07, .90, .125]}
+    narrow = {"kind": "figure", "bbox": [.56, .150, .86, .237]}
+    captions = [{"kind": "caption", "label": "figure_caption", "bbox_source": "text_layer", "bbox": box}
+                for box in ([.08, .133, .92, .144], [.51, .242, .92, .279])]
+    structural = [wide, narrow, *captions]
+    for caption, expected in zip(captions, (wide, narrow)):
+        assert _figure_match(None, expected, caption, structural, [], []) == expected
+
+
+def test_legacy_tex_footnote_marker_matches_native_note_without_merging_another_marker(monkeypatch):
+    from types import SimpleNamespace
+    from open_webui.utils.library import reader_notes
+
+    note = {"id": "native-1", "marker": "1", "page_index": 5, "kind": "footnote", "text": "Source text."}
+    monkeypatch.setattr(reader_notes, "get_document_path", lambda document: "fixture")
+    monkeypatch.setattr(reader_notes, "_native_page_notes", lambda *args: (note, {**note, "marker": "2", "id": "native-2"}))
+    block = SimpleNamespace(id="editable", kind="footnote", text="$^{1}$Source text.", bbox=None, meta={})
+    body, notes = reader_notes.partition_page(SimpleNamespace(sha256="a", parse_version="v"), 5, [block], {})
+    assert not body and [(n["id"], n["marker"]) for n in notes] == [("editable", "1"), ("native-2", "2")]
+
+
 def test_native_vector_panels_follow_a_side_caption_without_taking_the_prose(tmp_path):
     path = tmp_path / "side-caption.pdf"
     with pymupdf.open() as pdf:
